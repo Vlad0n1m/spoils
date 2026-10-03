@@ -35,6 +35,11 @@ export async function resolveGameServerUrl(): Promise<string> {
       if (typeof window === "undefined") {
         return publicEnv.gameServerUrl;
       }
+      // Touch prototype: the game server sits behind the page's own origin at /gs (one tunnel or adb reverse).
+      if (publicEnv.gameServerUrl === "same-origin") {
+        cached = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/gs`;
+        return cached;
+      }
       try {
         const res = await fetch(
           `/api/game-server${preferCountryQuery()}`,

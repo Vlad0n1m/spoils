@@ -64,6 +64,7 @@ import { ContainerLayer, CorpseView, ExtractView, IconCache, ItemView, PlayerVie
 import { FogOfWar, PLAYER_PAD, entityVisibility, fadeToward, fogLook, fogRange, type FogEye, type FogLook } from "./fog";
 import { buildHud, extractAllowed, extractStatus, stickyCounts, type PlayerCounts } from "./hud";
 import { InputController } from "./input";
+import { PerfOverlay, TouchControls, shouldUseTouch } from "./touch-controls";
 import { Minimap, type MinimapExtract } from "./minimap";
 import { canStartHeal, decayFactor, inputCancelsHeal, moveFnFor, Predictor, readServerMove } from "./prediction";
 import { DelayQueue, shotCentre } from "./shots";
@@ -188,6 +189,8 @@ export class GameRenderer implements GameRendererApi {
   /** Other players' shots / hits, waiting to be shown on the interpolated (past) timeline. */
   private readonly remoteFx = new DelayQueue();
   private input: InputController | null = null;
+  private touch: TouchControls | null = null;
+  private perf: PerfOverlay | null = null;
 
   private players = new Map<string, Fading<Player, PlayerView>>();
   /** Where players that left this client's view were last drawn (GameContext.lastSeen). */
@@ -374,6 +377,27 @@ export class GameRenderer implements GameRendererApi {
       toggleMap: this.opts.panelActions?.toggleMap ? () => this.opts.panelActions?.toggleMap?.() : undefined,
     });
     this.input.attach();
+    const useTouch = shouldUseTouch();
+    if (useTouch || new URLSearchParams(window.location.search).get("perf") === "1") {
+      this.perf = new PerfOverlay(this.opts.mountEl);
+      this.perf.attach();
+    }
+    if (useTouch) {
+      const input = this.input;
+      this.touch = new TouchControls(this.opts.mountEl, input, {
+        interact: () => this.sendIntent(C2S.INTERACT, {}),
+        reload: () => this.sendIntent(C2S.RELOAD, {}),
+        toggleSlot: () => {
+          const self = this.selfState();
+          if (self) this.switchSlot(self.active === "w2" ? "w1" : "w2");
+        },
+        heal: (kind) => input.triggerHeal(kind),
+        toggleInventory: () => this.opts.panelActions?.toggleInventory?.(),
+        toggleMap: () => this.opts.panelActions?.toggleMap?.(),
+      });
+      this.touch.onPress = (t) => this.perf?.markInput(t);
+      this.touch.attach();
+    }
 
     this.attachMessages();
     this.attachState();
@@ -402,6 +426,10 @@ export class GameRenderer implements GameRendererApi {
       }
     }
     this.stopPing();
+    this.touch?.detach();
+    this.touch = null;
+    this.perf?.detach();
+    this.perf = null;
     this.input?.detach();
     this.input = null;
 
@@ -1298,6 +1326,11 @@ export class GameRenderer implements GameRendererApi {
 
   /** Aim from the rendered player position to the cursor, in world space (shake excluded). */
   private updateAim(w: number, h: number) {
+    const touchAim = this.input?.touchAimAngle;
+    if (touchAim !== null && touchAim !== undefined) {
+      this.aim = touchAim;
+      return;
+    }
     if (!this.input?.hasPointer || !this.selfRender) return;
     const wx = this.camX + (this.input.mouseX - w / 2) / this.zoom;
     const wy = this.camY + (this.input.mouseY - h / 2) / this.zoom;

@@ -48,6 +48,9 @@ const MOVE_KEYS: Record<string, [number, number]> = {
 
 const WALK_KEYS = new Set(["ShiftLeft", "ShiftRight"]);
 
+/** Move stick pushed less than this far = quiet walk. */
+export const TOUCH_WALK_BELOW = 0.55;
+
 /** Wheel events come in bursts (trackpads especially); one toggle per burst. */
 const WHEEL_COOLDOWN_MS = 180;
 
@@ -75,6 +78,10 @@ export class InputController {
   /** An open panel (inventory, search, map) owns the mouse: no fire from canvas clicks. */
   private fireBlocked = false;
   private lastWheelAt = -Infinity;
+  /** Touch twin-stick (touch-controls.ts): analog move vector, aim direction, trigger. */
+  private touchMove: { x: number; y: number } | null = null;
+  private touchAim: number | null = null;
+  private touchFire = false;
   private attached = false;
   private readonly env: InputEnv;
 
@@ -128,6 +135,11 @@ export class InputController {
   }
 
   movement(): { mx: number; my: number } {
+    if (this.touchMove) {
+      const { x, y } = this.touchMove;
+      const len = Math.hypot(x, y);
+      return len > 1 ? { mx: x / len, my: y / len } : { mx: x, my: y };
+    }
     let mx = 0;
     let my = 0;
     for (const code of this.keys) {
@@ -141,7 +153,7 @@ export class InputController {
 
   /** Trigger state for one input sample. */
   sampleFire(): boolean {
-    const fire = !this.fireBlocked && (this.fireHeld || this.fireLatched);
+    const fire = !this.fireBlocked && (this.fireHeld || this.fireLatched || this.touchFire);
     this.fireLatched = false;
     return fire;
   }
@@ -157,10 +169,40 @@ export class InputController {
     return true;
   }
 
-  /** Quiet walk (Shift) held. */
+  /** Quiet walk (Shift) held, or the move stick pushed only part way. */
   walkHeld(): boolean {
     for (const k of WALK_KEYS) if (this.keys.has(k)) return true;
+    if (this.touchMove) {
+      const len = Math.hypot(this.touchMove.x, this.touchMove.y);
+      return len > 0 && len < TOUCH_WALK_BELOW;
+    }
     return false;
+  }
+
+  /** Move stick: x, y in -1..1 (screen axes), null when released. */
+  setTouchMove(v: { x: number; y: number } | null): void {
+    this.touchMove = v;
+  }
+
+  /** Aim stick: direction in radians (screen axes = world axes) and trigger; null aim when released. */
+  setTouchAim(angle: number | null, fire: boolean): void {
+    this.touchAim = angle;
+    this.touchFire = angle !== null && fire;
+  }
+
+  /** Aim set by the touch stick, overriding the mouse while held. */
+  get touchAimAngle(): number | null {
+    return this.touchAim;
+  }
+
+  /** Heal button: same path as keys 3 / 4 (prediction included). */
+  triggerHeal(kind: HealKind): void {
+    this.actions.heal(kind);
+  }
+
+    /** Roll button (same buffering as Space). */
+  pressRoll(): void {
+    this.rollSamplesLeft = ROLL.BUFFER_SAMPLES;
   }
 
   /**
@@ -193,6 +235,9 @@ export class InputController {
 
   private releaseAll() {
     this.keys.clear();
+    this.touchMove = null;
+    this.touchAim = null;
+    this.touchFire = false;
     this.fireHeld = false;
     this.fireLatched = false;
     this.rollSamplesLeft = 0;
@@ -276,6 +321,8 @@ export class InputController {
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    // Fingers drive the touch sticks; only a mouse or pen aims by position.
+    if (e.pointerType === "touch") return;
     const rect = this.canvas.getBoundingClientRect();
     this.mouseX = e.clientX - rect.left;
     this.mouseY = e.clientY - rect.top;
@@ -290,6 +337,8 @@ export class InputController {
       this.canvas.focus({ preventScroll: true });
       if (this.env.doc.activeElement === active && active && isTypingTarget(active)) active.blur?.();
     }
+    // A tap on the open canvas (outside the sticks) neither aims nor fires.
+    if (e.pointerType === "touch") return;
     // Shift+click starts a text/link selection in some browsers; walking while shooting is normal.
     if (e.shiftKey) e.preventDefault();
     if (e.button !== 0 || this.fireBlocked) return;
