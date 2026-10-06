@@ -77,6 +77,12 @@ const mapStub = (containers: ContainerSpot[] = [], extracts: MapData["extracts"]
 describe("buildHudSelf (slots → summary)", () => {
   const me = { alive: true, hp: 80, diedAt: 0 };
 
+  it("shows a predicted weapon switch before the server confirms it", () => {
+    const self = selfWith({ w1: inv("pistol", { mag: 7 }), w2: inv("shotgun", { mag: 3 }) }, { active: "w1" });
+    assert.equal(buildHudSelf({ me, self, clockMs: 0 }).active, 0);
+    assert.equal(buildHudSelf({ me, self, clockMs: 0, activeSlot: "w2" }).active, 1);
+  });
+
   it("derives weapons, ammo, meds and armor from the slot map", () => {
     const self = selfWith({
       w1: inv("pistol", { mag: 7, flags: ITEM_FLAG.FREE }),

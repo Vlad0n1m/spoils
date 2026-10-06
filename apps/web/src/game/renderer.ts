@@ -129,6 +129,8 @@ const SNAP_DIST = 96;
 /** Time constant for gliding away small prediction errors. */
 const CORRECTION_TAU_MS = 90;
 const HUD_INTERVAL_MS = 33;
+/** A predicted weapon switch the server has not echoed by then is dropped (it was refused). */
+const SWITCH_PREDICT_MS = 1500;
 const PING_INTERVAL_MS = 2000;
 const KILL_FEED_MAX = 5;
 const KILL_FEED_TTL_MS = 6000;
@@ -687,11 +689,40 @@ export class GameRenderer implements GameRendererApi {
     getGameAudio()?.localThrow();
   }
 
-  /** SWITCH intent; a real switch cancels a running heal on the server, so predict that too. */
+  /**
+   * SWITCH intent, predicted: the HUD card, the gun in hand, the fire rules and the auto-fire range
+   * switch on the tap instead of one round trip later (the server switches instantly too). A real
+   * switch cancels a running heal on the server, so predict that as well.
+   */
   private switchSlot(slot: "w1" | "w2") {
     const self = this.selfState();
     if (!this.sendIntent(C2S.SWITCH, { slot }) || !self) return;
-    if (slot !== self.active && self.slots.get(slot)) this.predictor?.predictHealCancel();
+    if (slot !== self.active && self.slots.get(slot)) {
+      this.predictor?.predictHealCancel();
+      this.predSlot = { slot, at: performance.now() };
+    }
+  }
+
+  /** A predicted switch the server has not confirmed yet (dropped after SWITCH_PREDICT_MS). */
+  private predSlot: { slot: "w1" | "w2"; at: number } | null = null;
+
+  /** The local player's weapon slot: the predicted one until the server agrees (or it times out). */
+  private activeSlot(self: SelfState): "w1" | "w2" {
+    const p = this.predSlot;
+    if (!p) return self.active as "w1" | "w2";
+    if (self.active === p.slot || !self.slots.get(p.slot) || performance.now() - p.at > SWITCH_PREDICT_MS) {
+      this.predSlot = null;
+      return self.active as "w1" | "w2";
+    }
+    return p.slot;
+  }
+
+  /** The local player's weapon id with the predicted switch applied (Player.weapon is the item def). */
+  private ownWeapon(me: { weapon: string } | null): string {
+    const self = this.selfState();
+    if (!self || !this.predSlot) return me?.weapon ?? "";
+    const slot = this.activeSlot(self);
+    return slot === self.active ? (me?.weapon ?? "") : (self.slots.get(slot)?.def ?? me?.weapon ?? "");
   }
 
   private sendPing() {
@@ -1067,14 +1098,15 @@ export class GameRenderer implements GameRendererApi {
   /** Server rules (combat.ts tryFire) on the input just sent: a shot that will leave is shown now. */
   private predictOwnShot(self: SelfState, fire: boolean, rolling: boolean) {
     const me = this.me();
-    const w = me?.weapon && me.weapon in WEAPONS ? (me.weapon as WeaponId) : null;
+    const mw = this.ownWeapon(me);
+    const w = mw && mw in WEAPONS ? (mw as WeaponId) : null;
     const now = performance.now();
     const shot = this.ownShot.tryFire({
       now,
       fire,
       prevFire: this.prevFire,
       def: w ? WEAPONS[w] : null,
-      mag: self.slots.get(self.active)?.mag ?? 0,
+      mag: self.slots.get(this.activeSlot(self))?.mag ?? 0,
       reloading: self.reloadUntil > this.clockNow(now),
       rolling,
     });
@@ -1350,7 +1382,8 @@ export class GameRenderer implements GameRendererApi {
     // Desktop: crosshair cursor over the canvas, the normal one while the full map owns the mouse.
     if (!this.touch && this.cursorCrosshair !== !blocked) this.cursorCrosshair = setCanvasCrosshair(app.canvas, !blocked);
     // A held fire stick re-presses at the fire interval of a semi-auto weapon.
-    const weaponDef = me?.weapon && me.weapon in WEAPONS ? WEAPONS[me.weapon as WeaponId] : null;
+    const ownW = this.ownWeapon(me);
+    const weaponDef = ownW && ownW in WEAPONS ? WEAPONS[ownW as WeaponId] : null;
     if (this.touch) this.input?.setTouchRepeatMs(weaponDef && !weaponDef.auto ? weaponDef.fireIntervalMs : 0);
 
     // Fixed-rate input loop, only while the player can act. Bursts are capped so a hidden tab
@@ -1508,7 +1541,7 @@ export class GameRenderer implements GameRendererApi {
         v.setColor(p.color);
         v.setSkin(p.skin ?? 0);
         v.setNickname(p.nickname);
-        v.setWeapon(p.weapon, now);
+        v.setWeapon(this.ownWeapon(p), now);
         v.setBackpack(p.bp);
         if (rec) this.recEnt(rec, id, p, pos.x, pos.y, aimNow, 1, act, false);
         continue;
@@ -1981,8 +2014,9 @@ export class GameRenderer implements GameRendererApi {
    */
   private autoFireLock(angle: number): AutoFireCandidate | null {
     const me = this.me();
-    if (!me?.alive || !(me.weapon in WEAPONS)) return null;
-    const range = WEAPONS[me.weapon as WeaponId].range;
+    const ownW = this.ownWeapon(me);
+    if (!me?.alive || !(ownW in WEAPONS)) return null;
+    const range = WEAPONS[ownW as WeaponId].range;
     const p = this.predictor;
     const o = p?.isInitialized ? { x: p.x, y: p.y } : this.selfRender;
     if (!o) return null;
@@ -2032,7 +2066,9 @@ export class GameRenderer implements GameRendererApi {
     while (this.killFeed.length && now - this.killFeed[0]!.receivedAt > KILL_FEED_TTL_MS) this.killFeed.shift();
     while (this.xpGains.length && now - this.xpGains[0]!.receivedAt > XP_GAIN_SHOW_MS) this.xpGains.shift();
     const p = this.predictor;
+    const selfNow = this.selfState();
     let snapshot: HudSnapshot = buildHud({
+      activeSlot: selfNow && this.predSlot ? this.activeSlot(selfNow) : null,
       state,
       sessionId: this.selfId,
       selfKey: this.selfKey(),

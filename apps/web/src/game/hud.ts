@@ -194,15 +194,17 @@ export function searchOpenMs(key: string, map: Pick<MapData, "containers"> | nul
 export interface HudSelfInput {
   me: Pick<Player, "alive" | "hp" | "diedAt"> | null;
   self: HudSelfState;
+  /** The client's predicted weapon slot right after a switch (before the server confirms it). */
+  activeSlot?: "w1" | "w2" | null;
   clockMs: number;
   move?: HudMovement | null;
   map?: Pick<MapData, "containers"> | null;
   state?: Pick<BattleState, "corpses"> | null;
 }
 
-export function buildHudSelf({ me, self, clockMs, move = null, map = null, state = null }: HudSelfInput): HudSelf {
+export function buildHudSelf({ me, self, clockMs, move = null, map = null, state = null, activeSlot = null }: HudSelfInput): HudSelf {
   const s = self.slots;
-  const active: 0 | 1 = self.active === "w2" ? 1 : 0;
+  const active: 0 | 1 = (activeSlot ?? self.active) === "w2" ? 1 : 0;
   const slots: [HudSlot, HudSlot] = [hudSlot(s.get("w1")), hudSlot(s.get("w2"))];
   const activeW = slots[active].weapon;
 
@@ -430,6 +432,8 @@ export interface HudInput {
   known?: Pick<KnownEmpty, "container" | "corpse"> | null;
   /** The local player's running objective channel (objectives.ts): replaces the F hint. */
   channel?: "unlock" | "crack" | null;
+  /** Predicted weapon slot (buildHudSelf). */
+  activeSlot?: "w1" | "w2" | null;
 }
 
 /** The bottom hint while an unlock / crack channel runs (the server breaks it on damage or moving). */
@@ -451,11 +455,12 @@ function objectivesOf(state: BattleState, map: MapData | null, priv: SelfState |
 
 export function buildHud({
   state, sessionId, selfKey, selfPos, clockMs, killFeed, killTally, pingMs, idx = null, map = null, move = null, known = null, channel = null,
+  activeSlot = null,
 }: HudInput): HudSnapshot {
   const me = state.players.get(sessionId) ?? null;
   const priv = selfKey ? (state.self.get(selfKey) ?? null) : null;
   // Before the public entry arrives (join) there is nothing to show yet: the loader stays up.
-  const self = priv && (me || priv.extractedAt > 0) ? buildHudSelf({ me, self: priv, clockMs, move, map, state }) : null;
+  const self = priv && (me || priv.extractedAt > 0) ? buildHudSelf({ me, self: priv, clockMs, move, map, state, activeSlot }) : null;
   const onMap = !!self && self.alive && self.extractedAt === 0;
   const mask = self?.extractMask ?? 0xff;
 
