@@ -16,4 +16,10 @@ export interface SeekerDto {
   reward: string;
   /** The last mainnet check failed; the fields above are the previous answer (if any). */
   unavailable: boolean;
+  /** The wallet held SKR (any amount) at the last check: the Seeker skin is owned while it does. */
+  skr: boolean;
+  /** Cosmetic id of the Seeker skin (@extract/shared SEEKER_SKIN). */
+  skin: string;
+  /** The account owns the Seeker skin now (frame claim, or SKR held). */
+  skinOwned: boolean;
 }

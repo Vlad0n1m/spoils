@@ -11,6 +11,8 @@
 
 export const SPRITE_NAMES = [
   "player",
+  // Seeker skin (Player.skin 2): a recolour of player.png (scripts/recolor-seeker-skin.py).
+  "player_seeker",
   "pistol",
   "rifle",
   "shotgun",

@@ -1471,6 +1471,12 @@ export interface CosmeticDef {
 
 /** The Seeker perk's one-time cosmetic (grant "seeker"). */
 export const SEEKER_FRAME = "f-seeker";
+/**
+ * The Seeker-exclusive character skin (grant "seeker", pass.ts SKIN_CODES 2): owned with the Seeker
+ * frame claim (one per Seeker Genesis Token mint), or while the linked wallet holds any SKR (apps/web
+ * lib/seeker). Drawn in the raid for everyone; a look only.
+ */
+export const SEEKER_SKIN = "s-seeker";
 
 const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "t-scavenger", kind: "title", name: "Scavenger" },
@@ -1527,6 +1533,8 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   // Seeker perk (apps/web lib/seeker, GAME_DESIGN §18g): a wallet holding a Seeker Genesis Token claims
   // this frame once (one claim per SGT mint, so one per Seeker phone). A look only: no power, no currency.
   { id: SEEKER_FRAME, kind: "frame", name: "Seeker Genesis", hex: "#19fb9b", style: "glow", grant: "seeker" },
+  // Seeker skin (SEEKER_SKIN): a Seeker Genesis Token claim or SKR in the linked wallet. A look only.
+  { id: SEEKER_SKIN, kind: "skin", name: "Seeker", hex: "#19fb9b", grant: "seeker" },
 ];
 
 /** Every cosmetic by id. */
