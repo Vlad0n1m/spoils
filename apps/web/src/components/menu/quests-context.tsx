@@ -8,7 +8,8 @@
  * colour, badge frame). A mark reward reached since the last look is toasted once.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { MARK_REWARDS, type WearableKind, type EquippedCosmetics, type QuestsDto } from "@extract/shared";
+import { MARK_REWARDS, SEEKER_SKIN, type WearableKind, type EquippedCosmetics, type QuestsDto } from "@extract/shared";
+import { useSeeker } from "@/components/seeker/seeker-store";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { cosmeticLabel } from "@/lib/lobby/levels";
 import { playUi } from "@/game/audio/ui-sounds";
@@ -116,6 +117,18 @@ export function QuestsProvider({ active, children }: { active: boolean; children
     if (!userKey || !active || !visible) return;
     void reload();
   }, [userKey, active, visible, reload]);
+
+  // The Seeker skin comes and goes with the Seeker check (GET /api/seeker grants or takes it back):
+  // reload the owned list when that answer disagrees with it, once per answer.
+  const seeker = useSeeker();
+  const skinOwned = seeker.status === "ready" && seeker.userId === userKey ? (seeker.data?.skinOwned ?? null) : null;
+  const skinSynced = useRef<boolean | null>(null);
+  const hasSkin = data ? (data.granted ?? []).includes(SEEKER_SKIN) : null;
+  useEffect(() => {
+    if (skinOwned === null || hasSkin === null || skinOwned === hasSkin || skinSynced.current === skinOwned) return;
+    skinSynced.current = skinOwned;
+    void reload();
+  }, [skinOwned, hasSkin, reload]);
 
   // New tasks at 00:00 UTC (a little after, so the server's day has turned).
   const resetAt = data?.resetAt ?? null;

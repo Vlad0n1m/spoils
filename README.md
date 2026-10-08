@@ -136,12 +136,20 @@ and checks the program, the Config and the signer's balance before each pass. Co
 - **Starter kit for SOL** — a plain SOL transfer to the treasury with a `spoils:kit:<op>` memo; the kit is granted
   after confirmation.
 
-### 5. Seeker Genesis Token perk (mainnet read)
+### 5. Seeker Genesis Token perk and SKR holders (mainnet read)
 
 The game reads the linked wallet on **mainnet** for a Seeker Genesis Token (a Token-2022 member of the SGT group)
 and gives Seeker owners a cosmetic badge in the lobby, party and leaderboards plus a one-time Genesis frame. One
-claim per SGT mint (an SGT moved to another wallet cannot claim again); cosmetic only, no gameplay advantage. Code:
-[`apps/web/src/lib/seeker`](apps/web/src/lib/seeker).
+claim per SGT mint (an SGT moved to another wallet cannot claim again); cosmetic only, no gameplay advantage.
+
+**Seeker skin.** An exclusive character skin (a dark raider with Seeker-green gloves and visor) that other players
+see in the raid too. It is free: it comes with the frame claim, or the same read-only check finds **any SKR**
+(Solana Mobile's token: classic SPL Token program, 6 decimals) in the linked wallet. The SGT way is permanent and
+keeps the one-claim-per-mint rule; the SKR way lasts while the wallet holds SKR (cached and re-checked with the SGT
+check, every few hours or on "Check again"). The game never builds a transaction for it and takes no payment. If
+mainnet does not answer, nothing is granted or taken away. Code:
+[`apps/web/src/lib/seeker`](apps/web/src/lib/seeker) (`skr.ts`: the SKR read), art: `scripts/recolor-seeker-skin.py`,
+migration `019_seeker_skin.sql`.
 
 ### 6. The SPOILS token — iDos Games edition
 
@@ -181,6 +189,7 @@ Mainnet:
 |---|---|
 | SPOILS token (iDos edition) | [`2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos`](https://explorer.solana.com/address/2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos) |
 | Seeker Genesis Token check | read-only, no program of ours |
+| SKR token (Solana Mobile), Seeker skin check | [`SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3`](https://explorer.solana.com/address/SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3) — read-only balance check, no transactions |
 
 IDLs: [`programs/idl`](programs/idl).
 
@@ -261,7 +270,7 @@ Deploy, env, admin and the operator commands: [`docs/OPERATIONS.md`](docs/OPERAT
 | [`apps/web/src/lib/onchain`](apps/web/src/lib/onchain) | mint / export / import, market transactions, submit guard |
 | [`apps/web/src/lib/chain`](apps/web/src/lib/chain) | event queue and worker for `spoils_events` |
 | [`apps/web/src/lib/wallet`](apps/web/src/lib/wallet) | Sign-In with Solana, wallet link |
-| [`apps/web/src/lib/seeker`](apps/web/src/lib/seeker) | Seeker Genesis Token check and perk |
+| [`apps/web/src/lib/seeker`](apps/web/src/lib/seeker) | Seeker Genesis Token and SKR checks, the Seeker perk and skin |
 | [`apps/web/src/lib/idos`](apps/web/src/lib/idos) | iDos edition: SSO bridge, SPOILS token shop |
 | [`apps/game-server`](apps/game-server) | Colyseus authoritative server, world clock, simulation |
 | [`apps/web`](apps/web) | Next.js site, settlement, economy, PixiJS battle client |

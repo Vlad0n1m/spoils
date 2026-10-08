@@ -2,11 +2,8 @@
 
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { ALPHA_SKIN } from "@extract/shared";
+import { skinArt } from "@/lib/lobby/skin-art";
 import { FallbackImg } from "./fallback-img";
-
-/** Alpha Veteran hero art (art/lobby.json hero_alpha). */
-const ALPHA_HERO_ART = "/lobby/hero_alpha.png";
 
 /** Lobby background art of step S10 (LobbyBackdrop); it has the extract ring painted on its pad. */
 const BG_ART = "/lobby/bg.webp";
@@ -87,9 +84,9 @@ export function useUnderHero(el: React.RefObject<HTMLElement | null>): void {
  */
 export function HeroStage({ armor, skin = null, className }: { armor: 0 | 1 | 2 | 3; skin?: string | null; className?: string }) {
   const bgArt = useArtLoaded(BG_ART);
-  // Alpha Veteran skin (Alpha Pass tier 8): its own art, whatever the armour; the armour art until it loads.
-  const alpha = skin === ALPHA_SKIN;
-  const src = alpha ? ALPHA_HERO_ART : `/lobby/hero_${armor}.png`;
+  // A worn skin (Alpha Veteran, Seeker) has its own art, whatever the armour; the armour art until it loads.
+  const skinSrc = skinArt(skin);
+  const src = skinSrc ?? `/lobby/hero_${armor}.png`;
   return (
     <div
       className={clsx(
@@ -114,7 +111,7 @@ export function HeroStage({ armor, skin = null, className }: { armor: 0 | 1 | 2 
           <FallbackImg
             key={src}
             src={src}
-            fallback={alpha ? `/lobby/hero_${armor}.png` : "/sprites/player.png"}
+            fallback={skinSrc ? `/lobby/hero_${armor}.png` : "/sprites/player.png"}
             className="h-full max-h-full w-auto object-contain drop-shadow-[0_8px_0_rgba(0,0,0,0.4)]"
             fallbackClassName="!h-[60%] -rotate-12 [filter:drop-shadow(0_6px_0_#000)]"
           />

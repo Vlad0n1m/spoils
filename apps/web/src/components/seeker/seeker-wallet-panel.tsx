@@ -2,7 +2,8 @@
 
 import { useEffect } from "react";
 import clsx from "clsx";
-import { cosmeticDef } from "@extract/shared";
+import { SEEKER_SKIN, cosmeticDef } from "@extract/shared";
+import { skinArt } from "@/lib/lobby/skin-art";
 import { shortAddress } from "@/lib/wallet/siws";
 import { SeekerBadge } from "./seeker-badge";
 import { claimSeeker, loadSeeker, refreshSeeker, useSeeker } from "./seeker-store";
@@ -19,6 +20,36 @@ function checkedAgo(iso: string | null): string {
   if (m < 1) return "Checked just now";
   if (m < 60) return `Checked ${m} min ago`;
   return `Checked ${Math.round(m / 60)} h ago`;
+}
+
+/**
+ * The Seeker skin's line on the wallet card: unlocked (and how long it lasts when it rests on SKR),
+ * or who gets it.
+ */
+function SeekerSkinRow({ owned, viaSkr, claimable }: { owned: boolean; viaSkr: boolean; claimable: boolean }) {
+  return (
+    <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={skinArt(SEEKER_SKIN)!}
+        alt=""
+        className={clsx("h-12 w-12 shrink-0 rounded-xl border-2 border-black object-cover object-top", !owned && "opacity-75 saturate-[.35]")}
+      />
+      <p className="font-body text-sm leading-snug text-white/75">
+        {owned ? (
+          <>
+            <span className="font-semibold text-[#8dffc9]">Seeker skin unlocked</span> · wear it in Rewards → Locker
+            {viaSkr ? ". Yours while this wallet holds SKR." : "."}
+          </>
+        ) : (
+          <>
+            <span className="font-semibold text-white/90">Seeker exclusive skin:</span>{" "}
+            {claimable ? "unlocks with the frame claim above." : "own a Seeker or hold SKR in the linked wallet."}
+          </>
+        )}
+      </p>
+    </div>
+  );
 }
 
 /**
@@ -71,7 +102,7 @@ export function SeekerWalletPanel({ userId, linkedAddress }: { userId: string; l
                 disabled={s.busy !== null}
                 onClick={() => void claimSeeker()}
               >
-                {s.busy === "claim" ? "Claiming…" : `Claim the ${frameName} frame`}
+                {s.busy === "claim" ? "Claiming…" : `Claim the ${frameName} frame + skin`}
               </button>
             ) : (
               <p className="font-body text-sm text-white/70">This Seeker&apos;s frame was already claimed on another account.</p>
@@ -99,6 +130,7 @@ export function SeekerWalletPanel({ userId, linkedAddress }: { userId: string; l
           )}
         </>
       )}
+      {d && <SeekerSkinRow owned={d.skinOwned} viaSkr={d.skr && !d.claimed} claimable={verified && d.claimable} />}
       {(s.error || d?.unavailable) && (
         <p role="alert" className="font-body mt-2 text-sm font-semibold text-amber-300/90">
           {s.error ?? "Couldn't reach Solana to check right now. Try again in a minute."}

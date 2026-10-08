@@ -14,6 +14,7 @@ import { cosmeticDef, type WearableKind } from "@extract/shared";
 import type { RewardItem } from "@/lib/lobby/levels";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { playUi } from "@/game/audio/ui-sounds";
+import { skinArt } from "@/lib/lobby/skin-art";
 import { LevelBadge } from "./level-badge";
 import { useQuests } from "./quests-context";
 
@@ -151,7 +152,8 @@ export function RewardArt({ item, nick, level, big }: { item: RewardItem; nick: 
       </span>
     );
   if (item.kind === "frame" && item.id) return <LevelBadge level={level} size="lg" frame={item.id} className={big ? "scale-110" : undefined} />;
-  if (item.kind === "skin") return <Img src="/lobby/hero_alpha.png" alt="Alpha Veteran skin" className="h-full w-full object-cover object-[50%_6%]" />;
+  if (item.kind === "skin")
+    return <Img src={skinArt(item.id) ?? "/lobby/hero_alpha.png"} alt={`${d?.name ?? "Alpha Veteran"} skin`} className="h-full w-full object-cover object-[50%_6%]" />;
   if (item.kind === "badge")
     return <Img src="/lobby/reward_founder.png" alt="Founder badge" className={big ? "h-24 w-24 object-contain" : "h-20 w-20 object-contain"} />;
   if (item.feature === "market") return <Img src="/lobby/reward_market.png" alt="" className="h-20 w-20 object-contain" />;

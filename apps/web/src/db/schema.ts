@@ -212,6 +212,8 @@ export const seekerChecks = pgTable(
   {
     wallet: text("wallet").primaryKey(),
     sgtMint: text("sgt_mint"),
+    /** SKR (base units, text) the wallet held at the check; "0" = none, null = checked before SKR was read. */
+    skrAmount: text("skr_amount"),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
   },
   (t) => ({
@@ -1132,8 +1134,9 @@ export const passUnlocks = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.userId, t.rewardId] }),
     // 'donation': the iDos edition's Supporter / Patron titles (lib/idos/shop.ts, migration 017).
-    // 'seeker': the Seeker Genesis Token frame (lib/seeker, migration 018).
-    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker')`),
+    // 'seeker': the Seeker Genesis Token frame and the Seeker skin (lib/seeker, migration 018).
+    // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 019; removed when it no longer does).
+    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr')`),
   }),
 );
 

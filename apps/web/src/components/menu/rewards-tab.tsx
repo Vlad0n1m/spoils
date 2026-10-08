@@ -11,10 +11,12 @@
  */
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { cosmeticDef, levelProgress, unlockedCosmetics, xpToNext, type QuestsDto, type WearableKind } from "@extract/shared";
+import Link from "next/link";
+import { SEEKER_SKIN, cosmeticDef, levelProgress, unlockedCosmetics, xpToNext, type QuestsDto, type WearableKind } from "@extract/shared";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { markRewardTable, nextReward, rewardTable, type RewardItem } from "@/lib/lobby/levels";
 import { playUi } from "@/game/audio/ui-sounds";
+import { skinArt } from "@/lib/lobby/skin-art";
 import { LevelBadge } from "./level-badge";
 import { useQuests } from "./quests-context";
 import { CardStatus, LockIcon, ProfilePlate, RailStep, RewardCard, TitlePlate, WearButton, type RewardState } from "./reward-art";
@@ -168,7 +170,7 @@ export function RewardsTab({ loading, error }: { loading: React.ReactNode; error
           <Locker owned={owned} data={data} level={level} nick={nick} />
           </div>
           <p className="font-body shrink-0 text-xs leading-snug text-white/75 lg:text-[0.8125rem] short:hidden">
-            Rewards are earned only by playing — they can&apos;t be bought or traded, and they change nothing in a raid.
+            Rewards can&apos;t be bought or traded, and they change nothing in a raid.
           </p>
         </>
       )}
@@ -419,7 +421,7 @@ function LockerRow({
                 ) : (
                   <>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src="/lobby/hero_alpha.png" alt="" className="h-9 w-9 rounded-md border-2 border-black object-cover object-top" />
+                    <img src={skinArt(id) ?? "/lobby/hero_alpha.png"} alt="" className="h-9 w-9 rounded-md border-2 border-black object-cover object-top" />
                     {d.name}
                   </>
                 )}
@@ -428,6 +430,31 @@ function LockerRow({
             );
           })}
         </div>
+      )}
+      {kind === "skin" && <SeekerSkinNote owned={owned.has(SEEKER_SKIN)} />}
+    </div>
+  );
+}
+
+/**
+ * The Seeker skin's line in the locker (lib/seeker): who gets it, and while it is locked a greyed
+ * picture with the way in (the wallet card checks the linked wallet on mainnet).
+ */
+function SeekerSkinNote({ owned }: { owned: boolean }) {
+  return (
+    <div className="mt-1.5 flex items-center gap-2">
+      {!owned && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={skinArt(SEEKER_SKIN)!} alt="" className="h-9 w-9 shrink-0 rounded-md border-2 border-black object-cover object-top opacity-75 saturate-[.35]" />
+      )}
+      <p className="font-body min-w-0 flex-1 text-xs leading-snug text-white/80 lg:text-[0.8125rem]">
+        <span className="font-bold text-[#8dffc9]">Seeker exclusive:</span> own a Seeker or hold SKR.
+        {!owned && " Link that wallet to unlock the Seeker skin."}
+      </p>
+      {!owned && (
+        <Link href="/wallet" className="font-body inline-flex min-h-11 shrink-0 items-center rounded-xl border-[3px] border-black bg-[#1d2333] px-2.5 text-sm font-semibold text-white/90 hover:bg-[#252d43]">
+          Wallet
+        </Link>
       )}
     </div>
   );
