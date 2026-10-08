@@ -10,6 +10,7 @@
   <a href="https://spoils.gg/play"><b>▶ Play now (browser, no wallet needed)</b></a> ·
   <a href="https://spoils.gg/onchain">On-chain items</a> ·
   <a href="https://spoils.gg/economy">On-chain game log</a> ·
+  <a href="https://spoils.gg/spoils.apk">Android APK</a> ·
   Demo video: <i>link coming</i> ·
   Pitch deck: <i>link coming</i>
 </p>
@@ -226,7 +227,7 @@ flowchart LR
 4. [/economy](https://spoils.gg/economy) shows the on-chain record of maps, boss kills and rare extracts with
    explorer links.
 
-Android: the APK (Solana Mobile `webshell`, tested on a Seeker) — link on the submission page.
+Android: [download the APK](https://spoils.gg/spoils.apk) (Solana Mobile `webshell`, tested on a Seeker).
 
 ## Run locally
 
