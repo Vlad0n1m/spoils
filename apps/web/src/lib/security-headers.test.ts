@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { securityHeaders } from "./security-headers.mjs";
+import { apkDownloadHeaders, securityHeaders } from "./security-headers.mjs";
 
 const byKey = (env: Record<string, string | undefined>) =>
   Object.fromEntries(securityHeaders(env).flatMap((r) => r.headers.map((h) => [h.key, h.value])));
@@ -24,5 +24,13 @@ describe("securityHeaders (security audit: the main build sent no security heade
     assert.match(h["Content-Security-Policy"]!, /^frame-ancestors 'self' https:\/\/idosgames\.com/);
     assert.equal(h["X-Content-Type-Options"], "nosniff");
     assert.equal(securityHeaders({ IDOS_BUILD: "1" }).length, 1, "one rule, not two CSPs");
+  });
+
+  it("/spoils.apk downloads as an Android package", () => {
+    const [rule] = apkDownloadHeaders();
+    const h = Object.fromEntries(rule!.headers.map((x) => [x.key, x.value]));
+    assert.equal(rule!.source, "/spoils.apk");
+    assert.equal(h["Content-Type"], "application/vnd.android.package-archive");
+    assert.match(h["Content-Disposition"]!, /^attachment/);
   });
 });

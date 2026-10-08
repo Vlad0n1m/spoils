@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BREAK_CHANCE_ON_DEATH, MATCH, PARTY, RARITY_NAMES, WORLD, type WeaponId } from "@extract/shared";
+import { PlayAnywhere, PlayAnywhereHint } from "@/components/play-anywhere";
 import { Reveal } from "@/components/reveal";
 import { Trailer } from "@/components/trailer";
 import { ALPHA_SHORT, alphaBadge, alphaWipeText } from "@/content/alpha";
@@ -102,35 +103,35 @@ function Hero() {
 
       <LandingNav />
 
-      <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 pb-16 pt-24 text-center">
+      <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 pb-10 pt-24 text-center short:pb-6 short:pt-16">
         <Reveal delay={0}>
           <Link
             href="/alpha"
-            className="mb-4 inline-flex items-center gap-2 rounded-full border-[3px] border-black bg-amber-300 px-4 py-1.5 text-sm font-bold tracking-wide text-black shadow-[0_3px_0_#000] md:text-base"
+            className="mb-4 inline-flex items-center gap-2 short:mb-2 rounded-full border-[3px] border-black bg-amber-300 px-4 py-1.5 text-sm font-bold tracking-wide text-black shadow-[0_3px_0_#000] md:text-base"
           >
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-600" aria-hidden />
             {alphaBadge()}
           </Link>
           <h1
-            className="toon-text text-[clamp(4rem,15vw,11rem)] leading-none tracking-wide text-zooa-lime"
+            className="toon-text text-[clamp(4rem,15vw,11rem)] leading-none short:text-[4.5rem] tracking-wide text-zooa-lime"
             style={{ textShadow: "0 10px 0 #000" }}
           >
             {BRAND.name}
           </h1>
         </Reveal>
-        <Reveal as="p" delay={120} className="toon-text-thin mt-4 text-2xl tracking-wide text-white md:text-3xl">
+        <Reveal as="p" delay={120} className="toon-text-thin mt-4 text-2xl tracking-wide text-white md:text-3xl short:mt-2 short:text-2xl">
           Drop in. Loot up. Get out alive.
         </Reveal>
 
-        <Reveal delay={220} className="relative mt-6 h-[min(46vh,26rem)] w-full max-w-4xl">
+        <Reveal delay={220} className="relative mt-6 h-[min(38vh,24rem)] w-full max-w-4xl short:hidden">
           {/* Extraction circle under the raider */}
           <div
-            className="absolute left-1/2 top-1/2 h-[min(36vh,20rem)] w-[min(36vh,20rem)] -translate-x-1/2 -translate-y-1/2 rounded-full border-[6px] border-dashed border-zooa-lime/80 bg-zooa-lime/10 animate-glow-pulse motion-reduce:animate-none"
+            className="absolute left-1/2 top-1/2 h-[min(30vh,18rem)] w-[min(30vh,18rem)] -translate-x-1/2 -translate-y-1/2 rounded-full border-[6px] border-dashed border-zooa-lime/80 bg-zooa-lime/10 animate-glow-pulse motion-reduce:animate-none"
             aria-hidden
           />
           <Sprite
             name="player"
-            className="absolute left-1/2 top-1/2 h-[min(26vh,14rem)] w-[min(26vh,14rem)] -translate-x-1/2 -translate-y-1/2 -rotate-12"
+            className="absolute left-1/2 top-1/2 h-[min(22vh,13rem)] w-[min(22vh,13rem)] -translate-x-1/2 -translate-y-1/2 -rotate-12"
           />
           <Sprite
             name="chest_legendary"
@@ -158,13 +159,14 @@ function Hero() {
           />
         </Reveal>
 
-        <Reveal delay={340} className="mt-4 flex flex-col items-center gap-4">
+        <Reveal delay={340} className="mt-4 flex flex-col items-center gap-3">
           <Link
             href="/play"
-            className="toon-btn min-h-20 px-12 text-3xl tracking-wide md:min-h-24 md:px-16 md:text-4xl"
+            className="toon-btn min-h-20 px-12 text-3xl tracking-wide md:min-h-24 md:px-16 md:text-4xl short:min-h-16 short:text-3xl"
           >
             <span className="optical-center">Play</span>
           </Link>
+          <PlayAnywhereHint />
           <p className="font-body text-sm font-semibold text-white/80">Alpha test · free to play · no wallet needed · real players only</p>
         </Reveal>
       </div>
@@ -451,6 +453,7 @@ export default function Home() {
   return (
     <div className="min-h-screen bg-[#0a100c] text-white">
       <Hero />
+      <PlayAnywhere />
       <Marquee />
       <TrailerSection />
       <AlphaSection />

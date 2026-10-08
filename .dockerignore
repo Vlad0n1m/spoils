@@ -22,5 +22,8 @@ docs
 programs
 # Android TWA project and signing keys must never enter an image.
 twa
+# APKs (dist-mobile/, a local apps/web/public/spoils.apk): nginx serves the download from the host.
+dist-mobile
+**/*.apk
 **/*.keystore
 **/*.jks

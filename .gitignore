@@ -29,3 +29,6 @@ id.json
 programs/*.json
 # Built Android APKs (webshell debug/release builds)
 dist-mobile/
+# The public APK copy (served by nginx in production, see deploy/nginx/spoils.conf); never in git
+apps/web/public/*.apk
+.gstack/

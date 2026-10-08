@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadEnv } from "dotenv";
 import { editionPublicEnv, isIdosBuildEnv, parseFrameAncestors, wildcardSources } from "./src/lib/edition-frame.mjs";
-import { securityHeaders } from "./src/lib/security-headers.mjs";
+import { apkDownloadHeaders, securityHeaders } from "./src/lib/security-headers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -43,7 +43,7 @@ const nextConfig = {
   // The app never uses next/image: no optimizer endpoint to attack (security audit, sharp/AVIF advisories).
   images: { unoptimized: true },
   async headers() {
-    return securityHeaders(process.env);
+    return [...securityHeaders(process.env), ...apkDownloadHeaders()];
   },
   ...idosEdition,
 };

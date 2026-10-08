@@ -24,3 +24,25 @@ export function securityHeaders(env) {
   }
   return [{ source: "/:path*", headers: [...common, { key: "Content-Security-Policy", value: "frame-ancestors 'self'" }] }];
 }
+
+/**
+ * Android APK at /spoils.apk (landing "Play anywhere", src/components/play-anywhere.tsx). In
+ * production nginx serves the file from the host (deploy/nginx/spoils.conf, `location = /spoils.apk`)
+ * and the request never reaches Next. This rule only covers a copy dropped into the ignored
+ * apps/web/public/spoils.apk (local tests, a host without that nginx block): Android's installer
+ * needs the package MIME type, and the attachment disposition stops a browser from rendering 29 MB
+ * of binary.
+ * @returns {{ source: string; headers: { key: string; value: string }[] }[]}
+ */
+export function apkDownloadHeaders() {
+  return [
+    {
+      source: "/spoils.apk",
+      headers: [
+        { key: "Content-Type", value: "application/vnd.android.package-archive" },
+        { key: "Content-Disposition", value: 'attachment; filename="spoils.apk"' },
+        { key: "Cache-Control", value: "public, max-age=300" },
+      ],
+    },
+  ];
+}

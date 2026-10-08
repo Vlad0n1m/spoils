@@ -329,6 +329,27 @@ address bar. The icons `/icon-512.png` and `/icon-512-maskable.png` (the charact
 `#08070B` background, also listed in `manifest.webmanifest` as `purpose: maskable`) are served from `apps/web/public`.
 The web manifest, the page theme colour, the TWA and the webshell all use `#08070B`.
 
+### Android APK download (`/spoils.apk`)
+
+The landing's "Play anywhere" block links **Download APK** to `/spoils.apk`. The file (about 29 MB) is never committed
+and never enters the web image (`.gitignore`, `.dockerignore`): nginx serves it straight from the host with
+`location = /spoils.apk` in `deploy/nginx/spoils.conf` (`Content-Type: application/vnd.android.package-archive`,
+`Content-Disposition: attachment`). Upload a new build and apply the block (`SPOILS_HOST` = the VPS ssh alias):
+
+```bash
+scp dist-mobile/spoils-0.2.0.apk "$SPOILS_HOST":/tmp/spoils.apk
+ssh "$SPOILS_HOST" 'sudo install -D -m 644 /tmp/spoils.apk /var/www/spoils/spoils.apk && rm /tmp/spoils.apk'
+# Once: copy the `location = /spoils.apk { ... }` block into the live site config (443 server of SPOILS_DOMAIN,
+# before `location /`), then:
+ssh "$SPOILS_HOST" 'sudo nginx -t && sudo systemctl reload nginx'
+curl -sI https://spoils.gg/spoils.apk   # 200, application/vnd.android.package-archive, attachment, ~29 MB
+```
+
+A later APK only needs the first two lines (same URL; `Cache-Control: max-age=300`). Without the nginx block the
+request falls through to Next, which answers 404 unless a copy sits in `apps/web/public/spoils.apk` (ignored; Next then
+sends the same headers, `apkDownloadHeaders` in `apps/web/src/lib/security-headers.mjs`). The iDos edition hides the
+Seeker card: its host does not serve the APK.
+
 ### Что вписывает Влад
 
 Только имена — значения в `.env` на сервере и в менеджере паролей, в репозиторий не попадают.
