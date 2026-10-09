@@ -11,6 +11,7 @@ import { OnChainBlock } from "./on-chain";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
+  alternates: { canonical: "/economy" },
   title: `Economy — ${BRAND.name}`,
   description: `Live numbers of the ${BRAND.name} economy: credits in and out, items in circulation, the lost pool, treasury and market trades.`,
 };

@@ -7,6 +7,7 @@ import { IdosBridge } from "@/components/idos/idos-bridge";
 import { BRAND } from "@/lib/brand";
 import { IDOS_BUILD } from "@/lib/edition";
 import { SITE_URL } from "@/lib/site-url";
+import { INDEXABLE, SEO_DESCRIPTION, SEO_KEYWORDS, SEO_TITLE } from "@/lib/seo";
 
 const luckiestGuy = Luckiest_Guy({
   weight: "400",
@@ -32,13 +33,31 @@ const pixel = Press_Start_2P({
   display: "swap",
 });
 
+const OG_IMAGE = { url: "/og.jpg", width: 1264, height: 848, alt: `${BRAND.name}: top-down PvP extraction shooter` };
+
 export const metadata: Metadata = {
-  title: BRAND.fullName,
-  description: "Top-down extraction shooter — drop in, loot up, get out alive",
+  // Pages without their own title get the search title (the landing); the iDos edition keeps its name.
+  title: IDOS_BUILD ? BRAND.fullName : SEO_TITLE,
+  description: SEO_DESCRIPTION,
+  keywords: SEO_KEYWORDS,
+  applicationName: BRAND.name,
   // Installable fullscreen landscape app (the Android TWA build packs this manifest).
   manifest: "/manifest.webmanifest",
+  icons: { icon: "/icon-192.png", apple: "/icon-192.png" },
+  // The iDos edition is the same game on another host: keep it out of search (robots.ts too).
+  robots: INDEXABLE ? { index: true, follow: true } : { index: false, follow: false },
+  // Search Console ownership via meta tag, when the env names a token (baked in at build).
+  ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
+    ? { verification: { google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION } }
+    : {}),
   // Absolute og:url / og:image only when NEXT_PUBLIC_SITE_URL names the public origin (lib/site-url.ts).
-  ...(SITE_URL ? { metadataBase: SITE_URL } : {}),
+  ...(SITE_URL
+    ? {
+        metadataBase: SITE_URL,
+        openGraph: { type: "website", siteName: BRAND.name, title: SEO_TITLE, description: SEO_DESCRIPTION, images: [OG_IMAGE] },
+        twitter: { card: "summary_large_image", title: SEO_TITLE, description: SEO_DESCRIPTION, images: [OG_IMAGE.url] },
+      }
+    : {}),
 };
 
 /** Phones: no pinch / double-tap zoom (no tap delay on the touch controls), content under the notch. */

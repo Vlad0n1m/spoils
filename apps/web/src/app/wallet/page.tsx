@@ -1,9 +1,12 @@
+import type { Metadata } from "next";
 import { TopBar } from "@/components/top-bar";
 import { WalletPanel } from "@/components/wallet-panel";
 import { WalletLinkSection } from "@/components/wallet/wallet-link-card";
 import { ZooaAmbientBg } from "@/components/zooa-ambient-bg";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { title: "Wallet — SPOILS", robots: { index: false, follow: true } };
 
 /**
  * Wallet: the custodial market balance (WalletPanel) and, below it, the self-custody Solana wallet

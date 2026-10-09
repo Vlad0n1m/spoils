@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { BREAK_CHANCE_ON_DEATH, MATCH, PARTY, RARITY_NAMES, WORLD, type WeaponId } from "@extract/shared";
 import { PlayAnywhere, PlayAnywhereHint } from "@/components/play-anywhere";
@@ -7,6 +8,13 @@ import { ALPHA_SHORT, alphaBadge, alphaWipeText } from "@/content/alpha";
 import { BRAND } from "@/lib/brand";
 import { SOL_ECONOMY } from "@/lib/edition";
 import { rarityHex } from "@/lib/items-ui";
+import { FAQ, SEO_DESCRIPTION, SEO_TITLE, landingJsonLd } from "@/lib/seo";
+import { SITE_URL } from "@/lib/site-url";
+
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+  ...(SITE_URL ? { openGraph: { type: "website", siteName: BRAND.name, title: SEO_TITLE, description: SEO_DESCRIPTION, url: "/", images: [{ url: "/og.jpg", width: 1264, height: 848, alt: `${BRAND.name}: top-down PvP extraction shooter` }] } } : {}),
+};
 
 const S = (name: string) => `/sprites/${name}.png`;
 
@@ -117,6 +125,9 @@ function Hero() {
             style={{ textShadow: "0 10px 0 #000" }}
           >
             {BRAND.name}
+            <span className="font-body mt-3 block text-base font-extrabold uppercase tracking-[0.2em] text-white/85 short:mt-1 short:text-sm md:text-lg" style={{ textShadow: "none", WebkitTextStroke: 0 }}>
+              Free PvP extraction shooter
+            </span>
           </h1>
         </Reveal>
         <Reveal as="p" delay={120} className="toon-text-thin mt-4 text-2xl tracking-wide text-white md:text-3xl short:mt-2 short:text-2xl">
@@ -449,6 +460,29 @@ function SocialSection() {
   );
 }
 
+function FaqSection() {
+  return (
+    <section id="faq" className="bg-[#0d1119] px-4 py-20 md:px-8 md:py-28">
+      <div className="mx-auto max-w-3xl">
+        <Reveal as="h2" className="toon-text text-center text-5xl tracking-wide text-white md:text-6xl">
+          FAQ
+        </Reveal>
+        <div className="mt-10 flex flex-col gap-4">
+          {FAQ.map((f) => (
+            <details key={f.q} className="toon-panel group bg-[#1d2333] p-5 md:p-6">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-xl tracking-wide text-zooa-lime md:text-2xl">
+                <h3>{f.q}</h3>
+                <span className="text-2xl text-white/70 transition-transform group-open:rotate-45" aria-hidden>+</span>
+              </summary>
+              <p className="font-body mt-3 text-base leading-relaxed text-white/80 md:text-lg">{f.a}</p>
+            </details>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function Home() {
   return (
     <div className="min-h-screen bg-[#0a100c] text-white">
@@ -462,7 +496,11 @@ export default function Home() {
       <SocialSection />
       <LootSection />
       <ComingSoon />
+      <FaqSection />
       <Footer />
+      {landingJsonLd().map((ld, i) => (
+        <script key={i} type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld).replace(/</g, "\\u003c") }} />
+      ))}
     </div>
   );
 }

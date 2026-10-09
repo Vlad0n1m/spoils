@@ -9,6 +9,7 @@ const COPY = alphaRulesCopy();
 const DESCRIPTION = `${BRAND.name} ${COPY.description}`;
 
 export const metadata: Metadata = {
+  alternates: { canonical: "/alpha" },
   title: `Alpha rules — ${BRAND.name}`,
   description: DESCRIPTION,
   openGraph: { title: `${BRAND.name} alpha rules`, description: DESCRIPTION, type: "website", siteName: BRAND.name },

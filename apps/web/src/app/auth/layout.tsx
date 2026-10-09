@@ -6,6 +6,7 @@ import { BRAND } from "@/lib/brand";
 export const metadata: Metadata = {
   title: `Account — ${BRAND.name}`,
   description: `Sign in or create a ${BRAND.name} account`,
+  robots: { index: false, follow: true },
 };
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {

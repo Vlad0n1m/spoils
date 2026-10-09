@@ -10,6 +10,7 @@ import { fmtPostDate, parseInline, postAnchor, postTags, sortNewestFirst } from 
 const DESCRIPTION = `What's new in ${BRAND.name}: patch notes, world updates and fixes for ${BRAND.mapName}.`;
 
 export const metadata: Metadata = {
+  alternates: { canonical: "/news" },
   title: `Patch notes — ${BRAND.name}`,
   description: DESCRIPTION,
   openGraph: {

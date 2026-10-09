@@ -4,7 +4,11 @@ import { ZooaAmbientBg } from "@/components/zooa-ambient-bg";
 
 export const dynamic = "force-dynamic";
 
-export const metadata = { title: "On chain" };
+export const metadata = {
+  title: "On chain — SPOILS",
+  description: "SPOILS items on Solana: Metaplex Core items in your wallet, the SOL market escrow and the wallet-paid starter kit.",
+  alternates: { canonical: "/onchain" },
+};
 
 /** SPOILS on Solana: items in your wallet, the SOL market escrow and the wallet-paid starter kit. */
 export default function OnchainPage() {

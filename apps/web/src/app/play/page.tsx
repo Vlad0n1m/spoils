@@ -7,7 +7,8 @@ import { parseLobbyPanel } from "@/lib/lobby/panels";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: `${BRAND.name} — ${BRAND.mapName}`,
+  alternates: { canonical: "/play" },
+  title: `Play ${BRAND.name} — ${BRAND.mapName}, a live PvP extraction map`,
   description: "One always-live map, wiped every 45 minutes. Drop in, loot up, get out alive.",
 };
 
