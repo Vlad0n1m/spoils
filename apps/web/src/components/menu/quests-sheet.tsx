@@ -14,6 +14,7 @@ import { useQuests } from "./quests-context";
 import { RewardsTab } from "./rewards-tab";
 import { fmtInt } from "./xp-bar";
 import { Paged } from "@/components/paged";
+import { SPOILS_SOON_TEXT, SpoilsSoonTag, TradeSpoilsLink } from "@/components/spoils-rewards";
 
 /** "5h 12m", "12m", "<1m" until `at`. */
 export function fmtUntil(at: number, now: number): string {
@@ -120,7 +121,9 @@ function TodayTab({ onRewards }: { onRewards: () => void }) {
   return (
     <Paged gap={10} minCol={300} maxCols={2} label="Task pages">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <p className="font-body text-sm text-white/70">Finish tasks in your raids for bonus XP.</p>
+        <p className="font-body text-sm text-white/70">
+          Finish tasks in your raids for bonus XP. <SpoilsSoonTag className="ml-1 align-middle" />
+        </p>
         <p className="font-body text-xs lg:text-[0.8125rem] font-semibold tabular-nums text-white/70">New tasks in {fmtUntil(data.resetAt, now)}</p>
       </div>
       <ul className="paged-group">
@@ -158,6 +161,9 @@ function TodayTab({ onRewards }: { onRewards: () => void }) {
         <li>Unfinished tasks carry over with their progress. One free swap a day.</li>
         <li>Each task pays {QUEST.XP} XP, up to {QUEST.DAILY_XP_MAX} a day, on top of the daily raid XP limit. No CR, no items.</li>
         <li>Each finished task is a mark toward cosmetic rewards.</li>
+        <li>
+          {SPOILS_SOON_TEXT} <TradeSpoilsLink className="font-bold text-zooa-lime underline-offset-4 hover:underline" />
+        </li>
       </ul>
       </details>
     </Paged>

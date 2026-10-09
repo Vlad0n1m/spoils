@@ -5,21 +5,21 @@
  * sign the victim into the attacker's account (or sign them out). The app's own fetch() calls are
  * same-origin and send `content-type: application/json`, which a form cannot do. checkApiMutation
  * (below, run by middleware.ts on every /api request) covers all other state-changing routes, which
- * matters in the iDos edition, whose session cookie is SameSite=None.
+ * also lets the iDos client (exact shell origins) through.
  */
 
-import { IDOS_SHELL_ORIGINS } from "./edition";
+import { serverShellOrigins } from "./edition";
 
 export type GuardFailure = { status: 403 | 415; error: "cross_site" | "unsupported_media_type" };
 
 /**
- * iDos edition: the game client served from our iDos title subdomains (https://{titleid}.idos.games
- * and its -dev copy, IDOS_SHELL_ORIGINS; empty in the main build) calls this API cross-origin. It
+ * The iDos client: the game served from our iDos Title hosts (https://{titleid}.idos.games and its
+ * -dev copy, from the runtime IDOS_TITLE_IDS; none when unset) calls this API cross-origin. It
  * sends its session in an Authorization header and never a cookie (lib/session.ts), so a request from
  * one of those exact origins is not a CSRF risk; any other foreign origin is still refused. Those
  * subdomains serve only our own uploaded build.
  */
-export function isEditionClientOrigin(origin: string | null, allowed: readonly string[] = IDOS_SHELL_ORIGINS): boolean {
+export function isShellClientOrigin(origin: string | null, allowed: readonly string[] = serverShellOrigins()): boolean {
   return !!origin && allowed.includes(origin);
 }
 
@@ -36,10 +36,10 @@ function hostOf(origin: string): string | null {
 export function checkSameOriginRequest(
   req: Request,
   opts: { json: boolean },
-  clientOrigins: readonly string[] = IDOS_SHELL_ORIGINS,
+  clientOrigins: readonly string[] = serverShellOrigins(),
 ): GuardFailure | null {
   const h = req.headers;
-  if (isEditionClientOrigin(h.get("origin"), clientOrigins)) return opts.json ? jsonOnly(h) : null;
+  if (isShellClientOrigin(h.get("origin"), clientOrigins)) return opts.json ? jsonOnly(h) : null;
   // Fetch metadata (all current browsers): only the page itself ("same-origin") or a direct
   // user action ("none") may call these routes.
   const site = h.get("sec-fetch-site");
@@ -63,12 +63,12 @@ function jsonOnly(h: Headers): GuardFailure | null {
 }
 
 /**
- * CORS answer for the edition's client (isEditionClientOrigin): the headers to add, or null for any
+ * CORS answer for the iDos client (isShellClientOrigin): the headers to add, or null for any
  * other origin (no CORS headers: the browser then blocks the response). No credentials: the client
  * sends its session in the Authorization header.
  */
-export function editionCorsHeaders(origin: string | null, clientOrigins: readonly string[] = IDOS_SHELL_ORIGINS): Record<string, string> | null {
-  if (!isEditionClientOrigin(origin, clientOrigins)) return null;
+export function shellCorsHeaders(origin: string | null, clientOrigins: readonly string[] = serverShellOrigins()): Record<string, string> | null {
+  if (!isShellClientOrigin(origin, clientOrigins)) return null;
   return {
     "Access-Control-Allow-Origin": origin!,
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
@@ -94,21 +94,19 @@ export function isServerToServerApi(pathname: string): boolean {
 }
 
 /**
- * CSRF guard of every state-changing /api route (middleware.ts), in both builds. The main build's
- * SameSite=Lax cookie already stays off cross-site POSTs, but the iDos edition's cookie is
- * SameSite=None (it must work inside the idosgames.com iframe), so any site could otherwise make a
- * signed-in victim buy, list or withdraw with a `<form enctype="text/plain">` whose body parses as
- * JSON. Null when the request may proceed:
+ * CSRF guard of every state-changing /api route (middleware.ts). The SameSite=Lax cookie already
+ * stays off cross-site POSTs; this is the second layer (old browsers, a top-level
+ * `<form enctype="text/plain">` whose body parses as JSON). Null when the request may proceed:
  * - GET/HEAD/OPTIONS and the server-to-server routes pass;
  * - a cross-site or foreign-Origin request is 403 (checkSameOriginRequest); the app's own fetch()
- *   calls, including those of the page inside the iDos iframe, are `sec-fetch-site: same-origin`;
+ *   calls are `sec-fetch-site: same-origin`; the iDos client's exact shell origins pass (Bearer only);
  * - a form body type (urlencoded, multipart, text/plain) is 415, which also covers old browsers that
  *   send neither fetch metadata nor Origin. Bodiless POSTs (no content-type) stay allowed.
  */
 export function checkApiMutation(
   req: Request,
   pathname = new URL(req.url).pathname,
-  clientOrigins: readonly string[] = IDOS_SHELL_ORIGINS,
+  clientOrigins: readonly string[] = serverShellOrigins(),
 ): GuardFailure | null {
   if (!STATE_CHANGING.has(req.method.toUpperCase())) return null;
   if (isServerToServerApi(pathname)) return null;

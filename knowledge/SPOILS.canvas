@@ -33,7 +33,7 @@
   {
    "id": "now",
    "type": "text",
-   "text": "## Как сейчас (09.10)\nДва стека, две БД, урезанная iDos edition ↓",
+   "text": "## Как сейчас (09.10)\nКод одного продукта смержен (один билд, связка аккаунтов, перенос игроков). До переезда на проде: два стека, две БД ↓",
    "x": 0,
    "y": -560,
    "width": 560,
@@ -322,12 +322,12 @@
    "label": "WebView → spoils.gg/play"
   },
   {
-   "id": "shell-idosstack",
+   "id": "shell-nginx",
    "fromNode": "shell",
    "fromSide": "right",
-   "toNode": "idosstack",
+   "toNode": "nginx",
    "toSide": "bottom",
-   "label": "idos.spoils.gg + game-idos"
+   "label": "spoils.gg + game.spoils.gg (Bearer, CORS)"
   },
   {
    "id": "nginx-web",
@@ -394,8 +394,8 @@
    "label": "SGT/SKR чтение"
   },
   {
-   "id": "idosstack-idos",
-   "fromNode": "idosstack",
+   "id": "web-idos",
+   "fromNode": "web",
    "fromSide": "bottom",
    "toNode": "idos",
    "toSide": "top",
@@ -473,6 +473,14 @@
    "toNode": "idospool",
    "toSide": "left",
    "label": "квесты → SPOILS"
+  },
+  {
+   "id": "idosstack-nginx",
+   "fromNode": "nginx",
+   "fromSide": "right",
+   "toNode": "idosstack",
+   "toSide": "top",
+   "label": "idos.* → 301 / прокси на main (переход)"
   }
  ]
 }

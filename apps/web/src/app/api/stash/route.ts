@@ -6,7 +6,6 @@ import { STARTER_KIT } from "@extract/shared";
 import { apiError, caller, json, marketConfig, registeredOnly } from "@/lib/lobby/route-helpers";
 import type { StashMoneyDto, StashResponse } from "@/lib/lobby/api-types";
 import { stashResponse } from "@/lib/lobby/stash-response";
-import { SOL_ECONOMY } from "@/lib/edition";
 import { sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +37,7 @@ export async function GET() {
   if (!stash) return apiError(401, "no_user", "Your account no longer exists. Sign in again.");
   const [autosellMult, money] = await Promise.all([
     getNumberParam(db, PARAM.AUTOSELL_MULT),
-    SOL_ECONOMY ? stashMoney(c.userId) : Promise.resolve(null),
+    stashMoney(c.userId),
   ]);
   return json<StashResponse>(stashResponse(stash, autosellMult, money, marketConfig()));
 }

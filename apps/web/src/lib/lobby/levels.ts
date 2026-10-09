@@ -14,7 +14,6 @@ import {
   itemDef,
   type CosmeticKind,
 } from "@extract/shared";
-import { EDITION_UI } from "../edition";
 
 /** Level badge colour (spec §6.2): 1–4 grey, 5–9 lime, 10–14 blue, 15–19 violet, 20+ gold. */
 export function levelColor(level: number): string {
@@ -68,11 +67,11 @@ export function cosmeticItem(id: string): RewardItem | null {
 
 /**
  * Level that unlocks market selling, as the reward lines show it: MARKET.SELL_UNLOCK_LEVEL wherever a
- * build has the player market (both builds now: it runs on CR, lib/edition.ts EDITION_UI.market),
+ * build has the player market (every client: it runs on CR),
  * null for a build without one, so no level promises "Market selling unlocked" there. A level passed
  * by the caller (the server's demo rule, from /api/stash) wins; `undefined` means "use this default".
  */
-export function defaultSellUnlockLevel(market: boolean = EDITION_UI.market): number | null {
+export function defaultSellUnlockLevel(market: boolean = true): number | null {
   return market ? MARKET.SELL_UNLOCK_LEVEL : null;
 }
 

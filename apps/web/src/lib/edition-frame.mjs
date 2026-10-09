@@ -1,42 +1,22 @@
 /**
- * iDos Games edition: the build-time part (docs/IDOS_EDITION.md §3.1). Plain JS so that
- * next.config.mjs can import it at build time; lib/edition.ts re-exports it with types for the app
- * and the tests. Everything here is a no-op unless IDOS_BUILD=1 (or NEXT_PUBLIC_IDOS_BUILD=1):
- * the main build gets no extra headers and no extra env.
+ * iDos Games embedding (docs/IDOS_EDITION.md): one product, one build. The main server always supports
+ * the iDos client (deploy/idos-shell, served from https://{titleid}.idos.games) and the idosgames.com
+ * page around it. Everything here is read from the RUNTIME env (IDOS_TITLE_IDS, IDOS_FRAME_ANCESTORS):
+ * middleware.ts calls it per request, so a new Title id needs a restart, never a rebuild. Plain JS so
+ * that next.config.mjs and the tests can import it; lib/edition.ts re-exports it with types.
  */
 
 /**
- * "1" or "true" (any case, trimmed) is on; anything else, unset or empty is off.
- * @param {string | undefined | null} v
- * @returns {boolean}
- */
-export function flagOn(v) {
-  const t = (v ?? "").trim().toLowerCase();
-  return t === "1" || t === "true";
-}
-
-/**
- * Whether this is the iDos Games edition build. Read at build time by next.config.mjs.
- * @param {Record<string, string | undefined>} env
- * @returns {boolean}
- */
-export function isIdosBuildEnv(env) {
-  return flagOn(env.IDOS_BUILD) || flagOn(env.NEXT_PUBLIC_IDOS_BUILD);
-}
-
-/**
- * Sites allowed to frame the edition by default: idosgames.com and its www host only. The iDos
- * shell of our title lives at `https://<titleid>.idos.games`; add that exact origin through
- * IDOS_FRAME_ANCESTORS once the Title exists. Never `https://*.idos.games` by default: every
- * publisher uploads their own static build there, so a wildcard would let any other title frame the
- * signed-in edition (same partitioned cookie) and clickjack its buy and list buttons.
+ * Sites always allowed to frame our pages: idosgames.com and its www host (the Title page there
+ * frames the iDos shell). Never `https://*.idos.games` by default: every publisher uploads their own
+ * static build there, so a wildcard would let any other title frame spoils.gg and clickjack it.
  * @type {readonly string[]}
  */
 export const DEFAULT_IDOS_FRAME_ANCESTORS = Object.freeze(["https://idosgames.com", "https://www.idosgames.com"]);
 
 /**
  * Wildcard sources (`https://*.host`) of a list: allowed only when IDOS_FRAME_ANCESTORS names them
- * on purpose; next.config.mjs warns at build time.
+ * on purpose.
  * @param {readonly string[]} sources
  * @returns {string[]}
  */
@@ -46,7 +26,7 @@ export function wildcardSources(sources) {
 
 /** https origin, optionally with one leading `*.` wildcard label and a port; no path. */
 const HTTPS_SOURCE = /^https:\/\/(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/;
-/** Plain http is accepted only for a local test page that frames a local edition. */
+/** Plain http is accepted only for a local test page that frames a local server. */
 const LOCAL_SOURCE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/;
 
 /**
@@ -94,8 +74,8 @@ const TITLE_ID = /^[A-Z0-9]{8}(-DEV)?$/;
 
 /**
  * IDOS_TITLE_IDS: the iDos Titles whose shell may sign players in, separated by spaces or commas,
- * e.g. "ABCD1234" (prod) or "ABCD1234-DEV" (the DEV sandbox) or both. Uppercased; anything else is
- * dropped. Empty → [] (the iDos sign-in bridge stays off).
+ * e.g. "8YECHSD4" (prod) or "8YECHSD4-DEV" (the DEV sandbox) or both. Uppercased; anything else is
+ * dropped. Empty → [] (the iDos bridge, /api/idos/*, stays off).
  * @param {string | undefined | null} raw
  * @returns {string[]}
  */
@@ -111,8 +91,7 @@ export function parseIdosTitleIds(raw) {
 
 /**
  * Where iDos hosts a Title's static build (its shell): `https://{titleid}.idos.games`, the DEV copy at
- * `https://{titleid}-dev.idos.games` (lowercase: hostnames are case-insensitive and that is how the
- * platform's game host spells them).
+ * `https://{titleid}-dev.idos.games` (lowercase: that is how the platform's game host spells them).
  * @param {string} titleId
  * @returns {string}
  */
@@ -121,9 +100,8 @@ export function titleShellOrigin(titleId) {
 }
 
 /**
- * Shell origins of IDOS_TITLE_IDS: the only parents the edition accepts an iDos session from
- * (components/idos/idos-bridge.tsx), and frame-ancestors next to the defaults when
- * IDOS_FRAME_ANCESTORS is unset.
+ * Shell origins of IDOS_TITLE_IDS: the only foreign origins that get CORS and may call the API with a
+ * Bearer session (request-guard.ts), and frame-ancestors next to the defaults.
  * @param {Record<string, string | undefined>} env
  * @returns {string[]}
  */
@@ -132,35 +110,13 @@ export function idosShellOrigins(env) {
 }
 
 /**
- * The edition's frame-ancestors rule (security-headers.mjs adds the common headers). Main build: none.
- * Edition: a CSP that only sets frame-ancestors (it restricts nothing else). No X-Frame-Options is
- * sent: browsers that know frame-ancestors ignore it, and DENY/SAMEORIGIN would block old ones.
+ * frame-ancestors sources of the running server: IDOS_FRAME_ANCESTORS when set, else idosgames.com,
+ * www.idosgames.com and the exact shell origins of IDOS_TITLE_IDS (never a wildcard).
  * @param {Record<string, string | undefined>} env
- * @returns {{ source: string; headers: { key: string; value: string }[] }[]}
+ * @returns {string[]}
  */
-export function editionHeaders(env) {
-  if (!isIdosBuildEnv(env)) return [];
+export function frameAncestorSources(env) {
   const { sources, usedDefault } = parseFrameAncestors(env.IDOS_FRAME_ANCESTORS);
-  // No explicit list: the defaults plus the exact shell origins of our own Titles (never a wildcard).
   if (usedDefault) for (const o of idosShellOrigins(env)) if (!sources.includes(o)) sources.push(o);
-  return [
-    {
-      source: "/:path*",
-      headers: [{ key: "Content-Security-Policy", value: frameAncestorsDirective(sources) }],
-    },
-  ];
-}
-
-/**
- * next.config `env`: the flag inlined into the client and the server bundles, plus the shell origins of
- * IDOS_TITLE_IDS (NEXT_PUBLIC_IDOS_SHELL_ORIGINS, space-separated) when set. Main build: {}.
- * @param {Record<string, string | undefined>} env
- * @returns {Record<string, string>}
- */
-export function editionPublicEnv(env) {
-  if (!isIdosBuildEnv(env)) return {};
-  const shells = idosShellOrigins(env);
-  return shells.length > 0
-    ? { NEXT_PUBLIC_IDOS_BUILD: "1", NEXT_PUBLIC_IDOS_SHELL_ORIGINS: shells.join(" ") }
-    : { NEXT_PUBLIC_IDOS_BUILD: "1" };
+  return sources;
 }

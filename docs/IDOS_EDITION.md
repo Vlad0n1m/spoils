@@ -1,4 +1,60 @@
-# SPOILS — iDos Games edition
+# SPOILS на iDos Games — один продукт
+
+## 0. Состояние на 09.10.2026: один билд, один сервер
+
+Решение Влада 09.10: одна версия продукта везде — spoils.gg, Android (APK/TWA) и страница iDos
+(`idosgames.com/app/8YECHSD4`). Отдельного «iDos-издания» больше нет. Разделы 1–10 ниже — история
+сборки издания (05.10), их флаг `IDOS_BUILD` и отдельный стек больше не действуют.
+
+**Что изменилось в коде**
+
+- Флага сборки нет. `IDOS_BUILD` / `NEXT_PUBLIC_IDOS_BUILD` удалены из `apps/web` (`lib/edition.ts`,
+  `edition-frame.mjs`, `session.ts`, `request-guard.ts`, `middleware.ts`, `next.config.mjs`, Dockerfile).
+  SOL-экономика, кошелёк, `/economy`, `/onchain`, стартовый набор, налог в казну, NPC-лоты в сиде,
+  блок Seeker и надпись «iDos Games edition» — одинаковые для всех клиентов.
+- Встраивание включено всегда и настраивается **в рантайме** (перезапуск web, без пересборки):
+  - `IDOS_TITLE_IDS` (например `8YECHSD4 8YECHSD4-DEV`) → CORS и Bearer-сессии только для точных
+    origin `https://8yechsd4.idos.games` и `https://8yechsd4-dev.idos.games`, `/api/idos/*`
+    (вход через iDos, магазин SPOILS). Без переменной `/api/idos/*` отвечает 404.
+  - `Content-Security-Policy: frame-ancestors 'self' https://idosgames.com https://www.idosgames.com
+    <оболочки тайтлов>` ставит `middleware.ts` на каждую страницу. `IDOS_FRAME_ANCESTORS` заменяет список.
+  - Cookie spoils.gg остаётся `SameSite=Lax`. Оболочка iDos ходит с `Authorization: Bearer <seal>`
+    (та же iron-session печать). Проверки Origin/CSRF (`checkApiMutation`) не ослаблены.
+- Контекст «внутри iDos» только на клиенте: оболочка собирается с `NEXT_PUBLIC_SPOILS_SHELL=idos`
+  (или страница во фрейме idosgames.com / `*.idos.games`). Там вместо «Connect wallet» —
+  «Open on spoils.gg to connect a wallet» (iDos блокирует хосты кошельков). Вкладка SPOILS-магазина
+  видна только при живой сессии iDos SDK (как раньше).
+- Старый мост через iframe (`components/idos/idos-bridge.tsx`) удалён: оболочка сама собирает лобби
+  и шлёт `POST /api/idos/session`.
+- Связка аккаунтов: `POST /api/account/link-code` (код 8 символов, 10 минут, одноразовый) и
+  `POST /api/account/link {code, confirm?}`; без входа код логинит в аккаунт кода, при входе в другой
+  аккаунт — превью и слияние в аккаунт с бо́льшим XP (миграция `020_account_link.sql`,
+  `lib/account/*`). iDos-аккаунт может добавить email-вход (`POST /api/account/email`).
+- Анонс «$SPOILS rewards are coming»: карточка в лобби, пост в News, строка на лендинге, метка в
+  квестах, кнопка «Sell / trade SPOILS» → `https://idosgames.com/app/8YECHSD4/`. Сумм и дат нет,
+  в нашей БД ничего не начисляется.
+
+**Оболочка (`deploy/idos-shell`)**
+
+```bash
+pnpm install                       # в корне репо (React/Pixi берутся из apps/web)
+cd deploy/idos-shell && npm ci
+npm run build:zip                  # dist/ + build.zip: API https://spoils.gg, WS wss://game.spoils.gg,
+                                   # тайтлы 8YECHSD4 и 8YECHSD4-DEV (переопределяются VITE_*)
+```
+
+`build.zip` заливается через MCP тайтла: `begin_build_upload` → `curl -T build.zip "<upload_url>"` →
+`finish_build_upload`. До заливки в `Blockchain.IframeConnectHosts` тайтла (`save_blockchain`) должны
+быть `spoils.gg` и `game.spoils.gg`; старые `idos.spoils.gg` и `game-idos.spoils.gg` оставить на время
+перехода.
+
+**Переезд игроков iDos-БД → main** — runbook в `docs/OPERATIONS.md`, раздел «Единый билд (iDos Games)»:
+дампы → dry-run → запуск → nginx → остановка стека `spoils-idos`.
+Скрипт: `apps/web/scripts/migrate-idos-db.ts`.
+
+---
+
+## История: отдельное издание (05.10.2026)
 
 План и состояние отдельной сборки SPOILS для площадки iDos Games и для трека Superteam Kazakhstan ×
 iDos Games. Состояние на **05.10.2026**. Пометки: **[проверено]** — видел сам в источнике (MCP-реестр

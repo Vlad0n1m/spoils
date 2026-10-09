@@ -8,11 +8,10 @@
  * ticket and UserID are getters, read at the moment of the call, because the SDK refreshes its
  * session on its own. Nothing here is stored: the ticket stays in the SDK's memory.
  *
- * Outside the iDos client (the main build, or the edition opened directly on its own domain, or
+ * Outside the iDos client (spoils.gg, the Android app, or
  * during server rendering) there is no SDK session and every helper answers null: the SPOILS tab is
  * then not shown at all.
  */
-import { IDOS_BUILD } from "../edition";
 
 export interface IdosClientSession {
   titleId: string;
@@ -26,9 +25,9 @@ declare global {
   }
 }
 
-/** The SDK session of the iDos client, or null anywhere else (and in the main build). */
-export function idosClientSession(win: { __SPOILS_IDOS__?: unknown } | undefined = typeof window === "undefined" ? undefined : window, idosBuild: boolean = IDOS_BUILD): IdosClientSession | null {
-  if (!idosBuild || !win) return null;
+/** The SDK session of the iDos client, or null anywhere else (spoils.gg, the APK, server rendering). */
+export function idosClientSession(win: { __SPOILS_IDOS__?: unknown } | undefined = typeof window === "undefined" ? undefined : window): IdosClientSession | null {
+  if (!win) return null;
   const s = win.__SPOILS_IDOS__ as Partial<IdosClientSession> | undefined;
   if (!s || typeof s !== "object" || typeof s.titleId !== "string" || typeof s.ticket !== "function" || typeof s.userId !== "function") return null;
   return s as IdosClientSession;

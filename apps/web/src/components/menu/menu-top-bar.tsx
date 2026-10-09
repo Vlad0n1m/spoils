@@ -14,7 +14,6 @@ import { nameColorHex, titleName } from "@/lib/lobby/levels";
 import { LevelBadge } from "./level-badge";
 import { useQuests } from "./quests-context";
 import { XpBar } from "./xp-bar";
-import { EDITION_UI } from "@/lib/edition";
 import { SeekerBadge } from "@/components/seeker/seeker-badge";
 import { loadSeeker, useSeekerVerified } from "@/components/seeker/seeker-store";
 
@@ -97,7 +96,7 @@ export function MenuTopBar({ onCredits, onRewards }: { onCredits: () => void; on
           {sessionKind === "user" && (
             <>
               <CreditsPill value={s ? fmtCr(s.credits) : null} onClick={onCredits} className="ml-3 port:ml-1" />
-              {EDITION_UI.walletBalance && <WalletPill value={s?.balance !== undefined ? formatMinor(s.balance) : null} className="ml-3 port:hidden" />}
+              {<WalletPill value={s?.balance !== undefined ? formatMinor(s.balance) : null} className="ml-3 port:hidden" />}
             </>
           )}
           {sessionKind === "guest" && (

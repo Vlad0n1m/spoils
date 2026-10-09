@@ -5,9 +5,9 @@ import Link from "next/link";
 import clsx from "clsx";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { AccountWalletEntry } from "@/components/wallet/account-wallet-entry";
-import { BRAND } from "@/lib/brand";
-import { useIdosFramed } from "./use-idos-frame";
-import { EDITION_UI, isIdosAccountEmail } from "@/lib/edition";
+import { useInIdosClient } from "./use-idos-frame";
+import { LinkAccountsDialog } from "@/components/account/link-accounts";
+import { isIdosAccountEmail } from "@/lib/edition";
 import { playPageUrl } from "@/lib/play-url";
 
 const item =
@@ -18,8 +18,8 @@ const item =
  * wallet (short address + copy) or Connect wallet, Wallet, Economy stats, Sign out. Guest: Register
  * to keep your raider, Sign out. Signed out: Sign in, Register.
  * Closes on Escape (focus back to the button) and on an outside click.
- * iDos Games edition: the edition name heads the menu; inside the iDos frame Connect wallet is hidden
- * (idosgames.com handles wallets there and blocks wallet access in the frame).
+ * Link accounts (one-time code, components/account/link-accounts.tsx) for registered users. Inside the
+ * iDos client Connect wallet becomes a link to spoils.gg (iDos blocks wallet hosts there).
  */
 export function AccountMenu() {
   const { user, sessionKind } = useLobby();
@@ -27,7 +27,8 @@ export function AccountMenu() {
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
-  const idosFramed = useIdosFramed();
+  const inIdos = useInIdosClient();
+  const [linking, setLinking] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -77,9 +78,6 @@ export function AccountMenu() {
           id={id}
           className="toon-panel absolute right-0 top-full z-50 mt-2 w-64 bg-[#161b28] p-2 animate-panel-in motion-reduce:animate-none"
         >
-          {BRAND.edition && (
-            <p className="font-body px-3 pt-1 text-[11px] font-semibold uppercase tracking-wider text-zooa-lime/80">{BRAND.fullName}</p>
-          )}
           {user ? (
             <div className="border-b-2 border-black/40 px-3 pb-3 pt-2">
               <p className="truncate text-base tracking-wide text-white">{user.nickname}</p>
@@ -91,19 +89,25 @@ export function AccountMenu() {
           <nav className="mt-1 flex flex-col" aria-label="Account">
             {sessionKind === "user" && user && (
               <>
-                {EDITION_UI.walletLinks && !idosFramed && <AccountWalletEntry userId={user.id} itemClassName={item} />}
-                {EDITION_UI.walletLinks && (
-                  <Link href="/wallet" className={item}>
-                    Wallet
-                  </Link>
-                )}
-                {EDITION_UI.economyLinks && (
-                  <Link href="/economy" className={item}>
-                    Economy stats
-                  </Link>
-                )}
+                <AccountWalletEntry userId={user.id} itemClassName={item} inIdos={inIdos} />
+                <Link href="/wallet" className={item}>
+                  Wallet
+                </Link>
+                <Link href="/economy" className={item}>
+                  Economy stats
+                </Link>
               </>
             )}
+            <button
+              type="button"
+              className={clsx(item, inIdos && "text-zooa-lime")}
+              onClick={() => {
+                setOpen(false);
+                setLinking(true);
+              }}
+            >
+              {sessionKind === "user" ? (inIdos ? "Play on spoils.gg & phone" : "Link accounts") : "Have a link code? Enter it"}
+            </button>
             {sessionKind === "guest" && (
               <Link href="/auth/register?next=/play" className={clsx(item, "text-zooa-lime")}>
                 Register to keep your raider
@@ -117,11 +121,9 @@ export function AccountMenu() {
                 <Link href="/auth/register?next=/play" className={item}>
                   Register
                 </Link>
-                {EDITION_UI.economyLinks && (
-                  <Link href="/economy" className={item}>
-                    Economy stats
-                  </Link>
-                )}
+                <Link href="/economy" className={item}>
+                  Economy stats
+                </Link>
               </>
             ) : (
               <button type="button" onClick={() => void signOut()} className={item}>
@@ -131,6 +133,7 @@ export function AccountMenu() {
           </nav>
         </div>
       )}
+      {linking && <LinkAccountsDialog onClose={() => setLinking(false)} />}
     </div>
   );
 }

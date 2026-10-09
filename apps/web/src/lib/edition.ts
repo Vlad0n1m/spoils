@@ -1,69 +1,47 @@
 /**
- * iDos Games edition (docs/IDOS_EDITION.md): the same app built with IDOS_BUILD=1, which
- * next.config.mjs inlines as NEXT_PUBLIC_IDOS_BUILD=1. The edition runs on its own subdomain and DB
- * (deploy/idos.compose.yml) and is shown in an iframe on idosgames.com. With the flag off (the
- * default) every helper here returns the main build's behaviour unchanged.
+ * One product everywhere (docs/IDOS_EDITION.md): spoils.gg, the Android APK and the iDos Games client
+ * (deploy/idos-shell, a static bundle of this app's lobby served from https://{titleid}.idos.games)
+ * run the same build against the same server. There is no edition build flag any more.
+ *
+ * What differs is runtime context only:
+ *  - server: the iDos Titles of IDOS_TITLE_IDS (runtime env) turn on CORS + Bearer sessions for their
+ *    shell origins, frame-ancestors for idosgames.com and the shells, and /api/idos/*;
+ *  - client: inside the iDos client (the shell sets NEXT_PUBLIC_SPOILS_SHELL=idos, or the page is framed
+ *    by idosgames.com / an idos.games shell) wallet hosts are blocked by iDos, so wallet CONNECT actions
+ *    are replaced by "Open on spoils.gg to connect a wallet" (inIdosClient).
  */
 
 export {
   DEFAULT_IDOS_FRAME_ANCESTORS,
-  editionHeaders,
-  editionPublicEnv,
-  flagOn,
+  frameAncestorSources,
   frameAncestorsDirective,
   idosShellOrigins,
-  isIdosBuildEnv,
   parseFrameAncestors,
   parseIdosTitleIds,
   titleShellOrigin,
   wildcardSources,
 } from "./edition-frame.mjs";
-import { flagOn } from "./edition-frame.mjs";
+import { idosShellOrigins, parseIdosTitleIds } from "./edition-frame.mjs";
 
-/** Shown after the game name in the edition: "SPOILS — iDos Games edition". */
-export const IDOS_EDITION_LABEL = "iDos Games edition";
+/** Where players open the full site (wallet connect, sign-in by code). */
+export const MAIN_SITE_URL = "https://spoils.gg";
 
-/**
- * Build flag of this bundle. The literal `process.env.NEXT_PUBLIC_IDOS_BUILD` is what Next inlines,
- * so keep it spelled out here (no destructuring, no dynamic key).
- */
-export const IDOS_BUILD: boolean = flagOn(process.env.NEXT_PUBLIC_IDOS_BUILD);
-
-/** Edition label of a build: null in the main build. */
-export function editionLabel(idosBuild: boolean = IDOS_BUILD): string | null {
-  return idosBuild ? IDOS_EDITION_LABEL : null;
-}
-
-/** "SPOILS" in the main build, "SPOILS — iDos Games edition" in the edition. */
-export function brandFullName(name: string, idosBuild: boolean = IDOS_BUILD): string {
-  const label = editionLabel(idosBuild);
-  return label ? `${name} — ${label}` : name;
-}
-
-export interface EditionCookieOverrides {
-  sameSite?: "none";
-  secure?: true;
-  partitioned?: true;
-}
+/** The SPOILS token's page on iDos Games (Buy / Sell widget). */
+export const SPOILS_TRADE_URL = "https://idosgames.com/app/8YECHSD4/";
 
 /**
- * Session cookie attributes on top of the main ones (lib/session.ts). Main build: none (SameSite=Lax
- * and the usual Secure rule stay). Edition: the page lives in a cross-site iframe, where a Lax cookie
- * is never sent, so SameSite=None; browsers drop SameSite=None without Secure, so Secure is forced
- * (Chrome and Firefox treat http://localhost as secure, so local tests still work); Partitioned
- * (CHIPS) keeps the cookie working where third-party cookies are being phased out. The partitioned
- * cookie belongs to the idosgames.com top-level site only; opening the edition's subdomain directly
- * starts a separate sign-in.
+ * Client context baked in by the iDos shell's bundler (deploy/idos-shell/vite.config.ts). Not a product
+ * switch: it only tells the shared UI that it runs inside the iDos client. The literal
+ * `process.env.NEXT_PUBLIC_SPOILS_SHELL` is what the bundlers inline, so keep it spelled out.
  */
-export function editionSessionCookie(idosBuild: boolean = IDOS_BUILD): EditionCookieOverrides {
-  if (!idosBuild) return {};
-  return { sameSite: "none", secure: true, partitioned: true };
-}
+export const SHELL_CLIENT: string = (process.env.NEXT_PUBLIC_SPOILS_SHELL ?? "").trim().toLowerCase();
 
-/** The part of `window` that isFramed reads (so tests can pass a stub). */
+/** The part of `window` that isFramed / framedByIdos read (so tests can pass a stub). */
 export interface FrameWindow {
   readonly self: unknown;
   readonly top: unknown;
+  readonly location?: { readonly ancestorOrigins?: { readonly length: number; readonly [i: number]: string } };
+  readonly document?: { readonly referrer?: string };
 }
 
 /**
@@ -79,112 +57,58 @@ export function isFramed(win: FrameWindow | undefined = typeof window === "undef
   }
 }
 
-/**
- * Edition running inside the iDos frame: our own wallet linking (Wallet Standard / Phantom) is hidden
- * there, because idosgames.com runs its own wallet card and blocks wallet access in the frame.
- * Always false in the main build, framed or not.
- */
-export function isIdosFramed(idosBuild: boolean = IDOS_BUILD, win?: FrameWindow): boolean {
-  return idosBuild && isFramed(win);
-}
-
-/**
- * The SOL economy (docs/IDOS_EDITION.md §3.5): treasury lots and the on-chain SOL escrow, the paid
- * starter kit, the custodial balance with deposit / withdraw / dev top-up, wallet linking (SIWS) and
- * the /economy money page. On in the main build; off in the iDos edition, whose money is the iDos
- * Title's (its store and the SPOILS game token, lib/idos/shop.ts) and which keeps the game loop (raids,
- * loot, CR traders, the CR player market, XP, levels, pass, friends, leaderboards).
- */
-export function solEconomyEnabled(idosBuild: boolean = IDOS_BUILD): boolean {
-  return !idosBuild;
-}
-
-/** solEconomyEnabled() of this bundle (a build-time constant). */
-export const SOL_ECONOMY: boolean = solEconomyEnabled();
-
-/** Which pieces of the lobby UI a build shows. Every flag is true in the main build. */
-export interface EditionUi {
-  /** SOL balance pill in the top bar and the "Wallet" stat in the stash. */
-  walletBalance: boolean;
-  /** "Wallet" links (account menu, More sheet, stash) and Connect wallet (SIWS). */
-  walletLinks: boolean;
-  /** "Economy" links to the /economy money page. */
-  economyLinks: boolean;
-  /** The paid starter kit card (Inventory · Stash) and its "Buy starter kit" buttons. */
-  starterKitSale: boolean;
-  /**
-   * Shop · Market tab, "Sell on market" in the stash, market lines in the rules. On in both builds:
-   * the player market runs on CR (alpha decision 05.10, lib/market/market.ts), not SOL, so the
-   * edition keeps it, without any SOL wording (the SOL lines check SOL_ECONOMY instead).
-   */
-  market: boolean;
-}
-
-export function editionUi(idosBuild: boolean = IDOS_BUILD): EditionUi {
-  const sol = solEconomyEnabled(idosBuild);
-  return { walletBalance: sol, walletLinks: sol, economyLinks: sol, starterKitSale: sol, market: true };
-}
-
-/** editionUi() of this bundle. */
-export const EDITION_UI: EditionUi = editionUi();
-
-/**
- * API routes of the SOL economy: 404 in the edition (middleware.ts), whatever the UI shows.
- * Cron routes are not listed (the edition's cron keeps calling them; they hold no SOL path today).
- * /api/market is not here: the player market is CR-only (lib/market/market.ts), and the edition's
- * SPOILS shop sells into it under the trader price cap. SOL trading of items (the on-chain escrow)
- * is /api/onchain, which stays off.
- */
-export const IDOS_DISABLED_API: readonly string[] = Object.freeze([
-  "/api/wallet",
-  "/api/withdraw",
-  "/api/stash/starter",
-  "/api/economy",
-  "/api/onchain",
-]);
-
-/** Pages of the SOL economy: the edition redirects them to /play. */
-export const IDOS_DISABLED_PAGES: readonly string[] = Object.freeze(["/wallet", "/economy", "/onchain"]);
-
-/** Edition-only API (the iDos sign-in bridge, the SPOILS shop and balance): 404 in the main build. */
-export const MAIN_DISABLED_API: readonly string[] = Object.freeze(["/api/idos"]);
-
-/** `/api/market` covers `/api/market` and `/api/market/buy`, never `/api/marketing`. */
-function underPrefix(pathname: string, prefix: string): boolean {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
-
-/**
- * What a build does with a request path: "api" → answer 404, "page" → redirect to /play, null → serve
- * it. Trailing slashes and letter case are ignored (Next routes are case-sensitive, so a differently
- * cased path never reaches a route anyway, but it must not slip past the gate either).
- */
-export function editionBlock(pathname: string, idosBuild: boolean = IDOS_BUILD): "api" | "page" | null {
-  const p = (pathname.replace(/\/+$/, "") || "/").toLowerCase();
-  if (idosBuild) {
-    if (IDOS_DISABLED_API.some((x) => underPrefix(p, x))) return "api";
-    if (IDOS_DISABLED_PAGES.some((x) => underPrefix(p, x))) return "page";
-    return null;
+/** idosgames.com (any subdomain) or an iDos Title host {titleid}(-dev).idos.games. */
+export function isIdosHostOrigin(origin: string | null | undefined): boolean {
+  if (!origin) return false;
+  let host: string;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== "https:") return false;
+    host = u.hostname.toLowerCase();
+  } catch {
+    return false;
   }
-  return MAIN_DISABLED_API.some((x) => underPrefix(p, x)) ? "api" : null;
+  return host === "idosgames.com" || host.endsWith(".idosgames.com") || /^[a-z0-9]{8}(-dev)?\.idos\.games$/.test(host);
 }
 
 /**
- * Origins of the iDos shells (https://{titleid}.idos.games) allowed to hand this page an iDos session.
- * Built in from IDOS_TITLE_IDS at build time (next.config → NEXT_PUBLIC_IDOS_SHELL_ORIGINS); empty in
- * the main build and in an edition built without Title ids.
+ * Framed by an iDos page: the nearest ancestor (Chrome / Safari `location.ancestorOrigins`) or, where
+ * that is missing (Firefox), the referrer is an iDos host. Framed by anyone else → false.
  */
-export function shellOriginsFromEnv(raw: string | undefined, idosBuild: boolean = IDOS_BUILD): string[] {
-  if (!idosBuild) return [];
-  return (raw ?? "").split(/\s+/).filter((o) => /^https:\/\/[a-z0-9]{8}(-dev)?\.idos\.games$/.test(o));
+export function framedByIdos(win: FrameWindow | undefined = typeof window === "undefined" ? undefined : window): boolean {
+  if (!win || !isFramed(win)) return false;
+  const anc = win.location?.ancestorOrigins;
+  if (anc && anc.length > 0) return isIdosHostOrigin(anc[0]);
+  return isIdosHostOrigin(win.document?.referrer || null);
 }
 
-/** shellOriginsFromEnv() of this bundle (the literal env name is what Next inlines). */
-export const IDOS_SHELL_ORIGINS: readonly string[] = shellOriginsFromEnv(process.env.NEXT_PUBLIC_IDOS_SHELL_ORIGINS);
+/**
+ * The page runs inside the iDos Games client: the shell bundle, or framed by an iDos page. iDos blocks
+ * wallet hosts there, so our wallet connect (Wallet Standard / SIWS) is replaced by a link to spoils.gg.
+ */
+export function inIdosClient(shell: string = SHELL_CLIENT, win?: FrameWindow): boolean {
+  return shell === "idos" || framedByIdos(win);
+}
+
+/** Runtime shell origins of this server (IDOS_TITLE_IDS). Read per call: a restart picks up new ids. */
+export function serverShellOrigins(env: Record<string, string | undefined> = process.env): string[] {
+  return idosShellOrigins(env);
+}
+
+/** /api/idos/* (iDos sign-in, SPOILS shop) is on when IDOS_TITLE_IDS names at least one Title. */
+export function idosApiEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return parseIdosTitleIds(env.IDOS_TITLE_IDS).length > 0;
+}
+
+/** `/api/idos` covers `/api/idos` and `/api/idos/session`, never `/api/idosx`. */
+export function isIdosApiPath(pathname: string): boolean {
+  const p = (pathname.replace(/\/+$/, "") || "/").toLowerCase();
+  return p === "/api/idos" || p.startsWith("/api/idos/");
+}
 
 /**
- * Accounts made by the iDos sign-in bridge (app/api/idos/session) have no email of their own; they get
- * a placeholder at the reserved `.invalid` domain (RFC 2606), which no one can register or receive.
+ * Accounts made by the iDos sign-in (app/api/idos/session) have no email of their own; they get a
+ * placeholder at the reserved `.invalid` domain (RFC 2606), which no one can register or receive.
  */
 export const IDOS_ACCOUNT_EMAIL_DOMAIN = "idos.invalid";
 

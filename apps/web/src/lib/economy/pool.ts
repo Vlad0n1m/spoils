@@ -27,7 +27,6 @@ import type { Tx } from "../inventory/db";
 import { applyMove, applyMoves, lockItem, lockItems, nextOf, type LockedItem, type PlannedMove } from "../inventory/transition";
 import { PARAM, getNumberParam, lockNumberParam, setParam } from "./params";
 import { itemRefValueCr, toRaidDur } from "./value";
-import { SOL_ECONOMY } from "../edition";
 
 // ---------------------------------------------------------------- pool entry
 
@@ -63,14 +62,14 @@ export interface PoolEntryResult {
  * on the value that entered: the accumulator in economy_params takes whole items into `treasury`
  * once it covers them. Caller supplies the transaction; every move is guarded by
  * state = in_raid AND match_id = matchId, so a replay finds nothing to move.
- * `treasury` false (the iDos edition, docs/IDOS_EDITION.md §3.5: no market sells treasury lots there)
+ * `treasury` false (a test switch; the old iDos edition ran without treasury lots)
  * skips the tax step: every entering item stays in the lost pool and the accumulator is not touched.
  */
 export async function enterPool(
   tx: Tx,
   matchId: string,
   cands: readonly PoolCandidate[],
-  treasury: boolean = SOL_ECONOMY,
+  treasury: boolean = true,
 ): Promise<PoolEntryResult> {
   const out: PoolEntryResult = { pooled: [], destroyed: [], taxed: [], skipped: [] };
   const entering: Array<{ uid: string; value: number }> = [];
@@ -152,7 +151,7 @@ export interface ExpireCandidate {
  * player). Guarded like enterPool (in_raid in `matchId`); journal reason `expire`, ref = matchId.
  * A bound item never reaches the market: it is destroyed instead (as poolEntry would). Worn-out
  * items (0 %) are destroyed too.
- * `treasury` false (the iDos edition, docs/IDOS_EDITION.md §3.5): there is no market to sell treasury
+ * `treasury` false (a test switch; the old iDos edition had no market to sell treasury
  * lots, so the same items go back to the lost pool instead (still no wear, no tax, reason `expire`);
  * bound and worn-out items are destroyed as above, which is also what the pool rules would do.
  */
@@ -160,7 +159,7 @@ export async function expireToTreasury(
   tx: Tx,
   matchId: string,
   cands: readonly ExpireCandidate[],
-  treasury: boolean = SOL_ECONOMY,
+  treasury: boolean = true,
 ): Promise<{ treasury: string[]; pooled: string[]; destroyed: string[]; skipped: string[] }> {
   const out = { treasury: [] as string[], pooled: [] as string[], destroyed: [] as string[], skipped: [] as string[] };
   // Set-based like enterPool: one lock statement, one batch of moves.

@@ -1,17 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { IDOS_BUILD, isIdosFramed } from "@/lib/edition";
+import { inIdosClient } from "@/lib/edition";
 
 /**
- * True when the iDos Games edition runs inside a frame (the idosgames.com page or the iDos shell).
- * Read after mount, so the server render and the first client render match. In the main build
- * IDOS_BUILD is a build-time false and this hook never changes state.
+ * True when the page runs inside the iDos Games client (the iDos shell bundle, or framed by an iDos
+ * page; lib/edition.ts inIdosClient). iDos blocks wallet hosts there, so wallet connect actions are
+ * replaced by "Open on spoils.gg to connect a wallet". Read after mount, so the server render and the
+ * first client render match.
  */
-export function useIdosFramed(): boolean {
-  const [framed, setFramed] = useState(false);
+export function useInIdosClient(): boolean {
+  const [inside, setInside] = useState(false);
   useEffect(() => {
-    if (IDOS_BUILD) setFramed(isIdosFramed());
+    setInside(inIdosClient());
   }, []);
-  return framed;
+  return inside;
 }

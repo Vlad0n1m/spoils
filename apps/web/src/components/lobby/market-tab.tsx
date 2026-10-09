@@ -6,7 +6,6 @@ import type { StashItemDto, StashResponse } from "@/lib/lobby/api-types";
 import { fmtCr } from "@/lib/items-ui";
 import { panelHref } from "@/lib/lobby/panels";
 import { hasStashMarket } from "@/lib/lobby/stash-response";
-import { SOL_ECONOMY } from "@/lib/edition";
 import { ItemCard } from "./item-card";
 import { ListDialog } from "./list-dialog";
 import { MarketTable, RecentTrades } from "./market-table";
@@ -60,12 +59,10 @@ export function MarketTab({ stash, sessionLoading = false }: { stash: Resource<S
                     Lots are priced in CR · {(s.market.feeBps / 100).toFixed(s.market.feeBps % 100 ? 1 : 0)}% fee on sales
                   </p>
                 </div>
-                {/* The on-chain SOL escrow is main-build only (the iDos edition blocks /onchain). */}
-                {SOL_ECONOMY && (
-                  <Link href="/onchain" className="toon-btn-ghost min-h-10 shrink-0 whitespace-nowrap px-4 text-sm [@media(pointer:coarse)]:min-h-11 short:!min-h-9">
-                    <span className="optical-center">SOL market</span>
-                  </Link>
-                )}
+                {/* The on-chain SOL escrow (/onchain; inside the iDos client it opens on spoils.gg, which has the wallet). */}
+                <Link href="/onchain" className="toon-btn-ghost min-h-10 shrink-0 whitespace-nowrap px-4 text-sm [@media(pointer:coarse)]:min-h-11 short:!min-h-9">
+                  <span className="optical-center">SOL market</span>
+                </Link>
               </div>
             </section>
             <Segmented options={SIDE} value={side} onChange={setSide} label="Your market" className="self-start" />

@@ -27,7 +27,8 @@ export async function GET() {
     .from(users)
     .where(eq(users.id, session.userId))
     .limit(1);
-  if (rows.length === 0) {
+  // Gone, or merged into another account (lib/account/merge.ts): this session is over.
+  if (rows.length === 0 || rows[0]!.mergedInto) {
     session.destroy();
     return NextResponse.json({ user: null }, { status: 200 });
   }

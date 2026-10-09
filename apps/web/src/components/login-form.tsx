@@ -10,6 +10,7 @@ import { safeAuthRedirect } from "@/lib/safe-auth-redirect";
 import { Reveal } from "@/components/reveal";
 import { authInputClass, authLabelClass } from "@/components/auth-field-styles";
 import { BRAND } from "@/lib/brand";
+import { LinkCodeEntry } from "@/components/account/link-accounts";
 
 const glass =
   "rounded-[2rem] border border-white/10 bg-zooa-dark/80 p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_20px_40px_-15px_rgba(0,0,0,0.35)] backdrop-blur md:p-8";
@@ -143,6 +144,24 @@ export function LoginForm() {
               </button>
             </div>
           </form>
+          <details className={`${glass} group mt-4`}>
+            <summary className="font-display flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-base tracking-wide text-zooa-lime [&::-webkit-details-marker]:hidden">
+              Have a code from iDos? Enter it
+              <span aria-hidden className="transition-transform group-open:rotate-90">›</span>
+            </summary>
+            <p className="font-body mt-2 text-sm text-white/65">
+              Playing SPOILS on iDos Games? Open the account menu there, choose &quot;Play on spoils.gg &amp; phone&quot; and get a code. Enter
+              it here to play with the same raider and stash.
+            </p>
+            <div className="mt-4">
+              <LinkCodeEntry
+                signedIn={false}
+                onDone={() => {
+                  void refresh().then(() => router.replace(nextPath));
+                }}
+              />
+            </div>
+          </details>
         </Reveal>
       </div>
     </div>

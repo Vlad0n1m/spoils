@@ -3,6 +3,7 @@ import { TopBar } from "@/components/top-bar";
 import { WalletPanel } from "@/components/wallet-panel";
 import { WalletLinkSection } from "@/components/wallet/wallet-link-card";
 import { ZooaAmbientBg } from "@/components/zooa-ambient-bg";
+import { SpoilsRewardsBanner } from "@/components/spoils-rewards";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,9 @@ export default function WalletPage() {
         <main className="relative flex-1">
           <WalletPanel />
           <WalletLinkSection />
+          <div className="relative mx-auto w-full max-w-7xl px-4 pb-10 md:px-6 md:pb-14">
+            <SpoilsRewardsBanner className="max-w-xl" />
+          </div>
         </main>
       </div>
     </div>

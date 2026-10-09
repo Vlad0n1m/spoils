@@ -1,6 +1,5 @@
 import { getIronSession, type SessionOptions } from "iron-session";
 import { cookies, headers } from "next/headers";
-import { IDOS_BUILD, editionSessionCookie } from "./edition";
 import { TokenCookieStore, bearerToken } from "./session-token";
 import { SESSION_TTL_SEC, sessionPassword } from "./session-secret";
 
@@ -43,8 +42,6 @@ async function getSessionOptions(): Promise<SessionOptions> {
       secure: await resolveCookieSecure(),
       maxAge: SESSION_TTL_SEC,
       path: "/",
-      // iDos Games edition only (inside the idosgames.com iframe): SameSite=None; Secure; Partitioned.
-      ...editionSessionCookie(),
     },
   };
 }
@@ -53,21 +50,21 @@ async function getSessionOptions(): Promise<SessionOptions> {
 const tokenStores = new WeakMap<object, TokenCookieStore>();
 
 /**
- * The request's session. iDos edition: the client served from the iDos title subdomain sends the
- * session as `Authorization: Bearer <seal>` (third-party cookies are blocked on that cross-site
+ * The request's session. The iDos client (deploy/idos-shell, served from the iDos Title host) sends
+ * the session as `Authorization: Bearer <seal>` (third-party cookies are blocked on that cross-site
  * origin, Safari first); the seal is the same iron-session one the cookie would carry, so expiry and
- * tampering checks are unchanged. Everywhere else, and without the header, the cookie as before.
+ * tampering checks are unchanged. A browser never attaches that header on its own, so it is no CSRF
+ * vector; CORS (middleware.ts) lets only the exact shell origins read the answers. Without the
+ * header, the SameSite=Lax cookie as before.
  */
 export async function getSession() {
   const options = await getSessionOptions();
-  if (IDOS_BUILD) {
-    const token = bearerToken((await headers()).get("authorization"));
-    if (token !== null) {
-      const store = new TokenCookieStore(options.cookieName, token);
-      const session = await getIronSession<AppSession>(store, options);
-      tokenStores.set(session, store);
-      return session;
-    }
+  const token = bearerToken((await headers()).get("authorization"));
+  if (token !== null) {
+    const store = new TokenCookieStore(options.cookieName, token);
+    const session = await getIronSession<AppSession>(store, options);
+    tokenStores.set(session, store);
+    return session;
   }
   const c = await cookies();
   return getIronSession<AppSession>(c, options);

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { playUi } from "@/game/audio/ui-sounds";
-import { EDITION_UI } from "@/lib/edition";
 
 const DONE_KEY = "spoils.coachDone";
 
@@ -19,9 +18,7 @@ export const COACH_STEPS: readonly CoachStep[] = [
   {
     id: "shop",
     title: "Shop",
-    text: EDITION_UI.market
-      ? "Traders sell gear for CR, and the market is where raiders trade what they extract."
-      : "Traders sell ammo, meds and gear for CR you earn in raids.",
+    text: "Traders sell gear for CR, and the market is where raiders trade what they extract.",
   },
 ];
 

@@ -1,9 +1,9 @@
 /**
  * Plumbing of the SPOILS shop routes (app/api/idos/shop, shop/buy, balance): who may call them and
- * the per-player rate limits. Edition only (IDOS_BUILD; the main build answers 404, like
- * /api/idos/session and middleware.ts), signed-in players whose account came from the iDos sign-in
- * bridge (users.idos_user_id): the shop pays from that iDos account's SPOILS balance, so an account
- * made by email/password in the edition has nothing to pay with.
+ * the per-player rate limits. On while IDOS_TITLE_IDS is set (else 404, like
+ * /api/idos/session and middleware.ts), signed-in players whose account carries an iDos identity
+ * (users.idos_user_id): the shop pays from that iDos account's SPOILS balance, so an account
+ * without one (never signed in through iDos, never linked) has nothing to pay with.
  *
  * The iDos identity used for payments is the one stored on the account, never one the client sends:
  * the client only sends its current session ticket, and iDos itself checks that the ticket belongs to
@@ -14,7 +14,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { KeyedBucket } from "../auth-rate-limit";
-import { IDOS_BUILD } from "../edition";
+import { idosApiEnabled } from "../edition";
 import { caller, registeredOnly } from "../lobby/route-helpers";
 import { checkSameOriginRequest } from "../request-guard";
 import { parseIdosAccountKey } from "./shop";
@@ -34,12 +34,12 @@ export const balanceLimiter = new KeyedBucket({ burst: 20, refillMs: 3_000, maxK
 export type ShopCaller = { ok: true; userId: string; titleId: string; idosUserId: string } | { ok: false; res: Response };
 
 /**
- * The calling player of a shop route, or the response to send instead: 404 outside the edition,
+ * The calling player of a shop route, or the response to send instead: 404 without IDOS_TITLE_IDS,
  * the CSRF / JSON guard for POSTs (the iDos client's origin is allowed, request-guard.ts), 401 / 403
  * for anonymous callers and guests, 403 not_idos_account for an account without an iDos identity.
  */
 export async function shopCaller(req: Request, opts: { post: boolean }): Promise<ShopCaller> {
-  if (!IDOS_BUILD) return { ok: false, res: reply(404, { error: "not_found" }) };
+  if (!idosApiEnabled()) return { ok: false, res: reply(404, { error: "not_found" }) };
   if (opts.post) {
     const blocked = checkSameOriginRequest(req, { json: true });
     if (blocked) return { ok: false, res: reply(blocked.status, { error: blocked.error }) };

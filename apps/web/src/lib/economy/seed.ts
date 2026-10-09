@@ -11,7 +11,6 @@ import {
 import { itemEvents, items, listings, type NewItem } from "../../db/schema";
 import type { Db } from "../inventory/db";
 import { PARAM, setParam } from "./params";
-import { SOL_ECONOMY } from "../edition";
 
 /**
  * NPC reference prices in market minor units (balance_cents) at 100 % durability. Placeholders
@@ -83,7 +82,7 @@ export async function seedEconomy(
   opts: { poolItems?: number; listings?: number; rng: Rng; force?: boolean; now?: Date },
 ): Promise<SeedResult> {
   const nPool = opts.poolItems ?? 700;
-  const nList = opts.listings ?? (SOL_ECONOMY ? 20 : 0);
+  const nList = opts.listings ?? 20;
   const now = opts.now ?? new Date();
   return db.transaction(async (tx) => {
     // Serialize concurrent seeders on the params row.

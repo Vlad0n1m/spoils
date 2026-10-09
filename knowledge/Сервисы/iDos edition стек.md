@@ -1,10 +1,11 @@
-# iDos edition стек — `deploy/idos.compose.yml`
+# iDos edition стек — `deploy/idos.compose.yml` (выводится из работы)
 
-Второй docker-compose проект `spoils-idos` поверх основного `docker-compose.yml` (проект `extract`).
+**С 09.10 не нужен:** один билд и один бэкенд, [[iDos shell]] ходит в основной стек. Файл оставлен только для отката и чтобы погасить стек после переноса игроков (`apps/web/scripts/migrate-idos-db.ts`, runbook в `docs/OPERATIONS.md` «Единый билд»).
+
+Как было: второй docker-compose проект `spoils-idos` поверх основного `docker-compose.yml` (проект `extract`).
 
 - Свой `.env.idos.local`, своя БД, своя сеть
-- Web собран с `IDOS_BUILD=1` (iframe-заголовки, cross-site cookie), `IDOS_FRAME_ANCESTORS`, `IDOS_TITLE_IDS`
+- Web собирался с `IDOS_BUILD=1` (флага больше нет в коде)
 - Порты 3100 / 2667, `GAME_SERVER_ID=idos-world-1`
-- Нужен Docker Compose ≥ 2.24.4 (`!override`)
 
-Отдельная экономика на токене SPOILS — см. [[Экономика]], [[Платформа iDos]]. Описание: `docs/IDOS_EDITION.md`.
+После переезда: `idos.spoils.gg` → 301 на spoils.gg (`/api/` проксируется в main web), `game-idos.spoils.gg` → main game server (`deploy/nginx/spoils-idos-redirect.conf`).

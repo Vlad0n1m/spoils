@@ -1,7 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadEnv } from "dotenv";
-import { editionPublicEnv, isIdosBuildEnv, parseFrameAncestors, wildcardSources } from "./src/lib/edition-frame.mjs";
 import { apkDownloadHeaders, securityHeaders } from "./src/lib/security-headers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -13,20 +12,10 @@ loadEnv({ path: path.join(here, ".env"), override: true });
 loadEnv({ path: path.join(here, ".env.local"), override: true });
 
 /**
- * iDos Games edition (IDOS_BUILD=1, docs/IDOS_EDITION.md): inlines NEXT_PUBLIC_IDOS_BUILD=1 and sends
- * CSP frame-ancestors (IDOS_FRAME_ANCESTORS or the iDos defaults). Off by default: the main build's
- * config gets no `env`. Headers of both builds: src/lib/security-headers.mjs. Fixed at build time.
+ * One build for every client (spoils.gg, the Android APK, the iDos shell). iDos embedding (frame-ancestors,
+ * CORS and Bearer sessions for the shell origins, /api/idos/*) is configured at RUNTIME from
+ * IDOS_TITLE_IDS / IDOS_FRAME_ANCESTORS (middleware.ts, lib/edition-frame.mjs), never at build time.
  */
-const idosBuild = isIdosBuildEnv(process.env);
-if (idosBuild) {
-  const { sources, rejected, usedDefault } = parseFrameAncestors(process.env.IDOS_FRAME_ANCESTORS);
-  if (rejected.length > 0) console.warn(`IDOS_FRAME_ANCESTORS: ignored ${rejected.length} invalid source(s): ${rejected.join(" ")}`);
-  if (usedDefault && process.env.IDOS_FRAME_ANCESTORS?.trim()) console.warn("IDOS_FRAME_ANCESTORS: no valid source left, using the iDos defaults");
-  const wild = wildcardSources(sources);
-  if (wild.length > 0) console.warn(`IDOS_FRAME_ANCESTORS: ${wild.join(" ")} lets every site under it frame the signed-in edition; prefer the exact shell origin`);
-}
-const idosEdition = idosBuild ? { env: editionPublicEnv(process.env) } : {};
-
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: "standalone",
@@ -45,7 +34,6 @@ const nextConfig = {
   async headers() {
     return [...securityHeaders(process.env), ...apkDownloadHeaders()];
   },
-  ...idosEdition,
 };
 
 export default nextConfig;
