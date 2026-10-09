@@ -1,3 +1,8 @@
+# DEPRECATED (09.10, one product): the main stack now serves the iDos client too (docs/IDOS_EDITION.md,
+# docs/OPERATIONS.md "Единый билд"). The web ignores IDOS_BUILD; this file is kept ONLY to stop the old
+# spoils-idos stack after the player migration (apps/web/scripts/migrate-idos-db.ts) and to roll back by
+# checking out a commit before the single build. Do not start new deployments with it.
+#
 # SPOILS — iDos Games edition: a second, fully separate stack next to the main one on the same VPS
 # (docs/IDOS_EDITION.md §3.1). Same code and the same services as docker-compose.yml, but:
 #   - its own compose project (spoils-idos): own network, own images, own postgres volume = own DB;

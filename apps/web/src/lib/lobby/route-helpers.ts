@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { db } from "../../db/client";
 import { getSession } from "../session";
+import { isMergedAccount } from "../account/merged";
 import { MARKET_PRICE, listingFeeCr } from "../market/config";
 import { marketRules } from "../market/server-config";
 import type { ApiError, MarketConfigDto } from "./api-types";
@@ -14,6 +16,11 @@ export type Caller =
 export async function caller(): Promise<Caller> {
   const s = await getSession();
   if (!s.userId || !s.nickname) return { kind: "anon" };
+  // A session of an account that was merged into another (lib/account/merge.ts) is over.
+  if (!s.guest && (await isMergedAccount(db, s.userId))) {
+    s.destroy();
+    return { kind: "anon" };
+  }
   return s.guest ? { kind: "guest", userId: s.userId, nickname: s.nickname } : { kind: "user", userId: s.userId, nickname: s.nickname };
 }
 

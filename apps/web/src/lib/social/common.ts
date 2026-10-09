@@ -37,7 +37,7 @@ export interface UserRef {
 export async function findUserByNickname(q: Q, nickname: string): Promise<UserRef | null> {
   const r = await q.execute<{ id: string; nickname: string; level: number }>(sql`
     select id, nickname, level from users
-    where lower(nickname) = lower(${nickname})
+    where lower(nickname) = lower(${nickname}) and merged_into is null
     order by (nickname = ${nickname}) desc, created_at asc, id asc
     limit 1`);
   const u = r.rows[0];

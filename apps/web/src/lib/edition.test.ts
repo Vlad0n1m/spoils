@@ -6,65 +6,35 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DEFAULT_IDOS_FRAME_ANCESTORS,
-  IDOS_BUILD,
-  brandFullName,
-  editionHeaders,
-  editionLabel,
-  editionPublicEnv,
-  editionSessionCookie,
-  EDITION_UI,
-  editionBlock,
-  editionUi,
-  flagOn,
-  IDOS_DISABLED_API,
-  IDOS_SHELL_ORIGINS,
-  idosShellOrigins,
-  isIdosAccountEmail,
-  parseIdosTitleIds,
-  SOL_ECONOMY,
-  shellOriginsFromEnv,
-  solEconomyEnabled,
-  titleShellOrigin,
+  MAIN_SITE_URL,
+  SPOILS_TRADE_URL,
+  framedByIdos,
+  frameAncestorSources,
   frameAncestorsDirective,
+  idosApiEnabled,
+  idosShellOrigins,
+  inIdosClient,
   isFramed,
-  isIdosBuildEnv,
-  isIdosFramed,
+  isIdosAccountEmail,
+  isIdosApiPath,
+  isIdosHostOrigin,
   parseFrameAncestors,
+  parseIdosTitleIds,
+  serverShellOrigins,
+  titleShellOrigin,
   wildcardSources,
 } from "./edition";
 import { BRAND } from "./brand";
 
-describe("flag", () => {
-  it("reads 1 / true as on and everything else as off", () => {
-    for (const v of ["1", "true", " TRUE ", "True"]) assert.equal(flagOn(v), true, v);
-    for (const v of [undefined, null, "", " ", "0", "false", "yes", "2"]) assert.equal(flagOn(v), false, String(v));
-  });
-
-  it("is on with IDOS_BUILD or NEXT_PUBLIC_IDOS_BUILD", () => {
-    assert.equal(isIdosBuildEnv({}), false);
-    assert.equal(isIdosBuildEnv({ IDOS_BUILD: "" }), false);
-    assert.equal(isIdosBuildEnv({ IDOS_BUILD: "0", NEXT_PUBLIC_IDOS_BUILD: "0" }), false);
-    assert.equal(isIdosBuildEnv({ IDOS_BUILD: "1" }), true);
-    assert.equal(isIdosBuildEnv({ NEXT_PUBLIC_IDOS_BUILD: "1" }), true);
-  });
-
-  it("is off in this process (tests run without the edition env)", () => {
-    assert.equal(IDOS_BUILD, false);
-  });
-});
-
-describe("brand", () => {
-  it("main build keeps the plain name", () => {
-    assert.equal(editionLabel(false), null);
-    assert.equal(brandFullName("SPOILS", false), "SPOILS");
+describe("one product", () => {
+  it("has no edition name", () => {
     assert.equal(BRAND.name, "SPOILS");
-    assert.equal(BRAND.edition, null);
-    assert.equal(BRAND.fullName, "SPOILS");
+    assert.equal((BRAND as Record<string, unknown>).edition, undefined);
   });
 
-  it("edition adds the label after the name", () => {
-    assert.equal(editionLabel(true), "iDos Games edition");
-    assert.equal(brandFullName("SPOILS", true), "SPOILS — iDos Games edition");
+  it("points wallet and trade links at the real sites", () => {
+    assert.equal(MAIN_SITE_URL, "https://spoils.gg");
+    assert.equal(SPOILS_TRADE_URL, "https://idosgames.com/app/8YECHSD4/");
   });
 });
 
@@ -122,45 +92,23 @@ describe("parseFrameAncestors", () => {
   });
 });
 
-describe("editionHeaders", () => {
-  it("adds nothing to the main build", () => {
-    assert.deepEqual(editionHeaders({}), []);
-    assert.deepEqual(editionHeaders({ IDOS_FRAME_ANCESTORS: "https://idosgames.com" }), []);
-    assert.deepEqual(editionPublicEnv({}), {});
-    assert.deepEqual(editionPublicEnv({ IDOS_BUILD: "0" }), {});
+
+describe("frame-ancestors (runtime env)", () => {
+  it("defaults to idosgames.com plus the exact shells of IDOS_TITLE_IDS", () => {
+    assert.deepEqual(frameAncestorSources({}), ["https://idosgames.com", "https://www.idosgames.com"]);
+    assert.equal(
+      frameAncestorsDirective(frameAncestorSources({ IDOS_TITLE_IDS: "ABCD1234-DEV" })),
+      "frame-ancestors 'self' https://idosgames.com https://www.idosgames.com https://abcd1234-dev.idos.games",
+    );
   });
 
-  it("sends only CSP frame-ancestors (no X-Frame-Options) on every path in the edition", () => {
-    const h = editionHeaders({ IDOS_BUILD: "1" });
-    assert.equal(h.length, 1);
-    assert.equal(h[0]!.source, "/:path*");
-    assert.deepEqual(h[0]!.headers, [
-      { key: "Content-Security-Policy", value: "frame-ancestors 'self' https://idosgames.com https://www.idosgames.com" },
-    ]);
-    assert.ok(!h[0]!.headers.some((x) => x.key.toLowerCase() === "x-frame-options"));
-    assert.deepEqual(editionPublicEnv({ IDOS_BUILD: "1" }), { NEXT_PUBLIC_IDOS_BUILD: "1" });
-  });
-
-  it("uses IDOS_FRAME_ANCESTORS when set", () => {
-    const h = editionHeaders({ IDOS_BUILD: "true", IDOS_FRAME_ANCESTORS: "https://abc123.idos.games" });
-    assert.equal(h[0]!.headers[0]!.value, "frame-ancestors 'self' https://abc123.idos.games");
+  it("an explicit IDOS_FRAME_ANCESTORS list wins", () => {
+    assert.deepEqual(frameAncestorSources({ IDOS_TITLE_IDS: "ABCD1234", IDOS_FRAME_ANCESTORS: "https://idosgames.com" }), ["https://idosgames.com"]);
     assert.equal(frameAncestorsDirective([]), "frame-ancestors 'self'");
   });
 });
 
-describe("editionSessionCookie", () => {
-  it("leaves the main cookie alone", () => {
-    assert.deepEqual(editionSessionCookie(false), {});
-    assert.deepEqual(editionSessionCookie(), {});
-  });
-
-  it("makes the edition cookie cross-site: SameSite=None; Secure; Partitioned", () => {
-    const base = { httpOnly: true, sameSite: "lax", secure: false, path: "/" };
-    assert.deepEqual({ ...base, ...editionSessionCookie(true) }, { httpOnly: true, sameSite: "none", secure: true, partitioned: true, path: "/" });
-  });
-});
-
-describe("isFramed", () => {
+describe("isFramed / iDos client context", () => {
   const top = {};
   it("compares window.top with window.self", () => {
     assert.equal(isFramed({ self: top, top }), false);
@@ -179,96 +127,31 @@ describe("isFramed", () => {
 
   it("is false without a window (server render)", () => {
     assert.equal(isFramed(), false);
+    assert.equal(framedByIdos(), false);
   });
 
-  it("only the edition reports the iDos frame", () => {
-    const framed = { self: {}, top };
-    assert.equal(isIdosFramed(false, framed), false);
-    assert.equal(isIdosFramed(true, framed), true);
-    assert.equal(isIdosFramed(true, { self: top, top }), false);
-  });
-});
-
-describe("SOL economy gate (iDos edition)", () => {
-  it("is on in the main build and off in the edition", () => {
-    assert.equal(solEconomyEnabled(false), true);
-    assert.equal(solEconomyEnabled(true), false);
-    // This test bundle is the main build.
-    assert.equal(IDOS_BUILD, false);
-    assert.equal(SOL_ECONOMY, true);
-  });
-
-  it("hides every SOL piece of the UI in the edition and none in the main build; the CR market shows in both", () => {
-    for (const v of Object.values(editionUi(false))) assert.equal(v, true);
-    const { market, ...sol } = editionUi(true);
-    for (const v of Object.values(sol)) assert.equal(v, false);
-    assert.equal(market, true, "the player market runs on CR, so the edition keeps it");
-    assert.deepEqual(EDITION_UI, editionUi(false));
-  });
-
-  it("the edition answers 404 on the SOL economy API", () => {
-    for (const p of [
-      "/api/wallet/dev-topup",
-      "/api/wallet/link",
-      "/api/wallet/link/nonce",
-      "/api/withdraw",
-      "/api/withdraw/",
-      "/api/stash/starter",
-      "/API/Wallet/Link",
-      "/api/economy/stats",
-      "/api/onchain/kit",
-    ]) {
-      assert.equal(editionBlock(p, true), "api", p);
-      assert.equal(editionBlock(p, false), null, `main build serves ${p}`);
+  it("recognises iDos hosts only", () => {
+    for (const o of ["https://idosgames.com", "https://www.idosgames.com", "https://8yechsd4.idos.games", "https://8yechsd4-dev.idos.games"]) {
+      assert.equal(isIdosHostOrigin(o), true, o);
+    }
+    for (const o of [null, "", "http://idosgames.com", "https://idosgames.com.evil.example", "https://evil.example", "https://x.idos.games", "not a url"]) {
+      assert.equal(isIdosHostOrigin(o), false, String(o));
     }
   });
 
-  it("the edition serves the CR player market", () => {
-    for (const p of ["/api/market/buy", "/api/market/list", "/api/market/cancel", "/api/market/listings", "/api/market/history"]) {
-      assert.equal(editionBlock(p, true), null, p);
-      assert.equal(editionBlock(p, false), null, p);
-    }
+  it("framed by an iDos page (ancestorOrigins, else the referrer); not by anyone else", () => {
+    const anc = (o: string) => ({ length: 1, 0: o });
+    assert.equal(framedByIdos({ self: {}, top, location: { ancestorOrigins: anc("https://idosgames.com") } }), true);
+    assert.equal(framedByIdos({ self: {}, top, location: { ancestorOrigins: anc("https://evil.example") } }), false);
+    assert.equal(framedByIdos({ self: {}, top, document: { referrer: "https://8yechsd4.idos.games/x" } }), true);
+    assert.equal(framedByIdos({ self: {}, top, document: { referrer: "" } }), false);
+    assert.equal(framedByIdos({ self: top, top, location: { ancestorOrigins: anc("https://idosgames.com") } }), false, "not framed");
   });
 
-  it("the edition keeps the game loop", () => {
-    for (const p of [
-      "/api/stash",
-      "/api/trader/buy",
-      "/api/trader/bound",
-      "/api/raids/enter",
-      "/api/raids/exit",
-      "/api/loadout/draft",
-      "/api/pass",
-      "/api/quests",
-      "/api/friends",
-      "/api/leaderboards",
-      "/api/me",
-      "/api/auth/login",
-      "/api/world/join",
-      "/api/marketing",
-      "/api/idos/session",
-      "/play",
-      "/",
-    ]) assert.equal(editionBlock(p, true), null, p);
-  });
-
-  it("the edition sends its SOL pages to /play", () => {
-    for (const p of ["/wallet", "/wallet/", "/economy", "/economy/x"]) assert.equal(editionBlock(p, true), "page", p);
-    for (const p of ["/wallet", "/economy"]) assert.equal(editionBlock(p, false), null, p);
-  });
-
-  it("the main build answers 404 on the edition-only bridge and SPOILS shop", () => {
-    assert.equal(editionBlock("/api/idos/session", false), "api");
-    assert.equal(editionBlock("/api/idos/shop", false), "api");
-    assert.equal(editionBlock("/api/idos/shop/buy", false), "api");
-    assert.equal(editionBlock("/api/idos/balance", false), "api");
-    assert.equal(editionBlock("/api/idos", false), "api");
-    assert.equal(editionBlock("/api/idosx", false), null);
-    for (const p of ["/api/idos/shop", "/api/idos/shop/buy", "/api/idos/balance"]) assert.equal(editionBlock(p, true), null, p);
-  });
-
-  it("lists only real route prefixes", () => {
-    for (const p of IDOS_DISABLED_API) assert.match(p, /^\/api\/[a-z/-]+$/);
+  it("the shell bundle is the iDos client; spoils.gg is not", () => {
+    assert.equal(inIdosClient("idos", { self: top, top }), true);
+    assert.equal(inIdosClient("", { self: top, top }), false);
+    assert.equal(inIdosClient("", { self: {}, top, document: { referrer: "https://idosgames.com/app/8YECHSD4/" } }), true);
   });
 });
 
@@ -286,35 +169,19 @@ describe("iDos Titles and shells", () => {
       "https://abcd1234.idos.games",
       "https://abcd1234-dev.idos.games",
     ]);
+    assert.deepEqual(serverShellOrigins({ IDOS_TITLE_IDS: "ABCD1234" }), ["https://abcd1234.idos.games"]);
+    assert.deepEqual(serverShellOrigins({}), []);
   });
 
-  it("frames: defaults plus our shells when IDOS_FRAME_ANCESTORS is unset; an explicit list wins", () => {
-    const h = editionHeaders({ IDOS_BUILD: "1", IDOS_TITLE_IDS: "ABCD1234-DEV" });
-    assert.equal(
-      h[0]!.headers[0]!.value,
-      "frame-ancestors 'self' https://idosgames.com https://www.idosgames.com https://abcd1234-dev.idos.games",
-    );
-    const explicit = editionHeaders({ IDOS_BUILD: "1", IDOS_TITLE_IDS: "ABCD1234", IDOS_FRAME_ANCESTORS: "https://idosgames.com" });
-    assert.equal(explicit[0]!.headers[0]!.value, "frame-ancestors 'self' https://idosgames.com");
-    assert.deepEqual(editionHeaders({ IDOS_TITLE_IDS: "ABCD1234" }), []);
+  it("turns /api/idos on only with IDOS_TITLE_IDS", () => {
+    assert.equal(idosApiEnabled({}), false);
+    assert.equal(idosApiEnabled({ IDOS_TITLE_IDS: "junk" }), false);
+    assert.equal(idosApiEnabled({ IDOS_TITLE_IDS: "8YECHSD4" }), true);
+    for (const p of ["/api/idos", "/api/idos/", "/api/idos/session", "/API/IDOS/shop/buy"]) assert.equal(isIdosApiPath(p), true, p);
+    for (const p of ["/api/idosx", "/api/market", "/idos"]) assert.equal(isIdosApiPath(p), false, p);
   });
 
-  it("inlines the shell origins only into the edition", () => {
-    assert.deepEqual(editionPublicEnv({ IDOS_BUILD: "1", IDOS_TITLE_IDS: "ABCD1234" }), {
-      NEXT_PUBLIC_IDOS_BUILD: "1",
-      NEXT_PUBLIC_IDOS_SHELL_ORIGINS: "https://abcd1234.idos.games",
-    });
-    assert.deepEqual(editionPublicEnv({ IDOS_TITLE_IDS: "ABCD1234" }), {});
-  });
-
-  it("the page accepts only exact iDos shell origins, and none in the main build", () => {
-    const raw = "https://abcd1234.idos.games https://evil.example https://*.idos.games https://abcd1234-dev.idos.games";
-    assert.deepEqual(shellOriginsFromEnv(raw, true), ["https://abcd1234.idos.games", "https://abcd1234-dev.idos.games"]);
-    assert.deepEqual(shellOriginsFromEnv(raw, false), []);
-    assert.deepEqual(IDOS_SHELL_ORIGINS, []);
-  });
-
-  it("recognises bridge accounts by their placeholder email", () => {
+  it("recognises iDos-made accounts by their placeholder email", () => {
     assert.equal(isIdosAccountEmail("0123abcd@idos.invalid"), true);
     assert.equal(isIdosAccountEmail("player@example.com"), false);
     assert.equal(isIdosAccountEmail(undefined), false);

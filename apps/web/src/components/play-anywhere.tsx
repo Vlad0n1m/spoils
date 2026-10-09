@@ -1,12 +1,10 @@
 import Link from "next/link";
 import { Reveal } from "@/components/reveal";
-import { IDOS_BUILD } from "@/lib/edition";
 
 /**
  * Landing "Play anywhere" block: the same game in a desktop browser, a phone browser and the Android
  * APK (tested on Solana Seeker). The APK is served by nginx at /spoils.apk (deploy/nginx/spoils.conf,
  * docs/OPERATIONS.md "Android APK download"), not by Next, so it never lands in git or the web image.
- * The iDos edition runs inside idosgames.com and its host does not serve the APK: no Seeker card there.
  */
 export const APK_HREF = "/spoils.apk";
 
@@ -86,7 +84,7 @@ const PLATFORMS: Platform[] = [
   },
 ];
 
-const VISIBLE = IDOS_BUILD ? PLATFORMS.filter((p) => p.key !== "seeker") : PLATFORMS;
+const VISIBLE = PLATFORMS;
 
 const chip =
   "inline-flex min-h-11 items-center gap-1.5 rounded-full border-[3px] border-black px-3 text-sm tracking-wide shadow-[0_3px_0_#000] transition-[transform,box-shadow] active:translate-y-[2px] active:shadow-[0_1px_0_#000] [&_svg]:h-6 [&_svg]:w-6";

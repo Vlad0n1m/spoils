@@ -5,7 +5,8 @@ import { useSession } from "@/lib/session-context";
 import { BRAND } from "@/lib/brand";
 import { SOLANA_CLUSTER, explorerAddressUrl } from "@/lib/wallet/cluster";
 import { shortAddress } from "@/lib/wallet/siws";
-import { useIdosFramed } from "@/components/menu/use-idos-frame";
+import { useInIdosClient } from "@/components/menu/use-idos-frame";
+import { OpenOnSiteLink } from "./open-on-site";
 import { SeekerWalletPanel } from "@/components/seeker/seeker-wallet-panel";
 import { CopyAddressButton } from "./copy-address-button";
 import { WalletChooser, WalletLinkStatus } from "./wallet-chooser";
@@ -35,14 +36,23 @@ function linkedOn(iso: string): string {
 }
 
 /**
- * /wallet: the self-custody Solana wallet linked to the account (registered users only). Hidden in
- * the iDos Games edition inside the iDos frame: idosgames.com blocks wallet access there and runs its
- * own wallet card, so our chooser and its "Get Phantom" link would only lead nowhere.
+ * /wallet: the self-custody Solana wallet linked to the account (registered users only). Inside the
+ * iDos Games client iDos blocks wallet access, so our chooser and its "Get Phantom" link would only
+ * lead nowhere: a link to the same page on spoils.gg replaces it.
  */
 export function WalletLinkSection() {
   const { user, loading } = useSession();
-  const idosFramed = useIdosFramed();
-  if (loading || !user || user.isGuest || idosFramed) return null;
+  const inIdos = useInIdosClient();
+  if (loading || !user || user.isGuest) return null;
+  if (inIdos) {
+    return (
+      <div className="relative mx-auto w-full max-w-7xl px-4 pb-10 md:px-6 md:pb-14">
+        <section className={card}>
+          <OpenOnSiteLink path="/wallet" className={primaryBtn} />
+        </section>
+      </div>
+    );
+  }
   return (
     <div className="relative mx-auto w-full max-w-7xl px-4 pb-10 md:px-6 md:pb-14">
       <WalletLinkCard userId={user.id} />

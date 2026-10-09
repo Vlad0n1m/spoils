@@ -17,7 +17,6 @@ import {
 } from "@extract/shared";
 import { MARKET_CURRENCY } from "@/lib/market/config";
 import { BRAND } from "@/lib/brand";
-import { EDITION_UI, SOL_ECONOMY } from "@/lib/edition";
 
 const min = (ms: number) => Math.round(ms / 60_000);
 const CYCLE_MIN = min(WORLD.CYCLE_MS);
@@ -31,7 +30,7 @@ const BAGS = BACKPACK_SLOTS.filter((n) => n > 0).join(" / ");
 const BREAK_PCT = Math.round(BREAK_CHANCE_ON_DEATH * 100);
 const CUR = MARKET_CURRENCY.code;
 /** Where expired valuables go: the treasury (main build), back to the lost pool in the iDos edition (no market). */
-const VALUABLES = SOL_ECONOMY ? "valuables go to the treasury" : "valuables go back to the lost pool";
+const VALUABLES = "valuables go to the treasury";
 
 /** World rules, short enough to read in the lobby. Every number comes from the shared constants. */
 const STEPS: { title: string; body: string; icon: string }[] = [
@@ -129,28 +128,17 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
 export function RulesSection() {
   return (
     <div className="paged-group">
-      {!SOL_ECONOMY && (
-        <Block title="Credits">
-          <p>
-            CR is earned from junk you bring out (sold automatically) and spent at the traders on ammo, meds and bound gear,
-            or on the market, where raiders trade gear for CR (a lot never costs more than the traders ask). Credits stay in
-            the game: they never turn into money.
-          </p>
-        </Block>
-      )}
-      {SOL_ECONOMY && (
       <Block title="Two currencies">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
-          <dt className="font-bold text-amber-300">CR</dt>
-          <dd>Earned from junk you bring out (sold automatically). Spent at the traders on ammo, meds and bound gear. Credits never convert to {CUR}.</dd>
-          <dt className="font-bold text-sol-400">{CUR}</dt>
-          <dd>
-            Your market wallet: buy and sell gear with other raiders ({MARKET.FEE_BPS / 100}% fee on sales). Selling unlocks at level{" "}
-            {MARKET.SELL_UNLOCK_LEVEL}. The game never pays {CUR} out by itself.
-          </dd>
-        </dl>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
+        <dt className="font-bold text-amber-300">CR</dt>
+        <dd>Earned from junk you bring out (sold automatically). Spent at the traders on ammo, meds and bound gear. Credits never convert to {CUR}.</dd>
+        <dt className="font-bold text-sol-400">{CUR}</dt>
+        <dd>
+          Your market wallet: buy and sell gear with other raiders ({MARKET.FEE_BPS / 100}% fee on sales). Selling unlocks at level{" "}
+          {MARKET.SELL_UNLOCK_LEVEL}. The game never pays {CUR} out by itself.
+        </dd>
+      </dl>
       </Block>
-      )}
       <Block title="Risk">
         <p>
           Gear you bring is at risk: die and each item has a {BREAK_PCT}% chance to break; the rest stays on your body. Lost
@@ -184,11 +172,9 @@ export function RulesSection() {
       <Block title="Leaderboards">
         <p>Level (all time), Raider kills and NPC kills, for this map, this week or all time. Guests aren&apos;t ranked. No prizes: the boards are for bragging.</p>
       </Block>
-      {EDITION_UI.economyLinks && (
-        <Link href="/economy" className="font-body block w-fit rounded-lg px-1 text-sm font-semibold text-zooa-lime underline-offset-4 hover:underline">
-          Live economy stats →
-        </Link>
-      )}
+      <Link href="/economy" className="font-body block w-fit rounded-lg px-1 text-sm font-semibold text-zooa-lime underline-offset-4 hover:underline">
+        Live economy stats →
+      </Link>
     </div>
   );
 }

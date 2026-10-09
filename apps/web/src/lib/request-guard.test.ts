@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { checkApiMutation, checkSameOriginRequest, editionCorsHeaders, isEditionClientOrigin, isServerToServerApi } from "./request-guard";
+import { checkApiMutation, checkSameOriginRequest, shellCorsHeaders, isShellClientOrigin, isServerToServerApi } from "./request-guard";
 
 const req = (headers: Record<string, string>) =>
   new Request("https://game.example/api/auth/login", { method: "POST", headers: { host: "game.example", ...headers } });
@@ -54,7 +54,7 @@ describe("checkApiMutation (middleware.ts, every /api route)", () => {
     new Request(`https://idos.example${path}`, { method, headers: { host: "idos.example", ...headers } });
   const listingBody = JSON.stringify({ listingId: "00000000-0000-4000-8000-000000000001" });
 
-  it("blocks a cross-site text/plain form post to market/buy (SameSite=None cookie of the iDos edition)", () => {
+  it("blocks a cross-site text/plain form post to market/buy", () => {
     const attack = new Request("https://idos.example/api/market/buy", {
       method: "POST",
       headers: { host: "idos.example", origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "text/plain" },
@@ -108,8 +108,8 @@ describe("checkApiMutation (middleware.ts, every /api route)", () => {
   it("the middleware answers 403 with the guard's error and passes the app's own calls", async () => {
     const { middleware, config } = await import("../middleware");
     const { NextRequest } = await import("next/server");
-    // /wallet and /economy only feed the iDos edition gate (lib/edition.ts editionBlock).
-    assert.deepEqual(config.matcher, ["/api/:path*", "/wallet/:path*", "/economy/:path*"]);
+    // Pages too: they get the runtime frame-ancestors CSP.
+    assert.equal(config.matcher.length, 1);
     const attack = new NextRequest("https://idos.example/api/market/buy", {
       method: "POST",
       headers: { host: "idos.example", origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "text/plain" },
@@ -128,26 +128,69 @@ describe("checkApiMutation (middleware.ts, every /api route)", () => {
     assert.equal(ok.headers.get("x-middleware-next"), "1");
   });
 
-  it("the main build passes its SOL pages through and hides the edition-only iDos bridge", async () => {
+  it("serves the SOL pages with the frame-ancestors CSP; /api/idos is 404 without IDOS_TITLE_IDS", async () => {
     const { middleware } = await import("../middleware");
     const { NextRequest } = await import("next/server");
-    for (const path of ["/wallet", "/economy"]) {
-      const res = middleware(new NextRequest(`https://spoils.example${path}`, { method: "GET", headers: { host: "spoils.example" } }));
-      assert.equal(res.headers.get("x-middleware-next"), "1", path);
+    const saved = process.env.IDOS_TITLE_IDS;
+    delete process.env.IDOS_TITLE_IDS;
+    try {
+      for (const path of ["/wallet", "/economy", "/play"]) {
+        const res = middleware(new NextRequest(`https://spoils.example${path}`, { method: "GET", headers: { host: "spoils.example" } }));
+        assert.equal(res.headers.get("x-middleware-next"), "1", path);
+        assert.equal(res.headers.get("content-security-policy"), "frame-ancestors 'self' https://idosgames.com https://www.idosgames.com", path);
+      }
+      const bridge = middleware(
+        new NextRequest("https://spoils.example/api/idos/session", {
+          method: "POST",
+          headers: { host: "spoils.example", "sec-fetch-site": "same-origin", "content-type": "application/json" },
+          body: "{}",
+        }),
+      );
+      assert.equal(bridge.status, 404);
+      assert.deepEqual(await bridge.json(), { error: "not_found" });
+    } finally {
+      if (saved === undefined) delete process.env.IDOS_TITLE_IDS;
+      else process.env.IDOS_TITLE_IDS = saved;
     }
-    const bridge = middleware(
-      new NextRequest("https://spoils.example/api/idos/session", {
-        method: "POST",
-        headers: { host: "spoils.example", "sec-fetch-site": "same-origin", "content-type": "application/json" },
-        body: "{}",
-      }),
-    );
-    assert.equal(bridge.status, 404);
-    assert.deepEqual(await bridge.json(), { error: "not_found" });
+  });
+
+  it("with IDOS_TITLE_IDS: the shell's preflight gets CORS, its Bearer POSTs pass, the shell may frame pages", async () => {
+    const { middleware } = await import("../middleware");
+    const { NextRequest } = await import("next/server");
+    const saved = process.env.IDOS_TITLE_IDS;
+    process.env.IDOS_TITLE_IDS = "8YECHSD4";
+    try {
+      const shell = "https://8yechsd4.idos.games";
+      const pre = middleware(new NextRequest("https://spoils.example/api/idos/session", { method: "OPTIONS", headers: { host: "spoils.example", origin: shell } }));
+      assert.equal(pre.status, 204);
+      assert.equal(pre.headers.get("access-control-allow-origin"), shell);
+      const post = middleware(
+        new NextRequest("https://spoils.example/api/account/link", {
+          method: "POST",
+          headers: { host: "spoils.example", origin: shell, "sec-fetch-site": "cross-site", "content-type": "application/json", authorization: "Bearer none" },
+          body: "{}",
+        }),
+      );
+      assert.equal(post.headers.get("x-middleware-next"), "1");
+      assert.equal(post.headers.get("access-control-allow-origin"), shell);
+      const foreign = middleware(
+        new NextRequest("https://spoils.example/api/account/link", {
+          method: "POST",
+          headers: { host: "spoils.example", origin: "https://abcd1234.idos.games", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+          body: "{}",
+        }),
+      );
+      assert.equal(foreign.status, 403);
+      const page = middleware(new NextRequest("https://spoils.example/", { method: "GET", headers: { host: "spoils.example" } }));
+      assert.match(page.headers.get("content-security-policy")!, / https:\/\/8yechsd4\.idos\.games$/);
+    } finally {
+      if (saved === undefined) delete process.env.IDOS_TITLE_IDS;
+      else process.env.IDOS_TITLE_IDS = saved;
+    }
   });
 });
 
-describe("iDos edition client origin (the static client on the title subdomain)", () => {
+describe("iDos client origin (the static client on the Title host)", () => {
   const client = ["https://8yechsd4.idos.games", "https://8yechsd4-dev.idos.games"];
   const fromClient = (origin: string, type = "application/json") =>
     new Request("https://idos.example/api/idos/session", {
@@ -166,18 +209,18 @@ describe("iDos edition client origin (the static client on the title subdomain)"
     assert.deepEqual(checkSameOriginRequest(fromClient(client[0]!, "text/plain"), { json: true }, client), { status: 415, error: "unsupported_media_type" });
   });
 
-  it("is off when no client origins are configured (the main build)", () => {
-    assert.equal(isEditionClientOrigin(client[0]!, []), false);
+  it("is off when no client origins are configured (IDOS_TITLE_IDS unset)", () => {
+    assert.equal(isShellClientOrigin(client[0]!, []), false);
     assert.deepEqual(checkSameOriginRequest(fromClient(client[0]!), { json: true }, []), { status: 403, error: "cross_site" });
-    assert.equal(editionCorsHeaders(client[0]!, []), null);
+    assert.equal(shellCorsHeaders(client[0]!, []), null);
   });
 
   it("CORS headers echo only a listed origin, without credentials", () => {
-    const h = editionCorsHeaders(client[0]!, client)!;
+    const h = shellCorsHeaders(client[0]!, client)!;
     assert.equal(h["Access-Control-Allow-Origin"], client[0]);
     assert.match(h["Access-Control-Allow-Headers"]!, /Authorization/);
     assert.equal("Access-Control-Allow-Credentials" in h, false);
-    assert.equal(editionCorsHeaders("https://other.example", client), null);
-    assert.equal(editionCorsHeaders(null, client), null);
+    assert.equal(shellCorsHeaders("https://other.example", client), null);
+    assert.equal(shellCorsHeaders(null, client), null);
   });
 });

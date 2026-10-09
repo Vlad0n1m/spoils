@@ -12,7 +12,6 @@ import { panelHref } from "@/lib/lobby/panels";
 import { ListDialog } from "./list-dialog";
 import { api, type Resource } from "./use-lobby";
 import { Paged } from "@/components/paged";
-import { EDITION_UI } from "@/lib/edition";
 import type { StashMoneyDto } from "@/lib/lobby/api-types";
 import { hasStashMoney } from "@/lib/lobby/stash-response";
 
@@ -74,9 +73,7 @@ export function StashPage({ res }: { res: Resource<StashResponse> }) {
             selectedId={selectedId}
             onPickUnique={(u) => setSelectedId(u.id === selectedId ? null : u.id)}
             emptyHint={
-              EDITION_UI.starterKitSale
-                ? "Your stash is empty. Buy a starter kit, buy gear on the Market, or extract with loot."
-                : "Your stash is empty. Buy gear from the traders or on the Market, or extract with loot."
+              "Your stash is empty. Buy a starter kit, buy gear on the Market, or extract with loot."
             }
           />
         </div>
@@ -89,7 +86,7 @@ export function StashPage({ res }: { res: Resource<StashResponse> }) {
           <Paged gap={10} label="Stash summary pages">
             <section className="toon-panel grid grid-cols-2 gap-x-4 gap-y-3 bg-[#161b28]/95 p-4 short:gap-y-2 short:p-3">
               <Stat label="Credits" value={fmtCr(stash.credits)} tone="text-amber-300" />
-              {EDITION_UI.walletBalance && money && (
+              {money && (
               <Stat
                 label={`Wallet (${MARKET_CURRENCY.code})`}
                 value={formatMinor(money.balance).replace(` ${MARKET_CURRENCY.code}`, "")}
@@ -115,14 +112,14 @@ export function StashPage({ res }: { res: Resource<StashResponse> }) {
               />
               <Stat label="Raids" value={String(stash.matchesPlayed)} />
             </section>
-            {EDITION_UI.starterKitSale && money && <StarterKitCard stash={money} buying={buying} onBuy={buyKit} />}
+            {money && <StarterKitCard stash={money} buying={buying} onBuy={buyKit} />}
             {note && (
               <p role="status" className={note.ok ? "font-body text-sm text-zooa-lime" : "font-body text-sm text-rose-300"}>
                 {note.text}
               </p>
             )}
             <p className="font-body text-sm text-white/70">
-              {EDITION_UI.market ? "Pick an item to see details or put it up for sale." : "Pick an item to see its details."}
+              Pick an item to see details or put it up for sale.
             </p>
             <section className="toon-panel flex items-center gap-3 bg-[#161b28]/95 px-4 py-2 short:px-3">
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -141,7 +138,7 @@ export function StashPage({ res }: { res: Resource<StashResponse> }) {
         )}
       </div>
 
-      {EDITION_UI.market && stash.market && selling && (
+      {stash.market && selling && (
         <ListDialog
           item={selling}
           market={stash.market}
@@ -254,7 +251,7 @@ export function sellBlocker(u: StashItemDto, level: number, unlockLevel: number)
 function ItemDrawer({ item, stash, onSell, onClose }: { item: StashItemDto; stash: StashResponse; onSell: (u: StashItemDto) => void; onClose: () => void }) {
   const d = describeItem({ def: item.def, rarity: item.rarity });
   const def = itemDef(item.def);
-  const market = EDITION_UI.market ? stash.market : undefined;
+  const market = stash.market;
   const blocker = market ? sellBlocker(item, stash.level, market.sellUnlockLevel) : null;
   const b = uniqueBadge(item);
   return (

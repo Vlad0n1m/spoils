@@ -7,11 +7,10 @@
  * /news only: `tags` (extra labels), `intro` (a lead paragraph) and `sections` (headed bullet
  * lists). Those page-only strings may use `**bold**` and `[label](/path)` links; keep `body` plain.
  *
- * The iDos edition (lib/edition.ts SOL_ECONOMY off, docs/IDOS_EDITION.md §3.5) gets the same posts
- * without the wallet linking and treasury lines: it has no wallet, market or treasury.
+ * One product everywhere (lib/edition.ts): every client gets the same posts. The `sol = false` variant
+ * (no wallet / treasury lines) is the old iDos-edition copy, kept only behind the parameter (tests).
  */
 import { WORLD } from "@extract/shared";
-import { solEconomyEnabled } from "../lib/edition";
 
 export interface NewsSection {
   heading: string;
@@ -41,9 +40,38 @@ const CORPSE_MIN = Math.round(WORLD.CORPSE_EXPIRE_MS / 60_000);
 const ENTRIES = WORLD.MAX_ENTRIES_PER_CYCLE;
 
 /** Every post for a build (`sol` = the main build's SOL economy). */
-export function newsPosts(sol: boolean = solEconomyEnabled()): readonly NewsPost[] {
+export function newsPosts(sol: boolean = true): readonly NewsPost[] {
   const valuables = sol ? "Valuables go to the treasury" : "Valuables go back into the loot pool";
   return [
+  {
+    id: "2026-10-09-spoils-rewards",
+    date: "2026-10-09",
+    title: "$SPOILS rewards are coming",
+    tag: "event",
+    tags: ["spoils", "accounts"],
+    intro:
+      "Soon you'll earn **SPOILS tokens** for quests and raids. Nothing is paid out yet, and there are no amounts or dates to share. Gear up now: loot, build your kit, level up.",
+    body: [
+      "$SPOILS rewards are coming: soon you'll earn SPOILS tokens for quests and raids.",
+      "Gear up now: loot, build your kit, level up.",
+      "One account everywhere: play the same raider on spoils.gg, the Android app and iDos Games. Link them with a one-time code from the account menu.",
+      "The SPOILS token trades on its iDos Games page.",
+    ],
+    sections: [
+      {
+        heading: "Link your accounts",
+        items: [
+          "Open the account menu (☰) and choose **Link accounts** (on iDos Games: **Play on spoils.gg & phone**), then **Get code**.",
+          "On the other device, open the account menu and choose **Have a link code? Enter it**, or use the sign-in page.",
+          "Signed in on both? Entering the code merges the two accounts into the one with more XP: items, credits, friends and cosmetics come along.",
+        ],
+      },
+      {
+        heading: "SPOILS token",
+        items: ["Buy or sell SPOILS on [its iDos Games page](https://idosgames.com/app/8YECHSD4/). Rewards will be paid in the same token once they start."],
+      },
+    ],
+  },
   {
     id: "2026-10-06-alpha",
     date: "2026-10-06",

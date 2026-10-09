@@ -3,9 +3,7 @@ import { Luckiest_Guy, Nunito, Press_Start_2P } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { LandscapeGuard } from "@/components/landscape-guard";
-import { IdosBridge } from "@/components/idos/idos-bridge";
 import { BRAND } from "@/lib/brand";
-import { IDOS_BUILD } from "@/lib/edition";
 import { SITE_URL } from "@/lib/site-url";
 import { INDEXABLE, SEO_DESCRIPTION, SEO_KEYWORDS, SEO_TITLE } from "@/lib/seo";
 
@@ -36,8 +34,8 @@ const pixel = Press_Start_2P({
 const OG_IMAGE = { url: "/og.jpg", width: 1264, height: 848, alt: `${BRAND.name}: top-down PvP extraction shooter` };
 
 export const metadata: Metadata = {
-  // Pages without their own title get the search title (the landing); the iDos edition keeps its name.
-  title: IDOS_BUILD ? BRAND.fullName : SEO_TITLE,
+  // Pages without their own title get the search title (the landing).
+  title: SEO_TITLE,
   description: SEO_DESCRIPTION,
   keywords: SEO_KEYWORDS,
   applicationName: BRAND.name,
@@ -76,8 +74,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className={`${luckiestGuy.className} min-h-screen bg-ink-900 text-white`}>
         <Providers>{children}</Providers>
         <LandscapeGuard />
-        {/* iDos Games edition only: sign-in from the iDos shell around the iframe. */}
-        {IDOS_BUILD && <IdosBridge />}
       </body>
     </html>
   );

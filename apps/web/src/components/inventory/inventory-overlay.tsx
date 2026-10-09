@@ -43,7 +43,6 @@ import {
 import type { InvItemView, InvSnapshot, InvToast, InventoryClient } from "@/game/inventory-client";
 import { useItemDrag, type DragSource, type DropTarget } from "@/hooks/use-item-drag";
 import { describeItem, durInfo, fmtCr, isBroken, isFree, quickTarget, recordStore } from "@/lib/items-ui";
-import { SOL_ECONOMY } from "@/lib/edition";
 import { useTouchMode } from "@/components/use-touch-mode";
 import { InvSlot } from "./inv-slot";
 import { SearchPanel } from "./search-panel";
@@ -326,7 +325,7 @@ export function InventoryView({ snap, clockMs, actions }: InventoryViewProps) {
       <span className={clsx("tabular-nums", full && "text-rose-300")} title="Storage slots used: pockets + backpack">
         Slots {snap.carry.used}/{snap.carry.cap}
       </span>
-      <span title={`Auto-sale value of carried junk if you extract (before ${SOL_ECONOMY ? "market" : "the junker"} multiplier)`}>
+      <span title={`Auto-sale value of carried junk if you extract (before market multiplier)`}>
         Junk <span className="toon-text-thin ml-0.5 font-sans text-sm text-amber-300">{fmtCr(snap.carry.junkCr)}</span>
       </span>
     </div>

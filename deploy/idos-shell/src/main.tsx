@@ -1,5 +1,5 @@
 /**
- * SPOILS iDos Games edition client (docs/IDOS_EDITION.md §3.2–3.3). iDos hosts this static page at
+ * SPOILS iDos Games client (docs/IDOS_EDITION.md §3.2–3.3), the same game as spoils.gg. iDos hosts this static page at
  * https://<titleid>.idos.games (the game must be hosted there, not framed from elsewhere). It:
  *   1. signs the player in with @idosgames/core: the iDos Games account (SSO from idosgames.com, the
  *      returned one-time code in the URL fragment), a remembered session (autoLogin, refresh token),

@@ -7,6 +7,7 @@ import { getSession } from "@/lib/session";
 import { BcryptBusyError, burnPasswordCompare, verifyPassword } from "@/lib/password";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, loginLimiter } from "@/lib/auth-rate-limit";
+import { resolveAccount } from "@/lib/account/merged";
 
 const bodySchema = z.object({
   email: z.string().email().transform((s) => s.trim().toLowerCase()),
@@ -39,7 +40,7 @@ export async function POST(req: Request) {
     .from(users)
     .where(eq(users.email, email))
     .limit(1);
-  const u = rows[0];
+  let u = rows[0];
   let ok: boolean;
   try {
     ok = u ? await verifyPassword(password, u.passwordHash) : await burnPasswordCompare(password);
@@ -52,6 +53,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "invalid_credentials" }, { status: 401 });
   }
   loginLimiter.succeed(email, ip);
+
+  // A merged account (lib/account/merge.ts) keeps its email and password hash so its owner can
+  // still sign in with them; the session always becomes the account it was merged into.
+  if (u.mergedInto) {
+    const target = await resolveAccount(db, u.id);
+    const [p] = target ? await db.select().from(users).where(eq(users.id, target.id)).limit(1) : [];
+    if (!p) return NextResponse.json({ error: "invalid_credentials" }, { status: 401 });
+    u = p;
+  }
 
   const session = await getSession();
   session.guest = false;

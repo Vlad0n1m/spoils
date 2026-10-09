@@ -52,6 +52,19 @@ export function installApiFetch(): void {
     const res = native(`${API_URL}${path}`, { ...init, headers, credentials: "omit" });
     // Sign-out: a token session cannot be revoked server-side; forgetting it is the sign-out.
     if (path.startsWith("/api/auth/logout")) void res.finally(() => saveToken(""));
+    // Account linking may switch the session to another account (a merge into the one with more XP):
+    // the route answers with the new seal, saved here before the caller sees the response (it reloads).
+    if (path.startsWith("/api/account/link")) {
+      return res.then(async (r) => {
+        try {
+          const b = (await r.clone().json()) as { token?: unknown };
+          if (typeof b?.token === "string" && b.token) saveToken(b.token);
+        } catch {
+          /* not JSON: nothing to keep */
+        }
+        return r;
+      });
+    }
     return res;
   };
 }

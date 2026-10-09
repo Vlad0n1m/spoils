@@ -6,7 +6,6 @@ import { Reveal } from "@/components/reveal";
 import { Trailer } from "@/components/trailer";
 import { ALPHA_SHORT, alphaBadge, alphaWipeText } from "@/content/alpha";
 import { BRAND } from "@/lib/brand";
-import { SOL_ECONOMY } from "@/lib/edition";
 import { rarityHex } from "@/lib/items-ui";
 import { FAQ, SEO_DESCRIPTION, SEO_TITLE, landingJsonLd } from "@/lib/seo";
 import { SITE_URL } from "@/lib/site-url";
@@ -295,12 +294,13 @@ function ComingSoon() {
       <Reveal className="mx-auto flex max-w-4xl flex-col items-center">
         <Sprite name="chest_legendary" className="h-28 w-28 drop-shadow-[0_8px_0_rgba(0,0,0,0.25)]" />
         <h2 className="mt-4 text-balance text-4xl leading-[1.05] tracking-tight md:text-6xl">
-          {SOL_ECONOMY ? "A real item economy" : "Every item has a story"}
+          A real item economy
         </h2>
         <p className="font-body mt-6 max-w-[56ch] text-base font-semibold leading-relaxed text-black/75 md:text-lg">
-          {SOL_ECONOMY
-            ? "Your own stash, a player-to-player marketplace and items with real value, powered by iDos. Playing is free, and the game never pays out: every valuable you find was once lost by another raider."
-            : "Your own stash, traders that take credits you earn in raids, and gear that is really at risk. Playing is free: every valuable you find was once lost by another raider."}
+          Your own stash, a player-to-player marketplace and items with real value, powered by iDos. Playing is free, and the game never pays out: every valuable you find was once lost by another raider.
+        </p>
+        <p className="font-body mt-5 max-w-[56ch] rounded-2xl border-[3px] border-black bg-black px-4 py-3 text-sm font-bold leading-relaxed text-[#ffd447] md:text-base">
+          $SPOILS rewards are coming: soon you&apos;ll earn SPOILS tokens for quests and raids. Gear up now: loot, build your kit, level up.
         </p>
       </Reveal>
     </section>

@@ -1,14 +1,11 @@
 /**
- * postMessage protocol between the iDos shell (deploy/idos-shell, served from
- * https://{titleid}.idos.games) and this edition in its iframe. deploy/idos-shell/src/protocol.ts
- * repeats these names; change both together.
+ * Legacy postMessage protocol of the old iframe bridge (the site framed by an iDos shell). The iframe
+ * page side is gone: the iDos client (deploy/idos-shell) now bundles the lobby itself and posts the
+ * session to /api/idos/session directly. Kept for the message parser's tests and nicknameBase, which
+ * that route uses.
  *
- *   edition → shell  { type: "spoils:idos:hello", v: 1 }              (to each allowed shell origin)
- *   shell → edition  { type: "spoils:idos:session", v: 1, titleId, userId, ticket, nickname? }
- *
- * The edition accepts the session message only from `window.parent` at an allowed origin
- * (lib/edition.ts IDOS_SHELL_ORIGINS) and hands it to POST /api/idos/session, which checks it with
- * iDos before anything is signed in. The ticket never goes into a URL.
+ *   page → shell  { type: "spoils:idos:hello", v: 1 }
+ *   shell → page  { type: "spoils:idos:session", v: 1, titleId, userId, ticket, nickname? }
  */
 
 export const BRIDGE_VERSION = 1;

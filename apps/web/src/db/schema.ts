@@ -31,6 +31,7 @@ import {
   primaryKey,
   check,
   customType,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 export const depositStatusEnum = pgEnum("deposit_status", [
@@ -109,6 +110,12 @@ export const users = pgTable(
      * reads or writes it.
      */
     idosUserId: text("idos_user_id"),
+    /**
+     * Account linking (lib/account, migration 020): set on the secondary account of a merge to the
+     * account it was merged into. Such a row keeps only history; every sign-in that lands on it is
+     * resolved to the end of the chain, and its live sessions are dropped (lib/account/merged.ts).
+     */
+    mergedInto: uuid("merged_into").references((): AnyPgColumn => users.id),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -123,6 +130,7 @@ export const users = pgTable(
     walletIdx: uniqueIndex("users_wallet_pubkey_idx").on(t.walletPubkey),
     /** One account per iDos account (NULLs do not collide). */
     idosIdx: uniqueIndex("users_idos_user_id_idx").on(t.idosUserId),
+    mergedIdx: index("users_merged_into_idx").on(t.mergedInto),
     /** WORLD v6 level board (xp desc). */
     xpIdx: index("users_xp_idx").on(t.xp.desc().nullsFirst()),
     creditsNonNeg: check("users_credits_non_negative", sql`${t.credits} >= 0`),
@@ -1347,3 +1355,29 @@ export const idosOrders = pgTable(
     status: check("idos_orders_status", sql`${t.status} in ('pending', 'paid', 'delivered', 'failed', 'refund_owed')`),
   }),
 );
+
+// ---------------------------------------------------------------------------- account linking
+
+/**
+ * One-time link codes (lib/account/link.ts, migration 020): a signed-in player issues a short code
+ * (10 minutes, single use) and enters it on another device / account to sign in there or to merge
+ * the two accounts. Only the sha256 of the normalized code is stored. Issuing a new code invalidates
+ * the user's earlier unused ones; rows older than a day are pruned when codes are issued.
+ */
+export const accountLinkCodes = pgTable(
+  "account_link_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (t) => ({
+    userIdx: index("account_link_codes_user_idx").on(t.userId),
+  }),
+);
+
+export type AccountLinkCode = typeof accountLinkCodes.$inferSelect;

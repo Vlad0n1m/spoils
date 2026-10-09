@@ -1,6 +1,5 @@
 import { MATCH, WORLD } from "@extract/shared";
 import { BRAND } from "./brand";
-import { IDOS_BUILD } from "./edition";
 import { SITE_URL } from "./site-url";
 
 /**
@@ -26,10 +25,9 @@ export const SEO_KEYWORDS = [
 ];
 
 /**
- * Only the main build is indexed: the iDos edition (idos.spoils.gg) is the same game, so it stays out
- * of search to keep one canonical site.
+ * One build, one canonical site (spoils.gg; the old idos.spoils.gg redirects there): always indexed.
  */
-export const INDEXABLE = !IDOS_BUILD;
+export const INDEXABLE: boolean = true;
 
 const CYCLE_MIN = Math.round(WORLD.CYCLE_MS / 60_000);
 const ARM_MIN = Math.round(WORLD.EXTRACT_ARM_MS / 60_000);

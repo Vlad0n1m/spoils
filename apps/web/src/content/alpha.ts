@@ -6,11 +6,10 @@
  * Fill in when decided: WIPE_DATE (UTC day, announced at least 7 days ahead) and BUG_CHANNEL_URL
  * (Telegram / Discord, B13). Until then the page says "to be announced".
  *
- * Two versions of the money copy: the main build has a test market balance (market, starter kit,
- * /economy); the iDos edition has none of that (lib/edition.ts SOL_ECONOMY, docs/IDOS_EDITION.md
- * §3.5), so its copy never mentions a balance, the market, a wallet or the Economy page.
+ * One product everywhere (lib/edition.ts): the copy with the test market balance (market, starter kit,
+ * /economy) is the default. The `sol = false` variant is the old iDos-edition copy without a balance,
+ * kept only behind the parameter (tests).
  */
-import { solEconomyEnabled } from "../lib/edition";
 
 /** The alpha item wipe, "2026-11-15" (UTC day), or null while not announced. */
 export const ALPHA_WIPE_DATE: string | null = null;
@@ -25,7 +24,7 @@ export function alphaWipeText(date: string | null = ALPHA_WIPE_DATE): string {
 }
 
 /** The three lines every entry point repeats (register block, landing). */
-export function alphaShort(sol: boolean = solEconomyEnabled()): readonly string[] {
+export function alphaShort(sol: boolean = true): readonly string[] {
   return [
     sol ? "This is an alpha on a test balance. No real money goes in or out." : "This is an alpha test. No real money goes in or out.",
     "Nothing here can be cashed out — only exclusive rewards.",
@@ -37,12 +36,12 @@ export function alphaShort(sol: boolean = solEconomyEnabled()): readonly string[
 export const ALPHA_SHORT: readonly string[] = alphaShort();
 
 /** The alpha in one line (menu Info panel, link to /alpha). */
-export function alphaOneLine(sol: boolean = solEconomyEnabled()): string {
+export function alphaOneLine(sol: boolean = true): string {
   return `Alpha test: ${sol ? "a test balance" : "no real money"}, nothing to earn, one item wipe at the end. Level, cosmetics and pass rewards stay.`;
 }
 
 /** Badge above the landing title. */
-export function alphaBadge(sol: boolean = solEconomyEnabled()): string {
+export function alphaBadge(sol: boolean = true): string {
   return sol ? "ALPHA TEST · free · test balance →" : "ALPHA TEST · free to play →";
 }
 
@@ -60,7 +59,7 @@ export interface AlphaRulesCopy {
   dataAccount: string;
 }
 
-export function alphaRulesCopy(sol: boolean = solEconomyEnabled()): AlphaRulesCopy {
+export function alphaRulesCopy(sol: boolean = true): AlphaRulesCopy {
   if (sol) {
     return {
       description: "alpha rules: a test balance with no real money, nothing to earn, one item wipe at the end, and what you keep after it.",

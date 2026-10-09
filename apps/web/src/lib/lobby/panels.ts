@@ -5,8 +5,6 @@
  * Inventory·Loadout / Inventory·Stash / Shop·Market. Friends (friends, requests, party) has a panel;
  * Guilds is still locked: no panel.
  */
-import { IDOS_BUILD } from "../edition";
-
 export const LOBBY_PANELS = ["inventory", "shop", "info", "news", "leaderboards", "friends"] as const;
 export type LobbyPanel = (typeof LOBBY_PANELS)[number];
 
@@ -22,14 +20,10 @@ export type PanelTab<P extends LobbyPanel = LobbyPanel> = (typeof MAIN_PANEL_TAB
 export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
 
 /**
- * Tabs of each panel in a build. The iDos edition keeps the CR market (lib/edition.ts EDITION_UI) and
- * adds the SPOILS shop (lib/idos/shop.ts), shown only inside the iDos client (visibleTabs).
+ * Tabs of each panel. Shop also has the SPOILS shop (lib/idos/shop.ts), shown only inside the iDos
+ * client with a live iDos session (visibleTabs); elsewhere a `tab=spoils` link shows the market.
  */
-export function panelTabsFor(idosBuild: boolean): PanelTabs {
-  return idosBuild ? { ...MAIN_PANEL_TABS, shop: ["market", "traders", "spoils"] } : MAIN_PANEL_TABS;
-}
-
-export const PANEL_TABS: PanelTabs = panelTabsFor(IDOS_BUILD);
+export const PANEL_TABS: PanelTabs = { ...MAIN_PANEL_TABS, shop: ["market", "traders", "spoils"] };
 
 /**
  * The tabs a player sees: `tabs` without "spoils" unless the page runs inside the iDos client with a

@@ -58,6 +58,8 @@ import { SideButton, MENU_ICONS } from "./side-button";
 import { SignInSheet } from "./sign-in-sheet";
 import { MenuToast } from "./toast";
 import { WorldCard } from "./world-card";
+import { IdosCrossPlayCard } from "@/components/account/link-accounts";
+import { SpoilsRewardsBanner } from "@/components/spoils-rewards";
 import { InventoryPanel } from "./panels/inventory-panel";
 import { ShopPanel } from "./panels/shop-panel";
 import { InfoPanel } from "./panels/info-panel";
@@ -528,6 +530,8 @@ function MenuScreen({
             <div className="flex min-h-0 min-w-0 flex-col gap-3 short:gap-2 land:justify-between">
               <WorldCard className="hidden land:flex" />
               <div className="flex min-w-0 flex-col gap-2">
+                <IdosCrossPlayCard className="short:hidden" />
+                <SpoilsRewardsBanner className="short:hidden" />
                 <PartyButton onInvite={() => openPanel("friends", "friends")} />
                 <div data-coach="play">
                   <PlayButton onFixInventory={() => openPanel("inventory", "loadout")} />

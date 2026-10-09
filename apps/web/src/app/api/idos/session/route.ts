@@ -8,9 +8,10 @@ import { getSession, sessionToken } from "@/lib/session";
 import { deriveDepositPubkey } from "@/lib/keypair";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, registerLimiter } from "@/lib/auth-rate-limit";
-import { IDOS_ACCOUNT_EMAIL_DOMAIN, IDOS_BUILD, parseIdosTitleIds } from "@/lib/edition";
+import { IDOS_ACCOUNT_EMAIL_DOMAIN, parseIdosTitleIds } from "@/lib/edition";
 import { idosAccountKey, verifyIdosSession } from "@/lib/idos/verify";
 import { nicknameBase } from "@/lib/idos/bridge-protocol";
+import { resolveAccount } from "@/lib/account/merged";
 
 export const dynamic = "force-dynamic";
 
@@ -34,23 +35,23 @@ function reply(status: number, body: Record<string, unknown>) {
 }
 
 /**
- * iDos sign-in bridge (docs/IDOS_EDITION.md §3.3): the edition page in the iDos shell's iframe posts
- * the iDos player's { titleId, userId, ticket } (components/idos/idos-bridge.tsx). The Title must be
- * one of IDOS_TITLE_IDS; iDos must accept the ticket (lib/idos/verify.ts). Then the player gets the
- * edition account made for that iDos account (users.idos_user_id), created on first visit with a
- * placeholder email at idos.invalid and no usable password, and a normal session cookie.
+ * iDos sign-in (docs/IDOS_EDITION.md §3.3): the iDos client (deploy/idos-shell) posts the iDos
+ * player's { titleId, userId, ticket } with a Bearer session. The Title must be one of IDOS_TITLE_IDS;
+ * iDos must accept the ticket (lib/idos/verify.ts). Then the player gets the account linked to that
+ * iDos account (users.idos_user_id: made here on first visit with a placeholder email at idos.invalid
+ * and no usable password, or a spoils.gg account it was linked to with a code, app/api/account/link),
+ * and a session token.
  *
  * Answers: { status: "same" } (the session already is that account, nothing changed),
- * "signed_in", "created"; 404 outside the edition (also middleware.ts), 503 not_configured /
+ * "signed_in", "created"; 404 while IDOS_TITLE_IDS is empty (also middleware.ts), 503
  * idos_unavailable, 403 wrong_title, 401 invalid_session, 429 rate_limited.
  */
 export async function POST(req: Request) {
-  if (!IDOS_BUILD) return reply(404, { error: "not_found" });
   const blocked = checkSameOriginRequest(req, { json: true });
   if (blocked) return reply(blocked.status, { error: blocked.error });
 
   const titles = parseIdosTitleIds(process.env.IDOS_TITLE_IDS);
-  if (titles.length === 0) return reply(503, { error: "not_configured" });
+  if (titles.length === 0) return reply(404, { error: "not_found" });
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return reply(400, { error: "bad_body" });
@@ -75,7 +76,9 @@ export async function POST(req: Request) {
   );
   if (!verdict.ok) return verdict.reason === "invalid" ? reply(401, { error: "invalid_session" }) : reply(503, { error: "idos_unavailable" });
 
-  const [existing] = await db.select({ id: users.id, nickname: users.nickname }).from(users).where(eq(users.idosUserId, key)).limit(1);
+  const [found] = await db.select({ id: users.id }).from(users).where(eq(users.idosUserId, key)).limit(1);
+  // A merged account (lib/account/merge.ts) signs in as the account it was merged into.
+  const existing = found ? await resolveAccount(db, found.id) : null;
   if (existing) {
     session.guest = false;
     session.userId = existing.id;
