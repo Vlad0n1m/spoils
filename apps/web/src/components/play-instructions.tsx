@@ -15,7 +15,6 @@ import {
   XP,
   xpToNext,
 } from "@extract/shared";
-import { MARKET_CURRENCY } from "@/lib/market/config";
 import { BRAND } from "@/lib/brand";
 
 const min = (ms: number) => Math.round(ms / 60_000);
@@ -28,7 +27,6 @@ const CORPSE_MIN = min(WORLD.CORPSE_EXPIRE_MS);
 const ROLL_CD_S = Math.round((ROLL.COOLDOWN_TICKS * INPUT_DT_MS) / 1000);
 const BAGS = BACKPACK_SLOTS.filter((n) => n > 0).join(" / ");
 const BREAK_PCT = Math.round(BREAK_CHANCE_ON_DEATH * 100);
-const CUR = MARKET_CURRENCY.code;
 /** Where expired valuables go: the treasury (main build), back to the lost pool in the iDos edition (no market). */
 const VALUABLES = "valuables go to the treasury";
 
@@ -79,16 +77,16 @@ export function PlayerInstructions() {
   return (
     <section aria-label="How to play" className="paged-group">
       <p className="font-body text-base leading-relaxed text-white/75">Top-down extraction shooter: drop in, loot up, get out alive.</p>
-      <ol className="paged-group list-none">
+      <ol className="paged-group flex list-none flex-col gap-3">
         {STEPS.map((s, i) => (
-          <li key={s.title} className="flex gap-4 pt-2">
+          <li key={s.title} className="toon-panel flex gap-4 bg-[#161b28]/95 p-4 short:gap-3 short:p-3">
             <span className="relative grid h-14 w-14 shrink-0 place-items-center rounded-2xl border-[3px] border-black bg-white/[0.07] shadow-[0_3px_0_#000]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={s.icon} alt="" className="h-11 w-11 object-contain" draggable={false} />
               <span className="toon-key absolute -left-2 -top-2 h-5 min-w-5 bg-zooa-lime text-xs">{i + 1}</span>
             </span>
             <div className="min-w-0">
-              <h3 className="text-lg tracking-wide text-white">{s.title}</h3>
+              <h3 className="toon-text-thin text-xl leading-none tracking-wide text-white short:text-lg">{s.title}</h3>
               <p className="font-body mt-1.5 text-[0.95rem] leading-relaxed text-white/75 short:text-sm short:leading-snug">{s.body}</p>
             </div>
           </li>
@@ -128,15 +126,17 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
 export function RulesSection() {
   return (
     <div className="paged-group">
-      <Block title="Two currencies">
+      <Block title="Credits">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
-        <dt className="font-bold text-amber-300">CR</dt>
-        <dd>Earned from junk you bring out (sold automatically). Spent at the traders on ammo, meds and bound gear. Credits never convert to {CUR}.</dd>
-        <dt className="font-bold text-sol-400">{CUR}</dt>
+        <dt className="font-bold text-amber-300">Earn</dt>
+        <dd>Junk you bring out of a raid is sold automatically for CR.</dd>
+        <dt className="font-bold text-amber-300">Spend</dt>
         <dd>
-          Your market wallet: buy and sell gear with other raiders ({MARKET.FEE_BPS / 100}% fee on sales). Selling unlocks at level{" "}
-          {MARKET.SELL_UNLOCK_LEVEL}. The game never pays {CUR} out by itself.
+          Ammo, meds and bound gear at the traders; gear from other raiders on the Market ({MARKET.FEE_BPS / 100}% fee on sales,
+          selling unlocks at level {MARKET.SELL_UNLOCK_LEVEL}).
         </dd>
+        <dt className="font-bold text-amber-300">Keep in mind</dt>
+        <dd>CR is an in-game currency: it never converts to money or tokens.</dd>
       </dl>
       </Block>
       <Block title="Risk">

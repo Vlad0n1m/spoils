@@ -38,12 +38,11 @@ export function TraderJunker({
   /** A bound item was bought (new CR balance); the caller reloads the stash. */
   onBoundBought?: (credits: number) => void;
 }) {
-  const [packs, setPacks] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
   const buy = async (def: ConsumableId) => {
-    const n = packs[def] ?? 1;
+    const n = 1; // one pack per click
     setBusy(def);
     setMsg(null);
     try {
@@ -79,64 +78,47 @@ export function TraderJunker({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/sprites/junk_toolbox.png" alt="" className="h-10 w-10 object-contain" draggable={false} />
         </span>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h2 className="toon-text-thin text-2xl tracking-wide text-amber-300 short:text-xl">Junker</h2>
           <p className="font-body text-sm text-white/75">
-            “Ammo, bandages, the good stuff. I buy your junk too.” Demand today{" "}
+            “Ammo, bandages, the good stuff. I buy your junk too.” Junk demand today{" "}
             <span className="font-semibold tabular-nums text-white">×{autosellMult.toFixed(2)}</span>
           </p>
         </div>
+        <div className="shrink-0 text-right">
+          <p className="toon-text-thin text-2xl tabular-nums tracking-wide text-amber-300 short:text-xl">{fmtCr(credits)}</p>
+          <p className="font-body text-xs text-white/60">Earned by extracting junk</p>
+        </div>
       </header>
-      <Paged className="mt-3 short:mt-2" gap={0} minCol={340} maxCols={2} label="Trader pages">
+      <Paged className="mt-4 short:mt-2" gap={8} minCol={330} maxCols={3} label="Trader pages">
+      <h3 className="font-body pb-1 text-xs font-bold uppercase leading-none tracking-[0.14em] text-white/60">Ammo and meds</h3>
       <ul className="paged-group">
         {OFFERS.map(([def, o]) => {
-          const n = packs[def] ?? 1;
-          const cost = o.cr * n;
+          const cost = o.cr;
           const afford = credits >= cost;
           return (
-            <li key={def} className="flex flex-wrap items-center gap-3 border-b-2 border-black/40 py-2.5 short:py-2">
+            <li key={def} className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-black bg-black/30 p-2.5 short:gap-2 short:p-2">
               <ItemCard def={def} qty={o.qty} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm tracking-wide text-white">
-                  {itemDef(def)?.name ?? def} <span className="text-white/70">× {o.qty}</span>
-                </p>
-                <p className="font-body text-xs lg:text-[0.8125rem] text-white/70">In stash: {stacks[def] ?? 0}</p>
-              </div>
-              <div className="ml-auto flex items-center gap-2">
-              <div className="flex items-center gap-1" aria-label="Packs">
-                <button
-                  type="button"
-                  aria-label="Fewer packs"
-                  onClick={() => setPacks((p) => ({ ...p, [def]: Math.max(1, n - 1) }))}
-                  className="grid h-7 w-7 place-items-center rounded-md border-2 border-black bg-white text-black shadow-[0_2px_0_#000] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
-                >
-                  −
-                </button>
-                <span className="w-6 text-center text-sm tabular-nums text-white">{n}</span>
-                <button
-                  type="button"
-                  aria-label="More packs"
-                  onClick={() => setPacks((p) => ({ ...p, [def]: Math.min(20, n + 1) }))}
-                  className="grid h-7 w-7 place-items-center rounded-md border-2 border-black bg-white text-black shadow-[0_2px_0_#000] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
-                >
-                  +
-                </button>
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <span className="truncate text-sm leading-none tracking-wide text-white">{itemDef(def)?.name ?? def}</span>
+                <span className="font-body text-xs leading-none text-white/60">
+                  Pack of {o.qty} · in stash {stacks[def] ?? 0}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => buy(def)}
                 disabled={!afford || busy !== null}
-                className="toon-btn min-h-10 min-w-[6.5rem] px-3 text-sm [@media(pointer:coarse)]:min-h-11"
+                className="toon-btn ml-auto min-h-10 min-w-[6.5rem] px-3 text-sm [@media(pointer:coarse)]:min-h-11"
               >
                 <span className="optical-center tabular-nums">{busy === def ? "…" : fmtCr(cost)}</span>
               </button>
-              </div>
             </li>
           );
         })}
       </ul>
       <div className="pb-1 pt-3">
-        <h3 className="text-sm uppercase tracking-[0.12em] text-white/75">Bound gear</h3>
+        <h3 className="font-body text-xs font-bold uppercase leading-none tracking-[0.14em] text-white/60">Bound gear</h3>
         <p className="font-body mt-1 text-xs lg:text-[0.8125rem] text-white/70">
           For CR. Bound gear can&apos;t be sold or traded and is destroyed when lost.
         </p>
@@ -146,11 +128,11 @@ export function TraderJunker({
           const locked = o.traderLevel > tl;
           const afford = credits >= o.cr;
           return (
-            <li key={`${o.def}:${o.rarity}`} className="flex flex-wrap items-center gap-3 border-b-2 border-black/40 py-2.5 short:py-2">
+            <li key={`${o.def}:${o.rarity}`} className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-black bg-black/30 p-2.5 short:gap-2 short:p-2">
               <ItemCard def={o.def} qty={1} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm tracking-wide text-white">{itemDef(o.def)?.name ?? o.def}</p>
-                <p className="font-body text-xs lg:text-[0.8125rem] text-white/70">{locked ? `Unlocks at level ${(o.traderLevel - 1) * 5}` : "Bound · can't be sold"}</p>
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <p className="truncate text-sm leading-none tracking-wide text-white">{itemDef(o.def)?.name ?? o.def}</p>
+                <p className="font-body text-xs leading-none text-white/60">{locked ? `Unlocks at level ${(o.traderLevel - 1) * 5}` : "Bound · can't be sold"}</p>
               </div>
               <button
                 type="button"

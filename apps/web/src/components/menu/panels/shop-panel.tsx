@@ -3,7 +3,6 @@
 import { useEffect } from "react";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { panelHref } from "@/lib/lobby/panels";
-import { fmtCr } from "@/lib/items-ui";
 import { MarketTab } from "@/components/lobby/market-tab";
 import { TraderJunker } from "@/components/lobby/trader-junker";
 import { SpoilsShop } from "@/components/lobby/spoils-shop";
@@ -34,30 +33,7 @@ export function ShopPanel({ tab }: { tab: string }) {
   const s = stash.data;
   if (!s) return <StashWait error={stash.error} onRetry={() => void reload()} />;
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 land:grid land:grid-cols-[minmax(13rem,1fr)_minmax(0,2.2fr)] land:grid-rows-[minmax(0,1fr)] land:gap-4 short:!gap-2">
-      {/* The balance stays beside the trader list; the rules fold away instead of filling the column. */}
-      <section className="toon-panel flex shrink-0 flex-col gap-3 bg-[#161b28]/95 p-5 land:self-start short:gap-2 short:p-3">
-        <p className="text-xs lg:text-[0.8125rem] uppercase tracking-[0.12em] text-white/70">Credits</p>
-        <p className="toon-text-thin text-4xl tabular-nums tracking-wide text-amber-300 short:text-3xl">{fmtCr(s.credits)}</p>
-        <p className="font-body rounded-xl border-2 border-black bg-amber-300 px-3 py-2 text-sm font-bold text-black">
-          Credits never convert to SOL.
-        </p>
-        <details className="font-body group text-sm leading-relaxed text-white/75">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-semibold text-white/85 [&::-webkit-details-marker]:hidden">
-            How credits work
-            <span aria-hidden className="transition-transform group-open:rotate-90">›</span>
-          </summary>
-          <p>
-            Earn CR by bringing junk out of a raid: it sells automatically when you extract. Spend it here on ammo, meds and
-            bound gear.
-          </p>
-          <p className="mt-2 text-xs lg:text-[0.8125rem]">
-            Bound gear is yours to use but can&apos;t be sold or traded, and it is gone for good if you lose it in a raid. Better
-            trader gear unlocks as you level up.
-          </p>
-        </details>
-      </section>
-      <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
         <TraderJunker
           credits={s.credits}
           stacks={s.stacks}
@@ -66,7 +42,6 @@ export function ShopPanel({ tab }: { tab: string }) {
           onBought={(r) => mutate((d) => ({ ...d, credits: r.credits, stacks: { ...d.stacks, [r.def]: r.qty } }))}
           onBoundBought={() => void reload()}
         />
-      </div>
     </div>
   );
 }

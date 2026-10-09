@@ -24,7 +24,7 @@ import { flushDraft, registerDraftFlush, trackDraftSave } from "@/lib/lobby/draf
 import { panelHref } from "@/lib/lobby/panels";
 import { ItemCard, EmptySlot } from "./item-card";
 import { StashList } from "./stash-list";
-import { Paged } from "@/components/paged";
+import { Paged, useShortScreen } from "@/components/paged";
 import { api, newRequestId } from "./use-lobby";
 
 const SLOT_LABEL: Record<string, string> = { w1: "Primary", w2: "Secondary", armor: "Armor", bp: "Backpack" };
@@ -179,6 +179,8 @@ export function LoadoutBoard({
   const dryGuns = ammoRows.filter((r) => r.packed === 0).flatMap((r) => r.guns);
 
   const [buying, setBuying] = useState<string | null>(null);
+  // Landscape phones: small tiles and a one-line footer so the gear fits on one or two pages.
+  const shortScreen = useShortScreen();
   // Buys one pack from the junker and puts it straight into the loadout.
   const buyAmmo = async (def: string, qty: number) => {
     if (readOnly || buying) return;
@@ -284,15 +286,15 @@ export function LoadoutBoard({
       <div
         key={key}
         className={clsx(
-          "flex min-w-0 items-center gap-3 rounded-2xl border-2 p-2 short:gap-2 short:p-1.5",
+          "flex min-w-0 items-center gap-3 rounded-2xl border-2 p-2 short:flex-col short:gap-1 short:p-1",
           d ? "border-black bg-black/30" : "border-dashed border-white/15 bg-black/15",
         )}
       >
-        {slot(key, "md")}
-        <div className="flex min-w-0 flex-col gap-1.5">
+        {slot(key, shortScreen ? "sm" : "md")}
+        <div className="flex min-w-0 flex-col gap-1.5 short:items-center">
           <span className="font-body text-[0.7rem] font-bold uppercase leading-none tracking-[0.14em] text-white/55">{SLOT_LABEL[key]}</span>
-          <span className={clsx("truncate text-base leading-none tracking-wide", d ? "text-white" : "text-white/40")}>{d?.name ?? "Empty"}</span>
-          {sub && <span className="font-body truncate text-xs leading-none text-white/60">{sub}</span>}
+          <span className={clsx("truncate text-base leading-none tracking-wide short:hidden", d ? "text-white" : "text-white/40")}>{d?.name ?? "Empty"}</span>
+          {sub && <span className="font-body truncate text-xs leading-none text-white/60 short:hidden">{sub}</span>}
         </div>
       </div>
     );
@@ -332,8 +334,8 @@ export function LoadoutBoard({
           <h2 className="toon-text-thin text-2xl tracking-wide text-white short:text-xl">Raid gear</h2>
           {!readOnly && <SaveBadge state={save} />}
         </header>
-        <Paged className="mt-4 short:mt-2" gap={18} label="Raid gear pages">
-          <div className="grid grid-cols-2 gap-2">{EQUIP_KEYS.map((k) => gearCard(k))}</div>
+        <Paged className="mt-4 short:mt-2" gap={shortScreen ? 10 : 18} label="Raid gear pages">
+          <div className="grid grid-cols-2 gap-2 short:grid-cols-4 short:gap-1.5">{EQUIP_KEYS.map((k) => gearCard(k))}</div>
 
           {ammoRows.length > 0 && (
             <div>
@@ -412,9 +414,9 @@ export function LoadoutBoard({
           </div>
         </Paged>
 
-        <footer className="mt-3 flex shrink-0 flex-col gap-2 border-t-2 border-black/40 pt-3 short:mt-2 short:pt-2">
+        <footer className="mt-3 flex shrink-0 flex-col gap-2 border-t-2 border-black/40 pt-3 short:mt-2 short:gap-1.5 short:pt-2 [&>p]:short:py-1 [&>p]:short:text-xs">
           {statusBanner}
-          <p className="font-body text-xs tabular-nums text-white/65">
+          <p className="font-body text-xs tabular-nums text-white/65 short:hidden">
             At risk {atRisk} · Ammo {qtyOf((d) => itemDef(d)?.cat === "ammo")} · Meds {qtyOf((d) => itemDef(d)?.cat === "med")} · Grenades{" "}
             {qtyOf((d) => itemDef(d)?.cat === "throwable")}
             <span className="text-white/45">

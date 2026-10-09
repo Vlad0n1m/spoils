@@ -21,7 +21,7 @@ const SIDE: ReadonlyArray<{ id: Side; label: string }> = [
 ];
 
 /**
- * Shop · Market: the lot board, plus (registered users) wallet, a quick "sell from stash" picker,
+ * Shop · Market: the lot board, plus (registered users) credits, a quick "sell from stash" picker,
  * the user's lots and recent sales. Guests and signed-out visitors can browse. The side column is a
  * switch (Sell · My lots · Sales) instead of a stack of cards to scroll.
  */
@@ -50,22 +50,13 @@ export function MarketTab({ stash, sessionLoading = false }: { stash: Resource<S
       <div className="flex min-h-0 flex-col gap-3 port:max-h-[45%] short:gap-2">
         {s ? (
           <>
-            <section className="toon-panel shrink-0 bg-[#161b28]/95 px-4 py-3 short:px-3 short:py-1.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-xs lg:text-[0.8125rem] uppercase tracking-[0.12em] text-white/70 short:hidden">Credits</p>
-                  <p className="toon-text-thin mt-1 truncate text-2xl tabular-nums tracking-wide text-amber-300 short:mt-0 short:text-xl">{fmtCr(s.credits)}</p>
-                  <p className="font-body mt-0.5 truncate text-xs lg:text-[0.8125rem] text-white/70 short:hidden">
-                    Lots are priced in CR · {(s.market.feeBps / 100).toFixed(s.market.feeBps % 100 ? 1 : 0)}% fee on sales
-                  </p>
-                </div>
-                {/* The on-chain SOL escrow (/onchain; inside the iDos client it opens on spoils.gg, which has the wallet). */}
-                <Link href="/onchain" className="toon-btn-ghost min-h-10 shrink-0 whitespace-nowrap px-4 text-sm [@media(pointer:coarse)]:min-h-11 short:!min-h-9">
-                  <span className="optical-center">SOL market</span>
-                </Link>
-              </div>
-            </section>
-            <Segmented options={SIDE} value={side} onChange={setSide} label="Your market" className="self-start" />
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+              <Segmented options={SIDE} value={side} onChange={setSide} label="Your market" />
+              <p className="font-body text-sm tabular-nums text-white/70">
+                <span className="font-semibold text-amber-300">{fmtCr(s.credits)}</span> ·{" "}
+                {(s.market.feeBps / 100).toFixed(s.market.feeBps % 100 ? 1 : 0)}% fee on sales
+              </p>
+            </div>
             {side === "sell" ? (
               <section className="toon-panel flex min-h-0 flex-1 flex-col bg-[#161b28]/95 p-4 short:p-3">
                 <h2 className="sr-only">Sell</h2>
@@ -77,11 +68,11 @@ export function MarketTab({ stash, sessionLoading = false }: { stash: Resource<S
                   </p>
                 ) : (
                   <>
-                    <p className="font-body shrink-0 text-xs text-white/70 short:hidden">Tap an item to list it.</p>
-                    <PagedTiles className="mt-2 short:mt-0" gap={8} label="Sellable item pages">
+                    <p className="font-body shrink-0 text-sm text-white/70 short:hidden">Pick an item to put it up for sale.</p>
+                    <PagedTiles className="mt-3 short:mt-0" gap={10} label="Sellable item pages">
                       {sellable.map((u) => (
-                        <li key={u.id}>
-                          <ItemCard def={u.def} rarity={u.rarity} dur={u.dur} size="sm" onClick={() => setSelling(u)} title="Sell this item" />
+                        <li key={u.id} className="flex w-[5.5rem] justify-center pt-1 short:w-14">
+                          <ItemCard def={u.def} rarity={u.rarity} dur={u.dur} size="md" showName onClick={() => setSelling(u)} title="Sell this item" />
                         </li>
                       ))}
                     </PagedTiles>
