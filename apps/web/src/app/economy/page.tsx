@@ -213,8 +213,8 @@ export default async function EconomyPage() {
 /** The three economy rules and where each currency and item comes from and goes (static, mirrors docs §2 / §21). */
 const RULES: Array<{ title: string; body: string }> = [
   {
-    title: "The game never pays out",
-    body: "Money moves only from player to player (market) and from player to the treasury (fees, treasury sales). There is no payout path from the treasury.",
+    title: "No real-money payouts in the alpha",
+    body: "Money moves only from player to player (market) and from player to the treasury (fees, treasury sales). There is no payout path from the treasury; $SPOILS rewards are coming.",
   },
   {
     title: "Raids never mint valuables",
