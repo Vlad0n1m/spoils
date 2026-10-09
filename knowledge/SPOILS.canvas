@@ -292,6 +292,16 @@
    "width": 900,
    "height": 700,
    "color": "6"
+  },
+  {
+   "id": "idospool",
+   "type": "file",
+   "file": "iDos/Раздача SPOILS из reward pool.md",
+   "x": 3560,
+   "y": 1060,
+   "width": 620,
+   "height": 700,
+   "color": "5"
   }
  ],
  "edges": [
@@ -455,6 +465,14 @@
    "toSide": "left",
    "label": "как дойти",
    "color": "6"
+  },
+  {
+   "id": "idos-idospool",
+   "fromNode": "idos",
+   "fromSide": "right",
+   "toNode": "idospool",
+   "toSide": "left",
+   "label": "квесты → SPOILS"
   }
  ]
 }
