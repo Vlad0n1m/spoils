@@ -80,7 +80,7 @@ function EditButton({ onClick, label = "Edit" }: { onClick: () => void; label?: 
  * Gear plate under the hero (Brawl Stars layout): what PLAY would lock as a row of chunky squares —
  * the four equipment slots, then meds / ammo / grenades as counted squares — and a lime EDIT that
  * opens Inventory · Loadout. Guests and empty loadouts show the basic gear (the FREE fallback) with a
- * BASIC GEAR tab. The paid starter kit is sold in Inventory · Stash (design §19), not from the lobby.
+ * BASIC GEAR tab.
  */
 export function GearStrip({
   stash,

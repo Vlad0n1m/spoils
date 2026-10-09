@@ -53,9 +53,8 @@ const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
 /**
  * /onchain: SPOILS on Solana. Epic+ items leave the game as Metaplex Core assets in the player's
- * wallet, trade for SOL on the spoils_market escrow program, and come back into the game; the
- * starter kit is paid straight from the wallet. The server prepares every transaction, the wallet
- * signs it here (sign.ts), the server relays it and applies the game effect once it is confirmed.
+ * wallet, trade for SOL on the spoils_market escrow program, and come back into the game. The
+ * server prepares every transaction, the wallet signs it here (sign.ts), the server relays it and applies the game effect once it is confirmed.
  */
 export function OnchainPanel() {
   const st = useResource<StateDto>("/api/onchain/state");
@@ -133,7 +132,6 @@ export function OnchainPanel() {
   }
 
   const listings = mk.data?.listings ?? [];
-  const kitLeft = (s.kit?.dailyMax ?? 0) - (s.kitBoughtToday ?? 0);
 
   return (
     <Shell>
@@ -206,22 +204,6 @@ export function OnchainPanel() {
               <a className="underline" href="https://faucet.solana.com" target="_blank" rel="noreferrer">faucet.solana.com</a>.
             </p>
           )}
-        </Panel>
-      )}
-
-      {s.signedIn && s.wallet && s.kit && (
-        <Panel title="Starter kit">
-          <p className="font-body text-sm text-white/75">
-            Three pistols, armor, ammo and meds, paid straight from your wallet to the game treasury: {formatSol(s.kit.lamports)}. {kitLeft > 0 ? `${kitLeft} left today.` : "Daily limit reached."}
-          </p>
-          <button
-            type="button"
-            disabled={busy !== null || kitLeft <= 0}
-            onClick={() => walletOp("kit", { action: "kit" }, "Starter kit paid on Solana and added to your stash.")}
-            className="toon-btn mt-3 min-h-10 px-4 text-sm disabled:opacity-50"
-          >
-            <span className="optical-center">{busy === "kit" ? "Waiting for the wallet…" : `Buy for ${formatSol(s.kit.lamports)}`}</span>
-          </button>
         </Panel>
       )}
 

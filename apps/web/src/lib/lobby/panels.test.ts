@@ -37,7 +37,7 @@ describe("parseLobbyPanel", () => {
   it("legacy ?tab= links map to the new panels", () => {
     assert.deepEqual(parseLobbyPanel({ tab: "raid" }), NO_PANEL);
     assert.deepEqual(parseLobbyPanel({ tab: "loadout" }), { panel: "inventory", tab: "loadout", period: null });
-    assert.deepEqual(parseLobbyPanel({ tab: "stash" }), { panel: "inventory", tab: "stash", period: null });
+    assert.deepEqual(parseLobbyPanel({ tab: "stash" }), { panel: "inventory", tab: "loadout", period: null });
     assert.deepEqual(parseLobbyPanel({ tab: "market" }), { panel: "shop", tab: "market", period: null });
   });
 

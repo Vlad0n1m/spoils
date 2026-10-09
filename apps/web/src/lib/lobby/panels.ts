@@ -2,14 +2,14 @@
  * Main-menu panels and their URL (WORLD v6 spec §6.3; replaces the old `?tab=` lobby tabs).
  * `/play?panel=…&tab=…&period=…`. Plain module: the server page parses it, the client menu renders
  * it, the tests cover it. Old links keep working: `?tab=raid|loadout|stash|market` map to none /
- * Inventory·Loadout / Inventory·Stash / Shop·Market. Friends (friends, requests, party) has a panel;
+ * Inventory·Loadout (the Stash tab is gone) / Shop·Market. Friends (friends, requests, party) has a panel;
  * Guilds is still locked: no panel.
  */
 export const LOBBY_PANELS = ["inventory", "shop", "info", "news", "leaderboards", "friends"] as const;
 export type LobbyPanel = (typeof LOBBY_PANELS)[number];
 
 const MAIN_PANEL_TABS = {
-  inventory: ["loadout", "stash"],
+  inventory: ["loadout"],
   shop: ["market", "traders"],
   info: ["howto", "rules", "controls"],
   news: ["feed", "patch"],
@@ -50,7 +50,6 @@ export const PANEL_LABEL: Readonly<Record<LobbyPanel, string>> = {
 
 export const TAB_LABEL: Readonly<Record<string, string>> = {
   loadout: "Loadout",
-  stash: "Stash",
   market: "Market",
   traders: "Traders",
   spoils: "SPOILS",
@@ -120,7 +119,7 @@ export function parseLobbyPanel(sp: Params): PanelState {
   if (isLobbyPanel(panel)) return normalizePanel(panel, tab, first(sp, "period"));
   if (panel) return NO_PANEL;
   // Legacy lobby tabs (pre-v6 bookmarks and links).
-  if (tab === "loadout" || tab === "stash") return normalizePanel("inventory", tab);
+  if (tab === "loadout" || tab === "stash") return normalizePanel("inventory", "loadout");
   if (tab === "market") return normalizePanel("shop", "market");
   return NO_PANEL;
 }

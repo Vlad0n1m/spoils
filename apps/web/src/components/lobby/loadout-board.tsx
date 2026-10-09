@@ -471,12 +471,12 @@ export function LoadoutBoard({
             onPickStack={readOnly ? undefined : pickStack}
             emptyHint={
               <>
-                Your stash is empty.{" "}
+                Your stash is empty. Extract with loot or{" "}
                 <Link
-                  href={panelHref({ panel: "inventory", tab: "stash" })}
+                  href={panelHref({ panel: "shop", tab: "market" })}
                   className="inline-flex min-h-11 items-center text-zooa-lime underline-offset-4 hover:underline"
                 >
-                  Buy a starter kit
+                  buy gear on the Market
                 </Link>
               </>
             }
