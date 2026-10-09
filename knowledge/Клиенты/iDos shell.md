@@ -2,8 +2,10 @@
 
 Vite-бандл на `@idosgames/core` 0.21.1, хостится **у iDos** на `https://8yechsd4.idos.games`. iDos требует, чтобы клиент был на их поддомене (без iframe нашего сайта).
 
-- Переиспользует лобби и PixiJS клиент, логинится через iDos SDK, ходит в `idos.spoils.gg` и `game-idos.spoils.gg`.
-- Вне pnpm workspace, собирается npm, есть готовый `build.zip`. Деплой — MCP `begin_build_upload` → curl → `finish_build_upload`.
-- `Blockchain.IframeConnectHosts` в конфиге тайтла должен содержать `idos.spoils.gg`, `game-idos.spoils.gg`.
+- С 09.10 — тот же продукт, что spoils.gg: то же лобби и PixiJS клиент, логин через iDos SDK, ходит в **`spoils.gg`** и **`game.spoils.gg`** (основной стек) с `Authorization: Bearer`.
+- Флаг `NEXT_PUBLIC_SPOILS_SHELL=idos` — только клиентский контекст: вместо Connect wallet ссылка на spoils.gg, карточка «Play on spoils.gg & phone» (код связки аккаунтов).
+- Вне pnpm workspace, собирается npm: `npm ci && npm run build:zip` → `build.zip`. Деплой — MCP `begin_build_upload` → curl → `finish_build_upload`.
+- `Blockchain.IframeConnectHosts` тайтла: `spoils.gg`, `game.spoils.gg` (+ старые `idos.spoils.gg`, `game-idos.spoils.gg` на время перехода).
+- На main нужен `IDOS_TITLE_IDS=8YECHSD4 8YECHSD4-DEV` (CORS, Bearer, `/api/idos/*`).
 
-Связи: [[Платформа iDos]], [[iDos edition стек]]
+Связи: [[Платформа iDos]], [[Web (Next.js)]], [[iDos edition стек]]

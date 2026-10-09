@@ -264,34 +264,61 @@ docker compose logs -f web game-server cron
   Bearer header (see `deploy/cron/schedule.json`). On Vercel the crons come from `apps/web/vercel.json` and Vercel sets
   `CRON_SECRET` itself.
 
-### iDos Games edition
+### Единый билд (iDos Games)
 
-A separate build of the same game for [iDos Games](https://idosgames.com) (Superteam KZ × iDos side track). Full plan,
-platform notes and the step-by-step deploy: `docs/IDOS_EDITION.md` (§3 integration, §9 deploy, §10 submission).
+С 09.10 одна сборка для spoils.gg, Android и iDos (`docs/IDOS_EDITION.md` §0). Отдельного стека
+`spoils-idos` больше не нужно: оболочка iDos ходит в основной web и основной game server.
 
-- **Build flag.** `IDOS_BUILD=1` (`apps/web/src/lib/edition.ts`, `middleware.ts`) turns the SOL economy off on the server
-  and in the UI: no market, wallet, SOL starter kit, deposits/withdrawals; treasury items go back to the loot pool. The
-  game loop stays: raids, loot, traders for CR, XP, levels, the alpha pass, friends, leaderboards.
-- **Shell on iDos.** `deploy/idos-shell` (Vite + `@idosgames/core` 0.21.1) is the static page iDos hosts at
-  `https://<titleid>.idos.games`. It signs the player in with the iDos Games account (SSO) or as a guest and shows the
-  edition from our server in a full-screen iframe. Built with its own `npm`, outside the pnpm workspace:
+**Env основного web** (`.env` на VPS, читается в рантайме, после правки `docker compose up -d web`):
 
-  ```bash
-  cd deploy/idos-shell && npm ci
-  VITE_SPOILS_EDITION_URL=https://idos.<domain>/play npm run build
-  cd dist && zip -r ../build.zip . && cd ..
-  ```
+- `IDOS_TITLE_IDS=8YECHSD4 8YECHSD4-DEV` — CORS + Bearer для оболочек, `/api/idos/*`, frame-ancestors.
+- `IDOS_API_BASE_URL` — только если не `https://api.idosgames.com`.
+- `IDOS_FRAME_ANCESTORS` — не задавать (по умолчанию idosgames.com, www и оболочки тайтлов).
 
-  The zip is uploaded with the iDos title MCP (`begin_build_upload` → `curl -T` → `finish_build_upload`).
-- **Sign-in bridge.** The shell passes the iDos UserID and session ticket to the edition by `postMessage` (exact origins);
-  `POST /api/idos/session` checks the ticket with iDos before signing anyone in (`users.idos_user_id`, migration 013).
-- **Own stack.** `deploy/idos.compose.yml`: project `spoils-idos`, its own database, ports 3100/2667, env file
-  `.env.idos.local` (names only in `docs/IDOS_EDITION.md` §9.2), nginx sample `deploy/nginx/spoils-idos.conf`:
+**Оболочка.** `cd deploy/idos-shell && npm ci && npm run build:zip` → `deploy/idos-shell/build.zip`
+(по умолчанию `https://spoils.gg`, `wss://game.spoils.gg`). Перед заливкой: в `Blockchain.IframeConnectHosts`
+тайтла добавить `spoils.gg` и `game.spoils.gg` (старые хосты оставить до конца перехода). Заливка:
+`begin_build_upload` → `curl -T build.zip "<upload_url>"` → `finish_build_upload` (сначала тестовая
+ссылка, потом `deploy=true`).
 
-  ```bash
-  docker compose -p spoils-idos --env-file .env.idos.local \
-    -f docker-compose.yml -f deploy/idos.compose.yml up -d --build
-  ```
+**Миграция 020** (связка аккаунтов): `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/020_account_link.sql`
+(идемпотентна). В compose сервис `migrate` делает `db:push:ci` и сам создаст таблицу `account_link_codes`
+и колонку `users.merged_into` из схемы; SQL — для ручного применения и проверки.
+
+**Переезд игроков iDos-БД → main** (≈43 аккаунта; `apps/web/scripts/migrate-idos-db.ts`):
+
+1. Дампы обеих БД (до всего остального):
+   ```bash
+   docker compose exec -T postgres pg_dump -U postgres -Fc extract > ~/backup/main-$(date +%F-%H%M).dump
+   docker compose -p spoils-idos exec -T postgres pg_dump -U postgres -Fc extract > ~/backup/idos-$(date +%F-%H%M).dump
+   ```
+2. Залить дамп iDos во временную БД рядом с main (postgres наружу не открыт, так проще):
+   ```bash
+   docker compose exec -T postgres createdb -U postgres idos_src
+   docker compose exec -T postgres pg_restore -U postgres -d idos_src --no-owner < ~/backup/idos-<…>.dump
+   ```
+3. Dry-run из одноразового контейнера в сети `db` основного стека (репо смонтирован, секреты из `.env`
+   не печатаются; `MASTER_SEED_HEX` — **основной**, адреса депозитов выводятся заново):
+   ```bash
+   docker run --rm --network extract_db --env-file .env -v "$PWD":/repo -w /repo node:22 sh -c '
+     corepack enable && pnpm install --frozen-lockfile && pnpm shared:build &&
+     SOURCE_DATABASE_URL=postgres://postgres:$POSTGRES_PASSWORD@postgres:5432/idos_src \
+     DATABASE_URL=postgres://postgres:$POSTGRES_PASSWORD@postgres:5432/extract \
+     apps/game-server/node_modules/.bin/tsx apps/web/scripts/migrate-idos-db.ts --dry-run'
+   ```
+   Проверить сводку: сколько игроков, переименованные ники, пропущенные (уже есть в main → слить
+   вручную кодом связки), вещи из рейда, отброшенное.
+4. Тот же запуск без `--dry-run`. Повторный запуск ничего не импортирует. Затем `/admin/invariants`
+   (или cron `invariants`) — все проверки зелёные.
+5. nginx: `deploy/nginx/spoils-idos-redirect.conf` вместо `spoils-idos.conf` — `idos.spoils.gg` страницы
+   → 301 на `spoils.gg`, `/api/` → основной web (:3000), `game-idos.spoils.gg` → основной game server
+   (:2567), чтобы старые сборки оболочки работали до заливки новой. `nginx -t && systemctl reload nginx`.
+6. Остановить старый стек (том с БД не удалять, пока не прошла неделя):
+   `docker compose -p spoils-idos --env-file .env.idos.local -f docker-compose.yml -f deploy/idos.compose.yml down`
+7. `docker compose exec -T postgres dropdb -U postgres idos_src` после проверки.
+
+Сессии iDos-стека не переносятся: игрок просто заходит заново (оболочка сама шлёт `/api/idos/session`).
+`deploy/idos.compose.yml` и `deploy/nginx/spoils-idos.conf` оставлены только для отката.
 
 ### Android app (TWA, WebView shell)
 
