@@ -9,9 +9,10 @@
  * sub-pages behind a switch, and the roads are carousels (‹ ›, swipe, wheel). Presentation only: levels, marks and owned cosmetics come from
  * /api/quests and the stash, wearing goes through quests.equip.
  */
+import { claimSeeker, refreshSeeker, useSeeker } from "@/components/seeker/seeker-store";
+import { useWalletLink } from "@/components/wallet/wallet-link-store";
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import Link from "next/link";
 import { SEEKER_SKIN, cosmeticDef, levelProgress, unlockedCosmetics, xpToNext, type QuestsDto, type WearableKind } from "@extract/shared";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { markRewardTable, nextReward, rewardTable, type RewardItem } from "@/lib/lobby/levels";
@@ -438,9 +439,11 @@ function LockerRow({
 
 /**
  * The Seeker skin's line in the locker (lib/seeker): who gets it, and while it is locked a greyed
- * picture with the way in (the wallet card checks the linked wallet on mainnet).
+ * picture with the way in; a verified Seeker claims its one-time frame here, a linked wallet can be re-checked.
  */
 function SeekerSkinNote({ owned }: { owned: boolean }) {
+  const seeker = useSeeker();
+  const linked = useWalletLink().linked;
   return (
     <div className="mt-1.5 flex items-center gap-2">
       {!owned && (
@@ -449,12 +452,29 @@ function SeekerSkinNote({ owned }: { owned: boolean }) {
       )}
       <p className="font-body min-w-0 flex-1 text-xs leading-snug text-white/80 lg:text-[0.8125rem]">
         <span className="font-bold text-[#8dffc9]">Seeker exclusive:</span> own a Seeker or hold SKR.
-        {!owned && " Link that wallet to unlock the Seeker skin."}
+        {!owned && " Connect that wallet in the account menu to unlock the Seeker skin."}
       </p>
-      {!owned && (
-        <Link href="/wallet" className="font-body inline-flex min-h-11 shrink-0 items-center rounded-xl border-[3px] border-black bg-[#1d2333] px-2.5 text-sm font-semibold text-white/90 hover:bg-[#252d43]">
-          Wallet
-        </Link>
+      {seeker.data?.verified && seeker.data.claimable && !seeker.data.claimed ? (
+        <button
+          type="button"
+          onClick={() => void claimSeeker()}
+          disabled={seeker.busy !== null}
+          className="font-body inline-flex min-h-11 shrink-0 items-center rounded-xl border-[3px] border-black bg-[linear-gradient(135deg,#9945ff,#19fb9b)] px-2.5 text-sm font-semibold text-white"
+        >
+          {seeker.busy === "claim" ? "Claiming…" : "Claim frame"}
+        </button>
+      ) : (
+        !owned &&
+        linked && (
+          <button
+            type="button"
+            onClick={() => void refreshSeeker()}
+            disabled={seeker.busy !== null}
+            className="font-body inline-flex min-h-11 shrink-0 items-center rounded-xl border-[3px] border-black bg-[#1d2333] px-2.5 text-sm font-semibold text-white/90 hover:bg-[#252d43]"
+          >
+            {seeker.busy === "refresh" ? "Checking…" : "Check wallet"}
+          </button>
+        )
       )}
     </div>
   );

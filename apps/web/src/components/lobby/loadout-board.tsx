@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { EQUIP_KEYS, FREE_KIT, POCKET_SLOTS, itemDef, type LoadoutEntry } from "@extract/shared";
+import { CONSUMABLES_CR, EQUIP_KEYS, FREE_KIT, POCKET_SLOTS, ammoDefOf, itemDef, type ConsumableId, type LoadoutEntry } from "@extract/shared";
 import type { StashResponse } from "@/lib/lobby/api-types";
 import {
   LOADOUT_ERR_TEXT,
@@ -19,15 +19,16 @@ import {
   validateDraft,
   type StashView,
 } from "@/lib/lobby/loadout-model";
-import { describeItem } from "@/lib/items-ui";
+import { describeItem, fmtCr } from "@/lib/items-ui";
 import { flushDraft, registerDraftFlush, trackDraftSave } from "@/lib/lobby/draft-flush";
 import { panelHref } from "@/lib/lobby/panels";
 import { ItemCard, EmptySlot } from "./item-card";
 import { StashList } from "./stash-list";
 import { Paged } from "@/components/paged";
-import { api } from "./use-lobby";
+import { api, newRequestId } from "./use-lobby";
 
-const SLOT_LABEL: Record<string, string> = { w1: "Weapon 1", w2: "Weapon 2", armor: "Armor", bp: "Backpack" };
+const SLOT_LABEL: Record<string, string> = { w1: "Primary", w2: "Secondary", armor: "Armor", bp: "Backpack" };
+const SLOT_HINT: Record<string, string> = { w1: "Pick a gun", w2: "Optional gun", armor: "Pick armor", bp: "More slots" };
 const SAVE_DEBOUNCE_MS = 600;
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -40,7 +41,18 @@ type SaveState = "idle" | "saving" | "saved" | "error";
  * While gear is locked or in a raid the board is read-only. `onDone` closes the Inventory panel
  * ("Save & close" flushes a pending autosave first).
  */
-export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; reload: () => Promise<void>; onDone?: () => void }) {
+export function LoadoutBoard({
+  stash,
+  reload,
+  mutate,
+  onDone,
+}: {
+  stash: StashResponse;
+  reload: () => Promise<void>;
+  /** Patches the cached stash (ammo bought here) without a refetch. */
+  mutate?: (fn: (d: StashResponse) => StashResponse) => void;
+  onDone?: () => void;
+}) {
   const view: StashView = useMemo(() => ({ uniques: stash.uniques, stacks: stash.stacks }), [stash]);
   const locked = stash.active;
   const [entries, setEntries] = useState<LoadoutEntry[]>(() =>
@@ -150,6 +162,42 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
   const v = validateDraft(entries, view);
   const byKey = new Map(entries.map((e) => [e.key, e]));
   const atRisk = entries.filter((e) => e.itemId).length;
+  const qtyOf = (pred: (def: string) => boolean) => entries.filter((e) => pred(e.def)).reduce((s, e) => s + e.qty, 0);
+
+  // Ammo the equipped guns fire, one row per ammo type, with what is packed and what the stash holds.
+  const ammoNeeds = (["w1", "w2"] as const).flatMap((k) => {
+    const w = itemDef(byKey.get(k)?.def ?? "")?.weapon;
+    return w ? [{ gun: itemDef(byKey.get(k)!.def)!.name, def: ammoDefOf(w) }] : [];
+  });
+  const ammoRows = [...new Set(ammoNeeds.map((n) => n.def))].map((def) => ({
+    def,
+    guns: ammoNeeds.filter((n) => n.def === def).map((n) => n.gun),
+    packed: qtyOf((d) => d === def),
+    free: free[def] ?? 0,
+    offer: (CONSUMABLES_CR as Record<string, { qty: number; cr: number } | undefined>)[def],
+  }));
+  const dryGuns = ammoRows.filter((r) => r.packed === 0).flatMap((r) => r.guns);
+
+  const [buying, setBuying] = useState<string | null>(null);
+  // Buys one pack from the junker and puts it straight into the loadout.
+  const buyAmmo = async (def: string, qty: number) => {
+    if (readOnly || buying) return;
+    setBuying(def);
+    try {
+      const r = await api<{ credits: number; qty: number }>("/api/trader/buy", {
+        body: { def: def as ConsumableId, packs: 1, requestId: newRequestId() },
+      });
+      if (mutate) mutate((d) => ({ ...d, credits: r.credits, stacks: { ...d.stacks, [def]: r.qty } }));
+      else await reload();
+      const placed = placeStack(entries, def, (free[def] ?? 0) + qty, qty);
+      if (placed.ok) edit(placed.entries);
+      else setToast(`Bought ${qty} × ${itemDef(def)?.name ?? def}. ${LOADOUT_ERR_TEXT[placed.code]}`);
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : "Purchase failed");
+    } finally {
+      setBuying(null);
+    }
+  };
 
   const pickUnique = (u: StashResponse["uniques"][number]) => {
     if (readOnly) return;
@@ -189,7 +237,7 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
 
   const slot = (key: string, size: "sm" | "md" | "lg" = "md") => {
     const e = byKey.get(key as LoadoutEntry["key"]);
-    if (!e) return <EmptySlot label={SLOT_LABEL[key] ? "Empty" : key.startsWith("p") ? "Pocket" : ""} size={size} />;
+    if (!e) return <EmptySlot label={SLOT_LABEL[key] ? "+" : ""} size={size} />;
     const u = e.itemId ? stash.uniques.find((x) => x.id === e.itemId) : undefined;
     const d = itemDef(e.def);
     const stackable = !e.itemId && (d?.stack ?? 1) > 1;
@@ -218,15 +266,47 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
     );
   };
 
+  // One main slot: tile + what sits there (gun → its ammo, armor level, pack size).
+  const gearCard = (key: string) => {
+    const e = byKey.get(key as LoadoutEntry["key"]);
+    const d = e ? itemDef(e.def) : undefined;
+    const u = e?.itemId ? stash.uniques.find((x) => x.id === e.itemId) : undefined;
+    const sub = !d
+      ? SLOT_HINT[key]
+      : d.weapon
+        ? itemDef(ammoDefOf(d.weapon))?.name
+        : d.cat === "backpack"
+          ? `+${cap} slots`
+          : u
+            ? `${describeItem({ def: d.id, rarity: u.rarity }).rarityName} · ${Math.round(u.dur)}%`
+            : undefined;
+    return (
+      <div
+        key={key}
+        className={clsx(
+          "flex min-w-0 items-center gap-3 rounded-2xl border-2 p-2 short:gap-2 short:p-1.5",
+          d ? "border-black bg-black/30" : "border-dashed border-white/15 bg-black/15",
+        )}
+      >
+        {slot(key, "md")}
+        <div className="min-w-0">
+          <p className="text-[0.7rem] uppercase tracking-[0.14em] text-white/55">{SLOT_LABEL[key]}</p>
+          <p className={clsx("truncate text-sm tracking-wide", d ? "text-white" : "text-white/45")}>{d?.name ?? "Empty"}</p>
+          {sub && <p className="font-body truncate text-xs text-white/60">{sub}</p>}
+        </div>
+      </div>
+    );
+  };
+
   return (
     // Landscape: stash | raid gear | summary side by side, each column fits the height (lists page,
     // Save & close stays at the bottom); portrait phones stack them.
-    <div className="flex min-h-0 flex-1 flex-col gap-3 land:grid land:grid-cols-[minmax(0,1fr)_minmax(0,19rem)_minmax(0,14rem)] short:!grid-cols-[minmax(0,1fr)_minmax(0,17.5rem)_minmax(0,12rem)] land:grid-rows-[minmax(0,1fr)] land:gap-4 short:!gap-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 land:grid land:grid-cols-[minmax(0,1fr)_minmax(0,27rem)_minmax(0,17rem)] short:!grid-cols-[minmax(0,1fr)_minmax(0,19rem)_minmax(0,13.5rem)] land:grid-rows-[minmax(0,1fr)] land:gap-4 short:!gap-2">
       <section className="toon-panel flex min-h-0 flex-1 flex-col bg-[#161b28]/95 p-5 short:p-3">
         <header className="flex shrink-0 items-baseline justify-between gap-3">
           <h2 className="toon-text-thin text-2xl tracking-wide text-white short:text-xl">Stash</h2>
           <p className="font-body text-xs lg:text-[0.8125rem] text-white/70">
-            <span className="[@media(hover:none)]:hidden">Click to equip</span>
+            <span className="[@media(hover:none)]:hidden">Click an item to equip it</span>
             <span className="hidden [@media(hover:none)]:inline">Tap to equip</span>
           </p>
         </header>
@@ -237,7 +317,6 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
             usedIds={used}
             onPickUnique={readOnly ? undefined : pickUnique}
             onPickStack={readOnly ? undefined : pickStack}
-            compact
             emptyHint={
               <>
                 Your stash is empty.{" "}
@@ -258,18 +337,11 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
           <h2 className="toon-text-thin text-2xl tracking-wide text-white short:text-xl">Raid gear</h2>
           {!readOnly && <SaveBadge state={save} />}
         </header>
-        <Paged className="mt-3 short:mt-2" gap={12} label="Raid gear pages">
-        <div className="grid grid-cols-4 justify-items-center gap-2">
-          {EQUIP_KEYS.map((k) => (
-            <div key={k} className="flex flex-col items-center gap-1.5">
-              {slot(k, "md")}
-              <span className="text-xs lg:text-[0.8125rem] uppercase tracking-wider text-white/70">{SLOT_LABEL[k]}</span>
-            </div>
-          ))}
-        </div>
+        <Paged className="mt-3 short:mt-2" gap={14} label="Raid gear pages">
+        <div className="grid grid-cols-2 gap-2">{EQUIP_KEYS.map((k) => gearCard(k))}</div>
         <div>
           <h3 className="text-xs lg:text-[0.8125rem] uppercase tracking-[0.12em] text-white/70">Pockets</h3>
-          <div className="mt-2 grid grid-cols-4 justify-items-center gap-2">
+          <div className="mt-2 grid grid-cols-4 justify-items-center gap-2 rounded-2xl bg-black/20 p-2">
             {Array.from({ length: POCKET_SLOTS }, (_, i) => (
               <div key={i}>{slot(`p${i}`, "sm")}</div>
             ))}
@@ -277,16 +349,18 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
         </div>
         <div>
           <h3 className="text-xs lg:text-[0.8125rem] uppercase tracking-[0.12em] text-white/70">
-            Backpack <span className="tabular-nums text-white/70">{cap > 0 ? `${entries.filter((e) => /^b\d/.test(e.key)).length}/${cap}` : "— none"}</span>
+            Backpack <span className="tabular-nums text-white/70">{cap > 0 ? `${entries.filter((e) => /^b\d/.test(e.key)).length}/${cap}` : ""}</span>
           </h3>
           {cap > 0 ? (
-            <div className="mt-2 grid grid-cols-4 justify-items-center gap-2">
+            <div className="mt-2 grid grid-cols-4 justify-items-center gap-2 rounded-2xl bg-black/20 p-2">
               {Array.from({ length: cap }, (_, i) => (
                 <div key={i}>{slot(`b${i}`, "sm")}</div>
               ))}
             </div>
           ) : (
-            <p className="font-body mt-2 text-sm text-white/70">Equip a backpack for more slots. Loot you find goes into pockets and the pack.</p>
+            <p className="font-body mt-2 rounded-2xl border-2 border-dashed border-white/15 px-3 py-2 text-sm text-white/60">
+              No backpack: only the 4 pockets carry ammo, meds and loot.
+            </p>
           )}
         </div>
         </Paged>
@@ -298,8 +372,8 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
       </section>
 
       <aside className="toon-panel flex min-h-0 flex-col bg-[#161b28]/95 p-5 short:p-3">
-        <h2 className="toon-text-thin shrink-0 text-2xl tracking-wide text-white short:sr-only">Summary</h2>
-        <Paged className="mt-4 short:mt-0" gap={12} label="Summary pages">
+        <h2 className="toon-text-thin shrink-0 text-2xl tracking-wide text-white short:sr-only">Ready check</h2>
+        <Paged className="mt-3 short:mt-0" gap={12} label="Summary pages">
         {locked ? (
           <div className="rounded-2xl border-2 border-black bg-amber-300 p-4 text-black">
             <p className="text-sm tracking-wide">{locked.status === "in_raid" ? "Gear is in a raid" : "Locked for your next drop"}</p>
@@ -314,37 +388,83 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
               </button>
             )}
           </div>
-        ) : v.ok ? (
-          <p className="font-body rounded-xl border-2 border-black bg-zooa-lime/90 px-3 py-2 text-sm font-semibold text-black">Ready to drop in.</p>
-        ) : (
+        ) : !v.ok ? (
           <p className="font-body rounded-xl border-2 border-black bg-rose-300 px-3 py-2 text-sm font-semibold text-black" role="alert">
             {LOADOUT_ERR_TEXT[v.code]}
           </p>
+        ) : dryGuns.length > 0 ? (
+          <p className="font-body rounded-xl border-2 border-black bg-amber-300 px-3 py-2 text-sm font-semibold text-black" role="alert">
+            No ammo for your {dryGuns.join(" and ")}. Load some below.
+          </p>
+        ) : (
+          <p className="font-body rounded-xl border-2 border-black bg-zooa-lime/90 px-3 py-2 text-sm font-semibold text-black">Ready to drop in.</p>
         )}
-        <dl className="font-body grid grid-cols-2 gap-y-2 text-sm">
+
+        {ammoRows.length > 0 && (
+          <div className="rounded-2xl border-2 border-black bg-black/30 p-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-xs lg:text-[0.8125rem] uppercase tracking-[0.12em] text-white/70">Ammo</h3>
+              <span className="font-body text-xs tabular-nums text-amber-300">{fmtCr(stash.credits)}</span>
+            </div>
+            <ul className="mt-2 flex flex-col gap-3">
+              {ammoRows.map((r) => (
+                <li key={r.def} className="flex flex-col gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <ItemCard def={r.def} qty={r.packed} size="sm" dim={r.packed === 0} />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm tracking-wide text-white">{itemDef(r.def)?.name}</p>
+                      <p className="font-body text-xs tabular-nums text-white/60">
+                        Packed {r.packed} · stash {r.free}
+                      </p>
+                    </div>
+                  </div>
+                  {!readOnly && (
+                    <div className="flex gap-1.5">
+                      {r.free > 0 && (
+                        <button type="button" onClick={() => pickStack(r.def)} className="toon-btn-ghost min-h-9 flex-1 px-2 text-xs">
+                          <span className="optical-center">Load</span>
+                        </button>
+                      )}
+                      {r.offer && (
+                        <button
+                          type="button"
+                          onClick={() => void buyAmmo(r.def, r.offer!.qty)}
+                          disabled={buying !== null || stash.credits < r.offer.cr}
+                          title={stash.credits < r.offer.cr ? "Not enough CR: extract with junk to earn more" : undefined}
+                          className="toon-btn min-h-9 flex-[2] px-2 text-xs [@media(pointer:coarse)]:min-h-11"
+                        >
+                          <span className="optical-center tabular-nums">
+                            {buying === r.def ? "Buying…" : `Buy ${r.offer.qty} · ${fmtCr(r.offer.cr)}`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <dl className="font-body grid grid-cols-2 gap-y-1.5 text-sm">
           <dt className="text-white/70">Gear at risk</dt>
           <dd className="text-right tabular-nums text-white">
             {atRisk} {atRisk === 1 ? "item" : "items"}
           </dd>
           <dt className="text-white/70">Ammo</dt>
-          <dd className="text-right tabular-nums text-white">{entries.filter((e) => itemDef(e.def)?.cat === "ammo").reduce((s, e) => s + e.qty, 0)}</dd>
+          <dd className="text-right tabular-nums text-white">{qtyOf((d) => itemDef(d)?.cat === "ammo")}</dd>
           <dt className="text-white/70">Meds</dt>
-          <dd className="text-right tabular-nums text-white">{entries.filter((e) => itemDef(e.def)?.cat === "med").reduce((s, e) => s + e.qty, 0)}</dd>
+          <dd className="text-right tabular-nums text-white">{qtyOf((d) => itemDef(d)?.cat === "med")}</dd>
           <dt className="text-white/70">Grenades</dt>
-          <dd className="text-right tabular-nums text-white">{entries.filter((e) => itemDef(e.def)?.cat === "throwable").reduce((s, e) => s + e.qty, 0)}</dd>
+          <dd className="text-right tabular-nums text-white">{qtyOf((d) => itemDef(d)?.cat === "throwable")}</dd>
         </dl>
-        <p className="font-body text-sm leading-relaxed text-white/75 short:text-xs short:leading-snug">
+        <p className="font-body text-xs leading-relaxed text-white/60">
           {entries.length === 0
             ? `Empty loadout = basic gear: a pistol, ${FREE_KIT.AMMO_LIGHT} light ammo and a bandage. You can't lose it, but it adds no gear to the map's crates: only raiders who bring their own gear do.`
             : "Die and each item has a 50% chance to break into the lost pool; the rest stays in your body for whoever finds it. Extract to keep everything."}
         </p>
         </Paged>
         <div className="mt-3 flex shrink-0 flex-col gap-2 short:mt-2">
-          {!readOnly && entries.length > 0 && (
-            <button type="button" onClick={() => edit([])} className="toon-btn-ghost min-h-11 text-sm short:min-h-9">
-              <span className="optical-center">Clear</span>
-            </button>
-          )}
           {onDone && (
             <button
               type="button"
@@ -353,6 +473,11 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
               className="toon-btn min-h-14 text-xl tracking-wide short:min-h-11 short:text-lg"
             >
               <span className="optical-center">{readOnly ? "Close" : busy ? "Saving…" : "Save & close"}</span>
+            </button>
+          )}
+          {!readOnly && entries.length > 0 && (
+            <button type="button" onClick={() => edit([])} className="font-body min-h-9 text-sm text-white/60 underline-offset-4 hover:text-white hover:underline">
+              Clear loadout
             </button>
           )}
         </div>

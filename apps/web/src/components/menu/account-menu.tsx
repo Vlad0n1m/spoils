@@ -90,9 +90,6 @@ export function AccountMenu() {
             {sessionKind === "user" && user && (
               <>
                 <AccountWalletEntry userId={user.id} itemClassName={item} inIdos={inIdos} />
-                <Link href="/wallet" className={item}>
-                  Wallet
-                </Link>
                 <Link href="/economy" className={item}>
                   Economy stats
                 </Link>

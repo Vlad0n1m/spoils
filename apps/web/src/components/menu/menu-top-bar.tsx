@@ -6,10 +6,9 @@ import clsx from "clsx";
 import { BRAND } from "@/lib/brand";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { fmtCr } from "@/lib/items-ui";
-import { formatMinor } from "@/lib/market/config";
 import { AudioSettingsButton } from "@/components/audio-settings";
 import { AccountMenu } from "./account-menu";
-import { CreditsPill, WalletPill } from "./currency-pill";
+import { CreditsPill } from "./currency-pill";
 import { nameColorHex, titleName } from "@/lib/lobby/levels";
 import { LevelBadge } from "./level-badge";
 import { useQuests } from "./quests-context";
@@ -96,7 +95,6 @@ export function MenuTopBar({ onCredits, onRewards }: { onCredits: () => void; on
           {sessionKind === "user" && (
             <>
               <CreditsPill value={s ? fmtCr(s.credits) : null} onClick={onCredits} className="ml-3 port:ml-1" />
-              {<WalletPill value={s?.balance !== undefined ? formatMinor(s.balance) : null} className="ml-3 port:hidden" />}
             </>
           )}
           {sessionKind === "guest" && (

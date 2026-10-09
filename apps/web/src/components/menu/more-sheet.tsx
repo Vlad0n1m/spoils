@@ -82,14 +82,6 @@ export function MoreSheet({
           </span>
           Guilds · coming soon
         </button>
-        {sessionKind === "user" && (
-          <Link href="/wallet" className={row}>
-            <span className="grid h-8 w-8 place-items-center text-xl text-sol-400" aria-hidden>
-              ◆
-            </span>
-            Wallet
-          </Link>
-        )}
         {(sessionKind === "anon" || true) && (
           <Link href={sessionKind === "anon" ? "/auth/login?next=/play" : "/economy"} className={row}>
             <span className="grid h-8 w-8 place-items-center text-xl text-amber-300" aria-hidden>

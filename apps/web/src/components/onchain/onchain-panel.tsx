@@ -170,10 +170,9 @@ export function OnchainPanel() {
         </Panel>
       ) : !s.wallet ? (
         <Panel title="Wallet">
-          <p className="font-body text-sm text-white/75">Link a Solana wallet to your account first (one signature, no transaction).</p>
-          <Link href="/wallet" className="toon-btn mt-3 inline-flex min-h-10 px-4 text-sm">
-            <span className="optical-center">Link wallet</span>
-          </Link>
+          <p className="font-body text-sm text-white/75">
+            Link a Solana wallet to your account first: Connect wallet in the account menu (one signature, no transaction).
+          </p>
         </Panel>
       ) : (
         <Panel title="Wallet">

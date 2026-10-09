@@ -23,5 +23,5 @@ export function InventoryPanel({ tab, onDone }: { tab: string; onDone: () => voi
     return <Gate loading={sessionLoading} guest={sessionKind === "guest"} next={panelHref({ panel: "inventory", tab })} />;
   }
   if (!stash.data) return <StashWait error={stash.error} onRetry={() => void reload()} />;
-  return tab === "stash" ? <StashPage res={stash} /> : <LoadoutBoard stash={stash.data} reload={reload} onDone={onDone} />;
+  return tab === "stash" ? <StashPage res={stash} /> : <LoadoutBoard stash={stash.data} reload={reload} mutate={stash.mutate} onDone={onDone} />;
 }

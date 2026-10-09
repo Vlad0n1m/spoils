@@ -13,7 +13,7 @@ import { OpenOnSiteLink } from "./open-on-site";
 /**
  * Account-menu entry of the wallet link (registered users): the linked short address with a copy
  * button (and the Seeker badge when it holds a Seeker Genesis Token), or "Connect wallet", which opens
- * the wallet list inline in the menu. Unlink lives on /wallet. Inside the iDos client (`inIdos`) iDos
+ * the wallet list inline in the menu. Inside the iDos client (`inIdos`) iDos
  * blocks wallet hosts, so instead of Connect wallet it links to spoils.gg.
  */
 export function AccountWalletEntry({ userId, itemClassName, inIdos = false }: { userId: string; itemClassName: string; inIdos?: boolean }) {
@@ -55,7 +55,7 @@ export function AccountWalletEntry({ userId, itemClassName, inIdos = false }: { 
     );
   }
 
-  if (inIdos) return <OpenOnSiteLink path="/wallet" className={clsx(itemClassName, "text-zooa-lime")} />;
+  if (inIdos) return <OpenOnSiteLink path="/play" className={clsx(itemClassName, "text-zooa-lime")} />;
 
   if (!choosing) {
     return (

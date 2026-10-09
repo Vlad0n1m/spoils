@@ -1,4 +1,3 @@
-import Link from "next/link";
 import clsx from "clsx";
 
 /**
@@ -23,17 +22,6 @@ function Coin() {
   );
 }
 
-/** Diamond glyph (market currency). */
-function Gem() {
-  return (
-    <svg viewBox="0 0 32 32" className="-ml-3 h-10 w-10 shrink-0 drop-shadow-[0_2px_0_#000] short:h-9 short:w-9" aria-hidden>
-      <path d="M16 3 L28 13 L16 29 L4 13 Z" fill="#14f195" stroke="#000" strokeWidth="3" strokeLinejoin="round" />
-      <path d="M4 13 H28 M11 13 L16 4 L21 13 L16 29" fill="none" stroke="#0b8f5a" strokeWidth="1.6" strokeLinejoin="round" />
-      <path d="M9 11 L13 6" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity="0.8" />
-    </svg>
-  );
-}
-
 /** CR: opens Shop · Traders. `value` null = loading. */
 export function CreditsPill({ value, onClick, className }: { value: string | null; onClick: () => void; className?: string }) {
   return (
@@ -46,20 +34,5 @@ export function CreditsPill({ value, onClick, className }: { value: string | nul
         <span className="optical-center">+</span>
       </span>
     </button>
-  );
-}
-
-/** The market wallet (SOL): links to /wallet to top up. */
-export function WalletPill({ value, className }: { value: string | null; className?: string }) {
-  return (
-    <Link href="/wallet" className={clsx(pill, "text-sol-400", className)} aria-label={value ? `Wallet ${value}. Top up` : "Wallet"}>
-      <Gem />
-      <span className="min-w-[3.5rem] text-base tracking-wide port:min-w-0 short:text-sm">
-        <span className="optical-center">{value ?? "—"}</span>
-      </span>
-      <span className={plus} aria-hidden>
-        <span className="optical-center">+</span>
-      </span>
-    </Link>
   );
 }

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { STARTER_KIT, itemDef, levelForXp, xpToNext } from "@extract/shared";
 import type { StashItemDto, StashResponse } from "@/lib/lobby/api-types";
 import { describeItem, fmtCr } from "@/lib/items-ui";
-import { MARKET_CURRENCY, formatMinor } from "@/lib/market/config";
+import { formatMinor } from "@/lib/market/config";
 import { ItemCard } from "./item-card";
 import { StashList, uniqueBadge } from "./stash-list";
 import { panelHref } from "@/lib/lobby/panels";
@@ -86,21 +86,6 @@ export function StashPage({ res }: { res: Resource<StashResponse> }) {
           <Paged gap={10} label="Stash summary pages">
             <section className="toon-panel grid grid-cols-2 gap-x-4 gap-y-3 bg-[#161b28]/95 p-4 short:gap-y-2 short:p-3">
               <Stat label="Credits" value={fmtCr(stash.credits)} tone="text-amber-300" />
-              {money && (
-              <Stat
-                label={`Wallet (${MARKET_CURRENCY.code})`}
-                value={formatMinor(money.balance).replace(` ${MARKET_CURRENCY.code}`, "")}
-                tone="text-zooa-lime"
-                extra={
-                  <Link
-                    href="/wallet"
-                    className="font-body relative text-xs lg:text-[0.8125rem] text-white/70 underline-offset-4 before:absolute before:-inset-x-2 before:-inset-y-3.5 before:content-[''] hover:text-white hover:underline"
-                  >
-                    Top up
-                  </Link>
-                }
-              />
-              )}
               <Stat
                 label="Level"
                 value={String(stash.level)}
@@ -179,13 +164,9 @@ function StarterKitCard({ stash, buying, onBuy }: { stash: StashResponse & Stash
   );
   const status = blocked ?? (short ? (
     <>
-      Not enough in your wallet.{" "}
-      <Link href="/wallet" className="font-semibold text-zooa-lime underline underline-offset-4">
-        Top up
-      </Link>{" "}
-      or{" "}
+      Not enough balance.{" "}
       <Link href="/onchain" className="font-semibold text-zooa-lime underline underline-offset-4">
-        pay from your Solana wallet
+        Pay from your Solana wallet
       </Link>
     </>
   ) : `${left} of ${stash.kit.dailyMax} left today.`);

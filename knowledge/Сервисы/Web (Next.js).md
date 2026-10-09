@@ -3,7 +3,7 @@
 Хозяин всего состояния: аккаунты, стэш, экономика, рынок, расчёт рейдов, всё on-chain. **Единственный, кто ходит в Postgres.** Внутри — PixiJS клиент боя (`apps/web/src/game/`).
 
 - Порт :3000. Один билд для spoils.gg, Android и iDos shell; встраивание iDos в рантайме по `IDOS_TITLE_IDS` (CORS + Bearer для `8yechsd4.idos.games`, frame-ancestors в `middleware.ts`)
-- Страницы: `/play`, `/economy`, `/onchain`, `/wallet`, `/news`, `/patch-notes`, `/alpha`, `/auth/*`, `/admin/*` (testers, invariants, replays, params)
+- Страницы: `/play`, `/economy`, `/onchain`, `/news`, `/patch-notes`, `/alpha`, `/auth/*`, `/admin/*` (testers, invariants, replays, params)
 - API (`src/app/api/`):
   - `auth/*`, `me`, `world/*` (join → HMAC-тикет)
   - `raids/*` — вызовы от game server (HMAC)
