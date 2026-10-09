@@ -282,6 +282,16 @@
    "y": 2240,
    "width": 760,
    "height": 560
+  },
+  {
+   "id": "plan",
+   "type": "file",
+   "file": "Бизнес/План перехода к единой экосистеме.md",
+   "x": 2560,
+   "y": -1100,
+   "width": 900,
+   "height": 700,
+   "color": "6"
   }
  ],
  "edges": [
@@ -436,6 +446,15 @@
    "toNode": "game",
    "toSide": "bottom",
    "label": "packages/shared"
+  },
+  {
+   "id": "tgtpic-plan",
+   "fromNode": "tgtpic",
+   "fromSide": "right",
+   "toNode": "plan",
+   "toSide": "left",
+   "label": "как дойти",
+   "color": "6"
   }
  ]
 }
