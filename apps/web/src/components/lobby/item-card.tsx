@@ -92,9 +92,9 @@ export function ItemCard({
         )}
       </span>
       {showName && (
-        <span className="block max-w-[6rem] text-center">
-          <span className="block truncate text-xs tracking-wide text-white">{d.name}</span>
-          <span className="block text-xs font-semibold" style={{ color: d.color }}>
+        <span className="flex max-w-[6rem] flex-col items-center gap-1 text-center">
+          <span className="block max-w-full truncate text-xs tracking-wide text-white">{d.name}</span>
+          <span className="font-body block text-[0.7rem] font-semibold leading-none" style={{ color: d.color }}>
             {d.rarityName}
           </span>
         </span>
