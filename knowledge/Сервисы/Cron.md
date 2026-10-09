@@ -1,0 +1,12 @@
+# Cron — `deploy/cron/scheduler.mjs` + `schedule.json`
+
+Дёргает `web /api/cron/*` с `Bearer CRON_SECRET` (UTC).
+
+| Job | Когда | Что |
+|---|---|---|
+| void-raids | 5 мин | чистит зависшие рейды |
+| watch-deposits | 10 мин | заглушка (депозиты выключены) |
+| economy-daily | 00:05 | дневное обновление экономики |
+| chain-events | 1 мин | очередь результатов → `spoils_events` на Solana |
+| replays-retention | 03:30 | удаляет реплеи старше 14 дней |
+| invariants | 02:40 | проверка инвариантов, алерт в `ALERT_WEBHOOK_URL` |
