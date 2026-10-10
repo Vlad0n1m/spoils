@@ -10,7 +10,7 @@ import { SPOILS_TRADE_URL } from "@/lib/edition";
  * Trading happens on the token's iDos Games page (Buy / Sell widget).
  */
 export const SPOILS_SOON_TITLE = "Earn $SPOILS for daily tasks";
-export const SPOILS_SOON_TEXT = "Daily tasks pay 100, 200 and 500 SPOILS (1st, 2nd and 3rd task of the day) to accounts linked to iDos Games, from level 3.";
+export const SPOILS_SOON_TEXT = "Daily tasks pay 100, 200 and 500 SPOILS (1st, 2nd and 3rd task of the day) to accounts linked to iDos Games.";
 
 /** "Sell / trade SPOILS" → the SPOILS page on iDos Games, new tab. */
 export function TradeSpoilsLink({ className, label = "Sell / trade SPOILS" }: { className?: string; label?: string }) {

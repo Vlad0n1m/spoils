@@ -30,7 +30,7 @@ describe("spoils rules", () => {
   });
 
   it("config: off by default, defaults 3 / 24 h / 300", () => {
-    assert.deepEqual(spoilsConfig({}), { enabled: false, minLevel: 3, minAgeH: 24, dailyGrants: 300, awardKey: null });
+    assert.deepEqual(spoilsConfig({}), { enabled: false, minLevel: 1, minAgeH: 24, dailyGrants: 300, awardKey: null });
     const c = spoilsConfig({
       SPOILS_REWARDS_ENABLED: "true",
       SPOILS_REWARD_MIN_LEVEL: "5",

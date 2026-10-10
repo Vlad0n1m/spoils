@@ -89,13 +89,13 @@ function intEnv(v: string | undefined, dflt: number, min = 0): number {
   return Number.isFinite(n) ? Math.max(min, Math.floor(n)) : dflt;
 }
 
-/** SPOILS_REWARDS_ENABLED (default off), SPOILS_REWARD_MIN_LEVEL (3), SPOILS_REWARD_MIN_AGE_H (24), SPOILS_REWARD_DAILY_GRANTS (300), IDOS_CC_AWARD_KEY. */
+/** SPOILS_REWARDS_ENABLED (default off), SPOILS_REWARD_MIN_LEVEL (1 = no level gate, Vlad 10.10), SPOILS_REWARD_MIN_AGE_H (24), SPOILS_REWARD_DAILY_GRANTS (300), IDOS_CC_AWARD_KEY. */
 export function spoilsConfig(env: Record<string, string | undefined> = process.env): SpoilsConfig {
   const flag = (env.SPOILS_REWARDS_ENABLED ?? "").trim().toLowerCase();
   const key = (env.IDOS_CC_AWARD_KEY ?? "").trim();
   return {
     enabled: flag === "1" || flag === "true",
-    minLevel: intEnv(env.SPOILS_REWARD_MIN_LEVEL, 3, 1),
+    minLevel: intEnv(env.SPOILS_REWARD_MIN_LEVEL, 1, 1),
     minAgeH: intEnv(env.SPOILS_REWARD_MIN_AGE_H, 24),
     dailyGrants: intEnv(env.SPOILS_REWARD_DAILY_GRANTS, 300),
     awardKey: key.length > 0 ? key : null,
