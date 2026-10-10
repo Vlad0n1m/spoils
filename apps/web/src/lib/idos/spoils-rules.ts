@@ -1,6 +1,6 @@
 /**
  * SPOILS for daily tasks (knowledge/iDos/Раздача SPOILS из reward pool.md, «Что делаем мы в коде»):
- * the pure rules. A task finished on our server becomes a `spoils_grants` row (migration 019); when the
+ * the pure rules. A task finished on our server becomes a `spoils_grants` row (migration 021); when the
  * player is next in the iDos client with a live ticket, our server runs the Title's Cloud Code handler
  * `spoilsAward` with that ticket (it adds progress to the iDos daily quest of that rank) and claims
  * the quest's reward (lib/idos/spoils-award.ts, lib/idos/spoils-grants.ts). What is paid is the iDos

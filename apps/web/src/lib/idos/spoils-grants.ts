@@ -1,6 +1,6 @@
 /**
  * SPOILS for daily tasks, the DB side (rules in spoils-rules.ts, iDos calls in spoils-award.ts,
- * table spoils_grants + spoils_grant_days in migration 019).
+ * table spoils_grants + spoils_grant_days in migration 021).
  *
  * - enqueueSpoilsGrants: the exit hook (raids.ts applyExit, inside its transaction, after the tasks
  *   and the new level). Each task this exit finished becomes a `pending` grant of its rank n (its order

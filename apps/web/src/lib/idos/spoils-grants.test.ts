@@ -1,6 +1,6 @@
 /**
  * SPOILS task grants against the isolated `extract_test` database (see inventory/test-db.ts; needs
- * migration 019) and a fake iDos: who gets a grant, the title budget, the flush (execute → claim →
+ * migration 021) and a fake iDos: who gets a grant, the title budget, the flush (execute → claim →
  * claimed / iou), an expired ticket, concurrent flushes, a backlog on one slot.
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/idos/spoils-grants.test.ts
  */

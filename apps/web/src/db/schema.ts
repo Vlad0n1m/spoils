@@ -1143,7 +1143,7 @@ export const passUnlocks = pgTable(
     pk: primaryKey({ columns: [t.userId, t.rewardId] }),
     // 'donation': the iDos edition's Supporter / Patron titles (lib/idos/shop.ts, migration 017).
     // 'seeker': the Seeker Genesis Token frame and the Seeker skin (lib/seeker, migration 018).
-    // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 019; removed when it no longer does).
+    // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 021; removed when it no longer does).
     source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr')`),
   }),
 );
@@ -1383,7 +1383,7 @@ export const accountLinkCodes = pgTable(
 export type AccountLinkCode = typeof accountLinkCodes.$inferSelect;
 
 /**
- * SPOILS for daily tasks (lib/idos/spoils-grants.ts, migration 019): one row per task slot a linked
+ * SPOILS for daily tasks (lib/idos/spoils-grants.ts, migration 021): one row per task slot a linked
  * iDos player finished on a UTC day. quest_slot = n, the task's order that day (1st/2nd/3rd → iDos quest
  * spoils_slot{n}); task_slot = our slot 0..2 that finished it. grant_id `{day}:{n}:{userId}` is the idempotency key here
  * and the Cloud Code script's dedup key. pending → sent (iDos quest progress added) → claimed (Main) |
@@ -1420,7 +1420,7 @@ export const spoilsGrants = pgTable(
   }),
 );
 
-/** Title-wide SPOILS grants a UTC day (the budget, env SPOILS_REWARD_DAILY_GRANTS; migration 019). */
+/** Title-wide SPOILS grants a UTC day (the budget, env SPOILS_REWARD_DAILY_GRANTS; migration 021). */
 export const spoilsGrantDays = pgTable("spoils_grant_days", {
   day: date("day").primaryKey(),
   grants: integer("grants").notNull().default(0),

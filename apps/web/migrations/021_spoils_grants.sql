@@ -9,7 +9,7 @@
 -- spoils_grant_days is the title-wide daily budget (env SPOILS_REWARD_DAILY_GRANTS).
 -- Names match the Drizzle schema, so `pnpm --filter web db:push` shows no diff afterwards.
 -- Idempotent:
---   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/019_spoils_grants.sql
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/021_spoils_grants.sql
 begin;
 
 create table if not exists spoils_grants (
