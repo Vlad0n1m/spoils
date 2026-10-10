@@ -273,6 +273,41 @@ describe("merge", () => {
     assert.equal(await isMergedAccount(db, a), false);
   });
 
+  test("social tasks: completions and the Telegram binding move to the primary; the primary's own rows win", async () => {
+    const a = await makeUser(db, "sa");
+    const b = await makeUser(db, "sb");
+    await setUser(a, { xp: 5000 });
+    await setUser(b, { xp: 300, idosUserId: "TITLE/77" });
+    const T = new Date("2026-10-10T12:00:00Z");
+    await db.execute(sql`
+      insert into social_task_progress (user_id, task_id, status, started_at, done_at, proof, x_status_id, x_author) values
+        (${a}, 'social_idos_like', 'started', ${T}, null, null, null, null),
+        (${a}, 'social_x_follow', 'done', ${T}, ${T}, null, null, null),
+        (${b}, 'social_idos_like', 'done', ${T}, ${T}, null, null, null),
+        (${b}, 'social_x_follow', 'started', ${T}, null, null, null, null),
+        (${b}, 'social_x_post', 'done', ${T}, ${T}, 'https://twitter.com/r/status/9', '9', 'x.com/r')`);
+    await db.execute(sql`insert into social_tg_links (user_id, code, tg_user_id, bound_at) values (${a}, 'CODEA111', null, null), (${b}, 'CODEB222', 4242, ${T})`);
+    await db.execute(sql`
+      insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint)
+      values (${`social:social_x_post:${b}`}, ${b}, 'TITLE/77', 0, -1, '2026-10-10', 'social_x_post', 'social_x_post', 300)`);
+
+    await executeMerge(db, b, a);
+
+    const p = await db.execute<{ user_id: string; task_id: string; status: string }>(sql`select user_id, task_id, status from social_task_progress order by task_id`);
+    assert.deepEqual(
+      p.rows.map((r) => [r.user_id, r.task_id, r.status]),
+      [
+        [a, "social_idos_like", "done"],
+        [a, "social_x_follow", "done"],
+        [a, "social_x_post", "done"],
+      ],
+    );
+    const tg = await db.execute<{ user_id: string; tg_user_id: string }>(sql`select user_id, tg_user_id::text as tg_user_id from social_tg_links`);
+    assert.deepEqual(tg.rows, [{ user_id: a, tg_user_id: "4242" }], "the bound link beats the primary's unbound one");
+    const g = await db.execute<{ user_id: string }>(sql`select user_id from spoils_grants where grant_id = ${`social:social_x_post:${b}`}`);
+    assert.equal(g.rows[0]!.user_id, a);
+  });
+
   test("both real logins: the secondary keeps email + hash, resolves to the primary", async () => {
     const a = await makeUser(db, "la");
     const b = await makeUser(db, "lb");

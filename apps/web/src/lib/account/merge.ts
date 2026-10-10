@@ -272,6 +272,23 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   // the primary with idos_user_id (two different iDos accounts refuse the merge). The grant ids keep
   // the secondary's id: they are the iDos script's dedup keys and may already have been sent.
   await tx.execute(sql`update spoils_grants set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  // Social tasks (lib/idos/spoils-social-db.ts): a task done (or started) by the secondary moves unless
+  // the primary has that task already (its row wins; a done one beats a started one). The Telegram
+  // binding moves when the primary has none (one Telegram account per SPOILS account).
+  await tx.execute(sql`
+    delete from social_task_progress p where p.user_id = ${P}::uuid and p.status = 'started'
+      and exists (select 1 from social_task_progress s where s.user_id = ${S}::uuid and s.task_id = p.task_id and s.status = 'done')`);
+  await tx.execute(sql`
+    update social_task_progress s set user_id = ${P}::uuid where s.user_id = ${S}::uuid
+      and not exists (select 1 from social_task_progress x where x.user_id = ${P}::uuid and x.task_id = s.task_id)`);
+  await tx.execute(sql`delete from social_task_progress where user_id = ${S}::uuid`);
+  await tx.execute(sql`
+    delete from social_tg_links p where p.user_id = ${P}::uuid and p.tg_user_id is null
+      and exists (select 1 from social_tg_links s where s.user_id = ${S}::uuid and s.tg_user_id is not null)`);
+  await tx.execute(sql`
+    update social_tg_links set user_id = ${P}::uuid where user_id = ${S}::uuid
+      and not exists (select 1 from social_tg_links x where x.user_id = ${P}::uuid)`);
+  await tx.execute(sql`delete from social_tg_links where user_id = ${S}::uuid`);
   // Older merges into the secondary now point straight at the primary.
   await tx.execute(sql`update users set merged_into = ${P}::uuid where merged_into = ${S}::uuid`);
 

@@ -14,6 +14,7 @@ import { useQuests } from "./quests-context";
 import { idosClientSession } from "@/lib/idos/client-session";
 import { SPOILS_TASK_REWARDS, type SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
 import { RewardsTab } from "./rewards-tab";
+import { EarnTab, useSocialTasks } from "./earn-tab";
 import { fmtInt } from "./xp-bar";
 import { Paged } from "@/components/paged";
 import { SPOILS_SOON_TEXT, SpoilsSoonTag, TradeSpoilsLink } from "@/components/spoils-rewards";
@@ -26,10 +27,10 @@ export function fmtUntil(at: number, now: number): string {
   return h > 0 ? `${h}h ${mins % 60}m` : `${mins}m`;
 }
 
-export type QuestsTab = "today" | "rewards" | "pass";
-const TABS: readonly QuestsTab[] = ["today", "rewards", "pass"];
-const TAB_LABELS: Readonly<Record<QuestsTab, string>> = { today: "Today", rewards: "Rewards", pass: "Alpha Pass" };
-const SHEET_TITLE: Readonly<Record<QuestsTab, string>> = { today: "Daily tasks", rewards: "Rewards", pass: "Alpha Pass" };
+export type QuestsTab = "today" | "earn" | "rewards" | "pass";
+const TABS: readonly QuestsTab[] = ["today", "earn", "rewards", "pass"];
+const TAB_LABELS: Readonly<Record<QuestsTab, string>> = { today: "Today", earn: "Earn", rewards: "Rewards", pass: "Alpha Pass" };
+const SHEET_TITLE: Readonly<Record<QuestsTab, string>> = { today: "Daily tasks", earn: "Earn SPOILS", rewards: "Rewards", pass: "Alpha Pass" };
 
 /**
  * Daily tasks, level rewards and the Alpha Pass (RETENTION.md §3, §5; GAME_DESIGN §18e): a drawer
@@ -44,6 +45,11 @@ export function QuestsSheet({ tab, onTab, onClose }: { tab: QuestsTab; onTab: (t
   const { sessionKind } = useLobby();
   const { reload, markSeen } = useQuests();
   const pass = usePass();
+  // Earn (social tasks, earn-tab.tsx): the tab shows while SPOILS rewards are on and a task is configured.
+  const social = useSocialTasks(sessionKind === "user");
+  const hasEarn = !!social.data?.enabled && social.data.tasks.length > 0;
+  const tabs = hasEarn ? TABS : TABS.filter((t) => t !== "earn");
+  const shown: QuestsTab = tab === "earn" && !hasEarn ? "today" : tab;
   // Fresh numbers on open (the last raid may have settled since the menu loaded); the dot goes.
   useEffect(() => {
     void reload();
@@ -56,22 +62,24 @@ export function QuestsSheet({ tab, onTab, onClose }: { tab: QuestsTab; onTab: (t
 
   return (
     <Panel
-      title={SHEET_TITLE[tab]}
-      variant={tab === "today" ? "drawer-left" : "screen"}
-      tabs={TABS}
-      tab={tab}
+      title={SHEET_TITLE[shown]}
+      variant={shown === "today" || shown === "earn" ? "drawer-left" : "screen"}
+      tabs={tabs}
+      tab={shown}
       onTab={(t) => onTab(t as QuestsTab)}
       onClose={onClose}
       tabLabels={TAB_LABELS}
     >
       {sessionKind !== "user" ? (
         <RegisterHint />
-      ) : tab === "pass" ? (
+      ) : shown === "pass" ? (
         <PassTab />
-      ) : tab === "rewards" ? (
+      ) : shown === "rewards" ? (
         <RewardsTab loading={<Skeleton />} error={<LoadError />} />
+      ) : shown === "earn" ? (
+        <EarnTab tasks={social} />
       ) : (
-        <TodayTab onRewards={() => onTab("rewards")} />
+        <TodayTab onRewards={() => onTab("rewards")} earn={hasEarn ? earnLeft(social.data) : null} onEarn={() => onTab("earn")} />
       )}
     </Panel>
   );
@@ -115,7 +123,13 @@ function LoadError() {
 
 // ---------------------------------------------------------------------------- Today
 
-function TodayTab({ onRewards }: { onRewards: () => void }) {
+/** SPOILS still to earn on the Earn tab (null = nothing left). */
+function earnLeft(d: ReturnType<typeof useSocialTasks>["data"]): number | null {
+  const n = (d?.tasks ?? []).filter((t) => t.state !== "done").reduce((s, t) => s + t.reward, 0);
+  return n > 0 ? n : null;
+}
+
+function TodayTab({ onRewards, earn, onEarn }: { onRewards: () => void; earn: number | null; onEarn: () => void }) {
   const { data, error } = useQuests();
   const now = useNow();
   if (!data) return error ? <LoadError /> : <Skeleton />;
@@ -129,6 +143,16 @@ function TodayTab({ onRewards }: { onRewards: () => void }) {
         <p className="font-body text-xs lg:text-[0.8125rem] font-semibold tabular-nums text-white/70">New tasks in {fmtUntil(data.resetAt, now)}</p>
       </div>
       {data.spoils && <SpoilsNote info={data.spoils} />}
+      {earn !== null && (
+        <button
+          type="button"
+          onClick={onEarn}
+          className="font-body flex min-h-11 items-center justify-between gap-3 rounded-2xl border-[3px] border-black bg-amber-300/15 px-3 text-left text-sm font-bold text-amber-300 hover:bg-amber-300/25 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70"
+        >
+          <span>Earn up to {fmtInt(earn)} more SPOILS with social tasks</span>
+          <span aria-hidden className="text-base">›</span>
+        </button>
+      )}
       <ul className="paged-group">
         {data.slots.map((s) => (
           <TaskCard key={s.slot} slot={s} canSwap={data.rerollAvailable} spoils={spoilsChip(data.spoils, s)} />

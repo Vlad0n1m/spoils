@@ -1416,12 +1416,64 @@ export const spoilsGrants = pgTable(
     userIdx: index("spoils_grants_user_idx").on(t.userId, t.status),
     dayIdx: index("spoils_grants_day_idx").on(t.day),
     status: check("spoils_grants_status", sql`${t.status} in ('pending', 'sent', 'claimed', 'iou', 'failed')`),
-    slot: check("spoils_grants_slot", sql`${t.questSlot} between 1 and 3`),
+    // 0 = a social task (lib/idos/spoils-social.ts, migration 022): a permanent iDos quest.
+    slot: check("spoils_grants_slot", sql`${t.questSlot} between 0 and 3`),
   }),
 );
 
 /** Title-wide SPOILS grants a UTC day (the budget, env SPOILS_REWARD_DAILY_GRANTS; migration 021). */
 export const spoilsGrantDays = pgTable("spoils_grant_days", {
+  day: date("day").primaryKey(),
+  grants: integer("grants").notNull().default(0),
+});
+
+/**
+ * Social tasks "Earn SPOILS" (lib/idos/spoils-social.ts, migration 022): one row per task an account
+ * started; done once verified (a spoils_grants row `social:{task}:{user}` then pays it). proof: the X post
+ * URL or the Telegram user id. x_status_id is unique (one post pays once), x_author is the post's author.
+ */
+export const socialTaskProgress = pgTable(
+  "social_task_progress",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    taskId: text("task_id").notNull(),
+    status: text("status").$type<"started" | "done">().notNull().default("started"),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    proof: text("proof"),
+    xStatusId: text("x_status_id"),
+    xAuthor: text("x_author"),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.taskId] }),
+    xStatus: uniqueIndex("social_task_progress_x_status_idx").on(t.xStatusId),
+    xAuthor: index("social_task_progress_x_author_idx").on(t.xAuthor),
+    status: check("social_task_progress_status", sql`${t.status} in ('started', 'done')`),
+  }),
+);
+
+/** The account's Telegram deep-link code and the Telegram user bound to it by the bot webhook (1:1). */
+export const socialTgLinks = pgTable(
+  "social_tg_links",
+  {
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    tgUserId: bigint("tg_user_id", { mode: "number" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    boundAt: timestamp("bound_at", { withTimezone: true }),
+  },
+  (t) => ({
+    code: uniqueIndex("social_tg_links_code_idx").on(t.code),
+    tgUser: uniqueIndex("social_tg_links_tg_user_idx").on(t.tgUserId),
+  }),
+);
+
+/** Title-wide social-task grants a UTC day (env SPOILS_SOCIAL_DAILY_GRANTS; migration 022). */
+export const spoilsSocialDays = pgTable("spoils_social_days", {
   day: date("day").primaryKey(),
   grants: integer("grants").notNull().default(0),
 });

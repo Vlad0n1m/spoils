@@ -320,6 +320,60 @@ docker compose logs -f web game-server cron
 Сессии iDos-стека не переносятся: игрок просто заходит заново (оболочка сама шлёт `/api/idos/session`).
 `deploy/idos.compose.yml` и `deploy/nginx/spoils-idos.conf` оставлены только для отката.
 
+### Social tasks («Earn SPOILS»)
+
+Вкладка **Earn** в листе Daily Tasks: разовые соцзадания, платят SPOILS через тот же конвейер, что и
+задания дня (`spoils_grants` → Cloud Code `spoilsAward` → `ClaimQuestReward`, но квест **постоянный**, без
+`CycleID`). Код: `apps/web/src/lib/idos/spoils-social{,-db}.ts`, `/api/social/tasks/**`,
+`/api/social/telegram/webhook`. Включается тем же `SPOILS_REWARDS_ENABLED`; допуск тот же (связка iDos,
+уровень, возраст аккаунта).
+
+**Миграция 022:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/022_social_tasks.sql`
+(идемпотентна; `db:push:ci` в compose тоже создаст таблицы из схемы).
+
+**iDos (тайтл):** 7 постоянных квестов, id = метрика: `social_x_follow`, `social_tiktok_follow`,
+`social_youtube_sub`, `social_idos_like`, `social_idos_follow` (50 `Main`), `social_tg_join`,
+`social_x_post` (300 `Main`). В `spoilsAward` эти метрики в белом списке и вне лимита 3 в день.
+
+**Env** (имена; значения только в `.env` на VPS):
+
+| Env | Что |
+|---|---|
+| `SPOILS_SOCIAL_DAILY_GRANTS` | выдач соцзаданий на тайтл в UTC-день, по умолчанию 500 (отдельно от `SPOILS_REWARD_DAILY_GRANTS`) |
+| `SOCIAL_X_URL` | профиль X (`https://x.com/<handle>`); из него берётся @handle для задания «пост в X» |
+| `SOCIAL_TIKTOK_URL`, `SOCIAL_YOUTUBE_URL` | ссылки; пусто — задание скрыто |
+| `SOCIAL_TG_URL` | ссылка на канал (`https://t.me/<channel>`) |
+| `SOCIAL_TG_CHAT_ID` | `@channel` или числовой `-100…` |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | бот (без @) |
+| `TELEGRAM_WEBHOOK_SECRET` | секрет вебхука (`A-Z a-z 0-9 _ -`, до 256 символов) |
+
+Задания iDos Games (лайк / подписка на `https://idosgames.com/app/8YECHSD4/`) видны всегда; Telegram —
+только когда заданы все пять TG-переменных; «пост в X» — когда `SOCIAL_X_URL` содержит handle.
+
+**Telegram-бот:**
+
+1. `@BotFather` → `/newbot` → имя и username → токен в `TELEGRAM_BOT_TOKEN`, username в
+   `TELEGRAM_BOT_USERNAME`.
+2. Добавить бота **администратором канала** (без прав на публикацию достаточно): иначе `getChatMember`
+   не отвечает по участникам канала.
+3. Секрет: `openssl rand -hex 24` → `TELEGRAM_WEBHOOK_SECRET`; `docker compose up -d web`.
+4. Вебхук (токен и секрет подставить из `.env` на сервере, в историю shell не писать):
+   ```bash
+   set -a; . ./.env; set +a
+   curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
+     -d "url=https://spoils.gg/api/social/telegram/webhook" \
+     -d "secret_token=${TELEGRAM_WEBHOOK_SECRET}" -d 'allowed_updates=["message"]'
+   curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo"
+   ```
+   Telegram шлёт секрет в заголовке `X-Telegram-Bot-Api-Secret-Token`; без него / с чужим — 401.
+5. Проверка: в игре Earn → Telegram → Start → «Open our bot» → бот отвечает «linked» → вступить в канал →
+   Verify.
+
+Как проверяется: визиты — Verify не раньше 30 с после Open (время сервера); Telegram — `getChatMember`
+(member / administrator / creator / restricted с `is_member`), один Telegram-аккаунт на один аккаунт SPOILS;
+пост в X — публичный oEmbed (`publish.twitter.com/oembed`) должен содержать код игрока (`SPOILS-XXXXXX`),
+id поста и автор X не могут повторяться между аккаунтами.
+
 ### Android app (TWA, WebView shell)
 
 Two wrappers, same web game:

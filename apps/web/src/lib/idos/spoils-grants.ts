@@ -17,11 +17,14 @@
  *   per rank goes out a UTC day (a backlog drains one grant per rank a day). An expired ticket stops the flush with
  *   the grants unchanged.
  * - spoilsQuestInfo: what the tasks sheet shows (GET /api/quests `spoils`).
+ * - Social tasks (spoils-social.ts) queue grants with quest_slot 0: a permanent iDos quest, so none of
+ *   the one-per-rank-a-day draining applies and the claim goes without a CycleID.
  */
 import { sql } from "drizzle-orm";
 import { QUEST, questDay, type QuestId, type QuestSlotDto } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { claimReward, executeAward, type SpoilsCallOptions } from "./spoils-award";
+import { SOCIAL_QUEST_SLOT } from "./spoils-social";
 import {
   SPOILS_FLUSH_BATCH,
   SPOILS_LEASE_MS,
@@ -142,7 +145,7 @@ export async function flushSpoilsGrants(
         and (g.lease_until is null or g.lease_until < ${now})
         and (g.status = 'sent' or not exists (
           select 1 from spoils_grants o
-          where o.user_id = g.user_id and o.quest_slot = g.quest_slot and o.sent_day = ${today}::date and o.grant_id <> g.grant_id))
+          where o.user_id = g.user_id and o.quest_slot = g.quest_slot and o.quest_slot <> 0 and o.sent_day = ${today}::date and o.grant_id <> g.grant_id))
       order by g.day, g.quest_slot
       limit ${SPOILS_FLUSH_BATCH}
       for update skip locked)
@@ -165,7 +168,7 @@ export async function flushSpoilsGrants(
   const queue: GrantRow[] = [];
   const later: string[] = [];
   for (const r of rows) {
-    if (r.status === "pending" && slotsTaken.has(r.quest_slot)) later.push(r.grant_id);
+    if (r.status === "pending" && r.quest_slot !== SOCIAL_QUEST_SLOT && slotsTaken.has(r.quest_slot)) later.push(r.grant_id);
     else {
       if (r.status === "pending") slotsTaken.add(r.quest_slot);
       queue.push(r);
@@ -206,7 +209,7 @@ export async function flushSpoilsGrants(
       sentDay = today;
       await db.execute(sql`update spoils_grants set status = 'sent', sent_day = ${today}::date, last_error = null, updated_at = now() where grant_id = ${g.grant_id}`);
     }
-    const cl = await claimReward(ticket, g.idos_user_id, g.metric, opts);
+    const cl = await claimReward(ticket, g.idos_user_id, g.metric, { ...opts, permanent: g.quest_slot === SOCIAL_QUEST_SLOT });
     switch (cl.kind) {
       case "claimed":
       case "iou":
@@ -218,7 +221,7 @@ export async function flushSpoilsGrants(
         await set(g.grant_id, sql`status = 'claimed', last_error = 'already claimed on iDos (amount unknown)'`);
         break;
       case "not_ready":
-        if (sentDay !== null && sentDay < today) {
+        if (g.quest_slot !== SOCIAL_QUEST_SLOT && sentDay !== null && sentDay < today) {
           // Sent on an earlier iDos day and never claimed: that quest cycle is over.
           sum.failed++;
           await set(g.grant_id, sql`status = 'failed', last_error = ${`quest cycle ended before the claim: ${cl.error}`.slice(0, 300)}`);
@@ -263,7 +266,7 @@ export async function spoilsQuestInfo(
       select task_slot, status, day::text as day, amount_hint from spoils_grants
       where user_id = ${userId} and (day = ${day}::date or status in ('pending', 'sent', 'iou'))`);
     for (const r of g.rows) {
-      if (r.day === day) today[Number(r.task_slot)] = { status: r.status, spoils: r.amount_hint === null ? null : Number(r.amount_hint) };
+      if (r.day === day && Number(r.task_slot) >= 0) today[Number(r.task_slot)] = { status: r.status, spoils: r.amount_hint === null ? null : Number(r.amount_hint) };
       if (r.status === "pending" || r.status === "sent") waiting++;
       if (r.status === "iou") iou++;
     }
