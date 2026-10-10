@@ -16,7 +16,6 @@ import { SPOILS_TASK_REWARDS, type SpoilsQuestInfo } from "@/lib/idos/spoils-rul
 import { RewardsTab } from "./rewards-tab";
 import { EarnTab, useSocialTasks } from "./earn-tab";
 import { fmtInt } from "./xp-bar";
-import { Paged } from "@/components/paged";
 import { SPOILS_SOON_TEXT, SpoilsSoonTag, TradeSpoilsLink } from "@/components/spoils-rewards";
 
 /** "5h 12m", "12m", "<1m" until `at`. */
@@ -135,7 +134,8 @@ function TodayTab({ onRewards, earn, onEarn }: { onRewards: () => void; earn: nu
   if (!data) return error ? <LoadError /> : <Skeleton />;
   const nextMark = nextMarkReward(data.marks);
   return (
-    <Paged gap={10} minCol={300} maxCols={2} label="Task pages">
+    // One scrolling list (Vlad 10.10): the three tasks side by side in reading order, no pages to flip.
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p className="font-body text-sm text-white/70">
           Finish tasks in your raids for bonus XP. <SpoilsSoonTag className="ml-1 align-middle" />
@@ -153,7 +153,7 @@ function TodayTab({ onRewards, earn, onEarn }: { onRewards: () => void; earn: nu
           <span aria-hidden className="text-base">›</span>
         </button>
       )}
-      <ul className="paged-group">
+      <ul className="flex flex-col gap-2.5">
         {data.slots.map((s) => (
           <TaskCard key={s.slot} slot={s} canSwap={data.rerollAvailable} spoils={spoilsChip(data.spoils, s)} />
         ))}
@@ -193,7 +193,7 @@ function TodayTab({ onRewards, earn, onEarn }: { onRewards: () => void; earn: nu
         </li>
       </ul>
       </details>
-    </Paged>
+    </div>
   );
 }
 
