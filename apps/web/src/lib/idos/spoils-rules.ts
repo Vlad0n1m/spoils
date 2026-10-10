@@ -2,14 +2,16 @@
  * SPOILS for daily tasks (knowledge/iDos/Раздача SPOILS из reward pool.md, «Что делаем мы в коде»):
  * the pure rules. A task finished on our server becomes a `spoils_grants` row (migration 019); when the
  * player is next in the iDos client with a live ticket, our server runs the Title's Cloud Code handler
- * `spoilsAward` with that ticket (it adds progress to the iDos daily quest of the slot) and claims the
- * quest's reward (lib/idos/spoils-award.ts, lib/idos/spoils-grants.ts). The amount is the iDos quest's
- * reward: we never decide or promise an amount here.
+ * `spoilsAward` with that ticket (it adds progress to the iDos daily quest of that rank) and claims
+ * the quest's reward (lib/idos/spoils-award.ts, lib/idos/spoils-grants.ts). What is paid is the iDos
+ * quest's reward; SPOILS_TASK_REWARDS mirrors it for the UI and amount_hint.
  *
- * Mapping: our slot s (0..2) ↔ iDos metric and quest `spoils_slot{s+1}` (each quest listens to its own
- * metric: one metric would close every quest that listens to it). Daily cycle on both sides, so a
- * slot pays at most once a day; the grant id `{day}:{slot}:{userId}` (slot 1..3) is the idempotency
- * key on our side and the script's dedup key on theirs.
+ * Mapping by ORDER of completion, not by slot (our slots hold random tasks, not difficulty tiers): the
+ * n-th eligible task a player finishes on a UTC day (n = 1..3, counted over all slots, swapped tasks
+ * included) ↔ iDos metric and quest `spoils_slot{n}` (each quest listens to its own metric: one metric
+ * would close every quest that listens to it). Daily cycle on both sides, so each rank pays at most
+ * once a day; the grant id `{day}:{n}:{userId}` is the idempotency key on our side and the script's
+ * dedup key on theirs.
  */
 import type { QuestId } from "@extract/shared";
 
@@ -42,16 +44,30 @@ export const SPOILS_LEASE_MS = 180_000;
 /** Grants sent per flush (a flush makes two iDos calls per grant). */
 export const SPOILS_FLUSH_BATCH = 6;
 
-export type SpoilsGrantStatus = "pending" | "sent" | "claimed" | "iou" | "failed";
+/**
+ * SPOILS for the 1st / 2nd / 3rd task finished on a UTC day (decided by Vlad 10.10). Must match the
+ * Main rewards of the iDos quests spoils_slot1..3.
+ */
+export const SPOILS_TASK_REWARDS: readonly number[] = [100, 200, 500];
 
-/** iDos metric = iDos quest id of our slot 0..2. */
-export function slotMetric(slot: number): string {
-  return `spoils_slot${slot + 1}`;
+/** Ranks that pay (1..SPOILS_TASK_REWARDS.length). */
+export const SPOILS_RANKS = SPOILS_TASK_REWARDS.length;
+
+/** SPOILS of the n-th (1-based) task of the day, or null past the last rank. */
+export function spoilsRewardFor(n: number): number | null {
+  return Number.isInteger(n) && n >= 1 && n <= SPOILS_RANKS ? SPOILS_TASK_REWARDS[n - 1]! : null;
 }
 
-/** The grant id of `slot` (0..2) finished by `userId` on UTC `day` ("YYYY-MM-DD"). */
-export function grantIdOf(day: string, slot: number, userId: string): string {
-  return `${day}:${slot + 1}:${userId}`;
+export type SpoilsGrantStatus = "pending" | "sent" | "claimed" | "iou" | "failed";
+
+/** iDos metric = iDos quest id of the n-th (1..3) task of the day. */
+export function rankMetric(n: number): string {
+  return `spoils_slot${n}`;
+}
+
+/** The grant id of the n-th (1..3) task `userId` finished on UTC `day` ("YYYY-MM-DD"). */
+export function grantIdOf(day: string, n: number, userId: string): string {
+  return `${day}:${n}:${userId}`;
 }
 
 export interface SpoilsConfig {
@@ -115,8 +131,10 @@ export interface SpoilsQuestInfo {
   eligibleNow: boolean;
   /** Slots 0..2 of today whose task may earn SPOILS. */
   slots: number[];
-  /** This day's grants by slot 0..2. */
-  today: Partial<Record<number, SpoilsGrantStatus>>;
+  /** SPOILS the next eligible task of today pays (+100 / +200 / +500), null when all ranks are used. */
+  nextReward: number | null;
+  /** This day's grants by our task slot 0..2 (the slot that finished it): status and SPOILS. */
+  today: Partial<Record<number, { status: SpoilsGrantStatus; spoils: number | null }>>;
   /** Grants still waiting for an iDos session (pending or sent), any day. */
   waiting: number;
   /** Grants paid as IOU (the pool was empty), all time. */

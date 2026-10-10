@@ -12,7 +12,7 @@ import { usePass } from "./pass-context";
 import { PassTab } from "./pass-tab";
 import { useQuests } from "./quests-context";
 import { idosClientSession } from "@/lib/idos/client-session";
-import type { SpoilsGrantStatus, SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
+import { SPOILS_TASK_REWARDS, type SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
 import { RewardsTab } from "./rewards-tab";
 import { fmtInt } from "./xp-bar";
 import { Paged } from "@/components/paged";
@@ -176,20 +176,21 @@ function TodayTab({ onRewards }: { onRewards: () => void }) {
 /** What a task card says about SPOILS (lib/idos/spoils-grants), or null. */
 type SpoilsChip = { text: string; tone: "earn" | "wait" | "done" | "iou" };
 
-const GRANT_CHIP: Readonly<Partial<Record<SpoilsGrantStatus, SpoilsChip>>> = {
-  claimed: { text: "SPOILS claimed", tone: "done" },
-  iou: { text: "SPOILS (pending pool)", tone: "iou" },
-};
-
 function spoilsChip(info: SpoilsQuestInfo | undefined, s: QuestSlotDto): SpoilsChip | null {
   if (!info?.linked) return null;
   const g = info.today[s.slot];
-  if (g === "pending" || g === "sent") {
+  const amt = g?.spoils ? `${fmtInt(g.spoils)} ` : "";
+  if (g?.status === "pending" || g?.status === "sent") {
     // In the iDos client the grant goes out by itself (POST /api/idos/spoils/sync); elsewhere it waits for an iDos session.
-    return idosClientSession() ? { text: "SPOILS pending", tone: "wait" } : { text: "Claim on iDos", tone: "wait" };
+    return idosClientSession() ? { text: `${amt}SPOILS pending`, tone: "wait" } : { text: `Claim ${amt}SPOILS on iDos`, tone: "wait" };
   }
-  if (g) return GRANT_CHIP[g] ?? null;
-  if (!s.done && info.eligibleNow && info.slots.includes(s.slot)) return { text: "+SPOILS", tone: "earn" };
+  if (g?.status === "claimed") return { text: `+${amt}SPOILS`, tone: "done" };
+  if (g?.status === "iou") return { text: `${amt}SPOILS (pending pool)`, tone: "iou" };
+  if (g) return null;
+  // Rewards go by the order tasks are finished today (1st / 2nd / 3rd), so every open task shows the next one.
+  if (!s.done && info.eligibleNow && info.nextReward !== null && info.slots.includes(s.slot)) {
+    return { text: `+${fmtInt(info.nextReward)} SPOILS`, tone: "earn" };
+  }
   return null;
 }
 
@@ -210,7 +211,7 @@ function SpoilsNote({ info }: { info: SpoilsQuestInfo }) {
         ? `${info.waiting} SPOILS reward${info.waiting === 1 ? "" : "s"} to claim on iDos`
         : info.iou > 0
           ? `${info.iou} task reward${info.iou === 1 ? "" : "s"} in SPOILS (pending pool)`
-          : "Finished tasks also earn SPOILS on iDos";
+          : `Today's 1st / 2nd / 3rd finished task: ${SPOILS_TASK_REWARDS.map(fmtInt).join(" / ")} SPOILS`;
   return <p className="font-body text-xs lg:text-[0.8125rem] font-bold uppercase tracking-wider text-amber-300">{text}</p>;
 }
 

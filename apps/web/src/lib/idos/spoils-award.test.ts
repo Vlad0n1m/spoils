@@ -7,7 +7,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { claimReward, executeAward, grantedSpoils, parseClaim, parseExecute } from "./spoils-award";
-import { grantIdOf, slotMetric, spoilsConfig, spoilsIneligible, type SpoilsConfig } from "./spoils-rules";
+import { grantIdOf, rankMetric, spoilsConfig, spoilsIneligible, spoilsRewardFor, type SpoilsConfig } from "./spoils-rules";
 
 const ACCOUNT = "8YECHSD4/user_abc123";
 const TICKET = "T".repeat(40);
@@ -22,10 +22,11 @@ function fakeFetch(status: number, body: unknown, calls: Call[] = []): typeof fe
 }
 
 describe("spoils rules", () => {
-  it("grant id and metric per slot", () => {
-    assert.equal(grantIdOf("2026-10-10", 0, "u1"), "2026-10-10:1:u1");
-    assert.equal(grantIdOf("2026-10-10", 2, "u1"), "2026-10-10:3:u1");
-    assert.deepEqual([0, 1, 2].map(slotMetric), ["spoils_slot1", "spoils_slot2", "spoils_slot3"]);
+  it("grant id, metric and reward per rank of the day", () => {
+    assert.equal(grantIdOf("2026-10-10", 1, "u1"), "2026-10-10:1:u1");
+    assert.equal(grantIdOf("2026-10-10", 3, "u1"), "2026-10-10:3:u1");
+    assert.deepEqual([1, 2, 3].map(rankMetric), ["spoils_slot1", "spoils_slot2", "spoils_slot3"]);
+    assert.deepEqual([0, 1, 2, 3, 4, 1.5].map(spoilsRewardFor), [null, 100, 200, 500, null, null]);
   });
 
   it("config: off by default, defaults 3 / 24 h / 300", () => {

@@ -1,9 +1,11 @@
 -- SPOILS for daily tasks (src/lib/idos/spoils-grants.ts, knowledge/iDos/Раздача SPOILS из reward pool.md):
--- one spoils_grants row per daily task slot a linked iDos player finished on a UTC day, sent to the iDos
+-- one spoils_grants row per daily task a linked iDos player finished on a UTC day, sent to the iDos
 -- Title (Cloud Code spoilsAward, then ClaimQuestReward) with the player's live ticket.
 --   pending ─execute ok─▶ sent ─claim─▶ claimed (Main) | iou (Main_IOU, the reward pool was empty)
 --      └── script error / refusal × 8, or the quest cycle ended before the claim ─▶ failed
--- grant_id = '{day}:{slot 1..3}:{user id}' is the idempotency key here and the dedup key in the script.
+-- quest_slot = n, the order of the task among the day's finished tasks (1st/2nd/3rd → iDos quest
+-- spoils_slot{n}, 100/200/500 SPOILS); task_slot = our quest_slots slot 0..2 that finished it (UI).
+-- grant_id = '{day}:{n}:{user id}' is the idempotency key here and the dedup key in the script.
 -- spoils_grant_days is the title-wide daily budget (env SPOILS_REWARD_DAILY_GRANTS).
 -- Names match the Drizzle schema, so `pnpm --filter web db:push` shows no diff afterwards.
 -- Idempotent:
@@ -15,6 +17,7 @@ create table if not exists spoils_grants (
   user_id uuid not null references users (id) on delete cascade,
   idos_user_id text not null,
   quest_slot smallint not null,
+  task_slot smallint not null,
   day date not null,
   metric text not null,
   quest_id text not null,

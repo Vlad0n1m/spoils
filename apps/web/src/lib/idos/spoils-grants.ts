@@ -3,7 +3,9 @@
  * table spoils_grants + spoils_grant_days in migration 019).
  *
  * - enqueueSpoilsGrants: the exit hook (raids.ts applyExit, inside its transaction, after the tasks
- *   and the new level). Each task this exit finished becomes a `pending` grant when the feature is on
+ *   and the new level). Each task this exit finished becomes a `pending` grant of its rank n (its order
+ *   among the day's eligible finished tasks in quest_log → iDos quest spoils_slot{n}, 100/200/500
+ *   SPOILS) when the feature is on
  *   (SPOILS_REWARDS_ENABLED), the account is linked to iDos, has the level and the age, the task is not
  *   PvP and the title's daily budget has room. Runs in a savepoint: a failure here is logged and never
  *   breaks the exit.
@@ -11,8 +13,8 @@
  *   /api/idos/spoils/sync), the player's open grants go out: executeAward → `sent` → claimReward →
  *   `claimed` / `iou`. A flush leases its rows (lease_until, FOR UPDATE SKIP LOCKED), so concurrent
  *   flushes never send the same grant twice; the script's grantId dedup covers a lost answer.
- *   The iDos quests are daily: one slot can be closed once per iDos day, so at most one grant per slot
- *   goes out a UTC day (a backlog drains one slot-grant a day). An expired ticket stops the flush with
+ *   The iDos quests are daily: each rank's quest can be closed once per iDos day, so at most one grant
+ *   per rank goes out a UTC day (a backlog drains one grant per rank a day). An expired ticket stops the flush with
  *   the grants unchanged.
  * - spoilsQuestInfo: what the tasks sheet shows (GET /api/quests `spoils`).
  */
@@ -26,7 +28,8 @@ import {
   SPOILS_MAX_ATTEMPTS,
   SPOILS_QUEST_IDS,
   grantIdOf,
-  slotMetric,
+  rankMetric,
+  spoilsRewardFor,
   spoilsConfig,
   spoilsIneligible,
   type SpoilsConfig,
@@ -55,9 +58,17 @@ export async function enqueueSpoilsGrants(
       if (!u) return [];
       const facts = { linked: !!u.idos_user_id, level, createdAt: new Date(u.created_at) };
       const day = questDay(now.getTime());
+      // The day's finished tasks in order (this exit's rows are already in quest_log); the rank of a
+      // task is its place among the eligible ones, whatever slot it was in.
+      const log = await sp.execute<{ slot: number; quest_id: string }>(sql`
+        select slot, quest_id from quest_log where user_id = ${userId} and day = ${day}::date order by at, slot`);
+      const order = log.rows.filter((r) => SPOILS_QUEST_IDS.has(r.quest_id as QuestId)).map((r) => Number(r.slot));
       const out: string[] = [];
       for (const c of completed) {
         if (spoilsIneligible(cfg, facts, c.id, now) !== null) continue;
+        const n = order.indexOf(c.slot) + 1;
+        const reward = spoilsRewardFor(n);
+        if (reward === null) continue;
         // The budget first: a conditional increment of the day's counter (atomic under concurrency).
         const room = await sp.execute(sql`
           insert into spoils_grant_days (day, grants) values (${day}::date, 1)
@@ -65,10 +76,10 @@ export async function enqueueSpoilsGrants(
           where spoils_grant_days.grants < ${cfg.dailyGrants}
           returning grants`);
         if (room.rows.length === 0) break;
-        const id = grantIdOf(day, c.slot, userId);
+        const id = grantIdOf(day, n, userId);
         const ins = await sp.execute(sql`
-          insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, day, metric, quest_id)
-          values (${id}, ${userId}, ${u.idos_user_id}, ${c.slot + 1}, ${day}::date, ${slotMetric(c.slot)}, ${c.id})
+          insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint)
+          values (${id}, ${userId}, ${u.idos_user_id}, ${n}, ${c.slot}, ${day}::date, ${rankMetric(n)}, ${c.id}, ${reward})
           on conflict (grant_id) do nothing
           returning grant_id`);
         if (ins.rows.length === 0) {
@@ -248,18 +259,22 @@ export async function spoilsQuestInfo(
   let waiting = 0;
   let iou = 0;
   if (facts.linked) {
-    const g = await db.execute<{ quest_slot: number; status: SpoilsGrantStatus; day: string }>(sql`
-      select quest_slot, status, day::text as day from spoils_grants
+    const g = await db.execute<{ task_slot: number; status: SpoilsGrantStatus; day: string; amount_hint: number | null }>(sql`
+      select task_slot, status, day::text as day, amount_hint from spoils_grants
       where user_id = ${userId} and (day = ${day}::date or status in ('pending', 'sent', 'iou'))`);
     for (const r of g.rows) {
-      if (r.day === day) today[Number(r.quest_slot) - 1] = r.status;
+      if (r.day === day) today[Number(r.task_slot)] = { status: r.status, spoils: r.amount_hint === null ? null : Number(r.amount_hint) };
       if (r.status === "pending" || r.status === "sent") waiting++;
       if (r.status === "iou") iou++;
     }
   }
+  // Eligible tasks finished today, any slot: the next one is rank done + 1.
+  const done = await db.execute<{ quest_id: string }>(sql`select quest_id from quest_log where user_id = ${userId} and day = ${day}::date`);
+  const doneToday = done.rows.filter((r) => SPOILS_QUEST_IDS.has(r.quest_id as QuestId)).length;
   return {
     enabled: true,
     linked: facts.linked,
+    nextReward: spoilsRewardFor(doneToday + 1),
     minLevel: cfg.minLevel,
     eligibleNow: facts.linked && spoilsIneligible(cfg, facts, [...SPOILS_QUEST_IDS][0]!, now) === null,
     slots: slots.filter((s) => s.slot < QUEST.SLOTS && SPOILS_QUEST_IDS.has(s.id)).map((s) => s.slot),

@@ -1384,7 +1384,8 @@ export type AccountLinkCode = typeof accountLinkCodes.$inferSelect;
 
 /**
  * SPOILS for daily tasks (lib/idos/spoils-grants.ts, migration 019): one row per task slot a linked
- * iDos player finished on a UTC day. grant_id `{day}:{slot 1..3}:{userId}` is the idempotency key here
+ * iDos player finished on a UTC day. quest_slot = n, the task's order that day (1st/2nd/3rd → iDos quest
+ * spoils_slot{n}); task_slot = our slot 0..2 that finished it. grant_id `{day}:{n}:{userId}` is the idempotency key here
  * and the Cloud Code script's dedup key. pending → sent (iDos quest progress added) → claimed (Main) |
  * iou (Main_IOU while the reward pool is empty); failed after SPOILS_MAX_ATTEMPTS or a missed cycle.
  * amount_hint is what iDos said it paid (unknown until the claim). lease_until: a flush owns the row.
@@ -1398,6 +1399,7 @@ export const spoilsGrants = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     idosUserId: text("idos_user_id").notNull(),
     questSlot: smallint("quest_slot").notNull(),
+    taskSlot: smallint("task_slot").notNull(),
     day: date("day").notNull(),
     metric: text("metric").notNull(),
     questId: text("quest_id").notNull(),

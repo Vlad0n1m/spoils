@@ -30,8 +30,17 @@ async function linkedUser(opts: { idos?: boolean; ageH?: number } = {}): Promise
   return id;
 }
 
-const enqueue = (userId: string, completed: Array<{ slot: number; id: "extract_twice" | "containers_10" }>, level = 5, cfg = CFG, now = NOW) =>
-  db.transaction((tx) => enqueueSpoilsGrants(tx, userId, completed, level, now, cfg));
+/** An exit that finished `completed` at `now`: its quest_log rows (as advanceQuestsForExit writes them), then the hook. */
+async function enqueue(userId: string, completed: Array<{ slot: number; id: "extract_twice" | "containers_10" }>, level = 5, cfg = CFG, now = NOW) {
+  return db.transaction(async (tx) => {
+    const day = now.toISOString().slice(0, 10);
+    for (const c of completed) {
+      await tx.execute(sql`insert into quest_log (user_id, day, slot, quest_id, xp, at) values (${userId}, ${day}::date, ${c.slot}, ${c.id}, 100, ${now})
+        on conflict (user_id, day, slot) do nothing`);
+    }
+    return enqueueSpoilsGrants(tx, userId, completed, level, now, cfg);
+  });
+}
 
 type Grant = { grant_id: string; status: string; amount_hint: number | null; lease_until: Date | null; attempts: number; last_error: string | null };
 async function grants(userId: string): Promise<Grant[]> {
@@ -61,20 +70,40 @@ function fakeIdos(o: { exec?: unknown; execStatus?: number; claimCurrency?: stri
   return { calls, fetchImpl };
 }
 
-test("enqueue: linked, level and age pass; one grant per slot a day", async () => {
+test("enqueue: linked, level and age pass; ranks by order of completion, not slot", async () => {
   const u = await linkedUser();
   const ids = await enqueue(u, [{ slot: 0, id: "extract_twice" }, { slot: 2, id: "containers_10" }]);
-  assert.deepEqual(ids, [`2026-10-10:1:${u}`, `2026-10-10:3:${u}`]);
+  assert.deepEqual(ids, [`2026-10-10:1:${u}`, `2026-10-10:2:${u}`]);
   // A replay of the same slot on the same day adds nothing and gives the budget back.
   assert.deepEqual(await enqueue(u, [{ slot: 0, id: "extract_twice" }]), []);
   const g = await grants(u);
   assert.deepEqual(g.map((x) => x.status), ["pending", "pending"]);
   const day = await db.execute<{ grants: number }>(sql`select grants from spoils_grant_days where day = '2026-10-10'`);
   assert.equal(Number(day.rows[0]!.grants), 2);
-  const row = await db.execute<{ metric: string; quest_slot: number; idos_user_id: string }>(sql`select metric, quest_slot, idos_user_id from spoils_grants where grant_id = ${ids[1]!}`);
-  assert.equal(row.rows[0]!.metric, "spoils_slot3");
-  assert.equal(Number(row.rows[0]!.quest_slot), 3);
+  const row = await db.execute<{ metric: string; quest_slot: number; task_slot: number; amount_hint: number; idos_user_id: string }>(
+    sql`select metric, quest_slot, task_slot, amount_hint, idos_user_id from spoils_grants where grant_id = ${ids[1]!}`,
+  );
+  assert.equal(row.rows[0]!.metric, "spoils_slot2");
+  assert.equal(Number(row.rows[0]!.quest_slot), 2);
+  assert.equal(Number(row.rows[0]!.task_slot), 2);
+  assert.equal(Number(row.rows[0]!.amount_hint), 200);
   assert.ok(row.rows[0]!.idos_user_id.startsWith("8YECHSD4/"));
+});
+
+test("enqueue: the 1st / 2nd / 3rd task of the day across exits pays 100 / 200 / 500", async () => {
+  const u = await linkedUser();
+  const info0 = await spoilsQuestInfo(db, u, "2026-10-10", [], 5, NOW, CFG);
+  assert.equal(info0!.nextReward, 100);
+  // A task finished while below the level still takes its place in the order.
+  assert.deepEqual(await enqueue(u, [{ slot: 1, id: "containers_10" }], 2), []);
+  assert.deepEqual(await enqueue(u, [{ slot: 2, id: "extract_twice" }], 5, CFG, new Date("2026-10-10T13:00:00Z")), [`2026-10-10:2:${u}`]);
+  const info = await spoilsQuestInfo(db, u, "2026-10-10", [], 5, NOW, CFG);
+  assert.equal(info!.nextReward, 500);
+  assert.deepEqual(info!.today[2], { status: "pending", spoils: 200 });
+  assert.deepEqual(await enqueue(u, [{ slot: 0, id: "extract_twice" }], 5, CFG, new Date("2026-10-10T14:00:00Z")), [`2026-10-10:3:${u}`]);
+  const r = await db.execute<{ metric: string; amount_hint: number }>(sql`select metric, amount_hint from spoils_grants where grant_id = ${`2026-10-10:3:${u}`}`);
+  assert.deepEqual([r.rows[0]!.metric, Number(r.rows[0]!.amount_hint)], ["spoils_slot3", 500]);
+  assert.equal((await spoilsQuestInfo(db, u, "2026-10-10", [], 5, NOW, CFG))!.nextReward, null);
 });
 
 test("enqueue: nothing when off, unlinked, low level or a new account", async () => {
@@ -118,7 +147,7 @@ test("flush: execute then claim → claimed with the amount; IOU → iou", async
   assert.equal(r2.iou, 1);
   assert.equal((await grants(v))[0]!.status, "iou");
   const info = await spoilsQuestInfo(db, v, "2026-10-10", [], 5, NOW, CFG);
-  assert.equal(info!.today[1], "iou");
+  assert.deepEqual(info!.today[1], { status: "iou", spoils: 25 });
   assert.equal(info!.iou, 1);
 });
 
