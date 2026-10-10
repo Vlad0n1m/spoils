@@ -65,14 +65,15 @@ function jsonOnly(h: Headers): GuardFailure | null {
 /**
  * CORS answer for the iDos client (isShellClientOrigin): the headers to add, or null for any
  * other origin (no CORS headers: the browser then blocks the response). No credentials: the client
- * sends its session in the Authorization header.
+ * sends its session in the Authorization header. `solana-client` is the header @solana/web3.js adds to
+ * every JSON-RPC call (the donate page through /api/idos/solana-rpc).
  */
 export function shellCorsHeaders(origin: string | null, clientOrigins: readonly string[] = serverShellOrigins()): Record<string, string> | null {
   if (!isShellClientOrigin(origin, clientOrigins)) return null;
   return {
     "Access-Control-Allow-Origin": origin!,
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, solana-client",
     "Access-Control-Max-Age": "600",
     Vary: "Origin",
   };
