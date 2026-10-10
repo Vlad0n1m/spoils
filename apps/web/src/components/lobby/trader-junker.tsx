@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import clsx from "clsx";
 import { BOUND_OFFERS, CONSUMABLES_CR, boundTraderLevel, itemDef, type ConsumableId } from "@extract/shared";
 import { fmtCr } from "@/lib/items-ui";
 import { ItemCard } from "./item-card";
@@ -40,6 +41,11 @@ export function TraderJunker({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
+  useEffect(() => {
+    if (!msg) return;
+    const t = window.setTimeout(() => setMsg(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [msg]);
 
   const buy = async (def: ConsumableId) => {
     const n = 1; // one pack per click
@@ -72,7 +78,7 @@ export function TraderJunker({
   const tl = boundTraderLevel(level);
 
   return (
-    <section className="toon-panel flex min-h-0 flex-1 flex-col bg-[#1b2234]/95 p-5 short:p-3">
+    <section className="toon-panel relative flex min-h-0 flex-1 flex-col bg-[#1b2234]/95 p-5 short:p-3">
       <header className="flex shrink-0 items-center gap-4 short:gap-3">
         <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl border-[3px] border-black bg-amber-300 shadow-[0_3px_0_#000] short:h-11 short:w-11">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -87,7 +93,7 @@ export function TraderJunker({
         </div>
         <div className="shrink-0 text-right">
           <p className="toon-text-thin text-2xl tabular-nums tracking-wide text-amber-300 short:text-xl">{fmtCr(credits)}</p>
-          <p className="font-body text-xs text-white/60">Earned by extracting junk</p>
+          <p className="font-body text-xs text-white/60 short:hidden">Earned by extracting junk</p>
         </div>
       </header>
       <Paged className="mt-4 short:mt-2" gap={8} minCol={330} maxCols={3} label="Trader pages">
@@ -147,8 +153,15 @@ export function TraderJunker({
         })}
       </ul>
       </Paged>
+      {/* A toast over the list, not a line under it: a line would take height and re-page the offers. */}
       {msg && (
-        <p role="status" className={msg.ok ? "font-body mt-2 shrink-0 text-sm text-zooa-lime" : "font-body mt-2 shrink-0 text-sm text-rose-300"}>
+        <p
+          role="status"
+          className={clsx(
+            "font-body pointer-events-none absolute inset-x-5 bottom-4 z-10 rounded-xl border-2 border-black px-3 py-2 text-sm font-semibold text-black shadow-[0_3px_0_#000] short:inset-x-3 short:bottom-2",
+            msg.ok ? "bg-zooa-lime" : "bg-rose-300",
+          )}
+        >
           {msg.text}
         </p>
       )}
