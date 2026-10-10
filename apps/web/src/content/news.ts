@@ -44,6 +44,30 @@ export function newsPosts(sol: boolean = true): readonly NewsPost[] {
   const valuables = sol ? "Valuables go to the treasury" : "Valuables go back into the loot pool";
   return [
   {
+    id: "2026-10-10-spoils-tasks",
+    date: "2026-10-10",
+    title: "Earn $SPOILS for daily tasks",
+    tag: "event",
+    tags: ["spoils", "quests"],
+    intro:
+      "Daily tasks now pay **SPOILS tokens** to accounts linked to iDos Games: **100** for your first task of the day, **200** for the second and **500** for the third.",
+    body: [
+      "Daily tasks now pay SPOILS: 100, 200 and 500 for your 1st, 2nd and 3rd task of the day.",
+      "Rewards go to your iDos Games account. Play on iDos Games or link it from the account menu.",
+      "From level 3, one day after sign-up. Until the reward pool is funded, rewards show as SPOILS (pending pool).",
+    ],
+    sections: [
+      {
+        heading: "How it works",
+        items: [
+          "Finish any daily task in a raid. The order counts, not the task: the 1st one of the UTC day pays 100, the 2nd 200, the 3rd 500.",
+          "Your reward is sent to iDos Games the next time you play there, and shows on your task as **SPOILS claimed**.",
+          "While the iDos reward pool is still being funded, rewards arrive as **SPOILS (pending pool)** and turn into SPOILS once the pool is filled.",
+        ],
+      },
+    ],
+  },
+  {
     id: "2026-10-09-spoils-rewards",
     date: "2026-10-09",
     title: "$SPOILS rewards are coming",

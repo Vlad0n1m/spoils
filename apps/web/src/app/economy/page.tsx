@@ -214,7 +214,7 @@ export default async function EconomyPage() {
 const RULES: Array<{ title: string; body: string }> = [
   {
     title: "No real-money payouts in the alpha",
-    body: "Money moves only from player to player (market) and from player to the treasury (fees, treasury sales). There is no payout path from the treasury; $SPOILS rewards are coming.",
+    body: "Money moves only from player to player (market) and from player to the treasury (fees, treasury sales). There is no payout path from the treasury; daily tasks pay $SPOILS through the iDos reward pool.",
   },
   {
     title: "Raids never mint valuables",

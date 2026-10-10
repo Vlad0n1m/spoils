@@ -5,12 +5,12 @@ import clsx from "clsx";
 import { SPOILS_TRADE_URL } from "@/lib/edition";
 
 /**
- * "$SPOILS rewards are coming" (knowledge plan phase 3): SPOILS token rewards for quests and raids are
- * announced, not live. No amounts, no dates, no promises of value; nothing is credited in our DB.
+ * SPOILS for daily tasks (live 10.10, lib/idos/spoils-grants): 100 / 200 / 500 SPOILS for the 1st / 2nd /
+ * 3rd task of the UTC day, paid through the iDos reward pool to accounts linked to iDos Games.
  * Trading happens on the token's iDos Games page (Buy / Sell widget).
  */
-export const SPOILS_SOON_TITLE = "$SPOILS rewards are coming";
-export const SPOILS_SOON_TEXT = "Soon you'll earn SPOILS tokens for quests and raids. Gear up now: loot, build your kit, level up.";
+export const SPOILS_SOON_TITLE = "Earn $SPOILS for daily tasks";
+export const SPOILS_SOON_TEXT = "Daily tasks pay 100, 200 and 500 SPOILS (1st, 2nd and 3rd task of the day) to accounts linked to iDos Games, from level 3.";
 
 /** "Sell / trade SPOILS" → the SPOILS page on iDos Games, new tab. */
 export function TradeSpoilsLink({ className, label = "Sell / trade SPOILS" }: { className?: string; label?: string }) {
@@ -21,7 +21,7 @@ export function TradeSpoilsLink({ className, label = "Sell / trade SPOILS" }: { 
   );
 }
 
-/** Small "SPOILS rewards — soon" tag (quests panel). */
+/** Small "SPOILS rewards" tag (quests panel). */
 export function SpoilsSoonTag({ className }: { className?: string }) {
   return (
     <span
@@ -31,12 +31,12 @@ export function SpoilsSoonTag({ className }: { className?: string }) {
       )}
       title={SPOILS_SOON_TEXT}
     >
-      SPOILS rewards · soon
+      SPOILS rewards
     </span>
   );
 }
 
-const DISMISS_KEY = "spoils.rewardsSoon.dismissed";
+const DISMISS_KEY = "spoils.rewardsLive.dismissed";
 
 /** Lobby card: the announcement with a trade link; dismissible (remembered on this device). */
 export function SpoilsRewardsBanner({ className }: { className?: string }) {

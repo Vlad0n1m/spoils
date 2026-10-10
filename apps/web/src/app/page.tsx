@@ -300,7 +300,7 @@ function ComingSoon() {
           Your own stash, a player-to-player marketplace and items with real value, powered by iDos. Playing is free, and there are no real-money payouts during the alpha: every valuable you find was once lost by another raider.
         </p>
         <p className="font-body mt-5 max-w-[56ch] rounded-2xl border-[3px] border-black bg-black px-4 py-3 text-sm font-bold leading-relaxed text-[#ffd447] md:text-base">
-          $SPOILS rewards are coming: soon you&apos;ll earn SPOILS tokens for quests and raids. Gear up now: loot, build your kit, level up.
+          $SPOILS rewards are live: daily tasks pay 100, 200 and 500 SPOILS to accounts linked to iDos Games. Gear up: loot, build your kit, level up.
         </p>
       </Reveal>
     </section>
