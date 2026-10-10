@@ -5,6 +5,7 @@
 Пометки: ✅ проверено на DEV, 📄 из документации или типов, ❓ не знаем, спросить iDos.
 
 ## Коротко
+- **10.10:** `Decimals` у Main на live = 6 (исправлено 09.10) ✅. Суммы утверждены Владом: 100 / 200 / 500 SPOILS. Донат: `createPlatformPoolAdapter` из `@idosgames/wallet` 0.6.4 (react/solana) собирает `deposit_spl` сам, Program ID = `RewardPoolAddress` сети → затем `donateToUsersPool(hash)`. IDL больше не нужен.
 - Прежний план «наш сервер → incoming webhook → `AddQuestProgress`» **не работает**. Прогресс квеста скрипт пишет только игроку, от чьего имени он запущен (`context.UserID`). Webhook и schedule идут без игрока, а указать чужой `UserID` нельзя ✅.
 - **Рабочая цепочка** ✅. Наш сервер вызывает `CloudCode/Execute` **с тикетом игрока** (как уже делает магазин SPOILS). Скрипт проверяет общий ключ, дедуп и дневной лимит, затем `server.AddQuestProgress`. После этого игрок или наш сервер вызывает `ClaimQuestReward`.
 - Пока пул пуст, квест выдаёт **`Main_IOU`**, а не отказ ✅. При выводе IOU гасится из пула (`CryptoAutoRepayIouOnWithdrawal=true`) 📄.
