@@ -157,6 +157,8 @@ export function Panel({
                     onKeyDown={(e) => onTabKey(e, i)}
                     className={clsx(
                       "menu-chip min-h-11 shrink-0 px-4 text-sm tracking-wide focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70 md:text-base [@media(max-height:500px)]:px-3 [@media(max-height:500px)]:text-sm",
+                      // Four tabs (Daily tasks with Earn) fit a 375 px phone only a little tighter.
+                      tabs.length > 3 && "[@media(max-width:639px)]:px-2.5 [@media(max-width:639px)]:text-[0.8125rem]",
                       on
                         ? "bg-[linear-gradient(180deg,#f0ff7a,#ccff00_55%,#a6d400)] text-black"
                         : "bg-[#141a29] text-white/85 hover:text-white",

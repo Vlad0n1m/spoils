@@ -143,9 +143,18 @@ export async function executeAward(ticket: string, idosAccount: string, args: Aw
   return parseExecute(r);
 }
 
-/** Claims the daily quest `questId` for the player of `idosAccount`. */
-export async function claimReward(ticket: string, idosAccount: string, questId: string, opts: IdosCallOptions = {}): Promise<ClaimResult> {
+/**
+ * Claims the quest `questId` for the player of `idosAccount`: a daily quest (CycleID "daily") by
+ * default, a permanent one (social tasks, no CycleID) with `permanent`.
+ */
+export async function claimReward(
+  ticket: string,
+  idosAccount: string,
+  questId: string,
+  opts: IdosCallOptions & { permanent?: boolean } = {},
+): Promise<ClaimResult> {
   const p = playerOf(ticket, idosAccount);
   if (!p) return { kind: "not_configured" };
-  return parseClaim(await callIdos(p, "Quest/ClaimQuestReward", { QuestID: questId, CycleID: SPOILS_QUEST_CYCLE }, opts));
+  const body = opts.permanent ? { QuestID: questId } : { QuestID: questId, CycleID: SPOILS_QUEST_CYCLE };
+  return parseClaim(await callIdos(p, "Quest/ClaimQuestReward", body, opts));
 }

@@ -102,6 +102,13 @@
 - **Донат в пул:** `https://8yechsd4.idos.games/?donate=1` (только напрямую, не во фрейме idosgames.com), вход iDos-аккаунтом, Phantom/Solflare/Backpack → `deposit_spl` в программу пула → `donateToUsersPool(hash)`. Если отчёт упал — «Retry report» с тем же хэшем, перевод повторно не шлётся. Категория `community_reward` не подтверждена iDos (можно выбрать `game_topup`).
 - **Пока пул пуст** награды приходят как `Main_IOU`, гасятся при выводе после доната.
 
+## Соцзадания «Earn SPOILS» (код 10.10, не выкачено)
+- Вкладка **Earn** в листе Daily Tasks. Каталог в коде: `apps/web/src/lib/idos/spoils-social.ts`, БД и проверки — `spoils-social-db.ts`, миграция `022_social_tasks.sql`, API `/api/social/tasks/**`, вебхук бота `/api/social/telegram/webhook`.
+- 7 разовых заданий, id = метрика = id **постоянного** квеста iDos: `social_x_follow`, `social_tiktok_follow`, `social_youtube_sub`, `social_idos_like`, `social_idos_follow` (по 50), `social_tg_join`, `social_x_post` (по 300).
+- Выдача: строка `spoils_grants` с `grant_id = social:{task}:{userId}`, `quest_slot = 0`, тот же flush; claim без `CycleID`, без «один ранг в день». Дневной бюджет отдельный: `spoils_social_days`, env `SPOILS_SOCIAL_DAILY_GRANTS` (500).
+- Проверка: визит — 30 с после Open; Telegram — бот привязывает tg-id по `/start <код>`, потом `getChatMember`; пост в X — oEmbed содержит код игрока, id поста и автор не повторяются.
+- Нужно от Влада: 7 квестов на iDos, белый список метрик в `spoilsAward` и исключение из лимита 3/день; env и бот — `docs/OPERATIONS.md` «Social tasks».
+
 ## Состояние DEV после тестов (09.10)
 - **Квесты:** `test_spoils_reward` (Main), `test_tst_reward`, `test_tst_daily` (`TST`).
 - **Валюта `TST`:** тестовая, депозиты и выводы выключены. `ServerGrantPolicy=null`, `CryptoRewardsFromDeveloperShare=false` — как на live.
