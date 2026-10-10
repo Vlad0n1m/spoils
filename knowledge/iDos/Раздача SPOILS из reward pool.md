@@ -71,7 +71,7 @@
 5. Входящий webhook не знает игрока. Планируется ли `AddQuestProgress` / grant с явным `UserID`? И доступны ли Outbound HTTP и Schedules на нашем тарифе?
 6. Процент платформенной комиссии на вывод.
 
-## Что делаем мы в коде (после ответа iDos и «да» Влада; сейчас ничего)
+## Что делаем мы в коде (сделано 10.10, см. «Состояние 10.10»)
 - `apps/web/src/lib/idos/`: модуль `spoils-award.ts` по образцу `store-pay.ts`. Делает `CloudCode/Execute` и `Quest/ClaimQuestReward` с тикетом, разбирает `Resources` (Main или IOU).
 - Таблица выдач: `grant_id`, `user_id`, `idos_user_id`, `quest_slot`, `day`, `amount`, `status pending|sent|claimed|iou`. Идемпотентность по `grant_id` (`{day}:{slot}:{userId}`), так что дедуп двойной: у нас и в скрипте.
 - Триггер: наш сервер закрывает квест в `apps/web/src/lib/quests` (`applyQuestExit`). Если `users.idos_user_id` есть, ставим выдачу в очередь. Отправляем, когда есть живой тикет: следующий запрос из iDos shell (`/api/idos/session` или отдельный `/api/idos/spoils/sync`).
@@ -92,6 +92,15 @@
 - **Ключ в коде скрипта.** Его видит любой с доступом `config:read` к тайтлу (наш MCP-токен). Ротация = новая публикация скрипта и env.
 - **Публикация Cloud Code заменяет весь скрипт.** Сначала `get_cloud_code`, потом дописываем.
 - **Пул общий для всех выводов.** Пока он пуст, выводы падают с `users-withdrawable limit reached`, даже у тех, кто внёс депозит.
+
+## Состояние 10.10 (live)
+- **Cloud Code live rev 1:** `spoilsAward` (ключ = env `IDOS_CC_AWARD_KEY` на VPS, в базу не пишем), лимит 3 в день, метрики только `spoils_slot1..3`, `value` строго 1.
+- **Квесты live:** `spoils_slot1/2/3` (цикл `daily`, `ServerApi`) → 100 / 200 / 500 `Main`. Шаблонные CO-квесты оставлены.
+- **Порядок, а не слот:** n-е задание дня (UTC) → `spoils_slot{n}`. `grant_id = {day}:{n}:{userId}`. Суммы — `SPOILS_TASK_REWARDS` в `apps/web/src/lib/idos/spoils-rules.ts`; менять вместе с `save_quest`.
+- **Код:** `apps/web/src/lib/idos/spoils-{rules,award,grants}.ts`, миграция `021_spoils_grants.sql` (на проде применена), `POST /api/idos/spoils/sync`, отправка также после `/api/idos/session`. Связка аккаунтов: при слиянии выдачи переезжают к выжившему.
+- **Env на VPS:** `SPOILS_REWARDS_ENABLED=true`, `IDOS_CC_AWARD_KEY`; лимиты по умолчанию (уровень ≥ 3, аккаунт ≥ 24 ч, 300 выдач в день на тайтл).
+- **Донат в пул:** `https://8yechsd4.idos.games/?donate=1` (только напрямую, не во фрейме idosgames.com), вход iDos-аккаунтом, Phantom/Solflare/Backpack → `deposit_spl` в программу пула → `donateToUsersPool(hash)`. Если отчёт упал — «Retry report» с тем же хэшем, перевод повторно не шлётся. Категория `community_reward` не подтверждена iDos (можно выбрать `game_topup`).
+- **Пока пул пуст** награды приходят как `Main_IOU`, гасятся при выводе после доната.
 
 ## Состояние DEV после тестов (09.10)
 - **Квесты:** `test_spoils_reward` (Main), `test_tst_reward`, `test_tst_daily` (`TST`).
