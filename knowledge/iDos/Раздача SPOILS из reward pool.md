@@ -99,7 +99,7 @@
 - **Порядок, а не слот:** n-е задание дня (UTC) → `spoils_slot{n}`. `grant_id = {day}:{n}:{userId}`. Суммы — `SPOILS_TASK_REWARDS` в `apps/web/src/lib/idos/spoils-rules.ts`; менять вместе с `save_quest`.
 - **Код:** `apps/web/src/lib/idos/spoils-{rules,award,grants}.ts`, миграция `021_spoils_grants.sql` (на проде применена), `POST /api/idos/spoils/sync`, отправка также после `/api/idos/session`. Связка аккаунтов: при слиянии выдачи переезжают к выжившему.
 - **Env на VPS:** `SPOILS_REWARDS_ENABLED=true`, `IDOS_CC_AWARD_KEY`; лимиты по умолчанию (уровень ≥ 3, аккаунт ≥ 24 ч, 300 выдач в день на тайтл).
-- **Донат в пул:** `https://8yechsd4.idos.games/?donate=1` (только напрямую, не во фрейме idosgames.com), вход iDos-аккаунтом, Phantom/Solflare/Backpack → `deposit_spl` в программу пула → `donateToUsersPool(hash)`. Если отчёт упал — «Retry report» с тем же хэшем, перевод повторно не шлётся. Категория `community_reward` не подтверждена iDos (можно выбрать `game_topup`).
+- **Донат в пул:** `https://8yechsd4.idos.games/?donate=1` (только напрямую, не во фрейме idosgames.com), вход iDos-аккаунтом, Phantom/Solflare/Backpack → `deposit_spl` в программу пула → `donateToUsersPool(hash)`. Если отчёт упал — «Retry report» с тем же хэшем, перевод повторно не шлётся. Категория `community_reward` не подтверждена iDos (можно выбрать `game_topup`). RPC mainnet — через наш прокси `spoils.gg/api/idos/solana-rpc` (публичный RPC отдаёт браузеру 403); upstream — env `SOLANA_MAINNET_RPC_URL` или публичный.
 - **Пока пул пуст** награды приходят как `Main_IOU`, гасятся при выводе после доната.
 
 ## Соцзадания «Earn SPOILS» (код 10.10, не выкачено)
