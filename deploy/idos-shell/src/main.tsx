@@ -84,6 +84,53 @@ async function signInToGame(client: IDosGamesClient, titleId: string): Promise<b
   return body?.status === "same" || !!body?.token;
 }
 
+/** Inside idosgames.com's frame the wallet refuses (WALLET_USE_SITE_PANEL). */
+function inFrame(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+/** ?donate=1: sign in with the iDos account (no guest), then the donation page. Never runs the game. */
+async function donateFlow(client: IDosGamesClient, titleID: string): Promise<void> {
+  if (inFrame()) {
+    const direct = `https://${titleID.toLowerCase()}.idos.games/?donate=1`;
+    const inner = card("Donate", "The wallet does not work inside the idosgames.com page. Open this page directly:");
+    const a = document.createElement("a");
+    a.href = direct;
+    a.target = "_blank";
+    a.rel = "noreferrer";
+    a.textContent = direct;
+    a.style.color = "#ccff00";
+    a.style.wordBreak = "break-all";
+    inner.append(a);
+    return;
+  }
+  const open = async (): Promise<void> => {
+    card("Donate", "Loading…");
+    const { mountDonate } = await import("./donate");
+    mountDonate(app, client, titleID);
+  };
+  const sso = readSsoCodeFromUrl();
+  if (sso) {
+    const r = await client.auth.loginWithSsoCode(sso.code);
+    if (r.ok) return open();
+  }
+  if (hasSavedSession(titleID)) {
+    const resumed = await client.auth.autoLogin();
+    if (resumed.ok) return open();
+  }
+  const inner = card("Donate", "Sign in with the iDos Games account that reports the donation.");
+  const idos = document.createElement("button");
+  idos.className = "primary";
+  idos.textContent = "Continue with iDos Games";
+  // Returns to this same address, ?donate=1 included.
+  idos.onclick = () => beginSsoRedirect({ titleID });
+  inner.append(idos);
+}
+
 async function main(): Promise<void> {
   const titleID = resolveTitleId();
   if (!titleID) return fail("This page only runs on its iDos Games address.");
@@ -93,6 +140,9 @@ async function main(): Promise<void> {
   loadToken(titleID);
 
   const client = createIDosGamesClient({ titleID, throttleMs: 0 });
+
+  // Owner-only: ?donate=1 funds the players' reward pool from the owner's wallet (donate.tsx).
+  if (new URLSearchParams(window.location.search).get("donate") === "1") return donateFlow(client, titleID);
 
   const play = async (): Promise<void> => {
     card("SPOILS", "Loading…");
