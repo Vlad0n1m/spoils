@@ -1381,3 +1381,45 @@ export const accountLinkCodes = pgTable(
 );
 
 export type AccountLinkCode = typeof accountLinkCodes.$inferSelect;
+
+/**
+ * SPOILS for daily tasks (lib/idos/spoils-grants.ts, migration 019): one row per task slot a linked
+ * iDos player finished on a UTC day. grant_id `{day}:{slot 1..3}:{userId}` is the idempotency key here
+ * and the Cloud Code script's dedup key. pending → sent (iDos quest progress added) → claimed (Main) |
+ * iou (Main_IOU while the reward pool is empty); failed after SPOILS_MAX_ATTEMPTS or a missed cycle.
+ * amount_hint is what iDos said it paid (unknown until the claim). lease_until: a flush owns the row.
+ */
+export const spoilsGrants = pgTable(
+  "spoils_grants",
+  {
+    grantId: text("grant_id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    idosUserId: text("idos_user_id").notNull(),
+    questSlot: smallint("quest_slot").notNull(),
+    day: date("day").notNull(),
+    metric: text("metric").notNull(),
+    questId: text("quest_id").notNull(),
+    amountHint: bigint("amount_hint", { mode: "number" }),
+    status: text("status").$type<"pending" | "sent" | "claimed" | "iou" | "failed">().notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    sentDay: date("sent_day"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    userIdx: index("spoils_grants_user_idx").on(t.userId, t.status),
+    dayIdx: index("spoils_grants_day_idx").on(t.day),
+    status: check("spoils_grants_status", sql`${t.status} in ('pending', 'sent', 'claimed', 'iou', 'failed')`),
+    slot: check("spoils_grants_slot", sql`${t.questSlot} between 1 and 3`),
+  }),
+);
+
+/** Title-wide SPOILS grants a UTC day (the budget, env SPOILS_REWARD_DAILY_GRANTS; migration 019). */
+export const spoilsGrantDays = pgTable("spoils_grant_days", {
+  day: date("day").primaryKey(),
+  grants: integer("grants").notNull().default(0),
+});

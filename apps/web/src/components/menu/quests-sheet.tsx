@@ -11,6 +11,8 @@ import { Panel } from "./panel";
 import { usePass } from "./pass-context";
 import { PassTab } from "./pass-tab";
 import { useQuests } from "./quests-context";
+import { idosClientSession } from "@/lib/idos/client-session";
+import type { SpoilsGrantStatus, SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
 import { RewardsTab } from "./rewards-tab";
 import { fmtInt } from "./xp-bar";
 import { Paged } from "@/components/paged";
@@ -126,9 +128,10 @@ function TodayTab({ onRewards }: { onRewards: () => void }) {
         </p>
         <p className="font-body text-xs lg:text-[0.8125rem] font-semibold tabular-nums text-white/70">New tasks in {fmtUntil(data.resetAt, now)}</p>
       </div>
+      {data.spoils && <SpoilsNote info={data.spoils} />}
       <ul className="paged-group">
         {data.slots.map((s) => (
-          <TaskCard key={s.slot} slot={s} canSwap={data.rerollAvailable} />
+          <TaskCard key={s.slot} slot={s} canSwap={data.rerollAvailable} spoils={spoilsChip(data.spoils, s)} />
         ))}
       </ul>
       <div className="grid gap-2 sm:grid-cols-2">
@@ -170,7 +173,48 @@ function TodayTab({ onRewards }: { onRewards: () => void }) {
   );
 }
 
-function TaskCard({ slot: s, canSwap }: { slot: QuestSlotDto; canSwap: boolean }) {
+/** What a task card says about SPOILS (lib/idos/spoils-grants), or null. */
+type SpoilsChip = { text: string; tone: "earn" | "wait" | "done" | "iou" };
+
+const GRANT_CHIP: Readonly<Partial<Record<SpoilsGrantStatus, SpoilsChip>>> = {
+  claimed: { text: "SPOILS claimed", tone: "done" },
+  iou: { text: "SPOILS (pending pool)", tone: "iou" },
+};
+
+function spoilsChip(info: SpoilsQuestInfo | undefined, s: QuestSlotDto): SpoilsChip | null {
+  if (!info?.linked) return null;
+  const g = info.today[s.slot];
+  if (g === "pending" || g === "sent") {
+    // In the iDos client the grant goes out by itself (POST /api/idos/spoils/sync); elsewhere it waits for an iDos session.
+    return idosClientSession() ? { text: "SPOILS pending", tone: "wait" } : { text: "Claim on iDos", tone: "wait" };
+  }
+  if (g) return GRANT_CHIP[g] ?? null;
+  if (!s.done && info.eligibleNow && info.slots.includes(s.slot)) return { text: "+SPOILS", tone: "earn" };
+  return null;
+}
+
+const CHIP_TONE: Readonly<Record<SpoilsChip["tone"], string>> = {
+  earn: "bg-amber-300 text-black",
+  wait: "bg-white/15 text-white",
+  done: "bg-zooa-lime text-black",
+  iou: "bg-amber-300/70 text-black",
+};
+
+/** One line above the tasks: how to earn SPOILS for them, or what is still owed. */
+function SpoilsNote({ info }: { info: SpoilsQuestInfo }) {
+  const text = !info.linked
+    ? "Link iDos to earn SPOILS"
+    : !info.eligibleNow
+      ? `Tasks earn SPOILS from level ${info.minLevel}`
+      : info.waiting > 0 && !idosClientSession()
+        ? `${info.waiting} SPOILS reward${info.waiting === 1 ? "" : "s"} to claim on iDos`
+        : info.iou > 0
+          ? `${info.iou} task reward${info.iou === 1 ? "" : "s"} in SPOILS (pending pool)`
+          : "Finished tasks also earn SPOILS on iDos";
+  return <p className="font-body text-xs lg:text-[0.8125rem] font-bold uppercase tracking-wider text-amber-300">{text}</p>;
+}
+
+function TaskCard({ slot: s, canSwap, spoils }: { slot: QuestSlotDto; canSwap: boolean; spoils: SpoilsChip | null }) {
   const { reroll } = useQuests();
   const { toast } = useLobby();
   const [confirm, setConfirm] = useState(false);
@@ -208,13 +252,25 @@ function TaskCard({ slot: s, canSwap }: { slot: QuestSlotDto; canSwap: boolean }
           <p className="font-body mt-0.5 text-xs lg:text-[0.8125rem] leading-snug text-white/70">{s.hint}</p>
           {s.carried && <p className="font-body mt-1 text-xs lg:text-[0.8125rem] font-bold uppercase tracking-wider text-amber-300">Carried over</p>}
         </div>
-        <span
-          className={clsx(
-            "font-body shrink-0 rounded-full border-2 border-black px-2 py-0.5 text-xs lg:text-[0.8125rem] font-bold tabular-nums",
-            s.done ? "bg-zooa-lime text-black" : "bg-sky-300 text-black",
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <span
+            className={clsx(
+              "font-body shrink-0 rounded-full border-2 border-black px-2 py-0.5 text-xs lg:text-[0.8125rem] font-bold tabular-nums",
+              s.done ? "bg-zooa-lime text-black" : "bg-sky-300 text-black",
+            )}
+          >
+            {s.done ? "Done" : `+${s.xp} XP`}
+          </span>
+          {spoils && (
+            <span
+              className={clsx(
+                "font-body whitespace-nowrap rounded-full border-2 border-black px-2 py-0.5 text-xs lg:text-[0.8125rem] font-bold",
+                CHIP_TONE[spoils.tone],
+              )}
+            >
+              {spoils.text}
+            </span>
           )}
-        >
-          {s.done ? "Done" : `+${s.xp} XP`}
         </span>
       </div>
       <div className="mt-2 flex items-center gap-3">

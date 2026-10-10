@@ -48,6 +48,7 @@ import { worldDate } from "../world/clock";
 import { enqueueMatchSettled, enqueueRareExtracts } from "../chain/queue";
 import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
+import { enqueueSpoilsGrants } from "../idos/spoils-grants";
 
 /**
  * The game server keeps retrying an exit report this long (apps/game-server net/web-api.ts
@@ -437,6 +438,9 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       await tx.execute(
         sql`update users set xp = ${total}, level = ${level}, matches_played = matches_played + 1 where id = ${user!.id}`,
       );
+      // SPOILS for the tasks above (lib/idos/spoils-grants, off unless SPOILS_REWARDS_ENABLED): pending
+      // grants for linked iDos accounts, sent later with the player's live iDos ticket. Never throws.
+      if (quests.completed.length > 0) await enqueueSpoilsGrants(tx, user!.id, quests.completed, level, now);
       if (entry.loadout_id) {
         await tx
           .update(loadouts)
