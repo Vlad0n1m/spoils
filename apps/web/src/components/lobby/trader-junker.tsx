@@ -81,7 +81,7 @@ export function TraderJunker({
         <div className="min-w-0 flex-1">
           <h2 className="toon-text-thin text-2xl tracking-wide text-amber-300 short:text-xl">Junker</h2>
           <p className="font-body text-sm text-white/75">
-            “Ammo, bandages, the good stuff. I buy your junk too.” Junk demand today{" "}
+            <span className="short:hidden">“Ammo, bandages, the good stuff. I buy your junk too.” </span>Junk demand today{" "}
             <span className="font-semibold tabular-nums text-white">×{autosellMult.toFixed(2)}</span>
           </p>
         </div>

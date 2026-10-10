@@ -6,21 +6,24 @@ import { TAB_LABEL } from "@/lib/lobby/panels";
 
 export type PanelVariant = "screen" | "drawer-left" | "drawer-right" | "drawer-right-wide";
 
-/** Landscape phones (≤ 500 px tall, md+): the panel covers the top bar too, 8 px from the edges. */
-const SHORT = "md:[@media(max-height:500px)]:top-2 md:[@media(max-height:500px)]:bottom-2";
-/** Landscape phones: drawers widen to 44 rem (8 px from the edge) so the header's title, tabs, PLAY chip and × fit on one row without cutting off the last tab. */
-const SHORT_DRAWER = "md:[@media(max-height:500px)]:w-[min(44rem,calc(100vw-1rem))]";
+/**
+ * Landscape phones (≤ 500 px tall, md+): every panel, drawers included, covers the whole screen like
+ * on a portrait phone; the safe-area padding of the section and header keeps it out of the notch.
+ */
+const SHORT =
+  "md:[@media(max-height:500px)]:!inset-0 md:[@media(max-height:500px)]:!m-0 md:[@media(max-height:500px)]:!w-auto md:[@media(max-height:500px)]:!max-w-none md:[@media(max-height:500px)]:!rounded-none md:[@media(max-height:500px)]:!animate-sheet-up";
 
 const VARIANT: Record<PanelVariant, string> = {
   screen: `md:inset-x-4 md:top-[4.5rem] md:bottom-4 md:mx-auto md:max-w-7xl md:animate-panel-in ${SHORT}`,
-  "drawer-left": `md:left-4 md:right-auto md:top-[4.5rem] md:bottom-4 md:w-[min(36rem,calc(100vw-2rem))] md:animate-drawer-in-left ${SHORT} ${SHORT_DRAWER} md:[@media(max-height:500px)]:left-2`,
-  "drawer-right": `md:right-4 md:left-auto md:top-[4.5rem] md:bottom-4 md:w-[min(36rem,calc(100vw-2rem))] md:animate-drawer-in-right ${SHORT} ${SHORT_DRAWER} md:[@media(max-height:500px)]:right-2`,
-  "drawer-right-wide": `md:right-4 md:left-auto md:top-[4.5rem] md:bottom-4 md:w-[min(44rem,calc(100vw-2rem))] md:animate-drawer-in-right ${SHORT} ${SHORT_DRAWER} md:[@media(max-height:500px)]:right-2`,
+  "drawer-left": `md:left-4 md:right-auto md:top-[4.5rem] md:bottom-4 md:w-[min(36rem,calc(100vw-2rem))] md:animate-drawer-in-left ${SHORT}`,
+  "drawer-right": `md:right-4 md:left-auto md:top-[4.5rem] md:bottom-4 md:w-[min(36rem,calc(100vw-2rem))] md:animate-drawer-in-right ${SHORT}`,
+  "drawer-right-wide": `md:right-4 md:left-auto md:top-[4.5rem] md:bottom-4 md:w-[min(44rem,calc(100vw-2rem))] md:animate-drawer-in-right ${SHORT}`,
 };
 
 /**
  * Panel shell of the main menu (WORLD v6 spec §6.3): "screen" (Inventory, Shop) or a drawer from
- * its button's side (Info left; News, Leaderboards right). Full screen from the bottom on phones.
+ * its button's side (Info left; News, Leaderboards right). Full screen on phones, portrait and
+ * landscape, inside the safe area.
  * role=dialog + aria-modal; the menu behind is `inert`, which is the focus trap. Focus lands on the
  * title on open; Escape (unless a dialog inside the panel is open), the × and the backdrop close
  * it. Tabs: role=tablist, ←/→ switch. The body never scrolls: it is a flex column of the free height
@@ -92,15 +95,16 @@ export function Panel({
         aria-modal="true"
         aria-labelledby={`${id}-title`}
         className={clsx(
-          // pl/pr: out of a landscape phone's camera cutout (viewport-fit=cover; 0 elsewhere).
-          "toon-panel absolute inset-0 flex flex-col overflow-hidden rounded-none bg-[#121722]/[0.97] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] animate-sheet-up motion-reduce:animate-none md:rounded-2xl",
+          // The header and body pad themselves out of the camera cutout (--safe-*, viewport-fit=cover;
+          // 0 elsewhere), so the backgrounds still run to the screen edges.
+          "toon-panel absolute inset-0 flex flex-col overflow-hidden rounded-none bg-[#121722]/[0.97] animate-sheet-up motion-reduce:animate-none md:rounded-2xl",
           VARIANT[variant],
         )}
       >
         {/* Landscape phones (≤ 500 px tall): title, tabs, chip and × on one row, so the body keeps
             most of the height instead of ~170 px; the tabs get narrower so the side sheets' three tabs
             (Friends) fit beside the chip and × instead of the last one scrolling out of sight. */}
-        <header className="flex flex-wrap items-center gap-3 border-b-[3px] border-black bg-[linear-gradient(180deg,#26314d,#18203a)] px-3 py-3 shadow-[inset_0_3px_0_rgba(255,255,255,0.12)] md:px-5 [@media(max-height:500px)]:flex-nowrap [@media(max-height:500px)]:py-2">
+        <header className="flex flex-wrap items-center gap-3 border-b-[3px] border-black bg-[linear-gradient(180deg,#26314d,#18203a)] pb-3 pl-[calc(0.75rem+var(--safe-l))] pr-[calc(0.75rem+var(--safe-r))] pt-[calc(0.75rem+var(--safe-t))] shadow-[inset_0_3px_0_rgba(255,255,255,0.12)] md:pl-[calc(1.25rem+var(--safe-l))] md:pr-[calc(1.25rem+var(--safe-r))] [@media(max-height:500px)]:flex-nowrap [@media(max-height:500px)]:pb-2 [@media(max-height:500px)]:pt-[calc(0.5rem+var(--safe-t))]">
           <button
             type="button"
             onClick={onClose}
@@ -172,7 +176,7 @@ export function Panel({
           onScroll={(e) => {
             e.currentTarget.scrollTop = 0;
           }}
-          className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:p-6 [@media(max-height:500px)]:px-3 [@media(max-height:500px)]:py-2"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden pb-[calc(0.75rem+var(--safe-b))] pl-[calc(0.75rem+var(--safe-l))] pr-[calc(0.75rem+var(--safe-r))] pt-3 md:pb-[calc(1.5rem+var(--safe-b))] md:pl-[calc(1.5rem+var(--safe-l))] md:pr-[calc(1.5rem+var(--safe-r))] md:pt-6 [@media(max-height:500px)]:!pl-[calc(0.75rem+var(--safe-l))] [@media(max-height:500px)]:!pr-[calc(0.75rem+var(--safe-r))] [@media(max-height:500px)]:!pb-[calc(0.5rem+var(--safe-b))] [@media(max-height:500px)]:!pt-2"
         >
           {children}
         </div>
