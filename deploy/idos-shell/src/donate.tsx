@@ -4,7 +4,10 @@
  *
  * Two steps, as in @idosgames/wallet 0.6.4's SolanaWalletPanel deposit, except the report:
  *   1. on-chain: `createPlatformPoolAdapter(...).depositSpl(...)` sends the platform pool's
- *      deposit_spl transfer (signed by the connected wallet through Reown AppKit, like the panel);
+ *      deposit_spl transfer, signed by an injected browser wallet (Phantom / Solflare / Backpack;
+ *      the Title has no WalletConnect project id, so no Reown AppKit modal). The wallet package's
+ *      react/solana entry still imports Reown at its top, which is why this module is lazy-loaded
+ *      by main.tsx only for ?donate=1;
  *   2. report: `client.blockchain.donateToUsersPool(networkID, txHash)`, NOT depositToken — a hash
  *      can be reported only once, and a deposit would credit the sender personally.
  * If the report fails the hash is kept (also in localStorage) and only the report is retried; the
@@ -17,13 +20,7 @@ import { Buffer } from "buffer";
 import { StrictMode, useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BlockchainOperationCategory, type BlockchainNetworkDefinition, type IDosGamesClient } from "@idosgames/core";
-import {
-  createPlatformPoolAdapter,
-  createSolanaWalletConfig,
-  solanaDevnet,
-  solanaMainnet,
-} from "@idosgames/wallet/react/solana";
-import { modal, useAppKitAccount, useAppKitProvider } from "@reown/appkit/react";
+import { createPlatformPoolAdapter, solanaDevnet, solanaMainnet } from "@idosgames/wallet/react/solana";
 import { Connection, PublicKey, type Transaction } from "@solana/web3.js";
 import { parseUnits } from "viem";
 
@@ -35,7 +32,33 @@ const SPOILS_MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const DEVNET_CHAIN_ID = 103;
 const PENDING_KEY = "spoils:donate:unreported";
 
-type Category = (typeof BlockchainOperationCategory)[keyof typeof BlockchainOperationCategory];
+/** The injected Solana provider API shared by Phantom, Solflare and Backpack. */
+interface InjectedSolana {
+  publicKey?: { toString(): string } | null;
+  connect(): Promise<unknown>;
+  disconnect?(): Promise<void>;
+  signTransaction(tx: Transaction): Promise<Transaction>;
+}
+
+interface WalletChoice {
+  name: string;
+  provider: InjectedSolana;
+}
+
+function detectWallets(): WalletChoice[] {
+  const w = window as {
+    phantom?: { solana?: InjectedSolana };
+    solflare?: InjectedSolana;
+    backpack?: InjectedSolana;
+  };
+  const out: WalletChoice[] = [];
+  if (w.phantom?.solana) out.push({ name: "Phantom", provider: w.phantom.solana });
+  if (w.solflare) out.push({ name: "Solflare", provider: w.solflare });
+  if (w.backpack) out.push({ name: "Backpack", provider: w.backpack });
+  return out;
+}
+
+type Category =(typeof BlockchainOperationCategory)[keyof typeof BlockchainOperationCategory];
 
 interface Setup {
   networkID: string;
@@ -109,7 +132,6 @@ const css = `
 function DonatePage({ client, titleID }: { client: IDosGamesClient; titleID: string }) {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [setupError, setSetupError] = useState("");
-  const [walletReady, setWalletReady] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -134,15 +156,7 @@ function DonatePage({ client, titleID }: { client: IDosGamesClient; titleID: str
       }
       if (!mint) return setSetupError(`No crypto currency of this Title is bound to the SPOILS mint ${SPOILS_MINT} on "${networkID}".`);
       const devnet = network.ChainID === DEVNET_CHAIN_ID;
-      const projectId = r.data.Blockchain?.WalletLogin?.WalletConnectProjectId ?? "";
-      if (!projectId) return setSetupError("The Title has no WalletConnect project id (Blockchain.WalletLogin.WalletConnectProjectId).");
-      createSolanaWalletConfig({
-        walletConnectProjectId: projectId,
-        appName: "SPOILS",
-        networks: [devnet ? solanaDevnet : solanaMainnet],
-      });
       setSetup({ networkID: network.NetworkID ?? networkID, network, currencyID, mint, devnet });
-      setWalletReady(true);
     })();
     return () => {
       live = false;
@@ -168,7 +182,7 @@ function DonatePage({ client, titleID }: { client: IDosGamesClient; titleID: str
         </div>
         {setupError ? <div className="bad">{setupError}</div> : null}
         {!setup && !setupError ? <p>Loading the Title's blockchain settings…</p> : null}
-        {setup && walletReady ? <DonateForm client={client} setup={setup} /> : null}
+        {setup ?<DonateForm client={client} setup={setup} /> : null}
         <button
           className="ghost"
           onClick={() => {
@@ -184,9 +198,28 @@ function DonatePage({ client, titleID }: { client: IDosGamesClient; titleID: str
 }
 
 function DonateForm({ client, setup }: { client: IDosGamesClient; setup: Setup }) {
-  const { address, isConnected } = useAppKitAccount();
-  const { walletProvider } = useAppKitProvider<{ signTransaction(tx: Transaction): Promise<Transaction> }>("solana");
-  const owner = isConnected && address ? address : null;
+  const [wallets] = useState<WalletChoice[]>(() => detectWallets());
+  const [wallet, setWallet] = useState<WalletChoice | null>(null);
+  const [owner, setOwner] = useState<string | null>(null);
+  const walletProvider = wallet?.provider ?? null;
+
+  const connectWallet = async (choice: WalletChoice) => {
+    setError("");
+    try {
+      const res = (await choice.provider.connect()) as { publicKey?: { toString(): string } } | undefined;
+      const key = (res && typeof res === "object" ? res.publicKey : null) ?? choice.provider.publicKey;
+      if (!key) return setError(`${choice.name} did not return an address.`);
+      setWallet(choice);
+      setOwner(key.toString());
+    } catch (e) {
+      setError(`${choice.name}: ${errText(e)}`);
+    }
+  };
+  const disconnectWallet = () => {
+    void wallet?.provider.disconnect?.().catch(() => {});
+    setWallet(null);
+    setOwner(null);
+  };
 
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState<Category>(BlockchainOperationCategory.CommunityReward);
@@ -317,13 +350,27 @@ function DonateForm({ client, setup }: { client: IDosGamesClient; setup: Setup }
 
       {owner ? (
         <>
-          <p className="meta">Wallet {owner}</p>
-          <button className="ghost" disabled={busy} onClick={() => void modal?.disconnect("solana")}>
+          <p className="meta">
+            {wallet?.name} wallet {owner}
+          </p>
+          <button className="ghost" disabled={busy} onClick={disconnectWallet}>
             Disconnect wallet
           </button>
         </>
+      ) : wallets.length ? (
+        wallets.map((w) => (
+          <button key={w.name} disabled={busy} onClick={() => void connectWallet(w)}>
+            Connect {w.name}
+          </button>
+        ))
       ) : (
-        <button onClick={() => void modal?.open()}>Connect Solana wallet</button>
+        <div className="bad">
+          No Solana wallet found — install{" "}
+          <a href="https://phantom.com/download" target="_blank" rel="noreferrer">
+            Phantom
+          </a>
+          , then reload this page.
+        </div>
       )}
 
       <label htmlFor="dn-amount">Amount (SPOILS)</label>
