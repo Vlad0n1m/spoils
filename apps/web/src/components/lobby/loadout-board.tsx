@@ -23,7 +23,7 @@ import { describeItem, fmtCr } from "@/lib/items-ui";
 import { flushDraft, registerDraftFlush, trackDraftSave } from "@/lib/lobby/draft-flush";
 import { panelHref } from "@/lib/lobby/panels";
 import { ItemCard, EmptySlot } from "./item-card";
-import { StashList } from "./stash-list";
+import { StashFilterSelect, StashList, type StashFilter } from "./stash-list";
 import { Paged, useShortScreen } from "@/components/paged";
 import { api, newRequestId } from "./use-lobby";
 
@@ -36,7 +36,7 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 /**
  * Loadout tab (inventory memo "loadout-board"): the raid gear on the left (2 weapons, armor,
  * backpack, ammo for the equipped guns with a one-click buy, 4 pockets, backpack grid sized by the
- * equipped pack; status and Save & close pinned at the bottom), the stash on the right. Click a
+ * equipped pack), the stash on the right with the status and Save & close pinned under it. Click a
  * stash item to auto-place it with the shared planPlace; click a slot to send it back. The draft autosaves; PLAY in the main menu (POST /api/world/join) locks it for the raid.
  * While gear is locked or in a raid the board is read-only. `onDone` closes the Inventory panel
  * ("Save & close" flushes a pending autosave first).
@@ -179,6 +179,7 @@ export function LoadoutBoard({
   const dryGuns = ammoRows.filter((r) => r.packed === 0).flatMap((r) => r.guns);
 
   const [buying, setBuying] = useState<string | null>(null);
+  const [stashFilter, setStashFilter] = useState<StashFilter>("all");
   // Landscape phones: small tiles and a one-line footer so the gear fits on one or two pages.
   const shortScreen = useShortScreen();
   // Buys one pack from the junker and puts it straight into the loadout.
@@ -255,7 +256,7 @@ export function LoadoutBoard({
           onClick={readOnly ? undefined : () => remove(key)}
         />
         {stackable && !readOnly && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 short:hidden">
             <StepBtn label={`Less ${d?.name ?? ""}`} onClick={() => step(key, -1)}>
               −
             </StepBtn>
@@ -325,46 +326,89 @@ export function LoadoutBoard({
 
   const sectionTitle = "font-body text-xs font-bold uppercase leading-none tracking-[0.14em] text-white/60";
 
+  // Status and Save & close sit under the stash: that column has the spare height, the gear column does not.
+  const footer = (cls: string) => (
+    <footer className={clsx("mt-3 flex shrink-0 flex-col gap-2 border-t-2 border-black/40 pt-3 short:mt-2 short:gap-1.5 short:pt-2 [&_p]:short:py-1 [&_p]:short:text-xs", cls)}>
+      <div className={clsx(!locked && v.ok && "short:hidden")}>{statusBanner}</div>
+      <p className="font-body text-xs tabular-nums text-white/65 short:hidden">
+        At risk {atRisk} · Ammo {qtyOf((d) => itemDef(d)?.cat === "ammo")} · Meds {qtyOf((d) => itemDef(d)?.cat === "med")} · Grenades{" "}
+        {qtyOf((d) => itemDef(d)?.cat === "throwable")}
+        <span className="text-white/45">
+          {" — "}
+          {entries.length === 0
+            ? `basic kit: a pistol, ${FREE_KIT.AMMO_LIGHT} light ammo and a bandage, can't be lost.`
+            : "die and each item has a 50% chance to break; extract to keep everything."}
+        </span>
+      </p>
+      <div className="flex gap-2">
+        {!readOnly && entries.length > 0 && (
+          <button type="button" onClick={() => edit([])} className="toon-btn-ghost min-h-12 px-4 text-sm short:min-h-10">
+            <span className="optical-center">Clear</span>
+          </button>
+        )}
+        {locked?.status === "locked" && (
+          <button type="button" onClick={unlock} disabled={busy} className="toon-btn-ghost min-h-12 px-4 text-sm short:min-h-10">
+            <span className="optical-center">{busy ? "Unlocking…" : "Unlock"}</span>
+          </button>
+        )}
+        {onDone && (
+          <button
+            type="button"
+            onClick={saveAndClose}
+            disabled={busy || (!v.ok && !readOnly)}
+            className="toon-btn min-h-12 flex-1 text-lg tracking-wide short:min-h-10 short:text-base"
+          >
+            <span className="optical-center">{readOnly ? "Close" : busy ? "Saving…" : "Save & close"}</span>
+          </button>
+        )}
+      </div>
+    </footer>
+  );
+
   return (
-    // Landscape: raid gear | stash. The gear column keeps its status and Save & close pinned at the
-    // bottom; the content above pages instead of scrolling. Portrait phones stack them.
+    // Landscape: raid gear | stash, with the status and Save & close pinned under the stash. The gear
+    // and ammo are fixed; pockets and backpack page (a swipe strip on landscape phones).
     <div className="flex min-h-0 flex-1 flex-col gap-3 land:grid land:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] land:grid-rows-[minmax(0,1fr)] land:gap-4 short:!gap-2">
       <section className="toon-panel relative flex min-h-0 flex-col bg-[#161b28]/95 p-5 short:p-3">
-        <header className="flex shrink-0 items-baseline justify-between gap-3">
-          <h2 className="toon-text-thin text-2xl tracking-wide text-white short:text-xl">Raid gear</h2>
+        {/* Landscape phones: no title row; the gear and ammo stay fixed, only pockets and pack page. */}
+        <header className="flex shrink-0 items-baseline justify-between gap-3 short:hidden">
+          <h2 className="toon-text-thin text-2xl tracking-wide text-white">Raid gear</h2>
           {!readOnly && <SaveBadge state={save} />}
         </header>
-        <Paged className="mt-4 short:mt-2" gap={shortScreen ? 10 : 18} label="Raid gear pages">
-          <div className="grid grid-cols-2 gap-2 short:grid-cols-4 short:gap-1.5">{EQUIP_KEYS.map((k) => gearCard(k))}</div>
+        <div className="mt-4 grid shrink-0 grid-cols-2 gap-2 short:mt-0 short:grid-cols-4 short:gap-1.5">{EQUIP_KEYS.map((k) => gearCard(k))}</div>
 
           {ammoRows.length > 0 && (
-            <div>
-              <div className="flex items-baseline justify-between gap-2">
+            <div className="mt-4 shrink-0 short:mt-2">
+              <div className="flex items-baseline justify-between gap-2 short:hidden">
                 <h3 className={sectionTitle}>Ammo</h3>
                 <span className="font-body text-xs tabular-nums text-amber-300">You have {fmtCr(stash.credits)}</span>
               </div>
-              <ul className="mt-2 flex flex-col gap-2">
+              <ul className="mt-2 flex flex-col gap-2 short:mt-0 short:gap-1.5">
                 {ammoRows.map((r) => (
                   <li
                     key={r.def}
                     className={clsx(
-                      "flex flex-wrap items-center gap-3 rounded-2xl border-2 p-2",
+                      "flex items-center gap-3 rounded-2xl border-2 p-2 short:gap-2 short:rounded-xl short:px-2 short:py-1",
                       r.packed === 0 ? "border-amber-300/70 bg-amber-300/10" : "border-black bg-black/30",
                     )}
                   >
-                    <ItemCard def={r.def} qty={r.packed} size="sm" dim={r.packed === 0} />
-                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <span className="short:hidden">
+                      <ItemCard def={r.def} qty={r.packed} size="sm" dim={r.packed === 0} />
+                    </span>
+                    {/* eslint-disable-next-line @next/next/no-img-element -- tiny static sprite */}
+                    <img src={describeItem({ def: r.def }).icon} alt="" className="hidden h-7 w-7 shrink-0 object-contain short:block" draggable={false} />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5 short:gap-1">
                       <span className="truncate text-sm leading-none tracking-wide text-white">
-                        {itemDef(r.def)?.name} <span className="font-body text-xs text-white/55">for {r.guns.join(", ")}</span>
+                        {itemDef(r.def)?.name} <span className="font-body text-xs text-white/55 short:hidden">for {r.guns.join(", ")}</span>
                       </span>
-                      <span className="font-body text-xs leading-none tabular-nums text-white/60">
-                        Packed {r.packed} · in stash {r.free}
+                      <span className="font-body truncate text-xs leading-none tabular-nums text-white/60">
+                        Packed {r.packed} · stash {r.free}
                       </span>
                     </div>
                     {!readOnly && (
-                      <div className="ml-auto flex gap-1.5">
+                      <div className="ml-auto flex shrink-0 gap-1.5">
                         {r.free > 0 && (
-                          <button type="button" onClick={() => pickStack(r.def)} className="toon-btn-ghost min-h-10 px-3 text-sm [@media(pointer:coarse)]:min-h-11">
+                          <button type="button" onClick={() => pickStack(r.def)} className="toon-btn-ghost min-h-10 px-3 text-sm short:!min-h-9 short:px-2.5 short:text-xs">
                             <span className="optical-center">Load</span>
                           </button>
                         )}
@@ -374,9 +418,9 @@ export function LoadoutBoard({
                             onClick={() => void buyAmmo(r.def, r.offer!.qty)}
                             disabled={buying !== null || stash.credits < r.offer.cr}
                             title={stash.credits < r.offer.cr ? "Not enough CR: extract with junk to earn more" : undefined}
-                            className="toon-btn min-h-10 px-3 text-sm [@media(pointer:coarse)]:min-h-11"
+                            className="toon-btn min-h-10 px-3 text-sm short:!min-h-9 short:px-2.5 short:text-xs"
                           >
-                            <span className="optical-center tabular-nums">
+                            <span className="optical-center whitespace-nowrap tabular-nums">
                               {buying === r.def ? "Buying…" : `Buy ${r.offer.qty} · ${fmtCr(r.offer.cr)}`}
                             </span>
                           </button>
@@ -389,9 +433,27 @@ export function LoadoutBoard({
             </div>
           )}
 
+        {shortScreen ? (
+          // Landscape phones: pockets and the pack as one strip that swipes sideways.
+          <div className="mt-2 flex min-h-0 flex-1 flex-col">
+            <h3 className="sr-only">
+              Pockets{cap > 0 && <span className="tabular-nums"> · backpack {entries.filter((e) => /^b\d/.test(e.key)).length}/{cap}</span>}
+            </h3>
+            <div className="flex gap-1.5 overflow-x-auto pt-1.5 overscroll-x-contain pb-1 [scrollbar-width:none]">
+              {Array.from({ length: POCKET_SLOTS }, (_, i) => (
+                <div key={`p${i}`} className="shrink-0">{slot(`p${i}`, "sm")}</div>
+              ))}
+              {cap > 0 && <span className="mx-0.5 w-0.5 shrink-0 self-stretch rounded-full bg-white/15" aria-hidden />}
+              {Array.from({ length: cap }, (_, i) => (
+                <div key={`b${i}`} className="shrink-0">{slot(`b${i}`, "sm")}</div>
+              ))}
+            </div>
+          </div>
+        ) : (
+        <Paged className="mt-4 short:mt-2" gap={18} label="Pockets and backpack pages">
           <div>
             <h3 className={sectionTitle}>Pockets</h3>
-            <div className="mt-2 flex flex-wrap gap-2">
+            <div className="mt-2 flex flex-wrap gap-2 short:mt-1.5 short:gap-1.5">
               {Array.from({ length: POCKET_SLOTS }, (_, i) => (
                 <div key={i}>{slot(`p${i}`, "sm")}</div>
               ))}
@@ -403,52 +465,18 @@ export function LoadoutBoard({
               {cap > 0 && <span className="tabular-nums">{entries.filter((e) => /^b\d/.test(e.key)).length}/{cap}</span>}
             </h3>
             {cap > 0 ? (
-              <div className="mt-2 flex flex-wrap gap-2">
+              <div className="mt-2 flex flex-wrap gap-2 short:mt-1.5 short:gap-1.5">
                 {Array.from({ length: cap }, (_, i) => (
                   <div key={i}>{slot(`b${i}`, "sm")}</div>
                 ))}
               </div>
             ) : (
-              <p className="font-body mt-2 text-sm text-white/55">No backpack equipped: only the 4 pockets carry ammo, meds and loot.</p>
+              <p className="font-body mt-2 text-sm text-white/55 short:mt-1 short:text-xs">No backpack: only the 4 pockets carry ammo, meds and loot.</p>
             )}
           </div>
         </Paged>
+        )}
 
-        <footer className="mt-3 flex shrink-0 flex-col gap-2 border-t-2 border-black/40 pt-3 short:mt-2 short:gap-1.5 short:pt-2 [&>p]:short:py-1 [&>p]:short:text-xs">
-          {statusBanner}
-          <p className="font-body text-xs tabular-nums text-white/65 short:hidden">
-            At risk {atRisk} · Ammo {qtyOf((d) => itemDef(d)?.cat === "ammo")} · Meds {qtyOf((d) => itemDef(d)?.cat === "med")} · Grenades{" "}
-            {qtyOf((d) => itemDef(d)?.cat === "throwable")}
-            <span className="text-white/45">
-              {" — "}
-              {entries.length === 0
-                ? `basic kit: a pistol, ${FREE_KIT.AMMO_LIGHT} light ammo and a bandage, can't be lost.`
-                : "die and each item has a 50% chance to break; extract to keep everything."}
-            </span>
-          </p>
-          <div className="flex gap-2">
-            {!readOnly && entries.length > 0 && (
-              <button type="button" onClick={() => edit([])} className="toon-btn-ghost min-h-12 px-4 text-sm short:min-h-10">
-                <span className="optical-center">Clear</span>
-              </button>
-            )}
-            {locked?.status === "locked" && (
-              <button type="button" onClick={unlock} disabled={busy} className="toon-btn-ghost min-h-12 px-4 text-sm short:min-h-10">
-                <span className="optical-center">{busy ? "Unlocking…" : "Unlock"}</span>
-              </button>
-            )}
-            {onDone && (
-              <button
-                type="button"
-                onClick={saveAndClose}
-                disabled={busy || (!v.ok && !readOnly)}
-                className="toon-btn min-h-12 flex-1 text-lg tracking-wide short:min-h-10 short:text-base"
-              >
-                <span className="optical-center">{readOnly ? "Close" : busy ? "Saving…" : "Save & close"}</span>
-              </button>
-            )}
-          </div>
-        </footer>
         {toast && (
           <p role="status" className="font-body absolute inset-x-5 top-16 rounded-xl border-2 border-black bg-amber-300 px-3 py-2 text-sm font-semibold text-black shadow-[0_3px_0_#000]">
             {toast}
@@ -457,18 +485,21 @@ export function LoadoutBoard({
       </section>
 
       <section className="toon-panel flex min-h-0 flex-1 flex-col bg-[#161b28]/95 p-5 short:p-3">
-        <header className="flex shrink-0 items-baseline justify-between gap-3">
+        <header className="flex shrink-0 items-baseline justify-between gap-3 short:items-center">
           <h2 className="toon-text-thin text-2xl tracking-wide text-white short:text-xl">Stash</h2>
-          <p className="font-body text-xs lg:text-[0.8125rem] text-white/70">
+          <p className="font-body text-xs lg:text-[0.8125rem] text-white/70 short:hidden">
             <span className="[@media(hover:none)]:hidden">Click an item to equip it</span>
             <span className="hidden [@media(hover:none)]:inline">Tap to equip</span>
           </p>
+          <StashFilterSelect value={stashFilter} onChange={setStashFilter} className="hidden shrink-0 short:block" />
         </header>
         <div className="mt-3 flex min-h-0 flex-1 flex-col short:mt-2">
           <StashList
             uniques={stash.uniques.filter((u) => u.state === "in_stash")}
             stacks={free}
             usedIds={used}
+            filter={stashFilter}
+            onFilter={setStashFilter}
             onPickUnique={readOnly ? undefined : pickUnique}
             onPickStack={readOnly ? undefined : pickStack}
             emptyHint={
@@ -484,6 +515,7 @@ export function LoadoutBoard({
             }
           />
         </div>
+        {footer("")}
       </section>
     </div>
   );

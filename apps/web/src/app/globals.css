@@ -548,3 +548,51 @@ html.game-lock .read-scroll::-webkit-scrollbar-thumb {
 .scroll-fade::-webkit-scrollbar {
   display: none;
 }
+
+/*
+ * Landscape phones (≤ 500 px tall): Luckiest Guy has a single, very heavy weight and turns into
+ * blobs at small sizes. There the UI text (buttons, chips, labels, item names) switches to Nunito
+ * ExtraBold in caps; Luckiest stays for the outlined titles only, with a thinner outline.
+ */
+@media (max-height: 500px) {
+  html,
+  body {
+    font-family: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+  input,
+  textarea,
+  select {
+    text-transform: none;
+  }
+  .toon-text,
+  .toon-text-thin,
+  .menu-label,
+  .font-display {
+    font-family: var(--font-luckiest-guy), "Luckiest Guy", cursive;
+    font-weight: 400;
+    letter-spacing: 0.03em;
+  }
+  .toon-text {
+    -webkit-text-stroke: 0.09em #000;
+  }
+  .toon-text-thin {
+    -webkit-text-stroke: 0.05em #000;
+  }
+  .menu-label {
+    -webkit-text-stroke: 0.1em #000;
+    text-shadow: 0 0.08em 0 #000;
+  }
+}
+
+@layer components {
+  @media (max-height: 500px) {
+    /* Readable copy keeps its own case and a regular weight (utilities like font-bold still win). */
+    .font-body {
+      font-weight: 400;
+      text-transform: none;
+    }
+  }
+}

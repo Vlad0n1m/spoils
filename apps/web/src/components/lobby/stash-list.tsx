@@ -18,6 +18,26 @@ const FILTERS: Array<{ id: StashFilter; label: string }> = [
   { id: "throwable", label: "Grenades" },
 ];
 
+/** Compact filter picker (landscape phones), also placed by a parent beside its own title. */
+export function StashFilterSelect({ value, onChange, className }: { value: StashFilter; onChange: (f: StashFilter) => void; className?: string }) {
+  return (
+    <label className={className}>
+      <span className="sr-only">Stash filter</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value as StashFilter)}
+        className="font-body min-h-9 rounded-full border-2 border-black bg-zooa-lime px-3 text-sm font-bold text-black shadow-[0_2px_0_#000]"
+      >
+        {FILTERS.map((f) => (
+          <option key={f.id} value={f.id}>
+            {f.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /** Badge for a unique's state: why it can't be equipped or sold right now. */
 export function uniqueBadge(u: StashItemDto): { text: string; tone: "sky" | "amber" | "rose" | "dark" } | undefined {
   if (u.state === "listed") return { text: "Listed", tone: "sky" };
@@ -44,6 +64,8 @@ export function StashList({
   usedIds,
   emptyHint,
   compact = false,
+  filter: filterProp,
+  onFilter,
 }: {
   uniques: readonly StashItemDto[];
   /** def → qty available. */
@@ -55,8 +77,14 @@ export function StashList({
   usedIds?: ReadonlySet<string>;
   emptyHint?: React.ReactNode;
   compact?: boolean;
+  /** Controlled filter: the parent shows the phone picker itself (StashFilterSelect in its header). */
+  filter?: StashFilter;
+  onFilter?: (f: StashFilter) => void;
 }) {
-  const [filter, setFilter] = useState<StashFilter>("all");
+  const [ownFilter, setOwnFilter] = useState<StashFilter>("all");
+  const filter = filterProp ?? ownFilter;
+  const setFilter = onFilter ?? setOwnFilter;
+  const controlled = filterProp !== undefined;
   // Landscape phones: the small tiles without names, so two or three rows fit the height.
   const shortScreen = useShortScreen();
   const small = compact || shortScreen;
@@ -76,20 +104,7 @@ export function StashList({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Landscape phones: one compact picker instead of two or three rows of chips, so the grid keeps the height. */}
-      <label className="hidden shrink-0 short:block">
-        <span className="sr-only">Stash filter</span>
-        <select
-          value={filter}
-          onChange={(e) => setFilter(e.target.value as StashFilter)}
-          className="font-body min-h-9 rounded-full border-2 border-black bg-zooa-lime px-3 text-sm font-bold text-black shadow-[0_2px_0_#000]"
-        >
-          {FILTERS.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!controlled && <StashFilterSelect value={filter} onChange={setFilter} className="hidden shrink-0 short:block" />}
       <div className="flex shrink-0 flex-wrap gap-1.5 short:hidden" role="tablist" aria-label="Stash filter">
         {FILTERS.map((f) => (
           <button
