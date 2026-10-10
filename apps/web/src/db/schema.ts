@@ -23,6 +23,7 @@ import {
   smallint,
   boolean,
   doublePrecision,
+  numeric,
   jsonb,
   date,
   pgEnum,
@@ -110,6 +111,13 @@ export const users = pgTable(
      * reads or writes it.
      */
     idosUserId: text("idos_user_id"),
+    /**
+     * Last SPOILS game balance read live from iDos for this account (lib/idos/spoils-balance.ts,
+     * migration 023), shown in the lobby top bar where no iDos ticket exists. Display only. NULL =
+     * never read.
+     */
+    spoilsBalance: numeric("spoils_balance"),
+    spoilsBalanceAt: timestamp("spoils_balance_at", { withTimezone: true }),
     /**
      * Account linking (lib/account, migration 020): set on the secondary account of a merge to the
      * account it was merged into. Such a row keeps only history; every sign-in that lands on it is

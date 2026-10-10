@@ -14,6 +14,7 @@ import { useLobby } from "@/lib/lobby/lobby-context";
 import { cosmeticLabel } from "@/lib/lobby/levels";
 import { playUi } from "@/game/audio/ui-sounds";
 import { idosTicket } from "@/lib/idos/client-session";
+import { refreshSpoilsBalance } from "./spoils-balance-store";
 import type { SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
 
 /** GET /api/quests: the shared QuestsDto plus `spoils` while SPOILS for tasks is on (lib/idos/spoils-grants). */
@@ -158,6 +159,7 @@ export function QuestsProvider({ active, children }: { active: boolean; children
     void (async () => {
       const r = await post("/api/idos/spoils/sync", { ticket });
       const moved = Number(r.json?.claimed ?? 0) + Number(r.json?.iou ?? 0) + Number(r.json?.failed ?? 0);
+      if (Number(r.json?.claimed ?? 0) > 0) void refreshSpoilsBalance({ after: true });
       if (moved > 0) await reload();
     })();
   }, [userKey, active, spoilsWaiting, reload]);

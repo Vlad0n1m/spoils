@@ -15,6 +15,7 @@ import {
   crateDemand,
   crateScarcity,
   decomposeSpoils,
+  formatSpoilsCompact,
   formatUsdCents,
   shopProduct,
   spoilsForCents,
@@ -192,5 +193,30 @@ describe("quotes", () => {
     assert.deepEqual(parseIdosAccountKey("8YECHSD4/abc_DEF-1"), { titleId: "8YECHSD4", userId: "abc_DEF-1" });
     assert.deepEqual(parseIdosAccountKey("8YECHSD4-DEV/u1"), { titleId: "8YECHSD4-DEV", userId: "u1" });
     for (const bad of [null, undefined, "", "noslash", "/u", "T/"]) assert.equal(parseIdosAccountKey(bad), null, String(bad));
+  });
+});
+
+describe("formatSpoilsCompact (lobby top-bar pill)", () => {
+  it("groups whole SPOILS below 100 000 like CR", () => {
+    assert.equal(formatSpoilsCompact(0), "0");
+    assert.equal(formatSpoilsCompact(7), "7");
+    assert.equal(formatSpoilsCompact(999.9), "999");
+    assert.equal(formatSpoilsCompact(1_000), "1 000");
+    assert.equal(formatSpoilsCompact(99_999), "99 999");
+  });
+  it("goes compact from 100K and rounds down", () => {
+    assert.equal(formatSpoilsCompact(100_000), "100K");
+    assert.equal(formatSpoilsCompact(123_999), "123K");
+    assert.equal(formatSpoilsCompact(999_999), "999K");
+    assert.equal(formatSpoilsCompact(1_000_000), "1M");
+    assert.equal(formatSpoilsCompact(1_299_999), "1.2M");
+    assert.equal(formatSpoilsCompact(9_999_999), "9.9M");
+    assert.equal(formatSpoilsCompact(12_500_000), "12M");
+    assert.equal(formatSpoilsCompact(1_500_000_000), "1.5B");
+  });
+  it("answers 0 for negative or non-finite input", () => {
+    assert.equal(formatSpoilsCompact(-5), "0");
+    assert.equal(formatSpoilsCompact(Number.NaN), "0");
+    assert.equal(formatSpoilsCompact(Number.POSITIVE_INFINITY), "0");
   });
 });

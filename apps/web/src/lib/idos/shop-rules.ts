@@ -221,5 +221,27 @@ export function formatSpoils(n: number): string {
   return Math.round(n).toLocaleString("en-US");
 }
 
+/**
+ * The top-bar pill value: whole SPOILS grouped with spaces like CR below 100 000 ("12 345"), then compact
+ * ("123K", "1.2M", "12M", "1.5B"); rounded down so the pill never shows more than the player has.
+ */
+export function formatSpoilsCompact(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  const whole = Math.floor(n);
+  if (whole < 100_000) return whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const units: Array<[number, string]> = [
+    [1e9, "B"],
+    [1e6, "M"],
+    [1e3, "K"],
+  ];
+  for (const [size, suffix] of units) {
+    if (whole < size) continue;
+    const v = whole / size;
+    const shown = v < 10 ? Math.floor(v * 10) / 10 : Math.floor(v);
+    return `${shown}${suffix}`;
+  }
+  return String(whole);
+}
+
 /** Where to get SPOILS (Jupiter, SOL → SPOILS) and where the client says to deposit them. */
 export const SPOILS_SWAP_URL = "https://jup.ag/swap/SOL-2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";

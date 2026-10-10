@@ -6,9 +6,14 @@ import type { IdosClientSession } from "@/lib/idos/client-session";
 import { idosTicket } from "@/lib/idos/client-session";
 import { SPOILS_SWAP_URL, formatSpoils, formatUsdCents } from "@/lib/idos/shop-rules";
 import type { ShopQuote, ShopQuotes } from "@/lib/idos/shop";
+import { useLobby } from "@/lib/lobby/lobby-context";
+import { refreshSpoilsBalance, useSpoilsBalance } from "@/components/menu/spoils-balance-store";
 import { api, ApiCallError, newRequestId } from "./use-lobby";
 
-/** Quotes and the balance refresh this often (the server caches the token price for the same 60 s). */
+/**
+ * Quotes refresh this often (the server caches the token price for the same 60 s); the balance store
+ * (menu/spoils-balance-store.ts) keeps the same pace.
+ */
 const REFRESH_MS = 60_000;
 
 const ICON: Readonly<Record<string, string>> = {
@@ -38,11 +43,14 @@ interface BuyOk {
  * products of the SPOILS shop priced in dollars and SPOILS (lib/idos/shop-rules.ts), and Buy. A buy
  * sends the iDos session ticket of this moment (lib/idos/client-session.ts) with a request id; when
  * iDos does not answer, the same request id is kept for the next click, so the retry continues the
- * same order instead of paying again. Quotes and balance refresh every 60 s.
+ * same order instead of paying again. Quotes refresh every 60 s; the balance comes from the store the
+ * top-bar pill shares (live reads only here: a stored one is not what a payment would see).
  */
 export function SpoilsShop({ session, onDelivered }: { session: IdosClientSession; onDelivered: () => void }) {
   const [quotes, setQuotes] = useState<ShopQuotes | null>(null);
-  const [balance, setBalance] = useState<number | null>(null);
+  const { user } = useLobby();
+  const sb = useSpoilsBalance(user?.id ?? null);
+  const balance = sb.live ? sb.spoils : null;
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
@@ -56,14 +64,7 @@ export function SpoilsShop({ session, onDelivered }: { session: IdosClientSessio
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not load the shop.");
     }
-    const ticket = idosTicket(session);
-    if (!ticket) return setBalance(null);
-    try {
-      setBalance((await api<{ spoils: number }>("/api/idos/balance", { body: { ticket } })).spoils);
-    } catch {
-      setBalance(null);
-    }
-  }, [session]);
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -90,6 +91,7 @@ export function SpoilsShop({ session, onDelivered }: { session: IdosClientSessio
     } finally {
       setBusy(null);
       void refresh();
+      void refreshSpoilsBalance({ after: true });
     }
   };
 

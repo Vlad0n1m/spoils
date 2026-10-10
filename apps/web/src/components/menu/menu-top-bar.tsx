@@ -8,7 +8,11 @@ import { useLobby } from "@/lib/lobby/lobby-context";
 import { fmtCr } from "@/lib/items-ui";
 import { AudioSettingsButton } from "@/components/audio-settings";
 import { AccountMenu } from "./account-menu";
-import { CreditsPill } from "./currency-pill";
+import { CreditsPill, SpoilsPill } from "./currency-pill";
+import { useSpoilsBalance, type SpoilsBalanceState } from "./spoils-balance-store";
+import { formatSpoilsCompact } from "@/lib/idos/shop-rules";
+import { idosClientSession } from "@/lib/idos/client-session";
+import { SPOILS_TRADE_URL } from "@/lib/edition";
 import { nameColorHex, titleName } from "@/lib/lobby/levels";
 import { LevelBadge } from "./level-badge";
 import { useQuests } from "./quests-context";
@@ -16,16 +20,33 @@ import { XpBar } from "./xp-bar";
 import { SeekerBadge } from "@/components/seeker/seeker-badge";
 import { loadSeeker, useSeekerVerified } from "@/components/seeker/seeker-store";
 
+/** Hover / aria text of the SPOILS pill: live, or the time of the stored read. */
+function spoilsPillTitle(s: SpoilsBalanceState): string {
+  const base = "SPOILS balance on iDos Games";
+  if (s.status !== "ready") return base;
+  if (s.live) return base;
+  if (s.at === null) return `${base} · not read yet: open SPOILS in the iDos Games app to update it`;
+  const when = new Date(s.at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return `${base} · updated ${when}`;
+}
+
 /**
  * Main-menu top bar (Brawl Stars layout): no strip, just chunky pieces over the art. Left: the
  * profile plate (level shield bulging out of it, nick in the equipped name colour, the equipped
- * title on wide screens, a chunky XP bar); it opens the rewards sheet. Right: CR and SOL pills with
- * "+", audio and the account menu (☰). Guests see "Guest · loot isn't kept" + Register instead of
+ * title on wide screens, a chunky XP bar); it opens the rewards sheet. Right: the CR pill with "+",
+ * the SPOILS pill for accounts with an iDos identity (spoils-balance-store.ts: live inside the iDos
+ * client, where it opens Shop · SPOILS; the last read elsewhere, where it links to the token's iDos
+ * Games page), audio and the account menu (☰). Guests see "Guest · loot isn't kept" + Register instead of
  * the money; signed-out viewers get Sign in. The SPOILS logo only shows on wide screens. A linked
  * wallet holding a Seeker Genesis Token adds the Seeker badge after the nick (lib/seeker).
  */
-export function MenuTopBar({ onCredits, onRewards }: { onCredits: () => void; onRewards: () => void }) {
+export function MenuTopBar({ onCredits, onRewards, onSpoils }: { onCredits: () => void; onRewards: () => void; onSpoils: () => void }) {
   const { user, sessionLoading, sessionKind, stash } = useLobby();
+  const spoils = useSpoilsBalance(sessionKind === "user" ? (user?.id ?? null) : null);
+  const inIdos = idosClientSession() !== null;
+  // The iDos client's accounts always carry an iDos identity: "—" while loading. Elsewhere the pill
+  // waits for the answer, so an account without one never flashes it.
+  const showSpoils = spoils.status === "ready" || (inIdos && (spoils.status === "loading" || spoils.status === "error"));
   const { data: quests } = useQuests();
   const s = stash.data;
   const level = sessionKind === "user" ? (s ? s.level : null) : null;
@@ -95,6 +116,15 @@ export function MenuTopBar({ onCredits, onRewards }: { onCredits: () => void; on
           {sessionKind === "user" && (
             <>
               <CreditsPill value={s ? fmtCr(s.credits) : null} onClick={onCredits} className="ml-3 port:ml-1" />
+              {showSpoils && (
+                <SpoilsPill
+                  value={spoils.status === "ready" && spoils.spoils !== null ? formatSpoilsCompact(spoils.spoils) : null}
+                  title={spoilsPillTitle(spoils)}
+                  onClick={inIdos ? onSpoils : undefined}
+                  href={inIdos ? undefined : SPOILS_TRADE_URL}
+                  className="ml-3 port:hidden"
+                />
+              )}
             </>
           )}
           {sessionKind === "guest" && (

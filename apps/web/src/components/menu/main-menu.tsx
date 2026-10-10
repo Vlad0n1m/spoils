@@ -440,7 +440,7 @@ function MenuScreen({
         <LobbyBackdrop />
         <HeroStage armor={armor} skin={sessionKind === "user" ? (quests.data?.equipped.skin ?? null) : null} />
         <div className="relative z-10 flex h-full flex-col" inert={blocked}>
-          <MenuTopBar onCredits={() => openPanel("shop", "traders")} onRewards={() => openQuests("rewards")} />
+          <MenuTopBar onCredits={() => openPanel("shop", "traders")} onSpoils={() => openPanel("shop", "spoils")} onRewards={() => openQuests("rewards")} />
           <h1 className="sr-only">Main menu</h1>
           {/* Brawl Stars layout (landscape: desktops, tablets and phones held sideways): the tile grid on
               the left, the hero on its ring in the middle with the gear plate under it, the world card

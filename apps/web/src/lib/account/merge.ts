@@ -81,6 +81,8 @@ type UserRow = {
   wallet_pubkey: string | null;
   wallet_linked_at: Date | string | null;
   idos_user_id: string | null;
+  spoils_balance: string | null;
+  spoils_balance_at: Date | string | null;
   merged_into: string | null;
   role: "admin" | null;
   created_at: Date | string;
@@ -90,7 +92,7 @@ async function loadUsers(q: Db | Tx, ids: readonly string[], lock: boolean): Pro
   const sorted = [...ids].sort();
   const r = await q.execute<UserRow>(sql`
     select id, email, password_hash, nickname, balance_cents::text as balance_cents, credits, xp, level, matches_played,
-           starter_claimed_at, wallet_pubkey, wallet_linked_at, idos_user_id, merged_into, role, created_at
+           starter_claimed_at, wallet_pubkey, wallet_linked_at, idos_user_id, spoils_balance::text as spoils_balance, spoils_balance_at, merged_into, role, created_at
     from users where id in (${sql.join(sorted.map((id) => sql`${id}::uuid`), sql`, `)})
     order by id ${lock ? sql`for update` : sql``}`);
   return new Map(r.rows.map((u) => [String(u.id), u]));
@@ -345,7 +347,7 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
       role = null,
       merged_into = ${P}::uuid
       ${moveWallet ? sql`, wallet_pubkey = null, wallet_linked_at = null` : sql``}
-      ${moveIdos ? sql`, idos_user_id = null` : sql``}
+      ${moveIdos ? sql`, idos_user_id = null, spoils_balance = null, spoils_balance_at = null` : sql``}
       ${moveLogin ? sql`, email = ${`merged-${S}@merged.invalid`}, password_hash = ${`!merged:${randomBytes(16).toString("hex")}`}` : sql``}
     where id = ${S}::uuid`);
   await tx.execute(sql`
@@ -358,7 +360,7 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
       role = coalesce(role, ${s.role}),
       starter_claimed_at = coalesce(starter_claimed_at, ${s.starter_claimed_at ? new Date(s.starter_claimed_at) : null})
       ${moveWallet ? sql`, wallet_pubkey = ${s.wallet_pubkey}, wallet_linked_at = ${s.wallet_linked_at ? new Date(s.wallet_linked_at) : now}` : sql``}
-      ${moveIdos ? sql`, idos_user_id = ${s.idos_user_id}` : sql``}
+      ${moveIdos ? sql`, idos_user_id = ${s.idos_user_id}, spoils_balance = ${s.spoils_balance}::numeric, spoils_balance_at = ${s.spoils_balance_at ? new Date(s.spoils_balance_at) : null}` : sql``}
       ${moveLogin ? sql`, email = ${s.email}, password_hash = ${s.password_hash}` : sql``}
     where id = ${P}::uuid`);
 
