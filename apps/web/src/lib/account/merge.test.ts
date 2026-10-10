@@ -204,6 +204,10 @@ describe("merge", () => {
       { userId: d, partyId: party!.id, joinedAt: new Date(Date.now() - 1000) },
     ]);
     await issueLinkCode(db, b);
+    // A SPOILS task grant of B's iDos account (lib/idos/spoils-grants): it follows the iDos account.
+    await db.execute(sql`
+      insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint)
+      values (${`2026-10-10:1:${b}`}, ${b}, 'TITLE/42', 1, 0, '2026-10-10', 'spoils_slot1', 'extract_twice', 100)`);
 
     const pre = await checkInvariants(db);
     assert.ok(pre.ok, JSON.stringify(pre.checks.filter((x) => x.status !== "ok")));
@@ -237,6 +241,8 @@ describe("merge", () => {
     assert.equal(l!.sellerId, a);
     const ev = await db.select().from(itemEvents).where(sql`${itemEvents.reason} = 'merge' and ${itemEvents.refId} = ${b}`);
     assert.equal(ev.length, 2, "the two items of the secondary");
+    const sg = await db.execute<{ user_id: string }>(sql`select user_id from spoils_grants where grant_id = ${`2026-10-10:1:${b}`}`);
+    assert.equal(sg.rows[0]!.user_id, a, "the SPOILS grant moved to the primary, grant id unchanged");
 
     const stacks = await db.select().from(stashStacks).orderBy(stashStacks.defId);
     assert.deepEqual(stacks.map((s) => [s.userId, s.defId, s.qty]), [[a, "ammo_9", 15], [a, "medkit", 2]]);

@@ -268,6 +268,10 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   await tx.execute(sql`
     update idos_orders o set user_id = ${P}::uuid where o.user_id = ${S}::uuid
       and not exists (select 1 from idos_orders x where x.user_id = ${P}::uuid and x.request_id = o.request_id)`);
+  // SPOILS task grants (lib/idos/spoils-grants.ts): they belong to the iDos account, which moves to
+  // the primary with idos_user_id (two different iDos accounts refuse the merge). The grant ids keep
+  // the secondary's id: they are the iDos script's dedup keys and may already have been sent.
+  await tx.execute(sql`update spoils_grants set user_id = ${P}::uuid where user_id = ${S}::uuid`);
   // Older merges into the secondary now point straight at the primary.
   await tx.execute(sql`update users set merged_into = ${P}::uuid where merged_into = ${S}::uuid`);
 

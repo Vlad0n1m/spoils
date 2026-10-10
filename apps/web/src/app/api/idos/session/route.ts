@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { z } from "zod";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
@@ -9,9 +9,11 @@ import { deriveDepositPubkey } from "@/lib/keypair";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, registerLimiter } from "@/lib/auth-rate-limit";
 import { IDOS_ACCOUNT_EMAIL_DOMAIN, parseIdosTitleIds } from "@/lib/edition";
-import { idosAccountKey, verifyIdosSession } from "@/lib/idos/verify";
+import { IDOS_TICKET_RE, idosAccountKey, verifyIdosSession } from "@/lib/idos/verify";
 import { nicknameBase } from "@/lib/idos/bridge-protocol";
 import { resolveAccount } from "@/lib/account/merged";
+import { flushSpoilsGrants, hasOpenSpoilsGrants } from "@/lib/idos/spoils-grants";
+import { spoilsConfig } from "@/lib/idos/spoils-rules";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +30,22 @@ const bodySchema = z.object({
 function tokenOf(session: object): { token?: string } {
   const token = sessionToken(session);
   return token ? { token } : {};
+}
+
+/**
+ * A live ticket is here: after the answer, send the player's waiting SPOILS task grants with it
+ * (lib/idos/spoils-grants.ts; iDos itself checks the ticket on every call). Off unless
+ * SPOILS_REWARDS_ENABLED; a failure only logs.
+ */
+function flushSpoilsLater(userId: string, ticket: string) {
+  if (!spoilsConfig().enabled || !IDOS_TICKET_RE.test(ticket)) return;
+  after(async () => {
+    try {
+      if (await hasOpenSpoilsGrants(db, userId)) await flushSpoilsGrants(db, userId, ticket);
+    } catch (e) {
+      console.error("[spoils] flush after sign-in failed", e);
+    }
+  });
 }
 
 function reply(status: number, body: Record<string, unknown>) {
@@ -64,7 +82,10 @@ export async function POST(req: Request) {
   const session = await getSession();
   if (session.userId && !session.guest) {
     const [cur] = await db.select({ idos: users.idosUserId }).from(users).where(eq(users.id, session.userId)).limit(1);
-    if (cur?.idos === key) return reply(200, { status: "same" });
+    if (cur?.idos === key) {
+      flushSpoilsLater(session.userId, ticket);
+      return reply(200, { status: "same" });
+    }
   }
 
   const gate = registerLimiter.take(`idos:${clientIp(req)}`);
@@ -84,6 +105,7 @@ export async function POST(req: Request) {
     session.userId = existing.id;
     session.nickname = existing.nickname;
     await session.save();
+    flushSpoilsLater(existing.id, ticket);
     return reply(200, { status: "signed_in", ...tokenOf(session) });
   }
 

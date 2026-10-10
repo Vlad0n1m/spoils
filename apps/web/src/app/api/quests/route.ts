@@ -1,6 +1,7 @@
 import { db } from "@/db/client";
 import { json } from "@/lib/lobby/route-helpers";
 import { getQuests } from "@/lib/quests/quests";
+import { spoilsQuestInfo } from "@/lib/idos/spoils-grants";
 import { questCaller, questError } from "@/lib/quests/route";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +17,12 @@ export async function GET() {
   try {
     const dto = await getQuests(db, who.userId);
     if (!dto) return questError("no_user");
-    return json(dto);
+    // SPOILS for tasks (lib/idos/spoils-grants): absent while SPOILS_REWARDS_ENABLED is off.
+    const spoils = await spoilsQuestInfo(db, who.userId, dto.day, dto.slots, dto.level).catch((e) => {
+      console.error("[quests] spoils info failed", e);
+      return null;
+    });
+    return json(spoils ? { ...dto, spoils } : dto);
   } catch (e) {
     console.error("[quests] get failed", e);
     return questError("internal");

@@ -13,6 +13,11 @@ import { useSeeker } from "@/components/seeker/seeker-store";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { cosmeticLabel } from "@/lib/lobby/levels";
 import { playUi } from "@/game/audio/ui-sounds";
+import { idosTicket } from "@/lib/idos/client-session";
+import type { SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
+
+/** GET /api/quests: the shared QuestsDto plus `spoils` while SPOILS for tasks is on (lib/idos/spoils-grants). */
+export type QuestsData = QuestsDto & { spoils?: SpoilsQuestInfo };
 
 export interface QuestActResult {
   ok: boolean;
@@ -21,7 +26,7 @@ export interface QuestActResult {
 
 export interface QuestsValue {
   /** null until the first answer, and always for guests and signed-out viewers. */
-  data: QuestsDto | null;
+  data: QuestsData | null;
   error: boolean;
   reload: () => Promise<void>;
   reroll: (slot: number) => Promise<QuestActResult>;
@@ -42,8 +47,8 @@ function readSeen(): string | null {
   }
 }
 
-function isDto(v: unknown): v is QuestsDto {
-  const d = v as Partial<QuestsDto> | null;
+function isDto(v: unknown): v is QuestsData {
+  const d = v as Partial<QuestsData> | null;
   return !!d && typeof d === "object" && typeof d.day === "string" && Array.isArray(d.slots) && typeof d.marks === "number";
 }
 
@@ -66,11 +71,12 @@ async function post(url: string, body: unknown): Promise<{ ok: boolean; json: Re
 export function QuestsProvider({ active, children }: { active: boolean; children: React.ReactNode }) {
   const { registered, user, visible, toast } = useLobby();
   const userKey = registered ? (user?.id ?? null) : null;
-  const [data, setData] = useState<QuestsDto | null>(null);
+  const [data, setData] = useState<QuestsData | null>(null);
   const [error, setError] = useState(false);
   const [seen, setSeen] = useState<string | null>(null);
   const seq = useRef(0);
   const prevMarks = useRef<number | null>(null);
+  const lastSpoilsSync = useRef(0);
 
   useEffect(() => setSeen(readSeen()), []);
 
@@ -140,6 +146,21 @@ export function QuestsProvider({ active, children }: { active: boolean; children
     const t = window.setTimeout(() => void reload(), wait);
     return () => window.clearTimeout(t);
   }, [userKey, active, resetAt, serverTime, reload]);
+
+  // SPOILS for tasks: grants waiting for an iDos session go out with the iDos client's live ticket
+  // (POST /api/idos/spoils/sync); at most every 30 s, then the sheet reloads to show what was paid.
+  const spoilsWaiting = data?.spoils?.waiting ?? 0;
+  useEffect(() => {
+    if (!userKey || !active || spoilsWaiting <= 0) return;
+    const ticket = idosTicket();
+    if (!ticket || Date.now() - lastSpoilsSync.current < 30_000) return;
+    lastSpoilsSync.current = Date.now();
+    void (async () => {
+      const r = await post("/api/idos/spoils/sync", { ticket });
+      const moved = Number(r.json?.claimed ?? 0) + Number(r.json?.iou ?? 0) + Number(r.json?.failed ?? 0);
+      if (moved > 0) await reload();
+    })();
+  }, [userKey, active, spoilsWaiting, reload]);
 
   const reroll = useCallback(
     async (slot: number): Promise<QuestActResult> => {
