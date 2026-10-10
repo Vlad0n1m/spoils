@@ -20,9 +20,10 @@ import { Buffer } from "buffer";
 import { StrictMode, useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BlockchainOperationCategory, type BlockchainNetworkDefinition, type IDosGamesClient } from "@idosgames/core";
-import { createPlatformPoolAdapter, solanaDevnet, solanaMainnet } from "@idosgames/wallet/react/solana";
+import { createPlatformPoolAdapter, solanaDevnet } from "@idosgames/wallet/react/solana";
 import { Connection, PublicKey, type Transaction } from "@solana/web3.js";
 import { parseUnits } from "viem";
+import { API_URL } from "./api";
 
 const g = globalThis as { Buffer?: typeof Buffer };
 if (!g.Buffer) g.Buffer = Buffer;
@@ -93,9 +94,12 @@ function savePending(list: Pending[]): void {
   }
 }
 
-/** The same public RPC the wallet panel uses (devnet for ChainID 103, mainnet otherwise). */
+/**
+ * Mainnet goes through our proxy (apps/web app/api/idos/solana-rpc): the public RPC answers 403
+ * "Access forbidden" to browser origins. Devnet (ChainID 103) keeps the public RPC.
+ */
 function rpcUrl(devnet: boolean): string {
-  return (devnet ? solanaDevnet : solanaMainnet).rpcUrls.default.http[0]!;
+  return devnet ? solanaDevnet.rpcUrls.default.http[0]! : `${API_URL}/api/idos/solana-rpc`;
 }
 
 function solscan(tx: string, devnet: boolean): string {
