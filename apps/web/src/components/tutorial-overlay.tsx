@@ -48,16 +48,17 @@ function useReportPanel(ref: RefObject<HTMLDivElement | null>, shown: boolean, l
  * server runs the chain for this raider (SelfState.quest): loot the crate in front of you → take
  * down a marauder (then search the body) → open the marked crates → extract, with a check per done
  * step, the active step's hint and a direction + distance to its red mark. A step completes on the
- * server's own event (a search, a kill), never on a click. Hidden while a search panel is open and,
- * on touch, while the full map is open. The header folds it down to the active step. Desktop: left,
+ * server's own event (a search, a kill), never on a click. Hidden while a search panel or the full
+ * map is open. The header folds it down to the active step. Desktop: left,
  * under the kill feed; touch: smaller, left between the kill feed and the move stick, folded and moved
  * below the kill feed while that runs longer than TOUCH_FEED_CLEAR lines. The canvas's edge arrows and
  * damage wedges slide out of its rect (useReportPanel).
  */
 export function TutorialOverlay({ store, touch }: { store: HudStore; touch: boolean }) {
   const view = useHud(store, (s: HudSnapshot) => questSlice(s, touch), deepEqual);
-  // Touch: the full map fills a short screen (hud.tsx hides the bar and the extract pill for it too).
-  const mapOpen = useHud(store, mapOpenSlice) && touch;
+  // The full map draws the quest's marks itself. Touch: it fills a short screen (hud.tsx hides the bar
+  // and the extract pill for it too); desktop: the panel would cover the lower half of its legend.
+  const mapOpen = useHud(store, mapOpenSlice);
   const feed = useHud(store, freshKillFeedCount);
   const crowded = touch && feed > TOUCH_FEED_CLEAR;
   const [folded, setFolded] = useState(false);
