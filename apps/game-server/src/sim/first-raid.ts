@@ -4,7 +4,8 @@
  *
  *   spawn     solo: a quiet entry spot (spawn.ts pickFirstRaidSpawn); a party drop keeps its drop spot.
  *   crate     a personal starter crate FIRST_RAID.CRATE_AHEAD_PX in front of the raider, toward the map
- *             centre, in line of sight (a blue smg / rifle, light ammo, bandages). Done once its search
+ *             centre, in line of sight and in the open when it fits (not under a tree crown or a bush;
+ *             the marked crates too) (a blue smg / rifle, light ammo, bandages). Done once its search
  *             is open (the open delay passed: containers.ts countSearch).
  *   marauder  a target the server picks (the cheapest living marauder: distance + SQUAD_COST_PX per extra
  *             living squad member + TIER_COST_PX per post tier above 1), kept until it dies, then picked
@@ -40,6 +41,7 @@ import {
   PLAYER,
   QUEST_STEPS,
   SOLID,
+  TREE_CANOPY_MULT,
   circleIsFree,
   encodeQuest,
   eventSeed,
@@ -321,7 +323,7 @@ export class FirstRaid {
     const a = Math.atan2(m.map.height / 2 - y, m.map.width / 2 - x);
     const d = FIRST_RAID.CRATE_AHEAD_PX;
     const near = PLAYER.RADIUS + FIRST_RAID.CRATE_RADIUS + 24;
-    return this.findSpot({ x, y }, a, [d, d - 30, d + 30, d - 50, d + 60], this.compAt(x, y), (cx, cy) =>
+    return this.findSpotInView({ x, y }, a, [d, d - 30, d + 30, d - 50, d + 60], this.compAt(x, y), (cx, cy) =>
       Math.hypot(cx - x, cy - y) >= near && hasLineOfSight(m.idx, x, y, cx, cy, SOLID.MOVE));
   }
 
@@ -340,7 +342,7 @@ export class FirstRaid {
     const out: SearchTarget[] = [];
     const taken: Array<{ x: number; y: number }> = [];
     FIRST_RAID.MARKED_AT_PX.forEach((want, i) => {
-      const spot = this.findSpot(p, base + (i === 0 ? -0.35 : 0.35), [want, want - 150, want + 150, want - 300, want + 250], comp, (x, y) => {
+      const spot = this.findSpotInView(p, base + (i === 0 ? -0.35 : 0.35), [want, want - 150, want + 150, want - 300, want + 250], comp, (x, y) => {
         const d = Math.hypot(x - p.x, y - p.y);
         if (d < FIRST_RAID.MARKED_MIN_PX || d > FIRST_RAID.MARKED_MAX_PX) return false;
         if (taken.some((q) => Math.hypot(q.x - x, q.y - y) < FIRST_RAID.MARKED_GAP_PX)) return false;
@@ -353,6 +355,37 @@ export class FirstRaid {
     });
     if (out.length === 0) console.warn(`[first-raid ${m.state.matchId}] no room for marked crates near ${Math.round(p.x)},${Math.round(p.y)}`);
     return out;
+  }
+
+  /**
+   * findSpot, preferring a spot in the open: a crate under a tree crown or a bush is drawn under the
+   * leaves (the canopy fades only over map containers), so the newcomer would see a red ring on a tree.
+   * Only when no open spot fits does it take one under the canopy.
+   */
+  private findSpotInView(
+    from: { x: number; y: number },
+    angle: number,
+    dists: readonly number[],
+    comp: number,
+    ok: (x: number, y: number) => boolean,
+  ): { x: number; y: number } | null {
+    return this.findSpot(from, angle, dists, comp, (x, y) => ok(x, y) && !this.underCanopy(x, y)) ?? this.findSpot(from, angle, dists, comp, ok);
+  }
+
+  /** A crate at (x, y) would be (partly) under a tree crown (TREE_CANOPY_MULT × the trunk) or a bush. */
+  private underCanopy(x: number, y: number): boolean {
+    const r = FIRST_RAID.CRATE_RADIUS;
+    const map = this.m.map;
+    for (const c of map.circles) {
+      if (c.k !== "tree") continue;
+      const reach = c.r * TREE_CANOPY_MULT + r;
+      if ((c.x - x) ** 2 + (c.y - y) ** 2 < reach * reach) return true;
+    }
+    for (const b of map.bushes) {
+      const reach = b.r + r;
+      if ((b.x - x) ** 2 + (b.y - y) ** 2 < reach * reach) return true;
+    }
+    return false;
   }
 
   /**

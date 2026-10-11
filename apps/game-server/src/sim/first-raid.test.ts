@@ -13,6 +13,7 @@ import {
   PARTY,
   PLAYER,
   SOLID,
+  TREE_CANOPY_MULT,
   WORLD,
   circleIsFree,
   decodeQuest,
@@ -37,8 +38,9 @@ import type { PlayerRuntime } from "./types.js";
 const crate = (x: number, y: number, tier: LootTier = 1): ContainerSpot => ({ x, y, kind: "crate", tier, zone: null });
 
 /** The open test arena with four corner spawns (NW, NE, SW, SE) and, by default, a lone T1 marauder in the middle. */
-function arena(o: { containers?: ContainerSpot[]; posts?: NpcPost[]; spawns?: MapData["spawns"] } = {}) {
-  const map = testMap({ containers: o.containers ?? [] });
+function arena(o: { containers?: ContainerSpot[]; posts?: NpcPost[]; spawns?: MapData["spawns"]; trees?: Array<{ x: number; y: number }>; bushes?: MapData["bushes"] } = {}) {
+  const map = testMap({ containers: o.containers ?? [], bushes: o.bushes });
+  for (const t of o.trees ?? []) map.circles.push({ x: t.x, y: t.y, r: 30, f: SOLID.ALL, k: "tree" });
   map.spawns = o.spawns ?? [
     { x: 800, y: 800, side: 0 },
     { x: 4000, y: 800, side: 0 },
@@ -131,6 +133,24 @@ test("starter crate: personal, in sight in front of the spawn, a blue smg / rifl
   assert.ok(!m.aoi.allowed(t.corpse!, other.rosterIndex), "hidden from everyone else");
   assert.equal(m.openSearch(other.id, t.key), false);
   assert.equal(m.containers.nearestOpenable(other), -1);
+});
+
+test("personal crates stand in the open when it fits: never under a tree crown or a bush, where the leaves would hide them", () => {
+  const { m: open } = arena({ containers: three(4000, 4000) });
+  const t0 = personal(open, enter(open, "newbie", { tutorial: true }), 0)!;
+  // A tree right where the crate stood and a bush just past it: the crate moves out from under both.
+  const tree = { x: t0.x, y: t0.y };
+  const bush = { x: t0.x + (t0.x - 4000) * 0.6, y: t0.y + (t0.y - 4000) * 0.6, r: 70 };
+  const { m } = arena({ containers: three(4000, 4000), trees: [tree], bushes: [bush] });
+  const rt = enter(m, "newbie", { tutorial: true });
+  const t = personal(m, rt, 0)!;
+  assert.ok(t, "a starter crate");
+  const crown = 30 * TREE_CANOPY_MULT + FIRST_RAID.CRATE_RADIUS;
+  assert.ok(Math.hypot(t.x - tree.x, t.y - tree.y) >= crown, `clear of the crown (${t.x},${t.y})`);
+  assert.ok(Math.hypot(t.x - bush.x, t.y - bush.y) >= bush.r + FIRST_RAID.CRATE_RADIUS, "clear of the bush");
+  const d = Math.hypot(t.x - rt.pub.x, t.y - rt.pub.y);
+  assert.ok(d >= 100 && d <= 240, `still right in front (${d.toFixed(0)} px)`);
+  assert.ok(hasLineOfSight(m.idx, rt.pub.x, rt.pub.y, t.x, t.y, SOLID.MOVE));
 });
 
 test("the chain: crate → marauder (server-sent mark) → body → two marked crates (one backpack) → extract, open from the entry", () => {
