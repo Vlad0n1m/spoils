@@ -50,6 +50,8 @@ import { PartyPrompts } from "./party-prompts";
 import { PartyButton } from "./party-button";
 import { PlayButton, PlayMiniChip } from "./play-button";
 import { PlayController, type BattleStart, type RetryRequest } from "./play-controller";
+import { PlayAgain } from "./play-again";
+import { RejoinBanner } from "./rejoin-banner";
 import { PassProvider, usePass } from "./pass-context";
 import { CoachMarks } from "./coach-marks";
 import { QuestsProvider, useQuests } from "./quests-context";
@@ -132,6 +134,12 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
     setStage({ kind: "menu" });
     setRetry({ seq: Date.now() + Math.random(), delayMs: exit.code === "exit_settling" ? SETTLE_RETRY_MS : 0 });
   }, []);
+  // The result screen's "Play again": back to the menu, which presses PLAY by itself (play-again.tsx).
+  const [again, setAgain] = useState<number | null>(null);
+  const onPlayAgain = useCallback(() => {
+    onLeave();
+    setAgain(Date.now() + Math.random());
+  }, [onLeave]);
 
   return (
     <LobbyProvider active={!battle}>
@@ -139,7 +147,7 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
         <QuestsProvider active={!battle}>
           <PassProvider active={!battle}>
           {mounted ? (
-            <MenuScreen initialPanel={initialPanel} hidden={Boolean(battle)} onBattle={onBattle} retry={retry} />
+            <MenuScreen initialPanel={initialPanel} hidden={Boolean(battle)} onBattle={onBattle} retry={retry} again={again} />
           ) : (
             <div className="relative h-[100dvh] overflow-hidden bg-[#090b08]" aria-busy="true">
               <LobbyBackdrop />
@@ -152,8 +160,10 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
               battleRoomId={battle.roomId}
               nickname={user.nickname}
               earnsXp={!user.isGuest}
+              wipeAt={battle.wipeAt}
               onLeave={onLeave}
               onRetry={onRetry}
+              onPlayAgain={onPlayAgain}
             />
           )}
           </PassProvider>
@@ -168,11 +178,14 @@ function MenuScreen({
   hidden,
   onBattle,
   retry,
+  again,
 }: {
   initialPanel: PanelState;
   hidden: boolean;
   onBattle: (b: BattleStart) => void;
   retry: RetryRequest | null;
+  /** The result screen's "Play again" (a new value per press). */
+  again: number | null;
 }) {
   const lobby = useLobby();
   const { sessionKind, registered, stash, status, me, reloadMe, reloadStatus, refreshSession, toast } = lobby;
@@ -327,6 +340,9 @@ function MenuScreen({
       void stash.reload();
       void reloadMe();
       void reloadStatus();
+      // The result screen marked this raid seen (battle-screen writeLastRaidSeen): adopt it, or the
+      // reloaded lastRaid would pop the same result again as a card.
+      setLastSeen(readLastRaidSeen());
     }
     wasHidden.current = hidden;
   }, [hidden, stash, reloadMe, reloadStatus]);
@@ -427,6 +443,7 @@ function MenuScreen({
 
   return (
     <PlayController onBattle={startBattle} onSignIn={() => setSignIn(true)} retry={retry}>
+      <PlayAgain request={again} />
       {/* The padding keeps the menu out of a landscape phone's camera cutout (viewport-fit=cover); the
           backdrop is absolute and still fills the screen. */}
       <div
@@ -497,6 +514,7 @@ function MenuScreen({
             <WorldCard className="land:hidden" />
 
             <main className="relative flex min-h-0 flex-col items-center justify-end gap-3 short:gap-2">
+              <RejoinBanner className="relative z-10 shrink-0" />
               <div className="min-h-0 w-full flex-1" />
               <div ref={gearRef} className="relative z-10 flex max-w-full justify-center">
                 <GearStrip
