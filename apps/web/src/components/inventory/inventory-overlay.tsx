@@ -6,7 +6,10 @@
  * plus the search panel next to it while a container or corpse is open.
  *
  * Layout (inventory v2):
- * - the panels sit on an opaque backdrop, so the HUD, sticks and buttons never show through;
+ * - desktop (mouse, taller than 500 px): docked on the left (FTUE 11.10) — the search panel over the
+ *   inventory in one column of 34 rem, a shade that fades out before the screen's middle, so the
+ *   raider (always drawn at the centre) and the ground around them stay in view while looting;
+ * - touch: the panels sit on an opaque backdrop, so the HUD, sticks and buttons never show through;
  * - inventory panel = left column "Equipped" (2×2), right column "Pockets" + "Backpack"; the body
  *   scrolls when it does not fit; the header has a real Close button on every device;
  * - landscape phones (≤ 500 px tall): both panels fill the screen height side by side, and the item
@@ -135,10 +138,21 @@ function useShortScreen(): boolean {
 /** Empty equipment tiles: short captions that fit a 44 px tile. */
 const EQUIP_CAPTION: Record<string, string> = { w1: "Gun 1", w2: "Gun 2", armor: "Armor", bp: "Pack" };
 
+/**
+ * Desktop dock shade: dark behind the 34 rem column, gone 2 rem before the screen's middle (where the
+ * camera keeps the raider). The red one marks a dragged item over the ground (release = drop).
+ */
+const DOCK_SHADE =
+  "linear-gradient(90deg, rgba(7,10,16,0.85) 0, rgba(7,10,16,0.6) min(35rem, 50vw - 4rem), rgba(7,10,16,0) min(40rem, 50vw - 2rem))";
+const DOCK_SHADE_DROP =
+  "linear-gradient(90deg, rgba(76,5,25,0.9) 0, rgba(76,5,25,0.6) min(35rem, 50vw - 4rem), rgba(76,5,25,0.3) min(40rem, 50vw - 2rem))";
+
 export function InventoryView({ snap, clockMs, actions }: InventoryViewProps) {
   const store = useMemo(() => recordStore(snap.slots), [snap.slots]);
   const touch = useTouchMode();
   const short = useShortScreen();
+  /** Desktop: the panels dock on the left and the world stays visible (see the header). */
+  const dock = !touch && !short;
   const rootRef = useRef<HTMLDivElement | null>(null);
   /** Own slot shown in the item bar (tap on touch, hover / focus with a mouse). */
   const [selected, setSelected] = useState<SlotKey | null>(null);
@@ -335,12 +349,27 @@ export function InventoryView({ snap, clockMs, actions }: InventoryViewProps) {
     ? "Tap an item for its actions · tap again to use it · drag to move"
     : "Click: equip / use · drag: move · G, Del or right-click: drop";
 
+  const searchPanel = snap.search ? (
+    <SearchPanel
+      search={snap.search}
+      pending={snap.pending}
+      clockMs={clockMs}
+      drag={drag}
+      onTake={(i, it) => actions.move({ from: "loot", key: String(i), expect: { uid: it.uid, def: it.def } })}
+      onTakeAll={() => actions.takeAll()}
+      onClose={() => actions.closeSearch()}
+      touch={touch}
+      fill={short}
+      dock={dock}
+    />
+  ) : null;
+
   return (
     <div
       ref={rootRef}
       className={clsx(
-        "fixed inset-0 z-[70] flex justify-center overflow-hidden",
-        short ? "items-stretch p-2" : "items-start p-4 pt-[8vh]",
+        "fixed inset-0 z-[70] flex overflow-hidden",
+        dock ? "items-stretch justify-start p-3" : short ? "items-stretch justify-center p-2" : "items-start justify-center p-4 pt-[8vh]",
       )}
       onKeyDown={onKeyDown}
       onKeyUp={(e) => {
@@ -348,19 +377,27 @@ export function InventoryView({ snap, clockMs, actions }: InventoryViewProps) {
       }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Backdrop = the ground: release a dragged own item here to drop it; a plain click closes. It
-          is nearly opaque so the HUD and the touch buttons below never show through the panels. */}
+      {/* Backdrop = the ground: release a dragged own item here to drop it; a plain click closes. On
+          touch it is nearly opaque so the HUD and the touch buttons below never show through the
+          panels; the desktop dock only shades its own side of the screen. */}
       <div
         data-drop="ground"
         className={clsx(
           "absolute inset-0 transition-colors",
-          groundOver ? "bg-rose-950/90" : "bg-[#070a10]/[0.88] backdrop-blur-[3px]",
+          !dock && (groundOver ? "bg-rose-950/90" : "bg-[#070a10]/[0.88] backdrop-blur-[3px]"),
         )}
+        style={dock ? { backgroundImage: groundOver ? DOCK_SHADE_DROP : DOCK_SHADE } : undefined}
         onClick={() => actions.escape()}
         aria-hidden
       />
       {groundOver && (
-        <div className="toon-chip pointer-events-none fixed bottom-3 left-1/2 z-[2] -translate-x-1/2 px-4 py-2 text-base text-rose-200">
+        <div
+          className={clsx(
+            "toon-chip pointer-events-none fixed bottom-3 z-[2] -translate-x-1/2 px-4 py-2 text-base text-rose-200",
+            // Docked: over the world on the right, clear of the panels.
+            dock ? "left-3/4" : "left-1/2",
+          )}
+        >
           Release to drop on the ground
         </div>
       )}
@@ -368,15 +405,27 @@ export function InventoryView({ snap, clockMs, actions }: InventoryViewProps) {
       {/* The side margins keep the panels out of a landscape phone's camera cutout (viewport-fit=cover). */}
       <div
         className={clsx(
-          "relative ml-[var(--safe-l)] mr-[var(--safe-r)] flex justify-center",
-          short ? clsx("h-full min-h-0 w-full gap-2", snap.search ? "items-stretch" : "items-center") : "max-h-[84vh] flex-wrap items-start gap-4",
+          "relative ml-[var(--safe-l)] flex",
+          // Docked: the column's empty space below the panels is still the ground (click closes, drop).
+          dock
+            ? "pointer-events-none h-full min-h-0 w-[min(34rem,100%)] flex-col gap-3"
+            : clsx(
+                "mr-[var(--safe-r)] justify-center",
+                short ? clsx("h-full min-h-0 w-full gap-2", snap.search ? "items-stretch" : "items-center") : "max-h-[84vh] flex-wrap items-start gap-4",
+              ),
         )}
       >
+        {/* Docked, the search heads the column (where the eye lands first while looting). */}
+        {dock && searchPanel}
         <section
           aria-label="Inventory"
           className={clsx(
             "toon-panel flex min-h-0 flex-col bg-[#1a2030] text-white",
-            short ? clsx("min-w-0 shrink p-2", snap.search ? "h-full" : "max-h-full") : "max-h-[84vh] w-[min(94vw,34rem)] p-4",
+            dock
+              ? "pointer-events-auto w-full shrink p-4"
+              : short
+                ? clsx("min-w-0 shrink p-2", snap.search ? "h-full" : "max-h-full")
+                : "max-h-[84vh] w-[min(94vw,34rem)] p-4",
           )}
         >
           <header className={clsx("flex shrink-0 items-center gap-2", short ? "h-11" : "h-11")}>
@@ -436,19 +485,7 @@ export function InventoryView({ snap, clockMs, actions }: InventoryViewProps) {
           {short && <p className={clsx("font-body mt-1 shrink-0 truncate text-[0.65rem] text-white/50", itemBar && "invisible")}>{hint}</p>}
         </section>
 
-        {snap.search && (
-          <SearchPanel
-            search={snap.search}
-            pending={snap.pending}
-            clockMs={clockMs}
-            drag={drag}
-            onTake={(i, it) => actions.move({ from: "loot", key: String(i), expect: { uid: it.uid, def: it.def } })}
-            onTakeAll={() => actions.takeAll()}
-            onClose={() => actions.closeSearch()}
-            touch={touch}
-            fill={short}
-          />
-        )}
+        {!dock && searchPanel}
       </div>
 
       {dragging && <DragGhost def={dragging.source.def} x={dragging.x} y={dragging.y} />}

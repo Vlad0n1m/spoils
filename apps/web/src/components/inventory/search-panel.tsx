@@ -27,6 +27,11 @@ export interface SearchPanelProps {
   touch?: boolean;
   /** Landscape phones: fill the screen height next to the inventory; the loot grid scrolls. */
   fill?: boolean;
+  /**
+   * Desktop dock (inventory-overlay.tsx): the width of the column over the inventory, six tiles a row,
+   * at most 60 % of the column's height (the loot grid scrolls).
+   */
+  dock?: boolean;
 }
 
 /**
@@ -67,7 +72,7 @@ export function windowProgress(from: number, to: number, now: number): number {
   return Math.max(0, Math.min(1, (now - from) / (to - from)));
 }
 
-export function SearchPanel({ search, pending, clockMs, drag, onTake, onTakeAll, onClose, touch = false, fill = false }: SearchPanelProps) {
+export function SearchPanel({ search, pending, clockMs, drag, onTake, onTakeAll, onClose, touch = false, fill = false, dock = false }: SearchPanelProps) {
   const animating = search.revealed < search.total || !search.loaded;
   const now = useFrameClock(clockMs, animating);
   const opening = now < search.readyAt;
@@ -85,7 +90,7 @@ export function SearchPanel({ search, pending, clockMs, drag, onTake, onTakeAll,
       aria-label={`Searching ${search.title}`}
       className={clsx(
         "toon-panel flex min-h-0 flex-col bg-[#1a2030] text-white",
-        fill ? "h-full w-auto shrink-0 p-2" : "max-h-[84vh] w-[min(92vw,22rem)] p-4",
+        fill ? "h-full w-auto shrink-0 p-2" : dock ? "pointer-events-auto max-h-[60%] w-full shrink-0 p-4" : "max-h-[84vh] w-[min(92vw,22rem)] p-4",
       )}
     >
       <header className={clsx("flex shrink-0 items-center", fill ? "h-11 gap-2" : "gap-3")}>
@@ -134,7 +139,7 @@ export function SearchPanel({ search, pending, clockMs, drag, onTake, onTakeAll,
       <div
         className={clsx(
           "grid min-h-0 content-start overflow-y-auto overscroll-contain",
-          fill ? "mt-2 flex-1 grid-cols-5 gap-1.5 pr-0.5" : "mt-4 grid-cols-4 gap-2.5",
+          fill ? "mt-2 flex-1 grid-cols-5 gap-1.5 pr-0.5" : clsx("mt-4 gap-2.5", dock ? "grid-cols-6" : "grid-cols-4"),
         )}
         role="list"
       >
@@ -165,7 +170,7 @@ export function SearchPanel({ search, pending, clockMs, drag, onTake, onTakeAll,
           );
         })}
         {search.loaded && search.total === 0 && (
-          <p className={clsx("font-body py-4 text-center text-sm text-white/55", fill ? "col-span-5" : "col-span-4")}>Empty.</p>
+          <p className={clsx("font-body py-4 text-center text-sm text-white/55", fill ? "col-span-5" : dock ? "col-span-6" : "col-span-4")}>Empty.</p>
         )}
         {!search.loaded &&
           Array.from({ length: 4 }, (_, i) => (

@@ -34,8 +34,10 @@ import { RECONNECT, fetchRejoinTicket, reconnectDelayMs, shouldAutoReconnect } f
 import { TutorialOverlay } from "./tutorial-overlay";
 import { useTouchMode } from "./use-touch-mode";
 import { RotateOverlay, usePortrait } from "./rotate-overlay";
+import { useBackTrap } from "./use-back-trap";
 import { reloadOnChunkError } from "@/lib/chunk-reload";
 import { keepLandscape } from "@/game/orientation";
+import { LEAVE_RAID_NOTE, backPressAction, dropInClockMs } from "@/lib/raid-screen";
 
 interface Props {
   ticket: JoinTicket;
@@ -50,6 +52,13 @@ interface Props {
   onRetry?: (exit: RoomExit) => void;
   /** Registered player (guests earn no XP): the HUD shows the extract XP timer. */
   earnsXp?: boolean;
+  /**
+   * The map's wipe on this device's clock (the join answer's wipeAt, lib/raid-screen.ts localWipeAt):
+   * the wipe pill counts down to it while "Dropping in…" runs. Missing = the pill waits for the map.
+   */
+  wipeAt?: number;
+  /** The result screen's "Play again": back to the menu, which presses PLAY for the player. */
+  onPlayAgain?: () => void;
 }
 
 const EMPTY_HUD: HudSnapshot = {
@@ -150,6 +159,8 @@ interface BattleCallbacks {
   onError: (exit: RoomExit) => void;
   /** S2C.JOINED arrived: the raider is on the map with this connection. */
   onJoined?: () => void;
+  /** The screen itself holds the mouse (the leave question): no fire, aim frozen. */
+  inputBlocked?: () => boolean;
 }
 
 /**
@@ -237,7 +248,7 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
         room: joined,
         onHud: cb.onHud,
         selfKey: () => selfKey,
-        isInputBlocked: () => overlays.some((o) => o.isInputBlocked?.() === true),
+        isInputBlocked: () => cb.inputBlocked?.() === true || overlays.some((o) => o.isInputBlocked?.() === true),
         panelActions: overlays.some((o) => o.panelActions)
           ? {
               toggleInventory: panel("toggleInventory"),
@@ -321,15 +332,24 @@ function parseMates(s: string): Array<{ key: string; name: string }> {
   });
 }
 
-export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry, earnsXp = true }: Props) {
+export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry, earnsXp = true, wipeAt, onPlayAgain }: Props) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sessionRef = useRef<{ dispose: () => void; renderer: () => GameRendererApi | null } | null>(null);
   /** Mounted (StrictMode-safe): a reconnect finishing after unmount does nothing. */
   const alive = useRef(true);
   const disposeTimerRef = useRef<number | undefined>(undefined);
   // The renderer pushes HUD snapshots ~30×/s into this store; React reads throttled slices of it
-  // (≤ 10 commits/s) instead of re-rendering the whole tree on every push.
-  const [hudStore] = useState(() => createHudStore(EMPTY_HUD));
+  // (≤ 10 commits/s) instead of re-rendering the whole tree on every push. Until its first push the
+  // map clock comes from the join answer's wipe, so the wipe pill never shows a whole map's 55:00.
+  const [hudStore] = useState(() =>
+    createHudStore(wipeAt ? { ...EMPTY_HUD, clockMs: dropInClockMs(wipeAt, Date.now()) } : EMPTY_HUD),
+  );
+  /** The renderer pushed its first HUD snapshot: the drop-in countdown below stops. */
+  const rendererHud = useRef(false);
+  /** The leave question (browser Back mid-raid) is open; the renderer's input reads it. */
+  const [leaveAsk, setLeaveAsk] = useState(false);
+  const leaveAskRef = useRef(false);
+  leaveAskRef.current = leaveAsk;
   const [err, setErr] = useState<RoomExit | null>(null);
   const [outcome, setOutcome] = useState<OutcomeMsg | null>(null);
   const [settlement, setSettlement] = useState<MatchSummaryMsg | null>(null);
@@ -381,7 +401,11 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
     };
     const callbacks = (t: JoinTicket, lastDrop: RoomExit | null): BattleCallbacks => ({
       hud: hudStore,
-      onHud: hudStore.push,
+      onHud: (s) => {
+        rendererHud.current = true;
+        hudStore.push(s);
+      },
+      inputBlocked: () => leaveAskRef.current,
       onOverlays: setOverlayNodes,
       onOutcome: (o) => {
         outcomeRef.current = o;
@@ -417,6 +441,16 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
     // The parent remounts this component (key) for a new battle; props never change in place.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // "Dropping in…": the wipe pill ticks down once a second until the renderer's snapshots take over.
+  useEffect(() => {
+    if (!wipeAt) return;
+    const id = window.setInterval(() => {
+      if (rendererHud.current) return window.clearInterval(id);
+      hudStore.push({ ...hudStore.getSnapshot(), clockMs: dropInClockMs(wipeAt, Date.now()) });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hudStore, wipeAt]);
 
   const { hasSelf, selfOut, selfExit, phase, enteredAtMs } = useHud(hudStore, screenSlice, shallowEqual);
   // The renderer keeps the same tally object until a kill lands, so identity is enough here.
@@ -460,6 +494,24 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
     !(after.replayPlaying && !disconnected) &&
     !replayDue &&
     !(watchingNow && !disconnected && phase !== "ended");
+
+  // Browser Back mid-raid: asks first while the raider is (about to be) on the map; with a result, a
+  // replay, spectating or a failed join on screen it is simply the way back to the lobby.
+  const atStake = !err && !outcome && !selfOut && !disconnected && phase !== "ended";
+  const atStakeRef = useRef(atStake);
+  atStakeRef.current = atStake;
+  const leaveRef = useRef(onLeave);
+  leaveRef.current = onLeave;
+  useBackTrap(() => {
+    const a = backPressAction(atStakeRef.current, leaveAskRef.current);
+    if (a === "leave") leaveRef.current();
+    else setLeaveAsk(a === "ask");
+  });
+  const stayInRaid = useCallback(() => setLeaveAsk(false), []);
+  // Died or got out while the question was up: it has no answer any more.
+  useEffect(() => {
+    if (!atStake) setLeaveAsk(false);
+  }, [atStake]);
 
   return (
     <div
@@ -544,6 +596,8 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
         />
       )}
 
+      {leaveAsk && atStake && <LeaveRaidDialog onStay={stayInRaid} onLeave={onLeave} />}
+
       {touch && portrait && <RotateOverlay />}
 
       <MatchOutcomeOverlay
@@ -566,7 +620,48 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
         killTally={killTally}
         enteredAtMs={enteredAtMs}
         onContinue={onLeave}
+        onPlayAgain={kick ? undefined : onPlayAgain}
       />
+    </div>
+  );
+}
+
+/**
+ * "Leave the raid?" after a browser Back mid-raid (useBackTrap), saying what leaving really does
+ * (LEAVE_RAID_NOTE). Stay is the default: focused, and Esc or a click outside means Stay.
+ */
+function LeaveRaidDialog({ onStay, onLeave }: { onStay: () => void; onLeave: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onStay();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onStay]);
+  return (
+    <div
+      className="absolute inset-0 z-[95] grid place-items-center bg-black/60 p-4 pl-[max(1rem,var(--safe-l))] pr-[max(1rem,var(--safe-r))]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="leave-raid-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onStay();
+      }}
+    >
+      <div className="toon-panel w-full max-w-md bg-[#161b28]/95 p-6 text-center animate-outcome-enter short:p-4">
+        <h2 id="leave-raid-title" className="toon-text text-3xl tracking-wide text-amber-300 short:text-2xl">
+          Leave the raid?
+        </h2>
+        <p className="font-body mt-3 text-base leading-relaxed text-white/75 short:mt-2 short:text-sm">{LEAVE_RAID_NOTE}</p>
+        <div className="mt-6 flex gap-3 short:mt-4">
+          <button type="button" onClick={onLeave} className="toon-btn-ghost min-h-12 flex-1 px-3 text-base tracking-wide">
+            Leave to lobby
+          </button>
+          <button type="button" onClick={onStay} autoFocus className="toon-btn min-h-12 flex-1 px-3 text-lg tracking-wide">
+            Stay
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

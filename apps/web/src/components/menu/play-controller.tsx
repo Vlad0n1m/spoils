@@ -8,6 +8,7 @@ import { flushDraft } from "@/lib/lobby/draft-flush";
 import { readArmedCycle, writeArmedCycle } from "@/lib/lobby/news-seen";
 import { classifyJoinFailure, derivePlayState, playAction, type PlayError } from "@/lib/lobby/play-state";
 import { autoRejoinStep } from "@/lib/lobby/reconnect";
+import { localWipeAt } from "@/lib/raid-screen";
 import type { WorldJoinErrorBody } from "@/lib/lobby/api-types";
 import { worldView } from "@/lib/lobby/world-clock";
 import { autoFollow } from "@/lib/social/menu";
@@ -20,6 +21,8 @@ export interface BattleStart {
   ticket: JoinTicket;
   roomId: string;
   cycle: number;
+  /** The map's wipe on this device's clock (the join answer's wipeAt): the "Dropping in…" wipe pill. */
+  wipeAt?: number;
 }
 
 /** A re-join the battle screen asked for (RoomExit "retry"): run the join after `delayMs`. */
@@ -162,7 +165,8 @@ export function PlayController({
         if (typeof st === "number") adoptServerTime(st);
         if (status >= 200 && status < 300 && isJoinResponse(body)) {
           setArmedCycle(null);
-          onBattle({ ticket: body.ticket, roomId: body.roomId, cycle: body.cycle });
+          const wipeAt = typeof body.wipeAt === "number" ? localWipeAt(body.wipeAt, body.serverTime, Date.now()) : undefined;
+          onBattle({ ticket: body.ticket, roomId: body.roomId, cycle: body.cycle, wipeAt });
           return;
         }
         const f = classifyJoinFailure(status, body as Partial<WorldJoinErrorBody> | null);
