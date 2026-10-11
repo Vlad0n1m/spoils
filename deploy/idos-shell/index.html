@@ -25,6 +25,17 @@
          main.tsx replaces it with its own cards and then the game. -->
     <div id="app"><div class="card"><div><h1>SPOILS</h1><div class="spinner" aria-hidden="true"></div><p role="status">Loading…</p></div></div></div>
     <noscript><div class="card"><div><h1>SPOILS</h1><p>SPOILS needs JavaScript. Turn it on and reload the page.</p></div></div></noscript>
+    <script>
+      // The entry module itself can fail (a cached page pointing at a chunk a re-upload removed, a
+      // dropped phone connection): then main.tsx never runs. Unless it cancels this (window.__spoilsBoot),
+      // the loader turns into a Try again card after 20 s instead of spinning forever.
+      window.__spoilsBoot = setTimeout(function () {
+        var app = document.getElementById("app");
+        if (!app) return;
+        app.innerHTML = '<div class="card"><div><h1>SPOILS</h1><p>The game didn\'t load. Check your connection and try again.</p><button class="primary" type="button">Try again</button></div></div>';
+        app.querySelector("button").onclick = function () { window.location.reload(); };
+      }, 20000);
+    </script>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>

@@ -35,6 +35,9 @@ function hasSavedSession(titleID: string): boolean {
   }
 }
 
+// The entry module runs: index.html's boot timeout (the entry chunk failed to load) is not needed.
+clearTimeout((window as { __spoilsBoot?: ReturnType<typeof setTimeout> }).__spoilsBoot);
+
 const app = document.getElementById("app")!;
 
 /** A full-screen card (index.html styles); `spinner` = the same loader index.html paints before JS. */
@@ -72,26 +75,44 @@ function fail(text: string, retry = false): void {
   inner.append(b);
 }
 
-/** iDos player → our session token. True when the API accepted the player. */
-async function signInToGame(client: IDosGamesClient, titleId: string): Promise<boolean> {
+/** What POST /api/idos/session answered: ok, or why not (status 0 = no answer at all). */
+type SignIn = { ok: true } | { ok: false; status: number; error?: string; retryAfterSec?: number };
+
+/** iDos player → our session token. */
+async function signInToGame(client: IDosGamesClient, titleId: string): Promise<SignIn> {
   const auth = client.auth.context;
-  if (!auth) return false;
+  if (!auth) return { ok: false, status: 401, error: "no_idos_session" };
   const res = await fetch(`${API_URL}/api/idos/session`, {
     method: "POST",
     credentials: "omit",
     headers: { "Content-Type": "application/json", Authorization: authorization() },
     body: JSON.stringify({ titleId, userId: auth.userID, ticket: auth.clientSessionTicket }),
   }).catch(() => null);
-  if (!res) return false;
+  if (!res) return { ok: false, status: 0 };
   const body = (await res.json().catch(() => null)) as { status?: string; token?: string; error?: string } | null;
   if (!res.ok) {
     console.warn("[idos] game sign-in refused:", res.status, body?.error);
     // A stale or foreign token: forget it, the next attempt starts a fresh session.
     if (res.status === 401) saveToken("");
-    return false;
+    const retry = Number(res.headers.get("Retry-After"));
+    return { ok: false, status: res.status, error: body?.error, ...(Number.isFinite(retry) && retry > 0 ? { retryAfterSec: retry } : {}) };
   }
   if (body?.token) saveToken(body.token);
-  return body?.status === "same" || !!body?.token;
+  return body?.status === "same" || !!body?.token ? { ok: true } : { ok: false, status: res.status, error: "no_token" };
+}
+
+/** The card's text for a refused game sign-in (FTUE audit F15/F16: never "check your connection" for a refusal). */
+function signInFailText(r: Extract<SignIn, { ok: false }>): string {
+  if (r.status === 0) return "Could not reach the game server. Check your connection.";
+  if (r.status === 429) {
+    const wait = r.retryAfterSec ? ` in ${r.retryAfterSec < 90 ? `${Math.ceil(r.retryAfterSec)} s` : `${Math.ceil(r.retryAfterSec / 60)} min`}` : " in a minute";
+    return `Too many sign-ins from your network. Try again${wait}.`;
+  }
+  if (r.error === "idos_unavailable") return "iDos Games sign-in is down right now. Try again shortly.";
+  if (r.error === "nickname_unavailable") return "We couldn't create your raider name. Try again.";
+  if (r.error === "wrong_title" || r.status === 404) return "This build is not set up for this iDos Games title.";
+  if (r.status === 401) return "Your iDos Games sign-in expired. Try again to sign in afresh.";
+  return `The game server refused the sign-in (error ${r.status}). Try again.`;
 }
 
 /** Inside idosgames.com's frame the wallet refuses (WALLET_USE_SITE_PANEL). */
@@ -162,10 +183,10 @@ async function main(): Promise<void> {
 
   const play = async (): Promise<void> => {
     card("SPOILS", "Loading…", true);
-    if (!(await signInToGame(client, titleID))) {
-      // One retry with a fresh token session (an expired token was just dropped).
-      if (!(await signInToGame(client, titleID))) return fail("Could not reach the game server. Check your connection.", true);
-    }
+    let signIn = await signInToGame(client, titleID);
+    // One retry: with a fresh token session (an expired token was just dropped), or after a lost answer.
+    if (!signIn.ok && (signIn.status === 401 || signIn.status === 0)) signIn = await signInToGame(client, titleID);
+    if (!signIn.ok) return fail(signInFailText(signIn), true);
     // For the lobby's "back to the menu" reloads (apps/web lib/play-url.ts).
     (window as { __SPOILS_PLAY_URL__?: string }).__SPOILS_PLAY_URL__ = playUrl();
     // The iDos session for the lobby's SPOILS shop (apps/web lib/idos/client-session.ts): it pays from
