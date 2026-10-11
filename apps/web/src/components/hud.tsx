@@ -1,10 +1,11 @@
 "use client";
 
 import { AudioSettingsButton } from "./audio-settings";
+import { useHudPanel } from "./use-hud-panel";
 import { useTouchMode } from "./use-touch-mode";
 import { touchIconSvg } from "@/game/touch-icons";
 import { hudSelectSlot } from "@/game/hud-commands";
-import { EXTRACT_PILL_MAX_W, EXTRACT_PILL_MAX_W_DESKTOP, MINIMAP_MARGIN, minimapSize } from "@/game/hud-layout";
+import { BAR_ARROW_PAD_PX, EXTRACT_PILL_MAX_W, EXTRACT_PILL_MAX_W_DESKTOP, MINIMAP_MARGIN, minimapSize } from "@/game/hud-layout";
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { BREAK_CHANCE_ON_DEATH, GRENADE, HEAL, WEAPONS, XP, itemDef, type WeaponId } from "@extract/shared";
@@ -19,6 +20,8 @@ const KILL_FEED_TTL_MS = 7_000;
 const KILL_FEED_MAX = 5;
 /** Boss toast ("BOSS EVENT · Foreman holds the Grain Elevator") stays this long. */
 const BOSS_TOAST_MS = 6_000;
+/** Desktop bottom bar's id in game/hud-panels.ts (touch: hudReservedRects' "bar" covers it). */
+const BAR_PANEL_ID = "hud-bottom-bar";
 /** New key: the panel is collapsed by default now, so an old stored "open" must not reopen it. */
 const HELP_STORAGE_KEY = "extract:hud-controls-open";
 
@@ -99,6 +102,10 @@ export const Hud = memo(function Hud({
   const mapOpen = useHud(store, mapOpenSlice) && touch;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const box = useBoxSize(rootRef);
+  // Desktop: the quest and party arrows and the damage wedges at the bottom edge keep out of the bar
+  // (E2E 12.10: "Marauder · 271 m" sat under the HP panel for a target due south).
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useHudPanel(BAR_PANEL_ID, barRef, inPlay && !touch, "", { padX: BAR_ARROW_PAD_PX, frame: () => rootRef.current?.offsetParent ?? null });
 
   return (
     // The safe-area box (the canvas under it is full-bleed): the same box as the touch-controls
@@ -135,6 +142,7 @@ export const Hud = memo(function Hud({
 
       {inPlay && (
         <div
+          ref={barRef}
           className={clsx(
             "absolute left-1/2 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-col items-center gap-2",
             touch ? "bottom-1 origin-bottom scale-[0.78]" : "bottom-3",

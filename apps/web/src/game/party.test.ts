@@ -4,6 +4,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { BAR_ARROW_PAD_PX } from "./hud-layout";
+import { HUD_PANEL_MARGIN_PX, hudPanelRects, panelRectIn, setHudPanel } from "./hud-panels";
 import { minimapMatePoint } from "./minimap";
 import { MATE_COLORS, MAX_MATES, PARTY_LERP_MS, PARTY_STALE_MS, PartyTracker, arrowInsets, arrowObstacles, edgeAnchor, mateLabel, parsePartyMsg } from "./party";
 
@@ -118,6 +120,24 @@ describe("party (client)", () => {
     // The side edges are free below the top row.
     const left = edgeAnchor(w, h, -3000, h / 2 + 26, ins, avoid);
     assert.ok(near(left.x, 26), `left (${left.x}, ${left.y})`);
+  });
+
+  it("desktop: an arrow toward a target due south slides out of the reported bottom bar, label room included", () => {
+    // E2E 12.10, 1440 × 900: "Marauder · 271 m" sat under the HP panel. The bar's client rect as hud.tsx reports it.
+    const w = 1440, h = 900;
+    const bar = { left: 352, top: 772, right: 1088, bottom: 888 };
+    setHudPanel("hud-bottom-bar", panelRectIn(bar, { left: 0, top: 0 }, BAR_ARROW_PAD_PX));
+    const ins = { left: 26, right: 26, top: 26, bottom: 30 };
+    const avoid = [...arrowObstacles(w, h, false), ...hudPanelRects()];
+    for (const sx of [w / 2, 520, 1000]) {
+      const a = edgeAnchor(w, h, sx, 9000, ins, avoid);
+      assert.ok(near(a.y, h - 30), `still on the bottom edge (${a.y})`);
+      const room = BAR_ARROW_PAD_PX + HUD_PANEL_MARGIN_PX;
+      assert.ok(a.x <= bar.left - room + 1e-6 || a.x >= bar.right + room - 1e-6, `beside the bar with room for the label (${a.x})`);
+    }
+    setHudPanel("hud-bottom-bar", null);
+    assert.equal(hudPanelRects().length, 0);
+    assert.ok(near(edgeAnchor(w, h, w / 2, 9000, ins, arrowObstacles(w, h, false)).x, w / 2), "no bar reported: straight below");
   });
 
   it("full-bleed canvas: the obstacles and the arrows keep to the safe area of a notched phone", () => {

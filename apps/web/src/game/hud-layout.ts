@@ -24,6 +24,14 @@ export const EXTRACT_PILL_MAX_W_DESKTOP = 300;
 /** …and the bottom of it on touch (top 12 px + 32 px tall). */
 export const EXTRACT_PILL_BOTTOM_TOUCH = 44;
 
+/**
+ * Desktop bottom bar as a HUD panel (hud-panels.ts): widened by this much each side (+ the panel
+ * margin), since an edge arrow sliding along the bottom edge carries its label centred near its tip:
+ * up to ≈ 70 px half-width ("Marked crate · 120 m") and up to 30 px further toward the screen centre
+ * (quest-marks.ts LABEL_PX), i.e. toward the bar.
+ */
+export const BAR_ARROW_PAD_PX = 84;
+
 /** Touch stick travel in CSS px for full deflection (touch-controls.ts). */
 export const STICK_RADIUS = 48;
 

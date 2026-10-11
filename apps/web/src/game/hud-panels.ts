@@ -1,8 +1,9 @@
 /**
  * DOM panels over the canvas that the canvas's edge markers keep out of: the off-screen arrows of party
  * mates (party.ts) and of the first-raid quest (quest-marks.ts), and the damage wedges (damage-edge.ts).
- * Today that is the first-raid quest panel (components/tutorial-overlay.tsx) on the left edge; the
- * minimap and the touch HUD bars are drawn by known rules (party.ts arrowObstacles) and need no report.
+ * Today that is the first-raid quest panel (components/tutorial-overlay.tsx) on the left edge and, on
+ * desktop, the bottom bar (components/hud.tsx); the minimap and the touch HUD bars are drawn by known
+ * rules (party.ts arrowObstacles) and need no report. Panels report through components/use-hud-panel.ts.
  *
  * A panel reports its rect (screen px of the canvas, margin included) while it is shown and null once
  * it is hidden; the systems re-read the list when `hudPanelsVersion()` changes, so a frame costs one
@@ -17,6 +18,15 @@ export const HUD_PANEL_MARGIN_PX = 16;
 const panels = new Map<string, ScreenRect>();
 let list: ScreenRect[] = [];
 let version = 0;
+
+/** Where a DOM element's client rect `r` sits in the canvas (`frame`: the client rect of the box the canvas fills), widened by `padX` left and right. */
+export function panelRectIn(
+  r: { left: number; top: number; right: number; bottom: number },
+  frame: { left: number; top: number },
+  padX = 0,
+): ScreenRect {
+  return { x0: r.left - frame.left - padX, y0: r.top - frame.top, x1: r.right - frame.left + padX, y1: r.bottom - frame.top };
+}
 
 /** Report panel `id`'s rect (canvas px, without the margin), or null when it is not on screen. */
 export function setHudPanel(id: string, r: ScreenRect | null): void {

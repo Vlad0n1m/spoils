@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { deepEqual, type HudStore } from "@/game/hud";
 import { STICK_RADIUS, stickRest } from "@/game/hud-layout";
-import { setHudPanel } from "@/game/hud-panels";
 import type { HudSnapshot } from "@/game/types";
 import { questSlice, type QuestLine, type QuestView } from "@/game/tutorial";
 import { playUi } from "@/game/audio/ui-sounds";
 import { freshKillFeedCount, useHud } from "./hud";
+import { useHudPanel } from "./use-hud-panel";
 
 /** The quest's red (quest-marks.ts QUEST_COLOR). */
 const QUEST_RED = "#ff4d4d";
@@ -20,31 +20,6 @@ const TOUCH_FEED_CLEAR = 2;
 const mapOpenSlice = (s: HudSnapshot) => s.mapOpen === true;
 
 /**
- * Reports the panel's rect (canvas px: the panel and the canvas share the battle screen's box) to the
- * canvas's edge markers (game/hud-panels.ts) while it is shown, again on every resize or `layout` change.
- */
-function useReportPanel(ref: RefObject<HTMLDivElement | null>, shown: boolean, layout: string): void {
-  useEffect(() => {
-    const el = ref.current;
-    if (!shown || !el) return;
-    const report = () => {
-      const box = (el.offsetParent ?? document.documentElement).getBoundingClientRect();
-      const r = el.getBoundingClientRect();
-      setHudPanel(PANEL_ID, { x0: r.left - box.left, y0: r.top - box.top, x1: r.right - box.left, y1: r.bottom - box.top });
-    };
-    report();
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(report);
-    ro?.observe(el);
-    window.addEventListener("resize", report);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", report);
-      setHudPanel(PANEL_ID, null);
-    };
-  }, [ref, shown, layout]);
-}
-
-/**
  * First-raid quest line (alpha, Vlad 11.10; tutorial.ts, shared first-raid.ts). Shown whenever the
  * server runs the chain for this raider (SelfState.quest): loot the crate in front of you → take
  * down a marauder (then search the body) → open the marked crates → extract, with a check per done
@@ -54,7 +29,7 @@ function useReportPanel(ref: RefObject<HTMLDivElement | null>, shown: boolean, l
  * under the kill feed; touch: smaller, left between the kill feed and the move stick, folded and moved
  * below the kill feed while that runs longer than TOUCH_FEED_CLEAR lines, and folded while the open
  * list would reach the move stick. The canvas's edge arrows and
- * damage wedges slide out of its rect (useReportPanel).
+ * damage wedges slide out of its rect (useHudPanel).
  */
 export function TutorialOverlay({ store, touch }: { store: HudStore; touch: boolean }) {
   const view = useHud(store, (s: HudSnapshot) => questSlice(s, touch), deepEqual);
@@ -72,7 +47,7 @@ export function TutorialOverlay({ store, touch }: { store: HudStore; touch: bool
   const stepRef = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const shown = !!view && !mapOpen;
-  useReportPanel(rootRef, shown, `${fold}:${crowded ? feed : 0}:${view?.step ?? ""}:${view?.lines.length ?? 0}`);
+  useHudPanel(PANEL_ID, rootRef, shown, `${fold}:${crowded ? feed : 0}:${view?.step ?? ""}:${view?.lines.length ?? 0}`);
 
   const fitKey = `${view?.step ?? ""}:${view?.hint ?? ""}:${view?.healTip ?? ""}`;
   useLayoutEffect(() => setCramped(false), [fitKey]);
