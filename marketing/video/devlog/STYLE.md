@@ -50,6 +50,30 @@ Review loop before the final render:
 3. Full render → contact sheet (ffmpeg tile, 1 frame per second) → score 1–10 on hook, readability on a phone, motion,
    variety, brand, sync. Fix the 3 worst points, re-render. Stop when everything is 8+ or after 3 rounds.
 
+## What the viral Claude-made videos do (Oct 2026) — follow it
+Sources: Lukas Margerie "How to Make Insane Motion Graphics With Opus 5.5" (youtu.be/747ZnEtsRbg), Chase AI "Claude Now Does
+Video" (youtu.be/rscb1DgJtNg), MoSidd "Vox-Style Motion Graphics with Claude Code" (youtu.be/7wuYBfE131U),
+RandomAI "Opus 5.5 Is INSANE at Motion Graphics" (youtu.be/OIAWkkSO4WY), github.com/howseen-ai/claude-motion-design.
+If you can, watch 2–3 of them (or read their descriptions/transcripts) before you start, and use the skill repo's
+pipeline as a reference (do not install it globally without asking).
+
+1. Director's brief first (BRIEF.md): purpose, audience, VO script, shot list with timings, which real asset each shot uses,
+   transitions. Only then code.
+2. Style reference: pick 2–3 frames from our published videos (videos/spoils-tiktok-02/renders/, videos/youtube-channel/)
+   as the look to match. Real assets only — never invent UI screens or fake app screenshots.
+3. Motion rules (anti-generic):
+   - no centered text on a plain gradient; every shot has a layered composition (background footage + card + type + accent);
+   - vary the layout every shot (left/right/top card, full-bleed zoom, split, counter) — never the same layout twice in a row;
+   - everything moves: no static frame longer than 0.6 s (slow push-in, parallax, drifting particles at minimum);
+   - springs with a slight overshoot for entrances; fast-in/slow-out for exits; motion blur on anything crossing > 200 px/frame;
+   - one focal point per moment; dim/blur everything else.
+4. Sync: cut on beats from the beat map; put the biggest visual hit on the music drop; time card entrances and highlights
+   to the VO words (word timestamps from the TTS or a forced aligner); SFX exactly on visual impacts and audio peaks.
+5. Phone readability: headlines ≥ 90 px, body ≥ 48 px, captions ≥ 64 px; max ~6 words on screen at once besides captions;
+   no text overlapping other text; contrast ≥ 4.5:1 over the blurred background.
+6. Critique loop (as the creators do): contact sheet → score 1–10 on hook, readability, motion, variety, brand, sync →
+   fix the 3 worst → re-render only those seconds. Be harsh: "would I stop scrolling for this?"
+
 ## Rules
 - Use only facts from FACTS.md. If a fact you want is not there, leave it out.
 - Never say "bots", never promise earnings, never show USD amounts as something the viewer will earn.
