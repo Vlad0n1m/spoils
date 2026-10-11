@@ -563,7 +563,9 @@ function MenuScreen({
                 {sessionKind === "user" && <SpoilsRewardsBanner className="w-full" onOpen={() => openQuests("today")} />}
                 {raided === true && <IdosCrossPlayCard className="w-full" />}
               </div>
-              <div className="flex min-w-0 shrink-0 flex-col gap-2">
+              {/* mt-auto: PLAY stays at the bottom of the column also when the cards box above is
+                  hidden (short screens) and nothing else fills the room. */}
+              <div className="mt-auto flex min-w-0 shrink-0 flex-col gap-2">
                 <PartyButton onInvite={() => openPanel("friends", "friends")} />
                 <div data-coach="play">
                   <PlayButton onFixInventory={() => openPanel("inventory", "loadout")} />
