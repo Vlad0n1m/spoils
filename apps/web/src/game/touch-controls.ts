@@ -28,13 +28,14 @@
 
 import { GRENADE, INPUT_DT_MS, ROLL } from "@extract/shared";
 import type { InputController, TouchAction } from "./input";
-import { EXTRACT_PILL_BOTTOM_TOUCH, EXTRACT_PILL_MAX_W, MINIMAP_MARGIN, minimapSize } from "./hud-layout";
+import { EXTRACT_PILL_BOTTOM_TOUCH, EXTRACT_PILL_MAX_W, MINIMAP_MARGIN, STICK_RADIUS, minimapSize, stickRest, thumbZone } from "./hud-layout";
+
+// The stick geometry lives in hud-layout.ts (pure, so the React HUD can keep clear of the sticks).
+export { STICK_RADIUS, stickRest, thumbZone };
 import { zoneToastY } from "./fullmap";
 import { bossBarY } from "./boss-hud";
 import { touchIconSvg } from "./touch-icons";
 
-/** Stick travel in CSS px for full deflection. */
-export const STICK_RADIUS = 48;
 /** Stick knob diameter (CSS px). */
 export const STICK_KNOB = 40;
 /** Aim stick: aims from this deflection (it never fires by itself: auto-fire.ts). */
@@ -197,33 +198,10 @@ export const CLUSTER_REACH = STICK_KEEP + 118;
 /** The top row sits this far under the minimap. */
 const TOP_ROW_GAP = 8;
 
-/**
- * Where the left thumb lands to start the floating move stick: the bottom-left corner. No button
- * may sit there, or a thumb that goes down to move taps a medkit instead.
- */
-export function thumbZone(w: number, h: number): { w: number; h: number } {
-  return { w: Math.round(Math.max(136, Math.min(200, 0.19 * w))), h: Math.round(Math.max(140, Math.min(210, 0.4 * h))) };
-}
-
 /** The touch HUD's transient top stack (wipe banner, boss toast) is drawn at this scale (hud.tsx). */
 export const TOUCH_TOP_SCALE = 0.8;
 /** The touch HUD's bottom bar (vitals, weapon cards, carry) is drawn at this scale (hud.tsx). */
 export const TOUCH_BAR_SCALE = 0.78;
-
-/**
- * Rest mark of each stick (mount px): the middle of its thumb corner, at least one stick radius plus
- * a margin from the screen edges. A stick sits here, faint and labelled, while no finger holds it.
- */
-export function stickRest(side: "left" | "right", w: number, h: number): { x: number; y: number } {
-  const tz = thumbZone(w, h);
-  const m = STICK_RADIUS + 14;
-  const x = Math.max(m, (side === "left" ? tz.w : AIM_CORNER * tz.w) / 2);
-  const y = Math.min(h - m, h - (side === "left" ? tz.h : AIM_CORNER * tz.h) / 2);
-  return { x: side === "left" ? x : w - x, y };
-}
-
-/** The aim stick rests deeper in its corner than the move stick, so the action cluster fits around it. */
-const AIM_CORNER = 0.8;
 
 /** The minimap's screen rect (minimap.ts: MINIMAP_MARGIN from the top-right corner). */
 export function minimapRect(w: number, h: number): Rect {

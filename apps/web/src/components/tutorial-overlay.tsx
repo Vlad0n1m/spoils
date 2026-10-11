@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import clsx from "clsx";
 import { deepEqual, type HudStore } from "@/game/hud";
+import { STICK_RADIUS, stickRest } from "@/game/hud-layout";
 import { setHudPanel } from "@/game/hud-panels";
 import type { HudSnapshot } from "@/game/types";
 import { questSlice, type QuestLine, type QuestView } from "@/game/tutorial";
@@ -51,7 +52,8 @@ function useReportPanel(ref: RefObject<HTMLDivElement | null>, shown: boolean, l
  * server's own event (a search, a kill), never on a click. Hidden while a search panel or the full
  * map is open. The header folds it down to the active step. Desktop: left,
  * under the kill feed; touch: smaller, left between the kill feed and the move stick, folded and moved
- * below the kill feed while that runs longer than TOUCH_FEED_CLEAR lines. The canvas's edge arrows and
+ * below the kill feed while that runs longer than TOUCH_FEED_CLEAR lines, and folded while the open
+ * list would reach the move stick. The canvas's edge arrows and
  * damage wedges slide out of its rect (useReportPanel).
  */
 export function TutorialOverlay({ store, touch }: { store: HudStore; touch: boolean }) {
@@ -62,12 +64,25 @@ export function TutorialOverlay({ store, touch }: { store: HudStore; touch: bool
   const feed = useHud(store, freshKillFeedCount);
   const crowded = touch && feed > TOUCH_FEED_CLEAR;
   const [folded, setFolded] = useState(false);
-  const fold = folded || crowded;
+  // Touch: a step with a long hint pushed the open list down over the move stick (an 412 px tall
+  // phone, the marauder step): then only the current step shows, measured anew for every step.
+  const [cramped, setCramped] = useState(false);
+  const fold = folded || crowded || cramped;
   const [flash, setFlash] = useState(false);
   const stepRef = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const shown = !!view && !mapOpen;
   useReportPanel(rootRef, shown, `${fold}:${crowded ? feed : 0}:${view?.step ?? ""}:${view?.lines.length ?? 0}`);
+
+  const fitKey = `${view?.step ?? ""}:${view?.hint ?? ""}:${view?.healTip ?? ""}`;
+  useLayoutEffect(() => setCramped(false), [fitKey]);
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!touch || !el || folded || crowded || cramped) return;
+    const box = (el.offsetParent ?? document.documentElement).getBoundingClientRect();
+    const stickTop = stickRest("left", box.width, box.height).y - STICK_RADIUS;
+    if (el.getBoundingClientRect().bottom - box.top > stickTop - 4) setCramped(true);
+  });
 
   // A step done: a short green flash and a click.
   useEffect(() => {
