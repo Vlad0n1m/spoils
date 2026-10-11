@@ -23,6 +23,12 @@ export interface InputSample {
   roll?: boolean;
   /** Quiet walk held (Shift). */
   walk?: boolean;
+  /**
+   * Match clock (BattleState.clockMs) of the world the client draws while sampling this input: the
+   * interpolated time of the remote bodies it aims at. The server rewinds NPCs to it for this
+   * input's bullets (game-server lag-comp.ts), so a shot hits the marauder where the shooter saw it.
+   */
+  vt?: number;
 }
 
 /** Clamp a raw (possibly malicious) input into valid ranges. Returns null if unusable. */
@@ -36,7 +42,7 @@ export function sanitizeInput(raw: unknown): InputSample | null {
   const aim = num(r.aim);
   if (seq === null || mx === null || my === null || aim === null) return null;
   if (!Number.isInteger(seq) || seq < 0 || seq > 2 ** 31) return null;
-  return {
+  const out: InputSample = {
     seq,
     mx: Math.max(-1, Math.min(1, mx)),
     my: Math.max(-1, Math.min(1, my)),
@@ -45,6 +51,10 @@ export function sanitizeInput(raw: unknown): InputSample | null {
     roll: r.roll === true,
     walk: r.walk === true,
   };
+  // The view clock is only a hint: the server bounds the rewind it allows (lag-comp.ts).
+  const vt = num(r.vt);
+  if (vt !== null && vt >= 0) out.vt = vt;
+  return out;
 }
 
 /**

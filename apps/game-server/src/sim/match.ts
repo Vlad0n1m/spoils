@@ -106,6 +106,7 @@ import { AoiSystem } from "./aoi.js";
 import { Disclosure } from "./disclosure.js";
 import { fixActive, giveFreeKit, moveOwn, removeForDrop, syncPublic, takeOpToken } from "./bag.js";
 import { stepBullets, tryFire } from "./combat.js";
+import { recordTrail, rewindFor } from "./lag-comp.js";
 import { hasLiveGrenade, stepGrenades, throwGrenade, type LiveGrenade, type ThrowRefusal } from "./grenade.js";
 import { ContainerSystem, closeSearch, invTakeAllOp, invTakeOp, stepSearches } from "./containers.js";
 import { envNow, initEnvironment, type EnvRuntime } from "./environment.js";
@@ -1131,6 +1132,8 @@ export class Match {
     for (const rt of this.ordered) {
       rt.vx = dt > 0 ? ((rt.pub.x - rt.prevX) * 1000) / dt : 0;
       rt.vy = dt > 0 ? ((rt.pub.y - rt.prevY) * 1000) / dt : 0;
+      // Lag compensation: the positions this tick's patch shows, for human bullets later on.
+      if (rt.isNpc && rt.pub.alive) recordTrail(rt, this.clock);
     }
     this.disclosure.step();
     this.vision.update(this);
@@ -1235,6 +1238,8 @@ export class Match {
       if (s.walking !== walking) s.walking = walking;
       p.aim = input.aim;
       followAim(rt, input.aim);
+      // How far back this input's client drew the NPCs it aims at (its bullets meet them there).
+      rt.rewindMs = rewindFor(this.clock, input.vt);
       if (input.fire && !rt.triggerHeld) {
         rt.pressPending = true;
         rt.pressAt = this.clock;
@@ -1490,6 +1495,8 @@ function newRuntime(
     prevY: p.y,
     vx: 0,
     vy: 0,
+    trail: null,
+    rewindMs: 0,
     stepAcc: 0,
     stepRunAcc: 0,
     viewAim: p.aim,

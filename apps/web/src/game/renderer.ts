@@ -99,7 +99,7 @@ import { Minimap, type MinimapExtract } from "./minimap";
 import { safeInsets } from "./safe-area";
 import { PartyTracker, type PartyMateView } from "./party";
 import { AimAssist, isPartyMate, type AimAssistCandidate } from "./auto-fire";
-import { canStartHeal, decayFactor, inputCancelsHeal, moveFnFor, Predictor, readServerMove } from "./prediction";
+import { canStartHeal, decayFactor, inputCancelsHeal, moveFnFor, Predictor, readServerMove, ViewClock } from "./prediction";
 import { DelayQueue, shotCentre } from "./shots";
 import type { CameraView, GameContext, GameLayers, GameSystem, SystemCommand } from "./systems";
 import { SYSTEM_FACTORIES } from "./systems-registry";
@@ -324,6 +324,8 @@ export class GameRenderer implements GameRendererApi {
   // Clock estimate between patches (SERVER_TICK_HZ).
   private clockBase = 0;
   private clockBaseAt = 0;
+  /** Match clock of the remote bodies drawn at a render time (InputSample.vt: lag compensation). */
+  private readonly viewClock = new ViewClock();
 
   // Environment (deterministic from the state: no per-tick sync).
   private envCfg: EnvConfig | null = null;
@@ -1009,6 +1011,8 @@ export class GameRenderer implements GameRendererApi {
       this.clockBase = state.clockMs;
       this.clockBaseAt = now;
     }
+    // Same receive timeline as the players' interpolation buffers below.
+    this.viewClock.push(now, state.clockMs);
 
     state.players.forEach((p, id) => {
       const t = this.players.get(id);
@@ -1974,6 +1978,10 @@ export class GameRenderer implements GameRendererApi {
     const sample: InputSample = { seq, mx, my, aim: this.aim, fire };
     if (roll) sample.roll = true;
     if (walk) sample.walk = true;
+    // The clock of the world we aim at (others are drawn INTERP_DELAY_MS late): the server tests
+    // this input's bullets against NPCs where we drew them (game-server lag-comp.ts).
+    const vt = this.viewClock.at(performance.now() - INTERP_DELAY_MS);
+    if (vt !== null) sample.vt = vt;
     if (!this.send(C2S.INPUT, sample)) return false;
     if (!early) {
       this.prevPredX = p.x;

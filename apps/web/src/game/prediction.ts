@@ -509,6 +509,55 @@ export class SnapshotBuffer {
   }
 }
 
+/**
+ * The match clock of the world drawn at a render time: every patch's BattleState.clockMs on the
+ * same local receive timeline as SnapshotBuffer (pushed with the same `t`), sampled the same way
+ * (linear, held at both ends). Inputs carry it as InputSample.vt, so the server tests our bullets
+ * against NPCs where we drew them (game-server lag-comp.ts).
+ */
+export class ViewClock {
+  private buf: Array<{ t: number; clock: number }> = [];
+
+  push(t: number, clock: number): void {
+    const last = this.buf[this.buf.length - 1];
+    if (last) {
+      if (clock === last.clock) return;
+      if (clock < last.clock) {
+        // A clock that went back (a new map, another room) starts a new timeline.
+        this.buf.length = 0;
+      } else if (t <= last.t) {
+        // Two patches decoded within the same millisecond: keep the newest clock only.
+        last.clock = clock;
+        return;
+      }
+    }
+    this.buf.push({ t, clock });
+    const cutoff = t - SNAPSHOT_HISTORY_MS;
+    let drop = 0;
+    while (drop < this.buf.length - 2 && this.buf[drop + 1]!.t < cutoff) drop++;
+    if (drop > 0) this.buf.splice(0, drop);
+  }
+
+  clear(): void {
+    this.buf.length = 0;
+  }
+
+  /** Match clock (whole ms) of what is drawn at renderT; null before the first patch. */
+  at(renderT: number): number | null {
+    const n = this.buf.length;
+    if (n === 0) return null;
+    const first = this.buf[0]!;
+    if (n === 1 || renderT <= first.t) return first.clock;
+    const last = this.buf[n - 1]!;
+    if (renderT >= last.t) return last.clock;
+    let i = n - 2;
+    while (i > 0 && this.buf[i]!.t > renderT) i--;
+    const a = this.buf[i]!;
+    const b = this.buf[i + 1]!;
+    return Math.round(a.clock + ((b.clock - a.clock) * (renderT - a.t)) / Math.max(1e-6, b.t - a.t));
+  }
+}
+
 /** Interpolate along the shortest arc so aim does not spin the long way round at ±π. */
 export function lerpAngle(a: number, b: number, k: number): number {
   let d = (b - a) % (Math.PI * 2);

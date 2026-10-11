@@ -9,6 +9,9 @@
  * Party (shared party.ts, PARTY.FRIENDLY_FIRE = false): a bullet passes through its shooter's party
  * mates exactly as NPC bullets pass through NPCs (no hit, no damage, no hit marker, it flies on to
  * whoever stands behind), and damagePlayer refuses any mate-on-mate damage as a backstop.
+ *
+ * Lag compensation (lag-comp.ts): a human's bullets meet NPCs where the shooter's client drew them
+ * (InputSample.vt, at most LAG_COMP.MAX_REWIND_MS back); raiders are always tested where they are.
  */
 
 import {
@@ -33,6 +36,7 @@ import { cancelHeal, startReload } from "./actions.js";
 import { activeWeapon, ammoCount, syncPublic, weaponDefOf } from "./bag.js";
 import { closeSearch } from "./containers.js";
 import { killPlayer } from "./death.js";
+import { trailPos } from "./lag-comp.js";
 import { recordHit } from "./recap.js";
 import { toPlain } from "./items.js";
 import type { Match } from "./match.js";
@@ -107,6 +111,7 @@ export function tryFire(m: Match, rt: PlayerRuntime): void {
       remaining: def.range,
       damage,
       rarity: Math.max(0, Math.min(3, w.rarity)),
+      rewindMs: rt.isNpc ? 0 : rt.rewindMs,
     });
   }
   m.emit({
@@ -126,6 +131,9 @@ export function tryFire(m: Match, rt: PlayerRuntime): void {
 
   if (w.mag <= 0 && ammoCount(rt, def.ammo) > 0) startReload(m, rt);
 }
+
+/** Scratch for trailPos (stepBullets allocates nothing per pellet). */
+const drawn = { x: 0, y: 0 };
 
 export function stepBullets(m: Match, dtMs: number): void {
   const R = PLAYER.RADIUS;
@@ -147,7 +155,9 @@ export function stepBullets(m: Match, dtMs: number): void {
       if (!rt.pub.alive || rt === b.owner || (npcShot && rt.isNpc) || rt.shelterUntil >= 0) continue;
       // Party mates are transparent to each other's bullets (PARTY.FRIENDLY_FIRE = false).
       if (party && partyMates(party, rt.partyId)) continue;
-      const t = segmentCircleT(b.x, b.y, sx, sy, rt.pub.x, rt.pub.y, R);
+      // Lag compensation (lag-comp.ts): an NPC is where the shooter's client drew it.
+      const at = b.rewindMs > 0 && rt.isNpc ? trailPos(rt, m.clock - b.rewindMs, m.clock, drawn) : rt.pub;
+      const t = segmentCircleT(b.x, b.y, sx, sy, at.x, at.y, R);
       if (t < hitT) { hitT = t; hit = rt; }
     }
 
