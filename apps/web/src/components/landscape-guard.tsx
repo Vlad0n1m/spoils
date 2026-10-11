@@ -1,20 +1,23 @@
 "use client";
 
 import { useEffect } from "react";
-import { keepLandscape, lockLandscape } from "@/game/orientation";
+import { usePathname } from "next/navigation";
+import { keepLandscape, landscapeRequired, lockLandscape, releaseLandscape } from "@/game/orientation";
 import { reloadOnChunkError } from "@/lib/chunk-reload";
 import { RotateOverlay, usePortrait } from "./rotate-overlay";
 import { useTouchMode } from "./use-touch-mode";
 
 /**
- * App-wide landscape on phones (lobby, menus and raid alike): asks for the landscape lock, and on the
- * first tap of a browser tab (not the installed app) goes fullscreen, where Android Chrome honours the
- * lock. A phone held upright anyway gets the "rotate your phone" cover over everything. Also reloads
- * once when a lazy chunk from a previous deploy is gone.
+ * Landscape on phones in the game only (/play: lobby, menus and raid alike; landscapeRequired): there
+ * it asks for the landscape lock, and on the first tap of a browser tab (not the installed app) goes
+ * fullscreen, where Android Chrome honours the lock; a phone held upright anyway gets the "rotate your
+ * phone" cover over everything. Every other page reads in portrait (Vlad 11.10), and leaving the game
+ * drops the lock. App-wide, it also reloads once when a lazy chunk from a previous deploy is gone.
  */
 export function LandscapeGuard() {
   const touch = useTouchMode();
   const portrait = usePortrait();
+  const game = landscapeRequired(usePathname());
 
   useEffect(() => {
     const onRejection = (e: PromiseRejectionEvent) => {
@@ -32,8 +35,12 @@ export function LandscapeGuard() {
   }, []);
 
   useEffect(() => {
-    if (!touch) return;
-    const stop = keepLandscape();
+    if (!touch || !game) return;
+    const stopLock = keepLandscape();
+    const stop = () => {
+      stopLock();
+      releaseLandscape();
+    };
     const standalone = window.matchMedia?.("(display-mode: fullscreen), (display-mode: standalone)").matches ?? false;
     if (standalone) return stop;
     const goFullscreen = () => {
@@ -46,7 +53,7 @@ export function LandscapeGuard() {
       stop();
       window.removeEventListener("pointerup", goFullscreen);
     };
-  }, [touch]);
+  }, [touch, game]);
 
-  return touch && portrait ? <RotateOverlay fixed /> : null;
+  return touch && game && portrait ? <RotateOverlay fixed /> : null;
 }
