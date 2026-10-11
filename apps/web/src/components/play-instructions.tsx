@@ -50,7 +50,7 @@ const STEPS: { title: string; body: string; icon: string }[] = [
   {
     title: "Locals",
     icon: "/sprites/boss.png",
-    body: `Everyone else on the map is a real player — up to ${WORLD.CAPACITY} at once, and nobody fills empty seats. The rest are NPCs: marauder squads hold the towns and road camps. Bosses are events: about one map in three, announced in the lobby, holding their spot with guards. NPCs fight whoever comes close and drop scarce loot; they never loot or extract.`,
+    body: `Everyone else on the map is a real player — up to ${WORLD.CAPACITY} at once, and nobody fills empty seats. The rest are NPCs: marauder squads hold the towns and road camps. Bosses are events: about one map in three, announced in the lobby, holding their spot with guards. NPCs fight whoever comes close; every marauder or guard you search carries rounds for its gun, sometimes a bandage or more. They never loot or extract.`,
   },
   {
     title: "Carry",

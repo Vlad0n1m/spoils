@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { CONSUMABLES_CR, EQUIP_KEYS, FREE_KIT, POCKET_SLOTS, ammoDefOf, itemDef, type ConsumableId, type LoadoutEntry } from "@extract/shared";
+import { BREAK_CHANCE_ON_DEATH, CONSUMABLES_CR, EQUIP_KEYS, FREE_KIT, POCKET_SLOTS, ammoDefOf, itemDef, type ConsumableId, type LoadoutEntry } from "@extract/shared";
 import type { StashResponse } from "@/lib/lobby/api-types";
 import {
   LOADOUT_ERR_TEXT,
@@ -337,7 +337,7 @@ export function LoadoutBoard({
           {" — "}
           {entries.length === 0
             ? `basic kit: a pistol, ${FREE_KIT.AMMO_LIGHT} light ammo and a bandage, can't be lost.`
-            : "die and each item has a 50% chance to break; extract to keep everything."}
+            : `die and each item has a ${Math.round(BREAK_CHANCE_ON_DEATH * 100)}% chance to break; extract to keep everything.`}
         </span>
       </p>
       <div className="flex gap-2">

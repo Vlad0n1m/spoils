@@ -295,8 +295,11 @@ export const ROLL = {
   BUFFER_SAMPLES: 6,
 } as const;
 
-/** On death every non-free unique breaks with this chance (decided by Vlad, 50%). */
-export const BREAK_CHANCE_ON_DEATH = 0.5;
+/**
+ * On death every non-free unique breaks with this chance (decided by Vlad, 50%; FTUE 11.10: 20%, so
+ * dying costs less of what a raider brought). NPCs never roll it (NPC.NO_BREAK).
+ */
+export const BREAK_CHANCE_ON_DEATH = 0.2;
 
 /**
  * Heals are channels: all HP lands when the channel completes (SelfState.healUntil). Firing,
@@ -315,7 +318,11 @@ export const HEAL = {
  */
 export const FREE_KIT = {
   WEAPON: "pistol",
-  AMMO_LIGHT: 36,
+  /**
+   * FTUE (11.10): 36 → 60 (one full stack, five magazines): 4 of 17 new players killed in their
+   * first raid had fired every round. FREE: never extracted, never in a corpse.
+   */
+  AMMO_LIGHT: 60,
   BANDAGES: 1,
   /**
    * v5 review: junk extracted from a live raid entered with no unique at all (the free kit) autosells

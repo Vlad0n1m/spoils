@@ -38,7 +38,7 @@ test("standing in an open extract for the channel time extracts with everything 
   assert.deepEqual(out.msg.extracted.filter((r) => r.uid).map((r) => r.uid).sort(), [arm, uid].sort());
   assert.deepEqual(out.msg.extracted.find((r) => r.uid === arm), { uid: arm, def: "armor_2", qty: 1, rarity: 1, dur: 40 });
   // FREE kit never leaves; junk does and is priced in the receipt.
-  assert.ok(out.msg.extracted.every((r) => r.def !== "pistol" && r.def !== "bandage"));
+  assert.ok(out.msg.extracted.every((r) => r.def !== "pistol" && r.def !== "bandage" && r.def !== "ammo_light"), "nor its FREE_KIT.AMMO_LIGHT rounds");
   assert.equal(out.msg.credits, 1000);
   assert.deepEqual(out.msg.sold, [{ def: "junk_goldchain", qty: 1, cr: 1000 }]);
   assert.equal(out.msg.lost.length, 0);
