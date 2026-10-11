@@ -247,13 +247,15 @@ test("the crates' uniques belong to their first raider: picked up and extracted 
   assert.deepEqual(m.ledgerGaps(), []);
 });
 
-test("target: a lone low-tier marauder beats a nearer squad and a nearer higher tier; one killed by someone else is replaced; none left skips to the crates", () => {
+test("target: a lone low-tier marauder beats a much nearer squad and a nearer higher tier; one killed by someone else is replaced; none left skips to the crates", () => {
   const { m, wall } = arena({
     spawns: [{ x: 800, y: 2400, side: 0 }],
     posts: [
       testPost(0, 1700, 2400, { size: [3, 3] }),
       testPost(1, 2600, 2400),
       testPost(2, 1500, 1500, { tier: 3, kind: "poi" }),
+      // A pair four times nearer than the lone one still loses: a fresh raider does not survive a pair.
+      testPost(3, 1250, 2700, { size: [2, 2] }),
     ],
   });
   const rt = enter(m, "newbie", { tutorial: true });
