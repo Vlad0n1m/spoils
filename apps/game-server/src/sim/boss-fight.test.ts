@@ -65,13 +65,15 @@ function fight(kind: BossKind, o: Parameters<typeof arena>[1] = {}): Fight {
   return { m, wall, boss };
 }
 
-/** A human out of their peace window, standing at (x, y), unkillable for the test. */
+/** A human out of their peace window, standing at (x, y) facing east, unkillable for the test. */
 function raider(m: Match, id: string, x: number, y: number, partyId = ""): PlayerRuntime {
   const rt = enter(m, id);
   rt.enteredAtMs = -NPC.PEACE_MS - 1;
   rt.partyId = partyId;
   rt.pub.x = x;
   rt.pub.y = y;
+  // An entry faces into the map from its spawn spot; these arenas are laid out for an east-facing raider.
+  rt.pub.aim = 0;
   return rt;
 }
 
