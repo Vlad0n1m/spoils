@@ -19,6 +19,7 @@ import { createIntroSystem } from "./intro";
 import { createPartySystem } from "./party";
 import { SoundVizSystem } from "./sound-viz";
 import { createWorldEventsSystem } from "./world-events";
+import { createWildlifeSystem } from "./world-fx-wildlife";
 import { createObjectivesSystem } from "./objectives";
 import type { SystemFactory } from "./systems";
 
@@ -30,8 +31,10 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   // Weapons v2: hand grenades in flight, warning rings, the touch throw preview (worldFx) and the
   // explosions (worldTop).
   () => createGrenadeSystem(),
-  // Pollen / motes by day, fireflies at night, leaves near forest (worldTop).
+  // Pollen / motes by day, fireflies at night, leaves near forest, butterflies over meadows (worldTop).
   () => createAmbientSystem(),
+  // Birds flushing out of trees at shots, booms and our own running past (worldTop + wing sound).
+  () => createWildlifeSystem(),
   // Look-ahead, recoil kick, close-shot shake; the renderer reads its CameraRig. Draws nothing.
   () => createCameraSystem(),
   // Low-HP heartbeat vignette, screen layer, under every indicator.
