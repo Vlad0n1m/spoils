@@ -9,7 +9,8 @@
  * - Phone: a reticle on the aim line of the right stick at the effective aim distance (the active
  *   weapon's range, kept on screen), with a faint line from the player. It lives in the screen
  *   layer above the fog (UI, always visible) and fades out when the stick is released. It turns red
- *   while the aim line is on an enemy, i.e. while auto-fire shoots (auto-fire.ts).
+ *   while the aim line is on an enemy, i.e. while auto-fire shoots (auto-fire.ts), and corner
+ *   brackets pop onto the enemy the aim assist pulls the aim toward.
  */
 
 import { Container, Graphics } from "pixi.js";
@@ -51,6 +52,13 @@ export const TOUCH_CROSSHAIR = {
   LINE_ALPHA: 0.35,
   /** Reticle + line tint while auto-fire is locked on an enemy (auto-fire.ts). */
   LOCK_TINT: 0xff3b3b,
+  /** Aim assist target brackets: half-size and arm length (px), pop-in time and start scale. */
+  LOCK_BOX_PX: 24,
+  LOCK_ARM_PX: 9,
+  LOCK_POP_MS: 140,
+  LOCK_POP_SCALE: 1.6,
+  /** Bracket alpha while the assist pulls but the line is not on the body yet. */
+  LOCK_PULL_ALPHA: 0.55,
 } as const;
 
 /**
@@ -130,6 +138,12 @@ export function touchCrosshairDistance(
   return Math.max(TOUCH_CROSSHAIR.MIN_PX, Math.min(range, edge));
 }
 
+/** Scale of the assist target brackets `ageMs` after they appeared: shrink onto the target, ease-out. */
+export function lockMarkScale(ageMs: number): number {
+  const k = Math.max(0, Math.min(1, ageMs / TOUCH_CROSSHAIR.LOCK_POP_MS));
+  return 1 + (TOUCH_CROSSHAIR.LOCK_POP_SCALE - 1) * (1 - k) * (1 - k);
+}
+
 /** Alpha one frame later: up fast while the stick aims, down slower once released. */
 export function crosshairAlpha(prev: number, show: boolean, dtMs: number): number {
   const tau = show ? TOUCH_CROSSHAIR.FADE_IN_MS : TOUCH_CROSSHAIR.FADE_OUT_MS;
@@ -144,6 +158,9 @@ export class TouchCrosshair {
   readonly root = new Container();
   private readonly line = new Graphics();
   private readonly reticle = new Graphics();
+  /** Corner brackets on the aim assist's target. */
+  private readonly lockMark = new Graphics();
+  private lockAge = 0;
   private alpha = 0;
   private angle = 0;
   private dist: number = TOUCH_CROSSHAIR.MIN_PX;
@@ -160,17 +177,38 @@ export class TouchCrosshair {
       r.moveTo(dx * 8, dy * 8).lineTo(dx * 19, dy * 19).stroke({ width: 2, color: 0xffffff });
     }
     r.circle(0, 0, 2).fill(0xffffff);
-    this.root.addChild(this.line, this.reticle);
+    const m = this.lockMark;
+    const H = TOUCH_CROSSHAIR.LOCK_BOX_PX;
+    const L = TOUCH_CROSSHAIR.LOCK_ARM_PX;
+    for (const [width, color, alpha] of [[5, 0x000000, 0.6], [2.5, 0xffffff, 1]] as const) {
+      for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+        m.moveTo(dx * H, dy * (H - L)).lineTo(dx * H, dy * H).lineTo(dx * (H - L), dy * H).stroke({ width, color, alpha, cap: "round", join: "round" });
+      }
+    }
+    m.tint = TOUCH_CROSSHAIR.LOCK_TINT;
+    m.visible = false;
+    this.root.addChild(this.line, this.reticle, this.lockMark);
     this.root.eventMode = "none";
     this.root.interactiveChildren = false;
     this.root.visible = false;
   }
 
   /**
-   * Per frame. `show` while the aim stick aims, `locked` while auto-fire is on a target (red); the last angle / distance are kept while it fades
-   * out (following the player). Returns the reticle's screen position, or null when hidden.
+   * Per frame. `show` while the aim stick aims, `locked` while auto-fire is on a target (red),
+   * `lockAt` = screen position of the aim assist's target (brackets), null = none; the last angle /
+   * distance are kept while it fades out (following the player). Returns the reticle's screen
+   * position, or null when hidden.
    */
-  update(dtMs: number, show: boolean, sx: number, sy: number, angle: number, distPx: number, locked = false): { x: number; y: number } | null {
+  update(
+    dtMs: number,
+    show: boolean,
+    sx: number,
+    sy: number,
+    angle: number,
+    distPx: number,
+    locked = false,
+    lockAt: { x: number; y: number } | null = null,
+  ): { x: number; y: number } | null {
     const tint = locked ? TOUCH_CROSSHAIR.LOCK_TINT : 0xffffff;
     if (this.reticle.tint !== tint) {
       this.reticle.tint = tint;
@@ -181,6 +219,14 @@ export class TouchCrosshair {
       this.dist = distPx;
     }
     this.alpha = crosshairAlpha(this.alpha, show, dtMs);
+    const m = this.lockMark;
+    if (show && lockAt) {
+      this.lockAge = m.visible ? this.lockAge + Math.max(0, dtMs) : 0;
+      m.visible = true;
+      m.position.set(lockAt.x, lockAt.y);
+      m.scale.set(lockMarkScale(this.lockAge));
+      m.alpha = locked ? 1 : TOUCH_CROSSHAIR.LOCK_PULL_ALPHA;
+    } else m.visible = false;
     this.root.visible = this.alpha > 0;
     if (!this.root.visible) return null;
     this.root.alpha = this.alpha;

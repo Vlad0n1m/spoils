@@ -1207,7 +1207,7 @@ function ControlsHelp({ onLeave }: { onLeave: () => void }) {
 
 const TOUCH_CONTROLS: Array<[string, string]> = [
   ["Left stick", "Move · push less to walk quietly"],
-  ["Right stick", "Aim · fires by itself while the aim is on an enemy (red reticle)"],
+  ["Right stick", "Aim near an enemy · the aim locks on and fires by itself (red reticle)"],
   ["Roll · hand", "Dodge roll · search / pick up"],
   ["Reload", "Reload"],
   ["Weapon cards (bottom)", "Tap a weapon to draw it"],

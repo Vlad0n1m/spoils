@@ -8,9 +8,10 @@
  * T take all, M full map, Esc close.
  *
  * Phones (touch-controls.ts): an analog move stick (part deflection = quiet walk), an aim stick
- * that only aims, and buttons that go through press(). Firing is automatic (auto-fire.ts): while
- * the aim stick is held and the renderer's setTouchAutoFire check says the aim line is on an enemy,
- * the touch trigger is pulled. While those sticks are
+ * that only aims, and buttons that go through press(). Aiming is assisted and firing automatic
+ * (auto-fire.ts): while the aim stick is held, the renderer's setTouchAutoFire resolver turns the
+ * stick's angle into the aim that is sent (pulled toward an enemy near the line) and says whether
+ * that aim line is on an enemy, which pulls the touch trigger. While those sticks are
  * mounted (setTouchSticks), finger pointer events on the canvas never aim or fire; without them (a
  * touch laptop whose primary pointer is a mouse or trackpad) a finger aims and fires like the mouse.
  *
@@ -49,6 +50,14 @@ export interface InputActions {
 
 /** Touch buttons (touch-controls.ts), dispatched by InputController.press(). */
 export type TouchAction = "roll" | "interact" | "reload" | "swap" | "bandage" | "medkit" | "grenade" | "inventory" | "map";
+
+/** The held aim stick resolved (auto-fire.ts AimAssist): the aim to send and the auto-fire trigger. */
+export interface TouchAim {
+  /** The stick's angle pulled toward the assist target (radians). */
+  aim: number;
+  /** The line along `aim` is on an enemy: pull the trigger. */
+  fire: boolean;
+}
 
 /** A grenade throw: direction (radians) and 0..1 of the throw range (shared grenadeThrowPx). */
 export interface GrenadeAim {
@@ -122,8 +131,8 @@ export class InputController {
   /** Touch twin-stick (touch-controls.ts): analog move vector, aim direction, trigger. */
   private touchMove: { x: number; y: number } | null = null;
   private touchAim: number | null = null;
-  /** Phones: whether the aim line along an angle is on an enemy right now (auto-fire.ts), null = never fire. */
-  private autoFire: ((angle: number) => boolean) | null = null;
+  /** Phones: the aim stick's angle → assisted aim + auto-fire trigger (auto-fire.ts), null = bare stick, never fire. */
+  private autoFire: ((stick: number) => TouchAim) | null = null;
   /**
    * Semi-auto weapons fire on a press, so a held fire stick re-presses every this many ms
    * (the weapon's fire interval; 0 = automatic weapon, the trigger is simply held).
@@ -214,14 +223,14 @@ export class InputController {
   }
 
   /**
-   * The touch trigger for one sample: pulled while the aim stick is held and the auto-fire check
-   * says the aim line is on an enemy. Automatic weapons: held. Semi-auto: a press on the first
+   * The touch trigger for one sample: pulled while the aim stick is held and the auto-fire resolver
+   * says the (assisted) aim line is on an enemy. Automatic weapons: held. Semi-auto: a press on the first
    * sample, then one released sample, then a new press every touchRepeatMs while the aim stays on
    * target, so it keeps firing at the weapon's rate.
    */
   private sampleTouchFire(): boolean {
     const aim = this.touchAim;
-    const on = aim !== null && !this.fireBlocked && !!this.autoFire && this.autoFire(aim);
+    const on = aim !== null && !this.fireBlocked && !!this.autoFire && this.autoFire(aim).fire;
     if (!on) {
       this.touchPressAt = null;
       this.touchHigh = false;
@@ -271,11 +280,13 @@ export class InputController {
   }
 
   /**
-   * Phones: auto-fire check, called once per input sample with the aim stick's angle (the renderer
-   * passes autoFireTarget over the client's visible entities). null = the touch trigger never pulls.
+   * Phones: aim assist + auto-fire, called with the held aim stick's angle whenever the facing or a
+   * trigger sample is needed (the renderer steps its AimAssist over the client's visible entities;
+   * it eases by the clock, so repeated calls are harmless). null = the bare stick aims, the touch
+   * trigger never pulls.
    */
-  setTouchAutoFire(check: ((angle: number) => boolean) | null): void {
-    this.autoFire = check;
+  setTouchAutoFire(resolve: ((stick: number) => TouchAim) | null): void {
+    this.autoFire = resolve;
   }
 
   /** Re-press interval of a held fire stick: the semi-auto weapon's fire interval, 0 = automatic. */
@@ -283,7 +294,7 @@ export class InputController {
     this.touchRepeatMs = Number.isFinite(ms) && ms > 0 ? ms : 0;
   }
 
-  /** Aim set by the touch aim stick (overrides the mouse while held), null when released. */
+  /** The touch aim stick's own angle (before the assist), null when released. */
   get touchAimAngle(): number | null {
     return this.touchAim;
   }
@@ -295,9 +306,14 @@ export class InputController {
     return Math.atan2(m.y, m.x);
   }
 
-  /** Facing from the touch sticks right now: the aim stick, else the move stick; null when neither steers. */
+  /**
+   * Facing from the touch sticks right now: the aim stick (assisted: the aim that is sent, which
+   * overrides the mouse while held), else the move stick; null when neither steers.
+   */
   get touchFacing(): number | null {
-    return this.touchAim ?? this.touchMoveAngle;
+    const a = this.touchAim;
+    if (a === null) return this.touchMoveAngle;
+    return this.autoFire ? this.autoFire(a).aim : a;
   }
 
   /**
