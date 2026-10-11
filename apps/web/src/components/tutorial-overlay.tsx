@@ -1,30 +1,72 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import clsx from "clsx";
 import { deepEqual, type HudStore } from "@/game/hud";
+import { setHudPanel } from "@/game/hud-panels";
 import type { HudSnapshot } from "@/game/types";
 import { questSlice, type QuestLine, type QuestView } from "@/game/tutorial";
 import { playUi } from "@/game/audio/ui-sounds";
-import { useHud } from "./hud";
+import { freshKillFeedCount, useHud } from "./hud";
 
 /** The quest's red (quest-marks.ts QUEST_COLOR). */
 const QUEST_RED = "#ff4d4d";
+/** Its id in game/hud-panels.ts (the canvas's edge arrows and damage wedges keep out of it). */
+const PANEL_ID = "first-raid-quest";
+/** Touch: the panel starts below this many kill feed lines (hud.tsx KillFeed: 3.25rem down, ≈ 2.35rem a line at 85 %). */
+const TOUCH_FEED_CLEAR = 2;
+
+const mapOpenSlice = (s: HudSnapshot) => s.mapOpen === true;
+
+/**
+ * Reports the panel's rect (canvas px: the panel and the canvas share the battle screen's box) to the
+ * canvas's edge markers (game/hud-panels.ts) while it is shown, again on every resize or `layout` change.
+ */
+function useReportPanel(ref: RefObject<HTMLDivElement | null>, shown: boolean, layout: string): void {
+  useEffect(() => {
+    const el = ref.current;
+    if (!shown || !el) return;
+    const report = () => {
+      const box = (el.offsetParent ?? document.documentElement).getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      setHudPanel(PANEL_ID, { x0: r.left - box.left, y0: r.top - box.top, x1: r.right - box.left, y1: r.bottom - box.top });
+    };
+    report();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(report);
+    ro?.observe(el);
+    window.addEventListener("resize", report);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", report);
+      setHudPanel(PANEL_ID, null);
+    };
+  }, [ref, shown, layout]);
+}
 
 /**
  * First-raid quest line (alpha, Vlad 11.10; tutorial.ts, shared first-raid.ts). Shown whenever the
  * server runs the chain for this raider (SelfState.quest): loot the crate in front of you → take
  * down a marauder (then search the body) → open the marked crates → extract, with a check per done
  * step, the active step's hint and a direction + distance to its red mark. A step completes on the
- * server's own event (a search, a kill), never on a click. Hidden while a search panel is open.
- * The header folds it down to the active step. Desktop: left, under the kill feed; touch: smaller,
- * left between the kill feed and the move stick.
+ * server's own event (a search, a kill), never on a click. Hidden while a search panel is open and,
+ * on touch, while the full map is open. The header folds it down to the active step. Desktop: left,
+ * under the kill feed; touch: smaller, left between the kill feed and the move stick, folded and moved
+ * below the kill feed while that runs longer than TOUCH_FEED_CLEAR lines. The canvas's edge arrows and
+ * damage wedges slide out of its rect (useReportPanel).
  */
 export function TutorialOverlay({ store, touch }: { store: HudStore; touch: boolean }) {
   const view = useHud(store, (s: HudSnapshot) => questSlice(s, touch), deepEqual);
+  // Touch: the full map fills a short screen (hud.tsx hides the bar and the extract pill for it too).
+  const mapOpen = useHud(store, mapOpenSlice) && touch;
+  const feed = useHud(store, freshKillFeedCount);
+  const crowded = touch && feed > TOUCH_FEED_CLEAR;
   const [folded, setFolded] = useState(false);
+  const fold = folded || crowded;
   const [flash, setFlash] = useState(false);
   const stepRef = useRef<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const shown = !!view && !mapOpen;
+  useReportPanel(rootRef, shown, `${fold}:${crowded ? feed : 0}:${view?.step ?? ""}:${view?.lines.length ?? 0}`);
 
   // A step done: a short green flash and a click.
   useEffect(() => {
@@ -38,15 +80,18 @@ export function TutorialOverlay({ store, touch }: { store: HudStore; touch: bool
     return () => window.clearTimeout(t);
   }, [view?.step]);
 
-  if (!view) return null;
+  if (!view || !shown) return null;
   const done = view.lines.filter((l) => l.state === "done").length;
   return (
     <div
+      ref={rootRef}
       className={clsx(
         "pointer-events-none absolute z-20",
         // Touch: the left side, under the kill feed and above the move stick (every button sits on the right).
         touch ? "left-[calc(var(--safe-l)+0.5rem)] top-[7.25rem] w-[min(14rem,calc(50%-7rem))]" : "left-[calc(var(--safe-l)+0.75rem)] top-[30%] w-[19rem]",
       )}
+      // A longer kill feed: start below its last line.
+      style={crowded ? { top: `calc(3.25rem + ${feed} * 2.35rem)` } : undefined}
       role="status"
       aria-live="polite"
       data-testid="first-raid-quest"
@@ -64,19 +109,19 @@ export function TutorialOverlay({ store, touch }: { store: HudStore; touch: bool
             playUi("click");
             setFolded((f) => !f);
           }}
-          aria-expanded={!folded}
+          aria-expanded={!fold}
           className="font-body pointer-events-auto -mx-1 flex min-h-8 w-[calc(100%+0.5rem)] items-center justify-between gap-2 rounded-lg px-1 text-left focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70"
         >
           <span className={clsx("font-bold uppercase tracking-[0.14em] text-zooa-lime", touch ? "text-[0.6875rem]" : "text-xs")}>
             First raid · {done}/{view.lines.length}
           </span>
-          <svg viewBox="0 0 24 24" className={clsx("h-4 w-4 shrink-0 text-white/70 transition-transform", folded && "-rotate-90")} aria-hidden>
+          <svg viewBox="0 0 24 24" className={clsx("h-4 w-4 shrink-0 text-white/70 transition-transform", fold && "-rotate-90")} aria-hidden>
             <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <span className="sr-only">{folded ? "Show every step" : "Show the current step only"}</span>
+          <span className="sr-only">{fold ? "Show every step" : "Show the current step only"}</span>
         </button>
         <ol className={clsx("flex flex-col", touch ? "mt-0.5 gap-0.5" : "mt-1 gap-1")}>
-          {view.lines.map((l) => (folded && l.state !== "active" ? null : <QuestRow key={l.id} line={l} view={view} touch={touch} />))}
+          {view.lines.map((l) => (fold && l.state !== "active" ? null : <QuestRow key={l.id} line={l} view={view} touch={touch} />))}
         </ol>
         {view.healTip && (
           <p className={clsx("font-body mt-1 font-semibold leading-snug text-amber-300", touch ? "text-[0.6875rem]" : "text-[0.8125rem]")}>{view.healTip}</p>

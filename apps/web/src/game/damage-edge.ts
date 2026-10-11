@@ -12,13 +12,17 @@
  * not twelve). A hit fully absorbed by armor counts too: it still comes from somewhere.
  *
  * The wedges stay inside the safe area and, on touch, between the HUD's top row and its bottom bar
- * (touch-controls.ts hudReservedRects). Only the live view: the death replay and a watched party
- * mate get none. One shared GraphicsContext, pooled Graphics, allocation-free frames.
+ * (touch-controls.ts hudReservedRects), and slide along the edge out of the minimap and the DOM panels
+ * over the canvas (hud-panels.ts), as the edge arrows do (party.ts slideAlongEdge). Only the live
+ * view: the death replay and a watched party mate get none. One shared GraphicsContext, pooled
+ * Graphics, allocation-free frames.
  */
 
 import { Container, Graphics, GraphicsContext } from "pixi.js";
 import type { EventsMsg } from "@extract/shared";
 import { rayToRect } from "./crosshair";
+import { hudPanelRects, hudPanelsVersion } from "./hud-panels";
+import { arrowObstacles, slideAlongEdge, type ScreenRect } from "./party";
 import { NO_INSETS, safeInsets, type SafeInsets } from "./safe-area";
 import { hudReservedRects } from "./touch-controls";
 import { shouldUseTouch } from "./touch-mode";
@@ -82,15 +86,28 @@ export function damageEdgeRect(w: number, h: number, touch: boolean, safe: SafeI
 
 /**
  * Where the wedge for a hit from `angle` sits: the point where the ray from the player's screen
- * position (sx, sy), pulled into the rect first, leaves the rect.
+ * position (sx, sy), pulled into the rect first, leaves the rect, slid along that edge out of every
+ * `avoid` rect (the minimap, the HUD panels) it lands in.
  */
-export function damageEdgePoint(r: EdgeRect, sx: number, sy: number, angle: number, out: { x: number; y: number }): { x: number; y: number } {
+export function damageEdgePoint(
+  r: EdgeRect,
+  sx: number,
+  sy: number,
+  angle: number,
+  out: { x: number; y: number },
+  avoid: readonly ScreenRect[] = [],
+): { x: number; y: number } {
   const x = Math.max(r.x0, Math.min(r.x1, Number.isFinite(sx) ? sx : (r.x0 + r.x1) / 2));
   const y = Math.max(r.y0, Math.min(r.y1, Number.isFinite(sy) ? sy : (r.y0 + r.y1) / 2));
   const d = rayToRect(x, y, angle, r.x0, r.y0, r.x1, r.y1);
   out.x = x + Math.cos(angle) * d;
   out.y = y + Math.sin(angle) * d;
-  return out;
+  return avoid.length > 0 ? slideAlongEdge(out, r.x0, r.y0, r.x1, r.y1, avoid) : out;
+}
+
+/** What the wedges keep out of on a w × h screen: the minimap (party.ts arrowObstacles' first rect) and the HUD panels. */
+export function damageEdgeAvoid(w: number, h: number, touch: boolean, safe: SafeInsets = NO_INSETS, panels: readonly ScreenRect[] = []): ScreenRect[] {
+  return [arrowObstacles(w, h, touch, safe)[0]!, ...panels];
 }
 
 /** Shortest angular distance |a − b| in radians. */
@@ -115,7 +132,14 @@ export class DamageEdgeSystem implements GameSystem {
   private wedges: Wedge[] = [];
   private pool: Graphics[] = [];
   private readonly touch = shouldUseTouch();
-  private rectFor: { w: number; h: number; safe: SafeInsets | null; rect: EdgeRect } = { w: -1, h: -1, safe: null, rect: { x0: 0, y0: 0, x1: 1, y1: 1 } };
+  private rectFor: { w: number; h: number; safe: SafeInsets | null; panels: number; rect: EdgeRect; avoid: ScreenRect[] } = {
+    w: -1,
+    h: -1,
+    safe: null,
+    panels: -1,
+    rect: { x0: 0, y0: 0, x1: 1, y1: 1 },
+    avoid: [],
+  };
   private readonly at = { x: 0, y: 0 };
 
   init(c: GameContext) {
@@ -186,8 +210,16 @@ export class DamageEdgeSystem implements GameSystem {
     const cam = c.camera();
     const safe = safeInsets();
     const rf = this.rectFor;
-    if (rf.w !== cam.width || rf.h !== cam.height || rf.safe !== safe) {
-      this.rectFor = { w: cam.width, h: cam.height, safe, rect: damageEdgeRect(cam.width, cam.height, this.touch, safe) };
+    const panels = hudPanelsVersion();
+    if (rf.w !== cam.width || rf.h !== cam.height || rf.safe !== safe || rf.panels !== panels) {
+      this.rectFor = {
+        w: cam.width,
+        h: cam.height,
+        safe,
+        panels,
+        rect: damageEdgeRect(cam.width, cam.height, this.touch, safe),
+        avoid: damageEdgeAvoid(cam.width, cam.height, this.touch, safe, hudPanelRects()),
+      };
     }
     const self = c.selfPos();
     const s = c.toScreen(self.x, self.y);
@@ -199,7 +231,7 @@ export class DamageEdgeSystem implements GameSystem {
         continue;
       }
       if (w.shooter) w.angle = this.shooterAngle(w.shooter, c, now) ?? w.angle;
-      const p = damageEdgePoint(this.rectFor.rect, s.x, s.y, w.angle, this.at);
+      const p = damageEdgePoint(this.rectFor.rect, s.x, s.y, w.angle, this.at, this.rectFor.avoid);
       w.g.visible = true;
       w.g.alpha = alpha;
       w.g.position.set(p.x, p.y);

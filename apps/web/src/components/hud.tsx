@@ -538,6 +538,16 @@ function XpTicker({ store, touch, earnsXp }: { store: HudStore; touch: boolean; 
   );
 }
 
+/**
+ * How many kill feed lines are on screen (the touch quest panel moves below them:
+ * tutorial-overlay.tsx).
+ */
+export function freshKillFeedCount(s: HudSnapshot): number {
+  let n = 0;
+  for (const e of s.killFeed) if (s.clockMs - e.atMs < KILL_FEED_TTL_MS) n++;
+  return Math.min(KILL_FEED_MAX, n);
+}
+
 /** Kill feed lines still fresh at this snapshot's clock, newest first. */
 function killFeedSlice(s: HudSnapshot): KillFeedEntry[] {
   return s.killFeed

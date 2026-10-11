@@ -8,7 +8,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Container } from "pixi.js";
 import type { EventsMsg } from "@extract/shared";
-import { DAMAGE_EDGE, DamageEdgeSystem, damageEdgeAlpha, damageEdgePoint, damageEdgeRect, type EdgeRect } from "./damage-edge";
+import { DAMAGE_EDGE, DamageEdgeSystem, damageEdgeAlpha, damageEdgeAvoid, damageEdgePoint, damageEdgeRect, type EdgeRect } from "./damage-edge";
+import { HUD_PANEL_MARGIN_PX, hudPanelRects, setHudPanel } from "./hud-panels";
+import { arrowObstacles } from "./party";
 import { hudReservedRects } from "./touch-controls";
 import type { GameContext } from "./systems";
 
@@ -36,6 +38,29 @@ describe("damage edge: where the wedge sits", () => {
     assert.ok(near(out.x, 20) && near(out.y, 20), "a player off the rect is clamped onto it");
     const bad = pt(RECT, Number.NaN, Number.NaN, 0);
     assert.ok(near(bad.x, 980) && near(bad.y, 250), "no position: from the centre");
+  });
+
+  it("slides along its edge out of the minimap and the HUD panels (the quest panel)", () => {
+    const inside = (p: { x: number; y: number }, r: { x0: number; y0: number; x1: number; y1: number }) => p.x > r.x0 && p.x < r.x1 && p.y > r.y0 && p.y < r.y1;
+    for (const [w, h, touch] of [[1920, 1080, false], [844, 390, true]] as const) {
+      const r = damageEdgeRect(w, h, touch);
+      const mm = arrowObstacles(w, h, touch)[0]!;
+      const avoid = damageEdgeAvoid(w, h, touch);
+      for (let deg = -60; deg <= 0; deg += 2) {
+        const a = (deg * Math.PI) / 180;
+        const p = damageEdgePoint(r, w / 2, h / 2, a, { x: 0, y: 0 }, avoid);
+        assert.ok(!inside(p, mm), `${w}x${h} at ${deg}°: ${p.x.toFixed(0)},${p.y.toFixed(0)} under the minimap`);
+        assert.ok(near(p.x, r.x0) || near(p.x, r.x1) || near(p.y, r.y0) || near(p.y, r.y1), "still on the edge");
+      }
+      // Without the minimap some east-north-east hits sat under it.
+      const hidden = Array.from({ length: 31 }, (_, i) => (-(i * 2) * Math.PI) / 180).some((a) => inside(damageEdgePoint(r, w / 2, h / 2, a, { x: 0, y: 0 }), mm));
+      assert.ok(hidden, `${w}x${h}: the case the slide fixes`);
+    }
+    // A panel on the left edge (the quest panel): a hit from the west lands above or below it.
+    const panel = { x0: 12, y0: 197, x1: 316, y1: 384 };
+    const r = damageEdgeRect(1366, 657, false);
+    const p = damageEdgePoint(r, 683, 326, Math.PI, { x: 0, y: 0 }, damageEdgeAvoid(1366, 657, false, undefined, [panel]));
+    assert.ok(near(p.x, r.x0) && (p.y <= panel.y0 || p.y >= panel.y1), `${p.x},${p.y}`);
   });
 
   it("the rect: inset on desktop; on touch below the chips and above the bottom bar; inside the safe area", () => {
@@ -158,5 +183,23 @@ describe("damage edge system", () => {
     sys.dispose();
     rs.dispose();
     assert.equal(screen.children.length, 0);
+  });
+
+  it("keeps out of a reported HUD panel (hud-panels.ts) and follows it when it goes away", () => {
+    const sys = new DamageEdgeSystem();
+    const { ctx, screen } = fakeCtx();
+    sys.init(ctx);
+    const root = screen.children[0] as Container;
+    setHudPanel("quest", { x0: 12, y0: 200, x1: 316, y1: 520 });
+    sys.onEvents(ev([{ t: "me", s: "", x: 0, y: 0, d: 10, ar: false, fa: Math.PI }]), ctx);
+    sys.frame(16, ctx);
+    const w = shown(root)[0]!;
+    assert.ok(near(w.position.x, DAMAGE_EDGE.INSET_PX), "left edge");
+    assert.ok(w.position.y <= 200 - HUD_PANEL_MARGIN_PX || w.position.y >= 520 + HUD_PANEL_MARGIN_PX, `${w.position.y}: clear of the panel`);
+    setHudPanel("quest", null);
+    assert.equal(hudPanelRects().length, 0);
+    sys.frame(16, ctx);
+    assert.ok(near(w.position.y, 360), "level with the player again");
+    sys.dispose();
   });
 });
