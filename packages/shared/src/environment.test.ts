@@ -163,6 +163,23 @@ test("night is off: every raid starts in full daylight and the sun stays up unti
   assert.equal(sampleEnv({ ...c, override: "clear" }, WORLD.MAP_MS).light, 1);
 });
 
+test("bad weather never reads dark: the weather's light stays at the floor or above, its sight stays as it was", () => {
+  // The daylight sight of each weather before the light floor (E2E 12.10): the floor only lightens the look.
+  const sightBefore: Record<string, number> = { clear: 1, cloudy: 0.945, rain: 0.7565, fog: 0.5046, storm: 0.6056 };
+  for (const k of WEATHER_KINDS) {
+    assert.ok(WEATHER_PARAMS[k].light >= ENV.WEATHER_LIGHT_MIN, `${k}: light ${WEATHER_PARAMS[k].light}`);
+    const noon = sampleEnv(cfg(5, 720, k), ENV.BLEND_MS);
+    assert.ok(noon.light >= ENV.WEATHER_LIGHT_MIN, `${k} at noon: light ${noon.light}`);
+    assert.ok(Math.abs(noon.vis - sightBefore[k]!) <= 0.005, `${k}: sight ${noon.vis.toFixed(4)}, was ${sightBefore[k]}`);
+  }
+  // A whole scheduled raid (no override) through storms: never below the floor, except that the
+  // lightning flash only ever adds light.
+  for (let seed = 0; seed < 40; seed++) {
+    const c = cfg(seed, RAID_TIMES[0]!.startMin[0]);
+    for (let t = 0; t <= DURATION; t += 20_000) assert.ok(sampleEnv(c, t).light >= ENV.WEATHER_LIGHT_MIN - 1e-9, `seed ${seed} t ${t}`);
+  }
+});
+
 test("envConfigOf reads the state fields and ignores unknown overrides", () => {
   const st = { envSeed: 9, todStartMin: 800, durationMs: DURATION, weatherOverride: "storm" };
   assert.deepEqual(envConfigOf(st, { width: 100, height: 200 }), {

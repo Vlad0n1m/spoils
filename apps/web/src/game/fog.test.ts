@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ENV, PLAYER, VISION, buildCollisionIndex, buildOccluderGrid, coneAlpha, pointShadowed } from "@extract/shared";
+import { ENV, PLAYER, VISION, buildCollisionIndex, buildOccluderGrid, coneAlpha, pointShadowed, sampleEnv } from "@extract/shared";
 import {
   FOG,
   awarePixels,
@@ -97,6 +97,17 @@ describe("fogLook / fogRange", () => {
     assert.ok(mist.alpha >= FOG.MIST_ALPHA - 1e-9);
     const nightFog = fogLook({ light: ENV.NIGHT_LIGHT, fog: 1 });
     assert.equal(nightFog.color, FOG.DAY_COLOR);
+  });
+
+  it("rain and storm at midday read as day, not dusk (night is off; ENV.WEATHER_LIGHT_MIN)", () => {
+    for (const kind of ["rain", "storm"] as const) {
+      const env = sampleEnv({ seed: 5, todStartMin: 720, durationMs: 600_000, mapW: 20_480, mapH: 20_480, override: kind }, ENV.BLEND_MS);
+      // Was 0.23 (rain) and 0.40 (storm) of the way to night: the unseen world went dusk-blue.
+      assert.ok(nightFactor(env.light) <= 0.1, `${kind}: ${nightFactor(env.light).toFixed(3)} of the way to night`);
+      const l = fogLook(env);
+      // The world tint stays within ~8 % of white per channel.
+      for (const shift of [16, 8, 0]) assert.ok(((l.tint >> shift) & 255) >= 0.92 * 255, `${kind}: tint ${l.tint.toString(16)}`);
+    }
   });
 
   it("no environment yet = day", () => {
