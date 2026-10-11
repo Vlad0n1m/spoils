@@ -125,7 +125,7 @@ export function SellReceipt({
       </div>
       {guest && n > 0 && (
         <p className="font-body mt-2 rounded-lg bg-black/10 px-2 py-1.5 text-xs font-semibold leading-snug text-black/70">
-          Guests don&apos;t keep loot — register to bank these credits next time.
+          Guests don&apos;t keep loot — register now and these credits go to your new account.
         </p>
       )}
       {!guest && !receipt.final && n > 0 && (
