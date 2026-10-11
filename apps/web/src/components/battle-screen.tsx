@@ -18,7 +18,7 @@ import {
   type OutcomeMsg,
 } from "@extract/shared";
 import { getColyseusClient } from "@/lib/colyseus";
-import { describeRoomExit, errorCodeAndReason, type RoomExit } from "@/lib/room-exit";
+import { describeJoinFailure, describeRoomExit, errorCodeAndReason, reloadForNewVersion, type RoomExit } from "@/lib/room-exit";
 import { createHudStore, shallowEqual, type HudStore } from "@/game/hud";
 import type { GameRendererApi, HudSnapshot, PanelActions, RendererOptions } from "@/game/types";
 import { createRoomInventoryClient } from "@/game/inventory-client";
@@ -254,13 +254,7 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       // A page opened before a deploy asks for chunks that no longer exist: reload into the new build.
       if (reloadOnChunkError(e)) return;
       const { code, reason } = errorCodeAndReason(e);
-      cb.onError(
-        describeRoomExit(code, reason) ?? {
-          title: "Couldn't join the raid",
-          message: reason || "battle_join_failed",
-          action: "back",
-        },
-      );
+      cb.onError(describeJoinFailure(code, reason));
     }
   })();
 
@@ -349,6 +343,8 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
   // "Settling your last raid…": the menu re-runs the join by itself (after 2 s, at most 5 times).
   useEffect(() => {
     if (err?.code === "exit_settling") retryRef.current?.(err);
+    // A new version is out (map_mismatch): load it by itself, once per server build.
+    if (err?.action === "reload") reloadForNewVersion(err.detail ?? "");
   }, [err]);
 
   useEffect(() => {
@@ -488,12 +484,21 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
                 Try again
               </button>
             )}
+            {err.action === "reload" && (
+              <button
+                type="button"
+                onClick={() => reloadForNewVersion(err.detail ?? "", true)}
+                className="toon-btn mt-8 min-h-12 w-full text-lg tracking-wide"
+              >
+                Reload
+              </button>
+            )}
             <button
               type="button"
               onClick={onLeave}
               className={clsx(
                 "toon-btn min-h-12 w-full text-lg tracking-wide",
-                err.action === "retry" && onRetry && err.code !== "exit_settling" ? "mt-3 opacity-80" : "mt-8",
+                (err.action === "retry" && onRetry && err.code !== "exit_settling") || err.action === "reload" ? "mt-3 opacity-80" : "mt-8",
               )}
             >
               Back to lobby

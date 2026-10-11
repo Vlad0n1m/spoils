@@ -1,17 +1,24 @@
 import { CLOSE_CODES, WORLD_JOIN_ERR } from "@extract/shared";
+import { playPageUrl } from "./play-url";
 
 /** What the UI tells the player when a room kicks them or refuses the join. */
 export interface RoomExit {
   title: string;
   message: string;
-  /** "retry" = run the join again (fresh /api/world/join + ticket); "back" = only go back to the lobby. */
-  action: "retry" | "back";
+  /**
+   * "retry" = run the join again (fresh /api/world/join + ticket); "back" = only go back to the lobby;
+   * "reload" = this page is an older build than the server (map_mismatch): load the new one
+   * (reloadForNewVersion).
+   */
+  action: "retry" | "back" | "reload";
   /**
    * Machine code of the reason when known: a WORLD_JOIN_ERR code ("exit_settling", "world_full", …)
    * or a close reason ("wiped", "not_in_world", "joined_elsewhere"). The menu uses it, e.g. it re-runs
    * the join after 2 s (≤ 5 times) on "exit_settling".
    */
   code?: string;
+  /** The reason's detail when the UI needs it: map_mismatch's server map hash (reloadForNewVersion). */
+  detail?: string;
 }
 
 /** Colyseus: the client (or the room's `disconnect()`) closed the connection on purpose. */
@@ -43,8 +50,10 @@ const LOADOUT_DETAIL: Readonly<Record<string, string>> = {
 /** Join refusals of the battle room's onAuth (WORLD_JOIN_ERR), keyed by code. */
 function worldJoinExit(code: string, detail: string): RoomExit | null {
   switch (code) {
+    // Overlapping maps: when one map stops taking raiders the next one is already open, so a fresh
+    // join lands there.
     case WORLD_JOIN_ERR.ENTRY_CLOSED:
-      return { code, title: "Entry is closed", message: "Entry is closed — the next map opens soon.", action: "back" };
+      return { code, title: "Entry is closed", message: "That map just stopped taking new raiders. Try again to drop into the next one.", action: "retry" };
     case WORLD_JOIN_ERR.WORLD_FULL:
       // "world_full:party": the game server keeps room for a whole party drop (directory.ts).
       if (detail === "party") {
@@ -57,7 +66,7 @@ function worldJoinExit(code: string, detail: string): RoomExit | null {
       }
       return { code, title: "The map is full", message: "The map is full right now. Try again in a moment.", action: "retry" };
     case WORLD_JOIN_ERR.MAP_GONE:
-      return { code, title: "This map just wiped", message: "This map just wiped. The next one opens in a few seconds.", action: "back" };
+      return { code, title: "This map just wiped", message: "This map just wiped. Try again to drop into the next one.", action: "retry" };
     case WORLD_JOIN_ERR.EXIT_SETTLING:
       return { code, title: "Settling your last raid…", message: "Settling your last raid… You can drop in again in a moment.", action: "retry" };
     case WORLD_JOIN_ERR.IN_RAID:
@@ -81,9 +90,10 @@ function worldJoinExit(code: string, detail: string): RoomExit | null {
     case WORLD_JOIN_ERR.MAP_MISMATCH:
       return {
         code,
-        title: "Update needed",
-        message: "Your game files are out of date with the server's map. Reload the page and try again.",
-        action: "back",
+        title: "New version out",
+        message: "SPOILS just got an update and this page is the old version. Reload to get the new one, then drop in again.",
+        action: "reload",
+        detail,
       };
     case WORLD_JOIN_ERR.INVALID_TICKET:
       return { code, title: "Join ticket expired", message: "Your ticket to this map is no longer valid. Try again.", action: "retry" };
@@ -145,6 +155,47 @@ export function describeRoomExit(code: number | undefined, reason?: string, opts
     message: `Lost the connection to the game server (code ${code}). Check your network and try again.`,
     action: "retry",
   };
+}
+
+/**
+ * The battle room join failed (battle-screen's joinById or the renderer boot): describeRoomExit's
+ * answer for a known refusal, else a plain sentence with Try again — never the bare
+ * "battle_join_failed", nor the mid-raid "connection lost" wording. The technical reason, when there
+ * is one, trails in brackets for bug reports.
+ */
+export function describeJoinFailure(code: number | undefined, reason?: string): RoomExit {
+  const known = describeRoomExit(code, reason);
+  if (known && known.code !== "connection_lost") return known;
+  const why = (reason ?? "").trim().slice(0, 80);
+  return {
+    code: "join_failed",
+    title: "Couldn't drop in",
+    message: `The game server didn't let this raid start. Check your connection and try again; if it keeps happening, reload the page.${why ? ` (${why})` : ""}`,
+    action: "retry",
+  };
+}
+
+const NEW_VERSION_KEY = "spoils:new-version-reload";
+
+/**
+ * map_mismatch: the server runs a newer build than this page, so load the new one. By itself only
+ * once per server build (`force` = the player's Reload button): the iDos client's bundle lags the
+ * server until it is uploaded again, and a second mismatch for the same build must stay on the
+ * message instead of reloading in a loop. No session storage, no automatic reload. True when it
+ * reloads.
+ */
+export function reloadForNewVersion(serverHash: string, force = false): boolean {
+  if (typeof window === "undefined") return false;
+  if (!force) {
+    try {
+      if (window.sessionStorage.getItem(NEW_VERSION_KEY) === serverHash) return false;
+      window.sessionStorage.setItem(NEW_VERSION_KEY, serverHash);
+    } catch {
+      return false;
+    }
+  }
+  window.location.assign(playPageUrl());
+  return true;
 }
 
 /** Code + message of an error thrown by colyseus.js (ServerError on join, network errors, …). */
