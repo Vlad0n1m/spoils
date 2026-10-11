@@ -22,6 +22,11 @@ test("free kit: FREE pistol in w1, FREE light ammo and a FREE bandage in pockets
   assert.equal(w1.mag, WEAPONS.pistol.magSize);
   assert.equal(w1.uid, "");
   assert.equal(countOf(s, "ammo_light"), FREE_KIT.AMMO_LIGHT);
+  // FTUE (11.10): 60 rounds, one FREE stack (the ammo_light stack size), one pocket.
+  assert.equal(FREE_KIT.AMMO_LIGHT, 60);
+  const rounds = [...s.values()].filter((it) => it.def === "ammo_light");
+  assert.equal(rounds.length, 1);
+  assert.equal(rounds[0]!.flags & ITEM_FLAG.FREE, ITEM_FLAG.FREE);
   assert.equal(countOf(s, "bandage"), FREE_KIT.BANDAGES);
   assert.equal(selfOf(m, a!).active, "w1");
   const p = pl(m, a!);

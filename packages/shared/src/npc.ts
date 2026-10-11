@@ -4,9 +4,10 @@
  * - boss + guards (loot economy v4, economy.ts BOSSES), and
  * - Marauders (NPC_ROLE.MARAUDER): squads of 1..3 holding a post (MapData.npcPosts) at a POI or a
  *   road camp in the wilds. They never loot, never extract, never roam the map, never respawn
- *   (waves are config-only, default OFF), never fight other NPCs; they drop a small CR-economy bag
- *   (rollNpcLoot) when killed. T3/T4 marauders may also carry ONE pool unique (NPC_CARRIER): a third
- *   destination of the same risk-tied release, never minted.
+ *   (waves are config-only, default OFF), never fight other NPCs; they drop a small bag when killed
+ *   (rollNpcLoot: always rounds of their own weapon's ammo, sometimes one more useful item, junk).
+ *   T3/T4 marauders may also carry ONE pool unique (NPC_CARRIER): a third destination of the same
+ *   risk-tied release, never minted.
  *
  * Everything here is pure and deterministic: rollNpcSpawns / rollNpcLoot / rollMarauderKit give the
  * same answer for the same seed (match setup, sim harness, tests).
@@ -17,7 +18,7 @@
 import { BOSSES } from "./economy.js";
 import { ITEM_FLAG } from "./inventory.js";
 import { itemDef } from "./item-defs.js";
-import type { Rarity, WeaponId } from "./items.js";
+import { WEAPONS, type AmmoType, type Rarity, type WeaponId } from "./items.js";
 import type { BossKind, LootTier, MapData, NpcPost } from "./map/types.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
 
@@ -252,7 +253,10 @@ export interface MarauderDef {
 }
 
 /**
- * Marauder stats per class. Effective HP (effectiveHp): low 80, mid 100 / 125 armored, high 125, top 169.
+ * Marauder stats per class. Effective HP (effectiveHp): low 50, mid 65 / 81 armored, high 100, top 146.
+ * FTUE (11.10, Vlad: "lower marauder HP on T1–T4, strictly ascending by tier"): hp 80 / 100 / 100 /
+ * 110 → 50 / 65 / 80 / 95 (effective 80 / 100–125 / 125 / 169 before); armor unchanged. A free-kit
+ * pistol (15 per hit) now drops a low marauder in 4 hits instead of 6.
  * v5 tuning: low pistol 60 / shotgun 40 → 85 / 15, mid shotgun 50 / rifle 50 → 15 / 85 (marauder
  * shotguns did 79 % of the damage before a T2 looter died; T2 looter survival 0.65 → ≈ 0.85).
  * v5 iteration 2: low sloppiness 1.25 → 1.6 (npc-threat bench, strafing human at 400 px: low hit
@@ -269,22 +273,22 @@ export interface MarauderDef {
  */
 export const MARAUDER: Readonly<Record<NpcClass, MarauderDef>> = {
   low: {
-    name: "Marauder", hp: 80, armor: 0, armorChance: 0,
+    name: "Marauder", hp: 50, armor: 0, armorChance: 0,
     weapons: [{ weapon: "pistol", rarity: 0, w: 85 }, { weapon: "shotgun", rarity: 0, w: 15 }],
     sloppiness: 2.24, reactMs: [850, 1200], leashPx: 500, freeAmmo: 60,
   },
   mid: {
-    name: "Marauder", hp: 100, armor: 1, armorChance: 0.4,
+    name: "Marauder", hp: 65, armor: 1, armorChance: 0.4,
     weapons: [{ weapon: "shotgun", rarity: 0, w: 15 }, { weapon: "rifle", rarity: 0, w: 70 }, { weapon: "smg", rarity: 0, w: 15 }],
     sloppiness: 1.54, reactMs: [750, 1050], leashPx: 700, freeAmmo: 90,
   },
   high: {
-    name: "Marauder", hp: 100, armor: 1, armorChance: 1,
+    name: "Marauder", hp: 80, armor: 1, armorChance: 1,
     weapons: [{ weapon: "rifle", rarity: 0, w: 55 }, { weapon: "shotgun", rarity: 1, w: 25 }, { weapon: "smg", rarity: 1, w: 20 }],
     sloppiness: 1.4, reactMs: [650, 950], leashPx: 800, freeAmmo: 120,
   },
   top: {
-    name: "Marauder", hp: 110, armor: 2, armorChance: 1,
+    name: "Marauder", hp: 95, armor: 2, armorChance: 1,
     weapons: [{ weapon: "rifle", rarity: 1, w: 85 }, { weapon: "lmg", rarity: 1, w: 15 }],
     sniperMaxPerSquad: 1, lmgMaxPerSquad: 1, sloppiness: 1.26, reactMs: [600, 850], leashPx: 900, freeAmmo: 150,
   },
@@ -373,46 +377,58 @@ export interface NpcLootDraw {
 
 const L = (def: string, qty: number, weight: number): NpcLootEntry => ({ def, qty, weight });
 
+/** One marauder class's bag (rollNpcLoot). */
+export interface NpcLootDef {
+  /** Rounds of its own weapon's ammo (w1), always: a searched marauder body is never empty. */
+  ammo: Readonly<Record<AmmoType, number>>;
+  /** One more useful item: nothing with `none`, else one pick of `table`. */
+  extra: NpcLootDraw;
+  /** Junk (autosells for CR). */
+  junk: NpcLootDraw;
+}
+
 /**
- * NPC bag (non-FREE, lootable): one consumables draw + one junk draw per NPC. Scarce by
- * construction: the consumables EV is ≈ 33–40 % of what killing that NPC costs (low 11/32,
- * mid 18/54, high 30/80, top 51/126 CR-eq), so every NPC fight is net negative on consumables, and
- * the WHOLE bag (consumables + junk, CR at autosell × 1) stays at or below the kill cost too, so no
- * NPC class is a CR farm (v5 review: high / top junk "nothing" 0.65 / 0.6 → 0.85; the bag was
- * 144 / 208 CR against kill costs 80 / 126).
- * EV per NPC (cons CR-eq at CONSUMABLES_CR / junk CR): low 11.4 / 12.9, mid 17.7 / 30.8,
- * high 30.3 / 48.8, top 50.9 / 58.8.
- * Weapons v2: a hand grenade in the high / top pockets (weight 3 / 5, WEAPONS_V2 §7) replaces part of
- * the medkits and light ammo (high medkit 5 → 3, light 40 → 39; top medkit 10 → 7, light 35 → 33), so
- * the table weights stay 100 and the consumables EV moves only +1.4 % / +1.9 % (30.7 / 51.9).
+ * NPC bag (non-FREE, lootable). FTUE (11.10, Vlad: "a killed bot always drops ammo, plus something
+ * else with a small chance"): the v5 consumables draw (40–65 % of a random ammo stack or a med)
+ * became
+ * - `ammo`: always rounds of the ammo its own weapon fires (light 20–40 by class, shells 8–15; a
+ *   weapon with no entry here → NPC_DROP.FALLBACK_AMMO), never fired by the NPC itself (server
+ *   bag.ts: marauders and guards fight with their FREE reserve only);
+ * - `extra`: 15 / 18 / 22 / 25 % of one useful item by class: a bandage, a medkit, a hand grenade
+ *   (high / top only, WEAPONS_V2 §7), heavy rounds (high / top) or a T1 armor piece (armor_1, a
+ *   unique: minted with ALPHA LOOT only, else NPC_DROP.UNIQUE_FALLBACK).
+ * The junk draw is the v5 one, unchanged. Consumables never sell back (only junk autosells), so the
+ * CR rule of v5 still holds — junk EV stays below what the kill costs (v5 bench 32 / 54 / 80 / 126
+ * CR-eq, ≈ 20 / 35 / 64 / 109 at the 11.10 effective HP) — while ammo is no longer scarce on
+ * purpose: a fight with a marauder now pays back its rounds.
+ * EV per NPC (CR-eq at CONSUMABLES_CR; armor_1 not counted): ammo low 32.7, mid 40.9, high 51.8,
+ * top 60; extra low 9.2, mid 13.9, high 24.8, top 33.0; junk 12.9 / 30.8 / 48.8 / 58.8.
  */
-export const NPC_LOOT: Readonly<Record<NpcClass, { cons: NpcLootDraw; junk: NpcLootDraw }>> = {
+export const NPC_LOOT: Readonly<Record<NpcClass, NpcLootDef>> = {
   low: {
-    cons: { none: 0.6, table: [L("ammo_light", 10, 50), L("ammo_shell", 4, 25), L("bandage", 1, 25)] },
+    ammo: { light: 20, shell: 8, heavy: 6, bolt: 0 },
+    extra: { none: 0.85, table: [L("bandage", 1, 65), L("medkit", 1, 10), L("armor_1", 1, 25)] },
     junk: { none: 0.6, table: [L("junk_apple", 1, 30), L("junk_water", 1, 25), L("junk_canned", 1, 20), L("junk_bolts", 1, 25)] },
   },
   mid: {
-    cons: { none: 0.5, table: [L("ammo_light", 15, 45), L("ammo_shell", 5, 25), L("bandage", 1, 25), L("ammo_heavy", 5, 5)] },
+    ammo: { light: 25, shell: 10, heavy: 8, bolt: 0 },
+    extra: { none: 0.82, table: [L("bandage", 1, 55), L("medkit", 1, 20), L("armor_1", 1, 25)] },
     junk: {
       none: 0.65,
       table: [L("junk_bolts", 1, 25), L("junk_wires", 1, 30), L("junk_battery", 1, 15), L("junk_pills", 1, 15), L("junk_fuel", 1, 10), L("junk_circuit", 1, 5)],
     },
   },
   high: {
-    cons: {
-      none: 0.4,
-      table: [L("ammo_light", 20, 39), L("ammo_shell", 6, 20), L("ammo_heavy", 5, 15), L("bandage", 1, 20), L("medkit", 1, 3), L("grenade", 1, 3)],
-    },
+    ammo: { light: 30, shell: 12, heavy: 10, bolt: 0 },
+    extra: { none: 0.78, table: [L("bandage", 1, 40), L("medkit", 1, 25), L("grenade", 1, 15), L("ammo_heavy", 6, 10), L("armor_1", 1, 10)] },
     junk: {
       none: 0.85,
       table: [L("junk_battery", 1, 20), L("junk_fuel", 1, 20), L("junk_circuit", 1, 22), L("junk_hdd", 1, 20), L("junk_keycard", 1, 12), L("junk_goldchain", 1, 6)],
     },
   },
   top: {
-    cons: {
-      none: 0.35,
-      table: [L("ammo_light", 30, 33), L("ammo_heavy", 10, 20), L("ammo_shell", 6, 10), L("bandage", 1, 25), L("medkit", 1, 7), L("grenade", 1, 5)],
-    },
+    ammo: { light: 40, shell: 15, heavy: 12, bolt: 0 },
+    extra: { none: 0.75, table: [L("bandage", 1, 35), L("medkit", 1, 30), L("grenade", 1, 20), L("ammo_heavy", 8, 10), L("armor_1", 1, 5)] },
     junk: {
       none: 0.85,
       table: [
@@ -422,6 +438,23 @@ export const NPC_LOOT: Readonly<Record<NpcClass, { cons: NpcLootDraw; junk: NpcL
     },
   },
 };
+
+/** NPC bag fallbacks (rollNpcLoot). */
+export const NPC_DROP = {
+  /** Ammo of a weapon whose own ammo has no NPC_LOOT entry (bolts: no NPC carries a crossbow). */
+  FALLBACK_AMMO: "light" as AmmoType,
+  /** An extra that is a unique (armor_1) is minted with ALPHA LOOT only; without it the pick is this. */
+  UNIQUE_FALLBACK: "bandage",
+} as const;
+
+/** The guaranteed ammo line of a `cls` marauder wielding `weapon` (NPC_LOOT[cls].ammo, capped at the stack). */
+export function npcAmmoDrop(cls: NpcClass, weapon: WeaponId): { def: string; qty: number } {
+  const t = NPC_LOOT[cls].ammo;
+  const own = WEAPONS[weapon]?.ammo;
+  const type = own && t[own] > 0 ? own : NPC_DROP.FALLBACK_AMMO;
+  const def = `ammo_${type}`;
+  return { def, qty: Math.min(t[type], itemDef(def)?.stack ?? t[type]) };
+}
 
 /**
  * Pool uniques on T3/T4 marauders (allocation carriers): weight WEIGHT_MULT × (tier+1)² → T3 10, T4 15.6 (were 80 / 125 at WEIGHT_MULT 5).
@@ -601,7 +634,10 @@ function npcRng(matchSeed: number, postId: number, member: number, stream: numbe
   return mulberry32((base ^ k) >>> 0);
 }
 
-/** A fungible in an NPC bag (uid "" — never a DB item). Same shape as economy RolledFungible. */
+/**
+ * A line of an NPC bag. Fungibles have uid "" (never a DB item; same shape as economy
+ * RolledFungible); a unique (the armor_1 extra, ALPHA LOOT only) is minted by the server.
+ */
 export interface NpcLootItem {
   def: string;
   qty: number;
@@ -609,21 +645,33 @@ export interface NpcLootItem {
 }
 
 /**
- * The non-FREE bag of marauder `member` of post `postId` (goes to its corpse, lootable). Fixed
- * draw order, always four draws: cons none, cons pick, junk none, junk pick — so the junk result
- * never depends on the consumables result. Deterministic in (matchSeed, postId, member, cls).
+ * The non-FREE bag of marauder `member` of post `postId` wielding `weapon` (goes to its corpse,
+ * lootable), in this order: the ammo line (npcAmmoDrop, always, no draw), the extra (if any), the
+ * junk (if any). Fixed draw order, always four draws: extra none, extra pick, junk none, junk pick —
+ * so the junk result never depends on the extra (and is the v5 junk for the same seed). Without
+ * `opts.alpha` (ALPHA LOOT off) a unique extra becomes NPC_DROP.UNIQUE_FALLBACK.
+ * Deterministic in (matchSeed, postId, member, cls, weapon, alpha).
  */
-export function rollNpcLoot(matchSeed: number, postId: number, member: number, cls: NpcClass): NpcLootItem[] {
+export function rollNpcLoot(
+  matchSeed: number,
+  postId: number,
+  member: number,
+  cls: NpcClass,
+  weapon: WeaponId,
+  opts: { alpha?: boolean } = {},
+): NpcLootItem[] {
   const rng = npcRng(matchSeed, postId, member, 0);
   const t = NPC_LOOT[cls];
-  const out: NpcLootItem[] = [];
-  for (const draw of [t.cons, t.junk]) {
+  const ammo = npcAmmoDrop(cls, weapon);
+  const out: NpcLootItem[] = [{ def: ammo.def, qty: ammo.qty, rarity: itemDef(ammo.def)?.rarity ?? 0 }];
+  for (const draw of [t.extra, t.junk]) {
     const none = rng() < draw.none;
     const e = pickWeighted(rng, draw.table);
     if (none) continue;
-    const d = itemDef(e.def);
+    const def = itemDef(e.def)?.unique && !opts.alpha ? NPC_DROP.UNIQUE_FALLBACK : e.def;
+    const d = itemDef(def);
     if (!d) continue;
-    out.push({ def: e.def, qty: Math.min(e.qty, d.stack), rarity: d.rarity });
+    out.push({ def, qty: d.unique ? 1 : Math.min(e.qty, d.stack), rarity: d.rarity });
   }
   return out;
 }

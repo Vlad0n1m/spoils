@@ -42,7 +42,7 @@ import {
   type WeaponId,
 } from "./items.js";
 import { generateMap } from "./map/generate.js";
-import { MARAUDER, NPC_LOOT, rollMarauderKit, type NpcLootEntry } from "./npc.js";
+import { MARAUDER, NPC_LOOT, rollMarauderKit } from "./npc.js";
 import { REPLAY, REPLAY_WEAPONS, decodeReplayChunk, encodeReplayChunk, weaponCode } from "./replay.js";
 import { SoundKind, baseSoundRadius, weaponVariant } from "./sound.js";
 
@@ -178,14 +178,15 @@ test("inventory: guns take a weapon slot, grenades stack by 2 and bolts by 10 in
 
 // ------------------------------------------------------------------ loot tables
 
-/** v1 tables the new entries were folded into (WEAPONS_V2 §6–7: weights replaced, not stacked). */
+/**
+ * v1 tables the new entries were folded into (WEAPONS_V2 §6–7: weights replaced, not stacked). The
+ * NPC pockets of that comparison were replaced on 11.10 (npc.ts NPC_LOOT: ammo line + extra draw).
+ */
 const V1: {
   crate: readonly ContainerLootEntry[];
   weapon_box: readonly ContainerLootEntry[];
   MID: readonly FloorLootEntry[];
   HIGH: readonly FloorLootEntry[];
-  high: readonly NpcLootEntry[];
-  top: readonly NpcLootEntry[];
 } = {
   crate: CONTAINER_LOOT.crate.filter((e) => e.def !== "ammo_bolt").map((e) => (e.def === "ammo_light" ? { ...e, weight: 40 } : e)),
   weapon_box: CONTAINER_LOOT.weapon_box
@@ -194,12 +195,6 @@ const V1: {
   MID: FLOOR_LOOT.MID.filter((e) => e.def !== "ammo_bolt").map((e) => (e.def === "ammo_light" ? { ...e, weight: 40 } : e)),
   HIGH: FLOOR_LOOT.HIGH.filter((e) => e.def !== "ammo_bolt" && e.def !== GRENADE_DEF).map((e) =>
     e.def === "ammo_light" ? { ...e, weight: 35 } : e.def === "ammo_shell" ? { ...e, weight: 18 } : e,
-  ),
-  high: NPC_LOOT.high.cons.table.filter((e) => e.def !== GRENADE_DEF).map((e) =>
-    e.def === "ammo_light" ? { ...e, weight: 40 } : e.def === "medkit" ? { ...e, weight: 5 } : e,
-  ),
-  top: NPC_LOOT.top.cons.table.filter((e) => e.def !== GRENADE_DEF).map((e) =>
-    e.def === "ammo_light" ? { ...e, weight: 35 } : e.def === "medkit" ? { ...e, weight: 10 } : e,
   ),
 };
 const sumW = (t: ReadonlyArray<{ weight: number }>) => t.reduce((a, e) => a + e.weight, 0);
@@ -233,8 +228,7 @@ test("loot weights were replaced, not stacked: table weights unchanged, grenades
   assert.equal(sumW(CONTAINER_LOOT.weapon_box), 148);
   assert.equal(sumW(FLOOR_LOOT.MID), 92);
   assert.equal(sumW(FLOOR_LOOT.HIGH), 80);
-  assert.equal(sumW(NPC_LOOT.high.cons.table), 100);
-  assert.equal(sumW(NPC_LOOT.top.cons.table), 100);
+  for (const cls of ["low", "mid", "high", "top"] as const) assert.equal(sumW(NPC_LOOT[cls].extra.table), 100, cls);
   for (let tier = 0; tier <= 4; tier++) {
     const wb = containerLootFor({ kind: "weapon_box", tier });
     assert.equal(wb.some((e) => e.def === GRENADE_DEF), tier >= CONTAINER.GRENADE_MIN_TIER, `weapon_box T${tier}`);
@@ -242,8 +236,11 @@ test("loot weights were replaced, not stacked: table weights unchanged, grenades
     assert.equal(bolts.qty, Math.max(1, Math.round(6 * CONTAINER.AMMO_QTY_MULT[tier]!)), `crate bolts T${tier}`);
   }
   // Grenades never in the low NPC classes, never on the low floor; bolts never on NPCs.
-  for (const cls of ["low", "mid"] as const) assert.equal(NPC_LOOT[cls].cons.table.some((e) => e.def === GRENADE_DEF), false);
-  for (const cls of ["low", "mid", "high", "top"] as const) assert.equal(NPC_LOOT[cls].cons.table.some((e) => e.def === "ammo_bolt"), false);
+  for (const cls of ["low", "mid"] as const) assert.equal(NPC_LOOT[cls].extra.table.some((e) => e.def === GRENADE_DEF), false);
+  for (const cls of ["low", "mid", "high", "top"] as const) {
+    assert.equal(NPC_LOOT[cls].extra.table.some((e) => e.def === "ammo_bolt"), false);
+    assert.equal(NPC_LOOT[cls].ammo.bolt, 0);
+  }
   assert.equal(FLOOR_LOOT.LOW.some((e) => e.def === GRENADE_DEF || e.def === "ammo_bolt"), false);
   assert.equal(FLOOR_LOOT.MID.some((e) => e.def === GRENADE_DEF), false);
 });
@@ -263,8 +260,8 @@ test("loot value per container tier on the Steppe moves less than +5 % (v1 → v
     const r = after[t]! / before[t]!;
     assert.ok(r >= 1 && r <= 1.05, `T${t}: ${before[t]!.toFixed(0)} → ${after[t]!.toFixed(0)} CR-eq (×${r.toFixed(3)})`);
   }
-  // Floor tables and NPC pockets: within +5 % per draw too.
-  for (const [now, v1] of [[FLOOR_LOOT.MID, V1.MID], [FLOOR_LOOT.HIGH, V1.HIGH], [NPC_LOOT.high.cons.table, V1.high], [NPC_LOOT.top.cons.table, V1.top]] as const) {
+  // Floor tables: within +5 % per draw too.
+  for (const [now, v1] of [[FLOOR_LOOT.MID, V1.MID], [FLOOR_LOOT.HIGH, V1.HIGH]] as const) {
     const r = evPick(now) / evPick(v1);
     assert.ok(r >= 1 && r <= 1.05, `×${r.toFixed(3)}`);
   }

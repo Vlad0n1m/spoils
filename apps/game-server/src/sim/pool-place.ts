@@ -164,8 +164,9 @@ export function poolCandidates(m: Match, minHumanPx: number): Candidate[] {
     if (sq.type !== "marauder" || !post || post.kind === "road" || !npcCarrierEligible(post.tier)) continue;
     for (const rt of sq.members) {
       if (!rt.pub.alive || !far(rt.pub.x, rt.pub.y)) continue;
+      // Pool items only: an ALPHA LOOT armor from its own bag (npc.ts placeBagLine) is no pool item.
       let carried = 0;
-      for (const it of rt.self.slots.values()) if (isTrackedUnique(it)) carried++;
+      for (const it of rt.self.slots.values()) if (isTrackedUnique(it) && m.ledger.known.get(it.uid)?.origin !== "alpha") carried++;
       if (carried >= NPC_CARRIER.MAX_PER_NPC) continue;
       out.push({ x: rt.pub.x, y: rt.pub.y, weight: npcCarrierWeight(post.tier), container: -1, npc: rt });
     }
