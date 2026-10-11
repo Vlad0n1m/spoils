@@ -45,21 +45,28 @@ export function placeExtracts(ctx: GenCtx): void {
   }
 }
 
-/** Spawn rules at BLOCK = 1024; spacings scale with the block (the 853 px fallback map). */
+/**
+ * Spawn rules at BLOCK = 1024; spacings scale with the block. Map v3 (20 blocks): STEP 1450 → 1100,
+ * MIN_APART 1400 → 1000 and MIN_FROM_EXTRACT 2000 → 1500 (≈ × 20/28 with the map), so each 20-block
+ * edge still holds ≥ MIN_PER_SIDE spawns between its two extracts.
+ */
 export const SPAWN = {
   /** Spawn band: this far in from the map edge. */
   DEPTH_MIN: 300,
   DEPTH_MAX: 800,
   /** Candidate slots along each edge. */
-  STEP: 1450,
-  MIN_APART: 1400,
-  MIN_FROM_EXTRACT: 2000,
+  STEP: 1100,
+  MIN_APART: 1000,
+  MIN_FROM_EXTRACT: 1500,
   MIN_PER_SIDE: 8,
 } as const;
 
 /**
- * Spawns in a band along the edges (40 on the 24-block layout, 48 on map v2), ≥ 1400 px apart and
- * ≥ 2000 px from any extract, never inside a POI. Placed after POIs and before props so trees respect the reserved circle.
+ * Spawns in a band along the edges (40 on the 24-block layout, 48 on map v2, 49 on map v3),
+ * ≥ MIN_APART apart and ≥ MIN_FROM_EXTRACT from any extract, never inside a POI, and
+ * ≥ POI_GARRISON.SPAWN_CLEAR_PX from every POI building (map v3: on 20 blocks the places come within
+ * that reach of the band, and a building that close to a spawn could not hold its garrison post).
+ * Placed after POIs and before props so trees respect the reserved circle.
  */
 export function placeSpawns(ctx: GenCtx): void {
   const rng = ctx.rng("spawns");
@@ -67,6 +74,7 @@ export function placeSpawns(ctx: GenCtx): void {
   const k = ctx.block / 1024;
   const step = Math.round(SPAWN.STEP * k);
   const apart = Math.round(SPAWN.MIN_APART * k), fromExtract = Math.round(SPAWN.MIN_FROM_EXTRACT * k);
+  const fromBuilding = Math.round(POI_GARRISON.SPAWN_CLEAR_PX * k);
   for (let si = 0; si < 4; si++) {
     const side = si as MapSide;
     const len = side === 0 || side === 2 ? W : H;
@@ -76,7 +84,7 @@ export function placeSpawns(ctx: GenCtx): void {
         const depth = ri(rng, SPAWN.DEPTH_MIN, SPAWN.DEPTH_MAX);
         const x = side === 0 || side === 2 ? along : side === 1 ? W - depth : depth;
         const y = side === 1 || side === 3 ? along : side === 0 ? depth : H - depth;
-        if (!spawnOk(ctx, x, y, apart, fromExtract)) continue;
+        if (!spawnOk(ctx, x, y, apart, fromExtract, fromBuilding)) continue;
         ctx.spawns.push({ x, y, side });
         ctx.reserve({ x: x - 80, y: y - 80, w: 160, h: 160 });
         break;
@@ -85,13 +93,14 @@ export function placeSpawns(ctx: GenCtx): void {
   }
 }
 
-function spawnOk(ctx: GenCtx, x: number, y: number, apart: number, fromExtract: number): boolean {
+function spawnOk(ctx: GenCtx, x: number, y: number, apart: number, fromExtract: number, fromBuilding: number): boolean {
   const k = ctx.terrain.kindAt(x, y);
   if (k === TERRAIN.WATER || k === TERRAIN.SHALLOW || k === TERRAIN.BRIDGE) return false;
   if (ctx.zones.some((z) => inRect(grow(z.rect, 300), x, y))) return false;
   if (!ctx.free({ x: x - 64, y: y - 64, w: 128, h: 128 }, 24)) return false;
   if (ctx.spawns.some((s) => dist2(s.x, s.y, x, y) < apart * apart)) return false;
   if (ctx.extracts.some((e) => dist2(e.x, e.y, x, y) < fromExtract * fromExtract)) return false;
+  if (ctx.buildings.some((b) => b.zone !== "" && rectDist2(b.floor, x, y) < fromBuilding * fromBuilding)) return false;
   return true;
 }
 

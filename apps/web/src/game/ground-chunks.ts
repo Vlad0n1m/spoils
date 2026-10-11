@@ -1,7 +1,7 @@
 /**
  * Chunked baked ground (WP-M3, map memo §9, perf memo P1 #5).
  *
- * The 28,672 px map (map v2) is cut into 1024 px chunks (28 × 28). Each visible chunk is baked once into a
+ * The 20,480 px map (map v3) is cut into 1024 px chunks (20 × 20). Each visible chunk is baked once into a
  * RenderTexture holding everything static below the players: terrain tiles with soft edges, roads,
  * rails, floors, decals, static shadows, and all static solids (walls, windows, crates, rocks,
  * trunks, cars, containers, wagons, shelves, sandbags, fences, log piles, barrels). Players never

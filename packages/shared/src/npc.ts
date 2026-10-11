@@ -32,8 +32,10 @@ export const NPC = {
    * for the Commander's call and respawns. Measured (perf.bench 24 humans, 3 min, docs/SCALING.md):
    * step avg 0.29 → 0.66 ms (scripted) and 0.64 → 1.40 ms (tour, every NPC awake), p99 ≤ 2.8 ms, max
    * 5.8 ms of the 50 ms tick.
+   * Map v3 (20 blocks, 12 places): 200 → 140, the same headroom over the largest garrison (119)
+   * + all three boss groups (10) as before; E NPCs ≈ 120 (legacy roll).
    */
-  MAX_PER_RAID: 200,
+  MAX_PER_RAID: 140,
   /** Which marauder squads go first when over the cap: road camps, then POI posts by tier. */
   CAP_DROP_ORDER: ["road", 1, 2, 3, 4] as const,
   /** rollNpcSpawns: mulberry32(matchSeed ^ SALT), exactly 2 draws per post. */
@@ -45,7 +47,8 @@ export const NPC = {
   EXTRACT_CLEAR_PX: 2000,
   BOSS_CLEAR_PX: 1500,
   POST_MIN_SEP_PX: 900,
-  ROAD_CAMPS: 5,
+  /** Map v3 (20 blocks, ≈ 51 % of map v2's area): 5 → 3 (= NPC_CAMPS.road.squads). */
+  ROAD_CAMPS: 3,
   /** validateMap errors below this many road camps. */
   ROAD_CAMPS_MIN: 3,
   ROAD_CAMP_SEP_PX: 4000,
@@ -305,11 +308,14 @@ export interface NpcCampDef {
  * Squads of the ten places of the 24-block layout (+ "road"); map v2 places use steppe.ts ZONE_CAMPS.
  * Alpha softening (2026-10, Vlad): every spawn chance here, in ZONE_CAMPS and in CAMP_BY_TIER is the
  * old one × 0.75 (radar 1.0 → 0.75): on the Steppe E marauders 40.4 → ≈ 30, E NPCs ≈ 47 → ≈ 37.
+ * Map v3 (20 blocks, map/steppe.ts): squads scale with the area of the places that shrank most —
+ * Dawnfield 4 → 2 (12 lots, was 36) and the Summer Cabins 2 → 1 (12 lots, was 24) — and the road
+ * camps with the map's area, 5 → 3.
  */
 export const NPC_CAMPS: Readonly<Record<string, NpcCampDef>> = {
-  dachas: { squads: 2, size: [1, 2], chance: 0.45 },
+  dachas: { squads: 1, size: [1, 2], chance: 0.45 },
   fuel: { squads: 1, size: [1, 2], chance: 0.45 },
-  zarya: { squads: 4, size: [1, 3], chance: 0.525 },
+  zarya: { squads: 2, size: [1, 3], chance: 0.525 },
   kolkhoz: { squads: 1, size: [1, 3], chance: 0.525 },
   sawmill: { squads: 2, size: [1, 3], chance: 0.525 },
   depot: { squads: 2, size: [1, 3], chance: 0.525 },
@@ -317,7 +323,7 @@ export const NPC_CAMPS: Readonly<Record<string, NpcCampDef>> = {
   checkpoint: { squads: 1, size: [2, 3], chance: 0.6 },
   elevator: { squads: 2, size: [2, 3], chance: 0.675 },
   radar: { squads: 1, size: [2, 3], chance: 0.75 }, // v5 iteration 2 (C4): 2 → 1, Commander kill band
-  road: { squads: 5, size: [1, 2], chance: 0.375 },
+  road: { squads: 3, size: [1, 2], chance: 0.375 },
 };
 
 /**
@@ -467,7 +473,10 @@ export const NPC_CARRIER = {
   // POI garrison v2 (2026-10): ≈ 8.2× the carrier weight Σ(tier+1)² per raid (126 → 1034, all the new
   // T3/T4 building guards), so 5 → 0.625 (= 5 × 126 / 1034) keeps the carriers' weight share of the
   // non-boss release at ≈ 15 % (was 14.7 %; the loot-yield harness measured that as ≈ 17 % live).
-  WEIGHT_MULT: 0.625,
+  // Map v3 (20 blocks): the T3/T4 garrisons stay (POI minimum per place) while the pool-eligible
+  // boxes halve with the area (container weight 3185 → 1936 per raid, carriers 645 → 588 at 0.625),
+  // so 0.625 → 0.42 keeps the carriers' weight share at ≈ 17 %.
+  WEIGHT_MULT: 0.42,
   MAX_PER_NPC: 1,
 } as const;
 

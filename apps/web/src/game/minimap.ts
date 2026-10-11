@@ -25,7 +25,7 @@ import { uiFonts, whenUiFontsReady } from "./ui-fonts";
 import { MINIMAP_BASE, MINIMAP_MARGIN, minimapSize } from "./hud-layout";
 import { safeInsets, type SafeInsets } from "./safe-area";
 
-/** Overview canvas size (px). 24,576 / 1024 = 24 world px per texel. */
+/** Overview canvas size (px). 20,480 / 1024 = 20 world px per texel on map v3 (sizes come from MapData). */
 export const OVERVIEW_PX = 1024;
 /** World px shown across the minimap (map memo §9). */
 export const MINIMAP_WINDOW = 4096;
