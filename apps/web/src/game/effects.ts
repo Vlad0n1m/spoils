@@ -1450,7 +1450,7 @@ export class AmbientField<P extends FxParticle> {
         p.alpha = s > 0 ? f * s * s * s * 0.95 : 0;
       } else if (this.mode === "butterfly") {
         // Erratic flutter: two incommensurate wobbles per axis and a drift with the wind; the
-        // wings beat (the sprite narrows and widens) ~2 times a second per unit of speed.
+        // wings beat (the sprite narrows and widens) 2.5–6 times a second.
         p.x += (Math.cos(tSec * 0.9 * sp + ph) * 34 + Math.cos(tSec * 2.3 * sp + ph * 2.1) * 14 + wind * 18) * dt;
         p.y += (Math.sin(tSec * 0.7 * sp + ph * 1.3) * 30 + Math.sin(tSec * 2.9 * sp + ph) * 12) * dt;
         p.scaleX = this.base[i]! * (0.25 + 0.75 * Math.abs(Math.sin(tSec * 13 * sp + ph)));
