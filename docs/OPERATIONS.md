@@ -232,8 +232,9 @@ docker compose logs -f web game-server cron
   badges read `seeker_checks`, so without it `/api/party` and `/api/quests/badges` answer 500.
 - Alpha loot (`packages/shared/src/alpha-loot.ts`): the game server mints extra weapons / gear in containers, supply
   drops and on the floor, on by default. `ALPHA_LOOT=0` on the game server turns it off (the v4 loot exactly).
-- Ship the web and the game server together. The map generator is at `MAP_GEN_VERSION` 4 (map v2, mapHash `dda13fd8`):
-  while only one side is updated every join is refused with `map_mismatch`. The web goes live first or at the same
+- Ship the web, the iDos shell (`deploy/idos-shell`, it bundles the same client) and the game server together. The
+  map generator is at `MAP_GEN_VERSION` 5 (map v3, 20 blocks, mapHash `b069fc24`): while any one of them still runs
+  the old map every join from it is refused with `map_mismatch`. The web goes live first or at the same
   time: the game server records replays in format 2 (Weapons v2 weapon codes), which an older web refuses, and the new
   client needs the new server for grenades (`C2S.THROW`, sound kinds 14 and 15).
 - Game server env: `REPLAY_RECORD=0` turns the admin replay recording off (on by default whenever `WEB_API_BASE_URL` is
