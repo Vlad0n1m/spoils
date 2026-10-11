@@ -177,7 +177,7 @@ export function RegisterForm() {
   );
 }
 
-/** A guest's newest extraction moves into the account they sign up or sign in to (api/auth, lib/account/guest-carry.ts). */
+/** A guest's newest extraction moves into the account they sign up for (api/auth/register, lib/account/guest-carry.ts). */
 export function GuestCarryNote() {
   return (
     <p className="font-body mt-3 max-w-[52ch] text-sm font-semibold leading-relaxed text-zooa-lime/90">

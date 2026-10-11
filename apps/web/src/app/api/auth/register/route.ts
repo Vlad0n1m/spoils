@@ -9,7 +9,7 @@ import { deriveDepositPubkey } from "@/lib/keypair";
 import { BcryptBusyError, hashPassword } from "@/lib/password";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, registerLimiter } from "@/lib/auth-rate-limit";
-import { carryGuestOnSignIn } from "@/lib/account/guest-carry";
+import { carryGuestOnSignUp } from "@/lib/account/guest-carry";
 
 const bodySchema = z.object({
   email: z.string().email().transform((s) => s.trim().toLowerCase()),
@@ -113,7 +113,7 @@ export async function POST(req: Request) {
   session.userId = created.id;
   session.nickname = nickname;
   await session.save();
-  const carried = guestId ? await carryGuestOnSignIn(db, guestId, created.id) : null;
+  const carried = guestId ? await carryGuestOnSignUp(db, guestId, created.id) : null;
 
   return NextResponse.json({
     status: "ok",

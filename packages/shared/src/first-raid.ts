@@ -69,7 +69,7 @@ export const FIRST_RAID = {
 
 // ---------------------------------------------------------------- crates
 
-/** What a personal crate holds: uniques (minted as ALPHA LOOT by the server) and fungible stacks, in this order. */
+/** What a personal crate holds: uniques (minted by the server, bound to the first raider) and fungible stacks, in this order. */
 export interface FirstRaidLoot {
   uniques: AlphaUnique[];
   fungibles: Array<{ def: string; qty: number }>;

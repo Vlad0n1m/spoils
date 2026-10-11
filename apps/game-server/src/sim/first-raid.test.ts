@@ -24,6 +24,7 @@ import {
   type LootTier,
   type MapData,
   type NpcPost,
+  type SlotKey,
 } from "@extract/shared";
 import type { SearchTarget } from "./containers.js";
 import { killPlayer } from "./death.js";
@@ -102,7 +103,7 @@ test("spawn: the quiet entry spot with the most containers in reach; never stack
   for (const p of npcPoints(m2)) assert.ok(Math.hypot(p.x - c.pub.x, p.y - c.pub.y) >= FIRST_RAID.NPC_CLEAR_PX);
 });
 
-test("starter crate: personal, in sight in front of the spawn, a blue smg / rifle, a stack of light ammo and bandages (alpha loot)", () => {
+test("starter crate: personal, in sight in front of the spawn, a blue smg / rifle, a stack of light ammo and bandages", () => {
   const { m } = arena({ containers: three(4000, 4000) });
   const rt = enter(m, "newbie", { tutorial: true });
   const t = personal(m, rt, 0);
@@ -116,7 +117,8 @@ test("starter crate: personal, in sight in front of the spawn, a blue smg / rifl
   const [gun, ...rest] = t.items;
   assert.ok((FIRST_RAID.STARTER_GUNS as readonly string[]).includes(gun!.def), gun!.def);
   assert.equal(gun!.rarity, 1, "rare = blue");
-  assert.ok(gun!.uid && m.ledger.known.get(gun!.uid)?.origin === "alpha", "minted as alpha loot (extractable)");
+  assert.ok(gun!.uid && m.ledger.known.get(gun!.uid)?.origin === "first_raid", "minted for the first raid (extractable)");
+  assert.equal(m.firstRaid.ownerOf(gun!.uid), rt, "owned by this raider");
   assert.deepEqual(rest.map((it) => [it.def, it.qty, it.flags]), [["ammo_light", FIRST_RAID.STARTER_AMMO, 0], ["bandage", FIRST_RAID.STARTER_BANDAGES, 0]]);
   const q = quest(rt);
   assert.equal(q.step, "crate");
@@ -190,8 +192,36 @@ test("the chain: crate → marauder (server-sent mark) → body → two marked c
   const rep = m.exitReports.find((r) => r.userId === "newbie")!;
   assert.equal(rep.exit, "extract");
   assert.equal(rep.firstRaid, 4, "left on the last step: the chain is complete");
-  assert.ok(rep.alphaFound?.includes(gunUid) && rep.alphaFound.includes(pack.uid), "the gun and the backpack are extractable");
+  assert.deepEqual(new Set(rep.firstRaidFound), new Set([gunUid, pack.uid]), "the gun and the backpack are its own finds");
+  assert.equal(rep.alphaFound, undefined, "no tradable alpha loot");
   assert.equal(quest(rt).step, "done");
+});
+
+test("the crates' uniques belong to their first raider: picked up and extracted by anyone else they are never reported as found", () => {
+  const { m, wall } = arena({ containers: three(4000, 4000) });
+  const rt = enter(m, "newbie", { tutorial: true });
+  const vet = enter(m, "veteran");
+  const starter = personal(m, rt, 0)!;
+  search(m, wall, rt, starter);
+  assert.equal(m.invTakeAll(rt.id), null);
+  const gun = starter.items[0]!;
+  const key = [...rt.self.slots.entries()].find(([, it]) => it.uid === gun.uid)![0] as SlotKey;
+  // The newcomer drops the gun; the veteran picks it up and extracts with it.
+  assert.equal(m.invDrop(rt.id, { key, uid: gun.uid, def: gun.def }), null);
+  const g = [...m.ground.all()].find((x) => x.item.uid === gun.uid)!;
+  put(vet, g.schema.x + 20, g.schema.y);
+  assert.ok(m.interact(vet.id));
+  assert.ok([...vet.self.slots.values()].some((it) => it.uid === gun.uid), "the veteran carries it");
+  const ex = addExtract(m, vet.pub.x + 400, vet.pub.y);
+  advance(m, wall, WORLD.EXTRACT_ARM_MS);
+  put(vet, ex.x, ex.y);
+  advance(m, wall, MATCH.EXTRACT_CHANNEL_MS + 200);
+  const rep = m.exitReports.find((r) => r.userId === "veteran")!;
+  assert.equal(rep.exit, "extract");
+  assert.ok(rep.extracted.some((s) => s.uid === gun.uid), "carried out (the ledger is closed)");
+  assert.equal(rep.firstRaidFound, undefined, "not the veteran's find");
+  assert.equal(rep.alphaFound, undefined, "never tradable alpha loot either");
+  assert.deepEqual(m.ledgerGaps(), []);
 });
 
 test("target: a lone low-tier marauder beats a nearer squad and a nearer higher tier; one killed by someone else is replaced; none left skips to the crates", () => {

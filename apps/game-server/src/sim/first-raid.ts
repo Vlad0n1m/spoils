@@ -22,8 +22,11 @@
  *
  * Personal crates are corpse-like search targets ("fr<rosterIndex>.<k>", ContainerSystem.addPersonalCrate):
  * only the owner sees and opens them, so they are never empty and never fought over. Their uniques are
- * minted as ALPHA LOOT (ledger "alpha", alphaFound on extract) whatever the ALPHA_LOOT flag; the stacks are
- * ordinary. What is left inside at the wipe is left on the map, like any container.
+ * minted whatever the ALPHA_LOOT flag (ledger "first_raid", Match.mintFirstRaid) and belong to the raider
+ * they were minted for: only that raider's extract lists them (PlayerExitReport.firstRaidFound, created
+ * BOUND by the web); dropped and extracted by anyone else they are never created, so a throwaway guest
+ * cannot feed rares to another account. The stacks are ordinary. What is left inside at the wipe is left
+ * on the map, like any container.
  *
  * The raider gets the chain through SelfState.quest (owner-only, encodeQuest), written only when it
  * changes: at once on progress (a search, a kill), else at most once per REFRESH_MS (a moving target,
@@ -92,12 +95,19 @@ export interface QuestRun {
 
 export class FirstRaid {
   private readonly runs = new Map<PlayerRuntime, QuestRun>();
+  /** Uid → the raider a personal crate's unique was minted for (kept after the raider left). */
+  private readonly owners = new Map<string, PlayerRuntime>();
 
   constructor(private readonly m: Match) {}
 
   /** The chain of `rt` while it is on the map (tests, logs). */
   runOf(rt: PlayerRuntime): Readonly<QuestRun> | undefined {
     return this.runs.get(rt);
+  }
+
+  /** The raider a personal crate's unique `uid` was minted for (Match.finishPlayer), else undefined. */
+  ownerOf(uid: string): PlayerRuntime | undefined {
+    return this.owners.get(uid);
   }
 
   /**
@@ -114,7 +124,7 @@ export class FirstRaid {
     const spot = this.starterSpot(rt.pub.x, rt.pub.y);
     if (spot) {
       const rng = mulberry32(eventSeed(m.lootSeed, STARTER_SALT, rt.rosterIndex));
-      run.starter = m.containers.addPersonalCrate(firstRaidCrateId(rt.rosterIndex, 0), spot.x, spot.y, this.items(starterCrateLoot(rng)), rt, "Starter crate");
+      run.starter = m.containers.addPersonalCrate(firstRaidCrateId(rt.rosterIndex, 0), spot.x, spot.y, this.items(starterCrateLoot(rng), rt), rt, "Starter crate");
     } else {
       console.warn(`[first-raid ${m.state.matchId}] no room for a starter crate at ${Math.round(rt.pub.x)},${Math.round(rt.pub.y)}`);
     }
@@ -291,12 +301,14 @@ export class FirstRaid {
     return best ?? any;
   }
 
-  /** Minted uniques (ALPHA LOOT, ledger "alpha") then the fungible stacks of a crate's loot. */
-  private items(loot: FirstRaidLoot): ItemLike[] {
-    return [
-      ...loot.uniques.map((u) => this.m.mintAlpha(u)),
-      ...loot.fungibles.map((f) => makeItem(f.def, { qty: f.qty })),
-    ];
+  /** Minted uniques (ledger "first_raid", owned by `owner`) then the fungible stacks of a crate's loot. */
+  private items(loot: FirstRaidLoot, owner: PlayerRuntime): ItemLike[] {
+    const uniques = loot.uniques.map((u) => {
+      const it = this.m.mintFirstRaid(u);
+      this.owners.set(it.uid, owner);
+      return it;
+    });
+    return [...uniques, ...loot.fungibles.map((f) => makeItem(f.def, { qty: f.qty }))];
   }
 
   // ---------------------------------------------------------------- crate spots
@@ -335,7 +347,7 @@ export class FirstRaid {
       if (!spot) return;
       taken.push(spot);
       const k = (out.length + 1) as 1 | 2;
-      out.push(m.containers.addPersonalCrate(firstRaidCrateId(rt.rosterIndex, k), spot.x, spot.y, this.items(markedCrateLoot(k)), rt, "Marked crate"));
+      out.push(m.containers.addPersonalCrate(firstRaidCrateId(rt.rosterIndex, k), spot.x, spot.y, this.items(markedCrateLoot(k), rt), rt, "Marked crate"));
     });
     if (out.length === 0) console.warn(`[first-raid ${m.state.matchId}] no room for marked crates near ${Math.round(p.x)},${Math.round(p.y)}`);
     return out;

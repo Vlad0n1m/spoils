@@ -176,7 +176,7 @@ function utcDayStart(now: Date): Date {
  * - extracted uniques: in_raid → in_stash, owner = extractor; lock_raids − 1 only when the entry
  *   stayed ≥ WORLD.MIN_EXPOSURE_MS on the map (D21); a pool allocation of this match (any alloc*
  *   event, queried by item_events.match_id) extracted by an entry that risked nothing arrives
- *   BOUND. Guests keep nothing (→ lost pool) until they register or sign in: carryGuestExtract.
+ *   BOUND. Guests keep nothing (→ lost pool) until they register: carryGuestExtract.
  * - lost: dead = broke (−8 dur, reason break), mia = no wear (reason mia), timeout = no wear;
  *   `unplaced` pool items → pool untaxed (reason return, D20); destroyed → destroyed. Ref entryId.
  * - junk: autosell × autosell_mult; dog tags with the 24 h pair rule and × DOG_TAG.NON_KILLER_MULT
@@ -187,7 +187,8 @@ function utcDayStart(now: Date): Date {
  *   "quest" line, not in xp_grind); users.xp / level / matches_played; the entry's loadout →
  *   settled; the entry → exited.
  * - ALPHA LOOT: an extracted unique listed in `alphaFound` (minted by the server this match, live
- *   raids, registered users) gets a new item row in the stash (createAlphaItem).
+ *   raids, registered users) gets a new item row in the stash (createAlphaItem). One listed in
+ *   `firstRaidFound` (this entry's own first-raid crates) gets one too, BOUND (never on the market).
  * A report without entryId (pre-v6 roster matches, removed in S8) is `unknown_entry` (HTTP 409).
  * Refused (status voided → HTTP 409) once the raid was voided.
  */
@@ -280,6 +281,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     // ALPHA LOOT: uniques the server minted this match (no item row yet). Live raids of registered
     // users only (demo mints never persist; a guest keeps nothing); capped as a bug guard.
     const alphaFound = new Set(!guest && live ? (report.alphaFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
+    const firstRaidFound = new Set(!guest && live ? (report.firstRaidFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
 
     for (const s of report.extracted) {
       const d = itemDef(s.def);
@@ -290,8 +292,9 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           pool.push({ id: s.uid, reportedPct: fromRaidDur(s.def, s.dur), broke: false, reason: "guest", refId: ref });
           continue;
         }
-        if (alphaFound.has(s.uid.toLowerCase()) && isUuid(s.uid)) {
-          if (!(await createAlphaItem(tx, s, user!.id, report.matchId, ref))) skipped.push(s.uid);
+        if ((alphaFound.has(s.uid.toLowerCase()) || firstRaidFound.has(s.uid.toLowerCase())) && isUuid(s.uid)) {
+          const first = firstRaidFound.has(s.uid.toLowerCase());
+          if (!(await createAlphaItem(tx, s, user!.id, report.matchId, ref, first ? FIRST_RAID_FIND : ALPHA_FIND))) skipped.push(s.uid);
           continue;
         }
         const it = await lockItem(tx, s.uid);
@@ -509,12 +512,26 @@ export async function grantBossTrophies(tx: Tx, userId: string, kinds: readonly 
  * last 24 h, earlier victims of this report included. Idempotent through the raid_exits insert of
  * the same transaction. Returns the ranked count.
  */
+/** How createAlphaItem creates a find: its journal reason and whether it arrives bound. */
+interface FindKind {
+  reason: "alpha_found" | "first_raid" | "guest_carry";
+  bound: boolean;
+}
+/** An ALPHA LOOT find (alphaFound): tradable. */
+const ALPHA_FIND: FindKind = { reason: "alpha_found", bound: false };
+/**
+ * A first raider's own crate find (firstRaidFound: the starter gun, the basic backpack): BOUND, so a
+ * stream of throwaway first raids never feeds the market (FTUE review 11.10).
+ */
+const FIRST_RAID_FIND: FindKind = { reason: "first_raid", bound: true };
+
 /**
  * ALPHA LOOT: the item row of an extracted alpha find (alpha-loot.ts), straight into `userId`'s stash
  * with the server's uid: origin 'alpha', tradable like any find (Vlad 05.10: the alpha market runs on CR,
- * and SOL trades only go through the devnet escrow, so a free alpha find never reaches real money). On a
- * later loss it follows the normal rules. One item_events row (reason alpha_found, or guest_carry for a
- * guest's find carried into an account; ref entryId). False when the uid already exists (never overwritten).
+ * and SOL trades only go through the devnet escrow, so a free alpha find never reaches real money), or
+ * bound for a first raider's own crate find (`kind`). On a later loss it follows the normal rules. One
+ * item_events row (kind.reason: alpha_found, first_raid, or guest_carry for a guest's find carried into
+ * an account; ref entryId). False when the uid already exists (never overwritten).
  */
 async function createAlphaItem(
   tx: Tx,
@@ -522,7 +539,7 @@ async function createAlphaItem(
   userId: string,
   matchId: string,
   ref: string,
-  reason: "alpha_found" | "guest_carry" = "alpha_found",
+  kind: FindKind = ALPHA_FIND,
 ): Promise<boolean> {
   const durability = Math.max(0, Math.min(100, fromRaidDur(s.def, s.dur)));
   const rows = await tx
@@ -536,7 +553,7 @@ async function createAlphaItem(
       state: "in_stash",
       ownerId: userId,
       origin: "alpha",
-      bound: false,
+      bound: kind.bound,
       lockRaids: 0,
     })
     .onConflictDoNothing()
@@ -544,7 +561,7 @@ async function createAlphaItem(
   if (rows.length === 0) return false;
   await tx
     .insert(itemEvents)
-    .values({ itemId: s.uid, toState: "in_stash", toOwner: userId, matchId, reason, refId: ref, durability });
+    .values({ itemId: s.uid, toState: "in_stash", toOwner: userId, matchId, reason: kind.reason, refId: ref, durability });
   return true;
 }
 
@@ -638,7 +655,7 @@ async function dogTagMults(
 
 // ============================================================================ guest carry-over
 
-/** A guest's extraction this recent moves into the account they register or sign in to (Vlad 11.10). */
+/** A guest's extraction this recent moves into the account they register (Vlad 11.10). */
 export const GUEST_CARRY_WINDOW_MS = 24 * 3_600_000;
 
 export interface GuestCarryResult {
@@ -669,9 +686,10 @@ type CarryRow = {
 
 /**
  * Guest carry-over (Vlad 11.10, FTUE audit §4): a guest keeps nothing (applyExit), so when one
- * registers or signs in, their newest EXTRACTION of the last GUEST_CARRY_WINDOW_MS is settled again
- * for the account, the way applyExit would have settled it had they been signed in:
- * - alpha finds (`alphaFound`, live raids) are created in the account's stash (origin alpha);
+ * registers, their newest EXTRACTION of the last GUEST_CARRY_WINDOW_MS is settled again for the new
+ * account, the way applyExit would have settled it had they been signed in:
+ * - alpha finds (`alphaFound`, live raids) are created in the account's stash (origin alpha), the
+ *   first raid's own crate finds (`firstRaidFound`) bound;
  * - pool uniques the guest's exit returned to the lost pool (journal reason 'guest', ref = entry)
  *   move lost_pool → in_stash, if nothing touched them since, BOUND when they were released into
  *   that match and the entry risked nothing (D21: always for the free kit a guest plays on); one that
@@ -687,8 +705,11 @@ type CarryRow = {
  * carried_at) with the settled CR and XP, so the last-raid card, the boards and the daily XP cap
  * see it as the account's exit. Moved and created items are journaled with reason 'guest_carry',
  * ref = entry id; the nightly invariants hold (item journal, credits = START + Σ ledger).
- * Once per guest id: a guest that was carried before, a death or MIA, an exit older than the window,
- * a voided raid or a registered `guestId` carry nothing (null).
+ * Only into the account registered from that guest (users.guest_origin = `guestId`, set by
+ * api/auth/register), so once per guest id and once per account: signing in to an older account
+ * carries nothing (FTUE review: an endless loop of throwaway guests would otherwise feed one account).
+ * A guest that was carried before, a death or MIA, an exit older than the window, a voided raid or a
+ * registered `guestId` carry nothing (null).
  */
 export async function carryGuestExtract(db: Db, guestId: string, userId: string, now = new Date()): Promise<GuestCarryResult | null> {
   if (!isUuid(guestId) || !isUuid(userId) || guestId.toLowerCase() === userId.toLowerCase()) return null;
@@ -696,9 +717,11 @@ export async function carryGuestExtract(db: Db, guestId: string, userId: string,
     // One carry of a guest at a time (a sign-up and a sign-in racing with the same guest cookie would
     // otherwise each claim a different exit); then the account row, as applyExit locks it.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`guest-carry:${guestId.toLowerCase()}`}))`);
-    const userRes = await tx.execute<{ id: string; xp: number }>(sql`select id, xp from users where id = ${userId} for update`);
+    const userRes = await tx.execute<{ id: string; xp: number; guest_origin: string | null }>(
+      sql`select id, xp, guest_origin from users where id = ${userId} for update`,
+    );
     const user = userRes.rows[0];
-    if (!user) return null;
+    if (!user || user.guest_origin?.toLowerCase() !== guestId.toLowerCase()) return null;
     const guest = await tx.execute(sql`
       select 1 from users where id = ${guestId}
       union all
@@ -730,6 +753,7 @@ export async function carryGuestExtract(db: Db, guestId: string, userId: string,
     const bindPool = live && Number(x.risk_units) === 0;
     const allocated = bindPool ? await poolAllocatedIds(tx, x.match_id) : new Set<string>();
     const alphaFound = new Set(live ? (report.alphaFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
+    const firstRaidFound = new Set(live ? (report.firstRaidFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
     const skipped: string[] = [];
     const pooled = new Map<string, SettledItem>();
     const junk: SettledItem[] = [];
@@ -740,8 +764,9 @@ export async function carryGuestExtract(db: Db, guestId: string, userId: string,
       if (!d) continue;
       if (d.unique) {
         if (!s.uid) continue;
-        if (alphaFound.has(s.uid.toLowerCase()) && isUuid(s.uid)) {
-          if (await createAlphaItem(tx, s, userId, x.match_id, ref, "guest_carry")) created++;
+        if ((alphaFound.has(s.uid.toLowerCase()) || firstRaidFound.has(s.uid.toLowerCase())) && isUuid(s.uid)) {
+          const bound = firstRaidFound.has(s.uid.toLowerCase());
+          if (await createAlphaItem(tx, s, userId, x.match_id, ref, { reason: "guest_carry", bound })) created++;
           else skipped.push(s.uid);
         } else if (!pooled.has(s.uid.toLowerCase())) {
           pooled.set(s.uid.toLowerCase(), s);

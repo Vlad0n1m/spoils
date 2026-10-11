@@ -7,12 +7,10 @@ import { useSession, type MeUser } from "@/lib/session-context";
 import { parseJsonResponse } from "@/lib/parse-json-response";
 import { authErrorMessage } from "@/lib/auth-error-messages";
 import { safeAuthRedirect } from "@/lib/safe-auth-redirect";
-import { forgetLastRaidSeen } from "@/lib/lobby/news-seen";
 import { Reveal } from "@/components/reveal";
 import { authInputClass, authLabelClass } from "@/components/auth-field-styles";
 import { BRAND } from "@/lib/brand";
 import { LinkCodeEntry } from "@/components/account/link-accounts";
-import { GuestCarryNote } from "@/components/register-form";
 
 const glass =
   "rounded-[2rem] border border-white/10 bg-zooa-dark/80 p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_20px_40px_-15px_rgba(0,0,0,0.35)] backdrop-blur md:p-8";
@@ -49,11 +47,8 @@ export function LoginForm() {
         status?: string;
         error?: string;
         user?: MeUser;
-        carried?: unknown;
       };
       if (data.status === "ok" && data.user) {
-        // A guest's last extraction moved into the account: its card shows again with the CR and XP.
-        if (data.carried) forgetLastRaidSeen();
         setUser(data.user);
         await refresh();
         router.replace(nextPath);
@@ -92,7 +87,12 @@ export function LoginForm() {
           <p className="font-body mt-4 max-w-[52ch] text-base leading-relaxed text-white/65">
             Use the email and password you registered with. New here? Create an account — it takes under a minute.
           </p>
-          {user?.isGuest && <GuestCarryNote />}
+          {/* Only a sign-up carries a guest's last extraction over (api/auth/register): say so before they sign in. */}
+          {user?.isGuest && (
+            <p className="font-body mt-3 max-w-[52ch] text-sm font-semibold leading-relaxed text-zooa-lime/90">
+              Your guest raids stay with the guest when you sign in. To keep your last extraction, register a new account instead.
+            </p>
+          )}
           <Link
             href="/auth/register"
             className="mt-8 inline-flex text-sm font-medium text-zooa-lime/90 underline-offset-4 transition hover:text-zooa-lime hover:underline"

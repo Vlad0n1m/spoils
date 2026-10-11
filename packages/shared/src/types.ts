@@ -154,9 +154,16 @@ export interface PlayerExitReport {
   /**
    * ALPHA LOOT (alpha-loot.ts): uids in `extracted` that the server minted this match (alpha
    * container / floor / supply-drop finds, ledger origin "alpha"). They have no web item row yet:
-   * the web creates them in the extractor's stash (origin 'alpha', bound). Optional for older servers.
+   * the web creates them in the extractor's stash (origin 'alpha', tradable). Optional for older servers.
    */
   alphaFound?: string[];
+  /**
+   * First raid (first-raid.ts): uids in `extracted` the server minted for THIS entry's personal crates
+   * (the starter gun, the basic backpack). Never listed for anyone else who extracts them. No web item
+   * row yet: the web creates them in the extractor's stash BOUND (never listed on the market).
+   * Optional for older servers.
+   */
+  firstRaidFound?: string[];
   /**
    * First raid (first-raid.ts): the entry ran the quest chain; QUEST_STEPS index of the step it was
    * on when it left (0 = the starter crate not even searched … 4 = only the extract left; with exit

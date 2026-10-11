@@ -57,8 +57,10 @@ export interface RosterEntry {
 /**
  * Where a known unique uid came from (ledger, inventory memo §2.6). "alpha" = minted by the ALPHA LOOT
  * layer (alpha-loot.ts): reported in PlayerExitReport.alphaFound when extracted, so the web creates it.
+ * "first_raid" = minted for a first raider's personal crate (first-raid.ts): reported in
+ * PlayerExitReport.firstRaidFound only when that raider extracts it (the web creates it bound).
  */
-export type UidOrigin = "loadout" | "pool" | "minted" | "alpha";
+export type UidOrigin = "loadout" | "pool" | "minted" | "alpha" | "first_raid";
 /**
  * How one life of a known uid left the match; every life ends in exactly one of these.
  * WORLD v6: "returned" = an entry's pool item never placed (extract before POOL.APPLY_AFTER_MS,

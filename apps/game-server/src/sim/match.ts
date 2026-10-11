@@ -544,6 +544,16 @@ export class Match {
     return it;
   }
 
+  /**
+   * A fresh unique for a first raider's personal crate (first-raid.ts): a new uid, registered in the
+   * ledger as "first_raid" (PlayerExitReport.firstRaidFound when its owner extracts it).
+   */
+  mintFirstRaid(u: AlphaUnique): ItemLike {
+    const it = makeItem(u.def, { uid: this.newUid(), rarity: u.rarity });
+    this.ledger.register(it, "first_raid");
+    return it;
+  }
+
   private setupPlayers(roster: RosterEntry[], loadouts: LoadoutMap, npcAnchors: readonly NpcAnchor[] = []): void {
     const spawns = assignSpawns(this.rng, spawnsClearOfNpcs(this.map.spawns, npcAnchors, roster.length), roster.length);
     const colors = shuffle(this.rng, Array.from({ length: Math.max(16, roster.length) }, (_, i) => i));
@@ -1283,8 +1293,18 @@ export class Match {
     if (rt.touch) report.touch = true;
     const firstRaid = this.firstRaid.onLeave(rt, exit);
     if (firstRaid !== undefined) report.firstRaid = firstRaid;
-    const alphaFound = extracted.filter((it) => isTrackedUnique(it) && this.ledger.known.get(it.uid)?.origin === "alpha").map((it) => it.uid);
+    // Minted finds: ALPHA LOOT for whoever extracts it; a first raider's crate loot only for that raider
+    // (picked up and extracted by anyone else it is never created: no free rares through a throwaway guest).
+    const alphaFound: string[] = [];
+    const firstRaidFound: string[] = [];
+    for (const it of extracted) {
+      if (!isTrackedUnique(it)) continue;
+      const origin = this.ledger.known.get(it.uid)?.origin;
+      if (origin === "alpha") alphaFound.push(it.uid);
+      else if (origin === "first_raid" && this.firstRaid.ownerOf(it.uid) === rt) firstRaidFound.push(it.uid);
+    }
     if (alphaFound.length > 0) report.alphaFound = alphaFound;
+    if (firstRaidFound.length > 0) report.firstRaidFound = firstRaidFound;
     if (rt.bossTrophies.size > 0) report.bossTrophies = [...rt.bossTrophies];
     if (exit === "dead" && rt.killedBy) {
       report.killedBy = rt.killedBy;

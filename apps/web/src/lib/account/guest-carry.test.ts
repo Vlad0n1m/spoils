@@ -27,7 +27,7 @@ import { addStack, applyMove, lockItem } from "../inventory/transition";
 import { enterRaid, openShard } from "../inventory/world";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { meWorld } from "../world/me";
-import { carryGuestOnSignIn } from "./guest-carry";
+import { carryGuestOnSignUp } from "./guest-carry";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -114,6 +114,13 @@ async function bulkPool(n: number) {
   await db.insert(itemEvents).values(rows.map((r) => ({ itemId: r.id, toState: "lost_pool" as const, reason: "seed", refId: "test", durability: 80 })));
 }
 
+/** An account registered from guest session `guestId` (api/auth/register sets users.guest_origin). */
+async function registeredFrom(guestId: string): Promise<string> {
+  const id = await makeUser(db);
+  await db.update(users).set({ guestOrigin: guestId }).where(eq(users.id, id));
+  return id;
+}
+
 async function item(id: string) {
   return (await db.select().from(items).where(eq(items.id, id)))[0]!;
 }
@@ -138,7 +145,7 @@ function xpOf(over: Partial<Parameters<typeof xpForExit>[0]>) {
 }
 
 describe("guest carry-over", () => {
-  test("the guest's newest extraction moves into the new account once: finds, pool loot, supplies, junk CR and XP; free kit and deaths stay out", async () => {
+  test("the guest's newest extraction moves into the account registered from it, once: finds, pool loot, supplies, junk CR and XP; free kit and deaths stay out", async () => {
     await bulkPool(30);
     const victim = await geared();
     const guest = randomUUID();
@@ -161,12 +168,14 @@ describe("guest carry-over", () => {
       ago(70),
     );
     const smg = randomUUID();
+    const starter = randomUUID();
     const loot = released[0]!;
     const g = await applyExit(
       db,
       exitOf(eg, 9, {
         extracted: [
           { uid: smg, def: "smg", qty: 1, rarity: 2, dur: 90 },
+          { uid: starter, def: "rifle", qty: 1, rarity: 1, dur: 100 },
           { uid: loot.uid, def: loot.def, qty: 1, rarity: loot.rarity, dur: loot.dur },
           { uid: victim.rifle, def: "rifle", qty: 1, rarity: 1, dur: 70 },
           // How the free kit's pistol would look in a report (FREE gear has no uid; the server never reports it).
@@ -177,6 +186,7 @@ describe("guest carry-over", () => {
           { uid: "", def: "junk_dogtag", qty: 1, rarity: 1, dur: 0, label: "victim", lvl: 3, victim: victim.userId, by: guest },
         ],
         alphaFound: [smg],
+        firstRaidFound: [starter],
         stats: { shotsFired: 40, dmgDealt: 300, containersSearched: 4, corpsesSearched: 1, bossKills: 0, npcKills: 2 },
       }),
       ago(60),
@@ -193,23 +203,26 @@ describe("guest carry-over", () => {
     const { e: eDead } = await enter(s2.matchId, guest);
     await applyExit(db, exitOf(eDead, 3, { exit: "dead" }), ago(30));
 
-    const account = await makeUser(db);
+    const account = await registeredFrom(guest);
     const r = await carryGuestExtract(db, guest, account, NOW);
     assert.ok(r);
     assert.equal(r.entryId, eg.entryId, "the newest extraction, not the later death or the older one");
 
-    // Items: the alpha find is created, the pool loot (released into that match, no risk) arrives bound,
-    // the dead player's rifle unbound; the free kit pistol never becomes an item.
+    // Items: the alpha find is created, the first raid's starter gun bound, the pool loot (released into
+    // that match, no risk) arrives bound, the dead player's rifle unbound; the free kit pistol never
+    // becomes an item.
     const found = await item(smg);
     assert.deepEqual([found.state, found.ownerId, found.origin, found.bound, found.durability], ["in_stash", account, "alpha", false, 90]);
+    const gun = await item(starter);
+    assert.deepEqual([gun.state, gun.ownerId, gun.origin, gun.bound], ["in_stash", account, "alpha", true]);
     const l = await item(loot.uid);
     assert.deepEqual([l.state, l.ownerId, l.matchId, l.bound], ["in_stash", account, null, true]);
     const rifle = await item(victim.rifle);
     assert.deepEqual([rifle.state, rifle.ownerId, rifle.bound, rifle.durability], ["in_stash", account, false, 70]);
     const owned = await db.select().from(items).where(eq(items.ownerId, account));
-    assert.equal(owned.length, 3);
-    assert.equal(r.items, 3);
-    for (const id of [smg, loot.uid, victim.rifle]) {
+    assert.equal(owned.length, 4);
+    assert.equal(r.items, 4);
+    for (const id of [smg, starter, loot.uid, victim.rifle]) {
       const ev = await db.select().from(itemEvents).where(and(eq(itemEvents.itemId, id), eq(itemEvents.reason, "guest_carry")));
       assert.deepEqual(ev.map((x) => [x.refId, x.toOwner, x.toState]), [[eg.entryId, account, "in_stash"]], id);
     }
@@ -240,15 +253,15 @@ describe("guest carry-over", () => {
     assert.deepEqual([me.lastRaid?.entryId, me.lastRaid?.credits, me.lastRaid?.xp], [eg.entryId, cr, want.total]);
     await assertInvariants();
 
-    // Once per guest: again, into another account, or the older extraction through a replayed cookie.
+    // Once per guest: again, into another account registered from it, or the older extraction through a replayed cookie.
     assert.equal(await carryGuestExtract(db, guest, account, NOW), null);
-    assert.equal(await carryGuestExtract(db, guest, await makeUser(db), NOW), null);
+    assert.equal(await carryGuestExtract(db, guest, await registeredFrom(guest), NOW), null);
     assert.equal((await user(account)).credits, 1000 + cr);
     assert.equal((await exitRow(eOld.entryId)).guest, true);
     await assertInvariants();
   });
 
-  test("a sign-up and a sign-in racing with one guest cookie: one of them carries, the other gets nothing", async () => {
+  test("two sign-ups racing with one guest cookie: one of them carries, the other gets nothing", async () => {
     const guest = randomUUID();
     const s1 = shard(1);
     await openShard(db, s1);
@@ -256,7 +269,7 @@ describe("guest carry-over", () => {
       const { e } = await enter(s1.matchId, guest);
       await applyExit(db, exitOf(e, min, { extracted: [{ uid: "", def: "junk_gpu", qty: 1, rarity: 3, dur: 0 }] }), ago(at));
     }
-    const [a, b] = [await makeUser(db), await makeUser(db)];
+    const [a, b] = [await registeredFrom(guest), await registeredFrom(guest)];
     const res = await Promise.all([carryGuestExtract(db, guest, a, NOW), carryGuestExtract(db, guest, b, NOW)]);
     assert.equal(res.filter((r) => r !== null).length, 1, JSON.stringify(res));
     const rows = await db.execute<{ n: number }>(sql`select count(*)::int as n from raid_exits where carried_from = ${guest}`);
@@ -265,7 +278,6 @@ describe("guest carry-over", () => {
   });
 
   test("nothing for a death or MIA, an extraction past the window, a registered id or the account itself", async () => {
-    const account = await makeUser(db);
     const dead = randomUUID();
     const s1 = shard(1);
     await openShard(db, s1);
@@ -273,41 +285,68 @@ describe("guest carry-over", () => {
     await applyExit(db, exitOf(e1, 9, { exit: "dead", extracted: [] }), ago(20));
     const { e: e2 } = await enter(s1.matchId, dead);
     await applyExit(db, exitOf(e2, 9, { exit: "mia" }), ago(10));
-    assert.equal(await carryGuestExtract(db, dead, account, NOW), null);
+    const a1 = await registeredFrom(dead);
+    assert.equal(await carryGuestExtract(db, dead, a1, NOW), null);
 
     const stale = randomUUID();
     const { e: e3 } = await enter(s1.matchId, stale);
     await applyExit(db, exitOf(e3, 9, { extracted: [{ uid: "", def: "junk_gpu", qty: 1, rarity: 3, dur: 0 }] }), new Date(NOW.getTime() - GUEST_CARRY_WINDOW_MS - 60_000));
-    assert.equal(await carryGuestExtract(db, stale, account, NOW), null);
+    const a2 = await registeredFrom(stale);
+    assert.equal(await carryGuestExtract(db, stale, a2, NOW), null);
 
     const registered = await makeUser(db);
     const { e: e4 } = await enter(s1.matchId, registered);
     await applyExit(db, exitOf(e4, 9, { extracted: [{ uid: "", def: "junk_gpu", qty: 1, rarity: 3, dur: 0 }] }), ago(5));
-    assert.equal(await carryGuestExtract(db, registered, account, NOW), null, "a registered player's raid is theirs");
-    assert.equal(await carryGuestExtract(db, account, account, NOW), null);
-    assert.equal(await carryGuestExtract(db, "not-a-uuid", account, NOW), null);
+    const a3 = await registeredFrom(registered);
+    assert.equal(await carryGuestExtract(db, registered, a3, NOW), null, "a registered player's raid is theirs");
+    assert.equal(await carryGuestExtract(db, a3, a3, NOW), null);
+    assert.equal(await carryGuestExtract(db, "not-a-uuid", a3, NOW), null);
 
-    const u = await user(account);
-    assert.deepEqual([u.credits, u.xp, u.matchesPlayed], [1000, 0, 0]);
+    for (const a of [a1, a2, a3]) {
+      const u = await user(a);
+      assert.deepEqual([u.credits, u.xp, u.matchesPlayed], [1000, 0, 0]);
+    }
     const rows = await db.execute<{ n: number }>(sql`select count(*)::int as n from raid_exits where carried_from is not null`);
     assert.equal(Number(rows.rows[0]!.n), 0);
     await assertInvariants();
   });
 
-  test("signing in to an existing account: that day's grind and first extract count; loot that left the pool since stays where it is", async () => {
+  test("only the account registered from the guest: signing in to an older account or a second guest into one account carries nothing", async () => {
+    const older = await makeUser(db);
+    const guest = randomUUID();
+    const s1 = shard(1);
+    await openShard(db, s1);
+    const junk = [{ uid: "", def: "junk_gpu", qty: 1, rarity: 3, dur: 0 }];
+    const { e: eo } = await enter(s1.matchId, older);
+    const own = await applyExit(db, exitOf(eo, 12, { extracted: junk }), ago(120));
+    const { e: eg } = await enter(s1.matchId, guest);
+    await applyExit(db, exitOf(eg, 10, { extracted: junk }), ago(60));
+
+    // A sign-in to an account that existed before (the login and link routes never call it either).
+    assert.equal(await carryGuestExtract(db, guest, older, NOW), null);
+    const o = await user(older);
+    assert.deepEqual([o.credits, o.xp, o.matchesPlayed], [1000 + own.credits, own.xp, 1]);
+    assert.equal((await exitRow(eg.entryId)).guest, true, "the raid stays the guest's");
+
+    // The account registered from the guest gets it; a second guest's raid never follows into it.
+    const account = await registeredFrom(guest);
+    assert.ok(await carryGuestOnSignUp(db, guest, account, NOW));
+    const other = randomUUID();
+    const { e: e2 } = await enter(s1.matchId, other);
+    await applyExit(db, exitOf(e2, 10, { extracted: junk }), ago(30));
+    assert.equal(await carryGuestExtract(db, other, account, NOW), null, "once per account");
+    assert.equal((await exitRow(e2.entryId)).guest, true);
+    await assertInvariants();
+  });
+
+  test("a sign-up carries what is still where the guest's exit left it: loot taxed out of the pool since stays in the treasury", async () => {
     await bulkPool(30);
     const other = await geared();
-    const account = await makeUser(db);
     const guest = randomUUID();
     const s1 = shard(1);
     await openShard(db, s1);
     const { released } = await enter(s1.matchId, other.userId, other.loadoutId);
-    // The account's own extraction earlier that day (first extract bonus used, some grind).
-    const { e: ea } = await enter(s1.matchId, account);
-    const own = await applyExit(db, exitOf(ea, 12, { extracted: [{ uid: "", def: "junk_gpu", qty: 1, rarity: 3, dur: 0 }] }), ago(120));
-    assert.ok(own.xp > 0);
-    const grind = (await exitRow(ea.entryId)).xpGrind;
-    // The guest extracts a pool item, which is then taxed out of the pool before the sign-in.
+    // The guest extracts a pool item, which is then taxed out of the pool before the sign-up.
     const { e: eg } = await enter(s1.matchId, guest);
     const loot = released[0]!;
     await applyExit(
@@ -326,14 +365,15 @@ describe("guest carry-over", () => {
       await applyMove(tx, it!, { state: "treasury" }, { reason: "tax", refId: "test" });
     });
 
-    const r = await carryGuestOnSignIn(db, guest, account, NOW);
+    const account = await registeredFrom(guest);
+    const r = await carryGuestOnSignUp(db, guest, account, NOW);
     assert.ok(r, "carried");
     assert.equal((await item(loot.uid)).state, "treasury", "not taken back from the treasury");
     const haul = Math.floor(1500 * FREE_KIT.AUTOSELL_MULT);
-    const want = xpOf({ onMapMs: 10 * 60_000, haulCr: haul, grindToday: grind, firstExtractToday: false });
+    const want = xpOf({ onMapMs: 10 * 60_000, haulCr: haul });
     assert.deepEqual(r, { items: 0, supplies: 0, credits: haul, xp: want.total });
     const u = await user(account);
-    assert.deepEqual([u.credits, u.xp, u.matchesPlayed], [1000 + own.credits + haul, own.xp + want.total, 2]);
+    assert.deepEqual([u.credits, u.xp, u.matchesPlayed], [1000 + haul, want.total, 1]);
     assert.equal((await exitRow(eg.entryId)).userId, account);
     await assertInvariants();
   });
