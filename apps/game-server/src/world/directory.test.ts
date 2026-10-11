@@ -423,6 +423,32 @@ test("admission: web rejections, web down, wiped meanwhile, standalone dev", () 
     prod.dir.stop();
   }));
 
+test("first raid: a tutorial ticket runs the chain only when the web confirms the first raid at admission", () =>
+  quiet(async () => {
+    let first = true;
+    const h = harness(WC.startAt + 60_000, { enterRaid: async () => accepted(first ? { firstRaid: true } : {}) });
+    await h.dir.start();
+    const s = h.dir.shardOfCycle(K)!;
+    const a = { ...ticket(s.matchId), tutorial: true };
+    await h.dir.admit(a);
+    const ra = s.room.match.currentOf(a.userId)!;
+    assert.equal(ra.firstRaid, true, "ticket + web: the chain runs");
+    assert.ok(h.rooms[0]!.match.firstRaid.runOf(ra));
+    // A second ticket taken before the first admission: the web no longer finds it the first raid.
+    first = false;
+    const b = { ...ticket(s.matchId), tutorial: true };
+    await h.dir.admit(b);
+    const rb = s.room.match.currentOf(b.userId)!;
+    assert.equal(rb.firstRaid, false, "no second first raid");
+    assert.equal(rb.self.quest, "");
+    // The web alone never makes one: a ticket without the flag stays a normal entry.
+    first = true;
+    const c = ticket(s.matchId);
+    await h.dir.admit(c);
+    assert.equal(s.room.match.currentOf(c.userId)!.firstRaid, false);
+    h.dir.stop();
+  }));
+
 test("a failed room creation is retried while the cycle lasts", () =>
   quiet(async () => {
     let fail = 1;

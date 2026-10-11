@@ -345,6 +345,12 @@ export interface EntryResponse {
   /** Boss bag (D19), usually empty. */
   bossFill: SettledItem[];
   autosellMult: number;
+  /**
+   * The user's first raid ever, decided at admission (no exit, no other entry that was not voided):
+   * the game server runs the first-raid chain only when the ticket asked for it AND this is true.
+   * Absent = not a first raid (or an older web).
+   */
+  firstRaid?: boolean;
 }
 /** POST /api/world/event. */
 export interface WorldEventReport {

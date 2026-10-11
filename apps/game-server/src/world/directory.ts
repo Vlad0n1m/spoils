@@ -623,7 +623,9 @@ export class WorldDirectory {
         pool: res.pool,
         bossFill: res.bossFill,
         ...(t.partyId ? { partyId: t.partyId, ...(t.dropId ? { dropId: t.dropId } : {}) } : {}),
-        ...(t.tutorial ? { tutorial: true } : {}),
+        // The ticket's first raid holds only if the web still finds it the user's first at admission
+        // (two tickets taken before the first admission must not give two first raids).
+        ...(t.tutorial && res.firstRaid ? { tutorial: true } : {}),
         ...(t.skin ? { skin: t.skin } : {}),
       });
     } catch (e) {
@@ -640,7 +642,8 @@ export class WorldDirectory {
       this.warnedStandalone = true;
       console.warn("[world] web API not configured: admitting entries standalone with free kits (nothing is settled)");
     }
-    return Promise.resolve({ status: "accepted", snapshot: null, level: 0, guest: false, pool: [], bossFill: [], autosellMult: 1 });
+    // Nothing is settled: the ticket alone decides a first raid.
+    return Promise.resolve({ status: "accepted", snapshot: null, level: 0, guest: false, pool: [], bossFill: [], autosellMult: 1, firstRaid: true });
   }
 }
 

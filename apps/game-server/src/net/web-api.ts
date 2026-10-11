@@ -247,6 +247,7 @@ export function parseEntryResponse(body: unknown, req: Pick<EntryRequest, "userI
     pool: sanitizeUniques(b.pool, MAX_ENTRY_POOL, seen),
     bossFill: sanitizeUniques(b.bossFill, MAX_BOSS_FILL, seen),
     autosellMult,
+    ...(b.firstRaid === true ? { firstRaid: true } : {}),
   };
 }
 

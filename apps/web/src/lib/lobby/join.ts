@@ -320,7 +320,9 @@ export async function worldJoin(
  * - `tutorial` (the first-raid quest chain, game-server first-raid.ts) for a player's first raid ever:
  *   an account with no settled exit, a guest id with no exit and no earlier raid entry (a voided one
  *   does not count: that raid never happened). Party members too: in a drop the game server lands
- *   them with the party and still runs their chain.
+ *   them with the party and still runs their chain. Only the guess at issue time: raids/enter decides
+ *   again at admission (EntryResponse.firstRaid), so tickets taken before the first admission give
+ *   one first raid, not one each.
  * - the equipped skin of an account that owns it (pass_unlocks).
  */
 async function alphaJoinExtras(db: Db, c: Exclude<Caller, { kind: "anon" }>): Promise<{ tutorial?: boolean; skin?: string }> {

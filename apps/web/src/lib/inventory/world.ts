@@ -144,6 +144,10 @@ function rejected(reason: EntryRejectReason, autosellMult: number): EntryRespons
  *    registered users get releaseForEntry (D17).
  * 7. Live, event boss alive, bag not filled: fillBossBag (D19) → boss_bag_filled.
  * 8. raids.pool_released / risk_units and the entry's released / response are written.
+ * `firstRaid` (the first-raid quest chain, game-server first-raid.ts): this is the user's first raid
+ * ever, decided here after the entry row (one active entry per user serializes admissions): no exit
+ * and no other entry that was not voided. The ticket's `tutorial` is only the lobby's guess when it
+ * was issued, so several tickets taken before the first admission still give one first raid.
  */
 export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Promise<EntryResponse> {
   return db.transaction(async (tx) => {
@@ -206,6 +210,11 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
       riskUnits = acc.riskUnits;
       maxTier = acc.maxTier;
     }
+    const fr = await tx.execute<{ first: boolean }>(sql`
+      select not exists (select 1 from raid_exits x where x.user_id = ${req.userId})
+        and not exists (select 1 from raid_entries e
+                        where e.user_id = ${req.userId} and e.entry_id <> ${req.entryId} and e.status <> 'voided') as first`);
+    const firstRaid = fr.rows[0]?.first === true;
     const freeKit = !snapshot || !snapshot.entries.some((e) => !!e.uid);
     await tx
       .update(raidEntries)
@@ -253,7 +262,7 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
         where match_id = ${req.matchId}`);
     }
 
-    const response: EntryResponse = { status: "accepted", snapshot, level, guest, pool, bossFill, autosellMult };
+    const response: EntryResponse = { status: "accepted", snapshot, level, guest, pool, bossFill, autosellMult, ...(firstRaid ? { firstRaid } : {}) };
     await tx
       .update(raidEntries)
       .set({ released: pool.length, response })

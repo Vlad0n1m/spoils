@@ -200,6 +200,30 @@ describe("raids/enter", () => {
     assert.equal((await enterRaid(db, entryReq(next.matchId, u))).status, "accepted");
   });
 
+  test("first raid is decided at admission: only the user's first entry ever (account or guest), whatever the tickets said; a voided entry does not count", async () => {
+    const s = shardReq();
+    await openShard(db, s);
+    for (const u of [await makeUser(db), randomUUID()]) {
+      // Two tickets taken before the first admission: two entry ids for one newcomer.
+      const [t1, t2] = [entryReq(s.matchId, u), entryReq(s.matchId, u)];
+      const r1 = await enterRaid(db, t1);
+      assert.equal(r1.firstRaid, true, "the first admission");
+      assert.equal((await enterRaid(db, t1)).firstRaid, true, "a replay keeps it");
+      await extractAll(t1, []);
+      const r2 = await enterRaid(db, t2);
+      assert.equal(r2.status, "accepted");
+      assert.equal(r2.firstRaid, undefined, "the second ticket's entry is no first raid");
+    }
+    // An entry of a voided shard never happened: the next one is still the first raid.
+    const v = shardReq({ shard: 1, roomId: "room2" });
+    await openShard(db, v);
+    const g = randomUUID();
+    const ev = entryReq(v.matchId, g);
+    assert.equal((await enterRaid(db, ev)).firstRaid, true);
+    await db.update(raidEntries).set({ status: "voided" }).where(eq(raidEntries.entryId, ev.entryId));
+    assert.equal((await enterRaid(db, entryReq(s.matchId, g))).firstRaid, true);
+  });
+
   test("delta release (D17): re-entering with the same gear releases nothing more this cycle; tier match", async () => {
     await bulkPool(60);
     const s = shardReq();
