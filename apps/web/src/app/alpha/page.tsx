@@ -3,6 +3,7 @@ import Link from "next/link";
 import { TopBar } from "@/components/top-bar";
 import { ALPHA_BUG_CHANNEL_URL, ALPHA_WIPE_DATE, alphaRulesCopy, alphaWipeText } from "@/content/alpha";
 import { BRAND } from "@/lib/brand";
+import { REPLAY } from "@extract/shared";
 
 /** Build-dependent copy: the iDos edition has no market balance (content/alpha.ts). */
 const COPY = alphaRulesCopy();
@@ -170,7 +171,7 @@ export default function AlphaRulesPage() {
             items={[
               COPY.dataAccount,
               "Every item and currency change, in a journal, so lost items can be returned and cheating can be found.",
-              "Map replays: every map is recorded with each player's position, nickname and account id. Replays are visible only to the team (admins) and are deleted after 14 days.",
+              `Map replays: every map is recorded with each player's position, nickname and account id. Replays are visible only to the team (admins) and are deleted after ${REPLAY.RETENTION_DAYS} days.`,
               "Bug reports and survey answers you send. We never sell your data.",
             ]}
           />

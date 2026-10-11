@@ -44,7 +44,7 @@ import type { ExitType } from "./types.js";
 export const REPLAY = {
   /** Format version (chunk header byte, ReplayChunkUpload.v). 2 = Weapons v2 weapon codes, 3 = world events (WEV). */
   VERSION: 3,
-  /** Oldest chunk version the decoder still reads (stored replays live 14 days). */
+  /** Oldest chunk version the decoder still reads (stored replays live RETENTION_DAYS). */
   MIN_VERSION: 1,
   /** One frame of every runtime this often (cycle clock). */
   FRAME_MS: 200,
@@ -64,8 +64,8 @@ export const REPLAY = {
   MAX_BUFFERED_CHUNKS: 10,
   /** … and none sealed longer ago than this; older ones are dropped (logged). */
   MAX_BUFFER_MS: 10 * 60_000,
-  /** The retention cron deletes replays whose cycle started longer ago than this. */
-  RETENTION_DAYS: 14,
+  /** The retention cron deletes replays whose cycle started longer ago than this (alpha: 90 days, Vlad 11.10; ≈ 5 MB a day). */
+  RETENTION_DAYS: 90,
   /** Most chunks one admin read returns. */
   READ_MAX_CHUNKS: 10,
   /** Highest chunk seq the ingest accepts (45 one-minute chunks per cycle, plus early seals). */
