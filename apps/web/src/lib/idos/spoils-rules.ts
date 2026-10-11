@@ -74,7 +74,7 @@ export interface SpoilsConfig {
   enabled: boolean;
   /** Level the player must have reached (levelForXp after the exit). */
   minLevel: number;
-  /** Age of our account, hours. */
+  /** Age of our account, hours (0 = from the first day, Vlad 11.10). */
   minAgeH: number;
   /** Grants a UTC day, title-wide. */
   dailyGrants: number;
@@ -89,14 +89,18 @@ function intEnv(v: string | undefined, dflt: number, min = 0): number {
   return Number.isFinite(n) ? Math.max(min, Math.floor(n)) : dflt;
 }
 
-/** SPOILS_REWARDS_ENABLED (default off), SPOILS_REWARD_MIN_LEVEL (1 = no level gate, Vlad 10.10), SPOILS_REWARD_MIN_AGE_H (24), SPOILS_REWARD_DAILY_GRANTS (300), IDOS_CC_AWARD_KEY. */
+/**
+ * SPOILS_REWARDS_ENABLED (default off), SPOILS_REWARD_MIN_LEVEL (1 = no level gate, Vlad 10.10),
+ * SPOILS_REWARD_MIN_AGE_H (0 = new accounts earn from their first day, Vlad 11.10; set it to bring
+ * the age gate back), SPOILS_REWARD_DAILY_GRANTS (300), IDOS_CC_AWARD_KEY.
+ */
 export function spoilsConfig(env: Record<string, string | undefined> = process.env): SpoilsConfig {
   const flag = (env.SPOILS_REWARDS_ENABLED ?? "").trim().toLowerCase();
   const key = (env.IDOS_CC_AWARD_KEY ?? "").trim();
   return {
     enabled: flag === "1" || flag === "true",
     minLevel: intEnv(env.SPOILS_REWARD_MIN_LEVEL, 1, 1),
-    minAgeH: intEnv(env.SPOILS_REWARD_MIN_AGE_H, 24),
+    minAgeH: intEnv(env.SPOILS_REWARD_MIN_AGE_H, 0),
     dailyGrants: intEnv(env.SPOILS_REWARD_DAILY_GRANTS, 300),
     awardKey: key.length > 0 ? key : null,
   };
@@ -117,8 +121,13 @@ export function spoilsIneligible(cfg: SpoilsConfig, p: SpoilsPlayerFacts, questI
   if (!p.linked) return "not_linked";
   if (!SPOILS_QUEST_IDS.has(questId)) return "pvp_task";
   if (p.level < cfg.minLevel) return "low_level";
-  if (now.getTime() - p.createdAt.getTime() < cfg.minAgeH * 3_600_000) return "too_new";
+  if (tooNew(cfg, p.createdAt, now)) return "too_new";
   return null;
+}
+
+/** The account is younger than SPOILS_REWARD_MIN_AGE_H (never while it is 0, the default). */
+export function tooNew(cfg: SpoilsConfig, createdAt: Date, now: Date): boolean {
+  return cfg.minAgeH > 0 && now.getTime() - createdAt.getTime() < cfg.minAgeH * 3_600_000;
 }
 
 /** What the tasks sheet shows about SPOILS (GET /api/quests `spoils`). */
@@ -128,7 +137,11 @@ export interface SpoilsQuestInfo {
   linked: boolean;
   /** Below these the player earns nothing yet ("Reach level N"). */
   minLevel: number;
+  /** Account age the env asks for, hours (0 = none). */
+  minAgeH: number;
   eligibleNow: boolean;
+  /** Why the player earns nothing now (null when eligibleNow). */
+  why: SpoilsIneligible | null;
   /** Slots 0..2 of today whose task may earn SPOILS. */
   slots: number[];
   /** SPOILS the next eligible task of today pays (+100 / +200 / +500), null when all ranks are used. */

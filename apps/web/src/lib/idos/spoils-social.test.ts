@@ -142,6 +142,8 @@ test("eligibility: on, linked, level, age", () => {
   assert.equal(socialIneligible(cfg, { linked: false, level: 9, createdAt: old }, now), "not_linked");
   assert.equal(socialIneligible(cfg, { linked: true, level: 2, createdAt: old }, now), "low_level");
   assert.equal(socialIneligible(cfg, { linked: true, level: 5, createdAt: new Date("2026-10-10T00:00:00Z") }, now), "too_new");
+  // Default (Vlad 11.10): no age gate, a fresh level-1 account may start.
+  assert.equal(socialIneligible({ ...cfg, minLevel: 1, minAgeH: 0 }, { linked: true, level: 1, createdAt: now }, now), null);
 });
 
 test("grant id", () => {

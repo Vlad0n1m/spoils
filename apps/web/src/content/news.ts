@@ -54,7 +54,7 @@ export function newsPosts(sol: boolean = true): readonly NewsPost[] {
     body: [
       "Daily tasks now pay SPOILS: 100, 200 and 500 for your 1st, 2nd and 3rd task of the day.",
       "Rewards go to your iDos Games account. Play on iDos Games or link it from the account menu.",
-      "Open from one day after sign-up, at any level.",
+      "Open from your first day, at any level.",
     ],
     sections: [
       {

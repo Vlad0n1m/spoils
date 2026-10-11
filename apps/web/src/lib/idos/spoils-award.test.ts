@@ -7,7 +7,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { claimReward, executeAward, grantedSpoils, parseClaim, parseExecute } from "./spoils-award";
-import { grantIdOf, rankMetric, spoilsConfig, spoilsIneligible, spoilsRewardFor, type SpoilsConfig } from "./spoils-rules";
+import { grantIdOf, rankMetric, spoilsConfig, spoilsIneligible, spoilsRewardFor, tooNew, type SpoilsConfig } from "./spoils-rules";
 
 const ACCOUNT = "8YECHSD4/user_abc123";
 const TICKET = "T".repeat(40);
@@ -29,16 +29,16 @@ describe("spoils rules", () => {
     assert.deepEqual([0, 1, 2, 3, 4, 1.5].map(spoilsRewardFor), [null, 100, 200, 500, null, null]);
   });
 
-  it("config: off by default, defaults 3 / 24 h / 300", () => {
-    assert.deepEqual(spoilsConfig({}), { enabled: false, minLevel: 1, minAgeH: 24, dailyGrants: 300, awardKey: null });
+  it("config: off by default, defaults level 1 / no age gate / 300 (Vlad 11.10: SPOILS from the first day)", () => {
+    assert.deepEqual(spoilsConfig({}), { enabled: false, minLevel: 1, minAgeH: 0, dailyGrants: 300, awardKey: null });
     const c = spoilsConfig({
       SPOILS_REWARDS_ENABLED: "true",
       SPOILS_REWARD_MIN_LEVEL: "5",
-      SPOILS_REWARD_MIN_AGE_H: "0",
+      SPOILS_REWARD_MIN_AGE_H: "24",
       SPOILS_REWARD_DAILY_GRANTS: "abc",
       IDOS_CC_AWARD_KEY: " k1 ",
     });
-    assert.deepEqual(c, { enabled: true, minLevel: 5, minAgeH: 0, dailyGrants: 300, awardKey: "k1" });
+    assert.deepEqual(c, { enabled: true, minLevel: 5, minAgeH: 24, dailyGrants: 300, awardKey: "k1" }, "the env can still set an age gate");
     assert.equal(spoilsConfig({ SPOILS_REWARDS_ENABLED: "yes" }).enabled, false);
   });
 
@@ -53,6 +53,16 @@ describe("spoils rules", () => {
     assert.equal(spoilsIneligible(cfg, { ...ok, level: 2 }, "extract_twice", now), "low_level");
     assert.equal(spoilsIneligible(cfg, { ...ok, createdAt: new Date("2026-10-09T13:00:00Z") }, "extract_twice", now), "too_new");
     assert.equal(spoilsIneligible(cfg, ok, "pvp_kills_3" as never, now), "pvp_task");
+  });
+
+  it("default config: an account made a minute ago at level 1 earns right away", () => {
+    const cfg = spoilsConfig({ SPOILS_REWARDS_ENABLED: "1" });
+    const now = new Date("2026-10-11T12:00:00Z");
+    const fresh = { linked: true, level: 1, createdAt: new Date(now.getTime() - 60_000) };
+    assert.equal(spoilsIneligible(cfg, fresh, "extract_twice", now), null);
+    assert.equal(tooNew(cfg, fresh.createdAt, now), false);
+    // Even a created_at a little ahead of this server's clock (another host wrote it).
+    assert.equal(spoilsIneligible(cfg, { ...fresh, createdAt: new Date(now.getTime() + 5_000) }, "extract_twice", now), null);
   });
 });
 
