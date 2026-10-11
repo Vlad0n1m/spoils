@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { EQUIP_KEYS, FREE_KIT, POCKET_SLOTS, itemDef, type LoadoutEntry } from "@extract/shared";
+import { BREAK_CHANCE_ON_DEATH, EQUIP_KEYS, FREE_KIT, POCKET_SLOTS, itemDef, type LoadoutEntry } from "@extract/shared";
 import type { StashResponse } from "@/lib/lobby/api-types";
 import {
   LOADOUT_ERR_TEXT,
@@ -346,7 +346,7 @@ export function LoadoutBoard({ stash, reload, onDone }: { stash: StashResponse; 
         <p className="font-body text-sm leading-relaxed text-white/75 short:text-xs short:leading-snug">
           {entries.length === 0
             ? `Empty loadout = basic gear: a pistol, ${FREE_KIT.AMMO_LIGHT} light ammo and a bandage. You can't lose it, but it adds no gear to the map's crates: only raiders who bring their own gear do.`
-            : "Die and each item has a 50% chance to break into the lost pool; the rest stays in your body for whoever finds it. Extract to keep everything."}
+            : `Die and each item has a ${Math.round(BREAK_CHANCE_ON_DEATH * 100)}% chance to break into the lost pool; the rest stays in your body for whoever finds it. Extract to keep everything.`}
         </p>
         </Paged>
         <div className="mt-3 flex shrink-0 flex-col gap-2 short:mt-2">

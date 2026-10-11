@@ -241,8 +241,8 @@ function LootSection() {
           </Reveal>
           <Reveal as="p" delay={80} className="font-body mt-6 max-w-[52ch] text-lg leading-relaxed text-white/80">
             Four rarities, each hitting harder than the last. Gear only counts once you get it out — and if you
-            go down, every item rolls a coin: {Math.round(BREAK_CHANCE_ON_DEATH * 100)}% it breaks for good,
-            otherwise it drops by your body for the next raider to grab.
+            go down, each item has a {Math.round(BREAK_CHANCE_ON_DEATH * 100)}% chance to break for good;
+            the rest stays on your body for the next raider to grab.
           </Reveal>
           <Reveal as="p" delay={140} className="font-body mt-4 max-w-[52ch] text-lg leading-relaxed text-white/80">
             The map wipes every {CYCLE_MIN} minutes. Still on it when the wipe hits? Everything you carry is
