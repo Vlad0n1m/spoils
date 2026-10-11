@@ -12,7 +12,8 @@
  *    derived locally: footsteps from predicted travel (Stride + surfaceAt), reload/heal/switch/
  *    roll/search/extract from SelfState transitions, own gunshots from the ShotMsg echo or, with no
  *    latency, from the optional `getGameAudio().localShot()` hook the input code may call.
- *  - Ambience and thunder from the deterministic environment (ambience.ts).
+ *  - Ambience and thunder from the deterministic environment (ambience.ts), and the place around
+ *    the listener — river, machinery, forest, meadow, birds by biome (soundscape.ts).
  *
  * Pure decision helpers are exported and tested in game-audio.test.ts; the class only wires them to
  * the engine. Nothing here allocates per frame except on state transitions.
@@ -59,6 +60,7 @@ import { AMBIENCE, AmbientDirector, emptyEnvSource, rememberEnvSource, sameEnvSo
 import { AudioEngine, type PlayOpts, type Voice } from "./engine";
 import { Stride, footstepLayers, materialFromVariant, materialOfTerrain, type Layer } from "./footsteps";
 import type { SfxId } from "./recipes";
+import { emptySoundscape, soundscapeAt } from "./soundscape";
 import { clamp } from "./spatial";
 
 // ---------------------------------------------------------------- constants
@@ -331,6 +333,7 @@ class GameAudioSystem implements GameSystem, GameAudioLocal {
   private strikes: readonly Strike[] = [];
   private env: EnvSample | null = null;
   private indoor = false;
+  private readonly scape = emptySoundscape();
   private nextAmbAt = 0;
 
   private prevSnap: SelfSnap | null = null;
@@ -396,7 +399,8 @@ class GameAudioSystem implements GameSystem, GameAudioLocal {
       this.nextAmbAt = now + AMBIENCE.UPDATE_MS;
       this.env = sampleEnv(this.envCfg, clock);
       this.indoor = isIndoor(map, pos.x, pos.y);
-      this.director?.update(this.env, this.indoor, pos.x, pos.y, this.strikes, now, clock);
+      soundscapeAt(map, pos.x, pos.y, this.scape);
+      this.director?.update(this.env, this.indoor, pos.x, pos.y, this.strikes, now, clock, this.scape);
     }
 
     // Own state transitions.

@@ -155,6 +155,8 @@ export interface LoopHandle {
   /** Linear 0..1 relative to the loop's mix level; smoothed with time constant `tau` seconds. */
   setGain(v: number, tau?: number): void;
   setCutoff(hz: number, tau?: number): void;
+  /** -1..1, smoothed like the gain (soundscape beds lean toward the river / the machine). */
+  setPan(v: number, tau?: number): void;
   stop(fadeS?: number): void;
 }
 
@@ -233,8 +235,10 @@ class LoopImpl implements LoopHandle {
   private src: AudioBufferSourceNode | null = null;
   private f: BiquadFilterNode | null = null;
   private g: GainNode | null = null;
+  private p: StereoPannerNode | null = null;
   private target = 0;
   private cutoff = NORMAL_CUTOFF;
+  private pan = 0;
   stopped = false;
   constructor(
     private readonly eng: AudioEngine,
@@ -259,13 +263,16 @@ class LoopImpl implements LoopHandle {
     f.frequency.value = this.cutoff;
     const g = ctx.createGain();
     g.gain.value = 0;
-    src.connect(f).connect(g).connect(bus);
+    const p = ctx.createStereoPanner();
+    p.pan.value = this.pan;
+    src.connect(f).connect(g).connect(p).connect(bus);
     // Random offset: two players' loops (or a restart) never line up audibly.
     src.start(ctx.currentTime, Math.random() * buf.duration);
     g.gain.setTargetAtTime(this.target * this.mix(), ctx.currentTime, 0.5);
     this.src = src;
     this.f = f;
     this.g = g;
+    this.p = p;
   }
   setGain(v: number, tau = 1.5) {
     this.target = Math.max(0, v);
@@ -274,6 +281,10 @@ class LoopImpl implements LoopHandle {
   setCutoff(hz: number, tau = 0.5) {
     this.cutoff = Math.max(20, Math.min(NORMAL_CUTOFF, hz));
     if (this.f) this.f.frequency.setTargetAtTime(this.cutoff, this.f.context.currentTime, tau);
+  }
+  setPan(v: number, tau = 1.5) {
+    this.pan = Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+    if (this.p) this.p.pan.setTargetAtTime(this.pan, this.p.context.currentTime, tau);
   }
   stop(fadeS = 0.5) {
     if (this.stopped) return;
