@@ -57,8 +57,8 @@ export const FIRST_RAID = {
   STARTER_GUNS: ["smg", "rifle"] as readonly WeaponId[],
   STARTER_RARITY: 1 as const,
   /**
-   * Light ammo on top of the gun's full magazine: one full stack, 2 rifle / 2.4 SMG magazines more
-   * than the free kit's 36 rounds. Every light gun takes it, the free pistol too. One stack keeps
+   * Light ammo on top of the gun's full magazine: one full stack, 2 rifle / 2.4 SMG magazines on top
+   * of the free kit's 60 rounds. Every light gun takes it, the free pistol too. One stack keeps
    * the crate fitting the free kit's two empty pockets (gun → w2, ammo, bandages): nothing stays behind.
    */
   STARTER_AMMO: 60,
