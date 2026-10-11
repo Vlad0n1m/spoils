@@ -389,7 +389,7 @@ function GuestRegister({ exit, kept, credits }: { exit: OutcomeMsg["exit"]; kept
     <Link
       href={REGISTER_HREF}
       replace
-      className="toon-btn min-h-14 w-full flex-col gap-0.5 px-4 py-2 text-center short:min-h-12 short:py-1.5"
+      className="toon-btn !flex min-h-14 w-full flex-col gap-0.5 px-4 py-2 text-center short:min-h-12 short:py-1.5"
     >
       <span className="text-xl leading-tight tracking-wide short:text-lg">{cta.label}</span>
       <span className="font-body text-xs font-bold leading-snug text-black/70">{cta.sub}</span>
