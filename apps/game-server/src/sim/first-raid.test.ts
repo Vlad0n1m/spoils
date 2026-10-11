@@ -116,6 +116,8 @@ test("starter crate: personal, in sight in front of the spawn, a blue smg / rifl
   assert.ok(d >= 100 && d <= 240, `right in front (${d.toFixed(0)} px)`);
   assert.ok((t.x - rt.pub.x) * (2400 - rt.pub.x) + (t.y - rt.pub.y) * (2400 - rt.pub.y) > 0, "facing into the map");
   assert.ok(hasLineOfSight(m.idx, rt.pub.x, rt.pub.y, t.x, t.y, SOLID.MOVE));
+  const off = Math.abs(Math.atan2(Math.sin(Math.atan2(t.y - rt.pub.y, t.x - rt.pub.x) - rt.pub.aim), Math.cos(Math.atan2(t.y - rt.pub.y, t.x - rt.pub.x) - rt.pub.aim)));
+  assert.ok(off < Math.PI / 4, `the raider faces into the map, the crate in view (${off.toFixed(2)} rad off)`);
   const [gun, ...rest] = t.items;
   assert.ok((FIRST_RAID.STARTER_GUNS as readonly string[]).includes(gun!.def), gun!.def);
   assert.equal(gun!.rarity, 1, "rare = blue");

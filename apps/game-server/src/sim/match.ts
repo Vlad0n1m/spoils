@@ -630,6 +630,9 @@ export class Match {
     p.skin = skinCode(e.skin);
     p.x = spawn.x;
     p.y = spawn.y;
+    // Facing into the map, not at the border wall: the client takes this aim until the mouse or a
+    // stick moves, so a phone raider's view cone (and a first raider's starter crate) is in front.
+    p.aim = Math.atan2(this.map.height / 2 - spawn.y, this.map.width / 2 - spawn.x);
     p.hp = PLAYER.MAX_HP;
     p.alive = true;
     const s = new SelfState();
