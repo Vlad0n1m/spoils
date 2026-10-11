@@ -158,19 +158,18 @@ export function describeRoomExit(code: number | undefined, reason?: string, opts
 }
 
 /**
- * The battle room join failed (battle-screen's joinById or the renderer boot): describeRoomExit's
- * answer for a known refusal, else a plain sentence with Try again — never the bare
- * "battle_join_failed", nor the mid-raid "connection lost" wording. The technical reason, when there
- * is one, trails in brackets for bug reports.
+ * The battle room join failed (battle-screen's joinById, its attach deadline, or the renderer boot):
+ * describeRoomExit's answer for a known refusal, else a plain sentence with Try again — never the
+ * bare "battle_join_failed" or any other raw code (the caller logs it), nor the mid-raid "connection
+ * lost" wording.
  */
 export function describeJoinFailure(code: number | undefined, reason?: string): RoomExit {
   const known = describeRoomExit(code, reason);
   if (known && known.code !== "connection_lost") return known;
-  const why = (reason ?? "").trim().slice(0, 80);
   return {
     code: "join_failed",
     title: "Couldn't drop in",
-    message: `The game server didn't let this raid start. Check your connection and try again; if it keeps happening, reload the page.${why ? ` (${why})` : ""}`,
+    message: "The game server didn't let this raid start. Check your connection and try again; if it keeps happening, reload the page.",
     action: "retry",
   };
 }

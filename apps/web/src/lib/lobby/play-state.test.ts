@@ -259,7 +259,8 @@ describe("classifyJoinFailure", () => {
       [429, null, /Too many tries/, "retry"],
       [502, null, /restarting/, "retry"],
       [0, null, /Couldn't reach the server/, "retry"],
-      [418, null, /Couldn't drop in \(error 418\)\. Try again\./, "retry"],
+      [418, null, /^Couldn't drop in\. Try again\.$/, "retry"],
+      [409, { error: "weird_failure" as never, message: "", serverTime: T }, /^Couldn't drop in\. Try again\.$/, "retry"],
     ];
     for (const [status, body, text, fix] of cases) {
       const f = classifyJoinFailure(status, body);
@@ -267,6 +268,7 @@ describe("classifyJoinFailure", () => {
       if (f.kind !== "error") continue;
       assert.match(f.error.message, text, String(status));
       assert.doesNotMatch(f.error.message, /^[a-z_]+$/);
+      assert.doesNotMatch(f.error.message, /\d{3}|weird_failure/, "no raw status or code");
       assert.equal(f.error.fix, fix, String(status));
     }
     const full = classifyJoinFailure(503, { error: "world_full" as never, message: "", serverTime: T });

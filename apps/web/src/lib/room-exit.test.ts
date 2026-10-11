@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CLOSE_CODES, WORLD_JOIN_ERR } from "@extract/shared";
 import { describeJoinFailure, describeRoomExit, errorCodeAndReason, splitJoinError } from "./room-exit";
+import { ROOM_ATTACH_TIMEOUT } from "./room-join";
 
 describe("describeRoomExit", () => {
   it("loadout_rejected (with or without the EntryRejectReason detail) explains the released loadout", () => {
@@ -79,12 +80,15 @@ describe("describeJoinFailure", () => {
     assert.equal(describeJoinFailure(409, `${WORLD_JOIN_ERR.MAP_MISMATCH}:h`).action, "reload");
   });
 
-  it("anything else: player words with Try again, the technical reason only in brackets", () => {
+  it("anything else: player words with Try again, never the raw reason (the screen logs it)", () => {
+    const plain = describeJoinFailure(undefined, "");
     for (const [code, reason] of [
       [undefined, "battle_join_failed"],
       [undefined, ""],
       [1006, ""],
       [409, "something_new"],
+      [undefined, "weird_failure"],
+      [undefined, ROOM_ATTACH_TIMEOUT],
       [undefined, "WebSocket connection to 'wss://game.spoils.gg' failed"],
     ] as const) {
       const exit = describeJoinFailure(code, reason);
@@ -93,9 +97,10 @@ describe("describeJoinFailure", () => {
       assert.equal(exit.title, "Couldn't drop in");
       assert.match(exit.message, /^The game server didn't let this raid start\. Check your connection and try again/);
       assert.doesNotMatch(exit.message, /Lost the connection/);
+      assert.deepEqual(exit, plain, `${String(reason)}: the same words whatever the reason`);
+      if (reason) assert.ok(!exit.message.includes(reason), "no raw reason");
+      assert.doesNotMatch(exit.message, /\(/);
     }
-    assert.match(describeJoinFailure(undefined, "boom").message, /\(boom\)$/);
-    assert.doesNotMatch(describeJoinFailure(undefined, "").message, /\(\)/);
   });
 });
 

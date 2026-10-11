@@ -178,7 +178,7 @@ const BLOCKED = "Your browser blocked the request. Reload the page and try again
 
 /**
  * Every refusal in player words with a next action (FTUE 11.10): the API's own sentence where it has
- * one, else ours; a raw code or HTTP status never reaches the bubble alone.
+ * one, else ours; a raw code or HTTP status never reaches the bubble (play-controller logs it).
  */
 export function classifyJoinFailure(status: number, body: Partial<WorldJoinErrorBody> | null): JoinFailure {
   const code: string = typeof body?.error === "string" ? body.error : "";
@@ -217,7 +217,7 @@ export function classifyJoinFailure(status: number, body: Partial<WorldJoinError
   if (status === 0) return { kind: "error", error: { message: NO_NETWORK, fix: "retry" } };
   if (status === 429) return { kind: "error", error: { message: "Too many tries in a row. Wait a few seconds and try again.", fix: "retry" } };
   if (status >= 500) return { kind: "error", error: { message: message || RESTARTING, fix: "retry" } };
-  return { kind: "error", error: { message: message || `Couldn't drop in (error ${status}). Try again.`, fix: "retry" } };
+  return { kind: "error", error: { message: message || "Couldn't drop in. Try again.", fix: "retry" } };
 }
 
 /**

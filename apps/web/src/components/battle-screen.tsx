@@ -18,6 +18,7 @@ import {
   type OutcomeMsg,
 } from "@extract/shared";
 import { getColyseusClient } from "@/lib/colyseus";
+import { joinRoomById } from "@/lib/room-join";
 import { describeJoinFailure, describeRoomExit, errorCodeAndReason, reloadForNewVersion, type RoomExit } from "@/lib/room-exit";
 import { createHudStore, shallowEqual, type HudStore } from "@/game/hud";
 import type { GameRendererApi, HudSnapshot, PanelActions, RendererOptions } from "@/game/types";
@@ -188,7 +189,8 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       const client = await getColyseusClient();
       // touch: the Alpha Pass "phone" tester task (the server only echoes it into the exit report).
       const options: BattleJoinOptions = { ticket, mapHash: clientMapHash(), ...(shouldUseTouch() ? { touch: true } : {}) };
-      const joined = await client.joinById(battleRoomId, options, BattleState);
+      // joinById with a deadline on the attach after the matchmake answer (lib/room-join.ts).
+      const joined = await joinRoomById(client, battleRoomId, options, BattleState);
       if (disposed) {
         void joined.leave().catch(() => {});
         return;
@@ -265,6 +267,8 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       // A page opened before a deploy asks for chunks that no longer exist: reload into the new build.
       if (reloadOnChunkError(e)) return;
       const { code, reason } = errorCodeAndReason(e);
+      // The player reads plain words (describeJoinFailure); the technical reason goes to the console.
+      console.warn(`[battle] join failed: ${code ?? "-"} ${reason}`);
       cb.onError(describeJoinFailure(code, reason));
     }
   })();

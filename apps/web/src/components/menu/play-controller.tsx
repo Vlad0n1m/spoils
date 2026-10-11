@@ -225,6 +225,8 @@ export function PlayController({
           return;
         }
         const f = classifyJoinFailure(status, body as Partial<WorldJoinErrorBody> | null);
+        // The player reads plain words; the status and the API's code go to the console.
+        if (f.kind === "error") console.warn(`[play] join refused: ${status} ${String((body as { error?: unknown } | null)?.error ?? "")}`);
         if (f.kind === "retry" && tries < MAX_JOIN_TRIES) {
           await sleep(f.afterMs);
           if (!alive.current) return;
