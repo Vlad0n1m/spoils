@@ -182,9 +182,10 @@ test("spectate: the spectator's decoded view mirrors the mate's visible set, nev
   assert.ok(!keys(a, "players").includes(D.id), "D stands behind B: hidden from B and A");
   assert.ok(keys(a, "corpses").includes(fCorpse[0]!), "F's corpse reaches A through B's ring");
 
-  // C walks out of B's sight: it leaves A's view with B's (vision hysteresis included).
+  // C walks out of B's sight (1100 px: past VISION.RANGE in any light): it leaves A's view with
+  // B's (vision hysteresis included).
   C.pub.x = 3600;
-  C.pub.y = 4500;
+  C.pub.y = 4700;
   r.tick(12);
   assert.ok(!keys(b, "players").includes(C.id));
   check("after C left");

@@ -4,7 +4,9 @@
  * Two layers:
  *  - pure functions (`ambienceTargets`, `StrikeScheduler`, `thunderFor`, `nextBirdDelayMs`), tested in
  *    ambience.test.ts without Web Audio;
- *  - `AmbientDirector`, the thin engine adapter GameAudio calls at 4 Hz.
+ *  - `AmbientDirector`, the thin engine adapter GameAudio calls at 4 Hz. It also plays the place
+ *    around the listener (soundscape.ts): river, machinery, forest and meadow beds, and the birds,
+ *    crows and woodpeckers of each biome.
  *
  * Why 4 Hz and τ = 1.5 s: weather blends over 45 s, so per-frame updates would only cost main
  * thread; the long time constant hides the step between updates and indoor/outdoor flips.
@@ -14,6 +16,7 @@
  */
 import { ENV, type EnvSample, type Strike } from "@extract/shared";
 import { AudioEngine, type LoopHandle } from "./engine";
+import { birdRate, callDelayMs, emptyScapeBeds, emptySoundscape, scapeBeds, type CallKind, type Soundscape } from "./soundscape";
 import { clamp, thunderDelayMs } from "./spatial";
 
 export const AMBIENCE = {
@@ -187,17 +190,28 @@ export function rememberEnvSource(src: EnvSource, s: EnvState, map: object): voi
 
 // ---------------------------------------------------------------- engine adapter
 
+/** Calls of the soundscape scheduled by the director, in a fixed order (no per-update allocation). */
+const CALLS: readonly CallKind[] = ["crow", "woodpecker"];
+
 /**
- * Owns the three beds, the bird scheduler and thunder. `update` is cheap (a few AudioParam
- * setTargetAtTime calls) and is meant to run at AMBIENCE.UPDATE_MS.
+ * Owns the weather beds, the soundscape beds, the bird / call schedulers and thunder. `update` is
+ * cheap (a few AudioParam setTargetAtTime calls) and is meant to run at AMBIENCE.UPDATE_MS.
  */
 export class AmbientDirector {
   private readonly wind: LoopHandle;
   private readonly rain: LoopHandle;
   private readonly crickets: LoopHandle;
+  private readonly river: LoopHandle;
+  private readonly hum: LoopHandle;
+  private readonly forest: LoopHandle;
+  private readonly meadow: LoopHandle;
   private readonly strikes = new StrikeScheduler();
   private readonly due: Strike[] = [];
+  private readonly beds = emptyScapeBeds();
+  private readonly noScape = emptySoundscape();
   private nextBirdAt = 0;
+  /** Per CALLS entry: when it is due (0 = not armed). */
+  private readonly nextCallAt = [0, 0];
   private lastIndoor: boolean | null = null;
   private disposed = false;
 
@@ -205,31 +219,68 @@ export class AmbientDirector {
     this.wind = eng.loop("loop_wind");
     this.rain = eng.loop("loop_rain");
     this.crickets = eng.loop("loop_crickets");
+    this.river = eng.loop("loop_river");
+    this.hum = eng.loop("loop_hum");
+    this.forest = eng.loop("loop_forest");
+    this.meadow = eng.loop("loop_meadow");
   }
 
   /**
-   * @param nowMs  wall clock (performance.now) for the cosmetic bird timer
+   * @param nowMs  wall clock (performance.now) for the cosmetic bird / call timers
    * @param clockMs match clock for the deterministic strike list
+   * @param scape  the biome around the listener (soundscapeAt); omitted = open land, no river or machines
    */
-  update(env: EnvSample, indoor: boolean, listenerX: number, listenerY: number, strikes: readonly Strike[], nowMs: number, clockMs: number): void {
+  update(
+    env: EnvSample,
+    indoor: boolean,
+    listenerX: number,
+    listenerY: number,
+    strikes: readonly Strike[],
+    nowMs: number,
+    clockMs: number,
+    scape: Soundscape = this.noScape,
+  ): void {
     if (this.disposed) return;
     const t = ambienceTargets(env, indoor);
-    this.wind.setGain(t.wind, AMBIENCE.TAU_S);
+    const b = scapeBeds(scape, env, indoor, this.beds);
+    this.wind.setGain(t.wind * b.windMul, AMBIENCE.TAU_S);
     this.rain.setGain(t.rain, AMBIENCE.TAU_S);
     this.crickets.setGain(t.crickets, AMBIENCE.TAU_S);
+    this.river.setGain(b.river, AMBIENCE.TAU_S);
+    this.river.setPan(scape.riverPan, AMBIENCE.TAU_S);
+    this.hum.setGain(b.hum, AMBIENCE.TAU_S);
+    this.hum.setPan(scape.humPan, AMBIENCE.TAU_S);
+    this.forest.setGain(b.forest, AMBIENCE.TAU_S);
+    this.meadow.setGain(b.meadow, AMBIENCE.TAU_S);
     if (this.lastIndoor !== indoor) {
       this.lastIndoor = indoor;
       this.eng.setAmbienceMuffle(t.busCutoff, t.busGain, 0.6);
     }
 
-    if (t.birds) {
+    const rate = birdRate(scape);
+    if (t.birds && Number.isFinite(rate)) {
       if (nowMs >= this.nextBirdAt) {
         if (this.nextBirdAt > 0) this.eng.play("bird", { pan: (Math.random() * 2 - 1) * 0.7, db: -Math.random() * 6 });
-        this.nextBirdAt = nowMs + nextBirdDelayMs(Math.random());
+        this.nextBirdAt = nowMs + nextBirdDelayMs(Math.random()) * rate;
       }
     } else {
       // Re-arm so birds do not chirp the instant the rain stops.
       this.nextBirdAt = 0;
+    }
+
+    // Crows and woodpeckers: far off (darker, quieter), from a random side.
+    for (let i = 0; i < CALLS.length; i++) {
+      const kind = CALLS[i]!;
+      const delay = indoor ? Number.POSITIVE_INFINITY : callDelayMs(kind, scape, env, Math.random());
+      if (!Number.isFinite(delay)) {
+        this.nextCallAt[i] = 0;
+        continue;
+      }
+      if (this.nextCallAt[i] === 0) this.nextCallAt[i] = nowMs + delay;
+      else if (nowMs >= this.nextCallAt[i]!) {
+        this.eng.play(kind, { pan: (Math.random() * 2 - 1) * 0.8, gain: 0.5 + Math.random() * 0.5, cutoff: 2500 + Math.random() * 4000 });
+        this.nextCallAt[i] = nowMs + delay;
+      }
     }
 
     this.due.length = 0;
@@ -248,9 +299,7 @@ export class AmbientDirector {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.wind.stop(0.8);
-    this.rain.stop(0.8);
-    this.crickets.stop(0.8);
+    for (const l of [this.wind, this.rain, this.crickets, this.river, this.hum, this.forest, this.meadow]) l.stop(0.8);
     this.eng.setAmbienceMuffle(AMBIENCE.OUTDOOR_CUTOFF, 1, 0.1);
   }
 }

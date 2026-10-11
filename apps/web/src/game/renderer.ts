@@ -109,6 +109,7 @@ import { KnownEmpty } from "./known-empty";
 import { WorldView, type ViewRect } from "./world";
 import { EMPTY_TALLY, bossKindOfLabel, corpseNpcRole, npcDisplayName, npcRoleName, tallyKill, type KillTally, type NpcRoleName } from "./npc-labels";
 import { getGameAudio } from "./audio/game-audio";
+import { emptyEnvSource, rememberEnvSource, sameEnvSource } from "./audio/ambience";
 import { OwnShotPredictor, predictedAngles } from "./own-shot";
 import { clearTouchLook, feedAimPointer, getCameraRig, reducedMotion, setTouchLook, setTouchSticksActive } from "./camera";
 import { SPRITE_RECOIL_PX } from "./combat-fx";
@@ -185,7 +186,15 @@ class FallbackWorld {
   }
 }
 
-type StaticWorld = { ground: Container; canopy: Container; update(view: ViewRect, self: { x: number; y: number } | null, dtMs?: number): void; destroy(): void; warmup?(x: number, y: number): void };
+type StaticWorld = {
+  ground: Container;
+  canopy: Container;
+  update(view: ViewRect, self: { x: number; y: number } | null, dtMs?: number): void;
+  destroy(): void;
+  warmup?(x: number, y: number): void;
+  /** The live canopy (WorldView): the renderer feeds it the wind for the sway. */
+  canopyLayer?: { wind: number };
+};
 
 const NO_SYSTEMS: readonly GameSystem[] = [];
 
@@ -310,7 +319,7 @@ export class GameRenderer implements GameRendererApi {
 
   // Environment (deterministic from the state: no per-tick sync).
   private envCfg: EnvConfig | null = null;
-  private envKey = "";
+  private readonly envSrc = emptyEnvSource();
   private env: EnvSample | null = null;
   private look: FogLook = fogLook(null);
   private eye: FogEye | null = null;
@@ -1859,9 +1868,9 @@ export class GameRenderer implements GameRendererApi {
   private updateEnv(state: BattleState, clock: number) {
     const map = this.mapData;
     if (!map) return;
-    const key = `${state.envSeed}|${state.todStartMin}|${state.durationMs}|${state.weatherOverride}`;
-    if (key !== this.envKey) {
-      this.envKey = key;
+    // The env fields are immutable per match: compare them in place (no per-frame string key).
+    if (!this.envCfg || !sameEnvSource(this.envSrc, state, map)) {
+      rememberEnvSource(this.envSrc, state, map);
       this.envCfg = envConfigOf(
         { envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride },
         map,
@@ -1871,6 +1880,8 @@ export class GameRenderer implements GameRendererApi {
     try {
       this.env = sampleEnv(this.envCfg, clock);
       this.look = fogLook(this.env);
+      // Crowns and bushes sway with the raid's wind (canopy.ts).
+      if (this.worldView?.canopyLayer) this.worldView.canopyLayer.wind = this.env.wind;
     } catch {
       this.env = null;
       this.look = fogLook(null);

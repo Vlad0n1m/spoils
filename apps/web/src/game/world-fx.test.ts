@@ -21,8 +21,10 @@ import {
   bloodSplats,
   createAmbientSystem,
   createWorldFxSystem,
+  SPLASH,
   dustTint,
   remoteDustVariant,
+  splashes,
   wrapIn,
   type FxParticle,
 } from "./effects";
@@ -48,6 +50,11 @@ describe("helpers", () => {
     for (const m of ["dirt", "asphalt", "gravel", "concrete"]) assert.ok(dustTint(m) >= 0, m);
     for (const m of ["grass", "forest", "wood", "water"]) assert.equal(dustTint(m), -1, m);
     assert.equal(dustTint("dirt", 0.8), -1, "mud");
+  });
+  it("splashes: only water splashes (the ford and the shallows map to it), whatever the weather", () => {
+    assert.equal(splashes("water"), true);
+    for (const m of STEP_MATERIALS) if (m !== "water") assert.equal(splashes(m), false, m);
+    assert.ok(SPLASH.RING_SIZE[1] > SPLASH.RING_SIZE[0] && SPLASH.ROLL_MULT > 1);
   });
   it("wrapIn is a positive modulo", () => {
     assert.equal(wrapIn(5, 10), 5);
@@ -176,7 +183,7 @@ describe("FxQueue", () => {
 });
 
 describe("ambient", () => {
-  const out = { motes: 0, fireflies: 0, leaves: 0 };
+  const out = { motes: 0, fireflies: 0, leaves: 0, butterflies: 0 };
   it("motes by day, fireflies by night, nothing indoors, rain kills both", () => {
     const day = ambientTargets({ light: 1, rain: 0, fog: 0, wind: 0.3 }, false, 0, out);
     assert.equal(day.motes, AMBIENT.MOTES);
@@ -187,7 +194,7 @@ describe("ambient", () => {
     const rain = ambientTargets({ light: 0.12, rain: 1, fog: 0, wind: 0.3 }, false, 0, out);
     assert.equal(rain.fireflies, 0);
     const inside = ambientTargets({ light: 1, rain: 0, fog: 0, wind: 1 }, true, 1, out);
-    assert.deepEqual({ ...inside }, { motes: 0, fireflies: 0, leaves: 0 });
+    assert.deepEqual({ ...inside }, { motes: 0, fireflies: 0, leaves: 0, butterflies: 0 });
   });
   it("more leaves in the forest and in wind", () => {
     const a = ambientTargets({ light: 1, rain: 0, fog: 0, wind: 0 }, false, 0, out).leaves;
@@ -195,6 +202,33 @@ describe("ambient", () => {
     const c = ambientTargets({ light: 1, rain: 0, fog: 0, wind: 1 }, false, 1, out).leaves;
     assert.ok(b > a && c > b);
     assert.equal(c, AMBIENT.LEAVES);
+  });
+
+  it("butterflies over open grass on calm, bright, dry days only", () => {
+    const sun = { light: 1, rain: 0, fog: 0, wind: 0 };
+    assert.equal(ambientTargets(sun, false, 0, out, 1).butterflies, AMBIENT.BUTTERFLIES);
+    assert.equal(ambientTargets(sun, false, 0, out).butterflies, 0, "no meadow under the camera");
+    assert.equal(ambientTargets(sun, false, 0, out, 0).butterflies, 0);
+    assert.equal(ambientTargets({ ...sun, rain: 0.3 }, false, 0, out, 1).butterflies, 0, "rain");
+    assert.equal(ambientTargets({ ...sun, fog: 1 }, false, 0, out, 1).butterflies, 0, "fog");
+    assert.equal(ambientTargets({ ...sun, light: 0.4 }, false, 0, out, 1).butterflies, 0, "dark");
+    const windy = ambientTargets({ ...sun, wind: 1 }, false, 0, out, 1).butterflies;
+    assert.ok(windy > 0 && windy < AMBIENT.BUTTERFLIES, "fewer in the wind");
+    assert.equal(ambientTargets(sun, true, 0, out, 1).butterflies, 0, "indoors");
+  });
+
+  it("butterflies flutter: the wings beat and they wander inside the view", () => {
+    const b = mk(1, 0.7);
+    const f = new AmbientField(b, "butterfly", seq(0.5));
+    const view = { left: 0, top: 0, w: 500, h: 500 };
+    const widths = new Set<number>();
+    for (let i = 0; i < 120; i++) {
+      f.step(16, i * 0.016, view, 1, 0.2);
+      widths.add(Math.round(b[0]!.scaleX * 100));
+      assert.ok(b[0]!.x >= 0 && b[0]!.x < 500 && b[0]!.y >= 0 && b[0]!.y < 500);
+    }
+    assert.ok(widths.size > 10, "scaleX beats");
+    assert.ok(b[0]!.scaleX <= 0.7 + 1e-9);
   });
 
   it("AmbientField fades particles in / out with the count and keeps them inside the view", () => {
