@@ -124,6 +124,12 @@ export const users = pgTable(
      * resolved to the end of the chain, and its live sessions are dropped (lib/account/merged.ts).
      */
     mergedInto: uuid("merged_into").references((): AnyPgColumn => users.id),
+    /**
+     * Guest carry-over (migration 024): the guest session id this account was registered from (its
+     * newest extraction moved in, lib/inventory/raids.ts carryGuestExtract). NULL when the sign-up
+     * did not come from a guest. Audit and funnel only; nothing reads it to grant anything.
+     */
+    guestOrigin: uuid("guest_origin"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -614,9 +620,18 @@ export const raidExits = pgTable(
     bossKills: integer("boss_kills").notNull().default(0),
     /** Ranked PvP kills of this exit (D24). */
     pvpRanked: integer("pvp_ranked").notNull().default(0),
+    /**
+     * Guest carry-over (migration 024): the guest id of a guest extraction that was settled again for
+     * the account in user_id when that guest registered or signed in (carryGuestExtract; guest is
+     * then false). NULL for every exit settled directly.
+     */
+    carriedFrom: uuid("carried_from"),
+    carriedAt: timestamp("carried_at", { withTimezone: true }),
   },
   (t) => ({
     user: index("raid_exits_user_idx").on(t.userId, t.at),
+    /** One carry per guest (carryGuestExtract's check). */
+    carriedFrom: index("raid_exits_carried_from_idx").on(t.carriedFrom).where(sql`carried_from is not null`),
     matchUser: index("raid_exits_match_user_idx").on(t.matchId, t.userId),
     cycle: index("raid_exits_cycle_idx").on(t.cycleId),
     /**

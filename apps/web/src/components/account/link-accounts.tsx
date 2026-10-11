@@ -5,6 +5,7 @@ import clsx from "clsx";
 import { useSession } from "@/lib/session-context";
 import { MAIN_SITE_URL, isIdosAccountEmail } from "@/lib/edition";
 import { playPageUrl } from "@/lib/play-url";
+import { forgetLastRaidSeen } from "@/lib/lobby/news-seen";
 import { useInIdosClient } from "@/components/menu/use-idos-frame";
 
 /**
@@ -30,7 +31,7 @@ interface Summary {
 }
 
 type LinkAnswer =
-  | { status: "signed_in" | "merged"; nickname: string }
+  | { status: "signed_in" | "merged"; nickname: string; carried?: unknown }
   | { status: "preview"; primary: Summary; secondary: Summary; callerIs: "primary" | "secondary" }
   | { error: string; message?: string };
 
@@ -76,7 +77,11 @@ export function LinkCodeEntry({ signedIn, onDone }: { signedIn: boolean; onDone?
       const d = r.data;
       if (r.ok && d && "status" in d) {
         if (d.status === "preview") setPreview(d);
-        else done(d);
+        else {
+          // A guest's last extraction moved into the account: its card shows again with the CR and XP.
+          if (d.carried) forgetLastRaidSeen();
+          done(d);
+        }
         return;
       }
       setPreview(null);

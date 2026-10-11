@@ -285,6 +285,16 @@ docker compose logs -f web game-server cron
 (идемпотентна). В compose сервис `migrate` делает `db:push:ci` и сам создаст таблицу `account_link_codes`
 и колонку `users.merged_into` из схемы; SQL — для ручного применения и проверки.
 
+**Перенос эвакуации гостя (миграция 024, Влад 11.10).** Гость при регистрации или входе в аккаунт получает
+свою последнюю эвакуацию за 24 ч: находки, патроны и аптечки, CR за хлам и XP, как если бы он играл с аккаунта.
+Один раз на гостя; смерть и MIA не переносятся; FREE-кит в отчёт эвакуации не попадает. Код:
+`apps/web/src/lib/inventory/raids.ts` `carryGuestExtract`, вызов из `/api/auth/register` и `/api/auth/login`
+(`lib/account/guest-carry.ts`, ошибка переноса только пишется в лог, вход не ломает). Строка `raid_exits`
+переходит к аккаунту (`carried_from` = id гостя, `carried_at`), вещи — в журнале с причиной `guest_carry`,
+CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, из которого сделан аккаунт.
+Применить: `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/024_guest_carry.sql` (идемпотентна;
+`db:push:ci` в compose создаст колонки из схемы сам). Проверка: `select count(*) from raid_exits where carried_from is not null`.
+
 **Переезд игроков iDos-БД → main** (≈43 аккаунта; `apps/web/scripts/migrate-idos-db.ts`):
 
 1. Дампы обеих БД (до всего остального):

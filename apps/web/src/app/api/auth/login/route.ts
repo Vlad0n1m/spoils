@@ -8,6 +8,7 @@ import { BcryptBusyError, burnPasswordCompare, verifyPassword } from "@/lib/pass
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, loginLimiter } from "@/lib/auth-rate-limit";
 import { resolveAccount } from "@/lib/account/merged";
+import { carryGuestOnSignIn } from "@/lib/account/guest-carry";
 
 const bodySchema = z.object({
   email: z.string().email().transform((s) => s.trim().toLowerCase()),
@@ -64,13 +65,17 @@ export async function POST(req: Request) {
   }
 
   const session = await getSession();
+  // A guest signing in keeps their newest extraction (lib/account/guest-carry.ts, Vlad 11.10).
+  const guestId = session.guest && session.userId ? session.userId : null;
   session.guest = false;
   session.userId = u.id;
   session.nickname = u.nickname;
   await session.save();
+  const carried = guestId ? await carryGuestOnSignIn(db, guestId, u.id) : null;
 
   return NextResponse.json({
     status: "ok",
+    carried,
     user: {
       id: u.id,
       email: u.email,
