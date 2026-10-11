@@ -2,19 +2,23 @@
  * First raid on the game server (rules, ids and copy: @extract/shared first-raid.ts). An entry admitted
  * with JoinTicket.tutorial (the web signs it for a player's first raid ever) runs the quest chain:
  *
- *   spawn     solo: a quiet entry spot (spawn.ts pickFirstRaidSpawn); a party drop keeps its drop spot.
+ *   spawn     solo: a quiet entry spot near an extract it may use (spawn.ts pickFirstRaidSpawn); a party
+ *             drop keeps its drop spot.
  *   crate     a personal starter crate FIRST_RAID.CRATE_AHEAD_PX in front of the raider, toward the map
  *             centre, in line of sight and in the open when it fits (not under a tree crown or a bush;
- *             the marked crates too) (a blue smg / rifle, light ammo, bandages). Done once its search
+ *             the marked crates too) (a blue rifle, light ammo, FREE bandages). Done once its search
  *             is open (the open delay passed: containers.ts countSearch).
- *   marauder  a target the server picks (the cheapest living marauder: distance + CROWD_COST_PX per other
- *             living NPC within CROWD_PX + TIER_COST_PX per post tier above 1), kept until it dies, then picked
- *             again. Its position goes out every REFRESH_MS (fog of war hides NPCs from the client),
- *             with its players key (the client pins the marker on it while it draws it).
+ *   marauder  a target the server picks (the nearest lone low-class marauder within LONE_LOW_REACH_PX,
+ *             else the cheapest living one: distance + CROWD_COST_PX per other living NPC within
+ *             CROWD_PX + TIER_COST_PX per post tier above 1), kept until it dies, then picked again. Its
+ *             position goes out every REFRESH_MS (fog of war hides NPCs from the client), with its
+ *             players key (the client pins the marker on it while it draws it).
  *             Done on any NPC kill credited to the raider (death.ts); no marauder left alive on the map
  *             skips this step and the next.
- *   body      the body of that kill. Done once the raider searched a body; skipped once that body is
- *             emptied by someone else or gone.
+ *   body      the body of that kill. Done once the raider opened a body (its open delay passed, whatever
+ *             is taken from it); skipped once that body is emptied by someone else or gone. Its light
+ *             rounds fit: the starter crate's stack is short of a full one by a low-class body's rounds
+ *             and its bandages merge into the free kit's (FIRST_RAID.STARTER_AMMO / STARTER_BANDAGES).
  *   crates    two personal crates placed when the step starts, MARKED_AT_PX from the raider toward the
  *             nearest allowed extract (within MARKED_MIN_PX–MARKED_MAX_PX, clear of NPCs and of each
  *             other, walkable and reachable from the raider). The first one placed always holds the basic
@@ -27,8 +31,9 @@
  * minted whatever the ALPHA_LOOT flag (ledger "first_raid", Match.mintFirstRaid) and belong to the raider
  * they were minted for: only that raider's extract lists them (PlayerExitReport.firstRaidFound, created
  * BOUND by the web); dropped and extracted by anyone else they are never created, so a throwaway guest
- * cannot feed rares to another account. The stacks are ordinary. What is left inside at the wipe is left
- * on the map, like any container.
+ * cannot feed rares to another account. The stacks are ordinary, but for the starter crate's FREE
+ * bandages (never extracted, like the free kit's). What is left inside at the wipe is left on the map,
+ * like any container.
  *
  * The raider gets the chain through SelfState.quest (owner-only, encodeQuest), written only when it
  * changes: at once on progress (a search, a kill), else at most once per REFRESH_MS (a moving target,
@@ -38,17 +43,16 @@
 
 import {
   FIRST_RAID,
+  ITEM_FLAG,
   PLAYER,
   QUEST_STEPS,
   SOLID,
   TREE_CANOPY_MULT,
   circleIsFree,
   encodeQuest,
-  eventSeed,
   firstRaidCrateId,
   hasLineOfSight,
   markedCrateLoot,
-  mulberry32,
   nearestWalkCell,
   starterCrateLoot,
   walkCellOf,
@@ -66,8 +70,6 @@ import type { Match } from "./match.js";
 import { npcPoints } from "./spawn.js";
 import type { PlayerRuntime } from "./types.js";
 
-/** Seed salt of the starter crate's gun type (per roster index). */
-const STARTER_SALT = 0xf125_7001;
 /** Crate spot search: angle step around the preferred bearing, and steps each way (all the way round). */
 const ANGLE_STEP = 0.3;
 const ANGLE_STEPS = 21;
@@ -126,8 +128,7 @@ export class FirstRaid {
     };
     const spot = this.starterSpot(rt.pub.x, rt.pub.y);
     if (spot) {
-      const rng = mulberry32(eventSeed(m.lootSeed, STARTER_SALT, rt.rosterIndex));
-      run.starter = m.containers.addPersonalCrate(firstRaidCrateId(rt.rosterIndex, 0), spot.x, spot.y, this.items(starterCrateLoot(rng), rt), rt, "Starter crate");
+      run.starter = m.containers.addPersonalCrate(firstRaidCrateId(rt.rosterIndex, 0), spot.x, spot.y, this.items(starterCrateLoot(), rt), rt, "Starter crate");
     } else {
       console.warn(`[first-raid ${m.state.matchId}] no room for a starter crate at ${Math.round(rt.pub.x)},${Math.round(rt.pub.y)}`);
     }
@@ -258,7 +259,11 @@ export class FirstRaid {
     }
   }
 
-  /** The marauder the chain leads to (module comment), or null when none is alive. */
+  /**
+   * The marauder the chain leads to (module comment), or null when none is alive: the nearest lone
+   * low-class one in reach (a pistol or a shotgun, 50 HP: the fight a newcomer with a blue rifle wins),
+   * else the cheapest by distance, company and tier.
+   */
   private pickTarget(rt: PlayerRuntime): PlayerRuntime | null {
     // Every living NPC counts as company (guards and bosses too); only marauders are candidates.
     const living: PlayerRuntime[] = [];
@@ -267,6 +272,8 @@ export class FirstRaid {
       for (const n of sq.members) if (n.pub.alive) living.push(n);
     }
     const r2 = FIRST_RAID.CROWD_PX ** 2;
+    let lone: PlayerRuntime | null = null;
+    let loneD: number = FIRST_RAID.LONE_LOW_REACH_PX;
     let best: PlayerRuntime | null = null;
     let bestCost = Infinity;
     for (const sq of this.m.npcs.squads) {
@@ -276,14 +283,19 @@ export class FirstRaid {
         if (!n.pub.alive) continue;
         let crowd = 0;
         for (const o of living) if (o !== n && (o.pub.x - n.pub.x) ** 2 + (o.pub.y - n.pub.y) ** 2 < r2) crowd++;
-        const cost = Math.hypot(n.pub.x - rt.pub.x, n.pub.y - rt.pub.y) + crowd * FIRST_RAID.CROWD_COST_PX + tierCost;
+        const d = Math.hypot(n.pub.x - rt.pub.x, n.pub.y - rt.pub.y);
+        if (crowd === 0 && d <= loneD && this.m.npcs.info(n)?.cls === "low") {
+          loneD = d;
+          lone = n;
+        }
+        const cost = d + crowd * FIRST_RAID.CROWD_COST_PX + tierCost;
         if (cost < bestCost) {
           bestCost = cost;
           best = n;
         }
       }
     }
-    return best;
+    return lone ?? best;
   }
 
   /** The nearest extract `rt` may use that is open now (else the nearest it may use at all), or null. */
@@ -318,7 +330,7 @@ export class FirstRaid {
       this.owners.set(it.uid, owner);
       return it;
     });
-    return [...uniques, ...loot.fungibles.map((f) => makeItem(f.def, { qty: f.qty }))];
+    return [...uniques, ...loot.fungibles.map((f) => makeItem(f.def, { qty: f.qty, flags: f.free ? ITEM_FLAG.FREE : 0 }))];
   }
 
   // ---------------------------------------------------------------- crate spots

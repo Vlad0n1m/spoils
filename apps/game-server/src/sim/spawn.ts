@@ -25,17 +25,17 @@
  * takes a normal entry spot (never next to their own body). After the window a member of the drop
  * spawns as above (a new landing zone for anyone after them).
  *
- * First raid (first-raid.ts): a solo first raider takes the same pick over the quiet spots only
- * (firstRaidSpots: no NPC near, real containers in reach); a first raider in a party drop lands with
- * the drop (the quest chain runs for them all the same).
+ * First raid (first-raid.ts): a solo first raider takes the same pick over the quiet spots near an
+ * extract it may use only (firstRaidSpots, nearExtractSpots); a first raider in a party drop lands
+ * with the drop (the quest chain runs for them all the same).
  */
 
 import {
-  CONTAINER_STATE,
   FIRST_RAID,
   PARTY,
   PLAYER,
   WORLD,
+  extractMask,
   nearestWalkCell,
   resolveCircle,
   walkCellOf,
@@ -271,36 +271,45 @@ export function partySpawnNear(
 
 /**
  * First raid (JoinTicket.tutorial, first-raid.ts): a normal entry spot (pickEntrySpawn's threat tiers
- * and recent-spot rule) among the quiet ones (firstRaidSpots) of the spots clear of other raiders.
- * Replaces the old tutorial spawn next to a marauder post, which got 6 of 8 newcomers killed within a minute.
+ * and recent-spot rule) among the quiet ones near an extract (nearExtractSpots of firstRaidSpots) of
+ * the spots clear of other raiders. Replaces the old tutorial spawn next to a marauder post, which got
+ * 6 of 8 newcomers killed within a minute.
  */
 export function pickFirstRaidSpawn(m: Match, rng: Rng, userId: string): SpawnSpot {
-  return pickEntrySpawn(m, rng, userId, undefined, (spots) => firstRaidSpots(m, spots));
+  return pickEntrySpawn(m, rng, userId, undefined, (spots) => nearExtractSpots(m, firstRaidSpots(m, spots)));
 }
 
 /**
  * The quiet entry spots for a first raider: no NPC post (of a squad still standing) and no living NPC
- * within FIRST_RAID.NPC_CLEAR_PX, and the most real containers (unlocked, not emptied, no ground
- * stash) within FIRST_RAID.CONTAINER_REACH_PX — every spot with at least CONTAINERS_NEAR of them, else
- * the spots with the most. No quiet spot at all: every spot (the normal entry rules decide).
+ * within FIRST_RAID.NPC_CLEAR_PX. No quiet spot at all: every spot (the normal entry rules decide).
  */
 export function firstRaidSpots<T extends { x: number; y: number }>(m: Match, spots: readonly T[]): readonly T[] {
   const npcs = npcPoints(m);
   const clear2 = FIRST_RAID.NPC_CLEAR_PX ** 2;
   const quiet = spots.filter((s) => npcs.every((q) => (q.x - s.x) ** 2 + (q.y - s.y) ** 2 >= clear2));
-  if (quiet.length === 0) return spots;
-  const reach2 = FIRST_RAID.CONTAINER_REACH_PX ** 2;
-  const counts = quiet.map((s) => {
-    let n = 0;
-    m.map.containers.forEach((c, i) => {
-      if (c.kind === "stash" || (c.x - s.x) ** 2 + (c.y - s.y) ** 2 > reach2) return;
-      if (m.containers.stateOf(i) === CONTAINER_STATE.EMPTIED || m.objectives.containerLocked(i)) return;
-      n++;
+  return quiet.length > 0 ? quiet : spots;
+}
+
+/**
+ * Of `spots`, those with an extract their side may use (extractMask; a map that leaves the side none:
+ * every extract) within FIRST_RAID.EXTRACT_NEAR_PX — at least the NEAR_SPOTS_MIN nearest to one (ties
+ * at the cut stay in). A map without extracts: every spot.
+ */
+export function nearExtractSpots<T extends { x: number; y: number; side: MapSide }>(m: Match, spots: readonly T[]): readonly T[] {
+  const extracts = m.map.extracts;
+  if (extracts.length === 0 || spots.length === 0) return spots;
+  const all = (1 << Math.min(8, extracts.length)) - 1;
+  const dist = spots.map((s) => {
+    const mask = extractMask(m.map, s.side) || all;
+    let d = Infinity;
+    extracts.forEach((e, i) => {
+      if (mask & (1 << i)) d = Math.min(d, Math.hypot(e.x - s.x, e.y - s.y));
     });
-    return n;
+    return d;
   });
-  const need = Math.min(FIRST_RAID.CONTAINERS_NEAR, Math.max(...counts));
-  return quiet.filter((_, i) => counts[i]! >= need);
+  const sorted = [...dist].sort((a, b) => a - b);
+  const cut = Math.max(FIRST_RAID.EXTRACT_NEAR_PX, sorted[Math.min(FIRST_RAID.NEAR_SPOTS_MIN, sorted.length) - 1]!);
+  return spots.filter((_, i) => dist[i]! <= cut);
 }
 
 /** Where NPCs are: the posts of marauder squads with a living member, and every living NPC. */

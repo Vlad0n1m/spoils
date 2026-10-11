@@ -1,14 +1,17 @@
 /**
- * First raid on the game server (first-raid.ts, spawn.ts pickFirstRaidSpawn): the quiet spawn, the
- * personal starter / marked crates (contents, owner only), the quest chain end to end with its
- * server-sent marks, graceful skips, the extract waiver for the first raider alone, party drops, and
- * no effect on normal entries. Also: the touch flag reaches the exit report, the skin reaches Player.skin.
+ * First raid on the game server (first-raid.ts, spawn.ts pickFirstRaidSpawn): the quiet spawn near an
+ * extract (with the qualifying-spot counts of the Steppe over several loot seeds), the personal
+ * starter / marked crates (contents, owner only, pocket room for the first body), the quest chain end
+ * to end with its server-sent marks, the target (a lone low-class marauder first), graceful skips, the
+ * extract waiver for the first raider alone, party drops, and no effect on normal entries. Also: the
+ * touch flag reaches the exit report, the skin reaches Player.skin.
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/game-server/src/sim/first-raid.test.ts
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   FIRST_RAID,
+  ITEM_FLAG,
   MATCH,
   PARTY,
   PLAYER,
@@ -17,10 +20,12 @@ import {
   WORLD,
   circleIsFree,
   decodeQuest,
+  extractMask,
   firstRaidCrateId,
   generateMap,
   hasLineOfSight,
   isFirstRaidCrateId,
+  npcAmmoDrop,
   type ContainerSpot,
   type LootTier,
   type MapData,
@@ -31,7 +36,7 @@ import type { SearchTarget } from "./containers.js";
 import { killPlayer } from "./death.js";
 import { makeItem } from "./items.js";
 import type { Match } from "./match.js";
-import { firstRaidSpots, npcPoints } from "./spawn.js";
+import { firstRaidSpots, nearExtractSpots, npcPoints } from "./spawn.js";
 import { addExtract, advance, enter, giveItem, npcOpts, testMap, testPost, worldMatch, type WallClock } from "./test-utils.js";
 import type { PlayerRuntime } from "./types.js";
 
@@ -90,22 +95,55 @@ function search(m: Match, wall: WallClock, rt: PlayerRuntime, t: SearchTarget): 
   for (let i = 0; i < 40 && t.loot.revealed < t.loot.total; i++) advance(m, wall, 250);
 }
 
-test("spawn: the quiet entry spot with the most containers in reach; never stacked on another raider; a marauder nearby rules a spot out", () => {
-  const containers = [...three(4000, 4000), crate(3700, 1100)];
-  const { m } = arena({ containers });
+test("spawn: a quiet entry spot, never stacked on another raider; a marauder nearby rules a spot out", () => {
+  const { m } = arena();
   const a = enter(m, "newbie-a", { tutorial: true });
-  assert.deepEqual([a.pub.x, a.pub.y], [4000, 4000], "three containers in reach");
   const b = enter(m, "newbie-b", { tutorial: true });
-  assert.deepEqual([b.pub.x, b.pub.y], [4000, 800], "the next best (one container), not on top of the first raider");
-  const { m: m2 } = arena({ containers });
+  assert.ok(Math.hypot(a.pub.x - b.pub.x, a.pub.y - b.pub.y) >= WORLD.LATE_SPAWN_MIN_HUMAN_PX, "not on top of the first raider");
+  const { m: m2 } = arena();
   const mar = m2.npcs.squads[0]!.members[0]!;
   put(mar, 3700, 3600);
-  const c = enter(m2, "newbie-c", { tutorial: true });
-  assert.deepEqual([c.pub.x, c.pub.y], [4000, 800], "a marauder off its post next to the best spot");
-  for (const p of npcPoints(m2)) assert.ok(Math.hypot(p.x - c.pub.x, p.y - c.pub.y) >= FIRST_RAID.NPC_CLEAR_PX);
+  for (const k of [1, 2, 3]) {
+    const c = enter(m2, `newbie-c${k}`, { tutorial: true });
+    assert.notDeepEqual([c.pub.x, c.pub.y], [4000, 4000], "never the spot next to the marauder off its post");
+    for (const p of npcPoints(m2)) assert.ok(Math.hypot(p.x - c.pub.x, p.y - c.pub.y) >= FIRST_RAID.NPC_CLEAR_PX);
+  }
 });
 
-test("starter crate: personal, in sight in front of the spawn, a blue smg / rifle, a stack of light ammo and bandages", () => {
+/** Distance from `s` to the nearest extract its side may use on `m`'s map. */
+function extractDistance(m: Match, s: { x: number; y: number; side: number }): number {
+  const mask = extractMask(m.map, s.side as 0) || (1 << m.map.extracts.length) - 1;
+  let d = Infinity;
+  m.map.extracts.forEach((e, i) => {
+    if (mask & (1 << i)) d = Math.min(d, Math.hypot(e.x - s.x, e.y - s.y));
+  });
+  return d;
+}
+
+test("Steppe: the quiet entry spots over several loot seeds (every side keeps them) and the ones near an allowed extract", (t) => {
+  const steppe = generateMap("steppe");
+  for (const lootSeed of [1, 2, 3, 5, 8, 13, 21]) {
+    const { m } = worldMatch({ map: steppe, lootSeed, emptyWorld: false, npcBrains: false, worldEvents: false });
+    const spots = m.entrySpots();
+    const quiet = firstRaidSpots(m, spots);
+    const near = nearExtractSpots(m, quiet);
+    const bySide = (list: readonly { side: number }[]) => [0, 1, 2, 3].map((side) => list.filter((q) => q.side === side).length);
+    const far = Math.max(...near.map((q) => extractDistance(m, q)));
+    t.diagnostic(
+      `lootSeed ${lootSeed}: quiet ${quiet.length}/${spots.length} entry spots (N/E/S/W ${bySide(quiet).join("/")}), ` +
+        `near an allowed extract ${near.length} (N/E/S/W ${bySide(near).join("/")}), farthest ${Math.round(far / 40)} m`,
+    );
+    for (const q of quiet) for (const p of npcPoints(m)) assert.ok(Math.hypot(p.x - q.x, p.y - q.y) >= FIRST_RAID.NPC_CLEAR_PX);
+    bySide(quiet).forEach((n, side) => assert.ok(n >= 8, `lootSeed ${lootSeed} side ${side}: ${n} quiet spots`));
+    assert.ok(near.length >= FIRST_RAID.NEAR_SPOTS_MIN, `lootSeed ${lootSeed}: ${near.length} near an extract`);
+    assert.ok(far <= FIRST_RAID.EXTRACT_NEAR_PX, `lootSeed ${lootSeed}: the farthest is ${Math.round(far)} px from an allowed extract`);
+    // The nearest of the rest is farther than every chosen one.
+    const rest = quiet.filter((q) => !near.includes(q)).map((q) => extractDistance(m, q));
+    if (rest.length > 0) assert.ok(Math.min(...rest) > far);
+  }
+});
+
+test("starter crate: personal, in sight in front of the spawn, a blue rifle, light ammo and FREE bandages", () => {
   const { m } = arena({ containers: three(4000, 4000) });
   const rt = enter(m, "newbie", { tutorial: true });
   const t = personal(m, rt, 0);
@@ -119,11 +157,11 @@ test("starter crate: personal, in sight in front of the spawn, a blue smg / rifl
   const off = Math.abs(Math.atan2(Math.sin(Math.atan2(t.y - rt.pub.y, t.x - rt.pub.x) - rt.pub.aim), Math.cos(Math.atan2(t.y - rt.pub.y, t.x - rt.pub.x) - rt.pub.aim)));
   assert.ok(off < Math.PI / 4, `the raider faces into the map, the crate in view (${off.toFixed(2)} rad off)`);
   const [gun, ...rest] = t.items;
-  assert.ok((FIRST_RAID.STARTER_GUNS as readonly string[]).includes(gun!.def), gun!.def);
+  assert.equal(gun!.def, "rifle");
   assert.equal(gun!.rarity, 1, "rare = blue");
   assert.ok(gun!.uid && m.ledger.known.get(gun!.uid)?.origin === "first_raid", "minted for the first raid (extractable)");
   assert.equal(m.firstRaid.ownerOf(gun!.uid), rt, "owned by this raider");
-  assert.deepEqual(rest.map((it) => [it.def, it.qty, it.flags]), [["ammo_light", FIRST_RAID.STARTER_AMMO, 0], ["bandage", FIRST_RAID.STARTER_BANDAGES, 0]]);
+  assert.deepEqual(rest.map((it) => [it.def, it.qty, it.flags]), [["ammo_light", FIRST_RAID.STARTER_AMMO, 0], ["bandage", FIRST_RAID.STARTER_BANDAGES, ITEM_FLAG.FREE]]);
   const q = quest(rt);
   assert.equal(q.step, "crate");
   assert.deepEqual(q.marks.map((p) => [p.x, p.y]), [[t.x, t.y]]);
@@ -153,6 +191,57 @@ test("personal crates stand in the open when it fits: never under a tree crown o
   const d = Math.hypot(t.x - rt.pub.x, t.y - rt.pub.y);
   assert.ok(d >= 100 && d <= 240, `still right in front (${d.toFixed(0)} px)`);
   assert.ok(hasLineOfSight(m.idx, rt.pub.x, rt.pub.y, t.x, t.y, SOLID.MOVE));
+});
+
+test("pockets: after the starter crate the first body's rounds and one more find still fit; the body step is done once it opens; FREE never leaves", () => {
+  const { m, wall } = arena();
+  const rt = enter(m, "newbie", { tutorial: true });
+  search(m, wall, rt, personal(m, rt, 0)!);
+  assert.equal(m.invTakeAll(rt.id), null, "everything fits");
+  const FREE = ITEM_FLAG.FREE;
+  const pocket = (k: SlotKey) => {
+    const it = rt.self.slots.get(k);
+    return it ? [it.def, it.qty, it.flags] : null;
+  };
+  assert.deepEqual(
+    (["p0", "p1", "p2", "p3"] as const).map(pocket),
+    [["ammo_light", 60, FREE], ["bandage", FIRST_RAID.STARTER_BANDAGES + 1, FREE], ["ammo_light", FIRST_RAID.STARTER_AMMO, 0], null],
+    "the free kit's rounds, all bandages in one FREE stack, the crate's rounds below a full stack, a pocket to spare",
+  );
+  assert.equal(rt.self.slots.get("w2")?.def, "rifle");
+
+  // The lone T1 (low-class) pistol marauder: its body always holds its 20 light rounds (npcAmmoDrop),
+  // here with a bit of junk too.
+  const mar = m.npcs.squads[0]!.members[0]!;
+  assert.equal(mar.pub.weapon, "pistol");
+  killPlayer(m, mar, rt, "rifle");
+  const body = m.containers.corpseOf(mar.rosterIndex)!;
+  assert.ok(m.containers.addToUntouched(body, makeItem("junk_bolts", { qty: 1 })));
+  const p = standNear(m, body.x, body.y);
+  put(rt, p.x, p.y);
+  assert.ok(m.openSearch(rt.id, body.key));
+  advance(m, wall, body.openMs + 100);
+  assert.equal(quest(rt).step, "crates", "the body step is done once it opens, before anything is taken");
+  for (let i = 0; i < 40 && body.loot.revealed < body.loot.total; i++) advance(m, wall, 250);
+  const lightBefore = [...rt.self.slots.values()].filter((it) => it.def === "ammo_light" && !(it.flags & FREE)).reduce((n, it) => n + it.qty, 0);
+  const inBody = (def: string) => [...body.loot.slots.values()].filter((it) => it.def === def).reduce((n, it) => n + it.qty, 0);
+  const bodyLight = inBody("ammo_light");
+  assert.equal(bodyLight, npcAmmoDrop("low", "pistol").qty);
+  assert.equal(m.invTakeAll(rt.id), null, "nothing left behind");
+  assert.equal(inBody("ammo_light"), 0, "every light round of the body is taken");
+  assert.equal(inBody("junk_bolts"), 0, "and the junk");
+  const lightAfter = [...rt.self.slots.values()].filter((it) => it.def === "ammo_light" && !(it.flags & FREE)).reduce((n, it) => n + it.qty, 0);
+  assert.equal(lightAfter, lightBefore + bodyLight);
+  // FREE stays FREE: it merged with the free kit's stacks only, and nothing FREE is extracted.
+  for (const it of rt.self.slots.values()) if (it.def === "bandage") assert.equal(it.flags & FREE, FREE);
+  const ex = addExtract(m, rt.pub.x + 400, rt.pub.y);
+  put(rt, ex.x, ex.y);
+  advance(m, wall, MATCH.EXTRACT_CHANNEL_MS + 200);
+  const rep = m.exitReports.find((r) => r.userId === "newbie")!;
+  assert.equal(rep.exit, "extract");
+  const out = (def: string) => rep.extracted.filter((x) => x.def === def).reduce((n, x) => n + x.qty, 0);
+  assert.equal(out("ammo_light"), lightAfter, "the found rounds and the crate's, not the free kit's");
+  assert.equal(out("bandage"), 0, "the FREE bandages stay behind");
 });
 
 test("the chain: crate → marauder (server-sent mark) → body → two marked crates (one backpack) → extract, open from the entry", () => {
@@ -277,6 +366,32 @@ test("target: an isolated low-tier marauder beats a nearer squad, a nearer lone 
   assert.equal(quest(rt).step, "crates", "nothing left to take down (and no body of its own to search)");
 });
 
+test("target: a lone low-class marauder (pistol / shotgun) beats a nearer lone mid-class one; none left: the cheapest of the rest", () => {
+  const { m, wall } = arena({
+    spawns: [{ x: 800, y: 2400, side: 0 }],
+    posts: [
+      // A lone T2 (mid: a rifle, 65 HP) 900 px off, a lone T1 (low) 3200 px off.
+      testPost(0, 1700, 2400, { tier: 2 }),
+      testPost(1, 4000, 2400),
+    ],
+  });
+  const rt = enter(m, "newbie", { tutorial: true });
+  const vet = enter(m, "veteran");
+  search(m, wall, rt, personal(m, rt, 0)!);
+  put(rt, 800, 2400);
+  const run = m.firstRaid.runOf(rt)!;
+  (run as { target: PlayerRuntime | null }).target = null;
+  advance(m, wall, FIRST_RAID.REFRESH_MS + 50);
+  const mid = m.npcs.squads.find((s) => s.post?.id === 0)!.members[0]!;
+  const low = m.npcs.squads.find((s) => s.post?.id === 1)!.members[0]!;
+  assert.equal(m.npcs.info(low)?.cls, "low");
+  assert.equal(m.npcs.info(mid)?.cls, "mid");
+  assert.equal(run.target, low, "the low-class one, though 3.5 times farther");
+  killPlayer(m, low, vet, "rifle");
+  advance(m, wall, FIRST_RAID.REFRESH_MS + 50);
+  assert.equal(run.target, mid, "no low-class one left: the cheapest of the rest");
+});
+
 test("body: skipped once someone else emptied it", () => {
   const { m, wall } = arena();
   const rt = enter(m, "newbie", { tutorial: true });
@@ -342,15 +457,18 @@ test("Steppe: a quiet spawn, a starter crate in sight, a marauder target and mar
   const anyQuiet = m.entrySpots().some(quietSpot);
   const rt = enter(m, "newbie", { tutorial: true });
   if (anyQuiet) assert.ok(quietSpot(rt.pub), "no NPC near the spawn");
-  const near = steppe.containers.filter((c) => c.kind !== "stash" && Math.hypot(c.x - rt.pub.x, c.y - rt.pub.y) <= FIRST_RAID.CONTAINER_REACH_PX);
-  assert.ok(near.length >= 1, `${near.length} containers in reach`);
-  assert.ok(firstRaidSpots(m, m.entrySpots()).some((s) => s.x === rt.pub.x && s.y === rt.pub.y), "one of the quiet spots with the most containers");
+  const spot = m.entrySpots().find((s) => s.x === rt.pub.x && s.y === rt.pub.y)!;
+  assert.ok(nearExtractSpots(m, firstRaidSpots(m, m.entrySpots())).some((s) => s.x === spot.x && s.y === spot.y), "one of the quiet spots near an allowed extract");
+  assert.ok(extractDistance(m, spot) <= FIRST_RAID.EXTRACT_NEAR_PX, `${Math.round(extractDistance(m, spot) / 40)} m from an allowed extract`);
   const starter = personal(m, rt, 0)!;
   assert.ok(starter, "a starter crate");
   assert.ok(hasLineOfSight(m.idx, rt.pub.x, rt.pub.y, starter.x, starter.y, SOLID.MOVE));
   search(m, wall, rt, starter);
   const target = m.firstRaid.runOf(rt)!.target;
   assert.ok(target?.pub.alive, "a marauder to take down");
+  const d = Math.hypot(target.pub.x - rt.pub.x, target.pub.y - rt.pub.y);
+  assert.equal(m.npcs.info(target)?.cls, "low", "a low-class marauder");
+  assert.ok(d <= FIRST_RAID.LONE_LOW_REACH_PX, `${Math.round(d / 40)} m away`);
   killPlayer(m, target, rt, "smg");
   search(m, wall, rt, m.containers.corpseOf(target.rosterIndex)!);
   assert.equal(quest(rt).step, "crates");

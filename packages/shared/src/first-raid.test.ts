@@ -1,11 +1,12 @@
 /**
  * First raid contract: the SelfState.quest wire format, the personal crate ids, the crates' contents
- * (a blue smg / rifle, light ammo, bandages; the basic backpack in the first marked crate).
+ * (a blue rifle, light ammo, FREE bandages; the basic backpack in the first marked crate).
  * Run (in packages/shared): ../../apps/game-server/node_modules/.bin/tsx --test src/first-raid.test.ts
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ALPHA_LOOT } from "./alpha-loot.js";
+import { FREE_KIT } from "./constants.js";
 import {
   FIRST_RAID,
   QUEST_STEPS,
@@ -23,7 +24,7 @@ import {
 } from "./first-raid.js";
 import { itemDef } from "./item-defs.js";
 import { RARITY_COLORS, WEAPONS } from "./items.js";
-import { mulberry32 } from "./rng.js";
+import { npcAmmoDrop } from "./npc.js";
 import { SelfState } from "./schema.js";
 
 test("quest wire format: round trip, integer px, at most two marks, malformed → null", () => {
@@ -66,22 +67,23 @@ test("personal crate ids: fr<rosterIndex>.<k>, never a supply drop / cache / bod
   assert.deepEqual([firstRaidCrateName("fr4.0"), firstRaidCrateName("fr4.1")], ["Starter crate", "Marked crate"]);
 });
 
-test("starter crate: one blue (rare) smg or rifle, a full stack of its light ammo, three bandages", () => {
-  const seen = new Set<string>();
-  for (let s = 1; s <= 40; s++) {
-    const loot = starterCrateLoot(mulberry32(s));
-    assert.equal(loot.uniques.length, 1);
-    const gun = loot.uniques[0]!;
-    seen.add(gun.def);
-    assert.ok(gun.def === "smg" || gun.def === "rifle", gun.def);
-    assert.equal(gun.rarity, 1);
-    assert.equal(RARITY_COLORS[gun.rarity], 0x3d8bff, "blue");
-    assert.equal(WEAPONS[gun.def as "smg" | "rifle"].ammo, "light");
-    assert.deepEqual(loot.fungibles, [{ def: "ammo_light", qty: FIRST_RAID.STARTER_AMMO }, { def: "bandage", qty: FIRST_RAID.STARTER_BANDAGES }]);
-    assert.equal(itemDef("ammo_light")!.stack, FIRST_RAID.STARTER_AMMO, "one stack: fits a free kit's spare pocket");
-  }
-  assert.deepEqual([...seen].sort(), ["rifle", "smg"], "both kinds come up");
-  assert.ok(FIRST_RAID.STARTER_AMMO >= 2 * WEAPONS.rifle.magSize, "two magazines more than the free kit");
+test("starter crate: a blue (rare) rifle, light ammo below a full stack, FREE bandages; with the free kit it leaves room for the first body", () => {
+  const loot = starterCrateLoot();
+  assert.deepEqual(loot.uniques, [{ def: "rifle", rarity: 1 }]);
+  assert.equal(RARITY_COLORS[loot.uniques[0]!.rarity], 0x3d8bff, "blue");
+  assert.equal(WEAPONS.rifle.ammo, "light");
+  assert.deepEqual(loot.fungibles, [
+    { def: "ammo_light", qty: FIRST_RAID.STARTER_AMMO },
+    { def: "bandage", qty: FIRST_RAID.STARTER_BANDAGES, free: true },
+  ]);
+  assert.ok(FIRST_RAID.STARTER_AMMO >= WEAPONS.rifle.magSize, "a magazine more than the free kit's");
+  // The free kit's FREE rounds never merge with found ones: the first (low-class) body's light rounds
+  // go onto this stack, so it stays below the stack by at least that much.
+  const lowBody = npcAmmoDrop("low", "pistol");
+  assert.equal(lowBody.def, "ammo_light");
+  assert.ok(FIRST_RAID.STARTER_AMMO + lowBody.qty <= itemDef("ammo_light")!.stack, "the first body's rounds merge in");
+  // FREE bandages merge into the free kit's: one pocket for all of them.
+  assert.ok(FIRST_RAID.STARTER_BANDAGES + FREE_KIT.BANDAGES <= itemDef("bandage")!.stack);
 });
 
 test("marked crates: never empty; the first always holds the basic backpack (level 1)", () => {
