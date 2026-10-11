@@ -814,10 +814,12 @@ function makeVignetteTexture(): Texture {
 // (one draw call per pool), nothing created or tessellated per frame, ring-buffer reuse when a pool
 // is full. The simulations are written against `FxParticle` so tests drive them with plain
 // objects. Two GameSystems use them (registered in systems-registry.ts):
-//   world-fx : blood splats + corpse pools (layers.ground), casings + dust (layers.worldFx);
+//   world-fx : blood splats + corpse pools (layers.ground), casings + dust + water splashes
+//              (layers.worldFx);
 //   ambient  : pollen / dust motes by day, fireflies at night (additive; bottom of layers.screen
 //              with the world transform, so they glow above the night darkness), drifting
-//              leaves near forest (layers.worldTop) — counts follow the deterministic environment.
+//              leaves near forest and butterflies over open grass on calm sunny days
+//              (layers.worldTop) — counts follow the deterministic environment.
 // Remote events are shown on the same 100 ms-in-the-past timeline as the renderer's own effects
 // (INTERP_DELAY_MS) through a small typed-array delay queue — no closures per event.
 // =================================================================================================
@@ -1106,6 +1108,26 @@ export function dustTint(material: StepMaterial | string, wetness = 0): number {
   }
 }
 
+/** A step in water (the ford, the shallows): droplets kicked up and a soft spreading ring. */
+export const SPLASH = {
+  N: 5,
+  SIZE: [3, 9] as const,
+  SPEED: 70,
+  LIFE_MS: 360,
+  ALPHA: 0.7,
+  TINT: 0xe2f1fb,
+  RING_SIZE: [12, 54] as const,
+  RING_LIFE_MS: 650,
+  RING_ALPHA: 0.28,
+  /** Rolls throw this many times the droplets and a wider ring. */
+  ROLL_MULT: 2,
+} as const;
+
+/** True for the step material that splashes instead of raising dust. */
+export function splashes(material: StepMaterial | string): boolean {
+  return material === "water";
+}
+
 /**
  * Material variant (STEP_MATERIALS index) for the dust of a remote player's step / roll, or -1 for
  * none. Rolls are emitted without a material (variant 0 = grass), so their ground is sampled here
@@ -1294,6 +1316,8 @@ export const AMBIENT = {
   MOTES: 40,
   FIREFLIES: 26,
   LEAVES: 16,
+  /** Over open grass on calm, sunny, dry days (the daytime life the fireflies give the night). */
+  BUTTERFLIES: 8,
   ENV_MS: 250,
   FADE_TAU_MS: 700,
   /** Margin (world px) around the view the particles wrap within. */
@@ -1303,27 +1327,37 @@ export const AMBIENT = {
   MOTE_TINT: 0xfff3c4,
   FIREFLY_TINT: 0xd8ff6a,
   LEAF_TINTS: [0x6b8f2a, 0x8aa83a, 0xc79a2b, 0xa8642a] as const,
+  BUTTERFLY_TINTS: [0xfaf6e8, 0xffe27a, 0xf2a03d, 0xd9e8ff] as const,
 } as const;
 
-export type AmbientMode = "mote" | "firefly" | "leaf";
+export type AmbientMode = "mote" | "firefly" | "leaf" | "butterfly";
 
 const smoothstep = (a: number, b: number, v: number) => {
   const k = clamp01((v - a) / (b - a));
   return k * k * (3 - 2 * k);
 };
 
+export interface AmbientCounts {
+  motes: number;
+  fireflies: number;
+  leaves: number;
+  butterflies: number;
+}
+
 /**
  * Target particle counts for an environment sample: motes need daylight and dry air, fireflies
- * need night and no rain, leaves follow the forest under the camera and the wind. Indoors: none.
+ * need night and no rain, leaves follow the forest under the camera and the wind, butterflies want
+ * open grass (`meadow`) on a bright, dry, calm day. Indoors: none.
  */
 export function ambientTargets(
   env: { light: number; rain: number; fog: number; wind: number },
   indoor: boolean,
   forest: number,
-  out: { motes: number; fireflies: number; leaves: number },
-): { motes: number; fireflies: number; leaves: number } {
+  out: AmbientCounts,
+  meadow = 0,
+): AmbientCounts {
   if (indoor) {
-    out.motes = out.fireflies = out.leaves = 0;
+    out.motes = out.fireflies = out.leaves = out.butterflies = 0;
     return out;
   }
   const day = smoothstep(0.35, 0.8, env.light);
@@ -1332,6 +1366,8 @@ export function ambientTargets(
   out.motes = AMBIENT.MOTES * day * dry * (1 - 0.6 * clamp01(env.fog));
   out.fireflies = AMBIENT.FIREFLIES * night * dry * (1 - 0.5 * clamp01(env.fog));
   out.leaves = AMBIENT.LEAVES * (0.2 + 0.8 * clamp01(forest)) * (0.6 + 0.4 * clamp01(env.wind)) * (1 - 0.5 * clamp01(env.rain));
+  const sunny = smoothstep(0.55, 0.85, env.light) * (1 - clamp01(env.rain * 4)) * (1 - clamp01(env.fog));
+  out.butterflies = AMBIENT.BUTTERFLIES * clamp01(meadow) * sunny * (1 - 0.7 * clamp01(env.wind));
   return out;
 }
 
@@ -1412,6 +1448,13 @@ export class AmbientField<P extends FxParticle> {
         p.y += Math.sin(tSec * 0.33 * sp + ph * 1.7) * 24 * dt;
         const s = Math.sin(tSec * 1.3 * sp + ph);
         p.alpha = s > 0 ? f * s * s * s * 0.95 : 0;
+      } else if (this.mode === "butterfly") {
+        // Erratic flutter: two incommensurate wobbles per axis and a drift with the wind; the
+        // wings beat (the sprite narrows and widens) ~2 times a second per unit of speed.
+        p.x += (Math.cos(tSec * 0.9 * sp + ph) * 34 + Math.cos(tSec * 2.3 * sp + ph * 2.1) * 14 + wind * 18) * dt;
+        p.y += (Math.sin(tSec * 0.7 * sp + ph * 1.3) * 30 + Math.sin(tSec * 2.9 * sp + ph) * 12) * dt;
+        p.scaleX = this.base[i]! * (0.25 + 0.75 * Math.abs(Math.sin(tSec * 13 * sp + ph)));
+        p.alpha = f * 0.95;
       } else {
         p.x += (14 + wind * 55 + Math.sin(tSec * 0.7 + ph) * 10) * dt;
         p.y += (10 + Math.sin(tSec * 0.9 * sp + ph) * 14) * dt;
@@ -1433,6 +1476,7 @@ export interface WorldFxTextures {
   casing: Texture;
   soft: Texture;
   leaf: Texture;
+  butterfly: Texture;
 }
 
 function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void): Texture {
@@ -1507,7 +1551,21 @@ function makeWorldFxTextures(): WorldFxTextures {
     g.lineTo(22, 7);
     g.stroke();
   });
-  return { splat, casing, soft, leaf };
+  // Butterfly from above: two wing pairs (white, tinted per particle) around a dark body.
+  const butterfly = canvasTexture(18, 14, (g) => {
+    g.fillStyle = "#ffffff";
+    for (const side of [-1, 1]) {
+      g.beginPath();
+      g.ellipse(9 + side * 4.5, 5, 4.2, 4.4, side * 0.5, 0, Math.PI * 2);
+      g.fill();
+      g.beginPath();
+      g.ellipse(9 + side * 3.5, 10, 2.8, 3, -side * 0.4, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = "rgba(30,24,18,0.9)";
+    g.fillRect(8.2, 2, 1.6, 10);
+  });
+  return { splat, casing, soft, leaf, butterfly };
 }
 
 function particlePool(n: number, texture: Texture, init?: (p: Particle, i: number) => void): Particle[] {
@@ -1748,19 +1806,33 @@ class WorldFxSystem implements GameSystem {
         puffs.burst(x, y + 6, PUFF.BODY_N, 0, 0, 70, PUFF.BODY_SIZE, PUFF.BODY_LIFE_MS, PUFF.BODY_TINT, PUFF.BODY_ALPHA, now);
         break;
       case FX_EV.STEP: {
+        if (splashes(STEP_MATERIALS[b] ?? "grass")) {
+          this.splash(x, y, a, 1, now);
+          break;
+        }
         const tint = this.dustOf(b);
         if (tint >= 0) this.stepDust(x, y, a, tint, now);
         break;
       }
       case FX_EV.ROLL: {
+        if (splashes(STEP_MATERIALS[b] ?? "grass")) {
+          this.splash(x, y, a, SPLASH.ROLL_MULT, now);
+          break;
+        }
         const tint = this.dustOf(b);
         if (tint >= 0) puffs.burst(x, y + 8, PUFF.ROLL_N, a + Math.PI, 0.3, 55, PUFF.ROLL_SIZE, PUFF.ROLL_LIFE_MS, tint, PUFF.STEP_ALPHA, now);
         break;
       }
       case FX_EV.ROLL_END: {
-        const tint = this.dustOf(b);
         const p = this.state?.players.get(this.rollIds[a | 0] ?? "");
-        if (tint >= 0 && p) this.landingPuff(p.x, p.y, Math.atan2(p.y - y, p.x - x), tint, now);
+        if (!p) break;
+        const dir = Math.atan2(p.y - y, p.x - x);
+        if (splashes(STEP_MATERIALS[b] ?? "grass")) {
+          this.splash(p.x, p.y, dir, SPLASH.ROLL_MULT, now);
+          break;
+        }
+        const tint = this.dustOf(b);
+        if (tint >= 0) this.landingPuff(p.x, p.y, dir, tint, now);
         break;
       }
     }
@@ -1782,6 +1854,14 @@ class WorldFxSystem implements GameSystem {
       const v = 18 + Math.random() * 22;
       puffs.spawn(fx, fy, Math.cos(a) * v, Math.sin(a) * v, PUFF.STEP_SIZE[0], PUFF.STEP_SIZE[1] * (0.7 + Math.random() * 0.5), PUFF.STEP_LIFE_MS, tint, PUFF.STEP_ALPHA, now);
     }
+  }
+
+  /** Water underfoot: droplets thrown forward and to the sides, and one soft ring spreading out. */
+  private splash(x: number, y: number, dir: number, mult: number, now: number): void {
+    const puffs = this.puffs!;
+    const fy = y + 10;
+    puffs.spawn(x, fy, 0, 0, SPLASH.RING_SIZE[0] * mult, SPLASH.RING_SIZE[1] * mult, SPLASH.RING_LIFE_MS, SPLASH.TINT, SPLASH.RING_ALPHA, now);
+    puffs.burst(x, fy, SPLASH.N * mult, dir, 0.25, SPLASH.SPEED, SPLASH.SIZE, SPLASH.LIFE_MS, SPLASH.TINT, SPLASH.ALPHA, now);
   }
 
   frame(dtMs: number, ctx: GameContext): void {
@@ -1840,11 +1920,13 @@ class WorldFxSystem implements GameSystem {
     const rolling = self.rollLeft > 0;
     if (rolling && this.prevRoll === 0) {
       const tint = this.dustAt(map, p.x, p.y);
-      if (tint >= 0) this.puffs!.burst(p.x, p.y + 8, PUFF.ROLL_N, Math.atan2(-self.rollDy, -self.rollDx), 0.3, 55, PUFF.ROLL_SIZE, PUFF.ROLL_LIFE_MS, tint, PUFF.STEP_ALPHA, now);
+      if (tint === WATER) this.splash(p.x, p.y, Math.atan2(self.rollDy, self.rollDx), SPLASH.ROLL_MULT, now);
+      else if (tint >= 0) this.puffs!.burst(p.x, p.y + 8, PUFF.ROLL_N, Math.atan2(-self.rollDy, -self.rollDx), 0.3, 55, PUFF.ROLL_SIZE, PUFF.ROLL_LIFE_MS, tint, PUFF.STEP_ALPHA, now);
     }
     if (!rolling && this.prevRoll > 0) {
       const tint = this.dustAt(map, p.x, p.y);
-      if (tint >= 0) this.landingPuff(p.x, p.y, Math.atan2(self.rollDy, self.rollDx), tint, now);
+      if (tint === WATER) this.splash(p.x, p.y, Math.atan2(self.rollDy, self.rollDx), SPLASH.ROLL_MULT, now);
+      else if (tint >= 0) this.landingPuff(p.x, p.y, Math.atan2(self.rollDy, self.rollDx), tint, now);
     }
     this.prevRoll = self.rollLeft;
     if (d > 200 || rolling) return; // teleport / respawn, or a roll (no steps, like the server)
@@ -1854,12 +1936,15 @@ class WorldFxSystem implements GameSystem {
     if (this.stride > SOUND.STEP_EVERY_PX) this.stride = 0;
     if (self.walking) return; // sneaking raises no dust
     const tint = this.dustAt(map, p.x, p.y);
-    if (tint >= 0) this.stepDust(p.x, p.y, Math.atan2(dy, dx), tint, now);
+    if (tint === WATER) this.splash(p.x, p.y, Math.atan2(dy, dx), 1, now);
+    else if (tint >= 0) this.stepDust(p.x, p.y, Math.atan2(dy, dx), tint, now);
   }
 
+  /** Dust tint of the ground under (x, y), WATER for a splash, or -1 for neither. */
   private dustAt(map: MapData, x: number, y: number): number {
     try {
-      return dustTint(surfaceAt(map, x, y).material, this.wetness);
+      const m = surfaceAt(map, x, y).material;
+      return splashes(m) ? WATER : dustTint(m, this.wetness);
     } catch {
       return -1;
     }
@@ -1883,6 +1968,9 @@ class WorldFxSystem implements GameSystem {
   }
 }
 
+/** dustAt's marker for water underfoot (never a valid 0xRRGGBB tint). */
+const WATER = -2;
+
 /** Casing queue payload: the weapon's index in the shared WEAPON_IDS (Weapons v2 appended four). */
 const WEAPON_IDS_BY_INDEX: readonly WeaponId[] = WEAPON_IDS;
 const WEAPON_INDEX: Record<string, number> = Object.fromEntries(WEAPON_IDS.map((w, i) => [w, i]));
@@ -1899,19 +1987,23 @@ class AmbientSystem implements GameSystem {
   private tex: WorldFxTextures | null = null;
   private glowPc: ParticleContainer | null = null;
   private leafPc: ParticleContainer | null = null;
+  private butterflyPc: ParticleContainer | null = null;
   private motes: AmbientField<Particle> | null = null;
   private fireflies: AmbientField<Particle> | null = null;
   private leaves: AmbientField<Particle> | null = null;
+  private butterflies: AmbientField<Particle> | null = null;
   private cfg: EnvConfig | null = null;
   private readonly envSrc = emptyEnvSource();
   private nextEnvAt = 0;
   private indoor = false;
   private forest = 0;
   private forestTarget = 0;
+  private meadow = 0;
+  private meadowTarget = 0;
   private wind = 0;
   private t = 0;
   private readonly env = { light: 1, rain: 0, fog: 0, wind: 0 };
-  private readonly targets = { motes: 0, fireflies: 0, leaves: 0 };
+  private readonly targets: AmbientCounts = { motes: 0, fireflies: 0, leaves: 0, butterflies: 0 };
   private readonly view: FxView = { left: 0, top: 0, w: 1, h: 1 };
 
   init(ctx: GameContext): void {
@@ -1928,15 +2020,23 @@ class AmbientSystem implements GameSystem {
       p.scaleX = p.scaleY = 0.45 + Math.random() * 0.3;
       p.rotation = Math.random() * Math.PI * 2;
     });
+    const butterflies = particlePool(AMBIENT.BUTTERFLIES, tex.butterfly, (p, i) => {
+      p.tint = AMBIENT.BUTTERFLY_TINTS[i % AMBIENT.BUTTERFLY_TINTS.length]!;
+      p.scaleX = p.scaleY = 0.6 + Math.random() * 0.25;
+      p.rotation = Math.random() * Math.PI * 2;
+    });
     this.motes = new AmbientField(glow.slice(0, AMBIENT.MOTES), "mote");
     this.fireflies = new AmbientField(glow.slice(AMBIENT.MOTES), "firefly");
     this.leaves = new AmbientField(leaves, "leaf");
+    this.butterflies = new AmbientField(butterflies, "butterfly");
     this.glowPc = makePc(tex.soft, { position: true, rotation: false, vertex: false, color: true }, glow);
     this.glowPc.blendMode = "add";
     this.glowPc.label = "fx-ambient-glow";
     this.leafPc = makePc(tex.leaf, { position: true, rotation: true, vertex: true, color: true }, leaves);
     this.leafPc.label = "fx-ambient-leaves";
-    ctx.layers.worldTop.addChild(this.leafPc);
+    this.butterflyPc = makePc(tex.butterfly, { position: true, rotation: false, vertex: true, color: true }, butterflies);
+    this.butterflyPc.label = "fx-ambient-butterflies";
+    ctx.layers.worldTop.addChild(this.leafPc, this.butterflyPc);
     // Glows live in world coordinates but are drawn ABOVE the fog / night darkness (screen layer,
     // bottom-most), with the world transform copied each frame: fireflies glowing in the dark
     // outside the vision cone are pure decoration (random positions, no information).
@@ -1946,7 +2046,8 @@ class AmbientSystem implements GameSystem {
   frame(dtMs: number, ctx: GameContext): void {
     const glow = this.glowPc;
     const leafPc = this.leafPc;
-    if (!glow || !leafPc || !this.tex) return;
+    const butterflyPc = this.butterflyPc;
+    if (!glow || !leafPc || !butterflyPc || !this.tex) return;
     const map = ctx.map();
     const state = ctx.state();
     if (!map || !state) return;
@@ -1957,8 +2058,10 @@ class AmbientSystem implements GameSystem {
       this.nextEnvAt = now + AMBIENT.ENV_MS;
       this.sampleEnv(ctx, map, cam.x, cam.y);
     }
-    this.forest += (this.forestTarget - this.forest) * (1 - Math.exp(-Math.min(100, dtMs) / AMBIENT.FOREST_TAU_MS));
-    const tg = ambientTargets(this.env, this.indoor, this.forest, this.targets);
+    const fk = 1 - Math.exp(-Math.min(100, dtMs) / AMBIENT.FOREST_TAU_MS);
+    this.forest += (this.forestTarget - this.forest) * fk;
+    this.meadow += (this.meadowTarget - this.meadow) * fk;
+    const tg = ambientTargets(this.env, this.indoor, this.forest, this.targets, this.meadow);
 
     const z = cam.zoom > 0 ? cam.zoom : 1;
     const v = this.view;
@@ -1972,8 +2075,10 @@ class AmbientSystem implements GameSystem {
     this.motes!.step(dtMs, this.t, v, tg.motes, this.wind);
     this.fireflies!.step(dtMs, this.t, v, tg.fireflies, this.wind);
     this.leaves!.step(dtMs, this.t, v, tg.leaves, this.wind);
+    this.butterflies!.step(dtMs, this.t, v, tg.butterflies, this.wind);
     glow.visible = tg.motes > 0 || tg.fireflies > 0 || this.motes!.shown + this.fireflies!.shown > 0;
     leafPc.visible = tg.leaves > 0 || this.leaves!.shown > 0;
+    butterflyPc.visible = tg.butterflies > 0 || this.butterflies!.shown > 0;
   }
 
   private sampleEnv(ctx: GameContext, map: MapData, x: number, y: number): void {
@@ -1996,21 +2101,24 @@ class AmbientSystem implements GameSystem {
     try {
       const p = ctx.selfPos();
       this.indoor = isIndoor(map, p.x, p.y);
-      this.forestTarget = (terrainByteAt(map, x, y) & TERRAIN_KIND_MASK) === TERRAIN.FOREST ? 1 : 0;
+      const kind = terrainByteAt(map, x, y) & TERRAIN_KIND_MASK;
+      this.forestTarget = kind === TERRAIN.FOREST ? 1 : 0;
+      this.meadowTarget = kind === TERRAIN.GRASS ? 1 : 0;
     } catch {
       this.indoor = false;
       this.forestTarget = 0;
+      this.meadowTarget = 0;
     }
   }
 
   dispose(): void {
-    for (const pc of [this.glowPc, this.leafPc]) {
+    for (const pc of [this.glowPc, this.leafPc, this.butterflyPc]) {
       if (!pc) continue;
       pc.removeFromParent();
       pc.destroy({ children: true, texture: false, textureSource: false });
     }
-    this.glowPc = this.leafPc = null;
-    this.motes = this.fireflies = this.leaves = null;
+    this.glowPc = this.leafPc = this.butterflyPc = null;
+    this.motes = this.fireflies = this.leaves = this.butterflies = null;
     if (this.tex) {
       for (const t of Object.values(this.tex)) t.destroy(true);
       this.tex = null;
