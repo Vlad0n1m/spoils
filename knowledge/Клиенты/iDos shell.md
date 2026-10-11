@@ -10,4 +10,6 @@ Vite-бандл на `@idosgames/core` 0.21.1, хостится **у iDos** на
 - `Blockchain.IframeConnectHosts` тайтла: `spoils.gg`, `game.spoils.gg` (+ старые `idos.spoils.gg`, `game-idos.spoils.gg` на время перехода).
 - На main нужен `IDOS_TITLE_IDS=8YECHSD4 8YECHSD4-DEV` (CORS, Bearer, `/api/idos/*`).
 
+- **Квота хранилища iDos** (~250 МБ на все версии тайтла): каждая заливка хранится, удалить версии можно только в дашборде iDos (через MCP нельзя). При «Storage quota exceeded» — удалить старые версии, оставив 1–2 последние для отката. Сборка без файлов лендинга (видео, OG-картинки) ≈ 18 МБ.
+
 Связи: [[Платформа iDos]], [[Web (Next.js)]], [[iDos edition стек]]
