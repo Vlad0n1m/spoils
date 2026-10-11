@@ -148,6 +148,7 @@ test("the chain: crate → marauder (server-sent mark) → body → two marked c
   const mar = m.npcs.squads[0]!.members[0]!;
   assert.equal(m.firstRaid.runOf(rt)!.target, mar);
   assert.ok(Math.hypot(q.marks[0]!.x - mar.pub.x, q.marks[0]!.y - mar.pub.y) <= FIRST_RAID.POS_QUANT_PX, "where the marauder is (fog hides it)");
+  assert.equal(q.marks[0]!.id, mar.id, "with its players key (the client follows its sprite in view)");
   put(mar, mar.pub.x + 200, mar.pub.y);
   advance(m, wall, FIRST_RAID.REFRESH_MS + 50);
   assert.ok(Math.abs(quest(rt).marks[0]!.x - mar.pub.x) <= FIRST_RAID.POS_QUANT_PX, "the mark follows it");

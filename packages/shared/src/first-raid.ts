@@ -142,6 +142,11 @@ export interface QuestMark {
   y: number;
   /** Marked crates: this one is searched. */
   done: boolean;
+  /**
+   * The marauder: its BattleState.players key, so a client that draws it right now pins the marker on
+   * its sprite instead of the once-a-second position (fog of war still hides it otherwise: no leak).
+   */
+  id?: string;
 }
 
 export interface QuestState {
@@ -151,14 +156,19 @@ export interface QuestState {
 
 /** Most marks one step carries (two marked crates). */
 export const QUEST_MAX_MARKS = 2;
+/** A mark's entity id (QuestMark.id): a players-map key such as "npc12". */
+const MARK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 /**
- * SelfState.quest: `<step index>|<x>,<y>,<done 0/1>;…` with integer world px, "" = no quest (not a
- * first raid). Compact on purpose: it is patched about once a second while a target moves.
+ * SelfState.quest: `<step index>|<x>,<y>,<done 0/1>[,<id>];…` with integer world px, "" = no quest
+ * (not a first raid). Compact on purpose: it is patched about once a second while a target moves.
  */
 export function encodeQuest(q: QuestState): string {
   const i = QUEST_STEPS.indexOf(q.step);
-  const marks = q.marks.slice(0, QUEST_MAX_MARKS).map((p) => `${Math.round(p.x)},${Math.round(p.y)},${p.done ? 1 : 0}`);
+  const marks = q.marks.slice(0, QUEST_MAX_MARKS).map((p) => {
+    const xyd = `${Math.round(p.x)},${Math.round(p.y)},${p.done ? 1 : 0}`;
+    return p.id && MARK_ID_RE.test(p.id) ? `${xyd},${p.id}` : xyd;
+  });
   return `${i < 0 ? 0 : i}|${marks.join(";")}`;
 }
 
@@ -173,9 +183,13 @@ export function decodeQuest(s: string): QuestState | null {
   const rest = s.slice(bar + 1);
   if (rest) {
     for (const part of rest.split(";").slice(0, QUEST_MAX_MARKS)) {
-      const [x, y, d] = part.split(",").map(Number);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-      marks.push({ x: x!, y: y!, done: d === 1 });
+      const [xs, ys, ds, id] = part.split(",");
+      const x = Number(xs);
+      const y = Number(ys);
+      if (!xs || !ys || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+      const mark: QuestMark = { x, y, done: Number(ds) === 1 };
+      if (id && MARK_ID_RE.test(id)) mark.id = id;
+      marks.push(mark);
     }
   }
   return { step: QUEST_STEPS[i]!, marks };

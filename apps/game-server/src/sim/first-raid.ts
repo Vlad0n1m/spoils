@@ -8,7 +8,8 @@
  *             is open (the open delay passed: containers.ts countSearch).
  *   marauder  a target the server picks (the cheapest living marauder: distance + SQUAD_COST_PX per extra
  *             living squad member + TIER_COST_PX per post tier above 1), kept until it dies, then picked
- *             again. Its position goes out every REFRESH_MS (fog of war hides NPCs from the client).
+ *             again. Its position goes out every REFRESH_MS (fog of war hides NPCs from the client),
+ *             with its players key (the client pins the marker on it while it draws it).
  *             Done on any NPC kill credited to the raider (death.ts); no marauder left alive on the map
  *             skips this step and the next.
  *   body      the body of that kill. Done once the raider searched a body; skipped once that body is
@@ -239,7 +240,8 @@ export class FirstRaid {
         const t = run.target;
         if (!t) return [];
         const q = FIRST_RAID.POS_QUANT_PX;
-        return [{ x: Math.round(t.pub.x / q) * q, y: Math.round(t.pub.y / q) * q, done: false }];
+        // Its players key too: a client that draws it pins the marker on its sprite (QuestMark.id).
+        return [{ x: Math.round(t.pub.x / q) * q, y: Math.round(t.pub.y / q) * q, done: false, id: t.id }];
       }
       case "body":
         return run.body ? [at(run.body)] : [];

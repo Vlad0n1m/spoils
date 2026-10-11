@@ -32,6 +32,12 @@ test("quest wire format: round trip, integer px, at most two marks, malformed â†
     assert.deepEqual(decodeQuest(encodeQuest(q)), q);
   }
   assert.equal(encodeQuest({ step: "marauder", marks: [{ x: 10.4, y: 20.6, done: false }] }), "1|10,21,0");
+  // The marauder's players key rides along (the client pins the marker on its sprite when it draws it).
+  const target = { step: "marauder" as const, marks: [{ x: 16, y: 32, done: false, id: "npc12" }] };
+  assert.equal(encodeQuest(target), "1|16,32,0,npc12");
+  assert.deepEqual(decodeQuest(encodeQuest(target)), target);
+  assert.deepEqual(decodeQuest("1|16,32,0,bad id!"), { step: "marauder", marks: [{ x: 16, y: 32, done: false }] }, "a malformed id is dropped");
+  assert.equal(encodeQuest({ step: "marauder", marks: [{ x: 1, y: 2, done: false, id: "a;b" }] }), "1|1,2,0", "never breaks the format");
   assert.deepEqual(decodeQuest("4|"), { step: "extract", marks: [] });
   const three = encodeQuest({ step: "crates", marks: [1, 2, 3].map((i) => ({ x: i, y: i, done: false })) });
   assert.equal(decodeQuest(three)!.marks.length, 2);

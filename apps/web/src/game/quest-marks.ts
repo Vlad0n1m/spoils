@@ -3,8 +3,10 @@
  * marks in SelfState.quest, game-server sim/first-raid.ts). Every frame, from the local player's own
  * SelfState.quest:
  *   - screen layer, above the fog: a red diamond bobbing over each open mark in view, with a pulsing
- *     ring at the spot; a red arrow at the screen edge with "Marauder · 34 m" toward one off screen
- *     (party.ts edgeAnchor, keeping out of the minimap and, on touch, the HUD bars);
+ *     ring at the spot (on the marauder's sprite while the client draws it: QuestMark.id, so the marker
+ *     never trails a moving target by the server's once-a-second refresh); a red arrow at the screen
+ *     edge with "Marauder · 34 m" toward one off screen (party.ts edgeAnchor, keeping out of the
+ *     minimap, the quest panel (hud-panels.ts) and, on touch, the HUD bars);
  *   - worldEventsView.quest for the minimap (a red pip, an edge pip outside its window) and the full
  *     map (a red target with its tag; searched marked crates dim with a check).
  * Positions are the server's (the marauder's is how a newcomer finds one through the fog: personal
@@ -16,6 +18,7 @@
 import { Container, Graphics, Text } from "pixi.js";
 import { decodeQuest, type QuestState, type QuestStep } from "@extract/shared";
 import { PX_PER_METER } from "./cinematics";
+import { hudPanelRects, hudPanelsVersion } from "./hud-panels";
 import { arrowInsets, arrowObstacles, edgeAnchor, type EdgeInsets, type ScreenRect } from "./party";
 import { safeInsets, type SafeInsets } from "./safe-area";
 import type { GameContext, GameSystem } from "./systems";
@@ -28,6 +31,10 @@ const INSETS: EdgeInsets = { left: 26, right: 26, top: 26, bottom: 30 };
 const INSETS_TOUCH: EdgeInsets = { ...INSETS, top: 64 };
 /** The arrow's label sits this far inward of its tip. */
 const LABEL_PX = 30;
+/** lastSeen(id).at this recent = the target's entity is drawn this frame (party.ts IN_VIEW_MS). */
+const IN_VIEW_MS = 120;
+/** worldEventsView.quest off the chain: one shared empty list. */
+const NO_MARKS: QuestMarkView[] = [];
 
 /** What a mark of `step` is called next to its arrow (and, upper-case, on the full map). */
 export function questMarkLabel(step: QuestStep): string {
@@ -95,10 +102,11 @@ export function createQuestMarksSystem(): GameSystem {
   let raw = "";
   let quest: QuestState | null = null;
   let mapMarks: QuestMarkView[] = [];
-  let avoidFor: { w: number; h: number; safe: SafeInsets | null; rects: ScreenRect[]; ins: EdgeInsets } = {
+  let avoidFor: { w: number; h: number; safe: SafeInsets | null; panels: number; rects: ScreenRect[]; ins: EdgeInsets } = {
     w: -1,
     h: -1,
     safe: null,
+    panels: -1,
     rects: [],
     ins: INSETS,
   };
@@ -125,19 +133,24 @@ export function createQuestMarksSystem(): GameSystem {
         quest = decodeQuest(s);
         mapMarks = questMarks(quest);
       }
-      worldEventsView.quest = mapMarks;
       const me = ctx.me();
       const live = (ctx.view?.() ?? "live") === "live" && !!me?.alive && (self?.extractedAt ?? 0) === 0;
       if (!quest || quest.step === "done" || !live) {
+        // The minimap and the full map follow the same rule: no marks in the death replay, while
+        // spectating, or once the raider is dead or out (the server never clears a dead raider's quest).
+        worldEventsView.quest = NO_MARKS;
         hideAll();
         return;
       }
+      worldEventsView.quest = mapMarks;
       const cam = ctx.camera();
       const w = cam.width;
       const h = cam.height;
       const safe = safeInsets();
-      if (avoidFor.w !== w || avoidFor.h !== h || avoidFor.safe !== safe) {
-        avoidFor = { w, h, safe, rects: arrowObstacles(w, h, touch, safe), ins: arrowInsets(touch ? INSETS_TOUCH : INSETS, safe) };
+      const panels = hudPanelsVersion();
+      if (avoidFor.w !== w || avoidFor.h !== h || avoidFor.safe !== safe || avoidFor.panels !== panels) {
+        const rects = [...arrowObstacles(w, h, touch, safe), ...hudPanelRects()];
+        avoidFor = { w, h, safe, panels, rects, ins: arrowInsets(touch ? INSETS_TOUCH : INSETS, safe) };
       }
       const pos = ctx.selfPos();
       const now = performance.now();
@@ -149,7 +162,12 @@ export function createQuestMarksSystem(): GameSystem {
         const mk = marks[used] ?? (marks[used] = makeMark(root));
         used++;
         mk.root.visible = true;
-        const p = ctx.toScreen(m.x, m.y);
+        // The marauder drawn this frame: its sprite, not the server's once-a-second position.
+        const seen = m.id ? ctx.lastSeen(m.id) : null;
+        const inView = !!seen && now - seen.at <= IN_VIEW_MS;
+        const wx = inView ? seen!.x : m.x;
+        const wy = inView ? seen!.y : m.y;
+        const p = ctx.toScreen(wx, wy);
         const a = edgeAnchor(w, h, p.x, p.y, avoidFor.ins, avoidFor.rects);
         if (a.onScreen) {
           mk.root.position.set(p.x, p.y);
@@ -164,7 +182,7 @@ export function createQuestMarksSystem(): GameSystem {
           mk.pin.visible = mk.ring.visible = false;
           mk.arrow.visible = mk.label.visible = true;
           mk.arrow.rotation = a.angle;
-          const text = `${name} · ${Math.max(1, Math.round(Math.hypot(m.x - pos.x, m.y - pos.y) / PX_PER_METER))} m`;
+          const text = `${name} · ${Math.max(1, Math.round(Math.hypot(wx - pos.x, wy - pos.y) / PX_PER_METER))} m`;
           if (mk.label.text !== text) mk.label.text = text;
           // Inward of the tip, nudged so the text never crosses the screen edge.
           const lx = -Math.cos(a.angle) * LABEL_PX;
@@ -179,7 +197,7 @@ export function createQuestMarksSystem(): GameSystem {
     dispose() {
       if (disposed) return;
       disposed = true;
-      worldEventsView.quest = [];
+      worldEventsView.quest = NO_MARKS;
       marks.length = 0;
       root?.destroy({ children: true });
       root = null;
