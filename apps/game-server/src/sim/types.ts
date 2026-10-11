@@ -7,6 +7,7 @@
  * what the client knows entities by).
  */
 
+import type { Trail } from "./lag-comp.js";
 import type { HitRing } from "./recap.js";
 import type {
   BoomMsg,
@@ -181,6 +182,12 @@ export interface PlayerRuntime {
   prevY: number;
   vx: number;
   vy: number;
+  /**
+   * Lag compensation (lag-comp.ts): NPCs keep their recent end-of-tick positions (null until the
+   * first one), and a human's last applied input says how far back its client drew the world.
+   */
+  trail: Trail | null;
+  rewindMs: number;
   /** Non-roll travel since the last footstep sound (sound.ts). */
   stepAcc: number;
   /** Part of stepAcc covered by non-walk inputs: a step is quiet only when all of it was walked. */
@@ -269,6 +276,8 @@ export interface Bullet {
   damage: number;
   /** Rarity of the weapon that fired it (death recap). */
   rarity: number;
+  /** NPCs are tested where the shooter's client drew them, this long ago (lag-comp.ts; 0 = now). */
+  rewindMs: number;
 }
 
 /**

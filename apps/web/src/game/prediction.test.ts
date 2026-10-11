@@ -38,6 +38,7 @@ import {
   Predictor,
   readServerMove,
   SnapshotBuffer,
+  ViewClock,
   type ServerMoveState,
 } from "./prediction";
 
@@ -722,6 +723,42 @@ describe("SnapshotBuffer", () => {
     const b = new SnapshotBuffer();
     for (let t = 0; t <= 5000; t += 50) b.push({ t, x: t, y: 0, aim: 0 });
     assert.ok(b.size <= 23, `size=${b.size}`);
+  });
+});
+
+describe("ViewClock", () => {
+  it("names the match clock of exactly what the interpolation buffer draws (lag compensation's vt)", () => {
+    // A marauder strafing at 260 px/s; patches every tick (50 ms of match clock) arrive with jitter.
+    const xAt = (clock: number) => 1000 + (clock * 260) / 1000;
+    const b = new SnapshotBuffer();
+    const c = new ViewClock();
+    const arrivals = [0, 48, 107, 151, 203, 249, 304, 352];
+    arrivals.forEach((t, i) => {
+      const clock = 60_000 + i * 50;
+      b.push({ t, x: xAt(clock), y: 0, aim: 0 });
+      c.push(t, clock);
+    });
+    for (const now of [120, 180, 233, 290, 330, 400, 500]) {
+      const renderT = now - 100;
+      const vt = c.at(renderT)!;
+      assert.ok(Math.abs(b.sample(renderT)!.x - xAt(vt)) <= 0.26 + 1e-9, `now ${now}: drawn ${b.sample(renderT)!.x} vs server ${xAt(vt)} at ${vt}`);
+    }
+    assert.equal(c.at(-5), 60_000);
+    assert.equal(c.at(10_000), 60_000 + 7 * 50);
+  });
+
+  it("is empty before the first patch, ignores repeats and restarts when the clock goes back", () => {
+    const c = new ViewClock();
+    assert.equal(c.at(0), null);
+    c.push(0, 5000);
+    c.push(30, 5000);
+    c.push(50, 5050);
+    assert.equal(c.at(25), 5025);
+    // Another map / room: its clock starts over, the old timeline must not blend into it.
+    c.push(100, 200);
+    c.push(150, 250);
+    assert.equal(c.at(60), 200);
+    assert.equal(c.at(125), 225);
   });
 });
 

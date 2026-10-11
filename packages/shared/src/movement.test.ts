@@ -178,6 +178,13 @@ test("sanitizeInput: roll/walk only when strictly true, clamps, rejects garbage"
   assert.equal(sanitizeInput(null), null);
 });
 
+test("sanitizeInput: the view clock vt passes through only as a finite, non-negative number", () => {
+  assert.equal(sanitizeInput({ seq: 1, mx: 0, my: 0, aim: 0, vt: 12_345 })!.vt, 12_345);
+  for (const vt of [undefined, -1, NaN, Infinity, "100", null]) {
+    assert.equal("vt" in sanitizeInput({ seq: 1, mx: 0, my: 0, aim: 0, vt })!, false, String(vt));
+  }
+});
+
 // --- windows: walking never passes, the roll vaults, a roll ending inside leaves on the nearer side
 
 /**
