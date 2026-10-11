@@ -336,14 +336,17 @@ function MenuScreen({
 
   // ---- after a raid: refresh everything; the last-raid card and the level-up modal
   const wasHidden = useRef(hidden);
+  // The raid the result screen just showed (battle-screen writeLastRaidSeen on its outcome): its card
+  // would repeat that screen, so it stays hidden. lastSeen is not touched here: until the reloaded
+  // me/world arrives, me.lastRaid is still the raid before (marked seen when this one started), so
+  // neither its card nor its level-up comes back for the length of the request.
+  const [resultShown, setResultShown] = useState<string | null>(null);
   useEffect(() => {
     if (wasHidden.current && !hidden) {
       void stash.reload();
       void reloadMe();
       void reloadStatus();
-      // The result screen marked this raid seen (battle-screen writeLastRaidSeen): adopt it, or the
-      // reloaded lastRaid would pop the same result again as a card.
-      setLastSeen(readLastRaidSeen());
+      setResultShown(readLastRaidSeen());
     }
     wasHidden.current = hidden;
   }, [hidden, stash, reloadMe, reloadStatus]);
@@ -351,15 +354,18 @@ function MenuScreen({
   const [lastSeen, setLastSeen] = useState<string | null | undefined>(undefined);
   useEffect(() => setLastSeen(readLastRaidSeen()), []);
   const lastRaid = me?.lastRaid ?? null;
-  const showCard = lastRaid !== null && lastSeen !== undefined && lastRaid.entryId !== lastSeen;
+  const unseen = lastRaid !== null && lastSeen !== undefined && lastRaid.entryId !== lastSeen;
+  const showCard = unseen && lastRaid.entryId !== resultShown;
   const dismissCard = useCallback(() => {
     if (!lastRaid) return;
     writeLastRaidSeen(lastRaid.entryId);
     setLastSeen(lastRaid.entryId);
   }, [lastRaid]);
   const [levelUpDone, setLevelUpDone] = useState<string | null>(null);
+  // The level's rewards (features, cosmetics, Wear) show only here: also after a raid whose result
+  // screen already said "LEVEL n" (its card stays hidden, the modal does not).
   const levelUp =
-    showCard &&
+    unseen &&
     lastRaid.level > lastRaid.levelBefore &&
     levelUpDone !== lastRaid.entryId &&
     Date.now() - lastRaid.at < LEVEL_UP_FRESH_MS
