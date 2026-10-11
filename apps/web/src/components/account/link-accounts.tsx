@@ -6,6 +6,7 @@ import { useSession } from "@/lib/session-context";
 import { MAIN_SITE_URL, isIdosAccountEmail } from "@/lib/edition";
 import { playPageUrl } from "@/lib/play-url";
 import { useInIdosClient } from "@/components/menu/use-idos-frame";
+import { onEnterKey } from "@/lib/enter-key";
 
 /**
  * Cross-account linking (app/api/account/link-code, app/api/account/link): one account on spoils.gg,
@@ -118,14 +119,10 @@ export function LinkCodeEntry({ signedIn, onDone }: { signedIn: boolean; onDone?
     );
   }
 
+  const ready = !busy && code.trim().length >= 8;
+  // No <form>: the iDos frame drops form submits (lib/enter-key.ts).
   return (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void send(false);
-      }}
-    >
+    <div className="flex flex-col gap-3">
       <label className="font-body text-sm text-white/80" htmlFor="link-code-input">
         {signedIn ? "Enter a code from your other account to merge the two." : "Enter the code from your other device to sign in to that account here."}
       </label>
@@ -134,22 +131,25 @@ export function LinkCodeEntry({ signedIn, onDone }: { signedIn: boolean; onDone?
         className={input}
         value={code}
         onChange={(e) => setCode(e.target.value.toUpperCase())}
+        onKeyDown={onEnterKey(() => {
+          if (ready) void send(false);
+        })}
         placeholder="ABCD-EFGH"
         autoComplete="one-time-code"
         autoCapitalize="characters"
         spellCheck={false}
         maxLength={12}
-        required
+        enterKeyHint="go"
       />
       {error && (
         <p role="alert" className="font-body text-sm font-semibold text-rose-300">
           {error}
         </p>
       )}
-      <button type="submit" disabled={busy || code.trim().length < 8} className="toon-btn min-h-12 px-5 text-base">
+      <button type="button" onClick={() => void send(false)} disabled={!ready} className="toon-btn min-h-12 px-5 text-base">
         <span className="optical-center">{busy ? "Checking…" : signedIn ? "Continue" : "Sign in with code"}</span>
       </button>
-    </form>
+    </div>
   );
 }
 
@@ -247,38 +247,51 @@ function AddEmailLogin() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const field =
     "font-body w-full rounded-xl border-[3px] border-black bg-white px-3 py-2 text-base text-black focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70";
+  // No <form> (the iDos frame drops form submits, lib/enter-key.ts), so no browser validation either:
+  // the two checks a form would have made run here.
+  const save = async () => {
+    if (busy) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setMsg({ ok: false, text: "Enter a valid email address." });
+    if (password.length < 8) return setMsg({ ok: false, text: "The password needs at least 8 characters." });
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await postJson<{ status?: string; error?: string; message?: string }>("/api/account/email", { email: email.trim(), password });
+      if (r.ok) {
+        setMsg({ ok: true, text: "Done. You can now sign in with this email on spoils.gg and the app." });
+        void refresh();
+      } else setMsg({ ok: false, text: r.data?.error === "email_taken" ? "That email already has an account. Use Get code / Enter code to merge them." : errorText(r.data, r.status) });
+    } catch {
+      setMsg({ ok: false, text: "Network error. Check your connection." });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const enter = onEnterKey(() => void save());
   return (
-    <form
-      className="flex flex-col gap-2"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        setBusy(true);
-        setMsg(null);
-        try {
-          const r = await postJson<{ status?: string; error?: string; message?: string }>("/api/account/email", { email, password });
-          if (r.ok) {
-            setMsg({ ok: true, text: "Done. You can now sign in with this email on spoils.gg and the app." });
-            void refresh();
-          } else setMsg({ ok: false, text: r.data?.error === "email_taken" ? "That email already has an account. Use Get code / Enter code to merge them." : errorText(r.data, r.status) });
-        } catch {
-          setMsg({ ok: false, text: "Network error. Check your connection." });
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
+    <div className="flex flex-col gap-2">
       <p className="font-body text-sm text-white/80">This account signs in through iDos Games only. Add an email login to use it anywhere.</p>
-      <input className={field} type="email" autoComplete="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-      <input className={field} type="password" autoComplete="new-password" placeholder="Password (8+ characters)" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required />
+      <input className={field} type="email" autoComplete="email" placeholder="Email" aria-label="Email" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={enter} enterKeyHint="next" />
+      <input
+        className={field}
+        type="password"
+        autoComplete="new-password"
+        placeholder="Password (8+ characters)"
+        aria-label="Password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        onKeyDown={enter}
+        enterKeyHint="done"
+      />
       {msg && (
         <p role={msg.ok ? "status" : "alert"} className={clsx("font-body text-sm font-semibold", msg.ok ? "text-zooa-lime" : "text-rose-300")}>
           {msg.text}
         </p>
       )}
-      <button type="submit" disabled={busy} className="toon-btn-ghost min-h-11 px-5 text-sm">
+      <button type="button" onClick={() => void save()} disabled={busy} className="toon-btn-ghost min-h-11 px-5 text-sm">
         <span className="optical-center">{busy ? "Saving…" : "Add email login"}</span>
       </button>
-    </form>
+    </div>
   );
 }
 

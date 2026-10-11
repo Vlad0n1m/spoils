@@ -24,13 +24,19 @@
  * A user who already landed with the drop (died and re-enters within the window) is past the drop and
  * takes a normal entry spot (never next to their own body). After the window a member of the drop
  * spawns as above (a new landing zone for anyone after them).
+ *
+ * First raid (first-raid.ts): a solo first raider takes the same pick over the quiet spots near an
+ * extract it may use only (firstRaidSpots, nearExtractSpots), with a lone low-class marauder in reach
+ * when any of them has one (firstRaidTargetSpots); a first raider in a party drop lands with the drop
+ * (the quest chain runs for them all the same).
  */
 
 import {
+  FIRST_RAID,
   PARTY,
   PLAYER,
-  VISION,
   WORLD,
+  extractMask,
   nearestWalkCell,
   resolveCircle,
   walkCellOf,
@@ -56,8 +62,17 @@ export interface SpawnSpot {
 /**
  * Pick the entry spot of `userId` (see the module comment) and remember it as recently handed out.
  * `corpseOwners`: more users whose corpses of this cycle count as threats (a party drop's landing zone).
+ * `prefer` (a first raider: firstRaidSpots) narrows the candidates, applied to the spots clear of every
+ * threat by WORLD.LATE_SPAWN_FALLBACK_PX (all of them when none is), so a preference never stacks a
+ * raider onto a human or a fresh spawn; an empty preference leaves every spot.
  */
-export function pickEntrySpawn(m: Match, rng: Rng, userId: string, corpseOwners?: ReadonlySet<string>): SpawnSpot {
+export function pickEntrySpawn(
+  m: Match,
+  rng: Rng,
+  userId: string,
+  corpseOwners?: ReadonlySet<string>,
+  prefer?: (spots: readonly EntrySpot[]) => readonly EntrySpot[],
+): SpawnSpot {
   const clock = m.clock;
   const recent = m.recentSpawns;
   while (recent.length > 0 && clock - recent[0]!.at > RECENT_SPAWN_MS) recent.shift();
@@ -67,20 +82,30 @@ export function pickEntrySpawn(m: Match, rng: Rng, userId: string, corpseOwners?
   for (const t of m.containers.corpses()) {
     if (t.ownerUser !== null && (t.ownerUser === userId || corpseOwners?.has(t.ownerUser))) threats.push(t);
   }
-  const spots = m.entrySpots();
+  let spots: readonly EntrySpot[] = m.entrySpots();
+  if (prefer) {
+    const free = spots.filter((s) => nearestThreat(s, threats) >= WORLD.LATE_SPAWN_FALLBACK_PX);
+    const want = prefer(free.length > 0 ? free : spots);
+    if (want.length > 0) spots = want;
+  }
   const spot = chooseSpawn(rng, spots, threats) ?? { x: m.map.width / 2, y: m.map.height / 2, side: 0 as MapSide };
   recent.push({ x: spot.x, y: spot.y, at: clock });
   return spot;
 }
 
+type EntrySpot = { x: number; y: number; side: MapSide };
+
+/** Distance from `s` to the nearest of `threats` (Infinity with none). */
+function nearestThreat(s: { x: number; y: number }, threats: ReadonlyArray<{ x: number; y: number }>): number {
+  let d = Infinity;
+  for (const t of threats) d = Math.min(d, Math.hypot(t.x - s.x, t.y - s.y));
+  return d;
+}
+
 /** The tiered top-25 % pick of pickEntrySpawn over `spots` (exported for tests); null without spots. */
 export function chooseSpawn<T extends { x: number; y: number }>(rng: Rng, spots: readonly T[], threats: ReadonlyArray<{ x: number; y: number }>): T | null {
   if (spots.length === 0) return null;
-  const scored = spots.map((s) => {
-    let d = Infinity;
-    for (const t of threats) d = Math.min(d, Math.hypot(t.x - s.x, t.y - s.y));
-    return { s, d };
-  });
+  const scored = spots.map((s) => ({ s, d: nearestThreat(s, threats) }));
   const tiers = [WORLD.LATE_SPAWN_MIN_HUMAN_PX, WORLD.LATE_SPAWN_FALLBACK_PX, -Infinity];
   for (const min of tiers) {
     const tier = scored.filter((c) => c.d >= min);
@@ -102,15 +127,6 @@ export const PARTY_SPAWN_MIN_PX = PARTY.SPAWN_MIN_PX;
 export const PARTY_SPAWN_MAX_PX = PARTY.SPAWN_NEAR_PX;
 /** Members of one drop never land closer than this to each other (two bodies plus a step). */
 export const PARTY_SPAWN_GAP_PX = 2 * PLAYER.RADIUS + 16;
-/**
- * A drop spot needs this much room from every living human outside the party: beyond a stranger's
- * view (VISION.RANGE plus a margin), so nobody pops in next to them and no member lands in their
- * sights. Wider would cost the drop most of the time on a full shard (24 raiders on the map: a 2000 px
- * radius has someone in it about two times in three, this one about one time in nine).
- */
-export const PARTY_SPAWN_SAFE_PX = VISION.RANGE + 200;
-/** …and this much from the user's own corpses of this cycle (D10 "no respawn on my body", tier 2). */
-export const PARTY_SPAWN_CORPSE_PX = WORLD.LATE_SPAWN_FALLBACK_PX;
 /** Ring radii tried in order (each candidate is snapped to its walk cell centre, then range-checked). */
 const PARTY_RING_PX = [210, 250, 175, 285, 160] as const;
 /** Directions tried per radius: the slot's own bearing, then ± k · 22.5° around it. */
@@ -171,22 +187,6 @@ function partyUsersOf(m: Match, partyId: string): Set<string> {
   const out = new Set<string>();
   for (const rt of m.allRuntimes()) if (!rt.isNpc && rt.partyId === partyId && rt.userId) out.add(rt.userId);
   return out;
-}
-
-/**
- * The late-spawn threat rules for a quiet spot (the tutorial spawn): no living human outside
- * `partyId` within PARTY_SPAWN_SAFE_PX and none of `userId`'s own corpses within PARTY_SPAWN_CORPSE_PX.
- */
-export function dropSpawnSafe(m: Match, p: { x: number; y: number }, userId: string, partyId: string): boolean {
-  const within = (q: { x: number; y: number }, r: number) => (q.x - p.x) ** 2 + (q.y - p.y) ** 2 < r * r;
-  for (const rt of m.allRuntimes()) {
-    if (rt.isNpc || !rt.pub.alive || rt.userId === userId || (partyId !== "" && rt.partyId === partyId)) continue;
-    if (within(rt.pub, PARTY_SPAWN_SAFE_PX)) return false;
-  }
-  for (const c of m.containers.corpses()) {
-    if (c.ownerUser !== null && c.ownerUser === userId && within(c, PARTY_SPAWN_CORPSE_PX)) return false;
-  }
-  return true;
 }
 
 /** What partySpawnNear needs of a map runtime. */
@@ -268,78 +268,75 @@ export function partySpawnNear(
   return best ?? { x: anchor.x, y: anchor.y };
 }
 
-// ---------------------------------------------------------------- alpha tutorial (first raid)
-
-/** Tutorial spawn (JoinTicket.tutorial): how far the marauder post may be from the container… */
-export const TUTORIAL_POST_MIN_PX = 450;
-/** …and at most (one weak marauder "nearby": a short walk, not in sight at the drop). */
-export const TUTORIAL_POST_MAX_PX = 1_100;
-/** The raider lands this far from the container, on the side away from the post. */
-export const TUTORIAL_BACK_PX = 220;
+// ---------------------------------------------------------------- first raid
 
 /**
- * The first raid of a player (no settled exit yet, signed by the web): land next to a quiet T1 spot
- * that has a container and a living T1 marauder squad TUTORIAL_POST_MIN_PX–TUTORIAL_POST_MAX_PX
- * away, so the hint overlay's steps (move, aim, search, kill, heal, extract) all happen within a
- * minute's walk. Candidates (container of tier ≤ 1 in a zone of tier ≤ 1 or the wilds × such a
- * squad) are ranked by: the fewest living members of the squad (one is ideal), then the distance
- * to the nearest living human (farther first). The spot is TUTORIAL_BACK_PX behind the container
- * (away from the post), snapped to a walk cell centre of the container's walk component and clear
- * of solids, and must pass the party-drop safety rule (dropSpawnSafe: no stranger within view, no
- * own corpse nearby). No player-like bots: the marauder is a normal map NPC. Deterministic (no rng).
- * Returns null when nothing fits (then the normal entry spawn applies); the side is the nearest
- * map spawn's (its extracts).
+ * First raid (JoinTicket.tutorial, first-raid.ts): a normal entry spot (pickEntrySpawn's threat tiers
+ * and recent-spot rule) among the quiet ones near an extract (nearExtractSpots of firstRaidSpots) of
+ * the spots clear of other raiders, and of those the ones with a lone low-class marauder in reach for
+ * the chain's fight (firstRaidTargetSpots). Replaces the old tutorial spawn next to a marauder post,
+ * which got 6 of 8 newcomers killed within a minute.
  */
-export function pickTutorialSpawn(m: Match, userId: string): SpawnSpot | null {
-  const squads = m.npcs.squads.filter((s) => s.type === "marauder" && !s.retired && s.post && s.post.tier <= 1 && s.members.some((r) => r.pub.alive));
-  if (squads.length === 0) return null;
-  const zoneTier = new Map(m.map.zones.map((z) => [z.id, z.tier]));
-  const humans: Array<{ x: number; y: number }> = [];
-  for (const rt of m.allRuntimes()) if (!rt.isNpc && rt.pub.alive && rt.userId !== userId) humans.push(rt.pub);
-  const g = m.mapRt.walk;
-  const compOf = (cell: number) => {
-    const r = m.mapRt.regions.region[cell] ?? -1;
-    return r < 0 ? -1 : (m.mapRt.regions.comp[r] ?? -1);
-  };
-  const centre = (cell: number) => ({ x: ((cell % g.cols) + 0.5) * g.cell, y: (Math.floor(cell / g.cols) + 0.5) * g.cell });
-  type Cand = { x: number; y: number; alive: number; far: number; key: number };
-  const cands: Cand[] = [];
-  m.map.containers.forEach((c, ci) => {
-    if (c.tier > 1) return;
-    if (c.zone !== null && (zoneTier.get(c.zone) ?? 9) > 1) return;
-    const home = nearestWalkCell(g, c.x, c.y, 160);
-    if (home < 0) return;
-    const comp = compOf(home);
-    for (const s of squads) {
-      const post = s.post!;
-      const d = Math.hypot(post.x - c.x, post.y - c.y);
-      if (d < TUTORIAL_POST_MIN_PX || d > TUTORIAL_POST_MAX_PX) continue;
-      const ux = (c.x - post.x) / d;
-      const uy = (c.y - post.y) / d;
-      const cell = nearestWalkCell(g, c.x + ux * TUTORIAL_BACK_PX, c.y + uy * TUTORIAL_BACK_PX, 128);
-      if (cell < 0 || (comp >= 0 && compOf(cell) !== comp)) continue;
-      const p = centre(cell);
-      const r = resolveCircle(m.idx, p.x, p.y, PLAYER.RADIUS);
-      if (Math.abs(r.x - p.x) > 1e-6 || Math.abs(r.y - p.y) > 1e-6) continue;
-      if (Math.hypot(p.x - post.x, p.y - post.y) < TUTORIAL_POST_MIN_PX) continue;
-      if (!dropSpawnSafe(m, p, userId, "")) continue;
-      let far = Infinity;
-      for (const h of humans) far = Math.min(far, Math.hypot(h.x - p.x, h.y - p.y));
-      cands.push({ x: p.x, y: p.y, alive: s.members.filter((x) => x.pub.alive).length, far, key: ci * 1000 + s.id });
-    }
+export function pickFirstRaidSpawn(m: Match, rng: Rng, userId: string): SpawnSpot {
+  return pickEntrySpawn(m, rng, userId, undefined, (spots) => firstRaidTargetSpots(m, nearExtractSpots(m, firstRaidSpots(m, spots))));
+}
+
+/**
+ * Of `spots`, those with a lone low-class marauder within FIRST_RAID.LONE_LOW_REACH_PX (first-raid.ts
+ * loneLowNear: the chain's first pick); none has one: every spot (the chain falls back to the cheapest
+ * marauder). E2E 12.10: two of three newcomers dropped in the north-east corner, where the nearest low
+ * posts stood 380+ m off, and were led to a mid-class SMG marauder next to a rifle pair.
+ */
+export function firstRaidTargetSpots<T extends { x: number; y: number }>(m: Match, spots: readonly T[]): readonly T[] {
+  const withTarget = spots.filter((s) => m.firstRaid.loneLowNear(s.x, s.y) !== null);
+  return withTarget.length > 0 ? withTarget : spots;
+}
+
+/**
+ * The quiet entry spots for a first raider: no NPC post (of a squad still standing) and no living NPC
+ * within FIRST_RAID.NPC_CLEAR_PX. No quiet spot at all: every spot (the normal entry rules decide).
+ */
+export function firstRaidSpots<T extends { x: number; y: number }>(m: Match, spots: readonly T[]): readonly T[] {
+  const npcs = npcPoints(m);
+  const clear2 = FIRST_RAID.NPC_CLEAR_PX ** 2;
+  const quiet = spots.filter((s) => npcs.every((q) => (q.x - s.x) ** 2 + (q.y - s.y) ** 2 >= clear2));
+  return quiet.length > 0 ? quiet : spots;
+}
+
+/**
+ * Of `spots`, those with an extract their side may use (extractMask; a map that leaves the side none:
+ * every extract) within FIRST_RAID.EXTRACT_NEAR_PX — at least the NEAR_SPOTS_MIN nearest to one (ties
+ * at the cut stay in). A map without extracts: every spot.
+ */
+export function nearExtractSpots<T extends { x: number; y: number; side: MapSide }>(m: Match, spots: readonly T[]): readonly T[] {
+  const extracts = m.map.extracts;
+  if (extracts.length === 0 || spots.length === 0) return spots;
+  const all = (1 << Math.min(8, extracts.length)) - 1;
+  const dist = spots.map((s) => {
+    const mask = extractMask(m.map, s.side) || all;
+    let d = Infinity;
+    extracts.forEach((e, i) => {
+      if (mask & (1 << i)) d = Math.min(d, Math.hypot(e.x - s.x, e.y - s.y));
+    });
+    return d;
   });
-  if (cands.length === 0) return null;
-  cands.sort((a, b) => a.alive - b.alive || b.far - a.far || a.key - b.key);
-  const best = cands[0]!;
-  let side: MapSide = 0;
-  let sd = Infinity;
-  for (const s of m.map.spawns) {
-    const d = Math.hypot(s.x - best.x, s.y - best.y);
-    if (d < sd) {
-      sd = d;
-      side = s.side;
+  const sorted = [...dist].sort((a, b) => a - b);
+  const cut = Math.max(FIRST_RAID.EXTRACT_NEAR_PX, sorted[Math.min(FIRST_RAID.NEAR_SPOTS_MIN, sorted.length) - 1]!);
+  return spots.filter((_, i) => dist[i]! <= cut);
+}
+
+/** Where NPCs are: the posts of marauder squads with a living member, and every living NPC. */
+export function npcPoints(m: Match): Array<{ x: number; y: number }> {
+  const out: Array<{ x: number; y: number }> = [];
+  for (const sq of m.npcs.squads) {
+    if (sq.retired) continue;
+    let alive = false;
+    for (const rt of sq.members) {
+      if (!rt.pub.alive) continue;
+      alive = true;
+      out.push(rt.pub);
     }
+    if (alive && sq.post) out.push(sq.post);
   }
-  m.recentSpawns.push({ x: best.x, y: best.y, at: m.clock });
-  return { x: best.x, y: best.y, side };
+  return out;
 }

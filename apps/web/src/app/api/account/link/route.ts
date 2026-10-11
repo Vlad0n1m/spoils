@@ -16,7 +16,8 @@ const bodySchema = z.object({
 
 /**
  * POST /api/account/link { code, confirm? } — enter a link code issued by POST /api/account/link-code.
- *  - signed out / guest: sign in as the code's account → { status: "signed_in", nickname, token? };
+ *  - signed out / guest: sign in as the code's account → { status: "signed_in", nickname, token? }
+ *    (a guest's raids stay with the guest: only a sign-up carries one over, lib/account/guest-carry.ts);
  *  - signed in to another account, no confirm: → { status: "preview", primary, secondary, callerIs }
  *    (the code is not used up);
  *  - confirm: true: merge the two accounts into the primary (more XP, tie: older), switch the session

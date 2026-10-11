@@ -1,5 +1,5 @@
 /**
- * Map data types ("Steppe" layout, map memo + critique; MAP_GEN_VERSION 4 = the 28-block "map v2"). The layout is FIXED per map version
+ * Map data types ("Steppe" layout, map memo + critique; MAP_GEN_VERSION 5 = the 20-block "map v3"). The layout is FIXED per map version
  * (generateMap(id), memoized); the match seed drives only loot, bosses and weather. Server and
  * client build the same MapData locally, so static geometry never goes over the network — the
  * client sends mapHash(map) on join to catch generator drift.

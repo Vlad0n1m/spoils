@@ -57,8 +57,10 @@ export interface RosterEntry {
 /**
  * Where a known unique uid came from (ledger, inventory memo §2.6). "alpha" = minted by the ALPHA LOOT
  * layer (alpha-loot.ts): reported in PlayerExitReport.alphaFound when extracted, so the web creates it.
+ * "first_raid" = minted for a first raider's personal crate (first-raid.ts): reported in
+ * PlayerExitReport.firstRaidFound only when that raider extracts it (the web creates it bound).
  */
-export type UidOrigin = "loadout" | "pool" | "minted" | "alpha";
+export type UidOrigin = "loadout" | "pool" | "minted" | "alpha" | "first_raid";
 /**
  * How one life of a known uid left the match; every life ends in exactly one of these.
  * WORLD v6: "returned" = an entry's pool item never placed (extract before POOL.APPLY_AFTER_MS,
@@ -89,7 +91,10 @@ export interface EntryInit {
   partyId?: string;
   /** Party drop this entry follows (JoinTicket.dropId): spawn next to the drop's first member (spawn.ts). */
   dropId?: string;
-  /** Alpha (JoinTicket.tutorial): the player's first raid — spawn by pickTutorialSpawn (solo only). */
+  /**
+   * Alpha (JoinTicket.tutorial): the player's first raid ever — the first-raid quest chain
+   * (first-raid.ts; a solo entry also gets a quiet spawn, spawn.ts pickFirstRaidSpawn).
+   */
   tutorial?: boolean;
   /** Equipped skin id (JoinTicket.skin) → Player.skin. */
   skin?: string;
@@ -236,8 +241,8 @@ export interface PlayerRuntime {
   partyId: string;
   /** Party drop this entry was admitted with ("" = none). */
   dropId: string;
-  /** Alpha: admitted as a first-raid tutorial (pickTutorialSpawn). */
-  tutorial: boolean;
+  /** Alpha: admitted for the player's first raid (JoinTicket.tutorial): the quest chain runs (first-raid.ts). */
+  firstRaid: boolean;
   /** Alpha: a client of this entry joined on touch controls (PlayerExitReport.touch). */
   touch: boolean;
   /** Walking speed multiplier of an NPC's inputs (1; the Warden's dash, boss-fight.ts). Humans: always 1. */

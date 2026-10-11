@@ -64,6 +64,7 @@ export async function POST(req: Request) {
   }
 
   const session = await getSession();
+  // A guest's raids stay with the guest: only a sign-up carries one over (lib/account/guest-carry.ts).
   session.guest = false;
   session.userId = u.id;
   session.nickname = u.nickname;

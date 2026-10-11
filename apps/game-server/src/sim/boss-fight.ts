@@ -12,7 +12,8 @@
  * - Telegraphs: Player.bossTell is the move being wound up (THROW, CALL, CHARGE) or run (DASH).
  * - Foreman: grenade.ts throwNpcGrenade from a FREE stock (BOSS_FIGHT.FOREMAN.STOCK, no item).
  * - Commander: one reinforcement call per life in phase 2 (NpcSystem.spawnReinforcements): up to
- *   CALL_COUNT guards with FREE-only kits (equipReinforcement: nothing in their corpses), within
+ *   CALL_COUNT guards with FREE kits (equipReinforcement: their corpses hold the guard ammo line
+ *   alone, guardAmmoDrop — 11.10, every guard body yields ammo), within
  *   NPC.MAX_PER_RAID living NPCs and the match's runtime capacity.
  * - Warden: a straight dash (Player speed × SPEED_MULT through PlayerRuntime.moveMult, the normal
  *   movement collision: walls and its leash stop it), then its shotgun; cover between bursts.
@@ -26,6 +27,7 @@ import {
   BOSS_TELL,
   ITEM_FLAG,
   ammoDefOf,
+  guardAmmoDrop,
   partyMates,
   type BossEvMsg,
   type BossKind,
@@ -114,6 +116,9 @@ export function equipReinforcement(rt: PlayerRuntime, role: number): void {
   s.set("armor", cloneItem(makeItem(`armor_${g.armor}`, { flags: free })));
   s.set("bp", cloneItem(makeItem("backpack_1", { flags: free })));
   placeItem(rt, makeItem(ammoDefOf(g.weapon), { qty: 90, flags: free }));
+  // Non-FREE: the rounds its body yields (never fired, bag.ts); no crate roll, no bandage.
+  const drop = guardAmmoDrop(g.weapon);
+  placeItem(rt, makeItem(drop.def, { qty: drop.qty }));
   rt.self.active = "w1";
   fixActive(rt);
   syncPublic(rt);

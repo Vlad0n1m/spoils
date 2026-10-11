@@ -87,6 +87,12 @@ export function LoginForm() {
           <p className="font-body mt-4 max-w-[52ch] text-base leading-relaxed text-white/65">
             Use the email and password you registered with. New here? Create an account — it takes under a minute.
           </p>
+          {/* Only a sign-up carries a guest's last extraction over (api/auth/register): say so before they sign in. */}
+          {user?.isGuest && (
+            <p className="font-body mt-3 max-w-[52ch] text-sm font-semibold leading-relaxed text-zooa-lime/90">
+              Your guest raids stay with the guest when you sign in. To keep your last extraction, register a new account instead.
+            </p>
+          )}
           <Link
             href="/auth/register"
             className="mt-8 inline-flex text-sm font-medium text-zooa-lime/90 underline-offset-4 transition hover:text-zooa-lime hover:underline"

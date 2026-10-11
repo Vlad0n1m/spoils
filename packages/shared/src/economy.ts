@@ -16,8 +16,8 @@
  */
 
 import { ALPHA_LOOT, LOOT_TRIM } from "./alpha-loot.js";
-import { DOG_TAG, ammoDefOf, dogTagCr, itemDef } from "./item-defs.js";
-import { ARMOR, WEAPONS, type Rarity, type WeaponId } from "./items.js";
+import { DOG_TAG, dogTagCr, itemDef } from "./item-defs.js";
+import { ARMOR, WEAPONS, type AmmoType, type Rarity, type WeaponId } from "./items.js";
 import { BOSS_CHANCE } from "./map/steppe.js";
 import { BOSS_KINDS, type BossKind, type BossSpot, type ContainerKind, type LootTier } from "./map/types.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
@@ -783,7 +783,10 @@ export interface BossDef {
   junk: readonly BossJunkRoll[];
   /** Meds it carries (uses medkits below BOSS_AI.HEAL_BELOW_FRAC; leftovers drop, non-FREE). */
   meds: { medkit: number; bandage: number };
-  /** Rounds of its weapon's ammo it carries (leftovers drop, non-FREE). */
+  /**
+   * Rounds of its weapon's ammo in its bag: non-FREE and never fired (11.10), so its body always yields
+   * them. It fights with a FREE reserve of BOSS_FREE_AMMO + this (game-server boss.ts bossFreeAmmo).
+   */
   ammo: number;
 }
 
@@ -917,8 +920,9 @@ export const BOSS_EVENT = { BLOCK_CYCLES: 3, RESET_AFTER_MS: 180_000 } as const;
  * signature move per boss. Phase 2 starts once at PHASE2_FRAC of the boss's max HP (announced to the
  * humans within ARENA_PX of the boss: roar + toast) and ends only when the HP reset rule (BOSS_EVENT)
  * puts it back to full. Every move is telegraphed (Player.bossTell) for its TELL_MS before it lands.
- * Index [0] / [1] of a pair = phase 1 / phase 2. Nothing here mints value: thrown grenades come from
- * a FREE stock that is never in the corpse, reinforcements carry only FREE gear (empty corpses).
+ * Index [0] / [1] of a pair = phase 1 / phase 2. Nothing here mints value beyond rounds: thrown
+ * grenades come from a FREE stock that is never in the corpse, reinforcements carry FREE gear plus
+ * the guard ammo line (11.10: every guard body holds ammo; once per boss life).
  */
 export const BOSS_FIGHT = {
   PHASE2_FRAC: 0.5,
@@ -945,7 +949,7 @@ export const BOSS_FIGHT = {
   COMMANDER: {
     TELL_MS: 1_200,
     CALL_COUNT: 2,
-    /** FREE-only kit (no rollGuardLoot drop): the corpse holds nothing. */
+    /** FREE kit; the corpse holds the guard ammo line only (guardAmmoDrop: no crate roll, no bandage). */
     GUARD: { weapon: "rifle" as WeaponId, rarity: 0 as Rarity, armor: 1 as const, hp: 80 },
   },
   /** Warden: a telegraphed straight charge, then the shotgun; it ducks into cover between bursts. */
@@ -1054,17 +1058,28 @@ export function rollBossJunk(matchSeed: number, kind: BossKind): RolledFungible[
 }
 
 /**
- * Non-FREE guard drop (NPC MODEL v5 trim: "found < consumed" for every NPC kill): rounds of its
- * weapon's ammo per kind (was 30 / 10 / 10) and a bandage with BANDAGE_CHANCE (was always 1).
+ * Non-FREE guard drop: rounds of its weapon's ammo per kind and a bandage with BANDAGE_CHANCE (was
+ * always 1). NPC MODEL v5 trim ("found < consumed"): ammo 30 / 10 / 10 → 15 / 5 / 5. FTUE (11.10,
+ * Vlad: "a killed bot always drops ammo"): 15 / 5 / 5 → 30 / 12 / 10, the high-class marauder stack
+ * (npc.ts NPC_LOOT); a weapon with no entry here (bolts) drops FALLBACK_AMMO instead, so a guard
+ * body always holds ammo. The Commander's reinforcements drop the ammo line alone (guardAmmoDrop).
  */
 export const GUARD_DROP = {
-  AMMO: { light: 15, shell: 5, heavy: 5, bolt: 0 } as const,
+  AMMO: { light: 30, shell: 12, heavy: 10, bolt: 0 } as const,
+  FALLBACK_AMMO: "light" as AmmoType,
   BANDAGE_CHANCE: 0.5,
 } as const;
 
+/** The ammo line of a guard wielding `weapon` (GUARD_DROP.AMMO, else FALLBACK_AMMO). */
+export function guardAmmoDrop(weapon: WeaponId): RolledFungible {
+  const own = WEAPONS[weapon].ammo;
+  const type = GUARD_DROP.AMMO[own] > 0 ? own : GUARD_DROP.FALLBACK_AMMO;
+  return { def: `ammo_${type}`, qty: GUARD_DROP.AMMO[type], rarity: 0 };
+}
+
 /**
  * Non-FREE drop of guard `guardIdx` of `kind` standing in a `tier` zone: one roll of the tier's
- * crate table (containerLootFor), GUARD_DROP.AMMO rounds of its weapon's ammo and a bandage with
+ * crate table (containerLootFor), its ammo line (guardAmmoDrop) and a bandage with
  * GUARD_DROP.BANDAGE_CHANCE (that draw comes last, so the crate roll is the same as in v4). Its own
  * gear is FREE and vanishes. Deterministic in (matchSeed, kind, guardIdx).
  */
@@ -1077,7 +1092,10 @@ export function rollGuardLoot(matchSeed: number, kind: BossKind, guardIdx: numbe
     addFungible(out, e.def, e.qty);
   }
   const g = BOSSES[kind].guards[guardIdx];
-  if (g) addFungible(out, ammoDefOf(g.weapon), GUARD_DROP.AMMO[WEAPONS[g.weapon].ammo]);
+  if (g) {
+    const a = guardAmmoDrop(g.weapon);
+    addFungible(out, a.def, a.qty);
+  }
   if (rng() < GUARD_DROP.BANDAGE_CHANCE) addFungible(out, "bandage", 1);
   return out;
 }

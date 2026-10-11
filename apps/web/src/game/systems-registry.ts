@@ -9,6 +9,7 @@ import { createBossHudSystem } from "./boss-hud";
 import { createCameraSystem } from "./camera";
 import { createKillPopSystem } from "./combat-fx";
 import { createCinematicSystem, createHitmarkerSystem, createLowHpSystem } from "./cinematics";
+import { createDamageEdgeSystem } from "./damage-edge";
 import { createAmbientSystem, createWorldFxSystem } from "./effects";
 import { createWeatherSystem } from "./env/weather-fx";
 import { DamageArcSystem } from "./entities";
@@ -17,8 +18,10 @@ import { createHapticsSystem } from "./haptics-system";
 import { createMapOverlaySystem } from "./fullmap";
 import { createIntroSystem } from "./intro";
 import { createPartySystem } from "./party";
+import { createQuestMarksSystem } from "./quest-marks";
 import { SoundVizSystem } from "./sound-viz";
 import { createWorldEventsSystem } from "./world-events";
+import { createWildlifeSystem } from "./world-fx-wildlife";
 import { createObjectivesSystem } from "./objectives";
 import type { SystemFactory } from "./systems";
 
@@ -30,14 +33,18 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   // Weapons v2: hand grenades in flight, warning rings, the touch throw preview (worldFx) and the
   // explosions (worldTop).
   () => createGrenadeSystem(),
-  // Pollen / motes by day, fireflies at night, leaves near forest (worldTop).
+  // Pollen / motes by day, fireflies at night, leaves near forest, butterflies over meadows (worldTop).
   () => createAmbientSystem(),
+  // Birds flushing out of trees at shots, booms and our own running past (worldTop + wing sound).
+  () => createWildlifeSystem(),
   // Look-ahead, recoil kick, close-shot shake; the renderer reads its CameraRig. Draws nothing.
   () => createCameraSystem(),
   // Low-HP heartbeat vignette, screen layer, under every indicator.
   () => createLowHpSystem(),
   // Red arc toward whoever hit the local player (HitMsg.fa), screen layer.
   () => new DamageArcSystem(),
+  // …and a red wedge on the screen edge in that direction, screen layer.
+  () => createDamageEdgeSystem(),
   // Sound ring around the local player (ev.snd), screen layer, above the damage arcs.
   () => new SoundVizSystem(),
   // Crosshair hitmarker on dealt hits / kills, screen layer.
@@ -47,6 +54,8 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   // Party mates: chevron / ghost ring / × in view, arrows with name + distance at the screen edge
   // (under the intro card, the cinematics, the boss bar and the full map).
   () => createPartySystem(),
+  // First raid: red quest markers over the target / at the screen edge, the quest marks of the maps.
+  () => createQuestMarksSystem(),
   // Drop-in title card (zone, time, weather, extract countdown) + intro zoom, screen layer.
   () => createIntroSystem(),
   // Extraction letterbox / stamp / auto-sell total and the death cam, screen layer.

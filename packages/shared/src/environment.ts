@@ -4,6 +4,7 @@
  * sampleEnv(envConfigOf(state, map), clockMs). Lightning strikes are known in advance, so every
  * side agrees on the flash. Vision uses visionRangeMult(sample.vis); sound radii × sample.hear.
  */
+import { MATCH, WORLD } from "./constants.js";
 import { mulberry32, pickWeighted, randInt, randRange } from "./rng.js";
 
 export type WeatherKind = "clear" | "cloudy" | "rain" | "fog" | "storm";
@@ -26,27 +27,56 @@ export const ENV = {
   THUNDER_SPEED: 3000,
   NEAR_THUNDER_PX: 2500,
   NIGHT_LIGHT: 0.12,
+  /**
+   * Floor of the weather's light (WEATHER_PARAMS.light). Night is off to keep the game readable (Vlad
+   * 11.10), so bad weather must not bring the dusk back: in rain (0.8) the darkness outside the view
+   * cone turned toward night and midday read as dusk (E2E 12.10). Rain, storm and fog keep their mood
+   * with streaks, mist, lightning and sound; their shorter sight is in `vis`.
+   */
+  WEATHER_LIGHT_MIN: 0.92,
 } as const;
 
+/** The sun's day in in-game minutes (sunLight): night → dawn ramp → full light → dusk ramp → night. */
+export const SUN = {
+  RISE_FROM_MIN: 270,
+  FULL_FROM_MIN: 390,
+  DIM_FROM_MIN: 1110,
+  DARK_FROM_MIN: 1290,
+} as const;
+
+/** In-game minutes the sun moves over the longest raid clock (a world map, else a legacy match). */
+export const RAID_SPAN_MIN = (Math.max(WORLD.MAP_MS, MATCH.DURATION_MS) / 60_000) * ENV.TOD_RATE;
+
+/**
+ * Raid start times. Night is off for now (Vlad 11.10, FTUE audit: dark maps read worst on phones
+ * and most first raids on them ended MIA), and so are dusk and dawn: at TOD_RATE a 55-minute map
+ * darkens from either into night-level light. Every map starts in full daylight, early enough that
+ * the sun is still fully up at its wipe; the golden-hour grade (weather-fx duskAmount) still warms
+ * early mornings and late afternoons. sunLight and raidTimeOf keep the whole day, so old replays
+ * draw their night as it was and night can come back as a row here.
+ */
 export const RAID_TIMES: ReadonlyArray<{ id: RaidTime; weight: number; startMin: readonly [number, number] }> = [
-  { id: "day", weight: 45, startMin: [600, 900] },
-  { id: "dusk", weight: 25, startMin: [1110, 1140] },
-  { id: "night", weight: 15, startMin: [1350, 1410] },
-  { id: "dawn", weight: 15, startMin: [240, 270] },
+  { id: "day", weight: 100, startMin: [SUN.FULL_FROM_MIN + 30, SUN.DIM_FROM_MIN - RAID_SPAN_MIN] },
 ];
 
 export interface WeatherParams {
   rain: number; fog: number; wind: number; cloud: number;
   /** Vision range multiplier from weather alone. */ vis: number;
   /** Hearing range multiplier. */ hear: number;
-  /** Multiplies sun light. */ light: number;
+  /** Multiplies sun light (≥ ENV.WEATHER_LIGHT_MIN). */ light: number;
 }
+/**
+ * E2E 12.10: light raised to ENV.WEATHER_LIGHT_MIN or more (cloudy 0.9 → 0.97, rain 0.8 → 0.94, fog
+ * 0.85 → 0.95, storm 0.65 → 0.92) and vis lowered with it (cloudy 1 → 0.96, rain 0.85 → 0.78, fog 0.55
+ * → 0.52, storm 0.75 → 0.63), so the daylight sight of every weather stays where it was (sampleEnv's
+ * vis × (0.45 + 0.55 × light): rain ≈ 755 px, storm ≈ 600 px, fog ≈ 505 px of VISION.RANGE 1000).
+ */
 export const WEATHER_PARAMS: Record<WeatherKind, WeatherParams> = {
   clear:  { rain: 0,   fog: 0,   wind: 0.2, cloud: 0.1, vis: 1.0,  hear: 1.0,  light: 1.0 },
-  cloudy: { rain: 0,   fog: 0.1, wind: 0.4, cloud: 0.6, vis: 1.0,  hear: 1.0,  light: 0.9 },
-  rain:   { rain: 0.6, fog: 0.2, wind: 0.5, cloud: 0.9, vis: 0.85, hear: 0.8,  light: 0.8 },
-  fog:    { rain: 0,   fog: 1.0, wind: 0.1, cloud: 0.5, vis: 0.55, hear: 1.05, light: 0.85 },
-  storm:  { rain: 1.0, fog: 0.3, wind: 1.0, cloud: 1.0, vis: 0.75, hear: 0.65, light: 0.65 },
+  cloudy: { rain: 0,   fog: 0.1, wind: 0.4, cloud: 0.6, vis: 0.96, hear: 1.0,  light: 0.97 },
+  rain:   { rain: 0.6, fog: 0.2, wind: 0.5, cloud: 0.9, vis: 0.78, hear: 0.8,  light: 0.94 },
+  fog:    { rain: 0,   fog: 1.0, wind: 0.1, cloud: 0.5, vis: 0.52, hear: 1.05, light: 0.95 },
+  storm:  { rain: 1.0, fog: 0.3, wind: 1.0, cloud: 1.0, vis: 0.63, hear: 0.65, light: 0.92 },
 };
 
 type W = ReadonlyArray<{ k: WeatherKind; weight: number }>;
@@ -138,10 +168,11 @@ const smooth = (t: number) => t * t * (3 - 2 * t);
 export function sunLight(todMin: number): number {
   const m = ((todMin % 1440) + 1440) % 1440;
   const N = ENV.NIGHT_LIGHT;
-  if (m < 270 || m >= 1290) return N;                       // before 04:30 / after 21:30
-  if (m < 390) return N + (1 - N) * smooth((m - 270) / 120); // 04:30–06:30
-  if (m < 1110) return 1;                                    // until 18:30
-  return 1 - (1 - N) * smooth((m - 1110) / 180);             // 18:30–21:30
+  const { RISE_FROM_MIN: rise, FULL_FROM_MIN: full, DIM_FROM_MIN: dim, DARK_FROM_MIN: dark } = SUN;
+  if (m < rise || m >= dark) return N;                                 // before 04:30 / after 21:30
+  if (m < full) return N + (1 - N) * smooth((m - rise) / (full - rise)); // 04:30–06:30
+  if (m < dim) return 1;                                               // until 18:30
+  return 1 - (1 - N) * smooth((m - dim) / (dark - dim));               // 18:30–21:30
 }
 
 export interface EnvSample {

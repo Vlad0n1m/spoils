@@ -38,8 +38,12 @@ export function SpoilsSoonTag({ className }: { className?: string }) {
 
 const DISMISS_KEY = "spoils.rewardsLive.dismissed";
 
-/** Lobby card: the announcement with a trade link; dismissible (remembered on this device). */
-export function SpoilsRewardsBanner({ className }: { className?: string }) {
+/**
+ * Lobby card above PLAY: one compact line (FTUE 11.10: the full card with its trade link pushed PLAY off
+ * short screens), the payout in the sub-line and the full rule on hover. Pressing it opens the daily
+ * tasks (`onOpen`); dismissible (remembered on this device).
+ */
+export function SpoilsRewardsBanner({ className, onOpen }: { className?: string; onOpen?: () => void }) {
   const [show, setShow] = useState(false);
   useEffect(() => {
     try {
@@ -57,16 +61,39 @@ export function SpoilsRewardsBanner({ className }: { className?: string }) {
       /* private mode: hidden for this page only */
     }
   };
+  const body = (
+    <>
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border-2 border-black bg-[#ffd447] text-base text-black" aria-hidden>
+        $
+      </span>
+      <span className="min-w-0">
+        <span className="block truncate text-sm leading-tight tracking-wide text-[#ffd447]">{SPOILS_SOON_TITLE}</span>
+        <span className="font-body block truncate text-xs leading-snug text-white/80">100 · 200 · 500 SPOILS a day</span>
+      </span>
+    </>
+  );
   return (
-    <section className={clsx("toon-panel relative bg-[linear-gradient(135deg,#2a2410,#161b28_70%)] px-4 py-3 pr-10", className)} aria-label="SPOILS rewards">
-      <p className="text-base leading-tight tracking-wide text-[#ffd447]">{SPOILS_SOON_TITLE}</p>
-      <p className="font-body mt-1 text-xs leading-snug text-white/80">{SPOILS_SOON_TEXT}</p>
-      <TradeSpoilsLink className="font-body mt-2 inline-flex min-h-9 items-center text-xs font-bold text-zooa-lime underline-offset-4 hover:underline" />
+    <section
+      className={clsx("toon-panel relative flex items-center bg-[linear-gradient(135deg,#2a2410,#161b28_70%)] pr-10", className)}
+      aria-label="SPOILS rewards"
+      title={SPOILS_SOON_TEXT}
+    >
+      {onOpen ? (
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 rounded-xl py-1.5 pl-3 text-left hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zooa-lime"
+        >
+          {body}
+        </button>
+      ) : (
+        <div className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 py-1.5 pl-3">{body}</div>
+      )}
       <button
         type="button"
         onClick={dismiss}
         aria-label="Hide the SPOILS rewards note"
-        className="absolute right-1 top-1 grid h-9 w-9 place-items-center rounded-lg text-lg text-white/60 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zooa-lime"
+        className="absolute right-1 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-lg text-white/60 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zooa-lime"
       >
         ×
       </button>

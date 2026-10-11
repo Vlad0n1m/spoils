@@ -43,9 +43,9 @@ import { bossKindOfLootKey, bossLootKey } from "./types.js";
 
 const m = generateMap("steppe");
 /**
- * Map area in 24-block layouts (MAP_GEN_VERSION 3, where these numbers were tuned). Map v2 is 28
- * blocks (1.36×) at the same loot density per km² (spots.ts balanceTiers), so per-map totals are
- * compared per 24-block area.
+ * Map area in 24-block layouts (MAP_GEN_VERSION 3, where these numbers were tuned). Map v2 was 28
+ * blocks (1.36×), map v3 is 20 (0.69×), both at the same loot density per km² (spots.ts
+ * balanceTiers), so per-map totals are compared per 24-block area.
  */
 const AREA_K = (m.width * m.height) / (24 * 1024 * 24 * 1024);
 const junkCr = (def: string) => {
@@ -263,7 +263,7 @@ test("uniqueTierScore: top / rare / rest", () => {
   assert.equal(uniqueTierScore("nope", 3), 0);
 });
 
-test("pool containers: T3/T4 crate/toolbox/weapon_box/safe only; guarded ≈ 66 % of placements on the Steppe (map v2; 72 % on 24 blocks)", () => {
+test("pool containers: T3/T4 crate/toolbox/weapon_box/safe only; guarded ≈ 73 % of placements on the Steppe (map v3; 66 % on map v2, 72 % on 24 blocks)", () => {
   assert.ok(!POOL_CONTAINER_KINDS.includes("stash") && !POOL_CONTAINER_KINDS.includes("fridge"));
   assert.equal(poolContainerEligible({ kind: "safe", tier: 2 }), false);
   assert.equal(poolContainerEligible({ kind: "stash", tier: 4 }), false);
@@ -272,12 +272,15 @@ test("pool containers: T3/T4 crate/toolbox/weapon_box/safe only; guarded ≈ 66 
   assert.equal(poolContainerWeight({ tier: 4, guarded: true }), 100);
   const elig = m.containers.filter(poolContainerEligible);
   // Map v2 (MAP_GEN_VERSION 4): 93 eligible = 68.3 per 24-block area (70 on the 24-block layout).
-  assert.equal(elig.length, 93);
-  assert.ok(near(elig.length / AREA_K, 70, 0.05), `eligible per 24-block area ${(elig.length / AREA_K).toFixed(1)}`);
+  // Map v3 (MAP_GEN_VERSION 5): 52 = 74.9 per 24-block area — the T3/T4 boxes per km² are the same,
+  // but fewer of them are pcs / med cases (17 % of T3 + T4, 25 % on map v2): the buildings cut from
+  // the Radar and the Elevator held more of those.
+  assert.equal(elig.length, 52);
+  assert.ok(near(elig.length / AREA_K, 70, 0.1), `eligible per 24-block area ${(elig.length / AREA_K).toFixed(1)}`);
   const guarded = elig.filter((c) => containerGuarded(c, m.bosses));
-  assert.equal(guarded.length, 27);
-  assert.equal(guarded.filter((c) => c.zone === "elevator").length, 8);
-  assert.equal(guarded.filter((c) => c.zone === "radar").length, 19);
+  assert.equal(guarded.length, 18);
+  assert.equal(guarded.filter((c) => c.zone === "elevator").length, 4);
+  assert.equal(guarded.filter((c) => c.zone === "radar").length, 14);
   const w = (c: (typeof elig)[number]) => poolContainerWeight({ tier: c.tier, guarded: containerGuarded(c, m.bosses) });
   const share = guarded.reduce((a, c) => a + w(c), 0) / elig.reduce((a, c) => a + w(c), 0);
   assert.ok(share > 0.6 && share < 0.78, `guarded weight share ${share.toFixed(3)}`);

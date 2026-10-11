@@ -35,6 +35,7 @@ import {
   CONTAINER_STATE,
   ContainerLoot,
   DROP,
+  FIRST_RAID,
   XP,
   Corpse,
   ITEM_FLAG,
@@ -98,8 +99,10 @@ export interface SearchTarget {
   /**
    * "drop" = a WORLD v6 supply crate (world-events.ts): a corpse-like target (Corpse "sd<n>").
    * "cache" = a hidden cache (objectives.ts, Corpse "hc<n>"): only its finders see / open it.
+   * "personal" = a first-raid crate (first-raid.ts, Corpse "fr<rosterIndex>.<k>"): only its owner
+   * (personalTo) sees / opens it.
    */
-  kind: "container" | "corpse" | "drop" | "cache";
+  kind: "container" | "corpse" | "drop" | "cache" | "personal";
   /** MapData.containers index; -1 for corpses. */
   idx: number;
   corpse: Corpse | null;
@@ -109,6 +112,8 @@ export interface SearchTarget {
   ownerUser: string | null;
   /** Corpses: the dead runtime was an NPC (A6 expiry: pool items → pool, not treasury). */
   npcCorpse: boolean;
+  /** Personal crates: roster index of the only human who sees / opens it; -1 for everything else. */
+  personalTo: number;
   x: number;
   y: number;
   openMs: number;
@@ -329,7 +334,10 @@ export class ContainerSystem {
     return out;
   }
 
-  private createTarget(t: Omit<SearchTarget, "loot" | "searchers" | "ready" | "searchedBy" | "initial" | "emptied" | "ownerUser" | "npcCorpse"> & Partial<Pick<SearchTarget, "ownerUser" | "npcCorpse">>): SearchTarget {
+  private createTarget(
+    t: Omit<SearchTarget, "loot" | "searchers" | "ready" | "searchedBy" | "initial" | "emptied" | "ownerUser" | "npcCorpse" | "personalTo"> &
+      Partial<Pick<SearchTarget, "ownerUser" | "npcCorpse" | "personalTo">>,
+  ): SearchTarget {
     const loot = new ContainerLoot();
     // uint8 on the wire: a corpse holds ≤ 4 + 4 + 16 + 1 entries, a container a handful.
     loot.total = Math.min(255, t.items.length);
@@ -337,6 +345,7 @@ export class ContainerSystem {
     const target: SearchTarget = {
       ownerUser: null,
       npcCorpse: false,
+      personalTo: -1,
       ...t,
       initial: t.items.map(toPlain),
       loot,
@@ -450,9 +459,35 @@ export class ContainerSystem {
     return t;
   }
 
-  /** May `rt` see / open target `t`? (Hidden caches: only their finders.) */
-  private visibleTo(rt: PlayerRuntime, t: SearchTarget): boolean {
-    return t.kind !== "cache" || this.m.objectives.cacheKnown(t, rt);
+  /**
+   * First raid (first-raid.ts): a personal crate (Corpse "fr<rosterIndex>.<k>") of `owner`, holding
+   * `items`. Hidden from every view but the owner's (aoi.hide + reveal), opened by the owner alone,
+   * never expiring before the wipe (what is left inside is left on the map), no pool items.
+   */
+  addPersonalCrate(id: string, x: number, y: number, items: ItemLike[], owner: PlayerRuntime, label: string): SearchTarget {
+    const c = new Corpse();
+    c.id = id;
+    c.x = x;
+    c.y = y;
+    c.label = label;
+    c.color = 0;
+    c.rot = 0;
+    const t = this.createTarget({
+      key: corpseLootKey(id), kind: "personal", idx: -1, corpse: c, owner: -1, x, y, openMs: FIRST_RAID.OPEN_MS, items,
+      personalTo: owner.rosterIndex,
+    });
+    this.corpseList.push(t);
+    this.m.state.corpses.set(id, c);
+    this.m.aoi.hide(c);
+    this.m.aoi.reveal(c, owner.rosterIndex);
+    return t;
+  }
+
+  /** May `rt` see / open target `t`? (Hidden caches: only their finders; personal crates: only their owner.) */
+  visibleTo(rt: PlayerRuntime, t: SearchTarget): boolean {
+    if (t.kind === "cache") return this.m.objectives.cacheKnown(t, rt);
+    if (t.kind === "personal") return t.personalTo === rt.rosterIndex;
+    return true;
   }
 
   /** Nobody has searched `t` yet and nothing is revealed (a crate may still take a pool item). */
@@ -691,9 +726,12 @@ export class ContainerSystem {
     const who = rt.userId ?? `r${rt.rosterIndex}`;
     if (t.searchedBy.has(who)) return;
     t.searchedBy.add(who);
+    // First raid: the starter crate, a marked crate or a body done (first-raid.ts).
+    this.m.firstRaid.onSearched(rt, t);
     if (t.kind === "corpse") rt.stats.corpsesSearched++;
     else if (t.kind === "cache") this.m.objectives.onCacheOpened(rt);
     else {
+      // A personal first-raid crate counts as a container (XP, the "Finish the tutorial" pass task).
       rt.stats.containersSearched++;
       // WORLD v6 hot zone: a counted container inside the active hot POI pays × HOT.XP_MULT.
       const hot = t.kind === "container" && rt.stats.containersSearched <= XP.CONTAINER_MAX && this.m.worldEvents.hotAt(t.x, t.y) !== null;
@@ -909,6 +947,8 @@ function afterTake(m: Match, rt: PlayerRuntime, t: SearchTarget): void {
   syncPublic(rt);
   emitSound(m, rt, SoundKind.loot, rt.pub.x, rt.pub.y);
   m.containers.checkEmptied(t, [rt, ...t.searchers]);
+  // First raid: the starter crate's rifle goes into the newcomer's hands (first-raid.ts onTaken).
+  m.firstRaid.onTaken(rt, t);
 }
 
 // ---------------------------------------------------------------- room entry points

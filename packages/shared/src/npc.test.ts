@@ -1,28 +1,31 @@
 /**
- * NPC MODEL v5 (humans + NPCs, no player-bots): marauder tables, spawn / loot / kit rolls, pool
- * carriers, the marauder posts of the Steppe generator and the humans-only side caps.
+ * NPC MODEL v5 (humans + NPCs, no player-bots): marauder tables, spawn / loot / kit rolls (11.10:
+ * lower marauder HP, an ammo line in every bag), pool carriers, the marauder posts of the Steppe generator and the humans-only side caps.
  */
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SPAWN_RULES, WORLD, humanSideCap } from "./constants.js";
+import { PLAYER, SPAWN_RULES, WORLD, humanSideCap } from "./constants.js";
 import {
   BOSSES,
   BOSS_AI,
   CONSUMABLES_CR,
+  GUARD_DROP,
   POOL,
   bossSlotCount,
   containerGuarded,
   effectiveHp,
+  guardAmmoDrop,
   poolContainerEligible,
   poolContainerWeight,
   poolReleasePlanV4,
   raidBossSlots,
   rollBossSpawns,
+  rollGuardLoot,
   type ConsumableId,
 } from "./economy.js";
 import { ITEM_FLAG } from "./inventory.js";
-import { itemDef } from "./item-defs.js";
+import { ammoDefOf, itemDef } from "./item-defs.js";
 import { WEAPONS } from "./items.js";
 import { generateMap, generateMapWithReport } from "./map/generate.js";
 import { zoneCamp } from "./map/spots.js";
@@ -35,6 +38,7 @@ import {
   NPC_CAMPS,
   NPC_CARRIER,
   NPC_CLASSES,
+  NPC_DROP,
   NPC_GEAR_FLAGS,
   NPC_KILL,
   NPC_LOOT,
@@ -43,6 +47,7 @@ import {
   buildingGroupRange,
   garrisonRange,
   expectedMarauders,
+  npcAmmoDrop,
   npcCarrierEligible,
   npcCarrierKey,
   npcCarrierWeight,
@@ -101,10 +106,20 @@ test("marauder classes: tier mapping, effective HP and kits reference real weapo
   assert.equal(npcClassOfPost({ kind: "road", tier: 4 }), "low", "road camps are always low");
   assert.equal(npcClassOfPost({ kind: "gate", tier: 3 }), "high");
   assert.equal(npcLeashPx({ kind: "poi", tier: 4 }), 900);
-  assert.equal(effectiveHp(MARAUDER.low.hp, MARAUDER.low.armor), 80);
-  assert.equal(effectiveHp(MARAUDER.mid.hp, MARAUDER.mid.armor), 125);
-  assert.equal(effectiveHp(MARAUDER.high.hp, MARAUDER.high.armor), 125);
-  assert.equal(Math.round(effectiveHp(MARAUDER.top.hp, MARAUDER.top.armor)), 169);
+  // FTUE (11.10): hp 50 / 65 / 80 / 95, strictly ascending by tier; armor unchanged.
+  assert.deepEqual(NPC_CLASSES.map((c) => MARAUDER[c].hp), [50, 65, 80, 95]);
+  assert.equal(effectiveHp(MARAUDER.low.hp, MARAUDER.low.armor), 50);
+  assert.equal(effectiveHp(MARAUDER.mid.hp, MARAUDER.mid.armor), 81.25);
+  assert.equal(effectiveHp(MARAUDER.high.hp, MARAUDER.high.armor), 100);
+  assert.equal(Math.round(effectiveHp(MARAUDER.top.hp, MARAUDER.top.armor)), 146);
+  assert.deepEqual(NPC_CLASSES.map((c) => [MARAUDER[c].armor, MARAUDER[c].armorChance]), [[0, 0], [1, 0.4], [1, 1], [2, 1]]);
+  for (let i = 1; i < NPC_CLASSES.length; i++) {
+    const [a, b] = [MARAUDER[NPC_CLASSES[i - 1]!], MARAUDER[NPC_CLASSES[i]!]];
+    assert.ok(b.hp > a.hp, `${NPC_CLASSES[i]} hp above ${NPC_CLASSES[i - 1]}`);
+    assert.ok(effectiveHp(b.hp, b.armor) > effectiveHp(a.hp, a.armor), `${NPC_CLASSES[i]} armored effective HP above ${NPC_CLASSES[i - 1]}`);
+  }
+  // Every class below a human's HP.
+  for (const c of NPC_CLASSES) assert.ok(MARAUDER[c].hp < PLAYER.MAX_HP, c);
   for (const c of NPC_CLASSES) {
     const d = MARAUDER[c];
     assert.equal(d.name, "Marauder");
@@ -115,46 +130,128 @@ test("marauder classes: tier mapping, effective HP and kits reference real weapo
   }
 });
 
-test("NPC_LOOT: table EV matches the design and rolled EV converges (±10 %, 20k rolls)", () => {
-  const want: Record<NpcClass, [number, number]> = { low: [11.4, 12.9], mid: [17.7, 30.8], high: [30.3, 48.8], top: [50.9, 58.8] };
-  const killCost: Record<NpcClass, number> = { low: 32, mid: 54, high: 80, top: 126 };
+test("NPC_LOOT (11.10): ammo always, by class; a rare useful extra; junk EV unchanged and below the kill cost", () => {
+  const extraEv: Record<NpcClass, number> = { low: 9.15, mid: 13.86, high: 24.77, top: 32.95 };
+  const junkEv: Record<NpcClass, number> = { low: 12.9, mid: 30.8, high: 48.8, top: 58.8 };
+  // v5 bench kill costs 32 / 54 / 80 / 126 CR-eq at effective HP 80 / 110 / 125 / 169, scaled to the
+  // 11.10 effective HP (mid: 40 % armored).
+  const killCost: Record<NpcClass, number> = { low: 20, mid: 35, high: 64, top: 109 };
+  const extraChance: Record<NpcClass, number> = { low: 0.15, mid: 0.18, high: 0.22, top: 0.25 };
   for (const c of NPC_CLASSES) {
     const t = NPC_LOOT[c];
-    for (const e of [...t.cons.table, ...t.junk.table]) assert.ok(itemDef(e.def), e.def);
-    for (const e of t.cons.table) assert.notEqual(itemDef(e.def)!.cat, "junk", `${c} cons ${e.def}`);
-    for (const e of t.junk.table) assert.equal(itemDef(e.def)!.cat, "junk", `${c} junk ${e.def}`);
-    for (const e of [...t.cons.table, ...t.junk.table]) assert.ok(!itemDef(e.def)!.unique, "never a unique");
-    const [cons, junk] = [drawEv(t.cons), drawEv(t.junk)];
-    assert.ok(near(cons, want[c][0], 0.02), `${c} cons EV ${cons.toFixed(1)}`);
-    assert.ok(near(junk, want[c][1], 0.02), `${c} junk EV ${junk.toFixed(1)}`);
-    // Scarcity: found consumables stay well below what the kill costs.
-    assert.ok(cons <= 0.45 * killCost[c], `${c} cons ${cons.toFixed(1)} vs cost ${killCost[c]}`);
-    // …and the whole bag (consumables + junk at autosell × 1) never pays more than the kill costs.
-    assert.ok(cons + junk <= killCost[c], `${c} bag ${(cons + junk).toFixed(1)} CR vs cost ${killCost[c]}`);
-    let rc = 0, rj = 0;
-    const N = 20_000;
-    for (let s = 0; s < N; s++) {
-      for (const f of rollNpcLoot(s * 7919, s % 23, s % 3, c)) {
-        if (itemDef(f.def)!.cat === "junk") rj += crEq(f.def, f.qty);
-        else rc += crEq(f.def, f.qty);
-      }
+    // Ammo: the weapon's own type for every weapon a marauder of the class may carry.
+    for (const w of MARAUDER[c].weapons) {
+      const a = npcAmmoDrop(c, w.weapon);
+      assert.equal(a.def, ammoDefOf(w.weapon), `${c} ${w.weapon}`);
+      assert.ok(a.qty >= 6 && a.qty <= itemDef(a.def)!.stack, `${c} ${w.weapon} ${a.qty}`);
     }
-    assert.ok(near(rc / N, cons, 0.1), `${c} rolled cons ${(rc / N).toFixed(1)} vs ${cons.toFixed(1)}`);
-    assert.ok(near(rj / N, junk, 0.1), `${c} rolled junk ${(rj / N).toFixed(1)} vs ${junk.toFixed(1)}`);
+    assert.ok(t.ammo.light >= 20 && t.ammo.light <= 40, `${c} light ${t.ammo.light}`);
+    assert.equal(t.ammo.bolt, 0, "no NPC carries a crossbow");
+    // Extra: one rare, useful item; never junk (that is the junk draw), grenades high / top only,
+    // the only unique is a T1 armor piece.
+    assert.ok(near(1 - t.extra.none, extraChance[c], 1e-9), `${c} extra chance ${1 - t.extra.none}`);
+    for (const e of t.extra.table) {
+      const d = itemDef(e.def)!;
+      assert.ok(d, e.def);
+      assert.ok(["med", "throwable", "ammo", "armor"].includes(d.cat), `${c} extra ${e.def}`);
+      if (d.unique) assert.equal(e.def, "armor_1", `${c} extra unique ${e.def}`);
+      assert.notEqual(e.def, "ammo_bolt");
+    }
+    assert.equal(t.extra.table.some((e) => e.def === "grenade"), c === "high" || c === "top", `${c} grenade`);
+    for (const e of t.junk.table) assert.equal(itemDef(e.def)!.cat, "junk", `${c} junk ${e.def}`);
+    const [extra, junk] = [drawEv(t.extra), drawEv(t.junk)];
+    assert.ok(near(extra, extraEv[c], 0.02), `${c} extra EV ${extra.toFixed(2)}`);
+    assert.ok(near(junk, junkEv[c], 0.02), `${c} junk EV ${junk.toFixed(1)}`);
+    // No CR farm: only junk autosells (ammo and meds never sell back), and it pays less than the kill costs.
+    assert.ok(junk <= killCost[c], `${c} junk ${junk.toFixed(1)} CR vs cost ${killCost[c]}`);
+  }
+  // Higher classes carry more of every ammo type and roll the extra at least as often.
+  for (let i = 1; i < NPC_CLASSES.length; i++) {
+    const [a, b] = [NPC_LOOT[NPC_CLASSES[i - 1]!], NPC_LOOT[NPC_CLASSES[i]!]];
+    for (const k of ["light", "shell", "heavy"] as const) assert.ok(b.ammo[k] > a.ammo[k], `${NPC_CLASSES[i]} ${k}`);
+    assert.ok(b.extra.none <= a.extra.none, `${NPC_CLASSES[i]} extra chance`);
   }
 });
 
-test("rollNpcLoot: deterministic per (seed, post, member), at most one cons + one junk, never FREE / unique", () => {
-  assert.deepEqual(rollNpcLoot(42, 7, 1, "top"), rollNpcLoot(42, 7, 1, "top"));
+test("rollNpcLoot: the ammo line always comes first; extra and junk converge on the tables (20k rolls); armor_1 only with ALPHA LOOT", () => {
+  const N = 20_000;
+  for (const c of NPC_CLASSES) {
+    const t = NPC_LOOT[c];
+    const weapons = MARAUDER[c].weapons.map((w) => w.weapon);
+    for (const alpha of [false, true]) {
+      let extraHits = 0, extraCr = 0, junkCr = 0, armor = 0;
+      for (let s = 0; s < N; s++) {
+        const weapon = weapons[s % weapons.length]!;
+        const bag = rollNpcLoot(s * 7919, s % 23, s % 3, c, weapon, { alpha });
+        const a = npcAmmoDrop(c, weapon);
+        assert.deepEqual(bag[0], { def: a.def, qty: a.qty, rarity: 0 }, `${c} seed ${s}: ammo line`);
+        const rest = bag.slice(1);
+        assert.ok(rest.length <= 2);
+        const extras = rest.filter((f) => itemDef(f.def)!.cat !== "junk");
+        assert.ok(extras.length <= 1 && rest.length - extras.length <= 1);
+        for (const f of rest) assert.ok(f.qty >= 1 && f.qty <= itemDef(f.def)!.stack);
+        if (extras.length) extraHits++;
+        for (const f of extras) {
+          if (f.def === "armor_1") armor++;
+          else extraCr += crEq(f.def, f.qty);
+        }
+        for (const f of rest) if (itemDef(f.def)!.cat === "junk") junkCr += crEq(f.def, f.qty);
+      }
+      const tw = t.extra.table.reduce((x, e) => x + e.weight, 0);
+      const armorShare = (t.extra.table.find((e) => e.def === "armor_1")?.weight ?? 0) / tw;
+      assert.ok(Math.abs(extraHits / N - (1 - t.extra.none)) < 0.012, `${c} extra rate ${extraHits / N}`);
+      assert.ok(near(junkCr / N, drawEv(t.junk), 0.1), `${c} rolled junk ${(junkCr / N).toFixed(1)}`);
+      if (alpha) {
+        assert.ok(near(armor / N, (1 - t.extra.none) * armorShare, 0.15), `${c} armor rate ${armor / N}`);
+        assert.ok(near(extraCr / N, drawEv(t.extra), 0.1), `${c} rolled extra ${(extraCr / N).toFixed(1)}`);
+      } else {
+        assert.equal(armor, 0, `${c}: no unique without ALPHA LOOT`);
+        // The armor pick becomes a bandage.
+        const want = drawEv(t.extra) + (1 - t.extra.none) * armorShare * crEq(NPC_DROP.UNIQUE_FALLBACK, 1);
+        assert.ok(near(extraCr / N, want, 0.1), `${c} rolled extra ${(extraCr / N).toFixed(1)} vs ${want.toFixed(1)}`);
+      }
+    }
+  }
+});
+
+test("rollNpcLoot: deterministic per (seed, post, member); the junk draw ignores the weapon and the alpha flag; members get independent bags", () => {
+  assert.deepEqual(rollNpcLoot(42, 7, 1, "top", "rifle"), rollNpcLoot(42, 7, 1, "top", "rifle"));
+  const junkOf = (bag: ReturnType<typeof rollNpcLoot>) => bag.filter((f) => itemDef(f.def)!.cat === "junk");
+  const restOf = (bag: ReturnType<typeof rollNpcLoot>) => bag.slice(1).map((f) => (itemDef(f.def)!.unique ? NPC_DROP.UNIQUE_FALLBACK : f.def));
   let differs = 0;
-  for (let s = 0; s < 200; s++) {
-    const a = rollNpcLoot(s, 3, 0, "high");
-    assert.ok(a.length <= 2);
-    assert.ok(a.filter((f) => itemDef(f.def)!.cat === "junk").length <= 1);
-    for (const f of a) assert.ok(f.qty >= 1 && !itemDef(f.def)!.unique);
-    if (JSON.stringify(a) !== JSON.stringify(rollNpcLoot(s, 3, 1, "high"))) differs++;
+  for (let s = 0; s < 400; s++) {
+    const a = rollNpcLoot(s, 3, 0, "high", "rifle");
+    const b = rollNpcLoot(s, 3, 0, "high", "shotgun", { alpha: true });
+    assert.deepEqual(junkOf(a), junkOf(b), `seed ${s}: junk`);
+    assert.deepEqual(restOf(a), restOf(b), `seed ${s}: same picks, only the ammo line and the unique differ`);
+    assert.equal(a[0]!.def, "ammo_light");
+    assert.equal(b[0]!.def, "ammo_shell");
+    if (JSON.stringify(a) !== JSON.stringify(rollNpcLoot(s, 3, 1, "high", "rifle"))) differs++;
   }
   assert.ok(differs > 50, "members of one squad get independent bags");
+});
+
+test("npcAmmoDrop / guardAmmoDrop: the weapon's own rounds, light rounds for a weapon with no entry (bolts)", () => {
+  assert.deepEqual(npcAmmoDrop("low", "pistol"), { def: "ammo_light", qty: 20 });
+  assert.deepEqual(npcAmmoDrop("low", "shotgun"), { def: "ammo_shell", qty: 8 });
+  assert.deepEqual(npcAmmoDrop("top", "lmg"), { def: "ammo_light", qty: 40 });
+  assert.deepEqual(npcAmmoDrop("mid", "revolver"), { def: "ammo_heavy", qty: 8 });
+  assert.deepEqual(npcAmmoDrop("high", "crossbow"), { def: "ammo_light", qty: 30 });
+  assert.deepEqual(guardAmmoDrop("rifle"), { def: "ammo_light", qty: GUARD_DROP.AMMO.light, rarity: 0 });
+  assert.deepEqual(guardAmmoDrop("revolver"), { def: "ammo_heavy", qty: GUARD_DROP.AMMO.heavy, rarity: 0 });
+  assert.deepEqual(guardAmmoDrop("crossbow"), { def: "ammo_light", qty: GUARD_DROP.AMMO.light, rarity: 0 });
+  // Guards match the high marauder class.
+  assert.deepEqual({ ...GUARD_DROP.AMMO }, { ...NPC_LOOT.high.ammo });
+  // Every guard of every boss drops its ammo line, whatever the crate and bandage draws give.
+  for (const kind of ["commander", "foreman", "warden"] as const) {
+    BOSSES[kind].guards.forEach((g, i) => {
+      for (let s = 0; s < 50; s++) {
+        const drop = rollGuardLoot(s, kind, i, 3);
+        const a = guardAmmoDrop(g.weapon);
+        assert.ok(drop.filter((f) => f.def === a.def).reduce((n, f) => n + f.qty, 0) >= a.qty, `${kind} guard ${i} seed ${s}`);
+      }
+    });
+  }
 });
 
 test("rollMarauderKit: deterministic, no sniper in any class (alpha softening), armor by armorChance", () => {
@@ -177,7 +274,7 @@ test("rollMarauderKit: deterministic, no sniper in any class (alpha softening), 
   assert.equal(snipers, 0, "alpha softening: the top class fields no snipers");
 });
 
-test("rollNpcSpawns: deterministic, chance roll = exactly 2 draws per post, frequency ≈ chance, garrison on top, E ≈ 178 NPCs with bosses", () => {
+test("rollNpcSpawns: deterministic, chance roll = exactly 2 draws per post, frequency ≈ chance, garrison on top, E ≈ 120 NPCs with bosses", () => {
   assert.deepEqual(rollNpcSpawns(1234, posts, 7), rollNpcSpawns(1234, posts, 7));
   // Reference implementation of the chance-roll draw contract.
   for (const seed of [1, 99, 123456]) {
@@ -222,8 +319,10 @@ test("rollNpcSpawns: deterministic, chance roll = exactly 2 draws per post, freq
   // chance × 0.75, E marauders 40.4 → 30.3 (chance roll alone, expectedMarauders), E NPCs ≈ 37.3.
   // POI garrison v1 (per place): E NPCs ≈ 54. Garrison v2 (per building + POI minimum, 2026-10):
   // E NPCs (legacy roll, all three bosses at their chance) ≈ 178, MAX_PER_RAID 64 → 200.
-  assert.ok(Math.abs(total / N - 178.4) < 3, `E NPCs per raid ${(total / N).toFixed(2)}`);
-  assert.ok(near(expectedMarauders(posts), 30.3, 0.03), `E marauders ${expectedMarauders(posts).toFixed(2)}`);
+  // Map v3 (20 blocks, 12 places, half the buildings, Dawnfield 4 → 2 squads, Summer Cabins 2 → 1,
+  // road camps 5 → 3): E NPCs ≈ 120, E marauders (chance roll alone) 30.3 → 22.9, MAX_PER_RAID 140.
+  assert.ok(Math.abs(total / N - 120.0) < 3, `E NPCs per raid ${(total / N).toFixed(2)}`);
+  assert.ok(near(expectedMarauders(posts), 22.9, 0.03), `E marauders ${expectedMarauders(posts).toFixed(2)}`);
   assert.ok(capped / N < 0.03, `capped raids ${(capped / N).toFixed(3)}`);
 });
 
@@ -373,9 +472,9 @@ test("carriers: keys, eligibility, weights, raidNpcCarriers only from spawned T3
   assert.deepEqual(parseNpcCarrierKey("npc:12.2"), { postId: 12, member: 2 });
   for (const bad of ["npc:", "npc:1", "npc:a.b", "boss:foreman", "12", "npc:1.2.3", " npc:1.2"]) assert.equal(parseNpcCarrierKey(bad), null, bad);
   assert.equal(bossKindOfLootKey("npc:1.0"), null);
-  // Garrison v2: WEIGHT_MULT 5 → 0.625 (8.2× the T3/T4 marauders).
-  assert.equal(npcCarrierWeight(3), 10);
-  assert.equal(npcCarrierWeight(4), 15.625);
+  // Garrison v2: WEIGHT_MULT 5 → 0.625 (8.2× the T3/T4 marauders); map v3: 0.42 (half the T3/T4 boxes).
+  assert.ok(Math.abs(npcCarrierWeight(3) - 6.72) < 1e-9);
+  assert.ok(Math.abs(npcCarrierWeight(4) - 10.5) < 1e-9);
   assert.ok(!npcCarrierEligible(2) && npcCarrierEligible(3) && npcCarrierEligible(4));
   assert.equal(NPC_CARRIER.MAX_PER_NPC, 1);
   for (let s = 0; s < 300; s++) {
@@ -473,7 +572,7 @@ test("Steppe npc posts: counts per zone, sizes / chances from NPC_CAMPS (map v2 
     }
   }
   const roads = posts.filter((p) => p.kind === "road");
-  assert.equal(roads.length, NPC_CAMPS.road!.squads, "5 road camps on the Steppe");
+  assert.equal(roads.length, NPC_CAMPS.road!.squads, "3 road camps on the Steppe (5 on map v2)");
   for (const p of roads) {
     assert.equal(p.zone, null);
     assert.equal(p.tier, 0);
@@ -501,11 +600,12 @@ test("Steppe npc posts: counts per zone, sizes / chances from NPC_CAMPS (map v2 
     mix0(p.patrol.length);
     for (const q of p.patrol) { mix0(q.x); mix0(q.y); }
   }
-  assert.equal((h0 >>> 0).toString(16).padStart(8, "0"), "cd390299", "pre-garrison posts unchanged");
+  // Map v3 placed the pre-garrison posts anew ("cd390299" on map v2).
+  assert.equal((h0 >>> 0).toString(16).padStart(8, "0"), "66f3c1e5", "pre-garrison posts unchanged");
 });
 
-/** Golden digest of MapData.npcPosts (MAP_GEN_VERSION 4). Update only for an intended placement change. */
-const GOLDEN_POSTS = "8e49d0f6"; // garrison v2: + one building post per POI building (before: garrison v1 "60547530"; alpha softening, chances × 0.75 "cd390299"; map v2 "8fcf3adf"; v5 iteration 2 on MAP_GEN_VERSION 2–3: "8b0d6862")
+/** Golden digest of MapData.npcPosts (MAP_GEN_VERSION 5). Update only for an intended placement change. */
+const GOLDEN_POSTS = "04293b6e"; // map v3, 20 blocks (before: garrison v2, + one building post per POI building "8e49d0f6"; garrison v1 "60547530"; alpha softening, chances × 0.75 "cd390299"; map v2 "8fcf3adf"; v5 iteration 2 on MAP_GEN_VERSION 2–3: "8b0d6862")
 
 test("Steppe npc posts: clearances, terrain, reachability, patrol radius", () => {
   const g = getWalkGrid(m);
@@ -549,15 +649,16 @@ test("Steppe npc posts: clearances, terrain, reachability, patrol radius", () =>
   }
 });
 
-test("npc posts never touch the layout: mapHash unchanged without them; fallback map validates", () => {
+test("npc posts never touch the layout: mapHash unchanged without them; the map validates", () => {
   const { map, report } = generateMapWithReport("steppe");
   assert.equal(mapHash({ ...map, npcPosts: [] }), mapHash(map));
   assert.equal(mapHash(map), mapHash(m));
   assert.equal(report.counts.npcPosts, posts.length);
   assert.equal(report.validation.droppedNpcPosts, 0);
-  const small = generateMapWithReport("steppe", { block: 853 });
-  assert.deepEqual(small.report.validation.errors, []);
-  assert.ok(small.map.npcPosts!.filter((p) => p.kind === "road").length >= NPC.ROAD_CAMPS_MIN);
+  // Map v3 retired the BLOCK = 853 fallback (its 20,480 px is now the map itself).
+  assert.deepEqual(report.validation.errors, []);
+  assert.ok(map.npcPosts!.filter((p) => p.kind === "road").length >= NPC.ROAD_CAMPS_MIN);
+  assert.equal(NPC.ROAD_CAMPS, NPC_CAMPS.road!.squads);
   assert.deepEqual(npcPostsOf({}), []);
 });
 

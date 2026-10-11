@@ -7,6 +7,13 @@
  * culling loop). The see-through fade when the local player stands under a crown or inside a bush
  * looks only at objects near the player through a UniformGrid. bushAt goes through the shared bush
  * index (the same rule the server's vision uses), not a scan over ~1800 bushes.
+ *
+ * Wind sway (immersion, 11.10): crowns and bushes of the visible chunks lean downwind and rock with
+ * the raid's wind (`wind`, set by the renderer from the environment). The phase follows the map
+ * position, so a gust rolls across a tree line instead of every tree ticking in step. Cosmetic only:
+ * collision, bushes' concealment and the fades all use the map data, never the drawn offset.
+ * Cost: one position write per visible crown per frame (desktop); phones sway trees only, at 20 Hz;
+ * reduced motion turns it off.
  */
 
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
@@ -21,7 +28,9 @@ import {
   type MapData,
 } from "@extract/shared";
 import type { Textures } from "./assets";
+import { reducedMotion } from "./camera";
 import { chunkKey, chunkSpan, propHash, propSprite, type ChunkGrid, type ViewRect } from "./ground-chunks";
+import { shouldUseTouch } from "./touch-mode";
 
 /** Alpha of a crown / bush while the local player is under it (they must see themselves). */
 export const CANOPY_INSIDE_ALPHA = { tree: 0.4, bush: 0.5, roof: 0.55 } as const;
@@ -36,6 +45,35 @@ export const CONTAINER_REVEAL_R = SEARCH.OPEN_RANGE * 1.5;
 const BOX_HALF = 40;
 /** Crowns reach this far past their chunk; the visible range is grown by it. */
 const CANOPY_REACH = 160;
+
+/** Wind sway of crowns and bushes (see the header). */
+export const SWAY = {
+  /** Crown offset amplitude (world px) from calm to full wind. */
+  AMP_PX: [1.2, 5] as const,
+  /** Bushes move this fraction of a crown. */
+  BUSH: 0.5,
+  /** Rad/s at calm; full wind rocks 60 % faster. */
+  OMEGA: (2 * Math.PI) / 2.8,
+  /** Phase per world px: a gust takes ~3 s to cross a 1 km stand of trees. */
+  WAVE_X: 0.0021,
+  WAVE_Y: 0.0009,
+  /** Phones: update every Nth frame (20 Hz at 60 fps), trees only. */
+  TOUCH_EVERY: 3,
+} as const;
+
+/**
+ * Sway offset of one crown / bush at `t` seconds: leans downwind (+x) by 0.2–1 × amp and bobs
+ * across it. Pure, so the motion is testable; `out` is reused.
+ */
+export function swayOffset(x: number, y: number, t: number, wind: number, bush: boolean, out: { x: number; y: number }): { x: number; y: number } {
+  const w = wind < 0 ? 0 : wind > 1 ? 1 : wind;
+  const amp = (SWAY.AMP_PX[0] + (SWAY.AMP_PX[1] - SWAY.AMP_PX[0]) * w) * (bush ? SWAY.BUSH : 1);
+  const om = SWAY.OMEGA * (1 + 0.6 * w);
+  const ph = x * SWAY.WAVE_X + y * SWAY.WAVE_Y;
+  out.x = amp * (0.6 + 0.4 * Math.sin(t * om - ph));
+  out.y = amp * 0.35 * Math.sin(t * om * 1.7 - ph * 1.3);
+  return out;
+}
 
 type CanopyKind = "tree" | "bush" | "roof" | "silo";
 
@@ -81,6 +119,12 @@ export class CanopyLayer {
   private readonly boxScratch: number[] = [];
   /** Tree crowns over a container near the player this frame. */
   private readonly revealed = new Set<number>();
+  /** Raid wind 0..1 (the renderer sets it from the environment); drives the sway. */
+  wind = 0;
+  private swayT = 0;
+  private swayFrame = 0;
+  private readonly touch = shouldUseTouch();
+  private readonly swayScratch = { x: 0, y: 0 };
 
   constructor(
     readonly map: MapData,
@@ -175,6 +219,7 @@ export class CanopyLayer {
     for (const k of this.shown) if (!this.nextShown.has(k)) setVisible(this.nodes.get(k)!, false);
     this.shown.clear();
     for (const k of this.nextShown) this.shown.add(k);
+    this.sway(dtMs);
 
     // Fade targets: items the player is under now join the fading set; everything in the set
     // eases toward its target and leaves the set once back at full alpha.
@@ -213,6 +258,25 @@ export class CanopyLayer {
       if (!inside && obj.alpha > 0.995) {
         obj.alpha = 1;
         this.fading.delete(id);
+      }
+    }
+  }
+
+  /** Wind sway of the visible chunks' crowns (and bushes off phones). */
+  private sway(dtMs: number): void {
+    this.swayT += Math.min(100, Math.max(0, dtMs)) / 1000;
+    if (reducedMotion()) return;
+    if (this.touch && ++this.swayFrame < SWAY.TOUCH_EVERY) return;
+    this.swayFrame = 0;
+    const o = this.swayScratch;
+    for (const k of this.shown) {
+      const ids = this.byChunk[k]!;
+      for (let i = 0; i < ids.length; i++) {
+        const it = this.items[ids[i]!]!;
+        const obj = it.obj;
+        if (!obj || !(it.kind === "tree" || (it.kind === "bush" && !this.touch))) continue;
+        swayOffset(it.x, it.y, this.swayT, this.wind, it.kind === "bush", o);
+        obj.position.set(it.x + o.x, it.y + o.y);
       }
     }
   }

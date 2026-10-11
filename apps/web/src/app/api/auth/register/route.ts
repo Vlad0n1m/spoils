@@ -9,6 +9,7 @@ import { deriveDepositPubkey } from "@/lib/keypair";
 import { BcryptBusyError, hashPassword } from "@/lib/password";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, registerLimiter } from "@/lib/auth-rate-limit";
+import { carryGuestOnSignUp } from "@/lib/account/guest-carry";
 
 const bodySchema = z.object({
   email: z.string().email().transform((s) => s.trim().toLowerCase()),
@@ -76,6 +77,8 @@ export async function POST(req: Request) {
     throw e;
   }
 
+  // A guest signing up keeps their newest extraction (lib/account/guest-carry.ts, Vlad 11.10).
+  const guestId = session.guest && session.userId ? session.userId : null;
   const userId = randomUUID();
   let depositAddress: string;
   try {
@@ -99,6 +102,7 @@ export async function POST(req: Request) {
       passwordHash,
       nickname,
       depositAddress,
+      guestOrigin: guestId,
     })
     .returning();
   if (!created) {
@@ -109,9 +113,11 @@ export async function POST(req: Request) {
   session.userId = created.id;
   session.nickname = nickname;
   await session.save();
+  const carried = guestId ? await carryGuestOnSignUp(db, guestId, created.id) : null;
 
   return NextResponse.json({
     status: "ok",
+    carried,
     user: {
       id: created.id,
       email: created.email,

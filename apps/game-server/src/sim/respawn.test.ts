@@ -12,10 +12,12 @@ import {
   BOSS_AI,
   BOSS_EVENT,
   ITEM_FLAG,
+  MARAUDER,
   NPC,
   NPC_ROLE,
   WORLD,
   itemDef,
+  npcAmmoDrop,
   npcClassOfPost,
   rollNpcLoot,
   type BossSpot,
@@ -198,19 +200,23 @@ test("T15 respawn: a respawned squad carries a FREE kit and no pool item; its ba
     for (const key of ["w1", "bp"] as const) assert.ok((s.get(key)!.flags & ITEM_FLAG.FREE) !== 0, `${key} is FREE`);
     if (s.get("armor")) assert.ok((s.get("armor")!.flags & ITEM_FLAG.FREE) !== 0, "armor is FREE");
     assert.equal(carriedItems(rt).filter(({ item }) => isTrackedUnique(item)).length, 0, "no pool unique at spawn");
-    assert.deepEqual(bagOf(rt), sumBag(respawnBag(seed, POST.id, k, cls)), "bag from the respawn stream");
+    const weapon = itemDef(s.get("w1")!.def)!.weapon!;
+    assert.deepEqual(bagOf(rt), sumBag(respawnBag(seed, POST.id, k, cls, weapon)), "bag from the respawn stream");
     assert.deepEqual(bagOf(rt), bagOf(b.sq.members[k]!), "same seed → same bag");
   });
   // The respawn stream is not the match-start stream (salted by the generation).
   assert.notEqual(seed, a.m.lootSeed);
 
   // respawnBag = rollNpcLoot on the same seed, consumables (ammo, meds, grenades) × CONSUMABLE_MULT
-  // (floored, 0 dropped), junk kept.
+  // (floored, 0 dropped), junk kept; the ammo line (11.10) always survives the halving.
   let halved = 0, dropped = 0, junk = 0;
   for (let s = 1; s <= 400; s++) {
     for (const c of ["low", "mid", "high", "top"] as const) {
-      const full = rollNpcLoot(s, 3, 0, c);
-      const got = respawnBag(s, 3, 0, c);
+      const weapon = MARAUDER[c].weapons[s % MARAUDER[c].weapons.length]!.weapon;
+      const full = rollNpcLoot(s, 3, 0, c, weapon);
+      const got = respawnBag(s, 3, 0, c, weapon);
+      const ammo = npcAmmoDrop(c, weapon);
+      assert.deepEqual(got[0], { def: ammo.def, qty: Math.floor(ammo.qty * NPC.RESPAWN.CONSUMABLE_MULT), rarity: 0 }, `${c} seed ${s}: ammo line`);
       const exp: Array<{ def: string; qty: number }> = [];
       for (const it of full) {
         const cat = itemDef(it.def)!.cat;

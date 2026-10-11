@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { playUi } from "@/game/audio/ui-sounds";
+import { coachStageDue } from "@/lib/lobby/newcomer";
 
+/** "play" = the PLAY tip was seen; "1" = every tip (also what the old three-tip tour wrote). */
 const DONE_KEY = "spoils.coachDone";
 
 interface CoachStep {
@@ -12,8 +14,20 @@ interface CoachStep {
   text: string;
 }
 
-export const COACH_STEPS: readonly CoachStep[] = [
-  { id: "play", title: "Drop in", text: "PLAY drops you onto the live map. Loot, fight, and reach an extract before the wipe to keep what you carry." },
+/** First visit: only PLAY (FTUE 11.10). The first raid itself walks the player through loot, fight, extract. */
+export const PLAY_STEPS: readonly CoachStep[] = [
+  {
+    id: "play",
+    title: "Drop in",
+    text: "PLAY drops you onto the live map. Your first raid shows you what to do: loot, fight, then reach the extract.",
+  },
+];
+
+/**
+ * After an account's first raid: Gear and Shop (a guest never gets them: Gear is a sign-in wall for
+ * guests, and a newcomer has nothing to equip or sell yet).
+ */
+export const GEAR_STEPS: readonly CoachStep[] = [
   { id: "inventory", title: "Your gear", text: "Pick what you take into the raid here. Anything you bring in can be lost if you die." },
   {
     id: "shop",
@@ -22,11 +36,20 @@ export const COACH_STEPS: readonly CoachStep[] = [
   },
 ];
 
-function readDone(): boolean {
+const NO_STEPS: readonly CoachStep[] = [];
+
+/** The tips still due on this device (lib/lobby/newcomer.ts coachStageDue). */
+function stepsDue(done: string | null | undefined, veteran: boolean): readonly CoachStep[] {
+  if (done === undefined) return NO_STEPS;
+  const stage = coachStageDue(done, veteran);
+  return stage === "play" ? PLAY_STEPS : stage === "gear" ? GEAR_STEPS : NO_STEPS;
+}
+
+function readDone(): string | null {
   try {
-    return window.localStorage.getItem(DONE_KEY) === "1";
+    return window.localStorage.getItem(DONE_KEY);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -41,24 +64,29 @@ function targetOf(id: string): HTMLElement | null {
 type Box = { x: number; y: number; w: number; h: number };
 
 /**
- * First-visit coach marks of the main menu (alpha, GAME_DESIGN §18f): PLAY, then Inventory, then
- * Shop — a lit ring around the real control and a short bubble next to it. "Next" walks on, "Skip
- * tips" or the last "Got it" ends it for good on this device (localStorage). Paused while a panel,
- * sheet or modal is open (`paused`). Clicks go through to the menu: nothing is blocked.
+ * Coach marks of the main menu (alpha, GAME_DESIGN §18f; FTUE 11.10): a lit ring around the real
+ * control and a short bubble next to it. A first visit gets the PLAY tip alone; Gear and Shop come
+ * once an account has a raid behind it (`veteran`), never for a guest. "Next" walks on, the last "Got
+ * it" ends that stage and "Skip tips" ends every tip, for good on this device (localStorage). Paused
+ * while a panel, sheet or modal is open (`paused`). Clicks go through to the menu: nothing is blocked.
  */
-export function CoachMarks({ paused }: { paused: boolean }) {
-  const [step, setStep] = useState<number | null>(null);
+export function CoachMarks({ paused, veteran }: { paused: boolean; veteran: boolean }) {
+  /** DONE_KEY as read after mount (undefined before: nothing shows on the server render). */
+  const [done, setDone] = useState<string | null | undefined>(undefined);
+  const [step, setStep] = useState(0);
   const [box, setBox] = useState<Box | null>(null);
   const [vw, setVw] = useState(0);
   const [vh, setVh] = useState(0);
 
-  useEffect(() => {
-    if (!readDone()) setStep(0);
-  }, []);
+  useEffect(() => setDone(readDone()), []);
+  const steps = stepsDue(done, veteran);
+  // A new stage (the first raid made this player a veteran) starts at its first tip.
+  useEffect(() => setStep(0), [steps]);
+  const current = steps[step] ?? null;
 
   const measure = useCallback(() => {
-    if (step === null) return;
-    const el = targetOf(COACH_STEPS[step]!.id);
+    if (!current) return;
+    const el = targetOf(current.id);
     setVw(window.innerWidth);
     setVh(window.innerHeight);
     if (!el) {
@@ -67,11 +95,11 @@ export function CoachMarks({ paused }: { paused: boolean }) {
     }
     const r = el.getBoundingClientRect();
     setBox({ x: r.left, y: r.top, w: r.width, h: r.height });
-  }, [step]);
+  }, [current]);
 
   useLayoutEffect(() => {
     measure();
-    if (step === null) return;
+    if (!current) return;
     // The menu settles (fonts, art, the world card) in the first second: re-measure a few times.
     const ts = [150, 600, 1500].map((ms) => window.setTimeout(measure, ms));
     window.addEventListener("resize", measure);
@@ -79,20 +107,22 @@ export function CoachMarks({ paused }: { paused: boolean }) {
       ts.forEach((t) => window.clearTimeout(t));
       window.removeEventListener("resize", measure);
     };
-  }, [measure, step, paused]);
+  }, [measure, current, paused]);
 
-  const finish = useCallback(() => {
+  /** "play" after the PLAY stage, "1" after Gear and Shop or a skip. */
+  const finish = useCallback((value: "play" | "1") => {
     try {
-      window.localStorage.setItem(DONE_KEY, "1");
+      window.localStorage.setItem(DONE_KEY, value);
     } catch {
       /* private mode: tips come back next visit */
     }
-    setStep(null);
+    setDone(value);
   }, []);
 
-  if (step === null || paused || !box) return null;
-  const s = COACH_STEPS[step]!;
-  const last = step === COACH_STEPS.length - 1;
+  if (!current || paused || !box) return null;
+  const s = current;
+  const last = step === steps.length - 1;
+  const stageDone = steps === PLAY_STEPS ? "play" : "1";
   const pad = 6;
   const ring = { left: box.x - pad, top: box.y - pad, width: box.w + 2 * pad, height: box.h + 2 * pad };
 
@@ -117,12 +147,12 @@ export function CoachMarks({ paused }: { paused: boolean }) {
       />
       <div
         role="dialog"
-        aria-label={`Tip ${step + 1} of ${COACH_STEPS.length}: ${s.title}`}
+        aria-label={steps.length > 1 ? `Tip ${step + 1} of ${steps.length}: ${s.title}` : `Tip: ${s.title}`}
         className="toon-panel pointer-events-auto absolute bg-[#121826] p-3 animate-pop-in motion-reduce:animate-none"
         style={{ left, top, width: bw }}
       >
         <p className="font-body text-xs font-bold uppercase tracking-[0.14em] text-zooa-lime">
-          Tip {step + 1}/{COACH_STEPS.length}
+          {steps.length > 1 ? `Tip ${step + 1}/${steps.length}` : "Tip"}
         </p>
         <p className="toon-text-thin mt-0.5 text-xl tracking-wide text-white">{s.title}</p>
         <p className="font-body mt-1 text-sm leading-snug text-white/90">{s.text}</p>
@@ -131,7 +161,7 @@ export function CoachMarks({ paused }: { paused: boolean }) {
             type="button"
             onClick={() => {
               playUi("click");
-              finish();
+              finish("1");
             }}
             className="font-body min-h-11 rounded-lg px-2 -mx-2 text-sm font-semibold text-white/80 underline decoration-white/40 underline-offset-2 hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70"
           >
@@ -142,7 +172,7 @@ export function CoachMarks({ paused }: { paused: boolean }) {
             autoFocus
             onClick={() => {
               playUi("click");
-              if (last) finish();
+              if (last) finish(stageDone);
               else setStep(step + 1);
             }}
             className="toon-btn min-h-11 px-5 text-base"

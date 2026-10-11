@@ -273,7 +273,7 @@ export async function worldJoin(
     }
   }
 
-  const alpha = c.kind === "user" ? await alphaJoinExtras(db, c.userId, Boolean(plan?.drop)) : {};
+  const alpha = await alphaJoinExtras(db, c);
   const r = await lockAndIssueTicket(db, c, entries, {
     matchId: shard.match_id,
     entryId: randomUUID(),
@@ -316,20 +316,31 @@ export async function worldJoin(
 }
 
 /**
- * Alpha extras of a registered join (signed into the ticket): `tutorial` for a player with no settled
- * exit yet who drops solo (a party drop lands next to the party instead), and the equipped skin when
- * the player owns it (pass_unlocks).
+ * Alpha extras of a join (signed into the ticket):
+ * - `tutorial` (the first-raid quest chain, game-server first-raid.ts) for a player's first raid ever:
+ *   an account with no settled exit, a guest id with no exit and no earlier raid entry (a voided one
+ *   does not count: that raid never happened). Party members too: in a drop the game server lands
+ *   them with the party and still runs their chain. Only the guess at issue time: raids/enter decides
+ *   again at admission (EntryResponse.firstRaid), so tickets taken before the first admission give
+ *   one first raid, not one each.
+ * - the equipped skin of an account that owns it (pass_unlocks).
  */
-async function alphaJoinExtras(db: Db, userId: string, inPartyDrop: boolean): Promise<{ tutorial?: boolean; skin?: string }> {
+async function alphaJoinExtras(db: Db, c: Exclude<Caller, { kind: "anon" }>): Promise<{ tutorial?: boolean; skin?: string }> {
+  if (c.kind === "guest") {
+    const g = await db.execute<{ first: boolean }>(sql`
+      select not exists (select 1 from raid_exits x where x.user_id = ${c.userId})
+        and not exists (select 1 from raid_entries e where e.user_id = ${c.userId} and e.status <> 'voided') as first`);
+    return g.rows[0]?.first ? { tutorial: true } : {};
+  }
   const r = await db.execute<{ skin: string | null; owned: boolean; first: boolean }>(sql`
     select u.skin,
       exists (select 1 from pass_unlocks p where p.user_id = u.id and p.reward_id = u.skin) as owned,
       not exists (select 1 from raid_exits x where x.user_id = u.id) as first
-    from users u where u.id = ${userId}`);
+    from users u where u.id = ${c.userId}`);
   const row = r.rows[0];
   if (!row) return {};
   const out: { tutorial?: boolean; skin?: string } = {};
-  if (row.first && !inPartyDrop) out.tutorial = true;
+  if (row.first) out.tutorial = true;
   if (row.skin && row.owned && cosmeticDef(row.skin)?.kind === "skin") out.skin = row.skin;
   return out;
 }

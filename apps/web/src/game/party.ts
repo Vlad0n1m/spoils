@@ -24,6 +24,7 @@ import { PARTY, PLAYER } from "@extract/shared";
 import { PX_PER_METER } from "./cinematics";
 import { MINIMAP_MARGIN, minimapSize } from "./minimap";
 import type { GameContext, GameSystem } from "./systems";
+import { hudPanelRects, hudPanelsVersion } from "./hud-panels";
 import { hudReservedRects } from "./touch-controls";
 import { NO_INSETS, safeInsets, type SafeInsets } from "./safe-area";
 import { shouldUseTouch } from "./touch-mode";
@@ -227,32 +228,49 @@ export function edgeAnchor(
   if (dy > 1e-9) t = Math.min(t, (y1 - cy) / dy);
   else if (dy < -1e-9) t = Math.min(t, (y0 - cy) / dy);
   if (!Number.isFinite(t)) t = 0;
-  let x = cx + dx * t;
-  let y = cy + dy * t;
   const rects = !avoid ? [] : Array.isArray(avoid) ? (avoid as readonly ScreenRect[]) : [avoid as ScreenRect];
+  const p = slideAlongEdge({ x: cx + dx * t, y: cy + dy * t }, x0, y0, x1, y1, rects);
+  return { x: p.x, y: p.y, angle, onScreen: false };
+}
+
+/**
+ * Slide point `p`, which lies on the edge of the rect (x0, y0)–(x1, y1), out of every `avoid` rect it
+ * falls in, along that edge, to the nearer way out that stays on the edge. Mutates and returns `p`.
+ * Shared by the edge arrows (edgeAnchor) and the damage wedges (damage-edge.ts).
+ */
+export function slideAlongEdge<P extends { x: number; y: number }>(
+  p: P,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  avoid: readonly ScreenRect[],
+): P {
   // A slide can land in a neighbouring rect: a few passes settle it (rects that leave no room on
-  // the edge keep the arrow where it was).
+  // the edge keep the point where it was).
   for (let pass = 0; pass < 3; pass++) {
     let moved = false;
-    for (const r of rects) {
+    for (const r of avoid) {
+      const { x, y } = p;
       if (x <= r.x0 || x >= r.x1 || y <= r.y0 || y >= r.y1) continue;
-      const side = Math.abs(x - x1) < 1e-6 || Math.abs(x - x0) < 1e-6;
+      // On a left / right edge (a corner counts as one) the point slides vertically, else horizontally.
+      const side = Math.min(Math.abs(x - x0), Math.abs(x - x1)) <= Math.min(Math.abs(y - y0), Math.abs(y - y1));
       const lo = side ? y0 : x0;
       const hi = side ? y1 : x1;
       const at = side ? y : x;
       const a = side ? r.y0 : r.x0;
       const b = side ? r.y1 : r.x1;
       // The nearer way out that stays on the edge: the minimap (top-right) sends a right-edge
-      // arrow below it and a top-edge arrow left of it.
-      const ok = [a, b].filter((v) => v >= lo && v <= hi).sort((p, q) => Math.abs(p - at) - Math.abs(q - at));
+      // point below it and a top-edge point left of it.
+      const ok = [a, b].filter((v) => v >= lo && v <= hi).sort((u, v) => Math.abs(u - at) - Math.abs(v - at));
       if (ok.length === 0) continue;
-      if (side) y = ok[0]!;
-      else x = ok[0]!;
+      if (side) p.y = ok[0]!;
+      else p.x = ok[0]!;
       moved = true;
     }
     if (!moved) break;
   }
-  return { x, y, angle, onScreen: false };
+  return p;
 }
 
 /** "Name · 34 m" toward a living mate, "Name · down" at a fallen one. */
@@ -366,10 +384,11 @@ export function createPartySystem(): GameSystem {
   const live = new Set<string>();
   let disposed = false;
   const touch = shouldUseTouch();
-  let avoidFor: { w: number; h: number; safe: SafeInsets | null; rects: ScreenRect[]; ins: EdgeInsets } = {
+  let avoidFor: { w: number; h: number; safe: SafeInsets | null; panels: number; rects: ScreenRect[]; ins: EdgeInsets } = {
     w: -1,
     h: -1,
     safe: null,
+    panels: -1,
     rects: [],
     ins: ARROW_INSETS,
   };
@@ -395,8 +414,11 @@ export function createPartySystem(): GameSystem {
         const now = performance.now();
         const me = ctx.selfPos();
         const safe = safeInsets();
-        if (avoidFor.w !== w || avoidFor.h !== h || avoidFor.safe !== safe) {
-          avoidFor = { w, h, safe, rects: arrowObstacles(w, h, touch, safe), ins: arrowInsets(touch ? ARROW_INSETS_TOUCH : ARROW_INSETS, safe) };
+        const panels = hudPanelsVersion();
+        if (avoidFor.w !== w || avoidFor.h !== h || avoidFor.safe !== safe || avoidFor.panels !== panels) {
+          // Plus the DOM panels over the canvas (hud-panels.ts: the first-raid quest panel).
+          const rects = [...arrowObstacles(w, h, touch, safe), ...hudPanelRects()];
+          avoidFor = { w, h, safe, panels, rects, ins: arrowInsets(touch ? ARROW_INSETS_TOUCH : ARROW_INSETS, safe) };
         }
         const avoid = avoidFor.rects;
         for (const m of mates) {

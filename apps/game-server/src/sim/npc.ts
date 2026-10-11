@@ -13,7 +13,9 @@
  * "locals" faction; NPC → NPC bullets do no damage, combat.ts). Their gear is FREE (never in a
  * corpse, never extracted, never in the ledger); what they drop is a small non-FREE bag
  * (rollNpcLoot, boss / guard drops) plus at most one stowed pool unique on a T3/T4 marauder
- * (carrier, allocated by the web from the same risk-tied release — never minted).
+ * (carrier, allocated by the web from the same risk-tied release — never minted). Every NPC bag
+ * (marauder, guard, boss) holds rounds of its own weapon's ammo (11.10), which it never fires itself
+ * (bag.ts ammoCount / takeAmmo: FREE reserve only), so every searched NPC body yields ammo.
  *
  * WORLD v6 (spec §3.6, step S3b): a world map lives 45 minutes, so a fully cleared marauder squad
  * respawns once at its post (D15, NpcSystem.respawnTick: NPC.RESPAWN.AFTER_MS after its last member
@@ -101,6 +103,7 @@ import {
   rollNpcLoot,
   sectorAngle,
   sightReach,
+  storageKeys,
   weaponVariant,
   zoneAt,
   type BossKind,
@@ -115,6 +118,7 @@ import {
   type NpcPost,
   type NpcSquadSpawn,
   type NpcSummary,
+  type WeaponId,
 } from "@extract/shared";
 import { activeWeapon, ammoCount, fixActive, placeItem, syncPublic, weaponDefOf } from "./bag.js";
 import { equipBoss, equipGuard, finishNpcHealIfDue, giveSidearm, guardCount, startNpcHeal, stow } from "./boss.js";
@@ -440,7 +444,8 @@ export class NpcSystem {
       const sniper = kit.weapon === "sniper";
       const anchor = memberSpot(m, sniper ? far : base, sniper ? 0 : k);
       const rt = add({ nickname: def.name, x: anchor.x, y: anchor.y });
-      const bag = gen === 0 ? rollNpcLoot(seed, post.id, k, cls) : respawnBag(seed, post.id, k, cls);
+      const bagOpts = { alpha: m.alphaLoot };
+      const bag = gen === 0 ? rollNpcLoot(seed, post.id, k, cls, kit.weapon, bagOpts) : respawnBag(seed, post.id, k, cls, kit.weapon, bagOpts);
       this.equipMarauder(rt, post, k, cls, kit, bag, gen === 0);
       squad.members.push(rt);
       // Patrol squads: members walk the route starting at different points; snipers hold.
@@ -470,10 +475,11 @@ export class NpcSystem {
     s.set("bp", cloneItem(makeItem("backpack_1", { flags: free })));
     placeItem(rt, makeItem(ammoDefOf(kit.weapon), { qty: def.freeAmmo, flags: free }));
     giveSidearm(rt);
-    // The bag: non-FREE, lootable from the corpse.
-    for (const it of bag) placeItem(rt, makeItem(it.def, { qty: it.qty, rarity: it.rarity }));
     // In-raid objectives: a locked-room key this marauder carries this cycle (first spawn only).
+    // Before the bag: a high-class shotgun's FREE shells take 6 of its 10 storage slots.
     for (const k of m.objectives.takeNpcKeys(post.id, member)) placeItem(rt, k);
+    // The bag: non-FREE, lootable from the corpse; its ammo line first (always in the body).
+    for (const it of bag) placeBagLine(m, rt, it);
     // A pool unique (carrier): T3/T4 POI posts only, at most one; never minted, never breaks.
     // A respawned squad gets none at spawn (world placement may stow one later, pool-place.ts).
     const carried = carrier ? m.containers.takeCarrierPool(npcCarrierKey(post.id, member)) : [];
@@ -677,6 +683,22 @@ export function inPeace(m: Match, o: PlayerRuntime): boolean {
   return m.clock - o.enteredAtMs < NPC.PEACE_MS;
 }
 
+/**
+ * One non-FREE line of a marauder's bag into its storage. Fungibles are placed as they are (a line
+ * that finds no room is skipped: nothing to account for). A unique (the armor_1 extra, rolled with
+ * ALPHA LOOT only) is minted as an ALPHA LOOT item (ledger "alpha") and stowed, never worn — and only
+ * when a storage slot is free, so a minted uid never goes unplaced.
+ */
+export function placeBagLine(m: Match, rt: PlayerRuntime, it: NpcLootItem): void {
+  if (!itemDef(it.def)?.unique) {
+    placeItem(rt, makeItem(it.def, { qty: it.qty, rarity: it.rarity }));
+    return;
+  }
+  const s = rt.self.slots;
+  if (!m.alphaLoot || !storageKeys(s).some((k) => !s.get(k))) return;
+  stow(rt, m.mintAlpha({ def: it.def, rarity: it.rarity }));
+}
+
 /** WORLD v6 (D15): seed of respawn generation `gen` (≥ 1) at every post; gen 0 = lootSeed itself. */
 export function respawnSeed(lootSeed: number, gen: number): number {
   return (lootSeed ^ Math.imul(NPC.RESPAWN.SALT, gen)) >>> 0;
@@ -692,11 +714,12 @@ export function respawnSize(seed: number, post: Pick<NpcPost, "id" | "size">): n
 
 /**
  * Bag of a respawned marauder: the full rollNpcLoot table on the respawn seed, consumables (ammo,
- * meds, grenades) × NPC.RESPAWN.CONSUMABLE_MULT (floored; a line that reaches 0 is dropped), junk unchanged.
+ * meds, grenades) × NPC.RESPAWN.CONSUMABLE_MULT (floored; a line that reaches 0 is dropped), junk
+ * and a unique extra unchanged. The ammo line never floors to 0 (NPC_LOOT ammo is ≥ 6 rounds).
  */
-export function respawnBag(seed: number, postId: number, member: number, cls: NpcClass): NpcLootItem[] {
+export function respawnBag(seed: number, postId: number, member: number, cls: NpcClass, weapon: WeaponId, opts: { alpha?: boolean } = {}): NpcLootItem[] {
   const out: NpcLootItem[] = [];
-  for (const it of rollNpcLoot(seed, postId, member, cls)) {
+  for (const it of rollNpcLoot(seed, postId, member, cls, weapon, opts)) {
     const cat = itemDef(it.def)?.cat;
     // Weapons v2: a pocket grenade is a consumable too (1 × 0.5 floors to none on a respawn).
     if (cat !== "ammo" && cat !== "med" && cat !== "throwable") {

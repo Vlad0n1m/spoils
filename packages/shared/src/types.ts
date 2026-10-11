@@ -154,9 +154,22 @@ export interface PlayerExitReport {
   /**
    * ALPHA LOOT (alpha-loot.ts): uids in `extracted` that the server minted this match (alpha
    * container / floor / supply-drop finds, ledger origin "alpha"). They have no web item row yet:
-   * the web creates them in the extractor's stash (origin 'alpha', bound). Optional for older servers.
+   * the web creates them in the extractor's stash (origin 'alpha', tradable). Optional for older servers.
    */
   alphaFound?: string[];
+  /**
+   * First raid (first-raid.ts): uids in `extracted` the server minted for THIS entry's personal crates
+   * (the starter gun, the basic backpack). Never listed for anyone else who extracts them. No web item
+   * row yet: the web creates them in the extractor's stash BOUND (never listed on the market).
+   * Optional for older servers.
+   */
+  firstRaidFound?: string[];
+  /**
+   * First raid (first-raid.ts): the entry ran the quest chain; QUEST_STEPS index of the step it was
+   * on when it left (0 = the starter crate not even searched … 4 = only the extract left; with exit
+   * "extract" the chain is complete). FTUE funnel only. Absent for every other entry.
+   */
+  firstRaid?: number;
 }
 
 export interface MatchEndParticipant {
@@ -247,8 +260,9 @@ export interface JoinTicket {
    */
   dropSize?: number;
   /**
-   * Alpha: the player's first raid (no settled exit yet): the game server spawns them near a quiet
-   * T1 spot with a container and a marauder post (spawn.ts pickTutorialSpawn). Signed.
+   * Alpha: the player's first raid ever (an account with no settled exit, a guest id with no raid
+   * entry): the game server runs the first-raid quest chain for this entry (first-raid.ts: starter
+   * crate, marked crates, extract open from the entry). The name predates the chain. Signed.
    */
   tutorial?: boolean;
   /** Equipped character skin (economy.ts COSMETICS kind "skin"): drawn as the raider's tint. Signed. */
@@ -331,6 +345,12 @@ export interface EntryResponse {
   /** Boss bag (D19), usually empty. */
   bossFill: SettledItem[];
   autosellMult: number;
+  /**
+   * The user's first raid ever, decided at admission (no exit, no other entry that was not voided):
+   * the game server runs the first-raid chain only when the ticket asked for it AND this is true.
+   * Absent = not a first raid (or an older web).
+   */
+  firstRaid?: boolean;
 }
 /** POST /api/world/event. */
 export interface WorldEventReport {

@@ -6,6 +6,7 @@ import type { HistoryResponse, MarketConfigDto, StashItemDto } from "@/lib/lobby
 import { formatPrice, parsePrice, saleBreakdown } from "@/lib/market/config";
 import { templateLabel } from "@/lib/market/templates";
 import { describeItem, fmtCr } from "@/lib/items-ui";
+import { onEnterKey } from "@/lib/enter-key";
 import { ItemCard } from "./item-card";
 import { api } from "./use-lobby";
 
@@ -62,9 +63,9 @@ export function ListDialog({
   const outOfBand = price !== null && band ? price < BigInt(band.min) || (band.max !== null && price > BigInt(band.max)) : false;
   const canAffordFee = credits >= feeCr;
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!price) return;
+  const canList = price !== null && !busy && !outOfBand && !aboveTrader && canAffordFee;
+  const submit = async () => {
+    if (!price || !canList) return;
     setBusy(true);
     setErr(null);
     try {
@@ -80,9 +81,9 @@ export function ListDialog({
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 pl-[max(1rem,var(--safe-l))] pr-[max(1rem,var(--safe-r))]" role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} onClick={onClose}>
       {/* Landscape phones: two columns (item and price | breakdown and buttons), so it fits the height;
-          the faded scroll is only a fallback (e.g. under an on-screen keyboard). */}
-      <form
-        onSubmit={submit}
+          the faded scroll is only a fallback (e.g. under an on-screen keyboard). No <form>: the iDos
+          frame drops form submits (lib/enter-key.ts), so List for sale and Enter call submit. */}
+      <div
         onClick={(e) => e.stopPropagation()}
         className="toon-panel scroll-fade max-h-[92dvh] w-full max-w-md overflow-y-auto bg-[#161b28] p-6 short:grid short:max-w-3xl short:grid-cols-2 short:gap-x-5 short:p-4"
       >
@@ -111,6 +112,8 @@ export function ListDialog({
             placeholder="0"
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={onEnterKey(() => void submit())}
+            enterKeyHint="done"
             className="w-full rounded-2xl border-[3px] border-black bg-white px-4 py-3 text-xl tabular-nums text-black placeholder:text-black/30 focus:outline-none focus:ring-4 focus:ring-zooa-lime/60"
           />
           <span className="text-lg text-white/70">{market.currency}</span>
@@ -179,12 +182,12 @@ export function ListDialog({
           <button type="button" onClick={onClose} className="toon-btn-ghost min-h-12 flex-1 text-base">
             <span className="optical-center">Cancel</span>
           </button>
-          <button type="submit" disabled={!price || busy || outOfBand || aboveTrader || !canAffordFee} className="toon-btn min-h-12 flex-1 text-lg">
+          <button type="button" onClick={() => void submit()} disabled={!canList} className="toon-btn min-h-12 flex-1 text-lg">
             <span className="optical-center">{busy ? "Listing…" : "List for sale"}</span>
           </button>
         </div>
         </div>
-      </form>
+      </div>
     </div>
   );
 }

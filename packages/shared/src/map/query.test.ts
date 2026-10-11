@@ -77,8 +77,9 @@ test("zoneAt / chunkRange / nearestWalkCell", () => {
   assert.equal(zoneAt(m, z.rect.x + z.rect.w, z.rect.y + 10)?.id === "elevator", false); // right edge is exclusive
   assert.equal(zoneAt(m, 100, 100), undefined);
   assert.deepEqual(chunkRange(-50, -50, 1500, 2100), { cx0: 0, cy0: 0, cx1: 1, cy1: 2 });
-  // Clamped to the last chunk of the 28-block map (map v2).
-  assert.deepEqual(chunkRange(24_000, 0, 99_999, 10), { cx0: 23, cy0: 0, cx1: WORLD.BLOCKS - 1, cy1: 0 });
+  // Clamped to the last chunk of the 20-block map (map v3).
+  assert.deepEqual(chunkRange(18_000, 0, 99_999, 10), { cx0: 17, cy0: 0, cx1: WORLD.BLOCKS - 1, cy1: 0 });
+  assert.deepEqual(chunkRange(24_000, 0, 99_999, 10), { cx0: WORLD.BLOCKS - 1, cy0: 0, cx1: WORLD.BLOCKS - 1, cy1: 0 });
   const g = getWalkGrid(m);
   const wall = m.rects.find((q) => q.k === "wall" && q.w > 200)!;
   const i = nearestWalkCell(g, wall.x + wall.w / 2, wall.y + wall.h / 2, 96);

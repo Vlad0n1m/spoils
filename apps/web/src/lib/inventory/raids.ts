@@ -43,7 +43,7 @@ import { enterPool, expireToTreasury, type PoolCandidate } from "../economy/pool
 import { fromRaidDur } from "../economy/value";
 import type { Db, Tx } from "./db";
 import { releaseLoadout } from "./loadout";
-import { applyMove, applyMoves, isUuid, lockItem, lockLoadoutItems, lockMatchItems, addStack, type PlannedMove } from "./transition";
+import { applyMove, applyMoves, isUuid, lockItem, lockItems, lockLoadoutItems, lockMatchItems, addStack, type PlannedMove } from "./transition";
 import { worldDate } from "../world/clock";
 import { enqueueMatchSettled, enqueueRareExtracts } from "../chain/queue";
 import { advanceQuestsForExit } from "../quests/quests";
@@ -176,7 +176,7 @@ function utcDayStart(now: Date): Date {
  * - extracted uniques: in_raid → in_stash, owner = extractor; lock_raids − 1 only when the entry
  *   stayed ≥ WORLD.MIN_EXPOSURE_MS on the map (D21); a pool allocation of this match (any alloc*
  *   event, queried by item_events.match_id) extracted by an entry that risked nothing arrives
- *   BOUND. Guests keep nothing (→ lost pool).
+ *   BOUND. Guests keep nothing (→ lost pool) until they register: carryGuestExtract.
  * - lost: dead = broke (−8 dur, reason break), mia = no wear (reason mia), timeout = no wear;
  *   `unplaced` pool items → pool untaxed (reason return, D20); destroyed → destroyed. Ref entryId.
  * - junk: autosell × autosell_mult; dog tags with the 24 h pair rule and × DOG_TAG.NON_KILLER_MULT
@@ -187,7 +187,8 @@ function utcDayStart(now: Date): Date {
  *   "quest" line, not in xp_grind); users.xp / level / matches_played; the entry's loadout →
  *   settled; the entry → exited.
  * - ALPHA LOOT: an extracted unique listed in `alphaFound` (minted by the server this match, live
- *   raids, registered users) gets a new item row in the stash (createAlphaItem).
+ *   raids, registered users) gets a new item row in the stash (createAlphaItem). One listed in
+ *   `firstRaidFound` (this entry's own first-raid crates) gets one too, BOUND (never on the market).
  * A report without entryId (pre-v6 roster matches, removed in S8) is `unknown_entry` (HTTP 409).
  * Refused (status voided → HTTP 409) once the raid was voided.
  */
@@ -280,6 +281,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     // ALPHA LOOT: uniques the server minted this match (no item row yet). Live raids of registered
     // users only (demo mints never persist; a guest keeps nothing); capped as a bug guard.
     const alphaFound = new Set(!guest && live ? (report.alphaFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
+    const firstRaidFound = new Set(!guest && live ? (report.firstRaidFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
 
     for (const s of report.extracted) {
       const d = itemDef(s.def);
@@ -290,8 +292,9 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           pool.push({ id: s.uid, reportedPct: fromRaidDur(s.def, s.dur), broke: false, reason: "guest", refId: ref });
           continue;
         }
-        if (alphaFound.has(s.uid.toLowerCase()) && isUuid(s.uid)) {
-          if (!(await createAlphaItem(tx, s, user!.id, report.matchId, ref))) skipped.push(s.uid);
+        if ((alphaFound.has(s.uid.toLowerCase()) || firstRaidFound.has(s.uid.toLowerCase())) && isUuid(s.uid)) {
+          const first = firstRaidFound.has(s.uid.toLowerCase());
+          if (!(await createAlphaItem(tx, s, user!.id, report.matchId, ref, first ? FIRST_RAID_FIND : ALPHA_FIND))) skipped.push(s.uid);
           continue;
         }
         const it = await lockItem(tx, s.uid);
@@ -509,14 +512,35 @@ export async function grantBossTrophies(tx: Tx, userId: string, kinds: readonly 
  * last 24 h, earlier victims of this report included. Idempotent through the raid_exits insert of
  * the same transaction. Returns the ranked count.
  */
+/** How createAlphaItem creates a find: its journal reason and whether it arrives bound. */
+interface FindKind {
+  reason: "alpha_found" | "first_raid" | "guest_carry";
+  bound: boolean;
+}
+/** An ALPHA LOOT find (alphaFound): tradable. */
+const ALPHA_FIND: FindKind = { reason: "alpha_found", bound: false };
+/**
+ * A first raider's own crate find (firstRaidFound: the starter gun, the basic backpack): BOUND, so a
+ * stream of throwaway first raids never feeds the market (FTUE review 11.10).
+ */
+const FIRST_RAID_FIND: FindKind = { reason: "first_raid", bound: true };
+
 /**
  * ALPHA LOOT: the item row of an extracted alpha find (alpha-loot.ts), straight into `userId`'s stash
  * with the server's uid: origin 'alpha', tradable like any find (Vlad 05.10: the alpha market runs on CR,
- * and SOL trades only go through the devnet escrow, so a free alpha find never reaches real money). On a
- * later loss it follows the normal rules. One item_events row (reason alpha_found, ref entryId). False when
- * the uid already exists (never overwritten).
+ * and SOL trades only go through the devnet escrow, so a free alpha find never reaches real money), or
+ * bound for a first raider's own crate find (`kind`). On a later loss it follows the normal rules. One
+ * item_events row (kind.reason: alpha_found, first_raid, or guest_carry for a guest's find carried into
+ * an account; ref entryId). False when the uid already exists (never overwritten).
  */
-async function createAlphaItem(tx: Tx, s: SettledItem, userId: string, matchId: string, ref: string): Promise<boolean> {
+async function createAlphaItem(
+  tx: Tx,
+  s: SettledItem,
+  userId: string,
+  matchId: string,
+  ref: string,
+  kind: FindKind = ALPHA_FIND,
+): Promise<boolean> {
   const durability = Math.max(0, Math.min(100, fromRaidDur(s.def, s.dur)));
   const rows = await tx
     .insert(items)
@@ -529,7 +553,7 @@ async function createAlphaItem(tx: Tx, s: SettledItem, userId: string, matchId: 
       state: "in_stash",
       ownerId: userId,
       origin: "alpha",
-      bound: false,
+      bound: kind.bound,
       lockRaids: 0,
     })
     .onConflictDoNothing()
@@ -537,7 +561,7 @@ async function createAlphaItem(tx: Tx, s: SettledItem, userId: string, matchId: 
   if (rows.length === 0) return false;
   await tx
     .insert(itemEvents)
-    .values({ itemId: s.uid, toState: "in_stash", toOwner: userId, matchId, reason: "alpha_found", refId: ref, durability });
+    .values({ itemId: s.uid, toState: "in_stash", toOwner: userId, matchId, reason: kind.reason, refId: ref, durability });
   return true;
 }
 
@@ -627,6 +651,215 @@ async function dogTagMults(
       .values({ extractorId: userId, victimKey: key, matchId, paid: pair === 1, cr: Math.floor(dogTagCr(s.lvl ?? 0) * m), at: now });
   }
   return out;
+}
+
+// ============================================================================ guest carry-over
+
+/** A guest's extraction this recent moves into the account they register (Vlad 11.10). */
+export const GUEST_CARRY_WINDOW_MS = 24 * 3_600_000;
+
+export interface GuestCarryResult {
+  entryId: string;
+  /** Uniques now in the account's stash (moved back out of the lost pool, or created as alpha finds). */
+  items: number;
+  /** Ammo, meds and throwables added to the stash stacks (units). */
+  stackQty: number;
+  /** CR credited for the junk (autosell). */
+  credits: number;
+  xp: number;
+  /** Account level after the carry. */
+  level: number;
+  /** Uniques of the report that could not be carried (left the pool since, or unknown). */
+  skipped: string[];
+}
+
+type CarryRow = {
+  entry_id: string;
+  match_id: string;
+  report: PlayerExitReport;
+  at: Date | string;
+  on_map_ms: number;
+  free_kit: boolean;
+  risk_units: number;
+  mode: "live" | "demo";
+};
+
+/**
+ * Guest carry-over (Vlad 11.10, FTUE audit §4): a guest keeps nothing (applyExit), so when one
+ * registers, their newest EXTRACTION of the last GUEST_CARRY_WINDOW_MS is settled again for the new
+ * account, the way applyExit would have settled it had they been signed in:
+ * - alpha finds (`alphaFound`, live raids) are created in the account's stash (origin alpha), the
+ *   first raid's own crate finds (`firstRaidFound`) bound;
+ * - pool uniques the guest's exit returned to the lost pool (journal reason 'guest', ref = entry)
+ *   move lost_pool → in_stash, if nothing touched them since, BOUND when they were released into
+ *   that match and the entry risked nothing (D21: always for the free kit a guest plays on); one that
+ *   left the pool since (released again, taxed) stays where it is and is listed in `skipped`;
+ * - ammo and meds go to the stash stacks; junk sells at today's multiplier with the dog-tag rules
+ *   (the guest's own kills count as the account's) and the free-kit multiplier: one credit_ledger
+ *   row (autosell, exit:<entryId>);
+ * - XP: xpForExit with the account's grind and first extract of that exit's UTC day (no PvP line:
+ *   a guest's kills are never ranked; no daily tasks or pass: the account did not exist), level,
+ *   matches_played + 1; boss trophies.
+ * FREE kit items are never in a report's `extracted` (the game server drops them at the exit).
+ * The raid_exits row moves to the account (user_id, guest = false, carried_from = the guest id,
+ * carried_at) with the settled CR and XP, so the last-raid card, the boards and the daily XP cap
+ * see it as the account's exit. Moved and created items are journaled with reason 'guest_carry',
+ * ref = entry id; the nightly invariants hold (item journal, credits = START + Σ ledger).
+ * Only into the account registered from that guest (users.guest_origin = `guestId`, set by
+ * api/auth/register), so once per guest id and once per account: signing in to an older account
+ * carries nothing (FTUE review: an endless loop of throwaway guests would otherwise feed one account).
+ * A guest that was carried before, a death or MIA, an exit older than the window, a voided raid or a
+ * registered `guestId` carry nothing (null).
+ */
+export async function carryGuestExtract(db: Db, guestId: string, userId: string, now = new Date()): Promise<GuestCarryResult | null> {
+  if (!isUuid(guestId) || !isUuid(userId) || guestId.toLowerCase() === userId.toLowerCase()) return null;
+  return db.transaction(async (tx) => {
+    // One carry of a guest at a time (a sign-up and a sign-in racing with the same guest cookie would
+    // otherwise each claim a different exit); then the account row, as applyExit locks it.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`guest-carry:${guestId.toLowerCase()}`}))`);
+    const userRes = await tx.execute<{ id: string; xp: number; guest_origin: string | null }>(
+      sql`select id, xp, guest_origin from users where id = ${userId} for update`,
+    );
+    const user = userRes.rows[0];
+    if (!user || user.guest_origin?.toLowerCase() !== guestId.toLowerCase()) return null;
+    const guest = await tx.execute(sql`
+      select 1 from users where id = ${guestId}
+      union all
+      select 1 from raid_exits where carried_from = ${guestId}
+      limit 1`);
+    if (guest.rows.length > 0) return null;
+    const since = new Date(now.getTime() - GUEST_CARRY_WINDOW_MS);
+    const xr = await tx.execute<CarryRow>(sql`
+      select x.entry_id, x.match_id, x.report, x.at, x.on_map_ms, e.free_kit, e.risk_units, r.mode
+      from raid_exits x
+        join raid_entries e on e.entry_id = x.entry_id
+        join raids r on r.match_id = x.match_id
+      where x.user_id = ${guestId} and x.guest and x.exit = 'extract' and x.at > ${since} and x.at <= ${now}
+        and r.status <> 'voided'
+      order by x.at desc limit 1
+      for update of x`);
+    const x = xr.rows[0];
+    if (!x) return null;
+    const ref = x.entry_id;
+    const claim = await tx.execute(sql`
+      update raid_exits set user_id = ${userId}, guest = false, carried_from = ${guestId}, carried_at = ${now}
+      where entry_id = ${ref} and guest and user_id = ${guestId}`);
+    if ((claim.rowCount ?? 0) !== 1) return null;
+
+    const report = x.report;
+    const live = x.mode === "live";
+    const onMapMs = Number(x.on_map_ms);
+    const lockRaidsDelta = onMapMs >= WORLD.MIN_EXPOSURE_MS ? -1 : 0;
+    const bindPool = live && Number(x.risk_units) === 0;
+    const allocated = bindPool ? await poolAllocatedIds(tx, x.match_id) : new Set<string>();
+    const alphaFound = new Set(live ? (report.alphaFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
+    const firstRaidFound = new Set(live ? (report.firstRaidFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
+    const skipped: string[] = [];
+    const pooled = new Map<string, SettledItem>();
+    const junk: SettledItem[] = [];
+    let created = 0;
+    let stackQty = 0;
+    for (const s of report.extracted ?? []) {
+      const d = itemDef(s.def);
+      if (!d) continue;
+      if (d.unique) {
+        if (!s.uid) continue;
+        if ((alphaFound.has(s.uid.toLowerCase()) || firstRaidFound.has(s.uid.toLowerCase())) && isUuid(s.uid)) {
+          const bound = firstRaidFound.has(s.uid.toLowerCase());
+          if (await createAlphaItem(tx, s, userId, x.match_id, ref, { reason: "guest_carry", bound })) created++;
+          else skipped.push(s.uid);
+        } else if (!pooled.has(s.uid.toLowerCase())) {
+          pooled.set(s.uid.toLowerCase(), s);
+        }
+      } else if (d.cat === "junk") {
+        junk.push(s.by === guestId ? { ...s, by: userId } : s);
+      } else if (s.qty > 0 && Number.isSafeInteger(s.qty)) {
+        await addStack(tx, userId, d.id, s.qty);
+        stackQty += s.qty;
+      }
+    }
+
+    // Pool uniques: only those still where the guest's exit put them (their newest journal row).
+    const rows = await lockItems(tx, [...pooled.keys()]);
+    const last = new Map<string, { reason: string; ref_id: string }>();
+    if (rows.size > 0) {
+      const ids = sql.join([...rows.keys()].map((id) => sql`${id}::uuid`), sql`, `);
+      const ev = await tx.execute<{ item_id: string; reason: string; ref_id: string }>(sql`
+        select distinct on (item_id) item_id, reason, ref_id from item_events
+        where item_id in (${ids}) order by item_id, id desc`);
+      for (const r of ev.rows) last.set(String(r.item_id).toLowerCase(), r);
+    }
+    const moves: PlannedMove[] = [];
+    for (const [uid, s] of pooled) {
+      const it = rows.get(uid);
+      const ev = last.get(uid);
+      if (!it || it.state !== "lost_pool" || ev?.reason !== "guest" || ev.ref_id.toLowerCase() !== ref.toLowerCase()) {
+        skipped.push(s.uid);
+        continue;
+      }
+      moves.push({
+        it,
+        patch: {
+          state: "in_stash",
+          ownerId: userId,
+          matchId: null,
+          loadoutId: null,
+          durability: Math.min(it.durability, fromRaidDur(s.def, s.dur)),
+          lockRaidsDelta,
+          bind: allocated.has(it.id),
+        },
+        ev: { reason: "guest_carry", refId: ref },
+      });
+    }
+    await applyMoves(tx, moves);
+
+    // Junk at today's multiplier, as applyExit sells it for a registered extractor.
+    const autosellMult = await getNumberParam(tx, PARAM.AUTOSELL_MULT);
+    const mults = await dogTagMults(tx, userId, x.match_id, junk, now);
+    let sale = junkSellCr(junk, autosellMult, 0, (i) => mults[i] ?? 1);
+    if (live && x.free_kit) sale = freeKitSale(sale);
+    let credited = 0;
+    if (sale.total > 0) {
+      const c = await credit(tx, userId, sale.total, "autosell", `exit:${ref}`);
+      if (c.ok && c.applied) credited = sale.total;
+    }
+
+    // XP as of the exit's UTC day on the account (its grind and first extract of that day).
+    const npcKills = npcKillCount(report);
+    const guardKills = Math.min(npcKills, Math.max(0, Math.floor(Number(report.stats?.guardKills ?? 0)) || 0));
+    const bossKills = Math.max(0, Math.min(16, Math.floor(Number(report.stats?.bossKills ?? 0)) || 0));
+    const dayStart = utcDayStart(new Date(x.at));
+    const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+    const g = await tx.execute<{ grind: number; first: number }>(sql`
+      select coalesce(sum(xp_grind), 0)::int as grind,
+             count(*) filter (where exit = 'extract' and on_map_ms >= ${XP.MIN_ONMAP_MS})::int as first
+      from raid_exits where user_id = ${userId} and at >= ${dayStart} and at < ${dayEnd} and entry_id <> ${ref}`);
+    const haulCr = sale.lines.filter((l) => l.def !== "junk_dogtag").reduce((a, l) => a + l.cr, 0);
+    const r = xpForExit({
+      exit: "extract",
+      onMapMs,
+      haulCr,
+      containers: Number(report.stats?.containersSearched ?? 0),
+      hotContainers: Number(report.stats?.hotContainers ?? 0),
+      objectives: Number(report.stats?.objectives ?? 0),
+      marauders: npcKills - guardKills,
+      guards: guardKills,
+      bosses: bossKills,
+      rankedPvp: 0,
+      grindToday: Number(g.rows[0]?.grind ?? 0),
+      firstExtractToday: Number(g.rows[0]?.first ?? 0) === 0,
+    });
+    const total = Number(user.xp) + r.total;
+    const level = levelForXp(total);
+    await tx.execute(sql`update users set xp = ${total}, level = ${level}, matches_played = matches_played + 1 where id = ${userId}`);
+    await grantBossTrophies(tx, userId, report.bossTrophies ?? [], now);
+    await tx
+      .update(raidExits)
+      .set({ credits: credited, sold: sale.lines, xp: r.total, xpLines: r.lines, xpGrind: r.grind, pvpRanked: 0 })
+      .where(eq(raidExits.entryId, ref));
+    if (skipped.length) console.warn(`[raids/carry] ${x.match_id} ${guestId} → ${userId}: not carried ${skipped.join(",")}`);
+    return { entryId: ref, items: created + moves.length, stackQty, credits: credited, xp: r.total, level, skipped };
+  });
 }
 
 // ============================================================================ end

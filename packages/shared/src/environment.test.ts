@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MATCH, WORLD } from "./constants.js";
 import {
   ENV,
+  RAID_SPAN_MIN,
   RAID_TIMES,
+  SUN,
+  WEATHER_PARAMS,
   WEATHER_KINDS,
   envConfigOf,
   envSchedule,
@@ -133,6 +137,46 @@ test("raid-time distribution over 1000 seeds is within ±5% of the weights", () 
   }
   for (const r of RAID_TIMES) {
     assert.ok(Math.abs(counts[r.id] / 1000 - r.weight / total) <= 0.05, `${r.id}: ${counts[r.id]}`);
+  }
+});
+
+test("night is off: every raid starts in full daylight and the sun stays up until its wipe", () => {
+  assert.deepEqual(RAID_TIMES.map((r) => r.id), ["day"]);
+  assert.equal(RAID_SPAN_MIN, (Math.max(WORLD.MAP_MS, MATCH.DURATION_MS) / 60_000) * ENV.TOD_RATE);
+  const darkestWeather = Math.min(...Object.values(WEATHER_PARAMS).map((w) => w.light));
+  const keenestWeather = Math.max(...Object.values(WEATHER_PARAMS).map((w) => w.hear));
+  for (let seed = 0; seed < 2000; seed++) {
+    const { raidTime, todStartMin } = rollRaidTime(seed);
+    assert.equal(raidTime, "day");
+    assert.ok(todStartMin >= SUN.FULL_FROM_MIN && todStartMin + RAID_SPAN_MIN <= SUN.DIM_FROM_MIN, `seed ${seed}: ${todStartMin}`);
+    assert.equal(sunLight(todStartMin), 1);
+    assert.equal(sunLight(todStartMin + RAID_SPAN_MIN), 1, `seed ${seed}: the sun dims before the wipe`);
+  }
+  // The latest start through a whole world map: light only ever dips by the weather, never by the
+  // sun, and no hearing bonus for darkness kicks in.
+  const c: EnvConfig = { seed: 77, todStartMin: RAID_TIMES[0]!.startMin[1], durationMs: WORLD.MAP_MS, mapW: 24_576, mapH: 24_576 };
+  for (let t = 0; t <= WORLD.MAP_MS; t += 15_000) {
+    const s = sampleEnv(c, t);
+    assert.ok(s.light >= darkestWeather - 1e-9, `t ${t}: light ${s.light}`);
+    assert.ok(s.hear <= keenestWeather + 1e-9, `t ${t}: night hearing ${s.hear}`);
+  }
+  assert.equal(sampleEnv({ ...c, override: "clear" }, WORLD.MAP_MS).light, 1);
+});
+
+test("bad weather never reads dark: the weather's light stays at the floor or above, its sight stays as it was", () => {
+  // The daylight sight of each weather before the light floor (E2E 12.10): the floor only lightens the look.
+  const sightBefore: Record<string, number> = { clear: 1, cloudy: 0.945, rain: 0.7565, fog: 0.5046, storm: 0.6056 };
+  for (const k of WEATHER_KINDS) {
+    assert.ok(WEATHER_PARAMS[k].light >= ENV.WEATHER_LIGHT_MIN, `${k}: light ${WEATHER_PARAMS[k].light}`);
+    const noon = sampleEnv(cfg(5, 720, k), ENV.BLEND_MS);
+    assert.ok(noon.light >= ENV.WEATHER_LIGHT_MIN, `${k} at noon: light ${noon.light}`);
+    assert.ok(Math.abs(noon.vis - sightBefore[k]!) <= 0.005, `${k}: sight ${noon.vis.toFixed(4)}, was ${sightBefore[k]}`);
+  }
+  // A whole scheduled raid (no override) through storms: never below the floor, except that the
+  // lightning flash only ever adds light.
+  for (let seed = 0; seed < 40; seed++) {
+    const c = cfg(seed, RAID_TIMES[0]!.startMin[0]);
+    for (let t = 0; t <= DURATION; t += 20_000) assert.ok(sampleEnv(c, t).light >= ENV.WEATHER_LIGHT_MIN - 1e-9, `seed ${seed} t ${t}`);
   }
 });
 

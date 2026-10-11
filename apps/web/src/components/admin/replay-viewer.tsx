@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MAP_GEN_VERSION, MAP_IDS, generateMap, type MapData, type MapId } from "@extract/shared";
+import { MAP_GEN_VERSION, MAP_IDS, generateMap, mapSizeOfGen, type MapData, type MapId } from "@extract/shared";
 import type { AdminReplay, AdminReplayChunkInfo } from "@/lib/admin/replay";
 import {
   EVENT_CATS,
@@ -69,6 +69,11 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
   const [ver, setVer] = useState(0);
   const [map, setMap] = useState<MapData | null>(null);
   const mapError = MAP_IDS.includes(replay.mapId as MapId) ? null : `Карта «${replay.mapId}» неизвестна этой сборке.`;
+  // A replay of another map generator (map v2 was 28 blocks, map v3 is 20) keeps its own extent in
+  // view: players beyond the current map's edge stay reachable, drawn on bare ground.
+  const recordedSize = mapSizeOfGen(replay.genVersion) ?? 0;
+  const worldW = map ? Math.max(map.width, recordedSize) : 0;
+  const worldH = map ? Math.max(map.height, recordedSize) : 0;
 
   const start = index[0]?.startMs ?? 0;
   const end = Math.max(start, replay.lastMs, index.at(-1)?.endMs ?? 0);
@@ -200,7 +205,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    let v = viewRef.current ?? fitView(map.width, map.height, w, h);
+    let v = viewRef.current ?? fitView(worldW, worldH, w, h);
     const t = tRef.current;
     const pos = chunkPos(ld.index, t);
     const cur = pos >= 0 ? ld.frames.get(ld.index[pos]!.seq) : undefined;
@@ -211,7 +216,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
     const sub = subjectRef.current;
     if (followRef.current && sub) {
       const p = subjectPos(sub, ents, ld.model.leaves, t);
-      if (p) v = clampView({ ...v, cx: p.x, cy: p.y }, map.width, map.height, w, h);
+      if (p) v = clampView({ ...v, cx: p.x, cy: p.y }, worldW, worldH, w, h);
     }
     viewRef.current = v;
     const wipeAt = ld.model.wipeAt;
@@ -305,7 +310,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
       canvas.height = Math.round(h * dpr);
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
-      if (map && w > 0) viewRef.current = viewRef.current ? clampView(viewRef.current, map.width, map.height, w, h) : fitView(map.width, map.height, w, h);
+      if (map && w > 0) viewRef.current = viewRef.current ? clampView(viewRef.current, worldW, worldH, w, h) : fitView(worldW, worldH, w, h);
       requestDraw();
     });
     ro.observe(wrap);
@@ -342,7 +347,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
     const { w, h } = sizeRef.current;
     if (!map || !viewRef.current) return;
     const following = followRef.current && subjectRef.current;
-    viewRef.current = zoomAt(viewRef.current, w, h, following || sx === undefined ? w / 2 : sx, following || sy === undefined ? h / 2 : sy!, factor, map.width, map.height);
+    viewRef.current = zoomAt(viewRef.current, w, h, following || sx === undefined ? w / 2 : sx, following || sy === undefined ? h / 2 : sy!, factor, worldW, worldH);
     requestDraw();
   };
 
@@ -351,7 +356,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
     if (!map) return;
     setFollow(false);
     followRef.current = false;
-    viewRef.current = fitView(map.width, map.height, w, h);
+    viewRef.current = fitView(worldW, worldH, w, h);
     requestDraw();
   };
 
@@ -362,7 +367,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
       followRef.current = true;
       const { w, h } = sizeRef.current;
       // Following from the whole-map view: come in close enough to see the fight.
-      if (map && viewRef.current && viewRef.current.scale < EVENT_SCALE) viewRef.current = clampView({ ...viewRef.current, scale: EVENT_SCALE }, map.width, map.height, w, h);
+      if (map && viewRef.current && viewRef.current.scale < EVENT_SCALE) viewRef.current = clampView({ ...viewRef.current, scale: EVENT_SCALE }, worldW, worldH, w, h);
     }
     requestDraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -384,7 +389,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
       const p = eventFocus(e, ld.model.leaves);
       if (p && viewRef.current) {
         const { w, h } = sizeRef.current;
-        viewRef.current = clampView({ cx: p.x, cy: p.y, scale: Math.max(EVENT_SCALE, viewRef.current.scale) }, map.width, map.height, w, h);
+        viewRef.current = clampView({ cx: p.x, cy: p.y, scale: Math.max(EVENT_SCALE, viewRef.current.scale) }, worldW, worldH, w, h);
         requestDraw();
       }
     },
@@ -433,7 +438,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
         }
         if (down.moved) {
           const { w, h } = sizeRef.current;
-          viewRef.current = clampView({ ...v, cx: down.cx - dx / v.scale, cy: down.cy - dy / v.scale }, map.width, map.height, w, h);
+          viewRef.current = clampView({ ...v, cx: down.cx - dx / v.scale, cy: down.cy - dy / v.scale }, worldW, worldH, w, h);
           requestDraw();
         }
         return;
@@ -557,6 +562,9 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
         <p role="alert" className="rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm leading-relaxed text-amber-200">
           Повтор записан на карте генератора v{replay.genVersion}, а просмотрщик рисует текущую v{MAP_GEN_VERSION}: стены, здания и
           предметы могут не совпадать с тем, где ходили игроки. Позиции и события верны.
+          {map && recordedSize > map.width
+            ? ` Та карта была ${recordedSize} px, текущая ${map.width} px: за её краем игроки видны на пустом поле.`
+            : ""}
         </p>
       )}
 

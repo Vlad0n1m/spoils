@@ -303,7 +303,7 @@ describe("InputController", () => {
       const asked: number[] = [];
       ctl.setTouchAutoFire((a) => {
         asked.push(a);
-        return onTarget;
+        return { aim: a, fire: onTarget };
       });
       assert.equal(ctl.touchAimAngle, null);
       ctl.setTouchAim(1.25);
@@ -331,7 +331,7 @@ describe("InputController", () => {
     it("auto-fire re-presses a semi-auto weapon at its fire interval while on target, with a release in between", () => {
       const { ctl, setNow } = setup();
       let onTarget = true;
-      ctl.setTouchAutoFire(() => onTarget);
+      ctl.setTouchAutoFire((a) => ({ aim: a, fire: onTarget }));
       ctl.setTouchRepeatMs(280);
       ctl.setTouchAim(0);
       const got: boolean[] = [];
@@ -377,7 +377,7 @@ describe("InputController", () => {
       const { ctl } = setup();
       ctl.setTouchRepeatMs(250); // semi-auto: this one press is the whole shot
       // Facing right from the move stick, then one pointermove flicks the aim stick left onto an enemy.
-      ctl.setTouchAutoFire((a) => a === Math.PI);
+      ctl.setTouchAutoFire((a) => ({ aim: a, fire: a === Math.PI }));
       ctl.setTouchMove({ x: 1, y: 0 });
       let aim = sampleAim(0.4, ctl.touchFacing, false);
       assert.equal(aim, 0, "the move stick steers the facing");
@@ -393,6 +393,27 @@ describe("InputController", () => {
       ctl.setTouchMove(null);
       assert.equal(ctl.touchFacing, null);
       assert.equal(sampleAim(0.3, ctl.touchFacing, false), 0.3);
+    });
+
+    it("the aim sent is the resolver's assisted aim while the aim stick is held; the move stick is never assisted", () => {
+      const { ctl } = setup();
+      const asked: number[] = [];
+      // An assist that pulls the stick 0.1 rad toward a target and fires.
+      ctl.setTouchAutoFire((a) => {
+        asked.push(a);
+        return { aim: a + 0.1, fire: true };
+      });
+      ctl.setTouchMove({ x: 0, y: 1 });
+      assert.ok(Math.abs((ctl.touchFacing ?? 0) - Math.PI / 2) < 1e-9, "move stick: its own direction");
+      assert.deepEqual(asked, [], "the move stick never asks the assist");
+      ctl.setTouchAim(1);
+      assert.equal(ctl.touchAimAngle, 1, "the stick's own angle stays readable");
+      assert.equal(ctl.touchFacing, 1.1, "the facing is the assisted aim");
+      assert.equal(sampleAim(0, ctl.touchFacing, false), 1.1, "and so is the aim sent");
+      assert.equal(ctl.sampleFire(), true);
+      assert.ok(asked.every((a) => a === 1), "the resolver always gets the bare stick");
+      ctl.setTouchAutoFire(null);
+      assert.equal(ctl.touchFacing, 1, "no resolver: the bare stick");
     });
 
     it("finger pointer events on the canvas neither aim nor fire while the sticks are mounted", () => {
@@ -422,7 +443,7 @@ describe("InputController", () => {
 
     it("blur and detach release the sticks", () => {
       const { ctl, win } = setup();
-      ctl.setTouchAutoFire(() => true);
+      ctl.setTouchAutoFire((a) => ({ aim: a, fire: true }));
       ctl.setTouchMove({ x: 1, y: 0 });
       ctl.setTouchAim(0);
       win.fire("blur", {});

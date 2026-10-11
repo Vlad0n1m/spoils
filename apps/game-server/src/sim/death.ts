@@ -8,7 +8,9 @@
  * - every human corpse holds a dog tag (label = nickname, lvl = level, ref = self key → the victim
  *   userId in reports), so it has to be searched for; NPCs leave none (no NPC farming);
  * - every NPC bag (boss, guard, marauder) is exempt from the break roll (NPC.NO_BREAK): pool items
- *   on bosses and carriers always reach the corpse; NPC gear is FREE and vanishes.
+ *   on bosses and carriers always reach the corpse; NPC gear is FREE and vanishes. A marauder or
+ *   guard body always holds the ammo line of its bag (rollNpcLoot / rollGuardLoot; NPCs never fire
+ *   it, bag.ts), so no searched NPC body is empty (11.10).
  * Kill credit: `kills` (HUD, reports, XP_KILL) counts human victims only; a human's NPC kills go to
  * stats.bossKills (bosses) and stats.npcKills (guards, marauders). KillMsg carries both roles.
  * Party mates (partyMates) never credit each other: no kill, no victims entry (ranked PvP XP), no
@@ -93,6 +95,9 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
   // Death recap (recap.ts): a snapshot of this tick, before finishPlayer clears the vision row.
   if (!rt.isNpc) rt.recap = buildRecap(m, rt, by, weapon);
   const { lost, dropped } = buildCorpse(m, rt, by);
+  // First raid (first-raid.ts): an NPC kill credited to a first raider moves its chain on (the body
+  // exists now: it is the next mark).
+  if (by && !by.isNpc && rt.isNpc) m.firstRaid.onNpcKill(by, rt);
   m.emit({
     type: "kill",
     src: by?.rosterIndex ?? -1,

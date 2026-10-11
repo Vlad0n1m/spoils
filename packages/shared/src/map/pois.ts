@@ -3,10 +3,12 @@
  * scatter inside POIs looked noisy in the prototype); rail and quarry are mostly scatter
  * (critique: lot templates time-boxed). Each POI draws from its own rng stream.
  *
- * Map v2 (MAP_GEN_VERSION 4) adds Millbrook (street rows of shops, a diner, a clinic, offices and a
- * garage on the crossroads, houses behind), the Pump Station (fenced works with water tanks), the
- * Ranger Station, Relay Hill (a small walled T3 post) and the Truck Stop, grows the Radar Base by an
- * office, and dresses POIs with fence styles, lamp posts and sign posts at their road entrances.
+ * Map v2 (MAP_GEN_VERSION 4) added Millbrook (street rows of shops, a diner, a clinic, offices and a
+ * garage on the crossroads, houses behind) and Relay Hill (a small walled T3 post), and dresses POIs
+ * with fence styles, lamp posts and sign posts at their road entrances. Map v3 (MAP_GEN_VERSION 5,
+ * 20 blocks) cuts the Pump Station, the Ranger Station and the Truck Stop, and halves the big
+ * places: the Radar Base is a 3.8-block compound of five buildings (was 5.6 blocks, eight), the
+ * Grain Elevator has four pads (was six), the villages lose rows of lots with their smaller rects.
  *
  * Every layout only *proposes* geometry: buildings and props go through the placement hash, so a
  * POI never overlaps a road, the river or another POI, and validation (spots.ts) later drops any
@@ -54,10 +56,7 @@ export function buildPois(ctx: GenCtx): void {
   radar(ctx);
   quarry(ctx);
   millbrook(ctx);
-  pumpworks(ctx);
-  ranger(ctx);
   relay(ctx);
-  truckstop(ctx);
   hunterCabins(ctx);
   zoneSigns(ctx);
 }
@@ -165,9 +164,10 @@ function zarya(ctx: GenCtx): void {
   const z = ctx.zone("zarya");
   const rng = ctx.rng("poi:zarya");
   const road = ctx.road("ns").pts;
+  // Map v3: three rows of two lots a side (map v2: six rows of three) — about ten houses.
   frontageLots(ctx, rng, z, road, 80, {
-    lotW: 1024, lotH: 896, colsW: 3, colsE: 3, houseP: [0.95, 0.7, 0.35],
-    archs: [["houseS", 6], ["houseM", 4]], maxW: 800, maxH: 640, barnLot: 13,
+    lotW: 1024, lotH: 896, colsW: 2, colsE: 2, houseP: [0.95, 0.5],
+    archs: [["houseS", 6], ["houseM", 4]], maxW: 800, maxH: 640, barnLot: 6,
   });
   clutter(ctx, rng, inner(z, 128), { crates: 4, barrels: 3, decals: 8, decal: "dirt" });
 }
@@ -192,7 +192,8 @@ function kolkhoz(ctx: GenCtx): void {
   // Farmhouse near the road (east half), barns anywhere.
   const east: Rect = { x: area.x + Math.floor(area.w / 2), y: area.y, w: Math.ceil(area.w / 2), h: area.h };
   ctx.scatterBuilding(rng, "houseM", z.id, east, 40);
-  for (let i = 0; i < 3; i++) ctx.scatterBuilding(rng, "barn", z.id, area, 40);
+  // Map v3: two barns (three on map v2's 3.8-block yard).
+  for (let i = 0; i < 2; i++) ctx.scatterBuilding(rng, "barn", z.id, area, 40);
   ctx.scatterBuilding(rng, "shed", z.id, area, 30);
   // Paddock: an open-ended fence U somewhere free.
   for (let t = 0; t < 20; t++) {
@@ -209,7 +210,7 @@ function kolkhoz(ctx: GenCtx): void {
   scatter(rng, area, 5, (x, y) => logpile(ctx, x, y, chance(rng, 0.5), 64));
   scatter(rng, area, 1, (x, y) => car(ctx, x, y, chance(rng, 0.5), false, 64));
   clutter(ctx, rng, area, { crates: 3, barrels: 3, decals: 6, decal: "dirt" });
-  outdoorContainers(ctx, rng, area, 2, z.tier, z.id);
+  outdoorContainers(ctx, rng, area, 1, z.tier, z.id);
 }
 
 function fuelStop(ctx: GenCtx): void {
@@ -261,10 +262,11 @@ function sawmill(ctx: GenCtx): void {
 function elevator(ctx: GenCtx): void {
   const z = ctx.zone("elevator");
   const rng = ctx.rng("poi:elevator");
-  const padW = Math.floor(z.rect.w / 3), padH = Math.floor(z.rect.h / 2);
-  const kinds = [["wh", "silo", "wh"], ["yard", "wh", "yard"]] as const;
-  for (let r = 0; r < 2; r++) {
-    for (let c = 0; c < 3; c++) {
+  // Map v3: 2 × 2 pads (map v2: 3 × 2 with three warehouses) — half the T3 boxes on half the area.
+  const kinds = [["wh", "silo"], ["yard", "yard"]] as const;
+  const padW = Math.floor(z.rect.w / kinds[0].length), padH = Math.floor(z.rect.h / kinds.length);
+  for (let r = 0; r < kinds.length; r++) {
+    for (let c = 0; c < kinds[r]!.length; c++) {
       const pad: Rect = { x: z.rect.x + c * padW, y: z.rect.y + r * padH, w: padW, h: padH };
       const pin = grow(pad, -128);
       const kind = kinds[r]![c]!;
@@ -283,11 +285,13 @@ function elevator(ctx: GenCtx): void {
         ctx.scatterBuilding(rng, "office", z.id, low, 60);
         ctx.ambient.push({ x: cx + 220, y: cy + 220, r: 900, k: "generator" });
       } else {
-        // Security booth first (it needs a clear pad), then the container maze around it.
-        ctx.scatterBuilding(rng, "shed", z.id, pin, 40);
+        // Security booth first (it needs a clear pad), then the container maze around it. Map v3: the
+        // west yard's booth is the weighbridge office — its pcs keep the T3 box mix (pool-eligible
+        // share) of map v2's six pads now that the Elevator has four.
+        ctx.scatterBuilding(rng, c === 0 ? "office" : "shed", z.id, pin, 40);
         containerYard(ctx, rng, pin);
-        // Map v2: 7 → 4 per yard; balanceTiers tops the tier up next to the Foreman instead.
-        outdoorContainers(ctx, rng, pin, 4, z.tier, z.id);
+        // Map v2: 7 → 4 per yard, map v3: 2; balanceTiers tops the tier up next to the Foreman instead.
+        outdoorContainers(ctx, rng, pin, 2, z.tier, z.id);
       }
     }
   }
@@ -334,15 +338,16 @@ function depot(ctx: GenCtx): void {
   }
   const north: Rect = { x: z.rect.x + 128, y: z.rect.y + 128, w: z.rect.w - 256, h: yN - 160 - (z.rect.y + 128) };
   const south: Rect = { x: z.rect.x + 128, y: yS + 160, w: z.rect.w - 256, h: z.rect.y + z.rect.h - 128 - (yS + 160) };
+  // Map v3: one shed per side of the tracks (map v2: two north).
   ctx.scatterBuilding(rng, "warehouse", z.id, north, 60);
-  ctx.scatterBuilding(rng, "shed", z.id, north, 40);
   ctx.scatterBuilding(rng, "shed", z.id, north, 40);
   ctx.scatterBuilding(rng, "warehouse", z.id, south, 60);
   ctx.scatterBuilding(rng, "shed", z.id, south, 40);
   clutter(ctx, rng, north, { crates: 4, barrels: 3, decals: 6, decal: "oil" });
   clutter(ctx, rng, south, { crates: 4, barrels: 3, decals: 4, decal: "debris" });
-  scatter(rng, inner(z, 128), 4, (x, y) => shipContainer(ctx, x, y, chance(rng, 0.5), 64));
-  outdoorContainers(ctx, rng, inner(z, 128), 8, z.tier, z.id);
+  scatter(rng, inner(z, 128), 3, (x, y) => shipContainer(ctx, x, y, chance(rng, 0.5), 64));
+  // Map v3: 8 → 3 (the yard is 5 blocks wide, was 8.5).
+  outdoorContainers(ctx, rng, inner(z, 128), 3, z.tier, z.id);
   // Map v2: chain-link along the yard's north edge (roads cut their own gates), two walk-through gaps.
   const fy = z.rect.y + 48;
   fenceLine(ctx, z.rect.x + 64, fy, z.rect.x + z.rect.w - 64, fy, [[Math.floor(z.rect.w * 0.3), 224], [Math.floor(z.rect.w * 0.7), 224]], FENCE_STYLE[z.kind]);
@@ -415,18 +420,18 @@ function radar(ctx: GenCtx): void {
     }
     return -1;
   };
-  slot("barracks", 420, 460, 1152, 480, 2);
-  slot("barracks", 420, 1240, 1152, 480, 2);
-  slot("barracks", 420, 2020, 1152, 480, 0);
-  slot("office", 2140, 460, 832, 640, 2);
-  slot("warehouse", 3340, 460, 1216, 768, 2);
-  slot("bunker", 3700, 3240, 704, 704, 3);
-  slot("barracks", 2140, 1560, 1088, 448, 2);
-  // Map v2: the base grew to 5.6 blocks — a staff office next to the command office, inside the
-  // Commander's guard radius (POOL.GUARDED_RADIUS_PX), so pool uniques stay as boss-guarded as on v6.
-  slot("office", 3400, 1400, 768, 576, 3);
+  // Map v3: a 3.8-block base of five buildings (map v2: 5.6 blocks, eight): the command office (the
+  // Commander's room), three barracks around it inside his guard radius (POOL.GUARDED_RADIUS_PX) and
+  // the bunker. Barracks, not a second office, keep the T4 box mix of map v2 (weapon boxes and med
+  // cases, few pcs: economy-v4 T4 junk per container). Five building posts + the camp post hold the
+  // T4 minimum (POI_GARRISON.POI_MIN 20–24 at SQUAD_MAX 4 per post).
+  slot("barracks", 360, 400, 1152, 480, 2);
+  slot("office", 1740, 400, 832, 640, 2);
+  slot("barracks", 360, 1180, 1152, 480, 2);
+  slot("barracks", 1740, 1300, 1088, 448, 2);
+  slot("bunker", 2760, 2700, 704, 704, 3);
   // Radar dish with a sandbag ring.
-  const dx = zx + 1500, dy = zy + 3500;
+  const dx = zx + 1000, dy = zy + 2950;
   if (ctx.free({ x: dx - 136, y: dy - 136, w: 272, h: 272 }, 32)) {
     ctx.circle(dx, dy, 128, ALL, "silo", 136);
     sandbags(ctx, dx - 96, dy - 300, false, 0);
@@ -441,13 +446,13 @@ function radar(ctx: GenCtx): void {
   const area = inner(z, 160);
   // The parade ground would be a shooting gallery: scattered sandbag walls and two containers.
   const yard: Rect = { x: area.x, y: area.y + Math.floor(area.h * 0.5), w: area.w, h: Math.ceil(area.h * 0.5) };
-  scatter(rng, yard, 8, (x, y) => sandbags(ctx, x, y, chance(rng, 0.5), 72));
-  scatter(rng, yard, 3, (x, y) => shipContainer(ctx, x, y, chance(rng, 0.5), 112));
-  clutter(ctx, rng, area, { crates: 10, barrels: 6, decals: 8, decal: "debris", military: true });
-  // Map v2: 8 → 5 scattered boxes; balanceTiers tops the tier up next to the Commander instead.
-  outdoorContainers(ctx, rng, area, 5, z.tier, z.id);
+  scatter(rng, yard, 6, (x, y) => sandbags(ctx, x, y, chance(rng, 0.5), 72));
+  scatter(rng, yard, 2, (x, y) => shipContainer(ctx, x, y, chance(rng, 0.5), 112));
+  clutter(ctx, rng, area, { crates: 7, barrels: 4, decals: 6, decal: "debris", military: true });
+  // Map v2: 8 → 5 scattered boxes, map v3: 2; balanceTiers tops the tier up next to the Commander.
+  outdoorContainers(ctx, rng, area, 2, z.tier, z.id);
   streetLamps(ctx, ctx.road("radar").pts, 160, z.rect, 700);
-  ctx.ambient.push({ x: zx + 2560, y: zy + 900, r: 1000, k: "generator" });
+  ctx.ambient.push({ x: zx + 2200, y: zy + 1300, r: 1000, k: "generator" });
 }
 
 // ───────────────────────── Quarry (scatter)
@@ -469,7 +474,8 @@ function quarry(ctx: GenCtx): void {
   const pit = grow(z.rect, -420);
   scatter(rng, pit, 24, (x, y) => rock(ctx, x, y, ri(rng, 60, 140), 72), 10);
   clutter(ctx, rng, area, { crates: 4, barrels: 2, decals: 8, decal: "debris" });
-  outdoorContainers(ctx, rng, area, 7, z.tier, z.id);
+  // Map v3: 7 → 5 (a 3.2-block pit, was 4.4).
+  outdoorContainers(ctx, rng, area, 5, z.tier, z.id);
 }
 
 // ───────────────────────── wilderness hunter cabins (zone "", containers tier 1)
@@ -478,9 +484,10 @@ function hunterCabins(ctx: GenCtx): void {
   const rng = ctx.rng("poi:cabins");
   const area: Rect = { x: 1600, y: 1600, w: ctx.width - 3200, h: ctx.height - 3200 };
   let placed = 0;
-  // Spread the cabins: one per sixth of the map (3 columns × 2 rows; map v2 has room for 6).
-  const region = (x: number, y: number) => Math.min(2, Math.floor((x * 3) / ctx.width)) + (y < ctx.height / 2 ? 0 : 3);
-  for (let t = 0; t < 600 && placed < 6; t++) {
+  // Spread the cabins: one per quarter of the map (2 columns × 2 rows; map v2 had room for 6 on
+  // 3 × 2, map v3 is half its area).
+  const region = (x: number, y: number) => (x < ctx.width / 2 ? 0 : 1) + (y < ctx.height / 2 ? 0 : 2);
+  for (let t = 0; t < 600 && placed < 4; t++) {
     const [x, y] = pointIn(rng, area);
     if (ctx.terrain.kindAt(x, y) !== TERRAIN.FOREST) continue;
     if (ctx.zones.some((zz) => x > zz.rect.x - 900 && x < zz.rect.x + zz.rect.w + 900 && y > zz.rect.y - 900 && y < zz.rect.y + zz.rect.h + 900)) continue;
@@ -556,9 +563,9 @@ function millbrook(ctx: GenCtx): void {
   streetRow(ctx, rng, z, ne, 2, 1, firsts[1]!);
   streetRow(ctx, rng, z, sw, 0, -1, firsts[2]!);
   streetRow(ctx, rng, z, se, 0, 1, firsts[3]!);
-  // Back lots: houses behind the shops, wooden yard fences, sheds.
+  // Back lots: a house behind the shops (two on map v2's bigger quadrants), wooden yard fences, sheds.
   for (const q of [nw, ne, sw, se]) {
-    for (let i = 0; i < 2; i++) ctx.scatterBuilding(rng, chance(rng, 0.5) ? "houseM" : "houseS", z.id, q, 30, 64);
+    ctx.scatterBuilding(rng, chance(rng, 0.5) ? "houseM" : "houseS", z.id, q, 30, 64);
     if (chance(rng, 0.5)) ctx.scatterBuilding(rng, "shed", z.id, q, 20, 64);
     clutter(ctx, rng, q, { crates: 2, barrels: 2, decals: 3, decal: "dirt" });
     scatter(rng, q, 2, (x, y) => tree(ctx, x, y, ri(rng, 26, 34), 56), 6);
@@ -575,58 +582,7 @@ function millbrook(ctx: GenCtx): void {
   streetLamps(ctx, hw, 256, z.rect, 520);
   streetLamps(ctx, ns, 160, z.rect, 520);
   decor(ctx, X + gapV - 64, Y - gapH + 64, "board", 0);
-  outdoorContainers(ctx, rng, grow(z.rect, -128), 3, z.tier, z.id);
-}
-
-// ───────────────────────── Pump Station: fenced water works (map v2)
-
-function pumpworks(ctx: GenCtx): void {
-  const z = ctx.zone("pumpworks");
-  const rng = ctx.rng("poi:pumpworks");
-  const area = inner(z, 176);
-  ctx.scatterBuilding(rng, "warehouse", z.id, area, 60);
-  ctx.scatterBuilding(rng, "office", z.id, area, 40);
-  ctx.scatterBuilding(rng, "garage", z.id, area, 40);
-  // Water tanks (big ALL circles drawn as silos) with lanes between them.
-  let tanks = 0;
-  for (let t = 0; t < 60 && tanks < 3; t++) {
-    const [x, y] = pointIn(rng, grow(area, -160));
-    if (!ctx.free({ x: x - 150, y: y - 150, w: 300, h: 300 }, 72)) continue;
-    ctx.circle(x, y, 140, ALL, "silo", 150);
-    tanks++;
-  }
-  scatter(rng, area, 2, (x, y) => shipContainer(ctx, x, y, chance(rng, 0.5), 96));
-  clutter(ctx, rng, area, { crates: 4, barrels: 5, decals: 6, decal: "oil" });
-  outdoorContainers(ctx, rng, area, 4, z.tier, z.id);
-  // Corrugated perimeter 32 px inside the zone; the service road makes its own gate, plus a back gap.
-  const { x, y, w, h } = z.rect;
-  const m = 32, style = FENCE_STYLE[z.kind];
-  fenceLine(ctx, x + m, y + m, x + w - m, y + m, [], style);
-  fenceLine(ctx, x + m, y + h - m, x + w - m, y + h - m, [[Math.floor(w / 2) - 120, 240]], style);
-  fenceLine(ctx, x + m, y + m + 40, x + m, y + h - m - 40, [[Math.floor(h / 2) - 120, 240]], style);
-  fenceLine(ctx, x + w - m, y + m + 40, x + w - m, y + h - m - 40, [], style);
-  streetLamps(ctx, ctx.road("pump").pts, 160, z.rect, 600);
-  ctx.ambient.push({ x: Math.round(x + w / 2), y: Math.round(y + h / 2), r: 900, k: "generator" });
-}
-
-// ───────────────────────── Ranger Station (map v2)
-
-function ranger(ctx: GenCtx): void {
-  const z = ctx.zone("ranger");
-  const rng = ctx.rng("poi:ranger");
-  const area = inner(z, 144);
-  ctx.scatterBuilding(rng, "houseS", z.id, area, 40);
-  ctx.scatterBuilding(rng, "shed", z.id, area, 40);
-  for (let t = 0; t < 30; t++) {
-    const [tx, ty] = pointIn(rng, area);
-    if (!ctx.free({ x: tx, y: ty, w: 128, h: 128 }, 48)) continue;
-    ctx.rect(tx, ty, 128, 128, ALL, "watchtower");
-    break;
-  }
-  scatter(rng, area, 4, (x, y) => logpile(ctx, x, y, chance(rng, 0.5), 56));
-  clutter(ctx, rng, area, { crates: 2, barrels: 1, decals: 3, decal: "dirt" });
-  scatter(rng, area, 1, (x, y) => decor(ctx, x, y, "board", 0), 10);
-  outdoorContainers(ctx, rng, area, 3, z.tier, z.id);
+  outdoorContainers(ctx, rng, grow(z.rect, -128), 2, z.tier, z.id); // map v2: 3
 }
 
 // ───────────────────────── Relay Hill: small walled T3 post (map v2)
@@ -670,35 +626,6 @@ function relay(ctx: GenCtx): void {
   clutter(ctx, rng, area, { crates: 4, barrels: 3, decals: 4, decal: "debris", military: true });
   outdoorContainers(ctx, rng, area, 2, z.tier, z.id);
   ctx.ambient.push({ x: Math.round(zx + zw / 2), y: Math.round(zy + zh / 2), r: 800, k: "generator" });
-}
-
-// ───────────────────────── Truck Stop (map v2)
-
-function truckstop(ctx: GenCtx): void {
-  const z = ctx.zone("truckstop");
-  const rng = ctx.rng("poi:truckstop");
-  const hw = ctx.road("highway").pts;
-  const roadY = Math.round(polyYAtX(hw, z.rect.x + z.rect.w / 2));
-  const area = inner(z, 128);
-  const north: Rect = { x: area.x, y: area.y, w: area.w, h: roadY - 200 - area.y };
-  const south: Rect = { x: area.x, y: roadY + 200, w: area.w, h: area.y + area.h - roadY - 200 };
-  ctx.scatterBuilding(rng, "diner", z.id, north, 50, 64);
-  ctx.scatterBuilding(rng, "garage", z.id, south, 50, 64);
-  // Pump islands on the forecourt, trucks and a trailer on the lot.
-  for (let i = 0; i < 2; i++) {
-    for (let t = 0; t < 30; t++) {
-      const [x, y] = pointIn(rng, south);
-      if (!ctx.free({ x: x - 40, y: y - 120, w: 80, h: 240 }, 48)) continue;
-      barrel(ctx, x, y - 64, 0);
-      barrel(ctx, x, y + 64, 0);
-      break;
-    }
-  }
-  scatter(rng, south, 2, (x, y) => car(ctx, x, y, chance(rng, 0.5), false, 56, 2));
-  scatter(rng, north, 1, (x, y) => shipContainer(ctx, x, y, false, 96));
-  clutter(ctx, rng, area, { crates: 2, barrels: 2, decals: 5, decal: "oil" });
-  streetLamps(ctx, hw, 256, z.rect, 480);
-  outdoorContainers(ctx, rng, area, 3, z.tier, z.id);
 }
 
 // ───────────────────────── sign posts where roads enter a place (map v2 decor)

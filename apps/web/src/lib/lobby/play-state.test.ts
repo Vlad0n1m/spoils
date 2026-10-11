@@ -10,11 +10,13 @@ import {
   SETTLE_GRACE_MS,
   classifyJoinFailure,
   derivePlayState,
+  guestStartFailure,
   playAction,
   riskLine,
   type PlayInput,
   type PlayState,
 } from "./play-state";
+import type { WorldJoinErrorBody } from "./api-types";
 
 const K = 650_000;
 const C = worldCycleOf(K);
@@ -167,11 +169,23 @@ describe("derivePlayState", () => {
     assert.equal(late.kind === "error" && late.fix, undefined);
   });
 
-  it("an error never hides loading, joining or signed_out", () => {
+  it("an error never hides loading or joining", () => {
     const error = { message: "boom", fix: "retry" as const };
     assert.equal(kind(derivePlayState(input({ local: { joining: true, error } }))), "joining");
     assert.equal(kind(derivePlayState(input({ session: { loading: true, kind: "user" }, local: { error } }))), "loading");
-    assert.equal(kind(derivePlayState(input({ session: { loading: false, kind: "anon" }, local: { error } }))), "signed_out");
+  });
+
+  it("signed out: a failed guest start or an expired session shows its bubble over PLAY", () => {
+    const error = { message: "Too many new guests", fix: "retry" as const };
+    const s = derivePlayState(input({ session: { loading: false, kind: "anon" }, me: null, stash: null, local: { error } }));
+    assert.equal(s.kind, "error");
+    assert.equal(s.kind === "error" && s.base.kind, "signed_out");
+    assert.equal(playAction(s), "signin");
+  });
+
+  it("one-tap guest play: DROPPING IN… while the guest session starts (no session yet)", () => {
+    const s = derivePlayState(input({ session: { loading: false, kind: "anon" }, me: null, stash: null, local: { joining: true } }));
+    assert.deepEqual(s, { kind: "joining" });
   });
 
   it("riskLine wording", () => {
@@ -224,7 +238,7 @@ describe("classifyJoinFailure", () => {
       assert.deepEqual(f, { kind: "error", error: { message: `msg ${code}`, fix: "inventory" } }, code);
     }
     const auth = classifyJoinFailure(401, { error: "unauthenticated", message: "Sign in first.", serverTime: T });
-    assert.deepEqual(auth, { kind: "error", error: { message: "Sign in first.", fix: "signin" } });
+    assert.deepEqual(auth, { kind: "error", error: { message: "Your session expired. Sign in again or play as a guest.", fix: "signin" } });
     const conflict = classifyJoinFailure(409, { error: "conflict", message: "busy", serverTime: T });
     assert.equal(conflict.kind === "error" && conflict.error.fix, "retry");
     const crash = classifyJoinFailure(500, null);
@@ -235,5 +249,44 @@ describe("classifyJoinFailure", () => {
   it("entry_limit is a plain message (nothing to fix until the next map)", () => {
     const f = classifyJoinFailure(409, { error: "entry_limit", message: "4 times", serverTime: T });
     assert.deepEqual(f, { kind: "error", error: { message: "4 times" } });
+  });
+  it("every other refusal gets player words and a next action, never a bare code or HTTP status", () => {
+    const cases: Array<[number, Partial<WorldJoinErrorBody> | null, RegExp, string]> = [
+      [403, { error: "guest_play_disabled", message: "", serverTime: T }, /Guest play is off/, "signin"],
+      [409, { error: "not_on_map", message: "Your raider is no longer on the map.", serverTime: T }, /Drop in again/, "retry"],
+      [400, { error: "bad_body", message: "Loadout data is malformed.", serverTime: T }, /Reload the page/, "reload"],
+      [403, { error: "cross_site" as never, message: "", serverTime: T }, /blocked the request/, "reload"],
+      [429, null, /Too many tries/, "retry"],
+      [502, null, /restarting/, "retry"],
+      [0, null, /Couldn't reach the server/, "retry"],
+      [418, null, /^Couldn't drop in\. Try again\.$/, "retry"],
+      [409, { error: "weird_failure" as never, message: "", serverTime: T }, /^Couldn't drop in\. Try again\.$/, "retry"],
+    ];
+    for (const [status, body, text, fix] of cases) {
+      const f = classifyJoinFailure(status, body);
+      assert.equal(f.kind, "error", String(status));
+      if (f.kind !== "error") continue;
+      assert.match(f.error.message, text, String(status));
+      assert.doesNotMatch(f.error.message, /^[a-z_]+$/);
+      assert.doesNotMatch(f.error.message, /\d{3}|weird_failure/, "no raw status or code");
+      assert.equal(f.error.fix, fix, String(status));
+    }
+    const full = classifyJoinFailure(503, { error: "world_full" as never, message: "", serverTime: T });
+    assert.match(full.kind === "retry" ? full.message : "", /map is full/);
+  });
+});
+
+describe("guestStartFailure", () => {
+  it("the throttle names the wait; other refusals say what to do", () => {
+    assert.deepEqual(guestStartFailure(429, "rate_limited", 42), {
+      message: "Too many new guests from your network. Try again in 42 s, or sign in.",
+      fix: "retry",
+    });
+    assert.match(guestStartFailure(429, undefined).message, /in a minute/);
+    assert.deepEqual(guestStartFailure(403, "guest_play_disabled").fix, "signin");
+    assert.deepEqual(guestStartFailure(403, "cross_site").fix, "reload");
+    assert.match(guestStartFailure(0, undefined).message, /Check your connection/);
+    assert.match(guestStartFailure(503, "busy").message, /restarting/);
+    assert.equal(guestStartFailure(400, "bad_body").fix, "retry");
   });
 });

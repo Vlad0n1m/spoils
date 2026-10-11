@@ -220,6 +220,7 @@ describe("iDos client origin (the static client on the Title host)", () => {
     assert.equal(h["Access-Control-Allow-Origin"], client[0]);
     assert.match(h["Access-Control-Allow-Headers"]!, /Authorization/);
     assert.equal("Access-Control-Allow-Credentials" in h, false);
+    assert.equal(h["Access-Control-Expose-Headers"], "Retry-After", "a 429's wait is readable cross-origin");
     assert.equal(shellCorsHeaders("https://other.example", client), null);
     assert.equal(shellCorsHeaders(null, client), null);
   });

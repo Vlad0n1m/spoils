@@ -52,8 +52,9 @@ function fungibleDigest(roll: (seed: number, i: number, c: ContainerSpot) => Ret
 
 test("ALPHA_LOOT off keeps the v4 container rolls (golden digest; LOOT_TRIM × 0.9 fill since 2026-10); on, ≈ 35 % of containers stay empty", () => {
   const v4 = fungibleDigest((s, i, c) => rollContainerFungibles(s, i, c));
-  // "813938d9" / empty 0.538 before LOOT_TRIM (the pure v4 rolls); the same draws with fill × 0.9.
-  assert.equal(v4.digest, "f2c1749f", "v4 fungibles unchanged");
+  // "813938d9" / empty 0.538 before LOOT_TRIM (the pure v4 rolls); the same draws with fill × 0.9:
+  // "f2c1749f" on map v2, "3ddd4e97" on map v3 (the digest runs over the map's containers).
+  assert.equal(v4.digest, "3ddd4e97", "v4 fungibles unchanged");
   assert.ok(Math.abs(v4.empty - (1 - LOOT_TRIM.DROP_MULT * (1 - 0.538))) < 0.01, `v4 empty share ${v4.empty.toFixed(3)}`);
   assert.equal(fungibleDigest((s, i, c) => rollContainerFungibles(s, i, c, { alpha: false })).digest, v4.digest);
   // Alpha: a container is empty when it rolls no fungible and no alpha unique.

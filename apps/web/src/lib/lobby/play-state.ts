@@ -24,7 +24,11 @@ export type PlayState =
   | { kind: "gear_in_raid"; settlesAtLocal: string }
   | { kind: "error"; base: Exclude<PlayState, { kind: "error" }>; message: string; fix?: PlayFix };
 
-export type PlayFix = "inventory" | "retry" | "signin";
+/**
+ * The bubble's next action: Fix loadout, Try again, Sign in (the sign-in sheet: guest, sign in,
+ * register) or Reload (the page is out of date or the browser blocked the request).
+ */
+export type PlayFix = "inventory" | "retry" | "signin" | "reload";
 export interface PlayError {
   message: string;
   fix?: PlayFix;
@@ -81,8 +85,9 @@ export function riskLine(kind: SessionKind, atRisk: number): string {
 
 function baseState(i: PlayInput): Exclude<PlayState, { kind: "error" }> {
   if (i.session.loading) return LOADING;
-  if (i.session.kind === "anon") return { kind: "signed_out" };
+  // Before the session check: one-tap guest play starts the guest session inside the join.
   if (i.local.joining) return { kind: "joining" };
+  if (i.session.kind === "anon") return { kind: "signed_out" };
   if (i.me === undefined) return LOADING;
   if (i.session.kind === "user" && !i.stash?.loaded) return LOADING;
 
@@ -111,11 +116,14 @@ function baseState(i: PlayInput): Exclude<PlayState, { kind: "error" }> {
   return { kind: "ready", sub: risk, tone: "lime" };
 }
 
-/** PLAY state at `i.now`. A join error wraps whatever the button would show otherwise. */
+/**
+ * PLAY state at `i.now`. A join error wraps whatever the button would show otherwise, signed out
+ * too (a failed one-tap guest start, an expired session).
+ */
 export function derivePlayState(i: PlayInput): PlayState {
   const base = baseState(i);
   const err = i.local.error;
-  if (!err || base.kind === "loading" || base.kind === "joining" || base.kind === "signed_out") return base;
+  if (!err || base.kind === "loading" || base.kind === "joining") return base;
   return { kind: "error", base, message: err.message, ...(err.fix ? { fix: err.fix } : {}) };
 }
 
@@ -164,19 +172,34 @@ export type JoinFailure =
   | { kind: "in_raid"; settlesAt: number | null }
   | { kind: "error"; error: PlayError };
 
+const NO_NETWORK = "Couldn't reach the server. Check your connection and try again.";
+const RESTARTING = "The server is restarting. Try again in a few seconds.";
+const BLOCKED = "Your browser blocked the request. Reload the page and try again.";
+
+/**
+ * Every refusal in player words with a next action (FTUE 11.10): the API's own sentence where it has
+ * one, else ours; a raw code or HTTP status never reaches the bubble (play-controller logs it).
+ */
 export function classifyJoinFailure(status: number, body: Partial<WorldJoinErrorBody> | null): JoinFailure {
   const code: string = typeof body?.error === "string" ? body.error : "";
   const message = typeof body?.message === "string" && body.message ? body.message : "";
   if (status === 401 || code === "unauthenticated" || code === "no_user") {
-    return { kind: "error", error: { message: message || "Your session expired — sign in again.", fix: "signin" } };
+    return { kind: "error", error: { message: "Your session expired. Sign in again or play as a guest.", fix: "signin" } };
+  }
+  if (code === "guest_play_disabled") {
+    return { kind: "error", error: { message: "Guest play is off right now. Sign in or register to drop in.", fix: "signin" } };
   }
   if (code === "entry_closed") return { kind: "closed" };
   if (code === "world_starting" || code === "world_full") {
     const after = typeof body?.retryInMs === "number" && body.retryInMs > 0 ? Math.min(body.retryInMs, 15_000) : 3_000;
-    return { kind: "retry", afterMs: after, message: message || "The map is starting up. Try again in a few seconds." };
+    const fallback = code === "world_full" ? "The map is full right now. Try again in a moment." : "The map is starting up. Try again in a few seconds.";
+    return { kind: "retry", afterMs: after, message: message || fallback };
   }
   if (code === "in_raid") {
     return { kind: "in_raid", settlesAt: typeof body?.settlesAt === "number" ? body.settlesAt : null };
+  }
+  if (code === "not_on_map") {
+    return { kind: "error", error: { message: "Your raider is no longer on the map. Drop in again.", fix: "retry" } };
   }
   if (code === "entry_limit") {
     return { kind: "error", error: { message: message || "You've dropped into this map too many times. The next map opens soon." } };
@@ -187,8 +210,28 @@ export function classifyJoinFailure(status: number, body: Partial<WorldJoinError
   if (code === "conflict") {
     return { kind: "error", error: { message: message || "Your loadout is being locked in another tab.", fix: "retry" } };
   }
-  if (status === 0) {
-    return { kind: "error", error: { message: "Couldn't reach the server. Check your connection.", fix: "retry" } };
+  if (code === "bad_body") {
+    return { kind: "error", error: { message: "Your loadout didn't load right. Reload the page and try again.", fix: "reload" } };
   }
-  return { kind: "error", error: { message: message || `Couldn't drop in (HTTP ${status}).`, fix: "retry" } };
+  if (code === "cross_site" || code === "unsupported_media_type") return { kind: "error", error: { message: BLOCKED, fix: "reload" } };
+  if (status === 0) return { kind: "error", error: { message: NO_NETWORK, fix: "retry" } };
+  if (status === 429) return { kind: "error", error: { message: "Too many tries in a row. Wait a few seconds and try again.", fix: "retry" } };
+  if (status >= 500) return { kind: "error", error: { message: message || RESTARTING, fix: "retry" } };
+  return { kind: "error", error: { message: message || "Couldn't drop in. Try again.", fix: "retry" } };
+}
+
+/**
+ * POST /api/auth/guest refused (one-tap guest play: PLAY → Play as guest) → the PLAY bubble.
+ * `retryAfterSec` = the 429's Retry-After.
+ */
+export function guestStartFailure(status: number, code: string | undefined, retryAfterSec?: number): PlayError {
+  if (status === 429 || code === "rate_limited") {
+    const wait = retryAfterSec && retryAfterSec > 0 ? `in ${retryAfterSec} s` : "in a minute";
+    return { message: `Too many new guests from your network. Try again ${wait}, or sign in.`, fix: "retry" };
+  }
+  if (code === "guest_play_disabled") return { message: "Guest play is off right now. Sign in or register to drop in.", fix: "signin" };
+  if (code === "cross_site" || code === "unsupported_media_type") return { message: BLOCKED, fix: "reload" };
+  if (status === 0) return { message: NO_NETWORK, fix: "retry" };
+  if (status >= 500) return { message: RESTARTING, fix: "retry" };
+  return { message: "Couldn't start a guest raid. Try again.", fix: "retry" };
 }

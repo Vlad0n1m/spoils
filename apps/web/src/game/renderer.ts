@@ -90,7 +90,7 @@ import { ANIM } from "./char-anim";
 import { FogOfWar, PLAYER_PAD, entityVisibility, fadeToward, fogLook, fogRange, type FogEye, type FogLook } from "./fog";
 import { buildHud, extractAllowed, personalExtractStatus, stickyCounts, type PlayerCounts } from "./hud";
 import { EXPIRE_FADE_TAU_MS, expiryBlink, expiryFading } from "./expiry";
-import { InputController, sampleAim, type GrenadeAim } from "./input";
+import { InputController, sampleAim, type GrenadeAim, type TouchAim } from "./input";
 import { GRENADE_TAP_FRAC, grenadeFracFor } from "./grenades";
 import { PerfOverlay, TouchControls, hudReservedRects, shouldUseTouch } from "./touch-controls";
 import { setHudCommands } from "./hud-commands";
@@ -98,7 +98,7 @@ import { TouchCrosshair, releaseCanvasCursor, setCanvasCrosshair, touchAimLean, 
 import { Minimap, type MinimapExtract } from "./minimap";
 import { safeInsets } from "./safe-area";
 import { PartyTracker, type PartyMateView } from "./party";
-import { autoFireTarget, isPartyMate, type AutoFireCandidate } from "./auto-fire";
+import { AimAssist, isPartyMate, type AimAssistCandidate } from "./auto-fire";
 import { canStartHeal, decayFactor, inputCancelsHeal, moveFnFor, Predictor, readServerMove } from "./prediction";
 import { DelayQueue, shotCentre } from "./shots";
 import type { CameraView, GameContext, GameLayers, GameSystem, SystemCommand } from "./systems";
@@ -109,6 +109,7 @@ import { KnownEmpty } from "./known-empty";
 import { WorldView, type ViewRect } from "./world";
 import { EMPTY_TALLY, bossKindOfLabel, corpseNpcRole, npcDisplayName, npcRoleName, tallyKill, type KillTally, type NpcRoleName } from "./npc-labels";
 import { getGameAudio } from "./audio/game-audio";
+import { emptyEnvSource, rememberEnvSource, sameEnvSource } from "./audio/ambience";
 import { OwnShotPredictor, predictedAngles } from "./own-shot";
 import { clearTouchLook, feedAimPointer, getCameraRig, reducedMotion, setTouchLook, setTouchSticksActive } from "./camera";
 import { SPRITE_RECOIL_PX } from "./combat-fx";
@@ -124,6 +125,9 @@ const VIEW_H = 900;
 const MAX_RESOLUTION = 1.5;
 /** Remote players are drawn this far in the past (two patches) so there is always a pair to interpolate. */
 const INTERP_DELAY_MS = 2 * SERVER_TICK_MS;
+/** Phones' aim assist lead: drawn velocity over this window (ms); faster than ASSIST_MAX_SPEED (px/s) = a jump, no lead. */
+const ASSIST_VEL_MS = 100;
+const ASSIST_MAX_SPEED = 700;
 /** Corrections larger than this snap instead of gliding (spawn, teleport, long desync). */
 const SNAP_DIST = 96;
 /** Time constant for gliding away small prediction errors. */
@@ -185,7 +189,15 @@ class FallbackWorld {
   }
 }
 
-type StaticWorld = { ground: Container; canopy: Container; update(view: ViewRect, self: { x: number; y: number } | null, dtMs?: number): void; destroy(): void; warmup?(x: number, y: number): void };
+type StaticWorld = {
+  ground: Container;
+  canopy: Container;
+  update(view: ViewRect, self: { x: number; y: number } | null, dtMs?: number): void;
+  destroy(): void;
+  warmup?(x: number, y: number): void;
+  /** The live canopy (WorldView): the renderer feeds it the wind for the sway. */
+  canopyLayer?: { wind: number };
+};
 
 const NO_SYSTEMS: readonly GameSystem[] = [];
 
@@ -241,6 +253,11 @@ export class GameRenderer implements GameRendererApi {
   /** Phones (touch-controls.ts): sticks + buttons, the aim-stick reticle; ?perf=1 overlay. */
   private touch: TouchControls | null = null;
   private touchCrosshair: TouchCrosshair | null = null;
+  /** Phones: aim assist of the held aim stick (auto-fire.ts) and the candidate buffer it reads. */
+  private aimAssist: AimAssist | null = null;
+  private readonly assistBuf: AimAssistCandidate[] = [];
+  /** Its last result for the crosshair: auto-fire on, and where the locked target is drawn (NaN = none). */
+  private readonly assistMark = { fire: false, x: Number.NaN, y: Number.NaN };
   private perf: PerfOverlay | null = null;
   /** Desktop crosshair cursor currently on the canvas (null = not set yet). */
   private cursorCrosshair: boolean | null = null;
@@ -310,7 +327,7 @@ export class GameRenderer implements GameRendererApi {
 
   // Environment (deterministic from the state: no per-tick sync).
   private envCfg: EnvConfig | null = null;
-  private envKey = "";
+  private readonly envSrc = emptyEnvSource();
   private env: EnvSample | null = null;
   private look: FogLook = fogLook(null);
   private eye: FogEye | null = null;
@@ -490,8 +507,10 @@ export class GameRenderer implements GameRendererApi {
       this.touch.attach();
       // Fingers now belong to the sticks: finger events on the canvas no longer aim or fire.
       this.input.setTouchSticks(true);
-      // The aim stick only aims; the trigger pulls itself while the aim line is on an enemy.
-      this.input.setTouchAutoFire((angle) => this.autoFireLock(angle) !== null);
+      // The aim stick aims (pulled toward an enemy near its line); the trigger pulls itself while
+      // the aim line is on an enemy.
+      this.aimAssist = new AimAssist();
+      this.input.setTouchAutoFire((stick) => this.resolveTouchAim(stick));
       setTouchSticksActive(true);
       setHudCommands({ selectSlot: (slot) => this.switchSlot(slot === 1 ? "w2" : "w1") });
       // Screen layer, above the fog; added before the systems so the full map covers it.
@@ -551,6 +570,7 @@ export class GameRenderer implements GameRendererApi {
     this.perf = null;
     this.touchCrosshair?.destroy();
     this.touchCrosshair = null;
+    this.aimAssist = null;
     this.input?.detach();
     this.input = null;
 
@@ -1859,9 +1879,9 @@ export class GameRenderer implements GameRendererApi {
   private updateEnv(state: BattleState, clock: number) {
     const map = this.mapData;
     if (!map) return;
-    const key = `${state.envSeed}|${state.todStartMin}|${state.durationMs}|${state.weatherOverride}`;
-    if (key !== this.envKey) {
-      this.envKey = key;
+    // The env fields are immutable per match: compare them in place (no per-frame string key).
+    if (!this.envCfg || !sameEnvSource(this.envSrc, state, map)) {
+      rememberEnvSource(this.envSrc, state, map);
       this.envCfg = envConfigOf(
         { envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride },
         map,
@@ -1871,6 +1891,8 @@ export class GameRenderer implements GameRendererApi {
     try {
       this.env = sampleEnv(this.envCfg, clock);
       this.look = fogLook(this.env);
+      // Crowns and bushes sway with the raid's wind (canopy.ts).
+      if (this.worldView?.canopyLayer) this.worldView.canopyLayer.wind = this.env.wind;
     } catch {
       this.env = null;
       this.look = fogLook(null);
@@ -1984,8 +2006,16 @@ export class GameRenderer implements GameRendererApi {
     const sx = self ? w / 2 + (self.x - this.camX) * this.zoom : w / 2;
     const sy = self ? h / 2 + (self.y - this.camY) * this.zoom : h / 2;
     const dist = touchCrosshairDistance(rangeWorld, this.zoom, sx, sy, this.aim, w, h, hud.bottom);
-    // Red while the aim line is on an enemy (what auto-fire shoots at).
-    ch.update(dt, aiming, sx, sy, this.aim, dist, aiming && this.autoFireLock(this.aim) !== null);
+    // A released stick starts the next aim without a pull or a lock.
+    const m = this.assistMark;
+    if (!aiming) {
+      this.aimAssist?.reset();
+      this.clearAssistMark();
+    }
+    // Red while the aim line is on an enemy (what auto-fire shoots at); brackets on the target the
+    // aim is pulled toward.
+    const lock = Number.isFinite(m.x) ? { x: w / 2 + (m.x - this.camX) * this.zoom, y: h / 2 + (m.y - this.camY) * this.zoom } : null;
+    ch.update(dt, aiming, sx, sy, this.aim, dist, m.fire, lock);
     if (facing) feedAimPointer(sx + Math.cos(this.aim) * dist, sy + Math.sin(this.aim) * dist);
     if (aiming && this.zoom > 0) {
       touchAimLean(rangeWorld, this.zoom, this.aim, w, h, hud.top, hud.bottom, this.leanOut);
@@ -2008,33 +2038,69 @@ export class GameRenderer implements GameRendererApi {
   }
 
   /**
-   * Phones: the enemy the aim line along `angle` is on (auto-fire.ts), from the predicted position
-   * (what the next input moves from) with the active weapon's range, over the entities the client
-   * draws right now (faded in by the fog). Null = do not fire.
+   * Phones: the held aim stick → the aim sent and the auto-fire trigger (auto-fire.ts AimAssist),
+   * from the predicted position (what the next input moves from) with the active weapon, over the
+   * entities the client draws right now (faded in by the fog). No weapon / dead: the bare stick.
    */
-  private autoFireLock(angle: number): AutoFireCandidate | null {
+  private resolveTouchAim(stick: number): TouchAim {
+    const assist = this.aimAssist;
     const me = this.me();
+    // The weapon in hand as predicted on the tap (a switch shows before the server confirms it).
     const ownW = this.ownWeapon(me);
-    if (!me?.alive || !(ownW in WEAPONS)) return null;
-    const range = WEAPONS[ownW as WeaponId].range;
     const p = this.predictor;
     const o = p?.isInitialized ? { x: p.x, y: p.y } : this.selfRender;
-    if (!o) return null;
-    const out: AutoFireCandidate[] = [];
+    if (!assist || !me?.alive || !(ownW in WEAPONS) || !o) {
+      this.clearAssistMark();
+      return { aim: stick, fire: false };
+    }
+    const def = WEAPONS[ownW as WeaponId];
+    // The drawn enemies lag the server by the interpolation delay; the input reaches it a round trip later.
+    const shooter = { x: o.x, y: o.y, range: def.range, bulletSpeed: def.bulletSpeed, lagMs: INTERP_DELAY_MS + (this.pingMs ?? 0) };
+    const r = assist.step(performance.now(), stick, this.idx, shooter, this.assistCandidates());
+    const m = this.assistMark;
+    m.fire = r.fire;
+    m.x = r.target ? r.target.x : Number.NaN;
+    m.y = r.target ? r.target.y : Number.NaN;
+    return { aim: r.angle, fire: r.fire };
+  }
+
+  private clearAssistMark(): void {
+    const m = this.assistMark;
+    m.fire = false;
+    m.x = m.y = Number.NaN;
+  }
+
+  /**
+   * Everyone but the local player as the aim assist sees them: where they are drawn, faded in or
+   * not, party mate or not, NPC or not, and their drawn velocity over the last ASSIST_VEL_MS (for
+   * the lead; 0 across a teleport). Reuses one buffer.
+   */
+  private assistCandidates(): readonly AimAssistCandidate[] {
+    const out = this.assistBuf;
+    const renderT = performance.now() - INTERP_DELAY_MS;
+    let n = 0;
     for (const [id, e] of this.players) {
       if (id === this.selfId) continue;
       const v = e.view;
       const pl = e.state;
-      out.push({
-        id,
-        x: v.x,
-        y: v.y,
-        alive: pl.alive && !e.removing,
-        visible: v.alpha > 0.5,
-        mate: isPartyMate(id, v.x, v.y, pl.role ?? 0, this.mateIds, this.partyNow),
-      });
+      const c = (out[n++] ??= { id: "", x: 0, y: 0, alive: false, visible: false, mate: false, npc: false, vx: 0, vy: 0 });
+      c.id = id;
+      c.x = v.x;
+      c.y = v.y;
+      c.alive = pl.alive && !e.removing;
+      c.visible = v.alpha > 0.5;
+      c.mate = isPartyMate(id, v.x, v.y, pl.role ?? 0, this.mateIds, this.partyNow);
+      c.npc = (pl.role ?? 0) !== 0;
+      const a = v.buffer.sample(renderT - ASSIST_VEL_MS);
+      const b = v.buffer.sample(renderT);
+      const vx = a && b ? ((b.x - a.x) * 1000) / ASSIST_VEL_MS : 0;
+      const vy = a && b ? ((b.y - a.y) * 1000) / ASSIST_VEL_MS : 0;
+      const fast = vx * vx + vy * vy > ASSIST_MAX_SPEED * ASSIST_MAX_SPEED;
+      c.vx = fast ? 0 : vx;
+      c.vy = fast ? 0 : vy;
     }
-    return autoFireTarget(this.idx, o.x, o.y, angle, range, out);
+    out.length = n;
+    return out;
   }
 
   /** Forward a UI command to the first system that handles it. */

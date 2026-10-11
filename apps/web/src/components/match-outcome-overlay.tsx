@@ -5,14 +5,17 @@
  * coin tick per line), dog tags, broken items (lost to the pool) and items left in your body,
  * kills and time; on a death the recap card (who killed you and with what, OutcomeMsg.recap). Driven by S2C.OUTCOME (OutcomeMsg) and S2C.SETTLED (MatchSummaryMsg); the web
  * API's final credits (after applyExit: autosell mult, dog-tag repeat rule) can be passed later
- * through `finalCredits`, and the receipt re-totals itself.
+ * through `finalCredits`, and the receipt re-totals itself. The way on: "Play again" (the lobby's
+ * PLAY gate), "Back to lobby", and for a guest the register call (this raid's loot after an extract).
  */
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import clsx from "clsx";
 import { BREAK_CHANCE_ON_DEATH, XP, type MatchSummaryMsg, type OutcomeMsg, type SoldLine, type SpectateEndReason } from "@extract/shared";
 import { playUi } from "@/game/audio/ui-sounds";
 import { buildReceipt, fmtClock, xpLineText } from "@/lib/items-ui";
+import { REGISTER_HREF, guestRegisterCta } from "@/lib/raid-screen";
 import type { RoomExit } from "@/lib/room-exit";
 import { killedByLine, npcKillsLine, npcLabels, type KillTally } from "@/game/npc-labels";
 import { earlyExtract } from "@/game/hud";
@@ -58,6 +61,11 @@ export interface MatchOutcomeOverlayProps {
   onCoin?: () => void;
   onContinue: () => void;
   /**
+   * "Play again" next to "Back to lobby" on the result card: back to the menu, which presses PLAY
+   * (play-again.tsx). Missing = only "Back to lobby".
+   */
+  onPlayAgain?: () => void;
+  /**
    * Party mates still on the map that can be watched (server-checked, sim/spectate.ts), and why the
    * last watch ended. Null / no mates = no Spectate button.
    */
@@ -84,6 +92,7 @@ export function MatchOutcomeOverlay({
   enteredAtMs = 0,
   onCoin = defaultCoin,
   onContinue,
+  onPlayAgain,
   spectate = null,
   onWatchReplay,
 }: MatchOutcomeOverlayProps) {
@@ -134,6 +143,7 @@ export function MatchOutcomeOverlay({
                 enteredAtMs={enteredAtMs}
                 onCoin={onCoin}
                 onContinue={onContinue}
+                onPlayAgain={onPlayAgain}
                 spectate={spectate}
                 onWatchReplay={onWatchReplay}
               />
@@ -166,6 +176,7 @@ function ResultCard({
   enteredAtMs,
   onCoin,
   onContinue,
+  onPlayAgain,
   spectate,
   onWatchReplay,
 }: {
@@ -176,6 +187,7 @@ function ResultCard({
   enteredAtMs: number;
   onCoin: () => void;
   onContinue: () => void;
+  onPlayAgain?: () => void;
   spectate: SpectateOffer | null;
   onWatchReplay?: () => void;
 }) {
@@ -273,19 +285,16 @@ function ResultCard({
         <AfterRunActions spectate={spectate} onWatchReplay={outcome.exit === "dead" ? onWatchReplay : undefined} />
 
         {/* Always on screen: under the list in portrait, at the bottom of the left column in landscape. */}
-        <button
-          type="button"
-          onClick={onContinue}
-          className="toon-btn order-last mt-6 min-h-14 w-full shrink-0 text-xl tracking-wide land:order-none land:mt-auto short:min-h-12"
-        >
-          Back to lobby
-        </button>
+        <OutcomeActions onContinue={onContinue} onPlayAgain={onPlayAgain} />
         </div>
         <div className="scroll-fade mt-6 min-h-0 flex-1 space-y-5 overflow-y-auto py-1 land:mt-0 short:space-y-3">
+          {/* Guests: the register call heads the loot it promises to keep (and never squeezes the
+              left column, which has to fit a 390 px tall phone with the death recap). */}
+          {outcome.guest && <GuestRegister exit={outcome.exit} kept={receipt.kept.length} credits={receipt.total} />}
           {outcome.exit === "extract" && (
             <>
               <ItemStrip
-                title={outcome.guest ? "Brought out (not kept as guest)" : "To your stash"}
+                title={outcome.guest ? "Brought out — register to keep it" : "To your stash"}
                 items={receipt.kept}
                 tone={outcome.guest ? "dim" : "normal"}
                 empty="No gear this time — the basic gear never counts. Search bodies and crates for weapons and armor."
@@ -331,6 +340,60 @@ function ResultCard({
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * The way on from a result: "Back to lobby" beside "Play again" (yellow, like the lobby's PLAY; the
+ * menu presses PLAY for the player, play-again.tsx). Without onPlayAgain only "Back to lobby". No
+ * autofocus: a Space still held from a roll at the moment of death would press it.
+ */
+function OutcomeActions({ onContinue, onPlayAgain }: { onContinue: () => void; onPlayAgain?: () => void }) {
+  return (
+    <div className="order-last mt-6 flex shrink-0 gap-3 land:order-none land:mt-auto short:gap-2">
+      <button
+        type="button"
+        onClick={onContinue}
+        className={clsx(
+          "min-h-14 shrink-0 tracking-wide short:min-h-12",
+          onPlayAgain ? "toon-btn-ghost px-4 text-base" : "toon-btn w-full text-xl",
+        )}
+      >
+        Back to lobby
+      </button>
+      {onPlayAgain && (
+        <button
+          type="button"
+          onClick={onPlayAgain}
+          title="Drop in again: the same as PLAY in the lobby"
+          className="toon-btn min-h-14 min-w-0 flex-1 bg-[linear-gradient(180deg,#fff27a,#ffd91f_45%,#ffb800)] px-4 text-2xl tracking-wide short:min-h-12 short:text-xl"
+        >
+          Play again
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A guest's register call (lime, like the menu's Register): after an extract with something brought
+ * out it promises this raid's loot (the new account takes over the guest's last extraction),
+ * otherwise XP and keeping loot from now on (lib/raid-screen.ts guestRegisterCta).
+ */
+/** `kept`: what reaches the stash (junk sells at the exit); `credits`: what the junk sells for. */
+function GuestRegister({ exit, kept, credits }: { exit: OutcomeMsg["exit"]; kept: number; credits: number }) {
+  const cta = guestRegisterCta(exit, kept, credits);
+  return (
+    // replace: the register page takes the place of the raid screen's own Back entry
+    // (use-back-trap.ts), so Back from there lands in the lobby.
+    <Link
+      href={REGISTER_HREF}
+      replace
+      className="toon-btn !flex min-h-14 w-full flex-col gap-0.5 px-4 py-2 text-center short:min-h-12 short:py-1.5"
+    >
+      <span className="text-xl leading-tight tracking-wide short:text-lg">{cta.label}</span>
+      <span className="font-body text-xs font-bold leading-snug text-black/70">{cta.sub}</span>
+    </Link>
   );
 }
 
@@ -385,7 +448,7 @@ function AfterRunActions({ spectate, onWatchReplay }: { spectate: SpectateOffer 
 }
 
 function subtitle(o: OutcomeMsg): string {
-  if (o.exit === "extract") return o.guest ? "You made it out! Register to keep what you find." : "Everything you carried is yours to keep.";
+  if (o.exit === "extract") return o.guest ? "You made it out! Register now to keep what you brought out." : "Everything you carried is yours to keep.";
   if (o.exit === "dead") return o.killedBy ? killedByLine(o.killedBy) : "You died.";
   if (o.exit === "mia") return "You were still on the map when it wiped. Everything you carried is lost.";
   return "You were still on the map when the raid ended. Everything you carried is lost.";
@@ -393,13 +456,14 @@ function subtitle(o: OutcomeMsg): string {
 
 /**
  * XP of this exit (WORLD v6): granted by the web at settlement and re-sent in S2C.OUTCOME, so the
- * first outcome may come without it ("Counting XP…"). Guests earn none.
+ * first outcome may come without it ("Counting XP…"). Guests earn none (the register call heads the
+ * loot column, GuestRegister).
  */
 function XpBlock({ outcome, enteredAtMs }: { outcome: OutcomeMsg; enteredAtMs: number }) {
   if (outcome.guest) {
     return (
       <p className="font-body rounded-xl border-2 border-black/60 bg-black/30 px-3 py-2 text-sm leading-relaxed text-white/70">
-        Register to earn XP and levels from your raids.
+        Guests earn no XP or levels. Registered raiders get XP for kills, searches and extracts.
       </p>
     );
   }

@@ -631,6 +631,40 @@ describe("raid exit", () => {
     assert.equal(end.swept, 0);
     assert.equal((await item(gun)).state, "in_stash");
   });
+
+  test("first raid: uids listed in firstRaidFound become BOUND 'alpha' stash items (never on the market); guests keep nothing", async () => {
+    const u = await makeUser(db);
+    const { shard, e } = await enterNew(u);
+    const gun = randomUUID();
+    const pack = randomUUID();
+    const found = randomUUID();
+    const r = await applyExit(
+      db,
+      wExit(e, 2, {
+        extracted: [
+          { uid: gun, def: "smg", qty: 1, rarity: 1, dur: 100 },
+          { uid: pack, def: "backpack_1", qty: 1, rarity: 0, dur: 100 },
+          { uid: found, def: "rifle", qty: 1, rarity: 2, dur: 90 },
+        ],
+        firstRaidFound: [gun, pack],
+        alphaFound: [found],
+      }),
+    );
+    assert.equal(r.status, "applied");
+    assert.deepEqual(r.skipped, []);
+    for (const id of [gun, pack]) {
+      const it = await item(id);
+      assert.deepEqual([it.state, it.ownerId, it.origin, it.bound, it.lockRaids], ["in_stash", u, "alpha", true, 0], id);
+      assert.deepEqual((await events(id)).map((x) => x.reason), ["first_raid"]);
+    }
+    assert.equal((await item(found)).bound, false, "an alpha find of the same raid stays tradable");
+    // A guest's first-raid finds are not kept (a sign-up carries them: guest-carry.test.ts).
+    const eg = wEntry(shard.matchId, randomUUID());
+    await enterOk(eg);
+    const gGun = randomUUID();
+    await applyExit(db, wExit(eg, 2, { extracted: [{ uid: gGun, def: "rifle", qty: 1, rarity: 1, dur: 100 }], firstRaidFound: [gGun] }));
+    assert.equal(await itemCount(), 3);
+  });
 });
 
 describe("raid end and conservation", () => {

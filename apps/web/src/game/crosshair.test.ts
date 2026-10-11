@@ -4,7 +4,17 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CROSSHAIR_CURSOR_CLASS, TOUCH_CROSSHAIR, crosshairAlpha, rayToScreenEdge, releaseCanvasCursor, setCanvasCrosshair, touchCrosshairDistance } from "./crosshair";
+import {
+  CROSSHAIR_CURSOR_CLASS,
+  TOUCH_CROSSHAIR,
+  TouchCrosshair,
+  crosshairAlpha,
+  lockMarkScale,
+  rayToScreenEdge,
+  releaseCanvasCursor,
+  setCanvasCrosshair,
+  touchCrosshairDistance,
+} from "./crosshair";
 
 const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 
@@ -67,5 +77,37 @@ describe("releaseCanvasCursor", () => {
     assert.equal(cursorStyles.default, "");
     assert.equal(cursorStyles.pointer, "");
     assert.equal(canvas.style.cursor, "");
+  });
+});
+
+describe("aim assist target brackets", () => {
+  it("pop in large and settle on the target", () => {
+    assert.equal(lockMarkScale(0), TOUCH_CROSSHAIR.LOCK_POP_SCALE);
+    assert.equal(lockMarkScale(TOUCH_CROSSHAIR.LOCK_POP_MS), 1);
+    assert.equal(lockMarkScale(10_000), 1);
+    let prev = Infinity;
+    for (let t = 0; t <= TOUCH_CROSSHAIR.LOCK_POP_MS; t += 10) {
+      const k = lockMarkScale(t);
+      assert.ok(k <= prev && k >= 1, `shrinks monotonically (${t} ms)`);
+      prev = k;
+    }
+  });
+
+  it("sit on the locked target while the stick aims, dim until the line is on the body, gone without a lock", () => {
+    const ch = new TouchCrosshair();
+    const mark = ch.root.children[2]!;
+    ch.update(16, true, 400, 300, 0, 200, false, { x: 620, y: 310 });
+    assert.equal(mark.visible, true);
+    assert.deepEqual([mark.position.x, mark.position.y], [620, 310]);
+    assert.equal(mark.alpha, TOUCH_CROSSHAIR.LOCK_PULL_ALPHA, "pulling, not firing yet");
+    assert.ok(mark.scale.x > 1, "popping in");
+    ch.update(TOUCH_CROSSHAIR.LOCK_POP_MS, true, 400, 300, 0, 200, true, { x: 625, y: 310 });
+    assert.equal(mark.alpha, 1, "firing: full");
+    assert.equal(mark.scale.x, 1, "settled");
+    ch.update(16, true, 400, 300, 0, 200, false, null);
+    assert.equal(mark.visible, false, "no target");
+    ch.update(16, false, 400, 300, 0, 200, true, { x: 620, y: 310 });
+    assert.equal(mark.visible, false, "stick released");
+    ch.destroy();
   });
 });

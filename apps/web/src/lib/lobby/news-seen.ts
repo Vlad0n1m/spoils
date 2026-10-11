@@ -85,6 +85,11 @@ export function writeLastRaidSeen(entryId: string): void {
   storageSet("local", LAST_RAID_KEY, entryId);
 }
 
+/** Shows the last-raid card again (a guest's raid carried into their new account now pays CR and XP). */
+export function forgetLastRaidSeen(): void {
+  storageSet("local", LAST_RAID_KEY, null);
+}
+
 /** The cycle an armed PLAY waits for (session storage: a reload keeps it, closing the tab drops it). */
 export function readArmedCycle(): number | null {
   const raw = storageGet("session", ARMED_KEY);

@@ -7,6 +7,7 @@ import { useSession, type MeUser } from "@/lib/session-context";
 import { parseJsonResponse } from "@/lib/parse-json-response";
 import { authErrorMessage } from "@/lib/auth-error-messages";
 import { safeAuthRedirect } from "@/lib/safe-auth-redirect";
+import { forgetLastRaidSeen } from "@/lib/lobby/news-seen";
 import { Reveal } from "@/components/reveal";
 import { authInputClass, authLabelClass } from "@/components/auth-field-styles";
 import { BRAND } from "@/lib/brand";
@@ -48,8 +49,11 @@ export function RegisterForm() {
         status?: string;
         error?: string;
         user?: MeUser;
+        carried?: unknown;
       };
       if (data.status === "ok" && data.user) {
+        // A guest's last extraction moved into the account: its card shows again with the CR and XP.
+        if (data.carried) forgetLastRaidSeen();
         setUser(data.user);
         await refresh();
         router.replace(nextPath);
@@ -93,6 +97,7 @@ export function RegisterForm() {
           <p className="font-body mt-4 max-w-[52ch] text-base leading-relaxed text-white/65">
             Pick a nickname, secure password, and a real email. Your raider name is yours across raids.
           </p>
+          {user?.isGuest && <GuestCarryNote />}
           <AlphaNotice />
           <Link
             href="/auth/login"
@@ -169,6 +174,15 @@ export function RegisterForm() {
         </Reveal>
       </div>
     </div>
+  );
+}
+
+/** A guest's newest extraction moves into the account they sign up for (api/auth/register, lib/account/guest-carry.ts). */
+export function GuestCarryNote() {
+  return (
+    <p className="font-body mt-3 max-w-[52ch] text-sm font-semibold leading-relaxed text-zooa-lime/90">
+      Your last extraction as a guest (from the past 24 hours) comes with you: its loot, credits and XP.
+    </p>
   );
 }
 

@@ -10,6 +10,7 @@ import { fmtClockS } from "@/lib/lobby/world-clock";
 import { PRESENCE_LABEL, canInvite, inviteBlockReason, memberChip, secondsLeft, type ChipTone } from "@/lib/social/menu";
 import type { FriendDto, FriendsDto, PartyDto, PartyInviteDto, Presence } from "@/lib/social/types";
 import { playUi } from "@/game/audio/ui-sounds";
+import { onEnterKey } from "@/lib/enter-key";
 import { Paged } from "@/components/paged";
 import { LevelBadge } from "../level-badge";
 import { useParty, type ActResult } from "../party-context";
@@ -190,10 +191,9 @@ function FriendsTab({
   const [busy, setBusy] = useState(false);
   const inputId = useId();
 
-  const add = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const add = async () => {
     const n = nick.trim();
-    if (!n || busy) return;
+    if (n.length < 2 || busy) return;
     setBusy(true);
     const r = await run("friends", "request", { nickname: n });
     setBusy(false);
@@ -202,7 +202,8 @@ function FriendsTab({
 
   return (
     <>
-      <form onSubmit={add} className="flex shrink-0 gap-2">
+      {/* No <form>: the iDos frame drops form submits (lib/enter-key.ts). */}
+      <div className="flex shrink-0 gap-2">
         <label htmlFor={inputId} className="sr-only">
           Raider nickname
         </label>
@@ -210,6 +211,7 @@ function FriendsTab({
           id={inputId}
           value={nick}
           onChange={(e) => setNick(e.target.value)}
+          onKeyDown={onEnterKey(() => void add())}
           placeholder="Add a raider by nickname"
           autoComplete="off"
           autoCapitalize="off"
@@ -218,10 +220,10 @@ function FriendsTab({
           enterKeyHint="send"
           className="font-body min-h-12 min-w-0 flex-1 rounded-xl border-[3px] border-black bg-white px-3 text-base short:min-h-10 text-black placeholder:text-black/45 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70"
         />
-        <button type="submit" disabled={busy || nick.trim().length < 2} className={clsx(BTN_LIME, "min-h-12 px-4 text-base short:min-h-10")}>
+        <button type="button" onClick={() => void add()} disabled={busy || nick.trim().length < 2} className={clsx(BTN_LIME, "min-h-12 px-4 text-base short:min-h-10")}>
           Add
         </button>
-      </form>
+      </div>
 
       {requests > 0 && (
         <button type="button" onClick={onRequests} className={clsx(BTN_DARK, "w-full shrink-0 justify-between")}>

@@ -779,6 +779,65 @@ export const misc = {
       t += d + 0.02 + r() * 0.04;
     }
   },
+  /**
+   * Two or three crow caws, ~1.4 s: a raspy sawtooth through a nasal formant, pitch up then down,
+   * with a noise rasp on the same envelope. The soundscape plays it far off (lowpassed).
+   */
+  crow(c, out, r) {
+    const n = 2 + Math.floor(r() * 2);
+    const base = 330 + r() * 90;
+    let t = 0.02;
+    for (let i = 0; i < n; i++) {
+      const d = 0.2 + r() * 0.08;
+      const o = osc(c, "sawtooth", base, t, d + 0.02);
+      o.frequency.setValueAtTime(base * 0.9, t);
+      o.frequency.linearRampToValueAtTime(base * 1.15, t + d * 0.3);
+      o.frequency.linearRampToValueAtTime(base * 0.8, t + d);
+      const g = gain(c);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.6, t + 0.02);
+      g.gain.linearRampToValueAtTime(0.45, t + d * 0.7);
+      g.gain.linearRampToValueAtTime(0, t + d);
+      chain(o, softClip(c, 2.5), filt(c, "bandpass", 1300 + r() * 300, 2.5), g, out);
+      burst(c, out, r, t, { type: "bandpass", f: 1800, Q: 1.2, a: 0.02, d: d * 0.8, peak: 0.25, color: "pink" });
+      t += d + 0.17 + r() * 0.12;
+    }
+  },
+  /** Woodpecker drumming, ~1.3 s: 14–20 knocks at ~16 Hz on a hollow woody pitch, fading out. */
+  woodpecker(c, out, r) {
+    const n = 14 + Math.floor(r() * 7);
+    const rate = 15 + r() * 4;
+    const pitch = 900 + r() * 500;
+    for (let i = 0; i < n; i++) {
+      const t = i / rate;
+      const k = Math.sqrt(1 - i / n);
+      burst(c, out, r, t, { f: pitch * 1.8, Q: 2.5, a: 0.0004, d: 0.006, peak: 0.8 * k });
+      tone(c, out, t, { f0: pitch, a: 0.0005, d: 0.025, peak: 0.6 * k });
+    }
+  },
+  /**
+   * A small flock bursting out of a tree, ~1.4 s: 3–5 birds' wing flaps overlapping, each bird
+   * flapping a little slower and softer as it climbs, and two alarm chirps.
+   */
+  wings(c, out, r) {
+    const birds = 3 + Math.floor(r() * 3);
+    for (let b = 0; b < birds; b++) {
+      let t = r() * 0.15;
+      let rate = 9 + r() * 4;
+      let peak = 0.7 + r() * 0.3;
+      while (t < 1.1) {
+        burst(c, out, r, t, { f: 700 + r() * 500, Q: 0.8, a: 0.008, d: 0.05, peak, color: "pink" });
+        t += 1 / rate;
+        rate *= 0.93;
+        peak *= 0.88;
+      }
+    }
+    let t = 0.05 + r() * 0.1;
+    for (let i = 0; i < 2; i++) {
+      tone(c, out, t, { f0: 3600 + r() * 600, f1: 2500, glide: 0.05, a: 0.003, d: 0.06, peak: 0.3 });
+      t += 0.12 + r() * 0.1;
+    }
+  },
 } satisfies Record<string, Build>;
 
 // ---------------------------------------------------------------- ambient loops
@@ -804,6 +863,71 @@ export const loops = {
       while (t < dur - 0.3) {
         for (let p = 0; p < 3; p++) tone(c, out, t + p * 0.035, { f0: pitch, a: 0.004, d: 0.02, peak: 0.25 });
         t += 0.45 + r() * 0.45;
+      }
+    }
+  },
+  // Soundscape beds (soundscape.ts): the place around the listener rather than the weather.
+  /** River: a low rushing bed under a scatter of bubbling blips (water over stones). */
+  river(c, out, r, dur) {
+    const bp = filt(c, "bandpass", 700, 0.5);
+    chain(osc(c, "sine", 0.13, 0, dur), gain(c, 220), bp.frequency);
+    chain(noise(c, "pink", r, 0, dur), bp, gain(c, 0.55), out);
+    chain(noise(c, "brown", r, 0, dur), filt(c, "lowpass", 380, 0.7), gain(c, 0.45), out);
+    for (let i = 0; i < dur * 22; i++) {
+      const f0 = 350 + r() * 900;
+      tone(c, out, r() * (dur - 0.08), { f0, f1: f0 * (1.5 + r() * 0.8), glide: 0.03 + r() * 0.03, a: 0.002, d: 0.03 + r() * 0.03, peak: 0.08 + r() * 0.14 });
+    }
+  },
+  /**
+   * Machinery (generators, the sawmill): mains buzz with two harmonics and a 6 Hz throb, a rumble
+   * and a faint rattle. Every periodic part fits a whole number of cycles in LOOP_DUR, so the loop
+   * seam is exact.
+   */
+  hum(c, out, r, dur) {
+    const lp = filt(c, "lowpass", 520, 0.9);
+    const throb = gain(c, 0.8);
+    chain(osc(c, "sine", 6, 0, dur), gain(c, 0.12), throb.gain);
+    chain(lp, throb, out);
+    for (const [type, f, k] of [
+      ["sawtooth", 49.5, 0.35],
+      ["square", 99, 0.18],
+      ["sine", 148.5, 0.12],
+    ] as const) {
+      chain(osc(c, type, f, 0, dur), gain(c, k), lp);
+    }
+    chain(noise(c, "brown", r, 0, dur), filt(c, "lowpass", 220, 0.7), gain(c, 0.4), out);
+    const rattle = gain(c, 0.04);
+    chain(osc(c, "square", 24, 0, dur), gain(c, 0.035), rattle.gain);
+    chain(noise(c, "white", r, 0, dur), filt(c, "bandpass", 2400, 1.5), rattle, out);
+  },
+  /** Forest canopy: leaves rustling in slow gusts, with a few closer leaf flutters. */
+  forest(c, out, r, dur) {
+    const g = gain(c, 0.55);
+    chain(osc(c, "sine", 0.19, 0, dur), gain(c, 0.25), g.gain);
+    chain(osc(c, "sine", 0.47, 0, dur), gain(c, 0.12), g.gain);
+    chain(noise(c, "pink", r, 0, dur), filt(c, "highpass", 1400), filt(c, "lowpass", 7000), g, out);
+    for (let i = 0; i < dur * 5; i++) {
+      burst(c, out, r, r() * (dur - 0.35), { f: 2500 + r() * 2500, Q: 0.7, a: 0.03, d: 0.15 + r() * 0.15, peak: 0.12 + r() * 0.15, color: "pink" });
+    }
+  },
+  /**
+   * Grasshoppers in a dry meadow: three insects, each a train of fast scratchy pulses (one gain
+   * stepped on and off over a band of noise — automation events, not a node per pulse).
+   */
+  meadow(c, out, r, dur) {
+    for (let k = 0; k < 3; k++) {
+      const g = gain(c, 0);
+      chain(noise(c, "white", r, 0, dur), filt(c, "bandpass", 5500 + k * 1300 + r() * 600, 3), g, out);
+      let t = r() * 0.8;
+      while (t < dur - 0.6) {
+        const len = 0.25 + r() * 0.6;
+        const rate = 28 + r() * 22;
+        const peak = (0.35 + r() * 0.4) * (k === 0 ? 1 : 0.6);
+        for (let p = t; p < t + len; p += 1 / rate) {
+          g.gain.setValueAtTime(peak, p);
+          g.gain.setValueAtTime(0, p + 0.35 / rate);
+        }
+        t += len + 0.4 + r() * 1.4;
       }
     }
   },
@@ -930,10 +1054,18 @@ export const SFX = {
   thunder_near: def(misc.thunder_near, { dur: 5.5, db: -2, bus: "ambience", cls: "other", priority: 3, jitter: 0.03, group: "weather", variants: 2 }),
   thunder_far: def(misc.thunder_far, { dur: 5.5, db: -8, bus: "ambience", cls: "other", priority: 1, jitter: 0.03, group: "weather", variants: 2 }),
   bird: def(misc.bird, { dur: 0.7, db: -22, bus: "ambience", cls: "other", priority: 0, jitter: 0.04, group: "weather", variants: 3 }),
+  // Soundscape calls (soundscape.ts) and the flock flushing out of a tree (world-fx-wildlife.ts).
+  crow: def(misc.crow, { dur: 1.5, db: -20, bus: "ambience", cls: "other", priority: 0, jitter: 0.04, group: "weather", variants: 3 }),
+  woodpecker: def(misc.woodpecker, { dur: 1.4, db: -22, bus: "ambience", cls: "other", priority: 0, jitter: 0.04, group: "weather", variants: 2 }),
+  wings: sfx(misc.wings, 1.4, -12, "weather", 1, { variants: 3, jitter: 0.05 }),
 
   loop_wind: loopDef(loops.wind, -20),
   loop_rain: loopDef(loops.rain, -14),
   loop_crickets: loopDef(loops.crickets, -24),
+  loop_river: loopDef(loops.river, -20),
+  loop_hum: loopDef(loops.hum, -24),
+  loop_forest: loopDef(loops.forest, -22),
+  loop_meadow: loopDef(loops.meadow, -30),
 } satisfies Record<string, SfxDef>;
 
 export type SfxId = keyof typeof SFX;

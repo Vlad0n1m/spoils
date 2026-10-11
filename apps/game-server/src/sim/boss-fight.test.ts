@@ -2,7 +2,7 @@
  * Boss fights (boss-fight.ts, npc.ts NpcBrain boss moves; numbers in shared BOSS_FIGHT): phase 2 at
  * half HP (announced only to the arena, back to phase 1 only through the HP reset rule), the
  * Foreman's telegraphed grenades (timing, damage, walls, NPCs immune), the Commander's one call
- * (FREE-only reinforcements within the NPC / runtime caps), the Warden's telegraphed dash (timing,
+ * (FREE-kit reinforcements, their bodies holding the guard ammo line, within the NPC / runtime caps), the Warden's telegraphed dash (timing,
  * walls stop it, then the shotgun) and cover between bursts, the fog-safety of the boss bar data
  * (Player.bossPhase / bossTell only in the views of those who see the boss) and the trophy grant
  * (killer + damaging party mates, once per kind).
@@ -25,6 +25,7 @@ import {
   NPC_ROLE,
   SERVER_TICK_MS,
   SOLID,
+  guardAmmoDrop,
   hasLineOfSight,
   type BossKind,
   type BossSpot,
@@ -64,13 +65,15 @@ function fight(kind: BossKind, o: Parameters<typeof arena>[1] = {}): Fight {
   return { m, wall, boss };
 }
 
-/** A human out of their peace window, standing at (x, y), unkillable for the test. */
+/** A human out of their peace window, standing at (x, y) facing east, unkillable for the test. */
 function raider(m: Match, id: string, x: number, y: number, partyId = ""): PlayerRuntime {
   const rt = enter(m, id);
   rt.enteredAtMs = -NPC.PEACE_MS - 1;
   rt.partyId = partyId;
   rt.pub.x = x;
   rt.pub.y = y;
+  // An entry faces into the map from its spawn spot; these arenas are laid out for an east-facing raider.
+  rt.pub.aim = 0;
   return rt;
 }
 
@@ -163,7 +166,7 @@ test("Foreman grenade blast: hurts humans in range, never NPCs (the boss, guards
 
 // ---------------------------------------------------------------- Commander
 
-test("Commander: in phase 2 radios once (CALL telegraph for TELL_MS), two FREE-only guards arrive and join the alerted group", () => {
+test("Commander: in phase 2 radios once (CALL telegraph for TELL_MS), two FREE-kit guards (ammo line only) arrive and join the alerted group", () => {
   const { m, wall, boss } = fight("commander", { guards: [{ x: 2400, y: 1900 }, { x: 1900, y: 2400 }] });
   const h = raider(m, "h", 2400, 2800);
   h.pub.hp = 1e6;
@@ -191,7 +194,10 @@ test("Commander: in phase 2 radios once (CALL telegraph for TELL_MS), two FREE-o
     assert.equal(rt.pub.role, NPC_ROLE.GUARD);
     assert.equal(rt.nickname, BOSSES.commander.guardName);
     const items = carriedItems(rt).map((c) => c.item);
-    assert.ok(items.length > 0 && items.every((it) => (it.flags & ITEM_FLAG.FREE) !== 0), "FREE-only kit: an empty corpse");
+    // FREE kit; the body holds the guard ammo line alone (11.10: every guard body yields ammo).
+    const paid = items.filter((it) => (it.flags & ITEM_FLAG.FREE) === 0).map((it) => ({ def: it.def, qty: it.qty, rarity: it.rarity }));
+    assert.ok(items.length > paid.length, "FREE kit");
+    assert.deepEqual(paid, [guardAmmoDrop(BOSS_FIGHT.COMMANDER.GUARD.weapon)], "the ammo line, nothing else");
     assert.ok(Math.hypot(rt.pub.x - h.pub.x, rt.pub.y - h.pub.y) > 300, "never spawned in the raider's face");
     assert.ok(m.npcs.brain(rt), "with a brain");
   }

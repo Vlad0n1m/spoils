@@ -26,6 +26,7 @@ import {
   isSlotKey,
   itemDef,
   planPlace,
+  storageKeys,
   type AmmoType,
   type HealKind,
   type InvDropMsg,
@@ -56,22 +57,42 @@ export function weaponDefOf(it: ItemLike | undefined): WeaponDef | undefined {
   return w ? WEAPONS[w] : undefined;
 }
 
+/**
+ * Every NPC fights with its FREE reserve only: the non-FREE rounds in its bag are the ammo its body
+ * always yields (11.10, "a killed bot always drops ammo": npc.ts NPC_LOOT, economy.ts GUARD_DROP and
+ * BOSSES[kind].ammo), so it never reloads from them, however long the fight.
+ */
+function freeAmmoOnly(rt: PlayerRuntime): boolean {
+  return rt.isNpc;
+}
+
 export function ammoCount(rt: PlayerRuntime, ammo: AmmoType): number {
-  return countOf(rt.self.slots, `ammo_${ammo}`);
+  const def = `ammo_${ammo}`;
+  if (!freeAmmoOnly(rt)) return countOf(rt.self.slots, def);
+  let n = 0;
+  for (const k of storageKeys(rt.self.slots)) {
+    const it = rt.self.slots.get(k);
+    if (it?.def === def && it.flags & ITEM_FLAG.FREE) n += it.qty;
+  }
+  return n;
 }
 
 export function medCount(rt: PlayerRuntime, kind: HealKind): number {
   return countOf(rt.self.slots, kind);
 }
 
-/** Remove up to `n` units of `def` (FREE stacks first, then the smallest). Returns units taken. */
-export function consumeUnits(rt: PlayerRuntime, def: string, n: number): number {
+/**
+ * Remove up to `n` units of `def` (FREE stacks first, then the smallest; `freeOnly`: FREE stacks
+ * alone). Returns units taken.
+ */
+export function consumeUnits(rt: PlayerRuntime, def: string, n: number, freeOnly = false): number {
   const s = rt.self.slots;
   let taken = 0;
   while (taken < n) {
     const k = consumeKey(s, def);
     if (!k) break;
     const it = s.get(k)!;
+    if (freeOnly && !(it.flags & ITEM_FLAG.FREE)) break;
     const t = Math.min(it.qty, n - taken);
     taken += t;
     if (it.qty - t <= 0) s.delete(k);
@@ -80,9 +101,9 @@ export function consumeUnits(rt: PlayerRuntime, def: string, n: number): number 
   return taken;
 }
 
-/** Ammo for a weapon's reload. */
+/** Ammo for a weapon's reload (NPCs: FREE reserve only, freeAmmoOnly). */
 export function takeAmmo(rt: PlayerRuntime, ammo: AmmoType, n: number): number {
-  return consumeUnits(rt, `ammo_${ammo}`, n);
+  return consumeUnits(rt, `ammo_${ammo}`, n, freeAmmoOnly(rt));
 }
 
 /** Heal completion: the stack is looked up again now (it may have moved since the heal started). */

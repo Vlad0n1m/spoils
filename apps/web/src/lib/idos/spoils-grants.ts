@@ -274,12 +274,15 @@ export async function spoilsQuestInfo(
   // Eligible tasks finished today, any slot: the next one is rank done + 1.
   const done = await db.execute<{ quest_id: string }>(sql`select quest_id from quest_log where user_id = ${userId} and day = ${day}::date`);
   const doneToday = done.rows.filter((r) => SPOILS_QUEST_IDS.has(r.quest_id as QuestId)).length;
+  const why = spoilsIneligible(cfg, facts, [...SPOILS_QUEST_IDS][0]!, now);
   return {
     enabled: true,
     linked: facts.linked,
     nextReward: spoilsRewardFor(doneToday + 1),
     minLevel: cfg.minLevel,
-    eligibleNow: facts.linked && spoilsIneligible(cfg, facts, [...SPOILS_QUEST_IDS][0]!, now) === null,
+    minAgeH: cfg.minAgeH,
+    eligibleNow: why === null,
+    why,
     slots: slots.filter((s) => s.slot < QUEST.SLOTS && SPOILS_QUEST_IDS.has(s.id)).map((s) => s.slot),
     today,
     waiting,

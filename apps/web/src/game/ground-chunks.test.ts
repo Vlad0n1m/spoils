@@ -2,7 +2,7 @@
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/game/ground-chunks.test.ts
  *
  * Chunk range math, the LRU, deterministic bake keys, per-chunk buckets, and a frame-by-frame
- * simulation of the real cache policy (ChunkCache) walking the 28,672 px map (map v2).
+ * simulation of the real cache policy (ChunkCache) walking the 20,480 px map (map v3).
  */
 
 import assert from "node:assert/strict";
@@ -34,7 +34,7 @@ import {
 
 const map = generateMap("steppe");
 const grid = chunkGridOf(map);
-/** Chunks per side (28 on map v2). */
+/** Chunks per side (20 on map v3, 28 on map v2). */
 const N = grid.cols;
 /** The renderer's view: 1600 × 900 world px at zoom 1, padded by CULL_MARGIN 160. */
 const HALF_W = 800 + 160;
@@ -42,8 +42,8 @@ const HALF_H = 450 + 160;
 const viewAt = (x: number, y: number): ViewRect => ({ x0: x - HALF_W, y0: y - HALF_H, x1: x + HALF_W, y1: y + HALF_H });
 
 describe("chunk grid", () => {
-  it("is 28 × 28 on the map v2 Steppe and 5 × 5 on the legacy 4800 px map", () => {
-    assert.deepEqual(grid, { chunk: WORLD.CHUNK, cols: 28, rows: 28 });
+  it("is 20 × 20 on the map v3 Steppe and 5 × 5 on the legacy 4800 px map", () => {
+    assert.deepEqual(grid, { chunk: WORLD.CHUNK, cols: 20, rows: 20 });
     assert.deepEqual(chunkGridOf(legacyMapData(7)), { chunk: 1024, cols: 5, rows: 5 });
   });
 

@@ -114,7 +114,7 @@ import { GROUND_DROPS_PER_USER, GroundStore, autoPickup, dropSpot, findDropPile,
 import { Ledger, cloneItem, isTrackedUnique, makeItem, toPlain, toSettled } from "./items.js";
 import { NpcSystem, type NpcSpawn } from "./npc.js";
 import { leftoverPool, poolTargetCount, poolTick, receiveBossFill, receiveEntryPool, takeUnplaced, type UnplacedPoolItem } from "./pool-place.js";
-import { pickDropSpawn, pickEntrySpawn, pickTutorialSpawn, type PartyDropAnchor } from "./spawn.js";
+import { pickDropSpawn, pickEntrySpawn, pickFirstRaidSpawn, type PartyDropAnchor } from "./spawn.js";
 import { deliverSounds, emitSound, footstep } from "./sound.js";
 import type { Bullet, EntryInit, LoadoutMap, MatchEvent, PlayerRuntime, RosterEntry } from "./types.js";
 import { VisionSystem, followAim } from "./vision.js";
@@ -122,6 +122,7 @@ import { mapRuntime, warmMap, type MapRuntime } from "./nav.js";
 import { PathPlanner } from "./planner.js";
 import { WorldEvents, type WorldEventsOverride } from "./world-events.js";
 import { Objectives } from "./objectives.js";
+import { FirstRaid } from "./first-raid.js";
 
 // ---------------------------------------------------------------- map boot (WP-M2 owns this section)
 
@@ -327,6 +328,8 @@ export class Match {
   readonly worldEvents: WorldEvents;
   /** In-raid objectives: locked rooms, safe cracking, hidden caches (inactive outside world mode). */
   readonly objectives: Objectives;
+  /** First-raid quest chains (first-raid.ts): idle without a first raider on the map. */
+  readonly firstRaid: FirstRaid;
   /** Exit reports of every participant (humans are also emitted as `exit` events), in exit order. */
   readonly exitReports: PlayerExitReport[] = [];
 
@@ -416,6 +419,7 @@ export class Match {
       this.state.bossState = spot ? 1 : 0;
     }
     this.containers = new ContainerSystem(this);
+    this.firstRaid = new FirstRaid(this);
     this.worldEvents = new WorldEvents(this, !!this.world && (opts.worldEvents ?? !opts.emptyWorld), opts.worldEventsOverride);
     this.objectives = new Objectives(this, opts.objectives ?? (!!this.world && !opts.emptyWorld), {
       bosses: bossSpawns.map((b) => ({ kind: b.kind, zone: b.zone })),
@@ -540,6 +544,16 @@ export class Match {
     return it;
   }
 
+  /**
+   * A fresh unique for a first raider's personal crate (first-raid.ts): a new uid, registered in the
+   * ledger as "first_raid" (PlayerExitReport.firstRaidFound when its owner extracts it).
+   */
+  mintFirstRaid(u: AlphaUnique): ItemLike {
+    const it = makeItem(u.def, { uid: this.newUid(), rarity: u.rarity });
+    this.ledger.register(it, "first_raid");
+    return it;
+  }
+
   private setupPlayers(roster: RosterEntry[], loadouts: LoadoutMap, npcAnchors: readonly NpcAnchor[] = []): void {
     const spawns = assignSpawns(this.rng, spawnsClearOfNpcs(this.map.spawns, npcAnchors, roster.length), roster.length);
     const colors = shuffle(this.rng, Array.from({ length: Math.max(16, roster.length) }, (_, i) => i));
@@ -587,9 +601,9 @@ export class Match {
 
   /**
    * Put an admitted entry on the map (spec §3.4): the next runtime index (after every NPC and
-   * earlier entry), a late-join spawn (spawn.ts), extracts armed EXTRACT_ARM_MS from now, the
-   * loadout + free kit, and the entry's released pool items / boss bag (pool-place.ts). The runtime
-   * stands idle (not connected) until attachHuman. World mode only.
+   * earlier entry), a late-join spawn (spawn.ts), extracts armed EXTRACT_ARM_MS from now (a first
+   * raider's at once, first-raid.ts), the loadout + free kit, and the entry's released pool items /
+   * boss bag (pool-place.ts). The runtime stands idle (not connected) until attachHuman. World mode only.
    */
   addHuman(e: EntryInit): PlayerRuntime {
     if (!this.world) throw new Error("addHuman: world mode only");
@@ -601,9 +615,13 @@ export class Match {
     const dropId = partyId ? (e.dropId ?? "") : "";
     // A party drop (spawn.ts): the drop's first member picks a normal entry spot (the landing zone),
     // later members of the same drop land 150–300 px from it, on its side, within PARTY.DROP_TTL_MS.
-    // Alpha: a solo first raid lands next to a quiet T1 container with a marauder post nearby.
-    const tutorialSpawn = e.tutorial && !dropId ? pickTutorialSpawn(this, e.userId) : null;
-    const spawn = tutorialSpawn ?? (dropId ? pickDropSpawn(this, this.rng, e.userId, dropId, partyId) : pickEntrySpawn(this, this.rng, e.userId));
+    // First raid (JoinTicket.tutorial, first-raid.ts): a solo first raider lands on a quiet entry spot
+    // (no NPC near, real containers in reach); in a party drop it lands with the drop. Either way the
+    // quest chain runs for it (starter crate in front, extracts armed at once).
+    const first = e.tutorial === true;
+    const spawn = dropId
+      ? pickDropSpawn(this, this.rng, e.userId, dropId, partyId)
+      : first ? pickFirstRaidSpawn(this, this.rng, e.userId) : pickEntrySpawn(this, this.rng, e.userId);
     const id = `e${i}`;
     const p = new Player();
     p.sessionId = id;
@@ -612,6 +630,9 @@ export class Match {
     p.skin = skinCode(e.skin);
     p.x = spawn.x;
     p.y = spawn.y;
+    // Facing into the map, not at the border wall: the client takes this aim until the mouse or a
+    // stick moves, so a phone raider's view cone (and a first raider's starter crate) is in front.
+    p.aim = Math.atan2(this.map.height / 2 - spawn.y, this.map.width / 2 - spawn.x);
     p.hp = PLAYER.MAX_HP;
     p.alive = true;
     const s = new SelfState();
@@ -632,7 +653,7 @@ export class Match {
     rt.loadoutId = e.loadoutId;
     rt.partyId = partyId;
     rt.dropId = dropId;
-    rt.tutorial = tutorialSpawn !== null;
+    rt.firstRaid = first;
     if (e.snapshot) this.loadLoadout(rt, e.snapshot);
     giveFreeKit(rt);
     syncPublic(rt);
@@ -644,6 +665,7 @@ export class Match {
     this.peaceUntil = Math.max(this.peaceUntil, clock + NPC.PEACE_MS);
     receiveEntryPool(this, rt, e.pool);
     receiveBossFill(this, e.bossFill);
+    if (first) this.firstRaid.start(rt);
     this.updateCounters();
     return rt;
   }
@@ -1094,6 +1116,7 @@ export class Match {
 
     stepSearches(this);
     this.objectives.step();
+    this.firstRaid.step();
     stepBullets(this, dt);
     stepGrenades(this);
 
@@ -1271,8 +1294,20 @@ export class Match {
       report.unplaced = unplaced.map(toSettled);
     }
     if (rt.touch) report.touch = true;
-    const alphaFound = extracted.filter((it) => isTrackedUnique(it) && this.ledger.known.get(it.uid)?.origin === "alpha").map((it) => it.uid);
+    const firstRaid = this.firstRaid.onLeave(rt, exit);
+    if (firstRaid !== undefined) report.firstRaid = firstRaid;
+    // Minted finds: ALPHA LOOT for whoever extracts it; a first raider's crate loot only for that raider
+    // (picked up and extracted by anyone else it is never created: no free rares through a throwaway guest).
+    const alphaFound: string[] = [];
+    const firstRaidFound: string[] = [];
+    for (const it of extracted) {
+      if (!isTrackedUnique(it)) continue;
+      const origin = this.ledger.known.get(it.uid)?.origin;
+      if (origin === "alpha") alphaFound.push(it.uid);
+      else if (origin === "first_raid" && this.firstRaid.ownerOf(it.uid) === rt) firstRaidFound.push(it.uid);
+    }
     if (alphaFound.length > 0) report.alphaFound = alphaFound;
+    if (firstRaidFound.length > 0) report.firstRaidFound = firstRaidFound;
     if (rt.bossTrophies.size > 0) report.bossTrophies = [...rt.bossTrophies];
     if (exit === "dead" && rt.killedBy) {
       report.killedBy = rt.killedBy;
@@ -1485,7 +1520,7 @@ function newRuntime(
     exitSettled: false,
     partyId: "",
     dropId: "",
-    tutorial: false,
+    firstRaid: false,
     touch: false,
     moveMult: 1,
     bossTrophies: new Set(),

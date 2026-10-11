@@ -3,11 +3,12 @@ import type { JoinTicket } from "@extract/shared";
 /**
  * /play stages (WORLD v6): the main menu, or a battle on the live map. There is no matchmaking
  * stage any more; an armed PLAY waiting for the next map lives in the menu's local state.
- * `roomId` is the shard's Colyseus room (joinById), `cycle` the map it belongs to.
+ * `roomId` is the shard's Colyseus room (joinById), `cycle` the map it belongs to, `wipeAt` its wipe
+ * on this device's clock (the join answer's, lib/raid-screen.ts localWipeAt).
  */
 export type PlayStage =
   | { kind: "menu" }
-  | { kind: "battle"; ticket: JoinTicket; roomId: string; cycle: number };
+  | { kind: "battle"; ticket: JoinTicket; roomId: string; cycle: number; wipeAt?: number };
 
 const MENU: PlayStage = { kind: "menu" };
 

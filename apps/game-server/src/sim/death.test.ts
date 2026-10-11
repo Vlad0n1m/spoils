@@ -1,14 +1,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEM_FLAG, NPC_ROLE, SEARCH, dogTagCr, mulberry32 } from "@extract/shared";
+import {
+  BREAK_CHANCE_ON_DEATH,
+  ITEM_FLAG,
+  NPC_DROP,
+  NPC_ROLE,
+  SEARCH,
+  WEAPONS,
+  dogTagCr,
+  itemDef,
+  mulberry32,
+  npcAmmoDrop,
+  rollMarauderKit,
+  rollNpcLoot,
+} from "@extract/shared";
+import { startReload } from "./actions.js";
+import { stow } from "./boss.js";
 import { corpseRot, takeAll } from "./containers.js";
 import { deathSplit, killPlayer } from "./death.js";
 import { DISCLOSE } from "./disclosure.js";
 import { extractPlayer } from "./extraction.js";
 import { makeItem, withNpcSettlement } from "./items.js";
-import { carriedItems } from "./bag.js";
+import { ammoCount, carriedItems, takeAmmo } from "./bag.js";
 import { damagePlayer } from "./combat.js";
 import { Match } from "./match.js";
+import { placeBagLine } from "./npc.js";
 import type { PlayerRuntime } from "./types.js";
 import { advance, clearDef, counterUid, enter, giveItem, giveStack, giveWeapon, ids, jump, npcOpts, npcsOf, pl, place, rtOf, run, send, testMap, testMatch, testPost, worldMatch } from "./test-utils.js";
 
@@ -32,7 +48,7 @@ test("a human dies: a searchable corpse (no ground items), broken uniques report
   giveStack(m, b!, "junk_gpu", 1);
   giveStack(m, b!, "medkit", 2);
   // Break rolls: rifle breaks, vest survives, backpack breaks (one draw per unique, slot order).
-  const rolls = [0.2, 0.9, 0.1];
+  const rolls = [BREAK_CHANCE_ON_DEATH * 0.5, 0.9, BREAK_CHANCE_ON_DEATH * 0.25];
   m.rng = () => rolls.shift() ?? 0.99;
   kill(m, b!, a!);
 
@@ -187,7 +203,9 @@ test("the break roll is BREAK_CHANCE_ON_DEATH per unique; fungibles never break;
     assert.deepEqual(r.remains.filter((x) => !x.uid).map((x) => x.def), ["ammo_light", "junk_gpu"]);
     for (const l of r.lost) assert.equal(l.flags & ITEM_FLAG.BROKEN, ITEM_FLAG.BROKEN);
   }
-  assert.ok(Math.abs(broken / n - 0.5) < 0.05, `break rate ${broken / n}`);
+  assert.ok(Math.abs(broken / n - BREAK_CHANCE_ON_DEATH) < 0.05, `break rate ${broken / n}`);
+  // FTUE (11.10): one in five, was one in two.
+  assert.equal(BREAK_CHANCE_ON_DEATH, 0.2);
 });
 
 test("dead players cannot search; a body is searchable only within reach and sight", () => {
@@ -352,4 +370,106 @@ test("T14 victims on the held-bullet path: a kill by a bullet in flight after it
   assert.equal(C.pub.alive, false, "the in-flight bullet killed C");
   assert.deepEqual(posted, [["uc"]], "the posted report lists the late victim");
   assert.equal(C.killerUserId, "ub");
+});
+
+// ---------------------------------------------------------------- 11.10: every NPC body yields ammo
+
+/** Non-FREE units of `def` a runtime carries. */
+function paidUnits(rt: PlayerRuntime, def: string): number {
+  return carriedItems(rt).filter(({ item }) => item.def === def && !(item.flags & ITEM_FLAG.FREE)).reduce((n, { item }) => n + item.qty, 0);
+}
+
+test("11.10: a marauder's bag holds its weapon's ammo line, which it never fires (FREE reserve only), so its body always yields it", () => {
+  const posts = [testPost(0, 1550, 1500, { size: [3, 3] }), testPost(1, 2550, 1500, { tier: 2, size: [3, 3] }), testPost(2, 3550, 1500, { tier: 4, size: [2, 2] })];
+  for (const lootSeed of [1, 2, 3]) {
+    const m = testMatch(1, { ...npcOpts(posts), npcBrains: false, lootSeed });
+    const [h] = ids(m);
+    place(m, h!, 1000, 1000);
+    for (const npc of npcsOf(m)) {
+      const inf = m.npcs.info(npc)!;
+      const weapon = itemDef(npc.self.slots.get("w1")!.def)!.weapon!;
+      const line = npcAmmoDrop(inf.cls!, weapon);
+      const type = WEAPONS[weapon].ammo;
+      assert.equal(line.def, `ammo_${type}`);
+      assert.equal(paidUnits(npc, line.def), line.qty, `${inf.cls} ${weapon}: the ammo line in the bag`);
+      const free = ammoCount(npc, type);
+      assert.ok(free > 0, "a FREE reserve to fight with");
+      // Fire everything away: reloads take the FREE reserve and stop there.
+      assert.equal(takeAmmo(npc, type, 10_000), free);
+      assert.equal(ammoCount(npc, type), 0, "out of rounds it may fire");
+      npc.self.slots.get("w1")!.mag = 0;
+      assert.equal(startReload(m, npc), false, "no reload from the bag");
+      assert.equal(paidUnits(npc, line.def), line.qty, "the line is untouched");
+      killPlayer(m, npc, rtOf(m, h!), "rifle");
+      const body = m.containers.corpseOf(npc.rosterIndex)!;
+      const inside = body.items.filter((i) => i.def === line.def).reduce((n, i) => n + i.qty, 0);
+      assert.equal(inside, line.qty, `lootSeed ${lootSeed} ${inf.cls} ${weapon}: the body yields the ammo line`);
+    }
+    assert.deepEqual(m.ledgerGaps(), []);
+  }
+});
+
+test("11.10: no NPC ever fires its non-FREE rounds, a boss included; humans fire what they carry", () => {
+  const m = testMatch(1, { ...npcOpts([testPost(0, 1550, 1500)]), npcBrains: false });
+  const npc = npcsOf(m)[0]!;
+  giveStack(m, npc.id, "ammo_heavy", 10);
+  for (const role of [NPC_ROLE.MARAUDER, NPC_ROLE.GUARD, NPC_ROLE.BOSS]) {
+    npc.pub.role = role;
+    assert.equal(ammoCount(npc, "heavy"), 0, `role ${role}`);
+    assert.equal(takeAmmo(npc, "heavy", 5), 0, `role ${role}`);
+  }
+  assert.equal(paidUnits(npc, "ammo_heavy"), 10);
+  // Humans fire whatever they carry, FREE first.
+  const [h] = ids(m);
+  giveStack(m, h!, "ammo_heavy", 7);
+  assert.equal(ammoCount(rtOf(m, h!), "heavy"), 7);
+});
+
+test("11.10 + ALPHA LOOT: a T1 armor piece from an NPC bag is minted as an alpha item and stowed (never worn, no pool item), only when it fits; without ALPHA LOOT it is never minted", () => {
+  // A lootSeed whose low marauder (post 0, member 0) rolls the armor extra.
+  let lootSeed = -1;
+  for (let s = 1; s < 5000 && lootSeed < 0; s++) {
+    const kit = rollMarauderKit(s, 0, 1, "low")[0]!;
+    if (rollNpcLoot(s, 0, 0, "low", kit.weapon, { alpha: true }).some((f) => f.def === "armor_1")) lootSeed = s;
+  }
+  assert.ok(lootSeed > 0, "some seed rolls the armor");
+  const post = testPost(0, 1550, 1500);
+  const m = testMatch(1, { ...npcOpts([post]), npcBrains: false, lootSeed, alphaLoot: true, mode: "live" });
+  const [h] = ids(m);
+  place(m, h!, 1000, 1000);
+  const npc = npcsOf(m)[0]!;
+  assert.equal(npc.self.slots.get("armor"), undefined, "a low marauder wears none, and the bag piece is not put on");
+  const vest = carriedItems(npc).find(({ item }) => item.def === "armor_1")!;
+  assert.ok(vest && vest.item.uid && !(vest.item.flags & ITEM_FLAG.FREE), "a non-FREE armor_1 in storage");
+  assert.notEqual(vest.key, "armor");
+  assert.equal(m.ledger.known.get(vest.item.uid)?.origin, "alpha");
+  killPlayer(m, npc, rtOf(m, h!), "rifle");
+  assert.ok(m.containers.corpseOf(npc.rosterIndex)!.items.some((i) => i.uid === vest.item.uid), "NPC.NO_BREAK: it reaches the body");
+
+  // The alpha armor is no pool item: a T3 marauder holding one stays a pool carrier candidate.
+  const m1 = testMatch(1, { ...npcOpts([testPost(0, 1550, 1500, { tier: 3 })]), npcBrains: false, alphaLoot: true });
+  const n1 = npcsOf(m1)[0]!;
+  const targets = m1.poolTargetCount();
+  placeBagLine(m1, n1, { def: "armor_1", qty: 1, rarity: 0 });
+  assert.ok(carriedItems(n1).some(({ key, item }) => item.def === "armor_1" && key !== "armor" && item.uid));
+  assert.equal(m1.poolTargetCount(), targets, "still a carrier candidate");
+  const poolItem = makeItem("rifle", { uid: "pool-rifle" });
+  m1.ledger.register(poolItem, "pool");
+  assert.ok(stow(n1, poolItem));
+  assert.equal(m1.poolTargetCount(), targets - 1, "a pool item makes it a full carrier");
+
+  // No room: nothing is minted (a minted uid is never left unplaced).
+  const m2 = testMatch(1, { ...npcOpts([post]), npcBrains: false, alphaLoot: true });
+  const n2 = npcsOf(m2)[0]!;
+  for (let i = 0; i < 20; i++) giveStack(m2, n2.id, "junk_gpu", 1);
+  const known = m2.ledger.known.size;
+  placeBagLine(m2, n2, { def: "armor_1", qty: 1, rarity: 0 });
+  assert.equal(m2.ledger.known.size, known, "storage full: not minted");
+  // ALPHA LOOT off: never minted, the same seed rolls a bandage instead.
+  const off = testMatch(1, { ...npcOpts([post]), npcBrains: false, lootSeed });
+  const n3 = npcsOf(off)[0]!;
+  placeBagLine(off, n3, { def: "armor_1", qty: 1, rarity: 0 });
+  assert.equal(carriedItems(n3).some(({ item }) => item.def === "armor_1"), false);
+  assert.ok(paidUnits(n3, NPC_DROP.UNIQUE_FALLBACK) >= 1, "the armor pick became a bandage");
+  assert.deepEqual(off.ledgerGaps(), []);
 });

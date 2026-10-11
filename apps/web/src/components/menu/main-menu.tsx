@@ -29,13 +29,13 @@ import {
   type NewsSeen,
 } from "@/lib/lobby/news-seen";
 import { rewardsBetween } from "@/lib/lobby/levels";
+import { hasRaided } from "@/lib/lobby/newcomer";
 import { LATEST_POST_ID } from "@/content/news";
 import { socialDotCount } from "@/lib/social/menu";
 import { playUi } from "@/game/audio/ui-sounds";
 import { warmSpritesWhenIdle } from "@/game/sprite-cache";
 import { BattleScreen } from "@/components/battle-screen";
 import type { RoomExit } from "@/lib/room-exit";
-import { GuestPlayDialog } from "@/components/guest-play-dialog";
 import { GearStrip, loadoutOf } from "./gear-strip";
 import { HeroStage, armorLevelOf, useUnderHero } from "./hero-stage";
 import { LastRaidCard } from "./last-raid-card";
@@ -50,6 +50,8 @@ import { PartyPrompts } from "./party-prompts";
 import { PartyButton } from "./party-button";
 import { PlayButton, PlayMiniChip } from "./play-button";
 import { PlayController, type BattleStart, type RetryRequest } from "./play-controller";
+import { PlayAgain } from "./play-again";
+import { RejoinBanner } from "./rejoin-banner";
 import { PassProvider, usePass } from "./pass-context";
 import { CoachMarks } from "./coach-marks";
 import { QuestsProvider, useQuests } from "./quests-context";
@@ -134,6 +136,12 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
     setStage({ kind: "menu" });
     setRetry({ seq: Date.now() + Math.random(), delayMs: exit.code === "exit_settling" ? SETTLE_RETRY_MS : 0 });
   }, []);
+  // The result screen's "Play again": back to the menu, which presses PLAY by itself (play-again.tsx).
+  const [again, setAgain] = useState<number | null>(null);
+  const onPlayAgain = useCallback(() => {
+    onLeave();
+    setAgain(Date.now() + Math.random());
+  }, [onLeave]);
 
   return (
     <LobbyProvider active={!battle}>
@@ -141,7 +149,7 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
         <QuestsProvider active={!battle}>
           <PassProvider active={!battle}>
           {mounted ? (
-            <MenuScreen initialPanel={initialPanel} hidden={Boolean(battle)} onBattle={onBattle} retry={retry} />
+            <MenuScreen initialPanel={initialPanel} hidden={Boolean(battle)} onBattle={onBattle} retry={retry} again={again} />
           ) : (
             <div className="relative h-[100dvh] overflow-hidden bg-[#090b08]" aria-busy="true">
               <LobbyBackdrop />
@@ -154,8 +162,10 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
               battleRoomId={battle.roomId}
               nickname={user.nickname}
               earnsXp={!user.isGuest}
+              wipeAt={battle.wipeAt}
               onLeave={onLeave}
               onRetry={onRetry}
+              onPlayAgain={onPlayAgain}
             />
           )}
           </PassProvider>
@@ -170,14 +180,17 @@ function MenuScreen({
   hidden,
   onBattle,
   retry,
+  again,
 }: {
   initialPanel: PanelState;
   hidden: boolean;
   onBattle: (b: BattleStart) => void;
   retry: RetryRequest | null;
+  /** The result screen's "Play again" (a new value per press). */
+  again: number | null;
 }) {
   const lobby = useLobby();
-  const { sessionKind, registered, stash, status, me, reloadMe, reloadStatus, refreshSession, toast } = lobby;
+  const { sessionKind, registered, stash, status, me, reloadMe, reloadStatus, toast } = lobby;
   const { state: social } = useParty();
   /** Friends dot: incoming friend requests or party invites. */
   const socialDot = socialDotCount(social) > 0;
@@ -262,7 +275,6 @@ function MenuScreen({
 
   // ---- sheets and modals
   const [signIn, setSignIn] = useState(false);
-  const [guest, setGuest] = useState(false);
   const [more, setMore] = useState(false);
   /**
    * Daily tasks / rewards sheet (not a URL panel); focus goes back to its opener on close. Opening it
@@ -324,11 +336,17 @@ function MenuScreen({
 
   // ---- after a raid: refresh everything; the last-raid card and the level-up modal
   const wasHidden = useRef(hidden);
+  // The raid the result screen just showed (battle-screen writeLastRaidSeen on its outcome): its card
+  // would repeat that screen, so it stays hidden. lastSeen is not touched here: until the reloaded
+  // me/world arrives, me.lastRaid is still the raid before (marked seen when this one started), so
+  // neither its card nor its level-up comes back for the length of the request.
+  const [resultShown, setResultShown] = useState<string | null>(null);
   useEffect(() => {
     if (wasHidden.current && !hidden) {
       void stash.reload();
       void reloadMe();
       void reloadStatus();
+      setResultShown(readLastRaidSeen());
     }
     wasHidden.current = hidden;
   }, [hidden, stash, reloadMe, reloadStatus]);
@@ -336,15 +354,18 @@ function MenuScreen({
   const [lastSeen, setLastSeen] = useState<string | null | undefined>(undefined);
   useEffect(() => setLastSeen(readLastRaidSeen()), []);
   const lastRaid = me?.lastRaid ?? null;
-  const showCard = lastRaid !== null && lastSeen !== undefined && lastRaid.entryId !== lastSeen;
+  const unseen = lastRaid !== null && lastSeen !== undefined && lastRaid.entryId !== lastSeen;
+  const showCard = unseen && lastRaid.entryId !== resultShown;
   const dismissCard = useCallback(() => {
     if (!lastRaid) return;
     writeLastRaidSeen(lastRaid.entryId);
     setLastSeen(lastRaid.entryId);
   }, [lastRaid]);
   const [levelUpDone, setLevelUpDone] = useState<string | null>(null);
+  // The level's rewards (features, cosmetics, Wear) show only here: also after a raid whose result
+  // screen already said "LEVEL n" (its card stays hidden, the modal does not).
   const levelUp =
-    showCard &&
+    unseen &&
     lastRaid.level > lastRaid.levelBefore &&
     levelUpDone !== lastRaid.entryId &&
     Date.now() - lastRaid.at < LEVEL_UP_FRESH_MS
@@ -352,13 +373,13 @@ function MenuScreen({
       : null;
 
   // ---- hotkeys: I, B, L, N, H, F, T (desktop, not while typing, not over a sheet or modal)
-  const blocked = panel.panel !== null || signIn || guest || more || levelUp !== null || questsTab !== null;
+  const blocked = panel.panel !== null || signIn || more || levelUp !== null || questsTab !== null;
   useEffect(() => {
     if (hidden) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.defaultPrevented) return;
       if (isTypingTarget(e.target)) return;
-      if (e.code === "KeyT" && !signIn && !guest && !more && !levelUp && !panel.panel) {
+      if (e.code === "KeyT" && !signIn && !more && !levelUp && !panel.panel) {
         e.preventDefault();
         if (questsTab) closeQuests();
         else openQuests("today");
@@ -366,7 +387,7 @@ function MenuScreen({
       }
       const p = PANEL_HOTKEYS[e.code];
       if (!p) return;
-      if (signIn || guest || more || levelUp || questsTab) return;
+      if (signIn || more || levelUp || questsTab) return;
       // A dialog inside a panel (sell dialog) owns the keyboard.
       if (document.querySelector('[role="dialog"] [role="dialog"][aria-modal="true"]')) return;
       e.preventDefault();
@@ -375,7 +396,7 @@ function MenuScreen({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [hidden, panel.panel, signIn, guest, more, levelUp, questsTab, openPanel, closePanel, openQuests, closeQuests]);
+  }, [hidden, panel.panel, signIn, more, levelUp, questsTab, openPanel, closePanel, openQuests, closeQuests]);
 
   // ---- battle: close panels first, so the menu comes back clean
   const startBattle = useCallback(
@@ -407,6 +428,8 @@ function MenuScreen({
   const s = stash.data;
   const entries = registered ? loadoutOf(s) : [];
   const armor = armorLevelOf(entries);
+  /** A raid behind the player: until then the lobby keeps to PLAY (lib/lobby/newcomer.ts). */
+  const raided = hasRaided(me, s?.xp);
 
   const panelBody = (() => {
     switch (panel.panel) {
@@ -429,6 +452,7 @@ function MenuScreen({
 
   return (
     <PlayController onBattle={startBattle} onSignIn={() => setSignIn(true)} retry={retry}>
+      <PlayAgain request={again} />
       {/* The padding keeps the menu out of a landscape phone's camera cutout (viewport-fit=cover); the
           backdrop is absolute and still fills the screen. */}
       <div
@@ -499,6 +523,7 @@ function MenuScreen({
             <WorldCard className="land:hidden" />
 
             <main className="relative flex min-h-0 flex-col items-center justify-end gap-3 short:gap-2">
+              <RejoinBanner className="relative z-10 shrink-0" />
               <div className="min-h-0 w-full flex-1" />
               <div ref={gearRef} className="relative z-10 flex max-w-full justify-center">
                 <GearStrip
@@ -527,11 +552,18 @@ function MenuScreen({
               )}
             </main>
 
-            <div className="flex min-h-0 min-w-0 flex-col gap-3 short:gap-2 land:justify-between">
-              <WorldCard className="hidden land:flex" />
-              <div className="flex min-w-0 flex-col gap-2">
-                <IdosCrossPlayCard className="short:hidden" />
-                <SpoilsRewardsBanner className="short:hidden" />
+            <div className="flex min-h-0 min-w-0 flex-col gap-3 short:gap-2">
+              <WorldCard className="hidden shrink-0 land:flex" />
+              {/* Extra cards (FTUE 11.10) get only the room left between the world card and PLAY.
+                  column-reverse + wrap: the first card sits right above PLAY, and a card that does not
+                  fit wraps into a second column outside this clipped box — hidden whole, never cut — so
+                  PLAY is never pushed off a short screen (iDos frames 500–550 px tall clipped it).
+                  SPOILS rewards for accounts (guests can't earn); cross-play after the first raid. */}
+              <div className="-m-1 flex min-h-0 flex-1 flex-col-reverse flex-wrap content-start gap-2 overflow-hidden p-1 short:hidden port:empty:hidden">
+                {sessionKind === "user" && <SpoilsRewardsBanner className="w-full" onOpen={() => openQuests("today")} />}
+                {raided === true && <IdosCrossPlayCard className="w-full" />}
+              </div>
+              <div className="flex min-w-0 shrink-0 flex-col gap-2">
                 <PartyButton onInvite={() => openPanel("friends", "friends")} />
                 <div data-coach="play">
                   <PlayButton onFixInventory={() => openPanel("inventory", "loadout")} />
@@ -595,23 +627,7 @@ function MenuScreen({
             }}
           />
         )}
-        {signIn && (
-          <SignInSheet
-            onClose={() => setSignIn(false)}
-            onGuest={() => {
-              setSignIn(false);
-              setGuest(true);
-            }}
-          />
-        )}
-        <GuestPlayDialog
-          open={guest}
-          onClose={() => setGuest(false)}
-          onSuccess={async () => {
-            setGuest(false);
-            await refreshSession();
-          }}
-        />
+        {signIn && <SignInSheet onClose={() => setSignIn(false)} />}
         {levelUp && (
           <LevelUpModal
             level={levelUp.level}
@@ -630,9 +646,10 @@ function MenuScreen({
           />
         )}
         {questsTab && <QuestsSheet tab={questsTab} onTab={setQuestsTab} onClose={closeQuests} />}
-        <PartyPrompts hidden={hidden || signIn || guest || more || levelUp !== null || questsTab !== null} />
-        {/* First visit: PLAY → Inventory → Shop tips (remembered on this device). */}
-        <CoachMarks paused={hidden || blocked || showCard} />
+        <PartyPrompts hidden={hidden || signIn || more || levelUp !== null || questsTab !== null} />
+        {/* First visit: the PLAY tip; Gear and Shop once an account has a raid behind it (remembered on
+            this device). */}
+        <CoachMarks paused={hidden || blocked || showCard} veteran={sessionKind === "user" && raided === true} />
         <MenuToast />
       </div>
     </PlayController>

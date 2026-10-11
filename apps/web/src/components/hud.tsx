@@ -1,10 +1,11 @@
 "use client";
 
 import { AudioSettingsButton } from "./audio-settings";
+import { useHudPanel } from "./use-hud-panel";
 import { useTouchMode } from "./use-touch-mode";
 import { touchIconSvg } from "@/game/touch-icons";
 import { hudSelectSlot } from "@/game/hud-commands";
-import { EXTRACT_PILL_MAX_W, EXTRACT_PILL_MAX_W_DESKTOP, MINIMAP_MARGIN, minimapSize } from "@/game/hud-layout";
+import { BAR_ARROW_PAD_PX, EXTRACT_PILL_MAX_W, EXTRACT_PILL_MAX_W_DESKTOP, MINIMAP_MARGIN, minimapSize } from "@/game/hud-layout";
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { BREAK_CHANCE_ON_DEATH, GRENADE, HEAL, WEAPONS, XP, itemDef, type WeaponId } from "@extract/shared";
@@ -12,12 +13,15 @@ import { BAG_FULL_HINT, PX_PER_METER, WIPE_URGENT_MS, bossToastText, deepEqual, 
 import type { HudSelf, HudSlot, HudSnapshot, KillFeedEntry, XpGain } from "@/game/types";
 import { NPC_TAG_COLOR, cssHex, killFeedNames, npcLabels, type FeedName } from "@/game/npc-labels";
 import { fmtClock, fmtCr, isKillWeapon, killWeaponIcon, killWeaponName, rarityHex, rarityName, armorIcon, weaponIcon } from "@/lib/items-ui";
+import { LEAVE_RAID_NOTE } from "@/lib/raid-screen";
 
 /** Kill feed lines stay this long (match clock). */
 const KILL_FEED_TTL_MS = 7_000;
 const KILL_FEED_MAX = 5;
 /** Boss toast ("BOSS EVENT · Foreman holds the Grain Elevator") stays this long. */
 const BOSS_TOAST_MS = 6_000;
+/** Desktop bottom bar's id in game/hud-panels.ts (touch: hudReservedRects' "bar" covers it). */
+const BAR_PANEL_ID = "hud-bottom-bar";
 /** New key: the panel is collapsed by default now, so an old stored "open" must not reopen it. */
 const HELP_STORAGE_KEY = "extract:hud-controls-open";
 
@@ -98,6 +102,10 @@ export const Hud = memo(function Hud({
   const mapOpen = useHud(store, mapOpenSlice) && touch;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const box = useBoxSize(rootRef);
+  // Desktop: the quest and party arrows and the damage wedges at the bottom edge keep out of the bar
+  // (E2E 12.10: "Marauder · 271 m" sat under the HP panel for a target due south).
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useHudPanel(BAR_PANEL_ID, barRef, inPlay && !touch, "", { padX: BAR_ARROW_PAD_PX, frame: () => rootRef.current?.offsetParent ?? null });
 
   return (
     // The safe-area box (the canvas under it is full-bleed): the same box as the touch-controls
@@ -134,6 +142,7 @@ export const Hud = memo(function Hud({
 
       {inPlay && (
         <div
+          ref={barRef}
           className={clsx(
             "absolute left-1/2 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-col items-center gap-2",
             touch ? "bottom-1 origin-bottom scale-[0.78]" : "bottom-3",
@@ -535,6 +544,16 @@ function XpTicker({ store, touch, earnsXp }: { store: HudStore; touch: boolean; 
       )}
     </div>
   );
+}
+
+/**
+ * How many kill feed lines are on screen (the touch quest panel moves below them:
+ * tutorial-overlay.tsx).
+ */
+export function freshKillFeedCount(s: HudSnapshot): number {
+  let n = 0;
+  for (const e of s.killFeed) if (s.clockMs - e.atMs < KILL_FEED_TTL_MS) n++;
+  return Math.min(KILL_FEED_MAX, n);
 }
 
 /** Kill feed lines still fresh at this snapshot's clock, newest first. */
@@ -1123,7 +1142,31 @@ const CONTROLS: Array<[string, string]> = [
 ];
 
 /**
- * Controls cheat-sheet + "Leave raid". Collapsed to a small chip by default (the choice is
+ * "Leave to lobby" (two presses) and what it really does: the game server keeps the body on the map
+ * (Match.detach), the lobby offers REJOIN, and the wipe takes whatever is still carried. It used to
+ * say "Leave raid", which new players read as getting out safely (FTUE F45).
+ */
+function LeaveButton({ confirm, onPress, touch }: { confirm: boolean; onPress: () => void; touch: boolean }) {
+  return (
+    <>
+      <button
+        type="button"
+        onClick={onPress}
+        className={clsx(
+          "mt-3 w-full rounded-xl border-2 border-black tracking-wide shadow-[0_3px_0_#000] active:translate-y-[2px] active:shadow-[0_1px_0_#000]",
+          touch ? "min-h-11 text-sm" : "py-1.5 text-xs transition",
+          confirm ? "bg-rose-500 text-white" : "bg-white/90 text-black",
+        )}
+      >
+        {confirm ? (touch ? "Tap again to leave" : "Click again to leave") : "Leave to lobby"}
+      </button>
+      <p className="font-body mt-1.5 text-[0.68rem] leading-snug text-white/60">{LEAVE_RAID_NOTE}</p>
+    </>
+  );
+}
+
+/**
+ * Controls cheat-sheet + "Leave to lobby". Collapsed to a small chip by default (the choice is
  * remembered), hidden below 768 px where the bottom bar needs the whole width.
  *
  * Layout contract with the bottom HUD (BottomBar is ~40 rem wide and ~7.5 rem tall at md+):
@@ -1174,16 +1217,7 @@ function ControlsHelp({ onLeave }: { onLeave: () => void }) {
           <p className="font-body mt-3 border-t-2 border-black/50 pt-2 text-xs leading-snug text-white/65">
             Dying breaks each item with a {Math.round(BREAK_CHANCE_ON_DEATH * 100)}% chance; the rest drops for others.
           </p>
-          <button
-            type="button"
-            onClick={() => (confirmLeave ? onLeave() : setConfirmLeave(true))}
-            className={clsx(
-              "mt-3 w-full rounded-xl border-2 border-black py-1.5 text-xs tracking-wide shadow-[0_3px_0_#000] transition active:translate-y-[2px] active:shadow-[0_1px_0_#000]",
-              confirmLeave ? "bg-rose-500 text-white" : "bg-white/90 text-black",
-            )}
-          >
-            {confirmLeave ? "Sure? Unextracted loot is at risk" : "Leave raid"}
-          </button>
+          <LeaveButton confirm={confirmLeave} onPress={() => (confirmLeave ? onLeave() : setConfirmLeave(true))} touch={false} />
         </div>
       )}
       <button
@@ -1192,7 +1226,7 @@ function ControlsHelp({ onLeave }: { onLeave: () => void }) {
         aria-expanded={open}
         aria-controls="hud-controls-panel"
         aria-label={open ? "Hide controls" : "Show controls"}
-        title={open ? "Hide controls" : "Controls & leave raid"}
+        title={open ? "Hide controls" : "Controls & leave to the lobby"}
         className="toon-chip pointer-events-auto absolute bottom-3 right-3 flex h-9 w-9 items-center justify-center gap-1.5 text-sm tracking-wide text-white transition hover:brightness-125 lg:w-auto lg:px-3"
       >
         <span className="optical-center">{open ? "×" : "?"}</span>
@@ -1207,7 +1241,7 @@ function ControlsHelp({ onLeave }: { onLeave: () => void }) {
 
 const TOUCH_CONTROLS: Array<[string, string]> = [
   ["Left stick", "Move · push less to walk quietly"],
-  ["Right stick", "Aim · fires by itself while the aim is on an enemy (red reticle)"],
+  ["Right stick", "Aim near an enemy · the aim locks on and fires by itself (red reticle)"],
   ["Roll · hand", "Dodge roll · search / pick up"],
   ["Reload", "Reload"],
   ["Weapon cards (bottom)", "Tap a weapon to draw it"],
@@ -1219,7 +1253,7 @@ const TOUCH_CONTROLS: Array<[string, string]> = [
 
 /**
  * Touch HUD menu, top-left (the bottom corners belong to the sticks): a 40 px menu button with the
- * touch legend and "Leave raid" (two taps), and the audio settings next to it. Shown at every
+ * touch legend and "Leave to lobby" (two taps), and the audio settings next to it. Shown at every
  * width, so phones narrower than 768 px can leave a raid too.
  */
 function TouchMenu({ onLeave }: { onLeave: () => void }) {
@@ -1236,7 +1270,7 @@ function TouchMenu({ onLeave }: { onLeave: () => void }) {
           }}
           aria-expanded={open}
           aria-controls="hud-touch-menu"
-          aria-label={open ? "Close menu" : "Menu: controls and leave raid"}
+          aria-label={open ? "Close menu" : "Menu: controls and leave to the lobby"}
           className="toon-chip pointer-events-auto grid h-10 w-10 place-items-center text-white active:translate-y-[2px]"
         >
           {open ? (
@@ -1266,16 +1300,7 @@ function TouchMenu({ onLeave }: { onLeave: () => void }) {
             <p className="font-body mt-3 border-t-2 border-black/50 pt-2 text-xs leading-snug text-white/65">
               Dying breaks each item with a {Math.round(BREAK_CHANCE_ON_DEATH * 100)}% chance; the rest drops for others.
             </p>
-            <button
-              type="button"
-              onClick={() => (confirmLeave ? onLeave() : setConfirmLeave(true))}
-              className={clsx(
-                "mt-3 min-h-11 w-full rounded-xl border-2 border-black text-sm tracking-wide shadow-[0_3px_0_#000] active:translate-y-[2px] active:shadow-[0_1px_0_#000]",
-                confirmLeave ? "bg-rose-500 text-white" : "bg-white/90 text-black",
-              )}
-            >
-              {confirmLeave ? "Sure? Unextracted loot is at risk" : "Leave raid"}
-            </button>
+            <LeaveButton confirm={confirmLeave} onPress={() => (confirmLeave ? onLeave() : setConfirmLeave(true))} touch />
           </div>
         )}
       </div>

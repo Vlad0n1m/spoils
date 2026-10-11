@@ -40,6 +40,8 @@ export const MATCH = {
  * Human spawn rules (NPC MODEL v5, game-server assignSpawns): farthest-point sampling over the side
  * spawns, at most ceil(n / 4) + SIDE_CAP_EXTRA humans per side, HUMAN_MIN_SEP_PX soft (always holds
  * for n <= 16 on the Steppe, best effort above). NPC posts keep NPC.SPAWN_CLEAR_PX from every spawn.
+ * Map v3 (20 blocks) keeps 3000: its 49 side spawns (denser, map/spots.ts SPAWN) still give ≥ 3165 px
+ * between the closest two of 16 humans.
  */
 export const SPAWN_RULES = { HUMAN_MIN_SEP_PX: 3000, SIDE_CAP_EXTRA: 1 } as const;
 
@@ -49,17 +51,18 @@ export function humanSideCap(n: number): number {
 }
 
 /**
- * MAP_GEN_VERSION 4 ("map v2" of the plan): 28 × 1024 px blocks = 28,672 px (+36 % area over the
- * 24-block layout of versions 2–3).
- * The fallback for weak devices (critique cut 8) is BLOCK = 853 (23,884 px).
- * The v1 4800 px map lives on as LEGACY_WORLD (map/legacy.ts) until the new generator lands —
+ * MAP_GEN_VERSION 5 ("map v3", owner 11.10: less running, a bit tighter): 20 × 1024 px blocks =
+ * 20,480 px, ≈ 51 % of map v2's 28 blocks (28,672 px) and ≈ 69 % of the 24-block layout of
+ * versions 2–3. 20,480 px is also the size the BLOCK = 853 fallback of critique cut 8 was meant to
+ * give on 24 blocks, so that fallback is retired.
+ * The v1 4800 px map lives on as LEGACY_WORLD (map/legacy.ts) for small-map tests —
  * code that clamps to the world must use MapData.width/height, never these constants directly.
  */
 export const WORLD = {
-  BLOCKS: 28,
+  BLOCKS: 20,
   BLOCK: 1024,
-  WIDTH: 28 * 1024,
-  HEIGHT: 28 * 1024,
+  WIDTH: 20 * 1024,
+  HEIGHT: 20 * 1024,
   /** Thickness of the boundary walls around the map. */
   BORDER: 40,
   /** Terrain grid resolution (ground tiles, footstep material, speed mult). */
@@ -138,10 +141,14 @@ export const WORLD = {
   EXTRACT_EARLY_CLOSE_MS: 5 * 60_000,
   /** An entry must stay this long on the map to burn a giveaway lock (bind rule, D21). */
   MIN_EXPOSURE_MS: 8 * 60_000,
-  /** Late-join spawn tier 1: at least this far from every living human. */
-  LATE_SPAWN_MIN_HUMAN_PX: 3000,
-  /** Late-join spawn tier 2. */
-  LATE_SPAWN_FALLBACK_PX: 2000,
+  /**
+   * Late-join spawn tier 1: at least this far from every living human. Map v3 (20 blocks): 3000 →
+   * 2200 with the map (× 20/28 ≈ 2140: the same share of the side spawns stays open to a late
+   * joiner among the same number of humans on half the area), still twice VISION.RANGE.
+   */
+  LATE_SPAWN_MIN_HUMAN_PX: 2200,
+  /** Late-join spawn tier 2 (map v3: 2000 → 1500). */
+  LATE_SPAWN_FALLBACK_PX: 1500,
   /** Client: armed auto-enter waits rand(0..this) after openAt. */
   AUTO_ENTER_JITTER_MS: 4_000,
   /** Map #1 = the cycle whose grid slot starts at this instant (planned v6 launch, a UTC midnight; it wipes 45 min later). */
@@ -263,8 +270,22 @@ export const LEGACY_WORLD = {
  * Bump on any intentional change to generated geometry or collision flags (invalidates client
  * caches + golden hash). 3: windows became SOLID.WINDOW (the dodge roll vaults them), same layout.
  * 4: map v2 — 28 blocks, new POIs, furnished interiors, more windows, cover and decor.
+ * 5: map v3 — 20 blocks, 12 places (Pump Station, Ranger Station and Truck Stop cut), the big
+ * places at about half their buildings, spawns clear of every garrison.
  */
-export const MAP_GEN_VERSION = 4;
+export const MAP_GEN_VERSION = 5;
+
+/**
+ * Side (px, square) of the Steppe each MAP_GEN_VERSION generated. Replays record the version
+ * (replays.gen_version); the admin viewer only builds the current layout, so a replay of another
+ * version keeps its own extent in view with this (its players are drawn on bare ground there).
+ */
+const MAP_SIZE_BY_GEN: Readonly<Record<number, number>> = { 2: 24 * 1024, 3: 24 * 1024, 4: 28 * 1024, 5: WORLD.WIDTH };
+
+/** Map side of generator version `v`, or null when unknown (null / older than version 2). */
+export function mapSizeOfGen(v: number | null | undefined): number | null {
+  return v == null ? null : (MAP_SIZE_BY_GEN[v] ?? null);
+}
 
 export const PLAYER = {
   RADIUS: 24,
@@ -295,8 +316,11 @@ export const ROLL = {
   BUFFER_SAMPLES: 6,
 } as const;
 
-/** On death every non-free unique breaks with this chance (decided by Vlad, 50%). */
-export const BREAK_CHANCE_ON_DEATH = 0.5;
+/**
+ * On death every non-free unique breaks with this chance (decided by Vlad, 50%; FTUE 11.10: 20%, so
+ * dying costs less of what a raider brought). NPCs never roll it (NPC.NO_BREAK).
+ */
+export const BREAK_CHANCE_ON_DEATH = 0.2;
 
 /**
  * Heals are channels: all HP lands when the channel completes (SelfState.healUntil). Firing,
@@ -315,7 +339,11 @@ export const HEAL = {
  */
 export const FREE_KIT = {
   WEAPON: "pistol",
-  AMMO_LIGHT: 36,
+  /**
+   * FTUE (11.10): 36 → 60 (one full stack, five magazines): 4 of 17 new players killed in their
+   * first raid had fired every round. FREE: never extracted, never in a corpse.
+   */
+  AMMO_LIGHT: 60,
   BANDAGES: 1,
   /**
    * v5 review: junk extracted from a live raid entered with no unique at all (the free kit) autosells
