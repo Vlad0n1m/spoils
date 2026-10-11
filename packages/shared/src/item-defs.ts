@@ -150,7 +150,6 @@ export const ROOM_KEYS: ReadonlyArray<{ zone: string; name: string; tier: 2 | 3 
   { zone: "radar", name: "Radar office key", tier: 4 },
   { zone: "quarry", name: "Quarry office key", tier: 2 },
   { zone: "millbrook", name: "Millbrook storeroom key", tier: 2 },
-  { zone: "pumpworks", name: "Pump station key", tier: 2 },
   { zone: "relay", name: "Relay bunker key", tier: 3 },
 ];
 /** Auto-sale CR of a room key by zone tier (a found key you never used still pays a little). */

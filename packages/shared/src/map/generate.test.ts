@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAP_GEN_VERSION, PLAYER, WORLD, mapSizeOfGen } from "../constants.js";
 import { circleIsFree, SOLID } from "../geometry.js";
+import { ROOM_KEYS, roomKeyDef } from "../item-defs.js";
 import { POI_GARRISON } from "../npc.js";
 import { DROP } from "../world-events.js";
 import { generateMap, generateMapWithReport } from "./generate.js";
@@ -143,6 +144,8 @@ test("map v3: loot density per tier stays within ± 10 % of the 24-block layout 
     assert.ok(m.buildings.some((b) => b.zone === id), `${id} has buildings`);
   }
   for (const id of ["pumpworks", "ranger", "truckstop"]) assert.ok(!m.zones.some((z) => z.id === id), `${id} is cut`);
+  // No key without its place (the Pump station key outlived the Pump Station by a release).
+  for (const k of ROOM_KEYS) assert.ok(m.zones.some((z) => z.id === k.zone), `${roomKeyDef(k.zone)}: no ${k.zone} on the map`);
   // Every place has buildings and containers.
   for (const z of m.zones) {
     assert.ok(m.buildings.some((b) => b.zone === z.id), `${z.id} has buildings`);
