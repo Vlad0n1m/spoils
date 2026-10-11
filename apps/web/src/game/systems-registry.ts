@@ -9,6 +9,7 @@ import { createBossHudSystem } from "./boss-hud";
 import { createCameraSystem } from "./camera";
 import { createKillPopSystem } from "./combat-fx";
 import { createCinematicSystem, createHitmarkerSystem, createLowHpSystem } from "./cinematics";
+import { createDamageEdgeSystem } from "./damage-edge";
 import { createAmbientSystem, createWorldFxSystem } from "./effects";
 import { createWeatherSystem } from "./env/weather-fx";
 import { DamageArcSystem } from "./entities";
@@ -42,6 +43,8 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   () => createLowHpSystem(),
   // Red arc toward whoever hit the local player (HitMsg.fa), screen layer.
   () => new DamageArcSystem(),
+  // …and a red wedge on the screen edge in that direction, screen layer.
+  () => createDamageEdgeSystem(),
   // Sound ring around the local player (ev.snd), screen layer, above the damage arcs.
   () => new SoundVizSystem(),
   // Crosshair hitmarker on dealt hits / kills, screen layer.

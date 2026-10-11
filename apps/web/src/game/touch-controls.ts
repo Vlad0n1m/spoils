@@ -1,10 +1,11 @@
 /**
  * Phone touch controls (TWA build): a floating move stick on the left half (part deflection =
- * quiet walk), a floating aim stick on the right half that only aims (firing is automatic while
- * the aim is on an enemy: auto-fire.ts), and round icon buttons in two groups: the combat cluster
- * around the aim stick (roll, use = search / pick up, reload, grenade — Weapons v2: tap throws
- * ahead, a drag off the button aims the throw and sets its range — and weapon swap) and the
- * utility row under the minimap (bandage, medkit, inventory). Bandage, medkit and grenade show the
+ * quiet walk), a floating aim stick on the right half that only aims (assisted toward an enemy
+ * near its line, firing automatic while the aim is on one: auto-fire.ts; no fire button: the right
+ * thumb is on the stick, and a button would need a third finger), and round icon buttons in two
+ * groups: the combat cluster around the aim stick (roll, use = search / pick up, reload, grenade —
+ * Weapons v2: tap throws ahead, a drag off the button aims the throw and sets its range — and weapon
+ * swap) and the utility row under the minimap (bandage, medkit, inventory). Bandage, medkit and grenade show the
  * item's own sprite with a count badge (dimmed at 0). Roll and grenade have a cooldown: while it
  * runs the button is dimmed, ignores taps and its rim fills like a clock (cooldownSweep).
  * Tapping the minimap opens the full map (a small "MAP" mark on the minimap says so; HUD v3 has no

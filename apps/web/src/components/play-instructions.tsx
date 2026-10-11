@@ -45,7 +45,7 @@ const STEPS: { title: string; body: string; icon: string }[] = [
   {
     title: "Move quietly",
     icon: "/sprites/shotgun.png",
-    body: `Space rolls (${ROLL_CD_S} s cooldown). Shift walks quietly: half speed, short footstep range. Sounds you hear show up as markers around you — steps, shots, looting, extracts — with an arrow when it is behind you. On a phone the left stick moves and the right stick aims: firing is automatic while the aim line is on an enemy (never on party mates).`,
+    body: `Space rolls (${ROLL_CD_S} s cooldown). Shift walks quietly: half speed, short footstep range. Sounds you hear show up as markers around you — steps, shots, looting, extracts — with an arrow when it is behind you. On a phone the left stick moves and the right stick aims: point it near an enemy and the aim locks on and fires by itself (never at party mates).`,
   },
   {
     title: "Locals",
@@ -207,7 +207,7 @@ const MENU_KEYS: Array<[string, string]> = [
 /** Phones (touch mode): the sticks and buttons of game/touch-controls.ts. */
 const TOUCH_KEYS: Array<[string, string]> = [
   ["Left stick", "Move · push it part way to walk quietly"],
-  ["Right stick", "Aim · firing is automatic: your gun shoots while the aim line is on an enemy (the reticle turns red), never at party mates"],
+  ["Right stick", "Aim · point it near an enemy: the aim locks on (red brackets) and your gun fires by itself while the line is on it (the reticle turns red), never at party mates"],
   ["Roll", `Dodge roll (${ROLL_CD_S} s cooldown)`],
   ["Hand", "Search / pick up"],
   ["Reload · swap", "Reload · switch weapon"],
