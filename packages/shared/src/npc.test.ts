@@ -177,7 +177,7 @@ test("rollMarauderKit: deterministic, no sniper in any class (alpha softening), 
   assert.equal(snipers, 0, "alpha softening: the top class fields no snipers");
 });
 
-test("rollNpcSpawns: deterministic, chance roll = exactly 2 draws per post, frequency ≈ chance, garrison on top, E ≈ 178 NPCs with bosses", () => {
+test("rollNpcSpawns: deterministic, chance roll = exactly 2 draws per post, frequency ≈ chance, garrison on top, E ≈ 120 NPCs with bosses", () => {
   assert.deepEqual(rollNpcSpawns(1234, posts, 7), rollNpcSpawns(1234, posts, 7));
   // Reference implementation of the chance-roll draw contract.
   for (const seed of [1, 99, 123456]) {
@@ -222,8 +222,10 @@ test("rollNpcSpawns: deterministic, chance roll = exactly 2 draws per post, freq
   // chance × 0.75, E marauders 40.4 → 30.3 (chance roll alone, expectedMarauders), E NPCs ≈ 37.3.
   // POI garrison v1 (per place): E NPCs ≈ 54. Garrison v2 (per building + POI minimum, 2026-10):
   // E NPCs (legacy roll, all three bosses at their chance) ≈ 178, MAX_PER_RAID 64 → 200.
-  assert.ok(Math.abs(total / N - 178.4) < 3, `E NPCs per raid ${(total / N).toFixed(2)}`);
-  assert.ok(near(expectedMarauders(posts), 30.3, 0.03), `E marauders ${expectedMarauders(posts).toFixed(2)}`);
+  // Map v3 (20 blocks, 12 places, half the buildings, Dawnfield 4 → 2 squads, Summer Cabins 2 → 1,
+  // road camps 5 → 3): E NPCs ≈ 120, E marauders (chance roll alone) 30.3 → 22.9, MAX_PER_RAID 140.
+  assert.ok(Math.abs(total / N - 120.0) < 3, `E NPCs per raid ${(total / N).toFixed(2)}`);
+  assert.ok(near(expectedMarauders(posts), 22.9, 0.03), `E marauders ${expectedMarauders(posts).toFixed(2)}`);
   assert.ok(capped / N < 0.03, `capped raids ${(capped / N).toFixed(3)}`);
 });
 
@@ -373,9 +375,9 @@ test("carriers: keys, eligibility, weights, raidNpcCarriers only from spawned T3
   assert.deepEqual(parseNpcCarrierKey("npc:12.2"), { postId: 12, member: 2 });
   for (const bad of ["npc:", "npc:1", "npc:a.b", "boss:foreman", "12", "npc:1.2.3", " npc:1.2"]) assert.equal(parseNpcCarrierKey(bad), null, bad);
   assert.equal(bossKindOfLootKey("npc:1.0"), null);
-  // Garrison v2: WEIGHT_MULT 5 → 0.625 (8.2× the T3/T4 marauders).
-  assert.equal(npcCarrierWeight(3), 10);
-  assert.equal(npcCarrierWeight(4), 15.625);
+  // Garrison v2: WEIGHT_MULT 5 → 0.625 (8.2× the T3/T4 marauders); map v3: 0.42 (half the T3/T4 boxes).
+  assert.ok(Math.abs(npcCarrierWeight(3) - 6.72) < 1e-9);
+  assert.ok(Math.abs(npcCarrierWeight(4) - 10.5) < 1e-9);
   assert.ok(!npcCarrierEligible(2) && npcCarrierEligible(3) && npcCarrierEligible(4));
   assert.equal(NPC_CARRIER.MAX_PER_NPC, 1);
   for (let s = 0; s < 300; s++) {
@@ -473,7 +475,7 @@ test("Steppe npc posts: counts per zone, sizes / chances from NPC_CAMPS (map v2 
     }
   }
   const roads = posts.filter((p) => p.kind === "road");
-  assert.equal(roads.length, NPC_CAMPS.road!.squads, "5 road camps on the Steppe");
+  assert.equal(roads.length, NPC_CAMPS.road!.squads, "3 road camps on the Steppe (5 on map v2)");
   for (const p of roads) {
     assert.equal(p.zone, null);
     assert.equal(p.tier, 0);
@@ -501,11 +503,12 @@ test("Steppe npc posts: counts per zone, sizes / chances from NPC_CAMPS (map v2 
     mix0(p.patrol.length);
     for (const q of p.patrol) { mix0(q.x); mix0(q.y); }
   }
-  assert.equal((h0 >>> 0).toString(16).padStart(8, "0"), "cd390299", "pre-garrison posts unchanged");
+  // Map v3 placed the pre-garrison posts anew ("cd390299" on map v2).
+  assert.equal((h0 >>> 0).toString(16).padStart(8, "0"), "66f3c1e5", "pre-garrison posts unchanged");
 });
 
-/** Golden digest of MapData.npcPosts (MAP_GEN_VERSION 4). Update only for an intended placement change. */
-const GOLDEN_POSTS = "8e49d0f6"; // garrison v2: + one building post per POI building (before: garrison v1 "60547530"; alpha softening, chances × 0.75 "cd390299"; map v2 "8fcf3adf"; v5 iteration 2 on MAP_GEN_VERSION 2–3: "8b0d6862")
+/** Golden digest of MapData.npcPosts (MAP_GEN_VERSION 5). Update only for an intended placement change. */
+const GOLDEN_POSTS = "04293b6e"; // map v3, 20 blocks (before: garrison v2, + one building post per POI building "8e49d0f6"; garrison v1 "60547530"; alpha softening, chances × 0.75 "cd390299"; map v2 "8fcf3adf"; v5 iteration 2 on MAP_GEN_VERSION 2–3: "8b0d6862")
 
 test("Steppe npc posts: clearances, terrain, reachability, patrol radius", () => {
   const g = getWalkGrid(m);
@@ -549,15 +552,16 @@ test("Steppe npc posts: clearances, terrain, reachability, patrol radius", () =>
   }
 });
 
-test("npc posts never touch the layout: mapHash unchanged without them; fallback map validates", () => {
+test("npc posts never touch the layout: mapHash unchanged without them; the map validates", () => {
   const { map, report } = generateMapWithReport("steppe");
   assert.equal(mapHash({ ...map, npcPosts: [] }), mapHash(map));
   assert.equal(mapHash(map), mapHash(m));
   assert.equal(report.counts.npcPosts, posts.length);
   assert.equal(report.validation.droppedNpcPosts, 0);
-  const small = generateMapWithReport("steppe", { block: 853 });
-  assert.deepEqual(small.report.validation.errors, []);
-  assert.ok(small.map.npcPosts!.filter((p) => p.kind === "road").length >= NPC.ROAD_CAMPS_MIN);
+  // Map v3 retired the BLOCK = 853 fallback (its 20,480 px is now the map itself).
+  assert.deepEqual(report.validation.errors, []);
+  assert.ok(map.npcPosts!.filter((p) => p.kind === "road").length >= NPC.ROAD_CAMPS_MIN);
+  assert.equal(NPC.ROAD_CAMPS, NPC_CAMPS.road!.squads);
   assert.deepEqual(npcPostsOf({}), []);
 });
 

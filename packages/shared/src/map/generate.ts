@@ -86,7 +86,8 @@ export function generateMapWithReport(
   opts: { strict?: boolean; block?: number } = {},
 ): { map: MapData; report: GenReport } {
   const seed = MAPS[id].layoutSeed;
-  // `block` overrides WORLD.BLOCK (tests prove the 853 px / 20,480 px fallback of critique cut 8).
+  // `block` overrides WORLD.BLOCK (tooling). The BLOCK = 853 fallback of critique cut 8 is retired:
+  // map v3's 20 × 1024 px is the size it was meant to give, and the template no longer fits below it.
   const block = opts.block ?? WORLD.BLOCK;
   const size = WORLD.BLOCKS * block;
   const ctx = new GenCtx(seed, size, size, block, WORLD.BORDER, WORLD.TERRAIN_CELL);

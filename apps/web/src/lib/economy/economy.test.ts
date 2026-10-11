@@ -113,7 +113,8 @@ test("planAllocation on the Steppe: ≈68 % of container uniques in guarded (bos
     guarded: containerGuarded(c, map.bosses),
   }));
   const eligible = containers.filter((c) => c.tier >= POOL.CONTAINER_MIN_TIER && c.kind !== "stash" && c.kind !== "fridge" && c.kind !== "pc" && c.kind !== "med_case");
-  assert.ok(eligible.length >= 60, `eligible ${eligible.length}`);
+  // Map v3 (20 blocks, half of map v2's area at the same density): 52 eligible (map v2: 93).
+  assert.ok(eligible.length >= 45, `eligible ${eligible.length}`);
   const byIdx = new Map(containers.map((c) => [String(c.idx), c]));
   let guarded = 0;
   let total = 0;

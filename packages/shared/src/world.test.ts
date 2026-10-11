@@ -55,8 +55,11 @@ test("T1 cycle config matches the decisions table", () => {
   assert.equal(WORLD.GROUND_EXPIRE_MS, 600_000);
   assert.equal(WORLD.CORPSE_EXPIRE_MS, 900_000);
   assert.equal(WORLD.EXPIRE_WARN_MS, 60_000);
-  // Geometry is untouched by the cycle fields (one WORLD object); map v2 is 28 blocks.
-  assert.equal(WORLD.WIDTH, 28 * 1024);
+  // Geometry is untouched by the cycle fields (one WORLD object); map v3 is 20 blocks (map v2: 28).
+  assert.equal(WORLD.WIDTH, 20 * 1024);
+  // Late joins: the spawn distances shrank with the map (3000 / 2000 on map v2).
+  assert.equal(WORLD.LATE_SPAWN_MIN_HUMAN_PX, 2200);
+  assert.equal(WORLD.LATE_SPAWN_FALLBACK_PX, 1500);
 });
 
 test("T1 the grid: wipes at (k + 1) × 45 min, 32 a day at :00 :45 :30 :15 UTC", () => {

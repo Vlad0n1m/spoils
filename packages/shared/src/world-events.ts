@@ -63,7 +63,10 @@ export const DROP = {
   POOL_WEIGHT: 50,
   /** Pool uniques a crate may hold. */
   POOL_MAX: 1,
-  /** Landing point: clearance from solids, and distance from extracts and map spawns. */
+  /**
+   * Landing point: clearance from solids, and distance from extracts and map spawns. Map v3 keeps
+   * 1200: every place a crate may land in stays ≥ 1700 px from every extract on the 20-block map.
+   */
   CLEAR_PX: 48,
   EXTRACT_MIN_PX: 1_200,
   /** Point samples tried per candidate zone. */
@@ -83,9 +86,12 @@ export const HOT = {
   MAX_REFILL: 12,
   /** Chance a refilled container gets a roll at all. */
   FILL_CHANCE: 0.8,
-  /** Weight scale (px) of the pull toward the map centre and toward the humans' centroid. */
-  CENTRE_SCALE_PX: 9_000,
-  BETWEEN_SCALE_PX: 7_000,
+  /**
+   * Weight scale (px) of the pull toward the map centre and toward the humans' centroid. Map v3
+   * (20 blocks): 9000 / 7000 → 6400 / 5000 (× 20/28), the same pull relative to the map.
+   */
+  CENTRE_SCALE_PX: 6_400,
+  BETWEEN_SCALE_PX: 5_000,
 } as const;
 
 export const FIGHT = {

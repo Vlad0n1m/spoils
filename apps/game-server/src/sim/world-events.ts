@@ -1,6 +1,6 @@
 /**
  * WORLD v6 map events on the server (rules: @extract/shared world-events.ts): supply drops, hot
- * zones and combat signals — what pulls 24 players on a 28 km² map into the same fights.
+ * zones and combat signals — what pulls 24 players on the 20-block map into the same fights.
  *
  * Everything that must not be predictable comes from the shard's secret loot seed (schedules,
  * zone and point choices, crate and refill contents). What goes public:

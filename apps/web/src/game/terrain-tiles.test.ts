@@ -183,7 +183,7 @@ describe("kindMask", () => {
     const per = map.width / 1024;
     let compared = 0;
     // Chunks whose region mixes forest and other kinds (real soft edges).
-    for (const [cx, cy] of [[3, 3], [7, 12], [15, 5], [10, 20], [20, 9]] as const) {
+    for (const [cx, cy] of [[3, 3], [7, 12], [15, 5], [10, 17], [17, 9]] as const) {
       const a = chunkMaskRegion(cx, cy, 1024, map.terrainCell);
       const b = chunkMaskRegion(cx + 1, cy, 1024, map.terrainCell);
       for (const L of GROUND_LAYERS) {

@@ -17,7 +17,7 @@ export const BRAND = {
 } as const;
 
 /**
- * Places of The Outskirts (map v2, MAP_GEN_VERSION 4) for copy outside the game (news, store
+ * Places of The Outskirts (map v3, MAP_GEN_VERSION 5) for copy outside the game (news, store
  * pages, the lobby). Neutral names, no regional motifs. The generator's zone names
  * (packages/shared map/steppe.ts STEPPE_ZONES) are the source of truth; brand.test.ts keeps this
  * list equal to them.
@@ -33,10 +33,7 @@ export const PLACE_NAMES = [
   "Bridge Checkpoint",
   "Radar Base",
   "Quarry",
-  // New in map v2.
+  // New in map v2 (map v3 cut its Pump Station, Ranger Station and Truck Stop).
   "Millbrook",
-  "Pump Station",
-  "Ranger Station",
   "Relay Hill",
-  "Truck Stop",
 ] as const;
