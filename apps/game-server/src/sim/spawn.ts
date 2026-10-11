@@ -26,8 +26,9 @@
  * spawns as above (a new landing zone for anyone after them).
  *
  * First raid (first-raid.ts): a solo first raider takes the same pick over the quiet spots near an
- * extract it may use only (firstRaidSpots, nearExtractSpots); a first raider in a party drop lands
- * with the drop (the quest chain runs for them all the same).
+ * extract it may use only (firstRaidSpots, nearExtractSpots), with a lone low-class marauder in reach
+ * when any of them has one (firstRaidTargetSpots); a first raider in a party drop lands with the drop
+ * (the quest chain runs for them all the same).
  */
 
 import {
@@ -272,11 +273,23 @@ export function partySpawnNear(
 /**
  * First raid (JoinTicket.tutorial, first-raid.ts): a normal entry spot (pickEntrySpawn's threat tiers
  * and recent-spot rule) among the quiet ones near an extract (nearExtractSpots of firstRaidSpots) of
- * the spots clear of other raiders. Replaces the old tutorial spawn next to a marauder post, which got
- * 6 of 8 newcomers killed within a minute.
+ * the spots clear of other raiders, and of those the ones with a lone low-class marauder in reach for
+ * the chain's fight (firstRaidTargetSpots). Replaces the old tutorial spawn next to a marauder post,
+ * which got 6 of 8 newcomers killed within a minute.
  */
 export function pickFirstRaidSpawn(m: Match, rng: Rng, userId: string): SpawnSpot {
-  return pickEntrySpawn(m, rng, userId, undefined, (spots) => nearExtractSpots(m, firstRaidSpots(m, spots)));
+  return pickEntrySpawn(m, rng, userId, undefined, (spots) => firstRaidTargetSpots(m, nearExtractSpots(m, firstRaidSpots(m, spots))));
+}
+
+/**
+ * Of `spots`, those with a lone low-class marauder within FIRST_RAID.LONE_LOW_REACH_PX (first-raid.ts
+ * loneLowNear: the chain's first pick); none has one: every spot (the chain falls back to the cheapest
+ * marauder). E2E 12.10: two of three newcomers dropped in the north-east corner, where the nearest low
+ * posts stood 380+ m off, and were led to a mid-class SMG marauder next to a rifle pair.
+ */
+export function firstRaidTargetSpots<T extends { x: number; y: number }>(m: Match, spots: readonly T[]): readonly T[] {
+  const withTarget = spots.filter((s) => m.firstRaid.loneLowNear(s.x, s.y) !== null);
+  return withTarget.length > 0 ? withTarget : spots;
 }
 
 /**

@@ -2,8 +2,8 @@
  * First raid on the game server (rules, ids and copy: @extract/shared first-raid.ts). An entry admitted
  * with JoinTicket.tutorial (the web signs it for a player's first raid ever) runs the quest chain:
  *
- *   spawn     solo: a quiet entry spot near an extract it may use (spawn.ts pickFirstRaidSpawn); a party
- *             drop keeps its drop spot.
+ *   spawn     solo: a quiet entry spot near an extract it may use, with a lone low-class marauder in
+ *             reach when one has it (spawn.ts pickFirstRaidSpawn); a party drop keeps its drop spot.
  *   crate     a personal starter crate FIRST_RAID.CRATE_AHEAD_PX in front of the raider, toward the map
  *             centre, in line of sight and in the open when it fits (not under a tree crown or a bush;
  *             the marked crates too) (a blue rifle, light ammo, FREE bandages). Done once its search
@@ -72,6 +72,14 @@ import { makeItem } from "./items.js";
 import type { Match } from "./match.js";
 import { npcPoints } from "./spawn.js";
 import type { PlayerRuntime } from "./types.js";
+
+/** How many of `living` stand within FIRST_RAID.CROWD_PX of `n` (itself not counted). */
+function crowdOf(n: PlayerRuntime, living: readonly PlayerRuntime[]): number {
+  const r2 = FIRST_RAID.CROWD_PX ** 2;
+  let crowd = 0;
+  for (const o of living) if (o !== n && (o.pub.x - n.pub.x) ** 2 + (o.pub.y - n.pub.y) ** 2 < r2) crowd++;
+  return crowd;
+}
 
 /** Crate spot search: angle step around the preferred bearing, and steps each way (all the way round). */
 const ANGLE_STEP = 0.3;
@@ -286,15 +294,36 @@ export class FirstRaid {
    * else the cheapest by distance, company and tier.
    */
   private pickTarget(rt: PlayerRuntime): PlayerRuntime | null {
-    // Every living NPC counts as company (guards and bosses too); only marauders are candidates.
-    const living: PlayerRuntime[] = [];
-    for (const sq of this.m.npcs.squads) {
-      if (sq.retired) continue;
-      for (const n of sq.members) if (n.pub.alive) living.push(n);
-    }
-    const r2 = FIRST_RAID.CROWD_PX ** 2;
+    return this.loneLowNear(rt.pub.x, rt.pub.y) ?? this.cheapestMarauder(rt);
+  }
+
+  /**
+   * The nearest lone low-class marauder (no other living NPC within CROWD_PX) within
+   * LONE_LOW_REACH_PX of (x, y), or null. spawn.ts pickFirstRaidSpawn prefers entry spots that have
+   * one: from the rest (E2E 12.10: the north-east corner, the low posts 380+ m off) the chain led a
+   * newcomer to a mid-class SMG marauder next to a rifle pair.
+   */
+  loneLowNear(x: number, y: number): PlayerRuntime | null {
+    const living = this.livingNpcs();
     let lone: PlayerRuntime | null = null;
     let loneD: number = FIRST_RAID.LONE_LOW_REACH_PX;
+    for (const sq of this.m.npcs.squads) {
+      if (sq.type !== "marauder" || sq.retired) continue;
+      for (const n of sq.members) {
+        if (!n.pub.alive || this.m.npcs.info(n)?.cls !== "low") continue;
+        const d = Math.hypot(n.pub.x - x, n.pub.y - y);
+        if (d <= loneD && crowdOf(n, living) === 0) {
+          loneD = d;
+          lone = n;
+        }
+      }
+    }
+    return lone;
+  }
+
+  /** The cheapest living marauder for `rt`: distance + CROWD_COST_PX per neighbour + TIER_COST_PX per post tier above 1. */
+  private cheapestMarauder(rt: PlayerRuntime): PlayerRuntime | null {
+    const living = this.livingNpcs();
     let best: PlayerRuntime | null = null;
     let bestCost = Infinity;
     for (const sq of this.m.npcs.squads) {
@@ -302,21 +331,24 @@ export class FirstRaid {
       const tierCost = Math.max(0, (sq.post?.tier ?? 1) - 1) * FIRST_RAID.TIER_COST_PX;
       for (const n of sq.members) {
         if (!n.pub.alive) continue;
-        let crowd = 0;
-        for (const o of living) if (o !== n && (o.pub.x - n.pub.x) ** 2 + (o.pub.y - n.pub.y) ** 2 < r2) crowd++;
-        const d = Math.hypot(n.pub.x - rt.pub.x, n.pub.y - rt.pub.y);
-        if (crowd === 0 && d <= loneD && this.m.npcs.info(n)?.cls === "low") {
-          loneD = d;
-          lone = n;
-        }
-        const cost = d + crowd * FIRST_RAID.CROWD_COST_PX + tierCost;
+        const cost = Math.hypot(n.pub.x - rt.pub.x, n.pub.y - rt.pub.y) + crowdOf(n, living) * FIRST_RAID.CROWD_COST_PX + tierCost;
         if (cost < bestCost) {
           bestCost = cost;
           best = n;
         }
       }
     }
-    return lone ?? best;
+    return best;
+  }
+
+  /** Every living NPC: company for a marauder (guards and bosses too). */
+  private livingNpcs(): PlayerRuntime[] {
+    const out: PlayerRuntime[] = [];
+    for (const sq of this.m.npcs.squads) {
+      if (sq.retired) continue;
+      for (const n of sq.members) if (n.pub.alive) out.push(n);
+    }
+    return out;
   }
 
   /** The nearest extract `rt` may use that is open now (else the nearest it may use at all), or null. */

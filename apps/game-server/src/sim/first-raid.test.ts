@@ -21,6 +21,7 @@ import {
   circleIsFree,
   decodeQuest,
   extractMask,
+  mulberry32,
   firstRaidCrateId,
   generateMap,
   hasLineOfSight,
@@ -36,7 +37,7 @@ import type { SearchTarget } from "./containers.js";
 import { killPlayer } from "./death.js";
 import { makeItem } from "./items.js";
 import type { Match } from "./match.js";
-import { firstRaidSpots, nearExtractSpots, npcPoints } from "./spawn.js";
+import { firstRaidSpots, firstRaidTargetSpots, nearExtractSpots, npcPoints, pickFirstRaidSpawn } from "./spawn.js";
 import { addExtract, advance, enter, giveItem, npcOpts, snapshotOf, testMap, testPost, worldMatch, type WallClock } from "./test-utils.js";
 import type { PlayerRuntime } from "./types.js";
 
@@ -510,6 +511,39 @@ test("Steppe: a quiet spawn, a starter crate in sight, a marauder target and mar
     standNear(m, t.x, t.y);
   }
   advance(m, wall, 1_000);
+});
+
+test("Steppe: a first raider lands where a lone low-class marauder is in reach, never in a corner without one", () => {
+  // E2E 12.10: from the north-east corner the low posts stand 380+ m off on these loot seeds, and the
+  // chain led two newcomers in three to a mid-class SMG marauder next to a rifle pair.
+  const steppe = generateMap("steppe");
+  for (const lootSeed of [1, 2, 3]) {
+    const { m, wall } = worldMatch({ map: steppe, lootSeed, emptyWorld: false, npcBrains: false, worldEvents: false });
+    const near = nearExtractSpots(m, firstRaidSpots(m, m.entrySpots()));
+    const good = firstRaidTargetSpots(m, near);
+    assert.ok(good.length > 0 && good.length < near.length, `seed ${lootSeed}: ${good.length} of ${near.length} spots have a lone low in reach`);
+    for (const s of near) {
+      const t = m.firstRaid.loneLowNear(s.x, s.y);
+      assert.equal(good.includes(s), t !== null);
+      if (t) assert.equal(m.npcs.info(t)?.cls, "low");
+    }
+    // Many draws on an empty map: never a spot without one (2 of 16 here, so 40 draws would hit one).
+    const rng = mulberry32(lootSeed);
+    for (let k = 0; k < 40; k++) {
+      m.recentSpawns.length = 0;
+      const s = pickFirstRaidSpawn(m, rng, `draw-${k}`);
+      assert.ok(m.firstRaid.loneLowNear(s.x, s.y), `seed ${lootSeed}: draw ${s.x},${s.y} has a lone low in reach`);
+    }
+    m.recentSpawns.length = 0;
+    for (let k = 0; k < 4; k++) {
+      const rt = enter(m, `newbie-${lootSeed}-${k}`, { tutorial: true });
+      assert.ok(m.firstRaid.loneLowNear(rt.pub.x, rt.pub.y), `seed ${lootSeed}: ${rt.pub.x},${rt.pub.y} has a lone low in reach`);
+      search(m, wall, rt, personal(m, rt, 0)!);
+      const target = m.firstRaid.runOf(rt)!.target!;
+      assert.equal(m.npcs.info(target)?.cls, "low", "the chain leads to a low-class marauder");
+      assert.ok(Math.hypot(target.pub.x - rt.pub.x, target.pub.y - rt.pub.y) <= FIRST_RAID.LONE_LOW_REACH_PX);
+    }
+  }
 });
 
 test("touch flag → exit report; skin → Player.skin", () => {
