@@ -23,3 +23,4 @@ export * from "./pass.js";
 export * from "./world-events.js";
 export * from "./objectives.js";
 export * from "./alpha-loot.js";
+export * from "./first-raid.js";

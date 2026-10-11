@@ -6,7 +6,8 @@
  * Nothing here knows a player position other than the local player's: drop circles, crate points
  * and hot POIs are public world facts (BattleState.wev), fight markers are the server's quantized
  * [sector, band] entries (EventsMsg.fight) placed at the band's middle distance, and the full-map
- * heat is BattleState.heat (2 km cells).
+ * heat is BattleState.heat (2 km cells). First raid: the quest's own marks (quest-marks.ts writes
+ * `quest` from SelfState.quest: the raider's crates, its target marauder, a body, its extract).
  */
 
 import { Container, Graphics, Text } from "pixi.js";
@@ -18,6 +19,18 @@ export const FIGHT_COLOR = 0xff3b3b;
 /** In-raid objectives (objectives.ts system): clue circles and locked rooms on the full map. */
 export const CLUE_COLOR = 0x7fe0c8;
 export const LOCK_COLOR = 0xe8c060;
+/** First raid (quest-marks.ts): the quest's red marker, also the ring of the raider's own crates. */
+export const QUEST_COLOR = 0xff4d4d;
+
+/** One first-raid quest mark (the local player's own quest, SelfState.quest). */
+export interface QuestMarkView {
+  x: number;
+  y: number;
+  /** Searched marked crate: drawn dim with a check. */
+  done: boolean;
+  /** Full-map tag ("MARAUDER", "MARKED CRATE" …). */
+  label: string;
+}
 
 /** A clue note's fuzzy circle (the holder's own notes only). */
 export interface ClueMark {
@@ -82,6 +95,8 @@ export const worldEventsView = {
   locks: [] as LockMark[],
   /** The local player's running objective channel (unlock / crack), for the HUD's F hint. */
   channel: null as "unlock" | "crack" | null,
+  /** Written by the first-raid quest system (quest-marks.ts) every frame; empty off the chain. */
+  quest: [] as QuestMarkView[],
 };
 
 /** Fight markers live this long on the minimap. */
@@ -97,6 +112,7 @@ export function resetWorldEventsView(): void {
   worldEventsView.clockMs = 0;
   worldEventsView.clues = [];
   worldEventsView.locks = [];
+  worldEventsView.quest = [];
 }
 
 /** Keep the decoded heat in sync with BattleState.heat (decoded only when it changes). */
@@ -193,6 +209,19 @@ export class MinimapWorldMarks {
         g.moveTo(p.x - r, p.y - r).lineTo(p.x + r, p.y + r).moveTo(p.x + r, p.y - r).lineTo(p.x - r, p.y + r).stroke({ width: 2.2, color: FIGHT_COLOR, alpha: life });
         g.circle(p.x, p.y, r + 3 + (1 - life) * 6).stroke({ width: 1.5, color: FIGHT_COLOR, alpha: 0.6 * life });
       }
+    }
+
+    // First raid: the quest's marks on top, an edge pip when outside the window.
+    for (const q of v.quest) {
+      const m = toMini(q.x, q.y);
+      const p = clampMini(m.x, m.y, base, 7);
+      if (q.done) {
+        g.circle(p.x, p.y, 4).fill({ color: QUEST_COLOR, alpha: 0.35 }).stroke({ width: 1.5, color: 0x111111, alpha: 0.6 });
+        continue;
+      }
+      const r = p.edge ? 5 : 5.5 + 1.5 * pulse;
+      g.circle(p.x, p.y, r + 4 + 2 * pulse).stroke({ width: 2, color: QUEST_COLOR, alpha: 0.45 + 0.3 * pulse });
+      g.poly([p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y]).fill({ color: QUEST_COLOR }).stroke({ width: 1.5, color: 0x111111 });
     }
   }
 
@@ -311,6 +340,19 @@ export class FullmapWorldMarks {
       }
       g.stroke({ width: 2.5, color: CLUE_COLOR, alpha: 0.95 });
       put(`? ${c.text}`, x, y - r - 3, CLUE_COLOR);
+    }
+    // First raid: the quest's marks (a red target; searched marked crates dim with a check).
+    for (const q of v.quest) {
+      const x = q.x * k, y = q.y * k;
+      if (q.done) {
+        g.circle(x, y, 7).fill({ color: QUEST_COLOR, alpha: 0.3 }).stroke({ width: 1.5, color: 0x111111, alpha: 0.6 });
+        g.moveTo(x - 3.5, y).lineTo(x - 1, y + 3).lineTo(x + 4, y - 3).stroke({ width: 2, color: 0xffffff, alpha: 0.9 });
+        continue;
+      }
+      const r = 6 + 1.5 * pulse;
+      g.circle(x, y, r + 8 + 3 * pulse).stroke({ width: 2.5, color: QUEST_COLOR, alpha: 0.5 + 0.3 * pulse });
+      g.poly([x, y - r, x + r, y, x, y + r, x - r, y]).fill({ color: QUEST_COLOR }).stroke({ width: 2, color: 0x111111 });
+      if (q.label) put(q.label, x, y - r - 11, 0xff9a8c);
     }
     for (let i = li; i < this.labels.length; i++) this.labels[i]!.t.visible = this.labels[i]!.pill.visible = false;
     this.boxKey = boxKey;

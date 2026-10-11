@@ -168,6 +168,11 @@ export class SelfState extends Schema {
    * marauders, guards, bosses, PvP). HUD only; the web settles the real XP at exit.
    */
   @type("uint16") raidXp = 0;
+  /**
+   * First raid (first-raid.ts): the quest chain's step and markers (encodeQuest), written by the
+   * server about once a second while it changes; "" = not a first raid.
+   */
+  @type("string") quest = "";
 }
 
 /** Item lying on the ground. AOI-filtered. uid / mag / dur live in the server runtime only. */

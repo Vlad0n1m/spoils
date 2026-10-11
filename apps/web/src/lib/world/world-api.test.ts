@@ -270,6 +270,40 @@ describe("worldJoin", () => {
     }
   });
 
+  test("first raid: the signed tutorial flag for an account without a settled exit and a guest without a raid entry", async () => {
+    const s = shardReq();
+    await openShard(db, s);
+    const u = await user();
+    const first = await worldJoin(db, u, undefined, OPEN_NOW);
+    assert.ok(first.ok, JSON.stringify(first));
+    if (!first.ok) return;
+    assert.equal(first.body.ticket.tutorial, true);
+    assert.ok(sigOk(first.body.ticket), "signed with the flag");
+    await addExit({ matchId: randomUUID(), cycleId: C - 3, userId: u.userId, exit: "dead" });
+    const again = await worldJoin(db, u, undefined, OPEN_NOW);
+    assert.ok(again.ok);
+    if (again.ok) assert.equal(again.body.ticket.tutorial, undefined, "a settled exit: not the first raid any more");
+
+    const g: Caller = { kind: "guest", userId: randomUUID(), nickname: "Newby" };
+    const prev = process.env.GUEST_PLAY_ENABLED;
+    process.env.GUEST_PLAY_ENABLED = "true";
+    try {
+      const flag = async () => {
+        const r = await worldJoin(db, g, undefined, OPEN_NOW);
+        assert.ok(r.ok, JSON.stringify(r));
+        return r.ok ? r.body.ticket.tutorial : "failed";
+      };
+      assert.equal(await flag(), true, "a fresh guest id");
+      await addEntry({ matchId: randomUUID(), cycleId: C - 3, userId: g.userId, status: "voided" });
+      assert.equal(await flag(), true, "a voided entry never happened");
+      await addEntry({ matchId: randomUUID(), cycleId: C - 3, userId: g.userId, status: "exited" });
+      assert.equal(await flag(), undefined, "one raid played");
+    } finally {
+      if (prev === undefined) delete process.env.GUEST_PLAY_ENABLED;
+      else process.env.GUEST_PLAY_ENABLED = prev;
+    }
+  });
+
   test("geared user: the loadout is locked into the ticket; after admission a PLAY is a rejoin of that entry", async () => {
     const u = await user();
     const rifle = await makeItem(db, { def: "rifle", rarity: 1, ownerId: u.userId });

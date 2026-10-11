@@ -10,6 +10,7 @@
 import type { Room } from "colyseus.js";
 import type { BossKind, HealKind, KillWeapon, MapData, RaidXpKey, SpectateEndReason, WeaponId } from "@extract/shared";
 import type { KillTally } from "./npc-labels";
+import type { HudQuest } from "./tutorial";
 
 export interface HudSlot {
   weapon: WeaponId | "";
@@ -145,8 +146,10 @@ export interface HudSnapshot {
   pingMs: number | null;
   /** The canvas full map is open (the touch HUD hides its bottom bar and compass over it). */
   mapOpen?: boolean;
-  /** The local player's drawn position and aim (the first-raid tutorial reads it); null off the map. */
+  /** The local player's drawn position and aim; null off the map. */
   pose?: { x: number; y: number; aim: number } | null;
+  /** First raid (SelfState.quest, tutorial.ts hudQuest): the quest chain and its marks; absent / null otherwise. */
+  quest?: HudQuest | null;
   /** In-raid XP actions of the last XP_GAIN_SHOW_MS, oldest first (EventsMsg.xp). */
   xpGains?: XpGain[];
   /** Spectating a party mate after the run (S2C.SPECTATE). */

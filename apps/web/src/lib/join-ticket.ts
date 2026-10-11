@@ -21,7 +21,7 @@ export function signJoinTicket(who: {
   partyId?: string;
   /** Members of the drop (seats the game server holds), only with dropId. Signed after partyId. */
   dropSize?: number;
-  /** Alpha: the first raid (pickTutorialSpawn on the game server). Signed after the party fields. */
+  /** Alpha: the player's first raid ever (the first-raid quest chain on the game server). Signed after the party fields. */
   tutorial?: boolean;
   /** Equipped, owned character skin id. Signed with tutorial. */
   skin?: string;

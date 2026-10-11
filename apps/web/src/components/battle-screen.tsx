@@ -503,8 +503,9 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
       ) : (
         <>
           <Hud store={hudStore} selfNickname={nickname} onLeave={onLeave} earnsXp={earnsXp} />
-          {/* Alpha first raid (JoinTicket.tutorial): step-by-step hints until the extract. */}
-          {ticket.tutorial && hasSelf && !overlayVisible && <TutorialOverlay store={hudStore} touch={touch} />}
+          {/* First raid (the server runs the quest chain: SelfState.quest): the quest line, for guests and
+              accounts alike and across a rejoin; nothing shows on any other raid. */}
+          {hasSelf && !overlayVisible && <TutorialOverlay store={hudStore} touch={touch} />}
           {overlayNodes.map((o) => (
             <Fragment key={o.id}>{o.node}</Fragment>
           ))}

@@ -17,6 +17,7 @@ import { createHapticsSystem } from "./haptics-system";
 import { createMapOverlaySystem } from "./fullmap";
 import { createIntroSystem } from "./intro";
 import { createPartySystem } from "./party";
+import { createQuestMarksSystem } from "./quest-marks";
 import { SoundVizSystem } from "./sound-viz";
 import { createWorldEventsSystem } from "./world-events";
 import { createObjectivesSystem } from "./objectives";
@@ -47,6 +48,8 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   // Party mates: chevron / ghost ring / × in view, arrows with name + distance at the screen edge
   // (under the intro card, the cinematics, the boss bar and the full map).
   () => createPartySystem(),
+  // First raid: red quest markers over the target / at the screen edge, the quest marks of the maps.
+  () => createQuestMarksSystem(),
   // Drop-in title card (zone, time, weather, extract countdown) + intro zoom, screen layer.
   () => createIntroSystem(),
   // Extraction letterbox / stamp / auto-sell total and the death cam, screen layer.

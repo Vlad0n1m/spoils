@@ -95,6 +95,9 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
   // Death recap (recap.ts): a snapshot of this tick, before finishPlayer clears the vision row.
   if (!rt.isNpc) rt.recap = buildRecap(m, rt, by, weapon);
   const { lost, dropped } = buildCorpse(m, rt, by);
+  // First raid (first-raid.ts): an NPC kill credited to a first raider moves its chain on (the body
+  // exists now: it is the next mark).
+  if (by && !by.isNpc && rt.isNpc) m.firstRaid.onNpcKill(by, rt);
   m.emit({
     type: "kill",
     src: by?.rosterIndex ?? -1,

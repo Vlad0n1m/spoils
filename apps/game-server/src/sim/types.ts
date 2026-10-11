@@ -89,7 +89,10 @@ export interface EntryInit {
   partyId?: string;
   /** Party drop this entry follows (JoinTicket.dropId): spawn next to the drop's first member (spawn.ts). */
   dropId?: string;
-  /** Alpha (JoinTicket.tutorial): the player's first raid — spawn by pickTutorialSpawn (solo only). */
+  /**
+   * Alpha (JoinTicket.tutorial): the player's first raid ever — the first-raid quest chain
+   * (first-raid.ts; a solo entry also gets a quiet spawn, spawn.ts pickFirstRaidSpawn).
+   */
   tutorial?: boolean;
   /** Equipped skin id (JoinTicket.skin) → Player.skin. */
   skin?: string;
@@ -236,8 +239,8 @@ export interface PlayerRuntime {
   partyId: string;
   /** Party drop this entry was admitted with ("" = none). */
   dropId: string;
-  /** Alpha: admitted as a first-raid tutorial (pickTutorialSpawn). */
-  tutorial: boolean;
+  /** Alpha: admitted for the player's first raid (JoinTicket.tutorial): the quest chain runs (first-raid.ts). */
+  firstRaid: boolean;
   /** Alpha: a client of this entry joined on touch controls (PlayerExitReport.touch). */
   touch: boolean;
   /** Walking speed multiplier of an NPC's inputs (1; the Warden's dash, boss-fight.ts). Humans: always 1. */

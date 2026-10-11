@@ -940,8 +940,9 @@ export class HumanAgent {
       const bossIdx = this.bossRt()?.rosterIndex ?? -1;
       for (const t of this.m.containers.corpses()) {
         if (t.emptied || this.searchedKeys.has(t.key) || this.blacklist.has(t.key)) continue;
-        // A hidden cache only once this human has found it (objectives.ts): no map-hack.
-        if (t.kind === "cache" && !this.m.objectives.cacheKnown(t, this.rt)) continue;
+        // A hidden cache only once this human has found it (objectives.ts), a first-raid crate only
+        // its owner's (first-raid.ts): no map-hack.
+        if (!this.m.containers.visibleTo(this.rt, t)) continue;
         if (!this.allowedAt(t.x, t.y) || (tags && !this.tagBody(t.owner))) continue;
         // The hunted boss's body first (that is what the hunt was for).
         const sc = score(t.x, t.y, 2) * (t.owner === bossIdx ? 0.05 : 0.8);
