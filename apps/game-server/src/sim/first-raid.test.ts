@@ -247,15 +247,15 @@ test("the crates' uniques belong to their first raider: picked up and extracted 
   assert.deepEqual(m.ledgerGaps(), []);
 });
 
-test("target: a lone low-tier marauder beats a much nearer squad and a nearer higher tier; one killed by someone else is replaced; none left skips to the crates", () => {
+test("target: an isolated low-tier marauder beats a nearer squad, a nearer lone one next to that squad and a nearer higher tier; one killed by someone else is replaced; none left skips to the crates", () => {
   const { m, wall } = arena({
     spawns: [{ x: 800, y: 2400, side: 0 }],
     posts: [
-      testPost(0, 1700, 2400, { size: [3, 3] }),
+      testPost(0, 1500, 3300, { size: [3, 3] }),
       testPost(1, 2600, 2400),
       testPost(2, 1500, 1500, { tier: 3, kind: "poi" }),
-      // A pair four times nearer than the lone one still loses: a fresh raider does not survive a pair.
-      testPost(3, 1250, 2700, { size: [2, 2] }),
+      // A lone post four times nearer, but next to the squad (the Quarry, E2E 12.10): the squad joins in.
+      testPost(3, 1250, 2700),
     ],
   });
   const rt = enter(m, "newbie", { tutorial: true });
@@ -267,7 +267,7 @@ test("target: a lone low-tier marauder beats a much nearer squad and a nearer hi
   (run as { target: PlayerRuntime | null }).target = null;
   advance(m, wall, FIRST_RAID.REFRESH_MS + 50);
   const lone = m.npcs.squads.find((s) => s.post?.id === 1)!.members[0]!;
-  assert.equal(run.target, lone, "the lone T1 marauder");
+  assert.equal(run.target, lone, "the isolated T1 marauder");
   killPlayer(m, lone, vet, "rifle");
   advance(m, wall, FIRST_RAID.REFRESH_MS + 50);
   assert.ok(run.target && run.target !== lone && run.target.pub.alive, "another target");

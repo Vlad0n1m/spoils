@@ -7,8 +7,8 @@
  *             centre, in line of sight and in the open when it fits (not under a tree crown or a bush;
  *             the marked crates too) (a blue smg / rifle, light ammo, bandages). Done once its search
  *             is open (the open delay passed: containers.ts countSearch).
- *   marauder  a target the server picks (the cheapest living marauder: distance + SQUAD_COST_PX per extra
- *             living squad member + TIER_COST_PX per post tier above 1), kept until it dies, then picked
+ *   marauder  a target the server picks (the cheapest living marauder: distance + CROWD_COST_PX per other
+ *             living NPC within CROWD_PX + TIER_COST_PX per post tier above 1), kept until it dies, then picked
  *             again. Its position goes out every REFRESH_MS (fog of war hides NPCs from the client),
  *             with its players key (the client pins the marker on it while it draws it).
  *             Done on any NPC kill credited to the raider (death.ts); no marauder left alive on the map
@@ -260,17 +260,23 @@ export class FirstRaid {
 
   /** The marauder the chain leads to (module comment), or null when none is alive. */
   private pickTarget(rt: PlayerRuntime): PlayerRuntime | null {
+    // Every living NPC counts as company (guards and bosses too); only marauders are candidates.
+    const living: PlayerRuntime[] = [];
+    for (const sq of this.m.npcs.squads) {
+      if (sq.retired) continue;
+      for (const n of sq.members) if (n.pub.alive) living.push(n);
+    }
+    const r2 = FIRST_RAID.CROWD_PX ** 2;
     let best: PlayerRuntime | null = null;
     let bestCost = Infinity;
     for (const sq of this.m.npcs.squads) {
       if (sq.type !== "marauder" || sq.retired) continue;
-      let living = 0;
-      for (const n of sq.members) if (n.pub.alive) living++;
-      if (living === 0) continue;
-      const extra = (living - 1) * FIRST_RAID.SQUAD_COST_PX + Math.max(0, (sq.post?.tier ?? 1) - 1) * FIRST_RAID.TIER_COST_PX;
+      const tierCost = Math.max(0, (sq.post?.tier ?? 1) - 1) * FIRST_RAID.TIER_COST_PX;
       for (const n of sq.members) {
         if (!n.pub.alive) continue;
-        const cost = Math.hypot(n.pub.x - rt.pub.x, n.pub.y - rt.pub.y) + extra;
+        let crowd = 0;
+        for (const o of living) if (o !== n && (o.pub.x - n.pub.x) ** 2 + (o.pub.y - n.pub.y) ** 2 < r2) crowd++;
+        const cost = Math.hypot(n.pub.x - rt.pub.x, n.pub.y - rt.pub.y) + crowd * FIRST_RAID.CROWD_COST_PX + tierCost;
         if (cost < bestCost) {
           bestCost = cost;
           best = n;

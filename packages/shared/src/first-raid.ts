@@ -50,12 +50,16 @@ export const FIRST_RAID = {
   /** Quest positions are rounded to this grid (no patch for a marauder shuffling on the spot). */
   POS_QUANT_PX: 16,
   /**
-   * Target choice: cost = distance + this per extra living member of its squad… A lone marauder wins
-   * unless it is this much farther: from the quiet east-edge spawns of the 20-block map the nearest
-   * lone one is 3.4–9.6k px away and the Quarry's pair (assault rifle + SMG) 3.4k, and at 600 px half
-   * the first raids were led into that pair, which kills a fresh raider in seconds (E2E 12.10).
+   * Target choice: cost = distance + this per other living NPC within CROWD_PX of it (its squad and
+   * any neighbour that joins the fight)… An isolated marauder wins unless it is this much farther.
+   * E2E 12.10: counting only its own squad at 600 px each, the first raids from the quiet east-edge
+   * spawns were led into the Quarry, where a lone post stands next to a rifle + SMG pair and a fresh
+   * raider died in seconds, four times out of four; with neighbours counted every map (10 seeds) has
+   * an isolated one 5.5–9.8k px from those spawns.
    */
-  SQUAD_COST_PX: 8000,
+  CROWD_COST_PX: 8000,
+  /** …"within" = closer than this (a squad holds its post; the next post usually stands 700+ px off). */
+  CROWD_PX: 900,
   /** …+ this per post tier above 1 (a lone low-tier marauder first). */
   TIER_COST_PX: 500,
   /** The starter crate's gun: one of these (newcomer-friendly, light ammo), rarity 1 ("rare", blue). */
