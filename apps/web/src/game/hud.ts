@@ -29,6 +29,10 @@ import {
   isSupplyDropKey,
   isCacheId,
   isCacheKey,
+  isFirstRaidCrateId,
+  isFirstRaidCrateKey,
+  firstRaidCrateName,
+  FIRST_RAID,
   CACHE,
   CRACK,
   crackSafes,
@@ -58,6 +62,7 @@ import {
   type SelfState,
   type SlotStore,
 } from "@extract/shared";
+import { hudQuest } from "./tutorial";
 import { containerTitle, fmtClock } from "../lib/items-ui";
 import type { ExtractStatus } from "./entities";
 import type { HudBoss, HudExtract, HudSelf, HudSlot, HudSnapshot, KillFeedEntry, WipeWarn } from "./types";
@@ -174,6 +179,7 @@ export function searchTitle(key: string, map: Pick<MapData, "containers"> | null
   }
   if (isSupplyDropKey(key)) return "Supply drop";
   if (isCacheKey(key)) return "Hidden cache";
+  if (isFirstRaidCrateKey(key)) return firstRaidCrateName(key.slice(1));
   if (key.startsWith("k")) {
     // NPC bodies read by role ("Marauder's body"), never as a nickname.
     return bodyTitle(state?.corpses.get(key.slice(1))?.label);
@@ -188,6 +194,7 @@ export function searchOpenMs(key: string, map: Pick<MapData, "containers"> | nul
     return spot ? containerOpenMs(spot) : SEARCH.OPEN_MS.tier[1]!;
   }
   if (isCacheKey(key)) return CACHE.OPEN_MS;
+  if (isFirstRaidCrateKey(key)) return FIRST_RAID.OPEN_MS;
   return isSupplyDropKey(key) ? DROP.OPEN_MS : SEARCH.OPEN_MS.corpse;
 }
 
@@ -368,7 +375,13 @@ export function interactHint({ state, map, x, y, idx = null, known = null, objec
     const d = (k.x - x) ** 2 + (k.y - y) ** 2;
     if (d > bestD || !visible(k.x, k.y)) return;
     bestD = d;
-    hint = isSupplyDropId(id) ? "F — open supply drop" : isCacheId(id) ? "F — open hidden cache" : `F — search ${k.label ? `${k.label}'s body` : "body"}`;
+    hint = isSupplyDropId(id)
+      ? "F — open supply drop"
+      : isCacheId(id)
+        ? "F — open hidden cache"
+        : isFirstRaidCrateId(id)
+          ? `F — open ${firstRaidCrateName(id).toLowerCase()}`
+          : `F — search ${k.label ? `${k.label}'s body` : "body"}`;
   });
   if (hint) return hint;
 
@@ -500,6 +513,7 @@ export function buildHud({
     killFeed,
     ...(killTally ? { killTally } : {}),
     pingMs,
+    quest: priv?.quest ? hudQuest(priv.quest, selfPos) : null,
   };
 }
 

@@ -36,6 +36,7 @@ export interface SearchPanelProps {
 export function searchIcon(s: Pick<SearchView, "kind" | "containerKind" | "tier" | "crate">, empty = false): string {
   if (s.crate === "cache") return `/sprites/cache_stash${empty ? "_open" : ""}.png`;
   if (s.crate === "drop") return `/sprites/box_weapon_box${empty ? "_open" : ""}.png`;
+  if (s.crate === "quest") return `/sprites/box_crate${empty ? "_open" : ""}.png`;
   if (s.kind === "corpse") return "/sprites/corpse.png";
   const kind = s.containerKind && CONTAINER_KINDS.includes(s.containerKind) ? s.containerKind : "crate";
   return `/sprites/box_${kind}${empty ? "_open" : ""}.png`;

@@ -3,6 +3,7 @@ import {
   ALPHA_LOOT,
   BOSS_KINDS,
   MAP_IDS,
+  QUEST_STEPS,
   WORLD,
   type BossKind,
   type EntryRequest,
@@ -90,6 +91,8 @@ export const playerExitReportSchema = z.object({
   killedByRole: z.number().int().min(0).max(3).optional(),
   /** ALPHA LOOT: extracted uids the server minted this match (applyExit creates their item rows). */
   alphaFound: z.array(uuid).max(ALPHA_LOOT.MAX_PER_EXIT).optional(),
+  /** First raid: the quest step the entry left on (QUEST_STEPS index; FTUE funnel, kept in raid_exits.report). */
+  firstRaid: z.number().int().min(0).max(QUEST_STEPS.length - 1).optional(),
 }) as unknown as z.ZodType<PlayerExitReport>;
 
 export const matchEndReportSchema = z.object({

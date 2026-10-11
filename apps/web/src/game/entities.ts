@@ -19,6 +19,7 @@ import {
   WORLD,
   isSupplyDropId,
   isCacheId,
+  firstRaidCrateSlot,
   itemDef,
   type BossSpot,
   type ContainerKind,
@@ -46,6 +47,7 @@ import { NPC_CORPSE_TINT, NPC_RING_COLOR, NPC_TAG_COLOR, type NpcRoleName } from
 import type { KnownEmpty } from "./known-empty";
 import { SnapshotBuffer } from "./prediction";
 import type { GameContext, GameSystem } from "./systems";
+import { QUEST_COLOR } from "./world-events-marks";
 
 function isWeaponId(w: string): w is WeaponId {
   return w in WEAPONS;
@@ -808,6 +810,9 @@ interface CrateLook {
 }
 const CRATE_LOOK: CrateLook = { id: "crate", closed: "box_weapon_box", open: "box_weapon_box_open", width: 70, ring: 0xffb020, label: "SUPPLY DROP", text: 0xffc95a };
 const CACHE_LOOK: CrateLook = { id: "cache", closed: "cache_stash", open: "cache_stash_open", width: 76, ring: 0x7fe0c8, label: "HIDDEN CACHE", text: 0x9ff0dc };
+/** First raid (first-raid.ts): the raider's own crates, ringed in the quest marker's red (quest-marks.ts). */
+const STARTER_LOOK: CrateLook = { id: "starter", closed: "box_crate", open: "box_crate_open", width: 60, ring: QUEST_COLOR, label: "STARTER CRATE", text: 0xff9a8c };
+const MARKED_LOOK: CrateLook = { ...STARTER_LOOK, id: "marked", label: "MARKED CRATE" };
 
 export class CorpseView {
   readonly root = new Container();
@@ -851,6 +856,9 @@ export class CorpseView {
     if (isSupplyDropId((c as { id?: string }).id ?? "")) return this.syncCrate(c.opened, empty);
     // In-raid objectives: a hidden cache ("hc<n>"), only ever sent to its finders.
     if (isCacheId((c as { id?: string }).id ?? "")) return this.syncCrate(c.opened, empty, CACHE_LOOK);
+    // First raid: a personal crate ("fr<rosterIndex>.<k>"), only ever sent to its owner.
+    const slot = firstRaidCrateSlot((c as { id?: string }).id ?? "");
+    if (slot >= 0) return this.syncCrate(c.opened, empty, slot === 0 ? STARTER_LOOK : MARKED_LOOK);
     if (this.sprite.texture === Texture.EMPTY) {
       const t = this.icons.get("corpse");
       if (t && t !== Texture.EMPTY) {
