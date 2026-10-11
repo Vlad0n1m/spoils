@@ -94,6 +94,7 @@ export function createQuestMarksSystem(): GameSystem {
   const touch = shouldUseTouch();
   let raw = "";
   let quest: QuestState | null = null;
+  let mapMarks: QuestMarkView[] = [];
   let avoidFor: { w: number; h: number; safe: SafeInsets | null; rects: ScreenRect[]; ins: EdgeInsets } = {
     w: -1,
     h: -1,
@@ -122,8 +123,9 @@ export function createQuestMarksSystem(): GameSystem {
       if (s !== raw) {
         raw = s;
         quest = decodeQuest(s);
+        mapMarks = questMarks(quest);
       }
-      worldEventsView.quest = questMarks(quest);
+      worldEventsView.quest = mapMarks;
       const me = ctx.me();
       const live = (ctx.view?.() ?? "live") === "live" && !!me?.alive && (self?.extractedAt ?? 0) === 0;
       if (!quest || quest.step === "done" || !live) {
