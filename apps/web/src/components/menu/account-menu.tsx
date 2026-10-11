@@ -7,6 +7,7 @@ import { useLobby } from "@/lib/lobby/lobby-context";
 import { AccountWalletEntry } from "@/components/wallet/account-wallet-entry";
 import { useInIdosClient } from "./use-idos-frame";
 import { LinkAccountsDialog } from "@/components/account/link-accounts";
+import { GuestNicknameDialog } from "./guest-nickname-dialog";
 import { isIdosAccountEmail } from "@/lib/edition";
 import { playPageUrl } from "@/lib/play-url";
 
@@ -15,8 +16,9 @@ const item =
 
 /**
  * Account menu (WORLD v6 spec §6.2): ☰ in the top bar. Signed in: nick, email, the linked Solana
- * wallet (short address + copy) or Connect wallet, Wallet, Economy stats, Sign out. Guest: Register
- * to keep your raider, Sign out. Signed out: Sign in, Register.
+ * wallet (short address + copy) or Connect wallet, Wallet, Economy stats, Sign out. Guest: Change
+ * nickname (one-tap guest play names the guest itself), Register to keep your raider, Sign out.
+ * Signed out: Sign in, Register.
  * Closes on Escape (focus back to the button) and on an outside click.
  * Link accounts (one-time code, components/account/link-accounts.tsx) for registered users. Inside the
  * iDos client Connect wallet becomes a link to spoils.gg (iDos blocks wallet hosts there).
@@ -29,6 +31,7 @@ export function AccountMenu() {
   const id = useId();
   const inIdos = useInIdosClient();
   const [linking, setLinking] = useState(false);
+  const [renaming, setRenaming] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -106,9 +109,21 @@ export function AccountMenu() {
               {sessionKind === "user" ? (inIdos ? "Play on spoils.gg & phone" : "Link accounts") : "Have a link code? Enter it"}
             </button>
             {sessionKind === "guest" && (
-              <Link href="/auth/register?next=/play" className={clsx(item, "text-zooa-lime")}>
-                Register to keep your raider
-              </Link>
+              <>
+                <button
+                  type="button"
+                  className={item}
+                  onClick={() => {
+                    setOpen(false);
+                    setRenaming(true);
+                  }}
+                >
+                  Change nickname
+                </button>
+                <Link href="/auth/register?next=/play" className={clsx(item, "text-zooa-lime")}>
+                  Register to keep your raider
+                </Link>
+              </>
             )}
             {sessionKind === "anon" ? (
               <>
@@ -131,6 +146,7 @@ export function AccountMenu() {
         </div>
       )}
       {linking && <LinkAccountsDialog onClose={() => setLinking(false)} />}
+      {renaming && <GuestNicknameDialog onClose={() => setRenaming(false)} />}
     </div>
   );
 }

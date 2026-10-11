@@ -8,15 +8,16 @@ import {
 } from "@/lib/guest-play";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, guestLimiter } from "@/lib/auth-rate-limit";
-import { db } from "@/db/client";
-import { sql } from "drizzle-orm";
+import { freeGuestNickname, nicknameRegistered } from "@/lib/guest-nickname-db";
 
+/** `{}` (the lobby's one-tap "Play as guest"): the server picks the nickname (lib/guest-nickname.ts). */
 const bodySchema = z.object({
   nickname: z
     .string()
     .min(2)
     .max(16)
-    .regex(/^[a-zA-Z0-9_]+$/, "letters, numbers, underscores only"),
+    .regex(/^[a-zA-Z0-9_]+$/, "letters, numbers, underscores only")
+    .optional(),
 });
 
 export async function POST(req: Request) {
@@ -33,20 +34,19 @@ export async function POST(req: Request) {
     );
   }
 
-  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
+  const parsed = bodySchema.safeParse((await req.json().catch(() => null)) ?? {});
   if (!parsed.success) {
     return NextResponse.json(
       { error: "bad_body", details: parsed.error.flatten() },
       { status: 400 },
     );
   }
-  const { nickname } = parsed.data;
-  // A guest never wears a registered player's name (any case): it reaches the map, the kill feed
-  // and dog tags through the signed ticket (security audit).
-  const taken = await db.execute(sql`select 1 from users where lower(nickname) = lower(${nickname}) limit 1`);
-  if (taken.rows.length > 0) {
+  const chosen = parsed.data.nickname;
+  if (chosen && (await nicknameRegistered(chosen))) {
     return NextResponse.json({ error: "nickname_taken" }, { status: 409 });
   }
+  const nickname = chosen ?? (await freeGuestNickname());
+  if (!nickname) return NextResponse.json({ error: "busy" }, { status: 503 });
 
   const id = randomUUID();
   const session = await getSession();

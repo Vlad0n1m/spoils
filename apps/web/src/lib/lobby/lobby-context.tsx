@@ -140,10 +140,14 @@ export interface PlayValue {
   press: () => void;
   /** Cancel an armed PLAY. */
   disarm: () => void;
-  /** Join right now (error "Try again"). */
+  /** Join right now (error "Try again"; signed out: the guest start again). */
   join: () => void;
   /** Join right now following the party leader's drop (party prompt "PLAY"). */
   joinDrop: (dropId: string) => void;
+  /** One-tap guest play (sign-in sheet): a guest session with a server-made nickname, then the join. */
+  guest: () => void;
+  /** Open the sign-in sheet (error bubble "Sign in"). */
+  signIn: () => void;
 }
 
 const PlayCtx = createContext<PlayValue | null>(null);

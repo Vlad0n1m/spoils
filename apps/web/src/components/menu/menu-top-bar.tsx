@@ -14,6 +14,7 @@ import { formatSpoilsCompact } from "@/lib/idos/shop-rules";
 import { idosClientSession } from "@/lib/idos/client-session";
 import { SPOILS_TRADE_URL } from "@/lib/edition";
 import { nameColorHex, titleName } from "@/lib/lobby/levels";
+import { hasRaided } from "@/lib/lobby/newcomer";
 import { LevelBadge } from "./level-badge";
 import { useQuests } from "./quests-context";
 import { XpBar } from "./xp-bar";
@@ -34,21 +35,23 @@ function spoilsPillTitle(s: SpoilsBalanceState): string {
  * Main-menu top bar (Brawl Stars layout): no strip, just chunky pieces over the art. Left: the
  * profile plate (level shield bulging out of it, nick in the equipped name colour, the equipped
  * title on wide screens, a chunky XP bar); it opens the rewards sheet. Right: the CR pill with "+",
- * the SPOILS pill for accounts with an iDos identity (spoils-balance-store.ts: live inside the iDos
+ * the SPOILS pill for accounts with an iDos identity once they have raided or hold SPOILS (spoils-balance-store.ts: live inside the iDos
  * client, where it opens Shop · SPOILS; the last read elsewhere, where it links to the token's iDos
  * Games page), audio and the account menu (☰). Guests see "Guest · loot isn't kept" + Register instead of
  * the money; signed-out viewers get Sign in. The SPOILS logo only shows on wide screens. A linked
  * wallet holding a Seeker Genesis Token adds the Seeker badge after the nick (lib/seeker).
  */
 export function MenuTopBar({ onCredits, onRewards, onSpoils }: { onCredits: () => void; onRewards: () => void; onSpoils: () => void }) {
-  const { user, sessionLoading, sessionKind, stash } = useLobby();
+  const { user, sessionLoading, sessionKind, stash, me } = useLobby();
   const spoils = useSpoilsBalance(sessionKind === "user" ? (user?.id ?? null) : null);
   const inIdos = idosClientSession() !== null;
-  // The iDos client's accounts always carry an iDos identity: "—" while loading. Elsewhere the pill
-  // waits for the answer, so an account without one never flashes it.
-  const showSpoils = spoils.status === "ready" || (inIdos && (spoils.status === "loading" || spoils.status === "error"));
   const { data: quests } = useQuests();
   const s = stash.data;
+  // The iDos client's accounts always carry an iDos identity: "—" while loading. Elsewhere the pill
+  // waits for the answer, so an account without one never flashes it. A newcomer's empty balance
+  // waits for their first raid (FTUE 11.10: the top of the lobby kept to PLAY).
+  const fresh = hasRaided(me, s?.xp) !== true && !(spoils.status === "ready" && (spoils.spoils ?? 0) > 0);
+  const showSpoils = !fresh && (spoils.status === "ready" || (inIdos && (spoils.status === "loading" || spoils.status === "error")));
   const level = sessionKind === "user" ? (s ? s.level : null) : null;
   const worn = sessionKind === "user" ? (quests?.equipped ?? null) : null;
   const nickColor = nameColorHex(worn?.color);

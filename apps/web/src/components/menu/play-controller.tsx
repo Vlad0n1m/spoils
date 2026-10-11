@@ -6,14 +6,19 @@ import { BRAND } from "@/lib/brand";
 import { PlayProvider, useLobby, useNow, type PlayValue } from "@/lib/lobby/lobby-context";
 import { flushDraft } from "@/lib/lobby/draft-flush";
 import { readArmedCycle, writeArmedCycle } from "@/lib/lobby/news-seen";
-import { classifyJoinFailure, derivePlayState, playAction, type PlayError } from "@/lib/lobby/play-state";
+import { classifyJoinFailure, derivePlayState, guestStartFailure, playAction, type PlayError } from "@/lib/lobby/play-state";
 import { autoRejoinStep } from "@/lib/lobby/reconnect";
 import type { WorldJoinErrorBody } from "@/lib/lobby/api-types";
 import { worldView } from "@/lib/lobby/world-clock";
+import { useSession, type MeUser } from "@/lib/session-context";
 import { autoFollow } from "@/lib/social/menu";
 import { playUi } from "@/game/audio/ui-sounds";
+import { usePortrait } from "@/components/rotate-overlay";
+import { useTouchMode } from "@/components/use-touch-mode";
+import { needsTurn, requestGameFullscreen } from "./drop-landscape";
 import { atRiskOf, loadoutOf } from "./gear-strip";
 import { useParty } from "./party-context";
+import { RotateHint } from "./rotate-hint";
 
 /** What the menu needs to switch to the battle stage. */
 export interface BattleStart {
@@ -50,6 +55,38 @@ function isJoinResponse(v: unknown): v is WorldJoinResponse {
 
 const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 
+/** What one join runs: follow a party drop, and/or start a guest session first (one-tap guest play). */
+interface JoinOpts {
+  dropId?: string;
+  asGuest?: boolean;
+}
+
+/**
+ * One-tap guest play: POST /api/auth/guest with no nickname (the server names the guest; the account
+ * menu renames it), so PLAY → Play as guest drops in without a form.
+ */
+async function startGuest(): Promise<{ ok: true; user: MeUser } | { ok: false; error: PlayError }> {
+  let status = 0;
+  let body: { status?: string; error?: string; user?: MeUser } | null = null;
+  let retryAfter: number | undefined;
+  try {
+    const res = await fetch("/api/auth/guest", {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    status = res.status;
+    retryAfter = Number(res.headers.get("retry-after")) || undefined;
+    body = await res.json().catch(() => null);
+  } catch {
+    status = 0;
+  }
+  if (status === 200 && body?.status === "ok" && body.user) return { ok: true, user: body.user };
+  return { ok: false, error: guestStartFailure(status, body?.error, retryAfter) };
+}
+
 /** The page-load auto-rejoin ran its one decision (module scope: once per page load, not per mount). */
 let autoRejoinDecided = false;
 
@@ -59,8 +96,11 @@ let autoRejoinDecided = false;
  * jitter, visible tabs only — a hidden tab gets "▶ Map open" in its title and the coin sound),
  * and the clock offset from every join answer. Party (useParty): a member with "Follow leader" on
  * joins the party's live drop (started by whichever member pressed PLAY first) by itself once per drop while PLAY could join (a hidden tab gets
- * "▶ Party dropping" in its title instead); `joinDrop` is the drop prompt's PLAY. Renders only the
- * provider: `children` come from the menu, so the per-second state reaches the PLAY consumers alone.
+ * "▶ Party dropping" in its title instead); `joinDrop` is the drop prompt's PLAY. One-tap guest play
+ * (`guest`, the sign-in sheet's Play as guest) starts a guest session inside the join itself. A drop
+ * the player pressed for asks for fullscreen + landscape on phones and waits for landscape behind a
+ * "Turn your phone sideways" hint (dropIn). Renders the provider (and that hint): `children` come from
+ * the menu, so the per-second state reaches the PLAY consumers alone.
  */
 export function PlayController({
   onBattle,
@@ -76,8 +116,11 @@ export function PlayController({
 }) {
   const lobby = useLobby();
   const { sessionLoading, sessionKind, stash, status, statusError, me, visible, adoptServerTime, reloadStatus, reloadMe, refreshSession } = lobby;
+  const { setUser } = useSession();
   const now = useNow();
   const party = useParty();
+  const touch = useTouchMode();
+  const portrait = usePortrait();
 
   const [joining, setJoining] = useState(false);
   const joiningRef = useRef(false);
@@ -130,13 +173,25 @@ export function PlayController({
     now,
   });
 
-  const join = useCallback(async (opts: { dropId?: string } = {}) => {
+  const join = useCallback(async (opts: JoinOpts = {}) => {
     if (joiningRef.current) return;
     joiningRef.current = true;
     setJoining(true);
     setError(null);
     let tries = 0;
     try {
+      if (opts.asGuest) {
+        const g = await startGuest();
+        if (!alive.current) return;
+        if (!g.ok) {
+          setError(g.error);
+          playUi("error");
+          return;
+        }
+        // The session is known at once (no /api/me round trip): the battle stage needs the user that
+        // the ticket names.
+        setUser(g.user);
+      }
       // The join locks the saved draft: send a loadout edit still inside its autosave debounce first.
       await flushDraft();
       if (!alive.current) return;
@@ -190,7 +245,29 @@ export function PlayController({
       joiningRef.current = false;
       if (alive.current) setJoining(false);
     }
-  }, [adoptServerTime, onBattle, reloadMe, reloadStatus, refreshSession, setArmedCycle, stash]);
+  }, [adoptServerTime, onBattle, reloadMe, reloadStatus, refreshSession, setArmedCycle, setUser, stash]);
+
+  // A drop the player pressed for: fullscreen + landscape lock inside the tap (phones), and a phone held
+  // upright waits behind "Turn your phone sideways" until it is landscape (FTUE 11.10: the raid's rotate
+  // cover only showed once the raider was already on the map).
+  const [turnFor, setTurnFor] = useState<JoinOpts | null>(null);
+  const dropIn = useCallback(
+    (opts: JoinOpts = {}) => {
+      if (touch) requestGameFullscreen();
+      if (needsTurn(touch)) {
+        setTurnFor(opts);
+        return;
+      }
+      void join(opts);
+    },
+    [touch, join],
+  );
+  useEffect(() => {
+    if (turnFor === null || (touch && portrait)) return;
+    setTurnFor(null);
+    void join(turnFor);
+  }, [turnFor, touch, portrait, join]);
+  const cancelTurn = useCallback(() => setTurnFor(null), []);
 
   // The raid behind an in_raid answer often settles long before settlesAt (an exit report a few
   // seconds late): a me/world answer that arrived after it with no active entry, and no gear held by a
@@ -227,7 +304,7 @@ export function PlayController({
     switch (a) {
       case "join":
         playUi("click");
-        void join();
+        dropIn();
         return;
       case "arm": {
         const v = worldView(status, now);
@@ -248,7 +325,7 @@ export function PlayController({
       default:
         return;
     }
-  }, [state, join, status, now, setArmedCycle, disarm, onSignIn, reloadStatus]);
+  }, [state, dropIn, status, now, setArmedCycle, disarm, onSignIn, reloadStatus]);
 
   // A new map clears an old error (entry limit, closed entry, a stale loadout message).
   const cycle = worldView(status, now).cycle;
@@ -326,8 +403,25 @@ export function PlayController({
   }, [visible]);
 
   const value = useMemo<PlayValue>(
-    () => ({ state, press, disarm, join: () => void join(), joinDrop: (dropId: string) => void join({ dropId }) }),
-    [state, press, disarm, join],
+    () => ({
+      state,
+      press,
+      disarm,
+      // Signed out, the only bubble with Try again is a failed guest start: start it again.
+      join: () => dropIn(sessionKind === "anon" ? { asGuest: true } : {}),
+      joinDrop: (dropId: string) => dropIn({ dropId }),
+      guest: () => {
+        playUi("click");
+        dropIn({ asGuest: true });
+      },
+      signIn: onSignIn,
+    }),
+    [state, press, disarm, dropIn, sessionKind, onSignIn],
   );
-  return <PlayProvider value={value}>{children}</PlayProvider>;
+  return (
+    <PlayProvider value={value}>
+      {children}
+      {turnFor !== null && <RotateHint onCancel={cancelTurn} />}
+    </PlayProvider>
+  );
 }
