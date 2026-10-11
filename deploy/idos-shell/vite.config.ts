@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,6 +72,22 @@ function relativePublicPaths(): Plugin {
   };
 }
 
+/**
+ * The web's public/ also holds files only its Next pages use (the landing video loop and poster, the
+ * Open Graph images). The shell never shows them, and iDos counts every version's bytes against the
+ * publisher's storage quota, so they are dropped from the bundle (about 7 MB of 26).
+ */
+function dropWebOnlyPublicFiles(): Plugin {
+  const outDir = path.join(here, "dist");
+  return {
+    name: "spoils-drop-web-only-public-files",
+    apply: "build",
+    closeBundle() {
+      for (const p of ["landing", "og.jpg", "feature-extract.png"]) rmSync(path.join(outDir, p), { recursive: true, force: true });
+    },
+  };
+}
+
 export default defineConfig(({ command }) => {
   if (command === "build" && (!apiUrl || !gameServerUrl || titleIds.length === 0)) {
     throw new Error("Set VITE_SPOILS_API_URL, VITE_SPOILS_GAME_SERVER_URL and VITE_IDOS_TITLE_IDS (see vite.config.ts).");
@@ -104,7 +121,7 @@ export default defineConfig(({ command }) => {
         ],
       },
     },
-    plugins: [relativePublicPaths()],
+    plugins: [relativePublicPaths(), dropWebOnlyPublicFiles()],
     server: { fs: { allow: [here, web, path.resolve(here, "../../packages")] } },
     build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 4096 },
   };
