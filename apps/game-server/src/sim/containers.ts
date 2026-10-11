@@ -947,6 +947,8 @@ function afterTake(m: Match, rt: PlayerRuntime, t: SearchTarget): void {
   syncPublic(rt);
   emitSound(m, rt, SoundKind.loot, rt.pub.x, rt.pub.y);
   m.containers.checkEmptied(t, [rt, ...t.searchers]);
+  // First raid: the starter crate's rifle goes into the newcomer's hands (first-raid.ts onTaken).
+  m.firstRaid.onTaken(rt, t);
 }
 
 // ---------------------------------------------------------------- room entry points

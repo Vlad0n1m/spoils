@@ -7,7 +7,9 @@
  *   crate     a personal starter crate FIRST_RAID.CRATE_AHEAD_PX in front of the raider, toward the map
  *             centre, in line of sight and in the open when it fits (not under a tree crown or a bush;
  *             the marked crates too) (a blue rifle, light ammo, FREE bandages). Done once its search
- *             is open (the open delay passed: containers.ts countSearch).
+ *             is open (the open delay passed: containers.ts countSearch). The rifle, once taken into a
+ *             weapon slot while the hands hold the free pistol, goes into the hands (onTaken): the
+ *             newcomer fights the marauder with it without knowing the weapon keys.
  *   marauder  a target the server picks (the nearest lone low-class marauder within LONE_LOW_REACH_PX,
  *             else the cheapest living one: distance + CROWD_COST_PX per other living NPC within
  *             CROWD_PX + TIER_COST_PX per post tier above 1), kept until it dies, then picked again. Its
@@ -63,6 +65,7 @@ import {
   type QuestMark,
   type QuestStep,
 } from "@extract/shared";
+import { switchSlot } from "./actions.js";
 import type { SearchTarget } from "./containers.js";
 import { extractIsOpen } from "./extraction.js";
 import { makeItem } from "./items.js";
@@ -82,6 +85,8 @@ export interface QuestRun {
   step: QuestStep;
   /** The starter crate (null when nothing fit in front of the spawn: the step is skipped). */
   starter: SearchTarget | null;
+  /** The starter crate's gun went into the hands (or was found in a weapon slot already): onTaken is done. */
+  gunInHand: boolean;
   /** Targets this raider searched (open delay passed): personal crates, bodies. */
   searched: Set<SearchTarget>;
   /** The raider searched a body (any: the "body" step teaches looting bodies). */
@@ -123,7 +128,7 @@ export class FirstRaid {
     const m = this.m;
     rt.self.extractArmAt = m.clock;
     const run: QuestRun = {
-      rt, step: "crate", starter: null, searched: new Set(), searchedBody: false, kill: null, target: null, body: null,
+      rt, step: "crate", starter: null, gunInHand: false, searched: new Set(), searchedBody: false, kill: null, target: null, body: null,
       marked: [], markedTried: false, nextAt: m.clock + FIRST_RAID.REFRESH_MS,
     };
     const spot = this.starterSpot(rt.pub.x, rt.pub.y);
@@ -154,6 +159,22 @@ export class FirstRaid {
     run.searched.add(t);
     if (t.kind === "corpse") run.searchedBody = true;
     this.update(run);
+  }
+
+  /**
+   * containers.ts afterTake: `rt` took from `t`. The first time the starter crate's gun sits in a
+   * weapon slot, it goes into the hands when they hold the free pistol (or nothing).
+   */
+  onTaken(rt: PlayerRuntime, t: SearchTarget): void {
+    const run = this.runs.get(rt);
+    if (!run || run.gunInHand || t !== run.starter) return;
+    const uid = t.items[0]?.uid;
+    const s = rt.self.slots;
+    const key = (["w1", "w2"] as const).find((k) => uid && s.get(k)?.uid === uid);
+    if (!key) return;
+    run.gunInHand = true;
+    const held = s.get(rt.self.active);
+    if (key !== rt.self.active && (!held || held.flags & ITEM_FLAG.FREE)) switchSlot(rt, key, this.m);
   }
 
   /** death.ts (after the body exists): `killer` was credited with the death of NPC `victim`. */

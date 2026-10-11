@@ -37,7 +37,7 @@ import { killPlayer } from "./death.js";
 import { makeItem } from "./items.js";
 import type { Match } from "./match.js";
 import { firstRaidSpots, nearExtractSpots, npcPoints } from "./spawn.js";
-import { addExtract, advance, enter, giveItem, npcOpts, testMap, testPost, worldMatch, type WallClock } from "./test-utils.js";
+import { addExtract, advance, enter, giveItem, npcOpts, snapshotOf, testMap, testPost, worldMatch, type WallClock } from "./test-utils.js";
 import type { PlayerRuntime } from "./types.js";
 
 const crate = (x: number, y: number, tier: LootTier = 1): ContainerSpot => ({ x, y, kind: "crate", tier, zone: null });
@@ -175,6 +175,34 @@ test("starter crate: personal, in sight in front of the spawn, a blue rifle, lig
   assert.equal(m.containers.nearestOpenable(other), -1);
 });
 
+test("starter rifle: into the hands once, only over the free pistol; a raider holding a real gun keeps it", () => {
+  const { m, wall } = arena();
+  const rt = enter(m, "newbie", { tutorial: true });
+  const starter = personal(m, rt, 0)!;
+  search(m, wall, rt, starter);
+  // Taken slot by slot: the ammo first changes nothing, the rifle goes into the hands.
+  const take = (i: number) => {
+    const it = starter.loot.slots.get(String(i))!;
+    return m.invMove(rt.id, { from: "loot", key: String(i), uid: it.uid, def: it.def });
+  };
+  assert.equal(take(1), null);
+  assert.equal(rt.self.active, "w1");
+  assert.equal(take(0), null);
+  assert.equal(rt.self.active, "w2");
+  // Switching back to the pistol sticks: the crate does not pull the rifle up again.
+  assert.ok(m.switchSlot(rt.id, "w1"));
+  assert.equal(take(2), null);
+  assert.equal(rt.self.active, "w1");
+
+  const { m: m2, wall: wall2 } = arena();
+  const geared = enter(m2, "geared", { tutorial: true, snapshot: snapshotOf("geared", [{ def: "shotgun", key: "w1", uid: "uid-geared-shotgun" }]) });
+  assert.equal(geared.pub.weapon, "shotgun");
+  search(m2, wall2, geared, personal(m2, geared, 0)!);
+  assert.equal(m2.invTakeAll(geared.id), null);
+  assert.equal(geared.self.slots.get("w2")?.def, "rifle");
+  assert.equal(geared.self.active, "w1", "its own gun stays in the hands");
+});
+
 test("personal crates stand in the open when it fits: never under a tree crown or a bush, where the leaves would hide them", () => {
   const { m: open } = arena({ containers: three(4000, 4000) });
   const t0 = personal(open, enter(open, "newbie", { tutorial: true }), 0)!;
@@ -209,6 +237,8 @@ test("pockets: after the starter crate the first body's rounds and one more find
     "the free kit's rounds, all bandages in one FREE stack, the crate's rounds below a full stack, a pocket to spare",
   );
   assert.equal(rt.self.slots.get("w2")?.def, "rifle");
+  assert.equal(rt.self.active, "w2", "the rifle went into the hands (the free pistol stays in w1)");
+  assert.equal(rt.pub.weapon, "rifle");
 
   // The lone T1 (low-class) pistol marauder: its body always holds its 20 light rounds (npcAmmoDrop),
   // here with a bit of junk too.
