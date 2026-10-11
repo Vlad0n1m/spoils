@@ -138,6 +138,7 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
   let stepTotal = 0;
   let peaceViolations = 0;
   const wasHit = new Set<number>();
+  const aliveAtTick = new Set<PlayerRuntime>();
   let lodTicks = 0;
   let awakeTicks = 0;
   let awakeSum = 0;
@@ -152,6 +153,11 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
     }
     if (observer) for (const h of people) if (h.pub.alive && h.pub.hp < 100) h.pub.hp = 100;
     for (const a of agents) a.update(SERVER_TICK_MS);
+    // Humans alive as the tick starts: an NPC's shot at an intruder that dies in this same tick is fair.
+    if (m.clock <= NPC.PEACE_MS) {
+      aliveAtTick.clear();
+      for (const rt of m.allRuntimes()) if (!rt.isNpc && rt.pub.alive) aliveAtTick.add(rt);
+    }
     const n0 = npcMs;
     const t0 = performance.now();
     try {
@@ -175,7 +181,7 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
       }
       if (m.clock > NPC.PEACE_MS) continue;
       if (e.type === "hit") wasHit.add(e.target);
-      if (e.type === "shot" && m.rosterRuntime(e.src)?.isNpc && !wasHit.has(e.src) && !intruderNear(m, m.rosterRuntime(e.src)!)) peaceViolations++;
+      if (e.type === "shot" && m.rosterRuntime(e.src)?.isNpc && !wasHit.has(e.src) && !intruderNear(m, m.rosterRuntime(e.src)!, aliveAtTick)) peaceViolations++;
     }
     let awake = 0;
     for (const b of m.npcs.brains) {
@@ -217,11 +223,14 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
   };
 }
 
-/** A living human inside this NPC's post (its leash of the anchor) or within NPC.PEACE_CLOSE_PX: fair game in the peace window. */
-function intruderNear(m: Match, npc: PlayerRuntime): boolean {
+/**
+ * A human alive at the start of the tick (`alive`: one shot dead in it still counts) inside this NPC's
+ * post (its leash of the anchor) or within NPC.PEACE_CLOSE_PX: fair game in the peace window.
+ */
+function intruderNear(m: Match, npc: PlayerRuntime, alive: ReadonlySet<PlayerRuntime>): boolean {
   const info = m.npcs.info(npc);
   if (!info) return false;
-  return m.allRuntimes().some((h) => !h.isNpc && h.pub.alive &&
+  return m.allRuntimes().some((h) => !h.isNpc && (h.pub.alive || alive.has(h)) &&
     (Math.hypot(h.pub.x - npc.pub.x, h.pub.y - npc.pub.y) <= NPC.PEACE_CLOSE_PX + 80 ||
       Math.hypot(h.pub.x - info.anchor.x, h.pub.y - info.anchor.y) <= info.leash + 80));
 }
