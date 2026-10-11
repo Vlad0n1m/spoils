@@ -230,7 +230,9 @@ function SpoilsNote({ info }: { info: SpoilsQuestInfo }) {
   const text = !info.linked
     ? "Link iDos to earn SPOILS"
     : !info.eligibleNow
-      ? `Tasks earn SPOILS from level ${info.minLevel}`
+      ? info.why === "too_new"
+        ? `Tasks earn SPOILS once your account is ${info.minAgeH} h old`
+        : `Tasks earn SPOILS from level ${info.minLevel}`
       : info.waiting > 0 && !idosClientSession()
         ? `${info.waiting} SPOILS reward${info.waiting === 1 ? "" : "s"} to claim on iDos`
         : info.iou > 0

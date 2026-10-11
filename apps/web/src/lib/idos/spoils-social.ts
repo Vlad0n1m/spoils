@@ -14,7 +14,7 @@
  * DB side: spoils-social-db.ts; routes /api/social/tasks/**, /api/social/telegram/webhook.
  * Client-safe: no node imports (the Earn tab imports the types and the code helpers).
  */
-import type { SpoilsConfig, SpoilsGrantStatus, SpoilsIneligible } from "./spoils-rules";
+import { tooNew, type SpoilsConfig, type SpoilsGrantStatus, type SpoilsIneligible } from "./spoils-rules";
 
 export type SocialTaskKind = "visit" | "telegram" | "x_post";
 export type SocialPlatform = "x" | "tiktok" | "youtube" | "idos" | "telegram";
@@ -137,7 +137,7 @@ export function socialIneligible(cfg: SpoilsConfig, p: { linked: boolean; level:
   if (!cfg.enabled) return "disabled";
   if (!p.linked) return "not_linked";
   if (p.level < cfg.minLevel) return "low_level";
-  if (now.getTime() - p.createdAt.getTime() < cfg.minAgeH * 3_600_000) return "too_new";
+  if (tooNew(cfg, p.createdAt, now)) return "too_new";
   return null;
 }
 
@@ -276,6 +276,8 @@ export interface SocialTasksDto {
   /** null = the player can start tasks. */
   ineligible: SocialIneligible | null;
   minLevel: number;
+  /** Account age the env asks for, hours (0 = none; the "too_new" copy). */
+  minAgeH: number;
   tasks: SocialTaskDto[];
   serverTime: number;
 }

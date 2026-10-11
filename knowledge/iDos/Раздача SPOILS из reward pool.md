@@ -78,7 +78,7 @@
 - Без связки с iDos SPOILS нет, только «Свяжи iDos-аккаунт» (фаза 2 плана). На spoils.gg показываем «Забрать на iDos».
 - Антиабьюз:
   - только связанные аккаунты;
-  - уровень ≥ N и возраст нашего аккаунта (наша БД, до вызова);
+  - уровень ≥ N и возраст нашего аккаунта (наша БД, до вызова; с 11.10 по умолчанию оба порога выключены: уровень 1, возраст 0);
   - дневной лимит на игрока в скрипте и у нас;
   - общий дневной бюджет тайтла у нас (счётчик в Postgres), а также `TitleDailyTokens`, если iDos включит Backed;
   - квесты без PvP (как в `QUEST_POOL`).
@@ -98,7 +98,7 @@
 - **Квесты live:** `spoils_slot1/2/3` (цикл `daily`, `ServerApi`) → 100 / 200 / 500 `Main`. Шаблонные CO-квесты оставлены.
 - **Порядок, а не слот:** n-е задание дня (UTC) → `spoils_slot{n}`. `grant_id = {day}:{n}:{userId}`. Суммы — `SPOILS_TASK_REWARDS` в `apps/web/src/lib/idos/spoils-rules.ts`; менять вместе с `save_quest`.
 - **Код:** `apps/web/src/lib/idos/spoils-{rules,award,grants}.ts`, миграция `021_spoils_grants.sql` (на проде применена), `POST /api/idos/spoils/sync`, отправка также после `/api/idos/session`. Связка аккаунтов: при слиянии выдачи переезжают к выжившему.
-- **Env на VPS:** `SPOILS_REWARDS_ENABLED=true`, `IDOS_CC_AWARD_KEY`; лимиты по умолчанию (уровень ≥ 3, аккаунт ≥ 24 ч, 300 выдач в день на тайтл).
+- **Env на VPS:** `SPOILS_REWARDS_ENABLED=true`, `IDOS_CC_AWARD_KEY`; лимиты по умолчанию (уровень ≥ 1, возраст аккаунта не проверяется — SPOILS с первого дня, Влад 11.10; 300 выдач в день на тайтл; `SPOILS_REWARD_MIN_AGE_H` может вернуть порог).
 - **Донат в пул:** `https://8yechsd4.idos.games/?donate=1` (только напрямую, не во фрейме idosgames.com), вход iDos-аккаунтом, Phantom/Solflare/Backpack → `deposit_spl` в программу пула → `donateToUsersPool(hash)`. Если отчёт упал — «Retry report» с тем же хэшем, перевод повторно не шлётся. Категория `community_reward` не подтверждена iDos (можно выбрать `game_topup`). RPC mainnet — через наш прокси `spoils.gg/api/idos/solana-rpc` (публичный RPC отдаёт браузеру 403); upstream — env `SOLANA_MAINNET_RPC_URL` или публичный.
 - **10.10 Влад пополнил пул** через страницу доната (сумму не называл; баланс пула клиенту не виден). Награды должны идти в `Main`; если где-то пришёл `Main_IOU` — гасится при выводе.
 

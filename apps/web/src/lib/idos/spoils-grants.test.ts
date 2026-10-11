@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { enqueueSpoilsGrants, flushSpoilsGrants, spoilsQuestInfo } from "./spoils-grants";
-import type { SpoilsConfig } from "./spoils-rules";
+import { spoilsConfig, type SpoilsConfig } from "./spoils-rules";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -115,6 +115,17 @@ test("enqueue: nothing when off, unlinked, low level or a new account", async ()
   assert.deepEqual(await enqueue(await linkedUser({ ageH: 2 }), done), []);
   const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from spoils_grants`);
   assert.equal(Number(n.rows[0]!.n), 0);
+});
+
+test("default config (Vlad 11.10): a level-1 account made an hour ago earns from its first task; the sheet says so", async () => {
+  const cfg = { ...spoilsConfig({ SPOILS_REWARDS_ENABLED: "1" }), awardKey: "k" };
+  const u = await linkedUser({ ageH: 1 });
+  assert.deepEqual(await enqueue(u, [{ slot: 0, id: "extract_twice" }], 1, cfg), [`2026-10-10:1:${u}`]);
+  const info = await spoilsQuestInfo(db, u, "2026-10-10", [], 1, NOW, cfg);
+  assert.deepEqual([info!.eligibleNow, info!.why, info!.minAgeH], [true, null, 0]);
+  // With an age gate set by the env, the sheet names it (the "too_new" line).
+  const gated = await spoilsQuestInfo(db, u, "2026-10-10", [], 5, NOW, CFG);
+  assert.deepEqual([gated!.eligibleNow, gated!.why, gated!.minAgeH], [false, "too_new", 24]);
 });
 
 test("enqueue: the title's daily budget", async () => {

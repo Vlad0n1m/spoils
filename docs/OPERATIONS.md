@@ -198,7 +198,7 @@ for mints (~0.003 SOL each) and receives fees and kit payments; keep it topped u
 | `migrate` | One-shot `drizzle-kit push` of the schema, then exits |
 | `web` | Next.js standalone server on `127.0.0.1:3000`. Before `server.js` it runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET` |
 | `game-server` | Colyseus on `127.0.0.1:2567`, one always-live world. Refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET` |
-| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 14 days), `invariants` at 02:40 UTC (read-only nightly invariant check). Schedule: `deploy/cron/schedule.json` |
+| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 90 days, REPLAY.RETENTION_DAYS), `invariants` at 02:40 UTC (read-only nightly invariant check). Schedule: `deploy/cron/schedule.json` |
 
 ```bash
 cp .env.example .env        # fill it: see the list below; never commit it
@@ -285,6 +285,16 @@ docker compose logs -f web game-server cron
 **Миграция 020** (связка аккаунтов): `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/020_account_link.sql`
 (идемпотентна). В compose сервис `migrate` делает `db:push:ci` и сам создаст таблицу `account_link_codes`
 и колонку `users.merged_into` из схемы; SQL — для ручного применения и проверки.
+
+**Перенос эвакуации гостя (миграция 024, Влад 11.10).** Гость при регистрации или входе в аккаунт получает
+свою последнюю эвакуацию за 24 ч: находки, патроны и аптечки, CR за хлам и XP, как если бы он играл с аккаунта.
+Один раз на гостя; смерть и MIA не переносятся; FREE-кит в отчёт эвакуации не попадает. Код:
+`apps/web/src/lib/inventory/raids.ts` `carryGuestExtract`, вызов из `/api/auth/register` и `/api/auth/login`
+(`lib/account/guest-carry.ts`, ошибка переноса только пишется в лог, вход не ломает). Строка `raid_exits`
+переходит к аккаунту (`carried_from` = id гостя, `carried_at`), вещи — в журнале с причиной `guest_carry`,
+CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, из которого сделан аккаунт.
+Применить: `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/024_guest_carry.sql` (идемпотентна;
+`db:push:ci` в compose создаст колонки из схемы сам). Проверка: `select count(*) from raid_exits where carried_from is not null`.
 
 **Переезд игроков iDos-БД → main** (≈43 аккаунта; `apps/web/scripts/migrate-idos-db.ts`):
 
@@ -493,4 +503,4 @@ Seeker card: its host does not serve the APK.
 Повторы: `/admin/replays` — список шард-циклов, открыть карту. Пробел — пуск/пауза, ←/→ — 5 с (Shift — 30 с), 1/2/3 —
 скорость, F — следовать, 0 — вся карта, +/− — масштаб, Esc — снова все. Клик по точке — следовать за ней, клик по
 событию — прыжок за 2 с до него. Если повтор записан на другом генераторе карты, сверху предупреждение (карта рисуется
-текущим генератором). Повторы хранят userId и ник игроков с их перемещениями 14 дней и видны только админам.
+текущим генератором). Повторы хранят userId и ник игроков с их перемещениями 90 дней (`REPLAY.RETENTION_DAYS`, с 11.10) и видны только админам.

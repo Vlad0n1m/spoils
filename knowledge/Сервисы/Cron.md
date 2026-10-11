@@ -8,5 +8,5 @@
 | watch-deposits | 10 мин | заглушка (депозиты выключены) |
 | economy-daily | 00:05 | дневное обновление экономики |
 | chain-events | 1 мин | очередь результатов → `spoils_events` на Solana |
-| replays-retention | 03:30 | удаляет реплеи старше 14 дней |
+| replays-retention | 03:30 | удаляет реплеи старше 90 дней (`REPLAY.RETENTION_DAYS`, с 11.10) |
 | invariants | 02:40 | проверка инвариантов, алерт в `ALERT_WEBHOOK_URL` |

@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * Admin replay retention: deletes replays whose cycle started more than REPLAY.RETENTION_DAYS (14)
+ * Admin replay retention: deletes replays whose cycle started more than REPLAY.RETENTION_DAYS (90)
  * days ago, chunks included (bounded batches per call). Bearer CRON_SECRET; scheduled daily in
  * deploy/cron/schedule.json and apps/web/vercel.json.
  */

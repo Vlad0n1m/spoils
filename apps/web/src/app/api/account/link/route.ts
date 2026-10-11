@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { db } from "@/db/client";
 import { redeemLinkCode } from "@/lib/account/redeem";
+import { carryGuestOnSignIn } from "@/lib/account/guest-carry";
 import { linkEnterLimiter, rateLimited } from "@/lib/account/limits";
 import { clientIp } from "@/lib/auth-rate-limit";
 import { apiError, caller, json, readJson } from "@/lib/lobby/route-helpers";
@@ -16,7 +17,8 @@ const bodySchema = z.object({
 
 /**
  * POST /api/account/link { code, confirm? } — enter a link code issued by POST /api/account/link-code.
- *  - signed out / guest: sign in as the code's account → { status: "signed_in", nickname, token? };
+ *  - signed out / guest: sign in as the code's account → { status: "signed_in", nickname, token?, carried }
+ *    (a guest's newest extraction moves into that account: lib/account/guest-carry.ts);
  *  - signed in to another account, no confirm: → { status: "preview", primary, secondary, callerIs }
  *    (the code is not used up);
  *  - confirm: true: merge the two accounts into the primary (more XP, tie: older), switch the session
@@ -49,7 +51,8 @@ export async function POST(req: Request) {
       session.nickname = r.session.nickname;
       await session.save();
       const token = sessionToken(session);
-      return json({ status: r.status, nickname: r.session.nickname, ...(token ? { token } : {}) });
+      const carried = c.kind === "guest" ? await carryGuestOnSignIn(db, c.userId, r.session.userId) : null;
+      return json({ status: r.status, nickname: r.session.nickname, ...(token ? { token } : {}), carried });
     }
   }
 }

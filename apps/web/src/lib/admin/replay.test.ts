@@ -329,18 +329,20 @@ describe("replay reads and retention", () => {
     assert.deepEqual((await readReplayChunks(db, id, 50, 60))!.chunks, []);
   });
 
-  test("retention deletes replays (and their chunks) whose cycle started more than 14 days ago", async () => {
+  test("retention deletes replays (and their chunks) whose cycle started more than RETENTION_DAYS (90) ago", async () => {
+    const days = REPLAY.RETENTION_DAYS;
+    assert.equal(days, 90, "alpha keeps replays 90 days (Vlad 11.10)");
     const now = new Date(T0);
     const old = randomUUID();
     const edge = randomUUID();
     const fresh = randomUUID();
-    await post(upload(old, 0, { cycleStartsAt: T0 - 15 * 86_400_000 }));
-    await post(upload(old, 1, { cycleStartsAt: T0 - 15 * 86_400_000 }));
-    await post(upload(edge, 0, { cycleStartsAt: T0 - 14 * 86_400_000 + 60_000 }));
-    await post(upload(fresh, 0));
+    await post(upload(old, 0, { cycleStartsAt: T0 - (days + 1) * 86_400_000 }));
+    await post(upload(old, 1, { cycleStartsAt: T0 - (days + 1) * 86_400_000 }));
+    await post(upload(edge, 0, { cycleStartsAt: T0 - days * 86_400_000 + 60_000 }));
+    await post(upload(fresh, 0, { cycleStartsAt: T0 - 15 * 86_400_000 }));
     const r = await purgeOldReplays(db, now);
     assert.equal(r.deleted, 1);
-    assert.equal(r.cutoff, new Date(T0 - 14 * 86_400_000).toISOString());
+    assert.equal(r.cutoff, new Date(T0 - days * 86_400_000).toISOString());
     assert.deepEqual((await listReplays(db)).map((x) => x.matchId).sort(), [edge, fresh].sort());
     assert.equal(await count("replay_chunks"), 2);
     assert.equal((await purgeOldReplays(db, now)).deleted, 0);

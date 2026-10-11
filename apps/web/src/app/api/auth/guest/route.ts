@@ -48,8 +48,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "nickname_taken" }, { status: 409 });
   }
 
-  const id = randomUUID();
   const session = await getSession();
+  // A guest who picks a name again keeps their id, so their raids stay theirs (and move into the
+  // account they sign up for: lib/account/guest-carry.ts).
+  const id = session.guest && session.userId ? session.userId : randomUUID();
   session.guest = true;
   session.userId = id;
   session.nickname = nickname;

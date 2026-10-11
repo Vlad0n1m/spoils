@@ -66,7 +66,6 @@ const PLATFORM: Readonly<Record<SocialPlatform, { label: string; cls: string }>>
 
 const WHY: Readonly<Record<string, string>> = {
   not_linked: "Link your iDos Games account to earn SPOILS here.",
-  too_new: "Your account is new. Social tasks open 24 hours after sign-up.",
 };
 
 export function EarnTab({ tasks }: { tasks: ReturnType<typeof useSocialTasks> }) {
@@ -91,7 +90,14 @@ export function EarnTab({ tasks }: { tasks: ReturnType<typeof useSocialTasks> })
       </ul>
     );
   }
-  const why = data.ineligible === "low_level" ? `Reach level ${data.minLevel} to earn SPOILS here.` : data.ineligible ? WHY[data.ineligible] : null;
+  const why =
+    data.ineligible === "low_level"
+      ? `Reach level ${data.minLevel} to earn SPOILS here.`
+      : data.ineligible === "too_new"
+        ? `Your account is new. Social tasks open ${data.minAgeH} hours after sign-up.`
+        : data.ineligible
+          ? WHY[data.ineligible]
+          : null;
   const total = data.tasks.filter((t) => t.state !== "done").reduce((s, t) => s + t.reward, 0);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pb-2">

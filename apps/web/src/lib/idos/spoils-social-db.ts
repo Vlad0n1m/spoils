@@ -68,7 +68,7 @@ export const SOCIAL_ERR: Readonly<Record<SocialErr, { status: number; message: s
   disabled: { status: 404, message: "SPOILS tasks are not available." },
   not_linked: { status: 403, message: "Link your iDos account to earn SPOILS." },
   low_level: { status: 403, message: "Reach the required level to earn SPOILS." },
-  too_new: { status: 403, message: "Your account is too new to earn SPOILS. Come back tomorrow." },
+  too_new: { status: 403, message: "Your account is too new to earn SPOILS yet." },
   unknown_task: { status: 404, message: "No such task." },
   already_done: { status: 409, message: "Task already done." },
   not_started: { status: 409, message: "Open the task first." },
@@ -103,7 +103,7 @@ export async function listSocialTasks(db: Db, userId: string, deps: SocialDeps =
   const cfg = deps.cfg ?? spoilsConfig();
   const env = deps.env ?? process.env;
   const se = socialEnv(env);
-  if (!cfg.enabled) return { enabled: false, ineligible: "disabled", minLevel: cfg.minLevel, tasks: [], serverTime: now.getTime() };
+  if (!cfg.enabled) return { enabled: false, ineligible: "disabled", minLevel: cfg.minLevel, minAgeH: cfg.minAgeH, tasks: [], serverTime: now.getTime() };
   const f = await factsOf(db, userId);
   if (!f) return null;
   const tasks = configuredTasks(env);
@@ -141,7 +141,7 @@ export async function listSocialTasks(db: Db, userId: string, deps: SocialDeps =
     }
     return dto;
   });
-  return { enabled: true, ineligible: socialIneligible(cfg, f, now), minLevel: cfg.minLevel, tasks: out, serverTime: now.getTime() };
+  return { enabled: true, ineligible: socialIneligible(cfg, f, now), minLevel: cfg.minLevel, minAgeH: cfg.minAgeH, tasks: out, serverTime: now.getTime() };
 }
 
 type Gate = { ok: true; task: ConfiguredTask; facts: Facts } | { ok: false; code: SocialErr };
