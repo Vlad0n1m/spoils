@@ -203,7 +203,7 @@ export function questHint(step: QuestStep, touch: boolean): string {
       return touch ? "Walk up to it and tap USE." : "Walk up to it and press F.";
     case "marauder":
       return touch
-        ? "Follow the red marker. Point the right stick at him: your gun fires by itself."
+        ? "Follow the red marker. Point the right stick near him: the aim locks on and fires by itself."
         : "Follow the red marker. Aim with the mouse, click to shoot.";
     case "body":
       return touch ? "Bodies carry ammo. Walk up and tap USE." : "Bodies carry ammo. Walk up and press F.";
