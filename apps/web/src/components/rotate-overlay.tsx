@@ -25,8 +25,9 @@ const appleNow = () => isAppleTouchDevice(navigator.userAgent, navigator.maxTouc
 /**
  * What to do when the screen will not turn: iPhone / iPad have no lock the page could lift, only the
  * Portrait Orientation Lock in Control Center; Android phones have Auto-rotate in quick settings.
+ * Also under the lobby's pre-drop "Turn your phone sideways" (menu/rotate-hint.tsx).
  */
-function useTurnHint(): string {
+export function useTurnHint(): string {
   const apple = useSyncExternalStore(noSubscribe, appleNow, serverValue);
   return apple
     ? "Screen won't turn? Open Control Center and switch off Portrait Orientation Lock."

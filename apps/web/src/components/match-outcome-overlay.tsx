@@ -290,7 +290,7 @@ function ResultCard({
         <div className="scroll-fade mt-6 min-h-0 flex-1 space-y-5 overflow-y-auto py-1 land:mt-0 short:space-y-3">
           {/* Guests: the register call heads the loot it promises to keep (and never squeezes the
               left column, which has to fit a 390 px tall phone with the death recap). */}
-          {outcome.guest && <GuestRegister exit={outcome.exit} broughtOut={outcome.extracted.length} />}
+          {outcome.guest && <GuestRegister exit={outcome.exit} kept={receipt.kept.length} credits={receipt.total} />}
           {outcome.exit === "extract" && (
             <>
               <ItemStrip
@@ -380,8 +380,9 @@ function OutcomeActions({ onContinue, onPlayAgain }: { onContinue: () => void; o
  * out it promises this raid's loot (the new account takes over the guest's last extraction),
  * otherwise XP and keeping loot from now on (lib/raid-screen.ts guestRegisterCta).
  */
-function GuestRegister({ exit, broughtOut }: { exit: OutcomeMsg["exit"]; broughtOut: number }) {
-  const cta = guestRegisterCta(exit, broughtOut);
+/** `kept`: what reaches the stash (junk sells at the exit); `credits`: what the junk sells for. */
+function GuestRegister({ exit, kept, credits }: { exit: OutcomeMsg["exit"]; kept: number; credits: number }) {
+  const cta = guestRegisterCta(exit, kept, credits);
   return (
     // replace: the register page takes the place of the raid screen's own Back entry
     // (use-back-trap.ts), so Back from there lands in the lobby.

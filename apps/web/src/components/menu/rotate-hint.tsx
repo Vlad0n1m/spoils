@@ -1,15 +1,18 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { useTurnHint } from "@/components/rotate-overlay";
 
 /**
  * "Turn your phone sideways" before the drop (FTUE 11.10): PLAY pressed on a phone held upright (iPhone
  * has no landscape lock; the iDos client's lobby works in portrait) waits here instead of landing the
  * raider on the map under the raid's rotate cover. The menu drops in by itself once the screen is
- * landscape; Cancel (or Escape) keeps the player in the lobby.
+ * landscape; Cancel (or Escape) keeps the player in the lobby. With the orientation locked nothing
+ * turns, so the same "Screen won't turn?" line as the raid's cover says how to unlock it.
  */
 export function RotateHint({ onCancel }: { onCancel: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
+  const turnHint = useTurnHint();
   useEffect(() => {
     cancel.current?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -37,6 +40,7 @@ export function RotateHint({ onCancel }: { onCancel: () => void }) {
           Turn your phone sideways
         </p>
         <p className="font-body mt-2 text-sm text-white/80">The raid plays in landscape. You&apos;ll drop in as soon as you turn it.</p>
+        <p className="font-body mt-2 text-xs text-white/60">{turnHint}</p>
         <button
           ref={cancel}
           type="button"

@@ -86,6 +86,14 @@ describe("guest register call", () => {
     assert.equal(one.label, "Register — keep this raid's loot");
     assert.match(one.sub, /You brought out 1 item\. .* keep it /);
     assert.match(guestRegisterCta("extract", 5).sub, /You brought out 5 items\. .* keep them /);
+    assert.match(guestRegisterCta("extract", 2, 1500).sub, /keep them in your stash\. The credits for your junk come along\.$/);
+  });
+
+  it("junk alone: the credits, never items that never reach the stash", () => {
+    const junk = guestRegisterCta("extract", 0, 300);
+    assert.equal(junk.label, "Register — keep this raid's credits");
+    assert.equal(junk.sub, "Register now and the credits for the junk you brought out go to your account.");
+    assert.doesNotMatch(junk.sub, /item/);
   });
 
   it("asks to register for XP and loot after a death, the wipe or an empty extract", () => {

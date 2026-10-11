@@ -93,12 +93,18 @@ export const REGISTER_HREF = "/auth/register?next=/play";
 /**
  * The guest's register call on the result screen: after an extract with something brought out it
  * promises this raid's loot (the account takes over the guest's last extraction on registration);
- * otherwise XP and keeping loot from now on.
+ * otherwise XP and keeping loot from now on. `kept` counts what reaches the stash (no junk: it sells
+ * at the exit), `credits` the junk's estimate (> 0: the credits come along; the receipt below shows
+ * the amount, settled at registration).
  */
-export function guestRegisterCta(exit: ExitType, broughtOut: number): { label: string; sub: string } {
-  if (exit === "extract" && broughtOut > 0) {
-    const n = `${broughtOut} ${broughtOut === 1 ? "item" : "items"}`;
-    return { label: "Register — keep this raid's loot", sub: `You brought out ${n}. Register now and keep ${broughtOut === 1 ? "it" : "them"} in your stash.` };
+export function guestRegisterCta(exit: ExitType, kept: number, credits = 0): { label: string; sub: string } {
+  if (exit === "extract" && kept > 0) {
+    const n = `${kept} ${kept === 1 ? "item" : "items"}`;
+    const cr = credits > 0 ? " The credits for your junk come along." : "";
+    return { label: "Register — keep this raid's loot", sub: `You brought out ${n}. Register now and keep ${kept === 1 ? "it" : "them"} in your stash.${cr}` };
+  }
+  if (exit === "extract" && credits > 0) {
+    return { label: "Register — keep this raid's credits", sub: "Register now and the credits for the junk you brought out go to your account." };
   }
   return { label: "Register to earn XP and keep your loot", sub: "Registered raiders keep what they extract, level up and climb the ranks." };
 }

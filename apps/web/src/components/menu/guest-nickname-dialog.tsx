@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { authErrorMessage } from "@/lib/auth-error-messages";
 import { NICKNAME_RE } from "@/lib/guest-nickname";
 import { useSession, type MeUser } from "@/lib/session-context";
@@ -9,6 +10,8 @@ import { useSession, type MeUser } from "@/lib/session-context";
  * Account menu → Change nickname, for guests: one-tap guest play starts with a generated name
  * (lib/guest-nickname.ts). POST /api/auth/guest/nickname; the next PLAY carries the new name. No
  * <form>: the iDos frame's sandbox drops form submits, so the button and Enter call save directly.
+ * Portaled to <body>: the top bar sits in the menu's own stacking context, under its coach marks,
+ * party prompts and toasts.
  */
 export function GuestNicknameDialog({ onClose }: { onClose: () => void }) {
   const { user, setUser } = useSession();
@@ -57,9 +60,9 @@ export function GuestNicknameDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 pl-[max(1rem,var(--safe-l))] pr-[max(1rem,var(--safe-r))]"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 pl-[max(1rem,var(--safe-l))] pr-[max(1rem,var(--safe-r))]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="guest-nick-title"
@@ -106,6 +109,7 @@ export function GuestNicknameDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
