@@ -30,7 +30,7 @@ export const FLUSH = {
   /** Chance a disturbance flushes a tree. */
   SHOT_P: 0.55,
   BOOM_P: 1,
-  RUN_P: 0.3,
+  RUN_P: 0.2,
   /** A tree that flushed stays empty this long. */
   TREE_COOLDOWN_MS: 120_000,
   /** At most one flock this often: a burst of fire flushes one tree, not ten. */
@@ -38,6 +38,8 @@ export const FLUSH = {
   /** Our own run: checked this often, and only when we covered RUN_MIN_PX since the last check (running, not sneaking). */
   RUN_CHECK_MS: 250,
   RUN_MIN_PX: 45,
+  /** After a run flushed a tree, running flushes nothing for this long (a jog through the woods is not a stampede). */
+  RUN_GAP_MS: 9000,
   /** Only trees within the camera rect grown by this flush (the flock must be seen). */
   VIEW_MARGIN: 200,
   /** Wing clatter reach (world px). */
@@ -263,6 +265,7 @@ class WildlifeSystem implements GameSystem {
   private readonly touch = shouldUseTouch();
   private readonly view: FxView = { left: 0, top: 0, w: 1, h: 1 };
   private nextRunAt = 0;
+  private runFlushAt = 0;
   private runX = Number.NaN;
   private runY = Number.NaN;
 
@@ -335,16 +338,17 @@ class WildlifeSystem implements GameSystem {
     this.runX = p.x;
     this.runY = p.y;
     if (!me || !me.alive || !self || self.walking || (ctx.view?.() ?? "live") !== "live") return;
-    if (moved < FLUSH.RUN_MIN_PX || moved > 600) return; // standing / sneaking, or a teleport
+    if (moved < FLUSH.RUN_MIN_PX || moved > 600 || now < this.runFlushAt) return; // standing / sneaking, a teleport, or just flushed one
     const planner = this.sync(ctx);
     if (!planner) return;
     this.readView(ctx);
-    this.disturb(planner, p.x, p.y, FLUSH.RUN_R, FLUSH.RUN_P, now, ctx);
+    if (this.disturb(planner, p.x, p.y, FLUSH.RUN_R, FLUSH.RUN_P, now, ctx)) this.runFlushAt = now + FLUSH.RUN_GAP_MS;
   }
 
-  private disturb(planner: FlushPlanner, x: number, y: number, reach: number, chance: number, now: number, ctx: GameContext): void {
+  /** True when a tree flushed. */
+  private disturb(planner: FlushPlanner, x: number, y: number, reach: number, chance: number, now: number, ctx: GameContext): boolean {
     const i = planner.disturb(x, y, reach, chance, now, Math.random(), this.view);
-    if (i < 0) return;
+    if (i < 0) return false;
     const t = planner.trees[i]!;
     const dx = t.x - x;
     const dy = t.y - y;
@@ -354,6 +358,7 @@ class WildlifeSystem implements GameSystem {
     this.pc!.visible = true;
     const me = ctx.selfPos();
     AudioEngine.get().playAt("wings", { dx: t.x - me.x, dy: t.y - me.y, range: FLUSH.SOUND_RANGE, facing: ctx.aim() });
+    return true;
   }
 
   private readView(ctx: GameContext): void {

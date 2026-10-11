@@ -1065,7 +1065,7 @@ export const SFX = {
   loop_river: loopDef(loops.river, -20),
   loop_hum: loopDef(loops.hum, -24),
   loop_forest: loopDef(loops.forest, -22),
-  loop_meadow: loopDef(loops.meadow, -28),
+  loop_meadow: loopDef(loops.meadow, -30),
 } satisfies Record<string, SfxDef>;
 
 export type SfxId = keyof typeof SFX;
