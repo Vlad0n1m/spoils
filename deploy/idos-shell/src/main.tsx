@@ -37,7 +37,8 @@ function hasSavedSession(titleID: string): boolean {
 
 const app = document.getElementById("app")!;
 
-function card(title: string, text: string): HTMLDivElement {
+/** A full-screen card (index.html styles); `spinner` = the same loader index.html paints before JS. */
+function card(title: string, text: string, spinner = false): HTMLDivElement {
   app.replaceChildren();
   const wrap = document.createElement("div");
   wrap.className = "card";
@@ -46,12 +47,21 @@ function card(title: string, text: string): HTMLDivElement {
   h.textContent = title;
   const p = document.createElement("p");
   p.textContent = text;
-  inner.append(h, p);
+  inner.append(h);
+  if (spinner) {
+    const s = document.createElement("div");
+    s.className = "spinner";
+    s.setAttribute("aria-hidden", "true");
+    inner.append(s);
+    p.setAttribute("role", "status");
+  }
+  inner.append(p);
   wrap.append(inner);
   app.append(wrap);
   return inner;
 }
 
+/** A failure card; `retry` adds Try again, which loads the page afresh (a new build's chunks too). */
 function fail(text: string, retry = false): void {
   const inner = card("SPOILS", text);
   if (!retry) return;
@@ -109,8 +119,14 @@ async function donateFlow(client: IDosGamesClient, titleID: string): Promise<voi
     return;
   }
   const open = async (): Promise<void> => {
-    card("Donate", "Loading…");
-    const { mountDonate } = await import("./donate");
+    card("Donate", "Loading…", true);
+    let mountDonate: typeof import("./donate").mountDonate;
+    try {
+      ({ mountDonate } = await import("./donate"));
+    } catch (e) {
+      console.warn("[idos] the donate page failed to load", e);
+      return fail("The donate page didn't load. Check your connection and try again.", true);
+    }
     mountDonate(app, client, titleID);
   };
   const sso = readSsoCodeFromUrl();
@@ -145,7 +161,7 @@ async function main(): Promise<void> {
   if (new URLSearchParams(window.location.search).get("donate") === "1") return donateFlow(client, titleID);
 
   const play = async (): Promise<void> => {
-    card("SPOILS", "Loading…");
+    card("SPOILS", "Loading…", true);
     if (!(await signInToGame(client, titleID))) {
       // One retry with a fresh token session (an expired token was just dropped).
       if (!(await signInToGame(client, titleID))) return fail("Could not reach the game server. Check your connection.", true);
@@ -159,8 +175,21 @@ async function main(): Promise<void> {
       userId: () => client.auth.context?.userID,
       ticket: () => client.auth.context?.clientSessionTicket,
     };
-    const { mountGame } = await import("./app");
-    mountGame(app);
+    // The game is a separate chunk: a dropped connection (or a build re-uploaded meanwhile, whose old
+    // chunks are gone) must end on a Try again card, not on the loader forever.
+    let mountGame: typeof import("./app").mountGame;
+    try {
+      ({ mountGame } = await import("./app"));
+    } catch (e) {
+      console.warn("[idos] the game failed to load", e);
+      return fail("The game didn't load. Check your connection and try again.", true);
+    }
+    try {
+      mountGame(app);
+    } catch (e) {
+      console.warn("[idos] the game failed to start", e);
+      fail("The game didn't start. Try again.", true);
+    }
   };
 
   // 1. Back from idosgames.com with a one-time SSO code in the fragment (the SDK reads and clears it).
@@ -190,12 +219,16 @@ async function main(): Promise<void> {
   guest.textContent = "Play as guest";
   guest.onclick = async () => {
     guest.disabled = true;
-    const r = await client.auth.loginWithDeviceID();
-    if (r.ok) return play();
+    const r = await client.auth.loginWithDeviceID().catch(() => null);
+    if (r?.ok) return play();
     guest.disabled = false;
     err.textContent = "Guest sign-in failed. Try again.";
   };
   inner.append(idos, guest, err);
 }
 
-void main();
+main().catch((e: unknown) => {
+  // An SDK call that threw instead of answering { ok: false }: never leave the loader up.
+  console.warn("[idos] start failed", e);
+  fail("SPOILS couldn't start. Check your connection and try again.", true);
+});

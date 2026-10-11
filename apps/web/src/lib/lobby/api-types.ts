@@ -161,8 +161,11 @@ export interface EconomyStatsDto {
  * - loadout codes: `key` = the offending slot.
  */
 export interface WorldJoinErrorBody {
-  /** not_on_map: a `rejoinOnly` join found no active entry to rejoin (nothing was locked). */
-  error: WorldJoinError | "conflict" | "no_user" | "guest_play_disabled" | "not_on_map";
+  /**
+   * not_on_map: a `rejoinOnly` join found no active entry to rejoin (nothing was locked). bad_body: the
+   * route could not read the loadout it was sent.
+   */
+  error: WorldJoinError | "conflict" | "no_user" | "guest_play_disabled" | "not_on_map" | "bad_body";
   message: string;
   serverTime: number;
   openAt?: number;

@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import Link from "next/link";
 import clsx from "clsx";
+import { guestPlayUiEnabled } from "@/lib/client-env";
 import { usePlay } from "@/lib/lobby/lobby-context";
 import { playAction, type PlayState } from "@/lib/lobby/play-state";
 import { fmtClockS } from "@/lib/lobby/world-clock";
+import { playPageUrl } from "@/lib/play-url";
 
 type Look = "lime" | "ghost" | "grey" | "armed";
 
@@ -24,7 +25,7 @@ export function playView(s: Exclude<PlayState, { kind: "error" }>): View {
     case "loading":
       return { label: "PLAY", sub: "…", look: "grey", pulse: false };
     case "signed_out":
-      return { label: "PLAY", sub: "Sign in or play as guest", look: "lime", pulse: false };
+      return { label: "PLAY", sub: guestPlayUiEnabled ? "Free · no sign-up needed" : "Sign in to play", look: "lime", pulse: true };
     case "offline":
       return { label: "OFFLINE", sub: "World server unreachable · press to retry", look: "grey", pulse: false };
     case "ready":
@@ -80,11 +81,11 @@ function announceOf(s: PlayState): string {
  * The big PLAY (Brawl Stars layout): bottom right, a huge bevelled yellow button (sky blue to arm for
  * the next map, lime stripes once armed, grey when nothing can be done; globals.css `.play-btn`) with
  * the state's sub-line inside it. Every PlayState of lib/lobby/play-state.ts. An error keeps the base
- * state's face and adds a red bubble above with its fix (Fix loadout / Sign in / Try again). Armed
+ * state's face and adds a red bubble above with its fix (Fix loadout / Sign in / Try again / Reload). Armed
  * shows a Cancel tab on the button's top edge.
  */
 export function PlayButton({ onFixInventory, className }: { onFixInventory: () => void; className?: string }) {
-  const { state, press, disarm, join } = usePlay();
+  const { state, press, disarm, join, signIn } = usePlay();
   const base = state.kind === "error" ? state.base : state;
   const v = playView(base);
   const action = playAction(state);
@@ -118,13 +119,22 @@ export function PlayButton({ onFixInventory, className }: { onFixInventory: () =
             </button>
           )}
           {state.fix === "signin" && (
-            <Link href="/auth/login?next=/play" className="min-h-8 rounded-lg px-1 text-black underline underline-offset-4">
+            <button type="button" onClick={signIn} className="min-h-8 rounded-lg px-1 text-black underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
               Sign in
-            </Link>
+            </button>
           )}
           {state.fix === "retry" && (
             <button type="button" onClick={join} className="min-h-8 rounded-lg px-1 text-black underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
               Try again
+            </button>
+          )}
+          {state.fix === "reload" && (
+            <button
+              type="button"
+              onClick={() => window.location.assign(playPageUrl())}
+              className="min-h-8 rounded-lg px-1 text-black underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              Reload
             </button>
           )}
         </p>

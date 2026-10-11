@@ -5,7 +5,7 @@
 - Порт :3000. Один билд для spoils.gg, Android и iDos shell; встраивание iDos в рантайме по `IDOS_TITLE_IDS` (CORS + Bearer для `8yechsd4.idos.games`, frame-ancestors в `middleware.ts`)
 - Страницы: `/play`, `/economy`, `/onchain`, `/news`, `/patch-notes`, `/alpha`, `/auth/*`, `/admin/*` (testers, invariants, replays, params). На телефоне ландшафт (lock + заглушка «Rotate your phone») только на `/play`, остальные страницы — и в портрете (11.10, `landscape-guard.tsx`)
 - API (`src/app/api/`):
-  - `auth/*`, `me`, `world/*` (join → HMAC-тикет)
+  - `auth/*`, `me`, `world/*` (join → HMAC-тикет); гость в один тап (11.10): `auth/guest` без ника сам даёт ник вида `DustyFox42`, `auth/guest/nickname` — смена ника гостем (меню аккаунта)
   - `raids/*` — вызовы от game server (HMAC)
   - `stash`, `loadout`, `trader`, `market/*` (CR-рынок)
   - `onchain/*`, `wallet/link` (SIWS), `withdraw`

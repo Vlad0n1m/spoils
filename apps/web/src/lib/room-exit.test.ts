@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CLOSE_CODES, WORLD_JOIN_ERR } from "@extract/shared";
-import { describeRoomExit, errorCodeAndReason, splitJoinError } from "./room-exit";
+import { describeJoinFailure, describeRoomExit, errorCodeAndReason, splitJoinError } from "./room-exit";
 
 describe("describeRoomExit", () => {
   it("loadout_rejected (with or without the EntryRejectReason detail) explains the released loadout", () => {
@@ -24,17 +24,18 @@ describe("describeRoomExit", () => {
   });
 
   it("maps every world join refusal to its text and action", () => {
-    const cases: Array<[number, string, RegExp, "retry" | "back"]> = [
-      [409, WORLD_JOIN_ERR.ENTRY_CLOSED, /Entry is closed — the next map opens soon/, "back"],
+    const cases: Array<[number, string, RegExp, "retry" | "back" | "reload"]> = [
+      // Overlapping maps: the next map is already open, so Try again lands there.
+      [409, WORLD_JOIN_ERR.ENTRY_CLOSED, /stopped taking new raiders\. Try again to drop into the next one/, "retry"],
       [503, WORLD_JOIN_ERR.WORLD_FULL, /The map is full/, "retry"],
       [503, `${WORLD_JOIN_ERR.WORLD_FULL}:party`, /can't fit your whole party/, "retry"],
-      [410, WORLD_JOIN_ERR.MAP_GONE, /This map just wiped/, "back"],
+      [410, WORLD_JOIN_ERR.MAP_GONE, /This map just wiped\. Try again/, "retry"],
       [409, WORLD_JOIN_ERR.EXIT_SETTLING, /Settling your last raid…/, "retry"],
       [409, WORLD_JOIN_ERR.IN_RAID, /still on another map/, "back"],
       [409, WORLD_JOIN_ERR.ENTRY_LIMIT, /You've dropped into this map 4 times/, "back"],
       [503, WORLD_JOIN_ERR.WEB_UNAVAILABLE, /account service/, "retry"],
       [401, WORLD_JOIN_ERR.INVALID_TICKET, /no longer valid/, "retry"],
-      [409, `${WORLD_JOIN_ERR.MAP_MISMATCH}:abc123`, /Reload the page/, "back"],
+      [409, `${WORLD_JOIN_ERR.MAP_MISMATCH}:abc123`, /New version out.*Reload to get the new one/, "reload"],
     ];
     for (const [status, reason, text, action] of cases) {
       const exit = describeRoomExit(status, reason);
@@ -65,6 +66,36 @@ describe("describeRoomExit", () => {
     assert.equal(describeRoomExit(4000), null);
     assert.equal(describeRoomExit(1006)?.title, "Connection lost");
     assert.equal(describeRoomExit(409, "something_new")?.title, "Connection lost");
+  });
+
+  it("map_mismatch carries the server's map hash for the one automatic reload", () => {
+    assert.equal(describeRoomExit(409, `${WORLD_JOIN_ERR.MAP_MISMATCH}:abc123`)?.detail, "abc123");
+  });
+});
+
+describe("describeJoinFailure", () => {
+  it("a known refusal keeps its own text and action", () => {
+    assert.deepEqual(describeJoinFailure(409, WORLD_JOIN_ERR.WORLD_FULL), describeRoomExit(409, WORLD_JOIN_ERR.WORLD_FULL));
+    assert.equal(describeJoinFailure(409, `${WORLD_JOIN_ERR.MAP_MISMATCH}:h`).action, "reload");
+  });
+
+  it("anything else: player words with Try again, the technical reason only in brackets", () => {
+    for (const [code, reason] of [
+      [undefined, "battle_join_failed"],
+      [undefined, ""],
+      [1006, ""],
+      [409, "something_new"],
+      [undefined, "WebSocket connection to 'wss://game.spoils.gg' failed"],
+    ] as const) {
+      const exit = describeJoinFailure(code, reason);
+      assert.equal(exit.code, "join_failed", String(reason));
+      assert.equal(exit.action, "retry");
+      assert.equal(exit.title, "Couldn't drop in");
+      assert.match(exit.message, /^The game server didn't let this raid start\. Check your connection and try again/);
+      assert.doesNotMatch(exit.message, /Lost the connection/);
+    }
+    assert.match(describeJoinFailure(undefined, "boom").message, /\(boom\)$/);
+    assert.doesNotMatch(describeJoinFailure(undefined, "").message, /\(\)/);
   });
 });
 
