@@ -783,7 +783,10 @@ export interface BossDef {
   junk: readonly BossJunkRoll[];
   /** Meds it carries (uses medkits below BOSS_AI.HEAL_BELOW_FRAC; leftovers drop, non-FREE). */
   meds: { medkit: number; bandage: number };
-  /** Rounds of its weapon's ammo it carries (leftovers drop, non-FREE). */
+  /**
+   * Rounds of its weapon's ammo in its bag: non-FREE and never fired (11.10), so its body always yields
+   * them. It fights with a FREE reserve of BOSS_FREE_AMMO + this (game-server boss.ts bossFreeAmmo).
+   */
   ammo: number;
 }
 

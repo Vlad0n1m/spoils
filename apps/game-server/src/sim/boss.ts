@@ -14,8 +14,9 @@
  *   registered as "pool" by ContainerSystem.allocatePool; world maps stow the boss bag later from
  *   pool-place.ts) — the best pool weapon is wielded
  *   (non-FREE: it drops), everything else rides in storage, never worn (FREE armor / backpack are
- *   what get shot). Plus boss-only junk (rollBossJunk), its meds and BOSSES[kind].ammo rounds (all
- *   non-FREE: what is not used drops) and a FREE ammo reserve (consumed first, vanishes).
+ *   what get shot). Plus boss-only junk (rollBossJunk), its meds (non-FREE: what is not used drops),
+ *   BOSSES[kind].ammo rounds (non-FREE and never fired, bag.ts freeAmmoOnly: its body always yields
+ *   them, 11.10) and the FREE reserve it fights with (bossFreeAmmo, vanishes).
  * - Guard kit (equipGuard): FREE weapon / armor / backpack and a FREE ammo reserve (vanish), plus
  *   the non-FREE drop rollGuardLoot (one roll of its zone tier's crate table, GUARD_DROP ammo, a
  *   bandage at GUARD_DROP.BANDAGE_CHANCE).
@@ -52,8 +53,16 @@ import type { Match } from "./match.js";
 import { emitSound } from "./sound.js";
 import type { PlayerRuntime } from "./types.js";
 
-/** FREE rounds of its weapon's ammo every boss carries on top of BOSSES[kind].ammo (used first, vanish). */
+/** FREE rounds of its weapon's ammo every boss carries on top of BOSSES[kind].ammo (bossFreeAmmo). */
 export const BOSS_FREE_AMMO = 60;
+
+/**
+ * The FREE reserve a boss fights with (vanishes): BOSS_FREE_AMMO + BOSSES[kind].ammo, as many rounds as
+ * it could fire before 11.10, when it also fired its non-FREE line. That line now stays in its body.
+ */
+export function bossFreeAmmo(kind: BossKind): number {
+  return BOSS_FREE_AMMO + BOSSES[kind].ammo;
+}
 /** FREE rounds every guard carries (used first, vanish); its non-FREE drop comes from rollGuardLoot. */
 export const GUARD_FREE_AMMO = 90;
 
@@ -131,14 +140,16 @@ export function equipBoss(m: Match, rt: PlayerRuntime, kind: BossKind, pool: Ite
     if (!stow(rt, it)) console.error(`[boss] ${kind}: no room for pool item ${it.def} ${it.uid}`);
   }
   const ammo = ammoDefOf(weapon);
-  placeItem(rt, makeItem(ammo, { qty: BOSS_FREE_AMMO, flags: free }));
-  giveSidearm(rt);
+  // What its body yields first (the ammo line is never fired: bag.ts freeAmmoOnly)…
   if (def.ammo > 0) placeItem(rt, makeItem(ammo, { qty: def.ammo }));
   if (def.meds.medkit > 0) placeItem(rt, makeItem("medkit", { qty: def.meds.medkit }));
   if (def.meds.bandage > 0) placeItem(rt, makeItem("bandage", { qty: def.meds.bandage }));
   for (const j of rollBossJunk(m.lootSeed, kind)) placeItem(rt, makeItem(j.def, { qty: j.qty, rarity: j.rarity }));
   // In-raid objectives: the key of its POI's locked room, when this boss holds it this cycle.
   for (const k of m.objectives.takeBossKeys(kind)) placeItem(rt, k);
+  // …then the FREE rounds it fights with: a bag too full for all of them shortens the reserve, never the loot.
+  placeItem(rt, makeItem(ammo, { qty: bossFreeAmmo(kind), flags: free }));
+  giveSidearm(rt);
   rt.self.active = "w1";
   fixActive(rt);
   syncPublic(rt);

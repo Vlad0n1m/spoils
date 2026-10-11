@@ -13,9 +13,9 @@
  * "locals" faction; NPC → NPC bullets do no damage, combat.ts). Their gear is FREE (never in a
  * corpse, never extracted, never in the ledger); what they drop is a small non-FREE bag
  * (rollNpcLoot, boss / guard drops) plus at most one stowed pool unique on a T3/T4 marauder
- * (carrier, allocated by the web from the same risk-tied release — never minted). Every marauder
- * and guard bag holds rounds of its own weapon's ammo (11.10), which it never fires itself (bag.ts
- * ammoCount / takeAmmo: FREE reserve only), so every searched marauder or guard body yields ammo.
+ * (carrier, allocated by the web from the same risk-tied release — never minted). Every NPC bag
+ * (marauder, guard, boss) holds rounds of its own weapon's ammo (11.10), which it never fires itself
+ * (bag.ts ammoCount / takeAmmo: FREE reserve only), so every searched NPC body yields ammo.
  *
  * WORLD v6 (spec §3.6, step S3b): a world map lives 45 minutes, so a fully cleared marauder squad
  * respawns once at its post (D15, NpcSystem.respawnTick: NPC.RESPAWN.AFTER_MS after its last member

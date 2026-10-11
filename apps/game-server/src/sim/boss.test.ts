@@ -17,6 +17,7 @@ import {
   NPC_ROLE,
   PLAYER,
   SERVER_TICK_MS,
+  WEAPONS,
   ammoDefOf,
   generateMap,
   bossGroupNpcCount,
@@ -38,10 +39,11 @@ import {
   type SettledItem,
   type Zone,
 } from "@extract/shared";
-import { activeWeapon, ammoCount, carriedItems, weaponDefOf } from "./bag.js";
+import { activeWeapon, ammoCount, carriedItems, takeAmmo, weaponDefOf } from "./bag.js";
 import { placeItem } from "./bag.js";
-import { GUARD_FREE_AMMO, BOSS_FREE_AMMO, bossNpcCount, isNpc, startNpcHeal } from "./boss.js";
+import { GUARD_FREE_AMMO, BOSS_FREE_AMMO, bossFreeAmmo, bossNpcCount, isNpc, startNpcHeal } from "./boss.js";
 import { damagePlayer } from "./combat.js";
+import { killPlayer } from "./death.js";
 import { makeItem, withNpcSettlement } from "./items.js";
 import { Match, type MatchOptions } from "./match.js";
 import { navGridFor, type Pt } from "./nav.js";
@@ -136,7 +138,8 @@ test("boss kit without pool items: FREE weapon / armor / backpack, boss junk, no
   const want: Record<string, number> = { [ammo]: def.ammo, medkit: def.meds.medkit };
   for (const j of rollBossJunk(m.state.mapSeed, "commander")) want[j.def] = (want[j.def] ?? 0) + j.qty;
   assert.deepEqual(fungibles(carried(boss!)), want);
-  assert.equal(carried(boss!).filter((i) => i.def === ammo && i.flags & ITEM_FLAG.FREE).reduce((n, i) => n + i.qty, 0), BOSS_FREE_AMMO);
+  assert.equal(bossFreeAmmo("commander"), BOSS_FREE_AMMO + def.ammo, "as many rounds to fire as before 11.10");
+  assert.equal(carried(boss!).filter((i) => i.def === ammo && i.flags & ITEM_FLAG.FREE).reduce((n, i) => n + i.qty, 0), bossFreeAmmo("commander"));
   npcOf(m, "commander", "guard").forEach((g) => {
     const i = m.bosses.info(g)!.guardIdx;
     const gd = def.guards[i]!;
@@ -148,6 +151,26 @@ test("boss kit without pool items: FREE weapon / armor / backpack, boss junk, no
     const free = carried(g).filter((x) => x.def === ammoDefOf(gd.weapon) && x.flags & ITEM_FLAG.FREE).reduce((n, x) => n + x.qty, 0);
     assert.equal(free, GUARD_FREE_AMMO);
   });
+});
+
+test("11.10: a boss never fires its ammo line: after a fight that empties its FREE reserve, its body still yields BOSSES[kind].ammo", () => {
+  for (const kind of ["commander", "foreman", "warden"] as const) {
+    const m = bossMatch(bossMap([{ kind }]), { npcBrains: false });
+    const [boss] = npcOf(m, kind, "boss");
+    const def = BOSSES[kind];
+    const type = WEAPONS[itemDef(boss!.self.slots.get("w1")!.def)!.weapon!].ammo;
+    const line = `ammo_${type}`;
+    // A long fight: every reload takes the FREE reserve, and only that.
+    const free = ammoCount(boss!, type);
+    assert.equal(free, bossFreeAmmo(kind), `${kind}: the reserve fits the bag`);
+    assert.equal(takeAmmo(boss!, type, 10_000), free);
+    assert.equal(ammoCount(boss!, type), 0, `${kind}: out of rounds to fire`);
+    const [h] = m.allRuntimes().filter((rt) => !rt.isNpc);
+    killPlayer(m, boss!, h!, "rifle");
+    const body = m.containers.corpseOf(boss!.rosterIndex)!;
+    const inside = body.items.filter((i) => i.def === line && !(i.flags & ITEM_FLAG.FREE)).reduce((n, i) => n + i.qty, 0);
+    assert.equal(inside, def.ammo, `${kind}: the body yields its ammo line`);
+  }
 });
 
 test("boss pool items (live): the best pool weapon is wielded, the rest stowed (never worn); a boss that did not spawn leaves its items on the map", () => {

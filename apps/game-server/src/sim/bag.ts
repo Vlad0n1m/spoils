@@ -12,7 +12,6 @@ import {
   BACKPACK_SLOTS,
   FREE_KIT,
   ITEM_FLAG,
-  NPC_ROLE,
   SEARCH,
   WEAPONS,
   accepts,
@@ -59,12 +58,12 @@ export function weaponDefOf(it: ItemLike | undefined): WeaponDef | undefined {
 }
 
 /**
- * Marauders and guards fight with their FREE reserve only: the non-FREE rounds in their bag are the
- * ammo their body always yields (11.10, npc.ts NPC_LOOT / economy.ts GUARD_DROP), so they never
- * reload from it. A boss still fires its non-FREE BOSSES[kind].ammo after the reserve.
+ * Every NPC fights with its FREE reserve only: the non-FREE rounds in its bag are the ammo its body
+ * always yields (11.10, "a killed bot always drops ammo": npc.ts NPC_LOOT, economy.ts GUARD_DROP and
+ * BOSSES[kind].ammo), so it never reloads from them, however long the fight.
  */
 function freeAmmoOnly(rt: PlayerRuntime): boolean {
-  return rt.isNpc && rt.pub.role !== NPC_ROLE.BOSS;
+  return rt.isNpc;
 }
 
 export function ammoCount(rt: PlayerRuntime, ammo: AmmoType): number {
@@ -102,7 +101,7 @@ export function consumeUnits(rt: PlayerRuntime, def: string, n: number, freeOnly
   return taken;
 }
 
-/** Ammo for a weapon's reload (marauders and guards: FREE reserve only, freeAmmoOnly). */
+/** Ammo for a weapon's reload (NPCs: FREE reserve only, freeAmmoOnly). */
 export function takeAmmo(rt: PlayerRuntime, ammo: AmmoType, n: number): number {
   return consumeUnits(rt, `ammo_${ammo}`, n, freeAmmoOnly(rt));
 }

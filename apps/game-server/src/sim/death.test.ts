@@ -409,18 +409,16 @@ test("11.10: a marauder's bag holds its weapon's ammo line, which it never fires
   }
 });
 
-test("11.10: a boss still fires its non-FREE rounds after the FREE reserve; marauders and guards never do", () => {
+test("11.10: no NPC ever fires its non-FREE rounds, a boss included; humans fire what they carry", () => {
   const m = testMatch(1, { ...npcOpts([testPost(0, 1550, 1500)]), npcBrains: false });
   const npc = npcsOf(m)[0]!;
   giveStack(m, npc.id, "ammo_heavy", 10);
-  for (const role of [NPC_ROLE.MARAUDER, NPC_ROLE.GUARD]) {
+  for (const role of [NPC_ROLE.MARAUDER, NPC_ROLE.GUARD, NPC_ROLE.BOSS]) {
     npc.pub.role = role;
     assert.equal(ammoCount(npc, "heavy"), 0, `role ${role}`);
     assert.equal(takeAmmo(npc, "heavy", 5), 0, `role ${role}`);
   }
-  npc.pub.role = NPC_ROLE.BOSS;
-  assert.equal(ammoCount(npc, "heavy"), 10);
-  assert.equal(takeAmmo(npc, "heavy", 5), 5);
+  assert.equal(paidUnits(npc, "ammo_heavy"), 10);
   // Humans fire whatever they carry, FREE first.
   const [h] = ids(m);
   giveStack(m, h!, "ammo_heavy", 7);
