@@ -276,6 +276,16 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   await tx.execute(sql`update spoils_grants set user_id = ${P}::uuid where user_id = ${S}::uuid`);
   // SPOILS payment intents (lib/spoils-pay): the purchases and their payments follow the player.
   await tx.execute(sql`update spoils_intents set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  // Guilds on SPOILS + seasons (migration 030): guild orders follow the payer; a season pass moves for
+  // the seasons the primary has none (both had one: the primary's stays, the secondary's payment stays
+  // on record through its intent); season points rows are re-keyed (source + ref is unique without the
+  // user, so nothing clashes): the personal contribution follows the player, the guild totals do not change.
+  await tx.execute(sql`update guild_create_orders set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await tx.execute(sql`
+    update season_passes s set user_id = ${P}::uuid where s.user_id = ${S}::uuid
+      and not exists (select 1 from season_passes x where x.user_id = ${P}::uuid and x.season_id = s.season_id)`);
+  await tx.execute(sql`delete from season_passes where user_id = ${S}::uuid`);
+  await tx.execute(sql`update season_points set user_id = ${P}::uuid where user_id = ${S}::uuid`);
   // Social tasks (lib/idos/spoils-social-db.ts): a task done (or started) by the secondary moves unless
   // the primary has that task already (its row wins; a done one beats a started one). The Telegram
   // binding moves when the primary has none (one Telegram account per SPOILS account).

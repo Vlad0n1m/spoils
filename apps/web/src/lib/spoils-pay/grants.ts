@@ -5,9 +5,14 @@
  * turns the intent from paid into granted; if it throws, the intent stays paid with grant_error set
  * (the money is on record; retryGrant runs it again after a fix).
  *
- * Empty for now: the payment rails ship before their first buyer (docs/SPOILS_ECONOMY_V2.md).
+ * Registered (14.10): `guild_create` (lib/guild/guild.ts grantGuildCreate: founds the paid guild) and
+ * `season_pass` (lib/season/verified.ts grantSeasonPass: the season pass row). The table calls them
+ * through arrow functions so an import cycle (ledger → grants → guild / season → …) never reads a
+ * binding before its module finished loading.
  */
 import type { Tx } from "../inventory/db";
+import { grantGuildCreate } from "../guild/guild";
+import { grantSeasonPass } from "../season/verified";
 
 export interface GrantIntent {
   id: string;
@@ -21,7 +26,10 @@ export interface GrantIntent {
 /** Returns a small JSON summary of what was delivered (kept in spoils_intents.detail.grant). */
 export type GrantHandler = (tx: Tx, intent: GrantIntent) => Promise<Record<string, unknown> | void>;
 
-export const GRANT_HANDLERS: Readonly<Record<string, GrantHandler>> = {};
+export const GRANT_HANDLERS: Readonly<Record<string, GrantHandler>> = {
+  guild_create: (tx, it) => grantGuildCreate(tx, it),
+  season_pass: (tx, it) => grantSeasonPass(tx, it),
+};
 
 export function grantHandlerFor(reason: string, handlers: Readonly<Record<string, GrantHandler>> = GRANT_HANDLERS): GrantHandler | null {
   return handlers[reason] ?? handlers[reason.split(":")[0]!] ?? null;

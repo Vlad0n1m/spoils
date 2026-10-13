@@ -40,7 +40,7 @@ import {
 import { credit } from "../economy/ledger";
 import { PARAM, getNumberParam, setParam } from "../economy/params";
 import { enterPool, expireToTreasury, type PoolCandidate } from "../economy/pool";
-import { fromRaidDur } from "../economy/value";
+import { fromRaidDur, itemRefValueCr } from "../economy/value";
 import type { Db, Tx } from "./db";
 import { releaseLoadout } from "./loadout";
 import { applyMove, applyMoves, isUuid, lockItem, lockItems, lockLoadoutItems, lockMatchItems, addStack, type PlannedMove } from "./transition";
@@ -49,6 +49,7 @@ import { enqueueMatchSettled, enqueueRareExtracts } from "../chain/queue";
 import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
 import { enqueueSpoilsGrants } from "../idos/spoils-grants";
+import { awardSeasonPointsForExit } from "../season/points";
 
 /**
  * The game server keeps retrying an exit report this long (apps/game-server net/web-api.ts
@@ -282,6 +283,9 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     // users only (demo mints never persist; a guest keeps nothing); capped as a bug guard.
     const alphaFound = new Set(!guest && live ? (report.alphaFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
     const firstRaidFound = new Set(!guest && live ? (report.firstRaidFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
+    // Season points (lib/season): reference CR value of the gear found on the map and extracted (not the
+    // entry's own loadout, not a first raider's bound crate find).
+    let foundGearCr = 0;
 
     for (const s of report.extracted) {
       const d = itemDef(s.def);
@@ -295,6 +299,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
         if ((alphaFound.has(s.uid.toLowerCase()) || firstRaidFound.has(s.uid.toLowerCase())) && isUuid(s.uid)) {
           const first = firstRaidFound.has(s.uid.toLowerCase());
           if (!(await createAlphaItem(tx, s, user!.id, report.matchId, ref, first ? FIRST_RAID_FIND : ALPHA_FIND))) skipped.push(s.uid);
+          else if (!first) foundGearCr += itemRefValueCr({ def: s.def, rarity: s.rarity, dur: fromRaidDur(s.def, s.dur) });
           continue;
         }
         const it = await lockItem(tx, s.uid);
@@ -302,6 +307,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           skipped.push(s.uid);
           continue;
         }
+        if (it.loadoutId !== entry.loadout_id) foundGearCr += itemRefValueCr({ def: it.defId, rarity: it.rarity, dur: Math.min(it.durability, fromRaidDur(s.def, s.dur)) });
         await applyMove(
           tx,
           it,
@@ -381,7 +387,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     let pvpRanked = 0;
     if (!guest) {
       levelBefore = levelForXp(Number(user!.xp));
-      pvpRanked = await recordPvpKills(tx, {
+      const pvp = await recordPvpKills(tx, {
         killerId: user!.id,
         victims: report.victims ?? [],
         matchId: report.matchId,
@@ -389,6 +395,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
         cycleId: Number(entry.cycle_id),
         now,
       });
+      pvpRanked = pvp.ranked;
       const dayStart = utcDayStart(now);
       const g = await tx.execute<{ grind: number; first: number; pvp: number }>(sql`
         select coalesce(sum(xp_grind), 0)::int as grind,
@@ -441,6 +448,20 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       await tx.execute(
         sql`update users set xp = ${total}, level = ${level}, matches_played = matches_played + 1 where id = ${user!.id}`,
       );
+      // Season points (lib/season/points.ts): extract + loot value, bosses, ranked kills of other guilds'
+      // players, the verified daily bonus — to the player's guild now, under the weekly guild cap. Live raids.
+      if (live) {
+        await awardSeasonPointsForExit(tx, {
+          userId: user!.id,
+          entryId,
+          exit: report.exit,
+          onMapMs,
+          lootCr: haulCr + Math.floor(foundGearCr),
+          bossKills,
+          rankedVictims: pvp.rankedVictims,
+          now,
+        });
+      }
       // SPOILS for the tasks above (lib/idos/spoils-grants, off unless SPOILS_REWARDS_ENABLED): pending
       // grants for linked iDos accounts, sent later with the player's live iDos ticket. Never throws.
       if (quests.completed.length > 0) await enqueueSpoilsGrants(tx, user!.id, quests.completed, level, now);
@@ -568,9 +589,9 @@ async function createAlphaItem(
 async function recordPvpKills(
   tx: Tx,
   a: { killerId: string; victims: readonly string[]; matchId: string; entryId: string; cycleId: number; now: Date },
-): Promise<number> {
+): Promise<{ ranked: number; rankedVictims: string[] }> {
   const ids = [...new Set(a.victims.filter((v) => isUuid(v) && v !== a.killerId))];
-  if (ids.length === 0) return 0;
+  if (ids.length === 0) return { ranked: 0, rankedVictims: [] };
   const reg = await tx.execute<{ id: string; xp: number; created_at: Date | string }>(
     sql`select id, xp, created_at from users where id in (${sql.join(ids.map((v) => sql`${v}::uuid`), sql`, `)})`,
   );
@@ -585,6 +606,7 @@ async function recordPvpKills(
   );
   const since = new Date(a.now.getTime() - 24 * 3600_000);
   let ranked = 0;
+  const rankedVictims: string[] = [];
   for (const v of a.victims) {
     if (!registered.has(v)) continue;
     // Rows of this report are inserted as we go, so the count already includes earlier victims here.
@@ -592,7 +614,10 @@ async function recordPvpKills(
       select count(*)::int as n from pvp_kills
       where killer_id = ${a.killerId} and victim_id = ${v} and ranked and at > ${since}`);
     const isRanked = rankable.has(v) && Number(prior.rows[0]?.n ?? 0) < XP.PVP_PAIR_PER_DAY;
-    if (isRanked) ranked++;
+    if (isRanked) {
+      ranked++;
+      rankedVictims.push(v);
+    }
     await tx.insert(pvpKills).values({
       killerId: a.killerId,
       victimId: v,
@@ -603,7 +628,7 @@ async function recordPvpKills(
       at: a.now,
     });
   }
-  return ranked;
+  return { ranked, rankedVictims };
 }
 
 /**

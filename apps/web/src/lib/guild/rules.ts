@@ -200,7 +200,7 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
   bad_text: { status: 400, message: "That text can't be used." },
   name_taken: { status: 409, message: "A guild with that name already exists." },
   tag_taken: { status: 409, message: "That tag is taken (a disbanded guild's tag frees up 7 days later)." },
-  no_credits: { status: 409, message: `Creating a guild costs ${GUILD.CREATE_CR.toLocaleString("en-US")} CR.` },
+  create_pending: { status: 409, message: "You are already paying for another guild. Finish or wait out that payment first." },
   not_officer: { status: 403, message: "Only officers and the leader can do that." },
   not_leader: { status: 403, message: "Only the guild leader can do that." },
   rank: { status: 403, message: "You can't do that to this member." },

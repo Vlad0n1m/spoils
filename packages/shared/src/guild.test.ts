@@ -15,7 +15,7 @@ test("taggedName and the guild limits of docs/GUILDS.md", () => {
   assert.equal(taggedName("Rook", "SPL"), "[SPL] Rook");
   assert.equal(taggedName("Rook", ""), "Rook");
   assert.equal(GUILD.MAX_MEMBERS, 20);
-  assert.equal(GUILD.CREATE_CR, 5_000);
+  assert.equal(GUILD.CREATE_USD_CENTS, 1_000);
   assert.equal(GUILD.MAX_OPEN_REQUESTS, 5);
   assert.equal(GUILD.LEAVE_COOLDOWN_MS, 12 * 3_600_000);
 });
