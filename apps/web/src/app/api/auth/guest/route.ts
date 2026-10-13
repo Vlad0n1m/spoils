@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { getSession } from "@/lib/session";
+import { trackSession } from "@/lib/analytics/track";
 import {
   GUEST_DEMO_BALANCE_CENTS,
   isGuestPlayEnabled,
@@ -56,6 +57,7 @@ export async function POST(req: Request) {
   session.userId = id;
   session.nickname = nickname;
   await session.save();
+  await trackSession({ userId: id, guest: true }, false);
 
   return NextResponse.json({
     status: "ok",

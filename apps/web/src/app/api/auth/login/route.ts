@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { getSession } from "@/lib/session";
+import { trackSession } from "@/lib/analytics/track";
 import { BcryptBusyError, burnPasswordCompare, verifyPassword } from "@/lib/password";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, loginLimiter } from "@/lib/auth-rate-limit";
@@ -69,6 +70,7 @@ export async function POST(req: Request) {
   session.userId = u.id;
   session.nickname = u.nickname;
   await session.save();
+  await trackSession({ userId: u.id, guest: false }, false);
 
   return NextResponse.json({
     status: "ok",

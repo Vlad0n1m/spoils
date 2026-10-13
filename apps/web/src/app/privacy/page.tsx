@@ -38,7 +38,8 @@ const mail = (
 
 /**
  * Public /privacy (Solana Mobile dApp Store listing). Every line is derived from the code: db/schema.ts
- * (users, raids, replays, social, seeker, onchain tables), lib/session.ts (the one cookie),
+ * (users, raids, replays, social, seeker, onchain, analytics tables), lib/session.ts (the session cookie),
+ * lib/analytics (the visitor and platform cookies),
  * lib/auth-rate-limit.ts (IP in memory only), lib/seeker, lib/wallet, lib/onchain, lib/idos,
  * components/trailer.tsx. Update it when any of those start collecting something new.
  */
@@ -142,7 +143,13 @@ export default function PrivacyPage() {
             layout) and small flags such as whether you have finished the tutorial or seen the latest news. It never leaves
             your device.
           </li>
-          <li>We use no advertising, tracking or analytics cookies.</li>
+          <li>
+            <strong>Two first-party cookies</strong> help us count players, only on our own site: a random visitor id (no
+            name, email or IP behind it; 1 year) that tells us how many visitors open the site and press Play, and a platform
+            note (web, Android app or Seeker; 1 year). We count which days you play and on which platform, nothing about what
+            you do elsewhere.
+          </li>
+          <li>We use no advertising cookies and no third-party tracking or analytics.</li>
         </ul>
       </LegalSection>
 
@@ -187,7 +194,7 @@ export default function PrivacyPage() {
         <ul>
           <li>Account, gameplay and social data: as long as your account exists.</li>
           <li>Map replays: deleted automatically after {REPLAY.RETENTION_DAYS} days.</li>
-          <li>Session cookie: 7 days. Wallet sign-in challenges and account link codes: minutes, then removed.</li>
+          <li>Session cookie: 7 days. Visitor and platform cookies: 1 year. Wallet sign-in challenges and account link codes: minutes, then removed.</li>
           <li>Web server logs: a limited period for security and troubleshooting.</li>
           <li>Blockchain records: permanent, outside our control.</li>
         </ul>

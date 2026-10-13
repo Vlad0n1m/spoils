@@ -14,6 +14,7 @@
 		{"id":"web","type":"file","file":"Сервисы/Web (Next.js).md","x":1360,"y":-300,"width":560,"height":640,"color":"4"},
 		{"id":"pg","type":"file","file":"Сервисы/Postgres.md","x":1360,"y":380,"width":560,"height":260},
 		{"id":"cron","type":"file","file":"Сервисы/Cron.md","x":1360,"y":680,"width":560,"height":520},
+		{"id":"analytics","type":"file","file":"Сервисы/Аналитика игроков.md","x":760,"y":920,"width":560,"height":300},
 		{"id":"gameplay","type":"file","file":"Игра/Геймплей.md","x":0,"y":1460,"width":560,"height":660},
 		{"id":"econ","type":"file","file":"Игра/Экономика.md","x":600,"y":1460,"width":560,"height":660},
 		{"id":"browser","type":"text","text":"### 🌐 Браузер\n`spoils.gg/play`\nPixiJS клиент внутри Next.js\nГость / аккаунт / кошелёк (SIWS)","x":0,"y":-300,"width":560,"height":220},
@@ -34,6 +35,7 @@
 		{"id":"plan","type":"file","file":"Бизнес/План перехода к единой экосистеме.md","x":2660,"y":-1680,"width":900,"height":920,"color":"6"}
 	],
 	"edges":[
+		{"id":"pg-analytics","fromNode":"pg","fromSide":"left","toNode":"analytics","toSide":"right","label":"027 аналитика"},
 		{"id":"browser-nginx","fromNode":"browser","fromSide":"right","toNode":"nginx","toSide":"left","label":"HTTPS / WSS"},
 		{"id":"android-nginx","fromNode":"android","fromSide":"right","toNode":"nginx","toSide":"left","label":"WebView → spoils.gg/play"},
 		{"id":"shell-nginx","fromNode":"shell","fromSide":"right","toNode":"nginx","toSide":"bottom","label":"spoils.gg + game.spoils.gg (Bearer, CORS)"},

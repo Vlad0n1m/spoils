@@ -1055,6 +1055,102 @@ export const analyticsExclude = pgTable("analytics_exclude", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+// ------------------------------------------------------------------------------ player analytics
+
+/** Platform of a request (lib/analytics/platform.ts): spoils.gg, the iDos client, the Android app, a Seeker phone. */
+export type AnalyticsSource = "web" | "idos" | "apk" | "seeker";
+
+/**
+ * Active days (migration 027, lib/analytics/track.ts trackActivity): one row per actor (users.id or
+ * guest session id, not a FK), UTC day and platform, upserted by the lobby load and PLAY under an
+ * in-memory throttle. hits = throttled writes, not requests.
+ */
+export const activityDays = pgTable(
+  "activity_days",
+  {
+    actorId: uuid("actor_id").notNull(),
+    day: date("day").notNull(),
+    source: text("source").$type<AnalyticsSource>().notNull(),
+    guest: boolean("guest").notNull().default(false),
+    firstAt: timestamp("first_at", { withTimezone: true }).defaultNow().notNull(),
+    lastAt: timestamp("last_at", { withTimezone: true }).defaultNow().notNull(),
+    hits: integer("hits").notNull().default(1),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.actorId, t.day, t.source] }),
+    day: index("activity_days_day_idx").on(t.day),
+    source: check("activity_days_source", sql`${t.source} in ('web', 'idos', 'apk', 'seeker')`),
+  }),
+);
+
+/**
+ * Anonymous first-party visitors (migration 027, POST /api/visit): the `sv` cookie of the landing and
+ * play pages with its first-touch attribution. No IP, no user agent. Written once.
+ */
+export const visitors = pgTable(
+  "visitors",
+  {
+    visitorId: uuid("visitor_id").primaryKey(),
+    firstAt: timestamp("first_at", { withTimezone: true }).defaultNow().notNull(),
+    source: text("source").$type<AnalyticsSource>().notNull(),
+    referrerHost: text("referrer_host"),
+    utmSource: text("utm_source"),
+    utmMedium: text("utm_medium"),
+    utmCampaign: text("utm_campaign"),
+    landingPath: text("landing_path"),
+  },
+  (t) => ({
+    source: check("visitors_source", sql`${t.source} in ('web', 'idos', 'apk', 'seeker')`),
+  }),
+);
+
+/**
+ * When and where an actor was first seen (migration 027): platform and attribution (copied from its
+ * visitor when the `sv` cookie was there). Written once (on conflict do nothing).
+ */
+export const playerOrigin = pgTable(
+  "player_origin",
+  {
+    actorId: uuid("actor_id").primaryKey(),
+    firstAt: timestamp("first_at", { withTimezone: true }).defaultNow().notNull(),
+    source: text("source").$type<AnalyticsSource>().notNull(),
+    guest: boolean("guest").notNull().default(false),
+    visitorId: uuid("visitor_id"),
+    referrerHost: text("referrer_host"),
+    utmSource: text("utm_source"),
+    utmMedium: text("utm_medium"),
+    utmCampaign: text("utm_campaign"),
+    landingPath: text("landing_path"),
+  },
+  (t) => ({
+    visitor: index("player_origin_visitor_idx").on(t.visitorId).where(sql`visitor_id is not null`),
+    source: check("player_origin_source", sql`${t.source} in ('web', 'idos', 'apk', 'seeker')`),
+  }),
+);
+
+/**
+ * Funnel steps (migration 027, lib/analytics/types.ts FUNNEL_STEPS): the first time a subject reached
+ * a step. subject = a visitor id (landing_view, play_click) or an actor id (the rest); /admin/funnel
+ * joins them per person (lib/admin/person.ts). returned_d1 is derived from activity_days, not stored.
+ */
+export const funnelEvents = pgTable(
+  "funnel_events",
+  {
+    subjectId: uuid("subject_id").notNull(),
+    step: text("step").notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+    source: text("source").$type<AnalyticsSource>(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.subjectId, t.step] }),
+    at: index("funnel_events_at_idx").on(t.at),
+    step: check(
+      "funnel_events_step",
+      sql`${t.step} in ('landing_view', 'play_click', 'session', 'map_join', 'first_raid_end', 'first_extract', 'second_raid', 'registered')`,
+    ),
+  }),
+);
+
 // ---------------------------------------------------------------------------- daily tasks (quests)
 
 /**

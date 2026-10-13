@@ -1,4 +1,5 @@
 import { db } from "@/db/client";
+import { trackRaidEnd } from "@/lib/analytics/track";
 import { readSignedJson } from "@/lib/game-server-hmac";
 import { playerExitReportSchema } from "@/lib/inventory/report-schemas";
 import { applyExit } from "@/lib/inventory/raids";
@@ -23,6 +24,8 @@ export async function POST(req: Request) {
     const r = await applyExit(db, parsed.data);
     if (r.status === "voided") return Response.json({ error: "voided" }, { status: 409 });
     if (r.status === "unknown_entry") return Response.json({ error: "unknown_entry" }, { status: 409 });
+    // Funnel: first raid end / first extraction of this actor (lib/analytics, after the answer).
+    if (r.status === "applied") trackRaidEnd(parsed.data.userId, parsed.data.exit);
     return Response.json({ ok: true, ...r });
   } catch (e) {
     console.error("[raids/exit] failed", e);
