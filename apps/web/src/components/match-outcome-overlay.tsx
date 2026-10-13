@@ -72,8 +72,6 @@ export interface MatchOutcomeOverlayProps {
   spectate?: SpectateOffer | null;
   /** The death replay can be watched (again): a "Watch replay" button. */
   onWatchReplay?: () => void;
-  /** The first-raid quest chain ran in this raid: a guest who extracted gets the save prompt. */
-  ranFirstRaid?: boolean;
 }
 
 export interface SpectateOffer {
@@ -97,11 +95,9 @@ export function MatchOutcomeOverlay({
   onPlayAgain,
   spectate = null,
   onWatchReplay,
-  ranFirstRaid = false,
 }: MatchOutcomeOverlayProps) {
   const [dim, setDim] = useState(false);
   const [showContent, setShowContent] = useState(false);
-  const [saveClosed, setSaveClosed] = useState(false);
 
   useEffect(() => {
     if (!visible) {
@@ -155,45 +151,8 @@ export function MatchOutcomeOverlay({
               <WaitingCard raidEnded={raidEnded} disconnected={disconnected} kick={kick} onContinue={onContinue} />
             )}
           </div>
-          {outcome?.guest && outcome.exit === "extract" && ranFirstRaid && !saveClosed && (
-            <FirstRaidSavePrompt kept={buildReceipt(outcome.extracted, outcome.sold, null).kept.length} onClose={() => setSaveClosed(true)} />
-          )}
         </div>
       )}
-    </div>
-  );
-}
-
-/**
- * Vlad 13.10: a guest who finished the first-raid quest chain (extracted on it) is asked once, over
- * the result card, to make an account so the loot is kept (the new account, or a sign-in, takes over
- * the guest's last extraction). "Later" leaves the result card with its own register call.
- */
-function FirstRaidSavePrompt({ kept, onClose }: { kept: number; onClose: () => void }) {
-  return (
-    <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/55 p-4 short:p-2" role="dialog" aria-modal="true" aria-labelledby="first-raid-save-title">
-      <div className="toon-panel animate-outcome-enter w-full max-w-md bg-[#161b28] p-5 text-center short:p-3">
-        <p className="font-body text-xs font-bold uppercase tracking-[0.2em] text-zooa-lime">First raid complete</p>
-        <h2 id="first-raid-save-title" className="toon-text mt-1 text-3xl tracking-wide text-white short:text-2xl">
-          Keep your loot
-        </h2>
-        <p className="font-body mx-auto mt-2 max-w-[36ch] text-sm font-semibold leading-snug text-white/80 short:mt-1">
-          {kept > 0
-            ? `You brought out ${kept} ${kept === 1 ? "item" : "items"}. Create a free account now and ${kept === 1 ? "it goes" : "they go"} to your stash — guests lose their loot.`
-            : "Create a free account now: keep what you bring out, earn XP and climb the ranks. Guests lose their loot."}
-        </p>
-        <div className="mt-4 flex flex-col gap-2 short:mt-2">
-          <Link href={REGISTER_HREF} replace className="toon-btn min-h-14 text-xl tracking-wide short:min-h-11 short:text-lg">
-            <span className="optical-center">Create account</span>
-          </Link>
-          <Link href="/auth/login?next=/play" replace className="toon-btn-ghost min-h-11 text-base">
-            <span className="optical-center">I have an account</span>
-          </Link>
-          <button type="button" onClick={onClose} className="font-body min-h-10 text-sm font-semibold text-white/70 underline-offset-4 hover:text-white hover:underline">
-            Later
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

@@ -228,8 +228,6 @@ function InventoryBench() {
         disconnected={false}
         finalCredits={final}
         onContinue={() => setOutcomeKey(null)}
-        // The guest preset is a first raid: the save-your-loot prompt shows over the card.
-        ranFirstRaid={outcome?.guest === true && outcome.exit === "extract"}
       />
       {outcome?.exit === "extract" && !outcome.guest && (
         <div className="fixed bottom-4 right-4 z-[110] flex gap-2">

@@ -58,6 +58,8 @@ import { QuestsProvider, useQuests } from "./quests-context";
 import { QuestsSheet, type QuestsTab } from "./quests-sheet";
 import { SideButton, MENU_ICONS } from "./side-button";
 import { SignInSheet } from "./sign-in-sheet";
+import { GuestSaveSheet } from "./guest-save-sheet";
+import { takeGuestSaveDue } from "@/lib/lobby/guest-save";
 import { MenuToast } from "./toast";
 import { WorldCard } from "./world-card";
 import { IdosCrossPlayCard } from "@/components/account/link-accounts";
@@ -275,6 +277,13 @@ function MenuScreen({
 
   // ---- sheets and modals
   const [signIn, setSignIn] = useState(false);
+  // Back from a guest's first raid (the quest chain done, extracted): the save-your-loot sheet, once.
+  const [guestSave, setGuestSave] = useState<number | null>(null);
+  useEffect(() => {
+    if (hidden || sessionKind !== "guest") return;
+    const kept = takeGuestSaveDue();
+    if (kept !== null) setGuestSave(kept);
+  }, [hidden, sessionKind]);
   const [more, setMore] = useState(false);
   /**
    * Daily tasks / rewards sheet (not a URL panel); focus goes back to its opener on close. Opening it
@@ -630,6 +639,7 @@ function MenuScreen({
           />
         )}
         {signIn && <SignInSheet onClose={() => setSignIn(false)} />}
+        {guestSave !== null && sessionKind === "guest" && <GuestSaveSheet kept={guestSave} onClose={() => setGuestSave(null)} />}
         {levelUp && (
           <LevelUpModal
             level={levelUp.level}
