@@ -230,10 +230,15 @@ export const CHECKS: readonly CheckDef[] = [
         sql`
         select i.id from items i
           left join listings l on l.item_id = i.id and l.status in ('pending', 'active')
-        where i.state = 'listed' and (l.id is null or l.seller_id is distinct from i.owner_id)
+          left join spoils_listings sl on sl.item_id = i.id and sl.status = 'active'
+        where i.state = 'listed'
+          and (num_nonnulls(l.id, sl.id) <> 1 or coalesce(l.seller_id, sl.seller_id) is distinct from i.owner_id)
         union
         select l.item_id from listings l join items i on i.id = l.item_id
-        where l.status in ('pending', 'active') and i.state <> 'listed'`,
+        where l.status in ('pending', 'active') and i.state <> 'listed'
+        union
+        select sl.item_id from spoils_listings sl join items i on i.id = sl.item_id
+        where sl.status = 'active' and i.state <> 'listed'`,
       ),
   },
   {

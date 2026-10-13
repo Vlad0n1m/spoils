@@ -1481,10 +1481,11 @@ export interface CosmeticDef {
   /**
    * Granted, not reached: Alpha Pass tiers, the alpha top-10 trophy and the invite reward (pass.ts),
    * the iDos edition's donation titles (apps/web lib/idos/shop.ts, "donation") and the Seeker
-   * Genesis Token frame (apps/web lib/seeker, "seeker": once per Seeker device).
+   * Genesis Token frame (apps/web lib/seeker, "seeker": once per Seeker device) and the SPOILS store's
+   * cosmetics (store.ts STORE_PRODUCTS, apps/web lib/store, "store": bought for SPOILS, a look only).
    * Owned only through a pass_unlocks row (migration 011), which the alpha wipe never touches.
    */
-  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker";
+  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store";
 }
 
 /** The Seeker perk's one-time cosmetic (grant "seeker"). */
@@ -1553,6 +1554,12 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: SEEKER_FRAME, kind: "frame", name: "Seeker Genesis", hex: "#19fb9b", style: "glow", grant: "seeker" },
   // Seeker skin (SEEKER_SKIN): a Seeker Genesis Token claim or SKR in the linked wallet. A look only.
   { id: SEEKER_SKIN, kind: "skin", name: "Seeker", hex: "#19fb9b", grant: "seeker" },
+  // SPOILS store (store.ts STORE_PRODUCTS; docs/SPOILS_ECONOMY_V2.md «Цифры»: a name colour is $1): bought
+  // for SPOILS, owned through a pass_unlocks row (source 'store'). A look only: no power.
+  { id: "c-store-crimson", kind: "color", name: "Crimson", hex: "#ff4d6d", grant: "store" },
+  { id: "c-store-teal", kind: "color", name: "Teal", hex: "#2ee6c9", grant: "store" },
+  { id: "c-store-orchid", kind: "color", name: "Orchid", hex: "#e879f9", grant: "store" },
+  { id: "c-store-frost", kind: "color", name: "Frost", hex: "#a5f3fc", grant: "store" },
 ];
 
 /** Every cosmetic by id. */

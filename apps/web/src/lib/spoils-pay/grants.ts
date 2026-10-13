@@ -5,9 +5,11 @@
  * turns the intent from paid into granted; if it throws, the intent stays paid with grant_error set
  * (the money is on record; retryGrant runs it again after a fix).
  *
- * Empty for now: the payment rails ship before their first buyer (docs/SPOILS_ECONOMY_V2.md).
+ * store: the SPOILS store (lib/store/grant.ts); p2p: the player market (lib/p2p/grant.ts).
  */
 import type { Tx } from "../inventory/db";
+import { grantP2pIntent } from "../p2p/grant";
+import { grantStoreIntent } from "../store/grant";
 
 export interface GrantIntent {
   id: string;
@@ -21,7 +23,10 @@ export interface GrantIntent {
 /** Returns a small JSON summary of what was delivered (kept in spoils_intents.detail.grant). */
 export type GrantHandler = (tx: Tx, intent: GrantIntent) => Promise<Record<string, unknown> | void>;
 
-export const GRANT_HANDLERS: Readonly<Record<string, GrantHandler>> = {};
+export const GRANT_HANDLERS: Readonly<Record<string, GrantHandler>> = {
+  store: (tx, it) => grantStoreIntent(tx, it),
+  p2p: (tx, it) => grantP2pIntent(tx, it),
+};
 
 export function grantHandlerFor(reason: string, handlers: Readonly<Record<string, GrantHandler>> = GRANT_HANDLERS): GrantHandler | null {
   return handlers[reason] ?? handlers[reason.split(":")[0]!] ?? null;

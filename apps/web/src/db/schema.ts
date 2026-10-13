@@ -1276,7 +1276,8 @@ export const passUnlocks = pgTable(
     // 'donation': the iDos edition's Supporter / Patron titles (lib/idos/shop.ts, migration 017).
     // 'seeker': the Seeker Genesis Token frame and the Seeker skin (lib/seeker, migration 018).
     // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 021; removed when it no longer does).
-    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr')`),
+    // 'store': a cosmetic bought in the SPOILS store (lib/store, migration 031).
+    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store')`),
   }),
 );
 
@@ -1604,6 +1605,46 @@ export const spoilsSeasonPool = pgTable(
       "spoils_season_pool_nonneg",
       sql`${t.onchainBase} >= 0 and ${t.owedBase} >= 0 and ${t.movedBase} >= 0 and ${t.movedBase} <= ${t.owedBase}`,
     ),
+  }),
+);
+
+/**
+ * Player market in SPOILS (lib/p2p, migration 031; docs/SPOILS_ECONOMY_V2.md «Сделано: рынок»). A lot
+ * holds a stash unique (state 'listed') at a whole-SPOILS price. A buyer reserves it with a payment
+ * intent (reason 'p2p', ref `<lot id>.<reserve_n>`, splits 95 % to the seller's linked wallet + 5 % fee
+ * 50/50 owner / pool); the grant moves the item to the buyer once. A live reservation (reserved_until
+ * ahead, or its intent already signed / paid) blocks other buyers, cancel and expiry.
+ */
+export const spoilsListings = pgTable(
+  "spoils_listings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id),
+    sellerId: uuid("seller_id")
+      .notNull()
+      .references(() => users.id),
+    /** templateKey(item) at listing time (filters). */
+    template: text("template").notNull(),
+    /** Whole SPOILS. */
+    priceSpoils: bigint("price_spoils", { mode: "number" }).notNull(),
+    status: text("status").$type<"active" | "sold" | "cancelled" | "expired">().notNull().default("active"),
+    reserveN: integer("reserve_n").notNull().default(0),
+    reservedBy: uuid("reserved_by"),
+    reservedUntil: timestamp("reserved_until", { withTimezone: true }),
+    intentId: uuid("intent_id"),
+    buyerId: uuid("buyer_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    oneOpen: uniqueIndex("spoils_listings_one_open_item").on(t.itemId).where(sql`status = 'active'`),
+    browse: index("spoils_listings_status_template_price_idx").on(t.status, t.template, t.priceSpoils),
+    seller: index("spoils_listings_seller_status_idx").on(t.sellerId, t.status),
+    status: check("spoils_listings_status", sql`${t.status} in ('active', 'sold', 'cancelled', 'expired')`),
+    price: check("spoils_listings_price", sql`${t.priceSpoils} > 0`),
   }),
 );
 

@@ -13,7 +13,7 @@ describe("parseLobbyPanel", () => {
 
   it("a panel gets its first tab by default; only leaderboards carry a period (week by default)", () => {
     assert.deepEqual(parseLobbyPanel({ panel: "inventory" }), { panel: "inventory", tab: "loadout", period: null });
-    assert.deepEqual(parseLobbyPanel({ panel: "shop" }), { panel: "shop", tab: "market", period: null });
+    assert.deepEqual(parseLobbyPanel({ panel: "shop" }), { panel: "shop", tab: "store", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: "info" }), { panel: "info", tab: "howto", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: "news" }), { panel: "news", tab: "feed", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: "leaderboards" }), { panel: "leaderboards", tab: "level", period: "week" });
@@ -49,7 +49,7 @@ describe("parseLobbyPanel", () => {
     assert.deepEqual(parseLobbyPanel({ guild: "SPL" }), { panel: "guild", tab: "guild", period: null }, "the /g/<TAG> invite page opens the Guild panel");
     assert.deepEqual(parseLobbyPanel({ panel: "<script>" }), NO_PANEL);
     assert.deepEqual(parseLobbyPanel({ tab: "nope" }), NO_PANEL);
-    assert.deepEqual(parseLobbyPanel({ panel: "shop", tab: "loadout" }), { panel: "shop", tab: "market", period: null });
+    assert.deepEqual(parseLobbyPanel({ panel: "shop", tab: "loadout" }), { panel: "shop", tab: "store", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: "leaderboards", period: "day" }), { panel: "leaderboards", tab: "level", period: "week" });
     assert.deepEqual(parseLobbyPanel({ panel: "info", period: "all" }), { panel: "info", tab: "howto", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: ["news", "shop"], tab: ["patch"] }), { panel: "news", tab: "patch", period: null });
@@ -62,7 +62,8 @@ describe("panelHref", () => {
   it("omits defaults and round-trips through the parser", () => {
     assert.equal(panelHref({ panel: null }), "/play");
     assert.equal(panelHref({ panel: "shop" }), "/play?panel=shop");
-    assert.equal(panelHref({ panel: "shop", tab: "market" }), "/play?panel=shop");
+    assert.equal(panelHref({ panel: "shop", tab: "store" }), "/play?panel=shop");
+    assert.equal(panelHref({ panel: "shop", tab: "market" }), "/play?panel=shop&tab=market");
     assert.equal(panelHref({ panel: "shop", tab: "traders" }), "/play?panel=shop&tab=traders");
     assert.equal(panelHref({ panel: "leaderboards", tab: "kills", period: "week" }), "/play?panel=leaderboards&tab=kills");
     assert.equal(panelHref({ panel: "leaderboards", tab: "kills", period: "map" }), "/play?panel=leaderboards&tab=kills&period=map");
@@ -83,17 +84,17 @@ describe("hotkeys", () => {
   });
 });
 
-describe("Shop tabs (CR market + SPOILS shop), one build everywhere", () => {
-  it("Shop is Market, Traders and SPOILS; market links stay on Market", () => {
-    assert.deepEqual(PANEL_TABS.shop, ["market", "traders", "spoils"]);
+describe("Shop tabs (economy v2: SPOILS store + player market), one build everywhere", () => {
+  it("Shop is Store, Market, Traders and SPOILS; market links stay on Market", () => {
+    assert.deepEqual(PANEL_TABS.shop, ["store", "market", "traders", "spoils"]);
     assert.deepEqual(normalizePanel("shop", "market"), { panel: "shop", tab: "market", period: null });
     assert.deepEqual(normalizePanel("shop", "spoils"), { panel: "shop", tab: "spoils", period: null });
-    assert.deepEqual(normalizePanel("shop", null), { panel: "shop", tab: "market", period: null });
+    assert.deepEqual(normalizePanel("shop", null), { panel: "shop", tab: "store", period: null });
   });
 
-  it("the SPOILS tab shows everywhere (iDos: SPOILS shop; spoils.gg / Android: Buy SPOILS)", () => {
-    assert.deepEqual(visibleTabs(PANEL_TABS.shop, false), ["market", "traders", "spoils"]);
-    assert.deepEqual(visibleTabs(PANEL_TABS.shop, true), ["market", "traders", "spoils"]);
+  it("the tabs show everywhere (iDos: Store from the iDos balance; spoils.gg / Android: from the wallet)", () => {
+    assert.deepEqual(visibleTabs(PANEL_TABS.shop, false), ["store", "market", "traders", "spoils"]);
+    assert.deepEqual(visibleTabs(PANEL_TABS.shop, true), ["store", "market", "traders", "spoils"]);
     assert.deepEqual(visibleTabs(PANEL_TABS.inventory, false), PANEL_TABS.inventory);
   });
 });
