@@ -20,9 +20,14 @@
 1. **Очки дают только за риск, пережитый участником гильдии в рейде.** За SPOILS, на рынке, со склада и из магазина очков
    не купить. База гильдии очков не даёт и не умножает их (§4.7).
 2. **Одна книга правил.** Все числа и решающие функции — в `packages/shared/src/season-rules.ts` (`SEASON_RULES`,
-   `extractPoints`, `unitPoints`, `pvpCounts`, `guildWeek`, `seasonScore`, `prizeEligible`, `compareGuilds`, коды
-   `zero_reason`) и `packages/shared/src/guild-base.ts` (`BASE`). Их импортируют web, game-server, доска, чек-лист `You`
-   и страница `/season/rules`. Чисел, написанных в UI руками, нет (grep-тест).
+   `p1Reason`, `raidFound`/`lootValueOf`, `extractPoints` (из корня пакета — `extractPointsV1`, пока WP-11 не уберёт
+   очки v0 из `season.ts`), `unitPoints`/`sumPoints`/`trophyDailyCredit`, `bossPoints`, `pvpCounts`, `verifiedDaily`,
+   `rowCap`, `accountWeekCredit`, `pvpWeekCuts`/`prorate`, `guildWeek`, `seasonScore`, `contributionMilli`,
+   `compareGuilds`/`tieStep`, `scoreHolders`/`prizeHolders`, `prizeEligible`, `prizeSplit`, время сезона
+   `seasonWeekNo`/`seasonSchedule`/`seasonPhaseAt`/`donateDeadline`, коды `zero_reason`) и
+   `packages/shared/src/guild-base.ts` (`BASE`, `gateMinBp`). Их импортируют web, game-server, доска, чек-лист `You`
+   и страница `/season/rules`. Чисел, написанных в UI руками, нет (grep-тест `apps/web/src/lib/ui-numbers.test.ts`).
+   Пример §9.2–§9.6 воспроизводится этими функциями в `season-rules.test.ts`: разойдётся число — правится документ.
 3. **Правила замораживаются как Rules v1.0** до старта S1; sha256 канонического JSON публикуется на `/season/rules`.
    Правка — только с начала следующей недели сезона и строкой публичного changelog (§8.7).
 4. **Журнал только дописывается.** Каждое очко — строка `season_points`; аннулирование — компенсирующая строка с номером
@@ -214,6 +219,9 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
   `DONATE_PTS_PER_BP` (≤ 1 200 на ивент T4); `trophy` ≤ половины этого. Строка сверх — 0 и алерт.
 - `economy_params.season_points_paused`: новые строки получают метку `held` (§8.7); снимается публично.
 - Любой итог пересчитывается из журнала.
+- **Округление.** Дробные очки (×0,5, доля урона босса, трофеи по 1,5 за бочку) суммируются по строке и округляются вниз
+  один раз на строке. W недели — целое: `K + ⌊(S − K) × 0,3⌋`. Вклад `P_u` для дележа — целые милли-очки
+  (`contributionMilli`), суммы SPOILS — в base units с округлением вниз; остаток — строкой «в фонд S2» (§7.3).
 
 ### 2.12 Коды `zero_reason`
 Строка всегда пишется, даже если очков 0 (`raw_points` хранит «сколько было бы»). Подписи — `ZERO_REASON_LABEL` в shared.
@@ -228,13 +236,13 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
 | `short_session` | `Raid under 8 min` | P-3, P-8 |
 | `low_stake` | `Free-kit raid ×0.5` | P-3 |
 | `not_extracted` | `Not extracted` | P-6, P-7 |
-| `foreign_resource` | `Not your guild's resource` | P-4 |
+| `foreign_resource` | `Not your guild's resource` | P-4 (п. 1–2: вынес не донатер, чужая цепочка `acq`; п. 3 — `guild_changed`) |
 | `late_donation` | `Donated after the deadline` | P-4 |
 | `uncontested` | `Uncontested event ×0.5` | P-4 |
 | `home_server` | `Not your guild's home server` | P-9 |
 | `trophy_daily` | `Daily trophy limit` | P-5 |
 | `boss_share` | `Boss damage under 10%` | P-6 |
-| `victim_guild`, `victim_unranked`, `victim_no_stake`, `victim_daily` | `Victim's guild not eligible`, `Victim not ranked`, `Victim had no stake`, `Victim already counted today` | P-7 |
+| `victim_guild`, `victim_unranked`, `victim_no_stake`, `victim_daily` | `Victim's guild not eligible`, `Victim not ranked`, `Victim had no stake`, `Victim already counted today` | P-7 (жертва в сессии < 3 мин — `victim_unranked`) |
 | `killer_daily`, `pair_daily` | `Daily kill limit`, `Daily limit vs this guild` | P-7 |
 | `verified_no_pass`, `verified_tenure`, `verified_guild_max` | `No pass at raid start`, `Tenure < 24 h`, `Guild verified limit` | P-8 |
 | `account_week_max` | `Weekly account limit` | P-11 |

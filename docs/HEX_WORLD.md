@@ -16,18 +16,20 @@
 **Каждое число задано один раз** — в таблице констант своего раздела. В коде это объект shared-модуля; остальной текст
 ссылается на имя константы.
 
-| Модуль (`packages/shared/src/`) | Объекты | Разделы |
-|---|---|---|
-| `world-rules.ts` | `TILE`, `OPEN_LEVEL`, `SERVER`, `GEN`, `NPC_TILE`, `GATE`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY` | §2–§8 |
-| `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, остальные механики | §9 |
-| `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR` | §6, §10 |
-| `chat.ts` | `CHAT` | §11 |
-| `season-rules.ts`, `guild-base.ts` | очки, база, призы | `GUILD_SEASON_RULES.md` |
+| Модуль (`packages/shared/src/`) | Объекты | Функции | Разделы |
+|---|---|---|---|
+| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`), `OPEN_LEVEL`, `SERVER`, `GEN`, `NPC_TILE`, `GATE`, `GATE_STATE`, `GATE_DENY_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW` | `parseGates`/`encodeGates`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState` | §2–§8, §12 |
+| `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, `KOTH_CTL`, `RES_MECH` (вода, конвой, свалка, спутник, банк, лаборатория), `RES_MARKET` | `eventCapUnits`, `sideQuotaUnits`, `kothCtl`/`kothRound`/`kothAdvance`, `loadSpeedMult`, `unitsForLoad`, `maxLiveEvents`, `hourBudgetBp`, `kindWeight`, `eventObjectUnits`, `splitByWeight` | §9 |
+| `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
+| `chat.ts` | `CHAT` | `chatChannelKey`, `chatSlowMs`, `feedText` | §11 |
+| `season-rules.ts`, `guild-base.ts` | `SEASON_RULES`, `BASE`, коды `zero_reason` | очки, неделя, место, держатели, право, дележ | `GUILD_SEASON_RULES.md` |
+| `rules-book.ts` | `RULES_BOOK` (все объекты выше) | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
   цифры в JSX-строках, кроме форматтеров времени и allowlist.
 - Модули версионируются (`WORLD_RULES_V`) и замораживаются вместе с `SEASON_RULES_V` как **Rules v1.0** до старта S1.
-  sha256 канонического JSON публикуется на `/season/rules`. Правка — только с границы недели сезона и записью в публичный
+  sha256 канонического JSON публикуется на `/season/rules`; печатает его `node scripts/rules-digest.mjs` (после
+  `pnpm shared:build`; `--json`, `--dump world|season`). До заморозки версии — `1.0-draft`. Правка — только с границы недели сезона и записью в публичный
   changelog (`GUILD_SEASON_RULES.md` §8.7).
 - Числа помечены как стартовые: до заморозки их подтверждают econ-sim, нагрузочный тест и замеры на телефонах
   (`HEX_WORLD_PLAN.md` WP-6, WP-18).
@@ -826,7 +828,7 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 | `RES_PLAN.HOUR_BUDGET` | Σ ценности (`TIER_CAP`, BP) ивентов, чьи окна начинаются в любые скользящие 60 мин ≤ `clamp(8 × H, 200, 4 000) × event_density` — вдвое к черновику до 14.10: ивент T2 подорожал со 100 до 200 BP, частота ивентов T2 при том же H прежняя, нижняя граница по-прежнему пропускает один ивент T2 |
 | `RES_PLAN.DAY_BUDGET_BP` | 40 000 BP капа на сервер за UTC-сутки (было 20 000 при ивентах 100–300 BP) |
 | `RES_PLAN.OIL_GUARANTEE` | нет нефти 90 мин, Gd ≥ 2 и H ≥ 60 → ставится нефть (в пределах `MAX_LIVE` и бюджетов) |
-| `RES_PLAN.KIND_WEIGHT` | `(1 + min(9, h)/3) × (2, если биом «родной» виду)`, h — часы с последнего ивента вида на сервере |
+| `RES_PLAN.KIND_WEIGHT` | `(1 + min(9, h)/3) × (2, если биом «родной» виду)`, h — часы с последнего ивента вида на сервере. «Родные» биомы (по умолчанию WP-2, `RES_EVENTS.KINDS[*].nativeBiomes`): нефть — badlands, steppe; вода — forest; конвой — steppe; металлолом — industrial, badlands; электроника — forest; золото и сыворотка — industrial |
 
 H — люди с активной сессией на сервере; Gd — гильдии, у которых в рейдах ≥ 2 участника. Одна гильдия на сервере сама себе
 ивентов не наращивает.
@@ -1149,7 +1151,8 @@ RV — мерка в центах по ценам магазина, не цен�
 
 - **Тайник запертой комнаты** (правило Влада 13.10 «комната окупает ключ»): оружие rare+ и броня или рюкзак на уровень
   выше, плюс 2 броска хлама и расходников (вне бюджета). На T3 — rare 30 / epic 70 без legendary **[Влад]**; legendary
-  только на T4 и только с токеном.
+  только на T4 и только с токеном. На T2 и T4 смесь оружия — как у сумки босса того же тира (rare 80 / epic 20 и
+  epic 60 / legendary 40; по умолчанию WP-2, `LOOT_SOURCES.STASH`).
 - **Ключи `key_t2..t4` с `ref = tileKey`:** открывают только запертую комнату своего тира **на том тайле, где найдены**.
   Ключ — хлам: при эвакуации продаётся автоматически, миграция старых ключей не нужна.
 - **Сумки боссов** (хлам боссов не меняется): Warden (T2) — оружие rare 80 / epic 20 + броня L2; Foreman (T3) —
