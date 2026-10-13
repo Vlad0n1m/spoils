@@ -51,6 +51,10 @@
   заработка, `raw_points` до лимита), `season_guild_weeks` (очки гильдии по UTC-неделям: под лимитом + бонус verified). Env:
   `SPOILS_SEASON_END` (ISO-дата конца сезона; пусто — без отсчёта и без конца), `SPOILS_SEASON_NAME` (необязательно; s1 →
   «Season 1 — Founders»), `SPOILS_SEASON_ID` (общий с фондом).
+- Миграция **032** `032_preseason.sql` (WP-1, ветка `wp-1-preseason`): `raid_entries.guild_id` — гильдия сессии (снимок при
+  входе в рейд); очки сезона идут только ей. Env `SPOILS_PRESEASON` (по умолчанию включён; `0` — в день запуска гексов):
+  плашка предсезона на `/season`, во вкладке Season и у покупки пропуска. Cron `retry-grants` — повтор выдачи оплаченных
+  интентов. Правила — `docs/GUILD_SEASON_RULES.md`, выкатка — `docs/OPERATIONS.md` «Предсезон».
 - `deploy/web-preflight.mjs` не даёт стартовать прод без секретов.
 
 Связи: [[Game server (Colyseus)]], [[Postgres]], [[Cron]], [[Программы devnet]], [[Платформа iDos]], [[Потоки данных]]

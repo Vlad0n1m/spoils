@@ -198,7 +198,7 @@ for mints (~0.003 SOL each) and receives fees and kit payments; keep it topped u
 | `migrate` | One-shot `drizzle-kit push` of the schema, then exits |
 | `web` | Next.js standalone server on `127.0.0.1:3000`. Before `server.js` it runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET` |
 | `game-server` | Colyseus on `127.0.0.1:2567`, one always-live world. Refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET` |
-| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 90 days, REPLAY.RETENTION_DAYS), `invariants` at 02:40 UTC (read-only nightly invariant check). Schedule: `deploy/cron/schedule.json` |
+| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 90 days, REPLAY.RETENTION_DAYS), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent). Schedule: `deploy/cron/schedule.json` |
 
 ```bash
 cp .env.example .env        # fill it: see the list below; never commit it
@@ -257,6 +257,7 @@ docker compose logs -f web game-server cron
   | `GET /api/admin/replays`, `GET /api/admin/replays/:matchId`, `GET /api/admin/replays/:matchId/chunks?from&to`, `/api/admin/**` | admins only (404 otherwise) |
   | `GET /api/cron/replays-retention` | cron (Bearer `CRON_SECRET`), daily 03:30 UTC |
   | `GET /api/cron/invariants` | cron (Bearer `CRON_SECRET`), daily 02:40 UTC |
+  | `GET /api/cron/retry-grants` | cron (Bearer `CRON_SECRET`), every 10 min |
 - Order: the web first, then the game server. Restart the game server right after a wipe (a minute past 00:00,
   00:45, 01:30… UTC): a restart in the middle of a map voids it, gear goes back to its owners, and the server opens
   a fresh copy of the current map.
@@ -332,6 +333,20 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 
 Сессии iDos-стека не переносятся: игрок просто заходит заново (оболочка сама шлёт `/api/idos/session`).
 `deploy/idos.compose.yml` и `deploy/nginx/spoils-idos.conf` оставлены только для отката.
+
+### Предсезон: исправления очков сезона (WP-1, миграция 032)
+Правила — `docs/GUILD_SEASON_RULES.md` (P-1, P-2, P-7, P-8, P-15, §1), код — `apps/web/src/lib/season/points.ts`,
+`packages/shared/src/season.ts`. Выкатка — только web; оболочка iDos и game server не меняются.
+1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/032_preseason.sql`
+   (идемпотентна, `lock_timeout 2s`; добавляет `raid_entries.guild_id` и при создании колонки проставляет её активным
+   входам по текущей гильдии игрока, чтобы рейды на карте в момент выкатки не потеряли очки). Затем `migrate` без
+   `--force` — пустой diff по `raid_entries`.
+2. Деплой web. Cron `retry-grants` (каждые 10 мин) — в `deploy/cron/schedule.json` и `apps/web/vercel.json`; сервис
+   `cron` читает расписание только при старте: `docker compose restart cron`.
+3. Env `SPOILS_PRESEASON` (только имя; по умолчанию включён): плашка предсезона на `/season`, во вкладке Season и у
+   покупки пропуска. В день запуска мира из гексов — `SPOILS_PRESEASON=0` (дальше сезон ведёт таблица `seasons`, WP-11).
+4. Проверка: новый вход в рейд пишет `raid_entries.guild_id`; строки PvP в `season_points` — по одной на убийство
+   (`ref_id = kill:<pvp_kills.id>`); на `/season` места уникальны при равных очках.
 
 ### Social tasks («Earn SPOILS»)
 

@@ -10,3 +10,4 @@
 | chain-events | 1 мин | очередь результатов → `spoils_events` на Solana |
 | replays-retention | 03:30 | удаляет реплеи старше 90 дней (`REPLAY.RETENTION_DAYS`, с 11.10) |
 | invariants | 02:40 | проверка инвариантов, алерт в `ALERT_WEBHOOK_URL` |
+| retry-grants | 10 мин | повтор выдачи оплаченных, но не выданных SPOILS-интентов (пропуск, гильдия, магазин, рынок); WP-1 |
