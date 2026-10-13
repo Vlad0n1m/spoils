@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Paged } from "@/components/paged";
 import type { IdosClientSession } from "@/lib/idos/client-session";
 import { idosTicket } from "@/lib/idos/client-session";
-import { SPOILS_SWAP_URL, formatSpoils, formatUsdCents } from "@/lib/idos/shop-rules";
+import { formatSpoils, formatUsdCents } from "@/lib/idos/shop-rules";
+import { SPOILS_TRADE_URL } from "@/lib/edition";
 import type { ShopQuote, ShopQuotes } from "@/lib/idos/shop";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { refreshSpoilsBalance, useSpoilsBalance } from "@/components/menu/spoils-balance-store";
@@ -108,12 +109,12 @@ export function SpoilsShop({ session, onDelivered }: { session: IdosClientSessio
           <p className="font-body text-xs lg:text-[0.8125rem] text-white/70">1¢ ≈ {formatSpoils(perCent)} SPOILS at today&apos;s price</p>
         )}
         <a
-          href={SPOILS_SWAP_URL}
+          href={SPOILS_TRADE_URL}
           target="_blank"
           rel="noopener noreferrer"
           className="toon-btn min-h-11 px-4 text-base"
         >
-          <span className="optical-center">Get SPOILS</span>
+          <span className="optical-center">Open the iDos wallet ↗</span>
         </a>
         <p className="font-body text-sm leading-relaxed text-white/75">
           Bought SPOILS must be deposited to your game balance on idosgames.com (the wallet on the game&apos;s page) before

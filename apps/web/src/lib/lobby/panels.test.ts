@@ -91,8 +91,8 @@ describe("Shop tabs (CR market + SPOILS shop), one build everywhere", () => {
     assert.deepEqual(normalizePanel("shop", null), { panel: "shop", tab: "market", period: null });
   });
 
-  it("the SPOILS tab shows only inside the iDos client", () => {
-    assert.deepEqual(visibleTabs(PANEL_TABS.shop, false), ["market", "traders"]);
+  it("the SPOILS tab shows everywhere (iDos: SPOILS shop; spoils.gg / Android: Buy SPOILS)", () => {
+    assert.deepEqual(visibleTabs(PANEL_TABS.shop, false), ["market", "traders", "spoils"]);
     assert.deepEqual(visibleTabs(PANEL_TABS.shop, true), ["market", "traders", "spoils"]);
     assert.deepEqual(visibleTabs(PANEL_TABS.inventory, false), PANEL_TABS.inventory);
   });
