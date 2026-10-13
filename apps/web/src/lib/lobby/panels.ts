@@ -22,18 +22,18 @@ export type PanelTab<P extends LobbyPanel = LobbyPanel> = (typeof MAIN_PANEL_TAB
 export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
 
 /**
- * Tabs of each panel. Shop also has the SPOILS shop (lib/idos/shop.ts), shown only inside the iDos
- * client with a live iDos session (visibleTabs); elsewhere a `tab=spoils` link shows the market.
+ * Tabs of each panel. Shop · SPOILS is the SPOILS shop paid from the iDos balance inside the iDos client
+ * (lib/idos/shop.ts) and "Buy SPOILS" (linked wallet balance + SOL → SPOILS via Jupiter,
+ * components/lobby/buy-spoils.tsx) on spoils.gg and Android.
  */
 export const PANEL_TABS: PanelTabs = { ...MAIN_PANEL_TABS, shop: ["market", "traders", "spoils"] };
 
 /**
- * The tabs a player sees: `tabs` without "spoils" unless the page runs inside the iDos client with a
- * signed-in iDos session (lib/idos/client-session.ts): the SPOILS shop pays with that session's ticket,
- * so the edition opened directly on its own domain has nothing to pay with.
+ * The tabs a player sees. Since the SPOILS payment rails (13.10) the SPOILS tab shows everywhere; the
+ * panel itself picks the iDos shop or Buy SPOILS. `idosClient` is kept for callers and future splits.
  */
-export function visibleTabs(tabs: readonly string[], idosClient: boolean): readonly string[] {
-  return idosClient ? tabs : tabs.filter((t) => t !== "spoils");
+export function visibleTabs(tabs: readonly string[], _idosClient: boolean): readonly string[] {
+  return tabs;
 }
 
 /** Leaderboard periods (the level board is all-time and ignores it). */

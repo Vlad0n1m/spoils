@@ -274,6 +274,8 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   // the primary with idos_user_id (two different iDos accounts refuse the merge). The grant ids keep
   // the secondary's id: they are the iDos script's dedup keys and may already have been sent.
   await tx.execute(sql`update spoils_grants set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  // SPOILS payment intents (lib/spoils-pay): the purchases and their payments follow the player.
+  await tx.execute(sql`update spoils_intents set user_id = ${P}::uuid where user_id = ${S}::uuid`);
   // Social tasks (lib/idos/spoils-social-db.ts): a task done (or started) by the secondary moves unless
   // the primary has that task already (its row wins; a done one beats a started one). The Telegram
   // binding moves when the primary has none (one Telegram account per SPOILS account).

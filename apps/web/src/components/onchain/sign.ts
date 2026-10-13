@@ -6,7 +6,7 @@ import { StandardConnect, type StandardConnectFeature } from "@wallet-standard/f
 import { SolanaSignTransaction, type SolanaSignTransactionFeature } from "@solana/wallet-standard-features";
 import { startWalletRegistry } from "@/components/wallet/wallet-registry";
 import { describeWalletError } from "@/components/wallet/wallet-link-store";
-import { walletChain } from "@/lib/wallet/cluster";
+import { walletChain, type SolanaChain } from "@/lib/wallet/cluster";
 
 /**
  * Signing for /onchain: the server prepares a transaction (lib/onchain/ops.ts), the player's linked
@@ -41,8 +41,11 @@ function toB64(b: Uint8Array): string {
   return btoa(s);
 }
 
-/** Signs a base64 transaction with `wallet`, which must expose the linked address. Returns base64. */
-export async function signPrepared(wallet: Wallet, linked: string, txB64: string): Promise<string> {
+/**
+ * Signs a base64 transaction (legacy or v0) with `wallet`, which must expose the linked address. Returns
+ * base64. `chain` defaults to the configured cluster; SPOILS payments and swaps pass "solana:mainnet".
+ */
+export async function signPrepared(wallet: Wallet, linked: string, txB64: string, chain: SolanaChain = walletChain()): Promise<string> {
   try {
     let account: WalletAccount | undefined = wallet.accounts.find((a) => a.address === linked);
     if (!account) {
@@ -53,7 +56,7 @@ export async function signPrepared(wallet: Wallet, linked: string, txB64: string
       throw new SignError(`Switch ${wallet.name} to your linked address ${linked.slice(0, 4)}…${linked.slice(-4)} and try again.`);
     }
     const sign = wallet.features[SolanaSignTransaction] as SignTxMethod;
-    const [out] = await sign.signTransaction({ account, transaction: fromB64(txB64), chain: walletChain() });
+    const [out] = await sign.signTransaction({ account, transaction: fromB64(txB64), chain });
     if (!out) throw new SignError("The wallet didn't return a signed transaction.");
     return toB64(out.signedTransaction);
   } catch (e) {

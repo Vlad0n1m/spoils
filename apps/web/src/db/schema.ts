@@ -1488,6 +1488,125 @@ export const idosOrders = pgTable(
   }),
 );
 
+// ---------------------------------------------------------------------------- SPOILS payment rails
+
+/**
+ * SPOILS payment intents (lib/spoils-pay, migration 029): one per thing bought (unique reason + ref_id),
+ * priced in SPOILS base units (6 decimals) with its splits resolved at creation. Paid from the linked
+ * wallet (one SPL transaction, memo spoils:pay:<id>, verified on chain) or from the iDos balance.
+ * pending → paid → granted (the caller's grant handler ran) | refund_owed | cancelled.
+ */
+export const spoilsIntents = pgTable(
+  "spoils_intents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    reason: text("reason").notNull(),
+    refId: text("ref_id").notNull(),
+    seasonId: text("season_id").notNull(),
+    usdCents: integer("usd_cents"),
+    priceUsd: doublePrecision("price_usd"),
+    amountBase: bigint("amount_base", { mode: "number" }).notNull(),
+    splits: jsonb("splits").$type<Array<Record<string, unknown>>>().notNull(),
+    status: text("status").$type<"pending" | "paid" | "granted" | "refund_owed" | "cancelled">().notNull().default("pending"),
+    backend: text("backend").$type<"wallet" | "idos">(),
+    payer: text("payer"),
+    txMessage: text("tx_message"),
+    lastValidBlockHeight: bigint("last_valid_block_height", { mode: "number" }),
+    lastSignature: text("last_signature"),
+    idosLegs: jsonb("idos_legs").$type<Record<string, unknown>>(),
+    detail: jsonb("detail").$type<Record<string, unknown>>(),
+    grantError: text("grant_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    grantedAt: timestamp("granted_at", { withTimezone: true }),
+  },
+  (t) => ({
+    ref: uniqueIndex("spoils_intents_ref_idx").on(t.reason, t.refId),
+    userIdx: index("spoils_intents_user_idx").on(t.userId, t.createdAt),
+    statusIdx: index("spoils_intents_status_idx").on(t.status, t.createdAt),
+    status: check("spoils_intents_status", sql`${t.status} in ('pending', 'paid', 'granted', 'refund_owed', 'cancelled')`),
+    backend: check("spoils_intents_backend", sql`${t.backend} is null or ${t.backend} in ('wallet', 'idos')`),
+    amount: check("spoils_intents_amount", sql`${t.amountBase} > 0`),
+  }),
+);
+
+/** Confirmations of intents: the wallet signature or the iDos ref, each usable once; one non-duplicate per intent. */
+export const spoilsPayments = pgTable(
+  "spoils_payments",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    intentId: uuid("intent_id")
+      .notNull()
+      .references(() => spoilsIntents.id),
+    backend: text("backend").$type<"wallet" | "idos">().notNull(),
+    signature: text("signature"),
+    idosRef: text("idos_ref"),
+    payer: text("payer"),
+    amountBase: bigint("amount_base", { mode: "number" }).notNull(),
+    slot: bigint("slot", { mode: "number" }),
+    /** A second payment of an already paid intent: recorded for a refund, never granted. */
+    duplicate: boolean("duplicate").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    sig: uniqueIndex("spoils_payments_signature_idx").on(t.signature),
+    idosRef: uniqueIndex("spoils_payments_idos_ref_idx").on(t.idosRef),
+    once: uniqueIndex("spoils_payments_once_idx").on(t.intentId).where(sql`not duplicate`),
+    backend: check("spoils_payments_backend", sql`${t.backend} in ('wallet', 'idos')`),
+    proof: check(
+      "spoils_payments_proof",
+      sql`(${t.backend} = 'wallet' and ${t.signature} is not null) or (${t.backend} = 'idos' and ${t.idosRef} is not null)`,
+    ),
+  }),
+);
+
+/** Where each paid intent's SPOILS went: on chain, the iDos developer share, or owed to the season pool. */
+export const spoilsPaySplits = pgTable(
+  "spoils_pay_splits",
+  {
+    intentId: uuid("intent_id")
+      .notNull()
+      .references(() => spoilsIntents.id),
+    idx: smallint("idx").notNull(),
+    kind: text("kind").$type<"owner" | "pool" | "recipient">().notNull(),
+    wallet: text("wallet"),
+    amountBase: bigint("amount_base", { mode: "number" }).notNull(),
+    settlement: text("settlement").$type<"onchain" | "idos_dev_share" | "owed_to_pool">().notNull(),
+    seasonId: text("season_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.intentId, t.idx] }),
+    season: index("spoils_pay_splits_season_idx").on(t.seasonId, t.kind),
+    kind: check("spoils_pay_splits_kind", sql`${t.kind} in ('owner', 'pool', 'recipient')`),
+    settlement: check("spoils_pay_splits_settlement", sql`${t.settlement} in ('onchain', 'idos_dev_share', 'owed_to_pool')`),
+    amount: check("spoils_pay_splits_amount", sql`${t.amountBase} > 0`),
+  }),
+);
+
+/** Season prize pool: SPOILS in the pool wallet (onchain) + owed from iDos spends (owed; moved = already transferred). */
+export const spoilsSeasonPool = pgTable(
+  "spoils_season_pool",
+  {
+    seasonId: text("season_id").primaryKey(),
+    onchainBase: bigint("onchain_base", { mode: "number" }).notNull().default(0),
+    owedBase: bigint("owed_base", { mode: "number" }).notNull().default(0),
+    movedBase: bigint("moved_base", { mode: "number" }).notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    nonneg: check(
+      "spoils_season_pool_nonneg",
+      sql`${t.onchainBase} >= 0 and ${t.owedBase} >= 0 and ${t.movedBase} >= 0 and ${t.movedBase} <= ${t.owedBase}`,
+    ),
+  }),
+);
+
 // ---------------------------------------------------------------------------- account linking
 
 /**
