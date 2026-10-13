@@ -275,6 +275,9 @@ export interface KillMsg {
    */
   killerRole?: number;
   victimRole?: number;
+  /** Guild tags of a human killer / victim (guild.ts), absent = none: the feed shows "[TAG] Nick". */
+  killerTag?: string;
+  victimTag?: string;
 }
 
 /** A static container was opened (lid / sound cue) — MapData.containers index. */

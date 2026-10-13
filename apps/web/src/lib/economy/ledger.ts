@@ -13,7 +13,9 @@ export type CreditReason =
   | "market_sale"
   | "admin"
   /** iDos edition SPOILS shop: the CR pack (lib/idos/shop.ts), ref `idos:<order id>`. */
-  | "idos_shop";
+  | "idos_shop"
+  /** Founding a guild (lib/guild/guild.ts): GUILD.CREATE_CR, ref = the guild id. A sink, never refunded. */
+  | "guild_create";
 
 export type CreditResult =
   | { ok: true; applied: boolean; balance: number }

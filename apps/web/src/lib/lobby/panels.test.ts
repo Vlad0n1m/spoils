@@ -45,6 +45,8 @@ describe("parseLobbyPanel", () => {
     assert.deepEqual(parseLobbyPanel({ panel: "guilds" }), NO_PANEL);
     assert.deepEqual(parseLobbyPanel({ panel: "friends", tab: "stash" }), { panel: "friends", tab: "friends", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: "friends", tab: "party" }), { panel: "friends", tab: "party", period: null });
+    assert.deepEqual(parseLobbyPanel({ panel: "guild", tab: "chat" }), { panel: "guild", tab: "chat", period: null });
+    assert.deepEqual(parseLobbyPanel({ guild: "SPL" }), { panel: "guild", tab: "guild", period: null }, "the /g/<TAG> invite page opens the Guild panel");
     assert.deepEqual(parseLobbyPanel({ panel: "<script>" }), NO_PANEL);
     assert.deepEqual(parseLobbyPanel({ tab: "nope" }), NO_PANEL);
     assert.deepEqual(parseLobbyPanel({ panel: "shop", tab: "loadout" }), { panel: "shop", tab: "market", period: null });
@@ -77,7 +79,7 @@ describe("panelHref", () => {
 
 describe("hotkeys", () => {
   it("I, B, L, N, H, F open Inventory, Shop, Leaderboards, News, Info, Friends", () => {
-    assert.deepEqual(PANEL_HOTKEYS, { KeyI: "inventory", KeyB: "shop", KeyL: "leaderboards", KeyN: "news", KeyH: "info", KeyF: "friends" });
+    assert.deepEqual(PANEL_HOTKEYS, { KeyI: "inventory", KeyB: "shop", KeyL: "leaderboards", KeyN: "news", KeyH: "info", KeyF: "friends", KeyG: "guild" });
   });
 });
 

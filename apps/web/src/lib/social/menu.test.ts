@@ -11,6 +11,7 @@ import {
   canInvite,
   dropPrompt,
   freshInvites,
+  guildDotOn,
   inviteBlockReason,
   memberChip,
   moreRequests,
@@ -38,6 +39,7 @@ const partyOf = (over: Partial<PartyDto> = {}): PartyDto => ({
   follow: false,
   members: [member({ nickname: "lead", leader: true, you: true })],
   invited: [],
+  requests: [],
   maxSize: 4,
   ...over,
 });
@@ -73,6 +75,15 @@ describe("Friends dot and toasts", () => {
     drop: null,
     requests,
     pollMs: 20_000,
+  });
+  it("Guilds dot: requests (officers), unread chat or a guild invite", () => {
+    assert.equal(guildDotOn(null), false);
+    assert.equal(guildDotOn(state(0, 0)), false, "an older server sends no guild");
+    const g = (requests: number, unread: number, invites: number) => ({ ...state(0, 0), guild: { tag: "SPL", requests, unread, invites } });
+    assert.equal(guildDotOn(g(0, 0, 0)), false);
+    assert.equal(guildDotOn(g(1, 0, 0)), true);
+    assert.equal(guildDotOn(g(0, 3, 0)), true);
+    assert.equal(guildDotOn(g(0, 0, 1)), true);
   });
   it("dot = requests + invites", () => {
     assert.equal(socialDotCount(null), 0);

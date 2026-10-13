@@ -15,6 +15,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createHmac, randomUUID } from "node:crypto";
 import {
+  GUILD_TAG_RE,
   HEADERS,
   type EntryRejectReason,
   type EntryRequest,
@@ -248,6 +249,7 @@ export function parseEntryResponse(body: unknown, req: Pick<EntryRequest, "userI
     bossFill: sanitizeUniques(b.bossFill, MAX_BOSS_FILL, seen),
     autosellMult,
     ...(b.firstRaid === true ? { firstRaid: true } : {}),
+    ...(typeof b.guild === "string" && GUILD_TAG_RE.test(b.guild) ? { guild: b.guild } : {}),
   };
 }
 

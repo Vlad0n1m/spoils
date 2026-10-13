@@ -1,0 +1,123 @@
+import { parseGuildTag, type GuildJoinMode } from "@extract/shared";
+import { db } from "@/db/client";
+import { json, readJson } from "@/lib/lobby/route-helpers";
+import { deleteChat, reportChat } from "@/lib/guild/chat";
+import { guildAction, isGuildAction, type GuildAction, type GuildActionInput } from "@/lib/guild/guild";
+import { guildCaller, guildError } from "@/lib/guild/route";
+import { isJoinMode, parseDescription, parseGuildName, parseNewTag } from "@/lib/guild/rules";
+import type { GuildOkBody } from "@/lib/guild/types";
+import { parseNickname } from "@/lib/social/rules";
+import { worldNow } from "@/lib/world/clock";
+
+export const dynamic = "force-dynamic";
+
+const TAG_ACTIONS: ReadonlySet<GuildAction> = new Set(["join", "request", "cancel-request", "accept-invite", "decline-invite"]);
+const NICK_ACTIONS: ReadonlySet<GuildAction> = new Set([
+  "invite",
+  "uninvite",
+  "accept-request",
+  "decline-request",
+  "kick",
+  "promote",
+  "demote",
+  "transfer",
+]);
+
+function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?: string }): string {
+  const g = r.tag ? `[${r.tag}]${r.name ? ` ${r.name}` : ""}` : "the guild";
+  const n = r.nickname ?? "";
+  switch (action) {
+    case "create":
+      return `${g} is founded. Invite your crew!`;
+    case "join":
+    case "accept-invite":
+      return `Welcome to ${g}!`;
+    case "request":
+      return `Request sent to ${g}.`;
+    case "cancel-request":
+      return `Request to ${g} cancelled.`;
+    case "decline-invite":
+      return `Invite from ${g} declined.`;
+    case "invite":
+      return `Invited ${n} to the guild.`;
+    case "uninvite":
+      return `Invite to ${n} cancelled.`;
+    case "accept-request":
+      return `${n} joined the guild.`;
+    case "decline-request":
+      return `Declined ${n}'s request.`;
+    case "kick":
+      return `${n} removed from the guild.`;
+    case "promote":
+      return `${n} is now an officer.`;
+    case "demote":
+      return `${n} is a member again.`;
+    case "transfer":
+      return `${n} leads the guild now.`;
+    case "leave":
+      return `You left ${g}.`;
+    case "disband":
+      return `${g} is disbanded.`;
+    case "settings":
+      return "Guild settings saved.";
+  }
+}
+
+/**
+ * POST /api/guild/<action>. Bodies: `{ name, tag }` (create), `{ tag }` (join, request,
+ * cancel-request, accept-invite, decline-invite), `{ nickname }` (invite, uninvite, accept-request,
+ * decline-request, kick, promote, demote, transfer), `{ joinMode?, description? }` (settings),
+ * `{ id }` (chat-delete, chat-report), none otherwise. Registered users only, throttled per user.
+ * 200 GuildOkBody; errors GuildErrorBody.
+ */
+export async function POST(req: Request, ctx: { params: Promise<{ action: string }> }) {
+  const { action } = await ctx.params;
+  const chatAction = action === "chat-delete" || action === "chat-report";
+  if (!chatAction && !isGuildAction(action)) return guildError("bad_body");
+  const who = await guildCaller({ limit: true });
+  if ("res" in who) return who.res;
+  const body = (await readJson(req)) as Record<string, unknown> | null;
+  const now = worldNow();
+
+  if (chatAction) {
+    const id = Number(body?.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return guildError("bad_body");
+    const r = action === "chat-delete" ? await deleteChat(db, who.userId, id) : await reportChat(db, who.userId, id, now);
+    if (!r.ok) return guildError(r.code);
+    return json({ ok: true, message: action === "chat-delete" ? "Message deleted." : "Reported. Thanks — the admins will look at it." } satisfies GuildOkBody);
+  }
+  if (!isGuildAction(action)) return guildError("bad_body");
+
+  const input: GuildActionInput = {};
+  if (action === "create") {
+    const name = parseGuildName(body?.name);
+    if (!name.ok) return guildError(name.code);
+    const tag = parseNewTag(body?.tag);
+    if (!tag.ok) return guildError(tag.code);
+    input.name = name.name;
+    input.tag = tag.tag;
+  } else if (TAG_ACTIONS.has(action)) {
+    const tag = parseGuildTag(body?.tag);
+    if (!tag) return guildError("not_found");
+    input.tag = tag;
+  } else if (NICK_ACTIONS.has(action)) {
+    const n = parseNickname(body?.nickname);
+    if (!n) return guildError(action === "invite" ? "not_found" : "bad_body");
+    input.nickname = n;
+  } else if (action === "settings") {
+    if (body?.joinMode !== undefined) {
+      if (!isJoinMode(body.joinMode)) return guildError("bad_body");
+      input.joinMode = body.joinMode as GuildJoinMode;
+    }
+    if (body?.description !== undefined) {
+      const d = parseDescription(body.description);
+      if (!d.ok) return guildError(d.code);
+      input.description = d.text;
+    }
+    if (input.joinMode === undefined && input.description === undefined) return guildError("bad_body");
+  }
+
+  const r = await guildAction(db, who.userId, action, input, now);
+  if (!r.ok) return guildError(r.code, r.until ? { until: r.until } : {});
+  return json({ ok: true, message: okText(action, r), ...(r.tag ? { tag: r.tag } : {}) } satisfies GuildOkBody);
+}

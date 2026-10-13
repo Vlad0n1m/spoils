@@ -630,6 +630,7 @@ export class Match {
     p.nickname = e.nickname;
     p.color = this.leastUsedColor();
     p.skin = skinCode(e.skin);
+    p.guild = e.guild ?? "";
     p.x = spawn.x;
     p.y = spawn.y;
     // Facing into the map, not at the border wall: the client takes this aim until the mouse or a

@@ -147,6 +147,7 @@ export function buildRecap(m: Match, victim: PlayerRuntime, killer: PlayerRuntim
       if (kind) killerOut.boss = kind;
     }
     if (!by.isNpc && by.guest) killerOut.guest = true;
+    if (!by.isNpc && by.pub.guild) killerOut.tag = by.pub.guild;
     // Distance: only a killer the victim saw in the death tick (last tick's vision rows).
     if (m.vision.sees(victim.rosterIndex, by.rosterIndex)) {
       killerOut.distM = Math.max(1, Math.round(Math.hypot(by.pub.x - victim.pub.x, by.pub.y - victim.pub.y) / DEATH_RECAP.PX_PER_METER));

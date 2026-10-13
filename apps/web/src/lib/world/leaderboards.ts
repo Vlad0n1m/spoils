@@ -84,8 +84,9 @@ export async function leaderboard(
 ): Promise<LeaderboardDto> {
   const p: LeaderboardPeriod = board === "level" ? "all" : period;
   const { q, cycle } = boardValues(board, p, now);
-  const r = await db.execute<{ rank: number; nickname: string; level: number; value: number }>(sql`
-    select rank() over (order by b.value desc)::int as rank, b.nickname, b.level, b.value::int as value
+  const r = await db.execute<{ rank: number; nickname: string; level: number; value: number; tag: string | null }>(sql`
+    select rank() over (order by b.value desc)::int as rank, b.nickname, b.level, b.value::int as value,
+      (select g.tag from guild_members gm join guilds g on g.id = gm.guild_id where gm.user_id = b.uid and g.disbanded_at is null) as tag
     from (${q}) b
     order by b.value desc, b.first asc, b.nickname asc
     limit ${LEADERBOARD_LIMIT}`);
@@ -94,7 +95,13 @@ export async function leaderboard(
     period: p,
     cycle,
     updatedAt: now,
-    rows: r.rows.map((x) => ({ rank: Number(x.rank), nickname: x.nickname, level: Number(x.level), value: Number(x.value) })),
+    rows: r.rows.map((x) => ({
+      rank: Number(x.rank),
+      nickname: x.nickname,
+      level: Number(x.level),
+      value: Number(x.value),
+      ...(x.tag ? { tag: x.tag } : {}),
+    })),
   };
 }
 

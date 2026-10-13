@@ -5,7 +5,7 @@
  * recap: no position, no name of a non-killer human.
  */
 
-import { RARITY_NAMES, WEAPONS, type DeathRecap, type RecapSource, type WeaponId } from "@extract/shared";
+import { RARITY_NAMES, WEAPONS, taggedName, type DeathRecap, type RecapSource, type WeaponId } from "@extract/shared";
 import { npcNameOf } from "./npc-labels";
 
 /** "Rifle", "Grenade", "" (unknown). */
@@ -25,7 +25,7 @@ export function recapWeaponLabel(weapon: string, rarity: number): string {
 /** The killer's display name: nickname, NPC role name ("Marauder", "FOREMAN"), or what killed you. */
 export function recapKillerName(r: DeathRecap): string {
   const k = r.killer;
-  if (k.kind === "human") return k.name || "Unknown raider";
+  if (k.kind === "human") return k.name ? taggedName(k.name, k.tag) : "Unknown raider";
   if (k.kind === "npc") return npcNameOf(k.role, k.name, "en");
   if (k.kind === "self") return "Your own grenade";
   return "Unknown";

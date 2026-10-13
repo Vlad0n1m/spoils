@@ -627,6 +627,7 @@ export class WorldDirectory {
         // (two tickets taken before the first admission must not give two first raids).
         ...(t.tutorial && res.firstRaid ? { tutorial: true } : {}),
         ...(t.skin ? { skin: t.skin } : {}),
+        ...(res.guild ? { guild: res.guild } : {}),
       });
     } catch (e) {
       console.error(`[world] admission ${shard.matchId}/${entryId}: addHuman failed:`, e);

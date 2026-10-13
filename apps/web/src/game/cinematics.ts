@@ -23,6 +23,7 @@ import {
   MATCH,
   S2C,
   WEAPONS,
+  taggedName,
   zoneAt,
   type EventsMsg,
   type KillMsg,
@@ -401,7 +402,7 @@ export function autosellLine(o: Pick<OutcomeMsg, "credits" | "guest" | "sold"> |
  * (`zone`, from this client's own map at the death position): "Marauder" / "Rifle · 12 m · Grain Elevator".
  */
 export function killCard(
-  kill: Pick<KillMsg, "killer" | "weapon" | "killerRole"> | null,
+  kill: (Pick<KillMsg, "killer" | "weapon" | "killerRole"> & { killerTag?: string }) | null,
   distPx: number | null,
   zone = "",
 ): { kicker: string; name: string; sub: string } {
@@ -414,7 +415,7 @@ export function killCard(
   if (distPx !== null && Number.isFinite(distPx)) parts.push(`${Math.max(1, Math.round(distPx / PX_PER_METER))} m`);
   const npc = npcRoleName(kill.killerRole) ?? npcRoleOfLabel(kill.killer);
   if (npc && zone) parts.push(zone);
-  return { kicker: "KILLED BY", name: npc ? npcNameOf(kill.killerRole, kill.killer) : kill.killer, sub: parts.join(" · ") };
+  return { kicker: "KILLED BY", name: npc ? npcNameOf(kill.killerRole, kill.killer) : taggedName(kill.killer, kill.killerTag), sub: parts.join(" · ") };
 }
 
 /**

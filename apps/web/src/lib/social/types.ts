@@ -5,6 +5,7 @@
  * the server. Times are wall ms.
  */
 import type { Presence } from "@extract/shared";
+import type { GuildDotDto } from "../guild/types";
 
 export type { Presence } from "@extract/shared";
 
@@ -58,6 +59,8 @@ export interface PartyDto {
   members: PartyMemberDto[];
   /** Live invites sent by this party. */
   invited: Array<{ nickname: string; expiresAt: number }>;
+  /** "Ask to join" requests waiting for the leader (docs/GUILDS.md); empty for other members. */
+  requests: Array<{ nickname: string; level: number; expiresAt: number }>;
   maxSize: number;
 }
 
@@ -92,6 +95,8 @@ export interface PartyStateDto {
   drop: PartyDropDto | null;
   /** Incoming friend requests. */
   requests: number;
+  /** The Guilds button's dot (requests for officers, unread chat, invites); absent from older servers. */
+  guild?: GuildDotDto | null;
   /** When to poll next (PARTY.POLL_MS in a party, else PARTY.IDLE_POLL_MS). */
   pollMs: number;
 }
@@ -120,7 +125,8 @@ export type SocialErrCode =
   | "already_invited"
   | "already_member"
   | "no_invite"
-  | "invite_expired";
+  | "invite_expired"
+  | "not_related";
 
 export interface SocialErrorBody {
   error: SocialErrCode;

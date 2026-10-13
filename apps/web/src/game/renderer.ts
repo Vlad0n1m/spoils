@@ -1332,6 +1332,8 @@ export class GameRenderer implements GameRendererApi {
       weapon: m.weapon,
       killerRole: m.killerRole ?? 0,
       victimRole: m.victimRole ?? 0,
+      ...(m.killerTag ? { killerTag: m.killerTag } : {}),
+      ...(m.victimTag ? { victimTag: m.victimTag } : {}),
       atMs: this.clockNow(now),
       receivedAt: now,
     });
@@ -1637,6 +1639,8 @@ export class GameRenderer implements GameRendererApi {
     if (rp) this.drawReplay(rp, now);
     // Killcam: what this frame draws is recorded (only our own live view, never while replaying / watching).
     const rec = rp || this.watch ? null : this.recordFrame(now, me, self, rig?.zoomMul ?? 1);
+    // Guild tags (docs/GUILDS.md): a guildmate outside the party gets a green tag (still hostile).
+    const myGuild = this.players.get(this.selfId)?.state.guild ?? "";
     for (const [id, e] of this.players) {
       if (rp) break;
       const p = e.state;
@@ -1684,6 +1688,7 @@ export class GameRenderer implements GameRendererApi {
       v.setColor(p.color);
       v.setSkin(p.skin ?? 0);
       v.setNickname(p.nickname);
+      v.setGuild(p.guild ?? "", myGuild !== "" && p.guild === myGuild && !this.mateIds.has(id));
       v.setWeapon(p.weapon, now);
       v.setBackpack(p.bp);
       const armorMax = p.armor >= 1 && p.armor <= 3 ? ARMOR[p.armor as 1 | 2 | 3].durability : 0;

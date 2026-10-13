@@ -1,0 +1,704 @@
+/**
+ * Guilds, layer 1 (docs/GUILDS.md "Слой 1"): registered players only, up to GUILD.MAX_MEMBERS, one
+ * guild per player (guild_members PK), roles leader / officer / member, join modes open / request /
+ * invite, invites (GUILD.INVITE_TTL_MS), join requests (≤ GUILD.MAX_OPEN_REQUESTS open per player),
+ * the 12 h pause after leaving or a kick, the tag of a disbanded guild held GUILD.TAG_HOLD_MS.
+ * Creating costs GUILD.CREATE_CR through the CR ledger (reason 'guild_create', ref = the guild id) in
+ * the same transaction as the guild row. Every change of a guild runs in one transaction holding the
+ * guild row lock (and the actors' advisory locks), so the member cap and the one-leader rule hold
+ * under concurrent requests. Chat lives in chat.ts.
+ */
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { GUILD, PARTY, type GuildJoinMode, type GuildRole } from "@extract/shared";
+import type { Db, Tx } from "../inventory/db";
+import { credit } from "../economy/ledger";
+import { SEEKER_BADGE_SQL } from "../seeker/seeker";
+import { findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q } from "../social/common";
+import { comparePresence, presenceOf } from "../social/rules";
+import {
+  cooldownUntil,
+  inviteDecision,
+  inviteExpiresAt,
+  isOfficer,
+  joinDecision,
+  kickDecision,
+  rankChangeDecision,
+  requestDecision,
+  successorOf,
+} from "./rules";
+import type {
+  GuildDotDto,
+  GuildDto,
+  GuildErrCode,
+  GuildInviteDto,
+  GuildListItemDto,
+  GuildMemberDto,
+  GuildPublicDto,
+  GuildRequestOutDto,
+  GuildStateDto,
+} from "./types";
+
+export type GuildResult<T extends object = object> = ({ ok: true } & T) | { ok: false; code: GuildErrCode; until?: number };
+const fail = (code: GuildErrCode, until?: number) => ({ ok: false, code, ...(until ? { until } : {}) }) as const;
+
+export const GUILD_ACTIONS = [
+  "create",
+  "join",
+  "request",
+  "cancel-request",
+  "accept-invite",
+  "decline-invite",
+  "invite",
+  "uninvite",
+  "accept-request",
+  "decline-request",
+  "leave",
+  "kick",
+  "promote",
+  "demote",
+  "transfer",
+  "disband",
+  "settings",
+] as const;
+export type GuildAction = (typeof GUILD_ACTIONS)[number];
+
+export function isGuildAction(v: unknown): v is GuildAction {
+  return typeof v === "string" && (GUILD_ACTIONS as readonly string[]).includes(v);
+}
+
+export interface Membership {
+  guildId: string;
+  tag: string;
+  name: string;
+  joinMode: GuildJoinMode;
+  role: GuildRole;
+  joinedAt: number;
+}
+
+/** The user's guild (live guilds only). */
+export async function membershipOf(q: Q, userId: string): Promise<Membership | null> {
+  const r = await q.execute<{ guild_id: string; tag: string; name: string; join_mode: GuildJoinMode; role: GuildRole; joined_at: Date | string }>(sql`
+    select m.guild_id, g.tag, g.name, g.join_mode, m.role, m.joined_at
+    from guild_members m join guilds g on g.id = m.guild_id
+    where m.user_id = ${userId}::uuid and g.disbanded_at is null`);
+  const x = r.rows[0];
+  return x
+    ? { guildId: String(x.guild_id), tag: x.tag, name: x.name, joinMode: x.join_mode, role: x.role, joinedAt: ms(x.joined_at) ?? 0 }
+    : null;
+}
+
+/** The user's guild tag (raid entry, leaderboards), or null. */
+export async function guildTagOf(q: Q, userId: string): Promise<string | null> {
+  const r = await q.execute<{ tag: string }>(sql`
+    select g.tag from guild_members m join guilds g on g.id = m.guild_id
+    where m.user_id = ${userId}::uuid and g.disbanded_at is null`);
+  return r.rows[0]?.tag ?? null;
+}
+
+/** The two users are in the same guild. */
+export async function sameGuild(q: Q, a: string, b: string): Promise<boolean> {
+  const r = await q.execute(sql`
+    select 1 from guild_members x join guild_members y on y.guild_id = x.guild_id
+    where x.user_id = ${a}::uuid and y.user_id = ${b}::uuid`);
+  return r.rows.length > 0;
+}
+
+async function cooldownOf(q: Q, userId: string): Promise<number | null> {
+  const r = await q.execute<{ until: Date | string }>(sql`select until from guild_cooldowns where user_id = ${userId}::uuid`);
+  return ms(r.rows[0]?.until);
+}
+
+async function memberCount(q: Q, guildId: string): Promise<number> {
+  const r = await q.execute<{ n: number }>(sql`select count(*)::int as n from guild_members where guild_id = ${guildId}::uuid`);
+  return Number(r.rows[0]?.n ?? 0);
+}
+
+/** Locks a live guild's row; null when it is gone or disbanded. */
+async function lockGuild(tx: Tx, guildId: string): Promise<{ joinMode: GuildJoinMode; tag: string; name: string } | null> {
+  const r = await tx.execute<{ join_mode: GuildJoinMode; tag: string; name: string }>(sql`
+    select join_mode, tag, name from guilds where id = ${guildId}::uuid and disbanded_at is null for update`);
+  const x = r.rows[0];
+  return x ? { joinMode: x.join_mode, tag: x.tag, name: x.name } : null;
+}
+
+async function guildByTag(q: Q, tag: string): Promise<{ id: string; tag: string; name: string; joinMode: GuildJoinMode } | null> {
+  const r = await q.execute<{ id: string; tag: string; name: string; join_mode: GuildJoinMode }>(sql`
+    select id, tag, name, join_mode from guilds where tag = ${tag.toUpperCase()} and disbanded_at is null`);
+  const x = r.rows[0];
+  return x ? { id: String(x.id), tag: x.tag, name: x.name, joinMode: x.join_mode } : null;
+}
+
+async function nicknameOf(q: Q, userId: string): Promise<string> {
+  const r = await q.execute<{ nickname: string }>(sql`select nickname from users where id = ${userId}::uuid`);
+  return r.rows[0]?.nickname ?? "";
+}
+
+/** A system line in the guild chat ("X joined"); the history is trimmed to GUILD.CHAT_KEEP. */
+export async function systemLine(tx: Tx, guildId: string, body: string, now: number): Promise<void> {
+  await tx.execute(sql`
+    insert into guild_chat (guild_id, user_id, nickname, kind, body, created_at)
+    values (${guildId}::uuid, null, '', 'system', ${body.slice(0, GUILD.CHAT_MAX_CHARS)}, ${new Date(now)})`);
+  await trimChat(tx, guildId);
+}
+
+/** Keeps the newest GUILD.CHAT_KEEP lines of a guild. */
+export async function trimChat(q: Q, guildId: string): Promise<void> {
+  await q.execute(sql`
+    delete from guild_chat where guild_id = ${guildId}::uuid and id < (
+      select min(id) from (select id from guild_chat where guild_id = ${guildId}::uuid order by id desc limit ${GUILD.CHAT_KEEP}) k)`);
+}
+
+/**
+ * Inside the guild lock: `userId` becomes a member (`role`). Their other invites and open requests
+ * are dropped (one guild per player), and the chat says "X joined".
+ */
+async function addMember(tx: Tx, guildId: string, userId: string, role: GuildRole, nickname: string, now: number): Promise<boolean> {
+  const r = await tx.execute(sql`
+    insert into guild_members (user_id, guild_id, role, joined_at, chat_seen_id)
+    values (${userId}::uuid, ${guildId}::uuid, ${role}, ${new Date(now)},
+            coalesce((select max(id) from guild_chat where guild_id = ${guildId}::uuid), 0))
+    on conflict (user_id) do nothing
+    returning user_id`);
+  if (r.rows.length === 0) return false;
+  await tx.execute(sql`delete from guild_invites where to_id = ${userId}::uuid`);
+  await tx.execute(sql`delete from guild_requests where user_id = ${userId}::uuid`);
+  if (role !== "leader") await systemLine(tx, guildId, `${nickname} joined`, now);
+  return true;
+}
+
+/** Disbands a guild inside its lock: members, invites, requests and chat go; the row keeps the tag held. */
+async function disbandGuild(tx: Tx, guildId: string, now: number): Promise<void> {
+  await tx.execute(sql`delete from guild_members where guild_id = ${guildId}::uuid`);
+  await tx.execute(sql`delete from guild_invites where guild_id = ${guildId}::uuid`);
+  await tx.execute(sql`delete from guild_requests where guild_id = ${guildId}::uuid`);
+  await tx.execute(sql`delete from guild_chat where guild_id = ${guildId}::uuid`);
+  await tx.execute(sql`update guilds set disbanded_at = ${new Date(now)} where id = ${guildId}::uuid`);
+}
+
+/**
+ * Inside the guild lock, after `userId` (role `role`) left the guild: a leader hands over to the
+ * successor (successorOf), the last one out disbands the guild. Returns the successor's nickname.
+ */
+async function afterLeave(tx: Tx, guildId: string, role: GuildRole, now: number): Promise<{ disbanded: boolean; successor: string | null }> {
+  const rest = await tx.execute<{ user_id: string; role: GuildRole; joined_at: Date | string; nickname: string }>(sql`
+    select m.user_id, m.role, m.joined_at, u.nickname from guild_members m join users u on u.id = m.user_id
+    where m.guild_id = ${guildId}::uuid`);
+  if (rest.rows.length === 0) {
+    await disbandGuild(tx, guildId, now);
+    return { disbanded: true, successor: null };
+  }
+  if (role !== "leader") return { disbanded: false, successor: null };
+  const next = successorOf(rest.rows.map((x) => ({ userId: String(x.user_id), role: x.role, joinedAt: ms(x.joined_at) ?? 0, nickname: x.nickname })));
+  if (!next) return { disbanded: false, successor: null };
+  await tx.execute(sql`update guild_members set role = 'leader' where user_id = ${next.userId}::uuid and guild_id = ${guildId}::uuid`);
+  await systemLine(tx, guildId, `${next.nickname} is now the leader`, now);
+  return { disbanded: false, successor: next.nickname };
+}
+
+async function setCooldown(tx: Tx, userId: string, now: number): Promise<void> {
+  await tx.execute(sql`
+    insert into guild_cooldowns (user_id, until) values (${userId}::uuid, ${new Date(cooldownUntil(now))})
+    on conflict (user_id) do update set until = excluded.until`);
+}
+
+// ---------------------------------------------------------------------------- reads
+
+type MemberRow = {
+  user_id: string;
+  nickname: string;
+  level: number;
+  role: GuildRole;
+  joined_at: Date | string;
+  seen_at: Date | string | null;
+  in_raid: boolean;
+  party_id: string | null;
+  party_size: number | null;
+  party_room: boolean | null;
+  seeker: boolean;
+};
+
+const ROLE_ORDER: Record<GuildRole, number> = { leader: 0, officer: 1, member: 2 };
+
+/** GET /api/guild: the caller's guild (members with presence and party), invites to them, their requests. */
+export async function getGuildState(db: Db, me: string, now: number): Promise<GuildStateDto> {
+  const self = me.toLowerCase();
+  await touchPresence(db, self, now);
+  const m = await membershipOf(db, self);
+  let guild: GuildDto | null = null;
+  if (m) {
+    const myParty = await db.execute<{ party_id: string }>(sql`select party_id from party_members where user_id = ${self}::uuid`);
+    const myPartyId = myParty.rows[0]?.party_id ? String(myParty.rows[0].party_id) : null;
+    const rows = await db.execute<MemberRow>(sql`
+      select u.id as user_id, u.nickname, u.level, gm.role, gm.joined_at, p.seen_at, ${inRaidSql(sql`u.id`, now)} as in_raid,
+        pm.party_id,
+        (select count(*)::int from party_members x where x.party_id = pm.party_id) as party_size,
+        ((select count(*) from party_members x where x.party_id = pm.party_id)
+          + (select count(*) from party_invites i where i.party_id = pm.party_id and i.expires_at > ${new Date(now)})) < ${PARTY.MAX_SIZE} as party_room,
+        ${SEEKER_BADGE_SQL} as seeker
+      from guild_members gm join users u on u.id = gm.user_id
+      left join user_presence p on p.user_id = u.id
+      left join party_members pm on pm.user_id = u.id
+      where gm.guild_id = ${m.guildId}::uuid`);
+    const members: GuildMemberDto[] = rows.rows.map((x) => {
+      const id = String(x.user_id).toLowerCase();
+      const pid = x.party_id ? String(x.party_id) : null;
+      const party = pid && myPartyId && pid === myPartyId ? "mine" : pid && Number(x.party_size ?? 0) > 1 ? "other" : null;
+      return {
+        nickname: x.nickname,
+        level: Number(x.level),
+        role: x.role,
+        presence: presenceOf(ms(x.seen_at), Boolean(x.in_raid), now),
+        party,
+        partyRoom: party === "other" && Boolean(x.party_room),
+        you: id === self,
+        joinedAt: ms(x.joined_at) ?? 0,
+        seeker: Boolean(x.seeker),
+      };
+    });
+    members.sort((a, b) => {
+      const p = comparePresence(a, b);
+      if (a.presence !== b.presence) return p;
+      return ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || p;
+    });
+    const g = await db.execute<{ description: string; created_at: Date | string; unread: number | null }>(sql`
+      select g.description, g.created_at,
+        (select count(*)::int from guild_chat c join guild_members me on me.user_id = ${self}::uuid
+          where c.guild_id = g.id and c.id > me.chat_seen_id and c.kind = 'msg' and c.user_id is distinct from me.user_id) as unread
+      from guilds g where g.id = ${m.guildId}::uuid`);
+    const officer = isOfficer(m.role);
+    const invited = officer
+      ? (
+          await db.execute<{ nickname: string; level: number; expires_at: Date | string }>(sql`
+            select u.nickname, u.level, i.expires_at from guild_invites i join users u on u.id = i.to_id
+            where i.guild_id = ${m.guildId}::uuid and i.expires_at > ${new Date(now)} order by i.created_at desc`)
+        ).rows.map((x) => ({ nickname: x.nickname, level: Number(x.level), expiresAt: ms(x.expires_at) ?? 0 }))
+      : [];
+    const requests = officer
+      ? (
+          await db.execute<{ nickname: string; level: number; created_at: Date | string }>(sql`
+            select u.nickname, u.level, r.created_at from guild_requests r join users u on u.id = r.user_id
+            where r.guild_id = ${m.guildId}::uuid order by r.created_at`)
+        ).rows.map((x) => ({ nickname: x.nickname, level: Number(x.level), at: ms(x.created_at) ?? 0 }))
+      : [];
+    guild = {
+      name: m.name,
+      tag: m.tag,
+      description: g.rows[0]?.description ?? "",
+      joinMode: m.joinMode,
+      createdAt: ms(g.rows[0]?.created_at) ?? 0,
+      myRole: m.role,
+      members,
+      maxMembers: GUILD.MAX_MEMBERS,
+      invited,
+      requests,
+      unread: Number(g.rows[0]?.unread ?? 0),
+    };
+  }
+
+  const inv = await db.execute<{ tag: string; name: string; from_nick: string; members: number; expires_at: Date | string }>(sql`
+    select g.tag, g.name, u.nickname as from_nick, i.expires_at,
+      (select count(*)::int from guild_members x where x.guild_id = g.id) as members
+    from guild_invites i join guilds g on g.id = i.guild_id join users u on u.id = i.from_id
+    where i.to_id = ${self}::uuid and i.expires_at > ${new Date(now)} and g.disbanded_at is null
+    order by i.created_at desc`);
+  const invites: GuildInviteDto[] = inv.rows.map((x) => ({
+    tag: x.tag,
+    name: x.name,
+    from: x.from_nick,
+    members: Number(x.members),
+    expiresAt: ms(x.expires_at) ?? 0,
+  }));
+  const req = await db.execute<{ tag: string; name: string; created_at: Date | string }>(sql`
+    select g.tag, g.name, r.created_at from guild_requests r join guilds g on g.id = r.guild_id
+    where r.user_id = ${self}::uuid and g.disbanded_at is null order by r.created_at desc`);
+  const requests: GuildRequestOutDto[] = req.rows.map((x) => ({ tag: x.tag, name: x.name, at: ms(x.created_at) ?? 0 }));
+  const cd = await cooldownOf(db, self);
+  const cr = await db.execute<{ credits: number }>(sql`select credits from users where id = ${self}::uuid`);
+  return {
+    serverTime: now,
+    guild,
+    invites,
+    requests,
+    cooldownUntil: cd !== null && cd > now ? cd : null,
+    credits: Number(cr.rows[0]?.credits ?? 0),
+    limits: {
+      maxMembers: GUILD.MAX_MEMBERS,
+      maxRequests: GUILD.MAX_OPEN_REQUESTS,
+      createCr: GUILD.CREATE_CR,
+      nameMax: GUILD.NAME_MAX,
+      tagMax: GUILD.TAG_MAX,
+      descriptionMax: GUILD.DESCRIPTION_MAX,
+    },
+  };
+}
+
+/** The menu's guild dot (carried by GET /api/party): requests for officers, unread chat, invites. */
+export async function guildDot(q: Q, me: string, now: number): Promise<GuildDotDto> {
+  const r = await q.execute<{ tag: string | null; role: GuildRole | null; requests: number; unread: number; invites: number }>(sql`
+    select g.tag, m.role,
+      (select count(*)::int from guild_requests r where r.guild_id = m.guild_id) as requests,
+      (select count(*)::int from guild_chat c where c.guild_id = m.guild_id and c.id > m.chat_seen_id and c.kind = 'msg'
+         and c.user_id is distinct from m.user_id) as unread,
+      (select count(*)::int from guild_invites i join guilds ig on ig.id = i.guild_id
+         where i.to_id = ${me}::uuid and i.expires_at > ${new Date(now)} and ig.disbanded_at is null) as invites
+    from (select ${me}::uuid as uid) x
+    left join guild_members m on m.user_id = x.uid
+    left join guilds g on g.id = m.guild_id and g.disbanded_at is null`);
+  const x = r.rows[0];
+  const inGuild = Boolean(x?.tag);
+  return {
+    tag: x?.tag ?? null,
+    requests: inGuild && isOfficer(x?.role) ? Number(x?.requests ?? 0) : 0,
+    unread: inGuild ? Number(x?.unread ?? 0) : 0,
+    invites: inGuild ? 0 : Number(x?.invites ?? 0),
+  };
+}
+
+/** Search by tag or name (case-insensitive), joinable guilds first; empty query = the biggest open / request guilds. */
+export async function searchGuilds(db: Db, query: string, limit = 20): Promise<GuildListItemDto[]> {
+  const q = query.trim().slice(0, 24);
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number }>(sql`
+    select g.tag, g.name, g.description, g.join_mode,
+      (select count(*)::int from guild_members m where m.guild_id = g.id) as members
+    from guilds g
+    where g.disbanded_at is null
+      ${q ? sql`and (g.tag = ${q.toUpperCase()} or g.name ilike ${like} or g.tag ilike ${like})` : sql`and g.join_mode <> 'invite'`}
+    order by (g.tag = ${q.toUpperCase()}) desc, (g.join_mode = 'invite') asc, members desc, g.created_at asc
+    limit ${limit}`);
+  return r.rows.map((x) => ({
+    tag: x.tag,
+    name: x.name,
+    description: x.description,
+    joinMode: x.join_mode,
+    members: Number(x.members),
+    maxMembers: GUILD.MAX_MEMBERS,
+  }));
+}
+
+/** The public guild page (/g/<TAG>, GET /api/guild/by-tag/<TAG>): null when no live guild has the tag. */
+export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | null> {
+  const r = await q.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; created_at: Date | string; members: number; leader: string | null }>(sql`
+    select g.tag, g.name, g.description, g.join_mode, g.created_at,
+      (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
+      (select u.nickname from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and m.role = 'leader') as leader
+    from guilds g where g.tag = ${tag.toUpperCase()} and g.disbanded_at is null`);
+  const x = r.rows[0];
+  if (!x) return null;
+  return {
+    tag: x.tag,
+    name: x.name,
+    description: x.description,
+    joinMode: x.join_mode,
+    members: Number(x.members),
+    maxMembers: GUILD.MAX_MEMBERS,
+    createdAt: ms(x.created_at) ?? 0,
+    leader: x.leader ?? "",
+  };
+}
+
+// ---------------------------------------------------------------------------- POST /api/guild/<action>
+
+export interface GuildActionInput {
+  name?: string;
+  tag?: string;
+  nickname?: string;
+  joinMode?: GuildJoinMode;
+  description?: string;
+}
+
+export type GuildActionResult = GuildResult<{ tag?: string; nickname?: string; name?: string }>;
+
+/** One guild action of `me` (inputs already parsed by the route). */
+export async function guildAction(db: Db, me: string, action: GuildAction, input: GuildActionInput, now: number): Promise<GuildActionResult> {
+  const self = me.toLowerCase();
+  switch (action) {
+    case "create":
+      return createGuild(db, self, input.name ?? "", input.tag ?? "", now);
+    case "join":
+    case "request":
+    case "cancel-request":
+    case "accept-invite":
+    case "decline-invite":
+      return byTag(db, self, action, input.tag ?? "", now);
+    case "invite":
+    case "uninvite":
+    case "accept-request":
+    case "decline-request":
+    case "kick":
+    case "promote":
+    case "demote":
+    case "transfer":
+      return onMember(db, self, action, input.nickname ?? "", now);
+    case "leave":
+      return leave(db, self, now);
+    case "disband":
+      return disband(db, self, now);
+    case "settings":
+      return settings(db, self, input, now);
+  }
+}
+
+async function createGuild(db: Db, me: string, name: string, tag: string, now: number): Promise<GuildActionResult> {
+  try {
+    return await db.transaction(async (tx) => {
+      await lockUsers(tx, [me]);
+      const err = joinDecision({ inGuild: (await membershipOf(tx, me)) !== null, cooldownUntil: await cooldownOf(tx, me), now, members: null });
+      if (err) return fail(err, err === "cooldown" ? ((await cooldownOf(tx, me)) ?? undefined) : undefined);
+      // The tag of a disbanded guild is held GUILD.TAG_HOLD_MS; after that its row lets go of it.
+      await tx.execute(sql`
+        delete from guilds where tag = ${tag} and disbanded_at is not null and disbanded_at <= ${new Date(now - GUILD.TAG_HOLD_MS)}`);
+      const taken = await tx.execute<{ tag_taken: boolean; name_taken: boolean }>(sql`
+        select exists (select 1 from guilds where tag = ${tag}) as tag_taken,
+               exists (select 1 from guilds where lower(name) = lower(${name}) and disbanded_at is null) as name_taken`);
+      if (taken.rows[0]?.tag_taken) return fail("tag_taken");
+      if (taken.rows[0]?.name_taken) return fail("name_taken");
+      const id = randomUUID();
+      const paid = await credit(tx, me, -GUILD.CREATE_CR, "guild_create", id);
+      if (!paid.ok) return fail("no_credits");
+      await tx.execute(sql`
+        insert into guilds (id, name, tag, description, join_mode, created_by, created_at)
+        values (${id}::uuid, ${name}, ${tag}, '', 'request', ${me}::uuid, ${new Date(now)})`);
+      const nick = await nicknameOf(tx, me);
+      await addMember(tx, id, me, "leader", nick, now);
+      await systemLine(tx, id, `${nick} founded [${tag}] ${name}`, now);
+      return { ok: true, tag, name } as const;
+    });
+  } catch (e) {
+    // A concurrent create took the tag or the name between the check and the insert (unique index).
+    const c = e as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+    const code = c.code ?? c.cause?.code;
+    const constraint = c.constraint ?? c.cause?.constraint ?? "";
+    if (code === "23505") return fail(constraint.includes("name") ? "name_taken" : "tag_taken");
+    throw e;
+  }
+}
+
+async function byTag(
+  db: Db,
+  me: string,
+  action: "join" | "request" | "cancel-request" | "accept-invite" | "decline-invite",
+  tag: string,
+  now: number,
+): Promise<GuildActionResult> {
+  const g = await guildByTag(db, tag);
+  if (!g) return action === "accept-invite" || action === "decline-invite" ? fail("no_invite") : fail("not_found");
+  return db.transaction(async (tx) => {
+    await lockUsers(tx, [me]);
+    const locked = await lockGuild(tx, g.id);
+    if (!locked) return fail("not_found");
+    if (action === "cancel-request") {
+      const r = await tx.execute(sql`delete from guild_requests where guild_id = ${g.id}::uuid and user_id = ${me}::uuid returning user_id`);
+      return r.rows.length ? ({ ok: true, tag: g.tag, name: g.name } as const) : fail("no_request");
+    }
+    if (action === "decline-invite") {
+      const r = await tx.execute(sql`delete from guild_invites where guild_id = ${g.id}::uuid and to_id = ${me}::uuid returning to_id`);
+      return r.rows.length ? ({ ok: true, tag: g.tag, name: g.name } as const) : fail("no_invite");
+    }
+    const inGuild = (await membershipOf(tx, me)) !== null;
+    const cd = await cooldownOf(tx, me);
+    const members = await memberCount(tx, g.id);
+    if (action === "request") {
+      const open = await tx.execute<{ n: number; mine: boolean }>(sql`
+        select count(*)::int as n, bool_or(guild_id = ${g.id}::uuid) as mine from guild_requests r
+        where r.user_id = ${me}::uuid and exists (select 1 from guilds x where x.id = r.guild_id and x.disbanded_at is null)`);
+      const err = requestDecision({
+        mode: locked.joinMode,
+        inGuild,
+        cooldownUntil: cd,
+        now,
+        openRequests: Number(open.rows[0]?.n ?? 0),
+        already: Boolean(open.rows[0]?.mine),
+        members,
+      });
+      if (err) return fail(err, err === "cooldown" ? (cd ?? undefined) : undefined);
+      await tx.execute(sql`
+        insert into guild_requests (guild_id, user_id, created_at) values (${g.id}::uuid, ${me}::uuid, ${new Date(now)})
+        on conflict do nothing`);
+      return { ok: true, tag: g.tag, name: g.name } as const;
+    }
+    if (action === "join" && locked.joinMode !== "open") return fail(locked.joinMode === "invite" ? "invite_only" : "request_only");
+    if (action === "accept-invite") {
+      const inv = await tx.execute<{ expires_at: Date | string }>(sql`
+        select expires_at from guild_invites where guild_id = ${g.id}::uuid and to_id = ${me}::uuid`);
+      const exp = ms(inv.rows[0]?.expires_at);
+      if (exp === null) return fail("no_invite");
+      if (now >= exp) {
+        await tx.execute(sql`delete from guild_invites where guild_id = ${g.id}::uuid and to_id = ${me}::uuid`);
+        return fail("invite_expired");
+      }
+    }
+    const err = joinDecision({ inGuild, cooldownUntil: cd, now, members });
+    if (err) return fail(err, err === "cooldown" ? (cd ?? undefined) : undefined);
+    if (!(await addMember(tx, g.id, me, "member", await nicknameOf(tx, me), now))) return fail("in_guild");
+    return { ok: true, tag: g.tag, name: g.name } as const;
+  });
+}
+
+async function onMember(
+  db: Db,
+  me: string,
+  action: "invite" | "uninvite" | "accept-request" | "decline-request" | "kick" | "promote" | "demote" | "transfer",
+  nickname: string,
+  now: number,
+): Promise<GuildActionResult> {
+  const m = await membershipOf(db, me);
+  if (!m) return fail("no_guild");
+  const target = await findUserByNickname(db, nickname);
+  if (!target) return fail("not_found");
+  const them = target.id.toLowerCase();
+  if (them === me) return fail("self");
+  return db.transaction(async (tx) => {
+    await lockUsers(tx, [me, them]);
+    if (!(await lockGuild(tx, m.guildId))) return fail("no_guild");
+    const mine = await membershipOf(tx, me);
+    if (!mine || mine.guildId !== m.guildId) return fail("no_guild");
+    const theirs = await membershipOf(tx, them);
+    const theirsHere = theirs && theirs.guildId === m.guildId ? theirs : null;
+    const done = { ok: true, tag: m.tag, nickname: target.nickname } as const;
+    switch (action) {
+      case "invite": {
+        const live = await tx.execute(sql`
+          select 1 from guild_invites where guild_id = ${m.guildId}::uuid and to_id = ${them}::uuid and expires_at > ${new Date(now)}`);
+        const err = inviteDecision({
+          actor: mine.role,
+          self: false,
+          targetInGuild: theirsHere ? "mine" : theirs ? "other" : null,
+          alreadyInvited: live.rows.length > 0,
+          members: await memberCount(tx, m.guildId),
+        });
+        if (err) return fail(err);
+        await tx.execute(sql`delete from guild_invites where guild_id = ${m.guildId}::uuid and expires_at <= ${new Date(now)}`);
+        await tx.execute(sql`
+          insert into guild_invites (guild_id, to_id, from_id, created_at, expires_at)
+          values (${m.guildId}::uuid, ${them}::uuid, ${me}::uuid, ${new Date(now)}, ${new Date(inviteExpiresAt(now))})
+          on conflict (guild_id, to_id) do update set from_id = excluded.from_id, created_at = excluded.created_at, expires_at = excluded.expires_at`);
+        return done;
+      }
+      case "uninvite": {
+        if (!isOfficer(mine.role)) return fail("not_officer");
+        const r = await tx.execute(sql`delete from guild_invites where guild_id = ${m.guildId}::uuid and to_id = ${them}::uuid returning to_id`);
+        return r.rows.length ? done : fail("no_invite");
+      }
+      case "decline-request": {
+        if (!isOfficer(mine.role)) return fail("not_officer");
+        const r = await tx.execute(sql`delete from guild_requests where guild_id = ${m.guildId}::uuid and user_id = ${them}::uuid returning user_id`);
+        return r.rows.length ? done : fail("no_request");
+      }
+      case "accept-request": {
+        if (!isOfficer(mine.role)) return fail("not_officer");
+        const r = await tx.execute(sql`select 1 from guild_requests where guild_id = ${m.guildId}::uuid and user_id = ${them}::uuid`);
+        if (r.rows.length === 0) return fail("no_request");
+        if (theirs) {
+          await tx.execute(sql`delete from guild_requests where guild_id = ${m.guildId}::uuid and user_id = ${them}::uuid`);
+          return fail(theirsHere ? "already_member" : "target_in_guild");
+        }
+        const cd = await cooldownOf(tx, them);
+        const err = joinDecision({ inGuild: false, cooldownUntil: cd, now, members: await memberCount(tx, m.guildId) });
+        if (err) return fail(err === "cooldown" ? "cooldown" : err, err === "cooldown" ? (cd ?? undefined) : undefined);
+        if (!(await addMember(tx, m.guildId, them, "member", target.nickname, now))) return fail("target_in_guild");
+        return done;
+      }
+      case "kick": {
+        if (!theirsHere) return fail("not_member");
+        const err = kickDecision(mine.role, theirsHere.role, false);
+        if (err) return fail(err);
+        await tx.execute(sql`delete from guild_members where user_id = ${them}::uuid and guild_id = ${m.guildId}::uuid`);
+        await setCooldown(tx, them, now);
+        await systemLine(tx, m.guildId, `${target.nickname} was removed from the guild`, now);
+        return done;
+      }
+      case "promote":
+      case "demote": {
+        if (!theirsHere) return fail("not_member");
+        const err = rankChangeDecision(mine.role, theirsHere.role, false, action);
+        if (err) return fail(err);
+        const role: GuildRole = action === "promote" ? "officer" : "member";
+        await tx.execute(sql`update guild_members set role = ${role} where user_id = ${them}::uuid and guild_id = ${m.guildId}::uuid`);
+        await systemLine(tx, m.guildId, action === "promote" ? `${target.nickname} is now Officer` : `${target.nickname} is now Member`, now);
+        return done;
+      }
+      case "transfer": {
+        if (!theirsHere) return fail("not_member");
+        if (mine.role !== "leader") return fail("not_leader");
+        // The old leader steps down to officer first: one leader per guild (unique index).
+        await tx.execute(sql`update guild_members set role = 'officer' where user_id = ${me}::uuid and guild_id = ${m.guildId}::uuid`);
+        await tx.execute(sql`update guild_members set role = 'leader' where user_id = ${them}::uuid and guild_id = ${m.guildId}::uuid`);
+        await systemLine(tx, m.guildId, `${target.nickname} is now the leader`, now);
+        return done;
+      }
+    }
+  });
+}
+
+async function leave(db: Db, me: string, now: number): Promise<GuildActionResult> {
+  const m = await membershipOf(db, me);
+  if (!m) return fail("no_guild");
+  return db.transaction(async (tx) => {
+    await lockUsers(tx, [me]);
+    if (!(await lockGuild(tx, m.guildId))) return fail("no_guild");
+    const r = await tx.execute<{ role: GuildRole }>(sql`
+      delete from guild_members where user_id = ${me}::uuid and guild_id = ${m.guildId}::uuid returning role`);
+    const role = r.rows[0]?.role;
+    if (!role) return fail("no_guild");
+    await setCooldown(tx, me, now);
+    const nick = await nicknameOf(tx, me);
+    const after = await afterLeave(tx, m.guildId, role, now);
+    if (!after.disbanded) await systemLine(tx, m.guildId, `${nick} left`, now);
+    return { ok: true, tag: m.tag, name: m.name, ...(after.successor ? { nickname: after.successor } : {}) } as const;
+  });
+}
+
+async function disband(db: Db, me: string, now: number): Promise<GuildActionResult> {
+  const m = await membershipOf(db, me);
+  if (!m) return fail("no_guild");
+  if (m.role !== "leader") return fail("not_leader");
+  return db.transaction(async (tx) => {
+    if (!(await lockGuild(tx, m.guildId))) return fail("no_guild");
+    const r = await tx.execute<{ role: GuildRole }>(sql`select role from guild_members where user_id = ${me}::uuid and guild_id = ${m.guildId}::uuid`);
+    if (r.rows[0]?.role !== "leader") return fail("not_leader");
+    await disbandGuild(tx, m.guildId, now);
+    return { ok: true, tag: m.tag, name: m.name } as const;
+  });
+}
+
+async function settings(db: Db, me: string, input: GuildActionInput, now: number): Promise<GuildActionResult> {
+  const m = await membershipOf(db, me);
+  if (!m) return fail("no_guild");
+  if (m.role !== "leader") return fail("not_leader");
+  return db.transaction(async (tx) => {
+    if (!(await lockGuild(tx, m.guildId))) return fail("no_guild");
+    if (input.joinMode !== undefined) {
+      await tx.execute(sql`update guilds set join_mode = ${input.joinMode} where id = ${m.guildId}::uuid`);
+      // Open: every waiting request could just join now; keep them for the officers to accept.
+      if (input.joinMode !== m.joinMode) {
+        const label = input.joinMode === "open" ? "open to everyone" : input.joinMode === "request" ? "open to requests" : "invite only";
+        await systemLine(tx, m.guildId, `The guild is now ${label}`, now);
+      }
+    }
+    if (input.description !== undefined) {
+      await tx.execute(sql`update guilds set description = ${input.description} where id = ${m.guildId}::uuid`);
+    }
+    return { ok: true, tag: m.tag, name: m.name } as const;
+  });
+}
+
+// ---------------------------------------------------------------------------- world join
+
+/**
+ * Guildmates of `userId` with an active entry on each of these shards (match ids), for the soft
+ * shard preference of a solo join (pickWorldShard). Empty when the user has no guild.
+ */
+export async function guildmatesOnShards(q: Q, userId: string, matchIds: readonly string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (matchIds.length === 0) return out;
+  const r = await q.execute<{ match_id: string; n: number }>(sql`
+    select e.match_id, count(distinct e.user_id)::int as n
+    from guild_members me join guild_members gm on gm.guild_id = me.guild_id and gm.user_id <> me.user_id
+    join raid_entries e on e.user_id = gm.user_id and e.status = 'active'
+    where me.user_id = ${userId}::uuid and e.match_id in (${sql.join(matchIds.map((id) => sql`${id}::uuid`), sql`, `)})
+    group by e.match_id`);
+  for (const x of r.rows) out.set(String(x.match_id), Number(x.n));
+  return out;
+}

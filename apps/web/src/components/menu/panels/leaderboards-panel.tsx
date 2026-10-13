@@ -181,6 +181,7 @@ export function LeaderboardsPanel({ board, period, onPeriod }: { board: Leaderbo
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-base tracking-wide" style={color ? { color } : undefined}>
+                      {r.tag && <span className={clsx("mr-1 text-sm", mine ? "text-black/70" : "text-white/70")}>[{r.tag}]</span>}
                       {r.nickname}
                     </span>
                     {worn?.badge && <FounderBadge className="!h-5 !w-5 !text-[0.7rem]" />}
