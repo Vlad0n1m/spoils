@@ -52,12 +52,17 @@ function LandingNav() {
             <span className="optical-center">Season 1</span>
           </Link>
         </span>
-        <Link href="/alpha" className="toon-btn-ghost min-h-11 px-4 text-sm tracking-wide md:text-base">
-          <span className="optical-center">Alpha rules</span>
-        </Link>
-        <Link href="/news" className="toon-btn-ghost hidden min-h-11 px-4 text-sm tracking-wide sm:inline-flex md:text-base">
-          <span className="optical-center">News</span>
-        </Link>
+        {/* Wrapped: .toon-btn-ghost sets its own display and would beat a `hidden` on the link itself. */}
+        <span className="hidden sm:inline-flex">
+          <Link href="/alpha" className="toon-btn-ghost min-h-11 whitespace-nowrap px-4 text-sm tracking-wide md:text-base">
+            <span className="optical-center">Alpha rules</span>
+          </Link>
+        </span>
+        <span className="hidden md:inline-flex">
+          <Link href="/news" className="toon-btn-ghost min-h-11 px-4 text-sm tracking-wide md:text-base">
+            <span className="optical-center">News</span>
+          </Link>
+        </span>
         <Link href="/play" className="toon-btn min-h-11 text-base tracking-wide">
           <span className="optical-center">Play</span>
         </Link>
