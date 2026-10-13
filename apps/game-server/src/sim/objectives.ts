@@ -275,6 +275,11 @@ export class Objectives {
     return out;
   }
 
+  /** The locked room container `idx` stands in (objectives on), else null. */
+  strongroomOf(idx: number): LockedRoom | null {
+    return this.enabled ? lockOfContainer(this.m.map, idx) : null;
+  }
+
   /** Is container `idx` behind a gate that is still locked (truth)? */
   containerLocked(idx: number): boolean {
     if (!this.enabled) return false;

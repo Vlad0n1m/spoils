@@ -62,6 +62,8 @@ import {
   poolContainerEligible,
   revealMs,
   rollAlphaContainerUniques,
+  rollStrongroomStash,
+  strongroomTier,
   rollContainerFungibles,
   type BossKind,
   type ContainerSpot,
@@ -322,7 +324,13 @@ export class ContainerSystem {
       }
     }
     // ALPHA LOOT: a weapon / armor / backpack minted on first open, deterministic in (lootSeed, idx).
-    if (m.alphaLoot) for (const u of rollAlphaContainerUniques(m.lootSeed, idx, spot)) out.push(m.mintAlpha(u));
+    // Locked rooms roll them one tier up, and the room's first container holds its stash (STRONGROOM).
+    if (m.alphaLoot) {
+      const lock = m.objectives.strongroomOf(idx);
+      const at = lock ? { kind: spot.kind, tier: strongroomTier(lock.tier) } : spot;
+      for (const u of rollAlphaContainerUniques(m.lootSeed, idx, at)) out.push(m.mintAlpha(u));
+      if (lock && lock.containers[0] === idx) for (const u of rollStrongroomStash(m.lootSeed, lock.id, lock.tier)) out.push(m.mintAlpha(u));
+    }
     // Live allocations, and (WORLD v6) server-placed pool items in either mode.
     out.push(...(this.pool.get(idx) ?? []));
     this.pool.delete(idx);

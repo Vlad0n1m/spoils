@@ -145,6 +145,39 @@ export function rollAlphaContainerUniques(lootSeed: number, idx: number, spot: {
   return out;
 }
 
+/**
+ * Locked rooms (Vlad 13.10: "the loot behind a key is not worth it"; objectives.ts, map/locks.ts).
+ * With alpha loot on, every container of a locked room rolls its uniques one tier up (ROOM tier + 1,
+ * T4 stays T4), and each room's first container also holds a STASH: one weapon of STASH_WEAPON_RARITY
+ * by room tier and one armor / backpack of STASH_GEAR_LEVEL. Deterministic in (lootSeed, lock id).
+ */
+export const STRONGROOM = {
+  /** Room tier → the tier its containers roll their alpha uniques at. */
+  TIER_UP: 1,
+  STASH_WEAPON_RARITY: [
+    [R(1, 100)],
+    [R(1, 100)],
+    [R(1, 65), R(2, 35)], // T2 room: rare, often epic
+    [R(1, 35), R(2, 50), R(3, 15)],
+    [R(2, 65), R(3, 35)], // T4 room: epic / legendary
+  ] as ReadonlyArray<readonly RarityW[]>,
+  STASH_GEAR_LEVEL: [1, 1, 2, 3, 3] as readonly (1 | 2 | 3)[],
+  SALT: 0x5709_e0f1,
+} as const;
+
+/** The container tier a locked room's containers roll their alpha uniques at. */
+export function strongroomTier(tier: number): number {
+  return Math.min(4, clampTier(tier) + STRONGROOM.TIER_UP);
+}
+
+/** The guaranteed stash of locked room `lockId` (room tier `tier`): a weapon and an armor / backpack. */
+export function rollStrongroomStash(lootSeed: number, lockId: number, tier: number): AlphaUnique[] {
+  const t = clampTier(tier);
+  const rng = mulberry32((Math.imul((lootSeed ^ STRONGROOM.SALT) >>> 0, 0x01000193) ^ Math.imul(lockId + 7, 0x85ebca6b)) >>> 0);
+  const weapon = rollAlphaWeapon(rng, Math.max(2, t), STRONGROOM.STASH_WEAPON_RARITY[t]!);
+  return [weapon, rollGear(rng, STRONGROOM.STASH_GEAR_LEVEL[t]!)];
+}
+
 /** Alpha uniques of a supply crate: one rare+ weapon (T4 type table) and one armor. Uses `rng` after the crate's own rolls. */
 export function rollAlphaDropUniques(rng: Rng): AlphaUnique[] {
   const weapon = rollAlphaWeapon(rng, 4, ALPHA_LOOT.DROP_WEAPON_RARITY);

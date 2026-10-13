@@ -43,8 +43,8 @@ export const LOCK = {
   NEAR_REVEAL_PX: 420,
   /** Pool placement weight multiplier of an eligible (T3/T4, pool kind) container in a locked room. */
   POOL_WEIGHT_MULT: 3,
-  /** Extra STRONGROOM_LOOT rolls per locked-room container (junk charged to OBJ_BUDGET). */
-  STRONGROOM_ROLLS: 1,
+  /** Extra STRONGROOM_LOOT rolls per locked-room container (junk charged to OBJ_BUDGET). Alpha loot adds the room's stash and tier-up uniques (alpha-loot.ts STRONGROOM). */
+  STRONGROOM_ROLLS: 2,
 } as const;
 
 export const KEY = {
