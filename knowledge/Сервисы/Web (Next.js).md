@@ -54,3 +54,4 @@
 - `deploy/web-preflight.mjs` не даёт стартовать прод без секретов.
 
 Связи: [[Game server (Colyseus)]], [[Postgres]], [[Cron]], [[Программы devnet]], [[Платформа iDos]], [[Потоки данных]]
+- **Сезон на сайте (14.10):** `/season` (редизайн), блок сезона в первом экране главной и под ним (`components/season/season-landing.tsx`). Фонд = баланс SPOILS кошелька фонда на чейне + долг iDos (`lib/season/pool-balance.ts`). Бейдж «dev seeded 1,000,000 SPOILS» (`lib/season/seed.ts`). Калькулятор What-if (`components/season/season-what-if.tsx`): рост цены по живым котировкам Jupiter — `GET /api/season/curve` (`lib/season/curve-estimate.ts`, кэш 10 мин, выше ×10 — прочерк), с кнопкой «How does the calculator work?».
