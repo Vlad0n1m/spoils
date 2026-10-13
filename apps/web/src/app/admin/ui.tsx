@@ -479,7 +479,7 @@ export function LineChart({
           );
         })}
         {labels.map((l, i) =>
-          i % every === 0 || i === n - 1 ? (
+          (i % every === 0 && n - 1 - i > every / 2) || i === n - 1 ? (
             <text
               key={i}
               x={x(i)}

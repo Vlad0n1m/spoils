@@ -195,7 +195,7 @@ export interface PeriodAggregates {
 /** The overview KPI rows (value = current period, prev = the previous one of the same length). */
 export function overviewKpis(cur: PeriodAggregates, prev: PeriodAggregates, periodDays: number): OverviewKpi[] {
   const both = (f: (a: PeriodAggregates) => number | null) => ({ value: f(cur), prev: f(prev) });
-  const P = `${periodDays} дн.`;
+  const P = `${periodDays} дней`; // 7, 30, 90: always «дней»
   return [
     { id: "dau", label: "DAU (среднее)", fmt: "dec", ...both((a) => rate(a.dauSum, a.days)), note: `Людей в день в среднем за ${P} (сегодня неполный день).` },
     { id: "wau", label: "WAU", fmt: "int", ...both((a) => a.wau), note: "Разных людей за 7 дней до конца периода." },

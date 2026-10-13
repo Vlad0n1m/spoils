@@ -15,7 +15,7 @@ function kpiText(k: Pick<OverviewKpi, "fmt">, v: number | null): string {
   if (v === null) return "—";
   if (k.fmt === "pct") return pctText(v);
   if (k.fmt === "ms") return durationText(v);
-  if (k.fmt === "dec") return v.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
+  if (k.fmt === "dec") return v.toLocaleString("ru-RU", { maximumFractionDigits: v < 10 ? 2 : 1 });
   return n(v);
 }
 
@@ -84,7 +84,7 @@ function OverviewBody({ o }: { o: AdminOverview }) {
         <Tile
           label="Онлайн на карте"
           value={n(o.online.total)}
-          sub={`${n(o.online.registered)} с аккаунтом · ${n(o.online.guests)} гостей · карта №${o.online.mapNumber}`}
+          sub={`карта №${o.online.mapNumber} · ${n(o.online.registered)} акк. · ${n(o.online.guests)} гост.`}
           tone="text-zooa-lime"
         />
         {MAIN.map((id) => tile(id))}
@@ -96,9 +96,10 @@ function OverviewBody({ o }: { o: AdminOverview }) {
           labels={labels}
           lastRunning
           series={[
-            { label: "Всего", color: "#CCFF00", values: o.series.map((d) => d.dau) },
-            { label: "С аккаунтом", color: "#38bdf8", values: o.series.map((d) => d.accounts) },
+            // Drawn in order: the total last, on top.
             { label: "Гости", color: "#94a3b8", values: o.series.map((d) => d.guests) },
+            { label: "С аккаунтом", color: "#38bdf8", values: o.series.map((d) => d.accounts) },
+            { label: "Всего", color: "#CCFF00", values: o.series.map((d) => d.dau) },
           ]}
         />
       </Panel>
