@@ -45,8 +45,11 @@ export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: n
   const bought = n * passUsd;
   const toPool = bought / 2;
   const pct = curve?.steps.find((x) => x.n === n)?.pct ?? null;
-  // The pool is held in SPOILS: at the new token price it is worth more too.
-  const poolAfter = ((poolUsd ?? 0) + toPool) * (1 + (pct ?? 0) / 100);
+  // The pool is held in SPOILS. Today's pool is worth `mult` more at the new price; the added half was
+  // bought along the way at the average price, which on a constant-product curve is √mult below the
+  // end price, so it gains √mult.
+  const mult = 1 + (pct ?? 0) / 100;
+  const poolAfter = (poolUsd ?? 0) * mult + toPool * Math.sqrt(mult);
 
   return (
     <div className={clsx("toon-panel relative overflow-hidden bg-[#141a24]", compact ? "p-5" : "p-6 md:p-10")}>
@@ -84,7 +87,15 @@ export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: n
         <Cell
           label="SPOILS token price"
           value={pct === null ? <span className="text-white/40">—</span> : <>≈ +<Count value={pct} />%</>}
-          sub={pct === null ? (curve?.at ? "curve fills → token goes to a DEX" : "estimating…") : "on the curve, if nobody sells"}
+          sub={
+            pct === null
+              ? curve?.at
+                ? "no estimate right now"
+                : "estimating…"
+              : curve?.passesToDex != null && n >= curve.passesToDex
+                ? `goes to a DEX after ~${curve.passesToDex.toLocaleString("en-US")} passes · if nobody sells`
+                : "on the bonding curve · if nobody sells"
+          }
           lime
           big
         />
@@ -112,25 +123,24 @@ function HowItWorks({ curve, passUsd }: { curve: CurveEstimateDto | null; passUs
       <ol className="list-decimal space-y-2 pl-5">
         <li>
           <b>Spend.</b> N verified players × the ${passUsd} season pass = the dollars that buy SPOILS. Half of every SPOILS spend goes to the
-          prize pool, so the pool grows by half of that. The pool is held in SPOILS, so &quot;Prize pool would be&quot; is (today&apos;s pool + the
-          added half) valued at the new token price.
+          prize pool, so the pool grows by half of that. The pool is held in SPOILS, so &quot;Prize pool would be&quot; values today&apos;s pool at the
+          new token price, plus the added half, which was bought along the way at the average price and gains less.
         </li>
         <li>
-          <b>Live quotes.</b> We ask Jupiter (the Solana swap router) what buying that much SPOILS with SOL would get right now, on the token&apos;s
-          Meteora bonding curve, and compare the average price paid with the price of a single pass
-          {curve?.solUsd ? ` (SOL ≈ $${curve.solUsd.toFixed(2)})` : ""}. Trading fees (3.95%) are included in the quotes.
+          <b>SOL price.</b> Dollars are turned into SOL at the live Jupiter price{curve?.solUsd ? ` (SOL ≈ $${curve.solUsd.toFixed(2)})` : ""}.
         </li>
         <li>
-          <b>Price after the buys.</b> On a bonding curve the price after a buy is roughly the square of how much the average price went up — that
-          is the % shown. The real curve is built from several segments, so treat it as a ballpark, not an exact number.
+          <b>The bonding curve.</b> SPOILS trades on a Meteora bonding curve. We read its live price from Solana and apply the curve&apos;s own math
+          to the SOL the passes bring in (after the 3.95% trade fee){curve?.curveProgress != null ? ` — the curve is ${curve.curveProgress.toFixed(2)}% filled right now` : ""}.
+        </li>
+        <li>
+          <b>Graduation to a DEX.</b> When the curve collects 86 SOL it is complete: that SOL and 215M SPOILS move into a DEX pool, at about 12× today&apos;s
+          price. Buys beyond that point are priced on the DEX pool as a constant-product pool
+          {curve?.passesToDex != null ? ` — that happens after about ${curve.passesToDex.toLocaleString("en-US")} passes` : ""}.
         </li>
         <li>
           <b>Assumptions.</b> Every pass is bought with fresh SOL right before paying, and nobody sells in the meantime. In real life some players
           pay with SPOILS they already hold and some holders sell, so the real move is usually smaller. Sells move the price down.
-        </li>
-        <li>
-          <b>Beyond the curve.</b> If the buys would push the price past about 10×, they would fill the bonding curve first: the token graduates
-          to a DEX pool, where this simple model no longer holds — the calculator shows a dash instead of a number.
         </li>
       </ol>
       <p className="mt-3 text-xs text-white/55">
