@@ -443,6 +443,22 @@ function PartyTab({
                 </Row>
               );
             })}
+            {(party.requests ?? []).map((r) => (
+              <Row key={`ask-${r.nickname}`} className="bg-zooa-lime/10">
+                <span className="font-body min-w-0 flex-1 text-sm text-white/80">
+                  <b className="font-display text-base tracking-wide text-white">{r.nickname}</b> asks to join ·{" "}
+                  <span className="tabular-nums">{fmtClockS(secondsLeft(r.expiresAt, now))}</span>
+                </span>
+                <span className="flex gap-1.5">
+                  <button type="button" disabled={busy} onClick={() => void go("admit", { nickname: r.nickname })} className={BTN_LIME} aria-label={`Let ${r.nickname} into the party`}>
+                    Accept
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => void go("deny", { nickname: r.nickname })} className={BTN_WHITE} aria-label={`Decline ${r.nickname}'s request`}>
+                    Decline
+                  </button>
+                </span>
+              </Row>
+            ))}
             {party.invited.map((i) => (
               <Row key={`inv-${i.nickname}`} className="border-2 border-dashed border-white/20 bg-transparent">
                 <span className="font-body min-w-0 flex-1 text-sm text-white/70">

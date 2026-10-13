@@ -31,7 +31,7 @@ import {
 import { rewardsBetween } from "@/lib/lobby/levels";
 import { hasRaided } from "@/lib/lobby/newcomer";
 import { LATEST_POST_ID } from "@/content/news";
-import { socialDotCount } from "@/lib/social/menu";
+import { guildDotOn, socialDotCount } from "@/lib/social/menu";
 import { playUi } from "@/game/audio/ui-sounds";
 import { warmSpritesWhenIdle } from "@/game/sprite-cache";
 import { BattleScreen } from "@/components/battle-screen";
@@ -69,6 +69,7 @@ import { InfoPanel } from "./panels/info-panel";
 import { NewsPanel } from "./panels/news-panel";
 import { LeaderboardsPanel } from "./panels/leaderboards-panel";
 import { FriendsPanel } from "./panels/friends-panel";
+import { GuildPanel } from "./panels/guild-panel";
 
 const VARIANT: Record<LobbyPanel, PanelVariant> = {
   inventory: "screen",
@@ -77,6 +78,7 @@ const VARIANT: Record<LobbyPanel, PanelVariant> = {
   news: "drawer-right",
   leaderboards: "drawer-right-wide",
   friends: "drawer-right",
+  guild: "drawer-right",
 };
 
 /** "Settling your last raid…" (exit_settling): re-join after this long, at most this many times. */
@@ -195,6 +197,8 @@ function MenuScreen({
   const { state: social } = useParty();
   /** Friends dot: incoming friend requests or party invites. */
   const socialDot = socialDotCount(social) > 0;
+  /** Guilds dot: join requests (officers), unread guild chat, a guild invite (docs/GUILDS.md). */
+  const guildDot = guildDotOn(social);
   const quests = useQuests();
   const pass = usePass();
 
@@ -433,11 +437,6 @@ function MenuScreen({
     [panel.panel, onBattle, lastRaid],
   );
 
-  const locked = (what: "Guilds") => {
-    playUi("error");
-    toast(`${what} are coming soon`);
-  };
-
   const gearRef = useRef<HTMLDivElement>(null);
   useUnderHero(gearRef);
 
@@ -461,6 +460,8 @@ function MenuScreen({
         return <LeaderboardsPanel board={(panel.tab ?? "level") as LeaderboardBoard} period={panel.period ?? "week"} onPeriod={setPeriod} />;
       case "friends":
         return <FriendsPanel tab={panel.tab ?? "friends"} onTab={setTab} />;
+      case "guild":
+        return <GuildPanel tab={panel.tab ?? "guild"} onTab={setTab} />;
       default:
         return null;
     }
@@ -494,9 +495,11 @@ function MenuScreen({
               "lg:grid-cols-[auto_minmax(0,1fr)_23rem] short:!gap-2.5 short:!px-2 short:!pb-[calc(0.5rem+env(safe-area-inset-bottom))] short:!pt-2",
             )}
           >
+            {/* Nine tiles (Guilds back since 13.10): two columns of five, or three of three on screens
+                under 590 px tall (landscape phones, short laptops), where five rows would be cut off. */}
             <nav
               aria-label="Menu"
-              className="hidden grid-cols-2 content-start gap-x-3 gap-y-4 land:grid short:gap-x-2 short:gap-y-3 [@media(min-width:1024px)_and_(min-height:800px)]:gap-x-4 [@media(min-width:1024px)_and_(min-height:800px)]:gap-y-5"
+              className="hidden grid-cols-2 content-start gap-x-3 gap-y-4 land:grid short:gap-x-2 short:gap-y-3 [@media(max-height:590px)]:grid-cols-3 [@media(min-width:1024px)_and_(min-height:800px)]:gap-x-4 [@media(min-width:1024px)_and_(min-height:800px)]:gap-y-5"
             >
               <div data-coach="shop">
                 <SideButton label="Shop" icon={MENU_ICONS.shop} hotkey="B" active={panel.panel === "shop"} onClick={() => openPanel("shop")} />
@@ -505,6 +508,7 @@ function MenuScreen({
                 <SideButton label="Gear" ariaLabel="Inventory" icon={MENU_ICONS.inventory} hotkey="I" active={panel.panel === "inventory"} onClick={() => openPanel("inventory")} />
               </div>
               <SideButton label="Friends" icon={MENU_ICONS.friends} hotkey="F" dot={socialDot} active={panel.panel === "friends"} onClick={() => openPanel("friends")} />
+              <SideButton label="Guilds" ariaLabel="Guild" icon={MENU_ICONS.guilds} hotkey="G" dot={guildDot} active={panel.panel === "guild"} onClick={() => openPanel("guild")} />
               <SideButton
                 label="Ranks"
                 ariaLabel="Leaderboards"
@@ -524,7 +528,6 @@ function MenuScreen({
                 active={questsTab !== null}
                 onClick={() => openQuests("today")}
               />
-              {/* Alpha: the Pass takes the locked Guilds tile (Guilds stays in the phone's More sheet). */}
               <SideButton
                 label="Pass"
                 ariaLabel="Alpha Pass"
@@ -595,7 +598,7 @@ function MenuScreen({
             <MobileDock
               active={panel.panel}
               newsDot={newsDot}
-              moreDot={socialDot}
+              moreDot={socialDot || guildDot}
               moreOpen={more}
               onMore={() => setMore(true)}
               onPanel={(p) => openPanel(p)}
@@ -642,9 +645,10 @@ function MenuScreen({
               setMore(false);
               openPanel("friends");
             }}
-            onLocked={(w) => {
+            guildDot={guildDot}
+            onGuild={() => {
               setMore(false);
-              locked(w);
+              openPanel("guild");
             }}
           />
         )}

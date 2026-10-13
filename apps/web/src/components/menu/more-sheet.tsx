@@ -4,14 +4,15 @@ import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { FallbackImg } from "./fallback-img";
-import { LockSticker, MENU_ICONS } from "./side-button";
+import { MENU_ICONS } from "./side-button";
 
 const row =
   "font-body flex min-h-14 w-full items-center gap-3 rounded-2xl border-[3px] border-black bg-[#1d2333] px-4 text-left text-base font-semibold text-white shadow-[0_3px_0_#000] active:translate-y-[2px] active:shadow-[0_1px_0_#000] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70";
 
 /**
  * Phone "More" sheet (WORLD v6 spec §6.1): Info, Daily tasks and rewards (red dot = new tasks),
- * Friends (red dot = requests or invites waiting), Guilds 🔒, Wallet, Account. A bottom sheet over
+ * Friends (red dot = requests or invites waiting), Guild (red dot = join requests, unread chat or an
+ * invite), Wallet, Account. A bottom sheet over
  * the dock; Escape or the backdrop closes it.
  */
 export function MoreSheet({
@@ -23,7 +24,8 @@ export function MoreSheet({
   passDot = false,
   onFriends,
   friendsDot = false,
-  onLocked,
+  onGuild,
+  guildDot = false,
 }: {
   onClose: () => void;
   onInfo: () => void;
@@ -33,7 +35,8 @@ export function MoreSheet({
   passDot?: boolean;
   onFriends: () => void;
   friendsDot?: boolean;
-  onLocked: (what: "Guilds") => void;
+  onGuild: () => void;
+  guildDot?: boolean;
 }) {
   const { sessionKind } = useLobby();
   const first = useRef<HTMLButtonElement>(null);
@@ -75,12 +78,12 @@ export function MoreSheet({
           </span>
           Friends · party
         </button>
-        <button type="button" aria-disabled="true" className={`${row} text-white/75`} onClick={() => onLocked("Guilds")}>
+        <button type="button" className={row} onClick={onGuild} aria-label={guildDot ? "Guild, new" : "Guild"}>
           <span className="relative">
-            <FallbackImg src={MENU_ICONS.guilds.src} fallback={MENU_ICONS.guilds.fallback} className="h-8 w-8 object-contain opacity-60 grayscale" />
-            <LockSticker className="absolute -right-2 -top-2 h-4 w-4" />
+            <FallbackImg src={MENU_ICONS.guilds.src} fallback={MENU_ICONS.guilds.fallback} className="h-8 w-8 object-contain" />
+            {guildDot && <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-black bg-rose-500" aria-hidden />}
           </span>
-          Guilds · coming soon
+          Guild · chat
         </button>
         {(sessionKind === "anon" || true) && (
           <Link href={sessionKind === "anon" ? "/auth/login?next=/play" : "/economy"} className={row}>

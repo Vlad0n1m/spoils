@@ -24,8 +24,8 @@ export interface PartyValue {
   /** null until the first answer (and always for guests and signed-out viewers). */
   state: PartyStateDto | null;
   reload: () => Promise<void>;
-  /** POST /api/{friends|party}/<action>; refreshes the state afterwards. */
-  act: (scope: "friends" | "party", action: string, body?: Record<string, unknown>) => Promise<ActResult>;
+  /** POST /api/{friends|party|guild}/<action>; refreshes the state afterwards. */
+  act: (scope: "friends" | "party" | "guild", action: string, body?: Record<string, unknown>) => Promise<ActResult>;
   /** Bumped after every successful action (the Friends panel reloads its list on it). */
   version: number;
 }
@@ -44,6 +44,8 @@ export function PartyProvider({ active, children }: { active: boolean; children:
   const seq = useRef(0);
   const prevInvites = useRef<PartyStateDto["invites"] | null>(null);
   const prevRequests = useRef<number | null>(null);
+  const prevAsks = useRef<string[] | null>(null);
+  const prevGuildInvites = useRef<number | null>(null);
   const userKey = registered ? (user?.id ?? null) : null;
 
   const reload = useCallback(async () => {
@@ -67,8 +69,19 @@ export function PartyProvider({ active, children }: { active: boolean; children:
       } else if (moreRequests(prevRequests.current, body.requests)) {
         toast("New friend request");
       }
+      // "Ask to join" (leader) and guild invites (docs/GUILDS.md): one toast per new one.
+      const asks = (body.party?.isLeader ? (body.party.requests ?? []) : []).map((a) => a.nickname);
+      const newAsk = prevAsks.current === null ? undefined : asks.find((n) => !prevAsks.current!.includes(n));
+      if (!fresh[0] && newAsk) {
+        toast(`${newAsk} asks to join your party`);
+        playUi("coin");
+      } else if (!fresh[0] && moreRequests(prevGuildInvites.current, body.guild?.invites ?? 0)) {
+        toast("You're invited to a guild");
+      }
       prevInvites.current = body.invites;
       prevRequests.current = body.requests;
+      prevAsks.current = asks;
+      prevGuildInvites.current = body.guild?.invites ?? 0;
       setState(body);
     } catch {
       // Keep the last state on a network blip; the next poll tries again.
@@ -80,6 +93,8 @@ export function PartyProvider({ active, children }: { active: boolean; children:
     setState(null);
     prevInvites.current = null;
     prevRequests.current = null;
+    prevAsks.current = null;
+    prevGuildInvites.current = null;
   }, [userKey]);
 
   const pollMs = state?.pollMs ?? PARTY.IDLE_POLL_MS;
@@ -92,7 +107,7 @@ export function PartyProvider({ active, children }: { active: boolean; children:
   }, [userKey, active, visible, inParty, pollMs, reload]);
 
   const act = useCallback(
-    async (scope: "friends" | "party", action: string, body: Record<string, unknown> = {}): Promise<ActResult> => {
+    async (scope: "friends" | "party" | "guild", action: string, body: Record<string, unknown> = {}): Promise<ActResult> => {
       let status = 0;
       let json: unknown = null;
       try {

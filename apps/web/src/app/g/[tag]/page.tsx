@@ -1,0 +1,105 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { GUILD, parseGuildTag, type GuildJoinMode } from "@extract/shared";
+import { TopBar } from "@/components/top-bar";
+import { db } from "@/db/client";
+import { publicGuild } from "@/lib/guild/guild";
+import type { GuildPublicDto } from "@/lib/guild/types";
+import { BRAND } from "@/lib/brand";
+
+export const dynamic = "force-dynamic";
+
+const MODE: Record<GuildJoinMode, { label: string; cta: string; hint: string }> = {
+  open: { label: "Open", cta: "Join", hint: "Anyone can join right away." },
+  request: { label: "By request", cta: "Request to join", hint: "Send a request; an officer lets you in." },
+  invite: { label: "Invite only", cta: "Play SPOILS", hint: "Ask an officer of this guild for an invite." },
+};
+
+async function load(raw: string): Promise<GuildPublicDto | null> {
+  const tag = parseGuildTag(decodeURIComponent(raw));
+  if (!tag) return null;
+  try {
+    return await publicGuild(db, tag);
+  } catch (e) {
+    console.error("[g] guild failed", e);
+    return null;
+  }
+}
+
+export async function generateMetadata({ params }: { params: Promise<{ tag: string }> }): Promise<Metadata> {
+  const g = await load((await params).tag);
+  if (!g) return { title: `Guild not found — ${BRAND.name}`, robots: { index: false } };
+  const description = `[${g.tag}] ${g.name}: ${g.members}/${g.maxMembers} raiders. ${g.description || `Join the guild in ${BRAND.name}, the free PvP extraction shooter.`}`;
+  return {
+    title: `[${g.tag}] ${g.name} — ${BRAND.name} guild`,
+    description,
+    alternates: { canonical: `/g/${g.tag}` },
+    openGraph: { title: `[${g.tag}] ${g.name} — ${BRAND.name} guild`, description },
+    twitter: { card: "summary", title: `[${g.tag}] ${g.name}`, description },
+  };
+}
+
+/**
+ * Public guild invite page /g/<TAG> (docs/GUILDS.md "Ссылка-приглашение", for Telegram / Discord /
+ * X): name, tag, members N/20, description; Join / Request leads to /play?guild=<TAG>, which opens
+ * the lobby's Guild panel on this guild (sign-in / register first when needed). Server-rendered.
+ */
+export default async function GuildPage({ params }: { params: Promise<{ tag: string }> }) {
+  const g = await load((await params).tag);
+  const play = g ? `/play?guild=${g.tag}` : "/play";
+  return (
+    <div className="min-h-[100dvh] bg-[#0b0f14] text-white">
+      <TopBar />
+      <main className="mx-auto flex w-full max-w-2xl flex-col px-4 py-10 md:py-16">
+        {!g ? (
+          <div className="toon-panel bg-[#161b28]/95 p-8 text-center">
+            <h1 className="toon-text text-3xl tracking-wide text-zooa-lime">Guild not found</h1>
+            <p className="font-body mt-3 text-white/75">No guild has this tag right now. It may have been disbanded.</p>
+            <Link href="/play" className="toon-btn mt-6 inline-flex min-h-12 px-6 text-lg">
+              <span className="optical-center">Play {BRAND.name}</span>
+            </Link>
+          </div>
+        ) : (
+          <div className="toon-panel bg-[#161b28]/95 p-6 md:p-8">
+            <p className="text-xs uppercase tracking-[0.25em] text-white/60">{BRAND.name} guild</p>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/lobby/menu_guilds.png" alt="" className="h-16 w-16 object-contain" draggable={false} />
+              <span className="font-body rounded-xl border-[3px] border-black bg-zooa-lime px-2 py-0.5 text-2xl font-black tracking-wider text-black">
+                [{g.tag}]
+              </span>
+              <h1 className="toon-text min-w-0 break-words text-3xl tracking-wide text-white md:text-4xl">{g.name}</h1>
+            </div>
+            <dl className="font-body mt-5 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+              <div className="rounded-xl bg-white/[0.05] p-3">
+                <dt className="text-xs leading-normal text-white/60">Members</dt>
+                <dd className="mt-1 text-xl font-bold leading-tight tabular-nums">
+                  {g.members}/{g.maxMembers || GUILD.MAX_MEMBERS}
+                </dd>
+              </div>
+              <div className="rounded-xl bg-white/[0.05] p-3">
+                <dt className="text-xs leading-normal text-white/60">Joining</dt>
+                <dd className="mt-1 text-xl font-bold leading-tight">{MODE[g.joinMode].label}</dd>
+              </div>
+              {g.leader && (
+                <div className="rounded-xl bg-white/[0.05] p-3">
+                  <dt className="text-xs leading-normal text-white/60">Leader</dt>
+                  <dd className="mt-1 truncate text-xl font-bold leading-tight">{g.leader}</dd>
+                </div>
+              )}
+            </dl>
+            {g.description && <p className="font-body mt-5 whitespace-pre-line break-words text-base leading-relaxed text-white/85">{g.description}</p>}
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <Link href={play} className="toon-btn inline-flex min-h-12 px-6 text-lg">
+                <span className="optical-center">{g.members >= g.maxMembers && g.joinMode !== "invite" ? "Play SPOILS" : MODE[g.joinMode].cta}</span>
+              </Link>
+              <p className="font-body text-sm text-white/70">
+                {g.members >= g.maxMembers ? "The guild is full right now." : MODE[g.joinMode].hint} Free to play in the browser.
+              </p>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

@@ -15,7 +15,9 @@ const BTN =
  * Floating party prompts above PLAY (over panels too, so a member reading the leaderboard still
  * sees them): "Rook dropped into Map #N — PLAY to join them" (the party's drop, started by whichever
  * member pressed PLAY first) with the drop's countdown while PLAY could join, and the
- * newest party invite with Join / Decline. × hides a prompt (the invite stays in Friends · Party).
+ * newest party invite with Join / Decline, and for the leader the newest "Ask to join" from a
+ * guildmate or friend (docs/GUILDS.md) with Accept / Decline: one tap lets them in. × hides a prompt
+ * (the invite and the request stay in Friends · Party).
  * Members with "Follow leader" on drop in by themselves (PlayController), so they see no drop prompt.
  */
 export function PartyPrompts({ hidden }: { hidden: boolean }) {
@@ -25,17 +27,27 @@ export function PartyPrompts({ hidden }: { hidden: boolean }) {
   const now = useNow();
   const [dismissedDrop, setDismissedDrop] = useState<string | null>(null);
   const [dismissedInvite, setDismissedInvite] = useState<string | null>(null);
+  const [dismissedAsk, setDismissedAsk] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (!registered || hidden || !party) return null;
 
   const playKind = state.kind === "error" ? state.base.kind : state.kind;
   const drop = party.party?.follow ? null : dropPrompt({ drop: party.drop, playKind, now, dismissed: dismissedDrop });
   const invite = party.invites.find((i) => `${i.partyId}:${i.expiresAt}` !== dismissedInvite && i.expiresAt > now) ?? null;
-  if (!drop && !invite) return null;
+  const asks = party.party?.isLeader ? (party.party.requests ?? []) : [];
+  const ask = asks.find((a) => `${a.nickname}:${a.expiresAt}` !== dismissedAsk && a.expiresAt > now) ?? null;
+  if (!drop && !invite && !ask) return null;
 
   const answer = async (action: "accept" | "decline", partyId: string) => {
     setBusy(true);
     const r = await act("party", action, { partyId });
+    setBusy(false);
+    toast(r.message);
+    playUi(r.ok ? "click" : "error");
+  };
+  const answerAsk = async (action: "admit" | "deny", nickname: string) => {
+    setBusy(true);
+    const r = await act("party", action, { nickname });
     setBusy(false);
     toast(r.message);
     playUi(r.ok ? "click" : "error");
@@ -97,6 +109,35 @@ export function PartyPrompts({ hidden }: { hidden: boolean }) {
               onClick={() => setDismissedInvite(`${invite.partyId}:${invite.expiresAt}`)}
               className={`${BTN} w-11 bg-[#1d2333] px-0 text-white`}
               aria-label="Hide the invite"
+            >
+              ✕
+            </button>
+          </span>
+        </section>
+      )}
+      {ask && !drop && !invite && (
+        <section
+          aria-label="Request to join your party"
+          className="toon-panel pointer-events-auto flex w-full max-w-md flex-wrap items-center gap-2 lg:max-w-lg bg-[#121722] p-2.5 pl-4 animate-pop-in motion-reduce:animate-none"
+        >
+          <p className="font-body min-w-0 flex-1 text-sm leading-snug text-white">
+            <b className="font-display text-base tracking-wide text-zooa-lime">{ask.nickname}</b> asks to join your party
+            <span className="block text-xs lg:text-[0.8125rem] tabular-nums text-white/75">
+              {party.party?.members.length ?? 1}/{PARTY.MAX_SIZE} · expires in {fmtClockS(secondsLeft(ask.expiresAt, now))}
+            </span>
+          </p>
+          <span className="flex gap-1.5">
+            <button type="button" disabled={busy} onClick={() => void answerAsk("admit", ask.nickname)} className={`${BTN} bg-zooa-lime text-black`}>
+              Accept
+            </button>
+            <button type="button" disabled={busy} onClick={() => void answerAsk("deny", ask.nickname)} className={`${BTN} bg-white text-black`}>
+              Decline
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedAsk(`${ask.nickname}:${ask.expiresAt}`)}
+              className={`${BTN} w-11 bg-[#1d2333] px-0 text-white`}
+              aria-label="Hide the request"
             >
               ✕
             </button>
