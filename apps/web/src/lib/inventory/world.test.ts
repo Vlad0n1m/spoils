@@ -95,11 +95,15 @@ async function relock(p: { userId: string; rifle: string; armor: string; bp: str
 }
 
 /** Extract with the entry's own gear (snapshot uniques), nothing else. */
-async function extractAll(e: EntryRequest, uids: Array<{ uid: string; def: string; rarity: number; dur: number }>) {
+async function extractAll(
+  e: EntryRequest,
+  uids: Array<{ uid: string; def: string; rarity: number; dur: number }>,
+  opt: { exit?: "extract" | "dead"; firstRaid?: number } = {},
+) {
   const r = await applyExit(db, {
     matchId: e.matchId,
     userId: e.userId,
-    exit: "extract",
+    exit: opt.exit ?? "extract",
     atMs: e.atMs + 600_000,
     kills: 0,
     level: 1,
@@ -109,6 +113,7 @@ async function extractAll(e: EntryRequest, uids: Array<{ uid: string; def: strin
     stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 0 },
     entryId: e.entryId,
     enteredAtMs: e.atMs,
+    ...(opt.firstRaid !== undefined ? { firstRaid: opt.firstRaid } : {}),
   });
   assert.equal(r.status, "applied");
 }
@@ -200,28 +205,28 @@ describe("raids/enter", () => {
     assert.equal((await enterRaid(db, entryReq(next.matchId, u))).status, "accepted");
   });
 
-  test("first raid is decided at admission: only the user's first entry ever (account or guest), whatever the tickets said; a voided entry does not count", async () => {
+  test("first raid is due until the chain is completed (account or guest): old raids and deaths on it do not count, an extract on it does", async () => {
     const s = shardReq();
     await openShard(db, s);
     for (const u of [await makeUser(db), randomUUID()]) {
-      // Two tickets taken before the first admission: two entry ids for one newcomer.
-      const [t1, t2] = [entryReq(s.matchId, u), entryReq(s.matchId, u)];
-      const r1 = await enterRaid(db, t1);
-      assert.equal(r1.firstRaid, true, "the first admission");
-      assert.equal((await enterRaid(db, t1)).firstRaid, true, "a replay keeps it");
-      await extractAll(t1, []);
-      const r2 = await enterRaid(db, t2);
-      assert.equal(r2.status, "accepted");
-      assert.equal(r2.firstRaid, undefined, "the second ticket's entry is no first raid");
+      // A raid before the chain shipped (no firstRaid in its report) leaves it due.
+      const old = entryReq(s.matchId, u);
+      assert.equal((await enterRaid(db, old)).firstRaid, true, "an account with old raids still gets it");
+      await extractAll(old, []);
+      // Died on the chain: still due.
+      const died = entryReq(s.matchId, u);
+      const r1 = await enterRaid(db, died);
+      assert.equal(r1.firstRaid, true);
+      assert.equal((await enterRaid(db, died)).firstRaid, true, "a replay keeps it");
+      await extractAll(died, [], { exit: "dead", firstRaid: 1 });
+      // Extracted on the chain: done.
+      const done = entryReq(s.matchId, u);
+      assert.equal((await enterRaid(db, done)).firstRaid, true);
+      await extractAll(done, [], { firstRaid: 4 });
+      const after = await enterRaid(db, entryReq(s.matchId, u));
+      assert.equal(after.status, "accepted");
+      assert.equal(after.firstRaid, undefined, "the chain is completed");
     }
-    // An entry of a voided shard never happened: the next one is still the first raid.
-    const v = shardReq({ shard: 1, roomId: "room2" });
-    await openShard(db, v);
-    const g = randomUUID();
-    const ev = entryReq(v.matchId, g);
-    assert.equal((await enterRaid(db, ev)).firstRaid, true);
-    await db.update(raidEntries).set({ status: "voided" }).where(eq(raidEntries.entryId, ev.entryId));
-    assert.equal((await enterRaid(db, entryReq(s.matchId, g))).firstRaid, true);
   });
 
   test("delta release (D17): re-entering with the same gear releases nothing more this cycle; tier match", async () => {

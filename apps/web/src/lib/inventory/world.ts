@@ -131,6 +131,19 @@ function rejected(reason: EntryRejectReason, autosellMult: number): EntryRespons
 }
 
 /**
+ * FTUE (Vlad 13.10): the first-raid quest chain (game-server first-raid.ts) is due for every account
+ * or guest id that has not completed it — not only a first raid ever, so accounts from before the
+ * chain shipped (11.10) and anyone who died or quit on it get it on their next raid. Complete = an
+ * extract whose report ran the chain (PlayerExitReport.firstRaid is set only on chain entries; a
+ * guest's completed extract carried into an account counts for that account). A boolean SQL
+ * expression; one active entry per user keeps two admissions from running it at once.
+ */
+export function ftueDueSql(userId: string) {
+  return sql`not exists (select 1 from raid_exits x
+                         where x.user_id = ${userId} and x.exit = 'extract' and x.report ? 'firstRaid')`;
+}
+
+/**
  * POST /api/raids/enter (spec §4.2, D5/D6/D17/D19): admits one entry, in one transaction with
  * `lock_timeout = 2s`.
  * 1. Replay: a stored response for entry_id is returned unchanged (a lost reply heals itself).
@@ -144,10 +157,9 @@ function rejected(reason: EntryRejectReason, autosellMult: number): EntryRespons
  *    registered users get releaseForEntry (D17).
  * 7. Live, event boss alive, bag not filled: fillBossBag (D19) → boss_bag_filled.
  * 8. raids.pool_released / risk_units and the entry's released / response are written.
- * `firstRaid` (the first-raid quest chain, game-server first-raid.ts): this is the user's first raid
- * ever, decided here after the entry row (one active entry per user serializes admissions): no exit
- * and no other entry that was not voided. The ticket's `tutorial` is only the lobby's guess when it
- * was issued, so several tickets taken before the first admission still give one first raid.
+ * `firstRaid` (the first-raid quest chain, game-server first-raid.ts): the user has not completed the
+ * chain yet (ftueDueSql), decided here at admission. The ticket's `tutorial` is only the lobby's guess
+ * when it was issued.
  */
 export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Promise<EntryResponse> {
   return db.transaction(async (tx) => {
@@ -210,10 +222,7 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
       riskUnits = acc.riskUnits;
       maxTier = acc.maxTier;
     }
-    const fr = await tx.execute<{ first: boolean }>(sql`
-      select not exists (select 1 from raid_exits x where x.user_id = ${req.userId})
-        and not exists (select 1 from raid_entries e
-                        where e.user_id = ${req.userId} and e.entry_id <> ${req.entryId} and e.status <> 'voided') as first`);
+    const fr = await tx.execute<{ first: boolean }>(sql`select ${ftueDueSql(req.userId)} as first`);
     const firstRaid = fr.rows[0]?.first === true;
     const freeKit = !snapshot || !snapshot.entries.some((e) => !!e.uid);
     await tx

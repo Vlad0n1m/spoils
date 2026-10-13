@@ -1,8 +1,9 @@
 /**
  * FIRST RAID (alpha, Vlad 11.10, after the FTUE audit: 52 % of first raids died in ~77 s next to the
- * tutorial spawn's marauder post, 30 % closed the game before the extract opened). A player's first
- * raid ever — an account with no settled exit, a guest id with no raid entry (JoinTicket.tutorial,
- * signed by the web) — is a guided quest chain instead of a special spawn next to a marauder:
+ * tutorial spawn's marauder post, 30 % closed the game before the extract opened). Every raid of a
+ * player who has not completed the chain yet (Vlad 13.10: older accounts too; complete = an extract on
+ * it; JoinTicket.tutorial, signed by the web, ftueDueSql) is a guided quest chain instead of a special
+ * spawn next to a marauder:
  *
  *   crate     loot the personal starter crate right in front of the spawn (a blue rifle, light ammo,
  *             bandages);

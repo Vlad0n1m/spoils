@@ -21,6 +21,7 @@ import type { Db } from "../inventory/db";
 import { MAX_LOADOUT_ENTRIES, getDraft, lockLoadout, saveDraft, unlockLoadout } from "../inventory/loadout";
 import { RAID_USER_VOID_GRACE_MS, voidStaleForUser } from "../inventory/raids";
 import { getStash } from "../inventory/stash";
+import { ftueDueSql } from "../inventory/world";
 import { isGuestPlayEnabled } from "../guest-play";
 import { signJoinTicket } from "../join-ticket";
 import { claimPartyDrop, partyJoinPlan, type PartyJoinPlan } from "../social/party";
@@ -317,25 +318,21 @@ export async function worldJoin(
 
 /**
  * Alpha extras of a join (signed into the ticket):
- * - `tutorial` (the first-raid quest chain, game-server first-raid.ts) for a player's first raid ever:
- *   an account with no settled exit, a guest id with no exit and no earlier raid entry (a voided one
- *   does not count: that raid never happened). Party members too: in a drop the game server lands
+ * - `tutorial` (the first-raid quest chain, game-server first-raid.ts) until the player has completed
+ *   it (ftueDueSql: accounts and guest ids alike). Party members too: in a drop the game server lands
  *   them with the party and still runs their chain. Only the guess at issue time: raids/enter decides
- *   again at admission (EntryResponse.firstRaid), so tickets taken before the first admission give
- *   one first raid, not one each.
+ *   again at admission (EntryResponse.firstRaid).
  * - the equipped skin of an account that owns it (pass_unlocks).
  */
 async function alphaJoinExtras(db: Db, c: Exclude<Caller, { kind: "anon" }>): Promise<{ tutorial?: boolean; skin?: string }> {
   if (c.kind === "guest") {
-    const g = await db.execute<{ first: boolean }>(sql`
-      select not exists (select 1 from raid_exits x where x.user_id = ${c.userId})
-        and not exists (select 1 from raid_entries e where e.user_id = ${c.userId} and e.status <> 'voided') as first`);
+    const g = await db.execute<{ first: boolean }>(sql`select ${ftueDueSql(c.userId)} as first`);
     return g.rows[0]?.first ? { tutorial: true } : {};
   }
   const r = await db.execute<{ skin: string | null; owned: boolean; first: boolean }>(sql`
     select u.skin,
       exists (select 1 from pass_unlocks p where p.user_id = u.id and p.reward_id = u.skin) as owned,
-      not exists (select 1 from raid_exits x where x.user_id = u.id) as first
+      ${ftueDueSql(c.userId)} as first
     from users u where u.id = ${c.userId}`);
   const row = r.rows[0];
   if (!row) return {};

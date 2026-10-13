@@ -120,6 +120,8 @@ async function addExit(v: {
   at?: Date;
   entryId?: string;
   kills?: number;
+  /** PlayerExitReport.firstRaid: the entry ran the first-raid quest chain. */
+  firstRaid?: number;
 }) {
   const entryId = v.entryId ?? randomUUID();
   await db.insert(raidExits).values({
@@ -127,7 +129,7 @@ async function addExit(v: {
     matchId: v.matchId,
     userId: v.userId,
     exit: v.exit,
-    report: report(v.matchId, v.userId, v.exit, v.kills ?? 0),
+    report: { ...report(v.matchId, v.userId, v.exit, v.kills ?? 0), ...(v.firstRaid !== undefined ? { firstRaid: v.firstRaid } : {}) },
     guest: v.guest ?? false,
     cycleId: v.cycleId,
     npcKills: v.npcKills ?? 0,
@@ -270,7 +272,7 @@ describe("worldJoin", () => {
     }
   });
 
-  test("first raid: the signed tutorial flag for an account without a settled exit and a guest without a raid entry", async () => {
+  test("first raid: the signed tutorial flag until the chain is completed (account or guest id)", async () => {
     const s = shardReq();
     await openShard(db, s);
     const u = await user();
@@ -279,10 +281,17 @@ describe("worldJoin", () => {
     if (!first.ok) return;
     assert.equal(first.body.ticket.tutorial, true);
     assert.ok(sigOk(first.body.ticket), "signed with the flag");
-    await addExit({ matchId: randomUUID(), cycleId: C - 3, userId: u.userId, exit: "dead" });
-    const again = await worldJoin(db, u, undefined, OPEN_NOW);
-    assert.ok(again.ok);
-    if (again.ok) assert.equal(again.body.ticket.tutorial, undefined, "a settled exit: not the first raid any more");
+    const flagOf = async (c: Caller) => {
+      const r = await worldJoin(db, c, undefined, OPEN_NOW);
+      assert.ok(r.ok, JSON.stringify(r));
+      return r.ok ? r.body.ticket.tutorial : "failed";
+    };
+    await addExit({ matchId: randomUUID(), cycleId: C - 3, userId: u.userId, exit: "extract" });
+    assert.equal(await flagOf(u), true, "an old raid without the chain: still due");
+    await addExit({ matchId: randomUUID(), cycleId: C - 3, userId: u.userId, exit: "dead", firstRaid: 2 });
+    assert.equal(await flagOf(u), true, "died on the chain: still due");
+    await addExit({ matchId: randomUUID(), cycleId: C - 3, userId: u.userId, exit: "extract", firstRaid: 4 });
+    assert.equal(await flagOf(u), undefined, "extracted on the chain: completed");
 
     const g: Caller = { kind: "guest", userId: randomUUID(), nickname: "Newby" };
     const prev = process.env.GUEST_PLAY_ENABLED;
@@ -294,10 +303,10 @@ describe("worldJoin", () => {
         return r.ok ? r.body.ticket.tutorial : "failed";
       };
       assert.equal(await flag(), true, "a fresh guest id");
-      await addEntry({ matchId: randomUUID(), cycleId: C - 3, userId: g.userId, status: "voided" });
-      assert.equal(await flag(), true, "a voided entry never happened");
-      await addEntry({ matchId: randomUUID(), cycleId: C - 3, userId: g.userId, status: "exited" });
-      assert.equal(await flag(), undefined, "one raid played");
+      await addExit({ matchId: randomUUID(), cycleId: C - 3, userId: g.userId, exit: "mia", guest: true, firstRaid: 0 });
+      assert.equal(await flag(), true, "quit on the chain: still due");
+      await addExit({ matchId: randomUUID(), cycleId: C - 3, userId: g.userId, exit: "extract", guest: true, firstRaid: 4 });
+      assert.equal(await flag(), undefined, "completed");
     } finally {
       if (prev === undefined) delete process.env.GUEST_PLAY_ENABLED;
       else process.env.GUEST_PLAY_ENABLED = prev;
