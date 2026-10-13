@@ -251,7 +251,7 @@ export function BuySpoils() {
         <button
           type="button"
           onClick={() => void buy()}
-          disabled={!linked || lamports === null || !quote || busy !== null}
+          disabled={!linked || !wallet || lamports === null || !quote || busy !== null}
           className="toon-btn min-h-11 px-4 text-base"
         >
           <span className="optical-center">{busyText ?? (lamports !== null ? `Buy with ${amount} SOL` : "Buy SPOILS")}</span>
