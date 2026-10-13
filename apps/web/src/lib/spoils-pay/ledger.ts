@@ -557,7 +557,7 @@ export async function confirmWalletPayment(
   }
 
   // An already paid intent answers its state for its own signature without another RPC call.
-  if (it.status !== "pending" && it.last_signature === signature) {
+  if ((it.status === "granted" || it.status === "refund_owed") && it.last_signature === signature) {
     return { status: it.status === "granted" ? "granted" : it.status === "refund_owed" ? "refund_owed" : "paid", intent: toIntentDto(it), signature };
   }
 
