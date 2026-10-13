@@ -9,7 +9,7 @@
  * counted as such.
  */
 
-import { BOSSES, BOSS_KINDS, NPC_ROLE, NPC_TAG, type BossKind } from "@extract/shared";
+import { BOSSES, BOSS_KINDS, NPC_ROLE, NPC_TAG, taggedName, type BossKind } from "@extract/shared";
 
 export type NpcLocale = "en" | "ru";
 export type NpcRoleName = "boss" | "guard" | "marauder";
@@ -145,7 +145,7 @@ export interface FeedName {
  * by the local player is a personal row ("You ✕ Marauder": only the killer receives it).
  */
 export function killFeedNames(
-  e: { killer: string; victim: string; killerRole?: number; victimRole?: number },
+  e: { killer: string; victim: string; killerRole?: number; victimRole?: number; killerTag?: string; victimTag?: string },
   selfNickname: string,
   locale: NpcLocale = npcLocale(),
 ): { killer: FeedName | null; victim: FeedName; personal: boolean } {
@@ -153,9 +153,10 @@ export function killFeedNames(
   const vr = npcRoleName(e.victimRole);
   const personal = !kr && !!e.killer && e.killer === selfNickname && (vr === "marauder" || vr === "guard");
   const killer: FeedName | null = e.killer
-    ? { name: personal ? NPC_LABELS[locale].you : kr ? npcDisplayName(kr, bossKindOfLabel(e.killer), e.killer, locale) : e.killer, npc: kr }
+    ? { name: personal ? NPC_LABELS[locale].you : kr ? npcDisplayName(kr, bossKindOfLabel(e.killer), e.killer, locale) : taggedName(e.killer, e.killerTag), npc: kr }
     : null;
-  const victim: FeedName = { name: vr ? npcDisplayName(vr, bossKindOfLabel(e.victim), e.victim, locale) : e.victim, npc: vr };
+  // Humans with a guild read "[TAG] Nick" (docs/GUILDS.md); NPCs never carry a tag.
+  const victim: FeedName = { name: vr ? npcDisplayName(vr, bossKindOfLabel(e.victim), e.victim, locale) : taggedName(e.victim, e.victimTag), npc: vr };
   return { killer, victim, personal };
 }
 

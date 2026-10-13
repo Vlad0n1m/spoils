@@ -77,6 +77,14 @@ describe("npc roles and names", () => {
 });
 
 describe("kill feed", () => {
+  it("humans with a guild read \"[TAG] Nick\" (docs/GUILDS.md); NPCs never carry a tag", () => {
+    const n = killFeedNames({ killer: "Vlad", victim: "Rook", killerTag: "SPL", victimTag: "AB" }, "Other", "en");
+    assert.deepEqual(n.killer, { name: "[SPL] Vlad", npc: null });
+    assert.deepEqual(n.victim, { name: "[AB] Rook", npc: null });
+    const m = killFeedNames({ killer: "Marauder", victim: "Rook", killerRole: NPC_ROLE.MARAUDER, killerTag: "XX" }, "Other", "en");
+    assert.deepEqual(m.killer, { name: "Marauder", npc: "marauder" });
+  });
+
   it("a marauder kill by me is a personal row", () => {
     const n = killFeedNames({ killer: "Vlad", victim: "Marauder", killerRole: 0, victimRole: NPC_ROLE.MARAUDER }, "Vlad", "en");
     assert.equal(n.personal, true);

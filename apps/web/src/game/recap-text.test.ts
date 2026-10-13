@@ -31,6 +31,7 @@ const base: DeathRecap = {
 describe("recap text", () => {
   it("names the killer, the weapon with rarity and the distance", () => {
     assert.equal(recapKillerName(base), "Viper");
+    assert.equal(recapKillerName({ ...base, killer: { ...base.killer, tag: "SPL" } }), "[SPL] Viper", "the guild tag");
     assert.match(recapKillerSub(base), /\(epic\) · 34 m$/);
     assert.equal(recapKillerHp(base), "37 / 100 HP left");
     assert.deepEqual(recapBadges(base), ["In a squad"]);

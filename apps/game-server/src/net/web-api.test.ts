@@ -358,6 +358,8 @@ test("enterRaid: a busy web (503) is retried with the same entryId; the reply is
   // The first raid only on an explicit true.
   assert.equal(parseEntryResponse({ ...reply, firstRaid: true }, req)?.firstRaid, true);
   assert.equal(parseEntryResponse({ ...reply, firstRaid: "yes" }, req)?.firstRaid, undefined);
+  assert.equal(parseEntryResponse({ ...reply, guild: "SPL" }, req)?.guild, "SPL");
+  assert.equal(parseEntryResponse({ ...reply, guild: "<script>" }, req)?.guild, undefined, "a malformed tag is dropped");
   assert.deepEqual(parseEntryResponse({ status: "rejected", reason: "entry_limit", level: 2 }, req), {
     status: "rejected", reason: "entry_limit", snapshot: null, level: 2, guest: false, pool: [], bossFill: [], autosellMult: 1,
   });

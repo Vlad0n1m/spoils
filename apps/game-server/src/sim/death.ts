@@ -109,6 +109,9 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
       weapon,
       killerRole: by?.pub.role ?? NPC_ROLE.NONE,
       victimRole: p.role,
+      // Guild tags (docs/GUILDS.md): the feed shows "[TAG] Nick" for humans with a guild.
+      ...(by && !by.isNpc && by.pub.guild ? { killerTag: by.pub.guild } : {}),
+      ...(!rt.isNpc && p.guild ? { victimTag: p.guild } : {}),
     },
   });
   emitSound(m, rt, SoundKind.death, p.x, p.y);

@@ -83,6 +83,9 @@ export interface KillFeedEntry {
    */
   killerRole?: number;
   victimRole?: number;
+  /** Guild tags of human killer / victim (KillMsg.killerTag / victimTag): shown as "[TAG] Nick". */
+  killerTag?: string;
+  victimTag?: string;
   /** Match clock when it happened. */
   atMs: number;
 }

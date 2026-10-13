@@ -99,6 +99,8 @@ export interface EntryInit {
   tutorial?: boolean;
   /** Equipped skin id (JoinTicket.skin) → Player.skin. */
   skin?: string;
+  /** Guild tag (EntryResponse.guild) → Player.guild: "[TAG] Nick" over the head, in the kill feed. */
+  guild?: string;
 }
 
 /**

@@ -61,6 +61,8 @@ function fitWidth(s: Sprite, w: number) {
 }
 
 const LABEL_FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
+/** Guild tag of a guildmate outside your party (docs/GUILDS.md): green; they are still hostile. */
+export const GUILDMATE_TAG_COLOR = 0x4ade80;
 
 /* ---------------------------------------------------------------------------- icon cache */
 
@@ -210,6 +212,9 @@ export class PlayerView {
   private readonly backpack = new Sprite(Texture.EMPTY);
   private readonly label = new Container();
   private readonly name: Text;
+  /** "[TAG]" left of the name (setGuild), created on first use. */
+  private tagText: Text | null = null;
+  private tagKey = "";
   private readonly bars = new Graphics();
   /** Above the head: heal / loot status; around the feet: extract ring. */
   private readonly status = new Graphics(statusContexts().heal);
@@ -320,6 +325,7 @@ export class PlayerView {
     this.sessionId = sessionId;
     this.setRole(0, nickname);
     this.setNickname(nickname);
+    this.setGuild("", false);
     this.buffer.clear();
     this.barsKey = "";
     this.kickAt = this.hitAt = this.barsHitAt = this.chipAt = Number.NEGATIVE_INFINITY;
@@ -367,6 +373,34 @@ export class PlayerView {
     // NPCs show their role tag (setRole) instead of the raw nickname.
     if (this.role) return;
     if (this.name.text !== nick) this.name.text = nick;
+  }
+
+  /**
+   * Player.guild (docs/GUILDS.md): "[TAG]" just left of the name; green (GUILDMATE_TAG_COLOR) for a
+   * guildmate outside your party, the name's own colour otherwise. Humans only. Cheap when unchanged.
+   */
+  setGuild(tag: string, guildmate: boolean) {
+    const key = this.role || !tag ? "" : `${tag}|${guildmate ? 1 : 0}|${this.name.text}|${this.colorKey}`;
+    if (key === this.tagKey) return;
+    this.tagKey = key;
+    if (!key) {
+      if (this.tagText) this.tagText.visible = false;
+      return;
+    }
+    if (!this.tagText) {
+      this.tagText = new Text({
+        text: "",
+        style: { fontFamily: LABEL_FONT, fontSize: 12, fontWeight: "800", fill: 0xffffff, stroke: { color: 0x111111, width: 3 } },
+        resolution: 2,
+      });
+      this.tagText.anchor.set(1, 1);
+      this.label.addChild(this.tagText);
+    }
+    const t = this.tagText;
+    t.text = `[${tag}]`;
+    t.style.fill = guildmate ? GUILDMATE_TAG_COLOR : this.name.style.fill;
+    t.position.set(this.name.x - this.name.width / 2 - 3, this.name.y);
+    t.visible = true;
   }
 
   /**

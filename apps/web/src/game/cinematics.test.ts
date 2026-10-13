@@ -141,6 +141,7 @@ describe("cards", () => {
   it("kill card names the killer, the gun and the distance", () => {
     assert.deepEqual(killCard({ killer: "Vlad", weapon: "rifle" }, 34 * PX_PER_METER), { kicker: "KILLED BY", name: "Vlad", sub: "Assault rifle · 34 m" });
     assert.deepEqual(killCard({ killer: "Vlad", weapon: "" }, null), { kicker: "KILLED BY", name: "Vlad", sub: "" });
+    assert.equal(killCard({ killer: "Vlad", weapon: "", killerTag: "SPL" }, null).name, "[SPL] Vlad", "the killer's guild tag");
     // A human killer never gets the zone line, even when one is passed.
     assert.equal(killCard({ killer: "Vlad", weapon: "" }, null, "Grain Elevator").sub, "");
     assert.deepEqual(killCard({ killer: "", weapon: "" }, null).kicker, "YOU DIED");
