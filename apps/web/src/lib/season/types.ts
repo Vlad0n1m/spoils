@@ -2,6 +2,7 @@
  * JSON shapes of the season API (GET /api/season, GET /api/season/me, POST /api/season/pass) and the
  * /season page. Players are named by nickname, guilds by tag; ids never leave the server. Times are wall ms.
  */
+import type { SeasonTieStep } from "@extract/shared";
 import type { IntentDto } from "../spoils-pay/ledger";
 
 export interface SeasonInfoDto {
@@ -10,6 +11,8 @@ export interface SeasonInfoDto {
   /** null = no end set (no countdown). */
   endsAt: number | null;
   open: boolean;
+  /** GS §1: the preseason runs (points reset at the hex world launch; PRESEASON_NOTE is shown). */
+  preseason: boolean;
 }
 
 export interface SeasonGuildRowDto {
@@ -21,6 +24,8 @@ export interface SeasonGuildRowDto {
   members: number;
   /** Members holding this season's pass (eligible for prizes). */
   verified: number;
+  /** GS P-15: another guild has the same points; the step that ordered them (SEASON_TIE_LABEL). */
+  tie: SeasonTieStep | null;
 }
 
 export interface SeasonPoolPublicDto {
@@ -40,7 +45,22 @@ export interface SeasonPublicDto {
   leaderboard: SeasonGuildRowDto[];
   /** The signed-in caller's guild (also when outside the top). */
   mine: SeasonGuildRowDto | null;
-  rules: { weeklyCap: number; extract: number; lootCrPerPoint: number; lootMax: number; boss: number; pvp: number; verifiedDaily: number; passUsdCents: number };
+  rules: {
+    weeklyCap: number;
+    extract: number;
+    lootCrPerPoint: number;
+    lootMax: number;
+    boss: number;
+    pvp: number;
+    /** GS P-7: counted kills per killer a UTC day. */
+    pvpKillerDaily: number;
+    /** GS P-7: the victim's guild must be at least this many hours old. */
+    pvpGuildMinHours: number;
+    verifiedDaily: number;
+    /** GS P-8: hours in the guild before a raid earns the verified bonus. */
+    verifiedTenureHours: number;
+    passUsdCents: number;
+  };
 }
 
 export interface SeasonMemberDto {

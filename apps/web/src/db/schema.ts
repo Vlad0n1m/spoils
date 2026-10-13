@@ -674,6 +674,12 @@ export const raidEntries = pgTable(
     response: jsonb("response").$type<EntryResponse>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
+    // --- WP-1 --- (migration 032)
+    /**
+     * GS P-1: the guild of the session — the player's live guild at admission (null: guest or no
+     * guild). Season points of the exit go here only while the player is still in it. Not a FK.
+     */
+    guildId: uuid("guild_id"),
   },
   (t) => ({
     oneActive: uniqueIndex("raid_entries_one_active").on(t.userId).where(sql`status = 'active'`),

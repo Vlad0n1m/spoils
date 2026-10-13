@@ -15,8 +15,10 @@ import { guildSeasonStanding, seasonLeaderboard } from "./points";
 import type { SeasonInfoDto, SeasonMeDto, SeasonPublicDto } from "./types";
 
 export function seasonInfoDto(s: SeasonInfo, now: number): SeasonInfoDto {
-  return { id: s.id, name: s.name, endsAt: s.endsAt, open: seasonOpen(s, now) };
+  return { id: s.id, name: s.name, endsAt: s.endsAt, open: seasonOpen(s, now), preseason: s.preseason };
 }
+
+const HOUR_MS = 3_600_000;
 
 export const SEASON_RULES: SeasonPublicDto["rules"] = {
   weeklyCap: SEASON.WEEKLY_GUILD_CAP,
@@ -25,7 +27,10 @@ export const SEASON_RULES: SeasonPublicDto["rules"] = {
   lootMax: SEASON.LOOT_MAX_POINTS,
   boss: SEASON.BOSS_POINTS,
   pvp: SEASON.PVP_POINTS,
+  pvpKillerDaily: SEASON.PVP_KILLER_DAILY_MAX,
+  pvpGuildMinHours: SEASON.PVP_VICTIM_GUILD_MIN_AGE_MS / HOUR_MS,
   verifiedDaily: SEASON.VERIFIED_DAILY_POINTS,
+  verifiedTenureHours: SEASON.VERIFIED_MIN_TENURE_MS / HOUR_MS,
   passUsdCents: SEASON.PASS_USD_CENTS,
 };
 
