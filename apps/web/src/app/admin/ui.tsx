@@ -285,7 +285,13 @@ export function SeriesBars({
                 </text>
               ) : null}
               {label ? (
-                <text x={cx} y={H - 6} textAnchor="middle" fontSize="10" fill={i === last ? "#CCFF00" : "rgba(255,255,255,0.5)"}>
+                <text
+                  x={i === last && n > 10 ? W - 1 : cx}
+                  y={H - 6}
+                  textAnchor={i === last && n > 10 ? "end" : "middle"}
+                  fontSize="10"
+                  fill={i === last ? "#CCFF00" : "rgba(255,255,255,0.5)"}
+                >
                   {label}
                 </text>
               ) : null}
@@ -297,8 +303,14 @@ export function SeriesBars({
         {series.map((s) => (
           <span key={s.label} className="inline-flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: s.color }} aria-hidden />
-            {s.label}
-            {showTotals ? <span className="tabular-nums text-white/85">: {fmt(s.values.reduce((a, b) => a + b, 0))}</span> : null}
+            <span>
+              {s.label}
+              {showTotals ? (
+                <>
+                  : <span className="tabular-nums text-white/85">{fmt(s.values.reduce((a, b) => a + b, 0))}</span>
+                </>
+              ) : null}
+            </span>
           </span>
         ))}
         {caption ? <span className="text-white/40">{caption}</span> : null}

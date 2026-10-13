@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
 
 const LINKS = [
   { href: "/admin", label: "Обзор" },
@@ -23,8 +24,14 @@ const LINKS = [
  */
 export function AdminNav() {
   const path = usePathname();
+  const ref = useRef<HTMLElement>(null);
+  // On a phone the active tab may sit past the right edge: bring it into view on every navigation.
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [path]);
   return (
     <nav
+      ref={ref}
       aria-label="Разделы админки"
       className="-mx-1 order-last flex w-full min-w-0 snap-x gap-1 overflow-x-auto px-1 pb-1 [scrollbar-width:thin] lg:order-none lg:w-auto lg:flex-1 lg:pb-0"
     >
