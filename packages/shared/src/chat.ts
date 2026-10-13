@@ -1,0 +1,150 @@
+/**
+ * Rules book, chat and the world feed (docs/HEX_WORLD.md §11): channels, limits, the filter numbers,
+ * slow mode, reports and sanctions thresholds, the feed kinds. No free text inside a raid: a raid
+ * gets pings, emotes and the feed ticker only. Transport is a fetch long-poll over Postgres
+ * LISTEN/NOTIFY (no SSE: the iDos frame sends the session as a Bearer header). WP-14 implements it.
+ */
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+export type ChatChannelKind = "global" | "guild" | "party" | "feed";
+export const CHAT_CHANNEL_KINDS: readonly ChatChannelKind[] = ["global", "guild", "party", "feed"];
+
+/** World feed lines (`sys:<world>`). */
+export type FeedKind =
+  | "boss_killed" | "event_announced" | "event_done" | "legendary_extracted" | "base_level" | "season_top3"
+  | "sector_closes" | "server_opened";
+
+export const CHAT = {
+  /**
+   * Channels: key prefix, keep, max chars, min gap between own lines, lines per minute. Global is per
+   * server (one, no language channels), Guild is shared by every server, Feed is written only by W.
+   */
+  CHANNELS: {
+    global: { prefix: "g:", keepMs: 7 * DAY, maxChars: 140, gapMs: 4_000, perMin: 8 },
+    guild: { prefix: "guild:", keepRows: 500, deletedKeepMs: 30 * DAY, maxChars: 200, gapMs: 2_000, perMin: 30 },
+    party: { prefix: "party:", keepMs: DAY, maxChars: 200, gapMs: 1_000, perMin: 30 },
+    feed: { prefix: "sys:", keepMs: 30 * DAY },
+  },
+  /** Feed kinds, their text templates and whether they also go to Global. */
+  FEED: {
+    boss_killed: { text: "{tag} {nick} killed the {boss} on {tile} ({tier})", global: true },
+    event_announced: { text: "{event} on {tile} ({tier}) in {time}", global: false },
+    event_done: { text: "{tag} took the most {units} on {tile}", global: true },
+    legendary_extracted: { text: "{nick} extracted a legendary {item}", global: false },
+    base_level: { text: "{tag} base reached level {level}", global: true },
+    season_top3: { text: "{tag} moved to #{place} in {season}", global: true },
+    sector_closes: { text: "Sector {sector} closes — low population", global: false },
+    server_opened: { text: "Server {server} is open", global: true },
+  } as Readonly<Record<FeedKind, { text: string; global: boolean }>>,
+  /** Feed limits: ≤ 1 line per 10 s per server (same events merged); ≤ 1 system line per 60 s in Global. */
+  FEED_GAP_MS: 10_000,
+  GLOBAL_SYS_GAP_MS: 60_000,
+  HIDE_NAME_AS: "A raider",
+  /** Raid ticker: 1 line (3 on PC), 4 s each, ≤ 3 queued, lines older than 10 s are dropped. */
+  TICKER: { LINES: 1, LINES_PC: 3, HOLD_MS: 4_000, QUEUE: 3, DROP_OLDER_MS: 10_000 },
+  /** NOTIFY payload limit. */
+  NOTIFY_MAX_BYTES: 1_024,
+  /** Ring per channel in each web process: 100 lines, ≤ 2 000 channels, LRU, evicted after 10 min idle. */
+  RING: { LINES: 100, CHANNELS: 2_000, IDLE_EVICT_MS: 10 * MIN },
+  /**
+   * Long-poll: wait ≤ 25 s, coalesce 250 ms; one waiting poll per user; ≤ 5 000 waiters per process
+   * (then retryInMs 5 000); behind the ring — read the DB (limit 100), more missed — newest 50 + gap.
+   * Client: next poll ≥ 1 s after the previous start; errors back off 2–30 s; LISTEN reconnects 1–30 s.
+   */
+  POLL: {
+    WAIT_MAX_MS: 25_000, COALESCE_MS: 250, MAX_WAITERS: 5_000, RETRY_IN_MS: 5_000, DB_LIMIT: 100, GAP_NEWEST: 50,
+    CLIENT_MIN_GAP_MS: 1_000, CLIENT_BACKOFF_MS: [2_000, 30_000], LISTEN_BACKOFF_MS: [1_000, 30_000],
+  },
+  /** Filter (HW §11.3, in this order). */
+  FILTER: {
+    /** Zero-width and bidi code points cut out after NFC. */
+    ZERO_WIDTH: [[0x200b, 0x200f], [0x2060, 0x2060], [0xfeff, 0xfeff]],
+    BIDI: [[0x202a, 0x202e], [0x2066, 0x2069]],
+    /** Runs of one character are cut to this length. */
+    REPEAT_MAX: 4,
+    /** CAPS: ≥ 12 letters and ≥ 70 % upper case → lower case. */
+    CAPS_MIN_LETTERS: 12,
+    CAPS_SHARE: 0.7,
+    /** Wallet addresses: base58 of 32–44 chars, 0x + 40 hex. */
+    BASE58_LEN: [32, 44],
+    HEX_ADDR_LEN: 40,
+    /** Links allowed in Global (rendered as in-app buttons). */
+    ALLOWED_LINKS: ["spoils.gg/g/", "spoils.gg/season"],
+    MENTIONS_MAX: 2,
+    /** Same text as one of the last 3 own lines within 120 s → chat_repeat. */
+    REPEAT_LINES: 3,
+    REPEAT_WINDOW_MS: 120_000,
+    /** Wave: the same text ≥ 20 chars from ≥ 3 accounts in 10 min → 3rd and later lines shadowed + auto report "spam". */
+    WAVE: { MIN_CHARS: 20, ACCOUNTS: 3, WINDOW_MS: 10 * MIN },
+    /** Name roots banned after normalisation (nicknames, guest renames, iDos names). */
+    RESERVED_ROOTS: ["admin", "mod", "staff", "spoils", "idos", "support", "official", "system"],
+  },
+  /** Error codes of POST /api/chat/send and nickname checks. */
+  ERRORS: ["chat_empty", "chat_link", "chat_address", "chat_blocked", "chat_repeat", "chat_slow", "chat_locked_new", "name_filtered"],
+  /** Slow mode (Global only): L lines in 60 s ≥ 30 → 10 s, ≥ 60 → 20 s; off when L < 20 for 2 min; manual 0–120 s or locked. */
+  SLOW: { WINDOW_MS: 60_000, STEPS: [[30, 10_000], [60, 20_000]], RELEASE_BELOW: 20, RELEASE_HOLD_MS: 2 * MIN, MANUAL_MAX_MS: 120_000 },
+  /** Who writes in Global: (account ≥ 24 h AND level ≥ 3) OR verified, without an active mute/ban for g or chat. */
+  GLOBAL_WRITE: { ACCOUNT_AGE_MS: DAY, MIN_LEVEL: 3 },
+  LOCKED_NEW_LABEL: "Global chat unlocks at level 3 and 24 h after sign-up (or with the Season Pass).",
+  GUEST_LABEL: "Register to chat",
+  HIDDEN_LABEL: "Hidden pending review",
+  /** Blocks per user. */
+  BLOCK_MAX: 200,
+  /** Reports: ≤ 10 an hour, one per line, ±10 lines of context copied. */
+  REPORT: { PER_HOUR: 10, CONTEXT_LINES: 10, REASONS: ["Spam", "Abuse", "Scam", "Cheating", "Other"] },
+  /**
+   * Auto action on reports: ≥ 3 different reporter groups (a guild; all guildless = one group; one
+   * account cluster = one reporter) on one author's lines in 15 min; a reporter is ≥ 7 days old and
+   * level ≥ 5. Default: hide the lines; a 30 min Global mute only with ≥ 2 trusted reporters
+   * (≥ 3 confirmed reports in 60 days and ≤ 20 % rejected). ≤ 1 auto action per author per 24 h.
+   */
+  AUTO: {
+    GROUPS: 3, WINDOW_MS: 15 * MIN, REPORTER_MIN_AGE_MS: 7 * DAY, REPORTER_MIN_LEVEL: 5,
+    MUTE_MS: 30 * MIN, TRUSTED_NEEDED: 2, TRUSTED_CONFIRMED: 3, TRUSTED_WINDOW_MS: 60 * DAY, TRUSTED_MAX_REJECTED: 0.2,
+    PER_AUTHOR_MS: DAY,
+  },
+  /** Strikes: 3 in 24 h → auto mute 1 h; repeated auto mutes in 30 days: 1 h → 24 h → 7 days. */
+  STRIKE: { COUNT: 3, WINDOW_MS: DAY, MUTES_MS: [HOUR, DAY, 7 * DAY], ESCALATE_WINDOW_MS: 30 * DAY },
+  /** Report abuser: ≥ 10 rejected reports in 7 days → reports_ignored. */
+  ABUSER: { REJECTED: 10, WINDOW_MS: 7 * DAY },
+  /** One appeal per sanction, ≤ 500 chars (a textarea + Send, no <form>). */
+  APPEAL_MAX_CHARS: 500,
+  /** Officer deletion in a guild: text kept 30 days for admins. */
+  OFFICER_DELETE_KEEP_MS: 30 * DAY,
+  /** UI: PC dock 380 × 44 folded, 380 × 420 open; phone drawer 340 px; targets ≥ 44 px, text ≥ 13 px; ≤ 150 lines in the DOM. */
+  UI: { DOCK_FOLDED: [380, 44], DOCK_OPEN: [380, 420], DRAWER_PX: 340, TOUCH_MIN_PX: 44, TEXT_MIN_PX: 13, DOM_MAX_LINES: 150 },
+} as const;
+
+/** Channel key: "g:eu1", "guild:<id>", "party:<id>", "sys:eu1". */
+export function chatChannelKey(kind: ChatChannelKind, id: string): string {
+  return `${CHAT.CHANNELS[kind].prefix}${id}`;
+}
+
+/** Kind and id of a channel key, or null. */
+export function parseChatChannel(key: string): { kind: ChatChannelKind; id: string } | null {
+  if (typeof key !== "string") return null;
+  for (const kind of CHAT_CHANNEL_KINDS) {
+    const p = CHAT.CHANNELS[kind].prefix;
+    if (key.startsWith(p) && key.length > p.length && key.length <= p.length + 64) return { kind, id: key.slice(p.length) };
+  }
+  return null;
+}
+
+/**
+ * Auto slow mode of Global (HW §11.3): the gap a channel gets for `linesLastMin` lines in the last
+ * 60 s. Below RELEASE_BELOW the current mode is kept until `quietForMs` reaches RELEASE_HOLD_MS.
+ */
+export function chatSlowMs(currentMs: number, linesLastMin: number, quietForMs: number): number {
+  let target = 0;
+  for (const [lines, ms] of CHAT.SLOW.STEPS) if (linesLastMin >= lines) target = ms;
+  if (target >= currentMs) return target;
+  if (linesLastMin < CHAT.SLOW.RELEASE_BELOW && quietForMs >= CHAT.SLOW.RELEASE_HOLD_MS) return 0;
+  return currentMs;
+}
+
+/** Fills a feed template ("{tag} base reached level {level}"); unknown fields stay empty. */
+export function feedText(kind: FeedKind, fields: Readonly<Record<string, string | number>>): string {
+  return CHAT.FEED[kind].text.replace(/\{(\w+)\}/g, (_, k: string) => (fields[k] === undefined ? "" : String(fields[k]))).replace(/\s+/g, " ").trim();
+}
