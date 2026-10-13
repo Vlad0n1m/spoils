@@ -7,6 +7,7 @@ import type { Db } from "../inventory/db";
 import { membershipOf } from "../guild/guild";
 import { seasonPool } from "../spoils-pay/ledger";
 import { payWallets } from "../spoils-pay/config";
+import { poolTotal } from "./pool-balance";
 import { spoilsPrice } from "../idos/token-price";
 import { currentSeason, seasonOpen, type SeasonInfo } from "./config";
 import { passStatus } from "./verified";
@@ -29,6 +30,7 @@ export const SEASON_RULES: SeasonPublicDto["rules"] = {
 };
 
 export async function seasonPublic(db: Db, me: string | null, now: number, season: SeasonInfo = currentSeason()): Promise<SeasonPublicDto> {
+  const wallet = payWallets()?.pool ?? null;
   const [pool, board, price] = await Promise.all([
     seasonPool(db, season.id),
     seasonLeaderboard(db, season.id, me),
@@ -37,7 +39,7 @@ export async function seasonPublic(db: Db, me: string | null, now: number, seaso
   return {
     serverTime: now,
     season: seasonInfoDto(season, now),
-    pool: { total: pool.total, usdPerSpoils: price?.usd ?? null, wallet: payWallets()?.pool ?? null },
+    pool: { total: await poolTotal(pool, wallet), usdPerSpoils: price?.usd ?? null, wallet },
     leaderboard: board.rows,
     mine: board.mine,
     rules: SEASON_RULES,
