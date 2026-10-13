@@ -115,11 +115,12 @@ export function verifyPaymentTx(raw: unknown, exp: ExpectedPayment): VerifyResul
     return fail("wrong_mint", "The payment sent another token instead of SPOILS.");
   }
 
+  const legAtas = new Set(exp.legs.map((l) => ataAddress(l.wallet, exp.mint).toBase58()));
   for (const leg of exp.legs) {
     const ata = ataAddress(leg.wallet, exp.mint).toBase58();
     const toLeg = transfers.filter((t) => t.destination === ata);
     if (toLeg.length === 0) {
-      return fromPayer.some((t) => t.mint === exp.mint && t.amount === leg.amount.toString())
+      return fromPayer.some((t) => t.mint === exp.mint && t.amount === leg.amount.toString() && !legAtas.has(t.destination ?? ""))
         ? fail("wrong_destination", "The payment went to the wrong account.")
         : fail("missing_transfer", "A part of the payment is missing.");
     }
