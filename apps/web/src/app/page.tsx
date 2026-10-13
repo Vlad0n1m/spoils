@@ -321,7 +321,11 @@ function Footer() {
         </Link>
         <div className="flex w-full items-center justify-between border-t-[3px] border-black pt-6 text-sm text-white/50">
           <span className="toon-text-thin text-lg tracking-wide text-zooa-lime">{BRAND.name}</span>
-          <Link href="/alpha" className="font-body text-white/70 underline-offset-4 hover:underline">Alpha build · rules</Link>
+          <nav aria-label="Legal" className="font-body flex flex-wrap justify-end gap-x-4 gap-y-1">
+            <Link href="/alpha" className="text-white/70 underline-offset-4 hover:underline">Alpha build · rules</Link>
+            <Link href="/terms" className="underline-offset-4 hover:text-white/70 hover:underline">Terms</Link>
+            <Link href="/privacy" className="underline-offset-4 hover:text-white/70 hover:underline">Privacy</Link>
+          </nav>
         </div>
       </div>
     </footer>
