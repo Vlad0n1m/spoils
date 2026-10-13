@@ -1,0 +1,191 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import clsx from "clsx";
+import { countdownParts, spoilsText } from "@/lib/season/format";
+import type { SeasonPublicDto } from "@/lib/season/types";
+
+/**
+ * The guild season woven into the landing page (/): the live strip at the bottom of the hero and the
+ * Season 1 teaser right under it, both linking to /season. They read the public GET /api/season (one
+ * shared poll per page, every 30 s) and tick the countdown every second; until the first answer they
+ * show the season without numbers.
+ */
+
+let shared: { data: SeasonPublicDto | null; subs: Set<(d: SeasonPublicDto) => void>; timer: number | null } = { data: null, subs: new Set(), timer: null };
+
+function useSeason(): { data: SeasonPublicDto | null; now: number } {
+  const [data, setData] = useState<SeasonPublicDto | null>(shared.data);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const sub = (d: SeasonPublicDto) => setData(d);
+    shared.subs.add(sub);
+    const load = async () => {
+      try {
+        const r = await fetch("/api/season", { cache: "no-store" });
+        if (!r.ok) return;
+        shared.data = (await r.json()) as SeasonPublicDto;
+        for (const s of shared.subs) s(shared.data);
+      } catch {
+        // Keep the last data; the next poll tries again.
+      }
+    };
+    if (shared.timer === null) {
+      void load();
+      shared.timer = window.setInterval(() => void load(), 30_000);
+    }
+    const tick = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => {
+      shared.subs.delete(sub);
+      window.clearInterval(tick);
+      if (shared.subs.size === 0 && shared.timer !== null) {
+        window.clearInterval(shared.timer);
+        shared = { data: shared.data, subs: shared.subs, timer: null };
+      }
+    };
+  }, []);
+  return { data, now };
+}
+
+function poolOf(data: SeasonPublicDto | null) {
+  const spoils = data ? Number(data.pool.total) || 0 : null;
+  const usd = data && spoils !== null && data.pool.usdPerSpoils !== null ? spoils * data.pool.usdPerSpoils : null;
+  return { spoils, usd };
+}
+
+const usdText = (v: number) => (v >= 1000 ? `$${Math.round(v).toLocaleString("en-US")}` : v >= 1 ? `$${v.toFixed(2)}` : `$${v.toFixed(4)}`);
+
+/** 1,400,000 → "1.4M", 12,500 → "12.5K". */
+function compact(v: number): string {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(v >= 10_000_000 ? 0 : 1)}M`;
+  if (v >= 10_000) return `${(v / 1_000).toFixed(v >= 100_000 ? 0 : 1)}K`;
+  return spoilsText(v);
+}
+
+export function Medal({ kind, className }: { kind: "gold" | "silver" | "bronze"; className?: string }) {
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- static art on a black ground, blended into the page
+    <img src={`/season/medal-${kind}.jpg`} alt="" draggable={false} className={clsx("season-medal pointer-events-none select-none", className)} />
+  );
+}
+
+/** Top badge of the hero: the season is live. */
+export function SeasonBadge() {
+  return (
+    <Link
+      href="/season"
+      className="mb-4 inline-flex items-center gap-2 rounded-full border-[3px] border-black bg-zooa-lime px-4 py-1.5 text-sm font-bold tracking-wide text-black shadow-[0_3px_0_#000] transition-transform hover:-translate-y-0.5 short:mb-2 md:text-base"
+    >
+      <span className="season-live-dot h-2.5 w-2.5 rounded-full bg-rose-600" aria-hidden />
+      Season 1 · Founders is live <span aria-hidden>→</span>
+    </Link>
+  );
+}
+
+/** The live strip along the bottom of the hero. */
+export function SeasonHeroBar() {
+  const { data, now } = useSeason();
+  const { spoils, usd } = poolOf(data);
+  const endsAt = data?.season.endsAt ?? null;
+  const cd = endsAt !== null && endsAt > now ? countdownParts(endsAt - now) : null;
+  return (
+    <Link href="/season" className="group relative z-10 block border-t-[3px] border-black bg-black/55 backdrop-blur-sm transition-colors hover:bg-black/70">
+      <div className="mx-auto flex w-full max-w-6xl items-center gap-4 overflow-x-auto px-4 py-3 md:gap-8 md:px-8">
+        <span className="flex shrink-0 items-center gap-2">
+          <Medal kind="gold" className="season-float-a h-11 w-11" />
+          <span className="font-display text-lg leading-none text-zooa-lime md:text-xl">
+            Season 1
+            <span className="block font-pixel text-[8px] uppercase tracking-[0.15em] text-white/55">Founders · live</span>
+          </span>
+        </span>
+        <Stat label="Prize pool" value={spoils !== null ? `${compact(spoils)} SPOILS` : "—"} sub={usd !== null ? `≈ ${usdText(usd)}` : undefined} lime />
+        <Stat
+          label="Ends in"
+          value={cd ? `${cd.d}d ${String(cd.h).padStart(2, "0")}h ${String(cd.m).padStart(2, "0")}m` : "100 days"}
+          sub={cd ? `${String(cd.s).padStart(2, "0")}s` : undefined}
+        />
+        <Stat label="Top 3 guilds" value="50 / 30 / 20" sub="+ Founders NFT" className="hidden sm:block" />
+        <span className="toon-btn ml-auto hidden min-h-10 shrink-0 px-4 font-display text-base md:inline-flex">
+          <span className="optical-center">See the season →</span>
+        </span>
+        <span className="ml-auto shrink-0 font-display text-2xl text-zooa-lime md:hidden" aria-hidden>
+          →
+        </span>
+      </div>
+    </Link>
+  );
+}
+
+function Stat({ label, value, sub, lime, className }: { label: string; value: string; sub?: string; lime?: boolean; className?: string }) {
+  return (
+    <span className={clsx("shrink-0 text-left", className)}>
+      <span className="mb-1 block font-pixel text-[8px] uppercase leading-none tracking-[0.15em] text-white/55">{label}</span>
+      <span className={clsx("block font-display text-lg leading-none tabular-nums md:text-xl", lime ? "text-zooa-lime" : "text-white")}>
+        {value}
+        {sub && <span className="ml-1.5 font-body text-xs text-white/60">{sub}</span>}
+      </span>
+    </span>
+  );
+}
+
+/** The Season 1 section right under the hero. */
+export function SeasonTeaser() {
+  const { data } = useSeason();
+  const { spoils, usd } = poolOf(data);
+  const podium = [
+    { kind: "silver" as const, pct: 30, place: 2, h: "h-28 md:h-36", color: "text-zinc-200" },
+    { kind: "gold" as const, pct: 50, place: 1, h: "h-40 md:h-52", color: "text-amber-300" },
+    { kind: "bronze" as const, pct: 20, place: 3, h: "h-20 md:h-28", color: "text-orange-300" },
+  ];
+  return (
+    <section className="relative overflow-hidden border-y-[3px] border-black bg-[#0e1418] py-16 md:py-24">
+      <div className="pointer-events-none absolute -left-32 top-10 h-96 w-96 rounded-full bg-zooa-lime/10 blur-3xl" aria-hidden />
+      <div className="relative mx-auto grid w-full max-w-6xl items-center gap-12 px-4 md:grid-cols-2 md:px-8">
+        <div>
+          <p className="font-pixel text-[10px] uppercase tracking-[0.18em] text-white/55 md:text-xs">
+            <span className="season-live-dot mr-2 inline-block h-2 w-2 rounded-full bg-rose-500 align-middle" />
+            Guild season · 100 days
+          </p>
+          <h2 className="mt-4 font-display leading-[0.9] tracking-wide">
+            <span className="toon-text block text-5xl text-white md:text-7xl">Season 1</span>
+            <span className="toon-text season-tilt mt-2 block text-6xl text-zooa-lime md:text-8xl">Founders</span>
+          </h2>
+          <p className="font-body mt-6 max-w-md text-lg leading-relaxed text-white/80">
+            Squad up in a guild, raid together and climb the board. After 100 days the top 3 guilds split the prize pool — and every verified member gets a Founders NFT that is never minted again.
+          </p>
+          <div className="mt-6 flex flex-wrap items-end gap-6">
+            <div>
+              <p className="font-pixel text-[9px] uppercase tracking-[0.15em] text-white/55">Prize pool · live</p>
+              <p className="toon-text mt-1 font-display text-5xl tabular-nums text-zooa-lime">{spoils !== null ? spoilsText(spoils) : "—"}</p>
+              <p className="font-body text-sm text-white/60">SPOILS{usd !== null ? ` ≈ ${usdText(usd)}` : ""} · half of every SPOILS spend</p>
+            </div>
+          </div>
+          <div className="mt-8 flex flex-wrap gap-3">
+            <Link href="/season" className="toon-btn min-h-14 font-display text-xl">
+              <span className="optical-center">See Season 1</span>
+            </Link>
+            <Link href="/play?panel=guild&tab=guild" className="toon-btn-ghost min-h-14 font-display text-xl">
+              <span className="optical-center">Find a guild</span>
+            </Link>
+          </div>
+        </div>
+
+        <Link href="/season" className="group block" aria-label="Season 1 prizes">
+          <div className="flex items-end justify-center gap-3 md:gap-5">
+            {podium.map((p) => (
+              <div key={p.place} className="flex w-1/3 max-w-[11rem] flex-col items-center">
+                <Medal kind={p.kind} className={clsx("w-full transition-transform duration-300 group-hover:-translate-y-2", p.place === 1 ? "season-float-a" : p.place === 2 ? "season-float-b" : "season-float-c")} />
+                <div className={clsx("toon-panel flex w-full flex-col items-center justify-start bg-[#141a24] pt-3", p.h)}>
+                  <span className={clsx("toon-text font-display text-3xl leading-none md:text-5xl", p.color)}>{p.pct}%</span>
+                  <span className="mt-1 font-display text-sm text-white/70 md:text-base">#{p.place}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="font-body mt-4 text-center text-sm text-white/60">Gold · silver · bronze NFT for every verified member of the top 3 · places 4–10 get cosmetics</p>
+        </Link>
+      </div>
+    </section>
+  );
+}
