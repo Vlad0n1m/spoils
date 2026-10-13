@@ -10,6 +10,7 @@ import type { KillWeapon, WeaponId } from "./items.js";
 import type { SoundMsg } from "./sound.js";
 import type { RaidXpKey } from "./economy.js";
 import type { BossKind } from "./map/types.js";
+import type { EmoteEvMsg, PingEvMsg } from "./comms.js";
 
 /** Colyseus room names. */
 export const ROOMS = {
@@ -102,6 +103,14 @@ export const C2S = {
    * with S2C.SPECTATE. The server refuses anyone but a living mate of a dead / extracted member.
    */
   SPECTATE: "spectate",
+  /**
+   * PingReqMsg (comms.ts) — a ping for the party (quick ping / ping wheel). Rate-limited by the
+   * server (COMMS.PING_MAX per PING_WINDOW_MS); relayed to the pinger and the party mates only
+   * (EventsMsg.pings). "mark", because PING is the latency probe.
+   */
+  MARK: "mark",
+  /** EmoteReqMsg (comms.ts) — a preset bubble over the head (COMMS.EMOTE_COOLDOWN_MS; EventsMsg.emotes). */
+  EMOTE: "emote",
 } as const;
 
 /** Server → client message names. */
@@ -324,6 +333,10 @@ export interface EventsMsg {
   boss?: BossEvMsg[];
   /** In-raid objectives (objectives.ts): personal channel / result notices. */
   obj?: ObjMsg[];
+  /** Party pings (comms.ts): the recipient's own and its party mates' only, never anyone else's. */
+  pings?: PingEvMsg[];
+  /** Emotes (comms.ts) of players the recipient sees (its published vision row), itself or a party mate. */
+  emotes?: EmoteEvMsg[];
 }
 
 /**

@@ -257,6 +257,15 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
       const t = (raw as { t?: unknown } | null)?.t;
       if (typeof t === "number" && Number.isFinite(t)) client.send(S2C.PONG, { t });
     });
+    // Party pings and emotes (sim/comms.ts: alive, rate limits; audience.ts routes them).
+    this.onMessage(C2S.MARK, (client, raw: unknown) => {
+      if (!ok(client)) return;
+      const m = raw as { k?: unknown; x?: unknown; y?: unknown } | null;
+      this.match.ping(client.sessionId, m?.k, m?.x, m?.y);
+    });
+    this.onMessage(C2S.EMOTE, (client, raw: unknown) => {
+      if (ok(client)) this.match.emote(client.sessionId, (raw as { e?: unknown } | null)?.e);
+    });
     registerInventoryHandlers(this, () => this.match, ok);
     this.onMessage(C2S.SPECTATE, (client, raw: unknown) => {
       if (this.intents.take(client)) this.onSpectate(client, raw);

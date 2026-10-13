@@ -84,8 +84,12 @@ export function spectatorBatch(own: EventsMsg | undefined, mate: EventsMsg | und
     if (mate.booms) out.booms = mate.booms;
     if (mate.boss) out.boss = mate.boss;
     if (mate.fight) out.fight = mate.fight;
+    // Emotes the mate sees (the watcher is in the mate's party, so the mate's own are among them).
+    if (mate.emotes) out.emotes = mate.emotes;
   }
   if (own?.kills) out.kills = own.kills;
+  // Party pings reach every member (the watcher's own batch already holds them, from the mate too).
+  if (own?.pings) out.pings = own.pings;
   if (own?.xp) out.xp = own.xp;
   return Object.keys(out).length > 0 ? out : undefined;
 }
