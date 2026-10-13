@@ -1044,6 +1044,17 @@ export const adminAudit = pgTable(
 
 export type AdminAuditRow = typeof adminAudit.$inferSelect;
 
+/**
+ * Player analytics exclusions (migration 026, lib/admin/exclude.ts): our own QA accounts and guest
+ * ids, kept out of every player metric in /admin. Admin accounts (users.role) are out without a row.
+ * Filled by hand with SQL; actor_id is a users.id or a guest session id, so not a FK.
+ */
+export const analyticsExclude = pgTable("analytics_exclude", {
+  actorId: uuid("actor_id").primaryKey(),
+  note: text("note"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 // ---------------------------------------------------------------------------- daily tasks (quests)
 
 /**
