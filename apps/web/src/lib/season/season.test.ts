@@ -1,0 +1,345 @@
+/**
+ * Season pass and season points (lib/season) against the isolated `extract_test` database (see
+ * inventory/test-db.ts; needs migration 030): the pass is paid through the SPOILS payment rails and
+ * granted once (one per player per season, a second paid one stays on record for a refund, no sale
+ * after the season), the verified marks in guild views, every points source through applyExit
+ * (extract + loot value, bosses, ranked kills of other guilds' players with the PvP anti-farm rules,
+ * +5 a day per verified member), the weekly guild cap, points to the guild of the moment (leaving
+ * keeps the contribution), the leaderboard and the account merge.
+ * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/season/season.test.ts
+ * No network: the iDos payer and the price are fakes.
+ */
+process.env.SPOILS_SEASON_ID = "tseason";
+delete process.env.SPOILS_SEASON_END;
+process.env.GAME_SERVER_HMAC_SECRET ??= "season-test-secret-0123456789abcdef";
+process.env.SESSION_SECRET ??= "season-test-session-secret-0123456789";
+
+import { after, before, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { SEASON, WORLD, XP, seasonWeek, xpToNext, type EntryRequest, type PlayerExitReport, type ShardOpenRequest } from "@extract/shared";
+import { executeMerge } from "../account/merge";
+import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import { applyExit } from "../inventory/raids";
+import { enterRaid, openShard } from "../inventory/world";
+import type { payLegs } from "../idos/store-pay";
+import { getGuildState, publicGuild, searchGuilds } from "../guild/guild";
+import { createIntent, payIntentWithIdos } from "../spoils-pay/ledger";
+import { currentSeason } from "./config";
+import { startPassPurchase } from "./pass";
+import { awardSeasonPointsForExit, guildSeasonStanding, seasonLeaderboard } from "./points";
+import { seasonMe, seasonPublic } from "./season";
+import { hasPass } from "./verified";
+
+const { db, pool } = openTestDb();
+before(() => lockTestDb(pool));
+after(() => closeTestDb(pool));
+beforeEach(async () => {
+  await resetDb(db);
+  await db.execute(sql`truncate table guilds, season_guild_weeks, spoils_season_pool restart identity cascade`);
+});
+
+const SID = "tseason";
+const PRICE = async () => ({ usd: 0.00001, at: Date.now() }); // $5 → 500 000 SPOILS
+const PLAYER = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
+const paidOk = (async (_p, _orderId, legs) => {
+  const total = legs.reduce((a, l) => a + l.spoils, 0);
+  return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
+}) as typeof payLegs;
+
+async function buyPass(userId: string) {
+  const r = await startPassPurchase(db, userId, { price: PRICE });
+  assert.ok(r.ok, JSON.stringify(r));
+  if (!r.ok) throw new Error("no intent");
+  return payIntentWithIdos(db, userId, PLAYER, r.intent.id, { pay: paidOk });
+}
+
+/** A guild with `leader` and `members` (plain rows; the founding itself is guild.test.ts's business). */
+async function guild(tag: string, leader: string, ...members: string[]): Promise<string> {
+  const id = randomUUID();
+  await db.execute(sql`insert into guilds (id, name, tag, created_by) values (${id}::uuid, ${`Guild ${tag}`}, ${tag}, ${leader}::uuid)`);
+  await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${leader}::uuid, ${id}::uuid, 'leader')`);
+  for (const m of members) await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${m}::uuid, ${id}::uuid, 'member')`);
+  return id;
+}
+const givePass = (userId: string) => db.execute(sql`insert into season_passes (season_id, user_id) values (${SID}, ${userId}::uuid)`);
+
+/** XP of level 5 (a ranked PvP victim needs it) and an account older than 72 h. */
+const XP_L5 = Array.from({ length: XP.PVP_VICTIM_MIN_LEVEL - 1 }, (_, i) => xpToNext(i + 1)).reduce((a, b) => a + b, 0);
+async function rankable(): Promise<string> {
+  const id = await makeUser(db);
+  await db.execute(sql`update users set xp = ${XP_L5}, created_at = ${new Date(Date.now() - XP.PVP_VICTIM_MIN_AGE_MS - 3_600_000)} where id = ${id}::uuid`);
+  return id;
+}
+
+const W_CYCLE = 640_200;
+function shardReq(): ShardOpenRequest {
+  const startsAt = W_CYCLE * WORLD.CYCLE_MS;
+  return {
+    matchId: randomUUID(),
+    cycleId: W_CYCLE,
+    shard: 0,
+    roomId: "room-season",
+    mode: "live",
+    mapId: "steppe",
+    matchSeed: 7,
+    startsAt,
+    entryClosesAt: startsAt + WORLD.CYCLE_MS - WORLD.ENTRY_CLOSE_MS,
+    endsAt: startsAt + WORLD.CYCLE_MS,
+    boss: null,
+    nextBoss: null,
+    serverId: "eu-1",
+    instanceId: "inst-1",
+  };
+}
+
+/** One raid of `userId` ending with `over` after `onMapMin` minutes on the map (free kit). */
+async function raid(userId: string, onMapMin: number, over: Partial<PlayerExitReport> = {}) {
+  const s = shardReq();
+  await openShard(db, s);
+  const e: EntryRequest = { matchId: s.matchId, entryId: randomUUID(), userId, loadoutId: "", atMs: 60_000, targets: 30, bossAlive: true };
+  const r = await enterRaid(db, e);
+  assert.equal(r.status, "accepted", r.reason);
+  const report: PlayerExitReport = {
+    matchId: s.matchId,
+    userId,
+    entryId: e.entryId,
+    exit: "extract",
+    enteredAtMs: e.atMs,
+    atMs: e.atMs + onMapMin * 60_000,
+    kills: 0,
+    level: 1,
+    extracted: [],
+    lost: [],
+    destroyed: [],
+    stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 0 },
+    ...over,
+  };
+  const out = await applyExit(db, report);
+  return { report, out };
+}
+
+type Row = { user_id: string; guild_id: string; source: string; raw_points: number; points: number };
+async function rows(userId?: string): Promise<Row[]> {
+  const r = await db.execute<Row>(
+    userId
+      ? sql`select user_id, guild_id, source, raw_points, points from season_points where user_id = ${userId}::uuid order by id`
+      : sql`select user_id, guild_id, source, raw_points, points from season_points order by id`,
+  );
+  return r.rows.map((x) => ({ ...x, user_id: String(x.user_id), guild_id: String(x.guild_id), raw_points: Number(x.raw_points), points: Number(x.points) }));
+}
+const bySource = (rs: Row[], src: string) => rs.filter((r) => r.source === src).reduce((a, r) => a + r.points, 0);
+
+// ---------------------------------------------------------------------------- pass
+
+describe("season pass", () => {
+  test("paid in SPOILS ($5, 50/50), granted once; a second purchase is refused", async () => {
+    const u = await makeUser(db);
+    const first = await startPassPurchase(db, u, { price: PRICE });
+    assert.ok(first.ok);
+    if (!first.ok) return;
+    assert.equal(first.intent.reason, "season_pass");
+    assert.equal(first.intent.seasonId, SID);
+    assert.equal(first.intent.usdCents, SEASON.PASS_USD_CENTS);
+    assert.equal(first.intent.spoils, "500000");
+    assert.deepEqual(first.intent.splits.map((s) => [s.kind, s.bps]), [["owner", 5000], ["pool", 5000]]);
+    // Not verified before the payment; the same intent while it can be paid.
+    assert.equal(await hasPass(db, u, SID), false);
+    const again = await startPassPurchase(db, u, { price: PRICE });
+    assert.ok(again.ok && again.intent.id === first.intent.id);
+    const paid = await payIntentWithIdos(db, u, PLAYER, first.intent.id, { pay: paidOk });
+    assert.equal(paid.status, "granted");
+    assert.equal(await hasPass(db, u, SID), true);
+    // Replays grant nothing more.
+    assert.equal((await payIntentWithIdos(db, u, PLAYER, first.intent.id, { pay: paidOk })).status, "granted");
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_passes where user_id = ${u}::uuid`);
+    assert.equal(n.rows[0]!.n, 1);
+    assert.deepEqual(await startPassPurchase(db, u, { price: PRICE }), { ok: false, code: "has_pass" });
+    // The pool got its half.
+    const me = await seasonMe(db, u, Date.now());
+    assert.equal(me.pass.has, true);
+    assert.equal((await seasonPublic(db, null, Date.now())).pool.total, "250000");
+  });
+
+  test("a second paid pass intent (an old one paid late) is not granted twice: paid, already_has_pass", async () => {
+    const u = await makeUser(db);
+    assert.equal((await buyPass(u)).status, "granted");
+    const late = await createIntent(db, { userId: u, reason: "season_pass", refId: `${SID}:${u}:late`, usdCents: 500, seasonId: SID }, { price: PRICE });
+    const r = await payIntentWithIdos(db, u, PLAYER, late.id, { pay: paidOk });
+    assert.equal(r.status, "paid");
+    assert.equal(r.intent.grantError, "already_has_pass");
+  });
+
+  test("an expired unpaid intent is replaced; no sale after the season", async () => {
+    const u = await makeUser(db);
+    const a = await startPassPurchase(db, u, { price: PRICE });
+    assert.ok(a.ok);
+    const later = new Date(Date.now() + 16 * 60_000);
+    const b = await startPassPurchase(db, u, { price: PRICE, now: () => later });
+    assert.ok(b.ok && a.ok && b.intent.id !== a.intent.id);
+    if (a.ok) {
+      const st = await db.execute<{ status: string }>(sql`select status from spoils_intents where id = ${a.intent.id}::uuid`);
+      assert.equal(st.rows[0]!.status, "cancelled");
+    }
+    const over = { ...currentSeason(), endsAt: Date.now() - 1 };
+    assert.deepEqual(await startPassPurchase(db, u, { price: PRICE, season: over }), { ok: false, code: "season_over" });
+  });
+
+  test("verified marks: guild members, requests and invites, search counts, the public roster", async () => {
+    const [lead, mate, asker, invitee] = [await makeUser(db, "Lead"), await makeUser(db, "Mate"), await makeUser(db, "Asker"), await makeUser(db, "Invitee")];
+    const g = await guild("VER", lead, mate);
+    await givePass(lead);
+    await givePass(asker);
+    await db.execute(sql`insert into guild_requests (guild_id, user_id) values (${g}::uuid, ${asker}::uuid)`);
+    await db.execute(sql`insert into guild_invites (guild_id, to_id, from_id, expires_at) values (${g}::uuid, ${invitee}::uuid, ${lead}::uuid, ${new Date(Date.now() + 3_600_000)})`);
+    const st = await getGuildState(db, lead, Date.now());
+    assert.equal(st.verified, true);
+    assert.deepEqual(
+      st.guild!.members.map((m) => [m.nickname, m.verified]).sort(),
+      [["Lead", true], ["Mate", false]],
+    );
+    assert.deepEqual(st.guild!.requests.map((r) => [r.nickname, r.verified]), [["Asker", true]]);
+    assert.deepEqual(st.guild!.invited.map((r) => [r.nickname, r.verified]), [["Invitee", false]]);
+    assert.equal((await getGuildState(db, mate, Date.now())).verified, false);
+    assert.equal((await searchGuilds(db, "VER"))[0]!.verified, 1);
+    const pub = await publicGuild(db, "VER");
+    assert.equal(pub!.verified, 1);
+    assert.deepEqual(pub!.roster.map((m) => [m.nickname, m.role, m.verified]), [["Lead", "leader", true], ["Mate", "member", false]]);
+  });
+});
+
+// ---------------------------------------------------------------------------- points
+
+describe("season points", () => {
+  test("extract: flat + loot value (capped per raid), only when the extract qualifies; no guild → nothing", async () => {
+    const a = await makeUser(db);
+    const g = await guild("EXT", a);
+    const { out } = await raid(a, 12, { extracted: [{ uid: "", def: "junk_gpu", qty: 1, rarity: 3, dur: 0 }] });
+    const haul = out.sold.reduce((s, l) => s + l.cr, 0);
+    assert.ok(haul > 0);
+    const want = SEASON.EXTRACT_POINTS + Math.min(SEASON.LOOT_MAX_POINTS, Math.floor(haul / SEASON.LOOT_CR_PER_POINT));
+    assert.deepEqual((await rows(a)).map((r) => [r.source, r.points, r.guild_id]), [["extract", want, g]]);
+    // Too short on the map, or dead: no extract points.
+    await raid(a, 3);
+    await raid(a, 12, { exit: "dead" });
+    assert.equal((await rows(a)).length, 1);
+    // A player without a guild earns nothing.
+    const solo = await makeUser(db);
+    await raid(solo, 12, { extracted: [{ uid: "", def: "junk_gpu", qty: 1, rarity: 3, dur: 0 }] });
+    assert.equal((await rows(solo)).length, 0);
+  });
+
+  test("boss kills pay per boss; an exit replay pays nothing twice", async () => {
+    const a = await makeUser(db);
+    await guild("BOS", a);
+    const { report } = await raid(a, 3, { exit: "dead", stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 2 } });
+    assert.equal(bySource(await rows(a), "boss"), 2 * SEASON.BOSS_POINTS);
+    assert.equal((await applyExit(db, report)).status, "duplicate");
+    assert.equal(bySource(await rows(a), "boss"), 2 * SEASON.BOSS_POINTS);
+  });
+
+  test("PvP: ranked kills of another guild's players only (level, account age, 2 per pair a day)", async () => {
+    const k = await makeUser(db);
+    const mate = await rankable();
+    await guild("KIL", k, mate);
+    const enemy = await rankable();
+    const lowEnemy = await makeUser(db); // level 1, fresh: never ranked
+    await guild("ENE", enemy, lowEnemy);
+    const loner = await rankable(); // ranked, but in no guild
+    await raid(k, 3, { exit: "dead", victims: [enemy, enemy, enemy, mate, loner, lowEnemy] });
+    // enemy ×3 → 2 ranked (pair rule); mate (own guild), loner (no guild), lowEnemy (not ranked) pay nothing.
+    assert.equal(bySource(await rows(k), "pvp"), 2 * SEASON.PVP_POINTS);
+    // Still inside 24 h: the pair is spent.
+    await raid(k, 3, { exit: "dead", victims: [enemy] });
+    assert.equal(bySource(await rows(k), "pvp"), 2 * SEASON.PVP_POINTS);
+  });
+
+  test("+5 a UTC day for a verified member who played a raid; none without the pass", async () => {
+    const [v, n] = [await makeUser(db), await makeUser(db)];
+    await guild("DAY", v, n);
+    await givePass(v);
+    await raid(v, 2, { exit: "dead" });
+    await raid(v, 2, { exit: "dead" });
+    await raid(n, 2, { exit: "dead" });
+    assert.deepEqual((await rows(v)).map((r) => [r.source, r.points]), [["verified_daily", SEASON.VERIFIED_DAILY_POINTS]], "once a day");
+    assert.equal((await rows(n)).length, 0);
+    // Directly: the next UTC day pays again.
+    const tomorrow = new Date(Date.now() + 86_400_000);
+    await db.transaction((tx) => awardSeasonPointsForExit(tx, { userId: v, entryId: randomUUID(), exit: "dead", onMapMs: 0, lootCr: 0, bossKills: 0, rankedVictims: [], now: tomorrow }));
+    assert.equal(bySource(await rows(v), "verified_daily"), 2 * SEASON.VERIFIED_DAILY_POINTS);
+  });
+
+  test("weekly guild cap: raid points stop at the cap (raw kept), the verified bonus goes past it", async () => {
+    const a = await makeUser(db);
+    const g = await guild("CAP", a);
+    await givePass(a);
+    const week = seasonWeek(Date.now());
+    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values (${SID}, ${g}::uuid, ${week}, ${SEASON.WEEKLY_GUILD_CAP - 10})`);
+    await raid(a, 3, { exit: "dead", stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 1 } });
+    const r1 = await rows(a);
+    assert.deepEqual(r1.map((r) => [r.source, r.raw_points, r.points]), [["boss", SEASON.BOSS_POINTS, 10], ["verified_daily", 5, 5]]);
+    await raid(a, 3, { exit: "dead", stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 1 } });
+    assert.deepEqual((await rows(a)).slice(2).map((r) => [r.source, r.raw_points, r.points]), [["boss", SEASON.BOSS_POINTS, 0]]);
+    const w = await db.execute<{ points: number; bonus: number }>(sql`select points, bonus from season_guild_weeks where guild_id = ${g}::uuid and week = ${week}`);
+    assert.deepEqual([Number(w.rows[0]!.points), Number(w.rows[0]!.bonus)], [SEASON.WEEKLY_GUILD_CAP, 5]);
+    // A new week has room again.
+    const next = new Date(Date.parse(`${week}T00:00:00Z`) + 7 * 86_400_000 + 1_000);
+    await db.transaction((tx) => awardSeasonPointsForExit(tx, { userId: a, entryId: randomUUID(), exit: "dead", onMapMs: 0, lootCr: 0, bossKills: 1, rankedVictims: [], now: next }));
+    assert.equal((await rows(a)).at(-2)!.points, SEASON.BOSS_POINTS);
+  });
+
+  test("points go to the guild of the moment; leaving keeps the personal contribution; leaderboard", async () => {
+    const [a, b, c] = [await makeUser(db, "Ann"), await makeUser(db, "Ben"), await makeUser(db, "Cid")];
+    const g1 = await guild("ONE", a, b);
+    const g2 = await guild("TWO", c);
+    const boss = (n: number) => ({ exit: "dead" as const, stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: n } });
+    await raid(a, 3, boss(1));
+    await raid(b, 3, boss(2));
+    await raid(c, 3, boss(1));
+    // Ben leaves ONE and joins TWO: his ONE points stay with ONE (and with him in ONE's list).
+    await db.execute(sql`update guild_members set guild_id = ${g2}::uuid where user_id = ${b}::uuid`);
+    await raid(b, 3, boss(1));
+    const s1 = await guildSeasonStanding(db, SID, g1, a, Date.now());
+    assert.equal(s1.points, 3 * SEASON.BOSS_POINTS);
+    assert.deepEqual(s1.members.map((m) => [m.nickname, m.points, m.member]), [["Ben", 60, false], ["Ann", 30, true]]);
+    const s2 = await guildSeasonStanding(db, SID, g2, b, Date.now());
+    assert.deepEqual(s2.members.map((m) => [m.nickname, m.points, m.member, m.you]), [["Ben", 30, true, true], ["Cid", 30, true, false]]);
+    const board = await seasonLeaderboard(db, SID, c);
+    assert.deepEqual(board.rows.map((r) => [r.rank, r.tag, r.points]), [[1, "ONE", 90], [2, "TWO", 60]]);
+    assert.deepEqual([board.mine?.tag, board.mine?.rank], ["TWO", 2]);
+    const me = await seasonMe(db, b, Date.now());
+    assert.deepEqual([me.guild?.tag, me.guild?.rank, me.myPoints, me.guild?.week.cap], ["TWO", 2, 30, SEASON.WEEKLY_GUILD_CAP]);
+    // A disbanded guild leaves the board; a guild with no points is only the caller's own row.
+    await db.execute(sql`update guilds set disbanded_at = now() where id = ${g1}::uuid`);
+    await guild("NEW", await makeUser(db));
+    assert.deepEqual((await seasonLeaderboard(db, SID, null)).rows.map((r) => r.tag), ["TWO"]);
+  });
+
+  test("no points after the season's end", async () => {
+    const a = await makeUser(db);
+    await guild("END", a);
+    const over = { ...currentSeason(), endsAt: Date.now() - 1 };
+    const got = await db.transaction((tx) => awardSeasonPointsForExit(tx, { userId: a, entryId: randomUUID(), exit: "dead", onMapMs: 0, lootCr: 0, bossKills: 3, rankedVictims: [], now: new Date() }, over));
+    assert.deepEqual(got, {});
+    assert.equal((await rows(a)).length, 0);
+  });
+
+  test("account merge carries the pass and the season points", async () => {
+    const p = await makeUser(db, "Prim");
+    const s = await makeUser(db, "Seco");
+    await db.execute(sql`update users set xp = 100 where id = ${p}::uuid`);
+    await guild("MRG", s);
+    assert.equal((await buyPass(s)).status, "granted");
+    await raid(s, 3, { exit: "dead", stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 1 } });
+    await db.execute(sql`update users set xp = 1000000 where id = ${p}::uuid`); // the primary: more XP
+    const r = await executeMerge(db, p, s);
+    assert.equal(r.primaryId, p);
+    assert.equal(await hasPass(db, p, SID), true);
+    assert.equal(await hasPass(db, s, SID), false);
+    assert.equal((await rows(s)).length, 0);
+    assert.deepEqual((await rows(p)).map((x) => x.source).sort(), ["boss", "verified_daily"]);
+    assert.equal((await seasonMe(db, p, Date.now())).myPoints, SEASON.BOSS_POINTS + SEASON.VERIFIED_DAILY_POINTS);
+  });
+});
+
