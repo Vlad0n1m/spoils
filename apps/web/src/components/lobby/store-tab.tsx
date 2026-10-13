@@ -111,7 +111,7 @@ export function StoreTab({ registered, onDelivered }: { registered: boolean; onD
           )
         ) : (
           <a href={SPOILS_TRADE_URL} target="_blank" rel="noopener noreferrer" className="toon-btn-ghost min-h-10 px-3 text-sm short:min-h-9">
-            <span className="optical-center">Open the iDos wallet ↗</span>
+            <span className="optical-center">iDos wallet ↗</span>
           </a>
         )}
         {walletMode && payer.linked && payer.wallets.length > 1 && (
@@ -182,7 +182,7 @@ export function StoreTab({ registered, onDelivered }: { registered: boolean; onD
         )}
         {(busy || toast || (blocked && registered)) && (
           <p role="status" className={clsx("font-body mt-2 shrink-0 text-sm", busy ? "text-white/80" : toast ? (toast.ok ? "text-zooa-lime" : "text-rose-300") : "text-amber-300")}>
-            {busy ? busy.stage : toast ? toast.text : blocked === "No wallet on this device" ? "No wallet that can sign found on this device (Phantom, Solflare, Backpack or the Seeker wallet)." : null}
+            {busy ? busy.stage : toast ? toast.text : blocked === "No wallet on this device" ? "No wallet to sign with on this device (Phantom, Solflare, Backpack, Seeker)." : null}
           </p>
         )}
       </section>

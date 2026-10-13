@@ -231,11 +231,11 @@ function P2pBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; re
         <p
           role="status"
           className={clsx(
-            "font-body mt-3 shrink-0 rounded-xl border-2 border-black px-3 py-2 text-sm font-semibold text-black",
+            "font-body mt-3 shrink-0 rounded-xl border-2 border-black px-3 py-2 text-sm font-semibold text-black short:mt-1.5 short:py-1 short:text-xs",
             busy ? "bg-white/80" : msg ? (msg.ok ? "bg-zooa-lime" : "bg-rose-300") : "bg-amber-200",
           )}
         >
-          {busy ? busy.stage : msg ? msg.text : cannot === "No wallet on this device" ? "No wallet that can sign found on this device (Phantom, Solflare, Backpack or the Seeker wallet)." : (
+          {busy ? busy.stage : msg ? msg.text : cannot === "No wallet on this device" ? "No wallet to sign with on this device (Phantom, Solflare, Backpack, Seeker)." : (
             <>
               Link a Solana wallet to buy: you pay the seller from it.{" "}
               <Link href="/wallet" className="underline">
