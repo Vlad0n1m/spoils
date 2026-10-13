@@ -6,6 +6,8 @@ import clsx from "clsx";
 import { countdownParts, spoilsText } from "@/lib/season/format";
 import type { SeasonGuildRowDto, SeasonPublicDto } from "@/lib/season/types";
 import { panelHref } from "@/lib/lobby/panels";
+import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
+import { SeasonWhatIf } from "@/components/season/season-what-if";
 
 /**
  * Everything live on /season: the hero countdown (ticks every second; hidden without an end), the
@@ -51,6 +53,9 @@ export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
       <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} />
       <Ticker />
       <PoolBlock poolSpoils={poolSpoils} usd={usd} wallet={data.pool.wallet} />
+      <section className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
+        <SeasonWhatIf passUsd={passUsd} poolUsd={usd} />
+      </section>
       <Podium usd={usd} poolSpoils={poolSpoils} />
       <HowItWorks passUsd={passUsd} rules={data.rules} />
       <Board data={data} />
@@ -205,6 +210,7 @@ function PoolBlock({ poolSpoils, usd, wallet }: { poolSpoils: number; usd: numbe
         <p className="mt-2 font-display text-2xl text-white md:text-3xl">
           SPOILS {usd !== null && <span className="text-white/60">≈ {fmtUsd(usd)}</span>}
         </p>
+        <SeedNote />
         <div className="mt-8 grid gap-4 md:grid-cols-3">
           {[
             ["Half of every spend", "Guilds, season passes, the store, market fees: 50% of every SPOILS spent in the game lands here."],
@@ -229,6 +235,22 @@ function PoolBlock({ poolSpoils, usd, wallet }: { poolSpoils: number; usd: numbe
         )}
       </div>
     </section>
+  );
+}
+
+/** "The dev seeded the first 1,000,000 SPOILS", linking to the transaction. */
+export function SeedNote({ className }: { className?: string }) {
+  return (
+    <a
+      href={seedTxUrl()}
+      target="_blank"
+      rel="noreferrer"
+      className={clsx("mt-4 inline-flex max-w-full items-center gap-2 rounded-full border-[3px] border-black bg-zooa-lime px-4 py-1.5 font-display text-base text-black shadow-[0_3px_0_#000] transition-transform hover:-translate-y-0.5 md:text-lg", className)}
+    >
+      <span aria-hidden>🚀</span>
+      <span className="truncate">The dev seeded the first {SEASON_SEED.spoils.toLocaleString("en-US")} SPOILS</span>
+      <span className="shrink-0 font-body text-xs font-bold text-black/60">tx ↗</span>
+    </a>
   );
 }
 

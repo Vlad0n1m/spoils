@@ -5,6 +5,8 @@ import Link from "next/link";
 import clsx from "clsx";
 import { countdownParts, spoilsText } from "@/lib/season/format";
 import type { SeasonPublicDto } from "@/lib/season/types";
+import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
+import { SeasonWhatIf } from "./season-what-if";
 
 /**
  * The guild season woven into the landing page (/): the live strip at the bottom of the hero and the
@@ -159,6 +161,9 @@ export function SeasonTeaser() {
               <p className="font-pixel text-[9px] uppercase tracking-[0.15em] text-white/55">Prize pool · live</p>
               <p className="toon-text mt-1 font-display text-5xl tabular-nums text-zooa-lime">{spoils !== null ? spoilsText(spoils) : "—"}</p>
               <p className="font-body text-sm text-white/60">SPOILS{usd !== null ? ` ≈ ${usdText(usd)}` : ""} · half of every SPOILS spend</p>
+              <a href={seedTxUrl()} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 rounded-full border-[3px] border-black bg-zooa-lime px-3 py-1 font-display text-sm text-black shadow-[0_3px_0_#000] md:text-base">
+                <span aria-hidden>🚀</span> The dev seeded the first {SEASON_SEED.spoils.toLocaleString("en-US")} SPOILS <span className="font-body text-xs font-bold text-black/60">tx ↗</span>
+              </a>
             </div>
           </div>
           <div className="mt-8 flex flex-wrap gap-3">
@@ -185,6 +190,9 @@ export function SeasonTeaser() {
           </div>
           <p className="font-body mt-4 text-center text-sm text-white/60">Gold · silver · bronze NFT for every verified member of the top 3 · places 4–10 get cosmetics</p>
         </Link>
+      </div>
+      <div className="relative mx-auto mt-12 w-full max-w-6xl px-4 md:px-8">
+        <SeasonWhatIf passUsd={(data?.rules.passUsdCents ?? 500) / 100} poolUsd={usd} compact />
       </div>
     </section>
   );
