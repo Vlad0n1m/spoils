@@ -407,9 +407,13 @@ export async function runGrant(db: Db, intentId: string, deps: GrantDeps = {}): 
   });
 }
 
-/** Admin / cron: re-runs grants of paid intents (after a handler fix or a deploy that added one). */
+/**
+ * Admin / cron (`/api/cron/retry-grants`): re-runs grants of paid intents (after a handler fix or a
+ * deploy that added one). Least recently tried first (a failed attempt bumps updated_at), so intents
+ * that keep failing for good (already_has_pass, on record for a refund) never starve the others.
+ */
 export async function retryGrants(db: Db, deps: GrantDeps = {}, limit = 50): Promise<number> {
-  const r = await db.execute<{ id: string }>(sql`select id from spoils_intents where status = 'paid' order by paid_at limit ${limit}`);
+  const r = await db.execute<{ id: string }>(sql`select id from spoils_intents where status = 'paid' order by updated_at, paid_at limit ${limit}`);
   let n = 0;
   for (const { id } of r.rows) if ((await runGrant(db, id, deps)) === "granted") n++;
   return n;
