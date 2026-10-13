@@ -42,6 +42,8 @@ export const metadata: Metadata = {
   // Installable fullscreen landscape app (the Android TWA build packs this manifest).
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon-192.png?v=2", apple: "/icon-192.png?v=2" },
+  // iPhone "Add to Home Screen" (/install): opens without the Safari bars, under the notch.
+  appleWebApp: { capable: true, title: BRAND.name, statusBarStyle: "black-translucent" },
   // The iDos edition is the same game on another host: keep it out of search (robots.ts too).
   robots: INDEXABLE ? { index: true, follow: true } : { index: false, follow: false },
   // Search Console ownership via meta tag, when the env names a token (baked in at build).

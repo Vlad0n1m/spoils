@@ -6,6 +6,7 @@ import { ControlsSection, PlayerInstructions, RulesSection } from "@/components/
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { markRewardTable, rewardTable } from "@/lib/lobby/levels";
 import { alphaOneLine } from "@/content/alpha";
+import { BRAND } from "@/lib/brand";
 
 /**
  * Info (WORLD v6 spec §6.3): How to play, Rules (currencies, risk, XP table, levels and tasks),
@@ -27,6 +28,7 @@ export function InfoPanel({ tab }: { tab: string }) {
         <>
           <AlphaRulesLink />
           <PlayerInstructions />
+          <InstallLink />
         </>
       )}
       </div>
@@ -45,6 +47,21 @@ function AlphaRulesLink() {
         {alphaOneLine()}
       </span>
       <span className="whitespace-nowrap text-sm font-extrabold">Alpha rules →</span>
+    </Link>
+  );
+}
+
+/** How to play: the phone guide on /install (Share → Add to Home Screen on iPhone). */
+function InstallLink() {
+  return (
+    <Link
+      href="/install"
+      className="toon-panel flex min-h-[44px] items-center justify-between gap-3 bg-[#161b28]/95 px-4 py-2.5 text-white hover:bg-[#1d2333]"
+    >
+      <span className="font-body text-sm font-semibold leading-snug text-white/80">
+        Playing on a phone? Add {BRAND.name} to your Home Screen — it opens full screen like an app.
+      </span>
+      <span className="whitespace-nowrap text-sm font-extrabold text-zooa-lime">Play on iPhone →</span>
     </Link>
   );
 }

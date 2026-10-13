@@ -323,6 +323,7 @@ function Footer() {
           <span className="toon-text-thin text-lg tracking-wide text-zooa-lime">{BRAND.name}</span>
           <nav aria-label="Legal" className="font-body flex flex-wrap justify-end gap-x-4 gap-y-1">
             <Link href="/alpha" className="text-white/70 underline-offset-4 hover:underline">Alpha build · rules</Link>
+            <Link href="/install" className="text-white/70 underline-offset-4 hover:underline">Play on iPhone</Link>
             <Link href="/terms" className="underline-offset-4 hover:text-white/70 hover:underline">Terms</Link>
             <Link href="/privacy" className="underline-offset-4 hover:text-white/70 hover:underline">Privacy</Link>
           </nav>
