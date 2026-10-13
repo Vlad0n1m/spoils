@@ -58,6 +58,8 @@ type Platform = {
   line: string;
   icon: React.ReactNode;
   cta: { href: string; label: string; download?: boolean };
+  /** A second, smaller button under the CTA (the phone card: the iPhone Home Screen guide on /install). */
+  guide?: { href: string; label: string };
 };
 
 const PLATFORMS: Platform[] = [
@@ -74,6 +76,7 @@ const PLATFORMS: Platform[] = [
     line: "iPhone or Android, right in the mobile browser. Touch controls, no install.",
     icon: <PhoneIcon />,
     cta: { href: "/play", label: "Play on phone" },
+    guide: { href: "/install", label: "iPhone guide" },
   },
   {
     key: "seeker",
@@ -158,6 +161,14 @@ export function PlayAnywhere() {
                   <span className="optical-center">{p.cta.label}</span>
                 </Link>
               )}
+              {p.guide ? (
+                <Link href={p.guide.href} className="toon-btn mt-3 min-h-12 gap-2 text-base tracking-wide">
+                  <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden>
+                    <path d="M12 3v12M8 7l4-4 4 4M8 10H6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-2" {...stroke} strokeWidth={2.5} />
+                  </svg>
+                  <span className="optical-center">{p.guide.label}</span>
+                </Link>
+              ) : null}
             </Reveal>
           ))}
         </div>
