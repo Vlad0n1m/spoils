@@ -49,11 +49,12 @@ async function befriend(a: U, b: U, now = NOW) {
 
 /** a leads a party with every other user as a member. */
 async function party(a: U, ...others: U[]) {
-  for (const o of others) {
+  // Each member accepts 1 ms after the previous one: "joined first" must not fall back to the random user id.
+  for (const [i, o] of others.entries()) {
     await befriend(a, o);
     const inv = await partyAction(db, a.userId, "invite", { nickname: o.nickname }, NOW);
     assert.ok(inv.ok, JSON.stringify(inv));
-    const acc = await partyAction(db, o.userId, "accept", { partyId: inv.ok ? inv.partyId : "" }, NOW);
+    const acc = await partyAction(db, o.userId, "accept", { partyId: inv.ok ? inv.partyId : "" }, NOW + i + 1);
     assert.ok(acc.ok, JSON.stringify(acc));
   }
   const s = await getPartyState(db, a.userId, NOW);
