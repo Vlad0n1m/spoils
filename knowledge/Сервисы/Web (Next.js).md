@@ -3,7 +3,8 @@
 Хозяин всего состояния: аккаунты, стэш, экономика, рынок, расчёт рейдов, всё on-chain. **Единственный, кто ходит в Postgres.** Внутри — PixiJS клиент боя (`apps/web/src/game/`).
 
 - Порт :3000. Один билд для spoils.gg, Android и iDos shell; встраивание iDos в рантайме по `IDOS_TITLE_IDS` (CORS + Bearer для `8yechsd4.idos.games`, frame-ancestors в `middleware.ts`)
-- Страницы: `/play`, `/g/<TAG>` (страница-приглашение гильдии → `/play?guild=<TAG>`), `/economy`, `/onchain`, `/news`, `/patch-notes`, `/alpha`, `/auth/*`, `/admin/*` (testers, invariants, replays, params). На телефоне ландшафт (lock + заглушка «Rotate your phone») только на `/play`, остальные страницы — и в портрете (11.10, `landscape-guard.tsx`)
+- Страницы: `/play`, `/g/<TAG>` (страница-приглашение гильдии → `/play?guild=<TAG>`; состав с отметками verified), `/season`
+  (14.10: сезон гильдий — название, обратный отсчёт до `SPOILS_SEASON_END`, живой фонд, лидерборд гильдий топ-100 + своя, правила), `/economy`, `/onchain`, `/news`, `/patch-notes`, `/alpha`, `/auth/*`, `/admin/*` (testers, invariants, replays, params). На телефоне ландшафт (lock + заглушка «Rotate your phone») только на `/play`, остальные страницы — и в портрете (11.10, `landscape-guard.tsx`)
 - API (`src/app/api/`):
   - `auth/*`, `me`, `world/*` (join → HMAC-тикет); гость в один тап (11.10): `auth/guest` без ника сам даёт ник вида `DustyFox42`, `auth/guest/nickname` — смена ника гостем (меню аккаунта)
   - `raids/*` — вызовы от game server (HMAC)
@@ -20,6 +21,11 @@
     (create, join, request, cancel-request, accept-invite, decline-invite, invite, uninvite, accept-request, decline-request,
     kick, promote, demote, transfer, leave, disband, settings, chat-delete, chat-report), `GET /api/guild/search?q=`,
     `GET /api/guild/by-tag/<TAG>` (публично), `GET|POST /api/guild/chat`. Точка Guilds едет в опросе `GET /api/party` (`guild`).
+    С 14.10 `POST /api/guild/create` — не списание CR, а заказ за SPOILS ($10): ответ `{ intent }`, гильдия создаётся выдачей
+    после оплаты (`src/lib/guild/create-pay.ts`); `GET /api/guild` отдаёт `pendingCreate`, `verified` и повторяет упавшую выдачу.
+  - `season` (14.10, сезон гильдий, `src/lib/season`): `GET /api/season` (публично: сезон, фонд, лидерборд, строка своей гильдии),
+    `GET /api/season/me` (пропуск, очки гильдии, неделя против лимита, вклад участников), `POST /api/season/pass` (интент пропуска $5).
+    Очки начисляются в `applyExit` (`lib/season/points.ts`). Выдачи `guild_create` и `season_pass` — в `lib/spoils-pay/grants.ts`.
   - `spoils/*` — платёжный слой SPOILS (13.10, `docs/SPOILS_ECONOMY_V2.md` «Платёжный слой», `src/lib/spoils-pay`):
     `GET /api/spoils/pay/<id>` (интент, перепроверка на чейне), `POST …/<id>/prepare` (транзакция для привязанного кошелька),
     `POST …/<id>/confirm` (`signedTx` или `signature` → проверка на чейне → выдача), `POST /api/idos/pay/<id>` (оплата с баланса
@@ -29,6 +35,7 @@
 - Либы: `src/lib/{account,chain,onchain,wallet,seeker,idos,spoils-pay,store,p2p,market,economy,world,pass,quests,social,guild,lobby,admin,inventory}`
 - Меню Shop (14.10): Store · Market · Traders · SPOILS. Переключатель старого меню — `LEGACY_ECONOMY_UI` в
   `src/lib/lobby/economy-ui.ts` (true = CR-рынок, старый iDos-магазин с ящиками/китом, ссылка On chain).
+- Либы: `src/lib/{account,chain,onchain,wallet,seeker,idos,spoils-pay,season,market,economy,world,pass,quests,social,guild,lobby,admin,inventory}`
 - Миграция **028** `028_guilds.sql`: `guilds` (строка распущенной остаётся с `disbanded_at` — держит тег 7 дней), `guild_members`,
   `guild_invites`, `guild_requests`, `guild_chat`, `guild_chat_reports`, `guild_cooldowns`, `party_requests`. Создание гильдии —
   `credit_ledger` reason `guild_create`. Тег гильдии уходит в game server в ответе `raids/enter` (`EntryResponse.guild`).
@@ -39,6 +46,11 @@
 - Миграция **031** `031_store_p2p.sql`: `spoils_listings` (лоты рынка за SPOILS, резерв покупателя `reserved_by/until`,
   `reserve_n`, `intent_id`), `pass_unlocks.source` += `store`. Товары магазина — без своей таблицы (интент = заказ),
   предметы `origin = primary_sale`, `lock_raids = 3`.
+- Миграция **030** `030_guild_season.sql`: `guild_create_orders` (заказ гильдии за SPOILS: имя и тег держит интент `guild_create`),
+  `season_passes` (пропуск, один на игрока за сезон), `season_points` (журнал очков: источник + ref уникальны, гильдия на момент
+  заработка, `raw_points` до лимита), `season_guild_weeks` (очки гильдии по UTC-неделям: под лимитом + бонус verified). Env:
+  `SPOILS_SEASON_END` (ISO-дата конца сезона; пусто — без отсчёта и без конца), `SPOILS_SEASON_NAME` (необязательно; s1 →
+  «Season 1 — Founders»), `SPOILS_SEASON_ID` (общий с фондом).
 - `deploy/web-preflight.mjs` не даёт стартовать прод без секретов.
 
 Связи: [[Game server (Colyseus)]], [[Postgres]], [[Cron]], [[Программы devnet]], [[Платформа iDos]], [[Потоки данных]]

@@ -1,0 +1,66 @@
+/**
+ * The season page and the lobby's Season tab (GET /api/season, GET /api/season/me): season info, the
+ * live prize pool (lib/spoils-pay seasonPool), the guild leaderboard and the caller's standing.
+ */
+import { SEASON, seasonWeek } from "@extract/shared";
+import type { Db } from "../inventory/db";
+import { membershipOf } from "../guild/guild";
+import { seasonPool } from "../spoils-pay/ledger";
+import { currentSeason, seasonOpen, type SeasonInfo } from "./config";
+import { passStatus } from "./verified";
+import { guildSeasonStanding, seasonLeaderboard } from "./points";
+import type { SeasonInfoDto, SeasonMeDto, SeasonPublicDto } from "./types";
+
+export function seasonInfoDto(s: SeasonInfo, now: number): SeasonInfoDto {
+  return { id: s.id, name: s.name, endsAt: s.endsAt, open: seasonOpen(s, now) };
+}
+
+export const SEASON_RULES: SeasonPublicDto["rules"] = {
+  weeklyCap: SEASON.WEEKLY_GUILD_CAP,
+  extract: SEASON.EXTRACT_POINTS,
+  lootCrPerPoint: SEASON.LOOT_CR_PER_POINT,
+  lootMax: SEASON.LOOT_MAX_POINTS,
+  boss: SEASON.BOSS_POINTS,
+  pvp: SEASON.PVP_POINTS,
+  verifiedDaily: SEASON.VERIFIED_DAILY_POINTS,
+  passUsdCents: SEASON.PASS_USD_CENTS,
+};
+
+export async function seasonPublic(db: Db, me: string | null, now: number, season: SeasonInfo = currentSeason()): Promise<SeasonPublicDto> {
+  const [pool, board] = await Promise.all([seasonPool(db, season.id), seasonLeaderboard(db, season.id, me)]);
+  return {
+    serverTime: now,
+    season: seasonInfoDto(season, now),
+    pool: { total: pool.total },
+    leaderboard: board.rows,
+    mine: board.mine,
+    rules: SEASON_RULES,
+  };
+}
+
+export async function seasonMe(db: Db, me: string, now: number, season: SeasonInfo = currentSeason()): Promise<SeasonMeDto> {
+  const pass = await passStatus(db, me, season.id);
+  const m = await membershipOf(db, me);
+  let guild: SeasonMeDto["guild"] = null;
+  let myPoints = 0;
+  if (m) {
+    const st = await guildSeasonStanding(db, season.id, m.guildId, me, now);
+    const board = await seasonLeaderboard(db, season.id, me, 1);
+    myPoints = st.mine;
+    guild = {
+      tag: m.tag,
+      name: m.name,
+      rank: board.mine?.rank ?? null,
+      points: st.points,
+      week: { points: st.weekPoints, bonus: st.weekBonus, cap: SEASON.WEEKLY_GUILD_CAP, resetsAt: Date.parse(`${seasonWeek(now)}T00:00:00Z`) + 7 * 86_400_000 },
+      members: st.members,
+    };
+  }
+  return {
+    serverTime: now,
+    season: seasonInfoDto(season, now),
+    pass: { has: pass.has, since: pass.since, usdCents: SEASON.PASS_USD_CENTS },
+    guild,
+    myPoints,
+  };
+}

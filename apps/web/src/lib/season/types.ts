@@ -1,0 +1,71 @@
+/**
+ * JSON shapes of the season API (GET /api/season, GET /api/season/me, POST /api/season/pass) and the
+ * /season page. Players are named by nickname, guilds by tag; ids never leave the server. Times are wall ms.
+ */
+import type { IntentDto } from "../spoils-pay/ledger";
+
+export interface SeasonInfoDto {
+  id: string;
+  name: string;
+  /** null = no end set (no countdown). */
+  endsAt: number | null;
+  open: boolean;
+}
+
+export interface SeasonGuildRowDto {
+  /** null for a guild with no points yet (its own row only). */
+  rank: number | null;
+  tag: string;
+  name: string;
+  points: number;
+  members: number;
+  /** Members holding this season's pass (eligible for prizes). */
+  verified: number;
+}
+
+export interface SeasonPoolPublicDto {
+  /** Whole SPOILS (decimal string): onchain + owed from iDos spends. */
+  total: string;
+}
+
+/** GET /api/season (public). */
+export interface SeasonPublicDto {
+  serverTime: number;
+  season: SeasonInfoDto;
+  pool: SeasonPoolPublicDto;
+  leaderboard: SeasonGuildRowDto[];
+  /** The signed-in caller's guild (also when outside the top). */
+  mine: SeasonGuildRowDto | null;
+  rules: { weeklyCap: number; extract: number; lootCrPerPoint: number; lootMax: number; boss: number; pvp: number; verifiedDaily: number; passUsdCents: number };
+}
+
+export interface SeasonMemberDto {
+  nickname: string;
+  points: number;
+  verified: boolean;
+  /** Still in the guild (former members keep their recorded contribution). */
+  member: boolean;
+  you: boolean;
+}
+
+/** GET /api/season/me (registered). */
+export interface SeasonMeDto {
+  serverTime: number;
+  season: SeasonInfoDto;
+  pass: { has: boolean; since: number | null; usdCents: number };
+  guild: {
+    tag: string;
+    name: string;
+    rank: number | null;
+    points: number;
+    week: { points: number; bonus: number; cap: number; resetsAt: number };
+    members: SeasonMemberDto[];
+  } | null;
+  /** The caller's points in their current guild this season. */
+  myPoints: number;
+}
+
+/** POST /api/season/pass → the payment intent to pay with lib/spoils-pay (pay-client.ts payIntent). */
+export interface SeasonPassBuyDto {
+  intent: IntentDto;
+}

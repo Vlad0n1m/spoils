@@ -6,6 +6,7 @@ import { db } from "@/db/client";
 import { publicGuild } from "@/lib/guild/guild";
 import type { GuildPublicDto } from "@/lib/guild/types";
 import { BRAND } from "@/lib/brand";
+import { VerifiedBadge } from "@/components/menu/verified-badge";
 
 export const dynamic = "force-dynamic";
 
@@ -41,7 +42,8 @@ export async function generateMetadata({ params }: { params: Promise<{ tag: stri
 
 /**
  * Public guild invite page /g/<TAG> (docs/GUILDS.md "Ссылка-приглашение", for Telegram / Discord /
- * X): name, tag, members N/20, description; Join / Request leads to /play?guild=<TAG>, which opens
+ * X): name, tag, members N/20 (verified = season pass holders), description, the roster with
+ * verified checks; Join / Request leads to /play?guild=<TAG>, which opens
  * the lobby's Guild panel on this guild (sign-in / register first when needed). Server-rendered.
  */
 export default async function GuildPage({ params }: { params: Promise<{ tag: string }> }) {
@@ -81,6 +83,10 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
                 <dt className="text-xs leading-normal text-white/60">Joining</dt>
                 <dd className="mt-1 text-xl font-bold leading-tight">{MODE[g.joinMode].label}</dd>
               </div>
+              <div className="rounded-xl bg-white/[0.05] p-3">
+                <dt className="text-xs leading-normal text-white/60">Verified</dt>
+                <dd className="mt-1 text-xl font-bold leading-tight tabular-nums">{g.verified}</dd>
+              </div>
               {g.leader && (
                 <div className="rounded-xl bg-white/[0.05] p-3">
                   <dt className="text-xs leading-normal text-white/60">Leader</dt>
@@ -89,6 +95,27 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
               )}
             </dl>
             {g.description && <p className="font-body mt-5 whitespace-pre-line break-words text-base leading-relaxed text-white/85">{g.description}</p>}
+            {g.roster.length > 0 && (
+              <section aria-labelledby="roster" className="mt-5">
+                <h2 id="roster" className="text-xs uppercase tracking-[0.2em] text-white/60">
+                  Members
+                </h2>
+                <ul className="font-body mt-2 grid gap-1.5 sm:grid-cols-2">
+                  {g.roster.map((m) => (
+                    <li key={m.nickname} className="flex items-center gap-2 rounded-lg bg-white/[0.04] px-3 py-1.5 text-sm">
+                      <span className="min-w-0 truncate">{m.nickname}</span>
+                      {m.verified && <VerifiedBadge />}
+                      <span className="ml-auto shrink-0 text-xs text-white/55">
+                        {m.role === "member" ? `Lv ${m.level}` : `${m.role === "leader" ? "Leader" : "Officer"} · Lv ${m.level}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-white/55">
+                  <VerifiedBadge className="mr-1 align-middle" /> verified: has the season pass. <Link href="/season" className="text-sky-300 underline">Season leaderboard</Link>
+                </p>
+              </section>
+            )}
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <Link href={play} className="toon-btn inline-flex min-h-12 px-6 text-lg">
                 <span className="optical-center">{g.members >= g.maxMembers && g.joinMode !== "invite" ? "Play SPOILS" : MODE[g.joinMode].cta}</span>

@@ -20,18 +20,23 @@ export interface GuildMemberDto {
   you: boolean;
   joinedAt: number;
   seeker?: boolean;
+  /** Holds this season's pass (eligible for season prizes). */
+  verified: boolean;
 }
 
 export interface GuildInviteOutDto {
   nickname: string;
   level: number;
   expiresAt: number;
+  verified: boolean;
 }
 
 export interface GuildRequestInDto {
   nickname: string;
   level: number;
   at: number;
+  /** Holds this season's pass: the officer sees it before accepting. */
+  verified: boolean;
 }
 
 /** The caller's guild. `invited` / `requests` are filled for officers and the leader only. */
@@ -75,12 +80,27 @@ export interface GuildListItemDto {
   joinMode: GuildJoinMode;
   members: number;
   maxMembers: number;
+  /** Members holding this season's pass. */
+  verified: number;
 }
 
 /** GET /api/guild/by-tag/<TAG> and the /g/<TAG> page. */
 export interface GuildPublicDto extends GuildListItemDto {
   createdAt: number;
   leader: string;
+  /** Leader first, then officers, then by join date. */
+  roster: Array<{ nickname: string; level: number; role: GuildRole; verified: boolean }>;
+}
+
+/** A guild being founded for SPOILS (create-pay.ts): paid or still being paid, not founded yet. */
+export interface GuildPendingCreateDto {
+  name: string;
+  tag: string;
+  intentId: string;
+  status: "pending" | "paid";
+  expiresAt: number;
+  /** The payment is in, the founding failed (e.g. "in_guild"): it is retried on the next load. */
+  grantError: string | null;
 }
 
 /** GET /api/guild */
@@ -91,8 +111,11 @@ export interface GuildStateDto {
   requests: GuildRequestOutDto[];
   /** The pause after leaving / a kick: no guild before this (null = none). */
   cooldownUntil: number | null;
-  credits: number;
-  limits: { maxMembers: number; maxRequests: number; createCr: number; nameMax: number; tagMax: number; descriptionMax: number };
+  /** The caller's unfinished paid founding (Create shows it). */
+  pendingCreate: GuildPendingCreateDto | null;
+  /** The caller holds this season's pass. */
+  verified: boolean;
+  limits: { maxMembers: number; maxRequests: number; createUsdCents: number; nameMax: number; tagMax: number; descriptionMax: number };
 }
 
 /** GET /api/guild/search */
@@ -143,7 +166,7 @@ export type GuildErrCode =
   | "bad_text"
   | "name_taken"
   | "tag_taken"
-  | "no_credits"
+  | "create_pending"
   | "not_officer"
   | "not_leader"
   | "rank"
@@ -179,4 +202,13 @@ export interface GuildOkBody {
   message: string;
   /** create / join / accept-invite: the guild's tag. */
   tag?: string;
+}
+
+/** POST /api/guild/create success body: pay this intent (components/spoils-pay/pay-client.ts payIntent). */
+export interface GuildCreateOkBody {
+  ok: true;
+  message: string;
+  name: string;
+  tag: string;
+  intent: import("../spoils-pay/ledger").IntentDto;
 }

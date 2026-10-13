@@ -1932,3 +1932,92 @@ export const partyRequests = pgTable(
 
 export type Guild = typeof guilds.$inferSelect;
 export type GuildMember = typeof guildMembers.$inferSelect;
+
+// ---------------------------------------------------------------------------- guilds on SPOILS + seasons (migration 030)
+
+/**
+ * A guild founded for SPOILS (lib/guild/create-pay.ts): the name and tag held by one payment intent
+ * (reason guild_create, ref = this id). The guild is created by the grant after the payment (guild_id).
+ */
+export const guildCreateOrders = pgTable(
+  "guild_create_orders",
+  {
+    id: uuid("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    intentId: uuid("intent_id")
+      .notNull()
+      .references(() => spoilsIntents.id),
+    name: text("name").notNull(),
+    tag: text("tag").notNull(),
+    guildId: uuid("guild_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    intent: uniqueIndex("guild_create_orders_intent_idx").on(t.intentId),
+    tag: index("guild_create_orders_tag_idx").on(t.tag),
+    name: index("guild_create_orders_name_idx").on(sql`lower(${t.name})`),
+    user: index("guild_create_orders_user_idx").on(t.userId, t.createdAt),
+  }),
+);
+
+/** Season pass (lib/season/pass.ts): one per player per season; a holder is «verified». */
+export const seasonPasses = pgTable(
+  "season_passes",
+  {
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    intentId: uuid("intent_id").references(() => spoilsIntents.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.userId] }),
+    intent: uniqueIndex("season_passes_intent_idx").on(t.intentId),
+  }),
+);
+
+/** Season points ledger (lib/season/points.ts): one row per earning; guild = the player's guild then. */
+export const seasonPoints = pgTable(
+  "season_points",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    seasonId: text("season_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    source: text("source").$type<"extract" | "boss" | "pvp" | "verified_daily">().notNull(),
+    refId: text("ref_id").notNull(),
+    rawPoints: integer("raw_points").notNull(),
+    points: integer("points").notNull(),
+    week: date("week").notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    ref: uniqueIndex("season_points_ref_idx").on(t.source, t.refId),
+    member: index("season_points_member_idx").on(t.seasonId, t.userId, t.guildId),
+    guild: index("season_points_guild_idx").on(t.seasonId, t.guildId),
+    source: check("season_points_source", sql`${t.source} in ('extract', 'boss', 'pvp', 'verified_daily')`),
+    amounts: check("season_points_amounts", sql`${t.points} >= 0 and ${t.rawPoints} >= ${t.points}`),
+  }),
+);
+
+/** Per guild and UTC week: capped raid points + the uncapped verified daily bonus (leaderboard, weekly cap). */
+export const seasonGuildWeeks = pgTable(
+  "season_guild_weeks",
+  {
+    seasonId: text("season_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    week: date("week").notNull(),
+    points: integer("points").notNull().default(0),
+    bonus: integer("bonus").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.guildId, t.week] }),
+    nonneg: check("season_guild_weeks_nonneg", sql`${t.points} >= 0 and ${t.bonus} >= 0`),
+  }),
+);

@@ -3,8 +3,9 @@
  * guild per player (guild_members PK), roles leader / officer / member, join modes open / request /
  * invite, invites (GUILD.INVITE_TTL_MS), join requests (≤ GUILD.MAX_OPEN_REQUESTS open per player),
  * the 12 h pause after leaving or a kick, the tag of a disbanded guild held GUILD.TAG_HOLD_MS.
- * Creating costs GUILD.CREATE_CR through the CR ledger (reason 'guild_create', ref = the guild id) in
- * the same transaction as the guild row. Every change of a guild runs in one transaction holding the
+ * Founding costs GUILD.CREATE_USD_CENTS in SPOILS (create-pay.ts: a payment intent holds the name and
+ * tag; grantGuildCreate founds the guild after the payment). Members carry the «verified» mark (this
+ * season's pass, lib/season). Every change of a guild runs in one transaction holding the
  * guild row lock (and the actors' advisory locks), so the member cap and the one-leader rule hold
  * under concurrent requests. Chat lives in chat.ts.
  */
@@ -12,7 +13,9 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { GUILD, PARTY, type GuildJoinMode, type GuildRole } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { credit } from "../economy/ledger";
+import type { GrantHandler } from "../spoils-pay/grants";
+import { currentSeason } from "../season/config";
+import { verifiedSql } from "../season/verified";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q } from "../social/common";
 import { comparePresence, presenceOf } from "../social/rules";
@@ -34,6 +37,7 @@ import type {
   GuildInviteDto,
   GuildListItemDto,
   GuildMemberDto,
+  GuildPendingCreateDto,
   GuildPublicDto,
   GuildRequestOutDto,
   GuildStateDto,
@@ -216,13 +220,32 @@ type MemberRow = {
   party_size: number | null;
   party_room: boolean | null;
   seeker: boolean;
+  verified: boolean;
 };
 
 const ROLE_ORDER: Record<GuildRole, number> = { leader: 0, officer: 1, member: 2 };
 
+/**
+ * The caller's latest guild order that is not founded yet and still alive (being paid, or paid and
+ * waiting for its grant): the Create box shows it instead of an empty form.
+ */
+async function pendingCreateOf(q: Q, me: string, now: number): Promise<GuildPendingCreateDto | null> {
+  const r = await q.execute<{ name: string; tag: string; intent_id: string; status: "pending" | "paid"; expires_at: Date | string; grant_error: string | null }>(sql`
+    select o.name, o.tag, o.intent_id, i.status, i.expires_at, i.grant_error
+    from guild_create_orders o join spoils_intents i on i.id = o.intent_id
+    where o.user_id = ${me}::uuid and o.guild_id is null
+      and (i.status = 'paid' or (i.status = 'pending' and i.expires_at > ${new Date(now)}))
+    order by o.created_at desc limit 1`);
+  const x = r.rows[0];
+  return x
+    ? { name: x.name, tag: x.tag, intentId: String(x.intent_id), status: x.status, expiresAt: ms(x.expires_at) ?? 0, grantError: x.grant_error }
+    : null;
+}
+
 /** GET /api/guild: the caller's guild (members with presence and party), invites to them, their requests. */
 export async function getGuildState(db: Db, me: string, now: number): Promise<GuildStateDto> {
   const self = me.toLowerCase();
+  const seasonId = currentSeason().id;
   await touchPresence(db, self, now);
   const m = await membershipOf(db, self);
   let guild: GuildDto | null = null;
@@ -235,7 +258,7 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
         (select count(*)::int from party_members x where x.party_id = pm.party_id) as party_size,
         ((select count(*) from party_members x where x.party_id = pm.party_id)
           + (select count(*) from party_invites i where i.party_id = pm.party_id and i.expires_at > ${new Date(now)})) < ${PARTY.MAX_SIZE} as party_room,
-        ${SEEKER_BADGE_SQL} as seeker
+        ${SEEKER_BADGE_SQL} as seeker, ${verifiedSql(sql`u.id`, seasonId)} as verified
       from guild_members gm join users u on u.id = gm.user_id
       left join user_presence p on p.user_id = u.id
       left join party_members pm on pm.user_id = u.id
@@ -254,6 +277,7 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
         you: id === self,
         joinedAt: ms(x.joined_at) ?? 0,
         seeker: Boolean(x.seeker),
+        verified: Boolean(x.verified),
       };
     });
     members.sort((a, b) => {
@@ -269,17 +293,17 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
     const officer = isOfficer(m.role);
     const invited = officer
       ? (
-          await db.execute<{ nickname: string; level: number; expires_at: Date | string }>(sql`
-            select u.nickname, u.level, i.expires_at from guild_invites i join users u on u.id = i.to_id
+          await db.execute<{ nickname: string; level: number; expires_at: Date | string; verified: boolean }>(sql`
+            select u.nickname, u.level, i.expires_at, ${verifiedSql(sql`u.id`, seasonId)} as verified from guild_invites i join users u on u.id = i.to_id
             where i.guild_id = ${m.guildId}::uuid and i.expires_at > ${new Date(now)} order by i.created_at desc`)
-        ).rows.map((x) => ({ nickname: x.nickname, level: Number(x.level), expiresAt: ms(x.expires_at) ?? 0 }))
+        ).rows.map((x) => ({ nickname: x.nickname, level: Number(x.level), expiresAt: ms(x.expires_at) ?? 0, verified: Boolean(x.verified) }))
       : [];
     const requests = officer
       ? (
-          await db.execute<{ nickname: string; level: number; created_at: Date | string }>(sql`
-            select u.nickname, u.level, r.created_at from guild_requests r join users u on u.id = r.user_id
+          await db.execute<{ nickname: string; level: number; created_at: Date | string; verified: boolean }>(sql`
+            select u.nickname, u.level, r.created_at, ${verifiedSql(sql`u.id`, seasonId)} as verified from guild_requests r join users u on u.id = r.user_id
             where r.guild_id = ${m.guildId}::uuid order by r.created_at`)
-        ).rows.map((x) => ({ nickname: x.nickname, level: Number(x.level), at: ms(x.created_at) ?? 0 }))
+        ).rows.map((x) => ({ nickname: x.nickname, level: Number(x.level), at: ms(x.created_at) ?? 0, verified: Boolean(x.verified) }))
       : [];
     guild = {
       name: m.name,
@@ -314,18 +338,19 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
     where r.user_id = ${self}::uuid and g.disbanded_at is null order by r.created_at desc`);
   const requests: GuildRequestOutDto[] = req.rows.map((x) => ({ tag: x.tag, name: x.name, at: ms(x.created_at) ?? 0 }));
   const cd = await cooldownOf(db, self);
-  const cr = await db.execute<{ credits: number }>(sql`select credits from users where id = ${self}::uuid`);
+  const order = await pendingCreateOf(db, self, now);
   return {
     serverTime: now,
     guild,
     invites,
     requests,
     cooldownUntil: cd !== null && cd > now ? cd : null,
-    credits: Number(cr.rows[0]?.credits ?? 0),
+    pendingCreate: order,
+    verified: (await db.execute(sql`select 1 from season_passes where season_id = ${seasonId} and user_id = ${self}::uuid`)).rows.length > 0,
     limits: {
       maxMembers: GUILD.MAX_MEMBERS,
       maxRequests: GUILD.MAX_OPEN_REQUESTS,
-      createCr: GUILD.CREATE_CR,
+      createUsdCents: GUILD.CREATE_USD_CENTS,
       nameMax: GUILD.NAME_MAX,
       tagMax: GUILD.TAG_MAX,
       descriptionMax: GUILD.DESCRIPTION_MAX,
@@ -359,9 +384,11 @@ export async function guildDot(q: Q, me: string, now: number): Promise<GuildDotD
 export async function searchGuilds(db: Db, query: string, limit = 20): Promise<GuildListItemDto[]> {
   const q = query.trim().slice(0, 24);
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-  const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number }>(sql`
+  const seasonId = currentSeason().id;
+  const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number; verified: number }>(sql`
     select g.tag, g.name, g.description, g.join_mode,
-      (select count(*)::int from guild_members m where m.guild_id = g.id) as members
+      (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
+      (select count(*)::int from guild_members m where m.guild_id = g.id and ${verifiedSql(sql`m.user_id`, seasonId)}) as verified
     from guilds g
     where g.disbanded_at is null
       ${q ? sql`and (g.tag = ${q.toUpperCase()} or g.name ilike ${like} or g.tag ilike ${like})` : sql`and g.join_mode <> 'invite'`}
@@ -374,19 +401,28 @@ export async function searchGuilds(db: Db, query: string, limit = 20): Promise<G
     joinMode: x.join_mode,
     members: Number(x.members),
     maxMembers: GUILD.MAX_MEMBERS,
+    verified: Number(x.verified),
   }));
 }
 
 /** The public guild page (/g/<TAG>, GET /api/guild/by-tag/<TAG>): null when no live guild has the tag. */
 export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | null> {
-  const r = await q.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; created_at: Date | string; members: number; leader: string | null }>(sql`
-    select g.tag, g.name, g.description, g.join_mode, g.created_at,
+  const seasonId = currentSeason().id;
+  const r = await q.execute<{ id: string; tag: string; name: string; description: string; join_mode: GuildJoinMode; created_at: Date | string; members: number; leader: string | null }>(sql`
+    select g.id, g.tag, g.name, g.description, g.join_mode, g.created_at,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
       (select u.nickname from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and m.role = 'leader') as leader
     from guilds g where g.tag = ${tag.toUpperCase()} and g.disbanded_at is null`);
   const x = r.rows[0];
   if (!x) return null;
+  const roster = await q.execute<{ nickname: string; level: number; role: GuildRole; verified: boolean }>(sql`
+    select u.nickname, u.level, m.role, ${verifiedSql(sql`u.id`, seasonId)} as verified
+    from guild_members m join users u on u.id = m.user_id where m.guild_id = ${x.id}::uuid
+    order by (m.role = 'leader') desc, (m.role = 'officer') desc, m.joined_at, u.nickname`);
+  const roll = roster.rows.map((m) => ({ nickname: m.nickname, level: Number(m.level), role: m.role, verified: Boolean(m.verified) }));
   return {
+    roster: roll,
+    verified: roll.filter((m) => m.verified).length,
     tag: x.tag,
     name: x.name,
     description: x.description,
@@ -415,7 +451,8 @@ export async function guildAction(db: Db, me: string, action: GuildAction, input
   const self = me.toLowerCase();
   switch (action) {
     case "create":
-      return createGuild(db, self, input.name ?? "", input.tag ?? "", now);
+      // Founding is paid in SPOILS: POST /api/guild/create → create-pay.ts startGuildCreate.
+      return fail("bad_body");
     case "join":
     case "request":
     case "cancel-request":
@@ -440,40 +477,50 @@ export async function guildAction(db: Db, me: string, action: GuildAction, input
   }
 }
 
-async function createGuild(db: Db, me: string, name: string, tag: string, now: number): Promise<GuildActionResult> {
-  try {
-    return await db.transaction(async (tx) => {
-      await lockUsers(tx, [me]);
-      const err = joinDecision({ inGuild: (await membershipOf(tx, me)) !== null, cooldownUntil: await cooldownOf(tx, me), now, members: null });
-      if (err) return fail(err, err === "cooldown" ? ((await cooldownOf(tx, me)) ?? undefined) : undefined);
-      // The tag of a disbanded guild is held GUILD.TAG_HOLD_MS; after that its row lets go of it.
-      await tx.execute(sql`
-        delete from guilds where tag = ${tag} and disbanded_at is not null and disbanded_at <= ${new Date(now - GUILD.TAG_HOLD_MS)}`);
-      const taken = await tx.execute<{ tag_taken: boolean; name_taken: boolean }>(sql`
-        select exists (select 1 from guilds where tag = ${tag}) as tag_taken,
-               exists (select 1 from guilds where lower(name) = lower(${name}) and disbanded_at is null) as name_taken`);
-      if (taken.rows[0]?.tag_taken) return fail("tag_taken");
-      if (taken.rows[0]?.name_taken) return fail("name_taken");
-      const id = randomUUID();
-      const paid = await credit(tx, me, -GUILD.CREATE_CR, "guild_create", id);
-      if (!paid.ok) return fail("no_credits");
-      await tx.execute(sql`
-        insert into guilds (id, name, tag, description, join_mode, created_by, created_at)
-        values (${id}::uuid, ${name}, ${tag}, '', 'request', ${me}::uuid, ${new Date(now)})`);
-      const nick = await nicknameOf(tx, me);
-      await addMember(tx, id, me, "leader", nick, now);
-      await systemLine(tx, id, `${nick} founded [${tag}] ${name}`, now);
-      return { ok: true, tag, name } as const;
-    });
-  } catch (e) {
-    // A concurrent create took the tag or the name between the check and the insert (unique index).
-    const c = e as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
-    const code = c.code ?? c.cause?.code;
-    const constraint = c.constraint ?? c.cause?.constraint ?? "";
-    if (code === "23505") return fail(constraint.includes("name") ? "name_taken" : "tag_taken");
-    throw e;
-  }
+/**
+ * The founding itself, run by the grant of a paid `guild_create` intent (create-pay.ts holds the name
+ * and tag for the intent's lifetime; grants.ts → grantGuildCreate). Throws when it cannot happen (the
+ * payer joined another guild meanwhile, or the name / tag was taken despite the hold): the intent then
+ * stays `paid` with the error, and a retry (GET /api/guild, retryGrants) founds it once that is fixed.
+ * The 12 h leave pause is not checked here: it was checked when the order was placed.
+ */
+export async function foundGuild(tx: Tx, me: string, name: string, tag: string, now: number): Promise<{ id: string }> {
+  await lockUsers(tx, [me]);
+  if ((await membershipOf(tx, me)) !== null) throw new Error("in_guild");
+  // The tag of a disbanded guild is held GUILD.TAG_HOLD_MS; after that its row lets go of it.
+  await tx.execute(sql`
+    delete from guilds where tag = ${tag} and disbanded_at is not null and disbanded_at <= ${new Date(now - GUILD.TAG_HOLD_MS)}`);
+  const taken = await tx.execute<{ tag_taken: boolean; name_taken: boolean }>(sql`
+    select exists (select 1 from guilds where tag = ${tag}) as tag_taken,
+           exists (select 1 from guilds where lower(name) = lower(${name}) and disbanded_at is null) as name_taken`);
+  if (taken.rows[0]?.tag_taken) throw new Error("tag_taken");
+  if (taken.rows[0]?.name_taken) throw new Error("name_taken");
+  const id = randomUUID();
+  await tx.execute(sql`
+    insert into guilds (id, name, tag, description, join_mode, created_by, created_at)
+    values (${id}::uuid, ${name}, ${tag}, '', 'request', ${me}::uuid, ${new Date(now)})`);
+  const nick = await nicknameOf(tx, me);
+  await addMember(tx, id, me, "leader", nick, now);
+  await systemLine(tx, id, `${nick} founded [${tag}] ${name}`, now);
+  return { id };
 }
+
+/**
+ * Grant of reason `guild_create` (lib/spoils-pay/grants.ts): founds the guild of the paid order, once
+ * (the order row is locked and remembers the guild).
+ */
+export const grantGuildCreate: GrantHandler = async (tx, it) => {
+  const r = await tx.execute<{ user_id: string; name: string; tag: string; guild_id: string | null; created_at: Date | string }>(sql`
+    select user_id, name, tag, guild_id, created_at from guild_create_orders where intent_id = ${it.id}::uuid for update`);
+  const o = r.rows[0];
+  if (!o) throw new Error("no_order");
+  if (o.guild_id) return { tag: o.tag, name: o.name };
+  // Founded now (never before the order was placed, whatever the clocks say).
+  const at = Math.max(Date.now(), new Date(o.created_at).getTime());
+  const g = await foundGuild(tx, String(o.user_id).toLowerCase(), o.name, o.tag, at);
+  await tx.execute(sql`update guild_create_orders set guild_id = ${g.id}::uuid where intent_id = ${it.id}::uuid`);
+  return { tag: o.tag, name: o.name };
+};
 
 async function byTag(
   db: Db,

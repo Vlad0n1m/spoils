@@ -6,9 +6,15 @@
  * (the money is on record; retryGrant runs it again after a fix).
  *
  * store: the SPOILS store (lib/store/grant.ts); p2p: the player market (lib/p2p/grant.ts).
+ * Registered (14.10): `guild_create` (lib/guild/guild.ts grantGuildCreate: founds the paid guild) and
+ * `season_pass` (lib/season/verified.ts grantSeasonPass: the season pass row). The table calls them
+ * through arrow functions so an import cycle (ledger → grants → guild / season → …) never reads a
+ * binding before its module finished loading.
  */
 import type { Tx } from "../inventory/db";
+import { grantGuildCreate } from "../guild/guild";
 import { grantP2pIntent } from "../p2p/grant";
+import { grantSeasonPass } from "../season/verified";
 import { grantStoreIntent } from "../store/grant";
 
 export interface GrantIntent {
@@ -26,6 +32,8 @@ export type GrantHandler = (tx: Tx, intent: GrantIntent) => Promise<Record<strin
 export const GRANT_HANDLERS: Readonly<Record<string, GrantHandler>> = {
   store: (tx, it) => grantStoreIntent(tx, it),
   p2p: (tx, it) => grantP2pIntent(tx, it),
+  guild_create: (tx, it) => grantGuildCreate(tx, it),
+  season_pass: (tx, it) => grantSeasonPass(tx, it),
 };
 
 export function grantHandlerFor(reason: string, handlers: Readonly<Record<string, GrantHandler>> = GRANT_HANDLERS): GrantHandler | null {

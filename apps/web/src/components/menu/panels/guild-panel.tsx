@@ -28,6 +28,12 @@ import { Paged } from "@/components/paged";
 import { LevelBadge } from "../level-badge";
 import { useParty, type ActResult } from "../party-context";
 import { CHIP_TONE, PresenceDot } from "./friends-panel";
+import { VerifiedBadge } from "../verified-badge";
+import { SeasonTab } from "./season-tab";
+import { PayBox, useIntent } from "@/components/spoils-pay/pay-box";
+import { ApiCallError, api } from "@/components/lobby/use-lobby";
+import type { GuildCreateOkBody } from "@/lib/guild/types";
+import type { IntentDto } from "@/lib/spoils-pay/ledger";
 
 const REFRESH_MS = 15_000;
 const MUTED_KEY = "spoils.guild.muted";
@@ -71,10 +77,13 @@ function writeMuted(list: string[]) {
 
 /**
  * Guild (menu panel, drawer from the right; docs/GUILDS.md layer 1). Guild tab: without a guild —
- * invites, Create (5 000 CR), search and the open guilds list; with one — the header, members with
+ * invites, Create ($10 in SPOILS: an order holds the name and tag, the payment founds the guild), search
+ * and the open guilds list; with one — the header, members with
  * presence and one-tap party actions (Invite to party / Ask to join), member tools by role, the invite
  * link and Leave. Chat tab: the guild chat (polled every few seconds, Mute / Report / Delete). Manage
- * tab: requests and invites (officers), settings and Disband (leader). Registered users only; no
+ * tab: requests and invites (officers), settings and Disband (leader). Season tab (season-tab.tsx): the
+ * season pass and the guild's season points. «Verified» checks (the season pass) next to nicknames.
+ * Registered users only; no
  * <form> anywhere (the iDos frame drops form submits): buttons and Enter.
  */
 export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => void }) {
@@ -139,6 +148,8 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
       </p>
       {!data ? (
         <LoadState error={error} onRetry={() => void load()} />
+      ) : tab === "season" ? (
+        <SeasonTab inGuild={guild !== null} onGuild={() => onTab("guild")} />
       ) : tab === "chat" ? (
         guild ? (
           <ChatTab guild={guild} onError={(t) => say({ ok: false, message: t })} />
@@ -152,9 +163,9 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
           <MyRequests data={data} run={run} onGuild={() => onTab("guild")} />
         )
       ) : guild ? (
-        <GuildTab guild={guild} party={social?.party ?? null} run={run} runParty={runParty} onChat={() => onTab("chat")} onManage={() => onTab("manage")} />
+        <GuildTab guild={guild} party={social?.party ?? null} run={run} runParty={runParty} onChat={() => onTab("chat")} onManage={() => onTab("manage")} onSeason={() => onTab("season")} />
       ) : (
-        <NoGuildTab data={data} run={run} />
+        <NoGuildTab data={data} run={run} reload={load} say={say} />
       )}
     </div>
   );
@@ -240,7 +251,8 @@ function GuildLine({ g, sub }: { g: GuildListItemDto; sub?: string }) {
       <span className="min-w-0">
         <span className="block truncate text-base tracking-wide text-white">{g.name}</span>
         <span className="font-body block truncate text-xs text-white/70 lg:text-[0.8125rem]">
-          {g.members}/{g.maxMembers} · {MODE_LABEL[g.joinMode]}
+          {g.members}/{g.maxMembers}
+          {g.verified > 0 ? ` · ${g.verified} verified` : ""} · {MODE_LABEL[g.joinMode]}
           {sub ? ` · ${sub}` : g.description ? ` · ${g.description}` : ""}
         </span>
       </span>
@@ -250,7 +262,7 @@ function GuildLine({ g, sub }: { g: GuildListItemDto; sub?: string }) {
 
 // ---------------------------------------------------------------------------- no guild
 
-function NoGuildTab({ data, run }: { data: GuildStateDto; run: Run }) {
+function NoGuildTab({ data, run, reload, say }: { data: GuildStateDto; run: Run; reload: () => Promise<void>; say: (r: ActResult) => void }) {
   const now = useNow();
   const sp = useSearchParams();
   const linked = parseGuildTag(sp?.get("guild") ?? "");
@@ -258,6 +270,8 @@ function NoGuildTab({ data, run }: { data: GuildStateDto; run: Run }) {
   const [list, setList] = useState<GuildListItemDto[] | null>(null);
   const [featured, setFeatured] = useState<GuildPublicDto | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // While a founding is being paid, only the Create box shows (it would sit on a later page otherwise).
+  const [paying, setPaying] = useState(false);
   const searchId = useId();
 
   const search = useCallback(async (q: string) => {
@@ -313,7 +327,7 @@ function NoGuildTab({ data, run }: { data: GuildStateDto; run: Run }) {
           You left a guild recently. You can join another one in {fmtClockS(secondsLeft(cooldown, now))}.
         </p>
       )}
-      {featured && (
+      {featured && !paying && (
         <section aria-label="Guild from your link" className="paged-group">
           <ul className="paged-group">
             <Row className="bg-zooa-lime/10 ring-2 ring-zooa-lime/50">
@@ -323,7 +337,7 @@ function NoGuildTab({ data, run }: { data: GuildStateDto; run: Run }) {
           </ul>
         </section>
       )}
-      {data.invites.length > 0 && (
+      {data.invites.length > 0 && !paying && (
         <section aria-labelledby="g-inv" className="paged-group">
           <h3 id="g-inv" className="text-lg tracking-wide text-white">
             Invites
@@ -354,6 +368,7 @@ function NoGuildTab({ data, run }: { data: GuildStateDto; run: Run }) {
         </section>
       )}
 
+      {!paying && (
       <section aria-labelledby="g-find" className="paged-group">
         <h3 id="g-find" className="text-lg tracking-wide text-white">
           Find a guild
@@ -393,76 +408,137 @@ function NoGuildTab({ data, run }: { data: GuildStateDto; run: Run }) {
           </ul>
         )}
       </section>
+      )}
 
-      <CreateGuild data={data} run={run} disabled={cooldown !== null} />
+      <CreateGuild data={data} reload={reload} say={say} disabled={cooldown !== null} onPaying={setPaying} />
     </Paged>
   );
 }
 
-function CreateGuild({ data, run, disabled }: { data: GuildStateDto; run: Run; disabled: boolean }) {
+const usdText = (cents: number) => `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+
+/**
+ * Found a guild for SPOILS: the name and tag are checked and held by an order (POST /api/guild/create
+ * → a payment intent), then paid here (PayBox: the iDos balance in the iDos frame, else the linked
+ * wallet). The guild is founded by the payment's grant; an unfinished order comes back from
+ * GET /api/guild (pendingCreate).
+ */
+function CreateGuild({
+  data,
+  reload,
+  say,
+  disabled,
+  onPaying,
+}: {
+  data: GuildStateDto;
+  reload: () => Promise<void>;
+  say: (r: ActResult) => void;
+  disabled: boolean;
+  onPaying: (paying: boolean) => void;
+}) {
   const [name, setName] = useState("");
   const [tag, setTag] = useState("");
   const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState<{ intent: IntentDto; name: string; tag: string } | null>(null);
+  const [dismissed, setDismissed] = useState<string | null>(null);
   const nameId = useId();
   const tagId = useId();
-  const cost = data.limits.createCr;
-  const short = data.credits < cost;
-  const ready = name.trim().length >= GUILD.NAME_MIN && /^[A-Za-z0-9]{2,4}$/.test(tag.trim()) && !short && !disabled;
+  const price = usdText(data.limits.createUsdCents);
+  const pending = data.pendingCreate && data.pendingCreate.intentId !== dismissed ? data.pendingCreate : null;
+  const { intent: pendingIntent } = useIntent(!started && pending?.status === "pending" ? pending.intentId : null);
+  const ready = name.trim().length >= GUILD.NAME_MIN && /^[A-Za-z0-9]{2,4}$/.test(tag.trim()) && !disabled;
   const create = async () => {
     if (!ready || busy) return;
     setBusy(true);
-    const r = await run("create", { name: name.trim(), tag: tag.trim().toUpperCase() });
-    setBusy(false);
-    if (r.ok) {
-      setName("");
-      setTag("");
+    try {
+      const r = await api<GuildCreateOkBody>("/api/guild/create", { body: { name: name.trim(), tag: tag.trim().toUpperCase() } });
+      setStarted({ intent: r.intent, name: r.name, tag: r.tag });
+      say({ ok: true, message: r.message });
+    } catch (e) {
+      say({ ok: false, message: e instanceof ApiCallError || e instanceof Error ? e.message : "Something went wrong. Try again." });
+    } finally {
+      setBusy(false);
     }
   };
+  const paid = async () => {
+    setStarted(null);
+    setName("");
+    setTag("");
+    say({ ok: true, message: "Paid. Your guild is founded — invite your crew!" });
+    await reload();
+  };
+  const box = started
+    ? { intent: started.intent, name: started.name, tag: started.tag }
+    : pending && pendingIntent
+      ? { intent: pendingIntent, name: pending.name, tag: pending.tag }
+      : null;
+  const paying = box !== null;
+  useEffect(() => onPaying(paying), [paying, onPaying]);
   return (
     <section aria-labelledby="g-create" className="paged-group rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
       <h3 id="g-create" className="text-lg tracking-wide text-white">
         Found a guild
       </h3>
       <p className="font-body text-sm text-white/75">
-        Up to {GUILD.MAX_MEMBERS} raiders. Costs <b className="text-amber-300">{cost.toLocaleString("en-US")} CR</b> once (you have{" "}
-        {data.credits.toLocaleString("en-US")} CR). The tag shows before your name on the map.
+        Up to {GUILD.MAX_MEMBERS} raiders. Costs <b className="text-amber-300">{price} in SPOILS</b> once — half of it goes to the season prize pool. The tag
+        shows before your name on the map.
       </p>
-      <div className="flex flex-wrap gap-2">
-        <label htmlFor={nameId} className="sr-only">
-          Guild name
-        </label>
-        <input
-          id={nameId}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={onEnterKey(() => void create())}
-          placeholder={`Name (${GUILD.NAME_MIN}–${GUILD.NAME_MAX})`}
-          autoComplete="off"
-          maxLength={GUILD.NAME_MAX}
-          enterKeyHint="next"
-          className={clsx(INPUT, "flex-[2_1_12rem]")}
+      {pending?.status === "paid" && !started && (
+        <p className="font-body rounded-xl border-2 border-black bg-amber-300 p-2 text-sm font-bold text-black">
+          Payment for [{pending.tag}] {pending.name} received.{" "}
+          {pending.grantError === "in_guild"
+            ? "Leave your current guild and it is founded right away."
+            : "Founding it… it is retried automatically; reopen this tab in a moment."}
+        </p>
+      )}
+      {box ? (
+        <PayBox
+          intent={box.intent}
+          label={`Found [${box.tag}] ${box.name}`}
+          onDone={() => void paid()}
+          onCancel={() => {
+            if (!started && pending) setDismissed(pending.intentId);
+            setStarted(null);
+          }}
         />
-        <label htmlFor={tagId} className="sr-only">
-          Guild tag
-        </label>
-        <input
-          id={tagId}
-          value={tag}
-          onChange={(e) => setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
-          onKeyDown={onEnterKey(() => void create())}
-          placeholder="TAG"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck={false}
-          maxLength={GUILD.TAG_MAX}
-          enterKeyHint="done"
-          className={clsx(INPUT, "w-24 flex-[0_0_6rem] text-center font-bold uppercase tracking-widest")}
-        />
-        <button type="button" onClick={() => void create()} disabled={!ready || busy} className={clsx(BTN_LIME, "min-h-12 px-4 text-base short:min-h-10")}>
-          Create · {cost.toLocaleString("en-US")} CR
-        </button>
-      </div>
-      {short && <p className="font-body text-xs text-amber-200">Not enough CR yet: raid, extract and sell junk to the traders.</p>}
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <label htmlFor={nameId} className="sr-only">
+            Guild name
+          </label>
+          <input
+            id={nameId}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={onEnterKey(() => void create())}
+            placeholder={`Name (${GUILD.NAME_MIN}–${GUILD.NAME_MAX})`}
+            autoComplete="off"
+            maxLength={GUILD.NAME_MAX}
+            enterKeyHint="next"
+            className={clsx(INPUT, "flex-[2_1_12rem]")}
+          />
+          <label htmlFor={tagId} className="sr-only">
+            Guild tag
+          </label>
+          <input
+            id={tagId}
+            value={tag}
+            onChange={(e) => setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+            onKeyDown={onEnterKey(() => void create())}
+            placeholder="TAG"
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            maxLength={GUILD.TAG_MAX}
+            enterKeyHint="done"
+            className={clsx(INPUT, "w-24 flex-[0_0_6rem] text-center font-bold uppercase tracking-widest")}
+          />
+          <button type="button" onClick={() => void create()} disabled={!ready || busy} className={clsx(BTN_LIME, "min-h-12 px-4 text-base short:min-h-10")}>
+            {busy ? "Checking…" : `Create · ${price} in SPOILS`}
+          </button>
+        </div>
+      )}
+      {!box && <p className="font-body text-xs text-white/60">The name and tag are held for you for 15 minutes while you pay.</p>}
     </section>
   );
 }
@@ -513,6 +589,7 @@ function GuildTab({
   runParty,
   onChat,
   onManage,
+  onSeason,
 }: {
   guild: GuildDto;
   party: PartyDto | null;
@@ -520,6 +597,7 @@ function GuildTab({
   runParty: RunParty;
   onChat: () => void;
   onManage: () => void;
+  onSeason: () => void;
 }) {
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -543,13 +621,16 @@ function GuildTab({
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-xl tracking-wide text-white short:text-lg">{guild.name}</h3>
           <p className="font-body truncate text-xs text-white/70 lg:text-[0.8125rem]">
-            {guild.members.length}/{guild.maxMembers} · {online} online · {MODE_LABEL[guild.joinMode]}
+            {guild.members.length}/{guild.maxMembers} · {online} online · {guild.members.filter((m) => m.verified).length} verified · {MODE_LABEL[guild.joinMode]}
           </p>
           {guild.description && <p className="font-body mt-1 line-clamp-2 text-sm text-white/80">{guild.description}</p>}
         </div>
         <span className="flex flex-wrap gap-1.5">
           <button type="button" onClick={onChat} className={BTN_DARK}>
             Chat{guild.unread > 0 ? ` · ${guild.unread}` : ""}
+          </button>
+          <button type="button" onClick={onSeason} className={BTN_LIME}>
+            Season
           </button>
           {officer && (
             <button type="button" onClick={onManage} className={BTN_DARK}>
@@ -634,7 +715,10 @@ function MemberRow({
       <span className="flex min-w-0 flex-1 items-center gap-2.5">
         <LevelBadge level={m.level} size="sm" />
         <span className="min-w-0">
-          <span className="block truncate text-base tracking-wide text-white">{m.you ? `${m.nickname} (you)` : m.nickname}</span>
+          <span className="flex min-w-0 items-center gap-1.5 text-base tracking-wide text-white">
+            <span className="truncate">{m.you ? `${m.nickname} (you)` : m.nickname}</span>
+            {m.verified && <VerifiedBadge />}
+          </span>
           <span className="font-body flex items-center gap-1.5 text-xs text-white/75 lg:text-[0.8125rem]">
             <PresenceDot presence={m.presence} className="h-2.5 w-2.5 border" />
             {sub ?? PRESENCE_LABEL[m.presence]}
@@ -960,6 +1044,11 @@ function ManageTab({ guild, run }: { guild: GuildDto; run: Run }) {
           <h3 id="g-req" className="text-lg tracking-wide text-white">
             Requests
           </h3>
+          {guild.requests.length > 0 && (
+            <p className="font-body flex items-center gap-1.5 text-xs text-white/65">
+              <VerifiedBadge /> = has the season pass: only verified members can receive season prizes.
+            </p>
+          )}
           {guild.requests.length === 0 ? (
             <p className="font-body text-sm text-white/75">No requests waiting.</p>
           ) : (
@@ -969,6 +1058,7 @@ function ManageTab({ guild, run }: { guild: GuildDto; run: Run }) {
                   <span className="flex min-w-0 flex-1 items-center gap-2.5">
                     <LevelBadge level={r.level} size="sm" />
                     <span className="truncate text-base tracking-wide text-white">{r.nickname}</span>
+                    {r.verified && <VerifiedBadge />}
                   </span>
                   <span className="flex gap-1.5">
                     <button
@@ -1041,7 +1131,8 @@ function ManageTab({ guild, run }: { guild: GuildDto; run: Run }) {
               {guild.invited.map((i) => (
                 <Row key={`inv-${i.nickname}`} className="border-2 border-dashed border-white/20 bg-transparent">
                   <span className="font-body min-w-0 flex-1 text-sm text-white/70">
-                    <b className="font-display text-base tracking-wide text-white/85">{i.nickname}</b> · invited ·{" "}
+                    <b className="font-display text-base tracking-wide text-white/85">{i.nickname}</b>
+                    {i.verified && <VerifiedBadge className="ml-1 align-middle" />} · invited ·{" "}
                     <span className="tabular-nums">{fmtClockS(secondsLeft(i.expiresAt, now))}</span>
                   </span>
                   <button type="button" disabled={busy !== null} onClick={() => void go("uninvite", { nickname: i.nickname }, `u:${i.nickname}`)} className={BTN_WHITE}>
@@ -1126,7 +1217,7 @@ function Settings({ guild, run }: { guild: GuildDto; run: Run }) {
             </button>
           </>
         ) : (
-          <button type="button" onClick={() => setConfirm(true)} className={BTN_DARK} title="Everyone leaves; the tag is held for 7 days; the 5 000 CR are not refunded">
+          <button type="button" onClick={() => setConfirm(true)} className={BTN_DARK} title="Everyone leaves; the tag is held for 7 days; the founding price is not refunded">
             Disband
           </button>
         )}
