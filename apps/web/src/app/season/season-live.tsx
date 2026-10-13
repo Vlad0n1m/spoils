@@ -70,7 +70,7 @@ const fmtUsd = (v: number) =>
   v >= 1000 ? `$${Math.round(v).toLocaleString("en-US")}` : v >= 1 ? `$${v.toFixed(2)}` : v > 0 ? `$${v.toFixed(4)}` : "$0";
 
 function Kicker({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <p className={clsx("font-pixel text-[10px] uppercase leading-relaxed tracking-[0.18em] text-white/55 md:text-xs", className)}>{children}</p>;
+  return <p className={clsx("font-body text-xs font-extrabold uppercase leading-relaxed tracking-wider text-white/70 md:text-[13px]", className)}>{children}</p>;
 }
 
 function SectionTitle({ kicker, children }: { kicker: string; children: React.ReactNode }) {
@@ -115,7 +115,7 @@ function Hero({ name, endsAt, left, poolSpoils, usd }: { name: string; endsAt: n
 
       <div className="mx-auto grid w-full max-w-6xl flex-1 items-center gap-6 px-4 py-10 md:grid-cols-[1.15fr_0.85fr] md:px-8">
         <div className="relative z-10">
-          <p className="toon-chip inline-flex items-center gap-2 px-3 py-1 font-pixel text-[10px] uppercase tracking-[0.15em] text-zooa-lime">
+          <p className="toon-chip inline-flex items-center gap-2 px-3 py-1 font-body text-xs font-extrabold uppercase tracking-wider text-zooa-lime">
             <span className="season-live-dot h-2 w-2 rounded-full bg-zooa-lime" /> Season is live
           </p>
           <h1 className="mt-5 font-display leading-[0.9] tracking-wide">
@@ -228,7 +228,7 @@ function PoolBlock({ poolSpoils, usd, wallet }: { poolSpoils: number; usd: numbe
             href={`https://solscan.io/account/${wallet}`}
             target="_blank"
             rel="noreferrer"
-            className="toon-chip mt-6 inline-flex max-w-full items-center gap-2 px-4 py-2 font-pixel text-[10px] text-white/80 hover:text-zooa-lime md:text-xs"
+            className="toon-chip mt-6 inline-flex max-w-full items-center gap-2 px-4 py-2 font-body text-sm font-bold text-white/85 hover:text-zooa-lime"
           >
             <span className="truncate">Pool wallet {wallet.slice(0, 6)}…{wallet.slice(-4)}</span> <span aria-hidden>↗</span>
           </a>
@@ -347,7 +347,7 @@ function Board({ data }: { data: SeasonPublicDto }) {
         </span>
       </SectionTitle>
       <div className="toon-panel overflow-hidden bg-[#141a24]">
-        <div className="font-pixel grid grid-cols-[3rem_1fr_auto] gap-3 border-b-[3px] border-black bg-black/40 px-4 py-3 text-[10px] uppercase tracking-[0.15em] text-white/50 sm:grid-cols-[3.5rem_1fr_8rem_7rem]">
+        <div className="font-body grid grid-cols-[3rem_1fr_auto] gap-3 border-b-[3px] border-black bg-black/40 px-4 py-3 text-xs font-extrabold uppercase tracking-wider text-white/65 sm:grid-cols-[3.5rem_1fr_8rem_7rem]">
           <span>#</span>
           <span>Guild</span>
           <span className="hidden sm:block">Members · ✓</span>
@@ -397,7 +397,7 @@ function BoardRow({ r, mine }: { r: SeasonGuildRowDto; mine: boolean }) {
           {r.tag}
         </Link>
         <span className="truncate font-display text-xl">{r.name}</span>
-        {mine && <span className="toon-chip shrink-0 px-2 py-0.5 font-pixel text-[9px] text-zooa-lime">YOU</span>}
+        {mine && <span className="toon-chip shrink-0 px-2 py-0.5 font-body text-[11px] font-extrabold text-zooa-lime">YOU</span>}
       </span>
       <span className="font-body hidden text-sm text-white/65 sm:block">
         {r.members} · <span className="text-zooa-lime">✓ {r.verified}</span>
@@ -414,7 +414,7 @@ function FinalCta({ passUsd }: { passUsd: number }) {
         <Medal kind="gold" className="w-[88%]" />
       </div>
       <div className="relative mx-auto w-full max-w-6xl px-4 md:px-8">
-        <p className="font-pixel text-[10px] uppercase tracking-[0.18em] text-black/60 md:text-xs">Founders are made once</p>
+        <p className="font-body text-xs font-extrabold uppercase tracking-wider text-black/65 md:text-sm">Founders are made once</p>
         <h2 className="mt-4 max-w-3xl font-display text-5xl leading-[0.95] md:text-7xl">
           Season 1 NFTs are never minted again.
         </h2>

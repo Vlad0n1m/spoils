@@ -98,7 +98,7 @@ export function SeasonHeroBar() {
           <Medal kind="gold" className="season-float-a h-11 w-11" />
           <span className="font-display text-lg leading-none text-zooa-lime md:text-xl">
             Season 1
-            <span className="block font-pixel text-[8px] uppercase tracking-[0.15em] text-white/55">Founders · live</span>
+            <span className="block font-body text-[11px] font-extrabold uppercase tracking-wider text-white/70">Founders · live</span>
           </span>
         </span>
         <Stat label="Prize pool" value={spoils !== null ? `${compact(spoils)} SPOILS` : "—"} sub={usd !== null ? `≈ ${usdText(usd)}` : undefined} lime />
@@ -122,7 +122,7 @@ export function SeasonHeroBar() {
 function Stat({ label, value, sub, lime, className }: { label: string; value: string; sub?: string; lime?: boolean; className?: string }) {
   return (
     <span className={clsx("shrink-0 text-left", className)}>
-      <span className="mb-1 block font-pixel text-[8px] uppercase leading-none tracking-[0.15em] text-white/55">{label}</span>
+      <span className="mb-1 block font-body text-[11px] font-extrabold uppercase leading-none tracking-wider text-white/70">{label}</span>
       <span className={clsx("block font-display text-lg leading-none tabular-nums md:text-xl", lime ? "text-zooa-lime" : "text-white")}>
         {value}
         {sub && <span className="ml-1.5 font-body text-xs text-white/60">{sub}</span>}
@@ -145,7 +145,7 @@ export function SeasonTeaser() {
       <div className="pointer-events-none absolute -left-32 top-10 h-96 w-96 rounded-full bg-zooa-lime/10 blur-3xl" aria-hidden />
       <div className="relative mx-auto grid w-full max-w-6xl items-center gap-12 px-4 md:grid-cols-2 md:px-8">
         <div>
-          <p className="font-pixel text-[10px] uppercase tracking-[0.18em] text-white/55 md:text-xs">
+          <p className="font-body text-xs font-extrabold uppercase tracking-wider text-white/70 md:text-[13px]">
             <span className="season-live-dot mr-2 inline-block h-2 w-2 rounded-full bg-rose-500 align-middle" />
             Guild season · 100 days
           </p>
@@ -158,7 +158,7 @@ export function SeasonTeaser() {
           </p>
           <div className="mt-6 flex flex-wrap items-end gap-6">
             <div>
-              <p className="font-pixel text-[9px] uppercase tracking-[0.15em] text-white/55">Prize pool · live</p>
+              <p className="font-body text-xs font-extrabold uppercase tracking-wider text-white/70 md:text-[13px]">Prize pool · live</p>
               <p className="toon-text mt-1 font-display text-5xl tabular-nums text-zooa-lime">{spoils !== null ? spoilsText(spoils) : "—"}</p>
               <p className="font-body text-sm text-white/60">SPOILS{usd !== null ? ` ≈ ${usdText(usd)}` : ""} · half of every SPOILS spend</p>
               <a href={seedTxUrl()} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 rounded-full border-[3px] border-black bg-zooa-lime px-3 py-1 font-display text-sm text-black shadow-[0_3px_0_#000] md:text-base">

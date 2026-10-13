@@ -44,13 +44,14 @@ export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: n
   const n = STEPS[i]!;
   const bought = n * passUsd;
   const toPool = bought / 2;
-  const poolAfter = (poolUsd ?? 0) + toPool;
   const pct = curve?.steps.find((x) => x.n === n)?.pct ?? null;
+  // The pool is held in SPOILS: at the new token price it is worth more too.
+  const poolAfter = ((poolUsd ?? 0) + toPool) * (1 + (pct ?? 0) / 100);
 
   return (
     <div className={clsx("toon-panel relative overflow-hidden bg-[#141a24]", compact ? "p-5" : "p-6 md:p-10")}>
       <div className="pointer-events-none absolute -bottom-20 -right-20 h-64 w-64 rounded-full bg-zooa-lime/10 blur-3xl" aria-hidden />
-      <p className="font-pixel text-[10px] uppercase tracking-[0.18em] text-white/55 md:text-xs">What if…</p>
+      <p className="font-body text-xs font-extrabold uppercase tracking-wider text-white/70 md:text-[13px]">What if…</p>
       <p className={clsx("mt-3 font-display leading-tight", compact ? "text-2xl" : "text-3xl md:text-5xl")}>
         <Count value={n} className="text-zooa-lime" /> verified players join
       </p>
@@ -89,7 +90,7 @@ export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: n
         />
         <Cell label="SPOILS bought on the curve" value={<Usd value={bought} />} sub={`${n.toLocaleString("en-US")} passes × $${passUsd}`} />
         <Cell label="Added to the prize pool" value={<Usd value={toPool} />} sub="half of every spend" />
-        <Cell label="Prize pool would be" value={<Usd value={poolAfter} />} sub="for the top 3 guilds" />
+        <Cell label="Prize pool would be" value={<Usd value={poolAfter} />} sub={pct !== null ? "at the new token price · top 3 guilds" : "for the top 3 guilds"} />
       </div>
       <button
         type="button"
@@ -111,7 +112,8 @@ function HowItWorks({ curve, passUsd }: { curve: CurveEstimateDto | null; passUs
       <ol className="list-decimal space-y-2 pl-5">
         <li>
           <b>Spend.</b> N verified players × the ${passUsd} season pass = the dollars that buy SPOILS. Half of every SPOILS spend goes to the
-          prize pool, so the pool grows by half of that.
+          prize pool, so the pool grows by half of that. The pool is held in SPOILS, so &quot;Prize pool would be&quot; is (today&apos;s pool + the
+          added half) valued at the new token price.
         </li>
         <li>
           <b>Live quotes.</b> We ask Jupiter (the Solana swap router) what buying that much SPOILS with SOL would get right now, on the token&apos;s
@@ -142,9 +144,9 @@ function HowItWorks({ curve, passUsd }: { curve: CurveEstimateDto | null; passUs
 function Cell({ label, value, sub, lime, big }: { label: string; value: React.ReactNode; sub: string; lime?: boolean; big?: boolean }) {
   return (
     <div className={clsx("rounded-2xl border-[3px] border-black p-4", big ? "bg-zooa-lime/10 ring-2 ring-zooa-lime/50" : "bg-black/30")}>
-      <p className="mb-1 font-pixel text-[8px] uppercase leading-none tracking-[0.12em] text-white/55 md:text-[9px]">{label}</p>
+      <p className="mb-1.5 font-body text-xs font-extrabold uppercase leading-tight tracking-wide text-white/75 md:text-[13px]">{label}</p>
       <p className={clsx("font-display text-3xl tabular-nums md:text-4xl", lime ? "text-zooa-lime" : "text-white")}>{value}</p>
-      <p className="font-body text-xs text-white/55">{sub}</p>
+      <p className="font-body mt-1 text-[13px] text-white/65">{sub}</p>
     </div>
   );
 }
