@@ -14,7 +14,7 @@ export type CreditReason =
   | "admin"
   /** iDos edition SPOILS shop: the CR pack (lib/idos/shop.ts), ref `idos:<order id>`. */
   | "idos_shop"
-  /** Founding a guild (lib/guild/guild.ts): GUILD.CREATE_CR, ref = the guild id. A sink, never refunded. */
+  /** Founding a guild for 5 000 CR (before 14.10; now paid in SPOILS, lib/guild/create-pay.ts). Kept for old rows. */
   | "guild_create";
 
 export type CreditResult =

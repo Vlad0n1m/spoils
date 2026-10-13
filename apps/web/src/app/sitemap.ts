@@ -16,6 +16,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: at("/news"), changeFrequency: "weekly", priority: 0.7, ...(lastNews ? { lastModified: lastNews } : {}) },
     { url: at("/alpha"), changeFrequency: "monthly", priority: 0.5 },
     { url: at("/install"), changeFrequency: "monthly", priority: 0.5 },
+    { url: at("/season"), changeFrequency: "daily", priority: 0.6 },
     { url: at("/economy"), changeFrequency: "daily", priority: 0.3 },
     { url: at("/onchain"), changeFrequency: "monthly", priority: 0.3 },
     { url: at("/terms"), changeFrequency: "yearly", priority: 0.1 },
