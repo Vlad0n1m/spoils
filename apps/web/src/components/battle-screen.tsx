@@ -40,6 +40,8 @@ import { reloadOnChunkError } from "@/lib/chunk-reload";
 import { keepLandscape } from "@/game/orientation";
 import { LEAVE_RAID_NOTE, backPressAction, dropInClockMs } from "@/lib/raid-screen";
 
+const questOnSlice = (s: HudSnapshot) => !!s.quest;
+
 interface Props {
   ticket: JoinTicket;
   battleRoomId: string;
@@ -344,6 +346,13 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
   );
   /** The renderer pushed its first HUD snapshot: the drop-in countdown below stops. */
   const rendererHud = useRef(false);
+  // The first-raid quest chain ran in this raid (SelfState.quest seen once): a guest who extracts
+  // on it gets the save-your-loot prompt on the result screen (match-outcome-overlay.tsx).
+  const onChain = useHud(hudStore, questOnSlice);
+  const [ranFirstRaid, setRanFirstRaid] = useState(false);
+  useEffect(() => {
+    if (onChain) setRanFirstRaid(true);
+  }, [onChain]);
   /** The leave question (browser Back mid-raid) is open; the renderer's input reads it. */
   const [leaveAsk, setLeaveAsk] = useState(false);
   const leaveAskRef = useRef(false);
@@ -630,6 +639,7 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
         enteredAtMs={enteredAtMs}
         onContinue={onLeave}
         onPlayAgain={kick ? undefined : onPlayAgain}
+        ranFirstRaid={ranFirstRaid}
       />
     </div>
   );
