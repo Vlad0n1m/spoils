@@ -81,6 +81,8 @@ export interface SeasonMeDto {
     tag: string;
     name: string;
     rank: number | null;
+    /** GS P-15: the step that placed the guild among equal points (SEASON_TIE_LABEL). */
+    tie: SeasonTieStep | null;
     points: number;
     week: { points: number; bonus: number; cap: number; resetsAt: number };
     members: SeasonMemberDto[];

@@ -64,6 +64,7 @@ export async function seasonMe(db: Db, me: string, now: number, season: SeasonIn
       tag: m.tag,
       name: m.name,
       rank: board.mine?.rank ?? null,
+      tie: board.mine?.tie ?? null,
       points: st.points,
       week: { points: st.weekPoints, bonus: st.weekBonus, cap: SEASON.WEEKLY_GUILD_CAP, resetsAt: Date.parse(`${seasonWeek(now)}T00:00:00Z`) + 7 * 86_400_000 },
       members: st.members,

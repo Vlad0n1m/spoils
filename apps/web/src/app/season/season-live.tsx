@@ -8,11 +8,15 @@ import type { SeasonGuildRowDto, SeasonPublicDto } from "@/lib/season/types";
 import { panelHref } from "@/lib/lobby/panels";
 import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
 import { SeasonWhatIf } from "@/components/season/season-what-if";
+import { PreseasonNote } from "@/components/season/preseason-note";
+import { SEASON_TIE_LABEL } from "@extract/shared";
 
 /**
  * Everything live on /season: the hero countdown (ticks every second; hidden without an end), the
  * prize pool in SPOILS and dollars, the podium shares and the guild leaderboard, refreshed from
- * GET /api/season every 20 s (that call also brings the signed-in player's guild row).
+ * GET /api/season every 20 s (that call also brings the signed-in player's guild row). While the
+ * preseason runs (GS §1) the hero says so and carries the preseason banner; tied guilds on the board
+ * show the step that placed them (GS P-15).
  * Look: the SPOILS toon language (black outlines, hard shadows, lime), staged big.
  */
 export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
@@ -50,7 +54,7 @@ export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
 
   return (
     <main>
-      <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} />
+      <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} preseason={s.preseason} />
       <Ticker />
       <PoolBlock poolSpoils={poolSpoils} usd={usd} wallet={data.pool.wallet} />
       <section className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
@@ -94,7 +98,21 @@ function Medal({ kind, className }: { kind: "gold" | "silver" | "bronze"; classN
   );
 }
 
-function Hero({ name, endsAt, left, poolSpoils, usd }: { name: string; endsAt: number | null; left: number | null; poolSpoils: number; usd: number | null }) {
+function Hero({
+  name,
+  endsAt,
+  left,
+  poolSpoils,
+  usd,
+  preseason,
+}: {
+  name: string;
+  endsAt: number | null;
+  left: number | null;
+  poolSpoils: number;
+  usd: number | null;
+  preseason: boolean;
+}) {
   const [first, ...rest] = name.split("—").map((x) => x.trim());
   const title2 = rest.join(" — ") || "Founders";
   const cd = left !== null ? countdownParts(left) : null;
@@ -116,7 +134,7 @@ function Hero({ name, endsAt, left, poolSpoils, usd }: { name: string; endsAt: n
       <div className="mx-auto grid w-full max-w-6xl flex-1 items-center gap-6 px-4 py-10 md:grid-cols-[1.15fr_0.85fr] md:px-8">
         <div className="relative z-10">
           <p className="toon-chip inline-flex items-center gap-2 px-3 py-1 font-body text-xs font-extrabold uppercase tracking-wider text-zooa-lime">
-            <span className="season-live-dot h-2 w-2 rounded-full bg-zooa-lime" /> Season is live
+            <span className="season-live-dot h-2 w-2 rounded-full bg-zooa-lime" /> {preseason ? "Preseason is live" : "Season is live"}
           </p>
           <h1 className="mt-5 font-display leading-[0.9] tracking-wide">
             <span className="toon-text block text-[clamp(3.2rem,9vw,7.5rem)] text-white">{first}</span>
@@ -125,6 +143,7 @@ function Hero({ name, endsAt, left, poolSpoils, usd }: { name: string; endsAt: n
           <p className="font-body mt-6 max-w-md text-base leading-relaxed text-white/80 md:text-lg">
             100 days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every verified member walks away with a Founders NFT.
           </p>
+          {preseason && <PreseasonNote size="lg" className="mt-5 max-w-md" />}
         </div>
         <div className="relative mx-auto aspect-square w-[min(78vw,460px)]">
           <div className="absolute inset-[12%] rounded-full bg-zooa-lime/25 blur-3xl" aria-hidden />
@@ -297,10 +316,10 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
     { n: "04", h: "Take the pool", t: "After 100 days the top 3 split the pool 50/30/20. Inside a guild it goes by personal contribution." },
   ];
   const points = [
-    [`${rules.extract}–${rules.extract + rules.lootMax}`, "Extract (8+ min)", `+1 per ${rules.lootCrPerPoint} CR of loot`],
+    [`${rules.extract}–${rules.extract + rules.lootMax}`, "Extract (8+ min)", `+1 per ${rules.lootCrPerPoint} CR of loot found in that raid`],
     [String(rules.boss), "Boss kill", "the whole raid counts"],
-    [String(rules.pvp), "Raider of another guild", "PvP anti-farm rules apply"],
-    [`+${rules.verifiedDaily}`, "Per verified member", "who plays a raid that day"],
+    [String(rules.pvp), "Raider of another guild", `PvP anti-farm rules apply · each raider once a day · up to ${rules.pvpKillerDaily} a day`],
+    [`+${rules.verifiedDaily}`, "Per verified member", "who plays an 8+ min raid that day"],
   ];
   return (
     <section className="border-y-[3px] border-black bg-[#10151d] py-20 md:py-28">
@@ -396,7 +415,10 @@ function BoardRow({ r, mine }: { r: SeasonGuildRowDto; mine: boolean }) {
         <Link href={`/g/${r.tag}`} className="shrink-0 rounded-lg border-2 border-black bg-zooa-lime px-2 py-0.5 font-display text-base tracking-wider text-black shadow-[0_2px_0_#000]">
           {r.tag}
         </Link>
-        <span className="truncate font-display text-xl">{r.name}</span>
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate font-display text-xl">{r.name}</span>
+          {r.tie && <span className="font-body truncate text-[11px] text-white/55">{SEASON_TIE_LABEL[r.tie]}</span>}
+        </span>
         {mine && <span className="toon-chip shrink-0 px-2 py-0.5 font-body text-[11px] font-extrabold text-zooa-lime">YOU</span>}
       </span>
       <span className="font-body hidden text-sm text-white/65 sm:block">

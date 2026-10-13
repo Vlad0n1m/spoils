@@ -11,12 +11,15 @@ import type { IntentDto } from "@/lib/spoils-pay/ledger";
 import { Paged } from "@/components/paged";
 import { VerifiedBadge } from "../verified-badge";
 import { timeLeftText } from "@/lib/season/format";
+import { PreseasonNote } from "@/components/season/preseason-note";
+import { SEASON_TIE_LABEL } from "@extract/shared";
 
 /**
  * Guild · Season (lib/season, docs/GUILDS.md «Сезон»): the season (name, time left, live prize pool),
  * the season pass ($5 in SPOILS → «verified», eligible for season prizes; Buy pays through PayBox) and
  * the caller's guild standing (rank, points, this week against the weekly cap, every member's
- * contribution). Links to the public /season page. No <form>.
+ * contribution). Links to the public /season page. While the preseason runs (GS §1) the banner sits
+ * on top and next to the pass purchase. No <form>.
  */
 
 const BTN =
@@ -81,6 +84,7 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
           {s.endsAt !== null && <> · {s.open ? timeLeftText(s.endsAt - me.serverTime) : "season ended"}</>}
         </p>
         <p className="font-body text-xs text-white/65">Guilds race for the top. Prizes: champion NFTs and SPOILS from the pool, for verified members only.</p>
+        {s.preseason && <PreseasonNote />}
         <Link href="/season" className="font-body text-sm text-sky-300 underline">
           Season page and leaderboard ↗
         </Link>
@@ -97,9 +101,13 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
             <ul className="font-body list-disc space-y-0.5 pl-5 text-sm text-white/80">
               <li>Eligible for the season prizes (NFT + SPOILS) when your guild places.</li>
               <li>The verified check next to your name — guild leaders see it when recruiting.</li>
-              <li>+5 points for your guild each day you play a raid.</li>
+              <li>
+                +{pub.rules.verifiedDaily} points for your guild each day you play a raid of 8+ min (pass held when the raid starts, {pub.rules.verifiedTenureHours} h in
+                the guild).
+              </li>
             </ul>
             <p className="font-body text-xs text-white/60">Everyone can play and earn points for a guild; only verified members can receive prizes.</p>
+            {s.preseason && <PreseasonNote />}
             {buying ? (
               <PayBox
                 intent={buying}
@@ -131,6 +139,7 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
           <p className="font-body text-sm text-white/80">
             <b className="tabular-nums text-zooa-lime">{n(g.points)}</b> points{g.rank !== null ? ` · rank #${g.rank}` : ""} · you: {n(me.myPoints)}
           </p>
+          {g.tie && <p className="font-body text-xs text-white/60">{SEASON_TIE_LABEL[g.tie]}</p>}
           <div className="font-body text-xs text-white/70">
             This week: {n(g.week.points)} / {n(g.week.cap)} raid points{g.week.bonus > 0 ? ` + ${n(g.week.bonus)} verified bonus` : ""}
             <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={weekUsed} aria-valuemin={0} aria-valuemax={100} aria-label="Weekly cap used">
@@ -165,11 +174,19 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
         </h3>
         <ul className="font-body list-disc space-y-0.5 pl-5 text-sm text-white/80">
           <li>
-            Extract (8+ min on the map): {pub.rules.extract} + 1 per {n(pub.rules.lootCrPerPoint)} CR of loot (up to {pub.rules.lootMax}).
+            Extract (8+ min on the map): {pub.rules.extract} + 1 per {n(pub.rules.lootCrPerPoint)} CR of loot found in that raid (up to {pub.rules.lootMax}). Gear
+            brought in — yours or a guildmate&apos;s — adds nothing.
           </li>
           <li>Boss kill: {pub.rules.boss}.</li>
-          <li>Killing a raider of another guild: {pub.rules.pvp} (same anti-farm rules as PvP XP).</li>
-          <li>Each verified member who plays a raid that day: +{pub.rules.verifiedDaily}.</li>
+          <li>
+            Killing a raider of another guild: {pub.rules.pvp} (same anti-farm rules as PvP XP; their guild {pub.rules.pvpGuildMinHours} h+ old; each raider counts once a
+            day; up to {pub.rules.pvpKillerDaily} kills a day).
+          </li>
+          <li>
+            Each verified member who plays a raid of 8+ min that day: +{pub.rules.verifiedDaily} (pass held at the raid&apos;s start, {pub.rules.verifiedTenureHours} h in the
+            guild).
+          </li>
+          <li>Points go to the guild you were in when the raid started; join or leave mid-raid and that raid scores for nobody.</li>
           <li>Raid points cap at {n(pub.rules.weeklyCap)} per guild per week (resets Monday 00:00 UTC).</li>
         </ul>
       </section>
