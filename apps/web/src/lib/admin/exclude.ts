@@ -8,8 +8,8 @@ import { sql, type SQL } from "drizzle-orm";
 
 /** SQL predicate: the actor id in `col` counts in player metrics. `col` is a uuid expression. */
 export function countedActor(col: SQL): SQL {
-  return sql`(not exists (select 1 from analytics_exclude x where x.actor_id = ${col})
-    and not exists (select 1 from users ua where ua.id = ${col} and ua.role is not null))`;
+  return sql`(not exists (select 1 from analytics_exclude ae_x where ae_x.actor_id = ${col})
+    and not exists (select 1 from users ae_u where ae_u.id = ${col} and ae_u.role is not null))`;
 }
 
 /** The same predicate, or `true` when the page's "include our own traffic" switch is on. */

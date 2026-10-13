@@ -1,348 +1,512 @@
 import { sql, type SQL } from "drizzle-orm";
-import { mapNumber, worldCycleAt } from "@extract/shared";
-import { isPlatform, type Platform } from "../analytics/types";
+import { ALPHA_SURVEY, passTierOf, questDef } from "@extract/shared";
 import type { Db } from "../inventory/db";
-import { worldNow } from "../world/clock";
-import {
-  addDays,
-  buildCohortRows,
-  buildFunnel,
-  dayKey,
-  dayMs,
-  mondayOf,
-  overviewKpis,
-  retentionCurve,
-  type FunnelEventRow,
-  type PeriodAggregates,
-} from "./cohorts";
-import { countedActorUnless } from "./exclude";
-import { PERSON_MAP_CTES, countedPerson, personOf } from "./person";
-import type { AdminFunnel, AdminOverview, AdminRetention, OverviewDay, PeriodDays, PersonKind, RetentionMode } from "./player-types";
+import { shortWallet } from "./buckets";
+import { countedActor, countedActorUnless } from "./exclude";
+import { DAY_MS, dayKeyOf, utcDayStartMs } from "./period";
 
 /**
- * Player pages of /admin (Vlad 13.10): «Обзор», /admin/retention, /admin/funnel. Read-only. Days are
- * UTC. Our own traffic is out unless `includeInternal` (lib/admin/exclude.ts), on the actor and on its
- * person. Sources: activity_days (lobby loads and PLAY, migration 027; backfilled from the raids),
- * player_origin, funnel_events, visitors, raid_entries / raid_exits for raids and on-map time.
- * The SQL only counts; shares, deltas and "not observable yet" are lib/admin/cohorts.ts.
- *
- * Base CTEs (every query): person_map (lib/admin/person.ts); pd = active (person, day) rows; persons =
- * one row per person: first-seen day (over all history), platform (the earliest player_origin of its
- * actors, else its first activity), had_guest (ever active as a guest), account (the person is a
- * users row); pdays = distinct (person, day).
+ * /admin/players: the player list and the player card. READ-ONLY (Vlad 13.10: no bans, grants or
+ * resets from the admin). An actor is a registered account (users) or a guest session id (raid_entries
+ * with guest = true; guests have no users row and their nickname lives only in the session cookie, so
+ * the admin shows them by id). Never returns e-mails or IPs; wallets only shortened.
+ * Index use:
+ * - list: users scan (search: lower(nickname) — exact match on users_nickname_lower_idx, substring is a
+ *   scan of the small users table) with a LATERAL per account on raid_entries_user_day_idx; guests are
+ *   one pass over raid_entries guest rows (no guest index; see the admin report);
+ * - card: everything keyed by the actor id: raid_entries_user_day_idx, raid_exits primary key / user
+ *   index, credit_ledger_user_at_idx, items_owner_state_idx, spoils_grants_user_idx, pass_ap_log_once_idx,
+ *   quest_log_user_day_slot_idx, bug_reports_user_idx, friendships pk / friendships_user_hi_idx,
+ *   pvp_kills_pair_idx. "Registered from this guest" scans users.guest_origin (no index, small table).
  */
+
+export const PLAYER_SORTS = ["last", "level", "raids", "created"] as const;
+export type PlayerSort = (typeof PLAYER_SORTS)[number];
+export const PLAYER_KINDS = ["all", "registered", "guests"] as const;
+export type PlayerKind = (typeof PLAYER_KINDS)[number];
+export const PLAYERS_PAGE = 50;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface PlayerListQuery {
+  q: string;
+  kind: PlayerKind;
+  sort: PlayerSort;
+  page: number;
+  internal: boolean;
+}
+
+type Params = Record<string, string | string[] | undefined> | URLSearchParams;
+
+function param(p: Params, key: string): string {
+  if (p instanceof URLSearchParams) return p.get(key) ?? "";
+  const v = p[key];
+  return (Array.isArray(v) ? v[0] : v) ?? "";
+}
+
+/** Pure: the list query of a request (unknown values fall back to the defaults). */
+export function parsePlayerQuery(p: Params): PlayerListQuery {
+  const kind = param(p, "kind") as PlayerKind;
+  const sort = param(p, "sort") as PlayerSort;
+  const page = Math.floor(Number(param(p, "page")));
+  return {
+    q: param(p, "q").trim().slice(0, 64),
+    kind: PLAYER_KINDS.includes(kind) ? kind : "all",
+    sort: PLAYER_SORTS.includes(sort) ? sort : "last",
+    page: Number.isFinite(page) && page >= 1 ? Math.min(page, 10_000) : 1,
+    internal: param(p, "internal") === "1",
+  };
+}
+
+export interface PlayerListRow {
+  id: string;
+  /** null for a guest. */
+  nickname: string | null;
+  guest: boolean;
+  level: number;
+  xp: number;
+  raids: number;
+  /** First seen: users.created_at, or a guest's first entry. */
+  createdAt: number;
+  lastRaidAt: number | null;
+  mergedInto: string | null;
+  admin: boolean;
+}
+
+export interface PlayerList {
+  query: PlayerListQuery;
+  rows: PlayerListRow[];
+  total: number;
+  pageSize: number;
+}
 
 const num = (v: unknown): number => {
   const n = Number(v ?? 0);
   return Number.isFinite(n) ? n : 0;
 };
+const ms = (v: Date | string | null | undefined): number | null => (v ? new Date(v).getTime() : null);
 
-function baseCtes(include: boolean): SQL {
-  return sql`${PERSON_MAP_CTES},
-  pd as (
-    select distinct ${personOf(sql`a.actor_id`)} as person_id, a.day, a.guest, a.source
-    from activity_days a left join person_map pm on pm.actor_id = a.actor_id
-    where ${countedPerson(include, sql`a.actor_id`)}
-  ),
-  po as (
-    select distinct on (x.person_id) x.person_id, x.source from (
-      select ${personOf(sql`o.actor_id`)} as person_id, o.source, o.first_at
-      from player_origin o left join person_map pm on pm.actor_id = o.actor_id
-    ) x
-    order by x.person_id, x.first_at
-  ),
-  persons as (
-    select p.person_id, min(p.day) as first_day,
-      coalesce(min(po.source), (array_agg(p.source order by p.day, p.source))[1]) as platform,
-      bool_or(p.guest) as had_guest,
-      exists (select 1 from users u where u.id = p.person_id) as account
-    from pd p left join po on po.person_id = p.person_id
-    group by p.person_id
-  ),
-  pdays as (select distinct person_id, day from pd)`;
+export async function listPlayers(db: Db, q: PlayerListQuery): Promise<PlayerList> {
+  const ex = (col: SQL) => countedActorUnless(q.internal, col);
+  const needle = q.q.toLowerCase();
+  const byId = UUID_RE.test(q.q);
+  const regFilter = !q.q
+    ? sql`true`
+    : byId
+      ? sql`u.id = ${q.q}`
+      : sql`(lower(u.nickname) = ${needle} or lower(u.nickname) like ${`%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`})`;
+  // Guests have no nickname: a text search finds none of them, an id search finds that guest.
+  const guestFilter = !q.q ? sql`true` : byId ? sql`e.user_id = ${q.q}` : sql`false`;
+  const order =
+    q.sort === "level"
+      ? sql`level desc, xp desc, id`
+      : q.sort === "raids"
+        ? sql`raids desc, last_at desc nulls last, id`
+        : q.sort === "created"
+          ? sql`created_at desc, id`
+          : sql`last_at desc nulls last, created_at desc, id`;
+  const offset = (q.page - 1) * PLAYERS_PAGE;
+
+  const reg = sql`
+    select u.id, u.nickname, false as guest, u.level, u.xp, u.created_at, s.last_at, coalesce(s.raids, 0) as raids,
+      u.merged_into, (u.role is not null) as admin
+    from users u
+    left join lateral (
+      select max(e.created_at) as last_at, count(*) filter (where e.status <> 'voided')::int as raids
+      from raid_entries e where e.user_id = u.id
+    ) s on true
+    where ${regFilter} and ${ex(sql`u.id`)}`;
+  const gst = sql`
+    select e.user_id as id, null::text as nickname, true as guest, 0 as level, 0 as xp, min(e.created_at) as created_at,
+      max(e.created_at) as last_at, count(*) filter (where e.status <> 'voided')::int as raids,
+      null::uuid as merged_into, false as admin
+    from raid_entries e
+    where e.guest and ${guestFilter} and ${ex(sql`e.user_id`)}
+    group by e.user_id`;
+  const all = q.kind === "registered" ? reg : q.kind === "guests" ? gst : sql`${reg} union all ${gst}`;
+
+  const r = await db.execute<{
+    id: string;
+    nickname: string | null;
+    guest: boolean;
+    level: number;
+    xp: number;
+    created_at: Date | string;
+    last_at: Date | string | null;
+    raids: number;
+    merged_into: string | null;
+    admin: boolean;
+    total: number;
+  }>(sql`
+    select a.*, count(*) over ()::int as total
+    from (${all}) a
+    order by ${order}
+    limit ${PLAYERS_PAGE} offset ${offset}`);
+  let total = num(r.rows[0]?.total);
+  if (!r.rows.length && offset > 0) {
+    const c = await db.execute<{ n: number }>(sql`select count(*)::int as n from (${all}) a`);
+    total = num(c.rows[0]?.n);
+  }
+  return {
+    query: q,
+    total,
+    pageSize: PLAYERS_PAGE,
+    rows: r.rows.map((x) => ({
+      id: x.id,
+      nickname: x.nickname,
+      guest: Boolean(x.guest),
+      level: num(x.level),
+      xp: num(x.xp),
+      raids: num(x.raids),
+      createdAt: ms(x.created_at) ?? 0,
+      lastRaidAt: ms(x.last_at),
+      mergedInto: x.merged_into,
+      admin: Boolean(x.admin),
+    })),
+  };
 }
 
-/** Raw rows of a with-query (the CTE list is spliced after `with recursive`). */
-async function rows<T extends Record<string, unknown>>(db: Pick<Db, "execute">, ctes: SQL, body: SQL): Promise<T[]> {
-  const r = await db.execute<T>(sql`with recursive ${ctes} ${body}`);
-  return r.rows as T[];
+// ------------------------------------------------------------------------------------- card
+
+/** Days of the activity calendar (UTC, today included). */
+export const CARD_CALENDAR_DAYS = 120;
+export const CARD_RAIDS = 50;
+
+export interface PlayerRaidRow {
+  entryId: string;
+  matchId: string;
+  cycleId: number;
+  status: string;
+  freeKit: boolean;
+  enteredAt: number;
+  exit: string | null;
+  exitAt: number | null;
+  onMapMs: number | null;
+  kills: number | null;
+  npcKills: number | null;
+  bossKills: number | null;
+  credits: number | null;
+  xp: number | null;
+  killedBy: string | null;
+  killedByRole: number | null;
+  hasReplay: boolean;
 }
 
-export interface PlayerClock {
-  now: Date;
-  worldNowMs: number;
+export interface PlayerCard {
+  id: string;
+  guest: boolean;
+  /** Admin account or an analytics_exclude id: left out of the metrics. */
+  internal: boolean;
+  profile: {
+    nickname: string | null;
+    level: number;
+    xp: number;
+    credits: number | null;
+    matchesPlayed: number | null;
+    createdAt: number | null;
+    admin: boolean;
+    idosUserId: string | null;
+    wallet: string | null;
+    walletLinkedAt: number | null;
+    seeker: { sgt: boolean; skr: boolean } | null;
+    mergedInto: { id: string; nickname: string } | null;
+    mergedFrom: Array<{ id: string; nickname: string }>;
+    guestOrigin: string | null;
+    /** Guest card: the account this guest registered (users.guest_origin). */
+    registeredAs: { id: string; nickname: string } | null;
+    title: string | null;
+    skin: string | null;
+  };
+  activity: { firstDay: string; lastDay: string; days: Array<{ day: string; n: number }> };
+  raids: {
+    total: number;
+    byExit: Array<{ exit: string; n: number }>;
+    carried: number;
+    pvpKills: number;
+    pvpRanked: number;
+    recent: PlayerRaidRow[];
+  };
+  credits: Array<{ at: number; delta: number; reason: string; refId: string; balanceAfter: number }>;
+  spoils: {
+    balance: string | null;
+    balanceAt: number | null;
+    byStatus: Array<{ status: string; n: number }>;
+    recent: Array<{ grantId: string; day: string; questSlot: number; status: string; amountHint: number | null }>;
+  };
+  items: Array<{ state: string; n: number }>;
+  stash: number;
+  quests: {
+    done: number;
+    done7d: number;
+    slots: Array<{ slot: number; questId: string; label: string; progress: number; need: number; done: boolean }>;
+  };
+  pass: {
+    ap: number;
+    tier: number;
+    bySource: Array<{ source: string; ap: number; awards: number }>;
+    unlocks: Array<{ rewardId: string; source: string; at: number }>;
+  };
+  bugs: Array<{ id: number; text: string; status: string; createdAt: number }>;
+  survey: { at: number; answers: Array<{ q: string; a: string }> } | null;
+  social: { friends: number; pending: number; partySize: number | null; partyLeader: boolean };
 }
 
-const defaultClock = (): PlayerClock => ({ now: new Date(), worldNowMs: worldNow() });
+/** The read-only card of one actor (account or guest id), or null when the id is unknown. */
+export async function playerCard(db: Db, id: string, nowMs = Date.now()): Promise<PlayerCard | null> {
+  if (!UUID_RE.test(id)) return null;
+  const u = (
+    await db.execute<{
+      id: string;
+      nickname: string;
+      level: number;
+      xp: number;
+      credits: number;
+      matches_played: number;
+      created_at: Date | string;
+      role: string | null;
+      idos_user_id: string | null;
+      wallet_pubkey: string | null;
+      wallet_linked_at: Date | string | null;
+      merged_into: string | null;
+      merged_nick: string | null;
+      guest_origin: string | null;
+      spoils_balance: string | null;
+      spoils_balance_at: Date | string | null;
+      title: string | null;
+      skin: string | null;
+      sgt: boolean | null;
+      skr: string | null;
+    }>(sql`
+      select u.id, u.nickname, u.level, u.xp, u.credits, u.matches_played, u.created_at, u.role, u.idos_user_id,
+        u.wallet_pubkey, u.wallet_linked_at, u.merged_into, m.nickname as merged_nick, u.guest_origin,
+        u.spoils_balance::text as spoils_balance, u.spoils_balance_at, u.title, u.skin,
+        (sc.sgt_mint is not null) as sgt, sc.skr_amount as skr
+      from users u
+      left join users m on m.id = u.merged_into
+      left join seeker_checks sc on sc.wallet = u.wallet_pubkey
+      where u.id = ${id}`)
+  ).rows[0];
 
-// ------------------------------------------------------------------------------------- overview
+  let guestLevel = 0;
+  if (!u) {
+    const g = await db.execute<{ n: number }>(sql`select count(*)::int as n from raid_entries where user_id = ${id} and guest`);
+    if (!num(g.rows[0]?.n)) return null;
+  }
+  const guest = !u;
 
-export async function adminOverview(
-  db: Pick<Db, "execute">,
-  opts: { days: PeriodDays; includeInternal: boolean },
-  clock: PlayerClock = defaultClock(),
-): Promise<AdminOverview> {
-  const P = opts.days;
-  const inc = opts.includeInternal;
-  const today = dayKey(clock.now.getTime());
-  const yesterday = addDays(today, -1);
-  const from = addDays(today, -(P - 1));
-  const prevTo = addDays(from, -1);
-  const prevFrom = addDays(prevTo, -(P - 1));
-  const earliest = addDays(prevTo, -29) < prevFrom ? addDays(prevTo, -29) : prevFrom;
-  const fromTs = new Date(dayMs(prevFrom));
-  const endTs = new Date(dayMs(today) + 86_400_000);
-  const per = (col: SQL) => sql`case when ${col} between ${from}::date and ${today}::date then 'cur' when ${col} between ${prevFrom}::date and ${prevTo}::date then 'prev' end`;
-  const base = baseCtes(inc);
-  const wc = worldCycleAt(clock.worldNowMs);
+  const todayMs = utcDayStartMs(nowMs);
+  const calSince = new Date(todayMs - (CARD_CALENDAR_DAYS - 1) * DAY_MS);
 
-  const [daily, uniq, cohorts, raids, exits, online] = await Promise.all([
-    rows<{ day: string; dau: number; accounts: number }>(db, base, sql`
-      select to_char(d.day, 'YYYY-MM-DD') as day, count(*)::int as dau, count(*) filter (where p.account)::int as accounts
-      from pdays d join persons p on p.person_id = d.person_id
-      where d.day between ${from}::date and ${today}::date
-      group by d.day`),
-    rows<Record<string, number>>(db, base, sql`
-      select
-        count(distinct d.person_id) filter (where d.day between ${from}::date and ${today}::date)::int as active_cur,
-        count(distinct d.person_id) filter (where d.day between ${from}::date and ${today}::date and p.account)::int as acc_cur,
-        count(distinct d.person_id) filter (where d.day between ${prevFrom}::date and ${prevTo}::date)::int as active_prev,
-        count(distinct d.person_id) filter (where d.day between ${prevFrom}::date and ${prevTo}::date and p.account)::int as acc_prev,
-        count(*) filter (where d.day between ${from}::date and ${today}::date)::int as dausum_cur,
-        count(*) filter (where d.day between ${prevFrom}::date and ${prevTo}::date)::int as dausum_prev,
-        count(distinct d.person_id) filter (where d.day between ${addDays(today, -6)}::date and ${today}::date)::int as wau_cur,
-        count(distinct d.person_id) filter (where d.day between ${addDays(today, -29)}::date and ${today}::date)::int as mau_cur,
-        count(distinct d.person_id) filter (where d.day between ${addDays(prevTo, -6)}::date and ${prevTo}::date)::int as wau_prev,
-        count(distinct d.person_id) filter (where d.day between ${addDays(prevTo, -29)}::date and ${prevTo}::date)::int as mau_prev
-      from pdays d join persons p on p.person_id = d.person_id
-      where d.day between ${earliest}::date and ${today}::date`),
-    rows<Record<string, number | string>>(db, base, sql`
-      select x.per,
-        count(*)::int as new_people,
-        count(*) filter (where x.account)::int as new_accounts,
-        count(*) filter (where x.had_guest)::int as new_guests,
-        count(*) filter (where x.had_guest and x.account)::int as new_guests_converted,
-        count(*) filter (where x.first_day + 1 <= ${yesterday}::date)::int as d1c,
-        count(b1.person_id) filter (where x.first_day + 1 <= ${yesterday}::date)::int as d1b,
-        count(*) filter (where x.first_day + 7 <= ${yesterday}::date)::int as d7c,
-        count(b7.person_id) filter (where x.first_day + 7 <= ${yesterday}::date)::int as d7b,
-        count(*) filter (where x.first_day + 30 <= ${yesterday}::date)::int as d30c,
-        count(b30.person_id) filter (where x.first_day + 30 <= ${yesterday}::date)::int as d30b
-      from (select p.*, ${per(sql`p.first_day`)} as per from persons p) x
-      left join pdays b1 on b1.person_id = x.person_id and b1.day = x.first_day + 1
-      left join pdays b7 on b7.person_id = x.person_id and b7.day = x.first_day + 7
-      left join pdays b30 on b30.person_id = x.person_id and b30.day = x.first_day + 30
-      where x.per is not null
-      group by x.per`),
-    rows<{ per: string; n: number }>(db, PERSON_MAP_CTES, sql`
-      select ${per(sql`(e.created_at at time zone 'UTC')::date`)} as per, count(*)::int as n
-      from raid_entries e left join person_map pm on pm.actor_id = e.user_id
-      where e.created_at >= ${fromTs} and e.created_at < ${endTs} and ${countedPerson(inc, sql`e.user_id`)}
+  const [
+    internal,
+    mergedFrom,
+    registeredAs,
+    calendar,
+    recent,
+    exitKinds,
+    entriesTotal,
+    carried,
+    pvp,
+    credits,
+    grants,
+    grantStatus,
+    items,
+    stash,
+    questDone,
+    questSlots,
+    ap,
+    unlocks,
+    bugs,
+    survey,
+    friends,
+    party,
+  ] = await Promise.all([
+    db.execute<{ counted: boolean }>(sql`select ${countedActor(sql`${id}::uuid`)} as counted`),
+    db.execute<{ id: string; nickname: string }>(sql`select id, nickname from users where merged_into = ${id} order by created_at`),
+    guest
+      ? db.execute<{ id: string; nickname: string }>(sql`select id, nickname from users where guest_origin = ${id} limit 1`)
+      : Promise.resolve({ rows: [] as Array<{ id: string; nickname: string }> }),
+    db.execute<{ day: string; n: number }>(sql`
+      select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD') as day, count(*)::int as n
+      from raid_entries where user_id = ${id} and created_at >= ${calSince}
       group by 1`),
-    rows<{ per: string; n: number; ms: number }>(db, PERSON_MAP_CTES, sql`
-      select ${per(sql`(rx.at at time zone 'UTC')::date`)} as per, count(*)::int as n, coalesce(sum(rx.on_map_ms), 0)::float8 as ms
-      from raid_exits rx left join person_map pm on pm.actor_id = rx.user_id
-      where rx.at >= ${fromTs} and rx.at < ${endTs} and ${countedPerson(inc, sql`rx.user_id`)}
-      group by 1`),
-    // Same as lib/admin/metrics.ts online: active entries on the running world rows of the current cycle.
-    db.execute<{ registered: number; guests: number }>(sql`
-      select count(e.entry_id) filter (where not e.guest)::int as registered,
-        count(e.entry_id) filter (where e.guest)::int as guests
-      from raids r
-      join raid_entries e on e.match_id = r.match_id and e.status = 'active'
-      where r.kind = 'world' and r.cycle_id = ${wc.cycle} and r.status = 'running'
-        and ${countedActorUnless(inc, sql`e.user_id`)}`),
+    db.execute<{
+      entry_id: string;
+      match_id: string;
+      cycle_id: number;
+      status: string;
+      free_kit: boolean;
+      guest: boolean;
+      created_at: Date | string;
+      exit: string | null;
+      at: Date | string | null;
+      on_map_ms: number | null;
+      kills: number | null;
+      npc_kills: number | null;
+      boss_kills: number | null;
+      credits: number | null;
+      xp: number | null;
+      killed_by: string | null;
+      killed_role: number | null;
+      level: number | null;
+      has_replay: boolean;
+    }>(sql`
+      select e.entry_id, e.match_id, e.cycle_id, e.status, e.free_kit, e.guest, e.created_at,
+        x.exit, x.at, x.on_map_ms, (x.report->>'kills')::int as kills, x.npc_kills, x.boss_kills, x.credits, x.xp,
+        x.report->>'killedBy' as killed_by, (x.report->>'killedByRole')::int as killed_role,
+        (x.report->>'level')::int as level,
+        exists (select 1 from replays r where r.match_id = e.match_id) as has_replay
+      from raid_entries e
+      left join raid_exits x on x.entry_id = e.entry_id
+      where e.user_id = ${id}
+      order by e.created_at desc
+      limit ${CARD_RAIDS}`),
+    db.execute<{ exit: string; n: number }>(sql`
+      select exit, count(*)::int as n from raid_exits where user_id = ${id} and carried_from is null group by 1 order by 2 desc`),
+    db.execute<{ n: number }>(sql`select count(*)::int as n from raid_entries where user_id = ${id} and status <> 'voided'`),
+    db.execute<{ n: number }>(sql`select count(*)::int as n from raid_exits where user_id = ${id} and carried_from is not null`),
+    db.execute<{ n: number; ranked: number }>(sql`
+      select count(*)::int as n, count(*) filter (where ranked)::int as ranked from pvp_kills where killer_id = ${id}`),
+    db.execute<{ at: Date | string; delta: number; reason: string; ref_id: string; balance_after: number }>(sql`
+      select at, delta, reason, ref_id, balance_after from credit_ledger where user_id = ${id} order by at desc, id desc limit 20`),
+    db.execute<{ grant_id: string; day: string; quest_slot: number; status: string; amount_hint: number | null }>(sql`
+      select grant_id, to_char(day, 'YYYY-MM-DD') as day, quest_slot, status, amount_hint
+      from spoils_grants where user_id = ${id} order by day desc, quest_slot limit 20`),
+    db.execute<{ status: string; n: number }>(sql`
+      select status, count(*)::int as n from spoils_grants where user_id = ${id} group by 1 order by 2 desc`),
+    db.execute<{ state: string; n: number }>(sql`
+      select state::text as state, count(*)::int as n from items where owner_id = ${id} group by 1 order by 2 desc`),
+    db.execute<{ n: number }>(sql`select coalesce(sum(qty), 0)::int as n from stash_stacks where user_id = ${id}`),
+    db.execute<{ n: number; d7: number }>(sql`
+      select count(*)::int as n, count(*) filter (where day >= ${dayKeyOf(todayMs - 6 * DAY_MS)}::date)::int as d7
+      from quest_log where user_id = ${id}`),
+    db.execute<{ slot: number; quest_id: string; progress: number; need: number; done_day: string | null }>(sql`
+      select slot, quest_id, progress, need, done_day::text as done_day from quest_slots where user_id = ${id} order by slot`),
+    db.execute<{ source: string; ap: number; awards: number }>(sql`
+      select source, sum(ap)::int as ap, count(*)::int as awards from pass_ap_log where user_id = ${id} group by 1 order by 2 desc`),
+    db.execute<{ reward_id: string; source: string; at: Date | string }>(sql`
+      select reward_id, source, at from pass_unlocks where user_id = ${id} order by at desc`),
+    db.execute<{ id: number; text: string; status: string; created_at: Date | string }>(sql`
+      select id, text, status, created_at from bug_reports where user_id = ${id} order by created_at desc limit 50`),
+    db.execute<{ answers: Record<string, string>; at: Date | string }>(sql`select answers, at from alpha_survey where user_id = ${id}`),
+    db.execute<{ friends: number; pending: number }>(sql`
+      select count(*) filter (where status = 'accepted')::int as friends, count(*) filter (where status = 'pending')::int as pending
+      from friendships where user_lo = ${id} or user_hi = ${id}`),
+    db.execute<{ size: number; leader: boolean }>(sql`
+      select (select count(*) from party_members x where x.party_id = m.party_id)::int as size, (p.leader_id = m.user_id) as leader
+      from party_members m join parties p on p.id = m.party_id where m.user_id = ${id}`),
   ]);
 
-  const u = uniq[0] ?? {};
-  const agg = (k: "cur" | "prev"): PeriodAggregates => {
-    const c = cohorts.find((r) => r.per === k) ?? {};
-    const g = (key: string) => num((c as Record<string, unknown>)[key]);
-    return {
-      dauSum: num(u[`dausum_${k}`]),
-      days: P,
-      active: num(u[`active_${k}`]),
-      activeAccounts: num(u[`acc_${k}`]),
-      wau: num(u[`wau_${k}`]),
-      mau: num(u[`mau_${k}`]),
-      newPeople: g("new_people"),
-      newAccounts: g("new_accounts"),
-      newGuests: g("new_guests"),
-      newGuestsConverted: g("new_guests_converted"),
-      d1: { cohort: g("d1c"), back: g("d1b") },
-      d7: { cohort: g("d7c"), back: g("d7b") },
-      d30: { cohort: g("d30c"), back: g("d30b") },
-      raids: num(raids.find((r) => r.per === k)?.n),
-      exits: num(exits.find((r) => r.per === k)?.n),
-      onMapMs: num(exits.find((r) => r.per === k)?.ms),
-    };
-  };
+  // A guest's level comes from its newest exit report (always 0 for guests today, kept for safety).
+  if (guest) guestLevel = num(recent.rows.find((r) => r.level !== null)?.level);
 
-  const byDay = new Map(daily.map((r) => [r.day, r]));
-  const series: OverviewDay[] = [];
-  for (let i = 0; i < P; i++) {
-    const day = addDays(from, i);
-    const r = byDay.get(day);
-    const dau = num(r?.dau);
-    const accounts = num(r?.accounts);
-    series.push({ day, dau, accounts, guests: dau - accounts });
-  }
-  const on = online.rows[0];
-  const registered = num(on?.registered);
-  const guests = num(on?.guests);
+  const calCounts = calendar.rows.map((r) => ({ day: r.day, n: num(r.n) }));
+  const apTotal = ap.rows.reduce((s, r) => s + num(r.ap), 0);
+  const surveyRow = survey.rows[0];
+  const partyRow = party.rows[0];
+  const reg = registeredAs.rows[0];
 
   return {
-    generatedAt: clock.now.getTime(),
-    days: P,
-    includeInternal: inc,
-    range: { from, to: today, prevFrom, prevTo },
-    online: { total: registered + guests, registered, guests, mapNumber: mapNumber(wc.cycle) },
-    series,
-    kpis: overviewKpis(agg("cur"), agg("prev"), P),
+    id,
+    guest,
+    internal: !internal.rows[0]?.counted,
+    profile: {
+      nickname: u?.nickname ?? null,
+      level: u ? num(u.level) : guestLevel,
+      xp: u ? num(u.xp) : 0,
+      credits: u ? num(u.credits) : null,
+      matchesPlayed: u ? num(u.matches_played) : null,
+      createdAt: u ? ms(u.created_at) : ms(recent.rows.at(-1)?.created_at ?? null),
+      admin: u?.role === "admin",
+      idosUserId: u?.idos_user_id ?? null,
+      wallet: shortWallet(u?.wallet_pubkey),
+      walletLinkedAt: ms(u?.wallet_linked_at ?? null),
+      seeker: u?.wallet_pubkey ? { sgt: Boolean(u.sgt), skr: Boolean(u.skr && u.skr !== "0") } : null,
+      mergedInto: u?.merged_into ? { id: u.merged_into, nickname: u.merged_nick ?? "?" } : null,
+      mergedFrom: mergedFrom.rows.map((r) => ({ id: r.id, nickname: r.nickname })),
+      guestOrigin: u?.guest_origin ?? null,
+      registeredAs: reg ? { id: reg.id, nickname: reg.nickname } : null,
+      title: u?.title ?? null,
+      skin: u?.skin ?? null,
+    },
+    activity: { firstDay: dayKeyOf(calSince.getTime()), lastDay: dayKeyOf(todayMs), days: calCounts },
+    raids: {
+      total: num(entriesTotal.rows[0]?.n),
+      byExit: exitKinds.rows.map((r) => ({ exit: r.exit, n: num(r.n) })),
+      carried: num(carried.rows[0]?.n),
+      pvpKills: num(pvp.rows[0]?.n),
+      pvpRanked: num(pvp.rows[0]?.ranked),
+      recent: recent.rows.map((r) => ({
+        entryId: r.entry_id,
+        matchId: r.match_id,
+        cycleId: num(r.cycle_id),
+        status: r.status,
+        freeKit: Boolean(r.free_kit),
+        enteredAt: ms(r.created_at) ?? 0,
+        exit: r.exit,
+        exitAt: ms(r.at),
+        onMapMs: r.on_map_ms === null ? null : num(r.on_map_ms),
+        kills: r.kills === null ? null : num(r.kills),
+        npcKills: r.npc_kills === null ? null : num(r.npc_kills),
+        bossKills: r.boss_kills === null ? null : num(r.boss_kills),
+        credits: r.credits === null ? null : num(r.credits),
+        xp: r.xp === null ? null : num(r.xp),
+        killedBy: r.killed_by,
+        killedByRole: r.killed_role === null ? null : num(r.killed_role),
+        hasReplay: Boolean(r.has_replay),
+      })),
+    },
+    credits: credits.rows.map((r) => ({
+      at: ms(r.at) ?? 0,
+      delta: num(r.delta),
+      reason: r.reason,
+      refId: r.ref_id,
+      balanceAfter: num(r.balance_after),
+    })),
+    spoils: {
+      balance: u?.spoils_balance ?? null,
+      balanceAt: ms(u?.spoils_balance_at ?? null),
+      byStatus: grantStatus.rows.map((r) => ({ status: r.status, n: num(r.n) })),
+      recent: grants.rows.map((r) => ({
+        grantId: r.grant_id,
+        day: r.day,
+        questSlot: num(r.quest_slot),
+        status: r.status,
+        amountHint: r.amount_hint === null ? null : num(r.amount_hint),
+      })),
+    },
+    items: items.rows.map((r) => ({ state: r.state, n: num(r.n) })),
+    stash: num(stash.rows[0]?.n),
+    quests: {
+      done: num(questDone.rows[0]?.n),
+      done7d: num(questDone.rows[0]?.d7),
+      slots: questSlots.rows.map((r) => ({
+        slot: num(r.slot),
+        questId: r.quest_id,
+        label: questDef(r.quest_id)?.label ?? r.quest_id,
+        progress: num(r.progress),
+        need: num(r.need),
+        done: Boolean(r.done_day),
+      })),
+    },
+    pass: {
+      ap: apTotal,
+      tier: passTierOf(apTotal),
+      bySource: ap.rows.map((r) => ({ source: r.source, ap: num(r.ap), awards: num(r.awards) })),
+      unlocks: unlocks.rows.map((r) => ({ rewardId: r.reward_id, source: r.source, at: ms(r.at) ?? 0 })),
+    },
+    bugs: bugs.rows.map((r) => ({ id: num(r.id), text: r.text, status: r.status, createdAt: ms(r.created_at) ?? 0 })),
+    survey: surveyRow
+      ? {
+          at: ms(surveyRow.at) ?? 0,
+          answers: ALPHA_SURVEY.filter((q) => surveyRow.answers?.[q.id]).map((q) => ({ q: q.text, a: surveyRow.answers[q.id]! })),
+        }
+      : null,
+    social: {
+      friends: num(friends.rows[0]?.friends),
+      pending: num(friends.rows[0]?.pending),
+      partySize: partyRow ? num(partyRow.size) : null,
+      partyLeader: Boolean(partyRow?.leader),
+    },
   };
 }
-
-// ------------------------------------------------------------------------------------ retention
-
-export const RETENTION_MAX = { day: 30, week: 12 } as const;
-export const RETENTION_COLUMNS = { day: [0, 1, 2, 3, 4, 5, 6, 7, 14, 21, 30], week: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] } as const;
-
-export async function adminRetention(
-  db: Pick<Db, "execute">,
-  opts: { mode: RetentionMode; days: PeriodDays; platform: Platform | null; kind: PersonKind; includeInternal: boolean },
-  clock: PlayerClock = defaultClock(),
-): Promise<AdminRetention> {
-  const today = dayKey(clock.now.getTime());
-  const maxOffset = RETENTION_MAX[opts.mode];
-  const week = opts.mode === "week";
-  // Cohorts first seen in the last `days` days (week mode: from the Monday of that day's week).
-  const since = week ? mondayOf(addDays(today, -(opts.days - 1))) : addDays(today, -(opts.days - 1));
-  const ck = week ? sql`date_trunc('week', p.first_day)::date` : sql`p.first_day`;
-  const off = week ? sql`((date_trunc('week', d.day)::date - pf.ck) / 7)` : sql`(d.day - pf.first_day)`;
-  const until = week ? sql`pf.ck + ${7 * (maxOffset + 1) - 1}::int` : sql`pf.first_day + ${maxOffset}::int`;
-  const filters = sql`(${opts.platform}::text is null or p.platform = ${opts.platform})
-    and (${opts.kind}::text = 'all' or p.account = (${opts.kind}::text = 'account'))`;
-  const r = await rows<{ cohort: string; off: number; n: number }>(
-    db,
-    sql`${baseCtes(opts.includeInternal)},
-    pf as (select p.person_id, p.first_day, ${ck} as ck from persons p where ${filters} and p.first_day >= ${since}::date)`,
-    sql`
-      select to_char(pf.ck, 'YYYY-MM-DD') as cohort, -1 as off, count(*)::int as n from pf group by pf.ck
-      union all
-      select to_char(pf.ck, 'YYYY-MM-DD') as cohort, ${off}::int as off, count(distinct pf.person_id)::int as n
-      from pf join pdays d on d.person_id = pf.person_id and d.day >= pf.first_day and d.day <= ${until}
-      group by 1, 2`,
-  );
-  const input = {
-    mode: opts.mode,
-    today,
-    maxOffset,
-    cohorts: r.filter((x) => num(x.off) === -1).map((x) => ({ cohort: x.cohort, size: num(x.n) })),
-    cells: r.filter((x) => num(x.off) >= 0).map((x) => ({ cohort: x.cohort, offset: num(x.off), n: num(x.n) })),
-  };
-  return {
-    generatedAt: clock.now.getTime(),
-    mode: opts.mode,
-    platform: opts.platform,
-    kind: opts.kind,
-    includeInternal: opts.includeInternal,
-    maxOffset,
-    columns: [...RETENTION_COLUMNS[opts.mode]],
-    rows: buildCohortRows(input),
-    curve: retentionCurve(input),
-  };
-}
-
-// --------------------------------------------------------------------------------------- funnel
-
-export async function adminFunnel(
-  db: Pick<Db, "execute">,
-  opts: { days: PeriodDays; includeInternal: boolean },
-  clock: PlayerClock = defaultClock(),
-): Promise<AdminFunnel> {
-  const today = dayKey(clock.now.getTime());
-  const from = addDays(today, -(opts.days - 1));
-  const fromMs = dayMs(from);
-  const toMs = dayMs(today) + 86_400_000;
-  const inc = opts.includeInternal;
-  const r = await rows<{ person_id: string; step: string; at: number; platform: string | null; src: string | null }>(
-    db,
-    sql`${baseCtes(inc)},
-    vis as (
-      select distinct on (o.visitor_id) o.visitor_id, ${personOf(sql`o.actor_id`)} as person_id
-      from player_origin o left join person_map pm on pm.actor_id = o.actor_id
-      where o.visitor_id is not null
-      order by o.visitor_id, o.first_at
-    ),
-    ev as (
-      select coalesce(v.person_id, pm.person_id, f.subject_id) as person_id, f.step, f.at, f.source
-      from funnel_events f
-      left join vis v on v.visitor_id = f.subject_id
-      left join person_map pm on pm.actor_id = f.subject_id
-      where ${countedActorUnless(inc, sql`f.subject_id`)}
-      union all
-      select p.person_id, 'returned_d1', ((p.first_day + 1)::timestamp at time zone 'UTC'), null
-      from persons p join pdays d on d.person_id = p.person_id and d.day = p.first_day + 1
-    ),
-    ev2 as (select * from ev where ${countedActorUnless(inc, sql`ev.person_id`)}),
-    st as (
-      select person_id from ev2 group by person_id
-      having min(at) >= ${new Date(fromMs)} and min(at) < ${new Date(toMs)}
-    )`,
-    sql`
-      select e.person_id, e.step, (extract(epoch from min(e.at)) * 1000)::float8 as at,
-        coalesce(min(p.platform), min(vs.source)) as platform, min(e.source) as src
-      from ev2 e
-      join st on st.person_id = e.person_id
-      left join persons p on p.person_id = e.person_id
-      left join visitors vs on vs.visitor_id = e.person_id
-      group by e.person_id, e.step`,
-  );
-  // One platform per person: its own (persons / visitors), else the first step's source, else web.
-  const platformOf = new Map<string, Platform>();
-  const fallback = new Map<string, { at: number; src: Platform }>();
-  for (const x of r) {
-    if (isPlatform(x.platform)) platformOf.set(x.person_id, x.platform);
-    else if (isPlatform(x.src)) {
-      const f = fallback.get(x.person_id);
-      if (!f || num(x.at) < f.at) fallback.set(x.person_id, { at: num(x.at), src: x.src });
-    }
-  }
-  const events: FunnelEventRow[] = [];
-  for (const x of r) {
-    const step = x.step as FunnelEventRow["step"];
-    events.push({ person: x.person_id, step, at: num(x.at), platform: platformOf.get(x.person_id) ?? fallback.get(x.person_id)?.src ?? "web" });
-  }
-  const f = buildFunnel(events, fromMs, toMs);
-  return {
-    generatedAt: clock.now.getTime(),
-    days: opts.days,
-    includeInternal: inc,
-    range: { from, to: today },
-    people: f.people,
-    steps: f.steps,
-  };
-}
-
-// ------------------------------------------------------------------------------- query params
-
-/** ?days= → 7 / 30 / 90 (default `def`). */
-export function parsePeriod(v: string | string[] | null | undefined, def: PeriodDays = 30): PeriodDays {
-  const n = Number(Array.isArray(v) ? v[0] : v);
-  return n === 7 || n === 30 || n === 90 ? n : def;
-}
-
-/** ?internal=1 → include our own traffic. */
-export const parseInternal = (v: string | string[] | null | undefined): boolean => (Array.isArray(v) ? v[0] : v) === "1";
-
-export function parsePlatform(v: string | string[] | null | undefined): Platform | null {
-  const s = Array.isArray(v) ? v[0] : v;
-  return isPlatform(s) ? s : null;
-}
-
-export function parseKind(v: string | string[] | null | undefined): PersonKind {
-  const s = Array.isArray(v) ? v[0] : v;
-  return s === "account" || s === "guest" ? s : "all";
-}
-
-export const parseMode = (v: string | string[] | null | undefined): RetentionMode => ((Array.isArray(v) ? v[0] : v) === "week" ? "week" : "day");

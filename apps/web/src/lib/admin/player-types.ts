@@ -4,12 +4,12 @@
  * account registered from it, and merged accounts, count once (lib/admin/person.ts).
  */
 import type { FunnelStep, Platform } from "../analytics/types";
+import type { PeriodDays } from "./period";
 
-export const PERIODS = [7, 30, 90] as const;
+export type { PeriodDays };
 
 /** Platform names in the admin (lib/analytics/platform.ts: apk = the Android app, TWA or webshell). */
 export const PLATFORM_LABEL: Record<Platform, string> = { web: "Веб", idos: "iDos", apk: "Android-приложение", seeker: "Seeker" };
-export type PeriodDays = (typeof PERIODS)[number];
 
 /** How an overview number is shown: count, share 0…1, decimal, milliseconds. */
 export type OverviewFmt = "int" | "pct" | "dec" | "ms";

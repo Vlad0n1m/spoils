@@ -1,16 +1,17 @@
 import { FUNNEL_STEPS, PLATFORMS, type FunnelStep, type Platform } from "../analytics/types";
+import { DAY_MS, dayKeyOf } from "./period";
 import type { CohortRow, CurvePoint, FunnelStepRow, OverviewKpi, RetentionMode } from "./player-types";
 
 /**
- * Pure math of the player pages (unit-tested without a DB, lib/admin/players.test.ts): UTC day keys,
- * cohort tables and the retention curve, the funnel, the overview KPIs. The SQL (lib/admin/players.ts)
+ * Pure math of the player pages (unit-tested without a DB, lib/admin/player-metrics.test.ts): UTC day keys,
+ * cohort tables and the retention curve, the funnel, the overview KPIs. The SQL (lib/admin/player-metrics.ts)
  * only counts; every share and every "not observable yet" rule lives here.
  */
 
-export const DAY_MS = 86_400_000;
+export { DAY_MS };
 
 /** ms → "YYYY-MM-DD" (UTC). */
-export const dayKey = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+export const dayKey = dayKeyOf;
 export const dayMs = (key: string): number => Date.parse(`${key}T00:00:00Z`);
 export const addDays = (key: string, n: number): string => dayKey(dayMs(key) + n * DAY_MS);
 /** Whole days from `a` to `b`. */
@@ -164,7 +165,7 @@ export function buildFunnel(rows: readonly FunnelEventRow[], fromMs: number, toM
 
 // ------------------------------------------------------------------------------------- overview
 
-/** One period's aggregates (lib/admin/players.ts overview queries). */
+/** One period's aggregates (lib/admin/player-metrics.ts overview queries). */
 export interface PeriodAggregates {
   /** Σ over the days of the period of the people active that day (person-days). */
   dauSum: number;

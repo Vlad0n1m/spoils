@@ -1,9 +1,10 @@
 import { db } from "@/db/client";
 import { PLATFORMS } from "@/lib/analytics/types";
 import { PLATFORM_LABEL, type AdminFunnel } from "@/lib/admin/player-types";
-import { adminFunnel, parseInternal, parsePeriod } from "@/lib/admin/players";
+import { parsePeriod } from "@/lib/admin/period";
+import { adminFunnel } from "@/lib/admin/player-metrics";
 import { requireAdminPage } from "@/lib/admin/server";
-import { Panel, Segmented, hrefWith, pctText, shortDay, utcText } from "../ui";
+import { Panel, PeriodBar, pctText, shortDay, utcText } from "../ui";
 
 export const dynamic = "force-dynamic";
 
@@ -21,16 +22,13 @@ const n = (v: number) => v.toLocaleString("ru-RU");
 export default async function AdminFunnelPage({ searchParams }: { searchParams: Search }) {
   await requireAdminPage();
   const sp = await searchParams;
-  const days = parsePeriod(sp.days, 30);
-  const internal = parseInternal(sp.internal);
+  const { days, internal } = parsePeriod(sp);
   let f: AdminFunnel | null = null;
   try {
     f = await adminFunnel(db, { days, includeInternal: internal });
   } catch (e) {
     console.error("[admin] funnel failed", e);
   }
-  const cur = { days: String(days), internal: internal ? "1" : undefined };
-  const h = (patch: Record<string, string | undefined>) => hrefWith("/admin/funnel", cur, patch);
   const shown = f ? PLATFORMS.filter((p) => f.steps.some((s) => s.byPlatform[p] > 0)) : [];
   const peak = f ? Math.max(1, ...f.steps.map((s) => s.total)) : 1;
 
@@ -43,16 +41,7 @@ export default async function AdminFunnelPage({ searchParams }: { searchParams: 
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-x-6 gap-y-2">
-        <Segmented label="Период" items={[7, 30, 90].map((d) => ({ href: h({ days: String(d) }), text: `${d} дн.`, active: d === days }))} />
-        <Segmented
-          label="Наш трафик"
-          items={[
-            { href: h({ internal: undefined }), text: "без него", active: !internal },
-            { href: h({ internal: "1" }), text: "включить", active: internal },
-          ]}
-        />
-      </div>
+      <PeriodBar base="/admin/funnel" days={days} internal={internal} />
 
       {!f ? (
         <p className="rounded-xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-200">

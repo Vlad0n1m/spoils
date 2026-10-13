@@ -1,8 +1,9 @@
 import { db } from "@/db/client";
 import type { AdminOverview, OverviewKpi } from "@/lib/admin/player-types";
-import { adminOverview, parseInternal, parsePeriod } from "@/lib/admin/players";
+import { parsePeriod } from "@/lib/admin/period";
+import { adminOverview } from "@/lib/admin/player-metrics";
 import { requireAdminPage } from "@/lib/admin/server";
-import { DeltaText, LineChart, Panel, Segmented, Tile, durationText, hrefWith, pctText, shortDay, utcText } from "./ui";
+import { DeltaText, LineChart, Panel, PeriodBar, Tile, durationText, pctText, shortDay, utcText } from "./ui";
 
 export const dynamic = "force-dynamic";
 
@@ -31,15 +32,13 @@ const QUALITY = ["d1", "d7", "d30", "conversion", "accounts_share", "raids_per_d
 export default async function AdminOverviewPage({ searchParams }: { searchParams: Search }) {
   await requireAdminPage();
   const sp = await searchParams;
-  const days = parsePeriod(sp.days, 30);
-  const internal = parseInternal(sp.internal);
+  const { days, internal } = parsePeriod(sp);
   let o: AdminOverview | null = null;
   try {
     o = await adminOverview(db, { days, includeInternal: internal });
   } catch (e) {
     console.error("[admin] overview failed", e);
   }
-  const cur = { days: String(days), internal: internal ? "1" : undefined };
 
   return (
     <div className="space-y-6">
@@ -51,19 +50,7 @@ export default async function AdminOverviewPage({ searchParams }: { searchParams
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-x-6 gap-y-2">
-        <Segmented
-          label="Период"
-          items={[7, 30, 90].map((d) => ({ href: hrefWith("/admin", cur, { days: String(d) }), text: `${d} дн.`, active: d === days }))}
-        />
-        <Segmented
-          label="Наш трафик"
-          items={[
-            { href: hrefWith("/admin", cur, { internal: undefined }), text: "без него", active: !internal },
-            { href: hrefWith("/admin", cur, { internal: "1" }), text: "включить", active: internal },
-          ]}
-        />
-      </div>
+      <PeriodBar base="/admin" days={days} internal={internal} />
 
       {!o ? (
         <p className="rounded-xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-200">

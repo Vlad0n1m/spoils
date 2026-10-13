@@ -1,6 +1,7 @@
 import { db } from "@/db/client";
 import { adminJson } from "@/lib/admin/guard";
-import { adminRetention, parseInternal, parseKind, parseMode, parsePeriod, parsePlatform } from "@/lib/admin/players";
+import { parsePeriod } from "@/lib/admin/period";
+import { adminRetention, parseKind, parseMode, parsePlatform } from "@/lib/admin/player-metrics";
 import { adminRoute } from "@/lib/admin/server";
 
 export const dynamic = "force-dynamic";
@@ -12,13 +13,14 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   return adminRoute(async () => {
     const q = new URL(req.url).searchParams;
+    const p = parsePeriod(q);
     return adminJson(
       await adminRetention(db, {
         mode: parseMode(q.get("mode")),
-        days: parsePeriod(q.get("days"), 30),
+        days: p.days,
         platform: parsePlatform(q.get("platform")),
         kind: parseKind(q.get("kind")),
-        includeInternal: parseInternal(q.get("internal")),
+        includeInternal: p.internal,
       }),
     );
   });

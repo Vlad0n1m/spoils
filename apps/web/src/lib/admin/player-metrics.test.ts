@@ -3,7 +3,7 @@
  * (cohorts, curve, funnel, KPIs), the person mapping, platform detection, the throttle and the
  * backfill plan; then the writers and the admin queries against the isolated `extract_test` database
  * (see lib/inventory/test-db.ts; skipped with SKIP_DB_TESTS=1).
- * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/admin/players.test.ts
+ * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/admin/player-metrics.test.ts
  */
 process.env.DATABASE_URL ??= "postgresql://localhost:5432/extract_test";
 
@@ -30,7 +30,7 @@ import {
   type PeriodAggregates,
 } from "./cohorts";
 import { resolvePersons } from "./person";
-import { adminFunnel, adminOverview, adminRetention, parseInternal, parsePeriod } from "./players";
+import { adminFunnel, adminOverview, adminRetention, parseKind, parseMode, parsePlatform } from "./player-metrics";
 
 const DAY = 86_400_000;
 const T0 = Date.parse("2026-10-01T10:00:00Z");
@@ -199,11 +199,12 @@ describe("overview KPIs", () => {
   });
 
   test("query params", () => {
-    assert.equal(parsePeriod("7"), 7);
-    assert.equal(parsePeriod("8"), 30);
-    assert.equal(parsePeriod(undefined, 7), 7);
-    assert.equal(parseInternal("1"), true);
-    assert.equal(parseInternal("true"), false);
+    assert.equal(parseMode("week"), "week");
+    assert.equal(parseMode("x"), "day");
+    assert.equal(parsePlatform("seeker"), "seeker");
+    assert.equal(parsePlatform("ios"), null);
+    assert.equal(parseKind("guest"), "guest");
+    assert.equal(parseKind(undefined), "all");
   });
 });
 

@@ -1,9 +1,10 @@
 import { db } from "@/db/client";
 import { PLATFORMS } from "@/lib/analytics/types";
 import { PLATFORM_LABEL, type AdminRetention } from "@/lib/admin/player-types";
-import { adminRetention, parseInternal, parseKind, parseMode, parsePeriod, parsePlatform } from "@/lib/admin/players";
+import { parsePeriod, periodQuery } from "@/lib/admin/period";
+import { adminRetention, parseKind, parseMode, parsePlatform } from "@/lib/admin/player-metrics";
 import { requireAdminPage } from "@/lib/admin/server";
-import { LineChart, Panel, Segmented, hrefWith, pctText, shortDay, utcText } from "../ui";
+import { LineChart, Panel, PeriodBar, Segmented, pctText, shortDay, utcText } from "../ui";
 
 export const dynamic = "force-dynamic";
 
@@ -18,30 +19,23 @@ function heat(v: number): string {
  * /admin/retention (Vlad 13.10): cohorts by first-seen UTC day (or week), the share of each cohort
  * active N days (weeks) later as heat cells, and the curve weighted over the cohorts old enough for
  * each offset. Filters: platform (the person's first platform), account / guest (has an account now),
- * cohorts of the last 7 / 30 / 90 days, our own traffic (?internal=1).
+ * cohorts first seen in the last 7 / 30 / 90 days, our own traffic (?internal=1; lib/admin/period.ts).
  */
 export default async function AdminRetentionPage({ searchParams }: { searchParams: Search }) {
   await requireAdminPage();
   const sp = await searchParams;
   const mode = parseMode(sp.mode);
-  const days = parsePeriod(sp.days, 30);
+  const { days, internal } = parsePeriod(sp);
   const platform = parsePlatform(sp.platform);
   const kind = parseKind(sp.kind);
-  const internal = parseInternal(sp.internal);
   let r: AdminRetention | null = null;
   try {
     r = await adminRetention(db, { mode, days, platform, kind, includeInternal: internal });
   } catch (e) {
     console.error("[admin] retention failed", e);
   }
-  const cur = {
-    mode: mode === "week" ? "week" : undefined,
-    days: String(days),
-    platform: platform ?? undefined,
-    kind: kind === "all" ? undefined : kind,
-    internal: internal ? "1" : undefined,
-  };
-  const h = (patch: Record<string, string | undefined>) => hrefWith("/admin/retention", cur, patch);
+  const filters = { mode: mode === "week" ? "week" : undefined, platform: platform ?? undefined, kind: kind === "all" ? undefined : kind };
+  const h = (patch: Record<string, string | undefined>) => `/admin/retention${periodQuery(days, internal, { ...filters, ...patch })}`;
   const unit = mode === "week" ? "W" : "D";
 
   return (
@@ -53,6 +47,9 @@ export default async function AdminRetentionPage({ searchParams }: { searchParam
         </p>
       </div>
 
+      <PeriodBar base="/admin/retention" days={days} internal={internal} extra={filters} />
+      <p className="-mt-3 text-xs text-white/45">Период — когорты людей, впервые замеченных за эти дни.</p>
+
       <div className="flex flex-wrap gap-x-6 gap-y-2">
         <Segmented
           label="Когорты"
@@ -61,7 +58,6 @@ export default async function AdminRetentionPage({ searchParams }: { searchParam
             { href: h({ mode: "week" }), text: "по неделям", active: mode === "week" },
           ]}
         />
-        <Segmented label="Впервые за" items={[7, 30, 90].map((d) => ({ href: h({ days: String(d) }), text: `${d} дн.`, active: d === days }))} />
         <Segmented
           label="Платформа"
           items={[
@@ -75,13 +71,6 @@ export default async function AdminRetentionPage({ searchParams }: { searchParam
             { href: h({ kind: undefined }), text: "все", active: kind === "all" },
             { href: h({ kind: "account" }), text: "с аккаунтом", active: kind === "account" },
             { href: h({ kind: "guest" }), text: "гости", active: kind === "guest" },
-          ]}
-        />
-        <Segmented
-          label="Наш трафик"
-          items={[
-            { href: h({ internal: undefined }), text: "без него", active: !internal },
-            { href: h({ internal: "1" }), text: "включить", active: internal },
           ]}
         />
       </div>
