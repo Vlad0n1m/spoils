@@ -1,7 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { XP } from "./economy.js";
-import { SEASON, capPoints, cappedSource, extractPoints, seasonDay, seasonWeek } from "./season.js";
+import {
+  PRESEASON_NOTE,
+  SEASON,
+  SEASON_TIE_LABEL,
+  capPoints,
+  cappedSource,
+  extractPoints,
+  pvpKillSkip,
+  seasonBoardCompare,
+  seasonDay,
+  seasonTieStep,
+  seasonWeek,
+  sessionGuild,
+  verifiedDailySkip,
+  type SeasonBoardKey,
+} from "./season.js";
 
 test("season: extract points need a qualifying extract, loot points are capped", () => {
   const ok = XP.MIN_ONMAP_MS;
@@ -36,4 +51,72 @@ test("season: weeks turn on Monday 00:00 UTC, days at 00:00 UTC", () => {
 test("season: prices are Vlad's numbers", () => {
   assert.equal(SEASON.PASS_USD_CENTS, 500);
   assert.equal(SEASON.VERIFIED_DAILY_POINTS, 5);
+});
+
+test("season P-1: the session guild is the entry snapshot, kept only while the player stays in it", () => {
+  const g = "6b4f6f1e-0000-4000-8000-000000000001";
+  assert.deepEqual(sessionGuild(g, g), { guildId: g, skip: null });
+  assert.deepEqual(sessionGuild(g, g.toUpperCase()), { guildId: g, skip: null });
+  // Joined mid-raid: no snapshot.
+  assert.deepEqual(sessionGuild(null, g), { guildId: null, skip: "no_guild" });
+  assert.deepEqual(sessionGuild(null, null), { guildId: null, skip: "no_guild" });
+  // Left (or disbanded) mid-raid, or moved to another guild.
+  assert.deepEqual(sessionGuild(g, null), { guildId: null, skip: "guild_changed" });
+  assert.deepEqual(sessionGuild(g, "6b4f6f1e-0000-4000-8000-000000000002"), { guildId: null, skip: "guild_changed" });
+});
+
+test("season P-8: verified daily needs an 8-min raid, the pass at entry and 24 h tenure", () => {
+  const enteredAt = Date.UTC(2026, 9, 14, 12);
+  const ok = { onMapMs: XP.MIN_ONMAP_MS, enteredAt, passAt: enteredAt - 1, joinedAt: enteredAt - SEASON.VERIFIED_MIN_TENURE_MS, guildToday: 0 };
+  assert.equal(verifiedDailySkip(ok), null);
+  assert.equal(verifiedDailySkip({ ...ok, passAt: enteredAt }), null, "pass granted at the entry instant counts");
+  assert.equal(verifiedDailySkip({ ...ok, onMapMs: XP.MIN_ONMAP_MS - 1 }), "short_session");
+  assert.equal(verifiedDailySkip({ ...ok, onMapMs: Number.NaN }), "short_session");
+  assert.equal(verifiedDailySkip({ ...ok, passAt: null }), "verified_no_pass");
+  assert.equal(verifiedDailySkip({ ...ok, passAt: enteredAt + 1 }), "verified_no_pass", "pass bought mid-raid");
+  assert.equal(verifiedDailySkip({ ...ok, joinedAt: enteredAt - SEASON.VERIFIED_MIN_TENURE_MS + 1 }), "verified_tenure");
+  assert.equal(verifiedDailySkip({ ...ok, guildToday: SEASON.VERIFIED_DAILY_MAX - 1 }), null);
+  assert.equal(verifiedDailySkip({ ...ok, guildToday: SEASON.VERIFIED_DAILY_MAX }), "verified_guild_max");
+});
+
+test("season P-7: PvP counts once per victim a day, 10 a killer a day, victim guild ≥ 72 h and not ours", () => {
+  const now = Date.UTC(2026, 9, 14, 12);
+  const old = now - SEASON.PVP_VICTIM_GUILD_MIN_AGE_MS;
+  const ok = { killerGuildId: "a", victimGuildId: "b", victimGuildFoundedAt: old, victimToday: 0, killerToday: 0, now };
+  assert.equal(pvpKillSkip(ok), null);
+  assert.equal(pvpKillSkip({ ...ok, victimGuildId: null }), "victim_guild");
+  assert.equal(pvpKillSkip({ ...ok, victimGuildId: "A" }), "victim_guild", "own guild");
+  assert.equal(pvpKillSkip({ ...ok, victimGuildFoundedAt: old + 1 }), "victim_guild", "guild younger than 72 h");
+  assert.equal(pvpKillSkip({ ...ok, victimGuildFoundedAt: null }), "victim_guild", "guild gone");
+  assert.equal(pvpKillSkip({ ...ok, victimToday: SEASON.PVP_VICTIM_DAILY_MAX }), "victim_daily");
+  assert.equal(pvpKillSkip({ ...ok, killerToday: SEASON.PVP_KILLER_DAILY_MAX - 1 }), null);
+  assert.equal(pvpKillSkip({ ...ok, killerToday: SEASON.PVP_KILLER_DAILY_MAX }), "killer_daily");
+  assert.equal(SEASON.PVP_KILLER_DAILY_MAX, 10);
+  assert.equal(SEASON.PVP_VICTIM_DAILY_MAX, 1);
+});
+
+test("season P-15: the board order is strict and total; ties explain their step", () => {
+  const k = (points: number, foundedAt: number, guildId: string): SeasonBoardKey => ({ points, foundedAt, guildId });
+  const rows = [k(50, 3, "c"), k(90, 9, "z"), k(50, 1, "b"), k(50, 1, "a"), k(0, 0, "y")];
+  const sorted = [...rows].sort(seasonBoardCompare).map((r) => r.guildId);
+  assert.deepEqual(sorted, ["z", "a", "b", "c", "y"]);
+  // Strict: only a guild compares equal to itself; antisymmetric.
+  for (const a of rows) {
+    for (const b of rows) {
+      const ab = seasonBoardCompare(a, b);
+      assert.equal(ab === 0, a === b);
+      assert.equal(Math.sign(ab) + Math.sign(seasonBoardCompare(b, a)), 0);
+    }
+  }
+  assert.equal(seasonTieStep(rows[0]!, rows[1]!), null);
+  assert.equal(seasonTieStep(rows[0]!, rows[2]!), "founded");
+  assert.equal(seasonTieStep(rows[2]!, rows[3]!), "id");
+  assert.match(SEASON_TIE_LABEL.founded, /^Tied on points — ranked by /);
+});
+
+test("season: the preseason note is GS §1's text", () => {
+  assert.equal(
+    PRESEASON_NOTE,
+    "Preseason — points reset when the hex world launches; Season 1 runs 100 days from launch. Your pass stays valid for Season 1.",
+  );
 });
