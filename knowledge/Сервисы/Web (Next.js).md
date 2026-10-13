@@ -16,10 +16,20 @@
     (create, join, request, cancel-request, accept-invite, decline-invite, invite, uninvite, accept-request, decline-request,
     kick, promote, demote, transfer, leave, disband, settings, chat-delete, chat-report), `GET /api/guild/search?q=`,
     `GET /api/guild/by-tag/<TAG>` (публично), `GET|POST /api/guild/chat`. Точка Guilds едет в опросе `GET /api/party` (`guild`).
-- Либы: `src/lib/{account,chain,onchain,wallet,seeker,idos,market,economy,world,pass,quests,social,guild,lobby,admin,inventory}`
+  - `spoils/*` — платёжный слой SPOILS (13.10, `docs/SPOILS_ECONOMY_V2.md` «Платёжный слой», `src/lib/spoils-pay`):
+    `GET /api/spoils/pay/<id>` (интент, перепроверка на чейне), `POST …/<id>/prepare` (транзакция для привязанного кошелька),
+    `POST …/<id>/confirm` (`signedTx` или `signature` → проверка на чейне → выдача), `POST /api/idos/pay/<id>` (оплата с баланса
+    iDos во фрейме), `GET /api/spoils/wallet` (SPOILS и SOL привязанного кошелька), `GET /api/spoils/swap/quote`,
+    `POST /api/spoils/swap/build|send` (Buy SPOILS: SOL → SPOILS через Jupiter), `GET /api/spoils/pool` (призовой фонд сезона,
+    публично), `GET /api/admin/spoils-pay` (только чтение, админы)
+- Либы: `src/lib/{account,chain,onchain,wallet,seeker,idos,spoils-pay,market,economy,world,pass,quests,social,guild,lobby,admin,inventory}`
 - Миграция **028** `028_guilds.sql`: `guilds` (строка распущенной остаётся с `disbanded_at` — держит тег 7 дней), `guild_members`,
   `guild_invites`, `guild_requests`, `guild_chat`, `guild_chat_reports`, `guild_cooldowns`, `party_requests`. Создание гильдии —
   `credit_ledger` reason `guild_create`. Тег гильдии уходит в game server в ответе `raids/enter` (`EntryResponse.guild`).
+- Миграция **029** `029_spoils_pay.sql`: `spoils_intents` (один интент на `(reason, ref_id)`), `spoils_payments` (подпись или
+  iDos-ссылка — один раз; одна не-дубликатная оплата на интент), `spoils_pay_splits` (куда ушла каждая доля), `spoils_season_pool`
+  (фонд сезона: на чейне + должны из iDos). Env: `SPOILS_OWNER_WALLET`, `SPOILS_SEASON_POOL_WALLET`, `SPOILS_SEASON_ID`,
+  `SOLANA_MAINNET_RPC_URL` (иначе `SEEKER_RPC_URL`, иначе публичный RPC).
 - `deploy/web-preflight.mjs` не даёт стартовать прод без секретов.
 
 Связи: [[Game server (Colyseus)]], [[Postgres]], [[Cron]], [[Программы devnet]], [[Платформа iDos]], [[Потоки данных]]
