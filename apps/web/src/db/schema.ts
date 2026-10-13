@@ -627,6 +627,8 @@ export const raidExits = pgTable(
      */
     carriedFrom: uuid("carried_from"),
     carriedAt: timestamp("carried_at", { withTimezone: true }),
+    /** Guest save prompt (migration 025, lib/world/me.ts guestSave): when the lobby asked this guest to register. */
+    savePromptAt: timestamp("save_prompt_at", { withTimezone: true }),
   },
   (t) => ({
     user: index("raid_exits_user_idx").on(t.userId, t.at),

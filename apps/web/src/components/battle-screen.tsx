@@ -31,8 +31,6 @@ import { InventoryOverlay } from "./inventory/inventory-overlay";
 import { MatchOutcomeOverlay } from "./match-outcome-overlay";
 import { ReplayOverlay, SpectateBar, nextMateKey } from "./spectate-replay";
 import { writeLastRaidSeen } from "@/lib/lobby/news-seen";
-import { markGuestSaveDue } from "@/lib/lobby/guest-save";
-import { buildReceipt } from "@/lib/items-ui";
 import { RECONNECT, fetchRejoinTicket, reconnectDelayMs, shouldAutoReconnect } from "@/lib/lobby/reconnect";
 import { TutorialOverlay } from "./tutorial-overlay";
 import { useTouchMode } from "./use-touch-mode";
@@ -41,8 +39,6 @@ import { useBackTrap } from "./use-back-trap";
 import { reloadOnChunkError } from "@/lib/chunk-reload";
 import { keepLandscape } from "@/game/orientation";
 import { LEAVE_RAID_NOTE, backPressAction, dropInClockMs } from "@/lib/raid-screen";
-
-const questOnSlice = (s: HudSnapshot) => !!s.quest;
 
 interface Props {
   ticket: JoinTicket;
@@ -348,13 +344,6 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
   );
   /** The renderer pushed its first HUD snapshot: the drop-in countdown below stops. */
   const rendererHud = useRef(false);
-  // The first-raid quest chain ran in this raid (SelfState.quest seen once): a guest who extracts
-  // on it gets the save-your-loot prompt in the lobby (lib/lobby/guest-save.ts).
-  const onChain = useHud(hudStore, questOnSlice);
-  const ranFirstRaidRef = useRef(false);
-  useEffect(() => {
-    if (onChain) ranFirstRaidRef.current = true;
-  }, [onChain]);
   /** The leave question (browser Back mid-raid) is open; the renderer's input reads it. */
   const [leaveAsk, setLeaveAsk] = useState(false);
   const leaveAskRef = useRef(false);
@@ -421,7 +410,6 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
       onOutcome: (o) => {
         outcomeRef.current = o;
         setOutcome(o);
-        if (o.guest && o.exit === "extract" && ranFirstRaidRef.current) markGuestSaveDue(buildReceipt(o.extracted, o.sold, null).kept.length);
         // The outcome screen already shows this raid's result: the menu must not repeat it as a card.
         if (t.entryId) writeLastRaidSeen(t.entryId);
       },

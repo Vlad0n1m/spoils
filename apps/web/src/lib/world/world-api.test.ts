@@ -32,7 +32,7 @@ import { worldJoin } from "../lobby/join";
 import type { Caller } from "../lobby/route-helpers";
 import { worldEvents } from "./events";
 import { leaderboard, leaderboardMe, weekStartUtc } from "./leaderboards";
-import { meWorld } from "./me";
+import { markGuestSaveAsked, meWorld } from "./me";
 import { worldStatus } from "./status";
 
 const { db, pool } = openTestDb();
@@ -600,6 +600,30 @@ describe("meWorld", () => {
     assert.equal(overlap.activeEntry?.rejoinable, true);
     const later = await meWorld(db, u.userId, WC.wipeAt);
     assert.equal(later.activeEntry?.rejoinable, false);
+  });
+  test("guest save prompt: a guest's newest extraction on the first-raid chain, until asked; any device", async () => {
+    const g = randomUUID();
+    const s = shardReq();
+    await openShard(db, s);
+    const at = new Date(OPEN_NOW);
+    const exit = async (v: { exit: "extract" | "dead"; firstRaid?: number; uids?: number; at?: Date }) => {
+      const entryId = await addEntry({ matchId: s.matchId, cycleId: C, userId: g, status: "exited" });
+      await addExit({ matchId: s.matchId, cycleId: C, userId: g, exit: v.exit, guest: true, entryId, at: v.at ?? at, ...(v.firstRaid !== undefined ? { firstRaid: v.firstRaid } : {}) });
+      const items = Array.from({ length: v.uids ?? 0 }, (_, i) => ({ uid: `u${i}`, def: "rifle", qty: 1, rarity: 1, dur: 100 }));
+      await db.execute(sql`update raid_exits set report = jsonb_set(report, '{extracted}', ${JSON.stringify([...items, { def: "junk_battery", qty: 2 }])}::jsonb) where entry_id = ${entryId}`);
+      return entryId;
+    };
+    await exit({ exit: "dead", firstRaid: 1, at: new Date(OPEN_NOW - 60_000) });
+    assert.equal((await meWorld(db, g, OPEN_NOW)).guestSave, undefined, "died on the chain");
+    const e = await exit({ exit: "extract", firstRaid: 4, uids: 2 });
+    assert.deepEqual((await meWorld(db, g, OPEN_NOW)).guestSave, { entryId: e, kept: 2 });
+    await markGuestSaveAsked(db, randomUUID(), e);
+    assert.ok((await meWorld(db, g, OPEN_NOW)).guestSave, "someone else's call changes nothing");
+    await markGuestSaveAsked(db, g, e);
+    assert.equal((await meWorld(db, g, OPEN_NOW)).guestSave, undefined, "asked once, on any device");
+    // A later ordinary extraction (no chain) asks nothing; neither does a registered account's chain extract.
+    await exit({ exit: "extract", at: new Date(OPEN_NOW + 1_000) });
+    assert.equal((await meWorld(db, g, OPEN_NOW + 2_000)).guestSave, undefined);
   });
 });
 

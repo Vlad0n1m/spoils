@@ -13,7 +13,7 @@ import {
   type XpLine,
 } from "@extract/shared";
 import type { Db } from "../inventory/db";
-import { voidStaleForUser } from "../inventory/raids";
+import { GUEST_CARRY_WINDOW_MS, voidStaleForUser } from "../inventory/raids";
 import { worldNow } from "./clock";
 
 /**
@@ -30,6 +30,7 @@ import { worldNow } from "./clock";
  *   `trophies` = the boss trophy titles of the report (bossTrophies), by name; `killedBy` /
  *   `killedByRole` = the report's killer on a death.
  * Guests (no users row) get level 0.
+ * - guestSave: see MeWorldDto.guestSave (the "Keep your loot" sheet, on any device of the session).
  */
 export async function meWorld(db: Db, userId: string, now = worldNow()): Promise<MeWorldDto> {
   await voidStaleForUser(db, userId, new Date(now));
@@ -51,8 +52,11 @@ export async function meWorld(db: Db, userId: string, now = worldNow()): Promise
       npc_kills: number;
       boss_kills: number;
       report: PlayerExitReport | null;
+      guest: boolean;
+      save_prompt_at: Date | string | null;
     }>(sql`
-      select x.entry_id, e.cycle_id, x.exit, x.at, x.on_map_ms, x.xp, x.xp_lines, x.credits, x.npc_kills, x.boss_kills, x.report
+      select x.entry_id, e.cycle_id, x.exit, x.at, x.on_map_ms, x.xp, x.xp_lines, x.credits, x.npc_kills, x.boss_kills, x.report,
+        x.guest, x.save_prompt_at
       from raid_exits x join raid_entries e on e.entry_id = x.entry_id
       where x.user_id = ${userId}
       order by x.at desc limit 1`),
@@ -105,5 +109,25 @@ export async function meWorld(db: Db, userId: string, now = worldNow()): Promise
       lastRaid.killedByRole = Number(report.killedByRole ?? 0) || 0;
     }
   }
-  return { serverTime: now, activeEntry, lastRaid };
+  const out: MeWorldDto = { serverTime: now, activeEntry, lastRaid };
+  // Guest save prompt: an extraction on the first-raid chain, not asked yet, still carriable.
+  if (
+    l &&
+    l.guest &&
+    l.exit === "extract" &&
+    typeof l.report?.firstRaid === "number" &&
+    !l.save_prompt_at &&
+    now - new Date(l.at).getTime() < GUEST_CARRY_WINDOW_MS
+  ) {
+    const kept = (Array.isArray(l.report.extracted) ? l.report.extracted : []).filter((it) => !!it.uid).length;
+    out.guestSave = { entryId: l.entry_id, kept };
+  }
+  return out;
+}
+
+/** POST /api/me/guest-save: the lobby asked (any button). Only the caller's own row. */
+export async function markGuestSaveAsked(db: Db, userId: string, entryId: string, now = new Date()): Promise<void> {
+  await db.execute(sql`
+    update raid_exits set save_prompt_at = ${now}
+    where entry_id = ${entryId} and user_id = ${userId} and save_prompt_at is null`);
 }

@@ -6,7 +6,8 @@ import Link from "next/link";
 /**
  * Lobby sheet after a guest's first raid (Vlad 13.10; lib/lobby/guest-save.ts): the quest chain is
  * done and they extracted, so make an account to keep the loot (the new account, or a sign-in, takes
- * over the guest's last extraction). Escape, the backdrop and Later close it. Same frame as SignInSheet.
+ * over the guest's last extraction). Escape, the backdrop and Later close it; every way out marks it
+ * asked on the server (POST /api/me/guest-save). Same frame as SignInSheet.
  */
 export function GuestSaveSheet({ kept, onClose }: { kept: number; onClose: () => void }) {
   const title = useRef<HTMLHeadingElement>(null);
@@ -39,10 +40,10 @@ export function GuestSaveSheet({ kept, onClose }: { kept: number; onClose: () =>
             : "Create a free account now: keep what you bring out, earn XP and climb the ranks. A guest's loot is not kept."}
         </p>
         <div className="mt-6 flex flex-col gap-3 short:mt-3 short:gap-2">
-          <Link href="/auth/register?next=/play" className="toon-btn min-h-14 text-xl tracking-wide short:min-h-12 short:text-lg">
+          <Link href="/auth/register?next=/play" onClick={onClose} className="toon-btn min-h-14 text-xl tracking-wide short:min-h-12 short:text-lg">
             <span className="optical-center">Create account</span>
           </Link>
-          <Link href="/auth/login?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
+          <Link href="/auth/login?next=/play" onClick={onClose} className="toon-btn-ghost min-h-12 text-base short:min-h-11">
             <span className="optical-center">I have an account</span>
           </Link>
           <button type="button" onClick={onClose} className="font-body mt-1 min-h-10 text-sm font-semibold text-white/75 underline-offset-4 hover:text-white hover:underline short:mt-0">

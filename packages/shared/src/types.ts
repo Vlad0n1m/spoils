@@ -484,6 +484,12 @@ export interface MeWorldDto {
   serverTime: number;
   activeEntry: { matchId: string; entryId: string; cycle: number; wipeAt: number; rejoinable: boolean } | null;
   lastRaid: LastRaidDto | null;
+  /**
+   * Guests only: their newest exit is an extraction on the first-raid quest chain (within the guest
+   * carry window) and the lobby has not asked yet: the "Keep your loot" sheet. `kept` = the uniques
+   * brought out. POST /api/me/guest-save marks it asked.
+   */
+  guestSave?: { entryId: string; kept: number };
 }
 export type LeaderboardBoard = "level" | "kills" | "npc";
 export type LeaderboardPeriod = "map" | "week" | "all";

@@ -59,7 +59,6 @@ import { QuestsSheet, type QuestsTab } from "./quests-sheet";
 import { SideButton, MENU_ICONS } from "./side-button";
 import { SignInSheet } from "./sign-in-sheet";
 import { GuestSaveSheet } from "./guest-save-sheet";
-import { takeGuestSaveDue } from "@/lib/lobby/guest-save";
 import { MenuToast } from "./toast";
 import { WorldCard } from "./world-card";
 import { IdosCrossPlayCard } from "@/components/account/link-accounts";
@@ -277,13 +276,21 @@ function MenuScreen({
 
   // ---- sheets and modals
   const [signIn, setSignIn] = useState(false);
-  // Back from a guest's first raid (the quest chain done, extracted): the save-your-loot sheet, once.
-  const [guestSave, setGuestSave] = useState<number | null>(null);
-  useEffect(() => {
-    if (hidden || sessionKind !== "guest") return;
-    const kept = takeGuestSaveDue();
-    if (kept !== null) setGuestSave(kept);
-  }, [hidden, sessionKind]);
+  // Back from a guest's first raid (the quest chain done, extracted): the save-your-loot sheet, once
+  // per extraction on any device (MeWorldDto.guestSave; closing it marks it asked on the server).
+  const [guestSaveDone, setGuestSaveDone] = useState<string | null>(null);
+  const guestSave = !hidden && sessionKind === "guest" && me?.guestSave && me.guestSave.entryId !== guestSaveDone ? me.guestSave : null;
+  const closeGuestSave = useCallback(() => {
+    if (!guestSave) return;
+    setGuestSaveDone(guestSave.entryId);
+    void fetch("/api/me/guest-save", {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entryId: guestSave.entryId }),
+    }).catch(() => {});
+  }, [guestSave]);
   const [more, setMore] = useState(false);
   /**
    * Daily tasks / rewards sheet (not a URL panel); focus goes back to its opener on close. Opening it
@@ -639,7 +646,7 @@ function MenuScreen({
           />
         )}
         {signIn && <SignInSheet onClose={() => setSignIn(false)} />}
-        {guestSave !== null && sessionKind === "guest" && <GuestSaveSheet kept={guestSave} onClose={() => setGuestSave(null)} />}
+        {guestSave && <GuestSaveSheet kept={guestSave.kept} onClose={closeGuestSave} />}
         {levelUp && (
           <LevelUpModal
             level={levelUp.level}
