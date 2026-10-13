@@ -23,6 +23,7 @@ const REASON: Record<string, { label: string; note: string }> = {
   consumables: { label: "Junker: ammo & meds", note: "sink" },
   bound: { label: "Trader gear (bound)", note: "sink" },
   listing_fee: { label: "Market listing fees", note: "sink" },
+  guild_create: { label: "Guilds founded", note: "sink" },
   admin: { label: "Admin adjustments", note: "—" },
 };
 

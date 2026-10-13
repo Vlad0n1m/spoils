@@ -227,12 +227,19 @@ export function worldPhase(c: WorldCycle, nowMs: number): WorldPhase {
  * for `need` (players packed together so maps feel alive; ties → the lower shard index), else the
  * emptiest one — the game server then decides (seats of idle bodies count as free there) and answers
  * world_full when it really is full, opening another shard if MAX_SHARDS allows. null = no shard.
+ * Guilds (docs/GUILDS.md, soft rule after capacity): `guildmates` = the joiner's guildmates on the
+ * shard; among shards with room the one with the most guildmates wins first, then the fullest.
  */
-export function pickWorldShard<T extends { shard: number; humans: number }>(shards: readonly T[], need = 1): T | null {
+export function pickWorldShard<T extends { shard: number; humans: number; guildmates?: number }>(shards: readonly T[], need = 1): T | null {
   let best: T | null = null;
   for (const s of shards) {
     if (s.humans + need > WORLD.CAPACITY) continue;
-    if (!best || s.humans > best.humans || (s.humans === best.humans && s.shard < best.shard)) best = s;
+    if (!best) {
+      best = s;
+      continue;
+    }
+    const g = (s.guildmates ?? 0) - (best.guildmates ?? 0);
+    if (g > 0 || (g === 0 && (s.humans > best.humans || (s.humans === best.humans && s.shard < best.shard)))) best = s;
   }
   if (best) return best;
   for (const s of shards) {

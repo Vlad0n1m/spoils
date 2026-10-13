@@ -1502,3 +1502,166 @@ export const spoilsSocialDays = pgTable("spoils_social_days", {
   day: date("day").primaryKey(),
   grants: integer("grants").notNull().default(0),
 });
+
+// ---------------------------------------------------------------------------- guilds (migration 026)
+
+/**
+ * Guilds (lib/guild, docs/GUILDS.md layer 1). A disbanded guild keeps its row (disbanded_at) so its
+ * tag stays held GUILD.TAG_HOLD_MS: the tag index covers every row, the name index live ones only.
+ */
+export const guilds = pgTable(
+  "guilds",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    name: text("name").notNull(),
+    /** Upper case A–Z 0–9, 2–4 chars (GUILD_TAG_RE). */
+    tag: text("tag").notNull(),
+    description: text("description").notNull().default(""),
+    joinMode: text("join_mode").$type<"open" | "request" | "invite">().notNull().default("request"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    disbandedAt: timestamp("disbanded_at", { withTimezone: true }),
+  },
+  (t) => ({
+    tag: uniqueIndex("guilds_tag_idx").on(t.tag),
+    nameLive: uniqueIndex("guilds_name_live_idx").on(sql`lower(${t.name})`).where(sql`disbanded_at is null`),
+    joinMode: check("guilds_join_mode", sql`${t.joinMode} in ('open', 'request', 'invite')`),
+    tagFormat: check("guilds_tag_format", sql`${t.tag} ~ '^[A-Z0-9]{2,4}$'`),
+    nameLength: check("guilds_name_length", sql`char_length(${t.name}) between 3 and 24`),
+    descriptionLength: check("guilds_description_length", sql`char_length(${t.description}) <= 200`),
+  }),
+);
+
+/** Guild membership; the primary key on user_id is the one-guild-per-player rule, one leader per guild. */
+export const guildMembers = pgTable(
+  "guild_members",
+  {
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    guildId: uuid("guild_id")
+      .notNull()
+      .references(() => guilds.id, { onDelete: "cascade" }),
+    role: text("role").$type<"leader" | "officer" | "member">().notNull().default("member"),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
+    /** The newest guild_chat id this member has read (unread dot). */
+    chatSeenId: bigint("chat_seen_id", { mode: "number" }).notNull().default(0),
+  },
+  (t) => ({
+    guild: index("guild_members_guild_idx").on(t.guildId),
+    oneLeader: uniqueIndex("guild_members_one_leader_idx").on(t.guildId).where(sql`role = 'leader'`),
+    role: check("guild_members_role", sql`${t.role} in ('leader', 'officer', 'member')`),
+  }),
+);
+
+/** Guild invites (officers and the leader send them); dead after expires_at (GUILD.INVITE_TTL_MS). */
+export const guildInvites = pgTable(
+  "guild_invites",
+  {
+    guildId: uuid("guild_id")
+      .notNull()
+      .references(() => guilds.id, { onDelete: "cascade" }),
+    toId: uuid("to_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    fromId: uuid("from_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.toId] }),
+    to: index("guild_invites_to_idx").on(t.toId),
+  }),
+);
+
+/** Join requests to a `request`-mode guild (≤ GUILD.MAX_OPEN_REQUESTS open per player). */
+export const guildRequests = pgTable(
+  "guild_requests",
+  {
+    guildId: uuid("guild_id")
+      .notNull()
+      .references(() => guilds.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.userId] }),
+    user: index("guild_requests_user_idx").on(t.userId),
+  }),
+);
+
+/** Guild chat (the last GUILD.CHAT_KEEP lines per guild). kind 'system' = "X joined" and the like. */
+export const guildChat = pgTable(
+  "guild_chat",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id")
+      .notNull()
+      .references(() => guilds.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    nickname: text("nickname").notNull().default(""),
+    kind: text("kind").$type<"msg" | "system">().notNull().default("msg"),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    guildId: index("guild_chat_guild_id_idx").on(t.guildId, t.id),
+    kind: check("guild_chat_kind", sql`${t.kind} in ('msg', 'system')`),
+    bodyLength: check("guild_chat_body_length", sql`char_length(${t.body}) between 1 and 200`),
+  }),
+);
+
+/** Chat reports (one per message and reporter), with a copy of the line for the admins. */
+export const guildChatReports = pgTable(
+  "guild_chat_reports",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    messageId: bigint("message_id", { mode: "number" }).notNull(),
+    guildId: uuid("guild_id").references(() => guilds.id, { onDelete: "set null" }),
+    reporterId: uuid("reporter_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id"),
+    authorNickname: text("author_nickname").notNull().default(""),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    once: uniqueIndex("guild_chat_reports_once_idx").on(t.messageId, t.reporterId),
+    createdAt: index("guild_chat_reports_created_idx").on(t.createdAt),
+  }),
+);
+
+/** The pause after leaving a guild or a kick (GUILD.LEAVE_COOLDOWN_MS): no guild until `until`. */
+export const guildCooldowns = pgTable("guild_cooldowns", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  until: timestamp("until", { withTimezone: true }).notNull(),
+});
+
+/** "Ask to join" a party (lib/social/party.ts): the leader admits in one tap; dead after expires_at. */
+export const partyRequests = pgTable(
+  "party_requests",
+  {
+    partyId: uuid("party_id")
+      .notNull()
+      .references(() => parties.id, { onDelete: "cascade" }),
+    fromId: uuid("from_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.partyId, t.fromId] }),
+    from: index("party_requests_from_idx").on(t.fromId),
+  }),
+);
+
+export type Guild = typeof guilds.$inferSelect;
+export type GuildMember = typeof guildMembers.$inferSelect;

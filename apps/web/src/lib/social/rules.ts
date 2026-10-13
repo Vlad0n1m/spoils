@@ -95,13 +95,14 @@ export interface InviteInput {
   /** The inviter's party (null = none yet: inviting creates one with them as leader). */
   party: { isLeader: boolean; members: number; liveInvites: number } | null;
   targetIsMe: boolean;
+  /** Friends, or in the same guild (docs/GUILDS.md: guildmates invite each other without friendship). */
   friends: boolean;
   /** The target is in a party with someone else (a party of one with no live invites does not count). */
   targetInParty: "mine" | "other" | null;
   alreadyInvited: boolean;
 }
 
-/** Leader only; friends only; members + live invites stay within PARTY.MAX_SIZE. */
+/** Leader only; friends or guildmates only; members + live invites stay within PARTY.MAX_SIZE. */
 export function inviteDecision(i: InviteInput): SocialErrCode | null {
   if (i.targetIsMe) return "self";
   if (i.party && !i.party.isLeader) return "not_leader";
@@ -130,6 +131,27 @@ export function acceptDecision(i: {
   if (i.myParty && i.myParty.id === i.partyId) return "already_member";
   if (i.myParty && i.myParty.members > 1) return "in_other_party";
   if (i.members >= PARTY.MAX_SIZE) return "party_full";
+  return null;
+}
+
+/**
+ * "Ask to join" (docs/GUILDS.md): the caller asks to join the party of a friend or guildmate. The
+ * party needs a free place (members + live invites < PARTY.MAX_SIZE); the caller may sit in a party of
+ * one (dissolved when admitted) but not in a party with others. null = allowed.
+ */
+export function askDecision(i: {
+  related: boolean;
+  /** The caller's party: the asked one (`same`) or another, with its member count. */
+  myParty: { same: boolean; members: number } | null;
+  members: number;
+  liveInvites: number;
+  alreadyAsked: boolean;
+}): SocialErrCode | null {
+  if (!i.related) return "not_related";
+  if (i.myParty?.same) return "already_member";
+  if (i.myParty && i.myParty.members > 1) return "in_other_party";
+  if (i.alreadyAsked) return "already_sent";
+  if (i.members + i.liveInvites >= PARTY.MAX_SIZE) return "party_full";
   return null;
 }
 
@@ -197,7 +219,8 @@ export const SOCIAL_ERR: Readonly<Record<SocialErrCode, { status: number; messag
   target_full: { status: 409, message: "Their friends list is full." },
   target_busy: { status: 409, message: "They have too many requests waiting. Try later." },
   no_request: { status: 404, message: "That request is gone." },
-  not_friends: { status: 409, message: "You can only invite friends." },
+  not_friends: { status: 409, message: "You can only invite friends and guildmates." },
+  not_related: { status: 409, message: "You can ask to join only a friend's or a guildmate's party." },
   not_leader: { status: 403, message: "Only the party leader can do that." },
   not_in_party: { status: 409, message: "You're not in a party." },
   not_member: { status: 404, message: "They're not in your party." },

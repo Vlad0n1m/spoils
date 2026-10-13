@@ -1,7 +1,9 @@
 /**
  * Parties of 2–4 (registered users only) and party drops (@extract/shared party.ts).
- * - The leader invites friends (an invite lives PARTY.INVITE_TTL_MS); inviting without a party
- *   creates one with the inviter as leader. Members + live invites ≤ PARTY.MAX_SIZE.
+ * - The leader invites friends or guildmates (an invite lives PARTY.INVITE_TTL_MS); inviting without
+ *   a party creates one with the inviter as leader. Members + live invites ≤ PARTY.MAX_SIZE.
+ * - "Ask to join" (docs/GUILDS.md): a friend or guildmate of a member asks; the leader admits (or
+ *   denies) in one tap. A request lives PARTY.INVITE_TTL_MS (party_requests).
  * - Members accept / decline / leave; the leader kicks, cancels invites, hands over or disbands.
  *   A leader who leaves hands over to the longest member. One party per user (party_members PK).
  * - A party below PARTY.MIN_SIZE with nobody invited dissolves (lazily, on the next read or change).
@@ -18,8 +20,10 @@ import type { Db, Tx } from "../inventory/db";
 import { fail, findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q, type SocialResult } from "./common";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { areFriends, incomingRequestCount } from "./friends";
+import { guildDot, sameGuild } from "../guild/guild";
 import {
   acceptDecision,
+  askDecision,
   buildPartyDrop,
   canFollowDrop,
   inviteDecision,
@@ -33,7 +37,7 @@ import type { PartyDropDto, PartyDto, PartyInviteDto, PartyMemberDto, PartyState
 /** A real UUID (the ids are cast with ::uuid: anything looser, e.g. 36 dashes, would throw a 500). */
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const PARTY_ACTIONS = ["invite", "uninvite", "accept", "decline", "leave", "kick", "disband", "lead", "follow"] as const;
+export const PARTY_ACTIONS = ["invite", "uninvite", "accept", "decline", "leave", "kick", "disband", "lead", "follow", "ask", "admit", "deny"] as const;
 export type PartyAction = (typeof PARTY_ACTIONS)[number];
 
 export function isPartyAction(v: unknown): v is PartyAction {
@@ -77,6 +81,7 @@ async function lockParty(tx: Tx, partyId: string): Promise<boolean> {
  */
 async function settleParty(tx: Tx, partyId: string, now: number): Promise<number> {
   await tx.execute(sql`delete from party_invites where party_id = ${partyId}::uuid and expires_at <= ${new Date(now)}`);
+  await tx.execute(sql`delete from party_requests where party_id = ${partyId}::uuid and expires_at <= ${new Date(now)}`);
   const c = await partyCounts(tx, partyId, now);
   if (c.members === 0 || partyShouldDissolve(c.members, c.liveInvites)) {
     await tx.execute(sql`delete from parties where id = ${partyId}::uuid`);
@@ -154,6 +159,13 @@ export async function getPartyState(db: Db, me: string, now: number): Promise<Pa
       where i.party_id = ${m.partyId}::uuid and i.expires_at > ${new Date(now)}
       order by i.created_at`);
     const leader = members.find((x) => x.leader)?.nickname ?? "";
+    const reqs =
+      m.leaderId === self
+        ? await db.execute<{ nickname: string; level: number; expires_at: Date | string }>(sql`
+            select u.nickname, u.level, r.expires_at from party_requests r join users u on u.id = r.from_id
+            where r.party_id = ${m.partyId}::uuid and r.expires_at > ${new Date(now)}
+            order by r.created_at`)
+        : null;
     party = {
       id: m.partyId,
       leader,
@@ -161,6 +173,7 @@ export async function getPartyState(db: Db, me: string, now: number): Promise<Pa
       follow: m.follow,
       members,
       invited: inv.rows.map((x) => ({ nickname: x.nickname, expiresAt: ms(x.expires_at) ?? 0 })),
+      requests: (reqs?.rows ?? []).map((x) => ({ nickname: x.nickname, level: Number(x.level), expiresAt: ms(x.expires_at) ?? 0 })),
       maxSize: PARTY.MAX_SIZE,
     };
     // The party's live drop, started by whichever member pressed PLAY first (`leader` = that member).
@@ -195,6 +208,7 @@ export async function getPartyState(db: Db, me: string, now: number): Promise<Pa
     invites,
     drop,
     requests: await incomingRequestCount(db, self),
+    guild: await guildDot(db, self, now),
     pollMs: party ? PARTY.POLL_MS : PARTY.IDLE_POLL_MS,
   };
 }
@@ -289,6 +303,11 @@ export async function partyAction(
     case "lead":
     case "uninvite":
       return leaderOnTarget(db, self, action, input.nickname ?? "", now);
+    case "ask":
+      return ask(db, self, input.nickname ?? "", now);
+    case "admit":
+    case "deny":
+      return answerAsk(db, self, action, input.nickname ?? "", now);
   }
 }
 
@@ -321,7 +340,7 @@ async function invite(db: Db, me: string, nickname: string, now: number): Promis
     const err = inviteDecision({
       party: mine && counts ? { isLeader: mine.leaderId === me, members: counts.members, liveInvites: counts.liveInvites } : null,
       targetIsMe: false,
-      friends: await areFriends(tx, me, them),
+      friends: (await areFriends(tx, me, them)) || (await sameGuild(tx, me, them)),
       targetInParty,
       alreadyInvited,
     });
@@ -339,6 +358,86 @@ async function invite(db: Db, me: string, nickname: string, now: number): Promis
       on conflict (party_id, to_id) do update
         set from_id = excluded.from_id, created_at = excluded.created_at, expires_at = excluded.expires_at`);
     return { ok: true, nickname: target.nickname, partyId };
+  });
+}
+
+/**
+ * "Ask to join" the party of `nickname` (a friend or guildmate): a request to that party's leader,
+ * alive PARTY.INVITE_TTL_MS. Returns the leader's nickname.
+ */
+async function ask(db: Db, me: string, nickname: string, now: number): Promise<SocialResult<{ nickname?: string; partyId?: string }>> {
+  const target = await findUserByNickname(db, nickname);
+  if (!target) return fail("not_found");
+  const them = target.id.toLowerCase();
+  if (them === me) return fail("self");
+  const theirs0 = await currentMembership(db, them, now);
+  if (!theirs0) return fail("not_in_party");
+  const mine0 = await currentMembership(db, me, now);
+  return db.transaction(async (tx) => {
+    await lockUsers(tx, [me, them]);
+    if (!(await lockParty(tx, theirs0.partyId))) return fail("not_in_party");
+    const theirs = await membershipOf(tx, them);
+    if (!theirs || theirs.partyId !== theirs0.partyId) return fail("not_in_party");
+    const counts = await partyCounts(tx, theirs.partyId, now);
+    const mine = mine0 ? await membershipOf(tx, me) : null;
+    const myCount = mine && mine.partyId !== theirs.partyId ? (await partyCounts(tx, mine.partyId, now)).members : 0;
+    const asked = await tx.execute(sql`
+      select 1 from party_requests where party_id = ${theirs.partyId}::uuid and from_id = ${me}::uuid and expires_at > ${new Date(now)}`);
+    const err = askDecision({
+      related: (await sameGuild(tx, me, them)) || (await areFriends(tx, me, them)),
+      myParty: mine ? { same: mine.partyId === theirs.partyId, members: mine.partyId === theirs.partyId ? counts.members : myCount } : null,
+      members: counts.members,
+      liveInvites: counts.liveInvites,
+      alreadyAsked: asked.rows.length > 0,
+    });
+    if (err) return fail(err);
+    await tx.execute(sql`
+      insert into party_requests (party_id, from_id, created_at, expires_at)
+      values (${theirs.partyId}::uuid, ${me}::uuid, ${new Date(now)}, ${new Date(inviteExpiresAt(now))})
+      on conflict (party_id, from_id) do update set created_at = excluded.created_at, expires_at = excluded.expires_at`);
+    const leader = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${theirs.leaderId}::uuid`);
+    return { ok: true, nickname: leader.rows[0]?.nickname ?? target.nickname, partyId: theirs.partyId };
+  });
+}
+
+/** The leader admits (joins them to the party at once) or denies an "Ask to join" from `nickname`. */
+async function answerAsk(
+  db: Db,
+  me: string,
+  action: "admit" | "deny",
+  nickname: string,
+  now: number,
+): Promise<SocialResult<{ nickname?: string; partyId?: string }>> {
+  const m = await membershipOf(db, me);
+  if (!m) return fail("not_in_party");
+  if (m.leaderId !== me) return fail("not_leader");
+  const target = await findUserByNickname(db, nickname);
+  if (!target) return fail("not_found");
+  const them = target.id.toLowerCase();
+  if (them === me) return fail("self");
+  const theirs0 = await currentMembership(db, them, now);
+  return db.transaction(async (tx) => {
+    await lockUsers(tx, [me, them]);
+    const ids = [m.partyId, ...(theirs0 && theirs0.partyId !== m.partyId ? [theirs0.partyId] : [])].sort();
+    for (const id of ids) await lockParty(tx, id);
+    const lead = await tx.execute<{ leader_id: string }>(sql`select leader_id from parties where id = ${m.partyId}::uuid`);
+    if (String(lead.rows[0]?.leader_id ?? "").toLowerCase() !== me) return fail("not_leader");
+    const req = await tx.execute<{ expires_at: Date | string }>(sql`
+      delete from party_requests where party_id = ${m.partyId}::uuid and from_id = ${them}::uuid returning expires_at`);
+    const exp = ms(req.rows[0]?.expires_at);
+    if (exp === null || now >= exp) return fail("no_request");
+    if (action === "deny") return { ok: true, nickname: target.nickname, partyId: m.partyId };
+    const theirs = await membershipOf(tx, them);
+    if (theirs?.partyId === m.partyId) return fail("already_member");
+    if (theirs && (await partyCounts(tx, theirs.partyId, now)).members > 1) return fail("target_in_party");
+    const counts = await partyCounts(tx, m.partyId, now);
+    if (counts.members + counts.liveInvites >= PARTY.MAX_SIZE) return fail("party_full");
+    // Their party of one (only invites out) is dissolved, like accepting an invite.
+    if (theirs) await tx.execute(sql`delete from parties where id = ${theirs.partyId}::uuid`);
+    await tx.execute(sql`delete from party_invites where party_id = ${m.partyId}::uuid and to_id = ${them}::uuid`);
+    await tx.execute(sql`delete from party_requests where from_id = ${them}::uuid`);
+    await tx.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${them}::uuid, ${m.partyId}::uuid, ${new Date(now)})`);
+    return { ok: true, nickname: target.nickname, partyId: m.partyId };
   });
 }
 
@@ -370,6 +469,7 @@ async function acceptInvite(db: Db, me: string, partyId: string, now: number): P
     // A party of one (only invites out) is dissolved; its invites go with it.
     if (mine) await tx.execute(sql`delete from parties where id = ${mine.partyId}::uuid`);
     await tx.execute(sql`delete from party_invites where party_id = ${partyId}::uuid and to_id = ${me}::uuid`);
+    await tx.execute(sql`delete from party_requests where from_id = ${me}::uuid`);
     await tx.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${me}::uuid, ${partyId}::uuid, ${new Date(now)})`);
     return { ok: true, partyId };
   });

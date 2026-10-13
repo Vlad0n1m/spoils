@@ -328,6 +328,7 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   // ---- social.
   await mergeFriendships(tx, P, S);
   await leaveParties(tx, S, now);
+  await mergeGuild(tx, P, S, now);
   await tx.execute(sql`delete from user_presence where user_id = ${S}::uuid`);
   await tx.execute(sql`delete from wallet_link_nonces where user_id = ${S}::uuid`);
   await dropUnusedCodes(tx, S);
@@ -370,6 +371,58 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
 /** executeMergeTx in its own transaction. */
 export async function executeMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date()): Promise<MergeResult> {
   return db.transaction((tx) => executeMergeTx(tx, callerUserId, codeOwnerId, now));
+}
+
+/**
+ * Guild membership (docs/GUILDS.md: it moves with the other user-keyed tables). The secondary's
+ * membership moves to the primary when the primary has no guild (role and join date kept); otherwise
+ * the primary keeps its own guild and the secondary leaves its one (a leader hands over as on leave,
+ * the last member out disbands it). Invites and requests follow where they do not clash; the leave
+ * pause keeps the later end of the two.
+ */
+async function mergeGuild(tx: Tx, P: string, S: string, now: Date): Promise<void> {
+  const r = await tx.execute<{ user_id: string; guild_id: string; role: string }>(sql`
+    select user_id, guild_id, role from guild_members where user_id in (${P}::uuid, ${S}::uuid) for update`);
+  const p = r.rows.find((x) => String(x.user_id) === P);
+  const s = r.rows.find((x) => String(x.user_id) === S);
+  if (s && !p) {
+    await tx.execute(sql`update guild_members set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  } else if (s && p) {
+    await tx.execute(sql`delete from guild_members where user_id = ${S}::uuid`);
+    const rest = await tx.execute<{ user_id: string; role: string }>(sql`
+      select user_id, role from guild_members where guild_id = ${s.guild_id}::uuid order by joined_at, user_id`);
+    if (rest.rows.length === 0) {
+      await tx.execute(sql`delete from guild_invites where guild_id = ${s.guild_id}::uuid`);
+      await tx.execute(sql`delete from guild_requests where guild_id = ${s.guild_id}::uuid`);
+      await tx.execute(sql`delete from guild_chat where guild_id = ${s.guild_id}::uuid`);
+      await tx.execute(sql`update guilds set disbanded_at = ${now} where id = ${s.guild_id}::uuid`);
+    } else if (s.role === "leader") {
+      const next = rest.rows.find((x) => x.role === "officer") ?? rest.rows[0]!;
+      await tx.execute(sql`update guild_members set role = 'leader' where user_id = ${next.user_id}::uuid`);
+    }
+  }
+  const inGuild = Boolean(p || s);
+  if (inGuild) {
+    await tx.execute(sql`delete from guild_invites where to_id = ${S}::uuid`);
+    await tx.execute(sql`delete from guild_requests where user_id = ${S}::uuid`);
+  } else {
+    await tx.execute(sql`
+      update guild_invites i set to_id = ${P}::uuid where i.to_id = ${S}::uuid
+        and not exists (select 1 from guild_invites x where x.guild_id = i.guild_id and x.to_id = ${P}::uuid)`);
+    await tx.execute(sql`delete from guild_invites where to_id = ${S}::uuid`);
+    await tx.execute(sql`
+      update guild_requests q set user_id = ${P}::uuid where q.user_id = ${S}::uuid
+        and not exists (select 1 from guild_requests x where x.guild_id = q.guild_id and x.user_id = ${P}::uuid)`);
+    await tx.execute(sql`delete from guild_requests where user_id = ${S}::uuid`);
+  }
+  await tx.execute(sql`update guild_invites set from_id = ${P}::uuid where from_id = ${S}::uuid`);
+  await tx.execute(sql`
+    insert into guild_cooldowns (user_id, until) select ${P}::uuid, until from guild_cooldowns where user_id = ${S}::uuid
+    on conflict (user_id) do update set until = greatest(guild_cooldowns.until, excluded.until)`);
+  await tx.execute(sql`delete from guild_cooldowns where user_id = ${S}::uuid`);
+  await tx.execute(sql`update guilds set created_by = ${P}::uuid where created_by = ${S}::uuid`);
+  await tx.execute(sql`update guild_chat set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await tx.execute(sql`delete from party_requests where from_id = ${S}::uuid`);
 }
 
 type FriendRow = { user_lo: string; user_hi: string; requested_by: string; status: "pending" | "accepted"; created_at: Date; accepted_at: Date | null };

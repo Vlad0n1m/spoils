@@ -2,10 +2,11 @@
  * Main-menu panels and their URL (WORLD v6 spec §6.3; replaces the old `?tab=` lobby tabs).
  * `/play?panel=…&tab=…&period=…`. Plain module: the server page parses it, the client menu renders
  * it, the tests cover it. Old links keep working: `?tab=raid|loadout|stash|market` map to none /
- * Inventory·Loadout (the Stash tab is gone) / Shop·Market. Friends (friends, requests, party) has a panel;
- * Guilds is still locked: no panel.
+ * Inventory·Loadout (the Stash tab is gone) / Shop·Market. Friends (friends, requests, party) and Guild
+ * (guild, chat, manage; docs/GUILDS.md) have panels. `/play?guild=<TAG>` (the /g/<TAG> invite page's
+ * Join / Request) opens the Guild panel, which shows that guild.
  */
-export const LOBBY_PANELS = ["inventory", "shop", "info", "news", "leaderboards", "friends"] as const;
+export const LOBBY_PANELS = ["inventory", "shop", "info", "news", "leaderboards", "friends", "guild"] as const;
 export type LobbyPanel = (typeof LOBBY_PANELS)[number];
 
 const MAIN_PANEL_TABS = {
@@ -15,6 +16,7 @@ const MAIN_PANEL_TABS = {
   news: ["feed", "patch"],
   leaderboards: ["level", "kills", "npc"],
   friends: ["friends", "requests", "party"],
+  guild: ["guild", "chat", "manage"],
 } as const satisfies Record<LobbyPanel, readonly string[]>;
 export type PanelTab<P extends LobbyPanel = LobbyPanel> = (typeof MAIN_PANEL_TABS)[P][number];
 export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
@@ -46,6 +48,7 @@ export const PANEL_LABEL: Readonly<Record<LobbyPanel, string>> = {
   news: "News",
   leaderboards: "Leaderboards",
   friends: "Friends",
+  guild: "Guild",
 };
 
 export const TAB_LABEL: Readonly<Record<string, string>> = {
@@ -64,9 +67,12 @@ export const TAB_LABEL: Readonly<Record<string, string>> = {
   friends: "Friends",
   requests: "Requests",
   party: "Party",
+  guild: "Guild",
+  chat: "Chat",
+  manage: "Manage",
 };
 
-/** Desktop hotkeys (not while typing): I, B, L, N, H, F. */
+/** Desktop hotkeys (not while typing): I, B, L, N, H, F, G. */
 export const PANEL_HOTKEYS: Readonly<Record<string, LobbyPanel>> = {
   KeyI: "inventory",
   KeyB: "shop",
@@ -74,6 +80,7 @@ export const PANEL_HOTKEYS: Readonly<Record<string, LobbyPanel>> = {
   KeyN: "news",
   KeyH: "info",
   KeyF: "friends",
+  KeyG: "guild",
 };
 
 export interface PanelState {
@@ -118,6 +125,8 @@ export function parseLobbyPanel(sp: Params): PanelState {
   const tab = first(sp, "tab");
   if (isLobbyPanel(panel)) return normalizePanel(panel, tab, first(sp, "period"));
   if (panel) return NO_PANEL;
+  // The guild invite page's Join / Request (/g/<TAG> → /play?guild=<TAG>).
+  if (first(sp, "guild")) return normalizePanel("guild", "guild");
   // Legacy lobby tabs (pre-v6 bookmarks and links).
   if (tab === "loadout" || tab === "stash") return normalizePanel("inventory", "loadout");
   if (tab === "market") return normalizePanel("shop", "market");

@@ -351,6 +351,8 @@ export interface EntryResponse {
    * Absent = not a first raid (or an older web).
    */
   firstRaid?: boolean;
+  /** The user's guild tag at admission (guild.ts GUILD_TAG_RE), drawn before the nickname. Absent = none. */
+  guild?: string;
 }
 /** POST /api/world/event. */
 export interface WorldEventReport {
@@ -499,7 +501,7 @@ export interface LeaderboardDto {
   cycle: number | null;
   updatedAt: number;
   /** ≤ 100 rows, ties share a rank. */
-  rows: Array<{ rank: number; nickname: string; level: number; value: number }>;
+  rows: Array<{ rank: number; nickname: string; level: number; value: number; tag?: string }>;
 }
 export type LeaderboardMeDto = { rank: number; value: number } | null;
 export interface WorldEventDto {
@@ -587,6 +589,8 @@ export interface DeathRecap {
     party: boolean;
     /** The killer is a guest (no account). */
     guest?: boolean;
+    /** A human killer's guild tag (guild.ts). */
+    tag?: string;
   };
   /** Damage taken in the last DEATH_RECAP.WINDOW_MS, biggest first (≤ MAX_SOURCES lines). */
   sources: RecapSource[];

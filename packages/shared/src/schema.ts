@@ -115,6 +115,8 @@ export class Player extends Schema {
    */
   @type("uint8") bossPhase = 0;
   @type("uint8") bossTell = 0;
+  /** Guild tag (guild.ts, "" = none): drawn as "[TAG] Nick"; green for a guildmate outside your party. Humans only. */
+  @type("string") guild = "";
 }
 
 /**

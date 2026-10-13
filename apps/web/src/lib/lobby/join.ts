@@ -25,6 +25,7 @@ import { ftueDueSql } from "../inventory/world";
 import { isGuestPlayEnabled } from "../guest-play";
 import { signJoinTicket } from "../join-ticket";
 import { claimPartyDrop, partyJoinPlan, type PartyJoinPlan } from "../social/party";
+import { guildmatesOnShards } from "../guild/guild";
 import { canFollowDrop } from "../social/rules";
 import { worldNow } from "../world/clock";
 import type { WorldJoinErrorBody } from "./api-types";
@@ -133,7 +134,7 @@ export type WorldJoinResult =
   | { ok: false; status: number; body: WorldJoinErrorBody };
 
 /** A running shard of the open cycle for the join's pick (humans = its active entries). */
-type ShardChoice = { match_id: string; room_id: string; shard: number; humans: number };
+type ShardChoice = { match_id: string; room_id: string; shard: number; humans: number; guildmates?: number };
 
 type ActiveEntryRow = {
   entry_id: string;
@@ -168,7 +169,8 @@ type ActiveEntryRow = {
  *    `world_starting`; else pickWorldShard over the cycle's running shards by active entries — the
  *    fullest one with room for the join (1 seat, or the whole party for a new drop), so players are
  *    packed together; no room anywhere → the emptiest one, and the game server decides (it answers
- *    world_full and opens another shard when allowed). A new drop is claimed (claimPartyDrop, one live
+ *    world_full and opens another shard when allowed). A solo join (no party drop) of a guild member
+ *    prefers, among shards with room, the one with the most guildmates on it (docs/GUILDS.md). A new drop is claimed (claimPartyDrop, one live
  *    drop per party under the party row lock): when another member's drop won the race, follow it.
  * 8. lockAndIssueTicket with the shard's matchId, a fresh entryId and the party fields (the web's
  *    raids/enter makes it an entry only when the game server admits it).
@@ -256,6 +258,11 @@ export async function worldJoin(
     const shards: ShardChoice[] = cur.rows.map((r) => ({ match_id: r.match_id, room_id: r.room_id, shard: Number(r.shard ?? 0), humans: Number(r.humans ?? 0) }));
     if (shards.length === 0) return fail(503, "world_starting", "The map is starting up. Try again in a few seconds.", { retryInMs: 3000 });
     const need = plan?.drop && plan.isNew ? dropSizeOf(plan.drop.members.length) : 1;
+    // Guilds: a solo join leans toward the shard with the most guildmates (soft, after capacity).
+    if (c.kind === "user" && !plan?.drop && shards.length > 1) {
+      const mates = await guildmatesOnShards(db, c.userId, shards.map((x) => x.match_id));
+      for (const x of shards) x.guildmates = mates.get(x.match_id) ?? 0;
+    }
     shard = pickWorldShard(shards, need)!;
     if (plan?.drop && plan.isNew) {
       // One drop per party: under the party lock, a drop another member started meanwhile wins and

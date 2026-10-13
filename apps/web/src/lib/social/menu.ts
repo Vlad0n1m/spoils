@@ -34,6 +34,16 @@ export function socialDotCount(s: PartyStateDto | null): number {
   return s.requests + s.invites.length;
 }
 
+/**
+ * The Guilds button's dot (docs/GUILDS.md): join requests waiting (officers and the leader), unread
+ * guild chat, or a guild invite to a player without a guild.
+ */
+export function guildDotOn(s: PartyStateDto | null): boolean {
+  const g = s?.guild;
+  if (!g) return false;
+  return g.requests + g.unread + g.invites > 0;
+}
+
 /** Invites that were not in the previous poll (toast once each). The first poll toasts nothing. */
 export function freshInvites(prev: readonly PartyInviteDto[] | null, next: readonly PartyInviteDto[]): PartyInviteDto[] {
   if (prev === null) return [];

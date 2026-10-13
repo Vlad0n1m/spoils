@@ -20,6 +20,7 @@ import { LOADOUT_LOCK_TTL_MS, type Db, type Tx } from "./db";
 import { releaseLoadout } from "./loadout";
 import { applyMove, isUuid, lockItem } from "./transition";
 import { enqueueBossKill } from "../chain/queue";
+import { guildTagOf } from "../guild/guild";
 
 /**
  * WORLD v6 web side of the game server's WorldDirectory (spec §4.2): a shard opens (raids/open),
@@ -271,7 +272,19 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
         where match_id = ${req.matchId}`);
     }
 
-    const response: EntryResponse = { status: "accepted", snapshot, level, guest, pool, bossFill, autosellMult, ...(firstRaid ? { firstRaid } : {}) };
+    // Guild tag (docs/GUILDS.md "В рейде"): drawn as "[TAG] Nick"; stored with the response, so a replay keeps it.
+    const tag = guest ? null : await guildTagOf(tx, req.userId);
+    const response: EntryResponse = {
+      status: "accepted",
+      snapshot,
+      level,
+      guest,
+      pool,
+      bossFill,
+      autosellMult,
+      ...(firstRaid ? { firstRaid } : {}),
+      ...(tag ? { guild: tag } : {}),
+    };
     await tx
       .update(raidEntries)
       .set({ released: pool.length, response })

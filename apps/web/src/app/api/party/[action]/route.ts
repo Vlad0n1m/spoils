@@ -9,7 +9,7 @@ import { worldNow } from "@/lib/world/clock";
 export const dynamic = "force-dynamic";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const NICK_ACTIONS: ReadonlySet<PartyAction> = new Set(["invite", "uninvite", "kick", "lead"]);
+const NICK_ACTIONS: ReadonlySet<PartyAction> = new Set(["invite", "uninvite", "kick", "lead", "ask", "admit", "deny"]);
 
 function okText(action: PartyAction, nick: string, follow: boolean): string {
   switch (action) {
@@ -31,12 +31,19 @@ function okText(action: PartyAction, nick: string, follow: boolean): string {
       return `${nick} leads the party now.`;
     case "follow":
       return follow ? "You'll drop in when the leader does." : "Follow leader is off.";
+    case "ask":
+      return `Asked ${nick} to let you into their party.`;
+    case "admit":
+      return `${nick} joined your party.`;
+    case "deny":
+      return `Declined ${nick}'s request.`;
   }
 }
 
 /**
- * POST /api/party/{invite|uninvite|accept|decline|leave|kick|disband|lead|follow}. Bodies:
- * `{ nickname }` (invite, uninvite, kick, lead), `{ partyId }` (accept, decline), `{ follow }` (follow),
+ * POST /api/party/{invite|uninvite|accept|decline|leave|kick|disband|lead|follow|ask|admit|deny}. Bodies:
+ * `{ nickname }` (invite, uninvite, kick, lead; ask: a member of the party to join — the toast names
+ * its leader; admit / deny: who asked), `{ partyId }` (accept, decline), `{ follow }` (follow),
  * none otherwise. Registered users only, throttled per user. 200 SocialOkBody; errors SocialErrorBody.
  */
 export async function POST(req: Request, ctx: { params: Promise<{ action: string }> }) {
@@ -49,7 +56,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   let nickname: string | undefined;
   if (NICK_ACTIONS.has(action)) {
     const n = parseNickname(body?.nickname);
-    if (!n) return socialError(action === "invite" ? "not_found" : "bad_body");
+    if (!n) return socialError(action === "invite" || action === "ask" ? "not_found" : "bad_body");
     nickname = n;
   }
   let partyId: string | undefined;

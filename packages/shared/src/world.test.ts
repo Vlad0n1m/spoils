@@ -130,6 +130,11 @@ test("T1 pickWorldShard: the fullest shard with room for the join, else the empt
   assert.deepEqual(pickWorldShard([s(0, 22), s(1, 10)], 3), s(1, 10), "a party needs room for all of it");
   assert.deepEqual(pickWorldShard([s(0, 21), s(1, 21)], 3), s(0, 21), "ties → the lower shard");
   assert.deepEqual(pickWorldShard([s(0, 24), s(1, 23)], 2), s(1, 23), "no room anywhere → the emptiest (the game server decides)");
+  const g = (shard: number, humans: number, guildmates: number) => ({ shard, humans, guildmates });
+  assert.deepEqual(pickWorldShard([g(0, 17, 0), g(1, 5, 2)]), g(1, 5, 2), "most guildmates before the fullest");
+  assert.deepEqual(pickWorldShard([g(0, 17, 1), g(1, 5, 1)]), g(0, 17, 1), "equal guildmates → the fullest");
+  assert.deepEqual(pickWorldShard([g(0, 24, 5), g(1, 5, 0)]), g(1, 5, 0), "capacity first: a full shard is skipped");
+  assert.deepEqual(pickWorldShard([g(0, 24, 5), g(1, 24, 0)]), g(0, 24, 5), "no room anywhere → the emptiest, guildmates ignored");
 });
 
 test("T1 mapNumber: the epoch cycle is map #1; cycleEnvSeed is a pure uint32", () => {
