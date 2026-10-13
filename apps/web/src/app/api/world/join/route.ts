@@ -1,4 +1,5 @@
 import { db } from "@/db/client";
+import { trackActivity, trackMapJoin } from "@/lib/analytics/track";
 import { entriesSchema, worldJoin } from "@/lib/lobby/join";
 import { caller, json, readJson } from "@/lib/lobby/route-helpers";
 import { UUID_RE } from "@/lib/social/party";
@@ -25,6 +26,13 @@ export async function POST(req: Request) {
     entries = parsed.data;
   }
   const dropId = typeof body?.dropId === "string" && UUID_RE.test(body.dropId) ? body.dropId : undefined;
-  const r = await worldJoin(db, await caller(), entries, undefined, { dropId, rejoinOnly: body?.rejoinOnly === true });
+  const c = await caller();
+  const r = await worldJoin(db, c, entries, undefined, { dropId, rejoinOnly: body?.rejoinOnly === true });
+  // Analytics (lib/analytics, after the answer): a fresh entry is the map_join / second_raid step.
+  if (c.kind !== "anon") {
+    const actor = { userId: c.userId, guest: c.kind === "guest" };
+    if (r.ok && !r.body.rejoin) await trackMapJoin(actor);
+    else await trackActivity(actor);
+  }
   return json(r.body, { status: r.ok ? 200 : r.status });
 }

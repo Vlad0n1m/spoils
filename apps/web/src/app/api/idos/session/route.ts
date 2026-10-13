@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { getSession, sessionToken } from "@/lib/session";
+import { trackSession } from "@/lib/analytics/track";
 import { deriveDepositPubkey } from "@/lib/keypair";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, registerLimiter } from "@/lib/auth-rate-limit";
@@ -105,6 +106,7 @@ export async function POST(req: Request) {
     session.userId = existing.id;
     session.nickname = existing.nickname;
     await session.save();
+    await trackSession({ userId: existing.id, guest: false }, false);
     flushSpoilsLater(existing.id, ticket);
     return reply(200, { status: "signed_in", ...tokenOf(session) });
   }
@@ -140,12 +142,14 @@ export async function POST(req: Request) {
       session.userId = raced.id;
       session.nickname = raced.nickname;
       await session.save();
+      await trackSession({ userId: raced.id, guest: false }, false);
       return reply(200, { status: "signed_in", ...tokenOf(session) });
     }
     session.guest = false;
     session.userId = id;
     session.nickname = nick;
     await session.save();
+    await trackSession({ userId: id, guest: false }, true);
     return reply(200, { status: "created", ...tokenOf(session) });
   }
   return reply(409, { error: "nickname_unavailable" });

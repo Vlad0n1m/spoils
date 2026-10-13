@@ -3,6 +3,7 @@ import { Luckiest_Guy, Nunito, Press_Start_2P } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { LandscapeGuard } from "@/components/landscape-guard";
+import { PLATFORM_HINT_SCRIPT } from "@/lib/analytics/hint";
 import { BRAND } from "@/lib/brand";
 import { SITE_URL } from "@/lib/site-url";
 import { INDEXABLE, SEO_DESCRIPTION, SEO_KEYWORDS, SEO_TITLE } from "@/lib/seo";
@@ -74,6 +75,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${luckiestGuy.variable} ${nunito.variable} ${pixel.variable}`}>
       <body className={`${luckiestGuy.className} min-h-screen bg-ink-900 text-white`}>
+        {/* First-party platform hint for the admin analytics (lib/analytics/hint.ts), before hydration. */}
+        <script dangerouslySetInnerHTML={{ __html: PLATFORM_HINT_SCRIPT }} />
         <Providers>{children}</Providers>
         <LandscapeGuard />
       </body>

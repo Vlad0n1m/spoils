@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { BREAK_CHANCE_ON_DEATH, MATCH, PARTY, RARITY_NAMES, WORLD, type WeaponId } from "@extract/shared";
+import { VisitBeacon } from "@/components/analytics/visit-beacon";
 import { PlayAnywhere, PlayAnywhereHint } from "@/components/play-anywhere";
 import { Reveal } from "@/components/reveal";
 import { Trailer } from "@/components/trailer";
@@ -491,6 +492,7 @@ function FaqSection() {
 export default function Home() {
   return (
     <div className="min-h-screen bg-[#0a100c] text-white">
+      <VisitBeacon step="landing_view" trackPlay />
       <Hero />
       <PlayAnywhere />
       <Marquee />
