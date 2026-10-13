@@ -49,6 +49,7 @@ import { uiFonts, whenUiFontsReady } from "./ui-fonts";
 import { BOSS_COLOR, bossSpotShown, liveBossTurf, turfLine, type EventBossState } from "./boss";
 import { skullContext } from "./boss-icons";
 import { CLUE_COLOR, DROP_COLOR, FullmapWorldMarks, HOT_COLOR, worldEventsView } from "./world-events-marks";
+import { COMPACT_SCALE, compactScreen } from "./notice-lanes";
 
 /** HUD distance convention (hud.tsx / cinematics.ts PX_PER_METER): the scale bar's metres. */
 const PX_PER_METER_MAP = 40;
@@ -229,6 +230,7 @@ export class ZoneToast {
   private readonly bar = new Graphics();
   private shownAt = -Infinity;
   private holdMs: number = TOAST.HOLD_MS;
+  private compact = false;
 
   constructor() {
     this.title = new Text({
@@ -272,17 +274,18 @@ export class ZoneToast {
     const w = Math.max(this.title.width, this.sub.width, boss ? this.turf.width + 34 : 0) + 48;
     const h = boss ? 112 : 84;
     this.bar.clear();
-    this.bar.roundRect(-w / 2, -8, w, h, 12).fill({ color: boss ? 0x1a0606 : 0x0c120a, alpha: boss ? 0.65 : 0.55 });
+    this.bar.roundRect(-w / 2, -8, w, h, 12).fill({ color: boss ? 0x1a0606 : 0x0c120a, alpha: this.compact ? 0.4 : boss ? 0.65 : 0.55 });
     this.bar.rect(-w / 2 + 14, 66, w - 28, 3).fill({ color: TIER_COLORS[z.tier], alpha: 0.9 });
     this.shownAt = nowMs;
-    this.holdMs = boss ? TOAST.HOLD_MS + 1200 : TOAST.HOLD_MS;
+    this.holdMs = (boss ? TOAST.HOLD_MS + 1200 : TOAST.HOLD_MS) - (this.compact ? 600 : 0);
   }
 
   layout(screenW: number, screenH: number, ins: SafeInsets = safeInsets()) {
     // Centred in the safe area (the canvas is full-bleed: safe-area.ts).
     this.root.position.set(ins.left + (screenW - ins.left - ins.right) / 2, zoneToastY(screenH));
-    // Short landscape phones: 80 %, like the rest of the compact touch HUD.
-    this.root.scale.set(screenH < 480 ? 0.8 : 1);
+    // Short landscape phones (notice-lanes.ts): smaller and lighter, above the raider.
+    this.compact = compactScreen(screenH);
+    this.root.scale.set(this.compact ? COMPACT_SCALE : 1);
   }
 
   frame(nowMs: number) {

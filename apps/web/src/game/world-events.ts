@@ -30,11 +30,12 @@ import {
   type WevDropView,
   type WevHotView,
 } from "./world-events-marks";
+import { COMPACT_SCALE, bottomLaneBottom, bottomLaneBusy, compactScreen } from "./notice-lanes";
 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 
-/** Event toast timing (ms). */
-const TOAST = { IN: 220, HOLD: 3600, OUT: 600 } as const;
+/** Event toast timing (ms); HOLD_COMPACT on a short phone (notice-lanes.ts). */
+const TOAST = { IN: 220, HOLD: 3600, HOLD_COMPACT: 2600, OUT: 600 } as const;
 
 export interface ToastMsg {
   title: string;
@@ -90,8 +91,11 @@ export class EventToast {
   private readonly sub: Text;
   private shownAt = -Infinity;
   private readonly queue: ToastMsg[] = [];
+  /** Short phone (notice-lanes.ts): smaller, lighter, shorter, in the bottom lane. */
+  private compact = false;
 
-  constructor() {
+  /** `slot`: compact bottom-lane row from the bottom (0 = event toasts, 1 = objective toasts above them). */
+  constructor(private readonly slot = 0) {
     this.title = new Text({ text: "", style: { fontFamily: FONT, fontSize: 24, fontWeight: "900", fill: 0xffffff, stroke: { color: 0x101010, width: 5 }, letterSpacing: 2 } });
     this.sub = new Text({ text: "", style: { fontFamily: FONT, fontSize: 14, fontWeight: "800", fill: 0xffffff, stroke: { color: 0x101010, width: 4 }, letterSpacing: 1 } });
     this.title.anchor.set(0.5, 0);
@@ -112,22 +116,40 @@ export class EventToast {
     this.sub.text = m.sub;
     const w = Math.max(this.title.width, this.sub.width) + 44;
     this.bar.clear();
-    this.bar.roundRect(-w / 2, -8, w, 66, 12).fill({ color: 0x120c06, alpha: 0.7 });
+    this.bar.roundRect(-w / 2, -8, w, 66, 12).fill({ color: 0x120c06, alpha: this.compact ? 0.45 : 0.7 });
     this.bar.rect(-w / 2 + 14, 58, w - 28, 3).fill({ color: m.color, alpha: 0.95 });
     this.shownAt = now;
   }
 
+  private screenH = 0;
+
   layout(w: number, h: number) {
-    this.root.position.set(w / 2, eventToastY(h));
-    this.root.scale.set(h < 480 ? 0.75 : 1);
+    this.compact = compactScreen(h);
+    this.screenH = h;
+    if (this.compact) {
+      this.root.scale.set(COMPACT_SCALE);
+      this.root.position.set(w / 2, this.laneY());
+    } else {
+      this.root.scale.set(1);
+      this.root.position.set(w / 2, eventToastY(h));
+    }
+  }
+
+  /** Compact: the bottom lane (the bar's lower edge at local y 58), the objective row 44 px above. */
+  private laneY(): number {
+    return Math.round(bottomLaneBottom(this.screenH) - 58 * COMPACT_SCALE - this.slot * 44);
   }
 
   frame(now: number) {
+    const hold = this.compact ? TOAST.HOLD_COMPACT : TOAST.HOLD;
     const t = now - this.shownAt;
-    const total = TOAST.IN + TOAST.HOLD + TOAST.OUT;
-    if (t >= total && this.queue.length > 0) this.show(this.queue.shift()!, now);
+    const total = TOAST.IN + hold + TOAST.OUT;
+    // Compact: the drop-in card holds the bottom lane; queued toasts wait for it.
+    if (t >= total && this.queue.length > 0 && !(this.compact && bottomLaneBusy(now))) this.show(this.queue.shift()!, now);
+    // The bottom bar may report (or move) after the resize.
+    if (this.compact) this.root.y = this.laneY();
     const u = now - this.shownAt;
-    const a = u < 0 ? 0 : u < TOAST.IN ? u / TOAST.IN : u < TOAST.IN + TOAST.HOLD ? 1 : u < total ? 1 - (u - TOAST.IN - TOAST.HOLD) / TOAST.OUT : 0;
+    const a = u < 0 ? 0 : u < TOAST.IN ? u / TOAST.IN : u < TOAST.IN + hold ? 1 : u < total ? 1 - (u - TOAST.IN - hold) / TOAST.OUT : 0;
     this.root.visible = a > 0;
     this.root.alpha = a;
   }

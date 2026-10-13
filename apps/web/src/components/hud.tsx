@@ -18,8 +18,9 @@ import { LEAVE_RAID_NOTE } from "@/lib/raid-screen";
 /** Kill feed lines stay this long (match clock). */
 const KILL_FEED_TTL_MS = 7_000;
 const KILL_FEED_MAX = 5;
-/** Boss toast ("BOSS EVENT · Foreman holds the Grain Elevator") stays this long. */
+/** Boss toast ("BOSS EVENT · Foreman holds the Grain Elevator") stays this long (touch: shorter, it sits over the field). */
 const BOSS_TOAST_MS = 6_000;
+const BOSS_TOAST_TOUCH_MS = 3_500;
 /** Desktop bottom bar's id in game/hud-panels.ts (touch: hudReservedRects' "bar" covers it). */
 const BAR_PANEL_ID = "hud-bottom-bar";
 /** New key: the panel is collapsed by default now, so an old stored "open" must not reopen it. */
@@ -284,17 +285,18 @@ function BossToast({ store, touch }: { store: HudStore; touch: boolean }) {
     }
     const t = bossToastText(b);
     setShown({ key, title: t.title, sub: t.sub, down: b.state === 2 });
-    const id = window.setTimeout(() => setShown((cur) => (cur?.key === key ? null : cur)), BOSS_TOAST_MS);
+    const id = window.setTimeout(() => setShown((cur) => (cur?.key === key ? null : cur)), touch ? BOSS_TOAST_TOUCH_MS : BOSS_TOAST_MS);
     return () => window.clearTimeout(id);
-  }, [key, store]);
+  }, [key, store, touch]);
   if (!shown) return null;
   return (
     <div
       role="status"
       className={clsx(
         "toon-panel animate-outcome-enter flex flex-col items-center text-center",
-        touch ? "max-w-[21.5rem] px-4 py-1.5" : "px-5 py-2",
-        shown.down ? "bg-[#161b28]/95" : "bg-[#2a0d10]/95",
+        // Touch: smaller and see-through (Vlad 13.10: it covered the field).
+        touch ? "max-w-[21.5rem] origin-top scale-[0.8] px-3 py-1 opacity-90" : "px-5 py-2",
+        shown.down ? (touch ? "bg-[#161b28]/60" : "bg-[#161b28]/95") : touch ? "bg-[#2a0d10]/60" : "bg-[#2a0d10]/95",
       )}
     >
       <span className={clsx("toon-text-thin tracking-[0.2em]", touch ? "text-base" : "text-lg", shown.down ? "text-zooa-lime" : "text-rose-400")}>

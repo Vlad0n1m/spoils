@@ -46,6 +46,13 @@ export function hudPanelRects(): readonly ScreenRect[] {
   return list;
 }
 
+/** Panel `id`'s rect as reported (without the margin), or null when it is not on screen. */
+export function hudPanel(id: string): ScreenRect | null {
+  const r = panels.get(id);
+  const m = HUD_PANEL_MARGIN_PX;
+  return r ? { x0: r.x0 + m, y0: r.y0 + m, x1: r.x1 - m, y1: r.y1 - m } : null;
+}
+
 /** Bumped on every change of hudPanelRects(). */
 export function hudPanelsVersion(): number {
   return version;

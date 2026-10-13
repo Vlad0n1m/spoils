@@ -38,6 +38,7 @@ import {
 import { AudioEngine } from "./audio/engine";
 import type { GameContext, GameSystem } from "./systems";
 import { EventToast, eventToastY, type ToastMsg } from "./world-events";
+import { compactScreen } from "./notice-lanes";
 import { CLUE_COLOR, LOCK_COLOR, worldEventsView, type ClueMark, type LockMark } from "./world-events-marks";
 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
@@ -99,7 +100,8 @@ class ObjectivesSystem implements GameSystem {
   private readonly lit = new Container();
   private readonly litGfx = new Graphics();
   private readonly tags: Array<{ root: Container; icon: Sprite; text: Text }> = [];
-  private readonly toast = new EventToast();
+  /** Compact bottom lane: the row above the event toasts. */
+  private readonly toast = new EventToast(1);
   /** Locks this client knows are open before the public flag (ObjMsg "unlocked"). */
   private readonly knownOpen = new Set<number>();
   /** Gate state applied to the shared index (null = never applied). */
@@ -137,8 +139,8 @@ class ObjectivesSystem implements GameSystem {
 
   resize(w: number, h: number) {
     this.toast.layout(w, h);
-    // Under the world-event toast slot.
-    this.toast.root.y = eventToastY(h) + (h < 480 ? 56 : 78);
+    // Under the world-event toast slot (a short phone: EventToast's bottom lane row).
+    if (!compactScreen(h)) this.toast.root.y = eventToastY(h) + 78;
   }
 
   onEvents(ev: EventsMsg, ctx: GameContext) {

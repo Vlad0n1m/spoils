@@ -29,6 +29,7 @@ import {
   type Zone,
 } from "@extract/shared";
 import { getCameraRig, reducedMotion } from "./camera";
+import { COMPACT_SCALE, bottomLaneBottom, compactScreen, holdBottomLane } from "./notice-lanes";
 import { TIER_COLORS } from "./fullmap";
 import type { GameContext, GameSystem } from "./systems";
 
@@ -56,6 +57,11 @@ export const INTRO = {
   NEAR_ZONE_PX: 1400,
   /** Card centre, as a fraction of the screen height (the zone toast sits at 0.16). */
   Y_FRAC: 0.7,
+  /**
+   * Short phones (notice-lanes.ts): a smaller, lighter card in the bottom lane, without the extracts
+   * and wipe lines (the top HUD shows both), held this long.
+   */
+  COMPACT_HOLD_MS: 2600,
 } as const;
 
 export const WEATHER_LABEL: Record<WeatherKind, string> = {
@@ -198,6 +204,7 @@ export function titleCardPose(
   t: number,
   skipT: number | null,
   out: { alpha: number; slide: number } = { alpha: 0, slide: 0 },
+  holdMs: number = INTRO.HOLD_MS,
 ): { alpha: number; slide: number } {
   if (t < 0) {
     out.alpha = 0;
@@ -207,7 +214,7 @@ export function titleCardPose(
   const inK = Math.min(1, t / INTRO.IN_MS);
   const easeIn = 1 - (1 - inK) * (1 - inK) * (1 - inK);
   let alpha = easeIn;
-  const outStart = INTRO.IN_MS + INTRO.HOLD_MS;
+  const outStart = INTRO.IN_MS + holdMs;
   if (skipT !== null && skipT < outStart) {
     const k = (t - Math.max(skipT, 0)) / INTRO.SKIP_OUT_MS;
     if (k > 0) alpha = Math.min(alpha, Math.max(0, 1 - k));
@@ -241,6 +248,8 @@ class IntroSystem implements GameSystem {
   private panelW = 0;
   private panelH = 0;
   private accent = 0xc6f432;
+  /** Short phone layout (notice-lanes.ts), decided on show. */
+  private compact = false;
   private listening = false;
   private readonly pose = { alpha: 0, slide: 0 };
 
@@ -283,7 +292,8 @@ class IntroSystem implements GameSystem {
     }
     const now = performance.now();
     const t = now - this.shownAt;
-    const pose = titleCardPose(t, this.skipAt, this.pose);
+    const hold = this.compact ? INTRO.COMPACT_HOLD_MS : INTRO.HOLD_MS;
+    const pose = titleCardPose(t, this.skipAt, this.pose, hold);
     if (pose.alpha <= 0 && t > INTRO.IN_MS) {
       this.finish();
       return;
@@ -291,7 +301,16 @@ class IntroSystem implements GameSystem {
     const cam = ctx.camera();
     root.visible = true;
     root.alpha = pose.alpha;
-    root.position.set(Math.round(cam.width / 2), Math.round(cam.height * INTRO.Y_FRAC - 60 + pose.slide));
+    if (this.compact) {
+      // Bottom lane: the panel's lower edge (local y = panelH - 14) on the lane's.
+      root.scale.set(COMPACT_SCALE);
+      root.position.set(Math.round(cam.width / 2), Math.round(bottomLaneBottom(cam.height) - (this.panelH - 14) * COMPACT_SCALE + pose.slide));
+      // Event toasts wait until the card is gone (a skip frees the lane on the next frame's pose).
+      holdBottomLane(this.skipAt !== null ? now : this.shownAt + INTRO.IN_MS + hold + INTRO.OUT_MS);
+    } else {
+      root.scale.set(1);
+      root.position.set(Math.round(cam.width / 2), Math.round(cam.height * INTRO.Y_FRAC - 60 + pose.slide));
+    }
     // Live countdown: the string changes once per second at most.
     const left = this.openAt - ctx.clockMs();
     const s = left > 0 ? Math.ceil(left / 1000) : 0;
@@ -348,7 +367,9 @@ class IntroSystem implements GameSystem {
     this.countdownS = -1;
     this.wipeAt = world ? state.durationMs : 0;
     this.wipeS = -1;
-    this.wipe!.visible = world;
+    this.compact = compactScreen(ctx.camera().height);
+    this.wipe!.visible = world && !this.compact;
+    this.extracts!.visible = !this.compact;
     this.shown = true;
     this.shownAt = performance.now();
     this.listen(true);
@@ -364,14 +385,16 @@ class IntroSystem implements GameSystem {
   private layoutPanel(): void {
     const p = this.panel!;
     const wipe = this.wipe!.visible;
-    const w = Math.ceil(Math.max(this.title!.width, this.sub!.width, this.extracts!.width, wipe ? this.wipe!.width : 0, 220) + 56);
-    const h = wipe ? 160 : 140;
+    const ext = this.extracts!.visible;
+    const w = Math.ceil(Math.max(this.title!.width, this.sub!.width, ext ? this.extracts!.width : 0, wipe ? this.wipe!.width : 0, 220) + 56);
+    // Compact: kicker, title and sub only, on a lighter panel.
+    const h = !ext ? 104 : wipe ? 160 : 140;
     if (Math.abs(w - this.panelW) < 6 && h === this.panelH) return;
     this.panelW = w;
     this.panelH = h;
     p.clear();
-    p.roundRect(-w / 2, -14, w, h, 14).fill({ color: 0x0c120a, alpha: 0.62 });
-    p.rect(-w / 2 + 18, 90, w - 36, 2).fill({ color: this.accent, alpha: 0.85 });
+    p.roundRect(-w / 2, -14, w, h, 14).fill({ color: 0x0c120a, alpha: ext ? 0.62 : 0.4 });
+    if (ext) p.rect(-w / 2 + 18, 90, w - 36, 2).fill({ color: this.accent, alpha: 0.85 });
   }
 
   private listen(on: boolean): void {
