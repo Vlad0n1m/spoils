@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { AudioSettingsButton } from "./audio-settings";
 import { AuthButton } from "./auth-button";
 import { BRAND } from "@/lib/brand";
+import { LEGACY_ECONOMY_UI } from "@/lib/lobby/economy-ui";
 
 function navLinkClass(active: boolean) {
   return [
@@ -28,9 +29,12 @@ export function TopBar() {
           <Link href="/economy" className={navLinkClass(path === "/economy")}>
             Economy
           </Link>
-          <Link href="/onchain" className={`hidden sm:inline ${navLinkClass(path === "/onchain")}`}>
-            On chain
-          </Link>
+          {/* The SOL kit / SOL escrow page: hidden with economy v2 (lib/lobby/economy-ui.ts). */}
+          {LEGACY_ECONOMY_UI && (
+            <Link href="/onchain" className={`hidden sm:inline ${navLinkClass(path === "/onchain")}`}>
+              On chain
+            </Link>
+          )}
           {/* Narrow portrait phones: no room next to the account buttons (the menu's News panel links here). */}
           <Link href="/news" className={`hidden sm:inline ${navLinkClass(path === "/news")}`}>
             News

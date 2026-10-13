@@ -6,12 +6,14 @@
  * (guild, chat, manage; docs/GUILDS.md) have panels. `/play?guild=<TAG>` (the /g/<TAG> invite page's
  * Join / Request) opens the Guild panel, which shows that guild.
  */
+import { LEGACY_ECONOMY_UI } from "./economy-ui";
+
 export const LOBBY_PANELS = ["inventory", "shop", "info", "news", "leaderboards", "friends", "guild"] as const;
 export type LobbyPanel = (typeof LOBBY_PANELS)[number];
 
 const MAIN_PANEL_TABS = {
   inventory: ["loadout"],
-  shop: ["market", "traders"],
+  shop: ["store", "market", "traders"],
   info: ["howto", "rules", "controls"],
   news: ["feed", "patch"],
   leaderboards: ["level", "kills", "npc"],
@@ -22,11 +24,16 @@ export type PanelTab<P extends LobbyPanel = LobbyPanel> = (typeof MAIN_PANEL_TAB
 export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
 
 /**
- * Tabs of each panel. Shop · SPOILS is the SPOILS shop paid from the iDos balance inside the iDos client
- * (lib/idos/shop.ts) and "Buy SPOILS" (linked wallet balance + SOL → SPOILS via Jupiter,
- * components/lobby/buy-spoils.tsx) on spoils.gg and Android.
+ * Tabs of each panel. Shop · Store is the SPOILS store (lib/store; economy v2), Shop · Market the player
+ * market in SPOILS (lib/p2p). Shop · SPOILS is "Buy SPOILS" (linked wallet balance + SOL → SPOILS via
+ * Jupiter, components/lobby/buy-spoils.tsx) on spoils.gg and Android, the iDos wallet link inside iDos.
+ * With LEGACY_ECONOMY_UI (lib/lobby/economy-ui.ts) the old tabs come back: Market = CR lots, no Store,
+ * and inside iDos the old SPOILS shop.
  */
-export const PANEL_TABS: PanelTabs = { ...MAIN_PANEL_TABS, shop: ["market", "traders", "spoils"] };
+export const PANEL_TABS: PanelTabs = {
+  ...MAIN_PANEL_TABS,
+  shop: LEGACY_ECONOMY_UI ? ["market", "traders", "spoils"] : ["store", "market", "traders", "spoils"],
+};
 
 /**
  * The tabs a player sees. Since the SPOILS payment rails (13.10) the SPOILS tab shows everywhere; the
@@ -53,6 +60,7 @@ export const PANEL_LABEL: Readonly<Record<LobbyPanel, string>> = {
 
 export const TAB_LABEL: Readonly<Record<string, string>> = {
   loadout: "Loadout",
+  store: "Store",
   market: "Market",
   traders: "Traders",
   spoils: "SPOILS",
