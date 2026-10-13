@@ -131,7 +131,7 @@ export const TILE_SPOTS = {
     2: { containers: [35, 10, 85, 20, 0], total: 150, lootSpots: 200, safes: 0 },
     3: { containers: [30, 0, 30, 55, 10], total: 125, lootSpots: 160, safes: 2 },
     4: { containers: [25, 0, 0, 40, 30], total: 95, lootSpots: 130, safes: 4 },
-  },
+  } as Readonly<Record<TileTier, { containers: readonly number[]; total: number; lootSpots: number; safes: number }>>,
   TOLERANCE: 0.05,
 } as const;
 

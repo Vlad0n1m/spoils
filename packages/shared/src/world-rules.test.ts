@@ -1,0 +1,159 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  EDGE_SLOTS,
+  GATE,
+  GATE_STATE,
+  NPC_TILE,
+  OPEN_LEVEL,
+  SEAT,
+  TILE,
+  TILE_TIERS,
+  capLeftBucket,
+  encodeGates,
+  gateKitCents,
+  loadBucket,
+  openLevelForP75,
+  parseGates,
+  sideSeatCap,
+  tileSeatCap,
+  wipeWarnState,
+  type GateEntry,
+} from "./world-rules.js";
+
+test("world rules: the hexagon is inscribed in the 16-block square (HW §2.1)", () => {
+  const { CX, CY, R, A } = TILE.HEX;
+  assert.equal(TILE.SIZE, TILE.BLOCKS * TILE.BLOCK);
+  assert.equal(CX * 2, TILE.SIZE);
+  assert.equal(CY * 2, TILE.SIZE);
+  // Vertices at x 40 / 16 344, edges N / S at y 1 132 / 15 252.
+  assert.equal(CX - R, 40);
+  assert.equal(CX + R, 16_344);
+  assert.equal(CY - A, 1_132);
+  assert.equal(CY + A, 15_252);
+  // A is the apothem of R, rounded to a pixel.
+  assert.equal(A, Math.round((R * Math.sqrt(3)) / 2));
+  // 165 blocks², 65 % of the square.
+  const area = (3 * R * A) / (TILE.BLOCK * TILE.BLOCK);
+  assert.ok(Math.abs(area - TILE.HEX_AREA_BLOCKS2) < 1, `area ${area}`);
+  assert.ok(Math.abs(area / (TILE.BLOCKS * TILE.BLOCKS) - 0.65) < 0.01);
+});
+
+test("world rules: gate centres are the middles of the hex edges, on the boundary in integers (HW §2.2)", () => {
+  const { CX, CY, R, A } = TILE.HEX;
+  // Flat-top vertices clockwise from the east one.
+  const v = [
+    [CX + R, CY], [CX + R / 2, CY + A], [CX - R / 2, CY + A], [CX - R, CY], [CX - R / 2, CY - A], [CX + R / 2, CY - A],
+  ];
+  // Slot → the two vertices of its edge.
+  const edgeVerts: Record<number, [number, number]> = { 0: [4, 5], 1: [5, 0], 2: [0, 1], 3: [1, 2], 4: [2, 3], 5: [3, 4] };
+  assert.deepEqual(TILE.EDGES.map((e) => e.slot), [...EDGE_SLOTS]);
+  for (const e of TILE.EDGES) {
+    const [a, b] = edgeVerts[e.slot]!;
+    assert.equal(e.gateX, (v[a]![0]! + v[b]![0]!) / 2, `slot ${e.slot} x`);
+    assert.equal(e.gateY, (v[a]![1]! + v[b]![1]!) / 2, `slot ${e.slot} y`);
+    const dx = Math.abs(e.gateX - CX);
+    const dy = Math.abs(e.gateY - CY);
+    assert.ok(dy <= A);
+    assert.ok(2 * A * dx + R * dy <= 2 * A * R);
+    // On the boundary: one of the two half-plane tests is tight.
+    assert.ok(dy === A || 2 * A * dx + R * dy === 2 * A * R, `slot ${e.slot} on the edge`);
+  }
+  // Opposite slots are opposite directions: crossing e lands at (e + 3) % 6 of the neighbour.
+  for (const e of TILE.EDGES) {
+    const o = TILE.EDGES[(e.slot + 3) % 6]!;
+    assert.equal(e.dq + o.dq, 0);
+    assert.equal(e.dr + o.dr, 0);
+  }
+  assert.match("hex/s1a/-2/3", new RegExp(TILE.MAP_ID_RE));
+  assert.doesNotMatch("hex/s1a/2", new RegExp(TILE.MAP_ID_RE));
+});
+
+test("world rules: cycle grid and phases (HW §3)", () => {
+  assert.equal(TILE.PHASES * TILE.PHASE_STEP_MS, TILE.CYCLE_MS);
+  assert.ok(TILE.LOBBY_ENTRY_CLOSE_MS < TILE.AUTO_PICK_MIN_LEFT_MS);
+  assert.ok(GATE.CLOSE_MS < GATE.WARN_MS);
+  // Warnings are strictly decreasing and the gate closes exactly at the 3-minute warning.
+  for (let k = 1; k < TILE.WARN_AT_S.length; k++) assert.ok(TILE.WARN_AT_S[k]! < TILE.WARN_AT_S[k - 1]!);
+  assert.ok((TILE.WARN_AT_S as readonly number[]).includes(GATE.CLOSE_MS / 1000));
+});
+
+test("world rules: open levels by p75 of active players (HW §4)", () => {
+  assert.equal(openLevelForP75(0), 0);
+  assert.equal(openLevelForP75(23), 0);
+  assert.equal(openLevelForP75(24), 1);
+  assert.equal(openLevelForP75(79), 1);
+  assert.equal(openLevelForP75(80), 2);
+  assert.equal(openLevelForP75(159), 2);
+  assert.equal(openLevelForP75(160), 3);
+  assert.equal(openLevelForP75(Number.NaN), 0);
+  assert.equal(OPEN_LEVEL.LEVELS[0]!.tiles.length, OPEN_LEVEL.TILE_COUNT[0]);
+  // Sector order A → C → B.
+  assert.deepEqual(OPEN_LEVEL.LEVELS.map((l) => l.sectors.join("")), ["", "A", "AC", "ABC"]);
+});
+
+test("world rules: seats, side share and the runtime reserve for humans (HW §6.5, §7.4)", () => {
+  assert.deepEqual([2, 3, 4].map((t) => sideSeatCap(t as 2 | 3 | 4)), [12, 10, 8]);
+  for (const t of TILE_TIERS) {
+    const row = NPC_TILE.TIERS[t];
+    assert.equal(row.humanReserve, NPC_TILE.HUMAN_RESERVE_PER_SEAT * tileSeatCap(t, true), `T${t} reserve`);
+    // Worst case: garrison cap + event reserve within the runtimes left for NPCs.
+    assert.ok(row.npcCap <= NPC_TILE.RUNTIMES - NPC_TILE.RUNTIME_HEADROOM - row.humanReserve, `T${t} npcCap`);
+    assert.ok(row.garrison + row.eventReserve <= row.npcCap, `T${t} garrison + reserve ≤ npcCap`);
+    assert.equal(Object.values(row.mix).reduce((s: number, v) => s + (v as number), 0), 100);
+  }
+  assert.equal(tileSeatCap(1), SEAT.CAP.T1_GATE);
+  assert.equal(tileSeatCap(4, true), 20);
+  assert.equal(gateKitCents(1), 0);
+  assert.equal(gateKitCents(2), 0);
+  assert.equal(gateKitCents(3), 300);
+  assert.equal(gateKitCents(4), 600);
+});
+
+test("world rules: gates string round-trips and goes stale (HW §7.2)", () => {
+  const gates: GateEntry[] = [
+    { slot: 3, st: GATE_STATE.WARN, destWipeS: 2_412, load: 2 },
+    { slot: 0, st: GATE_STATE.OPEN, destWipeS: 1_872, load: 0 },
+    { slot: 5, st: GATE_STATE.SEALED, destWipeS: 0, load: 4 },
+  ];
+  const s = encodeGates(600, gates);
+  assert.equal(s, "600|0,0,1872,0;3,1,2412,2;5,4,0,4");
+  const p = parseGates(s, 604_000);
+  assert.equal(p.stampS, 600);
+  assert.equal(p.stale, false);
+  assert.deepEqual(p.gates, [...gates].sort((a, b) => a.slot - b.slot));
+  // Stale after GATE.STALE_MS of the room clock.
+  assert.equal(parseGates(s, 600_000 + GATE.STALE_MS).stale, false);
+  assert.equal(parseGates(s, 600_000 + GATE.STALE_MS + 1).stale, true);
+  assert.equal(parseGates(s, Number.NaN).stale, true);
+  // Garbage is skipped, never thrown; a slot appears once.
+  const g = parseGates("12|0,0,5,1;9,0,1,1;0,1,6,1;x;2,8,1,1;4,7,99,3", 12_000);
+  assert.deepEqual(g.gates.map((x) => x.slot), [0, 4]);
+  assert.equal(g.gates[0]!.st, GATE_STATE.OPEN);
+  for (const bad of ["", "|", "abc|0,0,1,1", "-1|0,0,1,1", "x".repeat(600)]) {
+    const q = parseGates(bad, 0);
+    assert.equal(q.gates.length, 0);
+    assert.equal(q.stale, true);
+  }
+});
+
+test("world rules: map buckets and wipe warnings (HW §12)", () => {
+  assert.equal(loadBucket(0, 24), 0);
+  assert.equal(loadBucket(1, 24), 1);
+  assert.equal(loadBucket(4, 24), 2);
+  assert.equal(loadBucket(10, 24), 3);
+  assert.equal(loadBucket(17, 24), 4);
+  assert.equal(loadBucket(5, 0), 0);
+  assert.equal(capLeftBucket(300, 0), 5);
+  assert.equal(capLeftBucket(300, 158), 3);
+  assert.equal(capLeftBucket(300, 299), 1);
+  assert.equal(capLeftBucket(300, 300), 0);
+  assert.equal(capLeftBucket(0, 0), 0);
+  assert.equal(wipeWarnState(23 * 60_000), "calm");
+  assert.equal(wipeWarnState(600_000), "warn10");
+  assert.equal(wipeWarnState(300_000), "warn5");
+  assert.equal(wipeWarnState(179_000), "warn3");
+  assert.equal(wipeWarnState(60_000), "warn1");
+  assert.equal(wipeWarnState(9_000), "final");
+  assert.equal(wipeWarnState(0), "mia");
+});
