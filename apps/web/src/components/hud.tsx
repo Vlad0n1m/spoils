@@ -1120,6 +1120,8 @@ const CONTROLS: Array<[string, string]> = [
   ["3", "Bandage"],
   ["4", "Medkit"],
   ["G / 5", "Throw grenade (at the cursor)"],
+  ["MMB / Q", "Ping for your party · hold: ping wheel"],
+  ["V (hold)", "Emote wheel"],
 ];
 
 /**

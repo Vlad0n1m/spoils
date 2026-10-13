@@ -75,6 +75,8 @@ function setup(opts: { noToggleMap?: boolean } = {}) {
     toggleMap: opts.noToggleMap ? undefined : () => calls.push("map"),
     toggleFullMap: () => calls.push("fullMap"),
     throwGrenade: (aim) => calls.push(aim ? `throw:${aim.angle.toFixed(2)}:${aim.frac.toFixed(2)}` : "throw"),
+    ping: (k, sx, sy) => calls.push(`ping:${k ?? "quick"}${sx === undefined ? "" : `@${sx},${sy}`}`),
+    emote: (e) => calls.push(`emote:${e}`),
   };
   const win = new FakeTarget();
   const body = { tagName: "BODY" };
@@ -433,5 +435,103 @@ describe("InputController", () => {
       ctl.detach();
       assert.deepEqual(ctl.movement(), { mx: 0, my: 0 });
     });
+  });
+});
+
+describe("InputController: pings and emotes (comms.ts)", () => {
+  // Canvas rect at (10, 20): clientX 110 / clientY 220 = canvas (100, 200).
+  const move = (win: FakeTarget, x: number, y: number) => win.fire("pointermove", pointer({ type: "pointermove", clientX: x + 10, clientY: y + 20 }));
+
+  it("middle click = quick ping at the cursor; no autoscroll, no shot", () => {
+    const { ctl, calls, canvas, win } = setup();
+    const e = pointer({ button: 1 });
+    canvas.fire("pointerdown", e);
+    assert.equal(e.defaultPrevented, true);
+    assert.equal(ctl.wheel, null, "not held long enough for the wheel");
+    win.fire("pointerup", pointer({ type: "pointerup", button: 1 }));
+    assert.deepEqual(calls, ["ping:quick@100,200"]);
+    assert.equal(ctl.hasFreshPress, false, "the middle button never fires");
+    const md = { button: 1, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    canvas.fire("mousedown", md);
+    assert.equal(md.defaultPrevented, true, "no browser autoscroll");
+  });
+
+  it("holding the middle button opens the ping wheel at the press point; the mouse picks, release sends", () => {
+    const { ctl, calls, canvas, win, setNow } = setup();
+    canvas.fire("pointerdown", pointer({ button: 1 }));
+    setNow(1000 + 250);
+    assert.deepEqual(ctl.wheel, { mode: "ping", ox: 100, oy: 200, pick: -1, touch: false });
+    move(win, 100, 140); // straight up: Enemy
+    assert.equal(ctl.wheel?.pick, 0);
+    move(win, 150, 240); // down-right: Going here
+    assert.equal(ctl.wheel?.pick, 2);
+    win.fire("pointerup", pointer({ type: "pointerup", button: 1 }));
+    assert.deepEqual(calls, ["ping:go@100,200"], "marks where the wheel was opened, not where the mouse went");
+    assert.equal(ctl.wheel, null);
+  });
+
+  it("Q works like the middle button; a release in the middle or Esc cancels", () => {
+    const { ctl, calls, down, up, win, setNow } = setup();
+    move(win, 100, 200);
+    down("KeyQ");
+    up("KeyQ");
+    assert.deepEqual(calls, ["ping:quick@100,200"]);
+    calls.length = 0;
+    move(win, 300, 300);
+    down("KeyQ");
+    setNow(2000);
+    assert.equal(ctl.wheel?.mode, "ping");
+    up("KeyQ");
+    assert.deepEqual(calls, [], "released inside the dead zone: nothing");
+    down("KeyQ");
+    setNow(3000);
+    move(win, 300, 200);
+    const esc = down("Escape");
+    assert.equal(esc.defaultPrevented, true);
+    assert.equal(ctl.wheel, null);
+    up("KeyQ");
+    assert.deepEqual(calls, [], "Esc closed the wheel, the panel behind it stays");
+  });
+
+  it("V opens the emote wheel at once; the direction picks the emote", () => {
+    const { ctl, calls, down, up, win } = setup();
+    move(win, 100, 200);
+    down("KeyV");
+    assert.equal(ctl.wheel?.mode, "emote");
+    move(win, 100, 100); // up: GG
+    up("KeyV");
+    assert.deepEqual(calls, ["emote:gg"]);
+  });
+
+  it("touch: the ping button is a quick ping at the reticle; the long-press wheel holds pings and emotes", () => {
+    const { ctl, calls } = setup();
+    ctl.press("ping");
+    assert.deepEqual(calls, ["ping:quick"]);
+    calls.length = 0;
+    ctl.touchWheelStart();
+    assert.deepEqual(ctl.wheel, { mode: "all", ox: 0, oy: 0, pick: -1, touch: true });
+    ctl.touchWheelMove(0, 60); // down: the first emote (GG)
+    assert.equal(ctl.wheel?.pick, 5);
+    ctl.touchWheelEnd();
+    ctl.touchWheelStart();
+    ctl.touchWheelMove(60, -20); // right, a little up: Going here
+    ctl.touchWheelEnd();
+    ctl.touchWheelStart();
+    ctl.touchWheelMove(0, -60);
+    ctl.touchWheelEnd(true);
+    assert.deepEqual(calls, ["emote:gg", "ping:go"], "a cancelled pointer sends nothing");
+  });
+
+  it("no wheel while a panel owns the mouse; blur drops a held wheel", () => {
+    const { ctl, calls, canvas, win, down } = setup();
+    ctl.setFireBlocked(true);
+    canvas.fire("pointerdown", pointer({ button: 1 }));
+    down("KeyV");
+    assert.equal(ctl.wheel, null);
+    ctl.setFireBlocked(false);
+    down("KeyV");
+    win.fire("blur", {});
+    assert.equal(ctl.wheel, null);
+    assert.deepEqual(calls, []);
   });
 });

@@ -20,6 +20,8 @@ const PATHS: Record<TouchIconId | "close" | "expand", string> = {
   // Backpack: rounded body, top handle, front pocket.
   bag: "M8 7h8a3 3 0 0 1 3 3v10.5H5V10a3 3 0 0 1 3-3zM10 7V4.5h4V7M8.5 14h7v4h-7zM8.5 11h7",
   map: "M3.5 6.5l5.5-2 6 2 5.5-2v13l-5.5 2-6-2-5.5 2zM9 4.5v13M15 6.5v13",
+  // Ping: a map pin with a dot.
+  ping: "M12 21s-6.5-6-6.5-11.2a6.5 6.5 0 0 1 13 0C18.5 15 12 21 12 21zM12 9.6h.01",
   close: "M6 6l12 12M18 6L6 18",
   // Expand (the mark on the minimap: tap for the full map): four corners pointing out.
   expand: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",

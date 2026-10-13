@@ -10,6 +10,7 @@ import type { Application, Container } from "pixi.js";
 import type { Room } from "colyseus.js";
 import type { BattleState, EventsMsg, MapData, Player, SelfState } from "@extract/shared";
 import type { PartyMateView } from "./party";
+import type { CommsStore, WheelView } from "./comms";
 
 /** Named layers a system may draw into (created by the renderer, z-ordered bottom → top). */
 export interface GameLayers {
@@ -86,6 +87,10 @@ export interface GameContext {
    * (grenades.ts draws the throw preview); null otherwise.
    */
   grenadeAim?(): { angle: number; frac: number } | null;
+  /** Party pings and emote bubbles still up (comms.ts CommsStore, fed by the renderer). */
+  comms?(): CommsStore | null;
+  /** The ping / emote wheel while it is open (comms.ts), else null. */
+  commsWheel?(): WheelView | null;
 }
 
 export interface GameSystem {

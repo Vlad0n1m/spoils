@@ -182,6 +182,13 @@ export interface MinimapMate {
   color: number;
 }
 
+/** A party ping on the minimap (comms.ts): a pin-shaped dot in the pinger's colour. */
+export interface MinimapPing {
+  x: number;
+  y: number;
+  color: number;
+}
+
 /**
  * Where a mate sits on a minimap of side `base` showing window `win`: inside → its point; outside
  * → clamped `inset` px inside the frame (an edge pip). Pure (minimap tests).
@@ -220,6 +227,9 @@ export class Minimap {
   /** Party mate dots (redrawn only when colour / alive / edge changes). */
   private readonly mateLayer = new Container();
   private readonly mateMarks: Marker[] = [];
+  /** Party pings (comms.ts): a diamond, edge-clamped like the mates. */
+  private readonly pingLayer = new Container();
+  private readonly pingMarks: Marker[] = [];
   private readonly me = new Graphics();
   /** WORLD v6 supply drops, hot zones and fight markers (world-events-marks.ts). */
   private readonly worldMarks = new MinimapWorldMarks();
@@ -258,7 +268,7 @@ export class Minimap {
       this.markers.addChild(g);
     }
 
-    this.root.addChild(this.frame, this.view, this.worldMarks.root, this.markers, this.mateLayer, this.me, this.north);
+    this.root.addChild(this.frame, this.view, this.worldMarks.root, this.markers, this.pingLayer, this.mateLayer, this.me, this.north);
     this.root.eventMode = "none";
     this.root.interactiveChildren = false;
   }
@@ -283,6 +293,8 @@ export class Minimap {
     boss: EventBossState | null = null,
     /** Party mates (S2C.PARTY, party.ts), drawn under the local player's arrow. */
     mates: readonly MinimapMate[] = [],
+    /** Party pings (comms.ts), under the mates. */
+    pings: readonly MinimapPing[] = [],
   ) {
     const map = this.map;
     const cx = self ? self.x : map.width / 2;
@@ -379,6 +391,28 @@ export class Minimap {
       }
       mk.g.position.set(p.x, p.y);
       mk.g.alpha = mate.alive ? 1 : 0.8;
+    }
+
+    while (this.pingMarks.length < pings.length) {
+      const g = new Graphics();
+      this.pingLayer.addChild(g);
+      this.pingMarks.push({ g, key: "" });
+    }
+    for (let i = 0; i < this.pingMarks.length; i++) {
+      const mk = this.pingMarks[i]!;
+      const ping = pings[i];
+      mk.g.visible = !!ping;
+      if (!ping) continue;
+      const p = minimapMatePoint(win, ping.x, ping.y, BASE);
+      const key = `${ping.color}|${p.edge}`;
+      if (key !== mk.key) {
+        mk.key = key;
+        mk.g.clear();
+        const r = p.edge ? 4.5 : 6.5;
+        mk.g.poly([0, -r, r, 0, 0, r, -r, 0]).fill({ color: ping.color }).stroke({ width: 2, color: 0x111111 });
+      }
+      mk.g.position.set(p.x, p.y);
+      mk.g.scale.set(1 + 0.18 * Math.sin(nowMs / 160));
     }
 
     this.me.visible = !!self;

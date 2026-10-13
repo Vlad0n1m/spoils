@@ -206,6 +206,8 @@ const KEYS: Array<[string[], string]> = [
   [["3"], "Bandage"],
   [["4"], "Medkit"],
   [["G", "5"], "Throw grenade (at the cursor)"],
+  [["Middle click", "Q"], "Ping for your party (snaps to enemies and loot) · hold: ping wheel"],
+  [["V"], "Hold: emote wheel (GG, Thanks, Sorry, Hi, Follow me)"],
   [["M"], "Full map"],
   [["Esc"], "Close a panel"],
 ];
@@ -226,6 +228,7 @@ const TOUCH_KEYS: Array<[string, string]> = [
   ["Hand", "Search / pick up"],
   ["Reload · swap", "Reload · switch weapon"],
   ["Grenade", "Tap: throw ahead · drag: aim and range"],
+  ["Pin", "Tap: ping for your party where you aim · hold or drag: pings and emotes wheel"],
   ["Under the minimap", "Bandage · medkit · bag (tap the minimap for the full map)"],
   ["Hold the phone", "Sideways: the game plays in landscape only"],
 ];
