@@ -12,8 +12,9 @@ https://docs.solanamobile.com/cli/webshell.md, CLI `solana-mobile@0.5.0`.
 
 | File | Purpose |
 | - | - |
-| `web-manifest.json` | Seeds `init`: name SPOILS, colors `#08070B`, the launcher icon from `../apps/web/public/icon-512.png` (read locally, no fetch), start URL `https://SPOILS_DOMAIN/play` (overridden by `--url`). |
+| `web-manifest.json` | Seeds `init`: name SPOILS, colors `#08070B`, the launcher icon `app-icon-512.png` (gas-mask raider, 512x512, `any` + `maskable`; read locally, no fetch), start URL `https://SPOILS_DOMAIN/play` (overridden by `--url`). |
 | `patch-android.sh` | Run after every `init`: locks landscape (`sensorLandscape`), turns off pull-to-refresh (otherwise any downward swipe reloads the page mid-raid) and hides the system bars, adds the `VIBRATE` permission (haptics). Idempotent. |
+| `app-icon-512.png` | Launcher icon art (512x512 RGB, face centred so it survives a circle mask). |
 | `.gitignore` | The generated `android/` project and any keystore stay out of git. |
 
 ## Web side
@@ -33,18 +34,20 @@ downloads Gradle and the Android dependencies (several hundred MB).
 
 ```bash
 cd webshell
-DOMAIN=play.example.com                      # the real web domain (SPOILS_DOMAIN)
-export SOLANA_MOBILE_KEYSTORE_PASSWORD='…'   # from the password manager, never committed
-export SOLANA_MOBILE_KEY_PASSWORD='…'        # same as the store password unless the key has its own
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
+# dApp Store key: password lives only in the macOS login Keychain (item spoils-dappstore-keystore).
+export SOLANA_MOBILE_KEYSTORE_PASSWORD="$(security find-generic-password -s spoils-dappstore-keystore -w)"
+export SOLANA_MOBILE_KEY_PASSWORD="$SOLANA_MOBILE_KEYSTORE_PASSWORD"   # the key uses the store password
 
-# 1. Generate the Android project into webshell/android (git-ignored). Re-run with --force to regenerate.
-npx solana-mobile@0.5.0 webshell init android \
+# 1. Generate the Android project into webshell/android (git-ignored). --force regenerates it.
+npx solana-mobile@0.5.0 webshell init android --force \
   --manifest web-manifest.json \
-  --url "https://$DOMAIN/play" \
-  --application-id app.spoils.twa \
+  --url https://spoils.gg/play \
+  --application-id gg.spoils.app \
   --app-name SPOILS \
-  --version-code 2 --version-name 0.2.0 \
-  --keystore-path ~/keys/spoils-upload.jks --keystore-alias spoils
+  --version-code 3 --version-name 0.3.0 \
+  --keystore-path ~/keys/spoils-dappstore.jks --keystore-alias spoils
 
 # 2. Game tweaks (landscape, no pull-to-refresh, immersive).
 ./patch-android.sh android
@@ -83,11 +86,13 @@ it is not for the dApp Store and cannot be updated by a release-signed APK with 
 
 Notes:
 
-- **Same id and key as the TWA.** `app.spoils.twa` and `~/keys/spoils-upload.jks` (alias `spoils`) are the
-  TWA's values, so the shell APK installs as an **update** over the TWA and keeps the same dApp Store listing.
-  Use a `--version-code` higher than the last TWA release. For a side-by-side test install, pass
-  `--application-id app.spoils.webshell` instead. `init` creates the keystore only if the path does not exist.
-  Every later update must be signed with the same key.
+- **dApp Store id and key.** The Solana dApp Store listing uses application id **`gg.spoils.app`** (fixed for
+  the listing's lifetime) and the release key `~/keys/spoils-dappstore.jks` (alias `spoils`, RSA 4096, valid
+  30 years). Its password is stored only in the macOS login Keychain, item `spoils-dappstore-keystore`. Every
+  update must be signed with this key: **losing the keystore or its password blocks all future updates** of the
+  listing, so keep an offline backup of both. Raise `--version-code` on every release. The TWA (`twa/`) keeps
+  its own id `app.spoils.twa`; the two install side by side. `init` creates a keystore only if the path does
+  not exist, otherwise it reuses it.
 - `init` saves its settings to `android/twa-manifest.json`, with the absolute keystore path and no passwords.
   The CLI writes the PNG icon as an adaptive-icon foreground with an 18dp inset, so the 512 px icon fits the
   safe zone.

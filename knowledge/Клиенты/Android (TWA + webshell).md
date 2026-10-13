@@ -4,6 +4,7 @@
 
 - **webshell/** — Solana Mobile `webshell` CLI (нативный WebView). Нужен, чтобы MWA-интенты `solana-wallet:` доходили до Phantom/Solflare/Seed Vault (TWA их ломает). `patch-android.sh`: landscape, без pull-to-refresh, скрытые бары, VIBRATE.
 - **twa/** — Bubblewrap TWA, пакет `app.spoils.twa`, старт `/play`.
+- **Сборка для Solana dApp Store = webshell** (13.10): applicationId **`gg.spoils.app`** (листинг создан с ним, менять нельзя), 0.3.0 / versionCode 3, targetSdk 37. Ключ `~/keys/spoils-dappstore.jks` (alias `spoils`), пароль только в macOS Keychain, item `spoils-dappstore-keystore`. ⚠️ Потеря ключа или пароля = обновления листинга невозможны; держать офлайн-бэкап. Команды — `webshell/README.md`, APK → `dist-mobile/spoils-0.3.0-release.apk`.
 - APK раздаётся с `spoils.gg/spoils.apk` (nginx, не в git).
 - Seeker-плюшки: бесплатный скин за SGT или любой SKR → [[Токены и mainnet]].
 
