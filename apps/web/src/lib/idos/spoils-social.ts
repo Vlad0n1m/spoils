@@ -130,7 +130,8 @@ export function visitRemainingMs(startedAt: Date, now: Date): number {
   return Math.max(0, startedAt.getTime() + SOCIAL_VISIT_WAIT_MS - now.getTime());
 }
 
-export type SocialIneligible = Exclude<SpoilsIneligible, "pvp_task">;
+/** "guest": a guest sees the tasks and their rewards (previewSocialTasks) but must register first. */
+export type SocialIneligible = Exclude<SpoilsIneligible, "pvp_task"> | "guest";
 
 /** Why the player may not start social tasks (same gate as the daily-task SPOILS), or null. */
 export function socialIneligible(cfg: SpoilsConfig, p: { linked: boolean; level: number; createdAt: Date }, now: Date): SocialIneligible | null {

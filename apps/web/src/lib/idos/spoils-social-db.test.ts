@@ -8,7 +8,7 @@ import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
-import { bindTelegram, handleTelegramUpdate, listSocialTasks, startSocialTask, verifySocialTask } from "./spoils-social-db";
+import { bindTelegram, handleTelegramUpdate, listSocialTasks, previewSocialTasks, startSocialTask, verifySocialTask } from "./spoils-social-db";
 import { flushSpoilsGrants, enqueueSpoilsGrants, spoilsQuestInfo } from "./spoils-grants";
 import { xCodeOf } from "./spoils-social";
 import type { SpoilsConfig } from "./spoils-rules";
@@ -227,4 +227,16 @@ test("flush: a social grant left `sent` on an earlier day is retried, not failed
   await flushSpoilsGrants(db, u, TICKET, { cfg: CFG, now: at(60_000), fetchImpl });
   const g = await db.execute<{ status: string; attempts: number }>(sql`select status, attempts from spoils_grants where user_id = ${u}`);
   assert.deepEqual([g.rows[0]!.status, Number(g.rows[0]!.attempts)], ["sent", 1]);
+});
+
+test("guest preview: the configured tasks and rewards, all open, locked as \"guest\", no links or codes", () => {
+  const p = previewSocialTasks(deps(NOW));
+  assert.equal(p.enabled, true);
+  assert.equal(p.ineligible, "guest");
+  assert.ok(p.tasks.length > 0);
+  for (const t of p.tasks) {
+    assert.deepEqual([t.state, t.url, t.grant, t.xCode, t.tgLink], ["open", "", null, undefined, undefined]);
+    assert.ok(t.reward > 0);
+  }
+  assert.deepEqual(previewSocialTasks({ ...deps(NOW), cfg: { ...CFG, enabled: false } }).tasks, []);
 });

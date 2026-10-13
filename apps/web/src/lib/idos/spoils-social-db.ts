@@ -67,6 +67,7 @@ export type SocialErr =
 export const SOCIAL_ERR: Readonly<Record<SocialErr, { status: number; message: string }>> = {
   disabled: { status: 404, message: "SPOILS tasks are not available." },
   not_linked: { status: 403, message: "Link your iDos account to earn SPOILS." },
+  guest: { status: 403, message: "Register to earn SPOILS." },
   low_level: { status: 403, message: "Reach the required level to earn SPOILS." },
   too_new: { status: 403, message: "Your account is too new to earn SPOILS yet." },
   unknown_task: { status: 404, message: "No such task." },
@@ -142,6 +143,30 @@ export async function listSocialTasks(db: Db, userId: string, deps: SocialDeps =
     return dto;
   });
   return { enabled: true, ineligible: socialIneligible(cfg, f, now), minLevel: cfg.minLevel, minAgeH: cfg.minAgeH, tasks: out, serverTime: now.getTime() };
+}
+
+/**
+ * Guests (Vlad 13.10: the Earn tasks are visible to everyone, so it shows tokens can be earned):
+ * the configured tasks and rewards, all open, ineligible "guest"; no links, codes or per-user state.
+ */
+export function previewSocialTasks(deps: Pick<SocialDeps, "now" | "cfg" | "env"> = {}): SocialTasksDto {
+  const now = deps.now ?? new Date();
+  const cfg = deps.cfg ?? spoilsConfig();
+  const env = deps.env ?? process.env;
+  if (!cfg.enabled) return { enabled: false, ineligible: "disabled", minLevel: cfg.minLevel, minAgeH: cfg.minAgeH, tasks: [], serverTime: now.getTime() };
+  const tasks: SocialTaskDto[] = configuredTasks(env).map((t) => ({
+    id: t.id,
+    kind: t.kind,
+    platform: t.platform,
+    title: t.title,
+    hint: t.hint,
+    reward: t.reward,
+    url: "",
+    state: "open",
+    remainingMs: 0,
+    grant: null,
+  }));
+  return { enabled: true, ineligible: "guest", minLevel: cfg.minLevel, minAgeH: cfg.minAgeH, tasks, serverTime: now.getTime() };
 }
 
 type Gate = { ok: true; task: ConfiguredTask; facts: Facts } | { ok: false; code: SocialErr };

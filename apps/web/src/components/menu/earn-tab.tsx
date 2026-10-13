@@ -66,6 +66,7 @@ const PLATFORM: Readonly<Record<SocialPlatform, { label: string; cls: string }>>
 
 const WHY: Readonly<Record<string, string>> = {
   not_linked: "Link your iDos Games account to earn SPOILS here.",
+  guest: "Preview — register to start these tasks.",
 };
 
 export function EarnTab({ tasks }: { tasks: ReturnType<typeof useSocialTasks> }) {

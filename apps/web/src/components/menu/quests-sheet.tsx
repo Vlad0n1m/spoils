@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { QUEST, nextMarkReward, type QuestSlotDto } from "@extract/shared";
+import { QUEST, QUEST_POOL, nextMarkReward, type QuestSlotDto } from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
 import { cosmeticLabel } from "@/lib/lobby/levels";
 import { playUi } from "@/game/audio/ui-sounds";
@@ -45,12 +45,15 @@ export function QuestsSheet({ tab, onTab, onClose }: { tab: QuestsTab; onTab: (t
   const { reload, markSeen } = useQuests();
   const pass = usePass();
   // Earn (social tasks, earn-tab.tsx): the tab shows while SPOILS rewards are on and a task is configured.
-  const social = useSocialTasks(sessionKind === "user");
+  // Guests see the tasks too (Vlad 13.10): the server sends them a preview with the rewards, locked.
+  const guest = sessionKind === "guest";
+  const social = useSocialTasks(sessionKind === "user" || guest);
   const hasEarn = !!social.data?.enabled && social.data.tasks.length > 0;
   const tabs = hasEarn ? TABS : TABS.filter((t) => t !== "earn");
   const shown: QuestsTab = tab === "earn" && !hasEarn ? "today" : tab;
   // Fresh numbers on open (the last raid may have settled since the menu loaded); the dot goes.
   useEffect(() => {
+    if (guest) return;
     void reload();
     void pass.reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -69,7 +72,14 @@ export function QuestsSheet({ tab, onTab, onClose }: { tab: QuestsTab; onTab: (t
       onClose={onClose}
       tabLabels={TAB_LABELS}
     >
-      {sessionKind !== "user" ? (
+      {guest && shown === "today" ? (
+        <GuestTodayTab earn={hasEarn ? earnLeft(social.data) : null} onEarn={() => onTab("earn")} />
+      ) : guest && shown === "earn" ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+          <EarnTab tasks={social} />
+          <RegisterCta text="Register free to start these tasks and earn SPOILS." />
+        </div>
+      ) : sessionKind !== "user" ? (
         <RegisterHint />
       ) : shown === "pass" ? (
         <PassTab />
@@ -94,6 +104,55 @@ function RegisterHint() {
       <Link href="/auth/register?next=/play" className="toon-btn mt-4 inline-flex min-h-11 items-center px-5 text-base">
         <span className="optical-center">Register</span>
       </Link>
+    </div>
+  );
+}
+
+/** A guest's register call under a preview (quests and Earn). */
+function RegisterCta({ text }: { text: string }) {
+  return (
+    <div className="toon-panel flex shrink-0 flex-col items-center gap-2 bg-[#161b28]/95 p-3 text-center sm:flex-row sm:text-left">
+      <p className="font-body flex-1 text-sm font-semibold text-white/80">{text}</p>
+      <Link href="/auth/register?next=/play" className="toon-btn inline-flex min-h-11 items-center px-5 text-base">
+        <span className="optical-center">Register</span>
+      </Link>
+    </div>
+  );
+}
+
+/**
+ * Guests (Vlad 13.10): what the daily tasks are and what they pay — XP for each, and SPOILS for the
+ * day's 1st / 2nd / 3rd finished task (accounts linked to iDos) — the whole pool, then Register.
+ */
+function GuestTodayTab({ earn, onEarn }: { earn: number | null; onEarn: () => void }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-2">
+      <p className="font-body text-sm text-white/75">
+        Registered raiders get {QUEST.SLOTS} tasks a day from this list. Each pays {QUEST.XP} XP.
+      </p>
+      <p className="font-body text-xs font-bold uppercase tracking-wider text-amber-300 lg:text-[0.8125rem]">
+        Today&apos;s 1st / 2nd / 3rd finished task: {SPOILS_TASK_REWARDS.map(fmtInt).join(" / ")} SPOILS
+      </p>
+      <RegisterCta text="Register free to get your daily tasks and start earning SPOILS." />
+      <ul className="flex flex-col gap-2">
+        {QUEST_POOL.map((q) => (
+          <li key={q.id} className="flex items-start gap-3 rounded-2xl border-[3px] border-black bg-[#1d2333]/90 px-3 py-2.5">
+            <div className="min-w-0 flex-1">
+              <p className="text-base tracking-wide text-white">{q.label}</p>
+              <p className="font-body mt-0.5 text-xs leading-snug text-white/65 lg:text-[0.8125rem]">{q.hint}</p>
+            </div>
+            <span className="font-body shrink-0 whitespace-nowrap rounded-full border-2 border-black bg-zooa-lime px-2 py-0.5 text-xs font-bold text-black">
+              +{q.xp} XP
+            </span>
+          </li>
+        ))}
+      </ul>
+      {earn !== null && (
+        <button type="button" onClick={onEarn} className="toon-panel flex min-h-11 items-center justify-between gap-3 bg-amber-300 px-4 py-2 text-left text-black hover:bg-amber-200">
+          <span className="font-body text-sm font-semibold">One-time Earn tasks: up to {fmtInt(earn)} SPOILS more</span>
+          <span className="whitespace-nowrap text-sm font-extrabold">Earn →</span>
+        </button>
+      )}
     </div>
   );
 }

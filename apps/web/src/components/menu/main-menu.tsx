@@ -576,7 +576,10 @@ function MenuScreen({
                   PLAY is never pushed off a short screen (iDos frames 500–550 px tall clipped it).
                   SPOILS rewards for accounts (guests can't earn); cross-play after the first raid. */}
               <div className="-m-1 flex min-h-0 flex-1 flex-col-reverse flex-wrap content-start gap-2 overflow-hidden p-1 short:hidden port:empty:hidden">
-                {sessionKind === "user" && <SpoilsRewardsBanner className="w-full" onOpen={() => openQuests("today")} />}
+                {/* Guests see it too once they have raided (Vlad 13.10: show that tokens can be earned). */}
+                {(sessionKind === "user" || (sessionKind === "guest" && raided === true)) && (
+                  <SpoilsRewardsBanner className="w-full" onOpen={() => openQuests("today")} />
+                )}
                 {raided === true && <IdosCrossPlayCard className="w-full" />}
               </div>
               {/* mt-auto: PLAY stays at the bottom of the column also when the cards box above is
