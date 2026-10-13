@@ -26,6 +26,10 @@ export interface SeasonGuildRowDto {
 export interface SeasonPoolPublicDto {
   /** Whole SPOILS (decimal string): onchain + owed from iDos spends. */
   total: string;
+  /** US dollars per SPOILS (Jupiter, cached), null when no fresh price. */
+  usdPerSpoils: number | null;
+  /** The public season pool wallet (anyone can check it on chain), null when unset. */
+  wallet: string | null;
 }
 
 /** GET /api/season (public). */

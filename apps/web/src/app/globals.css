@@ -596,3 +596,34 @@ html.game-lock .read-scroll::-webkit-scrollbar-thumb {
     }
   }
 }
+
+/*
+ * /season (app/season/season-live.tsx): the Founders medals are renders on a black ground, so they
+ * blend in with `lighten` (black disappears on the dark page) and a soft radial mask; they float a
+ * little. The lime ticker scrolls forever. Everything stops for prefers-reduced-motion.
+ */
+.season-medal {
+  mix-blend-mode: lighten;
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 72%);
+  mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 72%);
+}
+@keyframes season-float {
+  0%, 100% { transform: translateY(0) rotate(var(--r, 0deg)); }
+  50% { transform: translateY(-14px) rotate(calc(var(--r, 0deg) + 3deg)); }
+}
+.season-float-a { animation: season-float 6s ease-in-out infinite; }
+.season-float-b { --r: -12deg; animation: season-float 7s ease-in-out -2s infinite; }
+.season-float-c { --r: 12deg; animation: season-float 8s ease-in-out -4s infinite; }
+.season-tilt { transform: rotate(-3deg); transform-origin: left center; }
+@keyframes season-ticker { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.season-ticker { animation: season-ticker 28s linear infinite; }
+.season-ticker-wrap { margin-inline: -1rem; overflow: hidden; }
+@keyframes season-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.season-live-dot { animation: season-pulse 1.4s ease-in-out infinite; }
+.season-grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.9) 1px, transparent 1px);
+  background-size: 3px 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .season-float-a, .season-float-b, .season-float-c, .season-ticker, .season-live-dot { animation: none; }
+}
