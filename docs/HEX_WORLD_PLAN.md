@@ -10,7 +10,8 @@
 
 ### 0.1 Две ветки
 - **`main`** — совместимые релизы, которые можно выкатить на текущую Steppe без новой сборки оболочки iDos (схема
-  Colyseus, хэш карты и `protocolV` не меняются): WP-1, WP-2, WP-3, WP-13 и web-части WP-11, WP-12, WP-14.
+  Colyseus, хэш карты и `protocolV` не меняются): WP-1, WP-2, WP-3, WP-13, WP-11, WP-12 (web и паёк в симуляции на
+  существующих полях `InvItem`) и web-часть WP-14.
 - **`hex-world`** — интеграционная ветка ломающего релиза (новая карта, схема, протокол). Ответвляется от `main` после WP-2,
   раз в неделю вливает `main`. Пакеты WP-4…WP-10, WP-14 (клиент), WP-15…WP-19 ветвятся от неё и вливаются в неё.
 - Совместимые пакеты не трогают `packages/shared/src/schema.ts`, `protocol.ts` и генератор карты Steppe — иначе их нельзя
@@ -19,8 +20,12 @@
 ### 0.2 Миграции
 Номера закреплены заранее, чтобы параллельные ветки не спорили. Каждая миграция — SQL-файл в `apps/web/migrations/`
 (идемпотентный, только расширяющий, `SET lock_timeout = '2s'`) плюс блок в `apps/web/src/db/schema.ts`, чтобы `db:push`
-не показывал разницы. Между пакетами нет FK — связи по id проверяют код и ночные инварианты, поэтому порядок применения
-не важен, кроме явно указанных зависимостей.
+не показывал разницы. Частичные уникальные индексы и CHECK (`raid_hops_one_open`, `raids_tile_cycle`, знак компенсаций
+`season_points`) зеркалятся в `schema.ts` через `uniqueIndex(...).where(...)` и `check(...)`, как в 028–031, — иначе
+`drizzle-kit push` их удалит. **Проверка дрейфа** (`scripts/db/schema-drift.sh`): все SQL на чистую БД → `drizzle-kit
+push` в режиме сравнения даёт пустой diff; каждый пакет с миграцией прогоняет её локально, WP-17 включает её в CI.
+Между пакетами нет FK — связи по id проверяют код и ночные инварианты, поэтому порядок применения не важен, кроме явно
+указанных зависимостей.
 
 | № | Файл | Пакет | Ветка |
 |---|---|---|---|
@@ -37,23 +42,37 @@
 
 ### 0.3 Общие файлы (горячие точки конфликтов)
 
-| Файл | Кто трогает | Правило |
+**Реестры** — файлы, куда параллельные пакеты только дописывают по строке или блоку; конфликт в них текстовый и
+сливается механически (это единственное исключение из правила «в одной волне — разные файлы», §2):
+
+| Реестр | Кто дописывает | Правило |
 |---|---|---|
-| `apps/web/src/db/schema.ts` | все с миграциями | каждый пакет дописывает свой блок `// --- WP-N ---` в конец; конфликты только текстовые |
-| `packages/shared/src/{types,schema,protocol}.ts` | WP-7 → WP-8 → WP-10 | строго по очереди; WP-9 работает на типах из WP-7/WP-8 |
-| `apps/web/src/lib/inventory/raids.ts` | WP-1 → WP-3 → WP-8 → WP-10 | по очереди; WP-11 меняет только одну строку вызова `awardSessionPoints` |
-| `apps/game-server/src/sim/match.ts` | WP-3 → WP-7 → WP-8 → WP-10 | по очереди |
-| `packages/shared/src/item-defs.ts` | WP-3, WP-5, WP-10 | только дописывание своих def |
-| `components/menu/panels/guild-panel.tsx` | WP-1, WP-12, WP-15 | новые вкладки — отдельными файлами, в панели только регистрация |
-| `lib/account/merge.ts` | WP-12, WP-13 | WP-12 — путь выхода из гильдии, WP-13 — флаги и `account_links` |
-| `deploy/cron/schedule.json` | многие | одна строка на задачу; итоговую сверку делает WP-17 |
-| `components/hud.tsx` | WP-9, WP-10, WP-14 | новые элементы — отдельными компонентами (`feed-ticker`, пилюли ивента), в `hud.tsx` только монтирование |
+| `apps/web/src/db/schema.ts` | все с миграциями | свой блок `// --- WP-N ---` в конец |
+| `deploy/cron/schedule.json`, `apps/web/vercel.json` | WP-1, WP-3, WP-7, WP-10, WP-11, WP-12, WP-13, WP-14, WP-15, WP-16 | одна строка на задачу; итоговую сверку делает WP-17 |
+| `packages/shared/src/index.ts` | WP-2, WP-4, WP-5 | одна строка `export` на модуль |
+| `packages/shared/src/item-defs.ts` | WP-3, WP-5, WP-7, WP-10, WP-12 | только дописывание своих def |
+| `apps/web/src/lib/admin/invariants.ts` | WP-3, WP-8, WP-10, WP-11, WP-13 | каждая проверка — свой файл `lib/admin/invariants/<name>.ts`, в реестре строка регистрации |
+
+**Файлы с владельцем** — правятся строго по очереди волн; в одной волне у файла один владелец:
+
+| Файл | Владельцы по волнам | Правило |
+|---|---|---|
+| `packages/shared/src/{types,schema,protocol}.ts` | WP-7 (3) → WP-8 (4) → WP-10 (5) | WP-9 работает на типах из WP-7/WP-8 |
+| `apps/web/src/lib/inventory/raids.ts` | WP-1 (0) → WP-3 (1), затем WP-13 (1) → WP-11 (2) → WP-8 (4) → WP-10 (5) | WP-13 и WP-11 меняют только строку вызова (запись `telemetry`, `awardSessionPoints`) |
+| `apps/game-server/src/sim/match.ts` | WP-3 (1), затем WP-13 (1) → WP-7 (3) → WP-8 (4) → WP-10 (5) | WP-13 — только строка вызова `sim/telemetry.ts` после вливания WP-3 |
+| `apps/web/src/lib/spoils-pay/ledger.ts` | WP-3 (1), затем WP-13 (1) | WP-13 вливается после WP-3; его правка — строка вызова `faucetShare()` из нового `lib/spoils-pay/faucet.ts` |
+| `apps/web/src/lib/economy/daily.ts` (`economy-daily`) | WP-3 (1) → WP-7 (3) → WP-15 (4) | регулятор → уровни открытости → снимки доски |
+| `components/menu/panels/guild-panel.tsx` | WP-1 (0) → WP-12 (2) → WP-15 (4) → WP-14 клиент (5) | новые вкладки — отдельными файлами, в панели только регистрация |
+| `lib/account/merge.ts` | WP-13 (1) → WP-12 (2) | WP-13 — флаги и `account_links`, WP-12 — путь выхода из гильдии |
+| `components/hud.tsx` | WP-9 (4) | WP-9 монтирует пустые `<FeedTicker/>` (`game/feed-ticker.ts`) и `<EventPills/>` (`game/event-pills.ts`); WP-10 и WP-14 наполняют свои файлы и `hud.tsx` не трогают |
+| Контракт `assignment` (`app/api/world/assignment`, game-server `world/assignment.ts`, `index.ts`) | WP-7 (3) | WP-7 задаёт все поля (`plans`, `feed` пустые до WP-10/WP-14) и создаёт заглушки-подписчики `world/event-runner.ts`, `world/feed-relay.ts` и провайдер `lib/world/event-planner.ts`; WP-10 и WP-14 наполняют только их |
 
 ### 0.4 Общие требования к каждому пакету
 - Тесты на всю логику, которую пакет меняет; `pnpm -r test` и `pnpm -r typecheck` зелёные; для сервера — `soak.test.ts`
   и `perf.bench.ts` без регресса бюджета (`PERF_BUDGET`).
 - Числа — только из модулей WP-2; UI-строки на английском без цифр-литералов (`ui-numbers.test.ts`).
-- Никаких `<form>` в клиенте; новые поля схемы — только корневые.
+- Никаких `<form>` в клиенте; новые поля схемы — только простые типы без `@view` (HW §0.1).
+- Миграция пакета проходит проверку дрейфа (§0.2) до вливания.
 - Документ, который пакет меняет по факту реализации (`HEX_WORLD.md`, `GUILD_SEASON_RULES.md`, `OPERATIONS.md`), правится
   в том же пакете.
 - Коммит — осмысленное английское сообщение; без push.
@@ -82,12 +101,15 @@ Steppe); `verified_daily` только за сессию ≥ 8 мин с про�
 экспорт в `packages/shared/src/index.ts`; `scripts/rules-digest.mjs` (sha256 канонического JSON, `WORLD_RULES_V`,
 `SEASON_RULES_V`); каркас `ui-numbers.test.ts` с allowlist.
 **Функции:** `stakeCentsOf`, `slotPrice`, `tileBudget`, `extractPoints`, `unitPoints`, `pvpCounts`, `guildWeek`,
-`seasonScore`, `compareGuilds`, `prizeEligible`, `prizeSplit`, `zeroReasonLabel`, `kothRound` (чистое ядро раунда насоса),
-`parseGates`/`encodeGates`, `loadSpeedMult`.
+`seasonScore`, `compareGuilds`, `prizeEligible`, `prizeSplit`, `scoreHolders`/`prizeHolders` (чистые предикаты по
+истории членства), `zeroReasonLabel`, `kothRound` (чистое ядро раунда насоса, с `CONTEST_MIN`), `parseGates`/`encodeGates`,
+`loadSpeedMult`.
 **Тесты:** формулы и свойства — инвариант бюджета `PER_ARRIVAL · RV.AVG_MINT ≤ 0,55 · STAKE.FULL`; кап = 100 / w и груз
 = 6 × w (BP полной ноши в пределах 1,5×); излом и 10 лучших недель; `compareGuilds` — строгий полный порядок;
-`prizeSplit` — потолок max(25 %, 1/n), сумма ≤ `S_g`, остаток явный; `kothRound` — квота стороны, порядок выдачи,
-гистерезис; `parseGates` — протухание.
+`prizeSplit` — потолок max(25 %, 1/n), сумма ≤ `S_g`, остаток явный, доли ушедших после T−21 — в остаток; `kothRound` —
+квота стороны, порядок выдачи, гистерезис, держатель без ставки не создаёт спора; `parseGates` — протухание; **пример
+GS §9.2–§9.4 и §9.6 воспроизводится функциями** (W [IW] = 8 630, донат 240 / 180 / 24, доля 37 000) — если число в
+документе разойдётся с кодом, тест падает и правится документ.
 **Готово, когда:** модули покрывают все таблицы констант HW §2–§12 и GS §1–§7; тесты зелёные; дайджест правил печатается.
 **Зависит от:** —. **Параллельно с:** WP-1.
 
@@ -95,7 +117,13 @@ Steppe); `verified_daily` только за сессию ≥ 8 мин с про�
 **Цель.** HW §10 на текущей карте: убрать пул потерянного и старую экономику; бюджет торгуемого на шард-цикл (Steppe:
 BASE 4, PER_ARRIVAL 0,6, CAP 24, ставка против `STAKE.FULL[T2]`); D21 и `mintClass`, «Worn»; ремонт с привязкой, износ
 оружия, `LIST_MIN_DUR`; регулятор M/D; защита курса интентов; `BOUND_OFFERS` прочь; альфа-предметы bound;
-`lib/onchain/core.ts` → `lib/prizes/nft.ts`; запись `found_*` и `scored_at`.
+`lib/onchain/core.ts` → `lib/prizes/nft.ts`; запись `found_*` и `scored_at`; `legendaryToken` от web в ответе `raids/open`
+(счёт `LEGENDARY_PER_SERVER_DAY`); мягкий лимит `DAILY_TRADABLE_SOFT_CAP` при выносе; каталог CR-косметики (титулы,
+спреи — только категории, которых нет в магазине; список Влада) как сток CR вместо `BOUND_OFFERS`, показ — со сборкой №1.
+**Порядок [Влад]:** решение 14.10 ставит «чистку старой экономики» в конец, после базы. WP-3 идёт раньше как
+совместимый релиз: бюджет торгуемого, ставка и «Worn» нужны гексам с первого дня, а на Steppe их можно обкатать без
+новой оболочки. Если Влад держится порядка 14.10 — WP-3 переезжает в волну 5, а WP-7/WP-8 берут `found_*` из 033 без
+остальной чистки.
 **Файлы:** shared `economy.ts`, `alpha-loot.ts` (реэкспорт `tile-loot.ts`), `item-defs.ts`; game-server
 `sim/{containers,items,death,pool-place,match,extraction}.ts`, новые `sim/{mint,stake}.ts`, `sim/econ/*`
 (`pool-mirror` → `mint-mirror`); web `lib/inventory/{raids,world}.ts`, `lib/economy/{pool,params,daily}.ts`,
@@ -108,7 +136,8 @@ BASE 4, PER_ARRIVAL 0,6, CAP 24, ставка против `STAKE.FULL[T2]`); D2
 (список в лог миграции).
 **Тесты:** EV контейнеров ±5 % на 400 сидах; бюджет (правило `q`, однократность, ставка по надетому, затухание, понижение
 редкости); класс находки; ни одной резолюции «в пул»; `applyExit` уничтожает вместо пула; ремонт делает bound; спот ×2/×4
-не уменьшает сумму интента; инвариант `mint_conservation`.
+не уменьшает сумму интента; инвариант `mint_conservation`; legendary без токена падает как epic, 13-й токен за сутки не
+выдаётся при параллельных `raids/open`; 41-я торгуемая находка за UTC-сутки выносится bound.
 **Готово, когда:** econ-bench на Steppe показывает M/D 0,8–0,95; выкатка web → game server (через минуту после вайпа),
 оболочка не меняется; UI ремонта придёт со сборкой №1.
 **Зависит от:** WP-1 (`raids.ts`), WP-2. **Параллельно с:** WP-4, WP-5, WP-13.
@@ -118,8 +147,8 @@ BASE 4, PER_ARRIVAL 0,6, CAP 24, ставка против `STAKE.FULL[T2]`); D2
 **Цель.** HW §2–§4 как чистые функции: координаты, раскладка `s1a`, фазы и `tileCycleAt`, секторы, уровни открытости,
 `openTiles(server, at)`.
 **Файлы (новые):** `packages/shared/src/map/hex/{coords,layout,schedule,open-level}.ts` + тесты.
-**Тесты (`hex-layout.test.ts`):** все свойства HW §2.3; соседние фазы ∈ {2..7}; открыто ≥ 4 T1 в любой момент; у сектора A
-всегда T1 с ≥ 20 мин; уровни L0–L3 связны и у каждого тайла есть открытый сосед ближе к T1; ≤ 4 тайла в фазе.
+**Тесты (`hex-layout.test.ts`):** все свойства HW §2.3; соседние фазы ∈ {2..7}; вход из лобби открыт в любой момент на
+≥ 4 T1 (L3), ≥ 2 (L2), ≥ 1 (L0/L1); у сектора A всегда T1 с ≥ 20 мин; уровни L0–L3 связны и у каждого тайла есть открытый сосед ближе к T1; ≤ 4 тайла в фазе.
 **Зависит от:** WP-2. **Параллельно с:** WP-3, WP-13. Небольшой.
 
 ### WP-5. Генератор тайла (hex-world)
@@ -138,49 +167,69 @@ Steppe `b069fc24` не меняется; `world-s1a.json` совпадает с�
 Android в TWA, iPhone в iframe iDos); память сервера на 27 статических рантаймов; хоп на Seeker ≤ 1,5 с и стабильность
 переиспользования WebGL-контекста в iOS iframe (`switchRoom` против dispose + start).
 **Файлы:** `scripts/bench/{tile-gen-phone.html,runtime-mem.mts,hop-proto/*}`, dev-страница `app/dev/hex-bench` (только dev).
-**Выход:** цифры в `docs/SCALING.md` и `knowledge/`; решение о плане Б (`/api/world/tile/<mapId>.bin` с CDN) и о числах
-`GATE.CHANNEL_MS`/`SHIELD_*`.
+**Выход:** цифры в новом `docs/HEX_BENCH.md` и `knowledge/` (`docs/SCALING.md` в волне 3 правит только WP-17; сводку в
+него переносит WP-18); решение о плане Б (`/api/world/tile/<mapId>.bin` с CDN) и о числах `GATE.CHANNEL_MS`/`SHIELD_*`.
 **Зависит от:** WP-5 (генератор); прототип хопа — без зависимостей. **Параллельно с:** WP-7.
 
 ### WP-7. Комнаты тайлов, хосты, API мира (hex-world)
 **Цель.** HW §3–§5, §7.4, §8, §12.1, §12.5: `TileDirectory` вместо `WorldDirectory`; комната на (мир, тайл, цикл) с картой,
 хэшем и `siteKind`; сон, `reopen_empty`; free-list индексов NPC и паркованные индексы людей; бюджеты `NPC_TILE`; патчи
 ходьбы двора; `assignment` и heartbeat; места (`tileSeats`, `seat_claims`, квота стороны), лимит входов; вход по тайлу и
-`Auto`; DTO карты мира и серверов; уровни открытости в `economy-daily`; void по heartbeat.
-**Файлы:** game-server `src/world/{tile-directory,assignment,heartbeat,clock}.ts` (замена `directory.ts`),
-`rooms/{battle-room,define,room-auth}.ts`, `sim/{match,nav,vision,regions,spawn,npc,environment}.ts`, `net/web-api.ts`,
-`index.ts`, `env.ts`; shared `constants.ts` (`WORLD` → `TILE`), `schema.ts` (`BattleState.tile`, `siteKind`, `evacLeft`),
-`types.ts` (DTO, хвостовые поля тикета); web `lib/world/{seats,hex,servers,open-level,status}.ts`, `lib/lobby/join.ts`,
-`lib/inventory/{world,raids}.ts` (open/enter/void), `lib/inventory/report-schemas.ts` (`mapId`), маршруты
-`app/api/world/{hex,hex/me,servers,servers/me,server,assignment,heartbeat,join}`, `app/api/raids/open`.
+`Auto`; DTO карты мира и серверов; уровни открытости в `economy-daily`; void по heartbeat; бюджет торгуемого по тайлу
+(`tileBudget`, `TILE_SPOTS`, `MINT_TABLES` по тиру тайла вместо шард-цикла Steppe); индексы людей во free-list после
+исхода (HW §7.8); платная эвакуация T2 (`evac_flare`: def, продажа у торговца с ростом цены за UTC-день, находка в
+контейнерах T3/T4, списание в начале канала, учёт `EVAC.PAID_PER_CYCLE` в `tile_evac_uses` под блокировкой W,
+`BattleState.evacLeft`); домашний сервер гильдии (GS §5.6, `POST /api/guild/home-server`); `GET /api/party/where`;
+`GET /api/client-config` (флаги клиента, `rulesVersion`, `protocolV`). Контракт `assignment` — целиком (§0.3), с
+заглушками `world/event-runner.ts`, `world/feed-relay.ts` на хосте и `lib/world/event-planner.ts` на web; строки ленты
+берёт из `feedSince()` WP-14.
+**Файлы:** game-server `src/world/{tile-directory,assignment,heartbeat,clock,event-runner,feed-relay}.ts` (замена
+`directory.ts`; последние два — пустые заглушки), `rooms/{battle-room,define,room-auth}.ts`,
+`sim/{match,nav,vision,regions,spawn,npc,environment,extraction}.ts`, `net/web-api.ts`, `index.ts`, `env.ts`; shared
+`constants.ts` (`WORLD` → `TILE`), `schema.ts` (`BattleState.tile`, `siteKind`, `evacLeft`), `types.ts` (DTO, хвостовые
+поля тикета), `item-defs.ts` (`evac_flare`, реестр); web `lib/world/{seats,hex,servers,open-level,status,home-server,
+evac}.ts`, заглушка `lib/world/event-planner.ts`, `lib/lobby/join.ts`, `lib/inventory/{world,raids}.ts` (open/enter/void),
+`lib/inventory/report-schemas.ts` (`mapId`), `lib/economy/daily.ts`, маршруты
+`app/api/world/{hex,hex/me,servers,servers/me,server,assignment,heartbeat,join}`, `app/api/raids/open`,
+`app/api/party/where`, `app/api/client-config`, `app/api/guild/home-server`, `app/api/trader/flare`.
 **Миграция 034:** `world_servers`, `world_tiles`, `world_tile_open`, unlogged `room_heartbeats`, `seat_claims`,
 `tile_evac_uses`; `raids` + `world_id, tile_key, tile_cycle, layout_id, map_hash, host_path, reopen, reopen_empty,
 protocol_v, site_kind` и `raids_tile_cycle`; `raid_entries` + `world_id, tile_key, leg_no, party_id, free_kit`;
 `users.world_server`; `guilds.home_server_id, home_set_at`.
 **Тесты:** директория с внедрённым временем — открытие на `startsAt − PREWARM` по фазам, вайп вразнобой, сон и
 пробуждение без новых бросков, `reopen_empty` даёт 0 созданных предметов; параллельные `enter` под блокировкой не
-превышают `SEAT.CAP` и квоту стороны; лимит входов; контракт `assignment`; связность патчей ходьбы.
+превышают `SEAT.CAP` и квоту стороны; лимит входов (только бесплатный кит с 5-го уровня); контракт `assignment`;
+связность патчей ходьбы; `tileBudget` по тиру тайла и `creditedTiers`; 300 входов из лобби за цикл T1 не упираются в 448
+рантаймов; `evac_flare`: цена 800 → 1 200 → 1 600 за день, сброс в 00:00 UTC, 5-й параллельный выход на тайл за цикл
+отказан, флаг списан в начале канала и не возвращается при отмене; домашний сервер: смена не чаще 14 дней, только на
+сервер ≥ 7 дней и ≥ 30 % `active_fill`, заморозка с T−21; `party/where` не отдаёт чужих.
 **Готово, когда:** локально мир L1 (9 тайлов) на одном хосте: вход на T1 по тайлу, вайпы вразнобой, void-orphans по хосту,
-карта мира отдаёт DTO.
-**Зависит от:** WP-4, WP-5. **Параллельно с:** WP-6, WP-11, WP-12, WP-14.
+карта мира отдаёт DTO, платный выход на T2 работает.
+**Зависит от:** WP-4, WP-5, WP-14 (web: `feedSince`). **Параллельно с:** WP-6, WP-17.
 
 ### WP-8. Ворота и протокол хопа (hex-world)
 **Цель.** HW §7.1–§7.3, §7.5–§7.8: ворота в симуляции (зона, канал, щит, точки прибытия, Gate watch, строка `gates`,
 личные флаги), сессия/ноги/хопы, `TransitSnapshot`, reserve/commit/abort/arrive, состояние `transit`, код 4106, rejoin по
 состоянию хопа, `applyExit` по сумме ног, `applyEnd` с `inflight`, правки void, разрешение `transferred` в леджере, жетоны
-по userId, `raid_kills`, расширение `pvp_kills`.
+по userId, `raid_kills`, расширение `pvp_kills`; серверная часть квеста `First crossing` (шаг «переход на T2 с ≥ 20 мин»,
+отметки контейнеров, одна bound `evac_flare` при выходе); строки ленты `boss_killed`, `legendary_extracted` при выходе.
 **Файлы:** game-server новые `sim/gates.ts`, `world/{hop,arrivals}.ts`, правки `sim/{match,items,death,spawn,extraction,xp}.ts`,
-`rooms/battle-room.ts`; shared `types.ts` (`TransitSnapshot`), `protocol.ts` (`C2S.GATE`, `C2S.READY`, `S2C.TRANSIT`,
-`CLOSE_CODES.TRANSIT`), `schema.ts` (`BattleState.gates`, `SelfState.gateFlags/gateReadyAt/shieldUntil`); web новый
-`lib/inventory/hop.ts`, правки `lib/inventory/{raids,loadout,world,report-schemas}.ts`, `lib/lobby/join.ts`,
-`app/api/raids/hop/{reserve,commit,abort,arrive}`, `lib/admin/invariants.ts` (`loadout_match`, `transit_conservation`).
+`rooms/battle-room.ts`; shared `types.ts` (`TransitSnapshot`), `quests.ts` (`First crossing`), `protocol.ts`
+(`C2S.GATE`, `C2S.READY`, `S2C.TRANSIT`, `CLOSE_CODES.TRANSIT`), `schema.ts` (`BattleState.gates`,
+`SelfState.gateFlags/gateReadyAt/shieldUntil`); web новый `lib/inventory/hop.ts`, правки
+`lib/inventory/{raids,loadout,world,report-schemas}.ts`, `lib/lobby/join.ts`, `app/api/raids/hop/{reserve,commit,abort,
+arrive}`, `lib/admin/invariants/{loadout-match,transit}.ts` (реестр).
 **Миграция 035:** `raid_legs`, `raid_kills`, `raid_hops` (+ `raid_hops_one_open`, индексы from/to), `pvp_kills` +
 `killer_guild_id, victim_guild_id, victim_stake_cents, victim_dmg, tile_key, tier`.
 **Тесты:** интеграция «две комнаты в одном процессе» с инъекцией сбоя на каждом шаге протокола: двойной arrive (клиент и
 сервер) в одном тике; rejoin мёртвого по транзит-тикету; переподключение на каждом тике заморозки; W недоступен 8 с;
 конец комнаты A с `reserved` и `committed`; сессия из 4 ног с одним боссом даёт 1 босса; находка на T3 → 2 хопа →
 эвакуация даёт очки один раз; `lock_raids` −1 за сессию; ни один uid не дублируется и не теряется (soak со случайными
-хопами).
+хопами); abort после потерянного ответа commit возвращает тикет и не размораживает; commit после `RESERVE_TTL_MS` → 409 и
+`expired`; хост B мёртв между reserve и commit → 409, игрок в A цел; W лежит на вайпе A при `reserved` → void, а не MIA;
+новичок: ворота закрыты до первой эвакуации, при < 10 засчитанных рейдов нет прохода на тайл с < 15 мин до вайпа
+(`gateFlags`), ставка ниже `GATE.KIT_CENTS` — `kit_light`; `First crossing` выдаёт флаг один раз и только после
+возврата на T1 с эвакуацией.
 **Готово, когда:** все тесты зелёные; ручной прогон T1 → T2 → T3 → T2 → T1 → эвакуация на локальном мире.
 **Зависит от:** WP-7. **Параллельно с:** WP-9, WP-15.
 
@@ -191,74 +240,107 @@ protocol_v, site_kind` и `raids_tile_cycle`; `raid_entries` + `world_id, tile_k
 **Файлы:** `apps/web/src/components/menu/{world-panel,server-picker,hex-map,world-card,play-controller}.tsx`,
 `lib/lobby/{panels,use-world,play-state}.ts`, `components/battle-screen.tsx`, `components/hud.tsx`,
 `game/{renderer,fullmap,intro,map-art,terrain-tiles,hud,world-events}.ts`, новые
-`game/{map-worker,map-cache,gates-system,wipe-escape}.ts`, `game/systems-registry.ts`, `lib/colyseus.ts` (Map url →
-Client), `lib/game-server-url.ts`, `packages/shared/src/quests.ts` (`First crossing`).
-**Тесты:** выбор цели стрелки (ворота, эвакуация по `closeAt`, новичок); протухание `gates`; `skew`; LRU не вытесняет
-текущую карту; сброс синглтонов при `switchRoom`; E2E лобби без `<form>` (headless Playwright).
+`game/{map-worker,map-cache,gates-system,wipe-escape}.ts` и заглушки `game/{feed-ticker,event-pills}.ts`,
+`game/systems-registry.ts`, `lib/colyseus.ts` (Map url →
+Client), `lib/game-server-url.ts`; квест `First crossing` только рисует (определение в `quests.ts` — WP-8).
+В `hud.tsx` WP-9 монтирует пустые `<FeedTicker/>` и `<EventPills/>` (файлы `game/feed-ticker.ts`, `game/event-pills.ts`
+наполняют WP-14 и WP-10, §0.3).
+**Тесты:** выбор цели стрелки (ворота, эвакуация по `closeAt`, платная с флагом, новичок); протухание `gates`; `skew`; LRU
+не вытесняет текущую карту; сброс синглтонов при `switchRoom`; E2E лобби без `<form>` (headless Playwright).
 **Зависит от:** WP-7 (DTO), WP-8 (протокол). Можно начать на моках после WP-4. **Параллельно с:** WP-8, WP-10.
 
 ### WP-10. Ивенты и ресурсы (hex-world)
 **Цель.** HW §9: планировщик на web, исполнитель на хосте, `EventLedger`, нефть / вода / конвой (металлолом, электроника,
 банк, лаборатория — под флагами фаз), ресурс как предмет с грузом, книга `resource_units` и все переходы (выдача, хоп,
-выход, конец комнаты, void), итог ивента, признак «оспорено» и флаги A-3…A-5 на `DONE`, лента, HUD и декали.
+выход, конец комнаты, void), итог ивента, признак «оспорено» и флаги A-3…A-5, A-15 на `DONE`, `OIL.CONTEST_MIN`, лента,
+HUD и декали. **Донат и очки за ресурсы** (их хвосты из WP-11/WP-12 делает этот пакет — до него ресурсов нет):
+`POST /api/guild/base/donate` (GS B-2, P-4…P-5, P-9, `requestId`, `DONATE_GRACE_MS`), задача `resource-score`, окно доната
+`Counts for points` / `Base only`.
 **Файлы:** shared `resource-events.ts` (реализация), `item-defs.ts` (`cat: resource`, `grade`), `movement.ts` (груз),
 `world-events.ts` (обход двора, радиусы от размера карты), `schema.ts` (`WorldEvent`), `economy.ts` (без автопродажи
-ресурсов); game-server `world/event-runner.ts`, `sim/{resource-events,inventory,death,items,npc,boss-fight,match}.ts`;
-web `lib/world/{event-planner,resource-events}.ts`, `app/api/world/{resource-mint,event-summary,event,events/[id]}`,
-`lib/inventory/{raids,hop,report-schemas}.ts`, `lib/p2p/market.ts` (лоты ресурсов), cron `world-event-plan`; клиент
-`game/{world-events,world-events-marks,fullmap,hud,map-art}.ts`, `components/hud.tsx`.
+ресурсов); game-server `world/event-runner.ts` (заглушка WP-7), `sim/{resource-events,inventory,death,items,npc,boss-fight,
+match}.ts`; web `lib/world/{event-planner,resource-events}.ts`, `app/api/world/{resource-mint,event-summary,event,
+events/[id]}`, `lib/inventory/{raids,hop,report-schemas}.ts`, `lib/p2p/market.ts` (лоты ресурсов),
+`lib/guild/donate.ts`, `app/api/guild/base/donate`, `lib/season/resource-score.ts`, `lib/admin/invariants/resources.ts`,
+cron `world-event-plan`, `resource-score`; клиент `game/{world-events,world-events-marks,fullmap,hud,map-art,
+event-pills}.ts` (`hud.tsx` не трогает), окно доната `components/menu/panels/guild-donate-dialog.tsx` и кнопка — одна
+строка в `guild-base-tab.tsx` WP-12 (в волне 5 этот файл больше никто не трогает).
 **Миграция 036:** `world_events`, `resource_units` (+ индексы), `world_event_participants`.
-**Тесты:** `kothRound` (стороны, квота, порядок, гистерезис); детерминизм и бюджеты планировщика (`MAX_LIVE`, час, сутки,
-гарантия нефти); commit/reveal сида; property-тест уравнения ивента со случайными хопами, смертями, вайпами и падениями;
-худший случай NPC ≤ 448; совпадение предсказания скорости с грузом на клиенте и сервере.
-**Готово, когда:** на локальном мире нефть T3 проходит полный цикл: план → анонс → спор → вынос через ворота → донат
-(с WP-12) → очки (с WP-11).
-**Зависит от:** WP-5, WP-7, WP-8. **Параллельно с:** WP-9, WP-16.
+**Тесты:** `kothRound` (стороны, квота, порядок, гистерезис, `CONTEST_MIN`: бесплатный альт не останавливает насос
+стороны со ставкой); детерминизм и бюджеты планировщика (`MAX_LIVE`, час, сутки, гарантия нефти); commit/reveal сида;
+property-тест уравнения ивента со случайными хопами, смертями, вайпами и падениями; худший случай NPC ≤ 448;
+совпадение предсказания скорости с грузом на клиенте и сервере. Донат: каждое условие P-4 по отдельности даёт свой
+`zero_reason` (`foreign_resource` для `ground_gift`/`corpse_free`/`mg = null`, `late_donation`, `uncontested`,
+`home_server`); трофей 50 % и `TROPHY_DAILY_MAX`; двойной клик с одним `requestId` — одна строка; seq донатится один раз;
+очки ивента до `DONE` пишутся после `DONE` ровно один раз; A-15 на синтетике «спарринга».
+**Готово, когда:** на локальном мире нефть T3 проходит полный цикл: план → анонс → спор → вынос через ворота → донат →
+очки, и пример GS §9.4 воспроизводится строками журнала.
+**Зависит от:** WP-5, WP-7, WP-8, WP-11, WP-12. **Параллельно с:** WP-16, WP-14 (клиент), WP-17.
 
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
 **Цель.** GS §1–§3, §6.8, §8.7: таблица `seasons` и архив `s0`; P-1…P-15 (на Steppe — одна нога); счёт аккаунта, излом,
-10 лучших недель, поправки PvP на закрытии недели, метки и компенсирующие строки, дайджесты, держатели права и
-блокировка состава, `prizeEligible`, `zero_reason`; задача `resource-score` (после WP-10); домашний сервер (P-9).
-**Файлы:** web `lib/season/{points,award,session-summary,board,claims,digest,week-close,verified,config}.ts`,
-`app/api/season/{board,board/me,rules,digests}`, cron `season-week-close`, `resource-score`; `packages/shared/src/season.ts`
-(убрать `WEEKLY_GUILD_CAP`); одна строка вызова в `lib/inventory/raids.ts`.
+10 лучших недель, поправки PvP на закрытии недели, метки и компенсирующие строки, дайджесты, счёт по держателям счёта
+(`scoreHolders` из WP-12; до его вливания — заглушка «текущие участники»), снимок состава T−21 (`season-roster-lock`),
+`prizeEligible`, `zero_reason`, персонал (`staff` по `account_links` WP-13), общий потолок связанных аккаунтов (P-11).
+Очки за ресурсы (P-4, P-5, P-9) и `resource-score` — в WP-10.
+**Файлы:** web `lib/season/{points,award,session-summary,board,claims,digest,week-close,roster-lock,verified,config}.ts`,
+`app/api/season/{board,board/me,rules,digests}`, `lib/admin/invariants/season.ts` (реестр), cron `season-week-close`,
+`season-roster-lock`;
+`packages/shared/src/season.ts` (убрать `WEEKLY_GUILD_CAP`); одна строка вызова в `lib/inventory/raids.ts`.
 **Миграция 037:** `seasons`, `season_rules_changelog`, `season_week_digests`, `season_user_weeks`, `season_claims`,
 `season_rosters`, `season_results`, `season_board_daily`, `season_point_marks`; `season_points` + `tier, leg_no,
 zero_reason, voids_id, rule, orig_user_id, victim_guild_id`, nullable `guild_id`, CHECK источников + `donate`, `trophy`,
 CHECK знака для компенсаций; отзыв `UPDATE`/`DELETE` на `season_points` у роли приложения;
 `economy_params.season_points_paused`; `season_guild_weeks` + `raw, w, closed, reached_at, digest`.
 **Тесты:** пересчёт доски из журнала совпадает с кэшем; деление аккаунта на N не поднимает очки (свойство); излом и лучшие
-недели; поправки PvP; уникальность мест; уход пересчитывает счёт, кик — нет; блокировка состава; стабильный хэш дайджеста.
-**Зависит от:** WP-1, WP-2; сводка ног — от WP-8 (до него — адаптер одной ноги). **Параллельно с:** WP-7, WP-12, WP-13.
+недели; поправки PvP; уникальность мест; уход до T−21 пересчитывает счёт, после T−21 — нет, кик — никогда; снимок
+состава пишется один раз при повторных запусках; связанные аккаунты — один потолок и один P-8; стабильный хэш
+дайджеста; пример GS §9.2–§9.3 и журнал GS §9.5 воспроизводятся из строк.
+**Зависит от:** WP-1, WP-2, WP-13 (связи, санкции); `scoreHolders` — WP-12 (вливается после него); сводка ног — от WP-8
+(до него — адаптер одной ноги). **Параллельно с:** WP-5, WP-12, WP-14 (web).
 
 ### WP-12. База гильдии и членство (web; можно выкатить до гексов без доната)
-**Цель.** GS §4–§5: уровни, апгрейд, склад базы, паёк и топливо, общий склад, слоты косметики и мастерская, рекруты, кик и
-роспуск с задержками и вето, резерв тегов, история членства, выбор домашнего сервера; вкладка `Base`. Донат — после WP-10.
-**Файлы:** shared `guild-base.ts` (реализация), `guild.ts`; web `lib/guild/{base,donate,ration,storage,members,guild,rules}.ts`,
-`app/api/guild/{base/donate,base/upgrade,base/ration,storage/deposit,storage/withdraw,kick,kick-cancel,disband,disband-cancel,home-server}`,
+**Цель.** GS §4–§5: уровни, апгрейд, склад базы, паёк (с L1) и топливо, общий склад, слоты косметики и мастерская,
+рекруты, кик и роспуск с задержками и вето, резерв тегов, история членства и функции держателей `scoreHolders` /
+`prizeHolders` (контракт для WP-11, WP-16); вкладка `Base`. Донат и домашний сервер сюда не входят: донат — WP-10
+(ресурсов до него нет), домашний сервер — WP-7 (таблица серверов).
+**Паёк в симуляции:** стаки `ration_*` не сливаются с обычными, не выбрасываются, не кладутся на склад, не лутаются с тела,
+исчезают при смерти, автопродажа 0 (флаги существующего `InvItem`, схема не меняется — релиз совместим со Steppe).
+**Файлы:** shared `guild-base.ts` (реализация), `guild.ts`, `item-defs.ts` (`ration_*`, реестр); game-server
+`sim/{items,inventory,death}.ts` (паёк; в волне 2 sim больше никто не трогает); web
+`lib/guild/{base,ration,storage,members,holders,guild,rules}.ts`,
+`app/api/guild/{base,base/upgrade,base/ration,storage/deposit,storage/withdraw,kick,kick-cancel,disband,disband-cancel}`,
 новый `components/menu/panels/guild-base-tab.tsx` (+ регистрация в `guild-panel.tsx`), `lib/account/merge.ts` (путь выхода),
 cron `guild-recruit-term`.
 **Миграция 038:** `guild_bases`, `guild_base_store`, `guild_donations`, `guild_base_log`, `guild_rations`, `guild_storage`,
 `guild_member_history`, `guild_pending_actions`, `guild_tag_holds`; `economy_params.base_cost_scale, released_resources`.
-**Тесты:** шлюзы с заменой по `released_resources`; топливо и сон базы; условия пайка и его привязка; лимиты склада и
-`clean = false`; кик крупного вкладчика через 24 ч с вето; роспуск 72 ч и запрет после блокировки; срок рекрута.
-**Зависит от:** WP-2; донат — WP-10. **Параллельно с:** WP-7, WP-11, WP-13.
+**Тесты:** шлюзы с заменой по `released_resources`, шлюз ≤ BP шага на каждом уровне; топливо и сон базы; условия пайка
+(включая L1) и его привязка в симуляции (нельзя выбросить, передать, снять с тела); лимиты склада и `clean = false`; кик
+крупного вкладчика через 24 ч с вето; роспуск 72 ч и запрет после блокировки; срок рекрута; `scoreHolders` до и после
+T−21 (уход, кик, вступление в другую гильдию).
+**Зависит от:** WP-2, WP-13 (`merge.ts`). **Параллельно с:** WP-5, WP-11, WP-14 (web).
 
 ### WP-13. Целостность и анти-абуз (main)
 **Цель.** GS §8: граф аккаунтов (`account_links`, корни кошельков через `spoils-pay/rpc.ts`, `session_marks` — после
 решения Влада о хэшах), детекторы A-1…A-13, флаги и очередь, `/admin/integrity` (Flags, Links, Guild dossier,
 Sanctions/Appeals, Payouts), `user_sanctions` и проверка в `caller()`, `session_epoch`, повторное подтверждение, адрес
-выплаты, телеметрия в `raid_exits`, кольцевой буфер сообщений для крашей, реплеи на диске и закрепление, учёт квестовых
-SPOILS (если Влад согласен).
+выплаты, телеметрия в `raid_exits`, кольцевой буфер сообщений для крашей, реплеи на диске и закрепление (аварийное
+удаление незакреплённых при 85 % диска, HW §13), учёт квестовых SPOILS (если Влад согласен), страница privacy под хэши
+сети и устройства (GS §7.6) — до включения `session_marks`.
 **Файлы:** web `lib/integrity/{signals,roots,graph,flags}.ts`, `lib/integrity/detectors/*`, `app/admin/integrity/*`,
 `app/api/admin/integrity/*`, `lib/lobby/route-helpers.ts`, `lib/session.ts`, `lib/account/merge.ts`,
-`lib/spoils-pay/{grants,ledger}.ts`, `lib/admin/{invariants,guard}.ts`, хранение реплеев; game-server
-`sim/telemetry.ts`, `rooms/battle-room.ts` (буфер), `world/replay-upload.ts`; cron `integrity`, `replays-retention`.
+`lib/spoils-pay/{grants,faucet}.ts` и строка вызова в `ledger.ts`, `lib/admin/guard.ts`,
+`lib/admin/invariants/{links,staff}.ts` (реестр), строка записи телеметрии в `lib/inventory/raids.ts`, хранение реплеев,
+`app/privacy/page.tsx`; game-server `sim/telemetry.ts` и строка вызова в `sim/match.ts`, `rooms/battle-room.ts` (буфер),
+`world/replay-upload.ts`; cron `integrity`, `replays-retention`.
+**Порядок в волне 1:** WP-13 вливается после WP-3 — его правки в `ledger.ts`, `raids.ts`, `match.ts` (владелец в волне —
+WP-3) делаются строкой вызова после ребейза (§0.3).
 **Миграция 039:** `session_marks`, `wallet_roots`, `account_links`, `integrity_flags`, `user_sanctions`, `sanction_appeals`,
 `replay_pins`, `spoils_faucet`; `raid_exits.telemetry`; `users.session_epoch, payout_dest, payout_dest_at`.
 **Тесты:** связь только по прямым рёбрам (нет транзитивности); каждый детектор на синтетике; флаги идемпотентны; санкция
-блокирует в `caller()` в пределах 30 с; запись в админке только из allowlist.
-**Зависит от:** WP-2. **Параллельно с:** WP-3, WP-4, WP-5, WP-11, WP-12.
+блокирует в `caller()` в пределах 30 с; запись в админке только из allowlist; доля фонда с iDos-трат считается только
+сверх `received_base`; закреплённые реплеи не удаляются аварийной очисткой.
+**Зависит от:** WP-2; вливается после WP-3. **Параллельно с:** WP-3, WP-4.
 
 ### WP-14. Чат, лента, модерация (web — main; клиент — hex-world)
 **Цель.** HW §11: `chat_messages` и каналы, long-poll + LISTEN/NOTIFY, фильтр, лимиты в БД, slow mode, блоки, жалобы с
@@ -266,24 +348,34 @@ SPOILS (если Влад согласен).
 `sys:<world>` (вместо `lib/world/events.ts`), док чата в лобби, бегущая строка в рейде.
 **Файлы:** shared `chat.ts`; web `lib/chat/{bus,ring,poll,send,filter,limits,sanctions,moderation,channels,appeals}.ts`,
 `app/api/chat/*`, `lib/guild/chat.ts` (обёртка), `app/api/guild/chat/route.ts`, фильтр в регистрации/гостях/iDos,
-`lib/world/events.ts`, `components/menu/chat-dock.tsx`, `components/admin/moderation-*`, `app/admin/moderation`; клиент
-`game/feed-ticker.ts`; cron `chat-retention`.
+`lib/world/events.ts` (`postFeed()`, лимиты и склейка; сигнатуры для производителей не меняются — `sector_closes`,
+`server_opened` пишет WP-7, `boss_killed`/`legendary_extracted` — WP-8, `event_*` — WP-10, `base_level` — WP-12,
+`season_top3` — WP-11; они только импортируют),
+`lib/chat/feed.ts` (`feedSince()` для `assignment`), `components/menu/chat-dock.tsx`, `components/admin/moderation-*`,
+`app/admin/moderation`; клиент (hex-world, волна 5) — `game/feed-ticker.ts` (заглушка WP-9), game-server
+`world/feed-relay.ts` (заглушка WP-7: строки ленты из `assignment` → `ev` людям своих комнат), замена старого
+гильдейского чата на док в `guild-panel.tsx`; cron `chat-retention`.
 **Миграция 040:** `chat_messages`, `chat_cursors`, `user_blocks`, `chat_reports`, `chat_channel_settings`; перенос
 `guild_chat` и `guild_chat_reports`. Нужна 039.
 **Тесты:** фильтр (zero-width, bidi, конфьюзаблы, ссылки, адреса, caps, повторы, зарезервированные ники); лимиты; slow mode с
 гистерезисом; supersede между двумя процессами через NOTIFY; кольцо (`gap`, дочитка после обрыва LISTEN); авто-действие
 (безгильдийцы — одна группа, кластер — один жалобщик, скрытие против mute); эскалация; апелляции; нагрузка
 `scripts/load/chat-poll` на двух web-процессах, 500 клиентов: p95 доставки < 1,5 с, CPU < 30 % ядра.
-**Зависит от:** WP-13 (миграция 039); лента в рейде — WP-7. **Параллельно с:** WP-5, WP-7, WP-11.
+**Зависит от:** WP-13 (миграция 039); клиент и лента в рейде — WP-7, WP-9. **Параллельно с:** web — WP-5, WP-11,
+WP-12; клиент — WP-10, WP-16, WP-17.
 
 ### WP-15. Лидерборды и сезонный UI (hex-world)
 **Цель.** GS §6: доска гильдий (`Season | This week | Last week`, колонка `Prize`, раскрытие `bySource`/`Not counted`),
-личные доски с периодом `day`, вкладка `Contribution` и чек-лист `You`, состояния сезона, `/season/rules`, дайджесты,
-снимки по дням, почёт недели, Territory под флагом.
+личные доски с периодом `day`, вкладка `Contribution` (журнал строк с `zero_reason`, как GS §9.5) и чек-лист `You`,
+состояния сезона, `/season/rules` с блоком Official Season Rules (текст Влада/юриста, версия и sha256, GS §7.6),
+предупреждения в окне покупки пропуска (GS Z-1), дайджесты, снимки по дням, почёт недели, публичный changelog
+(`season_rules_changelog`, `economy_param_log`, `world_tile_open`) и статистика ивентов по серверам на `/season`. Territory — под флагом и только
+после WP-10 (ему нужны итоги ивентов), иначе в фазе C.
 **Файлы:** `components/menu/panels/{leaderboards-panel,guild-contribution-tab}.tsx` (+ регистрация в `guild-panel.tsx`),
-`app/season/{page,rules/page}.tsx`, `lib/world/leaderboards.ts` (`map` → `day`), снимки `season_board_daily` в
-`economy-daily`.
-**Тесты:** `ui-numbers.test.ts` по этим компонентам; DTO с открытыми картами; `period=map` принимается как `day`.
+`app/season/{page,rules/page}.tsx`, окно пропуска `components/menu/season-pass-dialog.tsx`, `lib/world/leaderboards.ts`
+(`map` → `day`), снимки `season_board_daily` в `lib/economy/daily.ts`.
+**Тесты:** `ui-numbers.test.ts` по этим компонентам; DTO с открытыми картами; `period=map` принимается как `day`; строка
+предупреждения о пропуске с T−28; `/season/rules` показывает sha256, совпадающий с `rules-digest`.
 **Зависит от:** WP-11. **Параллельно с:** WP-8, WP-9.
 
 ### WP-16. Конец сезона, выплаты, NFT (hex-world; готов до T−14)
@@ -292,9 +384,12 @@ SPOILS (если Влад согласен).
 **Файлы:** web `lib/season/{final,payout,review}.ts`, `lib/prizes/nft.ts`, `app/admin/season/*`, `app/api/admin/season/*`,
 cron `season-final`.
 **Миграция 041:** `season_payouts`, `season_nft_mints`.
-**Тесты:** манифест детерминирован; сумма ≤ фонда; потолок и остатки отдельной строкой; уникальность выплат; повтор не
-платит дважды.
-**Зависит от:** WP-11, WP-13. **Параллельно с:** WP-10, WP-17.
+Доли ушедших после T−21 остаются в знаменателе и уходят в фонд S2 (GS §7.3); публикация — список (тег, ник, %, сумма) и
+отдельно подписи без привязки к никам (GS §7.5); выплата `held`, пока кошелёк не прошёл проверку по санкционным спискам
+(GS §7.6).
+**Тесты:** манифест детерминирован; сумма ≤ фонда; потолок, доли ушедших после T−21 и остатки — отдельными строками;
+уникальность выплат; повтор не платит дважды; пример GS §9.6 воспроизводится до SPOILS.
+**Зависит от:** WP-11, WP-12 (`prizeHolders`), WP-13. **Параллельно с:** WP-10, WP-14 (клиент), WP-17.
 
 ### WP-17. Инфраструктура и деплой (hex-world)
 **Цель.** HW §5.4, §15: 4 хоста на сервер в compose (уникальные `GAME_SERVER_ID`, отказ при дубле), nginx
@@ -304,20 +399,28 @@ cron `season-final`.
 **Файлы:** `docker-compose.yml`, `deploy/nginx/spoils.conf`, `deploy/cron/schedule.json`, `apps/web/Dockerfile` (`migrate`),
 новые `deploy/scripts/{migrate,bluegreen,maintenance}.sh`, `deploy/idos-shell/vite.config.ts`, `docs/OPERATIONS.md`,
 `docs/SCALING.md`.
+CI: `scripts/db/schema-drift.sh` (§0.2) на каждый PR; итоговая сверка реестров cron (`schedule.json` = `vercel.json`).
 **Тесты:** прогон на стенде (копия прода): падение одного хоста — `reopen_empty` только его тайлов; рестарт одного
-web-контейнера во время хопа — хоп завершается; `migrate` отказывается от разрушающего diff.
-**Зависит от:** WP-7. **Параллельно с:** WP-8…WP-16.
+web-контейнера во время хопа — хоп завершается; `migrate` отказывается от разрушающего diff; дрейф схемы в CI ловится на
+синтетическом примере (индекс только в SQL).
+**Зависит от:** подготовка (compose, nginx, скрипты миграций и окна, CI дрейфа) — ни от чего; финал (4 хоста по тайлам,
+blue/green, сверка cron) — от WP-7. **Параллельно с:** волна 3 — WP-6, WP-7 (только `docker-compose.yml`, nginx, скрипты,
+`OPERATIONS.md`, `SCALING.md`); волна 5 — WP-10, WP-14 (клиент), WP-16.
 
 ### WP-18. Калибровка и заморозка правил (hex-world)
 **Цель.** Подтвердить числа до Rules v1.0. econ-sim (`scripts/econ/econ-sim.mjs`): сценарии `base500`, `lowpop60`,
 `altfarm`, `nostake_squad`, `gatepingpong`, `washtrade`, `pump`, `repairarb`, `kitarb`, `crash`, `soloserver`, `alliance`,
-`feeder`, `parking`; выход — M/D по тирам, медиана кита и CR, время собрать кит, нетто-зарплата, BP в сутки, распределение
-недельных S (для K и `ACCOUNT_WEEK_MAX`). Нагрузка: один хост, 7 тайлов, 125 клиентов, гарнизон T4 и ивент — тик p99
-≤ 10 мс, RSS за полный цикл. Повтор замеров на телефонах (WP-6) на финальном клиенте.
-**Файлы:** `scripts/econ/*`, `apps/game-server/src/sim/econ/*`, `scripts/load/*`, `docs/SCALING.md`; правки чисел — только в
-модулях WP-2.
-**Готово, когда:** коридоры HW §10.13 и калибровка GS §4.2 сходятся в допуске; `rules-digest` зафиксирован, sha опубликован
-в `/season/rules`.
+`feeder`, `parking`, `sparring`, `contestgrief` (бесплатные альты на насосе T2), `bribe` (уход вкладчика до и после T−21),
+`splitcap` (один человек на двух аккаунтах против `ACCOUNT_WEEK_MAX`); выход — M/D по тирам, медиана кита и CR, время
+собрать кит, нетто-зарплата, BP гильдии в сутки **по переноске** (ходки с ресурсом × ноша, не выдача сервера), доля
+доната в очках, распределение недельных S (для K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`). Нагрузка: один хост,
+7 тайлов, 125 клиентов, гарнизон T4 и ивент — тик p99 ≤ 10 мс, RSS за полный цикл; объём реплеев за сутки (HW §13).
+Повтор замеров на телефонах (WP-6) на финальном клиенте.
+**Файлы:** `scripts/econ/*`, `apps/game-server/src/sim/econ/*`, `scripts/load/*`, `docs/SCALING.md` (+ сводка из
+`docs/HEX_BENCH.md`); правки чисел — только в модулях WP-2.
+**Готово, когда:** коридоры HW §10.13 и калибровка GS §4.2 сходятся в допуске; доля доната в очках активной гильдии
+25–40 %; пример GS §9 пересчитан выходом econ-sim (формулы те же); решение Влада по диску реплеев; `rules-digest`
+зафиксирован, sha опубликован в `/season/rules`.
 **Зависит от:** WP-3, WP-7, WP-8, WP-10, WP-11.
 
 ### WP-19. Выкатка S1 (всё вместе)
@@ -334,30 +437,32 @@ web-контейнера во время хопа — хоп завершает�
 | WP-4 | WP-2 | hex-world |
 | WP-5 | WP-4 | hex-world |
 | WP-6 | WP-5 | hex-world (spike) |
-| WP-7 | WP-4, WP-5 | hex-world |
+| WP-7 | WP-4, WP-5, WP-14 (web: `feedSince`) | hex-world |
 | WP-8 | WP-7 | hex-world |
 | WP-9 | WP-7, WP-8 (моки — с WP-4) | hex-world |
-| WP-10 | WP-5, WP-7, WP-8 | hex-world |
-| WP-11 | WP-1, WP-2 (ноги — WP-8) | main → hex-world |
-| WP-12 | WP-2 (донат — WP-10) | main → hex-world |
-| WP-13 | WP-2 | main |
-| WP-14 | WP-13 (039); лента в рейде — WP-7 | main (web) + hex-world (клиент) |
-| WP-15 | WP-11 | hex-world |
-| WP-16 | WP-11, WP-13 | hex-world |
-| WP-17 | WP-7 | hex-world |
-| WP-18 | WP-3, WP-7, WP-8, WP-10, WP-11 | hex-world |
+| WP-10 | WP-5, WP-7, WP-8, WP-11, WP-12 | hex-world |
+| WP-11 | WP-1, WP-2, WP-13; `scoreHolders` — WP-12 (ноги — WP-8) | main → hex-world |
+| WP-12 | WP-2, WP-13 | main → hex-world |
+| WP-13 | WP-2; вливается после WP-3 | main |
+| WP-14 | WP-13 (039); клиент — WP-7, WP-9 | main (web) + hex-world (клиент) |
+| WP-15 | WP-11; Territory — WP-10 | hex-world |
+| WP-16 | WP-11, WP-12, WP-13 | hex-world |
+| WP-17 | подготовка — —; финал — WP-7 | hex-world |
+| WP-18 | WP-3, WP-7, WP-8, WP-10, WP-11, WP-12 | hex-world |
 | WP-19 | все | — |
 
-**Волны (в одной волне пакеты не пересекаются по файлам и идут в отдельных worktree):**
+**Волны.** В одной волне у каждого файла один владелец (§0.3), кроме реестров (§0.3: `schema.ts`, cron, `index.ts`,
+`item-defs.ts`, `invariants.ts` — только дописывание, конфликт текстовый). Порядок вливания внутри волны указан там, где
+второй пакет меняет файл владельца строкой вызова.
 
-| Волна | Пакеты | Замечание |
+| Волна | Пакеты | Владение и порядок |
 |---|---|---|
-| 0 | WP-1 ∥ WP-2 | WP-1 трогает `season.ts`, WP-2 — только новые файлы |
-| 1 | WP-3 ∥ WP-4 ∥ WP-13 | WP-3 после WP-1 (`raids.ts`); WP-4 и WP-13 в разных деревьях |
-| 2 | WP-5 ∥ WP-11 ∥ WP-12 ∥ WP-14 (web) | `item-defs.ts` у WP-5 — только дописывание; WP-11/12 — `lib/season`, `lib/guild`; `guild-panel.tsx` — только регистрация вкладок |
-| 3 | WP-6 ∥ WP-7 ∥ WP-17 (подготовка) | WP-7 владеет `match.ts`, `types.ts`, `schema.ts` в этой волне |
-| 4 | WP-8 ∥ WP-9 (на моках) ∥ WP-15 | WP-8 владеет `match.ts`, `protocol.ts`, `raids.ts`; WP-9 — только `apps/web/src/game/*` и `components/menu/*` |
-| 5 | WP-10 ∥ WP-16 ∥ WP-14 (клиент) ∥ WP-17 | WP-10 владеет `match.ts`, `schema.ts`, `raids.ts` |
+| 0 | WP-1 ∥ WP-2 | WP-1 — `season.ts`, `raids.ts`, `guild-panel.tsx`; WP-2 — только новые файлы и строки `index.ts` |
+| 1 | WP-3 ∥ WP-4 ∥ WP-13 | WP-3 владеет `match.ts`, `raids.ts`, `ledger.ts`, `daily.ts`; WP-13 вливается после WP-3 (строки вызова в них), владеет `merge.ts`, `battle-room.ts`; WP-4 — только `map/hex/*` |
+| 2 | WP-5 ∥ WP-12 → WP-11 ∥ WP-14 (web) | WP-5 — `map/*`; WP-12 — `lib/guild/*` (кроме `chat.ts`), `merge.ts`, sim пайка, `guild-panel.tsx`; WP-11 — `lib/season/*`, строка в `raids.ts`, вливается после WP-12 (`scoreHolders`); WP-14 — `lib/chat/*`, `lib/guild/chat.ts`, `lib/world/events.ts`, `guild-panel.tsx` не трогает |
+| 3 | WP-6 ∥ WP-7 ∥ WP-17 (подготовка) | WP-7 владеет `match.ts`, `types.ts`, `schema.ts`, `extraction.ts`, `daily.ts`, контрактом `assignment`; WP-6 пишет `docs/HEX_BENCH.md`; WP-17 — compose, nginx, скрипты, `OPERATIONS.md`, `SCALING.md` |
+| 4 | WP-8 ∥ WP-9 (на моках) ∥ WP-15 | WP-8 — `match.ts`, `protocol.ts`, `schema.ts`, `types.ts`, `raids.ts`, `extraction.ts`, `battle-room.ts`, `lib/lobby/join.ts`; WP-9 — `game/*`, `components/menu/{world-panel,server-picker,hex-map,world-card,play-controller}.tsx`, `lib/lobby/{panels,use-world,play-state}.ts`, `hud.tsx`, `battle-screen.tsx`; WP-15 — `components/menu/panels/{leaderboards-panel,guild-contribution-tab}.tsx`, `guild-panel.tsx`, `app/season/*`, `daily.ts` |
+| 5 | WP-10 ∥ WP-16 ∥ WP-14 (клиент) ∥ WP-17 | WP-10 — `match.ts`, `schema.ts`, `raids.ts`, `hop.ts`, `event-runner.ts`, `event-pills.ts`, `guild-base-tab.tsx`, `lib/guild/donate.ts`; WP-16 — `lib/season/{final,payout,review}.ts`, `lib/prizes/*`, админка сезона; WP-14 — `feed-ticker.ts`, `feed-relay.ts`, `guild-panel.tsx`; WP-17 — infra |
 | 6 | WP-18 → WP-19 | последовательно |
 
 Тяжёлых задач одновременно — не больше двух (правило ночного плана 05.10; рендер-воркеров Chromium ≤ 4 на Mac 18 ГБ).
@@ -368,7 +473,9 @@ web-контейнера во время хопа — хоп завершает�
 1. **WP-1:** psql `032` → деплой web. Оболочка не меняется.
 2. **WP-3:** psql `033` → деплой web → game server **через минуту после вайпа** (правило `OPERATIONS.md`). Оболочка не
    меняется; подпись `Worn` и ремонт в UI придут со сборкой №1.
-3. **WP-13, WP-11, WP-12 (web-части):** psql `037`–`039` → деплой web. Доска v1 работает в предсезон на реальных данных.
+3. **WP-13, WP-12, WP-11:** psql `039`, `038`, `037` → деплой web; паёк WP-12 в симуляции — game server через минуту после
+   вайпа (схема не меняется). Доска v1 и база (без доната) работают в предсезон на реальных данных. Страница privacy
+   (WP-13) — до включения `session_marks`.
 4. **WP-14 (web):** psql `040` → деплой web; старая оболочка продолжает ходить в `/api/guild/chat` (обёртка).
 
 ### Фаза B — ломающий релиз «мир из гексов»
@@ -404,7 +511,10 @@ web-контейнера во время хопа — хоп завершает�
 | `drizzle-kit push --force` по живым таблицам | низкая, ущерб высокий | миграции через psql до деплоя; `migrate` без `--force` |
 | Числа экономики и очков не сойдутся | средняя | econ-sim сценарии, публичный changelog, `base_cost_scale` до старта в обе стороны |
 | Конфликты параллельных веток | средняя | номера миграций заранее, владельцы горячих файлов по волнам (§0.3) |
-| Юридический риск платного пропуска с призом | неизвестна | открытый вопрос в `knowledge/Бизнес/Открытые вопросы.md` |
+| Юридический риск платного пропуска с призом | неизвестна | блок Official Season Rules (GS §7.6) — текст Влада/юриста до старта S1; без него первая выплата не уходит |
+| Диск под реплеи (оценка 100–270 ГБ за 60 дней при 80 ГБ) | высокая при полном сервере | замер WP-18; том под реплеи или короче хранение — Влад; до решения — аварийная очистка незакреплённых (HW §13) |
+| Подкуп вкладчика соперника уйти до T−21 | низкая | после T−21 уход счёт не меняет (GS M-4); до T−21 — остаточный риск, у гильдии 3 недели на ответ |
+| Калибровка базы и очков доната по переноске не сойдётся | средняя | `base_cost_scale` и `DONATE_PTS_PER_BP` до старта двигаются в обе стороны по econ-sim (WP-18) |
 | Приватность хэшей сети и устройства | низкая | только HMAC, 120 дней, решение Влада |
 | Сроки: S1 = 100 дней от запуска гексов | — | предсезон продолжается на Steppe; пропуск переносится |
 
@@ -453,12 +563,12 @@ web-контейнера во время хопа — хоп завершает�
 31. Предсезон `s0`; S1 = 100 дней от запуска гексов; пропуск переходит в S1 (да). GS §1
 32. Мест строго 20 + 4 рекрута, уровень базы мест не даёт (да). GS §5.1
 33. Список права на приз Z-1…Z-9 — сужает «каждому verified» (да). GS §7.1
-34. Доля в призе — с даты пропуска; пропуск продаётся до конца сезона (да). GS Z-1
+34. Доля в призе — с даты пропуска; пропуск продаётся до конца сезона, с T−28 — с предупреждением «доли в этом сезоне не будет» (да). GS Z-1
 35. Деление внутри гильдии по вкладу получателей, потолок max(25 %, 1/n), остаток — в фонд S2 публичной строкой (да); вариант Б — по всем держателям права. GS §7.3
 36. Очки PvP и босса — только если убийца эвакуировался (да). GS P-6, P-7
 37. Эвакуация на бесплатном ките — ×0,5 очков (да). GS P-3
 38. Домашний сервер гильдии: ресурсы в очки только с него, смена раз в 14 дней (да). GS §5.6
-39. Излом K = 12 000, 10 лучших недель из 15, потолок аккаунта 3 000 в неделю (да; уточнит econ-sim). GS §3
+39. Излом K = 8 000, 10 лучших недель из 15, потолок аккаунта 3 000 в неделю (да; уточнит econ-sim). GS §3
 40. Персонал без очков и призов, выходит из гильдий до старта (да). GS §5.8
 41. Топ-5 вклада гильдии публично, весь список — участникам (да). GS §6.1
 42. Territory — только престиж (да). GS §6.7
@@ -476,3 +586,22 @@ web-контейнера во время хопа — хоп завершает�
 51. Ссылки и адреса кошельков в Global запрещены (да). HW §11.3
 52. Авто-реакция на жалобы — скрытие до проверки; mute только при доверенных жалобщиках (да). HW §11.5
 53. Роль `mod` — во второй фазе (да). HW §11.5
+
+**Добавлено проверкой полноты (14.10)**
+
+54. Донат даёт 3 очка за BP (`DONATE_PTS_PER_BP`), иначе ресурсы — ~10 % очков и петля «вынес → задонатил → очки» ничего
+    не решает (да). GS §2.1
+55. Уровни базы 4–8 дешевле: всего 6 000 / 11 000 / 17 000 / 24 000 / 34 000 BP (L2 1 500 и L3 3 000 — числа Влада);
+    калибровка по переноске, прежняя была недостижима (да). GS §4.2
+56. Паёк с L1 (нужна только нефть-топливо), а не с L2 (да). GS B-4
+57. После блокировки состава (T−21) уход не забирает очки из счёта гильдии, уходящий теряет только свою долю — она идёт в
+    фонд S2 (да; закрывает подкуп «уйди и обрушь счёт»). GS M-4, §7.3
+58. Насос и вентили останавливает только держатель уровня ≥ 5 со ставкой (`OIL.CONTEST_MIN`) (да). HW §9.5
+59. Детектор договорного спора A-15 `SPARRING`; подтверждён — ×0,5 (да). GS §8.3
+60. Прямо связанные аккаунты — один потолок `ACCOUNT_WEEK_MAX` и один бонус P-8 (да). GS P-11
+61. W лежит на вайпе, хоп завис в `reserved` — void, а не MIA (да). HW §7.6
+62. **Порядок работ:** чистка старой экономики (WP-3) раньше гексов как совместимый релиз — отступление от порядка 14.10
+    «чистка в конце» (да); вариант — WP-3 в волне 5. Plan WP-3
+63. **Деньги:** диск под реплеи — отдельный том по замеру WP-18 или хранение незакреплённых короче 60 дней. HW §13
+64. **Юрист:** текст Official Season Rules (возраст, страны, санкционная проверка, налоги) до старта S1. GS §7.6
+65. Публикация выплат — тег, ник, %, сумма; подписи транзакций — отдельным списком без привязки к нику (да). GS §7.5
