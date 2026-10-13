@@ -19,6 +19,7 @@ import { createMapOverlaySystem } from "./fullmap";
 import { createIntroSystem } from "./intro";
 import { createPartySystem } from "./party";
 import { createQuestMarksSystem } from "./quest-marks";
+import { createCommsSystem } from "./comms-system";
 import { SoundVizSystem } from "./sound-viz";
 import { createWorldEventsSystem } from "./world-events";
 import { createWildlifeSystem } from "./world-fx-wildlife";
@@ -56,6 +57,8 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   () => createPartySystem(),
   // First raid: red quest markers over the target / at the screen edge, the quest marks of the maps.
   () => createQuestMarksSystem(),
+  // Party pings (pin / edge arrow), emote bubbles over heads and the ping / emote wheel.
+  () => createCommsSystem(),
   // Drop-in title card (zone, time, weather, extract countdown) + intro zoom, screen layer.
   () => createIntroSystem(),
   // Extraction letterbox / stamp / auto-sell total and the death cam, screen layer.

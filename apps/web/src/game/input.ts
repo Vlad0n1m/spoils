@@ -5,7 +5,9 @@
  *
  * Bindings: WASD/arrows move, Shift walk (quiet), Space roll, LMB fire, wheel / 1 / 2 weapon,
  * 3 / 4 heal, G / 5 throw a grenade (Weapons v2), R reload, F interact/search, Tab inventory,
- * T take all, M full map, Esc close.
+ * T take all, M full map, Esc close. Party pings (comms.ts): a middle click or a tap of Q pings where
+ * the cursor is; holding either opens the ping wheel, holding V the emote wheel: move the mouse
+ * toward an entry and let go (let go in the middle = cancel, Esc too).
  *
  * Phones (touch-controls.ts): an analog move stick (part deflection = quiet walk), an aim stick
  * that only aims, and buttons that go through press(). Aiming is assisted and firing automatic
@@ -18,7 +20,8 @@
  * DOM access goes through InputEnv so the controller runs under node:test with fakes.
  */
 
-import { ROLL, type HealKind } from "@extract/shared";
+import { ROLL, type EmoteId, type HealKind, type PingKind } from "@extract/shared";
+import { WHEEL_HOLD_MS, wheelOptions, wheelPick, type WheelMode } from "./comms";
 
 export interface InputActions {
   /** F: pick up / open the container or corpse in front of the player. */
@@ -46,10 +49,40 @@ export interface InputActions {
    * the keyboard path never calls this.
    */
   toggleFullMap?(): void;
+  /**
+   * Party ping (comms.ts). `kind` null = a quick ping (the renderer snaps it to what is there).
+   * `sx`/`sy`: the canvas point it marks (where the wheel was opened / the cursor); absent on a
+   * phone: the renderer uses the aim reticle.
+   */
+  ping?(kind: PingKind | null, sx?: number, sy?: number): void;
+  /** Emote bubble over the head (comms.ts). */
+  emote?(e: EmoteId): void;
+}
+
+/** The ping / emote wheel while open: its origin (canvas px), mode and highlighted entry (-1 = none). */
+export interface CommsWheelState {
+  mode: WheelMode;
+  ox: number;
+  oy: number;
+  pick: number;
+  /** Opened from the touch ping button (drawn mid-screen, picked by the finger's drag). */
+  touch: boolean;
+}
+
+interface CommsHold {
+  src: "mmb" | "key" | "touch";
+  code: string;
+  mode: WheelMode;
+  ox: number;
+  oy: number;
+  /** Touch: the finger's offset from where it pressed. */
+  dx: number;
+  dy: number;
+  at: number;
 }
 
 /** Touch buttons (touch-controls.ts), dispatched by InputController.press(). */
-export type TouchAction = "roll" | "interact" | "reload" | "swap" | "bandage" | "medkit" | "grenade" | "inventory" | "map";
+export type TouchAction = "roll" | "interact" | "reload" | "swap" | "bandage" | "medkit" | "grenade" | "inventory" | "map" | "ping";
 
 /** The held aim stick resolved (auto-fire.ts AimAssist): the aim to send and the auto-fire trigger. */
 export interface TouchAim {
@@ -146,6 +179,8 @@ export class InputController {
   private touchSticks = false;
   /** Weapons v2: the touch grenade button is being dragged (aim preview), null otherwise. */
   private grenadeDrag: GrenadeAim | null = null;
+  /** Middle mouse / Q / V / the touch ping button held (comms.ts wheel). */
+  private comms: CommsHold | null = null;
   private attached = false;
   private readonly env: InputEnv;
 
@@ -174,6 +209,8 @@ export class InputController {
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
     this.canvas.addEventListener("contextmenu", this.onContextMenu);
+    // Middle button: no autoscroll / paste (it pings instead).
+    this.canvas.addEventListener("mousedown", this.onMouseDown);
   }
 
   detach() {
@@ -190,6 +227,7 @@ export class InputController {
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     this.canvas.removeEventListener("wheel", this.onWheel);
     this.canvas.removeEventListener("contextmenu", this.onContextMenu);
+    this.canvas.removeEventListener("mousedown", this.onMouseDown);
     this.releaseAll();
   }
 
@@ -354,7 +392,72 @@ export class InputController {
         if (a.toggleMap) a.toggleMap();
         else a.toggleFullMap?.();
         return;
+      case "ping":
+        a.ping?.(null);
+        return;
     }
+  }
+
+  // ------------------------------------------------------------------ pings and emotes (comms.ts)
+
+  /** The wheel while it is open (held past WHEEL_HOLD_MS, or V / the touch wheel at once), else null. */
+  get wheel(): CommsWheelState | null {
+    const c = this.comms;
+    if (!c || !this.wheelOpen(c)) return null;
+    const off = this.commsOffset(c);
+    return { mode: c.mode, ox: c.ox, oy: c.oy, pick: wheelPick(off.dx, off.dy, wheelOptions(c.mode).length), touch: c.src === "touch" };
+  }
+
+  /** Touch ping button held long: the wheel with every ping and emote opens mid-screen. */
+  touchWheelStart(): void {
+    if (!this.actions.ping && !this.actions.emote) return;
+    this.comms = { src: "touch", code: "", mode: "all", ox: 0, oy: 0, dx: 0, dy: 0, at: -Infinity };
+  }
+
+  /** The finger's offset from where it pressed the ping button. */
+  touchWheelMove(dx: number, dy: number): void {
+    const c = this.comms;
+    if (!c || c.src !== "touch" || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    c.dx = dx;
+    c.dy = dy;
+  }
+
+  /** The finger lifted (pick the entry it points at) or the pointer was cancelled. */
+  touchWheelEnd(cancel = false): void {
+    if (this.comms?.src === "touch") this.releaseComms(cancel);
+  }
+
+  private wheelOpen(c: CommsHold): boolean {
+    return c.src === "touch" || c.mode === "emote" || this.env.now() - c.at >= WHEEL_HOLD_MS;
+  }
+
+  private commsOffset(c: CommsHold): { dx: number; dy: number } {
+    return c.src === "touch" ? { dx: c.dx, dy: c.dy } : { dx: this.mouseX - c.ox, dy: this.mouseY - c.oy };
+  }
+
+  private holdComms(src: "mmb" | "key", code: string, mode: WheelMode): void {
+    if (this.comms || this.fireBlocked) return;
+    if (mode === "emote" ? !this.actions.emote : !this.actions.ping) return;
+    this.comms = { src, code, mode, ox: this.mouseX, oy: this.mouseY, dx: 0, dy: 0, at: this.env.now() };
+  }
+
+  /** Released: a short hold is a quick ping at the origin; an open wheel sends the picked entry. */
+  private releaseComms(cancel: boolean): void {
+    const c = this.comms;
+    this.comms = null;
+    if (!c || cancel) return;
+    const touch = c.src === "touch";
+    if (!this.wheelOpen(c)) {
+      if (c.mode === "ping") this.actions.ping?.(null, c.ox, c.oy);
+      return;
+    }
+    const opts = wheelOptions(c.mode);
+    const off = this.commsOffset(c);
+    const o = opts[wheelPick(off.dx, off.dy, opts.length)];
+    if (!o) return;
+    if (o.t === "emote") this.actions.emote?.(o.e);
+    else if (touch) this.actions.ping?.(o.k);
+    else this.actions.ping?.(o.k, c.ox, c.oy);
   }
 
   /** Touch grenade button dragged: the aim preview the renderer draws (null = released / cancelled). */
@@ -417,6 +520,7 @@ export class InputController {
     this.fireLatched = false;
     this.rollSamplesLeft = 0;
     this.grenadeDrag = null;
+    this.comms = null;
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -434,6 +538,12 @@ export class InputController {
     }
     if (WALK_KEYS.has(e.code)) {
       this.keys.add(e.code);
+      return;
+    }
+    // Esc first closes an open wheel (the panel behind it stays).
+    if (e.code === "Escape" && this.comms) {
+      this.comms = null;
+      e.preventDefault();
       return;
     }
     if (e.repeat) {
@@ -464,6 +574,14 @@ export class InputController {
       case "Escape":
         this.actions.closePanel?.();
         return;
+      case "KeyQ":
+        if (!this.actions.ping) return;
+        this.holdComms("key", e.code, "ping");
+        break;
+      case "KeyV":
+        if (!this.actions.emote) return;
+        this.holdComms("key", e.code, "emote");
+        break;
       case "KeyR":
         this.actions.reload();
         break;
@@ -496,6 +614,7 @@ export class InputController {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keys.delete(e.code);
+    if (this.comms?.src === "key" && this.comms.code === e.code) this.releaseComms(false);
   };
 
   private onBlur = () => {
@@ -529,6 +648,11 @@ export class InputController {
     }
     // Shift+click starts a text/link selection in some browsers; walking while shooting is normal.
     if (e.shiftKey) e.preventDefault();
+    if (e.button === 1) {
+      e.preventDefault();
+      this.holdComms("mmb", "", "ping");
+      return;
+    }
     if (e.button !== 0 || this.fireBlocked) return;
     this.fireHeld = true;
     this.fireLatched = true;
@@ -536,6 +660,10 @@ export class InputController {
 
   private onPointerUp = (e: PointerEvent) => {
     if (this.isStickFinger(e)) return;
+    if (this.comms?.src === "mmb" && (e.button === 1 || e.type === "pointercancel")) {
+      this.releaseComms(e.type === "pointercancel");
+      return;
+    }
     if (e.button !== 0 && e.type !== "pointercancel") return;
     this.fireHeld = false;
   };
@@ -546,6 +674,10 @@ export class InputController {
     if (Math.abs(e.deltaY) < 1 || now - this.lastWheelAt < WHEEL_COOLDOWN_MS) return;
     this.lastWheelAt = now;
     this.actions.toggleSlot();
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (e.button === 1) e.preventDefault();
   };
 
   private onContextMenu = (e: Event) => {

@@ -124,6 +124,7 @@ import { PathPlanner } from "./planner.js";
 import { WorldEvents, type WorldEventsOverride } from "./world-events.js";
 import { Objectives } from "./objectives.js";
 import { FirstRaid } from "./first-raid.js";
+import { requestEmote, requestPing, type CommsRefusal } from "./comms.js";
 
 // ---------------------------------------------------------------- map boot (WP-M2 owns this section)
 
@@ -951,6 +952,16 @@ export class Match {
     // No room: say so, with the item, so the client can show "Bag full — no room for <name>".
     this.invErr(rt, "full", undefined, g.item.def);
     return false;
+  }
+
+  /** C2S.MARK: a party ping (comms.ts: alive, rate limit, map clamp). */
+  ping(id: string, kind: unknown, x: unknown, y: unknown): true | CommsRefusal {
+    return this.ended ? "dead" : requestPing(this, this.runtimes.get(id), kind, x, y);
+  }
+
+  /** C2S.EMOTE: a preset bubble over the head (comms.ts: alive, cooldown). */
+  emote(id: string, e: unknown): true | CommsRefusal {
+    return this.ended ? "dead" : requestEmote(this, this.runtimes.get(id), e);
   }
 
   reload(id: string): boolean {

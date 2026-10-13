@@ -12,6 +12,8 @@ import type { HitRing } from "./recap.js";
 import type {
   BoomMsg,
   BossEvMsg,
+  EmoteEvMsg,
+  PingEvMsg,
   DeathRecap,
   ObjMsg,
   XpMsg,
@@ -326,6 +328,10 @@ export type MatchEvent =
   | { type: "wev"; ev: ReplayWorldEv; n: number; x: number; y: number; r: number; zone: string }
   /** WORLD v6 combat signals for one listener (world-events.ts already quantized them): [sector, band]…. */
   | { type: "fight"; to: number; msg: number[] }
+  /** A party ping by roster `src` (comms.ts): the pinger and its party mates only (audience.ts). */
+  | { type: "ping"; src: number; msg: PingEvMsg }
+  /** An emote by roster `src` (comms.ts): itself, those who see it, its party mates (audience.ts). */
+  | { type: "emote"; src: number; msg: EmoteEvMsg }
   | { type: "ended"; report: MatchEndReport; summary: MatchSummaryMsg };
 
 /** Accepted loadouts by userId (legacy roster mode; world entries come through addHuman). */

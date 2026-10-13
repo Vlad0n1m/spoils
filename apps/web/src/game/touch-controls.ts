@@ -4,7 +4,8 @@
  * near its line, firing automatic while the aim is on one: auto-fire.ts; no fire button: the right
  * thumb is on the stick, and a button would need a third finger), and round icon buttons in two
  * groups: the combat cluster around the aim stick (roll, use = search / pick up, reload, grenade —
- * Weapons v2: tap throws ahead, a drag off the button aims the throw and sets its range — and weapon
+ * Weapons v2: tap throws ahead, a drag off the button aims the throw and sets its range — the party
+ * ping: tap = quick ping at the reticle, hold or drag = the ping / emote wheel, comms.ts — and weapon
  * swap) and the utility row under the minimap (bandage, medkit, inventory). Bandage, medkit and grenade show the
  * item's own sprite with a count badge (dimmed at 0). Roll and grenade have a cooldown: while it
  * runs the button is dimmed, ignores taps and its rim fills like a clock (cooldownSweep).
@@ -35,6 +36,7 @@ export { STICK_RADIUS, stickRest, thumbZone };
 import { zoneToastY } from "./fullmap";
 import { bossBarY } from "./boss-hud";
 import { touchIconSvg } from "./touch-icons";
+import { WHEEL_HOLD_MS } from "./comms";
 
 /** Stick knob diameter (CSS px). */
 export const STICK_KNOB = 40;
@@ -59,6 +61,12 @@ export { shouldUseTouch } from "./touch-mode";
 export const GRENADE_DRAG_FROM = 16;
 export const GRENADE_DRAG_SPAN = 110;
 export const GRENADE_DRAG_MIN_SPAN = 20;
+/**
+ * Ping button: held this long (or dragged PING_DRAG_OPEN_PX off the button) it opens the wheel
+ * (comms.ts WHEEL_HOLD_MS); a shorter tap is a quick ping.
+ */
+export const PING_DRAG_OPEN_PX = 18;
+
 /** The finger stops this short of the screen edge (bezel, rounded corners). */
 export const GRENADE_DRAG_EDGE_PX = 6;
 
@@ -120,7 +128,7 @@ export interface HudArea extends Rect {
 export type TouchButtonId = TouchAction;
 
 /** Inline SVG glyph of a button (touch-icons.ts). */
-export type TouchIconId = "roll" | "use" | "reload" | "swap" | "grenade" | "bandage" | "medkit" | "bag" | "map";
+export type TouchIconId = "roll" | "use" | "reload" | "swap" | "grenade" | "bandage" | "medkit" | "bag" | "map" | "ping";
 
 export interface TouchButtonSpec {
   id: TouchButtonId;
@@ -155,6 +163,8 @@ export const TOUCH_BUTTONS: readonly TouchButtonSpec[] = [
   { id: "interact", group: "cluster", angle: 180, size: 52, icon: "use", aria: "Search / pick up" },
   { id: "reload", group: "cluster", angle: 270, size: 48, icon: "reload", aria: "Reload" },
   { id: "grenade", group: "cluster", angle: 200, size: 48, icon: "grenade", sprite: "/sprites/grenade.png", aria: "Throw grenade (drag to aim)" },
+  // Party ping: placed last and smallest, on the outer arc of the cluster (above roll / grenade).
+  { id: "ping", group: "cluster", angle: 250, size: 44, icon: "ping", aria: "Ping (hold for pings and emotes)" },
   { id: "bandage", group: "top", size: 44, icon: "bandage", sprite: "/sprites/bandage.png", aria: "Bandage" },
   { id: "medkit", group: "top", size: 44, icon: "medkit", sprite: "/sprites/medkit.png", aria: "Medkit" },
   { id: "inventory", group: "top", size: 44, icon: "bag", aria: "Inventory" },
@@ -656,6 +666,7 @@ export class TouchControls {
     this.releaseStick(this.move, () => this.input.setTouchMove(null));
     this.releaseStick(this.aim, () => this.input.setTouchAim(null));
     this.input.setGrenadeAim(null);
+    this.input.touchWheelEnd(true);
   };
 
   /**
@@ -932,6 +943,10 @@ export class TouchControls {
       this.bindGrenadeButton(b, disc);
       return { el: b, disc, badge, rim };
     }
+    if (spec.id === "ping") {
+      this.bindPingButton(b, disc);
+      return { el: b, disc, badge, rim };
+    }
     b.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -950,6 +965,68 @@ export class TouchControls {
     b.addEventListener("pointercancel", up);
     b.addEventListener("pointerleave", up);
     return { el: b, disc, badge, rim };
+  }
+
+  /**
+   * Ping button (comms.ts): a tap pings where the reticle is; held WHEEL_HOLD_MS or dragged off the
+   * button it opens the wheel of pings and emotes (drawn mid-screen), and the drag's direction picks
+   * the entry on release (release near the button = cancel). A cancelled pointer sends nothing.
+   */
+  private bindPingButton(b: HTMLDivElement, disc: HTMLDivElement): void {
+    let pid: number | null = null;
+    let ox = 0;
+    let oy = 0;
+    let open = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const lit = (on: boolean) => {
+      disc.style.background = on ? BTN_BG_LIT : BTN_BG;
+      disc.style.color = on ? "#000" : "#fff";
+    };
+    const openWheel = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (open || pid === null) return;
+      open = true;
+      this.input.touchWheelStart();
+    };
+    b.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (pid !== null) return;
+      pid = e.pointerId;
+      try {
+        b.setPointerCapture(e.pointerId);
+      } catch {
+        /* synthetic pointer */
+      }
+      ox = e.clientX;
+      oy = e.clientY;
+      open = false;
+      lit(true);
+      this.onPress?.(e.timeStamp);
+      timer = setTimeout(openWheel, WHEEL_HOLD_MS);
+    });
+    b.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== pid) return;
+      const dx = e.clientX - ox;
+      const dy = e.clientY - oy;
+      if (!open && Math.hypot(dx, dy) >= PING_DRAG_OPEN_PX) openWheel();
+      if (open) this.input.touchWheelMove(dx, dy);
+    });
+    const finish = (e: PointerEvent, cancel: boolean) => {
+      if (e.pointerId !== pid) return;
+      pid = null;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      lit(false);
+      const wasOpen = open;
+      open = false;
+      if (wasOpen) this.input.touchWheelEnd(cancel);
+      else if (!cancel) this.input.press("ping");
+    };
+    b.addEventListener("pointerup", (e) => finish(e, false));
+    b.addEventListener("pointercancel", (e) => finish(e, true));
+    b.addEventListener("lostpointercapture", (e) => finish(e, true));
   }
 
   /**

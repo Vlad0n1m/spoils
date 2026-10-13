@@ -22,6 +22,9 @@
  *   aim-stick line at the effective aim distance (screen layer, above the fog).
  * - Party (party.ts): S2C.PARTY feeds a PartyTracker; its smoothed mates go to the minimap, and to
  *   the systems through GameContext.partyMates (world markers, the full map).
+ * - Pings and emotes (comms.ts): EventsMsg.pings / .emotes feed a CommsStore (minimap dots, and
+ *   comms-system.ts through GameContext.comms); the input's wheel goes out as GameContext.commsWheel.
+ *   sendPing / sendEmote pre-check the server's limits and send C2S.MARK / C2S.EMOTE.
  *
  * - Death replay (killcam.ts): every frame the renderer records what it drew (camera, fog eye,
  *   player sprites, effects) into a bounded ring; after the death it can replay the last seconds
@@ -39,6 +42,7 @@ import {
   ACT,
   ARMOR,
   C2S,
+  COMMS,
   GRENADE,
   GRENADE_DEF,
   HEAL,
@@ -59,12 +63,14 @@ import {
   getCollisionIndex,
   legacyMapData,
   sampleEnv,
+  takeRate,
   type BattleState,
   type BushIndex,
   type CollisionIndex,
   type Corpse,
   type EnvConfig,
   type EnvSample,
+  type EmoteId,
   type EventsMsg,
   type Extract,
   type GroundItem,
@@ -74,6 +80,7 @@ import {
   type KillMsg,
   type MapData,
   type MapId,
+  type PingKind,
   type Player,
   type SelfState,
   type ShotMsg,
@@ -95,11 +102,13 @@ import { GRENADE_TAP_FRAC, grenadeFracFor } from "./grenades";
 import { PerfOverlay, TouchControls, hudReservedRects, shouldUseTouch } from "./touch-controls";
 import { setHudCommands } from "./hud-commands";
 import { TouchCrosshair, releaseCanvasCursor, setCanvasCrosshair, touchAimLean, touchCrosshairDistance } from "./crosshair";
-import { Minimap, type MinimapExtract } from "./minimap";
+import { Minimap, type MinimapExtract, type MinimapPing } from "./minimap";
 import { safeInsets } from "./safe-area";
 import { PartyTracker, type PartyMateView } from "./party";
 import { AimAssist, isPartyMate, type AimAssistCandidate } from "./auto-fire";
 import { canStartHeal, decayFactor, inputCancelsHeal, moveFnFor, Predictor, readServerMove, ViewClock } from "./prediction";
+import { CommsStore, SNAP_PX, SNAP_PX_TOUCH, pingColor, snapPing, type SnapCandidate, type WheelView } from "./comms";
+import { playUi } from "./audio/ui-sounds";
 import { DelayQueue, shotCentre } from "./shots";
 import type { CameraView, GameContext, GameLayers, GameSystem, SystemCommand } from "./systems";
 import { SYSTEM_FACTORIES } from "./systems-registry";
@@ -293,6 +302,16 @@ export class GameRenderer implements GameRendererApi {
   private partyNow: readonly PartyMateView[] = [];
   /** Every players-map id that has been a party mate this raid (phone auto-fire never targets them). */
   private readonly mateIds = new Set<string>();
+  /** Party pings and emote bubbles (comms.ts), fed from EventsMsg. */
+  private readonly comms = new CommsStore();
+  /** Own pings / last emote sent (performance.now()): the server's limits, checked before sending. */
+  private readonly pingTimes: number[] = [];
+  private emoteAt = -Infinity;
+  /** Phones: where the aim reticle sits (canvas px), the spot a quick ping marks. */
+  private touchAimScreen: { x: number; y: number } | null = null;
+  /** This player's extracts (world px), for the "Extract" ping. */
+  private myExtracts: Array<{ x: number; y: number }> = [];
+  private readonly wheelView: WheelView = { mode: "ping", x: 0, y: 0, pick: -1 };
 
   // Netcode
   private predictor: Predictor | null = null;
@@ -500,6 +519,8 @@ export class GameRenderer implements GameRendererApi {
       toggleMap: this.opts.panelActions?.toggleMap ? () => this.opts.panelActions?.toggleMap?.() : undefined,
       toggleFullMap: () => this.systemCommand("toggleMap"),
       throwGrenade: (aim) => this.throwGrenade(aim),
+      ping: (kind, sx, sy) => this.sendMark(kind, sx, sy),
+      emote: (e) => this.sendEmote(e),
     });
     this.input.attach();
 
@@ -709,6 +730,73 @@ export class GameRenderer implements GameRendererApi {
     if (!Number.isFinite(angle) || !this.sendIntent(C2S.THROW, msg)) return;
     this.nextThrowAt = now + GRENADE.COOLDOWN_MS;
     getGameAudio()?.localThrow();
+  }
+
+  /**
+   * C2S.MARK (comms.ts): a party ping at canvas point sx / sy (the cursor, or where the wheel was
+   * opened); on a phone at the aim reticle. A quick ping (kind null) snaps to the enemy / loot there.
+   * Pre-checked against COMMS.PING_MAX per window (a little wider than the server's, clocks differ).
+   */
+  private sendMark(kind: PingKind | null, sx?: number, sy?: number) {
+    const self = this.selfRender;
+    if (!self || !this.canAct() || this.zoom <= 0) return;
+    let px = sx;
+    let py = sy;
+    if (px === undefined || py === undefined) {
+      const r = this.touchAimScreen;
+      px = r ? r.x : this.screenW / 2 + Math.cos(this.aim) * 160;
+      py = r ? r.y : this.screenH / 2 + Math.sin(this.aim) * 160;
+    }
+    const point = { x: this.camX + (px - this.screenW / 2) / this.zoom, y: this.camY + (py - this.screenH / 2) / this.zoom };
+    const t = snapPing(kind, point, self, this.snapCandidates(), this.myExtracts, this.touch ? SNAP_PX_TOUCH : SNAP_PX);
+    if (!takeRate(this.pingTimes, performance.now(), COMMS.PING_MAX, COMMS.PING_WINDOW_MS + 150)) {
+      playUi("error");
+      return;
+    }
+    this.sendIntent(C2S.MARK, t);
+  }
+
+  /** C2S.EMOTE (comms.ts), at most one per COMMS.EMOTE_COOLDOWN_MS. */
+  private sendEmote(e: EmoteId) {
+    const now = performance.now();
+    if (!this.canAct()) return;
+    if (now - this.emoteAt < COMMS.EMOTE_COOLDOWN_MS + 100) {
+      playUi("error");
+      return;
+    }
+    if (this.sendIntent(C2S.EMOTE, { e })) this.emoteAt = now;
+  }
+
+  /** What a ping may snap to: enemies drawn now (never a mate), ground items, bodies, containers. */
+  private snapCandidates(): SnapCandidate[] {
+    const out: SnapCandidate[] = [];
+    for (const [id, e] of this.players) {
+      if (id === this.selfId || e.removing || !e.state.alive || e.view.alpha < 0.5) continue;
+      if (isPartyMate(id, e.view.x, e.view.y, e.state.role ?? 0, this.mateIds, this.partyNow)) continue;
+      out.push({ x: e.view.x, y: e.view.y, kind: "enemy" });
+    }
+    for (const it of this.items.values()) if (!it.removing) out.push({ x: it.state.x, y: it.state.y, kind: "loot" });
+    for (const c of this.corpses.values()) if (!c.removing && !c.state.empty) out.push({ x: c.state.x, y: c.state.y, kind: "loot" });
+    for (const c of this.mapData?.containers ?? []) out.push({ x: c.x, y: c.y, kind: "loot" });
+    return out;
+  }
+
+  /** Pings for the minimap, in the pinger's colour. */
+  private minimapPings(now: number): MinimapPing[] {
+    const me = this.selfKey();
+    return this.comms.pings(now).map((p) => ({ x: p.x, y: p.y, color: pingColor(p.by, me, this.partyNow) }));
+  }
+
+  /** The input's wheel as the drawing system needs it (desktop: at its origin; phones: mid-screen). */
+  private commsWheel(): WheelView | null {
+    const w = this.input?.wheel;
+    if (!w || !this.canAct()) return null;
+    const v = this.wheelView;
+    v.mode = w.mode;
+    v.pick = w.pick;
+    v.x = w.touch ? this.screenW / 2 : w.ox;
+    v.y = w.touch ? this.screenH / 2 : w.oy;
+    return v;
   }
 
   /**
@@ -1069,6 +1157,7 @@ export class GameRenderer implements GameRendererApi {
 
   private onEvents(ev: EventsMsg) {
     if (!ev || typeof ev !== "object") return;
+    this.comms.ingest(ev, performance.now());
     if (Array.isArray(ev.shots)) for (const m of ev.shots) this.onShot(m);
     if (Array.isArray(ev.hits)) for (const m of ev.hits) this.onHit(m);
     if (Array.isArray(ev.kills)) for (const m of ev.kills) this.onKill(m);
@@ -1327,6 +1416,8 @@ export class GameRenderer implements GameRendererApi {
       },
       partyMates: () => this.partyNow,
       grenadeAim: () => this.input?.grenadeAim ?? null,
+      comms: () => this.comms,
+      commsWheel: () => this.commsWheel(),
     };
   }
 
@@ -1654,11 +1745,13 @@ export class GameRenderer implements GameRendererApi {
 
     const mask = self?.extractMask ?? 0;
     const extractInfo: MinimapExtract[] = [];
+    this.myExtracts.length = 0;
     for (const [id, { state: e, view: v }] of this.extracts) {
       const allowed = extractAllowed(map, mask, id);
       // WORLD v6 (D8): this player's own arm on top of the map-level open / close times.
       const status = allowed ? personalExtractStatus(e, self, clock) : "closed";
       extractInfo.push({ x: e.x, y: e.y, r: e.r, status, allowed });
+      if (allowed) this.myExtracts.push({ x: e.x, y: e.y });
       v.root.visible = Math.abs(e.x - this.camX) < halfW + e.r && Math.abs(e.y - this.camY) < halfH + e.r;
       if (!v.root.visible) continue;
       let progress: number | null = null;
@@ -1694,6 +1787,7 @@ export class GameRenderer implements GameRendererApi {
         now,
         state,
         this.partyNow,
+        this.focus ? [] : this.minimapPings(now),
       );
     }
 
@@ -2025,6 +2119,8 @@ export class GameRenderer implements GameRendererApi {
     const lock = Number.isFinite(m.x) ? { x: w / 2 + (m.x - this.camX) * this.zoom, y: h / 2 + (m.y - this.camY) * this.zoom } : null;
     ch.update(dt, aiming, sx, sy, this.aim, dist, m.fire, lock);
     if (facing) feedAimPointer(sx + Math.cos(this.aim) * dist, sy + Math.sin(this.aim) * dist);
+    // A quick ping from the touch button marks the reticle's spot (the facing's when not aiming).
+    this.touchAimScreen = self ? { x: sx + Math.cos(this.aim) * dist, y: sy + Math.sin(this.aim) * dist } : null;
     if (aiming && this.zoom > 0) {
       touchAimLean(rangeWorld, this.zoom, this.aim, w, h, hud.top, hud.bottom, this.leanOut);
       setTouchLook(this.leanOut.x / this.zoom, this.leanOut.y / this.zoom);

@@ -28,6 +28,10 @@
  * - xp (in-raid XP estimate, xp.ts) → the earner only.
  * - fight (WORLD v6 combat signals, world-events.ts) → the listener it was built for: [sector, band]
  *   of a 512 px fight cell's centre, never a position or an id.
+ * - ping (party ping, comms.ts) → the pinger and its party mates on the shard (mateRecipients, the
+ *   S2C.PARTY audience), on the map or not; never anyone else.
+ * - emote (comms.ts) → the player, recipients on the map that see the player (published vision row)
+ *   and the player's party mates. A hidden player's emote never reaches a stranger.
  * Raw `sound` events are the sim's input to deliverSounds and are never forwarded.
  */
 
@@ -44,6 +48,7 @@ import {
 } from "@extract/shared";
 import { getRandomValues } from "node:crypto";
 import type { Match } from "./match.js";
+import { mateRecipients } from "./comms.js";
 import { clipRayToCircle } from "./spatial.js";
 import type { MatchEvent } from "./types.js";
 
@@ -249,6 +254,18 @@ export function buildBatches(
         // Personal objective notices (objectives.ts already chose the recipients).
         if (recipients.includes(ev.to)) (batchOf(out, ev.to).obj ??= []).push(ev.msg);
         break;
+      case "ping":
+        if (recipients.includes(ev.src)) (batchOf(out, ev.src).pings ??= []).push(ev.msg);
+        for (const r of mateRecipients(m, ev.src, recipients)) (batchOf(out, r).pings ??= []).push(ev.msg);
+        break;
+      case "emote": {
+        const mates = mateRecipients(m, ev.src, recipients);
+        for (const r of recipients) {
+          const sees = r === ev.src || mates.includes(r) || (!offMap(m, r) && vision.sees(r, ev.src));
+          if (sees) (batchOf(out, r).emotes ??= []).push(ev.msg);
+        }
+        break;
+      }
       default:
         break;
     }
