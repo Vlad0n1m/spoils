@@ -48,7 +48,7 @@ const PRICE = { usd: 0.000004, at: NOW.getTime() };
 const sig = () => bs58.encode(Keypair.generate().secretKey); // 64 random bytes, signature-shaped
 
 beforeEach(async () => {
-  await db.execute(sql`truncate table spoils_pay_splits, spoils_payments, spoils_intents, spoils_season_pool`);
+  await db.execute(sql`truncate table guild_create_orders, season_passes, spoils_pay_splits, spoils_payments, spoils_intents, spoils_season_pool`);
   await resetDb(db);
 });
 
