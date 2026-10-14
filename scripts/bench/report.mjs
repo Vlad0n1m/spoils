@@ -324,10 +324,13 @@ function devices() {
     .filter((n) => n.startsWith("device-") && n.endsWith(".json"))
     .sort()
     .map((f) => ({ f, d: JSON.parse(readFileSync(join(dir, f), "utf8")) }));
+  // The files a collection (safari-*.json, webkit-*.json) already carries are listed once, from it.
   const saf = newest("safari-");
+  const wk = newest("webkit-");
+  const inCollection = new Set([...(saf?.data.runs ?? []).map((r) => r.file), ...(wk?.data.runs ?? []).flatMap((run) => run.results.map((r) => r.file))]);
+  for (let i = list.length - 1; i >= 0; i--) if (inCollection.has(list[i].f)) list.splice(i, 1);
   for (const r of saf?.data.runs ?? []) list.push({ f: r.file, d: r });
   // --suite webkit: runs grouped by rate (duty slices at > 1×).
-  const wk = newest("webkit-");
   for (const run of wk?.data.runs ?? []) for (const r of run.results) list.push({ f: `${run.rate}× ${r.file}`, d: r });
   list.sort((a, b) => String(a.d.receivedAt ?? a.f).localeCompare(String(b.d.receivedAt ?? b.f)));
   if (!list.length) return;

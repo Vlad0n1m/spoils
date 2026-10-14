@@ -128,8 +128,8 @@ function clampRenderers() {
 }
 
 /**
- * --duty: the slowdown `rate`× by SIGSTOP / SIGCONT of whole processes (duty.c: 1 ms running, rate − 1 ms
- * stopped) instead of CDP, which stays at 1×. It slows every thread of the page's renderer alike — the
+ * --duty: the slowdown `rate`× by SIGSTOP / SIGCONT of whole processes (duty.c: ~1 ms running, then stopped
+ * until the measured totals give `rate`) instead of CDP, which stays at 1×. It slows every thread of the page's renderer alike — the
  * worker included, which CDP cannot ("Operation is only supported for pages, not workers") — and the
  * WebContent process of the WebKit host (--suite webkit). The GPU process is not slowed (as with CDP).
  */
@@ -159,7 +159,7 @@ function nativeTool(name, src, compile) {
  */
 function startDuty(pids, rate) {
   const exe = nativeTool("duty", "duty.c", (src, out) => ["cc", ["-O2", "-o", out, src]]);
-  const child = spawn(exe, [String(DUTY_QUANTUM_US), String(Math.round(DUTY_QUANTUM_US * (rate - 1))), ...pids.map(String)], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(exe, [String(DUTY_QUANTUM_US), String(rate), ...pids.map(String)], { stdio: ["ignore", "pipe", "inherit"] });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   const exited = new Promise((ok) => child.once("exit", ok));
@@ -414,7 +414,7 @@ async function stabilitySuite(browser, origin, hops) {
  * The page chain of a WebKit run, without WebDriver: `?auto=…` pages that chain by `next=` and send their
  * JSON to this server (device-*.json). Tab 1: tile bench, timed hops + crowd, stability hops, then an
  * opaque-origin frame (sandbox="allow-scripts": probe, stability hops, timed hops). Tab 2: the same frame
- * with allow-same-origin. `short`: tile bench and timed hops only (one tab, 2 results) — a slowed run.
+ * with allow-same-origin. `short`: tile bench, timed hops and crowd only (one tab, 2 results) — a slowed run.
  * @param {string} origin
  * @param {number} hops
  * @param {boolean} [short]
@@ -427,7 +427,7 @@ function webkitChain(origin, hops, short = false) {
   const q = (base, params) => `${base}?${new URLSearchParams(params)}`;
   /** @param {string} o @param {Record<string, string>} params */
   const hop = (o, params) => q(`${o}/bench/hop-proto/index.html`, params);
-  if (short) return [{ url: q(`${origin}/bench/tile-gen-phone.html`, { auto: "all", send: "1", next: hop(origin, { auto: "switch,restart", hops: String(hops), send: "1" }) }), expect: 2 }];
+  if (short) return [{ url: q(`${origin}/bench/tile-gen-phone.html`, { auto: "all", send: "1", next: hop(origin, { auto: "switch,restart,crowd", hops: String(hops), send: "1" }) }), expect: 2 }];
   /** @param {string} sandbox */
   const frameChain = (sandbox) =>
     q(`${origin}/iframe-host`, {
@@ -519,12 +519,29 @@ async function webkitSuite(origin, rates, hops) {
       /** @type {{ nominal: number, achieved: number | null, line: string }[]} */
       const slices = [];
       let buf = "";
+      // The WebContent process's resident memory every 2 s ([ms since start, MB]): WebKit has no
+      // performance.memory, so a leak per hop shows only from outside (WebGL buffers live in the GPU process).
+      /** @type {number | null} */
+      let webPid = null;
+      /** @type {[number, number][]} */
+      const rss = [];
+      const t0 = Date.now();
+      const sampler = setInterval(() => {
+        if (!webPid) return;
+        try {
+          const kb = Number(execFileSync("ps", ["-o", "rss=", "-p", String(webPid)], { encoding: "utf8" }).trim());
+          if (kb > 0) rss.push([Date.now() - t0, Math.round(kb / 1024)]);
+        } catch {
+          /* gone */
+        }
+      }, 2000);
       host.stdout.on("data", async (d) => {
         buf += d;
         let nl;
         while ((nl = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, nl);
           buf = buf.slice(nl + 1);
+          if (line.startsWith("pid ")) webPid = Number(line.slice(4));
           if (line.startsWith("pid ") && rate > 1) {
             const pid = Number(line.slice(4));
             if (duty && duty.pids[0] === pid) continue;
@@ -539,11 +556,12 @@ async function webkitSuite(origin, rates, hops) {
       try {
         got = await wait(tab.expect, `webkit ${rate}× tab ${i + 1}`, 40);
       } finally {
+        clearInterval(sampler);
         if (duty) slices.push(await /** @type {ReturnType<typeof startDuty>} */ (duty).stop());
         host.kill("SIGTERM");
         await hostExit;
       }
-      runs.push({ rate, tab: i + 1, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, throttle: rate > 1 ? { kind: "duty", slices } : { kind: "none" }, log, results: got.map(({ f, d }) => ({ file: f, ...d })) });
+      runs.push({ rate, tab: i + 1, startedAt: new Date(t0).toISOString(), load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, throttle: rate > 1 ? { kind: "duty", slices } : { kind: "none" }, webContentRssMb: rss, log, results: got.map(({ f, d }) => ({ file: f, ...d })) });
     }
   }
   return runs;

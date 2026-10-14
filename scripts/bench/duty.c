@@ -1,15 +1,16 @@
 // WP-6 (docs/HEX_BENCH.md §1.2.2): CPU slowdown of whole processes by SIGSTOP / SIGCONT, a stand-in for a
 // slow phone CPU that — unlike CDP Emulation.setCPUThrottlingRate, which slows the page's main thread only —
 // slows every thread of the process alike: the page's main thread AND its Web Worker (same renderer process
-// in Chromium, same WebContent process in WebKit). The process runs `run_us`, stands `stop_us`, and so on:
-// rate R = (run + stop) / run, e.g. 1 000 + 5 000 µs = 6×. Wall-clock time inside the page grows by R, the
-// way CDP throttling makes it grow.
+// in Chromium, same WebContent process in WebKit). The process runs ~`run_us`, then stands until the
+// measured totals give the rate R = (run + stop) / run (e.g. 1 000 µs running, ~5 000 µs stopped = 6×):
+// sleeps overshoot, so each stop is sized from the totals so far, not fixed. Wall-clock time inside the page
+// grows by R, the way CDP throttling makes it grow.
 //
 //   cc -O2 -o scripts/bench/out/duty scripts/bench/duty.c        (run-browser.mjs does this)
-//   duty <run_us> <stop_us> <pid> [<pid> ...]
+//   duty <run_us> <rate> <pid> [<pid> ...]
 //
 // Ends on SIGTERM / SIGINT / SIGHUP or when no pid is left, always with every pid continued. Prints on exit:
-// `duty cycles N run_ms R stop_ms S rate X` — the achieved rate from the measured slices (sleeps overshoot).
+// `duty cycles N run_ms R stop_ms S rate X` — the achieved rate from the measured slices.
 #include <errno.h>
 #include <mach/mach_time.h>
 #include <signal.h>
@@ -48,12 +49,13 @@ static int signal_all(int *pids, int n, int sig) {
 
 int main(int argc, char **argv) {
   if (argc < 4) {
-    fprintf(stderr, "usage: duty <run_us> <stop_us> <pid> [<pid> ...]\n");
+    fprintf(stderr, "usage: duty <run_us> <rate> <pid> [<pid> ...]\n");
     return 2;
   }
-  long run_us = atol(argv[1]), stop_us = atol(argv[2]);
-  if (run_us < 100 || stop_us < 0) {
-    fprintf(stderr, "duty: run_us >= 100, stop_us >= 0\n");
+  long run_us = atol(argv[1]);
+  double rate = atof(argv[2]);
+  if (run_us < 100 || rate < 1) {
+    fprintf(stderr, "duty: run_us >= 100, rate >= 1\n");
     return 2;
   }
   int n = argc - 3;
@@ -70,12 +72,17 @@ int main(int argc, char **argv) {
     sleep_us(run_us);
     double t1 = now_ms();
     run_ms += t1 - t0;
-    if (done || stop_us == 0) {
+    if (done || rate == 1) {
       cycles++;
       continue;
     }
+    // Stop for what the totals still owe, within 0.5–2× of the nominal slice.
+    double nominal = run_us * (rate - 1) / 1000.0;
+    double owe = (run_ms * (rate - 1)) - stop_ms;
+    if (owe < nominal * 0.5) owe = nominal * 0.5;
+    if (owe > nominal * 2) owe = nominal * 2;
     signal_all(pids, n, SIGSTOP);
-    sleep_us(stop_us);
+    sleep_us((long)(owe * 1000));
     stop_ms += now_ms() - t1;
     cycles++;
   }
