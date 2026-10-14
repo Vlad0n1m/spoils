@@ -8,6 +8,10 @@
  *   the same rule evaluated at the lock time.
  * WP-12's lib/guild/holders.ts gives the same answers over the same rule (season-rules.ts) — the board can
  * switch to it with one line when the two are merged.
+ * Members who left before migration 038 have no span (a leave and a kick cannot be told apart): with the history,
+ * a pair (guild, account) whose rows of the season are under the guild but which has no membership at all — no
+ * history row, not a member — stays a score holder (their points stay in the score, WP-12 decision 134, GS §5.9),
+ * never a prize holder (`ghosts`). The T−21 roster keeps them as score holders too, without a claim.
  */
 import { sql } from "drizzle-orm";
 import { isPrizeHolder, isScoreHolder, type MembershipSpan } from "@extract/shared";
@@ -33,6 +37,8 @@ export interface HolderView {
   source: "roster" | "history" | "current";
   /** Spans read (empty for the roster): tenure for the prize checklist. */
   spans: MembershipSpan[];
+  /** Score holders without any membership of the guild (`<user>|<guild>`): left before 038 — no prize right. */
+  ghosts: Set<string>;
 }
 
 function add(m: Map<string, Set<string>>, g: string, u: string): void {
@@ -51,6 +57,21 @@ export async function seasonSpans(q: Q, season: Pick<SeasonInfo, "startsAt">, hi
   };
 }
 
+/**
+ * Pairs (guild, account) with rows of the season under the guild and no membership of it at all — no
+ * guild_member_history row, not a current member (module doc). The account is the rows' holder key (board.ts
+ * HOLDER_KEY: a merge after the lock keeps the roster's account). Empty without the history table.
+ */
+export async function ghostPairs(q: Q, season: Pick<SeasonInfo, "pointsId">, history: HistoryState): Promise<Set<string>> {
+  if (history.state !== "ok") return new Set();
+  const r = await q.execute<{ guild_id: string; user_id: string }>(sql`
+    select distinct p.guild_id::text as guild_id, coalesce(p.lock_user_id, p.user_id)::text as user_id from season_points p
+    where p.season_id = ${season.pointsId} and p.guild_id is not null
+      and not exists (select 1 from guild_member_history h where h.guild_id = p.guild_id and h.user_id = coalesce(p.lock_user_id, p.user_id))
+      and not exists (select 1 from guild_members m where m.guild_id = p.guild_id and m.user_id = coalesce(p.lock_user_id, p.user_id))`);
+  return new Set(r.rows.map((x) => `${x.user_id.toLowerCase()}|${x.guild_id.toLowerCase()}`));
+}
+
 /** Holders of every guild at `at` (module doc). */
 export async function holdersAt(q: Q, season: Pick<SeasonInfo, "pointsId" | "startsAt" | "rosterLockAt" | "preseason">, at: number): Promise<HolderView> {
   const lockAt = lockOf(season);
@@ -58,7 +79,8 @@ export async function holdersAt(q: Q, season: Pick<SeasonInfo, "pointsId" | "sta
     const r = await q.execute<{ guild_id: string; user_id: string; kind: string }>(sql`
       select guild_id::text as guild_id, user_id::text as user_id, kind from season_rosters where season_id = ${season.pointsId}`);
     if (r.rows.length > 0) {
-      const { spans } = await seasonSpans(q, season);
+      const { spans, history } = await seasonSpans(q, season);
+      const ghosts = await ghostPairs(q, season, history);
       const score = new Map<string, Set<string>>();
       const prize = new Map<string, Set<string>>();
       const byUser = new Map<string, MembershipSpan[]>();
@@ -69,9 +91,9 @@ export async function holdersAt(q: Q, season: Pick<SeasonInfo, "pointsId" | "sta
         add(score, g, u);
         // A roster member who left of their own will after the lock keeps the score but not the right (M-4).
         const left = (byUser.get(u) ?? []).some((s) => s.guildId === g && s.end === "left" && s.endedAt !== null && s.endedAt >= lockAt && s.endedAt <= at);
-        if (!left) add(prize, g, u);
+        if (!left && !ghosts.has(`${u}|${g}`)) add(prize, g, u);
       }
-      return { score, prize, source: "roster", spans };
+      return { score, prize, source: "roster", spans, ghosts };
     }
   }
   const { spans, history } = await seasonSpans(q, season);
@@ -85,7 +107,12 @@ export async function holdersAt(q: Q, season: Pick<SeasonInfo, "pointsId" | "sta
       if (isPrizeHolder(us, g, at, lockAt)) add(prize, g, u);
     }
   }
-  return { score, prize, source: history.state === "ok" ? "history" : "current", spans };
+  const ghosts = await ghostPairs(q, season, history);
+  for (const key of ghosts) {
+    const [u, g] = key.split("|") as [string, string];
+    add(score, g, u);
+  }
+  return { score, prize, source: history.state === "ok" ? "history" : "current", spans, ghosts };
 }
 
 /** Days user `u` spent in guild g over [from, to] (GS §5.5 tenure: the sum of spans; a kick and a return do not reset it). */

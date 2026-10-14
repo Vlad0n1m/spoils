@@ -53,10 +53,12 @@ export async function lockRosterIfDue(db: Db, now: Date = new Date(), seasonIn?:
           values (${season.pointsId}, ${u}::uuid, ${g}::uuid, ${kind}, ${joined.has(key) ? new Date(joined.get(key)!) : null}, ${now})
           on conflict do nothing returning user_id`);
         rows += ins.rows.length;
-        roster.push({ userId: u, guildId: g });
+        // A member who left before 038 (holders.ts ghosts) keeps the score but has no prize right: no claim.
+        if (!h.ghosts.has(key)) roster.push({ userId: u, guildId: g });
       }
     }
-    // Every score holder at the lock is a prize holder then (a voluntary leaver is no holder at all).
+    // Every score holder at the lock is a prize holder then (a voluntary leaver is no holder at all), except the
+    // members who left before 038 (no membership on record).
     const claims = await writeClaims(tx, season.pointsId, roster, now);
     return { ...base, status: "done" as const, rows, claims };
   });
