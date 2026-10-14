@@ -20,6 +20,8 @@ export interface ChatSnapshot {
   gaps: Readonly<Record<string, boolean>>;
   /** New lines of others per channel since the channel was last open. */
   unread: Readonly<Record<string, number>>;
+  /** Channels opened in this session (the server's unread count no longer applies to them). */
+  viewed: Readonly<Record<string, boolean>>;
   feedHideName: boolean;
   guest: boolean;
 }
@@ -33,7 +35,7 @@ export interface SendOutcome {
   sanctionId?: number;
 }
 
-const EMPTY: ChatSnapshot = { status: "idle", channels: [], lines: {}, gaps: {}, unread: {}, feedHideName: false, guest: false };
+const EMPTY: ChatSnapshot = { status: "idle", channels: [], lines: {}, gaps: {}, unread: {}, viewed: {}, feedHideName: false, guest: false };
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -90,7 +92,11 @@ export class ChatClient {
   /** The tab the player looks at: its unread count clears, its newest line is reported as read. */
   setActive(channel: string | null): void {
     this.active = channel;
-    if (channel && (this.snap.unread[channel] ?? 0) > 0) this.set({ unread: { ...this.snap.unread, [channel]: 0 } });
+    if (!channel) return;
+    const patch: Partial<ChatSnapshot> = {};
+    if ((this.snap.unread[channel] ?? 0) > 0) patch.unread = { ...this.snap.unread, [channel]: 0 };
+    if (!this.snap.viewed[channel]) patch.viewed = { ...this.snap.viewed, [channel]: true };
+    if (Object.keys(patch).length) this.set(patch);
   }
 
   get isRunning(): boolean {
@@ -100,7 +106,8 @@ export class ChatClient {
   start(): void {
     if (this.running) return;
     this.running = true;
-    if (this.snap.status === "idle" || this.snap.status === "paused" || this.snap.status === "offline") this.set({ status: this.snap.channels.length ? "reconnecting" : "loading" });
+    // Reopened with lines already shown: they stay "live" until the first answer refreshes them.
+    if (this.snap.status === "idle" || this.snap.status === "paused" || this.snap.status === "offline") this.set({ status: this.snap.channels.length ? "live" : "loading" });
     this.loopDone = this.loop();
   }
 

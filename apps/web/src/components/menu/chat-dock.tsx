@@ -117,14 +117,17 @@ function useBadges(snap: ChatSnapshot, running: boolean): { byKind: Partial<Reco
         const k = kindOf(key);
         if (k && k !== "feed" && n > 0) byKind[k] = (byKind[k] ?? 0) + n;
       }
-    } else if (fromParty) {
-      if (fromParty.guild) byKind.guild = fromParty.guild;
-      if (fromParty.party) byKind.party = fromParty.party;
+    }
+    // What the server counted (unread before this session, /api/party) shows until the tab is opened.
+    if (fromParty) {
+      const viewed = (k: ChatChannelKind) => snap.channels.some((c) => c.kind === k && snap.viewed[c.key]);
+      if (fromParty.guild && !viewed("guild")) byKind.guild = Math.max(byKind.guild ?? 0, fromParty.guild);
+      if (fromParty.party && !viewed("party")) byKind.party = Math.max(byKind.party ?? 0, fromParty.party);
     }
     const mentions = running ? 0 : (fromParty?.mentions ?? 0);
     const total = (byKind.guild ?? 0) + (byKind.party ?? 0) + (byKind.global ?? 0) + mentions;
     return { byKind, total, mentions };
-  }, [snap.unread, running, fromParty]);
+  }, [snap.unread, snap.viewed, snap.channels, running, fromParty]);
 }
 
 function Badge({ n, className }: { n: number; className?: string }) {
@@ -240,9 +243,13 @@ function DesktopDock({ snap, open, tab, channel }: { snap: ChatSnapshot; open: b
         <button type="button" onClick={() => setDock({ open: true })} className="flex h-full w-full items-center gap-2 px-3 text-left" aria-label="Open chat">
           <span className="font-body truncate text-[0.8125rem] font-bold text-white/80">
             {lastGlobal ? (
-              <>
-                <span className="text-white">{lastGlobal.nick || TAB_LABEL.global}</span> {lastGlobal.text}
-              </>
+              lastGlobal.kind === "msg" ? (
+                <>
+                  <span className="text-white">{lastGlobal.nick}</span> {lastGlobal.text}
+                </>
+              ) : (
+                <span className="italic">{lastGlobal.text}</span>
+              )
             ) : (
               "Chat"
             )}
@@ -439,7 +446,7 @@ function richText(text: string): ReactNode {
 
 function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLineDto[]; kind: ChatChannelKind; gap: boolean; onMenu: (l: ChatLineDto) => void; emptyText: string }) {
   const now = useNow() || Date.now();
-  const box = useRef<HTMLOListElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useEffect(() => {
     const el = box.current;
@@ -448,15 +455,15 @@ function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLi
   const press = useRef<{ t: number; id: number } | null>(null);
   const visible = lines.slice(Math.max(0, lines.length - CHAT.UI.DOM_MAX_LINES));
   return (
-    <ol
+    <div
       ref={box}
       onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
       }}
-      className="font-body min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-3 py-2 text-[0.8125rem] font-bold leading-snug"
-      aria-live="polite"
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
+    <ol className="font-body flex min-h-full flex-col justify-end gap-1 px-3 py-2 text-[0.8125rem] font-bold leading-snug" aria-live="polite">
       {gap ? <li className="text-center text-white/40">Some older messages were skipped.</li> : null}
       {visible.length === 0 ? <li className="py-6 text-center text-white/45">{emptyText}</li> : null}
       {visible.map((l) => {
@@ -505,6 +512,7 @@ function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLi
         );
       })}
     </ol>
+    </div>
   );
 }
 

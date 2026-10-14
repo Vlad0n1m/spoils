@@ -333,6 +333,8 @@ export class ChatHub {
   // ------------------------------------------------------------ waiting
 
   private supersede(userId: string): void {
+    // Bounded: a generation matters only while one of the account's polls is in flight.
+    if (this.gens.size > 50_000 && !this.gens.has(userId)) this.gens.clear();
     this.gens.set(userId, (this.gens.get(userId) ?? 0) + 1);
     const w = this.waiters.get(userId);
     if (w) w.finish({ serverTime: this.now(), channels: {}, superseded: true });

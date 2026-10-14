@@ -208,6 +208,7 @@ const ok = p95 < BUDGET.p95Ms && summary.cpuShare.every((c) => c.share < BUDGET.
 log(ok ? `PASS: p95 ${Math.round(p95)} ms < ${BUDGET.p95Ms}, CPU ≤ ${Math.max(...summary.cpuShare.map((c) => c.share)).toFixed(3)} core` : "FAIL: over budget");
 
 await pool.query("delete from chat_messages where channel = $1", [G]);
+await pool.query("delete from chat_channel_settings where channel = $1", [G]);
 await pool.query("delete from users where email like 'chatload-%@test.local'");
 await pool.end();
 process.exit(ok ? 0 : 1);
