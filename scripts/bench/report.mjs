@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // WP-6: Markdown tables for docs/HEX_BENCH.md from the bench outputs (run-browser.mjs, tile-gen-node.mts,
-// runtime-mem.mts). Reads the newest file of each kind in the directory (default scripts/bench/out).
+// runtime-mem.mts, tile-crowd.mts). Reads the newest file of each kind in the directory (default
+// scripts/bench/out). Hop rows pool the hops of every page of one configuration (--repeat) and print n and
+// the spread between pages; a nearest-rank p95 of n < 20 is the max and is marked "p95=max".
 //
 //   node scripts/bench/report.mjs [dir]
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -21,9 +23,37 @@ const row = (cells) => `| ${cells.join(" | ")} |`;
 const sep = (n) => `|${" --- |".repeat(n)}`;
 const ms = (v) => (v === null || v === undefined || Number.isNaN(v) ? "—" : String(Math.round(v)));
 
+/** Nearest-rank percentile (the same as apps/web/src/lib/dev/hex-bench.ts). */
+function pct(sorted, p) {
+  if (!sorted.length) return NaN;
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
+}
+function pool(xs) {
+  const s = [...xs].sort((a, b) => a - b);
+  return { n: s.length, p50: pct(s, 50), p95: pct(s, 95), max: s[s.length - 1] };
+}
+/** "p50 / p95 / max (n N)", p95 flagged when it can only be the max. */
+function triple(xs) {
+  const q = pool(xs);
+  return `${ms(q.p50)} / ${ms(q.p95)}${q.n < 20 ? " (p95=max)" : ""} / ${ms(q.max)} (n ${q.n})`;
+}
+const range = (vals) => (vals.length > 1 ? `${ms(Math.min(...vals))}–${ms(Math.max(...vals))}` : ms(vals[0]));
+
+/** Runs of one configuration (rate, mode, order or orders, RTT) together, in file order. */
+function groups(runs) {
+  const by = new Map();
+  for (const r of runs) {
+    const key = `${r.rate}|${r.mode}|${r.orders ? r.orders.join("+") : r.order}|${r.net?.rttMs ?? ""}`;
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(r);
+  }
+  return [...by.values()];
+}
+
 function tile(t) {
   if (!t) return;
-  console.log(`\n### Tile generation, headless Chromium (${t.file})\n`);
+  const r0 = t.data.runs[0];
+  console.log(`\n### Tile generation, headless Chromium (${t.file}; ${r0?.tiles ?? "?"} tiles × ${r0?.rounds ?? 1} rounds = n ${(r0?.tiles ?? 0) * (r0?.rounds ?? 1)} per mode)\n`);
   console.log(row(["CPU", "cold: first tile, main", "cold: new worker → map", "main basic p50 / p95 / max", "main none p50 / p95 / max", "worker basic round trip p50 / p95 / max", "clone p95", "frame gap during worker gen", "load"]));
   console.log(sep(9));
   for (const r of t.data.runs) {
@@ -44,41 +74,78 @@ function tile(t) {
 
 function hop(h, label) {
   if (!h) return;
-  console.log(`\n### Hop prototype, ${label} (${h.file}; ${h.data.runs[0]?.webgl ?? ""})\n`);
-  console.log(row(["CPU", "mode / order", "RTT", "hop p50 / p95 / max", "local switch p50", "of it: app + textures", "first frame p50", "waited for join p50", "prefetch p95", "frame gap in A p95", "lost ctx", "heap MB", "load"]));
+  console.log(`\n### Hop prototype, ${label} (${h.file}; ${h.data.runs[0]?.webgl ?? ""}; pages per configuration: ${h.data.meta?.repeat ?? 1})\n`);
+  console.log(row(["CPU", "mode / order", "RTT", "hop p50 / p95 / max (pooled)", "pages: p50 / p95 range", "local switch p50", "of it: app + textures", "first frame p50", "waited for join p50", "prefetch p95", "frame gap in A p95", "lost ctx", "load"]));
   console.log(sep(13));
-  for (const r of h.data.runs) {
-    const x = r.result;
+  for (const g of groups(h.data.runs)) {
+    const r = g[0];
+    const all = g.flatMap((x) => x.result.samples);
+    const med = (f) => pool(all.map(f)).p50;
+    const order = r.orders ? r.orders.join(" ⇄ ") : r.order;
+    const err = g.map((x) => x.result.error).filter(Boolean);
     console.log(
       row([
         `${r.rate}×`,
-        `${r.mode} / ${r.order}`,
+        `${r.mode} / ${order}`,
         String(r.net?.rttMs ?? ""),
-        `${ms(x.hop.p50)} / ${ms(x.hop.p95)} / ${ms(x.hop.max)}`,
-        ms(x.local.p50),
-        ms(x.appInit.p50),
-        ms(x.firstFrame.p50),
-        ms(x.joinWait.p50),
-        ms(x.prefetch.p95),
-        ms(x.channelGap.p95),
-        String(x.contextLost),
-        `${x.heapFirstMb ?? "—"}→${x.heapLastMb ?? "—"}`,
-        `${r.load1}→${r.loadAfter}`,
-      ]) + (x.error ? ` **${x.error}**` : ""),
+        triple(all.map((s) => s.hopMs)),
+        g.length > 1 ? `${range(g.map((x) => x.result.hop.p50))} / ${range(g.map((x) => x.result.hop.p95))}` : "—",
+        ms(med((s) => s.teardownMs + s.appInitMs + s.buildMs)),
+        ms(med((s) => s.appInitMs)),
+        ms(med((s) => s.firstFrameMs)),
+        ms(med((s) => s.joinWaitMs)),
+        ms(pool(all.map((s) => s.prefetchMs)).p95),
+        ms(pool(all.map((s) => s.channelGapMs)).p95),
+        String(g.reduce((a, x) => a + x.result.contextLost, 0)),
+        g.map((x) => `${x.load1}→${x.loadAfter}`).join(", "),
+      ]) + (err.length ? ` **${err.join("; ")}**` : ""),
     );
+    if (r.orders) {
+      for (const o of r.orders) {
+        const xs = all.filter((s) => s.order === o).map((s) => s.hopMs);
+        const pages = g.map((x) => x.result.byOrder?.[o]).filter(Boolean);
+        console.log(row(["", `  ${o}`, "", triple(xs), pages.length > 1 ? `${range(pages.map((p) => p.p50))} / ${range(pages.map((p) => p.p95))}` : "—", "", "", "", ms(pool(all.filter((s) => s.order === o).map((s) => s.joinWaitMs)).p50), "", "", "", ""]));
+      }
+    }
   }
-  const parts = h.data.runs.filter((r) => r.mode === "switch" && r.order === "par" && r.net?.rttMs === 100);
+  const parts = groups(h.data.runs.filter((r) => r.mode === "switch" && r.order === "par" && !r.orders && r.net?.rttMs === 100));
   if (parts.length) {
-    console.log(`\nBuild of B by part (switch, p50 over the hops):\n`);
+    console.log(`\nBuild of B by part (switch, p50 over the hops of every page):\n`);
     console.log(row(["CPU", "WorldView", "chunk warmup", "fog", "minimap", "containers"]));
     console.log(sep(6));
-    for (const r of parts) {
-      const med = (k) => {
-        const xs = r.result.samples.map((s) => s.buildParts[k]).sort((a, b) => a - b);
-        return ms(xs[Math.floor(xs.length / 2)]);
-      };
-      console.log(row([`${r.rate}×`, med("world"), med("warmup"), med("fog"), med("minimap"), med("containers")]));
+    for (const g of parts) {
+      const all = g.flatMap((x) => x.result.samples);
+      const med = (k) => ms(pool(all.map((s) => s.buildParts[k])).p50);
+      console.log(row([`${g[0].rate}×`, med("world"), med("warmup"), med("fog"), med("minimap"), med("containers")]));
     }
+  }
+}
+
+function crowd(c, label) {
+  if (!c) return;
+  console.log(`\n### Crowd frames, ${label} (${c.file}; ${c.data.runs[0]?.webgl ?? ""}; scene ${c.data.runs[0]?.result.mapId ?? ""})\n`);
+  const ks = c.data.runs[0]?.result.samples.map((x) => x.k) ?? [];
+  console.log(row(["CPU", ...ks.map((k) => `K ${k}: JS p50 / p95`), "per character p50 / p95", "of it: characters' update at max K, p50", "frames > 16.7 ms at max K", "load"]));
+  console.log(sep(ks.length + 5));
+  for (const r of c.data.runs) {
+    const x = r.result;
+    const last = x.samples[x.samples.length - 1];
+    console.log(row([`${r.rate}×`, ...x.samples.map((s) => `${s.js.p50} / ${s.js.p95}`), `${x.perCharP50Ms} / ${x.perCharP95Ms}`, last ? String(last.chars.p50) : "—", last ? `${last.over16} of ${last.frames}` : "—", `${r.load1}→${r.loadAfter}`]) + (x.error ? ` **${x.error}**` : ""));
+  }
+}
+
+function tileCrowd(t) {
+  if (!t) return;
+  const d = t.data;
+  console.log(`\n### Crowding, server and what a client draws (${t.file}; ${d.node}, ${d.minutes} simulated min per run, load ${d.loadavg.before.join(" ")} → ${d.loadavg.after.join(" ")})\n`);
+  console.log(row(["map", "seats", "NPC", "containers", "playable / walkable Mpx²", "per 100 Mpx²: seats / NPC / containers", "in a view: containers p95 / max", "NPC at posts in a view p95 / max", "humans in a view if spread evenly"]));
+  console.log(sep(9));
+  for (const x of d.densities) console.log(row([x.mapId, String(x.seats), String(x.npcs), String(x.containers), `${x.playableMpx2} / ${x.walkableMpx2}`, `${x.per100.seats} / ${x.per100.npcs} / ${x.per100.containers}`, `${x.containersInView.p95} / ${x.containersInView.max}`, `${x.npcsInView.p95} / ${x.npcsInView.max}`, String(x.humansPerViewUniform)]));
+  console.log("");
+  console.log(row(["map", "drive", "humans / NPC", "step CPU avg / p99 / max, ms", "step wall p99 / max", "NPC brains", "awake NPC avg / max", "shots", "drawn players p95 / max", "drawn NPC p95 / max", "drawn total p50 / p95 / p99 / max", "containers in view p95"]));
+  console.log(sep(12));
+  for (const r of d.runs) {
+    console.log(row([r.mapId, r.drive, `${r.humans} / ${r.npcs}`, `${r.stepCpu.mean} / ${r.stepCpu.p99} / ${r.stepCpu.max}`, `${r.stepWall.p99} / ${r.stepWall.max}`, `${Math.round(r.npcBrainShare * 100)} %`, `${r.awakeAvg} / ${r.awakeMax}`, String(r.shots), `${r.drawnPlayers.p95} / ${r.drawnPlayers.max}`, `${r.drawnNpcs.p95} / ${r.drawnNpcs.max}`, `${r.drawnTotal.p50} / ${r.drawnTotal.p95} / ${r.drawnTotal.p99} / ${r.drawnTotal.max}`, String(r.containersInView.p95)]) + (r.errors.length ? ` **${r.errors.join("; ")}**` : ""));
   }
 }
 
@@ -138,6 +205,9 @@ mem(newest("runtime-mem"));
 hop(newest("hop-", "metal"), "GPU: Metal");
 hop(newest("hop-", "swiftshader"), "GPU: SwiftShader");
 hop(newest("order-"), "join order");
+crowd(newest("crowd-", "metal"), "GPU: Metal");
+crowd(newest("crowd-", "swiftshader"), "GPU: SwiftShader");
+tileCrowd(newest("tile-crowd"));
 stability(newest("stability-", "metal"), "GPU: Metal");
 stability(newest("stability-", "swiftshader"), "GPU: SwiftShader");
 iframe(newest("iframe-"));

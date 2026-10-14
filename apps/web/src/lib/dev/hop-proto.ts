@@ -27,12 +27,17 @@
  *
  * The network part runs against the stand-in of scripts/bench/run-browser.mjs (/mock/delay, /mock/ws):
  * real timers and sockets, delays chosen by the runner. Real phones and the real W are still owed.
+ *
+ * Crowd (`runCrowd`, docs/HEX_BENCH.md §4, HW §2.2 crowding): on a tile's scene, K characters drawn the way
+ * GameRenderer draws received players and NPCs (PlayerView, 20 Hz snapshots interpolated, fog visibility
+ * with its LOS ray, role, bars, labels), and the JS time of each frame (update + render submit) timed by
+ * hand — what K more characters on screen cost a phone's main thread.
  */
 import { Application, BigPool, Container } from "pixi.js";
-import type { MapData } from "@extract/shared";
+import { NPC_ROLE, WEAPONS, getCollisionIndex, type MapData } from "@extract/shared";
 import { COLORS, destroyTextures, loadTextures, type Textures } from "../../game/assets";
-import { ContainerLayer } from "../../game/entities";
-import { FogOfWar, fogLook, fogRange } from "../../game/fog";
+import { ContainerLayer, IconCache, PlayerView } from "../../game/entities";
+import { FogOfWar, PLAYER_PAD, entityVisibility, fadeToward, fogLook, fogRange } from "../../game/fog";
 import { Minimap } from "../../game/minimap";
 import { WorldView } from "../../game/world";
 import { finishTile, hopPath, roundSummary, summarize, type GenValidate, type Summary, type WorkerGenReply, type WorkerGenRequest } from "./hex-bench";
@@ -158,6 +163,21 @@ export interface HopProtoOpts {
   validate?: GenValidate;
   /** Full GC before each heap reading (needs --js-flags=--expose-gc; default true). False lets leaked contexts pile up as on a phone. */
   forceGc?: boolean;
+}
+
+/** One step of the crowd bench: K characters on screen for `frames` frames. */
+export interface CrowdSample {
+  /** Characters drawn (received players and NPCs in view). */
+  k: number;
+  frames: number;
+  /** JS time of one frame: the characters' update + the map layers + render submit, ms. */
+  js: Summary;
+  /** Of it, the characters' update alone (PlayerView calls + fog visibility with its LOS ray), ms. */
+  chars: Summary;
+  /** rAF gaps while measuring (frame pacing), ms. */
+  gap: Summary;
+  /** Frames whose JS time exceeded one 60 Hz frame (16.7 ms). */
+  over16: number;
 }
 
 /** One Pixi app on the page, hopping between tiles. */
@@ -405,6 +425,97 @@ export class HopProto {
     };
   }
 
+  /**
+   * Crowd frames (docs/HEX_BENCH.md §4): `k` characters around the scene's point, inside the view, drawn
+   * per frame as GameRenderer draws received players (snapshot buffer at 20 Hz, setAlive/setAct/place,
+   * fog visibility with the LOS ray, role, colour, weapon, backpack, bars, label). Two in three are NPCs
+   * (marauders, every fifth a guard: a garrisoned tile), the rest humans. They stay drawn whatever the fog
+   * says (the room only sends what the viewer may see); HP changes once a second each (bar redraws).
+   * The Pixi ticker is stopped and every frame is timed by hand: update + map layers + render submit.
+   */
+  async crowd(k: number, frames: number): Promise<CrowdSample> {
+    const app = this.app;
+    const tex = this.tex;
+    const s = this.scene;
+    if (!app || !tex || !s) throw new Error("crowd: enter a tile first");
+    app.ticker.remove(this.onTick);
+    app.ticker.stop();
+    const icons = new IconCache();
+    const layer = new Container();
+    this.world.addChildAt(layer, Math.max(0, this.world.getChildIndex(s.world.canopy)));
+    const idx = getCollisionIndex(s.map);
+    const weapons = Object.keys(WEAPONS) as Array<keyof typeof WEAPONS>;
+    const chars = Array.from({ length: k }, (_, i) => {
+      const v = new PlayerView(tex, icons, `crowd-${i}`, false, `Crowd${i}`);
+      layer.addChild(v.root);
+      const role = i % 3 === 2 ? NPC_ROLE.NONE : i % 5 === 0 ? NPC_ROLE.GUARD : NPC_ROLE.MARAUDER;
+      return { v, role, nick: role === NPC_ROLE.NONE ? `Raider${i}` : `Marauder ${i}`, weapon: weapons[i % weapons.length]!, phase: (i / Math.max(1, k)) * Math.PI * 2, r: 180 + (i % 4) * 110 };
+    });
+    const js: number[] = [];
+    const ch: number[] = [];
+    const gaps: number[] = [];
+    let over16 = 0;
+    let lastPush = Number.NEGATIVE_INFINITY;
+    let last = performance.now();
+    const WARMUP = 15;
+    try {
+      for (let f = 0; f < frames + WARMUP; f++) {
+        const t = await new Promise<number>((r) => requestAnimationFrame(r));
+        const t0 = performance.now();
+        if (t0 - lastPush >= 50) {
+          lastPush = t0;
+          for (const c of chars) {
+            const a = c.phase + t0 / 5000;
+            c.v.buffer.push({ t: t0, x: s.at.x + Math.cos(a) * c.r, y: s.at.y + Math.sin(a) * c.r * 0.5, aim: a + Math.PI / 2 });
+          }
+        }
+        const renderT = t0 - 100;
+        const eye = { x: s.at.x, y: s.at.y, aim: t0 / 3000, range: fogRange(null) };
+        for (let i = 0; i < chars.length; i++) {
+          const c = chars[i]!;
+          const v = c.v;
+          const p = v.buffer.sample(renderT) ?? { x: s.at.x, y: s.at.y, aim: 0 };
+          v.setAlive(true, t0, p.aim);
+          v.setAct(0, t0);
+          v.place(p.x, p.y, p.aim, t0);
+          // The fog's per-entity visibility (cone × LOS ray) is paid; the character stays drawn.
+          const vis = entityVisibility(idx, eye, v.x, v.y, PLAYER_PAD);
+          v.alpha = fadeToward(v.alpha, Math.max(vis, 1), 16.7);
+          v.root.alpha = v.alpha;
+          v.root.visible = true;
+          v.setRole(c.role, c.nick, s.map.bosses, p.x, p.y);
+          v.setColor(i);
+          v.setSkin(0);
+          v.setNickname(c.nick);
+          v.setGuild("", false);
+          v.setWeapon(c.weapon, t0);
+          v.setBackpack(i % 4);
+          const hp = 100 - (Math.floor(t0 / 1000 + i) % 10) * 7;
+          v.setBars(hp, i % 3, 50, i % 3 ? 100 : 0, undefined, t0);
+          v.updateBarsAlpha(t0, c.role === NPC_ROLE.GUARD);
+          v.setLabelVisible(true);
+        }
+        const t1 = performance.now();
+        this.place(t0);
+        app.renderer.render(app.stage);
+        const t2 = performance.now();
+        if (f >= WARMUP) {
+          js.push(t2 - t0);
+          ch.push(t1 - t0);
+          gaps.push(t - last);
+          if (t2 - t0 > 1000 / 60) over16++;
+        }
+        last = t;
+      }
+    } finally {
+      for (const c of chars) c.v.destroy();
+      layer.destroy({ children: true });
+      app.ticker.start();
+      app.ticker.add(this.onTick);
+    }
+    return { k, frames: js.length, js: roundSummary(summarize(js)), chars: roundSummary(summarize(ch)), gap: roundSummary(summarize(gaps)), over16 };
+  }
+
   dispose(): void {
     this.app?.ticker.remove(this.onTick);
     this.teardownScene();
@@ -419,6 +530,11 @@ export interface HopRunOpts extends HopProtoOpts {
   hops: number;
   mode: HopMode;
   order: HopOrder;
+  /**
+   * Alternate the join order hop by hop (hop i takes orders[(i − 1) % n]) instead of `order`: both orders
+   * then see the same machine load, which separate pages on a shared machine do not (HEX_BENCH §3.3).
+   */
+  orders?: HopOrder[];
   channelMs: number;
   onProgress?: (msg: string) => void;
   /** Awaited after each hop (debugging: heap snapshots at fixed points of a live run). */
@@ -431,6 +547,8 @@ export interface HopRunResult {
   net: HopNet;
   hops: number;
   hop: Summary;
+  /** With `orders`: the hop time of each order. */
+  byOrder?: Partial<Record<HopOrder, Summary>>;
   local: Summary;
   build: Summary;
   appInit: Summary;
@@ -457,7 +575,8 @@ export async function runHops(o: HopRunOpts): Promise<HopRunResult> {
     await sleep(300);
     for (let i = 1; i <= o.hops; i++) {
       try {
-        samples.push(await p.hop(i, o.path[i % o.path.length]!, o.mode, o.order, o.channelMs));
+        const order = o.orders?.length ? o.orders[(i - 1) % o.orders.length]! : o.order;
+        samples.push(await p.hop(i, o.path[i % o.path.length]!, o.mode, order, o.channelMs));
       } catch (err) {
         error = `hop ${i}: ${err instanceof Error ? err.message : String(err)}`;
         break;
@@ -474,12 +593,15 @@ export async function runHops(o: HopRunOpts): Promise<HopRunResult> {
     }
   }
   const s = (f: (x: HopSample) => number) => roundSummary(summarize(samples.map(f)));
+  const byOrder: Partial<Record<HopOrder, Summary>> = {};
+  for (const ord of o.orders ?? []) byOrder[ord] = roundSummary(summarize(samples.filter((x) => x.order === ord).map((x) => x.hopMs)));
   return {
     mode: o.mode,
     order: o.order,
     net: o.net,
     hops: samples.length,
     hop: s((x) => x.hopMs),
+    ...(o.orders?.length ? { byOrder } : {}),
     local: s((x) => x.teardownMs + x.appInitMs + x.buildMs),
     build: s((x) => x.buildMs),
     appInit: s((x) => x.appInitMs),
@@ -493,5 +615,70 @@ export async function runHops(o: HopRunOpts): Promise<HopRunResult> {
     heapLastMb: samples[samples.length - 1]?.heapMb ?? null,
     error,
     samples,
+  };
+}
+
+export interface CrowdRunOpts extends Omit<HopProtoOpts, "base" | "net"> {
+  /** Tile whose scene the characters stand on (its first gate's arrival point). */
+  mapId: string;
+  /** Character counts, measured in this order on the same scene. */
+  counts: number[];
+  /** Timed frames per count (after a short warm-up). */
+  frames: number;
+  onProgress?: (msg: string) => void;
+}
+
+export interface CrowdRunResult {
+  mapId: string;
+  samples: CrowdSample[];
+  /** Least-squares slope of the frame's JS p50 / p95 over K: what one more character costs, ms. */
+  perCharP50Ms: number;
+  perCharP95Ms: number;
+  error: string | null;
+}
+
+/** Least-squares slope of y over x. */
+export function slope(xs: readonly number[], ys: readonly number[]): number {
+  const n = Math.min(xs.length, ys.length);
+  if (n < 2) return NaN;
+  const mx = xs.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  const my = ys.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    num += (xs[i]! - mx) * (ys[i]! - my);
+    den += (xs[i]! - mx) ** 2;
+  }
+  return den > 0 ? num / den : NaN;
+}
+
+/** Enter `mapId`, then the crowd frames for every count (docs/HEX_BENCH.md §4). */
+export async function runCrowd(o: CrowdRunOpts): Promise<CrowdRunResult> {
+  const p = new HopProto({ ...o, base: null, net: { rttMs: 0, commitMs: 0, arriveMs: 0, stateBytes: 0 } });
+  const samples: CrowdSample[] = [];
+  let error: string | null = null;
+  try {
+    await p.enter(o.mapId);
+    await sleep(300);
+    for (const k of o.counts) {
+      samples.push(await p.crowd(k, o.frames));
+      o.onProgress?.(`crowd ${k}: frame JS p50 ${samples[samples.length - 1]!.js.p50} ms`);
+    }
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  } finally {
+    try {
+      p.dispose();
+    } catch (err) {
+      error ??= `dispose: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  return {
+    mapId: o.mapId,
+    samples,
+    perCharP50Ms: r(slope(samples.map((x) => x.k), samples.map((x) => x.js.p50))),
+    perCharP95Ms: r(slope(samples.map((x) => x.k), samples.map((x) => x.js.p95))),
+    error,
   };
 }
