@@ -71,8 +71,10 @@ export async function isBanned(db: Pick<Db, "execute">, userId: string, now = Da
 export function noteEpoch(userId: string, epoch: number): void {
   if (epoch > 0) epochs.set(userId.toLowerCase(), epoch);
 }
+/** A new ban never shortens a longer one the account already has (a week's ban next to a permanent one). */
 export function noteBan(userId: string, until: number | null): void {
-  bans.set(userId.toLowerCase(), until ?? Infinity);
+  const id = userId.toLowerCase();
+  bans.set(id, Math.max(bans.get(id) ?? -Infinity, until ?? Infinity));
 }
 export function noteUnban(userId: string): void {
   bans.delete(userId.toLowerCase());

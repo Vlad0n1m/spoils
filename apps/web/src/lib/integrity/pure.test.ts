@@ -17,6 +17,7 @@ import { faucetCovered, moveToOwner } from "../spoils-pay/faucet";
 import { flagPinUntil, windowStart } from "./replay-pins";
 import { dayKey, pairSubject, weekKey } from "./flags";
 import { markDone, markDue } from "./device-hint";
+import { isBanned, noteBan, noteUnban, resetSessionGate } from "./session-gate";
 
 const DAY = 86_400_000;
 const SECRET = "x".repeat(40);
@@ -108,6 +109,27 @@ describe("re-auth and season locks", () => {
     assert.equal(walletReauthCounts(authAt + 1, { authAt }), false, "linked by this very session (a thief's wallet)");
     assert.equal(walletReauthCounts(0, {}), false, "a session without authAt re-confirms another way");
     assert.equal(walletReauthCounts(Number.NaN, { authAt }), false);
+  });
+});
+
+describe("ban cache (GS §8.4)", () => {
+  test("a shorter ban noted in this process never shortens a longer one", async () => {
+    const empty = { execute: async () => ({ rows: [] }) } as unknown as Parameters<typeof isBanned>[0];
+    const now = 1_000_000_000;
+    const u = "00000000-0000-4000-8000-0000000000aa";
+    resetSessionGate();
+    assert.equal(await isBanned(empty, u, now), false);
+    // Checked within INTEGRITY.SESSION_CACHE_MS of the load (no reload from the database in between).
+    const t = (ms: number) => now + Math.min(ms, INTEGRITY.SESSION_CACHE_MS - 1);
+    noteBan(u, null);
+    noteBan(u, t(5_000));
+    assert.equal(await isBanned(empty, u, t(10_000)), true, "the permanent ban stays past the short one's end");
+    noteUnban(u);
+    assert.equal(await isBanned(empty, u, t(10_000)), false);
+    noteBan(u, t(20_000));
+    noteBan(u, t(5_000));
+    assert.equal(await isBanned(empty, u, t(10_000)), true, "the later end wins");
+    resetSessionGate();
   });
 });
 
