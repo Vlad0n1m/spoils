@@ -59,6 +59,11 @@ export function top3Moves(
     .sort((a, b) => a.place - b.place);
 }
 
+/** The season as the feed names it: the name before its subtitle ("Season 1 — Founders" → "Season 1", HW §11.1). */
+export function feedSeasonName(name: string): string {
+  return name.split(" — ")[0]!.trim() || name;
+}
+
 /** The feed text of a move (the feed template, CHAT.FEED.season_top3). */
 export function top3Text(m: Pick<Top3Move, "tag" | "place">, seasonName: string): string {
   return feedText("season_top3", { tag: `[${m.tag}]`, place: m.place, season: seasonName });
@@ -91,7 +96,7 @@ export async function postSeasonTop3(
   const post = opts.post ?? postFeedStub;
   const world = opts.world ?? feedWorld();
   for (const m of moves) {
-    await post(db, { kind: "season_top3", world, fields: { place: m.place, season: season.name }, guildId: m.guildId, tag: m.tag }, now.getTime());
+    await post(db, { kind: "season_top3", world, fields: { place: m.place, season: feedSeasonName(season.name) }, guildId: m.guildId, tag: m.tag }, now.getTime());
   }
   return moves;
 }

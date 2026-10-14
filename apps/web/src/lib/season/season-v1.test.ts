@@ -62,7 +62,7 @@ import { holdPoints, pointsPaused, releasePaused, releasePoints, setPointsPaused
 import { lockRosterIfDue } from "./roster-lock";
 import { startSeason } from "./start";
 import type { SessionSummary } from "./session-summary";
-import { postSeasonTop3, top3Moves, top3Text, type FeedPoster, type SeasonTop3Post } from "./top3-feed";
+import { feedSeasonName, postSeasonTop3, top3Moves, top3Text, type FeedPoster, type SeasonTop3Post } from "./top3-feed";
 import { boardMe, codeRulesSha256, digestsView, publicBoard, resetBoardMemo, rulesView } from "./views";
 import { closeDueWeeks, closeWeek, engineFromWeek, snapshotBoardDaily } from "./week-close";
 
@@ -1270,7 +1270,7 @@ describe("the world feed's season_top3 line (HW §11.1)", () => {
     const moves = await postSeasonTop3(db, season, new Date(NOW), { post, world: "eu1" });
     assert.deepEqual(moves.map((m) => [m.tag, m.place, m.from]), [["DDD", 2, 4]], "BBB and CCC moved down: no line");
     assert.deepEqual(posted, [{ kind: "season_top3", world: "eu1", fields: { place: 2, season: season.name }, guildId: d.g, tag: "DDD" }]);
-    assert.equal(top3Text(moves[0]!, "Season 1"), "[DDD] moved to #2 in Season 1");
+    assert.equal(top3Text(moves[0]!, feedSeasonName("Season 1 — Founders")), "[DDD] moved to #2 in Season 1");
     assert.deepEqual(top3Moves(new Map([["x", 1]]), [{ guildId: "x", tag: "X", pos: 1 }]), [], "the same place: no line");
     assert.deepEqual(await postSeasonTop3(db, { ...season, preseason: true }, new Date(NOW), { post }), []);
   });
