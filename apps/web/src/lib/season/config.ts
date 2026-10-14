@@ -1,7 +1,7 @@
 /**
  * Seasons (GS §1, WP-11): rows of the `seasons` table (migration 037), written once and shown publicly. A
  * point belongs to the season whose [starts_at, ends_at) holds its time (`seasonAt`); the preseason `s0`
- * (status `preseason`) is open-ended until the Season 1 row is inserted (apps/web/scripts/season-start.sql
+ * (status `preseason`) is open-ended until the Season 1 row is inserted (apps/web/scripts/season-start.ts
  * on the hex world launch day: that insert IS the points reset — `s0` stays in the journal).
  *
  *   SeasonInfo.pointsId  the season id points are journaled and ranked under (seasons.id);

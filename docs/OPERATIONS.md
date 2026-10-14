@@ -690,8 +690,8 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 6. **День запуска мира из гексов (сброс очков, обещанный плашкой):** скрипт из п. 3 (переносит последние строки старого
    web, если были), затем `SPOILS_PRESEASON=0` в env web → рестарт web. Доска S1 начинается с нуля (очки пишутся под
    `SPOILS_SEASON_ID`), строки `s0` остаются в журнале, пропуска действуют в S1. Лучше в 00:00 UTC: бонус verified этого
-   дня под `s0` не мешает бонусу под `s1`, но в один день дал бы оба. После WP-11 это делает строка `seasons` (env больше
-   не нужен).
+   дня под `s0` не мешает бонусу под `s1`, но в один день дал бы оба. **С WP-11 это делает строка `seasons`
+   (`apps/web/scripts/season-start.ts`, раздел «Сезон v1» ниже), env больше не нужен.**
 7. **Откат web на образ до WP-1 (после 032).** Миграцию не откатывать: колонка `raid_entries.guild_id` nullable, старый
    web её не читает и не пишет. Пока работает старый web: доска на `/season` и во вкладке Season показывает только очки,
    набранные после отката (он читает `s1`, а очки предсезона лежат под `s0`), новые очки он пишет под `s1` по правилам v0
@@ -824,6 +824,51 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    && npm ci && npm run build:zip`, затем загрузка тестовой версии, проверка окон и токенов, переключение.
 7. Откат web на образ до WP-13: миграцию не откатывать (всё новое nullable или с дефолтом). Старый web не пишет
    `REPLAY_DIR`-чанки и не читает их: реплеи, записанные на диск, в старой админке откроются без данных.
+
+### Сезон v1: движок очков (WP-11, миграция 037)
+Правила — `docs/GUILD_SEASON_RULES.md` §1–§3, §5.5, §6.8, §8.6–§8.7 (что сделано — §3.1); числа — `SEASON_RULES` в
+`packages/shared/src/season-rules.ts`; код — `apps/web/src/lib/season/` (`award.ts` — строки сессии, `board.ts` — доска из
+журнала, `week-close.ts`, `roster-lock.ts`, `marks.ts`, `claims.ts`, `start.ts`). Совместимый релиз: схема Colyseus,
+протокол и game server не меняются (адаптер одной ноги Steppe — `session-summary.ts`).
+1. **До 037 — последний прогон `preseason-sweep.sql`, если ему ещё есть что переносить** (`select count(*) …` из
+   раздела «Предсезон», п. 3): после 037 журнал `season_points` только дописывается — триггер отказывает любому
+   `UPDATE` (кроме перепривязки `user_id` слиянием аккаунтов, `orig_user_id` он заполняет сам) и `DELETE`.
+2. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/037_season_v1.sql` — только
+   расширяющая и идемпотентная (`lock_timeout 2s`): новые таблицы сезона, строка `s0` в `seasons` (предсезон с
+   понедельника 12.10, без конца), колонки `season_points` (nullable), снят NOT NULL с `season_points.guild_id`, CHECK
+   источников и знака компенсаций, колонки кэша `season_guild_weeks`, `economy_params.season_points_paused = 0`, триггер
+   «только дописывать». Затем `migrate` без `--force` — пустой diff (проверено `scripts/db/schema-drift.sh --base
+   hex-world`: A и B ok). Порядок фазы A плана: `039` → `038` → `037` → деплой web.
+3. Деплой web. С ним: каждая строка очков пишется, даже с 0 (`zero_reason`); недельный потолок аккаунта 3 000
+   (`season_user_weeks`); доска на `/season` и во вкладке Season считается из журнала по держателям счёта (уход до T−21
+   уносит очки ушедшего из счёта гильдии); эвакуация на бесплатном ките — ×0,5; PvP — только жертва легитимной гильдии
+   (≥ 1 000 очков не из PvP за 7 дней) со ставкой (не бесплатный кит), в сессии ≥ 3 мин; участники ниже 5-го уровня — только
+   в личный зачёт. Env `SPOILS_PRESEASON` / `SPOILS_SEASON_END` / `SPOILS_SEASON_NAME` больше не читаются (только база
+   без строк `seasons`, например голая тестовая); `SPOILS_SEASON_ID` остаётся id пропуска и фонда.
+4. **Cron** (`deploy/cron/schedule.json`, `apps/web/vercel.json`; `docker compose restart cron`):
+   - `season-week-close` — 00:10 UTC ежедневно, 60 с: закрывает недели, у которых прошло 24 ч 10 мин после конца
+     (P-11 для прямо связанных аккаунтов, P-12 поправки PvP компенсирующими строками, кэш `season_guild_weeks`,
+     дайджест `season_week_digests`), и пишет снимок доски дня `season_board_daily`;
+   - `season-roster-lock` — каждый час, 60 с: с `roster_lock_at` (T−21) один раз пишет `season_rosters` и
+     `season_claims`.
+5. **День запуска мира из гексов (сброс очков):** вместо `SPOILS_PRESEASON=0` —
+   `DATABASE_URL=… apps/game-server/node_modules/.bin/tsx apps/web/scripts/season-start.ts --id s1 --name "Season 1 — Founders" --starts <YYYY-MM-DD> --freeze`
+   (сначала `--dry-run`: печатает старт, T−21 и конец). Пишет строку changelog и конец `s0`, затем строку `seasons` S1
+   (конец — старт + 100 дней, T−21, версия правил и, с `--freeze`, sha256 книги правил этого кода). Повторный запуск
+   ничего не пишет. Доска S1 начинается с нуля с 00:00 UTC дня старта (процесс web видит новую строку за ≤ 30 с), `s0`
+   остаётся в журнале, пропуска действуют. `SPOILS_SEASON_ID` должен совпасть с `--id` (`s1`): пропуск и фонд S1.
+6. **Пауза очков (GS §8.7):** `/admin/integrity` → «Пауза очков» (только `INTEGRITY_WRITERS`, причина публична —
+   строка `season_rules_changelog`): новые строки пишутся с меткой `hold` и никуда не идут до Release. Hold / Release /
+   Void строк гильдии или аккаунта — у флага (кнопки в строке флага и в досье гильдии; гильдия — только с флагом этой
+   гильдии, аккаунт — с флагом про него), каждое действие — строка `admin_audit`. API: `POST /api/admin/season/marks`.
+7. Проверка: `GET /api/season/board?scope=season|week&week=current|prev` (места уникальны, `bySource` / `notCounted`),
+   `GET /api/season/board/me` (у игрока: `Weekly account limit …`, чек-лист права на приз, строки журнала с причинами),
+   `GET /api/season/rules` (версия, sha256 кода и замороженный), `GET /api/season/digests`. Ночные инварианты
+   (`/admin` → инварианты): `season_user_weeks`, `season_compensations`, `season_claims_roster`,
+   `season_guild_weeks_closed`, `staff_points` — 0.
+8. Откат web на образ до WP-11: миграцию не откатывать. Старый web пишет строки без `zero_reason` и лимита аккаунта
+   под env (`SPOILS_PRESEASON`) — оставить включённым до возврата; его `UPDATE season_guild_weeks` триггер не трогает,
+   но слияние аккаунтов и `preseason-sweep.sql` после 037 работают только как описано в п. 1.
 
 ### Social tasks («Earn SPOILS»)
 

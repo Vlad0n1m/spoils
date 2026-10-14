@@ -5,7 +5,7 @@
 --                           whose [starts_at, ends_at) holds their time (lib/season/config.ts seasonAt) — not to
 --                           env SPOILS_SEASON_*/SPOILS_PRESEASON any more. The preseason `s0` row is inserted
 --                           here (starts Monday 2026-10-12, the week of the first season points; open-ended
---                           until the Season 1 row is inserted by apps/web/scripts/season-start.sql).
+--                           until the Season 1 row is inserted by apps/web/scripts/season-start.ts).
 --   season_rules_changelog  public changelog of every change that touches the competition (GS §8.7): rules
 --                           versions, season dates, season_points_paused, … — time, was → now, reason.
 --   season_week_digests     the closed week's digest (GS §8.7): sha256 of the week's ordered rows

@@ -49,6 +49,7 @@ import { digestLine, digestOf, weekRows } from "./digest";
 import { holdersAt } from "./holders";
 import { holdPoints, pointsPaused, releasePoints, setPointsPaused, voidPoints } from "./marks";
 import { lockRosterIfDue } from "./roster-lock";
+import { startSeason } from "./start";
 import type { SessionSummary } from "./session-summary";
 import { boardMe, codeRulesSha256, digestsView, publicBoard, resetBoardMemo, rulesView } from "./views";
 import { closeDueWeeks, closeWeek } from "./week-close";
@@ -695,6 +696,22 @@ describe("seasons (GS §1) and the views", () => {
     assert.equal(s1row.id, "ts1", "a live season's pass is its own");
     assert.deepEqual((await rankBoard(db, s1row, { at: NOW })).ranked, []);
     assert.equal((await rankBoard(db, s0, { at: S1_START - HOUR })).ranked[0]!.calc.score, 70);
+  });
+
+  test("starting Season 1: changelog lines first, the preseason gets its end, the row is written once", async () => {
+    await seasonRow("s0", S1_START - 4 * WEEK, null, "preseason");
+    const r1 = await startSeason(db, { id: "ts1", name: "Season 1 — Founders", startsAt: S1_START, freeze: true }, new Date(NOW));
+    const r2 = await startSeason(db, { id: "ts1", name: "Season 1 — Founders", startsAt: S1_START }, new Date(NOW));
+    assert.deepEqual([r1.status, r1.closed, r2.status], ["started", ["s0"], "exists"]);
+    const rows = await listSeasons(db);
+    const s1row = rows.find((x) => x.pointsId === "ts1")!;
+    assert.equal(s1row.endsAt, S1_START + SEASON_RULES.LENGTH_DAYS * DAY);
+    assert.equal(s1row.rosterLockAt, s1row.endsAt! - SEASON_RULES.ROSTER_LOCK_DAYS * DAY);
+    assert.equal(s1row.rulesSha256, codeRulesSha256(), "frozen: the running code's rules hash");
+    assert.equal(rows.find((x) => x.pointsId === "s0")!.endsAt, S1_START);
+    const log = await db.execute<{ season_id: string; param: string }>(sql`select season_id, param from season_rules_changelog order by id`);
+    assert.deepEqual(log.rows.map((x) => [x.season_id, x.param]), [["s0", "ends_at"], ["ts1", "season_start"]]);
+    await assert.rejects(startSeason(db, { id: "ts2", name: "x", startsAt: S1_START + HOUR }), /00:00 UTC/);
   });
 
   test("GET /api/season/board and /rules: open maps, places, the rules hash of the running code", async () => {
