@@ -439,6 +439,8 @@ export interface EntryRequest {
   targets: number;
   /** The event boss of this shard is alive. */
   bossAlive: boolean;
+  /** Hex world (WP-7): the ticket's signed party (raid_entries.party_id, the side of a guildless member). */
+  partyId?: string;
 }
 export type EntryRejectReason =
   | "not_locked" | "wrong_user" | "expired" | "already_active" | "entry_limit" | "shard_closed"

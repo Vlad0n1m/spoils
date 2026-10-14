@@ -352,6 +352,23 @@ export interface EventsMsg {
   pings?: PingEvMsg[];
   /** Emotes (comms.ts) of players the recipient sees (its published vision row), itself or a party mate. */
   emotes?: EmoteEvMsg[];
+  /** Hex world (WP-7): the paid T2 extract — the user's channel or refusal, the flare mark for the whole tile. */
+  evac?: EvacEvMsg[];
+}
+
+/**
+ * The paid T2 extract (HW §8.1; WP-7):
+ * - "start": your paid channel runs until match clock `until` (your evac flare is burnt);
+ * - "flare": someone lit a flare at (x, y): the mark shows to the whole tile until `until` (EVAC.PAID.REVEAL_MS);
+ * - "no_flare": you stand in the paid extract without an evac flare;
+ * - "used_up": every paid extract of this tile cycle is used (`left` 0).
+ */
+export interface EvacEvMsg {
+  e: "start" | "flare" | "no_flare" | "used_up";
+  x: number;
+  y: number;
+  until?: number;
+  left?: number;
 }
 
 /**

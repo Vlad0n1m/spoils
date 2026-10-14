@@ -31,6 +31,7 @@ import type { Match } from "./match.js";
 import { emitSound } from "./sound.js";
 import { creditRaidXp, pvpLikelyRanked } from "./xp.js";
 import type { PlayerRuntime } from "./types.js";
+import { tagRefOf } from "./runtime-ids.js";
 
 export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | null, weapon: KillWeapon | ""): void {
   const p = rt.pub;
@@ -170,7 +171,7 @@ export function buildCorpse(m: Match, rt: PlayerRuntime, killer: PlayerRuntime |
   const { lost, dropped, shown } = deathSplit(carriedItems(rt).map((c) => c.item), m.rng, noBreak);
   clearSlots(rt);
   // Guests drop no tag (WORLD v6 D22, DOG_TAG.GUEST_TAG).
-  if (!rt.isNpc && (!rt.guest || DOG_TAG.GUEST_TAG)) shown.push(makeItem("junk_dogtag", { label: rt.nickname, lvl: rt.level, ref: rt.selfKey }));
+  if (!rt.isNpc && (!rt.guest || DOG_TAG.GUEST_TAG)) shown.push(makeItem("junk_dogtag", { label: rt.nickname, lvl: rt.level, ref: tagRefOf(rt) }));
   // Loot v2: the event boss's bag, paid from the room's budget reserve (sim/mint.ts), lies in its body.
   if (rt.isNpc) shown.push(...m.mint.onBossDeath(rt));
   // A room key the NPC carried now lies open to humans: its room's stash reserves its price (HW §10.5).

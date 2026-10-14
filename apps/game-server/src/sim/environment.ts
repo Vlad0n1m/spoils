@@ -6,6 +6,7 @@
  */
 
 import {
+  ENV,
   WEATHER_KINDS,
   envConfigOf,
   rollRaidTime,
@@ -27,8 +28,8 @@ export interface EnvRuntime {
  * At match creation: pick the raid time from the env seed and write the env fields into state.
  * `override` forces one weather kind for the whole raid (dev / events); invalid values are ignored.
  */
-export function initEnvironment(m: Match, envSeed: number, override: string = ""): EnvRuntime {
-  const { todStartMin } = rollRaidTime(envSeed);
+export function initEnvironment(m: Match, envSeed: number, override: string = "", todStart?: number): EnvRuntime {
+  const todStartMin = todStart !== undefined && Number.isFinite(todStart) ? Math.floor(todStart) : rollRaidTime(envSeed).todStartMin;
   m.state.envSeed = envSeed >>> 0;
   m.state.todStartMin = todStartMin;
   m.state.weatherOverride = (WEATHER_KINDS as readonly string[]).includes(override) ? (override as WeatherKind) : "";
@@ -44,4 +45,14 @@ export function envNow(m: Match): EnvSample {
     env.at = m.clock;
   }
   return env.sample;
+}
+
+/**
+ * Hex world (WP-7, HW §3.2: weather and time of day are functions of world UTC time, not of a tile's
+ * cycle): the in-game minute of the day at wall ms `t` — ENV.TOD_RATE game minutes per real minute
+ * since the epoch. A tile room starts its clock there, so both sides of a gate show the same hour.
+ */
+export function worldTodMin(t: number): number {
+  const m = Math.floor((t / 60_000) * ENV.TOD_RATE) % 1440;
+  return m < 0 ? m + 1440 : m;
 }

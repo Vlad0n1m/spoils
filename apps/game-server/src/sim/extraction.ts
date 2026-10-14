@@ -7,7 +7,7 @@
  * Leaving resets the channel; damage restarts it (combat.ts).
  */
 
-import { ITEM_FLAG, ITEM_SINKS, MATCH, SOUND, SoundKind, itemDef, type Extract, type ItemLike } from "@extract/shared";
+import { EVAC, EVAC_FLARE_DEF, ITEM_FLAG, ITEM_SINKS, MATCH, SOUND, SoundKind, itemDef, type Extract, type ItemLike } from "@extract/shared";
 import { cancelHeal, cancelReload } from "./actions.js";
 import { carriedItems, clearSlots, syncPublic } from "./bag.js";
 import { closeSearch } from "./containers.js";
@@ -52,7 +52,10 @@ export function stepExtraction(m: Match): void {
       if (s.extractStartedAt !== 0) s.extractStartedAt = 0;
       continue;
     }
+    const paid = isPaidExtract(m, e);
     if (s.extractId !== e.id) {
+      // Hex world (WP-7, HW §8.1): the paid T2 extract burns an evac flare at the start of its channel.
+      if (paid && !startPaidChannel(m, rt, e)) continue;
       s.extractId = e.id;
       s.extractStartedAt = m.clock;
       rt.nextExtractSoundAt = m.clock;
@@ -61,8 +64,61 @@ export function stepExtraction(m: Match): void {
       emitSound(m, rt, SoundKind.extract, p.x, p.y);
       rt.nextExtractSoundAt = m.clock + SOUND.EXTRACT_REPEAT_MS;
     }
-    if (m.clock - s.extractStartedAt >= MATCH.EXTRACT_CHANNEL_MS) extractPlayer(m, rt);
+    if (m.clock - s.extractStartedAt >= (paid ? EVAC.PAID.CHANNEL_MS : MATCH.EXTRACT_CHANNEL_MS)) extractPlayer(m, rt);
   }
+}
+
+/** A refusal notice at most this often while a player stands in the paid extract. */
+export const EVAC_NOTICE_MS = 3_000;
+
+/** Hex world (HW §8.1): `e` is a tile's paid extract ("Smuggler's Exit", MapData extract kind "paid"). */
+export function isPaidExtract(m: Match, e: Extract): boolean {
+  if (!m.tile) return false;
+  const i = m.extractBit.get(e.id);
+  return i !== undefined && m.map.extracts[i]?.kind === "paid";
+}
+
+/**
+ * The start of a paid channel (HW §8.1, §10.11): refused while every paid extract of the tile cycle is
+ * used (Match.paidEvacLeft, from raids/open) or without an evac flare (a notice, at most every
+ * EVAC_NOTICE_MS). Otherwise the flare burns now — gone even if the channel breaks —, the cycle's count
+ * drops (BattleState.evacLeft), the channel runs EVAC.PAID.CHANNEL_MS, the whole tile sees the flare for
+ * EVAC.PAID.REVEAL_MS and the room tells W (Match.onPaidEvac → POST /api/world/evac).
+ */
+export function startPaidChannel(m: Match, rt: PlayerRuntime, e: Extract): boolean {
+  const notice = (kind: "no_flare" | "used_up") => {
+    if (rt.paidNoticeAt !== undefined && m.clock - rt.paidNoticeAt < EVAC_NOTICE_MS) return;
+    rt.paidNoticeAt = m.clock;
+    m.emit({ type: "evac", to: rt.rosterIndex, msg: { e: kind, x: e.x, y: e.y, left: m.paidEvacLeft } });
+  };
+  if (m.paidEvacLeft <= 0) {
+    notice("used_up");
+    return false;
+  }
+  let slot: string | null = null;
+  for (const [k, it] of rt.self.slots) {
+    if (it.def === EVAC_FLARE_DEF && it.qty > 0) {
+      slot = k;
+      break;
+    }
+  }
+  if (slot === null) {
+    notice("no_flare");
+    return false;
+  }
+  const it = rt.self.slots.get(slot)!;
+  if (it.qty > 1) it.qty -= 1;
+  else rt.self.slots.delete(slot);
+  syncPublic(rt);
+  m.paidEvacLeft -= 1;
+  m.state.evacLeft = m.paidEvacLeft;
+  m.emit({ type: "evac", to: rt.rosterIndex, msg: { e: "start", x: e.x, y: e.y, until: m.clock + EVAC.PAID.CHANNEL_MS, left: m.paidEvacLeft } });
+  const until = m.clock + EVAC.PAID.REVEAL_MS;
+  for (const o of m.allRuntimes()) {
+    if (o !== rt && !o.isNpc) m.emit({ type: "evac", to: o.rosterIndex, msg: { e: "flare", x: e.x, y: e.y, until, left: m.paidEvacLeft } });
+  }
+  m.onPaidEvac?.(rt);
+  return true;
 }
 
 function leaveMap(m: Match, rt: PlayerRuntime): void {

@@ -1,9 +1,10 @@
 import { db } from "@/db/client";
 import { trackActivity, trackMapJoin } from "@/lib/analytics/track";
-import { entriesSchema, worldJoin } from "@/lib/lobby/join";
+import { entriesSchema, hexJoin, worldJoin } from "@/lib/lobby/join";
 import { caller, json, readJson } from "@/lib/lobby/route-helpers";
 import { UUID_RE } from "@/lib/social/party";
 import { worldNow } from "@/lib/world/clock";
+import { hexEnabled } from "@/lib/world/flags";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,9 @@ export const dynamic = "force-dynamic";
  * Private: never cached.
  */
 export async function POST(req: Request) {
-  const body = (await readJson(req)) as { entries?: unknown; dropId?: unknown; rejoinOnly?: unknown } | null;
+  const body = (await readJson(req)) as
+    | { entries?: unknown; dropId?: unknown; rejoinOnly?: unknown; server?: unknown; tile?: unknown; protocolV?: unknown }
+    | null;
   let entries;
   if (body?.entries !== undefined) {
     const parsed = entriesSchema.safeParse(body.entries);
@@ -27,7 +30,17 @@ export async function POST(req: Request) {
   }
   const dropId = typeof body?.dropId === "string" && UUID_RE.test(body.dropId) ? body.dropId : undefined;
   const c = await caller();
-  const r = await worldJoin(db, c, entries, undefined, { dropId, rejoinOnly: body?.rejoinOnly === true });
+  // Hex world (WP-7, HW §8.3): `{ server, tile | "auto", protocolV }` once the `world_hex` flag is on.
+  const r = (await hexEnabled(db))
+    ? await hexJoin(db, c, {
+        server: typeof body?.server === "string" && /^[a-z0-9]{1,16}$/.test(body.server) ? body.server : undefined,
+        tile: typeof body?.tile === "string" && /^(auto|-?\d{1,2},-?\d{1,2})$/.test(body.tile) ? body.tile : undefined,
+        protocolV: typeof body?.protocolV === "number" ? body.protocolV : undefined,
+        entries,
+        dropId,
+        rejoinOnly: body?.rejoinOnly === true,
+      })
+    : await worldJoin(db, c, entries, undefined, { dropId, rejoinOnly: body?.rejoinOnly === true });
   // Analytics (lib/analytics, after the answer): a fresh entry is the map_join / second_raid step.
   if (c.kind !== "anon") {
     const actor = { userId: c.userId, guest: c.kind === "guest" };

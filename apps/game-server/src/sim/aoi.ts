@@ -63,6 +63,13 @@ export class AoiSystem {
   /** Entities whose restriction just ended: reconciled once more so everyone gets the new state. */
   private readonly released = new Set<AoiEntity>();
 
+  /** Hex world (HW §7.8): runtime index `i` is reused — its view ring and pending diffs are dropped. */
+  forget(i: number): void {
+    this.viewerCell.delete(i);
+    this.diffs.delete(i);
+    for (const r of this.restricted.values()) r.knowers.delete(i);
+  }
+
   /**
    * Show `e` in its new state only to knowers until unrestrict (a second actor adds up). `knowers`
    * seeds viewers that already know (a new corpse: those who saw the victim alive last tick).

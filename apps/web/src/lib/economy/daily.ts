@@ -3,6 +3,7 @@ import { AUTOSELL, REGULATOR, nextAutosellMult, regulatorStep, rvCents, rvTierCl
 import { economyDaily, economyParamLog } from "../../db/schema";
 import type { Db, Tx } from "../inventory/db";
 import { PARAM, getNumberParam, mintMultParam, setParam } from "./params";
+import { recalcServerLevel } from "../world/open-level";
 
 /**
  * Veterans for the autosell regulator: accounts older than this that raided within the same window
@@ -36,6 +37,8 @@ export interface EconomyDailyResult {
   mint: Record<TileTier, MintRegulatorTier>;
   /** Raids of the last 24 h (world entries + legacy matches), humans only (NPC MODEL v5). */
   raids: RaidKpis;
+  /** Hex world (WP-7, HW §4.2): the daily open level recalculation of every world server (absent on "already"). */
+  openLevels?: Record<string, { from: number; to: number; p75: number | null }>;
 }
 
 const TIERS: readonly TileTier[] = [1, 2, 3, 4];
@@ -208,11 +211,18 @@ export async function runEconomyDaily(db: Db, now = new Date()): Promise<Economy
       }
     }
     await setParam(tx, PARAM.DAILY_RAN_ON, day);
-    const data = { autosell: { from: cur, to: next, minSample: AUTOSELL.MIN_SAMPLE }, veterans: { sample, medianCr }, mint, raids };
+    // Hex world (WP-7, OPEN_LEVEL.RECALC_AT_UTC): each server's open level from its 7-day p75 of active sessions.
+    const openLevels: NonNullable<EconomyDailyResult["openLevels"]> = {};
+    const servers = await tx.execute<{ id: string }>(sql`select id from world_servers where status <> 'closed' order by sort, id`);
+    for (const { id } of servers.rows) {
+      const l = await recalcServerLevel(tx, id, now.getTime());
+      openLevels[id] = { from: l.from, to: l.to, p75: Number.isFinite(l.p75) ? l.p75 : null };
+    }
+    const data = { autosell: { from: cur, to: next, minSample: AUTOSELL.MIN_SAMPLE }, veterans: { sample, medianCr }, mint, raids, openLevels };
     await tx
       .insert(economyDaily)
       .values({ day, data })
       .onConflictDoUpdate({ target: economyDaily.day, set: { data } });
-    return { status: "applied", day, autosell: { from: cur, to: next }, veterans: { sample, medianCr }, mint, raids };
+    return { status: "applied", day, autosell: { from: cur, to: next }, veterans: { sample, medianCr }, mint, raids, openLevels };
   });
 }

@@ -1,0 +1,645 @@
+/**
+ * Hex world on the web (WP-7; docs/HEX_WORLD.md §4, §5, §7.4, §8, §12) against the package's own test
+ * database: the host assignment, tile rooms (raids/open), heartbeats, seats and claims, tile entries
+ * (raids/enter), the hex join, the paid T2 extract and the flare trade, the home server, party/where,
+ * the void by heartbeat, open levels, the world minute and the world map / server DTOs.
+ * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_7_tile_rooms \
+ *   ../game-server/node_modules/.bin/tsx --test src/lib/world/hex-world.test.ts
+ */
+process.env.GAME_SERVER_HMAC_SECRET ??= "hex-world-test-secret-0123456789";
+process.env.DATABASE_URL ??= "postgresql://localhost:5432/extract_test";
+process.env.SOLANA_RPC_URL ??= "http://127.0.0.1:8899";
+process.env.SESSION_SECRET ??= "hex-world-test-session-secret-0123456789";
+process.env.WORLD_HOSTS_PER_SERVER = "1";
+
+import { after, before, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHmac, randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import {
+  BASE,
+  ENTRY,
+  EVAC,
+  EVAC_FLARE_DEF,
+  OPEN_LEVEL,
+  PROTOCOL_V,
+  SEAT,
+  SERVER,
+  SEASON_RULES,
+  TILE,
+  hexLayout,
+  joinTicketPayload,
+  lobbyEntryTiles,
+  tileCycleNow,
+  tileCycleOf,
+  tilesAtLevel,
+  worldMetaFile,
+  type OpenLevel,
+  type ShardOpenRequest,
+} from "@extract/shared";
+import { raidEntries, users } from "../../db/schema";
+import { voidStale, voidStaleForUser } from "../inventory/raids";
+import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import { enterRaid, openTileRoom } from "../inventory/world";
+import { hexJoin, pickLobbyTile } from "../lobby/join";
+import type { Caller } from "../lobby/route-helpers";
+import { hostAssignment } from "./assignment";
+import { buyFlare, evacLeft, useEvac } from "./evac";
+import { recordHeartbeat } from "./heartbeat";
+import { partyWhere, worldHex } from "./hex";
+import { setHomeServer } from "./home-server";
+import { levelSource, recalcServerLevel, recordLevelChange, rushCheck } from "./open-level";
+import { claimLobbySeat, seatVerdict, tileSeats } from "./seats";
+import { selectServer, serverList, worldMinute } from "./servers";
+import { defaultTileHosts } from "./world-state";
+
+const { db, pool } = openTestDb();
+before(() => lockTestDb(pool));
+after(() => closeTestDb(pool));
+beforeEach(() => resetDb(db));
+
+const L = hexLayout();
+const META = worldMetaFile("s1a")!;
+const W = "eu1";
+const HOST = "eu1-h1";
+const MIN = 60_000;
+const DAY = 86_400_000;
+/** The real clock: lockAndIssueTicket and the lazy void run on it. */
+const NOW = Date.now();
+const [T1A, T1B] = tilesAtLevel(0, L).filter((k) => L.byKey.get(k)!.tier === 1) as [string, string];
+const T2 = tilesAtLevel(0, L).find((k) => L.byKey.get(k)!.tier === 2)!;
+
+async function boot(now = NOW, host = HOST) {
+  const r = await hostAssignment(db, { host, world: W, digest: META.worldDigest }, now);
+  assert.ok(r.ok);
+  return r.body;
+}
+
+function openReq(key: string, now: number, over: { reopen?: number; serverId?: string; matchId?: string; cycle?: number; hash?: string } = {}): ShardOpenRequest {
+  const t = L.byKey.get(key)!;
+  const c = over.cycle !== undefined ? tileCycleOf(t.phase, over.cycle) : tileCycleNow(t.phase, now);
+  const reopen = over.reopen ?? 0;
+  return {
+    matchId: over.matchId ?? randomUUID(),
+    cycleId: c.cycle,
+    shard: 0,
+    roomId: `room-${key}-${c.cycle}-${reopen}`,
+    mode: "live",
+    mapId: t.mapId as ShardOpenRequest["mapId"],
+    matchSeed: 7,
+    startsAt: c.startsAt,
+    entryClosesAt: c.lobbyCloseAt,
+    endsAt: c.wipeAt,
+    boss: null,
+    nextBoss: null,
+    serverId: over.serverId ?? HOST,
+    instanceId: "inst-1",
+    tile: {
+      worldId: W,
+      tileKey: key,
+      tileCycle: c.cycle,
+      layoutId: "s1a",
+      mapHash: over.hash ?? META.tiles.find((m) => m.key === key)!.hash,
+      siteKind: "idle",
+      reopen,
+      reopenEmpty: reopen > 0,
+      protocolV: PROTOCOL_V,
+      hostPath: "/h1",
+    },
+  };
+}
+
+async function openRoom(key: string, now = NOW, over: Parameters<typeof openReq>[2] = {}) {
+  const req = openReq(key, now, over);
+  const r = await openTileRoom(db, req, new Date(now));
+  return { req, r };
+}
+
+async function beat(matchId: string, key: string, cycle: number, over: Partial<{ seatHolders: number; bySide: Record<string, number>; active: number; serverId: string; at: number }> = {}) {
+  return recordHeartbeat(
+    db,
+    {
+      serverId: over.serverId ?? HOST,
+      instanceId: "inst-1",
+      worldId: W,
+      at: over.at ?? NOW,
+      rooms: [{
+        matchId, tileKey: key, tileCycle: cycle, seatHolders: over.seatHolders ?? 0, humans: over.seatHolders ?? 0, bodies: 0,
+        runtimesLeft: 400, stepP99: 3, bySide: over.bySide ?? {}, active: over.active ?? 0, asleep: false, evacLeft: EVAC.PAID_PER_CYCLE,
+      }],
+    },
+    over.at ?? NOW,
+  );
+}
+
+async function user(nick?: string, level = 1): Promise<Caller & { kind: "user" }> {
+  const n = nick ?? `u${randomUUID().slice(0, 8)}`;
+  const id = await makeUser(db, n);
+  if (level !== 1) await db.execute(sql`update users set level = ${level} where id = ${id}`);
+  return { kind: "user", userId: id, nickname: n };
+}
+
+async function guild(leader: string, tag = "HX"): Promise<string> {
+  const g = await db.execute<{ id: string }>(sql`insert into guilds (name, tag, created_by) values (${`Guild ${tag}`}, ${tag}, ${leader}) returning id`);
+  const id = g.rows[0]!.id;
+  await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${leader}, ${id}, 'leader')`);
+  return id;
+}
+
+async function addEntry(v: { matchId: string; userId: string; tileKey: string; cycle: number; freeKit?: boolean; createdAt?: number; status?: string }) {
+  const entryId = randomUUID();
+  await db.insert(raidEntries).values({
+    entryId,
+    matchId: v.matchId,
+    cycleId: v.cycle,
+    userId: v.userId,
+    freeKit: v.freeKit ?? true,
+    status: (v.status ?? "active") as "active",
+    worldId: W,
+    tileKey: v.tileKey,
+    createdAt: new Date(v.createdAt ?? NOW),
+  });
+  return entryId;
+}
+
+function sigOk(t: { sig: string } & Parameters<typeof joinTicketPayload>[0]): boolean {
+  const { sig, ...rest } = t;
+  return createHmac("sha256", process.env.GAME_SERVER_HMAC_SECRET!).update(joinTicketPayload(rest)).digest("hex") === sig;
+}
+
+describe("assignment and tile hosts", () => {
+  test("the first poll creates the server (starting), its L0 and every tile on the host; cycles open by the level", async () => {
+    const a = await boot();
+    assert.equal(a.worldId, W);
+    assert.equal(a.worldDigest, META.worldDigest);
+    assert.equal(a.protocolV, PROTOCOL_V);
+    assert.equal(a.level, 0);
+    assert.equal(a.tiles.length, L.tiles.length);
+    const core = new Set(tilesAtLevel(0, L));
+    for (const t of a.tiles) {
+      assert.equal(t.cycles.length, 2);
+      assert.equal(t.cycles[0]!.open, core.has(t.key), `${t.key} running cycle open = L0`);
+      assert.equal(t.cycles[0]!.rows, 0);
+      assert.equal(t.cycles[0]!.siteKind, "idle");
+    }
+    const s = await db.execute<{ status: string; hosts: number }>(sql`select status, hosts from world_servers where id = ${W}`);
+    assert.deepEqual({ ...s.rows[0] }, { status: "starting", hosts: 1 });
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from world_tiles where world_id = ${W} and host_id = ${HOST}`);
+    assert.equal(n.rows[0]!.n, L.tiles.length);
+    // Neighbours of every assigned tile, with their cap.
+    assert.ok(a.neighbours.length > 0);
+    assert.ok(a.neighbours.every((x) => x.cap > 0 && x.alive === false));
+    assert.deepEqual(a.feed, { lines: [], cursor: 0 });
+  });
+
+  test("a host with another world meta digest gets layout_mismatch and nothing", async () => {
+    const r = await hostAssignment(db, { host: HOST, world: W, digest: "deadbeef" }, NOW);
+    assert.deepEqual(r, { ok: false, status: 409, error: "layout_mismatch" });
+  });
+
+  test("defaultTileHosts spreads every open level over the four hosts", () => {
+    const split = defaultTileHosts(L, W, SERVER.HOSTS);
+    assert.equal(split.size, L.tiles.length);
+    for (const level of [0, 1, 2, 3] as OpenLevel[]) {
+      const used = new Set(tilesAtLevel(level, L).map((k) => split.get(k)));
+      assert.equal(used.size, Math.min(SERVER.HOSTS, tilesAtLevel(level, L).length), `level ${level}`);
+    }
+    const ids = [...new Set(split.values())].sort();
+    assert.deepEqual(ids, ["eu1-h1", "eu1-h2", "eu1-h3", "eu1-h4"]);
+    // A dev host id outside the contract runs the whole world.
+    assert.deepEqual(new Set(defaultTileHosts(L, W, 4, "default").values()), new Set(["default"]));
+  });
+
+  test("a scheduled move: the next host owns the next cycle, its raids/open flips the tile to it", async () => {
+    await boot();
+    await db.execute(sql`update world_tiles set next_host_id = 'eu1-h1b' where world_id = ${W} and tile_key = ${T1A}`);
+    const green = await hostAssignment(db, { host: "eu1-h1b", world: W, digest: META.worldDigest }, NOW);
+    assert.ok(green.ok);
+    const t = green.body.tiles.find((x) => x.key === T1A)!;
+    assert.equal(t.cycles[0]!.open, false, "the running cycle stays on the old host");
+    assert.equal(t.cycles[1]!.open, true, "the next cycle is the new host's");
+    const blue = await boot();
+    assert.equal(blue.tiles.find((x) => x.key === T1A)!.cycles[1]!.open, false);
+    const next = tileCycleNow(L.byKey.get(T1A)!.phase, NOW).cycle + 1;
+    const { r } = await openRoom(T1A, NOW, { cycle: next, serverId: "eu1-h1b" });
+    assert.ok(r.ok);
+    const row = await db.execute<{ host_id: string; next_host_id: string | null }>(sql`select host_id, next_host_id from world_tiles where tile_key = ${T1A}`);
+    assert.deepEqual({ ...row.rows[0] }, { host_id: "eu1-h1b", next_host_id: null });
+  });
+});
+
+describe("tile rooms (raids/open)", () => {
+  test("one room per (world, tile, cycle, reopen); a replay answers exists; a reopen is only empty and next in line", async () => {
+    await boot();
+    const { req, r } = await openRoom(T1A);
+    assert.ok(r.ok && r.body.status === "opened");
+    const again = await openTileRoom(db, req, new Date(NOW));
+    assert.ok(again.ok && again.body.status === "exists");
+    assert.deepEqual(await openTileRoom(db, openReq(T1A, NOW), new Date(NOW)), { ok: false, error: "reopen_taken" });
+    const bad = openReq(T1A, NOW, { reopen: 1 });
+    bad.tile!.reopenEmpty = false;
+    assert.deepEqual(await openTileRoom(db, bad, new Date(NOW)), { ok: false, error: "bad_reopen" });
+    assert.deepEqual(await openTileRoom(db, openReq(T1A, NOW, { reopen: 2 }), new Date(NOW)), { ok: false, error: "reopen_taken" });
+    const re = await openTileRoom(db, openReq(T1A, NOW, { reopen: 1 }), new Date(NOW));
+    assert.ok(re.ok && re.body.status === "opened");
+    assert.equal(re.body.mintMult, 0, "an empty reopen mints nothing");
+    const rows = await db.execute<{ kind: string; reopen: number; reopen_empty: boolean; ends_at: Date; tile_cycle: number; cycle_id: number }>(sql`
+      select kind, reopen, reopen_empty, ends_at, tile_cycle, cycle_id from raids where tile_key = ${T1A} order by reopen`);
+    assert.equal(rows.rows.length, 2);
+    const c = tileCycleNow(L.byKey.get(T1A)!.phase, NOW);
+    assert.deepEqual(rows.rows.map((x) => [x.kind, x.reopen, x.reopen_empty, new Date(x.ends_at).getTime(), x.tile_cycle, x.cycle_id]), [
+      ["tile", 0, false, c.wipeAt, c.cycle, c.cycle],
+      ["tile", 1, true, c.wipeAt, c.cycle, c.cycle],
+    ]);
+  });
+
+  test("a map hash the world meta does not have is layout_mismatch; a T2 room answers its paid extracts", async () => {
+    await boot();
+    assert.deepEqual((await openRoom(T1A, NOW, { hash: "00000000" })).r, { ok: false, error: "layout_mismatch" });
+    const { r } = await openRoom(T2);
+    assert.ok(r.ok);
+    assert.equal(r.body.evacLeft, EVAC.PAID_PER_CYCLE);
+  });
+});
+
+describe("heartbeats and seats", () => {
+  test("a heartbeat lands only for the host's own running rooms; the server leaves starting", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    const ok = await beat(req.matchId, T1A, req.cycleId, { seatHolders: 3 });
+    assert.deepEqual(ok, { accepted: 1, ignored: 0 });
+    assert.deepEqual(await beat(randomUUID(), T1A, req.cycleId), { accepted: 0, ignored: 1 });
+    assert.deepEqual(await beat(req.matchId, T1A, req.cycleId, { serverId: "eu1-h2" }), { accepted: 0, ignored: 1 });
+    const s = await db.execute<{ status: string }>(sql`select status from world_servers where id = ${W}`);
+    assert.equal(s.rows[0]!.status, "open");
+  });
+
+  test("concurrent lobby claims under the row lock never pass SEAT.CAP (T1 lobby)", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await beat(req.matchId, T1A, req.cycleId, { seatHolders: SEAT.CAP.T1_LOBBY - 4 });
+    const us = await Promise.all(Array.from({ length: 10 }, () => user()));
+    const results = await Promise.all(
+      us.map((u) =>
+        db.transaction(async (tx) => {
+          const s = (await tileSeats(tx, req.matchId, `u:${u.userId}`, 1, NOW))!;
+          const no = seatVerdict(s, "lobby");
+          if (no) return no;
+          await claimLobbySeat(tx, s, { userId: u.userId, side: `u:${u.userId}`, entryId: randomUUID() }, NOW);
+          return "ok";
+        }),
+      ),
+    );
+    assert.equal(results.filter((x) => x === "ok").length, 4);
+    assert.equal(results.filter((x) => x === "tile_full").length, 6);
+  });
+
+  test("one side holds at most half of a T2 tile; others fill it to SEAT.CAP", async () => {
+    await boot();
+    const { req } = await openRoom(T2);
+    const half = Math.floor(SEAT.CAP[2] * SEAT.SIDE_SHARE);
+    await beat(req.matchId, T2, req.cycleId, { seatHolders: half - 1, bySide: { g1: half - 1 } });
+    const claim = (side: string) =>
+      db.transaction(async (tx) => {
+        const s = (await tileSeats(tx, req.matchId, side, 2, NOW))!;
+        const no = seatVerdict(s, "gate");
+        if (no) return no;
+        const u = await makeUser(db);
+        await claimLobbySeat(tx, s, { userId: u, side, entryId: randomUUID() }, NOW);
+        return "ok";
+      });
+    assert.equal(await claim("g1"), "ok");
+    assert.equal(await claim("g1"), "side_full");
+    const others: string[] = [];
+    for (let i = 0; i < SEAT.CAP[2]; i++) others.push(await claim(`g${2 + (i % 3)}`));
+    assert.equal(others.filter((x) => x === "ok").length, SEAT.CAP[2] - half);
+    assert.equal(others.at(-1), "tile_full");
+  });
+});
+
+describe("tile entries (raids/enter)", () => {
+  test("the claim lingers, the side is the guild, the guild's first session picks its home server", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    const u = await user();
+    const g = await guild(u.userId);
+    const entryId = randomUUID();
+    await db.transaction(async (tx) => {
+      const s = (await tileSeats(tx, req.matchId, g, 1, NOW))!;
+      await claimLobbySeat(tx, s, { userId: u.userId, side: g, entryId }, NOW);
+    });
+    const res = await enterRaid(db, { matchId: req.matchId, entryId, userId: u.userId, loadoutId: "", atMs: 1000, targets: 0, bossAlive: false }, new Date(NOW));
+    assert.equal(res.status, "accepted");
+    assert.equal(res.side, g);
+    const claim = await db.execute<{ expires_at: Date }>(sql`select expires_at from seat_claims where entry_id = ${entryId}`);
+    assert.equal(new Date(claim.rows[0]!.expires_at).getTime(), NOW + SEAT.CLAIM_LINGER_MS);
+    const e = await db.execute<{ world_id: string; tile_key: string; cycle_id: number }>(sql`select world_id, tile_key, cycle_id from raid_entries where entry_id = ${entryId}`);
+    assert.deepEqual({ ...e.rows[0] }, { world_id: W, tile_key: T1A, cycle_id: req.cycleId });
+    const home = await db.execute<{ home_server_id: string }>(sql`select home_server_id from guilds where id = ${g}`);
+    assert.equal(home.rows[0]!.home_server_id, W);
+  });
+
+  test("the free kit from level 5: ENTRY.FREE_KIT_LIMIT entries per sliding window, then entry_limit with the wait", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    const vet = await user(undefined, ENTRY.FREE_KIT_LIMIT.MIN_LEVEL);
+    const young = await user(undefined, ENTRY.FREE_KIT_LIMIT.MIN_LEVEL - 1);
+    for (const u of [vet, young]) {
+      for (let i = 0; i < ENTRY.FREE_KIT_LIMIT.MAX; i++) {
+        await addEntry({ matchId: randomUUID(), userId: u.userId, tileKey: T1A, cycle: req.cycleId, status: "exited", createdAt: NOW - (40 - i) * MIN });
+      }
+    }
+    const enter = (u: string) => enterRaid(db, { matchId: req.matchId, entryId: randomUUID(), userId: u, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    const no = await enter(vet.userId);
+    assert.equal(no.status, "rejected");
+    assert.equal(no.reason, "entry_limit");
+    assert.equal(no.waitMs, ENTRY.FREE_KIT_LIMIT.WINDOW_MS - 40 * MIN + 0 * MIN);
+    assert.equal((await enter(young.userId)).status, "accepted");
+  });
+
+  test("without a live claim the seat is checked again: a full T1 refuses tile_full", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await beat(req.matchId, T1A, req.cycleId, { seatHolders: SEAT.CAP.T1_LOBBY });
+    const u = await user();
+    const res = await enterRaid(db, { matchId: req.matchId, entryId: randomUUID(), userId: u.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    assert.equal(res.reason, "tile_full");
+  });
+});
+
+describe("hex join", () => {
+  test("an old client is told to update; Auto lands on an open T1 room with a signed hex ticket and a claim; a rejoin keeps the room", async () => {
+    await boot();
+    const rooms = new Map<string, ShardOpenRequest>();
+    for (const k of [T1A, T1B]) rooms.set(k, (await openRoom(k)).req);
+    // The server leaves `starting` with its first room heartbeat.
+    await beat(rooms.get(T1A)!.matchId, T1A, rooms.get(T1A)!.cycleId);
+    const u = await user();
+    const old = await hexJoin(db, u, { protocolV: PROTOCOL_V - 1 }, NOW);
+    assert.ok(!old.ok && old.status === 426 && old.body.error === "update_required");
+    const r = await hexJoin(db, u, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(r.ok, JSON.stringify(!r.ok && r.body));
+    const open = lobbyEntryTiles(await levelSource(db, W), NOW, L);
+    assert.ok(open.includes(r.body.hex!.tileKey));
+    const room = rooms.get(r.body.hex!.tileKey)!;
+    assert.equal(r.body.matchId, room.matchId);
+    assert.equal(r.body.hex!.mapId, room.mapId);
+    assert.equal(r.body.hex!.hostPath, "/h1");
+    assert.equal(r.body.ticket.worldId, W);
+    assert.equal(r.body.ticket.tileKey, r.body.hex!.tileKey);
+    assert.equal(r.body.ticket.protoV, PROTOCOL_V);
+    assert.ok(sigOk(r.body.ticket));
+    const claims = await db.execute<{ n: number }>(sql`select count(*)::int as n from seat_claims where user_id = ${u.userId} and kind = 'lobby'`);
+    assert.equal(claims.rows[0]!.n, 1);
+    const picked = await db.execute<{ world_server: string }>(sql`select world_server from users where id = ${u.userId}`);
+    assert.equal(picked.rows[0]!.world_server, W);
+    // The admission makes it an entry; the next PLAY is a rejoin of that room.
+    await enterRaid(db, { matchId: room.matchId, entryId: r.body.ticket.entryId!, userId: u.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    const again = await hexJoin(db, u, { protocolV: PROTOCOL_V }, NOW);
+    assert.ok(again.ok && again.body.rejoin && again.body.matchId === room.matchId && again.body.hex!.tileKey === r.body.hex!.tileKey);
+    // Not a T1 → bad_tile.
+    const other = await user();
+    const bad = await hexJoin(db, other, { server: W, tile: T2, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(!bad.ok && bad.body.error === "bad_tile");
+  });
+
+  test("pickLobbyTile: Auto prefers guildmates, then people, then time; first raids go where someone is", () => {
+    const long = TILE.AUTO_PICK_MIN_LEFT_MS + MIN;
+    const cands = [
+      { key: "a", held: 2, msLeft: long, guildmates: 0 },
+      { key: "b", held: 9, msLeft: long, guildmates: 0 },
+      { key: "c", held: 1, msLeft: long + 10 * MIN, guildmates: 1 },
+      { key: "d", held: 0, msLeft: long + 20 * MIN, guildmates: 0 },
+      { key: "e", held: 20, msLeft: TILE.AUTO_PICK_MIN_LEFT_MS - MIN, guildmates: 3 },
+    ];
+    assert.deepEqual(pickLobbyTile(cands, { tile: "auto", firstRaid: false, need: 1 }), { key: "c" });
+    assert.deepEqual(pickLobbyTile(cands.map((c) => ({ ...c, guildmates: 0 })), { tile: "auto", firstRaid: false, need: 1 }), { key: "b" });
+    // First raid: the smallest load bucket ≥ 1 (a and c: Quiet), then the most time left.
+    assert.deepEqual(pickLobbyTile(cands, { tile: "auto", firstRaid: true, need: 1 }), { key: "c" });
+    assert.deepEqual(pickLobbyTile(cands.filter((c) => c.key !== "c"), { tile: "auto", firstRaid: true, need: 1 }), { key: "a" });
+    assert.deepEqual(pickLobbyTile(cands, { tile: "e", firstRaid: false, need: 1 }), { key: "e" });
+    assert.deepEqual(pickLobbyTile(cands, { tile: "e", firstRaid: false, need: 5 }), { error: "tile_full" });
+    assert.deepEqual(pickLobbyTile(cands, { tile: "zz", firstRaid: false, need: 1 }), { error: "tile_closed" });
+    assert.deepEqual(pickLobbyTile([], { tile: "auto", firstRaid: false, need: 1 }), { error: "tile_closed" });
+  });
+});
+
+describe("the paid T2 extract", () => {
+  test("flares cost 800 → 1 200 → 1 600 in a UTC day and 800 again after 00:00; a replay pays nothing", async () => {
+    const u = await user();
+    await db.execute(sql`update users set credits = 10000 where id = ${u.userId}`);
+    const day = Math.floor(NOW / DAY) * DAY;
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    const prices: number[] = [];
+    for (const id of ids) {
+      const r = await buyFlare(db, u.userId, id, day + 10 * 3_600_000);
+      assert.ok(r.ok && r.applied);
+      prices.push(r.price);
+    }
+    assert.deepEqual(prices, [800, 1200, 1600]);
+    const replay = await buyFlare(db, u.userId, ids[0]!, day + 11 * 3_600_000);
+    assert.ok(replay.ok && !replay.applied && replay.price === 800);
+    const next = await buyFlare(db, u.userId, randomUUID(), day + DAY + MIN);
+    assert.ok(next.ok && next.price === 800);
+    const stack = await db.execute<{ qty: number }>(sql`select qty from stash_stacks where user_id = ${u.userId} and def_id = ${EVAC_FLARE_DEF}`);
+    assert.equal(stack.rows[0]!.qty, 4);
+    const cr = await db.execute<{ credits: number }>(sql`select credits from users where id = ${u.userId}`);
+    assert.equal(Number(cr.rows[0]!.credits), 10000 - 800 - 1200 - 1600 - 800);
+    const poor = await user();
+    await db.execute(sql`update users set credits = 100 where id = ${poor.userId}`);
+    assert.deepEqual(await buyFlare(db, poor.userId, randomUUID(), NOW), { ok: false, code: "insufficient_credits", price: 800 });
+  });
+
+  test("EVAC.PAID_PER_CYCLE paid extracts per tile cycle: the 5th is refused, a reopen keeps the count", async () => {
+    await boot();
+    const { req } = await openRoom(T2);
+    const res: string[] = [];
+    for (let i = 0; i < EVAC.PAID_PER_CYCLE + 1; i++) {
+      const u = await user();
+      const entryId = await addEntry({ matchId: req.matchId, userId: u.userId, tileKey: T2, cycle: req.cycleId });
+      res.push((await useEvac(db, { matchId: req.matchId, entryId, userId: u.userId }, NOW)).status);
+    }
+    assert.deepEqual(res, ["ok", "ok", "ok", "ok", "used_up"]);
+    assert.equal(await evacLeft(db, W, T2, req.cycleId), 0);
+    const re = await openTileRoom(db, openReq(T2, NOW, { reopen: 1 }), new Date(NOW));
+    assert.ok(re.ok && re.body.evacLeft === 0);
+    // A stranger's entry or an unknown room gets nothing.
+    assert.equal((await useEvac(db, { matchId: req.matchId, entryId: randomUUID(), userId: randomUUID() }, NOW)).status, "unknown");
+  });
+});
+
+describe("home server", () => {
+  test("leader only; every BASE.HOME_SERVER.CHANGE_EVERY_DAYS days; only to an old and busy server; frozen from the roster lock", async () => {
+    await boot();
+    await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort, created_at, opened_at)
+      values ('eu2', 'EU-2', 's1a', 'open', 1, 1, ${new Date(NOW - 3 * DAY)}, ${new Date(NOW - 3 * DAY)})`);
+    await db.execute(sql`update world_servers set status = 'open', opened_at = ${new Date(NOW - 30 * DAY)} where id = ${W}`);
+    const lead = await user();
+    const g = await guild(lead.userId);
+    const mate = await user();
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${mate.userId}, ${g}, 'member')`);
+    const endsFar = NOW + 60 * DAY;
+    assert.deepEqual(await setHomeServer(db, mate.userId, W, NOW, endsFar), { ok: false, code: "not_leader" });
+    assert.deepEqual(await setHomeServer(db, lead.userId, "eu2", NOW, endsFar), { ok: false, code: "server_young" });
+    assert.deepEqual(await setHomeServer(db, lead.userId, W, NOW, endsFar), { ok: false, code: "server_quiet" });
+    // A busy day on eu1: ≥ MIN_ACTIVE_FILL active.
+    const active = Math.ceil(BASE.HOME_SERVER.MIN_ACTIVE_FILL * SERVER.CAPACITY);
+    for (let i = 0; i < 10; i++) {
+      await db.execute(sql`insert into world_fill_samples (world_id, at, fill, held, cap, active, load) values (${W}, ${new Date(NOW - i * MIN)}, 0.5, 1, 2, ${active}, 1)`);
+    }
+    assert.deepEqual(await setHomeServer(db, lead.userId, W, NOW, endsFar), { ok: true, serverId: W });
+    await db.execute(sql`update world_servers set opened_at = ${new Date(NOW - 30 * DAY)} where id = 'eu2'`);
+    for (let i = 0; i < 10; i++) {
+      await db.execute(sql`insert into world_fill_samples (world_id, at, fill, held, cap, active, load) values ('eu2', ${new Date(NOW - i * MIN)}, 0.5, 1, 2, ${active}, 1)`);
+    }
+    const soon = await setHomeServer(db, lead.userId, "eu2", NOW + DAY, endsFar);
+    assert.ok(!soon.ok && soon.code === "too_soon" && soon.retryAt === NOW + BASE.HOME_SERVER.CHANGE_EVERY_DAYS * DAY);
+    const lockAt = endsFar - SEASON_RULES.ROSTER_LOCK_DAYS * DAY;
+    assert.deepEqual(await setHomeServer(db, lead.userId, "eu2", lockAt + MIN, endsFar), { ok: false, code: "frozen" });
+  });
+});
+
+describe("the world map, party/where, servers", () => {
+  test("party/where lists only the caller's party mates and their tiles", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    const [a, b, c] = [await user("alpha"), await user("bravo"), await user("charlie")];
+    const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${a.userId}) returning id`);
+    await db.execute(sql`insert into party_members (user_id, party_id) values (${a.userId}, ${p.rows[0]!.id}), (${b.userId}, ${p.rows[0]!.id})`);
+    await addEntry({ matchId: req.matchId, userId: b.userId, tileKey: T1A, cycle: req.cycleId });
+    await addEntry({ matchId: req.matchId, userId: c.userId, tileKey: T1A, cycle: req.cycleId });
+    assert.deepEqual(await partyWhere(db, a.userId, NOW), { members: [{ nick: "bravo", k: T1A }] });
+    assert.deepEqual(await partyWhere(db, c.userId, NOW), { members: [] });
+  });
+
+  test("the world map: open tiles by the level, the T2 paid extracts, load buckets; the picker", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await beat(req.matchId, T1A, req.cycleId, { seatHolders: 30 });
+    const dto = (await worldHex(db, W, NOW))!;
+    assert.equal(dto.tiles.length, L.tiles.length);
+    const core = new Set(tilesAtLevel(0, L));
+    for (const t of dto.tiles) assert.equal(t.open, core.has(t.k));
+    const a = dto.tiles.find((t) => t.k === T1A)!;
+    assert.equal(a.load, 4);
+    assert.equal(dto.players, 30);
+    assert.deepEqual(dto.tiles.find((t) => t.k === T2)!.evac, { left: 0, max: EVAC.PAID_PER_CYCLE });
+    assert.equal(dto.tiles.find((t) => L.byKey.get(t.k)!.tier === 3 && !core.has(t.k))!.entry, null);
+    const list = await serverList(db, NOW);
+    assert.deepEqual(list.map((s) => [s.id, s.status, s.players]), [[W, "open", 30]]);
+  });
+
+  test("selectServer: in_raid pins the gear's server, a party member follows the leader, a full server refuses", async () => {
+    await boot();
+    await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
+    await boot(NOW, "eu2-h1").catch(() => undefined);
+    const { req } = await openRoom(T1A);
+    await beat(req.matchId, T1A, req.cycleId);
+    const raider = await user();
+    await addEntry({ matchId: req.matchId, userId: raider.userId, tileKey: T1A, cycle: req.cycleId });
+    const r1 = await selectServer(db, raider.userId, "eu2", NOW);
+    assert.ok(!r1.ok && r1.error === "in_raid" && r1.message === "Your gear is in a raid on EU-1");
+    const lead = await user();
+    const mate = await user();
+    const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${lead.userId}) returning id`);
+    await db.execute(sql`insert into party_members (user_id, party_id) values (${lead.userId}, ${p.rows[0]!.id}), (${mate.userId}, ${p.rows[0]!.id})`);
+    assert.deepEqual(await selectServer(db, lead.userId, W, NOW), { ok: true, serverId: W });
+    const r2 = await selectServer(db, mate.userId, "eu2", NOW);
+    assert.ok(!r2.ok && r2.error === "party_elsewhere" && r2.serverId === W);
+    await beat(req.matchId, T1A, req.cycleId, { seatHolders: SERVER.CAPACITY });
+    const solo = await user();
+    const r3 = await selectServer(db, solo.userId, W, NOW);
+    assert.ok(!r3.ok && r3.error === "server_full" && r3.message === "Server is full — try EU-2");
+  });
+});
+
+describe("void by heartbeat", () => {
+  test("a tile room is voided SERVER.STALE_VOID_MS after its last heartbeat; without a heartbeat only after ends_at; a reopen supersedes", async () => {
+    await boot();
+    const { req: a } = await openRoom(T1A);
+    const { req: b } = await openRoom(T1B);
+    const ua = await user();
+    const ea = await addEntry({ matchId: a.matchId, userId: ua.userId, tileKey: T1A, cycle: a.cycleId });
+    await beat(a.matchId, T1A, a.cycleId, { at: NOW - SERVER.STALE_VOID_MS - MIN });
+    const voided = await voidStale(db, new Date(NOW));
+    assert.deepEqual(voided, [a.matchId]);
+    const e = await db.execute<{ status: string }>(sql`select status from raid_entries where entry_id = ${ea}`);
+    assert.equal(e.rows[0]!.status, "voided");
+    assert.equal((await db.execute<{ status: string }>(sql`select status from raids where match_id = ${b.matchId}`)).rows[0]!.status, "running");
+    // A crash reopen of B: the player's lazy void sees the old room superseded.
+    const ub = await user();
+    await addEntry({ matchId: b.matchId, userId: ub.userId, tileKey: T1B, cycle: b.cycleId });
+    await beat(b.matchId, T1B, b.cycleId);
+    assert.deepEqual(await voidStaleForUser(db, ub.userId, new Date(NOW)), []);
+    assert.ok((await openTileRoom(db, openReq(T1B, NOW, { reopen: 1 }), new Date(NOW))).ok);
+    assert.deepEqual(await voidStaleForUser(db, ub.userId, new Date(NOW)), [b.matchId]);
+  });
+});
+
+describe("open levels and the world minute", () => {
+  test("daily: up at once to what the last day earns, down only after DOWN_AFTER_DAYS midnights below", async () => {
+    await boot(NOW - 10 * DAY);
+    const midnight = Math.floor(NOW / DAY) * DAY;
+    const fill = async (from: number, to: number, active: number) => {
+      for (let t = from; t <= to; t += 30 * MIN) {
+        await db.execute(sql`insert into world_fill_samples (world_id, at, fill, held, cap, active, load) values (${W}, ${new Date(t)}, 0, 0, 1, ${active}, 0) on conflict do nothing`);
+      }
+    };
+    await fill(midnight - 7 * DAY, midnight, OPEN_LEVEL.LEVELS[2]!.minP75 + 1);
+    const up = await recalcServerLevel(db, W, midnight + 5 * MIN);
+    assert.deepEqual([up.from, up.to], [0, 2]);
+    await db.execute(sql`delete from world_fill_samples`);
+    await fill(midnight - 7 * DAY + DAY, midnight + 2 * DAY, 1);
+    const day1 = await recalcServerLevel(db, W, midnight + DAY + 5 * MIN);
+    assert.deepEqual([day1.from, day1.to], [2, 2], "one midnight on L2 is not enough");
+    const day2 = await recalcServerLevel(db, W, midnight + 2 * DAY + 5 * MIN);
+    assert.deepEqual([day2.from, day2.to], [2, 0]);
+    const rows = await db.execute<{ source: string; level: number }>(sql`select source, level from world_tile_open where world_id = ${W} order by id`);
+    assert.deepEqual(rows.rows.map((r) => [r.source, r.level]), [["init", 0], ["daily", 2], ["daily", 0]]);
+  });
+
+  test("rush: open tiles full for RUSH_HOLD_MS raise one level; the world minute samples once a minute and opens a new server only when all are full on L3", async () => {
+    await boot(NOW - 3 * DAY);
+    await recordLevelChange(db, { worldId: W, at: NOW - 2 * DAY, level: 1, source: "override", reason: "test" });
+    for (let t = NOW - 12 * MIN; t <= NOW; t += MIN) {
+      await db.execute(sql`insert into world_fill_samples (world_id, at, fill, held, cap, active, load) values (${W}, ${new Date(t)}, 0.8, 1, 1, 1, 1)`);
+    }
+    assert.deepEqual(await rushCheck(db, W, NOW), { from: 1, to: 2 });
+    assert.deepEqual(await rushCheck(db, W, NOW + 1000), { from: 2, to: 2 }, "never two raises on the same samples");
+    // The minute: one sample per server per minute (a second call in the same minute writes nothing).
+    const later = NOW + 5 * MIN;
+    const m1 = await worldMinute(db, later);
+    const m2 = await worldMinute(db, later + 1000);
+    assert.equal(m1.samples, 1);
+    assert.equal(m2.samples, 0);
+    assert.equal(m1.opened, null);
+    // Every server on L3 and ≥ NEW_AT_FILL active for NEW_HOLD_MS → a new server, starting.
+    await recordLevelChange(db, { worldId: W, at: later, level: 3, source: "override", reason: "test" });
+    const busy = Math.ceil(SERVER.NEW_AT_FILL * SERVER.CAPACITY);
+    const at = Math.floor((later + 20 * MIN) / MIN) * MIN;
+    await db.execute(sql`delete from world_fill_samples`);
+    for (let t = at - SERVER.NEW_HOLD_MS - 2 * MIN; t < at; t += MIN) {
+      await db.execute(sql`insert into world_fill_samples (world_id, at, fill, held, cap, active, load) values (${W}, ${new Date(t)}, 0.9, 1, 1, ${busy}, ${busy})`);
+    }
+    // The minute's own sample counts the hosts' active sessions: one room reports them.
+    const { req } = await openRoom(T1A, at);
+    await beat(req.matchId, T1A, req.cycleId, { active: busy, at });
+    const almost = await worldMinute(db, at + 1000);
+    assert.equal(almost.opened, "eu2");
+    const s = await db.execute<{ id: string; status: string }>(sql`select id, status from world_servers order by sort`);
+    assert.deepEqual(s.rows.map((r) => [r.id, r.status]), [[W, "open"], ["eu2", "starting"]]);
+  });
+
+  test("the minute expires seat claims past their TTL", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    const u = await user();
+    await db.transaction(async (tx) => {
+      const s = (await tileSeats(tx, req.matchId, "x", 1, NOW))!;
+      await claimLobbySeat(tx, s, { userId: u.userId, side: "x", entryId: randomUUID() }, NOW);
+    });
+    const m = await worldMinute(db, NOW + SEAT.LOBBY_CLAIM_TTL_MS + 1000);
+    assert.equal(m.claimsExpired, 1);
+    void users;
+  });
+});

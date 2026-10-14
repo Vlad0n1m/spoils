@@ -8,6 +8,7 @@ import {
   FREE_KIT,
   MATCH,
   NPC,
+  SERVER,
   WORLD,
   XP,
   dogTagCr,
@@ -1139,13 +1140,17 @@ export function humanParticipants<P extends { userId: string | null; isBot: bool
  */
 export async function voidStale(db: Db, now = worldDate()): Promise<string[]> {
   const cutoff = new Date(now.getTime() - RAID_VOID_GRACE_MS);
-  const cand = await db
-    .select({ matchId: raids.matchId })
-    .from(raids)
-    .where(and(eq(raids.status, "running"), sql`${raids.endsAt} < ${cutoff}`));
+  // Hex world (WP-7, HW §5.5): a tile room is also voided SERVER.STALE_VOID_MS after its last heartbeat
+  // (its host died or lost it); a room without a heartbeat row (never sent, or the unlogged table was
+  // emptied by a Postgres crash) only by the ends_at rule above — never because the row is missing.
+  const hbCutoff = new Date(now.getTime() - SERVER.STALE_VOID_MS);
+  const cand = await db.execute<{ match_id: string }>(sql`
+    select r.match_id from raids r left join room_heartbeats h on h.match_id = r.match_id
+    where r.status = 'running' and (r.ends_at < ${cutoff} or (r.kind = 'tile' and h.at < ${hbCutoff}))`);
   const voided: string[] = [];
-  for (const { matchId } of cand) {
-    if (await voidIf(db, matchId, now, (row) => new Date(row.ends_at) < cutoff)) voided.push(matchId);
+  for (const { match_id: matchId } of cand.rows) {
+    const stale = (row: RunningRaid) => new Date(row.ends_at) < cutoff || (row.hb_at !== null && new Date(row.hb_at) < hbCutoff);
+    if (await voidIf(db, matchId, now, stale)) voided.push(matchId);
   }
   return voided;
 }
@@ -1158,6 +1163,8 @@ type RunningRaid = {
   instance_id: string | null;
   /** World shard row with a newer row of the same (cycle, shard): see SUPERSEDED_SQL. */
   superseded: boolean;
+  /** Hex tile room: its last heartbeat (room_heartbeats.at), null without one or for a Steppe row. */
+  hb_at: Date | null;
 };
 
 /** serverId / instanceId of a raids row (alias `r`): the v6 columns, else the legacy start request. */
@@ -1172,12 +1179,18 @@ const INSTANCE_ID_SQL = sql`coalesce(r.instance_id, r.start_request->>'instanceI
  * the "default" serverId, whose boots never void anything. /api/world/join only hands out the newest
  * row too. Two servers with different GAME_SERVER_IDs never supersede each other.
  */
-const SUPERSEDED_SQL = sql`(r.kind = 'world' and r.cycle_id is not null and exists (
+const SUPERSEDED_SQL = sql`((r.kind = 'world' and r.cycle_id is not null and exists (
   select 1 from raids n
   where n.kind = 'world' and n.cycle_id = r.cycle_id and n.shard = r.shard
     and n.match_id <> r.match_id and n.started_at > r.started_at
     and coalesce(n.server_id, 'default') = coalesce(r.server_id, 'default')
-    and n.instance_id is distinct from r.instance_id))`;
+    and n.instance_id is distinct from r.instance_id))
+  or (r.kind = 'tile' and exists (
+    select 1 from raids n
+    where n.kind = 'tile' and n.world_id = r.world_id and n.tile_key = r.tile_key and n.tile_cycle = r.tile_cycle
+      and n.reopen > r.reopen)))`;
+/** Hex tile room (alias `r`): its last heartbeat, null without one. */
+const HB_AT_SQL = sql`(select h.at from room_heartbeats h where h.match_id = r.match_id)`;
 
 /** Void one raid in its own transaction if it is still running and `check` holds under the lock. */
 async function voidIf(db: Db, matchId: string, now: Date, check: (row: RunningRaid) => boolean): Promise<boolean> {
@@ -1186,7 +1199,8 @@ async function voidIf(db: Db, matchId: string, now: Date, check: (row: RunningRa
       select r.status, r.started_at, r.ends_at,
              ${SERVER_ID_SQL} as server_id,
              ${INSTANCE_ID_SQL} as instance_id,
-             ${SUPERSEDED_SQL} as superseded
+             ${SUPERSEDED_SQL} as superseded,
+             ${HB_AT_SQL} as hb_at
       from raids r where r.match_id = ${matchId} for update of r skip locked`);
     const row = r.rows[0];
     if (!row || row.status !== "running" || !check(row)) return false;
@@ -1242,7 +1256,8 @@ export async function voidStaleForUser(db: Db, userId: string, now = worldDate()
     select r.match_id, r.status, r.started_at, r.ends_at,
            ${SERVER_ID_SQL} as server_id,
            ${INSTANCE_ID_SQL} as instance_id,
-           ${SUPERSEDED_SQL} as superseded
+           ${SUPERSEDED_SQL} as superseded,
+           ${HB_AT_SQL} as hb_at
     from raids r
     where r.status = 'running' and r.match_id in (
       select l.match_id from loadouts l where l.user_id = ${userId} and l.status = 'in_raid' and l.match_id is not null
@@ -1253,7 +1268,9 @@ export async function voidStaleForUser(db: Db, userId: string, now = worldDate()
   for (const c of cand.rows) {
     const matchId = c.match_id;
     const boot = await lastBoot(db, c.server_id);
-    const gone = (row: RunningRaid) => row.superseded || new Date(row.ends_at).getTime() < cutoff || orphanedBy(boot, row);
+    // Hex world (HW §5.5): a tile room's grace runs from its last heartbeat, not from ends_at.
+    const gone = (row: RunningRaid) =>
+      row.superseded || new Date(row.ends_at).getTime() < cutoff || (row.hb_at !== null && new Date(row.hb_at).getTime() < cutoff) || orphanedBy(boot, row);
     if (!gone(c)) continue;
     const done = await voidIf(db, matchId, now, gone);
     if (done) {

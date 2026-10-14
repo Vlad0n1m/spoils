@@ -599,8 +599,8 @@ export const raids = pgTable(
     poolReleased: integer("pool_released").notNull().default(0),
     startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
-    /** 'match' (legacy roster raid) | 'world' (WORLD v6 shard-cycle). */
-    kind: text("kind").$type<"match" | "world">().notNull().default("match"),
+    /** 'match' (legacy roster raid) | 'world' (WORLD v6 shard-cycle) | 'tile' (hex tile room, WP-7). */
+    kind: text("kind").$type<"match" | "world" | "tile">().notNull().default("match"),
     /** worldCycleOf cycle (world rows). */
     cycleId: integer("cycle_id"),
     shard: smallint("shard").notNull().default(0),

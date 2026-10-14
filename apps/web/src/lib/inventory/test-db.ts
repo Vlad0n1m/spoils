@@ -91,7 +91,8 @@ export async function resetDb(db: Db): Promise<void> {
   await db.execute(sql`truncate table
     users, items, item_events, stash_stacks, loadouts, loadout_drafts, raids, raid_exits, raid_entries, pvp_kills,
     credit_ledger, dog_tag_payouts, economy_params, economy_daily, listings, trades, money_ledger,
-    match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples
+    match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples,
+    world_servers, world_tiles, world_tile_open, room_heartbeats, seat_claims, tile_evac_uses, world_fill_samples
     restart identity cascade`);
 }
 

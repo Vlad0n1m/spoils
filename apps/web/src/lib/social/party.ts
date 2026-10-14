@@ -597,6 +597,41 @@ export async function partyJoinPlan(
 }
 
 /**
+ * Hex world (WP-7, HW §7.7, §8.3): the party side of a hex join. Same drop model as partyJoinPlan, but a
+ * drop is pinned to a tile room (its matchId; `cycle` = that tile's cycle) instead of the Steppe's open
+ * cycle: follow the party's live drop (`dropId`, else the newest) while it lists the caller, its window
+ * runs and `runs` says its room still takes lobby entries; a drop whose room is gone gives way to a fresh
+ * one (`replaces`); a caller who already entered that room drops on their own. Not in a party of ≥
+ * PARTY.MIN_SIZE: null. The new drop's matchId and cycle are filled by the caller after it picks the tile.
+ */
+export async function hexPartyJoinPlan(
+  db: Db,
+  userId: string,
+  p: { now: number; dropId?: string; runs: (d: PartyDropInfo) => Promise<boolean> },
+): Promise<PartyJoinPlan | null> {
+  const self = userId.toLowerCase();
+  const m = await membershipOf(db, self);
+  if (!m) return null;
+  const members = await db.execute<{ user_id: string }>(sql`
+    select user_id from party_members where party_id = ${m.partyId}::uuid order by joined_at, user_id`);
+  const ids = members.rows.map((x) => String(x.user_id).toLowerCase());
+  if (!partyCanDrop(ids.length)) return null;
+  const base = { partyId: m.partyId, leader: m.leaderId === self };
+  const fresh = () =>
+    buildPartyDrop({ dropId: randomUUID(), partyId: m.partyId, leaderId: self, members: ids, cycle: 0, matchId: "", now: p.now });
+  const want = p.dropId && UUID_RE.test(p.dropId) ? p.dropId.toLowerCase() : undefined;
+  const d = (want ? await latestDrop(db, m.partyId, p.now, want) : null) ?? (await latestDrop(db, m.partyId, p.now));
+  if (!d) return { ...base, drop: fresh(), isNew: true };
+  if (!d.members.includes(self)) return { ...base, drop: null, isNew: false };
+  if (!(p.now >= d.createdAt - 5_000 && p.now < d.expiresAt) || !d.matchId || !(await p.runs(d))) {
+    return { ...base, drop: fresh(), isNew: true, replaces: d.dropId };
+  }
+  const been = await db.execute(sql`select 1 from raid_entries where match_id = ${d.matchId}::uuid and user_id = ${self}::uuid limit 1`);
+  if (been.rows.length > 0) return { ...base, drop: null, isNew: false };
+  return { ...base, drop: d, isNew: false };
+}
+
+/**
  * Claims the party's one live drop for a new drop `d` (its shard picked), under the party row lock:
  * when another member's PLAY started a live drop meanwhile, that one comes back (`isNew` false: the
  * caller follows it); else `replaces` (a drop whose map is gone) is closed and `d` is stored.

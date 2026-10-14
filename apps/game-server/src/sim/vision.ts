@@ -206,6 +206,23 @@ export class VisionSystem {
       }
     }
   }
+
+  /**
+   * Hex world (HW §7.8): runtime index `i` is reused — its row and its column start from nothing
+   * (never seen, never published), so the next runtime inherits no sighting of the old one.
+   */
+  forget(i: number): void {
+    if (i < 0 || i >= this.n) return;
+    this.clearRow(i);
+    for (let v = 0; v < this.n; v++) {
+      const k = v * this.n + i;
+      this.lastSeen[k] = -Infinity;
+      if (this.published[k] === 1) {
+        this.published[k] = 0;
+        this.changes.push({ viewer: v, target: i, on: false });
+      }
+    }
+  }
 }
 
 /** Target outside the viewer's server cone and beyond the 360° awareness radius. */

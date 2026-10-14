@@ -169,7 +169,9 @@ export class Objectives {
       if (boss) opts.push({ kind: "boss", weight: KEY.HOLDER_WEIGHT.boss });
       if (opts.length === 0) continue;
       const kind = pickWeighted(rng, opts).kind;
-      const key = makeItem(l.key);
+      // Hex world (WP-7, HW §10.7): a tile key names its room (ref "<tile>#<lock>"): it opens that room only.
+      const ref = this.keyRef(l);
+      const key = makeItem(l.key, ref ? { ref } : {});
       this.rolled.keys++;
       if (kind === "container") {
         const idx = boxes[Math.floor(rng() * boxes.length)]!;
@@ -261,9 +263,29 @@ export class Objectives {
     return out;
   }
 
-  /** The locked room a room key def opens (this map's locks), else null. */
-  lockOfKey(def: string): LockedRoom | null {
-    for (const l of this.locks) if (l.key === def) return l;
+  /**
+   * Hex world (WP-7): the ref a key of locked room `l` carries — "<tile key>#<lock id>"; "" on the Steppe
+   * (one key def per room there). On a T3/T4 tile both rooms share the key def, so the ref is what tells
+   * them apart, and a key carried to another tile (a hop, WP-8) opens nothing there.
+   */
+  keyRef(l: LockedRoom): string {
+    return this.m.tile ? `${this.m.tile.key}#${l.id}` : "";
+  }
+
+  /** The locked room a room key opens on this map (by def; on a hex tile by def and ref), else null. */
+  lockOfKey(def: string, ref = ""): LockedRoom | null {
+    for (const l of this.locks) if (l.key === def && (!this.m.tile || this.keyRef(l) === ref)) return l;
+    return null;
+  }
+
+  /** `rt` carries a key that opens `l` (hex tile: the right ref). */
+  hasKey(rt: PlayerRuntime, l: LockedRoom): boolean {
+    return this.keySlot(rt, l) !== null;
+  }
+
+  private keySlot(rt: PlayerRuntime, l: LockedRoom): string | null {
+    const ref = this.keyRef(l);
+    for (const [k, it] of rt.self.slots) if (it.def === l.key && it.qty > 0 && (!this.m.tile || it.ref === ref)) return k;
     return null;
   }
 
@@ -274,7 +296,7 @@ export class Objectives {
   onKeysSeen(items: readonly ItemLike[]): void {
     if (!this.enabled) return;
     for (const it of items) {
-      const l = this.lockOfKey(it.def);
+      const l = this.lockOfKey(it.def, it.ref ?? "");
       if (l && this.open[l.id] !== LOCK_STATE.OPEN) this.m.mint.keyAppeared(l);
     }
   }
@@ -286,7 +308,7 @@ export class Objectives {
   onKeysGone(items: readonly ItemLike[]): void {
     if (!this.enabled) return;
     for (const it of items) {
-      const l = this.lockOfKey(it.def);
+      const l = this.lockOfKey(it.def, it.ref ?? "");
       if (l && this.open[l.id] !== LOCK_STATE.OPEN) this.m.mint.keyLeft(l.id);
     }
   }
@@ -391,7 +413,7 @@ export class Objectives {
     }
     const ch = this.channels.get(rt);
     if (ch && ch.kind === "unlock" && ch.i === best.id) return true;
-    if (!hasItem(rt, best.key)) {
+    if (!this.hasKey(rt, best)) {
       this.tell(rt, { e: "locked", i: best.id });
       return true;
     }
@@ -466,7 +488,16 @@ export class Objectives {
     const m = this.m;
     const l = this.locks[id]!;
     if (this.open[id] === LOCK_STATE.OPEN) return;
-    if (consumeUnits(rt, l.key, 1) !== 1) {
+    const slot = this.keySlot(rt, l);
+    if (slot === null) {
+      this.tell(rt, { e: "locked", i: id });
+      return;
+    }
+    if (this.m.tile) {
+      // The tile key itself (stack 1, its ref): the one that names this room.
+      rt.self.slots.delete(slot);
+      syncPublic(rt);
+    } else if (consumeUnits(rt, l.key, 1) !== 1) {
       this.tell(rt, { e: "locked", i: id });
       return;
     }
@@ -549,11 +580,6 @@ export class Objectives {
       }
     }
   }
-}
-
-function hasItem(rt: PlayerRuntime, def: string): boolean {
-  for (const it of rt.self.slots.values()) if (it.def === def && it.qty > 0) return true;
-  return false;
 }
 
 function shuffled<T>(rng: Rng, arr: T[]): T[] {

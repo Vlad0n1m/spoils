@@ -81,6 +81,7 @@ import { isTrackedUnique, makeItem, toInv, toPlain } from "./items.js";
 import type { Match } from "./match.js";
 import { emitSound } from "./sound.js";
 import type { PlayerRuntime } from "./types.js";
+import { corpseIdOf } from "./runtime-ids.js";
 import { creditRaidXp } from "./xp.js";
 
 /** Seed of the demo unique rolls of one container (independent of the fungible stream). */
@@ -181,6 +182,23 @@ export class ContainerSystem {
     this.truth = new Uint8Array(n).fill(CONTAINER_STATE.UNTOUCHED);
     this.emptiedClock = new Float64Array(n).fill(-1);
     for (let i = 0; i < n; i++) m.state.containerState.push(CONTAINER_STATE.UNTOUCHED);
+  }
+
+  /**
+   * Hex world (HW §5.5): a crash reopen has every container open and empty from the start (public at
+   * once: nobody's position is behind it).
+   */
+  emptyAll(): void {
+    for (let i = 0; i < this.truth.length; i++) {
+      this.truth[i] = CONTAINER_STATE.EMPTIED;
+      this.emptiedClock[i] = 0;
+      this.m.state.containerState[i] = CONTAINER_STATE.EMPTIED;
+    }
+  }
+
+  /** HW §7.8: runtime index `i` goes to another runtime — the old bodies of it keep their loot but no longer belong to the index. */
+  detachOwner(i: number): void {
+    for (const t of this.corpseList) if (t.owner === i) t.owner = -1;
   }
 
   /** Real state of container `idx` (rules and scripted humans; clients see the deferred public copy). */
@@ -406,7 +424,7 @@ export class ContainerSystem {
     const p = rt.pub;
     const at = leaveVault(this.m.idx, p.x, p.y, PLAYER.RADIUS, rt.self.rollDx, rt.self.rollDy);
     const c = new Corpse();
-    c.id = String(rt.rosterIndex);
+    c.id = corpseIdOf(rt);
     c.x = at.x;
     c.y = at.y;
     c.label = rt.nickname;

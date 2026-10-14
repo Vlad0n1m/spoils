@@ -1,0 +1,91 @@
+/**
+ * Seats of a tile room (HW §7.4): W is the only arbiter. `tileSeats` is the one function the lobby join
+ * and (WP-8) the hop reserve call, inside their transaction, under `FOR NO KEY UPDATE` of the target's
+ * raids row — so two concurrent claims on one room serialize and never pass SEAT.CAP or the side's quota.
+ * Held = the room heartbeat's seat holders + live seat_claims (lobby tickets, hop reserves, party holds).
+ * The error is only ever on the safe side: for a few seconds after an admission the player is counted
+ * twice (the claim lingers SEAT.CLAIM_LINGER_MS to cover the heartbeat delay).
+ */
+import { sql } from "drizzle-orm";
+import { SEAT, seatRefusal, type SeatRefusal, type TileTier } from "@extract/shared";
+import type { Tx } from "../inventory/db";
+
+export interface TileSeats {
+  matchId: string;
+  worldId: string;
+  tileKey: string;
+  tileCycle: number;
+  tier: TileTier;
+  /** The room runs an event this cycle (SEAT.RIVAL_EXTRA for small sides). */
+  eventTile: boolean;
+  held: number;
+  sideHeld: number;
+}
+
+/**
+ * Seats of the running tile room `matchId` for `side` at `now`, with the raids row locked FOR NO KEY
+ * UPDATE (the caller's transaction). null when the row is not a running tile room.
+ */
+export async function tileSeats(tx: Tx, matchId: string, side: string, tier: TileTier, now: number): Promise<TileSeats | null> {
+  const r = await tx.execute<{ world_id: string; tile_key: string; tile_cycle: number; status: string; kind: string; site_kind: string | null }>(sql`
+    select world_id, tile_key, tile_cycle, status, kind, site_kind from raids where match_id = ${matchId} for no key update`);
+  const row = r.rows[0];
+  if (!row || row.kind !== "tile" || row.status !== "running") return null;
+  const hb = await tx.execute<{ seat_holders: number; side_n: number | null }>(sql`
+    select seat_holders, (by_side ->> ${side})::int as side_n from room_heartbeats where match_id = ${matchId}`);
+  const c = await tx.execute<{ seats: number; side_seats: number }>(sql`
+    select coalesce(sum(seats), 0)::int as seats, coalesce(sum(seats) filter (where side = ${side}), 0)::int as side_seats
+    from seat_claims where match_id = ${matchId} and expires_at > ${new Date(now)}`);
+  const h = hb.rows[0];
+  return {
+    matchId,
+    worldId: row.world_id,
+    tileKey: row.tile_key,
+    tileCycle: Number(row.tile_cycle),
+    tier,
+    eventTile: !!row.site_kind && row.site_kind !== "idle",
+    held: Number(h?.seat_holders ?? 0) + Number(c.rows[0]?.seats ?? 0),
+    sideHeld: Number(h?.side_n ?? 0) + Number(c.rows[0]?.side_seats ?? 0),
+  };
+}
+
+/** The seat rule on a tileSeats reading (seatRefusal, shared). */
+export function seatVerdict(s: TileSeats, via: "lobby" | "gate", need = 1): SeatRefusal | null {
+  return seatRefusal({ tier: s.tier, via, held: s.held, sideHeld: s.sideHeld, need, eventTile: s.eventTile });
+}
+
+/** Drops the user's lobby claim (a new PLAY replaces it; a failed join gives it back). */
+export async function dropLobbyClaim(tx: Pick<Tx, "execute">, userId: string): Promise<void> {
+  await tx.execute(sql`delete from seat_claims where user_id = ${userId} and kind = 'lobby'`);
+}
+
+/**
+ * A lobby seat claim for the ticket's entry (SEAT.LOBBY_CLAIM_TTL_MS): one per user, a new one replaces
+ * the old. Call after tileSeats + seatVerdict in the same transaction.
+ */
+export async function claimLobbySeat(
+  tx: Pick<Tx, "execute">,
+  s: Pick<TileSeats, "matchId" | "worldId" | "tileKey" | "tileCycle">,
+  a: { userId: string; side: string; entryId: string; seats?: number },
+  now: number,
+): Promise<void> {
+  await dropLobbyClaim(tx, a.userId);
+  await tx.execute(sql`
+    insert into seat_claims (world_id, tile_key, tile_cycle, match_id, user_id, side, kind, seats, entry_id, expires_at)
+    values (${s.worldId}, ${s.tileKey}, ${s.tileCycle}, ${s.matchId}, ${a.userId}, ${a.side}, 'lobby', ${Math.max(1, a.seats ?? 1)},
+      ${a.entryId}, ${new Date(now + SEAT.LOBBY_CLAIM_TTL_MS)})`);
+}
+
+/** The entry was admitted: its claim lingers SEAT.CLAIM_LINGER_MS more (until the heartbeat shows it). Returns whether one existed. */
+export async function lingerClaim(tx: Pick<Tx, "execute">, entryId: string, now: number): Promise<boolean> {
+  const r = await tx.execute(sql`
+    update seat_claims set expires_at = ${new Date(now + SEAT.CLAIM_LINGER_MS)}
+    where entry_id = ${entryId} and expires_at > ${new Date(now)}`);
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** Deletes claims that expired before `now` (W's world minute). */
+export async function expireClaims(db: Pick<Tx, "execute">, now: number): Promise<number> {
+  const r = await db.execute(sql`delete from seat_claims where expires_at <= ${new Date(now)}`);
+  return r.rowCount ?? 0;
+}

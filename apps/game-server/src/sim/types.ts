@@ -16,6 +16,7 @@ import type {
   EmoteEvMsg,
   PingEvMsg,
   DeathRecap,
+  EvacEvMsg,
   ObjMsg,
   XpMsg,
   BossKind,
@@ -100,6 +101,8 @@ export interface EntryInit {
   skin?: string;
   /** Guild tag (EntryResponse.guild) → Player.guild: "[TAG] Nick" over the head, in the kill feed. */
   guild?: string;
+  /** Hex world (WP-7): the session's side (EntryResponse.side), counted by side in the heartbeat. */
+  side?: string;
 }
 
 /**
@@ -255,6 +258,17 @@ export interface PlayerRuntime {
   firstRaid: boolean;
   /** Alpha: a client of this entry joined on touch controls (PlayerExitReport.touch). */
   touch: boolean;
+  /**
+   * Hex world (WP-7, HW §7.8): how many runtimes this index had before this one (0 = its first). A
+   * reused index suffixes the sessionId, corpse id and dog tag ref with it.
+   */
+  life?: number;
+  /** Hex world (HW §9.4): the session's side from raids/enter (EntryResponse.side): seats by side in the heartbeat. */
+  side?: string;
+  /** Hex world: match clock of the last paid-extract refusal notice (no flare / used up), one per EVAC_NOTICE_MS. */
+  paidNoticeAt?: number;
+  /** Hex world (HW §5.2, §7.4): wall ms (Match.now) of the last input, admission or attach — seat holding and active sessions. */
+  lastInputAt?: number;
   /** Walking speed multiplier of an NPC's inputs (1; the Warden's dash, boss-fight.ts). Humans: always 1. */
   moveMult: number;
   /** Bosses whose trophy this human earned this raid (PlayerExitReport.bossTrophies). */
@@ -314,6 +328,8 @@ export type MatchEvent =
   | { type: "xp"; to: number; msg: XpMsg }
   /** In-raid objective notice (objectives.ts): personal, to that player only. */
   | { type: "obj"; to: number; msg: ObjMsg }
+  /** Hex world (WP-7): a paid T2 extract notice for one recipient (extraction.ts chose them). */
+  | { type: "evac"; to: number; msg: EvacEvMsg }
   /** Add / remove a `loot` entry to / from one client's StateView (WP-B search sessions). */
   | { type: "view"; to: number; op: "add" | "remove"; key: string }
   | { type: "outcome"; to: number; msg: OutcomeMsg }
