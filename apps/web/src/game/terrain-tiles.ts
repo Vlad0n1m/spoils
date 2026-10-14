@@ -86,6 +86,9 @@ export const GROUND_LAYERS: readonly GroundLayer[] = [
   { kind: TERRAIN.SHALLOW, edge: TIGHT },
   { kind: TERRAIN.BRIDGE, edge: HARD },
   { kind: TERRAIN.WOOD, edge: HARD },
+  // Hex tiles' rim (HW §6.9): on top of everything with a soft edge; WP-9 replaces chunks wholly
+  // outside the hexagon by one rim fill.
+  { kind: TERRAIN.RIM, edge: SOFT },
 ];
 
 /** Sprite tile per kind (null = procedural, see makeTileImages). */
