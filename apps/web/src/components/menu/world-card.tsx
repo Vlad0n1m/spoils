@@ -125,7 +125,7 @@ function HexWorldCard({ className, onOpenMap }: { className?: string; onOpenMap?
             </>
           ) : tile && tv ? (
             <>
-              <span className={clsx("shrink-0 uppercase tracking-wider text-white/55 short:tracking-normal", drop.stale && "text-amber-300")}>
+              <span className={clsx("shrink-0 uppercase tracking-wider short:tracking-normal", drop.stale ? "text-amber-300" : "text-white/55")}>
                 {drop.kind === "drop" ? "Drop" : drop.kind === "leader" ? "Leader" : "Auto"}
               </span>
               <span className="min-w-0 truncate text-white">

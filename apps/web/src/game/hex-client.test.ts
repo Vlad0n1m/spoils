@@ -45,6 +45,7 @@ import {
   gateViews,
   inGateZone,
   needsNoExtractHint,
+  noExtractHintAt,
   prefetchMapIds,
 } from "./gates-system";
 import { MapCache } from "./map-cache";
@@ -298,6 +299,13 @@ describe("gates (HW §7.2)", () => {
     assert.equal(needsNoExtractHint(v, false), true);
     assert.equal(needsNoExtractHint(v, true), false);
     assert.equal(needsNoExtractHint({ ...v, tier: 1 }, false), false);
+    // Screen space, below the raider and above the bottom HUD, wrapped inside the screen (phone sideways, desktop).
+    for (const [w, h] of [[844, 390], [1440, 900]] as const) {
+      const at = noExtractHintAt(w, h);
+      assert.equal(at.x, w / 2);
+      assert.ok(at.y > h / 2 && at.y < h * 0.7, `${w}×${h}: between the raider and the bottom HUD`);
+      assert.ok(at.wrap <= w * 0.8 && at.wrap <= 640, `${w}×${h}: wrapped inside the screen`);
+    }
   });
 });
 

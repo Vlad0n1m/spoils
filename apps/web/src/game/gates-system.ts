@@ -238,7 +238,15 @@ export function needsNoExtractHint(view: GateView, seen: boolean): boolean {
 // ---------------------------------------------------------------- the system
 
 const TONE_COLOR: Readonly<Record<GateTone, number>> = { open: 0xccff00, warn: 0xfbbf24, closed: 0xef4444, off: 0x9ca3af };
-const HINT_KEY = "spoils.hint.noFreeExtract";
+export const HINT_KEY = "spoils.hint.noFreeExtract";
+/**
+ * Where the one-time `T2+ tiles have no free extract…` hint goes (HW §8.5): screen space, centred a little below the
+ * player (at 64 % of the height) — between the raider and the bottom HUD on a phone held sideways and on desktop.
+ * World-space text under the gate covered the HUD's F hint and ran off a phone's screen (bench 15.10).
+ */
+export function noExtractHintAt(width: number, height: number): { x: number; y: number; wrap: number } {
+  return { x: width / 2, y: height * 0.64, wrap: Math.round(Math.min(640, width * 0.8)) };
+}
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 
 interface GateSprite {
@@ -354,10 +362,12 @@ export function createGatesSystem(): GameSystem {
           } catch {
             /* private mode: once per page */
           }
-          hint ??= new Text({ text: noFreeExtractHint(), style: { fontFamily: FONT, fontSize: 52, fontWeight: "800", fill: 0xffffff, stroke: { color: 0x000000, width: 10 }, wordWrap: true, wordWrapWidth: 1400, align: "center" } });
-          hint.anchor.set(0.5, 0);
-          hint.position.set(near.x, near.y + near.r + 40);
-          root.addChild(hint);
+          const cam = ctx.camera();
+          const at = noExtractHintAt(cam.width, cam.height);
+          hint ??= new Text({ text: noFreeExtractHint(), style: { fontFamily: FONT, fontSize: 19, fontWeight: "800", fill: 0xffffff, stroke: { color: 0x000000, width: 5 }, wordWrap: true, wordWrapWidth: at.wrap, align: "center" } });
+          hint.anchor.set(0.5, 0.5);
+          hint.position.set(at.x, at.y);
+          ctx.layers.screen.addChild(hint);
           const h = hint;
           setTimeout(() => {
             if (!h.destroyed) h.visible = false;
@@ -425,6 +435,7 @@ export function createGatesSystem(): GameSystem {
     },
     dispose() {
       root.destroy({ children: true });
+      if (hint && !hint.destroyed) hint.destroy();
       sprites.clear();
       denies.length = 0;
       views = [];
