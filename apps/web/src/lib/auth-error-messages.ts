@@ -2,6 +2,7 @@ const MAP: Record<string, string> = {
   invalid_credentials: "Invalid email or password",
   email_taken: "That email is already taken",
   nickname_taken: "That nickname is already taken",
+  name_filtered: "That nickname isn't allowed. Pick another one",
   already_logged_in: "You are already signed in",
   bad_body: "Check the form and try again",
   create_failed: "Could not create account",

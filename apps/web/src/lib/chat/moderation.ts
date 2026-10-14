@@ -198,6 +198,24 @@ export async function officerDelete(db: Db, ctx: ChatContext, messageId: number,
   });
 }
 
+/**
+ * POST /api/chat/delete: one's own line in any channel one reads (gone for everyone, no officer label), or —
+ * an officer or the leader — any line of one's guild (officerDelete).
+ */
+export async function deleteLine(db: Db, ctx: ChatContext, messageId: number, now: number): Promise<{ ok: true } | { ok: false; error: DeleteError }> {
+  if (ctx.guest || !Number.isSafeInteger(messageId) || messageId <= 0) return { ok: false, error: "no_message" };
+  const l = await db.execute<{ channel: string; user_id: string | null; state: string }>(sql`
+    select channel, user_id::text as user_id, state from chat_messages where id = ${messageId}`);
+  const x = l.rows[0];
+  if (!x || !canRead(ctx, x.channel) || x.state === "deleted" || x.state === "queued") return { ok: false, error: "no_message" };
+  if (x.user_id?.toLowerCase() === ctx.userId) {
+    await db.transaction((tx) => setLineState(tx, [messageId], "deleted", { from: ["ok", "hidden", "shadow"], now }));
+    return { ok: true };
+  }
+  if (ctx.guildId && x.channel === chatChannelKey("guild", ctx.guildId)) return officerDelete(db, ctx, messageId, now);
+  return { ok: false, error: "not_officer" };
+}
+
 // ---------------------------------------------------------------- admin
 
 export interface ReportDto {
@@ -359,6 +377,11 @@ export async function setChannel(db: Db, admin: AdminUser, channel: string, s: {
     await notifyCtl(tx, { cfg: channel });
     return next;
   });
+}
+
+/** Numbers the admin page shows (it imports no rule module itself). */
+export function moderationLimits(): { manualSlowMaxSec: number } {
+  return { manualSlowMaxSec: CHAT.SLOW.MANUAL_MAX_MS / 1000 };
 }
 
 export interface ChannelRowDto {

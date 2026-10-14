@@ -39,6 +39,10 @@
     {
       "path": "/api/cron/integrity-roots",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/chat-retention",
+      "schedule": "20 * * * *"
     }
   ]
 }
