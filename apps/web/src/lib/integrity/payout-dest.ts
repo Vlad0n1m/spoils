@@ -30,6 +30,8 @@ export interface PayoutDestDto {
   idos: boolean;
   /** Set after T−14: the payout waits for a manual check. */
   held: boolean;
+  /** The destination still matches the account's link (false: the wallet or iDos link it was copied from is gone). */
+  current: boolean;
 }
 
 type Row = { payout_dest: string | null; payout_dest_at: Date | string | null; wallet_pubkey: string | null; idos_user_id: string | null };
@@ -52,7 +54,50 @@ export async function payoutDestOf(db: Pick<Db, "execute">, userId: string, lock
     wallet: u.wallet_pubkey,
     idos: u.idos_user_id !== null,
     held: !!locks && !!at && at.getTime() > locks.walletLockAt,
+    current: u.payout_dest === null || u.payout_dest === destOf(u, kindOf(u.payout_dest)!),
   };
+}
+
+function destOf(u: Pick<Row, "wallet_pubkey" | "idos_user_id">, kind: PayoutDestKind): string | null {
+  return kind === "sol" ? (u.wallet_pubkey ? `sol:${u.wallet_pubkey}` : null) : u.idos_user_id ? `idos:${u.idos_user_id}` : null;
+}
+
+/** The payout address is this wallet (the wallet route asks a re-auth before unlinking it). */
+export async function isPayoutWallet(db: Pick<Db, "execute">, userId: string, wallet: string): Promise<boolean> {
+  const r = await db.execute<{ d: string | null }>(sql`select payout_dest as d from users where id = ${userId}::uuid`);
+  return r.rows[0]?.d === `sol:${wallet}`;
+}
+
+/**
+ * After an unlink (POST/DELETE /api/wallet/link): a destination that no longer matches a link is cleared,
+ * with a Z-6 flag inside the payout window after T−14 (its previous value, for the admin). Returns whether
+ * it was cleared.
+ */
+export async function linkGone(db: Db, userId: string, locks: SeasonLocks | null, now: Date = new Date()): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const r = await tx.execute<Row>(sql`
+      select payout_dest, payout_dest_at, wallet_pubkey, idos_user_id from users where id = ${userId}::uuid for update`);
+    const u = r.rows[0];
+    if (!u?.payout_dest) return false;
+    const kind = kindOf(u.payout_dest);
+    if (kind && destOf(u, kind) === u.payout_dest) return false;
+    await tx.execute(sql`update users set payout_dest = null, payout_dest_at = ${now} where id = ${userId}::uuid`);
+    if (locks && now.getTime() > locks.walletLockAt && now.getTime() < payoutWindowEnd(locks)) {
+      await raiseFlags(tx, [
+        {
+          detector: "payout_dest",
+          subjectKind: "user",
+          subjectId: `${userId}@${now.toISOString()}`,
+          side: "self",
+          windowKey: seasonKey(locks.seasonId),
+          userIds: [userId],
+          seasonId: locks.seasonId,
+          evidence: { previous: u.payout_dest, next: null, reason: "link_removed", at: now.toISOString(), walletLockAt: new Date(locks.walletLockAt).toISOString() },
+        },
+      ], now);
+    }
+    return true;
+  });
 }
 
 export type SetPayoutDestResult =
@@ -65,7 +110,7 @@ export async function setPayoutDest(db: Db, userId: string, kind: PayoutDestKind
       select payout_dest, payout_dest_at, wallet_pubkey, idos_user_id from users where id = ${userId}::uuid for update`);
     const u = r.rows[0];
     if (!u) return { ok: false as const, error: "unknown_user" as const };
-    const dest = kind === "sol" ? (u.wallet_pubkey ? `sol:${u.wallet_pubkey}` : null) : u.idos_user_id ? `idos:${u.idos_user_id}` : null;
+    const dest = destOf(u, kind);
     if (!dest) return { ok: false as const, error: kind === "sol" ? ("no_wallet" as const) : ("no_idos" as const) };
     const changed = dest !== u.payout_dest;
     let flagged = false;

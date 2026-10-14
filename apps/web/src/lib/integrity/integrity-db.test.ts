@@ -26,7 +26,7 @@ import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, 
 import { READ_AUDIT_WINDOW_MS, SYSTEM_ACTOR, auditSeasonRead } from "./audit";
 import { getFlag, openFlagCount, raiseFlags, resolveFlag, type FlagDraft } from "./flags";
 import { areLinked, collectEvidence, linkedAccounts, rebuildGraph, upsertLinks } from "./graph";
-import { payoutDestOf, setPayoutDest } from "./payout-dest";
+import { linkGone, payoutDestOf, setPayoutDest } from "./payout-dest";
 import { runIntegrity } from "./run";
 import { decideAppeal, fileAppeal, issueSanction, liveSanctionKinds, revokeSanction } from "./sanctions";
 import { seasonLocks } from "./season-clock";
@@ -247,6 +247,30 @@ describe("payout address (Z-6, §8.8)", () => {
     const same = await setPayoutDest(db, u, "idos", late, NOW);
     assert.ok(same.ok && !same.changed && !same.flagged);
     assert.equal((await payoutDestOf(db, u, null))!.kind, "idos");
+  });
+
+  test("the address follows its link: unlinked after T−14 it is cleared with a Z-6 flag; a relinked wallet is not the old address", async () => {
+    const u = await makeUser(db);
+    const late = seasonLocks(season(NOW.getTime() + 7 * DAY));
+    await db.execute(sql`update users set wallet_pubkey = 'WALLET1' where id = ${u}`);
+    await db.execute(sql`update users set payout_dest = 'sol:WALLET1', payout_dest_at = ${new Date(NOW.getTime() - 20 * DAY)} where id = ${u}`);
+    assert.equal(await linkGone(db, u, late, NOW), false, "still linked: nothing to do");
+    assert.equal((await payoutDestOf(db, u, late))!.current, true);
+    // Unlinked and another wallet linked (the row as the wallet route leaves it): the copy no longer matches.
+    await db.execute(sql`update users set wallet_pubkey = 'WALLET2' where id = ${u}`);
+    assert.equal((await payoutDestOf(db, u, late))!.current, false, "WP-16 never pays a stale copy");
+    assert.equal(await linkGone(db, u, late, NOW), true);
+    const dto = (await payoutDestOf(db, u, late))!;
+    assert.deepEqual([dto.dest, dto.current, dto.held], [null, true, true]);
+    const f = await db.execute<{ rule: string; evidence: { payout_dest: { previous: string; next: null; reason: string } } }>(sql`select rule, evidence from integrity_flags`);
+    assert.equal(f.rows[0]!.rule, "Z-6");
+    assert.deepEqual(f.rows[0]!.evidence.payout_dest.previous, "sol:WALLET1");
+    assert.equal(f.rows[0]!.evidence.payout_dest.reason, "link_removed");
+    // Before T−14 the address is cleared without a flag.
+    const v = await makeUser(db);
+    await db.execute(sql`update users set payout_dest = 'sol:GONE' where id = ${v}`);
+    assert.equal(await linkGone(db, v, seasonLocks(season(NOW.getTime() + 30 * DAY)), NOW), true);
+    assert.equal(Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from integrity_flags`)).rows[0]!.n), 1);
   });
 });
 

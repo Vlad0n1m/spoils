@@ -6,7 +6,10 @@ import { SOLANA_CLUSTER } from "@/lib/wallet/cluster";
 import { LINK_ERRORS } from "@/lib/wallet/errors";
 import { getLinkedWallet, linkWallet, unlinkWallet } from "@/lib/wallet/link";
 import { linkBodySchema, proofFromBody, walletLinkLimiter } from "@/lib/wallet/request";
-import { markReauth } from "@/lib/integrity/reauth-route";
+import { markReauth, reauthGate } from "@/lib/integrity/reauth-route";
+import { isPayoutWallet, linkGone } from "@/lib/integrity/payout-dest";
+import { seasonLocks } from "@/lib/integrity/season-clock";
+import { currentSeason } from "@/lib/season/config";
 
 export const dynamic = "force-dynamic";
 
@@ -69,6 +72,14 @@ export async function DELETE(req: Request) {
   const c = await caller();
   const deny = registeredOnly(c);
   if (deny || c.kind !== "user") return deny!;
+  // WP-13 (GS §8.8, Z-6): unlinking the payout wallet changes the payout address — a fresh sign-in first,
+  // and the address goes with the link (lib/integrity/payout-dest.ts linkGone).
+  const linked = await getLinkedWallet(db, c.userId);
+  if (linked && (await isPayoutWallet(db, c.userId, linked.address))) {
+    const reauth = await reauthGate("payout_dest");
+    if (reauth) return reauth;
+  }
   const r = await unlinkWallet(db, c.userId);
+  if (r.unlinked) await linkGone(db, c.userId, seasonLocks(currentSeason()));
   return json({ wallet: null, unlinked: r.unlinked });
 }
