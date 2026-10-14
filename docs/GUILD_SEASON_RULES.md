@@ -519,7 +519,8 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
   (`scoreHolders`/`prizeHolders`), блокировка — T−21 из конца сезона (`season-clock.ts`), в предсезоне её нет. Это
   контракт WP-11 (доска), WP-16 (призы) и WP-13 (адаптер `lib/integrity/membership.ts` читает ту же таблицу; тесты
   WP-13 больше не создают её сами).
-- **Параметры B-1/B-3** правятся в `/admin/params` (ключи `PARAM.BASE_COST_SCALE`, `PARAM.RELEASED_RESOURCES`):
+- **Параметры B-1/B-3** правятся в `/admin/params` (ключи `base_cost_scale` и `released_resources` в `PARAM` web-модуля
+  `lib/economy/params.ts`):
   множитель цен базы до старта сезона — в обе стороны, после старта — только вниз (`costScaleChangeDeny`, отказ
   `only_down`); `released_resources` — свой редактор JSON со строгой проверкой (`parseReleasedParam`). Каждая правка обоих
   — строка в `economy_param_log` и в публичном журнале «Economy changes» на `/economy` и `/season` (для выпуска — по строке
