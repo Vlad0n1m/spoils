@@ -4,32 +4,112 @@
  * resource-events, tile-loot, season-rules, guild-base, chat) and are formatted at render time.
  * A digit written by hand in a JSX string is a second copy of a rule that drifts from the book.
  *
- * Registry: a package that builds UI on the rules appends its component files to CHECKED (one line
- * each, like the other registries of the plan). Exceptions that are not rules (an HTTP code, a
- * product name with a digit) go to ALLOW with the exact text, per file.
+ * Which files (no opt-in needed — a UI package cannot forget to register):
+ * 1. Automatic: every .tsx under src/ that imports a value of a rule module from @extract/shared
+ *    (the export names are read from the module sources, so a new rule export is covered at once).
+ * 2. PLANNED: the new UI files the plan names for WP-9/10/12/14/15 — checked from the moment they
+ *    exist, even before they import the book (a rule number typed by hand imports nothing).
+ * 3. CHECKED: any other file a package wants under the rule (must exist).
+ * Exceptions that are not rules (an HTTP code, a product name with a digit) go to ALLOW with the
+ * exact text, per file.
  *
  * What is checked: JSX text, string literals of UI attributes (title, aria-label, placeholder, alt,
  * label) and string / template literals rendered directly in JSX (`{"…"}`, `{ok ? "…" : "…"}`).
  * Time formatters and numbers read from the book are expressions, never literals, so they pass.
- * Run: apps/game-server/node_modules/.bin/tsx --test src/lib/ui-numbers.test.ts (from apps/web).
+ * Run: `pnpm --filter web test` (also part of `pnpm -r test`); the script runs only this file —
+ * the DB-backed web suite keeps its own command (DATABASE_URL, HEX_WORLD_PLAN.md).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** Component files under the rule (paths from apps/web). Append-only registry. */
-export const CHECKED: readonly string[] = [
-  // "src/components/menu/panels/guild-base-tab.tsx",   // WP-12
-  // "src/components/menu/panels/leaderboards-panel.tsx", // WP-15
+const repoRoot = join(webRoot, "..", "..");
+
+/** New UI files of the hex-world packages (HEX_WORLD_PLAN.md §1), checked as soon as they exist. */
+export const PLANNED: readonly string[] = [
+  "src/components/menu/world-panel.tsx", // WP-9
+  "src/components/menu/server-picker.tsx", // WP-9
+  "src/components/menu/hex-map.tsx", // WP-9
+  "src/components/menu/panels/guild-donate-dialog.tsx", // WP-10
+  "src/components/menu/panels/guild-base-tab.tsx", // WP-12
+  "src/components/menu/chat-dock.tsx", // WP-14
+  "src/components/menu/panels/guild-contribution-tab.tsx", // WP-15
+  "src/components/menu/season-pass-dialog.tsx", // WP-15
+  "src/app/season/rules/page.tsx", // WP-15
 ];
+
+/** Other component files under the rule (paths from apps/web; must exist). Append-only registry. */
+export const CHECKED: readonly string[] = [];
 
 /** Allowed literal texts per file (exact, trimmed). */
 export const ALLOW: Readonly<Record<string, readonly string[]>> = {};
+
+/** Rule modules of @extract/shared whose values a UI file may import. */
+const RULE_MODULES = ["world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book"];
+
+/** Value export names of the rule modules (const / function / class), read from their sources. */
+export function ruleExportNames(): Set<string> {
+  const names = new Set<string>(["extractPointsV1"]);
+  for (const m of RULE_MODULES) {
+    const file = join(repoRoot, "packages", "shared", "src", `${m}.ts`);
+    const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    for (const st of sf.statements) {
+      const exported = ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((x) => x.kind === ts.SyntaxKind.ExportKeyword);
+      if (!exported) continue;
+      if (ts.isVariableStatement(st)) {
+        for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) names.add(d.name.text);
+      } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) names.add(st.name.text);
+    }
+  }
+  return names;
+}
+
+/** Value names a TSX source imports from @extract/shared (type-only imports skipped). */
+export function sharedValueImports(source: string, fileName = "x.tsx"): string[] {
+  if (!source.includes("@extract/shared")) return [];
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: string[] = [];
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier)) continue;
+    if (!st.moduleSpecifier.text.startsWith("@extract/shared")) continue;
+    const clause = st.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    const nb = clause.namedBindings;
+    if (nb && ts.isNamedImports(nb)) {
+      for (const el of nb.elements) if (!el.isTypeOnly) out.push((el.propertyName ?? el.name).text);
+    } else if (nb && ts.isNamespaceImport(nb)) out.push("*");
+  }
+  return out;
+}
+
+function tsxFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) {
+      if (e.name !== "node_modules" && !e.name.startsWith(".")) out.push(...tsxFiles(p));
+    } else if (e.name.endsWith(".tsx") && !e.name.endsWith(".test.tsx")) out.push(p);
+  }
+  return out;
+}
+
+/** Every file under the rule now: automatic (imports a rule value), PLANNED that exist, CHECKED. */
+export function filesUnderRule(): { files: string[]; auto: string[]; pendingPlanned: string[] } {
+  const rules = ruleExportNames();
+  const auto = tsxFiles(join(webRoot, "src"))
+    .map((p) => relative(webRoot, p).split(sep).join("/"))
+    .filter((rel) => sharedValueImports(readFileSync(join(webRoot, rel), "utf8"), rel).some((n) => n === "*" || rules.has(n)))
+    .sort();
+  const planned = PLANNED.filter((rel) => existsSync(join(webRoot, rel)));
+  const pendingPlanned = PLANNED.filter((rel) => !planned.includes(rel));
+  const files = [...new Set([...auto, ...planned, ...CHECKED])].sort();
+  return { files, auto, pendingPlanned };
+}
 
 /** Attributes whose string value is shown to the player. */
 const UI_ATTRS = new Set(["title", "aria-label", "placeholder", "alt", "label"]);
@@ -103,12 +183,29 @@ test("ui numbers: the checker flags hand-written digits in JSX and lets formatte
   assert.deepEqual(uiDigitHits(`const a = <p>{TILE.CYCLE_MS / 60_000} min</p>;`), []);
 });
 
-test("ui numbers: registered UI files carry no hand-written rule numbers", () => {
-  for (const rel of CHECKED) {
-    const p = join(webRoot, rel);
-    assert.ok(existsSync(p), `${rel}: registered in ui-numbers.test.ts but missing`);
-    const hits = uiDigitHits(readFileSync(p, "utf8"), rel, ALLOW[rel] ?? []);
-    assert.deepEqual(hits, [], `${rel}: numbers must come from the rules book (@extract/shared)`);
+test("ui numbers: rule modules and imports are found the way the automatic registry needs", () => {
+  const rules = ruleExportNames();
+  for (const n of ["GATE", "gateDenyLabel", "SEASON_RULES", "prizeSplit", "RES_EVENTS", "BASE", "CHAT", "RULES_BOOK", "stakeCentsOf", "extractPointsV1"]) {
+    assert.ok(rules.has(n), `rule export ${n}`);
   }
-  for (const rel of Object.keys(ALLOW)) assert.ok(CHECKED.includes(rel), `ALLOW entry for an unregistered file: ${rel}`);
+  assert.ok(!rules.has("TileTier"), "types are not values");
+  const src = `
+    import { GATE, type GateEntry } from "@extract/shared";
+    import type { TileTier } from "@extract/shared";
+    import { WORLD as W } from "@extract/shared";
+    import { thing } from "./local";`;
+  assert.deepEqual(sharedValueImports(src), ["GATE", "WORLD"]);
+  assert.deepEqual(sharedValueImports(`import * as S from "@extract/shared";`), ["*"]);
+});
+
+test("ui numbers: UI files under the rule carry no hand-written rule numbers", (t) => {
+  for (const rel of CHECKED) assert.ok(existsSync(join(webRoot, rel)), `${rel}: registered in ui-numbers.test.ts but missing`);
+  const { files, pendingPlanned } = filesUnderRule();
+  for (const rel of Object.keys(ALLOW)) assert.ok(files.includes(rel) || PLANNED.includes(rel), `ALLOW entry for a file not under the rule: ${rel}`);
+  if (pendingPlanned.length > 0) t.diagnostic(`planned, not created yet: ${pendingPlanned.join(", ")}`);
+  t.diagnostic(`files under the rule: ${files.length}`);
+  for (const rel of files) {
+    const hits = uiDigitHits(readFileSync(join(webRoot, rel), "utf8"), rel, ALLOW[rel] ?? []);
+    assert.deepEqual(hits, [], `${rel}: numbers must come from the rules book (@extract/shared) or go to ALLOW`);
+  }
 });
