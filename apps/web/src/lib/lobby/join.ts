@@ -665,9 +665,14 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
     const side = sideKey(guild?.guildId ?? null, null, c.userId);
     const s = await tileSeats(tx, room!.match_id, side, tier, now);
     if (!s) return { error: "tile_closed" as const };
-    if (following) {
-      await tx.execute(sql`update seat_claims set seats = greatest(0, seats - 1) where kind = 'party' and entry_id = ${plan!.drop!.dropId}`);
-    } else {
+    // A follower takes one of the seats its drop holds; with none left (expired, or taken), it needs a free seat like anyone.
+    const held = following
+      ? await tx.execute(sql`
+          update seat_claims set seats = seats - 1
+          where kind = 'party' and entry_id = ${plan!.drop!.dropId} and seats > 0 and expires_at > ${new Date(now)}
+          returning id`)
+      : { rows: [] };
+    if (held.rows.length === 0) {
       const no = seatVerdict(s, "lobby", need);
       if (no) return { error: no };
     }
@@ -685,10 +690,15 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
   if (seat.error) return fail(409, "tile_closed", "That tile is not taking new raiders right now.");
 
   if (plan?.drop && plan.isNew) {
+    const mine = plan.drop.dropId;
     const claim = await claimPartyDrop(db, { ...plan.drop, matchId: room.match_id, cycle: Number(room.tile_cycle) }, plan.replaces);
-    if (!claim) plan = { ...plan, drop: null, isNew: false };
-    else if (claim.isNew) plan = { ...plan, drop: claim.drop };
-    else plan = { ...plan, drop: null, isNew: false };
+    if (claim?.isNew) plan = { ...plan, drop: claim.drop };
+    else {
+      // Another member's drop won the race (or the party is gone): this PLAY lands on its own, so the seats it
+      // held for the rest of the party go back at once.
+      await db.execute(sql`delete from seat_claims where kind = 'party' and entry_id = ${mine}`);
+      plan = { ...plan, drop: null, isNew: false };
+    }
   }
 
   const alpha = await alphaJoinExtras(db, c);
@@ -702,6 +712,7 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
     protoV: PROTOCOL_V,
   });
   if (!r.ok) {
+    // A drop this PLAY started stays (the others still land together) with the seats it holds for them.
     await dropLobbyClaim(db, c.userId);
     return fail(r.status, r.error as WorldJoinErrorBody["error"], r.message, r.key ? { key: r.key } : {});
   }

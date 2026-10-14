@@ -402,12 +402,19 @@ export class Match {
   private readonly freeIdx: Array<{ i: number; at: number }> = [];
   /** Lives of each runtime index (0 = its first runtime): sessionId / corpse id / dog tag suffix of a reuse. */
   private readonly lifeOf: number[] = [];
+  /** Every runtime of this match, those whose index was reused included (the end report's NPC settlement). */
+  settlementRuntimes(): readonly PlayerRuntime[] {
+    return this.retired.length ? [...this.ordered, ...this.retired] : this.ordered;
+  }
+
   /** Runtimes whose index went back to the free-list. */
   private readonly releasedRt = new WeakSet<PlayerRuntime>();
   /** Dog tag ref → the runtime it names (refs carry the life suffix, so a reused index never answers for an old tag). */
   private readonly tagRefs = new Map<string, PlayerRuntime>();
   /** HW §7.8: indexes of sessions that left through a gate, by entry id: a return in the same cycle takes its own index. */
   private readonly parked = new Map<string, number>();
+  /** Runtimes whose index went to another runtime (tile rooms): the end report still settles what their exit reports list. */
+  private readonly retired: PlayerRuntime[] = [];
   /** Spawn spots handed out recently (spawn.ts pickEntrySpawn). */
   readonly recentSpawns: Array<{ x: number; y: number; at: number }> = [];
   /** Party drops by dropId: the first member's spot, where later members of the drop land (spawn.ts). */
@@ -935,6 +942,7 @@ export class Match {
   private evictIndex(i: number): void {
     const old = this.ordered[i];
     if (!old) return;
+    if (old.exitReport) this.retired.push(old);
     this.state.players.delete(old.id);
     this.state.self.delete(old.selfKey);
     this.runtimes.delete(old.id);
@@ -1684,8 +1692,9 @@ export class Match {
       if (this.ledger.strict) throw new Error(msg);
       console.error(msg);
     }
-    // Participants are humans only (v5); NPC totals ride in npcSummary.
-    const participants = this.ordered.filter((rt) => !rt.isNpc).map((rt) => ({
+    // Participants are humans only (v5); NPC totals ride in npcSummary. A tile room lists the runtimes whose
+    // index was reused too (settlementRuntimes).
+    const participants = this.settlementRuntimes().filter((rt) => !rt.isNpc).map((rt) => ({
       userId: rt.userId,
       nickname: rt.nickname,
       isBot: false,

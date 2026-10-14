@@ -414,6 +414,27 @@ describe("hex join", () => {
     assert.ok(!bad.ok && bad.body.error === "bad_tile");
   });
 
+  test("a party lands together: the first PLAY holds the drop's seats, the mate follows to the same room and takes one", async () => {
+    await boot();
+    const rooms = new Map<string, ShardOpenRequest>();
+    for (const k of [T1A, T1B]) rooms.set(k, (await openRoom(k)).req);
+    await beat(rooms.get(T1A)!.matchId, T1A, rooms.get(T1A)!.cycleId);
+    const [lead, mate] = [await user(), await user()];
+    const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${lead.userId}) returning id`);
+    await db.execute(sql`insert into party_members (user_id, party_id) values (${lead.userId}, ${p.rows[0]!.id}), (${mate.userId}, ${p.rows[0]!.id})`);
+    const a = await hexJoin(db, lead, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(a.ok, JSON.stringify(!a.ok && a.body));
+    assert.ok(a.body.party?.dropId);
+    const held = async () =>
+      (await db.execute<{ kind: string; seats: number }>(sql`select kind, seats from seat_claims order by kind, created_at`)).rows.map((r) => [r.kind, r.seats]);
+    assert.deepEqual(await held(), [["lobby", 1], ["party", 1]]);
+    const b = await hexJoin(db, mate, { protocolV: PROTOCOL_V }, NOW);
+    assert.ok(b.ok, JSON.stringify(!b.ok && b.body));
+    assert.equal(b.body.matchId, a.body.matchId);
+    assert.equal(b.body.ticket.dropId, a.body.ticket.dropId);
+    assert.deepEqual(await held(), [["lobby", 1], ["lobby", 1], ["party", 0]]);
+  });
+
   test("pickLobbyTile: Auto prefers guildmates, then people, then time; first raids go where someone is", () => {
     const long = TILE.AUTO_PICK_MIN_LEFT_MS + MIN;
     const cands = [

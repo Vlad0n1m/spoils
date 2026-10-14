@@ -657,7 +657,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     this.summary = summary;
     void this.lock();
     // NPCs have no exit report: anything one still lists rides on the end report (leftOnMap).
-    const full = withNpcSettlement(report, this.match.allRuntimes());
+    const full = withNpcSettlement(report, this.match.settlementRuntimes());
     await Promise.race([reportEnd(full), new Promise((r) => setTimeout(r, SETTLE_WAIT_MS))]);
     this.broadcast(S2C.SETTLED, summary);
     this.clock.setTimeout(() => void this.disconnect(CLOSE_CODES.WIPED), MATCH.DISPOSE_AFTER_END_MS);

@@ -359,3 +359,23 @@ test("parked indexes (HW §7.8): a session that left through a gate gets its own
   assert.equal(back.rosterIndex, i);
   assert.equal(back.life, 1);
 });
+
+test("the wipe of a tile room with reused indexes: every entry is a participant once per life, the ledger closes", () => {
+  const { m, wall } = tileMatch(T1, { mint: true });
+  const users: string[] = [];
+  for (let n = 0; n < 12; n++) {
+    const rt = enter(m, `w${n}`);
+    users.push(rt.userId!);
+    jump(m, wall, 2_000);
+    extractPlayer(m, rt);
+    jump(m, wall, NPC_TILE.FREE_LIST_QUARANTINE_MS + 2_000);
+  }
+  const last = enter(m, "stays");
+  assert.ok((last.life ?? 0) > 0, "an index was reused");
+  m.wipe();
+  const r = m.report!;
+  const names = r.participants.map((p) => p.userId).sort();
+  assert.deepEqual(names, [...users, "stays"].sort());
+  assert.equal(r.participants.find((p) => p.userId === "stays")!.exitType, "mia");
+  assert.deepEqual(m.ledgerGaps(), []);
+});
