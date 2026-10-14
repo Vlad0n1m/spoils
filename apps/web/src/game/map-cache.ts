@@ -21,6 +21,8 @@ export class MapCache {
   private readonly hashes = new Map<string, string>();
   private readonly inflight = new Map<string, Promise<MapData>>();
   private current: string | null = null;
+  /** Bumped by clear(): a build that started before it does not refill the cache. */
+  private epoch = 0;
 
   constructor(
     private readonly gen: MapGen = generateTileMap,
@@ -67,10 +69,10 @@ export class MapCache {
    * generator. Rejects when this page cannot build the map.
    */
   async ownHash(mapId: string): Promise<string> {
-    await this.load(mapId);
-    const h = this.hashOf(mapId);
-    if (!h) throw new Error(`map ${mapId} not built`);
-    return h;
+    const m = await this.load(mapId);
+    // From the map this call got, not from the cache: other builds finishing in the same tick (prefetches of
+    // the gates near the player) may already have evicted it, and a hop must not fail on that.
+    return this.hashOf(mapId) ?? mapHash(m);
   }
 
   /** Build in the background (no-op when built or in flight). */
@@ -86,14 +88,16 @@ export class MapCache {
     if (have) return Promise.resolve(have);
     let p = this.inflight.get(mapId);
     if (!p) {
+      const epoch = this.epoch;
       p = this.gen(mapId).then(
         (m) => {
+          if (epoch !== this.epoch) return m;
           this.inflight.delete(mapId);
           this.put(mapId, m);
           return m;
         },
         (err) => {
-          this.inflight.delete(mapId);
+          if (epoch === this.epoch) this.inflight.delete(mapId);
           throw err;
         },
       );
@@ -104,6 +108,8 @@ export class MapCache {
 
   /** Store a map built elsewhere (the renderer's own build of the current map). */
   put(mapId: string, m: MapData): void {
+    // A new object for the id: its hash is computed again from it (never the previous object's).
+    if (this.maps.get(mapId) !== m) this.hashes.delete(mapId);
     this.maps.delete(mapId);
     this.maps.set(mapId, m);
     this.evict();
@@ -119,6 +125,7 @@ export class MapCache {
     this.hashes.clear();
     this.inflight.clear();
     this.current = null;
+    this.epoch++;
   }
 
   private touch(mapId: string): void {

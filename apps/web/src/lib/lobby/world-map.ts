@@ -36,6 +36,25 @@ export const HEX_SVG_SCALE = 1 / 100;
 /** Tier colours of the map: TIER_COLORS (game/tier-colors.ts, the raid map's table) as CSS (HW §12.2). */
 export const TIER_CSS: Readonly<Record<TileTier, string>> = { 1: tierCss(1), 2: tierCss(2), 3: tierCss(3), 4: tierCss(4) };
 
+/**
+ * The layout `id` names, or null when this build does not have it. A world switched to a layout newer than this
+ * shell (the iDos bundle lags the server) is `Update required` (shellOutdated), never a thrown render: every
+ * view below reads the DTO's layout through this and draws nothing from a layout it does not know.
+ */
+export function layoutFor(id: string | null | undefined = TILE.LAYOUT_ID): HexLayout | null {
+  try {
+    return hexLayout(id ?? TILE.LAYOUT_ID);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The `worldDigest` a join sends for a layout this build has no world meta for: never any layout's digest, so
+ * WP-7's check answers 426 `update_required` before anything is locked (omitting the field would skip it).
+ */
+export const UNKNOWN_WORLD_DIGEST = "unknown";
+
 // ---------------------------------------------------------------- clock
 
 /** Offset to add to the local clock from a response's serverTime (and its CDN Age, s). HW §12.1 `skew`. */
@@ -206,7 +225,8 @@ const bossName = (k: string): string => (Object.prototype.hasOwnProperty.call(BO
 export function hexEventView(e: WorldHexTileDto["events"][number], now: number): HexEventView {
   const name = isResKind(e.kind) ? eventTextName(e.kind) : e.kind.charAt(0).toUpperCase() + e.kind.slice(1);
   const icon = (ICONS as readonly string[]).includes(e.kind) ? (e.kind as HexEventIcon) : "other";
-  const state = e.state === "planned" && now >= e.startsAt ? "active" : e.state === "active" && now >= e.endsAt ? "done" : e.state;
+  // The DTO is up to a poll old: a planned event whose window already passed reads done, not live.
+  const state = e.state !== "done" && now >= e.endsAt ? "done" : e.state === "planned" && now >= e.startsAt ? "active" : e.state;
   const timer = state === "planned" ? fmtCountdown(e.startsAt - now) : "";
   const label = state === "planned" ? `${name} · in ${timer}` : state === "active" ? `${name} · live` : `${name} · done`;
   return { kind: e.kind, icon, state, label, timer, left: state === "active" ? (e.left ?? null) : null };
@@ -255,7 +275,9 @@ export function hexTileView(t: HexTile, d: WorldHexTileDto | undefined, now: num
 }
 
 /** Every tile of the layout as a view (sealed when the DTO lacks it). */
-export function hexTileViews(dto: WorldHexDto | null, now: number, me: WorldHexMeDto | null = null, layout: HexLayout = hexLayout(dto?.layoutId ?? TILE.LAYOUT_ID)): HexTileView[] {
+export function hexTileViews(dto: WorldHexDto | null, now: number, me: WorldHexMeDto | null = null, layout: HexLayout | null = layoutFor(dto?.layoutId)): HexTileView[] {
+  // A layout this build does not have: nothing to draw (PLAY and the card say `Update required`).
+  if (!layout) return [];
   const byKey = new Map((dto?.tiles ?? []).map((x) => [x.k, x] as const));
   return layout.tiles.map((t) => hexTileView(t, byKey.get(t.key), now, me));
 }
@@ -371,8 +393,8 @@ export function dropHereBlock(r: DropRights): string | null {
  *    most people, then the most time left; none with that much time — the most time left.
  * null = no candidate.
  */
-export function autoPickTile(dto: WorldHexDto | null, now: number, me: WorldHexMeDto | null = null, firstRaid = false, layout: HexLayout = hexLayout(dto?.layoutId ?? TILE.LAYOUT_ID)): string | null {
-  if (!dto) return null;
+export function autoPickTile(dto: WorldHexDto | null, now: number, me: WorldHexMeDto | null = null, firstRaid = false, layout: HexLayout | null = layoutFor(dto?.layoutId)): string | null {
+  if (!dto || !layout) return null;
   const cands = dto.tiles.filter((d) => layout.byKey.get(d.k)?.tier === 1 && d.open && d.entry !== "closed" && !d.full);
   if (cands.length === 0) return null;
   const left = (d: WorldHexTileDto) => d.wipeAt - now;
@@ -397,8 +419,9 @@ export type TilePickBlock = "not_t1" | "sealed" | "closed" | "full";
  * yet (the server decides). HW §8.3: an explicit pick is open until `wipeAt − TILE.LOBBY_ENTRY_CLOSE_MS` (checked
  * here too, so the 15 s between map polls never sends a closed pick); a sealed, entry-closed or full tile is out.
  */
-export function tilePickBlock(dto: WorldHexDto | null, key: string, now: number, layout: HexLayout = hexLayout(dto?.layoutId ?? TILE.LAYOUT_ID)): TilePickBlock | null {
-  if (!dto) return null;
+export function tilePickBlock(dto: WorldHexDto | null, key: string, now: number, layout: HexLayout | null = layoutFor(dto?.layoutId)): TilePickBlock | null {
+  // No map yet, or a layout this build does not have (the join's digest gets the 426): the server decides.
+  if (!dto || !layout) return null;
   const t = layout.byKey.get(key);
   if (!t || t.tier !== 1) return "not_t1";
   const d = dto.tiles.find((x) => x.k === key);
@@ -484,7 +507,8 @@ export function joinWorldBody(o: {
   now?: number;
 }): { server?: string; tile?: string; protocolV: number; worldDigest?: string } {
   if (!o.hexOn) return { protocolV: CLIENT_PROTOCOL_V };
-  const digest = o.layoutId ? worldMetaFile(o.layoutId)?.worldDigest : undefined;
+  // A layout without world meta in this build is a stale shell: a digest that matches nothing gets the 426.
+  const digest = o.layoutId ? (worldMetaFile(o.layoutId)?.worldDigest ?? UNKNOWN_WORLD_DIGEST) : undefined;
   const server = o.choice.server ?? o.serverId ?? null;
   const tile = livePick({ hex: o.hex ?? null, now: o.now ?? 0, choice: o.choice, mayChoose: o.mayChoose });
   return {
@@ -532,12 +556,7 @@ export function shellOutdated(dto: Pick<WorldHexDto, "protocolV" | "layoutId"> |
   if (dto.protocolV !== CLIENT_PROTOCOL_V) return true;
   // The layout's world meta (its maps' hashes and the digest a join sends) must be in this build.
   if (!worldMetaFile(dto.layoutId)) return true;
-  try {
-    hexLayout(dto.layoutId);
-    return false;
-  } catch {
-    return true;
-  }
+  return layoutFor(dto.layoutId) === null;
 }
 
 /**

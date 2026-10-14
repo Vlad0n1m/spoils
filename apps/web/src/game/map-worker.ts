@@ -22,8 +22,12 @@ export function adoptWorkerMap(m: MapData): MapData {
   return m;
 }
 
-/** A worker answer later than this falls back to the main thread. */
-export const MAP_WORKER_TIMEOUT_MS = 20_000;
+/**
+ * A worker answer later than this falls back to the main thread, and the worker is dropped for the page (a
+ * worker that missed it is stuck or starved: the next hop must not wait on it again). Well under
+ * HOP.ARRIVE_GRACE_MS (B places an arrival that has not connected by then) and 20× the phone budget.
+ */
+export const MAP_WORKER_TIMEOUT_MS = 8_000;
 
 interface Pending {
   resolve: (m: MapData) => void;
@@ -69,11 +73,21 @@ function getWorker(): Worker | null {
       }
     };
     worker.onerror = (e) => failAll(e);
+    // A map that does not deserialize would otherwise wait out the timeout.
+    worker.onmessageerror = (e) => failAll(e);
     return worker;
   } catch {
     broken = true;
     return null;
   }
+}
+
+/** Tests: forget the worker and its failure (the next build makes a new one). */
+export function resetMapWorkerForTests(): void {
+  for (const p of pending.values()) clearTimeout(p.timer);
+  pending.clear();
+  worker = null;
+  broken = false;
 }
 
 /** Whether maps are built off the main thread on this page (false once the worker failed). */
@@ -88,10 +102,9 @@ export async function generateTileMap(mapId: string): Promise<MapData> {
   const reqId = ++seq;
   try {
     return await new Promise<MapData>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(reqId);
-        reject(new Error("map worker timeout"));
-      }, MAP_WORKER_TIMEOUT_MS);
+      // A missed deadline drops the worker for the page (failAll rejects this request and every other one
+      // waiting on it; each builds on the main thread).
+      const timer = setTimeout(() => failAll(new Error("map worker timeout")), MAP_WORKER_TIMEOUT_MS);
       pending.set(reqId, { resolve, reject, timer });
       w.postMessage({ reqId, mapId });
     });

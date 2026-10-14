@@ -11,8 +11,8 @@
  */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { hexLayout, type HexLayout } from "@extract/shared";
-import { HEX_SVG_SCALE, hexFocusKeys, hexPolygon, hexStrokes, hexViewBox, type HexEventIcon, type HexTileView } from "@/lib/lobby/world-map";
+import type { HexLayout } from "@extract/shared";
+import { HEX_SVG_SCALE, hexFocusKeys, layoutFor, hexPolygon, hexStrokes, hexViewBox, type HexEventIcon, type HexTileView } from "@/lib/lobby/world-map";
 
 /** Event art (branch wp-art, art/hex/raw → public/sprites/hex, black keyed out). */
 const EVENT_ART: Partial<Record<HexEventIcon, string>> = {
@@ -267,8 +267,21 @@ function useFrame(ref: React.RefObject<HTMLDivElement | null>): { w: number; h: 
  * readable names — a phone held sideways — the map fills the frame's width and scrolls vertically, starting at
  * the selected tile, and its text grows to MIN_NAME_PX (long names on two lines).
  */
-export function HexMap({ views, layoutId, selected = null, onSelect, compact = false, fitOpen = false, className, label = "World map" }: HexMapProps) {
-  const layout: HexLayout = useMemo(() => hexLayout(layoutId), [layoutId]);
+export function HexMap(props: HexMapProps) {
+  // A world on a layout this build does not have (a shell older than the server): the map says so instead of
+  // throwing in render and taking the lobby down; PLAY reads `Update required` (world-map.ts shellOutdated).
+  const layout = useMemo(() => layoutFor(props.layoutId), [props.layoutId]);
+  if (!layout) {
+    return (
+      <div role="status" className={clsx("grid h-full w-full place-items-center p-2 text-center font-body text-xs font-bold text-amber-200", props.className)}>
+        Update required — reload the game to see this world
+      </div>
+    );
+  }
+  return <HexMapBody {...props} layout={layout} />;
+}
+
+function HexMapBody({ views, layout, selected = null, onSelect, compact = false, fitOpen = false, className, label = "World map" }: HexMapProps & { layout: HexLayout }) {
   const openSig = views.filter((v) => v.open).map((v) => v.key).join(";");
   const openKeys = useMemo(() => new Set(openSig ? openSig.split(";") : []), [openSig]);
   const focus = useMemo(() => (fitOpen && openKeys.size > 0 ? hexFocusKeys(layout, openKeys) : null), [fitOpen, layout, openKeys]);

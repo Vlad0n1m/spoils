@@ -27,7 +27,9 @@ function query(worldId: string | null): string {
  * Resolves the Colyseus WebSocket URL. `worldId` (the hex world server of the join, HW §5.4, §12.5) asks for that
  * server's own address (GAME_SERVER_URL_BY_WORLD on the server, lib/game-server-pick.ts); without one, or when the
  * map does not list it: geo + `GAME_SERVER_URL_BY_COUNTRY`, with the optional per-browser override
- * {@link GAME_SERVER_PREFER_COUNTRY_STORAGE_KEY} (ISO2). Cached per world server for the page lifetime.
+ * {@link GAME_SERVER_PREFER_COUNTRY_STORAGE_KEY} (ISO2). An answer is cached per world server for the page
+ * lifetime; a failed request is not: it returns the page's geo URL (else the build default) for this call only, so
+ * one blip never pins a session's joins, hops and rejoins to a host that is not its world server's.
  */
 export async function resolveGameServerUrl(worldId: string | null = null): Promise<string> {
   const world = worldId && /^[a-z0-9]{1,16}$/.test(worldId) ? worldId : null;
@@ -49,12 +51,17 @@ export async function resolveGameServerUrl(worldId: string | null = null): Promi
       } catch {
         /* fall through */
       }
-      cached.set(key, publicEnv.gameServerUrl);
-      return publicEnv.gameServerUrl;
+      return cached.get("") ?? publicEnv.gameServerUrl;
     })().finally(() => {
       inFlight.delete(key);
     });
     inFlight.set(key, p);
   }
   return p;
+}
+
+/** Tests: forget every resolved URL. */
+export function resetGameServerUrlForTests(): void {
+  cached.clear();
+  inFlight.clear();
 }

@@ -9,7 +9,7 @@ import { SHORT_RAID_MS } from "@/lib/lobby/play-state";
 import { fmtClockS, mapLabel, secsUntil, worldView } from "@/lib/lobby/world-clock";
 import { useWorld } from "@/lib/lobby/world-context";
 import { worldServerName } from "@/lib/lobby/hex-dto";
-import { dropTarget, hexTileViews, shellOutdated, stalePickNote } from "@/lib/lobby/world-map";
+import { dropTarget, hexTileViews, layoutFor, shellOutdated, stalePickNote } from "@/lib/lobby/world-map";
 import { BossBadge } from "./boss-badge";
 import { HexMap } from "./hex-map";
 import { useDropRights } from "./use-drop-rights";
@@ -44,7 +44,8 @@ function HexWorldCard({ className, onOpenMap }: { className?: string; onOpenMap?
   // The preview shows no timers: a coarse clock keeps its 27 hexes from re-rendering every second (phones).
   const coarse = Math.floor(now / PREVIEW_TICK_MS) * PREVIEW_TICK_MS;
   const views = useMemo(() => hexTileViews(hex, coarse), [hex, coarse]);
-  const layout = hexLayout(hex?.layoutId);
+  // The DTO's layout; one this build does not have (a stale shell: `Update`) falls back to the build's own for names.
+  const layout = layoutFor(hex?.layoutId) ?? hexLayout();
   const drop = dropTarget({ hex, now, choice, mayChoose: rights.mayChoose, me, firstRaid: rights.firstRaid, leaderTile: rights.leaderTile, follower: rights.follower });
   const target = drop.key;
   const tv = useMemo(() => hexTileViews(hex, now).find((v) => v.key === target) ?? null, [hex, now, target]);

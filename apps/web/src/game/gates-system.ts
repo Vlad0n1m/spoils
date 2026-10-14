@@ -225,6 +225,29 @@ export function gateTakesInteract(v: Pick<GateView, "usable"> | null, otherTarge
   return !!v && v.usable && !otherTarget;
 }
 
+/**
+ * What E does inside a gate (HW §7.3): `send` — C2S.GATE starts the channel; `hold` — this gate's channel already
+ * runs (the server's SelfState.gateChannelAt / gateChannelSlot, or the one this client predicted from its own
+ * C2S.GATE): the press is taken and nothing is sent, so a double tap (the touch Use button) never restarts the
+ * 5 s channel nor spends another reserve; `pass` — not the gate's press (no usable gate here, E has a target of
+ * its own, the raider is down or watching): the usual C2S.INTERACT.
+ */
+export function gatePress(o: {
+  view: Pick<GateView, "slot" | "usable"> | null;
+  otherTarget: boolean;
+  alive: boolean;
+  live: boolean;
+  server: { gateChannelAt: number; gateChannelSlot: number };
+  predicted: GateChannel | null;
+  clockMs: number;
+}): "send" | "hold" | "pass" {
+  if (!o.alive || !o.live || !o.view || !gateTakesInteract(o.view, o.otherTarget)) return "pass";
+  const slot = o.view.slot;
+  if (o.server.gateChannelAt > 0 && (o.server.gateChannelSlot < 0 || o.server.gateChannelSlot === slot)) return "hold";
+  if (o.predicted?.slot === slot && channelProgress(o.predicted, o.clockMs) !== null) return "hold";
+  return "send";
+}
+
 /** The F hint inside a usable gate when E has nothing else to do: `F — cross to Ridgeback · T2`. */
 export function gateInteractHint(v: Pick<GateView, "name" | "tier">): string {
   return `F — cross to ${v.name} · ${tierName(v.tier)}`;
@@ -426,7 +449,17 @@ export function createGatesSystem(): GameSystem {
       if (name !== "interact" || !ctxRef) return false;
       const pos = ctxRef.selfPos();
       const v = gateAt(views, pos.x, pos.y);
-      if (!v || !gateTakesInteract(v, ctxRef.interactTarget?.() === true)) return false;
+      const press = gatePress({
+        view: v,
+        otherTarget: ctxRef.interactTarget?.() === true,
+        alive: ctxRef.me()?.alive === true,
+        live: (ctxRef.view?.() ?? "live") === "live",
+        server: hexSelfOf(ctxRef.self()),
+        predicted,
+        clockMs: ctxRef.clockMs(),
+      });
+      if (press === "pass" || !v) return false;
+      if (press === "hold") return true;
       ctxRef.room.send(HOP_PROTOCOL.GATE, { slot: v.slot, mapHash: destMapHash(v.mapId, mapCache.hashOf(v.mapId)) });
       mapCache.prefetch(v.mapId);
       predicted = { slot: v.slot, startedAt: ctxRef.clockMs() };

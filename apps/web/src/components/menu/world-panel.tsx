@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import { OPEN_LEVEL, RES_EVENTS, TILE_TIERS, WORLD_MAP, hexLayout, tierName, type ResEventKind } from "@extract/shared";
+import { OPEN_LEVEL, RES_EVENTS, TILE_TIERS, WORLD_MAP, tierName, type HexLayout, type ResEventKind } from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
 import { useWorld } from "@/lib/lobby/world-context";
 import { setPartyTile } from "@/lib/lobby/hex-api";
@@ -17,6 +17,7 @@ import { worldServerName } from "@/lib/lobby/hex-dto";
 import {
   dropTarget,
   hexTileViews,
+  layoutFor,
   TIER_CSS,
   raiderWipeBanner,
   stalePickNote,
@@ -56,8 +57,8 @@ function EventLine({ e }: { e: HexEventView }) {
   );
 }
 
-function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSelect: (k: string) => void }) {
-  const layout = hexLayout();
+function TileSheetCard({ v, layout, now, onSelect }: { v: HexTileView; layout: HexLayout; now: number; onSelect: (k: string) => void }) {
+  // The world DTO's layout (the views were built on it), never the build's default: names, gates, map ids.
   const s = tileSheet(v, layout, now);
   const { choice, setTile } = useWorld();
   const { toast } = useLobby();
@@ -103,7 +104,7 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
                   pick(v.key);
                   toast(leader ? `Your party drops on ${v.name}` : `PLAY drops you on ${v.name}`);
                   // HW §6.9: the chosen tile's map is built ahead (MapWorker), off the lobby's first load.
-                  const mapId = hexLayout().byKey.get(v.key)?.mapId;
+                  const mapId = layout.byKey.get(v.key)?.mapId;
                   if (mapId) void import("@/game/map-cache").then((m) => m.mapCache.prefetch(mapId)).catch(() => {});
                 }}
                 className="toon-btn min-h-11 px-4 text-lg tracking-wide"
@@ -176,12 +177,13 @@ function MapTab() {
     return () => setMapOpen(false);
   }, [setMapOpen]);
   const views = useMemo(() => hexTileViews(hex, now, me), [hex, now, me]);
+  const layout = useMemo(() => layoutFor(hex?.layoutId), [hex?.layoutId]);
   const rights = useDropRights();
   const target = dropTarget({ hex, now, choice, mayChoose: rights.mayChoose, me, firstRaid: rights.firstRaid, leaderTile: rights.leaderTile, follower: rights.follower });
   const [sel, setSel] = useState<string | null>(null);
   const selected = sel ?? me?.here?.k ?? target.key ?? views.find((v) => v.open && v.tier === 1)?.key ?? views[0]?.key ?? null;
   const view = views.find((v) => v.key === selected) ?? null;
-  const banner = raiderWipeBanner(me, now);
+  const banner = raiderWipeBanner(me, now, layout ?? undefined);
   const server = servers?.find((s) => s.id === serverId);
 
   return (
@@ -201,7 +203,7 @@ function MapTab() {
       </div>
       {target.stale && (
         <p role="status" className="font-body text-xs font-extrabold text-amber-300">
-          {stalePickNote(target.stale.key, target.stale.why)}
+          {stalePickNote(target.stale.key, target.stale.why, layout ?? undefined)}
         </p>
       )}
       {banner && (
@@ -218,7 +220,7 @@ function MapTab() {
           )}
         </div>
         <aside className="flex min-h-0 w-full flex-col rounded-2xl border-[3px] border-black bg-black/35 p-3 land:w-[min(20rem,34%)] port:max-h-[45%] [@media(max-height:500px)]:w-[min(15rem,31%)] [@media(max-height:500px)]:p-2 [@media(max-height:500px)]:text-xs">
-          {view ? <TileSheetCard key={view.key} v={view} now={now} onSelect={setSel} /> : null}
+          {view && layout ? <TileSheetCard key={view.key} v={view} layout={layout} now={now} onSelect={setSel} /> : null}
         </aside>
       </div>
     </div>

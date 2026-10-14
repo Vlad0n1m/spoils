@@ -30,7 +30,7 @@ import type { GameRendererApi, HudSnapshot, PanelActions, RendererOptions } from
 import { createRoomInventoryClient } from "@/game/inventory-client";
 import { mapCache } from "@/game/map-cache";
 import { markCrossing } from "@/game/crossing";
-import { CLIENT_PROTOCOL_V, DEFAULT_SERVER_ID, HOP_PROTOCOL, ticketWorldId, type JoinHexDto, type TransitMsg } from "@/lib/lobby/hex-dto";
+import { CLIENT_PROTOCOL_V, DEFAULT_SERVER_ID, HOP_PROTOCOL, isTransitMsg, leaveAfterTransit, ticketWorldId, type JoinHexDto, type TransitMsg } from "@/lib/lobby/hex-dto";
 import { RaidWorldMap } from "./raid-world-map";
 import { FirstCrossingPanel } from "./first-crossing-panel";
 import { cineExitOf, outcomeHoldMs } from "@/game/outcome-hold";
@@ -190,11 +190,6 @@ export function joinHostPath(hex: JoinHexDto | null): string | null {
 /** WebSocket "abnormal closure": a failed hop reads as a lost connection (the reconnect path). */
 const CLOSE_ABNORMAL = 1006;
 
-function isTransitMsg(v: unknown): v is TransitMsg {
-  const m = v as Partial<TransitMsg> | null;
-  return !!m && typeof m === "object" && typeof m.roomId === "string" && typeof m.mapId === "string" && typeof m.tileKey === "string" && "ticket" in m;
-}
-
 /** "Ridgeback · T2" for the Crossing… card (layout), the key when the layout does not know it. */
 function transitDestName(t: TransitMsg): string {
   const hex = parseHexMapId(t.mapId);
@@ -279,12 +274,15 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
     });
     joined.onLeave((code, reason) => {
       if (disposed || room !== joined) return;
-      if (code === HOP_PROTOCOL.CLOSE_TRANSIT && transit) {
-        const t = transit;
-        transit = null;
-        void hopTo(t);
+      const t = transit;
+      transit = null;
+      if (leaveAfterTransit(code, t) === "hop") {
+        void hopTo(t!);
         return;
       }
+      // A TRANSIT this room never closed with (the socket dropped first): void — the card goes, the reconnect's
+      // rejoin by hop state takes the raider to B.
+      if (t) cb.onCrossing?.(null);
       cb.onDisconnect(describeRoomExit(code, reason, { hadOutcome }));
     });
   };

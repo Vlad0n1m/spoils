@@ -277,6 +277,34 @@ export interface TransitMsg {
   mapHash: string;
 }
 
+/**
+ * A well-formed S2C.TRANSIT. `hostPath` must be a string ("" = the bare URL of a one-host server): a message
+ * without one is dropped (the room's CLOSE_TRANSIT then reads as a lost connection and the rejoin by hop state
+ * lands in B) instead of quietly sending the hop to the bare game-server URL (lib/colyseus.ts hostUrl).
+ */
+export function isTransitMsg(v: unknown): v is TransitMsg {
+  const m = v as Partial<TransitMsg> | null;
+  return (
+    !!m &&
+    typeof m === "object" &&
+    typeof m.roomId === "string" &&
+    typeof m.mapId === "string" &&
+    typeof m.tileKey === "string" &&
+    typeof m.hostPath === "string" &&
+    "ticket" in m
+  );
+}
+
+/**
+ * Room A closed (HW §7.6 steps 6–7): a committed TRANSIT followed by its close code CLOSE_TRANSIT is the hop;
+ * any other close is a drop (the reconnect path, whose rejoin by hop state lands in B) — and a TRANSIT that never
+ * got its close code is void: the caller clears it and the `Crossing…` card, which would otherwise cover the
+ * game after the reconnect for good.
+ */
+export function leaveAfterTransit(code: number | undefined, transit: TransitMsg | null): "hop" | "drop" {
+  return code === HOP_PROTOCOL.CLOSE_TRANSIT && transit !== null ? "hop" : "drop";
+}
+
 /** Gate refusal event `ev {t:"gate", slot, deny, have?, need?, waitMs?}` (HW §7.2). */
 export interface GateDenyEvent {
   t: "gate";

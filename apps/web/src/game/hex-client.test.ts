@@ -7,7 +7,7 @@
  * Run (from apps/web): ../game-server/node_modules/.bin/tsx --test src/game/hex-client.test.ts
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import {
   BattleState,
   GATE,
@@ -16,6 +16,7 @@ import {
   GATE_STATE,
   GATES_STALE_LABEL,
   GEN,
+  HOP,
   NEWBIE,
   TILE,
   WIPE_ARROW,
@@ -41,6 +42,7 @@ import {
   firstCrossingLit,
   gateAt,
   gateInteractHint,
+  gatePress,
   gateTakesInteract,
   gateViews,
   inGateZone,
@@ -49,6 +51,7 @@ import {
   prefetchMapIds,
 } from "./gates-system";
 import { MapCache } from "./map-cache";
+import { MAP_WORKER_TIMEOUT_MS, generateTileMap, resetMapWorkerForTests } from "./map-worker";
 import { pageHapticGate } from "./haptics";
 import { setTouchLook, touchLookNow } from "./camera";
 import { ChunkCache, chunkGridOf, chunkKey, hexChunkSkip } from "./ground-chunks";
@@ -294,6 +297,29 @@ describe("gates (HW §7.2)", () => {
     assert.ok(PLAYER.INTERACT_RADIUS < g.r, "a dropped item can lie inside the zone");
   });
 
+  it("E again while this gate's channel runs is taken and sends nothing (a double tap never restarts it)", () => {
+    const g = { slot: 2, usable: true };
+    const idle = { gateChannelAt: 0, gateChannelSlot: -1 };
+    const base = { view: g, otherTarget: false, alive: true, live: true, server: idle, predicted: null, clockMs: 50_000 };
+    assert.equal(gatePress(base), "send");
+    // Predicted from this client's own C2S.GATE 1 s ago: held until the channel and the reserve wait are over.
+    const predicted = { slot: 2, startedAt: 49_000 };
+    assert.equal(gatePress({ ...base, predicted }), "hold");
+    assert.equal(gatePress({ ...base, predicted, clockMs: 49_000 + GATE.CHANNEL_MS + HOP.RESERVE_WAIT_MS + 1 }), "send");
+    // Another gate's prediction (the player walked over): this gate starts its own.
+    assert.equal(gatePress({ ...base, predicted: { slot: 4, startedAt: 49_000 } }), "send");
+    // The server's channel: this slot (or a slot it does not name) holds, another slot's does not.
+    assert.equal(gatePress({ ...base, server: { gateChannelAt: 48_000, gateChannelSlot: 2 } }), "hold");
+    assert.equal(gatePress({ ...base, server: { gateChannelAt: 48_000, gateChannelSlot: -1 } }), "hold");
+    assert.equal(gatePress({ ...base, server: { gateChannelAt: 48_000, gateChannelSlot: 5 } }), "send");
+    // Not the gate's press: E has its own target, no usable gate, the raider is down or watching.
+    assert.equal(gatePress({ ...base, otherTarget: true }), "pass");
+    assert.equal(gatePress({ ...base, view: { slot: 2, usable: false } }), "pass");
+    assert.equal(gatePress({ ...base, view: null }), "pass");
+    assert.equal(gatePress({ ...base, alive: false }), "pass");
+    assert.equal(gatePress({ ...base, live: false }), "pass");
+  });
+
   it("the no-free-extract hint: once, only toward a tier without a free extract", () => {
     const v = gateViews(map, str, clock, none)[0]!;
     assert.equal(needsNoExtractHint(v, false), true);
@@ -374,6 +400,93 @@ describe("tile map cache (HW §6.9)", () => {
     assert.equal(n, 2);
     c.prefetch("y");
     assert.equal(n, 2);
+  });
+
+  it("ownHash survives its map being evicted by builds finishing in the same tick (a hop never fails on that)", async () => {
+    const gates: Array<() => void> = [];
+    // Builds finish only when released: the hop's map and two gate prefetches land together.
+    const c = new MapCache(
+      (id) =>
+        new Promise<MapData>((resolve) => {
+          gates.push(() => resolve(hashable(id, id.length)));
+        }),
+      1,
+    );
+    const own = c.ownHash("hex/s1a/2/0");
+    c.prefetch("hex/s1a/2/-1");
+    c.prefetch("hex/s1a/1/1");
+    for (const g of gates) g();
+    assert.equal(await own, mapHash(hashable("hex/s1a/2/0", "hex/s1a/2/0".length)));
+    assert.equal(c.has("hex/s1a/2/0"), false, "it was evicted meanwhile (cap 1)");
+  });
+
+  it("a map put again for the same id gets its hash from the new object; a clear drops builds still running", async () => {
+    const c = new MapCache(async (id) => hashable(id, 1));
+    c.put("hex/s1a/1/0", hashable("hex/s1a/1/0", 1));
+    const h1 = c.hashOf("hex/s1a/1/0");
+    c.put("hex/s1a/1/0", hashable("hex/s1a/1/0", 7));
+    assert.notEqual(c.hashOf("hex/s1a/1/0"), h1);
+    assert.equal(c.hashOf("hex/s1a/1/0"), mapHash(hashable("hex/s1a/1/0", 7)));
+    let release: () => void = () => {};
+    const slow = new MapCache(
+      (id) =>
+        new Promise<MapData>((resolve) => {
+          release = () => resolve(hashable(id, 1));
+        }),
+    );
+    const p = slow.load("hex/s1a/0/1");
+    slow.clear();
+    release();
+    await p;
+    assert.equal(slow.has("hex/s1a/0/1"), false, "a build from before clear() does not refill the cache");
+  });
+});
+
+describe("map worker deadline (HW §6.9, §7.6)", () => {
+  it("is under HOP.ARRIVE_GRACE_MS: B places an arrival that has not connected by then", () => {
+    assert.ok(MAP_WORKER_TIMEOUT_MS < HOP.ARRIVE_GRACE_MS);
+  });
+
+  it("a worker that misses it is dropped for the page: this build and the next run on the main thread", async () => {
+    const posted: unknown[] = [];
+    class StuckWorker {
+      onmessage: unknown = null;
+      onerror: unknown = null;
+      onmessageerror: unknown = null;
+      terminated = false;
+      constructor() {
+        made++;
+      }
+      postMessage(m: unknown) {
+        posted.push(m);
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    let made = 0;
+    const g = globalThis as unknown as { window?: unknown; Worker?: unknown };
+    const prev = { window: g.window, Worker: g.Worker };
+    g.window = {};
+    g.Worker = StuckWorker;
+    mock.timers.enable({ apis: ["setTimeout"] });
+    resetMapWorkerForTests();
+    try {
+      const first = generateTileMap("hex/s1a/1/0");
+      assert.equal(posted.length, 1, "asked the worker");
+      mock.timers.tick(MAP_WORKER_TIMEOUT_MS);
+      const m = await first;
+      assert.equal(m.id, "hex/s1a/1/0", "built on the main thread after the deadline");
+      const second = await generateTileMap("hex/s1a/-1/1");
+      assert.equal(second.id, "hex/s1a/-1/1");
+      assert.equal(posted.length, 1, "the stuck worker is not asked again");
+      assert.equal(made, 1);
+    } finally {
+      mock.timers.reset();
+      resetMapWorkerForTests();
+      g.window = prev.window;
+      g.Worker = prev.Worker;
+    }
   });
 });
 

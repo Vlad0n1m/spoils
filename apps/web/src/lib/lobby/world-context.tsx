@@ -194,6 +194,8 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
     async (id: string) => {
       const r = registered ? await selectServer(id) : ({ ok: true } as const);
       if (r.ok) {
+        // A map request of the previous server still in flight must not land under the new one.
+        seq.current++;
         setChoice(() => {
           const next = { server: id, tile: null };
           writeChoice(next);
@@ -208,6 +210,8 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
   );
 
   const clearServer = useCallback(() => {
+    // A map request for the refused server still in flight must not land under the default one.
+    seq.current++;
     setChoice(() => {
       const next = { server: null, tile: null };
       writeChoice(next);

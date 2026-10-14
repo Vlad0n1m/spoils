@@ -12,7 +12,10 @@ import {
   firstRaidDueOf,
   hexSelfOf,
   hexStateOf,
+  HOP_PROTOCOL,
+  isTransitMsg,
   joinHexOf,
+  leaveAfterTransit,
   maintenanceRaidTarget,
   partyLeaderTile,
   type WorldHexDto,
@@ -37,6 +40,7 @@ import {
   hexTileViews,
   hexViewBox,
   joinWorldBody,
+  layoutFor,
   livePick,
   playWorldLabel,
   publicServersMe,
@@ -48,6 +52,7 @@ import {
   TIER_CSS,
   tilePickBlock,
   tileSheet,
+  UNKNOWN_WORLD_DIGEST,
 } from "./world-map";
 
 const layout = hexLayout("s1a");
@@ -141,6 +146,9 @@ describe("tile views", () => {
     assert.equal(hexEventView({ ...base, state: "planned" }, NOW + 200_000).label, "Oil pump · live");
     assert.equal(hexEventView({ ...base, state: "active", left: 3 }, NOW + 300_000).left, 3);
     assert.equal(hexEventView({ ...base, state: "active" }, NOW + 20 * MIN).label, "Oil pump · done");
+    // A DTO a poll old: a planned event whose whole window has passed reads done, never live.
+    assert.equal(hexEventView({ ...base, state: "planned" }, NOW + 20 * MIN).label, "Oil pump · done");
+    assert.equal(hexEventView({ ...base, state: "planned" }, NOW + 20 * MIN).left, null);
     assert.equal(hexEventView({ ...base, kind: "meteor", state: "done" }, NOW).icon, "other");
   });
 });
@@ -280,7 +288,10 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
     const digest = worldMetaFile("s1a")!.worldDigest;
     assert.match(digest, /^[0-9a-f]{8}$/);
     assert.deepEqual(joinWorldBody({ ...on, choice: { server: "eu1", tile: null }, mayChoose: true, layoutId: "s1a" }), { server: "eu1", tile: "auto", protocolV: CLIENT_PROTOCOL_V, worldDigest: digest });
-    assert.deepEqual(joinWorldBody({ ...on, choice: { server: null, tile: null }, mayChoose: true, layoutId: "zz9" }), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+    // A layout this build has no meta for (a shell older than the world): a digest that matches nothing, so WP-7
+    // answers 426 before anything is locked — an omitted digest would skip its check and lock the loadout.
+    assert.deepEqual(joinWorldBody({ ...on, choice: { server: null, tile: null }, mayChoose: true, layoutId: "zz9" }), { tile: "auto", protocolV: CLIENT_PROTOCOL_V, worldDigest: UNKNOWN_WORLD_DIGEST });
+    assert.notEqual(UNKNOWN_WORLD_DIGEST, digest);
   });
 
   it("client-config flag off (HW §15): the join sends only the shell's protocol, no server / tile / digest", () => {
@@ -298,6 +309,26 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
     assert.equal(joinHexOf({ hex: { ...hex, hostPath: "//evil.example" } })!.hostPath, "//evil.example");
     assert.equal(joinHexOf({ hex: { ...hex, hostPath: 7 } })!.hostPath, "");
     assert.equal(joinHexOf(null), null);
+  });
+
+  it("S2C.TRANSIT is taken only whole: a message without a host path never sends the hop to the bare URL", () => {
+    const t = { ticket: { v: 1 }, roomId: "r1", hostPath: "/h2", tileKey: "2,0", mapId: "hex/s1a/2/0", mapHash: "ab12cd34" };
+    assert.equal(isTransitMsg(t), true);
+    assert.equal(isTransitMsg({ ...t, hostPath: "" }), true, "a one-host server: the bare URL on purpose");
+    const { hostPath: _h, ...noPath } = t;
+    assert.equal(isTransitMsg(noPath), false);
+    assert.equal(isTransitMsg({ ...t, hostPath: 2 }), false);
+    const { ticket: _t, ...noTicket } = t;
+    assert.equal(isTransitMsg(noTicket), false);
+    assert.equal(isTransitMsg(null), false);
+  });
+
+  it("room A's close: the hop only after TRANSIT and its close code; a TRANSIT without it is a drop", () => {
+    const t = { ticket: {}, roomId: "r1", hostPath: "/h2", tileKey: "2,0", mapId: "hex/s1a/2/0", mapHash: "ab12cd34" };
+    assert.equal(leaveAfterTransit(HOP_PROTOCOL.CLOSE_TRANSIT, t), "hop");
+    assert.equal(leaveAfterTransit(1006, t), "drop", "the socket dropped right after TRANSIT: reconnect, card cleared");
+    assert.equal(leaveAfterTransit(HOP_PROTOCOL.CLOSE_TRANSIT, null), "drop", "4106 without TRANSIT: the rejoin by hop state");
+    assert.equal(leaveAfterTransit(undefined, null), "drop");
   });
 
   it("loose readers: the party leader's tile, the newcomer flag, the maintenance target", () => {
@@ -318,6 +349,21 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
     assert.equal(shellOutdated({ protocolV: CLIENT_PROTOCOL_V, layoutId: "s1a" }), false);
     assert.equal(shellOutdated({ protocolV: CLIENT_PROTOCOL_V + 1, layoutId: "s1a" }), true);
     assert.equal(shellOutdated({ protocolV: CLIENT_PROTOCOL_V, layoutId: "zz9" }), true);
+  });
+
+  it("a world on a layout this build does not have draws nothing and throws nowhere (the lobby says Update)", () => {
+    const w: WorldHexDto = { ...dto([tile("1,0"), tile("-1,1")]), layoutId: "zz9" };
+    assert.equal(layoutFor("zz9"), null);
+    assert.equal(layoutFor("s1a"), layout);
+    assert.deepEqual(hexTileViews(w, NOW), []);
+    assert.equal(autoPickTile(w, NOW), null);
+    assert.equal(tilePickBlock(w, "1,0", NOW), null);
+    const choice = { server: null, tile: "1,0" };
+    assert.deepEqual(dropTarget({ hex: w, now: NOW, choice, mayChoose: true }), { key: "1,0", kind: "drop" });
+    assert.equal(livePick({ hex: w, now: NOW, choice, mayChoose: true }), "1,0");
+    assert.equal(typeof playWorldLabel({ choice, mayChoose: true, hex: w, now: NOW }), "string");
+    assert.equal(joinWorldBody({ hexOn: true, choice, mayChoose: true, layoutId: w.layoutId, hex: w, now: NOW }).worldDigest, UNKNOWN_WORLD_DIGEST);
+    assert.equal(shellOutdated(w), true);
   });
 
   it("raider banner only within WIPE_SOON_MS of the wipe", () => {
