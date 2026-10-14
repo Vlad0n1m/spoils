@@ -14,7 +14,7 @@
  */
 import { XP } from "./economy.js";
 import { itemDef } from "./item-defs.js";
-import { RES_EVENTS, OIL, type ResAcq } from "./resource-events.js";
+import { RES_EVENTS, OIL, eventCapUnits, type ResAcq, type ResEventKind } from "./resource-events.js";
 import { rvCents } from "./tile-loot.js";
 import { SERVER, gateKitCents, type DeepTier, type TileTier } from "./world-rules.js";
 
@@ -503,9 +503,16 @@ export function verifiedDaily(i: { session8m: boolean; passAtEntry: boolean; ten
   return { raw, points: raw, reason: null };
 }
 
-/** P-10: ceiling of one row; a row above it is written with 0 and an alert. */
-export function rowCap(source: PointSource, tier: TileTier = 4): number {
+/**
+ * P-10: ceiling of one row; a row above it is written with 0 and an alert. donate / trophy: the
+ * event cap × w × DONATE_PTS_PER_BP of THAT event (`kind`; T4 electronics 133 × 3 × 3 = 1 197),
+ * trophy half of it; without `kind` the tier bound TIER_CAP × DONATE_PTS_PER_BP (≥ every kind's
+ * cap, = it for oil, water and the w that divide TIER_CAP). 0 on a tier the kind does not run on.
+ */
+export function rowCap(source: PointSource, tier: TileTier = 4, kind?: ResEventKind): number {
   const r = SEASON_RULES;
+  const eventBp = (): number =>
+    tier === 1 ? 0 : kind === undefined ? RES_EVENTS.TIER_CAP[tier] : eventCapUnits(kind, tier) * RES_EVENTS.KINDS[kind].w;
   switch (source) {
     case "extract":
       return r.ROW_CAP.EXTRACT;
@@ -514,9 +521,9 @@ export function rowCap(source: PointSource, tier: TileTier = 4): number {
     case "pvp":
       return r.ROW_CAP.PVP_KILLS_PER_EXIT * r.PVP_POINTS[4];
     case "donate":
-      return tier === 1 ? 0 : RES_EVENTS.TIER_CAP[tier] * r.DONATE_PTS_PER_BP;
+      return eventBp() * r.DONATE_PTS_PER_BP;
     case "trophy":
-      return tier === 1 ? 0 : Math.floor(RES_EVENTS.TIER_CAP[tier] * r.DONATE_PTS_PER_BP * r.TROPHY_SHARE);
+      return Math.floor(eventBp() * r.DONATE_PTS_PER_BP * r.TROPHY_SHARE);
     case "verified_daily":
       return r.VERIFIED_DAILY;
   }
@@ -746,7 +753,21 @@ export interface PrizeEligibilityInput {
   idosAccountAt: number | null;
   /** Own contribution and pass time, and those of directly linked accounts (Z-7). */
   p: number;
-  linked: ReadonlyArray<{ userId: string; p: number; passAt: number | null }>;
+  linked: readonly LinkedPrizeAccount[];
+}
+
+/** A directly linked account (GS §8.2) as Z-7 sees it. */
+export interface LinkedPrizeAccount {
+  userId: string;
+  p: number;
+  passAt: number | null;
+  /**
+   * The linked account holds the prize right itself: it passes Z-1…Z-6 in its own guild and no
+   * account linked to IT outranks it and holds the right. Only such an account takes the right
+   * away — an alt without a pass, sanctioned, off a top-3 roster or itself outranked does not block
+   * the real candidate (links are not transitive, GS §8.2). prizeEligibleLinked resolves it for a batch.
+   */
+  eligible: boolean;
 }
 
 export interface PrizeEligibility {
@@ -769,8 +790,9 @@ export function prizeEligible(i: PrizeEligibilityInput): PrizeEligibility {
   const walletAt = [i.solanaWalletAt, i.idosAccountAt].filter((v): v is number => v !== null).sort((a, b) => a - b)[0] ?? null;
   const walletOk = walletAt !== null && walletAt <= s.walletLockAt;
   const blocked = i.sanctions.filter((k) => PRIZE_BLOCKING_SANCTIONS.includes(k));
-  // Z-7: among directly linked accounts only the one with the largest P (tie: the earlier pass) holds the right.
-  const better = i.linked.find((o) => o.p > i.p || (o.p === i.p && (o.passAt ?? Infinity) < (i.passAt ?? Infinity)) || (o.p === i.p && o.passAt === i.passAt && o.userId < i.userId));
+  // Z-7: among directly linked accounts that pass Z-1…Z-6 only the one with the largest P (tie: the
+  // earlier pass, then the smaller user id) holds the right.
+  const better = i.linked.find((o) => o.eligible && o.userId !== i.userId && outranks(o, i));
   const checks: PrizeCheck[] = [
     { key: "pass", rule: "Z-1", ok: passOk, have: i.passAt !== null, need: true },
     { key: "roster", rule: "Z-2", ok: i.prizeHolder && !i.claimElsewhere, have: i.prizeHolder, need: true },
@@ -788,6 +810,39 @@ export function prizeEligible(i: PrizeEligibilityInput): PrizeEligibility {
     nftWallet: i.solanaWalletAt !== null && i.solanaWalletAt <= s.walletLockAt,
     checks,
   };
+}
+
+/** Z-7 order of two linked accounts: larger P, then the earlier pass (no pass is last), then the smaller user id. */
+function outranks(a: { userId: string; p: number; passAt: number | null }, b: { userId: string; p: number; passAt: number | null }): boolean {
+  if (a.p !== b.p) return a.p > b.p;
+  const pa = a.passAt ?? Infinity;
+  const pb = b.passAt ?? Infinity;
+  if (pa !== pb) return pa < pb;
+  return a.userId < b.userId;
+}
+
+/**
+ * prizeEligible for a batch (every candidate of the top-3 guilds at once). Z-1…Z-6 first; then Z-7
+ * greedily in the Z-7 order (larger P, earlier pass, smaller id): a candidate holds the right unless
+ * a directly linked account already holds it. Links are pairs, not components (GS §8.2): with links
+ * A–B and B–C only, A and C both hold the right when A outranks B. A linked account outside the
+ * batch blocks with the `eligible` flag the caller gave, if it outranks. Result by user id.
+ */
+export function prizeEligibleLinked(inputs: readonly PrizeEligibilityInput[]): Map<string, PrizeEligibility> {
+  const byId = new Map(inputs.map((i) => [i.userId, i] as const));
+  const baseOk = new Set(inputs.filter((i) => prizeEligible({ ...i, linked: [] }).ok).map((i) => i.userId));
+  const order = inputs.filter((i) => baseOk.has(i.userId)).sort((a, b) => (outranks(a, b) ? -1 : outranks(b, a) ? 1 : 0));
+  const holds = new Set<string>();
+  const view = (o: LinkedPrizeAccount): LinkedPrizeAccount => {
+    const b = byId.get(o.userId);
+    return b ? { userId: b.userId, p: b.p, passAt: b.passAt, eligible: holds.has(b.userId) } : o;
+  };
+  for (const c of order) {
+    if (!c.linked.some((o) => o.userId !== c.userId && view(o).eligible && outranks(view(o), c))) holds.add(c.userId);
+  }
+  const out = new Map<string, PrizeEligibility>();
+  for (const i of inputs) out.set(i.userId, prizeEligible({ ...i, linked: i.linked.map(view) }));
+  return out;
 }
 
 // ---------------------------------------------------------------- §7.3 prize split

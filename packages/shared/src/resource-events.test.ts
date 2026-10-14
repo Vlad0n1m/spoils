@@ -172,6 +172,27 @@ test("koth: round grants — cap / 25 to the side, ≤ 2 to a holder, order and 
   assert.deepEqual(r6.grants.map((g) => g.id), [1]);
 });
 
+test("koth: the 2 s hysteresis decides only side presence; presence across exits earns the unit", () => {
+  // Holder 2 earned 15 s of presence, stepped out and came back 0.5 s before the round tick.
+  const back = H(2, "A", { inZoneMs: 500, presenceMs: OIL.PRESENCE_MS + 3_000 });
+  const r = kothRound({ holders: [H(1, "A"), back], guarded: false, cap: 200, minted: 0, sideMinted: {}, rrFrom: -1 });
+  assert.equal(r.ctl, KOTH_CTL.RUNNING);
+  assert.deepEqual(r.grants.map((g) => g.id).sort(), [1, 2]);
+  // Alone and back for < 2 s: the side is not present yet — no round at all (IDLE), not a lost round.
+  const alone = kothRound({ holders: [back], guarded: false, cap: 200, minted: 0, sideMinted: {}, rrFrom: -1 });
+  assert.equal(alone.ctl, KOTH_CTL.IDLE);
+  assert.equal(alone.granted, 0);
+  assert.equal(alone.lost, false);
+  // Still a holder: no input for INPUT_MS — no unit; staked mode — an unstaked returner gets none.
+  const idle = kothRound({ holders: [H(1, "A"), { ...back, inputAgoMs: OIL.INPUT_MS + 1 }], guarded: false, cap: 200, minted: 0, sideMinted: {}, rrFrom: -1 });
+  assert.deepEqual(idle.grants.map((g) => g.id), [1]);
+  const free = kothRound({ holders: [H(1, "A"), { ...back, staked: false }], guarded: false, cap: 200, minted: 0, sideMinted: {}, rrFrom: -1 });
+  assert.deepEqual(free.grants.map((g) => g.id), [1]);
+  // Without staked holders everyone of the side counts, the returner included.
+  const allFree = kothRound({ holders: [H(1, "A", { staked: false }), { ...back, staked: false }], guarded: false, cap: 200, minted: 0, sideMinted: {}, rrFrom: -1 });
+  assert.deepEqual(allFree.grants.map((g) => g.id).sort(), [1, 2]);
+});
+
 test("koth: side quota stops the side's rounds; one side takes its quota in ~6.25 min", () => {
   const eight = Array.from({ length: 8 }, (_, k) => H(k, "A"));
   let minted = 0;

@@ -268,9 +268,9 @@ export interface KothHolder {
   id: number;
   /** Side key (guild by session snapshot; §9.4). */
   side: string;
-  /** Unbroken time in the zone, ms (OIL.SIDE_HYST_MS). */
+  /** Unbroken time in the zone, ms (OIL.SIDE_HYST_MS: side presence for ctl only, not the grant). */
   inZoneMs: number;
-  /** Presence collected in RUNNING this round, ms (OIL.PRESENCE_MS). */
+  /** Presence collected in RUNNING this round, ms (OIL.PRESENCE_MS); exits and returns add up. */
   presenceMs: number;
   /** Ms since the holder's last input (OIL.INPUT_MS). */
   inputAgoMs: number;
@@ -286,8 +286,10 @@ export interface KothView {
   ctl: KothCtl;
   /** Present sides, sorted. */
   sides: string[];
-  /** Ids of the holders that count (for ctl and grants). */
+  /** Ids of the holders that count for ctl (OIL.SIDE_HYST_MS in the zone, input within OIL.INPUT_MS). */
   counted: number[];
+  /** A counted holder passes OIL.CONTEST_MIN: ctl and grants go by staked holders only. */
+  stakedOnly: boolean;
 }
 
 /**
@@ -308,7 +310,7 @@ export function kothCtl(holders: readonly KothHolder[], guarded: boolean): KothV
       : sides.length === 1
         ? KOTH_CTL.RUNNING
         : KOTH_CTL.CONTESTED;
-  return { ctl, sides, counted: pool.map((h) => h.id).sort((a, b) => a - b) };
+  return { ctl, sides, counted: pool.map((h) => h.id).sort((a, b) => a - b), stakedOnly: staked.length > 0 };
 }
 
 /** Pump progress: grows only in RUNNING; a round every OIL.ROUND_MS; other states freeze it. */
@@ -347,8 +349,11 @@ export interface KothRoundResult {
 }
 
 /**
- * One pump round at its end tick (HW §9.5). Candidates: counted holders of the running side with
- * presence ≥ PRESENCE_MS and room for a unit. The side gets ≤ perRoundUnits(cap), ≤ its quota and
+ * One pump round at its end tick (HW §9.5). Candidates: holders of the running side in the zone at
+ * the tick with input within OIL.INPUT_MS (staked ones only when kothCtl counts by stake), presence
+ * ≥ PRESENCE_MS and room for a unit. OIL.SIDE_HYST_MS decides only whether a side is present for
+ * ctl: presence adds up across exits and returns, so a holder back in the zone for under 2 s still
+ * gets the unit earned this round. The side gets ≤ perRoundUnits(cap), ≤ its quota and
  * ≤ what is left of the cap; a holder ≤ OIL.PER_HOLDER. Order: fewer units this event → more
  * presence → round robin by runtime index after `rrFrom`; a second unit only after every candidate
  * got the first.
@@ -367,11 +372,10 @@ export function kothRound(i: KothRoundInput): KothRoundResult {
   }
   let left = Math.min(perRoundUnits(i.cap), quota - sideHas, Math.max(0, i.cap - Math.max(0, i.minted)));
   if (left <= 0) return out;
-  const counted = new Set(view.counted);
   const ring = NPC_TILE.RUNTIMES;
   const rr = (id: number): number => (((id - i.rrFrom - 1) % ring) + ring) % ring;
   const cands = i.holders
-    .filter((h) => counted.has(h.id) && h.side === side && h.presenceMs >= OIL.PRESENCE_MS && h.fit >= 1)
+    .filter((h) => h.side === side && h.inputAgoMs <= OIL.INPUT_MS && (!view.stakedOnly || h.staked) && h.presenceMs >= OIL.PRESENCE_MS && h.fit >= 1)
     .sort((a, b) => a.units - b.units || b.presenceMs - a.presenceMs || rr(a.id) - rr(b.id));
   if (cands.length === 0) {
     out.lost = true;

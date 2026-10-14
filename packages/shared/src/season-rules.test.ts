@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mulberry32 } from "./rng.js";
-import { LOAD, unitsForLoad } from "./resource-events.js";
+import { LOAD, RES_EVENT_KINDS, unitsForLoad } from "./resource-events.js";
 import {
   SEASON_RULES,
   ZERO_REASON_LABEL,
@@ -19,6 +19,7 @@ import {
   lootValueOf,
   p1Reason,
   prizeEligible,
+  prizeEligibleLinked,
   prizeHolders,
   prizeSplit,
   prorate,
@@ -228,6 +229,17 @@ test("P-4 / P-5: every donate condition gives its own zero reason", () => {
   // P-10: donate ≤ cap × w × 3 = 1 200 on a T4 event; trophy half.
   assert.equal(rowCap("donate", 4), 1_200);
   assert.equal(rowCap("trophy", 4), 600);
+  // By kind: the event's own cap × w × 3 — T4 electronics 133 × 3 × 3 = 1 197, oil 400 × 1 × 3 = 1 200.
+  assert.equal(rowCap("donate", 4, "crash"), 1_197);
+  assert.equal(rowCap("trophy", 4, "crash"), 598);
+  assert.equal(rowCap("donate", 4, "oil"), 1_200);
+  assert.equal(rowCap("donate", 3, "vault"), 900);
+  assert.equal(rowCap("donate", 4, "lab"), 1_200);
+  assert.equal(rowCap("donate", 2, "lab"), 0);
+  assert.equal(rowCap("donate", 1, "oil"), 0);
+  for (const t of [2, 3, 4] as const) {
+    for (const k of RES_EVENT_KINDS) assert.ok(rowCap("donate", t, k) <= rowCap("donate", t), `T${t} ${k} ≤ the tier bound`);
+  }
   assert.equal(rowCap("boss"), 240);
   assert.equal(rowCap("pvp"), 200);
   assert.equal(rowCap("extract"), 60);
@@ -398,14 +410,49 @@ test("§7.1 prizeEligible: Z-1…Z-7, no contribution threshold, late pass still
   fail({ staff: true }, "staff");
   fail({ solanaWalletAt: null }, "wallet");
   fail({ solanaWalletAt: sched.walletLockAt + 1 }, "wallet");
-  fail({ linked: [{ userId: "alt", p: 5_001, passAt: START }] }, "one_prize");
-  fail({ linked: [{ userId: "alt", p: 5_000, passAt: START - 1 }] }, "one_prize");
-  assert.equal(prizeEligible(eligible({ linked: [{ userId: "alt", p: 4_999, passAt: START - DAY }] })).ok, true);
+  fail({ linked: [{ userId: "alt", p: 5_001, passAt: START, eligible: true }] }, "one_prize");
+  fail({ linked: [{ userId: "alt", p: 5_000, passAt: START - 1, eligible: true }] }, "one_prize");
+  assert.equal(prizeEligible(eligible({ linked: [{ userId: "alt", p: 4_999, passAt: START - DAY, eligible: true }] })).ok, true);
+  // Z-7 counts only a linked account that holds the right itself: a stronger alt without it blocks nobody.
+  assert.equal(prizeEligible(eligible({ linked: [{ userId: "alt", p: 9_000, passAt: START, eligible: false }] })).ok, true);
   assert.equal(prizeEligible(eligible({ sanctions: ["chat_mute", "warn"] })).ok, true);
   // An iDos account is enough for SPOILS; the NFT then waits for a wallet.
   const idos = prizeEligible(eligible({ solanaWalletAt: null, idosAccountAt: START }));
   assert.equal(idos.ok, true);
   assert.equal(idos.nftWallet, false);
+});
+
+test("§7.1 prizeEligibleLinked: Z-7 among accounts that pass Z-1…Z-6, links are pairs not components", () => {
+  const link = (userId: string, p: number) => ({ userId, p, passAt: START, eligible: true });
+  // A stronger alt without a pass, sanctioned or off the roster does not take the right from the real candidate.
+  for (const bad of [{ passAt: null }, { sanctions: ["ban" as const] }, { prizeHolder: false }, { level: 3 }]) {
+    const r = prizeEligibleLinked([
+      eligible({ userId: "main", p: 5_000, linked: [link("alt", 9_000)] }),
+      eligible({ userId: "alt", p: 9_000, linked: [link("main", 5_000)], ...bad }),
+    ]);
+    assert.equal(r.get("main")!.ok, true, JSON.stringify(bad));
+    assert.equal(r.get("alt")!.ok, false);
+  }
+  // Both pass Z-1…Z-6: one prize, the larger P.
+  const both = prizeEligibleLinked([
+    eligible({ userId: "main", p: 5_000, linked: [link("alt", 9_000)] }),
+    eligible({ userId: "alt", p: 9_000, linked: [link("main", 5_000)] }),
+  ]);
+  assert.equal(both.get("alt")!.ok, true);
+  assert.equal(both.get("main")!.ok, false);
+  assert.deepEqual(both.get("main")!.checks.filter((c) => !c.ok).map((c) => c.key), ["one_prize"]);
+  // Chain A–B, B–C (A and C not linked): A outranks B, B is out, so C keeps its right.
+  const chain = prizeEligibleLinked([
+    eligible({ userId: "a", p: 9_000, linked: [link("b", 7_000)] }),
+    eligible({ userId: "b", p: 7_000, linked: [link("a", 9_000), link("c", 5_000)] }),
+    eligible({ userId: "c", p: 5_000, linked: [link("b", 7_000)] }),
+  ]);
+  assert.deepEqual(["a", "b", "c"].map((u) => chain.get(u)!.ok), [true, false, true]);
+  // A linked account outside the batch blocks only with the caller's flag and when it outranks.
+  const out = (eligibleFlag: boolean) =>
+    prizeEligibleLinked([eligible({ userId: "u", p: 5_000, linked: [{ userId: "x", p: 6_000, passAt: START, eligible: eligibleFlag }] })]).get("u")!.ok;
+  assert.equal(out(true), false);
+  assert.equal(out(false), true);
 });
 
 test("§7.3 prizeSplit: cap max(25 %, 1/n), leavers after the lock, P = 0, rounding — never above S_g", () => {
