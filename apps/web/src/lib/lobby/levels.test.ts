@@ -22,12 +22,12 @@ import {
 } from "./levels";
 
 describe("level rewards", () => {
-  it("level 5: market, traders 2, lime badge, then the title and name colour", () => {
+  it("level 5: market, lime badge, then the title and name colour (loot v2: no trader tiers)", () => {
     const r = levelRewards(5, 5);
-    assert.deepEqual(r.map((x) => x.kind), ["feature", "feature", "feature", "title", "color"]);
-    assert.deepEqual(r.slice(3).map((x) => x.label), ["Title: Raider", "Name colour: Lime"]);
-    assert.equal(r[2]!.label, "Level badge turns lime");
-    assert.equal(r[4]!.hex, "#ccff00");
+    assert.deepEqual(r.map((x) => x.kind), ["feature", "feature", "title", "color"]);
+    assert.deepEqual(r.slice(2).map((x) => x.label), ["Title: Raider", "Name colour: Lime"]);
+    assert.equal(r[1]!.label, "Level badge turns lime");
+    assert.equal(r[3]!.hex, "#ccff00");
     assert.ok(levelUnlocks(5, 5).includes("Market selling unlocked"));
     // Demo rules (selling from level 1): no market line at 5.
     assert.ok(!levelUnlocks(5, 1).includes("Market selling unlocked"));
@@ -45,8 +45,8 @@ describe("level rewards", () => {
     const ids = table.flatMap((r) => r.items.filter((i) => i.id).map((i) => i.id));
     assert.deepEqual(ids, LEVEL_REWARDS.flatMap((r) => r.ids));
     assert.deepEqual(table.map((r) => r.level), [...new Set(table.map((r) => r.level))].sort((a, b) => a - b));
-    // Traders tier 4 (level 15) sells the rare crossbow and LMG since Weapons v2, so it is promised.
-    assert.ok(levelRewards(15).some((i) => i.label.startsWith("Traders tier 4")));
+    // Loot v2 (WP-3): the CR traders sell no guns, armor or backpacks, so no level promises a trader tier.
+    assert.ok(table.every((r) => r.items.every((i) => !i.label.startsWith("Traders"))));
     assert.deepEqual(markRewardTable().map((r) => [r.marks, r.items.map((i) => i.label)]), [
       [10, ["Name colour: Contract Blue"]],
       [25, ["Badge frame: Contract"]],
@@ -56,7 +56,7 @@ describe("level rewards", () => {
   });
 
   it("reward cards: feature kinds, and every item of the levels crossed", () => {
-    assert.deepEqual(levelRewards(5, 5).slice(0, 3).map((x) => x.feature), ["market", "trader", "band"]);
+    assert.deepEqual(levelRewards(5, 5).slice(0, 2).map((x) => x.feature), ["market", "band"]);
     assert.equal(featureKindOf("Level badge turns gold"), "band");
     assert.deepEqual(rewardsBetween(1, 4).map((x) => x.label), unlocksBetween(1, 4));
     assert.deepEqual(rewardsBetween(10, 11), []);
@@ -68,7 +68,7 @@ describe("level rewards", () => {
     assert.equal(defaultSellUnlockLevel(), MARKET.SELL_UNLOCK_LEVEL, "tests run as the main build");
     const all = rewardTable(null).flatMap((r) => r.items);
     assert.ok(all.every((i) => i.feature !== "market" && !/market|sell|SOL/i.test(i.label)), "no market line anywhere");
-    assert.deepEqual(levelRewards(5, null).map((x) => x.feature ?? x.kind), ["trader", "band", "title", "color"]);
+    assert.deepEqual(levelRewards(5, null).map((x) => x.feature ?? x.kind), ["band", "title", "color"]);
     assert.ok(!unlocksBetween(1, 30, null).includes("Market selling unlocked"));
     assert.ok(rewardsBetween(1, 30, null).every((x) => x.feature !== "market"));
     // Only the market line differs from the main table.

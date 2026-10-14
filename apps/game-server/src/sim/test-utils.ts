@@ -38,6 +38,8 @@ export interface TestMapOpts {
   windows?: Array<{ x: number; y: number; w: number; h: number }>;
   bushes?: Array<{ x: number; y: number; r: number }>;
   containers?: ContainerSpot[];
+  /** Floor loot spots (loot v2 placement targets from tier LOOT_SPOT_MIN_TIER). */
+  lootSpots?: MapData["lootSpots"];
 }
 
 /** Empty 4800 px arena: border walls, one crate wall for bullet tests (x 3000..3064, y 3000..3400). */
@@ -63,7 +65,7 @@ export function testMap(o: TestMapOpts = {}): MapData {
     decals: [],
     buildings: [],
     containers: o.containers ?? [],
-    lootSpots: [],
+    lootSpots: o.lootSpots ?? [],
     spawns: Array.from({ length: 8 }, (_, i) => ({ x: 1000 + i * 150, y: 1000, side: 0 as const })),
     extracts: [],
     bosses: [],
@@ -295,8 +297,6 @@ export function enter(m: Match, userId: string, o: Partial<EntryInit> = {}): Pla
     guest: false,
     level: 3,
     snapshot: null,
-    pool: [],
-    bossFill: [],
     ...o,
   });
 }

@@ -322,7 +322,7 @@ test("admission: dedupe per user, in-flight entries count toward capacity, the a
     // 23 on the map + 1 in flight = full.
     const m = s.room.match as Match;
     while (m.humansOnMap() < WORLD.CAPACITY - 1) {
-      m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null, pool: [], bossFill: [] });
+      m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null });
     }
     await assert.rejects(h.dir.admit(ticket(s.matchId)), /world_full/);
     assert.equal(h.enters.length, 1);
@@ -483,7 +483,7 @@ test("party drop admission: the first member needs room for a whole party; held 
     const m = s.room.match as Match;
     const fill = (n: number) => {
       while (m.humansOnMap() < n) {
-        m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null, pool: [], bossFill: [] });
+        m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null });
       }
     };
     const partyId = randomUUID();
@@ -505,7 +505,7 @@ test("party drop admission: the first member needs room for a whole party; held 
     const gs = g.dir.shardOfCycle(K)!;
     const gm = gs.room.match as Match;
     while (gm.humansOnMap() < WORLD.CAPACITY - PARTY.MAX_SIZE) {
-      gm.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null, pool: [], bossFill: [] });
+      gm.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null });
     }
     const gm2 = (userId = randomUUID()): JoinTicket => ({ ...ticket(gs.matchId, userId), partyId, dropId });
     const lead = gm2();
@@ -559,7 +559,7 @@ test("party drop admission: the first member needs room for a whole party; held 
     const es = e.dir.shardOfCycle(K)!;
     const em = es.room.match as Match;
     while (em.humansOnMap() < WORLD.CAPACITY - PARTY.MAX_SIZE) {
-      em.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null, pool: [], bossFill: [] });
+      em.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null });
     }
     await e.dir.admit({ ...ticket(es.matchId), partyId, dropId });
     await assert.rejects(e.dir.admit(ticket(es.matchId)), /world_full/);
@@ -582,7 +582,7 @@ test("party drop admission: a signed dropSize holds exactly that many seats (a p
     const m = s.room.match as Match;
     // 21 on the map: a pair (2 seats) fits, and a solo raider still gets the seat a 4-seat hold took.
     while (m.humansOnMap() < WORLD.CAPACITY - 3) {
-      m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null, pool: [], bossFill: [] });
+      m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null });
     }
     const partyId = randomUUID();
     const dropId = randomUUID();
@@ -679,7 +679,7 @@ test("admission: bodies without a client hold a seat only WORLD.IDLE_SEAT_MS; a 
 // ---------------------------------------------------------------- several shards per cycle
 
 const filler = (m: Match) =>
-  m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null, pool: [], bossFill: [] });
+  m.addHuman({ entryId: randomUUID(), userId: randomUUID(), nickname: "F", loadoutId: "", guest: false, level: 0, snapshot: null });
 
 test("on-demand shards: the next opens once every shard has < SPARE_SEATS free seats, up to MAX_SHARDS; same boss, own seeds, wiped with the cycle", () =>
   quiet(async () => {

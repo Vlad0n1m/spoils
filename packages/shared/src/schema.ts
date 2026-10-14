@@ -128,7 +128,7 @@ export class SelfState extends Schema {
   @type("boolean") isBot = false;
   /** Last input seq applied by the server (client reconciliation). */
   @type("uint32") lastSeq = 0;
-  /** SlotKey → item: w1 w2 armor bp p0..p3 b0..b15. */
+  /** SlotKey → item: w1 w2 armor bp p0..p3 b0..b19 (b16..b19: backpack_4). */
   @type({ map: InvItem }) slots = new MapSchema<InvItem>();
   /** "w1" | "w2" */
   @type("string") active = "w1";

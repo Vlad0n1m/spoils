@@ -119,7 +119,7 @@ export function parseClaim(r: IdosCallResult): ClaimResult {
   return { kind: "not_ready", error: "the claim paid neither Main nor Main_IOU" };
 }
 
-/** `{TitleID}/{UserID}` (users.idos_user_id, like shop.ts parseIdosAccountKey; kept local so raids.ts does not import the shop). */
+/** `{TitleID}/{UserID}` (users.idos_user_id, like verify.ts parseIdosAccountKey; kept local so raids.ts stays light). */
 function playerOf(ticket: string, idosAccount: string): IdosPlayer | null {
   const i = idosAccount.indexOf("/");
   if (i <= 0 || i === idosAccount.length - 1) return null;

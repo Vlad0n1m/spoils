@@ -1,71 +1,71 @@
-// Economy population simulation, WORLD v6 cycle model (spec §8.2, addendum A2): N players over D days on one
-// always-live map wiped every 45 minutes, fed by the loot-yield harness (apps/game-server/src/sim/econ/
-// loot-yield.bench.ts) JSON outputs: v5 single-human raid records (sampled per entry by strategy:kit) and,
-// when present, the world harness (`--world` runs, yield-world*.json) for the map-age / capture calibration.
+// Economy population simulation, loot v2 (docs/HEX_WORLD.md §10, HEX_WORLD_PLAN WP-3 / WP-18): N players over
+// D days on the Steppe — one always-live map a cycle (WORLD.CYCLE_MS), each map living WORLD.MAP_MS, entry
+// closing WORLD.ENTRY_CLOSE_MS before its wipe — fed by the loot-yield harness (apps/game-server/src/sim/econ/
+// loot-yield.bench.ts) JSON outputs: single-human raid records (sampled per entry by strategy:kit) and, when
+// present, the world harness (`--world` runs, yield-world*.json) for the junk stock, the share of budget mints
+// that get extracted and how the gear on dead humans ends.
 //
 //   pnpm --filter @extract/shared build      # the sim imports the real rules from packages/shared/dist
 //   T=apps/game-server/node_modules/.bin/tsx; B=apps/game-server/src/sim/econ/loot-yield.bench.ts; O=/tmp/extract-econ
-//   # PvE records, one scripted human per raid (§25.4 lists the full set):
-//   $T $B --strategy rat --out $O;  $T $B --strategy poi --out $O;  $T $B --strategy full --out $O; …
-//   # world harness (≤ 4 shard-cycles): late-joiner curve, pool capture with the 8-min delay, corpse fates
-//   $T $B --world --cycles 4 --users 48 --out $O --tag v6
-//   node scripts/econ/econ-sim.mjs --data $O [--world FILE|DIR] [--scenario base|lowdau|highdau|altfarm|afkbot|tagtour|cheaprisk|crash|noexpiry|kitfarm|all]
-//        [--days 90] [--seed 7] [--json out.json] [--csv DIR] [--pvp-source harness|design]  (default harness)
-//        [--k 1.0] [--set '{"POOL.CYCLE_MAX":32}']   (lever study: dotted paths into the shared exports, §8.6)
+//   for s in rat poi full; do for k in starter free hunter; do $T $B --strategy $s --kit $k --seeds 20 --tag $k --out $O; done; done
+//   for b in foreman commander warden; do for k in starter hunter free; do $T $B --strategy boss --boss-target $b --kit $k --seeds 15 --tag $b-$k --out $O; done; done
+//   $T $B --humans 6 --seeds 10 --tag pvp --out $O            # PvP calibration (multi-human lobbies)
+//   $T $B --world --cycles 4 --users 36 --tag v2 --out $O     # world harness: junk stock, mint capture, corpse fates
+//   node scripts/econ/econ-sim.mjs --data $O [--world FILE|DIR] [--scenario base|lowdau|highdau|altfarm|afkbot|tagtour|cheaprisk|crash|noexpiry|all]
+//        [--days 90] [--seed 7] [--json out.json] [--csv DIR] [--pvp-source harness|design]
+//        [--set '{"STEPPE_BUDGET.CAP":30}']   (lever study: dotted paths into the shared exports)
 //        [--map-stock CR] [--corpse-loot P] [--place-capture P] [--boss-mult M] [--mia 0.03] [--xp-aware [P]] [--no-expiry]
-//        [--peak-mult M] [--night-mult M] [--no-primary] [--no-kits] [--no-regulator] [--no-bound-shop]
-//        [--cr-kit CR] [--free-kit-autosell M] [--pvp-loot L] [--prim-day D]
-//        [--prim-target T] [--prim-fixed] [--prim-mult M] [--list-p P] [--buy-p P] [--alt-day D]
-//        [--alt-n N] [--dump-players FILE]
-//        [--sim-per-minor U] [--kit-daily-max N] [--kit-buy-p P] [--kit-rebuy-p P]   (paid starter kit, design §19)
+//        [--peak-mult M] [--night-mult M] [--no-regulator] [--mint-mult M] [--free-kit-autosell M] [--pvp-loot L]
+//        [--spender-share P] [--spend-max CENTS] [--store-p P] [--raider-share P] [--repair-p P] [--list-p P] [--buy-p P]
+//        [--alt-day D] [--alt-n N] [--dump-players FILE] [--noise-floor] [--strict-bench]
+//   --seed 7,11 runs every scenario once per seed and ends with a summary table (scenario × seed).
+//   --noise-floor adds, per run, the same run with mint_mult frozen at its mean: the 7-day in-band share a perfect
+//   multiplier would reach (the window's sampling noise). A bench thinner than the header's warns (BENCH_MIN).
 //
 // Every yield-*.json in --data with `records` is read; records are bucketed by strategy:kit (boss hunters also
 // by target). PvE buckets use single-human records only (lobby.humans === 1); multi-human lobby records only
 // calibrate PvP. A missing bucket falls back (kit → starter → any kit; full → poi) with a warning.
 //
-// Cycle model (spec §8.2; the shared rules come from packages/shared/dist, so the sim cannot drift):
-// - time: 32 cycles a day (WORLD.CYCLE_MS); entry opens at 0:20 and closes at 35:00, the wipe at 45:00. Daily
-//   sessions (first entries) per player = Poisson(rate); each goes to a cycle by an hour-of-day profile (× 2.5 at
-//   19–23 UTC, × 0.4 at 03–09, 1 otherwise), entering 35 % in minutes 0:20–5 and the rest in 5–35;
-// - one shard, ≤ WORLD.CAPACITY humans on the map: a first entry that finds it full waits for the next cycle (at
-//   most twice) and every refusal counts as `world_full`; re-entry after a death 40 %, after an extract 20 %,
-//   1–2 min later, ≤ WORLD.MAX_ENTRIES_PER_CYCLE per cycle, only while entry is open;
-// - per entry a v5 single-human record of its strategy:kit is sampled. The map is one junk stock per cycle
-//   (--map-stock, default: the world harness's junk extracted per shard, else 26 000 CR): an entry takes its
-//   record's junk × r, r = 1 − (junk already taken, counted as the earlier entries progress) / stock — the
-//   late-joiner curve. Consumables found scale by r; on a stripped map an extractor leaves near its arm
-//   (on-map time = arm + (record − arm) × r). The spec's opens formula (1 − exp(−opens / 400)) under-predicts
-//   the harness cliff (best containers go first), so the stock calibrated on the harness replaces it;
-// - pool release per entry with the real poolReleaseForEntry (per (cycle, user) budget, shard cap, daily cap,
-//   late taper; targets = untouched T3/T4 pool containers 70 × exp(−T3/T4 opens / 93) + carriers) and the tier
-//   match; the items are placed 8 min after the entry (or at its death); an extract before that returns them
-//   (untaxed); placed items are captured with --place-capture (world harness) × the human-minutes left on
-//   the map after placement, by an extractor picked by overlap; the rest is leftOnMap (untaxed, no wear);
-// - boss events by the real bossEventOf with a seeded test hash; boss-type entries on a boss map are attempts
-//   (a record sampled among the v5 raids where that boss spawned: its kill is the per-attempt band); the first
-//   sampled kill takes the boss and its bag (bossFillPlan at the first entry that passes the gate);
-// - PvP: each entry gets Poisson(λ[type] × humans on the map / 23) encounters with someone on the map; the
-//   loser dies (the winner gets the tag at full price and LOOT_IF_EXTRACT of the body);
-// - death: every unique breaks with BREAK_CHANCE_ON_DEATH (→ pool −8 dur, taxed), the rest stays in the body:
-//   the PvP killer, else another human with --corpse-loot (world harness), else (A6) the body expires 15 min
-//   after death → player uniques to the TREASURY (no tax; it sells them like the house's other lots) — or, for
-//   deaths in the last 15 min, leftOnMap → pool (taxed). Tags of a body looted by a non-killer pay × 0.25 (D22);
-// - MIA: --mia (3 %) of entries stay to the wipe: everything carried → pool (no wear, taxed), XP kill lines only;
-// - XP per exit with the real xpForExit (daily grind, first extract of the day, ranked PvP: victim level ≥ 5
-//   and account ≥ 72 h, ≤ PVP_DAILY_MAX a day) → levels, entries to L5 / L10, weekly boards;
-// - treasury: 1 % tax (takeTreasuryTax), tax / expiry lots and primary batches sold on the market, 5 % P2P fee.
-//   The game NEVER pays SOL: the only money moves are buyer → seller (−fee) and buyer → house;
-// - CR: faucet = junk autosell (basic gear × FREE_KIT.AUTOSELL_MULT) + dog tags; sinks = junker consumables
-//   (CONSUMABLES_CR) + bound gear shop (incl. the backpack a kit lacks) + CR listing fees; daily regulator
-//   nextAutosellMult on the veterans' median;
-// - starter kit (04.10): always paid STARTER_KIT.PRICE_MINOR (× --sim-per-minor units) to the treasury, ≤ DAILY_MAX a
-//   day: on day one by KIT_BUY_P of those who can afford it, then on an entry without a weapon by KIT_REBUY_P (before
-//   the bound CR shop). 3 locked tradable pistols + armor, the stacks as consumable stock, no CR. A pistol loadout
-//   samples the bench's "pistol" records (power 0.5 in PvP).
-// Scenarios (§8.3): base, lowdau (150 DAU), highdau (3 000), altfarm (300 free-kit alts churning 4 entries a
-// session from day 10), afkbot (5 % of entries idle to the wipe), tagtour (10 % free-kit late entries that only
-// collect tags), cheaprisk (300 alts with one common 50 % unique), crash (arrivals drop at day 30), noexpiry
-// (base without A6: unlooted bodies stay to the wipe → pool), kitfarm (300 alts buying the daily cap of kits).
+// Loot v2 model (the shared rules come from packages/shared/dist, so the sim cannot drift):
+// - time: CYCLES_PER_DAY maps a day; entry 0:20–ENTRY close (35 % in the first 5 minutes), the wipe at MAP_MS.
+//   Daily sessions per player = Poisson(rate), each to a cycle by an hour-of-day profile (× 2.5 at 19–23 UTC,
+//   × 0.4 at 03–09); ≤ WORLD.CAPACITY humans on the map, re-entry 40 % after a death, 20 % after an extract;
+// - per entry a single-human record of its strategy:kit is sampled; the map's junk stock shrinks as the cycle
+//   goes (the late-joiner curve: an entry takes its record's junk × the stock left);
+// - kit: the best gear the player owns (weapon, armor, backpack; Worn and bound gear too). A spender may buy gear in the SPOILS
+//   store (--store-p, once a day while they hold no tradable stake): the Raider kit (bound) or a tradable starter
+//   set at store prices (STORE.LOCK_RAIDS lock); otherwise the free kit. The CR traders sell no gear (loot v2);
+// - the room's tradable budget (HW §10.5): an entry alive BUDGET.CREDIT_AFTER_MS on the map is credited once (one entry =
+//   one session; a re-entry after a death or an extract is a new session) at its stake (stakeCentsOf of the equipped
+//   unbound gear, against STAKE.FULL[STEPPE_BUDGET.TIER]);
+//   B = budgetSlots(steppeBudgetParams(), credits, mint_mult, MAP_MS) (q rule, taper, CAP). Mints are placed
+//   BUDGET.PLACE_AFTER_MS after each credit from what is free, rolled by the real rollMint over the placement
+//   weights of the map's containers (a still-locked room is no target) and priced by fitSlots; the event boss's
+//   bag (rollBossBag) is paid from what is free when it dies. A placed mint is extracted with the world
+//   harness's capture × the human-minutes left on the map after it, by an extractor picked by overlap; the rest is
+//   never created. Its class is the extractor's stake (mintClassFor); a Worn one and the 41st tradable find of the
+//   player's UTC day (BUDGET.DAILY_TRADABLE_SOFT_CAP) arrive bound. Worn field finds (LOOT_SOURCES.FIELD_FINDS) per
+//   container opened, always bound;
+// - death: every non-FREE unique breaks with BREAK_CHANCE_ON_DEATH (destroyed); the rest stays in the body: the PvP
+//   killer, else another human (--corpse-loot), else it expires (destroyed). MIA: everything carried is destroyed.
+//   Extract: an armor loses 10–45 points, a weapon that fired ITEM_SINKS.WEAPON_WEAR_PER_RAID; at 0 destroyed. A
+//   worn-down weapon or armor may be repaired for CR (repairQuote, --repair-p): it becomes bound;
+// - the regulator (HW §10.15): M = RV of the budget mints extracted, D = RV of the tradable items destroyed, over
+//   REGULATOR.WINDOW_DAYS; mint_mult = regulatorStep(mint_mult, M, D, destroyed count) once a day;
+// - CR: faucet = junk autosell (basic gear × FREE_KIT.AUTOSELL_MULT) + dog tags; sinks = consumables, repairs, CR
+//   cosmetics (crCosmetics); daily autosell regulator nextAutosellMult on the veterans' median;
+// - the P2P market in SPOILS (money in USD cents at store prices): spare tradable gear (durability ≥
+//   ITEM_SINKS.LIST_MIN_DUR, lock spent) is listed at its RV × durability × the price index; spenders buy upgrades;
+//   MARKET.FEE_BPS fee. The game pays nobody: money only moves buyer → seller (−fee) and buyer → store;
+// - XP per exit with the real xpForExit (daily grind, first extract of the day, ranked PvP) → levels.
+// Scenarios: base, lowdau (150 DAU), highdau (3 000), altfarm (300 free-kit alts churning 4 entries a session
+// from day 10: their finds are Worn), afkbot (5 % of entries idle to the wipe), tagtour (10 % free-kit late
+// entries that only collect tags), cheaprisk (300 alts with one common 50 % unique: below STAKE.TRADABLE_MIN),
+// crash (arrivals drop at day 30), noexpiry (bodies stay to the wipe), specmix (the population §10.13 assumes: every
+// player keeps a tradable store kit, so credited s is near §10.5's 0.6 — the check of the per-hour targets).
+// KPIs per hour: of all entries and of staked entries (s ≥ STAKE.TRADABLE_MIN; §10.13 is written for a player with the kit),
+// and §10.13's chain factor by factor (the "§10.13 factors" table: found tradable $/h, the share carried out, minutes per
+// staked entry, staked deaths per hour, the kit at risk, the share of a dead kit destroyed) — WP-18's calibration inputs.
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -75,17 +75,21 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const shared = await import(resolve(here, "../../packages/shared/dist/index.js"));
 const {
-  BOSSES, BOSS_KINDS, CONSUMABLES_CR, MARKET, POOL, GIVEAWAY, STARTER_KIT, FREE_KIT, BOUND_OFFERS, WORLD, XP, DOG_TAG,
-  xpForExit, nextAutosellMult, levelForXp, takeTreasuryTax, dogTagCr, boundTraderLevel, bossEventOf,
-  poolReleaseForEntry, bossFillPlan, generateMap, poolContainerEligible, npcPostsOf, npcCarrierEligible,
+  BOSSES, BOSS_KINDS, CONSUMABLES_CR, MARKET, FREE_KIT, WORLD, XP, DOG_TAG, STORE, BUDGET, STAKE, ITEM_SINKS, REGULATOR,
+  INCOME_TARGETS, LOOT_SOURCES, MINT_TABLES, STEPPE_BUDGET, BREAK_CHANCE_ON_DEATH,
+  xpForExit, nextAutosellMult, levelForXp, dogTagCr, bossEventOf, generateMap, lockOfContainer, lockedRooms, itemDef, pickWeighted,
+  steppeBudgetParams, budgetSlots, stakeCentsOf, stakeShare, mintClassFor, rollMint, mintTableTier, fitSlots, slotPrice,
+  rvCents, rollBossBag, regulatorStep, repairQuote, crCosmetics, storeProduct,
 } = shared;
-const BREAK = shared.BREAK_CHANCE_ON_DEATH ?? 0.5;
 
 // ---------------------------------------------------------------- CLI
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : d; };
 const flag = (n) => argv.includes(`--${n}`);
-// --set: lever study (§8.6), dotted paths into the shared exports (mutable objects; the real rules read them).
+for (const gone of ["k", "kit-daily-max", "kit-buy-p", "kit-rebuy-p", "sim-per-minor", "no-kits", "no-bound-shop", "cr-kit", "no-primary", "prim-day", "prim-target", "prim-fixed", "prim-mult"]) {
+  if (flag(gone)) console.warn(`[econ-sim] --${gone} is gone with loot v2 (no pool, no SOL kit, no CR gear, no primary sales); ignored`);
+}
+// --set: lever study, dotted paths into the shared exports (mutable objects; the real rules read them).
 const SET = arg("set") ? JSON.parse(arg("set")) : null;
 if (SET) for (const [path, value] of Object.entries(SET)) {
   const parts = path.split(".");
@@ -96,36 +100,27 @@ if (SET) for (const [path, value] of Object.entries(SET)) {
 }
 const DATA = resolve(arg("data", join(tmpdir(), "extract-econ")));
 const DAYS = Number(arg("days", 90));
-const SEED = Number(arg("seed", 7));
-const RISK_K = Number(arg("k", POOL.RISK_K));
-// --xp-aware [P]: share P (default 1 with the flag, 0 without) of players who never extract before XP.MIN_ONMAP_MS
-// (they wait for the extract XP); the rest leave when their v5 record does (scripted, XP-blind).
+/** --seed 7 or --seed 7,11,13: each scenario runs once per seed; several seeds print a summary over them. */
+const SEEDS = String(arg("seed", "7")).split(",").map(Number).filter(Number.isFinite);
+let SEED = SEEDS[0] ?? 7;
+// --xp-aware [P]: share P of players who never extract before XP.MIN_ONMAP_MS (they wait for the extract XP).
 const XP_AWARE = flag("xp-aware") ? (Number.isFinite(Number(arg("xp-aware"))) ? Number(arg("xp-aware")) : 1) : 0;
-const OPTS = { primary: !flag("no-primary"), kits: !flag("no-kits"), regulator: !flag("no-regulator"), boundShop: !flag("no-bound-shop"), expiry: !flag("no-expiry"), xpAware: XP_AWARE };
-// Bound gear shop (web market/trader.ts buyBound over BOUND_OFFERS): a player with no weapon buys a BOUND set
-// (weapon + armor_1 + backpack_1) for CR: shotgun before level 5, rifle from level 5 (boundTraderLevel).
-const CR_KIT_OVERRIDE = arg("cr-kit") !== undefined ? Number(arg("cr-kit")) : null;
-const offerCr = (def) => BOUND_OFFERS.find((o) => o.def === def)?.cr ?? 0;
-function boundKitCr(level) {
-  if (CR_KIT_OVERRIDE !== null) return CR_KIT_OVERRIDE;
-  const gun = boundTraderLevel(level) >= 2 ? "rifle" : "shotgun";
-  return offerCr(gun) + offerCr("armor_1") + offerCr("backpack_1");
-}
+const OPTS = { regulator: !flag("no-regulator"), expiry: !flag("no-expiry"), xpAware: XP_AWARE };
+const MINT_MULT0 = Number(arg("mint-mult", 1));
 const FREE_KIT_AUTOSELL = Number(arg("free-kit-autosell", FREE_KIT.AUTOSELL_MULT ?? 1));
-// ---- Paid starter kit (design §19, Vlad 04.10): always paid, STARTER_KIT.PRICE_MINOR (0.05 SOL), repeatable up
-// to STARTER_KIT.DAILY_MAX a day, tradable after GIVEAWAY.LOCK_RAIDS extracts, no CR. Money anchor: the sim's
-// item prices are NPC_PRICE_MINOR sim units (common weapon 300 = 3 primary-price units); --sim-per-minor (default
-// 200) sim units per balance minor (0.01 SOL) makes the kit 1 000 units ≈ the reference value of its uniques
-// (3 pistols at half a common weapon + armor Lv 1 / Lv 2 at 80 / 20 %). It sets who can afford a kit, never a lever.
-const SIM_PER_MINOR = Number(arg("sim-per-minor", 200));
-const KIT_PRICE = STARTER_KIT.PRICE_MINOR * SIM_PER_MINOR;
-const KIT_DAILY_MAX = Number(arg("kit-daily-max", STARTER_KIT.DAILY_MAX));
-/** Share of new players who can afford a kit and buy one on day one; share of weaponless entries that rebuy. */
-const KIT_BUY_P = Number(arg("kit-buy-p", 0.7));
-const KIT_REBUY_P = Number(arg("kit-rebuy-p", 0.5));
-const KIT_ARMOR2_P = (STARTER_KIT.armor.find((a) => a.def === "armor_2")?.weight ?? 0) / STARTER_KIT.armor.reduce((a, b) => a + b.weight, 0);
+/** Money (SPOILS, counted in USD cents at the store's prices): share of players who spend, and how much at most. */
+const SPENDER_SHARE = Number(arg("spender-share", 0.3));
+const SPEND_MAX = Number(arg("spend-max", 2000));
+/** A weaponless spender buys store gear with STORE_P; RAIDER_SHARE of those take the bound Raider kit. */
+const STORE_P = Number(arg("store-p", 0.5));
+const RAIDER_SHARE = Number(arg("raider-share", 0.5));
+/** After an extract: a weapon below REPAIR_BELOW % or an armor below it is repaired with REPAIR_P when CR allow. */
+const REPAIR_P = Number(arg("repair-p", 0.3));
+const REPAIR_BELOW = 40;
+/** CR cosmetics: a player with ≥ COSMETIC_RESERVE CR beyond the price buys one with COSMETIC_P a day. */
+const COSMETIC_P = Number(arg("cosmetic-p", 0.03));
+const COSMETIC_RESERVE = 1500;
 const PVP_LOOT_HAUL = Number(arg("pvp-loot", 0.5));
-const PRIMARY_SHARE = Number(arg("primary-share", 0.08));
 const MARKET_LIST_P = Number(arg("list-p", 0.3));
 const MARKET_BUY_P = Number(arg("buy-p", 0.25));
 const SENS = { junk: Number(arg("junk-mult", 1)), found: Number(arg("found-mult", 1)), rate: Number(arg("rate-mult", 1)), lambda: Number(arg("lambda-mult", 1)) };
@@ -136,19 +131,24 @@ const PVP_SOURCE = arg("pvp-source", "harness");
 /** PvP layer (design v5 CONFIG I). λ = encounters per entry with 23 other humans on the map. */
 const PVP = {
   LAMBDA_FULL_LOBBY: { rat: 0.4, poi: 1.2, t34: 2.0, boss: 2.0, full: 1.6, alt: 0.4 },
-  POWER: { free: 0, pistol: 0.5, starter: 1, hunter: 2 },
+  POWER: { free: 0, starter: 1, hunter: 2 },
   SKILL_SD: 0.8, K: 1.2, LOOT_IF_EXTRACT: Number(arg("loot-if-extract", 0.7)), FIGHT_CONS_CR: Number(arg("fight-cons", 80)),
 };
 const MIN = 60_000;
+const TIER = STEPPE_BUDGET.TIER;
 const CYCLE_MIN = WORLD.CYCLE_MS / MIN;
-const OPEN_MIN = WORLD.RESET_MS / MIN;
-const CLOSE_MIN = (WORLD.CYCLE_MS - WORLD.ENTRY_CLOSE_MS) / MIN;
+const WIPE_MIN = WORLD.MAP_MS / MIN;
+const OPEN_MIN = 1 / 3;
+const CLOSE_MIN = (WORLD.MAP_MS - WORLD.ENTRY_CLOSE_MS) / MIN;
 const ARM_MIN = WORLD.EXTRACT_ARM_MS / MIN;
-const APPLY_MIN = POOL.APPLY_AFTER_MS / MIN;
 const CORPSE_MIN = (WORLD.CORPSE_EXPIRE_MS ?? 900_000) / MIN;
+const CREDIT_MIN = BUDGET.CREDIT_AFTER_MS / MIN;
+const PLACE_MIN = BUDGET.PLACE_AFTER_MS / MIN;
 const CYCLES_PER_DAY = Math.round(86_400_000 / WORLD.CYCLE_MS);
+const BREAK = BREAK_CHANCE_ON_DEATH;
+const PARAMS = steppeBudgetParams();
 
-// ---------------------------------------------------------------- harness data (v5 single-human records)
+// ---------------------------------------------------------------- harness data (single-human records)
 const files = existsSync(DATA) ? readdirSync(DATA).filter((f) => /^yield-.*\.json$/.test(f)) : [];
 if (!files.length) throw new Error(`no harness outputs (yield-*.json) in ${DATA} — run loot-yield.bench.ts first (see the header)`);
 const PVE = new Map();
@@ -161,13 +161,13 @@ for (const f of files) {
   for (const r of j.records ?? []) {
     if (!r.lobby) { legacy++; continue; }
     if (r.lobby.humans > 1) { LOBBY.push(r); continue; }
+    if (r.kit === "pistol") continue; // the SOL kit's loadout (gone with loot v2)
     const keys = [`${r.strategy}:${r.kit}`];
     if (r.strategy === "boss" && r.hunt?.kind) keys.push(`boss:${r.hunt.kind}:${r.kit}`);
     for (const k of keys) { if (!PVE.has(k)) PVE.set(k, []); PVE.get(k).push(r); }
   }
 }
 if (legacy) console.warn(`[econ-sim] skipped ${legacy} pre-v5 records (no lobby field)`);
-// --world FILE|DIR: the world harness output (default: yield-world*.json inside --data).
 const WORLD_ARG = arg("world");
 if (WORLD_ARG) {
   const p = resolve(WORLD_ARG);
@@ -195,7 +195,7 @@ function bossRecords(kind, kit, spawned) {
   const s = all.filter((r) => r.bosses.some((b) => b.kind === kind) === spawned);
   return s.length ? s : all;
 }
-/** v5 per-attempt kill rate of a boss kind by kit: share of its hunt records (boss spawned) where the hunter killed it. */
+/** Per-attempt kill rate of a boss kind by kit: share of its hunt records (boss spawned) where the hunter killed it. */
 function bossBand(kind, kit) {
   const rs = bossRecords(kind, kit, true);
   return rs.filter((r) => r.bosses.some((b) => b.kind === kind && b.fate === "human")).length / Math.max(1, rs.length);
@@ -222,11 +222,11 @@ if (PVP_SOURCE === "harness") {
   }
 }
 
-// ---------------------------------------------------------------- world harness calibration (§8.4)
+// ---------------------------------------------------------------- world harness calibration
 /**
- * From yield-world*.json (world harness): the map's junk stock per shard-cycle (junk extracted), the share of
- * placed pool items any human extracted, and how the surviving uniques on dead humans ended (looted by
- * another human vs expired / left). Absent → defaults (stated in the report).
+ * From yield-world*.json (world harness): the map's junk stock per shard-cycle (junk extracted), the share of the
+ * room's budget mints any human extracted (loot v2: shards[].mint.fate.extracted / minted), and how the surviving
+ * uniques on dead humans ended (looted by another human vs expired / left). Absent → defaults (stated in the report).
  */
 function worldCalibration() {
   const cal = { src: "default", shards: 0, stock: 26_000, placeCapture: 0.5, corpseLoot: 0.6, harness: null };
@@ -237,15 +237,14 @@ function worldCalibration() {
   cal.shards = shards.length;
   const junk = shards.map((s) => entries.filter((e) => e.seed === s.seed && e.cycle === s.cycle).reduce((a, e) => a + e.junkCr, 0));
   cal.stock = Math.round(junk.reduce((a, b) => a + b, 0) / junk.length);
-  const placed = shards.reduce((n, s) => n + s.pool.placed, 0);
-  const extracted = shards.reduce((n, s) => n + (s.pool.fate.extracted ?? 0), 0);
-  if (placed > 0) cal.placeCapture = +(extracted / placed).toFixed(3);
+  const minted = shards.reduce((n, s) => n + (s.mint?.minted ?? 0), 0);
+  const extracted = shards.reduce((n, s) => n + (s.mint?.fate?.extracted ?? 0), 0);
+  if (minted > 0) cal.placeCapture = +(extracted / minted).toFixed(3);
   const cu = {};
   for (const s of shards) for (const [k, v] of Object.entries(s.corpseUniques ?? {})) cu[k] = (cu[k] ?? 0) + v;
   const fin = (cu.looted ?? 0) + (cu.expired ?? 0) + (cu.left ?? 0);
   if (fin > 0) cal.corpseLoot = +((cu.looted ?? 0) / fin).toFixed(3);
-  // Boss events: kills by attempts made while the boss lived vs the v5 single-hunter bands for the same
-  // kinds / kits (several hunters on one boss pool their damage: the per-attempt rate goes up).
+  // Boss events: kills by attempts made while the boss lived vs the single-hunter bands for the same kinds / kits.
   let obs = 0, exp = 0, att = 0;
   for (const s of shards) {
     if (!s.bossEvent) continue;
@@ -253,7 +252,7 @@ function worldCalibration() {
     for (const e of entries) {
       if (e.seed !== s.seed || e.cycle !== s.cycle || e.strategy !== "boss") continue;
       if (!(e.attempt ?? e.enterMin < killAt)) continue;
-      att++; obs += e.hunt?.killed ? 1 : 0; exp += bossBand(s.bossEvent, e.kit);
+      att++; obs += e.hunt?.killed ? 1 : 0; exp += bossBand(s.bossEvent, e.kit === "pistol" ? "starter" : e.kit);
     }
   }
   if (exp > 0) { cal.bossMult = +(obs / exp).toFixed(2); cal.bossAttempts = att; cal.bossKills = obs; cal.bossExpected = +exp.toFixed(2); }
@@ -271,11 +270,28 @@ const BOSS_MULT = Number(arg("boss-mult", WCAL.bossMult ?? 1));
 const BAND = new Map();
 const bandOf = (kind, kit) => { const k = `${kind}:${kit}`; if (!BAND.has(k)) BAND.set(k, bossBand(kind, kit)); return BAND.get(k); };
 
-// ---------------------------------------------------------------- map (the real generator)
+// ---------------------------------------------------------------- map (the real generator): placement tiers
 const MAP = generateMap("steppe");
-const ELIGIBLE = MAP.containers.filter(poolContainerEligible).length;
-const T34 = MAP.containers.filter((c) => c.tier >= 3).length;
-const CARRIERS = npcPostsOf(MAP).filter((p) => p.kind !== "road" && npcCarrierEligible(p.tier)).reduce((n, p) => n + p.size[1], 0);
+/**
+ * Mint table tiers of the placement targets, weighted as pool-place.ts does: containers (a locked room is no target)
+ * and the T2+ loot spots (BUDGET.TARGET_LOOT_SPOT, never inside a locked room).
+ */
+const TARGET_TIERS = (() => {
+  const w = new Map();
+  const locks = lockedRooms(MAP);
+  const inLock = (x, y) => locks.some((l) => x >= l.room.x && x <= l.room.x + l.room.w && y >= l.room.y && y <= l.room.y + l.room.h);
+  MAP.containers.forEach((c, idx) => {
+    if (lockOfContainer(MAP, idx)) return;
+    const t = mintTableTier(c.tier);
+    w.set(t, (w.get(t) ?? 0) + BUDGET.TARGET_WEIGHT[c.kind] * (c.tier + 1) * (c.tier + 1));
+  });
+  for (const l of MAP.lootSpots) {
+    if (l.tier < 2 || inLock(l.x, l.y)) continue;
+    const t = mintTableTier(l.tier);
+    w.set(t, (w.get(t) ?? 0) + BUDGET.TARGET_LOOT_SPOT * (l.tier + 1) * (l.tier + 1));
+  }
+  return [...w].map(([tier, weight]) => ({ tier, weight }));
+})();
 
 // ---------------------------------------------------------------- rng
 let seed = SEED;
@@ -291,7 +307,6 @@ const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 const logistic = (x) => 1 / (1 + Math.exp(-x));
 /** The seeded test hash for bossEventOf (the game server uses an HMAC of its world secret). */
 function testHash(label) { let h = 0x811c9dc5 ^ SEED; for (let i = 0; i < label.length; i++) { h ^= label.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; }
-/** Hour-of-day weight (UTC = local for the model). */
 const hourW = (h) => (h >= 19 && h < 23 ? PEAK : h >= 3 && h < 9 ? NIGHT : 1);
 const CYCLE_W = Array.from({ length: CYCLES_PER_DAY }, (_, c) => hourW(Math.floor(((c + 0.5) * CYCLE_MIN) / 60) % 24));
 const CYCLE_W_SUM = CYCLE_W.reduce((a, b) => a + b, 0);
@@ -304,39 +319,54 @@ function pickCycle(uniform) {
 }
 const entryMinute = () => (chance(0.35) ? OPEN_MIN + rnd() * (5 - OPEN_MIN) : 5 + rnd() * (CLOSE_MIN - 5 - 0.05));
 
-// ---------------------------------------------------------------- items (DB view: k w|a|b, level/rarity, dur %)
-const NPC_PRICE_MINOR = { w: [300, 900, 2500, 6000], a: [0, 400, 1100, 2800], b: [0, 300, 900, 2200] };
-const SCRAP_CR = { w: [300, 700, 1600, 3500], a: [0, 200, 500, 1200], b: [0, 150, 450, 1100] };
-const tierScore = (it) => (it.k === "w" ? (it.r >= 2 ? 2 : it.r >= 1 ? 1 : 0) : it.r === 3 ? 2 : it.r === 2 ? 1 : 0);
-/** A pistol (pi) is worth half a weapon of its rarity (the weakest gun, §22). */
-const PISTOL_MULT = 0.5;
-const refPrice = (it) => Math.round(NPC_PRICE_MINOR[it.k][it.r] * (it.pi ? PISTOL_MULT : 1) * (0.6 + 0.4 * it.dur / 100));
-const refCr = (it) => SCRAP_CR[it.k][it.r] * (it.pi ? PISTOL_MULT : 1) * it.dur / 100;
+// ---------------------------------------------------------------- items (DB view: def, rarity, dur %, max %, bound, lock)
 let uid = 0;
-const mk = (k, r, dur = 100, lock = 0, bound = false) => ({ id: ++uid, k, r, dur, lock, bound });
-const mkPistol = (lock) => Object.assign(mk("w", 0, 100, lock), { pi: true });
-const riskUnit = (it) => (!it.bound && it.dur >= (POOL.RISK_MIN_DUR_PCT ?? 0) ? 1 : 0);
+const mk = (def, r = 0, dur = 100, o = {}) => ({ id: ++uid, def, r, dur, max: 100, bound: false, lock: 0, ...o });
+const catOf = (it) => itemDef(it.def)?.cat;
+const rvOf = (it) => rvCents(it.def, it.r);
+/** Market reference: RV × durability (cents). */
+const refPrice = (it) => Math.round((rvOf(it) * Math.max(0, it.dur)) / 100);
+const armorLevel = (it) => Number(/^armor_(\d)$/.exec(it.def)?.[1] ?? 0);
+const stakeOf = (lo) => stakeCentsOf(lo.map((it) => ({ def: it.def, rarity: it.r, durPct: it.dur, bound: it.bound })));
+/** The bench kit whose records an entry with this loadout samples. */
+function kitOf(lo) {
+  const w = lo.find((it) => catOf(it) === "weapon");
+  if (!w) return "free";
+  const a = lo.find((it) => catOf(it) === "armor");
+  return w.r >= 1 && a && armorLevel(a) >= 2 ? "hunter" : "starter";
+}
 function seedPiece(i) {
   const s = i % 3;
-  if (s === 0) return rnd() < 0.12 ? mk("w", rnd() < 0.3 ? 3 : 2) : mk("w", rnd() < 0.25 ? 1 : 0);
-  if (s === 1) return rnd() < 0.08 ? mk("a", 3) : mk("a", rnd() < 0.2 ? 2 : 1);
-  return mk("b", rnd() < 0.15 ? 2 : 1);
+  if (s === 0) return mk(rnd() < 0.5 ? "rifle" : "smg", rnd() < 0.25 ? 1 : 0, Math.round(55 + rnd() * 45));
+  if (s === 1) return mk(rnd() < 0.2 ? "armor_2" : "armor_1", 0, Math.round(55 + rnd() * 45));
+  return mk(rnd() < 0.15 ? "backpack_2" : "backpack_1", 0, Math.round(55 + rnd() * 45));
 }
-/** The paid starter kit's uniques: STARTER_KIT.weapons pistols + armor Lv 1 (Lv 2 at its weight), all locked. */
-function starterKit() {
-  const lock = GIVEAWAY.LOCK_RAIDS;
-  return [...STARTER_KIT.weapons.map(() => mkPistol(lock)), mk("a", rnd() < KIT_ARMOR2_P ? 2 : 1, 100, lock)];
-}
-const boundKit = () => [mk("w", 0, 100, 0, true), mk("a", 1, 100, 0, true), mk("b", 1, 100, 0, true)];
-function primaryItem() {
-  if (rnd() < 0.1) return pick([mk("w", rnd() < 0.3 ? 3 : 2), mk("a", 3)]);
-  const s = Math.floor(rnd() * 3);
-  return s === 0 ? mk("w", rnd() < 0.25 ? 1 : 0) : s === 1 ? mk("a", rnd() < 0.2 ? 2 : 1) : mk("b", rnd() < 0.15 ? 2 : 1);
+/** Store gear (shared STORE_PRODUCTS prices): the bound Raider kit, or a tradable starter set under STORE.LOCK_RAIDS. */
+function storeKit(raider) {
+  if (raider) {
+    const p = storeProduct("raider_kit");
+    return { cents: p.usdCents, items: p.items.map((g) => mk(g.def, g.rarity, 100, { bound: true })) };
+  }
+  const ids = ["rifle", "armor_1", "backpack_1"];
+  const cents = ids.reduce((a, id) => a + storeProduct(id).usdCents, 0);
+  return { cents, items: ids.map((id) => { const g = storeProduct(id).items[0]; return mk(g.def, g.rarity, 100, { lock: STORE.LOCK_RAIDS }); }) };
 }
 const C = CONSUMABLES_CR;
-const KIT_CR = { starter: 3 * C.ammo_light.cr + 3 * C.bandage.cr + C.medkit.cr, hunter: 6 * C.ammo_light.cr + 3 * C.bandage.cr + 2 * C.medkit.cr, pistol: 4 * C.ammo_light.cr + 4 * C.bandage.cr + C.medkit.cr, free: 0 };
-/** CR-equivalent of the kit's ammo and meds (STARTER_KIT.stacks at CONSUMABLES_CR). */
-const KIT_STACK_CR = STARTER_KIT.stacks.reduce((a, s) => a + (C[s.def] ? (s.qty / C[s.def].qty) * C[s.def].cr : 0), 0);
+const KIT_CR = { starter: 3 * C.ammo_light.cr + 3 * C.bandage.cr + C.medkit.cr, hunter: 6 * C.ammo_light.cr + 3 * C.bandage.cr + 2 * C.medkit.cr, free: 0 };
+const COSMETICS_CR = crCosmetics().map((c) => c.cr);
+const FIELD = LOOT_SOURCES.FIELD_FINDS;
+/** Worn field finds of `n` containers of tier `t` (bound, never repaired). */
+function fieldFinds(t, n) {
+  const out = [];
+  const tier = mintTableTier(t);
+  if (t < 1) return out;
+  for (let i = 0; i < n; i++) {
+    const dur = FIELD.DUR[0] + Math.floor(rnd() * (FIELD.DUR[1] - FIELD.DUR[0] + 1));
+    if (chance(FIELD.WEAPON_CHANCE[tier] ?? 0)) out.push(mk(pickWeighted(rnd, MINT_TABLES.WEAPON_TYPES_LOW).weapon, FIELD.WEAPON_RARITY[tier] ?? 0, dur, { bound: true, worn: true, field: true }));
+    else if (chance(FIELD.GEAR_L1_CHANCE[tier] ?? 0)) out.push(mk(rnd() < 0.5 ? "armor_1" : "backpack_1", 0, dur, { bound: true, worn: true, field: true }));
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------- scenarios
 const MIX = { rat: 0.3, poi: 0.4, boss: 0.15, full: 0.15 };
@@ -352,8 +382,9 @@ const SCEN = {
   cheaprisk: { scale: 1, alts: { kind: "cheap", day: ALT_DAY, n: ALT_N } },
   crash: { scale: 1, crashDay: 30 },
   noexpiry: { scale: 1, noExpiry: true },
-  // 300 alts that each buy the daily cap of kits on their first day and churn them (repeatable-kit abuse check).
-  kitfarm: { scale: 1, alts: { kind: "kit", day: ALT_DAY, n: ALT_N } },
+  // The population §10.13 / §10.5 assume on a T2 room (credited s ≈ 0.6): every player buys a tradable kit from the
+  // SPOILS store when it has none (no bound Raider kit) — the check that the income targets hold for a staked player.
+  specmix: { scale: 1, spend: { share: 1, storeP: 1, raider: 0 } },
 };
 const arrivalsOf = (day, scale, crashDay) =>
   crashDay !== undefined && day >= crashDay ? Math.round(8 * scale) : Math.round((day === 0 ? 300 : 120 * Math.exp(-day / 25) + 35) * scale);
@@ -369,7 +400,9 @@ function meanDau(scale) {
   return n ? sum / n : 1;
 }
 
-function run(name) {
+/** One scenario run. `o.seed` (default the first --seed), `o.regulator` false = mint_mult frozen at `o.mintMult0`. */
+function run(name, o = {}) {
+  SEED = o.seed ?? SEEDS[0] ?? 7;
   const sc = SCEN[name];
   seed = SEED;
   uid = 0;
@@ -377,109 +410,66 @@ function run(name) {
   const scale = sc.dau ? sc.dau / meanDau(1) : sc.scale;
   const players = [];
   let nextId = 1;
-  let pool = [];
-  for (let i = 0; i < 700; i++) { const it = seedPiece(i); it.dur = Math.round(55 + rnd() * 45); pool.push(it); }
-  const treasury = { items: [], revenue: 0, revenueToday: 0, taxAcc: 0, primarySold: 0, taxSold: 0, expSold: 0, feeRev: 0, primRev: 0, taxRev: 0, expRev: 0, kitRev: 0, kitsSold: 0, expIn: 0, expInTop: 0 };
   let overhang = [];
   let autosellMult = 1;
+  let mintMult = o.mintMult0 ?? MINT_MULT0;
   let prevActive = new Set();
-  let poolEmptyStreak = 0, poolEmptyMaxStreak = 0;
   let startIdx = null;
+  let moneyStart = 0;
+  const store = { cents: 0, kits: 0, raider: 0 };
   const tot = {
-    destroyed: 0, boundDestroyed: 0, released: 0, returned: 0, placed: 0, captured: 0, leftPool: 0, bossKills: 0, bossEvents: 0, bossBag: 0, bossBagTop: 0, bossBagOut: 0,
-    deaths: { pvp: 0, npc: 0 }, mia: 0, entries: 0, joins: 0, worldFull: 0, firstFull: 0, gaveUp: 0, kitsBought: 0, kitsFirst: 0, kitsAlt: 0, kitCapHits: 0, boundBp: 0,
-    releaseViolations: 0, dailyViolations: 0, corpseLooted: 0, corpseExpired: 0, corpseLeft: 0, expiredUniques: 0,
+    minted: 0, mintedSlots: 0, captured: 0, capturedWorn: 0, softCapped: 0, bossBag: 0, bossBagOut: 0, field: 0, mintedRv: 0, destroyedRv: 0, destroyed: 0,
+    destroyedBy: { break: 0, expire: 0, mia: 0, wear_zero: 0, armor_zero: 0, wipe: 0 }, repairs: 0, cosmetics: 0,
+    bossKills: 0, bossEvents: 0, deaths: { pvp: 0, npc: 0 }, mia: 0, entries: 0, joins: 0, worldFull: 0, firstFull: 0, gaveUp: 0,
+    corpseLooted: 0, corpseExpired: 0, corpseLeft: 0, credits: 0, budget: 0, onMapH: 0, hardCap: 0,
   };
+  /** Per day: M, D (RV cents), destroyed count — the regulator's window. */
+  const mdDays = [];
   const rows = [];
-  const entryLog = []; // compact per-entry rows (kpis): [minute bucket, crRaw, kit, kind, extracted, tagCr, onMap, xp]
+  const entryLog = []; // [minute bucket, crRaw, kit, kind, extracted, tagCr, onMap, xp]
   const peakHumans = [];
   const allHumans = [];
   const tagTourAll = [];
   const weekly = [];
-  let solStart = 0;
-  /** Global cycle being run: pool items taken in it carry allocG (D20 untaxed returns, D21 bind rule). */
-  let curG = -1;
 
   function newPlayer(day, kind = null) {
     const r = rnd();
     const type = kind ? "alt" : r < MIX.rat ? "rat" : r < MIX.rat + MIX.poi ? "poi" : r < MIX.rat + MIX.poi + MIX.boss ? "boss" : "full";
     const p = {
       id: nextId++, joined: day, kind, type, life: kind ? 999 : Math.max(2, -Math.log(Math.max(1e-9, rnd())) * 14),
-      rate: (kind === "farm" || kind === "cheap" || kind === "kit" ? 6 : kind ? 4 : Math.exp(Math.log(2.2) + 0.6 * (rnd() * 2 - 1))) * (kind ? 1 : SENS.rate),
-      cr: 1000, cons: 0, xp: 0, lvl: 1, items: [], sol: kind === "kit" ? KIT_PRICE * KIT_DAILY_MAX * 3 : kind ? 0 : chance(0.6) ? Math.round(rnd() * 3000) : 0, kitDay: -1, kitsToday: 0,
-      raids: 0, lastRaid: -99, entries: 0, xpAware: !kind && chance(XP_AWARE), l5At: 0, l10At: 0, dayKey: -1, dayGrind: 0, dayFirst: false, dayPvp: 0, dayReleased: 0, dayXp: 0, weekXp: 0, weekKills: 0, weekNpc: 0,
+      rate: (kind === "farm" || kind === "cheap" ? 6 : kind ? 4 : Math.exp(Math.log(2.2) + 0.6 * (rnd() * 2 - 1))) * (kind ? 1 : SENS.rate),
+      cr: 1000, cons: 0, xp: 0, lvl: 1, items: [], money: kind ? 0 : chance(sc.spend?.share ?? SPENDER_SHARE) ? Math.round((sc.spend ? 0.5 + 0.5 * rnd() : rnd()) * SPEND_MAX) : 0,
+      raids: 0, lastRaid: -99, entries: 0, xpAware: !kind && chance(XP_AWARE), l5At: 0, l10At: 0, dayKey: -1, dayGrind: 0, dayFirst: false, dayPvp: 0,
+      dayFinds: 0, dayXp: 0, weekXp: 0, weekKills: 0, weekNpc: 0,
     };
-    solStart += p.sol; p.sol0 = p.sol;
-    if (!kind) {
-      // Day one: a player who can afford it buys a kit (KIT_BUY_P); the rest drop with the basic gear (or bound CR gear).
-      if (chance(KIT_BUY_P) && buyKit(p, day)) tot.kitsFirst++;
-    } else if (kind === "cheap") {
-      // cheaprisk: one common unique at 50 % durability (a risk unit, tier 0), bought cheap on the market.
-      p.items.push(mk("b", 1, 50));
-    }
+    moneyStart += p.money;
+    // cheaprisk: one common unique at 50 % durability (a stake far below STAKE.TRADABLE_MIN).
+    if (kind === "cheap") p.items.push(mk("backpack_1", 0, 50));
     return p;
   }
-
-  /** Buy one starter kit with SOL (→ treasury); false when unaffordable, paused (--no-kits) or at the daily cap. */
-  function buyKit(p, day) {
-    if (!OPTS.kits || p.sol < KIT_PRICE) return false;
-    if (p.kitDay !== day) { p.kitDay = day; p.kitsToday = 0; }
-    if (p.kitsToday >= KIT_DAILY_MAX) { tot.kitCapHits++; return false; }
-    p.kitsToday++;
-    p.sol -= KIT_PRICE;
-    treasury.revenueToday += KIT_PRICE;
-    treasury.kitRev += KIT_PRICE; treasury.kitsSold++;
-    tot.kitsBought++; if (p.kind) tot.kitsAlt++;
-    p.items.push(...starterKit());
-    p.cons += KIT_STACK_CR;
-    return true;
-  }
-  const enterPool = (it, broke, taxable = true) => {
-    if (it.bound) { tot.boundDestroyed++; return; }
-    if (broke) it.dur -= POOL.BREAK_DUR_LOSS;
-    if (it.dur <= 0) { tot.destroyed++; return; }
-    pool.push(it);
-    if (!taxable) return;
-    const res = takeTreasuryTax(treasury.taxAcc, [{ uid: String(it.id), value: refCr(it) }]);
-    treasury.taxAcc = res.acc;
-    if (res.taken.length) { pool.pop(); it.src = "tax"; treasury.items.push(it); }
-  };
-  const toTreasury = (it) => {
-    if (it.bound) { tot.boundDestroyed++; return; }
-    it.src = "expire"; treasury.items.push(it); treasury.expIn++; tot.expiredUniques++;
-    if (tierScore(it) === 2) treasury.expInTop++;
-  };
-  const takePool = (n, maxTier, bestFirst) => {
-    if (n <= 0) return [];
-    const cand = pool.map((it, i) => ({ it, i, s: tierScore(it), r: rnd() })).filter((c) => c.s <= maxTier);
-    cand.sort((a, b) => (bestFirst ? b.s - a.s : 0) || a.r - b.r);
-    const picked = cand.slice(0, n);
-    const out = new Set(picked.map((c) => c.it));
-    pool = pool.filter((it) => !out.has(it));
-    for (const c of picked) c.it.allocG = curG;
-    return picked.map((c) => c.it);
-  };
-  const dayOf = (p, day, d) => {
+  const dayOf = (p, day) => {
     if (p.dayKey === day) return;
-    p.dayKey = day; p.dayGrind = 0; p.dayFirst = false; p.dayPvp = 0; p.dayReleased = 0; p.dayXp = 0;
+    p.dayKey = day; p.dayGrind = 0; p.dayFirst = false; p.dayPvp = 0; p.dayXp = 0; p.dayFinds = 0;
+  };
+  /** An item leaves the game: D when it was a tradable row (HW §10.15); `e` = the entry that carried it (kit loss of a staked entry). */
+  const destroy = (it, why, d, e = null) => {
+    if (!it.bound) {
+      d.D += rvOf(it); d.Dn++; tot.destroyedRv += rvOf(it); tot.destroyed++;
+      if (e && e.s >= STAKE.TRADABLE_MIN) d.Dstaked += rvOf(it);
+    }
+    tot.destroyedBy[why] = (tot.destroyedBy[why] ?? 0) + 1;
   };
 
-  // ------------------------------------------------------------ one cycle
+  // ------------------------------------------------------------ one map
   function runCycle(day, c, sessions, d) {
     const g = day * CYCLES_PER_DAY + c;
-    curG = g;
     const bossKind = bossEventOf(100_000 + g, testHash);
     if (bossKind) { d.bossEvents++; tot.bossEvents++; }
-    const boss = { kind: bossKind, alive: !!bossKind, killer: null, killAt: Infinity, bag: [], bagFilled: false };
+    const boss = { kind: bossKind, alive: !!bossKind, killer: null, killAt: Infinity };
     const ents = [];
     const onMap = new Set();
-    const cyc = new Map(); // player → { entries, maxRisk, maxTier, released }
-    let shardReleased = 0;
-    const riskUsers = new Set();
-    const placedItems = [];
-    const corpses = [];
+    const cyc = new Map(); // player → { entries, credited }
     const carryOut = [];
-    // Event queue (small: a sorted array).
     const q = [];
     const push = (ev) => { let i = q.length; while (i > 0 && q[i - 1].t > ev.t) i--; q.splice(i, 0, ev); };
     for (const s of sessions) push({ t: s.t, type: "arrive", p: s.p, first: true, tries: s.tries ?? 0 });
@@ -489,22 +479,12 @@ function run(name) {
       for (const e of ents) if (e.exit === "extract" && e.t0 < t) taken += e.take * Math.min(1, (t - e.t0) / Math.max(0.01, e.t1 - e.t0));
       return Math.max(0, 1 - taken / MAP_STOCK);
     };
-    const t34Left = (t) => {
-      let o = 0;
-      for (const e of ents) if (e.t0 < t) o += e.opens34 * Math.min(1, (t - e.t0) / Math.max(0.01, e.t1 - e.t0));
-      return Math.exp(-o / T34);
-    };
-    const targetsAt = (t) => {
-      let alive = CARRIERS;
-      for (const e of ents) if (e.t0 < t && e.rec) alive -= Math.min(1, (e.rec.killsBy?.marauder ?? 0) * 0.15);
-      return Math.max(0, Math.round(ELIGIBLE * t34Left(t) + Math.max(0, alive)));
-    };
 
     function admit(p, t, first, tries) {
-      dayOf(p, day, d);
+      dayOf(p, day);
       tot.joins++; d.joins++;
       let cs = cyc.get(p);
-      if (!cs) { cs = { entries: 0, maxRisk: 0, maxTier: 0, released: 0 }; cyc.set(p, cs); }
+      if (!cs) { cs = { entries: 0 }; cyc.set(p, cs); }
       if (cs.entries >= WORLD.MAX_ENTRIES_PER_CYCLE || t >= CLOSE_MIN) return;
       const humans = [...onMap].filter((e) => e.t1 > t).length;
       if (humans >= WORLD.CAPACITY) {
@@ -517,50 +497,55 @@ function run(name) {
       tot.entries++; d.entries++;
       allHumans.push(humans);
       if (isPeak(c)) peakHumans.push(humans);
-      // Loadout (v5 rules): bound shop for a player with no weapon, gear with p 0.75 when CR allow.
       const kind = p.kind;
-      const best = (k) => p.items.filter((it) => it.k === k).sort((a, b) => b.r - a.r || b.dur - a.dur)[0];
-      // No weapon: rebuy a starter kit with SOL (KIT_REBUY_P), else the bound CR shop, else the basic gear.
-      if (!kind && !best("w") && chance(KIT_REBUY_P) && buyKit(p, day)) d.kits++;
-      if (kind === "kit" && !best("w")) { if (buyKit(p, day)) d.kits++; }
-      if (!kind && !best("w") && OPTS.boundShop) {
-        const price = boundKitCr(p.lvl);
-        if (p.cr >= price + KIT_CR.starter * 0.5 && chance(0.75)) { p.cr -= price; d.crKitBought += price; p.items.push(...boundKit()); }
+      const bestBy = (k, ok) => p.items.filter((it) => catOf(it) === k && it.dur > 0 && ok(it)).sort((a, b) => rvOf(b) * b.dur - rvOf(a) * a.dur)[0];
+      const best = (k) => bestBy(k, () => true);
+      const bestT = (k) => bestBy(k, (it) => !it.bound);
+      const SLOTS = ["weapon", "armor", "backpack"];
+      const tradableStake = () => stakeShare(stakeOf(SLOTS.map(bestT).filter(Boolean)), TIER) >= STAKE.TRADABLE_MIN;
+      // Store gear (once a day, spenders): no weapon at all → a kit (the Raider kit bound, or a tradable starter
+      // set); a weapon but no tradable stake → sometimes a tradable starter set (finds need a stake, HW §10.8).
+      if (!kind && p.money > 0 && p.storeDay !== day) {
+        const noWeapon = !best("weapon");
+        const storeP = sc.spend?.storeP ?? STORE_P;
+        if (noWeapon ? chance(storeP) : !tradableStake() && chance(storeP / 2)) {
+          p.storeDay = day;
+          const sk = storeKit(noWeapon && chance(sc.spend?.raider ?? RAIDER_SHARE));
+          if (p.money >= sk.cents) {
+            p.money -= sk.cents; store.cents += sk.cents; store.kits++; d.storeCents += sk.cents; d.storeKits++;
+            if (sk.items[0].bound) store.raider++;
+            p.items.push(...sk.items);
+            p.cons += KIT_CR.hunter;
+          }
+        }
       }
-      // A kit has no backpack: the outfitter's bound backpack_1 for CR (a CR sink), when affordable.
-      if (!kind && best("w") && !best("b") && OPTS.boundShop && p.cr >= offerCr("backpack_1") + KIT_CR.pistol * 0.5 && chance(0.75)) {
-        p.cr -= offerCr("backpack_1"); d.crKitBought += offerCr("backpack_1"); tot.boundBp++; p.items.push(mk("b", 1, 100, 0, true));
-      }
+      // The loadout: the best gear per slot; with a tradable stake on hand, its tradable pieces first.
+      const useT = tradableStake();
+      const pickSlot = (k) => (useT ? bestT(k) : null) ?? best(k);
       const lo = [];
-      let kit = "free";
       if (kind === "cheap") {
         const it = p.items[0];
         if (it) { lo.push(it); p.items.splice(0, 1); }
-      } else if (!kind || kind === "kit") {
-        const w = best("w"), a = best("a");
-        const hunter = !!w && !w.pi && !!a && w.r >= 1 && a.r >= 2;
-        const pistol = !!w && !!w.pi;
-        const kitCr = hunter ? KIT_CR.hunter : pistol ? KIT_CR.pistol : KIT_CR.starter;
-        if (!!w && p.cr + p.cons >= kitCr * 0.5 && (kind === "kit" || chance(0.75))) {
-          for (const k of ["w", "a", "b"]) { const it = best(k); if (it) { lo.push(it); p.items.splice(p.items.indexOf(it), 1); } }
-          // Pistol kit: the second pistol rides in w2 (the bench's "pistol" loadout).
-          if (pistol) { const w2 = best("w"); if (w2?.pi) { lo.push(w2); p.items.splice(p.items.indexOf(w2), 1); } }
+      } else if (!kind) {
+        const w = pickSlot("weapon");
+        const kitCr = w ? KIT_CR[kitOf([w, pickSlot("armor")].filter(Boolean))] : 0;
+        if (w && p.cr + p.cons >= kitCr * 0.5 && chance(0.85)) {
+          for (const k of SLOTS) { const it = pickSlot(k); if (it) { lo.push(it); p.items.splice(p.items.indexOf(it), 1); } }
           const fromStock = Math.min(p.cons, kitCr); p.cons -= fromStock;
           const buy = Math.min(p.cr, kitCr - fromStock); p.cr -= buy; d.consBought += buy;
-          d.geared++; p.lastGeared = day;
-          kit = hunter ? "hunter" : pistol ? "pistol" : "starter";
+          d.geared++;
         }
       }
+      const kit = kitOf(lo);
       if (kit === "free") d.freeKitRaids++;
-      if (kit === "pistol") entryKitCount.pistol++;
+      const stake = stakeOf(lo);
+      const s = stakeShare(stake, TIER);
       // Record (strategy:kit); boss maps: boss-type entries are attempts.
       let rec, attempt = false, attemptKills = false;
       if (kind === "afk") rec = null;
       else if (kind === "tag") rec = pick(bucket("rat", "free"));
       else if (kind === "farm" || kind === "cheap") rec = pick(bucket("full", "free"));
-      else if (kind === "kit") rec = pick(bucket("full", kit));
       else if (p.type === "boss" && boss.kind && boss.alive) {
-        // An attempt: kills with the v5 band × the harness group multiplier; the record is drawn to match.
         attempt = true;
         const kills = chance(Math.min(0.95, bandOf(boss.kind, kit) * BOSS_MULT));
         const rs = bossRecords(boss.kind, kit, true);
@@ -573,19 +558,16 @@ function run(name) {
       else rec = pick(bucket(STRAT_OF[p.type], kit));
       const r = stockLeft(t);
       const e = {
-        p, kit, lo, t0: t, t1: t, exit: "extract", killedBy: "", rec, r, take: 0, opens34: 0, gain: [], tags: [], kills: [], fights: 0, winner: null,
-        risk: lo.reduce((a, it) => a + riskUnit(it), 0), maxTier: 0, pool: [], placeAt: Infinity, ver: 0, kind, attempt, bossKill: false, humans,
-        junk: 0, consFound: 0, consOut: 0, containers: 0, mar: 0, grd: 0,
+        p, kit, lo, t0: t, t1: t, exit: "extract", killedBy: "", rec, r, take: 0, gain: [], tags: [], kills: [], fights: 0, winner: null,
+        stake, s, ver: 0, kind, attempt, bossKill: false, humans, junk: 0, consFound: 0, consOut: 0, containers: 0, byTier: {}, mar: 0, grd: 0, fired: false,
       };
-      e.maxTier = lo.filter((it) => riskUnit(it)).reduce((m, it) => Math.max(m, tierScore(it)), 0);
-      // Timing and outcome.
-      const left = CYCLE_MIN - 0.5 - t;
-      if (kind === "afk") { e.exit = "mia"; e.t1 = CYCLE_MIN; }
+      const left = WIPE_MIN - 0.5 - t;
+      if (kind === "afk") { e.exit = "mia"; e.t1 = WIPE_MIN; }
       else {
         // On-map time: alts churn (out after 8–9 min for the extract XP), taggers search a few minutes, the rest
         // follow their record, cut toward the arm on a stripped map (r), and leave by the last call before the wipe.
         let dur0;
-        const alt = kind === "farm" || kind === "cheap" || kind === "kit";
+        const alt = kind === "farm" || kind === "cheap";
         if (alt) dur0 = Math.min(rec.minutes, 9);
         else if (kind === "tag") dur0 = Math.max(ARM_MIN + 0.2, Math.min(rec.minutes, 6));
         else if (attemptKills) dur0 = Math.max(rec.minutes, (rec.bosses.find((b) => b.kind === boss.kind)?.atMin ?? 0) + 0.5);
@@ -596,16 +578,17 @@ function run(name) {
         e.t1 = t + dur;
         e.exit = rec.exit === "dead" && trunc >= 1 ? "dead" : "extract";
         if (e.exit === "dead") e.killedBy = "npc";
-        if (!kind && chance(MIA_RATE)) { e.exit = "mia"; e.t1 = CYCLE_MIN; }
+        if (!kind && chance(MIA_RATE)) { e.exit = "mia"; e.t1 = WIPE_MIN; }
         const share = (alt ? Math.min(1, dur0 / Math.max(0.01, rec.minutes)) : 1) * trunc;
         e.junk = kind === "tag" ? 0 : rec.haul.junkCr * SENS.junk * r * share;
         e.take = e.junk;
         e.consFound = rec.cons.foundCr * SENS.found * r * share;
         e.consOut = rec.haul.consumables.cr * SENS.found * r * share;
         e.containers = Math.round((rec.containers?.total ?? 0) * r * share);
-        e.opens34 = ((rec.containers?.byTier?.T3 ?? 0) + (rec.containers?.byTier?.T4 ?? 0)) * share;
+        for (const [k, v] of Object.entries(rec.containers?.byTier ?? {})) e.byTier[Number(k.slice(1))] = Math.round(v * r * share);
         e.mar = rec.killsBy?.marauder ?? 0;
         e.grd = rec.killsBy?.guard ?? 0;
+        e.fired = (rec.dealt?.rounds ?? 0) > 0 || rec.cons.usedCr > 0;
         d.found += e.consFound; d.used += rec.cons.usedCr;
         d.npcKills += e.mar + e.grd;
       }
@@ -617,34 +600,6 @@ function run(name) {
           if (at <= e.t1 && at < boss.killAt) { boss.alive = false; boss.killAt = at; boss.killer = e; e.bossKill = true; }
         }
         d.attempts++;
-      }
-      // Pool release (raids/enter step 6) with the real rule; the tier match on the user's cycle max tier.
-      if (e.risk >= 1) riskUsers.add(p);
-      const targets = targetsAt(t);
-      const plan = poolReleaseForEntry({
-        poolSize: pool.length, entryRisk: e.risk, userCycleMaxRisk: cs.maxRisk, userCycleReleased: cs.released, userDayReleased: p.dayReleased,
-        shardReleased, riskUsers: riskUsers.size, atMs: t * MIN, entryCloseMs: CLOSE_MIN * MIN, targets, k: RISK_K,
-      });
-      cs.maxRisk = Math.max(cs.maxRisk, e.risk);
-      cs.maxTier = Math.max(cs.maxTier, e.maxTier);
-      e.pool = takePool(plan.n, cs.maxTier, false);
-      cs.released += e.pool.length; p.dayReleased += e.pool.length; shardReleased += e.pool.length;
-      if (cs.released > Math.round(RISK_K * cs.maxRisk)) tot.releaseViolations++;
-      if (p.dayReleased > POOL.USER_DAILY_MAX) tot.dailyViolations++;
-      d.released += e.pool.length; tot.released += e.pool.length;
-      if (kind === "cheap" || kind === "farm" || kind === "kit") d.altReleased += e.pool.length;
-      e.placeAt = t + APPLY_MIN;
-      // Boss bag (step 7): once, while the boss lives, gated by the shard's risk and the pool.
-      if (boss.kind && !boss.bagFilled && (boss.alive || boss.killAt > t)) {
-        let riskSum = 0, anyTop = false;
-        for (const [, s] of cyc) { riskSum += s.maxRisk; anyTop ||= s.maxTier === 2; }
-        const fp = bossFillPlan({ slots: BOSSES[boss.kind].poolSlots, shardRiskSum: riskSum, anyTopRisk: anyTop, poolSize: pool.length, topInPool: pool.filter((it) => tierScore(it) === 2).length, filled: false });
-        if (fp.n > 0) {
-          const bestItems = fp.maxTop > 0 ? takePool(Math.min(fp.n, fp.maxTop), 2, true) : [];
-          boss.bag = [...bestItems, ...takePool(fp.n - bestItems.length, Math.min(fp.maxTier, 1), true)];
-          boss.bagFilled = boss.bag.length > 0;
-          tot.bossBag += boss.bag.length; tot.bossBagTop += boss.bag.filter((it) => tierScore(it) === 2).length;
-        }
       }
       // PvP: encounters with humans on the map now.
       const others = [...onMap].filter((o) => o.t1 > t);
@@ -660,7 +615,7 @@ function run(name) {
         const [w, l] = eWins ? [e, o] : [o, e];
         w.fights++; l.fights++; d.fights++;
         const lJunk = l.junk * Math.min(1, (te - l.t0) / Math.max(0.01, l.t1 - l.t0));
-        w.junk += lJunk * PVP_LOOT_HAUL * PVP.LOOT_IF_EXTRACT; w.take += 0;
+        w.junk += lJunk * PVP_LOOT_HAUL * PVP.LOOT_IF_EXTRACT;
         l.exit = "dead"; l.killedBy = "human"; l.winner = w; l.t1 = te; l.junk = 0; l.take = 0; l.ver++;
         w.kills.push({ lvl: l.p.lvl, ageDays: day - l.p.joined });
         if (boss.killer === l && boss.killAt > te) { boss.alive = true; boss.killAt = Infinity; boss.killer = null; l.bossKill = false; }
@@ -673,9 +628,8 @@ function run(name) {
 
     function exitOf(e) {
       onMap.delete(e);
-      // Re-entry (D5).
       const p = e.p;
-      const pr = e.kind === "farm" || e.kind === "cheap" || e.kind === "kit" ? 1 : e.kind ? 0 : e.exit === "dead" ? 0.4 : e.exit === "extract" ? 0.2 : 0;
+      const pr = e.kind === "farm" || e.kind === "cheap" ? 1 : e.kind ? 0 : e.exit === "dead" ? 0.4 : e.exit === "extract" ? 0.2 : 0;
       if (chance(pr)) { const t = e.t1 + 1 + rnd(); if (t < CLOSE_MIN) push({ t, type: "arrive", p, first: false, tries: 0 }); }
     }
 
@@ -684,43 +638,81 @@ function run(name) {
       if (ev.type === "arrive") admit(ev.p, ev.t, ev.first, ev.tries);
       else if (ev.type === "exit" && ev.ver === ev.e.ver && onMap.has(ev.e)) exitOf(ev.e);
     }
-    // ---- settle the cycle (every entry's timing is final now)
-    // Pool items: placed at entry + 8 min (or at death), returned on an early extract, else captured / left.
+
+    // ---- the room's budget (every entry's timing is final now): credits, placement, the boss bag
+    // One credit per session (entry): the game server's MintSystem keys it by entry id (sim/mint.ts).
+    const credits = [];
+    for (const e of [...ents].sort((a, b) => a.t0 - b.t0)) {
+      const tc = e.t0 + CREDIT_MIN;
+      if (e.kind === "afk" ? false : e.t1 < tc) continue;
+      credits.push({ stakeCents: e.stake, atMs: tc * MIN, tc });
+    }
+    tot.credits += credits.length; d.credits += credits.length;
+    for (const c of credits) d.creditS += stakeShare(c.stakeCents, TIER);
+    const budgetAt = (t) => budgetSlots(PARAMS, credits.filter((x) => x.tc + PLACE_MIN <= t), mintMult, WORLD.MAP_MS);
+    let spent = 0, minted = 0;
+    const placed = [];
+    const mint = (u, t, src) => {
+      const it = mk(u.def, u.rarity, u.dur ?? 100, { src });
+      spent += slotPrice(rvCents(u.def, u.rarity), TIER); minted++;
+      tot.minted++; tot.mintedSlots += slotPrice(rvCents(u.def, u.rarity), TIER); d.minted++; d.placedRv += rvCents(u.def, u.rarity);
+      return { it, t };
+    };
+    const capped = () => { if (minted >= BUDGET.HARD_CAP_PER_ROOM) { tot.hardCap++; return true; } return false; };
+    const times = [...new Set(credits.map((x) => x.tc + PLACE_MIN))].filter((t) => t < WIPE_MIN).sort((a, b) => a - b);
+    const bagAt = boss.killer ? boss.killAt : Infinity;
+    let bagDone = !boss.kind || !boss.killer;
+    const placeAt = (t) => {
+      let free = Math.floor(budgetAt(t) + 1e-9) - spent;
+      while (free >= 1 && !capped()) {
+        const u = fitSlots(rollMint(rnd, pickWeighted(rnd, TARGET_TIERS).tier, false), free, TIER);
+        if (!u) break;
+        const m = mint(u, t, "mint");
+        placed.push(m);
+        free -= slotPrice(rvCents(u.def, u.rarity), TIER);
+      }
+    };
+    for (const t of times) {
+      if (!bagDone && bagAt <= t) bagDone = bossBag(bagAt);
+      placeAt(t);
+    }
+    if (!bagDone) bagDone = bossBag(bagAt);
+    function bossBag(t) {
+      // The event boss's bag from what is free at its death (rollBossBag, stepped down by fitSlots).
+      let free = Math.max(0, Math.floor(budgetSlots(PARAMS, credits.filter((x) => x.tc + PLACE_MIN <= t), mintMult, WORLD.MAP_MS) + 1e-9) - spent);
+      for (const u0 of rollBossBag(rnd, boss.kind, false)) {
+        const u = capped() ? null : fitSlots(u0, free, TIER);
+        if (!u) continue;
+        const m = mint(u, t, "bag");
+        tot.bossBag++;
+        free -= slotPrice(rvCents(u.def, u.rarity), TIER);
+        if (boss.killer.exit === "extract") { boss.killer.gain.push(m.it); tot.bossBagOut++; }
+      }
+      return true;
+    }
+    tot.budget += budgetSlots(PARAMS, credits, mintMult, WORLD.MAP_MS);
+    // Placed mints: extracted with the harness capture × the human-minutes left after placement, by overlap.
     const extractors = ents.filter((e) => e.exit === "extract");
     const humanMinAfter = (tp) => extractors.reduce((a, e) => a + Math.max(0, e.t1 - Math.max(e.t0, tp)), 0);
-    for (const e of ents) {
-      for (const it of e.pool) {
-        const tp = e.exit === "dead" ? Math.min(e.placeAt, e.t1) : e.placeAt;
-        if (e.exit === "extract" && e.t1 < e.placeAt) { tot.returned++; d.returned++; enterPool(it, false, false); continue; }
-        if (tp >= CYCLE_MIN || targetsAt(tp) < 1) { tot.leftPool++; enterPool(it, false, false); continue; }
-        tot.placed++; d.placed++;
-        const hm = humanMinAfter(tp);
-        if (hm > 0 && chance(PLACE_CAPTURE * Math.min(1, hm / HUMAN_MIN_REF))) {
-          let roll = rnd() * hm;
-          let captor = extractors[0];
-          for (const x of extractors) { roll -= Math.max(0, x.t1 - Math.max(x.t0, tp)); if (roll <= 0) { captor = x; break; } }
-          captor.gain.push(it); tot.captured++; d.captured++;
-          if (captor.kind) d.altUniques++;
-        } else { tot.leftPool++; enterPool(it, false, false); }
-      }
+    for (const m of placed) {
+      const hm = humanMinAfter(m.t);
+      if (!(hm > 0 && chance(PLACE_CAPTURE * Math.min(1, hm / HUMAN_MIN_REF)))) continue;
+      let roll = rnd() * hm;
+      let captor = extractors[0];
+      for (const x of extractors) { roll -= Math.max(0, x.t1 - Math.max(x.t0, m.t)); if (roll <= 0) { captor = x; break; } }
+      captor.gain.push(m.it);
     }
-    // Boss: the killer gets the bag if it extracts; otherwise the bag returns to the pool untaxed.
     if (boss.kind && boss.killer) { d.bossKills++; tot.bossKills++; }
-    if (boss.bag.length) {
-      if (boss.killer && boss.killer.exit === "extract") { boss.killer.gain.push(...boss.bag); tot.bossBagOut += boss.bag.length; }
-      else for (const it of boss.bag) enterPool(it, false, false);
-    }
-    // Bodies (A6): the PvP killer, another human, taggers, else expiry → treasury (or the wipe → pool).
+    // Bodies (A6): the PvP killer, another human, taggers, else expiry (destroyed) or the wipe (destroyed).
     const taggers = ents.filter((e) => e.kind === "tag" && e.exit === "extract");
     for (const e of ents) {
       if (e.exit !== "dead") continue;
       const items = [];
-      for (const it of [...e.lo, ...e.gain]) {
-        if (!it.bound && chance(BREAK)) enterPool(it, true, true);
+      for (const it of e.lo) {
+        if (chance(BREAK)) destroy(it, "break", d, e);
         else items.push(it);
       }
       e.lo = []; e.gain = [];
-      const tag = { lvl: e.p.lvl };
       let looter = null, killerLoot = false;
       if (e.winner && e.winner.exit === "extract" && chance(PVP.LOOT_IF_EXTRACT)) { looter = e.winner; killerLoot = true; }
       else if (chance(CORPSE_LOOT)) {
@@ -730,28 +722,32 @@ function run(name) {
       if (!looter) { const tg = taggers.filter((x) => x.t1 > e.t1 && x.t0 < e.t1 + CORPSE_MIN); if (tg.length && chance(0.6)) looter = pick(tg); }
       if (looter) {
         tot.corpseLooted++;
-        looter.tags.push({ lvl: tag.lvl, full: killerLoot });
-        looter.gain.push(...items);
-      } else if (expiryOn && e.t1 + CORPSE_MIN <= CYCLE_MIN) {
+        looter.tags.push({ lvl: e.p.lvl, full: killerLoot });
+        looter.gain.push(...items.map((it) => Object.assign(it, { looted: true })));
+      } else if (expiryOn && e.t1 + CORPSE_MIN <= WIPE_MIN) {
         tot.corpseExpired++;
-        for (const it of items) toTreasury(it);
+        for (const it of items) destroy(it, "expire", d, e);
       } else {
         tot.corpseLeft++;
-        for (const it of items) enterPool(it, false, true);
+        for (const it of items) destroy(it, "wipe", d, e);
       }
       if (e.killedBy === "human") { d.pvpDeaths++; tot.deaths.pvp++; } else { d.npcDeaths++; tot.deaths.npc++; }
     }
     // Outcomes per entry.
     for (const e of ents) {
       const p = e.p;
-      // Ranked PvP (D24 review): victims level ≥ 5, account ≥ 72 h; paid ≤ PVP_DAILY_MAX a day.
       const ranked = e.kills.filter((k) => k.lvl >= XP.PVP_VICTIM_MIN_LEVEL && k.ageDays * 86_400_000 >= XP.PVP_VICTIM_MIN_AGE_MS).length;
       const paidPvp = Math.max(0, Math.min(ranked, XP.PVP_DAILY_MAX - p.dayPvp));
       p.dayPvp += paidPvp;
       p.weekKills += ranked;
       const exitType = e.exit;
       const onMapMs = (e.t1 - e.t0) * MIN;
-      const freeKit = e.lo.length === 0 || e.kit === "free";
+      tot.onMapH += onMapMs / 3_600_000; d.onMapH += onMapMs / 3_600_000;
+      if (e.s >= STAKE.TRADABLE_MIN) {
+        d.onMapHstaked += onMapMs / 3_600_000; d.stakedEntries++; d.stakedKitRv += e.stake;
+        if (exitType !== "extract") d.stakedDeaths++;
+      }
+      const freeKit = e.kit === "free";
       const junkPaid = exitType === "extract" ? e.junk * (freeKit ? FREE_KIT_AUTOSELL : 1) : 0;
       const tagCr = exitType === "extract" ? e.tags.reduce((a, tg) => a + dogTagCr(tg.lvl) * (tg.full ? 1 : DOG_TAG.NON_KILLER_MULT), 0) : 0;
       const xp = e.kind === "afk" ? { total: 0, grind: 0 } : xpForExit({
@@ -771,51 +767,75 @@ function run(name) {
       if (exitType === "extract") {
         d.extracts++;
         const cr = Math.round((junkPaid + tagCr) * autosellMult);
-        p.cr += cr; d.junkCr += cr; d.tagCr += Math.round(tagCr * autosellMult);
-        if (e.kind === "farm" || e.kind === "cheap" || e.kind === "kit") { d.altCr += cr; d.altRaids++; }
+        p.cr += cr; d.junkCr += cr; d.tagCr += Math.round(tagCr * autosellMult); d.junkOut += junkPaid;
+        if (e.kind === "farm" || e.kind === "cheap") { d.altCr += cr; d.altRaids++; }
         if (e.kind === "tag") tagTourAll.push(Math.round(tagCr));
         p.cons += Math.max(0, e.consOut - e.fights * PVP.FIGHT_CONS_CR);
         d.foundExt += e.consFound;
         for (const it of e.lo) {
-          if (it.k === "a") it.dur -= 10 + rnd() * 35; else if (it.k === "w") it.dur -= 2 + rnd() * 4; else it.dur -= 1 + rnd() * 3;
+          const cat = catOf(it);
+          if (cat === "armor") it.dur -= 10 + rnd() * 35;
+          else if (cat === "weapon" && e.fired) it.dur -= ITEM_SINKS.WEAPON_WEAR_PER_RAID * 100;
           if (it.lock > 0) it.lock--;
-          if (it.dur <= 0) tot.destroyed++; else p.items.push(it);
+          if (it.dur <= 0) { destroy(it, cat === "armor" ? "armor_zero" : "wear_zero", d, e); continue; }
+          // A worn-down weapon or armor, repaired for CR (it becomes bound; Worn finds never).
+          if ((cat === "weapon" || cat === "armor") && !it.worn && it.dur < REPAIR_BELOW && chance(REPAIR_P)) {
+            const qq = repairQuote(it.def, it.r, it.dur, it.max);
+            if (qq && p.cr >= qq.cr + KIT_CR.starter) {
+              p.cr -= qq.cr; d.repairCr += qq.cr; tot.repairs++;
+              it.dur = it.max = qq.maxAfter; it.bound = true;
+            }
+          }
+          p.items.push(it);
         }
-        // D21: a pool unique (allocated in this cycle) extracted by a risk-free entry arrives bound.
-        const riskFree = e.risk === 0;
-        for (const it of e.gain) { if (riskFree && it.allocG === g) it.bound = true; p.items.push(it); if (e.kind && !it.bound) d.altTradable++; }
+        // Finds: budget mints by the extractor's stake class; the daily soft cap; Worn field finds.
+        for (const it of e.gain) {
+          if (it.src === "mint" || it.src === "bag") {
+            d.M += rvOf(it); tot.mintedRv += rvOf(it); tot.captured++;
+            if (mintClassFor(e.s) === "worn") { it.bound = true; it.worn = true; tot.capturedWorn++; }
+            else {
+              p.dayFinds++;
+              if (p.dayFinds > BUDGET.DAILY_TRADABLE_SOFT_CAP) { it.bound = true; tot.softCapped++; }
+              else d.Mtradable += rvOf(it);
+            }
+            delete it.src;
+          }
+          p.items.push(it);
+          if (e.kind && !it.bound) d.altTradable++;
+        }
+        for (const [t, n] of Object.entries(e.byTier)) {
+          const ff = fieldFinds(Number(t), n);
+          tot.field += ff.length;
+          p.items.push(...ff);
+        }
       } else if (exitType === "mia") {
         tot.mia++; d.mia++;
-        for (const it of [...e.lo, ...e.gain]) enterPool(it, false, true);
+        for (const it of [...e.lo, ...e.gain]) if (!it.src) destroy(it, "mia", d, e);
         if (e.kind === "afk") d.botXp.push(0);
       }
-      if (e.kind === "farm" || e.kind === "cheap" || e.kind === "kit") d.altEntries++;
+      if (e.kind === "farm" || e.kind === "cheap") d.altEntries++;
     }
     return carryOut;
   }
 
-  const entryKitCount = { pistol: 0 };
   for (let day = 0; day < DAYS; day++) {
-    treasury.revenueToday = 0;
-    const kitSold0 = treasury.kitsSold, kitRev0 = treasury.kitRev;
     const arrivals = arrivalsOf(day, scale, sc.crashDay);
     for (let i = 0; i < arrivals; i++) players.push(newPlayer(day));
     if (sc.alts && day === sc.alts.day) for (let i = 0; i < sc.alts.n; i++) players.push(newPlayer(day, sc.alts.kind));
     if (sc.bots && day === 0) {
-      // afkbot / tagtour: accounts sized so their entries are `share` of all entries (≈ 1.3 entries per human session).
       const n = Math.round((sc.bots.share / (1 - sc.bots.share)) * meanDau(scale) * 2.2 * 1.3 / 4);
       for (let i = 0; i < n; i++) players.push(newPlayer(day, sc.bots.kind));
     }
     const crashMul = sc.crashDay !== undefined && day >= sc.crashDay ? 0.6 : 1;
     const active = players.filter((p) => day - p.joined < p.life * crashMul);
     const activeSet = new Set(active);
+    // A player who stops dumps spare tradable gear on the market (35 % of those who can sell).
     for (const p of prevActive) if (!activeSet.has(p) && !p.kind && p.lvl >= MARKET.SELL_UNLOCK_LEVEL && chance(0.35)) {
-      const keep = []; for (const it of p.items) { if (it.lock > 0 || it.bound) keep.push(it); else overhang.push({ it, s: p }); } p.items = keep;
+      const keep = []; for (const it of p.items) { if (it.lock > 0 || it.bound || it.dur < ITEM_SINKS.LIST_MIN_DUR * 100) keep.push(it); else overhang.push({ it, s: p }); } p.items = keep;
     }
     prevActive = activeSet;
     const humansActive = active.filter((p) => !p.kind);
     const dau = humansActive.length;
-    // Sessions (first entries) → cycles by the hour profile; one session per player per cycle.
     const byCycle = Array.from({ length: CYCLES_PER_DAY }, () => []);
     for (const p of active) {
       const n = poisson(p.rate);
@@ -829,9 +849,11 @@ function run(name) {
       }
     }
     const d = {
-      entries: 0, joins: 0, worldFull: 0, junkCr: 0, tagCr: 0, consBought: 0, listFees: 0, found: 0, used: 0, extracts: 0, released: 0, returned: 0, placed: 0, captured: 0,
-      bossKills: 0, bossEvents: 0, attempts: 0, geared: 0, altCr: 0, altRaids: 0, altEntries: 0, altReleased: 0, altUniques: 0, altTradable: 0, pvpDeaths: 0, npcDeaths: 0, mia: 0,
-      fights: 0, npcKills: 0, crKitBought: 0, foundExt: 0, freeKitRaids: 0, p2p: 0, botXp: [], kits: 0,
+      entries: 0, joins: 0, worldFull: 0, junkCr: 0, junkOut: 0, tagCr: 0, consBought: 0, repairCr: 0, cosmeticCr: 0, found: 0, used: 0, extracts: 0,
+      credits: 0, minted: 0, M: 0, Mtradable: 0, D: 0, Dn: 0, onMapH: 0, storeCents: 0, storeKits: 0,
+      Dstaked: 0, onMapHstaked: 0, stakedEntries: 0, creditS: 0, placedRv: 0, stakedDeaths: 0, stakedKitRv: 0,
+      bossKills: 0, bossEvents: 0, attempts: 0, geared: 0, altCr: 0, altRaids: 0, altEntries: 0, altTradable: 0, pvpDeaths: 0, npcDeaths: 0, mia: 0,
+      fights: 0, npcKills: 0, foundExt: 0, freeKitRaids: 0, p2p: 0, p2pCents: 0, botXp: [],
     };
     let carry = [];
     for (let c = 0; c < CYCLES_PER_DAY; c++) {
@@ -839,8 +861,13 @@ function run(name) {
       carry = runCycle(day, c, sessions, d);
     }
     tot.gaveUp += carry.length;
-    // Daily XP (alts / bots) and week boundaries.
-    const altXp = active.filter((p) => (p.kind === "farm" || p.kind === "cheap" || p.kind === "kit") && p.lastRaid === day).map((p) => p.dayXp);
+    // CR cosmetics (the CR sink in place of the gear traders).
+    for (const p of humansActive) {
+      if (p.lastRaid !== day || !COSMETICS_CR.length || !chance(COSMETIC_P)) continue;
+      const price = pick(COSMETICS_CR);
+      if (p.cr >= price + COSMETIC_RESERVE) { p.cr -= price; d.cosmeticCr += price; tot.cosmetics++; }
+    }
+    const altXp = active.filter((p) => (p.kind === "farm" || p.kind === "cheap") && p.lastRaid === day).map((p) => p.dayXp);
     const botXp = active.filter((p) => p.kind === "afk" && p.lastRaid === day).map((p) => p.dayXp);
     const humanXp = humansActive.filter((p) => p.lastRaid === day).map((p) => p.dayXp);
     if (day % 7 === 6) {
@@ -848,129 +875,107 @@ function run(name) {
       const all = players.filter((p) => p.weekKills > 0 || p.weekNpc > 0);
       weekly.push({
         week: (day + 1) / 7, topKills: pctl(all.map((p) => p.weekKills), 0.999), topNpc: pctl(all.map((p) => p.weekNpc), 0.999),
-        top10Kills: [...all].sort((a, b) => b.weekKills - a.weekKills).slice(0, 10).map((p) => `${p.kind ?? p.type}:${p.weekKills}`).join(" "),
-        top10Npc: [...all].sort((a, b) => b.weekNpc - a.weekNpc).slice(0, 10).map((p) => `${p.kind ?? p.type}:${p.weekNpc}`).join(" "),
         topLevel: [...players].sort((a, b) => b.xp - a.xp).slice(0, 10).map((p) => `${p.kind ?? p.type}:L${p.lvl}`).join(" "),
         humansL5: hs.filter((p) => p.lvl >= 5).length,
       });
       for (const p of players) { p.weekKills = 0; p.weekNpc = 0; p.weekXp = 0; }
     }
 
-    // Market (opens day 3), an order book (v5 model, unchanged): treasury lots (tax + A6 expiry) ask max(ref, ref × idx).
+    // P2P market in SPOILS (USD cents): spare tradable gear at RV × durability × the price index; spenders buy upgrades.
     const tradable = active.reduce((a, p) => a + (p.kind ? 0 : p.items.filter((i) => !i.bound).length), 0);
     const perActive = tradable / Math.max(1, dau);
     const priceIdx = Math.pow(2 / Math.max(0.3, perActive), 0.8);
-    let trades = 0, primary = 0;
+    let trades = 0;
     if (day >= 3) {
       if (startIdx === null) startIdx = priceIdx;
       const book = [];
-      for (const it of treasury.items) book.push({ it, s: null, price: Math.round(refPrice(it) * Math.max(1, priceIdx)) });
       for (const o of overhang) book.push({ it: o.it, s: o.s, dump: true, price: Math.max(1, Math.round(refPrice(o.it) * priceIdx * 0.9)) });
       for (const sl of active) {
         if (sl.kind || sl.lvl < MARKET.SELL_UNLOCK_LEVEL) continue;
-        for (const k of ["w", "a", "b"]) {
-          const mine = sl.items.filter((i) => i.k === k).sort((x, y) => y.r - x.r || y.dur - x.dur);
+        for (const k of ["weapon", "armor", "backpack"]) {
+          const mine = sl.items.filter((i) => catOf(i) === k).sort((x, y) => rvOf(y) * y.dur - rvOf(x) * x.dur);
           for (const it of mine.slice(1)) {
-            if (it.bound || it.lock > 0 || !chance(MARKET_LIST_P)) continue;
+            if (it.bound || it.lock > 0 || it.dur < ITEM_SINKS.LIST_MIN_DUR * 100 || !chance(MARKET_LIST_P)) continue;
             book.push({ it, s: sl, price: Math.max(1, Math.round(refPrice(it) * priceIdx * (0.9 + 0.2 * rnd()))) });
           }
         }
       }
       book.sort((x, y) => x.price - y.price);
-      for (const b of shuffle(active.filter((p) => !p.kind && p.sol > 0))) {
+      for (const b of shuffle(active.filter((p) => !p.kind && p.money > 0))) {
         if (!chance(MARKET_BUY_P)) continue;
-        const bestR = (k) => b.items.reduce((m, i) => (i.k === k && i.r > m ? i.r : m), -1);
-        const l = book.find((x) => !x.sold && x.s !== b && x.it.r > bestR(x.it.k) && x.price <= b.sol);
+        const bestRv = (k) => b.items.reduce((m, i) => (catOf(i) === k ? Math.max(m, rvOf(i)) : m), -1);
+        const l = book.find((x) => !x.sold && x.s !== b && rvOf(x.it) > bestRv(catOf(x.it)) && x.price <= b.money);
         if (!l) continue;
-        if (l.s && !l.dump) {
-          const cr = MARKET.LISTING_FEE_CR[Math.min(3, l.it.r)];
-          if (l.s.cr < cr) continue;
-          l.s.cr -= cr; d.listFees += cr;
-        }
         l.sold = true;
-        b.sol -= l.price;
-        if (l.s) {
-          const fee = Math.ceil(l.price * MARKET.FEE_BPS / 10_000);
-          l.s.sol += l.price - fee;
-          l.s.solEarned = (l.s.solEarned ?? 0) + l.price - fee;
-          treasury.revenueToday += fee; treasury.feeRev += fee; d.p2p++;
-          if (!l.dump) l.s.items.splice(l.s.items.indexOf(l.it), 1);
-        } else {
-          treasury.revenueToday += l.price;
-          if (l.it.src === "expire") { treasury.expRev += l.price; treasury.expSold++; } else { treasury.taxRev += l.price; treasury.taxSold++; }
-        }
+        b.money -= l.price;
+        const fee = Math.ceil(l.price * MARKET.FEE_BPS / 10_000);
+        l.s.money += l.price - fee;
+        l.s.earned = (l.s.earned ?? 0) + l.price - fee;
+        d.p2p++; d.p2pCents += l.price; d.p2pFee = (d.p2pFee ?? 0) + fee;
+        if (!l.dump) l.s.items.splice(l.s.items.indexOf(l.it), 1);
         b.items.push(l.it); trades++;
       }
       const soldSet = new Set(book.filter((x) => x.sold).map((x) => x.it));
-      treasury.items = treasury.items.filter((it) => !soldSet.has(it));
       overhang = overhang.filter((o) => !soldSet.has(o.it));
-      if (OPTS.primary && day >= Number(arg("prim-day", 14)) && perActive < (arg("prim-target") !== undefined ? 99 : 2.5)) {
-        const rich = active.filter((p) => !p.kind && p.sol > 500);
-        const T = arg("prim-target"); const n = T !== undefined ? Math.min(rich.length, Math.max(0, Math.round((Number(T) * dau - tradable) / 7)), Math.round(dau * 0.15)) : Math.min(rich.length, Math.round(dau * PRIMARY_SHARE));
-        for (let i = 0; i < n; i++) {
-          const b = pick(rich); const it = primaryItem(); const price = Math.round(refPrice(it) * (flag("prim-fixed") ? Number(arg("prim-mult", 1)) : Math.max(1, priceIdx)));
-          if (b.sol < price) continue;
-          b.sol -= price; b.items.push(it); treasury.revenueToday += price; treasury.primRev += price; primary++;
-        }
-        treasury.primarySold += primary;
-      }
     }
-    treasury.revenue += treasury.revenueToday;
-    const vets = active.filter((p) => !p.kind && day - p.joined >= 7 && day - p.lastRaid <= 7 && p.lastGeared !== undefined && day - p.lastGeared <= 7).map((p) => p.cr);
+    // The daily regulators: autosell on the veterans' median CR; mint_mult on the 7-day M / D.
+    const vets = active.filter((p) => !p.kind && day - p.joined >= 7 && day - p.lastRaid <= 7).map((p) => p.cr);
     const vetMed = med(vets);
     if (OPTS.regulator) autosellMult = nextAutosellMult(autosellMult, vetMed, vets.length);
-    poolEmptyStreak = pool.length === 0 ? poolEmptyStreak + 1 : 0;
-    poolEmptyMaxStreak = Math.max(poolEmptyMaxStreak, poolEmptyStreak);
+    mdDays.push({ M: d.M, D: d.D, Dn: d.Dn });
+    const win = mdDays.slice(-REGULATOR.WINDOW_DAYS);
+    const wM = win.reduce((a, x) => a + x.M, 0), wD = win.reduce((a, x) => a + x.D, 0), wDn = win.reduce((a, x) => a + x.Dn, 0);
+    const mdWin = wD > 0 ? wM / wD : null;
+    const multUsed = mintMult;
+    if (OPTS.regulator && o.regulator !== false) mintMult = regulatorStep(mintMult, wM, wD, wDn);
     const crs = humansActive.map((p) => p.cr);
     const deaths = d.pvpDeaths + d.npcDeaths;
-    const sink = d.consBought + d.listFees + d.crKitBought;
+    const sink = d.consBought + d.repairCr + d.cosmeticCr;
     rows.push({
       day, dau, entries: d.entries, joins: d.joins, worldFull: +(d.worldFull / Math.max(1, d.joins)).toFixed(3), mia: +(d.mia / Math.max(1, d.entries)).toFixed(3),
       geared: +(d.geared / Math.max(1, d.entries)).toFixed(2), ext: +(d.extracts / Math.max(1, d.entries)).toFixed(2),
       itemsPerActive: +perActive.toFixed(2), priceIdx: +priceIdx.toFixed(2), priceVsStart: startIdx ? +(priceIdx / startIdx).toFixed(2) : null,
-      revenue: treasury.revenueToday, trades, p2p: d.p2p, primary, pool: pool.length, poolTop: pool.filter((i) => tierScore(i) === 2).length,
-      released: d.released, returned: d.returned, placed: d.placed, captured: d.captured, bossEvents: d.bossEvents, bossKills: d.bossKills, attempts: d.attempts,
+      trades, p2p: d.p2p, p2pCents: d.p2pCents, p2pFee: d.p2pFee ?? 0, storeCents: d.storeCents, storeKits: d.storeKits,
+      credits: d.credits, minted: d.minted, M: Math.round(d.M), D: Math.round(d.D), Dn: d.Dn, mdDay: d.D > 0 ? +(d.M / d.D).toFixed(3) : null,
+      md7: mdWin === null ? null : +mdWin.toFixed(3), mintMult: multUsed, onMapH: +d.onMapH.toFixed(1),
+      onMapHstaked: +d.onMapHstaked.toFixed(2), Dstaked: Math.round(d.Dstaked), stakedEntries: d.stakedEntries, creditS: d.credits ? +(d.creditS / d.credits).toFixed(3) : 0,
+      placedRv: Math.round(d.placedRv), stakedDeaths: d.stakedDeaths, stakedKitRv: Math.round(d.stakedKitRv),
+      md28: (() => { const w = mdDays.slice(-28); const D = w.reduce((a, x) => a + x.D, 0); return D > 0 ? +(w.reduce((a, x) => a + x.M, 0) / D).toFixed(3) : null; })(),
+      bossEvents: d.bossEvents, bossKills: d.bossKills, attempts: d.attempts,
       crMed: Math.round(med(crs)), crP99: Math.round(pctl(crs, 0.99)), vetMed: Math.round(vetMed), mult: +autosellMult.toFixed(2),
-      faucet: d.junkCr, tags: d.tagCr, sink, faucetSink: +(d.junkCr / Math.max(1, sink)).toFixed(2),
+      faucet: d.junkCr, tags: d.tagCr, junkOut: Math.round(d.junkOut), Mtradable: Math.round(d.Mtradable), sink, faucetSink: +(d.junkCr / Math.max(1, sink)).toFixed(2),
       consFound: Math.round(d.found), consUsed: Math.round(d.used), foundUsed: +(d.found / Math.max(1, d.used)).toFixed(2), consBought: d.consBought,
+      repairCr: d.repairCr, cosmeticCr: d.cosmeticCr,
       foundUsedExt: +(d.foundExt / Math.max(1, d.used)).toFixed(2), freeKitShare: +(d.freeKitRaids / Math.max(1, d.entries)).toFixed(2),
       pvpDeaths: d.pvpDeaths, npcDeaths: d.npcDeaths, pvpShare: +(d.pvpDeaths / Math.max(1, deaths)).toFixed(2), fights: d.fights, npcKills: d.npcKills,
-      crKitBought: d.crKitBought, altCr: d.altCr, altEntries: d.altEntries, altCrPerEntry: d.altRaids ? Math.round(d.altCr / d.altRaids) : 0, altReleased: d.altReleased,
-      altUniques: d.altUniques, altTradable: d.altTradable, altXpMed: med(altXp), altXpMax: pctl(altXp, 1), botXpMax: pctl(botXp, 1), humanXpMed: med(humanXp),
-      treasuryItems: treasury.items.length, expIn: treasury.expIn,
-      kits: treasury.kitsSold - kitSold0, kitRev: treasury.kitRev - kitRev0, pistolShare: +(entryKitCount.pistol / Math.max(1, d.entries)).toFixed(2),
-      altSolSpent: active.filter((p) => p.kind === "kit").reduce((a, p) => a + (p.sol0 - p.sol), 0),
-      altItemValue: active.filter((p) => p.kind === "kit").reduce((a, p) => a + p.items.filter((i) => !i.bound).reduce((b, i) => b + refPrice(i), 0), 0),
+      altCr: d.altCr, altEntries: d.altEntries, altCrPerEntry: d.altRaids ? Math.round(d.altCr / d.altRaids) : 0, altTradable: d.altTradable,
+      altXpMed: med(altXp), altXpMax: pctl(altXp, 1), botXpMax: pctl(botXp, 1), humanXpMed: med(humanXp),
     });
-    entryKitCount.pistol = 0;
   }
-  const solNow = players.reduce((a, p) => a + p.sol, 0) + treasury.revenue;
-  if (arg("dump-players")) writeFileSync(arg("dump-players"), JSON.stringify(players.filter((p) => !p.kind).map((p) => ({ type: p.type, sol0: p.sol0, sol: p.sol, entries: p.entries, lvl: p.lvl, items: p.items.filter((i) => !i.bound).map((i) => refPrice(i)), life: p.life, earned: p.solEarned ?? 0 }))));
+  // Money is only moved, never paid out: Σ players + the store's takings + the market fees = what players started with.
+  const moneyNow = players.reduce((a, p) => a + p.money, 0) + store.cents + rows.reduce((a, x) => a + x.p2pFee, 0);
+  if (arg("dump-players")) writeFileSync(arg("dump-players"), JSON.stringify(players.filter((p) => !p.kind).map((p) => ({ type: p.type, money: p.money, entries: p.entries, lvl: p.lvl, items: p.items.filter((i) => !i.bound).map((i) => refPrice(i)), life: p.life, earned: p.earned ?? 0 }))));
   const humansAll = players.filter((p) => !p.kind);
   return {
-    name, scale: +scale.toFixed(3), rows, tot, weekly,
-    treasury: { revenue: treasury.revenue, feeRev: treasury.feeRev, primRev: treasury.primRev, taxRev: treasury.taxRev, expRev: treasury.expRev, kitRev: treasury.kitRev, kitsSold: treasury.kitsSold, primarySold: treasury.primarySold, taxSold: treasury.taxSold, expSold: treasury.expSold, expIn: treasury.expIn, expInTop: treasury.expInTop },
-    solConserved: solNow === solStart, poolEmptyMaxStreak,
-    kpi: kpis(rows, entryLog, peakHumans, allHumans, humansAll, players, tot, treasury, tagTourAll),
+    name, seed: SEED, scale: +scale.toFixed(3), rows, tot, weekly, store,
+    moneyConserved: moneyNow === moneyStart,
+    kpi: kpis(rows, entryLog, peakHumans, allHumans, humansAll, players, tot, store, tagTourAll),
   };
 }
 
-/** The §8.5 numbers of one run. */
-function kpis(rows, log, peakHumans, allHumans, humans, players, tot, treasury, tagTour) {
+/** The KPIs of one run (from day 14 unless noted): the regulator, income per player-hour against §10.13, CR, levels. */
+function kpis(rows, log, peakHumans, allHumans, humans, players, tot, store, tagTour) {
   const from14 = rows.filter((x) => x.day >= 14);
   const m = (f, rs = from14) => +mean(rs.map(f)).toFixed(3);
+  const sum = (f, rs = from14) => rs.reduce((a, x) => a + f(x), 0);
   const cr = (filter) => { const xs = log.filter(filter).map((x) => x[1]); return { n: xs.length, mean: Math.round(mean(xs)), median: med(xs) }; };
   const ord = (x) => !["farm", "cheap", "afk", "tag"].includes(x[3]);
   const early = cr((x) => ord(x) && x[0] < 5);
   const late = cr((x) => ord(x) && x[0] >= 25);
-  const earlyGeared = cr((x) => ord(x) && x[0] < 5 && x[2] !== "free");
-  const lateGeared = cr((x) => ord(x) && x[0] >= 25 && x[2] !== "free");
-  const curve = Object.fromEntries([0, 5, 10, 15, 20, 25, 30].map((b) => [b, Math.round(mean(log.filter((x) => ord(x) && x[0] === b).map((x) => x[1])))]));
+  const curve = Object.fromEntries([0, 5, 10, 15, 20, 25, 30, 35, 40].map((b) => [b, Math.round(mean(log.filter((x) => ord(x) && x[0] === b).map((x) => x[1])))]));
   const xpPerEntry = Math.round(mean(log.filter(ord).map((x) => x[7])));
-  const tagFree = log.filter((x) => x[2] === "free" && x[0] >= 25 && ord(x) && x[4]).map((x) => x[5]);
   const l5 = humans.filter((p) => p.l5At > 0).map((p) => p.l5At);
   const l10 = humans.filter((p) => p.l10At > 0).map((p) => p.l10At);
-  // Kaplan–Meier median: a player who never reached the level is censored at their entry count.
   const km = (key) => {
     const obs = humans.filter((p) => p.entries > 0).map((p) => (p[key] > 0 ? [p[key], 1] : [p.entries, 0])).sort((a, b) => a[0] - b[0]);
     let atRisk = obs.length, S = 1;
@@ -983,28 +988,79 @@ function kpis(rows, log, peakHumans, allHumans, humans, players, tot, treasury, 
     }
     return null;
   };
-  const byType = {};
-  for (const t of ["rat", "poi", "boss", "full"]) { const xs = log.filter((x) => x[3] === t).map((x) => x[7]); byType[t] = Math.round(mean(xs)); }
   const lv = {};
   for (const p of humans) { const b = p.lvl >= 15 ? "15+" : p.lvl >= 10 ? "10-14" : p.lvl >= 5 ? "5-9" : "1-4"; lv[b] = (lv[b] ?? 0) + 1; }
+  // The regulator: M / D over days 14+, the 7-day window series, where mint_mult sat.
+  const M = sum((x) => x.M), D = sum((x) => x.D);
+  const md7 = from14.map((x) => x.md7).filter((v) => v !== null);
+  const [lo, hi] = REGULATOR.TARGET;
+  const [mlo, mhi] = REGULATOR.RANGE;
+  // Income per player-hour (§10.13, the Steppe room's tier) against the targets ± INCOME_TARGETS.TOLERANCE.
+  const H = sum((x) => x.onMapH);
+  const T = INCOME_TARGETS.PER_HOUR[TIER];
+  const tol = INCOME_TARGETS.TOLERANCE;
+  const perH = {
+    tradableOutUsd: +((sum((x) => x.Mtradable) / 100) / Math.max(1e-9, H)).toFixed(2),
+    kitLossUsd: +((D / 100) / Math.max(1e-9, H)).toFixed(2),
+    junkOutCr: Math.round(sum((x) => x.junkOut) / Math.max(1e-9, H)),
+    target: { tradableOutUsd: T.tradableOutUsd, kitLossUsd: T.kitLossUsd, junkOut: T.junkOut, tolerance: tol },
+  };
+  perH.tradableOutOk = perH.tradableOutUsd >= T.tradableOutUsd[0] * (1 - tol) && perH.tradableOutUsd <= T.tradableOutUsd[1] * (1 + tol);
+  perH.kitLossOk = perH.kitLossUsd >= T.kitLossUsd * (1 - tol) && perH.kitLossUsd <= T.kitLossUsd * (1 + tol);
+  // §10.13 is written for a player who carries the tier's kit (kit at risk $5 on T2): per hour of STAKED entries
+  // (s ≥ STAKE.TRADABLE_MIN) — tradable out is theirs alone (a stakeless finder's find is Worn), kit loss is the
+  // tradable RV their own kits lost. `share` = their part of all player-hours; `creditS` = mean s of the credited
+  // arrivals (§10.5 assumes 0.6 on T2).
+  const Hs = sum((x) => x.onMapHstaked);
+  const ok = (v, lo, hi) => v >= lo * (1 - tol) && v <= hi * (1 + tol);
+  perH.staked = {
+    share: +(Hs / Math.max(1e-9, H)).toFixed(3),
+    tradableOutUsd: +((sum((x) => x.Mtradable) / 100) / Math.max(1e-9, Hs)).toFixed(2),
+    kitLossUsd: +((sum((x) => x.Dstaked) / 100) / Math.max(1e-9, Hs)).toFixed(2),
+  };
+  perH.staked.tradableOutOk = ok(perH.staked.tradableOutUsd, T.tradableOutUsd[0], T.tradableOutUsd[1]);
+  perH.staked.kitLossOk = ok(perH.staked.kitLossUsd, T.kitLossUsd, T.kitLossUsd);
+  perH.creditS = +m((x) => x.creditS).toFixed(3);
+  // §10.13's own chain, factor by factor (the calibration WP-18 owns): found tradable RV per player-hour (the
+  // budget's placements; target T.tradableUsd), the share of it carried out (target: the extract chance solo–squad),
+  // and for staked entries the kit at risk, deaths per hour and how much of a dead kit is destroyed (kit loss =
+  // deaths/h × kit × destroyed share; target T.kitLossUsd from kit T.kitUsd).
+  const se = sum((x) => x.stakedEntries), sd = sum((x) => x.stakedDeaths);
+  const kitUsd = se ? sum((x) => x.stakedKitRv) / se / 100 : 0;
+  perH.chain = {
+    foundUsd: +((sum((x) => x.placedRv) / 100) / Math.max(1e-9, H)).toFixed(2), foundTarget: T.tradableUsd,
+    capture: tot.minted ? +(tot.captured / tot.minted).toFixed(3) : 0, extractTarget: T.extract,
+    stakedEntriesPerH: +(se / Math.max(1e-9, Hs)).toFixed(2), stakedMinPerEntry: +((60 * Hs) / Math.max(1, se)).toFixed(1),
+    stakedDeathShare: +(sd / Math.max(1, se)).toFixed(3), stakedDeathsPerH: +(sd / Math.max(1e-9, Hs)).toFixed(2),
+    kitUsd: +kitUsd.toFixed(2), kitTarget: T.kitUsd,
+    destroyedPerDeath: +((sum((x) => x.Dstaked) / 100) / Math.max(1, sd) / Math.max(1e-9, kitUsd)).toFixed(3),
+  };
   return {
-    crEarly: early, crLate: late, crEarlyGeared: earlyGeared, crLateGeared: lateGeared, lateShare: early.mean ? +(late.mean / early.mean).toFixed(3) : 0, curve,
-    faucetSink14: m((x) => x.faucetSink), itemsPerActive14: m((x) => x.itemsPerActive), itemsPerActiveEnd: rows.at(-1)?.itemsPerActive,
-    poolMin: Math.min(...rows.map((x) => x.pool)), poolEnd: rows.at(-1)?.pool, poolMax: Math.max(...rows.map((x) => x.pool)), poolTopMin: Math.min(...rows.map((x) => x.poolTop)), poolTopEnd: rows.at(-1)?.poolTop,
-    releaseViolations: tot.releaseViolations, dailyViolations: tot.dailyViolations,
-    tagFreeLateMedian: med(tagFree), tagFreeLateN: tagFree.length, tagTourMedian: med(tagTour), tagTourMean: Math.round(mean(tagTour)), tagTourN: tagTour.length,
+    regulator: {
+      md: D > 0 ? +(M / D).toFixed(3) : null, mdTarget: REGULATOR.TARGET,
+      md7Median: md7.length ? +med(md7).toFixed(3) : null, md7InBand: md7.length ? +(md7.filter((v) => v >= lo && v <= hi).length / md7.length).toFixed(2) : null,
+      // The same band on a 28-day window (days 28+): the regulator's 7-day window is noisy at this population.
+      md28InBand: (() => { const xs = rows.filter((x) => x.day >= 28 && x.md28 !== null).map((x) => x.md28); return xs.length ? +(xs.filter((v) => v >= lo && v <= hi).length / xs.length).toFixed(2) : null; })(),
+      multEnd: rows.at(-1)?.mintMult, multMean: m((x) => x.mintMult), daysAtCeiling: from14.filter((x) => x.mintMult >= mhi).length, daysAtFloor: from14.filter((x) => x.mintMult <= mlo).length,
+    },
+    perHour: perH,
+    mint: {
+      creditsPerDay: Math.round(m((x) => x.credits)), mintedPerDay: Math.round(m((x) => x.minted)), capture: tot.minted ? +(tot.captured / tot.minted).toFixed(3) : 0,
+      wornShare: tot.captured ? +(tot.capturedWorn / tot.captured).toFixed(3) : 0, softCapped: tot.softCapped, fieldPerDay: +(tot.field / DAYS).toFixed(1),
+      bossBagOut: tot.bossBagOut, bossBag: tot.bossBag, hardCapRooms: tot.hardCap, destroyedBy: tot.destroyedBy, repairs: tot.repairs, cosmetics: tot.cosmetics,
+    },
+    crEarly: early, crLate: late, lateShare: early.mean ? +(late.mean / early.mean).toFixed(3) : 0, curve,
+    faucetSink14: m((x) => x.faucetSink), itemsPerActive14: m((x) => x.itemsPerActive), itemsPerActiveEnd: rows.at(-1)?.itemsPerActive, priceVsStartEnd: rows.at(-1)?.priceVsStart,
+    tagTourMedian: med(tagTour), tagTourN: tagTour.length,
     altXpMed: med(rows.filter((x) => x.altEntries > 0).map((x) => x.altXpMed)), altXpMax: Math.max(0, ...rows.map((x) => x.altXpMax)), botXpMax: Math.max(0, ...rows.map((x) => x.botXpMax)),
-    humanXpPerPlayDay: med(rows.filter((x) => x.day >= 14).map((x) => x.humanXpMed)),
-    entriesToL5: { median: med(l5), n: l5.length, of: humans.length, km: km("l5At") }, entriesToL10: { median: med(l10), n: l10.length, km: km("l10At") }, levels: lv, xpPerEntry, xpPerEntryByType: byType,
+    altTradablePerDay: +m((x) => x.altTradable).toFixed(2),
+    entriesToL5: { median: med(l5), n: l5.length, of: humans.length, km: km("l5At") }, entriesToL10: { median: med(l10), n: l10.length, km: km("l10At") }, levels: lv, xpPerEntry,
     mia: +(tot.mia / Math.max(1, tot.entries)).toFixed(3), worldFull: +(tot.worldFull / Math.max(1, tot.joins)).toFixed(4), firstFull: tot.firstFull, gaveUp: tot.gaveUp,
     medHumansPeak: med(peakHumans), medHumansAll: med(allHumans), foundUsed14: m((x) => x.foundUsed), pvpShare14: m((x) => x.pvpShare),
     entriesPerDay14: Math.round(m((x) => x.entries)), dau14: Math.round(m((x) => x.dau)),
-    bossKillRate: tot.bossEvents ? +(tot.bossKills / tot.bossEvents).toFixed(3) : 0, attemptsPerEvent: tot.bossEvents ? +(rows.reduce((a, x) => a + x.attempts, 0) / tot.bossEvents).toFixed(2) : 0,
-    expiredPerDay: +(treasury.expIn / DAYS).toFixed(2), expiredTopPerDay: +(treasury.expInTop / DAYS).toFixed(2), expRevPerDay: Math.round(treasury.expRev / DAYS),
-    releasedPerDay: Math.round(tot.released / DAYS), capturedPerDay: Math.round(tot.captured / DAYS), returnedPerDay: Math.round(tot.returned / DAYS),
-    kitsPerDay14: +m((x) => x.kits).toFixed(1), kitsPerDau14: +m((x) => x.kits / Math.max(1, x.dau)).toFixed(3), kitRevShare: +(treasury.kitRev / Math.max(1, treasury.revenue)).toFixed(3),
-    revenuePerDay14: Math.round(m((x) => x.revenue)), pistolEntryShare14: m((x) => x.pistolShare), freeEntryShare14: m((x) => x.freeKitShare), crPerDauDay14: Math.round(m((x) => (x.faucet + x.tags) / Math.max(1, x.dau))),
-    kitfarmEnd: rows.at(-1)?.altSolSpent ? { solSpent: rows.at(-1).altSolSpent, tradableRefValue: rows.at(-1).altItemValue } : null,
+    bossKillRate: tot.bossEvents ? +(tot.bossKills / tot.bossEvents).toFixed(3) : 0,
+    storeCentsPerDay14: Math.round(m((x) => x.storeCents)), storeKits: store.kits, raiderKits: store.raider, p2pCentsPerDay14: Math.round(m((x) => x.p2pCents)),
+    freeEntryShare14: m((x) => x.freeKitShare), crPerDauDay14: Math.round(m((x) => (x.faucet + x.tags) / Math.max(1, x.dau))),
   };
 }
 
@@ -1012,27 +1068,77 @@ function kpis(rows, log, peakHumans, allHumans, humans, players, tot, treasury, 
 const scen = arg("scenario", "all");
 const names = scen === "all" ? Object.keys(SCEN) : scen.split(",");
 for (const n of names) if (!SCEN[n]) throw new Error(`--scenario: unknown ${n} (one of ${Object.keys(SCEN).join("|")}|all)`);
-const results = names.map(run);
-console.log(`data ${DATA} (${files.length} files; PvE buckets ${[...PVE].map(([k, v]) => `${k}:${v.length}`).join(" ")}; lobby records ${LOBBY.length}); K ${RISK_K}; ` +
-  `world calibration ${WCAL.src} (${WCAL.shards} shards): map stock ${MAP_STOCK} CR, place capture ${PLACE_CAPTURE}, corpse loot ${CORPSE_LOOT}, human-min ref ${HUMAN_MIN_REF}, ` +
+// Bench size (HEX_WORLD_PLAN WP-3): a scenario samples whole raid records per strategy:kit, so a thin bench decides
+// the run (a 4 / 3 / 3-seed bench gave base M/D 0.75 with mint_mult on the ceiling, the full one 0.86). The header's
+// bench is the minimum: BENCH_MIN records per PvE strategy:kit bucket, BENCH_MIN_BOSS per boss target and kit,
+// BENCH_MIN_LOBBY multi-human records. --strict-bench turns the warning into an exit code.
+const BENCH_MIN = 15, BENCH_MIN_BOSS = 10, BENCH_MIN_LOBBY = 30;
+const thin = [];
+for (const st of ["rat", "poi", "full"]) for (const k of ["starter", "free", "hunter"]) if ((PVE.get(`${st}:${k}`)?.length ?? 0) < BENCH_MIN) thin.push(`${st}:${k} ${PVE.get(`${st}:${k}`)?.length ?? 0}/${BENCH_MIN}`);
+for (const b of BOSS_KINDS.filter((k) => BOSSES[k].enabled)) for (const k of ["starter", "free", "hunter"]) if ((PVE.get(`boss:${b}:${k}`)?.length ?? 0) < BENCH_MIN_BOSS) thin.push(`boss:${b}:${k} ${PVE.get(`boss:${b}:${k}`)?.length ?? 0}/${BENCH_MIN_BOSS}`);
+if (LOBBY.length < BENCH_MIN_LOBBY) thin.push(`lobby ${LOBBY.length}/${BENCH_MIN_LOBBY}`);
+const BENCH = { ok: thin.length === 0, thin };
+if (!BENCH.ok) {
+  console.warn(`[econ-sim] WARNING: the bench is too thin for M/D or income conclusions (run the header's full bench): ${thin.join(", ")}`);
+  if (flag("strict-bench")) process.exit(2);
+}
+// --noise-floor: next to each regulated run, the same run with mint_mult frozen at that run's mean — the 7-day M/D
+// in-band share a perfectly set multiplier would reach at this population (sampling noise, not the regulator).
+const NOISE = flag("noise-floor");
+const results = [];
+for (const sd of SEEDS) for (const n of names) {
+  const r = run(n, { seed: sd });
+  r.bench = BENCH;
+  if (NOISE) {
+    const f = run(n, { seed: sd, regulator: false, mintMult0: r.kpi.regulator.multMean });
+    r.noiseFloor = { mintMult: r.kpi.regulator.multMean, md: f.kpi.regulator.md, md7InBand: f.kpi.regulator.md7InBand, md28InBand: f.kpi.regulator.md28InBand };
+  }
+  results.push(r);
+}
+console.log(`data ${DATA} (${files.length} files; PvE buckets ${[...PVE].map(([k, v]) => `${k}:${v.length}`).join(" ")}; lobby records ${LOBBY.length}); ` +
+  `world calibration ${WCAL.src} (${WCAL.shards} shards): map stock ${MAP_STOCK} CR, mint capture ${PLACE_CAPTURE}, corpse loot ${CORPSE_LOOT}, human-min ref ${HUMAN_MIN_REF}, ` +
   `boss group mult ${BOSS_MULT} (${WCAL.bossKills ?? "-"} kills / ${WCAL.bossExpected ?? "-"} expected from ${WCAL.bossAttempts ?? "-"} attempts); ` +
+  `Steppe budget BASE ${PARAMS.base} PER_ARRIVAL ${PARAMS.perArrival} CAP ${PARAMS.cap} (T${TIER}), mint_mult start ${MINT_MULT0}, regulator ${OPTS.regulator}; ` +
   `MIA ${MIA_RATE}; expiry ${OPTS.expiry}; xp-aware ${OPTS.xpAware}; peak ×${PEAK} night ×${NIGHT}; capacity ${WORLD.CAPACITY}; ` +
-  `primary ${OPTS.primary}; starter kit ${OPTS.kits ? `${KIT_PRICE} units (${SIM_PER_MINOR}/minor), ≤ ${KIT_DAILY_MAX}/day, buy ${KIT_BUY_P} rebuy ${KIT_REBUY_P}` : "off"}; bound shop ${OPTS.boundShop ? `on (${boundKitCr(1)} / ${boundKitCr(5)} CR)` : "off"}; free-kit autosell ×${FREE_KIT_AUTOSELL}; ` +
-  `regulator ${OPTS.regulator}; PvP ${PVP_SOURCE} ${JSON.stringify(PVP.LAMBDA_FULL_LOBBY)}${SET ? `; --set ${JSON.stringify(SET)}` : ""}`);
+  `spenders ${SPENDER_SHARE} (≤ ${SPEND_MAX}¢), store ${STORE_P} (Raider ${RAIDER_SHARE}), repair ${REPAIR_P}; free-kit autosell ×${FREE_KIT_AUTOSELL}; ` +
+  `PvP ${PVP_SOURCE} ${JSON.stringify(PVP.LAMBDA_FULL_LOBBY)}${SET ? `; --set ${JSON.stringify(SET)}` : ""}`);
 const pickDays = [6, 13, 29, 59, DAYS - 1].filter((x, i, a) => x < DAYS && a.indexOf(x) === i);
 for (const r of results) {
-  console.log(`\n=== ${r.name} (arrival scale ${r.scale}) ===`);
+  console.log(`\n=== ${r.name}, seed ${r.seed} (arrival scale ${r.scale}) ===`);
   console.table(r.rows.filter((x) => pickDays.includes(x.day)).map((x) => ({
-    d: x.day + 1, dau: x.dau, ent: x.entries, full: x.worldFull, mia: x.mia, "it/act": x.itemsPerActive, pIdx: x.priceIdx, rev: x.revenue,
-    pool: x.pool, top: x.poolTop, rel: x.released, "ret/plc/cap": `${x.returned}/${x.placed}/${x.captured}`, boss: `${x.bossKills}/${x.bossEvents}`, crMed: x.crMed, mult: x.mult,
-    "f/s": x.faucetSink, "cons f/u": x.foundUsed, pvp: x.pvpShare, tre: x.treasuryItems, kits: x.kits, ...(x.altEntries ? { "alt CR/e": x.altCrPerEntry, "alt XP": x.altXpMed } : {}),
+    d: x.day + 1, dau: x.dau, ent: x.entries, full: x.worldFull, mia: x.mia, "it/act": x.itemsPerActive, pIdx: x.priceIdx,
+    cred: x.credits, mint: x.minted, "M/D 7d": x.md7, mult: x.mintMult, crMed: x.crMed, aMult: x.mult, "f/s": x.faucetSink, pvp: x.pvpShare,
+    store: x.storeCents, p2p: x.p2pCents, boss: `${x.bossKills}/${x.bossEvents}`, ...(x.altEntries ? { "alt CR/e": x.altCrPerEntry, "alt XP": x.altXpMed } : {}),
   })));
   console.log(`kpi ${JSON.stringify(r.kpi)}`);
-  console.log(`SOL conserved (no game payout) ${r.solConserved}; pool max empty streak ${r.poolEmptyMaxStreak}; treasury ${JSON.stringify(r.treasury)}; totals ${JSON.stringify(r.tot)}`);
+  console.log(`money conserved (the game pays nobody) ${r.moneyConserved}; store ${JSON.stringify(r.store)}; totals ${JSON.stringify(r.tot)}`);
   console.log(`weekly boards ${JSON.stringify(r.weekly.slice(-2))}`);
 }
+// One line per scenario and seed: the regulator (M/D days 14+, the share of days the 7- and 28-day M/D sit in
+// REGULATOR.TARGET, mint_mult) and §10.13 income per player-hour of all entries and of staked ones.
+console.log(`\n=== summary (days 14+; bench ${BENCH.ok ? "ok" : "THIN"}) ===`);
+console.table(results.map((r) => {
+  const k = r.kpi, g = k.regulator, h = k.perHour;
+  return {
+    scenario: r.name, seed: r.seed, "M/D": g.md, "7d in band": g.md7InBand, "28d in band": g.md28InBand,
+    ...(r.noiseFloor ? { "7d in band, fixed mult": r.noiseFloor.md7InBand } : {}),
+    "mult mean": g.multMean, "days at ceiling": g.daysAtCeiling, "staked share": h.staked.share, "credit s": h.creditS,
+    "trad out $/h all | staked": `${h.tradableOutUsd} | ${h.staked.tradableOutUsd}`, "kit loss $/h all | staked": `${h.kitLossUsd} | ${h.staked.kitLossUsd}`,
+  };
+}));
+// §10.13's chain per scenario and seed (what the per-hour gap is made of).
+console.log(`\n=== §10.13 factors (T${TIER}; days 14+) ===`);
+console.table(results.map((r) => {
+  const c = r.kpi.perHour.chain;
+  return {
+    scenario: r.name, seed: r.seed, "found $/h (all)": `${c.foundUsd} / ${c.foundTarget}`, "carried out": `${c.capture} / ${c.extractTarget.join("–")}`,
+    "staked min/entry": c.stakedMinPerEntry, "staked deaths/h": c.stakedDeathsPerH, "death share": c.stakedDeathShare, "kit $": `${c.kitUsd} / ${c.kitTarget[0]}`,
+    "destroyed per death": c.destroyedPerDeath,
+  };
+}));
+console.log(`§10.13 targets (T${TIER}, ±${INCOME_TARGETS.TOLERANCE * 100}%): tradable out $${INCOME_TARGETS.PER_HOUR[TIER].tradableOutUsd.join("–")}/h, kit loss $${INCOME_TARGETS.PER_HOUR[TIER].kitLossUsd}/h; REGULATOR.TARGET ${REGULATOR.TARGET.join("–")}.`);
 const jsonOut = arg("json");
-if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ data: DATA, k: RISK_K, opts: OPTS, wcal: WCAL, mapStock: MAP_STOCK, placeCapture: PLACE_CAPTURE, corpseLoot: CORPSE_LOOT, set: SET, pvp: PVP, pvpCalibration: PVP_CAL, results }, null, 1));
+if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ data: DATA, opts: OPTS, wcal: WCAL, mapStock: MAP_STOCK, placeCapture: PLACE_CAPTURE, corpseLoot: CORPSE_LOOT, set: SET, pvp: PVP, pvpCalibration: PVP_CAL, results }, null, 1));
 const csvDir = arg("csv");
 if (csvDir) {
   mkdirSync(csvDir, { recursive: true });

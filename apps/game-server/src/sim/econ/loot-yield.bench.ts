@@ -3,32 +3,24 @@
  * Steppe raid, by play style, with the real sim core. There are no player-bots: a raid holds only
  * the scripted humans (human.ts; 1 by default = a PvE measurement, 2–24 = a multi-human lobby with
  * PvP) and the NPCs the match spawns itself (boss groups from rollBossSpawns, marauder squads from
- * rollNpcSpawns over map.npcPosts — the server NPC system). Per raid: a fresh lost pool sampled
- * like the seeded DB pool (pool-mirror.ts seedPool) and the legacy per-match release rule mirrored
- * in-process (poolReleasePlanV4 + boss slots + T3/T4 containers + v5 marauder carriers → containerLoot;
- * the pre-v6 raids/start wiring — WORLD v6 releases per entry, see world-harness.ts).
+ * rollNpcSpawns over map.npcPosts — the server NPC system). Loot v2 (WP-3): a roster raid runs with
+ * Match.mint, so its containers give fungibles and Worn field finds; the room's tradable budget credits
+ * and places on the world tick (world-harness.ts runs it: `--world`). Nothing comes from a pool.
  *
  *   T=apps/game-server/node_modules/.bin/tsx; B=apps/game-server/src/sim/econ/loot-yield.bench.ts
  *   $T $B --strategy rat|poi|full|boss|fighter|npcfarm [--seeds 40] [--seed0 1] [--kit starter|free|hunter]
- *        [--stance avoid|defend|hunt] [--leave-min M] [--lobby-r R] [--wiring v5|v4|prod]
+ *        [--stance avoid|defend|hunt] [--leave-min M]
  *        [--boss-target nearest|foreman|commander|warden] [--max-tier T] [--min-tier T]
- *        [--pool 700] [--spawn game|random] [--tag T] [--out DIR]
- *        [--boss-ai '{"BOSS_SLOPPINESS":1}'] [--boss-hold-pool-weapon] [--set '{"BOSSES.foreman.hp":200}']
+ *        [--spawn game|random] [--tag T] [--out DIR]
+ *        [--boss-ai '{"BOSS_SLOPPINESS":1}'] [--set '{"BOSSES.foreman.hp":200}']
  *   # multi-human lobby (PvP): N scripted humans drawn from a strategy / kit mix
  *   $T $B --humans 6 [--mix rat:2,poi:3,boss:1,full:1,fighter:1] [--kit-mix starter:3,free:1,hunter:1]
  *        [--hunt-share 0.25] [--seeds 20] [--tag lobby6]
  *
  * Examples (the v5 target table): rat `--strategy rat`; npc farm `--strategy npcfarm --kit free`;
  * T2 looter `--strategy poi --max-tier 2`; T3/T4 looter `--strategy poi --min-tier 3`;
- * boss hunter `--strategy boss --boss-target foreman [--kit hunter]`; full raid `--strategy full`;
- * pool at a full lobby `--lobby-r 24`.
+ * boss hunter `--strategy boss --boss-target foreman [--kit hunter]`; full raid `--strategy full`.
  *
- * --lobby-r: the lobby's riskUnits for the pool release (default: Σ the scripted humans' own kits —
- *   3 for a starter / hunter kit, 0 for the free kit); lobby members that are not scripted are not
- *   simulated, only their risk drives poolReleasePlanV4.
- * --wiring v5 (default): the legacy raids/start request carries bosses[] (raidBossSlots), containers[].guarded and
- *   carriers[] (raidNpcCarriers over rollNpcSpawns); "v4": no carriers; "prod": the pre-v5
- *   planLaunch request (bossSlots 0, no bosses[] / guarded / carriers).
  * --stance (single human) / --hunt-share (lobby: the chance a non-rat, non-full human hunts other
  *   humans; the rest keep their strategy's default stance, human.ts DEFAULT_STANCE).
  *
@@ -37,7 +29,7 @@
  * these) and a .md with mean / median / p90 per metric. The raid ends when every scripted human
  * left (v5: NPCs never keep a match alive), so a solo raid stops at the human's exit.
  * The game server resolves @extract/shared from packages/shared/dist: after changing shared tuning
- * (CONTAINER, POOL, NPC_*, map) run `pnpm --filter @extract/shared build` first — the CLI warns
+ * (CONTAINER, BUDGET, NPC_*, map) run `pnpm --filter @extract/shared build` first — the CLI warns
  * when a shared source file is newer than the build.
  *
  * Scripted humans are attached as connected clients (Match.attachHuman), so they get their
@@ -45,7 +37,7 @@
  * on its own: npc-threat.bench.ts.
  *
  * WORLD v6 world mode (spec §8.4): `--world` runs up to 4 shard-cycles of the persistent world (45-minute
- * map, drop-in entries, server pool placement, event boss, respawns, A6 expiry, the wipe) with scripted
+ * map, drop-in entries, the room's loot v2 budget and placement, event boss, respawns, A6 expiry, the wipe) with scripted
  * humans arriving over the cycle — see world-harness.ts for the flags and the records it writes
  * (DIR/yield-world[-tag].json / .md).
  *
@@ -62,19 +54,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  BOSSES,
   BOSS_AI,
-  ITEM_FLAG,
   NPC_ROLE,
   SERVER_TICK_MS,
-  ammoDefOf,
-  storageKeys,
-  type BossKind,
-  containerGuarded,
   itemDef,
   npcPostsOf,
-  raidBossSlots,
-  raidNpcCarriers,
   rollBossSpawns,
   rollNpcSpawns,
   bossGroupNpcCount,
@@ -89,8 +73,6 @@ import {
   type SlotKey,
 } from "@extract/shared";
 import * as SHARED from "@extract/shared";
-import { fixActive, placeItem, syncPublic } from "../bag.js";
-import { cloneItem, makeItem, toPlain } from "../items.js";
 import { Match, matchMap } from "../match.js";
 import type { PlayerRuntime, RosterEntry } from "../types.js";
 import {
@@ -104,22 +86,12 @@ import {
   type Strategy,
 } from "./human.js";
 import { worldCli } from "./world-harness.js";
-import {
-  fromRaidDur,
-  mirrorAllocatePool,
-  npcPriceMinor,
-  refValueCr,
-  seedPool,
-  toRaidDur,
-  topTierCount,
-  type UniqueOrigin,
-} from "./pool-mirror.js";
+import { fromRaidDur, npcPriceMinor, rvValue, toRaidDur, type UniqueOrigin } from "./mint-mirror.js";
 
 export type Kit = "starter" | "free" | "hunter" | "pistol";
 export const KITS: readonly Kit[] = ["starter", "free", "hunter", "pistol"];
 /** A uid marked bound (CR-shop gear): carried, but 0 risk units (riskUnitOf). */
 export const isBoundUid = (uid: string): boolean => uid.includes("bound-");
-export type Wiring = "v5" | "v4" | "prod";
 
 /** One scripted human of a raid. */
 export interface HumanSpec {
@@ -139,10 +111,6 @@ export interface HumanSpec {
 /** Raid-level options shared by the single-human and the lobby runner. */
 export interface RaidOptions {
   seed: number;
-  /** Lobby riskUnits for the pool release (default: Σ the scripted humans' own kits). */
-  lobbyR?: number;
-  /** "v5" (default): bosses[] + guarded + carriers; "v4": no carriers; "prod": pre-v5 planLaunch (bossSlots 0). */
-  wiring?: Wiring;
   /**
    * Tuning experiment (process-wide, harness only): BOSS_AI fields to override, e.g.
    * { BOSS_SLOPPINESS: 1.0, REACT_MS: [450, 800] }. Applied before the match is built.
@@ -154,9 +122,6 @@ export interface RaidOptions {
    * Applied before the map / match are built (same process-wide caveat as bossAi).
    */
   set?: Record<string, unknown>;
-  /** Tuning experiment: bosses wield their FREE BOSSES[kind].weapon and keep pool weapons in the bag. */
-  bossHoldPoolWeapon?: boolean;
-  poolSize?: number;
   /**
    * "game" (default): the match's own humans-only spawn rule (farthest-point sampling over the side
    * spawns). "random": every scripted human on an independent random side spawn.
@@ -183,7 +148,7 @@ export interface UniqueOut {
   rarity: number;
   durPct: number;
   origin: UniqueOrigin;
-  /** value.ts itemRefValueCr (scrap CR × dur). */
+  /** RV cents × dur (mint-mirror.ts rvValue; HW §10.2). */
   refCr: number;
   /** Market reference (NPC price, minor units = SOL cents placeholder). */
   minor: number;
@@ -196,8 +161,6 @@ export interface BossFate {
   /** Who killed it: human (a scripted human) | env | alive (survived the raid). */
   fate: string;
   atMin: number;
-  /** Pool items it carried at spawn. */
-  poolItems: number;
 }
 
 export interface Consumables {
@@ -259,7 +222,7 @@ export interface RaidRecord {
   consumablesNet: Consumables;
   /** Uniques gained (extracted, not the human's own). */
   gained: UniqueOut[];
-  /** Own loadout uniques lost (death / timeout) → back to the pool, or extracted by another human. */
+  /** Own loadout uniques lost (death / timeout): destroyed (loot v2), or extracted by another human. */
   ownLost: UniqueOut[];
   riskUnits: number;
   /** Junk CR + net consumables CR. */
@@ -279,29 +242,6 @@ export interface RaidRecord {
     lootedUniques: number;
     /** Own uniques another human extracted. */
     ownTaken: number;
-  };
-  pool: {
-    released: number;
-    risk: number;
-    boss: number;
-    container: number;
-    guarded: number;
-    /** v5: released items stowed on spawned T3/T4 marauders, and carriers offered. */
-    carrier: number;
-    carriersOffered: number;
-    /** Pool items (boss / container / carrier) nobody took out → back to the pool, no wear. */
-    leftOnMap: number;
-    /** Pool items a scripted human of the lobby broke at death or wore down (armor): released = extractedByLobby + leftOnMap + lostByHumans. */
-    lostByHumans: number;
-    /** Pool items this human extracted (gained with a pool origin). */
-    extractedByHuman: number;
-    /** Pool items every scripted human of the lobby extracted. */
-    extractedByLobby: number;
-    /** Pool size / top-tier items before the release. */
-    sizeBefore: number;
-    topBefore: number;
-    /** Lobby riskUnits used. */
-    lobbyR: number;
   };
   /** Consumables found (gained into the bag) and used (shot / healed), CR-eq, non-FREE only. */
   cons: { foundCr: number; usedCr: number; rounds: number; meds: number };
@@ -323,7 +263,6 @@ export interface LobbyRecord {
   matchSeed: number;
   humans: number;
   members: string[];
-  lobbyR: number;
   minutes: number;
   extracted: number;
   deaths: { human: number; npc: number; env: number };
@@ -331,7 +270,8 @@ export interface LobbyRecord {
   pvpKills: number;
   /** Uniques that left the raid in another human's bag than their owner's loadout. */
   uniquesChangedHands: number;
-  pool: { released: number; boss: number; container: number; carrier: number; leftOnMap: number; extracted: number; lostByHumans: number };
+  /** Worn field finds every scripted human of the lobby extracted (loot v2; outside the budget). */
+  fieldFinds: number;
   npc: { spawned: NpcCountsRec; killedByHumans: NpcCountsRec };
 }
 
@@ -354,7 +294,7 @@ export function uniqueOut(s: SettledItem, origin: UniqueOrigin): UniqueOut {
   const v = { def: s.def, rarity: s.rarity, dur: durPct };
   return {
     uid: s.uid, def: s.def, rarity: s.rarity, durPct: Math.round(durPct), origin,
-    refCr: Math.round(refValueCr(v)), minor: npcPriceMinor(v), tier: uniqueTierScore(s.def, s.rarity),
+    refCr: Math.round(rvValue(v)), minor: npcPriceMinor(v), tier: uniqueTierScore(s.def, s.rarity),
   };
 }
 
@@ -386,8 +326,9 @@ export function applySharedOverrides(set: Record<string, unknown>): void {
 
 /** A giveaway kit like the owner's test account (3 risk units), or the hunter kit. */
 export function starterLoadout(userId: string, kit: Kit = "starter"): LoadoutSnapshot {
+  // Loot v2: a bound bench item (isBoundUid) is marked so the server never counts it toward the stake.
   const e = (key: SlotKey, def: string, qty: number, uid = "", rarity = 0, durPct = 100) =>
-    ({ key, uid, def, qty, rarity, dur: toRaidDur(def, durPct) });
+    ({ key, uid, def, qty, rarity, dur: toRaidDur(def, durPct), ...(isBoundUid(uid) ? { bound: true } : {}) });
   if (kit === "pistol") {
     return {
       loadoutId: "bench-loadout",
@@ -469,7 +410,6 @@ export function roleName(rt: PlayerRuntime | undefined): "human" | "boss" | "gua
 export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: LobbyRecord } {
   const t0 = performance.now();
   if (o.humans.length < 1) throw new Error("runLobbyRaid: at least one human");
-  const wiring = o.wiring ?? "v5";
   const rng = mulberry32((o.seed * 0x9e3779b1) >>> 0);
   const matchSeed = Math.floor(rng() * 2 ** 32) >>> 0;
   const specs = o.humans.map((h) => ({ ...h, kit: h.kit ?? "starter" }));
@@ -480,12 +420,6 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   const ownerOf = new Map<string, number>();
   ownUids.forEach((s, i) => s.forEach((u) => ownerOf.set(u, i)));
   const riskOf = ownUids.map((s) => [...s].filter((u) => !isBoundUid(u)).length);
-  const lobbyR = o.lobbyR ?? riskOf.reduce((a, b) => a + b, 0);
-
-  // Legacy raids/start (pre-v6): a fresh seeded-like pool, the per-match release rule mirrored in-process.
-  const pool = seedPool(o.poolSize ?? 700, mulberry32((o.seed ^ 0x5eed9001) >>> 0));
-  const sizeBefore = pool.length;
-  const topBefore = topTierCount(pool);
   let uidSeq = 0;
   const newUid = () => `u${o.seed}-${uidSeq++}`;
   if (o.bossAi) Object.assign(BOSS_AI as unknown as Record<string, unknown>, o.bossAi);
@@ -494,21 +428,7 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   // The match rolls its NPCs from the match seed alone; the legacy room made the same rolls for raids/start.
   const spawned = rollBossSpawns(matchSeed, map.bosses);
   const posts = npcPostsOf(map);
-  const squads = rollNpcSpawns(matchSeed, posts, bossGroupNpcCount(spawned));
-  const containers = map.containers.map((c, idx) => ({
-    idx, kind: c.kind, tier: c.tier, guarded: wiring !== "prod" && containerGuarded(c, map.bosses),
-  }));
-  const alloc = mirrorAllocatePool(
-    pool,
-    {
-      matchSeed,
-      containers,
-      bosses: wiring !== "prod" ? raidBossSlots(spawned) : [],
-      riskUnits: lobbyR,
-      carriers: wiring === "v5" ? raidNpcCarriers(squads, posts) : [],
-    },
-    mulberry32((o.seed ^ 0xa110c) >>> 0),
-  );
+  rollNpcSpawns(matchSeed, posts, bossGroupNpcCount(spawned));
 
   const roster: RosterEntry[] = specs.map((_, i) => ({
     userId: `bench-human-${i}`, nickname: `Bench${i}`, loadoutId: loadouts[i]?.loadoutId,
@@ -520,11 +440,10 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
     mapId: "steppe",
     mode: "live",
     loadouts: loadouts.filter((l): l is LoadoutSnapshot => l !== null),
-    containerLoot: alloc.containerLoot,
+    mint: true,
     newUid,
     now: () => 1_700_000_000_000,
   });
-  if (o.bossHoldPoolWeapon) for (const g of m.npcs.groups) holdPoolWeapon(g.boss, g.kind);
   // Every scripted human is a connected client (it gets its per-listener sounds like one).
   for (let i = 0; i < specs.length; i++) m.attachHuman(`bench-human-${i}`, `bench-sess-${i}`);
   const rts = m.allRuntimes().filter((r) => !r.isNpc);
@@ -556,10 +475,7 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   const byId = new Map(m.allRuntimes().map((r) => [r.id, r]));
   const find = (id: string) => (id ? (byId.get(id) ?? m.allRuntimes().find((r) => r.id === id)) : undefined);
   const bossFate = new Map<PlayerRuntime, BossFate>();
-  for (const g of m.npcs.groups) {
-    const n = alloc.containerLoot[`boss:${g.kind}`]?.length ?? 0;
-    bossFate.set(g.boss, { kind: g.kind, fate: "alive", atMin: -1, poolItems: n });
-  }
+  for (const g of m.npcs.groups) bossFate.set(g.boss, { kind: g.kind, fate: "alive", atMin: -1 });
   const killedBy = specs.map(() => "");
   const killsBy = specs.map(() => ({ human: 0, boss: 0, guard: 0, marauder: 0 }));
   const npcKilled = ZERO_NPC();
@@ -595,16 +511,13 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   const originFor = (i: number) => (uid: string): UniqueOrigin => {
     const owner = ownerOf.get(uid);
     if (owner !== undefined) return owner === i ? "own" : "looted";
-    return alloc.origin.get(uid) ?? "other";
+    const f = reps[i]?.finds?.find((x) => x.uid === uid);
+    return f ? f.src : "other";
   };
   const hauls = reps.map((rep, i) => haulOf(rep.extracted, originFor(i)));
-  const pooled = (u: UniqueOut) => u.origin === "pool" || u.origin === "boss" || u.origin === "carrier" || u.origin === "floor";
-  const extractedByLobby = hauls.reduce((n, h) => n + h.uniques.filter(pooled).length, 0);
   const extractedBy = new Map<string, number>();
   hauls.forEach((h, i) => h.uniques.forEach((u) => extractedBy.set(u.uid, i)));
-  const leftOnMap = (m.report?.leftOnMap ?? []).filter((s) => alloc.origin.has(s.uid)).length;
-  // Pool items a human ended: broken at its death (BREAK_CHANCE_ON_DEATH) or worn armor destroyed (v4 wear).
-  const lostByHumans = reps.reduce((n, rep) => n + [...rep.lost, ...(rep.destroyed ?? [])].filter((s) => alloc.origin.has(s.uid)).length, 0);
+  const fieldFinds = hauls.reduce((n, h) => n + h.uniques.filter((u) => u.origin === "field").length, 0);
   const summary = m.npcs.summary();
   const spawnedNpc: NpcCountsRec = { ...summary.spawned };
   const minutes = round2(m.clock / 60_000);
@@ -666,22 +579,6 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
         lootedUniques: gained.filter((u) => u.origin === "looted").length,
         ownTaken,
       },
-      pool: {
-        released: alloc.released,
-        risk: alloc.risk,
-        boss: alloc.boss,
-        container: alloc.container,
-        guarded: alloc.guarded,
-        carrier: alloc.carrier,
-        carriersOffered: alloc.carriersOffered,
-        leftOnMap,
-        lostByHumans,
-        extractedByHuman: gained.filter(pooled).length,
-        extractedByLobby,
-        sizeBefore,
-        topBefore,
-        lobbyR,
-      },
       cons: {
         foundCr: Math.round(h.log.consFoundCr),
         usedCr: Math.round(h.log.consUsedCr),
@@ -709,7 +606,6 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
     matchSeed,
     humans: specs.length,
     members,
-    lobbyR,
     minutes,
     extracted: records.filter((r) => r.survived).length,
     deaths: {
@@ -720,7 +616,7 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
     timeouts: records.filter((r) => r.exit === "timeout").length,
     pvpKills: records.reduce((n, r) => n + r.pvp.kills, 0),
     uniquesChangedHands: records.reduce((n, r) => n + r.pvp.lootedUniques, 0),
-    pool: { released: alloc.released, boss: alloc.boss, container: alloc.container, carrier: alloc.carrier, leftOnMap, extracted: extractedByLobby, lostByHumans },
+    fieldFinds,
     npc: { spawned: spawnedNpc, killedByHumans: { ...npcKilled } },
   };
   return { records, lobby };
@@ -729,22 +625,6 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
 /** Prefix every own uid of a loadout (several scripted humans in one raid). */
 export function withUidPrefix(lo: LoadoutSnapshot, prefix: string): LoadoutSnapshot {
   return { ...lo, loadoutId: `${prefix}${lo.loadoutId}`, entries: lo.entries.map((e) => (e.uid ? { ...e, uid: `${prefix}${e.uid}` } : e)) };
-}
-
-/** Experiment: the boss's pool weapon goes into its bag (still drops), it wields its FREE default. */
-function holdPoolWeapon(rt: PlayerRuntime, kind: BossKind): void {
-  const s = rt.self.slots;
-  const w = s.get("w1");
-  if (!w || w.flags & ITEM_FLAG.FREE) return;
-  const key = storageKeys(s).find((k) => !s.get(k));
-  if (!key) return;
-  s.set(key, cloneItem(toPlain(w)));
-  const def = BOSSES[kind];
-  s.set("w1", cloneItem(makeItem(def.weapon, { rarity: def.weaponRarity, flags: ITEM_FLAG.FREE })));
-  placeItem(rt, makeItem(ammoDefOf(def.weapon), { qty: 90, flags: ITEM_FLAG.FREE }));
-  rt.self.active = "w1";
-  fixActive(rt);
-  syncPublic(rt);
 }
 
 // ---------------------------------------------------------------- summary
@@ -801,11 +681,10 @@ export const METRICS: ReadonlyArray<[string, (r: RaidRecord) => number]> = [
   ["uniques gained", (r) => r.gained.length],
   ["uniques gained, top tier (score 2)", (r) => r.gained.filter((u) => u.tier === 2).length],
   ["uniques gained, rare (score 1)", (r) => r.gained.filter((u) => u.tier === 1).length],
-  ["uniques gained from bosses", (r) => r.gained.filter((u) => u.origin === "boss").length],
-  ["uniques gained from marauder carriers", (r) => r.gained.filter((u) => u.origin === "carrier").length],
+  ["uniques gained: budget mints", (r) => r.gained.filter((u) => u.origin === "mint").length],
+  ["uniques gained: Worn field finds", (r) => r.gained.filter((u) => u.origin === "field").length],
   ["uniques gained, market minor", (r) => r.gained.reduce((a, u) => a + u.minor, 0)],
   ["own uniques lost", (r) => r.ownLost.length],
-  ["net pool drain (pool uniques gained − own lost)", (r) => r.pool.extractedByHuman - r.ownLost.length],
   ["consumables found CR-eq (non-FREE)", (r) => r.cons.foundCr],
   ["consumables used CR-eq (non-FREE)", (r) => r.cons.usedCr],
   ["consumables found − used CR-eq", (r) => r.cons.foundCr - r.cons.usedCr],
@@ -821,13 +700,6 @@ export const METRICS: ReadonlyArray<[string, (r: RaidRecord) => number]> = [
   ["PvP: killed by a human (0/1)", (r) => (r.pvp.died ? 1 : 0)],
   ["PvP: uniques looted from humans", (r) => r.pvp.lootedUniques],
   ["PvP: own uniques taken by a human", (r) => r.pvp.ownTaken],
-  ["pool released into raid", (r) => r.pool.released],
-  ["pool released to bosses", (r) => r.pool.boss],
-  ["pool released to containers", (r) => r.pool.container],
-  ["pool released to guarded containers", (r) => r.pool.guarded],
-  ["pool released to marauder carriers", (r) => r.pool.carrier],
-  ["carriers offered (spawned T3/T4 marauders)", (r) => r.pool.carriersOffered],
-  ["pool uniques left on map", (r) => r.pool.leftOnMap],
   ["NPCs in raid", (r) => r.npcs],
   ["marauders in raid", (r) => r.npc.spawned.marauder],
 ];
@@ -1057,16 +929,15 @@ export function lobbyMarkdown(lobbies: readonly LobbyRecord[], note = ""): strin
       `by NPCs ${sum((l) => l.deaths.npc)}, env ${sum((l) => l.deaths.env)} · timeouts ${sum((l) => l.timeouts)}`,
     "",
     `Per raid: PvP kills ${round2(sum((l) => l.pvpKills) / n)} · uniques changing hands ${round2(sum((l) => l.uniquesChangedHands) / n)} · ` +
-      `pool released ${round2(sum((l) => l.pool.released) / n)} (boss ${round2(sum((l) => l.pool.boss) / n)}, containers ${round2(sum((l) => l.pool.container) / n)}, ` +
-      `carriers ${round2(sum((l) => l.pool.carrier) / n)}) → extracted ${round2(sum((l) => l.pool.extracted) / n)}, left on map ${round2(sum((l) => l.pool.leftOnMap) / n)} · ` +
+      `Worn field finds extracted ${round2(sum((l) => l.fieldFinds) / n)} · ` +
       `NPCs killed by humans m/g/b ${round2(sum((l) => l.npc.killedByHumans.marauder) / n)}/${round2(sum((l) => l.npc.killedByHumans.guard) / n)}/${round2(sum((l) => l.npc.killedByHumans.boss) / n)} ` +
       `of spawned ${round2(sum((l) => l.npc.spawned.marauder) / n)}/${round2(sum((l) => l.npc.spawned.guard) / n)}/${round2(sum((l) => l.npc.spawned.boss) / n)}`,
     "",
-    "| seed | humans | members | R | min | extracted | deaths h/npc/env | PvP kills | changed hands | pool rel → out / left |",
-    "|---:|---:|---|---:|---:|---:|---|---:|---:|---|",
+    "| seed | humans | members | min | extracted | deaths h/npc/env | PvP kills | changed hands | field finds |",
+    "|---:|---:|---|---:|---:|---|---:|---:|---:|",
   );
   for (const l of lobbies) {
-    L.push(`| ${l.seed} | ${l.humans} | ${l.members.join(" ")} | ${l.lobbyR} | ${l.minutes} | ${l.extracted} | ${l.deaths.human}/${l.deaths.npc}/${l.deaths.env} | ${l.pvpKills} | ${l.uniquesChangedHands} | ${l.pool.released} → ${l.pool.extracted} / ${l.pool.leftOnMap} |`);
+    L.push(`| ${l.seed} | ${l.humans} | ${l.members.join(" ")} | ${l.minutes} | ${l.extracted} | ${l.deaths.human}/${l.deaths.npc}/${l.deaths.env} | ${l.pvpKills} | ${l.uniquesChangedHands} | ${l.fieldFinds} |`);
   }
   return L.join("\n") + "\n";
 }
@@ -1088,26 +959,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
   const stance = arg("stance") as PvpStance | undefined;
   if (stance !== undefined && !PVP_STANCES.includes(stance)) throw new Error(`--stance must be one of ${PVP_STANCES.join("|")}`);
   const leaveMin = num("leave-min");
-  const lobbyR = num("lobby-r");
-  const wiring = (arg("wiring") ?? "v5") as Wiring;
-  if (!["v5", "v4", "prod"].includes(wiring)) throw new Error("--wiring must be v5|v4|prod");
   const bossTarget = (arg("boss-target") ?? undefined) as BossTarget | undefined;
   const maxTier = num("max-tier");
   const minTier = num("min-tier");
   const bossAi = arg("boss-ai") !== undefined ? (JSON.parse(arg("boss-ai")!) as Record<string, unknown>) : undefined;
-  const bossHoldPoolWeapon = process.argv.includes("--boss-hold-pool-weapon");
   const set = arg("set") !== undefined ? (JSON.parse(arg("set")!) as Record<string, unknown>) : undefined;
-  const poolSize = num("pool");
   const spawn = (arg("spawn") ?? "game") as "game" | "random";
   const out = resolve(arg("out") ?? join(tmpdir(), "extract-econ"));
   const tag = arg("tag") ?? "";
-  for (const gone of ["bots", "human-only"]) if (process.argv.includes(`--${gone}`)) console.warn(`[loot-yield] --${gone} is gone (NPC MODEL v5: no player-bots); ignored`);
+  for (const gone of ["bots", "human-only", "lobby-r", "wiring", "pool", "boss-hold-pool-weapon"]) if (process.argv.includes(`--${gone}`)) console.warn(`[loot-yield] --${gone} is gone (no player-bots since NPC MODEL v5, no lost pool since loot v2); ignored`);
   const stale = staleShared();
   if (stale.length) console.warn(`[loot-yield] WARNING: shared sources newer than packages/shared/dist (rebuild it): ${stale.slice(0, 5).join(", ")}`);
   const mix = lobbyMode ? parseMix(arg("mix") ?? "rat:2,poi:3,boss:1,full:1,fighter:1", STRATEGIES, "mix") : [];
   const kitMix = lobbyMode ? parseMix(arg("kit-mix") ?? "starter:3,free:1,hunter:1", KITS, "kit-mix") : [];
   const huntShare = num("hunt-share") ?? 0.25;
-  const raid: RaidOptions = { seed: 0, lobbyR, wiring, bossAi, set, bossHoldPoolWeapon, poolSize, spawn };
+  const raid: RaidOptions = { seed: 0, bossAi, set, spawn };
 
   const records: RaidRecord[] = [];
   const lobbies: LobbyRecord[] = [];
@@ -1125,7 +991,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
           `contacts ${r.contacts}/${r.seenBy} npc kills ${r.killsBy.marauder}/${r.killsBy.guard}/${r.killsBy.boss}${lobbyMode ? ` pvp ${r.pvp.kills}` : ""} ` +
           `junk ${r.haul.junkCr} CR, cons net ${Math.round(r.consumablesNet.cr)} CR, uniques ${r.gained.map((u) => `${u.def}/${u.origin}`).join(",") || "-"}, ` +
           `containers ${r.containers.total} (wild ${r.containers.byZone["wild"] ?? 0}), cons ${r.cons.foundCr}/${r.cons.usedCr}, ` +
-          `pool ${r.pool.released} (boss ${r.pool.boss}, carrier ${r.pool.carrier}), bosses ${r.bosses.map((b) => `${b.kind}:${b.fate}`).join(",") || "-"}` +
+          `bosses ${r.bosses.map((b) => `${b.kind}:${b.fate}`).join(",") || "-"}` +
           `${r.hunt.kind ? ` hunt ${r.hunt.kind}:${r.hunt.end}` : ""} — ${r.wallMs} ms`,
       );
     }
@@ -1139,8 +1005,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
     : `1 scripted human (kit ${kit}${stance ? `, stance ${stance}` : ""}${bossTarget ? `, boss target ${bossTarget}` : ""}${maxTier !== undefined ? `, POI tier <= ${maxTier}` : ""}${minTier !== undefined ? `, POI tier >= ${minTier}` : ""}, leave ${leaveMin !== undefined ? leaveMin + " min" : "default"})`;
   const note =
     `NPC MODEL v5 (no player-bots): ${who} + the match's NPCs (boss groups, marauder squads). ` +
-    `Pool rule poolReleasePlanV4, wiring ${wiring}, lobby R ${lobbyR ?? "Σ scripted kits"}, pool ${poolSize ?? 700}, spawn ${spawn}` +
-    `${bossAi ? `, BOSS_AI override ${JSON.stringify(bossAi)}` : ""}${set ? `, shared override ${JSON.stringify(set)}` : ""}${bossHoldPoolWeapon ? ", bosses hold pool weapons (FREE default wielded)" : ""}. ` +
+    `Loot v2 (no pool), spawn ${spawn}` +
+    `${bossAi ? `, BOSS_AI override ${JSON.stringify(bossAi)}` : ""}${set ? `, shared override ${JSON.stringify(set)}` : ""}. ` +
     `CR values at autosell mult 1 and CONSUMABLES_CR.`;
   mkdirSync(out, { recursive: true });
   const base = join(out, `yield-${lobbyMode ? `lobby${nHumans}` : strategy}${tag ? "-" + tag : ""}`);

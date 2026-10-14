@@ -20,6 +20,7 @@ const MESSAGES: Record<P2pListErr, string> = {
   bound: "Bound items cannot be sold.",
   trade_locked: "That item is trade-locked: extract with it a few more times first.",
   broken: "Broken items cannot be sold.",
+  worn_down: "Too worn to sell.",
   not_tradable: "Only weapons, armor and backpacks can be sold.",
   market_paused: "The market is paused for a moment. Try again later.",
 };

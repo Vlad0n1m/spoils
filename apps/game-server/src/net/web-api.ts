@@ -17,6 +17,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import {
   GUILD_TAG_RE,
   HEADERS,
+  REGULATOR,
   type EntryRejectReason,
   type EntryRequest,
   type EntryResponse,
@@ -158,7 +159,7 @@ export interface AnnounceBootOptions extends PostOptions {
 /**
  * POST /api/raids/void-orphans at process boot (index.ts): raids started by a previous process of
  * this serverId can never report their end, so the web voids them at once (gear back to its
- * owners, pool items back to the pool) instead of after the stale-raid timeout. Returns the voided
+ * owners) instead of after the stale-raid timeout. Returns the voided
  * match ids ([] when skipped / failed / handed to the background retry). Never throws.
  */
 export async function announceBoot(boot: GameServerBoot = SERVER_INSTANCE, opts: AnnounceBootOptions = {}): Promise<string[]> {
@@ -192,6 +193,12 @@ export type ShardOpenOutcome = ShardOpenResponse | "rejected" | null;
  * POST /api/raids/open (5 fast attempts). The directory keeps retrying a null every 10 s until the
  * wipe; until it lands /api/world/join finds no running row, so nobody enters the shard.
  */
+/** The regulator's mint_mult as a room may use it: inside REGULATOR.RANGE (HW §10.15), whatever the web sent. */
+export function clampMintMult(v: number): number {
+  const [lo, hi] = REGULATOR.RANGE;
+  return Math.min(hi, Math.max(lo, v));
+}
+
 export async function openShard(req: ShardOpenRequest, opts: PostOptions = {}): Promise<ShardOpenOutcome> {
   const r = await postSigned<unknown>("/api/raids/open", req, opts);
   if (r.status === "rejected") {
@@ -204,14 +211,19 @@ export async function openShard(req: ShardOpenRequest, opts: PostOptions = {}): 
     console.error(`[web-api] raids/open ${req.matchId}: malformed reply`);
     return null;
   }
-  return { status: b.status, autosellMult: typeof b.autosellMult === "number" && Number.isFinite(b.autosellMult) ? b.autosellMult : 1 };
+  const out: ShardOpenResponse = { status: b.status, autosellMult: typeof b.autosellMult === "number" && Number.isFinite(b.autosellMult) ? b.autosellMult : 1 };
+  // Loot v2 (sim/mint.ts): the regulator's multiplier, held to REGULATOR.RANGE (a value outside it is clamped to
+  // the nearer end; a missing or broken one leaves the room at 1), and the legendary token.
+  if (typeof b.mintMult === "number" && Number.isFinite(b.mintMult)) out.mintMult = clampMintMult(b.mintMult);
+  if (typeof b.legendaryToken === "string" && b.legendaryToken.length > 0 && b.legendaryToken.length <= 64) out.legendaryToken = b.legendaryToken;
+  return out;
 }
 
 /** raids/enter: 2 attempts × 4 s, 1 s backoff (the player waits on the join meanwhile). */
 const ENTER_ATTEMPTS = 2;
 const ENTER_TIMEOUT_MS = 4_000;
 const ENTER_BACKOFF_MS = 1_000;
-/** Most pool items one entry may carry in (D17 caps it far lower) and boss bag items (D19). */
+/** @deprecated the lost pool's per-entry release and boss bag (loot v2: the web always sends []); kept to read an older web. */
 export const MAX_ENTRY_POOL = 32;
 export const MAX_BOSS_FILL = 4;
 const REJECT_REASONS: readonly EntryRejectReason[] = ["not_locked", "wrong_user", "expired", "already_active", "entry_limit", "shard_closed"];
@@ -354,14 +366,14 @@ export function offExitSettled(matchId: string): void {
 
 /**
  * Exit posts still in flight per match. The end report must land after every exit: the web's end
- * sweep moves whatever is still in_raid to the lost pool, which would swallow the items of a
+ * sweep destroys whatever is still in_raid (reason sweep, loot v2), which would swallow the items of a
  * player whose extract report was still on its way (the last human extracting ends the match in
  * the same tick, so both posts start together).
  */
 const pendingExits = new Map<string, Set<Promise<PostResult>>>();
 /**
  * Matches with an exit report that never got through (web down for the whole retry window). Their
- * end report is not sent: its sweep would move that player's extracted items into the lost pool.
+ * end report is not sent: its sweep would destroy that player's extracted items.
  * The raid is left to the web's void (stale timeout / void-orphans), which returns gear instead.
  */
 const unsettledExits = new Set<string>();

@@ -8,9 +8,9 @@
  * lists). Those page-only strings may use `**bold**` and `[label](/path)` links; keep `body` plain.
  *
  * One product everywhere (lib/edition.ts): every client gets the same posts. The `sol = false` variant
- * (no wallet / treasury lines) is the old iDos-edition copy, kept only behind the parameter (tests).
+ * (no wallet / treasury / market lines) is the old iDos-edition copy, kept only behind the parameter (tests).
  */
-import { WORLD } from "@extract/shared";
+import { ITEM_SINKS, STAKE, WORLD } from "@extract/shared";
 
 export interface NewsSection {
   heading: string;
@@ -38,11 +38,62 @@ const CLOSE_MIN = Math.round(WORLD.ENTRY_CLOSE_MS / 60_000);
 const GROUND_MIN = Math.round(WORLD.GROUND_EXPIRE_MS / 60_000);
 const CORPSE_MIN = Math.round(WORLD.CORPSE_EXPIRE_MS / 60_000);
 const ENTRIES = WORLD.MAX_ENTRIES_PER_CYCLE;
+const STAKE_PCT = Math.round(STAKE.TRADABLE_MIN * 100);
+const WEAR_PCT = Math.round(ITEM_SINKS.WEAPON_WEAR_PER_RAID * 100);
 
 /** Every post for a build (`sol` = the main build's SOL economy). */
 export function newsPosts(sol: boolean = true): readonly NewsPost[] {
-  const valuables = sol ? "Valuables go to the treasury" : "Valuables go back into the loot pool";
+  // The treasury and the loot pool closed with the loot update (2026-10-14 post): older posts say what was true then.
+  const valuables = sol ? "Until the loot update, valuables went to the treasury" : "Until the loot update, valuables went back into the loot pool";
   return [
+  {
+    id: "2026-10-14-loot-update",
+    date: "2026-10-14",
+    title: "Loot update: risk makes loot tradable",
+    tag: "update",
+    tags: ["loot", "economy"],
+    intro:
+      "Tradable loot now comes from the raiders who put real gear on the line. Every map has **one budget** of tradable finds, fed by everyone who drops in with a kit at stake, and what you lose is **gone for good**.",
+    body: [
+      "Every map has one budget for tradable finds. It grows with each raider who stays on the map with real gear on: the more gear at stake, the more tradable loot appears.",
+      `Pick up a find while your gear is worth at least ${STAKE_PCT}% of a typical kit and it is tradable. Picked up on the free kit, it comes out Worn: yours to use, not to sell.`,
+      sol
+        ? "Gear that breaks on death, rots in a body or is caught in the wipe is destroyed. Nothing goes to the treasury or a loot pool any more."
+        : "Gear that breaks on death, rots in a body or is caught in the wipe is destroyed. Nothing goes back into a loot pool any more.",
+      `Weapons wear ${WEAR_PCT}% in every raid they fire. Traders repair for credits; a repaired tradable item becomes yours only.`,
+      "Traders sell consumables, repairs and credit cosmetics: titles, kill-feed sprays and banners.",
+      sol
+        ? "The SOL starter kit, the SOL item market and iDos crates are gone. Gear comes from raids, the SPOILS store and the player market."
+        : "Gear comes from raids and the SPOILS store.",
+      "Every change to the loot budget is public on the Season and Economy pages.",
+    ],
+    sections: [
+      {
+        heading: "Tradable or Worn",
+        items: [
+          "**One budget per map.** Containers, airdrops, boss bags and locked-room stashes all draw on it. It grows a few minutes after each raider with real gear arrives; a dropped kit or the free kit adds nothing.",
+          `**Your stake decides.** A find is tradable when the raider who first picks it up carries gear worth at least ${STAKE_PCT}% of a typical kit, Worn otherwise. The class never changes after that, even if the item changes hands.`,
+          "**Worn finds** keep their rarity and work like any gear, but stay yours: they can't be sold or repaired.",
+        ],
+      },
+      {
+        heading: "What leaves the game",
+        items: [
+          "**Death.** Gear can break when you die; what survives stays in your body for anyone to take.",
+          "**Bodies and the ground.** Whatever nobody picks up vanishes with the body or the dropped item, for good.",
+          "**Wear.** Weapons lose durability in raids they fire and armor when it takes hits; at zero the item is destroyed.",
+        ],
+      },
+      {
+        heading: "Traders",
+        items: [
+          "**Repairs.** Restore durability for credits; the maximum drops a little, and a tradable item becomes yours only.",
+          "**Cosmetics.** Titles next to your name, kill-feed sprays and banners, bought and equipped in the Traders tab.",
+          sol ? "**No more gear for credits.** Weapons, armor and backpacks come from raids, the SPOILS store and the player market." : "**No more gear for credits.** Weapons, armor and backpacks come from raids and the SPOILS store.",
+        ],
+      },
+    ],
+  },
   {
     id: "2026-10-10-spoils-tasks",
     date: "2026-10-10",

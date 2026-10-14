@@ -1,7 +1,8 @@
 import { z } from "zod";
 import {
-  ALPHA_LOOT,
   BOSS_KINDS,
+  BUDGET,
+  LOOT_V2,
   MAP_IDS,
   QUEST_STEPS,
   WORLD,
@@ -39,7 +40,9 @@ export const settledItemSchema = z.object({
   victim: z.string().max(64).optional(),
   /** WORLD v6 (D22): dog tag killer userId. */
   by: z.string().max(64).optional(),
-}) satisfies z.ZodType<SettledItem>;
+  /** GS P-2: units of a fungible extract line the extractor found this session (≤ qty; absent = older server). */
+  foundQty: z.number().int().min(0).max(10_000).optional(),
+}).refine((s) => s.foundQty === undefined || s.foundQty <= s.qty, { message: "foundQty above qty" }) satisfies z.ZodType<SettledItem>;
 
 export const gameServerBootSchema = z.object({
   serverId: z.string().min(1).max(64),
@@ -80,7 +83,7 @@ export const playerExitReportSchema = z.object({
   enteredAtMs: z.number().finite().min(0).max(WORLD.MAP_MS).optional(),
   /** WORLD v6: userIds of the humans this entry killed (guests included; the web filters). */
   victims: z.array(z.string().max(64)).max(256).optional(),
-  /** WORLD v6: this entry's pool items never placed → pool, untaxed. */
+  /** @deprecated pre-v2 servers: the lost pool's unplaced entry items (loot v2: ignored). */
   unplaced: z.array(settledItemSchema).max(64).optional(),
   /** Alpha Pass: the entry joined on touch controls (the "phone" tester task). */
   touch: z.boolean().optional(),
@@ -89,10 +92,29 @@ export const playerExitReportSchema = z.object({
   /** Death recap: who killed this entry (nickname / NPC role display key) and their NPC_ROLE. */
   killedBy: z.string().max(64).optional(),
   killedByRole: z.number().int().min(0).max(3).optional(),
-  /** ALPHA LOOT: extracted uids the server minted this match (applyExit creates their item rows). */
-  alphaFound: z.array(uuid).max(ALPHA_LOOT.MAX_PER_EXIT).optional(),
+  /** @deprecated pre-v2 servers (ALPHA LOOT): extracted uids the server minted; created BOUND (unbudgeted). */
+  alphaFound: z.array(uuid).max(LOOT_V2.MAX_PER_EXIT).optional(),
+  /** Loot v2: the extracted uniques the game created this match, with their find record (applyExit creates their rows). */
+  finds: z
+    .array(
+      z.object({
+        uid: uuid,
+        src: z.enum(["mint", "field"]),
+        cls: z.enum(["tradable", "worn"]),
+        tier: z.number().int().min(1).max(4),
+        by: z.string().max(64),
+        entry: uuid.optional(),
+        atMs: z.number().finite().min(0),
+      }),
+    )
+    .max(LOOT_V2.MAX_PER_EXIT)
+    .optional(),
+  /** Loot v2 weapon wear: extracted weapons that fired (their dur already carries the wear). */
+  fired: z.array(uuid).max(64).optional(),
+  /** Loot v2: uids in `destroyed` that wore out (item_events reason wear_zero). */
+  wornOut: z.array(uuid).max(64).optional(),
   /** First raid: extracted uids minted for this entry's personal crates (created bound: the gun, the backpack). */
-  firstRaidFound: z.array(uuid).max(ALPHA_LOOT.MAX_PER_EXIT).optional(),
+  firstRaidFound: z.array(uuid).max(LOOT_V2.MAX_PER_EXIT).optional(),
   /** First raid: the quest step the entry left on (QUEST_STEPS index; FTUE funnel, kept in raid_exits.report). */
   firstRaid: z.number().int().min(0).max(QUEST_STEPS.length - 1).optional(),
 }) as unknown as z.ZodType<PlayerExitReport>;
@@ -133,10 +155,20 @@ export const matchEndReportSchema = z.object({
   shard: z.number().int().min(0).max(64).optional(),
   /** WORLD v6: every materialized entryId (unlisted active entries are voided). */
   entries: z.array(uuid).max(4096).optional(),
-  /** WORLD v6 (A6): expired player corpse / ground uniques → treasury. */
+  /** WORLD v6 (A6): expired corpse / ground uniques (loot v2: destroyed, reason expire). */
   expired: z.array(settledItemSchema).max(8192).optional(),
-  /** WORLD v6 (A6): expired NPC-corpse pool items → pool, untaxed. */
+  /** @deprecated pre-v2 servers: expired NPC-corpse pool items (loot v2: destroyed like `expired`). */
   expiredToPool: z.array(settledItemSchema).max(8192).optional(),
+  /** Loot v2: the room's tradable budget account (nightly mint_conservation). */
+  mint: z
+    .object({
+      budget: z.number().finite().min(0).max(1000),
+      spent: z.number().int().min(0).max(1000),
+      minted: z.number().int().min(0).max(BUDGET.HARD_CAP_PER_ROOM),
+      legendary: z.number().int().min(0).max(BUDGET.LEGENDARY_PER_T4_ROOM),
+      overflow: z.boolean().optional(),
+    })
+    .optional(),
 }) as unknown as z.ZodType<MatchEndReport>;
 
 // ---------------------------------------------------------------- WORLD v6 (strict: unknown keys are refused)

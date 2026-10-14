@@ -37,6 +37,7 @@ import {
   isBagKey,
   isSlotKey,
   itemDef,
+  type BpLevel,
   type ContainerKind,
   type HealKind,
   type InvDropMsg,
@@ -115,7 +116,7 @@ export interface InvSnapshot {
   /** SlotKey → item (only occupied slots). */
   slots: Readonly<Record<string, InvItemView>>;
   active: "w1" | "w2";
-  bpLevel: 0 | 1 | 2 | 3;
+  bpLevel: 0 | BpLevel;
   /** Backpack slots available (BACKPACK_SLOTS[bpLevel]). */
   bagCap: number;
   /** Tab overlay requested by the player. */
@@ -420,7 +421,7 @@ export function createInventoryClient(opts: InventoryClientOptions): InventoryCl
 
     const bpLevel = (() => {
       const b = slots.bp;
-      return (b ? (itemDef(b.def)?.bpLevel ?? 0) : 0) as 0 | 1 | 2 | 3;
+      return (b ? (itemDef(b.def)?.bpLevel ?? 0) : 0) as 0 | BpLevel;
     })();
     const bagCap = BACKPACK_SLOTS[bpLevel];
     let used = 0;

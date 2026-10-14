@@ -19,7 +19,7 @@ import { SEASON_TIE_LABEL } from "@extract/shared";
  * show the step that placed them (GS P-15).
  * Look: the SPOILS toon language (black outlines, hard shadows, lime), staged big.
  */
-export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
+export function SeasonLive({ initial, economy }: { initial: SeasonPublicDto; /** The server-rendered "Economy changes" block (HW §10.15). */ economy?: React.ReactNode }) {
   const [data, setData] = useState(initial);
   const [offset, setOffset] = useState(0); // server time − client time
   const [now, setNow] = useState(initial.serverTime);
@@ -63,6 +63,7 @@ export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
       <Podium usd={usd} poolSpoils={poolSpoils} />
       <HowItWorks passUsd={passUsd} rules={data.rules} />
       <Board data={data} />
+      {economy && <div className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">{economy}</div>}
       <FinalCta passUsd={passUsd} />
     </main>
   );

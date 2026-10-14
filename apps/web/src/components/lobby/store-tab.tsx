@@ -145,12 +145,17 @@ export function StoreTab({ registered, onDelivered }: { registered: boolean; onD
             {err}
           </p>
         )}
+        {quotes?.priceMoving && (
+          <p role="status" className="font-body mt-2 shrink-0 text-sm text-amber-300">
+            {quotes.pausedLabel}
+          </p>
+        )}
         {quotes && (
           <Paged className="mt-3 short:mt-2" gap={0} minCol={300} maxCols={3} resetKey={section} label="Store pages">
             <ul className="paged-group">
               {list.map((q) => {
                 const short = payer.balance !== null && q.spoils !== null && payer.balance < q.spoils;
-                const why = !q.onSale ? "Coming soon" : q.owned ? "Owned" : q.spoils === null ? "No price right now" : blocked;
+                const why = !q.onSale ? "Coming soon" : q.owned ? "Owned" : quotes.priceMoving ? quotes.pausedLabel : q.spoils === null ? "No price right now" : blocked;
                 return (
                   <li key={q.id} className="flex items-center gap-3 border-b-2 border-black/40 py-2.5 short:py-1.5">
                     <ProductArt q={q} />

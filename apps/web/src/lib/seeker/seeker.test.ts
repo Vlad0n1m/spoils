@@ -197,7 +197,7 @@ describe("Seeker skin", () => {
     assert.equal(before.claimable, true);
     assert.equal((await claimSeekerFrame(db, u, { check: ch.check, checkSkr: ch.checkSkr, now: at(1) })).ok, true);
     assert.equal(await skinRow(u), "seeker");
-    assert.deepEqual(await equipCosmetic(db, u, "skin", SEEKER_SKIN), { ok: true, equipped: { title: null, color: null, frame: null, skin: SEEKER_SKIN } });
+    assert.deepEqual(await equipCosmetic(db, u, "skin", SEEKER_SKIN), { ok: true, equipped: { title: null, color: null, frame: null, skin: SEEKER_SKIN, spray: null, banner: null } });
     ch.holdings[W1] = null;
     await db.update(users).set({ walletPubkey: null, walletLinkedAt: null }).where(eq(users.id, u));
     const s = await getSeekerStatus(db, u, { check: ch.check, checkSkr: ch.checkSkr, now: at(SEEKER.CACHE_MS + 2) });

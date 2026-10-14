@@ -11,15 +11,8 @@ import {
   BOSS_AI,
   CONSUMABLES_CR,
   GUARD_DROP,
-  POOL,
-  bossSlotCount,
-  containerGuarded,
   effectiveHp,
   guardAmmoDrop,
-  poolContainerEligible,
-  poolContainerWeight,
-  poolReleasePlanV4,
-  raidBossSlots,
   rollBossSpawns,
   rollGuardLoot,
   type ConsumableId,
@@ -489,58 +482,6 @@ test("carriers: keys, eligibility, weights, raidNpcCarriers only from spawned T3
       assert.ok(x.tier >= NPC_CARRIER.MIN_TIER);
     }
   }
-});
-
-test("pool release with carriers (model of planAllocation): R 0 → 0; R 3 → bosses first (carriers only when bosses need fewer); R 24 → carriers ≈ 15–32 % of the non-boss share (model)", () => {
-  /** Weighted picks without replacement over containers + carriers, one item each (v4 planAllocation rounds). */
-  function allocate(seed: number, R: number) {
-    const bosses = rollBossSpawns(seed, m.bosses);
-    const need = bossSlotCount(raidBossSlots(bosses));
-    const plan = poolReleasePlanV4(1000, R, need);
-    const bossItems = Math.min(need, plan.total);
-    const rest = plan.total - bossItems;
-    const carriers = raidNpcCarriers(rollNpcSpawns(seed, posts, bossGroupNpcCount(bosses)), posts);
-    const dest = [
-      ...m.containers.filter(poolContainerEligible).map((c) => ({ w: poolContainerWeight({ tier: c.tier, guarded: containerGuarded(c, bosses) }), tier: c.tier, carrier: false })),
-      ...carriers.map((c) => ({ w: npcCarrierWeight(c.tier), tier: c.tier, carrier: true })),
-    ];
-    const rng = mulberry32(seed ^ 0x51ed270b);
-    const used = new Set<number>();
-    let toCarriers = 0;
-    for (let i = 0; i < rest; i++) {
-      const un = dest.map((_, j) => j).filter((j) => !used.has(j));
-      let roll = rng() * un.reduce((a, j) => a + dest[j]!.w, 0);
-      let pick = un[un.length - 1]!;
-      for (const j of un) if ((roll -= dest[j]!.w) <= 0) { pick = j; break; }
-      used.add(pick);
-      assert.ok(dest[pick]!.tier >= POOL.CONTAINER_MIN_TIER, "never below T3");
-      if (dest[pick]!.carrier) toCarriers++;
-    }
-    return { total: plan.total, bossItems, rest, toCarriers };
-  }
-  let restSum = 0, carrierSum = 0, r3Carriers = 0;
-  const N = 2000;
-  for (let s = 0; s < N; s++) {
-    const seed = (s * 2654435761) >>> 0;
-    assert.equal(allocate(seed, 0).total, 0, "R = 0 releases nothing");
-    const r3 = allocate(seed, 3);
-    // Boss slots fill first: only the part of R = 3 the spawned bosses do not need reaches containers / carriers.
-    if (r3.bossItems >= 3) assert.equal(r3.toCarriers, 0, "R = 3 with bosses: no carrier item");
-    r3Carriers += r3.toCarriers;
-    const r24 = allocate(seed, 24);
-    assert.equal(r24.total, POOL.MAX_PER_MATCH);
-    restSum += r24.rest;
-    carrierSum += r24.toCarriers;
-  }
-  const share = carrierSum / restSum;
-  console.log(`[npc] R=24: non-boss ${(restSum / N).toFixed(2)}/raid, carriers ${(carrierSum / N).toFixed(2)}/raid, share ${(share * 100).toFixed(1)} %`);
-  // NPC_CARRIER.WEIGHT_MULT 5 (v5 review, after the radar squads went 2 → 1): the real planAllocation
-  // (loot-yield harness, 200 seeds at R 24) measures 0.61/raid ≈ 17 % of the non-boss release, inside
-  // the 0.6–0.7 target. This one-item-per-destination model over-weights carriers a little
-  // (containers are never refilled here). Garrison v2: 8.2× the carrier weight, WEIGHT_MULT 5 → 0.625
-  // keeps the weight share at ≈ 15 % (was 14.7 %), the model share near its old value.
-  assert.ok(share >= 0.12 && share <= 0.26, `carrier share ${share.toFixed(3)}`);
-  assert.ok(r3Carriers / N < 0.1, `R = 3 carriers ${(r3Carriers / N).toFixed(3)}/raid`);
 });
 
 test("Steppe npc posts: counts per zone, sizes / chances from NPC_CAMPS (map v2 places: ZONE_CAMPS), building posts, ids = index, golden digest", () => {

@@ -19,7 +19,8 @@ import type { PayRpc } from "../spoils-pay/rpc";
 import { payMemo } from "../spoils-pay/rules";
 import { paymentTxFixture } from "../spoils-pay/test-fixtures";
 import { createP2pListing } from "../p2p/market";
-import { quoteStoreProducts, startStorePurchase } from "./store";
+import { quoteStore, quoteStoreProducts, startStorePurchase } from "./store";
+import { createIntent } from "../spoils-pay/ledger";
 
 const { db, pool: pgPool } = openTestDb();
 before(() => lockTestDb(pgPool));
@@ -31,7 +32,7 @@ const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQ
 const NOW = new Date("2026-10-14T12:00:00Z");
 /** $1 = 250 000 SPOILS. */
 const PRICE = { usd: 0.000004, at: NOW.getTime() };
-const deps = { cfg: CFG, price: async () => PRICE, now: () => NOW };
+const deps = { cfg: CFG, price: async () => PRICE, now: () => NOW, samples: null };
 const PLAYER = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
 
 beforeEach(async () => {
@@ -57,6 +58,26 @@ async function buy(userId: string, product: string, requestId = randomUUID()) {
   return r.intent;
 }
 
+test("quotes (HW §10.14): GET /api/store shows the guarded price a purchase asks; while the guard pauses, no price and priceMoving", async () => {
+  const u = await makeUser(db);
+  const steady = Array.from({ length: 360 }, (_, i) => ({ at: NOW.getTime() - i * 60_000, usd: PRICE.usd }));
+  const samples = async () => steady;
+  const p = storeProduct("rifle")!;
+  // A spot 10 % over the TWAPs: the card shows what the intent asks (at the TWAP), not the spot's smaller amount.
+  const spot = { usd: PRICE.usd * 1.1, at: NOW.getTime() };
+  const q = await quoteStore(db, null, spot, { now: NOW, samples });
+  const shown = q.products.find((x) => x.id === p.id)!.spoils;
+  const asked = await createIntent(db, { userId: u, reason: "store", refId: `rifle.${randomUUID()}`, usdCents: p.usdCents }, { cfg: CFG, price: async () => spot, now: () => NOW, samples });
+  assert.equal(String(shown), asked.spoils);
+  assert.equal(q.priceMoving, false);
+  // ×2: purchases pause; the store says so before anyone presses Buy.
+  const moving = await quoteStore(db, null, { usd: PRICE.usd * 2, at: NOW.getTime() }, { now: NOW, samples });
+  assert.equal(moving.priceMoving, true);
+  assert.equal(moving.pausedLabel, "Token price is moving — try again in a few minutes");
+  assert.ok(moving.products.every((x) => x.spoils === null));
+  assert.equal(moving.priceAt, null);
+});
+
 test("quotes: USD → SPOILS at the live rate, rounded up to 1 000; no price → null", () => {
   const q = quoteStoreProducts(PRICE.usd);
   const smg = q.find((p) => p.id === "smg")!;
@@ -67,7 +88,7 @@ test("quotes: USD → SPOILS at the live rate, rounded up to 1 000; no price →
   assert.ok(q.some((p) => !p.onSale));
 });
 
-test("store purchase: intent at the USD price, 50/50 splits; paid → the kit lands once with the trade lock", async () => {
+test("store purchase: intent at the USD price, 50/50 splits; paid → the kit lands once with the trade lock, bound (loot v2)", async () => {
   const u = await makeUser(db);
   const rid = randomUUID();
   const it = await buy(u, "raider_kit", rid);
@@ -87,9 +108,9 @@ test("store purchase: intent at the USD price, 50/50 splits; paid → the kit la
   assert.deepEqual(
     rows.rows.map((x) => [x.def_id, x.rarity, x.origin, x.lock_raids, x.bound, x.state, x.durability]),
     [
-      ["armor_2", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
-      ["backpack_2", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
-      ["smg", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
+      ["armor_2", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
+      ["backpack_2", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
+      ["smg", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
     ],
   );
   assert.equal(await count(sql`select qty as n from stash_stacks where user_id = ${u} and def_id = 'ammo_light'`), 120);

@@ -2,7 +2,7 @@
  * SPOILS payment rails, the server service (docs/SPOILS_ECONOMY_V2.md «Платёжный слой», migration 029).
  *
  *   createIntent    a feature (guild, pass, shop, P2P) asks for `usdCents` (converted at the live
- *                   Jupiter price, rounded up to 1 000 SPOILS like the iDos shop) or an exact number
+ *                   spot — the DBC pool, Jupiter as the fallback — under the price guard, rounded up to 1 000 SPOILS like the iDos shop) or an exact number
  *                   of SPOILS, with a reason and a unique refId (one intent per (reason, refId): a
  *                   repeated call returns the same intent) and splits (default 50 % owner / 50 %
  *                   season pool). Amounts and receiver wallets are fixed at creation.
@@ -23,6 +23,7 @@
  * tests use extract_test, fixture transactions and fakes.
  */
 import { sql } from "drizzle-orm";
+import { SHOP_GUARD } from "@extract/shared";
 import { Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import type { Db, Tx } from "../inventory/db";
@@ -52,9 +53,14 @@ import {
 } from "./rules";
 import { buildPaymentTx } from "./tx";
 import { verifyPaymentTx, type VerifyCode } from "./verify";
+import { PRICE_GUARD, guardedPrice, inJumpHour, priceGuardEnabled, recentSamples, type PriceSample } from "./price-guard";
+import { PARAM, getNumberParam } from "../economy/params";
 
-export const INTENT_TTL_MS = 15 * 60_000;
+/** Loot v2 (HW §10.14): an intent lives SHOP_GUARD.INTENT.TTL_MS (5 min; was 15). */
+export const INTENT_TTL_MS = PRICE_GUARD.TTL_MS;
 const CONFIRM_TIMEOUT_MS = 20_000;
+/** The guard's refusal (SHOP_GUARD.INTENT_PAUSED_LABEL). */
+const PRICE_GUARD_LABEL = SHOP_GUARD.INTENT_PAUSED_LABEL;
 const POLL_MS = 1_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -208,9 +214,11 @@ export interface CreateIntentInput {
 
 export interface CreateDeps {
   cfg?: SpoilsPayConfig;
-  /** The token price (lib/idos/token-price.ts spoilsPrice.get in production). Needed for usdCents. */
+  /** The token price (lib/spoils-pay/spot-price.ts spoilsSpot.get in production: DBC pool, Jupiter fallback). Needed for usdCents. */
   price?: () => Promise<TokenPrice | null>;
   now?: () => Date;
+  /** The price guard's samples (default: spoils_price_samples of the last 6 h); null = the guard is off. */
+  samples?: (() => Promise<readonly PriceSample[]>) | null;
 }
 
 /**
@@ -235,14 +243,28 @@ export async function createIntent(db: Db, input: CreateIntentInput, deps: Creat
 
   let whole: number;
   let priceUsd: number | null = null;
+  /** The open-intent cap of a price-jump hour applies to this intent (HW §10.14): US cents, 0 = none. */
+  let jumpCap = 0;
   if (hasUsd) {
     if (!Number.isInteger(input.usdCents) || input.usdCents! <= 0) throw new PayError("bad_request", "Bad USD price.");
     const p = await deps.price?.();
     if (!p) throw new PayError("no_price", "The SPOILS price is not available right now. Try again in a minute.");
-    const n = usdCentsToSpoils(input.usdCents!, p.usd);
+    // Loot v2 price guard (HW §10.14): min(spot, TWAP 30 min, TWAP 6 h); no new intent on a jump or
+    // without enough samples; in the hour after a jump, open USD intents are capped (PARAM.INTENT_JUMP_CAP_CENTS).
+    let usd = p.usd;
+    const samples = deps.samples === undefined ? (priceGuardEnabled() ? () => recentSamples(db, now) : null) : deps.samples;
+    if (samples) {
+      const list = await samples();
+      const g = guardedPrice(list, p.usd, now.getTime());
+      if (!g.ok) throw new PayError("no_price", PRICE_GUARD_LABEL);
+      usd = g.usd;
+      const cap = await getNumberParam(db, PARAM.INTENT_JUMP_CAP_CENTS);
+      if (cap > 0 && inJumpHour(list, now.getTime())) jumpCap = cap;
+    }
+    const n = usdCentsToSpoils(input.usdCents!, usd);
     if (n === null) throw new PayError("no_price", "The SPOILS price is not usable right now.");
     whole = n;
-    priceUsd = p.usd;
+    priceUsd = usd;
   } else {
     if (!isWholeSpoils(input.spoils)) throw new PayError("bad_request", "The price must be a whole number of SPOILS.");
     whole = input.spoils;
@@ -261,12 +283,26 @@ export async function createIntent(db: Db, input: CreateIntentInput, deps: Creat
     return { kind, wallet, bps: s.bps, amount: amounts[i]!.toString(), ...(role ? { role } : {}) };
   });
   const expires = new Date(now.getTime() + (input.ttlMs ?? INTENT_TTL_MS));
-  const ins = await db.execute<IntentRow>(sql`
+  const insert = (q: Pick<Db, "execute">) =>
+    q.execute<IntentRow>(sql`
     insert into spoils_intents (user_id, reason, ref_id, season_id, usd_cents, price_usd, amount_base, splits, expires_at, created_at, updated_at)
     values (${input.userId}, ${input.reason}, ${input.refId}, ${seasonId}, ${hasUsd ? input.usdCents! : null}, ${priceUsd},
             ${total.toString()}::bigint, ${JSON.stringify(splits)}::jsonb, ${expires}, ${now}, ${now})
     on conflict (reason, ref_id) do nothing
     returning *`);
+  const ins =
+    jumpCap > 0
+      ? // A price-jump hour: the open USD intents and this one stay within the cap (serialized, so two buyers
+        // cannot both take the last room).
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtext('spoils/intent-jump-cap'))`);
+          const open = await tx.execute<{ c: string | number }>(sql`
+            select coalesce(sum(usd_cents), 0) as c from spoils_intents
+            where status = 'pending' and usd_cents is not null and expires_at > ${now}`);
+          if (Number(open.rows[0]?.c ?? 0) + input.usdCents! > jumpCap) throw new PayError("no_price", PRICE_GUARD_LABEL);
+          return insert(tx);
+        })
+      : await insert(db);
   const row = ins.rows[0] ?? (await db.execute<IntentRow>(sql`select * from spoils_intents where reason = ${input.reason} and ref_id = ${input.refId}`)).rows[0];
   if (!row) throw new Error("spoils-pay: the new intent vanished");
   return sameUser(row, input.userId);

@@ -70,6 +70,7 @@ import {
   BOSSES,
   BOSS_AI,
   BOSS_EVENT,
+  LOOT_SOURCES,
   BOSS_FIGHT,
   BOSS_TELL,
   GRENADE,
@@ -119,6 +120,7 @@ import {
   type NpcSquadSpawn,
   type NpcSummary,
   type WeaponId,
+  type Rarity,
 } from "@extract/shared";
 import { activeWeapon, ammoCount, fixActive, placeItem, syncPublic, weaponDefOf } from "./bag.js";
 import { equipBoss, equipGuard, finishNpcHealIfDue, giveSidearm, guardCount, startNpcHeal, stow } from "./boss.js";
@@ -444,7 +446,8 @@ export class NpcSystem {
       const sniper = kit.weapon === "sniper";
       const anchor = memberSpot(m, sniper ? far : base, sniper ? 0 : k);
       const rt = add({ nickname: def.name, x: anchor.x, y: anchor.y });
-      const bagOpts = { alpha: m.alphaLoot };
+      // Loot v2 rooms (Match.mint): the bag may hold its armor_1 extra, a Worn field find (placeBagLine).
+      const bagOpts = { alpha: m.mint.enabled };
       const bag = gen === 0 ? rollNpcLoot(seed, post.id, k, cls, kit.weapon, bagOpts) : respawnBag(seed, post.id, k, cls, kit.weapon, bagOpts);
       this.equipMarauder(rt, post, k, cls, kit, bag, gen === 0);
       squad.members.push(rt);
@@ -685,9 +688,10 @@ export function inPeace(m: Match, o: PlayerRuntime): boolean {
 
 /**
  * One non-FREE line of a marauder's bag into its storage. Fungibles are placed as they are (a line
- * that finds no room is skipped: nothing to account for). A unique (the armor_1 extra, rolled with
- * ALPHA LOOT only) is minted as an ALPHA LOOT item (ledger "alpha") and stowed, never worn — and only
- * when a storage slot is free, so a minted uid never goes unplaced.
+ * that finds no room is skipped: nothing to account for). A unique (the armor_1 extra, rolled in loot
+ * v2 rooms only) is a Worn field find (HW §10.8: "armor_1 из сумок мародёров — тоже Worn", ledger
+ * "field", outside the budget, durability FIELD_FINDS.DUR) and stowed, never worn — and only when a
+ * storage slot is free, so a created uid never goes unplaced.
  */
 export function placeBagLine(m: Match, rt: PlayerRuntime, it: NpcLootItem): void {
   if (!itemDef(it.def)?.unique) {
@@ -695,8 +699,10 @@ export function placeBagLine(m: Match, rt: PlayerRuntime, it: NpcLootItem): void
     return;
   }
   const s = rt.self.slots;
-  if (!m.alphaLoot || !storageKeys(s).some((k) => !s.get(k))) return;
-  stow(rt, m.mintAlpha({ def: it.def, rarity: it.rarity }));
+  if (!m.mint.enabled || !storageKeys(s).some((k) => !s.get(k))) return;
+  const [lo, hi] = LOOT_SOURCES.FIELD_FINDS.DUR;
+  const dur = lo + Math.floor(((rt.rosterIndex * 2654435761) >>> 0) / 4294967296 * (hi - lo + 1));
+  stow(rt, m.mint.field({ def: it.def, rarity: it.rarity as Rarity, dur }));
 }
 
 /** WORLD v6 (D15): seed of respawn generation `gen` (≥ 1) at every post; gen 0 = lootSeed itself. */

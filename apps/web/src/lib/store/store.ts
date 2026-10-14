@@ -6,11 +6,12 @@
  * balance inside the iDos client) and the grant (./grant.ts) delivers once. No daily limits (Vlad).
  */
 import { sql } from "drizzle-orm";
-import { STORE, STORE_PRODUCTS, storeProduct, type StoreProduct } from "@extract/shared";
+import { SHOP_GUARD, STORE, STORE_PRODUCTS, storeProduct, type StoreProduct } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { isUuid } from "../inventory/transition";
 import { createIntent, type CreateDeps, type IntentDto } from "../spoils-pay/ledger";
 import { usdCentsToSpoils } from "../spoils-pay/rules";
+import { guardedQuote, type PriceSample } from "../spoils-pay/price-guard";
 import type { TokenPrice } from "../idos/token-price";
 import { STORE_REASON, storeRefId } from "./grant";
 
@@ -39,6 +40,12 @@ export interface StoreQuotes {
   /** Raids a bought unique must be extracted in before it can be listed. */
   lockRaids: number;
   priceAt: number | null;
+  /**
+   * The intent price guard pauses new purchases now (HW §10.14: the spot jumped, or too few price samples):
+   * every `spoils` is null and Buy shows `pausedLabel` until it clears.
+   */
+  priceMoving: boolean;
+  pausedLabel: string;
 }
 
 async function ownedCosmetics(db: Db, userId: string | null): Promise<Set<string>> {
@@ -67,12 +74,24 @@ export function quoteStoreProducts(usdPerSpoils: number | null, owned: ReadonlyS
   }));
 }
 
-/** GET /api/store. */
-export async function quoteStore(db: Db, userId: string | null, price: TokenPrice | null): Promise<StoreQuotes> {
+/**
+ * GET /api/store: priced at the guarded rate an intent converts at (price-guard.ts guardedQuote: min(spot, TWAP 30 min,
+ * TWAP 6 h)), so the SPOILS a card shows are the SPOILS the purchase asks; while the guard pauses intents, no price
+ * and `priceMoving`. `now` and `samples` for tests (default: now, spoils_price_samples when the guard is on).
+ */
+export async function quoteStore(
+  db: Db,
+  userId: string | null,
+  price: TokenPrice | null,
+  o: { now?: Date; samples?: (() => Promise<readonly PriceSample[]>) | null } = {},
+): Promise<StoreQuotes> {
+  const q = await guardedQuote(db, price, o.now ?? new Date(), o.samples);
   return {
-    products: quoteStoreProducts(price?.usd ?? null, await ownedCosmetics(db, userId)),
+    products: quoteStoreProducts(q.usd, await ownedCosmetics(db, userId)),
     lockRaids: STORE.LOCK_RAIDS,
-    priceAt: price?.at ?? null,
+    priceAt: q.usd === null ? null : (price?.at ?? null),
+    priceMoving: q.moving,
+    pausedLabel: SHOP_GUARD.INTENT_PAUSED_LABEL,
   };
 }
 

@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
+import { ITEM_SINKS } from "@extract/shared";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import type { SpoilsPayConfig } from "../spoils-pay/config";
 import { INTENT_TTL_MS, PayError, confirmWalletPayment, payIntentWithIdos, type IntentDto } from "../spoils-pay/ledger";
@@ -143,7 +144,7 @@ test("listing needs a linked wallet; buying needs one too, and the seller still 
   assert.deepEqual(await reserve(buyer.id, lot), { ok: false, code: "seller_no_wallet" });
 });
 
-test("listing rules: bound, trade lock, broken, junk, not owned, bad price, level, max active lots", async () => {
+test("listing rules: bound, trade lock, broken, worn down, junk, not owned, bad price, level, max active lots", async () => {
   const s = await player();
   const mk = (v: Parameters<typeof makeItem>[1]) => makeItem(db, { ownerId: s.id, ...v });
   const code = async (item: string, price = 1_000, opts = LIST) => {
@@ -153,6 +154,7 @@ test("listing rules: bound, trade lock, broken, junk, not owned, bad price, leve
   assert.equal(await code(await mk({ def: "rifle", bound: true })), "bound");
   assert.equal(await code(await mk({ def: "rifle", lockRaids: 2 })), "trade_locked");
   assert.equal(await code(await mk({ def: "rifle", dur: 0 })), "broken");
+  assert.equal(await code(await mk({ def: "rifle", dur: ITEM_SINKS.LIST_MIN_DUR * 100 - 1 })), "worn_down", "loot v2: below LIST_MIN_DUR");
   assert.equal(await code(await mk({ def: "junk_gpu" })), "not_tradable");
   assert.equal(await code(await makeItem(db, { def: "rifle", ownerId: (await player()).id })), "not_found");
   assert.equal(await code(await mk({ def: "rifle" }), 0), "bad_price");

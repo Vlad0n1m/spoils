@@ -242,8 +242,8 @@ pnpm dev                  # web on :3001 + game server
 ```
 
 Without `WEB_API_BASE_URL` / `GAME_SERVER_HMAC_SECRET` outside production the game server lets everyone in with a free
-kit and settles nothing — enough to try the combat. On-chain features need the env block "On-chain game results" and
-`ONCHAIN_COLLECTION` from `.env.example`.
+kit and settles nothing — enough to try the combat. On-chain game results need the env block "On-chain game results"
+from `.env.example`.
 
 Programs and tests:
 
@@ -255,8 +255,8 @@ cd ..
 pnpm shared:build && pnpm typecheck
 T=apps/game-server/node_modules/.bin/tsx
 $T --test apps/web/src/lib/chain/queue.test.ts        # on-chain event queue
-$T --test apps/web/src/lib/onchain/onchain.test.ts    # items, escrow flow, submit guard
-$T programs/scripts/onchain-admin.ts e2e GpKomKhahD93PDJB9jhz6v32Y8oMgVKcjrBWXu2kDBhX   # full flow against devnet
+$T --test apps/web/src/lib/prizes/nft.test.ts         # season prize NFTs (Metaplex Core instructions)
+$T programs/scripts/onchain-admin.ts balance          # prize mint authority balance (devnet by default)
 ```
 
 Deploy, env, admin and the operator commands: [`docs/OPERATIONS.md`](docs/OPERATIONS.md).

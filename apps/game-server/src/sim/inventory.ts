@@ -5,6 +5,7 @@
  * big map). Ammo and meds are picked up by walking over them; everything else needs F.
  */
 
+import { onFungibleDropped, onFungibleTaken } from "./found.js";
 import {
   GroundItem,
   ITEM_FLAG,
@@ -91,6 +92,8 @@ export class GroundStore {
     g.rarity = item.rarity;
     const by = actor && !actor.isNpc ? dropKey(actor) : "";
     const rt: GroundRt = { n, schema: g, item: toPlain(item), by };
+    // GS P-2: found junk a human puts on the ground stops being their find until they take it back.
+    if (actor && !actor.isNpc && !item.uid) onFungibleDropped(actor, item.def, item.qty);
     if (by) this.dropCount.set(by, (this.dropCount.get(by) ?? 0) + 1);
     // WORLD v6 (A6): what a player drops / spills vanishes GROUND_EXPIRE_MS after it hit the ground
     // (a pick-up and re-drop is a new ground item with a new timer). Map floor loot never expires.
@@ -173,13 +176,14 @@ export class GroundStore {
    * WORLD v6 (A6): remove every player-dropped item whose time is up. Returns the tracked uniques
    * among them (→ treasury, MatchEndReport.expired); fungibles are destroyed.
    */
-  expire(m: Match, clock: number): ItemLike[] {
+  expire(m: Match, clock: number, onGone?: (it: ItemLike) => void): ItemLike[] {
     const out: ItemLike[] = [];
     while (this.expHead < this.expQueue.length) {
       const rt = this.expQueue[this.expHead]!;
       if (rt.schema.expiresAt > clock) break;
       this.expHead++;
       if (this.byId.get(rt.schema.id) !== rt) continue; // picked up meanwhile
+      onGone?.(rt.item);
       if (isTrackedUnique(rt.item)) out.push(rt.item);
       this.remove(m, rt.schema.id);
     }
@@ -214,6 +218,7 @@ export function findDropPile(m: Match, rt: PlayerRuntime, item: ItemLike, qty: n
  * (restricted "spawn") changes for them at once; a public one only once the dropper left (disclosure.ts).
  */
 export function mergeIntoPile(m: Match, g: GroundRt, qty: number, actor: PlayerRuntime): void {
+  onFungibleDropped(actor, g.item.def, qty);
   m.ground.setQty(m, g, g.item.qty + qty, m.aoi.restrictedAs(g.schema) === "spawn" ? undefined : actor);
 }
 
@@ -289,6 +294,14 @@ export function nearestGroundItem(m: Match, rt: PlayerRuntime): GroundRt | null 
  * one goes to storage or the ground), otherwise stored. Everything else is auto-placed.
  */
 export function pickupGround(m: Match, rt: PlayerRuntime, g: GroundRt): boolean {
+  const it = g.item;
+  if (!pickupGroundItem(m, rt, g)) return false;
+  // Loot v2: the first human to take a created unique fixes its class and find record (sim/mint.ts).
+  if (it.uid) m.mint.onPick(rt, it);
+  return true;
+}
+
+function pickupGroundItem(m: Match, rt: PlayerRuntime, g: GroundRt): boolean {
   if (rt.isNpc) return false;
   const it = g.item;
   const d = itemDef(it.def);
@@ -337,6 +350,8 @@ export function pickupGround(m: Match, rt: PlayerRuntime, g: GroundRt): boolean 
   }
   const { placed } = placeItem(rt, it, it.qty);
   if (placed <= 0) return false;
+  // GS P-2 (sim/found.ts): the map's own floor is a find; another human's drop is not; one's own drop comes back.
+  onFungibleTaken(rt, it.def, placed, g.by === "" ? "game" : g.by === dropKey(rt) ? "own" : "human");
   if (placed >= it.qty) m.ground.remove(m, g.schema.id, rt);
   else m.ground.setQty(m, g, it.qty - placed, rt);
   syncPublic(rt);

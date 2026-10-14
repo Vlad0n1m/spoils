@@ -15,11 +15,9 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
-import { WORLD, mulberry32, type ShardOpenRequest } from "@extract/shared";
+import { WORLD, type ShardOpenRequest } from "@extract/shared";
 import * as schema from "../../src/db/schema";
-import { items, users } from "../../src/db/schema";
-import { seedEconomy } from "../../src/lib/economy/seed";
-import { buyStarterKit } from "../../src/lib/inventory/starter";
+import { itemEvents, items, users } from "../../src/db/schema";
 import { lockLoadout, saveDraft } from "../../src/lib/inventory/loadout";
 import { enterRaid, openShard } from "../../src/lib/inventory/world";
 import { checkInvariants } from "../../src/lib/admin/invariants";
@@ -44,7 +42,18 @@ const ddb: Db = drizzle(dstPool, { schema });
 async function wipe(db: Db) {
   const t = await db.execute<{ t: string }>(sql`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`);
   await db.execute(sql.raw(`truncate table ${t.rows[0]!.t} restart identity cascade`));
-  await db.execute(sql`insert into economy_params (key, value) values ('pool_min_reserve', '0'::jsonb)`);
+}
+
+/**
+ * A pistol and an Armor Lv 1 in `userId`'s stash, journaled (the item_journal invariant). Stands in for the paid
+ * starter kit this script used before loot v2 removed it (WP-3); the import treats them like any stash item.
+ */
+async function giveKit(db: Db, userId: string) {
+  const rows = await db
+    .insert(items)
+    .values(["pistol", "armor_1"].map((def) => ({ defId: def, rarity: 0, state: "in_stash" as const, ownerId: userId, origin: "seed" as const })))
+    .returning({ id: items.id });
+  await db.insert(itemEvents).values(rows.map((r) => ({ itemId: r.id, toState: "in_stash" as const, toOwner: userId, reason: "grant", refId: `e2e-kit:${userId}` })));
 }
 
 async function addUser(db: Db, nick: string, idos: string | null, id: string = randomUUID()) {
@@ -72,11 +81,12 @@ const counts = async (db: Db) => {
   return Object.fromEntries(r.rows.map((x) => [x.t, Number(x.n)]));
 };
 
-const assertInvariants = async (db: Db, label: string) => {
+/** `preV2`: the source is an iDos database from before loot v2 (an open CR lot on purpose): closed_states may fail there. */
+const assertInvariants = async (db: Db, label: string, preV2 = false) => {
   const run = await checkInvariants(db);
-  const bad = run.checks.filter((c) => c.status !== "ok");
-  console.log(`[e2e] invariants ${label}: ${run.ok ? "ALL OK" : "FAIL"} (${run.checks.map((c) => `${c.key}=${c.status}`).join(" ")})`);
-  assert.ok(run.ok, JSON.stringify(bad, null, 1));
+  const bad = run.checks.filter((c) => c.status !== "ok" && !(preV2 && c.key === "closed_states"));
+  console.log(`[e2e] invariants ${label}: ${bad.length === 0 ? "ALL OK" : "FAIL"} (${run.checks.map((c) => `${c.key}=${c.status}`).join(" ")})`);
+  assert.equal(bad.length, 0, JSON.stringify(bad, null, 1));
 };
 
 try {
@@ -84,16 +94,15 @@ try {
   await wipe(ddb);
 
   // ------------------------------------------------------------- source: an iDos-like world
-  await seedEconomy(sdb, { poolItems: 30, listings: 3, rng: mulberry32(1) });
   const A = await addUser(sdb, "Raider", "T/1");
   const B = await addUser(sdb, "bob", "T/2");
   const C = await addUser(sdb, "carol", "T/3"); // already in main under another id
   const D = await addUser(sdb, "dave", "T/4");
   await sdb.update(users).set({ xp: 1234, level: 5, matchesPlayed: 7, title: "t_rookie", skin: "s1" }).where(eq(users.id, A));
-  for (const [u, s] of [[A, 5], [B, 6], [C, 7]] as const) assert.equal((await buyStarterKit(sdb, u, { priceMinor: 0n, lockRaids: 0, rng: mulberry32(s) })).status, "bought");
+  for (const u of [A, B, C]) await giveKit(sdb, u);
   await grantCr(sdb, A, 500, "g1");
   await grantCr(sdb, B, -200, "g2");
-  // A lists an item (listing row + list event, CR fee); NPC lots stay behind.
+  // A lists an item (listing row + list event: a CR lot from before loot v2 the import unlists).
   const [aItem] = await sdb.select().from(items).where(sql`${items.ownerId} = ${A} and not ${items.bound}`).limit(1);
   await sdb.execute(sql`update items set state = 'listed', version = version + 1 where id = ${aItem!.id}`);
   const lid = randomUUID();
@@ -101,7 +110,7 @@ try {
     values (${lid}, ${aItem!.id}, ${A}, ${aItem!.defId}, 500, 'active', now() + interval '1 day')`);
   await sdb.execute(sql`insert into item_events (item_id, from_state, to_state, from_owner, to_owner, reason, ref_id)
     values (${aItem!.id}, 'in_stash', 'listed', ${A}, ${A}, 'list', ${lid})`);
-  // B enters a world shard with a pistol: own gear in_raid + pool items released to him.
+  // B enters a world shard with a pistol: own gear in_raid (loot v2 releases nothing).
   const [pistol] = await sdb.select().from(items).where(sql`${items.ownerId} = ${B} and ${items.defId} = 'pistol'`).limit(1);
   const lock = await lockLoadout(sdb, B, [{ key: "w1", itemId: pistol!.id, def: "pistol", qty: 1 }]);
   assert.ok(lock.ok, JSON.stringify(lock));
@@ -132,12 +141,11 @@ try {
   await sdb.execute(sql`insert into bug_reports (user_id, text) values (${B}, 'stuck on wall')`);
   await sdb.execute(sql`insert into idos_orders (user_id, product, request_id, usd_cents, spoils_quoted, status, detail) values (${A}, 'supporter', 'r1', 500, 1000, 'delivered', ${JSON.stringify({ k: [1, 2] })}::jsonb)`);
   await saveDraft(sdb, A, [{ key: "w1", itemId: aItem!.id, def: aItem!.defId, qty: 1 }]);
-  await assertInvariants(sdb, "source (before)");
+  await assertInvariants(sdb, "source (before)", true);
 
   // ------------------------------------------------------------- main: clashing nick + carol already there
-  await seedEconomy(ddb, { poolItems: 10, listings: 2, rng: mulberry32(9) });
   const mainRaider = await addUser(ddb, "RAIDER", null);
-  await assert.ok((await buyStarterKit(ddb, mainRaider, { priceMinor: 0n, lockRaids: 0, rng: mulberry32(2) })).status === "bought");
+  await giveKit(ddb, mainRaider);
   const mainCarol = await addUser(ddb, "carol_main", "T/3");
   await assertInvariants(ddb, "main (before)");
   const before = await counts(ddb);

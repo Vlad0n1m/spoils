@@ -159,15 +159,18 @@ test("planPlace fuzz: applying plans never overfills a stack, uses only valid sl
 
 test("slot keys: pockets, bag slots by level, 'bp' is not a bag slot", () => {
   assert.equal(POCKET_SLOTS, 4);
-  assert.deepEqual([...BACKPACK_SLOTS], [0, 6, 10, 16]);
+  assert.deepEqual([...BACKPACK_SLOTS], [0, 6, 10, 16, 20]);
   assert.deepEqual(bagKeys(0), []);
   assert.equal(bagKeys(1).length, 6);
   assert.equal(bagKeys(3).at(-1), "b15");
+  assert.equal(bagKeys(4).at(-1), "b19", "backpack_4 Expedition pack: 20 slots (HW §10.9)");
   assert.deepEqual(bagKeys(7), []);
   assert.equal(isBagKey("bp"), false);
-  assert.equal(isBagKey("b0") && isBagKey("b15"), true);
-  for (const k of ["w1", "w2", "armor", "bp", "p0", "p3", "b0", "b9", "b10", "b15"]) assert.ok(isSlotKey(k), k);
-  for (const k of ["p4", "b16", "b", "w3", "", "constructor", 5]) assert.ok(!isSlotKey(k), String(k));
+  assert.equal(isBagKey("b0") && isBagKey("b15") && isBagKey("b19"), true);
+  for (const k of ["w1", "w2", "armor", "bp", "p0", "p3", "b0", "b9", "b10", "b15", "b16", "b19"]) assert.ok(isSlotKey(k), k);
+  for (const k of ["p4", "b20", "b", "w3", "", "constructor", 5]) assert.ok(!isSlotKey(k), String(k));
+  assert.equal(bpLevelOf(new Map([["bp", it("backpack_4")]])), 4);
+  assert.equal(storageKeys(new Map([["bp", it("backpack_4")]])).length, POCKET_SLOTS + 20);
   const s = new Map<string, ItemLike>([["bp", it("backpack_2")]]);
   assert.deepEqual(storageKeys(s), ["p0", "p1", "p2", "p3", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9"]);
   assert.deepEqual(allKeys(s).slice(0, 4), ["w1", "w2", "armor", "bp"]);
@@ -175,12 +178,18 @@ test("slot keys: pockets, bag slots by level, 'bp' is not a bag slot", () => {
   assert.equal(canRemoveBackpack(new Map()), true);
 });
 
+test("backpack_4 (review): its slots b16..b19 accept items like every other bag slot; b20 never does", () => {
+  const ammo = itemDef("ammo_light")!;
+  for (const k of ["b0", "b15", "b16", "b19"]) assert.ok(accepts(k, ammo), k);
+  for (const k of ["b20", "b99", "bp"]) assert.ok(!accepts(k, ammo), k);
+});
+
 test("accepts: equipment slots take their category; pockets and bag take anything", () => {
   assert.ok(accepts("w1", itemDef("sniper")!) && !accepts("w1", itemDef("armor_1")!));
   assert.ok(accepts("armor", itemDef("armor_3")!) && !accepts("armor", itemDef("backpack_1")!));
   assert.ok(accepts("bp", itemDef("backpack_3")!) && !accepts("bp", itemDef("junk_gpu")!));
   assert.ok(accepts("p2", itemDef("rifle")!) && accepts("b12", itemDef("backpack_1")!));
-  assert.ok(!accepts("b16", itemDef("bandage")!));
+  assert.ok(accepts("b19", itemDef("bandage")!) && !accepts("b20", itemDef("bandage")!), "b0..b19 (backpack_4: 20 slots)");
 });
 
 test("countOf skips broken items; consumeKey prefers FREE stacks, then the smallest", () => {

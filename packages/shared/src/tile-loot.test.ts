@@ -1,29 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ALPHA_LOOT } from "./alpha-loot.js";
 import { AUTOSELL, CONTAINER, MARKET, REPAIR_CR_PER_POINT, REPAIR_MAX_DECAY } from "./economy.js";
 import { ITEM_FLAG, type ItemLike } from "./inventory.js";
 import {
   BUDGET,
   CR_FLOW,
   ITEM_SINKS,
+  repairQuote,
   LOOT_SOURCES,
   MINT_TABLES,
   REGULATOR,
   RV,
   STAKE,
+  STEPPE_BUDGET,
   TILE_SPOTS,
+  budgetSlots,
   budgetTaper,
   expectedMintRv,
   flarePriceCr,
   mintClassFor,
   regulatorStep,
   rvCents,
+  rvTierClass,
   slotPrice,
   stakeCentsOf,
   stakeItemsOf,
   stakeShare,
+  steppeBudgetParams,
   tileBudget,
+  tileBudgetParams,
 } from "./tile-loot.js";
 import { EVENT_BUDGET, LATE_REFILL } from "./world-events.js";
 import { TILE_TIERS, type TileTier } from "./world-rules.js";
@@ -47,11 +52,41 @@ test("tile loot: RV table (HW §10.2)", () => {
   assert.equal(rvCents("res_oil", 0), 0);
 });
 
-test("tile loot: RV.AVG_MINT is the expected RV of MINT_TABLES; tables match ALPHA_LOOT types", () => {
+test("tile loot: RV.AVG_MINT is the expected RV of MINT_TABLES", () => {
   for (const t of TILE_TIERS) near(expectedMintRv(t), RV.AVG_MINT[t], 1, `T${t}: ${expectedMintRv(t)} vs ${RV.AVG_MINT[t]}`);
-  assert.deepEqual(MINT_TABLES.WEAPON_TYPES_LOW, ALPHA_LOOT.WEAPON_TYPES_LOW);
-  assert.deepEqual(MINT_TABLES.WEAPON_TYPES, ALPHA_LOOT.WEAPON_TYPES);
-  assert.equal(MINT_TABLES.GEAR_ARMOR_SHARE, ALPHA_LOOT.GEAR_ARMOR_SHARE);
+});
+
+test("Steppe budget (WP-3): STEPPE_BUDGET is a budget room of its tier; the CI invariant holds; tileBudget = budgetSlots", () => {
+  const p = steppeBudgetParams();
+  assert.deepEqual(p, { tier: STEPPE_BUDGET.TIER, base: STEPPE_BUDGET.BASE, perArrival: STEPPE_BUDGET.PER_ARRIVAL, cap: STEPPE_BUDGET.CAP });
+  assert.ok(
+    STEPPE_BUDGET.PER_ARRIVAL * RV.AVG_MINT[STEPPE_BUDGET.TIER] <= BUDGET.ARRIVAL_STAKE_SHARE_MAX * STAKE.FULL[STEPPE_BUDGET.TIER],
+    "a Steppe arrival mints less than half its stake",
+  );
+  const full = STAKE.FULL[STEPPE_BUDGET.TIER];
+  // One player: no BASE; 0.6 × s.
+  assert.equal(budgetSlots(p, [{ stakeCents: full }]), STEPPE_BUDGET.PER_ARRIVAL);
+  // Two full stakes: BASE min(4, 1) = 1 + 2 × 0.6.
+  assert.ok(Math.abs(budgetSlots(p, [{ stakeCents: full }, { stakeCents: full }]) - (1 + 2 * STEPPE_BUDGET.PER_ARRIVAL)) < 1e-9);
+  // 40 full stakes hit the cap; mint_mult scales it.
+  const many = Array.from({ length: 40 }, () => ({ stakeCents: full }));
+  assert.equal(budgetSlots(p, many), STEPPE_BUDGET.CAP);
+  assert.equal(budgetSlots(p, many, 0.5), STEPPE_BUDGET.CAP / 2);
+  // Free kits (stake 0) add nothing and open no BASE.
+  assert.equal(budgetSlots(p, Array.from({ length: 10 }, () => ({ stakeCents: 0 }))), 0);
+  for (const t of TILE_TIERS) {
+    const arr = [{ stakeCents: STAKE.FULL[t] }, { stakeCents: STAKE.FULL[t] / 2 }, { stakeCents: 0 }];
+    assert.equal(tileBudget({ tier: t, arrivals: arr }), budgetSlots(tileBudgetParams(t), arr));
+  }
+});
+
+test("rvTierClass: the tier with the nearest RV.AVG_MINT, ties to the lower tier", () => {
+  for (const t of TILE_TIERS) assert.equal(rvTierClass(RV.AVG_MINT[t]), t);
+  assert.equal(rvTierClass(0), 1);
+  assert.equal(rvTierClass(50), 1);
+  assert.equal(rvTierClass(10_000), 4);
+  assert.equal(rvTierClass(Number.NaN), 1);
+  assert.equal(rvTierClass((RV.AVG_MINT[1] + RV.AVG_MINT[2]) / 2), 1);
 });
 
 test("tile loot: only T4 has legendary and backpack_4 (HW §10.9)", () => {
@@ -169,9 +204,11 @@ test("tile loot: slot price, flare price, regulator, density", () => {
  * Old constants Steppe callers still read whose rule the book changes (HEX_WORLD_PLAN.md WP-3,
  * «Переход»). Each pair must DIFFER: once WP-3 points the callers at the book (the old name becomes a
  * re-export or goes), the pair matches and its line leaves this list; an old number changed without
- * the list fails too. Empty at the end of WP-3.
+ * the list fails too. Empty at the end of WP-3: every old name below now reads the book.
  */
-const TRANSITION: ReadonlyArray<{ old: string; book: string; read: () => [unknown, unknown] }> = [
+const TRANSITION: ReadonlyArray<{ old: string; book: string; read: () => [unknown, unknown] }> = [];
+/** Old names that read the book since WP-3 (or kept its number): they must stay equal. */
+const SAME: ReadonlyArray<{ old: string; book: string; read: () => [unknown, unknown] }> = [
   { old: "economy CONTAINER.ROLLS", book: "CR_FLOW.CONTAINER_ROLLS", read: () => [[...CONTAINER.ROLLS], [...CR_FLOW.CONTAINER_ROLLS]] },
   { old: "world-events EVENT_BUDGET.JUNK_CR", book: "CR_FLOW.EVENT_JUNK_CR", read: () => [EVENT_BUDGET.JUNK_CR, CR_FLOW.EVENT_JUNK_CR] },
   {
@@ -182,14 +219,12 @@ const TRANSITION: ReadonlyArray<{ old: string; book: string; read: () => [unknow
     old: "economy AUTOSELL (BAL_LO, BAL_HI, MIN)", book: "CR_FLOW.AUTOSELL",
     read: () => [[AUTOSELL.BAL_LO, AUTOSELL.BAL_HI, AUTOSELL.MIN], [CR_FLOW.AUTOSELL.BAL_LO, CR_FLOW.AUTOSELL.BAL_HI, CR_FLOW.AUTOSELL.MIN]],
   },
-];
-/** Old constants whose number the book keeps: they must stay equal until WP-3 makes them re-exports. */
-const SAME: ReadonlyArray<{ old: string; book: string; read: () => [unknown, unknown] }> = [
   { old: "economy MARKET.FEE_BPS", book: "ITEM_SINKS.MARKET_FEE", read: () => [MARKET.FEE_BPS, Math.round(ITEM_SINKS.MARKET_FEE * 10_000)] },
   { old: "world-events LATE_REFILL.START_MS / MAX_TIER", book: "CR_FLOW.LATE_REFILL", read: () => [[LATE_REFILL.START_MS, LATE_REFILL.MAX_TIER], [CR_FLOW.LATE_REFILL.FROM_MS, CR_FLOW.LATE_REFILL.MAX_TIER]] },
 ];
 
-test("transition: the Steppe constants WP-3 replaces differ from the book exactly as listed; the kept ones match", () => {
+test("transition (WP-3 done): no Steppe constant differs from the book any more; the old names read it", () => {
+  assert.equal(TRANSITION.length, 0, "WP-3 empties the transition list");
   for (const t of TRANSITION) {
     const [old, book] = t.read();
     assert.notDeepEqual(old, book, `${t.old} = ${t.book} now: WP-3 moved it — drop the TRANSITION line`);
@@ -201,4 +236,20 @@ test("transition: the Steppe constants WP-3 replaces differ from the book exactl
   // The unused v1 repair names already read the book (no second copy).
   assert.equal(REPAIR_CR_PER_POINT, ITEM_SINKS.REPAIR_CR_PER_POINT);
   assert.equal(REPAIR_MAX_DECAY, ITEM_SINKS.REPAIR_MAX_DECAY);
+});
+
+test("repair quote (HW §10.12): CR per restored point by weapon rarity / armor and backpack level; the maximum drops by REPAIR_MAX_DECAY", () => {
+  const w = ITEM_SINKS.REPAIR_CR_PER_POINT;
+  assert.deepEqual(repairQuote("rifle", 3, 25, 100), { restored: 75, cr: 75 * w.weapon[3]!, maxAfter: 100 - 75 * ITEM_SINKS.REPAIR_MAX_DECAY });
+  assert.deepEqual(repairQuote("pistol", 0, 99.5, 100), { restored: 0.5, cr: Math.ceil(0.5 * w.weapon[0]!), maxAfter: 99.88 });
+  assert.equal(repairQuote("armor_2", 0, 40, 80)!.cr, Math.ceil(40 * w.armor[2]!), "armor by level, up to its current maximum");
+  assert.equal(repairQuote("armor_2", 0, 40, 80)!.maxAfter, 80 - 40 * ITEM_SINKS.REPAIR_MAX_DECAY);
+  assert.equal(repairQuote("backpack_3", 0, 0, 100)!.cr, 100 * w.backpack[3]!, "backpacks by level");
+  assert.equal(repairQuote("rifle", 1, 100, 100), null, "nothing to restore");
+  assert.equal(repairQuote("junk_gpu", 3, 0, 100), null, "not a unique");
+  assert.equal(repairQuote("rifle", 1, Number.NaN, 100)!.restored, 100, "a broken durability reads as 0");
+  // Repairing twice never climbs back: every repair lowers the ceiling.
+  const first = repairQuote("smg", 2, 20, 100)!;
+  const second = repairQuote("smg", 2, 20, first.maxAfter)!;
+  assert.ok(second.maxAfter < first.maxAfter && first.maxAfter < 100);
 });
