@@ -16,6 +16,7 @@ const STATUS: Record<Exclude<AdminParamSetResult, { ok: true }>["error"], number
   unknown_param: 400,
   out_of_range: 400,
   stale: 409,
+  only_down: 409,
 };
 
 /**

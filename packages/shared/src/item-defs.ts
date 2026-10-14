@@ -43,6 +43,8 @@ export interface ItemDef {
   value?: number;
   /** Room keys (objectives, map/locks.ts): the zone id whose locked room this key opens. */
   opens?: string;
+  /** Guild ration (`ration_*`, GS §4.4): the trader consumable it is a bound copy of. */
+  ration?: string;
 }
 
 export const POCKET_SLOTS = 4;
@@ -178,6 +180,32 @@ ALL_DEFS.push(
   { id: CACHE_NOTE_DEF, cat: "junk", name: "Cache note", icon: "note_cache", stack: 1, unique: false, rarity: 0, value: 0 },
 );
 
+/**
+ * Guild ration (GS §4.4, B-4; WP-12): bound copies of the trader consumables a claimed ration gives —
+ * `ration_<base>`, with the base's category, ammo / med kind, stack and icon. In the stash and the
+ * loadout a ration is a stack of its own (stash_stacks def `ration_*`): it never merges with the
+ * bought stack, and no route sells, lists or stores it (trader, market, guild storage). In a raid the
+ * game server carries it as the BASE def with ITEM_FLAG.RATION (sim/items.ts makeItem / toSettled):
+ * clients already in players' hands know the base def, reload and heal use it as is; the server keeps
+ * it from merging, dropping and being looted from a body (it vanishes at death) and reports what is
+ * left at the extract as `ration_*` again.
+ */
+export const RATION_BASES = ["ammo_light", "ammo_shell", "ammo_heavy", "ammo_bolt", "bandage"] as const;
+export type RationBase = (typeof RATION_BASES)[number];
+
+/** Stash def of a ration of `base` ("ammo_light" → "ration_ammo_light"). */
+export function rationDefOf(base: RationBase | string): string {
+  return `ration_${base}`;
+}
+
+ALL_DEFS.push(
+  ...RATION_BASES.map((b): ItemDef => {
+    const base = ALL_DEFS.find((d) => d.id === b)!;
+    const { id: _id, name, ...rest } = base;
+    return { ...rest, id: rationDefOf(b), name: `${name} (ration)`, ration: b };
+  }),
+);
+
 export const ITEM_DEFS: Readonly<Record<string, ItemDef>> = Object.freeze(
   Object.fromEntries(ALL_DEFS.map((d) => [d.id, Object.freeze(d)])),
 );
@@ -187,6 +215,11 @@ export const JUNK_IDS: readonly JunkId[] = Object.freeze(JUNK_NAMES.map((n) => `
 /** Safe lookup (no prototype keys like "constructor"). */
 export function itemDef(id: string): ItemDef | undefined {
   return Object.prototype.hasOwnProperty.call(ITEM_DEFS, id) ? ITEM_DEFS[id] : undefined;
+}
+
+/** The base def of a ration def ("ration_ammo_light" → "ammo_light"), or null for any other def. */
+export function rationBaseOf(def: string): string | null {
+  return itemDef(def)?.ration ?? null;
 }
 
 export function isJunk(id: string): id is JunkId {

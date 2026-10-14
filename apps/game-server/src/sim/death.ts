@@ -4,7 +4,7 @@
  *   reported in PlayerExitReport.lost (web, loot v2: destroyed, reason break); a BROKEN copy stays in
  *   the corpse in its slot order so searchers see what broke (never takeable, never counted as left inside);
  * - survivors keep their durability (and magazine) and stay in the corpse for others;
- * - fungibles (ammo, meds, junk) never break; FREE items vanish;
+ * - fungibles (ammo, meds, junk) never break; FREE items and guild rations (ITEM_FLAG.RATION) vanish;
  * - every human corpse holds a dog tag (label = nickname, lvl = level, ref = self key → the victim
  *   userId in reports), so it has to be searched for; NPCs leave none (no NPC farming);
  * - every NPC bag (boss, guard, marauder) is exempt from the break roll (NPC.NO_BREAK): budget mints
@@ -144,7 +144,8 @@ export function deathSplit(
   const remains: ItemLike[] = [];
   const shown: ItemLike[] = [];
   for (const item of carried) {
-    if (item.flags & ITEM_FLAG.FREE) continue;
+    // The free kit and guild rations (bound to the dead, GS §4.4) vanish: never in the body.
+    if (item.flags & (ITEM_FLAG.FREE | ITEM_FLAG.RATION)) continue;
     if (isTrackedUnique(item)) {
       if (!noBreak && rng() < BREAK_CHANCE_ON_DEATH) {
         const broken = { ...item, flags: item.flags | ITEM_FLAG.BROKEN };

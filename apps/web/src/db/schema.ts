@@ -383,6 +383,8 @@ export const itemStateEnum = pgEnum("item_state", [
   "destroyed",
   /** Sent to the owner's wallet as a SPOILS Metaplex Core asset (lib/onchain); chain_asset names it. */
   "onchain",
+  // --- WP-12 --- (migration 038): in a guild's shared storage (guild_storage row, owner NULL; GS §4.5).
+  "guild_store",
 ]);
 
 export const itemOriginEnum = pgEnum("item_origin", [
@@ -1872,6 +1874,9 @@ export const guildMembers = pgTable(
     joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
     /** The newest guild_chat id this member has read (unread dot). */
     chatSeenId: bigint("chat_seen_id", { mode: "number" }).notNull().default(0),
+    // --- WP-12 --- (migration 038)
+    /** M-2: on a recruit seat since (joined below level 10 with the main seats full); NULL on a main seat. */
+    recruitSince: timestamp("recruit_since", { withTimezone: true }),
   },
   (t) => ({
     guild: index("guild_members_guild_idx").on(t.guildId),
@@ -2453,5 +2458,180 @@ export const chatChannelSettings = pgTable(
   },
   (t) => ({
     slow: check("chat_channel_settings_slow", sql`${t.slowMs} between 0 and 120000 and ${t.autoSlowMs} between 0 and 120000`),
+  }),
+);
+
+// --- WP-12 --- (migration 038; docs/GUILD_SEASON_RULES.md §4–§5, rules book packages/shared/src/guild-base.ts)
+
+/** The base of a guild (GS §4.2): its level 1..8, never lowered. Not a FK (plan §0.2). */
+export const guildBases = pgTable(
+  "guild_bases",
+  {
+    guildId: uuid("guild_id").primaryKey(),
+    level: smallint("level").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    upgradedAt: timestamp("upgraded_at", { withTimezone: true }),
+  },
+  (t) => ({
+    level: check("guild_bases_level", sql`${t.level} between 1 and 8`),
+  }),
+);
+
+/** The base store (B-2, B-3, B-5): BP by resource, hundredths. */
+export const guildBaseStore = pgTable(
+  "guild_base_store",
+  {
+    guildId: uuid("guild_id").notNull(),
+    resource: text("resource").notNull(),
+    bp: numeric("bp", { precision: 14, scale: 2 }).notNull().default("0"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.resource] }),
+    bp: check("guild_base_store_bp", sql`${t.bp} >= 0`),
+    resource: check(
+      "guild_base_store_resource",
+      sql`${t.resource} in ('oil', 'water', 'provisions', 'scrap', 'electronics', 'gold', 'serum')`,
+    ),
+  }),
+);
+
+/** One donation (B-2; WP-10 writes them, requestId idempotent per user). */
+export const guildDonations = pgTable(
+  "guild_donations",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    requestId: text("request_id").notNull(),
+    resource: text("resource").notNull(),
+    units: integer("units").notNull(),
+    bp: numeric("bp", { precision: 14, scale: 2 }).notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    request: uniqueIndex("guild_donations_request_idx").on(t.userId, t.requestId),
+    guild: index("guild_donations_guild_idx").on(t.guildId, t.at),
+    units: check("guild_donations_units", sql`${t.units} > 0 and ${t.bp} >= 0`),
+  }),
+);
+
+export type GuildBaseLogKind = "upgrade" | "ration" | "deposit" | "withdraw" | "donate";
+
+/** The base journal the whole guild sees (GS §4.5, §6.4). */
+export const guildBaseLog = pgTable(
+  "guild_base_log",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    userId: uuid("user_id"),
+    kind: text("kind").$type<GuildBaseLogKind>().notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    guild: index("guild_base_log_guild_idx").on(t.guildId, t.id),
+    take: index("guild_base_log_take_idx").on(t.userId, t.at).where(sql`kind = 'withdraw'`),
+    kind: check("guild_base_log_kind", sql`${t.kind} in ('upgrade', 'ration', 'deposit', 'withdraw', 'donate')`),
+  }),
+);
+
+/** One ration per user and UTC day (B-4). */
+export const guildRations = pgTable(
+  "guild_rations",
+  {
+    userId: uuid("user_id").notNull(),
+    day: date("day").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    kit: text("kit").notNull(),
+    oilBp: numeric("oil_bp", { precision: 8, scale: 2 }).notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.day] }),
+    guild: index("guild_rations_guild_idx").on(t.guildId, t.day),
+  }),
+);
+
+/** The shared storage (B-6): a unique item (items.state 'guild_store') or a stack of a def (one row per guild and def). */
+export const guildStorage = pgTable(
+  "guild_storage",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    itemId: uuid("item_id"),
+    defId: text("def_id").notNull(),
+    qty: integer("qty").notNull().default(1),
+    depositedBy: uuid("deposited_by"),
+    depositedAt: timestamp("deposited_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    guild: index("guild_storage_guild_idx").on(t.guildId),
+    item: uniqueIndex("guild_storage_item_idx").on(t.itemId).where(sql`item_id is not null`),
+    stack: uniqueIndex("guild_storage_stack_idx").on(t.guildId, t.defId).where(sql`item_id is null`),
+    qty: check("guild_storage_qty", sql`${t.qty} > 0 and (${t.itemId} is null or ${t.qty} = 1)`),
+  }),
+);
+
+/**
+ * Membership spans (GS §5.5; the rules book's MembershipSpan — the contract WP-11, WP-13 and WP-16 read):
+ * open while ended_at is NULL (one open span per user), `end` left | kicked | disbanded.
+ */
+export const guildMemberHistory = pgTable(
+  "guild_member_history",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    userId: uuid("user_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    end: text("end").$type<"left" | "kicked" | "disbanded">(),
+    /** Why it ended beyond `end`: recruit_term, merge, account_deleted. */
+    reason: text("reason"),
+  },
+  (t) => ({
+    open: uniqueIndex("guild_member_history_open_idx").on(t.userId).where(sql`ended_at is null`),
+    guild: index("guild_member_history_guild_idx").on(t.guildId, t.joinedAt),
+    user: index("guild_member_history_user_idx").on(t.userId, t.joinedAt),
+    end: check("guild_member_history_end", sql`${t.end} is null or ${t.end} in ('left', 'kicked', 'disbanded')`),
+    closed: check("guild_member_history_closed", sql`(${t.endedAt} is null) = (${t.end} is null)`),
+  }),
+);
+
+/** A kick, leader transfer or disband waiting for an officer's veto (M-5, M-6, the top-10 delay after T−21). */
+export const guildPendingActions = pgTable(
+  "guild_pending_actions",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    kind: text("kind").$type<"kick" | "transfer" | "disband">().notNull(),
+    targetId: uuid("target_id"),
+    actorId: uuid("actor_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    runAt: timestamp("run_at", { withTimezone: true }).notNull(),
+    status: text("status").$type<"pending" | "done" | "cancelled" | "void">().notNull().default("pending"),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    closedBy: uuid("closed_by"),
+  },
+  (t) => ({
+    guild: index("guild_pending_actions_guild_idx").on(t.guildId).where(sql`status = 'pending'`),
+    due: index("guild_pending_actions_due_idx").on(t.runAt).where(sql`status = 'pending'`),
+    kind: check("guild_pending_actions_kind", sql`${t.kind} in ('kick', 'transfer', 'disband')`),
+    status: check("guild_pending_actions_status", sql`${t.status} in ('pending', 'done', 'cancelled', 'void')`),
+  }),
+);
+
+/** M-7 tag holds: season points → until Final + 90 days; prize winners → forever (until NULL). */
+export const guildTagHolds = pgTable(
+  "guild_tag_holds",
+  {
+    tag: text("tag").primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    reason: text("reason").$type<"season" | "prize">().notNull(),
+    until: timestamp("until", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    reason: check("guild_tag_holds_reason", sql`${t.reason} in ('season', 'prize')`),
   }),
 );

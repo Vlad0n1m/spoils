@@ -41,8 +41,16 @@
       "schedule": "0 * * * *"
     },
     {
+      "path": "/api/cron/guild-recruit-term",
+      "schedule": "15 0 * * *"
+    },
+    {
+      "path": "/api/cron/guild-pending",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/chat-retention",
-      "schedule": "20 * * * *"
+      "schedule": "0 * * * *"
     }
   ]
 }

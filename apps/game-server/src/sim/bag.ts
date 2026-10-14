@@ -82,7 +82,7 @@ export function medCount(rt: PlayerRuntime, kind: HealKind): number {
 }
 
 /**
- * Remove up to `n` units of `def` (FREE stacks first, then the smallest; `freeOnly`: FREE stacks
+ * Remove up to `n` units of `def` (FREE stacks first, then guild rations, then the smallest; `freeOnly`: FREE stacks
  * alone). Returns units taken.
  */
 export function consumeUnits(rt: PlayerRuntime, def: string, n: number, freeOnly = false): number {
@@ -322,6 +322,8 @@ export function removeForDrop(rt: PlayerRuntime, msg: InvDropMsg): { item: ItemL
   const qty = msg.qty ?? src.qty;
   if (!Number.isInteger(qty) || qty < 1 || qty > src.qty) return { code: "bad_slot" };
   if (msg.key === "bp" && !canRemoveBackpack(s)) return { code: "bp_not_empty" };
+  // A guild ration is bound to its owner: it never goes on the ground (GS §4.4).
+  if (src.flags & ITEM_FLAG.RATION) return { code: "bound" };
   const out = { ...toPlain(src), qty };
   if (qty === src.qty) s.delete(msg.key);
   else src.qty -= qty;

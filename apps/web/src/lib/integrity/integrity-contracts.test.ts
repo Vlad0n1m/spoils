@@ -1,7 +1,8 @@
 /**
  * Integrity against the package's test database — the contracts with later packages and the second-pass
  * fixes (WP-13): season-scoped sanctions and the ban cache told only after the commit; a merge's payout
- * address under Z-6; A-7 on WP-12's membership history (MembershipSpan columns) and a loud mismatch;
+ * address under Z-6; A-7 on WP-12's membership history (the real table of migration 038 since WP-12; a
+ * missing or mismatched one is simulated by swapping it out) and a loud mismatch;
  * A-11's account week ceiling; the event-rule loader registry (`loader_missing` alerts); Z-9 sister pairs
  * on the season roster, WP-8's party_id squads and the confirmed pairs WP-16 reads; crowds as flags; the
  * game server's crash report as an A-10 flag; the A-14 checklist of a dossier.
@@ -36,7 +37,19 @@ import { confirmedSisterPairs, sisterGuildsDetector, sisterPairs } from "./siste
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
-after(() => closeTestDb(pool));
+
+/** Puts WP-12's real history table back if a test swapped it out (swapHistoryOut). */
+async function restoreHistory(): Promise<void> {
+  await db.execute(sql`do $$ begin
+    if to_regclass('guild_member_history_wp12') is not null then
+      drop table if exists guild_member_history;
+      alter table guild_member_history_wp12 rename to guild_member_history;
+    end if; end $$`);
+}
+after(async () => {
+  await restoreHistory();
+  await closeTestDb(pool);
+});
 
 const ADMIN = { id: "", nickname: "vlad" };
 const DAY = 86_400_000;
@@ -44,10 +57,12 @@ const NOW = new Date("2026-10-14T12:00:00Z");
 const SECRET = "test-secret-0123456789abcdef";
 
 beforeEach(async () => {
+  await restoreHistory();
   await resetDb(db);
   await db.execute(sql`truncate table session_marks, wallet_roots, account_links, integrity_flags, user_sanctions, sanction_appeals, replay_pins, spoils_faucet,
     admin_audit, player_origin, guilds, guild_members, season_points, season_guild_weeks restart identity cascade`);
-  await db.execute(sql`drop table if exists guild_member_history`);
+  // WP-12's real table (migration 038), emptied.
+  await db.execute(sql`truncate table guild_member_history restart identity`);
   await db.execute(sql`drop table if exists world_events`);
   await db.execute(sql`alter table raid_entries drop column if exists party_id`);
   resetSessionGate();
@@ -64,11 +79,18 @@ async function guild(tag: string, members: Array<[string, "leader" | "officer" |
   return g;
 }
 
-/** WP-12's table as the contract describes it (lib/integrity/membership.ts HISTORY_COLUMNS). */
+/**
+ * WP-12's table (migration 038, the contract's MembershipSpan columns — lib/integrity/membership.ts
+ * HISTORY_COLUMNS) is the real one now: nothing to create. Kept as a marker of the tests that read it.
+ */
 async function historyTable(): Promise<void> {
-  await db.execute(sql`create table guild_member_history (
-    id bigserial primary key, user_id uuid not null, guild_id uuid not null, joined_at timestamptz not null,
-    ended_at timestamptz, "end" text)`);
+  const r = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_member_history`);
+  assert.equal(Number(r.rows[0]?.n ?? -1), 0, "the real history table, empty");
+}
+
+/** Swaps WP-12's table out (renamed, restored by beforeEach) to see the detectors without it or with a wrong one. */
+async function swapHistoryOut(): Promise<void> {
+  await db.execute(sql`alter table guild_member_history rename to guild_member_history_wp12`);
 }
 const span = (u: string, g: string, joined: number, ended: number | null, end: "left" | "kicked" | "disbanded" | null) =>
   db.execute(sql`insert into guild_member_history (user_id, guild_id, joined_at, ended_at, "end")
@@ -203,6 +225,7 @@ describe("merge lock on the T−21 roster (GS §5.7, M-8)", () => {
 
 describe("A-7 on WP-12's history (contract: MembershipSpan)", () => {
   test("without the table: current members only, `partial`", async () => {
+    await swapHistoryOut();
     const r = asResult(await rosterChurnDetector.run(ctx()));
     assert.equal(r.status, "partial");
     assert.match(r.note!, /guild_member_history missing/);
@@ -238,6 +261,7 @@ describe("A-7 on WP-12's history (contract: MembershipSpan)", () => {
   });
 
   test("a history table that does not match the contract is an alert, not silence", async () => {
+    await swapHistoryOut();
     await db.execute(sql`create table guild_member_history (user_id uuid, guild_id uuid, joined_at timestamptz, left_at timestamptz, reason text)`);
     const r = asResult(await rosterChurnDetector.run(ctx()));
     assert.equal(r.status, "schema_mismatch");
@@ -291,7 +315,7 @@ describe("Z-9 sister guilds", () => {
       { a: a3!, b: b3!, signal: "handoff", detail: "7d", source: "raid_entries" },
     ], NOW);
     const run = await sisterPairs(db, { now: NOW, rosterLockAt: null });
-    assert.equal(run.roster, "current");
+    assert.equal(run.roster, "holders", "WP-12's history is there: the score holders, not just current members");
     assert.equal(run.pairs.length, 1);
     assert.equal(run.pairs[0]!.handoffPairs, SEASON_RULES.Z9.HANDOFF_PAIRS);
     assert.equal(run.pairs[0]!.mixedSquadShare, null, "no party_id before WP-8");

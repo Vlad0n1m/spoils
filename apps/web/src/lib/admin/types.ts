@@ -134,7 +134,28 @@ export interface AdminParamsDto {
   params: AdminParam[];
   readOnly: AdminReadOnlyParam[];
   audit: AdminAuditEntry[];
+  /** WP-12 (GS B-1): economy_params.released_resources and its own JSON editor. */
+  released: AdminReleasedDto;
 }
+
+/** released_resources as stored (null = the phase schedule) and the release time it gives each resource. */
+export interface AdminReleasedDto {
+  value: unknown;
+  stored: boolean;
+  updatedAt: number | null;
+  effective: Array<{ resource: string; name: string; at: number | null }>;
+}
+
+/** POST /api/admin/params/released body: the new JSON value and the one the admin saw. */
+export interface AdminReleasedSetBody {
+  value: unknown;
+  expected: unknown;
+  note?: string;
+}
+
+export type AdminReleasedSetResult =
+  | { ok: true; released: AdminReleasedDto; changed: number; audit: AdminAuditEntry }
+  | { ok: false; error: "bad_body" | "bad_value" | "stale"; message: string; current?: unknown };
 
 /** POST /api/admin/params body. `expected` = the value the admin saw (stale → 409). */
 export interface AdminParamSetBody {
@@ -144,7 +165,7 @@ export interface AdminParamSetBody {
   note?: string;
 }
 
-export type AdminParamSetError = "bad_body" | "unknown_param" | "out_of_range" | "stale";
+export type AdminParamSetError = "bad_body" | "unknown_param" | "out_of_range" | "stale" | "only_down";
 
 export type AdminParamSetResult =
   | { ok: true; param: AdminParam; audit: AdminAuditEntry }
