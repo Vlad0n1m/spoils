@@ -8,7 +8,7 @@ import type { BoardDto, BoardMeDto, BoardRowDto } from "@/lib/season/types";
 import { spoilsText } from "@/lib/season/format";
 import { Paged } from "@/components/paged";
 import { GuildTag } from "@/components/menu/guild-look";
-import { endsInLabel, notCountedLines, ownRowOf, sourceLines, stateBanner, trendLabel, type BoardTab } from "./board-text";
+import { endsInLabel, notCountedLines, ownRowOf, sourceLines, stateBanner, trendLabel, weekHeaderBits, type BoardTab } from "./board-text";
 import { useVisiblePoll } from "./use-visible-poll";
 
 /**
@@ -131,7 +131,7 @@ export function GuildBoard({
         ))}
       </div>
 
-      {data && <Header data={data} now={now} panel={panel} />}
+      {data && <Header data={data} tab={tab} now={now} panel={panel} />}
 
       {error && !data ? (
         <div className="toon-panel bg-[#161b28]/95 p-6 text-center">
@@ -195,16 +195,17 @@ function ColumnHeads({ tab }: { tab: BoardTab }) {
   );
 }
 
-function Header({ data, now, panel }: { data: BoardDto; now: number; panel: boolean }) {
+function Header({ data, tab, now, panel }: { data: BoardDto; tab: BoardTab; now: number; panel: boolean }) {
   const ends = endsInLabel(data.season.endsAt, now);
   const donateUntil = data.season.endsAt !== null ? data.season.endsAt + SEASON_RULES.DONATE_GRACE_MS : null;
   const state = stateBanner(data.state, donateUntil);
+  const wk = weekHeaderBits(data, tab);
   return (
     <div className={clsx("flex shrink-0 flex-col gap-1.5 rounded-2xl border-[3px] border-black bg-[#161b28]/95", panel ? "p-2.5" : "p-4")}>
       <p className="font-body text-sm text-white/85">
         <b className="text-white">{data.season.name}</b>
         {ends && <> · {ends}</>}
-        {data.scope === "week" && <> · Week {data.weekNo}</>}
+        {wk.week && <> · {wk.week}</>}
       </p>
       {data.pool && (
         <p className="font-body text-sm text-white/80">
@@ -219,7 +220,7 @@ function Header({ data, now, panel }: { data: BoardDto; now: number; panel: bool
         <Link href="/season#daily" target={panel ? "_blank" : undefined} rel={panel ? "noreferrer" : undefined} className="text-sky-300 underline-offset-4 hover:underline">
           Daily standings
         </Link>
-        {data.scope === "week" && !data.weekClosed && <span>PvP of this week is provisional until the week closes</span>}
+        {wk.provisional && <span>{wk.provisional}</span>}
       </p>
       {data.rosterLocked && (
         <p role="note" className="font-body self-start rounded-lg border-2 border-black bg-amber-300 px-2 py-0.5 text-xs font-bold text-black">

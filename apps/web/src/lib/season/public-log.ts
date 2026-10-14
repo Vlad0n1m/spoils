@@ -5,8 +5,9 @@
  *   the rush raise, Vlad's override), newest first;
  * - `eventStatsByServer` — the resource events of the season per server (HW §9.2 «Прозрачность»: planned,
  *   contested, the share of the minted units carried out).
- * Both tables arrive with other packages (034 — WP-7, in hex-world; 036 — WP-10): until a table exists its block is
- * empty and the page says so, never an error. Nothing here is per player.
+ * Both tables belong to other packages: 034 (WP-7) is in hex-world, 036 (WP-10) is not yet — until a table exists its
+ * block is empty and the page says so, never an error. Servers stay ids here (`eu1`); the page prints worldServerName.
+ * Nothing here is per player.
  */
 import { sql } from "drizzle-orm";
 import type { Db } from "../inventory/db";

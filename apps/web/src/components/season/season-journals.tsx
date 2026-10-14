@@ -1,5 +1,6 @@
 import Link from "next/link";
 import clsx from "clsx";
+import { worldServerName } from "@extract/shared";
 import type { DigestDto, RulesDto } from "@/lib/season/types";
 import type { SeasonChangelogDto } from "@/lib/season/public-log";
 import { GuildTag } from "@/components/menu/guild-look";
@@ -11,8 +12,10 @@ import { sourceLines } from "./board-text";
  *   (`[TAG] −X pts (rule N)`, voidedPointsLabel) and the week's totals per guild (counted, voided, under review, by
  *   source — GS §8.7), collapsed; the first TOTALS_SHOWN guilds on the page, all of them in GET /api/season/digests;
  * - the rules changelog (season_rules_changelog: a version, the week it takes effect, was → now, why);
- * - the open level of the world per server (world_tile_open) and the season's events per server (planned, contested,
- *   carried out) — empty, with a line saying so, until the hex world writes them.
+ * - the open level of the world per server (WP-7 world_tile_open, migration 034) and the season's events per server
+ *   (planned, contested, carried out; WP-10 world_events, migration 036) — each block says so while its table is
+ *   missing or empty (today only the events wait for their table). Servers by their display name (`EU-1`,
+ *   worldServerName), as the rest of the UI prints them.
  * The economy steps (economy_param_log) are their own block (economy-changes.tsx). Times in UTC.
  */
 const day = (at: number) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -167,7 +170,7 @@ export function SeasonJournals({ digests, rules, changelog }: { digests: DigestD
             {changelog.tiles.steps.map((t, k) => (
               <li key={`${t.at}:${t.server}:${k}`} className="flex flex-wrap justify-between gap-x-3 rounded-lg bg-black/25 px-2 py-1">
                 <span className="text-white">
-                  {t.server}: level {t.prev ?? "—"} → {t.level}
+                  {worldServerName(t.server)}: level {t.prev ?? "—"} → {t.level}
                 </span>
                 <span className="text-xs text-white/55">
                   {day(t.at)} · {t.source}
@@ -197,7 +200,7 @@ export function SeasonJournals({ digests, rules, changelog }: { digests: DigestD
             <tbody>
               {changelog.events.servers.map((x) => (
                 <tr key={x.server} className="border-t border-white/10">
-                  <td className="py-1 text-white">{x.server}</td>
+                  <td className="py-1 text-white">{worldServerName(x.server)}</td>
                   <td className="py-1 text-right tabular-nums">{x.planned}</td>
                   <td className="py-1 text-right tabular-nums">{x.contested}</td>
                   <td className="py-1 text-right tabular-nums">{x.extractedShare === null ? "—" : pct(x.extractedShare)}</td>

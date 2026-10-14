@@ -6,7 +6,7 @@
  * here (ui-numbers.test.ts).
  */
 import { RESOURCE_NAME, TILE_TIERS, leftMembersPointsLabel, tierName, zeroReasonLabel, ZERO_REASON_LABEL, type PointSource, type TileTier } from "@extract/shared";
-import type { BoardMeDto, BoardRowDto, BoardStateDto, MyPointRowDto } from "@/lib/season/types";
+import type { BoardDto, BoardMeDto, BoardRowDto, BoardStateDto, MyPointRowDto } from "@/lib/season/types";
 
 /** Point sources (GS §2.1) as the board names them. */
 export const SOURCE_LABEL: Readonly<Record<PointSource, string>> = {
@@ -196,4 +196,22 @@ export function ownRowOf(me: BoardMeDto["guild"] | null | undefined, tab: BoardT
   if (!me) return null;
   if (tab === "season") return me.row;
   return (tab === "week" ? me.weekRows?.current : me.weekRows?.prev) ?? null;
+}
+
+/**
+ * The board header's week bits (GS §2.8, §6.1): `Week N` on a week tab and, until that week is closed (the digest row
+ * of cron season-week-close), the line that its PvP is still provisional — `this week` on `This week`, `last week` on
+ * `Last week` (between the week's end and its close). None on the season tab, nor on `Last week` in the season's first
+ * week (weekNo 0: there is no last week).
+ */
+export function weekHeaderBits(data: Pick<BoardDto, "scope" | "weekNo" | "weekClosed">, tab: BoardTab): { week: string | null; provisional: string | null } {
+  if (data.scope !== "week" || data.weekNo < 1) return { week: null, provisional: null };
+  return {
+    week: `Week ${data.weekNo}`,
+    provisional: data.weekClosed
+      ? null
+      : tab === "last"
+        ? "PvP of last week is provisional until the week is closed"
+        : "PvP of this week is provisional until the week closes",
+  };
 }

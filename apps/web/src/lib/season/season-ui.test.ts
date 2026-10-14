@@ -20,7 +20,10 @@
  *   - the week digests' totals per guild on /season (GS §8.7), the P-4 points per unit by resource weight on
  *     /season/rules (GS §2.5), the members' contributions in board/me (`members`, one request for the Contribution
  *     tab), one poll schedule for every season view (the first read whatever the visibility), the board's column
- *     heads and the provisional table's appeal link.
+ *     heads and the provisional table's appeal link;
+ *   - WP-7's home server on the board rows (`Home EU-1`), an empty `Last week` in the season's first week (the public
+ *     tab and the pinned own row), the header's line about that week's PvP, server names on the journals, the guild
+ *     window's pool share from the split.
  * `period=map` → `day` is lib/world/world-api.test.ts; the UI numbers are lib/ui-numbers.test.ts.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_15_leaderboards \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/season/season-ui.test.ts
@@ -45,6 +48,7 @@ import {
   leftMembersPointsLabel,
   resourceW,
   slotDesigns,
+  worldServerName,
   xpToNext,
 } from "@extract/shared";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
@@ -69,6 +73,7 @@ import {
   sourceLines,
   stateBanner,
   trendLabel,
+  weekHeaderBits,
 } from "../../components/season/board-text";
 import { poolSpendPct, spendShareHeading, spendShareWord } from "./format";
 import { passWindowNotes } from "../../components/season/pass-copy";
@@ -768,5 +773,87 @@ describe("/season digests per guild (GS §8.7), the P-4 units of /season/rules (
     assert.match(src("../../app/season/rules/page.tsx"), /id="official-contact"/);
     assert.equal(seasonRulesDto().poolSpendPct, poolSpendPct());
     assert.doesNotMatch(code("./season.ts"), /DEFAULT_SPLITS/);
+  });
+});
+
+describe("Home on the board, no last week in week 1, server names (GS §6.1, §6.6; WP-7 → WP-15)", () => {
+  test("a guild's home server shows as `Home EU-1` (guilds.home_server_id, worldServerName); none until it is set", async () => {
+    const season = await s1();
+    const [a, b] = [await user("Rook"), await user("Kite")];
+    const [g1, g2] = [await guild("IW", [a]), await guild("DUST", [b])];
+    await pt(season, a, g1, "extract", 30, NOW - HOUR);
+    await pt(season, b, g2, "extract", 20, NOW - HOUR);
+    await db.execute(sql`update guilds set home_server_id = 'eu1', home_set_at = ${new Date(NOW - DAY)} where id = ${g1}::uuid`);
+    const dto = await publicBoard(db, { scope: "season", week: "current", now: NOW, season });
+    const by = new Map(dto.rows.map((r) => [r.guildId, r.homeServer] as const));
+    assert.equal(by.get(g1.toLowerCase()), "EU-1");
+    assert.equal(by.get(g1.toLowerCase()), worldServerName("eu1"));
+    assert.equal(by.get(g2.toLowerCase()), null, "no home server yet: no `Home`");
+    const week = await publicBoard(db, { scope: "week", week: "current", now: NOW, season });
+    assert.equal(week.rows.find((r) => r.guildId === g1.toLowerCase())?.homeServer, "EU-1", "the week tabs too");
+    assert.match(code("../../components/season/guild-board.tsx"), /r\.homeServer && <> · Home \{r\.homeServer\}<\/>/);
+  });
+
+  test("week 1 has no last week: the `Last week` tab is empty and no own row is pinned there; week 2 shows week 1", async () => {
+    const start = Math.floor(NOW / DAY) * DAY - 2 * DAY;
+    await db.execute(sql`
+      insert into seasons (id, name, starts_at, ends_at, rules_version, status)
+      values ('tw1', 'Season W', ${new Date(start)}, ${new Date(start + SEASON_RULES.LENGTH_DAYS * DAY)}, '1.0-draft', 'live')`);
+    resetSeasonCache();
+    const season = (await listSeasons(db)).find((x) => x.pointsId === "tw1")!;
+    const a = await user("Rook");
+    const g = await guild("IW", [a]);
+    await pt(season, a, g, "extract", 30, NOW - HOUR);
+
+    const last = await publicBoard(db, { scope: "week", week: "prev", now: NOW, season });
+    assert.equal(last.weekNo, 0, "no such week");
+    assert.deepEqual(last.rows, [], "not week 1's live rows under `Last week`");
+    assert.deepEqual(last.honor, []);
+    const cur = await publicBoard(db, { scope: "week", week: "current", now: NOW, season });
+    assert.equal(cur.weekNo, 1);
+    assert.equal(cur.rows[0]?.counted, 30);
+    assert.equal(last.state, cur.state, "the header's season state is the same");
+    assert.ok(last.pool !== null, "and the pool");
+
+    const me = await boardMe(db, a, NOW, season, { weeks: true });
+    assert.equal(me.guild?.weekRows?.current?.counted, 30);
+    assert.equal(me.guild?.weekRows?.prev, null, "no pinned row under `Last week` in week 1");
+    assert.equal(ownRowOf(me.guild, "last"), null);
+
+    resetBoardMemo();
+    const later = NOW + 6 * DAY; // week 2
+    const wk2 = await publicBoard(db, { scope: "week", week: "prev", now: later, season });
+    assert.equal(wk2.weekNo, 1);
+    assert.equal(wk2.rows[0]?.counted, 30, "week 2: `Last week` is week 1");
+    assert.equal((await boardMe(db, a, later, season, { weeks: true })).guild?.weekRows?.prev?.counted, 30);
+  });
+
+  test("the header names the tab's week and says whose PvP is provisional; nothing for a week that does not exist", () => {
+    assert.deepEqual(weekHeaderBits({ scope: "week", weekNo: 3, weekClosed: false }, "week"), {
+      week: "Week 3",
+      provisional: "PvP of this week is provisional until the week closes",
+    });
+    assert.deepEqual(weekHeaderBits({ scope: "week", weekNo: 2, weekClosed: false }, "last"), {
+      week: "Week 2",
+      provisional: "PvP of last week is provisional until the week is closed",
+    });
+    assert.deepEqual(weekHeaderBits({ scope: "week", weekNo: 2, weekClosed: true }, "last"), { week: "Week 2", provisional: null });
+    assert.deepEqual(weekHeaderBits({ scope: "week", weekNo: 0, weekClosed: false }, "last"), { week: null, provisional: null });
+    assert.deepEqual(weekHeaderBits({ scope: "season", weekNo: 4, weekClosed: false }, "season"), { week: null, provisional: null });
+    const board = code("../../components/season/guild-board.tsx");
+    assert.match(board, /weekHeaderBits\(data, tab\)/);
+    assert.doesNotMatch(board, /PvP of this week/, "the text lives in board-text.ts");
+  });
+
+  test("the journals print server names, the guild window reads the pool share from the split, the snapshot names no clock", () => {
+    const journals = code("../../components/season/season-journals.tsx");
+    assert.match(journals, /worldServerName\(t\.server\)/, "open world by server");
+    assert.match(journals, /worldServerName\(x\.server\)/, "events by server");
+    assert.doesNotMatch(journals, /\{t\.server\}: level|>\{x\.server\}</, "never the raw id as text (keys may use it)");
+    const panel = code("../../components/menu/panels/guild-panel.tsx");
+    assert.match(panel, /spendShareWord\(poolSpendPct\(\)\)\.toLowerCase\(\)\} of it goes to the season prize pool/);
+    assert.doesNotMatch(panel, /half of it goes/i);
+    assert.equal(spendShareWord(poolSpendPct()).toLowerCase(), "half", "today's split: half of every spend");
+    assert.doesNotMatch(code("../../components/season/daily-standings.tsx"), /past midnight|00:10/, "the cron's time is in deploy/cron/schedule.json");
   });
 });

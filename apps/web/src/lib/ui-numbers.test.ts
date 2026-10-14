@@ -61,6 +61,11 @@ export const PLANNED: readonly string[] = [
   "src/components/menu/panels/guild-contribution-tab.tsx", // WP-15
   "src/components/menu/season-pass-dialog.tsx", // WP-15
   "src/app/season/rules/page.tsx", // WP-15
+  // WP-15 files that import no rule value (so the automatic registry would miss them): a digit added later is caught.
+  "src/components/season/daily-standings.tsx", // WP-15
+  "src/components/season/season-journals.tsx", // WP-15
+  "src/components/season/official-rules-link.tsx", // WP-15
+  "src/components/season/use-visible-poll.ts", // WP-15
 ];
 
 /** Existing files the hex-world packages rewrite (paths from apps/web; must exist). Append-only registry. */
@@ -78,6 +83,8 @@ export const CHECKED: readonly string[] = [
   "src/game/intro.ts", // WP-9: the Crossing… / DEPLOYING card
   "src/game/renderer.ts", // WP-9
   "src/components/battle-screen.tsx", // WP-9
+  "src/components/season/season-what-if.tsx", // WP-15 (the pool share from the split, not a typed half)
+  "src/components/season/preseason-note.tsx", // WP-15 (every season UI file is under the rule)
 ];
 
 /**
@@ -90,6 +97,14 @@ export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   "src/components/hud.tsx": ["Hand grenade: throw with G or 5 toward the cursor ("],
   // Baseline 14.10: the airdrop / hot-zone multipliers of world-events.ts (not a hex rule yet). WP-10 takes them to the book.
   "src/game/world-events.ts": ["· loot refill · ×1.5 container XP", "· containers refilled · ×1.5 XP ·"],
+  // Baseline 15.10 (WP-15 put the file under the rule): the What-if explainer's facts of the SPOILS bonding curve —
+  // the iDos trade fee, the migration SOL and SPOILS of the Meteora config, the estimate's refresh — not season rules;
+  // lib/season/curve-estimate.ts holds the same numbers (TRADE_FEE, MIG_QUOTE, MIG_BASE, CACHE_MS). Vlad's text.
+  "src/components/season/season-what-if.tsx": [
+    "SPOILS trades on a Meteora bonding curve. We read its live price from Solana and apply the curve&apos;s own math to the SOL the passes bring in (after the 3.95% trade fee)",
+    "When the curve collects 86 SOL it is complete: that SOL and 215M SPOILS move into a DEX pool, at about 12× today&apos;s price. Buys beyond that point are priced on the DEX pool as a constant-product pool",
+    ", refreshed every 10 minutes. Not financial advice and not a promise of any price.",
+  ],
 };
 
 /** UI files that print the rules book itself (GUILD_SEASON_RULES.md §6.6): composing text with book values is their job. */
@@ -559,6 +574,19 @@ test("ui numbers: UI files under the rule carry no hand-written rule numbers", (
     const stale = allow.filter((a) => !present.has(a));
     assert.deepEqual(stale, [], `${rel}: ALLOW texts no longer in the file — remove them`);
   }
+});
+
+test("ui numbers: every season UI file (components/season, app/season) is under the rule", () => {
+  // WP-15: the season pages print the rules book's numbers; a file there that imports no rule value (a journal, a
+  // snapshot list) still must not carry a typed one — so all of them are registered, and a new one must be too.
+  const { files } = filesUnderRule();
+  const season = [join(webRoot, "src", "components", "season"), join(webRoot, "src", "app", "season")]
+    .flatMap((d) => sourceFiles(d))
+    .map((p) => relative(webRoot, p).split(sep).join("/"))
+    .filter(isUiFile)
+    .sort();
+  assert.ok(season.includes("src/components/season/daily-standings.tsx"), "the season UI files are found");
+  assert.deepEqual(season.filter((rel) => !files.includes(rel)), [], "season UI files outside the rule: add them to PLANNED (new) or CHECKED (existing)");
 });
 
 test("ui numbers: UI files under the rule do not assemble rule labels from book constants", () => {

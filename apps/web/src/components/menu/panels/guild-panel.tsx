@@ -46,6 +46,7 @@ import { GuildBaseTab } from "./guild-base-tab";
 import { GuildEmblem, GuildTag } from "../guild-look";
 import { GuildContributionTab } from "./guild-contribution-tab";
 import { OfficialRulesLink } from "@/components/season/official-rules-link";
+import { poolSpendPct, spendShareWord } from "@/lib/season/format";
 import { PayBox, useIntent } from "@/components/spoils-pay/pay-box";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
 import type { GuildCreateOkBody } from "@/lib/guild/types";
@@ -516,7 +517,7 @@ function CreateGuild({
         Found a guild
       </h3>
       <p className="font-body text-sm text-white/75">
-        Up to {GUILD.MAX_MEMBERS} raiders. Costs <b className="text-amber-300">{price} in SPOILS</b> once — half of it goes to the season prize pool. The tag
+        Up to {GUILD.MAX_MEMBERS} raiders. Costs <b className="text-amber-300">{price} in SPOILS</b> once — {spendShareWord(poolSpendPct()).toLowerCase()} of it goes to the season prize pool. The tag
         shows before your name on the map.
       </p>
       <OfficialRulesLink />

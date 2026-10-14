@@ -161,7 +161,9 @@ function guildWeekRows(db: Db, season: SeasonInfo, gid: string, now: number): Pr
   return remember(guildWeeksMemo, `${season.pointsId}:${gid}`, now, async () => {
     const curNo = weekNoOf(season, now);
     const rowOf = async (week: "current" | "prev"): Promise<BoardRowDto | null> => {
-      const no = week === "prev" ? Math.max(1, curNo - 1) : curNo;
+      const no = week === "prev" ? curNo - 1 : curNo;
+      // Week 1 has no last week: no pinned row under `Last week` (boardDto shows that tab empty).
+      if (no < 1) return null;
       const board = await weekBoard(db, season, weekDateOf(season, weekBounds(season, no).start), now);
       const dto = await boardDto(db, season, { at: now, scope: "week", week, limit: 0, include: [gid], honor: false, board });
       return (await withLooks(db, dto.rows)).find((x) => x.guildId === gid) ?? null;

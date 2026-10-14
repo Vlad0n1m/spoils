@@ -145,7 +145,7 @@ export interface BoardRowDto {
   baseLevel: number | null;
   members: number;
   verified: number;
-  /** Home server (WP-7), null until known. */
+  /** GS §6.1 `Home EU-1`: the guild's home server (WP-7 guilds.home_server_id) by its display name (worldServerName), null until set. */
   homeServer: string | null;
   /** Members holding the prize right now (Z-1…Z-5, claims.ts), null where not computed. */
   prizeEligible: number | null;
@@ -208,6 +208,7 @@ export interface BoardDto {
   honor: Array<{ guildId: string; tag: string; place: number; weekNo: number; label: string }>;
   rulesVersion: string;
   scope: "season" | "week";
+  /** The scope's week; 0 for `week=prev` in the season's first week (there is no last week: no rows). */
   weekNo: number;
   weekStart: number;
   /** The scope's week is closed (P-11 linked caps and P-12 PvP cuts written, season_week_digests); false: provisional. */
@@ -307,7 +308,7 @@ export interface BoardMeDto {
     /**
      * GS §6.1 (the own row at the bottom on every tab): the guild's row on the board of this week (`current`) and of
      * the last one (`prev`) — only when asked (`?weeks=1`, the board's week tabs), else absent; null when the guild
-     * has nothing on that week's board.
+     * has nothing on that week's board (`prev` is always null in the season's first week: there is no last week).
      */
     weekRows?: { current: BoardRowDto | null; prev: BoardRowDto | null };
     /**

@@ -6,8 +6,9 @@ import type { DailyStandingsDto } from "@/lib/season/types";
 import { GuildTag } from "@/components/menu/guild-look";
 
 /**
- * «Daily standings» of /season (GS §6.6; WP-15): the board as it stood on each day (season_board_daily, written at
- * 00:10 UTC by cron season-week-close) — the season place and score, the week's counted points and the place on that
+ * «Daily standings» of /season (GS §6.6; WP-15): the board as it stood on each day (season_board_daily, written just
+ * after midnight UTC by cron season-week-close — its time lives in deploy/cron/schedule.json, so the page names no
+ * clock time) — the season place and score, the week's counted points and the place on that
  * week's board; the tag in the guild's colour and frame (GuildTag, B-7). A day is picked from the list the API returns (GET /api/season/board/daily?day=YYYY-MM-DD; the latest
  * by default). No <form>: the picker is a plain select.
  */
@@ -57,7 +58,7 @@ export function DailyStandings() {
       ) : !data ? (
         <p className="font-body mt-3 text-sm text-white/60">Loading…</p>
       ) : data.rows.length === 0 ? (
-        <p className="font-body mt-3 text-sm text-white/65">The first snapshot is taken after the first day of the season, at ten past midnight UTC.</p>
+        <p className="font-body mt-3 text-sm text-white/65">A snapshot of the board is taken just after midnight UTC every day — the first one when the season's first day is over.</p>
       ) : (
         <ol className="font-body mt-3 flex flex-col gap-1 text-sm">
           <li className="grid grid-cols-[2.5rem_1fr_auto_auto] gap-3 px-2 text-xs font-bold uppercase tracking-wider text-white/55">
