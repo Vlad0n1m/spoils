@@ -5,10 +5,14 @@
 #
 #   scripts/ci.sh [--base <git-rev>]     base revision of the schema drift check B (default: merge-base with main)
 #
-# Needs: pnpm install done, a local Postgres for the database steps (DRIFT_PG_URL, default
-# postgresql://localhost:5432; the drift check and the DB tests create and drop throw-away databases
-# named ${DRIFT_DB_PREFIX:-schema_drift_test}_*). The web's own DB test suites are not part of it.
+# Needs: pnpm install done, a local Postgres for the database steps. The DB-backed infra tests run on
+# the infra test database (apps/web/scripts/infra-test-db.ts: the package's own DATABASE_URL when it
+# names a local test database, else extract_test_infra on DRIFT_PG_URL, default
+# postgresql://localhost:5432) and FAIL without Postgres here (INFRA_PG_REQUIRED=1), they never skip.
+# The drift check's own throw-away databases: ${DRIFT_DB_PREFIX:-schema_drift_test}_<pid>_{a,b}.
+# The web's own DB test suites are not part of it.
 set -euo pipefail
+export INFRA_PG_REQUIRED=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 BASE_ARGS=()

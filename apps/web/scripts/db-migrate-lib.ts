@@ -177,9 +177,46 @@ export function hasUnknown(u: UnknownObjects): boolean {
   return u.tables.length + u.columns.length + u.enums.length + u.enumValues.length > 0;
 }
 
+/**
+ * Objects of the schema that the database lacks: tables, columns, enums and enum values an older build
+ * would read or write. Empty = the database is a superset of the schema, which is what a rolled-back
+ * build needs after additive migrations (rollback mode): the newer objects stay, the build ignores them.
+ */
+export function missingObjects(snapshot: SnapshotLike, db: DbObjects, schemaName = "public"): UnknownObjects {
+  const out: UnknownObjects = { tables: [], columns: [], enums: [], enumValues: [] };
+  const tables = Object.values(snapshot.tables)
+    .filter((t) => (t.schema || "public") === schemaName)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const t of tables) {
+    const have = db.tables[t.name];
+    if (!have) {
+      out.tables.push(t.name);
+      continue;
+    }
+    for (const c of Object.values(t.columns)) if (!have.includes(c.name)) out.columns.push(`${t.name}.${c.name}`);
+  }
+  const enums = Object.values(snapshot.enums)
+    .filter((e) => (e.schema || "public") === schemaName)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const e of enums) {
+    const have = db.enums[e.name];
+    if (!have) {
+      out.enums.push(e.name);
+      continue;
+    }
+    for (const v of e.values) if (!have.includes(v)) out.enumValues.push(`${e.name}.${v}`);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ CLI arguments
 
-export type MigrateMode = "check" | "additive";
+/**
+ * check: apply nothing, exit 1 on any diff (deploy gate). additive: apply additive statements only.
+ * rollback: apply nothing; exit 0 when the database has every table, column and enum value of this
+ * schema (an older build on a database that newer, additive migrations extended), else exit 2.
+ */
+export type MigrateMode = "check" | "additive" | "rollback";
 
 export interface MigrateArgs {
   mode: MigrateMode;
@@ -187,7 +224,7 @@ export interface MigrateArgs {
   json: boolean;
 }
 
-/** `--check` / `--mode check|additive` / `--schema <file>` / `--json`; MIGRATE_MODE is the default mode. */
+/** `--check` / `--mode check|additive|rollback` / `--schema <file>` / `--json`; MIGRATE_MODE is the default mode. */
 export function parseArgs(argv: readonly string[], env: Readonly<Record<string, string | undefined>> = {}): MigrateArgs {
   let mode: string = env.MIGRATE_MODE?.trim() || "additive";
   let schemaPath: string | null = null;
@@ -203,7 +240,9 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
     else throw new Error(`unknown argument ${a}`);
   }
   // There is deliberately no "force" mode: a destructive change is a hand-written SQL migration.
-  if (mode !== "check" && mode !== "additive") throw new Error(`MIGRATE_MODE must be check or additive, got "${mode}"`);
+  if (mode !== "check" && mode !== "additive" && mode !== "rollback") {
+    throw new Error(`MIGRATE_MODE must be check, additive or rollback, got "${mode}"`);
+  }
   return { mode, schemaPath, json };
 }
 
@@ -212,7 +251,10 @@ export const EXIT = {
   OK: 0,
   /** check mode: the diff is not empty (schema drift). */
   DRIFT: 1,
-  /** a destructive statement or an object the schema does not know: nothing was applied. */
+  /**
+   * a destructive statement or an object the schema does not know: nothing was applied (rollback mode:
+   * the database lacks an object of the schema).
+   */
   DESTRUCTIVE: 2,
   /** connection, timeout, an interactive prompt, a bad argument. */
   ERROR: 3,

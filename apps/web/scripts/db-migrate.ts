@@ -8,11 +8,15 @@
  *                    (new tables, columns, indexes, enum values...), in one transaction with
  *                    lock_timeout 2 s; any destructive statement (DROP, RENAME, a type change...) or a
  *                    table / column / enum the schema does not know → nothing is applied, exit 2.
+ *   --mode rollback  applies nothing; exit 0 when the database has every table, column and enum value
+ *                    of this schema.ts — an older build (deploy/scripts/bluegreen.sh web --rollback)
+ *                    runs on a database that newer, additive migrations extended; the newer objects are
+ *                    listed and kept. Exit 2 when the database lacks something the build needs.
  * There is no force mode: a destructive change is a hand-written, reviewed SQL migration.
  *
- *   DATABASE_URL=… tsx scripts/db-migrate.ts [--check | --mode check|additive] [--schema file.ts] [--json]
+ *   DATABASE_URL=… tsx scripts/db-migrate.ts [--check | --mode check|additive|rollback] [--schema file.ts] [--json]
  *
- * Exit codes: 0 in sync / applied, 1 drift (check), 2 refused, 3 error (EXIT in db-migrate-lib.ts).
+ * Exit codes: 0 in sync / applied / compatible, 1 drift (check), 2 refused, 3 error (EXIT in db-migrate-lib.ts).
  * Never prints the database URL.
  */
 import { readFileSync } from "node:fs";
@@ -27,6 +31,7 @@ import {
   classifyAll,
   hasUnknown,
   isNoopSetDefault,
+  missingObjects,
   parseArgs,
   parseSetDefault,
   unknownObjects,
@@ -173,7 +178,25 @@ async function main(): Promise<void> {
     // 1. Objects the schema does not know: a push would drop them. Refuse before the diff, which
     //    would otherwise stop at drizzle-kit's interactive rename prompt.
     const snapshot = generateDrizzleJson(imports) as unknown as SnapshotLike;
-    const unknown = unknownObjects(snapshot, await dbObjects(pool));
+    const objects = await dbObjects(pool);
+    const unknown = unknownObjects(snapshot, objects);
+    if (args.mode === "rollback") {
+      // An older build on a newer database: never diff (the newer objects would show up as drops),
+      // only make sure every object this build reads or writes exists.
+      const missing = missingObjects(snapshot, objects);
+      if (args.json) console.log(JSON.stringify({ ok: !hasUnknown(missing), mode: args.mode, missing, newer: unknown, statements: [] }));
+      if (hasUnknown(missing)) {
+        console.error("[migrate] the database lacks objects of src/db/schema.ts (this build would fail on them):");
+        for (const t of missing.tables) console.error(`  ! table ${t}`);
+        for (const c of missing.columns) console.error(`  ! column ${c}`);
+        for (const e of missing.enums) console.error(`  ! enum ${e}`);
+        for (const v of missing.enumValues) console.error(`  ! enum value ${v}`);
+        fail(EXIT.DESTRUCTIVE, "rollback refused: this build does not match the database; nothing applied");
+      }
+      const newer = unknown.tables.length + unknown.columns.length + unknown.enums.length + unknown.enumValues.length;
+      log(`rollback: the database has every object of src/db/schema.ts (${newer} newer object(s) kept, nothing applied)`);
+      return;
+    }
     if (hasUnknown(unknown)) {
       if (args.json) console.log(JSON.stringify({ ok: false, mode: args.mode, unknown, statements: [] }));
       console.error("[migrate] the database has objects that src/db/schema.ts lacks (a push would drop them):");

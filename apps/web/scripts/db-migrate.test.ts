@@ -5,25 +5,27 @@
  *
  *   cd apps/web && ../game-server/node_modules/.bin/tsx --test scripts/db-migrate.test.ts
  *
- * The DB part creates and drops its own database `${DRIFT_DB_PREFIX:-schema_drift_test}_mig_<pid>`
- * on DRIFT_PG_URL (default postgresql://localhost:5432); it is skipped when that server is unreachable.
+ * The DB part runs on the infra test database (scripts/infra-test-db.ts: the package's own
+ * DATABASE_URL when it names a local test database, else extract_test_infra) and empties its `public`
+ * schema first; without Postgres it is skipped locally and fails in CI (INFRA_PG_REQUIRED=1).
  */
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import pg from "pg";
 import {
   EXIT,
   classifyStatement,
   hasUnknown,
   isNoopSetDefault,
+  missingObjects,
   normalizeDefault,
   parseArgs,
   parseSetDefault,
   unknownObjects,
 } from "./db-migrate-lib";
+import { DEFAULT_INFRA_DB, assertReachable, infraTestDb, isLocalTestDb, pgReachable, pgSkip, query, resetInfraDb } from "./infra-test-db";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.resolve(here, "..");
@@ -117,10 +119,35 @@ describe("unknownObjects", () => {
   });
 });
 
+describe("missingObjects (rollback mode)", () => {
+  const snapshot = {
+    tables: {
+      "public.users": { name: "users", schema: "", columns: { id: { name: "id" }, nickname: { name: "nickname" } } },
+      "public.raids": { name: "raids", schema: "public", columns: { match_id: { name: "match_id" } } },
+    },
+    enums: { "public.raid_status": { name: "raid_status", schema: "public", values: ["running", "settled"] } },
+  };
+  test("a newer database (extra tables, columns, enum values) is compatible with an older schema", () => {
+    const m = missingObjects(snapshot, {
+      tables: { users: ["id", "nickname", "world_server"], raids: ["match_id", "tile_key"], world_tiles: ["tile_key"] },
+      enums: { raid_status: ["running", "settled", "transferred"], hop_state: ["reserved"] },
+    });
+    assert.equal(hasUnknown(m), false);
+  });
+  test("whatever the older build reads and the database lacks", () => {
+    const m = missingObjects(snapshot, { tables: { users: ["id"] }, enums: { raid_status: ["running"] } });
+    assert.deepEqual(m, { tables: ["raids"], columns: ["users.nickname"], enums: [], enumValues: ["raid_status.settled"] });
+    const noEnum = missingObjects(snapshot, { tables: { users: ["id", "nickname"], raids: ["match_id"] }, enums: {} });
+    assert.deepEqual(noEnum.enums, ["raid_status"]);
+  });
+});
+
 describe("parseArgs", () => {
   test("additive by default, MIGRATE_MODE and flags override", () => {
     assert.deepEqual(parseArgs([], {}), { mode: "additive", schemaPath: null, json: false });
     assert.equal(parseArgs([], { MIGRATE_MODE: "check" }).mode, "check");
+    assert.equal(parseArgs([], { MIGRATE_MODE: "rollback" }).mode, "rollback");
+    assert.equal(parseArgs(["--mode", "rollback"], {}).mode, "rollback");
     assert.equal(parseArgs(["--check"], { MIGRATE_MODE: "additive" }).mode, "check");
     assert.deepEqual(parseArgs(["--mode", "additive", "--schema", "x.ts", "--json"], {}), {
       mode: "additive",
@@ -129,63 +156,58 @@ describe("parseArgs", () => {
     });
   });
   test("there is no force mode", () => {
-    assert.throws(() => parseArgs(["--mode", "force"], {}), /check or additive/);
+    assert.throws(() => parseArgs(["--mode", "force"], {}), /check, additive or rollback/);
     assert.throws(() => parseArgs(["--force"], {}), /unknown argument/);
-    assert.throws(() => parseArgs([], { MIGRATE_MODE: "force" }), /check or additive/);
+    assert.throws(() => parseArgs([], { MIGRATE_MODE: "force" }), /check, additive or rollback/);
+  });
+});
+
+describe("infra test database (scripts/infra-test-db.ts)", () => {
+  const PKG = "postgresql://localhost:5432/extract_test_wp_17_infra_prep";
+  test("the package's own DATABASE_URL; never the shared extract_test, the dev database or another host", () => {
+    assert.equal(infraTestDb({ DATABASE_URL: PKG }).name, "extract_test_wp_17_infra_prep");
+    assert.equal(infraTestDb({ DATABASE_URL: PKG }).server, "postgresql://localhost:5432");
+    assert.equal(infraTestDb({ TEST_DATABASE_URL: "postgresql://localhost:5432/extract_test", DATABASE_URL: PKG }).name, "extract_test_wp_17_infra_prep");
+    for (const url of ["postgresql://localhost:5432/extract", "postgresql://localhost:5432/extract_test", "postgresql://db.example:5432/spoils_test", "postgresql://localhost:5432/latest"]) {
+      assert.equal(infraTestDb({ DATABASE_URL: url }).name, DEFAULT_INFRA_DB, url);
+    }
+    assert.equal(infraTestDb({ DRIFT_PG_URL: "postgresql://postgres:pw@localhost:5432/" }).url, `postgresql://postgres:pw@localhost:5432/${DEFAULT_INFRA_DB}`);
+    assert.equal(infraTestDb({ INFRA_TEST_DATABASE_URL: "postgresql://127.0.0.1/infra_test_x", DATABASE_URL: PKG }).name, "infra_test_x");
+    assert.throws(() => infraTestDb({ INFRA_TEST_DATABASE_URL: "postgresql://localhost:5432/extract_test" }), /other than extract_test/);
+    assert.throws(() => infraTestDb({ INFRA_TEST_DATABASE_URL: "postgresql://localhost:5432/extract" }), /local test database/);
+    assert.equal(isLocalTestDb("postgresql://[::1]:5432/a_test"), true);
+  });
+  test("unreachable Postgres: skipped locally, a failure in CI", () => {
+    const db = infraTestDb({});
+    assert.equal(pgSkip(true, db, {}), false);
+    assert.match(String(pgSkip(false, db, {})), /no Postgres at postgresql:\/\/localhost:5432/);
+    assert.equal(pgSkip(false, db, { CI: "true" }), false);
+    assert.equal(pgSkip(false, db, { INFRA_PG_REQUIRED: "1" }), false);
+    assert.throws(() => assertReachable(false, db), /Postgres is required/);
   });
 });
 
 // ------------------------------------------------------------------ against a real database
 
-const PG_URL = (process.env.DRIFT_PG_URL || "postgresql://localhost:5432").replace(/\/+$/, "");
-const DB = `${process.env.DRIFT_DB_PREFIX || "schema_drift_test"}_mig_${process.pid}`;
+const DB = infraTestDb();
 const TSX = path.join(web, "node_modules/.bin/tsx");
-
-async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-  const c = new pg.Client({ connectionString: `${PG_URL}/postgres` });
-  await c.connect();
-  try {
-    return await fn(c);
-  } finally {
-    await c.end();
-  }
-}
-let reachable = false;
-try {
-  await admin(async () => undefined);
-  reachable = true;
-} catch {
-  reachable = false;
-}
+const reachable = await pgReachable(DB);
 
 function migrate(...args: string[]): { code: number; out: string } {
   const r = spawnSync(TSX, [path.join(here, "db-migrate.ts"), ...args], {
     cwd: web,
-    env: { ...process.env, DATABASE_URL: `${PG_URL}/${DB}`, MIGRATE_MODE: "" },
+    env: { ...process.env, DATABASE_URL: DB.url, MIGRATE_MODE: "" },
     encoding: "utf8",
     timeout: 120_000,
   });
   return { code: r.status ?? -1, out: `${r.stdout}${r.stderr}` };
 }
-async function sql(q: string): Promise<pg.QueryResult> {
-  const c = new pg.Client({ connectionString: `${PG_URL}/${DB}` });
-  await c.connect();
-  try {
-    return await c.query(q);
-  } finally {
-    await c.end();
-  }
-}
+const sql = (q: string) => query(DB.url, q);
 
-describe("migrate on a database", { skip: reachable ? false : `no Postgres at ${PG_URL}` }, () => {
+describe(`migrate on a database (${DB.name})`, { skip: pgSkip(reachable, DB) }, () => {
   before(async () => {
-    await admin(async (c) => {
-      await c.query(`drop database if exists ${DB}`);
-      await c.query(`create database ${DB}`);
-    });
-  });
-  after(async () => {
-    await admin((c) => c.query(`drop database if exists ${DB}`));
+    assertReachable(reachable, DB);
+    await resetInfraDb(DB);
   });
 
   test("a clean database: check reports drift, additive builds the schema, then check is empty", () => {
@@ -229,6 +251,25 @@ describe("migrate on a database", { skip: reachable ? false : `no Postgres at ${
     assert.match(r.out, /CREATE INDEX IF NOT EXISTS "raids_status_ends_idx"/);
     const idx = await sql(`select 1 from pg_indexes where indexname = 'raids_status_ends_idx'`);
     assert.equal(idx.rowCount, 1);
+    assert.equal(migrate("--check").code, EXIT.OK);
+  });
+
+  test("rollback mode: an older build on a newer database passes, nothing applied; a missing column refuses", async () => {
+    // Newer, additive migrations (a table, a column, an enum value) that this schema.ts does not know.
+    await sql(`create table wp17_newer (id int primary key)`);
+    await sql(`alter table raids add column wp17_newer_col text`);
+    const r = migrate("--mode", "rollback");
+    assert.equal(r.code, EXIT.OK, r.out);
+    assert.match(r.out, /newer object\(s\) kept, nothing applied/);
+    assert.equal(migrate().code, EXIT.DESTRUCTIVE, "additive mode still refuses the unknown objects");
+    // A column this build reads is gone: the rolled-back web would fail on it.
+    await sql(`alter table raids drop column boss_bag_filled`);
+    const bad = migrate("--mode", "rollback");
+    assert.equal(bad.code, EXIT.DESTRUCTIVE, bad.out);
+    assert.match(bad.out, /column raids\.boss_bag_filled/);
+    await sql(`drop table wp17_newer`);
+    await sql(`alter table raids drop column wp17_newer_col`);
+    assert.equal(migrate().code, EXIT.OK, "additive restores the column");
     assert.equal(migrate("--check").code, EXIT.OK);
   });
 });

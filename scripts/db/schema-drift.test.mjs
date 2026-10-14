@@ -1,25 +1,32 @@
 // scripts/db/schema-drift.sh (HEX_WORLD_PLAN §0.2, WP-17): the repository has no drift, and the check
 // catches the synthetic cases of the plan — an index only in SQL (A) and a schema.ts change without a
-// migration (B). Throw-away databases `${DRIFT_DB_PREFIX:-schema_drift_test}_<pid>_{a,b}` on
-// DRIFT_PG_URL (default postgresql://localhost:5432); skipped when no server answers.
+// migration (B). The check's two throw-away databases are named after the infra test database
+// (apps/web/scripts/infra-test-db.ts: `<package db>_drift_<pid>_{a,b}`, e.g.
+// extract_test_wp_17_infra_prep_drift_123_a) on its server, and dropped by the check. Without Postgres
+// it is skipped locally and fails in CI (INFRA_PG_REQUIRED=1).
 //
 //   apps/game-server/node_modules/.bin/tsx --test scripts/db/schema-drift.test.mjs
-import { after, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertReachable, infraTestDb, pgReachable, pgSkip } from "../../apps/web/scripts/infra-test-db.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const script = path.join(here, "schema-drift.sh");
-const PG_URL = (process.env.DRIFT_PG_URL || "postgresql://localhost:5432").replace(/\/+$/, "");
-const reachable = spawnSync("psql", ["-X", "-q", "-c", "select 1", `${PG_URL}/postgres`], { encoding: "utf8" }).status === 0;
+const DB = infraTestDb();
+const reachable = await pgReachable(DB);
 
 function drift(...args) {
-  const r = spawnSync("bash", [script, ...args], { encoding: "utf8", env: { ...process.env }, timeout: 300_000 });
+  const r = spawnSync("bash", [script, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, DRIFT_PG_URL: DB.server, DRIFT_DB_PREFIX: `${DB.name}_drift` },
+    timeout: 300_000,
+  });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
@@ -28,7 +35,8 @@ const tmp = mkdtempSync(path.join(os.tmpdir(), "spoils-drift-"));
 const schemaDir = mkdtempSync(path.join(root, "apps/web/.schema-drift-tmp.test-"));
 after(() => rmSync(schemaDir, { recursive: true, force: true }));
 
-describe("schema-drift.sh", { skip: reachable ? false : `no Postgres at ${PG_URL}` }, () => {
+describe(`schema-drift.sh (${DB.name}_drift_*)`, { skip: pgSkip(reachable, DB) }, () => {
+  before(() => assertReachable(reachable, DB));
   test("the repository: every SQL object is in schema.ts and the base schema + new SQL = schema.ts", () => {
     // Base: the commit before 032 (WP-1) — B replays 032 on that schema and must land on schema.ts.
     const base = spawnSync("git", ["-C", root, "log", "--format=%H", "--diff-filter=A", "-1", "--", "apps/web/migrations/032_preseason.sql"], {

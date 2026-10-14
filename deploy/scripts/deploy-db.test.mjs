@@ -1,41 +1,27 @@
-// WP-17 on a real (local, throw-away) database: deploy/scripts/migrate.sh applies SQL with psql and
-// refuses destructive files and a schema drift; maintenance.sh stores and removes the window with an
-// audit row. Creates `${DRIFT_DB_PREFIX:-schema_drift_test}_ops_<pid>` on DRIFT_PG_URL (default
-// postgresql://localhost:5432) and drops it; skipped when no server answers.
+// WP-17 on a real local database: deploy/scripts/migrate.sh applies SQL with psql and refuses
+// destructive files and a schema drift; maintenance.sh stores and removes the window with an audit
+// row, and the web's reader (apps/web/src/lib/maintenance/window.ts) parses what it stored. Runs on the
+// infra test database (apps/web/scripts/infra-test-db.ts: the package's own DATABASE_URL when it names
+// a local test database, else extract_test_infra) after emptying its `public` schema; without Postgres
+// it is skipped locally and fails in CI (INFRA_PG_REQUIRED=1).
 //
 //   apps/game-server/node_modules/.bin/tsx --test deploy/scripts/deploy-db.test.mjs
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertReachable, infraTestDb, pgReachable, pgSkip, query as q, resetInfraDb } from "../../apps/web/scripts/infra-test-db.ts";
+import { maintenancePhase, parseMaintenanceWindow } from "../../apps/web/src/lib/maintenance/window.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
-const pg = createRequire(path.join(root, "apps/web/package.json"))("pg");
 
-const PG_URL = (process.env.DRIFT_PG_URL || "postgresql://localhost:5432").replace(/\/+$/, "");
-const DB = `${process.env.DRIFT_DB_PREFIX || "schema_drift_test"}_ops_${process.pid}`;
-const URL_DB = `${PG_URL}/${DB}`;
-
-async function q(url, sql, params) {
-  const c = new pg.Client({ connectionString: url });
-  await c.connect();
-  try {
-    return await c.query(sql, params);
-  } finally {
-    await c.end();
-  }
-}
-let reachable = true;
-try {
-  await q(`${PG_URL}/postgres`, "select 1");
-} catch {
-  reachable = false;
-}
+const DB = infraTestDb();
+const URL_DB = DB.url;
+const reachable = await pgReachable(DB);
 
 function sh(script, ...args) {
   const r = spawnSync("bash", [path.join(here, script), ...args], {
@@ -52,10 +38,10 @@ function sqlFile(name, body) {
   return f;
 }
 
-describe("migrate.sh and maintenance.sh on a database", { skip: reachable ? false : `no Postgres at ${PG_URL}` }, () => {
+describe(`migrate.sh and maintenance.sh on a database (${DB.name})`, { skip: pgSkip(reachable, DB) }, () => {
   before(async () => {
-    await q(`${PG_URL}/postgres`, `drop database if exists ${DB}`);
-    await q(`${PG_URL}/postgres`, `create database ${DB}`);
+    assertReachable(reachable, DB);
+    await resetInfraDb(DB);
     // The schema of this checkout, as the migrate service builds a fresh database.
     const r = spawnSync(path.join(root, "apps/web/node_modules/.bin/tsx"), ["scripts/db-migrate.ts"], {
       cwd: path.join(root, "apps/web"),
@@ -63,9 +49,6 @@ describe("migrate.sh and maintenance.sh on a database", { skip: reachable ? fals
       encoding: "utf8",
     });
     assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  });
-  after(async () => {
-    await q(`${PG_URL}/postgres`, `drop database if exists ${DB}`);
   });
 
   test("an applied repo migration (idempotent re-run) leaves the database in sync", () => {
@@ -127,9 +110,17 @@ describe("migrate.sh and maintenance.sh on a database", { skip: reachable ? fals
       lobbyCloseAt: new Date(at.getTime() - 55 * 60_000).toISOString(),
       note: "S1 launch: hex world",
     });
+    // The web's reader understands what the script stored (the economy_params.maintenance contract).
+    const w = parseMaintenanceWindow(row.rows[0].value);
+    assert.ok(w, "parseMaintenanceWindow accepts the stored value");
+    assert.equal(w.at, at.getTime());
+    assert.equal(maintenancePhase(w, at.getTime() - 86_400_000 - 1), "none");
+    assert.equal(maintenancePhase(w, at.getTime() - 86_400_000), "announced");
+    assert.equal(maintenancePhase(w, at.getTime() - 55 * 60_000), "closing");
+    assert.equal(maintenancePhase(w, at.getTime()), "deploying");
     const st = sh("maintenance.sh", "status");
     assert.equal(st.code, 0, st.out);
-    assert.match(st.out, /players in a raid: 0/);
+    assert.match(st.out, /players in a raid \+ hops in flight: 0/);
     const c = sh("maintenance.sh", "cancel");
     assert.equal(c.code, 0, c.out);
     assert.equal((await q(URL_DB, "select 1 from economy_params where key = 'maintenance'")).rowCount, 0);
