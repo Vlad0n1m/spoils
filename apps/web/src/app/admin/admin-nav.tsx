@@ -17,6 +17,7 @@ const LINKS = [
   { href: "/admin/testers", label: "Тестеры" },
   { href: "/admin/invariants", label: "Инварианты" },
   { href: "/admin/integrity", label: "Целостность" },
+  { href: "/admin/moderation", label: "Модерация" },
 ] as const;
 
 /**

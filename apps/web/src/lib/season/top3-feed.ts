@@ -5,14 +5,14 @@
  * (1…PRIZE.POOL_BPS.length) and stood lower, or not at all, in the season's previous snapshot. Nothing in the
  * preseason (no prizes) and nothing for a disbanded guild.
  *
- * The line goes through WP-14's `postFeed` (lib/world/events.ts: template, channels, limits). Until WP-14 is merged
- * the default poster is `postFeedStub` (writes nothing); the merge swaps the default for `postFeed` — one line, the
- * post's shape is WP-14's FeedPost already. The server is the default world (env SPOILS_WORLD_ID, `eu1` — WP-14's
- * chatWorld) until the guild's home server is known (WP-12 / WP-7 `homeServer`).
+ * The line goes through WP-14's `postFeed` (lib/world/events.ts: template, channels, limits) — the default poster
+ * since WP-14 is merged; `postFeedStub` (writes nothing) stays for tests. The server is the default world (env
+ * SPOILS_WORLD_ID, `eu1` — WP-14's chatWorld) until the guild's home server is known (WP-12 / WP-7 `homeServer`).
  */
 import { sql } from "drizzle-orm";
 import { SEASON_RULES, feedText } from "@extract/shared";
 import type { Db } from "../inventory/db";
+import { postFeed } from "../world/events";
 import type { SeasonInfo } from "./config";
 
 const DAY_MS = 86_400_000;
@@ -29,7 +29,7 @@ export interface SeasonTop3Post {
 /** WP-14's postFeed signature (the result is not read). */
 export type FeedPoster = (db: Db, post: SeasonTop3Post, now: number) => Promise<unknown>;
 
-/** Until WP-14's postFeed is merged: no feed exists, nothing is written (the cron's answer lists the moves). */
+/** A poster that writes nothing (tests; the cron's answer still lists the moves). */
 export const postFeedStub: FeedPoster = async () => ({ channels: [], outcome: {}, published: 0 });
 
 /** The server of the line until the guild's home server is known: WP-14's chatWorld (env SPOILS_WORLD_ID, `eu1`). */
@@ -93,7 +93,7 @@ export async function postSeasonTop3(
       select max(day) from season_board_daily where season_id = ${season.pointsId} and day < ${day}::date)`);
   const prev = new Map(before.rows.map((x) => [x.guild_id.toLowerCase(), Number(x.pos)] as const));
   const moves = top3Moves(prev, today.rows.map((x) => ({ guildId: x.guild_id.toLowerCase(), tag: x.tag, pos: Number(x.pos) })), places);
-  const post = opts.post ?? postFeedStub;
+  const post = opts.post ?? postFeed;
   const world = opts.world ?? feedWorld();
   for (const m of moves) {
     await post(db, { kind: "season_top3", world, fields: { place: m.place, season: feedSeasonName(season.name) }, guildId: m.guildId, tag: m.tag }, now.getTime());

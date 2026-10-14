@@ -22,6 +22,13 @@
     (create, join, request, cancel-request, accept-invite, decline-invite, invite, uninvite, accept-request, decline-request,
     kick, promote, demote, transfer, leave, disband, settings, chat-delete, chat-report), `GET /api/guild/search?q=`,
     `GET /api/guild/by-tag/<TAG>` (публично), `GET|POST /api/guild/chat`. Точка Guilds едет в опросе `GET /api/party` (`guild`).
+    С WP-14 (ветка `wp-14-chat-web`) гильдейский чат живёт в общем чате (`guild:<id>`), `/api/guild/chat` — обёртка для старой оболочки.
+  - `chat` (WP-14, `docs/HEX_WORLD.md` §11, `src/lib/chat`): `GET /api/chat/poll` (long-poll ≤ 25 с всех каналов аккаунта —
+    Global, Guild, Party, лента; Postgres LISTEN/NOTIFY, кольцо в памяти процесса), `POST /api/chat/{send,report,block,unblock,
+    delete,appeal,settings}`, `GET /api/chat/blocks`; бейджи `chat` в `GET /api/party`; `GET|POST /api/admin/moderation`
+    (страница `/admin/moderation`). Лента мира пишется `postFeed` (`src/lib/world/events.ts`). Миграция **040**
+    `040_chat.sql`: `chat_messages` (+ `chat_rev_seq`), `chat_cursors`, `user_blocks`, `chat_reports`, `chat_channel_settings`,
+    `user_sanctions.chat_scope`, `users.feed_hide_name`; перенос `guild_chat` с теми же id.
     С 14.10 `POST /api/guild/create` — не списание CR, а заказ за SPOILS ($10): ответ `{ intent }`, гильдия создаётся выдачей
     после оплаты (`src/lib/guild/create-pay.ts`); `GET /api/guild` отдаёт `pendingCreate`, `verified` и повторяет упавшую выдачу.
   - `season` (14.10, сезон гильдий, `src/lib/season`): `GET /api/season` (публично: сезон, фонд, лидерборд, строка своей гильдии),

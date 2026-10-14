@@ -14,8 +14,14 @@ import { BACKPACK_SLOTS, POCKET_SLOTS, itemDef, type BpLevel, type ItemDef } fro
 import { armorIsUpgrade } from "./items.js";
 import type { ContainerKind } from "./map/types.js";
 
-/** InvItem.flags bits. FREE: free kit (never drops/extracts, vanishes). BROKEN: shown in a corpse, not takeable. */
-export const ITEM_FLAG = { FREE: 1, BROKEN: 2 } as const;
+/**
+ * InvItem.flags bits. FREE: free kit (never drops/extracts, vanishes). BROKEN: shown in a corpse, not takeable.
+ * RATION (WP-12, GS §4.4): a guild ration stack — the base def (ammo, bandage) carried in a raid as the
+ * `ration_*` stash def (game server sim/items.ts makeItem / toSettled): bound to its owner, never merges
+ * with a stack without the bit, cannot be dropped, vanishes at death, extracts back as `ration_*`. Old
+ * clients ignore the bit (the schema field is the existing uint8 `flags`).
+ */
+export const ITEM_FLAG = { FREE: 1, BROKEN: 2, RATION: 4 } as const;
 
 export type EquipKey = "w1" | "w2" | "armor" | "bp";
 export type SlotKey = EquipKey | `p${number}` | `b${number}`;
@@ -50,7 +56,9 @@ export type InvErrCode =
   /** WORLD v6 (D11): the corpse of this user's own earlier entry cannot be searched. */
   | "own_body"
   /** INV_DROP: this user already has the most separate items on the ground (sim GROUND_DROPS_PER_USER). */
-  | "ground_full";
+  | "ground_full"
+  /** INV_DROP of a guild ration (ITEM_FLAG.RATION): bound to its owner, never dropped (WP-12, GS §4.4). */
+  | "bound";
 
 export function isSlotKey(k: unknown): k is SlotKey {
   return typeof k === "string" && (EQUIP_KEYS.includes(k as EquipKey) || /^p[0-3]$/.test(k) || /^b(?:\d|1\d)$/.test(k));
@@ -87,12 +95,16 @@ export function accepts(key: string, d: ItemDef): boolean {
   return /^p[0-3]$/.test(key) || /^b(?:\d|1\d)$/.test(key);
 }
 
-/** Same def, same label, same FREE bit, neither broken: FREE stacks never merge with paid ones. */
+/**
+ * Same def, same label, same FREE and RATION bits, neither broken: FREE stacks never merge with paid
+ * ones, a guild ration never with a stack of its base def (GS §4.4).
+ */
 export function canMerge(a: ItemLike, b: ItemLike): boolean {
   const d = itemDef(a.def);
+  const kind = ITEM_FLAG.FREE | ITEM_FLAG.RATION;
   return (
     !!d && !d.unique && d.stack > 1 && a.def === b.def && a.label === b.label &&
-    (a.flags & ITEM_FLAG.FREE) === (b.flags & ITEM_FLAG.FREE) &&
+    (a.flags & kind) === (b.flags & kind) &&
     !((a.flags | b.flags) & ITEM_FLAG.BROKEN)
   );
 }
@@ -209,19 +221,20 @@ export function countOf(s: SlotStore, def: string): number {
 
 /**
  * Stack to consume from for reload / heal: FREE stacks first (so the free kit stops taking pocket
- * space), then the smallest stack (frees slots). Returns the slot key or undefined.
+ * space), then guild rations (they vanish at death anyway, GS §4.4), then the smallest stack (frees
+ * slots). Returns the slot key or undefined.
  */
 export function consumeKey(s: SlotStore, def: string): SlotKey | undefined {
   let best: SlotKey | undefined;
-  let bestFree = false;
+  let bestRank = -1;
   let bestQty = Infinity;
   for (const k of storageKeys(s)) {
     const it = s.get(k);
     if (!it || it.def !== def || it.qty <= 0 || it.flags & ITEM_FLAG.BROKEN) continue;
-    const free = (it.flags & ITEM_FLAG.FREE) !== 0;
-    if (best === undefined || (free && !bestFree) || (free === bestFree && it.qty < bestQty)) {
+    const rank = it.flags & ITEM_FLAG.FREE ? 2 : it.flags & ITEM_FLAG.RATION ? 1 : 0;
+    if (best === undefined || rank > bestRank || (rank === bestRank && it.qty < bestQty)) {
       best = k;
-      bestFree = free;
+      bestRank = rank;
       bestQty = it.qty;
     }
   }

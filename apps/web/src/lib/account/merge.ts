@@ -5,14 +5,16 @@ import type { Db, Tx } from "../inventory/db";
 import { applyMove, lockItem } from "../inventory/transition";
 import { partyShouldDissolve } from "../social/rules";
 import { dropUnusedCodes } from "./link";
-import { SEASON_RULES } from "@extract/shared";
+import { BASE, SEASON_RULES } from "@extract/shared";
 import { openFlagCount } from "../integrity/flags";
 import { linkMergedPair } from "../integrity/graph";
 import { inheritPayoutDest } from "../integrity/payout-dest";
 import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { seasonNow, type SeasonInfo } from "../season/config";
-import { seasonLeaderboard } from "../season/points";
+import { boardTopGuildIds } from "../season/points";
+import { mergeChat } from "../chat/membership";
+import { lastMemberBlock, removeMember } from "../guild/members";
 
 /**
  * Merging two accounts of one player (POST /api/account/link with confirm). The account with more
@@ -43,7 +45,15 @@ import { seasonLeaderboard } from "../season/points";
  * merged account.
  */
 
-export type MergeRefusal = "wallet_conflict" | "idos_conflict" | "in_raid" | "pending_onchain" | "already_merged" | "open_flags" | "season_lock";
+export type MergeRefusal =
+  | "wallet_conflict"
+  | "idos_conflict"
+  | "in_raid"
+  | "pending_onchain"
+  | "already_merged"
+  | "open_flags"
+  | "season_lock"
+  | "guild_last_member";
 
 export const REFUSAL_MESSAGES: Record<MergeRefusal, string> = {
   wallet_conflict: "Both accounts have a different Solana wallet linked. Unlink the wallet on one of them first.",
@@ -53,6 +63,7 @@ export const REFUSAL_MESSAGES: Record<MergeRefusal, string> = {
   already_merged: "One of the accounts was already merged into another account.",
   open_flags: "One of the accounts is under review. Merging opens again once the review is closed.",
   season_lock: "Members of the season's top guilds can't merge accounts from the roster lock until the season payout.",
+  guild_last_member: `The account that merges in is the last member of a guild with season points. Its leader disbands that guild first (it takes ${BASE.DISBAND_DELAY_MS / 3_600_000} h), or wait until the season is final.`,
 };
 
 export class MergeRefused extends Error {
@@ -146,21 +157,22 @@ async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: 
   if ((await openFlagCount(q, [a.id, b.id])) > 0) return "open_flags";
   const locks = seasonLocks(season);
   if (locks && inMergeLock(locks, now.getTime())) {
-    const top = await topGuildIds(q, season, SEASON_RULES.TOP_PLACES);
+    const top = await boardTopGuildIds(q, season, SEASON_RULES.TOP_PLACES, now.getTime());
     const seasonFrom = locks.endsAt - SEASON_RULES.LENGTH_DAYS * DAY_MS;
     const held = await seasonRosterMembers(q, [a.id, b.id], top, { now: now.getTime(), lockAt: locks.rosterLockAt, seasonFrom });
     if (held.length > 0) return "season_lock";
   }
+  // WP-12 (GS §5.7, M-6): the secondary leaves its guild through the leave code; the last member of a guild
+  // with season points cannot leave it (the guild would disband without the 72 h, the veto and the lock).
+  const { p, s } = pick(a, b);
+  const gm = await q.execute<{ user_id: string; guild_id: string }>(sql`
+    select user_id::text as user_id, guild_id::text as guild_id from guild_members where user_id in ${ids}`);
+  const sg = gm.rows.find((x) => x.user_id === String(s.id));
+  const pg = gm.rows.find((x) => x.user_id === String(p.id));
+  if (sg && pg && sg.guild_id !== pg.guild_id && (await lastMemberBlock(q, sg.guild_id, String(s.id), now.getTime(), season))) {
+    return "guild_last_member";
+  }
   return null;
-}
-
-/** Guild ids of the board's first `n` places (the season board, lib/season/points.ts). */
-async function topGuildIds(q: Db | Tx, season: SeasonInfo, n: number): Promise<string[]> {
-  const board = await seasonLeaderboard(q as Db, season, null, n);
-  const tags = board.rows.map((r) => r.tag);
-  if (tags.length === 0) return [];
-  const r = await q.execute<{ id: string }>(sql`select id::text as id from guilds where tag in (${sql.join(tags.map((t) => sql`${t}`), sql`, `)})`);
-  return r.rows.map((x) => x.id);
 }
 
 async function summaryOf(q: Db | Tx, u: UserRow): Promise<AccountSummary> {
@@ -394,7 +406,7 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   // ---- social.
   await mergeFriendships(tx, P, S);
   await leaveParties(tx, S, now);
-  await mergeGuild(tx, P, S, now);
+  await mergeGuild(tx, P, S, now, season);
   await tx.execute(sql`delete from user_presence where user_id = ${S}::uuid`);
   await tx.execute(sql`delete from wallet_link_nonces where user_id = ${S}::uuid`);
   await dropUnusedCodes(tx, S);
@@ -441,32 +453,50 @@ export async function executeMerge(db: Db, callerUserId: string, codeOwnerId: st
 
 /**
  * Guild membership (docs/GUILDS.md: it moves with the other user-keyed tables). The secondary's
- * membership moves to the primary when the primary has no guild (role and join date kept); otherwise
- * the primary keeps its own guild and the secondary leaves its one (a leader hands over as on leave,
- * the last member out disbands it). Invites and requests follow where they do not clash; the leave
- * pause keeps the later end of the two.
+ * membership moves to the primary when the primary has no guild (role, join date and recruit seat kept);
+ * otherwise the primary keeps its own guild and the secondary leaves its one through the same leave code
+ * as a player's own leave (WP-12, GS §5.7, lib/guild/members.ts removeMember: the history span closes as
+ * `left` with reason `merge` — for the score it is a leave, M-4 — a leader hands over to the successor,
+ * the last member out disbands it — refused for a guild with season points, M-6: guild_last_member — a
+ * freed main seat goes to a recruit). The secondary's history spans,
+ * rations, journal lines and storage deposits follow the primary (its season points do too). Invites and
+ * requests follow where they do not clash; the leave pause keeps the later end of the two.
  */
-async function mergeGuild(tx: Tx, P: string, S: string, now: Date): Promise<void> {
+async function mergeGuild(tx: Tx, P: string, S: string, now: Date, season: SeasonInfo): Promise<void> {
   const r = await tx.execute<{ user_id: string; guild_id: string; role: string }>(sql`
     select user_id, guild_id, role from guild_members where user_id in (${P}::uuid, ${S}::uuid) for update`);
   const p = r.rows.find((x) => String(x.user_id) === P);
   const s = r.rows.find((x) => String(x.user_id) === S);
   if (s && !p) {
     await tx.execute(sql`update guild_members set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+    await tx.execute(sql`update guild_pending_actions set target_id = ${P}::uuid where target_id = ${S}::uuid and status = 'pending'`);
   } else if (s && p) {
-    await tx.execute(sql`delete from guild_members where user_id = ${S}::uuid`);
-    const rest = await tx.execute<{ user_id: string; role: string }>(sql`
-      select user_id, role from guild_members where guild_id = ${s.guild_id}::uuid order by joined_at, user_id`);
-    if (rest.rows.length === 0) {
-      await tx.execute(sql`delete from guild_invites where guild_id = ${s.guild_id}::uuid`);
-      await tx.execute(sql`delete from guild_requests where guild_id = ${s.guild_id}::uuid`);
-      await tx.execute(sql`delete from guild_chat where guild_id = ${s.guild_id}::uuid`);
-      await tx.execute(sql`update guilds set disbanded_at = ${now} where id = ${s.guild_id}::uuid`);
-    } else if (s.role === "leader") {
-      const next = rest.rows.find((x) => x.role === "officer") ?? rest.rows[0]!;
-      await tx.execute(sql`update guild_members set role = 'leader' where user_id = ${next.user_id}::uuid`);
-    }
+    await tx.execute(sql`select 1 from guilds where id = ${s.guild_id}::uuid for update`);
+    const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${S}::uuid`);
+    const out = await removeMember(tx, String(s.guild_id), S, "left", now.getTime(), {
+      reason: "merge",
+      line: `${nick.rows[0]?.nickname ?? "A member"} left`,
+      cooldown: false,
+      season,
+    });
+    // refusalOf checked it before the guild lock; a member who left since is caught here (the merge rolls back).
+    if (out.blocked) throw new MergeRefused("guild_last_member");
   }
+  // WP-12: the secondary's guild history follows the player (all its spans are closed or moved by now).
+  await tx.execute(sql`
+    update guild_member_history set ended_at = ${now}, "end" = 'left', reason = 'merge'
+    where user_id = ${P}::uuid and ended_at is null and exists (select 1 from guild_member_history h where h.user_id = ${S}::uuid and h.ended_at is null)`);
+  await tx.execute(sql`update guild_member_history set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await tx.execute(sql`
+    update guild_rations r set user_id = ${P}::uuid where r.user_id = ${S}::uuid
+      and not exists (select 1 from guild_rations x where x.user_id = ${P}::uuid and x.day = r.day)`);
+  await tx.execute(sql`delete from guild_rations where user_id = ${S}::uuid`);
+  await tx.execute(sql`update guild_base_log set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await tx.execute(sql`update guild_storage set deposited_by = ${P}::uuid where deposited_by = ${S}::uuid`);
+  await tx.execute(sql`update guild_pending_actions set actor_id = ${P}::uuid where actor_id = ${S}::uuid`);
+  await tx.execute(sql`
+    update guild_donations d set user_id = ${P}::uuid where d.user_id = ${S}::uuid
+      and not exists (select 1 from guild_donations x where x.user_id = ${P}::uuid and x.request_id = d.request_id)`);
   const inGuild = Boolean(p || s);
   if (inGuild) {
     await tx.execute(sql`delete from guild_invites where to_id = ${S}::uuid`);
@@ -487,7 +517,7 @@ async function mergeGuild(tx: Tx, P: string, S: string, now: Date): Promise<void
     on conflict (user_id) do update set until = greatest(guild_cooldowns.until, excluded.until)`);
   await tx.execute(sql`delete from guild_cooldowns where user_id = ${S}::uuid`);
   await tx.execute(sql`update guilds set created_by = ${P}::uuid where created_by = ${S}::uuid`);
-  await tx.execute(sql`update guild_chat set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await mergeChat(tx, P, S);
   await tx.execute(sql`delete from party_requests where from_id = ${S}::uuid`);
 }
 

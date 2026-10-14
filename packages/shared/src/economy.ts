@@ -1112,12 +1112,16 @@ export interface CosmeticDef {
    * Genesis Token frame (apps/web lib/seeker, "seeker": once per Seeker device) and the SPOILS store's
    * cosmetics (store.ts STORE_PRODUCTS, apps/web lib/store, "store": bought for SPOILS, a look only)
    * and the CR cosmetics (loot v2, HW §10.11, apps/web lib/market/trader.ts buyCrCosmetic, "cr": bought
-   * for CR, only in categories the store does not sell).
+   * for CR, only in categories the store does not sell) and the guild workshop's skins (WP-12, GS §4.6,
+   * apps/web lib/guild/cosmetics.ts, "workshop": printed for a member from the base store + a SPOILS fee,
+   * bound to that member).
    * Owned only through a pass_unlocks row (migration 011), which the alpha wipe never touches.
    */
-  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store" | "cr";
+  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store" | "cr" | "workshop";
   /** grant "cr": the price in CR (within CR_FLOW.COSMETIC_CR). */
   cr?: number;
+  /** grant "workshop": the workshop tier that prints it (guild-base.ts BASE.WORKSHOP: I at L4, II at L6). */
+  workshop?: 1 | 2;
 }
 
 /** The Seeker perk's one-time cosmetic (grant "seeker"). */
@@ -1209,7 +1213,19 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "bn-cr-rust", kind: "banner", name: "Rust Chevron", hex: "#e07a45", hex2: "#3b1d10", pattern: "chevron", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
   { id: "bn-cr-field", kind: "banner", name: "Field Split", hex: "#6b8f3e", hex2: "#d9c79a", pattern: "split", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
   { id: "bn-cr-afterglow", kind: "banner", name: "Afterglow", hex: "#ff4fd8", hex2: "#2b0f45", pattern: "glow", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
+  // Guild workshop skins (WP-12, GS §4.6): printed for a member from the guild base store + a SPOILS fee, bound
+  // to that member (pass_unlocks source 'workshop'). Drawn in the raid as a tint of the raider (pass.ts
+  // SKIN_CODES, skinTint); a look only. Workshop I prints tier 1, Workshop II tiers 1 and 2.
+  { id: "s-ws-rust", kind: "skin", name: "Rust Guard", hex: "#e07a45", grant: "workshop", workshop: 1 },
+  { id: "s-ws-steel", kind: "skin", name: "Steel Guard", hex: "#9fb4c8", grant: "workshop", workshop: 1 },
+  { id: "s-ws-gilded", kind: "skin", name: "Gilded Guard", hex: "#ffc93c", grant: "workshop", workshop: 2 },
+  { id: "s-ws-night", kind: "skin", name: "Night Guard", hex: "#b07bff", grant: "workshop", workshop: 2 },
 ];
+
+/** The guild workshop's skins (grant "workshop"), in catalog order. */
+export function workshopSkins(): CosmeticDef[] {
+  return COSMETIC_LIST.filter((c) => c.grant === "workshop" && c.kind === "skin");
+}
 
 /** The CR cosmetics on sale (grant "cr"), in catalog order. */
 export function crCosmetics(): CosmeticDef[] {

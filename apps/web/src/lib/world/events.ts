@@ -1,8 +1,64 @@
 import { sql } from "drizzle-orm";
-import { mapNumber, worldCycleAt, worldCycleOf, type WorldEventDto, type WorldEventsDto } from "@extract/shared";
+import { CHAT, feedChannels, feedText, mapNumber, worldCycleAt, worldCycleOf, type FeedKind, type WorldEventDto, type WorldEventsDto } from "@extract/shared";
 import type { Db } from "../inventory/db";
+import { chatWorlds } from "../chat/channels";
+import { enqueueFeed, flushFeed } from "../chat/feed";
 import { bossInfo } from "./boss-info";
 import { worldNow } from "./clock";
+
+// ---------------------------------------------------------------- the world feed (WP-14, HW §11.1)
+
+/**
+ * One event for the world feed. The producers only import postFeed and keep this shape (plan WP-14):
+ * `sector_closes`, `server_opened` — WP-7; `boss_killed`, `legendary_extracted` — WP-8; `event_*` — WP-10;
+ * `base_level` — WP-12; `season_top3` — WP-11.
+ */
+export interface FeedPost {
+  kind: FeedKind;
+  /** The server where it happened ("eu1"). */
+  world: string;
+  /** Template fields of CHAT.FEED[kind].text: nick, boss, tile, tier, event, time, units, item, level, place, season, sector, server. */
+  fields: Readonly<Record<string, string | number>>;
+  /** The player `{nick}` names: «Hide my name in the world feed» turns the nick into CHAT.HIDE_NAME_AS. */
+  userId?: string | null;
+  /** The guild at the moment of the event (meta) and its tag (`{tag}` reads "[ABC]"). */
+  guildId?: string | null;
+  tag?: string | null;
+  /** Every server, for `allServers` kinds (server_opened); default — the known servers (chatWorlds). */
+  worlds?: readonly string[];
+}
+
+export interface FeedPostResult {
+  /** Channels the line went to (feed and, for `global` kinds, Global). */
+  channels: string[];
+  /** Per channel: merged into a twin, or queued (published at once when its gap allows). */
+  outcome: Record<string, "merged" | "queued">;
+  published: number;
+}
+
+/**
+ * Writes one feed line (HW §11.1): the text from the template (the tag only after the fact — no live
+ * holders, positions or wipes in the feed), to `sys:<world>` and — for `global` kinds — Global, to every
+ * server for `allServers` kinds (feedChannels). Limits and merging: lib/chat/feed.ts (≤ 1 line per
+ * CHAT.FEED_GAP_MS per server, ≤ 1 system line per CHAT.GLOBAL_SYS_GAP_MS in Global, same events merged).
+ */
+export async function postFeed(db: Db, post: FeedPost, now: number = worldNow()): Promise<FeedPostResult> {
+  const fields: Record<string, string | number> = { ...post.fields };
+  if (fields.tag === undefined) fields.tag = post.tag ? `[${post.tag}]` : "";
+  if (post.userId) {
+    const r = await db.execute<{ hide: boolean }>(sql`select feed_hide_name as hide from users where id = ${post.userId}::uuid`);
+    if (r.rows[0]?.hide) fields.nick = CHAT.HIDE_NAME_AS;
+  }
+  const text = feedText(post.kind, fields).slice(0, 400);
+  const channels = feedChannels(post.kind, post.world, post.worlds ?? chatWorlds());
+  const outcome: Record<string, "merged" | "queued"> = {};
+  for (const ch of channels) {
+    outcome[ch] = await db.transaction((tx) => enqueueFeed(tx, ch, { kind: post.kind, text, guildId: post.guildId ?? null, tag: post.tag ?? null }, now));
+  }
+  let published = 0;
+  for (const ch of channels) published += await flushFeed(db, ch, now);
+  return { channels, outcome, published };
+}
 
 /** World rows of the last WORLD_EVENTS_CYCLES cycles feed the News feed (≈ 18 h). */
 export const WORLD_EVENTS_CYCLES = 24;

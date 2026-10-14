@@ -21,6 +21,8 @@ import { fail, findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { areFriends, incomingRequestCount } from "./friends";
 import { guildDot, sameGuild } from "../guild/guild";
+import { blockedEither } from "../chat/blocks";
+import { chatBadges } from "../chat/channels";
 import {
   acceptDecision,
   askDecision,
@@ -209,6 +211,7 @@ export async function getPartyState(db: Db, me: string, now: number): Promise<Pa
     drop,
     requests: await incomingRequestCount(db, self),
     guild: await guildDot(db, self, now),
+    chat: await chatBadges(db, self, now),
     pollMs: party ? PARTY.POLL_MS : PARTY.IDLE_POLL_MS,
   };
 }
@@ -316,6 +319,7 @@ async function invite(db: Db, me: string, nickname: string, now: number): Promis
   if (!target) return fail("not_found");
   const them = target.id.toLowerCase();
   if (them === me) return fail("self");
+  if (await blockedEither(db, me, them)) return fail("blocked");
   // Tidy both sides first: a party of one with nobody invited does not count as a party.
   const mine0 = await currentMembership(db, me, now);
   await currentMembership(db, them, now);
@@ -370,6 +374,7 @@ async function ask(db: Db, me: string, nickname: string, now: number): Promise<S
   if (!target) return fail("not_found");
   const them = target.id.toLowerCase();
   if (them === me) return fail("self");
+  if (await blockedEither(db, me, them)) return fail("blocked");
   const theirs0 = await currentMembership(db, them, now);
   if (!theirs0) return fail("not_in_party");
   const mine0 = await currentMembership(db, me, now);

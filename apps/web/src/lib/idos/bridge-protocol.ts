@@ -7,6 +7,7 @@
  *   page → shell  { type: "spoils:idos:hello", v: 1 }
  *   shell → page  { type: "spoils:idos:session", v: 1, titleId, userId, ticket, nickname? }
  */
+import { nameAllowed } from "../chat/filter";
 
 export const BRIDGE_VERSION = 1;
 export const MSG_HELLO = "spoils:idos:hello";
@@ -34,9 +35,10 @@ export function parseShellMessage(data: unknown): ShellSessionMessage | null {
 
 /**
  * Our nickname rules (2–16 of [a-zA-Z0-9_]) applied to an iDos username: other characters dropped,
- * cut to 12 so a numeric suffix still fits; too short → "raider".
+ * cut to 12 so a numeric suffix still fits; too short, or refused by the chat's nickname filter
+ * (WP-14 name_filtered: profanity, reserved roots like admin / staff) → "raider".
  */
 export function nicknameBase(raw: string | undefined): string {
   const clean = (raw ?? "").replace(/[^a-zA-Z0-9_]/g, "").slice(0, 12);
-  return clean.length >= 2 ? clean : "raider";
+  return clean.length >= 2 && nameAllowed(clean) ? clean : "raider";
 }
