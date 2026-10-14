@@ -576,6 +576,30 @@ describe("the review, the Provisional and the Final (GS §7.2, §7.4, §1)", () 
     assert.deepEqual(audit.rows.map((x) => x.action), ["season_final", "season_provisional", "season_review_check", "season_review_remove", "season_review_restore"]);
   });
 
+  test("a removal during the appeals returns the results to a draft; the Provisional again restarts the 72 h", async () => {
+    const s = await seasonRow();
+    const gs: string[] = [];
+    for (const [k, tag] of ["PA", "PB"].entries()) {
+      const a = await eligible();
+      const g = await guild(tag, [a.id]);
+      await earn(a.id, g, 3_000 - k * 500);
+      gs.push(g);
+    }
+    await db.transaction((tx) => writeDraftResults(tx, s, new Date(T.draftAt)));
+    await reviewAll(s, T.draftAt + H);
+    assert.ok((await goProvisional(db, admin, s, new Date(T.provisionalAt))).ok);
+    await db.execute(sql`insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, season_id, user_ids, status)
+      values ('Z-9', 'sister_guilds', 'pair', ${`${gs[0]}:${gs[1]}`}, 'self', 's:s1', 's1', '{}'::uuid[], 'confirmed')`);
+    assert.deepEqual(await applySisterRule(db, admin, s, new Date(T.provisionalAt + DAY)), { ok: true, removed: [gs[1]!] });
+    assert.equal(await storedManifest(db, s, "provisional"), null, "the provisional manifest is withdrawn");
+    assert.equal((await reviewState(db, s, T.provisionalAt + DAY)).phase, "review");
+    const again = await goProvisional(db, admin, s, new Date(T.provisionalAt + 2 * DAY));
+    assert.ok(again.ok, "the checklist of the remaining guild is still complete");
+    assert.equal((await storedManifest(db, s, "provisional"))!.createdAt, T.provisionalAt + 2 * DAY);
+    assert.deepEqual(await finalizeSeason(db, admin, s, { fundExtraBase: SPOILS, reason: "seed" }, new Date(T.provisionalAt + 2 * DAY + SEASON_RULES.APPEAL_MS - 1)), { ok: false, error: "appeal_window" });
+    assert.ok((await finalizeSeason(db, admin, s, { fundExtraBase: SPOILS, reason: "seed" }, new Date(T.provisionalAt + 2 * DAY + SEASON_RULES.APPEAL_MS))).ok);
+  });
+
   test("places 4–10 get the season cosmetic by the same Z list; the approval grants it", async () => {
     const s = await seasonRow();
     const gs: Array<{ g: string; ok: string; no: string }> = [];

@@ -440,18 +440,15 @@ export async function applySisterRule(db: Db, actor: AuditActor, season: SeasonI
   return { ok: true, removed: out.sort() };
 }
 
-/** Draft rows follow a removal or a restore (places move up), but not past the Provisional (final.ts re-reads them). */
+/**
+ * The results follow a removal or a restore (places move up). During the appeals of a Provisional it goes back to a
+ * draft: its manifest is withdrawn, a guild that moved into the top 10 gets its checklist, and the Provisional is set
+ * again (the cron, once the checklist is complete) — with a new manifest and a new APPEAL_MS window (final.ts).
+ */
 async function writeDraftAfterChange(tx: Pick<Tx, "execute">, season: SeasonInfo, now: Date): Promise<void> {
-  const st = await resultsStatus(tx, season);
-  if (st === "none" || st === "draft") {
-    await writeDraftResults(tx, season, now);
-    return;
+  if ((await resultsStatus(tx, season)) === "provisional") {
+    await tx.execute(sql`update season_results set status = 'draft', updated_at = ${now} where season_id = ${season.pointsId} and status = 'provisional'`);
+    await tx.execute(sql`delete from season_manifests where season_id = ${season.pointsId} and kind = 'provisional'`);
   }
-  // Provisional: the places move, the status stays.
-  const { board, byPlace } = await finalPlaces(tx, season);
-  const place = new Map([...byPlace].map(([p, r]) => [r.calc.guildId, p] as const));
-  for (const r of board.ranked.slice(0, SEASON_RULES.BOARD.TOP)) {
-    await tx.execute(sql`update season_results set prize_rank = ${place.get(r.calc.guildId) ?? null}, updated_at = ${now}
-      where season_id = ${season.pointsId} and guild_id = ${r.calc.guildId}::uuid and status <> 'removed'`);
-  }
+  await writeDraftResults(tx, season, now);
 }

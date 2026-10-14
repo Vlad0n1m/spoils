@@ -4,7 +4,8 @@
  *   T+1…T+5 the review (review.ts): the checklist, Z-9 and A-14 removals;
  *   T+5 d    Provisional: every placed guild's checklist complete → season_results `provisional` and the provisional
  *            manifest (season_manifests, public hash) — the cron does it once the checklist is complete, Vlad may
- *            do it by hand; 72 h for the appeals (APPEAL_MS), a removal or restore rewrites the provisional manifest;
+ *            do it by hand; 72 h for the appeals (APPEAL_MS); a removal or restore during them returns the results
+ *            to a draft (review.ts) and the Provisional is set again, with a new manifest and a new window;
  *   T+8 d    Final (Vlad, never the cron): no open appeal of a placed guild's member, the manifest built twice with the
  *            same hash and the sum ≤ the fund → season_manifests `final` (written once), the payout rows
  *            (payout.ts writePayouts), season_results `final`, the season row `final` with a public changelog line,

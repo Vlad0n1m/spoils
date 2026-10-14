@@ -216,6 +216,14 @@ export async function buildManifest(q: Q, season: SeasonInfo, o: { fundBase: big
     cosmetic.push({ place, guildId: g, pos: r.pos, score: r.standing.score, recipients: who.length });
   }
   lines.sort((a, b) => a.place - b.place || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+  // One prize per person (GS §7.5, season_payouts unique per account and kind): a second line of one kind would be
+  // dropped by the payout rows while the manifest counts it — refuse the manifest instead.
+  const seen = new Set<string>();
+  for (const l of lines) {
+    const k = `${l.kind}|${l.userId}`;
+    if (seen.has(k)) throw new ManifestError("over_fund", `two ${l.kind} lines for ${l.userId}`);
+    seen.add(k);
+  }
   const unTotal = unallocated.reduce((s, x) => s + BigInt(x.amount), 0n);
   if (paid > fund || paid + unTotal !== fund) throw new ManifestError("over_fund", `paid ${paid} + unallocated ${unTotal} ≠ fund ${fund}`);
   const digests = await q.execute<{ week: string; sha256: string }>(sql`
