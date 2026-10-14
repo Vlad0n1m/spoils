@@ -2081,6 +2081,8 @@ export const seasonPoints = pgTable(
     week: index("season_points_week_idx").on(t.seasonId, t.week),
     voids: index("season_points_voids_idx").on(t.voidsId).where(sql`voids_id is not null`),
     userWeek: index("season_points_user_week_idx").on(t.seasonId, t.userId, t.week),
+    /** P-7: the victim guild's non-PvP points over the last 7 days, any season (lib/season/award.ts guildNonPvp). */
+    guildAt: index("season_points_guild_at_idx").on(t.guildId, t.at).where(sql`guild_id is not null`),
     source: check("season_points_source", sql`${t.source} in ('extract', 'donate', 'trophy', 'boss', 'pvp', 'verified_daily')`),
     amounts: check("season_points_amounts", sql`${t.rawPoints} >= ${t.points}`),
     sign: check("season_points_sign", sql`(${t.voidsId} is null and ${t.points} >= 0) or (${t.voidsId} is not null and ${t.points} <= 0)`),

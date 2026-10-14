@@ -416,8 +416,21 @@ export async function boardDto(
       tieLabel: r.tie ? tieLabel(r.tie) : null,
     };
   });
+  // Honour of the week (GS §6.1): the top HONOR_PLACES of last week wear `Week N · #k` for HONOR_DAYS (no SPOILS).
+  const honor: BoardDto["honor"] = [];
+  if (curNo > 1) {
+    const prevNo = curNo - 1;
+    const prevEnd = weekBounds(season, prevNo).end;
+    if (opts.at < prevEnd + SEASON_RULES.BOARD.HONOR_DAYS * DAY_MS) {
+      const last = await rankBoard(q, season, { at: opts.at, scope: "week", weekDate: weekDateOf(season, weekBounds(season, prevNo).start), holders: b.holders });
+      for (const r of last.ranked.slice(0, SEASON_RULES.BOARD.HONOR_PLACES)) {
+        honor.push({ guildId: r.calc.guildId, tag: r.meta.tag, place: r.pos, weekNo: prevNo, label: `Week ${prevNo} · #${r.pos}` });
+      }
+    }
+  }
   return {
     season: { id: season.pointsId, name: season.name, startsAt: season.startsAt, endsAt: season.endsAt, preseason: season.preseason },
+    honor,
     rulesVersion: season.rulesVersion,
     scope: opts.scope,
     weekNo,

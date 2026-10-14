@@ -111,6 +111,8 @@ async function countedKills(
   tx: Tx,
   who: { victimId: string } | { killerId: string } | { killerGuildId: string; victimGuildId: string },
   day: { from: Date; to: Date },
+  /** The season and week of the kill: the killer and pair counts read through season_points_user_week_idx / _guild_idx. */
+  at: { seasonId: string; week: string },
 ): Promise<number> {
   if ("victimId" in who) {
     const r = await tx.execute<{ n: number }>(sql`
@@ -121,14 +123,14 @@ async function countedKills(
   }
   const r = await tx.execute<{ n: number }>(sql`
     select count(*)::int as n from season_points p
-    where p.source = 'pvp' and p.points > 0 and p.voids_id is null and p.at >= ${day.from} and p.at < ${day.to}
+    where p.season_id = ${at.seasonId} and p.source = 'pvp' and p.points > 0 and p.voids_id is null and p.at >= ${day.from} and p.at < ${day.to}
       and ${"killerId" in who
-        ? sql`coalesce(p.orig_user_id, p.user_id) = ${who.killerId}::uuid`
+        ? sql`p.user_id = ${who.killerId}::uuid and p.week = ${at.week}::date`
         : sql`p.guild_id = ${who.killerGuildId}::uuid and p.victim_guild_id = ${who.victimGuildId}::uuid`}`);
   return Number(r.rows[0]?.n ?? 0);
 }
 
-/** Counted non-PvP points of guild g in the window before `at` (P-7 legitimacy of the victim's guild). */
+/** Counted non-PvP points of guild g in the window before `at`, any season (P-7 legitimacy; season_points_guild_at_idx). */
 async function guildNonPvp(tx: Tx, guildId: string, at: number): Promise<number> {
   const from = new Date(at - SEASON_RULES.PVP.LEGIT_WINDOW_DAYS * DAY_MS);
   const r = await tx.execute<{ s: number }>(sql`
@@ -272,6 +274,8 @@ export async function awardSummary(tx: Tx, s: SessionSummary, season: SeasonInfo
     const day = utcDay(v.killedAt);
     const victim = await tx.execute<{ level: number; created_at: Date | string }>(sql`select level, created_at from users where id = ${kill.victimId}::uuid`);
     const killerGuild = p1.guildId ?? s.entryGuildId;
+    // A UTC day lies in one season week only when weeks start at 00:00 UTC — they do (seasons start at 00:00 UTC).
+    const kat = { seasonId: season.pointsId, week: weekDateOf(season, v.killedAt) };
     const ctx: KillContext = {
       killedAt: v.killedAt,
       victimGuildId: v.guildId,
@@ -281,9 +285,9 @@ export async function awardSummary(tx: Tx, s: SessionSummary, season: SeasonInfo
       victimAccountAgeMs: victim.rows[0] ? v.killedAt - new Date(victim.rows[0].created_at).getTime() : 0,
       victimFreeKit: v.freeKit,
       victimOnMapMs: v.diedOnMapMs ?? (v.atMs === null ? 0 : Math.max(0, killerExitClock - v.atMs)),
-      victimCountedToday: await countedKills(tx, { victimId: kill.victimId }, day),
-      killerCountedToday: await countedKills(tx, { killerId: userId }, day),
-      pairGuildCountedToday: killerGuild && v.guildId ? await countedKills(tx, { killerGuildId: killerGuild, victimGuildId: v.guildId }, day) : 0,
+      victimCountedToday: await countedKills(tx, { victimId: kill.victimId }, day, kat),
+      killerCountedToday: await countedKills(tx, { killerId: userId }, day, kat),
+      pairGuildCountedToday: killerGuild && v.guildId ? await countedKills(tx, { killerGuildId: killerGuild, victimGuildId: v.guildId }, day, kat) : 0,
     };
     add("pvp", (await writeRow(tx, c, pvpRow(s, kill, ctx, p1))).points);
   }

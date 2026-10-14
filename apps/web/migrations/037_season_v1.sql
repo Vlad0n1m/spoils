@@ -179,6 +179,7 @@ end $$;
 create index if not exists season_points_week_idx on season_points (season_id, week);
 create index if not exists season_points_voids_idx on season_points (voids_id) where voids_id is not null;
 create index if not exists season_points_user_week_idx on season_points (season_id, user_id, week);
+create index if not exists season_points_guild_at_idx on season_points (guild_id, at) where guild_id is not null;
 
 alter table season_guild_weeks add column if not exists raw integer not null default 0;
 alter table season_guild_weeks add column if not exists w integer not null default 0;

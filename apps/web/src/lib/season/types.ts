@@ -159,6 +159,8 @@ export interface BoardRowDto {
 /** GET /api/season/board (public). */
 export interface BoardDto {
   season: { id: string; name: string; startsAt: number | null; endsAt: number | null; preseason: boolean };
+  /** GS §6.1 honour: last week's top HONOR_PLACES, `Week N · #k`, shown for HONOR_DAYS (no SPOILS). */
+  honor: Array<{ guildId: string; tag: string; place: number; weekNo: number; label: string }>;
   rulesVersion: string;
   scope: "season" | "week";
   weekNo: number;

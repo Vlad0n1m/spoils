@@ -391,6 +391,9 @@ describe("the board: knee, best weeks, unique places (P-13 … P-15), GS §9.2�
     await pt(season, dustUsers[1]!, dust, "verified_daily", 125, at);
     const dto = await boardDto(db, season, { at: weekBounds(season, 3).start + DAY, scope: "week", week: "current" });
     assert.deepEqual(dto.rows.map((r) => [r.tag, r.raw, r.counted]), [["IW", 10_100, 8_630], ["DUST", 2_595, 2_595]]);
+    // The next week, [IW] and [DUST] wear last week's honour (GS §6.1).
+    const next = await boardDto(db, season, { at: weekBounds(season, 4).start + DAY, scope: "season", week: "current" });
+    assert.deepEqual(next.honor.map((h) => [h.tag, h.label]), [["IW", "Week 3 · #1"], ["DUST", "Week 3 · #2"]]);
     assert.equal(weekCountedLabel(dto.rows[0]!.counted, dto.rows[0]!.raw), "Counted 8,630 of raw 10,100 · above 8,000 counts at 30%");
     assert.equal(dto.rows[0]!.notCounted.knee, 10_100 - 8_630);
     assert.equal(guildWeek(9_610), 8_483, "§9.3 A: without a single verified");
