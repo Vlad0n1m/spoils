@@ -16,7 +16,10 @@ import {
   GUILD,
   PARTY,
   baseLevel,
+  baseLevelLabel,
+  lastMemberLabel,
   leaveGuildLabel,
+  leaveKeepsScoreLabel,
   officersLabel,
   pendingActionLabel,
   recruitLabel,
@@ -33,6 +36,7 @@ import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q } from "../social/common";
 import { comparePresence, presenceOf } from "../social/rules";
 import { baseLevelOf, ensureBase } from "./base";
+import { BOARD_COUNTS_HOLDERS } from "./holders";
 import {
   addMember,
   cancelPending,
@@ -40,6 +44,8 @@ import {
   disbandGuild,
   disbandLocked,
   guildSeason,
+  officerCap,
+  officerCount,
   pendingOf,
   removeMember,
   runDuePending,
@@ -48,6 +54,8 @@ import {
   seatForUser,
   systemLine,
   tagHeld,
+  transferLeadership,
+  voidStalePending,
 } from "./members";
 import {
   inviteDecision,
@@ -278,9 +286,12 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
       : [];
     const seats = await seatCounts(db, m.guildId);
     const level = await baseLevelOf(db, m.guildId);
-    const gs = await guildSeason(db, m.guildId, now, season, { board: m.role === "leader" });
+    // The board (top-10 place) matters to the leader's disband button and to the last member's leave.
+    const gs = await guildSeason(db, m.guildId, now, season, { board: m.role === "leader" || members.length === 1 });
     const myPoints = gs.pointsOf.get(self) ?? 0;
     const pending = await pendingOf(db, m.guildId);
+    const officers = members.filter((x) => x.role === "officer").length;
+    const lastBlock = members.length === 1 && gs.points > 0 ? (disbandLocked(gs) ? "disband_locked" : "last_member") : null;
     guild = {
       name: m.name,
       tag: m.tag,
@@ -295,7 +306,9 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
       unread: Number(g.rows[0]?.unread ?? 0),
       seats: { ...seats, label: seatsLabel(seats.main, seats.recruits) },
       baseLevel: level,
-      officersLabel: officersLabel(members.filter((x) => x.role === "officer").length, level),
+      baseLabel: baseLevelLabel(level),
+      officersLabel: officersLabel(officers, level),
+      officerRoom: officers < baseLevel(level).officers,
       pending: pending.map((p) => ({
         kind: p.kind,
         nickname: p.targetNick,
@@ -307,8 +320,14 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
         myPoints,
         hasPoints: gs.points > 0,
         rosterLocked: gs.rosterLocked,
-        leaveLabel: leaveGuildLabel({ tag: m.tag, points: myPoints, rosterLocked: gs.rosterLocked }),
+        // M-4: before the lock the leaver's points leave the score — once the board counts score holders
+        // (WP-11); until then the v0 board keeps them in the guild's sum, and the text says so.
+        leaveLabel:
+          gs.rosterLocked || BOARD_COUNTS_HOLDERS
+            ? leaveGuildLabel({ tag: m.tag, points: myPoints, rosterLocked: gs.rosterLocked })
+            : leaveKeepsScoreLabel(m.tag, myPoints),
         disbandLocked: disbandLocked(gs),
+        leaveBlocked: lastBlock ? lastMemberLabel(lastBlock === "disband_locked") : null,
       },
     };
   }
@@ -375,13 +394,25 @@ export async function guildDot(q: Q, me: string, now: number): Promise<GuildDotD
 
 /**
  * Search by tag or name (case-insensitive), joinable guilds first; empty query = the biggest open / request
- * guilds. `forLevel` (WP-12, GS M-2: the Join list of a newcomer): guilds with a seat for that level — a free
- * main seat or, below BASE.RECRUIT_BELOW_LEVEL, a free recruit seat — come before full ones.
+ * guilds. `forLevel` (WP-12, GS M-2: the Join list of a caller): guilds with a seat for that level — a free
+ * main seat or, below BASE.RECRUIT_BELOW_LEVEL, a free recruit seat — come before full ones. `recruitFirst`
+ * (the caller made their first extraction, M-2 "after the first extraction the list shows guilds with free
+ * recruit seats first"): below that level, guilds where they would take a recruit seat (main seats full)
+ * come before guilds with a main seat — the recruit seats exist to bring newcomers into full guilds.
  */
-export async function searchGuilds(db: Db, query: string, limit = 20, forLevel: number | null = null): Promise<GuildListItemDto[]> {
+export async function searchGuilds(
+  db: Db,
+  query: string,
+  limit = 20,
+  forLevel: number | null = null,
+  opts: { recruitFirst?: boolean } = {},
+): Promise<GuildListItemDto[]> {
   const q = query.trim().slice(0, 24);
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const seasonId = currentSeason().id;
+  const young = forLevel !== null && forLevel < BASE.RECRUIT_BELOW_LEVEL;
+  const mainFree = sql`(select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is null) < ${BASE.SEATS}`;
+  const recruitFree = sql`(select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is not null) < ${BASE.RECRUIT_SLOTS}`;
   const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number; recruits: number; verified: number }>(sql`
     select g.tag, g.name, g.description, g.join_mode,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
@@ -391,15 +422,14 @@ export async function searchGuilds(db: Db, query: string, limit = 20, forLevel: 
     where g.disbanded_at is null
       ${q ? sql`and (g.tag = ${q.toUpperCase()} or g.name ilike ${like} or g.tag ilike ${like})` : sql`and g.join_mode <> 'invite'`}
     order by (g.tag = ${q.toUpperCase()}) desc, (g.join_mode = 'invite') asc,
-      ${forLevel === null ? sql`` : sql`(
-        (select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is null) < ${BASE.SEATS}
-        or (${forLevel < BASE.RECRUIT_BELOW_LEVEL} and (select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is not null) < ${BASE.RECRUIT_SLOTS})
-      ) desc,`}
+      ${forLevel === null ? sql`` : sql`(${mainFree} or (${young} and ${recruitFree})) desc,`}
+      ${young && opts.recruitFirst ? sql`(not ${mainFree} and ${recruitFree}) desc,` : sql``}
       members desc, g.created_at asc
     limit ${limit}`);
   return r.rows.map((x) => {
     const recruits = Number(x.recruits);
     const main = Number(x.members) - recruits;
+    const seat = forLevel === null ? null : seatFor({ main, recruits, level: forLevel });
     return {
       tag: x.tag,
       name: x.name,
@@ -408,7 +438,7 @@ export async function searchGuilds(db: Db, query: string, limit = 20, forLevel: 
       members: Number(x.members),
       maxMembers: GUILD.MAX_MEMBERS,
       verified: Number(x.verified),
-      ...(forLevel === null ? {} : { seat: seatFor({ main, recruits, level: forLevel }) !== null }),
+      ...(forLevel === null ? {} : { seat: seat !== null, asRecruit: seat === "recruit" }),
     };
   });
 }
@@ -416,13 +446,30 @@ export async function searchGuilds(db: Db, query: string, limit = 20, forLevel: 
 /** The public guild page (/g/<TAG>, GET /api/guild/by-tag/<TAG>): null when no live guild has the tag. */
 export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | null> {
   const seasonId = currentSeason().id;
-  const r = await q.execute<{ id: string; tag: string; name: string; description: string; join_mode: GuildJoinMode; created_at: Date | string; members: number; leader: string | null }>(sql`
+  const r = await q.execute<{
+    id: string;
+    tag: string;
+    name: string;
+    description: string;
+    join_mode: GuildJoinMode;
+    created_at: Date | string;
+    members: number;
+    recruits: number;
+    leader: string | null;
+    level: number | null;
+  }>(sql`
     select g.id, g.tag, g.name, g.description, g.join_mode, g.created_at,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
-      (select u.nickname from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and m.role = 'leader') as leader
+      (select count(*)::int from guild_members m where m.guild_id = g.id and m.recruit_since is not null) as recruits,
+      (select u.nickname from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and m.role = 'leader') as leader,
+      (select b.level from guild_bases b where b.guild_id = g.id) as level
     from guilds g where g.tag = ${tag.toUpperCase()} and g.disbanded_at is null`);
   const x = r.rows[0];
   if (!x) return null;
+  // GS §4.1: the base is the guild's status on its page; M-1/M-2: main and recruit seats.
+  const level = baseLevel(Number(x.level ?? 1)).level;
+  const recruits = Number(x.recruits);
+  const main = Number(x.members) - recruits;
   const roster = await q.execute<{ nickname: string; level: number; role: GuildRole; verified: boolean }>(sql`
     select u.nickname, u.level, m.role, ${verifiedSql(sql`u.id`, seasonId)} as verified
     from guild_members m join users u on u.id = m.user_id where m.guild_id = ${x.id}::uuid
@@ -439,6 +486,15 @@ export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | n
     maxMembers: GUILD.MAX_MEMBERS,
     createdAt: ms(x.created_at) ?? 0,
     leader: x.leader ?? "",
+    baseLevel: level,
+    baseLabel: baseLevelLabel(level),
+    seats: {
+      main,
+      recruits,
+      label: seatsLabel(main, recruits),
+      full: main >= BASE.SEATS && recruits >= BASE.RECRUIT_SLOTS,
+      recruitOnly: main >= BASE.SEATS && recruits < BASE.RECRUIT_SLOTS,
+    },
   };
 }
 
@@ -708,15 +764,13 @@ async function onMember(
         if (err) return fail(err);
         // A recruit (M-2) has no main seat: no officer rank until one frees.
         if (action === "promote" && (await isRecruit(tx, them, m.guildId))) return fail("rank");
-        if (action === "promote") {
-          // The base level caps the officers (GS §4.2, BASE.LEVELS officers).
-          const n = await tx.execute<{ n: number }>(sql`
-            select count(*)::int as n from guild_members where guild_id = ${m.guildId}::uuid and role = 'officer'`);
-          if (Number(n.rows[0]?.n ?? 0) >= baseLevel(await baseLevelOf(tx, m.guildId)).officers) return fail("officer_cap");
-        }
+        // The base level caps the officers (GS §4.2, BASE.LEVELS officers).
+        if (action === "promote" && (await officerCount(tx, m.guildId)) >= (await officerCap(tx, m.guildId))) return fail("officer_cap");
         const role: GuildRole = action === "promote" ? "officer" : "member";
         await tx.execute(sql`update guild_members set role = ${role} where user_id = ${them}::uuid and guild_id = ${m.guildId}::uuid`);
         await systemLine(tx, m.guildId, action === "promote" ? `${target.nickname} is now Officer` : `${target.nickname} is now Member`, now);
+        // A demoted officer's pending kicks no longer stand (GS §5.9: re-checked after every role change).
+        if (action === "demote") await voidStalePending(tx, m.guildId, now);
         return done;
       }
       case "transfer": {
@@ -730,10 +784,8 @@ async function onMember(
           await systemLine(tx, m.guildId, `Leadership to ${target.nickname} pending`, now);
           return { ...done, runAt } as const;
         }
-        // The old leader steps down to officer first: one leader per guild (unique index).
-        await tx.execute(sql`update guild_members set role = 'officer' where user_id = ${me}::uuid and guild_id = ${m.guildId}::uuid`);
-        await tx.execute(sql`update guild_members set role = 'leader', recruit_since = null where user_id = ${them}::uuid and guild_id = ${m.guildId}::uuid`);
-        await systemLine(tx, m.guildId, `${target.nickname} is now the leader`, now);
+        // The old leader steps down to officer — or to member when the base level's officer seats are full.
+        await transferLeadership(tx, m.guildId, me, them, now);
         return done;
       }
       case "kick-cancel":
@@ -763,7 +815,9 @@ async function leave(db: Db, me: string, now: number): Promise<GuildActionResult
     if (!(await lockGuild(tx, m.guildId))) return fail("no_guild");
     const nick = await nicknameOf(tx, me);
     // M-4: before the roster lock the leaver's points leave the guild's score (holders.ts reads the span).
+    // M-6: the last member of a guild with season points disbands it instead (or cannot, once locked).
     const r = await removeMember(tx, m.guildId, me, "left", now, { line: `${nick} left` });
+    if (r.blocked) return fail(r.blocked);
     if (!r.removed) return fail("no_guild");
     return { ok: true, tag: m.tag, name: m.name, ...(r.successor ? { nickname: r.successor } : {}) } as const;
   });

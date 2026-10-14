@@ -7,7 +7,10 @@ import {
   GUILD,
   GUILD_JOIN_MODES,
   GUILD_TAG_RE,
+  lastMemberLabel,
+  leaveCooldownLabel,
   rationDenyLabel,
+  seasonTagHoldLabel,
   storageDenyLabel,
   upgradeDenyLabel,
   type GuildJoinMode,
@@ -15,6 +18,8 @@ import {
 } from "@extract/shared";
 import { badTag, hasProfanity, maskProfanity } from "./name-filter";
 import type { GuildErrCode } from "./types";
+
+const DAY_MS = 86_400_000;
 
 // ---------------------------------------------------------------------------- names, tags, text
 
@@ -85,6 +90,32 @@ export function rankChangeDecision(actor: GuildRole, target: GuildRole, self: bo
   if (action === "promote" && target !== "member") return "rank";
   if (action === "demote" && target !== "officer") return "rank";
   return null;
+}
+
+/**
+ * A delayed action (M-5, M-6, the top-10 delay; guild_pending_actions) is re-checked against the guild as
+ * it is now — when it falls due, and after every role change — exactly as if its actor asked again:
+ * - kick: the actor is still in the guild and may kick the target's rank (kickDecision), and a kick of a
+ *   big contributor (≥ BASE.BIG_KICK_SHARE of the guild's season points now) is still the leader's;
+ * - transfer: the actor still leads, the target is still a member on a main seat;
+ * - disband: the actor still leads (the M-6 lock is checked by the caller: it needs the board).
+ * `actor` / `target` — their roles in this guild now (null = not a member any more).
+ */
+export function pendingAllowed(i: {
+  kind: "kick" | "transfer" | "disband";
+  actor: GuildRole | null;
+  target: GuildRole | null;
+  targetRecruit: boolean;
+  bigKick: boolean;
+}): boolean {
+  switch (i.kind) {
+    case "kick":
+      return i.actor !== null && i.target !== null && kickDecision(i.actor, i.target, false) === null && (!i.bigKick || i.actor === "leader");
+    case "transfer":
+      return i.actor === "leader" && i.target !== null && i.target !== "leader" && !i.targetRecruit;
+    case "disband":
+      return i.actor === "leader";
+  }
 }
 
 /**
@@ -209,12 +240,15 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
   self: { status: 400, message: "That's you." },
   no_guild: { status: 409, message: "You're not in a guild." },
   in_guild: { status: 409, message: "Leave your guild first." },
-  cooldown: { status: 409, message: "You left a guild recently. You can join another one 12 hours after leaving." },
+  cooldown: { status: 409, message: `You left a guild recently. ${leaveCooldownLabel()}.` },
   bad_name: { status: 400, message: `Guild names are ${GUILD.NAME_MIN}–${GUILD.NAME_MAX} letters, digits or spaces, and must be clean.` },
   bad_tag: { status: 400, message: `Tags are ${GUILD.TAG_MIN}–${GUILD.TAG_MAX} letters A–Z or digits, and must be clean.` },
   bad_text: { status: 400, message: "That text can't be used." },
   name_taken: { status: 409, message: "A guild with that name already exists." },
-  tag_taken: { status: 409, message: "That tag is taken (a disbanded guild's tag frees up 7 days later)." },
+  tag_taken: {
+    status: 409,
+    message: `That tag is taken (a disbanded guild's tag frees up ${GUILD.TAG_HOLD_MS / DAY_MS} days later; ${seasonTagHoldLabel().replace(/^A/, "a")}).`,
+  },
   create_pending: { status: 409, message: "You are already paying for another guild. Finish or wait out that payment first." },
   not_officer: { status: 403, message: "Only officers and the leader can do that." },
   not_leader: { status: 403, message: "Only the guild leader can do that." },
@@ -240,6 +274,7 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
   already_reported: { status: 409, message: "Already reported." },
   // --- WP-12 (GS §4–§5): the texts with a rule number come from the rules book.
   officer_cap: { status: 409, message: "The base level allows no more officers. Upgrade the base first." },
+  last_member: { status: 409, message: lastMemberLabel(false) },
   no_pending: { status: 404, message: "Nothing is pending there." },
   disband_locked: { status: 409, message: BASE.DISBAND_LOCKED_LABEL },
   confirm_tag: { status: 400, message: "Type the guild's tag to confirm." },

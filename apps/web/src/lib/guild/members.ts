@@ -7,8 +7,13 @@
  * - seats (M-1, M-2): BASE.SEATS main seats + BASE.RECRUIT_SLOTS recruit seats for players below
  *   BASE.RECRUIT_BELOW_LEVEL; a freed main seat goes to the longest-waiting recruit; after
  *   BASE.RECRUIT_TERM_DAYS without one the recruit is out as kicked (cron guild-recruit-term);
- * - delayed actions (M-5, M-6, the top-10 delay after T−21): guild_pending_actions, any officer cancels,
- *   due ones run on the next guild read or the cron;
+ * - officers (GS §4.2): no more than the base level allows — a promotion and a leader's hand-over both
+ *   respect the cap;
+ * - delayed actions (M-5, M-6, the top-10 delay after T−21): guild_pending_actions, any officer cancels;
+ *   re-checked after every role change and when due (pendingAllowed), run at their own time (run_at) by
+ *   the next guild read or the guild-pending cron (every few minutes);
+ * - the last member out (M-6): leaving disbands the guild, so a guild with season points keeps the
+ *   disband rules — the last member disbands it (72 h) instead, and not at all once disbanding is locked;
  * - tag holds (M-7): a disbanded guild with season points keeps its tag until Final + 90 days.
  * Callers hold the guild row lock (and the users' advisory locks) for every write here.
  */
@@ -17,6 +22,8 @@ import {
   BASE,
   GUILD,
   SEASON_RULES,
+  baseLevel,
+  bigKick,
   pendingDelayMs,
   seasonTagHoldUntil,
   seatFor,
@@ -30,7 +37,7 @@ import { seasonLocks, type SeasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { seasonLeaderboard } from "../season/points";
 import { lockUsers, ms, type Q } from "../social/common";
-import { cooldownUntil, successorOf } from "./rules";
+import { cooldownUntil, pendingAllowed, successorOf } from "./rules";
 
 // ---------------------------------------------------------------------------- the guild chat's system lines
 
@@ -136,20 +143,74 @@ async function setCooldown(tx: Tx, userId: string, now: number): Promise<void> {
     on conflict (user_id) do update set until = excluded.until`);
 }
 
+// ---------------------------------------------------------------------------- officers (GS §4.2)
+
+/** The officer cap of the guild's base level (BASE.LEVELS officers; no base row reads as L1). */
+export async function officerCap(q: Q, guildId: string): Promise<number> {
+  const r = await q.execute<{ level: number }>(sql`select level from guild_bases where guild_id = ${guildId}::uuid`);
+  return baseLevel(Number(r.rows[0]?.level ?? 1)).officers;
+}
+
+/** Officers of the guild now; `except` (a member about to change rank) is not counted. */
+export async function officerCount(q: Q, guildId: string, except: string | null = null): Promise<number> {
+  const r = await q.execute<{ n: number }>(sql`
+    select count(*)::int as n from guild_members where guild_id = ${guildId}::uuid and role = 'officer'
+      ${except ? sql`and user_id <> ${except}::uuid` : sql``}`);
+  return Number(r.rows[0]?.n ?? 0);
+}
+
+/**
+ * Inside the guild lock (both users' locks held): `toId` leads and the old leader `fromId` steps down —
+ * to officer while the base level's cap has room (GS §4.2; `toId` leaves the officers), else to member.
+ * The old leader's pending actions that need the lead are void (voidStalePending). Returns their new role.
+ */
+export async function transferLeadership(tx: Tx, guildId: string, fromId: string, toId: string, at: number, season: SeasonInfo = currentSeason()): Promise<GuildRole> {
+  const role: GuildRole = (await officerCount(tx, guildId, toId)) < (await officerCap(tx, guildId)) ? "officer" : "member";
+  // The old leader steps down first: one leader per guild (unique index).
+  await tx.execute(sql`update guild_members set role = ${role} where user_id = ${fromId}::uuid and guild_id = ${guildId}::uuid`);
+  await tx.execute(sql`update guild_members set role = 'leader', recruit_since = null where user_id = ${toId}::uuid and guild_id = ${guildId}::uuid`);
+  await systemLine(tx, guildId, `${await nicknameOf(tx, toId)} is now the leader`, at);
+  if (role === "member") await systemLine(tx, guildId, `${await nicknameOf(tx, fromId)} is now Member (the base has no officer seat free)`, at);
+  await voidStalePending(tx, guildId, at, season);
+  return role;
+}
+
 // ---------------------------------------------------------------------------- leaving and disbanding
+
+/** Why the last member cannot leave (M-6): a guild with season points disbands only by the disband rules. */
+export type LeaveBlock = "last_member" | "disband_locked";
 
 export interface RemoveResult {
   removed: boolean;
   role: GuildRole | null;
   disbanded: boolean;
   successor: string | null;
+  /** Not removed: `userId` is the last member of a guild with season points (M-6). */
+  blocked?: LeaveBlock;
+}
+
+/**
+ * M-6 for the last member out: their leave would disband the guild. A guild without season points goes
+ * at once (as before); one with season points must be disbanded by its leader (72 h, any officer cancels)
+ * — `last_member` — and cannot go at all once disbanding is locked (the roster lock, a top-10 place) —
+ * `disband_locked`. Otherwise "leave last" would skip the 72 h, the officers' veto and the lock, and
+ * take the prize from members kicked after the lock (M-5). null = the leave may go on.
+ */
+export async function lastMemberBlock(q: Q, guildId: string, userId: string, at: number, season: SeasonInfo = currentSeason()): Promise<LeaveBlock | null> {
+  const r = await q.execute<{ n: number; me: boolean | null }>(sql`
+    select count(*)::int as n, bool_or(user_id = ${userId}::uuid) as me from guild_members where guild_id = ${guildId}::uuid`);
+  if (Number(r.rows[0]?.n ?? 0) !== 1 || !r.rows[0]?.me) return null;
+  const gs = await guildSeason(q, guildId, at, season);
+  if (gs.points <= 0) return null;
+  return disbandLocked(gs) ? "disband_locked" : "last_member";
 }
 
 /**
  * Inside the guild lock (and the user's lock): `userId` leaves `guildId` — `left` (own will, a merge, a
- * deleted account) or `kicked` (a kick, a recruit's term). The span closes, the 12 h pause starts, a delayed
- * action about them is void, a leader hands over to the successor (successorOf), the last one out disbands
- * the guild, a freed main seat goes to a recruit. `line` — the chat line (null = none).
+ * deleted account) or `kicked` (a kick, a recruit's term). The span closes, the 12 h pause starts, the
+ * delayed actions about them or by them are void, a leader hands over to the successor (successorOf), the
+ * last one out disbands the guild — unless it has season points (lastMemberBlock: nothing happens, `blocked`
+ * says why) — and a freed main seat goes to a recruit. `line` — the chat line (null = none).
  */
 export async function removeMember(
   tx: Tx,
@@ -157,8 +218,11 @@ export async function removeMember(
   userId: string,
   end: Exclude<MemberEnd, "disbanded">,
   now: number,
-  opts: { reason?: string | null; line?: string | null; cooldown?: boolean } = {},
+  opts: { reason?: string | null; line?: string | null; cooldown?: boolean; season?: SeasonInfo } = {},
 ): Promise<RemoveResult> {
+  const season = opts.season ?? currentSeason();
+  const blocked = await lastMemberBlock(tx, guildId, userId, now, season);
+  if (blocked) return { removed: false, role: null, disbanded: false, successor: null, blocked };
   const r = await tx.execute<{ role: GuildRole; joined_at: Date | string }>(sql`
     delete from guild_members where user_id = ${userId}::uuid and guild_id = ${guildId}::uuid returning role, joined_at`);
   const row = r.rows[0];
@@ -167,12 +231,12 @@ export async function removeMember(
   if (opts.cooldown !== false) await setCooldown(tx, userId, now);
   await tx.execute(sql`
     update guild_pending_actions set status = 'void', closed_at = ${new Date(now)}
-    where guild_id = ${guildId}::uuid and status = 'pending' and (target_id = ${userId}::uuid or (actor_id = ${userId}::uuid and kind = 'disband'))`);
+    where guild_id = ${guildId}::uuid and status = 'pending' and (target_id = ${userId}::uuid or actor_id = ${userId}::uuid)`);
   const rest = await tx.execute<{ user_id: string; role: GuildRole; joined_at: Date | string; nickname: string }>(sql`
     select m.user_id, m.role, m.joined_at, u.nickname from guild_members m join users u on u.id = m.user_id
     where m.guild_id = ${guildId}::uuid`);
   if (rest.rows.length === 0) {
-    await disbandGuild(tx, guildId, now);
+    await disbandGuild(tx, guildId, now, season);
     return { removed: true, role: row.role, disbanded: true, successor: null };
   }
   if (opts.line) await systemLine(tx, guildId, opts.line, now);
@@ -332,10 +396,73 @@ export async function cancelPending(tx: Tx, guildId: string, kind: PendingKind, 
   return r.rows.length > 0;
 }
 
+type PendingAction = {
+  id: number;
+  kind: PendingKind;
+  target_id: string | null;
+  actor_id: string;
+};
+
 /**
- * Runs the due pending actions (of one guild, or all): each in its own transaction under the guild lock,
- * re-checked — a kick whose target already left, a transfer to someone no longer a member, a disband of a
- * guild that cannot disband any more (the roster lock came) are void. Returns how many ran.
+ * Whether `p` still stands in the guild as it is at `at` (pendingAllowed: the actor's and the target's
+ * roles now, the big-kick share now). `gs` — the guild's season, read once by the caller (board not needed).
+ */
+async function pendingStands(q: Q, guildId: string, p: PendingAction, gs: GuildSeason): Promise<boolean> {
+  const ids = [p.actor_id, ...(p.target_id ? [p.target_id] : [])];
+  const r = await q.execute<{ user_id: string; role: GuildRole; recruit: boolean }>(sql`
+    select user_id::text as user_id, role, recruit_since is not null as recruit from guild_members
+    where guild_id = ${guildId}::uuid and user_id in (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`);
+  const of = (id: string | null) => (id ? r.rows.find((x) => x.user_id.toLowerCase() === id.toLowerCase()) : undefined);
+  const actor = of(p.actor_id);
+  const target = of(p.target_id);
+  return pendingAllowed({
+    kind: p.kind,
+    actor: actor?.role ?? null,
+    target: target?.role ?? null,
+    targetRecruit: Boolean(target?.recruit),
+    bigKick: p.kind === "kick" && bigKick(gs.pointsOf.get((p.target_id ?? "").toLowerCase()) ?? 0, gs.points),
+  });
+}
+
+/** The chat line of a pending action that no longer stands. */
+async function voidLine(q: Q, p: PendingAction): Promise<string> {
+  const nick = p.target_id ? await nicknameOf(q, p.target_id) : "";
+  switch (p.kind) {
+    case "kick":
+      return `The pending kick of ${nick} is void`;
+    case "transfer":
+      return `The pending leadership change to ${nick} is void`;
+    case "disband":
+      return "The pending disband is void";
+  }
+}
+
+/**
+ * Inside the guild lock, after a role change (a demotion, a hand-over): the guild's pending actions whose
+ * actor may no longer do them (pendingAllowed) are void at once, with a chat line. Returns how many.
+ */
+export async function voidStalePending(tx: Tx, guildId: string, at: number, season: SeasonInfo = currentSeason()): Promise<number> {
+  const r = await tx.execute<PendingAction>(sql`
+    select id, kind, target_id::text as target_id, actor_id::text as actor_id from guild_pending_actions
+    where guild_id = ${guildId}::uuid and status = 'pending' order by id for update`);
+  if (r.rows.length === 0) return 0;
+  const gs = await guildSeason(tx, guildId, at, season, { board: false });
+  let n = 0;
+  for (const p of r.rows) {
+    if (await pendingStands(tx, guildId, p, gs)) continue;
+    await tx.execute(sql`update guild_pending_actions set status = 'void', closed_at = ${new Date(at)} where id = ${p.id}`);
+    await systemLine(tx, guildId, await voidLine(tx, p), at);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * Runs the due pending actions (of one guild, or all): each in its own transaction under the users' and
+ * the guild's locks, at its own time `run_at` (the history span, the leave pause and the M-6 lock read that
+ * moment, so a sweep that comes late changes nothing), re-checked as the actor would be asked again
+ * (pendingStands: the actor still in the guild with the rank for it, the target still a member; a disband
+ * of a guild that can no longer disband — the roster lock, a top-10 place — is void). Returns how many ran.
  */
 export async function runDuePending(db: Db, now: number, guildId: string | null = null, season: SeasonInfo = currentSeason()): Promise<number> {
   const due = await db.execute<{ id: number; guild_id: string }>(sql`
@@ -346,53 +473,51 @@ export async function runDuePending(db: Db, now: number, guildId: string | null 
   for (const d of due.rows) {
     const ok = await db.transaction(async (tx) => {
       // Lock order as every guild action: the users first (advisory), then the guild row.
-      const pre = await tx.execute<{ target_id: string | null }>(sql`
-        select target_id::text as target_id from guild_pending_actions where id = ${d.id}`);
-      if (pre.rows[0]?.target_id) await lockUsers(tx, [pre.rows[0].target_id]);
+      const pre = await tx.execute<{ target_id: string | null; actor_id: string }>(sql`
+        select target_id::text as target_id, actor_id::text as actor_id from guild_pending_actions where id = ${d.id}`);
+      if (!pre.rows[0]) return false;
+      await lockUsers(tx, [pre.rows[0].actor_id, ...(pre.rows[0].target_id ? [pre.rows[0].target_id] : [])]);
       const g = await tx.execute(sql`select 1 from guilds where id = ${d.guild_id}::uuid and disbanded_at is null for update`);
-      const r = await tx.execute<{ kind: PendingKind; target_id: string | null; actor_id: string; status: string }>(sql`
-        select kind, target_id::text as target_id, actor_id::text as actor_id, status from guild_pending_actions where id = ${d.id} for update`);
+      const r = await tx.execute<PendingAction & { status: string; run_at: Date | string }>(sql`
+        select id, kind, target_id::text as target_id, actor_id::text as actor_id, status, run_at
+        from guild_pending_actions where id = ${d.id} for update`);
       const p = r.rows[0];
       if (!p || p.status !== "pending") return false;
+      // The action's own time: never later than now, never before it was due.
+      const at = Math.min(now, ms(p.run_at) ?? now);
       const close = (status: "done" | "void") =>
-        tx.execute(sql`update guild_pending_actions set status = ${status}, closed_at = ${new Date(now)} where id = ${d.id}`);
+        tx.execute(sql`update guild_pending_actions set status = ${status}, closed_at = ${new Date(at)} where id = ${d.id}`);
       if (g.rows.length === 0) {
         await close("void");
         return false;
       }
-      const target = p.target_id ? await tx.execute<{ role: GuildRole }>(sql`
-        select role from guild_members where user_id = ${p.target_id}::uuid and guild_id = ${d.guild_id}::uuid`) : null;
+      const gs = await guildSeason(tx, d.guild_id, at, season, { board: p.kind === "disband" });
+      if (!(await pendingStands(tx, d.guild_id, p, gs))) {
+        await close("void");
+        await systemLine(tx, d.guild_id, await voidLine(tx, p), at);
+        return false;
+      }
       if (p.kind === "kick") {
-        if (!p.target_id || !target?.rows[0]) {
-          await close("void");
-          return false;
-        }
-        const nick = await nicknameOf(tx, p.target_id);
+        const nick = await nicknameOf(tx, p.target_id!);
         await close("done");
-        await removeMember(tx, d.guild_id, p.target_id, "kicked", now, { line: `${nick} was kicked by ${await nicknameOf(tx, p.actor_id)}` });
-        return true;
+        const out = await removeMember(tx, d.guild_id, p.target_id!, "kicked", at, {
+          line: `${nick} was kicked by ${await nicknameOf(tx, p.actor_id)}`,
+          season,
+        });
+        return out.removed;
       }
       if (p.kind === "transfer") {
-        const leader = await tx.execute<{ user_id: string }>(sql`
-          select user_id::text as user_id from guild_members where guild_id = ${d.guild_id}::uuid and role = 'leader'`);
-        if (!p.target_id || !target?.rows[0] || leader.rows[0]?.user_id !== p.actor_id) {
-          await close("void");
-          return false;
-        }
-        await tx.execute(sql`update guild_members set role = 'officer' where user_id = ${p.actor_id}::uuid and guild_id = ${d.guild_id}::uuid`);
-        await tx.execute(sql`update guild_members set role = 'leader', recruit_since = null where user_id = ${p.target_id}::uuid and guild_id = ${d.guild_id}::uuid`);
         await close("done");
-        await systemLine(tx, d.guild_id, `${await nicknameOf(tx, p.target_id)} is now the leader`, now);
+        await transferLeadership(tx, d.guild_id, p.actor_id, p.target_id!, at, season);
         return true;
       }
       // disband: refused once the roster lock came (or the guild placed in the top 10) for a guild with season points (M-6).
-      const gs = await guildSeason(tx, d.guild_id, now, season);
       if (disbandLocked(gs)) {
         await close("void");
-        await systemLine(tx, d.guild_id, BASE.DISBAND_LOCKED_LABEL, now);
+        await systemLine(tx, d.guild_id, BASE.DISBAND_LOCKED_LABEL, at);
         return false;
       }
-      await disbandGuild(tx, d.guild_id, now, season);
+      await disbandGuild(tx, d.guild_id, at, season);
       return true;
     });
     if (ok) ran++;

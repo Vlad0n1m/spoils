@@ -48,6 +48,11 @@ export interface GuildSeasonDto {
   leaveLabel: string;
   /** Disband is impossible now (DISBAND_LOCKED_LABEL): roster locked or a top-10 guild. */
   disbandLocked: boolean;
+  /**
+   * The caller is the last member of a guild with season points (M-6): leaving would disband it, so they
+   * cannot leave — lastMemberLabel (disband it instead, or locked until Final). null = Leave works.
+   */
+  leaveBlocked: string | null;
 }
 
 export interface GuildInviteOutDto {
@@ -83,10 +88,13 @@ export interface GuildDto {
   // --- WP-12
   /** Main and recruit seats taken (M-1, M-2): "Members 18/20 · Recruits 2/4" (seatsLabel). */
   seats: { main: number; recruits: number; label: string };
-  /** The base level (GS §4.2). */
+  /** The base level (GS §4.2) and its name: "Lv 3 · Outpost" (baseLevelLabel). */
   baseLevel: number;
+  baseLabel: string;
   /** Officers and the cap of the base level: "Officers 3/4". */
   officersLabel: string;
+  /** The base level has an officer seat free (a promotion can go through). */
+  officerRoom: boolean;
   pending: GuildPendingDto[];
   season: GuildSeasonDto;
 }
@@ -206,12 +214,22 @@ export interface GuildListItemDto {
    * recruit seat. Absent where the viewer is unknown (the public page): `members ≥ maxMembers` then.
    */
   seat?: boolean;
+  /**
+   * M-2: the caller would sit on a recruit seat there (main seats full, a recruit seat free, caller below
+   * level 10). After the caller's first extraction such guilds come first in the Join list.
+   */
+  asRecruit?: boolean;
 }
 
 /** GET /api/guild/by-tag/<TAG> and the /g/<TAG> page. */
 export interface GuildPublicDto extends GuildListItemDto {
   createdAt: number;
   leader: string;
+  /** GS §4.1: the base is the guild's status on its page — level and name ("Lv 3 · Outpost"). */
+  baseLevel: number;
+  baseLabel: string;
+  /** Main and recruit seats (M-1, M-2): "Members 18/20 · Recruits 2/4"; `full` — no seat of either kind. */
+  seats: { main: number; recruits: number; label: string; full: boolean; recruitOnly: boolean };
   /** Leader first, then officers, then by join date. */
   roster: Array<{ nickname: string; level: number; role: GuildRole; verified: boolean }>;
 }
@@ -312,6 +330,7 @@ export type GuildErrCode =
   | "already_reported"
   // --- WP-12
   | "officer_cap"
+  | "last_member"
   | "no_pending"
   | "disband_locked"
   | "confirm_tag"

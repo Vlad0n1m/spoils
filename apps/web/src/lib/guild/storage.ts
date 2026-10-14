@@ -26,6 +26,16 @@ const STORAGE_ERR: Readonly<Record<StorageDeny, GuildErrCode>> = {
   not_officer_take: "storage_take_limit",
 };
 
+/**
+ * Stash stacks the storage takes: ammo, meds, grenades. An allowlist, not "anything but junk": a stash stack
+ * carries no `clean` flag, so a new kind of stack needs its own bookkeeping first. Handoff to WP-10 (plan
+ * line "переход единицы в guild_store ставит resource_units.clean = false"): when resource units become
+ * stash stacks, WP-10 adds `resource` here in the same change that marks the moved units
+ * resource_units.clean = false on the deposit — otherwise a withdrawn resource would lose its storage history
+ * and score at the donation (GS §4.5, `foreign_resource`).
+ */
+const STACK_CATS: ReadonlySet<string> = new Set(["ammo", "med", "throwable"]);
+
 const dayStart = (now: number) => Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate());
 
 /** The guild's storage, uniques first then stacks, newest first. */
@@ -74,7 +84,7 @@ export function tenureNow(q: Q, userId: string, guildId: string, now: number): P
   return tenureOf(q, userId, guildId, 0, now);
 }
 
-/** What the caller could deposit: unbound uniques in the stash and stacks that are not rations. */
+/** What the caller could deposit: unbound uniques in the stash and stacks of STACK_CATS that are not rations. */
 export async function depositCandidates(q: Q, userId: string): Promise<Array<{ itemId: string | null; def: string; name: string; qty: number; rarity: number }>> {
   const u = await q.execute<{ id: string; def_id: string; rarity: number }>(sql`
     select id::text as id, def_id, rarity from items where owner_id = ${userId}::uuid and state = 'in_stash' and not bound
@@ -84,7 +94,10 @@ export async function depositCandidates(q: Q, userId: string): Promise<Array<{ i
   return [
     ...u.rows.map((x) => ({ itemId: x.id, def: x.def_id, name: itemDef(x.def_id)?.name ?? x.def_id, qty: 1, rarity: Number(x.rarity) })),
     ...st.rows
-      .filter((x) => !itemDef(x.def_id)?.ration && itemDef(x.def_id) !== undefined)
+      .filter((x) => {
+        const d = itemDef(x.def_id);
+        return d !== undefined && !d.ration && STACK_CATS.has(d.cat);
+      })
       .map((x) => ({ itemId: null, def: x.def_id, name: itemDef(x.def_id)!.name, qty: Number(x.qty), rarity: itemDef(x.def_id)!.rarity })),
   ];
 }
@@ -125,7 +138,7 @@ export async function depositToStorage(db: Db, me: string, input: StorageInput, 
       return { ok: true, name: itemDef(it.defId)?.name ?? it.defId, qty: 1 } as const;
     }
     const d = itemDef(input.def);
-    if (!d || d.unique || d.cat === "junk" || !Number.isSafeInteger(input.qty) || input.qty <= 0) return { ok: false, code: "storage_gone" } as const;
+    if (!d || d.unique || !STACK_CATS.has(d.cat) || !Number.isSafeInteger(input.qty) || input.qty <= 0) return { ok: false, code: "storage_gone" } as const;
     if (d.ration) return { ok: false, code: "storage_bound" } as const;
     const cur = rows.find((r) => r.itemId === null && r.def === d.id);
     const add = storageSlotsFor(d.stack, false, (cur?.qty ?? 0) + input.qty) - storageSlotsFor(d.stack, false, cur?.qty ?? 0);

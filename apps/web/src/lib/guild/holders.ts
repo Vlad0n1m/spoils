@@ -17,6 +17,14 @@ import { currentSeason, type SeasonInfo } from "../season/config";
 import type { Q } from "../social/common";
 
 const ms = (d: Date | string | null): number | null => (d === null ? null : new Date(d).getTime());
+
+/**
+ * The live season board counts a guild's score over its score holders (M-8). false while the board still
+ * sums the guild's season rows by guild id (the v0 board, lib/season/points.ts: a voluntary leaver's points
+ * stay in the old guild's score). The M-4 leave confirmation reads it, so it never promises what the board
+ * does not do. WP-11 sets it to true in the commit that moves the board to scoreHoldersByGuild.
+ */
+export const BOARD_COUNTS_HOLDERS = false;
 const uuidList = (ids: readonly string[]) => `{${ids.join(",")}}`;
 
 /** The season's roster lock (T−21) in wall ms; never in the preseason or without an end date. */

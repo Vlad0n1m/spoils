@@ -10,7 +10,8 @@ export const maxDuration = 60;
 /**
  * Daily at 00:15 UTC (BASE.RECRUIT_CRON_UTC; WP-12, GS M-2): recruits who sat BASE.RECRUIT_TERM_DAYS without a
  * main seat leave as kicked ("Recruit term ended": their points and prize right stay), then every due delayed
- * guild action (a big kick, a top-10 kick or leader transfer, a disband after 72 h) that no guild read ran yet.
+ * guild action (a big kick, a top-10 kick or leader transfer, a disband after 72 h) that neither a guild read nor the
+ * guild-pending cron (every 5 minutes) ran yet.
  * Idempotent: each runs under the guild lock and re-checks its state.
  */
 export async function GET(req: Request) {

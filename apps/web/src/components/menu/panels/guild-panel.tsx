@@ -280,6 +280,7 @@ function GuildLine({ g, sub }: { g: GuildListItemDto; sub?: string }) {
         <span className="font-body block truncate text-xs text-white/70 lg:text-[0.8125rem]">
           {g.members}/{g.maxMembers}
           {g.verified > 0 ? ` · ${g.verified} verified` : ""} · {MODE_LABEL[g.joinMode]}
+          {g.asRecruit ? " · Recruit seat" : ""}
           {sub ? ` · ${sub}` : g.description ? ` · ${g.description}` : ""}
         </span>
       </span>
@@ -289,8 +290,11 @@ function GuildLine({ g, sub }: { g: GuildListItemDto; sub?: string }) {
 
 // ---------------------------------------------------------------------------- no guild
 
-/** A seat for the viewer (the search says so per level, M-2: recruits below level 10); else the plain cap. */
-const hasSeat = (g: GuildListItemDto) => g.seat ?? g.members < g.maxMembers;
+/**
+ * A seat for the viewer (the search says so per level, M-2: recruits below level 10); a guild from a link
+ * (the public DTO) has one unless both kinds of seats are taken (the join itself checks the level).
+ */
+const hasSeat = (g: GuildListItemDto | GuildPublicDto) => g.seat ?? ("seats" in g ? !g.seats.full : g.members < g.maxMembers);
 
 function NoGuildTab({ data, run, reload, say }: { data: GuildStateDto; run: Run; reload: () => Promise<void>; say: (r: ActResult) => void }) {
   const now = useNow();
@@ -333,7 +337,7 @@ function NoGuildTab({ data, run, reload, say }: { data: GuildStateDto; run: Run;
   const requested = new Set(data.requests.map((r) => r.tag));
   const cooldown = data.cooldownUntil && data.cooldownUntil > now ? data.cooldownUntil : null;
 
-  const joinButtons = (g: GuildListItemDto) =>
+  const joinButtons = (g: GuildListItemDto | GuildPublicDto) =>
     requested.has(g.tag) ? (
       <button type="button" disabled={busy !== null} onClick={() => void go("cancel-request", g.tag)} className={BTN_WHITE}>
         Cancel request
@@ -653,7 +657,7 @@ function GuildTab({
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-xl tracking-wide text-white short:text-lg">{guild.name}</h3>
           <p className="font-body truncate text-xs text-white/70 lg:text-[0.8125rem]">
-            {guild.seats.label} · {online} online · {guild.members.filter((m) => m.verified).length} verified · {MODE_LABEL[guild.joinMode]}
+            {guild.baseLabel} · {guild.seats.label} · {online} online · {guild.members.filter((m) => m.verified).length} verified · {MODE_LABEL[guild.joinMode]}
           </p>
           {guild.description && <p className="font-body mt-1 line-clamp-2 text-sm text-white/80">{guild.description}</p>}
         </div>
@@ -677,14 +681,23 @@ function GuildTab({
       {guild.pending.length > 0 && <PendingList guild={guild} run={run} />}
       <Paged as="ul" gap={6} minCol={340} maxCols={2} label="Member pages">
         {guild.members.map((m) => (
-          <MemberRow key={m.nickname} m={m} myRole={guild.myRole} party={party} run={run} runParty={runParty} />
+          <MemberRow key={m.nickname} m={m} guild={guild} party={party} run={run} runParty={runParty} />
         ))}
       </Paged>
       <div className="flex shrink-0 flex-wrap gap-2">
         <button type="button" onClick={() => void copy()} className={BTN_LIME} aria-label={`Copy the guild link ${link}`}>
           {copied ? "Link copied" : "Copy invite link"}
         </button>
-        {confirmLeave ? (
+        {confirmLeave && guild.season.leaveBlocked ? (
+          <>
+            <p className="font-body w-full text-sm text-amber-200" role="alert">
+              {guild.season.leaveBlocked}
+            </p>
+            <button type="button" onClick={() => setConfirmLeave(false)} className={BTN_WHITE}>
+              OK
+            </button>
+          </>
+        ) : confirmLeave ? (
           <>
             {(guild.season.myPoints > 0 || guild.season.rosterLocked) && (
               <p className="font-body w-full text-sm text-amber-200" role="alert">
@@ -748,17 +761,18 @@ function PendingList({ guild, run }: { guild: GuildDto; run: Run }) {
 
 function MemberRow({
   m,
-  myRole,
+  guild,
   party,
   run,
   runParty,
 }: {
   m: GuildMemberDto;
-  myRole: GuildDto["myRole"];
+  guild: GuildDto;
   party: PartyDto | null;
   run: Run;
   runParty: RunParty;
 }) {
+  const myRole = guild.myRole;
   const [tools, setTools] = useState(false);
   const [confirm, setConfirm] = useState<"kick" | "transfer" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -806,6 +820,9 @@ function MemberRow({
       <span className="flex flex-wrap gap-1.5">
         {confirm ? (
           <>
+            {confirm === "transfer" && !guild.officerRoom && m.role === "member" && (
+              <span className="font-body w-full text-xs text-amber-200 lg:text-[0.8125rem]">You step down to Member: the base has no officer seat free.</span>
+            )}
             <button type="button" disabled={busy} onClick={() => void go(run, confirm)} className={BTN_RED}>
               {confirm === "kick" ? "Yes, kick" : "Yes, make leader"}
             </button>
@@ -815,17 +832,26 @@ function MemberRow({
           </>
         ) : tools ? (
           <>
-            {leader && m.role === "member" && (
-              <button type="button" disabled={busy} onClick={() => void go(run, "promote")} className={BTN_WHITE}>
+            {leader && m.role === "member" && !m.recruit && (
+              <button
+                type="button"
+                disabled={busy || !guild.officerRoom}
+                onClick={() => void go(run, "promote")}
+                className={BTN_WHITE}
+                title={guild.officerRoom ? undefined : "Upgrade the base for more officer seats"}
+              >
                 Make officer
               </button>
+            )}
+            {leader && (m.role === "member" || m.role === "officer") && (
+              <span className="font-body self-center text-xs text-white/70 lg:text-[0.8125rem]">{guild.officersLabel}</span>
             )}
             {leader && m.role === "officer" && (
               <button type="button" disabled={busy} onClick={() => void go(run, "demote")} className={BTN_WHITE}>
                 Demote
               </button>
             )}
-            {leader && (
+            {leader && !m.recruit && (
               <button type="button" disabled={busy} onClick={() => setConfirm("transfer")} className={BTN_WHITE}>
                 Make leader
               </button>

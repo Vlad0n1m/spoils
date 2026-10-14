@@ -43,6 +43,10 @@
     {
       "path": "/api/cron/guild-recruit-term",
       "schedule": "15 0 * * *"
+    },
+    {
+      "path": "/api/cron/guild-pending",
+      "schedule": "*/5 * * * *"
     }
   ]
 }
