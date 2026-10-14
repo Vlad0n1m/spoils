@@ -5,20 +5,13 @@
  * phone budget (≤ 400 ms) is WP-6's measurement; plan B is a prebuilt `/api/world/tile/<mapId>.bin`.
  * Steppe ids keep the shared generateMap (one map, memoised there).
  */
-import { generateMap, generateTile, installLockOverlay, isHexTileId, tileDefOfMapId, type MapData, type MapId } from "@extract/shared";
+import { isHexTileId, type MapData } from "@extract/shared";
+import { buildTileMap } from "./map-build";
+
+export { buildTileMap };
 
 /** A worker answer later than this falls back to the main thread. */
 export const MAP_WORKER_TIMEOUT_MS = 20_000;
-
-/** Build a tile map without the shared memo (the client's MapCache holds it). Also the worker's body. */
-export function buildTileMap(mapId: string): MapData {
-  if (!isHexTileId(mapId)) return generateMap(mapId as MapId);
-  const def = tileDefOfMapId(mapId);
-  if (!def) throw new Error(`unknown hex map ${mapId}`);
-  const m = generateTile(def, { validate: "basic" }).map;
-  installLockOverlay(m);
-  return m;
-}
 
 interface Pending {
   resolve: (m: MapData) => void;

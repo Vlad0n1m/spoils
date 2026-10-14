@@ -2,7 +2,7 @@
  * The MapWorker body (map-worker.ts): `{reqId, mapId}` → `{reqId, map}` with the terrain grid
  * transferred, or `{reqId, error}`.
  */
-import { buildTileMap } from "./map-worker";
+import { buildTileMap } from "./map-build";
 
 interface WorkerScope {
   onmessage: ((e: MessageEvent<{ reqId: number; mapId: string }>) => void) | null;
