@@ -99,7 +99,7 @@ export function bush(ctx: GenCtx, x: number, y: number, r: number): boolean {
 export function fenceLine(ctx: GenCtx, x0: number, y0: number, x1: number, y1: number, gaps: Array<[number, number]>, style = 0): void {
   const horiz = y0 === y1;
   const len = horiz ? x1 - x0 : y1 - y0;
-  const sorted = gaps.slice().sort((a, b) => a[0] - b[0]);
+  const sorted = gaps.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   let cur = 0;
   const emit = (a: number, b: number) => {
     if (b - a < 48) return;

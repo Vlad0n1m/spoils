@@ -392,7 +392,7 @@ export function placeBosses(ctx: GenCtx): void {
       for (const q of ctx.buildings) if (q.zone === z.id && (!b || q.floor.w * q.floor.h > b.floor.w * b.floor.h)) b = q;
     }
     if (!b) continue;
-    const rooms = b.rooms.slice().sort((p, q) => q.w * q.h - p.w * p.h);
+    const rooms = b.rooms.map((r, i) => ({ r, i })).sort((p, q) => q.r.w * q.r.h - p.r.w * p.r.h || p.i - q.i).map((e) => e.r);
     const main = rooms[0]!;
     const guards: Array<{ x: number; y: number }> = [];
     for (const r of rooms.slice(1)) {
@@ -534,7 +534,7 @@ export function placeBuildingPosts(ctx: GenCtx): void {
       if (ctx.containers.some((q) => dist2(q.x, q.y, x, y) < 96 * 96)) return false;
       return inRect(z.rect, x, y) && clear(x, y) && apart(x, y, sep / 2);
     };
-    for (const room of [...b.rooms].sort((p, q) => q.w * q.h - p.w * p.h)) {
+    for (const room of b.rooms.map((r, i) => ({ r, i })).sort((p, q) => q.r.w * q.r.h - p.r.w * p.r.h || p.i - q.i).map((e) => e.r)) {
       for (let t = 0; t < 24; t++) {
         const fx = t === 0 ? 0.5 : 0.2 + rng() * 0.6, fy = t === 0 ? 0.5 : 0.2 + rng() * 0.6;
         const x = Math.round(room.x + room.w * fx), y = Math.round(room.y + room.h * fy);
@@ -993,8 +993,11 @@ export function balanceTileSpots(
   let missing = want.safes - Math.min(want.safes, safes.length);
   if (missing > 0) {
     const indoorSafe = (c: ContainerSpot) => ctx.buildings.some((b) => SAFE_ARCHS.has(b.arch) && b.zone === c.zone && inRect(b.floor, c.x, c.y));
-    const cands = shuffle(rng, ctx.containers.filter((c) => c.zone !== null && (c.kind === "pc" || c.kind === "crate" || c.kind === "toolbox") && indoorSafe(c)));
-    cands.sort((p, q) => q.tier - p.tier);
+    // Seeded order, the highest tier first (the shuffled index breaks ties).
+    const cands = shuffle(rng, ctx.containers.filter((c) => c.zone !== null && (c.kind === "pc" || c.kind === "crate" || c.kind === "toolbox") && indoorSafe(c)))
+      .map((c, i) => ({ c, i }))
+      .sort((p, q) => q.c.tier - p.c.tier || p.i - q.i)
+      .map((e) => e.c);
     for (const c of cands) {
       if (missing <= 0) break;
       c.kind = "safe";
