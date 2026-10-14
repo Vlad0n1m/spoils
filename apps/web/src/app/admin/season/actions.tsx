@@ -2,11 +2,19 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import bs58 from "bs58";
+import { getWallets } from "@wallet-standard/app";
+import type { Wallet, WalletAccount } from "@wallet-standard/base";
+import { StandardConnect, type StandardConnectFeature } from "@wallet-standard/features";
+import { SolanaSignAndSendTransaction, type SolanaSignAndSendTransactionFeature } from "@solana/wallet-standard-features";
+import { startWalletRegistry } from "@/components/wallet/wallet-registry";
 
 /**
  * Writes of /admin/season (WP-16, GS §7.4–§7.6), for INTEGRITY_WRITERS (the server refuses everyone else with 403 and
  * writes an admin_audit row for each): review marks, removals, the Provisional, the Final, payout approval, holds,
- * unsigned batches and their signatures. JSON posts, no <form>. Nothing here signs: a batch is shown for Vlad's wallet.
+ * unsigned batches and their signatures. JSON posts, no <form>. The server never signs or sends: a batch is shown, and
+ * «Sign in wallet» hands each transaction to Vlad's wallet (Wallet Standard solana:signAndSendTransaction — the wallet
+ * signs with the fee payer's key and broadcasts), then reports the signature, which the server checks on the cluster.
  */
 
 const btn =
@@ -134,6 +142,90 @@ export interface PayoutRowView {
   status: string;
 }
 
+interface BatchView {
+  txs: Array<{ base64: string; payoutIds: number[]; bytes: number }>;
+}
+
+const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+/** The fee payer of a serialized legacy transaction: the first account key of its message (after the signatures). */
+function feePayerOf(raw: Uint8Array): string {
+  let o = 0;
+  let n = 0;
+  for (let shift = 0; ; shift += 7) {
+    const b = raw[o++]!;
+    n |= (b & 0x7f) << shift;
+    if (!(b & 0x80)) break;
+  }
+  o += 64 * n + 3; // the signatures, then the header (3 bytes)
+  for (let b = raw[o++]!; b & 0x80; b = raw[o++]!); // the account count (shortvec)
+  return bs58.encode(raw.subarray(o, o + 32));
+}
+
+/** Signs and broadcasts one prepared transaction in the wallet that holds its fee payer; returns the signature. */
+async function signAndSend(txB64: string, chain: `solana:${string}`): Promise<string> {
+  startWalletRegistry();
+  const raw = fromB64(txB64);
+  const payer = feePayerOf(raw);
+  const wallets = getWallets()
+    .get()
+    .filter((w: Wallet) => SolanaSignAndSendTransaction in w.features && StandardConnect in w.features);
+  if (wallets.length === 0) throw new Error("Нет кошелька с solana:signAndSendTransaction (Phantom, Solflare, Backpack).");
+  for (const w of wallets) {
+    let account: WalletAccount | undefined = w.accounts.find((a) => a.address === payer);
+    if (!account) {
+      const { accounts } = await (w.features[StandardConnect] as StandardConnectFeature[typeof StandardConnect]).connect();
+      account = accounts.find((a) => a.address === payer);
+    }
+    if (!account) continue;
+    const send = w.features[SolanaSignAndSendTransaction] as SolanaSignAndSendTransactionFeature[typeof SolanaSignAndSendTransaction];
+    const [out] = await send.signAndSendTransaction({ account, transaction: raw, chain });
+    if (!out) throw new Error("Кошелёк не вернул подпись.");
+    return bs58.encode(out.signature);
+  }
+  throw new Error(`Откройте в кошельке адрес ${payer} (плательщик комиссии пачки).`);
+}
+
+/** «Sign in wallet» for each transaction of a built batch; each signature goes back as `sent`. */
+function SignBatch({ batch, chain }: { batch: BatchView; chain: `solana:${string}` }) {
+  const sent = usePost("/api/admin/season/approve");
+  const [done, setDone] = useState<Record<number, string>>({});
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <div className="space-y-1">
+      {batch.txs.map((t, k) => (
+        <div key={k} className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-white/60">
+            #{k + 1} · выплаты {t.payoutIds.join(", ")} · {t.bytes} B
+          </span>
+          {done[k] ? (
+            <span className="break-all font-mono text-emerald-300">{done[k]}</span>
+          ) : (
+            <button
+              className={okBtn}
+              disabled={sent.busy}
+              onClick={async () => {
+                setErr(null);
+                try {
+                  const sig = await signAndSend(t.base64, chain);
+                  setDone((d) => ({ ...d, [k]: sig }));
+                  await sent.post({ action: "sent", ids: t.payoutIds, proof: sig });
+                } catch (e) {
+                  setErr(e instanceof Error ? e.message : "ошибка кошелька");
+                }
+              }}
+            >
+              Подписать в кошельке
+            </button>
+          )}
+        </div>
+      ))}
+      {err ? <div className="text-xs text-red-300">{err}</div> : null}
+      <Msg msg={sent.msg} />
+    </div>
+  );
+}
+
 /** Approve the draft rows (the sanctions screening attested), build an unsigned batch, record what was sent. */
 export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
   const approve = usePost("/api/admin/season/approve");
@@ -142,10 +234,13 @@ export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
   const [proof, setProof] = useState("");
   const [ids, setIds] = useState("");
   const [out, setOut] = useState<string>("");
+  const [built, setBuilt] = useState<{ batch: BatchView; chain: `solana:${string}` } | null>(null);
   const drafts = rows.filter((r) => r.status === "draft");
   const build = async (kind: "spoils" | "nft" | "idos") => {
     const j = await batch.post({ kind });
-    if (j) setOut(JSON.stringify(kind === "idos" ? j.list : j.batch, null, 1));
+    if (!j) return;
+    setOut(JSON.stringify(kind === "idos" ? j.list : j.batch, null, 1));
+    setBuilt(kind === "idos" ? null : { batch: j.batch as BatchView, chain: String(j.rpc ?? "").includes("devnet") ? "solana:devnet" : "solana:mainnet" });
   };
   const idList = ids.split(/[\s,]+/).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
   return (
@@ -171,6 +266,7 @@ export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
         </button>
         <Msg msg={batch.msg} />
       </div>
+      {built ? <SignBatch batch={built.batch} chain={built.chain} /> : null}
       {out ? <textarea readOnly className={`${input} h-40 w-full font-mono`} value={out} aria-label="Неподписанная пачка" /> : null}
       <div className="flex flex-wrap items-center gap-1.5">
         <input className={`${input} w-40`} value={ids} onChange={(e) => setIds(e.target.value)} placeholder="id выплат" aria-label="Id выплат" />
