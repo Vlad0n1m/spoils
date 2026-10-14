@@ -14,7 +14,8 @@ import { OPEN_LEVEL, openLevelForP75, tileSeatCap, type OpenLevel } from "../../
 import { hexLayout, type HexLayout } from "./layout.js";
 import { lobbyEntryOpen, tileCycleAt, tileCycleNow, tileCycleOf } from "./schedule.js";
 
-const DAY = 86_400_000;
+/** A unit, not a rule number. */
+const DAY = 24 * 60 * 60_000;
 const MAX_LEVEL = OPEN_LEVEL.LEVELS.length - 1;
 
 /** Keys of the tiles a level opens, in layout order (L0 Core — an explicit list; L1–L3 — whole sectors). */
@@ -202,21 +203,34 @@ function openSetSettled(src: OpenLevelSource, from: number, to: number, changedA
 /**
  * Emergency raise (OPEN_LEVEL.RUSH_FILL / RUSH_HOLD_MS): the open tiles held ≥ RUSH_FILL of their
  * seats for RUSH_HOLD_MS — a sample at or before now − RUSH_HOLD_MS (the anchor) and every sample
- * since are at or above RUSH_FILL. The window measures the current level only: the anchor is at or
- * after the last level change (openLevelChangedAt), and from the anchor on every tile of the level is
- * already open (a raise opens tiles on their own wipes, up to a tile cycle later). So the next rush
- * raise needs the raised level fully open and full for RUSH_HOLD_MS — one level at a time, never two
- * on the same samples. Samples in any order.
+ * since are at or above RUSH_FILL. The samples must cover the window: from the anchor through `now`
+ * no two neighbours (and not the last sample and `now`) are more than RUSH_SAMPLE_GAP_MS apart, so a
+ * stale anchor, two lone samples or a stalled sampler raise nothing. The window measures the current
+ * level only: the anchor is at or after the last level change (openLevelChangedAt), and from the
+ * anchor on every tile of the level is already open (a raise opens tiles on their own wipes, up to a
+ * tile cycle later). So the next rush raise needs the raised level fully open and full for
+ * RUSH_HOLD_MS — one level at a time, never two on the same samples. Samples in any order; samples
+ * after `now` or with a non-finite time are ignored.
  */
 export function rushRaiseDue(src: OpenLevelSource, samples: readonly FillSample[], now: number, layout: HexLayout = hexLayout()): boolean {
   const from = now - OPEN_LEVEL.RUSH_HOLD_MS;
-  let anchor: FillSample | null = null;
-  for (const s of samples) if (s.at <= from && (anchor === null || s.at > anchor.at)) anchor = s;
-  if (anchor === null) return false;
+  const seen = samples.filter((s) => Number.isFinite(s.at) && s.at <= now).sort((a, b) => a.at - b.at);
+  let i = -1;
+  while (i + 1 < seen.length && seen[i + 1]!.at <= from) i++;
+  if (i < 0) return false;
+  // Every sample taken at the anchor's time counts, whatever the input order.
+  while (i > 0 && seen[i - 1]!.at === seen[i]!.at) i--;
+  const anchor = seen[i]!.at;
   const changedAt = openLevelChangedAt(src, now);
-  if (anchor.at < changedAt) return false;
-  if (!samples.every((s) => s.at < anchor!.at || s.at > now || s.fill >= OPEN_LEVEL.RUSH_FILL)) return false;
-  return openSetSettled(src, anchor.at, now, changedAt, layout);
+  if (anchor < changedAt) return false;
+  let prev = anchor;
+  for (let j = i; j < seen.length; j++) {
+    const s = seen[j]!;
+    if (!(s.fill >= OPEN_LEVEL.RUSH_FILL) || s.at - prev > OPEN_LEVEL.RUSH_SAMPLE_GAP_MS) return false;
+    prev = s.at;
+  }
+  if (now - prev > OPEN_LEVEL.RUSH_SAMPLE_GAP_MS) return false;
+  return openSetSettled(src, anchor, now, changedAt, layout);
 }
 
 /** Level after the rush check: the level in force at `now`, one up when due (L3 stays). */

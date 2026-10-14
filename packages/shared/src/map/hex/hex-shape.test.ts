@@ -282,6 +282,27 @@ test("hex shape: grid masks — RIM cells by their centre, 68 chunks fully outsi
   assert.equal(hexCellInside(TILE.SIZE / TILE.WALK_CELL / 2, TILE.SIZE / TILE.WALK_CELL / 2, TILE.WALK_CELL), true);
 });
 
+test("hex shape: a chunk that only touches the hexagon (a vertex or an edge) is inside; one step further is outside", () => {
+  const { CX, CY, R, A } = TILE.HEX;
+  // West vertex (CX − R, CY) = (40, 8 192): the 8 px chunk whose top-right corner is the vertex touches it.
+  assert.equal(CX - R, 40);
+  assert.equal(hexChunkOutside(4, CY / 8, 8), false, "corner on the west vertex");
+  assert.equal(hexChunkOutside(3, CY / 8, 8), true);
+  assert.equal(hexChunkOutside(4, CY / 8 - 1, 8), false, "bottom-right corner on the west vertex");
+  // North edge y = CY − A = 1 132: the 4 px chunk whose bottom side lies on it touches it.
+  assert.equal((CY - A) % 4, 0);
+  assert.equal(hexChunkOutside(CX / 4, (CY - A) / 4 - 1, 4), false, "bottom side on the north edge");
+  assert.equal(hexChunkOutside(CX / 4, (CY - A) / 4 - 2, 4), true);
+  // East vertex (CX + R, CY) = (16 344, 8 192): the chunk starting at the vertex touches it.
+  assert.equal((CX + R) % 8, 0);
+  assert.equal(hexChunkOutside((CX + R) / 8, CY / 8, 8), false, "top-left corner on the east vertex");
+  assert.equal(hexChunkOutside((CX + R) / 8 + 1, CY / 8, 8), true);
+  // Slanted edge NE: its vertex (CX + R/2, CY − A) = (12 268, 1 132) touched by a 4 px chunk's bottom-left corner.
+  assert.equal((CX + R / 2) % 4, 0);
+  assert.equal(hexChunkOutside((CX + R / 2) / 4, (CY - A) / 4 - 1, 4), false, "corner on the NE-N vertex");
+  assert.equal(hexChunkOutside((CX + R / 2) / 4 + 1, (CY - A) / 4 - 1, 4), true);
+});
+
 test("hex shape: map/hex sources use integer hex math — no √3, no trig", () => {
   const dir = fileURLToPath(new URL(".", import.meta.url));
   const files = readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));

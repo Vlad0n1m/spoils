@@ -119,6 +119,13 @@ export const OPEN_LEVEL = {
   /** Emergency raise: open tiles ≥ 70 % of SEAT.CAP for 10 minutes. */
   RUSH_FILL: 0.7,
   RUSH_HOLD_MS: 10 * MIN,
+  /**
+   * W writes an openSeatFill sample this often. The window counts only when the samples from the
+   * anchor through `now` are at most RUSH_SAMPLE_GAP_MS apart: one missed sample is fine, a stalled
+   * sampler (or a stale anchor) raises nothing.
+   */
+  RUSH_SAMPLE_EVERY_MS: MIN,
+  RUSH_SAMPLE_GAP_MS: 2 * MIN,
   /** No manual override in the last days of a season. */
   NO_OVERRIDE_LAST_DAYS: 14,
 } as const;

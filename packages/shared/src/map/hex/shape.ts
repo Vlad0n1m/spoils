@@ -211,8 +211,9 @@ export function hexCellInside(col: number, row: number, cell: number): boolean {
 }
 
 /**
- * Is the whole square chunk (col, row) of `size` px outside the hexagon (it may touch the boundary)?
- * Such chunks are not baked: one rim fill (GEN.RIM_CHUNKS of the 16 × 16 chunks of a tile).
+ * Is the whole square chunk (col, row) of `size` px strictly outside the hexagon? A chunk that only
+ * touches the boundary (an edge or a vertex) counts as inside and is baked. Chunks outside are not
+ * baked: one rim fill (GEN.RIM_CHUNKS of the 16 × 16 chunks of a tile).
  */
 export function hexChunkOutside(col: number, row: number, size: number): boolean {
   const x0 = col * size;

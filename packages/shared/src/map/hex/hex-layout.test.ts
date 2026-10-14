@@ -6,16 +6,19 @@ import { WORLD } from "../../constants.js";
 import { canonicalJson, RULES_BOOK, rulesCanonicalJson } from "../../rules-book.js";
 import { EDGE_SLOTS, GATE, OPEN_LEVEL, TILE, tileSeatCap, type EdgeSlot, type OpenLevel } from "../../world-rules.js";
 import {
-  hexDistance, hexMapId, neighborOf, oppositeSlot, parseHexMapId, parseTileKey, rotate120, slotBetween, slotDir, tileCentrePx,
-  tileCornersPx, tileKey,
+  HEX_ORIGIN, hexDistance, hexMapId, hexRing, isLobby, neighborOf, oppositeSlot, parseHexMapId, parseTileKey, rotate120, slotBetween, slotDir,
+  tileCentrePx, tileCornersPx, tileKey,
 } from "./coords.js";
-import { gateHops, hexLayout, HEX_LAYOUT_IDS, HEX_LAYOUTS, tilesConnected, type HexTile } from "./layout.js";
+import {
+  gateHops, gateNeighbours, hexLayout, HEX_LAYOUT_IDS, HEX_LAYOUTS, layoutTile, SECTORS, tilesConnected, type HexTile,
+} from "./layout.js";
 import {
   lobbyEntryTiles, openLevelAt, openLevelChangedAt, openLevelOverrideAllowed, openSeatCap, openSeatFill, openTiles, recalcOpenLevel,
   rushRaise, rushRaiseDue, tileOpenState, tilesAtLevel, type FillSample, type OpenLevelSource,
 } from "./open-level.js";
 import {
-  autoPickOk, gateArrivalsOpen, lobbyEntryOpen, msToWipe, tileClockMs, tileCycleAt, tileCycleNow, tileCycleOf, tilePhase, tileRoomsAt,
+  autoPickOk, gateArrivalsOpen, lobbyEntryOpen, msToWipe, phaseOffsetMs, tileClockMs, tileCycleAt, tileCycleNow, tileCycleOf, tilePhase,
+  tileRoomsAt,
 } from "./schedule.js";
 
 const MIN = 60_000;
@@ -134,6 +137,56 @@ test("hex layout s1a: the layout data is in the rules book — a tier, biome or 
   const swapped = rows.map((row) => ({ ...row, tier: swapTier(row.orbit, row.tier) }));
   assert.equal(canonicalJson({ ...RULES_BOOK.world, HEX_LAYOUTS: { [TILE.LAYOUT_ID]: rows } }), world);
   assert.notEqual(canonicalJson({ ...RULES_BOOK.world, HEX_LAYOUTS: { [TILE.LAYOUT_ID]: swapped } }), world);
+});
+
+test("hex layout s1a: lookups — HEX_ORIGIN and the lobby, hexRing, SECTORS, layoutTile, gateNeighbours", () => {
+  // The lobby "Camp" at the origin: ring 0, not a tile; its six neighbours are the T1 tiles, each with its home edge back to it.
+  assert.deepEqual(HEX_ORIGIN, { q: 0, r: 0 });
+  assert.ok(Object.isFrozen(HEX_ORIGIN));
+  assert.equal(isLobby(HEX_ORIGIN), true);
+  assert.equal(isLobby({ q: 1, r: 0 }), false);
+  assert.equal(isLobby({ q: 1, r: -1 }), false);
+  assert.equal(hexRing(HEX_ORIGIN), 0);
+  assert.equal(hexRing({ q: 3, r: -3 }), 3);
+  assert.equal(hexRing({ q: -2, r: -1 }), 3);
+  assert.equal(layoutTile(L, tileKey(HEX_ORIGIN.q, HEX_ORIGIN.r)), null, "the lobby is no tile");
+  for (const t of L.tiles) {
+    assert.equal(isLobby(t), false, t.key);
+    assert.equal(hexRing(t), t.ring, t.key);
+    assert.equal(hexRing(t), hexDistance(t, HEX_ORIGIN));
+  }
+  for (const s of EDGE_SLOTS) {
+    const n = neighborOf(HEX_ORIGIN, s);
+    const t = layoutTile(L, tileKey(n.q, n.r));
+    assert.ok(t, `lobby neighbour ${s}`);
+    assert.equal(t.tier, 1);
+    assert.equal(t.homeSlot, oppositeSlot(s));
+    assert.equal(isLobby(neighborOf(t, t.homeSlot!)), true);
+  }
+  // Sectors A, B, C: the column of a tile in its orbit row (HW §2.3 table order).
+  assert.deepEqual(SECTORS, ["A", "B", "C"]);
+  assert.deepEqual(Object.keys(L.sectors), [...SECTORS]);
+  for (const [i, row] of HEX_LAYOUTS.s1a!.entries()) {
+    row.tiles.forEach((rt, col) => assert.equal(tile(tileKey(rt.q, rt.r)).sector, SECTORS[col], `orbit ${i + 1} column ${col}`));
+  }
+  // layoutTile: the same object as byKey; null for the lobby, keys outside the world and malformed keys.
+  assert.equal(layoutTile(L, "1,0"), L.byKey.get("1,0"));
+  assert.equal(layoutTile(L, "1,0")?.name, "Mill Creek");
+  assert.equal(layoutTile(L, "-2,-1")?.name, "Black Pylon");
+  for (const k of ["4,0", "0,-4", " 1,0", "1, 0", "", "x"]) assert.equal(layoutTile(L, k), null, JSON.stringify(k));
+  // gateNeighbours: the tiles behind the gates, by slot; mutual; nothing for unknown keys.
+  assert.deepEqual(gateNeighbours(L, "1,0"), ["1,-1", "2,-1", "2,0", "1,1", "0,1"], "Mill Creek: NW is home");
+  assert.deepEqual(gateNeighbours(L, "3,-3"), ["3,-2", "2,-2"], "Rustmoor, a ring-3 corner: S and SW only, four rims");
+  for (const t of L.tiles) {
+    const ns = gateNeighbours(L, t.key);
+    assert.deepEqual(ns, t.gateSlots.map((s) => tileKey(neighborOf(t, s).q, neighborOf(t, s).r)), t.key);
+    for (const n of ns) {
+      assert.ok(L.byKey.has(n));
+      assert.ok(gateNeighbours(L, n).includes(t.key), `${t.key} ↔ ${n}`);
+    }
+  }
+  assert.deepEqual(gateNeighbours(L, "0,0"), []);
+  assert.deepEqual(gateNeighbours(L, "nope"), []);
 });
 
 test("hex layout s1a: symmetric under the 120° rotation; orbits; three disjoint connected sectors", () => {
@@ -281,6 +334,22 @@ test("hex schedule: phases, cycles on the UTC grid of the engine, room life (HW 
   // Negative and odd phases normalise; a negative clock still floors.
   assert.equal(tilePhase(-1, 0), 7);
   assert.equal(tileCycleAt(0, -1), -1);
+});
+
+test("hex schedule: phaseOffsetMs — phase slot × PHASE_STEP_MS, wrapped into 0..PHASES − 1", () => {
+  assert.equal(phaseOffsetMs(0), 0);
+  assert.equal(phaseOffsetMs(1), TILE.PHASE_STEP_MS);
+  assert.equal(phaseOffsetMs(TILE.PHASES - 1), (TILE.PHASES - 1) * TILE.PHASE_STEP_MS);
+  assert.ok(phaseOffsetMs(TILE.PHASES - 1) < TILE.CYCLE_MS, "every phase starts inside one cycle");
+  assert.equal(phaseOffsetMs(TILE.PHASES), 0, "wraps");
+  assert.equal(phaseOffsetMs(TILE.PHASES + 2), 2 * TILE.PHASE_STEP_MS);
+  assert.equal(phaseOffsetMs(-1), (TILE.PHASES - 1) * TILE.PHASE_STEP_MS);
+  assert.equal(phaseOffsetMs(2.7), 2 * TILE.PHASE_STEP_MS, "a fractional phase is floored");
+  for (const t of L.tiles) {
+    assert.equal(tileCycleOf(t.phase, 0).startsAt, phaseOffsetMs(t.phase), t.key);
+    assert.equal(tileCycleAt(t.phase, phaseOffsetMs(t.phase)), 0);
+    assert.equal(tileCycleAt(t.phase, phaseOffsetMs(t.phase) - 1), -1);
+  }
 });
 
 test("hex schedule: neighbours never wipe close — phase gaps {4, 6, 2, 5, 3, 7}; ≥ 13 min when I have GATE.CLOSE_MS", () => {
@@ -469,6 +538,47 @@ test("hex open levels: rush raise — open tiles ≥ RUSH_FILL of their seats fo
   assert.equal(rushRaiseDue(1, dip, now), false);
   assert.equal(rushRaiseDue(1, [...dip, { at: now - hold - step, fill: 1 }], now), false, "a dip inside the window still counts");
   assert.equal(rushRaiseDue(1, [], now), false);
+});
+
+test("hex open levels: rush raise needs samples covering the window — no stale anchor, no gap over RUSH_SAMPLE_GAP_MS", () => {
+  const now = 1_000_000_000;
+  const hold = OPEN_LEVEL.RUSH_HOLD_MS;
+  const gap = OPEN_LEVEL.RUSH_SAMPLE_GAP_MS;
+  const every = OPEN_LEVEL.RUSH_SAMPLE_EVERY_MS;
+  assert.equal(every, MIN);
+  assert.equal(gap, 2 * MIN);
+  const fill = 0.9;
+  const series = (from: number, to: number, step: number): FillSample[] => {
+    const out: FillSample[] = [];
+    for (let at = from; at <= to; at += step) out.push({ at, fill });
+    return out;
+  };
+  // The review probe: one sample 3 h old and nothing since raises nothing.
+  assert.equal(rushRaise(1, [{ at: now - 180 * MIN, fill }], now), 1);
+  assert.equal(rushRaiseDue(1, [{ at: now - hold, fill }], now), false, "a lone anchor");
+  // Two lone samples RUSH_HOLD_MS apart do not cover the window either.
+  assert.equal(rushRaiseDue(1, [{ at: now - hold, fill }, { at: now, fill }], now), false);
+  // A sample every RUSH_SAMPLE_GAP_MS is enough; one missed one-minute sample is fine, two in a row are not.
+  assert.equal(rushRaiseDue(1, series(now - hold, now, gap), now), true);
+  const perMin = series(now - hold, now, every);
+  assert.equal(rushRaiseDue(1, perMin, now), true);
+  assert.equal(rushRaiseDue(1, perMin.filter((_, i) => i !== 5), now), true, "one missed sample");
+  assert.equal(rushRaiseDue(1, perMin.filter((_, i) => i !== 5 && i !== 6), now), false, "two missed samples in a row");
+  // A stale anchor: the last sample at or before now − RUSH_HOLD_MS is older than RUSH_SAMPLE_GAP_MS before the next one.
+  const inside = series(now - hold + every, now, every);
+  assert.equal(rushRaiseDue(1, [{ at: now - 180 * MIN, fill }, ...inside], now), false);
+  assert.equal(rushRaiseDue(1, [{ at: now - hold - every, fill }, ...inside], now), true, "anchor exactly RUSH_SAMPLE_GAP_MS before the next");
+  assert.equal(rushRaiseDue(1, [{ at: now - hold - every - 1, fill }, ...inside], now), false);
+  // A stalled sampler: the window was full, but nothing came for longer than RUSH_SAMPLE_GAP_MS.
+  assert.equal(rushRaiseDue(1, series(now - hold - 5 * MIN, now - gap, every), now), true, "the last sample RUSH_SAMPLE_GAP_MS ago");
+  assert.equal(rushRaiseDue(1, series(now - hold - 5 * MIN, now - gap - 1, every), now), false);
+  assert.equal(rushRaise(2, series(now - hold - 5 * MIN, now - 3 * MIN, every), now), 2);
+  // Any order; samples after `now` or with a non-finite time are ignored.
+  const noisy = [...perMin].reverse().concat({ at: now + MIN, fill: 0 }, { at: Number.NaN, fill: 0 }, { at: -Infinity, fill: 0 });
+  assert.equal(rushRaiseDue(1, noisy, now), true);
+  // Several samples at the anchor's time: a low one among them still counts, whatever the order.
+  assert.equal(rushRaiseDue(1, [{ at: now - hold, fill: 0.1 }, ...perMin], now), false);
+  assert.equal(rushRaiseDue(1, [...perMin, { at: now - hold, fill: 0.1 }], now), false);
 });
 
 test("hex open levels: level changes — only an entry with another level is a change", () => {
