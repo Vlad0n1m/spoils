@@ -8,7 +8,7 @@
  */
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { eq, sql } from "drizzle-orm";
 import { itemEvents, items, listings, spoilsListings, type ItemState } from "../../db/schema";
 import { checkInvariants } from "../admin/invariants";
@@ -17,7 +17,7 @@ import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "./test-d
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
 after(async () => {
-  await restoreLaterConstraints();
+  await restoreNewerConstraints();
   await closeTestDb(pool);
 });
 beforeEach(async () => {
@@ -27,20 +27,23 @@ beforeEach(async () => {
 
 const MIGRATION = readFileSync(new URL("../../../migrations/033_loot_v2.sql", import.meta.url), "utf8");
 
+const ADD_CONSTRAINT = /alter table (\w+) add constraint (\w+)\b[^;]*;/gi;
 /**
- * 033 re-creates CHECKs that later migrations widen (pass_unlocks_source: 038 adds 'workshop'). Run here, it would
- * leave the package's test database behind its schema for every suite after this one (a workshop grant fails the
- * CHECK): the later migrations that name one of 033's constraints run again (idempotent by plan §0.2).
+ * 033 re-creates CHECK constraints with the lists of its time (pass_unlocks_source); a later migration may widen
+ * one again (038: 'workshop'). Once this file is done, the newest definition goes back, so the test files that run
+ * after it on the same database see the current schema.
  */
-async function restoreLaterConstraints(): Promise<void> {
+async function restoreNewerConstraints(): Promise<void> {
   const dir = new URL("../../../migrations/", import.meta.url);
-  const names = [...MIGRATION.matchAll(/add constraint (\w+)/gi)].map((m) => m[1]!);
   const later = readdirSync(dir)
-    .filter((f) => /^\d{3}_.*\.sql$/.test(f) && f.slice(0, 3) > "033")
+    .filter((f) => /^\d{3}_.+\.sql$/.test(f) && Number(f.slice(0, 3)) > 33)
     .sort()
-    .map((f) => readFileSync(new URL(f, dir), "utf8"))
-    .filter((text) => names.some((n) => text.includes(n)));
-  for (const text of later) await pool.query(text);
+    .map((f) => readFileSync(new URL(f, dir), "utf8"));
+  for (const name of new Set([...MIGRATION.matchAll(ADD_CONSTRAINT)].map((m) => m[2]!))) {
+    let newest: { table: string; stmt: string } | null = null;
+    for (const text of later) for (const m of text.matchAll(ADD_CONSTRAINT)) if (m[2] === name) newest = { table: m[1]!, stmt: m[0] };
+    if (newest) await pool.query(`alter table ${newest.table} drop constraint if exists ${name}; ${newest.stmt}`);
+  }
 }
 
 /** An item with its journal row (the invariants read every item's journal). */
