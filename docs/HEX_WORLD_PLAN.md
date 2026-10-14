@@ -703,7 +703,7 @@ Client), `lib/game-server-url.ts`; квест `First crossing` только ри
 `Crossing…` на карте тайла с навязанным состоянием комнаты: скриншоты рейда до комнаты гекса WP-7/WP-8.
 `game/terrain-tiles.ts` и `game/world-events.ts` из списка файлов не понадобились: кромка `TERRAIN.RIM` уже в базе,
 метки ивентов — в `world-events-marks.ts`.
-Тесты: `lib/lobby/world-map.test.ts` (31), `lib/lobby/hex-api.test.ts` (6), `lib/game-server-pick.test.ts` (3),
+Тесты: `lib/lobby/world-map.test.ts` (32), `lib/lobby/hex-api.test.ts` (6), `lib/game-server-pick.test.ts` (3),
 `game/hex-client.test.ts` (36, в том числе передача `switchRoom`),
 `game/map-worker.test.ts` (3: клон из воркера, оверлей, хэш), `firstRaidDue` в `lib/world/world-api.test.ts`,
 дополнены `play-state.test.ts`, `reconnect.test.ts`, `panels.test.ts`; E2E `apps/web/scripts/e2e-world-lobby.mjs`
