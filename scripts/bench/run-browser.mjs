@@ -13,6 +13,7 @@
 //   node scripts/bench/run-browser.mjs --suite crowd                  # K characters on screen: frame JS time
 //   node scripts/bench/run-browser.mjs --suite safari --hops 24       # this Mac's Safari (WebKit/JSC), idle Mac only
 //   node scripts/bench/run-browser.mjs --suite webkit --rates 1,6     # WKWebView in an invisible window (any time)
+//   node scripts/bench/run-browser.mjs --suite webkit --chain memory --hops 60   # WebContent + GPU process RSS per path
 //   node scripts/bench/run-browser.mjs --suite tile --rates 4,6 --duty  # SIGSTOP/SIGCONT slices: worker slowed too
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
 //   node scripts/bench/run-browser.mjs --suite tile --rates 1 --rounds 2 --ecores   # page AND worker on the E-cores
@@ -438,19 +439,22 @@ async function stabilitySuite(browser, origin, hops) {
  * JSON to this server (device-*.json). Tab 1: tile bench, timed hops + crowd, stability hops, then an
  * opaque-origin frame (sandbox="allow-scripts": probe, stability hops, timed hops). Tab 2: the same frame
  * with allow-same-origin. `short`: tile bench, timed hops and crowd only (one tab, 2 results) — a slowed run.
+ * `memory`: one fresh tab per path (switch, restart, restart-leak), `hops` hops on the short network each — the
+ * memory of the WebContent and GPU processes over the hops (WebKit has no performance.memory).
  * @param {string} origin
  * @param {number} hops
- * @param {boolean} [short]
+ * @param {"full" | "short" | "memory"} [kind]
  * @returns {{ url: string, expect: number }[]}
  */
-function webkitChain(origin, hops, short = false) {
+function webkitChain(origin, hops, kind = "full") {
   const port = new URL(origin).port;
   const fr = `http://localhost:${port}`;
   /** @param {string} base @param {Record<string, string>} params */
   const q = (base, params) => `${base}?${new URLSearchParams(params)}`;
   /** @param {string} o @param {Record<string, string>} params */
   const hop = (o, params) => q(`${o}/bench/hop-proto/index.html`, params);
-  if (short) return [{ url: q(`${origin}/bench/tile-gen-phone.html`, { auto: "all", send: "1", next: hop(origin, { auto: "switch,restart,crowd", hops: String(hops), send: "1" }) }), expect: 2 }];
+  if (kind === "short") return [{ url: q(`${origin}/bench/tile-gen-phone.html`, { auto: "all", send: "1", next: hop(origin, { auto: "switch,restart,crowd", hops: String(hops), send: "1" }) }), expect: 2 }];
+  if (kind === "memory") return ["switch", "restart", "restart-leak"].map((m) => ({ url: hop(origin, { auto: m, hops: String(hops), net: "short", send: "1" }), expect: 1 }));
   /** @param {string} sandbox */
   const frameChain = (sandbox) =>
     q(`${origin}/iframe-host`, {
@@ -521,7 +525,7 @@ async function safariSuite(origin, hops) {
  * --suite webkit [--rates 1,6]: the same chain in WKWebView (webkit-host.swift): WebKit + JSC + WebGL on
  * ANGLE/Metal, in an invisible window behind all others, so it runs while the Mac is in use. At a rate > 1
  * the WebContent process gets duty slices (as --duty) and the chain is the short one (tile bench + timed
- * hops). One host process per tab; every result carries the rate.
+ * hops; `--chain memory`: webkitChain's memory tabs). One host process per tab; every result carries the rate.
  * @param {string} origin
  * @param {number[]} rates
  * @param {number} hops
@@ -531,7 +535,8 @@ async function webkitSuite(origin, rates, hops) {
   const wait = resultWatcher((ua) => ua.includes("SpoilsBenchWebKit/"));
   const runs = [];
   for (const rate of rates) {
-    for (const [i, tab] of webkitChain(origin, hops, rate > 1).entries()) {
+    const kind = arg("chain", "") === "memory" ? "memory" : rate > 1 ? "short" : "full";
+    for (const [i, tab] of webkitChain(origin, hops, kind).entries()) {
       await waitQuiet();
       const load1 = Math.round(os.loadavg()[0] * 10) / 10;
       const host = track(spawn(exe, [tab.url, "--seconds", "3600"], { stdio: ["ignore", "pipe", "inherit"] }));
@@ -565,7 +570,7 @@ async function webkitSuite(origin, rates, hops) {
       const sampler = setInterval(() => {
         const web = rssMb(webPid);
         if (web !== null) rss.push([Date.now() - t0, web, rssMb(gpuPid)]);
-      }, 2000);
+      }, kind === "memory" ? 1000 : 2000);
       host.stdout.on("data", async (d) => {
         buf += d;
         let nl;
@@ -593,7 +598,7 @@ async function webkitSuite(origin, rates, hops) {
         host.kill("SIGTERM");
         await hostExit;
       }
-      runs.push({ rate, tab: i + 1, startedAt: new Date(t0).toISOString(), load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, throttle: rate > 1 ? { kind: "duty", slices } : { kind: "none" }, rssMb: { columns: ["msSinceStart", "webContent", "gpuProcess"], gpuPid, samples: rss }, log, results: got.map(({ f, d }) => ({ file: f, ...d })) });
+      runs.push({ rate, chain: kind, tab: i + 1, url: tab.url, startedAt: new Date(t0).toISOString(), load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, throttle: rate > 1 ? { kind: "duty", slices } : { kind: "none" }, rssMb: { columns: ["msSinceStart", "webContent", "gpuProcess"], gpuPid, samples: rss }, log, results: got.map(({ f, d }) => ({ file: f, ...d })) });
     }
   }
   return runs;
