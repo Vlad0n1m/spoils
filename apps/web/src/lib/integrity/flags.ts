@@ -8,9 +8,12 @@ import { writeAudit, type AuditActor } from "./audit";
  *
  * Idempotent: one row per (rule, subject_id, window_key). A detector that runs again over the same
  * window (the nightly cron, a re-run) finds the row and only merges its evidence (under its own
- * detector name) and accounts into it; the status an admin set is never touched. Different detectors
- * of one rule over one subject and window share the row (A-1: a pair linked by a wallet root and a
- * handoff is one flag with both pieces of evidence).
+ * detector name) and accounts into it; the status an admin set stays — unless the run adds an account
+ * the flag did not name. The admin decided about those accounts only: a confirmed crowd (A-1 `link_crowd`)
+ * is one person's accounts for Z-7, and a newcomer must not join that group, or a confirmed guild flag
+ * count it (A-14), without a look. Such a flag is open again, with `evidence.reopened` (when, what it was,
+ * the accounts added). Different detectors of one rule over one subject and window share the row (A-1: a
+ * pair linked by a wallet root and a handoff is one flag with both pieces of evidence).
  */
 
 export interface FlagDraft {
@@ -30,6 +33,8 @@ export interface FlagDraft {
 export interface RaisedFlag {
   id: number;
   created: boolean;
+  /** A flag the admin had closed is open again: this run added accounts it did not name. */
+  reopened: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -41,18 +46,31 @@ export async function raiseFlags(q: Db | Tx, drafts: readonly FlagDraft[], now: 
     const rule = DETECTORS[d.detector];
     const users = [...new Set(d.userIds.map((u) => u.toLowerCase()).filter((u) => UUID_RE.test(u)))].sort();
     const ev = JSON.stringify({ [d.detector]: d.evidence });
-    const r = await q.execute<{ id: string; created: boolean }>(sql`
-      insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, season_id, user_ids, guild_id, evidence, created_at, updated_at)
-      values (${rule}, ${d.detector}, ${d.subjectKind}, ${d.subjectId}, ${d.side}, ${d.windowKey}, ${d.seasonId ?? null},
-        ${`{${users.join(",")}}`}::uuid[], ${d.guildId ?? null}, ${ev}::jsonb, ${now}, ${now})
-      on conflict (rule, subject_id, window_key) do update set
-        evidence = integrity_flags.evidence || excluded.evidence,
-        user_ids = array(select distinct u from unnest(integrity_flags.user_ids || excluded.user_ids) u order by u),
-        guild_id = coalesce(integrity_flags.guild_id, excluded.guild_id),
-        updated_at = excluded.updated_at
-      returning id::text as id, (xmax = 0) as created`);
+    // A closed flag that this run names new accounts in (see the header) is open again.
+    const grows = sql`(integrity_flags.status <> 'open' and not (excluded.user_ids <@ integrity_flags.user_ids))`;
+    const r = await q.execute<{ id: string; created: boolean; reopened: boolean }>(sql`
+      with old as (
+        select status from integrity_flags where rule = ${rule} and subject_id = ${d.subjectId} and window_key = ${d.windowKey}
+      ), up as (
+        insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, season_id, user_ids, guild_id, evidence, created_at, updated_at)
+        values (${rule}, ${d.detector}, ${d.subjectKind}, ${d.subjectId}, ${d.side}, ${d.windowKey}, ${d.seasonId ?? null},
+          ${`{${users.join(",")}}`}::uuid[], ${d.guildId ?? null}, ${ev}::jsonb, ${now}, ${now})
+        on conflict (rule, subject_id, window_key) do update set
+          evidence = integrity_flags.evidence || excluded.evidence || case when ${grows} then jsonb_build_object('reopened', jsonb_build_object(
+            'at', excluded.updated_at, 'was', integrity_flags.status,
+            'added', to_jsonb(array(select u from unnest(excluded.user_ids) u where not (u = any(integrity_flags.user_ids)) order by u))))
+            else '{}'::jsonb end,
+          user_ids = array(select distinct u from unnest(integrity_flags.user_ids || excluded.user_ids) u order by u),
+          guild_id = coalesce(integrity_flags.guild_id, excluded.guild_id),
+          status = case when ${grows} then 'open' else integrity_flags.status end,
+          resolved_at = case when ${grows} then null else integrity_flags.resolved_at end,
+          resolved_by = case when ${grows} then null else integrity_flags.resolved_by end,
+          updated_at = excluded.updated_at
+        returning id, (xmax = 0) as created, status
+      )
+      select up.id::text as id, up.created, (up.status = 'open' and coalesce((select status from old), 'open') <> 'open') as reopened from up`);
     const row = r.rows[0]!;
-    out.push({ id: Number(row.id), created: row.created === true });
+    out.push({ id: Number(row.id), created: row.created === true, reopened: row.reopened === true });
   }
   return out;
 }

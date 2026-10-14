@@ -92,10 +92,14 @@ export async function runIntegrity(db: Db, deps: IntegrityRunDeps = {}): Promise
     }
   };
   const created: Array<{ id: number; userIds: readonly string[]; windowKey: string; detector: string }> = [];
+  /** Flags an admin had closed that this run opened again (new accounts in them, flags.ts): alerted, their replays pinned. */
+  const reopened: typeof created = [];
   const raise = async (drafts: readonly FlagDraft[]) => {
     const raised = await raiseFlags(db, drafts, now);
     raised.forEach((r, i) => {
-      if (r.created) created.push({ id: r.id, userIds: drafts[i]!.userIds, windowKey: drafts[i]!.windowKey, detector: drafts[i]!.detector });
+      const row = { id: r.id, userIds: drafts[i]!.userIds, windowKey: drafts[i]!.windowKey, detector: drafts[i]!.detector };
+      if (r.created) created.push(row);
+      else if (r.reopened) reopened.push(row);
     });
     return raised.filter((r) => r.created).length;
   };
@@ -130,7 +134,7 @@ export async function runIntegrity(db: Db, deps: IntegrityRunDeps = {}): Promise
   }
 
   const until = flagPinUntil(seasonEndOf(season), now.getTime());
-  const flagPins = (await step("flag pins", () => pinFlagReplays(db, created, until, now))) ?? 0;
+  const flagPins = (await step("flag pins", () => pinFlagReplays(db, [...created, ...reopened], until, now))) ?? 0;
   const weekly = (await step("weekly pins", () => pinWeeklyTop(db, seasonId, lastFullWeek(now), until, now))) ?? 0;
   const rootsDue = await step("roots queue", async () => {
     const r = await db.execute<{ n: number }>(sql`
@@ -139,11 +143,12 @@ export async function runIntegrity(db: Db, deps: IntegrityRunDeps = {}): Promise
   });
 
   const attention = detectors.filter((d) => ALERT_STATUSES.has(d.status));
-  if (created.length > 0 || attention.length > 0 || errors.length > 0) {
+  if (created.length > 0 || reopened.length > 0 || attention.length > 0 || errors.length > 0) {
     const byDetector = new Map<string, number>();
     for (const c of created) byDetector.set(c.detector, (byDetector.get(c.detector) ?? 0) + 1);
     const parts = [
       created.length > 0 ? `${created.length} new flag(s) — ${[...byDetector].map(([k, v]) => `${k} ${v}`).join(", ")}` : null,
+      reopened.length > 0 ? `${reopened.length} closed flag(s) reopened with new accounts — ${reopened.map((r) => `#${r.id} ${r.detector}`).slice(0, 10).join(", ")}` : null,
       attention.length > 0 ? `needs a look: ${attention.map((d) => `${d.name} ${d.status}${d.note ? ` (${d.note})` : ""}`).join("; ")}` : null,
       errors.length > 0 ? `errors: ${errors.length}` : null,
     ].filter(Boolean);

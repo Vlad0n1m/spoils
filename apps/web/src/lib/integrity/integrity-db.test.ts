@@ -25,6 +25,7 @@ import { faucetShare, questDeviceFree } from "../spoils-pay/faucet";
 import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, payoutsView } from "./admin";
 import { READ_AUDIT_WINDOW_MS, SYSTEM_ACTOR, auditSeasonRead } from "./audit";
 import { getFlag, openFlagCount, raiseFlags, resolveFlag, type FlagDraft } from "./flags";
+import { confirmedCrowds } from "./crowds";
 import { areLinked, collectEvidence, linkedAccounts, rebuildGraph, upsertLinks } from "./graph";
 import { linkGone, payoutDestOf, setPayoutDest } from "./payout-dest";
 import { runIntegrity } from "./run";
@@ -72,7 +73,7 @@ describe("flags (GS §8.3)", () => {
     const [a] = await raiseFlags(db, [draft({ userIds: [u1] })], NOW);
     assert.equal(a!.created, true);
     const [b] = await raiseFlags(db, [draft({ detector: "wallet_root", userIds: [u2], evidence: { root: "R" } })], NOW);
-    assert.deepEqual(b, { id: a!.id, created: false });
+    assert.deepEqual(b, { id: a!.id, created: false, reopened: false });
     let f = (await getFlag(db, a!.id))!;
     assert.equal(f.rule, "A-1");
     assert.deepEqual(Object.keys(f.evidence).sort(), ["pass_payer", "wallet_root"]);
@@ -88,6 +89,32 @@ describe("flags (GS §8.3)", () => {
     assert.deepEqual(f.evidence.pass_payer, { n: 2 });
     assert.equal(await openFlagCount(db, [u1, u2]), 0);
     assert.equal((await resolveFlag(db, ADMIN, a!.id, "confirmed", "same person")).ok, false, "unchanged");
+  });
+
+  test("a closed flag the run names a NEW account in is open again (a confirmed crowd never takes in a newcomer unseen)", async () => {
+    const [u1, u2, u3] = [await makeUser(db), await makeUser(db), await makeUser(db)];
+    const crowd = (users: string[]) => draft({ detector: "link_crowd", subjectKind: "group", subjectId: "crowd:dev:dev#abcd", userIds: users, evidence: { accounts: users.length } });
+    const [a] = await raiseFlags(db, [crowd([u1, u2])], NOW);
+    assert.ok((await resolveFlag(db, ADMIN, a!.id, "confirmed", "one farm")).ok);
+    assert.deepEqual(await confirmedCrowds(db, "s1"), [[u1, u2].sort()]);
+    // The same accounts again: the admin's decision stands.
+    const [same] = await raiseFlags(db, [crowd([u2, u1])], NOW);
+    assert.deepEqual(same, { id: a!.id, created: false, reopened: false });
+    assert.equal((await getFlag(db, a!.id))!.status, "confirmed");
+    // A newcomer: the flag is open for a look, it is no confirmed group meanwhile, and the evidence says why.
+    const later = new Date(NOW.getTime() + DAY);
+    const [grown] = await raiseFlags(db, [crowd([u1, u2, u3])], later);
+    assert.deepEqual(grown, { id: a!.id, created: false, reopened: true });
+    const f = (await getFlag(db, a!.id))!;
+    assert.equal(f.status, "open");
+    assert.equal(f.resolvedAt, null);
+    assert.deepEqual(f.userIds, [u1, u2, u3].sort());
+    assert.deepEqual((f.evidence.reopened as { was: string; added: string[] }).was, "confirmed");
+    assert.deepEqual((f.evidence.reopened as { was: string; added: string[] }).added, [u3]);
+    assert.deepEqual(await confirmedCrowds(db, "s1"), []);
+    // An open flag that grows is simply merged (nothing to reopen).
+    const [again] = await raiseFlags(db, [crowd([await makeUser(db)])], later);
+    assert.equal(again!.reopened, false);
   });
 });
 
