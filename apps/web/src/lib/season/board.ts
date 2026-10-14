@@ -15,6 +15,7 @@ import {
   compareGuilds,
   fmtOrdinal,
   guildWeek,
+  seasonPhaseAt,
   seasonScore,
   tieLabel,
   tieStep,
@@ -23,9 +24,10 @@ import {
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { verifiedSql } from "./verified";
-import { weekBounds, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo, type SeasonKeys } from "./config";
+import { lockAtOf, weekBounds, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo, type SeasonKeys } from "./config";
 import { holdersAt, lockOf, type HolderView } from "./holders";
-import type { BoardDto, BoardRowDto, SeasonGuildRowDto, SeasonMemberDto } from "./types";
+import { adminVoidSql } from "./marks";
+import type { BoardDto, BoardPoolDto, BoardRowDto, SeasonGuildRowDto, SeasonMemberDto } from "./types";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -45,7 +47,7 @@ function full(s: BoardSeason): SeasonInfo {
     startsAt: s.startsAt ?? null,
     endsAt: s.endsAt ?? null,
     preseason: s.preseason ?? false,
-    rosterLockAt: s.rosterLockAt ?? (s.preseason || s.endsAt == null ? null : s.endsAt - SEASON_RULES.ROSTER_LOCK_DAYS * DAY_MS),
+    rosterLockAt: s.rosterLockAt ?? (s.preseason ? null : lockAtOf(s.startsAt ?? null, s.endsAt ?? null)),
     status: s.status ?? (s.preseason ? "preseason" : "live"),
     rulesVersion: s.rulesVersion ?? "",
     rulesSha256: s.rulesSha256 ?? null,
@@ -124,9 +126,19 @@ export const HOLDER_KEY = sql`coalesce(p.lock_user_id, p.user_id)`;
  * counted», only leaves before the lock), from the lock on — `joined_after_lock` (a member who is not in the T−21
  * roster brings the guild no points, GS §5.5).
  */
-export async function guildCalcs(q: Q, season: SeasonInfo, holders: HolderView, only: ReadonlySet<string> | null = null): Promise<Map<string, GuildCalc>> {
+export async function guildCalcs(
+  q: Q,
+  season: SeasonInfo,
+  holders: HolderView,
+  only: ReadonlySet<string> | null = null,
+  opts: { beforeAdmin?: boolean } = {},
+): Promise<Map<string, GuildCalc>> {
   const p = pairs(holders, only);
   const one = only ? sql`and p.guild_id = any(${uuidArray([...only])}::uuid[])` : sql``;
+  // GS §8.7 «a voided member does not give up the place»: the review's reference board reads the journal before
+  // any admin hold or void (the week close's P-11 / P-12 cuts stay — they are the rules, not a sanction).
+  const admin = opts.beforeAdmin ? sql`and not ${adminVoidSql("p")}` : sql``;
+  const heldExpr = opts.beforeAdmin ? sql`false` : sql`coalesce(held.kind = 'hold', false)`;
   const lockAt = season.preseason || season.rosterLockAt === null ? null : lockOf(season);
   // A compensating row goes with the row it voids (a P-11 cut at the close of a week before the lock stays `left`).
   const late = lockAt === null
@@ -139,7 +151,7 @@ export async function guildCalcs(q: Q, season: SeasonInfo, holders: HolderView, 
     with h as (select * from unnest(${p.g}::uuid[], ${p.u}::uuid[]) as h(guild_id, user_id)),
     held as ${HELD}
     select p.guild_id::text as guild_id, to_char(p.week, 'YYYY-MM-DD') as week, p.source,
-      (h.user_id is not null) as holder, coalesce(held.kind = 'hold', false) as held, (p.voids_id is not null) as comp,
+      (h.user_id is not null) as holder, ${heldExpr} as held, (p.voids_id is not null) as comp,
       p.zero_reason as reason, p.rule, ${late} as late,
       coalesce(sum(p.points), 0)::bigint as points,
       coalesce(sum(p.raw_points), 0)::bigint as raw,
@@ -147,7 +159,7 @@ export async function guildCalcs(q: Q, season: SeasonInfo, holders: HolderView, 
     from season_points p
     left join h on h.guild_id = p.guild_id and h.user_id = ${HOLDER_KEY}
     left join held on held.point_id = p.id
-    where p.season_id = ${season.pointsId} and p.guild_id is not null ${one}
+    where p.season_id = ${season.pointsId} and p.guild_id is not null ${one} ${admin}
     group by 1, 2, 3, 4, 5, 6, 7, 8, 9`);
   const out = new Map<string, GuildCalc>();
   for (const x of r.rows) {
@@ -272,15 +284,16 @@ export interface RankedGuild {
   week: GuildWeek | null;
 }
 
-/** The season state of GS §6.5 at `at` (the preseason runs `live`; `final` once the admin made it final). */
-export function seasonState(season: Pick<SeasonInfo, "endsAt" | "preseason" | "status">, at: number): "live" | "closing" | "review" | "provisional" | "final" {
+/**
+ * The season state of GS §6.5 at `at`: the rules book's seasonPhaseAt over the row's dates — the preseason (open end)
+ * and a season before its start run `live`; the schedule's `final` stays `provisional` until the admin's Final
+ * (status `final`).
+ */
+export function seasonState(season: Pick<SeasonInfo, "startsAt" | "endsAt" | "preseason" | "status">, at: number): "live" | "closing" | "review" | "provisional" | "final" {
   if (season.status === "final") return "final";
-  if (season.preseason || season.endsAt === null || at < season.endsAt) return "live";
-  const r = SEASON_RULES;
-  if (at < season.endsAt + r.DONATE_GRACE_MS) return "closing";
-  const prov = season.endsAt + r.REVIEW_DAYS * DAY_MS;
-  if (at < prov) return "review";
-  return "provisional";
+  if (season.preseason || season.endsAt === null) return "live";
+  const phase = seasonPhaseAt(season.startsAt ?? season.endsAt, at, season.endsAt);
+  return phase === "upcoming" ? "live" : phase === "final" ? "provisional" : phase;
 }
 
 /**
@@ -401,6 +414,8 @@ export async function boardDto(
     honor?: boolean;
     board?: Awaited<ReturnType<typeof rankBoard>>;
     eligible?: (guildIds: string[], b: Awaited<ReturnType<typeof rankBoard>>, places: Map<string, number>) => Promise<Map<string, number>>;
+    /** The header's live prize pool (views.ts reads it; the board itself never touches the chain). */
+    pool?: BoardPoolDto | null;
   },
 ): Promise<BoardDto> {
   const season = full(seasonIn);
@@ -419,10 +434,22 @@ export async function boardDto(
     select to_char(week, 'YYYY-MM-DD') as week from season_week_digests where season_id = ${season.pointsId}`);
   const closedWeeks = new Set(closedRows.rows.map((x) => x.week));
   const eligible = opts.eligible ? await opts.eligible(shown.map((r) => r.calc.guildId), b, places) : new Map<string, number>();
+  // The trend arrow against yesterday's snapshot: the season place, or — on the This week tab — the place on the same
+  // week's board (a snapshot of an earlier week compares nothing); the closed week (`prev`) has no daily movement.
   const yesterday = new Date(Math.floor(opts.at / DAY_MS) * DAY_MS - DAY_MS).toISOString().slice(0, 10);
-  const prev = await q.execute<{ guild_id: string; pos: number }>(sql`
-    select guild_id::text as guild_id, pos from season_board_daily where season_id = ${season.pointsId} and day = ${yesterday}::date`);
+  const prev =
+    opts.scope === "season"
+      ? await q.execute<{ guild_id: string; pos: number }>(sql`
+          select guild_id::text as guild_id, pos from season_board_daily where season_id = ${season.pointsId} and day = ${yesterday}::date`)
+      : opts.week === "current"
+        ? await q.execute<{ guild_id: string; pos: number }>(sql`
+            select guild_id::text as guild_id, week_pos as pos from season_board_daily
+            where season_id = ${season.pointsId} and day = ${yesterday}::date and week = ${weekDate}::date and week_pos is not null`)
+        : { rows: [] as Array<{ guild_id: string; pos: number }> };
   const prevPos = new Map(prev.rows.map((x) => [x.guild_id.toLowerCase(), Number(x.pos)] as const));
+  const contributors = await topContributors(q, season, b.holders, new Map(b.ranked.map((r) => [r.calc.guildId, r.calc] as const)), shown.map((r) => r.calc.guildId), {
+    week: opts.scope === "week" ? weekDate : null,
+  });
   const rows: BoardRowDto[] = shown.map((r) => {
     const g = r.calc.guildId;
     const rule = removedRule.get(g) ?? null;
@@ -470,6 +497,7 @@ export async function boardDto(
       trend: prevPos.has(g) ? prevPos.get(g)! - r.pos : null,
       tie: r.tie,
       tieLabel: r.tie ? tieLabel(r.tie) : null,
+      topContributors: contributors.get(g) ?? [],
     };
   });
   // Honour of the week (GS §6.1): the top HONOR_PLACES of last week wear `Week N · #k` for HONOR_DAYS (no SPOILS).
@@ -494,9 +522,101 @@ export async function boardDto(
     weekClosed: closedWeeks.has(weekDate),
     state: seasonState(season, opts.at),
     rosterLocked: !season.preseason && season.rosterLockAt !== null && opts.at >= season.rosterLockAt,
+    pool: opts.pool ?? null,
     updatedAt: opts.at,
     rows,
   };
+}
+
+/**
+ * GS §6.1: each guild's top `n` contributors, public (the full list is for members — guildSeasonStanding): the score
+ * holders' counted rows (held out) by week, each week's c × W / S rounded down as in guildSeasonStanding, summed; only
+ * positive, by points ↓ then nickname. `calcs` — the board's GuildCalc of these guilds (their S and W); `week` — only
+ * that week (the week tabs), else the season.
+ */
+export async function topContributors(
+  q: Q,
+  season: SeasonInfo,
+  holders: HolderView,
+  calcs: ReadonlyMap<string, GuildCalc>,
+  guildIds: readonly string[],
+  opts: { week?: string | null; n?: number } = {},
+): Promise<Map<string, Array<{ nickname: string; points: number }>>> {
+  const n = opts.n ?? SEASON_RULES.BOARD.TOP_CONTRIBUTORS_PUBLIC;
+  const oneWeek = opts.week ? sql`and p.week = ${opts.week}::date` : sql``;
+  const out = new Map<string, Array<{ nickname: string; points: number }>>();
+  const ids = [...new Set(guildIds.map((g) => g.toLowerCase()))].filter((g) => calcs.has(g));
+  if (ids.length === 0 || n <= 0) return out;
+  const p = pairs(holders, new Set(ids));
+  const r = await q.execute<{ guild_id: string; user_id: string; week: string; c: number }>(sql`
+    with h as (select * from unnest(${p.g}::uuid[], ${p.u}::uuid[]) as h(guild_id, user_id)),
+    held as ${HELD}
+    select p.guild_id::text as guild_id, ${HOLDER_KEY}::text as user_id, to_char(p.week, 'YYYY-MM-DD') as week, sum(p.points)::bigint as c
+    from season_points p
+    join h on h.guild_id = p.guild_id and h.user_id = ${HOLDER_KEY}
+    left join held on held.point_id = p.id
+    where p.season_id = ${season.pointsId} and p.guild_id = any(${uuidArray(ids)}::uuid[]) and coalesce(held.kind, 'release') <> 'hold' ${oneWeek}
+    group by 1, 2, 3`);
+  const per = new Map<string, Map<string, number>>();
+  for (const x of r.rows) {
+    const g = x.guild_id.toLowerCase();
+    const u = x.user_id.toLowerCase();
+    const w = calcs.get(g)?.weeks.get(x.week);
+    const c = Number(x.c);
+    const v = w && w.s > 0 && w.w < w.s ? Math.floor((c * w.w) / w.s) : c;
+    const m = per.get(g) ?? new Map<string, number>();
+    m.set(u, (m.get(u) ?? 0) + v);
+    per.set(g, m);
+  }
+  const users = [...new Set([...per.values()].flatMap((m) => [...m.keys()]))];
+  const nick = new Map<string, string>();
+  if (users.length > 0) {
+    const nr = await q.execute<{ id: string; nickname: string }>(sql`select id::text as id, nickname from users where id = any(${uuidArray(users)}::uuid[])`);
+    for (const x of nr.rows) nick.set(x.id.toLowerCase(), x.nickname);
+  }
+  for (const [g, m] of per) {
+    const list = [...m]
+      .filter(([, v]) => v > 0)
+      .map(([u, v]) => ({ nickname: nick.get(u) ?? "", points: v }))
+      .sort((a, b) => b.points - a.points || (a.nickname < b.nickname ? -1 : a.nickname > b.nickname ? 1 : 0))
+      .slice(0, n);
+    out.set(g, list);
+  }
+  return out;
+}
+
+/** One guild of the review's reference top (reviewWeekTop). */
+export interface ReviewTopGuild {
+  guildId: string;
+  tag: string;
+  pos: number;
+  /** S and W of the week before any admin hold or void (P-11 / P-12 cuts applied). */
+  s: number;
+  w: number;
+  /** Counted points by source (the score mix of GS §7.4 p. 4). */
+  bySource: Record<string, number>;
+}
+
+/**
+ * GS §7.4 p. 4 and §8.7 «a voided member does not give up the place»: the week's top `n` (SEASON_RULES.REVIEW_MEDIAN_TOP)
+ * whose median score mix the review compares a guild with — ranked (compareGuilds over the week's W) from the journal
+ * before any admin hold or void, so voiding or holding a guild neither drops it from the reference set nor lets another
+ * guild in. The week close's P-11 / P-12 cuts stay (they are the rules). WP-16's review reads it.
+ */
+export async function reviewWeekTop(q: Q, seasonIn: BoardSeason, weekDate: string, at: number, n: number = SEASON_RULES.REVIEW_MEDIAN_TOP): Promise<ReviewTopGuild[]> {
+  const season = full(seasonIn);
+  const holders = await holdersAt(q, season, at);
+  const calcs = await guildCalcs(q, season, holders, null, { beforeAdmin: true });
+  const meta = await guildMeta(q, season, [...calcs.keys()]);
+  const items: Array<{ c: GuildCalc; m: GuildMeta; wk: GuildWeek; standing: GuildStanding }> = [];
+  for (const c of calcs.values()) {
+    const wk = c.weeks.get(weekDate);
+    const m = meta.get(c.guildId);
+    if (!wk || !m || wk.w <= 0) continue;
+    items.push({ c, m, wk, standing: { guildId: c.guildId, score: wk.w, reachedAt: wk.lastAt, donatePoints: wk.donate, foundedAt: m.foundedAt } });
+  }
+  items.sort((a, b) => compareGuilds(a.standing, b.standing));
+  return items.slice(0, Math.max(0, n)).map((x, k) => ({ guildId: x.c.guildId, tag: x.m.tag, pos: k + 1, s: x.wk.s, w: x.wk.w, bySource: { ...x.wk.bySource } }));
 }
 
 // ---------------------------------------------------------------------------- the /api/season DTO (lobby, /season)

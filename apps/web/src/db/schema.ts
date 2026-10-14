@@ -2495,6 +2495,9 @@ export const seasonBoardDaily = pgTable(
     pos: integer("pos").notNull(),
     score: integer("score").notNull(),
     weekCounted: integer("week_counted").notNull().default(0),
+    /** The week of the snapshot's This week board (the trend of that tab), and the guild's place on it (null: not on it). */
+    week: date("week"),
+    weekPos: integer("week_pos"),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.seasonId, t.day, t.guildId] }),

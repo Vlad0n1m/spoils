@@ -159,10 +159,31 @@ export interface BoardRowDto {
    * `best_weeks` (open map).
    */
   notCounted: Record<string, number>;
-  /** Places gained since yesterday's snapshot (season_board_daily), null without one. */
+  /**
+   * Places gained since yesterday's snapshot (season_board_daily): scope `season` — the season place; `week` of the
+   * current week — the place on that week's board, only when yesterday was in the same week; null without one and
+   * for the closed week (`prev`).
+   */
   trend: number | null;
   tie: TieStep | null;
   tieLabel: string | null;
+  /**
+   * GS §6.1: the guild's top SEASON_RULES.BOARD.TOP_CONTRIBUTORS_PUBLIC contributors, public — Σ over the weeks of each
+   * score holder's counted points × W / S (the members' list in full is for members only). Empty when not computed.
+   */
+  topContributors: Array<{ nickname: string; points: number }>;
+}
+
+/** The board header's live prize pool (GS §6.1): whole SPOILS, the places' shares (`prizePoolLabel`) and the NFTs. */
+export interface BoardPoolDto {
+  /** Whole SPOILS (decimal string) the season pool holds or is owed (lib/season/pool-balance.ts). */
+  total: string;
+  /** The public pool wallet (to check on chain), null when not configured. */
+  wallet: string | null;
+  /** `Prize: 1st 50% · 2nd 30% · 3rd 20%` (prizePoolLabel). */
+  label: string;
+  /** The places' shares in bps (SEASON_RULES.PRIZE.POOL_BPS) and NFTs (PRIZE.NFT), place 1 first. */
+  places: Array<{ place: number; bps: number; nft: string }>;
 }
 
 /** GET /api/season/board (public). */
@@ -179,8 +200,30 @@ export interface BoardDto {
   state: BoardStateDto;
   /** From T−21 on: `Roster locked for prizes`. */
   rosterLocked: boolean;
+  /** GS §6.1 header: the live prize pool; null when the caller did not read it. */
+  pool: BoardPoolDto | null;
   updatedAt: number;
   rows: BoardRowDto[];
+}
+
+/** GET /api/season/board/daily (public): one day's board snapshot (GS §6.6 «Daily standings», season_board_daily). */
+export interface DailyStandingsDto {
+  season: { id: string; name: string };
+  /** The snapshot's day (YYYY-MM-DD; taken at 00:10 UTC by cron season-week-close), null when there is none yet. */
+  day: string | null;
+  /** Days with a snapshot, newest first (≤ SEASON_RULES.LENGTH_DAYS + the preseason's). */
+  days: string[];
+  rows: Array<{
+    pos: number;
+    guildId: string;
+    tag: string;
+    name: string;
+    /** The season score (P-14) at the snapshot. */
+    score: number;
+    /** W of the snapshot's week (P-13) and the place on that week's board (null: not on it). */
+    weekCounted: number;
+    weekPos: number | null;
+  }>;
 }
 
 /** One journal row of the caller (GS §6.3, §9.5). */

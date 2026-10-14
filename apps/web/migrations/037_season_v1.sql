@@ -17,7 +17,9 @@
 --   season_rosters          GS M-8: the T−21 roster snapshot (cron season-roster-lock, written once).
 --   season_results          the season's standings at the review (WP-16 fills it; `removed` + rule drops a
 --                           guild from the prizes, GS §7.2).
---   season_board_daily      the board's daily snapshot (GS §6.6 «Daily standings», the trend arrow).
+--   season_board_daily      the board's daily snapshot (GS §6.6 «Daily standings», GET /api/season/board/daily;
+--                           the trend arrow): the season place and score, and the place on that week's board
+--                           (week, week_pos — the trend of the This week tab).
 --   season_point_marks      hold / release of point rows (GS §8.7): the latest mark of a row wins.
 --   season_points           + tier, leg_no, zero_reason (GS §2.12), voids_id + rule (compensating rows, points
 --                           ≤ 0), orig_user_id (account merges re-point user_id for display only, GS §5.7),
@@ -26,9 +28,11 @@
 --                           victim_guild_id (P-7 pair limit, P-12); guild_id nullable (personal-only rows:
 --                           no_guild, guild_changed, level, staff); sources + donate, trophy; the sign CHECK
 --                           of compensations. The journal is append-only: a trigger refuses DELETE and every
---                           UPDATE except a merge's user_id re-point (it fills orig_user_id itself). The app
---                           connects as the table owner, so the trigger — not a revoke — is what enforces it;
---                           the revoke from PUBLIC is kept for any other role.
+--                           UPDATE except a merge's user_id re-point (it fills orig_user_id itself), and the app
+--                           role has no UPDATE / DELETE on it: the web connects as the table's owner, so the
+--                           owner's own privileges are revoked (an owner may make a table read-only for itself)
+--                           and UPDATE is granted back on user_id only — the merge's re-point. A superuser
+--                           bypasses privileges; the trigger holds there. PUBLIC loses them too.
 --   season_guild_weeks      becomes the cache of the guild week (lib/season/week-close.ts): raw, w (GS P-13),
 --                           closed, reached_at, digest. The board reads the journal; the cache is written at
 --                           the week close and checked against it.
@@ -143,8 +147,12 @@ create table if not exists season_board_daily (
   pos integer not null,
   score integer not null,
   week_counted integer not null default 0,
+  week date,
+  week_pos integer,
   constraint season_board_daily_season_id_day_guild_id_pk primary key (season_id, day, guild_id)
 );
+alter table season_board_daily add column if not exists week date;
+alter table season_board_daily add column if not exists week_pos integer;
 
 create table if not exists season_point_marks (
   id bigserial primary key,
@@ -248,6 +256,17 @@ $f$;
 drop trigger if exists season_points_append_only on season_points;
 create trigger season_points_append_only before update or delete on season_points
   for each row execute function season_points_append_only();
+-- Plan WP-11: the app role (the table's owner, which the web connects as) keeps SELECT, INSERT and TRUNCATE; UPDATE
+-- only on user_id (lib/account/merge.ts re-points rows — the trigger above still checks the rest); no DELETE.
+do $$
+declare
+  owner_role text;
+begin
+  select c.relowner::regrole::text into owner_role from pg_class c
+  where c.oid = to_regclass('season_points');
+  execute format('revoke update, delete on season_points from %s', owner_role);
+  execute format('grant update (user_id) on season_points to %s', owner_role);
+end $$;
 revoke update, delete on season_points from public;
 
 commit;

@@ -212,15 +212,22 @@ export async function closeDueWeeks(db: Db, now: Date = new Date()): Promise<Wee
   return out;
 }
 
-/** The day's board snapshot (season_board_daily; once a day, a re-run keeps the first). Returns rows written. */
+/**
+ * The day's board snapshot (season_board_daily; once a day, a re-run keeps the first) — GS §6.6 «Daily standings»
+ * (GET /api/season/board/daily) and the trend arrows: the season place and score, and the place on the board of the
+ * week holding `now` (week, week_pos — the This week tab's trend). Returns rows written.
+ */
 export async function snapshotBoardDaily(db: Db, season: SeasonInfo, now: Date = new Date()): Promise<number> {
   const day = new Date(Math.floor(now.getTime() / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
   const b = await rankBoard(db, season, { at: now.getTime() });
+  const wk = await rankBoard(db, season, { at: now.getTime(), scope: "week", holders: b.holders });
+  const weekPos = new Map(wk.ranked.map((r) => [r.calc.guildId, r.pos] as const));
   let n = 0;
   for (const r of b.ranked) {
     const ins = await db.execute(sql`
-      insert into season_board_daily (season_id, day, guild_id, pos, score, week_counted)
-      values (${season.pointsId}, ${day}::date, ${r.calc.guildId}::uuid, ${r.pos}, ${r.calc.score}, ${r.week?.w ?? 0})
+      insert into season_board_daily (season_id, day, guild_id, pos, score, week_counted, week, week_pos)
+      values (${season.pointsId}, ${day}::date, ${r.calc.guildId}::uuid, ${r.pos}, ${r.calc.score}, ${r.week?.w ?? 0}, ${wk.weekDate}::date,
+        ${weekPos.get(r.calc.guildId) ?? null})
       on conflict do nothing returning guild_id`);
     n += ins.rows.length;
   }
