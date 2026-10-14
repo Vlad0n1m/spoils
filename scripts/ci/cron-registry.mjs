@@ -16,13 +16,25 @@ export const EXCEPTIONS = {
   "/api/cron/watch-deposits": "a no-op stub while deposits are disabled: every 10 min on the VPS, every minute on Vercel (schedule.json $comment)",
 };
 
-/** schedule.json job → a 5-field cron expression. */
+/**
+ * schedule.json job → the 5-field cron expression of the same run times, or null when cron has none.
+ * deploy/cron/scheduler.mjs runs `everyMinutes: n` when the UTC minute of the day is divisible by n, so:
+ * n < 60 dividing 60 → `*\/n * * * *`; n = 60 → `0 * * * *` (`*\/60` in the minute field is not hourly
+ * in every cron and is not what Vercel's file says); n = 60·h with h dividing 24 → `0 *\/h * * *`
+ * (h = 24: `0 0 * * *`). Any other n (7, 45, 90…) drifts against the hour or the day in cron: null.
+ */
 export function jobToCron(job) {
   if (job.dailyAt) {
     const [h, m] = job.dailyAt.split(":").map(Number);
     return `${m} ${h} * * *`;
   }
-  return job.everyMinutes === 1 ? "* * * * *" : `*/${job.everyMinutes} * * * *`;
+  const n = job.everyMinutes;
+  if (!Number.isInteger(n) || n < 1) return null;
+  if (n === 1) return "* * * * *";
+  if (n < 60) return 60 % n === 0 ? `*/${n} * * * *` : null;
+  if (n % 60 !== 0 || 24 % (n / 60) !== 0) return null;
+  const h = n / 60;
+  return h === 1 ? "0 * * * *" : h === 24 ? "0 0 * * *" : `0 */${h} * * *`;
 }
 
 /** Normalizes the forms Vercel accepts for the same schedule (`*\/1` = `*`, leading zeros). */
@@ -40,7 +52,9 @@ export function checkCronRegistry(schedule, vercel, { routeExists = () => true }
   const vps = new Map();
   for (const j of schedule.jobs ?? []) {
     if (vps.has(j.path)) problems.push(`schedule.json lists ${j.path} twice`);
-    vps.set(j.path, normalizeCron(jobToCron(j)));
+    const cron = jobToCron(j);
+    if (cron == null) problems.push(`${j.path}: everyMinutes ${j.everyMinutes} has no cron expression (use a divisor of 60, or whole hours dividing 24)`);
+    vps.set(j.path, cron == null ? null : normalizeCron(cron));
   }
   const cloud = new Map();
   for (const c of vercel.crons ?? []) {
@@ -49,7 +63,7 @@ export function checkCronRegistry(schedule, vercel, { routeExists = () => true }
   }
   for (const [p, cron] of vps) {
     if (!cloud.has(p)) problems.push(`${p} is in deploy/cron/schedule.json but not in apps/web/vercel.json`);
-    else if (cloud.get(p) !== cron && !EXCEPTIONS[p]) problems.push(`${p}: schedule.json runs "${cron}", vercel.json "${cloud.get(p)}"`);
+    else if (cron != null && cloud.get(p) !== cron && !EXCEPTIONS[p]) problems.push(`${p}: schedule.json runs "${cron}", vercel.json "${cloud.get(p)}"`);
   }
   for (const p of cloud.keys()) if (!vps.has(p)) problems.push(`${p} is in apps/web/vercel.json but not in deploy/cron/schedule.json`);
   for (const p of new Set([...vps.keys(), ...cloud.keys()])) {
