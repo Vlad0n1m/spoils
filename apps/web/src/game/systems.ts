@@ -112,7 +112,10 @@ export interface GameSystem {
   dispose(): void;
 }
 
-/** Commands the renderer forwards to systems (GameSystem.command). */
-export type SystemCommand = "toggleMap";
+/**
+ * Commands the renderer forwards to systems (GameSystem.command). `interact` goes to the systems first
+ * (a hex gate starts its channel with C2S.GATE, gates-system.ts); unhandled, it is the usual C2S.INTERACT.
+ */
+export type SystemCommand = "toggleMap" | "interact";
 
 export type SystemFactory = () => GameSystem;

@@ -86,8 +86,8 @@ export const CHECKED: readonly string[] = [
  * book (or keeps it here with a reason). Not rules: model / product names, keyboard keys, versions.
  */
 export const ALLOW: Readonly<Record<string, readonly string[]>> = {
-  // Baseline 14.10 (before the book). WP-9: the roll cooldown from the movement rules; "G or 5" is a key binding.
-  "src/components/hud.tsx": ["Space — dodge roll (5 s cooldown)", "Hand grenade: throw with G or 5 toward the cursor ("],
+  // "G or 5" is a key binding (WP-9 moved the roll cooldown to ROLL.COOLDOWN_TICKS × INPUT_DT_MS).
+  "src/components/hud.tsx": ["Hand grenade: throw with G or 5 toward the cursor ("],
   // Baseline 14.10. WP-12 moves these to GUILD / BASE (hold, rejoin, invite TTL, tag hold).
   "src/components/menu/panels/guild-panel.tsx": [
     "The name and tag are held for you for 15 minutes while you pay.",

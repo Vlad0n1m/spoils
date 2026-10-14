@@ -17,7 +17,9 @@ import {
   BOSSES,
   MATCH,
   PLAYER,
+  TILE,
   WORLD,
+  wipeWarnLabels,
   POCKET_SLOTS,
   BACKPACK_SLOTS,
   RARITY_NAMES,
@@ -65,7 +67,7 @@ import {
 import { hudQuest } from "./tutorial";
 import { containerTitle, fmtClock } from "../lib/items-ui";
 import type { ExtractStatus } from "./entities";
-import type { HudBoss, HudExtract, HudSelf, HudSlot, HudSnapshot, KillFeedEntry, WipeWarn } from "./types";
+import type { HexWipe, HudBoss, HudExtract, HudSelf, HudSlot, HudSnapshot, KillFeedEntry, WipeWarn } from "./types";
 import { bodyTitle, type KillTally } from "./npc-labels";
 import type { KnownEmpty } from "./known-empty";
 
@@ -110,6 +112,22 @@ export function wipeWarnAt(leftMs: number): WipeWarn {
     if (leftMs <= t && leftMs > t - WIPE_WARN_SHOW_MS) return (t / 1000) as WipeWarn;
   }
   return 0;
+}
+
+/**
+ * Hex tile wipe view (HW §12.4) at `leftMs` on the room clock: wipeWarnLabels of the rules book for the
+ * texts; warn10 / warn5 toast for WIPE_WARN_SHOW_MS after their threshold, warn3 / warn1 banners stay,
+ * the edge pulses from warn1, the last seconds count down.
+ */
+export function hexWipeView(leftMs: number): HexWipe {
+  const { state, pill, message } = wipeWarnLabels(leftMs);
+  const tone: HexWipe["tone"] = state === "calm" ? "calm" : state === "warn10" || state === "warn5" ? "amber" : "red";
+  let banner = message;
+  if (state === "warn10" || state === "warn5") {
+    const at = TILE.WARN_AT_S[state === "warn10" ? 0 : 1]! * 1000;
+    if (leftMs <= at - WIPE_WARN_SHOW_MS) banner = null;
+  }
+  return { state, pill, tone, banner, edgePulse: state === "warn1" || state === "final", final: state === "final" ? Math.ceil(leftMs / 1000) : null };
 }
 
 /** "Wipe in 10:00 — head for an extract". */
@@ -501,12 +519,15 @@ export function buildHud({
   const durationMs = state.durationMs || MATCH.DURATION_MS;
   // World maps only (entryCloseMs > 0): legacy roster matches have no wipe.
   const world = state.entryCloseMs > 0;
+  // Hex tiles (WP-9): the tile's own warnings (TILE.WARN_AT_S) instead of the Steppe's.
+  const hex = typeof state.mapId === "string" && state.mapId.startsWith("hex/");
   return {
     phase,
     clockMs,
     durationMs,
     extractOpenAtMs: armAt || (Number.isFinite(extractOpenAtMs) ? extractOpenAtMs : MATCH.EXTRACT_OPEN_AT_MS),
-    wipeWarn: world && phase !== "ended" ? wipeWarnAt(durationMs - clockMs) : 0,
+    wipeWarn: world && !hex && phase !== "ended" ? wipeWarnAt(durationMs - clockMs) : 0,
+    hexWipe: hex && phase !== "ended" ? hexWipeView(durationMs - clockMs) : null,
     boss: hudBoss(state),
     enteredAtMs: priv?.enteredAt ?? 0,
     self,
