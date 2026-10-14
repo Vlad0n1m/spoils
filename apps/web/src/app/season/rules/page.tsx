@@ -90,7 +90,7 @@ const SOURCES: Line[] = [
   {
     rule: "P-4",
     what: "Points per unit",
-    value: `${UNITS.map((u) => `${u.resources.join(", ")}: weight ${u.w} → ${u.points} points a unit`).join(" · ")}. A unit's weight is its BP, the same on every tier; a full load (Load ${LOAD.MAX}) is ${fullLoadText()} points, before the uncontested ×${R.UNCONTESTED_MULT}`,
+    value: `by the resource's weight w: ${UNITS.map((u) => `${u.resources.join(", ")} (w ${u.w}) ${u.points}`).join(" · ")}. w is a unit's BP, the same on every tier; a full load (Load ${LOAD.MAX}) is ${fullLoadText()} points, before the uncontested ×${R.UNCONTESTED_MULT}`,
   },
   { rule: "P-5", what: "Trophies", value: `${pct(R.TROPHY_SHARE)} of the donation points of a rival's resource, at most ${R.TROPHY_DAILY_MAX} per guild a day` },
   {

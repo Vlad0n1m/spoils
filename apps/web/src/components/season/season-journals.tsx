@@ -48,41 +48,39 @@ function WeekTotals({ guilds }: { guilds: DigestDto["weeks"][number]["guilds"] }
     <details className="mt-1.5">
       <summary className="cursor-pointer text-xs font-bold text-sky-300">Totals by guild ({guilds.length.toLocaleString("en-US")})</summary>
       <p className="mt-1 text-[11px] text-white/55">Journal points of the week before the weekly knee: counted, voided and under review.</p>
-      <table className="mt-1 w-full text-xs">
-        <thead>
-          <tr className="text-left text-[11px] uppercase tracking-wider text-white/55">
-            <th className="py-0.5 font-bold">Guild</th>
-            <th className="py-0.5 text-right font-bold">Counted</th>
-            <th className="py-0.5 text-right font-bold">Voided</th>
-            <th className="py-0.5 text-right font-bold">Review</th>
-          </tr>
-        </thead>
-        <tbody>
-          {shown.map((g) => {
-            const sources = sourceLines(g.bySource);
-            return (
-              <tr key={g.guildId ?? "none"} className="border-t border-white/10 align-top">
-                <td className="py-1 pr-2">
-                  {g.guildId === null ? (
-                    <span className="text-white/70">No guild</span>
-                  ) : g.tag ? (
-                    <span className="flex flex-wrap items-center gap-1">
-                      <GuildTag tag={g.tag} look={g.look} className="text-[10px]" />
-                      <span className="text-white/80">{g.name}</span>
-                    </span>
-                  ) : (
-                    <code className="font-mono text-white/60">{g.guildId.slice(0, 8)}…</code>
-                  )}
-                  {sources.length > 0 && <span className="block text-[11px] text-white/50">{sources.map((x) => `${x.label} ${pts(x.points)}`).join(" · ")}</span>}
-                </td>
-                <td className="py-1 text-right tabular-nums text-white">{pts(g.counted)}</td>
-                <td className="py-1 text-right tabular-nums text-rose-200">{g.voided > 0 ? `−${pts(g.voided)}` : "—"}</td>
-                <td className="py-1 text-right tabular-nums text-amber-200">{g.held > 0 ? pts(g.held) : "—"}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <p className="mt-1.5 flex justify-between gap-3 text-[11px] font-bold uppercase tracking-wider text-white/55">
+        <span>Guild</span>
+        <span>Counted</span>
+      </p>
+      <ul className="mt-1 flex flex-col text-xs">
+        {shown.map((g) => {
+          const sources = sourceLines(g.bySource);
+          return (
+            <li key={g.guildId ?? "none"} className="flex flex-col gap-1.5 border-t border-white/10 py-1.5">
+              <span className="flex items-center justify-between gap-3">
+                {g.guildId === null ? (
+                  <span className="text-white/70">No guild</span>
+                ) : g.tag ? (
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <GuildTag tag={g.tag} look={g.look} className="text-[10px]" />
+                    <span className="truncate text-white/85">{g.name}</span>
+                  </span>
+                ) : (
+                  <code className="font-mono text-white/60">{g.guildId.slice(0, 8)}…</code>
+                )}
+                <span className="shrink-0 tabular-nums text-white">{pts(g.counted)}</span>
+              </span>
+              {sources.length > 0 && <span className="text-[11px] leading-snug text-white/55">{sources.map((x) => `${x.label} ${pts(x.points)}`).join(" · ")}</span>}
+              {(g.voided > 0 || g.held > 0) && (
+                <span className="flex flex-wrap gap-x-3 text-[11px]">
+                  {g.voided > 0 && <span className="text-rose-200">Voided −{pts(g.voided)}</span>}
+                  {g.held > 0 && <span className="text-amber-200">Under review {pts(g.held)}</span>}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
       {more > 0 && (
         <p className="mt-1 text-[11px] text-white/55">
           And {more.toLocaleString("en-US")} more —{" "}
