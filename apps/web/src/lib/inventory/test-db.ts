@@ -91,10 +91,10 @@ export async function closeTestDb(pool: Pool): Promise<void> {
 export async function resetDb(db: Db): Promise<void> {
   await db.execute(sql`truncate table
     users, items, item_events, stash_stacks, loadouts, loadout_drafts, raids, raid_exits, raid_entries, pvp_kills,
-    credit_ledger, dog_tag_payouts, economy_params, economy_daily, listings, trades, money_ledger,
-    match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples,
     seasons, season_rules_changelog, season_week_digests, season_user_weeks, season_claims, season_rosters, season_results,
-    season_board_daily, season_point_marks
+    season_board_daily, season_point_marks,
+    credit_ledger, dog_tag_payouts, economy_params, economy_daily, listings, trades, money_ledger,
+    match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples
     restart identity cascade`);
   // WP-11: the seasons a test wrote are gone — drop the process cache of lib/season/config.ts too.
   resetSeasonCache();

@@ -34,6 +34,7 @@ export const HOUSE_ACCOUNT = "house";
 const inList = (xs: readonly string[]) => sql.join(xs.map((x) => sql`${x}`), sql`, `);
 
 export const CHECKS: readonly CheckDef[] = [
+  ...SEASON_CHECKS, // WP-11 (GS §8.10)
   {
     key: "item_placement",
     title: "Каждая вещь ровно в одном месте: колонки совпадают с состоянием",
@@ -252,7 +253,6 @@ export const CHECKS: readonly CheckDef[] = [
   // --- WP-13 --- integrity (lib/admin/invariants/*.ts)
   linksCheck,
   staffCheck,
-  ...SEASON_CHECKS, // WP-11 (GS §8.10)
 ];
 
 export interface InvariantRun {
