@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   PARTY,
   PROTOCOL_V,
+  worldMetaFile,
   SERVER_RESTARTED_LABEL,
   SEAT,
   TILE,
@@ -428,6 +429,12 @@ export interface HexJoinBody {
   tile?: string;
   /** The client's PROTOCOL_V; anything else is `update_required` (the ticket is not spent). */
   protocolV?: number;
+  /**
+   * The client's world digest of the server's layout (worldMetaFile(layout).worldDigest), when it sends one: another
+   * digest is `update_required` before anything is locked (HW §12.2). PROTOCOL_WORLD_DIGESTS already ties the
+   * digests to PROTOCOL_V; this catches a shell built from a tree that broke that rule.
+   */
+  worldDigest?: string;
   entries?: LoadoutEntry[];
   dropId?: string;
   rejoinOnly?: boolean;
@@ -524,10 +531,13 @@ export function pickLobbyTile(
 
 /**
  * POST /api/world/join in the hex world (HW §5.3, §7.4, §8.3, §8.6, §15). In order:
- * 1. anon → 401; a client of another PROTOCOL_V → 426 `update_required` (nothing locked).
+ * 1. anon → 401; a client of another PROTOCOL_V → 426 `update_required` (nothing locked). PROTOCOL_V pins the
+ *    world digests (PROTOCOL_WORLD_DIGESTS, HW §12.2), so the right version has the right maps; a body
+ *    `worldDigest` other than the chosen server's layout digest is 426 too (step 4, still nothing locked).
  * 2. Lazy void, then an active entry on a running tile room before its wipe → a rejoin ticket for that
  *    room (`rejoin: true`); any other active entry → 409 `in_raid`. `rejoinOnly` stops here (`not_on_map`).
- * 3. Maintenance `closing` / `deploying` → 503 `maintenance` (admins pass: the smoke test, plan §5 p. 112).
+ * 3. Maintenance `closing` / `deploying` → 503 `maintenance` (admins pass: the smoke test, plan §5 p. 112 — on an
+ *    open server, whose `maintenance` status in the list then counts as open).
  * 4. The server: a party member's is the leader's (the party is always on one server, HW §7.7); else the
  *    body's, the user's pick, the recommended one. It must be open and below SERVER.CAPACITY; the join
  *    makes it the user's pick.
@@ -589,9 +599,11 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
   if (body.rejoinOnly) return fail(409, "not_on_map", (await serverRestartOf(db, c.userId)) ? SERVER_RESTARTED_LABEL : "Your raider is no longer on the map.");
 
   const phase = maintenancePhaseAt(await readMaintenance(db), now);
+  let smoke = false;
   if (phase === "closing" || phase === "deploying") {
     const admin = c.kind === "user" ? await db.execute(sql`select 1 from users where id = ${c.userId} and role = 'admin'`) : { rows: [] };
     if (admin.rows.length === 0) return fail(503, "maintenance", "Maintenance — the world reopens soon.");
+    smoke = true;
   }
 
   // 4. the server
@@ -607,15 +619,20 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
     recommendServer(servers, c.kind === "user" ? await guildHomeServer(db, c.userId) : null, { guildmates: {}, friends: {} });
   const server = servers.find((s) => s.id === serverId);
   if (!server) return fail(404, "no_server", "Pick a server first.");
-  if (server.status === "starting" || server.status === "draining" || server.status === "maintenance") {
+  const row = await worldServer(db, server.id);
+  if (!row) return fail(404, "no_server", "Pick a server first.");
+  // An admin's smoke test in the window (plan §5 p. 112): the picker's `maintenance` hides the server's own status.
+  const status = server.status === "maintenance" && smoke ? (row.status === "open" ? "open" : "starting") : server.status;
+  if (status === "starting" || status === "draining" || status === "maintenance") {
     return fail(409, "server_closed", "That server is not taking new raiders.");
   }
-  if (server.status === "full") {
+  if (status === "full") {
     const other = servers.find((s) => s.status === "open" && s.id !== server.id);
     return fail(409, "server_full", serverPickErrorLabel("server_full", other?.name ?? server.name));
   }
-  const row = await worldServer(db, server.id);
-  if (!row) return fail(404, "no_server", "Pick a server first.");
+  if (body.worldDigest !== undefined && body.worldDigest !== worldMetaFile(row.layoutId)?.worldDigest) {
+    return fail(426, "update_required", "Update required");
+  }
   if (c.kind === "user" && picked !== server.id) await db.execute(sql`update users set world_server = ${server.id} where id = ${c.userId}`);
 
   // 5. party

@@ -9,16 +9,16 @@
  *
  * The world minute (`worldMinute`, cron world-event-plan) writes one world_fill_samples row per server
  * (open tiles' seat fill for the rush raise, active, load), runs the rush raise, opens a new server
- * (status `starting`: its hosts are started by the operator, OPERATIONS.md) when every open server is on
- * L3 with active_fill ≥ NEW_AT_FILL for NEW_HOLD_MS, puts a server (not the first) under DRAIN_FILL for
- * DRAIN_HOLD_MS into `draining`, and expires claims and old heartbeats.
+ * (status `starting`: its hosts are started by the operator, OPERATIONS.md) when every open server has
+ * active_fill ≥ NEW_AT_FILL for NEW_HOLD_MS (Vlad; the open level plays no part — plan §5 p. 158), puts a
+ * server (not the first) under DRAIN_FILL for DRAIN_HOLD_MS into `draining`, and expires claims and old
+ * heartbeats.
  */
 import { sql } from "drizzle-orm";
 import {
   OPEN_LEVEL,
   SERVER,
   hexLayout,
-  openLevelAt,
   openSeatCap,
   openSeatFill,
   openTiles,
@@ -260,7 +260,7 @@ export async function worldMinute(db: Db, now: number): Promise<WorldMinuteResul
   const at = Math.floor(now / MINUTE) * MINUTE;
   const out: WorldMinuteResult = { samples: 0, raised: [], opened: null, draining: [], claimsExpired: 0 };
   const servers = (await worldServers(db)).filter((s) => s.status !== "closed");
-  const fills: Array<{ s: WorldServerRow; active: number; level: number }> = [];
+  const fills: Array<{ s: WorldServerRow; active: number }> = [];
   for (const s of servers) {
     const l = await serverLoad(db, s, now);
     const src = await levelSource(db, s.id);
@@ -273,11 +273,14 @@ export async function worldMinute(db: Db, now: number): Promise<WorldMinuteResul
     out.samples += ins.rowCount ?? 0;
     const r = await rushCheck(db, s.id, now);
     if (r.to > r.from) out.raised.push(s.id);
-    fills.push({ s, active: l.active, level: openLevelAt(await levelSource(db, s.id), now) });
+    fills.push({ s, active: l.active });
   }
-  // A new server: every open server on L3 with active_fill ≥ NEW_AT_FILL for NEW_HOLD_MS (Vlad), one at a time.
+  // A new server: every open server with active_fill ≥ NEW_AT_FILL for NEW_HOLD_MS (Vlad: "a new server only when
+  // all are ≥ 90 % full"; the picker footer says the same), one at a time. The open level is not a condition
+  // (plan §5 p. 158): at 90 % active a server is past L2's seats and rushing to L3 anyway, and waiting for the
+  // raise and its tiles' wipes would only hold `server_full` longer.
   const open = fills.filter((f) => f.s.status === "open");
-  if (open.length > 0 && !servers.some((s) => s.status === "starting") && open.every((f) => f.level === OPEN_LEVEL.LEVELS.length - 1)) {
+  if (open.length > 0 && !servers.some((s) => s.status === "starting")) {
     let all = true;
     for (const f of open) {
       if (!(await heldFor(db, f.s.id, now, SERVER.NEW_HOLD_MS, (x) => x.active >= SERVER.NEW_AT_FILL * SERVER.CAPACITY))) {

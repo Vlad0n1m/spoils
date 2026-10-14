@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: Request) {
   const body = (await readJson(req)) as
-    | { entries?: unknown; dropId?: unknown; rejoinOnly?: unknown; server?: unknown; tile?: unknown; protocolV?: unknown }
+    | { entries?: unknown; dropId?: unknown; rejoinOnly?: unknown; server?: unknown; tile?: unknown; protocolV?: unknown; worldDigest?: unknown }
     | null;
   let entries;
   if (body?.entries !== undefined) {
@@ -30,12 +30,13 @@ export async function POST(req: Request) {
   }
   const dropId = typeof body?.dropId === "string" && UUID_RE.test(body.dropId) ? body.dropId : undefined;
   const c = await caller();
-  // Hex world (WP-7, HW §8.3): `{ server, tile | "auto", protocolV }` once the `world_hex` flag is on.
+  // Hex world (WP-7, HW §8.3, §12.2): `{ server, tile | "auto", protocolV, worldDigest? }` once the `world_hex` flag is on.
   const r = (await hexEnabled(db))
     ? await hexJoin(db, c, {
         server: typeof body?.server === "string" && /^[a-z0-9]{1,16}$/.test(body.server) ? body.server : undefined,
         tile: typeof body?.tile === "string" && /^(auto|-?\d{1,2},-?\d{1,2})$/.test(body.tile) ? body.tile : undefined,
         protocolV: typeof body?.protocolV === "number" ? body.protocolV : undefined,
+        worldDigest: typeof body?.worldDigest === "string" ? body.worldDigest.slice(0, 16) : undefined,
         entries,
         dropId,
         rejoinOnly: body?.rejoinOnly === true,

@@ -21,6 +21,17 @@ import type { EmoteEvMsg, PingEvMsg } from "./comms.js";
  */
 export const PROTOCOL_V = 2;
 
+/**
+ * The world digests (worldMetaFile(layout).worldDigest, map/hex/world-meta.ts) the shells of each PROTOCOL_V
+ * ship — append-only (HW §12.2 "stale shell: protocolV or layout hash → Update required"). A shell with the
+ * web's PROTOCOL_V therefore has the web's maps, and the version checks (the hex join's 426, the hosts'
+ * admission, the gates) cover the map hash too. A generator or layout change moves a digest: protocol.test.ts
+ * fails until PROTOCOL_V is bumped and its row added here. Never edit an older version's row.
+ */
+export const PROTOCOL_WORLD_DIGESTS: Readonly<Record<number, Readonly<Record<string, string>>>> = Object.freeze({
+  2: Object.freeze({ s1a: "07b7bf78" }),
+});
+
 /** Colyseus room names. */
 export const ROOMS = {
   /** One room per match. Join by id with BattleJoinOptions. */

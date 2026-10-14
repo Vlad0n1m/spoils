@@ -4,7 +4,8 @@
  *     raids/enter of a tile room); home_set_at stays null, so the leader's first change is not throttled;
  *   - the leader changes it at most every BASE.HOME_SERVER.CHANGE_EVERY_DAYS days, only to a server at least
  *     SERVER_MIN_AGE_DAYS old with active_fill ≥ MIN_ACTIVE_FILL (the mean of the last day's samples), or to
- *     the only server; frozen from the roster lock (T − SEASON_RULES.ROSTER_LOCK_DAYS).
+ *     the only server (the only `open` one: a `starting` or `draining` server does not count); frozen from the
+ *     roster lock (T − SEASON_RULES.ROSTER_LOCK_DAYS).
  */
 import { sql } from "drizzle-orm";
 import { BASE, SEASON_RULES, SERVER } from "@extract/shared";
@@ -48,7 +49,10 @@ export async function setHomeServer(db: Db, userId: string, serverId: string, no
       const next = new Date(row.home_set_at).getTime() + h.CHANGE_EVERY_DAYS * DAY;
       if (now < next) return { ok: false, code: "too_soon", retryAt: next } as const;
     }
-    if (servers.rows.length > 1) {
+    // GS §5.6 "or if the server is the only one": the only server players can be on — the only `open` one. A new
+    // server still `starting` (its hosts not up) or one `draining` away does not end the exception.
+    const live = servers.rows.filter((s) => s.status === "open");
+    if (!(live.length === 1 && target.status === "open")) {
       const born = new Date(target.opened_at ?? target.created_at).getTime();
       if (now - born < h.SERVER_MIN_AGE_DAYS * DAY) return { ok: false, code: "server_young" } as const;
       if ((await dayActiveFill(tx, serverId, now)) < h.MIN_ACTIVE_FILL) return { ok: false, code: "server_quiet" } as const;

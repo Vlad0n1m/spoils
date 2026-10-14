@@ -38,7 +38,10 @@ import {
   worldMetaFile,
   SERVER_RESTARTED_LABEL,
   hexTilePlate,
+  openLevelAt,
+  worldServerName,
   type OpenLevel,
+  type WorldServerDto,
   type ShardOpenRequest,
 } from "@extract/shared";
 import { raidEntries, users } from "../../db/schema";
@@ -61,7 +64,7 @@ import { hexWorldStatus } from "./status";
 import { meWorld } from "./me";
 import { serverRestartOf } from "./restart";
 import { claimLobbySeat, seatVerdict, tileSeats } from "./seats";
-import { selectServer, serverList, worldMinute } from "./servers";
+import { nextServerId, recommendServer, selectServer, serverList, serversMe, worldMinute } from "./servers";
 import { defaultTileHosts } from "./world-state";
 
 const { db, pool } = openTestDb();
@@ -889,7 +892,7 @@ describe("open levels and the world minute", () => {
     assert.deepEqual(rows.rows.map((r) => [r.source, r.level]), [["init", 0], ["daily", 2], ["daily", 0]]);
   });
 
-  test("rush: open tiles full for RUSH_HOLD_MS raise one level; the world minute samples once a minute and opens a new server only when all are full on L3", async () => {
+  test("rush: open tiles full for RUSH_HOLD_MS raise one level; the world minute samples once a minute and opens a new server when all are full", async () => {
     await boot(NOW - 3 * DAY);
     await recordLevelChange(db, { worldId: W, at: NOW - 2 * DAY, level: 1, source: "override", reason: "test" });
     for (let t = NOW - 12 * MIN; t <= NOW; t += MIN) {
@@ -905,7 +908,7 @@ describe("open levels and the world minute", () => {
     assert.equal(m1.samples, 1);
     assert.equal(m2.samples, 0);
     assert.equal(m1.opened, null);
-    // Every server on L3 and ≥ NEW_AT_FILL active for NEW_HOLD_MS → a new server, starting.
+    // Every server ≥ NEW_AT_FILL active for NEW_HOLD_MS → a new server, starting (the level plays no part, p. 158).
     await recordLevelChange(db, { worldId: W, at: later, level: 3, source: "override", reason: "test" });
     const busy = Math.ceil(SERVER.NEW_AT_FILL * SERVER.CAPACITY);
     const at = Math.floor((later + 20 * MIN) / MIN) * MIN;
@@ -1038,5 +1041,261 @@ describe("the world map's T1 entry, the feed lines, the level by hand, the statu
     assert.equal(s.capacity, SERVER.CAPACITY);
     assert.equal(s.boss, null);
     assert.deepEqual(s.hex!.servers.map((x) => [x.id, x.status, x.players, x.level, x.rooms]), [[W, "open", 7, 0, 2]]);
+  });
+});
+
+// ---------------------------------------------------------------- servers (HW §5.1–§5.3, Vlad: new only when all ≥ 90 %)
+
+/** A world server `id` with its tiles (ensureWorld through its host's first poll), status `status`. */
+async function server(id: string, status = "open") {
+  const a = await hostAssignment(db, { host: `${id}-h1`, world: id, digest: META.worldDigest }, NOW);
+  assert.ok(a.ok);
+  await db.execute(sql`update world_servers set status = ${status} where id = ${id}`);
+}
+
+/** One world_fill_samples row a minute for `id` over [from, to] (minute-aligned), `active` sessions; upserts. */
+async function samples(id: string, active: number, from: number, to: number) {
+  await db.execute(sql`
+    insert into world_fill_samples (world_id, at, fill, held, cap, active, load)
+    select ${id}, g, 0.5, 1, 2, ${active}, ${active}
+    from generate_series(${new Date(from)}::timestamptz, ${new Date(to)}::timestamptz, interval '1 minute') g
+    on conflict (world_id, at) do update set active = excluded.active, load = excluded.load`);
+}
+
+async function statuses() {
+  const r = await db.execute<{ id: string; status: string }>(sql`select id, status from world_servers order by sort, id`);
+  return r.rows.map((x) => [x.id, x.status]);
+}
+
+/** economy_params `maintenance` as deploy/scripts/maintenance.sh writes it. */
+async function maintenance(w: { bannerFrom: number; lobbyCloseAt: number; at: number }) {
+  const v = JSON.stringify({
+    at: new Date(w.at).toISOString(), bannerFrom: new Date(w.bannerFrom).toISOString(), lobbyCloseAt: new Date(w.lobbyCloseAt).toISOString(), note: "test",
+  });
+  await db.execute(sql`insert into economy_params (key, value) values ('maintenance', ${v}::jsonb) on conflict (key) do update set value = excluded.value`);
+}
+
+describe("servers: a new one, draining, the picker (HW §5.1–§5.3)", () => {
+  const at0 = Math.floor(NOW / MIN) * MIN;
+  const at = at0 + 10_000;
+  const busy = Math.ceil(SERVER.NEW_AT_FILL * SERVER.CAPACITY);
+
+  test("a new server only when every open server is ≥ NEW_AT_FILL active for NEW_HOLD_MS, on any open level; one at a time", async () => {
+    await server(W);
+    await server("eu2");
+    const from = at0 - SERVER.NEW_HOLD_MS - 2 * MIN;
+    await samples(W, busy, from, at0);
+    await samples("eu2", busy - 1, from, at0);
+    assert.equal((await worldMinute(db, at)).opened, null, "eu2 is under NEW_AT_FILL: no new server");
+    // eu2 busy only for the last five minutes: short of NEW_HOLD_MS.
+    await samples("eu2", busy, at0 - 5 * MIN, at0);
+    assert.equal((await worldMinute(db, at + 1000)).opened, null, "eu2 busy for 5 of NEW_HOLD_MS minutes");
+    // A gap in eu2's samples breaks the hold too.
+    await samples("eu2", busy, from, at0);
+    await db.execute(sql`delete from world_fill_samples where world_id = 'eu2' and at between ${new Date(at0 - 6 * MIN)} and ${new Date(at0 - 3 * MIN)}`);
+    assert.equal((await worldMinute(db, at + 2000)).opened, null, "a 4-minute hole in eu2's samples");
+    // Both busy over the hold: a new server, though both are on L0 (Vlad: the level is no condition, plan §5 p. 158).
+    await samples("eu2", busy, from, at0);
+    for (const id of [W, "eu2"]) assert.equal(openLevelAt(await levelSource(db, id), at), 0);
+    const m = await worldMinute(db, at + 3000);
+    assert.equal(m.opened, "eu3");
+    assert.deepEqual(await statuses(), [[W, "open"], ["eu2", "open"], ["eu3", "starting"]]);
+    const row = await db.execute<{ name: string; layout_id: string }>(sql`select name, layout_id from world_servers where id = 'eu3'`);
+    assert.deepEqual({ ...row.rows[0] }, { name: worldServerName("eu3"), layout_id: "s1a" });
+    // One at a time: while eu3 starts, no eu4; once open with nobody on it, eu3 is not ≥ 90 % and nothing opens.
+    assert.equal((await worldMinute(db, at + 4000)).opened, null);
+    await db.execute(sql`update world_servers set status = 'open' where id = 'eu3'`);
+    assert.equal((await worldMinute(db, at + 5000)).opened, null);
+    // A draining server is not "every open server": eu3 draining, eu1 and eu2 busy → eu4.
+    await db.execute(sql`update world_servers set status = 'draining' where id = 'eu3'`);
+    assert.equal((await worldMinute(db, at + 6000)).opened, "eu4");
+  });
+
+  test("draining: a server other than the first under DRAIN_FILL for DRAIN_HOLD_MS; the first never; a short or broken dip keeps it", async () => {
+    for (const id of [W, "eu2", "eu3", "eu4"]) await server(id);
+    const low = Math.ceil(SERVER.DRAIN_FILL * SERVER.CAPACITY) - 1;
+    const from = at0 - SERVER.DRAIN_HOLD_MS - 2 * MIN;
+    await samples(W, 0, from, at0);
+    await samples("eu2", low, from, at0);
+    await samples("eu3", low, at0 - SERVER.DRAIN_HOLD_MS + 30 * MIN, at0);
+    await samples("eu4", low, from, at0);
+    await samples("eu4", Math.ceil(SERVER.DRAIN_FILL * SERVER.CAPACITY), at0 - 3 * 60 * MIN, at0 - 3 * 60 * MIN);
+    const m = await worldMinute(db, at);
+    assert.deepEqual(m.draining, ["eu2"], "eu1 is the first; eu3 dipped for less than DRAIN_HOLD_MS; eu4 was at DRAIN_FILL once");
+    assert.deepEqual(await statuses(), [[W, "open"], ["eu2", "draining"], ["eu3", "open"], ["eu4", "open"]]);
+    const since = await db.execute<{ draining_since: Date | string }>(sql`select draining_since from world_servers where id = 'eu2'`);
+    assert.equal(new Date(since.rows[0]!.draining_since).getTime(), at);
+    // The picker shows it draining; nobody new picks or joins it.
+    const list = await serverList(db, at);
+    assert.equal(list.find((x) => x.id === "eu2")!.status, "draining");
+    const u = await user();
+    assert.deepEqual(await selectServer(db, u.userId, "eu2", at), { ok: false, status: 404, error: "no_server", message: "That server is not open." });
+    assert.equal(recommendServer(list, "eu2", { guildmates: { eu2: 5 }, friends: {} }), W, "never recommended, even as home");
+    // Already draining: the next minute does not touch it again.
+    assert.deepEqual((await worldMinute(db, at + 1000)).draining, []);
+  });
+
+  test("recommendServer: home while it has room, else under NEW_AT_FILL with the most guildmates, then friends, then the first", () => {
+    const S = (id: string, players: number, status: WorldServerDto["status"] = "open"): WorldServerDto =>
+      ({ id, name: worldServerName(id), region: "EU", players, capacity: SERVER.CAPACITY, status });
+    const none = { guildmates: {}, friends: {} };
+    const ninety = SERVER.NEW_AT_FILL * SERVER.CAPACITY;
+    assert.equal(recommendServer([S("eu1", 100), S("eu2", SERVER.CAPACITY - 1)], "eu2", none), "eu2", "home past 90 % but with room");
+    assert.equal(recommendServer([S("eu1", 100), S("eu2", SERVER.CAPACITY, "full")], "eu2", none), "eu1", "home full");
+    for (const st of ["starting", "draining", "maintenance"] as const) {
+      assert.equal(recommendServer([S("eu1", 100), S("eu2", 0, st)], "eu2", none), "eu1", `home ${st}`);
+    }
+    assert.equal(recommendServer([S("eu1", 100), S("eu2", 200), S("eu3", 300)], null, { guildmates: { eu2: 1, eu3: 3 }, friends: { eu2: 9 } }), "eu3", "guildmates first");
+    assert.equal(recommendServer([S("eu1", 100), S("eu2", 200)], null, { guildmates: { eu1: 2, eu2: 2 }, friends: { eu2: 1 } }), "eu2", "then friends");
+    assert.equal(recommendServer([S("eu1", 100), S("eu2", 200)], null, none), "eu1", "then the first");
+    assert.equal(recommendServer([S("eu1", ninety), S("eu2", 10)], null, { guildmates: { eu1: 9 }, friends: {} }), "eu2", "a server ≥ 90 % only when none is under");
+    assert.equal(recommendServer([S("eu1", ninety), S("eu2", ninety + 10)], null, { guildmates: { eu2: 1 }, friends: {} }), "eu2", "all ≥ 90 %: still one with room");
+    assert.equal(recommendServer([S("eu1", SERVER.CAPACITY, "full"), S("eu2", 0, "starting"), S("eu3", 0, "draining")], null, none), null);
+  });
+
+  test("serversMe: the pick, home, guildmates and friends by server, the recommendation; pinned by the raid, then by the party", async () => {
+    await server(W);
+    await server("eu2");
+    const me = await user();
+    const g = await guild(me.userId);
+    const mates = [await user(), await user()];
+    for (const m of mates) {
+      await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${m.userId}, ${g}, 'member')`);
+      await db.execute(sql`update users set world_server = 'eu2' where id = ${m.userId}`);
+    }
+    const friend = await user();
+    const [lo, hi] = [me.userId, friend.userId].sort();
+    await db.execute(sql`insert into friendships (user_lo, user_hi, requested_by, status) values (${lo}, ${hi}, ${me.userId}, 'accepted')`);
+    await db.execute(sql`update users set world_server = ${W} where id = ${friend.userId}`);
+    let dto = await serversMe(db, me.userId, NOW);
+    assert.deepEqual(dto, { selected: null, recommended: "eu2", guildmates: { eu2: 2 }, friends: { [W]: 1 } });
+    // The guild's home with room wins over the guildmates.
+    await db.execute(sql`update guilds set home_server_id = ${W} where id = ${g}`);
+    await db.execute(sql`update users set world_server = 'eu2' where id = ${me.userId}`);
+    dto = await serversMe(db, me.userId, NOW);
+    assert.equal(dto.home, W);
+    assert.equal(dto.recommended, W);
+    assert.equal(dto.selected, "eu2");
+    assert.equal(dto.pinned, undefined);
+    // In a party: a member is pinned to the leader's server, the leader is not.
+    const lead = await user();
+    await db.execute(sql`update users set world_server = ${W} where id = ${lead.userId}`);
+    const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${lead.userId}) returning id`);
+    await db.execute(sql`insert into party_members (user_id, party_id) values (${lead.userId}, ${p.rows[0]!.id}), (${me.userId}, ${p.rows[0]!.id})`);
+    assert.deepEqual((await serversMe(db, me.userId, NOW)).pinned, { serverId: W, reason: "party" });
+    assert.equal((await serversMe(db, lead.userId, NOW)).pinned, undefined);
+    // Gear in a raid on eu2 pins there, before the party.
+    const q = openReq(T1A, NOW, { serverId: "eu2-h1" });
+    q.tile!.worldId = "eu2";
+    assert.ok((await openTileRoom(db, q, new Date(NOW))).ok);
+    await db.insert(raidEntries).values({
+      entryId: randomUUID(), matchId: q.matchId, cycleId: q.cycleId, userId: me.userId, freeKit: true, status: "active", worldId: "eu2", tileKey: T1A,
+    });
+    assert.deepEqual((await serversMe(db, me.userId, NOW)).pinned, { serverId: "eu2", reason: "in_raid" });
+  });
+
+  test("nextServerId: the next number after the region's highest", () => {
+    assert.equal(nextServerId([]), "eu1");
+    assert.equal(nextServerId(["eu1"]), "eu2");
+    assert.equal(nextServerId(["eu1", "eu3"]), "eu4", "a gap is never refilled");
+    assert.equal(nextServerId(["eu2", "us7", "eu10x", "xeu9"]), "eu3", "other regions and malformed ids do not count");
+    assert.equal(nextServerId(["eu1", "us1"], "us"), "us2");
+  });
+});
+
+describe("maintenance in the hex world (HW §15 step 4, plan §5 p. 111, 115, 137)", () => {
+  test("serverList: every server `maintenance` in closing and deploying, open before; selectServer refuses it", async () => {
+    await server(W);
+    await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW + 10 * MIN, at: NOW + 20 * MIN });
+    assert.deepEqual((await serverList(db, NOW)).map((x) => x.status), ["open"], "announced: still open");
+    assert.deepEqual((await serverList(db, NOW + 15 * MIN)).map((x) => x.status), ["maintenance"], "closing");
+    assert.deepEqual((await serverList(db, NOW + 25 * MIN)).map((x) => x.status), ["maintenance"], "deploying");
+    const u = await user();
+    assert.deepEqual(await selectServer(db, u.userId, W, NOW + 15 * MIN), { ok: false, status: 404, error: "no_server", message: "That server is not open." });
+    // A malformed row never closes the world.
+    await db.execute(sql`update economy_params set value = '{"at": "soon"}'::jsonb where key = 'maintenance'`);
+    assert.deepEqual((await serverList(db, NOW + 15 * MIN)).map((x) => x.status), ["open"]);
+  });
+
+  test("hexJoin: 503 `maintenance` to players in closing and deploying; an admin passes (the smoke test)", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await beat(req.matchId, T1A, req.cycleId);
+    const p = await user();
+    for (const w of [
+      { bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 5 * MIN, at: NOW + 20 * MIN },
+      { bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 20 * MIN, at: NOW - 10 * MIN },
+    ]) {
+      await maintenance(w);
+      const r = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
+      assert.ok(!r.ok && r.status === 503 && r.body.error === "maintenance", JSON.stringify(r));
+      const claims = await db.execute<{ n: number }>(sql`select count(*)::int as n from seat_claims where user_id = ${p.userId}`);
+      assert.equal(claims.rows[0]!.n, 0, "nothing claimed");
+    }
+    const admin = await user();
+    await db.execute(sql`update users set role = 'admin' where id = ${admin.userId}`);
+    const a = await hexJoin(db, admin, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(a.ok, JSON.stringify(!a.ok && a.body));
+    // Announced only: players join.
+    await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW + 10 * MIN, at: NOW + 20 * MIN });
+    const ok = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(ok.ok, JSON.stringify(!ok.ok && ok.body));
+  });
+
+  test("assignment: a cycle whose prewarm falls in `closing` does not open; in `deploying` it opens again", async () => {
+    const t = L.byKey.get(T1A)!;
+    const cur = tileCycleNow(t.phase, NOW);
+    const next = tileCycleOf(t.phase, cur.cycle + 1);
+    assert.ok(cur.prewarmAt < next.prewarmAt - 2000);
+    const cyclesOf = async () => (await boot()).tiles.find((x) => x.key === T1A)!.cycles.map((c) => c.open);
+    assert.deepEqual(await cyclesOf(), [true, true]);
+    // closing from just before the next prewarm until after it: the running cycle stays, the next one is not opened.
+    await maintenance({ bannerFrom: next.prewarmAt - 2000, lobbyCloseAt: next.prewarmAt - 1000, at: next.prewarmAt + 60_000 });
+    assert.deepEqual(await cyclesOf(), [true, false]);
+    // deploying by the next prewarm: tiles open again.
+    await maintenance({ bannerFrom: next.prewarmAt - 3000, lobbyCloseAt: next.prewarmAt - 2000, at: next.prewarmAt - 1000 });
+    assert.deepEqual(await cyclesOf(), [true, true]);
+    // closing at the running cycle's prewarm: that one is not open either.
+    await maintenance({ bannerFrom: cur.prewarmAt - 2000, lobbyCloseAt: cur.prewarmAt - 1000, at: next.prewarmAt + 60_000 });
+    assert.deepEqual(await cyclesOf(), [false, false]);
+    assert.equal((await boot()).maintenance, "closing");
+  });
+});
+
+describe("stale shell and the only server (HW §12.2, GS §5.6)", () => {
+  test("hexJoin: another world digest is `update_required` before anything is locked; the server's digest joins", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await beat(req.matchId, T1A, req.cycleId);
+    const u = await user();
+    const old = await hexJoin(db, u, { server: W, protocolV: PROTOCOL_V, worldDigest: "deadbeef" }, NOW);
+    assert.ok(!old.ok && old.status === 426 && old.body.error === "update_required");
+    const claims = await db.execute<{ n: number }>(sql`select count(*)::int as n from seat_claims where user_id = ${u.userId}`);
+    assert.equal(claims.rows[0]!.n, 0);
+    const picked = await db.execute<{ world_server: string | null }>(sql`select world_server from users where id = ${u.userId}`);
+    assert.equal(picked.rows[0]!.world_server, null, "not even the pick");
+    const ok = await hexJoin(db, u, { server: W, protocolV: PROTOCOL_V, worldDigest: META.worldDigest }, NOW);
+    assert.ok(ok.ok, JSON.stringify(!ok.ok && ok.body));
+  });
+
+  test("setHomeServer: the only open server is always allowed (young, quiet); a starting or draining second server keeps the exception", async () => {
+    await server(W);
+    const endsFar = NOW + 60 * DAY;
+    const lead = await user();
+    const g = await guild(lead.userId);
+    const reset = () => db.execute(sql`update guilds set home_server_id = null, home_set_at = null where id = ${g}`);
+    assert.deepEqual(await setHomeServer(db, lead.userId, W, NOW, endsFar), { ok: true, serverId: W }, "young and quiet, but the only one");
+    await server("eu2", "starting");
+    await reset();
+    assert.deepEqual(await setHomeServer(db, lead.userId, W, NOW, endsFar), { ok: true, serverId: W }, "eu2 still starting");
+    assert.deepEqual(await setHomeServer(db, lead.userId, "eu2", NOW, endsFar), { ok: false, code: "no_server" });
+    await db.execute(sql`update world_servers set status = 'draining' where id = 'eu2'`);
+    await reset();
+    assert.deepEqual(await setHomeServer(db, lead.userId, W, NOW, endsFar), { ok: true, serverId: W }, "eu2 draining away");
+    await reset();
+    assert.deepEqual(await setHomeServer(db, lead.userId, "eu2", NOW, endsFar), { ok: false, code: "server_young" }, "a draining server is not the only one");
+    await db.execute(sql`update world_servers set status = 'open' where id = 'eu2'`);
+    await reset();
+    assert.deepEqual(await setHomeServer(db, lead.userId, W, NOW, endsFar), { ok: false, code: "server_young" }, "two open servers: the rules apply");
   });
 });
