@@ -196,6 +196,27 @@ describe("raids/open", () => {
     // Holding now: room 0 (made one) and room 60 (running): 10 more tokens, no more.
     assert.equal(late.filter((r) => r.legendaryToken !== null).length, BUDGET.LEGENDARY_PER_SERVER_DAY - 2);
   });
+
+  test("legendary tokens (review): a room voided after its legendary reached a stash keeps its token; one voided without a legendary gives it back", async () => {
+    const at = new Date("2026-10-14T10:00:00Z");
+    const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY }, (_, i) => liveRoom(at, i));
+    for (const r of reqs) assert.notEqual((await openShard(db, r, at)).legendaryToken, null);
+    const u = await makeUser(db);
+    // Room 0 minted a legendary rifle that was extracted (a mint_found row), then its server died: voided, no end report.
+    // Room 1 minted an epic only (and a legendary backpack-class gear row: not a weapon), then voided too.
+    for (const [i, def, rarity] of [[0, "rifle", 3], [1, "rifle", 2], [1, "backpack_4", 3]] as const) {
+      const id = await makeItem(db, { def, rarity, ownerId: u });
+      await db.insert(itemEvents).values({ itemId: id, toState: "in_stash", toOwner: u, matchId: reqs[i]!.matchId, reason: "mint_found", refId: randomUUID() });
+    }
+    for (const i of [0, 1]) await db.execute(sql`update raids set status = 'voided', settled_at = ${at} where match_id = ${reqs[i]!.matchId}`);
+    const t1 = new Date("2026-10-14T10:30:00Z");
+    const next = [await openShard(db, liveRoom(t1, 80), t1), await openShard(db, liveRoom(t1, 81), t1)];
+    assert.deepEqual(
+      next.map((r) => r.legendaryToken !== null),
+      [true, false],
+      "room 1's token went back (one new room gets it); room 0's legendary still counts",
+    );
+  });
 });
 
 describe("raids/enter", () => {

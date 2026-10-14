@@ -4,6 +4,7 @@ import {
   BUDGET,
   STAKE,
   STEPPE_BUDGET,
+  WEAPON_IDS,
   WORLD,
   uniqueTierScore,
   type EntryRejectReason,
@@ -46,7 +47,8 @@ export const LEGENDARY_REPORT_GRACE_MS = 15 * 60_000;
  * than LEGENDARY_REPORT_GRACE_MS ago) and, once the room ended, only when it did mint one
  * (match_results.payload.mint.legendary > 0, MatchEndReport.mint). A room that ended without a
  * legendary, a voided room and a room that never reported give their token back, so tokens keep
- * going round all day instead of the first 12 rooms after midnight taking them all. Each token mints
+ * going round all day instead of the first 12 rooms after midnight taking them all — unless a legendary of that room
+ * already reached a stash (a room voided after the extract has no end report; review fix). Each token mints
  * at most BUDGET.LEGENDARY_PER_T4_ROOM (1). The count is per world server (`raids.server_id`, the game
  * server's GAME_SERVER_ID: the Steppe has one; a second deployment is a second world with its own day).
  * Concurrent opens of one server serialize on its day's advisory lock (a 13th live token never goes
@@ -64,6 +66,10 @@ async function issueLegendaryToken(tx: Tx, now: Date, serverId: string): Promise
       and (
         (r.status = 'running' and mr.match_id is null and r.ends_at > ${new Date(now.getTime() - LEGENDARY_REPORT_GRACE_MS)})
         or coalesce((mr.payload->'mint'->>'legendary')::int, 0) > 0
+        or exists (
+          select 1 from item_events e join items i on i.id = e.item_id
+          where e.match_id = r.match_id and e.reason in ('mint_found', 'guest_carry') and i.rarity >= 3
+            and i.def_id in (${sql.join(WEAPON_IDS.map((w) => sql`${w}`), sql`, `)}))
       )`);
   return Number(r.rows[0]?.n ?? 0) < BUDGET.LEGENDARY_PER_SERVER_DAY ? randomUUID() : null;
 }
