@@ -1,7 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { VisitBeacon } from "@/components/analytics/visit-beacon";
-import { MaintenanceBanner } from "@/components/maintenance-banner";
 import { MainMenu } from "@/components/menu/main-menu";
 import { BRAND } from "@/lib/brand";
 import { parseLobbyPanel } from "@/lib/lobby/panels";
@@ -24,8 +23,6 @@ export default async function PlayPage({ searchParams }: { searchParams: Promise
   return (
     <Suspense fallback={<div className="h-[100dvh] bg-[#090b08]" aria-busy="true" />}>
       <MainMenu initialPanel={initialPanel} />
-      {/* Maintenance window of a breaking release (HW §15): the T−24 h notice, then "drops closed". */}
-      <MaintenanceBanner />
       {/* First touch of a visitor who came straight to /play (utm links, the apps): no funnel step. */}
       <VisitBeacon />
     </Suspense>

@@ -7,12 +7,16 @@
 #   maintenance.sh schedule <at> [--short-notice] [--note <text>]
 #                                                  store the window: economy_params key `maintenance`
 #                                                  = {"at","bannerFrom","lobbyCloseAt","note"} + an
-#                                                  admin_audit row. The web reads it
-#                                                  (apps/web/src/lib/maintenance/window.ts): banner from
-#                                                  bannerFrom, lobby closed from lobbyCloseAt (rejoins and
-#                                                  admins only) until `cancel`
+#                                                  admin_audit row. The web's reader (GET /api/maintenance,
+#                                                  lib/maintenance/window.ts — branch wp-17-maintenance-web
+#                                                  on main, HEX_WORLD_PLAN §5 п. 77) shows the banner from
+#                                                  bannerFrom and closes the lobby from lobbyCloseAt
+#                                                  (rejoins and admins only) until `cancel`. schedule and
+#                                                  status probe that reader and warn when the running web
+#                                                  has none: then nothing reads the window
 #   maintenance.sh cancel                          remove the window (+ admin_audit row): the lobby opens
-#   maintenance.sh status                          the window, players and hops in the world, rooms per host
+#   maintenance.sh status                          the window, the web reader, players and hops in the
+#                                                  world, rooms per host
 #   maintenance.sh wait-empty [--timeout-min N]    until no player is in a raid, no hop is in flight and
 #                                                  no blue/green host runs a room (default 60)
 #   maintenance.sh stop-hosts                      every game host down — only with a window and an empty
@@ -23,7 +27,9 @@
 # Order (plan §3 phase B): schedule ≥ 24 h ahead → migrate.sh with the release's migrations BEFORE
 # lobbyCloseAt (a failure surfaces before the window) → wait-empty after lobbyCloseAt → stop-hosts →
 # bluegreen.sh web → bluegreen.sh up <the other colour> → smoke as admin → iDos shell switch → cancel.
-# <at> is ISO 8601 UTC (2026-11-02T03:00:00Z). Env: DATABASE_URL (optional, lib.sh).
+# <at> is ISO 8601 UTC (2026-11-02T03:00:00Z). Env: DATABASE_URL (optional, lib.sh);
+# MAINTENANCE_READER_URL (default http://127.0.0.1:3000/api/maintenance, the web container on the VPS;
+# "-" skips the probe).
 set -euo pipefail
 SCRIPT_NAME=maintenance
 # shellcheck source=lib.sh
@@ -31,6 +37,43 @@ SCRIPT_NAME=maintenance
 
 POLL_S="${POLL_S:-30}"
 KEY=maintenance
+READER_URL="${MAINTENANCE_READER_URL:-http://127.0.0.1:3000/api/maintenance}"
+
+# reader_state: does the running web read the window? "ok (phase …)", "MISSING …" (the web answers 404:
+# a build without lib/maintenance — nobody shows the banner or closes the lobby), "unreachable …" or
+# "HTTP <code>". Read-only GET, never fails the script.
+reader_state() {
+  local out code body phase
+  if [ "$READER_URL" = "-" ]; then echo "not probed (MAINTENANCE_READER_URL=-)"; return 0; fi
+  if ! out="$(curl -sS -m 5 -w '\n%{http_code}' "$READER_URL" 2>/dev/null)"; then
+    echo "unreachable ($READER_URL)"
+    return 0
+  fi
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  case "$code" in
+    200)
+      phase="$(printf '%s' "$body" | sed -n 's/.*"phase":"\([a-z]*\)".*/\1/p')"
+      echo "ok (phase ${phase:-?})"
+      ;;
+    404) echo "MISSING: $READER_URL answers 404 — the running web has no maintenance reader (branch wp-17-maintenance-web)" ;;
+    *) echo "HTTP $code from $READER_URL" ;;
+  esac
+}
+
+# warn_reader: the probe in a line; anything but ok is a loud warning (the banner and the lobby close
+# will not happen) — not a refusal: the window may be stored before the reader is deployed.
+warn_reader() {
+  local r
+  r="$(reader_state)"
+  case "$r" in
+    ok*|"not probed"*) say "web reader: $r" ;;
+    *)
+      warn "web reader: $r"
+      warn "WARNING: no banner and no lobby close until a web with GET /api/maintenance runs (HEX_WORLD_PLAN §3 phase A p. 5)"
+      ;;
+  esac
+}
 
 cmd_plan() {
   run_node deploy/scripts/maintenance-plan.mjs "$@"
@@ -63,6 +106,7 @@ select 'ops', 'maintenance.schedule', 'economy_params.maintenance', (select valu
 commit;
 SQL
   say "scheduled: economy_params.$KEY set (the web shows the banner from bannerFrom, closes the lobby at lobbyCloseAt)"
+  warn_reader
   say "next: deploy/scripts/migrate.sh with the release's migrations, well before lobbyCloseAt"
 }
 
@@ -90,6 +134,7 @@ cmd_status() {
   local w
   w="$(db_value "select value::text from economy_params where key = 'maintenance'")"
   if [ -n "$w" ]; then say "window: $w"; else say "no maintenance window"; fi
+  warn_reader
   say "players in a raid + hops in flight: $(in_world)"
   say "running rooms per host:"
   rooms_per_host | sed 's/^/  /'
@@ -141,11 +186,11 @@ cmd_stop_hosts() {
   say "every game host is down. Next: bluegreen.sh web, then bluegreen.sh up $next (the release before stays in spoils-game:${live:-steppe}$( [ -n "$live" ] && echo " and spoils-game:previous"))"
 }
 
-[ $# -ge 1 ] || { sed -n '2,26p' "$0"; exit 3; }
+[ $# -ge 1 ] || { sed -n '2,32p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
-  -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
   wait-empty|stop-hosts) load_model ;;
 esac
 case "$cmd" in

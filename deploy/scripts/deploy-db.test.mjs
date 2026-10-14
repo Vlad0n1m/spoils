@@ -1,6 +1,6 @@
 // WP-17 on a real local database: deploy/scripts/migrate.sh applies SQL with psql and refuses
 // destructive files and a schema drift; maintenance.sh stores and removes the window with an audit
-// row, and the web's reader (apps/web/src/lib/maintenance/window.ts) parses what it stored. Runs on the
+// row, and the web's reader parses what it stored (once it is on this branch, see READER). Runs on the
 // infra test database (apps/web/scripts/infra-test-db.ts: the package's own DATABASE_URL when it names
 // a local test database, else extract_test_infra) after emptying its `public` schema; without Postgres
 // it is skipped locally and fails in CI (INFRA_PG_REQUIRED=1).
@@ -9,15 +9,19 @@
 import { before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertReachable, infraTestDb, pgReachable, pgSkip, query as q, resetInfraDb } from "../../apps/web/scripts/infra-test-db.ts";
-import { maintenancePhase, parseMaintenanceWindow } from "../../apps/web/src/lib/maintenance/window.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
+// The web's reader of the window lives on main (branch wp-17-maintenance-web, HEX_WORLD_PLAN §5 п. 77):
+// app/api/world/join belongs to WP-7 on hex-world in wave 3. It reaches hex-world with the weekly main
+// merge; from then on the round trip below runs here too.
+const READER = path.join(root, "apps/web/src/lib/maintenance/window.ts");
+const reader = existsSync(READER) ? await import(READER) : null;
 
 const DB = infraTestDb();
 const URL_DB = DB.url;
@@ -26,7 +30,7 @@ const reachable = await pgReachable(DB);
 function sh(script, ...args) {
   const r = spawnSync("bash", [path.join(here, script), ...args], {
     encoding: "utf8",
-    env: { ...process.env, DATABASE_URL: URL_DB, MIGRATE_MODE: "" },
+    env: { ...process.env, DATABASE_URL: URL_DB, MIGRATE_MODE: "", MAINTENANCE_READER_URL: "-" },
     timeout: 180_000,
   });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
@@ -45,7 +49,7 @@ describe(`migrate.sh and maintenance.sh on a database (${DB.name})`, { skip: pgS
     // The schema of this checkout, as the migrate service builds a fresh database.
     const r = spawnSync(path.join(root, "apps/web/node_modules/.bin/tsx"), ["scripts/db-migrate.ts"], {
       cwd: path.join(root, "apps/web"),
-      env: { ...process.env, DATABASE_URL: URL_DB, MIGRATE_MODE: "" },
+      env: { ...process.env, DATABASE_URL: URL_DB, MIGRATE_MODE: "", MAINTENANCE_READER_URL: "-" },
       encoding: "utf8",
     });
     assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
@@ -110,14 +114,6 @@ describe(`migrate.sh and maintenance.sh on a database (${DB.name})`, { skip: pgS
       lobbyCloseAt: new Date(at.getTime() - 55 * 60_000).toISOString(),
       note: "S1 launch: hex world",
     });
-    // The web's reader understands what the script stored (the economy_params.maintenance contract).
-    const w = parseMaintenanceWindow(row.rows[0].value);
-    assert.ok(w, "parseMaintenanceWindow accepts the stored value");
-    assert.equal(w.at, at.getTime());
-    assert.equal(maintenancePhase(w, at.getTime() - 86_400_000 - 1), "none");
-    assert.equal(maintenancePhase(w, at.getTime() - 86_400_000), "announced");
-    assert.equal(maintenancePhase(w, at.getTime() - 55 * 60_000), "closing");
-    assert.equal(maintenancePhase(w, at.getTime()), "deploying");
     const st = sh("maintenance.sh", "status");
     assert.equal(st.code, 0, st.out);
     assert.match(st.out, /players in a raid \+ hops in flight: 0/);
@@ -130,4 +126,24 @@ describe(`migrate.sh and maintenance.sh on a database (${DB.name})`, { skip: pgS
       { action: "maintenance.cancel", note: null, no_old: false, no_new: true },
     ]);
   });
+
+  test(
+    "the web's reader understands what schedule stored (the economy_params.maintenance contract)",
+    { skip: reader ? false : "the web reader is not on this branch yet (wp-17-maintenance-web → main → hex-world)" },
+    async () => {
+      const at = new Date(Date.now() + 2 * 86_400_000);
+      at.setUTCSeconds(0, 0);
+      const r = sh("maintenance.sh", "schedule", at.toISOString().replace(".000Z", "Z"));
+      assert.equal(r.code, 0, r.out);
+      const row = await q(URL_DB, "select value from economy_params where key = 'maintenance'");
+      const w = reader.parseMaintenanceWindow(row.rows[0].value);
+      assert.ok(w, "parseMaintenanceWindow accepts the stored value");
+      assert.equal(w.at, at.getTime());
+      assert.equal(reader.maintenancePhase(w, at.getTime() - 86_400_000 - 1), "none");
+      assert.equal(reader.maintenancePhase(w, at.getTime() - 86_400_000), "announced");
+      assert.equal(reader.maintenancePhase(w, at.getTime() - 55 * 60_000), "closing");
+      assert.equal(reader.maintenancePhase(w, at.getTime()), "deploying");
+      assert.equal(sh("maintenance.sh", "cancel").code, 0);
+    },
+  );
 });

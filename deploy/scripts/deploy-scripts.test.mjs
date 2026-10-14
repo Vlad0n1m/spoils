@@ -5,7 +5,7 @@
 //   apps/game-server/node_modules/.bin/tsx --test deploy/scripts/deploy-scripts.test.mjs
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -241,8 +241,10 @@ describe("maintenance window (HW §15)", () => {
 
 let state;
 let dir;
+let runEnv = {}; // extra env of run() for one test; setup() resets it
 const WEB_OLD = "sha256:web-old";
 function setup(s) {
+  runEnv = {};
   dir = mkdtempSync(path.join(os.tmpdir(), "spoils-fake-"));
   const bin = path.join(dir, "bin");
   mkdirSync(bin);
@@ -282,6 +284,8 @@ function run(script, ...args) {
       HEALTH_TIMEOUT_S: "4",
       POLL_S: "1",
       PROC_ROOT: path.join(dir, "proc"),
+      MAINTENANCE_READER_URL: "-",
+      ...runEnv,
     },
     timeout: 60_000,
   });
@@ -623,9 +627,54 @@ describe("the Steppe cut-over (first window) and its rollback", () => {
   });
 });
 
+/**
+ * A web stand-in in its own process (run() blocks this one with spawnSync): GET /ok answers like the
+ * maintenance reader, GET /old like a web build without it (404).
+ */
+async function fakeWeb() {
+  const child = spawn(process.execPath, [
+    "-e",
+    `const s = require("node:http").createServer((q, r) => {
+       if (q.url === "/ok") { r.writeHead(200, { "content-type": "application/json" }); r.end('{"phase":"announced","serverTime":1}'); }
+       else { r.writeHead(404); r.end("not found"); }
+     });
+     s.listen(0, "127.0.0.1", () => console.log(s.address().port));`,
+  ]);
+  const port = await new Promise((resolve, reject) => {
+    child.stdout.once("data", (d) => resolve(Number(String(d).trim())));
+    child.once("error", reject);
+  });
+  return { base: `http://127.0.0.1:${port}`, stop: () => child.kill() };
+}
+
 describe("maintenance.sh", () => {
   beforeEach(() => setup({}));
   const W = { at: "2026-11-02T03:00:00.000Z" };
+
+  test("schedule and status probe the web's reader: none running or a web without it is a loud warning, not a refusal", async () => {
+    const web = await fakeWeb();
+    try {
+      const at = new Date(Date.now() + 3 * 86_400_000);
+      at.setUTCSeconds(0, 0);
+      const iso = at.toISOString().replace(".000Z", "Z");
+      runEnv = { MAINTENANCE_READER_URL: `${web.base}/old` };
+      const old = run("maintenance.sh", "schedule", iso);
+      assert.equal(old.code, 0, old.out);
+      assert.match(old.out, /web reader: MISSING: .*answers 404/);
+      assert.match(old.out, /WARNING: no banner and no lobby close/);
+      runEnv = { MAINTENANCE_READER_URL: `${web.base}/ok` };
+      const ok = run("maintenance.sh", "status");
+      assert.equal(ok.code, 0, ok.out);
+      assert.match(ok.out, /web reader: ok \(phase announced\)/);
+      assert.doesNotMatch(ok.out, /WARNING/);
+      runEnv = { MAINTENANCE_READER_URL: "http://127.0.0.1:9/api/maintenance" };
+      const down = run("maintenance.sh", "status");
+      assert.equal(down.code, 0, down.out);
+      assert.match(down.out, /web reader: unreachable/);
+    } finally {
+      web.stop();
+    }
+  });
 
   test("stop-hosts needs a scheduled window and an empty world", () => {
     setup({ containers: { ...WEB, ...running(BLUE) } });

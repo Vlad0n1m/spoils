@@ -5,7 +5,6 @@ import "@/app/globals.css";
 import "./fonts/fonts.css";
 import { Providers } from "@/components/providers";
 import { MainMenu } from "@/components/menu/main-menu";
-import { MaintenanceBanner } from "@/components/maintenance-banner";
 import { parseLobbyPanel } from "@/lib/lobby/panels";
 
 export function mountGame(root: HTMLElement): void {
@@ -27,7 +26,6 @@ export function mountGame(root: HTMLElement): void {
       <Providers>
         <Suspense fallback={<div className="h-[100dvh] bg-[#090b08]" aria-busy="true" />}>
           <MainMenu initialPanel={initialPanel} />
-          <MaintenanceBanner />
         </Suspense>
       </Providers>
     </StrictMode>,
