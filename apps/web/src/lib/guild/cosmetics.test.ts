@@ -130,6 +130,64 @@ describe("B-7 designs: bought for SPOILS by the guild, worn in the slots the bas
     assert.equal((await db.execute(sql`select 1 from guild_designs where guild_id = ${g.id}::uuid`)).rows.length, 1);
   });
 
+  test("a disband closes the unpaid orders (the intents can no longer be paid, a print's BP go back); a design payment already under way stays on record for a refund", async () => {
+    const a = await user();
+    const o = await user();
+    const m = await user();
+    const g = await guild(a, [o, m]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    await setLevel(g.id, 4);
+    const keep = rationOilBp(4, 3, BASE.UPGRADE_KEEP_OIL_DAYS);
+    await store(g.id, { oil: keep, scrap: printBp(1) });
+    const priced = { ...PAY, usdCents: 200 };
+    const idle = await startDesignBuy(db, o.id, "gd_tag_sky", NOW, priced);
+    const underWay = await startDesignBuy(db, a.id, "gd_emb_skull", NOW, priced);
+    const print = await startPrint(db, a.id, workshopSkins().find((s) => s.workshop === 1)!.id, m.nick, NOW, { ...PAY, fee: 100 });
+    assert.ok(idle.ok && underWay.ok && print.ok);
+    if (!idle.ok || !underWay.ok || !print.ok) return;
+    assert.deepEqual(await storeOf(g.id), { oil: keep, scrap: 0 });
+    // The leader's iDos payment of the emblem has started (its backend is chosen) when the guild goes.
+    await db.execute(sql`update spoils_intents set backend = 'idos' where id = ${underWay.intent.id}::uuid`);
+    const r = await act(a, "disband", {}, NOW + 60_000);
+    assert.ok(r.ok && r.runAt === undefined, "no season points: at once");
+    const st = await db.execute<{ id: string; status: string }>(sql`
+      select id::text as id, status from spoils_intents where id in (${idle.intent.id}::uuid, ${underWay.intent.id}::uuid, ${print.intent.id}::uuid)`);
+    const statusOf = (id: string) => st.rows.find((x) => x.id === id)!.status;
+    assert.deepEqual([statusOf(idle.intent.id), statusOf(print.intent.id), statusOf(underWay.intent.id)], ["cancelled", "cancelled", "pending"]);
+    await assert.rejects(pay(o, idle.intent.id), /cancelled/, "an order of a disbanded guild can no longer be paid");
+    assert.deepEqual(await storeOf(g.id), { oil: keep, scrap: printBp(1) }, "the print's BP are back in the (archived) store");
+    // The payment under way lands: nothing to deliver to a disbanded guild — paid, not granted, the error on record.
+    assert.equal((await pay(a, underWay.intent.id)).status, "paid");
+    const it = await db.execute<{ status: string; grant_error: string | null }>(sql`select status, grant_error from spoils_intents where id = ${underWay.intent.id}::uuid`);
+    assert.deepEqual(it.rows[0], { status: "paid", grant_error: "guild_disbanded" });
+    assert.equal((await db.execute(sql`select 1 from guild_designs where guild_id = ${g.id}::uuid`)).rows.length, 0);
+  });
+
+  test("a late payment for a design the guild got through another order is not swallowed: paid, not granted, on record for a refund", async () => {
+    const a = await user();
+    const o = await user();
+    const g = await guild(a, [o]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    const priced = { ...PAY, usdCents: 200 };
+    const first = await startDesignBuy(db, o.id, "gd_tag_sky", NOW, priced);
+    assert.ok(first.ok);
+    if (!first.ok) return;
+    // The officer's iDos payment took one leg and stalled past its price and the grace: the order is dead.
+    await db.execute(sql`update spoils_intents set backend = 'idos', idos_legs = ${JSON.stringify({ "100k": { debited: 1, ok: true } })}::jsonb,
+      expires_at = ${new Date(NOW - 2 * H)} where id = ${first.intent.id}::uuid`);
+    const second = await startDesignBuy(db, a.id, "gd_tag_sky", NOW, priced);
+    assert.ok(second.ok, "the dead order no longer holds the design");
+    if (!second.ok) return;
+    assert.equal((await pay(a, second.intent.id)).status, "granted");
+    // The stalled payment completes after all.
+    assert.equal((await pay(o, first.intent.id)).status, "paid");
+    const it = await db.execute<{ status: string; grant_error: string | null }>(sql`select status, grant_error from spoils_intents where id = ${first.intent.id}::uuid`);
+    assert.deepEqual(it.rows[0], { status: "paid", grant_error: "design_owned" });
+    const owned = await db.execute<{ bought_by: string }>(sql`select bought_by::text as bought_by from guild_designs where guild_id = ${g.id}::uuid`);
+    assert.deepEqual(owned.rows.map((x) => x.bought_by), [a.id]);
+    assert.deepEqual(await logKinds(g.id), ["design"]);
+  });
+
   test("a slot opens with the base level and takes only an owned design of its kind; the look shows on the tab, the page and the list", async () => {
     const a = await user();
     const m = await user();
