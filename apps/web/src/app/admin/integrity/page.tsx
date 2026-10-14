@@ -90,6 +90,9 @@ function Evidence({ value }: { value: Record<string, unknown> }) {
   return <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-black/30 p-2 text-[0.7rem] leading-snug text-white/70">{JSON.stringify(value, null, 1)}</pre>;
 }
 
+/** Accounts listed in a flag row (a crowd flag lists up to a thousand; the evidence has the count). */
+const FLAG_USERS_SHOWN = 24;
+
 function FlagRow({ f, writer }: { f: FlagDto; writer: boolean }) {
   return (
     <li className="space-y-2 rounded-lg border border-white/10 p-3">
@@ -106,11 +109,12 @@ function FlagRow({ f, writer }: { f: FlagDto; writer: boolean }) {
         {f.userIds.length ? (
           <>
             {" "}· аккаунты:{" "}
-            {f.userIds.map((u) => (
+            {f.userIds.slice(0, FLAG_USERS_SHOWN).map((u) => (
               <a key={u} className="mr-1 underline decoration-white/30" href={`/admin/players/${u}`}>
                 {short(u)}
               </a>
             ))}
+            {f.userIds.length > FLAG_USERS_SHOWN ? <span className="text-white/45">и ещё {f.userIds.length - FLAG_USERS_SHOWN}</span> : null}
           </>
         ) : null}
         {f.guildId ? (
