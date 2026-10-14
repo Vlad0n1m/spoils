@@ -92,21 +92,22 @@ test("market (loot v2): the fee is the rules book's ITEM_SINKS.MARKET_FEE; no CR
   assert.deepEqual(Object.keys(MARKET).sort(), ["FEE_BPS", "LISTING_TTL_MS", "MAX_ACTIVE_LISTINGS", "SELL_UNLOCK_LEVEL"]);
 });
 
-test("CR cosmetics (HW §10.11): titles and kill-feed sprays, priced within CR_FLOW.COSMETIC_CR, never a store category", () => {
+test("CR cosmetics (HW §10.11): titles, kill-feed sprays and banners, priced within CR_FLOW.COSMETIC_CR, never a store category", () => {
   const list = crCosmetics();
   const [lo, hi] = CR_FLOW.COSMETIC_CR;
   const storeKinds = new Set(Object.values(COSMETICS).filter((c) => c.grant === "store").map((c) => c.kind));
   for (const c of list) {
-    assert.ok(c.kind === "title" || c.kind === "spray", `${c.id}: CR buys only titles and sprays`);
+    assert.ok(c.kind === "title" || c.kind === "spray" || c.kind === "banner", `${c.id}: CR buys only titles, sprays and banners`);
+    if (c.kind === "banner") assert.ok(c.hex && c.hex2 && c.pattern, `${c.id}: a banner has its colours and pattern`);
     assert.ok(!storeKinds.has(c.kind), `${c.id}: the store sells ${c.kind}`);
     assert.equal(c.grant, "cr");
     assert.ok(c.cr! >= lo && c.cr! <= hi, `${c.id} ${c.cr}`);
     assert.equal(cosmeticDef(c.id), c);
     if (c.kind === "spray") assert.match(c.icon ?? "", /^\/sprites\/sprays\/[a-z0-9-]+\.png$/, `${c.id}: a spray has its image`);
   }
-  assert.ok(list.some((c) => c.kind === "title") && list.some((c) => c.kind === "spray"), "both categories on sale");
-  // Sprays are owned now, worn with shell build #1: no cosmetic of another grant is a spray yet.
-  assert.ok(Object.values(COSMETICS).every((c) => c.kind !== "spray" || c.grant === "cr"));
+  assert.ok(["title", "spray", "banner"].every((k) => list.some((c) => c.kind === k)), "every category on sale");
+  // Sprays and banners are CR-only for now: no cosmetic of another grant is one.
+  assert.ok(Object.values(COSMETICS).every((c) => (c.kind !== "spray" && c.kind !== "banner") || c.grant === "cr"));
 });
 
 test("progression: xpToNext grows, levelForXp inverts it", () => {

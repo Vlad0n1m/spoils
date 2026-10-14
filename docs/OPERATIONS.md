@@ -354,13 +354,16 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 ### Лут v2 на Steppe (WP-3, миграция 033)
 Правила — `docs/HEX_WORLD.md` §10, книга — `packages/shared/src/tile-loot.ts` (`STEPPE_BUDGET`, `BUDGET`, `ITEM_SINKS`,
 `REGULATOR`, `SHOP_GUARD`), код — `apps/game-server/src/sim/mint.ts` (бюджет комнаты), `apps/web/src/lib/inventory/raids.ts`
-(находки и уничтожение), `apps/web/src/lib/economy/daily.ts` (регулятор), `apps/web/src/lib/spoils-pay/price-guard.ts`.
-Выкатка — web, затем game server; оболочка iDos не меняется (UI ремонта и CR-косметики придёт со сборкой №1; что
-видит старая оболочка — п. 6).
+(находки и уничтожение), `apps/web/src/lib/economy/daily.ts` (регулятор) и `lib/economy/changes.ts` (публичный журнал
+«Economy changes»), `apps/web/src/lib/spoils-pay/{price-guard,dbc-price,spot-price}.ts` (защита курса).
+Выкатка — web, затем game server; оболочка iDos не меняется. Ремонт, CR-косметика (титулы, спреи, баннеры ленты) и
+`backpack_4` уже в клиенте этой ветки: на spoils.gg они появятся с выкаткой web, в iDos — со сборкой №1 (что видит
+старая оболочка — п. 6).
 1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/033_loot_v2.sql`. Первая
    команда — `alter type item_origin add value 'mint'` (вне транзакции); дальше три транзакции с `lock_timeout 2s`:
-   колонки и таблицы (`items.found_*`, `mint_class`, `scored_at`, `clean`, `raids.legendary_token`,
-   `spoils_price_samples`, `economy_param_log`, источник `cr` у `pass_unlocks`, строки `mint_mult_t1..t4 = 1`), индексы,
+   колонки и таблицы (`items.found_*`, `mint_class`, `scored_at`, `clean`, `raids.legendary_token`, `users.spray`,
+   `users.kill_banner`, `spoils_price_samples`, `economy_param_log`, источник `cr` у `pass_unlocks`, строки
+   `mint_mult_t1..t4 = 1`), индексы,
    закрытие старой экономики: CR-лоты игроков → `cancelled`, вещь продавцу (`v2_market_closed`); лоты казны и все
    `lost_pool` / `treasury` → `destroyed` (`v2_pool_closed`); `onchain` → `destroyed` (`v2_devnet_closed`); находки
    ALPHA LOOT (`origin = 'alpha'`) и вещи Raider kit, купленные до 033 (по выдаче магазина: `item_events` 'grant' с
@@ -376,12 +379,17 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    расписание при старте: `docker compose restart cron`. Без 20 образцов за 30 минут интенты в долларах (магазин,
    пропуск, гильдия) не создаются («Token price is moving — try again in a few minutes»): первые покупки — через полчаса
    после старта крона. Env `SPOILS_PRICE_GUARD=0` (только имя) отключает защиту — только для dev без крона.
-   Источник цены — Jupiter (`lib/idos/token-price.ts`); чтение `sqrtPrice` пула DBC — не сделано.
+   Источник цены (HW §10.14): `sqrtPrice` пула Meteora DBC SPOILS (`getAccountInfo` через `SOLANA_MAINNET_RPC_URL`,
+   пул — `SPOILS_DBC_POOL`, по умолчанию `2cbSjd…J7J`; курс SOL/USD — Jupiter), при сбое RPC или после миграции кривой —
+   Jupiter. Тот же источник у живого спота маршрутов (магазин, пропуск, гильдия). Проверка:
+   `select source, count(*) from spoils_price_samples where at > now() - interval '1 hour' group by 1;` → почти всё `dbc`.
+   Ответ крона: `{"ok": true, "sampled": true, "usd": …, "source": "dbc"}`.
 4. Проверка: `select count(*) from items where state in ('lost_pool', 'treasury', 'onchain')` → 0; новые находки —
    `origin = 'mint'` с `found_by`, `found_tier = 2`, `found_world = 'steppe'`; легендарок (`match_results.payload->'mint'->>'legendary'`
    комнат, открытых за UTC-сутки) не больше 12 — токенов за сутки может быть больше: комната без легендарки свой
    возвращает (HW §10.17); `match_results.payload->'mint'` у закрытых комнат; инварианты `mint_conservation`, `closed_states`
-   зелёные; `select * from economy_param_log order by at desc limit 10` после первого `economy-daily`.
+   зелёные; `select * from economy_param_log order by at desc limit 10` после первого `economy-daily` — те же шаги
+   публично на `/season` и `/economy` (блок «Economy changes») и в `GET /api/economy/changes`.
 5. Удалены: торгуемый стартовый набор за SOL (`/api/stash/starter`), CR-рынок (`/api/market/*`, NPC-лоты), рынок за SOL
    (`/api/onchain/*`, `/onchain`), ящики iDos (`/api/idos/shop*`), снаряжение у торговца за CR (`/api/trader/bound`),
    засев пула (`scripts/seed-economy.ts`). Магазин SPOILS и P2P-рынок остаются.
@@ -392,6 +400,9 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    no longer sold for CR. The trader keeps ammo and meds; gear comes from raids and the Market.») вместо пустого 404.
    Код — `apps/web/src/lib/lobby/legacy-gone.ts`. Удалить заглушки вместе со сборкой №1 (новая оболочка их не зовёт).
    Проверка после деплоя: `curl -si -X POST https://spoils.gg/api/trader/bound | head -1` → `HTTP/2 410`.
+7. **`backpack_4` и сборка №1.** Game server создаёт `backpack_4` «Expedition pack» (20 слотов, только T4: зона Radar и
+   сумка Commander) лишь при env `LOOT_SHELL_BUILD=1` (только имя; по умолчанию 0 — вместо него `backpack_3` на тех же
+   бросках). Ставить 1, когда сборка №1 залита и включена: старая оболочка не знает этот предмет и слоты `b16`–`b19`.
 
 ### Social tasks («Earn SPOILS»)
 

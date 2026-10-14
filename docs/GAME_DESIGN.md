@@ -1596,9 +1596,15 @@ nice -n 10 $T $B --humans 24 --seeds 12 --out $O --tag pvp24
 # Стенд World v6: 4 карты по 45 минут (поздние входы, захват пула, босс, возрождение, уборка, сборщики жетонов)
 nice -n 10 $T $B --world --cycles 4 --users 48 --taggers 3 --enter-at 0,10,20,30 --probe-strats full,poi --out $O --tag v6
 
+# Стенд мира для захвата созданного — не меньше 12 карт (по 4 за запуск, сиды 1, 5, 9): на 4 картах доля шумит 0,36–0,67.
+# Смерть отнимает кит (повторный вход — бесплатный кит); --fresh-kit возвращает старое поведение.
+nice -n 10 $T $B --world --cycles 4 --users 36 --seed0 5 --boss commander,warden,foreman,commander --out $O --tag v2-s5
+
 # Модель на 90 дней (читает все yield-*.json из $O, стенд мира — для калибровки)
-nice -n 10 node scripts/econ/econ-sim.mjs --data $O --scenario all --days 90 --json $O/sim.json --csv $O/csv
-#   сценарии: base | lowdau | highdau | altfarm | afkbot | tagtour | cheaprisk | crash | noexpiry | all
+nice -n 10 node scripts/econ/econ-sim.mjs --data $O --scenario all --seed 7,11 --noise-floor --days 90 --json $O/sim.json --csv $O/csv
+#   сценарии: base | lowdau | highdau | altfarm | afkbot | tagtour | cheaprisk | crash | noexpiry | specmix | all
+#   итог — таблица «summary» (сценарий × сид): M/D, доля дней 7- и 28-дневного M/D в коридоре, mint_mult, доходы в час
+#   всех заходов и заходов со ставкой; стенд тоньше шапки (BENCH_MIN) — предупреждение, --strict-bench — код выхода
 #   варианты: --xp-aware [доля]   --corpse-loot 0.6   --no-expiry   --map-stock CR   --boss-mult M
 #             --set '{"STEPPE_BUDGET.PER_ARRIVAL":0.9,"WORLD.CAPACITY":32}'   (рычаги без правки кода)
 #             --pvp-source design   --free-kit-autosell 1   --no-regulator   --mint-mult M   --spender-share P
