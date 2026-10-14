@@ -10,6 +10,13 @@
  * room closing) the chunk is sealed and handed to `onChunk` (world/replay-upload.ts compresses and
  * posts it off the tick).
  *
+ * Runtime indexes are reused in tile rooms (HW §7.8: free-list, parked indexes): every placement — a
+ * fresh index or a reused one — gets its own SPAWN with the new runtime's identity, and a chunk's ROSTER
+ * lists the runtime holding each index at its start, so nothing in a replay is keyed by the raw index
+ * alone (the admin viewer reads an index's identity by time, lib/admin/replay-view.ts). A sleeping tile
+ * room (HW §5.5) records nothing: `pause` seals the open chunk and the room stops calling `tick` until it
+ * wakes; the next chunk starts with a KEY frame.
+ *
  * The recorder only reads the Match. It never throws into the tick: an error drops the chunk being
  * written (its seq is skipped, so the gap shows), the next frame starts a fresh chunk with a KEY
  * frame, and after MAX_ERRORS errors the shard stops recording (logged).
@@ -78,7 +85,11 @@ export class ReplayRecorder {
   private readonly pf: Uint8Array;
   private readonly pact: Uint8Array;
   private readonly onMap: Uint8Array;
-  private readonly spawns: ReplaySpawn[] = [];
+  /** The runtime announced on each index, and its SPAWN (the ROSTER of a chunk: who holds each index now). */
+  private readonly lives: Array<PlayerRuntime | undefined> = [];
+  private readonly spawnOf: Array<ReplaySpawn | undefined> = [];
+  /** Match.runtimePlacements at the last scan (-1: never scanned). */
+  private placementsSeen = -1;
   private readonly bossState = new Map<number, ReplayBossState>();
 
   private started = false;
@@ -90,6 +101,7 @@ export class ReplayRecorder {
   private chunkStart = 0;
   private nextFrameAt = 0;
   private entries = 0;
+  private readonly entryIds = new Set<string>();
   private lastFrameAt = -1;
   /** A human was alive on the map in a frame of the chunk being written. */
   private humansInChunk = false;
@@ -125,6 +137,19 @@ export class ReplayRecorder {
     if (this.finished || this.disabled) return;
     try {
       this.step(events);
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  /**
+   * A tile room fell asleep (HW §5.5: no replay while it sleeps): seal the chunk being written now; the
+   * room calls `tick` again when it wakes, which opens a new chunk with a KEY frame. Never throws.
+   */
+  pause(): void {
+    if (this.finished || this.disabled || !this.started || !this.open) return;
+    try {
+      this.seal(clockMs(this.m), false);
     } catch (e) {
       this.fail(e);
     }
@@ -175,7 +200,7 @@ export class ReplayRecorder {
 
   private begin(t: number): void {
     this.enc.begin(this.seq, t);
-    this.enc.roster(this.spawns);
+    this.enc.roster(this.spawnOf.filter((x): x is ReplaySpawn => x !== undefined));
     this.chunkStart = t;
     this.open = true;
     this.keyNext = true;
@@ -217,11 +242,23 @@ export class ReplayRecorder {
     }
   }
 
-  /** SPAWN for every runtime added since the last tick (indexes only grow, D16). */
+  /**
+   * SPAWN for every runtime placed since the last tick: a new index, or (tile rooms, HW §7.8) a reused
+   * one — the index then names the new runtime from `t` on, its last row is forgotten (the next row is
+   * absolute) and so is a boss state of the old one.
+   */
   private spawnNew(t: number): void {
-    const rts = this.m.allRuntimes();
-    while (this.spawns.length < rts.length) {
-      const rt = rts[this.spawns.length]!;
+    const seq = (this.m as { runtimePlacements?: number }).runtimePlacements;
+    if (seq !== undefined && seq === this.placementsSeen) return;
+    if (seq !== undefined) this.placementsSeen = seq;
+    for (const rt of this.m.allRuntimes()) {
+      const i = rt.rosterIndex;
+      if (this.lives[i] === rt) continue;
+      if (this.lives[i] !== undefined && i < this.onMap.length) {
+        this.onMap[i] = 0;
+        this.bossState.delete(i);
+      }
+      this.lives[i] = rt;
       const s: ReplaySpawn = {
         r: rt.rosterIndex,
         kind: KINDS[rt.pub.role] ?? (rt.isNpc ? "marauder" : "human"),
@@ -234,8 +271,12 @@ export class ReplayRecorder {
         entryId: rt.entryId,
         partyId: rt.partyId,
       };
-      this.spawns.push(s);
-      if (!rt.isNpc && rt.entryId) this.entries++;
+      this.spawnOf[i] = s;
+      // An entry back through a gate (its parked index, WP-8) is still one entry.
+      if (!rt.isNpc && rt.entryId && !this.entryIds.has(rt.entryId)) {
+        this.entryIds.add(rt.entryId);
+        this.entries++;
+      }
       this.enc.spawn(t, s);
     }
   }

@@ -82,6 +82,7 @@ import {
   NPC_PERCEPTION,
   NPC_SIGHT_ALERT,
   NPC_ROLE,
+  NPC_TILE,
   PLAYER,
   SOLID,
   SOUND,
@@ -324,6 +325,8 @@ export class NpcSystem {
   /** Brains are on (startBrains ran): respawned NPCs get one too. */
   private brainsOn = false;
   private nextRespawnAt = 0;
+  /** Marauders spawned this cycle (squads at creation + respawns): hex tiles stop at NPC_TILE spawnBudget. */
+  squadSpawns = 0;
 
   constructor(private readonly m: Match) {}
 
@@ -428,6 +431,7 @@ export class NpcSystem {
    * member spots, routes and NpcInfo exactly as at match start.
    */
   private spawnSquad(post: NpcPost, members: number, gen: number, add: (n: NpcSpawn) => PlayerRuntime): NpcSquad {
+    this.squadSpawns += members;
     const m = this.m;
     const seed = gen === 0 ? m.lootSeed : respawnSeed(m.lootSeed, gen);
     const cls = npcClassOfPost(post);
@@ -519,7 +523,10 @@ export class NpcSystem {
       if (rt.isNpc) aliveNpcs++;
       else humans.push(rt.pub);
     }
-    const far2 = R.MIN_HUMAN_DIST_PX * R.MIN_HUMAN_DIST_PX;
+    // A hex tile reads NPC_TILE (HW §6.5: 15 min, 3 600 px — the Steppe's numbers today).
+    const after = m.tile ? NPC_TILE.RESPAWN_MS : R.AFTER_MS;
+    const clear = m.tile ? NPC_TILE.RESPAWN_CLEAR_PX : R.MIN_HUMAN_DIST_PX;
+    const far2 = clear * clear;
     const out: NpcSquad[] = [];
     for (const sq of [...this.squads]) {
       const post = sq.post;
@@ -530,11 +537,16 @@ export class NpcSystem {
         if (rt.pub.alive) anyAlive = true;
         else wipedAt = Math.max(wipedAt, rt.pub.diedAt);
       }
-      if (anyAlive || m.clock - wipedAt < R.AFTER_MS) continue;
+      if (anyAlive || m.clock - wipedAt < after) continue;
       if (humans.some((h) => (h.x - post.x) ** 2 + (h.y - post.y) ** 2 < far2)) continue;
       const gen = sq.gen + 1;
       const size = respawnSize(respawnSeed(m.lootSeed, gen), post);
-      if (aliveNpcs + size > NPC.MAX_PER_RAID || m.allRuntimes().length + size > m.runtimeCapacity) continue;
+      if (m.tile) {
+        // Hex world (HW §6.5, NPC_TILE): alive at most npcCap − eventReserve, at most spawnBudget a cycle, and
+        // the runtime indexes humans need stay free (the free-list gives dead NPCs' indexes back).
+        const t = NPC_TILE.TIERS[m.tile.tier];
+        if (aliveNpcs + size > t.npcCap - t.eventReserve || this.squadSpawns + size > t.spawnBudget || m.runtimesLeft() - size < t.humanReserve) continue;
+      } else if (aliveNpcs + size > NPC.MAX_PER_RAID || m.allRuntimes().length + size > m.runtimeCapacity) continue;
       sq.retired = true;
       const fresh = this.spawnSquad(post, size, gen, (n) => m.addNpc(n));
       if (this.brainsOn) for (const rt of fresh.members) this.addBrain(rt);

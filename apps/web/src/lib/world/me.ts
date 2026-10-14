@@ -15,6 +15,7 @@ import {
 import type { Db } from "../inventory/db";
 import { GUEST_CARRY_WINDOW_MS, voidStaleForUser } from "../inventory/raids";
 import { worldNow } from "./clock";
+import { serverRestartOf } from "./restart";
 
 /**
  * GET /api/me/world (spec §4.9, private, no-store): the caller's world state for the lobby.
@@ -35,8 +36,8 @@ import { worldNow } from "./clock";
 export async function meWorld(db: Db, userId: string, now = worldNow()): Promise<MeWorldDto> {
   await voidStaleForUser(db, userId, new Date(now));
   const [act, last, user] = await Promise.all([
-    db.execute<{ entry_id: string; match_id: string; cycle_id: number; ends_at: Date | string | null; status: string | null; raid_cycle: number | null }>(sql`
-      select e.entry_id, e.match_id, e.cycle_id, r.ends_at, r.status, r.cycle_id as raid_cycle
+    db.execute<{ entry_id: string; match_id: string; cycle_id: number; ends_at: Date | string | null; status: string | null; raid_cycle: number | null; kind: string | null }>(sql`
+      select e.entry_id, e.match_id, e.cycle_id, r.ends_at, r.status, r.cycle_id as raid_cycle, r.kind
       from raid_entries e left join raids r on r.match_id = e.match_id
       where e.user_id = ${userId} and e.status = 'active'
       order by e.created_at desc limit 1`),
@@ -70,8 +71,14 @@ export async function meWorld(db: Db, userId: string, now = worldNow()): Promise
         entryId: a.entry_id,
         cycle: Number(a.cycle_id),
         wipeAt: a.ends_at ? new Date(a.ends_at).getTime() : 0,
-        // Overlapping maps: the entry's map may be the closing previous cycle, rejoinable until its wipe.
-        rejoinable: a.status === "running" && a.raid_cycle !== null && now < worldCycleOf(Number(a.raid_cycle)).wipeAt,
+        // Overlapping maps: the entry's map may be the closing previous cycle, rejoinable until its wipe. A hex tile
+        // room (WP-7) wipes on its tile's own phase (raids.ends_at), not on the Steppe clock its tile cycle number
+        // would give to worldCycleOf: that one is up to a whole cycle off.
+        rejoinable:
+          a.status === "running" &&
+          (a.kind === "tile"
+            ? a.ends_at !== null && now < new Date(a.ends_at).getTime()
+            : a.raid_cycle !== null && now < worldCycleOf(Number(a.raid_cycle)).wipeAt),
       }
     : null;
 
@@ -121,6 +128,11 @@ export async function meWorld(db: Db, userId: string, now = worldNow()): Promise
   ) {
     const kept = (Array.isArray(l.report.extracted) ? l.report.extracted : []).filter((it) => !!it.uid).length;
     out.guestSave = { entryId: l.entry_id, kept };
+  }
+  // Hex world (HW §5.5): the last session ended in a host crash — `Server restarted — your gear is back in your stash`.
+  if (!a) {
+    const restarted = await serverRestartOf(db, userId);
+    if (restarted) out.restarted = restarted;
   }
   return out;
 }

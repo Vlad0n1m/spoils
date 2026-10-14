@@ -34,7 +34,7 @@
 			"x": -40,
 			"y": 1400,
 			"width": 1240,
-			"height": 2620,
+			"height": 3120,
 			"color": "4",
 			"label": "Игра"
 		},
@@ -214,7 +214,7 @@
 			"type": "file",
 			"file": "Документы.md",
 			"x": -40,
-			"y": 4080,
+			"y": 4580,
 			"width": 760,
 			"height": 560
 		},
@@ -417,7 +417,17 @@
 			"width": 680,
 			"height": 660,
 			"color": "5",
-			"text": "### Лидерборды и сезонный UI (WP-15)\nВетка `wp-15-leaderboards` (от `wp-11-season-engine`, с влитым `hex-world`), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §6, как сделано — §6.9; решения — `docs/HEX_WORLD_PLAN.md` §5 п. 233–261. Миграции и кронов нет.\n- панель `L`: Guilds (доска гильдий v1 `components/season/guild-board.tsx`: Season / This week / Last week, приз, раскрытие строки, своя строка внизу на каждой вкладке), Season (личные очки, `GET /api/season/players`), Level / Kills / NPC (период Today)\n- Guild → **Contribution** (`guild-contribution-tab.tsx`): лимит недели, доля приза, чек-лист права, журнал строк с причиной нуля, тиром, ногой и ссылкой (GS §9.5); один запрос `board/me?members=1`\n- окно пропуска `season-pass-dialog.tsx`; `/season/rules` — Official Season Rules (черновик, контакт для апелляций) и правила очков из книги с sha256\n- `/season`: прежний дизайн + доска v1, `Daily standings`, дайджесты с итогами по гильдиям (GS §8.7), changelog, мир по серверам (`GET /api/season/changelog`)\n- опрос всех сезонных видов — `use-visible-poll.ts` (первое чтение всегда, дальше только видимая вкладка)\n- вид гильдии B-7 на досках (`GuildTag`, `look` из `guildLooks` на страницу); снимок дня ставит отметки топ-10 (M-6)\nДальше: Territory — после WP-10; апелляции и выплаты — WP-16; `Home` — WP-7; Official Rules — Влад и юрист."
+			"text": "### Лидерборды и сезонный UI (WP-15)\nВетка `wp-15-leaderboards` (от `wp-11-season-engine`, с влитым `hex-world`), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §6, как сделано — §6.9; решения — `docs/HEX_WORLD_PLAN.md` §5 п. 300–328. Миграции и кронов нет.\n- панель `L`: Guilds (доска гильдий v1 `components/season/guild-board.tsx`: Season / This week / Last week, приз, раскрытие строки, своя строка внизу на каждой вкладке), Season (личные очки, `GET /api/season/players`), Level / Kills / NPC (период Today)\n- Guild → **Contribution** (`guild-contribution-tab.tsx`): лимит недели, доля приза, чек-лист права, журнал строк с причиной нуля, тиром, ногой и ссылкой (GS §9.5); один запрос `board/me?members=1`\n- окно пропуска `season-pass-dialog.tsx`; `/season/rules` — Official Season Rules (черновик, контакт для апелляций) и правила очков из книги с sha256\n- `/season`: прежний дизайн + доска v1, `Daily standings`, дайджесты с итогами по гильдиям (GS §8.7), changelog, мир по серверам (`GET /api/season/changelog`)\n- опрос всех сезонных видов — `use-visible-poll.ts` (первое чтение всегда, дальше только видимая вкладка)\n- вид гильдии B-7 на досках (`GuildTag`, `look` из `guildLooks` на страницу); снимок дня ставит отметки топ-10 (M-6)\nДальше: Territory — после WP-10; апелляции и выплаты — WP-16; `Home` — WP-7; Official Rules — Влад и юрист."
+		},
+		{
+			"id": "hexcode",
+			"type": "text",
+			"x": 0,
+			"y": 4060,
+			"width": 1160,
+			"height": 420,
+			"color": "4",
+			"text": "### 🧩 Мир гексов в коде (WP-7, не выкачено)\nВетка `wp-7-tile-rooms`; план `docs/HEX_WORLD_PLAN.md` WP-7, `docs/OPERATIONS.md` «Мир из гексов».\n\n- **Хост:** `game-server/src/world/tile-directory.ts` — `TileDirectory`: комната на (тайл, цикл), прогрев до listen, сон, `reopen_empty` после краха, free-list индексов; включает `WORLD_SERVER_ID`\n- **W (web):** `lib/world/*` — назначение хостов, heartbeat и void, места (`seat_claims`, квота стороны), уровни открытости, платный выход T2, домашний сервер\n- **API:** хостам (HMAC) `/api/world/{assignment,heartbeat,evac}`; публично `/api/world/{hex,servers,levels}` (hex — через кэш nginx `world_hex`); вход `/api/world/join` (флаг `world_hex`); лидер отряда — `/api/party/tile`\n- **БД:** миграция 034 — `world_servers`, `world_tiles`, `world_tile_open` (журнал уровней), `room_heartbeats`, `seat_claims`, `tile_evac_uses`, `world_metrics`, `world_fill_samples`\n- **Небо мира** — shared `environment.ts` (одна погода и час у соседей); уровень руками — только `WORLD_LEVEL_WRITERS`\n- **Серверы:** новый — когда все открытые ≥ 90 % активных (Влад); аирдропы тайла по тиру; `PROTOCOL_V` привязан к дайджестам мира"
 		}
 	],
 	"edges": [
@@ -860,6 +870,46 @@
 			"toNode": "rulesbook",
 			"toSide": "bottom",
 			"label": "подписи книги, /season/rules"
+		},
+		{
+			"id": "e-hexworld-hexcode",
+			"fromNode": "hexworld",
+			"fromSide": "bottom",
+			"toNode": "hexcode",
+			"toSide": "top",
+			"label": "реализация (WP-7)"
+		},
+		{
+			"id": "e-hexcode-game",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "game",
+			"toSide": "bottom",
+			"label": "TileDirectory на хостах"
+		},
+		{
+			"id": "e-hexcode-web",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "web",
+			"toSide": "bottom",
+			"label": "lib/world, API мира"
+		},
+		{
+			"id": "e-hexcode-pg",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "pg",
+			"toSide": "bottom",
+			"label": "миграция 034"
+		},
+		{
+			"id": "e-hexcode-nginx",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "nginx",
+			"toSide": "bottom",
+			"label": "кэш /api/world/hex"
 		}
 	]
 }

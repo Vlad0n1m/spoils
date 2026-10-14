@@ -189,3 +189,18 @@ test("alpha extras: tutorial and skin are signed when present; tickets without t
     assert.equal(p.skin, undefined);
   });
 });
+
+test("hex world (WP-7): worldId, tileKey and protoV are signed last; a Steppe ticket keeps its payload; malformed values are refused", () => {
+  withSecret(SECRET, () => {
+    const t = signJoinTicket({ userId: "user-1", nickname: "Neo", issuedAt: NOW, worldId: "eu1", tileKey: "1,-1", protoV: 2 }, SECRET);
+    assert.deepEqual(verifyJoinTicket(t, NOW), t);
+    assert.equal(verifyJoinTicket({ ...t, tileKey: "1,0" }, NOW), null, "another tile breaks the signature");
+    assert.equal(verifyJoinTicket({ ...t, worldId: "eu2" }, NOW), null);
+    assert.equal(verifyJoinTicket({ ...t, protoV: 3 }, NOW), null);
+    const bad = signJoinTicket({ userId: "user-1", nickname: "Neo", issuedAt: NOW, tileKey: "1;0" }, SECRET);
+    assert.equal(verifyJoinTicket(bad, NOW), null);
+    const steppe = ticket();
+    assert.equal("worldId" in steppe, false);
+    assert.deepEqual(verifyJoinTicket(steppe, NOW), steppe);
+  });
+});

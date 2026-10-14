@@ -373,7 +373,7 @@ export const LOOT_SOURCES = {
     foreman: { tier: 3, weapon: [R(1, 30), R(2, 70)], gear: gearMix([[3, 100]], 0.6) },
     commander: { tier: 4, weapon: [R(2, 60), R(3, 40)], gear: [{ def: "armor_3", weight: 50 }, { def: "backpack_4", weight: 50 }] },
   },
-  /** Keys key_t2..t4 (ref = tileKey): open only the locked room of their tier on the tile where found; junk. */
+  /** Keys key_t2..t4 (ref = <tileKey>@<tileCycle>#<lockId>): open only their own locked room, on the tile and in the cycle where found; junk. */
   KEY_DEFS: { 2: "key_t2", 3: "key_t3", 4: "key_t4" },
   /** Field finds outside the budget: bound Worn (35–65 %), never repaired. */
   FIELD_FINDS: {

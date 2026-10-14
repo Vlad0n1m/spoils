@@ -7,7 +7,11 @@ import {
   type ExitTelemetry,
   MAP_IDS,
   QUEST_STEPS,
+  SITE_KINDS,
+  TILE,
   WORLD,
+  worldTileMeta,
+  type SiteKind,
   type BossKind,
   type EntryRequest,
   type GameServerBoot,
@@ -25,7 +29,14 @@ import {
  */
 
 const uuid = z.string().uuid();
-const mapId = z.enum(MAP_IDS as unknown as [MapId, ...MapId[]]);
+/**
+ * A map id: the Steppe (MAP_IDS), or a hex tile "hex/<layout>/<q>/<r>" that the shipped world meta has
+ * (worldTileMeta, HW §5.4: the web never generates maps).
+ */
+const mapId = z.union([
+  z.enum(MAP_IDS as unknown as [MapId, ...MapId[]]),
+  z.string().max(32).regex(new RegExp(TILE.MAP_ID_RE)).refine((id) => worldTileMeta(id) !== null, { message: "unknown hex tile" }),
+]) as unknown as z.ZodType<MapId>;
 const exitType = z.enum(["extract", "dead", "timeout", "mia"]);
 const bossKind = z.enum(BOSS_KINDS as unknown as [BossKind, ...BossKind[]]);
 const npcCount = z.number().int().min(0).max(1000);
@@ -224,6 +235,22 @@ export const shardOpenRequestSchema = z
     nextBoss: worldBossRef.nullable(),
     serverId: serverIdSchema,
     instanceId: serverIdSchema,
+    /** Hex world (WP-7): the tile part of a tile room (absent for a Steppe shard). */
+    tile: z
+      .object({
+        worldId: z.string().regex(/^[a-z0-9]{1,16}$/),
+        tileKey: z.string().regex(/^-?\d{1,2},-?\d{1,2}$/),
+        tileCycle: z.number().int().min(0).max(0x7fffffff),
+        layoutId: z.string().regex(/^[a-z0-9]{2,8}$/),
+        mapHash: z.string().regex(/^[0-9a-f]{8}$/),
+        siteKind: z.enum(SITE_KINDS as unknown as [SiteKind, ...SiteKind[]]),
+        reopen: z.number().int().min(0).max(100),
+        reopenEmpty: z.boolean(),
+        protocolV: z.number().int().min(1).max(0xffff),
+        hostPath: z.string().regex(/^(\/h\d{1,2}b?)?$/),
+      })
+      .strict()
+      .optional(),
   })
   .strict() satisfies z.ZodType<ShardOpenRequest>;
 
@@ -238,6 +265,8 @@ export const entryRequestSchema = z
     atMs: z.number().finite().min(0).max(WORLD.MAP_MS),
     targets: z.number().int().min(0).max(100_000),
     bossAlive: z.boolean(),
+    /** Hex world (WP-7): the ticket's party. */
+    partyId: uuid.optional(),
   })
   .strict() satisfies z.ZodType<EntryRequest>;
 

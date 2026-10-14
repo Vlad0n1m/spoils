@@ -35,6 +35,14 @@ import {
   MAX_QUEUED_INPUTS,
   NPC,
   NPC_ROLE,
+  NPC_TILE,
+  EVAC,
+  SERVER,
+  SITE_KINDS,
+  TILE,
+  tileBudgetParams,
+  type SiteKind,
+  type TileTier,
   bossGroupNpcCount,
   humanSideCap,
   npcLeashPx,
@@ -110,7 +118,7 @@ import { stepBullets, tryFire } from "./combat.js";
 import { recordTrail, rewindFor } from "./lag-comp.js";
 import { hasLiveGrenade, stepGrenades, throwGrenade, type LiveGrenade, type ThrowRefusal } from "./grenade.js";
 import { ContainerSystem, closeSearch, invTakeAllOp, invTakeOp, stepSearches } from "./containers.js";
-import { envNow, initEnvironment, type EnvRuntime } from "./environment.js";
+import { envNow, initEnvironment, worldTodMin, type EnvRuntime } from "./environment.js";
 import { stepExtraction, timeoutPlayer } from "./extraction.js";
 import { GROUND_DROPS_PER_USER, GroundStore, autoPickup, dropSpot, findDropPile, groundUniques, mergeIntoPile, nearestGroundItem, pickupGround, spawnGroundItem } from "./inventory.js";
 import { Ledger, cloneItem, isTrackedUnique, makeItem, toPlain, toSettled } from "./items.js";
@@ -123,7 +131,8 @@ import { deliverSounds, emitSound, footstep } from "./sound.js";
 import type { Bullet, EntryInit, LoadoutMap, MatchEvent, PlayerRuntime, RosterEntry } from "./types.js";
 import { VisionSystem, followAim } from "./vision.js";
 import { attachTelemetry } from "./telemetry.js";
-import { mapRuntime, warmMap, type MapRuntime } from "./nav.js";
+import { mapRuntime, siteMapRuntime, warmMap, type MapRuntime } from "./nav.js";
+import { tagRefOf } from "./runtime-ids.js";
 import { PathPlanner } from "./planner.js";
 import { WorldEvents, type WorldEventsOverride } from "./world-events.js";
 import { Objectives } from "./objectives.js";
@@ -293,6 +302,34 @@ export interface WorldOptions {
   entryCloseMs: number;
   /** Event boss of this cycle (bossEventOf), or null. */
   bossEvent: BossKind | null;
+  /**
+   * Hex world (WP-7): this room is one cycle of a hex tile (TileDirectory). The map is the tile's, the
+   * cycle lasts TILE.CYCLE_MS, the budget is the tile tier's (tileBudgetParams), the NPCs follow
+   * NPC_TILE, runtime indexes are reused (free-list, HW §7.8), an empty room sleeps (HW §5.5).
+   */
+  tile?: TileRoomOptions;
+}
+
+/** WorldOptions.tile. */
+export interface TileRoomOptions {
+  worldId: string;
+  /** Tile key "q,r" (BattleState.tile). */
+  key: string;
+  tier: TileTier;
+  /** Yard set of the cycle (BattleState.siteKind); "idle" until WP-10 plans events. */
+  siteKind: SiteKind;
+  /**
+   * Reopened after a host crash (HW §5.5): every container emptied, no budget, no floor loot, no airdrop,
+   * hot zone, boss or event, no keys or caches; the garrison stands and the gates work.
+   */
+  reopenEmpty: boolean;
+  /** T2: paid extracts left this cycle (raids/open answers EVAC.PAID_PER_CYCLE − uses). */
+  evacLeft: number;
+}
+
+/** SITE_KINDS index of a yard set name (0 = idle; unknown → idle). */
+export function siteKindIndex(kind: SiteKind | string): number {
+  return Math.max(0, (SITE_KINDS as readonly string[]).indexOf(kind));
 }
 
 /** Human palette slots (Player.color) handed out least-used first among living humans. */
@@ -350,6 +387,38 @@ export class Match {
   // ---- WORLD v6
   /** World mode options plus the backstop (durationMs = WORLD.MAP_MS: opening → wipe); null = legacy roster match. */
   readonly world: (WorldOptions & { durationMs: number }) | null;
+  /** Hex world (WP-7): the tile of this room, null on the Steppe and in roster matches. */
+  readonly tile: TileRoomOptions | null;
+  /** T2 paid extracts left this cycle (BattleState.evacLeft); 0 elsewhere. */
+  paidEvacLeft = 0;
+  /** A paid T2 channel started (the room posts /api/world/evac); null in tests. */
+  onPaidEvac: ((rt: PlayerRuntime) => void) | null = null;
+  /** A sleeping tile room woke (BattleRoom goes back to the full tick rate); null in tests. */
+  onWake: (() => void) | null = null;
+  /** Hex world (HW §5.5): the room sleeps — nobody alive on it for SERVER.SLEEP_AFTER_MS; timers tick at SERVER.SLEEP_TICK_HZ. */
+  private sleeping = false;
+  /** Wall ms since the room has had no living human (-1 while someone is on it). */
+  private emptySince = -1;
+  private lastSleepTickAt = 0;
+  /** HW §7.8: runtime indexes free for reuse (each from `at`: NPC_TILE.FREE_LIST_QUARANTINE_MS). Tile rooms only. */
+  private readonly freeIdx: Array<{ i: number; at: number }> = [];
+  /** Lives of each runtime index (0 = its first runtime): sessionId / corpse id / dog tag suffix of a reuse. */
+  private readonly lifeOf: number[] = [];
+  /** Every runtime of this match, those whose index was reused included (the end report's NPC settlement). */
+  settlementRuntimes(): readonly PlayerRuntime[] {
+    return this.retired.length ? [...this.ordered, ...this.retired] : this.ordered;
+  }
+
+  /** Runtimes whose index went back to the free-list. */
+  private readonly releasedRt = new WeakSet<PlayerRuntime>();
+  /** Dog tag ref → the runtime it names (refs carry the life suffix, so a reused index never answers for an old tag). */
+  private readonly tagRefs = new Map<string, PlayerRuntime>();
+  /** HW §7.8: indexes of sessions that left through a gate, by entry id: a return in the same cycle takes its own index. */
+  private readonly parked = new Map<string, number>();
+  /** Runtimes whose index went to another runtime (tile rooms): the end report still settles what their exit reports list. */
+  private readonly retired: PlayerRuntime[] = [];
+  /** placeRuntime calls (runtimePlacements). */
+  private placements = 0;
   /** Spawn spots handed out recently (spawn.ts pickEntrySpawn). */
   readonly recentSpawns: Array<{ x: number; y: number; at: number }> = [];
   /** Party drops by dropId: the first member's spot, where later members of the drop land (spawn.ts). */
@@ -381,8 +450,11 @@ export class Match {
     const seed = (opts.mapSeed ?? Math.floor(this.rng() * 2 ** 32)) >>> 0;
 
     this.map = opts.map ?? matchMap(seed, opts.mapId);
-    // Room creation at the latest (process boot for the Steppe): nothing static is built in a tick.
-    this.mapRt = mapRuntime(this.map);
+    const tile = opts.world?.tile ?? null;
+    this.tile = tile;
+    // Room creation at the latest (process boot for the Steppe): nothing static is built in a tick. A hex
+    // tile with a yard runs the cycle's building set: its own flags, walk grid and regions (nav.ts).
+    this.mapRt = tile && this.map.site ? siteMapRuntime(this.map, siteKindIndex(tile.siteKind)) : mapRuntime(this.map);
     // Own flag copy when the map has locked-room gates (objectives.ts toggles them per match).
     this.idx = hasLockOverlay(this.mapRt.idx, this.map) ? matchCollisionIndex(this.mapRt.idx) : this.mapRt.idx;
     this.bushIndex = this.mapRt.bushIndex;
@@ -394,14 +466,22 @@ export class Match {
     this.state.mapId = this.map.id;
     this.state.mapSeed = seed;
     this.lootSeed = (opts.lootSeed ?? seed) >>> 0;
-    this.world = opts.world ? { ...opts.world, durationMs: WORLD.MAP_MS } : null;
-    // Loot v2: the Steppe shard-cycle is one budget room (STEPPE_BUDGET); the hex tiles pass theirs (WP-7).
-    this.mint = new MintSystem(this, opts.mint ?? false, steppeBudgetParams(), opts.shellBuild ?? 0);
+    this.world = opts.world ? { ...opts.world, durationMs: tile ? TILE.CYCLE_MS : WORLD.MAP_MS } : null;
+    // Loot v2: the Steppe shard-cycle is one budget room (STEPPE_BUDGET); a hex tile — its tier's (tileBudgetParams).
+    // A crash reopen mints nothing (HW §5.5: the tradable budget is 0).
+    this.mint = new MintSystem(this, (opts.mint ?? false) && !tile?.reopenEmpty, tile ? tileBudgetParams(tile.tier) : steppeBudgetParams(), opts.shellBuild ?? 0);
+    if (tile) {
+      this.state.tile = tile.key;
+      this.state.siteKind = siteKindIndex(tile.siteKind);
+      this.paidEvacLeft = tile.tier === 2 ? Math.max(0, Math.min(EVAC.PAID_PER_CYCLE, Math.floor(tile.evacLeft))) : 0;
+      this.state.evacLeft = this.paidEvacLeft;
+    }
     this.state.phase = this.world ? "open" : "drop";
     this.state.startedAt = this.world ? this.world.cycleStartsAt : this.now();
     this.state.clockMs = 0;
     this.state.durationMs = this.world ? this.world.durationMs : MATCH.DURATION_MS;
-    this.env = initEnvironment(this, opts.envSeed ?? Math.floor(this.rng() * 2 ** 32) >>> 0, opts.weatherOverride ?? "");
+    // Hex world (HW §3.2): the room's clock starts at the world's hour (one sky on both sides of a gate).
+    this.env = initEnvironment(this, opts.envSeed ?? Math.floor(this.rng() * 2 ** 32) >>> 0, opts.weatherOverride ?? "", tile && this.world ? worldTodMin(this.world.cycleStartsAt) : undefined);
     this.npcOnlyUntilMs = opts.npcOnlyUntilMs ?? 0;
     // Humans only (NPC MODEL v5): a pre-v5 bot entry is skipped, never turned into a player.
     const roster = opts.roster.filter((r) => r.isBot !== true);
@@ -414,10 +494,13 @@ export class Match {
       : rollBossSpawns(this.lootSeed, this.map.bosses);
     const posts = opts.npcPosts ?? npcPostsOf(this.map);
     const marauders = opts.marauders ?? (!opts.emptyWorld || !!opts.npcPosts || !!opts.npcSpawns);
-    const squads: NpcSquadSpawn[] = !marauders ? [] : (opts.npcSpawns ?? rollNpcSpawns(this.lootSeed, posts, bossGroupNpcCount(bossSpawns)));
+    const rolled: NpcSquadSpawn[] = !marauders ? [] : (opts.npcSpawns ?? rollNpcSpawns(this.lootSeed, posts, bossGroupNpcCount(bossSpawns)));
+    // Hex world (HW §6.5): at most NPC_TILE npcCap − eventReserve alive from the start (the reserve is the events').
+    const squads = tile && !opts.npcSpawns ? capSquads(rolled, npcStartCap(tile.tier) - bossGroupNpcCount(bossSpawns)) : rolled;
     const npcCount = bossGroupNpcCount(bossSpawns) + squads.reduce((n, q) => n + q.members, 0);
     // World mode: a fixed capacity (D16); indexes are never reused, admission refuses before it is full.
-    this.vision = new VisionSystem(this.world ? WORLD.MAX_RUNTIMES_PER_SHARD : roster.length + npcCount);
+    // A hex tile room's index space is NPC_TILE.RUNTIMES (HW §7.8, with its free-list); the Steppe shard's WORLD's.
+    this.vision = new VisionSystem(this.world ? (tile ? NPC_TILE.RUNTIMES : WORLD.MAX_RUNTIMES_PER_SHARD) : roster.length + npcCount);
     if (this.world) {
       const spot = bossSpawns[0] ?? null;
       this.eventBossSpot = spot;
@@ -429,8 +512,8 @@ export class Match {
     }
     this.containers = new ContainerSystem(this);
     this.firstRaid = new FirstRaid(this);
-    this.worldEvents = new WorldEvents(this, !!this.world && (opts.worldEvents ?? !opts.emptyWorld), opts.worldEventsOverride);
-    this.objectives = new Objectives(this, opts.objectives ?? (!!this.world && !opts.emptyWorld), {
+    this.worldEvents = new WorldEvents(this, !!this.world && !tile?.reopenEmpty && (opts.worldEvents ?? !opts.emptyWorld), opts.worldEventsOverride);
+    this.objectives = new Objectives(this, opts.objectives ?? (!!this.world && !opts.emptyWorld && !tile?.reopenEmpty), {
       bosses: bossSpawns.map((b) => ({ kind: b.kind, zone: b.zone })),
       squads,
     });
@@ -438,6 +521,8 @@ export class Match {
     if (opts.containerLoot && this.mode === "live") this.containers.allocatePool(opts.containerLoot);
 
     if (!opts.emptyWorld) this.setupWorld();
+    // HW §5.5: a crash reopen has every container open and empty.
+    if (tile?.reopenEmpty) this.containers.emptyAll();
     this.npcAnchors = npcAnchorsOf(bossSpawns, squads, posts);
     this.setupPlayers(roster, loadoutMap(opts.loadouts), this.npcAnchors);
     this.setupNpcs(bossSpawns, squads, posts, opts.npcBrains ?? opts.botBrains ?? true);
@@ -507,7 +592,7 @@ export class Match {
         // D8: every extract is open from clock 0 (each player arms after their own entry); the
         // map's early-closing ones (N2 / S2) close EXTRACT_EARLY_CLOSE_MS before the wipe.
         e.openAt = 0;
-        e.closeAt = spot.closesAtMs !== undefined ? this.world.durationMs - WORLD.EXTRACT_EARLY_CLOSE_MS : 0;
+        e.closeAt = spot.closesAtMs !== undefined ? this.world.durationMs - (this.tile ? EVAC.EARLY_CLOSE_MS : WORLD.EXTRACT_EARLY_CLOSE_MS) : 0;
       } else {
         e.openAt = MATCH.EXTRACT_OPEN_AT_MS;
         e.closeAt = spot.closesAtMs ?? (closing.has(i) ? Math.round(MATCH.DURATION_MS * MATCH.EXTRACT_CLOSE_EARLY_AT) : 0);
@@ -515,6 +600,7 @@ export class Match {
       this.state.extracts.set(e.id, e);
     });
 
+    if (this.tile?.reopenEmpty) return;
     for (const spot of this.map.lootSpots) {
       const it = this.rollFloorLoot(spot.tier);
       if (it) spawnGroundItem(this, it, spot.x, spot.y);
@@ -592,7 +678,7 @@ export class Match {
       giveFreeKit(rt);
       syncPublic(rt);
       this.runtimes.set(id, rt);
-      this.ordered.push(rt);
+      this.placeRuntime(this.ordered.length, rt);
       if (rt.userId && !this.byUser.has(rt.userId)) this.byUser.set(rt.userId, rt);
     });
   }
@@ -608,8 +694,9 @@ export class Match {
   addHuman(e: EntryInit): PlayerRuntime {
     if (!this.world) throw new Error("addHuman: world mode only");
     if (this.ended) throw new Error("addHuman: the map was wiped");
-    const i = this.ordered.length;
+    const { i, life } = this.takeIndex(e.entryId);
     if (i >= this.vision.n) throw new Error(`addHuman: runtime capacity ${this.vision.n} reached`);
+    this.wake();
     const clock = this.clock;
     const partyId = e.partyId ?? "";
     const dropId = partyId ? (e.dropId ?? "") : "";
@@ -622,7 +709,7 @@ export class Match {
     const spawn = dropId
       ? pickDropSpawn(this, this.rng, e.userId, dropId, partyId)
       : first ? pickFirstRaidSpawn(this, this.rng, e.userId) : pickEntrySpawn(this, this.rng, e.userId);
-    const id = `e${i}`;
+    const id = life ? `e${i}.${life}` : `e${i}`;
     const p = new Player();
     p.sessionId = id;
     p.nickname = e.nickname;
@@ -642,7 +729,7 @@ export class Match {
     s.side = spawn.side;
     s.extractMask = this.extractMaskOf(spawn.side);
     s.enteredAt = clock;
-    s.extractArmAt = clock + WORLD.EXTRACT_ARM_MS;
+    s.extractArmAt = clock + (this.tile ? EVAC.ARM_MS : WORLD.EXTRACT_ARM_MS);
     const selfKey = selfKeyOf(i);
     this.state.players.set(id, p);
     this.state.self.set(selfKey, s);
@@ -655,12 +742,17 @@ export class Match {
     rt.partyId = partyId;
     rt.dropId = dropId;
     rt.firstRaid = first;
+    rt.life = life;
+    if (e.side) rt.side = e.side;
+    if (e.creditedTiers) rt.creditedTiers = e.creditedTiers;
+    if (this.tile) s.extractMask = this.tileExtractMask(spawn, first);
     if (e.snapshot) this.loadLoadout(rt, e.snapshot);
     giveFreeKit(rt);
     syncPublic(rt);
     rt.idleSince = this.now();
+    rt.lastInputAt = rt.idleSince;
     this.runtimes.set(id, rt);
-    this.ordered.push(rt);
+    this.placeRuntime(i, rt);
     this.byUser.set(e.userId, rt);
     this.byEntry.set(e.entryId, rt);
     this.peaceUntil = Math.max(this.peaceUntil, clock + NPC.PEACE_MS);
@@ -760,7 +852,7 @@ export class Match {
     if (brains) this.npcs.startBrains();
   }
 
-  /** Runtime indexes this match can hold (the vision capacity; world mode WORLD.MAX_RUNTIMES_PER_SHARD). */
+  /** Runtime indexes this match can hold (the vision capacity; a tile room NPC_TILE.RUNTIMES, a Steppe shard WORLD.MAX_RUNTIMES_PER_SHARD). */
   get runtimeCapacity(): number {
     return this.vision.n;
   }
@@ -772,9 +864,9 @@ export class Match {
    * (indexes are never reused, D16).
    */
   addNpc(n: NpcSpawn): PlayerRuntime {
-    const i = this.ordered.length;
+    const { i, life } = this.takeIndex();
     if (i >= this.runtimeCapacity) throw new Error(`addNpc: runtime capacity ${this.runtimeCapacity} reached`);
-    const id = `npc${i}`;
+    const id = life ? `npc${i}.${life}` : `npc${i}`;
     const p = new Player();
     p.sessionId = id;
     p.nickname = n.nickname;
@@ -791,9 +883,163 @@ export class Match {
     this.state.players.set(id, p);
     this.state.self.set(selfKey, s);
     const rt = newRuntime(id, i, selfKey, { userId: null, nickname: n.nickname }, true, p, s, undefined);
+    rt.life = life;
     this.runtimes.set(id, rt);
-    this.ordered.push(rt);
+    this.placeRuntime(i, rt);
     return rt;
+  }
+
+  // ---------------------------------------------------------------- runtime index free-list (HW §7.8)
+
+  /**
+   * Runtime indexes a tile room can still hand out: the capacity minus RUNTIME_HEADROOM minus the
+   * indexes in use (free-list entries count, quarantined ones too: they come back within seconds).
+   */
+  runtimesLeft(): number {
+    const used = this.ordered.length - this.freeIdx.length;
+    return Math.max(0, this.vision.n - NPC_TILE.RUNTIME_HEADROOM - used);
+  }
+
+  /**
+   * HW §7.8 (WP-8 calls it when a session leaves through a gate): its index stays parked under its entry
+   * id for the rest of the cycle — never on the free-list — so a ping-pong through the gates spends no
+   * index: the session's return takes it back (takeIndex).
+   */
+  parkHuman(rt: PlayerRuntime): void {
+    if (!this.tile || rt.isNpc || !rt.entryId) return;
+    this.parked.set(rt.entryId, rt.rosterIndex);
+  }
+
+  /** The next runtime index: the session's parked one, a free one past its quarantine (tile rooms), else a fresh one. */
+  private takeIndex(entryId?: string): { i: number; life: number } {
+    const own = entryId !== undefined ? this.parked.get(entryId) : undefined;
+    if (own !== undefined) {
+      this.parked.delete(entryId!);
+      const life = (this.lifeOf[own] ?? 0) + 1;
+      this.lifeOf[own] = life;
+      this.evictIndex(own);
+      return { i: own, life };
+    }
+    if (this.tile) {
+      const k = this.freeIdx.findIndex((f) => f.at <= this.clock);
+      if (k >= 0) {
+        const { i } = this.freeIdx.splice(k, 1)[0]!;
+        const life = (this.lifeOf[i] ?? 0) + 1;
+        this.lifeOf[i] = life;
+        this.evictIndex(i);
+        return { i, life };
+      }
+    }
+    return { i: this.ordered.length, life: 0 };
+  }
+
+  private placeRuntime(i: number, rt: PlayerRuntime): void {
+    if (i < this.ordered.length) this.ordered[i] = rt;
+    else this.ordered.push(rt);
+    this.tagRefs.set(tagRefOf(rt), rt);
+    this.placements++;
+  }
+
+  /** Runtimes placed so far, reused indexes included (the replay recorder announces each placement once). */
+  get runtimePlacements(): number {
+    return this.placements;
+  }
+
+  /**
+   * The old runtime of index `i` goes for good (its life on this map ended and the quarantine passed):
+   * its Player and self entry leave the state, its vision row and column, AOI ring and corpse ownership
+   * are cleared, so nothing keyed by the index can reach the next runtime.
+   */
+  private evictIndex(i: number): void {
+    const old = this.ordered[i];
+    if (!old) return;
+    if (old.exitReport) this.retired.push(old);
+    this.state.players.delete(old.id);
+    this.state.self.delete(old.selfKey);
+    this.runtimes.delete(old.id);
+    this.vision.forget(i);
+    this.aoi.forget(i);
+    this.containers.detachOwner(i);
+  }
+
+  /**
+   * Once a second (tile rooms): runtimes whose life here is over give their index back, with
+   * NPC_TILE.FREE_LIST_QUARANTINE_MS of quarantine — a dead NPC at once; a human after its outcome,
+   * without a client, and (died) once its body vanished or was looted empty. A human gone through a gate
+   * keeps its index parked for its entry (WP-8).
+   */
+  private recycleTick(): void {
+    if (!this.tile) return;
+    const at = this.clock + NPC_TILE.FREE_LIST_QUARANTINE_MS;
+    for (const rt of this.ordered) {
+      if (rt.pub.alive || this.releasedRt.has(rt)) continue;
+      if (rt.entryId && this.parked.get(rt.entryId) === rt.rosterIndex) continue;
+      if (!rt.isNpc) {
+        // A client still attached (the outcome screen, a spectator) keeps the index.
+        if (!rt.outcome || rt.connected) continue;
+        if (rt.outcome.exit === "dead" || rt.outcome.exit === "mia") {
+          const body = this.containers.corpseOf(rt.rosterIndex);
+          if (body && !body.emptied) continue;
+        }
+      }
+      this.releasedRt.add(rt);
+      this.freeIdx.push({ i: rt.rosterIndex, at });
+    }
+  }
+
+  /**
+   * HW §8.1: what a fresh T1 entry sees as its extracts — those farther than EVAC.FAR_PX from its spawn,
+   * at least the farthest one; a first raid sees all. T2 (the paid one) and T3/T4 (none): every extract.
+   */
+  private tileExtractMask(spawn: { x: number; y: number }, first: boolean): number {
+    const all = (1 << Math.min(8, this.map.extracts.length)) - 1;
+    if (first || !this.tile || this.tile.tier !== 1) return all;
+    let mask = 0;
+    let far = -1;
+    let farD = -1;
+    this.map.extracts.forEach((e, i) => {
+      const d = Math.hypot(e.x - spawn.x, e.y - spawn.y);
+      if (d > EVAC.FAR_PX) mask |= 1 << i;
+      if (d > farD) {
+        farD = d;
+        far = i;
+      }
+    });
+    return mask || (far >= 0 ? 1 << far : all);
+  }
+
+  // ---------------------------------------------------------------- sleep (HW §5.5)
+
+  /** The room sleeps: no simulation, no patches; timers tick at SERVER.SLEEP_TICK_HZ. */
+  get asleep(): boolean {
+    return this.sleeping;
+  }
+
+  /** An admission (or a hop's reserve, WP-8) wakes the room before anyone is placed; the clock jumps on. */
+  wake(): void {
+    const was = this.sleeping;
+    this.sleeping = false;
+    this.emptySince = -1;
+    if (was) this.onWake?.();
+  }
+
+  /** Tile rooms: asleep after SERVER.SLEEP_AFTER_MS with no living human (connected or a body without a client). */
+  private updateSleep(): void {
+    if (!this.tile || this.ended) return;
+    let humans = false;
+    for (const rt of this.ordered) {
+      if (!rt.isNpc && rt.pub.alive) {
+        humans = true;
+        break;
+      }
+    }
+    const now = this.now();
+    if (humans) {
+      this.emptySince = -1;
+      return;
+    }
+    if (this.emptySince < 0) this.emptySince = now;
+    else if (now - this.emptySince >= SERVER.SLEEP_AFTER_MS) this.sleeping = true;
   }
 
   /**
@@ -841,6 +1087,7 @@ export class Match {
     }
     rt.connected = true;
     rt.idleSince = -1;
+    rt.lastInputAt = this.now();
     // Back within the shelter window: the raider reappears where it stood.
     if (rt.shelterUntil >= 0) this.unshelter(rt);
     rt.queue.length = 0;
@@ -913,6 +1160,7 @@ export class Match {
     rt.lastQueuedSeq = input.seq;
     rt.queue.push(input);
     if (rt.queue.length > MAX_QUEUED_INPUTS) rt.queue.splice(0, rt.queue.length - MAX_QUEUED_INPUTS);
+    rt.lastInputAt = this.now();
     return true;
   }
 
@@ -1109,6 +1357,10 @@ export class Match {
       const wall = this.now() - this.world.cycleStartsAt;
       if (wall < 0) return;
       this.state.clockMs = Math.min(this.world.durationMs, Math.max(this.clock, wall));
+      if (this.sleeping) {
+        this.sleepStep();
+        return;
+      }
     } else {
       this.state.clockMs = Math.min(this.clock + dt, MATCH.DURATION_MS);
       const phase = this.clock >= MATCH.EXTRACT_OPEN_AT_MS ? "open" : "drop";
@@ -1143,6 +1395,8 @@ export class Match {
     if (this.world && this.clock >= this.nextWorldTickAt) {
       this.nextWorldTickAt = this.clock + WORLD_TICK_MS;
       this.worldTick();
+      this.recycleTick();
+      this.updateSleep();
     }
 
     for (const rt of this.ordered) {
@@ -1186,6 +1440,24 @@ export class Match {
     this.mint.tick();
     this.npcs.respawnTick();
     this.expireTick();
+  }
+
+  /**
+   * One step of a sleeping tile room (HW §5.5), at most SERVER.SLEEP_TICK_HZ: the clock (already moved),
+   * the world tick (budget credits, NPC respawn timers, expiry), the map events' timers and the wipe.
+   * No NPC thinking, movement, vision, sound or patches; containers, budget slots, boss and drops keep.
+   */
+  private sleepStep(): void {
+    const now = this.now();
+    if (now - this.lastSleepTickAt < 1000 / SERVER.SLEEP_TICK_HZ) return;
+    this.lastSleepTickAt = now;
+    if (this.clock >= this.nextWorldTickAt) {
+      this.nextWorldTickAt = this.clock + WORLD_TICK_MS;
+      this.worldTick();
+      this.recycleTick();
+    }
+    this.worldEvents.step();
+    if (this.world && this.clock >= this.world.durationMs) this.wipe();
   }
 
   /**
@@ -1287,7 +1559,7 @@ export class Match {
     const settle = (it: ItemLike): SettledItem => {
       const out = toSettled(it);
       if (it.def === "junk_dogtag" && it.ref) {
-        const v = this.ordered.find((r) => r.selfKey === it.ref);
+        const v = this.tagRefs.get(it.ref);
         if (v?.userId) out.victim = v.userId;
         // D22: the killer's userId (full tag price only for them; the web applies NON_KILLER_MULT).
         if (v?.killerUserId) out.by = v.killerUserId;
@@ -1433,8 +1705,9 @@ export class Match {
       if (this.ledger.strict) throw new Error(msg);
       console.error(msg);
     }
-    // Participants are humans only (v5); NPC totals ride in npcSummary.
-    const participants = this.ordered.filter((rt) => !rt.isNpc).map((rt) => ({
+    // Participants are humans only (v5); NPC totals ride in npcSummary. A tile room lists the runtimes whose
+    // index was reused too (settlementRuntimes).
+    const participants = this.settlementRuntimes().filter((rt) => !rt.isNpc).map((rt) => ({
       userId: rt.userId,
       nickname: rt.nickname,
       isBot: false,
@@ -1674,3 +1947,24 @@ export function shuffle<T>(rng: Rng, arr: T[]): T[] {
   return arr;
 }
 
+
+// ---------------------------------------------------------------- hex world helpers (WP-7)
+
+/** NPCs alive at once on a tile of `tier` outside events: NPC_TILE npcCap − eventReserve (HW §6.5). */
+export function npcStartCap(tier: TileTier): number {
+  const t = NPC_TILE.TIERS[tier];
+  return t.npcCap - t.eventReserve;
+}
+
+/** The rolled squads within `cap` NPCs, in roll order (the last squad that does not fit is trimmed). */
+export function capSquads(squads: readonly NpcSquadSpawn[], cap: number): NpcSquadSpawn[] {
+  const out: NpcSquadSpawn[] = [];
+  let left = Math.max(0, cap);
+  for (const q of squads) {
+    if (left <= 0) break;
+    const members = Math.min(q.members, left);
+    out.push(members === q.members ? q : { ...q, members });
+    left -= members;
+  }
+  return out;
+}

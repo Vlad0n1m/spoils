@@ -254,6 +254,10 @@ export function buildBatches(
         // Personal objective notices (objectives.ts already chose the recipients).
         if (recipients.includes(ev.to)) (batchOf(out, ev.to).obj ??= []).push(ev.msg);
         break;
+      case "evac":
+        // Paid T2 extract notices (extraction.ts already chose the recipients: the user, or the whole tile for a flare).
+        if (recipients.includes(ev.to)) (batchOf(out, ev.to).evac ??= []).push(ev.msg);
+        break;
       case "ping":
         if (recipients.includes(ev.src)) (batchOf(out, ev.src).pings ??= []).push(ev.msg);
         for (const r of mateRecipients(m, ev.src, recipients)) (batchOf(out, r).pings ??= []).push(ev.msg);

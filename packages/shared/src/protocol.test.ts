@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { C2S, CLOSE_CODES, S2C, WORLD_JOIN_ERR, quantizeFa } from "./protocol.js";
+import { C2S, CLOSE_CODES, PROTOCOL_V, PROTOCOL_WORLD_DIGESTS, S2C, WORLD_JOIN_ERR, quantizeFa } from "./protocol.js";
+import { WORLD_METAS } from "./map/hex/world-meta.js";
 import { joinTicketPayload } from "./types.js";
 
 test("message names are unique per direction; v1 broadcast events are gone", () => {
@@ -45,4 +46,17 @@ test("WORLD v6 close codes and admission error codes", () => {
   assert.ok(errs.every((e) => /^[a-z_]+$/.test(e)), "no ':' inside a code (detail goes after it)");
   assert.equal(WORLD_JOIN_ERR.WORLD_FULL, "world_full");
   assert.equal(WORLD_JOIN_ERR.MAP_GONE, "map_gone");
+});
+
+test("PROTOCOL_V pins the world digests (HW §12.2): a map hash change without a PROTOCOL_V bump fails here", () => {
+  const shipped = Object.fromEntries(Object.entries(WORLD_METAS).map(([id, m]) => [id, m.worldDigest]));
+  assert.deepEqual(
+    { ...PROTOCOL_WORLD_DIGESTS[PROTOCOL_V] },
+    shipped,
+    `the world meta moved: bump PROTOCOL_V to ${PROTOCOL_V + 1} and add PROTOCOL_WORLD_DIGESTS[${PROTOCOL_V + 1}] = ${JSON.stringify(shipped)} ` +
+      "(a shell of the old version must get Update required, never a ticket into maps it does not have)",
+  );
+  const versions = Object.keys(PROTOCOL_WORLD_DIGESTS).map(Number);
+  assert.equal(Math.max(...versions), PROTOCOL_V, "every PROTOCOL_V bump adds its row");
+  assert.ok(versions.every((v) => Number.isInteger(v) && v >= 2), "the hexes start at version 2 (the Steppe is 1)");
 });

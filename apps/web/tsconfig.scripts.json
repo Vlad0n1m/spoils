@@ -2,5 +2,5 @@
   "//": "Typecheck of the deploy-time scripts outside src/ (WP-17: the safe schema push). Part of `pnpm typecheck`.",
   "extends": "./tsconfig.json",
   "compilerOptions": { "incremental": false, "noEmit": true },
-  "include": ["next-env.d.ts", "scripts/db-migrate.ts", "scripts/db-migrate-lib.ts", "scripts/db-migrate.test.ts", "scripts/infra-test-db.ts", "scripts/season-start.ts"]
+  "include": ["next-env.d.ts", "scripts/db-migrate.ts", "scripts/db-migrate-lib.ts", "scripts/db-migrate.test.ts", "scripts/infra-test-db.ts", "scripts/season-start.ts", "scripts/world-level.ts"]
 }

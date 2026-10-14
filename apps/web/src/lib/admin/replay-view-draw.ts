@@ -1,6 +1,6 @@
 import { PLAYER, WEAPONS, type MapData, type ReplaySpawn } from "@extract/shared";
 import { drawMapBase, drawMapOverlay, label } from "./replay-view-map";
-import { KIND_LABEL, playerCss, type Death, type EntView, type HitEvent, type ShotEvent, type Subject, type View } from "./replay-view";
+import { KIND_LABEL, playerCss, subjectHas, type Death, type EntView, type HitEvent, type ShotEvent, type Subject, type View } from "./replay-view";
 
 /**
  * One frame of the admin replay canvas: the static map (replay-view-map.ts), corpses as crosses,
@@ -22,7 +22,8 @@ export interface SceneInput {
   /** Shots / hits of the last TRACER_MS / HIT_FLASH_MS. */
   shots: readonly ShotEvent[];
   hits: readonly HitEvent[];
-  spawns: ReadonlyMap<number, ReplaySpawn>;
+  /** The runtime on an index at `t` (ReplayModel.spawnAt: tile rooms reuse indexes). */
+  spawnAt: (r: number) => ReplaySpawn | undefined;
   subject: Subject | null;
   hover: number | null;
   /** Shown in the middle of the canvas (loading, gap, wipe), or null. */
@@ -76,23 +77,24 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput): void {
   drawMapOverlay(ctx, map, v, w, h);
   const sx = (x: number) => (x - v.cx) * v.scale + w / 2;
   const sy = (y: number) => (y - v.cy) * v.scale + h / 2;
-  const focus = (r: number) => !subject || subject.rs.has(r);
+  const has = (r: number) => subject !== null && subjectHas(subject, r, s.t);
+  const focus = (r: number) => !subject || has(r);
   const pos = new Map<number, EntView>();
   for (const e of s.ents) pos.set(e.r, e);
 
   // Corpses.
   const cs = Math.max(3.5, PLAYER.RADIUS * 0.75 * v.scale);
   for (const d of s.deaths) {
-    const sp = s.spawns.get(d.r);
+    const sp = s.spawnAt(d.r);
     const kind = sp?.kind ?? "marauder";
     const x = sx(d.x);
     const y = sy(d.y);
     if (x < -20 || y < -20 || x > w + 20 || y > h + 20) continue;
     ctx.save();
-    ctx.globalAlpha = focus(d.r) || (subject !== null && subject.rs.has(d.killer)) ? 1 : 0.35;
+    ctx.globalAlpha = focus(d.r) || has(d.killer) ? 1 : 0.35;
     cross(ctx, x, y, cs, kind === "human" ? playerCss(sp?.color ?? 0) : kind === "boss" ? BOSS : "#8b9097", kind === "human" ? 2.2 : 1.6);
     ctx.restore();
-    if (kind !== "marauder" && kind !== "guard" && (v.scale >= 0.06 || (subject && subject.rs.has(d.r)))) {
+    if (kind !== "marauder" && kind !== "guard" && (v.scale >= 0.06 || has(d.r))) {
       label(ctx, sp?.nickname || KIND_LABEL[kind], x, y + cs + 8, "rgba(255,255,255,0.7)", { size: 10, weight: 500, alpha: focus(d.r) ? 1 : 0.4 });
     }
   }
@@ -103,7 +105,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput): void {
   for (const sh of s.shots) {
     const age = s.t - sh.t;
     if (age < 0 || age > TRACER_MS) continue;
-    const shooter = s.spawns.get(sh.r);
+    const shooter = s.spawnAt(sh.r);
     const len = shotRange(sh.weapon) * v.scale;
     const a = 1 - age / TRACER_MS;
     ctx.globalAlpha = (focus(sh.r) ? 0.9 : 0.3) * a;
@@ -121,12 +123,12 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput): void {
   ctx.restore();
 
   // Runtimes: NPCs under bosses under humans; the subject last.
-  const order = [...s.ents].sort((a, b) => rank(a, subject) - rank(b, subject));
+  const order = [...s.ents].sort((a, b) => rank(a, has) - rank(b, has));
   const now = s.t;
   const flashed = new Set<number>();
   for (const hit of s.hits) if (now - hit.t >= 0 && now - hit.t <= HIT_FLASH_MS) flashed.add(hit.target);
   for (const e of order) {
-    const sp = s.spawns.get(e.r);
+    const sp = s.spawnAt(e.r);
     const x = sx(e.x);
     const y = sy(e.y);
     const r = markerRadius(e.kind, v.scale);
@@ -177,7 +179,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput): void {
       ctx.arc(x, y, r + 2.5, 0, Math.PI * 2);
       ctx.stroke();
     }
-    if (subject && subject.rs.has(e.r)) {
+    if (has(e.r)) {
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -214,7 +216,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput): void {
   if (s.hover !== null) {
     const e = pos.get(s.hover);
     if (e) {
-      const sp = s.spawns.get(e.r);
+      const sp = s.spawnAt(e.r);
       const bits = [
         sp?.nickname || `${KIND_LABEL[e.kind]} #${e.r}`,
         KIND_LABEL[e.kind] + (sp?.guest ? " · гость" : ""),
@@ -261,7 +263,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: SceneInput): void {
   }
 }
 
-function rank(e: EntView, subject: Subject | null): number {
-  if (subject?.rs.has(e.r)) return 4;
+function rank(e: EntView, has: (r: number) => boolean): number {
+  if (has(e.r)) return 4;
   return e.kind === "human" ? 3 : e.kind === "boss" ? 2 : e.kind === "guard" ? 1 : 0;
 }

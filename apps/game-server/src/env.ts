@@ -1,6 +1,9 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadEnv } from "dotenv";
+import { hostEnvProblem } from "./world/host.js";
+
+export { hostEnvProblem, hostIdentity, type HostIdentity } from "./world/host.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // `here` = apps/game-server/src → monorepo root is three levels up
@@ -25,6 +28,9 @@ export function productionEnvProblems(env: Record<string, string | undefined> = 
   if (!env.GAME_SERVER_ID?.trim()) {
     problems.push("GAME_SERVER_ID is required in production (WORLD v6: void-orphans identifies this server by it)");
   }
+  // Hex world (WP-7, HEX_WORLD_PLAN §5 p. 113): a host is "<WORLD_SERVER_ID>-h<N>[b]" on the path "/h<N>[b]".
+  const host = hostEnvProblem(env);
+  if (host) problems.push(host);
   if (!env.WEB_API_BASE_URL?.trim()) {
     problems.push("WEB_API_BASE_URL is required in production (entries, exits and the wipe are settled by the web)");
   }
@@ -40,3 +46,4 @@ export function assertProductionEnv(env: Record<string, string | undefined> = pr
   if (problems.length > 0) throw new Error(problems.join("; "));
 }
 assertProductionEnv();
+

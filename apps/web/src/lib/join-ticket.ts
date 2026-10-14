@@ -25,6 +25,10 @@ export function signJoinTicket(who: {
   tutorial?: boolean;
   /** Equipped, owned character skin id. Signed with tutorial. */
   skin?: string;
+  /** Hex world (WP-7): the room's world server and tile key, the client's protocol. Signed last. */
+  worldId?: string;
+  tileKey?: string;
+  protoV?: number;
 }): JoinTicket {
   // loadoutId "" = free kit (guests, empty loadout); it is signed so a ticket cannot be re-pointed
   // at someone else's locked gear. issuedAt is real wall time (ticket freshness, not world logic).
@@ -45,6 +49,9 @@ export function signJoinTicket(who: {
   }
   if (who.tutorial) unsigned.tutorial = true;
   if (who.skin) unsigned.skin = who.skin;
+  if (who.worldId !== undefined) unsigned.worldId = who.worldId;
+  if (who.tileKey !== undefined) unsigned.tileKey = who.tileKey;
+  if (who.protoV !== undefined) unsigned.protoV = who.protoV;
   const sig = createHmac("sha256", coreEnv().GAME_SERVER_HMAC_SECRET)
     .update(joinTicketPayload(unsigned))
     .digest("hex");
