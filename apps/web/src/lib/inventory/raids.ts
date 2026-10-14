@@ -81,13 +81,15 @@ type RaidRow = {
   status: "running" | "settled" | "voided";
   mode: "live" | "demo";
   started: boolean;
+  /** Hex world (WP-7): the room's world server (items.found_world of its finds); null on the Steppe. */
+  world_id: string | null;
 };
 
 async function lockRaid(tx: Tx, matchId: string, mode: "share" | "update"): Promise<RaidRow | null> {
   const res = await tx.execute<RaidRow>(
     mode === "share"
-      ? sql`select match_id, status, mode, started from raids where match_id = ${matchId} for share`
-      : sql`select match_id, status, mode, started from raids where match_id = ${matchId} for update`,
+      ? sql`select match_id, status, mode, started, world_id from raids where match_id = ${matchId} for share`
+      : sql`select match_id, status, mode, started, world_id from raids where match_id = ${matchId} for update`,
   );
   return res.rows[0] ?? null;
 }
@@ -189,7 +191,7 @@ type EntryRow = {
 /** Loot v2: why a lost item was destroyed (HW §10.12 item_events.reason). */
 const LOST_REASON: Record<ExitType, DestroyEventReason> = { dead: "break", mia: "mia", timeout: "mia", extract: "mia" };
 
-/** The world a Steppe find was made in (items.found_world; the hexes write their world id, WP-7). */
+/** The world a Steppe find was made in (items.found_world); a hex tile room's finds carry its world id (raids.world_id, WP-7). */
 const STEPPE_WORLD = "steppe";
 
 function utcDayStart(now: Date): Date {
@@ -353,7 +355,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
         if ((find || alphaFound.has(uid) || firstRaidFound.has(uid)) && isUuid(s.uid)) {
           const first = firstRaidFound.has(uid);
           const kind: FindKind = find ? MINT_FIND : first ? FIRST_RAID_FIND : ALPHA_FIND;
-          const made = await createFind(tx, s, user!.id, report.matchId, ref, kind, find ?? null, now);
+          const made = await createFind(tx, s, user!.id, report.matchId, ref, kind, find ?? null, now, undefined, raid.world_id);
           if (!made) skipped.push(s.uid);
           else if (!first && (find ? find.by === user!.id && (find.entry ?? entryId).toLowerCase() === entryId.toLowerCase() : true)) {
             foundGearRv += itemRvValue({ def: s.def, rarity: s.rarity, dur: fromRaidDur(s.def, s.dur) });
@@ -633,6 +635,8 @@ async function createFind(
   find: ExitFind | null,
   now: Date,
   reason: FindKind["reason"] = find?.src === "field" ? "field_found" : kind.reason,
+  /** The room's world server (raids.world_id: a hex tile room, WP-7), else the Steppe. */
+  world: string | null = null,
 ): Promise<boolean> {
   const durability = Math.max(0, Math.min(100, fromRaidDur(s.def, s.dur)));
   let bound = kind.bound;
@@ -652,7 +656,7 @@ async function createFind(
       foundEntryId: find.entry && isUuid(find.entry) ? find.entry : null,
       foundTier: tier,
       foundAt: now,
-      foundWorld: STEPPE_WORLD,
+      foundWorld: world ?? STEPPE_WORLD,
       mintClass: find.cls,
     };
   }
@@ -810,6 +814,7 @@ export interface GuestCarryResult {
 type CarryRow = {
   entry_id: string;
   match_id: string;
+  world_id: string | null;
   report: PlayerExitReport;
   at: Date | string;
   on_map_ms: number;
@@ -863,7 +868,7 @@ export async function carryGuestExtract(db: Db, guestId: string, userId: string,
     if (guest.rows.length > 0) return null;
     const since = new Date(now.getTime() - GUEST_CARRY_WINDOW_MS);
     const xr = await tx.execute<CarryRow>(sql`
-      select x.entry_id, x.match_id, x.report, x.at, x.on_map_ms, e.free_kit, e.risk_units, r.mode
+      select x.entry_id, x.match_id, r.world_id, x.report, x.at, x.on_map_ms, e.free_kit, e.risk_units, r.mode
       from raid_exits x
         join raid_entries e on e.entry_id = x.entry_id
         join raids r on r.match_id = x.match_id
@@ -903,7 +908,7 @@ export async function carryGuestExtract(db: Db, guestId: string, userId: string,
         const find = finds.get(uid);
         if ((find || alphaFound.has(uid) || firstRaidFound.has(uid)) && isUuid(s.uid)) {
           const kind: FindKind = find ? MINT_FIND : firstRaidFound.has(uid) ? FIRST_RAID_FIND : ALPHA_FIND;
-          if (await createFind(tx, s, userId, x.match_id, ref, kind, find ?? null, now, "guest_carry")) created++;
+          if (await createFind(tx, s, userId, x.match_id, ref, kind, find ?? null, now, "guest_carry", x.world_id)) created++;
           else skipped.push(s.uid);
         } else {
           skipped.push(s.uid);

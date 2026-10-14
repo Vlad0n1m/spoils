@@ -45,7 +45,7 @@ import {
   type ShardOpenRequest,
 } from "@extract/shared";
 import { raidEntries, users } from "../../db/schema";
-import { voidOrphans, voidStale, voidStaleForUser } from "../inventory/raids";
+import { applyExit, voidOrphans, voidStale, voidStaleForUser } from "../inventory/raids";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { enterRaid, openShard, openTileRoom } from "../inventory/world";
 import { hexJoin, pickLobbyTile } from "../lobby/join";
@@ -1458,5 +1458,23 @@ describe("review fixes: bootstrap, concurrent opens, tile clocks, double PLAY", 
       const c = await db.execute<{ n: number }>(sql`select count(*)::int as n from seat_claims where user_id = ${u.userId} and kind = 'lobby'`);
       assert.equal(c.rows[0]!.n, 1);
     }
+  });
+  test("a find extracted from a hex tile room carries its world server in items.found_world (not `steppe`)", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    const u = await user();
+    const entryId = randomUUID();
+    const e = await enterRaid(db, { matchId: req.matchId, entryId, userId: u.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    assert.equal(e.status, "accepted", JSON.stringify(e));
+    const gun = randomUUID();
+    const r = await applyExit(db, {
+      matchId: req.matchId, userId: u.userId, entryId, enteredAtMs: 0, exit: "extract", atMs: 9 * MIN, kills: 0, level: 1,
+      extracted: [{ uid: gun, def: "smg", qty: 1, rarity: 1, dur: 80 }], lost: [], destroyed: [],
+      stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 0 },
+      finds: [{ uid: gun, src: "mint", cls: "tradable", tier: 1, by: u.userId, entry: entryId, atMs: 120_000 }],
+    });
+    assert.equal(r.status, "applied", JSON.stringify(r));
+    const it = await db.execute<{ found_world: string | null; owner_id: string }>(sql`select found_world, owner_id from items where id = ${gun}`);
+    assert.deepEqual({ ...it.rows[0] }, { found_world: W, owner_id: u.userId });
   });
 });
