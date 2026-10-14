@@ -300,10 +300,11 @@ for (const key of [T3, T4]) {
     assert.equal(locks.length, 2);
     assert.equal(locks[0]!.key, locks[1]!.key, "one def for both rooms on T3/T4");
     const [r0, r1] = [m.objectives.keyRef(locks[0]!), m.objectives.keyRef(locks[1]!)];
-    assert.deepEqual([r0, r1], [`${key}#0`, `${key}#1`]);
+    assert.deepEqual([r0, r1], [`${key}@${CYCLE}#0`, `${key}@${CYCLE}#1`]);
     assert.equal(m.objectives.lockOfKey(locks[0]!.key, r1), locks[1]);
     assert.equal(m.objectives.lockOfKey(locks[0]!.key, ""), null);
-    assert.equal(m.objectives.lockOfKey(locks[0]!.key, "2,0#1"), null, "a key from another tile");
+    assert.equal(m.objectives.lockOfKey(locks[0]!.key, `2,0@${CYCLE}#1`), null, "a key from another tile");
+    assert.equal(m.objectives.lockOfKey(locks[0]!.key, `${key}@${CYCLE - 1}#1`), null, "a key of this tile's previous cycle (carried past the wipe)");
     // Both keys seen: both rooms roll and reserve their stash (in key order).
     const appeared: number[] = [];
     const orig = m.mint.keyAppeared.bind(m.mint);
@@ -322,7 +323,7 @@ for (const key of [T3, T4]) {
       assert.equal(m.objectives.hasKey(opener, l), true);
       assert.equal(m.objectives.hasKey(opener, locks[1 - id]!), false);
       if (id === 1) {
-        foreign.self.slots.set("p0", cloneItem(makeItem(locks[0]!.key, { ref: "2,0#0" })));
+        foreign.self.slots.set("p0", cloneItem(makeItem(locks[0]!.key, { ref: `2,0@${CYCLE}#0` })));
         assert.equal(m.objectives.hasKey(foreign, locks[0]!), false);
         const s0 = doorSpot(m, locks[0]!);
         put(foreign, s0.x, s0.y);
@@ -341,7 +342,7 @@ for (const key of [T3, T4]) {
   });
 }
 
-test("planKeys on a tile issues each room's key with its ref <tile>#<lock> (containers, marauders, bosses)", () => {
+test("planKeys on a tile issues each room's key with its ref <tile>@<cycle>#<lock> (containers, marauders, bosses)", () => {
   let seen = 0;
   const byLock = new Map<number, number>();
   for (let seed = 1; seed <= 60 && (byLock.get(0) ?? 0) * (byLock.get(1) ?? 0) === 0; seed++) {
@@ -357,8 +358,8 @@ test("planKeys on a tile issues each room's key with its ref <tile>#<lock> (cont
       for (const rt of m.allRuntimes()) for (const it of rt.self.slots.values()) if (it.def === locks[0]!.key) keys.push({ it, lock: null });
       for (const k of keys) {
         seen++;
-        assert.ok(k.it.ref === `${key}#0` || k.it.ref === `${key}#1`, `${key} seed ${seed}: ${k.it.ref}`);
-        if (k.lock !== null) assert.equal(k.it.ref, `${key}#${k.lock}`);
+        assert.ok(k.it.ref === `${key}@${CYCLE}#0` || k.it.ref === `${key}@${CYCLE}#1`, `${key} seed ${seed}: ${k.it.ref}`);
+        if (k.lock !== null) assert.equal(k.it.ref, `${key}@${CYCLE}#${k.lock}`);
         const lock = Number((k.it.ref ?? "").split("#")[1]);
         byLock.set(lock, (byLock.get(lock) ?? 0) + 1);
       }
@@ -703,14 +704,14 @@ test("the tier key of a T2 tile (HW §10.7): one locked room; planKeys issues it
       if (plan.holder === "container") for (const it of m.objectives.extraItems(Number(plan.at))) if (it.def === "key_t2") keys.push(it);
     }
     for (const rt of m.allRuntimes()) for (const it of rt.self.slots.values()) if (it.def === "key_t2") keys.push(it);
-    for (const k of keys) assert.equal(k.ref, `${T2}#0`);
+    for (const k of keys) assert.equal(k.ref, `${T2}@${CYCLE}#0`);
     seen += keys.length;
   }
   assert.ok(seen > 0, "the T2 key drops somewhere (objectives are on for tiles)");
   const { m, wall } = tileMatch(T2, { mint: true });
   const lock = m.objectives.locks[0]!;
   const ref = m.objectives.keyRef(lock);
-  assert.equal(ref, `${T2}#0`);
+  assert.equal(ref, `${T2}@${CYCLE}#0`);
   const appeared: number[] = [];
   const orig = m.mint.keyAppeared.bind(m.mint);
   m.mint.keyAppeared = (l) => {
@@ -720,7 +721,10 @@ test("the tier key of a T2 tile (HW §10.7): one locked room; planKeys issues it
   m.objectives.onKeysSeen([makeItem(lock.key, { ref })]);
   assert.deepEqual(appeared, [0], "the room reserves its stash when its key shows up");
   const foreign = enter(m, "foreign");
-  foreign.self.slots.set("p0", cloneItem(makeItem(lock.key, { ref: "2,-1#0" })));
+  const stale = enter(m, "stale");
+  stale.self.slots.set("p0", cloneItem(makeItem(lock.key, { ref: `${T2}@${CYCLE - 1}#0` })));
+  assert.equal(m.objectives.hasKey(stale, lock), false, "this tile's key from the previous cycle opens nothing (HW §10.7)");
+  foreign.self.slots.set("p0", cloneItem(makeItem(lock.key, { ref: `2,-1@${CYCLE}#0` })));
   assert.equal(m.objectives.hasKey(foreign, lock), false);
   const spot = doorSpot(m, lock);
   put(foreign, spot.x, spot.y);

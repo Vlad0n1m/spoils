@@ -169,7 +169,7 @@ export class Objectives {
       if (boss) opts.push({ kind: "boss", weight: KEY.HOLDER_WEIGHT.boss });
       if (opts.length === 0) continue;
       const kind = pickWeighted(rng, opts).kind;
-      // Hex world (WP-7, HW §10.7): a tile key names its room (ref "<tile>#<lock>"): it opens that room only.
+      // Hex world (WP-7, HW §10.7): a tile key names its room (ref "<tile>@<cycle>#<lock>"): it opens that room only.
       const ref = this.keyRef(l);
       const key = makeItem(l.key, ref ? { ref } : {});
       this.rolled.keys++;
@@ -264,12 +264,13 @@ export class Objectives {
   }
 
   /**
-   * Hex world (WP-7): the ref a key of locked room `l` carries — "<tile key>#<lock id>"; "" on the Steppe
-   * (one key def per room there). On a T3/T4 tile both rooms share the key def, so the ref is what tells
-   * them apart, and a key carried to another tile (a hop, WP-8) opens nothing there.
+   * Hex world (WP-7): the ref a key of locked room `l` carries — "<tile key>@<tile cycle>#<lock id>"; "" on the
+   * Steppe (one key def per room there). On a T3/T4 tile both rooms share the key def, so the ref is what tells
+   * them apart; a key carried to another tile (a hop, WP-8) opens nothing there, and one carried out and back
+   * past its tile's wipe opens nothing in the next cycle either (that cycle has its own key; HW §10.7).
    */
   keyRef(l: LockedRoom): string {
-    return this.m.tile ? `${this.m.tile.key}#${l.id}` : "";
+    return this.m.tile ? `${this.m.tile.key}@${this.m.world?.cycleId ?? 0}#${l.id}` : "";
   }
 
   /** The locked room a room key opens on this map (by def; on a hex tile by def and ref), else null. */
