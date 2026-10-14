@@ -1,0 +1,457 @@
+/**
+ * The season's review (GS §7.2, §7.4; WP-16): T+24 h the draft results (season_results), T+1…T+5 the checklist of every
+ * guild of the top TOP_PLACES — prize places all of REVIEW_CHECKS, places 4–10 the cosmetic ones (reviewChecksFor) —
+ * with what the data says next to each item and the reviewer's mark (an admin_audit row: GS §7.4 «Отметки — в
+ * admin_audit»), and the removals: Z-9 sister guilds (a CONFIRMED sister pair — sisterRemoved over the board order,
+ * WP-13 confirmedSisterPairs) or a guild-wide sanction under its rule, which needs A-14 (guildSanctionAllowed: the
+ * guild's own involvement and evidence, as a void of the whole guild in marks.ts). A removed guild gives up its prize
+ * place (`Removed: rule N`, the places below move up, GS §7.2); a restore undoes it until the Final.
+ * Writes only for INTEGRITY_WRITERS (the routes check), each an admin_audit row.
+ */
+import { createHash } from "node:crypto";
+import { sql } from "drizzle-orm";
+import {
+  INTEGRITY,
+  REVIEW_CHECKS,
+  SEASON_RULES,
+  guildSanctionAllowed,
+  reviewChecksFor,
+  sisterRemoved,
+  type GuildEvidence,
+  type ReviewCheckKey,
+} from "@extract/shared";
+import type { Db, Tx } from "../inventory/db";
+import { guildSanctionOf } from "../integrity/admin";
+import { writeAudit, type AuditActor } from "../integrity/audit";
+import { confirmedSisterPairs } from "../integrity/sisters";
+import { guildCalcs, rankBoard, type GuildCalc, type RankedGuild } from "./board";
+import { prizeRights, type MemberRight } from "./claims";
+import type { SeasonInfo } from "./config";
+import { finalPlaces, removedGuilds } from "./payout";
+
+type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
+
+const DAY = 86_400_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RULE_RE = /^[A-Z]-\d{1,2}[a-z]?$/;
+const uuidArray = (ids: readonly string[]) => `{${ids.join(",")}}`;
+
+export const REVIEW_CHECK_ACTION = "season_review_check";
+
+/** The season's end timeline (GS §1): T, the draft at T+24 h, Provisional at T+5 d, Final at T+8 d. */
+export interface EndTimeline {
+  endsAt: number;
+  draftAt: number;
+  provisionalAt: number;
+  finalAt: number;
+}
+
+export function endTimeline(season: Pick<SeasonInfo, "endsAt">): EndTimeline | null {
+  if (season.endsAt === null) return null;
+  const T = season.endsAt;
+  return {
+    endsAt: T,
+    draftAt: T + SEASON_RULES.DONATE_GRACE_MS,
+    provisionalAt: T + SEASON_RULES.REVIEW_DAYS * DAY,
+    finalAt: T + SEASON_RULES.FINAL_DAYS * DAY,
+  };
+}
+
+/** Where the season's end stands: `live` until T, `grace` (donations) to T+24 h, then `review`, `provisional`, `final`. */
+export type EndPhase = "live" | "grace" | "review" | "provisional" | "final";
+
+export async function resultsStatus(q: Q, season: Pick<SeasonInfo, "pointsId">): Promise<"none" | "draft" | "provisional" | "final"> {
+  const r = await q.execute<{ status: string }>(sql`
+    select status from season_results where season_id = ${season.pointsId} and status <> 'removed' order by
+      case status when 'final' then 0 when 'provisional' then 1 else 2 end limit 1`);
+  const s = r.rows[0]?.status;
+  return s === "final" || s === "provisional" || s === "draft" ? s : "none";
+}
+
+export async function endPhase(q: Q, season: SeasonInfo, now: number): Promise<EndPhase> {
+  const t = endTimeline(season);
+  if (season.preseason || !t || now < t.endsAt) return "live";
+  const st = await resultsStatus(q, season);
+  if (st === "final" || season.status === "final") return "final";
+  if (st === "provisional") return "provisional";
+  return now < t.draftAt ? "grace" : "review";
+}
+
+// ---------------------------------------------------------------- draft results
+
+/**
+ * The draft results (GS §1: T+24 h, the end of the donation window): one season_results row per guild on the final
+ * board (P-15 order, holders — the T−21 roster), its prize place (staff, disbanded and removed guilds skipped —
+ * board.ts prizePlaces), status `draft`. A removed row keeps its status and rule. Rewritten while the results are a
+ * draft; once Provisional only the removals' re-ranking writes (final.ts). Returns the rows written.
+ */
+export async function writeDraftResults(tx: Pick<Tx, "execute">, season: SeasonInfo, now: Date): Promise<number> {
+  const { board, removed, byPlace } = await finalPlaces(tx, season);
+  const place = new Map([...byPlace].map(([p, r]) => [r.calc.guildId, p] as const));
+  let n = 0;
+  for (const r of board.ranked.slice(0, SEASON_RULES.BOARD.TOP)) {
+    const g = r.calc.guildId;
+    const status = removed.has(g) ? "removed" : "draft";
+    await tx.execute(sql`
+      insert into season_results (season_id, guild_id, pos, prize_rank, score, status, data, updated_at)
+      values (${season.pointsId}, ${g}::uuid, ${r.pos}, ${place.get(g) ?? null}, ${r.standing.score}, ${status},
+        ${JSON.stringify({ tag: r.meta.tag, staff: r.meta.staff, disbanded: r.meta.disbanded })}::jsonb, ${now})
+      on conflict (season_id, guild_id) do update set pos = excluded.pos, prize_rank = excluded.prize_rank, score = excluded.score,
+        data = excluded.data, updated_at = excluded.updated_at,
+        status = case when season_results.status = 'removed' then 'removed' else excluded.status end`);
+    n++;
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------- the checklist
+
+export interface ReviewMark {
+  ok: boolean;
+  note: string | null;
+  by: string;
+  at: string;
+}
+
+export interface ReviewCheckRow {
+  key: ReviewCheckKey;
+  /** The item's number in GS §7.4 (1…10). */
+  n: number;
+  mark: ReviewMark | null;
+  /** What the data says (Russian, for the reviewer); null where only a person can tell. */
+  info: string | null;
+}
+
+export interface ReviewGuildRow {
+  place: number;
+  guildId: string;
+  tag: string;
+  name: string;
+  pos: number;
+  score: number;
+  checks: ReviewCheckRow[];
+  /** Every item of its list marked ok. */
+  complete: boolean;
+}
+
+export interface ReviewState {
+  seasonId: string;
+  phase: EndPhase;
+  results: "none" | "draft" | "provisional" | "final";
+  timeline: { endsAt: string; draftAt: string; provisionalAt: string; finalAt: string } | null;
+  guilds: ReviewGuildRow[];
+  removed: Array<{ guildId: string; tag: string; rule: string; note: string | null }>;
+  /** Confirmed Z-9 pairs and the guild each removes (the lower of the two on the board), null when neither is placed. */
+  sisters: Array<{ a: string; b: string; tagA: string; tagB: string; removes: string | null }>;
+  /** Every placed guild's list complete. */
+  complete: boolean;
+}
+
+/** The latest mark of every (guild, check) of the season (admin_audit). */
+async function marksOf(q: Q, season: Pick<SeasonInfo, "pointsId">): Promise<Map<string, ReviewMark>> {
+  const r = await q.execute<{ target: string; check: string; ok: boolean; note: string | null; by: string; at: Date | string }>(sql`
+    select distinct on (target, new_value->>'check') target, new_value->>'check' as check, (new_value->>'ok')::boolean as ok, note,
+      admin_nickname as by, at
+    from admin_audit where action = ${REVIEW_CHECK_ACTION} and target like ${`season:${season.pointsId}:guild:%`}
+    order by target, new_value->>'check', at desc, id desc`);
+  const out = new Map<string, ReviewMark>();
+  for (const x of r.rows) {
+    const g = x.target.split(":guild:")[1]?.toLowerCase();
+    if (g) out.set(`${g}|${x.check}`, { ok: Boolean(x.ok), note: x.note, by: x.by, at: new Date(x.at).toISOString() });
+  }
+  return out;
+}
+
+const pct = (v: number) => `${Math.round(v * 1000) / 10}%`;
+
+/** Median of the values (0 for none). */
+function median(vs: readonly number[]): number {
+  if (vs.length === 0) return 0;
+  const s = [...vs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+}
+
+/** A deterministic pick of `n` of `ids` (the review's «3 random sessions»: the same list on every read of the season). */
+function pick<T extends { id: string }>(xs: readonly T[], n: number, seed: string): T[] {
+  return [...xs]
+    .map((x) => ({ x, k: createHash("sha256").update(`${seed}:${x.id}`).digest("hex") }))
+    .sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0))
+    .slice(0, n)
+    .map((v) => v.x);
+}
+
+/** What the data says for each item of a guild's list (module doc; GS §7.4). */
+async function infoOf(
+  q: Q,
+  season: SeasonInfo,
+  r: RankedGuild,
+  members: readonly string[],
+  rights: readonly MemberRight[],
+  mix: { shares: Map<string, Record<string, number>>; median: Record<string, number> },
+): Promise<Record<ReviewCheckKey, string | null>> {
+  const g = r.calc.guildId;
+  const T = season.endsAt!;
+  const lockAt = T - SEASON_RULES.WALLET_LOCK_DAYS * DAY;
+  const ids = uuidArray(members);
+  const okIds = rights.filter((x) => x.ok).map((x) => x.userId);
+  const flags = await q.execute<{ n: number }>(sql`
+    select count(*)::int as n from integrity_flags f where f.status = 'open'
+      and (f.guild_id = ${g}::uuid or f.user_ids && ${ids}::uuid[])`);
+  const failing = new Map<string, number>();
+  for (const x of rights) if (!x.ok) for (const c of x.checks) if (!c.ok && c.key !== "wallet") failing.set(c.rule, (failing.get(c.rule) ?? 0) + 1);
+  const links = okIds.length < 2 ? { rows: [{ n: 0 }] } : await q.execute<{ n: number }>(sql`
+    select count(*)::int as n from account_links where linked and user_lo = any(${uuidArray(okIds)}::uuid[]) and user_hi = any(${uuidArray(okIds)}::uuid[])`);
+  const mine = mix.shares.get(g) ?? {};
+  const sources = [...new Set([...Object.keys(mine), ...Object.keys(mix.median)])].sort();
+  const victims = await q.execute<{ tag: string | null; points: number }>(sql`
+    select g.tag, sum(p.points)::int as points from season_points p left join guilds g on g.id = p.victim_guild_id
+    where p.season_id = ${season.pointsId} and p.guild_id = ${g}::uuid and p.source = 'pvp' and p.points > 0
+    group by g.tag order by 2 desc limit 5`);
+  const donate = await q.execute<{ n: number; points: number }>(sql`
+    select count(*)::int as n, coalesce(sum(points), 0)::int as points from season_points
+    where season_id = ${season.pointsId} and guild_id = ${g}::uuid and source in ('donate', 'trophy')`);
+  const sessions = await q.execute<{ id: string; points: number }>(sql`
+    select coalesce(e.match_id::text, p.ref_id) as id, p.points from season_points p left join raid_exits e on e.entry_id::text = p.ref_id
+    where p.season_id = ${season.pointsId} and p.guild_id = ${g}::uuid and p.source = 'extract' and p.points > 0`);
+  const top = [...sessions.rows].sort((a, b) => b.points - a.points || (a.id < b.id ? -1 : 1)).slice(0, 3);
+  const random = pick(sessions.rows.filter((x) => !top.some((t) => t.id === x.id)), 3, `${season.pointsId}:${g}`);
+  const tele = okIds.length === 0 ? { rows: [{ n: 0, with: 0 }] } : await q.execute<{ n: number; with: number }>(sql`
+    select count(*)::int as n, count(*) filter (where telemetry is not null)::int as with from raid_exits
+    where user_id = any(${uuidArray(okIds)}::uuid[]) and at >= ${new Date(season.startsAt!)} and at < ${new Date(T)}`);
+  const hist = await q.execute<{ ended: string | null; n: number }>(sql`
+    select "end" as ended, count(*)::int as n from guild_member_history
+    where guild_id = ${g}::uuid and coalesce(ended_at, joined_at) >= ${new Date(T - 30 * DAY)} and coalesce(ended_at, joined_at) < ${new Date(T)}
+    group by 1`);
+  const merges = await q.execute<{ n: number }>(sql`
+    select count(*)::int as n from users where merged_into = any(${ids}::uuid[])`);
+  const spoils = rights.filter((x) => x.ok && x.spoils).map((x) => x.userId);
+  const dests = spoils.length === 0 ? { rows: [{ by_lock: 0, flagged: 0 }] } : await q.execute<{ by_lock: number; flagged: number }>(sql`
+    select count(*) filter (where payout_dest_at <= ${new Date(lockAt)})::int as by_lock,
+      count(*) filter (where exists (select 1 from integrity_flags f where f.detector = 'payout_dest' and f.status = 'open' and users.id = any(f.user_ids)))::int as flagged
+    from users where id = any(${uuidArray(spoils)}::uuid[])`);
+  const histBy = new Map(hist.rows.map((x) => [x.ended ?? "joined", Number(x.n)] as const));
+  return {
+    flags: `открытых флагов гильдии и участников: ${Number(flags.rows[0]?.n ?? 0)}`,
+    eligibility: `с правом: ${okIds.length}, с долей: ${spoils.length}, только NFT: ${okIds.length - spoils.length}; без права: ${rights.length - okIds.length}${
+      failing.size ? ` (${[...failing].map(([k, v]) => `${k} ×${v}`).join(", ")})` : ""
+    }`,
+    links: `прямых связей между получателями: ${Number(links.rows[0]?.n ?? 0)}; корни кошельков и dev_h — в досье гильдии`,
+    score_mix: sources.length === 0 ? "строк нет" : sources.map((s) => `${s} ${pct(mine[s] ?? 0)} (медиана топ-${SEASON_RULES.REVIEW_MEDIAN_TOP} ${pct(mix.median[s] ?? 0)})`).join(", "),
+    pvp: victims.rows.length === 0 ? "PvP нет" : `жертвы: ${victims.rows.map((v) => `[${v.tag ?? "—"}] ${Number(v.points)}`).join(", ")}`,
+    resources: `донат и трофеи: ${Number(donate.rows[0]?.n ?? 0)} строк, ${Number(donate.rows[0]?.points ?? 0)} очков (проверка P-4 по единицам — с WP-10)`,
+    replays: sessions.rows.length === 0 ? "сессий нет" : `доходные: ${top.map((x) => x.id.slice(0, 8)).join(", ")}; случайные: ${random.map((x) => x.id.slice(0, 8)).join(", ") || "—"}`,
+    bot_telemetry: `выходы получателей с телеметрией: ${Number(tele.rows[0]?.with ?? 0)} из ${Number(tele.rows[0]?.n ?? 0)}`,
+    membership: `за 30 дней до конца: вступлений ${histBy.get("joined") ?? 0}, уходов ${histBy.get("left") ?? 0}, киков ${histBy.get("kicked") ?? 0}, роспусков ${histBy.get("disbanded") ?? 0}; слитых аккаунтов участников: ${Number(merges.rows[0]?.n ?? 0)}`,
+    payout: `адрес к T−14: ${Number(dests.rows[0]?.by_lock ?? 0)} из ${spoils.length} получателей доли; открытых флагов Z-6: ${Number(dests.rows[0]?.flagged ?? 0)}; хэш манифеста дважды и сумма ≤ фонда — при Final`,
+  };
+}
+
+/** The review's state: the placed guilds' lists with marks and data, the removals, the confirmed sister pairs. */
+export async function reviewState(q: Q, season: SeasonInfo, now: number): Promise<ReviewState> {
+  const t = endTimeline(season);
+  const phase = await endPhase(q, season, now);
+  const results = await resultsStatus(q, season);
+  const base: ReviewState = {
+    seasonId: season.pointsId,
+    phase,
+    results,
+    timeline: t ? { endsAt: iso(t.endsAt), draftAt: iso(t.draftAt), provisionalAt: iso(t.provisionalAt), finalAt: iso(t.finalAt) } : null,
+    guilds: [],
+    removed: [],
+    sisters: [],
+    complete: false,
+  };
+  if (season.preseason || !t || season.startsAt === null) return base;
+  const { board, removed, byPlace } = await finalPlaces(q, season);
+  const marks = await marksOf(q, season);
+  const top3 = [...byPlace].filter(([p]) => p <= SEASON_RULES.PRIZE.POOL_BPS.length).map(([, r]) => r.calc.guildId);
+  const calcs = new Map(board.ranked.map((r) => [r.calc.guildId, r.calc] as const));
+  const rights = await prizeRights(q, season, [...byPlace.values()].map((r) => r.calc.guildId), t.endsAt, { holders: board.holders, calcs, blocking: top3, sanctionsAt: now });
+  // GS §7.4 p. 4: the season's score mix against the median of the top REVIEW_MEDIAN_TOP before any admin hold or void.
+  const before = await guildCalcs(q, season, board.holders, null, { beforeAdmin: true });
+  const shareOf = (c: GuildCalc) => {
+    const sum: Record<string, number> = {};
+    for (const w of c.weeks.values()) for (const [k, v] of Object.entries(w.bySource)) sum[k] = (sum[k] ?? 0) + v;
+    const total = Object.values(sum).reduce((a, b) => a + Math.max(0, b), 0);
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(sum)) out[k] = total > 0 ? Math.max(0, v) / total : 0;
+    return out;
+  };
+  const refTop = [...before.values()].sort((a, b) => b.score - a.score || (a.guildId < b.guildId ? -1 : 1)).slice(0, SEASON_RULES.REVIEW_MEDIAN_TOP);
+  const shares = new Map([...before.values()].map((c) => [c.guildId, shareOf(c)] as const));
+  const allSources = new Set(refTop.flatMap((c) => Object.keys(shares.get(c.guildId) ?? {})));
+  const med: Record<string, number> = {};
+  for (const s of allSources) med[s] = median(refTop.map((c) => shares.get(c.guildId)?.[s] ?? 0));
+  const guilds: ReviewGuildRow[] = [];
+  for (const [place, r] of [...byPlace].sort((a, b) => a[0] - b[0])) {
+    const g = r.calc.guildId;
+    const keys = reviewChecksFor(place);
+    const mine = [...rights.values()].filter((x) => x.guildId === g);
+    const members = [...new Set([...(board.holders.score.get(g) ?? [])])];
+    const info = await infoOf(q, season, r, members, mine, { shares, median: med });
+    const checks = keys.map((key) => ({ key, n: REVIEW_CHECKS.findIndex((c) => c.key === key) + 1, mark: marks.get(`${g}|${key}`) ?? null, info: info[key] }));
+    guilds.push({ place, guildId: g, tag: r.meta.tag, name: r.meta.name, pos: r.pos, score: r.standing.score, checks, complete: checks.every((c) => c.mark?.ok === true) });
+  }
+  const removedRows = await q.execute<{ guild_id: string; tag: string | null; rule: string | null; note: string | null }>(sql`
+    select r.guild_id::text as guild_id, g.tag, r.rule, r.note from season_results r left join guilds g on g.id = r.guild_id
+    where r.season_id = ${season.pointsId} and r.status = 'removed' order by r.pos`);
+  const pairs = await confirmedSisterPairs(q as Pick<Db, "execute">, season.pointsId);
+  const order = board.ranked.map((r) => r.calc.guildId);
+  const tags = new Map(board.ranked.map((r) => [r.calc.guildId, r.meta.tag] as const));
+  const sisters = pairs.map(([a, b]) => {
+    const rm = sisterRemoved(order, [[a.toLowerCase(), b.toLowerCase()]]);
+    return { a: a.toLowerCase(), b: b.toLowerCase(), tagA: tags.get(a.toLowerCase()) ?? "?", tagB: tags.get(b.toLowerCase()) ?? "?", removes: [...rm][0] ?? null };
+  });
+  return {
+    ...base,
+    guilds,
+    removed: removedRows.rows.map((x) => ({ guildId: x.guild_id.toLowerCase(), tag: x.tag ?? "?", rule: x.rule ?? "?", note: x.note })),
+    sisters,
+    complete: guilds.length > 0 && guilds.every((g) => g.complete) && !sisters.some((s) => s.removes !== null && !removed.has(s.removes)),
+  };
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+export type ReviewError = "not_in_review" | "bad_guild" | "bad_check" | "not_placed" | "bad_rule" | "needs_flag" | "flag_not_theirs" | "flag_not_confirmed" | "guild_sanction" | "not_sister" | "not_removed" | "final";
+
+/** The review accepts writes from T (the season over) until the Final. */
+async function reviewOpen(q: Q, season: SeasonInfo, now: number): Promise<boolean> {
+  const phase = await endPhase(q, season, now);
+  return phase === "grace" || phase === "review" || phase === "provisional";
+}
+
+/** A reviewer's mark on one item of a placed guild's list (GS §7.4): one admin_audit row; the latest mark wins. */
+export async function markReviewCheck(
+  db: Db,
+  actor: AuditActor,
+  season: SeasonInfo,
+  i: { guildId: string; check: string; ok: boolean; note?: string | null },
+  now: Date = new Date(),
+): Promise<{ ok: true } | { ok: false; error: ReviewError }> {
+  if (!UUID_RE.test(i.guildId)) return { ok: false, error: "bad_guild" };
+  if (!(await reviewOpen(db, season, now.getTime()))) return { ok: false, error: "not_in_review" };
+  const { byPlace } = await finalPlaces(db, season);
+  const g = i.guildId.toLowerCase();
+  const place = [...byPlace].find(([, r]) => r.calc.guildId === g)?.[0];
+  if (place === undefined) return { ok: false, error: "not_placed" };
+  if (!reviewChecksFor(place).includes(i.check as ReviewCheckKey)) return { ok: false, error: "bad_check" };
+  await writeAudit(db, actor, {
+    action: REVIEW_CHECK_ACTION,
+    target: `season:${season.pointsId}:guild:${g}`,
+    newValue: { check: i.check, ok: i.ok, place },
+    note: i.note ?? null,
+  }, now);
+  return { ok: true };
+}
+
+/** A-14 for a guild-wide removal (GS §7.2, §8.6): the guild's own involvement and evidence (as a void of the whole guild). */
+async function a14(q: Q, guildId: string, attested: readonly GuildEvidence[], now: Date): Promise<{ ok: boolean; missing: Array<"involvement" | "evidence"> }> {
+  const m = await q.execute<{ user_id: string; role: string }>(sql`select user_id::text as user_id, role from guild_members where guild_id = ${guildId}::uuid`);
+  const data = await guildSanctionOf(q as Pick<Db, "execute">, guildId, m.rows, new Date(now.getTime() - INTEGRITY.A2.WINDOW_DAYS * DAY));
+  const evidence = [...new Set([...data.evidence, ...attested.filter((e) => e === "replay_routes")])];
+  const a = guildSanctionAllowed({ leaderOrOfficer: data.leaderOrOfficer, confirmedMembers: data.confirmedMembers, evidence });
+  return { ok: a.ok, missing: a.missing };
+}
+
+/**
+ * Removes a guild from the prizes (`Removed: rule N`, GS §7.2): rule `Z-9` — a confirmed sister pair puts it below its
+ * sister on the board (sisterRemoved); any other rule — a CONFIRMED integrity flag of this guild and A-14
+ * (guildSanctionAllowed; `replayRoutes` — the reviewer saw agreed routes in a replay). Upserts its season_results row
+ * (`removed`, the rule, the note); one admin_audit row.
+ */
+export async function removeGuild(
+  db: Db,
+  actor: AuditActor,
+  season: SeasonInfo,
+  i: { guildId: string; rule: string; flagId?: number | null; note?: string | null; replayRoutes?: boolean },
+  now: Date = new Date(),
+): Promise<{ ok: true } | { ok: false; error: ReviewError; missing?: Array<"involvement" | "evidence"> }> {
+  if (!UUID_RE.test(i.guildId)) return { ok: false, error: "bad_guild" };
+  if (!RULE_RE.test(i.rule)) return { ok: false, error: "bad_rule" };
+  const g = i.guildId.toLowerCase();
+  return db.transaction(async (tx) => {
+    if (!(await reviewOpen(tx, season, now.getTime()))) return { ok: false as const, error: "not_in_review" as const };
+    const board = await rankBoard(tx, season, { at: season.endsAt!, scope: "season" });
+    const row = board.ranked.find((r) => r.calc.guildId === g);
+    if (!row) return { ok: false as const, error: "bad_guild" as const };
+    if (i.rule === "Z-9") {
+      const pairs = (await confirmedSisterPairs(tx as Pick<Db, "execute">, season.pointsId)).map(([a, b]) => [a.toLowerCase(), b.toLowerCase()] as [string, string]);
+      if (!sisterRemoved(board.ranked.map((r) => r.calc.guildId), pairs).has(g)) return { ok: false as const, error: "not_sister" as const };
+    } else {
+      if (i.flagId === undefined || i.flagId === null || !Number.isSafeInteger(i.flagId)) return { ok: false as const, error: "needs_flag" as const };
+      const f = await tx.execute<{ guild_id: string | null; status: string }>(sql`select guild_id::text as guild_id, status from integrity_flags where id = ${i.flagId}`);
+      const flag = f.rows[0];
+      if (!flag || flag.guild_id?.toLowerCase() !== g) return { ok: false as const, error: "flag_not_theirs" as const };
+      if (flag.status !== "confirmed") return { ok: false as const, error: "flag_not_confirmed" as const };
+      const a = await a14(tx, g, i.replayRoutes ? ["replay_routes"] : [], now);
+      if (!a.ok) return { ok: false as const, error: "guild_sanction" as const, missing: a.missing };
+    }
+    await tx.execute(sql`
+      insert into season_results (season_id, guild_id, pos, prize_rank, score, status, rule, note, updated_at)
+      values (${season.pointsId}, ${g}::uuid, ${row.pos}, null, ${row.standing.score}, 'removed', ${i.rule}, ${i.note ?? null}, ${now})
+      on conflict (season_id, guild_id) do update set status = 'removed', rule = excluded.rule, note = excluded.note, prize_rank = null, updated_at = excluded.updated_at`);
+    await writeDraftAfterChange(tx, season, now);
+    await writeAudit(tx, actor, {
+      action: "season_review_remove",
+      target: `season:${season.pointsId}:guild:${g}`,
+      newValue: { rule: i.rule, flagId: i.flagId ?? null, pos: row.pos },
+      note: i.note ?? null,
+    }, now);
+    return { ok: true as const };
+  });
+}
+
+/** Undoes a removal before the Final (one admin_audit row). */
+export async function restoreGuild(
+  db: Db,
+  actor: AuditActor,
+  season: SeasonInfo,
+  i: { guildId: string; note?: string | null },
+  now: Date = new Date(),
+): Promise<{ ok: true } | { ok: false; error: ReviewError }> {
+  if (!UUID_RE.test(i.guildId)) return { ok: false, error: "bad_guild" };
+  const g = i.guildId.toLowerCase();
+  return db.transaction(async (tx) => {
+    if (!(await reviewOpen(tx, season, now.getTime()))) return { ok: false as const, error: "not_in_review" as const };
+    const r = await tx.execute<{ rule: string | null }>(sql`
+      update season_results set status = 'draft', rule = null, note = ${i.note ?? null}, updated_at = ${now}
+      where season_id = ${season.pointsId} and guild_id = ${g}::uuid and status = 'removed' returning rule`);
+    if (r.rows.length === 0) return { ok: false as const, error: "not_removed" as const };
+    await writeDraftAfterChange(tx, season, now);
+    await writeAudit(tx, actor, { action: "season_review_restore", target: `season:${season.pointsId}:guild:${g}`, oldValue: { rule: r.rows[0]!.rule }, note: i.note ?? null }, now);
+    return { ok: true as const };
+  });
+}
+
+/** Z-9 at the review in one action: every placed guild a confirmed sister pair puts below its sister is removed. */
+export async function applySisterRule(db: Db, actor: AuditActor, season: SeasonInfo, now: Date = new Date()): Promise<{ ok: true; removed: string[] } | { ok: false; error: ReviewError }> {
+  if (!(await reviewOpen(db, season, now.getTime()))) return { ok: false, error: "not_in_review" };
+  const board = await rankBoard(db, season, { at: season.endsAt!, scope: "season" });
+  const pairs = (await confirmedSisterPairs(db, season.pointsId)).map(([a, b]) => [a.toLowerCase(), b.toLowerCase()] as [string, string]);
+  const already = await removedGuilds(db, season);
+  const out: string[] = [];
+  for (const g of sisterRemoved(board.ranked.map((r) => r.calc.guildId), pairs)) {
+    if (already.has(g)) continue;
+    const r = await removeGuild(db, actor, season, { guildId: g, rule: "Z-9", note: "Z-9: confirmed sister pair" }, now);
+    if (r.ok) out.push(g);
+  }
+  return { ok: true, removed: out.sort() };
+}
+
+/** Draft rows follow a removal or a restore (places move up), but not past the Provisional (final.ts re-reads them). */
+async function writeDraftAfterChange(tx: Pick<Tx, "execute">, season: SeasonInfo, now: Date): Promise<void> {
+  const st = await resultsStatus(tx, season);
+  if (st === "none" || st === "draft") {
+    await writeDraftResults(tx, season, now);
+    return;
+  }
+  // Provisional: the places move, the status stays.
+  const { board, byPlace } = await finalPlaces(tx, season);
+  const place = new Map([...byPlace].map(([p, r]) => [r.calc.guildId, p] as const));
+  for (const r of board.ranked.slice(0, SEASON_RULES.BOARD.TOP)) {
+    await tx.execute(sql`update season_results set prize_rank = ${place.get(r.calc.guildId) ?? null}, updated_at = ${now}
+      where season_id = ${season.pointsId} and guild_id = ${r.calc.guildId}::uuid and status <> 'removed'`);
+  }
+}

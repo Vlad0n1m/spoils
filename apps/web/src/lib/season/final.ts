@@ -1,0 +1,411 @@
+/**
+ * The season's end (GS §1 «График конца сезона», §7.4–§7.5; WP-16):
+ *   T+24 h   the draft results (review.ts writeDraftResults) — cron `season-final`, hourly;
+ *   T+1…T+5 the review (review.ts): the checklist, Z-9 and A-14 removals;
+ *   T+5 d    Provisional: every placed guild's checklist complete → season_results `provisional` and the provisional
+ *            manifest (season_manifests, public hash) — the cron does it once the checklist is complete, Vlad may
+ *            do it by hand; 72 h for the appeals (APPEAL_MS), a removal or restore rewrites the provisional manifest;
+ *   T+8 d    Final (Vlad, never the cron): no open appeal of a placed guild's member, the manifest built twice with the
+ *            same hash and the sum ≤ the fund → season_manifests `final` (written once), the payout rows
+ *            (payout.ts writePayouts), season_results `final`, the season row `final` with a public changelog line,
+ *            the prize places' tags held for good (M-7, guild/members.ts holdTag `prize`).
+ * After the Final the cron keeps the payouts: automatic holds re-read (payout.ts recheckHolds), an NFT without a
+ * wallet after NFT_WALLET_WAIT_DAYS and a held share after UNCLAIMED_DAYS go `returned` (the next season's pool).
+ *
+ * The fund (GS §1: «снимок фонда = Σ долей с paid_at < ends_at»): the pool splits of the pass and pool season paid
+ * before T (spoils_pay_splits `pool`), plus what Vlad adds at the Final (a seed or a sponsor; a public changelog line).
+ */
+import { sql } from "drizzle-orm";
+import { SEASON_RULES, type PayoutKind } from "@extract/shared";
+import type { Db, Tx } from "../inventory/db";
+import { writeAudit, SYSTEM_ACTOR, type AuditActor } from "../integrity/audit";
+import { holdTag } from "../guild/members";
+import { formatBase } from "../spoils-pay/rules";
+import { MAIN_SITE_URL } from "../edition";
+import { SITE_URL } from "../site-url";
+import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
+import {
+  ManifestError,
+  buildManifest,
+  buildManifestTwice,
+  manifestSha256,
+  nftName,
+  nftTier,
+  nftWalletsByLock,
+  recheckHolds,
+  writePayouts,
+  type Manifest,
+  type NftTier,
+} from "./payout";
+import { endPhase, endTimeline, resultsStatus, reviewState, writeDraftResults, type EndPhase } from "./review";
+
+type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
+
+const DAY = 86_400_000;
+const uuidArray = (ids: readonly string[]) => `{${ids.join(",")}}`;
+
+/** GS §1: the fund snapshot — Σ pool splits of the season (`season.id`, the pass and pool season) paid before T. */
+export async function fundSnapshot(q: Q, season: Pick<SeasonInfo, "id" | "endsAt">): Promise<bigint> {
+  if (season.endsAt === null) return 0n;
+  const r = await q.execute<{ base: string | null }>(sql`
+    select coalesce(sum(s.amount_base), 0)::text as base from spoils_pay_splits s join spoils_intents i on i.id = s.intent_id
+    where s.kind = 'pool' and s.season_id = ${season.id} and i.paid_at is not null and i.paid_at < ${new Date(season.endsAt)}`);
+  return BigInt(r.rows[0]?.base ?? "0");
+}
+
+export interface StoredManifest {
+  kind: "provisional" | "final";
+  sha256: string;
+  fundBase: bigint;
+  body: Manifest;
+  createdAt: number;
+}
+
+export async function storedManifest(q: Q, season: Pick<SeasonInfo, "pointsId">, kind: "provisional" | "final"): Promise<StoredManifest | null> {
+  const r = await q.execute<{ sha256: string; fund_base: string; body: Manifest; created_at: Date | string }>(sql`
+    select sha256, fund_base::text as fund_base, body, created_at from season_manifests where season_id = ${season.pointsId} and kind = ${kind}`);
+  const x = r.rows[0];
+  return x ? { kind, sha256: x.sha256, fundBase: BigInt(x.fund_base), body: x.body, createdAt: new Date(x.created_at).getTime() } : null;
+}
+
+export type FinalError =
+  | "no_season"
+  | "too_early"
+  | "review_incomplete"
+  | "not_provisional"
+  | "appeal_window"
+  | "open_appeals"
+  | "already_final"
+  | "mismatch"
+  | "over_fund"
+  | "bad_fund";
+
+/**
+ * Provisional (GS §1, T+5 d): from provisionalAt, with every placed guild's checklist complete (review.ts), the
+ * results go `provisional` and the provisional manifest is written (a later call — a removal during the appeals —
+ * rewrites it). `actor` — Vlad, or the cron as `system`.
+ */
+export async function goProvisional(db: Db, actor: AuditActor, season: SeasonInfo, now: Date = new Date()): Promise<{ ok: true; sha256: string } | { ok: false; error: FinalError }> {
+  const t = endTimeline(season);
+  if (season.preseason || !t || season.startsAt === null) return { ok: false, error: "no_season" };
+  if (now.getTime() < t.provisionalAt) return { ok: false, error: "too_early" };
+  const phase = await endPhase(db, season, now.getTime());
+  if (phase === "final") return { ok: false, error: "already_final" };
+  const review = await reviewState(db, season, now.getTime());
+  if (!review.complete) return { ok: false, error: "review_incomplete" };
+  const fund = await fundSnapshot(db, season);
+  return db.transaction(async (tx) => {
+    if ((await resultsStatus(tx, season)) === "none") await writeDraftResults(tx, season, now);
+    const m = await buildManifest(tx, season, { fundBase: fund, now: now.getTime() });
+    const sha = manifestSha256(m);
+    await tx.execute(sql`
+      insert into season_manifests (season_id, kind, sha256, fund_base, body, by, created_at)
+      values (${season.pointsId}, 'provisional', ${sha}, ${fund.toString()}::bigint, ${JSON.stringify(m)}::jsonb, ${actor.id}::uuid, ${now})
+      on conflict (season_id, kind) do update set sha256 = excluded.sha256, fund_base = excluded.fund_base, body = excluded.body, by = excluded.by,
+        created_at = case when season_manifests.sha256 = excluded.sha256 then season_manifests.created_at else excluded.created_at end`);
+    await tx.execute(sql`update season_results set status = 'provisional', updated_at = ${now} where season_id = ${season.pointsId} and status = 'draft'`);
+    await writeAudit(tx, actor, { action: "season_provisional", target: `season:${season.pointsId}`, newValue: { sha256: sha, fund: fund.toString() } }, now);
+    return { ok: true as const, sha256: sha };
+  });
+}
+
+/** Open appeals (WP-13 sanction_appeals) of the accounts of the placed guilds: the Final waits for their decision. */
+async function openAppeals(q: Q, season: SeasonInfo, m: Manifest): Promise<number> {
+  const users = [...new Set(m.lines.map((l) => l.userId))];
+  const guilds = [...m.places.map((p) => p.guildId), ...m.cosmetic.map((c) => c.guildId)].filter((g): g is string => g !== null);
+  if (users.length === 0 && guilds.length === 0) return 0;
+  const r = await q.execute<{ n: number }>(sql`
+    select count(*)::int as n from sanction_appeals a
+    where a.status = 'open' and (a.user_id = any(${uuidArray(users)}::uuid[])
+      or a.user_id in (select user_id from season_rosters where season_id = ${season.pointsId} and guild_id = any(${uuidArray(guilds)}::uuid[])))`);
+  return Number(r.rows[0]?.n ?? 0);
+}
+
+/**
+ * The Final (GS §7.5; Vlad only — the route checks INTEGRITY_WRITERS): from finalAt and the end of the appeal window
+ * after the Provisional, with no open appeal of a placed guild's account; the manifest twice (the same hash) over the
+ * fund snapshot plus `fundExtraBase` (with a public `reason`); then, in one transaction, the final manifest, the payout
+ * rows, the final results, the season row `final` (+ a changelog line) and the prize places' tags held for good (M-7).
+ * A second call returns the stored Final and writes nothing.
+ */
+export async function finalizeSeason(
+  db: Db,
+  actor: AuditActor,
+  season: SeasonInfo,
+  i: { fundExtraBase?: bigint; reason?: string | null } = {},
+  now: Date = new Date(),
+): Promise<{ ok: true; sha256: string; payouts: number; fund: string; existed: boolean } | { ok: false; error: FinalError; detail?: string }> {
+  const t = endTimeline(season);
+  if (season.preseason || !t || season.startsAt === null) return { ok: false, error: "no_season" };
+  const existing = await storedManifest(db, season, "final");
+  if (existing) return { ok: true, sha256: existing.sha256, payouts: 0, fund: existing.fundBase.toString(), existed: true };
+  if (now.getTime() < t.finalAt) return { ok: false, error: "too_early" };
+  const prov = await storedManifest(db, season, "provisional");
+  if (!prov || (await resultsStatus(db, season)) !== "provisional") return { ok: false, error: "not_provisional" };
+  if (now.getTime() < prov.createdAt + SEASON_RULES.APPEAL_MS) return { ok: false, error: "appeal_window" };
+  const extra = i.fundExtraBase ?? 0n;
+  if (extra < 0n || (extra > 0n && !i.reason?.trim())) return { ok: false, error: "bad_fund" };
+  const fund = (await fundSnapshot(db, season)) + extra;
+  let built: { manifest: Manifest; sha256: string };
+  try {
+    built = await buildManifestTwice(db, season, { fundBase: fund, now: now.getTime() });
+  } catch (e) {
+    if (e instanceof ManifestError && (e.code === "mismatch" || e.code === "over_fund")) return { ok: false, error: e.code, detail: e.message };
+    throw e;
+  }
+  const appeals = await openAppeals(db, season, built.manifest);
+  if (appeals > 0) return { ok: false, error: "open_appeals", detail: String(appeals) };
+  const m = built.manifest;
+  const nftUsers = m.lines.filter((l) => l.kind === "nft").map((l) => l.userId);
+  return db.transaction(async (tx) => {
+    const ins = await tx.execute(sql`
+      insert into season_manifests (season_id, kind, sha256, fund_base, body, by, created_at)
+      values (${season.pointsId}, 'final', ${built.sha256}, ${fund.toString()}::bigint, ${JSON.stringify(m)}::jsonb, ${actor.id}::uuid, ${now})
+      on conflict (season_id, kind) do nothing returning sha256`);
+    if (ins.rows.length === 0) {
+      const again = (await storedManifest(tx, season, "final"))!;
+      return { ok: true as const, sha256: again.sha256, payouts: 0, fund: again.fundBase.toString(), existed: true };
+    }
+    const byLock = await nftWalletsByLock(tx, season, nftUsers);
+    const payouts = await writePayouts(tx, season, m, built.sha256, byLock);
+    const placeOf = new Map<string, number>();
+    for (const p of m.places) if (p.guildId) placeOf.set(p.guildId, p.place);
+    for (const c of m.cosmetic) placeOf.set(c.guildId, c.place);
+    await tx.execute(sql`
+      update season_results set status = 'final', updated_at = ${now} where season_id = ${season.pointsId} and status <> 'removed'`);
+    for (const [g, p] of placeOf) {
+      await tx.execute(sql`update season_results set prize_rank = ${p} where season_id = ${season.pointsId} and guild_id = ${g}::uuid`);
+    }
+    // M-7: the tags of the prize places are held for good (a disband can never free them).
+    const prize = m.places.map((p) => p.guildId).filter((g): g is string => g !== null);
+    if (prize.length) {
+      const tags = await tx.execute<{ id: string; tag: string }>(sql`select id::text as id, tag from guilds where id = any(${uuidArray(prize)}::uuid[])`);
+      for (const g of tags.rows) await holdTag(tx as Tx, g.tag, g.id, "prize", null);
+    }
+    const old = await tx.execute<{ status: string }>(sql`select status from seasons where id = ${season.pointsId}`);
+    await tx.execute(sql`update seasons set status = 'final' where id = ${season.pointsId}`);
+    await tx.execute(sql`
+      insert into season_rules_changelog (season_id, version, param, old_value, new_value, reason, by, at)
+      values (${season.pointsId}, ${season.rulesVersion || SEASON_RULES_FALLBACK_V}, 'status', ${JSON.stringify(old.rows[0]?.status ?? null)}::jsonb, '"final"'::jsonb,
+        ${`Final: manifest ${built.sha256}`}, ${actor.id}::uuid, ${now})`);
+    if (extra > 0n) {
+      await tx.execute(sql`
+        insert into season_rules_changelog (season_id, version, param, old_value, new_value, reason, by, at)
+        values (${season.pointsId}, ${season.rulesVersion || SEASON_RULES_FALLBACK_V}, 'prize_fund', ${JSON.stringify(formatBase(fund - extra))}::jsonb,
+          ${JSON.stringify(formatBase(fund))}::jsonb, ${i.reason!.trim().slice(0, 500)}, ${actor.id}::uuid, ${now})`);
+    }
+    await writeAudit(tx, actor, {
+      action: "season_final",
+      target: `season:${season.pointsId}`,
+      newValue: { sha256: built.sha256, fund: fund.toString(), extra: extra.toString(), payouts, paid: m.totals.paid, unallocated: m.totals.unallocated },
+      note: i.reason ?? null,
+    }, now);
+    resetSeasonCache();
+    return { ok: true as const, sha256: built.sha256, payouts, fund: fund.toString(), existed: false };
+  });
+}
+
+/** The changelog's version when the season row has none (a test season): the rules book's own. */
+const SEASON_RULES_FALLBACK_V = "1.0-draft";
+
+/**
+ * After the Final (GS §7.3, §7.5): an NFT still waiting for a wallet NFT_WALLET_WAIT_DAYS after it, and a share held
+ * UNCLAIMED_DAYS after it, go `returned` (to the next season's pool). Returns the rows returned.
+ */
+export async function expirePayouts(db: Db, season: SeasonInfo, now: Date = new Date()): Promise<number> {
+  const fin = await storedManifest(db, season, "final");
+  if (!fin) return 0;
+  const nftBy = new Date(fin.createdAt + SEASON_RULES.PRIZE.NFT_WALLET_WAIT_DAYS * DAY);
+  const spoilsBy = new Date(fin.createdAt + SEASON_RULES.PRIZE.UNCLAIMED_DAYS * DAY);
+  return db.transaction(async (tx) => {
+    const r = await tx.execute<{ id: string; kind: PayoutKind }>(sql`
+      update season_payouts set status = 'returned', updated_at = ${now}
+      where season_id = ${season.pointsId} and status = 'held'
+        and ((kind = 'nft' and ${now} >= ${nftBy}) or (kind = 'spoils' and ${now} >= ${spoilsBy}))
+      returning id, kind`);
+    const nft = r.rows.filter((x) => x.kind === "nft").map((x) => x.id);
+    if (nft.length) await tx.execute(sql`update season_nft_mints set status = 'returned', updated_at = ${now} where payout_id = any(${`{${nft.join(",")}}`}::bigint[])`);
+    if (r.rows.length) await writeAudit(tx, SYSTEM_ACTOR, { action: "season_payout_returned", target: `season:${season.pointsId}`, newValue: { ids: r.rows.map((x) => Number(x.id)) } }, now);
+    return r.rows.length;
+  });
+}
+
+export interface SeasonFinalRun {
+  seasonId: string;
+  phase: EndPhase;
+  draft?: number;
+  provisional?: string | FinalError;
+  holds?: { released: number; held: number };
+  returned?: number;
+}
+
+/**
+ * Cron `season-final` (hourly): for every season whose end has passed — the draft results from T+24 h (rewritten while
+ * a draft), the Provisional once due and the checklist is complete, and after the Final the payouts' holds and
+ * returns. The Final itself is Vlad's (finalizeSeason). Idempotent.
+ */
+export async function runSeasonFinal(db: Db, now: Date = new Date()): Promise<SeasonFinalRun[]> {
+  const out: SeasonFinalRun[] = [];
+  for (const season of await listSeasons(db)) {
+    const t = endTimeline(season);
+    if (season.preseason || !t || now.getTime() < t.draftAt) continue;
+    const phase = await endPhase(db, season, now.getTime());
+    const run: SeasonFinalRun = { seasonId: season.pointsId, phase };
+    if (phase === "review") {
+      if ((await resultsStatus(db, season)) !== "provisional") run.draft = await db.transaction((tx) => writeDraftResults(tx, season, now));
+      if (now.getTime() >= t.provisionalAt) {
+        const p = await goProvisional(db, SYSTEM_ACTOR, season, now);
+        run.provisional = p.ok ? p.sha256 : p.error;
+      }
+    } else if (phase === "final") {
+      // Long after the payouts nothing is left to keep.
+      const fin = await storedManifest(db, season, "final");
+      const horizon = (fin?.createdAt ?? t.finalAt) + (Math.max(SEASON_RULES.PRIZE.UNCLAIMED_DAYS, SEASON_RULES.PRIZE.NFT_WALLET_WAIT_DAYS) + 1) * DAY;
+      if (now.getTime() <= horizon) {
+        run.holds = await recheckHolds(db, season, now);
+        run.returned = await expirePayouts(db, season, now);
+      }
+    }
+    out.push(run);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- the public results (GS §7.5)
+
+export interface SeasonResultsDto {
+  seasonId: string;
+  seasonName: string;
+  /** `none` until the Provisional. */
+  state: "none" | "provisional" | "final";
+  manifestSha256: string | null;
+  /** The fund split (whole SPOILS, decimal string). */
+  fund: string | null;
+  places: Array<{ place: number; tag: string | null; name: string | null; score: number; recipients: number; prize: string | null }>;
+  cosmetic: Array<{ place: number; tag: string; score: number; recipients: number }>;
+  removed: Array<{ tag: string; rule: string }>;
+  /** GS §7.5: tag, nick, % of the guild prize, amount — never the wallet. */
+  recipients: Array<{ place: number; tag: string; nickname: string; sharePct: number; amount: string; nft: NftTier | null }>;
+  /** Every amount not paid, to the next season's pool (whole SPOILS). */
+  unallocated: Array<{ place: number; reason: string; amount: string }>;
+  /** Shares returned after the Final (unclaimed) and NFTs without a wallet (counts / whole SPOILS). */
+  returned: { spoils: string; nft: number };
+  /** Signatures of the payout transactions, sorted, not tied to anyone (GS §7.5). */
+  signatures: string[];
+}
+
+/** The public results of a season (GS §7.5): the Final's manifest, else the Provisional's; nothing before. */
+export async function seasonResultsView(q: Q, season: SeasonInfo): Promise<SeasonResultsDto> {
+  const fin = await storedManifest(q, season, "final");
+  const m = fin ?? (await storedManifest(q, season, "provisional"));
+  const out: SeasonResultsDto = {
+    seasonId: season.pointsId,
+    seasonName: season.name,
+    state: fin ? "final" : m ? "provisional" : "none",
+    manifestSha256: m?.sha256 ?? null,
+    fund: m ? formatBase(m.fundBase) : null,
+    places: [],
+    cosmetic: [],
+    removed: [],
+    recipients: [],
+    unallocated: [],
+    returned: { spoils: "0", nft: 0 },
+    signatures: [],
+  };
+  if (!m) return out;
+  const body = m.body;
+  const guildIds = [...new Set([...body.places.map((p) => p.guildId).filter((g): g is string => g !== null), ...body.cosmetic.map((c) => c.guildId), ...body.removed.map((r) => r.guildId)])];
+  const users = [...new Set(body.lines.map((l) => l.userId))];
+  const g = guildIds.length
+    ? await q.execute<{ id: string; tag: string; name: string }>(sql`select id::text as id, tag, name from guilds where id = any(${uuidArray(guildIds)}::uuid[])`)
+    : { rows: [] };
+  const gm = new Map(g.rows.map((x) => [x.id.toLowerCase(), x] as const));
+  const u = users.length ? await q.execute<{ id: string; nickname: string }>(sql`select id::text as id, nickname from users where id = any(${uuidArray(users)}::uuid[])`) : { rows: [] };
+  const um = new Map(u.rows.map((x) => [x.id.toLowerCase(), x.nickname] as const));
+  const nftOf = new Map<string, NftTier | null>(body.lines.filter((l) => l.kind === "nft").map((l) => [`${l.place}|${l.userId}`, l.tier ?? null]));
+  out.places = body.places.map((p) => ({
+    place: p.place,
+    tag: p.guildId ? (gm.get(p.guildId)?.tag ?? null) : null,
+    name: p.guildId ? (gm.get(p.guildId)?.name ?? null) : null,
+    score: p.score,
+    recipients: p.recipients + p.nftOnly,
+    prize: formatBase(BigInt(p.sg)),
+  }));
+  out.cosmetic = body.cosmetic.map((c) => ({ place: c.place, tag: gm.get(c.guildId)?.tag ?? "?", score: c.score, recipients: c.recipients }));
+  out.removed = body.removed.map((r) => ({ tag: gm.get(r.guildId)?.tag ?? "?", rule: r.rule }));
+  const shown = new Set<string>();
+  for (const l of body.lines) {
+    if (l.kind === "cosmetic") continue;
+    const k = `${l.place}|${l.userId}`;
+    if (shown.has(k)) continue;
+    shown.add(k);
+    const spoils = body.lines.find((x) => x.kind === "spoils" && x.place === l.place && x.userId === l.userId);
+    out.recipients.push({
+      place: l.place,
+      tag: gm.get(l.guildId)?.tag ?? "?",
+      nickname: um.get(l.userId) ?? "?",
+      sharePct: Math.round((spoils?.sharePpm ?? 0) / 100) / 100,
+      amount: formatBase(BigInt(spoils?.amount ?? "0")),
+      nft: nftOf.get(k) ?? null,
+    });
+  }
+  out.recipients.sort((a, b) => a.place - b.place || Number(b.amount) - Number(a.amount) || (a.nickname < b.nickname ? -1 : 1));
+  out.unallocated = body.unallocated.map((x) => ({ place: x.place, reason: x.reason, amount: formatBase(BigInt(x.amount)) }));
+  if (fin) {
+    const s = await q.execute<{ sig: string }>(sql`
+      select distinct tx_sig as sig from season_payouts where season_id = ${season.pointsId} and status = 'sent' and tx_sig is not null and tx_sig not like 'idos:%'
+      order by 1`);
+    out.signatures = s.rows.map((x) => x.sig);
+    const ret = await q.execute<{ spoils: string; nft: number }>(sql`
+      select coalesce(sum(amount_base) filter (where kind = 'spoils'), 0)::text as spoils, count(*) filter (where kind = 'nft')::int as nft
+      from season_payouts where season_id = ${season.pointsId} and status = 'returned'`);
+    out.returned = { spoils: formatBase(BigInt(ret.rows[0]?.spoils ?? "0")), nft: Number(ret.rows[0]?.nft ?? 0) };
+  }
+  return out;
+}
+
+/** The season of the results page: the latest season with an end that has a manifest, else the latest ended one. */
+export async function resultsSeason(q: Q, now: number): Promise<SeasonInfo | null> {
+  const seasons = (await listSeasons(q)).filter((s) => !s.preseason && s.endsAt !== null && s.endsAt <= now);
+  return seasons.at(-1) ?? null;
+}
+
+// ---------------------------------------------------------------- the prize NFT's metadata
+
+export interface NftMetadataDto {
+  name: string;
+  symbol: string;
+  description: string;
+  image: string;
+  external_url: string;
+  attributes: Array<{ trait_type: string; value: string | number }>;
+}
+
+/**
+ * The Metaplex metadata of a season's prize NFT (GS §7.5): one JSON per season and tier — the season, the place and the
+ * tier, never the guild or the player. The art: /nft/<season>-<tier>.png. Null for a preseason, an unknown season or tier.
+ */
+export async function nftMetadata(q: Q, seasonId: string, tier: string, origin: string = siteOrigin()): Promise<NftMetadataDto | null> {
+  const place = SEASON_RULES.PRIZE.NFT.findIndex((t) => t === tier) + 1;
+  if (place < 1 || nftTier(place) !== tier) return null;
+  const season = (await listSeasons(q)).find((s) => s.pointsId === seasonId && !s.preseason);
+  if (!season) return null;
+  const Tier = `${tier[0]!.toUpperCase()}${tier.slice(1)}`;
+  const o = origin.replace(/\/+$/, "");
+  return {
+    name: nftName(season, tier as NftTier),
+    symbol: "SPOILS",
+    description: `${season.name}: the ${Tier} prize of the guild season — awarded to every prize recipient of the guild in place ${place}.`,
+    image: `${o}/nft/${encodeURIComponent(season.pointsId)}-${tier}.png`,
+    external_url: `${o}/season/results`,
+    attributes: [
+      { trait_type: "Season", value: season.name },
+      { trait_type: "Place", value: place },
+      { trait_type: "Tier", value: Tier },
+    ],
+  };
+}
+
+function siteOrigin(): string {
+  return (SITE_URL ?? new URL(MAIN_SITE_URL)).origin;
+}

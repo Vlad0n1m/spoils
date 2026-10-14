@@ -1117,7 +1117,7 @@ export interface CosmeticDef {
    * bound to that member).
    * Owned only through a pass_unlocks row (migration 011), which the alpha wipe never touches.
    */
-  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store" | "cr" | "workshop";
+  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store" | "cr" | "workshop" | "season";
   /** grant "cr": the price in CR (within CR_FLOW.COSMETIC_CR). */
   cr?: number;
   /** grant "workshop": the workshop tier that prints it (guild-base.ts BASE.WORKSHOP: I at L4, II at L6). */
@@ -1220,6 +1220,9 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "s-ws-steel", kind: "skin", name: "Steel Guard", hex: "#9fb4c8", grant: "workshop", workshop: 1 },
   { id: "s-ws-gilded", kind: "skin", name: "Gilded Guard", hex: "#ffc93c", grant: "workshop", workshop: 2 },
   { id: "s-ws-night", kind: "skin", name: "Night Guard", hex: "#b07bff", grant: "workshop", workshop: 2 },
+  // Season cosmetics (WP-16, GUILD_SEASON_RULES §7.3): places 4–10 of a season (after the NFT places) get its title,
+  // granted at the payout to every recipient of the Z list (pass_unlocks source 'season'; lib/season/payout.ts). A look only.
+  { id: "t-s1-top10", kind: "title", name: "Season 1 Top 10", grant: "season" },
 ];
 
 /** The guild workshop's skins (grant "workshop"), in catalog order. */

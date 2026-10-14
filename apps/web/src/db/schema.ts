@@ -1338,7 +1338,8 @@ export const passUnlocks = pgTable(
     // 'store': a cosmetic bought in the SPOILS store (lib/store, migration 031).
     // --- WP-3 --- 'cr': a CR cosmetic bought from the trader (lib/market/trader.ts buyCrCosmetic, migration 033).
     // --- WP-12 --- 'workshop': a skin printed in a guild workshop for its member (lib/guild/cosmetics.ts, migration 038).
-    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr', 'workshop')`),
+    // --- WP-16 --- 'season': the season cosmetic of places 4–10, granted with the payout (lib/season/payout.ts, migration 041).
+    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr', 'workshop', 'season')`),
   }),
 );
 
@@ -2919,5 +2920,96 @@ export const guildTagHolds = pgTable(
   },
   (t) => ({
     reason: check("guild_tag_holds_reason", sql`${t.reason} in ('season', 'prize')`),
+  }),
+);
+
+// --- WP-16 --- (migration 041; docs/GUILD_SEASON_RULES.md §7)
+
+/**
+ * One prize per account, season and kind (GS §7.5): `spoils` (base units of the place's S_g), `nft` (places 1–3),
+ * `cosmetic` (places 4–10). draft → approved → sent, or held (`hold_reason`) / returned (lib/season/payout.ts).
+ */
+export const seasonPayouts = pgTable(
+  "season_payouts",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    kind: text("kind").$type<"spoils" | "nft" | "cosmetic">().notNull(),
+    guildId: uuid("guild_id").notNull(),
+    place: integer("place").notNull(),
+    amountBase: bigint("amount_base", { mode: "number" }).notNull().default(0),
+    pMilli: bigint("p_milli", { mode: "number" }).notNull().default(0),
+    sharePpm: integer("share_ppm").notNull().default(0),
+    /** `sol:<wallet>` / `idos:<iDos user id>` (users.payout_dest at the Final; the NFT's wallet is season_nft_mints.owner). */
+    dest: text("dest"),
+    status: text("status").$type<"draft" | "approved" | "sent" | "held" | "returned">().notNull().default("draft"),
+    holdReason: text("hold_reason"),
+    manifestSha256: text("manifest_sha256").notNull(),
+    batchId: text("batch_id"),
+    validUntilHeight: bigint("valid_until_height", { mode: "number" }),
+    /** Proof of a sent row: the Solana signature, or `idos:<ref>` of a transfer made in iDos. */
+    txSig: text("tx_sig"),
+    note: text("note"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    approvedBy: uuid("approved_by"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    once: uniqueIndex("season_payouts_once_idx").on(t.seasonId, t.userId, t.kind),
+    status: index("season_payouts_status_idx").on(t.seasonId, t.status),
+    kind: check("season_payouts_kind", sql`${t.kind} in ('spoils', 'nft', 'cosmetic')`),
+    statusKnown: check("season_payouts_status", sql`${t.status} in ('draft', 'approved', 'sent', 'held', 'returned')`),
+    amount: check("season_payouts_amount", sql`${t.amountBase} >= 0 and (${t.kind} = 'spoils' or ${t.amountBase} = 0)`),
+    sent: check("season_payouts_sent", sql`${t.status} <> 'sent' or ${t.txSig} is not null or ${t.kind} = 'cosmetic'`),
+  }),
+);
+
+/** The on-chain side of an `nft` payout (Metaplex Core CreateV1, lib/prizes/nft.ts): one per payout and per account and season. */
+export const seasonNftMints = pgTable(
+  "season_nft_mints",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    payoutId: bigint("payout_id", { mode: "number" }).notNull(),
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    tier: text("tier").$type<"gold" | "silver" | "bronze">().notNull(),
+    place: integer("place").notNull(),
+    owner: text("owner"),
+    asset: text("asset"),
+    status: text("status").$type<"pending" | "prepared" | "minted" | "returned">().notNull().default("pending"),
+    batchId: text("batch_id"),
+    validUntilHeight: bigint("valid_until_height", { mode: "number" }),
+    txSig: text("tx_sig"),
+    preparedAt: timestamp("prepared_at", { withTimezone: true }),
+    mintedAt: timestamp("minted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    payout: uniqueIndex("season_nft_mints_payout_idx").on(t.payoutId),
+    once: uniqueIndex("season_nft_mints_once_idx").on(t.seasonId, t.userId),
+    tier: check("season_nft_mints_tier", sql`${t.tier} in ('gold', 'silver', 'bronze')`),
+    status: check("season_nft_mints_status", sql`${t.status} in ('pending', 'prepared', 'minted', 'returned')`),
+  }),
+);
+
+/** The Provisional (rewritten during the appeals) and the Final (written once) manifest (GS §7.5). */
+export const seasonManifests = pgTable(
+  "season_manifests",
+  {
+    seasonId: text("season_id").notNull(),
+    kind: text("kind").$type<"provisional" | "final">().notNull(),
+    sha256: text("sha256").notNull(),
+    fundBase: bigint("fund_base", { mode: "number" }).notNull(),
+    body: jsonb("body").$type<Record<string, unknown>>().notNull(),
+    by: uuid("by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.kind] }),
+    kind: check("season_manifests_kind", sql`${t.kind} in ('provisional', 'final')`),
   }),
 );
