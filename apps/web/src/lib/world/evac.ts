@@ -89,10 +89,12 @@ export async function useEvac(db: Db, req: EvacUseRequest, now: number): Promise
         select count(*)::int as n from tile_evac_uses where world_id = ${row.world_id} and tile_key = ${row.tile_key} and tile_cycle = ${row.tile_cycle}`);
       return Number(used.rows[0]?.n ?? 0);
     };
-    const again = await tx.execute<{ match_id: string; entry_id: string }>(sql`
-      select match_id, entry_id from tile_evac_uses where use_id = ${req.useId}`);
+    const again = await tx.execute<{ match_id: string; entry_id: string; user_id: string }>(sql`
+      select match_id, entry_id, user_id from tile_evac_uses where use_id = ${req.useId}`);
     if (again.rows[0]) {
-      const same = again.rows[0].match_id === req.matchId && again.rows[0].entry_id === req.entryId;
+      // A retry is the same channel: same room, entry and user (anything else with a known use id gets nothing).
+      const a = again.rows[0];
+      const same = a.match_id === req.matchId && a.entry_id === req.entryId && String(a.user_id).toLowerCase() === String(req.userId).toLowerCase();
       return same ? { status: "ok", left: Math.max(0, EVAC.PAID_PER_CYCLE - (await count())) } : { status: "unknown", left: 0 };
     }
     const e = await tx.execute<{ n: number }>(sql`

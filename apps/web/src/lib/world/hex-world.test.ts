@@ -49,7 +49,7 @@ import { isWorldLevelWriter, parseWorldLevelBody, setWorldLevel, worldLevelWrite
 import { hostAssignment } from "./assignment";
 import { buyFlare, evacLeft, useEvac } from "./evac";
 import { recordHeartbeat } from "./heartbeat";
-import { partyWhere, worldHex } from "./hex";
+import { partyWhere, worldHex, worldHexMemo, worldHexMemoSize } from "./hex";
 import { setHomeServer } from "./home-server";
 import { recentFeedPosts } from "./feed-post";
 import { metricLabels, worldMetricCounts } from "./metrics";
@@ -559,7 +559,8 @@ describe("the paid T2 extract", () => {
     assert.ok(re.ok && re.body.evacLeft === 0);
     // A stranger's entry, an unknown room, a use id of another channel get nothing.
     assert.equal((await useEvac(db, { matchId: req.matchId, entryId: randomUUID(), userId: randomUUID(), useId: randomUUID() }, NOW)).status, "unknown");
-    assert.equal((await useEvac(db, { ...chans[0]!, entryId: chans[1]!.entryId, useId: ok.useId }, NOW)).status, "unknown");
+    assert.equal((await useEvac(db, { ...no, useId: ok.useId }, NOW)).status, "unknown", "another channel's use id");
+    assert.equal((await useEvac(db, { ...ok, userId: no.userId }, NOW)).status, "unknown", "the right use id and entry, another user");
   });
 
   test("only a T2 room has the paid extract: a T1 room answers unknown and counts nothing", async () => {
@@ -699,6 +700,17 @@ describe("the world map, party/where, servers", () => {
     await addEntry({ matchId: req.matchId, userId: c.userId, tileKey: T1A, cycle: req.cycleId });
     assert.deepEqual(await partyWhere(db, a.userId, NOW), { members: [{ nick: "bravo", k: T1A }] });
     assert.deepEqual(await partyWhere(db, c.userId, NOW), { members: [] });
+  });
+
+  test("the public world map memo keeps only real servers and stays bounded (unknown ids are never stored)", async () => {
+    await boot();
+    const before = worldHexMemoSize();
+    for (let i = 0; i < 200; i++) assert.equal(await worldHexMemo(db, `zz${i}`, NOW + i), null);
+    assert.equal(worldHexMemoSize(), before, "200 unknown ids add nothing");
+    const a = await worldHexMemo(db, W, NOW);
+    assert.equal(a?.serverId, W);
+    assert.ok(worldHexMemoSize() >= 1 && worldHexMemoSize() <= 32);
+    assert.equal(await worldHexMemo(db, W, NOW + 1), a, "memoised within WORLD_MAP.HEX_MEMO_MS");
   });
 
   test("the world map: open tiles by the level, the T2 paid extracts, load buckets; the picker", async () => {

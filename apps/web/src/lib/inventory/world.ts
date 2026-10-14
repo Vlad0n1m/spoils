@@ -6,6 +6,7 @@ import {
   SEAT,
   STAKE,
   STEPPE_BUDGET,
+  TILE,
   WEAPON_IDS,
   WORLD,
   hexLayout,
@@ -586,7 +587,8 @@ async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMul
     await claimLobbySeat(tx, seats, { userId: req.userId, side, entryId: req.entryId, ttlMs: SEAT.CLAIM_LINGER_MS }, now);
   }
 
-  const atMs = Math.max(0, Math.min(WORLD.MAP_MS, Math.floor(req.atMs) || 0));
+  // A tile room's clock runs one TILE.CYCLE_MS (45 min), not the Steppe map's WORLD.MAP_MS (55 min).
+  const atMs = Math.max(0, Math.min(TILE.CYCLE_MS, Math.floor(req.atMs) || 0));
   const ins = await tx
     .insert(raidEntries)
     .values({

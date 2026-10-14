@@ -523,7 +523,10 @@ export class NpcSystem {
       if (rt.isNpc) aliveNpcs++;
       else humans.push(rt.pub);
     }
-    const far2 = R.MIN_HUMAN_DIST_PX * R.MIN_HUMAN_DIST_PX;
+    // A hex tile reads NPC_TILE (HW §6.5: 15 min, 3 600 px — the Steppe's numbers today).
+    const after = m.tile ? NPC_TILE.RESPAWN_MS : R.AFTER_MS;
+    const clear = m.tile ? NPC_TILE.RESPAWN_CLEAR_PX : R.MIN_HUMAN_DIST_PX;
+    const far2 = clear * clear;
     const out: NpcSquad[] = [];
     for (const sq of [...this.squads]) {
       const post = sq.post;
@@ -534,7 +537,7 @@ export class NpcSystem {
         if (rt.pub.alive) anyAlive = true;
         else wipedAt = Math.max(wipedAt, rt.pub.diedAt);
       }
-      if (anyAlive || m.clock - wipedAt < R.AFTER_MS) continue;
+      if (anyAlive || m.clock - wipedAt < after) continue;
       if (humans.some((h) => (h.x - post.x) ** 2 + (h.y - post.y) ** 2 < far2)) continue;
       const gen = sq.gen + 1;
       const size = respawnSize(respawnSeed(m.lootSeed, gen), post);

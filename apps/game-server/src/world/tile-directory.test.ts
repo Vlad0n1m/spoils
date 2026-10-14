@@ -319,13 +319,20 @@ test("admission: map hash, ticket tile and protocol, T1 lobby close, T2 takes no
   h.enterAnswer = () => ({ status: "rejected", reason: "entry_limit", waitMs: 90_000, snapshot: null, level: 0, guest: false, pool: [], bossFill: [], autosellMult: 1 });
   assert.equal(await code(h.dir.admit(ticket(), { mapHash: hash })), `${WORLD_JOIN_ERR.ENTRY_LIMIT}:90000`);
   h.enterAnswer = () => ({ status: "accepted", snapshot: null, level: 1, guest: false, pool: [], bossFill: [], autosellMult: 1 });
-  // The room fell asleep meanwhile: the admission wakes it.
+  // The rooms fell asleep meanwhile: a refused ticket leaves them asleep, an admission wakes its room.
   const m = a.room.match as Match;
+  const m2 = t2.room.match as Match;
   for (let i = 0; i < 4; i++) {
     h.clock.t += 30_000;
     m.step(50);
+    m2.step(50);
   }
   assert.equal(m.asleep, true);
+  assert.equal(m2.asleep, true);
+  assert.equal(await code(h.dir.admit(ticket({ entryId: undefined }), { mapHash: hash })), WORLD_JOIN_ERR.INVALID_TICKET);
+  assert.equal(await code(h.dir.admit(ticket({ matchId: t2.matchId, tileKey: T2 }), { mapHash: m2.mapRt.hash })), WORLD_JOIN_ERR.ENTRY_CLOSED);
+  assert.equal(m.asleep, true, "a ticket without an entry wakes nothing");
+  assert.equal(m2.asleep, true, "a T2 lobby join wakes nothing");
   const t = ticket();
   assert.equal(await code(h.dir.admit(t, { mapHash: hash })), "ok");
   assert.equal(m.asleep, false);

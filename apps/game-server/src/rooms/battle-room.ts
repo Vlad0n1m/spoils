@@ -15,6 +15,7 @@ import {
   S2C,
   SERVER,
   SERVER_TICK_MS,
+  TILE,
   WORLD,
   WORLD_JOIN_ERR,
   type BattleState,
@@ -619,7 +620,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
             boss: ev.boss,
             by: ev.by.slice(0, 64),
             ...(ev.byUserId ? { byUserId: ev.byUserId } : {}),
-            atMs: Math.min(WORLD.MAP_MS, this.match.clock),
+            atMs: Math.min(this.match.tile ? TILE.CYCLE_MS : WORLD.MAP_MS, this.match.clock),
           });
           break;
         case "ended":

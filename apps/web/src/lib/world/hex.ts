@@ -84,15 +84,34 @@ export async function worldHex(db: Q, serverId: string, now: number): Promise<Wo
   };
 }
 
-const memo = new Map<string, { at: number; dto: WorldHexDto | null }>();
+const memo = new Map<string, { at: number; dto: WorldHexDto }>();
+/** A handful of world servers exist; the memo never holds more than this many (stale entries go first). */
+const HEX_MEMO_MAX = 32;
 
-/** worldHex memoised for WORLD_MAP.HEX_MEMO_MS per server (the public route). */
+/**
+ * worldHex memoised for WORLD_MAP.HEX_MEMO_MS per server (the public route). Only existing servers are kept:
+ * an unknown id (any regex-valid string of the public GET) is answered from the database every time and
+ * never stored, and the map is bounded (HEX_MEMO_MAX: expired entries are dropped first, then everything).
+ */
 export async function worldHexMemo(db: Q, serverId: string, now: number): Promise<WorldHexDto | null> {
   const m = memo.get(serverId);
   if (m && now - m.at < WORLD_MAP.HEX_MEMO_MS && now >= m.at) return m.dto;
   const dto = await worldHex(db, serverId, now);
+  if (!dto) {
+    memo.delete(serverId);
+    return null;
+  }
+  if (!memo.has(serverId) && memo.size >= HEX_MEMO_MAX) {
+    for (const [k, v] of memo) if (!(now - v.at < WORLD_MAP.HEX_MEMO_MS && now >= v.at)) memo.delete(k);
+    if (memo.size >= HEX_MEMO_MAX) memo.clear();
+  }
   memo.set(serverId, { at: now, dto });
   return dto;
+}
+
+/** Entries in the world map memo (tests). */
+export function worldHexMemoSize(): number {
+  return memo.size;
 }
 
 /** Tile of each party mate's active session (null when a mate is in the lobby); the caller is not listed. */

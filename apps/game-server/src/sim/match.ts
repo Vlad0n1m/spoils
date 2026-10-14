@@ -499,7 +499,8 @@ export class Match {
     const squads = tile && !opts.npcSpawns ? capSquads(rolled, npcStartCap(tile.tier) - bossGroupNpcCount(bossSpawns)) : rolled;
     const npcCount = bossGroupNpcCount(bossSpawns) + squads.reduce((n, q) => n + q.members, 0);
     // World mode: a fixed capacity (D16); indexes are never reused, admission refuses before it is full.
-    this.vision = new VisionSystem(this.world ? WORLD.MAX_RUNTIMES_PER_SHARD : roster.length + npcCount);
+    // A hex tile room's index space is NPC_TILE.RUNTIMES (HW §7.8, with its free-list); the Steppe shard's WORLD's.
+    this.vision = new VisionSystem(this.world ? (tile ? NPC_TILE.RUNTIMES : WORLD.MAX_RUNTIMES_PER_SHARD) : roster.length + npcCount);
     if (this.world) {
       const spot = bossSpawns[0] ?? null;
       this.eventBossSpot = spot;
@@ -591,7 +592,7 @@ export class Match {
         // D8: every extract is open from clock 0 (each player arms after their own entry); the
         // map's early-closing ones (N2 / S2) close EXTRACT_EARLY_CLOSE_MS before the wipe.
         e.openAt = 0;
-        e.closeAt = spot.closesAtMs !== undefined ? this.world.durationMs - WORLD.EXTRACT_EARLY_CLOSE_MS : 0;
+        e.closeAt = spot.closesAtMs !== undefined ? this.world.durationMs - (this.tile ? EVAC.EARLY_CLOSE_MS : WORLD.EXTRACT_EARLY_CLOSE_MS) : 0;
       } else {
         e.openAt = MATCH.EXTRACT_OPEN_AT_MS;
         e.closeAt = spot.closesAtMs ?? (closing.has(i) ? Math.round(MATCH.DURATION_MS * MATCH.EXTRACT_CLOSE_EARLY_AT) : 0);
@@ -728,7 +729,7 @@ export class Match {
     s.side = spawn.side;
     s.extractMask = this.extractMaskOf(spawn.side);
     s.enteredAt = clock;
-    s.extractArmAt = clock + WORLD.EXTRACT_ARM_MS;
+    s.extractArmAt = clock + (this.tile ? EVAC.ARM_MS : WORLD.EXTRACT_ARM_MS);
     const selfKey = selfKeyOf(i);
     this.state.players.set(id, p);
     this.state.self.set(selfKey, s);
@@ -851,7 +852,7 @@ export class Match {
     if (brains) this.npcs.startBrains();
   }
 
-  /** Runtime indexes this match can hold (the vision capacity; world mode WORLD.MAX_RUNTIMES_PER_SHARD). */
+  /** Runtime indexes this match can hold (the vision capacity; a tile room NPC_TILE.RUNTIMES, a Steppe shard WORLD.MAX_RUNTIMES_PER_SHARD). */
   get runtimeCapacity(): number {
     return this.vision.n;
   }

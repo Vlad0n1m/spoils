@@ -523,9 +523,11 @@ export class TileDirectory {
     if ((t.tileKey !== undefined && t.tileKey !== e.key) || (t.worldId !== undefined && t.worldId !== this.deps.identity.worldId)) {
       throw joinErr(401, WORLD_JOIN_ERR.INVALID_TICKET);
     }
-    m.wake();
-    // Rejoin: the user's runtime still stands on the map.
-    if (m.currentOf(t.userId)?.pub.alive) return;
+    // Rejoin: the user's runtime still stands on the map (a living body keeps the room awake anyway).
+    if (m.currentOf(t.userId)?.pub.alive) {
+      m.wake();
+      return;
+    }
     if (!t.entryId) throw joinErr(401, WORLD_JOIN_ERR.INVALID_TICKET);
     if (m.entryById(t.entryId)) throw joinErr(409, WORLD_JOIN_ERR.EXIT_SETTLING);
     const now = this.deps.now();
@@ -538,6 +540,9 @@ export class TileDirectory {
     }
     // Local safety caps (W is the arbiter of seats): the room's hard seat ceiling and runtime indexes.
     if (m.seatHolders() + e.inflight.size >= SEAT.CAP.T1_GATE || m.runtimesLeft() - e.inflight.size <= 0) throw joinErr(503, WORLD_JOIN_ERR.TILE_FULL);
+    // HW §5.5: an admission wakes the room (before raids/enter and addHuman) — only one that passed every check
+    // above: a refused ticket (lobby closed, a T2 lobby join, a full room) leaves a sleeping room asleep.
+    m.wake();
     if (t.partyId && t.dropId) {
       const d = e.drops.get(t.dropId) ?? { partyId: t.partyId, firstAt: now, users: new Set<string>(), size: t.dropSize ?? PARTY.MAX_SIZE };
       d.users.add(t.userId);
