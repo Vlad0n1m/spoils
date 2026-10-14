@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "../inventory/db";
-import { seasonNow, type SeasonInfo } from "../season/config";
+import { listSeasons, seasonNow, weekBounds, weekDateOf, weekNoOf, type SeasonInfo } from "../season/config";
 import { sendAlert } from "./alert";
 import { crowdDrafts } from "./crowds";
 import { DETECTOR_LIST } from "./detectors";
@@ -15,7 +15,7 @@ import { purgeOldMarks } from "./signals";
 /**
  * The nightly integrity run (cron `integrity`, 03:00 UTC, GS §8.3): expired session marks out, the account
  * graph and its crowds (A-1 `link_crowd`), every detector, the flags (idempotent), the replays of new flags
- * pinned, and the last full week's top sessions pinned. Wallet funding roots are NOT read here — the hourly
+ * pinned, and the last full season week's top sessions pinned (weeklyPinTargets: the season's own weeks). Wallet funding roots are NOT read here — the hourly
  * cron `integrity-roots` and the wallet link do that, so this run never waits on the RPC. The run keeps to
  * a time budget (`budgetMs`, under the route's 120 s): a step that would start past it is skipped and
  * reported, never cut in the middle. One step failing is logged and reported; the others still run. No
@@ -61,11 +61,43 @@ export const RUN_BUDGET_MS = 100_000;
 /** Statuses the admin is alerted of even without a new flag. */
 const ALERT_STATUSES: ReadonlySet<DetectorRunRow["status"]> = new Set(["loader_missing", "schema_mismatch", "skipped", "error"]);
 
-/** Monday (UTC) of the last full week before `now`. */
+/** Monday (UTC) of the last full week before `now` (the env fallback's calendar: a season without starts_at). */
 export function lastFullWeek(now: Date): string {
   const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const dow = (d.getUTCDay() + 6) % 7;
   return new Date(d.getTime() - (dow + 7) * DAY).toISOString().slice(0, 10);
+}
+
+/**
+ * The season week the nightly run pins for one season (GS §8.5): the last of its weeks that ended by `now`, as the
+ * `week` date the board writes (weekDateOf — weeks count from starts_at, so a season started on a Thursday has Thursday
+ * weeks; the last week ends with the season). null — no week of it has ended yet. A season without starts_at (the env
+ * fallback) keeps the Monday calendar.
+ */
+export function lastFullSeasonWeek(s: Pick<SeasonInfo, "startsAt" | "endsAt">, now: number): string | null {
+  if (s.startsAt === null) return lastFullWeek(new Date(now));
+  if (now < s.startsAt) return null;
+  if (s.endsAt !== null && now >= s.endsAt) return weekDateOf(s, Math.max(s.startsAt, s.endsAt - 1));
+  const no = weekNoOf(s, now);
+  return no < 2 ? null : weekDateOf(s, weekBounds(s, no - 1).start);
+}
+
+/**
+ * Whose weeks the nightly run pins: the season running now and every season that ended and is not final yet (its last
+ * week — the run after T pins it even when the next season has started; the Final then releases the pins of guilds
+ * outside its top 10, and a final season is never pinned again, so the release stays). One target per season.
+ */
+export function weeklyPinTargets(current: SeasonInfo, all: readonly SeasonInfo[], now: number): Array<{ season: SeasonInfo; week: string }> {
+  const out: Array<{ season: SeasonInfo; week: string }> = [];
+  const seen = new Set<string>();
+  const ended = all.filter((s) => !s.preseason && s.endsAt !== null && s.endsAt <= now);
+  for (const s of [current, ...ended]) {
+    if (seen.has(s.pointsId) || s.status === "final") continue;
+    seen.add(s.pointsId);
+    const week = lastFullSeasonWeek(s, now);
+    if (week) out.push({ season: s, week });
+  }
+  return out;
 }
 
 export async function runIntegrity(db: Db, deps: IntegrityRunDeps = {}): Promise<IntegrityRunSummary> {
@@ -135,7 +167,14 @@ export async function runIntegrity(db: Db, deps: IntegrityRunDeps = {}): Promise
 
   const until = flagPinUntil(seasonEndOf(season), now.getTime());
   const flagPins = (await step("flag pins", () => pinFlagReplays(db, [...created, ...reopened], until, now))) ?? 0;
-  const weekly = (await step("weekly pins", () => pinWeeklyTop(db, seasonId, lastFullWeek(now), until, now))) ?? 0;
+  const weekly =
+    (await step("weekly pins", async () => {
+      let n = 0;
+      for (const t of weeklyPinTargets(season, season.fallback ? [] : await listSeasons(db), now.getTime())) {
+        n += await pinWeeklyTop(db, t.season.pointsId, t.week, flagPinUntil(seasonEndOf(t.season), now.getTime()), now);
+      }
+      return n;
+    })) ?? 0;
   const rootsDue = await step("roots queue", async () => {
     const r = await db.execute<{ n: number }>(sql`
       select count(*)::int as n from wallet_roots where status = 'pending' or (status = 'failed' and attempts < ${MAX_ATTEMPTS})`);

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { db } from "@/db/client";
 import { requireAdminPage } from "@/lib/admin/server";
 import { isIntegrityWriter } from "@/lib/integrity/audit";
@@ -120,6 +121,19 @@ function ReviewTab({ review, writer }: { review: Awaited<ReturnType<typeof revie
                     <span className="min-w-0 flex-1 break-words text-white/50">{c.info}</span>
                     {c.mark ? <span className="text-white/40">{c.mark.by} · {date(c.mark.at)}{c.mark.note ? ` · ${c.mark.note}` : ""}</span> : null}
                     {writer ? <CheckMark guildId={g.guildId} check={c.key} /> : null}
+                    {c.key === "replays" && g.sessions.length ? (
+                      <span className="flex w-full flex-wrap gap-1.5 pl-8">
+                        {g.sessions.map((x) => (
+                          <Link
+                            key={x.matchId}
+                            href={`/admin/replays/${x.matchId}`}
+                            className="inline-flex min-h-[32px] items-center rounded bg-white/5 px-2 font-mono text-sky-200 hover:bg-white/10"
+                          >
+                            {x.pick === "top" ? "доходная" : "случайная"} {x.matchId.slice(0, 8)} · {x.points.toLocaleString("en-US")} · {x.pinned ? "закреплён" : "не закреплён"}
+                          </Link>
+                        ))}
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>

@@ -9,7 +9,8 @@
  *   T+8 d    Final (Vlad, never the cron): no open appeal of a placed guild's member, the manifest built twice with the
  *            same hash and the sum ≤ the fund → season_manifests `final` (written once), the payout rows
  *            (payout.ts writePayouts), season_results `final`, the season row `final` with a public changelog line,
- *            the prize places' tags held for good (M-7, guild/members.ts holdTag `prize`).
+ *            the prize places' tags held for good (M-7, guild/members.ts holdTag `prize`), and the weekly replay pins
+ *            of guilds outside the final top 10 released (GS §8.5; the removed guilds' stay — evidence).
  * After the Final the cron keeps the payouts: automatic holds re-read (payout.ts recheckHolds); a prize that waits for
  * the PLAYER — an NFT without a wallet after NFT_WALLET_WAIT_DAYS, a share without a valid address after
  * UNCLAIMED_DAYS — goes `returned` (the next season's pool). A hold that waits for Vlad (his manual hold, a wallet
@@ -31,7 +32,8 @@ import { formatBase } from "../spoils-pay/rules";
 import { MAIN_SITE_URL } from "../edition";
 import { explorerCluster, type ExplorerCluster } from "./payout-route";
 import { SITE_URL } from "../site-url";
-import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
+import { listSeasons, resetSeasonCache, weekBounds, weekDateOf, weekNoOf, type SeasonInfo } from "./config";
+import { releaseWeeklyPins } from "../integrity/replay-pins";
 import {
   ManifestError,
   buildManifest,
@@ -46,7 +48,7 @@ import {
   type Manifest,
   type NftTier,
 } from "./payout";
-import { endPhase, endTimeline, lockSeasonEnd, resultsStatus, reviewState, writeDraftResults, type EndPhase } from "./review";
+import { endPhase, endTimeline, lockSeasonEnd, pinReviewSessions, resultsStatus, reviewState, writeDraftResults, type EndPhase } from "./review";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -308,6 +310,9 @@ async function finalTx(
       const tags = await tx.execute<{ id: string; tag: string }>(sql`select id::text as id, tag from guilds where id = any(${uuidArray(prize)}::uuid[])`);
       for (const g of tags.rows) await holdTag(tx as Tx, g.tag, g.id, "prize", null);
     }
+    // GS §8.5: the weekly pins of guilds outside the final top 10 go (the review removed guilds' stay: evidence).
+    const keep = [...placeOf.keys(), ...m.removed.map((r) => r.guildId)];
+    const released = await releaseWeeklyPins(tx, seasonWeekDates(season), keep);
     const old = await tx.execute<{ status: string }>(sql`select status from seasons where id = ${season.pointsId}`);
     await tx.execute(sql`update seasons set status = 'final' where id = ${season.pointsId}`);
     await tx.execute(sql`
@@ -332,12 +337,19 @@ async function finalTx(
     await writeAudit(tx, actor, {
       action: "season_final",
       target: `season:${season.pointsId}`,
-      newValue: { sha256: built.sha256, fund: fund.toString(), extra: extra.toString(), carried: carried.toString(), payouts, paid: m.totals.paid, unallocated: m.totals.unallocated },
+      newValue: { sha256: built.sha256, fund: fund.toString(), extra: extra.toString(), carried: carried.toString(), payouts, paid: m.totals.paid, unallocated: m.totals.unallocated, pinsReleased: released },
       note: i.reason ?? null,
     }, now);
     resetSeasonCache();
     return { ok: true as const, sha256: built.sha256, payouts, fund: fund.toString(), existed: false };
   });
+}
+
+/** The `week` dates of every week of an ended season (weekDateOf: from starts_at, the last week ends with the season). */
+export function seasonWeekDates(season: Pick<SeasonInfo, "startsAt" | "endsAt">): string[] {
+  if (season.startsAt === null || season.endsAt === null || season.endsAt <= season.startsAt) return [];
+  const last = weekNoOf(season, season.endsAt - 1);
+  return Array.from({ length: last }, (_, k) => weekDateOf(season, weekBounds(season, k + 1).start));
 }
 
 /** The changelog's version when the season row has none (a test season): the rules book's own. */
@@ -375,6 +387,8 @@ export interface SeasonFinalRun {
   seasonId: string;
   phase: EndPhase;
   draft?: number;
+  /** GS §7.4 p. 7: the checklist's sessions of the prize places pinned (review.ts pinReviewSessions). */
+  pinned?: number;
   provisional?: string | FinalError;
   holds?: { released: number; held: number };
   returned?: number;
@@ -382,8 +396,8 @@ export interface SeasonFinalRun {
 
 /**
  * Cron `season-final` (hourly): for every season whose end has passed — the draft results from T+24 h (rewritten while
- * a draft), the Provisional once due and the checklist is complete, and after the Final the payouts' holds and
- * returns. The Final itself is Vlad's (finalizeSeason). Idempotent.
+ * a draft), the sessions of checklist item 7 pinned (review and appeals), the Provisional once due and the checklist is
+ * complete, and after the Final the payouts' holds and returns. The Final itself is Vlad's (finalizeSeason). Idempotent.
  */
 export async function runSeasonFinal(db: Db, now: Date = new Date()): Promise<SeasonFinalRun[]> {
   const out: SeasonFinalRun[] = [];
@@ -398,10 +412,14 @@ export async function runSeasonFinal(db: Db, now: Date = new Date()): Promise<Se
         const st = await resultsStatus(tx, season);
         return st === "none" || st === "draft" ? writeDraftResults(tx, season, now) : 0;
       });
+      run.pinned = await pinReviewSessions(db, season, now);
       if (now.getTime() >= t.provisionalAt) {
         const p = await goProvisional(db, SYSTEM_ACTOR, season, now);
         run.provisional = p.ok ? p.sha256 : p.error;
       }
+    } else if (phase === "provisional") {
+      // A removal during the appeals may bring a new guild into the prize places: its sessions are pinned too.
+      run.pinned = await pinReviewSessions(db, season, now);
     } else if (phase === "final") {
       // Long after the payouts nothing is left to keep.
       const fin = await storedManifest(db, season, "final");

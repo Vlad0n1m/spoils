@@ -607,12 +607,19 @@ export interface ReviewTopGuild {
  * GS §7.4 p. 4 and §8.7 «a voided member does not give up the place»: the week's top `n` (SEASON_RULES.REVIEW_MEDIAN_TOP)
  * whose median score mix the review compares a guild with — ranked (compareGuilds over the week's W) from the journal
  * before any admin hold or void, so voiding or holding a guild neither drops it from the reference set nor lets another
- * guild in. The week close's P-11 / P-12 cuts stay (they are the rules). WP-16's review reads it.
+ * guild in. The week close's P-11 / P-12 cuts stay (they are the rules). WP-16's review reads it for every week of the
+ * season (`pre.calcs` — the before-admin calcs it already read, so the journal is read once, not once per week).
  */
-export async function reviewWeekTop(q: Q, seasonIn: BoardSeason, weekDate: string, at: number, n: number = SEASON_RULES.REVIEW_MEDIAN_TOP): Promise<ReviewTopGuild[]> {
+export async function reviewWeekTop(
+  q: Q,
+  seasonIn: BoardSeason,
+  weekDate: string,
+  at: number,
+  n: number = SEASON_RULES.REVIEW_MEDIAN_TOP,
+  pre?: { calcs: ReadonlyMap<string, GuildCalc> },
+): Promise<ReviewTopGuild[]> {
   const season = full(seasonIn);
-  const holders = await holdersAt(q, season, at);
-  const calcs = await guildCalcs(q, season, holders, null, { beforeAdmin: true });
+  const calcs = pre?.calcs ?? (await guildCalcs(q, season, await holdersAt(q, season, at), null, { beforeAdmin: true }));
   const meta = await guildMeta(q, season, [...calcs.keys()]);
   const items: Array<{ c: GuildCalc; m: GuildMeta; wk: GuildWeek; standing: GuildStanding }> = [];
   for (const c of calcs.values()) {

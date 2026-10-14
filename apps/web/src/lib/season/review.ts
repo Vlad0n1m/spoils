@@ -2,10 +2,12 @@
  * The season's review (GS §7.2, §7.4; WP-16): T+24 h the draft results (season_results), T+1…T+5 the checklist of every
  * guild of the top TOP_PLACES — prize places all of REVIEW_CHECKS, places 4–10 the cosmetic ones (reviewChecksFor) —
  * with what the data says next to each item (infoOf: 1 open flags by side, the victim side by A-2 apart; 2 the right;
- * 3 direct links, shared wallet roots and dev_h among the recipients; 4 the score mix against the median, week spikes,
- * the uncontested share and late donation spikes; 5 the top victims and the passive deaths; 6 the donation rows, their
- * zero reasons, A-8 and the per-unit P-4 check of RESOURCE_UNIT_CHECKS; 7 replays; 8 telemetry; 9 membership; 10 the
- * payout) and the reviewer's mark (an admin_audit row: GS §7.4 «Отметки — в admin_audit»), and the removals: Z-9 sister guilds (a CONFIRMED sister pair — sisterRemoved over the board order,
+ * 3 direct links, shared wallet roots and dev_h among the recipients; 4 the score mix against the median of the
+ * season's top and of each week's top (reviewWeekTop), week spikes, the uncontested share and late donation spikes; 5
+ * the top victims and the passive deaths; 6 the donation rows, their zero reasons, A-8 and the per-unit P-4 check of
+ * RESOURCE_UNIT_CHECKS; 7 the sessions to watch — the most profitable and random ones that still have a replay, each
+ * with its link and whether it is pinned (reviewSessions; the cron pins them, pinReviewSessions); 8 telemetry; 9
+ * membership; 10 the payout) and the reviewer's mark (an admin_audit row: GS §7.4 «Отметки — в admin_audit»), and the removals: Z-9 sister guilds (a CONFIRMED sister pair — sisterRemoved over the board order,
  * WP-13 confirmedSisterPairs) or a guild-wide sanction under its rule, which needs A-14 (guildSanctionAllowed: the
  * guild's own involvement and evidence, as a void of the whole guild in marks.ts). A removed guild gives up its prize
  * place (`Removed: rule N`, the places below move up, GS §7.2); a restore undoes it until the Final.
@@ -31,7 +33,8 @@ import { lateSpikeDrafts } from "../integrity/detectors/events";
 import { sharedRoots } from "../integrity/roots";
 import { sharedMarks } from "../integrity/signals";
 import { confirmedSisterPairs } from "../integrity/sisters";
-import { guildCalcs, rankBoard, type GuildCalc, type RankedGuild } from "./board";
+import { guildCalcs, rankBoard, reviewWeekTop, type GuildCalc, type RankedGuild } from "./board";
+import { flagPinUntil, pinReplay } from "../integrity/replay-pins";
 import { prizeRights, type MemberRight } from "./claims";
 import type { SeasonInfo } from "./config";
 import { finalPlaces, removedGuilds } from "./payout";
@@ -150,8 +153,20 @@ export interface ReviewGuildRow {
   pos: number;
   score: number;
   checks: ReviewCheckRow[];
+  /** GS §7.4 p. 7 (prize places): the sessions to watch, with the replay's state (the admin page links each). */
+  sessions: ReviewSession[];
   /** Every item of its list marked ok. */
   complete: boolean;
+}
+
+/** One session of checklist item 7: a match with the guild's counted points (extract, boss, PvP) this season. */
+export interface ReviewSession {
+  matchId: string;
+  points: number;
+  /** `top` — the most profitable with a replay; `random` — a deterministic random pick among the rest with a replay. */
+  pick: "top" | "random";
+  /** The replay is pinned now (kept past the 60-day retention), or only kept until its retention ends. */
+  pinned: boolean;
 }
 
 export interface ReviewState {
@@ -201,6 +216,100 @@ function pick<T extends { id: string }>(xs: readonly T[], n: number, seed: strin
     .map((v) => v.x);
 }
 
+/** GS §7.4 p. 7 «3 случайные и 3 самые доходные сессии»: how many of each the review shows. */
+export const REVIEW_SESSIONS = 3;
+
+/** One session of a guild this season with its replay's state (guildSessions). */
+export interface GuildSessionRow {
+  matchId: string;
+  points: number;
+  /** The replay is still on record (replays). */
+  kept: boolean;
+  /** A pin holds it now (replay_pins with no end or an end ahead). */
+  pinned: boolean;
+}
+
+/**
+ * The guild's sessions this season: matches with its counted points (extract and boss by entry, PvP by the killer's
+ * entry — the same mapping as the weekly pins, replay-pins.ts), each with whether its replay is kept and pinned.
+ */
+export async function guildSessions(q: Q, season: Pick<SeasonInfo, "pointsId">, guildId: string, now: number): Promise<GuildSessionRow[]> {
+  const r = await q.execute<{ id: string; points: number; kept: boolean; pinned: boolean }>(sql`
+    select e.match_id::text as id, sum(p.points)::int as points,
+      exists (select 1 from replays x where x.match_id = e.match_id) as kept,
+      exists (select 1 from replay_pins x where x.match_id = e.match_id and (x.until is null or x.until > ${new Date(now)})) as pinned
+    from season_points p
+    left join pvp_kills k on p.source = 'pvp' and p.ref_id = 'kill:' || k.id::text
+    join raid_entries e on e.entry_id::text = case when p.source = 'pvp' then k.entry_id::text else p.ref_id end
+    where p.season_id = ${season.pointsId} and p.guild_id = ${guildId}::uuid and p.source in ('extract', 'boss', 'pvp')
+    group by e.match_id having sum(p.points) > 0`);
+  return r.rows.map((x) => ({ matchId: x.id.toLowerCase(), points: Number(x.points), kept: Boolean(x.kept), pinned: Boolean(x.pinned) }));
+}
+
+/**
+ * GS §7.4 p. 7 over a guild's sessions (guildSessions): among those whose replay is still kept, the REVIEW_SESSIONS most
+ * profitable (points, then match id) and REVIEW_SESSIONS random others (a deterministic pick per season and guild — the
+ * same list on every read; once the cron pins them, the retention deleting other replays does not change it).
+ * `goneAbove` — sessions without a replay more profitable than the last top pick (or all of them when nothing is kept):
+ * replays of weeks the guild was outside the weekly top 10 are gone after REPLAY.RETENTION_DAYS.
+ */
+export function reviewSessionPicks(rows: readonly GuildSessionRow[], seed: string): { picks: ReviewSession[]; total: number; kept: number; goneAbove: number } {
+  const order = (a: GuildSessionRow, b: GuildSessionRow) => b.points - a.points || (a.matchId < b.matchId ? -1 : a.matchId > b.matchId ? 1 : 0);
+  const kept = rows.filter((x) => x.kept);
+  const top = [...kept].sort(order).slice(0, REVIEW_SESSIONS);
+  const random = pick(
+    kept.filter((x) => !top.includes(x)).map((x) => ({ ...x, id: x.matchId })),
+    REVIEW_SESSIONS,
+    seed,
+  );
+  const last = top.at(-1);
+  const gone = rows.filter((x) => !x.kept);
+  const goneAbove = last ? gone.filter((x) => order(x, last) < 0).length : gone.length;
+  return {
+    picks: [
+      ...top.map((x) => ({ matchId: x.matchId, points: x.points, pick: "top" as const, pinned: x.pinned })),
+      ...random.map((x) => ({ matchId: x.matchId, points: x.points, pick: "random" as const, pinned: x.pinned })),
+    ],
+    total: rows.length,
+    kept: kept.length,
+    goneAbove,
+  };
+}
+
+/** The pin reference of the review's sessions (reason `admin`: an admin's unpin of the replay takes it off too). */
+export const reviewPinRef = (season: Pick<SeasonInfo, "pointsId">) => `review:${season.pointsId}`;
+
+/**
+ * Cron `season-final` in the review and the appeals (final.ts runSeasonFinal): the sessions item 7 picks for every prize
+ * place are pinned as review evidence — reason `admin`, ref reviewPinRef, to the season end + FLAG_PIN_DAYS like any
+ * evidence pin — so a replay the reviewer is to watch is not deleted by the 60-day retention during T+1…T+8. A guild
+ * that enters the prize places after a removal gets its own on the next run. Idempotent; returns the pins written.
+ */
+export async function pinReviewSessions(db: Db, season: SeasonInfo, now: Date = new Date()): Promise<number> {
+  if (season.preseason || season.startsAt === null || season.endsAt === null) return 0;
+  const { byPlace } = await finalPlaces(db, season);
+  const until = flagPinUntil(season.endsAt, now.getTime());
+  let n = 0;
+  for (const [place, r] of byPlace) {
+    if (!reviewChecksFor(place).includes("replays")) continue;
+    const g = r.calc.guildId;
+    const { picks } = reviewSessionPicks(await guildSessions(db, season, g, now.getTime()), `${season.pointsId}:${g}`);
+    for (const x of picks) {
+      await pinReplay(db, { matchId: x.matchId, reason: "admin", ref: reviewPinRef(season), until, by: null }, now);
+      n++;
+    }
+  }
+  return n;
+}
+
+/** Shares of the counted points by source (positive parts; 0…1). */
+function mixOf(bySource: Readonly<Record<string, number>>): Record<string, number> {
+  const total = Object.values(bySource).reduce((a, b) => a + Math.max(0, b), 0);
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(bySource)) out[k] = total > 0 ? Math.max(0, v) / total : 0;
+  return out;
+}
+
 /** What the data says for each item of a guild's list (module doc; GS §7.4). */
 async function infoOf(
   q: Q,
@@ -208,8 +317,9 @@ async function infoOf(
   r: RankedGuild,
   members: readonly string[],
   rights: readonly MemberRight[],
-  mix: { shares: Map<string, Record<string, number>>; median: Record<string, number> },
+  mix: { shares: Map<string, Record<string, number>>; median: Record<string, number>; before: ReadonlyMap<string, GuildCalc>; weekMedian: ReadonlyMap<string, Record<string, number>> },
   signals: { roots: ReadonlyArray<{ a: string; b: string }>; now: number },
+  sessions: ReturnType<typeof reviewSessionPicks> | null,
 ): Promise<Record<ReviewCheckKey, string | null>> {
   const g = r.calc.guildId;
   const T = season.endsAt!;
@@ -242,6 +352,18 @@ async function infoOf(
   const weekS = [...r.calc.weeks.values()].map((w) => w.s).filter((v) => v > 0);
   const medWeek = median(weekS);
   const spikes = medWeek > 0 ? [...r.calc.weeks.values()].filter((w) => w.s > INTEGRITY.A12.MEDIAN_MULT * medWeek).map((w) => w.week).sort() : [];
+  // … and each week's mix against the median of that week's top REVIEW_MEDIAN_TOP (reviewWeekTop, before admin holds
+  // and voids): the weeks where one source runs furthest above its median.
+  const weekDev: Array<{ week: string; source: string; share: number; median: number }> = [];
+  for (const wk of mix.before.get(g)?.weeks.values() ?? []) {
+    const med = mix.weekMedian.get(wk.week);
+    if (!med || wk.w <= 0) continue;
+    const own = mixOf(wk.bySource);
+    let best: { source: string; share: number; median: number } | null = null;
+    for (const [k, v] of Object.entries(own)) if (!best || v - (med[k] ?? 0) > best.share - best.median) best = { source: k, share: v, median: med[k] ?? 0 };
+    if (best && best.share > best.median) weekDev.push({ week: wk.week, ...best });
+  }
+  weekDev.sort((a, b) => b.share - b.median - (a.share - a.median) || (a.week < b.week ? -1 : 1));
   const unc = await q.execute<{ week: string; pts: number; unc: number }>(sql`
     select to_char(week, 'YYYY-MM-DD') as week, coalesce(sum(points) filter (where points > 0), 0)::int as pts,
       coalesce(sum(points) filter (where points > 0 and zero_reason = 'uncontested'), 0)::int as unc
@@ -287,11 +409,6 @@ async function infoOf(
   const ground = await q.execute<{ n: number }>(sql`
     select count(*)::int as n from integrity_flags where detector = 'ground_pickup' and status = 'open' and user_ids && ${ids}::uuid[]`);
   const unitChecks = await Promise.all(RESOURCE_UNIT_CHECKS.map(async (c) => `${c.by}: ${await c.run(q, season, g)}`));
-  const sessions = await q.execute<{ id: string; points: number }>(sql`
-    select coalesce(e.match_id::text, p.ref_id) as id, p.points from season_points p left join raid_exits e on e.entry_id::text = p.ref_id
-    where p.season_id = ${season.pointsId} and p.guild_id = ${g}::uuid and p.source = 'extract' and p.points > 0`);
-  const top = [...sessions.rows].sort((a, b) => b.points - a.points || (a.id < b.id ? -1 : 1)).slice(0, 3);
-  const random = pick(sessions.rows.filter((x) => !top.some((t) => t.id === x.id)), 3, `${season.pointsId}:${g}`);
   const tele = okIds.length === 0 ? { rows: [{ n: 0, with: 0 }] } : await q.execute<{ n: number; with: number }>(sql`
     select count(*)::int as n, count(*) filter (where telemetry is not null)::int as with from raid_exits
     where user_id = any(${uuidArray(okIds)}::uuid[]) and at >= ${new Date(season.startsAt!)} and at < ${new Date(T)}`);
@@ -313,12 +430,22 @@ async function infoOf(
       failing.size ? ` (${[...failing].map(([k, v]) => `${k} ×${v}`).join(", ")})` : ""
     }`,
     links: `прямых связей между получателями: ${Number(links.rows[0]?.n ?? 0)}; пар с общим корнем кошелька: ${rootPairs}; пар с общим dev_h: ${devPairs}; корень найден у ${Number(roots.rows[0]?.resolved ?? 0)} из ${Number(roots.rows[0]?.wallets ?? 0)} кошельков получателей`,
-    score_mix: `${sources.length === 0 ? "строк нет" : sources.map((s) => `${s} ${pct(mine[s] ?? 0)} (медиана топ-${SEASON_RULES.REVIEW_MEDIAN_TOP} ${pct(mix.median[s] ?? 0)})`).join(", ")}; всплески (неделя > ${INTEGRITY.A12.MEDIAN_MULT}× медианы недель гильдии): ${spikes.length ? spikes.join(", ") : "нет"}; неоспоренное: ${pct(ptsAll > 0 ? uncAll / ptsAll : 0)} очков, недель > ${pct(INTEGRITY.A6.SHARE)} (A-6): ${uncWeeks}; донат-всплески последних ${INTEGRITY.A12.LAST_HOURS} ч (A-12): ${lateSpikes}`,
+    score_mix: `${sources.length === 0 ? "строк нет" : sources.map((s) => `${s} ${pct(mine[s] ?? 0)} (медиана топ-${SEASON_RULES.REVIEW_MEDIAN_TOP} ${pct(mix.median[s] ?? 0)})`).join(", ")}; по неделям против медианы топ-${SEASON_RULES.REVIEW_MEDIAN_TOP} недели: ${
+      weekDev.length ? weekDev.slice(0, 3).map((d) => `${d.week} ${d.source} ${pct(d.share)} (медиана ${pct(d.median)})`).join(", ") : "превышений нет"
+    }; всплески (неделя > ${INTEGRITY.A12.MEDIAN_MULT}× медианы недель гильдии): ${spikes.length ? spikes.join(", ") : "нет"}; неоспоренное: ${pct(ptsAll > 0 ? uncAll / ptsAll : 0)} очков, недель > ${pct(INTEGRITY.A6.SHARE)} (A-6): ${uncWeeks}; донат-всплески последних ${INTEGRITY.A12.LAST_HOURS} ч (A-12): ${lateSpikes}`,
     pvp: `${victims.rows.length === 0 ? "PvP нет" : `жертвы: ${victims.rows.map((v) => `[${v.tag ?? "—"}] ${Number(v.points)}`).join(", ")}`}; пассивные смерти жертв (без выстрела и урона): ${Number(kill.passive)} из ${Number(kill.reported)} убийств с отчётом жертвы (${pct(Number(kill.reported) > 0 ? Number(kill.passive) / Number(kill.reported) : 0)}; всего убийств ${Number(kill.n)}) — сигнал, не провал`,
     resources: `донат и трофеи: ${Number(donate.rows[0]?.n ?? 0)} строк, ${Number(donate.rows[0]?.points ?? 0)} очков; с причиной (не засчитано или ×): ${
       zero.rows.length ? zero.rows.map((x) => `${x.reason} «${zeroReasonLabel(x.reason)}» ×${Number(x.n)}`).join(", ") : "нет"
     }; открытых флагов A-8 (подбор с земли): ${Number(ground.rows[0]?.n ?? 0)}; ${unitChecks.length ? unitChecks.join("; ") : "проверка P-4 по каждой единице — после WP-10 (таблиц единиц ресурса ещё нет), реестр review-hints.ts"}`,
-    replays: sessions.rows.length === 0 ? "сессий нет" : `доходные: ${top.map((x) => x.id.slice(0, 8)).join(", ")}; случайные: ${random.map((x) => x.id.slice(0, 8)).join(", ") || "—"}`,
+    replays: !sessions
+      ? null
+      : sessions.total === 0
+        ? "сессий с очками нет"
+        : `сессий с очками: ${sessions.total}, с реплеем: ${sessions.kept}; к просмотру: ${sessions.picks.filter((x) => x.pick === "top").length} доходных и ${
+            sessions.picks.filter((x) => x.pick === "random").length
+          } случайных (ссылки ниже), закреплено ${sessions.picks.filter((x) => x.pinned).length} из ${sessions.picks.length}${
+            sessions.goneAbove ? `; более доходных без реплея: ${sessions.goneAbove} (их недели гильдия была вне топ-${SEASON_RULES.TOP_PLACES} недели — реплеи удалены сроком хранения)` : ""
+          }${sessions.picks.length === 0 ? "; смотреть нечего — ✓ только с заметкой" : ""}`,
     bot_telemetry: `выходы получателей с телеметрией: ${Number(tele.rows[0]?.with ?? 0)} из ${Number(tele.rows[0]?.n ?? 0)}`,
     membership: `за 30 дней до конца: вступлений ${histBy.get("joined") ?? 0}, уходов ${histBy.get("left") ?? 0}, киков ${histBy.get("kicked") ?? 0}, роспусков ${histBy.get("disbanded") ?? 0}; слитых аккаунтов участников: ${Number(merges.rows[0]?.n ?? 0)}`,
     payout: `адрес к T−14: ${Number(dests.rows[0]?.by_lock ?? 0)} из ${spoils.length} получателей доли; открытых флагов Z-6: ${Number(dests.rows[0]?.flagged ?? 0)}; хэш манифеста дважды и сумма ≤ фонда — при Final`,
@@ -351,16 +478,24 @@ export async function reviewState(q: Q, season: SeasonInfo, now: number): Promis
   const shareOf = (c: GuildCalc) => {
     const sum: Record<string, number> = {};
     for (const w of c.weeks.values()) for (const [k, v] of Object.entries(w.bySource)) sum[k] = (sum[k] ?? 0) + v;
-    const total = Object.values(sum).reduce((a, b) => a + Math.max(0, b), 0);
-    const out: Record<string, number> = {};
-    for (const [k, v] of Object.entries(sum)) out[k] = total > 0 ? Math.max(0, v) / total : 0;
-    return out;
+    return mixOf(sum);
   };
   const refTop = [...before.values()].sort((a, b) => b.score - a.score || (a.guildId < b.guildId ? -1 : 1)).slice(0, SEASON_RULES.REVIEW_MEDIAN_TOP);
   const shares = new Map([...before.values()].map((c) => [c.guildId, shareOf(c)] as const));
   const allSources = new Set(refTop.flatMap((c) => Object.keys(shares.get(c.guildId) ?? {})));
   const med: Record<string, number> = {};
   for (const s of allSources) med[s] = median(refTop.map((c) => shares.get(c.guildId)?.[s] ?? 0));
+  // … and per week: the median mix of the week's top REVIEW_MEDIAN_TOP (WP-11 reviewWeekTop over the same calcs).
+  const weekMedian = new Map<string, Record<string, number>>();
+  if (byPlace.size) {
+    for (const w of [...new Set([...before.values()].flatMap((c) => [...c.weeks.keys()]))].sort()) {
+      const top = await reviewWeekTop(q, season, w, t.endsAt, SEASON_RULES.REVIEW_MEDIAN_TOP, { calcs: before });
+      const mixes = top.map((x) => mixOf(x.bySource));
+      const wm: Record<string, number> = {};
+      for (const k of new Set(mixes.flatMap((m) => Object.keys(m)))) wm[k] = median(mixes.map((m) => m[k] ?? 0));
+      weekMedian.set(w, wm);
+    }
+  }
   const roots = byPlace.size ? await sharedRoots(q as Pick<Db, "execute">) : [];
   const guilds: ReviewGuildRow[] = [];
   for (const [place, r] of [...byPlace].sort((a, b) => a[0] - b[0])) {
@@ -368,9 +503,20 @@ export async function reviewState(q: Q, season: SeasonInfo, now: number): Promis
     const keys = reviewChecksFor(place);
     const mine = [...rights.values()].filter((x) => x.guildId === g);
     const members = [...new Set([...(board.holders.score.get(g) ?? [])])];
-    const info = await infoOf(q, season, r, members, mine, { shares, median: med }, { roots, now });
+    const sessions = keys.includes("replays") ? reviewSessionPicks(await guildSessions(q, season, g, now), `${season.pointsId}:${g}`) : null;
+    const info = await infoOf(q, season, r, members, mine, { shares, median: med, before, weekMedian }, { roots, now }, sessions);
     const checks = keys.map((key) => ({ key, n: REVIEW_CHECKS.findIndex((c) => c.key === key) + 1, mark: marks.get(`${g}|${key}`) ?? null, info: info[key] }));
-    guilds.push({ place, guildId: g, tag: r.meta.tag, name: r.meta.name, pos: r.pos, score: r.standing.score, checks, complete: checks.every((c) => c.mark?.ok === true) });
+    guilds.push({
+      place,
+      guildId: g,
+      tag: r.meta.tag,
+      name: r.meta.name,
+      pos: r.pos,
+      score: r.standing.score,
+      checks,
+      sessions: sessions?.picks ?? [],
+      complete: checks.every((c) => c.mark?.ok === true),
+    });
   }
   const removedRows = await q.execute<{ guild_id: string; tag: string | null; rule: string | null; note: string | null }>(sql`
     select r.guild_id::text as guild_id, g.tag, r.rule, r.note from season_results r left join guilds g on g.id = r.guild_id
@@ -406,6 +552,7 @@ export type ReviewError =
   | "guild_sanction"
   | "not_sister"
   | "not_removed"
+  | "no_replays"
   | "final";
 
 /**
@@ -451,6 +598,11 @@ export async function markReviewCheck(
   const place = [...byPlace].find(([, r]) => r.calc.guildId === g)?.[0];
   if (place === undefined) return { ok: false, error: "not_placed" };
   if (!reviewChecksFor(place).includes(i.check as ReviewCheckKey)) return { ok: false, error: "bad_check" };
+  // GS §7.4 p. 7: ✓ means the replays were watched — with no session left to watch it needs a note saying why.
+  if (i.check === "replays" && i.ok && !i.note?.trim()) {
+    const { picks } = reviewSessionPicks(await guildSessions(db, season, g, now.getTime()), `${season.pointsId}:${g}`);
+    if (picks.length === 0) return { ok: false, error: "no_replays" };
+  }
   await writeAudit(db, actor, {
     action: REVIEW_CHECK_ACTION,
     target: `season:${season.pointsId}:guild:${g}`,
