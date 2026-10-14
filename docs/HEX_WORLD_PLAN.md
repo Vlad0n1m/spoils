@@ -1828,7 +1828,7 @@ HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В в
 (`WorldLevelLogDto`: время, было → стало, источник, причина; HW §4.2).
 **Зависит от:** WP-11. **Параллельно с:** WP-8, WP-9.
 **Статус (15.10): сделано** в ветке `wp-15-leaderboards` (от `wp-11-season-engine`, с влитым `hex-world` после WP-11,
-WP-12, WP-14-web, WP-7, WP-6 и WP-9; не влито, не выкачено). Миграции нет (таблицы — 037 WP-11 и 038 WP-12), блока в `schema.ts` нет; кронов
+WP-12, WP-14-web, WP-7, WP-6, WP-9 и перенумерации решений WP-9 в 401–432; не влито, не выкачено). Миграции нет (таблицы — 037 WP-11 и 038 WP-12), блока в `schema.ts` нет; кронов
 нет (снимок дня пишет `season-week-close` WP-11 — п. 303; он же ставит отметки топ-10, п. 314). Как устроено — GS §6.9.
 - **Доски** (панель `L`): вкладки `Guilds` (доска гильдий v1 — `components/season/guild-board.tsx`, она же на `/season`),
   `Season` (личные засчитанные очки, `All / My guild`, `GET /api/season/players`, `lib/season/players.ts`), `Level`,
@@ -1844,10 +1844,13 @@ WP-12, WP-14-web, WP-7, WP-6 и WP-9; не влито, не выкачено). �
   `How to appeal` на контакт официальных правил, п. 325); строка — место и тренд, `[TAG]` цветом и рамкой гильдии (B-7: `GuildTag`, `look` — `guildLooks` одним запросом на
   страницу в `lib/season/views.ts`; так же в `Daily standings` и на личной доске `Season`, п. 313), имя, `(disbanded)` /
   `STAFF`, почёт недели, `membersLabel`, `Base Lv` (из `guild_bases`
-  WP-12; без строки — L1), `Home` (WP-7, пока `null`), `Prize-eligible N`, неделя и счёт сезона, колонка `Prize`; по тапу —
+  WP-12; без строки — L1), `Home EU-1` (WP-7 `guilds.home_server_id` через `worldServerName`, пока лидер не выбрал — нет;
+  п. 331), `Prize-eligible N`, неделя и счёт сезона, колонка `Prize`; по тапу —
   `weekCountedLabel`, PvP `provisional`, засчитанное по источникам, `Not counted` (открытые карты: незнакомый ключ — своей
   строкой), публичный топ-5 вклада. Своя строка — внизу, если гильдия ниже топа, на каждой подвкладке (`board/me`; недели
-  — `?weeks=1`, п. 315). Снимок дня ставит `guild_top10_marks` первым `TOP_PLACES` (M-6, `markTop10`, п. 314).
+  — `?weeks=1`, п. 315). В первой неделе сезона `Last week` пуста и своей строки там нет (`weekNo: 0`, п. 332); строка
+  шапки про PvP называет неделю вкладки (`this week` / `last week`, `weekHeaderBits`, п. 333). Снимок дня ставит
+  `guild_top10_marks` первым `TOP_PLACES` (M-6, `markTop10`, п. 314).
 - **Guild · Contribution** (`components/menu/panels/guild-contribution-tab.tsx`, регистрация — одна ветка в
   `guild-panel.tsx`, вкладка `contribution` в `panels.ts`): блок `You` — `weeklyAccountLimitLabel`, `prizeShareLabel`,
   чек-лист `prizeCheckLabel` и одна строка о недостающем (кошелёк — только доля SPOILS), неделя по источникам (сырые и
@@ -1874,14 +1877,19 @@ WP-12, WP-14-web, WP-7, WP-6 и WP-9; не влито, не выкачено). �
   v1; добавлены `Daily standings` (`components/season/daily-standings.tsx`) и публичные журналы
   (`components/season/season-journals.tsx`): дайджесты недель с `[TAG] −X pts (rule N)` и итогами по гильдиям
   (`Totals by guild`: засчитано, источники, аннулировано, на проверке — п. 321), changelog правил, открытость мира по
-  серверам (`world_tile_open` WP-7) и ивенты по серверам (`world_events` / `resource_units` WP-10), плюс прежний блок
-  `Economy changes`. Журналы мира читаются, только когда их таблицы есть (`lib/season/public-log.ts`, `GET
-  /api/season/changelog`), до 034 / 036 — пустой блок с пояснением.
+  серверам (`world_tile_open` WP-7, миграция 034 уже в ветке) и ивенты по серверам (`world_events` / `resource_units`
+  WP-10), серверы по имени `EU-1` (`worldServerName`, п. 334), плюс прежний блок `Economy changes`. Журналы мира читаются,
+  только когда их таблицы есть (`lib/season/public-log.ts`, `GET /api/season/changelog`): сейчас пустым с пояснением
+  остаётся только блок ивентов (до 036 WP-10).
 - **Числа в UI** — функциями книги: в `season-rules.ts` добавлены `seasonLengthLabel`, `prizeSplitLabel`,
   `prizePlaceShareLabel`, `prizeTopLabel`, `cosmeticPlacesLabel`, `topPlacesLabel`, `minRaidLabel`, `lootPointsLabel`,
   `appealWindowLabel`, `appealLimitLabel`; имя первого сезона — `S1` в `packages/shared/src/season.ts`. Базовый `ALLOW`
-  `app/season/page.tsx`, `season-live.tsx` и `season-landing.tsx` сведён к нулю.
-- **Тесты:** `apps/web/src/lib/season/season-ui.test.ts` (30): открытые карты DTO (незнакомые ключи получают строку),
+  `app/season/page.tsx`, `season-live.tsx` и `season-landing.tsx` сведён к нулю. Все файлы UI сезона (`components/season`,
+  `app/season`) — под правилом: новые без импорта книги — в `PLANNED` (`daily-standings`, `season-journals`,
+  `official-rules-link`, `use-visible-poll`), прежние — в `CHECKED` (`season-what-if`, `preseason-note`); тест «every season
+  UI file … is under the rule» не даст новому выпасть (п. 335). В окне основания гильдии доля фонда — `spendShareWord(
+  poolSpendPct())`, а не набранное «half» (п. 336).
+- **Тесты:** `apps/web/src/lib/season/season-ui.test.ts` (34): открытые карты DTO (незнакомые ключи получают строку),
   `Base Lv`, окно пропуска всегда с строкой Z-1 и без отсечки T−28, sha256 `/season/rules` = `rules-digest`, официальный
   текст с хэшем и changelog, доска игроков (компенсации, `hold`, персонал и связанные с ним, гости, `My guild`, ничьи,
   память процесса), `board/me` по источникам, журналы мира с таблицами и без, проводка UI; B-7 — `look` на всех досках
@@ -1891,14 +1899,17 @@ WP-12, WP-14-web, WP-7, WP-6 и WP-9; не влито, не выкачено). �
   заголовок фонда по доле; опрос только при видимой вкладке; итоги дайджеста по гильдиям (закрытие недели → `digestsView`,
   разбор сохранённых `totals`), очки единицы P-4 по таблице GS §2.5, `board/me` `members` (тот же список, что у
   `/api/season/me`, `you` на вызывающего, память), один опрос для всех видов, шапка колонок и ссылка апелляции, один
-  источник `poolSpendPct`; `packages/shared/src/season-page-labels.test.ts` — десять подписей книги для страниц сезона
+  источник `poolSpendPct`; `Home EU-1` из `home_server_id`, пустая `Last week` в первой неделе (публичная вкладка и своя
+  строка; во второй — первая неделя), строка шапки про PvP той недели, имена серверов в журналах, доля фонда в окне
+  основания гильдии; `packages/shared/src/season-page-labels.test.ts` — десять подписей книги для страниц сезона
   (п. 326); `world-api.test.ts` —
   периоды `day` / `week` / `all` и `map` → `day`; `panels.test.ts` — вкладки и `period=map`; `season-copy.test.ts` — новые
-  файлы; `ui-numbers.test.ts` — без базового `ALLOW` страниц сезона.
-- **Не сделано (хвосты):** Territory (GS §6.7) — под флагом и только после итогов ивентов WP-10 (фаза C, п. 306);
-  кнопка `Appeal standings` в `provisional`, список выплат и строка `Unallocated → next season pool` в `final` — WP-16
-  (маршруты и таблица 041; WP-15 показывает только строку состояния, п. 305); `Home` строки доски — после WP-7
-  (`guilds.home_server_id`); итоговый текст Official Season Rules и адрес для апелляций — Влад и юрист; перенос
+  файлы; `ui-numbers.test.ts` — без базового `ALLOW` страниц сезона (кроме фактов кривой в объяснении What-if), все
+  файлы UI сезона под правилом.
+- **Не сделано (хвосты; их пакетов нет в `hex-world`):** Territory (GS §6.7) — под флагом и только после итогов ивентов
+  WP-10 (фаза C, п. 306); кнопка `Appeal standings` в `provisional`, список выплат и строка `Unallocated → next season pool`
+  в `final` — WP-16 (маршруты и таблица 041; WP-15 показывает только строку состояния и ссылку `How to appeal`, п. 305,
+  325); итоговый текст Official Season Rules и адрес для апелляций (`support@spoils.gg` — заглушка) — Влад и юрист; перенос
   `LbPeriodV1` в shared; тег цветом гильдии на досках `Level` / `Kills` / `NPC` (их DTO — `packages/shared/src/types.ts`,
   в волне 4 у WP-8: поле `look` — следующему владельцу, п. 313); `entry_id` сессии убийцы в строке PvP журнала (в
   `season_points` его нет; `raid_kills` — WP-8, п. 316).
@@ -2974,9 +2985,10 @@ WP-12, WP-14), и та, что вольётся второй, перенумер
     как раньше; вход и все хопы рейда спрашивают с `worldId` входа, путь хоста — после адреса. Один VPS карты не требует
     (да). HW §5.4, §12.5
 
-Решения WP-15 (15.10; номера с 300: в `hex-world` 201–247 у WP-7 и 201–232 у WP-9, в ветке `wp-16-payouts` 210–226 и
-260–266 у WP-16; до вливания WP-7 в `hex-world` эти решения WP-15 были 233–261 — номер +67; п.
-313–320 и 321–328 — закрытие хвостов после ревью, 329–330 — после вливания WP-7):
+Решения WP-15 (15.10; номера с 300: в `hex-world` 201–247 у WP-7, 401–432 у WP-9 (в его ветке были 201–232, при
+вливании сдвинуты на +200), в ветке `wp-16-payouts` 210–226 и 260–266 у WP-16; до вливания WP-7 в `hex-world` эти решения
+WP-15 были 233–261 — номер +67; п. 313–320 и 321–328 — закрытие хвостов после ревью, 329–330 — после вливания WP-7,
+331–337 — после перенумерации WP-9 и вливания WP-7 в ветку):
 
 300. Панель `L`: вкладки `Guilds` (первая, по умолчанию), `Season` (личные), `Level`, `Kills`, `NPC`; старые ссылки
     `?tab=level|kills|npc` работают (да). Вариант — гильдии отдельной панелью. GS §6.1–§6.2
@@ -3007,7 +3019,7 @@ WP-12, WP-14), и та, что вольётся второй, перенумер
 309. `GET /api/season/board/me` дополнен полями `week` (строки игрока этой недели по источникам: сырые и засчитанные),
     `seasonCounted` и `pass` — вкладке Season не нужен второй опрос `/api/season/me` (да). GS §6.3, §6.8
 310. `Base Lv` строки доски — `guild_bases.level` WP-12 (гильдия без строки — L1, как `readBaseLevel`); `Home` — после WP-7
-    (да). GS §6.1
+    (сделано после его вливания — п. 331) (да). GS §6.1
 311. Подпись мест 4–10: «косметика каждому получателю права», а не «всей гильдии» (GS §7.3: получателям по тому же списку
     Z) — прежний текст `/season` обещал лишнее (да). GS §7.3
 312. Имя первого сезона в UI до строки `seasons` S1 (тизер главной, плашка предсезона) — константа `S1` (`Season 1`,
@@ -3082,8 +3094,9 @@ WP-12, WP-14), и та, что вольётся второй, перенумер
 328. WP-9 влит в `hex-world` (15.10), и `hex-world` с ним влит в WP-15; три текстовых конфликта решены так:
     `panels.ts` — `guild: ["guild", "base", "chat", "manage", "season", "contribution"]` и строка WP-9 `world: ["map",
     "servers"]` (подписи `contribution`, `map`, `servers` — все); `ui-numbers.test.ts` — строка `hud.tsx` WP-9 (только «G or
-    5»), ключи страниц сезона не возвращать (их `ALLOW` пуст после WP-15); план — обе стороны. При вливании WP-15 в
-    `hex-world` этих конфликтов больше нет (да).
+    5»), ключи страниц сезона не возвращать (их `ALLOW` пуст после WP-15, кроме фактов кривой What-if — п. 335); план — обе
+    стороны. Потом `hex-world` перенумеровал решения WP-9 в 401–432 (`df7405da`) и влил ART; это второе вливание в WP-15
+    прошло без конфликтов, ссылок WP-15 на номера WP-9 нет. При вливании WP-15 в `hex-world` этих конфликтов больше нет (да).
 329. После вливания WP-7: `setWorldLevel` (`lib/admin/world-level.ts`) и `setHomeServer` (`lib/world/home-server.ts`)
     брали конец сезона из env-запасного `currentSeason()` — на холодном процессе там нет дат S1, и заморозка домашнего
     сервера (T−21) и потолок уровня не срабатывали бы; тест WP-11 «никто, кроме ветки ошибки, не зовёт `currentSeason()`»
@@ -3093,3 +3106,28 @@ WP-12, WP-14), и та, что вольётся второй, перенумер
     на «сейчас» (`at <= now`), как `GET /api/world/levels` WP-7 (`levelChangelog`): запланированный шаг появляется в своё
     время. Блок читает `world_tile_open` по всем серверам сразу, а не `/api/world/levels` по одному (п. 240 WP-7 «вкладку
     на `/season` рисует WP-15» — это она) (да). HW §4.2
+331. `Home` строки доски (GS §6.1 `Home EU-1`) — `guilds.home_server_id` WP-7 (миграция 034, ставит
+    `lib/world/home-server.ts`), в DTO — имя для экрана `worldServerName` (`eu1` → `EU-1`), как его печатает остальной UI;
+    без домашнего сервера — `null`, и строка `Home` не рисуется. На всех вкладках доски и в своей строке (да). GS §6.1, §6.8
+332. В первой неделе сезона (и предсезона) прошлой недели нет: `GET /api/season/board?scope=week&week=prev` отвечает
+    `weekNo: 0` и пустыми `rows` (вкладка `Last week` — `No guild scored last week.`), `board/me?weeks=1` — `weekRows.prev:
+    null`. Раньше обе ветки брали `max(1, неделя − 1)` и показывали под `Last week` живые очки первой недели с подписью
+    `Week 1`. Во второй неделе `Last week` — первая неделя, как прежде (да). GS §6.1
+333. Строка шапки доски про незакрытую неделю называет неделю вкладки: `PvP of this week is provisional until the week
+    closes` на `This week`, `PvP of last week is provisional until the week is closed` на `Last week` (между концом недели
+    и закрытием кроном `season-week-close`); на `weekNo: 0` нет ни `Week N`, ни этой строки. Текст — `weekHeaderBits` в
+    `components/season/board-text.ts` (да). GS §2.8, §6.1
+334. Журналы `/season` (открытость мира и ивенты по серверам) печатают серверы по имени `worldServerName` (`EU-1`), а не id;
+    DTO `GET /api/season/changelog` держит id (`eu1`), как `world_tile_open`. Пустым с пояснением остаётся только блок
+    ивентов (до 036 WP-10) (да). GS §6.6, HW §4.2, §9.2
+335. Все файлы UI сезона (`components/season`, `app/season`) — под правилом `ui-numbers`: новые файлы WP-15 без импорта
+    книги — в `PLANNED`, прежние, которые WP-15 правил или которые печатают сезон, — в `CHECKED`; тест проверяет, что ни один
+    файл этих папок не выпал. Базовый `ALLOW` — только у `season-what-if.tsx`: факты кривой SPOILS в объяснении (комиссия
+    3,95 %, 86 SOL и 215M при миграции, обновление раз в 10 минут) — не правила сезона, те же числа в
+    `lib/season/curve-estimate.ts`, текст Влада. Время снимка дня `Daily standings` словами не называет (оно в
+    `deploy/cron/schedule.json`) (да). HW §0
+336. Окно основания гильдии называет долю фонда из сплита — `spendShareWord(poolSpendPct())` (`half` при 50 %, иначе
+    процент), как `/season`, лендинг и What-if (п. 320): основание платится через `spoils-pay` с `DEFAULT_SPLITS` (да).
+337. Лента `season_top3` (WP-11 `lib/season/top3-feed.ts`) по-прежнему пишет в мир по умолчанию (`chatWorld`), а не в
+    домашний сервер гильдии: файл WP-11 × WP-14, WP-15 его не трогает; перевести на `guilds.home_server_id` — следующему
+    владельцу ленты (да; вариант — WP-15 правит сам). HW §11.1

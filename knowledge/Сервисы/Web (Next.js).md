@@ -37,7 +37,9 @@
     С WP-11 / WP-15 (ветки `wp-11-season-engine` → `hex-world`, `wp-15-leaderboards`; не выкачено): доска v1
     `GET /api/season/{board,board/me,board/daily,rules,digests}` (`board/me?weeks=1` — строки своей гильдии за недели,
     `board/me?members=1` — вклад участников; `digests` — у недели итоги по гильдиям `guilds`),
-    личная доска `GET /api/season/players`, публичные журналы `GET /api/season/changelog`; страница `/season/rules`
+    личная доска `GET /api/season/players`, публичные журналы `GET /api/season/changelog` (серверы — id, на странице —
+    `worldServerName`); у строки доски `homeServer` — домашний сервер WP-7 (`EU-1`); `board?week=prev` в первой неделе
+    сезона — `weekNo: 0` без строк; страница `/season/rules`
     (официальные правила и правила очков из книги с sha256). Сезонные виды опрашивают API через
     `components/season/use-visible-poll.ts` (первое чтение всегда, дальше — только при видимой вкладке). Клиент
     `/api/season/me` больше не опрашивает (маршрут — для старой оболочки). Как сделано — `docs/GUILD_SEASON_RULES.md` §3.1, §6.9.
