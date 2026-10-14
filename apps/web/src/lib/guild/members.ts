@@ -35,7 +35,7 @@ import {
 import type { Db, Tx } from "../inventory/db";
 import { dropGuildChat, postGuildSystem } from "../chat/membership";
 import { seasonLocks, type SeasonLocks } from "../integrity/season-clock";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 import { boardTopGuildIds } from "../season/points";
 import { lockUsers, ms, type Q } from "../social/common";
 import { closeOrdersOnDisband, returnStorageOnDisband } from "./disband";
@@ -158,7 +158,8 @@ export async function officerCount(q: Q, guildId: string, except: string | null 
  * to officer while the base level's cap has room (GS §4.2; `toId` leaves the officers), else to member.
  * The old leader's pending actions that need the lead are void (voidStalePending). Returns their new role.
  */
-export async function transferLeadership(tx: Tx, guildId: string, fromId: string, toId: string, at: number, season: SeasonInfo = currentSeason()): Promise<GuildRole> {
+export async function transferLeadership(tx: Tx, guildId: string, fromId: string, toId: string, at: number, seasonIn?: SeasonInfo): Promise<GuildRole> {
+  const season = seasonIn ?? (await seasonNow(tx, at));
   const role: GuildRole = (await officerCount(tx, guildId, toId)) < (await officerCap(tx, guildId)) ? "officer" : "member";
   // The old leader steps down first: one leader per guild (unique index).
   await tx.execute(sql`update guild_members set role = ${role} where user_id = ${fromId}::uuid and guild_id = ${guildId}::uuid`);
@@ -190,7 +191,8 @@ export interface RemoveResult {
  * `disband_locked`. Otherwise "leave last" would skip the 72 h, the officers' veto and the lock, and
  * take the prize from members kicked after the lock (M-5). null = the leave may go on.
  */
-export async function lastMemberBlock(q: Q, guildId: string, userId: string, at: number, season: SeasonInfo = currentSeason()): Promise<LeaveBlock | null> {
+export async function lastMemberBlock(q: Q, guildId: string, userId: string, at: number, seasonIn?: SeasonInfo): Promise<LeaveBlock | null> {
+  const season = seasonIn ?? (await seasonNow(q, at));
   const r = await q.execute<{ n: number; me: boolean | null }>(sql`
     select count(*)::int as n, bool_or(user_id = ${userId}::uuid) as me from guild_members where guild_id = ${guildId}::uuid`);
   if (Number(r.rows[0]?.n ?? 0) !== 1 || !r.rows[0]?.me) return null;
@@ -215,7 +217,7 @@ export async function removeMember(
   now: number,
   opts: { reason?: string | null; line?: string | null; cooldown?: boolean; season?: SeasonInfo; force?: boolean } = {},
 ): Promise<RemoveResult> {
-  const season = opts.season ?? currentSeason();
+  const season = opts.season ?? (await seasonNow(tx, now));
   // `force` (an account deletion, GS §5.2): never refused — the last member's guild is disbanded.
   const blocked = opts.force ? null : await lastMemberBlock(tx, guildId, userId, now, season);
   if (blocked) return { removed: false, role: null, disbanded: false, successor: null, blocked };
@@ -257,7 +259,8 @@ export async function removeMember(
  * GUILD.TAG_HOLD_MS — and, for a guild with season points, until Final + 90 days (M-7, guild_tag_holds).
  * `season_points` keep the guild id: the board's archive shows `[TAG] (disbanded)`.
  */
-export async function disbandGuild(tx: Tx, guildId: string, now: number, season: SeasonInfo = currentSeason()): Promise<void> {
+export async function disbandGuild(tx: Tx, guildId: string, now: number, seasonIn?: SeasonInfo): Promise<void> {
+  const season = seasonIn ?? (await seasonNow(tx, now));
   const members = await tx.execute<{ user_id: string; joined_at: Date | string }>(sql`
     select user_id, joined_at from guild_members where guild_id = ${guildId}::uuid`);
   for (const m of members.rows) await closeSpan(tx, String(m.user_id), guildId, ms(m.joined_at) ?? now, now, "disbanded");
@@ -323,7 +326,7 @@ export interface GuildSeason {
   /**
    * The season is final (T + SEASON_RULES.FINAL_DAYS, the payout): the M-6 disband lock and the top-10 delay
    * end here (GS §1 «График», M-6 «до Final»), like WP-13's merge lock (inMergeLock). Until the next season
-   * starts, currentSeason() still points at this one and the guild keeps its points; nothing is locked by them.
+   * starts, the season read (seasonNow) still points at this one and the guild keeps its points; nothing is locked by them.
    */
   final: boolean;
   /** The guild's season points (the rows under season.pointsId with its id) and each member's. */
@@ -341,7 +344,8 @@ export function seasonFinalAt(locks: SeasonLocks | null): number | null {
 }
 
 /** Σ season points of a guild under the season's points id. */
-export async function guildSeasonPoints(q: Q, guildId: string, season: SeasonInfo = currentSeason()): Promise<number> {
+export async function guildSeasonPoints(q: Q, guildId: string, seasonIn?: SeasonInfo): Promise<number> {
+  const season = seasonIn ?? (await seasonNow(q));
   const r = await q.execute<{ n: string | number | null }>(sql`
     select coalesce(sum(points), 0) as n from season_points where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid`);
   return Number(r.rows[0]?.n ?? 0);
@@ -372,7 +376,8 @@ export async function wasTop10(q: Q, seasonId: string, guildId: string): Promise
  * The guild-pending cron (every 5 minutes): the board's top-10 places at `now` go on record (markTop10). Only
  * in a season with an end (the preseason has no top-10 consequences) and before it ends. Returns how many.
  */
-export async function topPlacesSweep(db: Db, now: number, season: SeasonInfo = currentSeason()): Promise<number> {
+export async function topPlacesSweep(db: Db, now: number, seasonIn?: SeasonInfo): Promise<number> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   const locks = seasonLocks(season);
   if (!locks || now >= locks.endsAt) return 0;
   const top = await boardTopGuildIds(db, season, SEASON_RULES.TOP_PLACES, now);
@@ -391,9 +396,10 @@ export async function guildSeason(
   q: Q,
   guildId: string,
   now: number,
-  season: SeasonInfo = currentSeason(),
+  seasonIn?: SeasonInfo,
   opts: { board?: boolean | "marks" } = {},
 ): Promise<GuildSeason> {
+  const season = seasonIn ?? (await seasonNow(q, now));
   const locks = seasonLocks(season);
   const rows = await q.execute<{ user_id: string; n: string | number }>(sql`
     select user_id::text as user_id, sum(points) as n from season_points
@@ -511,7 +517,8 @@ async function voidLine(q: Q, p: PendingAction): Promise<string> {
  * Inside the guild lock, after a role change (a demotion, a hand-over): the guild's pending actions whose
  * actor may no longer do them (pendingAllowed) are void at once, with a chat line. Returns how many.
  */
-export async function voidStalePending(tx: Tx, guildId: string, at: number, season: SeasonInfo = currentSeason()): Promise<number> {
+export async function voidStalePending(tx: Tx, guildId: string, at: number, seasonIn?: SeasonInfo): Promise<number> {
+  const season = seasonIn ?? (await seasonNow(tx, at));
   const r = await tx.execute<PendingAction>(sql`
     select id, kind, target_id::text as target_id, actor_id::text as actor_id from guild_pending_actions
     where guild_id = ${guildId}::uuid and status = 'pending' order by id for update`);
@@ -534,7 +541,8 @@ export async function voidStalePending(tx: Tx, guildId: string, at: number, seas
  * (pendingStands: the actor still in the guild with the rank for it, the target still a member; a disband
  * of a guild that can no longer disband — the roster lock, a top-10 place — is void). Returns how many ran.
  */
-export async function runDuePending(db: Db, now: number, guildId: string | null = null, season: SeasonInfo = currentSeason()): Promise<number> {
+export async function runDuePending(db: Db, now: number, guildId: string | null = null, seasonIn?: SeasonInfo): Promise<number> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   const due = await db.execute<{ id: number; guild_id: string }>(sql`
     select id, guild_id::text as guild_id from guild_pending_actions
     where status = 'pending' and run_at <= ${new Date(now)} ${guildId ? sql`and guild_id = ${guildId}::uuid` : sql``}
@@ -658,7 +666,8 @@ export async function recruitTermSweep(db: Db, now: number): Promise<number> {
  * it. Run by the guild-pending cron (the first run after the deploy reconciles them); each guild in its own
  * transaction under its lock. Returns how many stepped down.
  */
-export async function officerCapSweep(db: Db, now: number, season: SeasonInfo = currentSeason()): Promise<number> {
+export async function officerCapSweep(db: Db, now: number, seasonIn?: SeasonInfo): Promise<number> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   const over = await db.execute<{ guild_id: string; level: number | null; n: number }>(sql`
     select m.guild_id::text as guild_id, max(b.level) as level, count(*)::int as n from guild_members m
     join guilds g on g.id = m.guild_id and g.disbanded_at is null
@@ -698,8 +707,9 @@ export async function exitForAccountDeletion(
   db: Db,
   userId: string,
   now: number,
-  season: SeasonInfo = currentSeason(),
+  seasonIn?: SeasonInfo,
 ): Promise<{ guildId: string | null; disbanded: boolean }> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   const self = userId.toLowerCase();
   return db.transaction(async (tx) => {
     await lockUsers(tx, [self]);

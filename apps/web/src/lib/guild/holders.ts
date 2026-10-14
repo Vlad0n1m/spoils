@@ -13,7 +13,7 @@
 import { sql } from "drizzle-orm";
 import { isScoreHolder, prizeHolders, scoreHolders, tenureMs, type MemberEnd, type MembershipSpan } from "@extract/shared";
 import { seasonLocks } from "../integrity/season-clock";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 import type { Db, Tx } from "../inventory/db";
 
 /** Any reader (a pool, a transaction, the board's narrowed one). */
@@ -24,7 +24,7 @@ const ms = (d: Date | string | null): number | null => (d === null ? null : new 
 const uuidList = (ids: readonly string[]) => `{${ids.join(",")}}`;
 
 /** The season's roster lock (T−21) in wall ms; never in the preseason or without an end date. */
-export function rosterLockAt(season: Pick<SeasonInfo, "id" | "endsAt" | "preseason"> = currentSeason()): number {
+export function rosterLockAt(season: Pick<SeasonInfo, "id" | "endsAt" | "preseason">): number {
   return seasonLocks(season)?.rosterLockAt ?? Number.MAX_SAFE_INTEGER;
 }
 
@@ -60,19 +60,20 @@ export async function guildSpans(q: Q, guildIds: readonly string[] | null, userI
 }
 
 /** M-8 score holders of `guildId` at `at` (sorted user ids). */
-export async function scoreHoldersOf(q: Q, guildId: string, at: number, lockAt: number = rosterLockAt()): Promise<string[]> {
+export async function scoreHoldersOf(q: Q, guildId: string, at: number, lockAt?: number): Promise<string[]> {
   const g = guildId.toLowerCase();
-  return scoreHolders(await guildSpans(q, [g]), g, at, lockAt);
+  return scoreHolders(await guildSpans(q, [g]), g, at, lockAt ?? rosterLockAt(await seasonNow(q, at)));
 }
 
 /** M-8 prize holders of `guildId` at `at` (sorted user ids): score holders who did not leave of their own will. */
-export async function prizeHoldersOf(q: Q, guildId: string, at: number, lockAt: number = rosterLockAt()): Promise<string[]> {
+export async function prizeHoldersOf(q: Q, guildId: string, at: number, lockAt?: number): Promise<string[]> {
   const g = guildId.toLowerCase();
-  return prizeHolders(await guildSpans(q, [g]), g, at, lockAt);
+  return prizeHolders(await guildSpans(q, [g]), g, at, lockAt ?? rosterLockAt(await seasonNow(q, at)));
 }
 
 /** Score holders of many guilds at once (the board): guild id → sorted user ids (guilds without holders absent). */
-export async function scoreHoldersByGuild(q: Q, guildIds: readonly string[], at: number, lockAt: number = rosterLockAt()): Promise<Map<string, string[]>> {
+export async function scoreHoldersByGuild(q: Q, guildIds: readonly string[], at: number, lockAtIn?: number): Promise<Map<string, string[]>> {
+  const lockAt = lockAtIn ?? rosterLockAt(await seasonNow(q, at));
   const gs = guildIds.map((g) => g.toLowerCase());
   const out = new Map<string, string[]>();
   if (gs.length === 0) return out;

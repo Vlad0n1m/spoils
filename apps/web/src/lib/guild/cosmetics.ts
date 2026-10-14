@@ -46,7 +46,7 @@ import {
 import type { Db, Tx } from "../inventory/db";
 import { createIntent, getIntent, type CreateDeps, type IntentDto } from "../spoils-pay/ledger";
 import type { GrantIntent } from "../spoils-pay/grants";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 import { findUserByNickname, lockUsers, type Q } from "../social/common";
 import { addStoreBp, baseParams, lockBase, logBase, readStore } from "./base";
 import { orderAlive } from "./create-pay";
@@ -338,8 +338,9 @@ export async function startPrint(
   targetNick: string,
   now: number,
   deps: CreateDeps & { fee?: number | null } = {},
-  season: SeasonInfo = currentSeason(),
+  seasonIn?: SeasonInfo,
 ): Promise<CosmeticResult<{ intent: IntentDto; name: string; nickname: string }>> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   const self = me.toLowerCase();
   const skin = workshopSkins().find((s) => s.id === skinId);
   if (!skin || !skin.workshop) return { ok: false, code: "design_unknown" };

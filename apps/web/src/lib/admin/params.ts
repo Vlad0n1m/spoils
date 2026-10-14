@@ -13,7 +13,7 @@ import { adminAudit, economyParamLog } from "../../db/schema";
 import { PARAM, mintMultParam, setParam } from "../economy/params";
 import { seasonStartOf } from "../guild/base";
 import type { Db } from "../inventory/db";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 import type {
   AdminAuditEntry,
   AdminParam,
@@ -55,7 +55,7 @@ interface ParamSpec {
   /** A public economy parameter: a hand edit also goes to economy_param_log (reason 'manual'). */
   publicLog?: boolean;
   /** Refuses a change the rules forbid (the message), null = allowed. */
-  guard?: (from: number, to: number, now: number) => string | null;
+  guard?: (from: number, to: number, now: number, season: SeasonInfo) => string | null;
 }
 
 export const EDITABLE_PARAMS: readonly ParamSpec[] = [
@@ -107,8 +107,8 @@ export const EDITABLE_PARAMS: readonly ParamSpec[] = [
     def: BASE.COST_SCALE_DEFAULT,
     quick: [{ label: `По умолчанию (${BASE.COST_SCALE_DEFAULT})`, value: BASE.COST_SCALE_DEFAULT }],
     publicLog: true,
-    guard: (from, to, now) =>
-      costScaleChangeDeny({ from, to, seasonStartsAt: seasonStartOf(currentSeason()), now }) === "only_down"
+    guard: (from, to, now, season) =>
+      costScaleChangeDeny({ from, to, seasonStartsAt: seasonStartOf(season), now }) === "only_down"
         ? "После старта сезона множитель цен базы только снижается (GS §4.2)."
         : null,
   },
@@ -210,13 +210,13 @@ export async function readAdminParams(db: Pick<Db, "execute">): Promise<AdminPar
       (r.key.startsWith(GS_BOOT_PREFIX) ? "Последний запуск игрового сервера (для возврата вещей после перезапуска)." : "Не используется админкой.");
     readOnly.push({ key: r.key, note, value: r.value, updatedAt: ms(r.updated_at) });
   }
-  return { params, readOnly, audit, released: releasedDto(byKey.get(PARAM.RELEASED_RESOURCES)) };
+  return { params, readOnly, audit, released: releasedDto(byKey.get(PARAM.RELEASED_RESOURCES), await seasonNow(db)) };
 }
 
 // ---------------------------------------------------------------------------- released_resources (WP-12, B-1)
 
 /** The released_resources row as the editor shows it: the stored JSON and the release time it gives each resource. */
-function releasedDto(row: Row | undefined, season: SeasonInfo = currentSeason()): AdminReleasedDto {
+function releasedDto(row: Row | undefined, season: SeasonInfo): AdminReleasedDto {
   const value = row ? row.value : null;
   const at = releasedResourcesAt(value, seasonStartOf(season));
   return {
@@ -260,8 +260,9 @@ export async function setReleasedResources(
   admin: AdminUser,
   body: AdminReleasedSetBody,
   now = new Date(),
-  season: SeasonInfo = currentSeason(),
+  seasonIn?: SeasonInfo,
 ): Promise<AdminReleasedSetResult> {
+  const season = seasonIn ?? (await seasonNow(db));
   const parsed = parseReleasedParam(body.value);
   if (!parsed) {
     return {
@@ -363,7 +364,7 @@ export async function setAdminParam(db: Db, admin: AdminUser, body: AdminParamSe
         current: before,
       };
     }
-    const denied = spec.guard?.(before, value, now.getTime()) ?? null;
+    const denied = spec.guard ? spec.guard(before, value, now.getTime(), await seasonNow(tx, now.getTime())) : null;
     if (denied) return { ok: false as const, error: "only_down" as const, message: denied, current: before };
     await setParam(tx, spec.key, value);
     // A public economy parameter (the junk autosell multiplier, the guild base's price multiplier) changed by hand

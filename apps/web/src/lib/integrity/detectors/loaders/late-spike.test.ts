@@ -104,7 +104,10 @@ describe("A-12 late_spike loader on guild_donations (WP-12)", () => {
   test("the nightly run raises the late_spike flag from the rows (a season with an end date)", async () => {
     for (const [i, bp] of [10, 12, 8].entries()) await donate(G1, B, bp, END - 20 * DAY + i * H);
     await donate(G1, A, 100, END - 2 * H);
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "Season 1", endsAt: END, preseason: false };
+    const season: SeasonInfo = {
+      id: "s1", pointsId: "s1", name: "Season 1", startsAt: END - SEASON_RULES.LENGTH_DAYS * 86_400_000, endsAt: END, preseason: false,
+      rosterLockAt: END - SEASON_RULES.ROSTER_LOCK_DAYS * 86_400_000, status: "live", rulesVersion: "", rulesSha256: null,
+    };
     const run = await runIntegrity(db, { now: new Date(GRACE_END + H), season, alert: async () => {} });
     const d = run.detectors.find((x) => x.name === "late_spike");
     assert.equal(d?.status, "ok");

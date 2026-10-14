@@ -310,7 +310,7 @@ describe("guild base params (WP-12)", () => {
 
   test("released_resources: strict JSON, the stale check, one public line per resource whose release changed", async () => {
     const admin = await makeAdmin("vlad");
-    const pre: SeasonInfo = { id: "s0", pointsId: "s0", name: "Preseason", endsAt: null, preseason: true };
+    const pre: SeasonInfo = { id: "s0", pointsId: "s0", name: "Preseason", startsAt: null, endsAt: null, preseason: true, rosterLockAt: null, status: "preseason", rulesVersion: "", rulesSha256: null };
     const dto = await readAdminParams(db);
     assert.equal(dto.released.value, null);
     assert.equal(dto.released.stored, false);

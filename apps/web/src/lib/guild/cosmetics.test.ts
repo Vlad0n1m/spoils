@@ -42,7 +42,10 @@ const DAY = 24 * H;
 const END = Date.UTC(2027, 0, 22);
 const START = END - SEASON_RULES.LENGTH_DAYS * DAY;
 const NOW = START + 40 * DAY + 12 * H;
-const SEASON: SeasonInfo = { id: "s1", pointsId: "s1", name: "Season 1", endsAt: END, preseason: false };
+const SEASON: SeasonInfo = {
+  id: "s1", pointsId: "s1", name: "Season 1", startsAt: null, endsAt: END, preseason: false,
+  rosterLockAt: END - SEASON_RULES.ROSTER_LOCK_DAYS * DAY, status: "live", rulesVersion: "", rulesSha256: null,
+};
 const MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const addr = () => Keypair.generate().publicKey.toBase58();
 const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "s1", wallets: { owner: addr(), pool: addr() } };

@@ -49,7 +49,11 @@ const END = Date.UTC(2027, 0, 22);
 const START = END - SEASON_RULES.LENGTH_DAYS * DAY;
 const LOCK = END - SEASON_RULES.ROSTER_LOCK_DAYS * DAY;
 const NOW = START + 40 * DAY + 12 * H;
-const SEASON: SeasonInfo = { id: "s1", pointsId: "s1", name: "Season 1", endsAt: END, preseason: false };
+// The env season's calendar (Monday weeks: the rows below use week 2026-11-23), its end and T−21 (lib/season/config.ts envSeason).
+const SEASON: SeasonInfo = {
+  id: "s1", pointsId: "s1", name: "Season 1", startsAt: null, endsAt: END, preseason: false,
+  rosterLockAt: END - SEASON_RULES.ROSTER_LOCK_DAYS * DAY, status: "live", rulesVersion: "", rulesSha256: null,
+};
 
 const ENV = { end: process.env.SPOILS_SEASON_END, pre: process.env.SPOILS_PRESEASON, id: process.env.SPOILS_SEASON_ID };
 beforeEach(async () => {
@@ -97,9 +101,11 @@ const storeOf = async (guildId: string) => {
 const points = (guildId: string, u: U, pts: number) =>
   db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
     values ('s1', ${guildId}::uuid, ${u.id}::uuid, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(NOW - DAY)})`);
-/** The guild on the live board (season_guild_weeks): `pts` this season, so it places in the top 10. */
+/** The guild on the live board (the v1 board reads the journal, WP-11): `pts` this season by one of its members. */
 const onBoard = (guildId: string, pts: number) =>
-  db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points, bonus) values ('s1', ${guildId}::uuid, '2026-11-23', ${pts}, 0)`);
+  db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+    select 's1', ${guildId}::uuid, m.user_id, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(NOW - DAY)}
+    from guild_members m where m.guild_id = ${guildId}::uuid order by m.joined_at, m.user_id limit 1`);
 const roleOf = async (u: U) => (await db.execute<{ role: string }>(sql`select role from guild_members where user_id = ${u.id}::uuid`)).rows[0]?.role ?? null;
 const pendingRows = async (guildId: string) =>
   (await db.execute<{ kind: string; status: string }>(sql`select kind, status from guild_pending_actions where guild_id = ${guildId}::uuid order by id`)).rows.map((x) => [x.kind, x.status]);

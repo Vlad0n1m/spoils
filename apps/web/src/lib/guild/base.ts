@@ -42,7 +42,7 @@ import {
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { PARAM } from "../economy/params";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 import { lockUsers, ms, type Q } from "../social/common";
 import { chatWorld } from "../chat/channels";
 import { postFeed } from "../world/events";
@@ -74,7 +74,8 @@ export interface BaseParams {
 }
 
 /** Reads base_cost_scale and released_resources (missing rows: 1 and the schedule). */
-export async function baseParams(q: Q, season: SeasonInfo = currentSeason()): Promise<BaseParams> {
+export async function baseParams(q: Q, seasonIn?: SeasonInfo): Promise<BaseParams> {
+  const season = seasonIn ?? (await seasonNow(q));
   const r = await q.execute<{ key: string; value: unknown }>(sql`
     select key, value from economy_params where key in (${PARAM.BASE_COST_SCALE}, ${PARAM.RELEASED_RESOURCES})`);
   const byKey = new Map(r.rows.map((x) => [x.key, x.value]));
@@ -160,7 +161,8 @@ const UPGRADE_ERR: Readonly<Record<UpgradeDeny, GuildErrCode>> = {
  * After the commit the world feed gets `base_level` (HW §11.1: "[ABC] base reached level 3", also in Global;
  * lib/world/events.ts postFeed with its gaps and merging) — a feed failure never undoes the upgrade.
  */
-export async function upgradeBase(db: Db, me: string, to: number, now: number, season: SeasonInfo = currentSeason()): Promise<BaseResult<{ level: number; label: string }>> {
+export async function upgradeBase(db: Db, me: string, to: number, now: number, seasonIn?: SeasonInfo): Promise<BaseResult<{ level: number; label: string }>> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   const self = me.toLowerCase();
   const m = await memberRow(db, self);
   if (!m) return { ok: false, code: "no_guild" };
@@ -243,7 +245,8 @@ function logText(kind: GuildBaseLogKind, d: Record<string, unknown>): string {
 }
 
 /** The Base tab of the caller's guild (GuildBaseDto); null without a guild. Runs the guild's due delayed actions first. */
-export async function getBaseState(db: Db, me: string, now: number, season: SeasonInfo = currentSeason()): Promise<GuildBaseDto | null> {
+export async function getBaseState(db: Db, me: string, now: number, seasonIn?: SeasonInfo): Promise<GuildBaseDto | null> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   return (await readBase(db, me, now, season, true)) as GuildBaseDto | null;
 }
 
@@ -252,7 +255,8 @@ export async function getBaseState(db: Db, me: string, now: number, season: Seas
  * (5 queries) and the caller's deposit candidates (2) — they change by the caller's own actions or rarely, and
  * the tab keeps its last full read of them (a full read on open, after each action and every 4th poll).
  */
-export async function getBasePoll(db: Db, me: string, now: number, season: SeasonInfo = currentSeason()): Promise<GuildBasePollDto | null> {
+export async function getBasePoll(db: Db, me: string, now: number, seasonIn?: SeasonInfo): Promise<GuildBasePollDto | null> {
+  const season = seasonIn ?? (await seasonNow(db, now));
   return (await readBase(db, me, now, season, false)) as GuildBasePollDto | null;
 }
 
