@@ -383,7 +383,8 @@ export interface NftMetadataDto {
 
 /**
  * The Metaplex metadata of a season's prize NFT (GS §7.5): one JSON per season and tier — the season, the place and the
- * tier, never the guild or the player. The art: /nft/<season>-<tier>.png. Null for a preseason, an unknown season or tier.
+ * tier, never the guild or the player. The art: the Founders medals of /season (public/season/medal-<tier>.jpg, 720×720).
+ * Null for a preseason, an unknown season or tier.
  */
 export async function nftMetadata(q: Q, seasonId: string, tier: string, origin: string = siteOrigin()): Promise<NftMetadataDto | null> {
   const place = SEASON_RULES.PRIZE.NFT.findIndex((t) => t === tier) + 1;
@@ -396,7 +397,7 @@ export async function nftMetadata(q: Q, seasonId: string, tier: string, origin: 
     name: nftName(season, tier as NftTier),
     symbol: "SPOILS",
     description: `${season.name}: the ${Tier} prize of the guild season — awarded to every prize recipient of the guild in place ${place}.`,
-    image: `${o}/nft/${encodeURIComponent(season.pointsId)}-${tier}.png`,
+    image: `${o}/season/medal-${tier}.jpg`,
     external_url: `${o}/season/results`,
     attributes: [
       { trait_type: "Season", value: season.name },

@@ -420,7 +420,7 @@ describe("payouts: unique, approved by Vlad, batched unsigned, never paid twice 
     assert.equal((await check(nftMintsCheck)).count, 1);
     const meta = await nftMetadata(db, "s1", "silver", "https://spoils.example");
     assert.deepEqual(meta?.attributes, [{ trait_type: "Season", value: "Season 1 — Founders" }, { trait_type: "Place", value: 2 }, { trait_type: "Tier", value: "Silver" }]);
-    assert.equal(meta?.image, "https://spoils.example/nft/s1-silver.png");
+    assert.equal(meta?.image, "https://spoils.example/season/medal-silver.jpg");
     assert.equal(await nftMetadata(db, "s1", "platinum"), null);
     assert.equal(await nftMetadata(db, "s9", "gold"), null);
   });

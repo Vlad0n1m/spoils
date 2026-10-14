@@ -1,0 +1,197 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+
+/**
+ * Writes of /admin/season (WP-16, GS §7.4–§7.6), for INTEGRITY_WRITERS (the server refuses everyone else with 403 and
+ * writes an admin_audit row for each): review marks, removals, the Provisional, the Final, payout approval, holds,
+ * unsigned batches and their signatures. JSON posts, no <form>. Nothing here signs: a batch is shown for Vlad's wallet.
+ */
+
+const btn =
+  "inline-flex min-h-[36px] items-center rounded-lg bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50";
+const okBtn = `${btn} bg-emerald-500/20 hover:bg-emerald-500/30`;
+const badBtn = `${btn} bg-red-500/20 hover:bg-red-500/30`;
+const input = "min-h-[36px] rounded-lg border border-white/15 bg-black/30 px-2 text-xs text-white placeholder:text-white/30";
+
+function usePost(path: string) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const post = async (body: unknown): Promise<Record<string, unknown> | null> => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(String(j.message ?? j.error ?? res.status));
+      setMsg("готово");
+      router.refresh();
+      return j;
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "ошибка");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, msg, post };
+}
+
+const Msg = ({ msg }: { msg: string | null }) => (msg ? <span className="text-xs text-white/60">{msg}</span> : null);
+
+/** ✓ / ✗ on one item of a guild's checklist (GS §7.4). */
+export function CheckMark({ guildId, check }: { guildId: string; check: string }) {
+  const { busy, msg, post } = usePost("/api/admin/season/review");
+  const [note, setNote] = useState("");
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <input className={`${input} w-32`} value={note} onChange={(e) => setNote(e.target.value)} placeholder="заметка" aria-label="Заметка" />
+      <button className={okBtn} disabled={busy} onClick={() => post({ action: "check", guildId, check, ok: true, note })}>
+        ✓
+      </button>
+      <button className={badBtn} disabled={busy} onClick={() => post({ action: "check", guildId, check, ok: false, note })}>
+        ✗
+      </button>
+      <Msg msg={msg} />
+    </span>
+  );
+}
+
+/** Removed: rule N (Z-9 by a confirmed pair; another rule — a confirmed flag of the guild and A-14), or its restore. */
+export function RemoveGuild({ guildId, removed }: { guildId: string; removed: boolean }) {
+  const { busy, msg, post } = usePost("/api/admin/season/review");
+  const [rule, setRule] = useState("Z-9");
+  const [flag, setFlag] = useState("");
+  const [note, setNote] = useState("");
+  const [routes, setRoutes] = useState(false);
+  if (removed)
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1">
+        <input className={`${input} w-40`} value={note} onChange={(e) => setNote(e.target.value)} placeholder="причина" aria-label="Причина" />
+        <button className={btn} disabled={busy} onClick={() => post({ action: "restore", guildId, note })}>
+          Вернуть
+        </button>
+        <Msg msg={msg} />
+      </span>
+    );
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <input className={`${input} w-16`} value={rule} onChange={(e) => setRule(e.target.value)} aria-label="Правило" />
+      <input className={`${input} w-20`} value={flag} onChange={(e) => setFlag(e.target.value)} placeholder="флаг #" aria-label="Флаг" />
+      <input className={`${input} w-40`} value={note} onChange={(e) => setNote(e.target.value)} placeholder="причина" aria-label="Причина" />
+      <label className="inline-flex items-center gap-1 text-xs text-white/60">
+        <input type="checkbox" checked={routes} onChange={(e) => setRoutes(e.target.checked)} /> маршруты в реплее
+      </label>
+      <button className={badBtn} disabled={busy} onClick={() => post({ action: "remove", guildId, rule, flagId: flag || null, note, replayRoutes: routes })}>
+        Снять с призов
+      </button>
+      <Msg msg={msg} />
+    </span>
+  );
+}
+
+/** The review's season-wide steps: rewrite the draft, Z-9 for every confirmed pair, the Provisional. */
+export function ReviewSteps() {
+  const { busy, msg, post } = usePost("/api/admin/season/review");
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <button className={btn} disabled={busy} onClick={() => post({ action: "draft" })}>
+        Пересчитать черновик
+      </button>
+      <button className={btn} disabled={busy} onClick={() => post({ action: "sisters" })}>
+        Применить Z-9
+      </button>
+      <button className={okBtn} disabled={busy} onClick={() => post({ action: "provisional" })}>
+        Provisional
+      </button>
+      <Msg msg={msg} />
+    </div>
+  );
+}
+
+/** The Final: the fund snapshot plus Vlad's addition (whole SPOILS, a public reason). */
+export function Finalize() {
+  const { busy, msg, post } = usePost("/api/admin/season/finalize");
+  const [extra, setExtra] = useState("");
+  const [reason, setReason] = useState("");
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <input className={`${input} w-32`} value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="+ SPOILS к фонду" aria-label="Добавка к фонду" inputMode="decimal" />
+      <input className={`${input} w-56`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="публичная причина добавки" aria-label="Причина" />
+      <button className={okBtn} disabled={busy} onClick={() => post({ fundExtra: extra || null, reason })}>
+        Final
+      </button>
+      <Msg msg={msg} />
+    </div>
+  );
+}
+
+export interface PayoutRowView {
+  id: number;
+  kind: string;
+  status: string;
+}
+
+/** Approve the draft rows (the sanctions screening attested), build an unsigned batch, record what was sent. */
+export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
+  const approve = usePost("/api/admin/season/approve");
+  const batch = usePost("/api/admin/season/payout-manifest");
+  const [screened, setScreened] = useState(false);
+  const [proof, setProof] = useState("");
+  const [ids, setIds] = useState("");
+  const [out, setOut] = useState<string>("");
+  const drafts = rows.filter((r) => r.status === "draft");
+  const build = async (kind: "spoils" | "nft" | "idos") => {
+    const j = await batch.post({ kind });
+    if (j) setOut(JSON.stringify(kind === "idos" ? j.list : j.batch, null, 1));
+  };
+  const idList = ids.split(/[\s,]+/).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <label className="inline-flex items-center gap-1 text-xs text-white/70">
+          <input type="checkbox" checked={screened} onChange={(e) => setScreened(e.target.checked)} /> кошельки проверены по санкционным спискам
+        </label>
+        <button className={okBtn} disabled={approve.busy || drafts.length === 0} onClick={() => approve.post({ action: "approve", ids: drafts.map((r) => r.id), screened })}>
+          Одобрить черновики ({drafts.length})
+        </button>
+        <Msg msg={approve.msg} />
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button className={btn} disabled={batch.busy} onClick={() => build("spoils")}>
+          Пачка SPOILS
+        </button>
+        <button className={btn} disabled={batch.busy} onClick={() => build("nft")}>
+          Пачка NFT
+        </button>
+        <button className={btn} disabled={batch.busy} onClick={() => build("idos")}>
+          Список iDos
+        </button>
+        <Msg msg={batch.msg} />
+      </div>
+      {out ? <textarea readOnly className={`${input} h-40 w-full font-mono`} value={out} aria-label="Неподписанная пачка" /> : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <input className={`${input} w-40`} value={ids} onChange={(e) => setIds(e.target.value)} placeholder="id выплат" aria-label="Id выплат" />
+        <input className={`${input} w-72`} value={proof} onChange={(e) => setProof(e.target.value)} placeholder="подпись транзакции или idos:<ref>" aria-label="Подпись" />
+        <button className={okBtn} disabled={approve.busy || idList.length === 0 || !proof} onClick={() => approve.post({ action: "sent", ids: idList, proof })}>
+          Отметить отправленным
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A manual hold of one row, or the release of a held one. */
+export function HoldToggle({ id, held }: { id: number; held: boolean }) {
+  const { busy, msg, post } = usePost("/api/admin/season/approve");
+  return (
+    <span className="inline-flex items-center gap-1">
+      <button className={held ? btn : badBtn} disabled={busy} onClick={() => post({ action: held ? "release" : "hold", id })}>
+        {held ? "Снять удержание" : "Удержать"}
+      </button>
+      <Msg msg={msg} />
+    </span>
+  );
+}
