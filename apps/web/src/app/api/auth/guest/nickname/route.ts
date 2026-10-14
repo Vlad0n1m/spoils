@@ -6,13 +6,14 @@ import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, guestLimiter } from "@/lib/auth-rate-limit";
 import { NICKNAME_RE } from "@/lib/guest-nickname";
 import { nicknameRegistered } from "@/lib/guest-nickname-db";
+import { nameAllowed } from "@/lib/chat/filter";
 
 const bodySchema = z.object({ nickname: z.string().regex(NICKNAME_RE) });
 
 /**
  * A guest renames themself (account menu → Change nickname): one-tap guest play starts with a
  * generated name (lib/guest-nickname.ts). Same rules as the guest sign-in: 2–16 letters, digits or
- * underscores, never a registered player's name; the guest throttle per client IP. The next PLAY
+ * underscores, never a registered player's name, the chat's nickname filter (name_filtered, WP-14); the guest throttle per client IP. The next PLAY
  * carries the new name (a raid already on the map keeps the one in its ticket).
  */
 export async function POST(req: Request) {
@@ -25,6 +26,7 @@ export async function POST(req: Request) {
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "bad_body" }, { status: 400 });
   const { nickname } = parsed.data;
+  if (nickname !== session.nickname && !nameAllowed(nickname)) return NextResponse.json({ error: "name_filtered" }, { status: 400 });
   if (nickname !== session.nickname) {
     const gate = guestLimiter.take(clientIp(req));
     if (!gate.ok) {

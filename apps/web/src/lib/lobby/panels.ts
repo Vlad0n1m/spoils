@@ -3,7 +3,8 @@
  * `/play?panel=…&tab=…&period=…`. Plain module: the server page parses it, the client menu renders
  * it, the tests cover it. Old links keep working: `?tab=raid|loadout|stash|market` map to none /
  * Inventory·Loadout (the Stash tab is gone) / Shop·Market. Friends (friends, requests, party) and Guild
- * (guild, chat, manage, season; docs/GUILDS.md) have panels; Guild · Season is the season pass and
+ * (guild, base, chat, manage, season; docs/GUILDS.md) have panels; Guild · Base is the guild base (WP-12,
+ * GUILD_SEASON_RULES.md §6.4); Guild · Season is the season pass and
  * the guild's season points (/season is the public page). `/play?guild=<TAG>` (the /g/<TAG> invite page's
  * Join / Request) opens the Guild panel, which shows that guild.
  */
@@ -18,7 +19,7 @@ const MAIN_PANEL_TABS = {
   // Guilds (GS §6.1: the season board, Season | This week | Last week) and the players' boards (GS §6.2).
   leaderboards: ["guilds", "season", "level", "kills", "npc"],
   friends: ["friends", "requests", "party"],
-  guild: ["guild", "chat", "manage", "season", "contribution"],
+  guild: ["guild", "base", "chat", "manage", "season", "contribution"],
 } as const satisfies Record<LobbyPanel, readonly string[]>;
 export type PanelTab<P extends LobbyPanel = LobbyPanel> = (typeof MAIN_PANEL_TABS)[P][number];
 export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
@@ -83,6 +84,7 @@ export const TAB_LABEL: Readonly<Record<string, string>> = {
   chat: "Chat",
   manage: "Manage",
   season: "Season",
+  base: "Base",
 };
 
 /** Desktop hotkeys (not while typing): I, B, L, N, H, F, G. */

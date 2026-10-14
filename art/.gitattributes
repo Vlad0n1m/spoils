@@ -1,0 +1,5 @@
+# prompts-pending.md is an append-only queue of image prompts that several branches create on their own
+# (wp-art, wp-12-guild-base, the next art batch): a merge keeps the lines of both sides instead of stopping
+# on an add/add conflict. It works when this file is on the side being merged into (docs/HEX_WORLD_PLAN.md §0.3);
+# merged the other way round, after the conflict: git checkout -m art/prompts-pending.md && git add art/prompts-pending.md
+prompts-pending.md merge=union

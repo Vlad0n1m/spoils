@@ -7,19 +7,24 @@ import { PARAM, getNumberParam, mintMultParam } from "./params";
  * The public "Economy changes" journal (loot v2, docs/HEX_WORLD.md §10.15; plan decision 29 "mint_mult — automatic,
  * with a public journal"): every automatic step economy-daily made to a public economy parameter
  * (economy_param_log: mint_mult_t<N> by the M/D regulator, the junk autosell multiplier) and an emergency
- * edit by Vlad (reason 'manual'), newest first, with the values in force now. Shown on /season and /economy and
+ * edit by Vlad (reason 'manual'), the guild base's price multiplier (base_cost_scale, by hand, WP-12) and
+ * the release of a resource for the base's gates (release_<resource>, reason 'release', WP-12 GS B-1),
+ * newest first, with the values in force now. Shown on /season and /economy and
  * served by GET /api/economy/changes. Nothing here is per player.
  */
 export interface EconomyChangeDto {
   /** ms epoch of the step. */
   at: number;
-  /** economy_param_log.key: mint_mult_t1..t4 | autosell_mult (other keys pass through as they are). */
+  /** economy_param_log.key: mint_mult_t1..t4 | autosell_mult | base_cost_scale | release_<resource> (others pass through). */
   key: string;
   /** The tier of a mint_mult step, else null. */
   tier: TileTier | null;
+  /** The resource of a release line (release_<resource>: from / to are release times in ms, null = not released). */
+  resource: string | null;
   from: number | null;
-  to: number;
-  /** regulator | autosell | manual */
+  /** null only on a release line: the resource is held back. */
+  to: number | null;
+  /** regulator | autosell | manual | release */
   reason: string;
   /** The 7-day M/D the regulator stepped on (mint_mult steps), else null. */
   md: number | null;
@@ -43,6 +48,7 @@ export interface EconomyChangesDto {
 
 const TIERS: readonly TileTier[] = [1, 2, 3, 4];
 const MINT_KEY_RE = /^mint_mult_t([1-4])$/;
+const RELEASE_KEY_RE = /^release_([a-z_]+)$/;
 /** Steps shown by default (the page) and at most (the API). */
 export const ECONOMY_CHANGES_LIMIT = 30;
 export const ECONOMY_CHANGES_MAX = 200;
@@ -67,12 +73,14 @@ export async function economyChanges(db: Db, opts: { limit?: number; now?: Date 
   const steps: EconomyChangeDto[] = [];
   for (const r of rows.rows) {
     const to = num(r.to_value);
-    if (to === null) continue;
+    const release = RELEASE_KEY_RE.exec(r.key);
+    if (to === null && !release) continue;
     const m = MINT_KEY_RE.exec(r.key);
     steps.push({
       at: new Date(r.at).getTime(),
       key: r.key,
       tier: m ? (Number(m[1]) as TileTier) : null,
+      resource: release ? release[1]! : null,
       from: num(r.from_value),
       to,
       reason: r.reason,

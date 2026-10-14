@@ -28,6 +28,8 @@ test("chat: feed lines from templates; limits by channel", () => {
   assert.equal(feedText("boss_killed", { tag: "", nick: "Rook", boss: "Warden", tile: "Ridgeback", tier: "T2" }), "Rook killed the Warden on Ridgeback (T2)");
   assert.equal(CHAT.CHANNELS.global.maxChars, 140);
   assert.ok(CHAT.POLL.WAIT_MAX_MS < 30_000);
+  // The folded PC dock polls less often than the open one, still well inside one long-poll.
+  assert.ok(CHAT.POLL.CLIENT_FOLDED_GAP_MS > CHAT.POLL.CLIENT_MIN_GAP_MS && CHAT.POLL.CLIENT_FOLDED_GAP_MS < CHAT.POLL.WAIT_MAX_MS);
 });
 
 test("chat: who reaches a feed line — Global, every server (HW §11.1)", () => {

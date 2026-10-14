@@ -14,7 +14,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
-import { AUTOSELL, worldCycleAt, type PlayerExitReport } from "@extract/shared";
+import { AUTOSELL, BASE, SEASON_RULES, worldCycleAt, type PlayerExitReport } from "@extract/shared";
 import {
   adminAudit,
   creditLedger,
@@ -28,12 +28,15 @@ import {
   users,
 } from "../../db/schema";
 import { PARAM, getNumberParam, mintMultParam, setParam } from "../economy/params";
+import { economyChanges } from "../economy/changes";
+import { baseParams } from "../guild/base";
+import type { SeasonInfo } from "../season/config";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { adminNotFound, findAdmin, withAdmin } from "./guard";
 import { adminMetrics, buildKpis, type KpiInputs } from "./metrics";
 import { adminEconomyExtra } from "./economy";
 import { parsePeriod } from "./period";
-import { EDITABLE_PARAMS, listAudit, parseParamSetBody, readAdminParams, setAdminParam } from "./params";
+import { EDITABLE_PARAMS, listAudit, parseParamSetBody, parseReleasedSetBody, readAdminParams, setAdminParam, setReleasedResources } from "./params";
 import type { AdminUser } from "./types";
 
 const { db, pool } = openTestDb();
@@ -257,6 +260,94 @@ describe("admin params", () => {
     const dto = await readAdminParams(db);
     assert.equal(dto.params.find((p) => p.key === PARAM.MARKET_PAUSED)!.value, 1);
     assert.equal(dto.audit.length, 3);
+  });
+});
+
+// ------------------------------------------------------------------- guild base params (WP-12, GS B-1, B-3)
+
+describe("guild base params (WP-12)", () => {
+  const DAY = 86_400_000;
+  const END = Date.UTC(2027, 0, 22);
+  const START = END - SEASON_RULES.LENGTH_DAYS * DAY;
+  const ENV = { end: process.env.SPOILS_SEASON_END, pre: process.env.SPOILS_PRESEASON, id: process.env.SPOILS_SEASON_ID };
+  const restore = () => {
+    for (const [k, v] of [["SPOILS_SEASON_END", ENV.end], ["SPOILS_PRESEASON", ENV.pre], ["SPOILS_SEASON_ID", ENV.id]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+
+  test("base_cost_scale: both ways before the season starts, only down from the start; every edit is in the public journal", async () => {
+    process.env.SPOILS_SEASON_END = new Date(END).toISOString();
+    process.env.SPOILS_PRESEASON = "0";
+    process.env.SPOILS_SEASON_ID = "s1";
+    try {
+      const admin = await makeAdmin("vlad");
+      const spec = EDITABLE_PARAMS.find((x) => x.key === PARAM.BASE_COST_SCALE)!;
+      assert.deepEqual([spec.min, spec.max, spec.def], [...BASE.COST_SCALE_EDIT_RANGE, BASE.COST_SCALE_DEFAULT]);
+      const up = await setAdminParam(db, admin, { key: PARAM.BASE_COST_SCALE, value: 1.2, expected: 1 }, new Date(START - DAY));
+      assert.ok(up.ok, "before the start: up is fine");
+      const upAgain = await setAdminParam(db, admin, { key: PARAM.BASE_COST_SCALE, value: 1.3, expected: 1.2 }, new Date(START + DAY));
+      assert.deepEqual(
+        { ok: upAgain.ok, error: !upAgain.ok && upAgain.error, current: !upAgain.ok && upAgain.current },
+        { ok: false, error: "only_down", current: 1.2 },
+      );
+      const down = await setAdminParam(db, admin, { key: PARAM.BASE_COST_SCALE, value: 0.9, expected: 1.2 }, new Date(START + DAY));
+      assert.ok(down.ok);
+      assert.equal((await baseParams(db)).scale, 0.9, "the base reads it");
+      const log = await db.select().from(economyParamLog).orderBy(economyParamLog.id);
+      assert.deepEqual(log.map((x) => [x.key, x.fromValue, x.toValue, x.reason]), [
+        ["base_cost_scale", 1, 1.2, "manual"],
+        ["base_cost_scale", 1.2, 0.9, "manual"],
+      ]);
+      const pub = await economyChanges(db, { now: new Date(START + 2 * DAY) });
+      assert.deepEqual(pub.steps.map((x) => [x.key, x.from, x.to]), [["base_cost_scale", 1.2, 0.9], ["base_cost_scale", 1, 1.2]]);
+      assert.equal((await listAudit(db)).length, 2, "the refusal wrote nothing");
+    } finally {
+      restore();
+    }
+  });
+
+  test("released_resources: strict JSON, the stale check, one public line per resource whose release changed", async () => {
+    const admin = await makeAdmin("vlad");
+    const pre: SeasonInfo = { id: "s0", pointsId: "s0", name: "Preseason", startsAt: null, endsAt: null, preseason: true, rosterLockAt: null, status: "preseason", rulesVersion: "", rulesSha256: null };
+    const dto = await readAdminParams(db);
+    assert.equal(dto.released.value, null);
+    assert.equal(dto.released.stored, false);
+    assert.ok(!dto.readOnly.some((r) => r.key === PARAM.RELEASED_RESOURCES), "its own editor, not read-only");
+    assert.equal(parseReleasedSetBody({ value: null }), null, "expected is required");
+    assert.deepEqual(parseReleasedSetBody({ value: null, expected: null }), { value: null, expected: null });
+    const bad = await setReleasedResources(db, admin, { value: ["oil", "plutonium"], expected: null }, new Date(), pre);
+    assert.equal(!bad.ok && bad.error, "bad_value");
+    const stale = await setReleasedResources(db, admin, { value: ["oil"], expected: ["water"] }, new Date(), pre);
+    assert.equal(!stale.ok && stale.error, "stale");
+    const t1 = new Date("2026-11-01T00:00:00Z");
+    const gold = Date.parse("2026-12-01T00:00:00Z");
+    const r = await setReleasedResources(db, admin, { value: { gold: "2026-12-01T00:00:00Z", oil: 0 }, expected: null, note: "phase 1 early" }, t1, pre);
+    assert.ok(r.ok);
+    assert.equal(r.changed, 2);
+    assert.deepEqual(r.released.value, { gold: "2026-12-01T00:00:00.000Z", oil: "1970-01-01T00:00:00.000Z" });
+    assert.deepEqual(Object.keys((await baseParams(db, pre)).released).sort(), ["gold", "oil"]);
+    // The stored jsonb comes back with its own key order: the next edit still matches `expected`.
+    const back = (await readAdminParams(db)).released.value;
+    const r2 = await setReleasedResources(db, admin, { value: null, expected: back }, new Date("2026-11-02T00:00:00Z"), pre);
+    assert.ok(r2.ok);
+    const log = await db.execute<{ key: string; from_value: unknown; to_value: unknown; reason: string }>(sql`
+      select key, from_value, to_value, reason from economy_param_log order by id`);
+    assert.deepEqual(
+      log.rows.map((x) => [x.key, x.from_value, x.to_value, x.reason]).sort((a, b) => String(a[0]).localeCompare(String(b[0])) || Number(a[2] === null) - Number(b[2] === null)),
+      [
+        ["release_gold", null, gold, "release"],
+        ["release_gold", gold, null, "release"],
+        ["release_oil", null, 0, "release"],
+        ["release_oil", 0, null, "release"],
+      ],
+    );
+    const pub = await economyChanges(db, { now: new Date("2026-11-03T00:00:00Z") });
+    assert.deepEqual(pub.steps.map((x) => [x.resource, x.to]).sort(), [["gold", gold], ["gold", null], ["oil", 0], ["oil", null]].sort());
+    const audit = await listAudit(db);
+    assert.deepEqual(audit.map((a) => a.target), ["released_resources", "released_resources"]);
+    assert.equal(audit[1]!.note, "phase 1 early");
   });
 });
 

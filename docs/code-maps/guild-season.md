@@ -3,7 +3,8 @@
 плана мира из гексов. Текст сохранён дословно (английский оригинал), без правок: на §5 «Gaps and abuse vectors»
 ссылается критерий «Готово, когда» пакета WP-1 (`docs/HEX_WORLD_PLAN.md`, пробелы 1–5, 8, 10), а таблица WP-1
 там сверяет каждый пробел с тестом. Номера строк и числа — как в коде на тот момент; что изменилось с тех пор, см.
-статус WP-1 и WP-11 (движок очков v1: `lib/season/{award,board,week-close}.ts`, пробел 12 — новые источники и коды без миграции схемы журнала) в плане и `docs/GUILD_SEASON_RULES.md` §3.1.
+статус WP-1 и WP-11 (движок очков v1: `lib/season/{award,board,week-close}.ts`, пробел 12 — новые источники и коды без миграции схемы журнала) в плане и `docs/GUILD_SEASON_RULES.md` §3.1. Пометки «Позже:» под пунктами — дописаны после разведки, исходный
+текст не тронут.
 -->
 
 # Guilds and Season 1: code map as of 14.10 (HEAD 7568884)
@@ -84,6 +85,9 @@
 11. **No global chat exists.** Guild chat is HTTP polling Postgres every 4 s per open tab, lobby only, with a per-process limiter. At ~500 players per server this needs a push transport (a Colyseus lobby room or SSE). Whether the web runs more than one process, which would weaken the in-memory limiters: **unknown**.
 12. **Adding a points source is a migration.** `season_points_source CHECK` lists exactly 4 sources, alongside the `SeasonPointSource` union, `cappedSource`, `SEASON_RULES`, the DTO and the UI.
 13. **No guild base, storage, resources, contracts, weekly prize or territory** in code. These are only in `knowledge/` and `docs/GUILDS.md` layers 2–4.
+    > Позже: база гильдии, её склад, паёк, общий склад, рекруты, история членства и отложенные кики/роспуск — WP-12
+    > (`lib/guild/{base,ration,storage,members,holders}.ts`, миграция 038, `GUILD_SEASON_RULES.md` §5.9; ветка
+    > `wp-12-guild-base`). Ресурсы и донат — WP-10, призы — WP-16; контракты, недельный приз и территория — по-прежнему нет.
 
 ## 6. Risks for the hex world (tiles as separate rooms)
 - **The entry model is one room per entry.** `raid_entries` (match_id), `raid_exits` and the exit report are all per match. `onMapMs = report.atMs − enteredAtMs` per room drives the 8-min extract rule (XP and points) and `lockRaidsDelta`. With tile transitions, either one entry has to be carried across rooms (time on map accumulated, inventory handed off) or per-tile entries would break the 8-min rule and the `entryId` refs. Extraction only on T1 means a T3 haul is always valued on the final T1 exit, which is fine only if `foundGearCr` and `haulCr` survive the handoff.

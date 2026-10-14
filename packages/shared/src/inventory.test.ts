@@ -270,3 +270,20 @@ test("pickupFits mirrors pickupGround: weapons always, better armor / bigger pac
   s.set("b0", it("junk_bolts", 2));
   assert.equal(pickupFits(s, { def: "junk_bolts", qty: 1 }), true, "merges into a stack");
 });
+
+test("WP-12 guild ration: a RATION stack never merges with its base stack, and reload takes it right after the free kit", () => {
+  const ration = it("ammo_light", 10, ITEM_FLAG.RATION);
+  assert.equal(canMerge(ration, it("ammo_light", 5)), false);
+  assert.equal(canMerge(it("ammo_light", 5), ration), false);
+  assert.equal(canMerge(ration, it("ammo_light", 5, ITEM_FLAG.RATION)), true);
+  const s = new Map<string, ItemLike>();
+  s.set("p0", it("ammo_light", 5));
+  s.set("p1", ration);
+  assert.equal(consumeKey(s, "ammo_light"), "p1", "the ration before a bought stack, even a smaller one");
+  s.set("p2", it("ammo_light", 30, ITEM_FLAG.FREE));
+  assert.equal(consumeKey(s, "ammo_light"), "p2", "the free kit still first");
+  assert.equal(countOf(s, "ammo_light"), 45, "the HUD counts the ration with the base def");
+  // Picking up bought ammo never lands in the ration stack.
+  const plan = planPlace(s, it("ammo_light", 3));
+  assert.ok(plan.ok && plan.steps.every((st) => st.key !== "p1"));
+});
