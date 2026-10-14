@@ -17,10 +17,14 @@ export async function postGuildSystem(tx: Q, guildId: string, body: string, now:
   await insertLine(tx, { channel: chatChannelKey("guild", guildId), userId: null, nickname: "", tag: null, kind: "system", body: text }, now);
 }
 
-/** A disbanded guild's channel goes with it (reports keep their copies), and its cursors. */
+/**
+ * A disbanded guild's channel goes with it (reports keep their copies), and its cursors and settings — all but
+ * its deleted lines: a line an officer (or its author) deleted stays readable to the admins
+ * CHAT.CHANNELS.guild.deletedKeepMs after the deletion (HW §11.5), and retention.ts drops it then, as in a live guild.
+ */
 export async function dropGuildChat(tx: Q, guildId: string): Promise<void> {
   const ch = chatChannelKey("guild", guildId);
-  await tx.execute(sql`delete from chat_messages where channel = ${ch}`);
+  await tx.execute(sql`delete from chat_messages where channel = ${ch} and state <> 'deleted'`);
   await tx.execute(sql`delete from chat_cursors where channel = ${ch}`);
   await tx.execute(sql`delete from chat_channel_settings where channel = ${ch}`);
 }

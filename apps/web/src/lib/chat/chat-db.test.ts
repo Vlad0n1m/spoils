@@ -526,6 +526,33 @@ describe("appeals, blocks, deletes (HW §11.5)", () => {
     await hub.stop();
   });
 
+  test("a disbanded guild: its lines, cursors and settings go, a deleted line stays for the admins until deletedKeepMs", async () => {
+    const [lead, mem, admin] = [await user(), await user(), await user({ admin: true })];
+    const gid = await guild("DIS", [lead, "leader"], [mem, "member"]);
+    const ch = `guild:${gid}`;
+    const t0 = Date.now() - 10 * MIN;
+    const bad = await send(mem, ch, "something the officer removed", t0);
+    const own = await send(mem, ch, "something I took back", t0 + 5_000);
+    assert.ok(bad.ok && own.ok && (await send(mem, ch, "an ordinary line", t0 + 10_000)).ok);
+    assert.ok((await officerDelete(db, await ctxOf(lead), bad.ok ? bad.line.id : 0, Date.now())).ok);
+    assert.ok((await deleteLine(db, await ctxOf(mem), own.ok ? own.line.id : 0, Date.now())).ok);
+    await markRead(db, mem.id, ch, own.ok ? own.line.id : 0, Date.now());
+    await setChannel(db, { id: admin.id, nickname: admin.nick }, ch, { slowMs: 5_000 }, Date.now());
+    await db.transaction((tx) => dropGuildChat(tx, gid));
+    assert.deepEqual((await rowsOf(ch)).map((x) => [x.body, x.state]), [
+      ["something the officer removed", "deleted"],
+      ["something I took back", "deleted"],
+    ]);
+    const left = await db.execute(sql`select 1 from chat_cursors where channel = ${ch} union all select 1 from chat_channel_settings where channel = ${ch}`);
+    assert.equal(left.rows.length, 0, "cursors and settings go");
+    const found = await searchLines(db, { id: admin.id, nickname: admin.nick }, mem.nick);
+    assert.ok(found?.lines.some((x) => x.text === "something the officer removed" && x.state === "deleted"), "the admins still read it");
+    await chatRetention(db, Date.now() + CHAT.CHANNELS.guild.deletedKeepMs - HOUR);
+    assert.equal((await rowsOf(ch)).length, 2, "kept until deletedKeepMs");
+    await chatRetention(db, Date.now() + CHAT.CHANNELS.guild.deletedKeepMs + HOUR);
+    assert.equal((await rowsOf(ch)).length, 0, "then retention drops them");
+  });
+
   test("admin search of a player's lines is journaled every time", async () => {
     const [a, admin] = [await user(), await user({ admin: true })];
     assert.ok((await send(a, G, "searchable")).ok);
