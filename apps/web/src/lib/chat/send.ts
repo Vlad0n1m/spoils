@@ -7,8 +7,9 @@
  * POST /api/chat/send (sendLine), in order: the write state (guest, mute or ban with its end and the
  * sanction for Appeal, Global's rule for new accounts, an admin's lock); the filter (filter.ts; a hard-list
  * word in Global is refused with a strike); under the channel lock the limits (limits.ts; none for
- * admins); the line's state — `shadow` for a shadow mute or a spam wave (CHAT.FILTER.WAVE: the same text from
- * ≥ ACCOUNTS accounts within WINDOW_MS — the third and later lines, with an automatic `spam` report),
+ * admins); the line's state — `shadow` for a shadow mute or a spam wave (CHAT.FILTER.WAVE, filter step 9 of HW
+ * §11.3 in every channel — Global, Guild and Party: the same text from ≥ ACCOUNTS accounts within WINDOW_MS in
+ * the channel — the third and later lines, with an automatic `spam` report),
  * `hidden` while an auto hide runs (CHAT.AUTO.HIDE_MS); mentions resolved to accounts; the STAFF badge by role
  * and the verified mark; then Global's auto slow mode.
  */
@@ -179,9 +180,9 @@ async function waveOthers(q: Q, channel: string, self: string, text: string, now
 export async function contextOf(q: Q, channel: string, id: number): Promise<Array<{ id: number; nick: string; text: string; at: number }>> {
   const n = CHAT.REPORT.CONTEXT_LINES;
   const r = await q.execute<{ id: string; nickname: string; body: string; created_at: Date | string }>(sql`
-    (select id::text as id, nickname, body, created_at from chat_messages where channel = ${channel} and id < ${id} and state <> 'queued' order by id desc limit ${n})
+    (select id::text as id, nickname, body, created_at from chat_messages where channel = ${channel} and id < ${id} and state <> 'queued' order by chat_messages.id desc limit ${n})
     union all
-    (select id::text as id, nickname, body, created_at from chat_messages where channel = ${channel} and id >= ${id} and state <> 'queued' order by id asc limit ${n + 1})`);
+    (select id::text as id, nickname, body, created_at from chat_messages where channel = ${channel} and id >= ${id} and state <> 'queued' order by chat_messages.id asc limit ${n + 1})`);
   return r.rows
     .map((x) => ({ id: Number(x.id), nick: x.nickname, text: x.body, at: new Date(x.created_at).getTime() }))
     .sort((a, b) => a.id - b.id);
@@ -218,7 +219,7 @@ export async function sendLine(db: Db, ctx: ChatContext, channel: string, raw: u
     let state: ChatLineState = "ok";
     let wave = false;
     if (ctx.restrictions.shadow) state = "shadow";
-    else if (kind === "global" && codePoints(text) >= CHAT.FILTER.WAVE.MIN_CHARS && (await waveOthers(tx, channel, ctx.userId, text, now)) >= CHAT.FILTER.WAVE.ACCOUNTS - 1) {
+    else if (codePoints(text) >= CHAT.FILTER.WAVE.MIN_CHARS && (await waveOthers(tx, channel, ctx.userId, text, now)) >= CHAT.FILTER.WAVE.ACCOUNTS - 1) {
       state = "shadow";
       wave = true;
     } else if (ctx.restrictions.hide) state = "hidden";

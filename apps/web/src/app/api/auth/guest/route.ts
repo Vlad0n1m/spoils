@@ -10,8 +10,13 @@ import {
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, guestLimiter } from "@/lib/auth-rate-limit";
 import { freeGuestNickname, nicknameRegistered } from "@/lib/guest-nickname-db";
+import { nameAllowed } from "@/lib/chat/filter";
 
-/** `{}` (the lobby's one-tap "Play as guest"): the server picks the nickname (lib/guest-nickname.ts). */
+/**
+ * `{}` (the lobby's one-tap "Play as guest"): the server picks the nickname (lib/guest-nickname.ts). A chosen
+ * `nickname` passes the chat's nickname filter (HW §11.3 «Ники», name_filtered) like registration and the guest
+ * rename: a guest who picks a name again keeps their id, so this is a rename path too.
+ */
 const bodySchema = z.object({
   nickname: z
     .string()
@@ -43,6 +48,7 @@ export async function POST(req: Request) {
     );
   }
   const chosen = parsed.data.nickname;
+  if (chosen && !nameAllowed(chosen)) return NextResponse.json({ error: "name_filtered" }, { status: 400 });
   if (chosen && (await nicknameRegistered(chosen))) {
     return NextResponse.json({ error: "nickname_taken" }, { status: 409 });
   }
