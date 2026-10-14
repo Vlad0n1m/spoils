@@ -144,7 +144,7 @@ function Hero({
             <span className="toon-text season-tilt mt-2 block text-[clamp(4rem,13vw,11rem)] text-zooa-lime drop-shadow-[0_8px_0_#000] md:mt-4">{title2}</span>
           </h1>
           <p className="font-body mt-6 max-w-md text-base leading-relaxed text-white/80 md:text-lg">
-            {days} days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every verified member walks away with a Founders NFT.
+            {days} days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every eligible verified member of those guilds walks away with a Founders NFT.
           </p>
           {preseason && <PreseasonNote size="lg" className="mt-5 max-w-md" />}
         </div>
@@ -297,7 +297,7 @@ function Podium({ usd, poolSpoils }: { usd: number | null; poolSpoils: number })
               of the pool{usd !== null && poolSpoils > 0 ? ` · ≈ ${fmtUsd((usd * p.pct) / 100)} now` : ""}
             </p>
             <p className="font-display mt-4 text-xl">{p.label} Founders NFT</p>
-            <p className="font-body text-sm text-white/70">for every verified member</p>
+            <p className="font-body text-sm text-white/70">for every eligible verified member</p>
           </div>
         ))}
       </div>
@@ -457,7 +457,7 @@ function FinalCta({ passUsd }: { passUsd: number }) {
           </Link>
         </div>
         <p className="font-body mt-10 max-w-3xl text-xs leading-relaxed text-black/60">
-          Prizes go only to verified members of the winning guilds; a guild&apos;s share is split by each member&apos;s personal contribution, and points you earned stay yours if you leave. The top is checked by hand before the payout (raids and replays) — farming or exploits void a guild&apos;s points. Pass and pool are in SPOILS on Solana.
+          Prizes go only to verified members of the winning guilds who pass the prize check (time in the guild, activity in the season, no sanctions, one prize per person); a guild&apos;s share is split by each member&apos;s personal contribution, and points you earned stay yours if you leave. The top is checked by hand before the payout (raids and replays) — farming or exploits void a guild&apos;s points. Pass and pool are in SPOILS on Solana.
         </p>
       </div>
     </section>

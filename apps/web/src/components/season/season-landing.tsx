@@ -3,17 +3,22 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
+import { SEASON } from "@extract/shared";
 import { countdownParts, spoilsText } from "@/lib/season/format";
 import type { SeasonPublicDto } from "@/lib/season/types";
 import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
+import { PreseasonNote } from "./preseason-note";
 import { SeasonWhatIf } from "./season-what-if";
 
 /**
  * The guild season woven into the landing page (/): the live strip at the bottom of the hero and the
  * Season 1 teaser right under it, both linking to /season. They read the public GET /api/season (one
  * shared poll per page, every 30 s) and tick the countdown every second; until the first answer they
- * show the season without numbers.
+ * show the season without live numbers. The season length is SEASON.S1_LENGTH_DAYS (plan §0.4: no
+ * number literals in UI strings); the teaser shows the GS §1 preseason note while the season DTO has it.
  */
+
+const DAYS = SEASON.S1_LENGTH_DAYS;
 
 let shared: { data: SeasonPublicDto | null; subs: Set<(d: SeasonPublicDto) => void>; timer: number | null } = { data: null, subs: new Set(), timer: null };
 
@@ -104,7 +109,7 @@ export function SeasonHeroBar() {
         <Stat label="Prize pool" value={spoils !== null ? `${compact(spoils)} SPOILS` : "—"} sub={usd !== null ? `≈ ${usdText(usd)}` : undefined} lime />
         <Stat
           label="Ends in"
-          value={cd ? `${cd.d}d ${String(cd.h).padStart(2, "0")}h ${String(cd.m).padStart(2, "0")}m` : "100 days"}
+          value={cd ? `${cd.d}d ${String(cd.h).padStart(2, "0")}h ${String(cd.m).padStart(2, "0")}m` : `${DAYS} days`}
           sub={cd ? `${String(cd.s).padStart(2, "0")}s` : undefined}
         />
         <Stat label="Top 3 guilds" value="50 / 30 / 20" sub="+ Founders NFT" className="hidden sm:block" />
@@ -147,15 +152,16 @@ export function SeasonTeaser() {
         <div>
           <p className="font-body text-xs font-extrabold uppercase tracking-wider text-white/70 md:text-[13px]">
             <span className="season-live-dot mr-2 inline-block h-2 w-2 rounded-full bg-rose-500 align-middle" />
-            Guild season · 100 days
+            Guild season · {DAYS} days
           </p>
           <h2 className="mt-4 font-display leading-[0.9] tracking-wide">
             <span className="toon-text block text-5xl text-white md:text-7xl">Season 1</span>
             <span className="toon-text season-tilt mt-2 block text-6xl text-zooa-lime md:text-8xl">Founders</span>
           </h2>
           <p className="font-body mt-6 max-w-md text-lg leading-relaxed text-white/80">
-            Squad up in a guild, raid together and climb the board. After 100 days the top 3 guilds split the prize pool — and every verified member gets a Founders NFT that is never minted again.
+            Squad up in a guild, raid together and climb the board. After {DAYS} days the top 3 guilds split the prize pool — and every eligible verified member of those guilds gets a Founders NFT that is never minted again.
           </p>
+          {data?.season.preseason && <PreseasonNote className="mt-5 max-w-md" />}
           <div className="mt-6 flex flex-wrap items-end gap-6">
             <div>
               <p className="font-body text-xs font-extrabold uppercase tracking-wider text-white/70 md:text-[13px]">Prize pool · live</p>
@@ -188,7 +194,7 @@ export function SeasonTeaser() {
               </div>
             ))}
           </div>
-          <p className="font-body mt-4 text-center text-sm text-white/60">Gold · silver · bronze NFT for every verified member of the top 3 · places 4–10 get cosmetics</p>
+          <p className="font-body mt-4 text-center text-sm text-white/60">Gold · silver · bronze NFT for every eligible verified member of the top 3 · places 4–10 get cosmetics</p>
         </Link>
       </div>
       <div className="relative mx-auto mt-12 w-full max-w-6xl px-4 md:px-8">

@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata(): Promise<Metadata> {
   const s = currentSeason();
   const title = `${s.name} — ${BRAND.name} guild season`;
-  const description = `Guilds race ${s.name} in ${BRAND.name}. The top 3 guilds split a live SPOILS prize pool 50/30/20, and every verified member gets a gold, silver or bronze Founders NFT.`;
+  const description = `Guilds race ${s.name} in ${BRAND.name}. The top 3 guilds split a live SPOILS prize pool 50/30/20, and every eligible verified member of those guilds gets a gold, silver or bronze Founders NFT.`;
   return {
     title,
     description,
