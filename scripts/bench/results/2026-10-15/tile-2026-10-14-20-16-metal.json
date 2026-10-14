@@ -1,0 +1,671 @@
+{
+  "meta": {
+    "at": "2026-10-14T20:16:26.460Z",
+    "gpu": "metal",
+    "workerThrottled": false,
+    "throttle": {
+      "kind": "cdp"
+    },
+    "ecores": false,
+    "playwright": "1.64.0",
+    "chrome": "151.0.7922.34",
+    "exe": "/Users/vlad/Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+    "cpu": "Apple M3 Pro",
+    "cores": 12,
+    "loadavg": [
+      5.5,
+      6,
+      6.8
+    ]
+  },
+  "runs": [
+    {
+      "rate": 4,
+      "throttle": {
+        "kind": "cdp",
+        "nominal": 4
+      },
+      "load1": 5.5,
+      "loadAfter": 6.1,
+      "wallS": 23,
+      "log": [],
+      "env": {
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+        "cores": 12,
+        "deviceMemoryGb": 16,
+        "dpr": 2.625,
+        "screen": "412x915",
+        "inIframe": false,
+        "origin": "http://127.0.0.1:57895",
+        "storage": true,
+        "crossOriginIsolated": false,
+        "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
+      },
+      "at": "2026-10-14T20:16:49.841Z",
+      "tiles": 27,
+      "rounds": 3,
+      "cold": {
+        "mainFirstMs": 281.4,
+        "mainFirstMapId": "hex/s1a/2/0",
+        "workerFirstMs": 95.1,
+        "workerFirstGenMs": 73.3,
+        "workerFirstMapId": "hex/s1a/1/0"
+      },
+      "main": [
+        {
+          "validate": "basic",
+          "total": {
+            "n": 81,
+            "mean": 113.4,
+            "p50": 108.1,
+            "p95": 177.3,
+            "max": 268.8,
+            "min": 72.2
+          },
+          "gen": {
+            "n": 81,
+            "mean": 110.1,
+            "p50": 104.3,
+            "p95": 172.6,
+            "max": 265,
+            "min": 69.2
+          },
+          "hash": {
+            "n": 81,
+            "mean": 1.9,
+            "p50": 1.7,
+            "p95": 3.4,
+            "max": 4.2,
+            "min": 1
+          },
+          "finish": {
+            "n": 81,
+            "mean": 1.4,
+            "p50": 1.5,
+            "p95": 2.5,
+            "max": 3.2,
+            "min": 0
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 130.7,
+              "p50": 119,
+              "p95": 193.8,
+              "max": 193.8,
+              "min": 104.4
+            },
+            "T2": {
+              "n": 27,
+              "mean": 128.6,
+              "p50": 116.6,
+              "p95": 214.5,
+              "max": 268.8,
+              "min": 89.4
+            },
+            "T3": {
+              "n": 27,
+              "mean": 92.3,
+              "p50": 88,
+              "p95": 127.9,
+              "max": 139.9,
+              "min": 72.2
+            },
+            "T4": {
+              "n": 9,
+              "mean": 96.9,
+              "p50": 94.1,
+              "p95": 114.2,
+              "max": 114.2,
+              "min": 89.1
+            }
+          },
+          "maxFrameGapMs": 274.2,
+          "hashOk": true
+        },
+        {
+          "validate": "none",
+          "total": {
+            "n": 81,
+            "mean": 89.7,
+            "p50": 84.2,
+            "p95": 126.7,
+            "max": 206.9,
+            "min": 58.8
+          },
+          "gen": {
+            "n": 81,
+            "mean": 86,
+            "p50": 80.1,
+            "p95": 122.5,
+            "max": 201.8,
+            "min": 55.2
+          },
+          "hash": {
+            "n": 81,
+            "mean": 1.6,
+            "p50": 1.6,
+            "p95": 2.2,
+            "max": 2.6,
+            "min": 0.9
+          },
+          "finish": {
+            "n": 81,
+            "mean": 2.1,
+            "p50": 2,
+            "p95": 3.5,
+            "max": 4.9,
+            "min": 1.2
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 98.4,
+              "p50": 97.1,
+              "p95": 117.9,
+              "max": 117.9,
+              "min": 81.6
+            },
+            "T2": {
+              "n": 27,
+              "mean": 104.3,
+              "p50": 91.2,
+              "p95": 191.3,
+              "max": 206.9,
+              "min": 73
+            },
+            "T3": {
+              "n": 27,
+              "mean": 72.6,
+              "p50": 70.1,
+              "p95": 87.6,
+              "max": 88.7,
+              "min": 58.8
+            },
+            "T4": {
+              "n": 9,
+              "mean": 79.6,
+              "p50": 79.9,
+              "p95": 84.2,
+              "max": 84.2,
+              "min": 74.8
+            }
+          },
+          "maxFrameGapMs": 206.9,
+          "hashOk": true
+        }
+      ],
+      "worker": [
+        {
+          "validate": "basic",
+          "roundTrip": {
+            "n": 81,
+            "mean": 35,
+            "p50": 31.7,
+            "p95": 58.5,
+            "max": 74.1,
+            "min": 21.9
+          },
+          "workerGen": {
+            "n": 81,
+            "mean": 30.4,
+            "p50": 26.7,
+            "p95": 53.2,
+            "max": 69,
+            "min": 18.2
+          },
+          "clone": {
+            "n": 81,
+            "mean": 2.6,
+            "p50": 2.6,
+            "p95": 3.4,
+            "max": 3.7,
+            "min": 1.6
+          },
+          "mainFinish": {
+            "n": 81,
+            "mean": 2,
+            "p50": 2.1,
+            "p95": 2.8,
+            "max": 4.3,
+            "min": 0.9
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 41.6,
+              "p50": 34.1,
+              "p95": 69,
+              "max": 69,
+              "min": 29.3
+            },
+            "T2": {
+              "n": 27,
+              "mean": 39,
+              "p50": 35.5,
+              "p95": 71.2,
+              "max": 74.1,
+              "min": 25.6
+            },
+            "T3": {
+              "n": 27,
+              "mean": 27.9,
+              "p50": 26.6,
+              "p95": 34.9,
+              "max": 42.1,
+              "min": 21.9
+            },
+            "T4": {
+              "n": 9,
+              "mean": 31.4,
+              "p50": 30.9,
+              "p95": 36.9,
+              "max": 36.9,
+              "min": 27.8
+            }
+          },
+          "maxFrameGapMs": 10.4,
+          "framesOver50": 0,
+          "hashOk": true
+        },
+        {
+          "validate": "none",
+          "roundTrip": {
+            "n": 81,
+            "mean": 30.9,
+            "p50": 27.9,
+            "p95": 55.8,
+            "max": 75.2,
+            "min": 18.6
+          },
+          "workerGen": {
+            "n": 81,
+            "mean": 26.2,
+            "p50": 23,
+            "p95": 51.1,
+            "max": 69.8,
+            "min": 14.4
+          },
+          "clone": {
+            "n": 81,
+            "mean": 2.6,
+            "p50": 2.6,
+            "p95": 3.4,
+            "max": 3.6,
+            "min": 1.3
+          },
+          "mainFinish": {
+            "n": 81,
+            "mean": 2.1,
+            "p50": 2,
+            "p95": 3.2,
+            "max": 3.9,
+            "min": 1
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 38.1,
+              "p50": 29.8,
+              "p95": 75.2,
+              "max": 75.2,
+              "min": 26
+            },
+            "T2": {
+              "n": 27,
+              "mean": 35,
+              "p50": 30.9,
+              "p95": 57.3,
+              "max": 68.4,
+              "min": 23.8
+            },
+            "T3": {
+              "n": 27,
+              "mean": 24.2,
+              "p50": 24.2,
+              "p95": 30.9,
+              "max": 32.1,
+              "min": 18.6
+            },
+            "T4": {
+              "n": 9,
+              "mean": 24.6,
+              "p50": 24.7,
+              "p95": 27.5,
+              "max": 27.5,
+              "min": 22.9
+            }
+          },
+          "maxFrameGapMs": 10.4,
+          "framesOver50": 0,
+          "hashOk": true
+        }
+      ],
+      "workerKind": "url"
+    },
+    {
+      "rate": 6,
+      "throttle": {
+        "kind": "cdp",
+        "nominal": 6
+      },
+      "load1": 6.1,
+      "loadAfter": 6.2,
+      "wallS": 32,
+      "log": [],
+      "env": {
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+        "cores": 12,
+        "deviceMemoryGb": 16,
+        "dpr": 2.625,
+        "screen": "412x915",
+        "inIframe": false,
+        "origin": "http://127.0.0.1:57895",
+        "storage": true,
+        "crossOriginIsolated": false,
+        "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
+      },
+      "at": "2026-10-14T20:17:22.010Z",
+      "tiles": 27,
+      "rounds": 3,
+      "cold": {
+        "mainFirstMs": 388.5,
+        "mainFirstMapId": "hex/s1a/2/0",
+        "workerFirstMs": 91.8,
+        "workerFirstGenMs": 73,
+        "workerFirstMapId": "hex/s1a/1/0"
+      },
+      "main": [
+        {
+          "validate": "basic",
+          "total": {
+            "n": 81,
+            "mean": 169.6,
+            "p50": 158.3,
+            "p95": 259.7,
+            "max": 387.3,
+            "min": 111.2
+          },
+          "gen": {
+            "n": 81,
+            "mean": 164.7,
+            "p50": 154.9,
+            "p95": 254.7,
+            "max": 382.2,
+            "min": 106.9
+          },
+          "hash": {
+            "n": 81,
+            "mean": 2.8,
+            "p50": 2.6,
+            "p95": 5.5,
+            "max": 6,
+            "min": 1.6
+          },
+          "finish": {
+            "n": 81,
+            "mean": 2.2,
+            "p50": 2.3,
+            "p95": 4.9,
+            "max": 6.8,
+            "min": 0
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 187.2,
+              "p50": 176.1,
+              "p95": 259.7,
+              "max": 259.7,
+              "min": 154
+            },
+            "T2": {
+              "n": 27,
+              "mean": 201.6,
+              "p50": 184.3,
+              "p95": 343.5,
+              "max": 387.3,
+              "min": 132.7
+            },
+            "T3": {
+              "n": 27,
+              "mean": 134.3,
+              "p50": 128.8,
+              "p95": 165.3,
+              "max": 168.2,
+              "min": 111.2
+            },
+            "T4": {
+              "n": 9,
+              "mean": 144.5,
+              "p50": 143.6,
+              "p95": 162.9,
+              "max": 162.9,
+              "min": 133.8
+            }
+          },
+          "maxFrameGapMs": 381.5,
+          "hashOk": true
+        },
+        {
+          "validate": "none",
+          "total": {
+            "n": 81,
+            "mean": 136.3,
+            "p50": 130.2,
+            "p95": 189.5,
+            "max": 288.8,
+            "min": 88.7
+          },
+          "gen": {
+            "n": 81,
+            "mean": 130.8,
+            "p50": 123.3,
+            "p95": 183.1,
+            "max": 283,
+            "min": 82.3
+          },
+          "hash": {
+            "n": 81,
+            "mean": 2.5,
+            "p50": 2.4,
+            "p95": 3.5,
+            "max": 4.7,
+            "min": 1.4
+          },
+          "finish": {
+            "n": 81,
+            "mean": 3,
+            "p50": 2.8,
+            "p95": 4.9,
+            "max": 6,
+            "min": 1.3
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 153.3,
+              "p50": 153.2,
+              "p95": 179.4,
+              "max": 179.4,
+              "min": 138.6
+            },
+            "T2": {
+              "n": 27,
+              "mean": 157.3,
+              "p50": 140.8,
+              "p95": 286.9,
+              "max": 288.8,
+              "min": 114
+            },
+            "T3": {
+              "n": 27,
+              "mean": 108.8,
+              "p50": 107.7,
+              "p95": 132.6,
+              "max": 134.5,
+              "min": 88.7
+            },
+            "T4": {
+              "n": 9,
+              "mean": 121.7,
+              "p50": 119.5,
+              "p95": 137.1,
+              "max": 137.1,
+              "min": 111.2
+            }
+          },
+          "maxFrameGapMs": 292.7,
+          "hashOk": true
+        }
+      ],
+      "worker": [
+        {
+          "validate": "basic",
+          "roundTrip": {
+            "n": 81,
+            "mean": 38.6,
+            "p50": 34.6,
+            "p95": 64.2,
+            "max": 107.2,
+            "min": 24.8
+          },
+          "workerGen": {
+            "n": 81,
+            "mean": 31.4,
+            "p50": 27.7,
+            "p95": 56.7,
+            "max": 98.3,
+            "min": 17.8
+          },
+          "clone": {
+            "n": 81,
+            "mean": 4,
+            "p50": 3.9,
+            "p95": 5.1,
+            "max": 9,
+            "min": 2.5
+          },
+          "mainFinish": {
+            "n": 81,
+            "mean": 3.2,
+            "p50": 3,
+            "p95": 4.8,
+            "max": 6.6,
+            "min": 1.6
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 46.8,
+              "p50": 37.8,
+              "p95": 107.2,
+              "max": 107.2,
+              "min": 32.9
+            },
+            "T2": {
+              "n": 27,
+              "mean": 42.6,
+              "p50": 39.4,
+              "p95": 63.6,
+              "max": 74,
+              "min": 29.6
+            },
+            "T3": {
+              "n": 27,
+              "mean": 30.8,
+              "p50": 30.3,
+              "p95": 37.5,
+              "max": 40.3,
+              "min": 24.8
+            },
+            "T4": {
+              "n": 9,
+              "mean": 33.4,
+              "p50": 32.1,
+              "p95": 38.4,
+              "max": 38.4,
+              "min": 29.1
+            }
+          },
+          "maxFrameGapMs": 12.2,
+          "framesOver50": 0,
+          "hashOk": true
+        },
+        {
+          "validate": "none",
+          "roundTrip": {
+            "n": 81,
+            "mean": 33.1,
+            "p50": 30.2,
+            "p95": 60.6,
+            "max": 72.4,
+            "min": 20.6
+          },
+          "workerGen": {
+            "n": 81,
+            "mean": 26.1,
+            "p50": 23.1,
+            "p95": 51.5,
+            "max": 63.9,
+            "min": 14.7
+          },
+          "clone": {
+            "n": 81,
+            "mean": 3.8,
+            "p50": 3.8,
+            "p95": 5.5,
+            "max": 5.9,
+            "min": 2.2
+          },
+          "mainFinish": {
+            "n": 81,
+            "mean": 3.2,
+            "p50": 3,
+            "p95": 5.1,
+            "max": 6.8,
+            "min": 1.2
+          },
+          "byTier": {
+            "T1": {
+              "n": 18,
+              "mean": 39.5,
+              "p50": 32,
+              "p95": 72.4,
+              "max": 72.4,
+              "min": 27.5
+            },
+            "T2": {
+              "n": 27,
+              "mean": 37.7,
+              "p50": 34.2,
+              "p95": 61.6,
+              "max": 70.8,
+              "min": 24.4
+            },
+            "T3": {
+              "n": 27,
+              "mean": 25.8,
+              "p50": 24.4,
+              "p95": 32.9,
+              "max": 33.1,
+              "min": 20.6
+            },
+            "T4": {
+              "n": 9,
+              "mean": 28.5,
+              "p50": 28.8,
+              "p95": 32.4,
+              "max": 32.4,
+              "min": 25.5
+            }
+          },
+          "maxFrameGapMs": 15,
+          "framesOver50": 0,
+          "hashOk": true
+        }
+      ],
+      "workerKind": "url"
+    }
+  ]
+}

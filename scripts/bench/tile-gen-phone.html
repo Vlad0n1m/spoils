@@ -1,0 +1,37 @@
+<!doctype html>
+<!--
+  WP-6 phone bench: hex tile generation on this device (docs/HEX_BENCH.md §1).
+  Build: pnpm shared:build && node scripts/bench/build.mjs
+  Serve: node scripts/bench/run-browser.mjs --serve   (prints a LAN URL to open on the phone)
+  Headless with CPU throttling: node scripts/bench/run-browser.mjs --suite tile
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>SPOILS tile bench</title>
+    <style>
+      body { margin: 0; padding: 16px; background: #111; color: #ddd; font: 14px/1.4 ui-monospace, Menlo, monospace; }
+      button { font: inherit; padding: 12px 16px; margin: 0 8px 8px 0; min-height: 44px; background: #2a2a2a; color: #fff; border: 1px solid #555; border-radius: 6px; }
+      button:disabled { opacity: 0.5; }
+      table { border-collapse: collapse; margin: 12px 0; width: 100%; max-width: 640px; }
+      td, th { border-bottom: 1px solid #333; padding: 4px 6px; text-align: left; }
+      th { color: #aaa; font-weight: normal; }
+      pre { white-space: pre-wrap; word-break: break-all; font-size: 11px; color: #9a9; }
+      #status { color: #fc6; }
+    </style>
+  </head>
+  <body>
+    <h1 style="font-size: 16px">Hex tile generation bench</h1>
+    <pre id="env"></pre>
+    <button id="run-all">Run all tiles</button>
+    <button id="run-quick">Quick run</button>
+    <button id="probe">Probe frame</button>
+    <button id="send">Send to bench server</button>
+    <button id="copy">Copy JSON</button>
+    <div id="status">Idle</div>
+    <table id="table"></table>
+    <pre id="json"></pre>
+    <script src="dist/tile-gen.js"></script>
+  </body>
+</html>

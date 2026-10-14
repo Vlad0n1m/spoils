@@ -1,0 +1,314 @@
+{
+  "at": "2026-10-14T18:31:58.986Z",
+  "node": "v25.5.0",
+  "format": "MapData as JSON, terrain base64",
+  "tiles": 27,
+  "hashOk": true,
+  "terrainBytes": 65536,
+  "perTileKb": {
+    "raw": {
+      "p50": 195.4,
+      "max": 220.2,
+      "sum": 5350.9
+    },
+    "gzip6": {
+      "p50": 27.4,
+      "max": 31.9,
+      "sum": 751.2
+    },
+    "gzip9": {
+      "p50": 26.5,
+      "max": 30.8,
+      "sum": 725
+    },
+    "br5": {
+      "p50": 26.2,
+      "max": 30.7,
+      "sum": 714.3
+    },
+    "br11": {
+      "p50": 20,
+      "max": 23.5,
+      "sum": 548.8
+    }
+  },
+  "bundleKb": {
+    "raw": 5351,
+    "gzip6": 750.1,
+    "gzip9": 723.7,
+    "br5": 673.2,
+    "br11": 489.5
+  },
+  "perTile": [
+    {
+      "mapId": "hex/s1a/1/0",
+      "tier": 1,
+      "hashOk": true,
+      "raw": 195.4,
+      "gzip6": 27.8,
+      "gzip9": 26.9,
+      "br5": 26.6,
+      "br11": 20.4
+    },
+    {
+      "mapId": "hex/s1a/-1/1",
+      "tier": 1,
+      "hashOk": true,
+      "raw": 198,
+      "gzip6": 27.4,
+      "gzip9": 26.5,
+      "br5": 26.2,
+      "br11": 20
+    },
+    {
+      "mapId": "hex/s1a/0/-1",
+      "tier": 1,
+      "hashOk": true,
+      "raw": 188.3,
+      "gzip6": 26.4,
+      "gzip9": 25.5,
+      "br5": 25.1,
+      "br11": 19.3
+    },
+    {
+      "mapId": "hex/s1a/1/-1",
+      "tier": 1,
+      "hashOk": true,
+      "raw": 201.2,
+      "gzip6": 28.6,
+      "gzip9": 27.6,
+      "br5": 27.3,
+      "br11": 20.9
+    },
+    {
+      "mapId": "hex/s1a/0/1",
+      "tier": 1,
+      "hashOk": true,
+      "raw": 204.5,
+      "gzip6": 28.5,
+      "gzip9": 27.6,
+      "br5": 27,
+      "br11": 20.7
+    },
+    {
+      "mapId": "hex/s1a/-1/0",
+      "tier": 1,
+      "hashOk": true,
+      "raw": 202.3,
+      "gzip6": 28.4,
+      "gzip9": 27.4,
+      "br5": 27,
+      "br11": 20.8
+    },
+    {
+      "mapId": "hex/s1a/2/0",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 179.7,
+      "gzip6": 24.6,
+      "gzip9": 23.8,
+      "br5": 23.1,
+      "br11": 17.9
+    },
+    {
+      "mapId": "hex/s1a/-2/2",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 185.4,
+      "gzip6": 25.7,
+      "gzip9": 24.8,
+      "br5": 24.2,
+      "br11": 18.7
+    },
+    {
+      "mapId": "hex/s1a/0/-2",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 180.4,
+      "gzip6": 24.7,
+      "gzip9": 23.9,
+      "br5": 23.3,
+      "br11": 18
+    },
+    {
+      "mapId": "hex/s1a/2/-2",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 220.2,
+      "gzip6": 31.8,
+      "gzip9": 30.6,
+      "br5": 30.5,
+      "br11": 23.4
+    },
+    {
+      "mapId": "hex/s1a/0/2",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 219.8,
+      "gzip6": 31.9,
+      "gzip9": 30.8,
+      "br5": 30.7,
+      "br11": 23.5
+    },
+    {
+      "mapId": "hex/s1a/-2/0",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 217.8,
+      "gzip6": 31.4,
+      "gzip9": 30.2,
+      "br5": 30,
+      "br11": 23.2
+    },
+    {
+      "mapId": "hex/s1a/2/-1",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 211.7,
+      "gzip6": 30.9,
+      "gzip9": 29.8,
+      "br5": 29.6,
+      "br11": 22.5
+    },
+    {
+      "mapId": "hex/s1a/-1/2",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 209.1,
+      "gzip6": 30.4,
+      "gzip9": 29.3,
+      "br5": 29,
+      "br11": 22.1
+    },
+    {
+      "mapId": "hex/s1a/-1/-1",
+      "tier": 2,
+      "hashOk": true,
+      "raw": 210.1,
+      "gzip6": 30.2,
+      "gzip9": 29.2,
+      "br5": 28.6,
+      "br11": 21.9
+    },
+    {
+      "mapId": "hex/s1a/1/-2",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 184.6,
+      "gzip6": 25,
+      "gzip9": 24.1,
+      "br5": 23.5,
+      "br11": 18.3
+    },
+    {
+      "mapId": "hex/s1a/1/1",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 182.7,
+      "gzip6": 24.8,
+      "gzip9": 23.9,
+      "br5": 23.3,
+      "br11": 18
+    },
+    {
+      "mapId": "hex/s1a/-2/1",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 182.8,
+      "gzip6": 24.8,
+      "gzip9": 24,
+      "br5": 23.4,
+      "br11": 18.1
+    },
+    {
+      "mapId": "hex/s1a/3/-3",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 187.5,
+      "gzip6": 25.7,
+      "gzip9": 24.9,
+      "br5": 24.5,
+      "br11": 18.8
+    },
+    {
+      "mapId": "hex/s1a/0/3",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 187.9,
+      "gzip6": 25.9,
+      "gzip9": 25.1,
+      "br5": 24.6,
+      "br11": 18.9
+    },
+    {
+      "mapId": "hex/s1a/-3/0",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 187.8,
+      "gzip6": 25.7,
+      "gzip9": 24.8,
+      "br5": 24.5,
+      "br11": 18.8
+    },
+    {
+      "mapId": "hex/s1a/3/-2",
+      "tier": 4,
+      "hashOk": true,
+      "raw": 195.2,
+      "gzip6": 27.3,
+      "gzip9": 26.3,
+      "br5": 25.8,
+      "br11": 19.8
+    },
+    {
+      "mapId": "hex/s1a/-1/3",
+      "tier": 4,
+      "hashOk": true,
+      "raw": 187,
+      "gzip6": 26.1,
+      "gzip9": 25.2,
+      "br5": 24.9,
+      "br11": 19
+    },
+    {
+      "mapId": "hex/s1a/-2/-1",
+      "tier": 4,
+      "hashOk": true,
+      "raw": 189,
+      "gzip6": 26,
+      "gzip9": 25.1,
+      "br5": 24.6,
+      "br11": 19
+    },
+    {
+      "mapId": "hex/s1a/3/-1",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 208.6,
+      "gzip6": 29.4,
+      "gzip9": 28.3,
+      "br5": 28.1,
+      "br11": 21.5
+    },
+    {
+      "mapId": "hex/s1a/-2/3",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 220.1,
+      "gzip6": 31.6,
+      "gzip9": 30.4,
+      "br5": 30.1,
+      "br11": 23.1
+    },
+    {
+      "mapId": "hex/s1a/-1/-2",
+      "tier": 3,
+      "hashOk": true,
+      "raw": 213.8,
+      "gzip6": 30.2,
+      "gzip9": 29.1,
+      "br5": 28.8,
+      "br11": 22.1
+    }
+  ]
+}

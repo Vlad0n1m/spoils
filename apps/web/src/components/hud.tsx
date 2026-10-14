@@ -8,8 +8,11 @@ import { hudSelectSlot } from "@/game/hud-commands";
 import { BAR_ARROW_PAD_PX, EXTRACT_PILL_MAX_W, EXTRACT_PILL_MAX_W_DESKTOP, MINIMAP_MARGIN, minimapSize } from "@/game/hud-layout";
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { BREAK_CHANCE_ON_DEATH, GRENADE, HEAL, WEAPONS, XP, itemDef, type WeaponId } from "@extract/shared";
-import { BAG_FULL_HINT, PX_PER_METER, WIPE_URGENT_MS, bossToastText, deepEqual, extractPillSlice, extractXpLeftS, shallowEqual, wipeWarnText, type HudStore } from "@/game/hud";
+import { BREAK_CHANCE_ON_DEATH, EVAC, GRENADE, HEAL, INPUT_DT_MS, ROLL, WEAPONS, XP, itemDef, type WeaponId } from "@extract/shared";
+import { ARRIVAL_SHIELD_LABEL, BAG_FULL_HINT, PX_PER_METER, WIPE_URGENT_MS, bossToastText, deepEqual, extractPillSlice, extractXpLeftS, shallowEqual, wipeWarnText, type HudStore } from "@/game/hud";
+import { FeedTicker } from "@/game/feed-ticker";
+import { MaintenancePill } from "./maintenance-pill";
+import { EventPills } from "@/game/event-pills";
 import type { HudSelf, HudSlot, HudSnapshot, KillFeedEntry, XpGain } from "@/game/types";
 import { NPC_TAG_COLOR, cssHex, killFeedNames, npcLabels, type FeedName } from "@/game/npc-labels";
 import { fmtClock, fmtCr, isKillWeapon, killWeaponIcon, killWeaponName, rarityHex, rarityName, armorIcon, weaponIcon } from "@/lib/items-ui";
@@ -114,6 +117,7 @@ export const Hud = memo(function Hud({
     // mirrors this layout.
     <div ref={rootRef} className="pointer-events-none absolute inset-y-0 left-[var(--safe-l)] right-[var(--safe-r)] select-none text-white">
       {inPlay && <LowHpVignette store={store} />}
+      {inPlay && <WipeEdgePulse store={store} />}
 
       <KillFeed store={store} selfNickname={selfNickname} touch={touch} />
 
@@ -138,7 +142,13 @@ export const Hud = memo(function Hud({
         )}
       >
         {inPlay && <WipeBanner store={store} touch={touch} />}
+        {inPlay && <ArrivalShield store={store} touch={touch} />}
+        {inPlay && <HexWipeBanner store={store} touch={touch} />}
+        {inPlay && <MaintenancePill touch={touch} />}
         <BossToast store={store} touch={touch} />
+        {/* WP-10 fills the event pills, WP-14 the feed ticker; their files only (HEX_WORLD_PLAN.md §0.3). */}
+        {inPlay && <EventPills touch={touch} />}
+        <FeedTicker touch={touch} />
       </div>
 
       {inPlay && (
@@ -203,28 +213,35 @@ function useBoxSize(ref: React.RefObject<HTMLElement | null>): { w: number; h: n
  */
 function phaseTimerSlice(s: HudSnapshot) {
   const left = s.durationMs - s.clockMs;
+  const hex = s.hexWipe ?? null;
   return {
     ended: s.phase === "ended",
     countdown: s.phase === "ended" ? "" : fmtClock(left),
-    urgent: s.phase !== "ended" && left <= WIPE_URGENT_MS,
+    urgent: s.phase !== "ended" && (hex ? hex.tone === "red" : left <= WIPE_URGENT_MS),
+    // Hex tile (HW §12.4): the rules book's pill ("Wipe 23:14", the last seconds "10"…"1") and its tone.
+    hexPill: hex?.pill ?? null,
+    amber: hex?.tone === "amber",
     aliveCount: s.aliveCount,
   };
 }
 
 function PhaseTimer({ store, touch }: { store: HudStore; touch: boolean }) {
-  const { ended, countdown, urgent, aliveCount } = useHud(store, phaseTimerSlice, shallowEqual);
+  const { ended, countdown, urgent, aliveCount, hexPill, amber } = useHud(store, phaseTimerSlice, shallowEqual);
   return (
     <div
       className={clsx(
         "toon-chip flex shrink-0 items-center whitespace-nowrap tracking-wide",
         touch ? "h-8 gap-1.5 px-2.5 text-xs" : "h-10 gap-2 px-3.5 text-sm",
-        urgent && "animate-pulse bg-[#3a1620]/95",
+        urgent && "animate-pulse bg-[#3a1620]/95 motion-reduce:animate-none",
+        amber && "bg-[#3a2a10]/95",
       )}
       title="Time until this map is wiped: extract before it, or lose what you carry"
     >
       <span className="toon-text-thin">
         {ended ? (
           "Map wiped"
+        ) : hexPill ? (
+          <span className={clsx("tabular-nums", urgent ? "text-rose-400" : amber ? "text-amber-300" : "text-zooa-lime")}>{hexPill}</span>
         ) : (
           <>
             Wipe in <span className={clsx("tabular-nums", urgent ? "text-rose-400" : "text-zooa-lime")}>{countdown}</span>
@@ -246,6 +263,67 @@ function PhaseTimer({ store, touch }: { store: HudStore; touch: boolean }) {
 }
 
 const wipeWarnSlice = (s: HudSnapshot) => s.wipeWarn;
+
+const hexWipeSlice = (s: HudSnapshot) => (s.hexWipe ? { banner: s.hexWipe.banner, red: s.hexWipe.tone === "red", final: s.hexWipe.final } : null);
+
+/**
+ * Hex tile (HW §12.4): toasts `Wipe in 10 min`, `Wipe in 5 min — reach a gate or an extract`, banners
+ * `Wipe in 2:59 — get out` and `WIPE IN 1:00 — EVERYTHING ON YOU WILL BE LOST`, the 10…1 count.
+ */
+function HexWipeBanner({ store, touch }: { store: HudStore; touch: boolean }) {
+  const w = useHud(store, hexWipeSlice, shallowEqual);
+  if (!w || (!w.banner && w.final === null)) return null;
+  return (
+    <div
+      role="alert"
+      className={clsx(
+        "toon-panel animate-outcome-enter tracking-wide motion-reduce:animate-none",
+        touch ? "px-4 py-1.5 text-sm" : "px-5 py-2 text-base md:text-lg",
+        w.red ? "bg-[#3a1620]/95 text-rose-200" : "bg-[#3a2a10]/95 text-amber-200",
+      )}
+    >
+      {w.final !== null ? (
+        <span className="toon-text whitespace-nowrap text-4xl tabular-nums text-rose-300">{w.final}</span>
+      ) : (
+        <span className="toon-text-thin whitespace-nowrap">{w.banner}</span>
+      )}
+    </div>
+  );
+}
+
+const shieldSlice = (s: HudSnapshot) => s.hexShield === true;
+
+/**
+ * Hex arrival (HW §7.1): while SelfState.shieldUntil holds, the raider is invisible and safe — until the first
+ * shot, throw, pickup, interact or channel (moving keeps it). The chip says so, so the first action is a choice.
+ */
+function ArrivalShield({ store, touch }: { store: HudStore; touch: boolean }) {
+  const on = useHud(store, shieldSlice);
+  if (!on) return null;
+  return (
+    <div
+      role="status"
+      className={clsx(
+        "toon-chip flex items-center gap-2 whitespace-nowrap bg-sky-900/90 font-body font-extrabold tracking-wide text-sky-100",
+        touch ? "px-3 py-1 text-xs" : "px-4 py-1.5 text-sm",
+      )}
+    >
+      <svg viewBox="0 0 24 24" className={touch ? "h-4 w-4" : "h-5 w-5"} aria-hidden>
+        <path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z" fill="#7dd3fc" stroke="#000" strokeWidth="2.5" strokeLinejoin="round" />
+      </svg>
+      {ARRIVAL_SHIELD_LABEL}
+    </div>
+  );
+}
+
+const edgePulseSlice = (s: HudSnapshot) => s.hexWipe?.edgePulse ?? false;
+
+/** warn1 and the last seconds: the screen edges pulse red at 1 Hz (still under prefers-reduced-motion). */
+function WipeEdgePulse({ store }: { store: HudStore }) {
+  const on = useHud(store, edgePulseSlice);
+  if (!on) return null;
+  return <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_60px_18px_rgba(239,68,68,0.55)] motion-safe:animate-[pulse_1s_ease-in-out_infinite]" aria-hidden />;
+}
 
 /** "Wipe in 5:00 — head for an extract": shown for a few seconds after each threshold (D2). */
 function WipeBanner({ store, touch }: { store: HudStore; touch: boolean }) {
@@ -350,11 +428,20 @@ function ExtractPill({ store, touch, box }: { store: HudStore; touch: boolean; b
   if (p.kind === "extracting") {
     return <ExtractingPill store={store} className={shell} style={style} icon={icon("busy")} startedAtMs={p.startedAtMs} channelMs={p.channelMs} touch={touch} />;
   }
+  if (p.kind === "noextract") {
+    return (
+      <div className={shell} style={style} role="status" title="This tile has no extraction point: leave through a gate">
+        {icon("closed")}
+        <span className="toon-text-thin truncate text-white/85">{EVAC.NO_EXTRACT_LABEL}</span>
+      </div>
+    );
+  }
   if (p.kind === "closed") {
     return (
       <div className={shell} style={style} role="status" title="Your extraction points open when this countdown ends">
         {icon("closed")}
         <span className="toon-text-thin text-white/80">Extract closed</span>
+        {p.paidEvac && <span className="toon-text-thin text-amber-300">{p.paidEvac}</span>}
         <span className="toon-text-thin ml-auto pl-1 tabular-nums text-amber-300">{p.countdown}</span>
       </div>
     );
@@ -371,6 +458,7 @@ function ExtractPill({ store, touch, box }: { store: HudStore; touch: boolean; b
       <span className="flex min-w-0 flex-col justify-center gap-[3px] leading-none">
         <span className={clsx("toon-text-thin uppercase", touch ? "text-[0.55rem]" : "text-[0.65rem]", p.targetOpen ? "text-zooa-lime" : "text-white/60")}>
           {p.targetOpen ? "Extract open" : "Extract closed"}
+          {p.paidEvac && <span className="text-amber-300"> · {p.paidEvac}</span>}
         </span>
         <span className="toon-text-thin truncate">{p.hasTarget ? p.name || "Extract" : "No extract in reach"}</span>
       </span>
@@ -837,6 +925,9 @@ const PIE_R = 15;
 const PIE_C = 2 * Math.PI * PIE_R;
 
 /** Roll cooldown + quiet walk: changes only when a roll starts / ends or Shift toggles. */
+/** The roll cooldown in seconds, from the movement rules (ROLL.COOLDOWN_TICKS inputs of INPUT_DT_MS). */
+const ROLL_COOLDOWN_S = Math.round((ROLL.COOLDOWN_TICKS * INPUT_DT_MS) / 100) / 10;
+
 function moveSlice(s: HudSnapshot) {
   const self = s.self;
   if (!self) return null;
@@ -863,7 +954,7 @@ function MovePanel({ store }: { store: HudStore }) {
   const p0 = progress(store.clockNow());
   return (
     <div className="toon-panel flex flex-col items-center gap-1.5 p-2" aria-label="Movement">
-      <div className="relative h-10 w-10" title="Space — dodge roll (5 s cooldown)">
+      <div className="relative h-10 w-10" title={`Space — dodge roll (${ROLL_COOLDOWN_S} s cooldown)`}>
         <svg viewBox="0 0 40 40" className="h-full w-full -rotate-90" aria-hidden>
           <circle cx="20" cy="20" r={PIE_R + 3} fill="rgba(0,0,0,0.6)" stroke="#000" strokeWidth="2" />
           <circle

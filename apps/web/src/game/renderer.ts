@@ -37,7 +37,7 @@
  */
 
 import { Application, Container, Graphics } from "pixi.js";
-import { getStateCallbacks } from "colyseus.js";
+import { getStateCallbacks, type Room } from "colyseus.js";
 import {
   ACT,
   ARMOR,
@@ -95,7 +95,7 @@ import { Effects } from "./effects";
 import { ContainerLayer, CorpseView, ExtractView, IconCache, ItemView, PlayerView, containerSprite } from "./entities";
 import { ANIM } from "./char-anim";
 import { FogOfWar, PLAYER_PAD, entityVisibility, fadeToward, fogLook, fogRange, type FogEye, type FogLook } from "./fog";
-import { buildHud, extractAllowed, personalExtractStatus, stickyCounts, type PlayerCounts } from "./hud";
+import { buildHud, extractAllowed, hintActionable, personalExtractStatus, stickyCounts, type PlayerCounts } from "./hud";
 import { EXPIRE_FADE_TAU_MS, expiryBlink, expiryFading } from "./expiry";
 import { InputController, sampleAim, type GrenadeAim, type TouchAim } from "./input";
 import { GRENADE_TAP_FRAC, grenadeFracFor } from "./grenades";
@@ -114,7 +114,10 @@ import type { CameraView, GameContext, GameLayers, GameSystem, SystemCommand } f
 import { SYSTEM_FACTORIES } from "./systems-registry";
 import { rememberGpu } from "../lib/integrity/gpu-hint";
 import { worldEventsView } from "./world-events-marks";
-import type { GameRendererApi, HudSnapshot, KillFeedEntry, RendererOptions, XpGain } from "./types";
+import type { GameRendererApi, GpuSession, HudSnapshot, KillFeedEntry, RendererOptions, XpGain } from "./types";
+import { resetRaidSingletons } from "./raid-reset";
+import { mapCache } from "./map-cache";
+import { buildTileMap } from "./map-worker";
 import { KnownEmpty } from "./known-empty";
 import { WorldView, type ViewRect } from "./world";
 import { EMPTY_TALLY, bossKindOfLabel, corpseNpcRole, npcDisplayName, npcRoleName, tallyKill, type KillTally, type NpcRoleName } from "./npc-labels";
@@ -164,10 +167,44 @@ const SYSTEM_MAX_ERRORS = 5;
 /** state.mapId of the v1 4800 px map while the server migration still runs on it. */
 export const LEGACY_MAP_ID = "legacy";
 
-/** The static map a state describes (same function the server's map choice must match). */
+/**
+ * The static map a state describes (same function the server's map choice must match). Hex tiles come
+ * from the client's tile map cache (map-cache.ts: built ahead by the worker on a hop, else here) and
+ * pin it as the current map; the Steppe keeps the shared generateMap.
+ */
 export function mapForState(state: Pick<BattleState, "mapId" | "mapSeed">): MapData {
   if (state.mapId === LEGACY_MAP_ID) return legacyMapData(state.mapSeed >>> 0);
-  return generateMap((state.mapId || "steppe") as MapId);
+  const id = state.mapId || "steppe";
+  if (id.startsWith("hex/")) {
+    let m = mapCache.get(id);
+    if (!m) {
+      m = buildTileMap(id);
+      mapCache.put(id, m);
+    }
+    mapCache.setCurrent(id);
+    return m;
+  }
+  return generateMap(id as MapId);
+}
+
+/**
+ * Destroy a Pixi Application and lose its WebGL context explicitly (HW §12.3): the extension is taken
+ * before destroy (the GL handle is gone after) and called only if the context is still alive.
+ */
+export function destroyAppAndContext(app: { destroy: (a: boolean, b: { children: boolean }) => void; renderer?: unknown }): void {
+  const gl = (app.renderer as { gl?: WebGLRenderingContext | WebGL2RenderingContext } | undefined)?.gl ?? null;
+  let ext: WEBGL_lose_context | null = null;
+  try {
+    ext = gl?.getExtension("WEBGL_lose_context") ?? null;
+  } catch {
+    ext = null;
+  }
+  app.destroy(true, { children: true });
+  try {
+    if (gl && ext && !gl.isContextLost()) ext.loseContext();
+  } catch {
+    /* already lost */
+  }
 }
 
 interface Fading<T, V> {
@@ -372,6 +409,8 @@ export class GameRenderer implements GameRendererApi {
   private readonly corpseNpc = new Map<string, { label: string; npc: NpcRoleName | null; name: string }>();
   /** Last player counts taken while the raid was running (the end of the match clears "alive"). */
   private counts: PlayerCounts | null = null;
+  /** E has a target of its own (the last HUD's F hint, hintActionable): a hex gate steps aside (GameContext.interactTarget). */
+  private ownInteract = false;
 
   // Death replay (killcam.ts): what this client drew, replayed from that record only.
   private readonly killcam = new KillcamRecorder();
@@ -443,32 +482,36 @@ export class GameRenderer implements GameRendererApi {
     this.started = true;
     this.watchLeave();
 
-    const app = new Application();
-    await app.init({
-      background: COLORS.background,
-      resizeTo: this.opts.mountEl,
-      antialias: true,
-      autoDensity: true,
-      resolution: Math.min(MAX_RESOLUTION, window.devicePixelRatio || 1),
-      powerPreference: "high-performance",
-      preference: "webgl",
-    });
+    // A hex hop hands over the previous room's Application and textures (switchRoom): no new context.
+    const gpu = this.opts.gpu as { app: Application; tex: Textures; icons: IconCache } | undefined;
+    const app = gpu?.app ?? new Application();
+    if (!gpu) {
+      await app.init({
+        background: COLORS.background,
+        resizeTo: this.opts.mountEl,
+        antialias: true,
+        autoDensity: true,
+        resolution: Math.min(MAX_RESOLUTION, window.devicePixelRatio || 1),
+        powerPreference: "high-performance",
+        preference: "webgl",
+      });
+    }
     if (this.stopped) {
-      app.destroy(true, { children: true });
+      if (!gpu) destroyAppAndContext(app);
       return;
     }
     this.app = app;
-    rememberGpu(app.renderer); // WP-13 (GS §8.2): the device mark's GPU renderer, from this context only
+    if (!gpu) rememberGpu(app.renderer); // WP-13 (GS §8.2): the device mark's GPU renderer, from this context only
 
-    const tex = await loadTextures();
+    const tex = gpu?.tex ?? (await loadTextures());
     if (this.stopped) {
-      destroyTextures(tex);
+      if (!gpu) destroyTextures(tex);
       return;
     }
     this.tex = tex;
-    this.icons = new IconCache();
+    this.icons = gpu?.icons ?? new IconCache();
 
-    this.opts.mountEl.appendChild(app.canvas);
+    if (app.canvas.parentElement !== this.opts.mountEl) this.opts.mountEl.appendChild(app.canvas);
     app.canvas.style.display = "block";
     app.canvas.style.touchAction = "none";
     // Pixi's event system writes canvas.style.cursor = cursorStyles.default ("inherit") on every
@@ -499,7 +542,9 @@ export class GameRenderer implements GameRendererApi {
     app.stage.addChild(this.world, this.layers.screen, this.effects.vignette);
 
     this.input = new InputController(app.canvas, {
-      interact: () => this.sendIntent(C2S.INTERACT, {}),
+      interact: () => {
+        if (!this.systemCommand("interact")) this.sendIntent(C2S.INTERACT, {});
+      },
       reload: () => this.sendIntent(C2S.RELOAD, {}),
       selectSlot: (slot) => this.switchSlot(slot === 1 ? "w2" : "w1"),
       toggleSlot: () => {
@@ -574,6 +619,26 @@ export class GameRenderer implements GameRendererApi {
     this.teardown();
   }
 
+  /**
+   * Hex hop (HW §12.3): the renderer of room `room` on this renderer's Application, textures and
+   * atlases. This one stops (room listeners, systems, map layers, fog, minimap go); the module
+   * singletons are reset; the caller starts the returned renderer. The fallback when anything here
+   * fails is the reconnect path (stop + a new GameRenderer), safe because the arrival shield waits for
+   * C2S.READY.
+   */
+  switchRoom(room: Room, opts: Partial<Omit<RendererOptions, "room" | "gpu">> = {}): GameRenderer {
+    const gpu = this.app && this.tex && this.icons && !this.stopped ? { app: this.app, tex: this.tex, icons: this.icons } : undefined;
+    if (gpu) {
+      this.keepGpu = true;
+      this.stop();
+    } else this.stop();
+    resetRaidSingletons();
+    return new GameRenderer({ ...this.opts, ...opts, room, ...(gpu ? { gpu } : { gpu: undefined }) });
+  }
+
+  /** switchRoom hands the Application over: teardown keeps it, its textures and its canvas. */
+  private keepGpu = false;
+
   /** Idempotent cleanup; also called when stop() races an unfinished start(). */
   private teardown() {
     for (const d of this.disposers.splice(0)) {
@@ -631,6 +696,15 @@ export class GameRenderer implements GameRendererApi {
     this.partyNow = [];
     this.mateIds.clear();
 
+    if (this.keepGpu && this.app) {
+      // Hex hop: the next room's renderer takes the Application, textures and icons; only this room's
+      // stage goes (world, fog, minimap, screen layer — their textures stay with the atlases).
+      this.app.ticker.remove(this.tick);
+      for (const c of this.app.stage.removeChildren()) c.destroy({ children: true });
+      this.tex = null;
+      this.app = null;
+      this.icons = null;
+    }
     // Textures first, while the GL renderer still exists: destroying them after app.destroy() threw
     // "Cannot read properties of null (reading 'gc')" from GlTextureSystem on every raid exit.
     if (this.tex) {
@@ -643,7 +717,7 @@ export class GameRenderer implements GameRendererApi {
     }
     if (this.app) {
       this.app.ticker.remove(this.tick);
-      this.app.destroy(true, { children: true });
+      destroyAppAndContext(this.app);
       this.app = null;
     }
     this.icons?.destroy();
@@ -1419,6 +1493,7 @@ export class GameRenderer implements GameRendererApi {
         return this.goneAt.get(id) ?? null;
       },
       partyMates: () => this.partyNow,
+      interactTarget: () => this.ownInteract,
       grenadeAim: () => this.input?.grenadeAim ?? null,
       comms: () => this.comms,
       commsWheel: () => this.commsWheel(),
@@ -2214,13 +2289,26 @@ export class GameRenderer implements GameRendererApi {
     return out;
   }
 
-  /** Forward a UI command to the first system that handles it. */
-  private systemCommand(name: SystemCommand): void {
+  /** The first system's F hint (GameSystem.interactHint), or null. */
+  private systemInteractHint(): string | null {
+    if (!this.systemsReady) return null;
+    for (const s of this.systems) {
+      if (!s.interactHint) continue;
+      let h: string | null = null;
+      this.runSystem(s, () => (h = s.interactHint!()));
+      if (h) return h;
+    }
+    return null;
+  }
+
+  /** Forward a UI command to the first system that handles it; true when one did. */
+  private systemCommand(name: SystemCommand): boolean {
     for (const s of this.systems) {
       let handled = false;
       if (s.command) this.runSystem(s, () => (handled = s.command!(name)));
-      if (handled) return;
+      if (handled) return true;
     }
+    return false;
   }
 
   /** Aim from the rendered player position to the cursor, in world space (shake excluded). */
@@ -2260,6 +2348,13 @@ export class GameRenderer implements GameRendererApi {
       known: this.known,
       channel: worldEventsView.channel,
     });
+    this.ownInteract = hintActionable(snapshot.interactHint);
+    // No target of its own: a system may offer one (a hex gate: `F — cross to Ridgeback · T2`), which also
+    // lights the touch Use button.
+    if (!this.ownInteract) {
+      const sys = this.systemInteractHint();
+      if (sys) snapshot = { ...snapshot, interactHint: sys };
+    }
     this.counts = stickyCounts(this.counts, snapshot);
     snapshot = {
       ...snapshot,

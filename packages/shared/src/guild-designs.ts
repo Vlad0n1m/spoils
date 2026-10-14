@@ -67,7 +67,7 @@ export const GUILD_DESIGNS: readonly GuildDesign[] = [
   // Banner (L7)
   { id: "gd_banner_dusk", slot: "banner", name: "Dusk", hex: "#ff4fd8", hex2: "#2b0f45", pattern: "glow", usdCents: null },
   { id: "gd_banner_steel", slot: "banner", name: "Steel Split", hex: "#cbd5e1", hex2: "#1d2333", pattern: "split", usdCents: null },
-  // Base look (L8): art not drawn yet (art/prompts-pending.md).
+  // Base look (L8): art generated (art/raw/guild/), not placed yet: steps in art/prompts-pending.md.
   { id: "gd_base_fortress", slot: "base_look", name: "Iron Fortress", hex: "#9ca3af", usdCents: null, art: false, icon: "/sprites/guild/base_fortress.png" },
   { id: "gd_base_oasis", slot: "base_look", name: "Desert Oasis", hex: "#e8d5a3", usdCents: null, art: false, icon: "/sprites/guild/base_oasis.png" },
 ];

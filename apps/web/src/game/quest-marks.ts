@@ -17,6 +17,7 @@
 
 import { Container, Graphics, Text } from "pixi.js";
 import { decodeQuest, type QuestState, type QuestStep } from "@extract/shared";
+import { firstCrossingMarks } from "./first-crossing";
 import { PX_PER_METER } from "./cinematics";
 import { hudPanelRects, hudPanelsVersion } from "./hud-panels";
 import { arrowInsets, arrowObstacles, edgeAnchor, type EdgeInsets, type ScreenRect } from "./party";
@@ -130,7 +131,8 @@ export function createQuestMarksSystem(): GameSystem {
       const s = self?.quest ?? "";
       if (s !== raw) {
         raw = s;
-        quest = decodeQuest(s);
+        // The first raid's chain, else `First crossing` step 1's marked containers (HW §8.5, first-crossing.ts).
+        quest = decodeQuest(s) ?? firstCrossingMarks(s);
         mapMarks = questMarks(quest);
       }
       const me = ctx.me();

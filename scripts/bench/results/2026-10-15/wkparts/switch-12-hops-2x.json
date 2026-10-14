@@ -1,0 +1,147 @@
+{
+  "receivedAt": "2026-10-14T20:31:49.074Z",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+  "from": "127.0.0.1",
+  "kind": "hop",
+  "body": {
+    "env": {
+      "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+      "cores": 8,
+      "deviceMemoryGb": null,
+      "dpr": 2,
+      "screen": "2056x1329",
+      "inIframe": false,
+      "origin": "http://127.0.0.1:8791",
+      "storage": true,
+      "crossOriginIsolated": false,
+      "webgl": "Apple GPU"
+    },
+    "workerKind": "url",
+    "imageMode": "plain",
+    "hops": [
+      {
+        "mode": "switch",
+        "order": "par",
+        "net": {
+          "rttMs": 100,
+          "commitMs": 50,
+          "arriveMs": 30,
+          "stateBytes": 5100
+        },
+        "hops": 12,
+        "hop": {
+          "n": 12,
+          "mean": 578.3,
+          "p50": 566,
+          "p95": 688,
+          "max": 688,
+          "min": 549
+        },
+        "local": {
+          "n": 12,
+          "mean": 121.1,
+          "p50": 95,
+          "p95": 268,
+          "max": 268,
+          "min": 83
+        },
+        "build": {
+          "n": 12,
+          "mean": 119.6,
+          "p50": 94,
+          "p95": 265,
+          "max": 265,
+          "min": 81
+        },
+        "buildParts": {
+          "world": {
+            "n": 12,
+            "mean": 11.3,
+            "p50": 10,
+            "p95": 16,
+            "max": 16,
+            "min": 7
+          },
+          "warmup": {
+            "n": 12,
+            "mean": 36.7,
+            "p50": 31,
+            "p95": 54,
+            "max": 54,
+            "min": 26
+          },
+          "fog": {
+            "n": 12,
+            "mean": 13.3,
+            "p50": 13,
+            "p95": 17,
+            "max": 17,
+            "min": 11
+          },
+          "minimap": {
+            "n": 12,
+            "mean": 58.3,
+            "p50": 40,
+            "p95": 193,
+            "max": 193,
+            "min": 36
+          },
+          "containers": {
+            "n": 12,
+            "mean": 0,
+            "p50": 0,
+            "p95": 0,
+            "max": 0,
+            "min": 0
+          }
+        },
+        "appInit": {
+          "n": 12,
+          "mean": 0,
+          "p50": 0,
+          "p95": 0,
+          "max": 0,
+          "min": 0
+        },
+        "firstFrame": {
+          "n": 12,
+          "mean": 9.2,
+          "p50": 9,
+          "p95": 14,
+          "max": 14,
+          "min": 5
+        },
+        "joinWait": {
+          "n": 12,
+          "mean": 343.5,
+          "p50": 346,
+          "p95": 371,
+          "max": 371,
+          "min": 308
+        },
+        "prefetch": {
+          "n": 12,
+          "mean": 142.8,
+          "p50": 115,
+          "p95": 258,
+          "max": 258,
+          "min": 73
+        },
+        "channelGap": {
+          "n": 12,
+          "mean": 20.4,
+          "p50": 19,
+          "p95": 27,
+          "max": 27,
+          "min": 19
+        },
+        "contextLost": 0,
+        "retiredLost": 0,
+        "heapFirstMb": null,
+        "heapLastMb": null,
+        "error": null
+      }
+    ],
+    "crowd": []
+  }
+}

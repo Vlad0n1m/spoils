@@ -1,0 +1,1104 @@
+{
+  "meta": {
+    "at": "2026-10-14T21:37:56.057Z",
+    "engine": "WKWebView (webkit-host.swift)",
+    "macos": "25.6.0",
+    "cpu": "Apple M3 Pro",
+    "dutyQuantumUs": 1000,
+    "loadavg": [
+      6.9,
+      10.6,
+      18.4
+    ]
+  },
+  "runs": [
+    {
+      "rate": 1,
+      "chain": "memory",
+      "tab": 1,
+      "url": "http://127.0.0.1:65097/bench/hop-proto/index.html?auto=switch&hops=60&net=short&send=1",
+      "startedAt": "2026-10-14T21:37:56.060Z",
+      "load1": 5.9,
+      "loadAfter": 12.2,
+      "throttle": {
+        "kind": "none"
+      },
+      "rssMb": {
+        "columns": [
+          "msSinceStart",
+          "webContent",
+          "gpuProcess"
+        ],
+        "gpuPid": 53393,
+        "samples": [
+          [
+            3007,
+            143,
+            35
+          ],
+          [
+            4006,
+            207,
+            81
+          ],
+          [
+            5006,
+            272,
+            105
+          ],
+          [
+            6006,
+            328,
+            162
+          ],
+          [
+            7008,
+            290,
+            123
+          ],
+          [
+            8006,
+            291,
+            126
+          ],
+          [
+            9013,
+            308,
+            142
+          ],
+          [
+            10007,
+            292,
+            130
+          ],
+          [
+            11007,
+            289,
+            146
+          ],
+          [
+            12008,
+            319,
+            163
+          ],
+          [
+            13010,
+            303,
+            136
+          ],
+          [
+            14010,
+            274,
+            109
+          ],
+          [
+            15012,
+            281,
+            117
+          ],
+          [
+            16012,
+            278,
+            140
+          ],
+          [
+            17012,
+            311,
+            135
+          ],
+          [
+            18013,
+            315,
+            158
+          ],
+          [
+            19018,
+            317,
+            174
+          ],
+          [
+            20015,
+            273,
+            130
+          ],
+          [
+            21018,
+            318,
+            126
+          ],
+          [
+            22018,
+            287,
+            134
+          ],
+          [
+            23019,
+            301,
+            131
+          ],
+          [
+            24020,
+            325,
+            157
+          ],
+          [
+            25021,
+            318,
+            166
+          ],
+          [
+            26022,
+            318,
+            164
+          ],
+          [
+            27024,
+            315,
+            111
+          ],
+          [
+            28023,
+            336,
+            140
+          ],
+          [
+            29024,
+            316,
+            147
+          ],
+          [
+            30025,
+            317,
+            163
+          ],
+          [
+            31025,
+            282,
+            133
+          ],
+          [
+            32025,
+            313,
+            152
+          ],
+          [
+            33030,
+            311,
+            146
+          ],
+          [
+            34035,
+            268,
+            111
+          ],
+          [
+            35030,
+            274,
+            134
+          ],
+          [
+            36047,
+            253,
+            153
+          ],
+          [
+            37031,
+            265,
+            137
+          ],
+          [
+            38035,
+            264,
+            98
+          ],
+          [
+            39035,
+            219,
+            83
+          ],
+          [
+            40062,
+            279,
+            122
+          ],
+          [
+            41036,
+            226,
+            107
+          ],
+          [
+            42040,
+            193,
+            96
+          ],
+          [
+            43037,
+            269,
+            108
+          ],
+          [
+            44055,
+            222,
+            76
+          ],
+          [
+            45047,
+            227,
+            79
+          ],
+          [
+            46055,
+            236,
+            114
+          ],
+          [
+            47063,
+            264,
+            121
+          ],
+          [
+            48046,
+            253,
+            124
+          ],
+          [
+            49050,
+            324,
+            154
+          ],
+          [
+            50048,
+            268,
+            107
+          ]
+        ]
+      },
+      "log": [
+        "occlusion-detection off",
+        "nav http://127.0.0.1:65097/bench/hop-proto/index.html?auto=switch&hops=60&net=short&send=1"
+      ],
+      "results": [
+        {
+          "file": "device-hop-2026-10-14T21-38-46-871Z-Mozilla-5-0-Macintosh-Intel-Mac-OS-X-10-15-7-AppleWebKit-605.json",
+          "receivedAt": "2026-10-14T21:38:46.871Z",
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+          "from": "127.0.0.1",
+          "kind": "hop",
+          "body": {
+            "env": {
+              "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+              "cores": 8,
+              "deviceMemoryGb": null,
+              "dpr": 2,
+              "screen": "2056x1329",
+              "inIframe": false,
+              "origin": "http://127.0.0.1:65097",
+              "storage": true,
+              "crossOriginIsolated": false,
+              "webgl": "Apple GPU"
+            },
+            "workerKind": "url",
+            "imageMode": "plain",
+            "hops": [
+              {
+                "mode": "switch",
+                "order": "par",
+                "net": {
+                  "rttMs": 20,
+                  "commitMs": 5,
+                  "arriveMs": 5,
+                  "stateBytes": 5100
+                },
+                "hops": 60,
+                "hop": {
+                  "n": 60,
+                  "mean": 432.4,
+                  "p50": 423,
+                  "p95": 494,
+                  "max": 564,
+                  "min": 384
+                },
+                "local": {
+                  "n": 60,
+                  "mean": 324.5,
+                  "p50": 320,
+                  "p95": 359,
+                  "max": 410,
+                  "min": 294
+                },
+                "build": {
+                  "n": 60,
+                  "mean": 323.8,
+                  "p50": 320,
+                  "p95": 358,
+                  "max": 410,
+                  "min": 293
+                },
+                "buildParts": {
+                  "world": {
+                    "n": 60,
+                    "mean": 5.1,
+                    "p50": 4,
+                    "p95": 11,
+                    "max": 15,
+                    "min": 3
+                  },
+                  "warmup": {
+                    "n": 60,
+                    "mean": 18.1,
+                    "p50": 16,
+                    "p95": 25,
+                    "max": 53,
+                    "min": 13
+                  },
+                  "fog": {
+                    "n": 60,
+                    "mean": 6.7,
+                    "p50": 6,
+                    "p95": 11,
+                    "max": 20,
+                    "min": 5
+                  },
+                  "minimap": {
+                    "n": 60,
+                    "mean": 293.9,
+                    "p50": 293,
+                    "p95": 317,
+                    "max": 334,
+                    "min": 269
+                  },
+                  "containers": {
+                    "n": 60,
+                    "mean": 0,
+                    "p50": 0,
+                    "p95": 0,
+                    "max": 1,
+                    "min": 0
+                  }
+                },
+                "appInit": {
+                  "n": 60,
+                  "mean": 0,
+                  "p50": 0,
+                  "p95": 0,
+                  "max": 0,
+                  "min": 0
+                },
+                "firstFrame": {
+                  "n": 60,
+                  "mean": 8.7,
+                  "p50": 7,
+                  "p95": 18,
+                  "max": 26,
+                  "min": 3
+                },
+                "joinWait": {
+                  "n": 60,
+                  "mean": 79.6,
+                  "p50": 71,
+                  "p95": 114,
+                  "max": 166,
+                  "min": 65
+                },
+                "prefetch": {
+                  "n": 60,
+                  "mean": 68.2,
+                  "p50": 53,
+                  "p95": 142,
+                  "max": 155,
+                  "min": 31
+                },
+                "channelGap": {
+                  "n": 60,
+                  "mean": 17.7,
+                  "p50": 18,
+                  "p95": 19,
+                  "max": 20,
+                  "min": 17
+                },
+                "contextLost": 0,
+                "retiredLost": 0,
+                "heapFirstMb": null,
+                "heapLastMb": null,
+                "error": null
+              }
+            ],
+            "crowd": []
+          }
+        }
+      ]
+    },
+    {
+      "rate": 1,
+      "chain": "memory",
+      "tab": 2,
+      "url": "http://127.0.0.1:65097/bench/hop-proto/index.html?auto=restart&hops=60&net=short&send=1",
+      "startedAt": "2026-10-14T21:39:47.123Z",
+      "load1": 7.9,
+      "loadAfter": 8.3,
+      "throttle": {
+        "kind": "none"
+      },
+      "rssMb": {
+        "columns": [
+          "msSinceStart",
+          "webContent",
+          "gpuProcess"
+        ],
+        "gpuPid": 54811,
+        "samples": [
+          [
+            1004,
+            257,
+            91
+          ],
+          [
+            2004,
+            264,
+            137
+          ],
+          [
+            3004,
+            273,
+            141
+          ],
+          [
+            4006,
+            298,
+            142
+          ],
+          [
+            5006,
+            295,
+            140
+          ],
+          [
+            6006,
+            322,
+            188
+          ],
+          [
+            7009,
+            276,
+            142
+          ],
+          [
+            8010,
+            302,
+            164
+          ],
+          [
+            9009,
+            304,
+            165
+          ],
+          [
+            10010,
+            299,
+            163
+          ],
+          [
+            11009,
+            318,
+            164
+          ],
+          [
+            12011,
+            307,
+            162
+          ],
+          [
+            13013,
+            305,
+            182
+          ],
+          [
+            14014,
+            304,
+            164
+          ],
+          [
+            15013,
+            279,
+            140
+          ],
+          [
+            16015,
+            282,
+            140
+          ],
+          [
+            17014,
+            273,
+            140
+          ],
+          [
+            18016,
+            255,
+            138
+          ],
+          [
+            19020,
+            282,
+            139
+          ],
+          [
+            20023,
+            282,
+            139
+          ],
+          [
+            21024,
+            260,
+            137
+          ],
+          [
+            22025,
+            310,
+            174
+          ],
+          [
+            23026,
+            296,
+            185
+          ],
+          [
+            24033,
+            286,
+            162
+          ],
+          [
+            25030,
+            293,
+            163
+          ],
+          [
+            26031,
+            301,
+            162
+          ],
+          [
+            27033,
+            275,
+            149
+          ],
+          [
+            28035,
+            312,
+            142
+          ],
+          [
+            29037,
+            313,
+            162
+          ],
+          [
+            30038,
+            305,
+            162
+          ],
+          [
+            31041,
+            276,
+            140
+          ],
+          [
+            32042,
+            283,
+            139
+          ]
+        ]
+      },
+      "log": [
+        "occlusion-detection off",
+        "nav http://127.0.0.1:65097/bench/hop-proto/index.html?auto=restart&hops=60&net=short&send=1"
+      ],
+      "results": [
+        {
+          "file": "device-hop-2026-10-14T21-40-19-471Z-Mozilla-5-0-Macintosh-Intel-Mac-OS-X-10-15-7-AppleWebKit-605.json",
+          "receivedAt": "2026-10-14T21:40:19.471Z",
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+          "from": "127.0.0.1",
+          "kind": "hop",
+          "body": {
+            "env": {
+              "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+              "cores": 8,
+              "deviceMemoryGb": null,
+              "dpr": 2,
+              "screen": "2056x1329",
+              "inIframe": false,
+              "origin": "http://127.0.0.1:65097",
+              "storage": true,
+              "crossOriginIsolated": false,
+              "webgl": "Apple GPU"
+            },
+            "workerKind": "url",
+            "imageMode": "plain",
+            "hops": [
+              {
+                "mode": "restart",
+                "order": "par",
+                "net": {
+                  "rttMs": 20,
+                  "commitMs": 5,
+                  "arriveMs": 5,
+                  "stateBytes": 5100
+                },
+                "hops": 60,
+                "hop": {
+                  "n": 60,
+                  "mean": 168,
+                  "p50": 161,
+                  "p95": 208,
+                  "max": 245,
+                  "min": 154
+                },
+                "local": {
+                  "n": 60,
+                  "mean": 67.2,
+                  "p50": 61,
+                  "p95": 91,
+                  "max": 153,
+                  "min": 56
+                },
+                "build": {
+                  "n": 60,
+                  "mean": 62.7,
+                  "p50": 57,
+                  "p95": 87,
+                  "max": 150,
+                  "min": 52
+                },
+                "buildParts": {
+                  "world": {
+                    "n": 60,
+                    "mean": 4,
+                    "p50": 4,
+                    "p95": 7,
+                    "max": 8,
+                    "min": 3
+                  },
+                  "warmup": {
+                    "n": 60,
+                    "mean": 32,
+                    "p50": 28,
+                    "p95": 49,
+                    "max": 56,
+                    "min": 24
+                  },
+                  "fog": {
+                    "n": 60,
+                    "mean": 5.6,
+                    "p50": 5,
+                    "p95": 7,
+                    "max": 8,
+                    "min": 5
+                  },
+                  "minimap": {
+                    "n": 60,
+                    "mean": 21.2,
+                    "p50": 20,
+                    "p95": 22,
+                    "max": 90,
+                    "min": 18
+                  },
+                  "containers": {
+                    "n": 60,
+                    "mean": 0,
+                    "p50": 0,
+                    "p95": 0,
+                    "max": 1,
+                    "min": 0
+                  }
+                },
+                "appInit": {
+                  "n": 60,
+                  "mean": 4,
+                  "p50": 4,
+                  "p95": 5,
+                  "max": 5,
+                  "min": 3
+                },
+                "firstFrame": {
+                  "n": 60,
+                  "mean": 9.3,
+                  "p50": 10,
+                  "p95": 13,
+                  "max": 15,
+                  "min": 4
+                },
+                "joinWait": {
+                  "n": 60,
+                  "mean": 71.1,
+                  "p50": 67,
+                  "p95": 100,
+                  "max": 113,
+                  "min": 64
+                },
+                "prefetch": {
+                  "n": 60,
+                  "mean": 59.2,
+                  "p50": 47,
+                  "p95": 106,
+                  "max": 121,
+                  "min": 29
+                },
+                "channelGap": {
+                  "n": 60,
+                  "mean": 17.8,
+                  "p50": 18,
+                  "p95": 19,
+                  "max": 21,
+                  "min": 17
+                },
+                "contextLost": 0,
+                "retiredLost": 60,
+                "heapFirstMb": null,
+                "heapLastMb": null,
+                "error": null
+              }
+            ],
+            "crowd": []
+          }
+        }
+      ]
+    },
+    {
+      "rate": 1,
+      "chain": "memory",
+      "tab": 3,
+      "url": "http://127.0.0.1:65097/bench/hop-proto/index.html?auto=restart-leak&hops=60&net=short&send=1",
+      "startedAt": "2026-10-14T21:40:50.164Z",
+      "load1": 7.8,
+      "loadAfter": 6.9,
+      "throttle": {
+        "kind": "none"
+      },
+      "rssMb": {
+        "columns": [
+          "msSinceStart",
+          "webContent",
+          "gpuProcess"
+        ],
+        "gpuPid": 55812,
+        "samples": [
+          [
+            1006,
+            255,
+            91
+          ],
+          [
+            2007,
+            295,
+            140
+          ],
+          [
+            3006,
+            279,
+            145
+          ],
+          [
+            4007,
+            292,
+            150
+          ],
+          [
+            5008,
+            297,
+            154
+          ],
+          [
+            6009,
+            315,
+            180
+          ],
+          [
+            7010,
+            319,
+            184
+          ],
+          [
+            8016,
+            321,
+            189
+          ],
+          [
+            9012,
+            334,
+            210
+          ],
+          [
+            10012,
+            323,
+            209
+          ],
+          [
+            11017,
+            347,
+            216
+          ],
+          [
+            12018,
+            322,
+            233
+          ],
+          [
+            13018,
+            325,
+            194
+          ],
+          [
+            14019,
+            322,
+            192
+          ],
+          [
+            15021,
+            316,
+            191
+          ],
+          [
+            16022,
+            315,
+            189
+          ],
+          [
+            17023,
+            305,
+            180
+          ],
+          [
+            18027,
+            308,
+            182
+          ],
+          [
+            19028,
+            315,
+            189
+          ],
+          [
+            20029,
+            303,
+            185
+          ],
+          [
+            21031,
+            281,
+            170
+          ],
+          [
+            22032,
+            290,
+            176
+          ],
+          [
+            23034,
+            282,
+            177
+          ],
+          [
+            24036,
+            299,
+            179
+          ],
+          [
+            25037,
+            293,
+            180
+          ],
+          [
+            26041,
+            307,
+            183
+          ],
+          [
+            27037,
+            270,
+            160
+          ],
+          [
+            28037,
+            307,
+            177
+          ],
+          [
+            29041,
+            286,
+            148
+          ],
+          [
+            30045,
+            324,
+            179
+          ],
+          [
+            31041,
+            277,
+            134
+          ],
+          [
+            32044,
+            284,
+            170
+          ]
+        ]
+      },
+      "log": [
+        "occlusion-detection off",
+        "nav http://127.0.0.1:65097/bench/hop-proto/index.html?auto=restart-leak&hops=60&net=short&send=1"
+      ],
+      "results": [
+        {
+          "file": "device-hop-2026-10-14T21-41-22-625Z-Mozilla-5-0-Macintosh-Intel-Mac-OS-X-10-15-7-AppleWebKit-605.json",
+          "receivedAt": "2026-10-14T21:41:22.625Z",
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+          "from": "127.0.0.1",
+          "kind": "hop",
+          "body": {
+            "env": {
+              "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) SpoilsBenchWebKit/1",
+              "cores": 8,
+              "deviceMemoryGb": null,
+              "dpr": 2,
+              "screen": "2056x1329",
+              "inIframe": false,
+              "origin": "http://127.0.0.1:65097",
+              "storage": true,
+              "crossOriginIsolated": false,
+              "webgl": "Apple GPU"
+            },
+            "workerKind": "url",
+            "imageMode": "plain",
+            "hops": [
+              {
+                "mode": "restart-leak",
+                "order": "par",
+                "net": {
+                  "rttMs": 20,
+                  "commitMs": 5,
+                  "arriveMs": 5,
+                  "stateBytes": 5100
+                },
+                "hops": 60,
+                "hop": {
+                  "n": 60,
+                  "mean": 169.2,
+                  "p50": 163,
+                  "p95": 205,
+                  "max": 245,
+                  "min": 150
+                },
+                "local": {
+                  "n": 60,
+                  "mean": 69.1,
+                  "p50": 64,
+                  "p95": 89,
+                  "max": 154,
+                  "min": 57
+                },
+                "build": {
+                  "n": 60,
+                  "mean": 62.9,
+                  "p50": 57,
+                  "p95": 82,
+                  "max": 149,
+                  "min": 51
+                },
+                "buildParts": {
+                  "world": {
+                    "n": 60,
+                    "mean": 3.9,
+                    "p50": 4,
+                    "p95": 6,
+                    "max": 7,
+                    "min": 2
+                  },
+                  "warmup": {
+                    "n": 60,
+                    "mean": 32.1,
+                    "p50": 28,
+                    "p95": 49,
+                    "max": 52,
+                    "min": 23
+                  },
+                  "fog": {
+                    "n": 60,
+                    "mean": 5.8,
+                    "p50": 6,
+                    "p95": 9,
+                    "max": 9,
+                    "min": 5
+                  },
+                  "minimap": {
+                    "n": 60,
+                    "mean": 21.1,
+                    "p50": 19,
+                    "p95": 21,
+                    "max": 91,
+                    "min": 18
+                  },
+                  "containers": {
+                    "n": 60,
+                    "mean": 0,
+                    "p50": 0,
+                    "p95": 0,
+                    "max": 1,
+                    "min": 0
+                  }
+                },
+                "appInit": {
+                  "n": 60,
+                  "mean": 5.8,
+                  "p50": 6,
+                  "p95": 7,
+                  "max": 9,
+                  "min": 4
+                },
+                "firstFrame": {
+                  "n": 60,
+                  "mean": 9.3,
+                  "p50": 9,
+                  "p95": 13,
+                  "max": 16,
+                  "min": 4
+                },
+                "joinWait": {
+                  "n": 60,
+                  "mean": 71.5,
+                  "p50": 68,
+                  "p95": 113,
+                  "max": 117,
+                  "min": 65
+                },
+                "prefetch": {
+                  "n": 60,
+                  "mean": 59.7,
+                  "p50": 47,
+                  "p95": 107,
+                  "max": 123,
+                  "min": 31
+                },
+                "channelGap": {
+                  "n": 60,
+                  "mean": 17.9,
+                  "p50": 18,
+                  "p95": 19,
+                  "max": 22,
+                  "min": 17
+                },
+                "contextLost": 0,
+                "retiredLost": 45,
+                "heapFirstMb": null,
+                "heapLastMb": null,
+                "error": null
+              }
+            ],
+            "crowd": []
+          }
+        }
+      ]
+    }
+  ]
+}

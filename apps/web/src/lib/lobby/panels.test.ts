@@ -80,7 +80,7 @@ describe("panelHref", () => {
 
 describe("hotkeys", () => {
   it("I, B, L, N, H, F open Inventory, Shop, Leaderboards, News, Info, Friends", () => {
-    assert.deepEqual(PANEL_HOTKEYS, { KeyI: "inventory", KeyB: "shop", KeyL: "leaderboards", KeyN: "news", KeyH: "info", KeyF: "friends", KeyG: "guild" });
+    assert.deepEqual(PANEL_HOTKEYS, { KeyI: "inventory", KeyB: "shop", KeyL: "leaderboards", KeyN: "news", KeyH: "info", KeyF: "friends", KeyG: "guild", KeyM: "world" });
   });
 });
 

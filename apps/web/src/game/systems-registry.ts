@@ -24,6 +24,8 @@ import { SoundVizSystem } from "./sound-viz";
 import { createWorldEventsSystem } from "./world-events";
 import { createWildlifeSystem } from "./world-fx-wildlife";
 import { createObjectivesSystem } from "./objectives";
+import { createGatesSystem } from "./gates-system";
+import { createWipeEscapeSystem } from "./wipe-escape";
 import type { SystemFactory } from "./systems";
 
 export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
@@ -69,6 +71,10 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   () => createWorldEventsSystem(),
   // In-raid objectives: locked gates / bars, crack dials, channel bars, objective toasts, clue circles.
   () => createObjectivesSystem(),
+  // Hex tiles (WP-9): gate zones and labels, personal gate state, C2S.GATE on Interact, neighbour prefetch.
+  () => createGatesSystem(),
+  // Hex tiles (WP-9): the wipe arrow toward the safest exit (screen layer, under the full map).
+  () => createWipeEscapeSystem(),
   // Full map (M) and the zone toast; drawn last so the opened map covers the indicators.
   () => createMapOverlaySystem(),
   // Positional audio, ambience, own-action cues. Draws nothing.
