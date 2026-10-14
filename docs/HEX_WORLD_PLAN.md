@@ -715,8 +715,10 @@ T−21 roster counts») создают таблицу сами — после в
     проход, `joinListFor`, публичная страница, оба cron-маршрута (`guild-recruit-term/route.test.ts`), правки параметров
     в `admin.test.ts`.
 - **Ветка.** Пакет отрезан от `hex-world` (так велел оркестратор), а не от `main`, как §0.1/§0.2 для web-части WP-12.
-  Выкатить на Steppe до гексов — перенести коммиты WP-12 на `main` (rebase или cherry-pick; зависит от WP-2, WP-3,
-  WP-13 — их тоже нужно сначала влить в `main`).
+  Выкатить на Steppe до гексов — перенести коммиты WP-12 на `main` (rebase или cherry-pick). На 14.10 в `main` нет ни
+  книги правил WP-2, ни WP-1, WP-3, WP-13 (`main` отстаёт от `hex-world` на 150 коммитов), а WP-12 на них опирается
+  (`guild-base.ts`, `season/config.ts` с `pointsId`, `integrity/season-clock.ts`, `merge.ts` WP-13): сначала они, потом
+  WP-12; WP-4 (гексы) WP-12 не нужен.
 - **Осталось другим пакетам:** донат и окно доната — WP-10 (кнопка — одна строка в `guild-base-tab.tsx`; стаки ресурса на
   общем складе — `STACK_CATS` и `resource_units.clean = false`); «хоть раз в топ-10» для запрета роспуска — снимки доски
   WP-11 (сейчас — текущее место); WP-11 берёт `scoreHoldersOf` / `scoreHoldersByGuild` из `lib/guild/holders.ts` и
