@@ -51,30 +51,50 @@ export interface HexLayout {
   orbits: number;
 }
 
-type Row = readonly [orbit: number, tier: TileTier, biome: Biome, tiles: readonly [readonly [number, number, string], readonly [number, number, string], readonly [number, number, string]]];
+/** One tile of an orbit row: axial (q, r) and the tile's name. */
+export interface HexRowTile {
+  readonly q: number;
+  readonly r: number;
+  readonly name: string;
+}
 
-/** HW §2.3: orbit, tier, biome; its tile in sectors A, B, C (q, r, name). Ring and phase follow from (q, r). */
-const S1A: readonly Row[] = [
-  [1, 1, "farmland", [[1, 0, "Mill Creek"], [-1, 1, "Larkspur"], [0, -1, "Northgate Fields"]]],
-  [2, 1, "steppe", [[1, -1, "Copper Hollow"], [0, 1, "Southwind"], [-1, 0, "Old Pike"]]],
-  [3, 2, "badlands", [[2, 0, "Saltmarsh"], [-2, 2, "Cinder Flats"], [0, -2, "Ridgeback"]]],
-  [4, 2, "forest", [[2, -2, "Ironwood"], [0, 2, "Fernwood"], [-2, 0, "Greywater"]]],
-  [5, 2, "steppe", [[2, -1, "Dustbowl"], [-1, 2, "Brimstone Gap"], [-1, -1, "Kestrel Ridge"]]],
-  [6, 3, "badlands", [[1, -2, "Blackrock"], [1, 1, "Hollow Sands"], [-2, 1, "Stormbreak"]]],
-  [7, 3, "industrial", [[3, -3, "Rustmoor"], [0, 3, "Bonefield"], [-3, 0, "Frostline"]]],
-  [8, 4, "industrial", [[3, -2, "The Furnace"], [-1, 3, "Deadlight"], [-2, -1, "Black Pylon"]]],
-  [9, 3, "forest", [[3, -1, "Ashfall"], [-2, 3, "Gallows Pass"], [-1, -2, "Vanta Wood"]]],
-];
+/** One orbit row of a layout (the HW §2.3 table): orbit, tier, biome; its tile in sectors A, B, C (SECTORS order). */
+export interface HexOrbitRow {
+  readonly orbit: number;
+  readonly tier: TileTier;
+  readonly biome: Biome;
+  readonly tiles: readonly [HexRowTile, HexRowTile, HexRowTile];
+}
 
-const LAYOUT_ROWS: Readonly<Record<string, readonly Row[]>> = { s1a: S1A };
+const row = (orbit: number, tier: TileTier, biome: Biome, a: HexRowTile, b: HexRowTile, c: HexRowTile): HexOrbitRow => ({ orbit, tier, biome, tiles: [a, b, c] });
+const at = (q: number, r: number, name: string): HexRowTile => ({ q, r, name });
+
+/**
+ * The layout data by id — rules, not code: RULES_BOOK.world.HEX_LAYOUTS, so the Rules v1.0 hash
+ * changes with any tier, biome, name or position of a tile. Ring, phase, edges and sectors' key
+ * lists follow from these rows. HW §2.3, orbit by orbit, sectors A, B, C.
+ */
+export const HEX_LAYOUTS: Readonly<Record<string, readonly HexOrbitRow[]>> = {
+  s1a: [
+    row(1, 1, "farmland", at(1, 0, "Mill Creek"), at(-1, 1, "Larkspur"), at(0, -1, "Northgate Fields")),
+    row(2, 1, "steppe", at(1, -1, "Copper Hollow"), at(0, 1, "Southwind"), at(-1, 0, "Old Pike")),
+    row(3, 2, "badlands", at(2, 0, "Saltmarsh"), at(-2, 2, "Cinder Flats"), at(0, -2, "Ridgeback")),
+    row(4, 2, "forest", at(2, -2, "Ironwood"), at(0, 2, "Fernwood"), at(-2, 0, "Greywater")),
+    row(5, 2, "steppe", at(2, -1, "Dustbowl"), at(-1, 2, "Brimstone Gap"), at(-1, -1, "Kestrel Ridge")),
+    row(6, 3, "badlands", at(1, -2, "Blackrock"), at(1, 1, "Hollow Sands"), at(-2, 1, "Stormbreak")),
+    row(7, 3, "industrial", at(3, -3, "Rustmoor"), at(0, 3, "Bonefield"), at(-3, 0, "Frostline")),
+    row(8, 4, "industrial", at(3, -2, "The Furnace"), at(-1, 3, "Deadlight"), at(-2, -1, "Black Pylon")),
+    row(9, 3, "forest", at(3, -1, "Ashfall"), at(-2, 3, "Gallows Pass"), at(-1, -2, "Vanta Wood")),
+  ],
+};
 
 /** Layout ids this build knows. */
-export const HEX_LAYOUT_IDS: readonly string[] = Object.keys(LAYOUT_ROWS);
+export const HEX_LAYOUT_IDS: readonly string[] = Object.keys(HEX_LAYOUTS);
 
-function build(id: string, rows: readonly Row[]): HexLayout {
+function build(id: string, rows: readonly HexOrbitRow[]): HexLayout {
   const base: Array<Omit<HexTile, "edges" | "gateSlots" | "homeSlot">> = [];
-  for (const [orbit, tier, biome, ts] of rows) {
-    ts.forEach(([q, r, name], i) => {
+  for (const { orbit, tier, biome, tiles: ts } of rows) {
+    ts.forEach(({ q, r, name }, i) => {
       base.push({ q, r, key: tileKey(q, r), mapId: hexMapId(id, q, r), name, tier, biome, ring: hexRing({ q, r }), orbit, sector: SECTORS[i]!, phase: tilePhase(q, r) });
     });
   }
@@ -104,7 +124,7 @@ const memo = new Map<string, HexLayout>();
 export function hexLayout(id: string = TILE.LAYOUT_ID): HexLayout {
   let l = memo.get(id);
   if (!l) {
-    const rows = Object.prototype.hasOwnProperty.call(LAYOUT_ROWS, id) ? LAYOUT_ROWS[id] : undefined;
+    const rows = Object.prototype.hasOwnProperty.call(HEX_LAYOUTS, id) ? HEX_LAYOUTS[id] : undefined;
     if (!rows) throw new Error(`unknown hex layout ${id}`);
     l = build(id, rows);
     memo.set(id, l);

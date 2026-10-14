@@ -245,6 +245,18 @@ test("hex shape: segments stop at the edge (bullets, rays), grenades bounce", ()
     // Moving inward already: unchanged.
     assert.deepEqual(hexReflect(slot, -vx, -vy), { x: -vx, y: -vy });
   }
+  // r is capped below the apothem as in clampToTile: a huge or non-finite r never turns an inside
+  // segment into an exit at t = 0 through slot 0.
+  for (const r of [A - 1, A, A + 5, 1e9]) {
+    assert.equal(hexSegmentExit(CX, CY, CX + 1, CY, r), null, `r ${r}`);
+    assert.deepEqual(hexSegmentExit(CX, CY, CX + 4, CY, r), hexSegmentExit(CX, CY, CX + 4, CY, A - 1), `r ${r}`);
+    // The same cap in clampToTile: the clamped point sits on the inset hexagon of r = A − 1.
+    const c = clampToTile(CX + 4, CY, r);
+    assert.ok(Math.abs(hexDepth(c.x, c.y) - (A - 1)) < 1e-6, `clampToTile at r ${r}`);
+  }
+  assert.ok(hexSegmentExit(CX, CY, CX + 4, CY, A - 1), "the inset hexagon of r = A − 1 is a sliver around the centre");
+  assert.deepEqual(hexSegmentExit(CX, CY, CX + 1, CY, Number.NaN), hexSegmentExit(CX, CY, CX + 1, CY, 0));
+  assert.deepEqual(hexSegmentExit(CX, CY, CX + 1, CY, -5), hexSegmentExit(CX, CY, CX + 1, CY, 0));
 });
 
 test("hex shape: grid masks — RIM cells by their centre, 68 chunks fully outside (GEN.RIM_CHUNKS)", () => {

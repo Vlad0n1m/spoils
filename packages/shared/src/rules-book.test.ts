@@ -32,6 +32,11 @@ test("rules book: every exported constant of the rule modules is in the book (th
     ["world", await import("./resource-events.js")],
     ["world", await import("./tile-loot.js")],
     ["world", await import("./chat.js")],
+    ["world", await import("./map/hex/coords.js")],
+    ["world", await import("./map/hex/layout.js")],
+    ["world", await import("./map/hex/schedule.js")],
+    ["world", await import("./map/hex/open-level.js")],
+    ["world", await import("./map/hex/shape.js")],
     ["season", await import("./season-rules.js")],
     ["season", await import("./guild-base.js")],
   ];
@@ -48,7 +53,10 @@ test("rules book: every exported constant of the rule modules is in the book (th
 });
 
 /** Rule modules whose label strings are checked for typed numbers. */
-const RULE_MODULES = ["world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book"];
+const RULE_MODULES = [
+  "world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book",
+  "map/hex/coords", "map/hex/layout", "map/hex/schedule", "map/hex/open-level", "map/hex/shape",
+];
 
 /**
  * Strings of the rule modules that carry a digit and read like text (a space and a word) but are not

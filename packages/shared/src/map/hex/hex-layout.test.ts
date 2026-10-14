@@ -1,15 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { WORLD } from "../../constants.js";
-import { EDGE_SLOTS, GATE, OPEN_LEVEL, TILE, type EdgeSlot, type OpenLevel } from "../../world-rules.js";
+import { canonicalJson, RULES_BOOK, rulesCanonicalJson } from "../../rules-book.js";
+import { EDGE_SLOTS, GATE, OPEN_LEVEL, TILE, tileSeatCap, type EdgeSlot, type OpenLevel } from "../../world-rules.js";
 import {
   hexDistance, hexMapId, neighborOf, oppositeSlot, parseHexMapId, parseTileKey, rotate120, slotBetween, slotDir, tileCentrePx,
   tileCornersPx, tileKey,
 } from "./coords.js";
-import { gateHops, hexLayout, HEX_LAYOUT_IDS, tilesConnected, type HexTile } from "./layout.js";
+import { gateHops, hexLayout, HEX_LAYOUT_IDS, HEX_LAYOUTS, tilesConnected, type HexTile } from "./layout.js";
 import {
-  lobbyEntryTiles, openLevelAt, openLevelOverrideAllowed, openSeatCap, openSeatFill, openTiles, recalcOpenLevel, rushRaise,
-  rushRaiseDue, tileOpenState, tilesAtLevel,
+  lobbyEntryTiles, openLevelAt, openLevelChangedAt, openLevelOverrideAllowed, openSeatCap, openSeatFill, openTiles, recalcOpenLevel,
+  rushRaise, rushRaiseDue, tileOpenState, tilesAtLevel, type FillSample, type OpenLevelSource,
 } from "./open-level.js";
 import {
   autoPickOk, gateArrivalsOpen, lobbyEntryOpen, msToWipe, tileClockMs, tileCycleAt, tileCycleNow, tileCycleOf, tilePhase, tileRoomsAt,
@@ -107,6 +110,30 @@ test("hex layout s1a: the HW §2.3 table — 27 tiles, tiers, biomes, names, sec
     });
   }
   assert.equal(new Set(L.tiles.map((t) => t.name)).size, 27);
+});
+
+test("hex layout s1a: the layout data is in the rules book — a tier, biome or name swap changes the Rules hash", () => {
+  assert.equal(RULES_BOOK.world.HEX_LAYOUTS, HEX_LAYOUTS);
+  assert.equal(RULES_BOOK.world.HEX_LAYOUT_IDS, HEX_LAYOUT_IDS);
+  // hexLayout() is built from exactly these rows: every tile's tier, biome, name, orbit and sector.
+  const rows = HEX_LAYOUTS[TILE.LAYOUT_ID]!;
+  assert.equal(rows.length, L.orbits);
+  let n = 0;
+  for (const row of rows) {
+    row.tiles.forEach(({ q, r, name }, i) => {
+      const t = tile(`${q},${r}`);
+      assert.deepEqual([t.orbit, t.tier, t.biome, t.name, t.sector], [row.orbit, row.tier, row.biome, name, "ABC"[i]], t.key);
+      n++;
+    });
+  }
+  assert.equal(n, L.tiles.length);
+  // The canonical JSON of the world part (the Rules hash input) carries every tile and moves with a tier swap.
+  const world = rulesCanonicalJson("world");
+  for (const t of L.tiles) assert.ok(world.includes(`"name":${JSON.stringify(t.name)},"q":${t.q},"r":${t.r}`), t.name);
+  const swapTier = (orbit: number, tier: number) => (orbit === 3 ? 3 : orbit === 6 ? 2 : tier);
+  const swapped = rows.map((row) => ({ ...row, tier: swapTier(row.orbit, row.tier) }));
+  assert.equal(canonicalJson({ ...RULES_BOOK.world, HEX_LAYOUTS: { [TILE.LAYOUT_ID]: rows } }), world);
+  assert.notEqual(canonicalJson({ ...RULES_BOOK.world, HEX_LAYOUTS: { [TILE.LAYOUT_ID]: swapped } }), world);
 });
 
 test("hex layout s1a: symmetric under the 120° rotation; orbits; three disjoint connected sectors", () => {
@@ -425,22 +452,125 @@ test("hex open levels: daily recalculation — up at once, down after DOWN_AFTER
 
 test("hex open levels: rush raise — open tiles ≥ RUSH_FILL of their seats for RUSH_HOLD_MS", () => {
   // Seats of the open tiles: T1 by the gate capacity, T2–T4 by CAP.
-  assert.equal(openSeatCap(0), 2 * 40 + 3 * 24 + 20);
-  assert.equal(openSeatCap(3), 6 * 40 + 9 * 24 + 9 * 20 + 3 * 16);
+  const t0 = 640_000 * TILE.CYCLE_MS;
+  assert.equal(openSeatCap(0, t0), 2 * 40 + 3 * 24 + 20);
+  assert.equal(openSeatCap(3, t0), 6 * 40 + 9 * 24 + 9 * 20 + 3 * 16);
   const held = Object.fromEntries(tilesAtLevel(0).map((k) => [k, 10]));
-  assert.equal(openSeatFill(0, { ...held, "0,3": 999, x: Number.NaN }), 60 / openSeatCap(0));
+  assert.equal(openSeatFill(0, t0, { ...held, "0,3": 999, x: Number.NaN }), 60 / openSeatCap(0, t0));
   const now = 1_000_000_000;
   const hold = OPEN_LEVEL.RUSH_HOLD_MS;
   const step = 60_000;
   const full = Array.from({ length: hold / step + 1 }, (_, i) => ({ at: now - hold + i * step, fill: OPEN_LEVEL.RUSH_FILL }));
-  assert.equal(rushRaiseDue(full, now), true);
+  assert.equal(rushRaiseDue(1, full, now), true);
   assert.equal(rushRaise(1, full, now), 2);
   assert.equal(rushRaise(3, full, now), 3);
-  assert.equal(rushRaiseDue(full.slice(1), now), false, "the window is not covered yet");
+  assert.equal(rushRaiseDue(1, full.slice(1), now), false, "the window is not covered yet");
   const dip = full.map((s, i) => (i === 4 ? { ...s, fill: OPEN_LEVEL.RUSH_FILL - 0.01 } : s));
-  assert.equal(rushRaiseDue(dip, now), false);
-  assert.equal(rushRaiseDue([...dip, { at: now - hold - step, fill: 1 }], now), false, "a dip inside the window still counts");
-  assert.equal(rushRaiseDue([], now), false);
+  assert.equal(rushRaiseDue(1, dip, now), false);
+  assert.equal(rushRaiseDue(1, [...dip, { at: now - hold - step, fill: 1 }], now), false, "a dip inside the window still counts");
+  assert.equal(rushRaiseDue(1, [], now), false);
+});
+
+test("hex open levels: level changes — only an entry with another level is a change", () => {
+  assert.equal(openLevelChangedAt(2, 5), -Infinity);
+  assert.equal(openLevelChangedAt({ levels: [] }, 5), -Infinity);
+  const src: OpenLevelSource = { levels: [{ at: 300, level: 2 }, { at: 100, level: 1 }, { at: 200, level: 1 }, { at: 400, level: 2 }] };
+  assert.equal(openLevelChangedAt(src, 50), -Infinity, "the earliest entry covers the time before it");
+  assert.equal(openLevelChangedAt(src, 250), -Infinity, "a repeat of the level is no change");
+  assert.equal(openLevelChangedAt(src, 300), 300);
+  assert.equal(openLevelChangedAt(src, 1_000), 300, "L2 again at 400 is no change");
+  // Equal timestamps: list order, as in openLevelAt (the later entry wins).
+  const tie: OpenLevelSource = { levels: [{ at: 0, level: 1 }, { at: 9, level: 3 }, { at: 9, level: 1 }] };
+  assert.equal(openLevelAt(tie, 9), 1);
+  assert.equal(openLevelChangedAt(tie, 9), 9);
+});
+
+test("hex open levels: seat fill counts the tiles open now — tiles join and leave on their own wipes", () => {
+  const change = 640_000 * TILE.CYCLE_MS + 7 * MIN + 13_000;
+  const up: OpenLevelSource = { levels: [{ at: 0, level: 1 }, { at: change, level: 2 }] };
+  const seats = (keys: readonly string[]) => keys.reduce((s, k) => s + tileSeatCap(tile(k).tier), 0);
+  const sectorC = L.sectors.C;
+  assert.equal(seats(L.sectors.A), seats(sectorC));
+  // Every tile holds half its seats, sealed tiles too (stale heartbeats): only the open ones count.
+  const held = Object.fromEntries(L.tiles.map((t) => [t.key, tileSeatCap(t.tier) / 2]));
+  let partly = 0;
+  for (let at = change - MIN; at <= change + 2 * TILE.CYCLE_MS; at += 15_000) {
+    const open = openTiles(up, at);
+    assert.equal(openSeatCap(up, at), seats(open), `cap at ${at - change}`);
+    assert.equal(openSeatFill(up, at, held), 0.5);
+    // While sector C opens tile by tile, the denominator is neither the L1 nor the L2 seat count.
+    if (open.length > L.sectors.A.length && open.length < tilesAtLevel(2).length) {
+      partly++;
+      assert.ok(openSeatCap(up, at) < seats(tilesAtLevel(2)) && openSeatCap(up, at) > seats(tilesAtLevel(1)));
+    }
+  }
+  assert.ok(partly > 0, "some instant has only part of sector C open");
+  assert.equal(openSeatCap(up, change + 1), seats(tilesAtLevel(1)), "right after the raise nothing has opened yet");
+  assert.equal(openSeatCap(up, change + 2 * TILE.CYCLE_MS), seats(tilesAtLevel(2)));
+  // Players counted only on sector C: no fill until its tiles open.
+  const onlyC = Object.fromEntries(sectorC.map((k) => [k, tileSeatCap(tile(k).tier)]));
+  assert.equal(openSeatFill(up, change + 1, onlyC), 0);
+  assert.equal(openSeatFill(up, change + 2 * TILE.CYCLE_MS, onlyC), 0.5);
+  // Down L2 → L1: sector C keeps counting until each tile seals on its wipe.
+  const down: OpenLevelSource = { levels: [{ at: 0, level: 2 }, { at: change, level: 1 }] };
+  assert.equal(openSeatCap(down, change + 1), seats(tilesAtLevel(2)));
+  assert.equal(openSeatFill(down, change + 1, onlyC), 0.5);
+  assert.equal(openSeatCap(down, change + 2 * TILE.CYCLE_MS), seats(tilesAtLevel(1)));
+});
+
+test("hex open levels: rush raise is one level — the next waits for the raised level to open and fill", () => {
+  const hold = OPEN_LEVEL.RUSH_HOLD_MS;
+  const step = 60_000;
+  const fill = 0.8;
+  const t0 = 640_000 * TILE.CYCLE_MS + 3 * MIN;
+  const samples = (from: number, to: number): FillSample[] => {
+    const out: FillSample[] = [];
+    for (let at = from; at <= to; at += step) out.push({ at, fill });
+    return out;
+  };
+  // The review probe: 11 samples at 0.8 over 10 min raise L1 → L2 …
+  const now = t0 + hold;
+  const s1 = samples(t0, now);
+  assert.equal(s1.length, 11);
+  const l1: OpenLevelSource = { levels: [{ at: 0, level: 1 }] };
+  assert.equal(rushRaise(l1, s1, now), 2);
+  const l2: OpenLevelSource = { levels: [{ at: 0, level: 1 }, { at: now, level: 2 }] };
+  // … and one more sample a minute later must not raise L2 → L3 on the same samples.
+  const s2 = [...s1, { at: now + step, fill }];
+  assert.equal(rushRaiseDue(l2, s2, now + step), false);
+  assert.equal(rushRaise(l2, s2, now + step), 2);
+  // A full window after the raise is not enough while sector C still waits for its wipes.
+  const settledAt = Math.max(
+    ...L.sectors.C.map((k) => {
+      const ph = tile(k).phase;
+      let c = tileCycleNow(ph, now);
+      while (c.prewarmAt < now) c = tileCycleOf(ph, c.cycle + 1);
+      return c.startsAt;
+    }),
+  );
+  assert.ok(settledAt > now + hold, "the last sector C tile opens later than one hold window");
+  assert.ok(settledAt <= now + TILE.CYCLE_MS + TILE.PREWARM_MS);
+  assert.deepEqual(new Set(openTiles(l2, settledAt)), new Set(tilesAtLevel(2)));
+  assert.notDeepEqual(new Set(openTiles(l2, settledAt - 1)), new Set(tilesAtLevel(2)));
+  const s3 = [...s1, ...samples(now + step, settledAt + hold + step)];
+  for (let at = now + step; at < settledAt + hold; at += 30_000) assert.equal(rushRaise(l2, s3, at), 2, `no second raise at +${(at - now) / step} min`);
+  // From the moment all of L2 is open, RUSH_HOLD_MS of full L2 seats raise once more.
+  const aligned = [...s1, ...samples(settledAt - 20 * step, settledAt + hold + step)];
+  assert.equal(rushRaise(l2, aligned, settledAt + hold - 1), 2, "the anchor is a sample from before the last tile opened");
+  assert.equal(rushRaise(l2, aligned, settledAt + hold), 3);
+  // A window that starts before the last level change measures another open set: not due.
+  const late: OpenLevelSource = { levels: [{ at: 0, level: 1 }, { at: now - 4 * MIN, level: 2 }, { at: now - 3 * MIN, level: 1 }] };
+  assert.equal(openLevelChangedAt(late, now), now - 3 * MIN);
+  assert.equal(rushRaiseDue(late, s1, now), false);
+  // An entry that repeats the level does not restart the window.
+  const repeat: OpenLevelSource = { levels: [{ at: 0, level: 1 }, { at: now - 5 * MIN, level: 1 }] };
+  assert.equal(rushRaise(repeat, s1, now), 2);
+  // Down L2 → L1: no rush back to L2 while sector C is still open (the samples measure L2 seats) …
+  const down: OpenLevelSource = { levels: [{ at: 0, level: 2 }, { at: t0 - 2 * MIN, level: 1 }] };
+  assert.equal(rushRaise(down, s1, now), 1);
+  // … and once it has sealed on its wipes, RUSH_HOLD_MS of full L1 seats bring it back.
+  const later = t0 + 2 * TILE.CYCLE_MS;
+  assert.equal(rushRaise(down, samples(later - hold, later), later), 2);
 });
 
 test("hex open levels: Vlad's override is refused in the last NO_OVERRIDE_LAST_DAYS of a season", () => {
@@ -449,4 +579,20 @@ test("hex open levels: Vlad's override is refused in the last NO_OVERRIDE_LAST_D
   assert.equal(openLevelOverrideAllowed(end - lastDays - 1, end), true);
   assert.equal(openLevelOverrideAllowed(end - lastDays, end), false);
   assert.equal(openLevelOverrideAllowed(end + 1, end), false);
+});
+
+test("hex docs: the HW §0 row of map/hex names every value the five modules export", async (t) => {
+  const p = fileURLToPath(new URL("../../../../../docs/HEX_WORLD.md", import.meta.url));
+  const row = existsSync(p) ? readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("| `map/hex/")) : undefined;
+  if (row === undefined) {
+    t.skip("docs/HEX_WORLD.md has no map/hex row");
+    return;
+  }
+  const named = new Set([...row.matchAll(/`([^`]+)`/g)].flatMap((m) => m[1]!.split("/")));
+  const missing: string[] = [];
+  for (const m of ["coords", "layout", "schedule", "open-level", "shape"]) {
+    const mod = (await import(`./${m}.js`)) as Record<string, unknown>;
+    for (const name of Object.keys(mod)) if (!named.has(name)) missing.push(`${m}.${name}`);
+  }
+  assert.deepEqual(missing, [], "add the export to the map/hex row of the HW §0 table");
 });

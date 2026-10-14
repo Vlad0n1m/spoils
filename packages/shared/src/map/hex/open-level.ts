@@ -12,7 +12,7 @@
  */
 import { OPEN_LEVEL, openLevelForP75, tileSeatCap, type OpenLevel } from "../../world-rules.js";
 import { hexLayout, type HexLayout } from "./layout.js";
-import { lobbyEntryOpen, tileCycleNow, tileCycleOf } from "./schedule.js";
+import { lobbyEntryOpen, tileCycleAt, tileCycleNow, tileCycleOf } from "./schedule.js";
 
 const DAY = 86_400_000;
 const MAX_LEVEL = OPEN_LEVEL.LEVELS.length - 1;
@@ -117,46 +117,112 @@ export function recalcOpenLevel(current: OpenLevel, dailyP75: readonly number[])
   return top < current ? top : current;
 }
 
-/** Seats of the tiles open at a level (tileSeatCap of each tile, no event extra): the RUSH_FILL denominator. */
-export function openSeatCap(level: OpenLevel, layout: HexLayout = hexLayout()): number {
-  const set = levelSet(layout, level);
-  return layout.tiles.filter((t) => set.has(t.key)).reduce((s, t) => s + tileSeatCap(t.tier), 0);
+/** Σ tileSeatCap over `keys` (no event extra; T1 by the gate seats). */
+function seatsOf(keys: readonly string[], layout: HexLayout): number {
+  let sum = 0;
+  for (const k of keys) {
+    const t = layout.byKey.get(k);
+    if (t) sum += tileSeatCap(t.tier);
+  }
+  return sum;
 }
 
-/** Share of the open tiles' seats held: Σ held over open tiles / openSeatCap. `held` — seats held by tile key. */
-export function openSeatFill(level: OpenLevel, held: Readonly<Record<string, number>>, layout: HexLayout = hexLayout()): number {
-  const cap = openSeatCap(level, layout);
+/**
+ * Seats of the tiles open at `at` (openTiles — a level change opens and seals tiles only on their own
+ * wipes, so this is not the seat count of the level's tile set): the RUSH_FILL denominator.
+ */
+export function openSeatCap(src: OpenLevelSource, at: number, layout: HexLayout = hexLayout()): number {
+  return seatsOf(openTiles(src, at, layout), layout);
+}
+
+/**
+ * Share of the open tiles' seats held at `at`: Σ held over the tiles open at `at` / openSeatCap.
+ * `held` — seats held by tile key; a sealed tile (still open by its level, or not yet) does not count.
+ */
+export function openSeatFill(src: OpenLevelSource, at: number, held: Readonly<Record<string, number>>, layout: HexLayout = hexLayout()): number {
+  const open = openTiles(src, at, layout);
+  const cap = seatsOf(open, layout);
   if (!(cap > 0)) return 0;
   let sum = 0;
-  for (const k of levelSet(layout, level)) {
+  for (const k of open) {
     const h = held[k];
     if (h !== undefined && Number.isFinite(h) && h > 0) sum += h;
   }
   return sum / cap;
 }
 
-/** One sample of the open tiles' seat fill. */
+/** One sample of the open tiles' seat fill (openSeatFill at `at`). */
 export interface FillSample {
   readonly at: number;
   readonly fill: number;
 }
 
 /**
- * Emergency raise (OPEN_LEVEL.RUSH_FILL / RUSH_HOLD_MS): the open tiles held ≥ RUSH_FILL of their
- * seats for RUSH_HOLD_MS — a sample at or before now − RUSH_HOLD_MS and every sample since are at
- * or above RUSH_FILL. Samples in any order.
+ * When the open level last changed at or before `at`: the latest entry whose level differs from the
+ * level in force just before it (an entry that repeats the level is no change). −Infinity for a
+ * constant level or a list that never changes.
  */
-export function rushRaiseDue(samples: readonly FillSample[], now: number): boolean {
+export function openLevelChangedAt(src: OpenLevelSource, at: number): number {
+  if (typeof src === "number") return -Infinity;
+  // Same order as openLevelAt: by time, equal timestamps in list order (the later entry wins).
+  const sorted = src.levels.map((c, i) => ({ c, i })).sort((a, b) => a.c.at - b.c.at || a.i - b.i);
+  let cur = sorted[0]?.c.level;
+  let changed = -Infinity;
+  for (const { c } of sorted) {
+    if (!(c.at <= at)) break;
+    if (c.level !== cur) {
+      changed = c.at;
+      cur = c.level;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Has the open set been exactly the tile set of the level in force at `to` all through [from, to]?
+ * `from` is at or after the last level change `changedAt`, so every cycle with prewarm ≥ changedAt is
+ * decided by the current level; only a cycle decided before the change (the one running at `from`,
+ * or the next one inside its PREWARM_MS) can still show the old level — a raise not yet in force on
+ * that tile's wipe.
+ */
+function openSetSettled(src: OpenLevelSource, from: number, to: number, changedAt: number, layout: HexLayout): boolean {
+  if (changedAt === -Infinity) return true;
+  const target = levelSet(layout, openLevelAt(src, to));
+  for (const t of layout.tiles) {
+    const want = target.has(t.key);
+    for (let k = tileCycleAt(t.phase, from); ; k++) {
+      const c = tileCycleOf(t.phase, k);
+      if (c.startsAt > to || c.prewarmAt >= changedAt) break;
+      if (levelSet(layout, openLevelAt(src, c.prewarmAt)).has(t.key) !== want) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Emergency raise (OPEN_LEVEL.RUSH_FILL / RUSH_HOLD_MS): the open tiles held ≥ RUSH_FILL of their
+ * seats for RUSH_HOLD_MS — a sample at or before now − RUSH_HOLD_MS (the anchor) and every sample
+ * since are at or above RUSH_FILL. The window measures the current level only: the anchor is at or
+ * after the last level change (openLevelChangedAt), and from the anchor on every tile of the level is
+ * already open (a raise opens tiles on their own wipes, up to a tile cycle later). So the next rush
+ * raise needs the raised level fully open and full for RUSH_HOLD_MS — one level at a time, never two
+ * on the same samples. Samples in any order.
+ */
+export function rushRaiseDue(src: OpenLevelSource, samples: readonly FillSample[], now: number, layout: HexLayout = hexLayout()): boolean {
   const from = now - OPEN_LEVEL.RUSH_HOLD_MS;
   let anchor: FillSample | null = null;
   for (const s of samples) if (s.at <= from && (anchor === null || s.at > anchor.at)) anchor = s;
   if (anchor === null) return false;
-  return samples.every((s) => s.at < anchor!.at || s.at > now || s.fill >= OPEN_LEVEL.RUSH_FILL);
+  const changedAt = openLevelChangedAt(src, now);
+  if (anchor.at < changedAt) return false;
+  if (!samples.every((s) => s.at < anchor!.at || s.at > now || s.fill >= OPEN_LEVEL.RUSH_FILL)) return false;
+  return openSetSettled(src, anchor.at, now, changedAt, layout);
 }
 
-/** Level after the rush check: one up when due (L3 stays). */
-export function rushRaise(current: OpenLevel, samples: readonly FillSample[], now: number): OpenLevel {
-  return current < MAX_LEVEL && rushRaiseDue(samples, now) ? ((current + 1) as OpenLevel) : current;
+/** Level after the rush check: the level in force at `now`, one up when due (L3 stays). */
+export function rushRaise(src: OpenLevelSource, samples: readonly FillSample[], now: number, layout: HexLayout = hexLayout()): OpenLevel {
+  const current = openLevelAt(src, now);
+  return current < MAX_LEVEL && rushRaiseDue(src, samples, now, layout) ? ((current + 1) as OpenLevel) : current;
 }
 
 /** Vlad's manual override (`economy_params.world.open_level_override`) is refused in the last OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS of a season. */

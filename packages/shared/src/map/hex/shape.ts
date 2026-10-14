@@ -130,6 +130,15 @@ export function xyToEdge(slot: EdgeSlot, x: number, y: number): { u: number; v: 
 }
 
 /**
+ * Half-plane limit of the hexagon inset by a circle of radius r (2R scale): r is capped to
+ * [0, A − 1] (a circle at least as wide as the apothem has no room left), non-finite r is 0.
+ */
+function insetLimit(r: number): number {
+  const rr = Number.isFinite(r) ? Math.max(0, Math.min(A - 1, r)) : 0;
+  return HEX_EDGE_LIMIT - HEX_DEPTH_DIV * rr;
+}
+
+/**
  * Keep a circle of radius r inside the hexagon: every violated edge pushes the centre back along its
  * normal onto the line at depth r (an exact projection — the tangential part of the move stays, so
  * a body slides along a slanted edge without jitter). At a corner the two adjacent edges never undo
@@ -138,8 +147,7 @@ export function xyToEdge(slot: EdgeSlot, x: number, y: number): { u: number; v: 
  */
 export function clampToTile(x: number, y: number, r = 0): { x: number; y: number } {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return { x: CX, y: CY };
-  const rr = Number.isFinite(r) ? Math.max(0, Math.min(A - 1, r)) : 0;
-  const lim = HEX_EDGE_LIMIT - HEX_DEPTH_DIV * rr;
+  const lim = insetLimit(r);
   let dx = x - CX;
   let dy = y - CY;
   for (let pass = 0; pass < 2; pass++) {
@@ -171,10 +179,10 @@ export function clampToTile(x: number, y: number, r = 0): { x: number; y: number
 /**
  * Where a segment (a bullet, a ray, a thrown grenade; a circle of radius r) first leaves the
  * hexagon: t ∈ [0, 1] along (x0, y0) → (x1, y1) and the edge it crosses; null when the end stays
- * inside. A start already outside gives t = 0.
+ * inside. A start already outside gives t = 0. r is capped below the apothem, as in clampToTile.
  */
 export function hexSegmentExit(x0: number, y0: number, x1: number, y1: number, r = 0): { t: number; slot: EdgeSlot } | null {
-  const lim = HEX_EDGE_LIMIT - HEX_DEPTH_DIV * Math.max(0, r);
+  const lim = insetLimit(r);
   let best: { t: number; slot: EdgeSlot } | null = null;
   for (const p of HEX_HALF_PLANES) {
     const s0 = p.nx * (x0 - CX) + p.ny * (y0 - CY);

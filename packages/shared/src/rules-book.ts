@@ -9,6 +9,9 @@ import { WORLD } from "./constants.js";
 import { XP } from "./economy.js";
 import { GUILD } from "./guild.js";
 import { BASE } from "./guild-base.js";
+import { HEX_ORIGIN } from "./map/hex/coords.js";
+import { HEX_LAYOUT_IDS, HEX_LAYOUTS, SECTORS } from "./map/hex/layout.js";
+import { HEX_DEPTH_DIV, HEX_EDGE_FRAMES, HEX_EDGE_LIMIT, HEX_HALF_PLANES, HEX_VERTICES } from "./map/hex/shape.js";
 import { NPC } from "./npc.js";
 import {
   KOTH_CTL, LOAD, OIL, RES_ACQ, RES_EVENT_KINDS, RES_EVENT_STATES, RES_EVENTS, RES_MARKET, RES_MECH, RES_PLAN, RES_UNIT_STATES,
@@ -44,9 +47,10 @@ export const SEASON_EXTERNAL = {
 
 /**
  * Every exported constant of the rule modules, under its export name (rules-book.test.ts checks
- * that none is missing): world-rules, resource-events, tile-loot and chat in `world`; season-rules
- * and guild-base in `season`; `EXTERNAL` — the older modules' numbers the specs cite. Version strings
- * are the parts' `version`.
+ * that none is missing): world-rules, resource-events, tile-loot, chat and map/hex (the layout data
+ * HEX_LAYOUTS — tier, biome, name and place of every tile — and the hexagon derived from TILE.HEX) in
+ * `world`; season-rules and guild-base in `season`; `EXTERNAL` — the older modules' numbers the specs
+ * cite. Version strings are the parts' `version`.
  */
 export const RULES_BOOK = {
   world: {
@@ -62,6 +66,8 @@ export const RULES_BOOK = {
     RV, STAKE, TILE_SPOTS, BUDGET, MINT_TABLES, LOOT_SOURCES, CR_FLOW, ITEM_SINKS, REGULATOR, INCOME_TARGETS, SHOP_GUARD,
     // chat.ts
     CHAT_CHANNEL_KINDS, CHAT,
+    // map/hex/{coords,layout,shape}.ts (schedule.ts and open-level.ts export no constants)
+    HEX_ORIGIN, SECTORS, HEX_LAYOUTS, HEX_LAYOUT_IDS, HEX_DEPTH_DIV, HEX_EDGE_LIMIT, HEX_VERTICES, HEX_EDGE_FRAMES, HEX_HALF_PLANES,
     // older modules, by qualified name
     EXTERNAL: WORLD_EXTERNAL,
   },
