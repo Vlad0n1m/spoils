@@ -110,6 +110,12 @@ function pairs(h: HolderView, only: ReadonlySet<string> | null = null): { g: str
   return { g: uuidArray(gs), u: uuidArray(us) };
 }
 
+/**
+ * The latest mark of each marked row. Every read joins it on `coalesce(p.voids_id, p.id)`: a compensating row goes
+ * with the row it voids (marks are only ever written on original rows) — while that row is held, both count nowhere;
+ * once released, both count. Joined on its own id, a void (or a P-11 / P-12 cut of the week close) of a held row
+ * would be subtracted from S while the row itself is not added: the guild would lose the points twice.
+ */
 const HELD = sql`(select distinct on (point_id) point_id, kind from season_point_marks order by point_id, at desc, id desc)`;
 
 /**
@@ -158,7 +164,7 @@ export async function guildCalcs(
       max(p.at) filter (where p.points <> 0) as last_at
     from season_points p
     left join h on h.guild_id = p.guild_id and h.user_id = ${HOLDER_KEY}
-    left join held on held.point_id = p.id
+    left join held on held.point_id = coalesce(p.voids_id, p.id)
     where p.season_id = ${season.pointsId} and p.guild_id is not null ${one} ${admin}
     group by 1, 2, 3, 4, 5, 6, 7, 8, 9`);
   const out = new Map<string, GuildCalc>();
@@ -215,7 +221,7 @@ export async function reachedAtOf(q: Q, season: SeasonInfo, holders: HolderView,
   const r = await q.execute<{ week: string; points: number; at: Date | string }>(sql`
     with held as ${HELD}
     select to_char(p.week, 'YYYY-MM-DD') as week, p.points, p.at from season_points p
-    left join held on held.point_id = p.id
+    left join held on held.point_id = coalesce(p.voids_id, p.id)
     where p.season_id = ${season.pointsId} and p.guild_id = ${guildId}::uuid and ${HOLDER_KEY} = any(${uuidArray(users)}::uuid[])
       and coalesce(held.kind, 'release') <> 'hold' and p.points <> 0
     order by p.at, p.id`);
@@ -554,7 +560,7 @@ export async function topContributors(
     select p.guild_id::text as guild_id, ${HOLDER_KEY}::text as user_id, to_char(p.week, 'YYYY-MM-DD') as week, sum(p.points)::bigint as c
     from season_points p
     join h on h.guild_id = p.guild_id and h.user_id = ${HOLDER_KEY}
-    left join held on held.point_id = p.id
+    left join held on held.point_id = coalesce(p.voids_id, p.id)
     where p.season_id = ${season.pointsId} and p.guild_id = any(${uuidArray(ids)}::uuid[]) and coalesce(held.kind, 'release') <> 'hold' ${oneWeek}
     group by 1, 2, 3`);
   const per = new Map<string, Map<string, number>>();
@@ -621,15 +627,19 @@ export async function reviewWeekTop(q: Q, seasonIn: BoardSeason, weekDate: strin
 
 // ---------------------------------------------------------------------------- the /api/season DTO (lobby, /season)
 
-/** The top of the board (legacy DTO) and the caller's guild row. */
+/**
+ * The top of the board (legacy DTO) and the caller's guild row. `board` — a season-scope rankBoard read the caller
+ * already has (the lobby's polls pass the memoized one, views.ts sharedSeasonBoard).
+ */
 export async function seasonLeaderboard(
   q: Q,
   season: BoardSeason,
   me: string | null,
   limit: number = SEASON_RULES.BOARD.TOP,
   at: number = Date.now(),
+  board?: Awaited<ReturnType<typeof rankBoard>>,
 ): Promise<{ rows: SeasonGuildRowDto[]; mine: SeasonGuildRowDto | null }> {
-  const b = await rankBoard(q, season, { at });
+  const b = board ?? (await rankBoard(q, season, { at }));
   const toRow = (r: RankedGuild): SeasonGuildRowDto => ({
     rank: r.pos,
     tag: r.meta.tag,
@@ -662,7 +672,7 @@ export async function seasonLeaderboard(
  * A guild's standing for its members (legacy DTO): the season score, this week's raid points, the verified
  * bonus and W, each member's contribution — their share of each counted week, Σ c × W / S (rounded down; GS
  * «Вклад участника» without the Z-1 pass filter of the prize split). Former members whose rows still count
- * (kicked, or after the roster lock) are listed too.
+ * (kicked, or after the roster lock) are listed too. `given.holders` — the score holders if the caller has them.
  */
 export async function guildSeasonStanding(
   q: Q,
@@ -670,10 +680,11 @@ export async function guildSeasonStanding(
   guildId: string,
   me: string,
   now: number,
+  given?: { holders?: HolderView },
 ): Promise<{ points: number; weekPoints: number; weekBonus: number; weekCounted: number; weekStart: number; weekEnd: number; members: SeasonMemberDto[]; mine: number }> {
   const season = full(seasonIn);
   const g = guildId.toLowerCase();
-  const holders = await holdersAt(q, season, now);
+  const holders = given?.holders ?? (await holdersAt(q, season, now));
   const calc = (await guildCalcs(q, season, holders, new Set([g]))).get(g) ?? null;
   const weekDate = weekDateOf(season, now);
   const wk = calc?.weeks.get(weekDate) ?? null;
@@ -684,7 +695,7 @@ export async function guildSeasonStanding(
       union select unnest(${uuidArray(holderIds)}::uuid[])
     ), held as ${HELD}, mine as (
       select ${HOLDER_KEY} as user_id, to_char(p.week, 'YYYY-MM-DD') as week, sum(p.points)::bigint as c from season_points p
-      left join held on held.point_id = p.id
+      left join held on held.point_id = coalesce(p.voids_id, p.id)
       where p.season_id = ${season.pointsId} and p.guild_id = ${g}::uuid and coalesce(held.kind, 'release') <> 'hold'
         and ${HOLDER_KEY} = any(${uuidArray(holderIds)}::uuid[])
       group by 1, 2

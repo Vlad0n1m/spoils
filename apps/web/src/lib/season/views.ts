@@ -65,6 +65,22 @@ function remember<T>(m: Map<string, { at: number; v: Promise<T> }>, key: string,
   return v;
 }
 
+/** The season board and its NFT places, memoized per season for BOARD.API_MEMO_MS per process (module doc). */
+function seasonCore(db: Db, season: SeasonInfo, now: number): Promise<{ b: Ranked; blocking: string[] }> {
+  return remember(coreMemo, season.pointsId, now, async () => {
+    const b = await rankBoard(db, season, { at: now, scope: "season" });
+    return { b, blocking: nftPlaceGuilds(await prizePlaces(db, b.season, b.ranked)) };
+  });
+}
+
+/**
+ * The season board of the lobby's polled reads (GET /api/season, /api/season/me — every open Season tab, every
+ * 20–30 s): the same memoized rankBoard as /board/me, so a poll never recomputes the board from the whole journal.
+ */
+export async function sharedSeasonBoard(db: Db, season: SeasonInfo, now: number): Promise<Ranked> {
+  return (await seasonCore(db, season, now)).b;
+}
+
 /** The board header's live prize pool (GS §6.1): the pool wallet on chain + what iDos spends still owe it. */
 export async function boardPool(db: Db, season: Pick<SeasonInfo, "id">): Promise<BoardPoolDto> {
   const wallet = payWallets()?.pool ?? null;
@@ -131,13 +147,8 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
   const mg = m.rows[0];
   if (mg) {
     const gid = mg.guild_id.toLowerCase();
-    const core = () =>
-      remember(coreMemo, season.pointsId, now, async () => {
-        const b = await rankBoard(db, season, { at: now, scope: "season" });
-        return { b, blocking: nftPlaceGuilds(await prizePlaces(db, b.season, b.ranked)) };
-      });
     const { row, split } = await remember(guildMemo, `${season.pointsId}:${gid}`, now, async () => {
-      const { b, blocking } = await core();
+      const { b, blocking } = await seasonCore(db, season, now);
       // The guild's own row wherever it stands (GS §6.1: the top and the player's row at the bottom); null when the
       // guild has nothing counted this season (no place).
       const dto = await boardDto(db, season, { at: now, scope: "season", week: "current", limit: 0, include: [gid], honor: false, board: b });

@@ -11,9 +11,10 @@ import { countAndSample, type CheckDef } from "./check";
  * - season_claims_roster: at most one claim per account (the key) and every claim is a row of the T−21 roster
  *   of its guild — the score after T−21 counts by season_rosters only. Sample `season:user`.
  * - season_guild_weeks_closed: the cache of a closed week equals the journal's S of the week over the rows it
- *   was closed with (points + bonus ≤ Σ the guild's rows of that week that are not held; a later leave before
- *   the lock only lowers the journal's S over holders, never raises it above the cache's rows). Sample
- *   `season:guild:week`.
+ *   was closed with (points + bonus ≤ Σ the guild's rows of that week that were not held, as the journal stood when
+ *   the cache was written — rows and marks up to updated_at: a void or hold of the review after the close never
+ *   trips it; a compensation goes with its row's mark; a later leave before the lock only lowers the journal's S
+ *   over holders, never raises it above the cache's rows). Sample `season:guild:week`.
  * - season_scored_items: every item with scored_at (GS P-2) is in exactly one extract row — the row of the entry
  *   that created it (its first item_events ref, else found_entry_id), not voided away as a duplicate. Sample `id`.
  * - season_roster_score: after T−21 the guild score counts by season_rosters only — the cache of a guild week
@@ -76,15 +77,20 @@ export const seasonGuildWeeksCheck: CheckDef = {
     countAndSample(
       tx,
       sql`
-      with held as (select distinct on (point_id) point_id, kind from season_point_marks order by point_id, at desc, id desc),
+      with w as (
+        select season_id, guild_id, week, points + bonus as cached, updated_at from season_guild_weeks where closed
+      ),
       j as (
-        select p.season_id, p.guild_id, p.week, sum(p.points)::bigint as s from season_points p
-        left join held on held.point_id = p.id
-        where p.guild_id is not null and coalesce(held.kind, 'release') <> 'hold' group by 1, 2, 3
+        select w.season_id, w.guild_id, w.week, coalesce(sum(p.points), 0)::bigint as s
+        from w
+        left join season_points p on p.season_id = w.season_id and p.guild_id = w.guild_id and p.week = w.week and p.at <= w.updated_at
+          and coalesce((select m.kind from season_point_marks m where m.point_id = coalesce(p.voids_id, p.id) and m.at <= w.updated_at
+            order by m.at desc, m.id desc limit 1), 'release') <> 'hold'
+        group by 1, 2, 3
       )
       select w.season_id || ':' || w.guild_id::text || ':' || w.week::text as id
-      from season_guild_weeks w left join j on j.season_id = w.season_id and j.guild_id = w.guild_id and j.week = w.week
-      where w.closed and w.points + w.bonus > greatest(coalesce(j.s, 0), 0)`,
+      from w join j on j.season_id = w.season_id and j.guild_id = w.guild_id and j.week = w.week
+      where w.cached > greatest(j.s, 0)`,
     ),
 };
 
@@ -124,7 +130,7 @@ export const seasonRosterScoreCheck: CheckDef = {
         from w
         left join season_points p on p.season_id = w.season_id and p.guild_id = w.guild_id and p.week = w.week and p.at <= w.updated_at
           and exists (select 1 from season_rosters r where r.season_id = p.season_id and r.guild_id = p.guild_id and r.user_id = coalesce(p.lock_user_id, p.user_id))
-          and coalesce((select m.kind from season_point_marks m where m.point_id = p.id and m.at <= w.updated_at
+          and coalesce((select m.kind from season_point_marks m where m.point_id = coalesce(p.voids_id, p.id) and m.at <= w.updated_at
             order by m.at desc, m.id desc limit 1), 'release') <> 'hold'
         group by 1, 2, 3
       )

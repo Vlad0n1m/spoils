@@ -21,13 +21,12 @@ import { SEASON_RULES, prorate, pvpWeekCuts } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { confirmedCrowds } from "../integrity/crowds";
 import { listSeasons, weekBounds, weekDateOf, type SeasonInfo } from "./config";
-import { digestOf, digestTotals, weekRows } from "./digest";
+import { digestOf, digestTotals, weekRows, type DigestRow } from "./digest";
 import { guildCalcs, rankBoard } from "./board";
 import { holdersAt } from "./holders";
-import { voidTargets, writeCompensation, type VoidTarget } from "./marks";
+import { lockSeasonWeeks, voidTargets, writeCompensation, type VoidTarget } from "./marks";
 
 const DAY_MS = 86_400_000;
-const WEEK_LOCK_NS = 727_104;
 
 const left = (t: VoidTarget) => t.points + t.voided;
 
@@ -117,16 +116,27 @@ async function pvpCuts(tx: Tx, season: SeasonInfo, week: string, now: Date): Pro
   return taken;
 }
 
-/** Writes season_guild_weeks for `week` from the journal (board.ts guildCalcs); `closed` marks a closed week. */
-export async function refreshGuildWeeks(tx: Pick<Tx, "execute">, season: SeasonInfo, week: string, at: number, closed: boolean): Promise<number> {
+/**
+ * Writes season_guild_weeks for `week` from the journal (board.ts guildCalcs); `closed` marks a closed week. `rows` —
+ * the week's digest rows if the caller has them.
+ */
+export async function refreshGuildWeeks(tx: Pick<Tx, "execute">, season: SeasonInfo, week: string, at: number, closed: boolean, rows?: readonly DigestRow[]): Promise<number> {
   const holders = await holdersAt(tx, season, at);
   const calcs = await guildCalcs(tx, season, holders);
-  const rows = await weekRows(tx, season.pointsId, week);
+  // The week's rows by guild, once (not one pass over every row of the week per guild).
+  const byGuild = new Map<string, DigestRow[]>();
+  for (const r of rows ?? (await weekRows(tx, season.pointsId, week))) {
+    if (!r.guildId) continue;
+    const g = r.guildId.toLowerCase();
+    const list = byGuild.get(g);
+    if (list) list.push(r);
+    else byGuild.set(g, [r]);
+  }
   let n = 0;
   for (const c of calcs.values()) {
     const wk = c.weeks.get(week);
     if (!wk) continue;
-    const own = rows.filter((r) => r.guildId?.toLowerCase() === c.guildId);
+    const own = byGuild.get(c.guildId) ?? [];
     const digest = own.length > 0 ? digestOf(own) : null;
     await tx.execute(sql`
       insert into season_guild_weeks (season_id, guild_id, week, points, bonus, raw, w, closed, reached_at, digest, updated_at)
@@ -170,14 +180,14 @@ export async function closeWeek(db: Db, season: SeasonInfo, weekNo: number, now:
   const week = weekDateOf(season, bounds.start);
   const base = { seasonId: season.pointsId, week, weekNo, cuts: false, p11: 0, p12: 0, guilds: 0, sha256: null };
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${WEEK_LOCK_NS}, hashtext(${`${season.pointsId}:${week}`}))`);
+    await lockSeasonWeeks(tx, [{ seasonId: season.pointsId, week }]);
     const had = await tx.execute(sql`select 1 from season_week_digests where season_id = ${season.pointsId} and week = ${week}::date`);
     if (had.rows.length > 0) return { ...base, status: "already" as const };
     const cuts = weekNo >= (await engineFromWeek(tx, season.pointsId));
     const p11 = cuts ? await linkedCaps(tx, season, week, now) : 0;
     const p12 = cuts ? await pvpCuts(tx, season, week, now) : 0;
-    const guilds = await refreshGuildWeeks(tx, season, week, now.getTime(), true);
     const rows = await weekRows(tx, season.pointsId, week);
+    const guilds = await refreshGuildWeeks(tx, season, week, now.getTime(), true, rows);
     const sha256 = digestOf(rows);
     await tx.execute(sql`
       insert into season_week_digests (season_id, week, week_no, sha256, row_count, totals, closed_at)

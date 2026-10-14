@@ -53,10 +53,12 @@ export async function pointsPaused(q: Q): Promise<boolean> {
 }
 
 /**
- * SQL boolean: point row `alias` is held now — its latest mark is `hold`. Rows without marks are not held.
+ * SQL boolean: point row `alias` is held now — its latest mark is `hold`. Rows without marks are not held; a
+ * compensating row is held while the row it voids is (board.ts HELD: a void goes with its row).
  */
 export function heldSql(alias: string): SQL {
-  return sql`coalesce((select m.kind = 'hold' from season_point_marks m where m.point_id = ${sql.raw(alias)}.id order by m.at desc, m.id desc limit 1), false)`;
+  const a = sql.raw(alias);
+  return sql`coalesce((select m.kind = 'hold' from season_point_marks m where m.point_id = coalesce(${a}.voids_id, ${a}.id) order by m.at desc, m.id desc limit 1), false)`;
 }
 
 /**
@@ -82,6 +84,30 @@ export interface VoidTarget {
   at: number;
   /** Already voided (Σ of its compensating rows, ≤ 0). */
   voided: number;
+}
+
+/**
+ * Advisory lock namespace of a season week (`<season>:<week date>`): the week close (week-close.ts) holds it while it
+ * cuts and caches the week, a void (voidPoints) holds the weeks of its rows — so two writers of compensating rows
+ * never void the same row from the same stale «what is left» (Σ voids beyond the row's points).
+ */
+export const WEEK_LOCK_NS = 727_104;
+
+/** Lock season weeks (sorted, each once): the order every holder of more than one takes them in. */
+export async function lockSeasonWeeks(tx: Pick<Tx, "execute">, keys: Iterable<{ seasonId: string; week: string }>): Promise<void> {
+  for (const k of [...new Set([...keys].map((x) => `${x.seasonId}:${x.week}`))].sort()) {
+    await tx.execute(sql`select pg_advisory_xact_lock(${WEEK_LOCK_NS}, hashtext(${k}))`);
+  }
+}
+
+/** Re-read what is already voided of `rows` (after the week locks: a void committed meanwhile is counted). */
+async function refreshVoided(tx: Pick<Tx, "execute">, rows: VoidTarget[]): Promise<void> {
+  if (rows.length === 0) return;
+  const r = await tx.execute<{ id: number; voided: number }>(sql`
+    select voids_id as id, coalesce(sum(points), 0)::int as voided from season_points
+    where voids_id = any(${`{${rows.map((x) => x.id).join(",")}}`}::bigint[]) group by voids_id`);
+  const by = new Map(r.rows.map((x) => [Number(x.id), Number(x.voided)] as const));
+  for (const x of rows) x.voided = by.get(x.id) ?? 0;
 }
 
 /** Rows to void or mark: what is left of each (points + already voided). */
@@ -311,6 +337,9 @@ export async function voidPoints(db: Db, actor: AuditActor, i: MarkInput, now: D
   return db.transaction(async (tx) => {
     const sel = await selected(tx, i.selection, i.flagId, "void", i.attested ?? [], now);
     if ("error" in sel) return { ok: false as const, error: sel.error, ...(sel.missing ? { missing: sel.missing } : {}) };
+    // The weeks of the rows first (a week close or another void of them waits or has committed), then what is left.
+    await lockSeasonWeeks(tx, sel.rows);
+    await refreshVoided(tx, sel.rows);
     let points = 0;
     let rows = 0;
     for (const r of sel.rows) {

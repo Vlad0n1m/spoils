@@ -65,8 +65,10 @@ import { guildPrizeShares, prizeRights } from "./claims";
 import { listSeasons, pickSeason, resetSeasonCache, seasonAt, weekBounds, weekDateOf, weekNoOf, type SeasonInfo } from "./config";
 import { digestLine, digestOf, weekRows } from "./digest";
 import { holdersAt } from "./holders";
-import { holdPoints, pointsPaused, releasePaused, releasePoints, setPointsPaused, voidPoints } from "./marks";
+import { holdPoints, lockSeasonWeeks, pointsPaused, releasePaused, releasePoints, setPointsPaused, voidPoints, voidTargets, writeCompensation } from "./marks";
 import { lockRosterIfDue } from "./roster-lock";
+import { seasonPublic } from "./season";
+import { ensureUserWeek } from "./user-weeks";
 import { startSeason } from "./start";
 import { STEPPE_BOSS_HITS_MAX, steppeSummary, type SessionSummary } from "./session-summary";
 import { feedSeasonName, postSeasonTop3, top3Moves, top3Text, type FeedPoster, type SeasonTop3Post } from "./top3-feed";
@@ -1800,5 +1802,197 @@ describe("one rules book: the web's week, phase and boss bound are the book's (G
     const exit = { userId: "u", entryId: "e", matchId: "m", sessionGuildId: null, enteredAt: new Date(NOW - HOUR), exit: "extract" as const, onMapMs: 10 * MIN, lootCr: 0, rankedKills: [], now: new Date(NOW) };
     assert.equal(steppeSummary({ ...exit, bossKills: 100 }).bossHits.length, STEPPE_BOSS_HITS_MAX);
     assert.equal(steppeSummary({ ...exit, bossKills: 3 }).bossHits.length, 3);
+  });
+});
+
+// ---------------------------------------------------------------------------- adversarial review (15.10)
+
+describe("adversarial review: holds and voids, races, the polled reads", () => {
+  const confirmedFlag = async (o: { guildId?: string | null; users?: string[] }) =>
+    Number((await db.execute<{ id: number }>(sql`
+      insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, user_ids, guild_id, status, evidence)
+      values ('A-2', 'pvp_matrix', ${o.guildId ? "guild" : "user"}, ${randomUUID()}, 'killer', 's:ts1', ${`{${(o.users ?? []).join(",")}}`}::uuid[],
+        ${o.guildId ?? null}::uuid, 'confirmed', '{}'::jsonb) returning id`)).rows[0]!.id);
+
+  test("a void of a held row is not subtracted twice: the void goes with its row's mark (board, my rows, digest totals)", async () => {
+    const season = await s1();
+    const a = await user();
+    const G = await guild("HVD", [a]);
+    await pt(season, a, G, "extract", 100, inWeek(3));
+    const held = await pt(season, a, G, "extract", 40, inWeek(3, HOUR));
+    const f = await confirmedFlag({ users: [a] });
+    const sel = { seasonId: season.pointsId, pointIds: [held] };
+    const score = async () => (await rankBoard(db, season, { at: NOW })).ranked.find((r) => r.calc.guildId === G)?.calc.score ?? 0;
+    assert.equal((await holdPoints(db, SYSTEM_ACTOR, { selection: sel, flagId: f, rule: "A-2" }, new Date(NOW))).ok, true);
+    assert.equal(await score(), 100);
+    // Hold, then void without a release — the usual review path.
+    assert.deepEqual(await voidPoints(db, SYSTEM_ACTOR, { selection: sel, flagId: f, rule: "A-2" }, new Date(NOW + MIN)), { ok: true, rows: 1, points: 40 });
+    assert.equal(await score(), 100, "the held row and its void both count nowhere (was 60: the void subtracted from S, the row not added)");
+    const calc = (await guildCalcs(db, season, await holdersAt(db, season, NOW))).get(G)!.weeks.get(weekDateOf(season, inWeek(3)))!;
+    assert.deepEqual([calc.s, calc.notCounted.held ?? 0, calc.notCounted["rule:A-2"] ?? 0], [100, 0, 0], "held net 0: 40 held, −40 of its void");
+    const me = await boardMe(db, a, NOW, season);
+    assert.deepEqual(me.rows.filter((r) => r.points !== 100).map((r) => [r.points, r.held]), [[-40, true], [40, true]], "the void shows held with its row");
+    const st = await guildSeasonStanding(db, season, G, a, NOW);
+    assert.equal(st.members.find((x) => x.you)!.points, 100);
+    const rows = await weekRows(db, season.pointsId, weekDateOf(season, inWeek(3)));
+    const { digestTotals } = await import("./digest");
+    const t = digestTotals(rows)[G]!;
+    assert.deepEqual([t.counted, t.held, t.voided], [100, 0, 0]);
+    // Released: the row and its void count together — the void takes the 40 once.
+    assert.equal((await releasePoints(db, SYSTEM_ACTOR, { selection: sel, flagId: f, rule: "A-2" }, new Date(NOW + 2 * MIN))).ok, true);
+    assert.equal(await score(), 100);
+    for (const ch of [seasonUserWeeksCheck, seasonCompensationsCheck]) assert.equal((await check(ch)).count, 0, ch.key);
+  });
+
+  test("the week close cuts a held row: nothing is lost while it is held, the cut applies once it is released", async () => {
+    const season = await s1();
+    const [ga, gb, v1] = [await user(), await user(), await user()];
+    const G = await guild("HPC", [ga, gb]);
+    const V = await guild("HPV", [v1]);
+    const at = inWeek(5);
+    await pt(season, ga, G, "extract", 600, at);
+    for (let k = 0; k < 30; k++) await pt(season, gb, G, "pvp", 10, at + k * MIN, { victimGuild: V });
+    await pt(season, v1, V, "extract", 1_000, at);
+    const f = await confirmedFlag({ guildId: G });
+    assert.equal((await holdPoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, guildId: G, source: "pvp" }, flagId: f, rule: "A-2" }, new Date(NOW - HOUR))).ok, true);
+    const r = await closeWeek(db, season, 5, new Date(NOW));
+    assert.equal(r.p12, 200, "P-12a cuts the held PvP too (it counts once released)");
+    const week = weekDateOf(season, at);
+    const wk = async () => (await rankBoard(db, season, { at: NOW, scope: "week", weekDate: week })).ranked.find((x) => x.calc.guildId === G)!.week!;
+    assert.equal((await wk()).s, 600, "held: the PvP and its cuts count nowhere (was 400: the cuts subtracted, the PvP not added)");
+    const cache = await db.execute<{ s: number }>(sql`select (points + bonus)::int as s from season_guild_weeks where guild_id = ${G}::uuid and week = ${week}::date`);
+    assert.equal(Number(cache.rows[0]!.s), 600);
+    const dg = (await digestsView(db, NOW, season)).weeks.find((x) => x.weekNo === 5)!;
+    assert.deepEqual(dg.voided.filter((x) => x.guildId === G), [], "a cut of a held row is held in the digest, not a void yet");
+    assert.equal(((dg.totals as Record<string, { held: number; counted: number }>)[G]!).held, 300 - 200);
+    assert.equal((await releasePoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, guildId: G, source: "pvp" }, flagId: f, rule: "A-2" }, new Date(NOW + HOUR))).ok, true);
+    assert.equal((await wk()).s, 700, "released: 600 + 300 − 200");
+    for (const ch of [seasonGuildWeeksCheck, seasonCompensationsCheck, seasonUserWeeksCheck]) assert.equal((await check(ch)).count, 0, ch.key);
+  });
+
+  test("season_guild_weeks_closed compares the cache with the journal as it stood at the close: a later void or hold is no alarm", async () => {
+    const season = await s1();
+    const a = await user();
+    const G = await guild("LVC", [a]);
+    await pt(season, a, G, "extract", 100, inWeek(4));
+    const late = await pt(season, a, G, "extract", 40, inWeek(4, HOUR));
+    const other = await pt(season, a, G, "extract", 25, inWeek(4, 2 * HOUR));
+    await closeWeek(db, season, 4, new Date(NOW));
+    assert.equal((await check(seasonGuildWeeksCheck)).count, 0);
+    const f = await confirmedFlag({ users: [a] });
+    assert.equal((await voidPoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, pointIds: [late] }, flagId: f, rule: "A-2" }, new Date(NOW + HOUR))).ok, true);
+    assert.equal((await holdPoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, pointIds: [other] }, flagId: f, rule: "A-2" }, new Date(NOW + 2 * HOUR))).ok, true);
+    assert.equal((await check(seasonGuildWeeksCheck)).count, 0, "the review's void and hold after the close (was: cache 165 > journal 100)");
+    // A cache above the journal of its own close is still caught.
+    await db.execute(sql`update season_guild_weeks set points = points + 1 where guild_id = ${G}::uuid`);
+    assert.equal((await check(seasonGuildWeeksCheck)).count, 1);
+  });
+
+  test("P-7 PAIR_DAILY holds under concurrent exits: two killers of one guild on one victim guild take turns", async () => {
+    const season = await s1();
+    const P = SEASON_RULES.PVP;
+    const [k1, k2] = [await user(), await user()];
+    const K = await guild("KRC", [k1, k2]);
+    const [v1, v2] = [await user(), await user()];
+    const V = await guild("VRC", [v1, v2]);
+    await pt(season, v1, V, "extract", P.LEGIT_MIN_POINTS, NOW - 2 * DAY);
+    // The pair already has PAIR_DAILY − 1 counted kills today (other killers of K).
+    for (let i = 0; i < P.PAIR_DAILY - 1; i++) {
+      const filler = await user();
+      await pt(season, filler, K, "pvp", SEASON_RULES.PVP_POINTS[1], NOW - (i + 1) * MIN, { victimGuild: V });
+    }
+    const m = randomUUID();
+    for (const v of [v1, v2]) await entry(v, m, { guild: V, atMs: 0 });
+    const run = async (k: string, v: string) => {
+      const e = await entry(k, m, { guild: K, atMs: 0, status: "exited" });
+      const id = await kill(k, v, m, e, NOW);
+      return summary({ userId: k, entryId: e, matchId: m, entryGuildId: K, kills: [{ killId: id, victimId: v, ranked: true, tier: 1, legNo: 1 }] });
+    };
+    const [s1k, s2k] = [await run(k1, v1), await run(k2, v2)];
+    let wrote!: () => void;
+    const written = new Promise<void>((r) => (wrote = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const t1 = db.transaction(async (tx) => {
+      await awardSummary(tx, s1k, season);
+      wrote();
+      await gate;
+    });
+    await written;
+    const t2 = db.transaction((tx) => awardSummary(tx, s2k, season));
+    const raced = await Promise.race([t2.then(() => "done"), new Promise<string>((r) => setTimeout(() => r("waiting"), 400))]);
+    release();
+    await Promise.all([t1, t2]);
+    assert.equal(raced, "waiting", "the second exit waits for the first one's pair count");
+    const pair = await db.execute<{ n: number }>(sql`
+      select count(*)::int as n from season_points where source = 'pvp' and points > 0 and guild_id = ${K}::uuid and victim_guild_id = ${V}::uuid`);
+    assert.equal(pair.rows[0]!.n, P.PAIR_DAILY, "never PAIR_DAILY + 1");
+    const reasons = [...(await rowsOf(k1)), ...(await rowsOf(k2))].filter((r) => r.source === "pvp").map((r) => r.reason).sort();
+    assert.deepEqual(reasons, [null, "pair_daily"].sort());
+  });
+
+  test("a void racing the week close's cut of the same row never takes more than the row had", async () => {
+    const season = await s1();
+    const a = await user();
+    const G = await guild("RVW", [a]);
+    const row = await pt(season, a, G, "pvp", 100, inWeek(2));
+    const week = weekDateOf(season, inWeek(2));
+    const f = await confirmedFlag({ users: [a] });
+    let wrote!: () => void;
+    const written = new Promise<void>((r) => (wrote = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    // A week close in progress: it holds the week and has cut 60 of the row, not committed yet.
+    const close = db.transaction(async (tx) => {
+      await lockSeasonWeeks(tx, [{ seasonId: season.pointsId, week }]);
+      const [t] = await voidTargets(tx, sql`p.id = ${row}`);
+      assert.equal(await writeCompensation(tx, t!, 60, { rule: "P-12", key: "P-12b", reason: "pvp_share", now: new Date(NOW) }), 60);
+      wrote();
+      await gate;
+    });
+    await written;
+    const v = voidPoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, pointIds: [row] }, flagId: f, rule: "A-2" }, new Date(NOW + MIN));
+    const raced = await Promise.race([v.then(() => "done"), new Promise<string>((r) => setTimeout(() => r("waiting"), 400))]);
+    release();
+    await close;
+    assert.equal(raced, "waiting", "the void waits for the week");
+    assert.deepEqual(await v, { ok: true, rows: 1, points: 40 }, "only what is left after the cut (was 100: Σ voids −160 on a 100 row)");
+    const left = await db.execute<{ s: number }>(sql`select sum(points)::int as s from season_points where id = ${row} or voids_id = ${row}`);
+    assert.equal(Number(left.rows[0]!.s), 0);
+    for (const ch of [seasonCompensationsCheck, seasonUserWeeksCheck]) assert.equal((await check(ch)).count, 0, ch.key);
+  });
+
+  test("the P-11 counter is seeded from the account's own rows and, for a merged-away account, the rows re-pointed from it", async () => {
+    const season = await s1();
+    const [p, s] = [await user(), await user()];
+    const week = weekDateOf(season, inWeek(3));
+    await pt(season, p, null, "extract", 70, inWeek(3));
+    const moved = await pt(season, s, null, "extract", 30, inWeek(3, MIN));
+    await pt(season, s, null, "extract", 11, inWeek(4));
+    // The merge's re-point (the trigger's columns written directly: db:push has no trigger) and its merged_into.
+    await db.execute(sql`update season_points set user_id = ${p}::uuid, orig_user_id = ${s}::uuid where id = ${moved}`);
+    await db.execute(sql`update users set merged_into = ${p}::uuid where id = ${s}::uuid`);
+    await db.execute(sql`delete from season_user_weeks`);
+    for (const u of [p, s]) await db.transaction((tx) => ensureUserWeek(tx, season.pointsId, u, week));
+    const w = await db.execute<{ user_id: string; counted: number }>(sql`select user_id::text as user_id, counted from season_user_weeks order by counted`);
+    assert.deepEqual(w.rows.map((x) => [x.user_id, Number(x.counted)]), [[s, 30], [p, 70]]);
+    // The plan of a live account never scans the week for re-pointed rows (a one-time filter on merged_into).
+    const plan = await db.execute<{ "QUERY PLAN": string }>(sql`explain select points from season_points
+      where season_id = ${season.pointsId} and week = ${week}::date and orig_user_id = ${p}::uuid
+        and exists (select 1 from users x where x.id = ${p}::uuid and x.merged_into is not null)`);
+    assert.match(plan.rows.map((x) => x["QUERY PLAN"]).join("\n"), /One-Time Filter/);
+  });
+
+  test("the lobby's polled reads share the memoized season board; without the memo the read is fresh", async () => {
+    const season = await s1();
+    const a = await user();
+    const G = await guild("MEM", [a]);
+    await pt(season, a, G, "extract", 100, inWeek(3));
+    const first = await seasonPublic(db, a, NOW, season, { memo: true });
+    assert.equal(first.leaderboard[0]!.points, 100);
+    await pt(season, a, G, "extract", 50, inWeek(3, MIN));
+    assert.equal((await seasonPublic(db, a, NOW + 1_000, season, { memo: true })).leaderboard[0]!.points, 100, "within BOARD.API_MEMO_MS: the memo");
+    assert.equal((await seasonPublic(db, a, NOW + 1_000, season)).leaderboard[0]!.points, 150, "no memo: fresh");
+    assert.equal((await seasonPublic(db, a, NOW + SEASON_RULES.BOARD.API_MEMO_MS, season, { memo: true })).leaderboard[0]!.points, 150, "expired: read again");
   });
 });

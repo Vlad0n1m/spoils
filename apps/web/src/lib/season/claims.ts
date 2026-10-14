@@ -80,7 +80,7 @@ async function contributions(
     with held as (select distinct on (point_id) point_id, kind from season_point_marks order by point_id, at desc, id desc)
     select ${HOLDER_KEY}::text as user_id, p.guild_id::text as guild_id, p.at, p.points, to_char(p.week, 'YYYY-MM-DD') as week,
       (select o.at from season_points o where o.id = p.voids_id) as voids_at
-    from season_points p left join held on held.point_id = p.id
+    from season_points p left join held on held.point_id = coalesce(p.voids_id, p.id)
     where p.season_id = ${season.pointsId} and ${HOLDER_KEY} = any(${uuidArray(users)}::uuid[])
       and p.guild_id = any(${uuidArray(gs)}::uuid[]) and coalesce(held.kind, 'release') <> 'hold' and p.points <> 0`);
   const rowsOf = new Map<string, ContributionRow[]>();

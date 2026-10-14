@@ -13,6 +13,7 @@ import { spoilsSpot } from "../spoils-pay/spot-price";
 import { seasonDays, seasonNow, seasonOpen, type SeasonInfo } from "./config";
 import { passStatus } from "./verified";
 import { guildSeasonStanding, seasonLeaderboard } from "./board";
+import { sharedSeasonBoard } from "./views";
 import type { SeasonInfoDto, SeasonMeDto, SeasonPublicDto } from "./types";
 
 export function seasonInfoDto(s: SeasonInfo, now: number): SeasonInfoDto {
@@ -43,12 +44,21 @@ export function seasonRulesDto(s?: Pick<SeasonInfo, "startsAt" | "endsAt" | "pre
   };
 }
 
-export async function seasonPublic(db: Db, me: string | null, now: number, seasonIn?: SeasonInfo): Promise<SeasonPublicDto> {
+/**
+ * How a season read gets its board: `memo` — the process's memoized season board (views.ts sharedSeasonBoard, at most
+ * BOARD.API_MEMO_MS old): the routes polled by every open Season tab pass it; without it the board is read fresh.
+ */
+export interface SeasonReadOpts {
+  memo?: boolean;
+}
+
+export async function seasonPublic(db: Db, me: string | null, now: number, seasonIn?: SeasonInfo, opts: SeasonReadOpts = {}): Promise<SeasonPublicDto> {
   const season = seasonIn ?? (await seasonNow(db, now));
   const wallet = payWallets()?.pool ?? null;
+  const ranked = opts.memo ? await sharedSeasonBoard(db, season, now) : undefined;
   const [pool, board, price] = await Promise.all([
     seasonPool(db, season.id),
-    seasonLeaderboard(db, season, me, SEASON.LEADERBOARD_SIZE, now),
+    seasonLeaderboard(db, season, me, SEASON.LEADERBOARD_SIZE, now, ranked),
     spoilsSpot.get().catch(() => null),
   ]);
   return {
@@ -61,15 +71,16 @@ export async function seasonPublic(db: Db, me: string | null, now: number, seaso
   };
 }
 
-export async function seasonMe(db: Db, me: string, now: number, seasonIn?: SeasonInfo): Promise<SeasonMeDto> {
+export async function seasonMe(db: Db, me: string, now: number, seasonIn?: SeasonInfo, opts: SeasonReadOpts = {}): Promise<SeasonMeDto> {
   const season = seasonIn ?? (await seasonNow(db, now));
   const pass = await passStatus(db, me, season.id);
   const m = await membershipOf(db, me);
   let guild: SeasonMeDto["guild"] = null;
   let myPoints = 0;
   if (m) {
-    const st = await guildSeasonStanding(db, season, m.guildId, me, now);
-    const board = await seasonLeaderboard(db, season, me, 1, now);
+    const ranked = opts.memo ? await sharedSeasonBoard(db, season, now) : undefined;
+    const st = await guildSeasonStanding(db, season, m.guildId, me, now, ranked ? { holders: ranked.holders } : undefined);
+    const board = await seasonLeaderboard(db, season, me, 1, now, ranked);
     myPoints = st.mine;
     guild = {
       tag: m.tag,

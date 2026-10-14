@@ -27,7 +27,7 @@ export async function generateMetadata(): Promise<Metadata> {
 async function load(): Promise<SeasonPublicDto> {
   const now = Date.now();
   try {
-    return await seasonPublic(db, null, now);
+    return await seasonPublic(db, null, now, undefined, { memo: true });
   } catch (e) {
     console.error("[season] page failed", e);
     const s = await seasonNow(db, now).catch(() => currentSeason());

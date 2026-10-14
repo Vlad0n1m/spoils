@@ -17,8 +17,9 @@
  * - P-10: a row above rowCap counts 0 (`row_cap`) and alerts. §8.7: with economy_params.season_points_paused
  *   every new row gets a `hold` mark (season_point_marks).
  * - P-2: the session's raid-found uniques (scoredItemIds) get items.scored_at with the extract row that counts them.
- * Locks, always in this order: the victims' advisory locks (sorted), the account's week rows (sorted), the
- * guild-day advisory lock of P-8. Idempotent: season_points is unique on (source, ref_id), and applyExit runs
+ * Locks, always in this order: the victims' advisory locks (sorted), the guild-pair-day advisory locks of P-7
+ * (sorted), the account's week rows (sorted), the guild-day advisory lock of P-8. Idempotent: season_points is
+ * unique on (source, ref_id), and applyExit runs
  * once per exit (raid_exits).
  */
 import { sql } from "drizzle-orm";
@@ -36,9 +37,13 @@ import { ensureUserWeek } from "./user-weeks";
 export { PARAM_SEASON_POINTS_PAUSED };
 
 const DAY_MS = 86_400_000;
-/** Advisory lock namespaces: the P-7 victim day (one counted death a victim a day) and the P-8 guild day. */
+/**
+ * Advisory lock namespaces: the P-7 victim day (one counted death a victim a day), the P-8 guild day and the P-7
+ * guild pair day (PAIR_DAILY). 727_103 / 727_104 are the roster lock (roster-lock.ts) and the season week (marks.ts).
+ */
 const VICTIM_LOCK_NS = 727_101;
 const VERIFIED_LOCK_NS = 727_102;
+const PAIR_LOCK_NS = 727_105;
 
 /** Counted points of the session by source (rows actually written). */
 export type ExitPoints = Partial<Record<"extract" | "boss" | "pvp" | "verified_daily", number>>;
@@ -254,6 +259,14 @@ export async function awardSummary(tx: Tx, s: SessionSummary, season: SeasonInfo
     const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${userId}::uuid`);
     const killer = { nickname: nick.rows[0]?.nickname ?? null, enteredAt: new Date(s.enteredAt) };
     for (const kill of kills) judged.push({ kill, v: await victimSession(tx, kill.victimId, s.matchId, killer, now) });
+  }
+  // P-7 pair limit: two killers of one guild settling kills of one victim guild at once (different killers, different
+  // victims — no lock above is shared) take turns here; otherwise both read the pair's count below PAIR_DAILY and
+  // both count. Sorted, after the victims' locks and before the account's week rows (the module's lock order).
+  const pairGuild = (p1.guildId ?? s.entryGuildId)?.toLowerCase() ?? null;
+  if (pairGuild) {
+    const keys = [...new Set(judged.filter((j) => j.v.guildId).map((j) => `${season.pointsId}:${pairGuild}:${j.v.guildId}:${Math.floor(j.v.killedAt / DAY_MS)}`))].sort();
+    for (const key of keys) await tx.execute(sql`select pg_advisory_xact_lock(${PAIR_LOCK_NS}, hashtext(${key}))`);
   }
 
   // P-11: the account's week rows this session may write, locked in week order.

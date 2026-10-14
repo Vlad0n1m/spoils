@@ -13,5 +13,5 @@ export async function GET() {
   const c = await caller();
   const deny = registeredOnly(c);
   if (deny || c.kind !== "user") return deny!;
-  return json(await seasonMe(db, c.userId, worldNow()));
+  return json(await seasonMe(db, c.userId, worldNow(), undefined, { memo: true }));
 }
