@@ -1560,9 +1560,11 @@ type WorldHexDto = {
 человека (финальный — если вход был; шард без входов реплея не оставляет: `world/replay-upload.ts` `uploadWorthy`); хоп
 добавит WP-8. Web с env `REPLAY_DIR` пишет чанк файлом `<REPLAY_DIR>/<match>/<seq>.bin` (атомарно), строка
 `replay_chunks` — индекс (`data` null); без него — по-старому в базе. Хранение незакреплённых — `INTEGRITY.REPLAYS.RETENTION_DAYS`
-(60, было 90); бюджет — env `REPLAY_DISK_BUDGET_GB`, без него — заполненность тома `REPLAY_DIR`; тревога с
-`INTEGRITY.REPLAYS.DISK_ALERT`, аварийное удаление с `INTEGRITY.REPLAYS.DISK_PURGE` (`lib/integrity/replay-pins.ts`, cron
-`replays-retention`). Закрепления — `GUILD_SEASON_RULES.md` §8.11.
+(60, было 90); бюджет — env `REPLAY_DISK_BUDGET_GB`; тревога с `INTEGRITY.REPLAYS.DISK_ALERT`, аварийное удаление с
+`INTEGRITY.REPLAYS.DISK_PURGE` — только от бюджета (`lib/integrity/replay-pins.ts`, cron `replays-retention`). Без бюджета
+считается заполненность всего тома `REPLAY_DIR` — только тревога, без удаления: база, логи и образы на том же диске
+держали бы его выше черты, и правило стёрло бы все незакреплённые реплеи впустую. Каждое удаление — строка `admin_audit` и
+строка алерта (сообщения до ~1 800 знаков). Закрепления — `GUILD_SEASON_RULES.md` §8.11.
 
 ## 14. Данные, схема, API (сводка)
 Миграции и их номера — `HEX_WORLD_PLAN.md`. Здесь — что появляется.
