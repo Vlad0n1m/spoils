@@ -23,8 +23,8 @@
 | `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
 | `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`) | `chatChannelKey`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText`, подпись `slowModeLabel` | §11 |
 | `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`, `TOP_PLACES`), `BASE`, коды `zero_reason`, `REVIEW_CHECKS`, `PAYOUT_KINDS`/`PAYOUT_STATUSES` | очки, спор (`qualifiedRival`, `contestDamage`, `contestedFor`), неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ, проверка (`reviewChecksFor`); подписи `preseasonBannerLabel`, `prizePoolLabel`, `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`, `prizeCheckLabel`, `leaveGuildLabel`, `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel` | `GUILD_SEASON_RULES.md` |
-| `map/hex/{coords,layout,schedule,open-level,shape}.ts` (WP-4; своих чисел нет — `TILE`, `OPEN_LEVEL`, `GATE`, `SEAT` и данные раскладки) | `HEX_ORIGIN`, `SECTORS`, `HEX_LAYOUT_IDS`, `HEX_VERTICES`, `HEX_EDGE_FRAMES`, `HEX_HALF_PLANES` | координаты (`hexDistance`, `neighborOf`, `slotBetween`, `rotate120`, `tileKey`, `hexMapId`, `tileCentrePx`), раскладка (`hexLayout`, `gateHops`, `tilesConnected`), расписание (`tilePhase`, `tileCycleAt`, `tileCycleOf`, `msToWipe`, `lobbyEntryOpen`, `gateArrivalsOpen`, `autoPickOk`, `tileRoomsAt`), открытость (`tilesAtLevel`, `openLevelAt`, `tileOpenState`, `openTiles`, `lobbyEntryTiles`, `recalcOpenLevel`, `rushRaise`, `openLevelOverrideAllowed`), форма (`inHex`, `hexDepth`, `hexEdgeDepth`, `edgeToXY`/`xyToEdge`, `clampToTile`, `hexSegmentExit`, `hexReflect`, `hexCellInside`, `hexChunkOutside`) | §2–§4 |
-| `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше (полноту проверяет `rules-book.test.ts`) и `EXTERNAL` — числа старых модулей (`WORLD`, `NPC`, `XP`, `GUILD`), на которые ссылаются спецификации | `canonicalJson`, `rulesCanonicalJson` | §0 |
+| `map/hex/{coords,layout,schedule,open-level,shape}.ts` (WP-4; своих чисел нет — `TILE`, `OPEN_LEVEL`, `GATE`, `SEAT`; данные раскладки — `HEX_LAYOUTS`) | `HEX_LAYOUTS` (тир, биом, имя и место каждого тайла раскладки), `HEX_LAYOUT_IDS`, `SECTORS`, `HEX_ORIGIN`; производные `TILE.HEX` — `HEX_VERTICES`, `HEX_EDGE_FRAMES`, `HEX_HALF_PLANES`, `HEX_DEPTH_DIV`, `HEX_EDGE_LIMIT` | координаты (`slotDir`, `oppositeSlot`, `hexDistance`, `hexRing`, `neighborOf`, `slotBetween`, `rotate120`, `isLobby`, `tileKey`/`parseTileKey`, `hexMapId`/`parseHexMapId`, `tileCentrePx`, `tileCornersPx`), раскладка (`hexLayout`, `layoutTile`, `gateNeighbours`, `gateHops`, `tilesConnected`), расписание (`tilePhase`, `phaseOffsetMs`, `tileCycleAt`, `tileCycleOf`, `tileCycleNow`, `msToWipe`, `tileClockMs`, `lobbyEntryOpen`, `gateArrivalsOpen`, `autoPickOk`, `tileRoomsAt`), открытость (`tilesAtLevel`, `openLevelAt`, `openLevelChangedAt`, `tileOpenState`, `openTiles`, `lobbyEntryTiles`, `recalcOpenLevel`, `openSeatCap`, `openSeatFill`, `rushRaiseDue`, `rushRaise`, `openLevelOverrideAllowed`), форма (`hexGateCentre`, `inHex`, `hexDepth`, `hexEdgeDepth`, `hexNearestEdge`, `edgeToXY`/`xyToEdge`, `clampToTile`, `hexSegmentExit`, `hexReflect`, `hexCellInside`, `hexChunkOutside`) | §2–§4 |
+| `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше, включая `map/hex/*` (раскладка `HEX_LAYOUTS` — в части world: смена тира, биома, имени или места тайла меняет хэш Rules; полноту проверяет `rules-book.test.ts`) и `EXTERNAL` — числа старых модулей (`WORLD`, `NPC`, `XP`, `GUILD`), на которые ссылаются спецификации | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
   цифры в UI-строках: JSX, UI-атрибуты, текст Pixi и любые строки файла, похожие на текст (константы, объекты, `toast()`,
@@ -172,7 +172,9 @@
 | O9 | 3 | T3 | forest | 3,−1 Ashfall · ф1 | −2,3 Gallows Pass · ф2 | −1,−2 Vanta Wood · ф6 |
 
 Свойства (проверены скриптом 14.10; в коде — `hexLayout('s1a')` в `map/hex/layout.ts` и тест `hex-layout.test.ts`; фаза
-не хранится, а считается по формуле §3.2 и сверяется с таблицей):
+не хранится, а считается по формуле §3.2 и сверяется с таблицей). Строки таблицы — данные `HEX_LAYOUTS` (орбита, тир,
+биом, тайлы секторов A, B, C: q, r, имя); они в книге правил, поэтому хэш Rules v1.0 покрывает раскладку, а
+`hexLayout` строится только из них:
 - У каждого T1 край `home` и 5 ворот: 2 к соседним T1, 2 к T2, 1 к T3 кольца 2.
 - Ворот на тайле: T2 — 4 (O3), 5 (O4) или все 6 (O5); T3 — 2–4; T4 — 4; остальные края — `rim`.
 - Кольцо 2: 9 T2 и 3 T3. Кольцо 3: три пятна T3–T4–T3 (9 из 18 мест). Каждый T4 граничит с двумя T2 и двумя T3.
@@ -252,8 +254,15 @@
   вайпа. `tileOpenState` отдаёт `open`, `closesAfterWipe` (плашка на карте мира) и `opensAfterWipe`.
 - Пересчёт (`recalcOpenLevel`): повышение — сразу до уровня последних суток; понижение — когда каждые из последних
   `DOWN_AFTER_DAYS` суток заработали меньше текущего, до наибольшего уровня этих суток (можно сразу на два уровня).
-  Аварийное повышение (`rushRaise`) — на один уровень: выборки заполненности открытых тайлов (Σ занятых мест /
-  Σ `tileSeatCap`, T1 — по местам ворот) ≥ `RUSH_FILL` всё окно `RUSH_HOLD_MS`.
+  Аварийное повышение (`rushRaise(server, samples, now)`) — на один уровень: выборки заполненности открытых тайлов
+  ≥ `RUSH_FILL` всё окно `RUSH_HOLD_MS`. Заполненность — `openSeatFill(server, at, held)`: Σ занятых мест / Σ
+  `tileSeatCap` по тайлам, открытым в момент выборки (`openTiles(server, at)`, T1 — по местам ворот), а не по набору
+  уровня: после смены уровня тайлы открываются и запечатываются по одному на своих вайпах. Окно меряет только текущий
+  уровень: выборка-якорь (последняя не позже `now − RUSH_HOLD_MS`) — не раньше последней смены уровня
+  (`openLevelChangedAt`; запись с тем же уровнем — не смена), и с якоря открыт ровно набор уровня (после понижения —
+  лишние тайлы уже запечатаны). Поэтому следующее
+  аварийное повышение ждёт, пока новые тайлы откроются на своих вайпах (до цикла тайла), и ещё `RUSH_HOLD_MS` полной
+  заполненности; двух повышений на одних выборках не бывает.
 - Хэш карт от печати не меняется — сборка оболочки не нужна.
 - Ручная правка: `economy_params.world.open_level_override`, пишет только аккаунт Влада, действует со следующего вайпа
   тайла, каждая правка — строка публичного changelog на `/season` (время, было → стало, причина). Запрет в последние
