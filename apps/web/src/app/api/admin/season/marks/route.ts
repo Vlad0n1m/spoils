@@ -15,13 +15,19 @@ const MESSAGE: Record<MarkError, string> = {
   flag_not_theirs: "Флаг не про эту гильдию или не про эти аккаунты (GS §8.6).",
   nothing_selected: "Под выбор не попала ни одна строка.",
   bad_rule: "Правило — номер вида P-7, A-2, Z-9 или §8.7.",
+  flag_dismissed: "Флаг отклонён (dismissed): по нему можно только вернуть удержанное (release).",
+  flag_not_confirmed: "Void — только по подтверждённому флагу (confirmed, GS §7.4 п. 1, A-2).",
+  guild_sanction:
+    "Void всей гильдии — санкция против гильдии: нужно A-14 (лидер или офицер либо ≥ 3 участника с подтверждёнными флагами и улика с её стороны). Иначе — только строки PvP от жертв (флаг стороны жертвы, A-2) или строки аккаунтов.",
 };
 
 /**
  * POST /api/admin/season/marks — season points hold / release / void and the global pause (GS §8.6–§8.7,
  * WP-11). INTEGRITY_WRITERS only (403 read_only for other admins), each write an admin_audit row:
- *   { action: "hold" | "release" | "void", flagId, rule, note?, guildId? | userId? | pointIds?, week?, source? }
- *     — a guild's rows need a flag of that guild, an account's rows a flag about that account;
+ *   { action: "hold" | "release" | "void", flagId, rule, note?, guildId? | userId? | pointIds?, week?, source?, replayRoutes? }
+ *     — a guild's rows need a flag of that guild, an account's rows a flag about that account; a victim-side flag takes
+ *     only its guild's PvP rows from its victims (A-2); a void needs a confirmed flag, a void of a whole guild also A-14
+ *     (`replayRoutes: true` — the reviewer saw agreed routes in a replay, A-14 evidence); a dismissed flag only releases;
  *   { action: "pause" | "resume", reason } — economy_params.season_points_paused and a public changelog line;
  *   { action: "release_paused", reason, seasonId? } — after the resume, lift the pause's holds of the whole season
  *     (no flag: a global hold, GS §8.6; rows held since with a flag stay held), a public changelog line.
@@ -61,9 +67,18 @@ export async function POST(req: Request) {
       source,
       pointIds: Array.isArray(b.pointIds) ? b.pointIds.map(Number) : null,
     };
-    const input = { selection, flagId: flagId !== null && Number.isSafeInteger(flagId) ? flagId : null, rule: typeof b.rule === "string" ? b.rule.trim() : "", note: noteOf(b.note) };
+    const input = {
+      selection,
+      flagId: flagId !== null && Number.isSafeInteger(flagId) ? flagId : null,
+      rule: typeof b.rule === "string" ? b.rule.trim() : "",
+      note: noteOf(b.note),
+      attested: b.replayRoutes === true ? (["replay_routes"] as const) : [],
+    };
     const r = b.action === "hold" ? await holdPoints(db, admin, input) : b.action === "release" ? await releasePoints(db, admin, input) : await voidPoints(db, admin, input);
-    if (!r.ok) return adminJson({ ...r, message: MESSAGE[r.error] }, r.error === "unknown_flag" ? 404 : 400);
+    if (!r.ok) {
+      const missing = r.missing?.length ? ` Не хватает: ${r.missing.map((m) => (m === "involvement" ? "участия её стороны" : "улики с её стороны")).join(", ")}.` : "";
+      return adminJson({ ...r, message: MESSAGE[r.error] + missing }, r.error === "unknown_flag" ? 404 : 400);
+    }
     return adminJson(r);
   });
 }

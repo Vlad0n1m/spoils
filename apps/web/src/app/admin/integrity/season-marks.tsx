@@ -6,7 +6,8 @@ import { useState } from "react";
 /**
  * Season points hold / release / void (GS §8.6–§8.7, WP-11) and the global pause, for INTEGRITY_WRITERS (the
  * server refuses everyone else with 403). Posts JSON to /api/admin/season/marks; no <form>. A guild's rows need a
- * flag of that guild, an account's rows a flag about the account — the server checks it.
+ * flag of that guild, an account's rows a flag about the account, a victim-side flag takes only the PvP rows from its
+ * victims (A-2), a void needs a confirmed flag and, for a whole guild, A-14 — the server checks it all.
  */
 
 const btn =
@@ -43,9 +44,10 @@ export function SeasonMarks({ flagId, guildId = null, userIds = [], flagIds = []
   const [note, setNote] = useState("");
   const [flag, setFlag] = useState(flagId !== undefined ? String(flagId) : String(flagIds[0] ?? ""));
   const [who, setWho] = useState(guildId ? `guild:${guildId}` : userIds[0] ? `user:${userIds[0]}` : "");
+  const [routes, setRoutes] = useState(false);
   const send = (action: "hold" | "release" | "void") => {
     const [kind, id] = who.split(":");
-    post({ action, flagId: flag, rule, week: week || null, note, ...(kind === "guild" ? { guildId: id } : { userId: id }) });
+    post({ action, flagId: flag, rule, week: week || null, note, replayRoutes: routes, ...(kind === "guild" ? { guildId: id } : { userId: id }) });
   };
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -70,6 +72,12 @@ export function SeasonMarks({ flagId, guildId = null, userIds = [], flagIds = []
       <input className={`${input} w-20`} placeholder="правило" value={rule} onChange={(e) => setRule(e.target.value)} aria-label="Номер правила" />
       <input className={`${input} w-28`} placeholder="неделя" value={week} onChange={(e) => setWeek(e.target.value)} aria-label="Неделя сезона (дата начала)" />
       <input className={`${input} w-36`} placeholder="заметка" value={note} onChange={(e) => setNote(e.target.value)} aria-label="Заметка" />
+      {who.startsWith("guild:") ? (
+        <label className="inline-flex min-h-[36px] items-center gap-1 text-xs text-white/60" title="A-14: договорённые маршруты видны в реплее (улика с её стороны)">
+          <input type="checkbox" checked={routes} onChange={(e) => setRoutes(e.target.checked)} />
+          маршруты в реплее
+        </label>
+      ) : null}
       <button type="button" disabled={busy || !who || !flag} className={btn} onClick={() => send("hold")}>
         Hold
       </button>

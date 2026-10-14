@@ -9,13 +9,29 @@
  * §8.6 — a global hold needs no flag); a row Vlad held with a flag on top of the pause stays held.
  *
  * Writes are Vlad's only (INTEGRITY_WRITERS, the route app/api/admin/season/marks), each an admin_audit row
- * with its flag. A hold or void of one guild needs a flag of THAT guild (integrity_flags.guild_id); of one
- * account's rows a flag that concerns the account (flagConcerns: its own, a merged one's, or its guild's).
+ * with its flag. What a flag allows (GS §8.6, A-2, A-14 — nobody can «подставить соперника»):
+ *   - a dismissed flag allows nothing but a release; a void needs a CONFIRMED flag (GS §7.4 p. 1, A-2);
+ *   - a victim-side flag (A-2 `passive_victim`, `pvp_matrix` of the victims) takes only the PvP rows of its guild
+ *     (the killers) scored on its victim accounts — whatever the selection names, it is narrowed to those rows;
+ *   - otherwise the rows of one guild need a flag of THAT guild (integrity_flags.guild_id), and voiding them — a
+ *     sanction against the guild itself — also the A-14 check (guildSanctionAllowed: the guild's own leader / officer
+ *     or ≥ 3 members with confirmed flags, and evidence from its side; agreed routes in a replay are the reviewer's
+ *     attestation); one account's rows a flag that concerns the account (flagConcerns: its own, a merged one's, or
+ *     its guild's).
  * week-close.ts writes its P-11 / P-12 compensations through writeCompensation too.
  */
 import { sql, type SQL } from "drizzle-orm";
-import { POINT_SOURCES, SEASON_RULES_V, type PointSource, type ZeroReason } from "@extract/shared";
+import {
+  INTEGRITY,
+  POINT_SOURCES,
+  SEASON_RULES_V,
+  guildSanctionAllowed,
+  type GuildEvidence,
+  type PointSource,
+  type ZeroReason,
+} from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
+import { guildSanctionOf } from "../integrity/admin";
 import { writeAudit, type AuditActor } from "../integrity/audit";
 import { flagConcerns } from "../integrity/sanctions";
 import { ensureUserWeek } from "./user-weeks";
@@ -41,6 +57,14 @@ export async function pointsPaused(q: Q): Promise<boolean> {
  */
 export function heldSql(alias: string): SQL {
   return sql`coalesce((select m.kind = 'hold' from season_point_marks m where m.point_id = ${sql.raw(alias)}.id order by m.at desc, m.id desc limit 1), false)`;
+}
+
+/**
+ * SQL boolean: compensating row `alias` is an admin void (voidPoints — its ref is `void:<rule>:f<flag id>:<row id>`),
+ * not one of the week close's rule cuts (P-11 / P-12: `void:P-11:…`, `void:P-12a:…`).
+ */
+export function adminVoidSql(alias: string): SQL {
+  return sql`(${sql.raw(alias)}.voids_id is not null and ${sql.raw(alias)}.ref_id ~ '^void:[^:]+:f[0-9]+:[0-9]+$')`;
 }
 
 /** One original row as a compensation reads it. */
@@ -130,8 +154,22 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const WEEK_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export type MarkError =
-  | "bad_selection" | "needs_flag" | "unknown_flag" | "flag_not_theirs" | "nothing_selected" | "bad_rule";
-export type MarkResult = { ok: true; rows: number; points: number } | { ok: false; error: MarkError };
+  | "bad_selection" | "needs_flag" | "unknown_flag" | "flag_not_theirs" | "nothing_selected" | "bad_rule"
+  | "flag_dismissed" | "flag_not_confirmed" | "guild_sanction";
+export type MarkResult =
+  | { ok: true; rows: number; points: number }
+  | { ok: false; error: MarkError; missing?: Array<"involvement" | "evidence"> };
+
+/** One hold / release / void request. `attested` — the reviewer's own A-14 evidence (agreed routes seen in a replay). */
+export interface MarkInput {
+  selection: MarkSelection;
+  flagId: number | null;
+  rule: string;
+  note?: string | null;
+  attested?: readonly GuildEvidence[];
+}
+
+type MarkKind = "hold" | "release" | "void";
 
 function selectionSql(s: MarkSelection): SQL | null {
   const parts: SQL[] = [sql`p.season_id = ${s.seasonId}`];
@@ -162,41 +200,78 @@ function selectionSql(s: MarkSelection): SQL | null {
   return narrowed ? sql.join(parts, sql` and `) : null;
 }
 
-/**
- * GS §8.6: the flag an action rests on must be about what it takes — a guild's rows need a flag of that guild,
- * an account's rows (or row ids) a flag that concerns every account involved.
- */
-async function flagAllows(q: Pick<Db, "execute">, flagId: number, s: MarkSelection, users: readonly string[]): Promise<MarkError | null> {
-  const f = await q.execute<{ guild_id: string | null }>(sql`select guild_id::text as guild_id from integrity_flags where id = ${flagId}`);
-  if (f.rows.length === 0) return "unknown_flag";
-  const flagGuild = f.rows[0]!.guild_id?.toLowerCase() ?? null;
-  if (s.guildId && !s.userId && !(s.pointIds && s.pointIds.length > 0)) {
-    return flagGuild === s.guildId.toLowerCase() ? null : "flag_not_theirs";
-  }
-  for (const u of users) {
-    if ((await flagConcerns(q, flagId, u)) !== true) return "flag_not_theirs";
-  }
-  return null;
+interface FlagRow {
+  id: number;
+  guildId: string | null;
+  side: "killer" | "victim" | "self";
+  status: "open" | "dismissed" | "confirmed";
 }
 
-async function selected(q: Pick<Db, "execute">, s: MarkSelection, flagId: number | null): Promise<{ error: MarkError } | { rows: VoidTarget[] }> {
+/** The rows a victim-side flag may take (A-2): PvP rows of its guild scored on its victim accounts (or their merges). */
+function victimRowsSql(flagId: number): SQL {
+  return sql`p.source = 'pvp' and p.guild_id = (select f.guild_id from integrity_flags f where f.id = ${flagId})
+    and exists (select 1 from pvp_kills k, integrity_flags f where f.id = ${flagId} and p.ref_id = 'kill:' || k.id::text
+      and (k.victim_id = any(f.user_ids) or exists (select 1 from users x where x.id = any(f.user_ids) and x.merged_into = k.victim_id)))`;
+}
+
+/** A-14 for a void of a whole guild's rows: the guild's own involvement and evidence (module doc). */
+async function guildSanction(q: Pick<Db, "execute">, guildId: string, attested: readonly GuildEvidence[], now: Date): Promise<{ ok: boolean; missing: Array<"involvement" | "evidence">; evidence: GuildEvidence[] }> {
+  const m = await q.execute<{ user_id: string; role: string }>(sql`
+    select user_id::text as user_id, role from guild_members where guild_id = ${guildId}::uuid`);
+  const since = new Date(now.getTime() - INTEGRITY.A2.WINDOW_DAYS * 86_400_000);
+  const data = await guildSanctionOf(q, guildId, m.rows, since);
+  const evidence = [...new Set([...data.evidence, ...attested.filter((e) => e === "replay_routes")])];
+  const a = guildSanctionAllowed({ leaderOrOfficer: data.leaderOrOfficer, confirmedMembers: data.confirmedMembers, evidence });
+  return { ok: a.ok, missing: a.missing, evidence };
+}
+
+type Selected =
+  | { error: MarkError; missing?: Array<"involvement" | "evidence"> }
+  | { rows: VoidTarget[]; scope: "victims" | "guild" | "accounts"; a14?: { evidence: GuildEvidence[] } };
+
+/**
+ * The rows an action takes and whether its flag allows it (module doc, GS §8.6, A-2, A-14).
+ */
+async function selected(q: Pick<Db, "execute">, s: MarkSelection, flagId: number | null, kind: MarkKind, attested: readonly GuildEvidence[], now: Date): Promise<Selected> {
   const where = selectionSql(s);
   if (!where) return { error: "bad_selection" };
   if (flagId === null || !Number.isSafeInteger(flagId)) return { error: "needs_flag" };
+  const f = await q.execute<{ id: number; guild_id: string | null; side: FlagRow["side"]; status: FlagRow["status"] }>(sql`
+    select id, guild_id::text as guild_id, side, status from integrity_flags where id = ${flagId}`);
+  const raw = f.rows[0];
+  if (!raw) return { error: "unknown_flag" };
+  const flag: FlagRow = { id: Number(raw.id), guildId: raw.guild_id?.toLowerCase() ?? null, side: raw.side, status: raw.status };
+  if (kind !== "release" && flag.status === "dismissed") return { error: "flag_dismissed" };
+  if (kind === "void" && flag.status !== "confirmed") return { error: "flag_not_confirmed" };
+  const wholeGuild = Boolean(s.guildId) && !s.userId && !(s.pointIds && s.pointIds.length > 0);
+  if (flag.side === "victim") {
+    // A-2: a victim-side flag never reaches past the killers' PvP rows from these victims.
+    if (!flag.guildId || (s.guildId && s.guildId.toLowerCase() !== flag.guildId)) return { error: "flag_not_theirs" };
+    const rows = await voidTargets(q, sql`(${where}) and ${victimRowsSql(flagId)}`);
+    return rows.length === 0 ? { error: "nothing_selected" } : { rows, scope: "victims" };
+  }
   const rows = await voidTargets(q, where);
   if (rows.length === 0) return { error: "nothing_selected" };
+  if (wholeGuild) {
+    if (flag.guildId !== s.guildId!.toLowerCase()) return { error: "flag_not_theirs" };
+    if (kind !== "void") return { rows, scope: "guild" };
+    const a14 = await guildSanction(q, flag.guildId!, attested, now);
+    return a14.ok ? { rows, scope: "guild", a14: { evidence: a14.evidence } } : { error: "guild_sanction", missing: a14.missing };
+  }
   const users = [...new Set(rows.map((r) => (r.origUserId ?? r.userId).toLowerCase()))];
-  const deny = await flagAllows(q, flagId, s, users);
-  return deny ? { error: deny } : { rows };
+  for (const u of users) {
+    if ((await flagConcerns(q, flagId, u)) !== true) return { error: "flag_not_theirs" };
+  }
+  return { rows, scope: "accounts" };
 }
 
 const RULE_RE = /^[A-Z]-\d{1,2}[a-z]?$|^§\d+(\.\d+)?$/;
 
-async function mark(db: Db, actor: AuditActor, kind: "hold" | "release", i: { selection: MarkSelection; flagId: number | null; rule: string; note?: string | null }, now: Date): Promise<MarkResult> {
+async function mark(db: Db, actor: AuditActor, kind: "hold" | "release", i: MarkInput, now: Date): Promise<MarkResult> {
   if (!RULE_RE.test(i.rule)) return { ok: false, error: "bad_rule" };
   return db.transaction(async (tx) => {
-    const sel = await selected(tx, i.selection, i.flagId);
-    if ("error" in sel) return { ok: false as const, error: sel.error };
+    const sel = await selected(tx, i.selection, i.flagId, kind, i.attested ?? [], now);
+    if ("error" in sel) return { ok: false as const, error: sel.error, ...(sel.missing ? { missing: sel.missing } : {}) };
     for (const r of sel.rows) {
       await tx.execute(sql`
         insert into season_point_marks (point_id, kind, rule, flag_id, by, note, at)
@@ -206,7 +281,7 @@ async function mark(db: Db, actor: AuditActor, kind: "hold" | "release", i: { se
     await writeAudit(tx, actor, {
       action: `season_${kind}`,
       target: `flag:${i.flagId}`,
-      newValue: { selection: i.selection, rule: i.rule, rows: sel.rows.length, points },
+      newValue: { selection: i.selection, rule: i.rule, scope: sel.scope, rows: sel.rows.length, points },
       note: i.note ?? null,
     }, now);
     return { ok: true as const, rows: sel.rows.length, points };
@@ -214,21 +289,21 @@ async function mark(db: Db, actor: AuditActor, kind: "hold" | "release", i: { se
 }
 
 /** Hold rows (GS §8.7): they count nowhere until released. */
-export function holdPoints(db: Db, actor: AuditActor, i: { selection: MarkSelection; flagId: number | null; rule: string; note?: string | null }, now: Date = new Date()): Promise<MarkResult> {
+export function holdPoints(db: Db, actor: AuditActor, i: MarkInput, now: Date = new Date()): Promise<MarkResult> {
   return mark(db, actor, "hold", i, now);
 }
 
 /** Release held rows (GS §8.7). */
-export function releasePoints(db: Db, actor: AuditActor, i: { selection: MarkSelection; flagId: number | null; rule: string; note?: string | null }, now: Date = new Date()): Promise<MarkResult> {
+export function releasePoints(db: Db, actor: AuditActor, i: MarkInput, now: Date = new Date()): Promise<MarkResult> {
   return mark(db, actor, "release", i, now);
 }
 
 /** Void what is left of the selected rows with compensating rows of rule `rule` (`Removed: rule N`). */
-export async function voidPoints(db: Db, actor: AuditActor, i: { selection: MarkSelection; flagId: number | null; rule: string; note?: string | null }, now: Date = new Date()): Promise<MarkResult> {
+export async function voidPoints(db: Db, actor: AuditActor, i: MarkInput, now: Date = new Date()): Promise<MarkResult> {
   if (!RULE_RE.test(i.rule)) return { ok: false, error: "bad_rule" };
   return db.transaction(async (tx) => {
-    const sel = await selected(tx, i.selection, i.flagId);
-    if ("error" in sel) return { ok: false as const, error: sel.error };
+    const sel = await selected(tx, i.selection, i.flagId, "void", i.attested ?? [], now);
+    if ("error" in sel) return { ok: false as const, error: sel.error, ...(sel.missing ? { missing: sel.missing } : {}) };
     let points = 0;
     let rows = 0;
     for (const r of sel.rows) {
@@ -241,7 +316,7 @@ export async function voidPoints(db: Db, actor: AuditActor, i: { selection: Mark
     await writeAudit(tx, actor, {
       action: "season_void",
       target: `flag:${i.flagId}`,
-      newValue: { selection: i.selection, rule: i.rule, rows, points },
+      newValue: { selection: i.selection, rule: i.rule, scope: sel.scope, a14: sel.a14 ?? null, rows, points },
       note: i.note ?? null,
     }, now);
     return { ok: true as const, rows, points };

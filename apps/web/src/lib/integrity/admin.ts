@@ -250,7 +250,7 @@ export async function guildDossier(db: Db, guildId: string, now: Date = new Date
  * a member and an account the guild killed in PvP (victim_link); the guild in a pvp_matrix mutual-kills flag
  * (reciprocity). Agreed routes in a replay are the reviewer's own call (not computed).
  */
-async function guildSanctionOf(
+export async function guildSanctionOf(
   db: Pick<Db, "execute">,
   guildId: string,
   members: ReadonlyArray<{ user_id: string; role: string }>,
