@@ -16,6 +16,7 @@ import { deviceString, ipPrefix, markHash, marksOf, marksSecret, parseDeviceHint
 import { faucetCovered, moveToOwner } from "../spoils-pay/faucet";
 import { flagPinUntil, windowStart } from "./replay-pins";
 import { dayKey, pairSubject, weekKey } from "./flags";
+import { markDone, markDue } from "./device-hint";
 
 const DAY = 86_400_000;
 const SECRET = "x".repeat(40);
@@ -52,6 +53,25 @@ describe("session marks", () => {
     const h = parseDeviceHint({ gpu: "g".repeat(500), screen: "390x844@3", tz: "Asia/Almaty", lang: "en", install: "abc" })!;
     assert.equal(h.gpu.length, 160);
     assert.equal(deviceString("UA", h).split("\u001f").length, 6);
+  });
+});
+
+describe("device mark on a shared browser (GS §8.2 dev_h, §8.9)", () => {
+  test("the day's mark is due per account: a second account signed in the same day posts its own", () => {
+    const m = new Map<string, string>();
+    const s = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+    const A = "AAAAAAAA-0000-4000-8000-000000000001";
+    const B = "bbbbbbbb-0000-4000-8000-000000000002";
+    m.set("spoils_dev_day", "2026-10-14"); // the old per-browser key of an earlier build
+    assert.equal(markDue(s, A, "2026-10-14"), true, "the old browser-wide key no longer silences anyone");
+    markDone(s, A, "2026-10-14");
+    assert.equal(m.has("spoils_dev_day"), false, "the old key goes");
+    assert.equal(markDue(s, A, "2026-10-14"), false);
+    assert.equal(markDue(s, A.toLowerCase(), "2026-10-14"), false, "ids compare case-blind");
+    assert.equal(markDue(s, B, "2026-10-14"), true, "account B on the same browser the same day still posts");
+    markDone(s, B, "2026-10-14");
+    assert.equal(markDue(s, B, "2026-10-14"), false);
+    assert.equal(markDue(s, A, "2026-10-15"), true, "a new UTC day");
   });
 });
 

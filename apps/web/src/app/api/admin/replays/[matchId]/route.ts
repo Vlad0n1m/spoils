@@ -13,7 +13,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ matchId: strin
     const { matchId } = await ctx.params;
     const r = await readReplay(db, matchId);
     if (!r) return adminJson({ error: "not_found", message: `Такого реплея нет (или он старше ${REPLAY.RETENTION_DAYS} дней).` }, 404);
-    await auditSeasonRead(db, admin, `replay:${r.replay.matchId}`); // WP-13 (GS §5.8): a replay opened while a season runs
+    await auditSeasonRead(db, admin, `replay:${r.replay.matchId}`); // WP-13 (GS §5.8), once per viewing (the live poll)
     return adminJson(r);
   });
 }

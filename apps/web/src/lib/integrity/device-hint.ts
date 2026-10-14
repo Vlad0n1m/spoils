@@ -13,8 +13,20 @@ import { useEffect } from "react";
  */
 
 const INSTALL_KEY = "spoils_install";
+/** Per account: a second account signed in on this browser the same day posts its own mark (§8.9). */
 const DAY_KEY = "spoils_dev_day";
 const DELAY_MS = 8_000;
+
+/** The day's mark of `userId` is still to be posted on this browser. */
+export function markDue(s: Pick<Storage, "getItem">, userId: string, day: string): boolean {
+  return s.getItem(`${DAY_KEY}:${userId.toLowerCase()}`) !== day;
+}
+
+/** Remembers that `userId` posted its mark of `day` (the older per-browser key goes). */
+export function markDone(s: Pick<Storage, "setItem" | "removeItem">, userId: string, day: string): void {
+  s.setItem(`${DAY_KEY}:${userId.toLowerCase()}`, day);
+  s.removeItem(DAY_KEY);
+}
 
 function store(): Storage | null {
   try {
@@ -51,14 +63,14 @@ export function deviceHint(s: Storage): { gpu: string; screen: string; tz: strin
   };
 }
 
-/** Posts the device hint once a UTC day for a registered account (LobbyProvider). */
-export function useDeviceMark(registered: boolean): void {
+/** Posts the device hint once a UTC day for each registered account signed in here (LobbyProvider). */
+export function useDeviceMark(userId: string | null): void {
   useEffect(() => {
-    if (!registered) return;
+    if (!userId) return;
     const s = store();
     if (!s) return;
     const day = new Date().toISOString().slice(0, 10);
-    if (s.getItem(DAY_KEY) === day) return;
+    if (!markDue(s, userId, day)) return;
     const timer = setTimeout(() => {
       void (async () => {
         try {
@@ -68,12 +80,12 @@ export function useDeviceMark(registered: boolean): void {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(deviceHint(s)),
           });
-          if (res.ok) s.setItem(DAY_KEY, day);
+          if (res.ok) markDone(s, userId, day);
         } catch {
           // Offline or blocked: try again next lobby load.
         }
       })();
     }, DELAY_MS);
     return () => clearTimeout(timer);
-  }, [registered]);
+  }, [userId]);
 }

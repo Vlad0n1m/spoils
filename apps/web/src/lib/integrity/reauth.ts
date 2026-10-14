@@ -44,3 +44,35 @@ export function guildReauthAction(action: string): ReauthAction | null {
 }
 
 export const REAUTH_MESSAGE = "Confirm it's you first: sign in again, sign with your wallet or reopen the game from iDos.";
+
+/**
+ * Re-auth asked of an account (a 403 reauth_required): for REAUTH_WANTED_MS its next iDos launch checks
+ * the iDos ticket again and counts as a re-auth (POST /api/idos/session, «reopen the game from iDos»),
+ * so the shell already in players' hands needs no new build. Without such a request the launch stays a
+ * cheap «same» answer with no iDos call. In-process (one web instance, docker-compose.yml); a restart
+ * forgets it and the player re-confirms from the prompt instead (POST /api/idos/session { reauth: true }).
+ */
+export const REAUTH_WANTED_MS = 30 * 60_000;
+const REAUTH_WANTED_MAX = 10_000;
+const wanted = new Map<string, number>();
+
+export function noteReauthWanted(userId: string, now = Date.now()): void {
+  if (wanted.size >= REAUTH_WANTED_MAX) {
+    for (const [k, at] of wanted) if (now - at >= REAUTH_WANTED_MS) wanted.delete(k);
+    if (wanted.size >= REAUTH_WANTED_MAX) wanted.delete(wanted.keys().next().value!);
+  }
+  wanted.delete(userId.toLowerCase());
+  wanted.set(userId.toLowerCase(), now);
+}
+
+export function reauthWanted(userId: string, now = Date.now()): boolean {
+  const at = wanted.get(userId.toLowerCase());
+  if (at === undefined) return false;
+  if (now - at < REAUTH_WANTED_MS) return true;
+  wanted.delete(userId.toLowerCase());
+  return false;
+}
+
+export function clearReauthWanted(userId: string): void {
+  wanted.delete(userId.toLowerCase());
+}

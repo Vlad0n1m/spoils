@@ -42,6 +42,9 @@ export function externalHref(path: string): string {
   return `${API_URL}${path}`;
 }
 
+/** API paths whose JSON answer may carry a new session seal (`token`). */
+const SEALING = ["/api/account/link", "/api/account/reauth", "/api/account/logout-all", "/api/wallet/link", "/api/idos/session"];
+
 export function installApiFetch(): void {
   const native = window.fetch.bind(window);
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -52,9 +55,11 @@ export function installApiFetch(): void {
     const res = native(`${API_URL}${path}`, { ...init, headers, credentials: "omit" });
     // Sign-out: a token session cannot be revoked server-side; forgetting it is the sign-out.
     if (path.startsWith("/api/auth/logout")) void res.finally(() => saveToken(""));
-    // Account linking may switch the session to another account (a merge into the one with more XP):
-    // the route answers with the new seal, saved here before the caller sees the response (it reloads).
-    if (path.startsWith("/api/account/link")) {
+    // Routes that re-seal the session answer with the new seal (`token`), saved here before the caller
+    // sees the response: account linking may switch to another account (a merge into the one with more
+    // XP, the caller reloads); a re-auth (password, the linked wallet's signature, iDos) stamps its time;
+    // «Log out everywhere» stamps the new epoch, without which this very session would be over (WP-13).
+    if (SEALING.some((p) => path.startsWith(p))) {
       return res.then(async (r) => {
         try {
           const b = (await r.clone().json()) as { token?: unknown };

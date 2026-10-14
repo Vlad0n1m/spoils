@@ -3,6 +3,7 @@ import { apiError, json, readJson } from "@/lib/lobby/route-helpers";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { fileAppeal, sanctionsOf } from "@/lib/integrity/sanctions";
 import { getSession } from "@/lib/session";
+import { sessionGate } from "@/lib/integrity/session-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -20,22 +21,30 @@ const APPEAL_ERRORS = {
  * banned account is anonymous to every other route but must still see why and appeal.
  *   GET  → { sanctions: SanctionDto[] } (the latest, live or not)
  *   POST { sanctionId, text } → files the one appeal of that sanction (within the appeal window)
+ * A session older than the account's epoch (Log out everywhere) is refused like everywhere else.
  */
-export async function GET() {
+
+async function owner(): Promise<string | null> {
   const s = await getSession();
-  if (!s.userId || s.guest) return apiError(401, "unauthenticated", "Sign in first.");
-  return json({ sanctions: await sanctionsOf(db, s.userId) });
+  if (!s.userId || s.guest) return null;
+  if ((await sessionGate(db, s.userId, s.epoch)) === "stale") return null;
+  return s.userId;
+}
+export async function GET() {
+  const userId = await owner();
+  if (!userId) return apiError(401, "unauthenticated", "Sign in first.");
+  return json({ sanctions: await sanctionsOf(db, userId) });
 }
 
 export async function POST(req: Request) {
   const blocked = checkSameOriginRequest(req, { json: true });
   if (blocked) return apiError(blocked.status, blocked.error);
-  const s = await getSession();
-  if (!s.userId || s.guest) return apiError(401, "unauthenticated", "Sign in first.");
+  const userId = await owner();
+  if (!userId) return apiError(401, "unauthenticated", "Sign in first.");
   const body = (await readJson(req)) as { sanctionId?: unknown; text?: unknown } | null;
   const id = Number(body?.sanctionId);
   if (!Number.isSafeInteger(id) || id <= 0 || typeof body?.text !== "string") return apiError(400, "bad_body", "Send { sanctionId, text }.");
-  const r = await fileAppeal(db, s.userId, id, body.text);
+  const r = await fileAppeal(db, userId, id, body.text);
   if (!r.ok) {
     const [status, message] = APPEAL_ERRORS[r.error];
     return apiError(status, r.error, message);

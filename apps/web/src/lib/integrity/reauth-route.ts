@@ -1,7 +1,7 @@
 import { apiError } from "../lobby/route-helpers";
 import { currentSeason } from "../season/config";
-import { getSession } from "../session";
-import { REAUTH_MESSAGE, freshAuth, reauthRequired, type ReauthAction } from "./reauth";
+import { getSession, sessionToken } from "../session";
+import { REAUTH_MESSAGE, freshAuth, noteReauthWanted, reauthRequired, type ReauthAction } from "./reauth";
 import { seasonLocks } from "./season-clock";
 
 /**
@@ -12,13 +12,19 @@ export async function reauthGate(action: ReauthAction | null, now = Date.now()):
   if (!action || !reauthRequired(action, seasonLocks(currentSeason()), now)) return null;
   const s = await getSession();
   if (freshAuth(s, now)) return null;
+  // The next iDos launch of this account re-checks its ticket and counts as the re-auth (reauth.ts).
+  if (s.userId && !s.guest) noteReauthWanted(s.userId, now);
   return apiError(403, "reauth_required", REAUTH_MESSAGE);
 }
 
-/** A proof of the player just now (a wallet signature): stamps the session's re-auth time. */
-export async function markReauth(now = Date.now()): Promise<void> {
+/**
+ * A proof of the player just now (a signature of the already linked wallet): stamps the session's re-auth
+ * time. Returns the new seal for a Bearer (iDos) session — the route hands it back as `token`.
+ */
+export async function markReauth(now = Date.now()): Promise<string | null> {
   const s = await getSession();
-  if (!s.userId || s.guest) return;
+  if (!s.userId || s.guest) return null;
   s.authAt = now;
   await s.save();
+  return sessionToken(s);
 }

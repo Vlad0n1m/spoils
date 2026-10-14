@@ -45,11 +45,24 @@ export async function writeAudit(
       ${row.note ?? null}, ${now})`);
 }
 
+/** One `replay_read` / `dossier_read` row per admin and target within this window (a viewing session). */
+export const READ_AUDIT_WINDOW_MS = 30 * 60_000;
+
 /**
- * GS §5.8: every read of a replay or a guild dossier while a season runs is an admin_audit row
- * (`replay_read` / `dossier_read`). Outside a season (none set, or ended) nothing is written.
+ * GS §5.8: a read of a replay or a guild dossier while a season runs is an admin_audit row
+ * (`replay_read` / `dossier_read`). Every path that serves one calls this — for a replay the viewer page
+ * itself, its index and its chunks — and the row is written once per admin and target in
+ * READ_AUDIT_WINDOW_MS, so a live replay's polling or a chunk-by-chunk load journals one viewing, not
+ * hundreds. Outside a season (none set, or ended) nothing is written. Returns whether a row was written.
  */
-export async function auditSeasonRead(q: Db | Tx, admin: AdminUser, target: string, season: SeasonInfo = currentSeason(), now: Date = new Date()): Promise<void> {
-  if (!seasonOpen(season, now.getTime())) return;
-  await writeAudit(q, admin, { action: target.startsWith("replay:") ? "replay_read" : "dossier_read", target, note: season.pointsId }, now);
+export async function auditSeasonRead(q: Db | Tx, admin: AdminUser, target: string, season: SeasonInfo = currentSeason(), now: Date = new Date()): Promise<boolean> {
+  if (!seasonOpen(season, now.getTime())) return false;
+  const action = target.startsWith("replay:") ? "replay_read" : "dossier_read";
+  const r = await q.execute(sql`
+    insert into admin_audit (admin_id, admin_nickname, action, target, old_value, new_value, note, at)
+    select ${admin.id}, ${admin.nickname}, ${action}, ${target}, null, null, ${season.pointsId}, ${now}
+    where not exists (
+      select 1 from admin_audit where at > ${new Date(now.getTime() - READ_AUDIT_WINDOW_MS)} and at <= ${now}
+        and admin_id = ${admin.id} and action = ${action} and target = ${target})`);
+  return (r.rowCount ?? 0) > 0;
 }

@@ -48,6 +48,7 @@ export async function POST(req: Request) {
     walletLinkLimiter.fail(c.userId, ip);
     return apiError(400, "bad_body", "The wallet answer was incomplete. Try again.");
   }
+  const before = await getLinkedWallet(db, c.userId);
   const r = await linkWallet(db, c.userId, proofFromBody(parsed.data));
   if (!r.ok) {
     if (!NOT_COUNTED.has(r.error)) walletLinkLimiter.fail(c.userId, ip);
@@ -55,9 +56,11 @@ export async function POST(req: Request) {
     return apiError(e.status, r.error, e.message);
   }
   walletLinkLimiter.succeed(c.userId, ip);
-  // WP-13 (GS §8.8): a wallet signature is a re-auth (payout address, guild actions from T−30).
-  await markReauth();
-  return json({ wallet: r.wallet });
+  // WP-13 (GS §8.8): a signature of the wallet ALREADY linked is a re-auth (payout address, guild actions
+  // from T−30); linking a new wallet proves nothing about the account's owner. A Bearer client gets its seal.
+  const reauth = before?.address === r.wallet.address;
+  const token = reauth ? await markReauth() : null;
+  return json({ wallet: r.wallet, ...(reauth ? { reauth: true } : {}), ...(token ? { token } : {}) });
 }
 
 export async function DELETE(req: Request) {

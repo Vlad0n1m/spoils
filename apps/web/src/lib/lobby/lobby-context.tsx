@@ -60,8 +60,8 @@ export function LobbyProvider({ active = true, children }: { active?: boolean; c
     [rawStash.data, rawStash.error, rawStash.loading, rawStash.reload, rawStash.mutate],
   );
   const visible = usePageVisible();
-  // WP-13 (GS §8.2): the device mark, once a UTC day (lib/integrity/device-hint.ts).
-  useDeviceMark(registered && active);
+  // WP-13 (GS §8.2): the device mark, once a UTC day per account (lib/integrity/device-hint.ts).
+  useDeviceMark(registered && active && user ? user.id : null);
 
   const [offset, setOffset] = useState(0);
   const adoptServerTime = useCallback((serverTime: number, age?: string | null) => {

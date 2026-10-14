@@ -23,7 +23,7 @@ import { createIntent, payIntentWithIdos, seasonPool } from "../spoils-pay/ledge
 import type { payLegs } from "../idos/store-pay";
 import { faucetShare, questDeviceFree } from "../spoils-pay/faucet";
 import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, payoutsView } from "./admin";
-import { SYSTEM_ACTOR, auditSeasonRead } from "./audit";
+import { READ_AUDIT_WINDOW_MS, SYSTEM_ACTOR, auditSeasonRead } from "./audit";
 import { getFlag, openFlagCount, raiseFlags, resolveFlag, type FlagDraft } from "./flags";
 import { areLinked, collectEvidence, linkedAccounts, rebuildGraph, upsertLinks } from "./graph";
 import { payoutDestOf, setPayoutDest } from "./payout-dest";
@@ -410,9 +410,18 @@ describe("/admin/integrity reads", () => {
     assert.equal(p.faucet.poolFromIdos, "0");
     assert.equal(p.destinations.none >= 3, true);
     // A dossier read while a season runs is journaled (GS §5.8); after the season ends it is not.
-    await auditSeasonRead(db, ADMIN, `guild:${g1}`, { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true }, NOW);
-    await auditSeasonRead(db, ADMIN, `guild:${g1}`, { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() - 1, preseason: false }, NOW);
-    const rows = await db.execute<{ action: string }>(sql`select action from admin_audit`);
-    assert.deepEqual(rows.rows.map((r) => r.action), ["dossier_read"]);
+    const open = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    assert.equal(await auditSeasonRead(db, ADMIN, `guild:${g1}`, open, NOW), true);
+    assert.equal(await auditSeasonRead(db, ADMIN, `guild:${g1}`, { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() - 1, preseason: false }, NOW), false);
+    // One row per viewing: the same admin and target again within READ_AUDIT_WINDOW_MS (a live replay's poll,
+    // its chunk loads) writes nothing; another target, another admin or a later viewing writes again.
+    const replay = `replay:${randomUUID()}`;
+    for (let i = 0; i < 5; i++) await auditSeasonRead(db, ADMIN, replay, open, new Date(NOW.getTime() + i * 1000));
+    assert.equal(await auditSeasonRead(db, ADMIN, `guild:${g1}`, open, new Date(NOW.getTime() + 60_000)), false);
+    const other = { id: await makeUser(db, `oth${randomUUID().slice(0, 6)}`), nickname: "other" };
+    assert.equal(await auditSeasonRead(db, other, replay, open, new Date(NOW.getTime() + 2000)), true);
+    assert.equal(await auditSeasonRead(db, ADMIN, replay, open, new Date(NOW.getTime() + READ_AUDIT_WINDOW_MS + 5000)), true);
+    const rows = await db.execute<{ action: string; admin_nickname: string }>(sql`select action, admin_nickname from admin_audit order by id`);
+    assert.deepEqual(rows.rows.map((r) => [r.action, r.admin_nickname]), [["dossier_read", ADMIN.nickname], ["replay_read", ADMIN.nickname], ["replay_read", other.nickname], ["replay_read", ADMIN.nickname]]);
   });
 });
