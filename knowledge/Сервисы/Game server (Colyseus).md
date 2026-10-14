@@ -7,6 +7,17 @@
 - `world/directory.ts` (шарды), `world/clock.ts`, `world/boss-schedule.ts` (`WORLD_SEED_SECRET`), `world/replay-upload.ts`
 - `sim/*`: бой, NPC, боссы, лут пула, экстракт, гранаты, vision/AOI, пати, XP, события, реплеи
 - Лаг-компенсация (12.10, `sim/lag-comp.ts`): клиент шлёт в каждом инпуте `vt` — часы матча того мира, что он рисует; пули человека бьют NPC там, где их видел стрелок (откат ≤ 400 мс). Игроков (PvP) не откатываем.
+- **Мир из гексов (ветка hex-world, WP-17):** на сервер 4 хоста `game-h1…h4` (blue) и на время релиза `game-h1b…h4b`
+  (green), `127.0.0.1:2571–2574` / `2581–2584`, путь `/hN/` на `game.spoils.gg`; `GAME_SERVER_ID` = `<WORLD_SERVER_ID>-hN`
+  (уникален, дубль — отказ), `GAME_HOST_PATH`. Запуск, blue/green и рестарт одного хоста — только
+  `deploy/scripts/bluegreen.sh`; никогда не все хосты разом (`docs/OPERATIONS.md` «Хосты, миграции, blue/green…»).
+  Дубль id ловится по меткам и окружению контейнеров, по `/proc` и по свежему heartbeat в базе. Ломающий релиз
+  выкатывается на другой цвет; прошлый образ хранится в `spoils-game:previous`. Старый Steppe-сервер (`game-server`,
+  профиль `steppe`) гасит `maintenance.sh stop-hosts`, а `bluegreen.sh rollback-steppe` возвращает его до переключения
+  оболочки. Что хост ждёт от кода WP-7 (env `GAME_HOST_PATH`, колонки heartbeat, фазы окна) — предложение, план §5
+  п. 111–116. Colyseus 0.16 с путём в endpoint проверен e2e через nginx. Хосты ходят в web по имени `web` (оба
+  web-контейнера, e2e: доходит, пока один не слушает или остановлен). Отчёты о падении (A-10) — общий том `crash`
+  (`CRASH_DIR=/data/crash`) у всех хостов: переживают пересоздание контейнера.
 - Общий контракт: `packages/shared` (`@extract/shared`) — константы, экономика, схема, предметы, генератор карты.
 - Целостность (WP-13, ветка `wp-13-integrity`, влито в `hex-world`): `sim/telemetry.ts` — счётчики выхода для A-11 (σ нажатий по `seq` клиента); `rooms/message-ring.ts` — кольцо последних кадров, при падении отчёт `CrashReport` → web `POST /api/integrity/crash` (умерший процесс оставляет файл в `CRASH_DIR`, следующий запуск отправляет).
 
