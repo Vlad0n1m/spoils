@@ -57,11 +57,13 @@ export function incomingSolFrom(tx: unknown, address: string): string | null {
     if (!info) continue;
     const lamports = Number(info.lamports ?? 0);
     if (!(lamports > 0)) continue;
+    // A transfer to itself funds nothing: the next instruction may still be the real incoming SOL.
     if ((p.type === "transfer" || p.type === "transferWithSeed") && info.destination === address && typeof info.source === "string") {
-      return info.source !== address ? info.source : null;
+      if (info.source !== address) return info.source;
+      continue;
     }
     if ((p.type === "createAccount" || p.type === "createAccountWithSeed") && info.newAccount === address && typeof info.source === "string") {
-      return info.source !== address ? info.source : null;
+      if (info.source !== address) return info.source;
     }
   }
   return null;

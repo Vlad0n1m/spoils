@@ -91,6 +91,8 @@ describe("incomingSolFrom", () => {
     assert.equal(incomingSolFrom(tx([{ type: "createAccount", info: { source: "B", newAccount: W, lamports: 890880 } }]), W), "B");
     assert.equal(incomingSolFrom(tx([{ type: "createAccountWithSeed", info: { source: "B2", newAccount: W, lamports: 1 } }]), W), "B2");
     assert.equal(incomingSolFrom(tx([], { inner: [{ type: "transfer", info: { source: "C", destination: W, lamports: 7 } }] }), W), "C", "a program forwarding SOL");
+    const selfThenFunded = tx([{ type: "transfer", info: { source: W, destination: W, lamports: 1 } }, { type: "transfer", info: { source: "D", destination: W, lamports: 9 } }]);
+    assert.equal(incomingSolFrom(selfThenFunded, W), "D", "a self-transfer first does not hide the real funder");
   });
   test("no SOL to the address → null: outgoing, zero lamports, a self-transfer, a failed tx, other programs, garbage", () => {
     assert.equal(incomingSolFrom(tx([{ type: "transfer", info: { source: W, destination: "X", lamports: 5 } }]), W), null);
