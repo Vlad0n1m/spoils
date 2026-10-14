@@ -21,7 +21,10 @@
 - **Хост гексов (WP-7, ветка `wp-7-tile-rooms`):** при `WORLD_SERVER_ID` процесс поднимает `world/tile-directory.ts`
   вместо директории Steppe: комнаты тайлов по ассайнменту W (`GET /api/world/assignment`, HMAC), heartbeat
   (`POST /api/world/heartbeat`), допуск по хэшу карты тайла; в production нужны `WORLD_SERVER_ID`, `GAME_SERVER_ID` =
-  `<world>-h<N>[b]` и `GAME_HOST_PATH` = `/h<N>[b]`. Без `WEB_API_BASE_URL` (dev) — мир L0 на одном хосте без расчётов.
+  `<world>-h<N>[b]` и `GAME_HOST_PATH` = `/h<N>[b]`. Без `WEB_API_BASE_URL` (dev) — мир одного уровня (`WORLD_DEV_LEVEL`,
+  по умолчанию L0) на одном хосте без расчётов. Рантаймы тайлов первого назначения строятся до `listen`
+  (`world/assignment.ts`); спящая комната тикает с `SERVER.SLEEP_TICK_HZ` и ничего не пишет и не шлёт. Локальный прогон
+  с живым web — `scripts/load/hex-live.mts` (`docs/OPERATIONS.md`, раздел «Мир из гексов»).
 - Общий контракт: `packages/shared` (`@extract/shared`) — константы, экономика, схема, предметы, генератор карты.
 - Целостность (WP-13, ветка `wp-13-integrity`, влито в `hex-world`): `sim/telemetry.ts` — счётчики выхода для A-11 (σ нажатий по `seq` клиента); `rooms/message-ring.ts` — кольцо последних кадров, при падении отчёт `CrashReport` → web `POST /api/integrity/crash` (умерший процесс оставляет файл в `CRASH_DIR`, следующий запуск отправляет).
 

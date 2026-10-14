@@ -170,7 +170,7 @@ $T --test apps/web/src/lib/prizes/nft.test.ts
 | `web`, `web2` | Two Next.js standalone containers on `127.0.0.1:3000` and `:3001` (same image `spoils-web`, built by `web`), behind the nginx upstream `spoils_web`; inside compose the name `web` resolves to both. Before `server.js` each runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET`. In production it also refuses `REPLAY_DIR` without a positive `REPLAY_DISK_BUDGET_GB` or a `REPLAY_DIR` it cannot write, and a `DATABASE_DIRECT_URL` that is not a `postgres://` URL. `DATABASE_DIRECT_URL` (LISTEN/NOTIFY of the chat; nothing reads it until WP-14) is set by compose; replays go to the shared volume (`REPLAY_DIR=/data/replays`) only when `.env` sets `REPLAY_DISK_BUDGET_GB`, otherwise they stay in the database |
 | `game-h1`…`game-h4` (blue), `game-h1b`…`game-h4b` (green) | Colyseus game hosts of one world server, profiles `blue` / `green`: `127.0.0.1:2571–2574` and `2581–2584`, ids `<WORLD_SERVER_ID>-h1…` (default `eu1`), public paths `/h1/`…`/h4b/`. Only `deploy/scripts/bluegreen.sh` starts, releases and stops them (below). Each refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET`. All of them share the `crash` volume (`CRASH_DIR=/data/crash`: A-10 crash reports of WP-13 outlive a recreated container) |
 | `game-server` (profile `steppe`) | The single-world Steppe game server (`127.0.0.1:2567`, id `world-1`), kept only for the rollback of the first cut-over: `maintenance.sh stop-hosts` stops it (image kept as `spoils-game:steppe`), `bluegreen.sh rollback-steppe` starts it again. Never built here; removed after the iDos shell switch (WP-19) |
-| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (unpinned admin replays older than 60 days; the oldest unpinned ones when the replay disk passes 85 % — WP-13), `integrity` at 03:00 UTC (anti-abuse detectors and the account graph, flags only; WP-13), `integrity-roots` every hour (funding roots of linked wallets; WP-13), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent), `spoils-price` every minute (SPOILS price samples for the intent price guard; loot v2, WP-3). Schedule: `deploy/cron/schedule.json` (mirror of `apps/web/vercel.json`, checked by `scripts/ci/cron-registry.mjs`) |
+| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (unpinned admin replays older than 60 days; the oldest unpinned ones when the replay disk passes 85 % — WP-13), `integrity` at 03:00 UTC (anti-abuse detectors and the account graph, flags only; WP-13), `integrity-roots` every hour (funding roots of linked wallets; WP-13), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent), `spoils-price` every minute (SPOILS price samples for the intent price guard; loot v2, WP-3), `world-event-plan` every minute (the hex world minute, WP-7: seat fill samples of every world server, the rush raise of the open level, a new server when every one is full, draining, expired seat claims; then WP-10's event planner). Schedule: `deploy/cron/schedule.json` (mirror of `apps/web/vercel.json`, checked by `scripts/ci/cron-registry.mjs`) |
 
 ```bash
 cp .env.example .env        # fill it: see the list below; never commit it
@@ -242,6 +242,12 @@ docker compose logs -f web web2 cron
   | `GET /api/cron/integrity` | cron (Bearer `CRON_SECRET`), daily 03:00 UTC, up to 120 s (WP-13) |
   | `POST /api/integrity/device`, `POST /api/account/{logout-all,reauth,payout-dest}`, `GET /api/account/payout-dest`, `GET/POST /api/account/sanctions` | registered players (WP-13) |
   | `GET /api/admin/integrity[/flags,links,dossier,sanctions,payouts]`, `POST /api/admin/integrity/{flags,sanctions,sessions,replays,run}` | admins read; writes only `INTEGRITY_WRITERS` (WP-13) |
+  | `GET /api/world/assignment`, `POST /api/world/{heartbeat,evac}` | hex world hosts (HMAC; the GET signs its query string) (WP-7) |
+  | `GET /api/world/hex?server=`, `GET /api/world/servers`, `GET /api/client-config` | public, cached (WP-7) |
+  | `GET /api/world/hex/me`, `GET /api/world/servers/me`, `POST /api/world/server`, `GET /api/party/where` | players (WP-7) |
+  | `POST /api/guild/home-server`, `GET`/`POST /api/trader/flare` | registered players (WP-7) |
+  | `GET /api/cron/world-event-plan` | cron (Bearer `CRON_SECRET`), every minute (WP-7) |
+  | `GET`/`POST /api/admin/world/level` | admins (the open level by hand, WP-7) |
 - Order: migrations (`deploy/scripts/migrate.sh`), then the web (`deploy/scripts/bluegreen.sh web`: `web`, then `web2`),
   then the game hosts (`bluegreen.sh release <colour>` or, for a breaking release, the maintenance window). **Never
   restart every game host at once**: a host restart voids its rooms (gear back to the stash) and reopens its tiles empty
@@ -268,8 +274,11 @@ WP-7/8/9/14 — план §1 WP-17, «Интерфейс деплоя»; это 
 | steppe (только откат) | `game-server` | `world-1` (`GAME_SERVER_ID` из `.env`, как в старом compose) | `127.0.0.1:2567` | `/` (без пути) |
 
 `eu1` — `WORLD_SERVER_ID` из `.env`. У каждого хоста в compose есть:
-- `GAME_HOST_PATH` — путь комнаты для `raids.host_path` и `WORLD_SERVER_ID` — **их пока не читает ни один код game
-  server**: это предложенный WP-7 контракт (план §5 п. 113); сегодня хост читает только `GAME_SERVER_ID`;
+- `WORLD_SERVER_ID`, `GAME_SERVER_ID` и `GAME_HOST_PATH` — их читает хост гексов (WP-7, план §5 п. 113, 117): с
+  `WORLD_SERVER_ID` процесс — хост мира `TileDirectory` (без неё — прежний Steppe), `GAME_SERVER_ID` = `<мир>-h<N>[b]`
+  — его id в `world_tiles` и `room_heartbeats`, `GAME_HOST_PATH` = `/h<N>[b]` — путь комнаты в `raids.host_path`
+  (клиент подключается к `wss://game.<домен><путь>`). В production хост не стартует, если три значения не согласованы
+  (`apps/game-server/src/env.ts`);
 - метка `spoils.game-server-id`;
 - `NODE_OPTIONS=--max-old-space-size=3072` (`GAME_NODE_OPTIONS`).
 
@@ -323,7 +332,8 @@ Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose �
      предложены для миграции 034 WP-7, план §5 п. 114). Так ловится процесс на другой машине или стенд, подключённый к
      той же базе.
 
-  Пока этих колонок нет (до WP-7 или если п. 114 не примут), вместо heartbeat отказывают `running`-комнаты этого id.
+  Колонки есть с миграции 034 (WP-7). Без свежего heartbeat (база до 034, unlogged-таблица пуста после падения
+  Postgres) вместо него отказывают `running`-комнаты этого id.
   `--takeover` снимает этот отказ, если вы проверили, что процесса нигде нет; boot void-ит такие комнаты. Слепое пятно
   до колонок: процесс с тем же id на другой машине, у которого ещё нет `running`-комнат, не ловится — перед `up` на новой
   машине или стенде с той же базой проверяйте `WORLD_SERVER_ID` руками.
@@ -585,6 +595,51 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
 Тесты с базой работают на своей базе пакета, а не на общей `extract_test` (`apps/web/scripts/infra-test-db.ts`):
 `DATABASE_URL` пакета, если это локальная тестовая база, иначе `extract_test_infra`. В CI
 (`CI=true` / `INFRA_PG_REQUIRED=1`) без Postgres они падают, а не пропускаются.
+
+### Мир из гексов: включение, серверы, уровни, метрики (WP-7, миграция 034)
+
+Спека — `docs/HEX_WORLD.md` §4, §5, §7.4, §8; код — `apps/game-server/src/world/*` (хост), `apps/web/src/lib/world/*` (W).
+
+- **Включение.** Лобби идёт в мир гексов, когда `economy_params.world_hex` = 1 (`POST /api/world/join` → `hexJoin`,
+  `/api/client-config` говорит `features.hex`, `/api/world/status` описывает серверы мира). Флаг ставят руками в окне
+  переключения, когда хосты уже подняты. Вне production то же делает env web `SPOILS_HEX=1`.
+- **Серверы.** Мировой сервер создаётся первым опросом его хоста (`world_servers.status = 'starting'`, уровень L0
+  `init`) и становится `open` с первым heartbeat комнаты; тогда же в ленту всех серверов уходит `Server EU-2 is open`
+  (`server_opened`). Число хостов нового сервера — env web `WORLD_HOSTS_PER_SERVER` (по умолчанию `SERVER.HOSTS` = 4;
+  локально 1), от него раскладка тайлов по хостам (`world_tiles.host_id`). Новый сервер (`eu2`) cron
+  `world-event-plan` заводит сам, когда все серверы на L3 и `active_fill` ≥ 90 % 10 минут — строкой `starting` и
+  предупреждением в логе web `new server eu2 (start its hosts)`. **Хосты нового сервера поднимает оператор**: compose с
+  `WORLD_SERVER_ID=eu2` (id `eu2-h1…`, свои порты и пути в nginx), `bluegreen.sh up`. Сервер (кроме первого) с
+  `active_fill` < 10 % 6 часов уходит в `draining` сам; назад в `open` — только руками (`update world_servers set
+  status = 'open' …`).
+- **Уровень открытости** (L0–L3, HW §4) пересчитывается в `economy-daily` (00:05 UTC) и аварийно в минуту мира;
+  смена действует с prewarm следующего цикла каждого тайла, так что тайлы открываются и запечатываются по одному на
+  своих вайпах. Понижение пишет в ленту `Sector C closes — low population` (`sector_closes`). Ручная правка — каждая
+  строка `world_tile_open` (публичный changelog, `source = 'override'`), запрещена в последние 14 дней сезона:
+  - админка: `GET`/`POST /api/admin/world/level` `{ serverId, level, reason }` (строка `admin_audit`);
+  - shell: `DATABASE_URL=… apps/game-server/node_modules/.bin/tsx apps/web/scripts/world-level.ts eu1 1 "причина"` (без
+    аргументов — уровни и последние смены).
+- **Heartbeat и void.** Хост шлёт `POST /api/world/heartbeat` раз в 5 с (unlogged `room_heartbeats`). Комната без
+  heartbeat 15 минут (`SERVER.STALE_VOID_MS`) void-ится cron `void-raids` (снаряжение входа возвращается); без строки
+  heartbeat — только по `ends_at` + грация. Падение хоста: его следующий старт void-ит комнаты своего `GAME_SERVER_ID`
+  (`raids/void-orphans`) и открывает текущие циклы своих тайлов пустыми (`reopen_empty`, на карте `Restarted · looted`).
+- **Платный выход T2.** `POST /api/world/evac` считает каналы в `tile_evac_uses` (не больше `EVAC.PAID_PER_CYCLE` на
+  тайл и цикл); `use_id` канала уникален, повтор хоста засчитывается один раз.
+- **Метрики** — таблица `world_metrics` (час, имя, метки → n) и строка лога `[metric] …` web:
+  `tile_full_denied{tile, side, reason}` (отказ в месте: `side` — гильдия или `solo`, `reason` — `tile_full` /
+  `side_full`) и `entry_limit_hit{level}` (лимит бесплатного кита). Запрос: `select name, labels, sum(n) from
+  world_metrics where hour > now() - interval '1 day' group by 1, 2 order by 3 desc;`.
+- **Хост без web (разработка).** Без `WEB_API_BASE_URL` хост открывает тайлы одного уровня сам, ничего не
+  регистрируя: `WORLD_DEV_LEVEL` (0–3, по умолчанию 0; в production не читается).
+- **Локальный мир L1 на одном хосте с живым web** (проверка WP-7, 14.10): своя база, `next dev --port 3101` с
+  `SPOILS_HEX=1 WORLD_HOSTS_PER_SERVER=1 GUEST_PLAY_ENABLED=true`, хост `WORLD_SERVER_ID=eu1 GAME_SERVER_ID=eu1-h1
+  GAME_HOST_PATH= GAME_SERVER_PORT=2701 WEB_API_BASE_URL=http://127.0.0.1:3101 GAME_TEST_HOOKS=1`, общие секреты
+  `GAME_SERVER_HMAC_SECRET`, `SESSION_SECRET`, `CRON_SECRET` и одинаковый `WORLD_DEV_CLOCK_OFFSET_MS` у обоих. Первый
+  опрос хоста заводит `eu1` на L0; `world-level.ts eu1 1 …` поднимает до L1; новые тайлы откроются на своих prewarm
+  (до 45 минут), поэтому web и хост перезапускают со сдвигом часов `scripts/load/hex-live.mts pick-offset <время
+  смены>`. Затем `hex-live.mts phase-a` (входы по тайлу, выход, смерть, DTO карты, минута мира), `kill -9` хоста и его
+  рестарт, `after-crash` (void-orphans, PLAY в пустой reopen), `phase-b` (платный выход на T2; приход на T2 —
+  имитация до ворот WP-8).
 
 ### Единый билд (iDos Games)
 
