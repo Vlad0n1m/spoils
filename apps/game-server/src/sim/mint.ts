@@ -511,13 +511,24 @@ export class MintSystem {
   }
 
   /**
+   * A reserve's roll as it may be created now: a legendary weapon rolled earlier (a boss bag, an airdrop or a
+   * stash rolled while the room still had its token free) comes out epic once the room's legendary is made
+   * (BUDGET.LEGENDARY_PER_T4_ROOM; review: a placed mint and the Commander's bag both legendary).
+   */
+  private capLegendary(u: LootUnique): LootUnique {
+    if (u.rarity < 3 || this.legendaryAllowed() || itemDef(u.def)?.cat !== "weapon") return u;
+    return { ...u, rarity: 2 as Rarity };
+  }
+
+  /**
    * Uniques bought from `free` slots in order: each stepped down to fit (fitSlots); a weapon that does
    * not fit even one slot becomes a Worn field find at the field durability, other gear is dropped.
    */
   private bundle(us: readonly LootUnique[], free: number, rng: Rng): ItemLike[] {
     const out: ItemLike[] = [];
     let left = free;
-    for (const u0 of us) {
+    for (const r of us) {
+      const u0 = this.capLegendary(r);
       const u = this.capped() ? null : fitSlots(u0, left, this.tier);
       if (u) {
         const price = slotPrice(rvCents(u.def, u.rarity), this.tier);

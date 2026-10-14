@@ -552,3 +552,28 @@ test("no resolution goes to a pool: every created uid ends extracted, lost, dest
   assert.equal(m.report!.expiredToPool, undefined);
   assert.ok(WORLD.MAP_MS > 0);
 });
+
+test("legendary (review): a reserve rolled while the room had its token (Commander's bag) never makes a second legendary — at delivery it drops as epic", () => {
+  const spot = { kind: "commander" as const, zone: "z-radar", x: 3500, y: 3800, guards: [], chance: 1 };
+  const radar: ContainerSpot[] = Array.from({ length: 12 }, (_, i) => ({ x: 600 + (i % 4) * 400, y: 2600 + Math.floor(i / 4) * 400, kind: "weapon_box" as const, tier: 4 as const, zone: null }));
+  let both = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    const { m, wall } = richRoom(radar, { lootSeed: seed, map: { ...testMap({ containers: radar }), bosses: [spot] }, bossEvent: "commander", bosses: true, npcBrains: false });
+    m.configureLoot({ legendaryToken: "tok", mintMult: 1 });
+    credit(m, 40);
+    jump(m, wall, 1000);
+    const placedLegendary = m.mint.legendary;
+    const boss = m.eventBoss()!;
+    const a = enter(m, "ua");
+    killPlayer(m, boss, a, "rifle");
+    const created = mintedUids(m)
+      .map((uid) => [...m.containers.leftInside(), ...m.containers.corpseOf(boss.rosterIndex)!.items].find((x) => x.uid === uid))
+      .filter((it): it is ItemLike => !!it);
+    const legendary = created.filter((it) => itemDef(it.def)?.cat === "weapon" && it.rarity >= 3).length;
+    assert.ok(legendary <= BUDGET.LEGENDARY_PER_T4_ROOM, `seed ${seed}: ${legendary} legendaries in one room`);
+    assert.ok(m.mint.legendary <= BUDGET.LEGENDARY_PER_T4_ROOM, `seed ${seed}: the account says ${m.mint.legendary}`);
+    const bagRolledLegendary = placedLegendary > 0 && created.some((it) => m.containers.corpseOf(boss.rosterIndex)!.items.includes(it) && itemDef(it.def)?.cat === "weapon" && it.rarity === 2);
+    if (bagRolledLegendary) both++;
+  }
+  assert.ok(both > 0, "some seed had a placed legendary and a bag weapon (the case under test)");
+});
