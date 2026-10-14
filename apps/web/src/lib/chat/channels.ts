@@ -260,8 +260,8 @@ export async function loadSettings(q: Q, channel: string): Promise<ChannelSettin
 
 // ---------------------------------------------------------------- unread badges (PartyStateDto.chat)
 
-/** Unread counts are capped (a badge shows "99+"). */
-export const BADGE_CAP = 99;
+/** Unread counts are capped (a badge shows "99+", chatBadgeText). */
+export const BADGE_CAP = CHAT.UI.BADGE_CAP;
 
 /**
  * SQL count of the unread guild lines of a member (`member` — a guild_members row alias with user_id,

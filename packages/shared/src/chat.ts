@@ -153,7 +153,7 @@ export const CHAT = {
   /** One appeal per sanction, ≤ 500 chars (a textarea + Send, no <form>). */
   APPEAL_MAX_CHARS: 500,
   /** UI: PC dock 380 × 44 folded, 380 × 420 open; phone drawer 340 px; targets ≥ 44 px, text ≥ 13 px; ≤ 150 lines in the DOM. */
-  UI: { DOCK_FOLDED: [380, 44], DOCK_OPEN: [380, 420], DRAWER_PX: 340, TOUCH_MIN_PX: 44, TEXT_MIN_PX: 13, DOM_MAX_LINES: 150 },
+  UI: { DOCK_FOLDED: [380, 44], DOCK_OPEN: [380, 420], DRAWER_PX: 340, TOUCH_MIN_PX: 44, TEXT_MIN_PX: 13, DOM_MAX_LINES: 150, BADGE_CAP: 99 },
 } as const;
 
 /** Channel key: "g:eu1", "guild:<id>", "party:<id>", "sys:eu1". */
@@ -211,4 +211,9 @@ export function feedChannels(kind: FeedKind, world: string, worlds: readonly str
   const f = CHAT.FEED[kind];
   const targets = f.allServers ? [...new Set([world, ...worlds])] : [world];
   return targets.flatMap((w) => (f.global ? [chatChannelKey("feed", w), chatChannelKey("global", w)] : [chatChannelKey("feed", w)]));
+}
+
+/** An unread badge: the count, or "99+" over CHAT.UI.BADGE_CAP. */
+export function chatBadgeText(n: number): string {
+  return n > CHAT.UI.BADGE_CAP ? `${CHAT.UI.BADGE_CAP}+` : String(Math.max(0, Math.floor(n)));
 }

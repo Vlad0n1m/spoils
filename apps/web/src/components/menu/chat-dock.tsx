@@ -1,0 +1,768 @@
+"use client";
+
+/**
+ * The lobby chat (docs/HEX_WORLD.md §11.6, WP-14): tabs Global · Guild · Party · Feed over lib/chat/client.ts.
+ *  - PC: a dock at the bottom left, folded CHAT.UI.DOCK_FOLDED (the newest Global line and the badges), open
+ *    CHAT.UI.DOCK_OPEN; Enter focuses the input, Esc folds it.
+ *  - Phone / TWA: a bubble in the top bar (ChatBubble); the drawer is CHAT.UI.DRAWER_PX wide on the left in
+ *    landscape and the full screen in portrait; the input sits at the bottom and follows visualViewport.
+ *    Targets ≥ CHAT.UI.TOUCH_MIN_PX, text ≥ CHAT.UI.TEXT_MIN_PX, bold.
+ *  - A line reads `[TAG] Nick✓ text · 2m`; a long press (a click on PC) opens Mention, Invite to party, Block,
+ *    Report, Delete. At most CHAT.UI.DOM_MAX_LINES lines per tab in the DOM.
+ *  - iDos: `<input enterKeyHint="send">` sends on Enter and with Send, no <form>, no outside links
+ *    (`spoils.gg/g/<TAG>` and `spoils.gg/season` open in the app).
+ *  - States: loading, live, reconnecting, offline, the Global lock for new accounts, muted (until · Appeal), guest.
+ * Polling runs only while the lobby shows (not in a raid), the tab is visible and the dock is open (on PC
+ * the folded dock counts as open: it shows the newest Global line). Badges come from /api/party (chat:
+ * guild, party, mentions) while it does not run.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import clsx from "clsx";
+import { CHAT, chatBadgeText, type ChatChannelKind } from "@extract/shared";
+import { useLobby, useNow } from "@/lib/lobby/lobby-context";
+import { ChatClient, type ChatSnapshot } from "@/lib/chat/client";
+import type { ChatLineDto } from "@/lib/chat/lines";
+import type { ChannelInfo } from "@/lib/chat/poll";
+import { useParty } from "./party-context";
+import { VerifiedBadge } from "./verified-badge";
+
+// ---------------------------------------------------------------------------- shared dock state
+
+type DockState = { open: boolean; tab: ChatChannelKind };
+let dock: DockState = { open: false, tab: "global" };
+const dockSubs = new Set<() => void>();
+const setDock = (p: Partial<DockState>) => {
+  dock = { ...dock, ...p };
+  for (const f of dockSubs) f();
+};
+const subscribeDock = (f: () => void) => {
+  dockSubs.add(f);
+  return () => dockSubs.delete(f);
+};
+const getDock = () => dock;
+const useDock = () => useSyncExternalStore(subscribeDock, getDock, getDock);
+
+let clientSingleton: ChatClient | null = null;
+function chatClient(): ChatClient {
+  clientSingleton ??= new ChatClient();
+  return clientSingleton;
+}
+const EMPTY_SNAP = new ChatClient().getSnapshot();
+function useChat(): ChatSnapshot {
+  const c = chatClient();
+  return useSyncExternalStore(c.subscribe, c.getSnapshot, () => EMPTY_SNAP);
+}
+
+function useMedia(q: string): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const f = () => setOn(m.matches);
+    f();
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, [q]);
+  return on;
+}
+
+/** PC layout: a wide screen with a fine pointer. */
+const useDesktop = () => useMedia("(min-width: 1024px) and (min-height: 600px) and (pointer: fine)");
+/** The menu's landscape layout (tailwind `land`): the phone drawer is CHAT.UI.DRAWER_PX wide, else full screen. */
+const useLandscape = () => useMedia("(min-width: 768px), (max-height: 500px)");
+
+/** The visible viewport (the on-screen keyboard shrinks it): the phone drawer follows it. */
+function useVisualViewport(): { height: number; top: number } | null {
+  const [vv, setVv] = useState<{ height: number; top: number } | null>(null);
+  useEffect(() => {
+    const v = window.visualViewport;
+    if (!v) return;
+    const f = () => setVv({ height: v.height, top: v.offsetTop });
+    f();
+    v.addEventListener("resize", f);
+    v.addEventListener("scroll", f);
+    return () => {
+      v.removeEventListener("resize", f);
+      v.removeEventListener("scroll", f);
+    };
+  }, []);
+  return vv;
+}
+
+const TAB_LABEL: Readonly<Record<ChatChannelKind, string>> = { global: "Global", guild: "Guild", party: "Party", feed: "Feed" };
+const TABS: readonly ChatChannelKind[] = ["global", "guild", "party", "feed"];
+const kindOf = (key: string): ChatChannelKind | null => {
+  for (const k of TABS) if (key.startsWith(CHAT.CHANNELS[k].prefix)) return k;
+  return null;
+};
+
+/** "now", "5m", "3h", "2d". */
+export function agoText(at: number, now: number): string {
+  const s = Math.max(0, now - at) / 1000;
+  if (s < 60) return "now";
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86_400)}d`;
+}
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** Badges for the bubble and the tabs: the client's own while it polls, else /api/party's. */
+function useBadges(snap: ChatSnapshot, running: boolean): { byKind: Partial<Record<ChatChannelKind, number>>; total: number; mentions: number } {
+  const party = useParty();
+  const fromParty = party.state?.chat;
+  return useMemo(() => {
+    const byKind: Partial<Record<ChatChannelKind, number>> = {};
+    if (running) {
+      for (const [key, n] of Object.entries(snap.unread)) {
+        const k = kindOf(key);
+        if (k && k !== "feed" && n > 0) byKind[k] = (byKind[k] ?? 0) + n;
+      }
+    } else if (fromParty) {
+      if (fromParty.guild) byKind.guild = fromParty.guild;
+      if (fromParty.party) byKind.party = fromParty.party;
+    }
+    const mentions = running ? 0 : (fromParty?.mentions ?? 0);
+    const total = (byKind.guild ?? 0) + (byKind.party ?? 0) + (byKind.global ?? 0) + mentions;
+    return { byKind, total, mentions };
+  }, [snap.unread, running, fromParty]);
+}
+
+function Badge({ n, className }: { n: number; className?: string }) {
+  if (n <= 0) return null;
+  return (
+    <span className={clsx("inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-rose-500 px-1 text-[0.7rem] font-black leading-5 text-white", className)}>
+      {chatBadgeText(n)}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------- the bubble (phone top bar)
+
+/** The phone's chat bubble in the top bar (HW §11.6); hidden on PC, where the dock sits at the bottom left. */
+export function ChatBubble() {
+  const { sessionKind } = useLobby();
+  const desktop = useDesktop();
+  const snap = useChat();
+  const badges = useBadges(snap, chatClient().isRunning);
+  if (desktop || sessionKind === "anon") return null;
+  return (
+    <button
+      type="button"
+      onClick={() => setDock({ open: true })}
+      aria-label={badges.total > 0 ? "Chat, new messages" : "Chat"}
+      className="menu-chip relative grid h-11 w-11 shrink-0 place-items-center bg-[#141a29]/95 text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/60 short:h-10 short:w-10"
+    >
+      <svg viewBox="0 0 24 24" className="h-6 w-6" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinejoin="round">
+        <path d="M4 5h16v10H9l-5 4z" />
+      </svg>
+      <Badge n={badges.total} className="absolute -right-1.5 -top-1.5" />
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------- the dock
+
+/** The chat dock of the lobby (mounted by main-menu.tsx); `hidden` — a raid runs. */
+export function ChatDock({ hidden }: { hidden: boolean }) {
+  const { sessionKind, visible, user } = useLobby();
+  const desktop = useDesktop();
+  const { open, tab } = useDock();
+  const snap = useChat();
+  const client = chatClient();
+  const userId = user?.id ?? null;
+
+  // A new account: start over.
+  const lastUser = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastUser.current !== userId) {
+      lastUser.current = userId;
+      client.reset();
+    }
+  }, [userId, client]);
+
+  const active = sessionKind !== "anon" && !hidden && visible && (desktop || open);
+  useEffect(() => {
+    if (active) client.start();
+    else client.stop();
+  }, [active, client]);
+  // Paused because the account polls elsewhere: looking at the dock again resumes it.
+  useEffect(() => {
+    if (!active || snap.status !== "paused") return;
+    const resume = () => client.start();
+    window.addEventListener("focus", resume);
+    window.addEventListener("pointerdown", resume);
+    return () => {
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("pointerdown", resume);
+    };
+  }, [active, snap.status, client]);
+
+  const channel = snap.channels.find((c) => c.kind === tab) ?? null;
+  useEffect(() => client.setActive(open ? (channel?.key ?? null) : null), [open, channel?.key, client]);
+
+  if (sessionKind === "anon" || hidden) return null;
+  if (desktop) return <DesktopDock snap={snap} open={open} tab={tab} channel={channel} />;
+  if (!open) return null;
+  return <PhoneDrawer snap={snap} tab={tab} channel={channel} />;
+}
+
+function DesktopDock({ snap, open, tab, channel }: { snap: ChatSnapshot; open: boolean; tab: ChatChannelKind; channel: ChannelInfo | null }) {
+  const badges = useBadges(snap, chatClient().isRunning);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [w, h] = open ? CHAT.UI.DOCK_OPEN : CHAT.UI.DOCK_FOLDED;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      if (e.key === "Escape" && dock.open && (!typing || t === inputRef.current)) {
+        setDock({ open: false });
+        inputRef.current?.blur();
+      } else if (e.key === "Enter" && !typing && !e.repeat && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        e.preventDefault();
+        setDock({ open: true });
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+  const global = snap.channels.find((c) => c.kind === "global");
+  const lastGlobal = global ? [...(snap.lines[global.key] ?? [])].reverse().find((l) => l.state !== "deleted") : undefined;
+  return (
+    <section
+      aria-label="Chat"
+      className="fixed bottom-3 left-3 z-30 flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d111b]/95 text-white shadow-2xl backdrop-blur"
+      style={{ width: w, height: h }}
+    >
+      {open ? (
+        <ChatPanel snap={snap} tab={tab} channel={channel} inputRef={inputRef} onClose={() => setDock({ open: false })} closeLabel="Fold chat" />
+      ) : (
+        <button type="button" onClick={() => setDock({ open: true })} className="flex h-full w-full items-center gap-2 px-3 text-left" aria-label="Open chat">
+          <span className="font-body truncate text-[0.8125rem] font-bold text-white/80">
+            {lastGlobal ? (
+              <>
+                <span className="text-white">{lastGlobal.nick || TAB_LABEL.global}</span> {lastGlobal.text}
+              </>
+            ) : (
+              "Chat"
+            )}
+          </span>
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            <Badge n={badges.total} />
+            <svg viewBox="0 0 24 24" className="h-4 w-4 text-white/60" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.4}>
+              <path d="M6 15l6-6 6 6" />
+            </svg>
+          </span>
+        </button>
+      )}
+    </section>
+  );
+}
+
+function PhoneDrawer({ snap, tab, channel }: { snap: ChatSnapshot; tab: ChatChannelKind; channel: ChannelInfo | null }) {
+  const vv = useVisualViewport();
+  const landscape = useLandscape();
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDock({ open: false });
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <div className="fixed inset-0 z-[60]" role="dialog" aria-modal="true" aria-label="Chat">
+      <button type="button" className="absolute inset-0 hidden bg-black/50 land:block" aria-label="Close chat" onClick={() => setDock({ open: false })} />
+      <section
+        className="absolute left-0 flex w-full flex-col bg-[#0d111b] pl-[env(safe-area-inset-left,0px)] text-white shadow-2xl"
+        style={{
+          top: vv?.top ?? 0,
+          height: vv ? vv.height : "100dvh",
+          maxWidth: "100vw",
+          ...(landscape ? { width: CHAT.UI.DRAWER_PX } : {}),
+        }}
+      >
+        <ChatPanel snap={snap} tab={tab} channel={channel} inputRef={inputRef} onClose={() => setDock({ open: false })} closeLabel="Close chat" phone />
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- the panel (tabs, lines, input)
+
+function ChatPanel({
+  snap,
+  tab,
+  channel,
+  inputRef,
+  onClose,
+  closeLabel,
+  phone = false,
+}: {
+  snap: ChatSnapshot;
+  tab: ChatChannelKind;
+  channel: ChannelInfo | null;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  onClose: () => void;
+  closeLabel: string;
+  phone?: boolean;
+}) {
+  const badges = useBadges(snap, chatClient().isRunning);
+  const lines = channel ? (snap.lines[channel.key] ?? []) : [];
+  const [draft, setDraft] = useState("");
+  const [menu, setMenu] = useState<ChatLineDto | null>(null);
+  const [report, setReport] = useState<ChatLineDto | null>(null);
+  const [appeal, setAppeal] = useState<{ sanctionId: number } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const flash = useCallback((t: string) => {
+    setNote(t);
+    window.setTimeout(() => setNote((n) => (n === t ? null : n)), 3_000);
+  }, []);
+  const tabs = TABS.map((k) => ({ k, info: snap.channels.find((c) => c.kind === k) ?? null }));
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 items-center gap-1 border-b border-white/10 px-1.5">
+        <nav className="flex min-w-0 flex-1 gap-0.5" aria-label="Chat channels" role="tablist">
+          {tabs.map(({ k, info }) => (
+            <button
+              key={k}
+              type="button"
+              role="tab"
+              aria-selected={tab === k}
+              disabled={!info && k !== "global" && k !== "feed"}
+              onClick={() => setDock({ tab: k })}
+              className={clsx(
+                "font-body relative inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2.5 text-[0.8125rem] font-bold",
+                tab === k ? "bg-white/10 text-white" : "text-white/55 hover:text-white",
+                "disabled:opacity-30",
+              )}
+            >
+              {TAB_LABEL[k]}
+              <Badge n={badges.byKind[k] ?? 0} />
+            </button>
+          ))}
+        </nav>
+        <button type="button" onClick={onClose} aria-label={closeLabel} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10">
+          <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.4}>
+            {phone ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M6 9l6 6 6-6" />}
+          </svg>
+        </button>
+      </header>
+      <StatusLine snap={snap} />
+      <Lines lines={lines} kind={tab} gap={channel ? Boolean(snap.gaps[channel.key]) : false} onMenu={setMenu} emptyText={emptyText(tab, channel)} />
+      {note ? <p className="font-body shrink-0 px-3 py-1 text-[0.8125rem] font-bold text-zooa-lime">{note}</p> : null}
+      <Composer
+        channel={channel}
+        kind={tab}
+        inputRef={inputRef}
+        snap={snap}
+        text={draft}
+        setText={setDraft}
+        onAppeal={(sanctionId) => setAppeal({ sanctionId })}
+        flash={flash}
+      />
+      {menu && channel ? (
+        <LineMenu
+          line={menu}
+          channel={channel}
+          onClose={() => setMenu(null)}
+          onMention={() => {
+            setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}@${menu.nick} `);
+            requestAnimationFrame(() => inputRef.current?.focus());
+          }}
+          onReport={() => setReport(menu)}
+          flash={flash}
+        />
+      ) : null}
+      {report ? <ReportDialog line={report} onClose={() => setReport(null)} flash={flash} /> : null}
+      {appeal ? <AppealDialog sanctionId={appeal.sanctionId} onClose={() => setAppeal(null)} flash={flash} /> : null}
+    </div>
+  );
+}
+
+function emptyText(kind: ChatChannelKind, channel: ChannelInfo | null): string {
+  if (kind === "guild" && !channel) return "Join a guild to chat with it.";
+  if (kind === "party" && !channel) return "Get into a party to chat with it.";
+  if (kind === "feed") return "World events show up here.";
+  return "No messages yet. Say hi!";
+}
+
+function StatusLine({ snap }: { snap: ChatSnapshot }) {
+  const client = chatClient();
+  const text =
+    snap.status === "loading"
+      ? "Loading…"
+      : snap.status === "reconnecting"
+        ? "Reconnecting…"
+        : snap.status === "offline"
+          ? "Offline. Sign in again to chat."
+          : snap.status === "paused"
+            ? "Chat is open in another window."
+            : null;
+  if (!text) return null;
+  return (
+    <div className="font-body flex shrink-0 items-center gap-2 bg-white/5 px-3 py-1 text-[0.8125rem] font-bold text-white/70" role="status">
+      <span>{text}</span>
+      {snap.status === "paused" ? (
+        <button type="button" className="ml-auto min-h-[44px] rounded-lg px-2 text-zooa-lime" onClick={() => client.start()}>
+          Use here
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** `spoils.gg/g/<TAG>` → the guild in the app, `spoils.gg/season` → Guild · Season; the rest stays text. */
+function richText(text: string): ReactNode {
+  const re = /\b(?:https?:\/\/)?(?:www\.)?spoils\.gg\/(?:g\/([A-Za-z0-9]{2,4})|season)\b\/?/gi;
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    const at = m.index ?? 0;
+    if (at > last) out.push(text.slice(last, at));
+    const tag = m[1]?.toUpperCase();
+    out.push(
+      <a
+        key={at}
+        href={tag ? `/play?guild=${tag}` : "/play?panel=guild&tab=season"}
+        className="rounded bg-zooa-lime/15 px-1 text-zooa-lime underline-offset-2 hover:underline"
+      >
+        {tag ? `[${tag}]` : "Season"}
+      </a>,
+    );
+    last = at + m[0].length;
+  }
+  if (last === 0) return text;
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLineDto[]; kind: ChatChannelKind; gap: boolean; onMenu: (l: ChatLineDto) => void; emptyText: string }) {
+  const now = useNow() || Date.now();
+  const box = useRef<HTMLOListElement>(null);
+  const stick = useRef(true);
+  useEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [lines, kind]);
+  const press = useRef<{ t: number; id: number } | null>(null);
+  const visible = lines.slice(Math.max(0, lines.length - CHAT.UI.DOM_MAX_LINES));
+  return (
+    <ol
+      ref={box}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      }}
+      className="font-body min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-3 py-2 text-[0.8125rem] font-bold leading-snug"
+      aria-live="polite"
+    >
+      {gap ? <li className="text-center text-white/40">Some older messages were skipped.</li> : null}
+      {visible.length === 0 ? <li className="py-6 text-center text-white/45">{emptyText}</li> : null}
+      {visible.map((l) => {
+        const ago = agoText(l.at, now);
+        if (l.kind !== "msg") {
+          return (
+            <li key={l.id} className={clsx("italic", l.kind === "feed" ? "text-sky-200/80" : "text-white/55")}>
+              {l.text} <span className="text-white/35">· {ago}</span>
+            </li>
+          );
+        }
+        if (l.state === "deleted") {
+          return (
+            <li key={l.id} className="italic text-white/40">
+              {l.text} <span className="text-white/30">· {ago}</span>
+            </li>
+          );
+        }
+        const dim = l.state === "hidden" && !l.mine;
+        return (
+          <li
+            key={l.id}
+            className={clsx("break-words rounded px-1 -mx-1", l.mention && "bg-amber-400/15", l.state === "hidden" && l.mine && "opacity-60")}
+            onPointerDown={() => {
+              press.current = { t: Date.now(), id: l.id };
+              window.setTimeout(() => {
+                if (press.current?.id === l.id) onMenu(l);
+              }, 500);
+            }}
+            onPointerUp={() => (press.current = null)}
+            onPointerLeave={() => (press.current = null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onMenu(l);
+            }}
+          >
+            {l.tag ? <span className="text-zooa-lime">[{l.tag}] </span> : null}
+            <button type="button" className="font-black text-white hover:underline" onClick={() => onMenu(l)}>
+              {l.nick}
+            </button>
+            {l.verified ? <VerifiedBadge className="ml-0.5 align-[-0.15em]" /> : null}
+            {l.staff ? <span className="ml-1 rounded bg-rose-500/80 px-1 text-[0.65rem] font-black text-white">{CHAT.STAFF_BADGE}</span> : null}{" "}
+            <span className={dim ? "italic text-white/40" : "text-white/85"}>{dim ? l.text : richText(l.text)}</span>{" "}
+            <span className="text-white/35">· {ago}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function Composer({
+  channel,
+  kind,
+  inputRef,
+  snap,
+  text,
+  setText,
+  onAppeal,
+  flash,
+}: {
+  channel: ChannelInfo | null;
+  kind: ChatChannelKind;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  snap: ChatSnapshot;
+  text: string;
+  setText: (t: string) => void;
+  onAppeal: (sanctionId: number) => void;
+  flash: (t: string) => void;
+}) {
+  const client = chatClient();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [retryAt, setRetryAt] = useState(0);
+  const now = useNow() || Date.now();
+  const { sessionKind } = useLobby();
+
+  if (kind === "feed") {
+    if (sessionKind !== "user") return null;
+    return (
+      <label className="font-body flex min-h-[44px] shrink-0 items-center gap-2 border-t border-white/10 px-3 text-[0.8125rem] font-bold text-white/75">
+        <input
+          type="checkbox"
+          className="h-5 w-5 accent-zooa-lime"
+          checked={snap.feedHideName}
+          onChange={async (e) => {
+            const v = e.target.checked;
+            client.setFeedHideName(v);
+            const r = await client.post("/api/chat/settings", { feedHideName: v });
+            if (!r.ok) {
+              client.setFeedHideName(!v);
+              flash(r.message);
+            }
+          }}
+        />
+        Hide my name in the world feed
+      </label>
+    );
+  }
+  if (!channel) return null;
+  const w = channel.write;
+  if (!w.ok) {
+    const plaque =
+      w.why === "guest" ? (
+        <a href="/auth/register?next=/play" className="text-zooa-lime underline">
+          {CHAT.GUEST_LABEL}
+        </a>
+      ) : w.why === "locked_new" ? (
+        CHAT.LOCKED_NEW_LABEL
+      ) : w.why === "muted" || w.why === "banned" ? (
+        <span className="flex flex-wrap items-center gap-2">
+          <span>{w.until ? `Muted until ${clock(w.until)}` : "Muted in chat"}</span>
+          {w.sanctionId ? (
+            <button type="button" className="min-h-[44px] rounded-lg px-2 text-zooa-lime underline" onClick={() => onAppeal(w.sanctionId!)}>
+              Appeal
+            </button>
+          ) : null}
+        </span>
+      ) : w.why === "locked" ? (
+        "This channel is locked for now."
+      ) : null;
+    if (!plaque) return null;
+    return <div className="font-body shrink-0 border-t border-white/10 px-3 py-2 text-[0.8125rem] font-bold text-white/70">{plaque}</div>;
+  }
+  const max = kind === "global" || kind === "guild" || kind === "party" ? CHAT.CHANNELS[kind].maxChars : 0;
+  const waiting = retryAt > now;
+  const send = async () => {
+    const t = text.trim();
+    if (!t || busy || waiting) return;
+    setBusy(true);
+    setErr(null);
+    const r = await client.send(channel.key, t);
+    setBusy(false);
+    if (r.ok) {
+      setText("");
+      return;
+    }
+    if (r.error === "chat_slow" && r.retryAfterSec) setRetryAt(Date.now() + r.retryAfterSec * 1000);
+    setErr(r.message ?? "Couldn't send. Try again.");
+  };
+  return (
+    <div className="shrink-0 border-t border-white/10 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5">
+      {channel.slow ? <p className="font-body px-1 pb-1 text-[0.75rem] font-bold text-amber-200/90">{channel.slow}</p> : null}
+      {err ? <p className="font-body px-1 pb-1 text-[0.8125rem] font-bold text-rose-300">{err}</p> : null}
+      <div className="flex items-center gap-1.5">
+        <input
+          ref={inputRef}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          enterKeyHint="send"
+          maxLength={max}
+          placeholder={`Message ${TAB_LABEL[kind]}`}
+          aria-label={`Message ${TAB_LABEL[kind]}`}
+          className="font-body min-h-[44px] min-w-0 flex-1 rounded-xl border border-white/15 bg-black/40 px-3 text-[0.875rem] font-bold text-white placeholder:text-white/35 focus:border-zooa-lime/60 focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={() => void send()}
+          disabled={busy || waiting || !text.trim()}
+          className="min-h-[44px] shrink-0 rounded-xl bg-zooa-lime px-4 text-[0.875rem] font-black text-black disabled:opacity-40"
+        >
+          Send
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="absolute inset-0 z-10 flex items-end bg-black/60" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="font-body w-full space-y-1 rounded-t-2xl border-t border-white/10 bg-[#141a29] p-2 text-[0.875rem] font-bold">
+        <p className="px-2 py-1 text-white/60">{title}</p>
+        {children}
+        <button type="button" onClick={onClose} className="min-h-[44px] w-full rounded-lg text-white/60 hover:bg-white/5">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const sheetBtn = "min-h-[44px] w-full rounded-lg px-3 text-left text-white hover:bg-white/10";
+
+function LineMenu({
+  line,
+  channel,
+  onClose,
+  onMention,
+  onReport,
+  flash,
+}: {
+  line: ChatLineDto;
+  channel: ChannelInfo;
+  onClose: () => void;
+  onMention: () => void;
+  onReport: () => void;
+  flash: (t: string) => void;
+}) {
+  const client = chatClient();
+  const party = useParty();
+  const { sessionKind } = useLobby();
+  const registered = sessionKind === "user";
+  const canWrite = channel.write.ok;
+  const mine = Boolean(line.mine);
+  const canDelete = registered && (mine || (channel.kind === "guild" && Boolean(channel.mod)));
+  const run = async (fn: () => Promise<{ ok: boolean; message: string }>) => {
+    onClose();
+    const r = await fn();
+    flash(r.message);
+  };
+  return (
+    <Sheet title={line.nick} onClose={onClose}>
+      {canWrite && !mine ? (
+        <button type="button" className={sheetBtn} onClick={() => (onMention(), onClose())}>
+          Mention
+        </button>
+      ) : null}
+      {registered && !mine ? (
+        <button type="button" className={sheetBtn} onClick={() => void run(() => party.act("party", "invite", { nickname: line.nick }))}>
+          Invite to party
+        </button>
+      ) : null}
+      {registered && !mine ? (
+        <button type="button" className={sheetBtn} onClick={() => void run(() => client.post("/api/chat/block", { nickname: line.nick }))}>
+          Block
+        </button>
+      ) : null}
+      {registered && !mine ? (
+        <button type="button" className={sheetBtn} onClick={() => (onReport(), onClose())}>
+          Report
+        </button>
+      ) : null}
+      {canDelete ? (
+        <button
+          type="button"
+          className={clsx(sheetBtn, "text-rose-300")}
+          onClick={() =>
+            void run(async () => {
+              const r = await client.post("/api/chat/delete", { id: line.id });
+              if (r.ok && mine) client.dropLine(channel.key, line.id);
+              return r;
+            })
+          }
+        >
+          Delete
+        </button>
+      ) : null}
+    </Sheet>
+  );
+}
+
+function ReportDialog({ line, onClose, flash }: { line: ChatLineDto; onClose: () => void; flash: (t: string) => void }) {
+  const client = chatClient();
+  return (
+    <Sheet title={`Report ${line.nick}`} onClose={onClose}>
+      {CHAT.REPORT.REASONS.map((reason) => (
+        <button
+          key={reason}
+          type="button"
+          className={sheetBtn}
+          onClick={async () => {
+            onClose();
+            const r = await client.post("/api/chat/report", { id: line.id, reason });
+            flash(r.message);
+          }}
+        >
+          {reason}
+        </button>
+      ))}
+    </Sheet>
+  );
+}
+
+function AppealDialog({ sanctionId, onClose, flash }: { sanctionId: number; onClose: () => void; flash: (t: string) => void }) {
+  const client = chatClient();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    const r = await client.post("/api/chat/appeal", { sanctionId, text });
+    setBusy(false);
+    flash(r.message);
+    if (r.ok) onClose();
+  };
+  return (
+    <Sheet title="Appeal" onClose={onClose}>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        maxLength={CHAT.APPEAL_MAX_CHARS}
+        rows={4}
+        placeholder="Tell us what happened"
+        aria-label="Appeal text"
+        className="w-full rounded-lg border border-white/15 bg-black/40 p-2 text-[0.875rem] text-white placeholder:text-white/35"
+      />
+      <button type="button" onClick={() => void send()} disabled={busy || !text.trim()} className="min-h-[44px] w-full rounded-lg bg-zooa-lime font-black text-black disabled:opacity-40">
+        Send
+      </button>
+    </Sheet>
+  );
+}

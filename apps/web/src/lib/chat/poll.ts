@@ -53,6 +53,8 @@ export interface ChannelInfo {
   write: WriteState;
   /** The slow mode shown over the input ("Slow mode: 10s"), null — off. */
   slow: string | null;
+  /** Guild: the account is an officer or the leader (deletes others' lines). */
+  mod?: true;
 }
 
 export interface PollResult {
@@ -311,7 +313,9 @@ export class ChatHub {
     for (const key of readableChannels(ctx)) {
       const kind = parseChatChannel(key)!.kind;
       const s = kind === "feed" ? null : await this.settings(key);
-      out.push({ key, kind, write: writeState(ctx, key, s ?? { slowMs: 0, locked: false, autoSlowMs: 0 }, now), slow: s ? slowModeLabel(slowModeMs(kind, s)) : null });
+      const info: ChannelInfo = { key, kind, write: writeState(ctx, key, s ?? { slowMs: 0, locked: false, autoSlowMs: 0 }, now), slow: s ? slowModeLabel(slowModeMs(kind, s)) : null };
+      if (kind === "guild" && (ctx.guildRole === "leader" || ctx.guildRole === "officer")) info.mod = true;
+      out.push(info);
     }
     return { channels: out, feedHideName: ctx.feedHideName, guest: ctx.guest };
   }

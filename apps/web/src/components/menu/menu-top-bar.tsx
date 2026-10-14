@@ -8,6 +8,7 @@ import { useLobby } from "@/lib/lobby/lobby-context";
 import { fmtCr } from "@/lib/items-ui";
 import { AudioSettingsButton } from "@/components/audio-settings";
 import { AccountMenu } from "./account-menu";
+import { ChatBubble } from "./chat-dock";
 import { CreditsPill, SpoilsPill } from "./currency-pill";
 import { useSpoilsBalance, type SpoilsBalanceState } from "./spoils-balance-store";
 import { formatSpoilsCompact } from "@/lib/idos/shop-rules";
@@ -140,6 +141,7 @@ export function MenuTopBar({ onCredits, onRewards, onSpoils }: { onCredits: () =
               <span className="optical-center">Sign in</span>
             </Link>
           )}
+          <ChatBubble />
           <AudioSettingsButton direction="down" align="right" large className="hidden min-[400px]:block" />
           <AccountMenu />
         </div>
