@@ -528,6 +528,27 @@ test("hex open levels: a change after a room's prewarm waits for the next cycle"
   assert.equal(tileOpenState(up, a.key, ca.wipeAt)!.open, true);
 });
 
+test("hex open levels: in the last PREWARM_MS the next room is already decided — the badge follows it, not a later change", () => {
+  const b = tile("-1,1");
+  const cur = tileCycleOf(b.phase, 640_000);
+  const next = tileCycleOf(b.phase, 640_001);
+  assert.equal(next.prewarmAt, cur.wipeAt - TILE.PREWARM_MS);
+  // L3 → L1 one millisecond after the next room's prewarm: that room was made under L3 and runs its cycle.
+  const drop: OpenLevelSource = { levels: [{ at: 0, level: 3 }, { at: next.prewarmAt + 1, level: 1 }] };
+  const s = tileOpenState(drop, b.key, next.prewarmAt + 2)!;
+  assert.deepEqual([s.open, s.nextOpen, s.closesAfterWipe, s.opensAfterWipe], [true, true, false, false]);
+  assert.equal(tileOpenState(drop, b.key, cur.wipeAt)!.open, true);
+  assert.equal(tileOpenState(drop, b.key, cur.wipeAt)!.closesAfterWipe, true, "sealed from the wipe after");
+  assert.equal(tileOpenState(drop, b.key, next.wipeAt)!.open, false);
+  // The same change one millisecond before the prewarm: the badge shows, and the tile seals on this wipe.
+  const early: OpenLevelSource = { levels: [{ at: 0, level: 3 }, { at: next.prewarmAt - 1, level: 1 }] };
+  const e = tileOpenState(early, b.key, next.prewarmAt + 2)!;
+  assert.deepEqual([e.open, e.nextOpen, e.closesAfterWipe], [true, false, true]);
+  assert.equal(tileOpenState(early, b.key, cur.wipeAt)!.open, false);
+  // Both rooms exist in that window: the running one and the next (tileRoomsAt).
+  assert.deepEqual(tileRoomsAt(b.phase, next.prewarmAt + 2).map((c) => c.cycle), [640_000, 640_001]);
+});
+
 test("hex open levels: lobby entry tiles — open T1 with entry open", () => {
   sweep((at) => {
     const l3 = lobbyEntryTiles(3, at);
