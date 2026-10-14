@@ -23,9 +23,10 @@
  * TransferChecked from the pool wallet's SPOILS account (its CreateIdempotent of the receiver's account first, a memo
  * per transaction), Metaplex Core CreateV1 into the prize collection (each new asset's key signs here, it is the new
  * account's own key and worthless after; the collection's authority and the fee payer sign in Vlad's wallet) — packed
- * up to the packet limit, for him to sign. A row in a batch whose blockhash is still valid is never put in another
- * batch, and a sent row never again: a repeat build cannot pay twice. iDos destinations come as a list for a transfer
- * Vlad makes in iDos.
+ * up to the packet limit, for him to sign. A row of a batch is never put in another one until that batch's blockhash
+ * expired and the chain showed its transaction never landed (reconcileBatches; one that landed marks the row sent), and
+ * a sent row never again: a repeat build cannot pay twice. iDos destinations come as a list for a transfer Vlad makes
+ * in iDos. The NFT goes to the account's linked Solana wallet (nftWallet), whatever the SPOILS destination.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";

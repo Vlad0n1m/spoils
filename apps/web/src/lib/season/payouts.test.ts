@@ -10,9 +10,12 @@
  *   - GS §9.6 to SPOILS: 16 candidates, 15 recipients and 15 NFTs, shares 37 000 and 2 500, the leader capped at
  *     125 000 with 30 000 to the next pool.
  * Plus: the Z-6 holds (an open flag, a destination off its link, a wallet changed after T−14 keeps the share, no
- * wallet → returned after 30 days, a wallet linked after T−14 → the manual check); the review (checklist, Z-9, A-14,
- * the Provisional and Final gates, open appeals); the Final's writes (season row, changelog, prize tags); places
- * 4–10 cosmetics; the public results (no wallet); the cron; the invariants; the routes; migration 041.
+ * wallet → returned after 30 days, a wallet linked after T−14 → the manual check); the NFT to the linked wallet (SPOILS
+ * to iDos); the review (checklist, Z-9, A-14, the Provisional and Final gates, open appeals, the draft never rewritten
+ * over a Provisional or a Final, the Final re-reading the checklist); the Final's writes (season row, changelog, prize
+ * tags); an expired batch checked on chain before a rebuild (SPOILS memo, NFT asset, a lookup that fails); what a
+ * season leaves unpaid carried into the next fund once; places 4–10 cosmetics; the public results (no wallet); the
+ * cron; the invariants with planted breaks; the routes; migration 041.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_16_payouts \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/season/payouts.test.ts
  */
