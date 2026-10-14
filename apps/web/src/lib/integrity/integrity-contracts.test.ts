@@ -15,7 +15,7 @@ import { sql } from "drizzle-orm";
 import { HEADERS, INTEGRITY, SEASON_RULES, type CrashReport } from "@extract/shared";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import type { Db } from "../inventory/db";
-import { executeMerge } from "../account/merge";
+import { MergeRefused, executeMerge } from "../account/merge";
 import { resetMergedCache } from "../account/merged";
 import { signGameServerBody } from "../game-server-hmac";
 import type { SeasonInfo } from "../season/config";
@@ -78,14 +78,37 @@ describe("sanctions: season scope, the ban cache after the commit", () => {
   test("a season sanction counts in its own season only; an account sanction everywhere; no season id — every season", async () => {
     const [u, v] = [await makeUser(db), await makeUser(db)];
     const [f] = await raiseFlags(db, [{ detector: "bot_stats", subjectKind: "user", subjectId: u, side: "self", windowKey: "w:x", userIds: [u], evidence: {} }], NOW);
+    const [fv] = await raiseFlags(db, [{ detector: "bot_stats", subjectKind: "user", subjectId: v, side: "self", windowKey: "w:x", userIds: [v], evidence: {} }], NOW);
     assert.ok((await issueSanction(db, ADMIN, { userId: u, kind: "no_prize", reason: "Z-7", flagId: f!.id, replayWatched: true, seasonId: "s1" }, NOW)).ok);
     assert.ok((await issueSanction(db, ADMIN, { userId: u, kind: "chat_mute", reason: "spam" }, NOW)).ok);
-    assert.ok((await issueSanction(db, ADMIN, { userId: v, kind: "no_points", reason: "A-11", flagId: f!.id, replayWatched: true, seasonId: null }, NOW)).ok);
+    assert.ok((await issueSanction(db, ADMIN, { userId: v, kind: "no_points", reason: "A-11", flagId: fv!.id, replayWatched: true, seasonId: null }, NOW)).ok);
     const s1 = await seasonSanctionKinds(db, "s1", [u, v], NOW);
     const s2 = await seasonSanctionKinds(db, "s2", [u, v], NOW);
     assert.deepEqual(s1.get(u), ["chat_mute", "no_prize"]);
     assert.deepEqual(s2.get(u), ["chat_mute"], "an S1 no_prize says nothing about S2");
     assert.deepEqual(s2.get(v), ["no_points"], "issued for every season");
+  });
+
+  test("a season sanction rests on the account's own flag: its accounts, one merged into it, or its guild's flag", async () => {
+    const [u, stranger, member, left, merged] = [await makeUser(db), await makeUser(db), await makeUser(db), await makeUser(db), await makeUser(db)];
+    const issue = (userId: string, flagId: number) =>
+      issueSanction(db, ADMIN, { userId, kind: "no_prize", reason: "x", flagId, replayWatched: true, seasonId: "s1" }, NOW);
+    const [f] = await raiseFlags(db, [{ detector: "bot_stats", subjectKind: "user", subjectId: u, side: "self", windowKey: "w:x", userIds: [u], evidence: {} }], NOW);
+    assert.deepEqual(await issue(stranger, f!.id), { ok: false, error: "flag_not_theirs" }, "another account's flag");
+    assert.deepEqual(await issue(u, 999_999), { ok: false, error: "unknown_flag" });
+    assert.ok((await issue(u, f!.id)).ok);
+    // A flag on a secondary follows its primary (§5.7).
+    const [fm] = await raiseFlags(db, [{ detector: "bot_stats", subjectKind: "user", subjectId: merged, side: "self", windowKey: "w:x", userIds: [merged], evidence: {} }], NOW);
+    await db.execute(sql`update users set merged_into = ${stranger} where id = ${merged}`);
+    assert.ok((await issue(stranger, fm!.id)).ok);
+    // A guild's flag: its members now, and (with WP-12's history) its past members.
+    await historyTable();
+    const g = await guild("FLG", [[member, "leader"]]);
+    await span(left, g, NOW.getTime() - 30 * DAY, NOW.getTime() - DAY, "left");
+    const [fg] = await raiseFlags(db, [{ detector: "roster_churn", subjectKind: "guild", subjectId: g, guildId: g, side: "self", windowKey: "w:x", userIds: [], evidence: {} }], NOW);
+    assert.ok((await issue(member, fg!.id)).ok);
+    assert.ok((await issue(left, fg!.id)).ok);
+    assert.deepEqual(await issue(u, fg!.id), { ok: false, error: "flag_not_theirs" });
   });
 
   test("a ban whose transaction rolls back bans nobody; a revoke that rolls back unbans nobody", async () => {
@@ -144,6 +167,29 @@ describe("merge and the payout address (Z-6)", () => {
       const locks = seasonLocks(season(endsAt));
       assert.equal(locks !== null && NOW.getTime() > locks.walletLockAt, flagged);
     }
+  });
+});
+
+describe("merge lock on the T−21 roster (GS §5.7, M-8)", () => {
+  test("a member who left a top guild after T−21 cannot merge until the payout; one who left before the lock can", async () => {
+    await historyTable();
+    const leader = await makeUser(db);
+    const g = await guild("TOPR", [[leader, "leader"]]);
+    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-12', 500)`);
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false };
+    const lockAt = seasonLocks(season)!.rosterLockAt;
+    const t = NOW.getTime();
+    const late = await makeUser(db);
+    await span(late, g, t - 60 * DAY, lockAt + DAY, "left");
+    const kicked = await makeUser(db);
+    await span(kicked, g, t - 60 * DAY, lockAt + 2 * DAY, "kicked");
+    const early = await makeUser(db);
+    await span(early, g, t - 60 * DAY, lockAt - DAY, "left");
+    for (const u of [late, kicked]) {
+      const other = await makeUser(db);
+      await assert.rejects(executeMerge(db, u, other, NOW, season), (e: unknown) => e instanceof MergeRefused && e.code === "season_lock");
+    }
+    await executeMerge(db, early, await makeUser(db), NOW, season);
   });
 });
 

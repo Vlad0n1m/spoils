@@ -47,6 +47,9 @@ export async function POST(req: Request) {
           replayWatched: b.replayWatched === true,
           seasonId: currentSeason().pointsId,
         });
+        if (!r.ok && r.error === "flag_not_theirs") {
+          return adminJson({ ...r, message: "Флаг не про этот аккаунт и не про его гильдию (GS §8.4)." }, 400);
+        }
         return adminJson(r, r.ok ? 200 : r.error === "unknown_user" || r.error === "unknown_flag" ? 404 : 400);
       }
       case "revoke": {

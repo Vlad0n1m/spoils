@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { scoreHolders, type MemberEnd, type MembershipSpan } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { tableColumns } from "./detectors/types";
@@ -40,21 +40,25 @@ const ms = (d: Date | string | null): number | null => (d === null ? null : new 
 
 /**
  * Membership spans that were open at some time since `since` (and current members), optionally of some
- * guilds only. `history` — the state from historyState (read once by the caller).
+ * guilds or some accounts only. `history` — the state from historyState (read once by the caller).
  */
 export async function membershipSpans(
   db: Pick<Db, "execute">,
   since: Date,
   history: HistoryState,
   guildIds: readonly string[] | null = null,
+  userIds: readonly string[] | null = null,
 ): Promise<MembershipSpan[]> {
-  const gids = guildIds ? `{${guildIds.join(",")}}` : null;
+  const filters: SQL[] = [];
+  if (guildIds) filters.push(sql`guild_id = any(${`{${guildIds.join(",")}}`}::uuid[])`);
+  if (userIds) filters.push(sql`user_id = any(${`{${userIds.join(",")}}`}::uuid[])`);
+  const only = (first: boolean) => (filters.length === 0 ? sql`` : sql`${first ? sql`where` : sql`and`} ${sql.join(filters, sql` and `)}`);
   const out: MembershipSpan[] = [];
   const open = new Set<string>();
   if (history.state === "ok") {
     const h = await db.execute<{ user_id: string; guild_id: string; joined_at: Date; ended_at: Date | null; end: MemberEnd | null }>(sql`
       select user_id::text as user_id, guild_id::text as guild_id, joined_at, ended_at, "end" from guild_member_history
-      where (ended_at is null or ended_at >= ${since}) ${gids ? sql`and guild_id = any(${gids}::uuid[])` : sql``}`);
+      where (ended_at is null or ended_at >= ${since}) ${only(false)}`);
     for (const x of h.rows) {
       const s: MembershipSpan = { userId: x.user_id, guildId: x.guild_id, joinedAt: ms(x.joined_at)!, endedAt: ms(x.ended_at), end: x.end };
       out.push(s);
@@ -62,8 +66,7 @@ export async function membershipSpans(
     }
   }
   const m = await db.execute<{ user_id: string; guild_id: string; joined_at: Date }>(sql`
-    select user_id::text as user_id, guild_id::text as guild_id, joined_at from guild_members
-    ${gids ? sql`where guild_id = any(${gids}::uuid[])` : sql``}`);
+    select user_id::text as user_id, guild_id::text as guild_id, joined_at from guild_members ${only(true)}`);
   for (const x of m.rows) {
     if (open.has(`${x.user_id}|${x.guild_id}`)) continue;
     out.push({ userId: x.user_id, guildId: x.guild_id, joinedAt: ms(x.joined_at)!, endedAt: null, end: null });
@@ -85,4 +88,27 @@ export function rosterOf(spans: readonly MembershipSpan[], now: number, lockAt: 
     if (holders.length > 0) out.set(g, holders);
   }
   return out;
+}
+
+/**
+ * GS §5.7 merge lock: the accounts of `userIds` that belong to one of `guildIds` — current members, and
+ * from the roster lock on the T−21 roster too (score holders at the lock, M-8: a member who left or was
+ * kicked after T−21 still holds the guild's score and, if kicked, its prize right, M-4/M-5/Z-2). The
+ * spans are read for these accounts across every guild, so a member kicked before the lock who joined
+ * another guild is not counted. Without the history (WP-12) only current members are known.
+ */
+export async function seasonRosterMembers(
+  db: Pick<Db, "execute">,
+  userIds: readonly string[],
+  guildIds: readonly string[],
+  opts: { now: number; lockAt: number; seasonFrom: number },
+): Promise<string[]> {
+  if (userIds.length === 0 || guildIds.length === 0) return [];
+  const history = await historyState(db);
+  const spans = await membershipSpans(db, new Date(opts.seasonFrom), history, null, userIds);
+  const top = new Set(guildIds);
+  const out = new Set<string>();
+  for (const s of spans) if (s.endedAt === null && top.has(s.guildId)) out.add(s.userId);
+  for (const [g, users] of rosterOf(spans, opts.now, opts.lockAt)) if (top.has(g)) for (const u of users) out.add(u);
+  return [...out].sort();
 }

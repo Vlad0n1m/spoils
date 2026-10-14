@@ -19,7 +19,9 @@ import { currentSeason, type SeasonInfo } from "../season/config";
  * Retention (replays-retention cron): unpinned replays older than REPLAY.RETENTION_DAYS go; at
  * REPLAYS.DISK_ALERT of the disk budget an alert; from REPLAYS.DISK_PURGE the oldest UNPINNED replays are
  * deleted until the use drops below it — each deletion an alert line and an admin_audit row. Pinned
- * replays are never deleted.
+ * replays are never deleted. The emergency deletion runs only on the replay budget (REPLAY_DISK_BUDGET_GB):
+ * without it the share is the whole REPLAY_DIR volume, which other data (the database, logs, images) may
+ * keep over the line whatever is deleted — then it is an alert only.
  */
 
 export type PinReason = "flag" | "weekly" | "admin";
@@ -164,28 +166,45 @@ export async function replayDiskStatus(db: Pick<Db, "execute">, dir: string | nu
 const EMERGENCY_MAX = 1000;
 /** Candidates read per query (in age order; each is deleted on its own). */
 const EMERGENCY_PAGE = 50;
+/** Consecutive deletions that did not lower the share after which the run stops (and says so). */
+const EMERGENCY_NO_PROGRESS = 20;
+/** Alert message size (the webhook keeps ~1 900 characters): the deletion lines are split into messages. */
+const ALERT_CHARS = 1800;
+
+export type PurgeStop = "below" | "no_budget" | "none_unpinned" | "max" | "no_progress" | null;
 
 /**
- * From REPLAYS.DISK_PURGE on: delete the oldest unpinned replays ONE AT A TIME, oldest first, re-reading
- * the use after each, until it drops below DISK_PURGE (or nothing unpinned is left, or EMERGENCY_MAX).
- * Each deleted replay: an admin_audit row (system); the run: one alert listing them. A replay pinned
- * between the read and its delete stays (the delete re-checks the pin).
+ * From REPLAYS.DISK_PURGE of the replay budget on: delete the oldest unpinned replays ONE AT A TIME,
+ * oldest first, re-reading the use after each, until it drops below DISK_PURGE (or nothing unpinned is
+ * left, or EMERGENCY_MAX, or EMERGENCY_NO_PROGRESS deletions in a row did not lower it). Only with an
+ * explicit budget (`source: budget`): the share of the whole volume is not the replays' to fix
+ * (`no_budget`, nothing deleted). Each deleted replay: an admin_audit row (system) and an alert line
+ * (the lines go out in messages of ALERT_CHARS). A replay pinned between the read and its delete stays
+ * (the delete re-checks the pin).
  */
 export async function emergencyPurge(
   db: Db,
   opts: { now?: Date; dir?: string | null; budget?: number | null; status?: (db: Db) => Promise<DiskStatus>; alert?: (text: string) => Promise<void> } = {},
-): Promise<{ deleted: string[]; share: number | null }> {
+): Promise<{ deleted: string[]; share: number | null; stop: PurgeStop }> {
   const now = opts.now ?? new Date();
   const dir = opts.dir === undefined ? replayDir() : opts.dir;
   const status = opts.status ?? ((d: Db) => replayDiskStatus(d, dir, opts.budget === undefined ? replayBudgetBytes() : opts.budget));
   const deleted: string[] = [];
+  const lines: string[] = [];
   let s = await status(db);
   const over = () => s.share !== null && s.share >= INTEGRITY.REPLAYS.DISK_PURGE;
-  outer: while (over() && deleted.length < EMERGENCY_MAX) {
+  if (!over()) return { deleted, share: s.share, stop: null };
+  if (s.source !== "budget") return { deleted, share: s.share, stop: "no_budget" };
+  let stop: PurgeStop = "max";
+  let stale = 0;
+  outer: while (deleted.length < EMERGENCY_MAX) {
     const page = await db.execute<{ match_id: string }>(sql`
       select match_id::text as match_id from replays where ${unpinned(now)}
       order by started_at, match_id limit ${EMERGENCY_PAGE}`);
-    if (page.rows.length === 0) break;
+    if (page.rows.length === 0) {
+      stop = "none_unpinned";
+      break;
+    }
     for (const c of page.rows) {
       const r = await db.execute<{ match_id: string; started_at: Date; bytes: string }>(sql`
         delete from replays where match_id = ${c.match_id}::uuid and ${unpinned(now)}
@@ -193,23 +212,55 @@ export async function emergencyPurge(
       const row = r.rows[0];
       if (!row) continue;
       if (dir) await removeReplayFiles(dir, row.match_id);
+      const before = s.share ?? 0;
+      const startedAt = new Date(row.started_at).toISOString();
       await writeAudit(db, SYSTEM_ACTOR, {
         action: "replay_emergency_delete",
         target: `replay:${row.match_id}`,
-        oldValue: { startedAt: new Date(row.started_at).toISOString(), bytes: Number(row.bytes) },
-        note: `disk ${Math.round((s.share ?? 0) * 100)}% ≥ ${Math.round(INTEGRITY.REPLAYS.DISK_PURGE * 100)}%`,
+        oldValue: { startedAt, bytes: Number(row.bytes) },
+        note: `disk ${Math.round(before * 100)}% ≥ ${Math.round(INTEGRITY.REPLAYS.DISK_PURGE * 100)}%`,
       }, now);
       deleted.push(row.match_id);
+      lines.push(`deleted replay ${row.match_id} (started ${startedAt.slice(0, 16)}Z, ${mb(Number(row.bytes))}) at ${Math.round(before * 100)}%`);
       s = await status(db);
-      if (!over() || deleted.length >= EMERGENCY_MAX) break outer;
+      stale = s.share !== null && s.share < before ? 0 : stale + 1;
+      if (!over()) {
+        stop = "below";
+        break outer;
+      }
+      if (stale >= EMERGENCY_NO_PROGRESS) {
+        stop = "no_progress";
+        break outer;
+      }
+      if (deleted.length >= EMERGENCY_MAX) break outer;
     }
   }
   if (deleted.length > 0) {
-    await (opts.alert ?? sendAlert)(
-      `[SPOILS] replay disk at ${Math.round((s.share ?? 0) * 100)}%: deleted ${deleted.length} oldest unpinned replays (${deleted.slice(0, 5).join(", ")}${deleted.length > 5 ? ", …" : ""}). Pinned replays kept. See admin_audit.`,
-    );
+    const tail =
+      stop === "below" ? "below the line now"
+      : stop === "none_unpinned" ? "only pinned replays left (never deleted): free the disk"
+      : stop === "no_progress" ? `stopped: ${EMERGENCY_NO_PROGRESS} deletions did not lower the use — check REPLAY_DISK_BUDGET_GB`
+      : `stopped at ${EMERGENCY_MAX} for today`;
+    const head = `[SPOILS] replay disk over ${Math.round(INTEGRITY.REPLAYS.DISK_PURGE * 100)}% of its budget: ${deleted.length} oldest unpinned replays deleted (admin_audit replay_emergency_delete); ${Math.round((s.share ?? 0) * 100)}% now, ${tail}.`;
+    for (const text of alertMessages(head, lines)) await (opts.alert ?? sendAlert)(text);
   }
-  return { deleted, share: s.share };
+  return { deleted, share: s.share, stop };
+}
+
+const mb = (b: number) => `${(b / 1024 ** 2).toFixed(1)} MB`;
+
+/** The head, then the lines in messages of at most ALERT_CHARS (every line in some message). */
+export function alertMessages(head: string, lines: readonly string[], max = ALERT_CHARS): string[] {
+  const out: string[] = [];
+  let cur = head;
+  for (const l of lines) {
+    if (cur.length + 1 + l.length > max) {
+      out.push(cur);
+      cur = l;
+    } else cur += `\n${l}`;
+  }
+  out.push(cur);
+  return out;
 }
 
 /** The replays-retention cron: expired pins, the 60-day retention, the disk alert and the emergency purge. */
@@ -224,9 +275,13 @@ export async function runReplayRetention(
   const kept = await purgeOldReplays(db, now, INTEGRITY.REPLAYS.RETENTION_DAYS, dir);
   const e = await emergencyPurge(db, { now, dir, budget, alert: opts.alert });
   const disk = await replayDiskStatus(db, dir, budget);
-  if (e.deleted.length === 0 && disk.share !== null && disk.share >= INTEGRITY.REPLAYS.DISK_ALERT) {
+  if (e.stop === "no_budget") {
     await (opts.alert ?? sendAlert)(
-      `[SPOILS] replay disk at ${Math.round(disk.share * 100)}% of its budget (alert at ${Math.round(INTEGRITY.REPLAYS.DISK_ALERT * 100)}%, purge of unpinned at ${Math.round(INTEGRITY.REPLAYS.DISK_PURGE * 100)}%).`,
+      `[SPOILS] REPLAY_DIR volume at ${Math.round((disk.share ?? 0) * 100)}% (purge line ${Math.round(INTEGRITY.REPLAYS.DISK_PURGE * 100)}%): no replay deleted — REPLAY_DISK_BUDGET_GB is unset and the volume holds other data. Set the budget or free the disk.`,
+    );
+  } else if (e.deleted.length === 0 && disk.share !== null && disk.share >= INTEGRITY.REPLAYS.DISK_ALERT) {
+    await (opts.alert ?? sendAlert)(
+      `[SPOILS] replay disk at ${Math.round(disk.share * 100)}% of its ${disk.source === "budget" ? "budget" : "volume"} (alert at ${Math.round(INTEGRITY.REPLAYS.DISK_ALERT * 100)}%, purge of unpinned at ${Math.round(INTEGRITY.REPLAYS.DISK_PURGE * 100)}% of REPLAY_DISK_BUDGET_GB).`,
     );
   }
   return { expiredPins: pins.rowCount ?? 0, deleted: kept.deleted, cutoff: kept.cutoff, disk, emergency: e.deleted.length };

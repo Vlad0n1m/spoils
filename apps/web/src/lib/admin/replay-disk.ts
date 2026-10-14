@@ -7,9 +7,10 @@ import path from "node:path";
  * chunk stays in the row (dev, tests, the alpha before the move). The path is derived from the ids only:
  * the match id is a checked uuid and the seq an integer, so nothing from a request ever names a file.
  *
- * Disk budget (REPLAY_DISK_BUDGET_GB): the bytes the replays may take. Unset, the budget is the
- * REPLAY_DIR volume itself (statfs). replays-retention alerts at INTEGRITY.REPLAYS.DISK_ALERT of it and
- * deletes the oldest unpinned replays from DISK_PURGE on (lib/integrity/replay-pins.ts).
+ * Disk budget (REPLAY_DISK_BUDGET_GB): the bytes the replays may take. replays-retention alerts at
+ * INTEGRITY.REPLAYS.DISK_ALERT of it and deletes the oldest unpinned replays from DISK_PURGE on
+ * (lib/integrity/replay-pins.ts). Unset, the share is the REPLAY_DIR volume's (statfs): alerts only, no
+ * deletion (other data on the volume may keep it over the line whatever the replays give back).
  */
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

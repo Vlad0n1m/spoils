@@ -9,6 +9,7 @@ import { SEASON_RULES } from "@extract/shared";
 import { openFlagCount } from "../integrity/flags";
 import { linkMergedPair } from "../integrity/graph";
 import { inheritPayoutDest } from "../integrity/payout-dest";
+import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { seasonLeaderboard } from "../season/points";
@@ -62,6 +63,7 @@ export class MergeRefused extends Error {
 
 /** A prepared on-chain op this young may still be signed and sent (its blockhash lives ~1–2 min). */
 const PREPARED_OP_LIVE_MS = 10 * 60_000;
+const DAY_MS = 86_400_000;
 
 export interface AccountSummary {
   nickname: string;
@@ -139,15 +141,15 @@ async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: 
       and (status = 'sent' or (status = 'prepared' and created_at > ${new Date(now.getTime() - PREPARED_OP_LIVE_MS)}))`);
   if (Number(ops.rows[0]?.n ?? 0) > 0) return "pending_onchain";
   // WP-13 (GS §5.7): not while a flag on either account is open, and not for members of the board's
-  // top guilds from the roster lock (T−21) until the payout.
+  // top guilds from the roster lock (T−21) until the payout — current members and the T−21 roster
+  // (a member who left or was kicked after the lock still holds the score and maybe the prize, M-8).
   if ((await openFlagCount(q, [a.id, b.id])) > 0) return "open_flags";
-  if (inMergeLock(seasonLocks(season), now.getTime())) {
+  const locks = seasonLocks(season);
+  if (locks && inMergeLock(locks, now.getTime())) {
     const top = await topGuildIds(q, season, SEASON_RULES.TOP_PLACES);
-    if (top.length > 0) {
-      const m = await q.execute<{ n: number }>(sql`
-        select count(*)::int as n from guild_members where user_id in ${ids} and guild_id = any(${`{${top.join(",")}}`}::uuid[])`);
-      if (Number(m.rows[0]?.n ?? 0) > 0) return "season_lock";
-    }
+    const seasonFrom = locks.endsAt - SEASON_RULES.LENGTH_DAYS * DAY_MS;
+    const held = await seasonRosterMembers(q, [a.id, b.id], top, { now: now.getTime(), lockAt: locks.rosterLockAt, seasonFrom });
+    if (held.length > 0) return "season_lock";
   }
   return null;
 }

@@ -1,8 +1,9 @@
 /**
  * Replays on disk and as evidence (WP-13, HEX_WORLD.md §13, GS §8.5): with REPLAY_DIR a chunk is a file
  * and its row the index; the 60-day retention and the emergency purge at DISK_PURGE never touch a
- * pinned replay; each emergency deletion is an admin_audit row and the run alerts; weekly pins take the
- * best sessions of the week's top guilds.
+ * pinned replay; each emergency deletion is an admin_audit row and an alert line; the purge runs only on
+ * REPLAY_DISK_BUDGET_GB (never on the share of a shared volume) and stops when deleting does not help;
+ * weekly pins take the best sessions of the week's top guilds.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_13_integrity \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/integrity/replays.test.ts
  */
@@ -19,7 +20,7 @@ import { INTEGRITY, REPLAY, decodeReplayChunk, encodeReplayChunk } from "@extrac
 import { closeTestDb, lockTestDb, makeUser, openTestDb } from "../inventory/test-db";
 import { readReplayChunks, storeReplayChunk, type ReplayChunkUploadParsed } from "../admin/replay";
 import { chunkPath } from "../admin/replay-disk";
-import { adminPin, emergencyPurge, flagPinUntil, pinReplay, pinWeeklyTop, runReplayRetention, seasonEndOf } from "./replay-pins";
+import { adminPin, alertMessages, emergencyPurge, flagPinUntil, pinReplay, pinWeeklyTop, runReplayRetention, seasonEndOf } from "./replay-pins";
 
 const { db, pool } = openTestDb();
 let dir = "";
@@ -133,6 +134,8 @@ test("emergency purge from DISK_PURGE: the oldest unpinned replays go one by one
   assert.deepEqual(audit.rows.map((a) => a.target), [`replay:${ids[1]}`, `replay:${ids[2]}`]);
   assert.ok(audit.rows.every((a) => a.action === "replay_emergency_delete" && a.admin_nickname === "system"));
   assert.equal(alerts.length, 1);
+  assert.equal(r.stop, "below");
+  for (const id of [ids[1]!, ids[2]!]) assert.match(alerts[0]!, new RegExp(`deleted replay ${id}`), "a line per deletion");
   // Below the line: a second run deletes nothing.
   const again = await emergencyPurge(db, { now: NOW, dir, budget: total, alert: async () => {} });
   assert.deepEqual(again.deleted, []);
@@ -142,6 +145,41 @@ test("emergency purge from DISK_PURGE: the oldest unpinned replays go one by one
   const rest = await db.execute<{ match_id: string }>(sql`select match_id::text as match_id from replays`);
   assert.deepEqual(rest.rows.map((x) => x.match_id), [ids[0]]);
   assert.ok(r2.share! >= INTEGRITY.REPLAYS.DISK_PURGE, "the pinned replay keeps the disk over the line; it is never deleted");
+});
+
+test("emergency purge: without REPLAY_DISK_BUDGET_GB the volume's share deletes nothing (other data may keep it over); no progress stops", async () => {
+  const ids = Array.from({ length: 25 }, () => randomUUID());
+  for (const [i, id] of ids.entries()) await stored(id, NOW.getTime() - (30 - i) * DAY);
+  const alerts: string[] = [];
+  const vol = await emergencyPurge(db, {
+    now: NOW,
+    dir,
+    alert: async (t) => void alerts.push(t),
+    status: async () => ({ share: 0.97, source: "volume", usedBytes: 0, budgetBytes: null }),
+  });
+  assert.deepEqual([vol.deleted, vol.stop, alerts], [[], "no_budget", []]);
+  assert.equal((await db.execute(sql`select 1 from replays`)).rows.length, 25);
+  // A budget whose share does not move (a wrong budget, zero-byte rows): EMERGENCY_NO_PROGRESS deletions, then stop.
+  const stuck = await emergencyPurge(db, {
+    now: NOW,
+    dir,
+    alert: async (t) => void alerts.push(t),
+    status: async () => ({ share: 0.9, source: "budget", usedBytes: 0, budgetBytes: 1 }),
+  });
+  assert.equal(stuck.stop, "no_progress");
+  assert.equal(stuck.deleted.length, 20);
+  assert.deepEqual(stuck.deleted, ids.slice(0, 20), "oldest first");
+  assert.ok(alerts.length >= 1 && alerts.every((a) => a.length <= 1900));
+  assert.match(alerts[0]!, /did not lower the use/);
+  for (const id of stuck.deleted) assert.ok(alerts.some((a) => a.includes(`deleted replay ${id}`)), "every deletion has its alert line");
+});
+
+test("alert messages: every line in some message, none over the limit", () => {
+  const lines = Array.from({ length: 60 }, (_, i) => `deleted replay ${randomUUID()} line ${i}`);
+  const m = alertMessages("[SPOILS] head", lines, 400);
+  assert.ok(m.length > 1 && m.every((x) => x.length <= 400));
+  assert.ok(m[0]!.startsWith("[SPOILS] head"));
+  assert.deepEqual(m.join("\n").split("\n").slice(1), lines);
 });
 
 test("emergency purge: a replay pinned after it was read as a candidate stays", async () => {

@@ -1,12 +1,14 @@
 /**
  * Wallet funding roots (GS §8.2, WP-13): the jsonParsed transfer reader, the backwards signature paging,
  * the first funder, the walk with its whitelist stop, the cron batch (pending, failed retries, unknown
- * re-checks with backoff, a too-long history final at once) and the mainnet RPC client's requests.
+ * re-checks with backoff, a too-long history final at once), a first SOL after the link as a hint only,
+ * and the mainnet RPC client's requests.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_13_integrity \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/integrity/roots.test.ts
  */
 import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { INTEGRITY } from "@extract/shared";
 import { closeTestDb, lockTestDb, makeUser, openTestDb } from "../inventory/test-db";
@@ -21,6 +23,7 @@ import {
   resolvePendingRoots,
   resolveRoot,
   resolveWalletRoot,
+  lateFundingPairs,
   rootWhitelist,
   sharedRoots,
 } from "./roots";
@@ -134,7 +137,9 @@ describe("signatures paging and the first funder", () => {
     c.noise(W, 2); // unknown transactions (no tx body): read, give no funder
     const sig = c.fund(addr("Good"), W);
     c.fund(addr("Later"), W);
-    assert.deepEqual(await firstFunder(c, W), { wallet: addr("Good"), sig });
+    const f = await firstFunder(c, W);
+    assert.deepEqual(f, { wallet: addr("Good"), sig, at: (f as { at: number }).at });
+    assert.ok(typeof (f as { at: unknown }).at === "number", "the block time comes along (link-time check)");
     assert.equal(await firstFunder(new FakeChain(), W), null);
     const big = new FakeChain();
     big.noise(W, MAX_PAGES * 1000);
@@ -222,6 +227,29 @@ describe("the cron batch (DB)", () => {
     const pairs = await sharedRoots(db);
     assert.deepEqual(pairs.map((p) => [[p.a, p.b].sort().join("|"), p.detail]), [[[ua, ub].sort().join("|"), F]]);
     assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: NOW, whitelist: new Set() })), { resolved: 0, failed: 0 }, "nothing left to do");
+  });
+
+  test("a first SOL after the link is no edge (GS §8.2: anyone can dust a known address), only the dossier's hint", async () => {
+    const c = new FakeChain();
+    const A = addr("La");
+    const B = addr("Lb");
+    const F = addr("Dust");
+    c.fund(F, A); // block time 1 s
+    c.fund(F, B); // block time 2 s
+    const ua = await linked(A);
+    const ub = await linked(B);
+    // A was linked before its first SOL came, B after it.
+    await db.execute(sql`update users set wallet_linked_at = to_timestamp(0.5) where id = ${ua}`);
+    await db.execute(sql`update users set wallet_linked_at = to_timestamp(10) where id = ${ub}`);
+    await resolvePendingRoots(db, c, { now: NOW, whitelist: new Set() });
+    assert.equal((await row(A)).root, F, "the walk is stored all the same");
+    assert.deepEqual(await sharedRoots(db), [], "A's path does not count: its first SOL came after the link");
+    const late = await lateFundingPairs(db, [ua]);
+    assert.deepEqual(late.map((p) => [[p.a, p.b].sort().join("|"), p.detail]), [[[ua, ub].sort().join("|"), F]]);
+    assert.deepEqual(await lateFundingPairs(db, [randomUUID()]), [], "only pairs touching the asked accounts");
+    await db.execute(sql`update users set wallet_linked_at = to_timestamp(10) where id = ${ua}`);
+    assert.equal((await sharedRoots(db)).length, 1, "both funded before their link: an edge");
+    assert.deepEqual(await lateFundingPairs(db, [ua]), []);
   });
 
   test("an RPC failure marks the row failed and is retried until MAX_ATTEMPTS", async () => {

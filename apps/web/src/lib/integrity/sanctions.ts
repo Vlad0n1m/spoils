@@ -12,12 +12,15 @@ import {
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { writeAudit, type AuditActor } from "./audit";
+import { historyState, membershipSpans } from "./membership";
 import { noteBan, noteUnban } from "./session-gate";
 
 /**
  * Sanctions and appeals (GS §8.4; one table for the chat and the season, WP-14's chat reads it too).
  *  - Season sanctions (`no_points`, `no_prize`, `ban`) only after the replay was watched and with a flag
  *    (the admin confirms both; the flag id is stored). A bot: `no_points` + `no_prize`, `ban` on a repeat.
+ *    The flag must be the account's own (flagConcerns): it names the account (or one merged into it), or
+ *    it is a guild flag of a guild the account is or was in — a number typo cannot sanction a stranger.
  *  - A live `ban` closes the account's sessions in caller() within INTEGRITY.SESSION_CACHE_MS (in this
  *    process at once after the commit — the cache is never told of a write that may still roll back).
  *  - Season sanctions count in their own season only (seasonSanctionKinds, Z-5); account and chat
@@ -197,10 +200,31 @@ export interface IssueInput {
   source?: "auto" | "admin";
 }
 
-export type IssueError = "bad_kind" | "bad_reason" | "bad_until" | "unknown_user" | "needs_flag" | "needs_replay" | "unknown_flag";
+export type IssueError =
+  | "bad_kind" | "bad_reason" | "bad_until" | "unknown_user" | "needs_flag" | "needs_replay" | "unknown_flag" | "flag_not_theirs";
 export type IssueResult = { ok: true; sanction: SanctionDto } | { ok: false; error: IssueError };
 
 const REASON_MAX = 500;
+
+/**
+ * Does flag `flagId` concern account `userId` (GS §8.4: a season sanction rests on the account's own
+ * flag)? Yes when its accounts include this one or an account merged into it (§5.7: sanctions and flags
+ * follow the primary), or when it is a guild's flag and the account is or was a member of that guild
+ * (current members; with WP-12's history also past ones). null — no such flag.
+ */
+export async function flagConcerns(q: Pick<Db, "execute">, flagId: number, userId: string): Promise<boolean | null> {
+  const f = await q.execute<{ guild_id: string | null; mine: boolean }>(sql`
+    select guild_id::text as guild_id,
+      (${userId}::uuid = any(user_ids)
+        or exists (select 1 from users m where m.merged_into = ${userId}::uuid and m.id = any(f.user_ids))) as mine
+    from integrity_flags f where id = ${flagId}`);
+  const row = f.rows[0];
+  if (!row) return null;
+  if (row.mine) return true;
+  if (!row.guild_id) return false;
+  const spans = await membershipSpans(q, new Date(0), await historyState(q), [row.guild_id], [userId]);
+  return spans.length > 0;
+}
 
 export async function issueSanction(db: Db, actor: AuditActor, input: IssueInput, now: Date = new Date()): Promise<IssueResult> {
   if (!SANCTION_KINDS.includes(input.kind)) return { ok: false, error: "bad_kind" };
@@ -218,8 +242,9 @@ export async function issueSanction(db: Db, actor: AuditActor, input: IssueInput
     const u = await tx.execute(sql`select 1 from users where id = ${input.userId}::uuid`);
     if (u.rows.length === 0) return { ok: false as const, error: "unknown_user" as const };
     if (input.flagId) {
-      const f = await tx.execute(sql`select 1 from integrity_flags where id = ${input.flagId}`);
-      if (f.rows.length === 0) return { ok: false as const, error: "unknown_flag" as const };
+      const mine = await flagConcerns(tx, input.flagId, input.userId);
+      if (mine === null) return { ok: false as const, error: "unknown_flag" as const };
+      if (!mine) return { ok: false as const, error: "flag_not_theirs" as const };
     }
     const ins = await tx.execute<{ id: string }>(sql`
       insert into user_sanctions (user_id, kind, scope, season_id, reason, until, source, by, flag_id, at)

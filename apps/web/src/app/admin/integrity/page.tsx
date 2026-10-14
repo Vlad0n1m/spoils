@@ -70,7 +70,7 @@ export default async function AdminIntegrityPage({ searchParams }: { searchParam
         <Tile
           label="Диск реплеев"
           value={pctText(ov.disk.share)}
-          sub={ov.disk.source === "none" ? "бюджет не задан" : ov.disk.source === "budget" ? "от REPLAY_DISK_BUDGET_GB" : "том REPLAY_DIR"}
+          sub={ov.disk.source === "none" ? "бюджет не задан" : ov.disk.source === "budget" ? "от REPLAY_DISK_BUDGET_GB" : "том REPLAY_DIR: только тревога, без удаления"}
           tone={ov.disk.share !== null && ov.disk.share >= INTEGRITY.REPLAYS.DISK_ALERT ? "text-red-300" : "text-white"}
         />
       </div>
@@ -306,6 +306,18 @@ async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminI
                 {d.weakTiles.map((w) => (
                   <li key={`${w.a}${w.b}`}>
                     {short(w.a)} — {short(w.b)}: тайлов {w.tiles}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mb-1 mt-3 text-xs text-white/45">Общий источник первого SOL, пришедшего после привязки кошелька (по §8.2 не связь: пыль на известный адрес может прислать кто угодно)</p>
+            {d.weakLateFunding.length === 0 ? (
+              <p className="text-xs text-white/55">Нет.</p>
+            ) : (
+              <ul className="text-xs text-white/70">
+                {d.weakLateFunding.map((w) => (
+                  <li key={`${w.a}${w.b}`}>
+                    {short(w.a)} — {short(w.b)}: через {short(w.detail)}
                   </li>
                 ))}
               </ul>

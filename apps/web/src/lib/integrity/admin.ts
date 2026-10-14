@@ -5,7 +5,7 @@ import type { AccountLinkEvidence } from "../../db/schema";
 import type { Db } from "../inventory/db";
 import type { SeasonInfo } from "../season/config";
 import { listFlags, type FlagDto } from "./flags";
-import { crowdedFunders } from "./roots";
+import { crowdedFunders, lateFundingPairs } from "./roots";
 import { replayDiskStatus, type DiskStatus } from "./replay-pins";
 import { faucetSummary, type FaucetSummary } from "../spoils-pay/faucet";
 import { sharedMarks } from "./signals";
@@ -137,6 +137,8 @@ export interface GuildDossier {
   weakTrades: SkewedTrade[];
   /** Weak hint (GS §8.2): a member and another account entering the same tile within a minute, often (weak.ts). */
   weakTiles: CoEntryPair[];
+  /** Weak hint (GS §8.2): wallets that meet only through a first SOL received after the link (roots.ts) — no edge. */
+  weakLateFunding: Array<{ a: string; b: string; detail: string }>;
 }
 
 /** A guild by id or tag. */
@@ -239,6 +241,7 @@ export async function guildDossier(db: Db, guildId: string, now: Date = new Date
     weakIp: await sharedMarks(db, "ip", INTEGRITY.WEAK.IP_H_MIN_DAYS, weakSince, ids),
     weakTrades: await skewedTrades(db, ids, now),
     weakTiles: await tileCoEntries(db, ids, now),
+    weakLateFunding: await lateFundingPairs(db, ids),
   };
 }
 

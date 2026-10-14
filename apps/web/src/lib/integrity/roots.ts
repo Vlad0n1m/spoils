@@ -10,12 +10,17 @@ import { CROWD_LIST, type Crowd } from "./signals";
  * INTEGRITY.ROOT_HOPS hops. Exchanges and known hot wallets (INTEGRITY_ROOT_WHITELIST, comma-separated
  * addresses) stop the walk: thousands of players are funded by one exchange and that says nothing.
  * Two accounts whose walks meet (a shared funder, or one wallet funding the other) get a `wallet_root`
- * edge (graph.ts).
+ * edge (graph.ts) — only when the wallet's first SOL came BEFORE it was linked (GS §8.2: once linked, the
+ * address is known, and anyone could send an empty one dust first and "fund" it). A first SOL after the
+ * link (path[0].at > users.wallet_linked_at) is kept and shown to the reviewer as a weak hint
+ * (lateFundingPairs, the guild dossier), never an edge. An unknown time (no blockTime, no link time)
+ * counts as before.
  *
  * Mainnet reads through the payment rails' RPC (spoils-pay/rpc.ts createRootRpc); tests pass fixtures.
  * A wallet is resolved right after it is linked, and the hourly cron `integrity-roots` works the queue
  * within its time budget: `pending` first, `failed` retried up to MAX_ATTEMPTS, and
- * `unknown` (no incoming SOL yet — a fresh alt wallet is usually linked before it is funded) re-checked
+ * `unknown` (no incoming SOL yet — a fresh alt wallet is usually linked before it is funded; its first SOL
+ * then is a weak hint only, see above) re-checked
  * 1, 2, 4… days after each check up to UNKNOWN_MAX_ATTEMPTS (about two months); a wallet whose history is
  * too long to reach its first transaction (MAX_PAGES) is final at once — waiting only makes it longer.
  */
@@ -76,8 +81,15 @@ export async function oldestSignatures(rpc: RootRpc, address: string, maxPages =
   return null;
 }
 
+/** A funder in a walk: its address, the transaction, and its block time (wall ms; null when the chain has none). */
+export interface Funding {
+  wallet: string;
+  sig: string;
+  at: number | null;
+}
+
 /** The first funder of an address (its first incoming SOL), or null when none is found. */
-export async function firstFunder(rpc: RootRpc, address: string): Promise<{ wallet: string; sig: string } | null | "too_old"> {
+export async function firstFunder(rpc: RootRpc, address: string): Promise<Funding | null | "too_old"> {
   const oldest = await oldestSignatures(rpc, address);
   if (oldest === null) return "too_old";
   let tried = 0;
@@ -86,7 +98,7 @@ export async function firstFunder(rpc: RootRpc, address: string): Promise<{ wall
     if (tried++ >= MAX_FIRST_TXS) break;
     const tx = await rpc.getTransaction(s.signature);
     const from = incomingSolFrom(tx, address);
-    if (from) return { wallet: from, sig: s.signature };
+    if (from) return { wallet: from, sig: s.signature, at: s.blockTime === null || s.blockTime === undefined ? null : s.blockTime * 1000 };
   }
   return null;
 }
@@ -96,14 +108,14 @@ export interface RootResult {
   /** The wallet's own history was too long to find its first transaction: re-checking will not help. */
   tooOld?: boolean;
   /** Funders, nearest first (whitelisted ones excluded: the walk stops before them). */
-  path: Array<{ wallet: string; sig: string }>;
+  path: Funding[];
   root: string | null;
   firstSig: string | null;
 }
 
 /** Walks a wallet's funders back INTEGRITY.ROOT_HOPS hops (pure over the RPC). */
 export async function resolveRoot(rpc: RootRpc, wallet: string, whitelist: ReadonlySet<string>): Promise<RootResult> {
-  const path: Array<{ wallet: string; sig: string }> = [];
+  const path: Funding[] = [];
   let cur = wallet;
   let stoppedAtWhitelist = false;
   let tooOld = false;
@@ -234,17 +246,22 @@ export async function resolveWalletRoot(db: Db, rpc: RootRpc, wallet: string, no
  * in the other's path (own wallets are unique, so two accounts can only meet on a funder). `detail` names
  * the shared address (a public chain address, not a secret). Whitelisted funders never got into a path
  * (resolveRoot stops before them); an address shared by more than INTEGRITY.CROWD.EDGE_MAX accounts gives
- * no pairs (funderCrowds reports it).
+ * no pairs (funderCrowds reports it). A wallet's path counts only when its first SOL came before the link
+ * (see the header); `any` — every path (lateFundingPairs).
  */
-export async function sharedRoots(db: Pick<Db, "execute">): Promise<Array<{ a: string; b: string; detail: string }>> {
+export async function sharedRoots(db: Pick<Db, "execute">, paths: "before_link" | "any" = "before_link"): Promise<Array<{ a: string; b: string; detail: string }>> {
   const r = await db.execute<{ a: string; b: string; detail: string }>(sql`
     with w as (
-      select u.id as user_id, u.wallet_pubkey as wallet, r.path from users u join wallet_roots r on r.wallet = u.wallet_pubkey
+      select u.id as user_id, r.path,
+        (r.path->0->>'at' is null or u.wallet_linked_at is null
+          or (r.path->0->>'at')::bigint <= (extract(epoch from u.wallet_linked_at) * 1000)::bigint) as early
+      from users u join wallet_roots r on r.wallet = u.wallet_pubkey
       where u.wallet_pubkey is not null and r.status = 'resolved'
     ), nodes as (
-      select user_id, wallet as addr from w
+      select id as user_id, wallet_pubkey as addr from users where wallet_pubkey is not null
       union
       select w.user_id, p->>'wallet' from w cross join lateral jsonb_array_elements(w.path) p
+      ${paths === "any" ? sql`` : sql`where w.early`}
     ), grp as (
       select addr from nodes group by addr having count(*) between 2 and ${INTEGRITY.CROWD.EDGE_MAX}
     )
@@ -254,6 +271,19 @@ export async function sharedRoots(db: Pick<Db, "execute">): Promise<Array<{ a: s
     join nodes y on y.addr = x.addr and y.user_id > x.user_id
     group by x.user_id, y.user_id`);
   return r.rows;
+}
+
+/**
+ * The weak hint of a first SOL after the link (GS §8.2 counts only the one before): pairs whose walks
+ * meet only through such a path, touching one of `ids` (the guild dossier). Never an edge or a flag.
+ */
+export async function lateFundingPairs(db: Pick<Db, "execute">, ids: readonly string[]): Promise<Array<{ a: string; b: string; detail: string }>> {
+  if (ids.length === 0) return [];
+  const want = new Set(ids.map((x) => x.toLowerCase()));
+  const strict = new Set((await sharedRoots(db)).map((p) => `${p.a}|${p.b}`));
+  return (await sharedRoots(db, "any"))
+    .filter((p) => !strict.has(`${p.a}|${p.b}`) && (want.has(p.a) || want.has(p.b)))
+    .slice(0, 100);
 }
 
 /**
