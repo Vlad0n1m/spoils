@@ -10,13 +10,16 @@
  * raid-found uniques (P-2, simplified for Steppe), boss and PvP points only when the killer extracts
  * (P-6, P-7), verified daily only for an 8-min raid with the pass at entry and 24 h tenure (P-8), PvP
  * day limits and the victim guild's age (part of P-7), a unique place on the board (P-15 without
- * reached_at), preseason points kept apart as `s0` (GS §1).
+ * reached_at), preseason points kept apart as `s0` (GS §1), the soft weekly knee instead of v0's hard
+ * weekly cap (P-13 with the default K of plan §5 decision 39 — gaps 1 and 6 of the «guild-season» code
+ * map, docs/code-maps/guild-season.md).
  *
  * WP-2's rules book (season-rules.ts, `SEASON_RULES`) holds the same numbers for v1. Until WP-11 moves
  * the callers there, these v0 copies stay here and must keep the same values: VERIFIED_DAILY_MAX
  * (= SEASON_RULES.VERIFIED_DAILY_MAX), VERIFIED_MIN_TENURE_MS (VERIFIED_TENURE_MS), PVP_KILLER_DAILY_MAX
  * (PVP.KILLER_DAILY), PVP_VICTIM_DAILY_MAX (PVP.VICTIM_DAILY), PVP_VICTIM_GUILD_MIN_AGE_MS
- * (PVP.VICTIM_GUILD_MIN_AGE_MS), S1_LENGTH_DAYS (LENGTH_DAYS); verifiedDailySkip ≈ verifiedDaily,
+ * (PVP.VICTIM_GUILD_MIN_AGE_MS), S1_LENGTH_DAYS (LENGTH_DAYS), KNEE_K / KNEE_RATE (KNEE_K / KNEE_RATE);
+ * preseasonWeekScore = guildWeek, verifiedDailySkip ≈ verifiedDaily,
  * pvpKillSkip ≈ pvpCounts, seasonBoardCompare / seasonTieStep ≈ compareGuilds / tieStep without
  * reached_at and donations, SEASON_TIE_LABEL = "Tied on points — ranked by " + TIE_STEP_LABEL. Names
  * here never repeat a season-rules.ts export (both are `export *` from index.ts).
@@ -62,11 +65,17 @@ export const SEASON = {
   /** GS P-7: the victim's guild (of its session) exists at least this long (`victim_guild`). */
   PVP_VICTIM_GUILD_MIN_AGE_MS: 72 * 3600_000,
   /**
-   * Raid points (extract, boss, PvP) one guild can earn in a UTC week (Monday 00:00): the rest of a
-   * week's points are dropped, so no guild runs away in two days. The verified daily bonus is outside
-   * the cap (≤ 20 × 5 a day by construction). An active 20-member guild reaches it in ~3–4 days.
+   * GS P-13, the guild's UTC week (Monday 00:00): all its points S of the week (every source, the
+   * verified bonus too) count in full up to KNEE_K, the rest at KNEE_RATE —
+   * W = min(S, K) + KNEE_RATE × max(S − K, 0) (preseasonWeekScore). A soft knee instead of v0's hard
+   * weekly cap of 2,500: the cap pinned every active guild at the same total, so the verified bonus
+   * decided the places (gap 1 of the «guild-season» code map) and the members who raided late in a
+   * week earned nothing (gap 6). Plan §5 decision 39 (Vlad: yes): K = 8,000, rate 0.3 until econ-sim
+   * fixes K in Rules v1.
    */
-  WEEKLY_GUILD_CAP: 2_500,
+  KNEE_K: 8_000,
+  /** GS P-13: the share of a guild's week above KNEE_K that counts. */
+  KNEE_RATE: 0.3,
   /** Rows of the public guild leaderboard. */
   LEADERBOARD_SIZE: 100,
   /** GS §1: Season 1 runs this many days from the hex world launch (Vlad 14.10). */
@@ -87,12 +96,28 @@ export const PRESEASON_NOTE = `Preseason — points reset when the hex world lau
 
 export type SeasonPointSource = "extract" | "boss" | "pvp" | "verified_daily";
 export const SEASON_POINT_SOURCES: readonly SeasonPointSource[] = ["extract", "boss", "pvp", "verified_daily"];
-/** Sources that count towards SEASON.WEEKLY_GUILD_CAP. */
-export function cappedSource(s: SeasonPointSource): boolean {
-  return s !== "verified_daily";
+/**
+ * The verified daily bonus (GS P-8): kept apart in the guild's week row (season_guild_weeks.bonus) so
+ * the UI can show it; the knee (preseasonWeekScore) takes it together with the raid points.
+ */
+export function isBonusSource(s: SeasonPointSource): boolean {
+  return s === "verified_daily";
 }
 
 const cnt = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+
+/** SEASON.KNEE_RATE in basis points: the knee is integer arithmetic (the SQL board mirrors it). */
+export const SEASON_KNEE_RATE_BPS = Math.round(SEASON.KNEE_RATE * 10_000);
+
+/**
+ * GS P-13: the counted week W of a guild with `s` points in the week — in full up to SEASON.KNEE_K,
+ * the rest at SEASON.KNEE_RATE, rounded down (integer; lib/season/points.ts weekScoreSql is the same
+ * in SQL). The v0 copy of season-rules.ts guildWeek.
+ */
+export function preseasonWeekScore(s: number): number {
+  const S = cnt(s);
+  return Math.min(S, SEASON.KNEE_K) + Math.floor((Math.max(0, S - SEASON.KNEE_K) * SEASON_KNEE_RATE_BPS) / 10_000);
+}
 
 /**
  * Points of one extract: 0 unless it qualifies for extract XP (exit "extract" after
@@ -103,12 +128,7 @@ export function extractPoints(exit: ExitType, onMapMs: number, lootCr: number): 
   return SEASON.EXTRACT_POINTS + Math.min(SEASON.LOOT_MAX_POINTS, Math.floor(cnt(lootCr) / SEASON.LOOT_CR_PER_POINT));
 }
 
-/** What `raw` points credit when the guild already has `weekSoFar` capped points this week. */
-export function capPoints(raw: number, weekSoFar: number, cap: number = SEASON.WEEKLY_GUILD_CAP): number {
-  return Math.max(0, Math.min(cnt(raw), cap - cnt(weekSoFar)));
-}
-
-/** "2026-10-12": the Monday (UTC) of the season week holding `ms` (the weekly cap turns Monday 00:00 UTC). */
+/** "2026-10-12": the Monday (UTC) of the season week holding `ms` (the week's knee resets Monday 00:00 UTC). */
 export function seasonWeek(ms: number): string {
   const day = Math.floor(ms / 86_400_000);
   return new Date((day - ((day + 3) % 7)) * 86_400_000).toISOString().slice(0, 10);
@@ -209,12 +229,12 @@ export interface PreseasonPvpKillInput {
   /** Wall ms the victim's guild was founded, null when it is gone (disbanded). */
   victimGuildFoundedAt: number | null;
   /**
-   * Counted deaths of the victim this UTC day, from any killer. Counted = the kill credited points
-   * (a row with points > 0): a kill zeroed by the killer guild's weekly cap does not use up the
-   * victim's day or the killer's limit.
+   * Counted deaths of the victim in the UTC day of the kill, from any killer. Counted = the kill
+   * credited points (a row with points > 0): a kill a later limit zeroes (S1: `account_week_max`) does
+   * not use up the victim's day or the killer's limit. The preseason writes no zero rows.
    */
   victimToday: number;
-  /** Counted kills of the killer this UTC day (points > 0, as above). */
+  /** Counted kills of the killer in the UTC day of the kill (points > 0, as above). */
   killerToday: number;
   now: number;
 }

@@ -46,7 +46,10 @@ export interface SeasonPublicDto {
   /** The signed-in caller's guild (also when outside the top). */
   mine: SeasonGuildRowDto | null;
   rules: {
-    weeklyCap: number;
+    /** GS P-13: a guild's points in a week count in full up to this many (SEASON.KNEE_K) … */
+    weekKnee: number;
+    /** … and past it at this percent (SEASON.KNEE_RATE × 100). No hard weekly cap. */
+    weekKneePct: number;
     /** Minutes on the map a raid needs for extract points and the verified bonus (XP.MIN_ONMAP_MS). */
     raidMinMinutes: number;
     extract: number;
@@ -88,7 +91,11 @@ export interface SeasonMeDto {
     /** GS P-15: the step that placed the guild among equal points (SEASON_TIE_LABEL). */
     tie: SeasonTieStep | null;
     points: number;
-    week: { points: number; bonus: number; cap: number; resetsAt: number };
+    /**
+     * This UTC week: raid points and the verified bonus as earned, what they count after the knee
+     * (GS P-13, `counted` < points + bonus only past `knee`), the knee itself and the next reset.
+     */
+    week: { points: number; bonus: number; counted: number; knee: number; resetsAt: number };
     members: SeasonMemberDto[];
   } | null;
   /** The caller's points in their current guild this season. */

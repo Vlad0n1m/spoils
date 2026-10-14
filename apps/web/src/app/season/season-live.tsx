@@ -355,7 +355,8 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
             ))}
           </div>
           <p className="font-body mt-4 text-sm text-white/60">
-            Raid points are capped at {rules.weeklyCap.toLocaleString("en-US")} per guild per week (reset Monday 00:00 UTC) — nobody runs away in two days, the race stays open all {rules.seasonDays}.
+            A guild&apos;s first {rules.weekKnee.toLocaleString("en-US")} points of a week count in full, the rest at {rules.weekKneePct}% (the week resets Monday, midnight UTC) —
+            nobody runs away in two days, no guild is stuck at a cap, and the race stays open all {rules.seasonDays} days.
           </p>
         </div>
       </div>

@@ -4,7 +4,7 @@
  * granted once (one per player per season, a second paid one stays on record for a refund, no sale
  * after the season), the verified marks in guild views, every points source through applyExit
  * (extract + loot value, bosses, ranked kills of other guilds' players with the PvP anti-farm rules,
- * +5 a day per verified member), the weekly guild cap, points to the session's guild (leaving keeps
+ * +5 a day per verified member), the week's knee (GS P-13), points to the session's guild (leaving keeps
  * the contribution), the leaderboard and the account merge. The WP-1 preseason rules in detail:
  * preseason.test.ts.
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/season/season.test.ts
@@ -21,7 +21,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { SEASON, WORLD, XP, seasonWeek, xpToNext, type EntryRequest, type PlayerExitReport, type ShardOpenRequest } from "@extract/shared";
+import { SEASON, WORLD, XP, preseasonWeekScore, seasonWeek, xpToNext, type EntryRequest, type PlayerExitReport, type ShardOpenRequest } from "@extract/shared";
 import { executeMerge } from "../account/merge";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { applyExit } from "../inventory/raids";
@@ -31,7 +31,7 @@ import { getGuildState, publicGuild, searchGuilds } from "../guild/guild";
 import { createIntent, payIntentWithIdos } from "../spoils-pay/ledger";
 import { currentSeason } from "./config";
 import { startPassPurchase } from "./pass";
-import { awardSeasonPointsForExit, guildSeasonStanding, seasonLeaderboard, type ExitPointsInput } from "./points";
+import { awardSeasonPointsForExit, guildSeasonStanding, seasonLeaderboard, weekScoreSql, type ExitPointsInput } from "./points";
 import { seasonMe, seasonPublic } from "./season";
 import { hasPass } from "./verified";
 
@@ -297,25 +297,58 @@ describe("season points", () => {
     assert.equal(bySource(await rows(v), "verified_daily"), 2 * SEASON.VERIFIED_DAILY_POINTS);
   });
 
-  test("weekly guild cap: raid points stop at the cap (raw kept), the verified bonus goes past it", async () => {
-    const a = await makeUser(db);
-    const g = await guild("CAP", a);
+  test("the week's knee (GS P-13, gaps 1 and 6): no hard cap, past K points count at the knee rate, members share it", async () => {
+    const [a, b] = [await makeUser(db, "Ada"), await makeUser(db, "Bo")];
+    const g = await guild("KNE", a, b);
     await givePass(a);
     const week = seasonWeek(Date.now());
-    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values (${SID}, ${g}::uuid, ${week}, ${SEASON.WEEKLY_GUILD_CAP - 10})`);
+    const K = SEASON.KNEE_K;
+    // The week so far: b raided K − 10 points (the journal row and the week row agree).
+    await db.execute(sql`
+      insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values (${SID}, ${g}::uuid, ${b}::uuid, 'extract', ${randomUUID()}, ${K - 10}, ${K - 10}, ${week}, now())`);
+    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values (${SID}, ${g}::uuid, ${week}, ${K - 10})`);
     const boss1 = { stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 1 } };
     await raid(a, 3, boss1);
     await raid(a, 9, { exit: "dead" });
-    const r1 = await rows(a);
-    assert.deepEqual(r1.map((r) => [r.source, r.raw_points, r.points]), [["boss", SEASON.BOSS_POINTS, 10], ["verified_daily", 5, 5]]);
     await raid(a, 3, boss1);
-    assert.deepEqual((await rows(a)).slice(2).map((r) => [r.source, r.raw_points, r.points]), [["boss", SEASON.BOSS_POINTS, 0]]);
+    // Every row is written whole: no row is cut by a cap any more.
+    assert.deepEqual((await rows(a)).map((r) => [r.source, r.raw_points, r.points]), [
+      ["boss", SEASON.BOSS_POINTS, SEASON.BOSS_POINTS],
+      ["verified_daily", 5, 5],
+      ["boss", SEASON.BOSS_POINTS, SEASON.BOSS_POINTS],
+    ]);
+    const S = K - 10 + 2 * SEASON.BOSS_POINTS + 5;
     const w = await db.execute<{ points: number; bonus: number }>(sql`select points, bonus from season_guild_weeks where guild_id = ${g}::uuid and week = ${week}`);
-    assert.deepEqual([Number(w.rows[0]!.points), Number(w.rows[0]!.bonus)], [SEASON.WEEKLY_GUILD_CAP, 5]);
-    // A new week has room again.
+    assert.deepEqual([Number(w.rows[0]!.points), Number(w.rows[0]!.bonus)], [S - 5, 5]);
+    // The board counts the week through the knee: K in full, the rest at KNEE_RATE (the verified bonus too).
+    const W = preseasonWeekScore(S);
+    assert.equal(W, K + Math.floor((S - K) * SEASON.KNEE_RATE));
+    assert.ok(W > K && W < S);
+    const board = await seasonLeaderboard(db, currentSeason(), a);
+    assert.deepEqual(board.rows.map((r) => [r.tag, r.points]), [["KNE", W]]);
+    // Members share the counted week by their points (c × W / S, rounded down), whoever raided first.
+    const st = await guildSeasonStanding(db, currentSeason(), g, a, Date.now());
+    const share = (c: number) => Math.floor((c * W) / S);
+    assert.equal(st.points, W);
+    assert.deepEqual(st.members.map((m) => [m.nickname, m.points]), [["Bo", share(K - 10)], ["Ada", share(2 * SEASON.BOSS_POINTS + 5)]]);
+    assert.ok(st.members.reduce((x, m) => x + m.points, 0) <= W);
+    const me = await seasonMe(db, a, Date.now());
+    assert.deepEqual(me.guild?.week && [me.guild.week.points, me.guild.week.bonus, me.guild.week.counted, me.guild.week.knee], [S - 5, 5, W, K]);
+    assert.equal(me.myPoints, share(2 * SEASON.BOSS_POINTS + 5));
+    assert.deepEqual([(await seasonPublic(db, null, Date.now())).rules.weekKnee, (await seasonPublic(db, null, Date.now())).rules.weekKneePct], [K, 30]);
+    // A new week starts below the knee again: full value.
     const next = new Date(Date.parse(`${week}T00:00:00Z`) + 7 * 86_400_000 + 1_000);
     await db.transaction((tx) => awardSeasonPointsForExit(tx, { ...direct(a, g), exit: "extract", bossKills: 1, now: next }));
-    assert.deepEqual((await rows(a)).filter((r) => r.source === "boss").map((r) => r.points), [10, 0, SEASON.BOSS_POINTS]);
+    assert.equal((await seasonLeaderboard(db, currentSeason(), null)).rows[0]!.points, W + SEASON.BOSS_POINTS);
+  });
+
+  test("the SQL knee and the shared one agree", async () => {
+    const K = SEASON.KNEE_K;
+    for (const s of [0, 1, K - 1, K, K + 1, K + 3, K + 4, K + 10, 2 * K, 5 * K + 7]) {
+      const r = await db.execute<{ w: number }>(sql`select ${weekScoreSql(sql`${s}::int`)}::int as w`);
+      assert.equal(Number(r.rows[0]!.w), preseasonWeekScore(s), `S = ${s}`);
+    }
   });
 
   test("points go to the session's guild; leaving keeps the personal contribution; leaderboard", async () => {
@@ -338,7 +371,7 @@ describe("season points", () => {
     assert.deepEqual(board.rows.map((r) => [r.rank, r.tag, r.points]), [[1, "ONE", 90], [2, "TWO", 60]]);
     assert.deepEqual([board.mine?.tag, board.mine?.rank], ["TWO", 2]);
     const me = await seasonMe(db, b, Date.now());
-    assert.deepEqual([me.guild?.tag, me.guild?.rank, me.myPoints, me.guild?.week.cap], ["TWO", 2, 30, SEASON.WEEKLY_GUILD_CAP]);
+    assert.deepEqual([me.guild?.tag, me.guild?.rank, me.myPoints, me.guild?.week.knee], ["TWO", 2, 30, SEASON.KNEE_K]);
     // A disbanded guild leaves the board; a guild with no points is only the caller's own row.
     await db.execute(sql`update guilds set disbanded_at = now() where id = ${g1}::uuid`);
     await guild("NEW", await makeUser(db));

@@ -454,7 +454,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       );
       // Season points (lib/season/points.ts): extract + raid-found loot value, bosses, ranked kills of
       // other guilds' players, the verified daily bonus — to the session's guild (the entry's snapshot,
-      // while the player is still in it), under the weekly guild cap. Live raids.
+      // while the player is still in it); the board counts each week through the knee (GS P-13). Live raids.
       if (live) {
         await awardSeasonPointsForExit(tx, {
           userId: user!.id,

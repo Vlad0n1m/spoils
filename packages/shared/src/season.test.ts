@@ -4,11 +4,12 @@ import { XP } from "./economy.js";
 import {
   PRESEASON_NOTE,
   SEASON,
+  SEASON_KNEE_RATE_BPS,
   SEASON_TIE_LABEL,
-  capPoints,
-  cappedSource,
   exitBossPoints,
+  isBonusSource,
   extractPoints,
+  preseasonWeekScore,
   pvpKillSkip,
   seasonBoardCompare,
   seasonDay,
@@ -31,15 +32,27 @@ test("season: extract points need a qualifying extract, loot points are capped",
   assert.equal(extractPoints("extract", ok, -50), SEASON.EXTRACT_POINTS);
 });
 
-test("season: weekly cap credits only the room left", () => {
-  assert.equal(capPoints(30, 0, 100), 30);
-  assert.equal(capPoints(30, 90, 100), 10);
-  assert.equal(capPoints(30, 100, 100), 0);
-  assert.equal(capPoints(30, 150, 100), 0);
-  assert.equal(capPoints(-5, 0, 100), 0);
-  assert.equal(capPoints(10, 0), 10);
-  assert.ok(cappedSource("extract") && cappedSource("boss") && cappedSource("pvp"));
-  assert.equal(cappedSource("verified_daily"), false);
+test("season P-13: the guild week counts in full up to the knee, the rest at the knee rate (gap 1)", () => {
+  const K = SEASON.KNEE_K;
+  // Plan §5 decision 39 (Vlad): K = 8,000, rate 0.3 — the same numbers as season-rules.ts.
+  assert.deepEqual([K, SEASON.KNEE_RATE, SEASON_KNEE_RATE_BPS], [8_000, 0.3, 3_000]);
+  assert.equal(preseasonWeekScore(0), 0);
+  assert.equal(preseasonWeekScore(K - 1), K - 1);
+  assert.equal(preseasonWeekScore(K), K);
+  assert.equal(preseasonWeekScore(K + 10), K + 3);
+  assert.equal(preseasonWeekScore(K + 3), K, "rounded down");
+  assert.equal(preseasonWeekScore(2 * K), K + Math.floor(K * SEASON.KNEE_RATE));
+  assert.equal(preseasonWeekScore(-5), 0);
+  assert.equal(preseasonWeekScore(Number.NaN), 0);
+  // No hard cap: every point past the knee still moves the guild (no tie at a limit) …
+  for (let s = K; s < K + 40; s += 4) assert.ok(preseasonWeekScore(s + 4) > preseasonWeekScore(s), `S = ${s}`);
+  // … and the knee is monotone and never above S.
+  for (let s = 0; s < 3 * K; s += 997) {
+    assert.ok(preseasonWeekScore(s + 1) >= preseasonWeekScore(s));
+    assert.ok(preseasonWeekScore(s) <= s);
+  }
+  assert.equal(isBonusSource("verified_daily"), true);
+  assert.ok(!isBonusSource("extract") && !isBonusSource("boss") && !isBonusSource("pvp"));
 });
 
 test("season: weeks turn on Monday 00:00 UTC, days at 00:00 UTC", () => {

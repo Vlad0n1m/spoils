@@ -17,8 +17,8 @@ import { SEASON_TIE_LABEL } from "@extract/shared";
 /**
  * Guild · Season (lib/season, docs/GUILDS.md «Сезон»): the season (name, time left, live prize pool),
  * the season pass ($5 in SPOILS → «verified», eligible for season prizes; Buy pays through PayBox) and
- * the caller's guild standing (rank, points, this week against the weekly cap, every member's
- * contribution). Links to the public /season page. While the preseason runs (GS §1) the banner sits
+ * the caller's guild standing (rank, points, this week against the week's knee — GS P-13: full value up
+ * to it, a share past it, no hard cap — and every member's contribution). Links to the public /season page. While the preseason runs (GS §1) the banner sits
  * on top and next to the pass purchase. No <form>.
  */
 
@@ -71,7 +71,8 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
   }
   const s = me.season;
   const g = me.guild;
-  const weekUsed = g ? Math.min(100, Math.round((g.week.points / Math.max(1, g.week.cap)) * 100)) : 0;
+  const weekTotal = g ? g.week.points + g.week.bonus : 0;
+  const weekUsed = g ? Math.min(100, Math.round((weekTotal / Math.max(1, g.week.knee)) * 100)) : 0;
 
   return (
     <Paged gap={8} minCol={340} maxCols={2} label="Season pages">
@@ -141,8 +142,11 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
           </p>
           {g.tie && <p className="font-body text-xs text-white/60">{SEASON_TIE_LABEL[g.tie]}</p>}
           <div className="font-body text-xs text-white/70">
-            This week: {n(g.week.points)} / {n(g.week.cap)} raid points{g.week.bonus > 0 ? ` + ${n(g.week.bonus)} verified bonus` : ""}
-            <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={weekUsed} aria-valuemin={0} aria-valuemax={100} aria-label="Weekly cap used">
+            This week: {n(weekTotal)} points{g.week.bonus > 0 ? ` (${n(g.week.bonus)} verified bonus)` : ""}
+            {weekTotal > g.week.knee
+              ? ` · ${n(g.week.counted)} count: past ${n(g.week.knee)} a week, points count at ${pub.rules.weekKneePct}%`
+              : ` · full value up to ${n(g.week.knee)}`}
+            <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={weekUsed} aria-valuemin={0} aria-valuemax={100} aria-label="Full-value points used this week">
               <div className="h-full bg-zooa-lime" style={{ width: `${weekUsed}%` }} />
             </div>
           </div>
@@ -187,7 +191,9 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
             {pub.rules.verifiedTenureHours} h in the guild).
           </li>
           <li>Points go to the guild you were in when the raid started; join or leave mid-raid and that raid scores for nobody.</li>
-          <li>Raid points cap at {n(pub.rules.weeklyCap)} per guild per week (resets Monday 00:00 UTC).</li>
+          <li>
+            A guild&apos;s first {n(pub.rules.weekKnee)} points of a week count in full, the rest at {pub.rules.weekKneePct}% (the week resets Monday, midnight UTC). No hard cap.
+          </li>
         </ul>
       </section>
     </Paged>

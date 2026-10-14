@@ -23,7 +23,8 @@ const MIN_MS = 60_000;
 
 /** The numbers the season UI prints, all from @extract/shared (no rule number is written in the UI). */
 export const SEASON_RULES: SeasonPublicDto["rules"] = {
-  weeklyCap: SEASON.WEEKLY_GUILD_CAP,
+  weekKnee: SEASON.KNEE_K,
+  weekKneePct: Math.round(SEASON.KNEE_RATE * 100),
   raidMinMinutes: XP.MIN_ONMAP_MS / MIN_MS,
   extract: SEASON.EXTRACT_POINTS,
   lootCrPerPoint: SEASON.LOOT_CR_PER_POINT,
@@ -70,7 +71,13 @@ export async function seasonMe(db: Db, me: string, now: number, season: SeasonIn
       rank: board.mine?.rank ?? null,
       tie: board.mine?.tie ?? null,
       points: st.points,
-      week: { points: st.weekPoints, bonus: st.weekBonus, cap: SEASON.WEEKLY_GUILD_CAP, resetsAt: Date.parse(`${seasonWeek(now)}T00:00:00Z`) + 7 * 86_400_000 },
+      week: {
+        points: st.weekPoints,
+        bonus: st.weekBonus,
+        counted: st.weekCounted,
+        knee: SEASON.KNEE_K,
+        resetsAt: Date.parse(`${seasonWeek(now)}T00:00:00Z`) + 7 * 86_400_000,
+      },
       members: st.members,
     };
   }
