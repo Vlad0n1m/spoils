@@ -17,6 +17,7 @@ import {
   WEAPONS,
   armorMaxPoints,
   itemDef,
+  rationDefOf,
   type ItemLike,
   type MatchEndReport,
   type PlayerExitReport,
@@ -39,8 +40,12 @@ export interface ItemInit {
 /**
  * A plain item with the def's defaults: weapons full magazine and 100 % durability, armor full
  * absorb points, backpacks 100 %. Unknown defs throw (programming error, never client input).
+ * A guild ration def (`ration_*`, a loadout entry, GS §4.4) becomes its BASE def with
+ * ITEM_FLAG.RATION: the clients know the base def and reload / heal with it; toSettled turns it back.
  */
 export function makeItem(def: string, init: ItemInit = {}): ItemLike {
+  const r = itemDef(def)?.ration;
+  if (r) return makeItem(r, { ...init, flags: (init.flags ?? 0) | ITEM_FLAG.RATION });
   const d = itemDef(def);
   if (!d) throw new Error(`unknown item def ${def}`);
   const dur =
@@ -90,10 +95,12 @@ export function cloneItem(it: ItemLike): InvItem {
 
 /**
  * Report shape. Dog tags carry label/lvl; `victim` (userId) is resolved by the reporter from
- * InvItem.ref because the sim does not put DB ids in synced state.
+ * InvItem.ref because the sim does not put DB ids in synced state. A RATION stack is reported under
+ * its `ration_*` def (the web puts it back in the stash as a ration, never as bought ammo).
  */
 export function toSettled(it: ItemLike): SettledItem {
-  const out: SettledItem = { uid: it.uid, def: it.def, qty: it.qty, rarity: it.rarity, dur: it.dur };
+  const def = it.flags & ITEM_FLAG.RATION ? rationDefOf(it.def) : it.def;
+  const out: SettledItem = { uid: it.uid, def, qty: it.qty, rarity: it.rarity, dur: it.dur };
   if (it.label) out.label = it.label;
   if (it.lvl) out.lvl = it.lvl;
   return out;

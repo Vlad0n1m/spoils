@@ -20,6 +20,17 @@ export const PARAM = {
    * A sum of money: Vlad's number, set by hand like the emergency mint_mult (public). 0 (default) = no cap.
    */
   INTENT_JUMP_CAP_CENTS: "intent_jump_cap_cents",
+  /**
+   * Guild base (WP-12, GS §4.2, B-3): the base's step prices and gate BP × this. Before the season starts
+   * econ-sim moves it both ways, from the start only down; every edit is public (economy_param_log).
+   */
+  BASE_COST_SCALE: "base_cost_scale",
+  /**
+   * Guild base gates (WP-12, GS B-1, HW §9.1): which resources are released and when — JSON null (the phase
+   * schedule), a list, or resource → time (lib/guild/base.ts baseParams). Edited by /admin/params with a
+   * public line per changed resource (`release_<resource>` in economy_param_log).
+   */
+  RELEASED_RESOURCES: "released_resources",
 } as const;
 
 /**
@@ -34,6 +45,7 @@ const DEFAULTS: Record<string, number> = {
   [PARAM.AUTOSELL_MULT]: 1,
   [PARAM.MARKET_PAUSED]: 0,
   [PARAM.INTENT_JUMP_CAP_CENTS]: 0,
+  [PARAM.BASE_COST_SCALE]: 1,
   [mintMultParam(1)]: 1,
   [mintMultParam(2)]: 1,
   [mintMultParam(3)]: 1,

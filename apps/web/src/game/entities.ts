@@ -21,6 +21,7 @@ import {
   isCacheId,
   firstRaidCrateSlot,
   itemDef,
+  skinTint,
   type BossSpot,
   type ContainerKind,
   type ContainerSpot,
@@ -356,17 +357,19 @@ export class PlayerView {
 
   /**
    * Player.skin (pass.ts SKIN_CODES): 1 = Alpha Veteran, a mint tint over the raider sprite; 2 =
-   * Seeker, its own recoloured sprite (dark body, Seeker green gloves and visor), untinted. Humans
-   * only; NPC looks (setRole) win. Cheap when unchanged.
+   * Seeker, its own recoloured sprite (dark body, Seeker green gloves and visor), untinted; 3+ = a guild
+   * workshop skin (WP-12, GS §4.6), its colour as a tint (skinTint). Unknown codes draw the default.
+   * Humans only; NPC looks (setRole) win. Cheap when unchanged.
    */
   setSkin(code: number) {
     if (this.role) return;
-    const c = code === 1 || code === 2 ? code : 0;
+    const tint = skinTint(code);
+    const c = code === 1 || code === 2 || tint !== null ? code : 0;
     if (c === this.skinCode) return;
     this.skinCode = c;
     const seeker = this.tex.player_seeker;
     this.sprite.texture = c === 2 && seeker && seeker !== Texture.EMPTY ? seeker : this.tex.player;
-    this.setTint(c === 1 ? ALPHA_VETERAN_TINT : 0xffffff);
+    this.setTint(c === 1 ? ALPHA_VETERAN_TINT : (tint ?? 0xffffff));
   }
 
   setNickname(nick: string) {

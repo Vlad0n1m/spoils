@@ -17,7 +17,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { GUILD, PARTY, worldCycleAt, worldCycleOf, type ShardOpenRequest } from "@extract/shared";
+import { BASE, GUILD, PARTY, worldCycleAt, worldCycleOf, type ShardOpenRequest } from "@extract/shared";
 import { creditLedger, guildChat, guildChatReports, guilds, raidEntries } from "../../db/schema";
 import type { payLegs } from "../idos/store-pay";
 import { INTENT_TTL_MS, payIntentWithIdos, runGrant } from "../spoils-pay/ledger";
@@ -40,6 +40,7 @@ import {
   kickDecision,
   parseGuildName,
   parseNewTag,
+  pendingAllowed,
   rankChangeDecision,
   requestDecision,
   successorOf,
@@ -79,6 +80,24 @@ describe("guild rules (pure)", () => {
     assert.equal(rankChangeDecision("leader", "officer", false, "promote"), "rank");
     assert.equal(rankChangeDecision("officer", "member", false, "promote"), "not_leader");
     assert.equal(rankChangeDecision("leader", "officer", false, "demote"), null);
+  });
+
+  test("a delayed action stands only while its actor could still ask for it (WP-12, GS §5.9)", () => {
+    const kick = { kind: "kick" as const, actor: "officer" as const, target: "member" as const, targetRecruit: false, bigKick: false };
+    assert.equal(pendingAllowed(kick), true);
+    assert.equal(pendingAllowed({ ...kick, actor: "member" }), false, "demoted");
+    assert.equal(pendingAllowed({ ...kick, actor: null }), false, "left");
+    assert.equal(pendingAllowed({ ...kick, target: null }), false, "the target left");
+    assert.equal(pendingAllowed({ ...kick, target: "officer" }), false, "the target was promoted");
+    assert.equal(pendingAllowed({ ...kick, bigKick: true }), false, "a big kick is the leader's");
+    assert.equal(pendingAllowed({ ...kick, actor: "leader", bigKick: true }), true);
+    const transfer = { kind: "transfer" as const, actor: "leader" as const, target: "member" as const, targetRecruit: false, bigKick: false };
+    assert.equal(pendingAllowed(transfer), true);
+    assert.equal(pendingAllowed({ ...transfer, actor: "officer" }), false, "handed over meanwhile");
+    assert.equal(pendingAllowed({ ...transfer, targetRecruit: true }), false);
+    assert.equal(pendingAllowed({ ...transfer, target: null }), false);
+    assert.equal(pendingAllowed({ kind: "disband", actor: "leader", target: null, targetRecruit: false, bigKick: false }), true);
+    assert.equal(pendingAllowed({ kind: "disband", actor: "officer", target: null, targetRecruit: false, bigKick: false }), false);
   });
 
   test("succession: the longest-serving officer, else the longest-serving member, else nobody", () => {
@@ -388,15 +407,23 @@ describe("joining", () => {
     assert.ok((await act(p, "request", { tag: tags[GUILD.MAX_OPEN_REQUESTS] })).ok);
   });
 
-  test("20 members at most", async () => {
+  test("20 members at most (+ 4 recruit seats below level 10, WP-12 M-1/M-2)", async () => {
     const a = await user();
     const tag = await found(a);
     const many = await Promise.all(Array.from({ length: GUILD.MAX_MEMBERS - 1 }, () => user()));
     await joinOpen(a, tag, ...many);
     const late = await user();
+    await db.execute(sql`update users set level = ${BASE.RECRUIT_BELOW_LEVEL} where id = ${late.userId}`);
     assert.deepEqual(await act(late, "join", { tag }), { ok: false, code: "guild_full" });
     assert.deepEqual(await act(a, "invite", { nickname: late.nickname }), { ok: false, code: "guild_full" });
     assert.equal((await publicGuild(db, "spl"))?.members, GUILD.MAX_MEMBERS);
+    // Below level 10 there are BASE.RECRUIT_SLOTS recruit seats more.
+    const rookies = await Promise.all(Array.from({ length: BASE.RECRUIT_SLOTS + 1 }, () => user()));
+    for (const r of rookies.slice(0, BASE.RECRUIT_SLOTS)) assert.ok((await act(r, "join", { tag })).ok);
+    assert.deepEqual(await act(rookies[BASE.RECRUIT_SLOTS]!, "join", { tag }), { ok: false, code: "guild_full" });
+    const st = await getGuildState(db, a.userId, NOW);
+    assert.deepEqual([st.guild!.seats.main, st.guild!.seats.recruits], [GUILD.MAX_MEMBERS, BASE.RECRUIT_SLOTS]);
+    assert.equal(st.guild!.members.filter((m) => m.recruit).length, BASE.RECRUIT_SLOTS);
   });
 
   test("leaving or a kick: 12 h before any guild again", async () => {
