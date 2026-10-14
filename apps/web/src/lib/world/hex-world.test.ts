@@ -1427,7 +1427,9 @@ describe("review fixes: bootstrap, concurrent opens, tile clocks, double PLAY", 
     const { key, at } = lateInTileCycle();
     await boot(at);
     const { req } = await openRoom(key, at);
-    await beat(req.matchId, key, req.cycleId, { at });
+    // Open without a heartbeat: `at` may lie minutes before the real clock, whose lazy void (lockAndIssueTicket)
+    // would read a heartbeat stamped `at` as stale.
+    await db.execute(sql`update world_servers set status = 'open' where id = ${W}`);
     const [lead, mate] = [await user(), await user()];
     for (const u of [lead, mate]) await veteran(u.userId);
     const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${lead.userId}) returning id`);
