@@ -168,6 +168,11 @@ function stopVibration(): void {
 
 const gate = new HapticGate();
 
+/** The page's haptic gate (its gaps and priorities); the room switch resets it with the raid (raid-reset.ts). */
+export function pageHapticGate(): HapticGate {
+  return gate;
+}
+
 /**
  * Plays `kind` if the device supports it, the player left vibration on and the throttle allows it.
  * Never throws (some WebViews throw without the VIBRATE permission). Returns whether it buzzed.

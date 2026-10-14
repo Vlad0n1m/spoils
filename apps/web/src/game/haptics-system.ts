@@ -7,11 +7,12 @@
  *  - ev.kills: a kill by us → "kill".
  *  - SelfState: the item count in our slots going up → "loot"; extractedAt set → "extract".
  *  - HP falling under the heartbeat threshold (LOW_HP, game-audio) → "lowHp", once per dip.
- *  - The wipe warning thresholds (hud.ts wipeWarnAt, world maps only) → "wipe".
+ *  - The wipe warning thresholds (hud.ts wipeWarnAt on the Steppe world maps, TILE.WARN_AT_S on a hex
+ *    tile) → "wipe".
  *
  * Throttling lives in haptics.ts (HapticGate), so automatic fire does not buzz continuously.
  */
-import { MATCH, type EventsMsg } from "@extract/shared";
+import { MATCH, wipeWarnState, type EventsMsg } from "@extract/shared";
 import { LOW_HP } from "./audio/game-audio";
 import { haptic, hapticsEnabled, hapticsSupported, resetHaptics } from "./haptics";
 import { wipeWarnAt } from "./hud";
@@ -85,9 +86,13 @@ class HapticsSystem implements GameSystem {
 
   private readWipeWarn(ctx: GameContext): number {
     const state = ctx.state();
+    if (!state || state.phase === "ended") return 0;
+    const left = (state.durationMs || MATCH.DURATION_MS) - ctx.clockMs();
+    // Hex tiles (HW §12.4): the tile's own thresholds TILE.WARN_AT_S (10 / 5 / 3 / 1 min, final 10 s).
+    if (typeof state.mapId === "string" && state.mapId.startsWith("hex/")) return hexWipeWarnLevel(left);
     // World maps only (entryCloseMs > 0): legacy roster matches have no wipe.
-    if (!state || state.entryCloseMs <= 0 || state.phase === "ended") return 0;
-    return wipeWarnAt((state.durationMs || MATCH.DURATION_MS) - ctx.clockMs());
+    if (state.entryCloseMs <= 0) return 0;
+    return wipeWarnAt(left);
   }
 
   onEvents(ev: EventsMsg, ctx: GameContext): void {
@@ -122,3 +127,10 @@ export function lowHp(alive: boolean, hp: number, extracted: boolean): boolean {
 export function createHapticsSystem(): GameSystem {
   return new HapticsSystem();
 }
+
+/** A hex tile's wipe warning as a number for the haptic edge detector: 0 calm, 1 warn10 … 5 final, 0 after the wipe. */
+export function hexWipeWarnLevel(leftMs: number): number {
+  const st = wipeWarnState(leftMs);
+  return st === "mia" ? 0 : HEX_WARN_LEVEL.indexOf(st);
+}
+const HEX_WARN_LEVEL = ["calm", "warn10", "warn5", "warn3", "warn1", "final"] as const;

@@ -14,6 +14,7 @@
  * hole. Per-frame cost is index math over ≤ 16 slots: there is no per-object culling loop.
  */
 
+import { drawHexRim } from "./hex-rim";
 import {
   CanvasSource,
   Container,
@@ -26,7 +27,9 @@ import {
   type Renderer,
 } from "pixi.js";
 import {
+  TERRAIN,
   WORLD,
+  hexChunkOutside,
   mapHash,
   type Decal,
   type MapCircle,
@@ -35,7 +38,7 @@ import {
   type Rect,
 } from "@extract/shared";
 import { COLORS, SPRITE_CONTENT, type SpriteName, type Textures } from "./assets";
-import { GroundBuilder, makeTileTextures } from "./terrain-tiles";
+import { GroundBuilder, TERRAIN_COLOR, makeTileTextures } from "./terrain-tiles";
 
 // ---------------------------------------------------------------------------------------------
 // Pure: chunk grid, keys, ranges, LRU, scheduling, buckets
@@ -204,6 +207,24 @@ export function nextBake(
   return -1;
 }
 
+/** Remove the keys `skip` says are never baked, in place (order kept). */
+function dropSkipped(keys: number[], skip: (k: number) => boolean): void {
+  let n = 0;
+  for (const k of keys) if (!skip(k)) keys[n++] = k;
+  keys.length = n;
+}
+
+/**
+ * Chunks a hex tile never bakes (docs/HEX_WORLD.md §6.9): those wholly outside the hexagon
+ * (hexChunkOutside; GEN.RIM_CHUNKS of a 16 × 16 tile) — one rim fill covers them. null on the Steppe.
+ */
+export function hexChunkSkip(map: Pick<MapData, "shape">, g: ChunkGrid): ((key: number) => boolean) | null {
+  if (map.shape?.kind !== "hex") return null;
+  const outside = new Uint8Array(g.cols * g.rows);
+  for (let cy = 0; cy < g.rows; cy++) for (let cx = 0; cx < g.cols; cx++) outside[chunkKey(g, cx, cy)] = hexChunkOutside(cx, cy, g.chunk) ? 1 : 0;
+  return (k) => outside[k] === 1;
+}
+
 /**
  * The chunk cache policy, renderer-free (so tests can drive it frame by frame): which chunks are
  * visible, which to prefetch, which to bake next, which slot to recycle. GroundChunks plugs the
@@ -222,6 +243,8 @@ export class ChunkCache<V> {
     readonly grid: ChunkGrid,
     capacity: number,
     readonly prefetchPx: number,
+    /** Chunks never baked (a hex tile's chunks wholly outside the hexagon: the rim fill shows there). */
+    readonly skip: ((key: number) => boolean) | null = null,
   ) {
     this.lru = new ChunkLRU<V>(capacity);
   }
@@ -236,6 +259,10 @@ export class ChunkCache<V> {
       const ay = (dirY / len) * this.prefetchPx;
       chunksInRect(g, view.x0 + ax, view.y0 + ay, view.x1 + ax, view.y1 + ay, px + ax, py + ay, this.prefetch);
     } else this.prefetch.length = 0;
+    if (this.skip) {
+      dropSkipped(this.visible, this.skip);
+      dropSkipped(this.prefetch, this.skip);
+    }
     this.visibleSet.clear();
     this.wantedSet.clear();
     for (const k of this.visible) {
@@ -948,6 +975,9 @@ export interface ChunkStats {
   missingVisible: number;
 }
 
+/** The rim fill of a hex tile outside its hexagon (HW §6.9): the RIM ground's flat colour. */
+export const RIM_FILL = TERRAIN_COLOR[TERRAIN.RIM];
+
 export class GroundChunks {
   /** Fallback overview + chunk sprites, world coordinates. */
   readonly root = new Container();
@@ -988,7 +1018,7 @@ export class GroundChunks {
     this.layoutHash = mapHash(map);
     this.res = opts.resolution ?? 1;
     this.maxBakes = opts.maxBakesPerFrame ?? 1;
-    this.cache = new ChunkCache<Slot>(this.grid, opts.lruSize ?? 16, opts.prefetchPx ?? 640);
+    this.cache = new ChunkCache<Slot>(this.grid, opts.lruSize ?? 16, opts.prefetchPx ?? 640, hexChunkSkip(map, this.grid));
     this.bt = makeBakeTextures();
     const { tiles, owned } = makeTileTextures(tex);
     this.ownedTiles = owned;
@@ -998,6 +1028,9 @@ export class GroundChunks {
     // A lost/restored WebGL context empties every RenderTexture: re-bake on demand (the overview
     // fallback covers the gap). Runner items are called by method name.
     this.renderer.runners.contextChange?.add(this.contextListener);
+    // A hex tile's rim (the chunks never baked) is one drawing under everything — cliffs or a drop by biome
+    // (hex-rim.ts); the overview, when there is one, paints its rim colour over it.
+    if (map.shape?.kind === "hex") this.root.addChild(drawHexRim(map));
     if (opts.fallback) {
       this.fallback = new Sprite(opts.fallback);
       this.fallback.width = map.width;

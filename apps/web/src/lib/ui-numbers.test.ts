@@ -86,8 +86,8 @@ export const CHECKED: readonly string[] = [
  * book (or keeps it here with a reason). Not rules: model / product names, keyboard keys, versions.
  */
 export const ALLOW: Readonly<Record<string, readonly string[]>> = {
-  // Baseline 14.10 (before the book). WP-9: the roll cooldown from the movement rules; "G or 5" is a key binding.
-  "src/components/hud.tsx": ["Space — dodge roll (5 s cooldown)", "Hand grenade: throw with G or 5 toward the cursor ("],
+  // "G or 5" is a key binding (WP-9 moved the roll cooldown to ROLL.COOLDOWN_TICKS × INPUT_DT_MS).
+  "src/components/hud.tsx": ["Hand grenade: throw with G or 5 toward the cursor ("],
   // Baseline 14.10. WP-15 rebuilds the season pages from SEASON_RULES (LENGTH_DAYS, PRIZE.POOL_BPS, COSMETIC_PLACES, …).
   "src/app/season/page.tsx": [
     ". The top 3 guilds split a live SPOILS prize pool 50/30/20, and every eligible verified member of those guilds gets a gold, silver or bronze Founders NFT.",
@@ -121,8 +121,6 @@ export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   ],
   // Baseline 14.10: the airdrop / hot-zone multipliers of world-events.ts (not a hex rule yet). WP-10 takes them to the book.
   "src/game/world-events.ts": ["· loot refill · ×1.5 container XP", "· containers refilled · ×1.5 XP ·"],
-  // Baseline 14.10: the Steppe map's cycle clock placeholders. WP-9 writes the tile's wipe with fmtCountdown.
-  "src/game/fullmap.ts": ["CLOSES 00:00", "OPEN · CLOSES 00:00"],
 };
 
 /** UI files that print the rules book itself (GUILD_SEASON_RULES.md §6.6): composing text with book values is their job. */
