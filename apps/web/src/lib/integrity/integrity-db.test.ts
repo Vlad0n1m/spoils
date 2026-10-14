@@ -26,6 +26,7 @@ import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, 
 import { READ_AUDIT_WINDOW_MS, SYSTEM_ACTOR, auditSeasonRead } from "./audit";
 import { getFlag, openFlagCount, raiseFlags, resolveFlag, type FlagDraft } from "./flags";
 import { confirmedCrowds } from "./crowds";
+import { passiveVictimDrafts } from "./detectors/pvp";
 import { areLinked, collectEvidence, linkedAccounts, rebuildGraph, upsertLinks } from "./graph";
 import { linkGone, payoutDestOf, setPayoutDest } from "./payout-dest";
 import { runIntegrity } from "./run";
@@ -506,6 +507,26 @@ describe("merges (GS §5.7)", () => {
     await assert.rejects(executeMerge(db, p, s, NOW, locked), (e: unknown) => e instanceof MergeRefused && e.code === "season_lock");
     const before: SeasonInfo = { ...locked, endsAt: NOW.getTime() + 40 * DAY };
     await executeMerge(db, p, s, NOW, before);
+  });
+});
+
+describe("feeding a rival (GS §8.1, A-2 / A-14)", () => {
+  test("a confirmed passive_victim flag hangs on the victim: the killers' merges stay open and their guild gains no confirmed members", async () => {
+    const victim = await makeUser(db);
+    const killers = [await makeUser(db), await makeUser(db), await makeUser(db)];
+    const g = randomUUID();
+    await db.execute(sql`insert into guilds (id, name, tag) values (${g}, 'Rivals', 'RIV')`);
+    for (const [i, k] of killers.entries()) await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${k}, ${g}, ${i === 0 ? "leader" : "member"})`);
+    const kills = killers.flatMap((k) =>
+      Array.from({ length: INTEGRITY.A5.PER_PAIR_WEEK }, () => ({ killerId: k, victimId: victim, killerGuild: g, victimGuild: null, victimShots: 0, victimDmg: 0 })),
+    );
+    const [f] = await raiseFlags(db, passiveVictimDrafts(kills, "w:2026-10-12", "s1"), NOW);
+    assert.ok((await resolveFlag(db, ADMIN, f!.id, "confirmed", "an alt fed them")).ok);
+    assert.equal(await openFlagCount(db, killers), 0);
+    const d = (await guildDossier(db, g, NOW))!;
+    assert.equal(d.guildSanction.confirmedMembers, 0);
+    assert.equal(d.guildSanction.leaderOrOfficer, false);
+    assert.equal(d.guildSanction.ok, false, "alts dying to a rival never cost it its place");
   });
 });
 

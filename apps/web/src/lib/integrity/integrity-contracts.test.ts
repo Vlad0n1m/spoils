@@ -225,7 +225,7 @@ describe("A-7 on WP-12's history (contract: MembershipSpan)", () => {
     assert.equal(r.status, "ok", r.note);
     const kinds = r.drafts.map((d) => d.evidence.kind).sort();
     assert.deepEqual(kinds, ["guilds", "joins", "kicks"]);
-    assert.deepEqual(r.drafts.find((d) => d.evidence.kind === "kicks")!.userIds, [kicked]);
+    assert.deepEqual(r.drafts.find((d) => d.evidence.kind === "kicks")!.evidence.users, [kicked]);
     assert.deepEqual(r.drafts.find((d) => d.evidence.kind === "guilds")!.userIds, [hopper]);
   });
 

@@ -70,8 +70,10 @@ export function rosterChurnDrafts(
     if (l) l.push(k.userId);
     else kicks.set(k.guildId, [k.userId]);
   }
+  // The kicked contributors are the evidence, not the flag's accounts: they did nothing (M-5), and an open
+  // flag naming them would refuse their merges (open_flags).
   for (const [g, users] of kicks) {
-    out.push({ detector: "roster_churn", subjectKind: "guild", subjectId: `${g}#kicks`, side: "self", windowKey: weekKey(i.now), userIds: users, guildId: g, seasonId, evidence: { kind: "kicks", kicked: users.length } });
+    out.push({ detector: "roster_churn", subjectKind: "guild", subjectId: `${g}#kicks`, side: "self", windowKey: weekKey(i.now), userIds: [], guildId: g, seasonId, evidence: { kind: "kicks", kicked: users.length, users: [...users].sort() } });
   }
   return out;
 }

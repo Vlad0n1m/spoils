@@ -11,7 +11,9 @@ import { DAY_MS, type Detector } from "./types";
  *    a ratio within A2.RATIO_MIN…A2.RATIO_MAX — a kill trade. Killer side.
  *  - passive_victim: a victim died to one guild without a shot and without damage at least
  *    A5.PER_PAIR_WEEK times in the window. Victim side: a signal, never a failure on its own; when
- *    confirmed only the killer's rows from these victims are voided (A-2), never the place.
+ *    confirmed only the killer's rows from these victims are voided (A-2), never the place. The flag
+ *    names the victim only (GS §8.1 «флаги висят на стороне жертвы»): the killers are evidence, so feeding
+ *    a rival neither blocks the rival's merges (open_flags) nor counts its members as confirmed (A-14).
  * Guilds are the raid sessions' guilds (raid_entries.guild_id, GS P-1): the killer's entry, and the
  * victim's entry in the same match.
  */
@@ -99,7 +101,7 @@ export function passiveVictimDrafts(kills: readonly KillRow[], windowKey: string
       subjectId: key,
       side: "victim",
       windowKey,
-      userIds: [e.victim, ...e.killers],
+      userIds: [e.victim],
       guildId: e.guild,
       seasonId,
       evidence: { killerGuild: e.guild, passiveDeaths: e.count, killers: [...e.killers].sort() },

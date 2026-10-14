@@ -175,6 +175,9 @@ describe("A-2 pvp_matrix / passive_victim", () => {
     const out = passiveVictimDrafts(passive, "w:x", "s1");
     assert.equal(out.length, 1);
     assert.equal(out[0]!.side, "victim");
+    // The flag hangs on the victim's side only (GS §8.1): the killers are evidence, never the flag's accounts.
+    assert.deepEqual(out[0]!.userIds, [passive[0]!.victimId]);
+    assert.deepEqual(out[0]!.evidence.killers, [passive[0]!.killerId]);
     assert.deepEqual(passiveVictimDrafts([...passive.slice(1), kill(G1, G2)], "w:x", "s1"), []);
   });
 });
@@ -284,7 +287,8 @@ describe("A-7 roster_churn", () => {
     assert.equal(rosterChurnDrafts({ joins: [], memberships, kicks: [], now }, "s1")[0]!.evidence.kind, "guilds");
     const kicks = [{ guildId: G1, userId: B, at: now - DAY, contributor: true }, { guildId: G1, userId: C, at: now - DAY, contributor: false }];
     const k = rosterChurnDrafts({ joins: [], memberships: [], kicks, now }, "s1");
-    assert.deepEqual(k.map((d) => d.userIds), [[B]]);
+    assert.deepEqual(k.map((d) => d.userIds), [[]], "the kicked are victims (M-5): evidence, not the flag's accounts");
+    assert.deepEqual(k.map((d) => d.evidence.users), [[B]]);
   });
 });
 
