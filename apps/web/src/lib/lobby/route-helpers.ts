@@ -4,6 +4,7 @@ import { getSession } from "../session";
 import { isMergedAccount } from "../account/merged";
 import { ITEM_SINKS, MARKET } from "@extract/shared";
 import { sellUnlockLevel } from "../economy/config";
+import { LEGACY_MARKET_COMPAT } from "./legacy-gone";
 import type { ApiError, MarketConfigDto } from "./api-types";
 
 /** Lobby route plumbing: who is calling, uniform JSON errors, market config for the UI. */
@@ -60,5 +61,7 @@ export function marketConfig(): MarketConfigDto {
     sellUnlockLevel: sellUnlockLevel(),
     maxActiveListings: MARKET.MAX_ACTIVE_LISTINGS,
     listMinDurPct: Math.round(ITEM_SINKS.LIST_MIN_DUR * 100),
+    // The old iDos shell's CR list dialog reads it while rendering (legacy-gone.ts); remove with shell build #1.
+    ...LEGACY_MARKET_COMPAT,
   };
 }

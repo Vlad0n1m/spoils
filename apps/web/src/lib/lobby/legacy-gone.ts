@@ -25,3 +25,10 @@ export function legacyGone(what: LegacyGone): NextResponse {
     headers: { "Cache-Control": "no-store" },
   });
 }
+
+/**
+ * Fields of /api/stash's `market` the old shell's client still reads (its CR market tab: the list dialog indexes
+ * `market.listingFeeCr[rarity]` while it renders, so without them the dialog throws before its List button can show
+ * the 410 above). Zeros: there is no CR listing fee any more. Remove with shell build #1, like the routes above.
+ */
+export const LEGACY_MARKET_COMPAT = { listingFeeCr: [0, 0, 0, 0] as readonly number[] } as const;

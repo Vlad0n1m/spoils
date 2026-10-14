@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEGACY_GONE, legacyGone } from "./legacy-gone";
+import { LEGACY_GONE, LEGACY_MARKET_COMPAT, legacyGone } from "./legacy-gone";
 import * as traderBound from "../../app/api/trader/bound/route";
 import * as crMarket from "../../app/api/market/[...path]/route";
 import * as crates from "../../app/api/idos/shop/route";
@@ -37,4 +37,8 @@ test("every route loot v2 removed answers GET and POST with its 410 (the old she
     }
   }
   for (const m of Object.values(LEGACY_GONE)) assert.ok(m.length > 0 && m.length <= 120 && !/\bSOL\b/.test(m), m);
+});
+
+test("the old shell's CR list dialog still finds market.listingFeeCr[rarity] (zeros) in /api/stash, so it renders and its List gets the 410", () => {
+  for (let r = 0; r <= 3; r++) assert.equal(LEGACY_MARKET_COMPAT.listingFeeCr[r], 0);
 });

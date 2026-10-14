@@ -19,6 +19,8 @@ export interface MarketConfigDto {
   maxActiveListings: number;
   /** A lot needs durability ≥ this % (ITEM_SINKS.LIST_MIN_DUR). */
   listMinDurPct: number;
+  /** @deprecated zeros for the iDos shell built before loot v2 (lib/lobby/legacy-gone.ts LEGACY_MARKET_COMPAT). */
+  listingFeeCr?: readonly number[];
 }
 
 /**
