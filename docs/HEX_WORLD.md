@@ -18,12 +18,12 @@
 
 | Модуль (`packages/shared/src/`) | Объекты | Функции | Разделы |
 |---|---|---|---|
-| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `fmtThousands`, `fmtPct`, `tierName`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState`; подписи `wipeWarnLabels`, `firstCrossingSteps`, `noFreeExtractHint`, `freeKitLimitLabel`, `newServerLabel`, `serverPickErrorLabel` | §2–§8, §12 |
+| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`; блок, клетка рельефа и цикл — из `WORLD` движка), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW`, `MAINTENANCE` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `fmtThousands`, `fmtPct`, `fmtMonthDay`, `fmtOrdinal`, `tierName`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState`; подписи `wipeWarnLabels`, `firstCrossingSteps`, `noFreeExtractHint`, `freeKitLimitLabel`, `paidEvacLeftLabel`, `maintenanceLabel`, `newServerLabel`, `serverPickErrorLabel` | §2–§8, §12, §15 |
 | `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, `KOTH_CTL`, `RES_MECH` (вода, конвой, свалка, спутник, банк, лаборатория), `RES_MARKET`, `RESOURCE_NAME` | `eventCapUnits`, `sideQuotaUnits`, `kothCtl`/`kothRound`/`kothAdvance`, `loadSpeedMult`, `unitsForLoad`, `maxLiveEvents`, `hourBudgetBp`, `kindWeight`, `eventObjectUnits`, `splitByWeight`, `scheduledResources`/`resEventEnabled`; подписи `pumpLabel`, `loadLabel`, `unitsToastLabel`, `eventPillLabel`, `quotaReachedLabel` | §9 |
 | `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
-| `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`) | `chatChannelKey`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText` | §11 |
-| `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`), `BASE`, коды `zero_reason` | очки, неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ; подпись шлюза `gateReplacedLabel` | `GUILD_SEASON_RULES.md` |
-| `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше (полноту проверяет `rules-book.test.ts`) | `canonicalJson`, `rulesCanonicalJson` | §0 |
+| `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`) | `chatChannelKey`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText`, подпись `slowModeLabel` | §11 |
+| `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`, `TOP_PLACES`), `BASE`, коды `zero_reason`, `REVIEW_CHECKS`, `PAYOUT_KINDS`/`PAYOUT_STATUSES` | очки, спор (`qualifiedRival`, `contestDamage`, `contestedFor`), неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ, проверка (`reviewChecksFor`); подписи `preseasonBannerLabel`, `prizePoolLabel`, `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`, `prizeCheckLabel`, `leaveGuildLabel`, `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel` | `GUILD_SEASON_RULES.md` |
+| `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше (полноту проверяет `rules-book.test.ts`) и `EXTERNAL` — числа старых модулей (`WORLD`, `NPC`, `XP`, `GUILD`), на которые ссылаются спецификации | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
   цифры в UI-строках: JSX, UI-атрибуты, текст Pixi и любые строки файла, похожие на текст (константы, объекты, `toast()`,
@@ -34,7 +34,14 @@
   сейчас, с базовым allowlist их прежних цифр, который только сокращается. Запуск — `pnpm --filter web test` (входит в
   `pnpm -r test`). Подписи с числами собирают функции модулей (ворота, вайп, насос, груз, шлюзы базы, серверы — в таблице
   выше), а не UI. Подписи внутри модулей тоже не пишут числа руками: `rules-book.test.ts` не пропускает цифру в
-  строке-подписи модуля правил.
+  строке-подписи модуля правил. `spec-labels.test.ts` сверяет спецификации с кодом: каждая UI-строка HW и GS с цифрой
+  либо собрана функцией книги и совпадает с текстом документа, либо помечена как пример данных (имя, время, счётчик);
+  новая подпись с числом правила без функции роняет тест. В UI подписи с числами правил тоже не собираются из
+  констант вручную: `ui-numbers.test.ts` не пропускает шаблон или JSX, где текст смешан с прямым чтением константы книги
+  (исключение — `/season/rules`, который печатает саму книгу).
+- **Имена в тексте — имена кода.** `rules-book.test.ts` проверяет, что каждое `КОРЕНЬ.ПОЛЕ` в обратных кавычках HW и GS —
+  путь в `RULES_BOOK` или ключ `EXTERNAL`; иначе это код протокола или карты (`C2S`, `S2C`, `CLOSE_CODES`, `TERRAIN`,
+  `ITEM_DEFS`) или явно убранное старое имя. Так в хэш Rules v1.0 попадает каждое число, на которое ссылается спека.
 - Модули версионируются (`WORLD_RULES_V`) и замораживаются вместе с `SEASON_RULES_V` как **Rules v1.0** до старта S1.
   sha256 канонического JSON публикуется на `/season/rules`; печатает его `node scripts/rules-digest.mjs` (после
   `pnpm shared:build`; `--json`, `--dump world|season`). До заморозки версии — `1.0-draft`. Правка — только с границы недели сезона и записью в публичный
@@ -215,7 +222,7 @@
 
 | Константа | Значение |
 |---|---|
-| `OPEN_LEVEL.RECALC_AT` | 00:05 UTC, в cron `economy-daily` |
+| `OPEN_LEVEL.RECALC_AT_UTC` | 00:05 UTC, в cron `economy-daily` |
 | `OPEN_LEVEL.DOWN_AFTER_DAYS` | 2 — понижение, только если условие держится 2 суток подряд |
 | `OPEN_LEVEL.RUSH_FILL` / `RUSH_HOLD_MS` | 0.7 / 10 мин — аварийное повышение, если открытые тайлы заняты на ≥ 70 % `SEAT.CAP` 10 мин |
 | `OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS` | 14 — в последние 14 дней сезона ручные правки запрещены |
@@ -396,8 +403,8 @@ T4 — две 3,2 тира 4 (Commander у одной), две 3,0 тира 3.
 | Константа | Значение |
 |---|---|
 | `GEN.SITE_BLOCKS` / `SITE_MARGIN_PX` | 4 × 4 блока (4 096 px) + поле 512 px |
-| `GEN.SITE_CENTER` | центр двора — центр гекса со сдвигом от сида ≤ 512 px. Без сдвига прямоугольник двора в 4 328 px от центров косых ворот и в 5 012 от N/S; при сдвиге до 768 `GATE.CLEAR` ещё держится, но угловые зоны §6.3 уже не помещаются (скрипт 14.10) |
-| `GEN.SITE_CLEAR` | от ворот — по `GATE.CLEAR` (до прямоугольника двора); поле двора — глубже 300 px от края гекса; ≥ 3 000 px от спавнов; ≥ 2 дороги от разных ворот |
+| `GEN.SITE_CENTER_MAX_SHIFT_PX` | центр двора — центр гекса со сдвигом от сида ≤ 512 px. Без сдвига прямоугольник двора в 4 328 px от центров косых ворот и в 5 012 от N/S; при сдвиге до 768 `GATE.CLEAR` ещё держится, но угловые зоны §6.3 уже не помещаются (скрипт 14.10) |
+| `GEN.SITE_EDGE_DEPTH_PX` / `SITE_SPAWN_CLEAR_PX` / `SITE_MIN_ROADS` | от ворот — по `GATE.CLEAR` (до прямоугольника двора); поле двора — глубже 300 px от края гекса; ≥ 3 000 px от спавнов; ≥ 2 дороги от разных ворот |
 | `GEN.SITE_BASE` | забор с 4 проходами ≥ 256 px, 6 укрытий `MOVE|SHOT`, земля `GRAVEL`/`CONCRETE` |
 | `GEN.SITE_POSTS` | посты двора в цикле без ивента: T2 8 / T3 10 / T4 12 (входят в гарнизон) |
 
@@ -732,7 +739,7 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 | `EVAC.E0` | «Lobby Road»: середина края `home`, 300 px внутрь (v = 300), r 150, **открыта до вайпа** |
 | `EVAC.E12_CLEAR_PX` / `EARLY_CLOSE_MS` | E1/E2 у двух вершин края `home` (600 px от вершины к центру), ≥ 2 500 px от ворот (по геометрии — 3 800) / закрываются за 5 мин до вайпа |
 | `EVAC.PAID` | T2 «Smuggler's Exit»: ≥ 3 500 px от центров ворот, ≥ 3 000 px от двора, глубже 600 px от края гекса; генератор берёт точку, самую далёкую от ворот: у краёв `rim` на O3/O4 (6 700–10 200 px), у вершины гекса на O5 со всеми шестью воротами (~3 700 px; прежние 4 000 там недостижимы); канал 15 с; на старте канала метка видна всему тайлу 20 с; закрывается за `EARLY_CLOSE_MS` |
-| `EVAC.PAID_PER_CYCLE` | 4 использования на T2-тайл за цикл; остаток виден на карте мира (`Evac 2/4`) |
+| `EVAC.PAID_PER_CYCLE` | 4 использования на T2-тайл за цикл; остаток виден на карте мира (`Evac 2/4`, `paidEvacLeftLabel`) |
 | `EVAC.FAR_PX` | 6 000 — свежий спавн на T1 видит эвакуации дальше 6 000 px от точки спавна (минимум одну, самую дальнюю); пришедший через ворота видит все |
 | `EVAC.ARM_MS` | 3 мин от начала сессии (`WORLD.EXTRACT_ARM_MS`); первый рейд — сразу |
 | `EVAC.T1_SPAWNS_MIN` | 24 |
@@ -807,7 +814,7 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 | Константа | Значение |
 |---|---|
 | `RES_EVENTS.TIER_CAP` | ценность ивента по тиру тайла: T2 200 / T3 300 / T4 400 BP (решение Влада 14.10: кап нефти — 200 / 300 / 400 бочек) |
-| `RES_EVENTS.CAP_RULE` | кап в единицах = `floor(TIER_CAP[t] / w)`; единица = w BP на любом тире, грейдов нет; груз единицы = 2 × w |
+| `eventCapUnits(kind, tier)` | кап в единицах = `floor(TIER_CAP[t] / w)` (функция, не константа); единица = w BP на любом тире, грейдов нет; груз единицы = `LOAD_PER_W` × w = 2 × w |
 | `RES_EVENTS.SIDE_QUOTA` | 0,5 — одна сторона получает не больше `floor(cap/2)` единиц за ивент |
 | `RES_EVENTS.PHASE_FROM_DAY` | старт S1 — нефть, вода, конвой; фаза 2 (металлолом, электроника) — с 15-го дня; фаза 3 (золото, сыворотка) — с 36-го дня **[Влад]** |
 | `RES_EVENTS.EVENT_NPC_MAX` | 30 рантаймов на ивент |
@@ -886,7 +893,7 @@ H — люди с активной сессией на сервере; Gd — г
 | `OIL.GARRISON` / `REINFORCE` | T2 6 средних / T3 10 сильных / T4 14 топовых мародёров; на 50 % выданного капа подкрепление 3 / 4 / 6 от края гекса (не от ворот) |
 | `OIL.ROUND_MS` | 30 000 |
 | `OIL.PRESENCE_MS` | 15 000 — право на единицу в раунде (выходы и возвраты складываются) |
-| `OIL.PER_ROUND` | ≤ cap / 25 единиц стороне за раунд (нефть T2 8 / T3 12 / T4 16), ≤ 2 держателю — стороне на T4 нужно 8 держателей, ровно её места |
+| `OIL.PER_ROUND_DIV` / `PER_HOLDER` | `perRoundUnits(cap)` = ≤ cap / 25 единиц стороне за раунд (нефть T2 8 / T3 12 / T4 16), ≤ 2 держателю — стороне на T4 нужно 8 держателей, ровно её места |
 | `OIL.INPUT_MS` | 20 000 — держатель присылал ввод (движение, прицел, выстрел) |
 | `OIL.SIDE_HYST_MS` | 2 000 — сторона присутствует, если её держатель 2 с подряд в зоне |
 | `OIL.SPOTLIGHT` | после 20 с спора каждые 10 с всем в зоне и в 800 px — позиции держателей сквозь туман, без HP |
@@ -913,7 +920,7 @@ H — люди с активной сессией на сервере; Gd — г
 - Держатель копит `presence` в `RUNNING`; право на единицу — `presence ≥ PRESENCE_MS`; после раунда обнуляется.
   `SIDE_HYST_MS` решает только, присутствует ли сторона для `ctl`: держатель, который вышел и вернулся в зону меньше 2 с
   назад, единицу за раунд получает (на тике он в зоне и вводил за `INPUT_MS`).
-- Выдача: стороне не больше `PER_ROUND`, держателю не больше 2; кандидат должен иметь право, свободный слот и запас груза
+- Выдача: стороне не больше `perRoundUnits(cap)`, держателю не больше `PER_HOLDER`; кандидат должен иметь право, свободный слот и запас груза
   ≥ груза единицы (на вторую единицу — ещё раз). Порядок: у кого меньше единиц за этот ивент → у кого больше `presence` →
   по кругу по индексу рантайма; вторая единица держателю — только после первой всем кандидатам.
 - Нет кандидатов — раунд пропадает, кап не тратится (тосты `Bag full — no barrel` / `Too heavy`).
@@ -939,7 +946,7 @@ H — люди с активной сессией на сервере; Gd — г
 присутствием (урон прерывает как обычно).
 
 - **Water Station (T2/T3).** 3 вентиля треугольником ~1 200 px друг от друга, зона вентиля r 200. Захват — 8 с у вентиля без
-  чужих. Сторона с 2 вентилями из 3 получает раунды как на нефти (`ROUND_MS`, ≤ `PER_ROUND` её держателям у своих
+  чужих. Сторона с 2 вентилями из 3 получает раунды как на нефти (`ROUND_MS`, ≤ `perRoundUnits(cap)` её держателям у своих
   вентилей). NPC: по 2 / 3 у вентиля и одна волна из 4.
 - **Supply Convoy (T2/T3).** NPC-грузовик (HP 2 000 / 3 000, броня как Lv3) с эскортом 4 / 6 едет по `convoyPath` ~8 мин,
   120 px/с. На HP 0 встаёт и высыпает 8 «Supply crate» по 12–13 ящиков на T2 и 18–19 на T3 (всего кап). Поиск 6 с, урон
@@ -949,13 +956,13 @@ H — люди с активной сессией на сервере; Gd — г
   CR не покупает исход). Остов даёт 8 / 12 / 16 единиц на T2 / T3 / T4, последний — 12 / 18 / 24 (всего кап). Каждые 3 с
   разбора — звук класса взрыва. NPC: 4 / 6 / 8 плюс по 2 на волну.
 - **Satellite Crash (T3/T4).** Падение в 7:00, дым виден со всего тайла. 5 терминалов в радиусе 1 500 px; сканер
-  `Signal 0–5` в 1 200 px от невзломанного. Взлом — канал 60 с, урон снимает 20 % прогресса. Терминал отдаёт пятую часть
+  в 1 200 px от невзломанного показывает `Signal` от 0 до `RES_MECH.CRASH.SIGNAL_MAX` (5). Взлом — канал 60 с, урон снимает 20 % прогресса. Терминал отдаёт пятую часть
   капа (T3 — по 20, T4 — 27/27/27/26/26 единиц) во взломщика в пределах квоты; остаток остаётся в терминале.
 - **Bank Heist (T3/T4).** Бур ставится 5 с, бурит 180 с, HP бура 400 (можно сломать). Каждое вскрытие кладёт пятую часть
   капа (15 слитков на T3, 20 на T4) в контейнер хранилища и вызывает тревогу — волну из 4 NPC. Всего 5 вскрытий.
   Охрана 6 / 8.
 - **Serum Lab (T4).** Мега-босс «Chemist»: HP 1 200, охрана 8, волна 6, просыпается в 15:00, сброс HP после 180 с без
-  попаданий. Сервер ведёт урон каждого игрока (обнуляется при сбросе HP), порог участия 3 % HP. На смерти 80 кейсов
+  попаданий (`RES_PLAN.BOSS_RESET_MS`, как у всех боссов ивентов). Сервер ведёт урон каждого игрока (обнуляется при сбросе HP), порог участия 3 % HP. На смерти 80 кейсов
   делятся между сторонами по урону методом наибольших остатков с потолком `SIDE_QUOTA`; излишек — другим сторонам, нет
   других — сгорает; внутри стороны — по урону. Кейс идёт в инвентарь, не помещается — падает у ног. Очков босса Chemist
   не даёт (очки — через сыворотку) **[Влад]**.
@@ -1012,11 +1019,11 @@ H — люди с активной сессией на сервере; Gd — г
 
 ### 9.10 Боссы, аирдропы, hot zones
 - **Одно главное событие на цикл тайла:** ресурсный ивент, ивент-босс или ничего (§9.2). Босс выходит только по плану;
-  в цикле не респаунится; сброс HP после 180 с без попаданий (как сейчас).
+  в цикле не респаунится; сброс HP после 180 с без попаданий (`RES_PLAN.BOSS_RESET_MS`, как сейчас).
 - **T1:** ресурсных ивентов и аирдропов нет; hot zones и поздний долив — как сейчас.
 - **Тайл с ресурсным ивентом:** аирдропов не больше одного, не ближе 3 000 px от двора и не в окне [старт − 2 мин;
   старт + 5 мин]; hot zones никогда во дворе и приостановлены, пока ивент `ACTIVE`.
-- Ресурсные ивенты не тратят `EVENT_BUDGET.JUNK_CR` — хлама они не дают.
+- Ресурсные ивенты не тратят `CR_FLOW.EVENT_JUNK_CR` — хлама они не дают.
 
 ### 9.11 Что пишется (для очков и флагов)
 
@@ -1093,7 +1100,7 @@ RV — мерка в центах по ценам магазина, не цен�
   7 складах, 21 у одного владельца); список пишется в лог миграции.
 
 ### 10.4 Контейнеры и хлам
-`CONTAINER.ROLLS` [1, 2, 2, 2, 2] по тиру контейнера. EV контейнера (хлам CR / расходники CR-экв.):
+`CR_FLOW.CONTAINER_ROLLS` [1, 2, 2, 2, 2] по тиру контейнера (на Steppe до WP-3 действует старый `CONTAINER.ROLLS` [1, 1, 1, 2, 2] из `economy.ts`). EV контейнера (хлам CR / расходники CR-экв.):
 
 | Тир контейнера | T0 | T1 | T2 | T3 | T4 |
 |---|---|---|---|---|---|
@@ -1199,13 +1206,15 @@ RV — мерка в центах по ценам магазина, не цен�
 
 | Константа | Значение |
 |---|---|
-| `EVENT_BUDGET.JUNK_CR` | 600 / 800 / 1 000 / 1 200 CR на тайл-цикл по тиру (сбросы, hot zones, поздний долив) |
-| `LATE_REFILL` | с 15-й минуты, контейнеры T0–T2, ≤ 50 контейнеров и ≤ 250 CR на тайл-цикл |
-| `AUTOSELL.BAL_LO` / `BAL_HI` | 800 / 2 500 CR — коридор медианного баланса ветеранов для дневного регулятора |
-| `AUTOSELL.MIN` | 0,25 (было 0,4) — главный клапан после удаления `BOUND_OFFERS` |
+| `CR_FLOW.EVENT_JUNK_CR` | 600 / 800 / 1 000 / 1 200 CR на тайл-цикл по тиру (сбросы, hot zones, поздний долив); заменяет скаляр `EVENT_BUDGET.JUNK_CR` (1 200) из `world-events.ts` |
+| `CR_FLOW.LATE_REFILL` | с 15-й минуты, контейнеры T0–T2, ≤ 50 контейнеров и ≤ 250 CR на тайл-цикл (заменяет `LATE_REFILL` из `world-events.ts`) |
+| `CR_FLOW.AUTOSELL.BAL_LO` / `BAL_HI` | 800 / 2 500 CR — коридор медианного баланса ветеранов для дневного регулятора |
+| `CR_FLOW.AUTOSELL.MIN` | 0,25 (было 0,4 в `AUTOSELL` из `economy.ts`) — главный клапан после удаления `BOUND_OFFERS` |
 
-Источники: контейнеры (§10.4), хлам NPC, `EVENT_BUDGET.JUNK_CR`, `LATE_REFILL`, жетоны (без изменений). Бесплатный кит
-продаёт хлам ×0,5, как сейчас. Паёк базы — не больше 150 CR-экв. в день (`GUILD_SEASON_RULES.md` §4.4).
+Источники: контейнеры (§10.4), хлам NPC, `CR_FLOW.EVENT_JUNK_CR`, `CR_FLOW.LATE_REFILL`, жетоны (без изменений). Бесплатный
+кит продаёт хлам ×0,5, как сейчас. Паёк базы — не больше 150 CR-экв. в день (`BASE.RATION.CR_EQ_MAX`,
+`GUILD_SEASON_RULES.md` §4.4). Старые константы `economy.ts` / `world-events.ts` действуют на Steppe, пока WP-3 не
+переведёт вызовы на книгу (`HEX_WORLD_PLAN.md` WP-3, «Переход»).
 
 ### 10.11 Стоки CR
 - Расходники (`CONSUMABLES_CR` без изменений).
@@ -1225,9 +1234,9 @@ RV — мерка в центах по ценам магазина, не цен�
 | Тело и предметы на земле | через `CORPSE_EXPIRE_MS` (15 мин) и `GROUND_EXPIRE_MS` (10 мин) — уничтожены |
 | MIA на вайпе тайла | всё, что с собой, уничтожено |
 | Броня на 0 | уничтожена (как сейчас) |
-| Износ оружия | `WEAR.WEAPON_PER_RAID` −3 % прочности за рейд, в котором стреляли; на 0 % — уничтожено |
-| Ремонт за CR | `REPAIR_CR_PER_POINT`: оружие 4 / 8 / 14 / 24 по редкости, броня 1,5 / 2,5 / 4, рюкзак 1 / 2 / 3 за пункт. **Отремонтированная торгуемая вещь становится bound** (`Repairing makes this item yours only`). Worn не ремонтируется. `REPAIR_MAX_DECAY` 0,25 — максимум прочности падает на 25 % восстановленного |
-| Рынок | выставить можно при прочности ≥ `LIST_MIN_DUR` 30 %; на карточке лота — прочность и максимум; комиссия 5 % |
+| Износ оружия | `ITEM_SINKS.WEAPON_WEAR_PER_RAID` −3 % прочности за рейд, в котором стреляли; на 0 % — уничтожено |
+| Ремонт за CR | `ITEM_SINKS.REPAIR_CR_PER_POINT`: оружие 4 / 8 / 14 / 24 по редкости, броня 1,5 / 2,5 / 4, рюкзак 1 / 2 / 3 за пункт. **Отремонтированная торгуемая вещь становится bound** (`Repairing makes this item yours only`). Worn не ремонтируется. `ITEM_SINKS.REPAIR_MAX_DECAY` 0,25 — максимум прочности падает на 25 % восстановленного |
+| Рынок | выставить можно при прочности ≥ `ITEM_SINKS.LIST_MIN_DUR` 30 %; на карточке лота — прочность и максимум; комиссия `ITEM_SINKS.MARKET_FEE` 5 % |
 
 Причины уничтожения — `item_events.reason`: `break | mia | expire | armor_zero | wear_zero`. Арбитраж «купил изношенное →
 починил за CR → продал» закрыт привязкой.
@@ -1376,7 +1385,7 @@ SSE не работает в iDos; комната чата на игровом �
 `STAFF` (ставит только сервер по роли).
 
 **Slow mode.** Авто, только Global, по L — строк за 60 с: L ≥ 30 → пауза 10 с, L ≥ 60 → 20 с; снимается, когда L < 20 держится
-2 мин. Вручную админ ставит `slow_ms` 0–120 000 или `locked`. Режим приходит в poll (`Slow mode: 10s` над полем ввода).
+2 мин. Вручную админ ставит `slow_ms` 0–120 000 или `locked`. Режим приходит в poll (`Slow mode: 10s` над полем ввода, `slowModeLabel`).
 
 ### 11.4 Кто пишет в Global
 `(аккаунт ≥ 24 ч И уровень ≥ 3) ИЛИ verified`, и нет активного `chat_mute`/`chat_ban` со scope `g` или `chat`. Иначе 403
@@ -1400,7 +1409,7 @@ SSE не работает в iDos; комната чата на игровом �
 - **Strike:** 3 за 24 ч → авто-mute 1 ч; повторные авто-муты за 30 дней: 1 ч → 24 ч → 7 дней.
 - **Жалобщик-абьюзер:** ≥ 10 отклонённых жалоб за 7 дней → `reports_ignored`.
 - **Удаление офицером** в гильдии: строка `deleted`, участники видят `Removed by officer <Nick> · 2m`; текст хранится
-  30 дней для админов, действие — в аудит.
+  30 дней для админов (`CHAT.CHANNELS.guild.deletedKeepMs`), действие — в аудит.
 - **Апелляция:** плашка `Muted until 18:40 · Appeal`; одна на санкцию, ≤ 500 символов (`<textarea>` + `Send`, без
   `<form>`); решение (`upheld` / `lifted`) приходит системной строкой только этому пользователю.
 - Санкции — одна таблица `user_sanctions` на чат и сезон (`GUILD_SEASON_RULES.md` §8.4); проверяются в БД на каждой
@@ -1528,7 +1537,7 @@ type WorldHexDto = {
 | Бегство от вайпа в последний момент | `GATE.CLOSE_MS`, `GATE.LAST_START_MS`, `HOP.COMMIT_MIN_LEFT_MS`; не дошёл — MIA |
 | Фарм на бесплатном ките | `ENTRY.FREE_KIT_LIMIT`, `mintClass` (§10.8), BASE бюджета только при `q ≥ 2` |
 | Ферма легендарок | `legendaryToken`, `LEGENDARY_PER_SERVER_DAY` |
-| Зерг на ивенте | Квота стороны в ивенте и в местах, раунды ≤ `OIL.PER_ROUND` |
+| Зерг на ивенте | Квота стороны в ивенте и в местах, раунды ≤ `perRoundUnits(cap)` (`OIL.PER_ROUND_DIV`) |
 | Вечный `CONTESTED` бесплатными альтами | `OIL.CONTEST_MIN`: спор только от держателя уровня ≥ 5 со ставкой |
 | Договорной «спор» союзников ради ×1,0 | `GUILD_SEASON_RULES.md` A-15 `SPARRING` |
 | Купить исход ивента за CR | Граната на свалке ускоряет, но не завершает разбор |
@@ -1584,9 +1593,10 @@ type WorldHexDto = {
 - **Два класса релизов.** Совместимый (хэш, схема и `protocolV` не меняются) — blue/green по тайлам: поднимаются
   `h1b..h4b`, каждый тайл на своём вайпе открывает новую комнату на green; за ≤ 46 мин переезжают все; ворота между blue и
   green работают. Ломающий (схема, хэш, протокол, раскладка) — окно обслуживания:
-  1. за 24 ч баннер на `/play` и в ленте;
-  2. за 55 мин вход из лобби закрывается; всем в рейде — `Maintenance in 45:00 — leave through T1`;
-  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`);
+  1. за 24 ч баннер на `/play` и в ленте (`MAINTENANCE.BANNER_BEFORE_MS`);
+  2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`);
+     всем в рейде — `Maintenance in 45:00 — leave through T1` (`maintenanceLabel`);
+  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`);
   4. тайлы после своего вайпа не открываются — за ≤ 45 мин мир пустеет;
   5. выкатка: web → хосты → переключение оболочки, загруженной заранее с `deploy=false`.
 - Миграции — только расширяющие, отдельным шагом **до** деплоя, `SET lock_timeout = '2s'`; никакого

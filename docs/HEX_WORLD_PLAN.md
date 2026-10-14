@@ -103,15 +103,17 @@ Steppe); `verified_daily` только за сессию ≥ 8 мин с про�
 экспорт в `packages/shared/src/index.ts`; `scripts/rules-digest.mjs` (sha256 канонического JSON, `WORLD_RULES_V`,
 `SEASON_RULES_V`); каркас `ui-numbers.test.ts` с allowlist.
 **Функции:** `stakeCentsOf`, `slotPrice`, `tileBudget`, `extractPoints`, `unitPoints`, `pvpCounts`, `guildWeek`,
-`seasonScore`, `compareGuilds`, `prizeEligible` (один список для NFT и SPOILS, без порога вклада), `prizeSplit`,
+`seasonScore`, `compareGuilds`, `prizeEligible` (право и NFT — Z-1…Z-3, Z-5, Z-7; доля SPOILS — ещё и Z-6; без порога
+вклада), `prizeSplit`,
 `scoreHolders`/`prizeHolders` (чистые предикаты по истории членства), `zeroReasonLabel`, `kothRound` (чистое ядро раунда
 насоса, с `CONTEST_MIN`), `parseGates`/`encodeGates`, `loadSpeedMult`.
 **Тесты:** формулы и свойства — инвариант бюджета `PER_ARRIVAL · RV.AVG_MINT ≤ 0,55 · STAKE.FULL`; кап =
 `floor(TIER_CAP / w)` (нефть 200 / 300 / 400 бочек, ценность ивента 200 / 300 / 400 BP на любом виде, электроника T4 —
 399) и груз = 2 × w (полная ноша 28–30 BP на любом тире); излом и 10 лучших недель; `compareGuilds` — строгий полный
-порядок; `prizeEligible` — Z-1…Z-7 без порога вклада и лимита получателей, поздний пропуск даёт право при Z-2…Z-7;
+порядок; `prizeEligible` — право (NFT) по Z-1…Z-3, Z-5, Z-7, доля SPOILS ещё и по Z-6, без порога вклада и лимита
+получателей, поздний пропуск даёт право при Z-2, Z-3, Z-5, Z-7;
 `prizeSplit` — потолок max(25 %, 1/n), сумма ≤ `S_g`, остаток явный, доли ушедших после T−21 — в остаток, получатель с
-`P_u` = 0 получает NFT и 0 SPOILS; `kothRound` — квота стороны, `PER_ROUND` = cap / 25 стороне и ≤ 2 держателю, порядок
+`P_u` = 0 получает NFT и 0 SPOILS; `kothRound` — квота стороны, `perRoundUnits` = cap / 25 стороне и ≤ 2 держателю, порядок
 выдачи, гистерезис, держатель без ставки не создаёт спора; `parseGates` — протухание; **пример GS §9.2–§9.4 и §9.6
 воспроизводится функциями** (W [IW] = 8 630, донат 360 / 270 / 36, доли 37 000 и 2 500, 15 NFT) — если число в
 документе разойдётся с кодом, тест падает и правится документ.
@@ -128,14 +130,27 @@ Steppe); `verified_daily` только за сессию ≥ 8 мин с про�
 серверы, насос, груз, шлюзы базы, лента — таблица HW §0), чтобы WP-9/10/12/14/15 не собирали их руками.
 `apps/web/src/lib/ui-numbers.test.ts` проверяет сам: все UI-файлы (`.tsx`, `.ts` в `src/game/` и `src/components/`),
 импортирующие значения модулей правил, новые UI-файлы плана (`PLANNED`, вкл. `game/{gates-system,wipe-escape,
-event-pills,feed-ticker}.ts`) с момента создания и существующие файлы, которые перепишут WP-9/10/12/15 (`CHECKED`, с
-базовым `ALLOW` их прежних цифр — он только сокращается, устаревшая строка роняет тест). Проверяются JSX, UI-атрибуты,
-текст Pixi и любые строки, похожие на текст (константы, объекты, `toast()`, пропсы). Запуск `pnpm --filter web test`
-(свой `tsx` в devDependencies web; входит в `pnpm -r test`).
+event-pills,feed-ticker}.ts`) с момента создания и существующие файлы, которые перепишут WP-9/10/12/15 (`CHECKED`, вкл.
+`game/{fullmap,intro,renderer}.ts` и `components/battle-screen.tsx`, с базовым `ALLOW` их прежних цифр — он только
+сокращается, устаревшая строка роняет тест). Проверяются JSX, UI-атрибуты, текст Pixi и любые строки, похожие на текст
+(константы, объекты, `toast()`, пропсы), а также подписи, собранные вручную из констант книги (шаблон или JSX, где текст
+смешан с `SEASON_RULES.…`, `BASE.…` и т. п.) — такие подписи пишет функция модуля; исключение — `/season/rules`.
+Запуск `pnpm --filter web test` (свой `tsx` в devDependencies web; входит в `pnpm -r test`).
+Сверка документов с кодом (тесты shared читают `docs/`; на ветке со старыми документами, где книги ещё нет, —
+пропуск): `spec-labels.test.ts` — каждая UI-строка HW и GS с цифрой собрана функцией книги и совпадает с текстом или
+помечена как пример данных; `rules-book.test.ts` — каждое имя `КОРЕНЬ.ПОЛЕ` в HW и GS есть в `RULES_BOOK` или в `EXTERNAL`
+(числа старых модулей — `WORLD`, `NPC`, `XP`, `GUILD` — под тем же хэшем), иначе это код протокола или карты. Одно число —
+одно место: копии сведены (`ROW_CAP.EXTRACT` → `EXTRACT.MAX`, легитимность жертвы — `PVP.LEGIT_MIN_POINTS`, паёк —
+`BASE.RATION.CR_EQ_MAX`, хранение удалённого офицером — `CHAT.CHANNELS.guild.deletedKeepMs`, сброс HP Chemist —
+`RES_PLAN.BOSS_RESET_MS`, блок, клетка и цикл тайла — из `WORLD`); старые числа `economy.ts`/`world-events.ts`, которые
+книга меняет, ждут WP-3 (`TRANSITION`, раздел WP-3). WP-2 правит вне новых файлов только `economy.ts` (две строки:
+неиспользуемые `REPAIR_*` читают `ITEM_SINKS`).
 Решения по умолчанию, которых не было в спецификациях: «родные» биомы видов ивентов (HW §9.2), смесь оружия тайника T2/T4
 (HW §10.7), правила округления очков и денег (GS P-10), Z-7 только между держателями права и без транзитивности (GS §7.1),
 отказ ворот несёт свои числа (HW §7.2), «сейфы» §6.3 — запертые комнаты, а не контейнеры `safe` §6.4, Z-9 по парам
-гильдий (§5 п. 74), флаг вида ивента — параметр `released_resources`, а не константа (§5 п. 75).
+гильдий (§5 п. 74), флаг вида ивента — параметр `released_resources`, а не константа (§5 п. 75), адрес выплаты (Z-6) —
+условие доли SPOILS, а не NFT (§5 п. 76), «топ-10» — одна константа `SEASON_RULES.TOP_PLACES` (из неё
+`PRIZE.COSMETIC_PLACES`), окно обслуживания — `MAINTENANCE` (55 мин = цикл тайла + закрытие входа из лобби).
 
 ### WP-3. Лут v2 на Steppe — совместимый релиз L1 (main)
 **Цель.** HW §10 на текущей карте: убрать пул потерянного и старую экономику; бюджет торгуемого на шард-цикл (Steppe:
@@ -164,6 +179,16 @@ BASE 4, PER_ARRIVAL 0,6, CAP 24, ставка против `STAKE.FULL[T2]`); D2
 выдаётся при параллельных `raids/open`; 41-я торгуемая находка за UTC-сутки выносится bound.
 **Готово, когда:** econ-bench на Steppe показывает M/D 0,8–0,95; выкатка web → game server (через минуту после вайпа),
 оболочка не меняется; UI ремонта придёт со сборкой №1.
+**Переход со старых констант (WP-2 оставил их до WP-3).** Вызовы Steppe читают прежние числа, книга — новые; WP-3
+переводит вызовы на книгу, а старые имена делает реэкспортом книги или удаляет:
+`CONTAINER.ROLLS` [1, 1, 1, 2, 2] (`economy.ts`) → `CR_FLOW.CONTAINER_ROLLS` [1, 2, 2, 2, 2]; скаляр `EVENT_BUDGET.JUNK_CR`
+1 200 (`world-events.ts`) → `CR_FLOW.EVENT_JUNK_CR` по тиру; `LATE_REFILL` (`world-events.ts`: 80 контейнеров, 400 CR) →
+`CR_FLOW.LATE_REFILL` (50, 250); `AUTOSELL` (`economy.ts`: 400 / 900, минимум 0,4) → `CR_FLOW.AUTOSELL` (800 / 2 500, 0,25);
+комиссия рынка `MARKET.FEE_BPS` (`economy.ts`) и `P2P_FEE_BPS` (`apps/web/src/lib/spoils-pay/rules.ts`) — из
+`ITEM_SINKS.MARKET_FEE`. `REPAIR_CR_PER_POINT` / `REPAIR_MAX_DECAY` в `economy.ts` (не используются с v2) WP-2 уже сделал
+чтением `ITEM_SINKS` (было 0,1, стало 0,25). Список расхождений — `TRANSITION` в `packages/shared/src/tile-loot.test.ts`:
+тест падает, когда пара совпала (WP-3 перевёл вызов — строку убрать), и когда старое число поменяли, не трогая список.
+К концу WP-3 список пуст.
 **Зависит от:** WP-1 (`raids.ts`), WP-2. **Параллельно с:** WP-4, WP-5, WP-13.
 **Решения Влада:** Raider kit, альфа-предметы bound, лимит 40 находок, косметика за CR.
 
@@ -285,7 +310,11 @@ Client), `lib/game-server-url.ts`; квест `First crossing` только ри
 не вытесняет текущую карту; сброс синглтонов при `switchRoom`; число запечённых чанков гекс-тайла ≤ 188 из 256 (68 — за
 кромкой); E2E лобби без `<form>` (headless Playwright).
 **Из книги правил (WP-2):** подписи `wipeWarnLabels` (пилюля и тосты вайпа), `firstCrossingSteps`, `noFreeExtractHint`,
-`freeKitLimitLabel`, `newServerLabel`, `serverPickErrorLabel`, `gateLabel`/`gateDenyLabel`/`gateReadyLabel`, `tierName`.
+`freeKitLimitLabel`, `newServerLabel`, `serverPickErrorLabel`, `gateLabel`/`gateDenyLabel`/`gateReadyLabel`, `tierName`,
+`paidEvacLeftLabel` (`Evac 2/4` на карте мира), `maintenanceLabel` (окно обслуживания, HW §15). Под `ui-numbers` уже и
+`game/fullmap.ts` (вкладки `Tile`/`World` оверлея `M`), `game/intro.ts` (карточка `Crossing…`/`DEPLOYING`),
+`components/battle-screen.tsx`, `game/renderer.ts` — их прежние цифры в `ALLOW` (`CLOSES 00:00`, …) пакет переводит на
+`fmtCountdown`/книгу и убирает из списка.
 `hud.tsx`, `world-card.tsx`, `play-controller.tsx`, `game/hud.ts`, `game/world-events.ts` уже под `ui-numbers` (`CHECKED`);
 базовый allowlist `hud.tsx` (`5 s cooldown`) пакет переводит на константу движения и убирает из `ALLOW`.
 **Зависит от:** WP-7 (DTO), WP-8 (протокол). Можно начать на моках после WP-4. **Параллельно с:** WP-8, WP-10.
@@ -308,7 +337,7 @@ event-pills}.ts` (`hud.tsx` не трогает), окно доната `compone
 строка в `guild-base-tab.tsx` WP-12 (в волне 5 этот файл больше никто не трогает).
 **Миграция 036:** `world_events`, `resource_units` (+ индексы), `world_event_participants`.
 **Тесты:** `kothRound` (стороны, квота, порядок, гистерезис, `CONTEST_MIN`: бесплатный альт не останавливает насос
-стороны со ставкой); кап по тиру (`TIER_CAP` 200 / 300 / 400 BP, нефть 200 / 300 / 400 бочек) и темп `PER_ROUND` = cap / 25
+стороны со ставкой); кап по тиру (`TIER_CAP` 200 / 300 / 400 BP, нефть 200 / 300 / 400 бочек) и темп `perRoundUnits` = cap / 25
 (квота стороны за 6,25 мин на любом тире); выдача остовов, терминалов, вскрытий и кейсов Chemist в сумме равна капу;
 детерминизм и бюджеты планировщика (`MAX_LIVE`, час, сутки, гарантия нефти); commit/reveal сида;
 property-тест уравнения ивента со случайными хопами, смертями, вайпами и падениями; худший случай NPC ≤ 448;
@@ -321,7 +350,10 @@ property-тест уравнения ивента со случайными хо
 **Из книги правил (WP-2):** `pumpLabel`, `loadLabel`, `unitsToastLabel`, `eventPillLabel`, `quotaReachedLabel`; флаг вида
 `resEventEnabled(kind, economy_params.released_resources)` (список отдаётся клиенту с состоянием мира, по умолчанию —
 `scheduledResources`); переход единицы в `guild_store` ставит `resource_units.clean = false`, `DonatedUnit.clean` берётся
-оттуда (склад даёт 0 очков, GS §4.5). Базовый allowlist `game/world-events.ts` (`×1.5`) — перевести в книгу.
+оттуда (склад даёт 0 очков, GS §4.5). Базовый allowlist `game/world-events.ts` (`×1.5`) — перевести в книгу. Признак
+«оспорено» на `DONE` — `contestedFor(G, удары EventLedger, гильдии)`: квалифицированный соперник — `qualifiedRival`, урон
+считается в обе стороны и только от стрелков, проходящих `canContest` (`ContestHit.fromCanContest`); результат идёт в
+`DonatedUnit.contested`. Сброс HP Chemist — `RES_PLAN.BOSS_RESET_MS`, как у всех боссов ивентов.
 **Зависит от:** WP-5, WP-7, WP-8, WP-11, WP-12. **Параллельно с:** WP-16, WP-14 (клиент), WP-17.
 
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
@@ -343,6 +375,8 @@ CHECK знака для компенсаций; отзыв `UPDATE`/`DELETE` н�
 недели; поправки PvP; уникальность мест; уход до T−21 пересчитывает счёт, после T−21 — нет, кик — никогда; снимок
 состава пишется один раз при повторных запусках; связанные аккаунты — один потолок и один P-8; стабильный хэш
 дайджеста; пример GS §9.2–§9.3 и журнал GS §9.5 воспроизводятся из строк.
+**Из книги правил (WP-2):** потолок строки — `rowCap` (эвакуация — `EXTRACT.MAX`), легитимность гильдии жертвы —
+`SEASON_RULES.PVP.LEGIT_MIN_POINTS` за `LEGIT_WINDOW_DAYS`.
 **Зависит от:** WP-1, WP-2, WP-13 (связи, санкции); `scoreHolders` — WP-12 (вливается после него); сводка ног — от WP-8
 (до него — адаптер одной ноги). **Параллельно с:** WP-5, WP-12, WP-14 (web).
 
@@ -366,8 +400,10 @@ cron `guild-recruit-term`.
 крупного вкладчика через 24 ч с вето; роспуск 72 ч и запрет после блокировки; срок рекрута; `scoreHolders` до и после
 T−21 (уход, кик, вступление в другую гильдию).
 **Из книги правил (WP-2):** подпись замены шлюза `gateReplacedLabel` (`Gold not released — any 1,200 BP`), `releasedDays`,
-`gateResourceLive`. `guild-panel.tsx` уже под `ui-numbers` (`CHECKED`) с базовым allowlist из 4 строк (`15 minutes`,
-`12 hours`, `24 h`, `7 days`): пакет переносит эти сроки в `GUILD`/`BASE` и убирает строки из `ALLOW`.
+`gateResourceLive`; подписи `disbandScheduledLabel` (M-6), `leaveGuildLabel` (M-4, до и после блокировки), `membersLabel`;
+«топ-10» для задержки действий и запрета роспуска — `SEASON_RULES.TOP_PLACES`. `guild-panel.tsx` уже под `ui-numbers`
+(`CHECKED`) с базовым allowlist из 4 строк (`15 minutes`, `12 hours`, `24 h`, `7 days`): пакет переносит эти сроки в
+`GUILD`/`BASE` и убирает строки из `ALLOW`.
 **Зависит от:** WP-2, WP-13 (`merge.ts`). **Параллельно с:** WP-5, WP-11, WP-14 (web).
 
 ### WP-13. Целостность и анти-абуз (main)
@@ -392,6 +428,7 @@ WP-3) делаются строкой вызова после ребейза (§
 сверх `received_base`; закреплённые реплеи не удаляются аварийной очисткой.
 **Из книги правил (WP-2):** детекторы дают входы Z-9 — доля сессий в смешанных отрядах, пары с `handoff`, общие корни
 кошельков; порог — `SEASON_RULES.Z9`, решение — `sisterGuilds` (на проверке WP-16 снимает гильдии через `sisterRemoved`).
+Запрет слияний с T−21 — для гильдий топ-`SEASON_RULES.TOP_PLACES`.
 **Зависит от:** WP-2; вливается после WP-3. **Параллельно с:** WP-3, WP-4.
 
 ### WP-14. Чат, лента, модерация (web — main; клиент — hex-world)
@@ -415,7 +452,8 @@ WP-3) делаются строкой вызова после ребейза (§
 `scripts/load/chat-poll` на двух web-процессах, 500 клиентов: p95 доставки < 1,5 с, CPU < 30 % ядра.
 **Из книги правил (WP-2):** адресаты строки ленты — `feedChannels` (`server_opened` — во все серверы, `allServers`), строки
 комнаты — `tileTickerText` (`CHAT.TILE_TICKER`), подпись запрета Global — `CHAT.LOCKED_NEW_LABEL` (собрана из
-`GLOBAL_WRITE`).
+`GLOBAL_WRITE`), строка медленного режима — `slowModeLabel(gapMs)`; срок хранения удалённых офицером строк —
+`CHAT.CHANNELS.guild.deletedKeepMs`.
 **Зависит от:** WP-13 (миграция 039); клиент и лента в рейде — WP-7, WP-9. **Параллельно с:** web — WP-5, WP-11,
 WP-12; клиент — WP-10, WP-16, WP-17.
 
@@ -434,7 +472,11 @@ WP-12; клиент — WP-10, WP-16, WP-17.
 снят); `/season/rules` показывает sha256, совпадающий с `rules-digest`.
 **Из книги правил (WP-2):** `app/season/{page,season-live}.tsx` и `leaderboards-panel.tsx` уже под `ui-numbers` (`CHECKED`);
 базовый allowlist страниц сезона (`100 days`, `50/30/20`, `Top 3`, `4 – 10`, `8+ min` …) пакет заменяет числами из
-`SEASON_RULES` (`LENGTH_DAYS`, `PRIZE.POOL_BPS`, `PRIZE.COSMETIC_PLACES`, `MIN_SESSION_MS`) и убирает из `ALLOW`.
+`SEASON_RULES` (`LENGTH_DAYS`, `PRIZE.POOL_BPS`, `PRIZE.COSMETIC_PLACES`, `MIN_SESSION_MS`) и убирает из `ALLOW`. Подписи —
+функциями книги, не шаблонами из констант (`ui-numbers` это ловит): `preseasonBannerLabel`, `prizePoolLabel`,
+`seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`,
+`prizeCheckLabel` (чек-лист `You` из `prizeEligible().checks`), `membersLabel`; `/season/rules` печатает саму книгу и
+от этого правила освобождён.
 **Зависит от:** WP-11. **Параллельно с:** WP-8, WP-9.
 
 ### WP-16. Конец сезона, выплаты, NFT (hex-world; готов до T−14)
@@ -455,7 +497,9 @@ cron `season-final`.
 воспроизводится до SPOILS (15 NFT, доли 37 000 и 2 500).
 **Из книги правил (WP-2):** вклад — `prizeContributionMilli(rows, pass_at, недели)` (строки после `pass_at`, донат — в неделю
 выноса); Z-9 на проверке — `sisterRemoved(доска, подтверждённые пары)`; пример GS §9.6 в `season-rules.test.ts` уже
-выводит 15 получателей из 16 кандидатов и `P` позднего покупателя из строк.
+выводит 15 получателей из 16 кандидатов и `P` позднего покупателя из строк. Получатели доли — `prizeEligible().spoils`,
+NFT — `.ok`: право без адреса выплаты (Z-6) идёт в `prizeSplit({nftOnly})` — NFT без SPOILS (§5 п. 76). Чек-лист проверки —
+`reviewChecksFor(place)` (`REVIEW_CHECKS`), виды и статусы выплат — `PAYOUT_KINDS`/`PAYOUT_STATUSES`.
 **Зависит от:** WP-11, WP-12 (`prizeHolders`), WP-13. **Параллельно с:** WP-10, WP-14 (клиент), WP-17.
 
 ### WP-17. Инфраструктура и деплой (hex-world)
@@ -526,7 +570,7 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 
 | Волна | Пакеты | Владение и порядок |
 |---|---|---|
-| 0 | WP-1 ∥ WP-2 | WP-1 — `season.ts`, `raids.ts`, `guild-panel.tsx`; WP-2 — новые файлы, строки `index.ts`, скрипт `test` и devDependency `tsx` в `apps/web/package.json` (+ `pnpm-lock.yaml`) |
+| 0 | WP-1 ∥ WP-2 | WP-1 — `season.ts`, `raids.ts`, `guild-panel.tsx`; WP-2 — новые файлы, строки `index.ts`, скрипт `test` и devDependency `tsx` в `apps/web/package.json` (+ `pnpm-lock.yaml`), две строки `REPAIR_*` в `economy.ts` |
 | 1 | WP-3 ∥ WP-4 ∥ WP-13 | WP-3 владеет `match.ts`, `raids.ts`, `ledger.ts`, `daily.ts`; WP-13 вливается после WP-3 (строки вызова в них), владеет `merge.ts`, `battle-room.ts`; WP-4 — только `map/hex/*` |
 | 2 | WP-5 ∥ WP-12 → WP-11 ∥ WP-14 (web) | WP-5 — `map/*`; WP-12 — `lib/guild/*` (кроме `chat.ts`), `merge.ts`, sim пайка, `guild-panel.tsx`; WP-11 — `lib/season/*`, строка в `raids.ts`, вливается после WP-12 (`scoreHolders`); WP-14 — `lib/chat/*`, `lib/guild/chat.ts`, `lib/world/events.ts`, `guild-panel.tsx` не трогает |
 | 3 | WP-6 ∥ WP-7 ∥ WP-17 (подготовка) | WP-7 владеет `match.ts`, `types.ts`, `schema.ts`, `extraction.ts`, `daily.ts`, контрактом `assignment`; WP-6 пишет `docs/HEX_BENCH.md`; WP-17 — compose, nginx, скрипты, `OPERATIONS.md`, `SCALING.md` |
@@ -644,7 +688,7 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 33. **Решено Владом 14.10:** NFT места — каждому verified-участнику топ-3, прошедшему анти-абуз-проверку (Z-1…Z-7: пропуск,
     состав T−21, стаж ≥ 14 дней и минимум активности, нет санкций, кошелёк, один человек — один приз); SPOILS — тем же
     получателям по вкладу; порог вклада (Z-4) и лимит 20 получателей (Z-8) сняты. GS §7.1
-34. Доля SPOILS — с даты пропуска; пропуск продаётся до конца сезона, поздний даёт NFT (при Z-2…Z-7) и долю только с
+34. Доля SPOILS — с даты пропуска; пропуск продаётся до конца сезона, поздний даёт NFT (при Z-2, Z-3, Z-5, Z-7) и долю только с
     очков после покупки; отсечки T−28 нет (да; следствие п. 33). GS Z-1
 35. Деление внутри гильдии по вкладу получателей, потолок max(25 %, 1/n), остаток — в фонд S2 публичной строкой (да); вариант Б — по всем держателям права. GS §7.3
 36. Очки PvP и босса — только если убийца эвакуировался (да). GS P-6, P-7
@@ -708,7 +752,7 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 72. «Сейфы» в HW §6.3 — запертые комнаты (`GEN.LOCKED_ROOMS`: T1 0 / T2 1 / T3 2 / T4 2), а колонка «Сейфы» HW §6.4 —
     контейнеры `safe` (`TILE_SPOTS`: 0 / 0 / 2 / 4); это разные вещи, обе таблицы верны (да); вариант — одно число на тайл.
     HW §6.3, §6.4
-73. Z-7 «один человек — один приз» сравнивает только аккаунты, которые сами держат право (Z-1…Z-6), и без транзитивности:
+73. Z-7 «один человек — один приз» сравнивает только аккаунты, которые сами держат право (Z-1…Z-5), и без транзитивности:
     при связях A–B и B–C право у A и C, если A сильнее B (да); вариант — компонент целиком, один приз на A–B–C. GS §7.1
 74. Z-9 «сестринские гильдии» — по парам: гильдия снимается, если её сестра стоит выше на доске; при парах A–B и B–C
     снимаются B и C (да); вариант — компонент целиком (приз только у лучшей из A, B, C и при парах A–B, C–B). Порог
@@ -716,3 +760,9 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 75. Флаг вида ресурсного ивента (HW §9.1) — не константа сборки, а `economy_params.released_resources` (по умолчанию —
     график `PHASE_FROM_DAY`): фазу можно задержать или открыть раньше без новой сборки оболочки, с публичной записью (да).
     HW §9.1, GS §8.7
+76. Адрес выплаты к T−14 (Z-6) — условие только доли SPOILS, а не NFT: в решении 14.10 анти-абуз — это стаж, санкции и
+    активность, адрес — не анти-абуз. Участник топ-3 с правом, но без кошелька и iDos-аккаунта к T−14, получает NFT
+    (ждёт кошелька 30 дней, привязка после T−14 — `held` до ручной проверки) и не получает доли; в дележе его нет ни в n,
+    ни в Σ P, поэтому доли остальных такие же, как раньше (да). Z-7 выбирает сильнейший связанный аккаунт с правом, даже
+    если ему некуда платить. Вариант — Z-6 и для NFT (без адреса к T−14 — ни NFT, ни доли, как было в спеке до п. 76).
+    GS §7.1, §7.3
