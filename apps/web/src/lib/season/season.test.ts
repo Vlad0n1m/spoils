@@ -52,7 +52,7 @@ const paidOk = (async (_p, _orderId, legs) => {
 }) as typeof payLegs;
 
 async function buyPass(userId: string) {
-  const r = await startPassPurchase(db, userId, { price: PRICE });
+  const r = await startPassPurchase(db, userId, { price: PRICE, samples: null });
   assert.ok(r.ok, JSON.stringify(r));
   if (!r.ok) throw new Error("no intent");
   return payIntentWithIdos(db, userId, PLAYER, r.intent.id, { pay: paidOk });
@@ -156,7 +156,7 @@ function direct(userId: string, guildId: string): ExitPointsInput {
 describe("season pass", () => {
   test("paid in SPOILS ($5, 50/50), granted once; a second purchase is refused", async () => {
     const u = await makeUser(db);
-    const first = await startPassPurchase(db, u, { price: PRICE });
+    const first = await startPassPurchase(db, u, { price: PRICE, samples: null });
     assert.ok(first.ok);
     if (!first.ok) return;
     assert.equal(first.intent.reason, "season_pass");
@@ -166,7 +166,7 @@ describe("season pass", () => {
     assert.deepEqual(first.intent.splits.map((s) => [s.kind, s.bps]), [["owner", 5000], ["pool", 5000]]);
     // Not verified before the payment; the same intent while it can be paid.
     assert.equal(await hasPass(db, u, SID), false);
-    const again = await startPassPurchase(db, u, { price: PRICE });
+    const again = await startPassPurchase(db, u, { price: PRICE, samples: null });
     assert.ok(again.ok && again.intent.id === first.intent.id);
     const paid = await payIntentWithIdos(db, u, PLAYER, first.intent.id, { pay: paidOk });
     assert.equal(paid.status, "granted");
@@ -175,7 +175,7 @@ describe("season pass", () => {
     assert.equal((await payIntentWithIdos(db, u, PLAYER, first.intent.id, { pay: paidOk })).status, "granted");
     const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_passes where user_id = ${u}::uuid`);
     assert.equal(n.rows[0]!.n, 1);
-    assert.deepEqual(await startPassPurchase(db, u, { price: PRICE }), { ok: false, code: "has_pass" });
+    assert.deepEqual(await startPassPurchase(db, u, { price: PRICE, samples: null }), { ok: false, code: "has_pass" });
     // The pool got its half.
     const me = await seasonMe(db, u, Date.now());
     assert.equal(me.pass.has, true);
@@ -185,7 +185,7 @@ describe("season pass", () => {
   test("a second paid pass intent (an old one paid late) is not granted twice: paid, already_has_pass", async () => {
     const u = await makeUser(db);
     assert.equal((await buyPass(u)).status, "granted");
-    const late = await createIntent(db, { userId: u, reason: "season_pass", refId: `${SID}:${u}:late`, usdCents: 500, seasonId: SID }, { price: PRICE });
+    const late = await createIntent(db, { userId: u, reason: "season_pass", refId: `${SID}:${u}:late`, usdCents: 500, seasonId: SID }, { price: PRICE, samples: null });
     const r = await payIntentWithIdos(db, u, PLAYER, late.id, { pay: paidOk });
     assert.equal(r.status, "paid");
     assert.equal(r.intent.grantError, "already_has_pass");
@@ -193,17 +193,17 @@ describe("season pass", () => {
 
   test("an expired unpaid intent is replaced; no sale after the season", async () => {
     const u = await makeUser(db);
-    const a = await startPassPurchase(db, u, { price: PRICE });
+    const a = await startPassPurchase(db, u, { price: PRICE, samples: null });
     assert.ok(a.ok);
     const later = new Date(Date.now() + 16 * 60_000);
-    const b = await startPassPurchase(db, u, { price: PRICE, now: () => later });
+    const b = await startPassPurchase(db, u, { price: PRICE, samples: null, now: () => later });
     assert.ok(b.ok && a.ok && b.intent.id !== a.intent.id);
     if (a.ok) {
       const st = await db.execute<{ status: string }>(sql`select status from spoils_intents where id = ${a.intent.id}::uuid`);
       assert.equal(st.rows[0]!.status, "cancelled");
     }
     const over = { ...currentSeason(), endsAt: Date.now() - 1 };
-    assert.deepEqual(await startPassPurchase(db, u, { price: PRICE, season: over }), { ok: false, code: "season_over" });
+    assert.deepEqual(await startPassPurchase(db, u, { price: PRICE, samples: null, season: over }), { ok: false, code: "season_over" });
   });
 
   test("verified marks: guild members, requests and invites, search counts, the public roster", async () => {

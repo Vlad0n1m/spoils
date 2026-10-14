@@ -1,0 +1,101 @@
+/**
+ * The CR trader under loot v2 (WP-3, docs/HEX_WORLD.md §10.11–§10.12) against the isolated test
+ * database: repair binds the item and lowers its maximum (Worn finds are never repaired), CR cosmetics
+ * are bought once through pass_unlocks (source 'cr'); both idempotent on the request id.
+ * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/market/trader.test.ts
+ */
+import { after, before, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
+import { COSMETICS, ITEM_SINKS, crCosmetics, repairQuote } from "@extract/shared";
+import { creditLedger, itemEvents, items, passUnlocks, users } from "../../db/schema";
+import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import { buyCrCosmetic, repairItem } from "./trader";
+
+const { db, pool } = openTestDb();
+before(() => lockTestDb(pool));
+after(() => closeTestDb(pool));
+beforeEach(() => resetDb(db));
+
+const credits = async (id: string) => Number((await db.select({ c: users.credits }).from(users).where(eq(users.id, id)))[0]!.c);
+const item = async (id: string) => (await db.select().from(items).where(eq(items.id, id)))[0]!;
+const setCredits = (id: string, cr: number) => db.update(users).set({ credits: cr }).where(eq(users.id, id));
+
+describe("repair (HW §10.12)", () => {
+  test("restores to the new maximum for CR, binds the item, journals it; a replay charges nothing", async () => {
+    const u = await makeUser(db);
+    await setCredits(u, 5_000);
+    const rifle = await makeItem(db, { def: "rifle", rarity: 2, dur: 40, ownerId: u });
+    const q = repairQuote("rifle", 2, 40, 100)!;
+    assert.deepEqual(q, { restored: 60, cr: 60 * ITEM_SINKS.REPAIR_CR_PER_POINT.weapon[2]!, maxAfter: 100 - ITEM_SINKS.REPAIR_MAX_DECAY * 60 });
+    const req = randomUUID();
+    const r = await repairItem(db, u, rifle, req);
+    assert.deepEqual(r, { ok: true, applied: true, credits: 5_000 - q.cr, itemId: rifle, durability: q.maxAfter, maxDurability: q.maxAfter, bound: true, cr: q.cr });
+    const it = await item(rifle);
+    assert.deepEqual([it.durability, it.maxDurability, it.bound, it.state, it.ownerId], [q.maxAfter, q.maxAfter, true, "in_stash", u]);
+    const ev = await db.select().from(itemEvents).where(and(eq(itemEvents.itemId, rifle), eq(itemEvents.reason, "repair")));
+    assert.deepEqual(ev.map((e) => [e.refId, e.durability]), [[`repair:${req}`, q.maxAfter]]);
+    const again = await repairItem(db, u, rifle, req);
+    assert.ok(again.ok && !again.applied && again.cr === 0);
+    assert.equal(await credits(u), 5_000 - q.cr);
+    const ledger = await db.select().from(creditLedger).where(eq(creditLedger.userId, u));
+    assert.deepEqual(ledger.map((l) => [l.reason, l.delta]), [["repair", -q.cr]]);
+    // A second repair of the now full item has nothing to restore.
+    assert.deepEqual(await repairItem(db, u, rifle, randomUUID()), { ok: false, code: "full" });
+  });
+
+  test("armor and backpacks by level; a Worn find, someone else's item, a listed item and short CR are refused with nothing charged", async () => {
+    const u = await makeUser(db);
+    await setCredits(u, 1_000);
+    const vest = await makeItem(db, { def: "armor_3", dur: 50, ownerId: u });
+    const r = await repairItem(db, u, vest, randomUUID());
+    assert.ok(r.ok);
+    assert.equal(r.ok && r.cr, Math.ceil(50 * ITEM_SINKS.REPAIR_CR_PER_POINT.armor[3]!));
+
+    const worn = await makeItem(db, { def: "smg", rarity: 1, dur: 50, ownerId: u, bound: true });
+    await db.update(items).set({ mintClass: "worn" }).where(eq(items.id, worn));
+    assert.deepEqual(await repairItem(db, u, worn, randomUUID()), { ok: false, code: "worn" });
+    const other = await makeItem(db, { def: "smg", rarity: 1, dur: 50, ownerId: await makeUser(db) });
+    assert.deepEqual(await repairItem(db, u, other, randomUUID()), { ok: false, code: "not_found" });
+    const listed = await makeItem(db, { def: "smg", rarity: 1, dur: 50, ownerId: u, state: "listed" });
+    assert.deepEqual(await repairItem(db, u, listed, randomUUID()), { ok: false, code: "not_in_stash" });
+    assert.deepEqual(await repairItem(db, u, listed, "nope"), { ok: false, code: "bad_request" });
+    const before = await credits(u);
+    const sniper = await makeItem(db, { def: "sniper", rarity: 3, dur: 1, ownerId: u });
+    assert.deepEqual(await repairItem(db, u, sniper, randomUUID()), { ok: false, code: "insufficient_credits" });
+    assert.equal(await credits(u), before);
+    const s = await item(sniper);
+    assert.deepEqual([s.durability, s.bound], [1, false], "nothing changed");
+  });
+});
+
+describe("CR cosmetics (HW §10.11)", () => {
+  test("the catalog is titles the store does not sell; a purchase grants a pass_unlocks row of source 'cr' once", async () => {
+    const list = crCosmetics();
+    assert.ok(list.length > 0 && list.every((c) => c.grant === "cr" && c.kind === "title" && (c.cr ?? 0) > 0));
+    const pick = list[0]!;
+    const u = await makeUser(db);
+    await setCredits(u, pick.cr! + 10);
+    const req = randomUUID();
+    assert.deepEqual(await buyCrCosmetic(db, u, pick.id, req), { ok: true, applied: true, credits: 10, id: pick.id });
+    assert.deepEqual(await buyCrCosmetic(db, u, pick.id, req), { ok: true, applied: false, credits: 10, id: pick.id }, "a double click");
+    assert.deepEqual(await buyCrCosmetic(db, u, pick.id, randomUUID()), { ok: false, code: "owned" });
+    const rows = await db.select().from(passUnlocks).where(eq(passUnlocks.userId, u));
+    assert.deepEqual(rows.map((r) => [r.rewardId, r.source]), [[pick.id, "cr"]]);
+    assert.equal(await credits(u), 10);
+  });
+
+  test("not for sale: an unknown id or a cosmetic of another grant; short CR charges nothing", async () => {
+    const u = await makeUser(db);
+    await setCredits(u, 100);
+    const notCr = Object.values(COSMETICS).find((c) => c.grant !== "cr")!;
+    assert.deepEqual(await buyCrCosmetic(db, u, notCr.id, randomUUID()), { ok: false, code: "bad_item" });
+    assert.deepEqual(await buyCrCosmetic(db, u, "t-nope", randomUUID()), { ok: false, code: "bad_item" });
+    assert.deepEqual(await buyCrCosmetic(db, u, crCosmetics()[0]!.id, "x"), { ok: false, code: "bad_request" });
+    assert.deepEqual(await buyCrCosmetic(db, u, crCosmetics()[0]!.id, randomUUID()), { ok: false, code: "insufficient_credits" });
+    assert.equal(await credits(u), 100);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from pass_unlocks where user_id = ${u}`);
+    assert.equal(Number(n.rows[0]!.n), 0);
+  });
+});

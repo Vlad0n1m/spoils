@@ -373,8 +373,10 @@ export const itemOriginEnum = pgEnum("item_origin", [
   "seed",
   "primary_sale",
   "trader",
-  /** ALPHA LOOT find (packages/shared alpha-loot.ts): minted by the game server, created on extract, always bound. */
+  /** ALPHA LOOT find (pre-v2): minted by the game server, created on extract; bound since migration 033. */
   "alpha",
+  // --- WP-3 --- (migration 033): a unique the game created in a raid (loot v2 budget mint or Worn field find).
+  "mint",
 ]);
 
 export const loadoutStatusEnum = pgEnum("loadout_status", [
@@ -432,6 +434,22 @@ export const items = pgTable(
     chainAsset: text("chain_asset"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-3 --- (migration 033): the find record of a unique the game created (HW §10.8, §10.16; GS P-2).
+    /** The first human who picked it up in the raid (userId; a guest's id for a carried guest find). */
+    foundBy: uuid("found_by"),
+    /** That human's raid session (raid_entries.entry_id). */
+    foundEntryId: uuid("found_entry_id"),
+    /** The room's tier where it was created (the Steppe: STEPPE_BUDGET.TIER): the regulator's class. */
+    foundTier: smallint("found_tier"),
+    foundAt: timestamp("found_at", { withTimezone: true }),
+    /** The world it was found in ('steppe' until the hexes). */
+    foundWorld: text("found_world"),
+    /** 'tradable' | 'worn', fixed at the first pick-up; worn arrives bound. */
+    mintClass: text("mint_class").$type<"tradable" | "worn">(),
+    /** Season points took its value (GS P-2): one uid scores once. */
+    scoredAt: timestamp("scored_at", { withTimezone: true }),
+    /** false once it went through a guild store (GS §4.5). */
+    clean: boolean("clean").notNull().default(true),
   },
   (t) => ({
     ownerState: index("items_owner_state_idx").on(t.ownerId, t.state),
@@ -448,6 +466,12 @@ export const items = pgTable(
       sql`${t.durability} >= 0 and ${t.durability} <= ${t.maxDurability} and ${t.maxDurability} <= 100`,
     ),
     lockNonNeg: check("items_lock_raids_non_negative", sql`${t.lockRaids} >= 0`),
+    // --- WP-3 --- (migration 033)
+    mintClass: check("items_mint_class", sql`${t.mintClass} is null or ${t.mintClass} in ('tradable', 'worn')`),
+    /** BUDGET.DAILY_TRADABLE_SOFT_CAP: tradable finds per finder and UTC day. */
+    foundDay: index("items_found_day_idx").on(t.foundBy, t.foundAt).where(sql`mint_class = 'tradable'`),
+    /** The regulator's M: mints by found_tier over the window. */
+    foundTier: index("items_found_tier_idx").on(t.foundTier, t.foundAt).where(sql`found_tier is not null`),
   }),
 );
 
@@ -477,6 +501,8 @@ export const itemEvents = pgTable(
     match: index("item_events_match_idx")
       .on(t.matchId, t.reason)
       .where(sql`match_id is not null`),
+    // --- WP-3 --- (migration 033): the regulator's D (items destroyed in the window).
+    destroyedAt: index("item_events_destroyed_at_idx").on(t.at).where(sql`to_state = 'destroyed'`),
   }),
 );
 
@@ -581,11 +607,15 @@ export const raids = pgTable(
     bossKilledAt: timestamp("boss_killed_at", { withTimezone: true }),
     /** The boss bag (D19) was filled for this shard-cycle. */
     bossBagFilled: boolean("boss_bag_filled").notNull().default(false),
+    // --- WP-3 --- (migration 033): this room may mint one legendary (BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day).
+    legendaryToken: text("legendary_token"),
   },
   (t) => ({
     statusStarted: index("raids_status_started_idx").on(t.status, t.startedAt),
     worldCycle: index("raids_world_cycle_idx").on(t.kind, t.cycleId),
     statusEnds: index("raids_status_ends_idx").on(t.status, t.endsAt),
+    // --- WP-3 --- (migration 033): today's legendary tokens.
+    legendaryDay: index("raids_legendary_day_idx").on(t.startedAt).where(sql`legendary_token is not null`),
   }),
 );
 
@@ -1285,7 +1315,8 @@ export const passUnlocks = pgTable(
     // 'seeker': the Seeker Genesis Token frame and the Seeker skin (lib/seeker, migration 018).
     // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 021; removed when it no longer does).
     // 'store': a cosmetic bought in the SPOILS store (lib/store, migration 031).
-    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store')`),
+    // --- WP-3 --- 'cr': a CR cosmetic bought from the trader (lib/market/trader.ts buyCrCosmetic, migration 033).
+    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr')`),
   }),
 );
 
@@ -2029,5 +2060,41 @@ export const seasonGuildWeeks = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.seasonId, t.guildId, t.week] }),
     nonneg: check("season_guild_weeks_nonneg", sql`${t.points} >= 0 and ${t.bonus} >= 0`),
+  }),
+);
+
+// --- WP-3 --- (migration 033): loot v2 economy (docs/HEX_WORLD.md §10.14–§10.15)
+
+/** The SPOILS price once a minute (cron spoils-price): the intent price guard (SHOP_GUARD.INTENT). */
+export const spoilsPriceSamples = pgTable(
+  "spoils_price_samples",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+    usdPerSpoils: doublePrecision("usd_per_spoils").notNull(),
+    /** jupiter | dbc | test */
+    source: text("source").notNull(),
+  },
+  (t) => ({
+    at: index("spoils_price_samples_at_idx").on(t.at),
+    price: check("spoils_price_samples_price", sql`${t.usdPerSpoils} > 0`),
+  }),
+);
+
+/** Every automatic step of a public economy parameter (mint_mult_t<N>, autosell): "Economy changes" (HW §10.15). */
+export const economyParamLog = pgTable(
+  "economy_param_log",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    key: text("key").notNull(),
+    fromValue: jsonb("from_value"),
+    toValue: jsonb("to_value").notNull(),
+    /** regulator | autosell | manual */
+    reason: text("reason").notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    keyAt: index("economy_param_log_key_at_idx").on(t.key, t.at),
   }),
 );

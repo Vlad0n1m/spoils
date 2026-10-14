@@ -426,6 +426,39 @@ export const ITEM_SINKS = {
   DESTROY_REASONS: ["break", "mia", "expire", "armor_zero", "wear_zero"] as readonly DestroyReason[],
 } as const;
 
+/** A repair at the trader (HW §10.12): what it restores, what it costs, the new ceiling. */
+export interface RepairQuote {
+  /** Durability points (of 100) restored: back up to the current maximum. */
+  restored: number;
+  /** CR: restored × ITEM_SINKS.REPAIR_CR_PER_POINT by kind and rarity / level, rounded up. */
+  cr: number;
+  /** The maximum after the repair: max − REPAIR_MAX_DECAY × restored (the item comes back at it). */
+  maxAfter: number;
+}
+
+/**
+ * Repair quote of a unique at `durPct` of `maxPct` (DB percentages): weapons by rarity, armor and
+ * backpacks by level (backpack_4 at the level-3 price). Null for what cannot be repaired (no unique
+ * def, nothing to restore). The caller enforces "Worn is never repaired" and binds a tradable item.
+ */
+export function repairQuote(def: string, rarity: number, durPct: number, maxPct: number): RepairQuote | null {
+  const d = itemDef(def);
+  if (!d?.unique) return null;
+  const max = Math.max(0, Math.min(100, Number.isFinite(maxPct) ? maxPct : 100));
+  const dur = Math.max(0, Math.min(max, Number.isFinite(durPct) ? durPct : 0));
+  const restored = Math.round((max - dur) * 100) / 100;
+  if (!(restored > 0)) return null;
+  const p = ITEM_SINKS.REPAIR_CR_PER_POINT;
+  const per =
+    d.cat === "weapon"
+      ? p.weapon[Math.max(0, Math.min(3, Math.floor(rarity)))]!
+      : d.cat === "armor"
+        ? p.armor[Math.max(1, Math.min(3, d.armorLevel ?? 1))]!
+        : p.backpack[Math.max(1, Math.min(3, d.bpLevel ?? 1))]!;
+  const maxAfter = Math.round((max - ITEM_SINKS.REPAIR_MAX_DECAY * restored) * 100) / 100;
+  return { restored, cr: Math.ceil(restored * per), maxAfter };
+}
+
 // ---------------------------------------------------------------- §10.15 the M/D regulator
 
 export const REGULATOR = {

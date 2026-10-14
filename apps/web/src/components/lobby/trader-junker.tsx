@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { BOUND_OFFERS, CONSUMABLES_CR, boundTraderLevel, itemDef, type ConsumableId } from "@extract/shared";
+import { CONSUMABLES_CR, itemDef, type ConsumableId } from "@extract/shared";
 import { fmtCr } from "@/lib/items-ui";
 import { ItemCard } from "./item-card";
 import { api, newRequestId } from "./use-lobby";
@@ -20,24 +20,19 @@ interface BuyResponse {
 
 /**
  * The junker (critique cut 2: consumables only). Sells ammo and meds for CR; the same character
- * buys your junk at extraction, so the autosell "demand" multiplier is shown here too.
+ * buys your junk at extraction, so the autosell "demand" multiplier is shown here too. Loot v2
+ * (WP-3): no gear for CR any more (HW §10.3); repairs and CR cosmetics arrive with shell build #1.
  */
 export function TraderJunker({
   credits,
   stacks,
   autosellMult,
-  level = 1,
   onBought,
-  onBoundBought,
 }: {
   credits: number;
   stacks: Readonly<Record<string, number>>;
   autosellMult: number;
-  /** Player level: unlocks bound-trader offers (boundTraderLevel). */
-  level?: number;
   onBought: (r: { credits: number; def: string; qty: number }) => void;
-  /** A bound item was bought (new CR balance); the caller reloads the stash. */
-  onBoundBought?: (credits: number) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
@@ -61,21 +56,6 @@ export function TraderJunker({
       setBusy(null);
     }
   };
-
-  const buyBoundItem = async (def: string) => {
-    setBusy(`bound:${def}`);
-    setMsg(null);
-    try {
-      const r = await api<{ ok: true; credits: number }>("/api/trader/bound", { body: { def, requestId: newRequestId() } });
-      onBoundBought?.(r.credits);
-      setMsg({ ok: true, text: `Bought a bound ${itemDef(def)?.name ?? def}. It is yours to use, never to sell.` });
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof Error ? e.message : "Purchase failed" });
-    } finally {
-      setBusy(null);
-    }
-  };
-  const tl = boundTraderLevel(level);
 
   return (
     <section className="toon-panel relative flex min-h-0 flex-1 flex-col bg-[#1b2234]/95 p-5 short:p-3">
@@ -118,35 +98,6 @@ export function TraderJunker({
                 className="toon-btn ml-auto min-h-10 min-w-[6.5rem] px-3 text-sm [@media(pointer:coarse)]:min-h-11"
               >
                 <span className="optical-center tabular-nums">{busy === def ? "…" : fmtCr(cost)}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="pb-1 pt-3">
-        <h3 className="font-body text-xs font-bold uppercase leading-none tracking-[0.14em] text-white/60">Bound gear</h3>
-        <p className="font-body mt-1 text-xs lg:text-[0.8125rem] text-white/70">
-          For CR. Bound gear can&apos;t be sold or traded and is destroyed when lost.
-        </p>
-      </div>
-      <ul className="paged-group">
-        {BOUND_OFFERS.map((o) => {
-          const locked = o.traderLevel > tl;
-          const afford = credits >= o.cr;
-          return (
-            <li key={`${o.def}:${o.rarity}`} className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-black bg-black/30 p-2.5 short:gap-2 short:p-2">
-              <ItemCard def={o.def} qty={1} size="sm" />
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <p className="truncate text-sm leading-none tracking-wide text-white">{itemDef(o.def)?.name ?? o.def}</p>
-                <p className="font-body text-xs leading-none text-white/60">{locked ? `Unlocks at level ${(o.traderLevel - 1) * 5}` : "Bound · can't be sold"}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => buyBoundItem(o.def)}
-                disabled={locked || !afford || busy !== null}
-                className="toon-btn ml-auto min-h-10 min-w-[6.5rem] px-3 text-sm [@media(pointer:coarse)]:min-h-11"
-              >
-                <span className="optical-center tabular-nums">{busy === `bound:${o.def}` ? "…" : fmtCr(o.cr)}</span>
               </button>
             </li>
           );

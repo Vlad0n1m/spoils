@@ -16,6 +16,8 @@
  * to the total exactly.
  */
 
+import { MARKET } from "@extract/shared";
+
 export const SPOILS_DECIMALS = 6;
 export const SPOILS_BASE = 1_000_000n;
 /** Whole SPOILS of the smallest USD-priced step (the iDos shop's pay_1k offer). */
@@ -26,8 +28,11 @@ export const PAY_MEMO_PREFIX = "spoils:pay:";
 export const BPS_TOTAL = 10_000;
 /** A transaction holds two instructions per split plus the memo: keep it far below the size limit. */
 export const MAX_SPLITS = 4;
-/** P2P market fee (docs/SPOILS_ECONOMY_V2.md «Цифры»: 5 %, itself 50/50 owner / pool). */
-export const P2P_FEE_BPS = 500;
+/**
+ * P2P market fee (docs/SPOILS_ECONOMY_V2.md «Цифры»: 5 %, itself 50/50 owner / pool): the rules book's
+ * ITEM_SINKS.MARKET_FEE (loot v2, WP-3: one number, MARKET.FEE_BPS reads it).
+ */
+export const P2P_FEE_BPS: number = MARKET.FEE_BPS;
 
 /** Who receives a split: the owner wallet, the season pool wallet (both from env), or a named wallet. */
 export type SplitTo = "owner" | "pool" | { wallet: string; role?: string };

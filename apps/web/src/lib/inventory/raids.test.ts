@@ -1,5 +1,6 @@
 /**
- * DB service tests against the isolated `extract_test` database (see test-db.ts).
+ * DB service tests against the isolated test database (see test-db.ts). Loot v2 (WP-3): finds become
+ * rows at the extract, everything that leaves a raid without its owner is destroyed (no lost pool).
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/inventory/raids.test.ts
  */
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -8,23 +9,23 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import {
   ARMOR,
+  AUTOSELL,
+  BUDGET,
   DOG_TAG,
   FREE_KIT,
-  STARTER_KIT,
-  BOSSES,
+  LOOT_V2,
   NPC,
-  POOL,
+  REGULATOR,
+  STAKE,
   dogTagCr,
-  itemDef,
-  mulberry32,
-  ITEM_IDS,
-  uniqueTierScore,
+  rvCents,
   WORLD,
   XP,
   xpForExit,
   levelForXp,
   xpToNext,
   type EntryRequest,
+  type ExitFind,
   type ShardOpenRequest,
   type MatchEndReport,
   type PlayerExitReport,
@@ -32,6 +33,7 @@ import {
 } from "@extract/shared";
 import {
   creditLedger,
+  economyParamLog,
   itemEvents,
   items,
   loadouts,
@@ -43,8 +45,8 @@ import {
   stashStacks,
   users,
 } from "../../db/schema";
-import { PARAM, getNumberParam, setParam } from "../economy/params";
-import { TIER_SCORE_SQL, enterPool, expireToTreasury } from "../economy/pool";
+import { PARAM, getNumberParam, mintMultParam, setParam } from "../economy/params";
+import { fromRaidDur } from "../economy/value";
 import { runEconomyDaily } from "../economy/daily";
 import { addStack } from "./transition";
 import { lockLoadout, unlockLoadout, saveDraft } from "./loadout";
@@ -59,10 +61,7 @@ import {
 } from "./raids";
 import { enterRaid, openShard } from "./world";
 import { meWorld } from "../world/me";
-import { buyStarterKit, kitsBoughtToday } from "./starter";
 import { getStash } from "./stash";
-import { seedEconomy } from "../economy/seed";
-import { listings, moneyLedger } from "../../db/schema";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "./test-db";
 import { LOADOUT_LOCK_TTL_MS } from "./db";
 
@@ -116,10 +115,6 @@ async function itemCount() {
   const r = await db.execute<{ n: number }>(sql`select count(*)::int as n from items`);
   return Number(r.rows[0]!.n);
 }
-async function poolCount() {
-  const r = await db.execute<{ n: number }>(sql`select count(*)::int as n from items where state = 'lost_pool'`);
-  return Number(r.rows[0]!.n);
-}
 /** Ledger invariant: credits = START + Σ ledger for every user. */
 async function assertCreditsConserved() {
   const r = await db.execute<{ id: string; credits: string; s: string | null }>(sql`
@@ -145,102 +140,6 @@ async function lockedPlayer() {
 }
 
 beforeEach(() => resetDb(db));
-
-/** Market balance in balance_cents (the tradable kit is paid from it). */
-async function setBalance(userId: string, minor: bigint): Promise<void> {
-  await db.update(users).set({ balanceCents: minor }).where(eq(users.id, userId));
-}
-async function balance(userId: string): Promise<bigint> {
-  const [u] = await db.select({ b: users.balanceCents }).from(users).where(eq(users.id, userId));
-  return u!.b;
-}
-
-describe("starter kit (always paid, design §19)", () => {
-  const PRICE = BigInt(STARTER_KIT.PRICE_MINOR);
-  const KIT_UNIQUES = STARTER_KIT.weapons.length + 1;
-
-  test("a purchase charges the price to the house once and grants tradable locked gear, no CR", async () => {
-    const u = await makeUser(db);
-    await setBalance(u, PRICE * 3n);
-    const r = await buyStarterKit(db, u, { lockRaids: 1, rng: mulberry32(7) });
-    assert.ok(r.status === "bought" && r.paidMinor === PRICE.toString() && r.boughtToday === 1);
-    const owned = await db.select().from(items).where(eq(items.ownerId, u));
-    assert.equal(owned.length, KIT_UNIQUES);
-    assert.equal(owned.filter((i) => i.defId === "pistol").length, STARTER_KIT.weapons.length);
-    assert.ok(owned.every((i) => i.origin === "giveaway" && i.lockRaids === 1 && !i.bound && i.state === "in_stash"));
-    assert.equal(await credits(u), 1000, "no CR for SOL");
-    for (const st of STARTER_KIT.stacks) assert.equal(await stack(u, st.def), st.qty, st.def);
-    assert.equal(await balance(u), PRICE * 2n);
-    const money = await db.select().from(moneyLedger);
-    assert.deepEqual(
-      money.map((m) => [m.account === u ? "user" : m.account, m.reason, m.deltaMinor, m.refId === r.purchaseId]).sort(),
-      [["house", "kit_sale", PRICE, true], ["user", "kit_buy", -PRICE, true]].sort(),
-    );
-    assert.equal((await buyStarterKit(db, randomUUID())).status, "no_user");
-    await assertCreditsConserved();
-  });
-
-  test("repeatable up to DAILY_MAX a UTC day, even concurrently; the cap resets the next day", async () => {
-    const u = await makeUser(db);
-    await setBalance(u, PRICE * 10n);
-    const now = new Date("2026-10-05T10:00:00Z");
-    const results = await Promise.all(
-      Array.from({ length: STARTER_KIT.DAILY_MAX + 2 }, () => buyStarterKit(db, u, { lockRaids: 1, now })),
-    );
-    assert.equal(results.filter((r) => r.status === "bought").length, STARTER_KIT.DAILY_MAX);
-    assert.equal(results.filter((r) => r.status === "daily_limit").length, 2);
-    assert.equal(await kitsBoughtToday(db, u, now), STARTER_KIT.DAILY_MAX);
-    assert.equal(await balance(u), PRICE * BigInt(10 - STARTER_KIT.DAILY_MAX), "charged once per kit");
-    assert.equal((await db.select().from(items).where(eq(items.ownerId, u))).length, KIT_UNIQUES * STARTER_KIT.DAILY_MAX);
-    const tomorrow = new Date("2026-10-06T00:00:01Z");
-    assert.equal(await kitsBoughtToday(db, u, tomorrow), 0);
-    assert.equal((await buyStarterKit(db, u, { lockRaids: 1, now: tomorrow })).status, "bought");
-  });
-
-  test("stop-crane kit_sale_paused (admin) and short money: nothing charged, nothing granted", async () => {
-    const u = await makeUser(db);
-    await setBalance(u, PRICE * 2n);
-    await setParam(db, PARAM.KIT_SALE_PAUSED, 1);
-    assert.equal((await buyStarterKit(db, u, { lockRaids: 1 })).status, "sale_paused");
-    assert.equal(await balance(u), PRICE * 2n);
-    assert.equal((await db.select().from(items).where(eq(items.ownerId, u))).length, 0);
-    await setParam(db, PARAM.KIT_SALE_PAUSED, 0);
-    assert.equal((await buyStarterKit(db, u, { lockRaids: 1 })).status, "bought");
-
-    const poor = await makeUser(db);
-    await setBalance(poor, PRICE - 1n);
-    const r = await buyStarterKit(db, poor, { lockRaids: 1 });
-    assert.ok(r.status === "insufficient_funds" && r.priceMinor === PRICE.toString());
-    assert.equal((await db.select().from(items).where(eq(items.ownerId, poor))).length, 0);
-    assert.equal(await balance(poor), PRICE - 1n);
-    assert.equal((await db.select().from(moneyLedger).where(eq(moneyLedger.account, poor))).length, 0);
-  });
-
-  test("an old free bound kit stays as it is and does not block buying", async () => {
-    const u = await makeUser(db);
-    await setBalance(u, PRICE);
-    // Pre-04.10 state: the free kit claimed (stamp set, bound giveaway items, no money moved).
-    await db.update(users).set({ starterClaimedAt: new Date("2026-10-03T00:00:00Z") }).where(eq(users.id, u));
-    const old = await makeItem(db, { ownerId: u, def: "rifle", bound: true });
-    assert.equal((await buyStarterKit(db, u, { lockRaids: 1 })).status, "bought");
-    const kept = await item(old);
-    assert.ok(kept.bound && kept.state === "in_stash" && kept.ownerId === u);
-    const [row] = await db.select({ at: users.starterClaimedAt }).from(users).where(eq(users.id, u));
-    assert.equal(row!.at!.toISOString(), "2026-10-03T00:00:00.000Z", "first-kit stamp kept");
-  });
-
-  test("stash shows the kit and the first-kit stamp", async () => {
-    const u = await makeUser(db);
-    await setBalance(u, PRICE);
-    await buyStarterKit(db, u, { rng: mulberry32(7) });
-    const s = await getStash(db, u);
-    assert.ok(s);
-    assert.equal(s.uniques.length, KIT_UNIQUES);
-    assert.equal(s.starterClaimed, true);
-    assert.equal(s.credits, 1000);
-    assert.equal(s.active, null);
-  });
-});
 
 describe("loadout lock", () => {
   test("lock moves gear out of the stash; relock reuses; unlock refunds", async () => {
@@ -391,23 +290,31 @@ async function rankableUser(xp = XP_L5): Promise<string> {
   return id;
 }
 
-/** `n` lost-pool items in one insert: rifles of rarity 1 / 3 (rare / top) and armor_1 (score 0). */
-async function bulkPool(n: number) {
-  await db.insert(items).values(
-    Array.from({ length: n }, (_, i) => ({ defId: i % 2 ? "rifle" : "armor_1", rarity: i % 4, durability: 80, state: "lost_pool" as const, origin: "seed" as const })),
-  );
+/**
+ * A lost-pool allocation still in flight from before migration 033 (the transition): an in_raid row of
+ * `matchId` with no owner, journaled `alloc` by `entryId`. Loot v2 never makes new ones.
+ */
+async function legacyAlloc(matchId: string, entryId: string, def = "rifle", rarity = 1, dur = 90): Promise<string> {
+  const [r] = await db.insert(items).values({ defId: def, rarity, durability: dur, state: "in_raid", matchId, origin: "seed" }).returning({ id: items.id });
+  await db.insert(itemEvents).values({ itemId: r!.id, fromState: "lost_pool", toState: "in_raid", matchId, reason: "alloc", refId: entryId, durability: dur });
+  return r!.id;
+}
+
+/** A loot v2 find record of `uid`, found by `by` in entry `entry` (a budget mint, tradable class). */
+function findOf(uid: string, by: string, entry: string, over: Partial<ExitFind> = {}): ExitFind {
+  return { uid, src: "mint", cls: "tradable", tier: 2, by, entry, atMs: 120_000, ...over };
 }
 
 async function events(itemId: string) {
   return db.select().from(itemEvents).where(eq(itemEvents.itemId, itemId));
 }
 
-async function taxAcc() {
-  return getNumberParam(db, PARAM.TAX_ACC);
+async function destroyedReason(itemId: string): Promise<string | undefined> {
+  return (await events(itemId)).find((x) => x.toState === "destroyed")?.reason;
 }
 
 describe("raid entry snapshot", () => {
-  test("DB durability % becomes armor points; bound gear and gear under RISK_MIN_DUR_PCT ride along but add no risk", async () => {
+  test("DB durability % becomes armor points; bound gear and gear under STAKE.MIN_DUR ride along but add no stake", async () => {
     const p = await lockedPlayer();
     const { e, res } = await enterNew(p.userId, p.loadoutId);
     // DB 50 % → absorb points of armor level 2.
@@ -417,8 +324,8 @@ describe("raid entry snapshot", () => {
 
     const userId = await makeUser(db);
     const rifle = await makeItem(db, { def: "rifle", ownerId: userId, bound: true });
-    const armor = await makeItem(db, { def: "armor_1", dur: POOL.RISK_MIN_DUR_PCT - 1, ownerId: userId });
-    const bp = await makeItem(db, { def: "backpack_1", dur: POOL.RISK_MIN_DUR_PCT, ownerId: userId });
+    const armor = await makeItem(db, { def: "armor_1", dur: STAKE.MIN_DUR * 100 - 1, ownerId: userId });
+    const bp = await makeItem(db, { def: "backpack_1", dur: STAKE.MIN_DUR * 100, ownerId: userId });
     const lock = await lockLoadout(db, userId, [
       { key: "w1", itemId: rifle, def: "rifle", qty: 1 },
       { key: "armor", itemId: armor, def: "armor_1", qty: 1 },
@@ -428,6 +335,8 @@ describe("raid entry snapshot", () => {
     const e2 = wEntry(e.matchId, userId, lock.ok ? lock.loadoutId : "");
     const r2 = await enterOk(e2);
     assert.equal(r2.snapshot!.entries.filter((x) => x.uid).length, 3, "all three ride along");
+    assert.deepEqual(r2.snapshot!.entries.filter((x) => x.bound).map((x) => x.uid), [rifle], "the game server never counts a bound item as a stake");
+    assert.deepEqual([r2.pool, r2.bossFill], [[], []], "loot v2 releases nothing");
     const row = (await db.select().from(raidEntries).where(eq(raidEntries.entryId, e2.entryId)))[0]!;
     assert.equal(row.riskUnits, 1, "only the backpack at the durability floor counts");
     assert.equal(row.freeKit, false);
@@ -508,18 +417,40 @@ describe("raid exit", () => {
     assert.equal((await meWorld(db, userId, W_CYCLE * WORLD.CYCLE_MS + 30 * 60_000)).lastRaid?.trophies, undefined);
   });
 
-  test("death: broken gear enters the pool at −8 with no owner; corpse gear stays in_raid", async () => {
+  test("death (loot v2): the gear that breaks is destroyed (reason break, no lost pool); corpse gear stays in_raid", async () => {
     const p = await lockedPlayer();
     const { e } = await enterNew(p.userId, p.loadoutId);
-    const r = await applyExit(db, wExit(e, 5, { exit: "dead", lost: [{ uid: p.rifle, def: "rifle", qty: 1, rarity: 1, dur: 100 }] }));
+    const r = await applyExit(db, wExit(e, 5, { exit: "dead", lost: [{ uid: p.rifle, def: "rifle", qty: 1, rarity: 1, dur: 97 }] }));
     assert.equal(r.status, "applied");
     const rifle = await item(p.rifle);
-    assert.deepEqual([rifle.state, rifle.ownerId, rifle.durability], ["lost_pool", null, 100 - POOL.BREAK_DUR_LOSS]);
-    assert.equal((await events(p.rifle)).find((x) => x.toState === "lost_pool")!.reason, "break");
+    assert.deepEqual([rifle.state, rifle.ownerId, rifle.matchId, rifle.loadoutId, rifle.durability], ["destroyed", null, null, null, 97]);
+    const ev = (await events(p.rifle)).find((x) => x.toState === "destroyed")!;
+    assert.deepEqual([ev.reason, ev.refId], ["break", e.entryId]);
     assert.equal((await item(p.armor)).state, "in_raid");
   });
 
-  test("another player extracts the dead player's armor: owner changes; guest pickup goes to the pool", async () => {
+  test("weapon wear and armor at zero: `destroyed` uniques are destroyed (armor_zero, or wear_zero when listed in wornOut)", async () => {
+    const p = await lockedPlayer();
+    const { e } = await enterNew(p.userId, p.loadoutId);
+    const r = await applyExit(
+      db,
+      wExit(e, 12, {
+        extracted: [{ uid: p.bp, def: "backpack_1", qty: 1, rarity: 0, dur: 100 }],
+        destroyed: [
+          { uid: p.rifle, def: "rifle", qty: 1, rarity: 1, dur: 0 },
+          { uid: p.armor, def: "armor_2", qty: 1, rarity: 1, dur: 0 },
+        ],
+        fired: [p.rifle],
+        wornOut: [p.rifle],
+      }),
+    );
+    assert.equal(r.status, "applied");
+    assert.equal(await destroyedReason(p.rifle), "wear_zero");
+    assert.equal(await destroyedReason(p.armor), "armor_zero");
+    assert.deepEqual([(await item(p.rifle)).durability, (await item(p.bp)).state], [0, "in_stash"]);
+  });
+
+  test("another player extracts the dead player's armor: owner changes; a guest's pickup is destroyed (reason guest)", async () => {
     const victim = await lockedPlayer();
     const killer = await makeUser(db);
     const guest = randomUUID();
@@ -548,7 +479,8 @@ describe("raid exit", () => {
     assert.equal(g.xp, 0);
     assert.equal(g.sold[0]?.cr, 1500 * FREE_KIT.AUTOSELL_MULT, "guest receipt shows what it would have sold for (a free-kit entry)");
     const rifle = await item(victim.rifle);
-    assert.deepEqual([rifle.state, rifle.ownerId, rifle.durability], ["lost_pool", null, 100]);
+    assert.deepEqual([rifle.state, rifle.ownerId, rifle.durability], ["destroyed", null, 100]);
+    assert.equal(await destroyedReason(victim.rifle), "guest");
   });
 
   test("free kit (v5 review): a live entry with no unique sells its junk at FREE_KIT.AUTOSELL_MULT; dog tags keep their price", async () => {
@@ -596,40 +528,108 @@ describe("raid exit", () => {
     assert.equal(await itemCount(), 0);
   });
 
-  test("alpha loot: uids listed in alphaFound become tradable 'alpha' stash items once; unlisted stay skipped; guests keep nothing; the end sweep leaves them alone", async () => {
+  test("loot v2 finds: listed uids become 'mint' stash rows once with their find record; Worn and field finds arrive bound; unlisted stay skipped; guests keep nothing; the end sweep leaves them alone", async () => {
     const u = await makeUser(db);
     const { shard, e } = await enterNew(u);
     const gun = randomUUID();
     const vest = randomUUID();
+    const worn = randomUUID();
+    const field = randomUUID();
     const ghost = randomUUID();
     const rep = wExit(e, 9, {
       extracted: [
         { uid: gun, def: "smg", qty: 1, rarity: 1, dur: 80 },
         { uid: vest, def: "armor_3", qty: 1, rarity: 2, dur: ARMOR[3].durability * 0.5 },
+        { uid: worn, def: "rifle", qty: 1, rarity: 2, dur: 90 },
+        { uid: field, def: "armor_1", qty: 1, rarity: 0, dur: ARMOR[1].durability * 0.4 },
         { uid: ghost, def: "sniper", qty: 1, rarity: 3, dur: 100 },
       ],
-      alphaFound: [gun, vest],
+      finds: [findOf(gun, u, e.entryId), findOf(vest, u, e.entryId), findOf(worn, u, e.entryId, { cls: "worn" }), findOf(field, u, e.entryId, { src: "field", cls: "worn" })],
     });
     const r = await applyExit(db, rep);
     assert.equal(r.status, "applied");
     assert.deepEqual(r.skipped, [ghost], "only listed uids are created");
     const g = await item(gun);
-    assert.deepEqual([g.state, g.ownerId, g.matchId, g.defId, g.rarity, g.durability, g.origin, g.bound], ["in_stash", u, null, "smg", 1, 80, "alpha", false]);
+    assert.deepEqual(
+      [g.state, g.ownerId, g.matchId, g.defId, g.rarity, g.durability, g.origin, g.bound, g.mintClass, g.foundBy, g.foundEntryId, g.foundTier, g.foundWorld],
+      ["in_stash", u, null, "smg", 1, 80, "mint", false, "tradable", u, e.entryId, 2, "steppe"],
+    );
+    assert.ok(g.foundAt && g.scoredAt, "found_at set; scored_at set (the extractor found it in this entry)");
     assert.equal((await item(vest)).durability, 50, "armor points → %");
-    assert.deepEqual((await events(gun)).map((x) => x.reason), ["alpha_found"]);
+    assert.deepEqual((await events(gun)).map((x) => x.reason), ["mint_found"]);
+    assert.deepEqual([(await item(worn)).bound, (await item(worn)).mintClass], [true, "worn"], "a Worn find is bound");
+    assert.deepEqual([(await item(field)).bound, (await events(field)).map((x) => x.reason)], [true, ["field_found"]], "a field find is Worn");
     assert.equal((await applyExit(db, rep)).status, "duplicate");
-    assert.equal(await itemCount(), 2, "a replayed report creates nothing");
-    // A guest's alpha find is not kept.
+    assert.equal(await itemCount(), 4, "a replayed report creates nothing");
+    // A guest's find is not kept.
     const eg = wEntry(shard.matchId, randomUUID());
     await enterOk(eg);
     const gGun = randomUUID();
-    await applyExit(db, wExit(eg, 9, { extracted: [{ uid: gGun, def: "pistol", qty: 1, rarity: 0, dur: 100 }], alphaFound: [gGun] }));
-    assert.equal(await itemCount(), 2);
-    // The wipe neither pools nor sweeps them.
+    await applyExit(db, wExit(eg, 9, { extracted: [{ uid: gGun, def: "pistol", qty: 1, rarity: 0, dur: 100 }], finds: [findOf(gGun, eg.userId, eg.entryId)] }));
+    assert.equal(await itemCount(), 4);
+    // The wipe neither destroys nor sweeps them.
     const end = await applyEnd(db, endReport(shard.matchId, { cycleId: shard.cycleId, shard: shard.shard, entries: [e.entryId, eg.entryId] }));
     assert.equal(end.status, "applied");
     assert.equal(end.swept, 0);
     assert.equal((await item(gun)).state, "in_stash");
+  });
+
+  test("daily soft cap (BUDGET.DAILY_TRADABLE_SOFT_CAP): the finder's next tradable find of the UTC day arrives bound, the next day it is tradable again; Worn finds do not count", async () => {
+    const u = await makeUser(db);
+    const day = new Date("2026-10-14T12:00:00Z");
+    await db.insert(items).values(
+      Array.from({ length: BUDGET.DAILY_TRADABLE_SOFT_CAP }, (_, i) => ({
+        defId: "smg",
+        rarity: 1,
+        state: "destroyed" as const,
+        origin: "mint" as const,
+        foundBy: u,
+        foundAt: new Date(day.getTime() - i * 60_000),
+        foundTier: 2,
+        mintClass: i === 0 ? ("worn" as const) : ("tradable" as const),
+      })),
+    );
+    const extract = async (when: Date, cycle: number) => {
+      const shard = wShard({ cycleId: cycle });
+      await openShard(db, shard, when);
+      const e = wEntry(shard.matchId, u);
+      await enterRaid(db, e, when);
+      const uid = randomUUID();
+      const r = await applyExit(db, wExit(e, 9, { extracted: [{ uid, def: "smg", qty: 1, rarity: 1, dur: 90 }], finds: [findOf(uid, u, e.entryId)] }), when);
+      assert.equal(r.status, "applied");
+      return item(uid);
+    };
+    assert.equal((await extract(day, W_CYCLE + 10)).bound, false, "39 tradable + 1 Worn today: the 40th tradable is tradable");
+    const over = await extract(new Date(day.getTime() + 60_000), W_CYCLE + 11);
+    assert.deepEqual([over.bound, over.mintClass], [true, "tradable"], "the 41st is bound (still a tradable-class find: it counts in the room's mint)");
+    assert.equal((await extract(new Date("2026-10-15T00:05:00Z"), W_CYCLE + 12)).bound, false, "a new UTC day");
+  });
+
+  test("a demo shard's finds never persist; a pre-v2 server's alphaFound arrives BOUND 'alpha' (HW §10.3)", async () => {
+    const u = await makeUser(db);
+    const demo = await enterNew(u, "", {}, wShard({ mode: "demo" }));
+    const d = randomUUID();
+    await applyExit(db, wExit(demo.e, 9, { extracted: [{ uid: d, def: "smg", qty: 1, rarity: 1, dur: 80 }], finds: [findOf(d, u, demo.e.entryId)] }));
+    assert.equal(await itemCount(), 0);
+    const { e } = await enterNew(u, "", {}, wShard({ cycleId: W_CYCLE + 1 }));
+    const old = randomUUID();
+    await applyExit(db, wExit(e, 9, { extracted: [{ uid: old, def: "smg", qty: 1, rarity: 1, dur: 80 }], alphaFound: [old] }));
+    const it = await item(old);
+    assert.deepEqual([it.origin, it.bound, it.mintClass, it.foundBy], ["alpha", true, null, null]);
+    assert.deepEqual((await events(old)).map((x) => x.reason), ["alpha_found"]);
+  });
+
+  test("LOOT_V2.MAX_PER_EXIT bounds the finds one exit can create", async () => {
+    const u = await makeUser(db);
+    const { e } = await enterNew(u);
+    const uids = Array.from({ length: LOOT_V2.MAX_PER_EXIT + 3 }, () => randomUUID());
+    const r = await applyExit(
+      db,
+      wExit(e, 9, { extracted: uids.map((uid) => ({ uid, def: "pistol", qty: 1, rarity: 0, dur: 90 })), finds: uids.map((uid) => findOf(uid, u, e.entryId)) }),
+    );
+    // The report schema refuses the oversized list at the route; the service itself creates at most the cap.
+    assert.equal(r.status, "applied");
+    assert.equal(await itemCount(), LOOT_V2.MAX_PER_EXIT);
   });
 
   test("first raid: uids listed in firstRaidFound become BOUND 'alpha' stash items (never on the market); guests keep nothing", async () => {
@@ -647,7 +647,7 @@ describe("raid exit", () => {
           { uid: found, def: "rifle", qty: 1, rarity: 2, dur: 90 },
         ],
         firstRaidFound: [gun, pack],
-        alphaFound: [found],
+        finds: [findOf(found, u, e.entryId)],
       }),
     );
     assert.equal(r.status, "applied");
@@ -657,7 +657,7 @@ describe("raid exit", () => {
       assert.deepEqual([it.state, it.ownerId, it.origin, it.bound, it.lockRaids], ["in_stash", u, "alpha", true, 0], id);
       assert.deepEqual((await events(id)).map((x) => x.reason), ["first_raid"]);
     }
-    assert.equal((await item(found)).bound, false, "an alpha find of the same raid stays tradable");
+    assert.equal((await item(found)).bound, false, "a loot v2 find of the same raid stays tradable");
     // A guest's first-raid finds are not kept (a sign-up carries them: guest-carry.test.ts).
     const eg = wEntry(shard.matchId, randomUUID());
     await enterOk(eg);
@@ -669,7 +669,6 @@ describe("raid exit", () => {
 
 describe("raid end and conservation", () => {
   test("full map: every item ends in exactly one place, totals conserved, end is idempotent", async () => {
-    await bulkPool(30);
     const a = await lockedPlayer();
     const b = await lockedPlayer();
     const before = await itemCount();
@@ -677,16 +676,18 @@ describe("raid end and conservation", () => {
     await openShard(db, s);
     const ea = wEntry(s.matchId, a.userId, a.loadoutId);
     const eb = wEntry(s.matchId, b.userId, b.loadoutId, { atMs: 120_000 });
-    const released = [...(await enterOk(ea)).pool, ...(await enterOk(eb)).pool];
-    assert.ok(released.length > 0);
-    // a extracts with rifle + one pool item; b dies (rifle breaks), armor + bp left in the corpse.
+    await enterOk(ea);
+    await enterOk(eb);
+    // a extracts with the rifle and one budget find; b dies (rifle breaks), armor + bp left in the corpse.
+    const found = randomUUID();
     await applyExit(
       db,
       wExit(ea, 12, {
         extracted: [
           { uid: a.rifle, def: "rifle", qty: 1, rarity: 1, dur: 100 },
-          { uid: released[0]!.uid, def: released[0]!.def, qty: 1, rarity: released[0]!.rarity, dur: released[0]!.dur },
+          { uid: found, def: "smg", qty: 1, rarity: 2, dur: 88 },
         ],
+        finds: [findOf(found, a.userId, ea.entryId)],
       }),
     );
     await applyExit(db, wExit(eb, 6, { exit: "dead", lost: [{ uid: b.rifle, def: "rifle", qty: 1, rarity: 1, dur: 100 }] }));
@@ -699,34 +700,39 @@ describe("raid end and conservation", () => {
         { userId: b.userId, nickname: "b", isBot: false, exitType: "dead", kills: 0 },
         { userId: null, nickname: "bot", isBot: true, exitType: "timeout", kills: 1 },
       ],
-      // b's corpse + the remaining released items; a's armor/backpack deliberately missing → sweep.
+      // b's corpse; a's armor/backpack deliberately missing → sweep.
       leftOnMap: [
         { uid: b.armor, def: "armor_2", qty: 1, rarity: 1, dur: 10 },
         { uid: b.bp, def: "backpack_1", qty: 1, rarity: 0, dur: 100 },
-        ...released.slice(1),
       ],
+      mint: { budget: 4.6, spent: 1, minted: 1, legendary: 0 },
     });
     const e = await applyEnd(db, end);
     assert.equal(e.status, "applied");
     assert.equal(e.swept, 2, "a's armor and backpack were never reported");
+    assert.equal(e.destroyed, 4, "b's corpse (expire) and a's unreported gear (sweep)");
     assert.deepEqual(e.voidedEntries, []);
     assert.equal((await applyEnd(db, end)).status, "duplicate");
 
-    assert.equal(await itemCount(), before, "no item created or deleted");
+    assert.equal(await itemCount(), before + 1, "only the find was created; nothing deleted");
     const inRaid = await db.execute<{ n: number }>(sql`select count(*)::int as n from items where state = 'in_raid'`);
     assert.equal(Number(inRaid.rows[0]!.n), 0);
     assert.equal((await item(a.rifle)).state, "in_stash");
-    assert.equal((await item(released[0]!.uid)).ownerId, a.userId);
-    assert.equal((await item(b.armor)).ownerId, null);
+    assert.equal((await item(found)).ownerId, a.userId);
+    assert.deepEqual([(await item(b.armor)).state, await destroyedReason(b.armor)], ["destroyed", "expire"]);
+    assert.equal((await item(b.armor)).durability, Math.min(50, fromRaidDur("armor_2", 10)), "the reported durability, never above the DB's");
+    assert.equal(await destroyedReason(a.armor), "sweep");
+    assert.equal(await destroyedReason(b.rifle), "break");
     // Each item's journal replays to its current state.
     const evs = await db.select().from(itemEvents);
-    for (const id of [a.rifle, b.rifle, b.armor, released[0]!.uid]) {
+    for (const id of [a.rifle, b.rifle, b.armor, a.armor, found]) {
       const last = evs.filter((x) => x.itemId === id).sort((x, y) => x.id - y.id).at(-1)!;
       const now = await item(id);
       assert.equal(last.toState, now.state, `journal of ${id}`);
     }
     const mr = await db.select().from(matchResults).where(eq(matchResults.matchId, s.matchId));
     assert.equal(mr[0]!.payload.participants[0]!.extracted?.length, 2);
+    assert.deepEqual(mr[0]!.payload.mint, { budget: 4.6, spent: 1, minted: 1, legendary: 0 }, "the room's budget account is kept (mint_conservation)");
     assert.deepEqual(
       mr[0]!.payload.participants.map((p) => p.nickname),
       ["a", "b"],
@@ -736,93 +742,17 @@ describe("raid end and conservation", () => {
     assert.equal(raid.status, "settled");
     await assertCreditsConserved();
   });
-
-  test("treasury tax takes whole items once the accumulator covers them", async () => {
-    await setParam(db, PARAM.TAX_ACC, 10_000);
-    const p = await lockedPlayer();
-    const { e } = await enterNew(p.userId, p.loadoutId);
-    await applyExit(db, wExit(e, 44, { exit: "mia", lost: ownGear(p) }));
-    const states = await Promise.all([p.rifle, p.armor, p.bp].map(async (id) => (await item(id)).state));
-    assert.ok(states.includes("treasury"));
-    const ev = await db.select().from(itemEvents).where(eq(itemEvents.reason, "tax"));
-    assert.ok(ev.length >= 1);
-  });
-
-  test("iDos edition (no treasury): the 1% tax step is skipped, every entering item stays in the lost pool", async () => {
-    await setParam(db, PARAM.TAX_ACC, 10_000);
-    const p = await lockedPlayer();
-    const { e } = await enterNew(p.userId, p.loadoutId);
-    const r = await db.transaction((tx) =>
-      enterPool(tx, e.matchId, [p.rifle, p.armor, p.bp].map((id) => ({ id, broke: false, reason: "mia" })), false),
-    );
-    assert.deepEqual(r.taxed, []);
-    assert.equal(r.pooled.length + r.destroyed.length, 3);
-    const states = await Promise.all([p.rifle, p.armor, p.bp].map(async (id) => (await item(id)).state));
-    assert.ok(states.every((st) => st === "lost_pool" || st === "destroyed"), states.join(","));
-    assert.equal((await db.select().from(itemEvents).where(eq(itemEvents.reason, "tax"))).length, 0);
-    assert.equal(await taxAcc(), 10_000, "accumulator untouched");
-  });
-
-  test("iDos edition (no treasury): A6 expiry sends player uniques back to the lost pool, no wear; bound / worn out are destroyed", async () => {
-    const p = await lockedPlayer();
-    const { e } = await enterNew(p.userId, p.loadoutId);
-    await db.update(items).set({ bound: true }).where(eq(items.id, p.bp));
-    const r = await db.transaction((tx) =>
-      expireToTreasury(
-        tx,
-        e.matchId,
-        [
-          { id: p.rifle, reportedPct: 70 },
-          { id: p.armor, reportedPct: 0 },
-          { id: p.bp },
-        ],
-        false,
-      ),
-    );
-    assert.deepEqual([r.treasury, r.pooled, r.destroyed.sort()], [[], [p.rifle], [p.armor, p.bp].sort()]);
-    const rifle = await item(p.rifle);
-    assert.deepEqual([rifle.state, rifle.ownerId, rifle.matchId, rifle.durability], ["lost_pool", null, null, 70]);
-    const ev = (await events(p.rifle)).at(-1)!;
-    assert.deepEqual([ev.reason, ev.refId, ev.toState], ["expire", e.matchId, "lost_pool"]);
-    assert.equal((await item(p.armor)).state, "destroyed");
-    assert.equal((await item(p.bp)).state, "destroyed");
-    assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from items where state = 'treasury'`)).rows[0]!.n, 0);
-  });
-
-  test("boss bag items: unlooted return to the pool with no wear; the human who kills the boss keeps what he extracts", async () => {
-    await bulkPool(POOL.BOSS_MIN_POOL + 60);
-    const p = await lockedPlayer();
-    const { shard, e, res } = await enterNew(p.userId, p.loadoutId, {}, wShard({ boss: { kind: "commander", zone: "radar" } }));
-    assert.equal(res.bossFill.length, BOSSES.commander.poolSlots.length, "3 risk units reach the 3 slots");
-    const [loot, ...rest] = res.bossFill;
-    const ex = await applyExit(
-      db,
-      wExit(e, 10, {
-        extracted: [...ownGear(p), loot!],
-        stats: { shotsFired: 40, dmgDealt: 600, containersSearched: 0, corpsesSearched: 1, bossKills: 1 },
-      }),
-    );
-    assert.equal(ex.xp, xpOf({ onMapMs: 10 * 60_000, bosses: 1 }).total);
-    const end = await applyEnd(db, endReport(shard.matchId, { cycleId: W_CYCLE, entries: [e.entryId], leftOnMap: [...rest, ...res.pool] }));
-    assert.equal(end.swept, 0);
-    assert.equal((await item(loot!.uid)).ownerId, p.userId);
-    for (const it of rest) {
-      const row = await item(it.uid);
-      assert.deepEqual([row.state, row.durability], ["lost_pool", 80], `${it.def} back unworn`);
-    }
-    assert.equal(await taxAcc(), 0, "allocations re-enter untaxed");
-  });
 });
 
 describe("void", () => {
-  test("a map that never ended returns loadouts to their owners and refuses late reports", async () => {
-    const x = await makeItem(db, { def: "rifle", rarity: 1, state: "lost_pool", dur: 90 });
+  test("a map that never ended returns loadouts to their owners, destroys a pre-v2 allocation in flight and refuses late reports", async () => {
     const p = await lockedPlayer();
     const t0 = new Date();
     const s = wShardAt(t0);
     await openShard(db, s, t0);
     const e = wEntry(s.matchId, p.userId, p.loadoutId);
-    assert.deepEqual((await enterOk(e)).pool.map((i) => i.uid), [x]);
+    await enterOk(e);
+    const x = await legacyAlloc(s.matchId, e.entryId);
 
     const wipe = s.endsAt;
     assert.deepEqual(await voidStale(db, new Date(wipe + 60_000)), [], "too early");
@@ -832,7 +762,7 @@ describe("void", () => {
 
     const rifle = await item(p.rifle);
     assert.deepEqual([rifle.state, rifle.ownerId, rifle.matchId, rifle.loadoutId], ["in_stash", p.userId, null, null]);
-    assert.equal((await item(x)).state, "lost_pool");
+    assert.deepEqual([(await item(x)).state, await destroyedReason(x)], ["destroyed", "void"], "no lost pool to return it to");
     assert.equal(await stack(p.userId, "ammo_light"), 100, "loadout ammo refunded");
     assert.equal((await db.select().from(loadouts).where(eq(loadouts.id, p.loadoutId)))[0]!.status, "voided");
     assert.equal((await db.select().from(raidEntries).where(eq(raidEntries.entryId, e.entryId)))[0]!.status, "voided");
@@ -845,18 +775,6 @@ describe("void", () => {
     assert.equal(relock.ok, true);
     const ledger = await db.select().from(creditLedger);
     assert.equal(ledger.length, 0);
-  });
-});
-
-describe("pool tier score", () => {
-  test("TIER_SCORE_SQL agrees with uniqueTierScore for every unique def and rarity", async () => {
-    const defs = ITEM_IDS.filter((id) => itemDef(id)?.unique);
-    for (const def of defs) for (let r = 0; r < 4; r++) await makeItem(db, { def, rarity: r, state: "lost_pool" });
-    const rows = await db.execute<{ def_id: string; rarity: number; s: number }>(
-      sql`select def_id, rarity, ${TIER_SCORE_SQL} as s from items`,
-    );
-    assert.equal(rows.rows.length, defs.length * 4);
-    for (const row of rows.rows) assert.equal(Number(row.s), uniqueTierScore(row.def_id, Number(row.rarity)), `${row.def_id} r${row.rarity}`);
   });
 });
 
@@ -877,7 +795,7 @@ describe("economy daily", () => {
 
   test("free-kit-only accounts (alt farms) never count as veterans: their hoards do not steer autosell", async () => {
     const now = new Date("2026-10-03T03:00:00Z");
-    await veterans(60, 2_000, now);
+    await veterans(60, AUTOSELL.BAL_HI + 500, now);
     await veterans(300, 50, now, false);
     const r = await runEconomyDaily(db, now);
     assert.equal(r.veterans.sample, 60);
@@ -886,14 +804,14 @@ describe("economy daily", () => {
 
   test("steers autosell once per UTC day from the veterans' median CR; small samples change nothing", async () => {
     const now = new Date("2026-10-03T03:00:00Z");
-    await veterans(10, 2_000, now);
-    await bulkPool(12);
+    await veterans(10, AUTOSELL.BAL_HI + 500, now);
     const small = await runEconomyDaily(db, now);
     assert.equal(small.status, "applied");
     assert.deepEqual(small.autosell, { from: 1, to: 1 }, "10 veterans < MIN_SAMPLE");
-    assert.deepEqual(small.pool, { size: 12, top: 3, rare: 3 });
+    assert.deepEqual(small.mint[2], { mintedRv: 0, minted: 0, destroyedRv: 0, destroyed: 0, md: null, from: 1, to: 1 });
+    assert.equal((await db.select().from(economyParamLog)).length, 0, "nothing moved: nothing journaled");
 
-    await veterans(50, 2_000, now);
+    await veterans(50, AUTOSELL.BAL_HI + 500, now);
     const again = await runEconomyDaily(db, new Date("2026-10-03T23:00:00Z"));
     assert.equal(again.status, "already", "same UTC day");
     const next = await runEconomyDaily(db, new Date("2026-10-04T03:00:00Z"));
@@ -903,6 +821,56 @@ describe("economy daily", () => {
     assert.equal(await getNumberParam(db, PARAM.AUTOSELL_MULT), 0.95);
     const snap = await db.execute<{ n: number }>(sql`select count(*)::int as n from economy_daily`);
     assert.equal(Number(snap.rows[0]!.n), 2);
+    const log = await db.select().from(economyParamLog);
+    assert.deepEqual(log.map((l) => [l.key, l.fromValue, l.toValue, l.reason]), [["autosell_mult", 1, 0.95, "autosell"]], "the public journal of the step");
+  });
+
+  test("the mint_mult regulator (HW §10.15): M/D of a tier over 7 days steps its multiplier once a day and journals it; under REGULATOR.MIN_DESTROYED nothing moves; field finds, bound and migration closures do not count", async () => {
+    const now = new Date("2026-10-14T03:00:00Z");
+    const at = new Date(now.getTime() - 86_400_000);
+    // Destroyed finds were minted long before the window: they count in D only.
+    const old = new Date(now.getTime() - 30 * 86_400_000);
+    const mk = async (n: number, v: { state: "in_stash" | "destroyed"; foundTier?: number; bound?: boolean; reason: string; origin?: "mint" | "seed" }) => {
+      const owner = v.state === "in_stash" ? await makeUser(db) : null;
+      const rows = await db
+        .insert(items)
+        .values(
+          Array.from({ length: n }, () => ({
+            defId: "smg",
+            rarity: 1,
+            state: v.state,
+            ownerId: owner,
+            origin: v.origin ?? ("mint" as const),
+            bound: v.bound ?? false,
+            ...(v.foundTier ? { foundBy: randomUUID(), foundAt: v.state === "destroyed" ? old : at, foundTier: v.foundTier, mintClass: "tradable" as const } : {}),
+          })),
+        )
+        .returning({ id: items.id });
+      await db.insert(itemEvents).values(rows.map((r) => ({ itemId: r.id, toState: v.state, toOwner: owner, reason: v.reason, refId: "t", at })));
+    };
+    // T2: 60 budget mints (M) and 60 tradable T2 finds destroyed (D): M/D = 1 > 0.95 → × 0.95.
+    await mk(60, { state: "in_stash", foundTier: 2, reason: "mint_found" });
+    await mk(60, { state: "destroyed", foundTier: 2, reason: "break" });
+    // Not counted: field finds (outside the budget), bound and migration-closed items.
+    await mk(30, { state: "in_stash", foundTier: 2, reason: "field_found" });
+    await mk(30, { state: "destroyed", foundTier: 2, bound: true, reason: "break" });
+    await mk(30, { state: "destroyed", reason: "v2_pool_closed", origin: "seed" });
+    // T3: too few destroyed (49 < MIN_DESTROYED): no move whatever M/D says.
+    await mk(10, { state: "in_stash", foundTier: 3, reason: "mint_found" });
+    await mk(REGULATOR.MIN_DESTROYED - 1, { state: "destroyed", foundTier: 3, reason: "mia" });
+    const r = await runEconomyDaily(db, now);
+    const rv = rvCents("smg", 1);
+    assert.deepEqual(r.mint[2], { mintedRv: 60 * rv, minted: 60, destroyedRv: 60 * rv, destroyed: 60, md: 1, from: 1, to: REGULATOR.STEP_DOWN });
+    assert.deepEqual([r.mint[3].destroyed, r.mint[3].to], [REGULATOR.MIN_DESTROYED - 1, 1]);
+    assert.equal(await getNumberParam(db, mintMultParam(2)), REGULATOR.STEP_DOWN);
+    assert.equal(await getNumberParam(db, mintMultParam(3)), 1);
+    const log = await db.select().from(economyParamLog);
+    const step = log.find((l) => l.key === mintMultParam(2))!;
+    assert.deepEqual([step.fromValue, step.toValue, step.reason, (step.data as { md: number }).md], [1, REGULATOR.STEP_DOWN, "regulator", 1]);
+    assert.ok(!log.some((l) => l.key === mintMultParam(3)));
+    // The next raids/open hands the new multiplier to the room.
+    const open = await openShard(db, wShard({ cycleId: W_CYCLE + 5 }), now);
+    assert.equal(open.mintMult, REGULATOR.STEP_DOWN);
   });
 
   test("raids of the last 24 h = world entries + legacy matches; humans-only map size, solo share and NPC totals", async () => {
@@ -1078,19 +1046,6 @@ describe("orphaned raids", () => {
   });
 });
 
-describe("seed", () => {
-  test("seeds the pool and NPC listings once", async () => {
-    const r = await seedEconomy(db, { poolItems: 700, listings: 20, rng: mulberry32(1) });
-    assert.deepEqual(r, { status: "seeded", poolItems: 700, listings: 20 });
-    assert.equal(await poolCount(), 700);
-    const ls = await db.select().from(listings);
-    assert.equal(ls.length, 20);
-    assert.ok(ls.every((l) => l.sellerId === null && l.status === "active" && l.priceMinor > 0n));
-    assert.equal((await seedEconomy(db, { rng: mulberry32(2) })).status, "already");
-    assert.equal(await itemCount(), 720);
-  });
-});
-
 // ============================================================================ WORLD v6 (T20, T21)
 
 describe("WORLD v6 exit settlement (T20)", () => {
@@ -1136,7 +1091,7 @@ describe("WORLD v6 exit settlement (T20)", () => {
     await assertCreditsConserved();
   });
 
-  test("mia: everything carried enters the pool with no wear (reason mia, ref entry); XP = kill lines only", async () => {
+  test("mia: everything carried is destroyed with no wear (reason mia, ref entry); XP = kill lines only", async () => {
     const s = wShard();
     await openShard(db, s);
     const p = await lockedPlayer();
@@ -1156,9 +1111,9 @@ describe("WORLD v6 exit settlement (T20)", () => {
     );
     assert.equal(r.status, "applied");
     const rifle = await item(p.rifle), armor = await item(p.armor);
-    assert.deepEqual([rifle.state, rifle.ownerId, rifle.durability], ["lost_pool", null, 100]);
-    assert.deepEqual([armor.state, armor.durability], ["lost_pool", 50]);
-    const ev = (await events(p.rifle)).find((x) => x.toState === "lost_pool")!;
+    assert.deepEqual([rifle.state, rifle.ownerId, rifle.durability], ["destroyed", null, 100]);
+    assert.deepEqual([armor.state, armor.durability], ["destroyed", 50]);
+    const ev = (await events(p.rifle)).find((x) => x.toState === "destroyed")!;
     assert.deepEqual([ev.reason, ev.refId], ["mia", e.entryId]);
     assert.equal(r.xp, 2 * XP.NPC);
     assert.deepEqual(r.xpLines, [{ key: "npc", qty: 2, xp: 2 * XP.NPC }]);
@@ -1166,27 +1121,20 @@ describe("WORLD v6 exit settlement (T20)", () => {
     assert.equal(lo.status, "settled");
   });
 
-  test("unplaced pool items return untaxed; the giveaway lock burns only after MIN_EXPOSURE_MS on the map", async () => {
-    await bulkPool(30);
+  test("a pre-v2 report's unplaced list is ignored (the end's sweep destroys such rows); the giveaway lock burns only after MIN_EXPOSURE_MS on the map", async () => {
     const s = wShard();
     await openShard(db, s);
     const p = await lockedPlayer();
     const e1 = wEntry(s.matchId, p.userId, p.loadoutId);
-    const res = await enterOk(e1);
-    assert.equal(res.pool.length, 3);
+    await enterOk(e1);
+    const x = await legacyAlloc(s.matchId, e1.entryId);
     const own = [
       { uid: p.rifle, def: "rifle", qty: 1, rarity: 1, dur: 100 },
       { uid: p.armor, def: "armor_2", qty: 1, rarity: 1, dur: ARMOR[2].durability * 0.5 },
       { uid: p.bp, def: "backpack_1", qty: 1, rarity: 0, dur: 100 },
     ];
-    await applyExit(db, wExit(e1, 5, { extracted: own, unplaced: res.pool }));
-    for (const it of res.pool) {
-      const row = await item(it.uid);
-      assert.deepEqual([row.state, row.matchId], ["lost_pool", null]);
-      const ev = (await events(it.uid)).find((x) => x.reason === "return")!;
-      assert.equal(ev.refId, e1.entryId);
-    }
-    assert.equal(await taxAcc(), 0, "untaxed");
+    await applyExit(db, wExit(e1, 5, { extracted: own, unplaced: [{ uid: x, def: "rifle", qty: 1, rarity: 1, dur: 90 }] }));
+    assert.deepEqual([(await item(x)).state, (await item(x)).matchId], ["in_raid", s.matchId], "not returned to a pool");
     assert.equal((await item(p.rifle)).lockRaids, 2, "5 min on the map: the lock is not burned");
 
     const lock2 = await lockLoadout(db, p.userId, [{ key: "w1", itemId: p.rifle, def: "rifle", qty: 1 }]);
@@ -1195,29 +1143,27 @@ describe("WORLD v6 exit settlement (T20)", () => {
     await enterOk(e2);
     await applyExit(db, wExit(e2, WORLD.MIN_EXPOSURE_MS / 60_000, { extracted: [own[0]!] }));
     assert.equal((await item(p.rifle)).lockRaids, 1, "≥ 8 min: one raid of the lock is done");
+    const end = await applyEnd(db, endReport(s.matchId, { cycleId: W_CYCLE, entries: [e1.entryId, e2.entryId] }));
+    assert.equal(end.swept, 1);
+    assert.equal(await destroyedReason(x), "sweep");
   });
 
-  test("bind rule by match_id: a pool unique re-released in the same match and extracted by a risk-free entry arrives bound", async () => {
-    const x = await makeItem(db, { def: "rifle", rarity: 1, dur: 90, state: "lost_pool" });
+  test("D21 (transition): a pre-v2 allocation in flight extracted by a risk-free entry of the same match arrives bound; by a staked entry tradable", async () => {
     const s = wShard();
     await openShard(db, s);
     const a = await lockedPlayer();
     const ea = wEntry(s.matchId, a.userId, a.loadoutId);
-    assert.deepEqual((await enterOk(ea)).pool.map((i) => i.uid), [x]);
-    await applyExit(db, wExit(ea, 2, { unplaced: [{ uid: x, def: "rifle", qty: 1, rarity: 1, dur: 90 }] }));
-    assert.equal((await item(x)).state, "lost_pool");
-    const c = await lockedPlayer();
-    const ec = wEntry(s.matchId, c.userId, c.loadoutId, { atMs: 300_000 });
-    assert.deepEqual((await enterOk(ec)).pool.map((i) => i.uid), [x], "re-released by another entry");
+    await enterOk(ea);
+    const x = await legacyAlloc(s.matchId, ea.entryId);
+    const y = await legacyAlloc(s.matchId, ea.entryId, "smg", 2, 80);
     const b = await makeUser(db);
     const eb = wEntry(s.matchId, b, "", { atMs: 400_000 });
     await enterOk(eb);
     await applyExit(db, wExit(eb, 20, { extracted: [{ uid: x, def: "rifle", qty: 1, rarity: 1, dur: 90 }] }));
     const row = await item(x);
     assert.deepEqual([row.state, row.ownerId, row.bound], ["in_stash", b, true]);
-    const allocs = (await events(x)).filter((ev) => ev.reason === "alloc");
-    assert.deepEqual(allocs.map((ev) => ev.refId).sort(), [ea.entryId, ec.entryId].sort());
-    assert.ok(allocs.every((ev) => ev.matchId === s.matchId));
+    await applyExit(db, wExit(ea, 20, { extracted: [...ownGear(a), { uid: y, def: "smg", qty: 1, rarity: 2, dur: 80 }] }));
+    assert.deepEqual([(await item(y)).ownerId, (await item(y)).bound], [a.userId, false]);
   });
 
   test("dog tags (D22): full price only for the killer, anyone else × NON_KILLER_MULT", async () => {
@@ -1336,14 +1282,13 @@ describe("WORLD v6 exit settlement (T20)", () => {
 });
 
 describe("WORLD v6 end settlement and voids (T21)", () => {
-  test("raids/end voids unlisted active entries first: gear back to the owner, allocations to the pool untaxed", async () => {
-    await bulkPool(30);
+  test("raids/end voids unlisted active entries first: gear back to the owner, a pre-v2 allocation of the entry destroyed", async () => {
     const s = wShard();
     await openShard(db, s);
     const a = await lockedPlayer();
     const ea = wEntry(s.matchId, a.userId, a.loadoutId);
-    const ra = await enterOk(ea);
-    assert.equal(ra.pool.length, 3);
+    await enterOk(ea);
+    const x = await legacyAlloc(s.matchId, ea.entryId);
     const b = await makeUser(db);
     const eb = wEntry(s.matchId, b);
     await enterOk(eb);
@@ -1355,11 +1300,9 @@ describe("WORLD v6 end settlement and voids (T21)", () => {
     const rifle = await item(a.rifle);
     assert.deepEqual([rifle.state, rifle.ownerId, rifle.matchId, rifle.loadoutId], ["in_stash", a.userId, null, null]);
     assert.equal((await events(a.rifle)).find((x) => x.reason === "void")!.refId, ea.entryId);
-    for (const it of ra.pool) {
-      assert.equal((await item(it.uid)).state, "lost_pool");
-      assert.equal((await events(it.uid)).find((x) => x.reason === "return")!.refId, ea.entryId);
-    }
-    assert.equal(await taxAcc(), 0);
+    assert.equal((await item(x)).state, "destroyed");
+    assert.equal((await events(x)).find((ev) => ev.toState === "destroyed")!.refId, ea.entryId);
+    assert.equal(await destroyedReason(x), "void");
     assert.equal(await stack(a.userId, "ammo_light"), 100, "fungibles refunded");
     assert.equal((await db.select().from(loadouts).where(eq(loadouts.id, a.loadoutId)))[0]!.status, "voided");
     const ents = await db.select().from(raidEntries).where(eq(raidEntries.matchId, s.matchId));
@@ -1368,52 +1311,45 @@ describe("WORLD v6 end settlement and voids (T21)", () => {
     assert.ok((await lockLoadout(db, a.userId, [{ key: "w1", itemId: a.rifle, def: "rifle", qty: 1 }])).ok);
   });
 
-  test("allocations left on the map / swept re-enter untaxed; A6 expiry: player uniques → treasury, NPC-corpse pool items → pool", async () => {
-    await bulkPool(30);
+  test("loot v2 end (HW §10.12): A6 expiry, items left on the map and a pre-v2 expiredToPool are destroyed (expire); unreported rows swept (sweep); durability never rises", async () => {
     const s = wShard();
     await openShard(db, s);
     const a = await lockedPlayer();
     const ea = wEntry(s.matchId, a.userId, a.loadoutId);
-    const ra = await enterOk(ea);
-    const [x1, x2, x3] = ra.pool as [SettledItem, SettledItem, SettledItem];
-    await applyExit(db, wExit(ea, 10, { extracted: [
-      { uid: a.rifle, def: "rifle", qty: 1, rarity: 1, dur: 100 },
-      { uid: a.armor, def: "armor_2", qty: 1, rarity: 1, dur: ARMOR[2].durability * 0.5 },
-      { uid: a.bp, def: "backpack_1", qty: 1, rarity: 0, dur: 100 },
-    ] }));
+    await enterOk(ea);
+    const [x1, x2, x3] = [await legacyAlloc(s.matchId, ea.entryId), await legacyAlloc(s.matchId, ea.entryId), await legacyAlloc(s.matchId, ea.entryId)];
+    await applyExit(db, wExit(ea, 10, { extracted: ownGear(a) }));
     // B dies with a rifle that does not break; his corpse expires on the map.
     const b = await makeUser(db);
     const bRifle = await makeItem(db, { def: "rifle", rarity: 2, dur: 70, ownerId: b });
     const lb = await lockLoadout(db, b, [{ key: "w1", itemId: bRifle, def: "rifle", qty: 1 }]);
-    // targets 0: B's own entry releases nothing, so A's three allocations are the only pool items here.
-    const eb = wEntry(s.matchId, b, lb.ok ? lb.loadoutId : "", { atMs: 120_000, targets: 0 });
+    const eb = wEntry(s.matchId, b, lb.ok ? lb.loadoutId : "", { atMs: 120_000 });
     await enterOk(eb);
     await applyExit(db, wExit(eb, 3, { exit: "dead" }));
+    const leg = (uid: string): SettledItem => ({ uid, def: "rifle", qty: 1, rarity: 1, dur: 90 });
     const r = await applyEnd(
       db,
       endReport(s.matchId, {
         cycleId: W_CYCLE,
         entries: [ea.entryId, eb.entryId],
-        leftOnMap: [x1],
-        expiredToPool: [x2],
+        leftOnMap: [leg(x1)],
+        expiredToPool: [leg(x2)],
         expired: [
-          { uid: bRifle, def: "rifle", qty: 1, rarity: 2, dur: 70 },
+          { uid: bRifle, def: "rifle", qty: 1, rarity: 2, dur: 95 },
           { uid: "", def: "ammo_light", qty: 30, rarity: 0, dur: 0 },
         ],
       }),
     );
     assert.equal(r.status, "applied");
-    assert.equal(r.treasury, 1);
     assert.equal(r.swept, 1, "x3 was never reported");
-    assert.deepEqual([(await item(x1.uid)).state, (await events(x1.uid)).at(-1)!.reason], ["lost_pool", "left"]);
-    assert.deepEqual([(await item(x2.uid)).state, (await events(x2.uid)).at(-1)!.reason], ["lost_pool", "expire"]);
-    assert.deepEqual([(await item(x3.uid)).state, (await events(x3.uid)).at(-1)!.reason], ["lost_pool", "sweep"]);
+    assert.equal(r.destroyed, 4);
+    assert.deepEqual([await destroyedReason(x1), await destroyedReason(x2), await destroyedReason(x3)], ["expire", "expire", "sweep"]);
     const br = await item(bRifle);
-    assert.deepEqual([br.state, br.ownerId, br.durability, br.matchId], ["treasury", null, 70, null]);
+    assert.deepEqual([br.state, br.ownerId, br.durability, br.matchId], ["destroyed", null, 70, null], "a report never raises durability");
     const bev = (await events(bRifle)).at(-1)!;
-    assert.deepEqual([bev.reason, bev.refId, bev.toState], ["expire", s.matchId, "treasury"]);
-    assert.equal(await taxAcc(), 0, "no tax on allocations, none on expiry");
-    assert.equal(await poolCount(), 30 - 3 + 3);
+    assert.deepEqual([bev.reason, bev.refId, bev.toState], ["expire", s.matchId, "destroyed"]);
+    const left = await db.execute<{ n: number }>(sql`select count(*)::int as n from items where state in ('lost_pool', 'treasury', 'in_raid')`);
+    assert.equal(Number(left.rows[0]!.n), 0);
   });
 
   test("voids run from ends_at: nothing at minute 36 of a live map; the user's raid at ends_at + RAID_USER_VOID_GRACE_MS (free-kit entries too); the cron at + RAID_VOID_GRACE_MS", async () => {

@@ -14,7 +14,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
-import { worldCycleAt, type PlayerExitReport } from "@extract/shared";
+import { AUTOSELL, worldCycleAt, type PlayerExitReport } from "@extract/shared";
 import {
   adminAudit,
   creditLedger,
@@ -28,7 +28,7 @@ import {
   trades,
   users,
 } from "../../db/schema";
-import { PARAM, getNumberParam } from "../economy/params";
+import { PARAM, getNumberParam, mintMultParam } from "../economy/params";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { adminNotFound, findAdmin, withAdmin } from "./guard";
 import { adminMetrics, buildKpis, type KpiInputs } from "./metrics";
@@ -145,8 +145,9 @@ describe("admin params", () => {
   test("defaults match lib/economy/params.ts; read-only rows carry notes", async () => {
     for (const s of EDITABLE_PARAMS) assert.equal(s.def, await getNumberParam(db, s.key), s.key);
     await db.insert(economyParams).values([
-      { key: PARAM.TAX_ACC, value: 0.5 },
-      { key: PARAM.POOL_MAX_PER_MATCH, value: 8 },
+      { key: "tax_acc", value: 0.5 },
+      { key: "pool_max_per_match", value: 8 },
+      { key: mintMultParam(2), value: 0.95 },
       { key: "gs_boot:alpha", value: { serverId: "alpha" } },
     ]);
     const dto = await readAdminParams(db);
@@ -154,9 +155,11 @@ describe("admin params", () => {
       dto.params.map((p) => [p.key, p.value, p.stored]),
       EDITABLE_PARAMS.map((s) => [s.key, s.def, false]),
     );
-    assert.deepEqual(dto.readOnly.map((r) => r.key).sort(), ["gs_boot:alpha", "pool_max_per_match", "pool_min_reserve", "tax_acc"]);
+    assert.deepEqual(dto.readOnly.map((r) => r.key).sort(), ["gs_boot:alpha", "mint_mult_t2", "pool_max_per_match", "tax_acc"]);
     assert.ok(dto.readOnly.every((r) => r.note.length > 0));
-    assert.match(dto.readOnly.find((r) => r.key === "pool_max_per_match")!.note, /World v6 не читается/);
+    assert.match(dto.readOnly.find((r) => r.key === "pool_max_per_match")!.note, /лутом v2/);
+    assert.match(dto.readOnly.find((r) => r.key === "mint_mult_t2")!.note, /economy_param_log/);
+    assert.equal(dto.readOnly.find((r) => r.key === "mint_mult_t2")!.value, 0.95);
     for (const s of EDITABLE_PARAMS) for (const q of s.quick) assert.ok(q.value >= s.min && q.value <= s.max, `${s.key} quick ${q.value}`);
   });
 
@@ -166,25 +169,27 @@ describe("admin params", () => {
     assert.equal(parseParamSetBody({ key: "autosell_mult", value: 1.1 }), null);
     assert.equal(parseParamSetBody({ key: "autosell_mult", value: Number.NaN, expected: 1 }), null);
     assert.equal(parseParamSetBody({ key: 5, value: 1, expected: 1 }), null);
-    assert.deepEqual(parseParamSetBody({ key: "pool_risk_k", value: 1.25, expected: 1, note: "  pool swells  " }), {
-      key: "pool_risk_k",
-      value: 1.25,
-      expected: 1,
-      note: "pool swells",
+    assert.deepEqual(parseParamSetBody({ key: "market_paused", value: 1, expected: 0, note: "  dupe hunt  " }), {
+      key: "market_paused",
+      value: 1,
+      expected: 0,
+      note: "dupe hunt",
     });
   });
 
   test("a change needs the right range and the value the admin saw, and leaves an audit row", async () => {
     const admin = await makeAdmin("vlad");
-    assert.deepEqual(await setAdminParam(db, admin, { key: PARAM.TAX_ACC, value: 0, expected: 0 }), {
-      ok: false,
-      error: "unknown_param",
-      message: "Этот параметр нельзя менять из админки.",
-    });
+    for (const key of ["tax_acc", "pool_risk_k", mintMultParam(2)]) {
+      assert.deepEqual(await setAdminParam(db, admin, { key, value: 1, expected: 1 }), {
+        ok: false,
+        error: "unknown_param",
+        message: "Этот параметр нельзя менять из админки.",
+      }, key);
+    }
     const high = await setAdminParam(db, admin, { key: PARAM.AUTOSELL_MULT, value: 1.5, expected: 1 });
     assert.equal(high.ok, false);
     assert.equal(!high.ok && high.error, "out_of_range");
-    const neg = await setAdminParam(db, admin, { key: PARAM.POOL_RISK_K, value: -0.1, expected: 1 });
+    const neg = await setAdminParam(db, admin, { key: PARAM.MARKET_PAUSED, value: 2, expected: 0 });
     assert.equal(!neg.ok && neg.error, "out_of_range");
     const stale = await setAdminParam(db, admin, { key: PARAM.AUTOSELL_MULT, value: 0.9, expected: 0.8 });
     assert.equal(!stale.ok && stale.error, "stale");
@@ -202,10 +207,10 @@ describe("admin params", () => {
       { admin: "vlad", action: "param_set", target: "autosell_mult", old: 1, new: 0.9123, note: "too many CR", at: at.getTime() },
     );
 
-    // stop the pool's entry release, then a second change against the new value
-    const stop = await setAdminParam(db, admin, { key: PARAM.POOL_RISK_K, value: 0, expected: 1 }, new Date("2026-10-04T11:00:00Z"));
+    // pause the P2P market, then a second change against the new value
+    const stop = await setAdminParam(db, admin, { key: PARAM.MARKET_PAUSED, value: 1, expected: 0 }, new Date("2026-10-04T11:00:00Z"));
     assert.ok(stop.ok);
-    assert.equal(await getNumberParam(db, PARAM.POOL_RISK_K), 0);
+    assert.equal(await getNumberParam(db, PARAM.MARKET_PAUSED), 1);
     const again = await setAdminParam(db, admin, { key: PARAM.AUTOSELL_MULT, value: 1, expected: 0.9123 }, new Date("2026-10-04T12:00:00Z"));
     assert.ok(again.ok);
     const audit = await listAudit(db);
@@ -213,7 +218,7 @@ describe("admin params", () => {
       audit.map((a) => [a.target, a.oldValue, a.newValue]),
       [
         ["autosell_mult", 0.9123, 1],
-        ["pool_risk_k", 1, 0],
+        ["market_paused", 0, 1],
         ["autosell_mult", 1, 0.9123],
       ],
       "newest first",
@@ -221,7 +226,7 @@ describe("admin params", () => {
     const rows = await db.select().from(adminAudit);
     assert.ok(rows.every((x) => x.adminId === admin.id && x.adminNickname === "vlad"));
     const dto = await readAdminParams(db);
-    assert.equal(dto.params.find((p) => p.key === PARAM.POOL_RISK_K)!.value, 0);
+    assert.equal(dto.params.find((p) => p.key === PARAM.MARKET_PAUSED)!.value, 1);
     assert.equal(dto.audit.length, 3);
   });
 });
@@ -440,7 +445,7 @@ describe("admin metrics", () => {
     assert.deepEqual([k.retention_d1!.value, k.retention_d1!.status], ["50%", "ok"], "B back the next day, C not; D registered yesterday");
     assert.deepEqual([k.mia_share!.value, k.mia_share!.status], ["13%", "alarm"]);
     assert.deepEqual([k.gear_share!.value, k.gear_share!.status], ["33%", "warn"], "2 of 6 registered entries");
-    assert.deepEqual([k.median_cr!.value, k.median_cr!.status], ["1 000", "warn"].map((s) => s.replace(" ", " ")));
+    assert.deepEqual([k.median_cr!.value, k.median_cr!.status], ["1 000", "ok"].map((s) => s.replace(" ", " ")), "inside AUTOSELL.BAL_LO–BAL_HI (loot v2: 800–2 500)");
     for (const id of ["invariants", "retention_d7", "retention_d30", "bug_response"]) {
       assert.deepEqual([k[id]!.value, k[id]!.status], [null, "none"], id);
     }
@@ -471,7 +476,7 @@ describe("buildKpis", () => {
     regExitCr: 4000,
     players: 10,
     tradable: 5,
-    medianCr: 700,
+    medianCr: 1_500,
     autosell: 1,
     prices: [{ n24: 3, m24: 1000, n7: 10, m7: 1000 }],
     exitsAll: 10,
@@ -517,7 +522,8 @@ describe("buildKpis", () => {
     assert.equal(status({ ...base, d1: { cohort: 10, back: 3 } }).retention_d1, "warn");
     assert.equal(status({ ...base, mia: 1 }).mia_share, "warn"); // 10%
     assert.equal(status({ ...base, gearEntries: 2 }).gear_share, "alarm");
-    assert.equal(status({ ...base, autosell: 0.4 }).median_cr, "alarm", "regulator at its floor");
+    assert.equal(status({ ...base, autosell: AUTOSELL.MIN }).median_cr, "alarm", "regulator at its floor");
+    assert.equal(status({ ...base, medianCr: AUTOSELL.BAL_LO - 1 }).median_cr, "warn");
     assert.equal(status({ ...base, autosell: 1 }).median_cr, "ok", "×1 is the normal ceiling, not an edge");
     assert.equal(status({ ...base, medianCr: 9000 }).median_cr, "warn");
   });

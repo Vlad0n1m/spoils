@@ -31,7 +31,7 @@ const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQ
 const NOW = new Date("2026-10-14T12:00:00Z");
 /** $1 = 250 000 SPOILS. */
 const PRICE = { usd: 0.000004, at: NOW.getTime() };
-const deps = { cfg: CFG, price: async () => PRICE, now: () => NOW };
+const deps = { cfg: CFG, price: async () => PRICE, now: () => NOW, samples: null };
 const PLAYER = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
 
 beforeEach(async () => {

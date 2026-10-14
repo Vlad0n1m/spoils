@@ -23,6 +23,7 @@
  * tests use extract_test, fixture transactions and fakes.
  */
 import { sql } from "drizzle-orm";
+import { SHOP_GUARD } from "@extract/shared";
 import { Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import type { Db, Tx } from "../inventory/db";
@@ -52,9 +53,13 @@ import {
 } from "./rules";
 import { buildPaymentTx } from "./tx";
 import { verifyPaymentTx, type VerifyCode } from "./verify";
+import { PRICE_GUARD, guardedPrice, priceGuardEnabled, recentSamples, type PriceSample } from "./price-guard";
 
-export const INTENT_TTL_MS = 15 * 60_000;
+/** Loot v2 (HW §10.14): an intent lives SHOP_GUARD.INTENT.TTL_MS (5 min; was 15). */
+export const INTENT_TTL_MS = PRICE_GUARD.TTL_MS;
 const CONFIRM_TIMEOUT_MS = 20_000;
+/** The guard's refusal (SHOP_GUARD.INTENT_PAUSED_LABEL). */
+const PRICE_GUARD_LABEL = SHOP_GUARD.INTENT_PAUSED_LABEL;
 const POLL_MS = 1_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -211,6 +216,8 @@ export interface CreateDeps {
   /** The token price (lib/idos/token-price.ts spoilsPrice.get in production). Needed for usdCents. */
   price?: () => Promise<TokenPrice | null>;
   now?: () => Date;
+  /** The price guard's samples (default: spoils_price_samples of the last 6 h); null = the guard is off. */
+  samples?: (() => Promise<readonly PriceSample[]>) | null;
 }
 
 /**
@@ -239,10 +246,19 @@ export async function createIntent(db: Db, input: CreateIntentInput, deps: Creat
     if (!Number.isInteger(input.usdCents) || input.usdCents! <= 0) throw new PayError("bad_request", "Bad USD price.");
     const p = await deps.price?.();
     if (!p) throw new PayError("no_price", "The SPOILS price is not available right now. Try again in a minute.");
-    const n = usdCentsToSpoils(input.usdCents!, p.usd);
+    // Loot v2 price guard (HW §10.14): min(spot, TWAP 30 min, TWAP 6 h); no new intent on a jump or
+    // without enough samples.
+    let usd = p.usd;
+    const samples = deps.samples === undefined ? (priceGuardEnabled() ? () => recentSamples(db, now) : null) : deps.samples;
+    if (samples) {
+      const g = guardedPrice(await samples(), p.usd, now.getTime());
+      if (!g.ok) throw new PayError("no_price", PRICE_GUARD_LABEL);
+      usd = g.usd;
+    }
+    const n = usdCentsToSpoils(input.usdCents!, usd);
     if (n === null) throw new PayError("no_price", "The SPOILS price is not usable right now.");
     whole = n;
-    priceUsd = p.usd;
+    priceUsd = usd;
   } else {
     if (!isWholeSpoils(input.spoils)) throw new PayError("bad_request", "The price must be a whole number of SPOILS.");
     whole = input.spoils;

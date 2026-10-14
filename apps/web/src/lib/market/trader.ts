@@ -1,9 +1,9 @@
 import { sql } from "drizzle-orm";
-import { CONSUMABLES_CR, boundOffer, boundTraderLevel, itemDef, type ConsumableId } from "@extract/shared";
-import { itemEvents, items } from "../../db/schema";
+import { CONSUMABLES_CR, cosmeticDef, repairQuote, type ConsumableId } from "@extract/shared";
+import { itemEvents } from "../../db/schema";
 import { credit } from "../economy/ledger";
 import type { Db } from "../inventory/db";
-import { addStack, isUuid } from "../inventory/transition";
+import { addStack, isUuid, lockItem } from "../inventory/transition";
 
 /** Packs per purchase: enough for a full backpack of ammo, small enough that a misclick is cheap. */
 export const MAX_PACKS = 20;
@@ -43,48 +43,72 @@ export async function buyConsumables(
   });
 }
 
-export type BoundBuyResult =
-  | { ok: true; applied: boolean; credits: number; itemId: string | null; def: string }
-  | { ok: false; code: "bad_item" | "trader_level" | "insufficient_credits" | "no_user" | "bad_request" };
+export type RepairCode = "bad_request" | "not_found" | "not_in_stash" | "worn" | "full" | "insufficient_credits" | "no_user";
+export type RepairResult =
+  | { ok: true; applied: boolean; credits: number; itemId: string; durability: number; maxDurability: number; bound: boolean; cr: number }
+  | { ok: false; code: RepairCode };
 
 /**
- * Bound gear for CR (BOUND_OFFERS, v5 review): debits the offer's CR and adds one BOUND unique
- * (origin "trader", full durability) to the stash in one transaction. Bound = never listable, never
- * enters the lost pool (destroyed instead), 0 risk units: a CR sink that can never become SOL value.
- * The offer's traderLevel must be unlocked by the player level (boundTraderLevel). `requestId` is
- * the idempotency key (credit ledger UNIQUE(user, "bound", ref)): a double click charges and
- * delivers once (the replay returns itemId null).
+ * Repair at the trader (loot v2, HW §10.12): restores a stash unique to its maximum for CR
+ * (repairQuote: ITEM_SINKS.REPAIR_CR_PER_POINT by kind and rarity / level), the maximum drops by
+ * REPAIR_MAX_DECAY of what was restored, and a tradable item becomes BOUND ("Repairing makes this item
+ * yours only"): the "buy worn → repair for CR → sell" arbitrage is closed. A Worn find (mint_class
+ * 'worn') is never repaired. `requestId` is the idempotency key (credit ledger UNIQUE(user, "repair",
+ * ref)): a double click charges and repairs once; the replay answers the item as it is.
  */
-export async function buyBound(db: Db, userId: string, def: string, requestId: string): Promise<BoundBuyResult> {
-  const offer = boundOffer(def);
-  const d = itemDef(def);
-  if (!offer || !d?.unique) return { ok: false, code: "bad_item" };
+export async function repairItem(db: Db, userId: string, itemId: string, requestId: string): Promise<RepairResult> {
+  if (!isUuid(requestId) || !isUuid(itemId)) return { ok: false, code: "bad_request" };
+  return db.transaction(async (tx) => {
+    const it = await lockItem(tx, itemId);
+    if (!it || it.ownerId !== userId) return { ok: false, code: "not_found" } as const;
+    const mc = await tx.execute<{ mint_class: string | null }>(sql`select mint_class from items where id = ${itemId}`);
+    const ref = `repair:${requestId}`;
+    const done = await tx.execute<{ n: number }>(sql`select count(*)::int as n from credit_ledger where user_id = ${userId} and reason = 'repair' and ref_id = ${ref}`);
+    if (Number(done.rows[0]?.n ?? 0) > 0) {
+      const bal = await tx.execute<{ credits: string }>(sql`select credits from users where id = ${userId}`);
+      return { ok: true, applied: false, credits: Number(bal.rows[0]?.credits ?? 0), itemId, durability: it.durability, maxDurability: it.maxDurability, bound: it.bound, cr: 0 } as const;
+    }
+    if (it.state !== "in_stash") return { ok: false, code: "not_in_stash" } as const;
+    if (mc.rows[0]?.mint_class === "worn") return { ok: false, code: "worn" } as const;
+    const q = repairQuote(it.defId, it.rarity, it.durability, it.maxDurability);
+    if (!q) return { ok: false, code: "full" } as const;
+    const c = await credit(tx, userId, -q.cr, "repair", ref);
+    if (!c.ok) return { ok: false, code: c.code } as const;
+    const max = Math.max(0, q.maxAfter);
+    await tx.execute(sql`
+      update items set durability = ${max}, max_durability = ${max}, bound = true, version = version + 1, updated_at = now()
+      where id = ${itemId}`);
+    await tx.insert(itemEvents).values({
+      itemId, fromState: "in_stash", toState: "in_stash", fromOwner: userId, toOwner: userId, reason: "repair", refId: ref, durability: max,
+    });
+    return { ok: true, applied: true, credits: c.balance, itemId, durability: max, maxDurability: max, bound: true, cr: q.cr } as const;
+  });
+}
+
+export type CosmeticBuyResult =
+  | { ok: true; applied: boolean; credits: number; id: string }
+  | { ok: false; code: "bad_item" | "owned" | "insufficient_credits" | "no_user" | "bad_request" };
+
+/**
+ * A CR cosmetic (loot v2, HW §10.11: the CR sink in place of the bound gear for CR; only categories
+ * the store does not sell — titles): debits its CR (crCosmetics price) and grants it through a
+ * pass_unlocks row (source 'cr'), once. `requestId` is the idempotency key (credit ledger UNIQUE(user,
+ * "cosmetic", ref)); one already owned is refused before anything is charged.
+ */
+export async function buyCrCosmetic(db: Db, userId: string, id: string, requestId: string): Promise<CosmeticBuyResult> {
+  const def = cosmeticDef(id);
+  if (!def || def.grant !== "cr" || !(typeof def.cr === "number" && def.cr > 0)) return { ok: false, code: "bad_item" };
   if (!isUuid(requestId)) return { ok: false, code: "bad_request" };
   return db.transaction(async (tx) => {
-    const u = await tx.execute<{ level: number }>(sql`select level from users where id = ${userId} for update`);
-    if (!u.rows[0]) return { ok: false, code: "no_user" } as const;
-    if (offer.traderLevel > boundTraderLevel(Number(u.rows[0].level))) return { ok: false, code: "trader_level" } as const;
-    const c = await credit(tx, userId, -offer.cr, "bound", `bound:${requestId}`);
+    const ref = `cosmetic:${requestId}`;
+    const replay = await tx.execute<{ n: number }>(sql`select count(*)::int as n from credit_ledger where user_id = ${userId} and reason = 'cosmetic' and ref_id = ${ref}`);
+    const owned = await tx.execute<{ n: number }>(sql`select count(*)::int as n from pass_unlocks where user_id = ${userId} and reward_id = ${def.id}`);
+    if (Number(owned.rows[0]?.n ?? 0) > 0 && Number(replay.rows[0]?.n ?? 0) === 0) return { ok: false, code: "owned" } as const;
+    const c = await credit(tx, userId, -def.cr!, "cosmetic", ref);
     if (!c.ok) return { ok: false, code: c.code } as const;
-    let itemId: string | null = null;
     if (c.applied) {
-      const [row] = await tx
-        .insert(items)
-        .values({
-          defId: def,
-          rarity: offer.rarity,
-          durability: 100,
-          maxDurability: 100,
-          state: "in_stash",
-          ownerId: userId,
-          origin: "trader",
-          lockRaids: 0,
-          bound: true,
-        })
-        .returning({ id: items.id });
-      itemId = row!.id;
-      await tx.insert(itemEvents).values({ itemId, toState: "in_stash", toOwner: userId, reason: "grant", refId: `bound:${requestId}` });
+      await tx.execute(sql`insert into pass_unlocks (user_id, reward_id, source, at) values (${userId}, ${def.id}, 'cr', now()) on conflict do nothing`);
     }
-    return { ok: true, applied: c.applied, credits: c.balance, itemId, def } as const;
+    return { ok: true, applied: c.applied, credits: c.balance, id: def.id } as const;
   });
 }

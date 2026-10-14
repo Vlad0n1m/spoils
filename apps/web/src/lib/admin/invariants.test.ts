@@ -1,5 +1,6 @@
 /**
- * B6 invariant check against the isolated `extract_test` database (see inventory/test-db.ts).
+ * B6 invariant check (and loot v2's mint_conservation / closed_states, WP-3) against the isolated test
+ * database (see inventory/test-db.ts).
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/admin/invariants.test.ts
  */
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -7,14 +8,13 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { STARTER_KIT, WORLD, mulberry32, type ShardOpenRequest } from "@extract/shared";
+import { BUDGET, WORLD, type EntryRequest, type ExitFind, type MatchEndReport, type ShardOpenRequest, type SettledItem } from "@extract/shared";
 import { invariantRuns, items, listings, moneyLedger, users } from "../../db/schema";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
-import { seedEconomy } from "../economy/seed";
-import { buyStarterKit } from "../inventory/starter";
 import { lockLoadout } from "../inventory/loadout";
+import { applyEnd, applyExit } from "../inventory/raids";
 import { enterRaid, openShard } from "../inventory/world";
-import { buyListing } from "../market/market";
+import { toRaidDur } from "../economy/value";
 import { alertInvariantFailures, checkInvariants, CHECKS, runInvariants, type InvariantRun } from "./invariants";
 
 const { db, pool } = openTestDb();
@@ -25,37 +25,12 @@ beforeEach(async () => {
   await db.execute(sql`truncate table invariant_runs`);
 });
 
-/** A top-up the way /api/wallet/dev-topup does it: balance and its money_ledger row together. */
-async function topUp(userId: string, minor: bigint) {
-  await db.transaction(async (tx) => {
-    await tx.update(users).set({ balanceCents: sql`${users.balanceCents} + ${minor}` }).where(eq(users.id, userId));
-    await tx.insert(moneyLedger).values({ account: userId, deltaMinor: minor, reason: "dev_topup", refId: randomUUID() });
-  });
-}
-
-/**
- * A small live-like world built only through the real services: seeded pool and treasury lots, a
- * player who bought a starter kit and a treasury lot and locked a pistol, and a free-kit player
- * admitted to a world shard with pool items released to him.
- */
-async function liveWorld() {
-  await seedEconomy(db, { poolItems: 40, listings: 4, rng: mulberry32(3) });
-  const a = await makeUser(db, "inv_a");
-  await topUp(a, BigInt(STARTER_KIT.PRICE_MINOR) * 4n);
-  const kit = await buyStarterKit(db, a, { lockRaids: 1, rng: mulberry32(5) });
-  assert.equal(kit.status, "bought");
-  const [lot] = await db.select().from(listings).where(eq(listings.status, "active")).orderBy(listings.priceMinor).limit(1);
-  await topUp(a, lot!.priceMinor);
-  const bought = await buyListing(db, a, lot!.id, { feeBps: 500 });
-  assert.ok(bought.ok, JSON.stringify(bought));
-  const [pistol] = await db.select().from(items).where(sql`${items.ownerId} = ${a} and ${items.defId} = 'pistol'`).limit(1);
-  const lock = await lockLoadout(db, a, [{ key: "w1", itemId: pistol!.id, def: "pistol", qty: 1 }]);
-  assert.ok(lock.ok, JSON.stringify(lock));
-
+let cycle = 640_200;
+async function shard(): Promise<string> {
   const startsAt = Date.now();
-  const shard: ShardOpenRequest = {
+  const req: ShardOpenRequest = {
     matchId: randomUUID(),
-    cycleId: 640_200,
+    cycleId: cycle++,
     shard: 0,
     roomId: "room1",
     mode: "live",
@@ -69,14 +44,64 @@ async function liveWorld() {
     serverId: "eu-1",
     instanceId: "inst-1",
   };
-  await openShard(db, shard);
-  // A enters with the locked pistol (risk: pool items are released to him); B on basic gear.
-  const entry = await enterRaid(db, { matchId: shard.matchId, entryId: randomUUID(), userId: a, loadoutId: lock.ok ? lock.loadoutId : "", atMs: 60_000, targets: 30, bossAlive: true });
-  assert.equal(entry.status, "accepted", entry.reason);
+  await openShard(db, req);
+  return req.matchId;
+}
+
+async function enter(matchId: string, userId: string, loadoutId = ""): Promise<EntryRequest> {
+  const e: EntryRequest = { matchId, entryId: randomUUID(), userId, loadoutId, atMs: 60_000, targets: 30, bossAlive: true };
+  const r = await enterRaid(db, e);
+  assert.equal(r.status, "accepted", r.reason);
+  return e;
+}
+
+/** Extracts `e` with these loot v2 finds (each found by the extractor in this entry). */
+async function extractFinds(e: EntryRequest, found: Array<SettledItem & { src?: ExitFind["src"]; cls?: ExitFind["cls"] }>) {
+  const r = await applyExit(db, {
+    matchId: e.matchId,
+    userId: e.userId,
+    entryId: e.entryId,
+    exit: "extract",
+    enteredAtMs: e.atMs,
+    atMs: e.atMs + 600_000,
+    kills: 0,
+    level: 1,
+    extracted: found.map(({ src: _s, cls: _c, ...it }) => it),
+    lost: [],
+    destroyed: [],
+    finds: found.map((f) => ({ uid: f.uid, src: f.src ?? "mint", cls: f.cls ?? "tradable", tier: 2, by: e.userId, entry: e.entryId, atMs: 120_000 })),
+    stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 0 },
+  });
+  assert.equal(r.status, "applied");
+}
+
+function endOf(matchId: string, over: Partial<MatchEndReport> = {}): MatchEndReport {
+  return { matchId, mapId: "steppe", matchSeed: 7, startedAt: Date.now() - 600_000, endedAt: Date.now(), participants: [], leftOnMap: [], minted: [], ...over };
+}
+
+/**
+ * A small live-like world built only through the real services (loot v2): player A extracted three
+ * finds (two budget mints and a Worn field armor), locked the pistol and is back on a running shard
+ * with it; player B is on the free kit.
+ */
+async function liveWorld() {
+  const a = await makeUser(db, "inv_a");
+  const first = await shard();
+  const e1 = await enter(first, a);
+  const pistol = randomUUID();
+  const rifle = randomUUID();
+  await extractFinds(e1, [
+    { uid: pistol, def: "pistol", qty: 1, rarity: 1, dur: 90 },
+    { uid: rifle, def: "rifle", qty: 1, rarity: 2, dur: 80 },
+    { uid: randomUUID(), def: "armor_1", qty: 1, rarity: 0, dur: toRaidDur("armor_1", 60), src: "field", cls: "worn" },
+  ]);
+  const lock = await lockLoadout(db, a, [{ key: "w1", itemId: pistol, def: "pistol", qty: 1 }]);
+  assert.ok(lock.ok, JSON.stringify(lock));
+  const matchId = await shard();
+  await enter(matchId, a, lock.ok ? lock.loadoutId : "");
   const b = await makeUser(db, "inv_b");
-  const free = await enterRaid(db, { matchId: shard.matchId, entryId: randomUUID(), userId: b, loadoutId: "", atMs: 90_000, targets: 30, bossAlive: true });
-  assert.equal(free.status, "accepted", free.reason);
-  return { a, b, pistol: pistol!.id, matchId: shard.matchId, entryPool: entry.pool ?? [] };
+  await enter(matchId, b);
+  return { a, b, pistol, rifle, matchId, firstMatch: first };
 }
 
 const byKey = (run: InvariantRun, key: string) => {
@@ -91,7 +116,9 @@ describe("invariant check (B6)", () => {
     assert.ok(empty.ok, JSON.stringify(empty.checks.filter((c) => c.status !== "ok")));
 
     const w = await liveWorld();
-    assert.ok(w.entryPool.length > 0, "the risk entry got pool items, so the pool check has rows");
+    const found = await db.execute<{ n: number }>(sql`select count(*)::int as n from item_events where reason in ('mint_found', 'field_found')`);
+    assert.equal(Number(found.rows[0]!.n), 3, "the finds have journal rows, so mint_conservation has rows");
+    assert.ok(w.rifle);
     let alerts = 0;
     const run = await runInvariants(db, "test", { alert: async () => void alerts++ });
     assert.ok(run.ok, JSON.stringify(run.checks.filter((c) => c.status !== "ok"), null, 1));
@@ -100,20 +127,23 @@ describe("invariant check (B6)", () => {
     const [row] = await db.select().from(invariantRuns).where(eq(invariantRuns.id, run.id));
     assert.ok(row && row.ok && row.trigger === "test" && row.failed === 0 && row.checks.length === CHECKS.length);
     assert.match(byKey(run, "state_counts").detail ?? "", /in_raid \d+\/\d+/);
+    assert.match(byKey(run, "mint_conservation").detail ?? "", /строк находок 2/);
   });
 
   test("injected dupes and mismatches are each found with the offending ids", async () => {
     const w = await liveWorld();
     const [stashItem] = await db.select().from(items).where(sql`${items.ownerId} = ${w.a} and ${items.state} = 'in_stash'`).limit(1);
-    const [poolItem] = await db.select().from(items).where(eq(items.state, "lost_pool")).limit(1);
+    const [found] = await db.select().from(items).where(eq(items.id, w.rifle));
 
     // A duplicated item: a copy of a stash item with no journal entry.
     const [dupe] = await db
       .insert(items)
       .values({ defId: stashItem!.defId, rarity: stashItem!.rarity, state: "in_stash", ownerId: w.a, origin: stashItem!.origin })
       .returning({ id: items.id });
-    // A pool item moved to a stash without its journal entry.
-    await db.update(items).set({ state: "in_stash", ownerId: w.b }).where(eq(items.id, poolItem!.id));
+    // A find moved to another stash without its journal entry.
+    await db.update(items).set({ ownerId: w.b }).where(eq(items.id, found!.id));
+    // A row back in the closed lost pool (loot v2 never writes it).
+    const [pooled] = await db.insert(items).values({ defId: "smg", state: "lost_pool", origin: "seed" }).returning({ id: items.id });
     // A stash item that also points at the running raid.
     await db.update(items).set({ matchId: w.matchId }).where(eq(items.id, stashItem!.id));
     // The locked pistol back in the stash while its loadout still lists it (stash and raid at once).
@@ -142,9 +172,11 @@ describe("invariant check (B6)", () => {
       assert.ok(c.sample.includes(id), `${key} sample ${JSON.stringify(c.sample)} lacks ${id}`);
     };
     has("item_journal", dupe!.id);
-    has("item_journal", poolItem!.id);
+    has("item_journal", found!.id);
     has("state_counts", "in_stash");
     has("state_counts", "lost_pool");
+    has("closed_states", pooled!.id);
+    has("closed_states", `lot:${stray!.id}`);
     has("item_placement", stashItem!.id);
     has("stash_vs_raid", w.pistol);
     has("credits_ledger", w.a);
@@ -162,6 +194,34 @@ describe("invariant check (B6)", () => {
     const [row] = await db.select().from(invariantRuns).where(eq(invariantRuns.id, run.id));
     assert.equal(row!.ok, false);
     assert.equal(row!.failed, run.checks.filter((c) => c.status !== "ok").length);
+  });
+
+  test("mint_conservation: a settled room's rows from budget finds never exceed its reported account; a room that minted with no account fails", async () => {
+    const a = await makeUser(db);
+    const finds = (n: number) => Array.from({ length: n }, () => ({ uid: randomUUID(), def: "smg", qty: 1, rarity: 1, dur: 90 }));
+    // Honest room: 2 finds, account minted 2 of a 2.4 budget (spent 2). A field find is outside the budget.
+    const ok = await shard();
+    await extractFinds(await enter(ok, a), [...finds(2), { uid: randomUUID(), def: "armor_1", qty: 1, rarity: 0, dur: 40, src: "field", cls: "worn" }]);
+    await applyEnd(db, endOf(ok, { mint: { budget: 2.4, spent: 2, minted: 2, legendary: 0 } }));
+    // A room whose rows exceed what it reported.
+    const over = await shard();
+    await extractFinds(await enter(over, a), finds(3));
+    await applyEnd(db, endOf(over, { mint: { budget: 2.4, spent: 2, minted: 2, legendary: 0 } }));
+    // A room that spent more slots than its budget.
+    const spent = await shard();
+    await extractFinds(await enter(spent, a), finds(1));
+    await applyEnd(db, endOf(spent, { mint: { budget: 1.5, spent: 3, minted: 3, legendary: 0 } }));
+    // A room that settled with finds but without an account (an old server's report or a bug).
+    const none = await shard();
+    await extractFinds(await enter(none, a), finds(1));
+    await applyEnd(db, endOf(none));
+    // A running room is not judged yet.
+    await extractFinds(await enter(await shard(), a), finds(1));
+    const c = byKey(await checkInvariants(db), "mint_conservation");
+    assert.equal(c.status, "fail");
+    assert.deepEqual(c.sample, [`match:${over}`, `match:${spent}`, `match:${none}`].sort());
+    assert.match(c.detail ?? "", /комнат 5, строк находок 8/);
+    assert.ok(BUDGET.HARD_CAP_PER_ROOM >= 3);
   });
 
   test("samples are bounded at 10 while the count is exact", async () => {

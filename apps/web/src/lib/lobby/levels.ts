@@ -1,19 +1,9 @@
 /**
  * Level presentation for the menu (WORLD v6 spec §6.2, §6.6; docs/RETENTION.md §3): badge colours,
  * what a new level unlocks and the rewards table. Pure; the numbers come from the shared economy
- * (MARKET, BOUND_OFFERS, boundTraderLevel, LEVEL_REWARDS, MARK_REWARDS, COSMETICS).
+ * (MARKET, LEVEL_REWARDS, MARK_REWARDS, COSMETICS). Loot v2 removed the bound-trader tiers.
  */
-import {
-  BOUND_OFFERS,
-  LEVEL_REWARDS,
-  MARK_REWARDS,
-  MARKET,
-  RARITY_NAMES,
-  boundTraderLevel,
-  cosmeticDef,
-  itemDef,
-  type CosmeticKind,
-} from "@extract/shared";
+import { LEVEL_REWARDS, MARK_REWARDS, MARKET, cosmeticDef, type CosmeticKind } from "@extract/shared";
 
 /** Level badge colour (spec §6.2): 1–4 grey, 5–9 lime, 10–14 blue, 15–19 violet, 20+ gold. */
 export function levelColor(level: number): string {
@@ -67,7 +57,7 @@ export function cosmeticItem(id: string): RewardItem | null {
 
 /**
  * Level that unlocks market selling, as the reward lines show it: MARKET.SELL_UNLOCK_LEVEL wherever a
- * build has the player market (every client: it runs on CR),
+ * build has the player market (every client: it runs on SPOILS),
  * null for a build without one, so no level promises "Market selling unlocked" there. A level passed
  * by the caller (the server's demo rule, from /api/stash) wins; `undefined` means "use this default".
  */
@@ -75,24 +65,10 @@ export function defaultSellUnlockLevel(market: boolean = true): number | null {
   return market ? MARKET.SELL_UNLOCK_LEVEL : null;
 }
 
-/** Feature unlocks of exactly `level`: market selling, a new bound-trader tier with offers, badge colour. */
+/** Feature unlocks of exactly `level`: market selling, badge colour (loot v2: no bound-trader tiers). */
 function featureUnlocks(l: number, sellUnlockLevel: number | null): string[] {
   const out: string[] = [];
   if (sellUnlockLevel !== null && l === sellUnlockLevel) out.push("Market selling unlocked");
-  if (l > 1) {
-    const tier = boundTraderLevel(l);
-    if (tier > boundTraderLevel(l - 1)) {
-      const offers = BOUND_OFFERS.filter((o) => o.traderLevel === tier);
-      if (offers.length > 0) {
-        const names = offers.map((o) => {
-          const r = o.rarity > 0 ? RARITY_NAMES[o.rarity] ?? "" : "";
-          const word = r ? `${r.charAt(0).toUpperCase()}${r.slice(1)} ` : "";
-          return `${word}${itemDef(o.def)?.name ?? o.def}`;
-        });
-        out.push(`Traders tier ${tier}: ${names.join(", ")}`);
-      }
-    }
-  }
   const band = BADGE_BAND[l];
   if (band) out.push(`Level badge turns ${band}`);
   return out;

@@ -1,25 +1,12 @@
 import { eq, sql } from "drizzle-orm";
-import { POOL } from "@extract/shared";
+import type { TileTier } from "@extract/shared";
 import { economyParams } from "../../db/schema";
 import type { Db, Tx } from "../inventory/db";
 
 /** Keys in economy_params. Numbers are stored as plain JSON numbers. */
 export const PARAM = {
-  /** Junk autosell multiplier, steered daily by nextAutosellMult (AUTOSELL.MIN..MAX, 0.4..1.0). */
+  /** Junk autosell multiplier, steered daily by nextAutosellMult (CR_FLOW.AUTOSELL band, AUTOSELL.MIN..MAX). */
   AUTOSELL_MULT: "autosell_mult",
-  /** Fractional CR accumulator of the 1% treasury tax (takeTreasuryTax). */
-  TAX_ACC: "tax_acc",
-  /** ISO timestamp of the last seed-economy run. */
-  SEEDED_AT: "seeded_at",
-  /**
-   * Pool release factor k: risk part = round(k × riskUnits) (v4 default POOL.RISK_K = 1.0, clamped
-   * 0..2). The lever if the pool swells (economy memo §13): 1.25. Never a free floor.
-   */
-  POOL_RISK_K: "pool_risk_k",
-  /** Per-entry release never takes the pool below this many items (POOL.MIN_RESERVE, design §25; clamped 0..1000). */
-  POOL_MIN_RESERVE: "pool_min_reserve",
-  /** Cap of pool items released into one match (v4 default POOL.MAX_PER_MATCH = 8, clamped 0..16). */
-  POOL_MAX_PER_MATCH: "pool_max_per_match",
   /** UTC day (YYYY-MM-DD) the daily regulator last ran (runEconomyDaily, once per day). */
   DAILY_RAN_ON: "daily_ran_on",
   /**
@@ -27,18 +14,23 @@ export const PARAM = {
    * answer 503 market_paused); cancelling a lot still works. 0 (default) = open.
    */
   MARKET_PAUSED: "market_paused",
-  /** Stop-crane (ALPHA_PLAN B7): 1 = the paid starter kit is not sold (design §19). */
-  KIT_SALE_PAUSED: "kit_sale_paused",
 } as const;
+
+/**
+ * Loot v2 (HW §10.15, migration 033): the regulator's mint_mult of a tier, moved only by economy-daily
+ * (regulatorStep, every step in economy_param_log); no manual edit (an emergency one is Vlad's, public).
+ */
+export function mintMultParam(tier: TileTier): string {
+  return `mint_mult_t${tier}`;
+}
 
 const DEFAULTS: Record<string, number> = {
   [PARAM.AUTOSELL_MULT]: 1,
-  [PARAM.TAX_ACC]: 0,
-  [PARAM.POOL_RISK_K]: POOL.RISK_K,
-  [PARAM.POOL_MAX_PER_MATCH]: POOL.MAX_PER_MATCH,
-  [PARAM.POOL_MIN_RESERVE]: POOL.MIN_RESERVE,
   [PARAM.MARKET_PAUSED]: 0,
-  [PARAM.KIT_SALE_PAUSED]: 0,
+  [mintMultParam(1)]: 1,
+  [mintMultParam(2)]: 1,
+  [mintMultParam(3)]: 1,
+  [mintMultParam(4)]: 1,
 };
 
 /** Reads a numeric param (no lock). Missing or malformed rows fall back to the default. */
@@ -50,7 +42,7 @@ export async function getNumberParam(db: Db | Tx, key: string): Promise<number> 
 
 /**
  * Reads a numeric param under a row lock, creating the row first so the lock always exists.
- * Used for accumulators (tax_acc) that concurrent settlements update read-modify-write.
+ * Used for values a writer updates read-modify-write (the daily regulator).
  */
 export async function lockNumberParam(tx: Tx, key: string): Promise<number> {
   await tx
@@ -64,7 +56,7 @@ export async function lockNumberParam(tx: Tx, key: string): Promise<number> {
   return typeof v === "number" && Number.isFinite(v) ? v : (DEFAULTS[key] ?? 0);
 }
 
-/** A 0/1 stop-crane param (PARAM.MARKET_PAUSED, PARAM.KIT_SALE_PAUSED) is on. */
+/** A 0/1 stop-crane param (PARAM.MARKET_PAUSED) is on. */
 export async function pausedParam(db: Db | Tx, key: string): Promise<boolean> {
   return (await getNumberParam(db, key)) >= 1;
 }

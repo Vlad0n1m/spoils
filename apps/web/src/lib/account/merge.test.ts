@@ -22,7 +22,10 @@ import {
   users,
 } from "../../db/schema";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
-import { checkInvariants } from "../admin/invariants";
+import { CHECKS, checkInvariants } from "../admin/invariants";
+
+/** Every invariant but closed_states: the fixture keeps a CR lot from before loot v2 (migration 033 closes them in prod). */
+const LIVE_CHECKS = CHECKS.filter((c) => c.key !== "closed_states");
 import { CODE_TTL_MS, consumeLinkCode, findLinkCode, issueLinkCode } from "./link";
 import { MergeRefused, executeMerge, previewMerge } from "./merge";
 import { isMergedAccount, noteMergedAccount, resetMergedCache, resolveAccount } from "./merged";
@@ -62,6 +65,7 @@ async function stashItem(ownerId: string, def = "pistol") {
   return id;
 }
 
+/** A CR lot from before loot v2 (a database migration 033 has not closed yet): merge still cancels it. */
 async function listedItem(ownerId: string) {
   const id = await stashItem(ownerId, "rifle");
   const [l] = await db
@@ -209,7 +213,7 @@ describe("merge", () => {
       insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint)
       values (${`2026-10-10:1:${b}`}, ${b}, 'TITLE/42', 1, 0, '2026-10-10', 'spoils_slot1', 'extract_twice', 100)`);
 
-    const pre = await checkInvariants(db);
+    const pre = await checkInvariants(db, LIVE_CHECKS);
     assert.ok(pre.ok, JSON.stringify(pre.checks.filter((x) => x.status !== "ok")));
 
     const r = await executeMerge(db, b, a);
@@ -264,7 +268,7 @@ describe("merge", () => {
     const ml = await db.select().from(moneyLedger).where(eq(moneyLedger.account, b));
     assert.equal(ml.length, 0);
 
-    const post = await checkInvariants(db);
+    const post = await checkInvariants(db, LIVE_CHECKS);
     assert.ok(post.ok, JSON.stringify(post.checks.filter((x) => x.status !== "ok")));
 
     // Sign-ins of the merged account land on the primary.

@@ -4,7 +4,7 @@ import { db } from "@/db/client";
 import { getEconomyStats } from "@/lib/lobby/economy-stats";
 import type { EconomyStatsDto } from "@/lib/lobby/api-types";
 import { fmtCr } from "@/lib/items-ui";
-import { formatPrice } from "@/lib/market/config";
+import { formatSpoils } from "@/lib/idos/shop-rules";
 import { BRAND } from "@/lib/brand";
 import { OnChainBlock } from "./on-chain";
 
@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   alternates: { canonical: "/economy" },
   title: `Economy — ${BRAND.name}`,
-  description: `Live numbers of the ${BRAND.name} economy: credits in and out, items in circulation, the lost pool, treasury and market trades.`,
+  description: `Live numbers of the ${BRAND.name} economy: credits in and out, items in circulation and destroyed, and the player market.`,
 };
 
 /** Plain-language names of credit_ledger reasons. */
@@ -21,19 +21,19 @@ const REASON: Record<string, { label: string; note: string }> = {
   autosell: { label: "Junk sold at extraction", note: "faucet" },
   giveaway: { label: "Starter kits", note: "faucet" },
   consumables: { label: "Junker: ammo & meds", note: "sink" },
-  bound: { label: "Trader gear (bound)", note: "sink" },
-  listing_fee: { label: "Market listing fees", note: "sink" },
+  repair: { label: "Repairs", note: "sink" },
+  cosmetic: { label: "Titles", note: "sink" },
+  bound: { label: "Trader gear (retired)", note: "sink" },
+  listing_fee: { label: "Market listing fees (retired)", note: "sink" },
   guild_create: { label: "Guilds founded", note: "sink" },
   admin: { label: "Admin adjustments", note: "—" },
 };
 
 const STATE: Array<{ key: string; label: string; note: string }> = [
   { key: "in_stash", label: "In stashes", note: "owned, ready to equip or sell" },
-  { key: "listed", label: "Listed on the market", note: "player and treasury lots" },
-  { key: "in_raid", label: "In raids", note: "locked loadouts and pool loot on the map" },
-  { key: "lost_pool", label: "Lost pool", note: "broke on death or left behind; re-enters raids as loot" },
-  { key: "treasury", label: "Treasury", note: "1% tax on items entering the pool" },
-  { key: "destroyed", label: "Destroyed", note: "worn out or trader-bound" },
+  { key: "listed", label: "Listed on the market", note: "player lots" },
+  { key: "in_raid", label: "In raids", note: "locked loadouts on the map" },
+  { key: "destroyed", label: "Destroyed", note: "broke on death, worn out, left behind or lost on the wipe" },
 ];
 
 /**
@@ -55,12 +55,13 @@ export default async function EconomyPage() {
         <p className="text-xs lg:text-[0.8125rem] uppercase tracking-[0.25em] text-white/70">Open books</p>
         <h1 className="toon-text mt-2 text-4xl tracking-wide text-zooa-lime md:text-6xl">Economy</h1>
         <p className="font-body mt-4 max-w-[62ch] text-base leading-relaxed text-white/70">
-          Credits (CR) are earned by extracting with junk and spent at the junker and on listing fees; they never convert to
-          money. Gear lost in raids is not deleted: it goes to the lost pool and comes back as loot. Market trades between
-          players settle in {stats?.currency ?? "the market currency"} with a seller fee.
+          Credits (CR) are earned by extracting with junk and spent at the traders on ammo, meds, repairs and titles; they
+          never convert to money. Gear that breaks, wears out or is left behind is destroyed. Each map creates new gear only
+          from its loot budget, which grows with the gear raiders bring in. Market trades between players settle in{" "}
+          {stats?.currency ?? "SPOILS"} with a seller fee.
         </p>
 
-        <HowItWorks currency={stats?.currency ?? "SOL"} />
+        <HowItWorks currency={stats?.currency ?? "SPOILS"} />
 
         {!stats ? (
           <div className="toon-panel font-body mt-8 bg-[#161b28]/95 p-6 text-white/70">Economy data is unavailable right now.</div>
@@ -69,7 +70,7 @@ export default async function EconomyPage() {
             <section className="mt-8 grid grid-cols-2 gap-4 md:grid-cols-4" aria-label="Headline numbers">
               <Tile label="CR in circulation" value={fmtCr(stats.credits.circulating)} tone="text-amber-300" />
               <Tile label="Items in circulation" value={num(stats.items.circulating)} />
-              <Tile label="Lost pool" value={num(stats.items.poolSize)} tone="text-sky-300" />
+              <Tile label="Items destroyed" value={num(stats.items.destroyed)} tone="text-sky-300" />
               <Tile label="Trades (24 h)" value={num(stats.market.trades24h)} tone="text-zooa-lime" />
             </section>
 
@@ -116,8 +117,8 @@ export default async function EconomyPage() {
                   </tfoot>
                 </table>
                 <p className="font-body mt-3 text-xs lg:text-[0.8125rem] text-white/70">
-                  Every account also starts with 1 000 CR. Junk payout multiplier today: ×{stats.autosellMult.toFixed(2)} (steered
-                  daily to keep the median balance between 2k and 8k CR).
+                  Junk payout multiplier today: ×{stats.autosellMult.toFixed(2)} (steered daily by the veterans&apos; median
+                  balance).
                 </p>
               </Panel>
 
@@ -146,11 +147,11 @@ export default async function EconomyPage() {
                   <dd className="text-right tabular-nums">{num(stats.market.trades24h)}</dd>
                   <dd className="text-right tabular-nums">{num(stats.market.tradesAll)}</dd>
                   <dt className="text-white/70">Volume</dt>
-                  <dd className="text-right tabular-nums">{formatPrice(stats.market.volume24h)}</dd>
-                  <dd className="text-right tabular-nums">{formatPrice(stats.market.volumeAll)}</dd>
+                  <dd className="text-right tabular-nums">{spoils(stats.market.volume24h)}</dd>
+                  <dd className="text-right tabular-nums">{spoils(stats.market.volumeAll)}</dd>
                   <dt className="text-white/70">Fees collected</dt>
-                  <dd className="text-right tabular-nums">{formatPrice(stats.market.fees24h)}</dd>
-                  <dd className="text-right tabular-nums">{formatPrice(stats.market.feesAll)}</dd>
+                  <dd className="text-right tabular-nums">{spoils(stats.market.fees24h)}</dd>
+                  <dd className="text-right tabular-nums">{spoils(stats.market.feesAll)}</dd>
                   <dt className="text-white/70">Open lots</dt>
                   <dd className="col-span-2 text-right tabular-nums">{num(stats.market.activeListings)}</dd>
                 </dl>
@@ -211,19 +212,19 @@ export default async function EconomyPage() {
   );
 }
 
-/** The three economy rules and where each currency and item comes from and goes (static, mirrors docs §2 / §21). */
+/** The three economy rules and where each currency and item comes from and goes (static; loot v2, docs/HEX_WORLD.md §10). */
 const RULES: Array<{ title: string; body: string }> = [
   {
     title: "No real-money payouts in the alpha",
-    body: "Money moves only from player to player (market) and from player to the treasury (fees, treasury sales). There is no payout path from the treasury; daily tasks pay $SPOILS through the iDos reward pool.",
+    body: "Money moves only between players (market) and into the season fund. There is no payout path from the game; daily tasks pay $SPOILS through the iDos reward pool.",
   },
   {
-    title: "Raids never mint valuables",
-    body: "New gear enters only through starter kits and treasury sales. Every valuable item in a crate was lost by a player first.",
+    title: "Risk pays for the loot",
+    body: "Each map has one loot budget. It grows only when raiders arrive with gear at stake, so a map of raiders in basic gear finds junk and worn gear only.",
   },
   {
-    title: "Risk drives reward",
-    body: "The lost pool releases gear onto the map only up to what the raiders themselves brought in. A map of raiders in basic gear finds junk only.",
+    title: "Worn gear stays yours",
+    body: "Gear first picked up without a stake comes out Worn: bound to the account, never sold. Repairing a tradable item binds it too.",
   },
 ];
 
@@ -232,25 +233,30 @@ function flows(currency: string): Array<{ name: string; tone: string; ins: strin
     {
       name: currency,
       tone: "text-zooa-lime",
-      ins: ["Selling gear to other players (minus the 5% fee)"],
-      outs: ["Buying gear from players", "Treasury lots and starter kits"],
-      note: "Players can earn only what other players pay. The treasury only receives.",
+      ins: ["Selling gear to other players (minus the fee)"],
+      outs: ["Buying gear from players", "The store, the season pass, guilds"],
+      note: "Players can earn only what other players pay.",
     },
     {
       name: "CR",
       tone: "text-amber-300",
       ins: ["Junk sold at extraction", "Dog tags", "Starting balance"],
-      outs: ["Ammo and meds", "Trader gear (bound)", "Market listing fees"],
+      outs: ["Ammo and meds", "Repairs", "Titles"],
       note: "Credits never convert to money in either direction and cannot be transferred.",
     },
     {
       name: "Gear",
       tone: "text-sky-300",
-      ins: ["Starter kits", "Treasury sales", "The lost pool (recycled, never new)"],
-      outs: ["Breaks on death and wears out", "1% of everything lost goes to the treasury"],
-      note: "Trader gear bought for CR is bound: playable, never sellable, destroyed when lost.",
+      ins: ["The map's loot budget", "The store"],
+      outs: ["Breaks on death", "Wears out", "Left behind or lost on the wipe"],
+      note: "A Worn find and a repaired item are bound: playable, never sellable.",
     },
   ];
+}
+
+/** Whole SPOILS for the market table. */
+function spoils(v: string): string {
+  return `${formatSpoils(Number(v) || 0)} SPOILS`;
 }
 
 function HowItWorks({ currency }: { currency: string }) {

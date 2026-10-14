@@ -1,6 +1,6 @@
 /**
- * Plumbing of the SPOILS shop routes (app/api/idos/shop, shop/buy, balance): who may call them and
- * the per-player rate limits. On while IDOS_TITLE_IDS is set (else 404, like
+ * Plumbing of the iDos SPOILS routes (balance, pay, solana-rpc, spoils/sync; the crate shop's own
+ * routes are gone with loot v2, WP-3): who may call them and the per-player rate limits. On while IDOS_TITLE_IDS is set (else 404, like
  * /api/idos/session and middleware.ts), signed-in players whose account carries an iDos identity
  * (users.idos_user_id): the shop pays from that iDos account's SPOILS balance, so an account
  * without one (never signed in through iDos, never linked) has nothing to pay with.
@@ -17,7 +17,7 @@ import { KeyedBucket } from "../auth-rate-limit";
 import { idosApiEnabled } from "../edition";
 import { caller, registeredOnly } from "../lobby/route-helpers";
 import { checkSameOriginRequest } from "../request-guard";
-import { parseIdosAccountKey } from "./shop";
+import { parseIdosAccountKey } from "./verify";
 import { IDOS_SHOP } from "./shop-rules";
 
 const NO_STORE = { "Cache-Control": "no-store" };

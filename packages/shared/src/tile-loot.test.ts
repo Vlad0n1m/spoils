@@ -6,6 +6,7 @@ import {
   BUDGET,
   CR_FLOW,
   ITEM_SINKS,
+  repairQuote,
   LOOT_SOURCES,
   MINT_TABLES,
   REGULATOR,
@@ -235,4 +236,20 @@ test("transition (WP-3 done): no Steppe constant differs from the book any more;
   // The unused v1 repair names already read the book (no second copy).
   assert.equal(REPAIR_CR_PER_POINT, ITEM_SINKS.REPAIR_CR_PER_POINT);
   assert.equal(REPAIR_MAX_DECAY, ITEM_SINKS.REPAIR_MAX_DECAY);
+});
+
+test("repair quote (HW §10.12): CR per restored point by weapon rarity / armor and backpack level; the maximum drops by REPAIR_MAX_DECAY", () => {
+  const w = ITEM_SINKS.REPAIR_CR_PER_POINT;
+  assert.deepEqual(repairQuote("rifle", 3, 25, 100), { restored: 75, cr: 75 * w.weapon[3]!, maxAfter: 100 - 75 * ITEM_SINKS.REPAIR_MAX_DECAY });
+  assert.deepEqual(repairQuote("pistol", 0, 99.5, 100), { restored: 0.5, cr: Math.ceil(0.5 * w.weapon[0]!), maxAfter: 99.88 });
+  assert.equal(repairQuote("armor_2", 0, 40, 80)!.cr, Math.ceil(40 * w.armor[2]!), "armor by level, up to its current maximum");
+  assert.equal(repairQuote("armor_2", 0, 40, 80)!.maxAfter, 80 - 40 * ITEM_SINKS.REPAIR_MAX_DECAY);
+  assert.equal(repairQuote("backpack_3", 0, 0, 100)!.cr, 100 * w.backpack[3]!, "backpacks by level");
+  assert.equal(repairQuote("rifle", 1, 100, 100), null, "nothing to restore");
+  assert.equal(repairQuote("junk_gpu", 3, 0, 100), null, "not a unique");
+  assert.equal(repairQuote("rifle", 1, Number.NaN, 100)!.restored, 100, "a broken durability reads as 0");
+  // Repairing twice never climbs back: every repair lowers the ceiling.
+  const first = repairQuote("smg", 2, 20, 100)!;
+  const second = repairQuote("smg", 2, 20, first.maxAfter)!;
+  assert.ok(second.maxAfter < first.maxAfter && first.maxAfter < 100);
 });
