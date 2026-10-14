@@ -248,8 +248,8 @@ export function createFeedTickerSystem(): GameSystem {
 // ---------------------------------------------------------------- the view
 
 const LINE = "pointer-events-none truncate font-body font-bold leading-tight animate-panel-in motion-reduce:animate-none [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]";
-// Phone: one small translucent line, no frame (the parent stack is already scaled down on touch).
-const LINE_TOUCH = "max-w-[56vw] rounded-full bg-black/30 px-2 py-px text-[0.8125rem] [@media(max-height:480px)]:text-[0.75rem]";
+// Phone: one small translucent line, no frame (the parent stack is already scaled down on touch); portrait gives it more width.
+const LINE_TOUCH = "max-w-[80vw] land:max-w-[56vw] rounded-full bg-black/30 px-2 py-px text-[0.8125rem] [@media(max-height:480px)]:text-[0.75rem]";
 const LINE_PC = "max-w-[min(32rem,60vw)] rounded-lg bg-black/35 px-3 py-0.5 text-sm";
 
 /** The ticker under the wipe pill (hud.tsx mounts it in the top stack). */
