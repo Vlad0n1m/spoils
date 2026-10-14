@@ -14,6 +14,9 @@
 Мир из гексов (hex-world, WP-17): `spoils.gg` → upstream `spoils_web` (два web-контейнера :3000 и :3001),
 `game.spoils.gg/hN/` → хост N (`/h1/`…`/h4/` → :2571–2574, green `/h1b/`…`/h4b/` → :2581–2584; nginx срезает `/hN`),
 без пути и `game-idos.spoils.gg` — upstream `game_steppe` (`:2567`, Steppe-сервер только для отката первого окна; после
-переключения оболочки там 502, убрать в WP-19). Карту compose ↔ nginx проверяет `deploy/scripts/check-hosts.mjs`.
+переключения оболочки там 502, убрать в WP-19). Карту compose ↔ nginx проверяет `deploy/scripts/check-hosts.mjs`
+(в CI — `host-map.sh`, все профили compose). Живой путь проверен e2e: `deploy/scripts/nginx-colyseus.e2e.test.mjs` —
+`spoils.conf` в nginx по TLS, `joinById` и `reconnect` Colyseus 0.16 через `/h1`, `/h4b` и без пути; хост видит путь без
+`/hN`.
 
 Конфиги: `spoils.conf`, `spoils-idos-redirect.conf` (вместо `spoils-idos.conf`, тот — для отката), `catch-all.conf`. HTTPS через certbot (`/var/www/certbot`). Всё на одном VPS.
