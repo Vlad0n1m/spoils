@@ -49,6 +49,24 @@ export interface Solids {
   circles: ReadonlyArray<Circle & { f?: SolidMask }>;
 }
 
+/**
+ * A boundary primitive of the index: the playable zone of a hex tile (docs/HEX_WORLD.md §2.2, built
+ * by map/query.ts from map/hex/shape.ts). Everything outside it is solid for every mask: movement
+ * slides along it (clamp), bullets and rays stop on it (exit), grenades bounce off it (exit's normal).
+ * The Steppe has none — every query then behaves exactly as before.
+ */
+export interface CollisionBound {
+  /** Does a circle of radius r at (x, y) lie wholly inside? */
+  inside(x: number, y: number, r: number): boolean;
+  /** The nearest centre that keeps a circle of radius r inside ((x, y) itself when it already is). */
+  clamp(x: number, y: number, r: number): { x: number; y: number };
+  /**
+   * Where the segment (x0, y0) → (x1, y1) first leaves the zone: t ∈ [0, 1] (0 when it starts
+   * outside) and the unit normal of the boundary there, pointing back inside; null when it stays in.
+   */
+  exit(x0: number, y0: number, x1: number, y1: number): { t: number; nx: number; ny: number } | null;
+}
+
 /** Uniform grid over the solids so queries only touch nearby obstacles. */
 export interface CollisionIndex {
   cell: number;
@@ -66,6 +84,8 @@ export interface CollisionIndex {
   rectStamp: Uint32Array;
   circleStamp: Uint32Array;
   stamp: number;
+  /** Hex tiles: the edge of the playable hexagon (map/query.ts getCollisionIndex). */
+  bound?: CollisionBound;
 }
 
 export function buildCollisionIndex(
@@ -211,8 +231,17 @@ export function resolveCircle(
       },
       ignore,
     );
+    if (idx.bound && !idx.bound.inside(px, py, r)) {
+      const p = idx.bound.clamp(px, py, r);
+      px = p.x;
+      py = p.y;
+      moved = true;
+    }
     if (!moved) break;
   }
+  // A solid pushed the body out across the boundary on the last pass: the boundary wins (a body is
+  // never outside the playable zone, even wedged between a wall and the edge).
+  if (idx.bound && !idx.bound.inside(px, py, r)) return idx.bound.clamp(px, py, r);
   return { x: px, y: py };
 }
 
@@ -294,6 +323,7 @@ export function leaveVault(
 export function circleIsFree(
   idx: CollisionIndex, x: number, y: number, r: number, mask: SolidMask = SOLID.MOVE,
 ): boolean {
+  if (idx.bound && !idx.bound.inside(x, y, r)) return false;
   let free = true;
   forEachSolidNear(
     idx, x - r, y - r, x + r, y + r, mask,
@@ -350,6 +380,13 @@ export function segmentRectT(
   return tmin;
 }
 
+/** t where the segment leaves the index's boundary (CollisionBound.exit), Infinity without one or when it stays in. */
+function boundT(idx: CollisionIndex, x0: number, y0: number, x1: number, y1: number): number {
+  if (!idx.bound) return Infinity;
+  const e = idx.bound.exit(x0, y0, x1, y1);
+  return e ? e.t : Infinity;
+}
+
 /**
  * First solid hit along the segment (x0,y0)→(x1,y1): t in [0, 1], or Infinity when clear.
  * Default mask SHOT (bullets). Visits the segment's bounding box; for long rays prefer
@@ -362,7 +399,7 @@ export function raycastSolids(
 ): number {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  let best = Infinity;
+  let best = boundT(idx, x0, y0, x1, y1);
   forEachSolidNear(
     idx, x0, y0, x1, y1, mask,
     (rect) => {
@@ -402,7 +439,7 @@ export function raycastSolidsDDA(
   const tDY = dy !== 0 ? Math.abs(cell / dy) : Infinity;
   let tMX = dx !== 0 ? ((dx > 0 ? (cx + 1) * cell : cx * cell) - x0) / dx : Infinity;
   let tMY = dy !== 0 ? ((dy > 0 ? (cy + 1) * cell : cy * cell) - y0) / dy : Infinity;
-  let best = Infinity;
+  let best = boundT(idx, x0, y0, x1, y1);
   // Guard bounds the walk for degenerate input (NaN) — a 24k map is 96 cells wide at 256 px.
   for (let guard = 0; guard < 4096; guard++) {
     if (cx >= 0 && cy >= 0 && cx < idx.cols && cy < idx.rows) {

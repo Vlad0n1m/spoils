@@ -86,6 +86,9 @@ export const GROUND_LAYERS: readonly GroundLayer[] = [
   { kind: TERRAIN.SHALLOW, edge: TIGHT },
   { kind: TERRAIN.BRIDGE, edge: HARD },
   { kind: TERRAIN.WOOD, edge: HARD },
+  // Hex tiles' rim (HW §6.9): on top of everything with a soft edge; WP-9 replaces chunks wholly
+  // outside the hexagon by one rim fill.
+  { kind: TERRAIN.RIM, edge: SOFT },
 ];
 
 /** Sprite tile per kind (null = procedural, see makeTileImages). */
@@ -101,6 +104,8 @@ export const TILE_SPRITE: Record<Terrain, SpriteName | null> = {
   // Map v2 art (the procedural gravel stays the fallback when the file is missing).
   [TERRAIN.GRAVEL]: "gravel_tile",
   [TERRAIN.SHALLOW]: null,
+  // Hex tiles' rim outside the playable hexagon (HW §6.9: the client of WP-9 draws it as one rim fill).
+  [TERRAIN.RIM]: null,
 };
 
 /** World px per tile px. Dirt keeps v1's 0.75 so patches look the same as before. */
@@ -115,6 +120,7 @@ export const TILE_SCALE: Record<Terrain, number> = {
   [TERRAIN.BRIDGE]: 1,
   [TERRAIN.GRAVEL]: 1,
   [TERRAIN.SHALLOW]: 1,
+  [TERRAIN.RIM]: 1,
 };
 
 /** Flat colour per kind: minimap, full map, and the fallback when a sprite failed to load. */
@@ -129,6 +135,7 @@ export const TERRAIN_COLOR: Record<Terrain, number> = {
   [TERRAIN.BRIDGE]: 0x8a6034,
   [TERRAIN.GRAVEL]: 0x8b8478,
   [TERRAIN.SHALLOW]: 0x5aa0b8,
+  [TERRAIN.RIM]: 0x2a2724,
 };
 
 /** Bit set of the kinds painted after `kind` in GROUND_LAYERS. */

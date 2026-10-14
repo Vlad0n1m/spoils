@@ -11,9 +11,11 @@
 import { SOLID, type Circle, type Rect } from "../geometry.js";
 import type { Rng } from "../rng.js";
 import { ARCH, doorOrder, makeBuilding, type BuiltBuilding } from "./buildings.js";
+import { hexDepth } from "./hex/shape.js";
 import { Placement } from "./placement.js";
 import { ROAD_MASK, TerrainGrid } from "./terrain.js";
 import {
+  TERRAIN,
   TERRAIN_INDOOR,
   type AmbientEmitter,
   type BossSpot,
@@ -62,7 +64,16 @@ export class GenCtx {
   readonly ambient: AmbientEmitter[] = [];
   /** Marauder posts (placeNpcPosts; own rng stream, no reservations, not hashed). */
   readonly npcPosts: NpcPost[] = [];
+  /**
+   * Hex tiles: extra clearance every NPC post must pass (GATE.CLEAR.POSTS from gate centres and arrival
+   * points, HW §6.5); null on the Steppe.
+   */
+  postOk: ((x: number, y: number) => boolean) | null = null;
 
+  /**
+   * `hex`: the playable zone is the hexagon TILE.HEX (a hex tile, map/hex/tile.ts) — inBounds then also
+   * keeps every footprint inside it, `margin` px from its edge. The Steppe passes false.
+   */
   constructor(
     readonly seed: number,
     readonly width: number,
@@ -70,6 +81,7 @@ export class GenCtx {
     readonly block: number,
     readonly border: number,
     terrainCell: number,
+    readonly hex = false,
   ) {
     this.terrain = new TerrainGrid(width, height, terrainCell);
     this.taken = new Placement(Math.max(width, height));
@@ -99,7 +111,13 @@ export class GenCtx {
 
   inBounds(r: Rect, margin: number): boolean {
     const m = this.border + margin;
-    return r.x >= m && r.y >= m && r.x + r.w <= this.width - m && r.y + r.h <= this.height - m;
+    if (!(r.x >= m && r.y >= m && r.x + r.w <= this.width - m && r.y + r.h <= this.height - m)) return false;
+    // The hexagon is convex: a rect whose four corners are `margin` deep is wholly that deep.
+    if (this.hex) {
+      const x1 = r.x + r.w, y1 = r.y + r.h;
+      return hexDepth(r.x, r.y) >= margin && hexDepth(x1, r.y) >= margin && hexDepth(r.x, y1) >= margin && hexDepth(x1, y1) >= margin;
+    }
+    return true;
   }
 
   /** Reserve a footprint. Road bands go into `taken` only. */
@@ -240,3 +258,13 @@ export const ALL = SOLID.ALL;
 export const LOW = SOLID.MOVE | SOLID.SHOT;
 /** Wooden fence: blocks sight, bullets pass (wallbang). */
 export const FENCE = SOLID.MOVE | SOLID.SIGHT;
+
+/** Water → MOVE-only rects (shoot and see across; never walk). Roads/water → placement hash. */
+export function reserveTerrain(ctx: GenCtx): void {
+  const t = ctx.terrain;
+  for (const r of t.runs((i) => t.data[i] === TERRAIN.WATER)) {
+    ctx.rects.push({ ...r, f: SOLID.MOVE, k: "water" });
+    ctx.reserve(r);
+  }
+  for (const r of t.runs((i) => t.roadMask[i] !== ROAD_MASK.NONE)) ctx.reserve(r, true);
+}
