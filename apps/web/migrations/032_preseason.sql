@@ -12,9 +12,9 @@
 -- GS §1: points earned before the hex world launches are the preseason, season `s0` in the journal
 -- (SEASON.PRESEASON_ID; lib/season/config.ts SeasonInfo.pointsId while SPOILS_PRESEASON is on). The
 -- points already on record were all earned in the preseason, so they are re-tagged `s0` once —
--- season_points and season_guild_weeks; a verified daily ref `<season>:<day>:<user>` gets the `s0`
--- prefix too, so a member who got the bonus today before the release cannot get it again under the
--- new id. Passes and the prize pool keep their season (SPOILS_SEASON_ID): a preseason pass stays
+-- season_points and season_guild_weeks (week totals merged per guild and week); a verified daily ref
+-- `<season>:<day>:<user>` gets the `s0` prefix too, so a member who got the bonus today before the
+-- release cannot get it again under the new id. Passes and the prize pool keep their season (SPOILS_SEASON_ID): a preseason pass stays
 -- valid for Season 1. The re-tag runs only while no `s0` row exists and no raid entry carries a guild
 -- snapshot yet (the new code writes one on every guild member's entry), so a re-run after the release
 -- — or after the hex world launch, when Season 1 points exist — changes nothing.
@@ -40,11 +40,22 @@ begin
   if not exists (select 1 from season_points where season_id = 's0')
      and not exists (select 1 from season_guild_weeks where season_id = 's0')
      and not exists (select 1 from raid_entries where guild_id is not null) then
-    update season_points
-      set ref_id = 's0' || substr(ref_id, length(season_id) + 1)
-      where source = 'verified_daily' and left(ref_id, length(season_id) + 1) = season_id || ':';
+    -- One `s0:<day>:<user>` ref per day and member: should two season ids hold the same day's bonus
+    -- (a test season beside s1), the later rows keep their own ref (still unique).
+    with v as (
+      select id, 's0' || substr(ref_id, length(season_id) + 1) as ref,
+        row_number() over (partition by substr(ref_id, length(season_id) + 1) order by id) as n
+      from season_points
+      where source = 'verified_daily' and left(ref_id, length(season_id) + 1) = season_id || ':'
+    )
+    update season_points p set ref_id = v.ref from v where p.id = v.id and v.n = 1;
     update season_points set season_id = 's0';
-    update season_guild_weeks set season_id = 's0';
+    -- Week totals merged per guild and week: rows of two season ids for one guild-week would clash
+    -- on the primary key if re-tagged in place.
+    insert into season_guild_weeks (season_id, guild_id, week, points, bonus, updated_at)
+      select 's0', guild_id, week, sum(points)::int, sum(bonus)::int, max(updated_at)
+      from season_guild_weeks group by guild_id, week;
+    delete from season_guild_weeks where season_id <> 's0';
   end if;
 
   if fresh then

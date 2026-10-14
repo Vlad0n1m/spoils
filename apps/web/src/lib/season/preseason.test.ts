@@ -543,6 +543,29 @@ describe("GS §1: preseason points are season s0", () => {
     assert.equal(await entryGuild(e.entryId), g);
   });
 
+  test("migration 032: rows of two season ids for one guild-week and one member-day merge instead of clashing", async () => {
+    const a = await makeUser(db);
+    const g = await guild("TWO", [a]);
+    await db.execute(sql`alter table raid_entries drop column guild_id`);
+    const [day, week, other] = ["2026-10-13", "2026-10-12", "s9"];
+    await db.execute(sql`
+      insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at) values
+        (${SID}, ${g}::uuid, ${a}::uuid, 'verified_daily', ${`${SID}:${day}:${a}`}, 5, 5, ${week}, now()),
+        (${other}, ${g}::uuid, ${a}::uuid, 'verified_daily', ${`${other}:${day}:${a}`}, 5, 5, ${week}, now()),
+        (${other}, ${g}::uuid, ${a}::uuid, 'extract', ${randomUUID()}, 9, 9, ${week}, now())`);
+    await db.execute(sql`
+      insert into season_guild_weeks (season_id, guild_id, week, points, bonus) values
+        (${SID}, ${g}::uuid, ${week}, 0, 5), (${other}, ${g}::uuid, ${week}, 9, 5)`);
+    const file = readFileSync(new URL("../../../migrations/032_preseason.sql", import.meta.url), "utf8");
+    await pool.query(file);
+    await pool.query(file);
+    const pts = await db.execute<{ season_id: string; ref_id: string; source: string }>(sql`select season_id, ref_id, source from season_points order by id`);
+    assert.deepEqual(pts.rows.map((r) => r.season_id), [PRE, PRE, PRE]);
+    assert.deepEqual(pts.rows.filter((r) => r.source === "verified_daily").map((r) => r.ref_id), [`${PRE}:${day}:${a}`, `${other}:${day}:${a}`]);
+    const wk = await db.execute<{ season_id: string; points: number; bonus: number }>(sql`select season_id, points, bonus from season_guild_weeks`);
+    assert.deepEqual(wk.rows.map((r) => [r.season_id, Number(r.points), Number(r.bonus)]), [[PRE, 9, 10]]);
+  });
+
   test("the manual preseason sweep moves points the old web wrote under the season id into s0, merging week totals", async () => {
     const a = await makeUser(db);
     const g = await guild("SWP", [a]);
