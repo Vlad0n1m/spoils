@@ -162,13 +162,25 @@ describe("host map: compose ↔ nginx", () => {
       assert.deepEqual(ids, ["eu1-h1", "eu1-h1b", "eu1-h2", "eu1-h2b", "eu1-h3", "eu1-h3b", "eu1-h4", "eu1-h4b"]);
       // Game hosts are behind profiles: a plain `docker compose up` never touches them.
       for (const h of gameHosts(real)) assert.deepEqual(real.services[h.service].profiles, [h.colour]);
-      // Both web containers: the direct DSN for LISTEN and the replay volume.
+      // Both web containers: the direct DSN for LISTEN and the replay volume. Without
+      // REPLAY_DISK_BUDGET_GB (this empty .env) REPLAY_DIR is empty: chunks stay in the database, no
+      // disk without the emergency purge (WP-13). With the budget: below.
       for (const svc of ["web", "web2"]) {
         const env = real.services[svc].environment;
         assert.ok(env.DATABASE_DIRECT_URL, `${svc} DATABASE_DIRECT_URL`);
-        assert.equal(env.REPLAY_DIR, "/data/replays");
+        assert.equal(env.REPLAY_DIR, "", `${svc} REPLAY_DIR without a budget`);
+        assert.equal(env.REPLAY_DISK_BUDGET_GB, "", `${svc} REPLAY_DISK_BUDGET_GB passed explicitly`);
         assert.ok(real.services[svc].volumes.some((v) => v.target === "/data/replays"), `${svc} replay volume`);
       }
+      // Every game host of both colours: CRASH_DIR on the one shared `crash` volume (A-10 reports survive
+      // a recreated container); the Steppe image predates the crash reports.
+      for (const h of gameHosts(real)) {
+        const svc = real.services[h.service];
+        assert.equal(svc.environment.CRASH_DIR, "/data/crash", `${h.service} CRASH_DIR`);
+        assert.deepEqual(svc.volumes?.map((v) => `${v.type} ${v.source}:${v.target}`), ["volume crash:/data/crash"], `${h.service} crash volume`);
+      }
+      assert.ok(real.volumes.crash, "the crash volume is declared");
+      assert.equal(real.services["game-server"].environment.CRASH_DIR, undefined);
       assert.ok(real.services.web2.networks.app.aliases.includes("web"));
       assert.equal(real.services.migrate.environment.MIGRATE_MODE, "additive");
       // The Steppe server of the rollback: the old service name (its running container is not an
@@ -180,6 +192,32 @@ describe("host map: compose ↔ nginx", () => {
       assert.equal(steppe.environment.GAME_SERVER_ID, "world-1");
       assert.deepEqual(legacyHosts(real).map((l) => `${l.id} ${l.port}`), ["world-1 2567"]);
       for (const svc of ["web", "web2", "migrate"]) assert.match(real.services[svc].image, /^spoils-(web|migrate):current$/);
+    },
+  );
+  test(
+    "replays go to disk only with REPLAY_DISK_BUDGET_GB; REPLAY_VOLUME and CRASH_VOLUME take host paths",
+    { skip: composeSkip },
+    () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), "spoils-compose-"));
+      // .env as an operator writes it: the budget, a separate disk, and a stale REPLAY_DIR of WP-13's
+      // example (compose's own value wins over env_file).
+      writeFileSync(path.join(dir, ".env"), "REPLAY_DISK_BUDGET_GB=200\nREPLAY_VOLUME=/mnt/replays\nCRASH_VOLUME=/srv/spoils-crash\nREPLAY_DIR=/somewhere/else\n");
+      const r = spawnSync(
+        "docker",
+        ["compose", "--project-directory", dir, "-f", path.join(root, "docker-compose.yml"), "--profile", "blue", "config", "--format", "json"],
+        { encoding: "utf8" },
+      );
+      assert.equal(r.status, 0, r.stderr);
+      const m = JSON.parse(r.stdout);
+      for (const svc of ["web", "web2"]) {
+        const env = m.services[svc].environment;
+        assert.equal(env.REPLAY_DIR, "/data/replays", svc);
+        assert.equal(env.REPLAY_DISK_BUDGET_GB, "200", svc);
+        assert.deepEqual(m.services[svc].volumes.map((v) => `${v.type} ${v.source}:${v.target}`), ["bind /mnt/replays:/data/replays"], svc);
+      }
+      for (const svc of ["game-h1", "game-h4"]) {
+        assert.deepEqual(m.services[svc].volumes.map((v) => `${v.type} ${v.source}:${v.target}`), ["bind /srv/spoils-crash:/data/crash"], svc);
+      }
     },
   );
 });

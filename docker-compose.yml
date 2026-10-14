@@ -37,9 +37,13 @@ x-web: &web
   environment: &web-env
     DATABASE_URL: *db-url
     DATABASE_DIRECT_URL: *db-direct-url
-    # Replay chunks on disk, the index in the database (HW §13). Both web containers mount the same
-    # volume; REPLAY_VOLUME may be a host path of a separate disk (chown 1001:1001 it first).
-    REPLAY_DIR: /data/replays
+    # Replay chunks on disk, the index in the database (HW §13, WP-13). Both web containers mount the
+    # same volume; REPLAY_VOLUME may be a host path of a separate disk (chown 1001:1001 it first).
+    # Disk only with a budget: REPLAY_DIR is set ONLY when REPLAY_DISK_BUDGET_GB is (in .env). Without
+    # the budget the emergency purge of unpinned replays at 85 % never runs (WP-13), so the chunks stay
+    # in the database as before; web-preflight refuses REPLAY_DIR without a valid budget in production.
+    REPLAY_DIR: ${REPLAY_DISK_BUDGET_GB:+/data/replays}
+    REPLAY_DISK_BUDGET_GB: ${REPLAY_DISK_BUDGET_GB:-}
   volumes:
     - ${REPLAY_VOLUME:-replays}:/data/replays
   restart: unless-stopped
@@ -72,6 +76,13 @@ x-game-host: &game-host
   # A crash restarts only this host: the web voids its rooms (gear back to the stash) and it reopens
   # its tiles as reopen_empty (HW §5.5). The other hosts are not touched.
   stop_grace_period: 30s
+  # Crash reports (A-10, WP-13): a dying process writes its report to CRASH_DIR and the next boot posts
+  # it. One volume for every host of both colours, so a report survives the container being recreated
+  # (bluegreen.sh up/restart-host/release) and any host may post it: the report names the dead host's
+  # id and the web's flag is idempotent. /data/crash is created owned by `node` in the game image, so a
+  # new named volume starts writable; a host path (CRASH_VOLUME) must be chowned 1000:1000 first.
+  volumes:
+    - ${CRASH_VOLUME:-crash}:/data/crash
   healthcheck:
     test:
       [
@@ -97,6 +108,8 @@ x-game-env: &game-env
   LOOT_SHELL_BUILD: ${LOOT_SHELL_BUILD:-}
   REPLAY_RECORD: ${REPLAY_RECORD:-}
   BATTLE_PERF_LOG: ${BATTLE_PERF_LOG:-}
+  # Crash report directory (the `crash` volume of x-game-host); not from .env.
+  CRASH_DIR: /data/crash
   # `web` resolves to both web containers (web2 carries the alias): a restart of one of them does
   # not cut the host off the web.
   WEB_API_BASE_URL: http://web:3000
@@ -389,8 +402,11 @@ services:
 
 volumes:
   postgres_data:
-  # Replay chunks (HW §13). Budget alarm at 70 %, emergency cleanup of unpinned replays at 85 %.
+  # Replay chunks (HW §13), used once REPLAY_DISK_BUDGET_GB is set: alert at 70 % of the budget,
+  # emergency cleanup of unpinned replays at 85 % (WP-13).
   replays:
+  # Crash reports of the game hosts (A-10, WP-13), shared by every host.
+  crash:
 
 networks:
   db: {}
