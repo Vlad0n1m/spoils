@@ -13,6 +13,7 @@ import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { seasonLeaderboard } from "../season/points";
+import { dropGuildChat, mergeChat } from "../chat/membership";
 
 /**
  * Merging two accounts of one player (POST /api/account/link with confirm). The account with more
@@ -457,7 +458,7 @@ async function mergeGuild(tx: Tx, P: string, S: string, now: Date): Promise<void
     if (rest.rows.length === 0) {
       await tx.execute(sql`delete from guild_invites where guild_id = ${s.guild_id}::uuid`);
       await tx.execute(sql`delete from guild_requests where guild_id = ${s.guild_id}::uuid`);
-      await tx.execute(sql`delete from guild_chat where guild_id = ${s.guild_id}::uuid`);
+      await dropGuildChat(tx, String(s.guild_id));
       await tx.execute(sql`update guilds set disbanded_at = ${now} where id = ${s.guild_id}::uuid`);
     } else if (s.role === "leader") {
       const next = rest.rows.find((x) => x.role === "officer") ?? rest.rows[0]!;
@@ -484,7 +485,7 @@ async function mergeGuild(tx: Tx, P: string, S: string, now: Date): Promise<void
     on conflict (user_id) do update set until = greatest(guild_cooldowns.until, excluded.until)`);
   await tx.execute(sql`delete from guild_cooldowns where user_id = ${S}::uuid`);
   await tx.execute(sql`update guilds set created_by = ${P}::uuid where created_by = ${S}::uuid`);
-  await tx.execute(sql`update guild_chat set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await mergeChat(tx, P, S);
   await tx.execute(sql`delete from party_requests where from_id = ${S}::uuid`);
 }
 

@@ -16,6 +16,8 @@ import type { Db, Tx } from "../inventory/db";
 import type { GrantHandler } from "../spoils-pay/grants";
 import { currentSeason } from "../season/config";
 import { verifiedSql } from "../season/verified";
+import { guildUnreadSql } from "../chat/channels";
+import { dropGuildChat, postGuildSystem } from "../chat/membership";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q } from "../social/common";
 import { comparePresence, presenceOf } from "../social/rules";
@@ -138,19 +140,9 @@ async function nicknameOf(q: Q, userId: string): Promise<string> {
   return r.rows[0]?.nickname ?? "";
 }
 
-/** A system line in the guild chat ("X joined"); the history is trimmed to GUILD.CHAT_KEEP. */
+/** A system line in the guild chat ("X joined"): the guild's chat channel (WP-14, lib/chat; trimmed by the chat-retention cron). */
 export async function systemLine(tx: Tx, guildId: string, body: string, now: number): Promise<void> {
-  await tx.execute(sql`
-    insert into guild_chat (guild_id, user_id, nickname, kind, body, created_at)
-    values (${guildId}::uuid, null, '', 'system', ${body.slice(0, GUILD.CHAT_MAX_CHARS)}, ${new Date(now)})`);
-  await trimChat(tx, guildId);
-}
-
-/** Keeps the newest GUILD.CHAT_KEEP lines of a guild. */
-export async function trimChat(q: Q, guildId: string): Promise<void> {
-  await q.execute(sql`
-    delete from guild_chat where guild_id = ${guildId}::uuid and id < (
-      select min(id) from (select id from guild_chat where guild_id = ${guildId}::uuid order by id desc limit ${GUILD.CHAT_KEEP}) k)`);
+  await postGuildSystem(tx, guildId, body, now);
 }
 
 /**
@@ -161,7 +153,7 @@ async function addMember(tx: Tx, guildId: string, userId: string, role: GuildRol
   const r = await tx.execute(sql`
     insert into guild_members (user_id, guild_id, role, joined_at, chat_seen_id)
     values (${userId}::uuid, ${guildId}::uuid, ${role}, ${new Date(now)},
-            coalesce((select max(id) from guild_chat where guild_id = ${guildId}::uuid), 0))
+            coalesce((select max(id) from chat_messages where channel = 'guild:' || ${guildId}::text), 0))
     on conflict (user_id) do nothing
     returning user_id`);
   if (r.rows.length === 0) return false;
@@ -176,7 +168,7 @@ async function disbandGuild(tx: Tx, guildId: string, now: number): Promise<void>
   await tx.execute(sql`delete from guild_members where guild_id = ${guildId}::uuid`);
   await tx.execute(sql`delete from guild_invites where guild_id = ${guildId}::uuid`);
   await tx.execute(sql`delete from guild_requests where guild_id = ${guildId}::uuid`);
-  await tx.execute(sql`delete from guild_chat where guild_id = ${guildId}::uuid`);
+  await dropGuildChat(tx, guildId);
   await tx.execute(sql`update guilds set disbanded_at = ${new Date(now)} where id = ${guildId}::uuid`);
 }
 
@@ -287,8 +279,7 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
     });
     const g = await db.execute<{ description: string; created_at: Date | string; unread: number | null }>(sql`
       select g.description, g.created_at,
-        (select count(*)::int from guild_chat c join guild_members me on me.user_id = ${self}::uuid
-          where c.guild_id = g.id and c.id > me.chat_seen_id and c.kind = 'msg' and c.user_id is distinct from me.user_id) as unread
+        (select ${guildUnreadSql(sql`me`)} from guild_members me where me.user_id = ${self}::uuid) as unread
       from guilds g where g.id = ${m.guildId}::uuid`);
     const officer = isOfficer(m.role);
     const invited = officer
@@ -363,8 +354,7 @@ export async function guildDot(q: Q, me: string, now: number): Promise<GuildDotD
   const r = await q.execute<{ tag: string | null; role: GuildRole | null; requests: number; unread: number; invites: number }>(sql`
     select g.tag, m.role,
       (select count(*)::int from guild_requests r where r.guild_id = m.guild_id) as requests,
-      (select count(*)::int from guild_chat c where c.guild_id = m.guild_id and c.id > m.chat_seen_id and c.kind = 'msg'
-         and c.user_id is distinct from m.user_id) as unread,
+      ${guildUnreadSql(sql`m`)} as unread,
       (select count(*)::int from guild_invites i join guilds ig on ig.id = i.guild_id
          where i.to_id = ${me}::uuid and i.expires_at > ${new Date(now)} and ig.disbanded_at is null) as invites
     from (select ${me}::uuid as uid) x
