@@ -33,6 +33,7 @@ import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildBench } from "./build.mjs";
+import { deviceResults, hostLine, isWebContent, uniqueStamp } from "./run-util.mjs";
 import { startServer } from "./server.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -143,12 +144,18 @@ const DUTY_QUANTUM_US = Math.max(200, Number(arg("duty-quantum", "1000")));
  * @type {Set<import("node:child_process").ChildProcess>}
  */
 const children = new Set();
+const endChildren = () => {
+  for (const c of children) c.kill("SIGTERM");
+};
 for (const sig of /** @type {const} */ (["SIGINT", "SIGTERM", "SIGHUP"])) {
   process.on(sig, () => {
-    for (const c of children) c.kill("SIGTERM");
+    endChildren();
     process.exit(130);
   });
 }
+// Any other way out too — an uncaught error (a failed compile of a helper inside the WebKit host's stdout
+// handler) ends the process without a signal: the helpers must not outlive it.
+process.on("exit", endChildren);
 /**
  * @template {import("node:child_process").ChildProcess} C
  * @param {C} c
@@ -496,11 +503,7 @@ function webkitChain(origin, hops, kind = "full") {
  * @param {(ua: string) => boolean} ua
  */
 function resultWatcher(ua) {
-  const list = () =>
-    (existsSync(outDir) ? readdirSync(outDir) : [])
-      .filter((f) => f.startsWith("device-") && f.endsWith(".json"))
-      .map((f) => ({ f, d: JSON.parse(readFileSync(join(outDir, f), "utf8")) }))
-      .filter(({ d }) => ua(String(d.userAgent ?? "")));
+  const list = () => deviceResults(outDir).filter(({ d }) => ua(String(d.userAgent ?? "")));
   const seen = new Set(list().map((x) => x.f));
   /** @param {number} n @param {string} label @param {number} [minutes] */
   return async (n, label, minutes = 20) => {
@@ -589,17 +592,26 @@ async function webkitSuite(origin, rates, hops) {
         buf += d;
         let nl;
         while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
+          const h = hostLine(buf.slice(0, nl));
           buf = buf.slice(nl + 1);
-          if (line.startsWith("pid ")) webPid = Number(line.slice(4));
-          if (line.startsWith("gpupid ")) gpuPid = Number(line.slice(7));
-          if (line.startsWith("pid ") && rate > 1) {
-            const pid = Number(line.slice(4));
-            if (duty && duty.pids[0] === pid) continue;
-            const prev = duty;
-            duty = startDuty([pid], rate);
-            if (prev) slices.push(await prev.stop());
-          } else if (!line.startsWith("pid ") && !line.startsWith("gpupid ") && log.length < 60) log.push(line.slice(0, 300));
+          if (h.kind === "log") {
+            if (log.length < 60) log.push(h.text.slice(0, 300));
+            continue;
+          }
+          if (h.kind === "gpupid") {
+            gpuPid = h.pid;
+            continue;
+          }
+          // A pid is SIGSTOPped below: only a WebKit WebContent process, never whatever a line names.
+          if (!isWebContent(h.pid)) {
+            if (log.length < 60) log.push(`pid ${h.pid} is not a WebContent process: ignored`);
+            continue;
+          }
+          webPid = h.pid;
+          if (rate <= 1 || (duty && duty.pids[0] === h.pid)) continue;
+          const prev = duty;
+          duty = startDuty([h.pid], rate);
+          if (prev) slices.push(await prev.stop());
         }
       });
       const hostExit = new Promise((ok) => host.once("exit", ok));
@@ -640,7 +652,7 @@ if (arg("suite", "") === "safari" || arg("suite", "") === "webkit") {
     const rates = arg("rates", "1").split(",").map(Number);
     const r = kind === "safari" ? await safariSuite(origin, Number(arg("hops", "24"))) : await webkitSuite(origin, rates, Number(arg("hops", "24")));
     mkdirSync(outDir, { recursive: true });
-    const stamp = at.slice(0, 16).replace(/[:T]/g, "-");
+    const stamp = uniqueStamp(outDir, at.slice(0, 16).replace(/[:T]/g, "-"));
     const meta = { at, engine: kind === "safari" ? "Safari" : "WKWebView (webkit-host.swift)", macos: os.release(), cpu: os.cpus()[0]?.model, dutyQuantumUs: DUTY_QUANTUM_US, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
     writeFileSync(join(outDir, `${kind}-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     console.log(`results → ${outDir}`);
@@ -678,7 +690,8 @@ if (arg("suite", "") === "safari" || arg("suite", "") === "webkit") {
   const meta = { at: new Date().toISOString(), gpu, workerThrottled: DUTY || ECORES, throttle: DUTY ? { kind: "duty", quantumUs: DUTY_QUANTUM_US } : { kind: "cdp" }, ecores: ECORES, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
   console.log(`chrome ${meta.chrome} (playwright-core ${version}), gpu ${gpu}; load ${meta.loadavg.join(" ")}`);
   try {
-    const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}${ECORES ? "-ecores" : ""}${DUTY ? "-duty" : ""}`;
+    // Never the name of an earlier run's file: a second run in the same minute gets "-r2" (report.mjs orders it after the first).
+    const stamp = uniqueStamp(outDir, `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}${ECORES ? "-ecores" : ""}${DUTY ? "-duty" : ""}`);
     partial.file = join(outDir, `partial-${suite}-${stamp}.json`);
     if (suite === "tile" || suite === "all") {
       const r = await tileSuite(browser, origin, rates, Number(arg("rounds", "1")), Number(arg("tiles", "27")));

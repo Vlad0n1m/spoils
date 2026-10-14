@@ -8,6 +8,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { byRun } from "./run-util.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = resolve(process.argv[2] ?? join(here, "out"));
@@ -21,7 +22,7 @@ const dir = resolve(process.argv[2] ?? join(here, "out"));
  */
 function newest(prefix, infix = "", keep = () => true) {
   if (!existsSync(dir)) return null;
-  const names = readdirSync(dir).filter((n) => n.startsWith(prefix) && n.includes(infix) && n.endsWith(".json")).sort();
+  const names = readdirSync(dir).filter((n) => n.startsWith(prefix) && n.includes(infix) && n.endsWith(".json")).sort(byRun);
   for (let i = names.length - 1; i >= 0; i--) {
     const data = JSON.parse(readFileSync(join(dir, names[i]), "utf8"));
     if (keep(data, names[i])) return { file: names[i], data };
@@ -326,7 +327,7 @@ function devices() {
     .map((f) => ({ f, d: JSON.parse(readFileSync(join(dir, f), "utf8")) }));
   // Every collection (safari-*.json, webkit-*.json: one per run of the suite); the files one carries are listed once,
   // from it.
-  const all = (prefix) => readdirSync(dir).filter((n) => n.startsWith(prefix) && n.endsWith(".json")).sort().map((n) => ({ file: n, data: JSON.parse(readFileSync(join(dir, n), "utf8")) }));
+  const all = (prefix) => readdirSync(dir).filter((n) => n.startsWith(prefix) && n.endsWith(".json")).sort(byRun).map((n) => ({ file: n, data: JSON.parse(readFileSync(join(dir, n), "utf8")) }));
   const safs = all("safari-");
   const wks = all("webkit-");
   const inCollection = new Set([...safs.flatMap((c) => c.data.runs.map((r) => r.file)), ...wks.flatMap((c) => c.data.runs.flatMap((run) => run.results.map((r) => r.file)))]);

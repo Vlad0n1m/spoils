@@ -33,8 +33,13 @@ let height = Double(opt("height", "915")) ?? 915
 let seconds = Double(opt("seconds", "2400")) ?? 2400
 let probe = argv.contains("--probe")
 
+/// One stdout line. Page text (console messages, URLs, errors) must never start a line of its own: the runner
+/// reads `pid N` lines and SIGSTOPs that pid under --duty, so a console message with "\npid 123" in it
+/// would stop an arbitrary process. Line breaks are escaped.
 func say(_ s: String) {
-  print(s)
+  let line = s.replacingOccurrences(of: "\r", with: "\\r").replacingOccurrences(of: "\n", with: "\\n")
+    .replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+  print(line)
   fflush(stdout)
 }
 
