@@ -611,6 +611,15 @@ web 6 тестов `hex-bench.test.ts` (+1: наклон кадра по K), о�
 защищённый контекст: запасное копирование, Send) и в iframe с непрозрачным origin (страница переходит на воркер из
 Blob, Send доходит).
 
+Доработка 15.10 (после слияния `hex-world` с WP-11, WP-12, WP-14): shared 579 и game-server 459 — зелёные; web — 2 002
+теста одним прогоном на своей БД, 1 985 зелёных, а 17 (`season/season-v1.test.ts` — 16, `guild/cosmetics.test.ts` — 1)
+падают только в общем прогоне на CHECK-ограничениях `season_points` и проходят отдельно (63 из 63). Это порядок файлов на
+общей БД в коде WP-11/WP-12, WP-6 его не трогал. Web scripts 52 + 9 и тест сервера замеров
+`scripts/bench/server.test.mjs` (6) — зелёные; `pnpm typecheck` (вместе с `tsconfig.mjs.json` — JS стенда) и
+`typecheck:tests` — чистые. Новое в стенде: нарезка процесса (`--duty`), WKWebView (`--suite webkit`), рукопожатие
+воркера (`workerFactory`/`workerAnswers`; в непрозрачном фрейме проверено и в WebKit, и в Chromium — 40 хопов на
+Blob-воркере), сервер замеров отдельным модулем (битый `%`-escape больше не роняет `--serve`).
+
 ### WP-7. Комнаты тайлов, хосты, API мира (hex-world)
 **Цель.** HW §3–§5, §7.4, §8, §12.1, §12.5: `TileDirectory` вместо `WorldDirectory`; комната на (мир, тайл, цикл) с картой,
 хэшем и `siteKind`; сон, `reopen_empty`; free-list индексов NPC и паркованные индексы людей; бюджеты `NPC_TILE` (гарнизон
