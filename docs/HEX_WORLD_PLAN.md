@@ -572,7 +572,10 @@ Safari и iframe на своей странице для iPhone. На финал
 одному: `db-migrate.test.ts` пересоздаёт таблицы общей БД пакета) на своей БД `extract_test_wp_6_bench` — все зелёные; в
 web 6 тестов `hex-bench.test.ts` (+1: наклон кадра по K), он в CI не входит, свойство HB-2 держит shared.
 `pnpm typecheck` (вместе с `scripts/bench/tsconfig.json`) и `typecheck:tests` чистые. Прогон сюит crowd и order в
-headless Chromium — без ошибок; `POST /results` и экран кадров с K персонажами проверены вживую (скриншот).
+headless Chromium — без ошибок. Вживую проверены экран кадров с K персонажами (скриншот) и `/dev/hex-bench` в `next dev`
+(Crowd frames, Copy JSON). Выдача результатов с телефона проверена в двух случаях: на `http://<lan-ip>` (не
+защищённый контекст: запасное копирование, Send) и в iframe с непрозрачным origin (страница переходит на воркер из
+Blob, Send доходит).
 
 ### WP-7. Комнаты тайлов, хосты, API мира (hex-world)
 **Цель.** HW §3–§5, §7.4, §8, §12.1, §12.5: `TileDirectory` вместо `WorldDirectory`; комната на (мир, тайл, цикл) с картой,
