@@ -492,7 +492,8 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
 - Виден на доске и бейджем `Home` в выборе сервера. Влияет только на P-4/P-5 (P-9).
 - В коде (WP-7): `apps/web/src/lib/world/home-server.ts` — по умолчанию сервер первой сессии гильдии (`raids/enter`
   комнаты тайла), смена — `POST /api/guild/home-server`; `active_fill` — среднее за последние сутки по выборкам мира
-  (`world_fill_samples`), заморозка — с `rosterLockAt` сезона (HEX_WORLD_PLAN §5 п. 129).
+  (`world_fill_samples`), заморозка — с `rosterLockAt` сезона (HEX_WORLD_PLAN §5 п. 129). «Единственный сервер» —
+  единственный `open`: новый сервер в `starting` и уходящий в `draining` исключение не снимают (п. 162).
 
 ### 5.7 Слияние аккаунтов (`lib/account/merge.ts`)
 - С T−21 до выплаты запрещено для участников гильдий топ-10 (`SEASON_RULES.TOP_PLACES`) и для аккаунтов с открытыми флагами.
