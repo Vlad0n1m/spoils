@@ -773,7 +773,9 @@ describe("GS §1: preseason points are season s0", () => {
       await q.query("alter table raid_entries drop column guild_id");
       await q.query("drop index pvp_kills_victim_idx; drop index season_points_verified_day_idx");
       const other = randomUUID();
-      const body = file.replace(/^begin;$/m, "").replace(/^commit;$/m, "");
+      // Every transaction of the file runs inside this one (a `commit` left in would end it for real).
+      const body = file.replace(/^begin;$/gm, "").replace(/^commit;$/gm, "");
+      assert.doesNotMatch(body, /^\s*(begin|commit)\s*;/im);
       await q.query(body);
       // The two read paths of GS P-7 / P-8 get their indexes back, with the names the schema has.
       const idx = await q.query<{ indexname: string; indexdef: string }>(

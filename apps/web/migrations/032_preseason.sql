@@ -42,6 +42,13 @@ from guild_members m join guilds g on g.id = m.guild_id and g.disbanded_at is nu
 where e.status = 'active' and not e.guest and e.guild_id is null
   and m.user_id = e.user_id and m.joined_at <= e.created_at;
 
+commit;
+
+-- The indexes in a transaction of their own: the column above holds raid_entries exclusively (no
+-- entry, no exit) only for the column and its fill, not for the index builds.
+begin;
+set local lock_timeout = '2s';
+
 create index if not exists pvp_kills_victim_idx on pvp_kills (victim_id, at);
 create index if not exists season_points_verified_day_idx on season_points (season_id, guild_id, at)
   where source = 'verified_daily';
