@@ -51,7 +51,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { ServerError, matchMaker } from "@colyseus/core";
 import {
-  ALPHA_LOOT,
   PARTY,
   ROOMS,
   WORLD,
@@ -97,7 +96,7 @@ export interface WorldCreateOptions {
 /** What the directory needs of a shard's Match. */
 export type ShardMatch = Pick<
   Match,
-  "ended" | "clock" | "map" | "eventBossSpot" | "currentOf" | "entryById" | "humansOnMap" | "seatHolders" | "allRuntimes" | "poolTargetCount" | "bossAlive" | "addHuman"
+  "ended" | "clock" | "map" | "eventBossSpot" | "currentOf" | "entryById" | "humansOnMap" | "seatHolders" | "allRuntimes" | "mintTargetCount" | "bossAlive" | "addHuman" | "configureLoot"
 >;
 
 /** What the directory needs of a shard's room (BattleRoom implements it). */
@@ -168,16 +167,6 @@ export interface DirectoryDeps {
 /** ECONOMY_MODE=demo → demo shards (free kits, server-minted uniques); anything else live. */
 export function economyMode(): RaidMode {
   return process.env.ECONOMY_MODE === "demo" ? "demo" : "live";
-}
-
-/**
- * ALPHA LOOT layer (packages/shared alpha-loot.ts) on world shards, either economy mode: on unless
- * ALPHA_LOOT is 0 / false / off / no; unset = ALPHA_LOOT.ENABLED (true). Off = the v4 loot exactly.
- */
-export function alphaLootEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  const v = env.ALPHA_LOOT?.trim().toLowerCase();
-  if (!v) return ALPHA_LOOT.ENABLED;
-  return !["0", "false", "off", "no"].includes(v);
 }
 
 /** A room of cycle k still alive this long after its wipe is force-disposed. */
@@ -469,6 +458,8 @@ export class WorldDirectory {
       if (r === "rejected") return;
       if (r) {
         shard.registered = true;
+        // Loot v2: the regulator's mint_mult and the room's legendary token (sim/mint.ts).
+        shard.room.match.configureLoot({ mintMult: r.mintMult, legendaryToken: r.legendaryToken ?? null });
         return;
       }
       await this.sleepUntil(this.deps.now() + OPEN_RETRY_MS);
@@ -592,7 +583,8 @@ export class WorldDirectory {
       loadoutId: t.loadoutId,
       // The map clock (D7, 0 = the map's opening); the wall term covers a room that has not stepped yet.
       atMs: Math.max(0, Math.min(WORLD.MAP_MS, Math.max(m.clock, this.deps.now() - shard.wc.startAt))),
-      targets: m.poolTargetCount(),
+      // Loot v2: the web no longer releases anything; the count stays for an older web.
+      targets: m.mintTargetCount(),
       bossAlive: m.bossAlive(),
     };
     const res = await this.enter(req);
@@ -620,8 +612,6 @@ export class WorldDirectory {
         guest: res.guest,
         level: res.level,
         snapshot: res.snapshot,
-        pool: res.pool,
-        bossFill: res.bossFill,
         ...(t.partyId ? { partyId: t.partyId, ...(t.dropId ? { dropId: t.dropId } : {}) } : {}),
         // The ticket's first raid holds only if the web still finds it the user's first at admission
         // (two tickets taken before the first admission must not give two first raids).

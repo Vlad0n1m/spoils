@@ -312,6 +312,6 @@ test("hex tile: the garrison — expected NPCs on the posts within GARRISON_TOL 
     }
   }
   // Most zones get room for their POI minimum; the rest are corner zones whose ground is mostly within
-  // GATE.CLEAR.POSTS of two gates' arrival points (plan §5 item 82) — the outposts make up for them.
+  // GATE.CLEAR.POSTS of two gates' arrival points (plan §5 item 86) — the outposts make up for them.
   assert.ok(roomy / zones >= ZONES_WITH_ROOM, `${roomy} of ${zones} zones with room for their minimum`);
 });

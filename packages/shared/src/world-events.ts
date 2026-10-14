@@ -8,13 +8,12 @@
  *   ≥ 8:00, last landing ≥ 6 min before the wipe). Announced to everyone 60 s before landing with a
  *   400 px zone circle (the exact point is somewhere inside it); at landing the crate (a search
  *   target, Corpse id "sd<n>") lands with a flare / smoke column and a loud world sound. Contents:
- *   SUPPLY_DROP_LOOT (CR economy) plus, at most, ONE lost-pool unique placed by the normal pool
- *   placement (it is a pool target like a T3/T4 container while nobody has touched it): never
- *   minted — except the ALPHA LOOT layer (alpha-loot.ts, on by default), which adds a minted rare+
- *   weapon and an armor piece. Opening takes DROP.OPEN_MS and is interrupted by damage.
+ *   SUPPLY_DROP_LOOT (CR economy) plus the airdrop uniques of the room's tier (loot v2, HW §10.7:
+ *   LOOT_SOURCES.AIRDROPS, paid for by the room's tradable budget at landing; game server sim/mint.ts).
+ *   Opening takes DROP.OPEN_MS and is interrupted by damage.
  * - HOT ZONE: one POI every ~15 min is "hot" for 8 min (announced 60 s ahead). At its start the
  *   POI's EMPTIED containers (at most HOT.MAX_REFILL) refill from HOT_ZONE_LOOT (CR economy only,
- *   never a pool target), and container XP inside it pays × HOT.XP_MULT while it lasts.
+ *   never a mint target), and container XP inside it pays × HOT.XP_MULT while it lasts.
  * - COMBAT SIGNALS: gunfire / explosions within FIGHT.RADIUS reach the minimap as a quantized
  *   (sector, band) "fight nearby" marker computed from the fight's FIGHT.CELL cell centre (moving
  *   the shooter anywhere inside the cell gives the same payload); the full map shows the last
@@ -22,10 +21,11 @@
  * - LATE REFILL (late joiners): from minute LATE_REFILL.START_MS a seeded share of the map's
  *   EMPTIED, unguarded T0–T2 containers refill LATE_REFILL.COOLDOWN_MIN..MAX_MS after they were
  *   emptied, only while no living human is within LATE_REFILL.HUMAN_MIN_PX, at most once each per
- *   cycle, from LATE_REFILL_LOOT (cheap junk + consumables; never a pool target, never minted).
- * - BUDGET: the junk CR these events add to a cycle is capped (EVENT_BUDGET.JUNK_CR, shared by
- *   crates, hot-zone refills and late refills; late refills may take at most LATE_REFILL.JUNK_CR_MAX
- *   of it); past it the event tables roll consumables only.
+ *   cycle, from LATE_REFILL_LOOT (cheap junk + consumables; never a mint target, never minted).
+ * - BUDGET: the junk CR these events add to a cycle is capped (eventJunkBudgetCr(tier) =
+ *   CR_FLOW.EVENT_JUNK_CR of the room's tier, shared by crates, hot-zone refills and late refills;
+ *   late refills may take at most LATE_REFILL.JUNK_CR_MAX of it); past it the event tables roll
+ *   consumables only.
  */
 
 import { SOUND, type Band } from "./sound.js";
@@ -33,6 +33,8 @@ import { WORLD } from "./constants.js";
 import { HOT_ZONE_XP_MULT } from "./economy.js";
 import { itemDef } from "./item-defs.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
+import { CR_FLOW } from "./tile-loot.js";
+import type { TileTier } from "./world-rules.js";
 
 export const DROP = {
   COUNT_MIN: 2,
@@ -57,12 +59,8 @@ export const DROP = {
   SOUND_RANGE_MULT: 1.5,
   /** SoundKind.explosion variant of the landing thud (not counted as a fight). */
   SOUND_VARIANT: 1,
-  /** Fixed rolls of SUPPLY_DROP_LOOT (no empty rolls). */
+  /** Fixed rolls of SUPPLY_DROP_LOOT (no empty rolls; LOOT_SOURCES.AIRDROP_SUPPLY_ROLLS). */
   ROLLS: 4,
-  /** Pool placement weight of an untouched crate (poolContainerWeight of a T4 container is 25). */
-  POOL_WEIGHT: 50,
-  /** Pool uniques a crate may hold. */
-  POOL_MAX: 1,
   /**
    * Landing point: clearance from solids, and distance from extracts and map spawns. Map v3 keeps
    * 1200: every place a crate may land in stays ≥ 1700 px from every extract on the 20-block map.
@@ -113,10 +111,19 @@ export const FIGHT = {
   HEAT_MAX_CELLS: 24,
 } as const;
 
-/** Junk CR (item value × qty) events may add to one cycle; past it they roll consumables only. */
+/**
+ * Junk CR (item value × qty) events may add to one tile cycle, by the room's tier: the rules book's
+ * CR_FLOW.EVENT_JUNK_CR (loot v2; the Steppe takes its room tier, STEPPE_BUDGET.TIER). Past it the
+ * event tables roll consumables only.
+ */
 export const EVENT_BUDGET = {
-  JUNK_CR: 1_200,
+  JUNK_CR: CR_FLOW.EVENT_JUNK_CR,
 } as const;
+
+/** Event junk CR of one cycle of a room of `tier` (EVENT_BUDGET.JUNK_CR). */
+export function eventJunkBudgetCr(tier: TileTier): number {
+  return EVENT_BUDGET.JUNK_CR[tier];
+}
 
 /** WorldEvent.kind / .state (schema). */
 export const WEV_KIND = { DROP: 1, HOT: 2 } as const;
@@ -166,33 +173,35 @@ export const HOT_ZONE_LOOT: readonly EventLootEntry[] = [
 /**
  * Late refill (late joiners, GAME_DESIGN §7b): the map is stripped by minute ~15 and containers
  * never refill on their own, so a late entry found almost nothing. A seeded SHARE of the T0–MAX_TIER
- * containers outside every boss's guarded radius (POOL.GUARDED_RADIUS_PX) refills once per cycle,
+ * containers outside every boss's guarded radius (BUDGET.TARGET_BOSS_PX) refills once per cycle,
  * COOLDOWN_MIN..MAX_MS (seeded per container) after it was emptied, once the cycle clock is past
  * START_MS and before the last STOP_BEFORE_END_MS, and only while no living human is within
  * HUMAN_MIN_PX (nobody watches a box fill itself). Checked every SWEEP_MS, at most PER_SWEEP
  * containers per sweep and MAX_PER_CYCLE per cycle.
- * Economy: its junk comes out of the SAME per-cycle event budget (EVENT_BUDGET.JUNK_CR) and at most
+ * Economy: its junk comes out of the SAME per-cycle event budget (eventJunkBudgetCr) and at most
  * JUNK_CR_MAX of it, so the cycle's event junk cap does not move; past either cap it rolls
  * consumables only. EV ≈ 24 junk CR + ≈ 7 CR-eq consumables per roll (× ROLLS per container).
+ * Loot v2: START_MS, MAX_TIER, MAX_PER_CYCLE and JUNK_CR_MAX are the rules book's CR_FLOW.LATE_REFILL
+ * (from minute 15, T0–T2, ≤ 50 containers and ≤ 250 CR a tile cycle).
  */
 export const LATE_REFILL = {
-  START_MS: 15 * 60_000,
+  START_MS: CR_FLOW.LATE_REFILL.FROM_MS,
   STOP_BEFORE_END_MS: 5 * 60_000,
   COOLDOWN_MIN_MS: 10 * 60_000,
   COOLDOWN_MAX_MS: 12 * 60_000,
   /** Share of the eligible containers that ever refill (seeded per cycle and container). */
   SHARE: 0.5,
-  /** Highest container tier that refills (T3/T4 pool tiers never do). */
-  MAX_TIER: 2,
+  /** Highest container tier that refills (T3/T4 never do). */
+  MAX_TIER: CR_FLOW.LATE_REFILL.MAX_TIER,
   /** No living human this close to the container. */
   HUMAN_MIN_PX: 1_500,
   SWEEP_MS: 5_000,
   PER_SWEEP: 4,
-  MAX_PER_CYCLE: 80,
+  MAX_PER_CYCLE: CR_FLOW.LATE_REFILL.MAX_CONTAINERS,
   /** Rolls of LATE_REFILL_LOOT per refilled container (no empty rolls). */
   ROLLS: 2,
-  /** Most junk CR late refills may take out of EVENT_BUDGET.JUNK_CR in one cycle. */
-  JUNK_CR_MAX: 400,
+  /** Most junk CR late refills may take out of the cycle's event junk (eventJunkBudgetCr) in one cycle. */
+  JUNK_CR_MAX: CR_FLOW.LATE_REFILL.MAX_CR,
 } as const;
 
 /** Late refill: the cheapest junk (≤ 55 CR) and a few consumables, never mid junk. */

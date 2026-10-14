@@ -1,48 +1,39 @@
 /**
- * WORLD v6 lost-pool placement on the server (spec §3.5, D18 / D19).
+ * Loot v2 placement (docs/HEX_WORLD.md §10.5; WP-3): where a budget mint of the room goes. The file
+ * was the lost pool's placement (WORLD v6 D18); the mechanism stays, the items now come from the
+ * room's tradable budget (sim/mint.ts) and nothing is released by the web any more.
  *
- * The web releases pool items per entry (raids/enter → EntryResponse.pool) and the boss bag once
- * per shard-cycle (EntryResponse.bossFill). Nothing goes onto the map at once:
- * - entry items wait POOL.APPLY_AFTER_MS after the entry (or until the entrant dies), then each is
- *   placed into a weighted-random valid target: an untouched pool-eligible T3/T4 container without
- *   a pool item this cycle (weight poolContainerWeight, guarded × GUARDED_WEIGHT near the living
- *   event boss) or a living T3/T4 POI marauder without a stowed pool item (npcCarrierWeight); every
- *   candidate at least POOL.PLACE_MIN_HUMAN_PX from each living human. A landed supply crate nobody
- *   touched yet is a target too (world-events.ts, DROP.POOL_WEIGHT, one item per crate). No target → retry every
- *   POOL.PLACE_RETRY_MS. An extract before placement hands them back (PlayerExitReport.unplaced →
- *   pool, untaxed); the wipe leaves the rest on the map (leftOnMap, untaxed).
- * - boss bag items are stowed on the event boss once nobody hit it for POOL.BOSS_ENGAGED_MS; never
- *   diverted elsewhere: boss dead (or absent) → leftOnMap at the wipe.
+ * Targets, each at least BUDGET.PLACE_CLEAR_PX from every living human:
+ * - untouched static containers without a placed mint this cycle (never a hot-zone / late refill,
+ *   never behind a gate that is still locked), weight BUDGET.TARGET_WEIGHT[kind] × (zone tier + 1)²,
+ *   × TARGET_LOCKED_MULT in a locked room whose gate is open, × TARGET_BOSS_MULT within
+ *   TARGET_BOSS_PX of the living event boss;
+ * - living marauders of T3/T4 POI posts (NPC_CARRIER) holding fewer than MAX_PER_NPC placed items,
+ *   weight npcCarrierWeight(post tier);
+ * - the map's loot spots of tier ≥ LOOT_SPOT_MIN_TIER (HW §10.5 "точки лута T2+ — 0,5"), one budget mint per spot
+ *   per cycle, never inside a room whose gate is still locked: weight BUDGET.TARGET_LOOT_SPOT × (tier + 1)²
+ *   (× TARGET_BOSS_MULT near the living event boss), the item lies on the floor (map floor loot: it never expires).
+ * No target → the caller retries every BUDGET.RETRY_MS. Draws come from mulberry32(lootSeed ^ n), so
+ * placement never disturbs the match rng. A container mint nobody opened for BUDGET.REPLACE_AFTER_MS
+ * moves to a new target by the same rule (MintSystem.replace; containers.withdrawMinted).
  *
- * Every item is registered in the ledger as "pool" when it arrives (a uid that left the map earlier
- * in this match starts a new life). Placement draws come from mulberry32(lootSeed ^ hash32(uid)),
- * so they never disturb the match rng.
+ * Why no still-locked room (WP-3 world harness, seeds 1–8): the locked rooms' containers held a
+ * third of the placement weight (×4) and were never opened without a key, so most budget mints
+ * placed there were left at the wipe and the room's M never reached the regulator.
  */
 
 import {
+  BUDGET,
   CONTAINER_STATE,
-  POOL,
-  containerGuarded,
-  itemDef,
+  NPC_CARRIER,
   mulberry32,
   npcCarrierEligible,
   npcCarrierWeight,
-  poolContainerWeight,
-  NPC_CARRIER,
   type ItemLike,
-  type SettledItem,
 } from "@extract/shared";
 import { stow } from "./boss.js";
-import { isTrackedUnique, makeItem } from "./items.js";
 import type { Match } from "./match.js";
 import type { PlayerRuntime } from "./types.js";
-import type { DropRt } from "./world-events.js";
-
-/** A released entry item waiting for a valid target (the entrant died, or the delay passed). */
-export interface UnplacedPoolItem {
-  it: ItemLike;
-  nextTryAt: number;
-}
 
 /** FNV-1a of a string (placement rng stream per uid). */
 export function hash32(s: string): number {
@@ -54,153 +45,110 @@ export function hash32(s: string): number {
   return h >>> 0;
 }
 
-/** Settled items → registered plain items (unknown defs and duplicate uids are skipped). */
-function registerAll(m: Match, items: readonly SettledItem[]): ItemLike[] {
-  const out: ItemLike[] = [];
-  for (const s of items) {
-    if (!itemDef(s.def)) continue;
-    const it = makeItem(s.def, { uid: s.uid, qty: s.qty, rarity: s.rarity, dur: s.dur, label: s.label, lvl: s.lvl });
-    if (!m.ledger.register(it, "pool")) continue;
-    out.push(it);
-  }
-  return out;
-}
-
-/** raids/enter released `items` for this entry: they wait APPLY_AFTER_MS (D18). */
-export function receiveEntryPool(m: Match, rt: PlayerRuntime, items: readonly SettledItem[]): void {
-  rt.pendingPool = registerAll(m, items);
-  rt.poolApplyAt = m.clock + POOL.APPLY_AFTER_MS;
-}
-
-/** raids/enter filled the boss bag (D19): stowed on the event boss once it is not engaged. */
-export function receiveBossFill(m: Match, items: readonly SettledItem[]): void {
-  m.pendingBossFill.push(...registerAll(m, items));
-}
-
-/** Extract: this entry's items that were never placed (→ PlayerExitReport.unplaced, ledger "returned"). */
-export function takeUnplaced(m: Match, rt: PlayerRuntime): ItemLike[] {
-  const out = rt.pendingPool;
-  rt.pendingPool = [];
-  for (const it of out) m.ledger.resolve(it, "returned");
-  return out;
-}
-
-/** Wipe: everything still waiting (entries, unplaced, boss fill) — leftOnMap, removed from here. */
-export function leftoverPool(m: Match): ItemLike[] {
-  const out: ItemLike[] = [];
-  for (const rt of m.allRuntimes()) {
-    if (rt.pendingPool.length === 0) continue;
-    out.push(...rt.pendingPool);
-    rt.pendingPool = [];
-  }
-  out.push(...m.unplacedPool.map((u) => u.it));
-  m.unplacedPool.length = 0;
-  out.push(...m.pendingBossFill.splice(0));
-  return out;
-}
-
-/** Once a second from Match.worldTick (world mode). */
-export function poolTick(m: Match): void {
-  const clock = m.clock;
-  // 1. Due entry items (delay passed, or the entrant died) go to placement.
-  for (const rt of m.allRuntimes()) {
-    if (rt.isNpc || rt.pendingPool.length === 0) continue;
-    if (rt.pub.alive ? clock < rt.poolApplyAt : !rt.exitReport || rt.exitReport.exit === "extract") continue;
-    for (const it of rt.pendingPool) m.unplacedPool.push({ it, nextTryAt: clock });
-    rt.pendingPool = [];
-  }
-  // 2. Place what is due.
-  if (m.unplacedPool.length > 0) {
-    const keep: UnplacedPoolItem[] = [];
-    for (const u of m.unplacedPool) {
-      if (u.nextTryAt > clock) keep.push(u);
-      else if (!placeOne(m, u.it)) keep.push({ it: u.it, nextTryAt: clock + POOL.PLACE_RETRY_MS });
-    }
-    m.unplacedPool.length = 0;
-    m.unplacedPool.push(...keep);
-  }
-  // 3. Boss bag: onto the living event boss once nobody has hit it for BOSS_ENGAGED_MS.
-  if (m.pendingBossFill.length > 0) {
-    const boss = m.eventBoss();
-    if (boss?.pub.alive && clock - boss.lastHitAt >= POOL.BOSS_ENGAGED_MS) {
-      const rest = m.pendingBossFill.filter((it) => !stow(boss, it));
-      m.pendingBossFill.length = 0;
-      m.pendingBossFill.push(...rest);
-    }
-  }
-}
-
 /** One placement candidate. */
-interface Candidate {
+export interface MintTarget {
   x: number;
   y: number;
   weight: number;
+  /** MapData.containers index, or -1 for a carrier or a loot spot. */
   container: number;
   npc: PlayerRuntime | null;
-  /** A landed, untouched supply crate (world-events.ts): a pool target like a T3/T4 container. */
-  drop?: DropRt;
+  /** MapData.lootSpots index of a floor placement, else -1 (absent on older callers: -1). */
+  spot?: number;
+  /** Zone tier of the container / the carrier's post / the loot spot (the mint table: mintTableTier). */
+  tier: number;
+}
+
+/** Loot spots below this tier never get a budget mint (HW §10.5: T2+). */
+export const LOOT_SPOT_MIN_TIER = 2;
+
+/** × TARGET_BOSS_MULT within TARGET_BOSS_PX of the living event boss's spot. */
+function bossMult(m: Match, x: number, y: number): number {
+  const boss = m.eventBoss();
+  const at = boss?.pub.alive ? m.eventBossSpot : null;
+  const b = BUDGET;
+  return at && (at.x - x) ** 2 + (at.y - y) ** 2 <= b.TARGET_BOSS_PX * b.TARGET_BOSS_PX ? b.TARGET_BOSS_MULT : 1;
+}
+
+/** Placement weight of loot spot `i` (BUDGET.TARGET_LOOT_SPOT × (tier + 1)² × near the boss). */
+export function lootSpotTargetWeight(m: Match, i: number): number {
+  const spot = m.map.lootSpots[i]!;
+  return BUDGET.TARGET_LOOT_SPOT * (spot.tier + 1) * (spot.tier + 1) * bossMult(m, spot.x, spot.y);
+}
+
+/** Placement weight of container `idx` (BUDGET.TARGET_WEIGHT × (tier + 1)² × locked × near the boss). */
+export function containerTargetWeight(m: Match, idx: number): number {
+  const spot = m.map.containers[idx]!;
+  const b = BUDGET;
+  let w = b.TARGET_WEIGHT[spot.kind] * (spot.tier + 1) * (spot.tier + 1);
+  if (m.objectives.strongroomOf(idx)) w *= b.TARGET_LOCKED_MULT;
+  return w * bossMult(m, spot.x, spot.y);
 }
 
 /**
- * Valid targets now (spec §3.5): untouched eligible containers without a pool item this cycle and
- * living carrier-eligible marauders below NPC_CARRIER.MAX_PER_NPC pool items. `minHumanPx` > 0
- * also drops every candidate within that distance of a living human.
+ * Valid targets now. `minHumanPx` > 0 drops every candidate within that distance of a living human
+ * (BUDGET.PLACE_CLEAR_PX for a placement, 0 for the count the web is told).
  */
-export function poolCandidates(m: Match, minHumanPx: number): Candidate[] {
+export function mintCandidates(m: Match, minHumanPx: number): MintTarget[] {
   const humans: Array<{ x: number; y: number }> = [];
   if (minHumanPx > 0) for (const rt of m.allRuntimes()) if (!rt.isNpc && rt.pub.alive) humans.push(rt.pub);
   const far = (x: number, y: number) => humans.every((h) => (h.x - x) ** 2 + (h.y - y) ** 2 >= minHumanPx * minHumanPx);
-  const boss = m.eventBoss();
-  const guardSpots = boss?.pub.alive && m.eventBossSpot ? [m.eventBossSpot] : [];
-  const out: Candidate[] = [];
+  const out: MintTarget[] = [];
   m.map.containers.forEach((spot, idx) => {
-    if (!m.containers.poolTargetOk(idx) || !far(spot.x, spot.y)) return;
-    // In-raid objectives: an eligible container in a locked room weighs × LOCK.POOL_WEIGHT_MULT.
-    const weight = poolContainerWeight({ tier: spot.tier, guarded: containerGuarded(spot, guardSpots) }) * m.objectives.poolWeightMult(idx);
-    out.push({ x: spot.x, y: spot.y, weight, container: idx, npc: null });
+    if (!m.containers.mintTargetOk(idx) || m.objectives.containerLocked(idx) || !far(spot.x, spot.y)) return;
+    out.push({ x: spot.x, y: spot.y, weight: containerTargetWeight(m, idx), container: idx, npc: null, spot: -1, tier: spot.tier });
   });
+  if (m.mint.enabled) {
+    m.map.lootSpots.forEach((spot, i) => {
+      if (spot.tier < LOOT_SPOT_MIN_TIER || m.mint.lootSpotUsed(i) || !far(spot.x, spot.y)) return;
+      if (m.objectives.pointLocked(spot.x, spot.y)) return;
+      out.push({ x: spot.x, y: spot.y, weight: lootSpotTargetWeight(m, i), container: -1, npc: null, spot: i, tier: spot.tier });
+    });
+  }
   for (const sq of m.npcs.squads) {
     const post = sq.post;
     if (sq.type !== "marauder" || !post || post.kind === "road" || !npcCarrierEligible(post.tier)) continue;
     for (const rt of sq.members) {
       if (!rt.pub.alive || !far(rt.pub.x, rt.pub.y)) continue;
-      // Pool items only: an ALPHA LOOT armor from its own bag (npc.ts placeBagLine) is no pool item.
       let carried = 0;
-      for (const it of rt.self.slots.values()) if (isTrackedUnique(it) && m.ledger.known.get(it.uid)?.origin !== "alpha") carried++;
+      for (const it of rt.self.slots.values()) if (it.uid && m.mint.placedOn(it.uid)) carried++;
       if (carried >= NPC_CARRIER.MAX_PER_NPC) continue;
-      out.push({ x: rt.pub.x, y: rt.pub.y, weight: npcCarrierWeight(post.tier), container: -1, npc: rt });
+      out.push({ x: rt.pub.x, y: rt.pub.y, weight: npcCarrierWeight(post.tier), container: -1, npc: rt, spot: -1, tier: post.tier });
     }
-  }
-  // WORLD v6 supply crates: untouched landed crates below DROP.POOL_MAX pool items.
-  for (const d of m.worldEvents.dropPoolCandidates()) {
-    if (far(d.x, d.y)) out.push({ x: d.x, y: d.y, weight: d.weight, container: -1, npc: null, drop: d.drop });
   }
   return out;
 }
 
-/** Valid pool targets on the map now, without the human-distance rule (EntryRequest.targets). */
-export function poolTargetCount(m: Match): number {
-  return poolCandidates(m, 0).length;
+/** Valid targets on the map now, without the human-distance rule (EntryRequest.targets, kept for older webs). */
+export function mintTargetCount(m: Match): number {
+  return mintCandidates(m, 0).length;
 }
 
-/** Place one item; false when no valid target (or the chosen carrier had no free slot). */
-export function placeOne(m: Match, it: ItemLike): boolean {
-  const cands = poolCandidates(m, POOL.PLACE_MIN_HUMAN_PX);
-  if (cands.length === 0) return false;
-  const rng = mulberry32((m.lootSeed ^ hash32(it.uid)) >>> 0);
+/** A weighted pick among `cands` (one draw of `rng`), or null when there is none. */
+export function pickTarget(cands: readonly MintTarget[], rng: () => number): MintTarget | null {
+  if (cands.length === 0) return null;
   const total = cands.reduce((s, c) => s + c.weight, 0);
   let roll = rng() * total;
-  let pick = cands[cands.length - 1]!;
   for (const c of cands) {
     roll -= c.weight;
-    if (roll <= 0) {
-      pick = c;
-      break;
-    }
+    if (roll <= 0) return c;
   }
-  if (pick.npc) return stow(pick.npc, it);
-  if (pick.drop) return m.worldEvents.placeInDrop(pick.drop, it);
-  if (m.containers.stateOf(pick.container) !== CONTAINER_STATE.UNTOUCHED) return false;
-  m.containers.placePoolItem(pick.container, it);
+  return cands[cands.length - 1]!;
+}
+
+/**
+ * Put a registered mint into `t` (a container rolls it in on first open; a carrier stows it; a loot spot gets it
+ * on the floor). False when it no longer fits.
+ */
+export function placeInto(m: Match, t: MintTarget, it: ItemLike): boolean {
+  if (t.npc) return t.npc.pub.alive && stow(t.npc, it);
+  if ((t.spot ?? -1) >= 0) return m.mint.placeOnSpot(t.spot!, it);
+  if (m.containers.stateOf(t.container) !== CONTAINER_STATE.UNTOUCHED || !m.containers.mintTargetOk(t.container)) return false;
+  m.containers.placeMinted(t.container, it);
   return true;
+}
+
+/** The placement stream of mint `n` of this room. */
+export function placeRng(m: Match, n: number): () => number {
+  return mulberry32((m.lootSeed ^ Math.imul(n + 1, 0x9e3779b1)) >>> 0);
 }

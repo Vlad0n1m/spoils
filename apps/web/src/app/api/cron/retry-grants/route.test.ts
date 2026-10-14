@@ -54,7 +54,7 @@ async function stuckPass(): Promise<string> {
     const total = legs.reduce((a, l) => a + l.spoils, 0);
     return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
   }) as typeof payLegs;
-  const r = await startPassPurchase(db, u, { price });
+  const r = await startPassPurchase(db, u, { price, samples: null });
   assert.ok(r.ok);
   if (!r.ok) throw new Error("no intent");
   const failing = { season_pass: async () => { throw new Error("deploy in progress"); } };

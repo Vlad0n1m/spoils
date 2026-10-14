@@ -20,7 +20,7 @@ import { sql } from "drizzle-orm";
 import { GUILD, PARTY, worldCycleAt, worldCycleOf, type ShardOpenRequest } from "@extract/shared";
 import { creditLedger, guildChat, guildChatReports, guilds, raidEntries } from "../../db/schema";
 import type { payLegs } from "../idos/store-pay";
-import { payIntentWithIdos, runGrant } from "../spoils-pay/ledger";
+import { INTENT_TTL_MS, payIntentWithIdos, runGrant } from "../spoils-pay/ledger";
 import { settlePaidGuildCreates, startGuildCreate, STARTED_GRACE_MS } from "./create-pay";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { enterRaid, openShard } from "../inventory/world";
@@ -169,7 +169,7 @@ const paidOk = (async (_p, _orderId, legs) => {
 
 /** Orders a guild (the name and tag held by a SPOILS payment intent), without paying. */
 const order = (u: U, name: string, tag: string, now = NOW) =>
-  startGuildCreate(db, u.userId, name, tag, now, { price: PRICE, now: () => new Date(now) });
+  startGuildCreate(db, u.userId, name, tag, now, { price: PRICE, now: () => new Date(now), samples: null });
 /** Pays an intent from the (fake) iDos balance: the grant founds the guild. */
 const payIdos = (u: U, intentId: string, now = NOW) => payIntentWithIdos(db, u.userId, PLAYER, intentId, { pay: paidOk, now: () => new Date(now) });
 
@@ -261,8 +261,8 @@ describe("create (paid in SPOILS)", () => {
     assert.ok(o.ok);
     assert.deepEqual(await order(b, "Other", "SPL"), { ok: false, code: "tag_taken" });
     assert.deepEqual(await order(b, "SPOILS CREW", "SPX"), { ok: false, code: "name_taken" });
-    // 16 min later the unpaid price is dead: the name and tag are free again.
-    const later = NOW + 16 * 60_000;
+    // A minute past the intent's TTL (5 min, the price guard's) the unpaid price is dead: the name and tag are free again.
+    const later = NOW + INTENT_TTL_MS + 60_000;
     const ob = await order(b, "Spoils Crew", "SPL", later);
     assert.ok(ob.ok, JSON.stringify(ob));
     // a's old intent cannot be paid any more (expired) and a's new order of the same tag is refused.
@@ -275,10 +275,10 @@ describe("create (paid in SPOILS)", () => {
     assert.ok(o.ok);
     if (!o.ok) return;
     await db.execute(sql`update spoils_intents set backend = 'wallet', last_signature = 'sig' where id = ${o.intent.id}::uuid`);
-    const later = NOW + 16 * 60_000;
+    const later = NOW + INTENT_TTL_MS + 60_000;
     assert.deepEqual(await order(b, "Other", "SPL", later), { ok: false, code: "tag_taken" });
     assert.deepEqual(await order(a, "Another", "ANO", later), { ok: false, code: "create_pending" });
-    assert.ok((await order(b, "Other", "SPL", NOW + 15 * 60_000 + STARTED_GRACE_MS + 1)).ok);
+    assert.ok((await order(b, "Other", "SPL", NOW + INTENT_TTL_MS + STARTED_GRACE_MS + 1)).ok);
   });
 
   test("a new order of the same player with another name lets the old unpaid one go", async () => {

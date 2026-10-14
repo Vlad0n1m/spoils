@@ -15,10 +15,11 @@ import type { WorldPhase } from "./constants.js";
 import type { XpLine } from "./economy.js";
 import type { InvErrCode, LoadoutEntry, LoadoutErrCode, SlotKey } from "./inventory.js";
 import { BOSS_KINDS, type BossKind, type MapId } from "./map/types.js";
+import type { MintClass } from "./tile-loot.js";
 
 /**
  * How a human left the map. "timeout" = legacy roster matches only; "mia" = WORLD v6: still on the
- * map (connected or not) at the wipe — everything carried enters the lost pool with no wear (D9).
+ * map (connected or not) at the wipe — everything carried is destroyed (loot v2, HW §10.12).
  */
 export type ExitType = "extract" | "dead" | "timeout" | "mia";
 
@@ -41,6 +42,11 @@ export interface SettledItem {
    * the extracting user; anyone else gets DOG_TAG.NON_KILLER_MULT.
    */
   by?: string;
+  /**
+   * GS P-2 on a fungible line of an extract (junk; resources with WP-10): how many of `qty` units the extractor first
+   * took from the game this session (game-server sim/found.ts). Absent = an older server: every unit counts.
+   */
+  foundQty?: number;
 }
 
 /** A locked loadout as accepted by raids/enter (EntryResponse.snapshot). */
@@ -49,7 +55,11 @@ export interface LoadoutSnapshot {
   userId: string;
   /** Player level at raid start (dog tag value, XP). */
   level: number;
-  entries: Array<SettledItem & { key: SlotKey }>;
+  /**
+   * `bound` (loot v2, HW §10.5): the item is bound (Worn find, repaired, ration, pre-v2 trader gear),
+   * so it never counts toward the stake (stakeCentsOf). Absent from an older web = not bound.
+   */
+  entries: Array<SettledItem & { key: SlotKey; bound?: boolean }>;
 }
 
 export type RaidMode = "live" | "demo";
@@ -121,7 +131,7 @@ export interface PlayerExitReport {
   level: number;
   /** Extract only: everything carried (non-FREE), incl. junk and dog tags. */
   extracted: SettledItem[];
-  /** Death: uniques that broke (→ lost pool at −8 dur). Timeout / MIA: everything carried (no wear). */
+  /** Death: uniques that broke. Timeout / MIA: everything carried. Loot v2: all of them are destroyed. */
   lost: SettledItem[];
   /** Durability hit 0 during the raid (armor fully absorbed). */
   destroyed: SettledItem[];
@@ -136,7 +146,7 @@ export interface PlayerExitReport {
   enteredAtMs?: number;
   /** WORLD v6: userIds of humans this entry killed (guests included; the web filters). */
   victims?: string[];
-  /** WORLD v6: this entry's pool items never placed (left before POOL.APPLY_AFTER_MS) → pool, untaxed. */
+  /** @deprecated pre-v2 servers only (the lost pool's unplaced entry items); loot v2 never sends it. */
   unplaced?: SettledItem[];
   /** The entry joined on touch controls (BattleJoinOptions.touch): the Alpha Pass "phone" tester task. */
   touch?: boolean;
@@ -152,11 +162,25 @@ export interface PlayerExitReport {
   killedBy?: string;
   killedByRole?: number;
   /**
-   * ALPHA LOOT (alpha-loot.ts): uids in `extracted` that the server minted this match (alpha
-   * container / floor / supply-drop finds, ledger origin "alpha"). They have no web item row yet:
-   * the web creates them in the extractor's stash (origin 'alpha', tradable). Optional for older servers.
+   * @deprecated pre-v2 servers (ALPHA LOOT): uids in `extracted` the server minted this match. Loot v2
+   * sends `finds`; the web creates an alphaFound uid without a `finds` entry BOUND (unbudgeted).
    */
   alphaFound?: string[];
+  /**
+   * Loot v2 (HW §10.5–§10.8, §10.16): the uniques in `extracted` the game created this match — budget
+   * mints and Worn field finds — with their find record. They have no web item row yet: the web
+   * creates them in the extractor's stash (origin 'mint'), bound when `cls` is "worn" or past the
+   * player's BUDGET.DAILY_TRADABLE_SOFT_CAP. Optional for older servers.
+   */
+  finds?: ExitFind[];
+  /**
+   * Loot v2 (HW §10.12): uids of the weapons in `extracted` that fired this raid; their durability in
+   * `extracted` already carries ITEM_SINKS.WEAPON_WEAR_PER_RAID. A weapon worn to 0 is in `destroyed`
+   * and listed in `wornOut` instead. Optional for older servers.
+   */
+  fired?: string[];
+  /** Loot v2: uids in `destroyed` that wore out (weapon wear to 0, item_events reason wear_zero). */
+  wornOut?: string[];
   /**
    * First raid (first-raid.ts): uids in `extracted` the server minted for THIS entry's personal crates
    * (the starter gun, the basic backpack). Never listed for anyone else who extracts them. No web item
@@ -170,6 +194,36 @@ export interface PlayerExitReport {
    * "extract" the chain is complete). FTUE funnel only. Absent for every other entry.
    */
   firstRaid?: number;
+}
+
+/** One created unique a player extracted (PlayerExitReport.finds; items.found_* columns). */
+export interface ExitFind {
+  uid: string;
+  /** "mint": the room's tradable budget (HW §10.5); "field": a Worn field find outside it (§10.8). */
+  src: "mint" | "field";
+  /** Fixed at the first human pick-up (§10.8); field finds are always "worn". */
+  cls: MintClass;
+  /** The room's tier (Steppe: STEPPE_BUDGET.TIER): items.found_tier, the regulator's class. */
+  tier: number;
+  /** userId of the first human who picked it up (items.found_by), and that human's entry. */
+  by: string;
+  entry?: string;
+  /** Match clock of that pick-up. */
+  atMs: number;
+}
+
+/** Loot v2: the room's tradable budget at the wipe (MatchEndReport.mint; nightly mint_conservation). */
+export interface MintSummary {
+  /** B, slots (BUDGET / STEPPE_BUDGET with the room's mint_mult). */
+  budget: number;
+  /** Slots spent (Σ slotPrice of the budget mints and their reserves). */
+  spent: number;
+  /** Budget mints created (≤ BUDGET.HARD_CAP_PER_ROOM). */
+  minted: number;
+  /** Legendaries minted on the room's token (≤ BUDGET.LEGENDARY_PER_T4_ROOM). */
+  legendary: number;
+  /** The room hit HARD_CAP_PER_ROOM (logged as mint_overflow). */
+  overflow?: boolean;
 }
 
 export interface MatchEndParticipant {
@@ -189,7 +243,7 @@ export interface MatchEndReport {
   startedAt: number;
   endedAt: number;
   participants: MatchEndParticipant[];
-  /** Uniques still on the map: corpses, containers, ground (→ pool, no wear). */
+  /** Uniques still on the map: corpses, containers, ground (loot v2: destroyed, reason expire). */
   leftOnMap: SettledItem[];
   /** Demo mode only: uniques the server rolled itself (must be empty in live mode). */
   minted: SettledItem[];
@@ -212,16 +266,17 @@ export interface MatchEndReport {
   entries?: string[];
   /**
    * WORLD v6 (addendum A6): uniques that vanished with an expired player corpse or as loose ground
-   * items a player dropped / spilled (WORLD.GROUND_EXPIRE_MS / CORPSE_EXPIRE_MS) → state `treasury`,
-   * no wear, no tax step (item_events kind `expire`, ref = matchId). Fungibles are destroyed, not listed.
+   * items a player dropped / spilled (WORLD.GROUND_EXPIRE_MS / CORPSE_EXPIRE_MS). Loot v2: destroyed
+   * (item_events reason `expire`, ref = matchId). Fungibles are destroyed, not listed.
    */
   expired?: SettledItem[];
   /**
-   * WORLD v6 (A6): pool-allocated items that vanished with an expired NPC corpse → lost pool, untaxed
-   * (they never belonged to a player, D20). An item is in exactly one of leftOnMap / expired /
-   * expiredToPool / an exit report.
+   * @deprecated pre-v2 servers: pool items that vanished with an NPC corpse. Loot v2 lists every
+   * expired unique in `expired` (destroyed alike).
    */
   expiredToPool?: SettledItem[];
+  /** Loot v2: the room's tradable budget account (nightly mint_conservation). Optional for older servers. */
+  mint?: MintSummary;
 }
 
 /** Counts per NPC kind (MatchEndReport.npcSummary). */
@@ -315,6 +370,17 @@ export interface ShardOpenRequest {
 export interface ShardOpenResponse {
   status: "opened" | "exists";
   autosellMult: number;
+  /**
+   * Loot v2 (HW §10.15): the regulator's mint_mult for the room's tier (economy_params mint_mult_t<N>;
+   * the Steppe: STEPPE_BUDGET.TIER). Absent from an older web = 1.
+   */
+  mintMult?: number;
+  /**
+   * Loot v2 (HW §10.5): this room may mint one legendary (BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day,
+   * counted by the web). null / absent = none: a legendary draw comes out epic. A replay of the same
+   * open returns the same token.
+   */
+  legendaryToken?: string | null;
 }
 
 /** POST raids/enter: admission of one entry (idempotent per entryId; replays return the stored response). */
@@ -340,9 +406,9 @@ export interface EntryResponse {
   /** Always the user's level (0 for guests): dog tags, XP. */
   level: number;
   guest: boolean;
-  /** Released for this entry (the server places them, D18). */
+  /** @deprecated the lost pool's release (D18); loot v2 always sends [] (old servers read it). */
   pool: SettledItem[];
-  /** Boss bag (D19), usually empty. */
+  /** @deprecated the lost pool's boss bag (D19); loot v2 always sends []. */
   bossFill: SettledItem[];
   autosellMult: number;
   /**

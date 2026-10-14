@@ -1,6 +1,8 @@
 import { sql, type SQL } from "drizzle-orm";
-import { PASS_TIERS, passTierOf } from "@extract/shared";
+import { MARKET, PASS_TIERS, passTierOf, type TileTier } from "@extract/shared";
 import type { Db } from "../inventory/db";
+import { mintMd } from "../economy/daily";
+import { getNumberParam, mintMultParam } from "../economy/params";
 import { SOCIAL_TASKS } from "../idos/spoils-social";
 import { spoilsRewardFor } from "../idos/spoils-rules";
 import { countedActorUnless } from "./exclude";
@@ -10,12 +12,15 @@ import { fillDays, type AdminPeriod } from "./period";
  * The extra sections of /admin/economy over a 7 / 30 / 90-day UTC window (the CR / house / items / KPI
  * part stays lib/admin/metrics.ts, 7 days, unchanged). Our own traffic is left out unless ?internal=1.
  * Index use:
- * - trades: trades_at_idx (at range); listings created: no created_at index, a scan of listings
- *   (small table; see the admin report);
+ * - the P2P market (SPOILS): spoils_listings, no created_at / closed_at index — a scan (small table);
+ * - loot v2: the regulator's 7-day M / D (lib/economy/daily.ts mintMd, its indexes), finds by class
+ *   (items_found_tier_idx), destroyed items by reason (item_events_destroyed_at_idx), legendary tokens
+ *   (raids_legendary_day_idx), the public journal economy_param_log (economy_param_log_key_at_idx);
  * - SPOILS grants: spoils_grants_day_idx (day range); title-wide budgets: spoils_grant_days /
  *   spoils_social_days primary keys; social tasks: a scan of social_task_progress (no time index);
- * - Alpha Pass: pass_ap_log and pass_unlocks have no time index, scanned (one row per award / unlock);
- * - on-chain market: onchain_ops_status_idx (status 'done', created_at range).
+ * - Alpha Pass: pass_ap_log and pass_unlocks have no time index, scanned (one row per award / unlock).
+ * Loot v2 (WP-3) removed the CR market (listings / trades), the treasury and the SOL escrow (onchain_ops):
+ * none of them is shown any more.
  */
 
 export interface AdminEconomyExtra {
@@ -23,18 +28,32 @@ export interface AdminEconomyExtra {
   days: number;
   internal: boolean;
   dayKeys: string[];
+  /** The player market in SPOILS (lib/p2p, spoils_listings). */
   market: {
-    listingsByDay: number[];
-    /** Treasury / NPC lots among them (seller_id NULL). */
-    treasuryListingsByDay: number[];
-    tradesByDay: number[];
-    /** Minor units (balance_cents) as numbers, for the chart. */
+    /** Lots listed per day (created_at). */
+    lotsByDay: number[];
+    /** Lots sold per day (status 'sold', closed_at). */
+    salesByDay: number[];
+    /** Whole SPOILS of the lots sold per day. */
     volumeByDay: number[];
-    totals: { listings: number; treasuryListings: number; trades: number; volumeMinor: string; feeMinor: string; buyers: number; sellers: number };
-    /** Listings by their current status (created inside the window). */
-    listingStatus: Array<{ status: string; n: number }>;
-    topTemplates: Array<{ template: string; trades: number; volumeMinor: string }>;
-    onchain: Array<{ action: string; n: number }>;
+    /** feeSpoils: the market fee of the volume (MARKET.FEE_BPS; it goes 50/50 owner / pool, p2pSplits). */
+    totals: { lots: number; sales: number; volumeSpoils: number; feeSpoils: number; buyers: number; sellers: number };
+    /** Lots listed inside the window by their current status. */
+    lotStatus: Array<{ status: string; n: number }>;
+    topTemplates: Array<{ template: string; sales: number; volumeSpoils: number }>;
+  };
+  /** Loot v2 (HW §10.5–§10.16). */
+  loot: {
+    /** The regulator now: per tier the 7-day M and D (RV cents and counts), M / D and mint_mult. */
+    regulator: Array<{ tier: TileTier; mintedRv: number; minted: number; destroyedRv: number; destroyed: number; md: number | null; mintMult: number }>;
+    /** Finds created in the window (origin 'mint'): tradable (and those bound by the soft cap or a repair), Worn, field finds. */
+    finds: { tradable: number; tradableBound: number; worn: number; field: number };
+    /** Items destroyed in the window by item_events reason (break, mia, expire, armor_zero, wear_zero, sweep, guest, migration…). */
+    destroyedByReason: Array<{ reason: string; n: number }>;
+    /** Rooms opened in the window with a legendary token, and legendaries their end reports made. */
+    legendary: { tokens: number; made: number };
+    /** The latest automatic steps of economy parameters (economy_param_log, newest first). */
+    steps: Array<{ key: string; from: number | null; to: number; reason: string; at: number }>;
   };
   spoils: {
     grantsByDay: number[];
@@ -92,39 +111,56 @@ export async function adminEconomyExtra(db: Db, p: AdminPeriod): Promise<AdminEc
   const lastDay = p.dayKeys[p.dayKeys.length - 1]!;
   const ex = (col: SQL) => countedActorUnless(p.internal, col);
 
-  const [listings, listingStatus, trades, tradeTotals, topTemplates, onchain, grants, grantPlayers, titleDays, socialDays, social, ap, apPlayers, unlocks, tiers] =
+  const [lots, lotStatus, sales, saleTotals, topTemplates, finds, destroyed, legendary, steps, grants, grantPlayers, titleDays, socialDays, social, ap, apPlayers, unlocks, tiers] =
     await Promise.all([
-      db.execute<{ day: string; n: number; treasury: number }>(sql`
-        select to_char(l.created_at at time zone 'UTC', 'YYYY-MM-DD') as day, count(*)::int as n,
-          count(*) filter (where l.seller_id is null)::int as treasury
-        from listings l
-        where l.created_at >= ${since} and l.created_at <= ${now} and (l.seller_id is null or ${ex(sql`l.seller_id`)})
+      db.execute<{ day: string; n: number }>(sql`
+        select to_char(l.created_at at time zone 'UTC', 'YYYY-MM-DD') as day, count(*)::int as n
+        from spoils_listings l
+        where l.created_at >= ${since} and l.created_at <= ${now} and ${ex(sql`l.seller_id`)}
         group by 1`),
       db.execute<{ status: string; n: number }>(sql`
-        select l.status::text as status, count(*)::int as n
-        from listings l
-        where l.created_at >= ${since} and l.created_at <= ${now} and (l.seller_id is null or ${ex(sql`l.seller_id`)})
+        select l.status as status, count(*)::int as n
+        from spoils_listings l
+        where l.created_at >= ${since} and l.created_at <= ${now} and ${ex(sql`l.seller_id`)}
         group by 1 order by 2 desc`),
-      db.execute<{ day: string; n: number; v: string }>(sql`
-        select to_char(t.at at time zone 'UTC', 'YYYY-MM-DD') as day, count(*)::int as n, sum(t.price_minor)::text as v
-        from trades t
-        where t.at >= ${since} and t.at <= ${now} and ${ex(sql`t.buyer_id`)}
+      db.execute<{ day: string; n: number; v: number }>(sql`
+        select to_char(l.closed_at at time zone 'UTC', 'YYYY-MM-DD') as day, count(*)::int as n, sum(l.price_spoils)::float8 as v
+        from spoils_listings l
+        where l.status = 'sold' and l.closed_at >= ${since} and l.closed_at <= ${now} and ${ex(sql`l.buyer_id`)}
         group by 1`),
-      db.execute<{ v: string | null; fee: string | null; buyers: number; sellers: number }>(sql`
-        select sum(t.price_minor)::text as v, sum(t.fee_minor)::text as fee,
-          count(distinct t.buyer_id)::int as buyers, count(distinct t.seller_id)::int as sellers
-        from trades t
-        where t.at >= ${since} and t.at <= ${now} and ${ex(sql`t.buyer_id`)}`),
-      db.execute<{ template: string; n: number; v: string }>(sql`
-        select t.template, count(*)::int as n, sum(t.price_minor)::text as v
-        from trades t
-        where t.at >= ${since} and t.at <= ${now} and ${ex(sql`t.buyer_id`)}
+      db.execute<{ v: number | null; buyers: number; sellers: number }>(sql`
+        select sum(l.price_spoils)::float8 as v, count(distinct l.buyer_id)::int as buyers, count(distinct l.seller_id)::int as sellers
+        from spoils_listings l
+        where l.status = 'sold' and l.closed_at >= ${since} and l.closed_at <= ${now} and ${ex(sql`l.buyer_id`)}`),
+      db.execute<{ template: string; n: number; v: number }>(sql`
+        select l.template, count(*)::int as n, sum(l.price_spoils)::float8 as v
+        from spoils_listings l
+        where l.status = 'sold' and l.closed_at >= ${since} and l.closed_at <= ${now} and ${ex(sql`l.buyer_id`)}
         group by 1 order by 2 desc, 1 limit 10`),
-      db.execute<{ action: string; n: number }>(sql`
-        select o.action, count(*)::int as n
-        from onchain_ops o
-        where o.status = 'done' and o.created_at >= ${since} and o.created_at <= ${now} and ${ex(sql`o.user_id`)}
-        group by 1 order by 2 desc`),
+      db.execute<{ tradable: number; tradable_bound: number; worn: number; field: number }>(sql`
+        select
+          count(*) filter (where i.mint_class = 'tradable' and not i.bound)::int as tradable,
+          count(*) filter (where i.mint_class = 'tradable' and i.bound)::int as tradable_bound,
+          count(*) filter (where i.mint_class = 'worn' and not f.field)::int as worn,
+          count(*) filter (where f.field)::int as field
+        from items i
+        cross join lateral (select exists (select 1 from item_events e where e.item_id = i.id and e.reason = 'field_found') as field) f
+        where i.origin = 'mint' and i.found_tier is not null and i.found_at >= ${since} and i.found_at <= ${now}
+          and (i.found_by is null or ${ex(sql`i.found_by`)})`),
+      db.execute<{ reason: string; n: number }>(sql`
+        select e.reason, count(distinct e.item_id)::int as n
+        from item_events e
+        where e.to_state = 'destroyed' and e.at >= ${since} and e.at <= ${now}
+        group by 1 order by 2 desc, 1`),
+      db.execute<{ tokens: number; made: number }>(sql`
+        select count(*)::int as tokens,
+          coalesce(sum(coalesce((mr.payload->'mint'->>'legendary')::int, 0)), 0)::int as made
+        from raids r left join match_results mr on mr.match_id = r.match_id
+        where r.legendary_token is not null and r.started_at >= ${since} and r.started_at <= ${now}`),
+      db.execute<{ key: string; from_value: unknown; to_value: unknown; reason: string; at: Date | string }>(sql`
+        select key, from_value, to_value, reason, at from economy_param_log
+        where at >= ${since} and at <= ${now}
+        order by at desc, id desc limit 20`),
       db.execute<{ day: string; slot: number; grant_id: string; status: string }>(sql`
         select to_char(g.day, 'YYYY-MM-DD') as day, g.quest_slot::int as slot, g.grant_id, g.status
         from spoils_grants g
@@ -160,11 +196,22 @@ export async function adminEconomyExtra(db: Db, p: AdminPeriod): Promise<AdminEc
         select sum(a.ap)::int as ap from pass_ap_log a where ${ex(sql`a.user_id`)} group by a.user_id`),
     ]);
 
-  // ---- market
-  const tradeTotal = tradeTotals.rows[0];
-  const listingsByDay = fillDays(p.dayKeys, listings.rows.map((r) => ({ day: r.day, v: num(r.n) })));
-  const treasuryListingsByDay = fillDays(p.dayKeys, listings.rows.map((r) => ({ day: r.day, v: num(r.treasury) })));
-  const tradesByDay = fillDays(p.dayKeys, trades.rows.map((r) => ({ day: r.day, v: num(r.n) })));
+  // ---- market (P2P, SPOILS)
+  const saleTotal = saleTotals.rows[0];
+  const lotsByDay = fillDays(p.dayKeys, lots.rows.map((r) => ({ day: r.day, v: num(r.n) })));
+  const salesByDay = fillDays(p.dayKeys, sales.rows.map((r) => ({ day: r.day, v: num(r.n) })));
+  const volumeSpoils = num(saleTotal?.v);
+
+  // ---- loot v2: the regulator over its own 7-day window ending now (the same numbers economy-daily reads)
+  const md = await mintMd(db, now);
+  const regulator = [];
+  for (const t of [1, 2, 3, 4] as const) {
+    const v = md[t];
+    regulator.push({ tier: t, ...v, md: v.destroyedRv > 0 ? Math.round((v.mintedRv / v.destroyedRv) * 1000) / 1000 : null, mintMult: await getNumberParam(db, mintMultParam(t)) });
+  }
+  const f = finds.rows[0];
+  const leg = legendary.rows[0];
+  const numOrNull = (v: unknown): number | null => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
 
   // ---- SPOILS
   const reasons = new Map<string, { n: number; spoils: number }>();
@@ -209,22 +256,26 @@ export async function adminEconomyExtra(db: Db, p: AdminPeriod): Promise<AdminEc
     internal: p.internal,
     dayKeys: p.dayKeys,
     market: {
-      listingsByDay,
-      treasuryListingsByDay,
-      tradesByDay,
-      volumeByDay: fillDays(p.dayKeys, trades.rows.map((r) => ({ day: r.day, v: num(r.v) }))),
+      lotsByDay,
+      salesByDay,
+      volumeByDay: fillDays(p.dayKeys, sales.rows.map((r) => ({ day: r.day, v: num(r.v) }))),
       totals: {
-        listings: listingsByDay.reduce((a, b) => a + b, 0),
-        treasuryListings: treasuryListingsByDay.reduce((a, b) => a + b, 0),
-        trades: tradesByDay.reduce((a, b) => a + b, 0),
-        volumeMinor: tradeTotal?.v ?? "0",
-        feeMinor: tradeTotal?.fee ?? "0",
-        buyers: num(tradeTotal?.buyers),
-        sellers: num(tradeTotal?.sellers),
+        lots: lotsByDay.reduce((a, b) => a + b, 0),
+        sales: salesByDay.reduce((a, b) => a + b, 0),
+        volumeSpoils,
+        feeSpoils: Math.floor((volumeSpoils * MARKET.FEE_BPS) / 10_000),
+        buyers: num(saleTotal?.buyers),
+        sellers: num(saleTotal?.sellers),
       },
-      listingStatus: listingStatus.rows.map((r) => ({ status: r.status, n: num(r.n) })),
-      topTemplates: topTemplates.rows.map((r) => ({ template: r.template, trades: num(r.n), volumeMinor: r.v ?? "0" })),
-      onchain: onchain.rows.map((r) => ({ action: r.action, n: num(r.n) })),
+      lotStatus: lotStatus.rows.map((r) => ({ status: r.status, n: num(r.n) })),
+      topTemplates: topTemplates.rows.map((r) => ({ template: r.template, sales: num(r.n), volumeSpoils: num(r.v) })),
+    },
+    loot: {
+      regulator,
+      finds: { tradable: num(f?.tradable), tradableBound: num(f?.tradable_bound), worn: num(f?.worn), field: num(f?.field) },
+      destroyedByReason: destroyed.rows.map((r) => ({ reason: r.reason, n: num(r.n) })),
+      legendary: { tokens: num(leg?.tokens), made: num(leg?.made) },
+      steps: steps.rows.map((r) => ({ key: r.key, from: numOrNull(r.from_value), to: num(r.to_value), reason: r.reason, at: new Date(r.at).getTime() })),
     },
     spoils: {
       grantsByDay: fillDays(p.dayKeys, grantDays),

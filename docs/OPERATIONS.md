@@ -19,7 +19,7 @@ pnpm-монорепо:
 | `packages/shared` (`@extract/shared`) | Общий контракт: константы (`WORLD`, `MATCH`), экономика (`POOL`, `XP`, `BOSS_EVENT`), типы отчётов сервер → сайт, протокол, схема состояния Colyseus. Собирается в `dist`, его читают оба приложения и `scripts/econ` |
 | `apps/game-server` | Colyseus 0.16, авторитарный сервер. `src/sim` — симуляция без Colyseus (матч, NPC, пул, уборка карты). `src/world` — `WorldDirectory`: открывает карту каждого цикла (новую — за 30 с до вайпа), вайпает, пускает игроков. `src/rooms` — комната `battle`, вход только `joinById` |
 | `apps/web` | Next.js 15 + drizzle/Postgres: вход, склад, снаряжение, рынок, кошелёк, пул, расчёт выходов, опыт, лидерборды, главное меню `/play`. Клиент боя — PixiJS (`src/game`) |
-| `scripts/econ` | Модель экономики на 90 дней (`econ-sim.mjs`) |
+| `scripts/econ` | Модель экономики на 90 дней (`econ-sim.mjs`, лут v2: бюджет комнаты, регулятор M/D, рынок P2P) |
 | `scripts/gen-*.mjs` | Генерация спрайтов и арта меню (gpt-image-2) |
 
 Поток входа: `POST /api/world/join` (сайт блокирует снаряжение и подписывает билет с `matchId` и `entryId`) →
@@ -137,54 +137,23 @@ global Solana CLI config may point at mainnet.
    (например, `openssl rand -hex 32`; не менять после запуска). На существующей базе применить `004_chain_events.sql`.
 2. Сохранить `programs/.keys/` в менеджере паролей и офлайн-бэкапе: без `deploy.json` программу не обновить.
 
-## On-chain items
+## On-chain items (сняты лутом v2)
 
-Epic and legendary gear can leave the game as a Solana asset in the player's own wallet, trade for SOL
-between players without trusting the game, and come back into the game. Page: `/onchain` (linked from the top
-bar and `/economy`). Code: `apps/web/src/lib/onchain`, program `programs/spoils-market`, table `onchain_ops`
-(migration `015_onchain_items.sql`).
-
-| | |
-|---|---|
-| Collection (Metaplex Core) | `GpKomKhahD93PDJB9jhz6v32Y8oMgVKcjrBWXu2kDBhX` — [Explorer (devnet)](https://explorer.solana.com/address/GpKomKhahD93PDJB9jhz6v32Y8oMgVKcjrBWXu2kDBhX?cluster=devnet) |
-| Market program `spoils_market` | `3eu7K4GkLw1CA74Z4JSadBjsxZHNpaauWTtky6u52eGB` — [Explorer (devnet)](https://explorer.solana.com/address/3eu7K4GkLw1CA74Z4JSadBjsxZHNpaauWTtky6u52eGB?cluster=devnet) |
-| Market config PDA (seed `market`) | fee 5 %, treasury = the server authority `AHgxhkN5Qu9T9nuV5yBaSU2oR6Xk7XA1QkrYRcUiPgNN` |
-| Status (2026-10-05) | Deployed and initialized on devnet; `onchain-admin.ts smoke` and `e2e` pass on devnet |
-
-How it works:
-
-- **Send to wallet** (`export`): the server mints the item as a Core asset into the player's linked wallet (first
-  time) or moves its asset out of the game vault (later times). The server signs and pays; the item turns
-  `onchain` in the game.
-- **SOL market** (`spoils_market`): `list` moves the asset from the seller into escrow (a PDA per asset) at a
-  fixed price; `buy` pays the seller (minus the fee to the treasury) and hands the asset to the buyer in one
-  atomic transaction; `cancel` returns it. Only assets of the SPOILS collection can be listed. The game never
-  holds a seller's SOL or a listed item.
-- **Into the game** (`import`): the wallet sends the asset to the game vault (the server authority); after
-  confirmation the item lands in the importer's stash, whoever minted it. The asset is kept and reused on the
-  next send.
-- **Starter kit for SOL** (`kit`): a SOL transfer from the wallet to the treasury with a `spoils:kit:<op>` memo;
-  the kit is granted after confirmation (same daily cap as the balance purchase).
-
-Trust model: for every player-signed action the server builds the transaction (fee payer = the linked wallet)
-and stores its message; `/api/onchain/submit` accepts only that exact message with valid signatures, sends it,
-waits for confirmation and only then applies the game effect, once. Ops left unconfirmed are settled later
-(landed → done, blockhash expired → expired; a never-landed export puts the item back). Item metadata
-(`/api/onchain/meta/<item>`) shows live durability from the game. The player market inside the game is priced in
-CR (alpha); SOL trades go only through this escrow.
+Вывод предметов в кошелёк (Core-ассеты на devnet), рынок за SOL `spoils_market`, возврат в игру и стартовый набор за SOL
+убраны в WP-3 (лут v2, `docs/HEX_WORLD.md` §10.3): страница `/onchain`, маршруты `/api/onchain/*`, `lib/onchain/*` кроме
+`sol.ts`. Миграция 033 переводит оставшиеся `onchain`-вещи в `destroyed` (`v2_devnet_closed`; это devnet-ассеты без
+стоимости). Программа `programs/spoils-market` и таблица `onchain_ops` остаются как история. Рынок игроков — только P2P
+за SPOILS (`lib/p2p/market.ts`). Код Core-минта переехал в `apps/web/src/lib/prizes/nft.ts` (NFT призов сезона,
+`GUILD_SEASON_RULES.md` §7.5); скрипт оператора теперь только для коллекции призов:
 
 ```bash
 T=apps/game-server/node_modules/.bin/tsx
-cd programs && nice -n 10 env CARGO_BUILD_JOBS=4 anchor build -p spoils_market && cargo test -p spoils-market && cd ..
-$T programs/scripts/onchain-admin.ts status
-$T programs/scripts/onchain-admin.ts smoke GpKomKhahD93PDJB9jhz6v32Y8oMgVKcjrBWXu2kDBhX   # raw program flow, 2 throwaway wallets
-$T programs/scripts/onchain-admin.ts e2e GpKomKhahD93PDJB9jhz6v32Y8oMgVKcjrBWXu2kDBhX     # the web code against devnet + extract_test
-apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/onchain/onchain.test.ts
+$T programs/scripts/onchain-admin.ts balance                                  # баланс authority (платит минты)
+$T programs/scripts/onchain-admin.ts create-collection https://<домен>/<json> [имя]   # коллекция призов (devnet по умолчанию)
+$T --test apps/web/src/lib/prizes/nft.test.ts
 ```
 
-Server setup: `ONCHAIN_COLLECTION=GpKomKhahD93PDJB9jhz6v32Y8oMgVKcjrBWXu2kDBhX` in `.env` (the rest have devnet
-defaults, see `.env.example`), migrations `014_cr_market.sql` and `015_onchain_items.sql`. The authority key pays
-for mints (~0.003 SOL each) and receives fees and kit payments; keep it topped up on devnet.
+Переменные `ONCHAIN_*` и `MARKET_FEE_BPS` / `MARKET_VISIBLE_DELAY_MS` больше не читаются (убраны из `.env.example`).
 
 ## Deploy
 
@@ -230,8 +199,9 @@ docker compose logs -f web game-server cron
   alpha-loot find fails with a 500 until the server's retries give up. `018_seeker.sql` adds the Seeker perk tables
   (`seeker_checks`, `seeker_claims`) and the `seeker` source of `pass_unlocks`: the party poll and the leaderboard
   badges read `seeker_checks`, so without it `/api/party` and `/api/quests/badges` answer 500.
-- Alpha loot (`packages/shared/src/alpha-loot.ts`): the game server mints extra weapons / gear in containers, supply
-  drops and on the floor, on by default. `ALPHA_LOOT=0` on the game server turns it off (the v4 loot exactly).
+- Лут v2 (WP-3) убрал слой alpha loot и переменную `ALPHA_LOOT`: торгуемое создаёт только бюджет комнаты
+  (`apps/game-server/src/sim/mint.ts`), `packages/shared/src/alpha-loot.ts` — броски находок для него. Старая
+  `ALPHA_LOOT` в env сервера ни на что не влияет; её можно убрать.
 - Ship the web, the iDos shell (`deploy/idos-shell`, it bundles the same client) and the game server together. The
   map generator is at `MAP_GEN_VERSION` 5 (map v3, 20 blocks, mapHash `b069fc24`): while any one of them still runs
   the old map every join from it is refused with `map_mismatch`. The web goes live first or at the same
@@ -258,6 +228,8 @@ docker compose logs -f web game-server cron
   | `GET /api/cron/replays-retention` | cron (Bearer `CRON_SECRET`), daily 03:30 UTC |
   | `GET /api/cron/invariants` | cron (Bearer `CRON_SECRET`), daily 02:40 UTC |
   | `GET /api/cron/retry-grants` | cron (Bearer `CRON_SECRET`), every 10 min |
+  | `GET /api/cron/spoils-price` | cron (Bearer `CRON_SECRET`), every minute (loot v2: the intent price guard's samples) |
+  | `POST /api/trader/repair`, `GET`/`POST /api/trader/cosmetic` | registered players (loot v2: repair for CR, CR cosmetics) |
 - Order: the web first, then the game server. Restart the game server right after a wipe (a minute past 00:00,
   00:45, 01:30… UTC): a restart in the middle of a map voids it, gear goes back to its owners, and the server opens
   a fresh copy of the current map.
@@ -378,6 +350,72 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    (с лимитом 2 500). Очки не теряются. При возврате на WP-1 — скрипт из п. 3 (снимки входам старого web, перенос его строк
    в `s0` после первых новых строк `s0`, пересчёт недель). Если откатывали уже после `SPOILS_PRESEASON=0`, скрипт тоже
    безопасен: строки старого web тогда новее последней `s0` и остаются в S1.
+
+### Лут v2 на Steppe (WP-3, миграция 033)
+Правила — `docs/HEX_WORLD.md` §10, книга — `packages/shared/src/tile-loot.ts` (`STEPPE_BUDGET`, `BUDGET`, `ITEM_SINKS`,
+`REGULATOR`, `SHOP_GUARD`), код — `apps/game-server/src/sim/mint.ts` (бюджет комнаты), `apps/web/src/lib/inventory/raids.ts`
+(находки и уничтожение), `apps/web/src/lib/economy/daily.ts` (регулятор) и `lib/economy/changes.ts` (публичный журнал
+«Economy changes»), `apps/web/src/lib/spoils-pay/{price-guard,dbc-price,spot-price}.ts` (защита курса).
+Выкатка — web, затем game server; оболочка iDos не меняется. Ремонт, CR-косметика (титулы, спреи, баннеры ленты) и
+`backpack_4` уже в клиенте этой ветки: на spoils.gg они появятся с выкаткой web, в iDos — со сборкой №1 (что видит
+старая оболочка — п. 6).
+1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/033_loot_v2.sql`. Первая
+   команда — `alter type item_origin add value 'mint'` (вне транзакции); дальше три транзакции с `lock_timeout 2s`:
+   колонки и таблицы (`items.found_*`, `mint_class`, `scored_at`, `clean`, `raids.legendary_token`, `users.spray`,
+   `users.kill_banner`, `spoils_price_samples`, `economy_param_log`, источник `cr` у `pass_unlocks`, строки
+   `mint_mult_t1..t4 = 1`), индексы,
+   закрытие старой экономики: CR-лоты игроков → `cancelled`, вещь продавцу (`v2_market_closed`); лоты казны и все
+   `lost_pool` / `treasury` → `destroyed` (`v2_pool_closed`); `onchain` → `destroyed` (`v2_devnet_closed`); находки
+   ALPHA LOOT (`origin = 'alpha'`) и вещи Raider kit, купленные до 033 (по выдаче магазина: `item_events` 'grant' с
+   ref `store:<интент>` интента `raider_kit.*`), → bound (`v2_alpha_bound` / `v2_kit_bound`; P2P-лот без оплаты
+   снимается первым, лот, который держит платёж, остаётся — повторный запуск привяжет вещь потом). Счётчики — в `NOTICE`; список — журнал:
+   `select reason, count(*) from item_events where ref_id = 'migration-033' or reason in ('v2_market_closed', 'p2p_cancel') group by 1;`.
+   Повторный запуск ничего не двигает. Затем `migrate` без `--force` — пустой diff по `items`, `raids`, новым таблицам.
+2. **Деплой web**, потом **game server через минуту после вайпа** (00:00, 00:45, 01:30… UTC). Старый game server с новым
+   web совместим (вход отвечает `pool: []`, `bossFill: []`; `alphaFound` создаётся bound, `expiredToPool` уничтожается),
+   новый game server со старым web — нет (старый web не создаёт находки `finds`). Откат: сначала game server, потом web;
+   миграцию не откатывать (колонки nullable, закрытые состояния старый web не пишет заново).
+3. **Cron `spoils-price` каждую минуту** — в `deploy/cron/schedule.json` и `apps/web/vercel.json`; сервис `cron` читает
+   расписание при старте: `docker compose restart cron`. Без 20 образцов за 30 минут интенты в долларах (магазин,
+   пропуск, гильдия) не создаются («Token price is moving — try again in a few minutes»): первые покупки — через полчаса
+   после старта крона. Env `SPOILS_PRICE_GUARD=0` (только имя) отключает защиту — только для dev без крона.
+   Источник цены (HW §10.14): `sqrtPrice` пула Meteora DBC SPOILS (`getAccountInfo` через `SOLANA_MAINNET_RPC_URL`,
+   пул — `SPOILS_DBC_POOL`, по умолчанию `2cbSjd…J7J`; курс SOL/USD — Jupiter), при сбое RPC или после миграции кривой —
+   Jupiter. Тот же источник у живого спота маршрутов (магазин, пропуск, гильдия). Проверка:
+   `select source, count(*) from spoils_price_samples where at > now() - interval '1 hour' group by 1;` → почти всё `dbc`.
+   Ответ крона: `{"ok": true, "sampled": true, "usd": …, "source": "dbc"}`.
+4. Проверка: `select count(*) from items where state in ('lost_pool', 'treasury', 'onchain')` → 0; новые находки —
+   `origin = 'mint'` с `found_by`, `found_tier = 2`, `found_world = 'steppe'`; легендарок (`match_results.payload->'mint'->>'legendary'`
+   комнат, открытых за UTC-сутки одним сервером, `raids.server_id`) не больше 12 — токенов за сутки может быть больше:
+   комната без легендарки свой возвращает (HW §10.17); `match_results.payload->'mint'` у закрытых комнат; инварианты `mint_conservation`, `closed_states`
+   зелёные; `select * from economy_param_log order by at desc limit 10` после первого `economy-daily` — те же шаги
+   публично на `/season` и `/economy` (блок «Economy changes») и в `GET /api/economy/changes`.
+5. Удалены: торгуемый стартовый набор за SOL (`/api/stash/starter`), CR-рынок (`/api/market/*`, NPC-лоты), рынок за SOL
+   (`/api/onchain/*`, `/onchain`), ящики iDos (`/api/idos/shop*`), снаряжение у торговца за CR (`/api/trader/bound`),
+   засев пула (`scripts/seed-economy.ts`). Магазин SPOILS и P2P-рынок остаются.
+6. **Старая оболочка iDos до сборки №1.** Она собрана со старым клиентом: вкладка Traders показывает список «Bound gear» из
+   своего бандла, вкладка Market — CR-лоты, магазин — ящики. Эти пути (`/api/trader/bound`, `/api/market/*`,
+   `/api/idos/shop`, `/api/idos/shop/buy`, `/api/stash/starter`, `/api/onchain/*`) оставлены заглушками: GET и POST
+   отвечают `410 {"error": "gone", "message": …}`, и старый клиент показывает текст ошибки на клике (например, «Gear is
+   no longer sold for CR. The trader keeps ammo and meds; gear comes from raids and the Market.») вместо пустого 404.
+   Код — `apps/web/src/lib/lobby/legacy-gone.ts`. Удалить заглушки вместе со сборкой №1 (новая оболочка их не зовёт).
+   Там же `LEGACY_MARKET_COMPAT`: `market.listingFeeCr` (нули) в ответе `/api/stash` — старый диалог выставления CR-лота
+   читает его при отрисовке и без поля падает; убрать вместе с заглушками.
+   Проверка после деплоя: `curl -si -X POST https://spoils.gg/api/trader/bound | head -1` → `HTTP/2 410`.
+7. **`backpack_4` и сборка №1.** Game server создаёт `backpack_4` «Expedition pack» (20 слотов, только T4: зона Radar и
+   сумка Commander) лишь при env `LOOT_SHELL_BUILD=1` (только имя; по умолчанию 0 — вместо него `backpack_3` на тех же
+   бросках). Ставить 1, когда сборка №1 залита и включена: старая оболочка не знает этот предмет и слоты `b16`–`b19`.
+8. **Новость о луте.** Пост `2026-10-14-loot-update` в `apps/web/src/content/news.ts` (первый в списке, от него зависит
+   точка News): перед выкаткой web поменять `id` и `date` на день выкатки, если это не 14.10.
+9. **Лимит открытых интентов в часы скачков (сумма Влада).** По умолчанию лимита нет. Включить:
+   `insert into economy_params (key, value) values ('intent_jump_cap_cents', '<центы>') on conflict (key) do update set value = excluded.value, updated_at = now();`
+   и строка в публичный журнал, как у аварийного `mint_mult` (блок «Economy changes» покажет её как «Purchase cap after
+   a price jump» в долларах):
+   `insert into economy_param_log (key, from_value, to_value, reason) values ('intent_jump_cap_cents', '<было>', '<центы>', 'manual');`
+   Выключить — значение 0. Действует только в час после скачка цены (HW §10.14).
+10. **Проверка дрейфа схемы** до выкатки: `scripts/db/schema-drift.sh --base <ветка до WP-3>` (локальная Postgres, своя
+   временная база) → `OK: no drift`; печатает лишние операторы `drizzle-kit push` и выходит с 1, если SQL 033 и
+   `schema.ts` расходятся.
 
 ### Social tasks («Earn SPOILS»)
 
@@ -531,18 +569,23 @@ Seeker card: its host does not serve the APK.
 4. Журнал изменений стоп-кранов (он же на странице `/admin/params`):
    `select at, admin_nickname, target, old_value, new_value, note from admin_audit order by at desc limit 20;`
 
-Стоп-краны — ключи `economy_params`, которые читает World v6: `autosell_mult` (в полосе регулятора 0.6–1.3; крон
-`economy-daily` продолжает двигать его от нового значения), `pool_risk_k` (0–2; 0 — стоп выдачи пула входам, сумка
-босса заполняется отдельно), `market_paused` (1 — рынок игроков не принимает лоты и не продаёт, ответ 503, снять свой
-лот можно) и `kit_sale_paused` (1 — торгуемый стартовый набор не продаётся, бесплатный выдаётся). `pool_max_per_match`
-показан только для чтения: World v6 его не читает. Денежные числа из админки не меняются.
+Стоп-краны — ключи `economy_params`, которые читает World v6: `autosell_mult` (в полосе регулятора `AUTOSELL.MIN`–`MAX`,
+с лута v2 0.25–1; крон `economy-daily` продолжает двигать его от нового значения) и `market_paused` (1 — рынок игроков
+не принимает лоты и не продаёт, ответ 503, снять свой лот можно). Только для чтения: `mint_mult_t1..t4` (множители
+бюджета торгуемого, лут v2; двигает только `economy-daily` по M/D, каждый шаг — в `economy_param_log`, ручной правки нет)
+и ключи, которые лут v2 больше не читает (`pool_risk_k`, `pool_min_reserve`, `pool_max_per_match`, `tax_acc`,
+`kit_sale_paused`, `seeded_at`). Денежные числа из админки не меняются.
 
 Сверка инвариантов (B6): `/admin/invariants` и строка статуса наверху `/admin`. Крон `invariants` каждую ночь в
 02:40 UTC в одном снимке базы (read only, repeatable read) проверяет: каждая вещь в одном месте и её колонки совпадают
 с состоянием; ни одна вещь не лежит одновременно на складе и в рейде; состояние и владелец вещи совпадают с последней
 записью `item_events`, а число вещей по состояниям — с журналом; `credits = 1000 + Σ credit_ledger` и
 `balance_cents = Σ money_ledger` у каждого игрока; покупки, продажи, комиссии и наборы сходятся в ноль; казна (`house`)
-только получает, выводов SOL нет; нет отрицательных балансов; выдачи пула сходятся с журналом. Результат с числом
+только получает, выводов SOL нет; нет отрицательных балансов; старые выдачи пула сходятся с журналом; лут v2:
+`mint_conservation` (у закрытой комнаты за 8 дней строк находок из бюджета не больше, чем `minted` в её отчёте, а он
+не больше `BUDGET.HARD_CAP_PER_ROOM`; потрачено не больше бюджета; легендарок не больше одной; комната с находками без
+отчёта бюджета — расхождение) и `closed_states` (нет вещей в `lost_pool` / `treasury` / `onchain` и открытых CR-лотов —
+после миграции 033). Результат с числом
 расхождений и до 10 примеров id пишется в `invariant_runs` (миграция `012_invariants.sql`), при расхождении — строка
 `[invariants] FAILED …` в логах и POST на `ALERT_WEBHOOK_URL` (Slack или Discord, необязательно). Кнопка «Проверить
 сейчас» запускает то же вручную. На существующей базе:

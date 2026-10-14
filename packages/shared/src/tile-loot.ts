@@ -161,13 +161,30 @@ export const BUDGET = {
   /** Placement keeps this far from living humans; retry every 10 s. */
   PLACE_CLEAR_PX: 1_500,
   RETRY_MS: 10_000,
+  /**
+   * A placed mint whose container nobody opened for this long moves to another target by the same
+   * rule (unseen: contents show only on open), unless a living human is within PLACE_CLEAR_PX of it.
+   */
+  REPLACE_AFTER_MS: 5 * MIN,
   /** Accruals × clamp((wipeAt − 3 min − t) / 12 min, 0, 1). */
   TAPER: { BEFORE_WIPE_MS: 3 * MIN, SPAN_MS: 12 * MIN },
-  /** Placement weight by container kind × (tier + 1)² × 4 in a locked room × 2 near a boss; loot spots T2+ 0.5. */
+  /**
+   * Placement weight by container kind × (tier + 1)² × 4 in a locked room × 2 near a boss; loot spots T2+ 0.5.
+   * A locked room's containers are targets only once its gate is open (a still-locked room pays its
+   * key through the stash, §10.7).
+   */
   TARGET_WEIGHT: { weapon_box: 3, safe: 3, toolbox: 1.5, crate: 1, pc: 1, med_case: 0.5, fridge: 0.25, stash: 0.25 } as Readonly<Record<ContainerKind, number>>,
   TARGET_LOCKED_MULT: 4,
   TARGET_BOSS_MULT: 2,
+  /** "Near a boss" for TARGET_BOSS_MULT: a container within this distance of the living boss's spot. */
+  TARGET_BOSS_PX: 1_600,
   TARGET_LOOT_SPOT: 0.5,
+  /**
+   * Locked-room stashes that hold a reserve at once in one budget room (HW §10.5 "тайник запертой комнаты"; WP-3
+   * default): a hex tile has one locked room; the Steppe room holds ten, and ten reserves of keys nobody uses would
+   * starve the placement. The next key in play reserves when the first stash is made or its key leaves.
+   */
+  STASH_RESERVES_PER_ROOM: 1,
   /** Emergency limit of minted items per room (log mint_overflow, stop). */
   HARD_CAP_PER_ROOM: 30,
   /** Legendaries per server per UTC day (only with a legendaryToken from the web), ≤ 1 per T4 room per cycle. */
@@ -193,27 +210,76 @@ export interface BudgetArrival {
 }
 
 /**
+ * The Steppe before the hexes (HEX_WORLD_PLAN WP-3, compatible release L1): one shard-cycle is one
+ * budget room with its own BASE / PER_ARRIVAL / CAP and the stake measured against STAKE.FULL[TIER].
+ * TIER is also the room's slot-price tier (slotPrice), the found_tier of its finds, the airdrop mix
+ * and the tier of the regulator's mint_mult. Mint tables follow the container's zone tier.
+ * Invariant (CI, like the tiles): PER_ARRIVAL · RV.AVG_MINT[TIER] ≤ ARRIVAL_STAKE_SHARE_MAX · STAKE.FULL[TIER].
+ */
+export const STEPPE_BUDGET = { TIER: 2, BASE: 4, PER_ARRIVAL: 0.6, CAP: 24 } as const;
+
+/** BASE / PER_ARRIVAL / CAP of one budget room and the tier its stake is measured against. */
+export interface BudgetParams {
+  tier: TileTier;
+  base: number;
+  perArrival: number;
+  cap: number;
+}
+
+/** Budget parameters of a hex tile of `tier` (BUDGET). */
+export function tileBudgetParams(tier: TileTier): BudgetParams {
+  return { tier, base: BUDGET.BASE[tier], perArrival: BUDGET.PER_ARRIVAL[tier], cap: BUDGET.CAP[tier] };
+}
+
+/** Budget parameters of a Steppe shard-cycle (STEPPE_BUDGET). */
+export function steppeBudgetParams(): BudgetParams {
+  const s = STEPPE_BUDGET;
+  return { tier: s.TIER, base: s.BASE, perArrival: s.PER_ARRIVAL, cap: s.CAP };
+}
+
+/**
+ * B = min(CAP, max(0, min(BASE, q − 1)) + Σ PER_ARRIVAL · s_i · taper_i) · mint_mult, in slots, for any
+ * budget room (a hex tile or a Steppe shard-cycle). `arrivals` are CREDITED arrivals only; q counts
+ * those with s ≥ STAKE.TRADABLE_MIN, so a solo player or stakeless players get no BASE.
+ */
+export function budgetSlots(p: BudgetParams, arrivals: readonly BudgetArrival[], mintMult?: number, wipeAtMs?: number): number {
+  let q = 0;
+  let acc = 0;
+  for (const a of arrivals) {
+    const s = stakeShare(a.stakeCents, p.tier);
+    if (s >= STAKE.TRADABLE_MIN) q++;
+    const taper = a.atMs !== undefined && wipeAtMs !== undefined ? budgetTaper(a.atMs, wipeAtMs) : 1;
+    acc += p.perArrival * s * taper;
+  }
+  const base = Math.max(0, Math.min(p.base, q - 1));
+  const mult = mintMult !== undefined && Number.isFinite(mintMult) ? Math.max(0, mintMult) : 1;
+  return Math.min(p.cap, base + acc) * mult;
+}
+
+/**
  * Tradable budget of a tile cycle in slots (HW §10.5). `arrivals` are CREDITED arrivals only (first
  * credit of a session on this tier). BASE works only with q ≥ 2 (q — arrivals with s ≥
  * STAKE.TRADABLE_MIN) and never above q − 1: a solo player or stakeless players get no BASE.
  */
 export function tileBudget(i: { tier: TileTier; arrivals: readonly BudgetArrival[]; mintMult?: number; wipeAtMs?: number }): number {
-  let q = 0;
-  let acc = 0;
-  for (const a of i.arrivals) {
-    const s = stakeShare(a.stakeCents, i.tier);
-    if (s >= STAKE.TRADABLE_MIN) q++;
-    const taper = a.atMs !== undefined && i.wipeAtMs !== undefined ? budgetTaper(a.atMs, i.wipeAtMs) : 1;
-    acc += BUDGET.PER_ARRIVAL[i.tier] * s * taper;
-  }
-  const base = Math.max(0, Math.min(BUDGET.BASE[i.tier], q - 1));
-  const mult = i.mintMult !== undefined && Number.isFinite(i.mintMult) ? Math.max(0, i.mintMult) : 1;
-  return Math.min(BUDGET.CAP[i.tier], base + acc) * mult;
+  return budgetSlots(tileBudgetParams(i.tier), i.arrivals, i.mintMult, i.wipeAtMs);
 }
 
 /** Price of an item in budget slots: ceil(RV / RV.AVG_MINT[tier]), at least 1. */
 export function slotPrice(rvCentsOfItem: number, tier: TileTier): number {
   return Math.max(1, Math.ceil(Math.max(0, rvCentsOfItem) / RV.AVG_MINT[tier]));
+}
+
+/**
+ * Regulator class (HW §10.15) of a tradable item that has no found_tier (shop, seed, pre-v2 rows):
+ * the tier whose RV.AVG_MINT is nearest to the item's RV (a tie goes to the lower tier). Items the
+ * game minted use their found_tier instead.
+ */
+export function rvTierClass(rvCentsOfItem: number): TileTier {
+  const rv = Number.isFinite(rvCentsOfItem) ? Math.max(0, rvCentsOfItem) : 0;
+  let best: TileTier = 1;
+  for (const t of [1, 2, 3, 4] as const) if (Math.abs(RV.AVG_MINT[t] - rv) < Math.abs(RV.AVG_MINT[best] - rv)) best = t;
+  return best;
 }
 
 // ---------------------------------------------------------------- §10.6 mint tables
@@ -375,6 +441,39 @@ export const ITEM_SINKS = {
   DESTROY_REASONS: ["break", "mia", "expire", "armor_zero", "wear_zero"] as readonly DestroyReason[],
 } as const;
 
+/** A repair at the trader (HW §10.12): what it restores, what it costs, the new ceiling. */
+export interface RepairQuote {
+  /** Durability points (of 100) restored: back up to the current maximum. */
+  restored: number;
+  /** CR: restored × ITEM_SINKS.REPAIR_CR_PER_POINT by kind and rarity / level, rounded up. */
+  cr: number;
+  /** The maximum after the repair: max − REPAIR_MAX_DECAY × restored (the item comes back at it). */
+  maxAfter: number;
+}
+
+/**
+ * Repair quote of a unique at `durPct` of `maxPct` (DB percentages): weapons by rarity, armor and
+ * backpacks by level (backpack_4 at the level-3 price). Null for what cannot be repaired (no unique
+ * def, nothing to restore). The caller enforces "Worn is never repaired" and binds a tradable item.
+ */
+export function repairQuote(def: string, rarity: number, durPct: number, maxPct: number): RepairQuote | null {
+  const d = itemDef(def);
+  if (!d?.unique) return null;
+  const max = Math.max(0, Math.min(100, Number.isFinite(maxPct) ? maxPct : 100));
+  const dur = Math.max(0, Math.min(max, Number.isFinite(durPct) ? durPct : 0));
+  const restored = Math.round((max - dur) * 100) / 100;
+  if (!(restored > 0)) return null;
+  const p = ITEM_SINKS.REPAIR_CR_PER_POINT;
+  const per =
+    d.cat === "weapon"
+      ? p.weapon[Math.max(0, Math.min(3, Math.floor(rarity)))]!
+      : d.cat === "armor"
+        ? p.armor[Math.max(1, Math.min(3, d.armorLevel ?? 1))]!
+        : p.backpack[Math.max(1, Math.min(3, d.bpLevel ?? 1))]!;
+  const maxAfter = Math.round((max - ITEM_SINKS.REPAIR_MAX_DECAY * restored) * 100) / 100;
+  return { restored, cr: Math.ceil(restored * per), maxAfter };
+}
+
 // ---------------------------------------------------------------- §10.15 the M/D regulator
 
 export const REGULATOR = {
@@ -426,8 +525,11 @@ export const SHOP_GUARD = {
   /**
    * Intent price guard (shop, pass, guild): price = min(spot, TWAP 30 min, TWAP 6 h); no new intents
    * when |spot / TWAP30 − 1| > 15 % or < 20 samples in 30 min; intents live 5 min; a sample a minute.
+   * JUMP_HOUR_MS: the "price-jump hours" of the open-intent cap — the hour after any sample that sat more
+   * than JUMP_MAX off its own TWAP30. The cap itself is a sum of money (Vlad's): economy param
+   * intent_jump_cap_cents, 0 = no cap (the web's PARAM.INTENT_JUMP_CAP_CENTS).
    */
-  INTENT: { TWAP_SHORT_MS: 30 * MIN, TWAP_LONG_MS: 6 * 60 * MIN, JUMP_MAX: 0.15, MIN_SAMPLES: 20, TTL_MS: 5 * MIN, SAMPLE_EVERY_MS: MIN },
+  INTENT: { TWAP_SHORT_MS: 30 * MIN, TWAP_LONG_MS: 6 * 60 * MIN, JUMP_MAX: 0.15, MIN_SAMPLES: 20, TTL_MS: 5 * MIN, SAMPLE_EVERY_MS: MIN, JUMP_HOUR_MS: 60 * MIN },
   INTENT_PAUSED_LABEL: "Token price is moving — try again in a few minutes",
   /** lock_raids −1 per session at the final exit: legs ≥ 8 min in total and ≥ 3 min on a T2+ tile. */
   LOCK_RAIDS: { MIN_ONMAP_MS: 8 * MIN, MIN_DEEP_MS: 3 * MIN },

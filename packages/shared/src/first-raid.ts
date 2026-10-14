@@ -17,7 +17,7 @@
  * it (sim/first-raid.ts), the client draws the quest line, the markers and the edge arrow.
  */
 
-import type { AlphaUnique } from "./alpha-loot.js";
+import type { LootUnique } from "./alpha-loot.js";
 import type { WeaponId } from "./items.js";
 
 export const FIRST_RAID = {
@@ -100,7 +100,7 @@ export const FIRST_RAID = {
 
 /** What a personal crate holds: uniques (minted by the server, bound to the first raider) and fungible stacks, in this order. */
 export interface FirstRaidLoot {
-  uniques: AlphaUnique[];
+  uniques: LootUnique[];
   /** `free`: a FREE stack (ITEM_FLAG.FREE: merges with the free kit's, vanishes at the exit). */
   fungibles: Array<{ def: string; qty: number; free?: boolean }>;
 }

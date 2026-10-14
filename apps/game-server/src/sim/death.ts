@@ -1,14 +1,15 @@
 /**
  * Death (critique "Durability semantics and death wear", inventory memo §2.4):
  * - every non-FREE unique breaks with BREAK_CHANCE_ON_DEATH: flagged BROKEN, resolved as `lost` and
- *   reported in PlayerExitReport.lost (web: → lost pool at −8 dur); a BROKEN copy stays in the corpse
- *   in its slot order so searchers see what broke (never takeable, never counted as left inside);
+ *   reported in PlayerExitReport.lost (web, loot v2: destroyed, reason break); a BROKEN copy stays in
+ *   the corpse in its slot order so searchers see what broke (never takeable, never counted as left inside);
  * - survivors keep their durability (and magazine) and stay in the corpse for others;
  * - fungibles (ammo, meds, junk) never break; FREE items vanish;
  * - every human corpse holds a dog tag (label = nickname, lvl = level, ref = self key → the victim
  *   userId in reports), so it has to be searched for; NPCs leave none (no NPC farming);
- * - every NPC bag (boss, guard, marauder) is exempt from the break roll (NPC.NO_BREAK): pool items
- *   on bosses and carriers always reach the corpse; NPC gear is FREE and vanishes. A marauder or
+ * - every NPC bag (boss, guard, marauder) is exempt from the break roll (NPC.NO_BREAK): budget mints
+ *   on carriers always reach the corpse, and the event boss's body gets its bag (loot v2, sim/mint.ts
+ *   onBossDeath); NPC gear is FREE and vanishes. A marauder or
  *   guard body always holds the ammo line of its bag (rollNpcLoot / rollGuardLoot; NPCs never fire
  *   it, bag.ts), so no searched NPC body is empty (11.10).
  * Kill credit: `kills` (HUD, reports, XP_KILL) counts human victims only; a human's NPC kills go to
@@ -131,7 +132,7 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
 
 /**
  * What happens to a carried list on death; pure apart from the rng draws (one per unique, none
- * with `noBreak`: every NPC bag, NPC.NO_BREAK — every pool item reaches the corpse).
+ * with `noBreak`: every NPC bag, NPC.NO_BREAK — every unique it carries reaches the corpse).
  */
 export function deathSplit(
   carried: readonly ItemLike[],
@@ -170,6 +171,10 @@ export function buildCorpse(m: Match, rt: PlayerRuntime, killer: PlayerRuntime |
   clearSlots(rt);
   // Guests drop no tag (WORLD v6 D22, DOG_TAG.GUEST_TAG).
   if (!rt.isNpc && (!rt.guest || DOG_TAG.GUEST_TAG)) shown.push(makeItem("junk_dogtag", { label: rt.nickname, lvl: rt.level, ref: rt.selfKey }));
+  // Loot v2: the event boss's bag, paid from the room's budget reserve (sim/mint.ts), lies in its body.
+  if (rt.isNpc) shown.push(...m.mint.onBossDeath(rt));
+  // A room key the NPC carried now lies open to humans: its room's stash reserves its price (HW §10.5).
+  if (rt.isNpc) m.objectives.onKeysSeen(shown);
   // Broken uniques stay in the body as BROKEN copies, in their slot order: searchers see what was
   // lost (fog-safe: loot entries reach searchers only) but can never take them (takeFromLoot), and
   // they are no part of what is left inside (remaining / leftInside / emptied).

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
-import { HEADERS, type EntryRequest, type ShardOpenRequest, type WorldEventReport } from "@extract/shared";
+import { HEADERS, REGULATOR, type EntryRequest, type ShardOpenRequest, type WorldEventReport } from "@extract/shared";
 import {
   SERVER_INSTANCE,
   announceBoot,
@@ -13,6 +13,7 @@ import {
   offExitSettled,
   onExitSettled,
   openShard,
+  clampMintMult,
   parseEntryResponse,
   parseExitSettled,
   postSigned,
@@ -309,6 +310,32 @@ test("openShard posts a signed ShardOpenRequest to raids/open; 4xx → rejected,
   } finally {
     console.error = prevErr;
   }
+});
+
+test("openShard: mint_mult is held to REGULATOR.RANGE; the legendary token passes through", async () => {
+  const req = {
+    matchId: randomUUID(), cycleId: 663_001, shard: 0, roomId: "abd", mode: "live", mapId: "steppe", matchSeed: 9,
+    startsAt: 1, entryClosesAt: 2, endsAt: 3, boss: null, nextBoss: null,
+    serverId: SERVER_INSTANCE.serverId, instanceId: SERVER_INSTANCE.instanceId,
+  } as ShardOpenRequest;
+  const [lo, hi] = REGULATOR.RANGE;
+  const cases: Array<[unknown, number | undefined]> = [[1.1, 1.1], [hi, hi], [4, hi], [3.9, hi], [lo, lo], [0, lo], [-1, lo], ["2", undefined], [null, undefined]];
+  for (const [sent, got] of cases) {
+    const srv = await serve(() => 200, JSON.stringify({ status: "opened", autosellMult: 1, mintMult: sent, legendaryToken: "tok" }));
+    try {
+      await withEnv({ WEB_API_BASE_URL: `http://127.0.0.1:${srv.port}`, GAME_SERVER_HMAC_SECRET: "s" }, async () => {
+        const r = await openShard(req, { backoffMs: 1 });
+        assert.ok(r && r !== "rejected");
+        assert.equal(r.mintMult, got, `mintMult ${JSON.stringify(sent)} → ${got}`);
+        assert.equal(r.legendaryToken, "tok");
+      });
+    } finally {
+      srv.close();
+    }
+  }
+  assert.equal(clampMintMult(hi + 1), hi);
+  assert.equal(clampMintMult(lo - 1), lo);
+  assert.equal(clampMintMult(1), 1);
 });
 
 test("enterRaid: a busy web (503) is retried with the same entryId; the reply is sanitized against the request", async () => {

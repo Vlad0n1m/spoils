@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ALPHA_LOOT } from "./alpha-loot.js";
+import { LOOT_V2 } from "./alpha-loot.js";
 import { FREE_KIT } from "./constants.js";
 import {
   FIRST_RAID,
@@ -95,5 +95,5 @@ test("marked crates: never empty; the first always holds the basic backpack (lev
     assert.ok(l.uniques.length + l.fungibles.length >= 2);
     for (const f of l.fungibles) assert.ok(itemDef(f.def) && f.qty >= 1 && f.qty <= itemDef(f.def)!.stack, f.def);
   }
-  assert.ok(one.uniques.length + two.uniques.length <= ALPHA_LOOT.MAX_PER_EXIT);
+  assert.ok(one.uniques.length + two.uniques.length <= LOOT_V2.MAX_PER_EXIT);
 });

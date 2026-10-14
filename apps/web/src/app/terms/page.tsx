@@ -118,8 +118,8 @@ export default function TermsPage() {
       <LegalSection id="onchain" title="5. On-chain items, wallets and tokens">
         <ul>
           <li>
-            Some items can be moved to your Solana wallet as on-chain assets and traded for SOL in the game&rsquo;s market.
-            During the alpha this runs on Solana devnet, where SOL has no real value.
+            In-game items stay in the game. The store and the player market take payment in SPOILS from your linked Solana wallet;
+            on the market the buyer&rsquo;s wallet pays the seller directly, in the same transaction.
           </li>
           <li>
             Your wallet is yours: you control its keys and sign every transaction yourself. We cannot reverse, cancel or

@@ -8,7 +8,7 @@ import { membershipOf } from "../guild/guild";
 import { seasonPool } from "../spoils-pay/ledger";
 import { payWallets } from "../spoils-pay/config";
 import { poolTotal } from "./pool-balance";
-import { spoilsPrice } from "../idos/token-price";
+import { spoilsSpot } from "../spoils-pay/spot-price";
 import { currentSeason, seasonOpen, type SeasonInfo } from "./config";
 import { passStatus } from "./verified";
 import { guildSeasonStanding, seasonLeaderboard } from "./points";
@@ -44,7 +44,7 @@ export async function seasonPublic(db: Db, me: string | null, now: number, seaso
   const [pool, board, price] = await Promise.all([
     seasonPool(db, season.id),
     seasonLeaderboard(db, season, me),
-    spoilsPrice.get().catch(() => null),
+    spoilsSpot.get().catch(() => null),
   ]);
   return {
     serverTime: now,

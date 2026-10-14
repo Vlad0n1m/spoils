@@ -1,25 +1,19 @@
 /**
- * WORLD v6 web admission (spec §4.2, test T19) against the isolated `extract_test` database.
+ * WORLD v6 web admission (spec §4.2, test T19) and loot v2's raids/open (mint_mult, legendary tokens;
+ * docs/HEX_WORLD.md §10.5) against the isolated test database.
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/inventory/world.test.ts
  */
 import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import {
-  BOSSES,
-  POOL,
-  WORLD,
-  uniqueTierScore,
-  type EntryRequest,
-  type ShardOpenRequest,
-} from "@extract/shared";
+import { BUDGET, STAKE, WORLD, type EntryRequest, type ShardOpenRequest } from "@extract/shared";
 import { itemEvents, items, loadouts, raidEntries, raids } from "../../db/schema";
 import { addStack } from "./transition";
 import { lockLoadout } from "./loadout";
 import { applyExit } from "./raids";
-import { enterRaid, openShard, recordWorldEvent } from "./world";
-import { PARAM, setParam } from "../economy/params";
+import { LEGENDARY_REPORT_GRACE_MS, enterRaid, openShard, recordWorldEvent } from "./world";
+import { mintMultParam, setParam } from "../economy/params";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "./test-db";
 
 const { db, pool } = openTestDb();
@@ -54,7 +48,7 @@ function entryReq(matchId: string, userId: string, loadoutId = "", over: Partial
   return { matchId, entryId: randomUUID(), userId, loadoutId, atMs: 60_000, targets: 30, bossAlive: true, ...over };
 }
 
-/** `n` lost-pool items in one insert: rifles of rarity 0..3 and armor_1 (score 0). */
+/** `n` rows left in the closed lost pool (a database from before migration 033): nothing may take them. */
 async function bulkPool(n: number) {
   await db.insert(items).values(
     Array.from({ length: n }, (_, i) => ({
@@ -137,6 +131,91 @@ describe("raids/open", () => {
     assert.equal(r.endsAt.getTime(), req.endsAt);
     assert.equal(r.entryClosesAt!.getTime(), req.entryClosesAt);
     assert.equal(r.poolReleased, 0, "nothing is released at open");
+  });
+
+  test("loot v2: the answer carries mint_mult of the Steppe's tier and the room's legendary token; a replay returns the same; a demo shard takes none", async () => {
+    const now = new Date("2026-10-14T10:00:00Z");
+    const req = shardReq();
+    const first = await openShard(db, req, now);
+    assert.equal(first.mintMult, 1, "1 until the regulator's first step");
+    assert.match(first.legendaryToken ?? "", /^[0-9a-f-]{36}$/);
+    await setParam(db, mintMultParam(2), 0.95);
+    const again = await openShard(db, req, now);
+    assert.deepEqual([again.status, again.legendaryToken, again.mintMult], ["exists", first.legendaryToken, 0.95]);
+    assert.equal((await raidRow(req.matchId)).legendaryToken, first.legendaryToken);
+    const demo = await openShard(db, shardReq({ mode: "demo", shard: 1 }), now);
+    assert.equal(demo.legendaryToken, null, "demo finds never persist: no token spent on them");
+  });
+
+  /** A room opened at `at` whose wipe is 45 minutes later (a token counts while it may still mint). */
+  const liveRoom = (at: Date, i: number) => shardReq({ cycleId: CYCLE + i, shard: 0, startsAt: at.getTime(), endsAt: at.getTime() + WORLD.CYCLE_MS });
+
+  test("legendary tokens: at most BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day per world server, concurrent opens never issue one more; the next day and another server have new ones", async () => {
+    const day = new Date("2026-10-14T23:00:00Z");
+    const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY + 3 }, (_, i) => liveRoom(day, i));
+    const res = await Promise.all(reqs.map((r) => openShard(db, r, day)));
+    assert.ok(res.every((r) => r.status === "opened"));
+    const tokens = res.map((r) => r.legendaryToken).filter((t): t is string => t !== null);
+    assert.equal(tokens.length, BUDGET.LEGENDARY_PER_SERVER_DAY, "the 13th room of the day gets none");
+    assert.equal(new Set(tokens).size, tokens.length);
+    const stored = await db.execute<{ n: number }>(sql`select count(*)::int as n from raids where legendary_token is not null`);
+    assert.equal(Number(stored.rows[0]!.n), BUDGET.LEGENDARY_PER_SERVER_DAY);
+    const next = await openShard(db, liveRoom(new Date("2026-10-15T00:01:00Z"), 99), new Date("2026-10-15T00:01:00Z"));
+    assert.notEqual(next.legendaryToken, null, "a new UTC day");
+    // Per world server (raids.server_id): another deployment's world has its own day of tokens.
+    const other = await Promise.all(
+      Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY + 1 }, (_, i) => openShard(db, { ...liveRoom(day, 200 + i), serverId: "eu-2" }, day)),
+    );
+    assert.equal(other.filter((r) => r.legendaryToken !== null).length, BUDGET.LEGENDARY_PER_SERVER_DAY, "eu-2 counts its own");
+  });
+
+  test("legendary tokens count legendaries made: a room that ended without one, or never reported, gives its token back", async () => {
+    const at = new Date("2026-10-14T10:00:00Z");
+    const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY }, (_, i) => liveRoom(at, i));
+    for (const r of reqs) assert.notEqual((await openShard(db, r, at)).legendaryToken, null);
+    const later = new Date("2026-10-14T10:20:00Z");
+    assert.equal((await openShard(db, liveRoom(later, 50), later)).legendaryToken, null, "12 rooms that may still mint hold all 12");
+    /** Room `i` ended at its wipe with `legendary` legendaries made (MatchEndReport.mint). */
+    const end = async (i: number, legendary: number) => {
+      const r = reqs[i]!;
+      await db.execute(sql`update raids set status = 'settled', settled_at = ${new Date(r.endsAt)} where match_id = ${r.matchId}`);
+      await db.execute(sql`
+        insert into match_results (match_id, map_seed, started_at, ended_at, payload)
+        values (${r.matchId}, 42, ${new Date(r.startsAt)}, ${new Date(r.endsAt)},
+          ${JSON.stringify({ mint: { budget: 20, spent: 18, minted: 15, legendary } })}::jsonb)`);
+    };
+    await end(0, 1);
+    await end(1, 0);
+    const t1 = new Date("2026-10-14T10:50:00Z");
+    const a = await openShard(db, liveRoom(t1, 60), t1);
+    assert.notEqual(a.legendaryToken, null, "room 1 ended without a legendary: its token went back");
+    assert.equal((await openShard(db, liveRoom(t1, 61), t1)).legendaryToken, null, "room 0 made one: it still counts");
+    // Rooms 2..11 never reported: past their wipe + the grace they cannot mint any more.
+    const t2 = new Date(at.getTime() + WORLD.CYCLE_MS + LEGENDARY_REPORT_GRACE_MS + 60_000);
+    const late = await Promise.all(Array.from({ length: 12 }, (_, i) => openShard(db, liveRoom(t2, 70 + i), t2)));
+    // Holding now: room 0 (made one) and room 60 (running): 10 more tokens, no more.
+    assert.equal(late.filter((r) => r.legendaryToken !== null).length, BUDGET.LEGENDARY_PER_SERVER_DAY - 2);
+  });
+
+  test("legendary tokens (review): a room voided after its legendary reached a stash keeps its token; one voided without a legendary gives it back", async () => {
+    const at = new Date("2026-10-14T10:00:00Z");
+    const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY }, (_, i) => liveRoom(at, i));
+    for (const r of reqs) assert.notEqual((await openShard(db, r, at)).legendaryToken, null);
+    const u = await makeUser(db);
+    // Room 0 minted a legendary rifle that was extracted (a mint_found row), then its server died: voided, no end report.
+    // Room 1 minted an epic only (and a legendary backpack-class gear row: not a weapon), then voided too.
+    for (const [i, def, rarity] of [[0, "rifle", 3], [1, "rifle", 2], [1, "backpack_4", 3]] as const) {
+      const id = await makeItem(db, { def, rarity, ownerId: u });
+      await db.insert(itemEvents).values({ itemId: id, toState: "in_stash", toOwner: u, matchId: reqs[i]!.matchId, reason: "mint_found", refId: randomUUID() });
+    }
+    for (const i of [0, 1]) await db.execute(sql`update raids set status = 'voided', settled_at = ${at} where match_id = ${reqs[i]!.matchId}`);
+    const t1 = new Date("2026-10-14T10:30:00Z");
+    const next = [await openShard(db, liveRoom(t1, 80), t1), await openShard(db, liveRoom(t1, 81), t1)];
+    assert.deepEqual(
+      next.map((r) => r.legendaryToken !== null),
+      [true, false],
+      "room 1's token went back (one new room gets it); room 0's legendary still counts",
+    );
   });
 });
 
@@ -229,157 +308,34 @@ describe("raids/enter", () => {
     }
   });
 
-  test("delta release (D17): re-entering with the same gear releases nothing more this cycle; tier match", async () => {
+  test("loot v2: an entry releases nothing (the lost pool is closed); risk units count only stake items; a bound item is marked in the snapshot", async () => {
     await bulkPool(60);
-    const s = shardReq();
-    await openShard(db, s);
-    const p = await geared();
-    const e1 = entryReq(s.matchId, p.userId, p.loadoutId);
-    const r1 = await enterRaid(db, e1);
-    assert.equal(r1.pool.length, 3, "round(K × 3 risk units)");
-    for (const it of r1.pool) assert.ok(uniqueTierScore(it.def, it.rarity) <= 1, `tier match: ${it.def} r${it.rarity}`);
-    const allocs = await db.select().from(itemEvents).where(and(eq(itemEvents.reason, "alloc"), eq(itemEvents.refId, e1.entryId)));
-    assert.equal(allocs.length, 3);
-    assert.ok(allocs.every((a) => a.matchId === s.matchId));
-    assert.equal((await raidRow(s.matchId)).poolReleased, 3);
-
-    const own = r1.snapshot!.entries.filter((x) => x.uid).map((x) => ({ uid: x.uid, def: x.def, rarity: x.rarity, dur: x.dur }));
-    await extractAll(e1, own);
-    const lo2 = await relock(p);
-    const e2 = entryReq(s.matchId, p.userId, lo2);
-    const r2 = await enterRaid(db, e2);
-    assert.equal(r2.status, "accepted");
-    assert.equal(r2.pool.length, 0, "the cycle budget is spent");
-    assert.equal((await raidRow(s.matchId)).poolReleased, 3);
-  });
-
-  test("free kits and guests release nothing; few targets or a late entry release nothing", async () => {
-    await bulkPool(60);
-    const s = shardReq();
-    await openShard(db, s);
-    const free = await enterRaid(db, entryReq(s.matchId, await makeUser(db)));
-    assert.deepEqual([free.status, free.pool.length, free.snapshot], ["accepted", 0, null]);
-    const guest = await enterRaid(db, entryReq(s.matchId, randomUUID()));
-    assert.deepEqual([guest.status, guest.guest, guest.level, guest.pool.length], ["accepted", true, 0, 0]);
-    const a = await geared();
-    assert.equal((await enterRaid(db, entryReq(s.matchId, a.userId, a.loadoutId, { targets: POOL.MIN_TARGETS - 1 }))).pool.length, 0);
-    const b = await geared();
-    const late = WORLD.MAP_MS - WORLD.ENTRY_CLOSE_MS - 1000;
-    assert.equal((await enterRaid(db, entryReq(s.matchId, b.userId, b.loadoutId, { atMs: late }))).pool.length, 0, "taper → 0");
-  });
-
-  test("daily cap: at most POOL.USER_DAILY_MAX items per user per UTC day", async () => {
-    await bulkPool(60);
-    const s = shardReq();
-    await openShard(db, s);
-    const p = await geared();
-    // Earlier maps today released 7 for this user.
-    await db.insert(raidEntries).values({
-      entryId: randomUUID(),
-      matchId: randomUUID(),
-      cycleId: CYCLE - 2,
-      userId: p.userId,
-      status: "exited",
-      released: POOL.USER_DAILY_MAX - 1,
-    });
-    const r = await enterRaid(db, entryReq(s.matchId, p.userId, p.loadoutId));
-    assert.equal(r.pool.length, 1);
-  });
-
-  test("tier match: an entry risking only common gear gets only tier-0 pool items", async () => {
-    await bulkPool(60);
-    const s = shardReq();
-    await openShard(db, s);
-    const u = await makeUser(db);
-    const a1 = await makeItem(db, { def: "armor_1", ownerId: u });
-    const b1 = await makeItem(db, { def: "backpack_1", ownerId: u });
-    const lock = await lockLoadout(db, u, [
-      { key: "armor", itemId: a1, def: "armor_1", qty: 1 },
-      { key: "bp", itemId: b1, def: "backpack_1", qty: 1 },
-    ]);
-    assert.ok(lock.ok);
-    const r = await enterRaid(db, entryReq(s.matchId, u, lock.ok ? lock.loadoutId : ""));
-    assert.equal(r.pool.length, 2);
-    for (const it of r.pool) assert.equal(uniqueTierScore(it.def, it.rarity), 0);
-  });
-
-  test("pool floor (POOL.MIN_RESERVE, pool_min_reserve): the release never takes the pool below the reserve", async () => {
-    await bulkPool(61);
-    await setParam(db, PARAM.POOL_MIN_RESERVE, 60);
-    const s = shardReq();
-    await openShard(db, s);
-    const u = await makeUser(db);
-    const a1 = await makeItem(db, { def: "armor_1", ownerId: u });
-    const b1 = await makeItem(db, { def: "backpack_1", ownerId: u });
-    const lock = await lockLoadout(db, u, [
-      { key: "armor", itemId: a1, def: "armor_1", qty: 1 },
-      { key: "bp", itemId: b1, def: "backpack_1", qty: 1 },
-    ]);
-    assert.ok(lock.ok);
-    const r = await enterRaid(db, entryReq(s.matchId, u, lock.ok ? lock.loadoutId : ""));
-    assert.equal(r.pool.length, 1, "2 risk units, but only 1 item above the reserve of 60");
-  });
-
-  test("boss bag (D19): filled once, only when the shard's risk reaches the slots", async () => {
-    await bulkPool(POOL.BOSS_MIN_POOL + 60);
     const s = shardReq({ boss: { kind: "commander", zone: "radar" } });
     await openShard(db, s);
-    const slots = BOSSES.commander.poolSlots.length;
-    // One user with 2 risk units (< 3 slots): no bag yet.
-    const u1 = await makeUser(db);
-    const r1a = await makeItem(db, { def: "rifle", rarity: 1, ownerId: u1 });
-    const r1b = await makeItem(db, { def: "armor_2", rarity: 0, ownerId: u1 });
-    const l1 = await lockLoadout(db, u1, [
-      { key: "w1", itemId: r1a, def: "rifle", qty: 1 },
-      { key: "armor", itemId: r1b, def: "armor_2", qty: 1 },
-    ]);
-    const e1 = await enterRaid(db, entryReq(s.matchId, u1, l1.ok ? l1.loadoutId : ""));
-    assert.equal(e1.bossFill.length, 0);
-    // A boss already dead: nothing.
-    const g = await geared();
-    const dead = await enterRaid(db, entryReq(s.matchId, g.userId, g.loadoutId, { bossAlive: false }));
-    assert.equal(dead.bossFill.length, 0);
-    assert.equal((await raidRow(s.matchId)).bossBagFilled, false);
-    // A free-kit entry after the shard reached 2 + 3 ≥ 3: this entry carries the bag.
-    const e3 = await enterRaid(db, entryReq(s.matchId, await makeUser(db)));
-    assert.equal(e3.bossFill.length, slots);
-    for (const it of e3.bossFill) assert.ok(uniqueTierScore(it.def, it.rarity) <= 1, "no top risked → ≤ rare");
-    assert.equal(e3.pool.length, 0);
-    const row = await raidRow(s.matchId);
-    assert.equal(row.bossBagFilled, true);
-    assert.equal(row.riskUnits, 5);
-    const bossEv = await db.select().from(itemEvents).where(eq(itemEvents.reason, "alloc_boss"));
-    assert.equal(bossEv.length, slots);
-    const e4 = await enterRaid(db, entryReq(s.matchId, await makeUser(db)));
-    assert.equal(e4.bossFill.length, 0, "once per shard-cycle");
-  });
-
-  test("boss bag never takes the pool's top tier below POOL.TOP_RESERVE (review fix)", async () => {
-    // TOP_RESERVE + 1 top rifles, rare rifles and plenty of commons (pool > BOSS_MIN_POOL).
-    const lost = (defId: string, rarity: number, n: number) =>
-      Array.from({ length: n }, () => ({ defId, rarity, durability: 80, state: "lost_pool" as const, origin: "seed" as const }));
-    await db.insert(items).values([...lost("rifle", 2, POOL.TOP_RESERVE + 1), ...lost("rifle", 1, 10), ...lost("armor_1", 0, POOL.BOSS_MIN_POOL + 10)]);
-    const s = shardReq({ boss: { kind: "commander", zone: "radar" } });
-    await openShard(db, s);
-    // One entrant risking a top rifle and enough units for every slot; no per-entry release (targets 0).
     const u = await makeUser(db);
-    const top = await makeItem(db, { def: "rifle", rarity: 2, ownerId: u });
-    const armor = await makeItem(db, { def: "armor_2", rarity: 1, ownerId: u });
-    const bp = await makeItem(db, { def: "backpack_2", rarity: 1, ownerId: u });
+    const rifle = await makeItem(db, { def: "rifle", rarity: 1, ownerId: u });
+    const bound = await makeItem(db, { def: "pistol", rarity: 1, ownerId: u, bound: true });
+    const worn = await makeItem(db, { def: "armor_2", rarity: 1, dur: STAKE.MIN_DUR * 100 - 1, ownerId: u });
+    const bp = await makeItem(db, { def: "backpack_1", rarity: 0, ownerId: u });
     const lock = await lockLoadout(db, u, [
-      { key: "w1", itemId: top, def: "rifle", qty: 1 },
-      { key: "armor", itemId: armor, def: "armor_2", qty: 1 },
-      { key: "bp", itemId: bp, def: "backpack_2", qty: 1 },
+      { key: "w1", itemId: rifle, def: "rifle", qty: 1 },
+      { key: "w2", itemId: bound, def: "pistol", qty: 1 },
+      { key: "armor", itemId: worn, def: "armor_2", qty: 1 },
+      { key: "bp", itemId: bp, def: "backpack_1", qty: 1 },
     ]);
     assert.ok(lock.ok, JSON.stringify(lock));
-    const r = await enterRaid(db, entryReq(s.matchId, u, lock.ok ? lock.loadoutId : "", { targets: 0 }));
-    assert.equal(r.status, "accepted", r.reason);
-    assert.equal(r.pool.length, 0);
-    assert.equal(r.bossFill.length, BOSSES.commander.poolSlots.length);
-    const tops = r.bossFill.filter((it) => uniqueTierScore(it.def, it.rarity) === 2).length;
-    assert.equal(tops, 1, "only the one top item above the reserve");
-    const left = await db.execute<{ n: number }>(sql`select count(*)::int as n from items where state = 'lost_pool' and def_id = 'rifle' and rarity >= 2`);
-    assert.equal(Number(left.rows[0]!.n), POOL.TOP_RESERVE);
+    const e = entryReq(s.matchId, u, lock.ok ? lock.loadoutId : "");
+    const r = await enterRaid(db, e);
+    assert.deepEqual([r.status, r.pool, r.bossFill], ["accepted", [], []]);
+    const snap = new Map(r.snapshot!.entries.map((x) => [x.uid, x]));
+    assert.equal(snap.get(bound)?.bound, true);
+    assert.equal(snap.get(rifle)?.bound, undefined);
+    const row = (await db.select().from(raidEntries).where(eq(raidEntries.entryId, e.entryId)))[0]!;
+    assert.deepEqual([row.riskUnits, row.released], [2, 0], "rifle and backpack: the worn-down armor and the bound pistol are no stake");
+    assert.equal((await raidRow(s.matchId)).poolReleased, 0);
+    assert.equal((await db.select().from(itemEvents).where(eq(itemEvents.reason, "alloc"))).length, 0);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from items where state = 'lost_pool'`);
+    assert.equal(Number(n.rows[0]!.n), 60, "the closed pool's rows are never taken");
   });
 
   test("demo shards lock nothing and release nothing (the entry still exists)", async () => {
@@ -413,12 +369,8 @@ describe("raids/enter concurrency", () => {
     assert.deepEqual(res[3], res[0], "the duplicate got the stored response");
     const rows = await db.select().from(raidEntries).where(eq(raidEntries.matchId, s.matchId));
     assert.equal(rows.length, 3);
-    const released = rows.reduce((a, r) => a + r.released, 0);
-    assert.equal((await raidRow(s.matchId)).poolReleased, released);
-    // Shard cap = CYCLE_BASE + ceil(0.5 × riskUsers): never exceeded by the race.
-    assert.ok(released <= POOL.CYCLE_BASE + Math.ceil(POOL.CYCLE_PER_RISK_USER * 3), `released ${released}`);
-    const uids = res.slice(0, 3).flatMap((r) => [...r.pool, ...r.bossFill].map((i) => i.uid));
-    assert.equal(new Set(uids).size, uids.length, "no item released twice");
+    assert.ok(rows.every((r) => r.released === 0 && r.status === "active"));
+    assert.ok(res.every((r) => r.pool.length === 0 && r.bossFill.length === 0), "loot v2 releases nothing");
   });
 });
 

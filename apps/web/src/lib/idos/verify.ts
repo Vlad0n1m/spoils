@@ -92,3 +92,11 @@ export async function verifyIdosSession(c: IdosSessionClaim, opts: IdosVerifyOpt
 export function idosAccountKey(titleId: string, userId: string): string {
   return `${titleId}/${userId}`;
 }
+
+/** "8YECHSD4/abc" (users.idos_user_id, idosAccountKey) → its Title and UserID; null for anything else. */
+export function parseIdosAccountKey(key: string | null | undefined): { titleId: string; userId: string } | null {
+  if (typeof key !== "string") return null;
+  const i = key.indexOf("/");
+  if (i <= 0 || i === key.length - 1) return null;
+  return { titleId: key.slice(0, i), userId: key.slice(i + 1) };
+}

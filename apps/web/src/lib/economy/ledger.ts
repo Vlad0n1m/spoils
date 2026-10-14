@@ -7,12 +7,17 @@ export type CreditReason =
   | "autosell"
   | "giveaway"
   | "consumables"
+  /** Pre-v2 bound gear for CR (removed by loot v2, WP-3). Kept for old rows. */
   | "bound"
+  /** Loot v2: a repair at the trader (lib/market/trader.ts repairItem), ref `repair:<requestId>`. */
+  | "repair"
+  /** Loot v2: a CR cosmetic (lib/market/trader.ts buyCrCosmetic), ref `cosmetic:<requestId>`. */
+  | "cosmetic"
   | "listing_fee"
   | "market_buy"
   | "market_sale"
   | "admin"
-  /** iDos edition SPOILS shop: the CR pack (lib/idos/shop.ts), ref `idos:<order id>`. */
+  /** iDos edition SPOILS shop's CR pack (removed by loot v2, WP-3). Kept for old rows. */
   | "idos_shop"
   /** Founding a guild for 5 000 CR (before 14.10; now paid in SPOILS, lib/guild/create-pay.ts). Kept for old rows. */
   | "guild_create";

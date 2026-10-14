@@ -34,7 +34,7 @@ export interface ItemDef {
   rarity: Rarity;
   weapon?: WeaponId;
   armorLevel?: 1 | 2 | 3;
-  bpLevel?: 1 | 2 | 3;
+  bpLevel?: BpLevel;
   ammo?: AmmoType;
   med?: HealKind;
   /** Throwables only: what it is (only the hand grenade so far). */
@@ -47,7 +47,9 @@ export interface ItemDef {
 
 export const POCKET_SLOTS = 4;
 /** Backpack slots by level (index 0 = no backpack). */
-export const BACKPACK_SLOTS = [0, 6, 10, 16] as const;
+export const BACKPACK_SLOTS = [0, 6, 10, 16, 20] as const;
+/** Backpack level of the bp slot (0 = none; 4 = backpack_4 "Expedition pack", T4 only, HW §10.9). */
+export type BpLevel = 1 | 2 | 3 | 4;
 
 /** The 16 junk names; ids are `junk_<name>` and match the sprite files. */
 export const JUNK_NAMES = [
@@ -98,8 +100,10 @@ const ARMOR_DEFS: ItemDef[] = ([1, 2, 3] as const).map((l) => ({
   id: `armor_${l}`, cat: "armor", name: `Armor Lv ${l}`, icon: `armor_${l}`, stack: 1, unique: true,
   rarity: (l - 1) as Rarity, armorLevel: l,
 }));
-const BACKPACK_DEFS: ItemDef[] = ([1, 2, 3] as const).map((l) => ({
-  id: `backpack_${l}`, cat: "backpack", name: ["Daypack", "Hiking pack", "Raid pack"][l - 1]!,
+// backpack_4 "Expedition pack" (loot v2, HW §10.9): 20 slots of capacity, never combat power; minted only on T4
+// and only once the clients can show it (LOOT_V2.SHELL_BUILD_OF, the game server's LOOT_SHELL_BUILD).
+const BACKPACK_DEFS: ItemDef[] = ([1, 2, 3, 4] as const).map((l) => ({
+  id: `backpack_${l}`, cat: "backpack", name: ["Daypack", "Hiking pack", "Raid pack", "Expedition pack"][l - 1]!,
   icon: `backpack_${l}`, stack: 1, unique: true, rarity: (l - 1) as Rarity, bpLevel: l,
 }));
 

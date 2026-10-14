@@ -8,9 +8,9 @@
  *   marauder of a post in it, or its boss when that boss is this cycle's event boss. Unlocking is
  *   an LOCK.UNLOCK_MS channel at the gate (damage or moving away breaks it); the key is consumed and
  *   the gate stays open for everyone until the wipe. Inside: the room's own containers roll as usual
- *   plus STRONGROOM rolls (charged to OBJ_BUDGET), and pool-eligible ones (T3/T4, pool kinds) get
- *   × LOCK.POOL_WEIGHT_MULT pool placement weight — the release count stays the risk rule's
- *   (POOL), nothing is ever minted.
+ *   plus STRONGROOM rolls (charged to OBJ_BUDGET). Loot v2: once the gate is open the room's
+ *   containers are mint targets at × BUDGET.TARGET_LOCKED_MULT (tile-loot.ts; a still-locked room is
+ *   none), and the room's stash is paid from the budget (HW §10.7).
  * - SAFE CRACKING: the safes of crackSafes(map) take a CRACK.MS channel before their first opening
  *   (damage or moving breaks it, progress is lost); a loud dial tick is heard every TICK_MS. Once
  *   cracked the safe opens as usual for everyone, contents = the ordinary safe table.
@@ -41,8 +41,6 @@ export const LOCK = {
   MOVE_TOL_PX: 24,
   /** An unlocked gate whose public flag is still deferred is told at once to humans this close. */
   NEAR_REVEAL_PX: 420,
-  /** Pool placement weight multiplier of an eligible (T3/T4, pool kind) container in a locked room. */
-  POOL_WEIGHT_MULT: 3,
   /** Extra STRONGROOM_LOOT rolls per locked-room container (junk charged to OBJ_BUDGET). Alpha loot adds the room's stash and tier-up uniques (alpha-loot.ts STRONGROOM). */
   STRONGROOM_ROLLS: 2,
 } as const;

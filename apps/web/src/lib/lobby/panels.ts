@@ -7,8 +7,6 @@
  * the guild's season points (/season is the public page). `/play?guild=<TAG>` (the /g/<TAG> invite page's
  * Join / Request) opens the Guild panel, which shows that guild.
  */
-import { LEGACY_ECONOMY_UI } from "./economy-ui";
-
 export const LOBBY_PANELS = ["inventory", "shop", "info", "news", "leaderboards", "friends", "guild"] as const;
 export type LobbyPanel = (typeof LOBBY_PANELS)[number];
 
@@ -28,12 +26,11 @@ export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
  * Tabs of each panel. Shop · Store is the SPOILS store (lib/store; economy v2), Shop · Market the player
  * market in SPOILS (lib/p2p). Shop · SPOILS is "Buy SPOILS" (linked wallet balance + SOL → SPOILS via
  * Jupiter, components/lobby/buy-spoils.tsx) on spoils.gg and Android, the iDos wallet link inside iDos.
- * With LEGACY_ECONOMY_UI (lib/lobby/economy-ui.ts) the old tabs come back: Market = CR lots, no Store,
- * and inside iDos the old SPOILS shop.
+ * Loot v2 (WP-3) removed the legacy switch and its CR market / iDos crate shop tabs.
  */
 export const PANEL_TABS: PanelTabs = {
   ...MAIN_PANEL_TABS,
-  shop: LEGACY_ECONOMY_UI ? ["market", "traders", "spoils"] : ["store", "market", "traders", "spoils"],
+  shop: ["store", "market", "traders", "spoils"],
 };
 
 /**

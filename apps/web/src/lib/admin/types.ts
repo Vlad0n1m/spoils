@@ -32,8 +32,6 @@ export interface AdminDay {
   /** credit_ledger: Σ positive deltas / Σ |negative deltas|. */
   crIn: number;
   crOut: number;
-  /** money_ledger account 'house', minor units as a decimal string. */
-  houseMinor: string;
 }
 
 export interface AdminShardOnline {
@@ -63,14 +61,6 @@ export interface AdminCreditReason {
   outToday: number;
 }
 
-export interface AdminHouseReason {
-  reason: string;
-  /** Minor units as decimal strings. */
-  today: string;
-  d7: string;
-  all: string;
-}
-
 export type KpiStatus = "ok" | "warn" | "alarm" | "none";
 
 /** One KPI row of docs/ALPHA_PLAN.md §4 (plus a few from GAME_DESIGN §22). */
@@ -97,7 +87,6 @@ export interface AdminMetrics {
   days: AdminDay[];
   credits: { byReason: AdminCreditReason[]; in7d: number; out7d: number };
   items: { byState: Array<{ state: string; n: number }>; total: number };
-  house: { currency: string; byReason: AdminHouseReason[]; d7: string; all: string };
   kpis: AdminKpi[];
 }
 

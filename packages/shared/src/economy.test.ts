@@ -2,49 +2,45 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   AUTOSELL,
-  BOUND_OFFERS,
   CONSUMABLES_CR,
+  COSMETICS,
   CONTAINER,
   CR,
-  SEED_KIT,
-  STARTER_KIT,
   MARKET,
-  POOL,
   armorPct,
-  boundTraderLevel,
-  capBandAtTrader,
-  traderPriceCap,
   armorPoints,
+  cosmeticDef,
+  crCosmetics,
   dogTagPairMult,
   junkSellCr,
   levelForXp,
-  marketFeeMinor,
   nextAutosellMult,
-  poolEntry,
-  poolReleaseCount,
   rollContainerFungibles,
-  priceBand,
-  takeTreasuryTax,
   templateKey,
-  trimmedMedian,
   xpForExit,
   xpToNext,
 } from "./economy.js";
-import { LOOT_TRIM } from "./alpha-loot.js";
+import { CR_FLOW, ITEM_SINKS } from "./tile-loot.js";
 import { DOG_TAG, JUNK_IDS, dogTagCr, itemDef, junkCredits } from "./item-defs.js";
 import { ARMOR } from "./items.js";
 
+
+/** The fungibles a container rolls (rollContainerFungibles items; bonus roll as the caller says). */
+const containerFungibles = (...a: Parameters<typeof rollContainerFungibles>) => rollContainerFungibles(...a).items;
 test("starting balance is 1000 CR", () => {
   assert.equal(CR.START_BALANCE, 1000);
 });
 
-test("nextAutosellMult: ±5%/day inside [0.4, 1.0] on the 400–900 CR band, needs a sample of 50", () => {
+test("nextAutosellMult (loot v2): ±5%/day inside [CR_FLOW.AUTOSELL.MIN, 1.0] on the 800–2 500 CR band, needs a sample of 50", () => {
+  assert.equal(AUTOSELL.BAL_LO, CR_FLOW.AUTOSELL.BAL_LO);
+  assert.equal(AUTOSELL.BAL_HI, CR_FLOW.AUTOSELL.BAL_HI);
+  assert.equal(AUTOSELL.MIN, CR_FLOW.AUTOSELL.MIN);
   assert.equal(nextAutosellMult(1, 50_000, AUTOSELL.MIN_SAMPLE - 1), 1, "small sample: unchanged");
-  assert.ok(Math.abs(nextAutosellMult(1, 1000, 100) - 0.95) < 1e-12);
+  assert.ok(Math.abs(nextAutosellMult(1, 3000, 100) - 0.95) < 1e-12);
   assert.ok(Math.abs(nextAutosellMult(0.5, 300, 100) - 0.525) < 1e-12);
   assert.equal(nextAutosellMult(1, 300, 100), AUTOSELL.MAX, "never above ×1");
-  assert.equal(nextAutosellMult(0.8, 600, 100), 0.8, "inside the band");
-  assert.equal(nextAutosellMult(0.41, 9000, 100), AUTOSELL.MIN);
+  assert.equal(nextAutosellMult(0.8, 1600, 100), 0.8, "inside the band");
+  assert.equal(nextAutosellMult(0.26, 9000, 100), AUTOSELL.MIN);
   assert.equal(nextAutosellMult(1.3, 600, 100), AUTOSELL.MAX, "an old stored 1.3 is clamped");
   assert.equal(nextAutosellMult(1.3, 600, 1), AUTOSELL.MAX, "clamped even on a small sample");
   // A long inflationary streak converges to the floor and stays there.
@@ -90,83 +86,28 @@ test("junk table: 16 ids, economy CR prices, all real defs", () => {
   assert.equal(dogTagCr(-5), DOG_TAG.BASE_CR);
 });
 
-test("poolEntry: bound never enters; a break costs 8 dur; worn out items are destroyed", () => {
-  assert.equal(poolEntry({ dur: 80, bound: true }, true), null);
-  assert.equal(poolEntry({ dur: 80, bound: false }, true), 80 - POOL.BREAK_DUR_LOSS);
-  assert.equal(poolEntry({ dur: 80, bound: false }, false), 80, "left on the map: no wear");
-  assert.equal(poolEntry({ dur: POOL.BREAK_DUR_LOSS, bound: false }, true), null);
-  assert.equal(poolEntry({ dur: 0, bound: false }, false), null);
-});
-
-test("poolReleaseCount = round(1.0 × riskUnits), capped by MAX_PER_MATCH and the pool", () => {
-  assert.equal(POOL.RISK_K, 1);
-  assert.equal(POOL.MAX_PER_MATCH, 8);
-  assert.equal(poolReleaseCount(100, 0), 0, "free-kit lobby: no pool loot");
-  assert.equal(poolReleaseCount(100, 1), 1);
-  assert.equal(poolReleaseCount(100, 3), 3);
-  assert.equal(poolReleaseCount(100, 50), POOL.MAX_PER_MATCH);
-  assert.equal(poolReleaseCount(3, 50), 3);
-  assert.equal(poolReleaseCount(0, 5), 0);
-  assert.equal(poolReleaseCount(10, -4), 0);
-});
-
-test("takeTreasuryTax: 1% accrues, whole items taken most valuable first, deterministic", () => {
-  const a = takeTreasuryTax(0, [{ uid: "a", value: 500 }, { uid: "b", value: 300 }]);
-  assert.deepEqual(a, { taken: [], acc: 8 });
-  // The accumulator carries over and eventually pays for an item.
-  let acc = 0;
-  const taken: string[] = [];
-  for (let i = 0; i < 120; i++) {
-    const r = takeTreasuryTax(acc, [{ uid: `x${i}`, value: 100 }, { uid: `y${i}`, value: 40 }]);
-    acc = r.acc;
-    taken.push(...r.taken);
-  }
-  // 120 × 140 × 1% = 168 value accrued → items worth ≤ 168 taken in total, acc ≥ 0.
-  assert.ok(taken.length >= 1 && acc >= 0 && acc < 100 + 40);
-  const r1 = takeTreasuryTax(250, [{ uid: "s", value: 40 }, { uid: "g", value: 200 }, { uid: "z", value: 0 }]);
-  assert.deepEqual(r1.taken, ["g", "s"], "most valuable first; zero-value never taken");
-  assert.ok(Math.abs(r1.acc - (250 + 2.4 - 240)) < 1e-9);
-  assert.deepEqual(takeTreasuryTax(250, [{ uid: "s", value: 40 }, { uid: "g", value: 200 }, { uid: "z", value: 0 }]), r1);
-});
-
-test("market: fee rounds up, trimmed median, price band", () => {
+test("market (loot v2): the fee is the rules book's ITEM_SINKS.MARKET_FEE; no CR lot fields are left", () => {
+  assert.equal(MARKET.FEE_BPS, Math.round(ITEM_SINKS.MARKET_FEE * 10_000));
   assert.equal(MARKET.FEE_BPS, 500);
-  assert.equal(marketFeeMinor(100n), 5n);
-  assert.equal(marketFeeMinor(101n), 6n, "5.05 rounds up: the house never loses a unit");
-  assert.equal(marketFeeMinor(0n), 0n);
-  assert.equal(marketFeeMinor(1n), 1n);
-  assert.equal(marketFeeMinor(10_000n, 250), 250n);
-
-  assert.equal(trimmedMedian([]), null);
-  assert.equal(trimmedMedian([7n]), 7n);
-  const prices = [1000n, 1n, 5n, 3n, 2n, 4n, 9n, 6n, 8n, 7n];
-  const copy = [...prices];
-  assert.equal(trimmedMedian(prices), 6n, "drops 1 and 1000, median of 2..9 (upper middle)");
-  assert.deepEqual(prices, copy, "input not mutated");
-
-  assert.deepEqual(priceBand(null, null), { min: 1n, max: null });
-  assert.deepEqual(priceBand(null, 50n), { min: 50n, max: null });
-  assert.deepEqual(priceBand(1000n, null), { min: 500n, max: 4000n });
-  assert.deepEqual(priceBand(1000n, 700n), { min: 700n, max: 4000n });
-  assert.equal(MARKET.LISTING_FEE_CR.length, 4);
+  assert.deepEqual(Object.keys(MARKET).sort(), ["FEE_BPS", "LISTING_TTL_MS", "MAX_ACTIVE_LISTINGS", "SELL_UNLOCK_LEVEL"]);
 });
 
-test("trader price cap: the bound traders' CR price per def caps the listing band", () => {
-  assert.equal(traderPriceCap("shotgun"), 1500n);
-  assert.equal(traderPriceCap("armor_2"), 2600n);
-  assert.equal(traderPriceCap("pistol"), null, "not sold by a trader");
-  assert.equal(traderPriceCap("rifle", 0), 1800n, "the trader's own rarity");
-  assert.equal(traderPriceCap("rifle", 2), null, "an epic rifle is not the trader's common one: no cap");
-  assert.equal(traderPriceCap("armor_2", 1), 2600n);
-  assert.equal(traderPriceCap("lmg", 1), 4500n);
-  assert.equal(traderPriceCap("lmg", 3), null);
-  for (const o of BOUND_OFFERS) assert.equal(traderPriceCap(o.def, o.rarity), BigInt(o.cr), o.def);
-
-  assert.deepEqual(capBandAtTrader({ min: 1n, max: null }, 1500n), { min: 1n, max: 1500n });
-  assert.deepEqual(capBandAtTrader({ min: 500n, max: 4000n }, 1500n), { min: 500n, max: 1500n });
-  assert.deepEqual(capBandAtTrader({ min: 500n, max: 1000n }, 1500n), { min: 500n, max: 1000n }, "a lower band max stays");
-  assert.deepEqual(capBandAtTrader({ min: 2000n, max: 8000n }, 1500n), { min: 1500n, max: 1500n }, "the trader price stays allowed");
-  assert.deepEqual(capBandAtTrader({ min: 500n, max: 4000n }, null), { min: 500n, max: 4000n });
+test("CR cosmetics (HW §10.11): titles, kill-feed sprays and banners, priced within CR_FLOW.COSMETIC_CR, never a store category", () => {
+  const list = crCosmetics();
+  const [lo, hi] = CR_FLOW.COSMETIC_CR;
+  const storeKinds = new Set(Object.values(COSMETICS).filter((c) => c.grant === "store").map((c) => c.kind));
+  for (const c of list) {
+    assert.ok(c.kind === "title" || c.kind === "spray" || c.kind === "banner", `${c.id}: CR buys only titles, sprays and banners`);
+    if (c.kind === "banner") assert.ok(c.hex && c.hex2 && c.pattern, `${c.id}: a banner has its colours and pattern`);
+    assert.ok(!storeKinds.has(c.kind), `${c.id}: the store sells ${c.kind}`);
+    assert.equal(c.grant, "cr");
+    assert.ok(c.cr! >= lo && c.cr! <= hi, `${c.id} ${c.cr}`);
+    assert.equal(cosmeticDef(c.id), c);
+    if (c.kind === "spray") assert.match(c.icon ?? "", /^\/sprites\/sprays\/[a-z0-9-]+\.png$/, `${c.id}: a spray has its image`);
+  }
+  assert.ok(["title", "spray", "banner"].every((k) => list.some((c) => c.kind === k)), "every category on sale");
+  // Sprays and banners are CR-only for now: no cosmetic of another grant is one.
+  assert.ok(Object.values(COSMETICS).every((c) => (c.kind !== "spray" && c.kind !== "banner") || c.grant === "cr"));
 });
 
 test("progression: xpToNext grows, levelForXp inverts it", () => {
@@ -216,24 +157,12 @@ test("tables reference real item defs with valid quantities", () => {
     assert.ok(d && (d.cat === "ammo" || d.cat === "med" || d.cat === "throwable"), id);
     assert.ok(o.qty >= 1 && o.cr > 0);
   }
-  for (const group of [SEED_KIT.weapon, SEED_KIT.armor, SEED_KIT.backpack, STARTER_KIT.weapons, STARTER_KIT.armor]) {
-    for (const e of group) assert.ok(itemDef(e.def)?.unique, e.def);
-  }
-  for (const s of STARTER_KIT.stacks) {
-    const d = itemDef(s.def);
-    assert.ok(d && !d.unique && (d.cat === "ammo" || d.cat === "med") && s.qty >= 1, s.def);
-  }
-  for (const o of BOUND_OFFERS) assert.ok(itemDef(o.def)?.unique, o.def);
-  // One entry per LootTier 0..4.
-  assert.equal(CONTAINER.ROLLS.length, 5);
+  // One entry per LootTier 0..4; the rolls are the rules book's (loot v2).
+  assert.deepEqual([...CONTAINER.ROLLS], [...CR_FLOW.CONTAINER_ROLLS]);
   assert.equal(CONTAINER.FILL_CHANCE.length, 5);
+  assert.equal(CONTAINER.CONS_MULT.length, 5);
   for (const p of CONTAINER.FILL_CHANCE) assert.ok(p > 0 && p <= 1);
-});
-
-test("boundTraderLevel: 1–4 → 1, 5–9 → 2, 10–14 → 3, 15+ → 4 (badge bands; rifle at level 5)", () => {
-  const want = (l: number) => (l < 5 ? 1 : l < 10 ? 2 : l < 15 ? 3 : 4);
-  for (let l = 0; l <= 40; l++) assert.equal(boundTraderLevel(l), want(Math.max(1, l)), `level ${l}`);
-  assert.equal(BOUND_OFFERS.find((o) => o.def === "rifle")?.traderLevel, boundTraderLevel(5));
+  for (const c of CONTAINER.CONS_MULT) assert.ok(c > 0);
 });
 
 test("container fungibles: wilds mostly empty, T3/T4 mostly full and hold more lines", () => {
@@ -245,14 +174,13 @@ test("container fungibles: wilds mostly empty, T3/T4 mostly full and hold more l
   const n = 4000;
   for (let tier = 0; tier <= 4; tier++) {
     for (let i = 0; i < n; i++) {
-      const f = rollContainerFungibles(7919 + i * 31, tier * 100_000 + i, { kind: kinds[i % kinds.length]!, tier: tier as 0 });
+      const f = containerFungibles(7919 + i * 31, tier * 100_000 + i, { kind: kinds[i % kinds.length]!, tier: tier as 0 });
       if (f.length === 0) empty[tier]!++;
       lines[tier]! += f.length;
     }
   }
-  // Empty ≈ 1 − FILL × (1 − EMPTY^ROLLS): T0 85 % (v5 tuning: FILL 0.25 → 0.18), T1 62 %, T2 58 %, T3 17 %, T4 12 %.
-  // LOOT_TRIM (2026-10): fill × 0.9, so empty = 1 − 0.9 × (1 − pre-cut empty).
-  const want = [0.85, 0.62, 0.58, 0.17, 0.12].map((e) => 1 - LOOT_TRIM.DROP_MULT * (1 - e));
+  // Empty = 1 − FILL × (1 − EMPTY^ROLLS) (loot v2: FILL calibrated to CR_FLOW.CONTAINER_EV).
+  const want = CONTAINER.FILL_CHANCE.map((f, t) => 1 - f * (1 - CONTAINER.EMPTY_CHANCE ** CONTAINER.ROLLS[t]!));
   want.forEach((w, t) => assert.ok(Math.abs(empty[t]! / n - w) < 0.03, `T${t} empty ${(empty[t]! / n).toFixed(3)} vs ${w}`));
   assert.ok(lines[3]! / n > lines[0]! / n + 0.8, "T3 has clearly more lines than T0");
 });

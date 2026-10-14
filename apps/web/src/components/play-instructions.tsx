@@ -27,8 +27,8 @@ const CORPSE_MIN = min(WORLD.CORPSE_EXPIRE_MS);
 const ROLL_CD_S = Math.round((ROLL.COOLDOWN_TICKS * INPUT_DT_MS) / 1000);
 const BAGS = BACKPACK_SLOTS.filter((n) => n > 0).join(" / ");
 const BREAK_PCT = Math.round(BREAK_CHANCE_ON_DEATH * 100);
-/** Where expired valuables go: the treasury (main build), back to the lost pool in the iDos edition (no market). */
-const VALUABLES = "valuables go to the treasury";
+/** What happens to expired items (loot v2: destroyed — no lost pool, no treasury). */
+const VALUABLES = "nothing comes back";
 
 /** World rules, short enough to read in the lobby. Every number comes from the shared constants. */
 const STEPS: { title: string; body: string; icon: string }[] = [
@@ -132,8 +132,8 @@ export function RulesSection() {
         <dd>Junk you bring out of a raid is sold automatically for CR.</dd>
         <dt className="font-bold text-amber-300">Spend</dt>
         <dd>
-          Ammo, meds and bound gear at the traders; gear from other raiders on the Market ({MARKET.FEE_BPS / 100}% fee on sales,
-          selling unlocks at level {MARKET.SELL_UNLOCK_LEVEL}).
+          Ammo and meds at the traders. Gear from other raiders is on the Market for SPOILS ({MARKET.FEE_BPS / 100}% fee on
+          sales, selling unlocks at level {MARKET.SELL_UNLOCK_LEVEL}).
         </dd>
         <dt className="font-bold text-amber-300">Keep in mind</dt>
         <dd>CR is an in-game currency: it never converts to money or tokens.</dd>
@@ -141,9 +141,9 @@ export function RulesSection() {
       </Block>
       <Block title="Risk">
         <p>
-          Gear you bring is at risk: die and each item has a {BREAK_PCT}% chance to break; the rest stays on your body. Lost
-          gear goes to the lost pool and comes back onto the map — in containers and on marauders — when raiders drop in
-          with real gear. Basic gear risks nothing and brings nothing back.
+          Gear you bring is at risk: die and each item has a {BREAK_PCT}% chance to break and is gone; the rest stays on your
+          body for whoever searches it. New gear turns up on the map — in containers and on marauders — as raiders drop in with
+          real gear. Basic gear risks nothing: gear you find while wearing it comes out Worn, yours only and not for sale.
         </p>
         <p className="mt-2">
           Items left on the ground vanish after {GROUND_MIN} min, bodies after {CORPSE_MIN} min — {VALUABLES}.

@@ -27,12 +27,13 @@ import { offExitSettled, reportEnd, reportExit, reportWorldEvent } from "../net/
 import { buildBatches } from "../sim/audience.js";
 import { withNpcSettlement } from "../sim/items.js";
 import { Match, expectedMapHash, warmMatchMap } from "../sim/match.js";
+import { lootShellBuild } from "../sim/mint.js";
 import { partyPositions } from "../sim/party.js";
 import { spectateEnd, spectateTarget, spectatorBatch } from "../sim/spectate.js";
 import type { MatchEvent } from "../sim/types.js";
 import { ViewSync } from "../sim/views.js";
 import { worldNow } from "../world/clock.js";
-import { alphaLootEnabled, worldDirectory, type ShardRoom, type WorldCreateOptions } from "../world/directory.js";
+import { worldDirectory, type ShardRoom, type WorldCreateOptions } from "../world/directory.js";
 import { startShardReplay } from "../world/replay-upload.js";
 import type { ReplayRecorder } from "../sim/replay-recorder.js";
 import { TickStats, fmtTickSummary, perfLogEnabled } from "./tick-stats.js";
@@ -196,7 +197,10 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
       lootSeed: world.lootSeed,
       envSeed: world.envSeed,
       mode: world.mode,
-      alphaLoot: alphaLootEnabled(),
+      // Loot v2 (sim/mint.ts): the room's tradable budget, always on in a world room; LOOT_SHELL_BUILD tells it
+      // which client build players run (backpack_4 from shell build #1, LOOT_V2.SHELL_BUILD_OF).
+      mint: true,
+      shellBuild: lootShellBuild(),
       now: worldNow,
       world: {
         cycleId: world.cycleId,
