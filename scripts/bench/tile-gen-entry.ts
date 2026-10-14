@@ -1,11 +1,16 @@
 /**
  * Entry of scripts/bench/tile-gen-phone.html (bundled by build.mjs into dist/tile-gen.js): buttons for a
  * person holding a phone, `window.hexBench.run(opts)` for the Playwright runner (run-browser.mjs).
+ * Results leave the phone by "Send to bench server" (POST /results of run-browser.mjs --serve, any
+ * context) or "Copy JSON" (Clipboard API only in a secure context, else the execCommand fallback).
  */
+import { copyStatus, copyText, sendResults } from "../../apps/web/src/lib/dev/bench-export";
 import { browserEnv, probeWorkers, runTileGenBench, type TileGenBenchOpts, type TileGenBenchResult, type WorkerProbe } from "../../apps/web/src/lib/dev/hex-bench-browser";
 import type { Summary } from "../../apps/web/src/lib/dev/hex-bench";
 
 const scriptSrc = (document.currentScript as HTMLScriptElement | null)?.src ?? location.href;
+/** The bench server (also from an opaque-origin iframe, where location.origin is "null"). */
+const benchOrigin = new URL(scriptSrc).origin;
 const workerUrl = new URL("hex-bench-worker.js", scriptSrc).href;
 const makeWorker = () => new Worker(workerUrl);
 
@@ -62,4 +67,15 @@ const env = browserEnv();
 $("env").textContent = `${env.ua}\ncores ${env.cores ?? "?"} · memory ${env.deviceMemoryGb ?? "?"} GB · dpr ${env.dpr} · screen ${env.screen} · iframe ${env.inIframe}\nWebGL ${env.webgl ?? "none"}`;
 $("run-all").addEventListener("click", () => void run());
 $("run-quick").addEventListener("click", () => void run({ tiles: 9, modes: ["basic"] }));
-$("copy").addEventListener("click", () => void navigator.clipboard?.writeText($("json").textContent ?? ""));
+$("copy").addEventListener("click", () => void copyText($("json").textContent ?? "").then((r) => ($("status").textContent = copyStatus(r))));
+$("send").addEventListener("click", () => {
+  const json = $("json").textContent ?? "";
+  if (!json) {
+    $("status").textContent = "Nothing to send yet: run the bench first";
+    return;
+  }
+  $("status").textContent = "Sending…";
+  void sendResults(benchOrigin, "tile", json)
+    .then((f) => ($("status").textContent = `Saved on the bench server: ${f}`))
+    .catch((e) => ($("status").textContent = `Send failed (${e instanceof Error ? e.message : String(e)}): use Copy JSON`));
+});

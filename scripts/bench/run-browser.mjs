@@ -5,17 +5,22 @@
 //
 //   pnpm shared:build
 //   node scripts/bench/run-browser.mjs                       # all suites, rates 1,4,6 → scripts/bench/out/
-//   node scripts/bench/run-browser.mjs --suite tile --rates 4,6
-//   node scripts/bench/run-browser.mjs --suite hop --hops 8
+//   node scripts/bench/run-browser.mjs --suite tile --rates 4,6 --rounds 3
+//   node scripts/bench/run-browser.mjs --suite hop --hops 24 --repeat 2 [--rows main]
 //   node scripts/bench/run-browser.mjs --suite stability --hops 40
 //   node scripts/bench/run-browser.mjs --suite iframe                 # worker / WebGL in a cross-origin iframe
-//   node scripts/bench/run-browser.mjs --suite order --rates 6        # join order: par vs par-yield
+//   node scripts/bench/run-browser.mjs --suite order --rates 6 --hops 40 --repeat 3   # par vs par-yield, alternating
+//   node scripts/bench/run-browser.mjs --suite crowd                  # K characters on screen: frame JS time
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
-//   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8)
+//   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8),
+//            --repeat R (hop/order: every configuration in R fresh pages; report.mjs pools the hops and
+//            prints the spread between pages), --rows main (hop: only the switch/restart rows per rate)
 //
 // Server: /bench/* → scripts/bench/*, /* → apps/web/public (sprites), and the hop prototype's stand-in
 // network: GET /mock/delay?ms=N answers after N ms; a WebSocket on /mock/ws?delay=N&bytes=B is accepted
 // after N ms (TCP + TLS + upgrade of a new connection) and sends one B-byte JSON message (JOIN + state).
+// POST /results?kind=K: a device run sends its JSON here (the pages' "Send to bench server"; a phone page
+// on http://<lan-ip> is not a secure context, so it has no Clipboard API) → scripts/bench/out/device-*.json.
 // Playwright: playwright-core from PLAYWRIGHT_CORE or marketing/video/devlog/01-competing/node_modules
 // (main checkout); browser: CHROME_HEADLESS or the newest ~/Library/Caches/ms-playwright headless shell.
 import { createHash } from "node:crypto";
@@ -74,7 +79,45 @@ function acceptWs(req, socket, delayMs, bytes) {
   }, delayMs);
 }
 
-function startServer(host, port) {
+/** A device's results (POST /results): ≤ 4 MB of JSON, saved under a name the server makes up. */
+function saveResults(req, res, outDir) {
+  const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "POST", "access-control-allow-headers": "content-type" };
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, cors);
+    return res.end();
+  }
+  if (req.method !== "POST") {
+    res.writeHead(405, cors);
+    return res.end();
+  }
+  const chunks = [];
+  let size = 0;
+  req.on("data", (c) => {
+    size += c.length;
+    if (size > 4 * 1024 * 1024) req.destroy();
+    else chunks.push(c);
+  });
+  req.on("end", () => {
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      res.writeHead(400, { ...cors, "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: "not JSON" }));
+    }
+    const url = new URL(req.url ?? "/", "http://x");
+    const kind = (url.searchParams.get("kind") ?? "run").replace(/[^a-z0-9-]/gi, "").slice(0, 16) || "run";
+    const ua = String(req.headers["user-agent"] ?? "").replace(/[^a-z0-9]+/gi, "-").slice(0, 60);
+    const file = `device-${kind}-${new Date().toISOString().replace(/[:.]/g, "-")}-${ua}.json`;
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, file), JSON.stringify({ receivedAt: new Date().toISOString(), userAgent: req.headers["user-agent"] ?? null, from: req.socket.remoteAddress ?? null, kind, body }, null, 2));
+    console.log(`results from ${req.socket.remoteAddress}: ${file}`);
+    res.writeHead(201, { ...cors, "content-type": "application/json" });
+    res.end(JSON.stringify({ file }));
+  });
+}
+
+function startServer(host, port, outDir) {
   const benchDir = here;
   const publicDir = resolve(root, "apps/web/public");
   const server = createServer((req, res) => {
@@ -87,6 +130,7 @@ function startServer(host, port) {
       }, ms);
       return;
     }
+    if (url.pathname === "/results") return saveResults(req, res, outDir);
     if (url.pathname === "/iframe-host") {
       // The iDos layout: our page in a cross-origin iframe (here 127.0.0.1 hosts, localhost is framed).
       const raw = url.searchParams.get("src") ?? "";
@@ -199,7 +243,7 @@ async function hopRun(browser, origin, rate, cfg) {
   try {
     const r = await page.evaluate((o) => window.hopProto.run(o), cfg);
     const env = await page.evaluate(() => window.hopProto.env());
-    console.log(`hop ${rate}× ${cfg.mode}/${cfg.order} rtt ${cfg.net?.rttMs ?? NET.rttMs}: hop p50 ${r.hop.p50} p95 ${r.hop.p95} max ${r.hop.max} | local p50 ${r.local.p50} | frame ${r.firstFrame.p50} | wait ${r.joinWait.p50} | chan gap p95 ${r.channelGap.p95} | lost ${r.contextLost} (retired ${r.retiredLost}) | heap ${r.heapFirstMb}→${r.heapLastMb}${r.error ? ` | ERROR ${r.error}` : ""}`);
+    console.log(`hop ${rate}× ${cfg.mode}/${cfg.order} rtt ${cfg.net?.rttMs ?? NET.rttMs}: hop p50 ${r.hop.p50} p95 ${r.hop.p95} max ${r.hop.max} | local p50 ${r.local.p50} | frame ${r.firstFrame.p50} | wait ${r.joinWait.p50} | chan gap p95 ${r.channelGap.p95} | lost ${r.contextLost} (retired ${r.retiredLost}) | heap ${r.heapFirstMb}→${r.heapLastMb}${r.byOrder ? ` | ${Object.entries(r.byOrder).map(([k, v]) => `${k} p50 ${v.p50} p95 ${v.p95} (n ${v.n})`).join(", ")}` : ""}${r.error ? ` | ERROR ${r.error}` : ""}`);
     const heap = r.samples.map((x) => x.heapMb);
     return { rate, ...cfg, heapSeries: heap, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, webgl: env.webgl, log: log.slice(0, 30), warnings: log.filter((l) => /WebGL|context/i.test(l)).length, result: r };
   } finally {
@@ -207,25 +251,56 @@ async function hopRun(browser, origin, rate, cfg) {
   }
 }
 
-async function hopSuite(browser, origin, rates, hops) {
+/**
+ * One configuration in `REPEAT` fresh pages (each entry carries its `repeat` index). n hops per page; a
+ * p95 needs n ≥ 20 to differ from the max (nearest rank) — report.mjs pools the pages and prints the spread.
+ */
+const REPEAT = Math.max(1, Number(arg("repeat", "1")));
+async function hopRuns(browser, origin, rate, cfg) {
   const out = [];
-  for (const rate of rates) {
-    for (const mode of ["switch", "restart"]) out.push(await hopRun(browser, origin, rate, { mode, order: "par", hops, channelMs: 1500, net: NET }));
-  }
-  // Order and network at the slowest rate.
-  const slow = Math.max(...rates);
-  out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "seq", hops, channelMs: 1500, net: NET }));
-  out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "par-yield", hops, channelMs: 1500, net: NET }));
-  for (const rttMs of [50, 200, 300]) out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "par", hops, channelMs: 1500, net: { ...NET, rttMs } }));
+  for (let k = 0; k < REPEAT; k++) out.push({ ...(await hopRun(browser, origin, rate, cfg)), repeat: k });
   return out;
 }
 
-/** Join order at the slowest rate: par (build in one block) against par-yield (build gives the loop back). */
+async function hopSuite(browser, origin, rates, hops) {
+  const out = [];
+  for (const rate of rates) {
+    for (const mode of ["switch", "restart"]) out.push(...(await hopRuns(browser, origin, rate, { mode, order: "par", hops, channelMs: 1500, net: NET })));
+  }
+  if (arg("rows", "all") === "main") return out;
+  // Order and network at the slowest rate.
+  const slow = Math.max(...rates);
+  out.push(...(await hopRuns(browser, origin, slow, { mode: "switch", order: "seq", hops, channelMs: 1500, net: NET })));
+  out.push(...(await hopRuns(browser, origin, slow, { mode: "switch", order: "par-yield", hops, channelMs: 1500, net: NET })));
+  for (const rttMs of [50, 200, 300]) out.push(...(await hopRuns(browser, origin, slow, { mode: "switch", order: "par", hops, channelMs: 1500, net: { ...NET, rttMs } })));
+  return out;
+}
+
+/**
+ * Join order at the slowest rate: par (build in one block) against par-yield (build gives the loop back),
+ * alternating hop by hop in the same page, so both see the same machine load (separate pages on a shared
+ * machine differed by as much as the effect).
+ */
 async function orderSuite(browser, origin, rates, hops) {
   const slow = Math.max(...rates);
   const out = [];
-  for (const rttMs of [100, 200]) {
-    for (const order of ["par", "par-yield"]) out.push(await hopRun(browser, origin, slow, { mode: "switch", order, hops, channelMs: 1500, net: { ...NET, rttMs } }));
+  for (const rttMs of [100, 200]) out.push(...(await hopRuns(browser, origin, slow, { mode: "switch", order: "par", orders: ["par", "par-yield"], hops, channelMs: 1500, net: { ...NET, rttMs } })));
+  return out;
+}
+
+/** Crowd frames (HEX_BENCH §4): K characters on the T4 scene, frame JS time per K, at every rate. */
+async function crowdSuite(browser, origin, rates, frames) {
+  const out = [];
+  for (const rate of rates) {
+    const { context, page, log, load1 } = await phonePage(browser, rate, origin, "/bench/hop-proto/index.html");
+    try {
+      const r = await page.evaluate((o) => window.hopProto.crowd(o), { frames });
+      const env = await page.evaluate(() => window.hopProto.env());
+      console.log(`crowd ${rate}×: ${r.samples.map((x) => `K ${x.k}: JS p50 ${x.js.p50} p95 ${x.js.p95} (chars ${x.chars.p50})`).join(" | ")} | +${r.perCharP50Ms} ms/char p50, +${r.perCharP95Ms} p95${r.error ? ` | ERROR ${r.error}` : ""}`);
+      out.push({ rate, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, webgl: env.webgl, log: log.slice(0, 30), result: r });
+    } finally {
+      await context.close();
+    }
   }
   return out;
 }
@@ -271,11 +346,12 @@ async function stabilitySuite(browser, origin, hops) {
 
 const host = flag("serve") ? "0.0.0.0" : "127.0.0.1";
 const port = Number(arg("port", flag("serve") ? "8787" : "0"));
+const outDir = resolve(arg("out", join(here, "out")));
 if (!flag("no-build")) {
   const sizes = await buildBench();
   console.log(`bundles: ${Object.entries(sizes).map(([f, b]) => `${f} ${(b / 1024).toFixed(0)} KB`).join(", ")}`);
 }
-const server = await startServer(host, port);
+const server = await startServer(host, port, outDir);
 const origin = `http://127.0.0.1:${server.address().port}`;
 
 if (flag("serve")) {
@@ -284,11 +360,11 @@ if (flag("serve")) {
     console.log(`tile bench:    http://${ip}:${server.address().port}/bench/tile-gen-phone.html`);
     console.log(`hop prototype: http://${ip}:${server.address().port}/bench/hop-proto/`);
   }
-  console.log("Ctrl+C to stop.");
+  console.log(`Android over USB: adb reverse tcp:${server.address().port} tcp:${server.address().port}, then http://localhost:${server.address().port}/bench/ (a secure context).`);
+  console.log(`"Send to bench server" on a page saves its JSON in ${outDir}. Ctrl+C to stop.`);
 } else {
   const suite = arg("suite", "all");
   const rates = arg("rates", "1,4,6").split(",").map(Number);
-  const outDir = resolve(arg("out", join(here, "out")));
   mkdirSync(outDir, { recursive: true });
   // metal: the Mac's GPU through ANGLE (faster than any phone GPU); swiftshader: software GL on the CPU
   // (the headless default; slower than a phone GPU for fill, not throttled by CDP). Two brackets.
@@ -303,7 +379,9 @@ if (flag("serve")) {
     args: ["--enable-precise-memory-info", "--js-flags=--expose-gc", "--ignore-gpu-blocklist", ...GPU_ARGS[gpu]],
   });
   // CDP CPU throttling applies to pages only ("Operation is only supported for pages, not workers"): worker
-  // times are unthrottled; docs/HEX_BENCH.md scales the 1× worker time by the rate instead.
+  // times here are unthrottled and are NOT a phone number. docs/HEX_BENCH.md §1.1 takes worker generation at
+  // 4×/6× from the main thread at the same throttle (the same code); from the worker it uses only what lands
+  // on the main thread (clone, finish, frame gaps). Worker generation under throttling is not measured.
   const meta = { at: new Date().toISOString(), gpu, workerThrottled: false, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
   console.log(`chrome ${meta.chrome} (playwright-core ${version}), gpu ${gpu}; load ${meta.loadavg.join(" ")}`);
   try {
@@ -313,12 +391,16 @@ if (flag("serve")) {
       writeFileSync(join(outDir, `tile-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     }
     if (suite === "hop" || suite === "all") {
-      const r = await hopSuite(browser, origin, rates, Number(arg("hops", "8")));
-      writeFileSync(join(outDir, `hop-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
+      const r = await hopSuite(browser, origin, rates, Number(arg("hops", "24")));
+      writeFileSync(join(outDir, `hop-${stamp}.json`), JSON.stringify({ meta: { ...meta, repeat: REPEAT }, runs: r }, null, 2));
     }
     if (suite === "order") {
-      const r = await orderSuite(browser, origin, rates, Number(arg("hops", "8")));
-      writeFileSync(join(outDir, `order-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
+      const r = await orderSuite(browser, origin, rates, Number(arg("hops", "40")));
+      writeFileSync(join(outDir, `order-${stamp}.json`), JSON.stringify({ meta: { ...meta, repeat: REPEAT }, runs: r }, null, 2));
+    }
+    if (suite === "crowd" || suite === "all") {
+      const r = await crowdSuite(browser, origin, rates, Number(arg("frames", "240")));
+      writeFileSync(join(outDir, `crowd-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     }
     if (suite === "iframe" || suite === "all") {
       const r = await iframeSuite(browser, origin);

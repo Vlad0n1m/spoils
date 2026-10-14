@@ -3,15 +3,19 @@
 /**
  * /dev/hex-bench — WP-6 bench in the real web bundle (dev builds only; docs/HEX_BENCH.md).
  *
- * Tile generation on this device (main thread vs a Worker, cold vs warm, frame gaps) and the client's
- * own part of a hop (switchRoom vs dispose + start with the game's map layers, no network). Open it on a
- * phone through `pnpm dev:web` on the LAN; the numbers to paste back are under "Copy JSON". The same code
- * runs headless with CPU throttling in scripts/bench/run-browser.mjs (which also stands in for the network).
+ * Tile generation on this device (main thread vs a Worker, cold vs warm, frame gaps), the client's own
+ * part of a hop (switchRoom vs dispose + start with the game's map layers, no network) and the crowd frames
+ * (K characters on a T4 scene, HEX_BENCH §4). Open it on a phone through `pnpm dev:web`: over USB with
+ * `adb reverse tcp:3000 tcp:3000` and http://localhost:3000/dev/hex-bench (a secure context), or on the LAN.
+ * Results: "Copy JSON" (Clipboard API in a secure context, else the execCommand fallback) or "Download JSON".
+ * The same code runs headless with CPU throttling in scripts/bench/run-browser.mjs (which also stands in for
+ * the network).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Summary } from "@/lib/dev/hex-bench";
+import { copyStatus, copyText, downloadJson } from "@/lib/dev/bench-export";
 import { browserEnv, runTileGenBench, type BrowserEnv, type TileGenBenchResult } from "@/lib/dev/hex-bench-browser";
-import { hopPath, runHops, type HopMode, type HopRunResult } from "@/lib/dev/hop-proto";
+import { hopPath, runCrowd, runHops, type CrowdRunResult, type HopMode, type HopRunResult } from "@/lib/dev/hop-proto";
 
 export default function HexBenchPage() {
   // Inlined at build time: the bench never ships in production bundles' behaviour.
@@ -43,6 +47,7 @@ function HexBench() {
   const [busy, setBusy] = useState(false);
   const [tile, setTile] = useState<TileGenBenchResult | null>(null);
   const [hops, setHops] = useState<HopRunResult[]>([]);
+  const [crowd, setCrowd] = useState<CrowdRunResult[]>([]);
   const stage = useRef<HTMLDivElement>(null);
 
   useEffect(() => setEnv(browserEnv()), []);
@@ -66,7 +71,7 @@ function HexBench() {
     setBusy(true);
     setStatus(`Running hops (${mode})…`);
     try {
-      const r = await runHops({ mount: stage.current, makeWorker, base: null, net: NO_NET, path: hopPath(), hops: 8, mode, order: "par", channelMs: 1500, onProgress: setStatus });
+      const r = await runHops({ mount: stage.current, makeWorker, base: null, net: NO_NET, path: hopPath(), hops: 24, mode, order: "par", channelMs: 1500, onProgress: setStatus });
       setHops((h) => [...h, r]);
       setStatus(r.error ? `Hops stopped: ${r.error}` : "Hops done");
     } catch (err) {
@@ -76,7 +81,22 @@ function HexBench() {
     }
   }, []);
 
-  const json = JSON.stringify({ env, tile, hops: hops.map((h) => ({ ...h, samples: undefined })) }, null, 2);
+  const runCrowdFrames = useCallback(async () => {
+    if (!stage.current) return;
+    setBusy(true);
+    setStatus("Running the crowd frames…");
+    try {
+      const r = await runCrowd({ mount: stage.current, makeWorker, validate: "none", mapId: "hex/s1a/3/-2", counts: [0, 4, 8, 16, 24, 32], frames: 240, onProgress: setStatus });
+      setCrowd((c) => [...c, r]);
+      setStatus(r.error ? `Crowd stopped: ${r.error}` : "Crowd frames done");
+    } catch (err) {
+      setStatus(`Crowd failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const json = JSON.stringify({ env, tile, hops: hops.map((h) => ({ ...h, samples: undefined })), crowd }, null, 2);
   const btn = "mr-2 mb-2 min-h-11 rounded border border-white/30 bg-white/10 px-4 py-2 disabled:opacity-40";
 
   return (
@@ -94,7 +114,9 @@ function HexBench() {
         <button type="button" className={btn} disabled={busy} onClick={() => void runTiles(true)}>Tiles: quick</button>
         <button type="button" className={btn} disabled={busy} onClick={() => void runHop("switch")}>Hops: switchRoom</button>
         <button type="button" className={btn} disabled={busy} onClick={() => void runHop("restart")}>Hops: dispose + start</button>
-        <button type="button" className={btn} onClick={() => void navigator.clipboard?.writeText(json)}>Copy JSON</button>
+        <button type="button" className={btn} disabled={busy} onClick={() => void runCrowdFrames()}>Crowd frames</button>
+        <button type="button" className={btn} onClick={() => void copyText(json).then((r) => setStatus(copyStatus(r)))}>Copy JSON</button>
+        <button type="button" className={btn} onClick={() => downloadJson(`hex-bench-${Date.now()}.json`, json)}>Download JSON</button>
       </div>
       <div className="my-2 text-amber-300">{status}</div>
 
@@ -139,6 +161,22 @@ function HexBench() {
             {hops.map((h, i) => (
               <Row key={`h-${i}`} label={`${h.mode}: freeze to first frame`} s={h.hop} />
             ))}
+          </tbody>
+        </table>
+      )}
+
+      {crowd.length > 0 && (
+        <table className="my-3 w-full max-w-xl">
+          <thead>
+            <tr className="text-left text-white/50">
+              <th>Crowd: frame JS, ms</th>
+              <th>median</th>
+              <th>tail</th>
+              <th>max</th>
+            </tr>
+          </thead>
+          <tbody>
+            {crowd.flatMap((c, i) => c.samples.map((x) => <Row key={`c-${i}-${x.k}`} label={`${x.k} characters`} s={x.js} />))}
           </tbody>
         </table>
       )}

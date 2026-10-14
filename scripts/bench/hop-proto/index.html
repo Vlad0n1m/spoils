@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   WP-6 hop prototype (docs/HEX_BENCH.md §3): switchRoom vs dispose + start with the game's map layers
-  and a stand-in network. Needs the runner's server for /mock/* and /sprites/*:
+  and a stand-in network; crowd frames (§4): K characters drawn on a T4 scene. Needs the runner's server for /mock/* and /sprites/*:
     pnpm shared:build && node scripts/bench/run-browser.mjs --serve     (open /bench/hop-proto/ on a phone)
     node scripts/bench/run-browser.mjs --suite hop                        (headless, CPU throttling)
 -->
@@ -24,6 +24,9 @@
     <div id="ui">
       <button id="run-switch">Hops: switchRoom</button>
       <button id="run-restart">Hops: dispose + start</button>
+      <button id="run-crowd">Crowd frames</button>
+      <button id="send">Send to bench server</button>
+      <button id="copy">Copy JSON</button>
       <div id="status">Idle</div>
       <pre id="json"></pre>
     </div>
