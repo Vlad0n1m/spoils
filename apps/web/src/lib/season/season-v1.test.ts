@@ -764,6 +764,36 @@ describe("score holders (M-4, M-5, M-8) and the T−21 roster", () => {
     assert.ok(h.prize.get(g)!.has(kicked), "the kicked member keeps it (M-5)");
   });
 
+  test("a member who left before 038 (no span at all) keeps the points in the score, sits in the T−21 roster without a claim, no prize right (WP-12 decision 134)", async () => {
+    const start = Math.floor(NOW / DAY) * DAY - 90 * DAY; // ends in 10 days: T−21 was 11 days ago
+    const season = await seasonRow("tgh", start, start + SEASON_RULES.LENGTH_DAYS * DAY);
+    const [a, ghost, gone] = [await user(), await user(), await user()];
+    const g = await guild("GHO", [a]);
+    const pre = season.rosterLockAt! - 5 * DAY;
+    await pt(season, a, g, "extract", 100, pre);
+    // `ghost` scored for g and left before 038: no guild_members row, no history row.
+    await pt(season, ghost, g, "extract", 40, pre);
+    // `gone` left on the record (a span closed `left` before the lock): the points leave the score (M-4).
+    await pt(season, gone, g, "extract", 25, pre);
+    await db.execute(sql`insert into guild_member_history (user_id, guild_id, joined_at, ended_at, "end") values (${gone}::uuid, ${g}::uuid, ${new Date(NOW - 60 * DAY)}, ${new Date(pre + HOUR)}, 'left')`);
+    const scoreAt = async (at: number) => (await rankBoard(db, season, { at })).ranked.find((r) => r.calc.guildId === g)?.calc.score ?? 0;
+    assert.equal(await scoreAt(pre + 2 * HOUR), 140, "a ghost's rows stay, a recorded leave's go");
+    let h = await holdersAt(db, season, pre + 2 * HOUR);
+    assert.ok(h.ghosts.has(`${ghost}|${g}`) && !h.ghosts.has(`${gone}|${g}`));
+    assert.ok(h.score.get(g)!.has(ghost) && !h.prize.get(g)!.has(ghost), "score holder, no prize right");
+    // The roster at T−21 keeps the ghost as a score holder; the claims are the prize holders only.
+    assert.equal((await lockRosterIfDue(db, new Date(NOW), season)).status, "done");
+    const roster = await db.execute<{ user_id: string }>(sql`select user_id::text as user_id from season_rosters where guild_id = ${g}::uuid`);
+    assert.deepEqual(roster.rows.map((x) => x.user_id).sort(), [a, ghost].sort());
+    const claims = await db.execute<{ user_id: string }>(sql`select user_id::text as user_id from season_claims where season_id = 'tgh'`);
+    assert.deepEqual(claims.rows.map((x) => x.user_id), [a]);
+    assert.equal((await check(seasonClaimsCheck)).count, 0);
+    h = await holdersAt(db, season, NOW);
+    assert.equal(h.source, "roster");
+    assert.ok(h.score.get(g)!.has(ghost) && !h.prize.get(g)!.has(ghost), "after the lock: in the score, still no right");
+    assert.equal(await scoreAt(NOW), 140);
+  });
+
   test("before T−21 a voluntary leave recounts the guild's past weeks (M-4); the board shows it as `left`", async () => {
     const season = await s1();
     const [a, b2] = [await user(), await user()];
