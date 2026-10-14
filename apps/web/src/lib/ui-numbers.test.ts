@@ -128,7 +128,10 @@ export const PRINTS_BOOK: ReadonlySet<string> = new Set(["src/app/season/rules/p
 export const ALLOW_COMPOSED: Readonly<Record<string, readonly string[]>> = {};
 
 /** Rule modules of @extract/shared whose values a UI file may import. */
-const RULE_MODULES = ["world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book"];
+const RULE_MODULES = [
+  "world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book",
+  "map/hex/coords", "map/hex/layout", "map/hex/schedule", "map/hex/open-level", "map/hex/shape",
+];
 
 /** Value export names of the rule modules (const / function / class), read from their sources. */
 export function ruleExportNames(): Set<string> {
