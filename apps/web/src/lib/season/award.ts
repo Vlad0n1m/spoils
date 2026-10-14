@@ -30,6 +30,7 @@ import { seasonAt, seasonOpen, weekDateOf, type SeasonInfo } from "./config";
 import { p1Verdict, pvpRow, bossRow, extractRow, verifiedRow, type KillContext, type P1Verdict, type PointRowDraft } from "./points";
 import { steppeSummary, type SessionKill, type SessionSummary, type SteppeExit } from "./session-summary";
 import { passStatus } from "./verified";
+import { ensureUserWeek } from "./user-weeks";
 
 export { PARAM_SEASON_POINTS_PAUSED };
 
@@ -148,9 +149,7 @@ interface UserWeek {
 async function lockUserWeeks(tx: Tx, seasonId: string, userId: string, weeks: readonly string[]): Promise<Map<string, UserWeek>> {
   const out = new Map<string, UserWeek>();
   for (const w of [...new Set(weeks)].sort()) {
-    await tx.execute(sql`
-      insert into season_user_weeks (season_id, user_id, week) values (${seasonId}, ${userId}::uuid, ${w}::date)
-      on conflict do nothing`);
+    await ensureUserWeek(tx, seasonId, userId, w);
     const r = await tx.execute<{ counted: number; raw: number }>(sql`
       select counted, raw from season_user_weeks where season_id = ${seasonId} and user_id = ${userId}::uuid and week = ${w}::date for update`);
     out.set(w, { counted: Number(r.rows[0]?.counted ?? 0), raw: Number(r.rows[0]?.raw ?? 0) });

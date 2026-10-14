@@ -11,7 +11,8 @@
 --   season_week_digests     the closed week's digest (GS §8.7): sha256 of the week's ordered rows
 --                           (id, guild_id, source, points, state) and the totals per guild.
 --   season_user_weeks       GS P-11: counted / raw points of one account in one season week; the row an exit
---                           locks (no hot row per guild). Σ rows of (account, week) = counted (invariant).
+--                           locks (no hot row per guild). Σ rows of (account, week) = counted (invariant); filled
+--                           here from the rows already journaled (s0).
 --   season_claims           GS M-8: one prize claim per account and season (the guild of the T−21 roster).
 --   season_rosters          GS M-8: the T−21 roster snapshot (cron season-roster-lock, written once).
 --   season_results          the season's standings at the review (WP-16 fills it; `removed` + rule drops a
@@ -188,6 +189,13 @@ alter table season_guild_weeks add column if not exists reached_at timestamp wit
 alter table season_guild_weeks add column if not exists digest text;
 
 insert into economy_params (key, value) values ('season_points_paused', '0'::jsonb) on conflict (key) do nothing;
+
+-- P-11 counters of the rows already journaled (the preseason s0): one row per account and week, never overwritten
+-- (a re-run adds only pairs that have none; the web seeds a missing pair from the journal the same way).
+insert into season_user_weeks (season_id, user_id, week, counted, raw)
+select season_id, coalesce(orig_user_id, user_id), week, sum(points)::int, sum(raw_points)::int
+from season_points group by 1, 2, 3
+on conflict do nothing;
 
 -- GS §8.7: season_points is append-only. A merge (lib/account/merge.ts) re-points user_id to the primary
 -- account for display; the original account stays in orig_user_id (filled here when the merge does not).

@@ -346,6 +346,15 @@ describe("P-1 … P-10: every row is written, with its zero reason", () => {
     const w = await db.execute<{ counted: number }>(sql`select counted from season_user_weeks where user_id = ${a}::uuid`);
     assert.equal(Number(w.rows[0]!.counted), SEASON_RULES.ACCOUNT_WEEK_MAX);
     assert.equal((await check(seasonUserWeeksCheck)).count, 0);
+    // Rows journaled before the counter existed (the preseason before 037, an older web mid-deploy) seed it.
+    const b2 = await user();
+    await guild("SED", [b2]);
+    await db.execute(sql`
+      insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('ts1', null, ${b2}::uuid, 'extract', ${randomUUID()}, ${SEASON_RULES.ACCOUNT_WEEK_MAX}, ${SEASON_RULES.ACCOUNT_WEEK_MAX}, ${weekDateOf(season, NOW)}::date, ${new Date(NOW - HOUR)})`);
+    const o2 = await db.transaction((tx) => awardSummary(tx, summary({ userId: b2, entryId: randomUUID(), matchId: randomUUID(), lootValue: 500 }), season));
+    assert.deepEqual(o2, {}, "the old rows already fill the week");
+    assert.equal((await check(seasonUserWeeksCheck)).count, 0);
   });
 
   test("nothing after the season's end (awardSessionPoints); the paused season marks every new row held", async () => {

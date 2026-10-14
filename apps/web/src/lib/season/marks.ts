@@ -16,6 +16,7 @@ import { POINT_SOURCES, SEASON_RULES_V, type PointSource, type ZeroReason } from
 import type { Db, Tx } from "../inventory/db";
 import { writeAudit, type AuditActor } from "../integrity/audit";
 import { flagConcerns } from "../integrity/sanctions";
+import { ensureUserWeek } from "./user-weeks";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -89,6 +90,8 @@ export async function writeCompensation(
   const left = t.points + t.voided;
   const take = Math.min(Math.max(0, Math.floor(cut)), left);
   if (take <= 0) return 0;
+  // The account's week row first (seeded from the journal when missing — before this row is added to it).
+  await ensureUserWeek(tx, t.seasonId, t.origUserId ?? t.userId, t.week);
   const ins = await tx.execute<{ id: number }>(sql`
     insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at, zero_reason, voids_id, rule, orig_user_id)
     values (${t.seasonId}, ${t.guildId}::uuid, ${t.userId}::uuid, ${t.source}, ${`void:${i.key}:${t.id}`}, 0, ${-take}, ${t.week}::date, ${i.now},
@@ -96,9 +99,6 @@ export async function writeCompensation(
     on conflict (source, ref_id) do nothing returning id`);
   if (ins.rows.length === 0) return 0;
   t.voided -= take;
-  await tx.execute(sql`
-    insert into season_user_weeks (season_id, user_id, week, counted) values (${t.seasonId}, ${t.origUserId ?? t.userId}::uuid, ${t.week}::date, 0)
-    on conflict do nothing`);
   await tx.execute(sql`
     update season_user_weeks set counted = counted - ${take}, updated_at = ${i.now}
     where season_id = ${t.seasonId} and user_id = ${t.origUserId ?? t.userId}::uuid and week = ${t.week}::date`);
