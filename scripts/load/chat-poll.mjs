@@ -3,9 +3,14 @@
  * Chat long-poll load test (WP-14, docs/HEX_WORLD.md §11.2; plan WP-14 «нагрузка»): two web processes on one
  * local test database, N clients long-polling Global the way the dock does (a new poll ≥ CHAT.POLL.CLIENT_MIN_GAP_MS
  * after the previous start, cursors per channel), half on each process, and one sender writing `--rate` lines a
- * second, alternately through either process. Measured over `--seconds` after a warm-up: the delivery delay of
- * every (line, client) pair (line sent → client got it), each process's CPU as a share of one core.
- * Budget (plan): p95 delivery < 1.5 s, CPU < 30 % of a core per process.
+ * second, alternately through either process. `--folded F`: F of the N clients are folded PC docks (a new poll
+ * ≥ CHAT.POLL.CLIENT_FOLDED_GAP_MS after the previous start); the rest are open docks. HW §11.2 counts ~250 open
+ * docks per 500 players: `--clients 500 --folded 250` is that lobby with every player on PC (a phone polls only
+ * with its drawer open). Measured over `--seconds` after a warm-up: the delivery delay of every (line, client)
+ * pair (line sent → client got it), open and folded docks apart, each process's CPU as a share of one core and
+ * the polls a second.
+ * Budget (plan): p95 delivery < 1.5 s (open docks; a folded dock's line may be CLIENT_FOLDED_GAP_MS late by
+ * design), CPU < 30 % of a core per process.
  *
  * Two kinds of web process:
  *  - default: chat-web.mts — the real lib/chat hub, ring, LISTEN bus and send behind a bare HTTP server;
@@ -15,7 +20,8 @@
  *    /api/chat/send. CPU is the process tree's (ps), sampled at the start and the end of the measurement.
  *
  *   node scripts/load/chat-poll.mjs --db postgresql://localhost:5432/extract_test_wp_14_chat_web \
- *     [--next] [--clients 500] [--seconds 60] [--warmup 10] [--rate 1] [--ports 4101,4102] [--world eu1]
+ *     [--next] [--clients 500] [--folded 0] [--seconds 60] [--warmup 10] [--rate 1] [--ports 4101,4102] [--world eu1]
+ *     [--prof <dir>]   # V8 CPU profiles of the web processes (written when they exit)
  *
  * Only a local database whose name has "test" as a word: it deletes the Global lines of `--world` and its own
  * `chatload-*` users first. Exit 1 when the budget is missed.
@@ -30,6 +36,8 @@ import { REPO, parseArgs, pct, sleep } from "./lib.mjs";
 const args = parseArgs(process.argv.slice(2));
 const dbUrl = String(args.db ?? process.env.DATABASE_URL ?? "");
 const clients = Number(args.clients ?? 500);
+const folded = Math.max(0, Math.min(clients, Number(args.folded ?? 0)));
+const PROF = args.prof ? path.resolve(String(args.prof)) : null;
 const seconds = Number(args.seconds ?? 60);
 const warmup = Number(args.warmup ?? 10);
 const rate = Number(args.rate ?? 1);
@@ -38,7 +46,9 @@ const world = String(args.world ?? "eu1");
 const NEXT = Boolean(args.next);
 const G = `g:${world}`;
 const BUDGET = { p95Ms: 1_500, cpuShare: 0.3 };
+// CHAT.POLL.CLIENT_MIN_GAP_MS and CLIENT_FOLDED_GAP_MS (packages/shared/src/chat.ts; this script runs without a build).
 const MIN_GAP_MS = 1_000;
+const FOLDED_GAP_MS = 5_000;
 
 const u = new URL(dbUrl);
 if (!["localhost", "127.0.0.1", "::1", "[::1]", ""].includes(u.hostname) || !/(^|[_-])test([_-]|$)/i.test(u.pathname.slice(1))) {
@@ -66,7 +76,7 @@ const snd = await pool.query(
    values ('chatload-sender@test.local', 'x', 'clsender', 'dep-chatload-sender', 10, 'admin', now() - interval '30 days') returning id`,
 );
 const sender = snd.rows[0].id;
-log(`${ids.length} clients + 1 sender (admin: no send limits) on ${G}${NEXT ? " — next start (real routes, Bearer sessions)" : ""}`);
+log(`${ids.length} clients (${folded} folded) + 1 sender (admin: no send limits) on ${G}${NEXT ? " — next start (real routes, Bearer sessions)" : ""}`);
 
 // ---- sessions (--next): iron-session seals, as the iDos client sends them (Authorization: Bearer)
 const SESSION_SECRET = randomBytes(24).toString("hex");
@@ -96,9 +106,10 @@ const servers = ports.map((port) => {
         NEXT_TELEMETRY_DISABLED: "1",
       }
     : { ...process.env, DATABASE_URL: dbUrl, PORT: String(port), NODE_ENV: "production" };
+  const prof = PROF ? ["--cpu-prof", `--cpu-prof-dir=${PROF}`, `--cpu-prof-name=web-${port}.cpuprofile`] : [];
   const cmd = NEXT
-    ? [path.join(REPO, "apps/web/node_modules/next/dist/bin/next"), "start", "--port", String(port), "--hostname", "127.0.0.1"]
-    : ["--import", "tsx", path.join(REPO, "scripts/load/chat-web.mts")];
+    ? [...prof, path.join(REPO, "apps/web/node_modules/next/dist/bin/next"), "start", "--port", String(port), "--hostname", "127.0.0.1"]
+    : [...prof, "--import", "tsx", path.join(REPO, "scripts/load/chat-web.mts")];
   const p = spawn(process.execPath, cmd, { cwd: path.join(REPO, "apps/web"), env, stdio: ["ignore", "pipe", "pipe"] });
   p.stdout.on("data", (d) => process.stdout.write(`  [web ${port}] ${d}`));
   p.stderr.on("data", (d) => process.stderr.write(`  [web ${port}] ${d}`));
@@ -172,18 +183,25 @@ log(`web processes up: ${ports.join(", ")}`);
 // ---- clients
 let running = true;
 let measuring = false;
+/** Polls are counted while the sender runs (polls a second). */
+let pollWindow = false;
 let measureFrom = Infinity;
 const latencies = [];
-const counters = { polls: 0, errors: 0, superseded: 0, retries: 0, firstDone: 0 };
+const foldedLatencies = [];
+const counters = { polls: 0, measuredPolls: 0, errors: 0, superseded: 0, retries: 0, firstDone: 0 };
 
 async function client(i) {
   const id = ids[i];
   const port = ports[i % ports.length];
+  // Every other client folded until `folded` are (both processes get their share of each kind).
+  const isFolded = i % 2 === 0 ? i / 2 < Math.ceil(folded / 2) : (i - 1) / 2 < Math.floor(folded / 2);
+  const gap = isFolded ? FOLDED_GAP_MS : MIN_GAP_MS;
+  const sink = isFolded ? foldedLatencies : latencies;
   const cursors = new Map();
   let lastStart = 0;
   let first = true;
   while (running) {
-    const wait = lastStart + MIN_GAP_MS - Date.now();
+    const wait = lastStart + gap - Date.now();
     if (wait > 0) await sleep(wait);
     if (!running) break;
     lastStart = Date.now();
@@ -194,6 +212,7 @@ async function client(i) {
       const body = await res.json();
       const now = Date.now();
       counters.polls++;
+      if (pollWindow) counters.measuredPolls++;
       if (body.superseded) {
         counters.superseded++;
         continue;
@@ -208,7 +227,7 @@ async function client(i) {
         if (first) continue;
         for (const l of page.lines) {
           const m = /t=(\d+)/.exec(l.text);
-          if (m && measuring && Number(m[1]) >= measureFrom) latencies.push(now - Number(m[1]));
+          if (m && measuring && Number(m[1]) >= measureFrom) sink.push(now - Number(m[1]));
         }
       }
       if (first) {
@@ -257,32 +276,40 @@ log(`warm-up done: ${counters.firstDone}/${ids.length} clients polling; measurin
 await Promise.all(servers.map((s) => resetStats(s)));
 measureFrom = Date.now();
 measuring = true;
+pollWindow = true;
 await sleep(seconds * 1000);
+// CPU and polls a second over the sending window only (the tail below is quiet).
+const cpu = await Promise.all(servers.map(async (s) => ({ port: s.port, ...(await stats(s)) })));
+pollWindow = false;
 senderRun = false;
 await senderLoop;
-// Lines sent in the last seconds still arrive.
-await sleep(3_000);
+// Lines sent in the last seconds still arrive (a folded dock polls only every FOLDED_GAP_MS).
+await sleep(folded ? FOLDED_GAP_MS + 3_000 : 3_000);
 measuring = false;
-const cpu = await Promise.all(servers.map(async (s) => ({ port: s.port, ...(await stats(s)) })));
 running = false;
 stopServers();
 await Promise.race([Promise.allSettled(loops), sleep(3_000)]);
 
+const openN = ids.length - folded;
+const delays = (xs) => ({ p50: pct(xs, 0.5), p95: pct(xs, 0.95), p99: pct(xs, 0.99), max: xs.length ? Math.max(...xs) : NaN });
+const p95 = openN > 0 ? pct(latencies, 0.95) : pct(foldedLatencies, 0.95);
+const deliveries = latencies.length + foldedLatencies.length;
 const expected = sent * ids.length;
-const p50 = pct(latencies, 0.5);
-const p95 = pct(latencies, 0.95);
-const p99 = pct(latencies, 0.99);
 const summary = {
   mode: NEXT ? "next start (real routes)" : "chat-web.mts (hub only)",
   clients: ids.length,
+  open: openN,
+  folded,
   processes: ports.length,
   seconds,
   linesSent: sent,
-  deliveries: latencies.length,
-  delivered: expected ? latencies.length / expected : 0,
-  delayMs: { p50, p95, p99, max: latencies.length ? Math.max(...latencies) : NaN },
+  deliveries,
+  delivered: expected ? deliveries / expected : 0,
+  delayMs: delays(latencies),
+  foldedDelayMs: folded ? delays(foldedLatencies) : null,
   sendMs: { p50: pct(sendMs, 0.5), p95: pct(sendMs, 0.95) },
   cpuShare: cpu.map((c) => ({ port: c.port, share: c.cpuMs / c.wallMs, waiting: c.waiting })),
+  pollsPerSec: counters.measuredPolls / seconds,
   polls: counters.polls,
   errors: counters.errors,
   superseded: counters.superseded,

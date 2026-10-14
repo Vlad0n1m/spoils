@@ -1,7 +1,8 @@
 /**
  * The chat client of the lobby dock (docs/HEX_WORLD.md §11.2, §11.6): one long-poll loop over the account's
  * channels with a cursor (revision) per channel. A new poll starts at least CHAT.POLL.CLIENT_MIN_GAP_MS after
- * the previous one started; errors back off CHAT.POLL.CLIENT_BACKOFF_MS (2 s doubling to 30 s); `retryInMs`
+ * the previous one started — CHAT.POLL.CLIENT_FOLDED_GAP_MS while the PC dock is folded (setFolded; unfolding
+ * ends that wait, the 1 s gap still holds); errors back off CHAT.POLL.CLIENT_BACKOFF_MS (2 s doubling to 30 s); `retryInMs`
  * (the process is full) waits that long; a hidden tab, a raid or a closed drawer stops it (the dock calls
  * stop()); `superseded` (the account polls elsewhere) pauses it until the dock is looked at again.
  * States: `reconnecting` — the server answers with errors or the network failed once or twice; `offline` — the
@@ -91,8 +92,13 @@ export class ChatClient {
   private netFails = 0;
   /** refresh() aborted the waiting poll: not a failure, poll again. */
   private refreshing = false;
-  /** The current wait: stop() ends any, kick() a backoff or retryInMs one (never the 1 s gap between polls). */
-  private nap: { ctrl: AbortController; kickable: boolean } | null = null;
+  /**
+   * The current wait: stop() ends any, kick() a backoff or retryInMs one (never the 1 s gap between polls),
+   * setFolded(false) the gap between polls (which is then waited again with the unfolded gap).
+   */
+  private nap: { ctrl: AbortController; kickable: boolean; gap: boolean } | null = null;
+  /** The PC dock is folded: polls start CHAT.POLL.CLIENT_FOLDED_GAP_MS apart. */
+  private folded = false;
   private active: string | null = null;
   private readonly seenSent = new Map<string, number>();
   private loopDone: Promise<void> | null = null;
@@ -151,6 +157,20 @@ export class ChatClient {
     this.nap?.ctrl.abort();
     const s = this.snap.status;
     if (s !== "paused" && s !== "signed_out" && s !== "offline") this.set({ status: "idle" });
+  }
+
+  /**
+   * The PC dock folded (it shows the newest Global line and the badges) or unfolded: folded, polls start at most
+   * every CHAT.POLL.CLIENT_FOLDED_GAP_MS; unfolded, a folded wait ends and the next poll keeps only the 1 s gap.
+   */
+  setFolded(folded: boolean): void {
+    if (this.folded === folded) return;
+    this.folded = folded;
+    if (!folded && this.nap?.gap) this.nap.ctrl.abort();
+  }
+
+  get isFolded(): boolean {
+    return this.folded;
   }
 
   /** The network is back (the browser's `online` event): end the current wait and poll now. */
@@ -237,18 +257,30 @@ export class ChatClient {
     this.set(patch);
   }
 
-  /** Sleeps `ms` unless stop() (or, `kickable`, kick()) comes first. */
-  private async wait(ms: number, kickable: boolean): Promise<void> {
-    const nap = { ctrl: new AbortController(), kickable };
+  /** Sleeps `ms` unless stop() (or, `kickable`, kick(); or, `gap`, setFolded(false)) comes first. */
+  private async wait(ms: number, kickable: boolean, gap = false): Promise<void> {
+    const nap = { ctrl: new AbortController(), kickable, gap };
     this.nap = nap;
     await this.sleep(ms, nap.ctrl.signal);
     if (this.nap === nap) this.nap = null;
   }
 
+  /** The gap between poll starts: folded — CLIENT_FOLDED_GAP_MS, else CLIENT_MIN_GAP_MS; re-measured when unfolded. */
+  private async gapWait(alive: () => boolean): Promise<void> {
+    for (;;) {
+      const left = this.lastStart + (this.folded ? CHAT.POLL.CLIENT_FOLDED_GAP_MS : CHAT.POLL.CLIENT_MIN_GAP_MS) - this.now();
+      if (left <= 0 || !alive()) return;
+      const folded = this.folded;
+      await this.wait(left, false, true);
+      // Only an unfold ends a folded gap early: wait what is left of the 1 s gap.
+      if (!folded || this.folded) return;
+    }
+  }
+
   private async loop(gen: number): Promise<void> {
     const alive = () => this.running && this.gen === gen;
     while (alive()) {
-      await this.wait(this.lastStart + CHAT.POLL.CLIENT_MIN_GAP_MS - this.now(), false);
+      await this.gapWait(alive);
       if (!alive()) break;
       this.lastStart = this.now();
       const ctrl = new AbortController();

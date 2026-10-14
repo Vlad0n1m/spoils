@@ -18,7 +18,8 @@
  *    Unblock (a blocked player's lines are cut on the server, so their line menu is gone: this is the way back).
  *  - The Feed tab shows once the world feed has a line (on Steppe nothing writes it yet: HW §11.7).
  * Polling runs only while the lobby shows (not in a raid), the tab is visible and the dock is open (on PC
- * the folded dock counts as open: it shows the newest Global line). Badges come from /api/party (chat:
+ * the folded dock counts as open: it shows the newest Global line — but starts a poll at most every
+ * CHAT.POLL.CLIENT_FOLDED_GAP_MS, and unfolding polls at once). Badges come from /api/party (chat:
  * guild, party, mentions) while it does not run.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -191,6 +192,8 @@ export function ChatDock({ hidden }: { hidden: boolean }) {
     if (active) client.start();
     else client.stop();
   }, [userId, active, client]);
+  // The folded PC dock polls at the folded gap (it shows one Global line); unfolded — every line at once.
+  useEffect(() => client.setFolded(desktop && !open), [desktop, open, client]);
   // Paused because the account polls elsewhere: looking at the dock again resumes it.
   useEffect(() => {
     if (!active || snap.status !== "paused") return;

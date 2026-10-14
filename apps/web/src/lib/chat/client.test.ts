@@ -1,6 +1,7 @@
 /**
  * The dock's long-poll loop (lib/chat/client.ts; docs/HEX_WORLD.md §11.2, §11.6) on a fake clock, fetch and
- * network: the 1 s gap between poll starts, the 2–30 s backoff and its reset, `reconnecting` against `offline`
+ * network: the 1 s gap between poll starts (the folded PC dock's longer gap, ended by unfolding), the 2–30 s
+ * backoff and its reset, `reconnecting` against `offline`
  * (the device's state or CHAT.POLL.CLIENT_OFFLINE_AFTER network failures in a row), kick() on the `online` event,
  * `superseded` pausing the loop, `retryInMs`, a 401 ending it as `signed_out`, and a stopped loop never running
  * beside a new one. Pure: no database.
@@ -129,6 +130,51 @@ describe("ChatClient: the dock's poll loop (HW §11.2)", () => {
     assert.ok(env.urls[3]!.includes(encodeURIComponent(`${G}@7`)), env.urls[3]);
     assert.deepEqual(env.client.getSnapshot().lines[G]?.map((l) => l.text), ["hello", "line 7"]);
     assert.deepEqual(env.statuses, ["loading", "live", "idle"]);
+  });
+
+  test("the folded PC dock starts polls CLIENT_FOLDED_GAP_MS apart; unfolded, CLIENT_MIN_GAP_MS again", async () => {
+    const FOLDED = CHAT.POLL.CLIENT_FOLDED_GAP_MS;
+    assert.ok(FOLDED > GAP);
+    const env = new Env([{ body: page(5, [line(5)]) }, { body: page(6, [line(6)]) }, { body: page(7, [line(7)]) }]);
+    env.client.setFolded(true);
+    await env.run();
+    assert.deepEqual(env.sleeps.map((s) => s.ms), [FOLDED - RTT, FOLDED - RTT, FOLDED - RTT]);
+    for (let i = 1; i < env.starts.length; i++) assert.ok(env.starts[i]! - env.starts[i - 1]! >= FOLDED, `gap ${i}`);
+    assert.deepEqual(env.client.getSnapshot().lines[G]?.map((l) => l.id), [5, 6, 7], "a folded dock still gets every line");
+    const open = new Env([{ body: page(1) }, { body: page(1) }]);
+    open.client.setFolded(true);
+    open.client.setFolded(false);
+    await open.run();
+    assert.deepEqual(open.sleeps.map((s) => s.ms), [GAP - RTT, GAP - RTT]);
+  });
+
+  test("unfolding ends the folded wait: a poll at once, but never sooner than CLIENT_MIN_GAP_MS after the last start", async () => {
+    const FOLDED = CHAT.POLL.CLIENT_FOLDED_GAP_MS;
+    for (const unfoldAt of [300, 2_000]) {
+      const env = new Env([{ body: page(1) }, { body: page(2, [line(2)]) }]);
+      env.manual = true;
+      env.client.setFolded(true);
+      env.client.start();
+      await until(() => env.sleeps.length === 1, "the folded wait");
+      assert.equal(env.sleeps[0]!.ms, FOLDED - RTT);
+      env.t += unfoldAt;
+      env.client.kick();
+      await new Promise((r) => setImmediate(r));
+      assert.equal(env.starts.length, 1, "kick() does not end the gap between polls");
+      env.client.setFolded(false);
+      if (RTT + unfoldAt < GAP) {
+        await until(() => env.sleeps.length === 2, "the rest of the 1 s gap");
+        assert.deepEqual([env.sleeps[0]!.full, env.sleeps[1]!.ms], [false, GAP - RTT - unfoldAt]);
+        env.release();
+        await until(() => env.starts.length === 2);
+        assert.equal(env.starts[1]! - env.starts[0]!, GAP);
+      } else {
+        await until(() => env.starts.length === 2);
+        assert.equal(env.starts[1]! - env.starts[0]!, RTT + unfoldAt, "polled at once");
+      }
+      env.client.stop();
+      await env.client.settled();
+    }
   });
 
   test("server errors back off 2 s doubling to 30 s (reconnecting); an answer resets the backoff", async () => {

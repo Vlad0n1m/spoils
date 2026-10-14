@@ -76,10 +76,14 @@ export const CHAT = {
    * Long-poll: wait ≤ 25 s, coalesce 250 ms; one waiting poll per user; ≤ 5 000 waiters per process
    * (then retryInMs 5 000); behind the ring — read the DB (limit 100), more missed — newest 50 + gap.
    * Client: next poll ≥ 1 s after the previous start; errors back off 2–30 s; LISTEN reconnects 1–30 s.
+   * CLIENT_FOLDED_GAP_MS (WP-14): the PC dock folded (it shows only the newest Global line and the badges)
+   * starts a poll at most this often — in a busy Global its line is up to that late, in a quiet one a new line
+   * still wakes the waiting poll at once; unfolding polls at once. Keeps a folded dock (every PC player in the
+   * lobby) at ≤ 1 request per this gap instead of one per Global line (HW §11.7 «Нагрузка»).
    */
   POLL: {
     WAIT_MAX_MS: 25_000, COALESCE_MS: 250, MAX_WAITERS: 5_000, RETRY_IN_MS: 5_000, DB_LIMIT: 100, GAP_NEWEST: 50,
-    CLIENT_MIN_GAP_MS: 1_000, CLIENT_BACKOFF_MS: [2_000, 30_000], LISTEN_BACKOFF_MS: [1_000, 30_000],
+    CLIENT_MIN_GAP_MS: 1_000, CLIENT_FOLDED_GAP_MS: 5_000, CLIENT_BACKOFF_MS: [2_000, 30_000], LISTEN_BACKOFF_MS: [1_000, 30_000],
     /** The dock shows `offline` after this many network failures in a row (or at once when the device says it is offline). */
     CLIENT_OFFLINE_AFTER: 3,
   },
