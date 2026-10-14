@@ -4,8 +4,9 @@
  * (`Oil pump starts in 1:00`, `Boss is awake`) arrive on the `ev` batches as `EventsMsg.ticker`; this file shows them
  * under the wipe pill. WP-9 mounts `<FeedTicker/>` in components/hud.tsx; this file never touches hud.tsx
  * (HEX_WORLD_PLAN.md §0.3).
- *   - CHAT.TICKER: 1 line on a phone, LINES_PC on PC, each held HOLD_MS; at most QUEUE wait (a newer line pushes
- *     the oldest waiting one out); a line that waited DROP_OLDER_MS is dropped.
+ *   - CHAT.TICKER: 1 line on a phone, LINES_PC on PC, each held HOLD_MS; free places take the oldest line, at most
+ *     QUEUE wait behind them (a newer line pushes the oldest waiting one out); a line that waited DROP_OLDER_MS is
+ *     dropped.
  *   - Phones (Vlad 13.10: notices must not cover the raid): one short line, small, translucent, no frame, cut with an
  *     ellipsis, in the top stack away from the raider; nothing to tap (the HUD layer takes no pointer).
  *   - `World feed in raid: On/Off` (feedInRaid, this device; the dock's Chat settings and its Feed tab switch it):
@@ -38,8 +39,9 @@ export interface TickerLine {
 
 /**
  * The ticker's queue: up to `slots` lines on screen, each CHAT.TICKER.HOLD_MS (free slots take the oldest line first);
- * at most CHAT.TICKER.QUEUE waiting behind them, the oldest waiting one dropped for a newer one; a waiting line dropped CHAT.TICKER.DROP_OLDER_MS after it arrived. A line
- * whose text is already on screen or waiting is not repeated. Every method returns whether the shown lines changed.
+ * at most CHAT.TICKER.QUEUE waiting behind them, the oldest waiting one dropped for a newer one; a waiting line is
+ * dropped CHAT.TICKER.DROP_OLDER_MS after it arrived. A line whose text is already on screen or waiting is not
+ * repeated. Every method returns whether the shown lines changed.
  */
 export class TickerQueue {
   private shown: TickerLine[] = [];
