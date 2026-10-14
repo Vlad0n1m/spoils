@@ -15,7 +15,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Application, Container, Graphics } from "pixi.js";
-import { GATE, GATE_STATE, TILE, hexLayout, paidEvacLeftLabel, type MapData } from "@extract/shared";
+import { GATE, GATE_STATE, TILE, hexLayout, paidEvacLeftLabel, tierName, type MapData } from "@extract/shared";
 import { Hud } from "@/components/hud";
 import { RaidWorldMap } from "@/components/raid-world-map";
 import { FirstCrossingPanel } from "@/components/first-crossing-panel";
@@ -56,6 +56,7 @@ interface SceneSpec {
   self: { gateReadyInS?: number; shield?: boolean; channelS?: number; quest?: string };
   paidEvac?: string;
   mapOpen?: boolean;
+  /** The `Crossing…` card toward this tile key. */
   crossing?: string;
 }
 
@@ -80,7 +81,7 @@ const SPECS: Record<Scene, SceneSpec> = {
   wipe: { tile: MILL, leftS: 45, at: { slot: 1, depth: 1500, side: -500 }, gates: { ...MILL_GATES, 1: { st: GATE_STATE.WARN, destLeftS: 20 * 60 } }, self: {} },
   // The last seconds: 7…
   final: { tile: MILL, leftS: 7.4, at: { slot: 1, depth: 900 }, gates: { ...MILL_GATES, 1: { st: GATE_STATE.WARN, destLeftS: 20 * 60 } }, self: {} },
-  crossing: { tile: MILL, leftS: 24 * 60 + 30, at: { slot: 1, depth: 120 }, gates: MILL_GATES, self: { channelS: 4.9 }, crossing: "Dustbowl · T2" },
+  crossing: { tile: MILL, leftS: 24 * 60 + 30, at: { slot: 1, depth: 120 }, gates: MILL_GATES, self: { channelS: 4.9 }, crossing: DUSTBOWL },
   world: { tile: MILL, leftS: 24 * 60 + 30, at: { slot: 1, depth: 900 }, gates: MILL_GATES, self: {}, mapOpen: true },
   // A T2: no free extract, `Evac 2/4` on the extract pill, First crossing step 3 lights the gates back to a T1.
   t2: {
@@ -115,6 +116,7 @@ function HexRaidBench() {
   const mountRef = useRef<HTMLDivElement>(null);
   const layout = hexLayout("s1a");
   const tile = layout.byKey.get(spec.tile)!;
+  const crossTo = spec.crossing ? layout.byKey.get(spec.crossing) : undefined;
   const map = useMemo<MapData>(() => buildTileMap(tile.mapId), [tile.mapId]);
   const clock = TILE.CYCLE_MS - spec.leftS * 1000;
 
@@ -275,7 +277,7 @@ function HexRaidBench() {
       <Hud store={store} selfNickname="Bench" onLeave={() => {}} />
       <RaidWorldMap store={store} serverId="eu1" />
       <FirstCrossingPanel store={store} touch={touch} />
-      {spec.crossing && <CrossingCard dest={spec.crossing} />}
+      {crossTo && <CrossingCard dest={`${crossTo.name} · ${tierName(crossTo.tier)}`} />}
     </div>
   );
 }
