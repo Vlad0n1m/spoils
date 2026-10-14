@@ -1120,7 +1120,15 @@ HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В в
   (монтаж дока; `openHref` — кнопки `spoils.gg/g/<TAG>` и `spoils.gg/season` открывают панель Guild той же записью истории,
   что и кнопки меню, без загрузки страницы) и `menu-top-bar.tsx` (пузырь), `admin-nav.tsx`, `.env.example` (одна строка
   `DATABASE_DIRECT_URL` — у WP-17-prep, с пояснением WP-14). `guild-panel.tsx` не тронут.
-- **Книга правил (`chat.ts`):** добавлены `FEED_QUEUE`, `FEED_PAGE`, `AUTO.HIDE_MS`, `ABUSER.IGNORE_MS`, `CACHE`,
+- **Пятый проход (ревью, 14.10):** исправлены доставка (строка, пришедшая во время первого чтения poll, будила его только
+  через 25 с; заглушка длинной строки могла дать клиенту перешагнуть её навсегда; кольцо, заполненное чтением во время
+  обрыва LISTEN, пропускало строки; неудачная дочитка оставляла кольца `stale` навсегда), отправка (лимиты под замком
+  автора — отклонённая отправка не держит замок Global; страйки разом доходят до mute; защита от скрипта
+  `CHAT.SEND_FLOOD`), модерация (отклонение всех жалоб снимает авто-действие и возвращает все скрытые им строки;
+  удовлетворённая апелляция авто-скрытия возвращает строки; `/admin/moderation` не снимает сезонные санкции и не решает
+  их апелляции; кривой `userId` — 400, а не 500; в апелляции владелец проверяется раньше вида санкции). Тесты — в
+  `chat-db` (блок «races, long lines and lifted auto actions»), `chat-pure`, `chat-routes`.
+- **Книга правил (`chat.ts`):** добавлены `FEED_QUEUE`, `FEED_PAGE`, `AUTO.HIDE_MS`, `ABUSER.IGNORE_MS`, `CACHE`, `SEND_FLOOD`,
   `RETENTION_BATCH`, `UI.BADGE_CAP`, `POLL.CLIENT_OFFLINE_AFTER`, `POLL.CLIENT_FOLDED_GAP_MS`, `DELETED_LABEL`, `STAFF_BADGE`,
   `APPEAL_DECIDED`, коды `chat_muted`/`chat_locked`, `chatBadgeText`.
 - **Тесты (своя БД `extract_test_wp_14_chat_web`):** `chat-pure.test.ts` (24: фильтр, кольцо, лимиты, slow mode с

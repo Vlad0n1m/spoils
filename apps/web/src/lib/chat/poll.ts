@@ -96,6 +96,11 @@ export class ChatHub {
   private bus: ChatBus | null = null;
   /** LISTEN is not live: the rings are not trusted. */
   stale = true;
+  /**
+   * LISTEN drops so far. A database read that started before a drop (a ring's prime, a catch-up) holds nothing of
+   * what committed while LISTEN was down: it must not mark a ring (or the hub) fresh.
+   */
+  private drops = 0;
   /** Called (throttled by the caller) on polls of a world: the feed queue flush (feed.ts). */
   onWorldTick: ((world: string, now: number) => Promise<void>) | null = null;
 
@@ -159,6 +164,7 @@ export class ChatHub {
   }
 
   private onDown(): void {
+    this.drops++;
     this.stale = true;
     this.rings.markStale();
     // Waiting polls would never be woken: let them read the database now.
@@ -167,6 +173,7 @@ export class ChatHub {
 
   /** Back on LISTEN: every primed ring reads what it missed in one query; a ring that missed too much re-primes. */
   async catchUp(): Promise<void> {
+    const drops = this.drops;
     const rings = this.rings.all().filter((r) => r.primed);
     if (rings.length > 0) {
       const chs = `{${rings.map((r) => `"${r.channel.replace(/"/g, "")}"`).join(",")}}`;
@@ -174,6 +181,8 @@ export class ChatHub {
       const res = await this.db.execute<LineRow>(sql`
         select x.* from unnest(${chs}::text[], ${revs}::bigint[]) as k(ch, after)
         cross join lateral (${LINE_SELECT} where m.channel = k.ch and m.rev > k.after order by m.rev limit ${CHAT.POLL.DB_LIMIT + 1}) x`);
+      // LISTEN dropped again while this read ran: the rings stay stale; the next reconnect catches up anew.
+      if (this.drops !== drops) return;
       const byCh = new Map<string, RingLine[]>();
       for (const row of res.rows) {
         const l = lineFromRow(row);
@@ -182,8 +191,7 @@ export class ChatHub {
       for (const r of rings) {
         const got = byCh.get(r.channel) ?? [];
         if (got.length > CHAT.POLL.DB_LIMIT) {
-          r.primed = false;
-          r.lines = [];
+          r.unprime();
           continue;
         }
         r.stale = false;
@@ -282,7 +290,11 @@ export class ChatHub {
   // ------------------------------------------------------------ reading
 
   private async prime(ring: ChatRing): Promise<void> {
+    const drops = this.drops;
     const r = await this.db.execute<LineRow>(sql`${LINE_SELECT} where m.channel = ${ring.channel} order by m.rev desc limit ${CHAT.RING.LINES + 1}`);
+    // LISTEN dropped while the read ran (and may be back, its catch-up done without this ring): the read misses what
+    // committed meanwhile. The ring stays unprimed and reads again next time.
+    if (this.drops !== drops) return;
     const rows = r.rows.map(lineFromRow);
     const floor = rows.length > CHAT.RING.LINES ? rows[CHAT.RING.LINES]!.rev : 0;
     ring.prime(rows.slice(0, CHAT.RING.LINES).reverse(), floor);

@@ -971,6 +971,45 @@ describe("races, long lines and lifted auto actions (WP-14 review)", () => {
     await hub.stop();
   });
 
+  test("a ring's first read that spans a LISTEN drop is not trusted: a line that committed unheard is never skipped", async () => {
+    const a = await user();
+    let during: (() => Promise<void>) | null = null;
+    // The hub's database: the ring's read runs, then (before its answer is used) LISTEN drops, a line commits unheard
+    // and LISTEN is back — its catch-up had no primed ring to bring up to date.
+    const proxied = new Proxy(db, {
+      get(t, k) {
+        if (k === "execute") {
+          return async (q: Parameters<typeof db.execute>[0]) => {
+            const res = await t.execute(q);
+            const f = during;
+            if (f) {
+              during = null;
+              await f();
+            }
+            return res;
+          };
+        }
+        const v = Reflect.get(t, k) as unknown;
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+      },
+    }) as typeof db;
+    const hub = new ChatHub(proxied);
+    hub.stale = false;
+    const line = (body: string) => db.transaction((tx) => insertLine(tx, { channel: G, userId: a.id, nickname: a.nick, tag: null, kind: "msg", body }, Date.now()));
+    await line("before");
+    during = async () => {
+      hub.handlers().onDown();
+      await line("while down");
+      await hub.catchUp();
+    };
+    const first = await hub.linesAfter(G, -1);
+    const later = await line("after");
+    hub.pushLine(later);
+    const next = await hub.linesAfter(G, first.top);
+    assert.deepEqual([...first.lines, ...next.lines].map((l) => l.body), ["before", "while down", "after"]);
+    await hub.stop();
+  });
+
   test("two sends of one account at once: the limits see each other (one line); a refused send never waits for the channel's lock", async () => {
     const a = await user();
     const T = Date.now();
