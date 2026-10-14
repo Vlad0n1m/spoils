@@ -10,7 +10,7 @@
 import { sql } from "drizzle-orm";
 import { BASE, SEASON_RULES, SERVER } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { currentSeason } from "../season/config";
+import { seasonNow } from "../season/config";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 const DAY = 86_400_000;
@@ -31,7 +31,9 @@ export async function dayActiveFill(db: Q, worldId: string, now: number): Promis
 }
 
 /** POST /api/guild/home-server {serverId}: the leader's change (GS §5.6). */
-export async function setHomeServer(db: Db, userId: string, serverId: string, now: number, seasonEndsAt: number | null = currentSeason().endsAt): Promise<HomeServerResult> {
+export async function setHomeServer(db: Db, userId: string, serverId: string, now: number, seasonEndsAtIn?: number | null): Promise<HomeServerResult> {
+  // The seasons table (a cold process has no S1 dates in env — season-v1.test.ts guards the env fallback).
+  const seasonEndsAt = seasonEndsAtIn === undefined ? (await seasonNow(db, now)).endsAt : seasonEndsAtIn;
   return db.transaction(async (tx) => {
     const g = await tx.execute<{ guild_id: string; role: string; home_server_id: string | null; home_set_at: Date | string | null }>(sql`
       select m.guild_id, m.role, g.home_server_id, g.home_set_at from guild_members m join guilds g on g.id = m.guild_id
