@@ -2,8 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   EDGE_SLOTS,
+  EVAC,
   GATE,
+  GATE_DENY_FALLBACK,
+  GATE_DENY_LABEL,
+  GATE_FLAG_LABEL,
   GATE_STATE,
+  GATE_STATE_LABEL,
+  GATES_STALE_LABEL,
+  GEN,
   NPC_TILE,
   OPEN_LEVEL,
   SEAT,
@@ -11,7 +18,11 @@ import {
   TILE_TIERS,
   capLeftBucket,
   encodeGates,
+  fmtCountdown,
+  gateDenyLabel,
   gateKitCents,
+  gateLabel,
+  gateReadyLabel,
   loadBucket,
   openLevelForP75,
   parseGates,
@@ -156,4 +167,83 @@ test("world rules: map buckets and wipe warnings (HW §12)", () => {
   assert.equal(wipeWarnState(60_000), "warn1");
   assert.equal(wipeWarnState(9_000), "final");
   assert.equal(wipeWarnState(0), "mia");
+});
+
+test("world rules: POI recipes pair each zone's tier with its size, boss next to the right zone (HW §6.3)", () => {
+  // The HW §6.3 table read zone by zone: [tier, size, at] and the boss zone.
+  const want: Record<number, { zones: Array<[number, number, string]>; boss: string | null; bossTier: number | null }> = {
+    1: { zones: [[2, 4.4, "centre"], [1, 3.0, "corner"], [1, 3.0, "corner"], [1, 3.0, "corner"], [1, 3.0, "corner"], [2, 3.0, "corner"]], boss: null, bossTier: null },
+    2: { zones: [[3, 3.2, "corner"], [2, 3.0, "corner"], [2, 3.0, "corner"], [2, 2.6, "corner"], [2, 2.6, "corner"], [2, 2.6, "corner"]], boss: "warden", bossTier: 3 },
+    3: { zones: [[4, 3.2, "corner"], [3, 3.0, "corner"], [3, 3.0, "corner"], [3, 3.0, "corner"], [2, 2.6, "corner"]], boss: "foreman", bossTier: 4 },
+    4: { zones: [[4, 3.2, "corner"], [4, 3.2, "corner"], [3, 3.0, "corner"], [3, 3.0, "corner"]], boss: "commander", bossTier: 4 },
+  };
+  const tierLists: Record<number, number[]> = { 1: [1, 1, 1, 1, 2, 2], 2: [2, 2, 2, 2, 2, 3], 3: [2, 3, 3, 3, 4], 4: [3, 3, 4, 4] };
+  const cls = (size: number): string | null => {
+    for (const [k, [lo, hi]] of Object.entries(GEN.ZONE_SIZES)) if (size >= lo! && size <= hi!) return k;
+    return null;
+  };
+  for (const t of TILE_TIERS) {
+    const r = GEN.RECIPES[t];
+    const w = want[t]!;
+    assert.deepEqual(r.zones.map((z) => [z.tier, z.size, z.at]), w.zones, `T${t} zones`);
+    assert.equal(r.pois, r.zones.length, `T${t} pois`);
+    assert.deepEqual(r.zones.map((z) => z.tier).sort(), tierLists[t], `T${t} zone tiers`);
+    assert.equal(r.boss, w.boss, `T${t} boss`);
+    const bossZones = r.zones.filter((z) => z.boss);
+    assert.equal(bossZones.length, w.boss ? 1 : 0, `T${t} one boss zone`);
+    if (w.bossTier !== null) assert.equal(bossZones[0]!.tier, w.bossTier, `T${t} boss next to its zone tier`);
+    // One zone per hex corner (six corners); only T1 has the centre zone, and it is the only L.
+    assert.ok(r.zones.filter((z) => z.at === "corner").length <= 6);
+    for (const z of r.zones) {
+      const c = cls(z.size);
+      assert.ok(c !== null, `T${t} size ${z.size} in a class`);
+      assert.equal(c === "L", z.at === "centre", `T${t} L only in the centre`);
+    }
+    assert.equal(r.zones.some((z) => z.at === "centre"), t === 1);
+  }
+});
+
+test("world rules: yard base and extract naming (HW §6.6, §8.1)", () => {
+  assert.deepEqual(GEN.SITE_BASE.GROUND, ["GRAVEL", "CONCRETE"]);
+  assert.equal(GEN.SITE_BASE.FENCE_PASSES, 4);
+  assert.equal(GEN.SITE_BASE.COVERS, 6);
+  assert.ok(GEN.SITE_BASE.PASS_MIN_PX >= GEN.SITE_CORRIDOR_MIN_PX);
+  assert.equal(EVAC.E12_CLEAR_PX, GATE.CLEAR.EVACS);
+  assert.equal(EVAC.EARLY_CLOSE_MS, 5 * 60_000);
+});
+
+test("world rules: gate labels carry their numbers from the rules (HW §7.2)", () => {
+  assert.equal(fmtCountdown(30_000), "0:30");
+  assert.equal(fmtCountdown(13_001), "0:14");
+  assert.equal(fmtCountdown(31 * 60_000 + 12_000), "31:12");
+  assert.equal(fmtCountdown(-5), "0:00");
+  assert.equal(fmtCountdown(Number.NaN), "0:00");
+  // The three refusals with numbers.
+  assert.equal(gateDenyLabel("kit_light", { tier: 3, stakeCents: 240 }), "Kit too light for T3 · 240/300");
+  assert.equal(gateDenyLabel("kit_light", { tier: 4, stakeCents: 512.7 }), "Kit too light for T4 · 512/600");
+  assert.equal(gateDenyLabel("guild_limit", { tier: 4, held: 8 }), "Guild limit on this tile 8/8");
+  assert.equal(gateDenyLabel("guild_limit", { tier: 2 }), "Guild limit on this tile 12/12");
+  assert.equal(gateDenyLabel("guild_limit", { held: 9, cap: 8 }), "Guild limit on this tile 9/8");
+  assert.equal(gateDenyLabel("reserve_cooldown", { waitMs: 30_000 }), "Gate busy — try again in 0:30");
+  // Missing numbers: the fallback, never a made-up number or a raw template.
+  assert.equal(gateDenyLabel("kit_light", { tier: 3 }), GATE_DENY_FALLBACK.kit_light);
+  assert.equal(gateDenyLabel("kit_light", { tier: 2, stakeCents: 100 }), GATE_DENY_FALLBACK.kit_light);
+  assert.equal(gateDenyLabel("guild_limit"), GATE_DENY_FALLBACK.guild_limit);
+  assert.equal(gateDenyLabel("reserve_cooldown", { waitMs: 0 }), GATE_DENY_FALLBACK.reserve_cooldown);
+  for (const d of Object.keys(GATE_DENY_LABEL) as Array<keyof typeof GATE_DENY_LABEL>) {
+    const label = gateDenyLabel(d);
+    assert.doesNotMatch(label, /[{}]/, `${d}: no raw template`);
+    assert.doesNotMatch(label, /\d/, `${d}: no number without context`);
+    // Templates only where a fallback exists.
+    assert.equal(/\{/.test(GATE_DENY_LABEL[d]), GATE_DENY_FALLBACK[d] !== undefined, `${d}: template ⇔ fallback`);
+  }
+  // Gate state labels: open / warn with the destination, the rest from GATE_STATE_LABEL, stale first.
+  const dest = { name: "Ridgeback", tier: 2 as const };
+  const clock = 600_000;
+  assert.equal(gateLabel({ slot: 0, st: GATE_STATE.OPEN, destWipeS: 600 + 31 * 60 + 12, load: 1 }, dest, clock), "→ Ridgeback · T2 · 31:12");
+  assert.equal(gateLabel({ slot: 0, st: GATE_STATE.WARN, destWipeS: 600 + 6 * 60 + 12, load: 1 }, dest, clock), "→ Ridgeback · T2 · wipes in 6:12");
+  assert.equal(gateLabel({ slot: 0, st: GATE_STATE.SEALED, destWipeS: 0, load: 0 }, dest, clock), GATE_STATE_LABEL[GATE_STATE.SEALED]);
+  assert.equal(gateLabel({ slot: 0, st: GATE_STATE.OPEN, destWipeS: 2_000, load: 0 }, dest, clock, true), GATES_STALE_LABEL);
+  assert.equal(gateReadyLabel(14_000), "Gate ready in 0:14");
+  assert.equal(GATE_FLAG_LABEL.FIRST_RAID, "Finish your first raid to travel");
 });

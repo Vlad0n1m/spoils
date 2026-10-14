@@ -125,7 +125,11 @@ export function mintClassFor(s: number): MintClass {
 // ---------------------------------------------------------------- §6.4 density
 
 export const TILE_SPOTS = {
-  /** Containers t0..t4, total, loot spots, safes per tile; tolerance ±5 %. */
+  /**
+   * Containers t0..t4, total, loot spots and `safes` per tile; tolerance ±5 %. `safes` counts
+   * containers of kind "safe" (map/spots.ts balanceSafes, crackSafes) — not the locked rooms, which
+   * are GEN.LOCKED_ROOMS (HW §6.3, the locks.ts layer).
+   */
   TIERS: {
     1: { containers: [40, 90, 20, 0, 0], total: 150, lootSpots: 220, safes: 0 },
     2: { containers: [35, 10, 85, 20, 0], total: 150, lootSpots: 200, safes: 0 },

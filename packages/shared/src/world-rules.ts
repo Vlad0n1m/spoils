@@ -161,22 +161,49 @@ export const BIOMES: readonly Biome[] = ["farmland", "steppe", "forest", "badlan
 export type SiteKind = "idle" | "oilfield" | "waterworks" | "scrapyard" | "crash" | "vault" | "lab" | "convoy";
 export const SITE_KINDS: readonly SiteKind[] = ["idle", "oilfield", "waterworks", "scrapyard", "crash", "vault", "lab", "convoy"];
 
+/** Boss of a tile tier (the event boss of RES_PLAN.BOSS_KIND and the recipe's boss point). */
+export type TileBossKind = "warden" | "foreman" | "commander";
+
+/** One POI zone of a recipe (HW §6.3). */
+export interface ZoneRecipe {
+  /** Loot tier of the zone. */
+  tier: 1 | 2 | 3 | 4;
+  /** Largest size, blocks (inside its GEN.ZONE_SIZES class). */
+  size: number;
+  /** "centre": the T1 L zone in the hex centre; "corner": one of the six hex corners (the seed orders them). */
+  at: "centre" | "corner";
+  /** The boss point sits next to this zone (exactly one zone on T2–T4, none on T1). */
+  boss: boolean;
+}
+export interface PoiRecipe {
+  pois: number;
+  /** Zones, each with ITS tier and size (the HW §6.3 table row read zone by zone). */
+  zones: readonly ZoneRecipe[];
+  boss: TileBossKind | null;
+}
+const zr = (tier: ZoneRecipe["tier"], size: number, at: ZoneRecipe["at"] = "corner", boss = false): ZoneRecipe => ({ tier, size, at, boss });
+
 export const GEN = {
   /**
-   * POI recipe by tile tier (HW §6.3): zone tiers and max sizes in blocks (largest first), the zone
-   * the boss point sits next to. Zones go one per hex corner (T1 also the centre: the L zone).
+   * POI recipe by tile tier (HW §6.3), zone by zone: T1 — the L 4.4 centre is a tier-2 zone, five
+   * corners of 3.0 (four tier 1, one tier 2); T2 — the 3.2 zone is tier 3 (Warden next to it), the
+   * rest tier 2; T3 — the 3.2 zone is tier 4 (Foreman), three tier-3 zones of 3.0, the 2.6 zone is
+   * tier 2; T4 — two tier-4 zones of 3.2 (Commander next to one), two tier-3 zones of 3.0.
    */
   RECIPES: {
-    1: { pois: 6, zoneTiers: [1, 1, 1, 1, 2, 2], sizes: [4.4, 3.0, 3.0, 3.0, 3.0, 3.0], centreL: true, boss: null },
-    2: { pois: 6, zoneTiers: [2, 2, 2, 2, 2, 3], sizes: [3.2, 3.0, 3.0, 2.6, 2.6, 2.6], centreL: false, boss: "warden" },
-    3: { pois: 5, zoneTiers: [2, 3, 3, 3, 4], sizes: [3.2, 3.0, 3.0, 3.0, 2.6], centreL: false, boss: "foreman" },
-    4: { pois: 4, zoneTiers: [3, 3, 4, 4], sizes: [3.2, 3.2, 3.0, 3.0], centreL: false, boss: "commander" },
-  },
+    1: { pois: 6, zones: [zr(2, 4.4, "centre"), zr(1, 3.0), zr(1, 3.0), zr(1, 3.0), zr(1, 3.0), zr(2, 3.0)], boss: null },
+    2: { pois: 6, zones: [zr(3, 3.2, "corner", true), zr(2, 3.0), zr(2, 3.0), zr(2, 2.6), zr(2, 2.6), zr(2, 2.6)], boss: "warden" },
+    3: { pois: 5, zones: [zr(4, 3.2, "corner", true), zr(3, 3.0), zr(3, 3.0), zr(3, 3.0), zr(2, 2.6)], boss: "foreman" },
+    4: { pois: 4, zones: [zr(4, 3.2, "corner", true), zr(4, 3.2), zr(3, 3.0), zr(3, 3.0)], boss: "commander" },
+  } as Readonly<Record<TileTier, PoiRecipe>>,
   /** Zone size classes, blocks (M narrowed from 3.0–3.6: a hex corner is tighter). L only in the T1 centre. */
   ZONE_SIZES: { S: [2.2, 2.6], M: [2.8, 3.2], L: [4.0, 4.4] },
   /** Zones of tier ≥ 3 are one of these kinds. */
   DEEP_ZONE_KINDS: ["military", "industrial", "rail"],
-  /** Locked rooms (safes) per tile tier. */
+  /**
+   * Locked rooms per tile tier (the locks.ts layer: a barred room opened by key_t2..t4, HW §10.7).
+   * Not the "safe" containers: their count is TILE_SPOTS.TIERS[t].safes (HW §6.4, balanceSafes).
+   */
   LOCKED_ROOMS: { 1: 0, 2: 1, 3: 2, 4: 2 },
   /** Biomes: forest share, river chance, POI weights for zones of tier ≤ 2. */
   BIOMES: {
@@ -208,10 +235,11 @@ export const GEN = {
   SITE_EDGE_DEPTH_PX: 300,
   SITE_SPAWN_CLEAR_PX: 3_000,
   SITE_MIN_ROADS: 2,
-  /** Fence with 4 passes ≥ 256 px, 6 covers MOVE|SHOT. */
-  SITE_FENCE_PASSES: 4,
-  SITE_PASS_MIN_PX: 256,
-  SITE_COVERS: 6,
+  /**
+   * Yard base (HW §6.6 `GEN.SITE_BASE`): a fence with 4 passes ≥ 256 px, 6 covers that block
+   * SOLID MOVE|SHOT, yard ground GRAVEL / CONCRETE (TERRAIN keys of map/surface.ts).
+   */
+  SITE_BASE: { FENCE_PASSES: 4, PASS_MIN_PX: 256, COVERS: 6, COVER_FLAGS: ["MOVE", "SHOT"], GROUND: ["GRAVEL", "CONCRETE"] },
   /** Idle set: 6–8 covers. */
   SITE_IDLE_COVERS: [6, 8],
   /** Building sets are islands ≤ 256 px wide with corridors ≥ 256 px. */
@@ -282,21 +310,90 @@ export const GATE_STATE_LABEL: Readonly<Record<GateStateCode, string>> = {
 export type GateDeny =
   | "kit_light" | "guild_limit" | "party_no_room" | "tile_full" | "arrivals_limit"
   | "reserve_cooldown" | "in_combat" | "too_late" | "update_required" | "busy";
+/**
+ * Refusal labels as templates (HW §7.2): `{name}` is filled by gateDenyLabel from the rules and the
+ * refusal's numbers — `Kit too light for T3 · 240/300`, `Guild limit on this tile 8/8`,
+ * `Gate busy — try again in 0:30`. The UI never writes these numbers itself (ui-numbers.test.ts).
+ */
 export const GATE_DENY_LABEL: Readonly<Record<GateDeny, string>> = {
-  kit_light: "Kit too light for this tile",
-  guild_limit: "Guild limit on this tile",
+  kit_light: "Kit too light for T{tier} · {stake}/{need}",
+  guild_limit: "Guild limit on this tile {held}/{cap}",
   party_no_room: "No room for your party",
   tile_full: "Tile full",
   arrivals_limit: "You've crossed into this tile too often this wipe",
-  reserve_cooldown: "Gate busy — try again shortly",
+  reserve_cooldown: "Gate busy — try again in {wait}",
   in_combat: "You're in combat",
   too_late: "Too late — wipe",
   update_required: "Update required",
   busy: "Gate busy — try again",
 };
+/** Labels for a refusal that arrived without its numbers (an older server): no digits, nothing made up. */
+export const GATE_DENY_FALLBACK: Readonly<Partial<Record<GateDeny, string>>> = {
+  kit_light: "Kit too light for this tile",
+  guild_limit: "Guild limit on this tile",
+  reserve_cooldown: "Gate busy — try again shortly",
+};
+
+/**
+ * Numbers of a refusal. W sends them with the refusal (`ev {t:"gate", slot, deny, have?, need?,
+ * waitMs?}`); the client adds the destination tier from the layout. kit_light: `stakeCents` (have)
+ * against gateKitCents(tier); guild_limit: `held` (have) of `cap` (need; default sideSeatCap(tier));
+ * reserve_cooldown: `waitMs` until the next reserve.
+ */
+export interface GateDenyCtx {
+  tier?: TileTier;
+  stakeCents?: number;
+  held?: number;
+  cap?: number;
+  waitMs?: number;
+}
+
+/** "m:ss" of a countdown (whole seconds rounded up; 0:00 at or below zero): "31:12", "0:14". */
+export function fmtCountdown(ms: number): string {
+  const s = Math.max(0, Math.ceil(Number.isFinite(ms) ? ms / 1000 : 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+const fill = (tpl: string, vars: Readonly<Record<string, string | undefined>>): string | null => {
+  let missing = false;
+  const out = tpl.replace(/\{(\w+)\}/g, (_, k: string) => {
+    const v = vars[k];
+    if (v === undefined) missing = true;
+    return v ?? "";
+  });
+  return missing ? null : out;
+};
+const whole = (v: number | undefined): string | undefined => (v !== undefined && Number.isFinite(v) && v >= 0 ? String(Math.floor(v)) : undefined);
+
+/** Player label of a gate refusal with its numbers from the rules (HW §7.2); the fallback when a number is missing. */
+export function gateDenyLabel(deny: GateDeny, ctx: GateDenyCtx = {}): string {
+  const tpl = GATE_DENY_LABEL[deny];
+  if (tpl === undefined) return GATE_DENY_LABEL.busy;
+  const need = ctx.tier !== undefined ? gateKitCents(ctx.tier) : 0;
+  const cap = ctx.cap ?? (ctx.tier !== undefined && ctx.tier !== 1 ? sideSeatCap(ctx.tier) : undefined);
+  const vars: Record<string, string | undefined> = {
+    tier: ctx.tier !== undefined ? String(ctx.tier) : undefined,
+    stake: whole(ctx.stakeCents),
+    need: need > 0 ? String(need) : undefined,
+    // A guild_limit refusal means the side is full: without the count it holds `cap`.
+    held: whole(ctx.held ?? cap),
+    cap: whole(cap),
+    wait: ctx.waitMs !== undefined && Number.isFinite(ctx.waitMs) && ctx.waitMs > 0 ? fmtCountdown(ctx.waitMs) : undefined,
+  };
+  return fill(tpl, vars) ?? GATE_DENY_FALLBACK[deny] ?? tpl;
+}
 
 /** SelfState.gateFlags bits (personal gate state, never in the shared `gates` string). */
 export const GATE_FLAG = { FIRST_RAID: 1, NEWBIE: 2 } as const;
+/** Gate labels of the personal flags (HW §7.2, §8.5). */
+export const GATE_FLAG_LABEL: Readonly<Record<keyof typeof GATE_FLAG, string>> = {
+  FIRST_RAID: "Finish your first raid to travel",
+  NEWBIE: "Too close to wipe for your first trips",
+};
+/** Personal gate cooldown label from SelfState.gateReadyAt − clockMs: "Gate ready in 0:14". */
+export function gateReadyLabel(leftMs: number): string {
+  return `Gate ready in ${fmtCountdown(leftMs)}`;
+}
 
 export const GATE = {
   /** Half-circle at the middle of the hex edge, room for a party of 4. */
@@ -400,6 +497,19 @@ export function parseGates(s: string, clockMs: number): GatesState {
   return out;
 }
 
+/**
+ * Label of one gate for the client (HW §7.2): open `→ Ridgeback · T2 · 31:12`, warn
+ * `→ Ridgeback · T2 · wipes in 6:12` (time to the destination wipe on this room's clock), other
+ * states GATE_STATE_LABEL, a stale state GATES_STALE_LABEL. `dest` — name and tier of the
+ * neighbour from the layout; `clockMs` — BattleState.clockMs.
+ */
+export function gateLabel(g: GateEntry, dest: { name: string; tier: TileTier }, clockMs: number, stale = false): string {
+  if (stale) return GATES_STALE_LABEL;
+  if (g.st !== GATE_STATE.OPEN && g.st !== GATE_STATE.WARN) return GATE_STATE_LABEL[g.st] ?? GATE_STATE_LABEL[GATE_STATE.OFFLINE];
+  const left = fmtCountdown(g.destWipeS * 1000 - clockMs);
+  return `→ ${dest.name} · T${dest.tier} · ${g.st === GATE_STATE.WARN ? `wipes in ${left}` : left}`;
+}
+
 // ---------------------------------------------------------------- §7.4 seats, §7.6 hops
 
 export const SEAT = {
@@ -470,12 +580,16 @@ export const HOP = {
 export const EVAC = {
   /** "Lobby Road": middle of the home edge, 300 px inside, r 150, open until the wipe. */
   E0: { NAME: "Lobby Road", V: 300, R: 150 },
-  /** E1 / E2 at the two vertices of the home edge, 600 px from the vertex toward the centre; close 5 min before the wipe. */
-  E12: { VERTEX_INSET_PX: 600, GATE_CLEAR_PX: 2_500, EARLY_CLOSE_MS: WORLD.EXTRACT_EARLY_CLOSE_MS },
+  /** E1 / E2 at the two vertices of the home edge, 600 px from the vertex toward the centre. */
+  E12: { VERTEX_INSET_PX: 600 },
+  /** E1 / E2 at least this far from gate centres (by geometry 3 800). */
+  E12_CLEAR_PX: 2_500,
+  /** E1 / E2 and the paid exit close this long before the wipe (E0 stays open until the wipe). */
+  EARLY_CLOSE_MS: WORLD.EXTRACT_EARLY_CLOSE_MS,
   /**
    * T2 paid "Smuggler's Exit": ≥ 3 500 px from gate centres, ≥ 3 000 px from the yard, deeper than
    * 600 px from the hex edge; the farthest point from the gates; 15 s channel; its mark shows to the
-   * whole tile for 20 s at the channel start; closes EARLY_CLOSE_MS before the wipe.
+   * whole tile for 20 s at the channel start; closes EVAC.EARLY_CLOSE_MS before the wipe.
    */
   PAID: { NAME: "Smuggler's Exit", GATE_CLEAR_PX: 3_500, SITE_CLEAR_PX: 3_000, EDGE_DEPTH_PX: 600, CHANNEL_MS: 15_000, REVEAL_MS: 20_000 },
   /** Paid extracts per T2 tile per cycle (shown on the world map). */
