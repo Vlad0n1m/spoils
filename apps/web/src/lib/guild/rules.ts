@@ -2,7 +2,17 @@
  * Guild rules as pure functions (docs/GUILDS.md layer 1; the DB service in guild.ts feeds them rows
  * and counts, the tests cover every branch). Limits come from @extract/shared GUILD.
  */
-import { GUILD, GUILD_JOIN_MODES, GUILD_TAG_RE, type GuildJoinMode, type GuildRole } from "@extract/shared";
+import {
+  BASE,
+  GUILD,
+  GUILD_JOIN_MODES,
+  GUILD_TAG_RE,
+  rationDenyLabel,
+  storageDenyLabel,
+  upgradeDenyLabel,
+  type GuildJoinMode,
+  type GuildRole,
+} from "@extract/shared";
 import { badTag, hasProfanity, maskProfanity } from "./name-filter";
 import type { GuildErrCode } from "./types";
 
@@ -105,12 +115,13 @@ export function inviteExpiresAt(now: number): number {
 
 /**
  * The caller joins a guild (create, open join, an accepted invite, an accepted request): not in a
- * guild, no pause running, and the guild has a free place. null = allowed.
+ * guild, no pause running, and the guild has a free place. `full` (WP-12, M-1/M-2: no main seat and no
+ * recruit seat for this player's level, seatFor) wins over the plain member count. null = allowed.
  */
-export function joinDecision(i: { inGuild: boolean; cooldownUntil: number | null; now: number; members: number | null }): GuildErrCode | null {
+export function joinDecision(i: { inGuild: boolean; cooldownUntil: number | null; now: number; members: number | null; full?: boolean }): GuildErrCode | null {
   if (i.inGuild) return "in_guild";
   if (inCooldown(i.cooldownUntil, i.now)) return "cooldown";
-  if (i.members !== null && i.members >= GUILD.MAX_MEMBERS) return "guild_full";
+  if (i.full ?? (i.members !== null && i.members >= GUILD.MAX_MEMBERS)) return "guild_full";
   return null;
 }
 
@@ -123,6 +134,8 @@ export function requestDecision(i: {
   openRequests: number;
   already: boolean;
   members: number;
+  /** WP-12: no seat for this player (seatFor); wins over `members`. */
+  full?: boolean;
 }): GuildErrCode | null {
   if (i.inGuild) return "in_guild";
   if (inCooldown(i.cooldownUntil, i.now)) return "cooldown";
@@ -130,7 +143,7 @@ export function requestDecision(i: {
   if (i.mode === "open") return "is_open";
   if (i.already) return "already_requested";
   if (i.openRequests >= GUILD.MAX_OPEN_REQUESTS) return "request_limit";
-  if (i.members >= GUILD.MAX_MEMBERS) return "guild_full";
+  if (i.full ?? i.members >= GUILD.MAX_MEMBERS) return "guild_full";
   return null;
 }
 
@@ -141,13 +154,15 @@ export function inviteDecision(i: {
   targetInGuild: "mine" | "other" | null;
   alreadyInvited: boolean;
   members: number;
+  /** WP-12: no seat for the invited player (seatFor); wins over `members`. */
+  full?: boolean;
 }): GuildErrCode | null {
   if (i.self) return "self";
   if (!isOfficer(i.actor)) return "not_officer";
   if (i.targetInGuild === "mine") return "already_member";
   if (i.targetInGuild === "other") return "target_in_guild";
   if (i.alreadyInvited) return "already_invited";
-  if (i.members >= GUILD.MAX_MEMBERS) return "guild_full";
+  if (i.full ?? i.members >= GUILD.MAX_MEMBERS) return "guild_full";
   return null;
 }
 
@@ -205,7 +220,10 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
   not_leader: { status: 403, message: "Only the guild leader can do that." },
   rank: { status: 403, message: "You can't do that to this member." },
   not_member: { status: 404, message: "They're not in your guild." },
-  guild_full: { status: 409, message: `A guild holds ${GUILD.MAX_MEMBERS} raiders.` },
+  guild_full: {
+    status: 409,
+    message: `A guild holds ${GUILD.MAX_MEMBERS} raiders, plus ${BASE.RECRUIT_SLOTS} recruits below level ${BASE.RECRUIT_BELOW_LEVEL}.`,
+  },
   target_in_guild: { status: 409, message: "They're already in a guild." },
   already_member: { status: 409, message: "Already in your guild." },
   already_invited: { status: 409, message: "Already invited." },
@@ -220,4 +238,26 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
   chat_slow: { status: 429, message: "Slow down a little." },
   no_message: { status: 404, message: "That message is gone." },
   already_reported: { status: 409, message: "Already reported." },
+  // --- WP-12 (GS §4–§5): the texts with a rule number come from the rules book.
+  officer_cap: { status: 409, message: "The base level allows no more officers. Upgrade the base first." },
+  no_pending: { status: 404, message: "Nothing is pending there." },
+  disband_locked: { status: 409, message: BASE.DISBAND_LOCKED_LABEL },
+  confirm_tag: { status: 400, message: "Type the guild's tag to confirm." },
+  max_level: { status: 409, message: upgradeDenyLabel("max_level") },
+  level_changed: { status: 409, message: "The base level just changed. Look again." },
+  gate: { status: 409, message: upgradeDenyLabel("gate") },
+  not_enough_bp: { status: 409, message: upgradeDenyLabel("bp") },
+  oil_reserve: { status: 409, message: upgradeDenyLabel("oil_reserve") },
+  ration_asleep: { status: 409, message: `${rationDenyLabel("asleep")}. ${BASE.RATION.REFUEL_LABEL}.` },
+  ration_claimed: { status: 409, message: rationDenyLabel("claimed") },
+  ration_tenure: { status: 409, message: rationDenyLabel("tenure") },
+  ration_account_age: { status: 409, message: rationDenyLabel("account_age") },
+  ration_level: { status: 409, message: rationDenyLabel("level") },
+  ration_session: { status: 409, message: rationDenyLabel("no_session") },
+  bad_kit: { status: 400, message: "Pick the ammo of your gun." },
+  storage_tenure: { status: 409, message: storageDenyLabel("tenure") },
+  storage_bound: { status: 409, message: storageDenyLabel("bound") },
+  storage_full: { status: 409, message: storageDenyLabel("full") },
+  storage_take_limit: { status: 409, message: storageDenyLabel("take_limit") },
+  storage_gone: { status: 404, message: "That is not in the storage (or your stash) any more." },
 };

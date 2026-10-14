@@ -13,6 +13,7 @@ import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { seasonLeaderboard } from "../season/points";
+import { removeMember } from "../guild/members";
 
 /**
  * Merging two accounts of one player (POST /api/account/link with confirm). The account with more
@@ -438,10 +439,13 @@ export async function executeMerge(db: Db, callerUserId: string, codeOwnerId: st
 
 /**
  * Guild membership (docs/GUILDS.md: it moves with the other user-keyed tables). The secondary's
- * membership moves to the primary when the primary has no guild (role and join date kept); otherwise
- * the primary keeps its own guild and the secondary leaves its one (a leader hands over as on leave,
- * the last member out disbands it). Invites and requests follow where they do not clash; the leave
- * pause keeps the later end of the two.
+ * membership moves to the primary when the primary has no guild (role, join date and recruit seat kept);
+ * otherwise the primary keeps its own guild and the secondary leaves its one through the same leave code
+ * as a player's own leave (WP-12, GS §5.7, lib/guild/members.ts removeMember: the history span closes as
+ * `left` with reason `merge` — for the score it is a leave, M-4 — a leader hands over to the successor,
+ * the last member out disbands it, a freed main seat goes to a recruit). The secondary's history spans,
+ * rations, journal lines and storage deposits follow the primary (its season points do too). Invites and
+ * requests follow where they do not clash; the leave pause keeps the later end of the two.
  */
 async function mergeGuild(tx: Tx, P: string, S: string, now: Date): Promise<void> {
   const r = await tx.execute<{ user_id: string; guild_id: string; role: string }>(sql`
@@ -450,20 +454,31 @@ async function mergeGuild(tx: Tx, P: string, S: string, now: Date): Promise<void
   const s = r.rows.find((x) => String(x.user_id) === S);
   if (s && !p) {
     await tx.execute(sql`update guild_members set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+    await tx.execute(sql`update guild_pending_actions set target_id = ${P}::uuid where target_id = ${S}::uuid and status = 'pending'`);
   } else if (s && p) {
-    await tx.execute(sql`delete from guild_members where user_id = ${S}::uuid`);
-    const rest = await tx.execute<{ user_id: string; role: string }>(sql`
-      select user_id, role from guild_members where guild_id = ${s.guild_id}::uuid order by joined_at, user_id`);
-    if (rest.rows.length === 0) {
-      await tx.execute(sql`delete from guild_invites where guild_id = ${s.guild_id}::uuid`);
-      await tx.execute(sql`delete from guild_requests where guild_id = ${s.guild_id}::uuid`);
-      await tx.execute(sql`delete from guild_chat where guild_id = ${s.guild_id}::uuid`);
-      await tx.execute(sql`update guilds set disbanded_at = ${now} where id = ${s.guild_id}::uuid`);
-    } else if (s.role === "leader") {
-      const next = rest.rows.find((x) => x.role === "officer") ?? rest.rows[0]!;
-      await tx.execute(sql`update guild_members set role = 'leader' where user_id = ${next.user_id}::uuid`);
-    }
+    await tx.execute(sql`select 1 from guilds where id = ${s.guild_id}::uuid for update`);
+    const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${S}::uuid`);
+    await removeMember(tx, String(s.guild_id), S, "left", now.getTime(), {
+      reason: "merge",
+      line: `${nick.rows[0]?.nickname ?? "A member"} left`,
+      cooldown: false,
+    });
   }
+  // WP-12: the secondary's guild history follows the player (all its spans are closed or moved by now).
+  await tx.execute(sql`
+    update guild_member_history set ended_at = ${now}, "end" = 'left', reason = 'merge'
+    where user_id = ${P}::uuid and ended_at is null and exists (select 1 from guild_member_history h where h.user_id = ${S}::uuid and h.ended_at is null)`);
+  await tx.execute(sql`update guild_member_history set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await tx.execute(sql`
+    update guild_rations r set user_id = ${P}::uuid where r.user_id = ${S}::uuid
+      and not exists (select 1 from guild_rations x where x.user_id = ${P}::uuid and x.day = r.day)`);
+  await tx.execute(sql`delete from guild_rations where user_id = ${S}::uuid`);
+  await tx.execute(sql`update guild_base_log set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await tx.execute(sql`update guild_storage set deposited_by = ${P}::uuid where deposited_by = ${S}::uuid`);
+  await tx.execute(sql`update guild_pending_actions set actor_id = ${P}::uuid where actor_id = ${S}::uuid`);
+  await tx.execute(sql`
+    update guild_donations d set user_id = ${P}::uuid where d.user_id = ${S}::uuid
+      and not exists (select 1 from guild_donations x where x.user_id = ${P}::uuid and x.request_id = d.request_id)`);
   const inGuild = Boolean(p || s);
   if (inGuild) {
     await tx.execute(sql`delete from guild_invites where to_id = ${S}::uuid`);

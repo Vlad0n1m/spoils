@@ -39,6 +39,10 @@
     {
       "path": "/api/cron/integrity-roots",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/guild-recruit-term",
+      "schedule": "15 0 * * *"
     }
   ]
 }

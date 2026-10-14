@@ -4,6 +4,7 @@ import { invariantRuns, type InvariantCheckResult, type InvariantRunRow } from "
 import type { Db } from "../inventory/db";
 import { SAMPLE, countAndSample, type CheckDef } from "./invariants/check";
 import { closedStates } from "./invariants/closed-states";
+import { guildBaseCheck } from "./invariants/guild-base";
 import { linksCheck } from "./invariants/links";
 import { mintConservation } from "./invariants/mint-conservation";
 import { staffCheck } from "./invariants/staff";
@@ -38,7 +39,8 @@ export const CHECKS: readonly CheckDef[] = [
     title: "Каждая вещь ровно в одном месте: колонки совпадают с состоянием",
     // in_stash: owner, no match / loadout. listed: no match / loadout. in_raid: own gear (owner +
     // loadout) or a lost-pool allocation still in flight from before loot v2 (no owner, no loadout, a
-    // match). destroyed (and the closed lost_pool / treasury, closed_states): nobody's.
+    // match). destroyed (and the closed lost_pool / treasury, closed_states): nobody's. guild_store (WP-12):
+    // nobody's — the guild_storage row holds it (guild_base check).
     run: (tx) =>
       countAndSample(
         tx,
@@ -49,7 +51,8 @@ export const CHECKS: readonly CheckDef[] = [
                 (loadout_id is not null and owner_id is not null)
                 or (loadout_id is null and owner_id is null and match_id is not null)))
           or (state = 'lost_pool' and owner_id is null and match_id is null and loadout_id is null and not bound)
-          or (state in ('treasury', 'destroyed') and owner_id is null and match_id is null and loadout_id is null))`,
+          or (state in ('treasury', 'destroyed') and owner_id is null and match_id is null and loadout_id is null)
+          or (state = 'guild_store' and owner_id is null and match_id is null and loadout_id is null))`,
       ),
   },
   {
@@ -251,6 +254,8 @@ export const CHECKS: readonly CheckDef[] = [
   // --- WP-13 --- integrity (lib/admin/invariants/*.ts)
   linksCheck,
   staffCheck,
+  // --- WP-12 --- guild base and membership (lib/admin/invariants/*.ts)
+  guildBaseCheck,
 ];
 
 export interface InvariantRun {

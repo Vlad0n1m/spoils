@@ -1,4 +1,4 @@
-import { parseGuildTag, type GuildJoinMode } from "@extract/shared";
+import { disbandScheduledLabel, parseGuildTag, type GuildJoinMode } from "@extract/shared";
 import { db } from "@/db/client";
 import { json, readJson } from "@/lib/lobby/route-helpers";
 import { deleteChat, reportChat } from "@/lib/guild/chat";
@@ -26,11 +26,18 @@ const NICK_ACTIONS: ReadonlySet<GuildAction> = new Set([
   "promote",
   "demote",
   "transfer",
+  "kick-cancel",
+  "transfer-cancel",
 ]);
 
-function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?: string }): string {
+function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?: string; runAt?: number }): string {
   const g = r.tag ? `[${r.tag}]${r.name ? ` ${r.name}` : ""}` : "the guild";
   const n = r.nickname ?? "";
+  // WP-12 (M-5, M-6, the top-10 delay): a delayed action says so; the builders carry the rule numbers.
+  if (r.runAt !== undefined) {
+    if (action === "disband") return disbandScheduledLabel();
+    return `${action === "kick" ? `Kick of ${n}` : `Leadership to ${n}`} scheduled: it runs later unless an officer cancels it.`;
+  }
   switch (action) {
     case "create":
       return `${g} is reserved for you. Pay to found it.`;
@@ -65,6 +72,12 @@ function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?
       return `${g} is disbanded.`;
     case "settings":
       return "Guild settings saved.";
+    case "kick-cancel":
+      return `The kick of ${n} is cancelled.`;
+    case "transfer-cancel":
+      return "The leadership change is cancelled.";
+    case "disband-cancel":
+      return "The disband is cancelled.";
   }
 }
 
@@ -73,7 +86,8 @@ function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?
  * payment intent to pay — the guild is founded after the payment; 503 no_price without a live price), `{ tag }` (join, request,
  * cancel-request, accept-invite, decline-invite), `{ nickname }` (invite, uninvite, accept-request,
  * decline-request, kick, promote, demote, transfer), `{ joinMode?, description? }` (settings),
- * `{ id }` (chat-delete, chat-report), none otherwise. Registered users only, throttled per user.
+ * `{ id }` (chat-delete, chat-report), `{ confirmTag }` (disband of a guild with season points, M-6), `{ nickname }`
+ * (kick-cancel, transfer-cancel; officers), none otherwise (disband-cancel). Registered users only, throttled per user.
  * 200 GuildOkBody; errors GuildErrorBody.
  */
 export async function POST(req: Request, ctx: { params: Promise<{ action: string }> }) {
@@ -130,9 +144,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
       input.description = d.text;
     }
     if (input.joinMode === undefined && input.description === undefined) return guildError("bad_body");
+  } else if (action === "disband" && typeof body?.confirmTag === "string") {
+    input.confirmTag = body.confirmTag.slice(0, 8);
   }
 
   const r = await guildAction(db, who.userId, action, input, now);
   if (!r.ok) return guildError(r.code, r.until ? { until: r.until } : {});
-  return json({ ok: true, message: okText(action, r), ...(r.tag ? { tag: r.tag } : {}) } satisfies GuildOkBody);
+  return json({ ok: true, message: okText(action, r), ...(r.tag ? { tag: r.tag } : {}), ...(r.runAt !== undefined ? { runAt: r.runAt } : {}) } satisfies GuildOkBody);
 }

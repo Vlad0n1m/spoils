@@ -443,14 +443,14 @@ describe("nightly run, invariants", () => {
     assert.equal(r1.graph?.linked, 1);
     assert.equal(r1.detectors.find((d) => d.name === "alt_link")?.created, 1);
     assert.equal(r1.detectors.find((d) => d.name === "sparring")?.status, "waiting", "event rules wait for WP-10's tables");
-    assert.equal(r1.detectors.find((d) => d.name === "roster_churn")?.status, "partial", "no WP-12 history yet: current members only");
+    assert.equal(r1.detectors.find((d) => d.name === "roster_churn")?.status, "ok", "WP-12's history (migration 038) is read");
     assert.equal(r1.pins.flags, 1);
     const pin = await db.execute<{ reason: string }>(sql`select reason from replay_pins where match_id = ${match}`);
     assert.deepEqual(pin.rows, [{ reason: "flag" }]);
     assert.equal(alerts.length, 1);
     const r2 = await runIntegrity(db, { now: new Date(NOW.getTime() + 3_600_000), season, alert: async (t) => void alerts.push(t) });
     assert.equal(r2.detectors.reduce((n, d) => n + d.created, 0), 0);
-    assert.equal(alerts.length, 1, "no new flags, no alert");
+    assert.equal(alerts.length, 1, `no new flags, no alert: ${alerts.join(" | ")}`);
   });
 
   test("links and staff invariants catch a hand-made link and points of staff's alts", async () => {
@@ -536,7 +536,10 @@ describe("/admin/integrity reads", () => {
     const g1 = randomUUID();
     const g2 = randomUUID();
     await db.execute(sql`insert into guilds (id, name, tag) values (${g1}, 'Alpha Wolves', 'ALW'), (${g2}, 'Beta Wolves', 'BEW')`);
-    await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${a}, ${g1}, 'leader'), (${b}, ${g1}, 'member'), (${c}, ${g2}, 'leader')`);
+    // Joined before NOW: with WP-12's history the roster is the score holders at NOW.
+    const joined = new Date(NOW.getTime() - 30 * DAY);
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at)
+      values (${a}, ${g1}, 'leader', ${joined}), (${b}, ${g1}, 'member', ${joined}), (${c}, ${g2}, 'leader', ${joined})`);
     await upsertLinks(db, [
       { a, b: c, signal: "handoff", detail: "6d", source: "raid_entries" },
       { a, b: c, signal: "wallet_root", detail: "ROOT1", source: "wallet_roots" },
