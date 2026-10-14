@@ -1062,3 +1062,21 @@ describe("review: migrate.sh lint catches destructive SQL in every Postgres spel
     assert.match(r.out, /would apply 960_probe\.sql/);
   });
 });
+
+describe("review: web --rollback never puts the Steppe web in front of hex hosts", () => {
+  test("right after the first cut-over (:previous = :steppe) it refuses and points to rollback-steppe", () => {
+    setup({ images: {} });
+    assert.equal(run("bluegreen.sh", "web").code, 0, "the first hex deploy: :previous = :steppe = the Steppe web");
+    const r = run("bluegreen.sh", "web", "--rollback");
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /rollback-steppe/);
+    assert.deepEqual(composeCalls(r.calls, "up"), []);
+    assert.deepEqual(tags(r.calls), []);
+    // After a second hex deploy :previous is the first hex web: a web-only rollback is fine again.
+    const s = readState();
+    s.containers.web2 = { ...s.containers.web, id: "c-web2" };
+    writeFileSync(path.join(dir, "state.json"), JSON.stringify(s));
+    assert.equal(run("bluegreen.sh", "web").code, 0);
+    assert.equal(run("bluegreen.sh", "web", "--rollback").code, 0);
+  });
+});

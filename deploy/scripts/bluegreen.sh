@@ -409,6 +409,13 @@ cmd_web() {
   case "$mode" in ""|--no-build|--rollback) ;; *) die "web [--no-build | --rollback]" 3 ;; esac
   if [ "$mode" = --rollback ]; then
     [ -n "$(image_id spoils-web:previous)" ] || die "no spoils-web:previous image to roll back to" 2
+    # Right after the first cut-over :previous is the Steppe web (promote_web). Rolling only the web back
+    # to it would put the Steppe web in front of the running hex hosts (another raids/open contract, its
+    # void and orphan sweeps on hex raids). The Steppe rollback is rollback-steppe: hosts, web and the
+    # Steppe server together, inside the window.
+    if [ -n "$(image_id spoils-web:steppe)" ] && [ "$(image_id spoils-web:previous)" = "$(image_id spoils-web:steppe)" ]; then
+      die "spoils-web:previous is the Steppe build (spoils-web:steppe): not a web-only rollback. Use bluegreen.sh rollback-steppe in the maintenance window" 2
+    fi
     if [ -n "$(image_id spoils-migrate:previous)" ]; then
       say "rollback check: the database has every object the previous build reads (MIGRATE_MODE=rollback)"
       rc=0
