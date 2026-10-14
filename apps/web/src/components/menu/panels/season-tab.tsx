@@ -25,6 +25,13 @@ import { SEASON_TIE_LABEL } from "@extract/shared";
 const BTN =
   "font-body inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border-[3px] border-black px-3 text-sm font-bold shadow-[0_3px_0_#000] transition-[transform,box-shadow] active:translate-y-[2px] active:shadow-[0_1px_0_#000] disabled:cursor-not-allowed disabled:opacity-60";
 
+/**
+ * Bullet lists: globals.css trims every text box to cap height and baseline (text-box-trim), so a wrapped
+ * bullet's box ends at its last baseline — items need about a line's leading between them, or the next
+ * bullet runs into the descenders of the last one (seen at 844×390, WP-1 visual check).
+ */
+const BULLETS = "font-body list-disc space-y-2.5 pl-5 text-sm text-white/80";
+
 const n = (v: number) => v.toLocaleString("en-US");
 const usd = (cents: number) => `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
 
@@ -99,7 +106,7 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
           <p className="font-body text-sm text-zooa-lime">You are verified for this season: eligible for season prizes with your guild.</p>
         ) : (
           <>
-            <ul className="font-body list-disc space-y-0.5 pl-5 text-sm text-white/80">
+            <ul className={BULLETS}>
               <li>Eligible for the season prizes (NFT + SPOILS) when your guild places.</li>
               <li>The verified check next to your name — guild leaders see it when recruiting.</li>
               <li>
@@ -176,7 +183,7 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
         <h3 id="s-how" className="text-lg tracking-wide text-white">
           How guilds score
         </h3>
-        <ul className="font-body list-disc space-y-0.5 pl-5 text-sm text-white/80">
+        <ul className={BULLETS}>
           <li>
             Extract ({pub.rules.raidMinMinutes}+ min on the map): {pub.rules.extract} + 1 per {n(pub.rules.lootCrPerPoint)} CR of loot found in that raid (up to{" "}
             {pub.rules.lootMax}). Gear brought in — yours or a guildmate&apos;s — adds nothing.

@@ -326,7 +326,7 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
       "Raider of another guild",
       `counts when you extract · PvP anti-farm rules apply · their guild ${rules.pvpGuildMinHours} h+ old · each raider once a day · up to ${rules.pvpKillerDaily} a day`,
     ],
-    [`+${rules.verifiedDaily}`, "Per verified member", `who plays a ${rules.raidMinMinutes}+ min raid that day`],
+    [`+${rules.verifiedDaily}`, "Per verified member", `who plays a raid of ${rules.raidMinMinutes}+ min that day`],
   ];
   return (
     <section className="border-y-[3px] border-black bg-[#10151d] py-20 md:py-28">
@@ -425,7 +425,8 @@ function BoardRow({ r, mine }: { r: SeasonGuildRowDto; mine: boolean }) {
         </Link>
         <span className="flex min-w-0 flex-col">
           <span className="truncate font-display text-xl">{r.name}</span>
-          {r.tie && <span className="font-body truncate text-[11px] text-white/55">{SEASON_TIE_LABEL[r.tie]}</span>}
+          {/* Wraps instead of truncating: at phone width the step that broke the tie is the part that matters. */}
+          {r.tie && <span className="font-body text-[11px] leading-tight text-white/55">{SEASON_TIE_LABEL[r.tie]}</span>}
         </span>
         {mine && <span className="toon-chip shrink-0 px-2 py-0.5 font-body text-[11px] font-extrabold text-zooa-lime">YOU</span>}
       </span>
