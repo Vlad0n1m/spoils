@@ -161,6 +161,9 @@ type EntryRow = {
   free_kit: boolean;
   status: "active" | "exited" | "voided";
   risk_units: number;
+  /** GS P-1 snapshot (migration 032): the session's guild, null for guests and players without one. */
+  guild_id: string | null;
+  created_at: Date | string;
 };
 
 const LOST_REASON: Record<ExitType, string> = { dead: "break", mia: "mia", timeout: "timeout", extract: "timeout" };
@@ -215,9 +218,19 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       return { ...base, status: "unknown_entry" };
     }
     const entryId = report.entryId;
+    // GS P-1: the session's guild is the entry's snapshot. An entry the pre-WP-1 web admitted (between
+    // migration 032 and the deploy, or during a rollback) has none; its stored response names the guild
+    // tag it was admitted with, so it gets what enterRaid would have snapshot — that live guild, if the
+    // player's membership in it began at or before the entry (the 032 fill, here at the exit: such a
+    // raid does not lose its points for settling before preseason-sweep.sql ran). A WP-1 entry with a
+    // tag always has the snapshot; one without a tag had no guild at entry.
     const er = await tx.execute<EntryRow>(sql`
-      select entry_id, match_id, cycle_id, user_id, loadout_id, guest, free_kit, status, risk_units
-      from raid_entries where entry_id = ${entryId} for update`);
+      select e.entry_id, e.match_id, e.cycle_id, e.user_id, e.loadout_id, e.guest, e.free_kit, e.status, e.risk_units, e.created_at,
+        coalesce(e.guild_id, (
+          select m.guild_id from guild_members m join guilds g on g.id = m.guild_id
+          where e.guild_id is null and not e.guest and e.response->>'guild' = g.tag and g.disbanded_at is null
+            and m.user_id = e.user_id and m.joined_at <= e.created_at)) as guild_id
+      from raid_entries e where e.entry_id = ${entryId} for update of e`);
     const entry = er.rows[0] ?? null;
     if (!entry || entry.user_id !== report.userId || entry.match_id !== report.matchId) {
       console.warn(`[raids/exit] ${report.matchId} ${report.userId}: unknown entry ${entryId}`);
@@ -283,8 +296,10 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     // users only (demo mints never persist; a guest keeps nothing); capped as a bug guard.
     const alphaFound = new Set(!guest && live ? (report.alphaFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
     const firstRaidFound = new Set(!guest && live ? (report.firstRaidFound ?? []).slice(0, ALPHA_LOOT.MAX_PER_EXIT).map((u) => u.toLowerCase()) : []);
-    // Season points (lib/season): reference CR value of the gear found on the map and extracted (not the
-    // entry's own loadout, not a first raider's bound crate find).
+    // Season points (lib/season, GS P-2 simplified for Steppe): reference CR value of the uniques the game
+    // minted in this raid and this entry extracted (alpha finds) — never gear that came from a loadout
+    // (the entry's own, a guildmate's handed over, a corpse's) or the lost pool, and not a first
+    // raider's bound crate find. A minted uid becomes an item row once, so it scores once.
     let foundGearCr = 0;
 
     for (const s of report.extracted) {
@@ -307,7 +322,6 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           skipped.push(s.uid);
           continue;
         }
-        if (it.loadoutId !== entry.loadout_id) foundGearCr += itemRefValueCr({ def: it.defId, rarity: it.rarity, dur: Math.min(it.durability, fromRaidDur(s.def, s.dur)) });
         await applyMove(
           tx,
           it,
@@ -448,17 +462,21 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       await tx.execute(
         sql`update users set xp = ${total}, level = ${level}, matches_played = matches_played + 1 where id = ${user!.id}`,
       );
-      // Season points (lib/season/points.ts): extract + loot value, bosses, ranked kills of other guilds'
-      // players, the verified daily bonus — to the player's guild now, under the weekly guild cap. Live raids.
+      // Season points (lib/season/points.ts): extract + raid-found loot value, bosses, ranked kills of
+      // other guilds' players, the verified daily bonus — to the session's guild (the entry's snapshot,
+      // while the player is still in it); the board counts each week through the knee (GS P-13). Live raids.
       if (live) {
         await awardSeasonPointsForExit(tx, {
           userId: user!.id,
           entryId,
+          matchId: report.matchId,
+          sessionGuildId: entry.guild_id ? String(entry.guild_id) : null,
+          enteredAt: new Date(entry.created_at),
           exit: report.exit,
           onMapMs,
           lootCr: haulCr + Math.floor(foundGearCr),
           bossKills,
-          rankedVictims: pvp.rankedVictims,
+          rankedKills: pvp.rankedKills,
           now,
         });
       }
@@ -586,12 +604,18 @@ async function createAlphaItem(
   return true;
 }
 
+/** A ranked kill of this exit (pvp_kills row id): season points count kills one by one (GS P-7). */
+export interface RankedKill {
+  killId: number;
+  victimId: string;
+}
+
 async function recordPvpKills(
   tx: Tx,
   a: { killerId: string; victims: readonly string[]; matchId: string; entryId: string; cycleId: number; now: Date },
-): Promise<{ ranked: number; rankedVictims: string[] }> {
+): Promise<{ ranked: number; rankedKills: RankedKill[] }> {
   const ids = [...new Set(a.victims.filter((v) => isUuid(v) && v !== a.killerId))];
-  if (ids.length === 0) return { ranked: 0, rankedVictims: [] };
+  if (ids.length === 0) return { ranked: 0, rankedKills: [] };
   const reg = await tx.execute<{ id: string; xp: number; created_at: Date | string }>(
     sql`select id, xp, created_at from users where id in (${sql.join(ids.map((v) => sql`${v}::uuid`), sql`, `)})`,
   );
@@ -606,7 +630,7 @@ async function recordPvpKills(
   );
   const since = new Date(a.now.getTime() - 24 * 3600_000);
   let ranked = 0;
-  const rankedVictims: string[] = [];
+  const rankedKills: RankedKill[] = [];
   for (const v of a.victims) {
     if (!registered.has(v)) continue;
     // Rows of this report are inserted as we go, so the count already includes earlier victims here.
@@ -614,21 +638,24 @@ async function recordPvpKills(
       select count(*)::int as n from pvp_kills
       where killer_id = ${a.killerId} and victim_id = ${v} and ranked and at > ${since}`);
     const isRanked = rankable.has(v) && Number(prior.rows[0]?.n ?? 0) < XP.PVP_PAIR_PER_DAY;
+    const [row] = await tx
+      .insert(pvpKills)
+      .values({
+        killerId: a.killerId,
+        victimId: v,
+        matchId: a.matchId,
+        entryId: a.entryId,
+        cycleId: a.cycleId,
+        ranked: isRanked,
+        at: a.now,
+      })
+      .returning({ id: pvpKills.id });
     if (isRanked) {
       ranked++;
-      rankedVictims.push(v);
+      rankedKills.push({ killId: Number(row!.id), victimId: v });
     }
-    await tx.insert(pvpKills).values({
-      killerId: a.killerId,
-      victimId: v,
-      matchId: a.matchId,
-      entryId: a.entryId,
-      cycleId: a.cycleId,
-      ranked: isRanked,
-      at: a.now,
-    });
   }
-  return { ranked, rankedVictims };
+  return { ranked, rankedKills };
 }
 
 /**

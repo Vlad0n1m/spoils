@@ -8,11 +8,15 @@ import type { SeasonGuildRowDto, SeasonPublicDto } from "@/lib/season/types";
 import { panelHref } from "@/lib/lobby/panels";
 import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
 import { SeasonWhatIf } from "@/components/season/season-what-if";
+import { PreseasonNote } from "@/components/season/preseason-note";
+import { SEASON_TIE_LABEL } from "@extract/shared";
 
 /**
  * Everything live on /season: the hero countdown (ticks every second; hidden without an end), the
  * prize pool in SPOILS and dollars, the podium shares and the guild leaderboard, refreshed from
- * GET /api/season every 20 s (that call also brings the signed-in player's guild row).
+ * GET /api/season every 20 s (that call also brings the signed-in player's guild row). While the
+ * preseason runs (GS §1) the hero says so and carries the preseason banner; tied guilds on the board
+ * show the step that placed them (GS P-15).
  * Look: the SPOILS toon language (black outlines, hard shadows, lime), staged big.
  */
 export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
@@ -50,8 +54,8 @@ export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
 
   return (
     <main>
-      <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} />
-      <Ticker />
+      <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} preseason={s.preseason} days={data.rules.seasonDays} />
+      <Ticker days={data.rules.seasonDays} />
       <PoolBlock poolSpoils={poolSpoils} usd={usd} wallet={data.pool.wallet} />
       <section className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
         <SeasonWhatIf passUsd={passUsd} poolUsd={usd} />
@@ -94,7 +98,24 @@ function Medal({ kind, className }: { kind: "gold" | "silver" | "bronze"; classN
   );
 }
 
-function Hero({ name, endsAt, left, poolSpoils, usd }: { name: string; endsAt: number | null; left: number | null; poolSpoils: number; usd: number | null }) {
+function Hero({
+  name,
+  endsAt,
+  left,
+  poolSpoils,
+  usd,
+  preseason,
+  days,
+}: {
+  name: string;
+  endsAt: number | null;
+  left: number | null;
+  poolSpoils: number;
+  usd: number | null;
+  preseason: boolean;
+  /** Season length in days (rules.seasonDays). */
+  days: number;
+}) {
   const [first, ...rest] = name.split("—").map((x) => x.trim());
   const title2 = rest.join(" — ") || "Founders";
   const cd = left !== null ? countdownParts(left) : null;
@@ -109,22 +130,23 @@ function Hero({ name, endsAt, left, poolSpoils, usd }: { name: string; endsAt: n
       <div className="season-grain absolute inset-0 -z-10 opacity-[0.07]" aria-hidden />
 
       <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 pt-6 md:px-8">
-        <Kicker>Guild season · 100 days</Kicker>
+        <Kicker>{`Guild season · ${days} days`}</Kicker>
         <Kicker className="text-right">{endsAt ? `Ends ${new Date(endsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}` : "Live now"}</Kicker>
       </div>
 
       <div className="mx-auto grid w-full max-w-6xl flex-1 items-center gap-6 px-4 py-10 md:grid-cols-[1.15fr_0.85fr] md:px-8">
         <div className="relative z-10">
           <p className="toon-chip inline-flex items-center gap-2 px-3 py-1 font-body text-xs font-extrabold uppercase tracking-wider text-zooa-lime">
-            <span className="season-live-dot h-2 w-2 rounded-full bg-zooa-lime" /> Season is live
+            <span className="season-live-dot h-2 w-2 rounded-full bg-zooa-lime" /> {preseason ? "Preseason is live" : "Season is live"}
           </p>
           <h1 className="mt-5 font-display leading-[0.9] tracking-wide">
             <span className="toon-text block text-[clamp(3.2rem,9vw,7.5rem)] text-white">{first}</span>
             <span className="toon-text season-tilt mt-2 block text-[clamp(4rem,13vw,11rem)] text-zooa-lime drop-shadow-[0_8px_0_#000] md:mt-4">{title2}</span>
           </h1>
           <p className="font-body mt-6 max-w-md text-base leading-relaxed text-white/80 md:text-lg">
-            100 days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every verified member walks away with a Founders NFT.
+            {days} days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every eligible verified member of those guilds walks away with a Founders NFT.
           </p>
+          {preseason && <PreseasonNote size="lg" className="mt-5 max-w-md" />}
         </div>
         <div className="relative mx-auto aspect-square w-[min(78vw,460px)]">
           <div className="absolute inset-[12%] rounded-full bg-zooa-lime/25 blur-3xl" aria-hidden />
@@ -179,8 +201,8 @@ function Hero({ name, endsAt, left, poolSpoils, usd }: { name: string; endsAt: n
   );
 }
 
-function Ticker() {
-  const items = ["Season 1 — Founders", "Prize pool is live", "Top 3 guilds split the pool", "50 / 30 / 20", "Gold · Silver · Bronze NFT", "Guilds only", "100 days"];
+function Ticker({ days }: { days: number }) {
+  const items = ["Season 1 — Founders", "Prize pool is live", "Top 3 guilds split the pool", "50 / 30 / 20", "Gold · Silver · Bronze NFT", "Guilds only", `${days} days`];
   const row = items.map((t, i) => (
     <span key={i} className="mx-6 inline-flex items-center gap-6">
       {t}
@@ -275,7 +297,7 @@ function Podium({ usd, poolSpoils }: { usd: number | null; poolSpoils: number })
               of the pool{usd !== null && poolSpoils > 0 ? ` · ≈ ${fmtUsd((usd * p.pct) / 100)} now` : ""}
             </p>
             <p className="font-display mt-4 text-xl">{p.label} Founders NFT</p>
-            <p className="font-body text-sm text-white/70">for every verified member</p>
+            <p className="font-body text-sm text-white/70">for every eligible verified member</p>
           </div>
         ))}
       </div>
@@ -294,13 +316,17 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
     { n: "01", h: "Join or found a guild", t: "Only guilds compete. Found one for $10 in SPOILS or join a crew that is already climbing." },
     { n: "02", h: "Get the season pass", t: `$${passUsd} in SPOILS makes you verified ✓ — eligible for the pool and the NFT. Guildmasters see who is verified when they recruit.` },
     { n: "03", h: "Raid and score", t: "Every raid of every member feeds the guild. Extract, kill bosses, hunt rival guilds." },
-    { n: "04", h: "Take the pool", t: "After 100 days the top 3 split the pool 50/30/20. Inside a guild it goes by personal contribution." },
+    { n: "04", h: "Take the pool", t: `After ${rules.seasonDays} days the top 3 split the pool 50/30/20. Inside a guild it goes by personal contribution.` },
   ];
   const points = [
-    [`${rules.extract}–${rules.extract + rules.lootMax}`, "Extract (8+ min)", `+1 per ${rules.lootCrPerPoint} CR of loot`],
-    [String(rules.boss), "Boss kill", "the whole raid counts"],
-    [String(rules.pvp), "Raider of another guild", "PvP anti-farm rules apply"],
-    [`+${rules.verifiedDaily}`, "Per verified member", "who plays a raid that day"],
+    [`${rules.extract}–${rules.extract + rules.lootMax}`, `Extract (${rules.raidMinMinutes}+ min)`, `+1 per ${rules.lootCrPerPoint} CR of loot found in that raid`],
+    [String(rules.boss), "Boss kill", "counts when you extract"],
+    [
+      String(rules.pvp),
+      "Raider of another guild",
+      `counts when you extract · PvP anti-farm rules apply · their guild ${rules.pvpGuildMinHours} h+ old · each raider once a day · up to ${rules.pvpKillerDaily} a day`,
+    ],
+    [`+${rules.verifiedDaily}`, "Per verified member", `who plays a raid of ${rules.raidMinMinutes}+ min that day`],
   ];
   return (
     <section className="border-y-[3px] border-black bg-[#10151d] py-20 md:py-28">
@@ -329,7 +355,8 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
             ))}
           </div>
           <p className="font-body mt-4 text-sm text-white/60">
-            Raid points are capped at {rules.weeklyCap.toLocaleString("en-US")} per guild per week (reset Monday 00:00 UTC) — nobody runs away in two days, the race stays open all 100.
+            A guild&apos;s first {rules.weekKnee.toLocaleString("en-US")} points of a week count in full, the rest at {rules.weekKneePct}% (the week resets Monday, midnight UTC) —
+            nobody runs away in two days, no guild is stuck at a cap, and the race stays open all {rules.seasonDays} days.
           </p>
         </div>
       </div>
@@ -396,7 +423,11 @@ function BoardRow({ r, mine }: { r: SeasonGuildRowDto; mine: boolean }) {
         <Link href={`/g/${r.tag}`} className="shrink-0 rounded-lg border-2 border-black bg-zooa-lime px-2 py-0.5 font-display text-base tracking-wider text-black shadow-[0_2px_0_#000]">
           {r.tag}
         </Link>
-        <span className="truncate font-display text-xl">{r.name}</span>
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate font-display text-xl">{r.name}</span>
+          {/* Wraps instead of truncating: at phone width the step that broke the tie is the part that matters. */}
+          {r.tie && <span className="font-body text-[11px] leading-tight text-white/55">{SEASON_TIE_LABEL[r.tie]}</span>}
+        </span>
         {mine && <span className="toon-chip shrink-0 px-2 py-0.5 font-body text-[11px] font-extrabold text-zooa-lime">YOU</span>}
       </span>
       <span className="font-body hidden text-sm text-white/65 sm:block">
@@ -428,7 +459,7 @@ function FinalCta({ passUsd }: { passUsd: number }) {
           </Link>
         </div>
         <p className="font-body mt-10 max-w-3xl text-xs leading-relaxed text-black/60">
-          Prizes go only to verified members of the winning guilds; a guild&apos;s share is split by each member&apos;s personal contribution, and points you earned stay yours if you leave. The top is checked by hand before the payout (raids and replays) — farming or exploits void a guild&apos;s points. Pass and pool are in SPOILS on Solana.
+          Prizes go only to verified members of the winning guilds who pass the prize check (time in the guild, activity in the season, no sanctions, one prize per person); a guild&apos;s share is split by each member&apos;s personal contribution, and points you earned stay yours if you leave. The top is checked by hand before the payout (raids and replays) — farming or exploits void a guild&apos;s points. Pass and pool are in SPOILS on Solana.
         </p>
       </div>
     </section>

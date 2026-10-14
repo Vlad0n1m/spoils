@@ -20,7 +20,7 @@ import { LOADOUT_LOCK_TTL_MS, type Db, type Tx } from "./db";
 import { releaseLoadout } from "./loadout";
 import { applyMove, isUuid, lockItem } from "./transition";
 import { enqueueBossKill } from "../chain/queue";
-import { guildTagOf } from "../guild/guild";
+import { membershipOf } from "../guild/guild";
 
 /**
  * WORLD v6 web side of the game server's WorldDirectory (spec §4.2): a shard opens (raids/open),
@@ -157,7 +157,8 @@ export function ftueDueSql(userId: string) {
  * 6. Live: the raids row is locked `for no key update` (only the release serializes per shard);
  *    registered users get releaseForEntry (D17).
  * 7. Live, event boss alive, bag not filled: fillBossBag (D19) → boss_bag_filled.
- * 8. raids.pool_released / risk_units and the entry's released / response are written.
+ * 8. raids.pool_released / risk_units and the entry's released / response / guild_id (the session's
+ *    guild snapshot, GS P-1) are written.
  * `firstRaid` (the first-raid quest chain, game-server first-raid.ts): the user has not completed the
  * chain yet (ftueDueSql), decided here at admission. The ticket's `tutorial` is only the lobby's guess
  * when it was issued.
@@ -273,7 +274,10 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
     }
 
     // Guild tag (docs/GUILDS.md "В рейде"): drawn as "[TAG] Nick"; stored with the response, so a replay keeps it.
-    const tag = guest ? null : await guildTagOf(tx, req.userId);
+    // The same membership is the session's guild snapshot (GS P-1, migration 032): season points of
+    // this entry go to that guild only (lib/season/points.ts), whatever the player joins mid-raid.
+    const guild = guest ? null : await membershipOf(tx, req.userId);
+    const tag = guild?.tag ?? null;
     const response: EntryResponse = {
       status: "accepted",
       snapshot,
@@ -287,7 +291,7 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
     };
     await tx
       .update(raidEntries)
-      .set({ released: pool.length, response })
+      .set({ released: pool.length, response, guildId: guild?.guildId ?? null })
       .where(eq(raidEntries.entryId, req.entryId));
     return response;
   });

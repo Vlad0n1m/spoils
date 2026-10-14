@@ -198,7 +198,7 @@ for mints (~0.003 SOL each) and receives fees and kit payments; keep it topped u
 | `migrate` | One-shot `drizzle-kit push` of the schema, then exits |
 | `web` | Next.js standalone server on `127.0.0.1:3000`. Before `server.js` it runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET` |
 | `game-server` | Colyseus on `127.0.0.1:2567`, one always-live world. Refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET` |
-| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 90 days, REPLAY.RETENTION_DAYS), `invariants` at 02:40 UTC (read-only nightly invariant check). Schedule: `deploy/cron/schedule.json` |
+| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 90 days, REPLAY.RETENTION_DAYS), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent). Schedule: `deploy/cron/schedule.json` |
 
 ```bash
 cp .env.example .env        # fill it: see the list below; never commit it
@@ -257,6 +257,7 @@ docker compose logs -f web game-server cron
   | `GET /api/admin/replays`, `GET /api/admin/replays/:matchId`, `GET /api/admin/replays/:matchId/chunks?from&to`, `/api/admin/**` | admins only (404 otherwise) |
   | `GET /api/cron/replays-retention` | cron (Bearer `CRON_SECRET`), daily 03:30 UTC |
   | `GET /api/cron/invariants` | cron (Bearer `CRON_SECRET`), daily 02:40 UTC |
+  | `GET /api/cron/retry-grants` | cron (Bearer `CRON_SECRET`), every 10 min |
 - Order: the web first, then the game server. Restart the game server right after a wipe (a minute past 00:00,
   00:45, 01:30… UTC): a restart in the middle of a map voids it, gear goes back to its owners, and the server opens
   a fresh copy of the current map.
@@ -332,6 +333,51 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 
 Сессии iDos-стека не переносятся: игрок просто заходит заново (оболочка сама шлёт `/api/idos/session`).
 `deploy/idos.compose.yml` и `deploy/nginx/spoils-idos.conf` оставлены только для отката.
+
+### Предсезон: исправления очков сезона (WP-1, миграция 032)
+Правила — `docs/GUILD_SEASON_RULES.md` (P-1, P-2, P-6, P-7, P-8, P-13, P-15, §1), код — `apps/web/src/lib/season/points.ts`,
+`packages/shared/src/season.ts`. Выкатка — только web; оболочка iDos и game server не меняются.
+1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/032_preseason.sql`
+   (только расширяющая и идемпотентная, `lock_timeout 2s`). Добавляет `raid_entries.guild_id` и проставляет его активным
+   входам по гильдии, в которой игрок состоял уже на входе (членство началось не позже входа), — рейды на карте в момент
+   выкатки не теряют очки. Заполняет только пустые снимки, записанное не меняет; очки и недели не трогает. Второй
+   транзакцией — индексы `pvp_kills_victim_idx` и `season_points_verified_day_idx` (подсчёты P-7 и P-8 на выходе;
+   таблицы пока маленькие, миллисекунды). Повторный запуск в любой момент ничего не портит. Затем `migrate` без
+   `--force` — пустой diff по `raid_entries`, `pvp_kills`, `season_points`. Входы, которые старый web примет после 032,
+   новый web на выходе отнесёт к гильдии по тегу из сохранённого ответа входа (то же правило) — их очки не ждут шага 3.
+2. Деплой web сразу после 032. Cron `retry-grants` (каждые 10 мин) — в `deploy/cron/schedule.json` и
+   `apps/web/vercel.json`; сервис `cron` читает расписание только при старте: `docker compose restart cron`.
+3. **Перенос очков в `s0`** — не миграция, а скрипт, после деплоя:
+   `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v season=s1 -f apps/web/scripts/preseason-sweep.sql` (`season` =
+   `SPOILS_SEASON_ID`). Он (а) ещё раз проставляет снимок гильдии входам, которые старый web принял между шагами 1 и 2
+   (отдельной транзакцией, до блокировки таблиц очков: иначе выход такого входа мог взаимно заблокироваться со скриптом);
+   (б) переносит в `s0` очки, записанные под id S1 до WP-1 и старым web во время деплоя, — только строки с id меньше
+   самой новой строки `s0` (новый web пишет `s0` только при включённом предсезоне, а S1 — только после выключения, так что
+   строка S1 всегда новее последней `s0`); (в) пересчитывает недельные строки обоих id из журнала. Ref бонуса verified не
+   меняется: web сам не даёт второй бонус за день, если сегодняшний уже выдан под id S1. Пока нет ни одной строки `s0`,
+   переносить нечего — запустить, когда на доске появились новые очки (минуты после деплоя), и ещё раз перед
+   `SPOILS_PRESEASON=0`. Запускать можно сколько угодно раз, в том числе после запуска S1: строки S1 он не трогает.
+   Сколько ещё ждёт переноса: `select count(*) from season_points where season_id = 's1' and id < (select max(id) from
+   season_points where season_id = 's0')` (id из `SPOILS_SEASON_ID`) — после скрипта 0. Таблицы очков блокируются от
+   записи на миллисекунды скрипта (выходы ждут); при `lock_timeout` — просто повторить.
+4. Env `SPOILS_PRESEASON` (только имя, есть в `.env.example`; по умолчанию включён): плашка предсезона на `/season`, во
+   вкладке Season, у покупки пропуска и в тизере на главной; очки пишутся и считаются под `season_id = 's0'`, пропуск и
+   фонд — под `SPOILS_SEASON_ID`.
+5. Проверка: новый вход в рейд пишет `raid_entries.guild_id`; новые строки `season_points` — с `season_id = 's0'`, строки
+   PvP — по одной на убийство (`ref_id = kill:<pvp_kills.id>`, `at` — время убийства); после шага 3 доска на `/season` та
+   же, что до выкатки; места уникальны при равных очках; недельного лимита 2 500 больше нет — сверх 8 000 очков в неделю
+   гильдии идёт 30 % (излом P-13, решение 39 плана).
+6. **День запуска мира из гексов (сброс очков, обещанный плашкой):** скрипт из п. 3 (переносит последние строки старого
+   web, если были), затем `SPOILS_PRESEASON=0` в env web → рестарт web. Доска S1 начинается с нуля (очки пишутся под
+   `SPOILS_SEASON_ID`), строки `s0` остаются в журнале, пропуска действуют в S1. Лучше в 00:00 UTC: бонус verified этого
+   дня под `s0` не мешает бонусу под `s1`, но в один день дал бы оба. После WP-11 это делает строка `seasons` (env больше
+   не нужен).
+7. **Откат web на образ до WP-1 (после 032).** Миграцию не откатывать: колонка `raid_entries.guild_id` nullable, старый
+   web её не читает и не пишет. Пока работает старый web: доска на `/season` и во вкладке Season показывает только очки,
+   набранные после отката (он читает `s1`, а очки предсезона лежат под `s0`), новые очки он пишет под `s1` по правилам v0
+   (с лимитом 2 500). Очки не теряются. При возврате на WP-1 — скрипт из п. 3 (снимки входам старого web, перенос его строк
+   в `s0` после первых новых строк `s0`, пересчёт недель). Если откатывали уже после `SPOILS_PRESEASON=0`, скрипт тоже
+   безопасен: строки старого web тогда новее последней `s0` и остаются в S1.
 
 ### Social tasks («Earn SPOILS»)
 

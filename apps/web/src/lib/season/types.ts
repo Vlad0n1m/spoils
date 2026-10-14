@@ -2,6 +2,7 @@
  * JSON shapes of the season API (GET /api/season, GET /api/season/me, POST /api/season/pass) and the
  * /season page. Players are named by nickname, guilds by tag; ids never leave the server. Times are wall ms.
  */
+import type { SeasonTieStep } from "@extract/shared";
 import type { IntentDto } from "../spoils-pay/ledger";
 
 export interface SeasonInfoDto {
@@ -10,6 +11,8 @@ export interface SeasonInfoDto {
   /** null = no end set (no countdown). */
   endsAt: number | null;
   open: boolean;
+  /** GS §1: the preseason runs (points reset at the hex world launch; PRESEASON_NOTE is shown). */
+  preseason: boolean;
 }
 
 export interface SeasonGuildRowDto {
@@ -21,6 +24,8 @@ export interface SeasonGuildRowDto {
   members: number;
   /** Members holding this season's pass (eligible for prizes). */
   verified: number;
+  /** GS P-15: another guild has the same points; the step that ordered them (SEASON_TIE_LABEL). */
+  tie: SeasonTieStep | null;
 }
 
 export interface SeasonPoolPublicDto {
@@ -40,7 +45,29 @@ export interface SeasonPublicDto {
   leaderboard: SeasonGuildRowDto[];
   /** The signed-in caller's guild (also when outside the top). */
   mine: SeasonGuildRowDto | null;
-  rules: { weeklyCap: number; extract: number; lootCrPerPoint: number; lootMax: number; boss: number; pvp: number; verifiedDaily: number; passUsdCents: number };
+  rules: {
+    /** GS P-13: a guild's points in a week count in full up to this many (SEASON.KNEE_K) … */
+    weekKnee: number;
+    /** … and past it at this percent (SEASON.KNEE_RATE × 100). No hard weekly cap. */
+    weekKneePct: number;
+    /** Minutes on the map a raid needs for extract points and the verified bonus (XP.MIN_ONMAP_MS). */
+    raidMinMinutes: number;
+    extract: number;
+    lootCrPerPoint: number;
+    lootMax: number;
+    boss: number;
+    pvp: number;
+    /** GS P-7: counted kills per killer a UTC day. */
+    pvpKillerDaily: number;
+    /** GS P-7: the victim's guild must be at least this many hours old. */
+    pvpGuildMinHours: number;
+    verifiedDaily: number;
+    /** GS P-8: hours in the guild before a raid earns the verified bonus. */
+    verifiedTenureHours: number;
+    passUsdCents: number;
+    /** GS §1: Season 1 length in days from the hex world launch. */
+    seasonDays: number;
+  };
 }
 
 export interface SeasonMemberDto {
@@ -61,8 +88,14 @@ export interface SeasonMeDto {
     tag: string;
     name: string;
     rank: number | null;
+    /** GS P-15: the step that placed the guild among equal points (SEASON_TIE_LABEL). */
+    tie: SeasonTieStep | null;
     points: number;
-    week: { points: number; bonus: number; cap: number; resetsAt: number };
+    /**
+     * This UTC week: raid points and the verified bonus as earned, what they count after the knee
+     * (GS P-13, `counted` < points + bonus only past `knee`), the knee itself and the next reset.
+     */
+    week: { points: number; bonus: number; counted: number; knee: number; resetsAt: number };
     members: SeasonMemberDto[];
   } | null;
   /** The caller's points in their current guild this season. */
