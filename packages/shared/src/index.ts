@@ -40,6 +40,8 @@ export * from "./map/hex/layout.js";
 export * from "./map/hex/schedule.js";
 export * from "./map/hex/open-level.js";
 export * from "./map/hex/shape.js";
+export * from "./map/hex/tile.js";
+export * from "./map/hex/site.js";
 // v0 season points (season.ts) keep the bare name until WP-11 moves the callers to season-rules.ts.
 export { extractPoints } from "./season.js";
 export { extractPoints as extractPointsV1 } from "./season-rules.js";

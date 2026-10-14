@@ -6,8 +6,21 @@
 
 import type { Rect } from "../geometry.js";
 import type { Rng } from "../rng.js";
-import { TERRAIN, TERRAIN_KIND_MASK } from "./types.js";
+import { TERRAIN, TERRAIN_KIND_MASK, type ZoneKind } from "./types.js";
 import { distSqPointSeg } from "./util.js";
+
+/** Ground painted over a zone's rect (clears forest inside POIs). */
+export const ZONE_GROUND: Readonly<Record<ZoneKind, number>> = {
+  village: TERRAIN.GRASS,
+  farm: TERRAIN.DIRT,
+  lumber: TERRAIN.DIRT,
+  industrial: TERRAIN.CONCRETE,
+  gas: TERRAIN.ASPHALT,
+  rail: TERRAIN.DIRT,
+  military: TERRAIN.CONCRETE,
+  checkpoint: TERRAIN.CONCRETE,
+  quarry: TERRAIN.GRAVEL,
+};
 
 /** roadMask values: which road family stamped a cell (wagons must not block real roads). */
 export const ROAD_MASK = { NONE: 0, ASPHALT: 1, DIRT: 2, RAIL: 3 } as const;

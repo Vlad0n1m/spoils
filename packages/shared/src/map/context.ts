@@ -15,6 +15,7 @@ import { hexDepth } from "./hex/shape.js";
 import { Placement } from "./placement.js";
 import { ROAD_MASK, TerrainGrid } from "./terrain.js";
 import {
+  TERRAIN,
   TERRAIN_INDOOR,
   type AmbientEmitter,
   type BossSpot,
@@ -257,3 +258,13 @@ export const ALL = SOLID.ALL;
 export const LOW = SOLID.MOVE | SOLID.SHOT;
 /** Wooden fence: blocks sight, bullets pass (wallbang). */
 export const FENCE = SOLID.MOVE | SOLID.SIGHT;
+
+/** Water → MOVE-only rects (shoot and see across; never walk). Roads/water → placement hash. */
+export function reserveTerrain(ctx: GenCtx): void {
+  const t = ctx.terrain;
+  for (const r of t.runs((i) => t.data[i] === TERRAIN.WATER)) {
+    ctx.rects.push({ ...r, f: SOLID.MOVE, k: "water" });
+    ctx.reserve(r);
+  }
+  for (const r of t.runs((i) => t.roadMask[i] !== ROAD_MASK.NONE)) ctx.reserve(r, true);
+}

@@ -689,3 +689,153 @@ export function zoneSigns(ctx: GenCtx): void {
     }
   }
 }
+
+// ───────────────────────── hex tiles: layouts by ZoneKind (docs/HEX_WORLD.md §6.3)
+
+/**
+ * Build a hex tile's zone by its kind (never its id). Zone streets (plan.ts planRoads) are looked up
+ * by `<street>:<zone id>`: a village's N–S street (the T1 centre town: its crossroads), a checkpoint's
+ * W–E road, a rail yard's two side tracks. Each kind keeps its Steppe layout; the walled military
+ * compound puts its gates where the roads come in.
+ */
+export function buildHexZone(ctx: GenCtx, z: Zone): void {
+  const rng = ctx.rng(`poi:${z.id}`);
+  const street = (name: string): Road | null => {
+    const i = ctx.roadIds.indexOf(`${name}:${z.id}`);
+    return i < 0 ? null : ctx.roads[i]!;
+  };
+  switch (z.kind) {
+    case "village": {
+      const ew = street("town-ew"), ns = street("town-ns");
+      if (ew && ns) {
+        townLayout(ctx, z, rng, ew.pts, ns.pts);
+        break;
+      }
+      const s = street("street");
+      const road = s ? s.pts : [z.rect.x + Math.round(z.rect.w / 2), z.rect.y, z.rect.x + Math.round(z.rect.w / 2), z.rect.y + z.rect.h];
+      const cols = z.rect.w >= 3_000 ? 2 : 1;
+      frontageLots(ctx, rng, z, road, 80, {
+        lotW: 960, lotH: 832, colsW: cols, colsE: cols, houseP: [0.95, 0.6],
+        archs: [["houseS", 6], ["houseM", 4], ["shop", 1]], maxW: 768, maxH: 640, barnLot: 3,
+      });
+      clutter(ctx, rng, inner(z, 128), { crates: 3, barrels: 3, decals: 6, decal: "dirt" });
+      outdoorContainers(ctx, rng, inner(z, 160), 2, z.tier, z.id);
+      if (s) streetLamps(ctx, s.pts, s.width, z.rect, 560);
+      break;
+    }
+    case "farm":
+      farmLayout(ctx, z, rng);
+      break;
+    case "gas":
+      fuelLayout(ctx, z, rng);
+      break;
+    case "lumber":
+      sawmillLayout(ctx, z, rng);
+      break;
+    case "quarry":
+      quarryLayout(ctx, z, rng);
+      break;
+    case "industrial":
+      elevatorLayout(ctx, z, rng, null, 0);
+      break;
+    case "rail": {
+      const n = street("track-n"), s = street("track-s");
+      if (n && s) depotLayout(ctx, z, rng, n, s);
+      else elevatorLayout(ctx, z, rng, null, 0);
+      // The Warden holds a warehouse: one more if the yard had no room for both.
+      if (!ctx.buildings.some((b) => b.zone === z.id && b.arch === "warehouse")) ctx.scatterBuilding(rng, "warehouse", z.id, inner(z, 128), 80, 64);
+      break;
+    }
+    case "checkpoint": {
+      const s = street("street");
+      checkpointLayout(ctx, z, rng, s ? s.pts : [z.rect.x, z.rect.y + Math.round(z.rect.h / 2), z.rect.x + z.rect.w, z.rect.y + Math.round(z.rect.h / 2)]);
+      break;
+    }
+    case "military":
+      hexCompound(ctx, z, rng);
+      break;
+  }
+}
+
+/**
+ * Walled military compound for a hex zone (the Relay Hill layout, gates where roads come in): a
+ * concrete wall with a 288 px gate on every side a road crosses (and on a second side if only one
+ * does), watchtowers, the office (the Commander's room), a bunker, barracks, a shed, the mast in a
+ * sandbag ring, sandbag nests.
+ */
+function hexCompound(ctx: GenCtx, z: Zone, rng: Rng): void {
+  const { x: zx, y: zy, w: zw, h: zh } = z.rect;
+  const T = 48, G = 288;
+  // Road crossings per side (0 N, 1 E, 2 S, 3 W) as an offset along the side.
+  const gates: Array<number[]> = [[], [], [], []];
+  for (const road of ctx.roads) {
+    if (road.kind === "rail") continue;
+    const p = road.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i]!, ay = p[i + 1]!, bx = p[i + 2]!, by = p[i + 3]!;
+      const hit = (side: number, t: number, along: number) => {
+        if (t >= 0 && t <= 1) gates[side]!.push(Math.round(along));
+      };
+      if (by !== ay) {
+        const tN = (zy - ay) / (by - ay), xN = ax + (bx - ax) * tN;
+        if (xN > zx + G && xN < zx + zw - G) hit(0, tN, xN - zx);
+        const tS = (zy + zh - ay) / (by - ay), xS = ax + (bx - ax) * tS;
+        if (xS > zx + G && xS < zx + zw - G) hit(2, tS, xS - zx);
+      }
+      if (bx !== ax) {
+        const tW = (zx - ax) / (bx - ax), yW = ay + (by - ay) * tW;
+        if (yW > zy + G && yW < zy + zh - G) hit(3, tW, yW - zy);
+        const tE = (zx + zw - ax) / (bx - ax), yE = ay + (by - ay) * tE;
+        if (yE > zy + G && yE < zy + zh - G) hit(1, tE, yE - zy);
+      }
+    }
+  }
+  if (gates.every((g) => g.length === 0)) gates[2]!.push(Math.floor(zw * 0.6));
+  if (gates.filter((g) => g.length > 0).length < 2) {
+    const side = gates.findIndex((g) => g.length === 0);
+    gates[side]!.push(Math.floor((side === 0 || side === 2 ? zw : zh) * (0.35 + rng() * 0.3)));
+  }
+  const wallSide = (side: number) => {
+    const horiz = side === 0 || side === 2;
+    const len = horiz ? zw : zh - 2 * T;
+    const base = horiz ? zx : zy + T;
+    const fixed = side === 0 ? zy : side === 2 ? zy + zh - T : side === 3 ? zx : zx + zw - T;
+    const cuts = gates[side]!.map((at) => Math.max(0, Math.min(len - G, at - (horiz ? 0 : T) - G / 2))).sort((a, b) => a - b);
+    let cur = 0;
+    const emit = (a: number, b: number) => {
+      if (b - a <= 0) return;
+      if (horiz) ctx.rect(base + a, fixed, b - a, T, ALL, "concrete_wall", 0);
+      else ctx.rect(fixed, base + a, T, b - a, ALL, "concrete_wall", 1);
+    };
+    for (const c of cuts) {
+      emit(cur, c);
+      cur = Math.max(cur, c + G);
+    }
+    emit(cur, len);
+  };
+  for (let side = 0; side < 4; side++) wallSide(side);
+  for (const [tx, ty] of [[zx + zw - 240, zy + 112], [zx + 112, zy + zh - 240]] as const) {
+    if (ctx.free({ x: tx, y: ty, w: 128, h: 128 }, 0)) ctx.rect(tx, ty, 128, 128, ALL, "watchtower");
+  }
+  const area = inner(z, 192);
+  const north: Rect = { x: area.x, y: area.y, w: area.w, h: Math.floor(area.h * 0.5) };
+  const south: Rect = { x: area.x, y: area.y + Math.floor(area.h * 0.5), w: area.w, h: Math.ceil(area.h * 0.5) };
+  ctx.scatterBuilding(rng, "office", z.id, north, 80, 64);
+  ctx.scatterBuilding(rng, "barracks", z.id, south, 80, 64);
+  ctx.scatterBuilding(rng, "bunker", z.id, area, 60, 64);
+  if (z.tier >= 3) ctx.scatterBuilding(rng, "barracks", z.id, area, 60, 64);
+  ctx.scatterBuilding(rng, "shed", z.id, area, 40, 64);
+  for (let t = 0; t < 40; t++) {
+    const [mx, my] = pointIn(rng, grow(area, -200));
+    if (!ctx.free({ x: mx - 300, y: my - 300, w: 600, h: 600 }, 0)) continue;
+    ctx.circle(mx, my, 96, ALL, "silo", 104);
+    sandbags(ctx, mx - 96, my - 260, false, 0);
+    sandbags(ctx, mx - 96, my + 212, false, 0);
+    sandbags(ctx, mx + 212, my - 96, true, 0);
+    break;
+  }
+  scatter(rng, area, 4, (x, y) => sandbags(ctx, x, y, chance(rng, 0.5), 72));
+  clutter(ctx, rng, area, { crates: 4, barrels: 3, decals: 4, decal: "debris", military: true });
+  outdoorContainers(ctx, rng, area, 2, z.tier, z.id);
+  ctx.ambient.push({ x: Math.round(zx + zw / 2), y: Math.round(zy + zh / 2), r: 800, k: "generator" });
+}

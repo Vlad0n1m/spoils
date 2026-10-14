@@ -9,9 +9,10 @@ import type { Rect } from "../geometry.js";
 import { MARAUDER, NPC, NPC_CAMPS, POI_GARRISON, npcClassOfTier } from "../npc.js";
 import type { Rng } from "../rng.js";
 import type { GenCtx } from "./context.js";
+import { hexDepth } from "./hex/shape.js";
 import { floodWalk, getCollisionIndex, getWalkGrid, nearestWalkCell, reachedNear, walkCellOf } from "./query.js";
 import { BOSS_BUILDING_PREFS, BOSS_CHANCE, BOSS_GUARD_COUNT, CAMP_BY_TIER, EXTRACT_RADIUS, STEPPE_EXTRACTS, ZONE_CAMPS } from "./steppe.js";
-import { outdoorContainers } from "./props.js";
+import { outdoorContainers, outdoorKind } from "./props.js";
 import { ROAD_MASK } from "./terrain.js";
 import {
   TERRAIN,
@@ -22,10 +23,12 @@ import {
   type BuildingArch,
   type ContainerKind,
   type ContainerSpot,
+  type LootSpot,
   type LootTier,
   type MapData,
   type MapSide,
   type NpcPost,
+  type WalkGrid,
   type Zone,
 } from "./types.js";
 import { chance, dist2, grow, inRect, overlaps, pickW, ri, shuffle } from "./util.js";
@@ -828,4 +831,206 @@ export function validateMap(map: MapData): ValidationReport {
     }
   }
   return report;
+}
+
+// ───────────────────────── hex tiles (docs/HEX_WORLD.md §6.4, §6.8; map/hex/tile.ts)
+
+/** Point-in-zone test grown by `pad` px. */
+function inAnyZone(ctx: GenCtx, x: number, y: number, pad: number): boolean {
+  return ctx.zones.some((z) => inRect(grow(z.rect, pad), x, y));
+}
+
+/** Dry, open, outdoor ground at a point (no water, rim, ford or bridge, not indoors). */
+function openGround(ctx: GenCtx, x: number, y: number): boolean {
+  const b = ctx.terrain.byteAt(x, y);
+  if ((b & TERRAIN_INDOOR) !== 0) return false;
+  const k = b & TERRAIN_KIND_MASK;
+  return k !== TERRAIN.WATER && k !== TERRAIN.SHALLOW && k !== TERRAIN.BRIDGE && k !== TERRAIN.RIM;
+}
+
+/** Placement depth of tile spots from the hex edge (GEN.VALIDATE_EDGE_DEPTH_PX is 64; spots keep twice that). */
+export const TILE_SPOT_DEPTH_PX = 128;
+
+/**
+ * Wilderness of a hex tile: `stashes` tier-0 ground stashes (stash or crate) in the woods and the
+ * open, outside zones, off roads, WILD.STASH_APART apart; `loose` loose loot spots — tier 0 in the
+ * wild, max(1, zone tier − 1) inside a zone (as placeWildSpots). Every spot TILE_SPOT_DEPTH_PX deep
+ * and clear of `keep` (gate clearances, the yard).
+ */
+export function placeTileWildSpots(ctx: GenCtx, stashes: number, loose: number, keep: (x: number, y: number) => boolean): void {
+  const rng = ctx.rng("wild-spots");
+  const S = ctx.width;
+  let placed = 0;
+  for (let t = 0; t < 9000 && placed < stashes; t++) {
+    const x = Math.round(rng() * S), y = Math.round(rng() * S);
+    if (hexDepth(x, y) < TILE_SPOT_DEPTH_PX + 28 || !keep(x, y) || !openGround(ctx, x, y)) continue;
+    if (ctx.terrain.roadAt(x, y) !== ROAD_MASK.NONE || inAnyZone(ctx, x, y, 200)) continue;
+    const r = { x: x - 28, y: y - 28, w: 56, h: 56 };
+    if (!ctx.free(r, 32)) continue;
+    if (ctx.containers.some((c) => c.zone === null && dist2(c.x, c.y, x, y) < WILD.STASH_APART * WILD.STASH_APART)) continue;
+    ctx.container(x, y, chance(rng, 0.6) ? "stash" : "crate", 0, null);
+    ctx.reserve(r);
+    placed++;
+  }
+  let n = 0;
+  for (let t = 0; t < 12000 && n < loose; t++) {
+    const x = Math.round(rng() * S), y = Math.round(rng() * S);
+    if (hexDepth(x, y) < TILE_SPOT_DEPTH_PX || !keep(x, y) || !openGround(ctx, x, y)) continue;
+    if (!ctx.blocks.free({ x: x - 24, y: y - 24, w: 48, h: 48 }, 16)) continue;
+    const z = ctx.zones.find((zz) => inRect(zz.rect, x, y));
+    ctx.loot(x, y, z ? (Math.max(1, z.tier - 1) as LootTier) : 0);
+    n++;
+  }
+}
+
+/**
+ * After the walk flood (tile.ts): drop containers no player reaches within REACH_PX or that sit
+ * closer than `keep` allows (GATE.CLEAR.LOOT), nudge loose loot onto the nearest reached cell (≤ 96 px)
+ * or drop it, nudge boss and guard posts. Returns how many were dropped.
+ */
+export function settleTileSpots(ctx: GenCtx, g: WalkGrid, reached: Uint8Array, keep: (x: number, y: number) => boolean): { containers: number; loot: number } {
+  const before = ctx.containers.length;
+  const kept = ctx.containers.filter((c) => keep(c.x, c.y) && hexDepth(c.x, c.y) >= TILE_SPOT_DEPTH_PX / 2 && reachedNear(g, reached, c.x, c.y, REACH_PX));
+  ctx.containers.splice(0, ctx.containers.length, ...kept);
+  const loot: LootSpot[] = [];
+  let droppedLoot = 0;
+  for (const s of ctx.lootSpots) {
+    if (!keep(s.x, s.y)) {
+      droppedLoot++;
+      continue;
+    }
+    if (reached[walkCellOf(g, s.x, s.y)] === 1) {
+      loot.push(s);
+      continue;
+    }
+    const near = nearestWalkCell(g, s.x, s.y, 96, reached);
+    if (near < 0) {
+      droppedLoot++;
+      continue;
+    }
+    const x = (near % g.cols) * g.cell + g.cell / 2, y = Math.floor(near / g.cols) * g.cell + g.cell / 2;
+    if (!keep(x, y) || hexDepth(x, y) < TILE_SPOT_DEPTH_PX / 2) {
+      droppedLoot++;
+      continue;
+    }
+    loot.push({ x, y, tier: s.tier });
+  }
+  ctx.lootSpots.splice(0, ctx.lootSpots.length, ...loot);
+  const nudge = (p: { x: number; y: number }): boolean => {
+    const i = nearestWalkCell(g, p.x, p.y, 192, reached);
+    if (i < 0) return false;
+    if (reached[walkCellOf(g, p.x, p.y)] !== 1) {
+      p.x = (i % g.cols) * g.cell + g.cell / 2;
+      p.y = Math.floor(i / g.cols) * g.cell + g.cell / 2;
+    }
+    return true;
+  };
+  const bosses = ctx.bosses.filter((b) => nudge(b));
+  for (const b of bosses) b.guards = b.guards.filter(nudge);
+  ctx.bosses.splice(0, ctx.bosses.length, ...bosses);
+  return { containers: before - ctx.containers.length, loot: droppedLoot };
+}
+
+/** Per-tile density targets (TILE_SPOTS row): containers per loot tier, loose loot spots, safes. */
+export interface TileSpotTargets {
+  containers: readonly number[];
+  lootSpots: number;
+  safes: number;
+}
+
+/**
+ * Bring a tile to its TILE_SPOTS row exactly where it can (HW §6.4): per loot tier, extra containers
+ * are removed (seeded order) and missing ones are added outdoors on reached ground — in zones of that
+ * tier round-robin (the boss zone first), tier 0 as wild stashes, a tier without zones (tier 1 on T2)
+ * in the wild; safes become exactly `safes` (extra safes turn into pcs, missing ones are made from
+ * pcs / crates / toolboxes in office-like buildings, highest zone tier first); loose loot is trimmed
+ * (newest first) or topped up on room floors and reached open ground to `lootSpots`.
+ */
+export function balanceTileSpots(
+  ctx: GenCtx,
+  rng: Rng,
+  want: TileSpotTargets,
+  ok: (x: number, y: number) => boolean,
+  reachedAt: (x: number, y: number) => boolean,
+): void {
+  for (let tier = 0 as LootTier; tier <= 4; tier = (tier + 1) as LootTier) {
+    const target = want.containers[tier] ?? 0;
+    const mine = ctx.containers.filter((c) => c.tier === tier);
+    if (mine.length > target) {
+      const drop = new Set(shuffle(rng, mine.slice()).slice(0, mine.length - target));
+      const kept = ctx.containers.filter((c) => !drop.has(c));
+      ctx.containers.splice(0, ctx.containers.length, ...kept);
+      continue;
+    }
+    let need = target - mine.length;
+    if (need <= 0) continue;
+    const zones = ctx.zones.filter((z) => z.tier === tier);
+    const order = [...zones.filter((z) => z.boss), ...zones.filter((z) => !z.boss)];
+    // Zones of the tier first; then (or with none) the wild — next to those zones when there are any.
+    const passes: Array<{ areas: Rect[]; zone: (i: number) => string | null }> = [];
+    if (order.length > 0) passes.push({ areas: order.map((z) => grow(z.rect, -160)), zone: (i) => order[i % order.length]!.id });
+    passes.push({ areas: order.length > 0 ? order.map((z) => grow(z.rect, 1_500)) : [{ x: 0, y: 0, w: ctx.width, h: ctx.height }], zone: () => null });
+    for (const pass of passes) {
+      const wild = pass.zone(0) === null;
+      for (let t = 0; t < 4000 && need > 0; t++) {
+        const a = pass.areas[t % pass.areas.length]!;
+        const x = Math.round(a.x + rng() * a.w), y = Math.round(a.y + rng() * a.h);
+        if (hexDepth(x, y) < TILE_SPOT_DEPTH_PX + 28 || !ok(x, y) || !openGround(ctx, x, y) || !reachedAt(x, y)) continue;
+        if (wild && (inAnyZone(ctx, x, y, 200) || ctx.terrain.roadAt(x, y) !== ROAD_MASK.NONE)) continue;
+        const r = { x: x - 28, y: y - 28, w: 56, h: 56 };
+        if (!ctx.free(r, 40)) continue;
+        if (ctx.containers.some((c) => Math.abs(c.x - x) < 200 && Math.abs(c.y - y) < 200)) continue;
+        const kind: ContainerKind = tier === 0 ? (chance(rng, 0.6) ? "stash" : "crate") : outdoorKind(rng, tier);
+        ctx.container(x, y, kind, tier, pass.zone(t));
+        ctx.reserve(r);
+        need--;
+      }
+    }
+  }
+  // Safes: exactly want.safes.
+  const safes = ctx.containers.filter((c) => c.kind === "safe");
+  for (let i = safes.length - 1; i >= want.safes; i--) safes[i]!.kind = "pc";
+  let missing = want.safes - Math.min(want.safes, safes.length);
+  if (missing > 0) {
+    const indoorSafe = (c: ContainerSpot) => ctx.buildings.some((b) => SAFE_ARCHS.has(b.arch) && b.zone === c.zone && inRect(b.floor, c.x, c.y));
+    const cands = shuffle(rng, ctx.containers.filter((c) => c.zone !== null && (c.kind === "pc" || c.kind === "crate" || c.kind === "toolbox") && indoorSafe(c)));
+    cands.sort((p, q) => q.tier - p.tier);
+    for (const c of cands) {
+      if (missing <= 0) break;
+      c.kind = "safe";
+      missing--;
+    }
+  }
+  // Loose loot to want.lootSpots: trim the newest, or top up on room floors of the zones and the open.
+  let over = ctx.lootSpots.length - want.lootSpots;
+  if (over > 0) ctx.lootSpots.splice(ctx.lootSpots.length - over, over);
+  over = ctx.lootSpots.length - want.lootSpots;
+  if (over < 0) {
+    let need = -over;
+    const rooms: Array<{ room: Rect; bi: number; tier: LootTier }> = [];
+    ctx.buildings.forEach((b, bi) => {
+      if (b.zone === "") return;
+      const tier = ctx.zone(b.zone).tier;
+      for (const room of b.rooms) rooms.push({ room, bi, tier });
+    });
+    for (let t = 0; t < rooms.length * 3 && need > 0; t++) {
+      const { room, bi, tier } = rooms[(t * 7) % rooms.length]!;
+      const b = ctx.buildings[bi]!;
+      const taken: Array<[number, number]> = [];
+      for (const c of ctx.containers) if (inRect(room, c.x, c.y)) taken.push([c.x, c.y]);
+      for (const l of ctx.lootSpots) if (inRect(room, l.x, l.y)) taken.push([l.x, l.y]);
+      const p = floorSpot(rng, room, b.doors, ctx.furniture[bi]!, taken);
+      if (!p || !ok(p[0], p[1]) || !reachedAt(p[0], p[1])) continue;
+      ctx.loot(p[0], p[1], tier);
+      need--;
+    }
+    for (let t = 0; t < 6000 && need > 0; t++) {
+      const x = Math.round(rng() * ctx.width), y = Math.round(rng() * ctx.height);
+      if (hexDepth(x, y) < TILE_SPOT_DEPTH_PX || !ok(x, y) || !openGround(ctx, x, y) || !reachedAt(x, y)) continue;
+      if (!ctx.blocks.free({ x: x - 24, y: y - 24, w: 48, h: 48 }, 16)) continue;
+      const z = ctx.zones.find((zz) => inRect(zz.rect, x, y));
+      ctx.loot(x, y, z ? (Math.max(1, z.tier - 1) as LootTier) : 0);
+      need--;
+    }
+  }
 }

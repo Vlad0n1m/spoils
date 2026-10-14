@@ -20,7 +20,7 @@
 
 import { MAP_GEN_VERSION, WORLD } from "../constants.js";
 import { SOLID } from "../geometry.js";
-import { ALL, GenCtx } from "./context.js";
+import { ALL, GenCtx, reserveTerrain } from "./context.js";
 import { buildPois } from "./pois.js";
 import { roadCars, wildProps } from "./props.js";
 import {
@@ -37,23 +37,11 @@ import {
   type ValidationReport,
 } from "./spots.js";
 import { RIVER_BANK, RIVER_HALF_WIDTH, STEPPE_CROSSINGS, STEPPE_RIVER, STEPPE_ROADS, STEPPE_ZONES } from "./steppe.js";
+import { generateTile, tileDefOfMapId } from "./hex/tile.js";
 import { installLockOverlay } from "./query.js";
-import { ROAD_MASK } from "./terrain.js";
-import { MAPS, TERRAIN, type MapData, type MapId, type TemplateMapId, type ZoneKind } from "./types.js";
+import { ROAD_MASK, ZONE_GROUND } from "./terrain.js";
+import { MAPS, TERRAIN, type MapData, type MapId, type TemplateMapId } from "./types.js";
 import { polyXAtY } from "./util.js";
-
-/** Ground painted over a zone's rect (clears forest inside POIs). */
-const ZONE_GROUND: Record<ZoneKind, number> = {
-  village: TERRAIN.GRASS,
-  farm: TERRAIN.DIRT,
-  lumber: TERRAIN.DIRT,
-  industrial: TERRAIN.CONCRETE,
-  gas: TERRAIN.ASPHALT,
-  rail: TERRAIN.DIRT,
-  military: TERRAIN.CONCRETE,
-  checkpoint: TERRAIN.CONCRETE,
-  quarry: TERRAIN.GRAVEL,
-};
 
 /** Target forest share before zones/roads carve it (≈ 30–33% of the final map). */
 const FOREST_FRAC = 0.47;
@@ -65,11 +53,22 @@ export interface GenReport {
 
 const cache = new Map<MapId, MapData>();
 
-/** The map for `id`, built once per process (≈ 0.1–0.3 s) and shared by every room and the client. */
+/**
+ * The map for `id`, built once per process (≈ 0.1–0.3 s) and shared by every room and the client.
+ * "steppe" is the template map (MAP_GEN_VERSION); "hex/<layoutId>/<q>/<r>" is a tile of a hex layout
+ * (map/hex/tile.ts generateTile, TILE.GEN_VERSION). An unknown id throws.
+ */
 export function generateMap(id: MapId = "steppe"): MapData {
   let m = cache.get(id);
   if (!m) {
-    m = generateMapWithReport(id as TemplateMapId).map;
+    if (id.startsWith("hex/")) {
+      const def = tileDefOfMapId(id);
+      if (!def) throw new Error(`unknown hex map ${id}`);
+      m = generateTile(def).map;
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(MAPS, id)) throw new Error(`unknown map ${id}`);
+      m = generateMapWithReport(id as TemplateMapId).map;
+    }
     // Locked-room gates / bars (locks.ts): inert rects after MapData.rects, not part of mapHash.
     installLockOverlay(m);
     cache.set(id, m);
@@ -215,14 +214,4 @@ function paintTerrain(ctx: GenCtx): void {
       return kind;
     });
   }
-}
-
-/** Water → MOVE-only rects (shoot and see across; never walk). Roads/water → placement hash. */
-function reserveTerrain(ctx: GenCtx): void {
-  const t = ctx.terrain;
-  for (const r of t.runs((i) => t.data[i] === TERRAIN.WATER)) {
-    ctx.rects.push({ ...r, f: SOLID.MOVE, k: "water" });
-    ctx.reserve(r);
-  }
-  for (const r of t.runs((i) => t.roadMask[i] !== ROAD_MASK.NONE)) ctx.reserve(r, true);
 }
