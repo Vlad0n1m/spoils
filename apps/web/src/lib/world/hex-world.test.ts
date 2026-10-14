@@ -65,7 +65,7 @@ import { meWorld } from "./me";
 import { serverRestartOf } from "./restart";
 import { claimLobbySeat, seatVerdict, tileSeats } from "./seats";
 import { nextServerId, recommendServer, selectServer, serverList, serversMe, worldMinute } from "./servers";
-import { defaultTileHosts } from "./world-state";
+import { defaultTileHosts, heldSeats, tileLiveStates } from "./world-state";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -1476,5 +1476,20 @@ describe("review fixes: bootstrap, concurrent opens, tile clocks, double PLAY", 
     assert.equal(r.status, "applied", JSON.stringify(r));
     const it = await db.execute<{ found_world: string | null; owner_id: string }>(sql`select found_world, owner_id from items where id = ${gun}`);
     assert.deepEqual({ ...it.rows[0] }, { found_world: W, owner_id: u.userId });
+  });
+  test("the running room stays the tile's room while the next cycle's room prewarms (seats, heartbeat, map)", async () => {
+    const t = L.byKey.get(T1A)!;
+    const cur = tileCycleNow(t.phase, NOW);
+    const at = tileCycleOf(t.phase, cur.cycle + 1).prewarmAt + 1000;
+    assert.ok(at < cur.wipeAt);
+    await boot(at);
+    const run = (await openRoom(T1A, at, { cycle: cur.cycle })).req;
+    await beat(run.matchId, T1A, run.cycleId, { seatHolders: 7, at });
+    const next = (await openRoom(T1A, at, { cycle: cur.cycle + 1 })).r;
+    assert.ok(next.ok && next.body.status === "opened");
+    const live = (await tileLiveStates(db, W, "s1a", at)).get(T1A)!;
+    assert.equal(live.room?.matchId, run.matchId, "the prewarmed room is not the tile's room yet");
+    assert.equal(heldSeats(live), 7);
+    assert.equal((await worldHex(db, W, at))!.players, 7);
   });
 });

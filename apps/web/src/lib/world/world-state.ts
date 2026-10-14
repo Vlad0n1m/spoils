@@ -205,15 +205,24 @@ export async function tileLiveStates(db: Q, worldId: string, layoutId: string, n
   const hostRows = await db.execute<{ tile_key: string; host_id: string | null; next_host_id: string | null }>(sql`
     select tile_key, host_id, next_host_id from world_tiles where world_id = ${worldId}`);
   const hosts = new Map(hostRows.rows.map((r) => [r.tile_key, r]));
+  // Every running room of the server (at most two per tile: the running cycle's and, in its last
+  // TILE.PREWARM_MS, the next one's), newest reopen first; each tile keeps its running cycle's room. A
+  // `distinct on` the newest cycle would hand the prewarmed next room to the tile and hide the running one —
+  // its seats, heartbeat, paid extracts and boss — for the whole prewarm.
   const rooms = await db.execute<Record<string, unknown>>(sql`
-    select distinct on (r.tile_key) r.match_id, r.room_id, r.tile_key, r.tile_cycle, r.reopen, r.reopen_empty, r.protocol_v,
+    select r.match_id, r.room_id, r.tile_key, r.tile_cycle, r.reopen, r.reopen_empty, r.protocol_v,
       r.host_path, r.server_id, r.map_hash, r.site_kind, r.boss_kind, r.boss_killed_at, r.ends_at,
       h.at as hb_at, h.seat_holders, h.humans, h.by_side, h.active, h.asleep, h.evac_left
     from raids r left join room_heartbeats h on h.match_id = r.match_id
     where r.kind = 'tile' and r.world_id = ${worldId} and r.status = 'running'
     order by r.tile_key, r.tile_cycle desc, r.reopen desc`);
   const byTile = new Map<string, Record<string, unknown>>();
-  for (const r of rooms.rows) byTile.set(String(r.tile_key), r);
+  for (const r of rooms.rows) {
+    const key = String(r.tile_key);
+    const lt = layout.byKey.get(key);
+    if (!lt || byTile.has(key) || Number(r.tile_cycle) !== tileCycleNow(lt.phase, now).cycle) continue;
+    byTile.set(key, r);
+  }
   const matchIds = [...byTile.values()].map((r) => String(r.match_id));
   const claims = new Map<string, { seats: number; bySide: Record<string, number> }>();
   if (matchIds.length) {
