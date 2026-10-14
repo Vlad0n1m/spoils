@@ -11,6 +11,7 @@
 //   node scripts/bench/run-browser.mjs --suite iframe --rates 1,6     # the client in a cross-origin iframe, by sandbox
 //   node scripts/bench/run-browser.mjs --suite order --rates 6 --hops 40 --repeat 3   # par vs par-yield, alternating
 //   node scripts/bench/run-browser.mjs --suite crowd                  # K characters on screen: frame JS time
+//   node scripts/bench/run-browser.mjs --suite safari --hops 24       # this Mac's Safari (WebKit/JSC), idle Mac only
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
 //   node scripts/bench/run-browser.mjs --suite tile --rates 1 --rounds 2 --ecores   # page AND worker on the E-cores
 //   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8),
@@ -450,6 +451,61 @@ async function stabilitySuite(browser, origin, hops) {
   return out;
 }
 
+// ------------------------------------------------------------------ Safari (WebKit + JSC) on this Mac
+
+/**
+ * --suite safari: the pages in the Mac's own Safari — WebKit and JSC, the engine of the iPhone (not iOS
+ * itself: other GPU, memory limits, no CPU throttling). No WebDriver: `open -a Safari <url>` with `?auto=…`
+ * chains (`next=`), each page sends its JSON to this server (device-*.json). Tab 1: tile bench, timed hops +
+ * crowd, stability hops, then an opaque-origin frame (sandbox="allow-scripts": probe, stability hops, timed
+ * hops). Tab 2: the same frame with allow-same-origin. Safari must stay visible (rAF), so run it on an idle
+ * Mac. Waits for the files (9 in all), then writes safari-<stamp>.json with them.
+ */
+async function safariSuite(origin, hops) {
+  const port = new URL(origin).port;
+  const fr = `http://localhost:${port}`;
+  const q = (base, params) => `${base}?${new URLSearchParams(params)}`;
+  const hop = (o, params) => q(`${o}/bench/hop-proto/index.html`, params);
+  const frameChain = (sandbox) =>
+    q(`${origin}/iframe-host`, {
+      src: q(`${fr}/bench/tile-gen-phone.html`, {
+        auto: "probe",
+        send: "1",
+        next: hop(fr, { auto: "switch,restart,restart-leak", hops: "40", net: "short", send: "1", next: hop(fr, { auto: "switch,restart,crowd", hops: String(hops), send: "1" }) }),
+      }),
+      sandbox,
+    });
+  const tab1 = q(`${origin}/bench/tile-gen-phone.html`, {
+    auto: "all",
+    send: "1",
+    next: hop(origin, { auto: "switch,restart,crowd", hops: String(hops), send: "1", next: hop(origin, { auto: "switch,restart,restart-leak", hops: "40", net: "short", send: "1", next: frameChain("allow-scripts") }) }),
+  });
+  const tab2 = frameChain("allow-scripts allow-same-origin");
+  const fromSafari = () =>
+    (existsSync(outDir) ? readdirSync(outDir) : [])
+      .filter((f) => f.startsWith("device-") && f.endsWith(".json"))
+      .map((f) => ({ f, d: JSON.parse(readFileSync(join(outDir, f), "utf8")) }))
+      .filter(({ d }) => /Version\/[\d.]+.*Safari/.test(String(d.userAgent ?? "")) && !/Chrome|HeadlessChrome/.test(String(d.userAgent ?? "")));
+  const before = new Set(fromSafari().map((x) => x.f));
+  const waitFor = async (n, label) => {
+    const t0 = Date.now();
+    let got = [];
+    while (Date.now() - t0 < 20 * 60_000) {
+      got = fromSafari().filter((x) => !before.has(x.f));
+      if (got.length >= n) break;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    console.log(`${label}: ${got.length} of ${n} results`);
+    return got;
+  };
+  console.log(`Safari tab 1: ${tab1.length} chars`);
+  execFileSync("open", ["-a", "Safari", tab1]);
+  await waitFor(6, "tab 1");
+  execFileSync("open", ["-a", "Safari", tab2]);
+  const all = await waitFor(9, "tab 2");
+  return all.map(({ f, d }) => ({ file: f, ...d }));
+}
+
 // ------------------------------------------------------------------ main
 
 // --serve listens on the LAN (a phone in the same Wi-Fi); --host 127.0.0.1 keeps it on this Mac (Safari here, adb reverse).
@@ -463,7 +519,17 @@ if (!flag("no-build")) {
 const server = await startServer(host, port, outDir);
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-if (flag("serve")) {
+if (arg("suite", "") === "safari") {
+  try {
+    const r = await safariSuite(origin, Number(arg("hops", "24")));
+    mkdirSync(outDir, { recursive: true });
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    writeFileSync(join(outDir, `safari-${stamp}.json`), JSON.stringify({ meta: { at: new Date().toISOString(), cpu: os.cpus()[0]?.model, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) }, runs: r }, null, 2));
+    console.log(`results → ${outDir}`);
+  } finally {
+    server.close();
+  }
+} else if (flag("serve")) {
   const lan = host === "0.0.0.0" ? Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => i.address) : [];
   for (const ip of lan.length ? lan : ["127.0.0.1"]) {
     console.log(`tile bench:    http://${ip}:${server.address().port}/bench/tile-gen-phone.html`);

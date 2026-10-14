@@ -288,14 +288,20 @@ function mem(m) {
 /** Runs sent from a real browser (POST /results of --serve: phones, Safari): one block per file. */
 function devices() {
   if (!existsSync(dir)) return;
-  const files = readdirSync(dir).filter((n) => n.startsWith("device-") && n.endsWith(".json")).sort();
-  if (!files.length) return;
-  console.log(`\n### Device runs (${files.length} files)\n`);
+  // Loose device-*.json files and the runs collected in the newest safari-*.json (--suite safari).
+  const list = readdirSync(dir)
+    .filter((n) => n.startsWith("device-") && n.endsWith(".json"))
+    .sort()
+    .map((f) => ({ f, d: JSON.parse(readFileSync(join(dir, f), "utf8")) }));
+  const saf = newest("safari-");
+  for (const r of saf?.data.runs ?? []) list.push({ f: r.file, d: r });
+  list.sort((a, b) => String(a.d.receivedAt ?? a.f).localeCompare(String(b.d.receivedAt ?? b.f)));
+  if (!list.length) return;
+  console.log(`\n### Device runs (${list.length}${saf ? `; ${saf.file}` : ""})\n`);
   console.log(row(["file", "browser", "origin / in iframe", "what", "result"]));
   console.log(sep(5));
   const f3 = (x) => (x ? `${ms(x.p50)} / ${ms(x.p95)} / ${ms(x.max)}` : "—");
-  for (const f of files) {
-    const d = JSON.parse(readFileSync(join(dir, f), "utf8"));
+  for (const { f, d } of list) {
     const b = d.body ?? {};
     const ua = String(d.userAgent ?? "").match(/(Version\/[\d.]+ (Mobile\/\S+ )?Safari|Chrome\/[\d.]+|Firefox\/[\d.]+)/)?.[0] ?? String(d.userAgent ?? "").slice(0, 40);
     const env = b.env ?? {};
