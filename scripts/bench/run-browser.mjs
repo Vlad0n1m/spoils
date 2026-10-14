@@ -15,6 +15,7 @@
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
 //   node scripts/bench/run-browser.mjs --suite tile --rates 1 --rounds 2 --ecores   # page AND worker on the E-cores
 //   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8),
+//            --log-requests (one line per request: which pages a phone or Safari really loaded),
 //            --repeat R (hop/order: every configuration in R fresh pages; report.mjs pools the hops and
 //            prints the spread between pages), --rows main (hop: only the switch/restart rows per rate)
 //
@@ -119,11 +120,15 @@ function saveResults(req, res, outDir) {
   });
 }
 
+/** --log-requests: one line per request (which pages a device or Safari actually loaded). */
+const LOG_REQUESTS = flag("log-requests");
+
 function startServer(host, port, outDir) {
   const benchDir = here;
   const publicDir = resolve(root, "apps/web/public");
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
+    if (LOG_REQUESTS) console.log(`${new Date().toISOString().slice(11, 19)} ${req.method} ${url.pathname} ${String(req.headers["user-agent"] ?? "").slice(-40)}`);
     if (url.pathname === "/mock/delay") {
       const ms = Math.min(10_000, Math.max(0, Number(url.searchParams.get("ms")) || 0));
       setTimeout(() => {

@@ -120,5 +120,8 @@
   - *Находки для WP-9 и WP-7* — в их разделах плана: `BigPool.clear()`, корни выпечки, join на `TRANSIT` и слои по шагам,
     `MapWorker` URL → Blob → основной поток, спрайты с `crossOrigin = "anonymous"`, общий scratch графа регионов.
   - *Решения по умолчанию* — план §5 HB-1…HB-7. Это метки, а не номера: номера 117+ заняли параллельные ветки.
-  - **Ещё должны:** замеры на Seeker, среднем Android в TWA и iPhone в iframe iDos. Снять их можно без деплоя, по
-    `HEX_BENCH.md` §7.2: `run-browser.mjs --serve` с «Send to bench server», `adb reverse`, отладочная webshell-сборка.
+  - **Ещё должны:** замеры на Seeker, среднем Android в TWA и iPhone в iframe iDos (первым — генерация в воркере и
+    первый кадр хопа). Снять их можно без деплоя, по `HEX_BENCH.md` §7.2: `run-browser.mjs --serve` с «Send to bench
+    server» или `?auto=…&send=1`, `adb reverse`, отладочная webshell-сборка. WebGL в iOS не проверен вовсе; прогон в
+    Safari этого Mac готов (`--suite safari`), но не снят. И 10 секунд в DevTools: атрибут `sandbox` у iframe игры на
+    idosgames.com.
