@@ -21,6 +21,8 @@
 --   season_point_marks      hold / release of point rows (GS §8.7): the latest mark of a row wins.
 --   season_points           + tier, leg_no, zero_reason (GS §2.12), voids_id + rule (compensating rows, points
 --                           ≤ 0), orig_user_id (account merges re-point user_id for display only, GS §5.7),
+--                           lock_user_id (a merge after the season's roster lock keeps the account the T−21
+--                           roster names — the row's holder key, GS §5.7, M-8),
 --                           victim_guild_id (P-7 pair limit, P-12); guild_id nullable (personal-only rows:
 --                           no_guild, guild_changed, level, staff); sources + donate, trophy; the sign CHECK
 --                           of compensations. The journal is append-only: a trigger refuses DELETE and every
@@ -163,6 +165,7 @@ alter table season_points add column if not exists zero_reason text;
 alter table season_points add column if not exists voids_id bigint;
 alter table season_points add column if not exists rule text;
 alter table season_points add column if not exists orig_user_id uuid;
+alter table season_points add column if not exists lock_user_id uuid;
 alter table season_points add column if not exists victim_guild_id uuid;
 alter table season_points alter column guild_id drop not null;
 do $$
@@ -190,6 +193,17 @@ alter table season_guild_weeks add column if not exists digest text;
 
 insert into economy_params (key, value) values ('season_points_paused', '0'::jsonb) on conflict (key) do nothing;
 
+-- GS §0.3: a rule change applies from the next week. The v1 week close (P-11 for linked accounts, P-12 PvP cuts)
+-- runs on the s0 weeks from the one after this migration; the earlier weeks, journaled by the WP-1 engine, close as
+-- they stand (the cache and the digest, no compensating rows; lib/season/week-close.ts engineFromWeek). One public
+-- changelog line, written once.
+insert into season_rules_changelog (season_id, version, effective_week, param, old_value, new_value, reason)
+select s.id, s.rules_version, greatest(1, floor(extract(epoch from (now() - s.starts_at)) / 604800)::int + 2), 'engine',
+  '"v0"'::jsonb, '"v1"'::jsonb,
+  'Season points engine v1: the weekly cuts for linked accounts (P-11) and PvP (P-12) apply from this week (GS §0.3)'
+from seasons s
+where s.id = 's0' and not exists (select 1 from season_rules_changelog c where c.season_id = 's0' and c.param = 'engine');
+
 -- P-11 counters of the rows already journaled (the preseason s0): one row per account and week, never overwritten
 -- (a re-run adds only pairs that have none; the web seeds a missing pair from the journal the same way).
 insert into season_user_weeks (season_id, user_id, week, counted, raw)
@@ -199,6 +213,12 @@ on conflict do nothing;
 
 -- GS §8.7: season_points is append-only. A merge (lib/account/merge.ts) re-points user_id to the primary
 -- account for display; the original account stays in orig_user_id (filled here when the merge does not).
+-- GS §5.7, M-8: the board matches a row to the score holders by coalesce(lock_user_id, user_id). Before the row
+-- season's roster lock the holders are current accounts (a merge moves the membership and its history to the
+-- primary), so a re-point keeps lock_user_id null; from the lock on the holders are the T−21 roster, so the first
+-- re-point after it stores the account the roster knows — the frozen score never moves with a merge. The lock is
+-- seasons.roster_lock_at, else ends_at − SEASON_RULES.ROSTER_LOCK_DAYS (21, checked by season-v1.test.ts); none in
+-- the preseason.
 create or replace function season_points_append_only() returns trigger language plpgsql as $f$
 begin
   if tg_op = 'DELETE' then
@@ -206,13 +226,20 @@ begin
   end if;
   if new.user_id is distinct from old.user_id then
     new.orig_user_id := coalesce(old.orig_user_id, old.user_id);
+    if exists (select 1 from seasons s where s.id = old.season_id and s.status <> 'preseason'
+        and coalesce(s.roster_lock_at, s.ends_at - interval '21 days') <= now()) then
+      new.lock_user_id := coalesce(old.lock_user_id, old.user_id);
+    else
+      new.lock_user_id := old.lock_user_id;
+    end if;
   end if;
   if (new.id, new.season_id, new.guild_id, new.source, new.ref_id, new.raw_points, new.points, new.week, new.at,
       new.tier, new.leg_no, new.zero_reason, new.voids_id, new.rule, new.victim_guild_id)
      is distinct from
      (old.id, old.season_id, old.guild_id, old.source, old.ref_id, old.raw_points, old.points, old.week, old.at,
       old.tier, old.leg_no, old.zero_reason, old.voids_id, old.rule, old.victim_guild_id)
-     or new.orig_user_id is distinct from coalesce(old.orig_user_id, case when new.user_id is distinct from old.user_id then old.user_id end) then
+     or new.orig_user_id is distinct from coalesce(old.orig_user_id, case when new.user_id is distinct from old.user_id then old.user_id end)
+     or (new.user_id is not distinct from old.user_id and new.lock_user_id is distinct from old.lock_user_id) then
     raise exception 'season_points is append-only (GS §8.7): only an account merge may re-point user_id';
   end if;
   return new;

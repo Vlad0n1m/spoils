@@ -2068,6 +2068,8 @@ export const seasonPoints = pgTable(
     rule: text("rule"),
     /** The account that earned the row when a merge re-pointed user_id (GS §5.7). */
     origUserId: uuid("orig_user_id"),
+    /** The account the T−21 roster names, kept when a merge re-points the row after the roster lock (GS §5.7, M-8). */
+    lockUserId: uuid("lock_user_id"),
     /** pvp: the victim's session guild (P-7 pair limit, P-12). */
     victimGuildId: uuid("victim_guild_id"),
   },

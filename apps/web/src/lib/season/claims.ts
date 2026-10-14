@@ -27,7 +27,7 @@ import type { Db, Tx } from "../inventory/db";
 import { seasonSanctionKinds } from "../integrity/sanctions";
 import { confirmedCrowds } from "../integrity/crowds";
 import { weekNoOfDate, type SeasonInfo } from "./config";
-import { guildCalcs, type GuildCalc } from "./board";
+import { HOLDER_KEY, guildCalcs, type GuildCalc } from "./board";
 import { holdersAt, tenureDays, type HolderView } from "./holders";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
@@ -60,7 +60,11 @@ async function passTimes(q: Q, season: SeasonInfo, users: readonly string[]): Pr
   return out;
 }
 
-/** P_u (GS §7.3, Z-1) of each (account, guild) pair: its counted, unheld rows in the guild after pass_at, × W / S. */
+/**
+ * P_u (GS §7.3, Z-1) of each (account, guild) pair: its counted, unheld rows in the guild after pass_at, × W / S. A row
+ * belongs to the account the score holders know it by (board.ts HOLDER_KEY: a merge after the roster lock does not
+ * move it).
+ */
 async function contributions(
   q: Q,
   season: SeasonInfo,
@@ -74,10 +78,10 @@ async function contributions(
   const gs = [...new Set(pairs.map((c) => c.guildId))];
   const rows = await q.execute<{ user_id: string; guild_id: string; at: Date | string; points: number; week: string; voids_at: Date | string | null }>(sql`
     with held as (select distinct on (point_id) point_id, kind from season_point_marks order by point_id, at desc, id desc)
-    select p.user_id::text as user_id, p.guild_id::text as guild_id, p.at, p.points, to_char(p.week, 'YYYY-MM-DD') as week,
+    select ${HOLDER_KEY}::text as user_id, p.guild_id::text as guild_id, p.at, p.points, to_char(p.week, 'YYYY-MM-DD') as week,
       (select o.at from season_points o where o.id = p.voids_id) as voids_at
     from season_points p left join held on held.point_id = p.id
-    where p.season_id = ${season.pointsId} and p.user_id = any(${uuidArray(users)}::uuid[])
+    where p.season_id = ${season.pointsId} and ${HOLDER_KEY} = any(${uuidArray(users)}::uuid[])
       and p.guild_id = any(${uuidArray(gs)}::uuid[]) and coalesce(held.kind, 'release') <> 'hold' and p.points <> 0`);
   const rowsOf = new Map<string, ContributionRow[]>();
   for (const x of rows.rows) {

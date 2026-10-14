@@ -17,9 +17,10 @@ import { countAndSample, type CheckDef } from "./check";
  * - season_scored_items: every item with scored_at (GS P-2) is in exactly one extract row — the row of the entry
  *   that created it (its first item_events ref, else found_entry_id), not voided away as a duplicate. Sample `id`.
  * - season_roster_score: after T−21 the guild score counts by season_rosters only — the cache of a guild week
- *   closed (written) after the season's roster lock equals Σ the rows of that guild week by its roster members, as
- *   the journal stood when the cache was written (rows and marks up to updated_at: a later void or hold never
- *   trips it). Sample `season:guild:week`.
+ *   closed (written) after the season's roster lock equals Σ the rows of that guild week by its roster members (the
+ *   row's holder key coalesce(lock_user_id, user_id): a merge after the lock keeps the roster's account), as the
+ *   journal stood when the cache was written (rows and marks up to updated_at: a later void or hold never trips it).
+ *   Sample `season:guild:week`.
  */
 export const seasonUserWeeksCheck: CheckDef = {
   key: "season_user_weeks",
@@ -122,7 +123,7 @@ export const seasonRosterScoreCheck: CheckDef = {
         select w.season_id, w.guild_id, w.week, coalesce(sum(p.points), 0)::bigint as s
         from w
         left join season_points p on p.season_id = w.season_id and p.guild_id = w.guild_id and p.week = w.week and p.at <= w.updated_at
-          and exists (select 1 from season_rosters r where r.season_id = p.season_id and r.guild_id = p.guild_id and r.user_id = p.user_id)
+          and exists (select 1 from season_rosters r where r.season_id = p.season_id and r.guild_id = p.guild_id and r.user_id = coalesce(p.lock_user_id, p.user_id))
           and coalesce((select m.kind from season_point_marks m where m.point_id = p.id and m.at <= w.updated_at
             order by m.at desc, m.id desc limit 1), 'release') <> 'hold'
         group by 1, 2, 3

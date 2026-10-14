@@ -50,6 +50,8 @@ export interface VoidTarget {
   guildId: string | null;
   userId: string;
   origUserId: string | null;
+  /** The roster's account of a row a merge re-pointed after the roster lock (board.ts HOLDER_KEY); the void keeps it. */
+  lockUserId: string | null;
   source: PointSource;
   points: number;
   week: string;
@@ -61,10 +63,11 @@ export interface VoidTarget {
 /** Rows to void or mark: what is left of each (points + already voided). */
 export async function voidTargets(q: Q, where: SQL): Promise<VoidTarget[]> {
   const r = await q.execute<{
-    id: number; season_id: string; guild_id: string | null; user_id: string; orig_user_id: string | null; source: PointSource;
-    points: number; week: string; at: Date | string; voided: number;
+    id: number; season_id: string; guild_id: string | null; user_id: string; orig_user_id: string | null; lock_user_id: string | null;
+    source: PointSource; points: number; week: string; at: Date | string; voided: number;
   }>(sql`
-    select p.id, p.season_id, p.guild_id::text as guild_id, p.user_id::text as user_id, p.orig_user_id::text as orig_user_id, p.source,
+    select p.id, p.season_id, p.guild_id::text as guild_id, p.user_id::text as user_id, p.orig_user_id::text as orig_user_id,
+      p.lock_user_id::text as lock_user_id, p.source,
       p.points, to_char(p.week, 'YYYY-MM-DD') as week, p.at,
       coalesce((select sum(c.points) from season_points c where c.voids_id = p.id), 0)::int as voided
     from season_points p where p.voids_id is null and (${where}) order by p.at, p.id`);
@@ -74,6 +77,7 @@ export async function voidTargets(q: Q, where: SQL): Promise<VoidTarget[]> {
     guildId: x.guild_id,
     userId: x.user_id,
     origUserId: x.orig_user_id,
+    lockUserId: x.lock_user_id,
     source: x.source,
     points: Number(x.points),
     week: x.week,
@@ -99,9 +103,9 @@ export async function writeCompensation(
   // The account's week row first (seeded from the journal when missing — before this row is added to it).
   await ensureUserWeek(tx, t.seasonId, t.origUserId ?? t.userId, t.week);
   const ins = await tx.execute<{ id: number }>(sql`
-    insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at, zero_reason, voids_id, rule, orig_user_id)
+    insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at, zero_reason, voids_id, rule, orig_user_id, lock_user_id)
     values (${t.seasonId}, ${t.guildId}::uuid, ${t.userId}::uuid, ${t.source}, ${`void:${i.key}:${t.id}`}, 0, ${-take}, ${t.week}::date, ${i.now},
-      ${i.reason ?? null}, ${t.id}, ${i.rule}, ${t.origUserId}::uuid)
+      ${i.reason ?? null}, ${t.id}, ${i.rule}, ${t.origUserId}::uuid, ${t.lockUserId}::uuid)
     on conflict (source, ref_id) do nothing returning id`);
   if (ins.rows.length === 0) return 0;
   t.voided -= take;

@@ -111,6 +111,14 @@ function pairs(h: HolderView, only: ReadonlySet<string> | null = null): { g: str
 const HELD = sql`(select distinct on (point_id) point_id, kind from season_point_marks order by point_id, at desc, id desc)`;
 
 /**
+ * The account a journal row (alias `p`) is matched to the score holders by (GS §5.7, M-8): its user_id, or — when an
+ * account merge re-pointed it after the season's roster lock — the account the T−21 roster names (lock_user_id,
+ * kept by the journal's trigger, migration 037). A merge never moves a frozen score: before the lock the holders
+ * follow the merge (membership and history move to the primary), from the lock on the roster does not.
+ */
+export const HOLDER_KEY = sql`coalesce(p.lock_user_id, p.user_id)`;
+
+/**
  * Every guild's weeks from the journal (module doc). `only` narrows to some guilds. Rows of non-holders with
  * guild_id = g are not counted: written before the roster lock — `left` (M-4: «Points of members who left are not
  * counted», only leaves before the lock), from the lock on — `joined_after_lock` (a member who is not in the T−21
@@ -137,7 +145,7 @@ export async function guildCalcs(q: Q, season: SeasonInfo, holders: HolderView, 
       coalesce(sum(p.raw_points), 0)::bigint as raw,
       max(p.at) filter (where p.points <> 0) as last_at
     from season_points p
-    left join h on h.guild_id = p.guild_id and h.user_id = p.user_id
+    left join h on h.guild_id = p.guild_id and h.user_id = ${HOLDER_KEY}
     left join held on held.point_id = p.id
     where p.season_id = ${season.pointsId} and p.guild_id is not null ${one}
     group by 1, 2, 3, 4, 5, 6, 7, 8, 9`);
@@ -196,7 +204,7 @@ export async function reachedAtOf(q: Q, season: SeasonInfo, holders: HolderView,
     with held as ${HELD}
     select to_char(p.week, 'YYYY-MM-DD') as week, p.points, p.at from season_points p
     left join held on held.point_id = p.id
-    where p.season_id = ${season.pointsId} and p.guild_id = ${guildId}::uuid and p.user_id = any(${uuidArray(users)}::uuid[])
+    where p.season_id = ${season.pointsId} and p.guild_id = ${guildId}::uuid and ${HOLDER_KEY} = any(${uuidArray(users)}::uuid[])
       and coalesce(held.kind, 'release') <> 'hold' and p.points <> 0
     order by p.at, p.id`);
   const s = new Map<string, number>();
@@ -555,11 +563,11 @@ export async function guildSeasonStanding(
       select user_id from guild_members where guild_id = ${g}::uuid
       union select unnest(${uuidArray(holderIds)}::uuid[])
     ), held as ${HELD}, mine as (
-      select p.user_id, to_char(p.week, 'YYYY-MM-DD') as week, sum(p.points)::bigint as c from season_points p
+      select ${HOLDER_KEY} as user_id, to_char(p.week, 'YYYY-MM-DD') as week, sum(p.points)::bigint as c from season_points p
       left join held on held.point_id = p.id
       where p.season_id = ${season.pointsId} and p.guild_id = ${g}::uuid and coalesce(held.kind, 'release') <> 'hold'
-        and p.user_id = any(${uuidArray(holderIds)}::uuid[])
-      group by p.user_id, p.week
+        and ${HOLDER_KEY} = any(${uuidArray(holderIds)}::uuid[])
+      group by 1, 2
     )
     select u.id::text as user_id, u.nickname, mine.week, mine.c, ${verifiedSql(sql`u.id`, season.id)} as verified,
       exists (select 1 from guild_members gm where gm.user_id = u.id and gm.guild_id = ${g}::uuid) as member
