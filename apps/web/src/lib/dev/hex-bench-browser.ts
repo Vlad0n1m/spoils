@@ -13,6 +13,7 @@ import {
   layoutMapIds,
   roundSummary,
   summarize,
+  tileCallsInThisRealm,
   timeTile,
   type GenValidate,
   type Summary,
@@ -307,8 +308,14 @@ export async function runWorker(opts: { makeWorker: MakeWorker; mapIds: string[]
 }
 
 export interface ColdRun {
-  /** First tile of the page on the main thread (cold JIT), generate + hash + finish. */
+  /**
+   * First tile of the page on the main thread (cold JIT), generate + hash + finish — cold only when
+   * `mainWarmCalls` is 0. On the dev page a second "Tiles" press, or hops / crowd frames first (they run
+   * finishTile here), warm it: then it is not a cold number.
+   */
   mainFirstMs: number;
+  /** genTile + finishTile calls this page's main thread made before the cold sample (0 = really cold). */
+  mainWarmCalls: number;
   mainFirstMapId: string;
   /** new Worker → first MapData usable on the main thread: script load + parse + cold JIT + clone. */
   workerFirstMs: number;
@@ -317,6 +324,7 @@ export interface ColdRun {
 }
 
 export async function coldRun(makeWorker: MakeWorker, mainMapId: string, workerMapId: string, validate: GenValidate): Promise<ColdRun> {
+  const mainWarmCalls = tileCallsInThisRealm();
   const t0 = performance.now();
   timeTile(mainMapId, validate);
   const mainFirstMs = performance.now() - t0;
@@ -328,6 +336,7 @@ export async function coldRun(makeWorker: MakeWorker, mainMapId: string, workerM
     finishTile(rep.map!);
     return {
       mainFirstMs: Math.round(mainFirstMs * 10) / 10,
+      mainWarmCalls,
       mainFirstMapId: mainMapId,
       workerFirstMs: Math.round((performance.now() - w0) * 10) / 10,
       workerFirstGenMs: Math.round(rep.sample!.totalMs * 10) / 10,
@@ -455,14 +464,20 @@ export function corsImages(): void {
 async function probeOne(make: () => Worker, mapId: string): Promise<string> {
   const t0 = performance.now();
   let gw: GenWorker | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     gw = new GenWorker(make());
-    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 20_000));
+    // Cleared below: a timeout left running rejected 20 s later with nobody listening (an unhandled
+    // rejection in the page's error log, which the runners record).
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("timeout")), 20_000);
+    });
     await Promise.race([gw.gen(mapId, "none"), timeout]);
     return `ok ${Math.round(performance.now() - t0)}`;
   } catch (err) {
     return `error: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`.slice(0, 200);
   } finally {
+    clearTimeout(timer);
     gw?.close();
   }
 }

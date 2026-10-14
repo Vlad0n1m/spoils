@@ -136,6 +136,7 @@ function HexBench() {
               <td className="py-1">cold: first tile / new worker</td>
               <td colSpan={3}>
                 {tile.cold.mainFirstMs} / {tile.cold.workerFirstMs}
+                {tile.cold.mainWarmCalls > 0 ? ` (main thread warm: ${tile.cold.mainWarmCalls} tile calls before; reload for a cold number)` : ""}
               </td>
             </tr>
             {tile.main.map((m) => (

@@ -62,10 +62,19 @@ function expectedHash(mapId: string): string | null {
   return meta?.tiles.find((t) => t.mapId === mapId)?.hash ?? null;
 }
 
+/** genTile + finishTile calls in this JS realm (a page's main thread and each worker count apart). */
+let realmTileCalls = 0;
+
+/** How much tile work this realm has done: 0 before its first genTile / finishTile (a cold JIT). */
+export function tileCallsInThisRealm(): number {
+  return realmTileCalls;
+}
+
 /** Generate and hash one tile (the worker's part). */
 export function genTile(mapId: string, validate: GenValidate, now: () => number = () => performance.now()): { map: MapData; sample: TileGenSample } {
   const def = tileDefOfMapId(mapId);
   if (!def) throw new Error(`unknown hex tile ${mapId}`);
+  realmTileCalls++;
   const t0 = now();
   const { map } = generateTile(def, { validate });
   const t1 = now();
@@ -88,6 +97,7 @@ export function genTile(mapId: string, validate: GenValidate, now: () => number 
 
 /** The main-thread part once a MapData is there (after a structured clone it has no cached indexes). */
 export function finishTile(map: MapData, now: () => number = () => performance.now()): number {
+  realmTileCalls++;
   const t0 = now();
   installLockOverlay(map);
   getCollisionIndex(map);

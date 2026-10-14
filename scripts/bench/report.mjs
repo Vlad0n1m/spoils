@@ -72,7 +72,9 @@ function tile(t) {
     const mn = r.main.find((m) => m.validate === "none");
     const wb = r.worker.find((w) => w.validate === "basic");
     const f = (s) => (s ? `${ms(s.p50)} / ${ms(s.p95)} / ${ms(s.max)}` : "—");
-    console.log(row([`${r.rate}×`, ms(r.cold.mainFirstMs), ms(r.cold.workerFirstMs), f(mb?.total), f(mn?.total), f(wb?.roundTrip), wb ? String(wb.clone.p95) : "—", wb ? ms(wb.maxFrameGapMs) : "—", `${r.load1}→${r.loadAfter}`]));
+    // mainWarmCalls > 0: the page had generated tiles before, so that "cold" number is warm (older files lack the field).
+    const coldMain = `${ms(r.cold.mainFirstMs)}${r.cold.mainWarmCalls > 0 ? " (warm)" : ""}`;
+    console.log(row([`${r.rate}×`, coldMain, ms(r.cold.workerFirstMs), f(mb?.total), f(mn?.total), f(wb?.roundTrip), wb ? String(wb.clone.p95) : "—", wb ? ms(wb.maxFrameGapMs) : "—", `${r.load1}→${r.loadAfter}`]));
   }
   console.log(`\nBy tier, main thread, basic (p50 / max):\n`);
   console.log(row(["CPU", "T1", "T2", "T3", "T4"]));
@@ -349,7 +351,7 @@ function devices() {
     if (d.kind === "tile") {
       const g = (a, v) => a?.find((x) => x.validate === v);
       const parts = ["none", "basic"].map((v) => `main ${v} ${f3(g(b.main, v)?.total)}; worker ${v} gen ${f3(g(b.worker, v)?.workerGen)}`);
-      console.log(row([f.slice(0, 40), ua, where, `tile (${b.tiles}×${b.rounds}, worker ${b.workerKind ?? "?"})`, `cold main ${ms(b.cold?.mainFirstMs)} / worker ${ms(b.cold?.workerFirstMs)}; ${parts.join("; ")}`]));
+      console.log(row([f.slice(0, 40), ua, where, `tile (${b.tiles}×${b.rounds}, worker ${b.workerKind ?? "?"})`, `cold main ${ms(b.cold?.mainFirstMs)}${b.cold?.mainWarmCalls > 0 ? " (warm: not a cold number)" : ""} / worker ${ms(b.cold?.workerFirstMs)}; ${parts.join("; ")}`]));
     } else if (d.kind === "probe") {
       console.log(row([f.slice(0, 40), ua, where, "probe", `storage ${b.storage}; URL worker ${b.url}; Blob worker ${b.blob}; sprite plain ${b.sprites?.plain}; CORS ${b.sprites?.cors}`]));
     } else if (d.kind === "hop") {

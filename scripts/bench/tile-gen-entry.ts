@@ -35,6 +35,12 @@ declare global {
 }
 
 const $ = (id: string) => document.getElementById(id)!;
+/**
+ * What the JSON on the page is: "Send" files it under this kind. A probe after a run (or a run after a probe)
+ * replaces the JSON, and report.mjs reads a "tile" file as a tile bench: a probe sent as "tile" printed as an
+ * empty tile row.
+ */
+let shownKind: "tile" | "probe" = "tile";
 
 function cells(s: Summary): string {
   return `<td>${s.p50}</td><td>${s.p95}</td><td>${s.max}</td>`;
@@ -43,7 +49,8 @@ function cells(s: Summary): string {
 function render(r: TileGenBenchResult) {
   const rows: string[] = [];
   rows.push(`<tr><th colspan="4">Cold (first tile of the page / of a new worker)</th></tr>`);
-  rows.push(`<tr><td>main thread, first tile</td><td colspan="3">${r.cold.mainFirstMs} ms</td></tr>`);
+  const warm = r.cold.mainWarmCalls > 0 ? ` (warm: ${r.cold.mainWarmCalls} tile calls before; reload for a cold number)` : "";
+  rows.push(`<tr><td>main thread, first tile</td><td colspan="3">${r.cold.mainFirstMs} ms${warm}</td></tr>`);
   rows.push(`<tr><td>new worker → map ready</td><td colspan="3">${r.cold.workerFirstMs} ms (gen ${r.cold.workerFirstGenMs})</td></tr>`);
   rows.push(`<tr><th>Warm</th><th>p50</th><th>p95</th><th>max</th></tr>`);
   for (const m of r.main) rows.push(`<tr><td>main · ${m.validate} · total</td>${cells(m.total)}</tr>`);
@@ -54,6 +61,12 @@ function render(r: TileGenBenchResult) {
   }
   $("table").innerHTML = rows.join("");
   $("json").textContent = JSON.stringify(r, null, 2);
+  shownKind = "tile";
+}
+
+function showProbe(p: WorkerProbe) {
+  $("json").textContent = JSON.stringify(p, null, 2);
+  shownKind = "probe";
 }
 
 async function run(opts: Partial<Omit<TileGenBenchOpts, "makeWorker">> = {}): Promise<TileGenBenchResult> {
@@ -82,7 +95,7 @@ $("run-quick").addEventListener("click", () => void run({ tiles: 9, modes: ["bas
 $("probe").addEventListener("click", () => {
   $("status").textContent = "Probing…";
   void probeWorkers(workerUrl, spriteUrl).then((p) => {
-    $("json").textContent = JSON.stringify(p, null, 2);
+    showProbe(p);
     $("status").textContent = `Probe: URL worker ${p.url} · Blob worker ${p.blob} · sprite into WebGL ${p.sprites.plain} (CORS: ${p.sprites.cors})`;
   });
 });
@@ -94,7 +107,7 @@ $("send").addEventListener("click", () => {
     return;
   }
   $("status").textContent = "Sending…";
-  void sendResults(benchOrigin, "tile", json)
+  void sendResults(benchOrigin, shownKind, json)
     .then((f) => ($("status").textContent = `Saved on the bench server: ${f}`))
     .catch((e) => ($("status").textContent = `Send failed (${e instanceof Error ? e.message : String(e)}): use Copy JSON`));
 });
@@ -119,7 +132,7 @@ function goNext(next: string | null): void {
       auto === "probe" ? probeWorkers(workerUrl, spriteUrl) : auto === "quick" ? run({ tiles: 9, modes: ["basic"] }) : run();
     void job
       .then((r) => {
-        if (auto === "probe") $("json").textContent = JSON.stringify(r, null, 2);
+        if (auto === "probe") showProbe(r as WorkerProbe);
         if (q.get("send") !== "1") return;
         return sendResults(benchOrigin, auto === "probe" ? "probe" : "tile", JSON.stringify(r)).then((f) => ($("status").textContent = `Saved on the bench server: ${f}`));
       })

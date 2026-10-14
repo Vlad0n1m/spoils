@@ -22,8 +22,9 @@ export async function copyText(text: string): Promise<CopyResult> {
   } catch {
     // Permission denied or no focus: try the selection below.
   }
+  let ta: HTMLTextAreaElement | null = null;
   try {
-    const ta = document.createElement("textarea");
+    ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
     ta.style.position = "fixed";
@@ -34,11 +35,12 @@ export async function copyText(text: string): Promise<CopyResult> {
     ta.focus();
     ta.select();
     ta.setSelectionRange(0, text.length);
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok ? "execCommand" : "failed";
+    return document.execCommand("copy") ? "execCommand" : "failed";
   } catch {
     return "failed";
+  } finally {
+    // Also when select or execCommand throws: an invisible textarea left in the corner would take taps.
+    ta?.remove();
   }
 }
 

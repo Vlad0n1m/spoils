@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gateNeighbours, hexLayout, mapHash, worldMetaFile } from "@extract/shared";
-import { HOP_WALK, approxMapBytes, genTile, hopPath, layoutMapIds, percentile, roundSummary, summarize, timeTile } from "./hex-bench";
+import { HOP_WALK, approxMapBytes, finishTile, genTile, hopPath, layoutMapIds, percentile, roundSummary, summarize, tileCallsInThisRealm, timeTile } from "./hex-bench";
 import { slope } from "./hop-proto";
 
 test("percentile is nearest-rank and summarize reports n, mean, p50, p95, min, max", () => {
@@ -71,4 +71,16 @@ test("the crowd slope is the least-squares cost of one more character", () => {
   assert.ok(Math.abs(slope([0, 4, 8], [2, 2.5, 2.9]) - 0.1125) < 1e-9);
   assert.ok(Number.isNaN(slope([4], [1])));
   assert.ok(Number.isNaN(slope([3, 3], [1, 2])));
+});
+
+test("tile work of this realm is counted: a cold sample taken after it is labelled warm (ColdRun.mainWarmCalls)", () => {
+  const n0 = tileCallsInThisRealm();
+  const { map } = genTile("hex/s1a/1/0", "none");
+  assert.equal(tileCallsInThisRealm(), n0 + 1);
+  finishTile(map);
+  assert.equal(tileCallsInThisRealm(), n0 + 2);
+  timeTile("hex/s1a/1/0", "none");
+  assert.equal(tileCallsInThisRealm(), n0 + 4);
+  assert.throws(() => genTile("hex/s1a/9/9", "none"));
+  assert.equal(tileCallsInThisRealm(), n0 + 4, "an unknown tile does no work");
 });

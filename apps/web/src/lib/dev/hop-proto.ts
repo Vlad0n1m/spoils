@@ -42,22 +42,13 @@ import { Minimap } from "../../game/minimap";
 import { WorldView } from "../../game/world";
 import { finishTile, hopPath, roundSummary, summarize, type GenValidate, type Summary, type WorkerGenReply, type WorkerGenRequest } from "./hex-bench";
 import { watchFrames } from "./hex-bench-browser";
+import { MockNet, type HopNet } from "./hop-net";
 
 export { hopPath };
+export type { HopNet };
 
 export type HopMode = "switch" | "switch-nopool" | "restart" | "restart-leak";
 export type HopOrder = "seq" | "par" | "par-yield";
-
-export interface HopNet {
-  /** Client ↔ server round trip. */
-  rttMs: number;
-  /** A → W hop/commit transaction (server side). */
-  commitMs: number;
-  /** B.onAuth → W hop/arrive (server side). */
-  arriveMs: number;
-  /** JOIN + full state of B (SCALING.md: handshake 2.2 KB + state 2.9 KB on the Steppe). */
-  stateBytes: number;
-}
 
 export interface HopSample {
   i: number;
@@ -120,38 +111,6 @@ function heapMb(forceGc: boolean): number | null {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-/** The stand-in network of run-browser.mjs; without a base (the dev page) every step is instant. */
-class MockNet {
-  constructor(readonly base: string | null, readonly net: HopNet) {}
-
-  delay(ms: number): Promise<void> {
-    if (this.base === null) return Promise.resolve();
-    return fetch(`${this.base}/mock/delay?ms=${Math.round(ms)}&r=${Math.random()}`, { cache: "no-store" }).then(() => undefined);
-  }
-
-  /** TRANSIT: A's commit at W, then the message travels to the client. */
-  transit(): Promise<void> {
-    return this.delay(this.net.commitMs + this.net.rttMs / 2);
-  }
-
-  /** joinById on B: matchmake (onAuth → arrive), a new TLS WebSocket, JOIN + state. */
-  async join(): Promise<number> {
-    if (this.base === null) return 0;
-    await this.delay(this.net.rttMs + this.net.arriveMs);
-    const ws = new WebSocket(`${this.base.replace(/^http/, "ws")}/mock/ws?delay=${Math.round(3 * this.net.rttMs)}&bytes=${this.net.stateBytes}`);
-    const bytes = await new Promise<number>((resolve, reject) => {
-      ws.onmessage = (e) => {
-        const s = String(e.data);
-        JSON.parse(s);
-        resolve(s.length);
-      };
-      ws.onerror = () => reject(new Error("mock ws failed"));
-    });
-    ws.close();
-    return bytes;
-  }
 }
 
 export interface HopProtoOpts {
@@ -372,6 +331,9 @@ export class HopProto {
     let joinDone = 0;
     const startJoin = () => this.netw.join().then(() => (joinDone = performance.now()));
     const joinP = order === "seq" ? null : startJoin();
+    // The local switch below may throw (switch-nopool is that probe): its join must not end as an unhandled
+    // rejection; awaited below, it still fails the hop.
+    joinP?.catch(() => undefined);
 
     // 3. Local switch.
     const l0 = performance.now();
