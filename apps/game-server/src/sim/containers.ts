@@ -898,7 +898,8 @@ function takeSlot(m: Match, rt: PlayerRuntime, t: SearchTarget, key: string, qty
     touched = to === active;
     if (!(old.flags & ITEM_FLAG.FREE)) {
       const r = placeItem(rt, old, old.qty);
-      if (r.placed < old.qty) {
+      // A displaced guild ration that finds no room vanishes: it never goes on the ground (GS §4.4).
+      if (r.placed < old.qty && !(old.flags & ITEM_FLAG.RATION)) {
         const at = dropSpot(m, rt.pub.x, rt.pub.y, Math.floor(m.rng() * 12));
         spawnGroundItem(m, { ...old, qty: old.qty - r.placed }, at.x, at.y, rt);
       }

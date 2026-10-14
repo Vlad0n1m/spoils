@@ -275,7 +275,7 @@ describe("sanctions and appeals (GS §8.4)", () => {
 });
 
 describe("payout address (Z-6, §8.8)", () => {
-  const season = (endsAt: number): SeasonInfo => ({ id: "s1", pointsId: "s1", name: "S1", endsAt, preseason: false });
+  const season = (endsAt: number): SeasonInfo => ({ id: "s1", pointsId: "s1", name: "S1", endsAt, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null });
   test("needs the linked wallet; set before T−14 nothing is held, after it a Z-6 flag holds the payout", async () => {
     const u = await makeUser(db);
     const early = seasonLocks(season(NOW.getTime() + 30 * DAY));
@@ -439,20 +439,20 @@ describe("nightly run, invariants", () => {
     await db.execute(sql`insert into raids (match_id, mode, map_id, match_seed, ends_at) values (${match}, 'live', 'steppe', 1, ${NOW})`);
     await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, created_at) values (${randomUUID()}, ${match}, 1, ${a}, ${NOW})`);
     const alerts: string[] = [];
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     const r1 = await runIntegrity(db, { now: NOW, season, alert: async (t) => void alerts.push(t) });
     assert.equal(r1.ok, true, r1.errors.join("; "));
     assert.equal(r1.graph?.linked, 1);
     assert.equal(r1.detectors.find((d) => d.name === "alt_link")?.created, 1);
     assert.equal(r1.detectors.find((d) => d.name === "sparring")?.status, "waiting", "event rules wait for WP-10's tables");
-    assert.equal(r1.detectors.find((d) => d.name === "roster_churn")?.status, "partial", "no WP-12 history yet: current members only");
+    assert.equal(r1.detectors.find((d) => d.name === "roster_churn")?.status, "ok", "WP-12's history (migration 038) is read");
     assert.equal(r1.pins.flags, 1);
     const pin = await db.execute<{ reason: string }>(sql`select reason from replay_pins where match_id = ${match}`);
     assert.deepEqual(pin.rows, [{ reason: "flag" }]);
     assert.equal(alerts.length, 1);
     const r2 = await runIntegrity(db, { now: new Date(NOW.getTime() + 3_600_000), season, alert: async (t) => void alerts.push(t) });
     assert.equal(r2.detectors.reduce((n, d) => n + d.created, 0), 0);
-    assert.equal(alerts.length, 1, "no new flags, no alert");
+    assert.equal(alerts.length, 1, `no new flags, no alert: ${alerts.join(" | ")}`);
   });
 
   test("links and staff invariants catch a hand-made link and points of staff's alts", async () => {
@@ -503,9 +503,12 @@ describe("merges (GS §5.7)", () => {
     const s = await makeUser(db);
     const g = randomUUID();
     await db.execute(sql`insert into guilds (id, name, tag, created_by) values (${g}, 'Top Dogs', 'TOP', ${p})`);
-    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${p}, ${g}, 'leader', ${JOINED})`);
-    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-12', 500)`);
-    const locked: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false };
+    // Joined before the roster lock (T−21 = NOW − 11 d): from the lock on the v1 board counts the T−21 roster only (M-8).
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${p}, ${g}, 'leader', ${new Date(NOW.getTime() - 20 * DAY)})`);
+    // WP-11: the board reads the journal (season_guild_weeks is only the week close's cache).
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('s1', ${g}, ${p}, 'extract', 'top-guild-seed', 500, 500, '2026-10-12', ${new Date(NOW.getTime() - 20 * DAY)})`);
+    const locked: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null };
     await assert.rejects(executeMerge(db, p, s, NOW, locked), (e: unknown) => e instanceof MergeRefused && e.code === "season_lock");
     const before: SeasonInfo = { ...locked, endsAt: NOW.getTime() + 40 * DAY };
     await executeMerge(db, p, s, NOW, before);
@@ -538,6 +541,7 @@ describe("/admin/integrity reads", () => {
     const g1 = randomUUID();
     const g2 = randomUUID();
     await db.execute(sql`insert into guilds (id, name, tag) values (${g1}, 'Alpha Wolves', 'ALW'), (${g2}, 'Beta Wolves', 'BEW')`);
+    // Joined before NOW: with WP-12's history the roster is the score holders at NOW.
     await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${a}, ${g1}, 'leader', ${JOINED}), (${b}, ${g1}, 'member', ${JOINED}), (${c}, ${g2}, 'leader', ${JOINED})`);
     await upsertLinks(db, [
       { a, b: c, signal: "handoff", detail: "6d", source: "raid_entries" },
@@ -563,9 +567,9 @@ describe("/admin/integrity reads", () => {
     assert.equal(p.faucet.poolFromIdos, "0");
     assert.equal(p.destinations.none >= 3, true);
     // A dossier read while a season runs is journaled (GS §5.8); after the season ends it is not.
-    const open = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const open = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     assert.equal(await auditSeasonRead(db, ADMIN, `guild:${g1}`, open, NOW), true);
-    assert.equal(await auditSeasonRead(db, ADMIN, `guild:${g1}`, { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() - 1, preseason: false }, NOW), false);
+    assert.equal(await auditSeasonRead(db, ADMIN, `guild:${g1}`, { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() - 1, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null }, NOW), false);
     // One row per viewing: the same admin and target again within READ_AUDIT_WINDOW_MS (a live replay's poll,
     // its chunk loads) writes nothing; another target, another admin or a later viewing writes again.
     const replay = `replay:${randomUUID()}`;

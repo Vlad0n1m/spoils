@@ -1,7 +1,7 @@
 # План реализации: мир из гексов, база гильдии, сезон S1
 
 > Статус: план, идёт сборка (14.10.2026): что сделано — строка «Статус» в разделе пакета (WP-1 и WP-2 влиты в `hex-world`,
-> WP-4 — в ветке `wp-4-hex-math`, WP-5 — в ветке `wp-5-tile-gen` поверх неё, WP-6 — в ветке `wp-6-bench`). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
+> WP-4 — в ветке `wp-4-hex-math`, WP-5 — в ветке `wp-5-tile-gen` поверх неё; WP-6 — в ветке `wp-6-bench`; WP-12 — в ветке `wp-12-guild-base`). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
 > `docs/GUILD_SEASON_RULES.md` (очки, база, лидерборды, анти-абуз, призы). Ссылки вида «HW §7.6» — на `HEX_WORLD.md`,
 > «GS P-4» — на `GUILD_SEASON_RULES.md`.
 > Работа в тихом режиме: коммиты локально, **ничего не пушим**; каждый пакет — своя ветка и worktree
@@ -64,7 +64,8 @@ WP-3, WP-17 слил её со своей и включил в CI). Две вр�
 | `packages/shared/src/index.ts` | WP-2, WP-4, WP-5, WP-13 (`integrity-rules`, `crash-report`) | одна строка `export` на модуль |
 | `packages/shared/src/item-defs.ts` | WP-3, WP-5, WP-7, WP-10, WP-12 | только дописывание своих def |
 | `apps/web/src/lib/admin/invariants.ts` | WP-3, WP-8, WP-10, WP-11, WP-13 | каждая проверка — свой файл `lib/admin/invariants/<name>.ts`, в реестре строка регистрации |
-| `apps/web/src/lib/integrity/detectors/loaders.ts` (`EVENT_LOADERS`) | WP-13 (реестр), WP-8 (A-13 `transit_conservation`), WP-10 (A-3, A-4, A-5, A-6, A-8, A-12, A-15) | загрузчик — свой файл `detectors/loaders/<rule>.ts` (строки своих таблиц → вход чистого правила из `detectors/events.ts`), в реестре одна строка; без неё ночной прогон шлёт алерт `loader_missing`, как только таблица появилась |
+| `art/prompts-pending.md` (очередь непрошедшей генерации картинок) | все, у кого `scripts/gen-image.mjs` не прошёл (override 5): `wp-art`, WP-12, дальше любые | только дописывание своей секции; `art/.gitattributes` сливает файл объединением строк (`merge=union`), так что ветки, создавшие его каждая у себя (add/add), сливаются без ручной правки, если атрибут уже на стороне, в которую вливают (он приходит с WP-12). Обратный порядок (в `hex-world` раньше влит `wp-art`, потом WP-12): после конфликта `git checkout -m art/prompts-pending.md && git add art/prompts-pending.md` — атрибут пришёл со слиянием, и пересоздание слияния берёт объединение |
+| `apps/web/src/lib/integrity/detectors/loaders.ts` (`EVENT_LOADERS`) | WP-13 (реестр), WP-8 (A-13 `transit_conservation`), WP-10 (A-3, A-4, A-5, A-6, A-8, A-15), WP-12 (A-12 `late_spike`: таблица `guild_donations` — миграция 038 этого пакета; зарегистрирован в WP-12) | загрузчик — свой файл `detectors/loaders/<rule>.ts` (строки своих таблиц → вход чистого правила из `detectors/events.ts`), в реестре одна строка; без неё ночной прогон шлёт алерт `loader_missing`, как только таблица появилась |
 
 **Файлы с владельцем** — правятся строго по очереди волн; в одной волне у файла один владелец:
 
@@ -78,6 +79,8 @@ WP-3, WP-17 слил её со своей и включил в CI). Две вр�
 | `components/menu/panels/guild-panel.tsx` | WP-1 (0) → WP-12 (2) → WP-15 (4) → WP-14 клиент (5) | новые вкладки — отдельными файлами, в панели только регистрация |
 | `components/menu/panels/season-tab.tsx` (вкладка Season) | WP-1 (0) → WP-15 (4) | WP-11 меняет только DTO (`lib/season/types.ts`), вкладку под доску v1 переводит WP-15 |
 | `lib/account/merge.ts` | WP-13 (1) → WP-12 (2) | WP-13 — флаги, `account_links`, санкции, адрес выплаты (`inheritPayoutDest`, Z-6); WP-12 — путь выхода из гильдии |
+| `apps/web/src/lib/season/{points,season}.ts` | WP-1 (0) → WP-12 (2) → WP-11 (2) | отступление от «один владелец в волне» (решение 134): WP-12 правит `points.ts` (`totalsCte` вычитает пары `nonHolderPairs`, `boardQuery(season, ex)`, новый `boardTopGuildIds`, `seasonLeaderboard`/`guildSeasonStanding` с `at`) и две строки вызова в `season.ts` (`now`). WP-11 вливается после WP-12 и начинает от `hex-world` с уже влитым WP-12 (если начал раньше — rebase на `wp-12-guild-base` или на `hex-world` после его вливания, не на `hex-world` до него); доска v1 сохраняет счёт по держателям и отметки топ-10 (раздел WP-11) |
+| `apps/web/src/lib/guild/base.ts` (`upgradeBase`) | WP-12 (2) → WP-14 (2) | WP-14 добавляет одну строку вызова `postFeed` (лента `base_level`) в месте `TODO(WP-14)`; вливается после WP-12 |
 | `components/hud.tsx` | WP-9 (4) | WP-9 монтирует пустые `<FeedTicker/>` (`game/feed-ticker.ts`) и `<EventPills/>` (`game/event-pills.ts`); WP-10 и WP-14 наполняют свои файлы и `hud.tsx` не трогают |
 | Контракт `assignment` (`app/api/world/assignment`, game-server `world/assignment.ts`, `index.ts`) | WP-7 (3) | WP-7 задаёт все поля (`plans`, `feed` пустые до WP-10/WP-14) и создаёт заглушки-подписчики `world/event-runner.ts`, `world/feed-relay.ts` и провайдер `lib/world/event-planner.ts`; WP-10 и WP-14 наполняют только их |
 
@@ -744,6 +747,10 @@ Client), `lib/game-server-url.ts`; квест `First crossing` только ри
 `fmtCountdown`/книгу и убирает из списка.
 `hud.tsx`, `world-card.tsx`, `play-controller.tsx`, `game/hud.ts`, `game/world-events.ts` уже под `ui-numbers` (`CHECKED`);
 базовый allowlist `hud.tsx` (`5 s cooldown`) пакет переводит на константу движения и убирает из `ALLOW`.
+**Вид гильдии в рейде (B-7, от WP-12):** `[TAG]` над игроком — цветом тега гильдии, а не `GUILDMATE_TAG_COLOR`, и
+анимация эвакуации гильдии на выходе. Данные — `GuildLookDto` (`lib/guild/cosmetics.ts` `guildLooks`): своя гильдия —
+`GET /api/guild` (`guild.look`), чужие — `GET /api/guild/by-tag/<TAG>` (`look`) с кэшем на тег; протокол не меняется.
+Скины мастерской (коды `Player.skin` 3–6, `skinTint`) рендерер уже рисует (WP-12, `game/entities.ts`).
 **Зависит от:** WP-7 (DTO), WP-8 (протокол). Можно начать на моках после WP-4. **Параллельно с:** WP-8, WP-10.
 **Из замеров WP-6 (14.10), делает WP-9** (`docs/HEX_BENCH.md` §1, §3–§5; §5 HB-2…HB-5).
 - *`switchRoom` (HB-4).* После разборки слоёв карты нужен `BigPool.clear()` Pixi. Без него первая выпечка чанков новой
@@ -811,7 +818,10 @@ property-тест уравнения ивента со случайными хо
 **Из книги правил (WP-2):** `pumpLabel`, `loadLabel`, `unitsToastLabel`, `eventPillLabel`, `quotaReachedLabel`; флаг вида
 `resEventEnabled(kind, economy_params.released_resources)` (список отдаётся клиенту с состоянием мира, по умолчанию —
 `scheduledResources`); переход единицы в `guild_store` ставит `resource_units.clean = false`, `DonatedUnit.clean` берётся
-оттуда (склад даёт 0 очков, GS §4.5). Базовый allowlist `game/world-events.ts` (`×1.5`) — перевести в книгу. Признак
+оттуда (склад даёт 0 очков, GS §4.5). Общий склад WP-12 (`lib/guild/storage.ts`) берёт стаки тайника только из
+`STACK_CATS` (патроны, медицина, гранаты): у стака тайника нет своего `clean`, поэтому, если единицы ресурса станут стаками
+тайника, WP-10 добавляет `resource` в `STACK_CATS` в том же изменении, что ставит `resource_units.clean = false` при
+переносе на склад, — иначе взятый со склада ресурс потеряет историю и даст очки при донате. Базовый allowlist `game/world-events.ts` (`×1.5`) — перевести в книгу. Признак
 «оспорено» на `DONE` — `contestedFor(G, удары EventLedger, гильдии)`: квалифицированный соперник — `qualifiedRival`, урон
 считается в обе стороны и только от стрелков, проходящих `canContest` (`ContestHit.fromCanContest`); результат идёт в
 `DonatedUnit.contested`. Сброс HP Chemist — `RES_PLAN.BOSS_RESET_MS`, как у всех боссов ивентов.
@@ -819,7 +829,9 @@ property-тест уравнения ивента со случайными хо
 `detectors/loaders/<rule>.ts` и одной строкой в реестре `detectors/loaders.ts` (`EventLoaders` задаёт, что вернуть):
 A-3 `coexist` (`SidePairSummary` по сторонам ивента), A-4 `afk_hold` (`HolderRound` по раундам насоса), A-5 `feeder`
 (трофеи P-5 с уроном жертвы по стороне убийцы), A-6 `uncontested_share` (очки гильдии за закрытую неделю и их часть с
-неоспоренных ивентов), A-8 `ground_pickup` (единицы ресурса и поднятые с земли), A-12 `late_spike` (донаты сезона в BP),
+неоспоренных ивентов), A-8 `ground_pickup` (единицы ресурса и поднятые с земли), A-12 `late_spike` (донаты сезона в BP;
+загрузчик уже зарегистрирован WP-12 — `detectors/loaders/late-spike.ts` по `guild_donations`; WP-10 только пишет строки доната
+и второй раз его не регистрирует),
 A-15 `sparring` (пары квалифицированных сторон на `DONE`). Тест пакета: ночной прогон на локальном мире показывает эти
 правила со статусом `ok`, ни одного `loader_missing`.
 **Зависит от:** WP-5, WP-7, WP-8, WP-11, WP-12. **Параллельно с:** WP-16, WP-14 (клиент), WP-17.
@@ -827,7 +839,9 @@ A-15 `sparring` (пары квалифицированных сторон на `
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
 **Цель.** GS §1–§3, §6.8, §8.7: таблица `seasons` и архив `s0`; P-1…P-15 (на Steppe — одна нога); счёт аккаунта, излом,
 10 лучших недель, поправки PvP на закрытии недели, метки и компенсирующие строки, дайджесты, счёт по держателям счёта
-(`scoreHolders` из WP-12; до его вливания — заглушка «текущие участники»), снимок состава T−21 (`season-roster-lock`),
+(`scoreHolders` из WP-12; доска v0 уже считает держателей — WP-12 вычитает строки `nonHolderPairs` из недель до излома
+в `totalsCte` `lib/season/points.ts`, M-4 соблюдается; WP-11 переносит это в доску v1 из журнала и сохраняет поведение:
+ушедшие до 038 без истории остаются в счёте), снимок состава T−21 (`season-roster-lock`),
 `prizeEligible`, `zero_reason`, персонал (`staff` по `account_links` WP-13), общий потолок связанных аккаунтов (P-11).
 Очки за ресурсы (P-4, P-5, P-9) и `resource-score` — в WP-10.
 **Файлы:** web `lib/season/{points,award,session-summary,board,claims,digest,week-close,roster-lock,verified,config}.ts`,
@@ -869,8 +883,174 @@ CHECK знака для компенсаций; отзыв `UPDATE`/`DELETE` н�
 `admin_audit` через `writeAudit` (`lib/integrity/audit.ts`) со ссылкой на флаг; hold одной гильдии — только с флагом этой
 гильдии (`integrity_flags.guild_id`), строк аккаунта — с его флагом (`flagConcerns` из `lib/integrity/sanctions.ts`).
 Кнопки — свой компонент в `app/admin/integrity/` и по одной строке вызова в `FlagRow` и досье гильдии (`page.tsx`, §0.3).
+**Контракт с WP-12 (M-6, «хоть раз в топ-10»):** запрет роспуска читает `guild_top10_marks` (миграция 038): места топ-10
+отмечают каждое свежее чтение доски в `lib/guild/members.ts` (`guildSeason`) и cron `guild-pending` (`topPlacesSweep`,
+каждые 5 мин). Доска v1 WP-11 заменяет `boardTopGuildIds` в `lib/season/points.ts` своей функцией мест (тот же порядок
+P-15) — отметки и запрет роспуска работают дальше без правок; снимки `season_board_daily` (WP-15) их не заменяют, а
+дополняют (отметка ставится и по снимку).
+**Ветка (от WP-12, 14.10):** WP-12 правит файлы WP-11 — `lib/season/points.ts` (`totalsCte` с вычитанием
+`nonHolderPairs`, `boardQuery(season, ex)`, `boardTopGuildIds`, `at` у `seasonLeaderboard` и `guildSeasonStanding`) и строки
+вызова в `lib/season/season.ts` (решение 134). Поэтому WP-11 ветвится от `hex-world` уже с влитым WP-12; ветка, начатая
+раньше, — rebase на `wp-12-guild-base` (или на `hex-world` после вливания WP-12), а не на `hex-world` до него, иначе
+конфликт в `points.ts` и потеря счёта по держателям.
 **Зависит от:** WP-1, WP-2, WP-13 (связи, санкции); `scoreHolders` — WP-12 (вливается после него); сводка ног — от WP-8
 (до него — адаптер одной ноги). **Параллельно с:** WP-5, WP-12, WP-14 (web).
+**Статус (14.10): сделано** в ветке `wp-11-season-engine` (от `hex-world` после WP-17-prep; влито в `hex-world` 15.10, не
+выкачено — см. «Вливание в `hex-world`» ниже). Как
+устроено — GS §3.1; выкатка — `OPERATIONS.md` «Сезон v1». Файлы: `lib/season/{points,award,session-summary,board,holders,
+claims,digest,week-close,roster-lock,marks,views,start,config,types,season,top3-feed}.ts`, маршруты `app/api/season/{board,
+board/me,board/daily,rules,digests}`, cron `season-week-close` (00:10 UTC; закрытие недель, снимок доски дня, строки ленты
+`season_top3`) и `season-roster-lock` (каждый час), `app/api/admin/season/marks` и кнопки
+`app/admin/integrity/season-marks.tsx`, `lib/admin/invariants/season.ts` (6 проверок, строка в реестре),
+`scripts/season-start.ts` (строка S1 в день запуска — вместо `SPOILS_PRESEASON=0`), миграция 037 (+ триггер «журнал только
+дописывается», отзыв `UPDATE`/`DELETE` у владельца таблицы, `lock_user_id`, строка changelog `engine` для `s0`), блок
+`// --- WP-11 ---` в `schema.ts`; в `raids.ts` — импорт и блок вызова (см. «Правки в файлах других пакетов»). Shared: копии
+v0 из `season.ts` удалены все (остались `SEASON.PASS_USD_CENTS`, `LEADERBOARD_SIZE` — ссылка на книгу, `PRESEASON_NOTE` —
+из `preseasonBannerLabel`, `seasonWeek`/`seasonDay`; псевдонимов `SEASON_TIE_LABEL` и `SEASON.S1_LENGTH_DAYS` больше нет,
+п. 187); в книгу — `tieLabel`, `voidedPointsLabel`, коды `row_cap` (P-10) и `sanctioned` (§8.4), `REVIEW_MEDIAN_TOP`
+(§7.4 п. 4), необязательный конец сезона у `seasonWeekNo` / `seasonWeekBounds` / `seasonSchedule` / `seasonPhaseAt`. Проверка дрейфа
+(`scripts/db/schema-drift.sh --base hex-world`): A и B ok.
+- **Доработка (14.10, после ревью):** снятие глобального удержания `release_paused` (п. 182); `board/me` — своя строка и
+  ниже топ-100, доля через `prizeSplit` (потолок, ушедшие после T−21) и Z-7 против мест 1–3 (п. 183–184); `pvpProvisional`
+  / `weekClosed` (п. 186); `joined_after_lock` (п. 185); дайджест с `−X pts (rule N)`; инварианты §8.10
+  `season_scored_items` и `season_roster_score`; A-11 WP-13 (`loadCapWeeks`) берёт прошлую неделю сезона с любого дня
+  недели. Тесты: в `preseason.test.ts` — V по базовой цене через `applyExit` и инвариант `scored_at`, в
+  `integrity-contracts.test.ts` — окно A-11 для недели с четверга.
+- **Доработка 2 (14.10, второе ревью):**
+  - слияние после T−21 больше не двигает замороженный счёт: строка сопоставляется держателям по
+    `coalesce(lock_user_id, user_id)` (доска, `reached_at`, вклад участника, P_u, инвариант `season_roster_score`), а
+    `lock_user_id` пишет триггер 037 при первой перепривязке после блокировки сезона строки (п. 188);
+  - все значения сезона по умолчанию читают таблицу `seasons` (`seasonNow`): продажа пропуска (`season_over`), блокировка
+    слияний T−21 (`merge.ts` через `redeem.ts`), счётчики verified в `guild.ts`, срок закрепления реплея, аудит чтения,
+    `/season`; `currentSeason()` устарела и вызывается только при ошибке чтения базы (п. 189);
+  - производитель строки ленты `season_top3` (`lib/season/top3-feed.ts`, раз в сутки по снимку доски, п. 190; до WP-14 —
+    заглушка `postFeedStub`);
+  - недели `s0` до деплоя 037 закрываются без P-11 для связанных и P-12 — по строке changelog `engine` (GS §0.3, п. 191);
+  - `raids.ts` сведён к вызову, `staff.ts` — к смене импорта (п. 192).
+- **Доработка 3 (15.10, третье ревью):**
+  - последние псевдонимы v0 удалены: подпись тай-брейка в `season-tab.tsx` / `season-live.tsx` — `tieLabel` строки DTO,
+    `season-landing.tsx` — `SEASON_RULES.LENGTH_DAYS` (файл теперь под `ui-numbers`, его прежние тексты — базовый `ALLOW`
+    до WP-15); п. 187 пересмотрен;
+  - одна книга правил (GS §0 п. 2): `weekNoOf` / `weekBounds` / T−21 / `seasonState` — функции книги с концом строки
+    `seasons` (или открытым концом предсезона), граница ударов босса адаптера Steppe — из `rowCap` (п. 198);
+  - `raids.ts` — только импорт и блок вызова: V хлама (`foundJunkValue`) считает сводка сессии из `junk` вызова (п. 192);
+  - миграция 037 отзывает `UPDATE`/`DELETE` на `season_points` у владельца таблицы — роли приложения, `UPDATE (user_id)`
+    возвращён для слияния; тест — на роли-владельце без суперпользователя (п. 179, 200);
+  - метки: отклонённый флаг — только release, void — только подтверждённый, флаг стороны жертвы — только строки PvP своей
+    гильдии от своих жертв (A-2), void всей гильдии — A-14 `guildSanctionAllowed` (+ отметка проверяющего «маршруты в
+    реплее»), её PvP от одной гильдии жертв (`victimGuildId`) — без A-14; `guildSanctionOf` WP-13 экспортирован (п. 193);
+  - доска: тренд `This week` — по месту на доске той же недели (`season_board_daily.week`, `week_pos`), у `Last week` —
+    нет; `GET /api/season/board/daily` — `Daily standings`; в DTO — живой фонд `pool` и публичный топ-5 вклада
+    `topContributors`; `reviewWeekTop` — топ-20 недели до hold и void админа для WP-16 (GS §8.7); `board/me` держит доску,
+    места с NFT и строку с дележом гильдии в памяти процесса 30 с (п. 194–197);
+  - строки реестров — в начало своих списков (кроны, регистрация инвариантов), описание кронов — `$comment` задачи, таблицы
+    сезона — своей строкой в `resetDb`: пробное слияние с `wp-12-guild-base` даёт 9 файлов с конфликтами вместо 13 (п. 199);
+    пробное слияние разрешено и проверено в локальной ветке `wp-11-wp-12-trial` (см. «Слияние с WP-12» ниже).
+- **Доработка 4 (15.10, состязательное ревью):**
+  - компенсирующая строка идёт за меткой строки, которую аннулирует (`held` присоединяется по `coalesce(voids_id, id)`:
+    доска, вклад, `reached_at`, P_u, свои строки `board/me`, итоги дайджеста, инварианты): void или срез P-11 / P-12
+    удержанной строки вычитался из S, а сама строка не прибавлялась — гильдия теряла очки дважды (обычный путь проверки
+    «hold → void»);
+  - `voidPoints` берёт блокировки недель своих строк (`lockSeasonWeeks`, та же, что у закрытия недели) и перечитывает
+    уже аннулированное: void, идущий одновременно со срезом закрытия той же строки, мог снять больше её очков;
+  - лимит пары P-7 (`PAIR_DAILY`) — advisory-блокировка «пара гильдий + сутки»: два убийцы одной гильдии на жертвах
+    одной гильдии, сданные одновременно, оба читали счёт ниже лимита и оба засчитывались;
+  - инвариант `season_guild_weeks_closed` сверяет кэш с журналом на момент закрытия (строки и метки до `updated_at`):
+    каждый void или hold проверки после закрытия давал ложный алерт;
+  - снимок доски дня — одной транзакцией под блокировкой «сезон + сутки»: два прогона cron делили день и оба слали
+    строки `season_top3`;
+  - `/api/season`, `/api/season/me` и `/season` (их опрашивает каждая открытая вкладка Season) берут доску из памяти
+    процесса (`sharedSeasonBoard`), а не пересчитывают весь журнал на каждый опрос; `ensureUserWeek` не сканирует всю
+    неделю (своё — по `season_points_user_week_idx`, перепривязанное слиянием — только у слитого аккаунта): закрытие
+    недели звало его на каждую компенсацию; строки недели в кэше гильдий группируются один раз.
+  Тесты — `season-v1.test.ts`, блок «adversarial review» (8); без исправлений падают все, кроме проверки плана
+  `ensureUserWeek` и снимка дня (его гонка без исправления не детерминирована).
+- **Тесты плана** — `apps/web/src/lib/season/season-v1.test.ts` (45): журнал §9.5 из строк (128 / 118, донат — функцией
+  книги); §9.2 из строк (8 630 / 2 595, подпись недели); §9.3 из строк: A (9 610 → 8 483), B (1 900, в 4,5 раза меньше
+  [IW]), D (две гильдии по 9 900 → 8 570 позади [IW], одна 19 100 → 11 330 и #1), F (парковка до и после T−21), K (уход
+  топ-вкладчика на T−5: счёт тот же, доля — в фонд), L (два связанных аккаунта сверх `ACCOUNT_WEEK_MAX` — один потолок);
+  излом и 10 лучших недель (доска = функции книги), деление аккаунта на N (свойство + общий потолок связанных), поправки
+  PvP P-12, уникальность мест с `reached_at`, уход до T−21 / после / кик / переход кикнутого, снимок состава один раз,
+  связанные — один потолок и один P-8, кэш недели = журнал, стабильный дайджест, право на приз Z-1…Z-7, hold / release /
+  void с проверкой флага и аудитом, пауза, сезоны и S1, API, миграция 037 на откатываемой копии (идемпотентна, триггер,
+  CHECK знака, `lock_user_id`, строка `engine`); слияние после T−21 (гильдии вне топ-10) и до него через `executeMerge` с
+  триггером 037; лента `season_top3`; неделя до `engine` без поправок; ни один исходник не читает `currentSeason()`, кроме
+  ветки ошибки; продажа пропуска после конца сезона. Третье ревью: §9.3 C (10 игроков на 20 аккаунтах: рейд 9 200, +35
+  verified на лишний аккаунт, после связей — один бонус P-8 и 10 прав Z-7), E (кормушки: `victim_guild`,
+  `victim_no_stake`, `victim_daily` через движок; P-12a — 1 000 PvP только с 10 000 своих не-PvP, P-12b — PvP ≤ 20 % W) и
+  I (кик топ-вкладчика после T−21: счёт, право и доля на месте); деление одного человека на 2–4 аккаунта через движок
+  (случайные недели, связанная пара или подтверждённая толпа, неделя с потолком 3 000): S не выше и равно; каждый из
+  инвариантов `season_user_weeks`, `season_compensations`, `season_claims_roster`, `season_guild_weeks_closed`,
+  `season_roster_score` ловит посаженную поломку; A-2 / A-14 / статус флага у меток; отзыв прав у роли-владельца; тренд
+  недели, снимки дня, фонд, топ-5, память `board/me`, топ-20 до аннулирования; неделя и состояние web = функции книги.
+  `preseason.test.ts` и `season.test.ts` переведены на v1 (фикстуры:
+  уровень 5, своё снаряжение, легитимные гильдии; блокировки v1); два теста слияния WP-13 сеют журнал, а не кэш недели.
+- **Правки в файлах других пакетов (§0.3)** — только то, без чего сезон v1 не работает:
+  - `lib/inventory/raids.ts` (WP-11 — волна 2): импорт `awardSessionPoints` и блок вызова (+ `junk`, `freeKit`, `level`,
+    `scoredItemIds`; `scored_at` ставит `award.ts` вместе со строкой `extract`, п. 181; `lootCr` — только RV уников). V
+    хлама по базовой цене книги считает сводка сессии (`session-summary.ts` `foundJunkValue`, без `autosell_mult` и ×0,5
+    бесплатного кита); `foundHaulCr` и `foundJunkCr` кормили только старый вызов и удалены с ним (тест функции — в
+    `economy.test.ts`);
+  - `lib/account/merge.ts` (WP-12): импорт `seasonNow` и значения сезона по умолчанию (4 сигнатуры, 2 строки); при
+    вливании WP-12 оставить его импорты и добавить `seasonNow`. Перепривязку строк журнала WP-11 не трогает: `orig_user_id`
+    и `lock_user_id` заполняет триггер 037;
+  - `lib/guild/guild.ts` (WP-12): три строки `seasonId` → `(await seasonNow(...)).id`; новая строка WP-12
+    `const season = currentSeason()` при вливании становится `await seasonNow(db, now)` (иначе падает тест-сканер);
+  - WP-13 (влит в `hex-world`): `lib/integrity/{audit,replay-pins,run,track-marks,reauth-route}.ts` и маршруты
+    `app/api/{admin/integrity/{dossier,payouts,sanctions},integrity/crash,account/payout-dest,wallet/link}` — `seasonNow`
+    вместо `currentSeason()`; `detectors/sessions.ts` — окно A-11 для недель сезона с любого дня (контракт A-11 этого
+    раздела); `invariants/staff.ts` — импорт `PRESEASON_ID` (v0-копию `SEASON.PRESEASON_ID` план велел убрать);
+    `app/admin/integrity/page.tsx` — две строки вызова кнопок (как в плане), одна строка `SeasonPause` в шапке (глобальной
+    паузе нужно одно место на странице) и `seasonNow`;
+  - `app/season/page.tsx` (WP-15): `seasonNow` в метаданных и ветке ошибки, `seasonRulesDto()` вместо псевдонима
+    `SEASON_RULES` (псевдоним удалён) — без этого заголовок `/season` на холодном процессе брал env;
+  - файлы WP-1 / WP-15 `season-tab.tsx`, `season-live.tsx` (подпись тай-брейка — `tieLabel` строки DTO),
+    `season-landing.tsx` (`SEASON_RULES.LENGTH_DAYS`), `season-copy.test.ts` (комментарий) и `ui-numbers.test.ts` (базовый
+    `ALLOW` тизера) — по одной-две строки, чтобы удалить последние псевдонимы v0 (п. 187); волна 2 их не правит;
+  - `lib/integrity/admin.ts` (WP-13, влит): `export` у `guildSanctionOf` — A-14 для void всей гильдии (п. 193);
+  - реестры: кроны WP-11 — в начале `vercel.json` и `schedule.json` (описание — `$comment` задачи, общий `$comment` файла
+    не тронут), `...SEASON_CHECKS` — первой строкой `CHECKS`, таблицы сезона — своей строкой `resetDb` (п. 199).
+- **Заглушки и хвосты.** Держатели счёта — адаптер WP-13 `membershipSpans` + правило книги: с таблицей WP-12
+  `guild_member_history` — полный M-8 (тест создаёт её сам, если её нет), без неё — «текущие участники». После вливания
+  WP-12: `lib/guild/holders.ts` WP-12 и `holders.ts` WP-11 дают одно и то же; доска WP-12 v0 (`nonHolderPairs`,
+  `totalsCte` в `points.ts`) при слиянии заменяется доской v1 (`boardTopGuildIds` экспортируется из `points.ts` для
+  `members.ts` / `merge.ts`). Строка ленты `season_top3`: до WP-14 по умолчанию `postFeedStub` (ничего не пишет, ответ
+  cron перечисляет сдвиги); при вливании WP-14 — `postFeed` из `lib/world/events.ts` по умолчанию в `top3-feed.ts` (одна
+  строка, форма записи — `FeedPost` WP-14); сервер строки — `feedWorld()` (`SPOILS_WORLD_ID`, `eu1`), с WP-12 / WP-7 —
+  домашний сервер гильдии. Очки за ресурсы (P-4, P-5, P-9), `resource-score`, `bySource.donate` с базы — WP-10;
+  `baseLevel` / `homeServer` строки доски — WP-12 / WP-7; ноги и id входа жертвы — WP-8 (`awardSummary` уже принимает
+  многоногую сводку; уники в V — `scoredItemIds`); вкладка Season и `/season` на DTO v1 — WP-15 (подписи `pvpProvisional`,
+  `joined_after_lock`, строк `voided` дайджеста, фонд `pool` и топ-5 `topContributors` строки, ссылка `Daily standings` на
+  `/api/season/board/daily`, базовый `ALLOW` тизера `season-landing.tsx` — в функции книги); проверка WP-16 (§7.4 п. 4)
+  берёт топ-20 недели из `reviewWeekTop`; закрепление
+  реплеев WP-13 (`replay-pins.ts`) ищет гильдии прошлой недели по понедельнику — с недели S1, начатой не в понедельник, ей
+  нужен `weekDateOf` сезона (WP-16). A-11 (`loadCapWeeks`) это уже не касается: окно — недели, начатые не раньше 13 дней
+  назад. Новые вызовы `currentSeason()` в ветках WP-12 / WP-14 (`guild.ts`, `lib/chat/channels.ts`) при вливании
+  переводятся на `await seasonNow(db)` — тест-сканер в `season-v1.test.ts` их найдёт.
+- **Слияние с WP-12 (пробное, 15.10, `wp-12-guild-base` 94139da4).** Локальная ветка `wp-11-wp-12-trial` — справочная, не
+  для `hex-world`: конфликты 9 файлов (было 13), из кода — `schema.ts` (оба блока), `merge.ts` и `guild.ts` (строки WP-12
+  с `seasonNow`), `points.ts` (доска v1; `boardTopGuildIds` уже реэкспортирован), остальные — документы. Рецепт:
+  1. все `currentSeason()` WP-12 (≈ 20: `members.ts`, `base.ts`, `cosmetics.ts`, `holders.ts`, `admin/params.ts`,
+     `guild.ts`) → значение по умолчанию `seasonIn?: SeasonInfo` и первой строкой `const season = seasonIn ?? (await
+     seasonNow(q, now))`; синхронные `rosterLockAt()` и `guard` параметра `base_cost_scale` получают сезон от вызывающего;
+  2. литералы `SeasonInfo` тестов WP-12 — в форме v1 (`startsAt`, `rosterLockAt`, `status`, `rulesVersion`,
+     `rulesSha256`);
+  3. фикстуры WP-12 под доску v0 переписать: `onBoard` / `earn` сеют журнал, а не кэш `season_guild_weeks`; доска v1
+     ставит любую гильдию с очками, поэтому тесты «не в топ-10» (M-6, роспуск, `last_member`, тег M-7) добавляют 10
+     гильдий сильнее. С п. 1–2 typecheck зелёный, тесты сезона, гильдий, слияний, админки и целостности — 396 из 404;
+     8 оставшихся — именно эти фикстуры (в ветке `onBoard` уже на журнале).
+- **Вливание в `hex-world` (15.10, merge `ec542b7a`; в `hex-world` уже были WP-12 и WP-14 web).** Конфликты 11 файлов:
+  `schema.ts` (оба блока), `merge.ts` и `guild.ts` (строки WP-12 с `seasonNow`), `points.ts` (доска v1, доска v0 WP-12
+  снята), `season.ts` (сторона WP-11), остальные — документы и `SPOILS.canvas` (узел WP-11 сдвинут, чтобы не лечь на узел
+  чата). После слияния: рецепт п. 1–2 выше (все `currentSeason()` WP-12 → `seasonNow`); от WP-14 — `postFeed` по
+  умолчанию в `top3-feed.ts`, сервер строки — `chatWorld()`, `loadChatContext` читает `seasonNow`; п. 3 — фикстуры WP-12
+  (`onBoard` пишет строку лидера, тесты «не в топ-10» добавляют 10 гильдий по 5 000). Поведение доски v1 доведено до
+  решения 134: пара гильдия — игрок со строками сезона, но без истории и без членства (ушёл до 038) остаётся держателем
+  счёта без права на приз (`holders.ts` `ghosts`; снимок T−21 пишет их в состав, но не в `season_claims`; тест в
+  `season-v1.test.ts`); фикстура `season.test.ts` получила строки истории. Тесты: shared 578/578, game-server 459/459,
+  web — все 172 файла, 1 996/1 996 (своя база `extract_test_hexworld`; у неё CHECK `season_points_source` /
+  `season_points_amounts` были от 030 — `db:push` не меняет определение CHECK с тем же именем: снять оба и повторить
+  `db:push --force`).
 
 ### WP-12. База гильдии и членство (web; можно выкатить до гексов без доната)
 **Цель.** GS §4–§5: уровни, апгрейд, склад базы, паёк (с L1) и топливо, общий склад, слоты косметики и мастерская,
@@ -903,7 +1083,157 @@ T−21 (уход, кик, вступление в другую гильдию).
 вкладчиков, ≥ 3 гильдий за сезон) и состав T−21 для Z-9; таблица не по контракту — алерт `schema_mismatch` ночного
 прогона. Тесты WP-13 `lib/integrity/integrity-contracts.test.ts` («A-7 on WP-12's history», «from the roster lock on, the
 T−21 roster counts») создают таблицу сами — после вливания WP-12 убрать из них `create table` и прогнать на настоящей.
+**От WP-11 (п. 188–189):** `merge.ts` — WP-11 сменил только импорт (`seasonNow`) и значения сезона по умолчанию; строки
+журнала по-прежнему перепривязывает одно `update season_points set user_id`, `orig_user_id` и `lock_user_id` пишет триггер
+037 (держатель строки после T−21 — аккаунт снимка). Новые `currentSeason()` WP-12 (`getGuildState` и др.) при вливании —
+`await seasonNow(db, now)`; рецепт слияния и пробная ветка `wp-11-wp-12-trial` — статус WP-11 «Слияние с WP-12».
 **Зависит от:** WP-2, WP-13 (`merge.ts`). **Параллельно с:** WP-5, WP-11, WP-14 (web).
+**Статус (14.10): сделано** в ветке `wp-12-guild-base` (от `hex-world`; не влито, не выкачено; что и как —
+`GUILD_SEASON_RULES.md` §5.9, выкатка — `OPERATIONS.md` «База гильдии и членство»).
+- **Книга правил:** `guild-base.ts` — реализация (шлюзы с заменой, план апгрейда, паёк, склад, места, задержки, стаж,
+  подписи); новые поля `BASE`: `RATION.AMMO`, `RATION.SESSION_MIN_MS`, `UNLOCK_LABEL`, `RECRUIT_TERM_ENDED_LABEL`,
+  `DISBAND_LOCKED_LABEL`. `item-defs.ts`: `RATION_BASES`, def `ration_*`, `rationDefOf`/`rationBaseOf`;
+  `inventory.ts`: бит `ITEM_FLAG.RATION`, `canMerge` и `consumeKey` его учитывают, код ошибки `bound`. Строки
+  `guild-panel.tsx` с числами (удержание тега и имени, пауза, срок приглашения, удержание тега) — из книги, базовый
+  ALLOW `ui-numbers` для файла пуст.
+- **Симуляция:** `sim/items.ts` (`makeItem` превращает `ration_*` в базовый def с битом, `toSettled` — обратно),
+  `sim/death.ts` (паёк в тело не попадает), `sim/bag.ts` (выброс — `bound`), `sim/containers.ts` (смещённый паёк без
+  места исчезает); тест `sim/ration.test.ts`.
+- **Web:** `lib/guild/{base,ration,storage,members,holders}.ts`, правки `guild.ts`, `rules.ts`, `types.ts`; маршруты
+  `GET /api/guild/base`, `POST /api/guild/base/{upgrade,ration}`, `POST /api/guild/storage/{deposit,withdraw}`;
+  `kick-cancel`, `transfer-cancel`, `disband-cancel` — действия `/api/guild/<action>` (тот же адрес, что в списке файлов);
+  cron `guild-recruit-term` (00:15 UTC; ещё выполняет срочные отложенные действия); `lib/account/merge.ts` — выход
+  вторичного через `removeMember`; инвариант `lib/admin/invariants/guild-base.ts` (+ `guild_store` в `item_placement`);
+  загрузчик A-12 `detectors/loaders/late-spike.ts` (таблица `guild_donations` — этого пакета); вкладка `Base` (+ строка в
+  `lib/lobby/panels.ts`), в гильдии — места рекрутов, отложенные действия с отменой, роспуск с вводом тега.
+- **Миграция 038** сверх списка: `guild_members.recruit_since` (места рекрутов), значение `guild_store` у `item_state`
+  (уникальная вещь на складе гильдии), `guild_member_history.reason`. Проверка дрейфа (`--base hex-world`) — без дрейфа.
+- **Тесты:** shared `guild-base.test.ts` (шлюзы и замена, шлюз ≤ шага при любом множителе, план апгрейда и запас нефти,
+  паёк, склад, места, задержки, стаж), `inventory.test.ts`, `item-defs.test.ts`; game-server `sim/ration.test.ts`; web
+  `lib/guild/guild-base.test.ts` (своя БД `extract_test_wp_12_guild_base`: апгрейд и гонка, условия пайка с L1, склад и
+  `clean = false`, держатели до и после T−21, крупный кик с вето, роспуск 72 ч и запрет, рекруты, тег, слияние, список
+  `Join a guild`); WP-13 `integrity-contracts.test.ts` и `integrity-db.test.ts` переведены на настоящую таблицу истории.
+- **Ревью 14.10 (второй проход, исправлено с тестами; решения 126–133):**
+  - лимит офицеров держится и при передаче лидерства (сразу и отложенной): прежний лидер — офицер, если место есть,
+    иначе рядовой (`transferLeadership`);
+  - последний участник гильдии с очками сезона не выходит (`last_member`: распустить — 72 ч; после блокировки или с местом
+    в топ-10 — `disband_locked`); слияние, где вторичный — такой участник, отклоняется (`guild_last_member`);
+  - отложенные действия перепроверяются как новый запрос (`pendingAllowed`: актор в гильдии и с рангом, крупный кик —
+    лидер, цель — участник) — сразу после понижения, передачи лидерства и ухода актора и в момент исполнения;
+    исполняются на `run_at` (промежуток, пауза, блокировка M-6 — на этот момент), проход — cron `guild-pending` каждые
+    5 мин (+ чтение гильдии и 00:15);
+  - список `Join a guild` после первой эвакуации ставит вперёд места рекрута (`joinListFor`), строка `Recruit seat`;
+  - уровень базы — на `/g/<TAG>` (и места рекрутов) и в шапке гильдии, `Officers N/M` у «Make officer» (кнопка гаснет на
+    лимите);
+  - подтверждение ухода до блокировки совпадало с доской v0 (`leaveKeepsScoreLabel`) — в третьем проходе доска считает
+    держателей, и текст снова M-4 (см. ниже);
+  - `base_cost_scale` и `released_resources` — в `/admin/params` и `PARAM`: множитель после старта сезона только вниз,
+    каждая правка обоих — публичная строка «Economy changes» (`release_<ресурс>`), ручной SQL больше не нужен;
+  - общий склад берёт стаки только из `STACK_CATS` (патроны, медицина, гранаты) — передача WP-10 в его разделе;
+  - тесты: задержка топ-10 после T−21 (кик, передача, `transfer-cancel`), отказ `officer_cap`, запрет роспуска по месту в
+    топ-10, кик после блокировки и вступление в другую на настоящей таблице, последний участник, перепроверка и поздний
+    проход, `joinListFor`, публичная страница, оба cron-маршрута (`guild-recruit-term/route.test.ts`), правки параметров
+    в `admin.test.ts`.
+- **Ветка.** Пакет отрезан от `hex-world` (так велел оркестратор), а не от `main`, как §0.1/§0.2 для web-части WP-12.
+  Выкатить на Steppe до гексов — перенести коммиты WP-12 на `main` (rebase или cherry-pick). На 14.10 в `main` нет ни
+  книги правил WP-2, ни WP-1, WP-3, WP-13 (`main` отстаёт от `hex-world` на 150 коммитов), а WP-12 на них опирается
+  (`guild-base.ts`, `season/config.ts` с `pointsId`, `integrity/season-clock.ts`, `merge.ts` WP-13): сначала они, потом
+  WP-12; WP-4 (гексы) WP-12 не нужен.
+- **Третий проход 14.10 (влит `hex-world` с WP-5 и WP-17-prep; решения 134–140):**
+  - **M-4 на доске:** доска v0 и `guildSeasonStanding` считают держателей счёта — строки пар (гильдия, игрок) из
+    `nonHolderPairs` (`holders.ts`: ушёл сам до блокировки, кикнутый вступил в другую, вступил после блокировки)
+    вычитаются из недель до излома (`totalsCte` в `season/points.ts`); у ушедших до 038 истории нет — их очки остаются.
+    `BOARD_COUNTS_HOLDERS` и `leaveKeepsScoreLabel` убраны, подтверждение ухода — `leaveGuildLabel` (M-4);
+  - **M-6 «хоть раз в топ-10»:** таблица `guild_top10_marks` (038); отметку ставит каждое свежее чтение места
+    (`guildSeason`) и cron `guild-pending` (`topPlacesSweep`); `disbandLocked` читает её;
+  - **нагрузка:** проверки топ-10 и блокировка слияния — лёгкий запрос мест `boardTopGuildIds` (без счёта участников),
+    опрос вкладки гильдии раз в 15 с читает только отметки (`board: "marks"`); `runDuePending` на чтении — один запрос по
+    частичному индексу `guild_pending_actions_guild_idx`;
+  - **лимит офицеров у старых гильдий (GS §4.2):** cron `guild-pending` (`officerCapSweep`) понижает лишних — остаются
+    старшие по вступлению, строка в чате, их отложенные действия перепроверяются;
+  - **удаление аккаунта (GS §5.2):** `exitForAccountDeletion` — уход с причиной `account_deleted` (без паузы, приглашения и
+    заявки удаляются, лидер передаёт лидерство; последний — роспуск, даже с очками); шаг runbook — `POST
+    /api/admin/players/<id>/guild-exit` (только `INTEGRITY_WRITERS`, ввод ника, `admin_audit`); самого удаления аккаунта
+    (обезличивание) в коде нет — `OPERATIONS.md` «Удаление аккаунта»;
+  - **B-7:** каталог `packages/shared/src/guild-designs.ts` (20 дизайнов: цвет тега, эмблема, флаг, анимация эвакуации,
+    рамка тега, баннер — CSS/SVG без арта; 2 вида базы ждут арт — `art/prompts-pending.md`, генерация 14.10 упала на
+    `insufficient_quota`), слоты по уровню (`BASE.SLOT_UNLOCK`, `slotOpen`); покупка — лидер или офицер, интент
+    `guild_design` 50/50 (`guild_cosmetic_orders`, грант — `guild_designs`), надеть/снять — `guild_slots`; вид гильдии
+    (`GuildLookDto`) — на `/g/<TAG>`, в шапке вкладки гильдии и в списке Join (`components/menu/guild-look.tsx`); цены
+    дизайнов — Влада (`usdCents: null` → «Price not set yet», не продаётся);
+  - **мастерская (GS §4.6):** `BASE.WORKSHOP` (I — L4, II — L6; BP печати 250/500 × `base_cost_scale`), `printPlan`
+    (полные ресурсы первыми, нефть последней, запас пайков на неделю); печать — лидер или офицер для участника: BP уходят со
+    склада при старте и держатся заказом, плата — интент `guild_print` (цена Влада: `GUILD_PRINT_FEE_USD_CENTS = null` —
+    печать закрыта); грант — скин участнику (`pass_unlocks` `workshop`, привязан, носится как любой скин; в рейде — тинт,
+    `SKIN_CODES` 3–6, `skinTint`, `game/entities.ts`); неоплаченный заказ возвращает BP (`returnDeadOrders`: чтение
+    базы, cron); вкладка `Base` — слоты, дизайны, мастерская, оплата через `PayBox`;
+  - **подписи:** отложенный кик — `bigKickLabel`, кик и передача после T−21 у топ-10 — `top10DelayLabel`; строки списка
+    Join — `membersLabel`;
+  - **тесты:** game-server — паёк, смещённый при взятии из контейнера (с местом — переезжает пайком, без места — исчезает);
+    web — паёк через расчёт рейда (`ration-raid.test.ts`: эвакуация и void возвращают `ration_*`), доска по держателям до
+    и после T−21, отметки топ-10, лимит офицеров, удаление аккаунта, дизайны и мастерская через настоящие платёжные
+    рельсы (`cosmetics.test.ts`), HTTP-маршруты (`app/api/guild/guild-routes.test.ts` с `lib/test/next-request.ts`:
+    обработчик в request scope Next, сессия Bearer), оба cron-маршрута; shared — слоты, мастерская, каталог, скины.
+- **Четвёртый проход 14.10 (решения 141–146):**
+  - **M-7 при заказе (деньги):** `startGuildCreate` проверял только `guilds` и 7 дней удержания, а не `guild_tag_holds` —
+    тег распущенной гильдии с очками (до `Final` + 90 дней) или призёра можно было заказать и оплатить, а грант
+    `guild_create` падал `tag_taken` до конца резерва (интент `paid` с ошибкой, `retryGrants` впустую). Теперь заказ и
+    основание задают один вопрос `nameTagTaken` (`members.ts`): резерв отклоняется до оплаты; тесты — оба резерва
+    (сезонный и `prize`) на шаге заказа, без интента;
+  - **`Final` как граница M-6:** `GuildSeason.final` (T + `FINAL_DAYS`, как `inMergeLock` WP-13): `disbandLocked` и задержка
+    топ-10 кончаются на `Final`, места доски после него не читаются; последний участник после `Final` распускает гильдию
+    по M-6 (72 ч), а не застревает; вкладка гильдии не показывает предупреждение M-4 после `Final` (`final` в DTO); тест —
+    кик, передача, роспуск и последний участник за час до `Final` и после;
+  - **лента `base_level`:** производитель — `upgradeBase`; `postFeed` появится с WP-14, вызов добавляет WP-14 в месте
+    `TODO(WP-14)` (раздел WP-14, §0.3, волна 2); до него — только строка в чате гильдии;
+  - **A-12:** тест загрузчика на настоящих строках `guild_donations` (`detectors/loaders/late-spike.test.ts`: окно сезона и
+    `DONATE_GRACE_MS`, не дальше «сейчас», `numeric` → число, порядок, флаг ночного прогона). Замечено: правило WP-13
+    `lateSpikeDrafts` смотрит донат только до T, донат в окне T…T+24 ч загрузчик читает, а правило не проверяет —
+    вопрос к WP-13 и Владу (его раздел);
+  - **нагрузка вкладки Base:** чтение больше не пишет (строка базы — `readBaseLevel`, upsert только у гильдии без неё;
+    заказ печати закрывается под блокировкой только умершим), промежутки членства читаются один раз; опрос раз в 15 с —
+    `GET /api/guild/base?poll=1` (`getBasePoll`, `GuildBasePollDto`: без косметики и списка вкладов), полный — открытие,
+    действия, каждый 4-й опрос и смена уровня, роли или права вклада. У рядового: опрос 13 запросов, полное 20 (было 23 и
+    upsert на каждый опрос); бюджет держат тесты (`lib/test/count-queries.ts`);
+  - **владение файлами:** правки `lib/season/{points,season}.ts` записаны в §0.3 и волне 2; WP-11 ветвится от `hex-world` с
+    влитым WP-12 или делает rebase на `wp-12-guild-base` (его раздел); строка `postFeed` WP-14 в `base.ts` — там же;
+  - **`art/prompts-pending.md`:** создан и здесь, и в `wp-art` (нет в `hex-world`) — `art/.gitattributes` `merge=union`;
+    проверено слиянием в копии репозитория: `wp-art` в WP-12 — без конфликта, обратный порядок — `git checkout -m` по
+    рецепту §0.3;
+  - **обезличивание при удалении аккаунта** — владелец WP-13 (доработка до S1, его раздел), шаг гильдии остаётся за WP-12;
+  - **старая оболочка и код `bound`:** пустого тоста нет — неизвестный код клиент пропускает с 03.10 (`917f41b3`), оболочка
+    старше не работает со схемой v2; подсказка слияния пайка может мигнуть (`OPERATIONS.md`, п. 8);
+  - **тестовая база:** `inventory/migration-033.test.ts` заново создавал `pass_unlocks_source` без `workshop` (038), и тест
+    мастерской падал в следующих прогонах; теперь после файла возвращается самое новое определение каждой проверки,
+    которую пересоздаёт 033.
+- **Пятый проход 14.10 (ревью; решения 147–149):**
+  - **склад при роспуске:** `disbandGuild` не трогал `guild_storage` — уникальные вещи оставались в `guild_store` без
+    владельца, стаки пропадали вместе с гильдией (вещи вкладчиков терялись навсегда). Теперь `lib/guild/disband.ts`
+    возвращает каждую строку вкладчику (уникальная — в тайник, `clean = false` остаётся; стак — последнему вкладчику
+    строки), строка журнала без `user_id` (не съедает чужой дневной лимит); тест — `guild-base.test.ts`;
+  - **заказы при роспуске и грант дизайна:** заказ распущенной гильдии можно было оплатить, а `grantGuildDesign` брал
+    SPOILS и за дизайн мёртвой гильдии, и за уже купленный (`on conflict do nothing`). Роспуск отменяет интенты заказов
+    без начатого платежа (BP печати — обратно); грант дизайна падает `guild_disbanded` / `design_owned` — интент `paid`
+    с ошибкой, на учёте для возврата (как `already_has_pass`); печать начатого платежа по-прежнему отдаёт скин участнику.
+    Cron заказов больше не берёт гильдии, где ждут только оплаченные интенты (иначе они забивали бы `limit 500`); тесты
+    — `cosmetics.test.ts`;
+  - **нагрузка доски:** `nonHolderPairs` на каждом чтении доски (публичная `/season`, каждая проверка топ-10, cron раз в
+    5 мин) обходил все закрытые промежутки всех сезонов и все промежутки ушедших; кандидаты теперь — только пары со
+    строками `season_points` под `pointsId` сезона (точно: пара без строк ничего не вычитает); тест на кандидатах;
+  - **маршрут `guild-exit`:** искал игрока по `id::text` (полный проход `users`) — теперь по ключу с проверкой uuid.
+  - Замечено, не менялось (решение Влада 13.10, B-6): склад — бесплатный канал передачи tradable-вещей между игроками
+    в обход рынка и его комиссии (вступить, выждать 24 ч, положить; офицер забирает без лимита). Если это нежелательно —
+    вариант: вещь со склада становится bound или склад берёт только bound-нейтральные категории; вопрос к Владу.
+- **Осталось другим пакетам и Владу:** донат, кнопка Donate и строка `Pending: N pts · donate by …` на вкладке Base — WP-10
+  (кнопка — одна строка в `guild-base-tab.tsx`; стаки ресурса на общем складе — `STACK_CATS` и
+  `resource_units.clean = false`); доска v1 из журнала, снимок состава `season_rosters` (T−21), M-3 и `season_claims` —
+  WP-11 (сохраняет счёт по держателям и отметки топ-10, ветвится от `hex-world` с WP-12 — см. его раздел); строка ленты
+  `base_level` — WP-14 (вызов `postFeed` в `upgradeBase`); цвет тега и анимация эвакуации гильдии в рейде — WP-9; колонка
+  `Base Lv`, строки распущенных гильдий, `[TAG]` в цвете гильдии на доске и отметки по снимкам — WP-15; теги призёров
+  (`holdTag(..., "prize", null)`), NFT и выплаты по override 3 (золото/серебро/бронза каждому verified-участнику топ-3,
+  прошедшему проверку; доля SPOILS — по вкладу) — WP-16, держателей берёт из `prizeHoldersOf`; домашний сервер — WP-7;
+  обезличивание при удалении аккаунта — WP-13; вопрос A-12 о донате в окне после T — WP-13 и Влад; цены дизайнов и плата
+  за печать — Влад (`guild-designs.ts`); арт видов базы — `art/prompts-pending.md` (путь и размер там).
 
 ### WP-13. Целостность и анти-абуз (main)
 **Цель.** GS §8: граф аккаунтов (`account_links`, корни кошельков через `spoils-pay/rpc.ts`, `session_marks` — после
@@ -1012,7 +1342,8 @@ WP-3) делаются строкой вызова после ребейза (§
   кольцо A-10 держит ввод и пинг отдельно (пинг указывал на случайного игрока, ввод вытеснял сообщения), падающий тик
   шлёт отчёт раз в `TICK_REPORT_EVERY_MS`; кэш банов не укорачивает более длинный бан; санкция на id слитого аккаунта
   ложится на основной; самоперевод не прячет первого финансиста кошелька. Тесты на каждое; дрейф 039 — пусто.
-- **Осталось / решения:** загрузчики A-3…A-6, A-8, A-12, A-15 пишет WP-10, A-13 `transit_conservation` — WP-8 (их
+- **Осталось / решения:** загрузчики A-3…A-6, A-8, A-15 пишет WP-10, A-12 `late_spike` — WP-12 (таблица `guild_donations`
+  его миграции 038), A-13 `transit_conservation` — WP-8 (их
   разделы; до того статус `waiting`); смешанные отряды Z-9 — с колонкой `party_id` WP-8; контрактные тесты A-7/Z-9
   прогнать на настоящей `guild_member_history` после WP-12; выход из гильдии при слиянии — WP-12; выплаты, манифест, Z-7 с
   толпами, Z-9 и A-14 на проверке — WP-16 (его раздел). **[Влад]:** фонд «за сезон» буквально или сквозным счётом (GS §8.9;
@@ -1024,6 +1355,20 @@ WP-3) делаются строкой вызова после ребейза (§
   правил (WP-18). Вместе с ними **[Влад]**: корень кошелька — только первый SOL до привязки (по спеке, сделано) или и
   после неё (ловит альтов, привязанных пустыми, но подделывается пылью на известный адрес). Запись hold/release/void
   (GS §8.6–§8.7) — у WP-11 (его раздел).
+- **Доработка до S1 (передано из WP-12, 14.10; решение 146): обезличивание при удалении аккаунта** (GS §5.2 «персональные
+  данные обезличиваются», §8.7 «удаление аккаунта во время сезона только обезличивает данные», `/privacy` раздел 7 —
+  страница этого пакета). Сейчас кода нет: шаг гильдии сделан в WP-12 (`exitForAccountDeletion`, `POST
+  /api/admin/players/<id>/guild-exit`), остальное — вручную по runbook (`OPERATIONS.md` «База гильдии и членство», п. 7).
+  Пакету: функция `lib/account/delete.ts` в одной транзакции — сначала `exitForAccountDeletion` (WP-12), затем ник
+  (`deleted-<8 hex id>`), почта, хэш пароля (вход невозможен), `wallet_pubkey`, `idos_user_id`, адрес выплаты, сессии
+  (`bumpEpoch`), ссылки соцзаданий и Telegram, ник в строках чата; строки `season_points`, `guild_member_history`,
+  платежей, флагов и `account_links` остаются по `user_id` (FK `RESTRICT`, журнал только дописывается, анти-абуз —
+  «записи для предотвращения мошенничества» из `/privacy`); маршрут `/api/admin/players/<id>/delete` — `writerOnly`, ввод
+  ника, `admin_audit`; тест — после удаления доска и призы считают его ушедшим (M-4), вход и поиск по нику не находят.
+  Полный список колонок с персональными данными — сверить по миграциям 001–039 при работе.
+- **Вопрос по A-12 (от WP-12, 14.10) — WP-13 и [Влад]:** загрузчик `late_spike` читает донат до T + `DONATE_GRACE_MS`, а
+  `lateSpikeDrafts` проверяет только последние 72 ч до T (как в GS §8.3); крупный донат в окне T…T+24 ч не проверяется
+  ничем. Вариант — считать «поздним» и окно доната (правка правила и строки GS §8.3).
 
 ### WP-14. Чат, лента, модерация (web — main; клиент — hex-world)
 **Цель.** HW §11: `chat_messages` и каналы, long-poll + LISTEN/NOTIFY, фильтр, лимиты в БД, slow mode, блоки, жалобы с
@@ -1033,7 +1378,10 @@ WP-3) делаются строкой вызова после ребейза (§
 `app/api/chat/*`, `lib/guild/chat.ts` (обёртка), `app/api/guild/chat/route.ts`, фильтр в регистрации/гостях/iDos,
 `lib/world/events.ts` (`postFeed()`, лимиты и склейка; сигнатуры для производителей не меняются — `sector_closes`,
 `server_opened` пишет WP-7, `boss_killed`/`legendary_extracted` — WP-8, `event_*` — WP-10, `base_level` — WP-12,
-`season_top3` — WP-11; они только импортируют),
+`season_top3` — WP-11; они только импортируют; WP-12 влит раньше `postFeed`, поэтому вызов `base_level` добавляет сам
+WP-14 — одна строка в `upgradeBase` (`lib/guild/base.ts`, место `TODO(WP-14)`: в той же транзакции, `meta` — `guildId`
+и тег на момент события, текст — `feedText("base_level", …)`, сервер — домашний сервер гильдии WP-7, до него мир по
+умолчанию)),
 `lib/chat/feed.ts` (`feedSince()` для `assignment`), `components/menu/chat-dock.tsx`, `components/admin/moderation-*`,
 `app/admin/moderation`; клиент (hex-world, волна 5) — `game/feed-ticker.ts` (заглушка WP-9), game-server
 `world/feed-relay.ts` (заглушка WP-7: строки ленты из `assignment` → `ev` людям своих комнат), замена старого
@@ -1048,8 +1396,72 @@ WP-3) делаются строкой вызова после ребейза (§
 комнаты — `tileTickerText` (`CHAT.TILE_TICKER`), подпись запрета Global — `CHAT.LOCKED_NEW_LABEL` (собрана из
 `GLOBAL_WRITE`), строка медленного режима — `slowModeLabel(gapMs)`; срок хранения удалённых офицером строк —
 `CHAT.CHANNELS.guild.deletedKeepMs`.
+**От WP-11 (п. 190):** производитель `season_top3` уже есть — `apps/web/src/lib/season/top3-feed.ts` (раз в сутки из
+cron `season-week-close`); при вливании поставить `postFeed` из `lib/world/events.ts` по умолчанию вместо `postFeedStub`
+(форма записи — `FeedPost`), `feedWorld()` заменить на `chatWorld()`; `lib/chat/channels.ts` — `await seasonNow(db)`
+вместо `currentSeason()` (п. 189). Сделано при вливании WP-11 в `hex-world` (15.10).
 **Зависит от:** WP-13 (миграция 039); клиент и лента в рейде — WP-7, WP-9. **Параллельно с:** web — WP-5, WP-11,
 WP-12; клиент — WP-10, WP-16, WP-17.
+
+**Статус (14.10): web-часть сделана** в ветке `wp-14-chat-web` (от `hex-world`; не влито, не выкачено; что и как —
+HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В ветку влита `wp-12-guild-base` (на `94139da`, пятый проход; вместе с ней —
+`hex-world` на `534ca0d`: WP-5, WP-17-prep)** с разрешёнными конфликтами — вливать в `hex-world` после WP-12 (при
+сравнении ветки — diff от `wp-12-guild-base`). Клиентская часть
+(волна 5: `feed-ticker.ts`, `feed-relay.ts`, док вместо старого чата в `guild-panel.tsx`) — не начата.
+- **Миграция 040** — таблицы по плану плюс `chat_rev_seq` (ревизия строки), `user_sanctions.chat_scope` (mute только Global),
+  `users.feed_hide_name`, отметки переноса `guild_chat.moved_at` / `guild_chat_reports.moved_at`; перенос `guild_chat`
+  живых гильдий с сохранением id (старая оболочка читает `?after=<id>`), жалоб и курсоров; повторный запуск копирует только
+  неотмеченное и курсоры не двигает. `guild_chat`/`guild_chat_reports` остаются (только расширение). Проверка дрейфа —
+  `OK: no drift`. `sanction_appeals` уже была в 039 — используется она.
+- **Код:** `lib/chat/{bus,ring,poll,send,filter,links,limits,sanctions,moderation,channels,appeals,feed,lines,blocks,
+  membership,retention,errors,route,client}.ts`; `postFeed` в `lib/world/events.ts` (сигнатура `FeedPost` — для WP-7/8/10/11/12);
+  `feedSince` в `lib/chat/feed.ts` (для `assignment` WP-7). Правки чужих файлов — строки вызова: `lib/guild/members.ts` и
+  `lib/guild/guild.ts` WP-12 (системная строка → `postGuildSystem`, роспуск → `dropGuildChat`, `chat_seen_id` и счётчик
+  непрочитанного → `chat_messages` / `guildUnreadSql`), `lib/guild/base.ts` WP-12 (апгрейд базы → `postFeed` `base_level`:
+  первый производитель ленты), `lib/account/merge.ts` (`mergeChat`), `lib/social/{party,friends}.ts` (бейджи `chat` в
+  `/api/party`, отказ `blocked`), регистрация, вход и переименование гостя, ник iDos (`nameAllowed`), `main-menu.tsx`
+  (монтаж дока; `openHref` — кнопки `spoils.gg/g/<TAG>` и `spoils.gg/season` открывают панель Guild той же записью истории,
+  что и кнопки меню, без загрузки страницы) и `menu-top-bar.tsx` (пузырь), `admin-nav.tsx`, `.env.example` (одна строка
+  `DATABASE_DIRECT_URL` — у WP-17-prep, с пояснением WP-14). `guild-panel.tsx` не тронут.
+- **Пятый проход (ревью, 14.10):** исправлены доставка (строка, пришедшая во время первого чтения poll, будила его только
+  через 25 с; заглушка длинной строки могла дать клиенту перешагнуть её навсегда; кольцо, заполненное чтением во время
+  обрыва LISTEN, пропускало строки; неудачная дочитка оставляла кольца `stale` навсегда), отправка (лимиты под замком
+  автора — отклонённая отправка не держит замок Global; страйки разом доходят до mute; защита от скрипта
+  `CHAT.SEND_FLOOD`), модерация (отклонение всех жалоб снимает авто-действие и возвращает все скрытые им строки;
+  удовлетворённая апелляция авто-скрытия возвращает строки; `/admin/moderation` не снимает сезонные санкции и не решает
+  их апелляции; кривой `userId` — 400, а не 500; в апелляции владелец проверяется раньше вида санкции). Тесты — в
+  `chat-db` (блок «races, long lines and lifted auto actions»), `chat-pure`, `chat-routes`.
+- **Книга правил (`chat.ts`):** добавлены `FEED_QUEUE`, `FEED_PAGE`, `AUTO.HIDE_MS`, `ABUSER.IGNORE_MS`, `CACHE`, `SEND_FLOOD`,
+  `RETENTION_BATCH`, `UI.BADGE_CAP`, `POLL.CLIENT_OFFLINE_AFTER`, `POLL.CLIENT_FOLDED_GAP_MS`, `DELETED_LABEL`, `STAFF_BADGE`,
+  `APPEAL_DECIDED`, коды `chat_muted`/`chat_locked`, `chatBadgeText`.
+- **Тесты (своя БД `extract_test_wp_14_chat_web`):** `chat-pure.test.ts` (24: фильтр, кольцо, лимиты, slow mode с
+  гистерезисом, авто-действие, эскалация, видимость строк, ссылки внутри приложения); `chat-db.test.ts` (33: лимиты в БД, Global для новых, санкции,
+  страйки, волна в Global, Guild и Party, два хаба с LISTEN — доставка и supersede, `retryInMs` сверх `maxWaiters`, дочитка
+  после обрыва, `gap`, жалобы и авто-действие, апелляции, блоки, лента, производитель `base_level` (апгрейд базы WP-12),
+  бейджи (счёт до `BADGE_CAP + 1` — «99+»; упоминания — только в каналах, которые аккаунт читает сейчас), удаление офицером и своей строки, роспуск гильдии (удалённые строки остаются админам до `deletedKeepMs`), скрытие
+  / показ / удаление админом, закрытие канала и ручной slow mode, вкладка «Ники» (`flaggedNames`, `resetName`), порядок id и
+  ревизий через степень десяти, 040 и его повторный запуск после деплоя, слияние); `client.test.ts` (12: цикл дока — пауза
+  1 с, пауза свёрнутого дока 5 с и её конец при развороте, backoff 2–30 с, `reconnecting`/`offline`, `kick()`, `superseded`,
+  `retryInMs`, 401, перезапуск, блок и `refresh()`); `chat-routes.test.ts` (10: фильтр ника на всех путях — регистрация, вход
+  гостя с ником, переименование гостя, iDos; блоки через маршруты; гость — 403 «Register to chat» на отправке, читает Global
+  и ленту через poll, без сессии — 401; 429 `chat_slow` с `Retry-After`; `seen` двигает курсор только своего канала, у гостя —
+  ничего; апелляция на неизвестную или скрытую санкцию — `no_sanction`; `/api/admin/moderation` — запись только
+  `INTEGRITY_WRITERS`); `legacy-guard.test.ts` (2: живой код не трогает
+  `guild_chat`). `guild.test.ts` переведён на новый чат. Схема тестовой БД — `db:push --force` и затем `psql -f` миграций с
+  CHECK, которые push не обновляет (038: `pass_unlocks_source` с `workshop`); `migration-033.test.ts` (WP-3) прогонял 033
+  на этой БД и откатывал этот CHECK для всех наборов после себя — теперь в конце возвращает новейшие определения
+  (правка пришла с WP-12, `db111c0`; в WP-14 была такая же).
+- **Нагрузка** `scripts/load/chat-poll.mjs` (HW §11.7), два web-процесса, 1 строка/с в Global: без Next.js — p95 0,98 с, CPU
+  0,05 ядра на процесс; через Next.js (`--next`) **500 игроков на ПК по модели HW §11.2 (`--folded 250`: 250 развёрнутых
+  доков, 250 свёрнутых) — CPU 0,18–0,22 ядра на процесс (норма < 0,30), p95 доставки 0,89–0,98 с (норма < 1,5 с) — в норме**.
+  Норма достигнута решением §5 п. 154: свёрнутый док на ПК опрашивает не чаще раза в 5 с (раньше — на каждую строку, и
+  каждый игрок на ПК был развёрнутым доком). Худший случай — все 500 развёрнуты — 0,30–0,37 ядра; запас — третий
+  web-процесс (WP-17).
+- **Осталось:** клиентская часть (волна 5: бегущая строка в рейде, ретранслятор ленты на хостах, док вместо старого чата в
+  `guild-panel.tsx` — вместе с ним уйдёт локальный mute по нику; блок из дока уже вырезает строки и в старой панели, обёртка
+  `/api/guild/chat` их не отдаёт); остальные производители ленты — WP-7 (`sector_closes`, `server_opened`), WP-8
+  (`boss_killed`, `legendary_extracted`), WP-10 (`event_*`), WP-11 (`season_top3`); `users.world_server` вместо
+  `SPOILS_WORLD_ID` (WP-7); роль `mod` — вторая фаза. Решения по умолчанию — §5 п. 150–164.
 
 ### WP-15. Лидерборды и сезонный UI (hex-world)
 **Цель.** GS §6: доска гильдий (`Season | This week | Last week`, колонка `Prize`, раскрытие `bySource`/`Not counted`),
@@ -1071,6 +1483,15 @@ WP-12; клиент — WP-10, WP-16, WP-17.
 `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`,
 `prizeCheckLabel` (чек-лист `You` из `prizeEligible().checks`), `membersLabel`; `/season/rules` печатает саму книгу и
 от этого правила освобождён.
+**От WP-11 (п. 187, 194–197):** псевдонимы v0 удалены (подпись тай-брейка — `tieLabel` строки, длина — `SEASON_RULES.LENGTH_DAYS`);
+`season-landing.tsx` теперь под `ui-numbers` с базовым `ALLOW` — его тексты с числами собрать функциями книги и убрать из
+`ALLOW`. В DTO доски — фонд `pool` (шапка §6.1) и `topContributors` строки (раскрытие), `trend` недели; снимки дня —
+`GET /api/season/board/daily` (ссылка `Daily standings`, §6.6). Подписи новых полей DTO:
+`pvpProvisional` (PvP недели до закрытия — `provisional`), ключ раскрытия `joined_after_lock`, `voided[].label`
+дайджестов (`voidedPointsLabel`).
+**Вид гильдии (B-7, от WP-12):** строка доски рисует `[TAG]` цветом и рамкой гильдии (`GuildTag` из
+`components/menu/guild-look.tsx`, `look` — `guildLooks` одним запросом на страницу доски); снимки `season_board_daily`
+ставят и отметку `guild_top10_marks` (`markTop10` из `lib/guild/members.ts`) — запрет роспуска M-6 «хоть раз в топ-10».
 **Зависит от:** WP-11. **Параллельно с:** WP-8, WP-9.
 
 ### WP-16. Конец сезона, выплаты, NFT (hex-world; готов до T−14)
@@ -1241,7 +1662,7 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 |---|---|---|
 | 0 | WP-1 ∥ WP-2 | WP-1 — `season.ts`, `raids.ts`, `guild-panel.tsx`; WP-2 — новые файлы, строки `index.ts`, скрипт `test` и devDependency `tsx` в `apps/web/package.json` (+ `pnpm-lock.yaml`), две строки `REPAIR_*` в `economy.ts` |
 | 1 | WP-3 ∥ WP-4 ∥ WP-13 | WP-3 владеет `match.ts`, `raids.ts`, `ledger.ts`, `daily.ts`; WP-13 вливается после WP-3 (строки вызова в них), владеет `merge.ts`, `battle-room.ts`; WP-4 — только `map/hex/*` |
-| 2 | WP-5 ∥ WP-12 → WP-11 ∥ WP-14 (web) | WP-5 — `map/*`; WP-12 — `lib/guild/*` (кроме `chat.ts`), `merge.ts`, sim пайка, `guild-panel.tsx`; WP-11 — `lib/season/*`, строка в `raids.ts`, вливается после WP-12 (`scoreHolders`); WP-14 — `lib/chat/*`, `lib/guild/chat.ts`, `lib/world/events.ts`, `guild-panel.tsx` не трогает |
+| 2 | WP-5 ∥ WP-12 → WP-11 ∥ WP-14 (web) | WP-5 — `map/*`; WP-12 — `lib/guild/*` (кроме `chat.ts`), `merge.ts`, sim пайка, `guild-panel.tsx` и, по решению 134, `lib/season/{points,season}.ts` (доска по держателям, §0.3); WP-11 — `lib/season/*`, строка в `raids.ts`, вливается после WP-12 (`scoreHolders`) и ветвится от `hex-world` с влитым WP-12 (или rebase на `wp-12-guild-base`); WP-14 — `lib/chat/*`, `lib/guild/chat.ts`, `lib/world/events.ts`, строка `postFeed` в `lib/guild/base.ts` (после WP-12), `guild-panel.tsx` не трогает |
 | 3 | WP-6 ∥ WP-7 ∥ WP-17 (подготовка) | WP-7 владеет `match.ts`, `types.ts`, `schema.ts`, `extraction.ts`, `daily.ts`, контрактом `assignment`; WP-6 пишет `docs/HEX_BENCH.md`; WP-17 — compose, nginx, скрипты, `OPERATIONS.md`, `SCALING.md` |
 | 4 | WP-8 ∥ WP-9 (на моках) ∥ WP-15 | WP-8 — `match.ts`, `protocol.ts`, `schema.ts`, `types.ts`, `raids.ts`, `extraction.ts`, `battle-room.ts`, `lib/lobby/join.ts`; WP-9 — `game/*`, `components/menu/{world-panel,server-picker,hex-map,world-card,play-controller}.tsx`, `lib/lobby/{panels,use-world,play-state}.ts`, `hud.tsx`, `battle-screen.tsx`; WP-15 — `components/menu/panels/{leaderboards-panel,guild-contribution-tab}.tsx`, `guild-panel.tsx`, `app/season/*`, `daily.ts` |
 | 5 | WP-10 ∥ WP-16 ∥ WP-14 (клиент) ∥ WP-17 | WP-10 — `match.ts`, `schema.ts`, `raids.ts`, `hop.ts`, `event-runner.ts`, `event-pills.ts`, `guild-base-tab.tsx`, `lib/guild/donate.ts`; WP-16 — `lib/season/{final,payout,review}.ts`, `lib/prizes/*`, админка сезона; WP-14 — `feed-ticker.ts`, `feed-relay.ts`, `guild-panel.tsx`; WP-17 — infra |
@@ -1607,6 +2028,230 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 116. Steppe-сервер (`game-server`, профиль `steppe`) и маршрут nginx `game.<домен>/` без пути живут до переключения
     оболочки — для отката первого окна (`bluegreen.sh rollback-steppe`); после переключения там 502 до WP-19, который
     удаляет сервис и маршрут (да); вариант — сразу после окна 404 или редирект на `/h1`. HW §15
+
+**Добавлено при сборке базы гильдии (WP-12, 14.10)**
+
+117. Место рекрута — только когда 20 основных мест заняты: игрок ниже 10-го уровня садится на свободное основное место
+    сразу, срок 21 день идёт с посадки на место рекрута (да); вариант — каждый ниже 10-го уровня рекрут. GS M-2
+118. BP шлюза умножаются на `base_cost_scale` вместе с ценой шага (округление вниз): шлюз ≤ цены шага при любом
+    множителе (да); вариант — шлюзы без множителя (при множителе < 0,2 шлюз L8 дороже шага). GS B-1, B-3
+119. Формат `released_resources`: null — график фаз от старта сезона; объект «ресурс → время выпуска»; список — эти
+    ресурсы по графику (да). GS B-1, HW §9.1
+120. Паёк в S1 — все четыре набора (патроны любого из типов + бинт) на любом уровне; «уровень меняет выбор набора» —
+    резерв (да). GS B-4
+121. Паёк в рейде — базовый def с битом RATION в флагах `InvItem` (старая оболочка видит обычные патроны), тратится
+    сразу после бесплатного набора (да). GS §4.4
+122. Рядовой берёт со склада ≤ 3 раза в UTC-сутки, стак — не больше одного слота (размер стака) за раз (да). GS B-6
+123. Стаж для пайка и склада — сумма промежутков в этой гильдии за всё время, не только за сезон (да). GS B-4, B-6
+124. ~~Запрет роспуска «хоть раз в топ-10» до снимков доски WP-11 — по текущему месту~~ — снято решением 135 (отметки
+     `guild_top10_marks`). GS M-6
+125. Число офицеров ограничено уровнем базы (`BASE.LEVELS` officers) при повышении (да). GS §4.2
+126. Последний участник гильдии с очками сезона выйти не может: только роспуск по M-6 (ввод тега, 72 ч; если за это время
+    кто-то вступит, его может отменить новый офицер), после блокировки состава или с местом в топ-10 — никак до `Final`;
+    слияние, где вторичный аккаунт — такой участник, отклоняется (да); вариант — гильдия живёт без участников до `Final`.
+    GS M-6, §5.7
+127. Передача лидерства при занятых местах офицеров: прежний лидер становится рядовым (да); вариант — передача запрещена до
+    апгрейда или снятия офицера. GS §4.2
+128. Отложенное действие исполняется на своё время `run_at`: промежуток истории, пауза 12 ч и проверка блокировки M-6 —
+    на этот момент, даже если проход опоздал; проход — каждые 5 мин (cron `guild-pending`) (да). GS M-5, M-6
+129. Перепроверка отложенного действия — как нового запроса: актор в гильдии с нужным рангом (кик — по рангам, крупный —
+    лидер; передача и роспуск — лидер), цель — участник на основном месте; после понижения, передачи или ухода актора
+    неподходящие действия гаснут сразу, со строкой в чате (да). GS §5.9
+130. «После первой эвакуации» в M-2 — хоть один выход `extract`; тогда игроку ниже 10-го уровня сначала гильдии, где он сядет
+    на место рекрута (да). При правиле 117 рекруты есть только у полных гильдий, так что порядок совпадает с порядком по
+    размеру; правило записано явно. GS M-2
+131. Общий склад берёт стаки только патронов, медицины и гранат; новый вид стака — вместе со своим учётом `clean` (да).
+    GS B-6
+132. ~~Пока доска v0 суммирует строки по гильдии, подтверждение ухода до блокировки говорит, что очки остаются в счёте~~ —
+    снято решением 134: доска считает держателей, текст — M-4. GS M-4
+133. `base_cost_scale` и `released_resources` правятся из `/admin/params` (множитель — в пределах 0,1–10 как защита от
+    опечатки; после старта сезона только вниз), каждая правка — публичная строка «Economy changes» (да). GS §4.2, B-1
+
+**Добавлено в третьем проходе WP-12 (14.10)**
+
+134. Доска v0 считает держателей счёта уже в WP-12 (M-4, M-8): строки пар, которые не держатели на момент чтения,
+     вычитаются из недели до излома; у ушедших до миграции 038 истории нет — их очки остаются (уход от кика не отличить)
+     (да); вариант — оставить доску v0 как есть до WP-11. GS M-4, M-8
+135. «Хоть раз в топ-10» (M-6) — таблица `guild_top10_marks`: отметку ставят свежее чтение места и cron `guild-pending`
+     раз в 5 мин; опрос вкладки гильдии читает только отметки (да); вариант — дневные снимки доски. GS M-6
+136. Гильдии, где офицеров больше лимита уровня (с времён до лимита), — cron понижает лишних, остаются старшие по
+     вступлению, строка в чате (да); вариант — лидер сам выбирает в течение недели, потом автоматически. GS §4.2
+137. Удаление аккаунта: выход как уход по своей воле с причиной `account_deleted`, без паузы 12 ч, приглашения и заявки
+     удаляются; последний участник — роспуск даже с очками и после блокировки (удаление не отклоняется); строка в чате без
+     ника; шаг runbook — `POST /api/admin/players/<id>/guild-exit` (только `INTEGRITY_WRITERS`, ввод ника) (да). GS §5.2
+138. Дизайны B-7 покупает для гильдии лидер или офицер (интент 50/50, один живой заказ на дизайн), надевает и снимает тоже
+     лидер или офицер; каталог — 20 дизайнов CSS/SVG без арта, 2 вида базы ждут арт; без цены Влада дизайн не продаётся
+     (да). GS B-7
+139. Мастерская: печатает лидер или офицер для участника (и себе); BP — со склада при старте (полные ресурсы первыми, нефть
+     последней, запас пайков на неделю) и возвращаются, если плата не пришла; плату SPOILS платит печатающий; BP печати —
+     250 (I) / 500 (II) × `base_cost_scale` до калибровки WP-18; плата — Влада, без неё печать закрыта; 4 скина-тинта (по 2
+     на тир), коды `Player.skin` 3–6 (старый клиент рисует обычный вид) (да). GS §4.6
+140. Ответ на отложенный кик или передачу — подписи книги (`bigKickLabel`, `top10DelayLabel`); строки списка Join —
+     `membersLabel` (основные места и проверенные) (да). GS §5.3, §6.1
+
+**Добавлено в четвёртом проходе WP-12 (14.10)**
+
+141. Заказ гильдии за SPOILS проверяет имя и тег тем же вопросом, что и основание (`nameTagTaken`: живая гильдия, 7 дней
+     после роспуска, резерв M-7 `guild_tag_holds`), — тег под резервом отклоняется до оплаты (да); вариант — проверка
+     только при гранте с возвратом оплаты. GS M-7
+142. Запрет роспуска M-6 («после блокировки» и «хоть раз в топ-10») и задержка 24 ч у топ-10 действуют до `Final`
+     (T + `FINAL_DAYS`), как блокировка слияний; после `Final` гильдия с очками сезона распускается по M-6 (тег, 72 ч), её
+     последний участник может её распустить, предупреждение M-4 при уходе не показывается (да); вариант — до старта
+     следующего сезона. GS M-6, §1
+143. Строка ленты `base_level` — производитель WP-12 (`upgradeBase`), вызов `postFeed` добавляет WP-14 при вливании (до
+     него — только строка в чате гильдии); сервер строки — домашний сервер гильдии (WP-7), до него — мир по умолчанию
+     (да). HW §11.1 — **Сделано в WP-14:** вызов после коммита апгрейда, а не внутри транзакции (лента не объявит
+     откатившийся апгрейд, сбой ленты апгрейд не откатывает).
+144. Вкладка Base опрашивает раз в 15 с лёгкий `?poll=1` (без косметики и списка вкладов из тайника), полное чтение —
+     при открытии, после действий, каждый 4-й опрос и при смене уровня, роли или права вклада (да); вариант — опрос
+     реже (30 с) с полным чтением. GS §6.4
+145. `art/prompts-pending.md` сливается объединением строк (`art/.gitattributes` `merge=union`): ветки дописывают свои
+     секции в одну очередь (да); вариант — у каждой ветки свой файл очереди.
+146. Обезличивание при удалении аккаунта — доработка WP-13 до S1 (его `/privacy`, `merge.ts`, `admin_audit`), шаг гильдии
+     — WP-12, идёт первым (да); вариант — отдельный пакет. GS §5.2, §8.7
+
+**Добавлено в пятом проходе WP-12 (ревью, 14.10)**
+
+147. При роспуске гильдии общий склад возвращается вкладчикам: уникальная вещь — тому, кто её положил, стак — последнему
+     вкладчику строки (да); вариант — всё лидеру, который распускает. GS §4.5
+148. Роспуск отменяет неоплаченные заказы дизайна и печати (платёж не начат); оплата, которая ничего не покупает
+     (гильдия распущена, дизайн уже куплен), остаётся `paid` с `grant_error` — на учёте для возврата (да); вариант —
+     выдавать дизайн и распущенной гильдии. GS §4.6
+149. Склад как канал передачи tradable-вещей в обход рынка — оставлено по B-6 (да); вариант — вещь со склада bound.
+     Вопрос Владу. GS §4.5
+
+**Добавлено при сборке чата (WP-14 web, 14.10)**
+
+150. Авто-скрытие по жалобам скрывает и новые строки автора ещё `CHAT.AUTO.HIDE_MS` (санкция `chat_hide`, автор их видит),
+    иначе поток идёт до админа (да); вариант — только строки за окно жалоб. HW §11.5, §11.7
+151. `reports_ignored` жалобщику-абьюзеру — на `CHAT.ABUSER.IGNORE_MS` (30 дней) (да); вариант — до отзыва админом. HW §11.5
+152. Страйки до авто-mute за страйки после него не считаются заново (да); вариант — скользящие 24 ч (тогда первый же страйк
+    после mute даёт следующий, более долгий). HW §11.5
+153. Строка ленты, ждущая паузы дольше `CHAT.FEED_QUEUE.TTL_MS` (в Global — `GLOBAL_TTL_MS`), выбрасывается (да); вариант — ждать
+    без срока. HW §11.1
+154. Свёрнутый док на ПК опрашивает чат, но новый опрос начинает не чаще раза в `CHAT.POLL.CLIENT_FOLDED_GAP_MS` (5 с): он
+    показывает последнюю строку Global — в оживлённом Global она запаздывает до 5 с, в тихом новая строка приходит сразу
+    (ждущий опрос просыпается); развёрнутый док получает каждую строку, разворот опрашивает сразу (да); вариант — только
+    развёрнутый (на телефоне опрос и так только при открытом ящике). Через Next.js на два процесса: 500 игроков на ПК по
+    модели §11.2 (250 развёрнутых, 250 свёрнутых) — 0,18–0,22 ядра на процесс при норме 0,30; все 500 развёрнуты — 0,30–0,37
+    (HW §11.7). HW §11.6
+155. Свою строку автор удаляет в любом канале, чужую — офицер или лидер в гильдии (да); вариант — только офицеры. HW §11.6
+156. Ник iDos, который не проходит фильтр, молча становится `raider…` (да); вариант — экран выбора ника. HW §11.3
+157. Вкладка Feed в доке появляется, когда в ленте есть строка (на Steppe её никто не пишет, вкладка была бы пустой) (да);
+    вариант — всегда, с подписью «World events show up here.». HW §11.6, §11.7
+158. Состояние `offline` — устройство говорит, что сети нет, или 3 сетевые ошибки подряд (`CHAT.POLL.CLIENT_OFFLINE_AFTER`);
+    401 — отдельное `signed out` (да); вариант — `offline` только по `navigator.onLine`. HW §11.6
+159. Авто-mute за страйки (3 за 24 ч; эскалация 1 ч → 24 ч → 7 дней) — только Global (`user_sanctions.chat_scope = 'g'`), как
+    mute по жалобам: страйк дают только строки Global, в гильдии и отряде автор пишет дальше (да); вариант — mute во всех
+    каналах (`chat_scope` null). HW §11.5
+160. Волна спама (шаг 9 фильтра) — во всех каналах: Global, Guild и Party; ссылки, адреса и жёсткий список (шаги 4–6) — только
+    Global (да); вариант — волна только в Global. HW §11.3
+161. Жёсткий список (`chat_blocked` и страйк) — только корни, которых нет внутри обычных слов (оскорбления по признаку, не мат),
+    остальное маскируется (да); вариант — шире, с риском страйка за невинное слово («жидкость», смех «kkkk»). HW §11.3
+162. Кластер жалобщиков (один жалобщик) — прямые пары `account_links`, жадно по времени жалобы: аккаунт, прямо связанный с уже
+    засчитанным, не считается; при парах A–B и B–C (без A–C) и жалобах в порядке A, B, C засчитаны A и C (да); вариант —
+    компоненты связности (A, B, C — один жалобщик). HW §11.5, GS §8.2
+163. Больше `CHAT.FILTER.MENTIONS_MAX` (2) `@Nick` в строке — лишние остаются простым текстом без упоминания, строка не
+    отклоняется (да); вариант — отказ с ошибкой. HW §11.3
+164. Строка длиннее лимита канала (140 / 200 символов в кодпоинтах) обрезается по лимиту, а не отклоняется (поле ввода и так не
+    даёт набрать больше) (да); вариант — отказ с ошибкой. HW §11.3
+
+**Добавлено при сборке движка очков (WP-11, 14.10)** — номера с 170, чтобы не столкнуться с параллельными пакетами
+
+170. Строка очков пишется всегда (GS §2.12), но у смерти нет строки `extract` (её очки — не «0 за смерть», а не было
+    эвакуации); нулевой бонус verified пишется с id входа в ref, чтобы не занять день (да). Вариант — строка `extract`
+    `not_extracted` у каждой смерти. GS §2.12
+171. Строки без гильдии на входе, со сменой гильдии и ниже 5-го уровня идут в личный зачёт (`guild_id` null, очки у
+    игрока); персонал и аккаунт с живой `no_points` / `ban` этого сезона — 0 (новый код `sanctioned`) (да). GS P-1, §8.4
+172. Строка сверх `rowCap` — 0 с новым кодом `row_cap` и алертом (GS P-10 «0 и алерт» без кода) (да). GS P-10
+173. Адаптер Steppe до WP-8: нога T1 (эвакуация без глубины, как в предсезоне), босс — доля 1 на тире комнаты
+    (`STEPPE_BUDGET.TIER`, 30 очков, как в предсезоне), ставка жертвы — «не бесплатный кит», время жертвы до убийства — её
+    `on_map_ms` или часы шарда (да). Вариант — Steppe как T2 целиком (+5 глубины каждой эвакуации). GS P-3, P-6, P-7
+174. Общий потолок и один бонус P-8 прямо связанных аккаунтов (P-11) применяются на закрытии недели по графу
+    (`account_links.linked`) и подтверждённым толпам, а не только по связям, подтверждённым на проверке; излишек —
+    компенсирующими строками (да). Вариант — только подтверждённые флаги A-1. GS P-11
+175. Доска считается из журнала на каждом чтении (память 30 с), `season_guild_weeks` — кэш закрытой недели для дайджеста и
+    инварианта; на записи очков горячих строк гильдии нет (P-8 — advisory-блокировка «гильдия + сутки») (да). GS P-13, §8.10
+176. P-12 считает «не-PvP» гильдии по всем её строкам недели (не только держателей), т. е. на момент закрытия недели (да).
+    GS P-12
+177. Подсказка тай-брейка у гильдии между двумя равными соседями — самый глубокий шаг, который её поставил (как в v0)
+    (да). GS P-15
+178. Сезоны — строки `seasons`; `s0` открыт до строки S1, которую в день запуска пишет `scripts/season-start.ts` (сначала
+    changelog и конец `s0`); env предсезона читает только база без строк `seasons` (да). GS §1
+179. Журнал только дописывается — триггер и отзыв прав: web подключается владельцем таблицы, поэтому 037 отзывает
+    `UPDATE`/`DELETE` у самого владельца (владелец вправе сделать таблицу для себя только читаемой) и возвращает `UPDATE`
+    колонки `user_id` (п. 200); у суперпользователя права не проверяются — там держит триггер; слиянию разрешена
+    перепривязка `user_id` с `orig_user_id`; `preseason-sweep.sql` после 037 больше не переносит строки (да). GS §5.7, §8.7
+180. Колонка «Prize-eligible» доски считается для мест до `TOP_PLACES` (Z-1…Z-7, без адреса выплаты); у остальных — `null`
+    (да). GS §6.1
+181. `items.scored_at` ставится вместе со строкой `extract`, которая засчитала uid (в `award.ts`, не до вызова), вне сезона
+    не ставится — так держится инвариант §8.10 «uid с `scored_at` — ровно в одной строке `extract`» (да). GS P-2, §8.10
+182. Глобальное удержание снимается отдельным действием `release_paused` после `resume`, сразу для всего сезона, публичной
+    строкой changelog; пока пауза включена — отказ; строка, удержанная за это время по флагу, остаётся удержанной (да).
+    Вариант — `resume` сам возвращает все удержанные паузой строки. GS P-10, §8.6
+183. Z-7 на доске (`Prize-eligible`) и в `board/me`: держатели права мест с NFT (1–3) решаются одной пачкой, кандидат
+    другой гильдии — только против них; кандидаты вне топ-3 друг друга не блокируют (да). GS §7.1 Z-7
+184. Ушедшие после T−21 стоят в знаменателе дележа со своим P_u по тому же Z-1 (очки после покупки пропуска; без пропуска —
+    0) (да). Вариант — их P без фильтра пропуска. GS §7.3
+185. Строки участника не из снимка T−21 с момента блокировки — ключ `joined_after_lock` раскрытия доски, `left` — только
+    строки до блокировки (уходы до неё, M-4) (да). GS §5.5, §6.1
+186. PvP доски `provisional` — засчитанный PvP недель без дайджеста (`pvpProvisional` строки, `weekClosed` DTO); дайджест
+    несёт аннулирование по правилам (`voidedByRule`, строки `−X pts (rule N)`), правило не входит в хэшируемую строку (да).
+    GS §2.8, §8.7
+187. Пересмотрено 15.10 (третье ревью): псевдонимы v0 `SEASON_TIE_LABEL` и `SEASON.S1_LENGTH_DAYS` удалены в WP-11, как
+    велит «Наследство WP-1». Файлы WP-1 / WP-15 правятся по строке: `season-tab.tsx` и `season-live.tsx` печатают `tieLabel`
+    строки DTO, `season-landing.tsx` — `SEASON_RULES.LENGTH_DAYS` (файл теперь под `ui-numbers`, его прежние тексты —
+    базовый `ALLOW`, который WP-15 сводит к нулю), `season-copy.test.ts` — комментарий. Перевод этих файлов на DTO v1 —
+    по-прежнему WP-15. Псевдоним `SEASON_RULES` в `lib/season/season.ts` удалён: `app/season/page.tsx` берёт
+    `seasonRulesDto()` (да). Plan §0.3
+188. Держатель строки журнала — `coalesce(lock_user_id, user_id)`: слияние до блокировки T−21 переносит строки к
+    основному аккаунту вместе с членством и историей (они идут к нему же), слияние после блокировки оставляет строку за
+    аккаунтом из снимка состава (`lock_user_id` пишет триггер 037 при первой перепривязке после `roster_lock_at` сезона
+    строки), цепочка слияний через блокировку держит аккаунт снимка (да). Вариант — всегда `coalesce(orig_user_id,
+    user_id)`: тогда слияние до блокировки, при котором членство вторичного переходит к основному, выносит очки вторичного
+    из счёта (`left`). GS §5.7, M-8
+189. Все значения сезона по умолчанию — `await seasonNow(db)` (таблица `seasons`); `currentSeason()` устарела и вызывается
+    только в ветке ошибки чтения базы (`/season`), тест сканирует исходники; env `SPOILS_PRESEASON` / `SPOILS_SEASON_END`
+    читается только базой без строк `seasons` (да). GS §1
+190. Строка ленты `season_top3` — раз в сутки по снимку доски (cron `season-week-close`, 00:10 UTC, только первый прогон
+    дня): гильдия, которая стоит на месте 1–3 доски и в прошлом снимке стояла ниже или не стояла; в предсезоне и для
+    распущенной гильдии — нет; сервер строки — `SPOILS_WORLD_ID` (`eu1`), пока нет домашнего сервера гильдии (да).
+    Вариант — сразу при смене места (лента стала бы радаром, HW §11.1 против). HW §11.1
+191. Недели `s0`, начатые до деплоя 037, закрываются без P-11 для связанных и без P-12 (кэш и дайджест — да): строка
+    changelog `engine` v0 → v1 с `effective_week` = неделя после деплоя (миграция 037), `closeWeek` читает её
+    (`engineFromWeek`); у S1 строки нет — поправки с первой недели (да). Вариант — закрывать все недели `s0` по v1 задним
+    числом (призов в `s0` нет, но правила менялись бы назад). GS §0.3
+192. Правки WP-11 в файлах других пакетов — только без которых сезон v1 не работает, список — в статусе WP-11 «Правки в
+    файлах других пакетов»; в `raids.ts` — импорт и блок вызова: V хлама считает сводка сессии из `junk` вызова (п. 181),
+    `foundHaulCr` и `foundJunkCr` кормили только старый вызов и удалены с ним (да). Plan §0.3
+193. Метки по флагу (hold / release / void): отклонённый флаг — только release; void — только по подтверждённому; флаг
+    стороны жертвы (A-2) сужает любой выбор до строк PvP своей гильдии-убийцы от своих жертв; void всей гильдии —
+    санкция против неё, нужен A-14 `guildSanctionAllowed` (данные досье WP-13 + отметка проверяющего «маршруты в
+    реплее»); её PvP от одной гильдии жертв (`victimGuildId`) — «лишь часть её строк PvP», без A-14; hold всей гильдии —
+    по открытому или подтверждённому флагу этой гильдии (да). Вариант — A-14 и для hold.
+    GS §8.6, A-2, A-14
+194. Тренд вкладки `This week` — к месту гильдии на доске той же недели во вчерашнем снимке (`season_board_daily.week`,
+    `week_pos`); снимок другой недели не сравнивается, у `Last week` тренда нет (да). Вариант — тренд недели к месту
+    сезона (было; вводит в заблуждение). GS §6.1
+195. «Аннулированный участник не уступает место»: топ-`REVIEW_MEDIAN_TOP` (20) недели для медиан проверки считается по
+    журналу до любых hold и void админа (`reviewWeekTop`); поправки закрытия недели P-11 / P-12 — правила, а не санкция, —
+    остаются (да). GS §7.4 п. 4, §8.7
+196. `board/me` держит в памяти процесса `BOARD.API_MEMO_MS` общее: доску сезона и места с NFT (на сезон), строку и дележ
+    гильдии (на гильдию); строки журнала игрока и лимит недели читаются при каждом запросе (да). Вариант — `no-store` без
+    памяти (каждый опрос вкладки — полный пересчёт доски). GS §6.8
+197. Шапка доски несёт живой фонд (`pool`: SPOILS кошелька фонда + долг iDos-трат, `prizePoolLabel`, доли и NFT мест),
+    строка — публичный топ-5 вклада (`topContributors`: Σ c × W / S по неделям, вкладки недели — вклад недели); снимки дня
+    — `GET /api/season/board/daily` (да). GS §6.1, §6.6
+198. Одна книга правил: web считает номер и границы недели, T−21 и состояние сезона функциями книги
+    (`seasonWeekNo` / `seasonWeekBounds` / `seasonSchedule` / `seasonPhaseAt`), которые принимают конец строки `seasons`
+    (или открытый конец предсезона); граница ударов босса адаптера Steppe — первое число, при котором строка выше `rowCap`
+    (да). GS §0 п. 2
+199. Строки реестров WP-11 стоят в начале своих списков (кроны `vercel.json` / `schedule.json`, регистрация инвариантов,
+    таблицы `resetDb`), описание крона — `$comment` задачи, а не общая строка `$comment` файла: дописывание в конец
+    сталкивается с каждым пакетом той же волны (да). Plan §0.3
+200. Отзыв прав на журнал — у роли, которой подключается web (владелец `season_points`): `UPDATE`/`DELETE` сняты,
+    `UPDATE (user_id)` возвращён для слияния; роль берётся из `pg_class.relowner` в миграции (да). Вариант — отдельная роль
+    приложения без владения (нужна смена `DATABASE_URL` на проде). GS §8.7
 
 **Добавлено по замерам WP-6 (14.10) — прокси-замеры без телефонов, `docs/HEX_BENCH.md`**
 

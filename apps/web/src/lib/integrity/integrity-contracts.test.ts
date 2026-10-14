@@ -1,7 +1,8 @@
 /**
  * Integrity against the package's test database — the contracts with later packages and the second-pass
  * fixes (WP-13): season-scoped sanctions and the ban cache told only after the commit; a merge's payout
- * address under Z-6; A-7 on WP-12's membership history (MembershipSpan columns) and a loud mismatch;
+ * address under Z-6; A-7 on WP-12's membership history (the real table of migration 038 since WP-12; a
+ * missing or mismatched one is simulated by swapping it out) and a loud mismatch;
  * A-11's account week ceiling; the event-rule loader registry (`loader_missing` alerts); Z-9 sister pairs
  * on the season roster, WP-8's party_id squads and the confirmed pairs WP-16 reads; crowds as flags; the
  * game server's crash report as an A-10 flag; the A-14 checklist of a dossier.
@@ -36,7 +37,19 @@ import { confirmedSisterPairs, sisterGuildsDetector, sisterPairs } from "./siste
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
-after(() => closeTestDb(pool));
+
+/** Puts WP-12's real history table back if a test swapped it out (swapHistoryOut). */
+async function restoreHistory(): Promise<void> {
+  await db.execute(sql`do $$ begin
+    if to_regclass('guild_member_history_wp12') is not null then
+      drop table if exists guild_member_history;
+      alter table guild_member_history_wp12 rename to guild_member_history;
+    end if; end $$`);
+}
+after(async () => {
+  await restoreHistory();
+  await closeTestDb(pool);
+});
 
 const ADMIN = { id: "", nickname: "vlad" };
 const DAY = 86_400_000;
@@ -44,10 +57,12 @@ const NOW = new Date("2026-10-14T12:00:00Z");
 const SECRET = "test-secret-0123456789abcdef";
 
 beforeEach(async () => {
+  await restoreHistory();
   await resetDb(db);
   await db.execute(sql`truncate table session_marks, wallet_roots, account_links, integrity_flags, user_sanctions, sanction_appeals, replay_pins, spoils_faucet,
     admin_audit, player_origin, guilds, guild_members, season_points, season_guild_weeks restart identity cascade`);
-  await db.execute(sql`drop table if exists guild_member_history`);
+  // WP-12's real table (migration 038), emptied.
+  await db.execute(sql`truncate table guild_member_history restart identity`);
   await db.execute(sql`drop table if exists world_events`);
   await db.execute(sql`alter table raid_entries drop column if exists party_id`);
   resetSessionGate();
@@ -64,11 +79,18 @@ async function guild(tag: string, members: Array<[string, "leader" | "officer" |
   return g;
 }
 
-/** WP-12's table as the contract describes it (lib/integrity/membership.ts HISTORY_COLUMNS). */
+/**
+ * WP-12's table (migration 038, the contract's MembershipSpan columns — lib/integrity/membership.ts
+ * HISTORY_COLUMNS) is the real one now: nothing to create. Kept as a marker of the tests that read it.
+ */
 async function historyTable(): Promise<void> {
-  await db.execute(sql`create table guild_member_history (
-    id bigserial primary key, user_id uuid not null, guild_id uuid not null, joined_at timestamptz not null,
-    ended_at timestamptz, "end" text)`);
+  const r = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_member_history`);
+  assert.equal(Number(r.rows[0]?.n ?? -1), 0, "the real history table, empty");
+}
+
+/** Swaps WP-12's table out (renamed, restored by beforeEach) to see the detectors without it or with a wrong one. */
+async function swapHistoryOut(): Promise<void> {
+  await db.execute(sql`alter table guild_member_history rename to guild_member_history_wp12`);
 }
 const span = (u: string, g: string, joined: number, ended: number | null, end: "left" | "kicked" | "disbanded" | null) =>
   db.execute(sql`insert into guild_member_history (user_id, guild_id, joined_at, ended_at, "end")
@@ -154,7 +176,7 @@ describe("sanctions: season scope, the ban cache after the commit", () => {
 
 describe("merge and the payout address (Z-6)", () => {
   test("a primary taking the secondary's address after T−14 is an address set now: Z-6 flag, held; before T−14 nothing", async () => {
-    const season = (endsAt: number): SeasonInfo => ({ id: "s1", pointsId: "s1", name: "S1", endsAt, preseason: false });
+    const season = (endsAt: number): SeasonInfo => ({ id: "s1", pointsId: "s1", name: "S1", endsAt, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null });
     for (const [label, endsAt, flagged] of [
       ["after the lock", NOW.getTime() + 5 * DAY, true],
       ["before the lock", NOW.getTime() + 40 * DAY, false],
@@ -183,8 +205,10 @@ describe("merge lock on the T−21 roster (GS §5.7, M-8)", () => {
     await historyTable();
     const leader = await makeUser(db);
     const g = await guild("TOPR", [[leader, "leader"]]);
-    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-12', 500)`);
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false };
+    // WP-11: the board reads the journal (season_guild_weeks is only the week close's cache).
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('s1', ${g}, ${leader}, 'extract', 'top-guild-seed', 500, 500, '2026-10-12', ${new Date(NOW.getTime() - 20 * DAY)})`);
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null };
     const lockAt = seasonLocks(season)!.rosterLockAt;
     const t = NOW.getTime();
     const late = await makeUser(db);
@@ -203,6 +227,7 @@ describe("merge lock on the T−21 roster (GS §5.7, M-8)", () => {
 
 describe("A-7 on WP-12's history (contract: MembershipSpan)", () => {
   test("without the table: current members only, `partial`", async () => {
+    await swapHistoryOut();
     const r = asResult(await rosterChurnDetector.run(ctx()));
     assert.equal(r.status, "partial");
     assert.match(r.note!, /guild_member_history missing/);
@@ -238,12 +263,13 @@ describe("A-7 on WP-12's history (contract: MembershipSpan)", () => {
   });
 
   test("a history table that does not match the contract is an alert, not silence", async () => {
+    await swapHistoryOut();
     await db.execute(sql`create table guild_member_history (user_id uuid, guild_id uuid, joined_at timestamptz, left_at timestamptz, reason text)`);
     const r = asResult(await rosterChurnDetector.run(ctx()));
     assert.equal(r.status, "schema_mismatch");
     assert.match(r.note!, /ended_at, end/);
     const alerts: string[] = [];
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     await runIntegrity(db, { now: NOW, season, detectors: [rosterChurnDetector], alert: async (x) => void alerts.push(x) });
     assert.equal(alerts.length, 1);
     assert.match(alerts[0]!, /roster_churn schema_mismatch/);
@@ -263,6 +289,17 @@ describe("A-11: the account's week at ACCOUNT_WEEK_MAX (P-11)", () => {
     assert.deepEqual(drafts[0]!.evidence.accountWeekMax, [{ week: "2026-10-12", counted: SEASON_RULES.ACCOUNT_WEEK_MAX, zeroed: 0 }]);
     assert.equal(asResult(await botStatsDetector.run(ctx({ seasonId: "s2" }))).drafts.length, 0, "another season's rows");
   });
+
+  test("season weeks that start on another weekday (S1 from its launch day): the last week is still in the window", async () => {
+    // NOW is Wed 2026-10-14; a season started on a Thursday has weeks from Thu 10-08 and Thu 10-01 in the window.
+    const u = await makeUser(db);
+    const g = randomUUID();
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week) values
+      ('s1', ${g}, ${u}, 'extract', 'last', ${SEASON_RULES.ACCOUNT_WEEK_MAX}, ${SEASON_RULES.ACCOUNT_WEEK_MAX}, '2026-10-01'),
+      ('s1', ${g}, ${u}, 'extract', 'older', ${SEASON_RULES.ACCOUNT_WEEK_MAX}, ${SEASON_RULES.ACCOUNT_WEEK_MAX}, '2026-09-24')`);
+    const drafts = asResult(await botStatsDetector.run(ctx())).drafts;
+    assert.deepEqual(drafts.flatMap((d) => (d.evidence.accountWeekMax as Array<{ week: string }>).map((w) => w.week)), ["2026-10-01"]);
+  });
 });
 
 describe("event rules: the loader registry", () => {
@@ -273,7 +310,7 @@ describe("event rules: the loader registry", () => {
     assert.equal(r.status, "loader_missing");
     assert.match(r.note!, /WP-10/);
     const alerts: string[] = [];
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     const run = await runIntegrity(db, { now: NOW, season, detectors: [coexistDetector], alert: async (x) => void alerts.push(x) });
     assert.equal(run.detectors[0]!.status, "loader_missing");
     assert.match(alerts[0] ?? "", /coexist loader_missing/);
@@ -291,7 +328,7 @@ describe("Z-9 sister guilds", () => {
       { a: a3!, b: b3!, signal: "handoff", detail: "7d", source: "raid_entries" },
     ], NOW);
     const run = await sisterPairs(db, { now: NOW, rosterLockAt: null });
-    assert.equal(run.roster, "current");
+    assert.equal(run.roster, "holders", "WP-12's history is there: the score holders, not just current members");
     assert.equal(run.pairs.length, 1);
     assert.equal(run.pairs[0]!.handoffPairs, SEASON_RULES.Z9.HANDOFF_PAIRS);
     assert.equal(run.pairs[0]!.mixedSquadShare, null, "no party_id before WP-8");
@@ -360,7 +397,7 @@ describe("crowds in the nightly run", () => {
       await db.execute(sql`update users set wallet_pubkey = ${w} where id = ${u}`);
       await db.execute(sql`insert into wallet_roots (wallet, status, path, root) values (${w}, 'resolved', ${JSON.stringify([{ wallet: F, sig: `s${i}` }])}::jsonb, ${F})`);
     }
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     const r = await runIntegrity(db, { now: NOW, season, detectors: [], alert: async () => undefined });
     assert.deepEqual(r.errors, []);
     assert.equal(r.graph?.crowds, 1);

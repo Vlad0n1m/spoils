@@ -5,7 +5,7 @@ import { purgeOldReplays, unpinned } from "../admin/replay";
 import { removeReplayFiles, replayBudgetBytes, replayDir, volumeUsedShare } from "../admin/replay-disk";
 import { SYSTEM_ACTOR, writeAudit, type AuditActor } from "./audit";
 import { sendAlert } from "./alert";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 
 /**
  * Replays as evidence (GS §8.5, HW §13):
@@ -42,7 +42,7 @@ export async function pinReplay(
 /**
  * Admin pin / unpin of one replay (audited). A manual pin is review evidence like a flag's: it lasts to the
  * season end + FLAG_PIN_DAYS (`until`, flagPinUntil; without a season end the replay's life + as much), never
- * for ever — the privacy page promises no replay outlives that.
+ * for ever — the privacy page promises no replay outlives that. The season end is the `seasons` table's (seasonNow).
  */
 export async function adminPin(
   db: Db,
@@ -51,8 +51,9 @@ export async function adminPin(
   pin: boolean,
   note: string | null,
   now: Date = new Date(),
-  until: Date = flagPinUntil(seasonEndOf(currentSeason()), now.getTime()),
+  untilIn?: Date,
 ): Promise<boolean> {
+  const until = untilIn ?? flagPinUntil(seasonEndOf(await seasonNow(db, now.getTime())), now.getTime());
   return db.transaction(async (tx) => {
     const r = await tx.execute(sql`select 1 from replays where match_id = ${matchId}::uuid`);
     if (r.rows.length === 0) return false;
@@ -65,7 +66,7 @@ export async function adminPin(
 
 const DAY = 86_400_000;
 
-/** The season end a pin counts from: none in the preseason or without SPOILS_SEASON_END. */
+/** The season end a pin counts from: none in the preseason or without an end (`seasons.ends_at`). */
 export function seasonEndOf(s: Pick<SeasonInfo, "endsAt" | "preseason">): number | null {
   return s.preseason ? null : s.endsAt;
 }

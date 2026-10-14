@@ -32,3 +32,20 @@ test("itemDef ignores prototype keys; junkCredits prices dog tags by level", () 
   assert.equal(junkCredits([{ def: "junk_dogtag", qty: 1, lvl: 4 }]), dogTagCr(4));
   assert.equal(dogTagCr(100), 650);
 });
+
+test("WP-12 ration defs: one bound copy per ration base, same kind and icon, never junk", async () => {
+  const { RATION_BASES, rationBaseOf, rationDefOf } = await import("./item-defs.js");
+  for (const b of RATION_BASES) {
+    const d = itemDef(rationDefOf(b))!;
+    const base = itemDef(b)!;
+    assert.equal(d.ration, b);
+    assert.equal(rationBaseOf(d.id), b);
+    assert.equal(d.cat, base.cat);
+    assert.equal(d.icon, base.icon);
+    assert.equal(d.ammo, base.ammo);
+    assert.equal(d.med, base.med);
+    assert.equal(d.unique, false);
+  }
+  assert.equal(rationBaseOf("ammo_light"), null);
+  assert.equal(junkCredits([{ def: "ration_ammo_light", qty: 60 }]), 0);
+});

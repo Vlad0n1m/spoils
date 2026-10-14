@@ -1,5 +1,6 @@
 import type { DetectorContext } from "./types";
 import type { HolderRound, SidePairSummary, SparringSummary, TrophyRow } from "./events";
+import { lateSpikeLoader } from "./loaders/late-spike";
 
 /**
  * Registry of the loaders of the event detectors (GS §8.3; docs/HEX_WORLD_PLAN.md §0.3 «Реестры»): A-3,
@@ -38,10 +39,12 @@ export const EVENT_RULE_DATA: Readonly<Record<EventRule, { table: string; owner:
   feeder: { table: "world_events", owner: "WP-10" },
   uncontested_share: { table: "world_events", owner: "WP-10" },
   ground_pickup: { table: "resource_units", owner: "WP-10" },
-  late_spike: { table: "guild_donations", owner: "WP-10" },
+  late_spike: { table: "guild_donations", owner: "WP-12 (table, loader) / WP-10 (rows)" },
   transit_conservation: { table: "raid_hops", owner: "WP-8" },
   sparring: { table: "world_events", owner: "WP-10" },
 };
 
 /** The registered loaders — one line per rule, added by its owner (EVENT_RULE_DATA). */
-export const EVENT_LOADERS: Partial<EventLoaders> = {};
+export const EVENT_LOADERS: Partial<EventLoaders> = {
+  late_spike: lateSpikeLoader, // WP-12: guild_donations (migration 038)
+};

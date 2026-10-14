@@ -12,6 +12,7 @@ import { BcryptBusyError, hashPassword } from "@/lib/password";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { clientIp, registerLimiter } from "@/lib/auth-rate-limit";
 import { carryGuestOnSignUp } from "@/lib/account/guest-carry";
+import { nameAllowed } from "@/lib/chat/filter";
 
 const bodySchema = z.object({
   email: z.string().email().transform((s) => s.trim().toLowerCase()),
@@ -48,6 +49,8 @@ export async function POST(req: Request) {
     );
   }
   const { email, nickname, password } = parsed.data;
+  // The chat's nickname filter (WP-14, HW §11.3): profanity with look-alikes, reserved roots (admin, staff…).
+  if (!nameAllowed(nickname)) return NextResponse.json({ error: "name_filtered" }, { status: 400 });
 
   const emailDup = await db
     .select({ id: users.id })

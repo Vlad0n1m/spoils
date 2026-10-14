@@ -5,6 +5,7 @@
  * FRIENDS.MAX_PENDING) hold under concurrent requests.
  */
 import { sql } from "drizzle-orm";
+import { blockedEither } from "../chat/blocks";
 import { FRIENDS } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { fail, findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type SocialResult } from "./common";
@@ -128,6 +129,7 @@ export async function friendAction(
     const existing = await pairRow(tx, pair.lo, pair.hi);
     switch (action) {
       case "request": {
+        if (await blockedEither(tx, self, them)) return fail("blocked");
         const [myFriends, theirFriends, mineP, theirsP] = await Promise.all([
           friendCount(tx, self),
           friendCount(tx, them),

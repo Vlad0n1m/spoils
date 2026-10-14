@@ -710,6 +710,19 @@ test("§1 season time: weeks, schedule, phases, the donate deadline", () => {
   assert.equal(seasonPhaseAt(START, T + 8 * DAY), "final");
   assert.equal(donateDeadline(START, START + 3 * DAY), START + 7 * DAY + SEASON_RULES.DONATE_GRACE_MS);
   assert.equal(donateDeadline(START, T - MIN), T + SEASON_RULES.DONATE_GRACE_MS);
+  // A season row with its own end (WP-11: the web reads seasons.ends_at through these), or an open one (the preseason s0).
+  const short = START + 30 * DAY;
+  assert.equal(seasonWeekNo(START, short - 1, short), 5);
+  assert.equal(seasonWeekNo(START, short, short), null);
+  assert.equal(seasonWeekNo(START, T + 70 * DAY, null), 25, "an open end keeps counting weeks");
+  assert.deepEqual(seasonWeekBounds(START, 5, short), { start: START + 28 * DAY, end: short });
+  assert.deepEqual(seasonWeekBounds(START, 6, short), { start: START + 35 * DAY, end: START + 35 * DAY }, "past the end: empty");
+  assert.deepEqual(seasonWeekBounds(START, 16, null), { start: START + 105 * DAY, end: START + 112 * DAY });
+  assert.equal(seasonWeekBounds(START, 17).end, seasonWeekBounds(START, 17).start, "past the rule's end: empty, never negative");
+  assert.equal(seasonSchedule(START, short).rosterLockAt, short - 21 * DAY);
+  assert.equal(seasonPhaseAt(START, short + 1, short), "closing");
+  assert.equal(seasonPhaseAt(START, short - 1, short), "live");
+  assert.deepEqual(seasonSchedule(START), seasonSchedule(START, T), "the default end is the rule's");
 });
 
 test("zero reasons: every code has a label and a rule; the labels read as GS §2.12 and follow the constants", () => {

@@ -2,7 +2,7 @@ import { db } from "@/db/client";
 import { adminJson } from "@/lib/admin/guard";
 import { adminRoute } from "@/lib/admin/server";
 import { payoutsView } from "@/lib/integrity/admin";
-import { currentSeason } from "@/lib/season/config";
+import { seasonNow } from "@/lib/season/config";
 
 export const dynamic = "force-dynamic";
 
@@ -12,5 +12,5 @@ export const dynamic = "force-dynamic";
  * manifest and the payouts themselves come with WP-16. Admins only.
  */
 export async function GET() {
-  return adminRoute(async () => adminJson(await payoutsView(db, currentSeason())));
+  return adminRoute(async () => adminJson(await payoutsView(db, await seasonNow(db))));
 }

@@ -4,7 +4,7 @@ import { adminJson } from "@/lib/admin/guard";
 import { adminRoute } from "@/lib/admin/server";
 import { noteOf, readBody, writerOnly } from "@/lib/integrity/admin-route";
 import { decideAppeal, issueSanction, listSanctions, revokeSanction } from "@/lib/integrity/sanctions";
-import { currentSeason } from "@/lib/season/config";
+import { seasonNow } from "@/lib/season/config";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +45,7 @@ export async function POST(req: Request) {
           until,
           flagId: flagId !== null && Number.isSafeInteger(flagId) ? flagId : null,
           replayWatched: b.replayWatched === true,
-          seasonId: currentSeason().pointsId,
+          seasonId: (await seasonNow(db)).pointsId,
         });
         if (!r.ok && r.error === "flag_not_theirs") {
           return adminJson({ ...r, message: "Флаг не про этот аккаунт и не про его гильдию (GS §8.4)." }, 400);

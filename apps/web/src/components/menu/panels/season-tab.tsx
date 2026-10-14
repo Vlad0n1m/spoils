@@ -12,7 +12,6 @@ import { Paged } from "@/components/paged";
 import { VerifiedBadge } from "../verified-badge";
 import { timeLeftText } from "@/lib/season/format";
 import { PreseasonNote } from "@/components/season/preseason-note";
-import { SEASON_TIE_LABEL } from "@extract/shared";
 
 /**
  * Guild · Season (lib/season, docs/GUILDS.md «Сезон»): the season (name, time left, live prize pool),
@@ -147,7 +146,7 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
           <p className="font-body text-sm text-white/80">
             <b className="tabular-nums text-zooa-lime">{n(g.points)}</b> points{g.rank !== null ? ` · rank #${g.rank}` : ""} · you: {n(me.myPoints)}
           </p>
-          {g.tie && <p className="font-body text-xs text-white/60">{SEASON_TIE_LABEL[g.tie]}</p>}
+          {g.tieLabel && <p className="font-body text-xs text-white/60">{g.tieLabel}</p>}
           <div className="font-body text-xs text-white/70">
             This week: {n(weekTotal)} points{g.week.bonus > 0 ? ` (${n(g.week.bonus)} verified bonus)` : ""}
             {weekTotal > g.week.knee

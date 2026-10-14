@@ -33,6 +33,7 @@ export * from "./resource-events.js";
 export * from "./tile-loot.js";
 export * from "./season-rules.js";
 export * from "./guild-base.js";
+export * from "./guild-designs.js";
 export * from "./chat.js";
 export * from "./integrity-rules.js";
 export * from "./crash-report.js";
@@ -45,6 +46,6 @@ export * from "./map/hex/shape.js";
 export * from "./map/hex/tile.js";
 export * from "./map/hex/site.js";
 export * from "./map/hex/world-meta.js";
-// v0 season points (season.ts) keep the bare name until WP-11 moves the callers to season-rules.ts.
-export { extractPoints } from "./season.js";
+// WP-11 removed the v0 season points (season.ts): `extractPoints` is the rules book's (season-rules.ts); the
+// WP-2 alias stays for the callers that imported it meanwhile.
 export { extractPoints as extractPointsV1 } from "./season-rules.js";

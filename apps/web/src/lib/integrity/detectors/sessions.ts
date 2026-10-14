@@ -277,11 +277,15 @@ export const voidRateDetector: Detector = {
   },
 };
 
-/** Monday (UTC, ISO date) of the week of `t`. */
-const mondayOf = (t: number): string => {
+/**
+ * The first day (UTC, ISO date) a week of the window may start on: the week holding `t − WEEK_DAYS` starts at most
+ * WEEK_DAYS − 1 days before it. Season weeks start on the season's own weekday (WP-11 `seasons.starts_at`, 00:00 UTC),
+ * the preseason's on Monday — `week ≥ this` keeps exactly this week and the last for both.
+ */
+const windowWeeksFrom = (t: number): string => {
   const d = new Date(t);
   const day = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  return new Date(day - ((d.getUTCDay() + 6) % 7) * DAY_MS).toISOString().slice(0, 10);
+  return new Date(day - (2 * SEASON_RULES.WEEK_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
 };
 
 /**
@@ -290,7 +294,7 @@ const mondayOf = (t: number): string => {
  * — the rows the ceiling zeroed.
  */
 export async function loadCapWeeks(db: Pick<Db, "execute">, seasonId: string, now: Date): Promise<CapWeek[]> {
-  const from = mondayOf(now.getTime() - SEASON_RULES.WEEK_DAYS * DAY_MS);
+  const from = windowWeeksFrom(now.getTime());
   const zeroCol = (await tableColumns(db, "season_points")).has("zero_reason");
   const r = await db.execute<{ user_id: string; week: string; counted: number; zeroed: number }>(sql`
     select user_id::text as user_id, week::text as week, coalesce(sum(points), 0)::int as counted,

@@ -34,6 +34,7 @@ import {
   primaryKey,
   check,
   customType,
+  pgSequence,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
@@ -144,6 +145,9 @@ export const users = pgTable(
     /** SPOILS payout destination (Z-6): `sol:<wallet>` or `idos:<iDos user id>`; set with a re-auth (lib/integrity/payout-dest.ts). */
     payoutDest: text("payout_dest"),
     payoutDestAt: timestamp("payout_dest_at", { withTimezone: true }),
+    // --- WP-14 --- (migration 040, HW §11.1)
+    /** «Hide my name in the world feed»: the feed names this player CHAT.HIDE_NAME_AS (lib/world/events.ts postFeed). */
+    feedHideName: boolean("feed_hide_name").notNull().default(false),
   },
   (t) => ({
     emailIdx: uniqueIndex("users_email_idx").on(t.email),
@@ -379,6 +383,8 @@ export const itemStateEnum = pgEnum("item_state", [
   "destroyed",
   /** Sent to the owner's wallet as a SPOILS Metaplex Core asset (lib/onchain); chain_asset names it. */
   "onchain",
+  // --- WP-12 --- (migration 038): in a guild's shared storage (guild_storage row, owner NULL; GS §4.5).
+  "guild_store",
 ]);
 
 export const itemOriginEnum = pgEnum("item_origin", [
@@ -1331,7 +1337,8 @@ export const passUnlocks = pgTable(
     // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 021; removed when it no longer does).
     // 'store': a cosmetic bought in the SPOILS store (lib/store, migration 031).
     // --- WP-3 --- 'cr': a CR cosmetic bought from the trader (lib/market/trader.ts buyCrCosmetic, migration 033).
-    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr')`),
+    // --- WP-12 --- 'workshop': a skin printed in a guild workshop for its member (lib/guild/cosmetics.ts, migration 038).
+    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr', 'workshop')`),
   }),
 );
 
@@ -1868,6 +1875,9 @@ export const guildMembers = pgTable(
     joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
     /** The newest guild_chat id this member has read (unread dot). */
     chatSeenId: bigint("chat_seen_id", { mode: "number" }).notNull().default(0),
+    // --- WP-12 --- (migration 038)
+    /** M-2: on a recruit seat since (joined below level 10 with the main seats full); NULL on a main seat. */
+    recruitSince: timestamp("recruit_since", { withTimezone: true }),
   },
   (t) => ({
     guild: index("guild_members_guild_idx").on(t.guildId),
@@ -1929,6 +1939,8 @@ export const guildChat = pgTable(
     kind: text("kind").$type<"msg" | "system">().notNull().default("msg"),
     body: text("body").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-14 --- (migration 040): copied into chat_messages — a second run of 040 copies only rows without it.
+    movedAt: timestamp("moved_at", { withTimezone: true }),
   },
   (t) => ({
     guildId: index("guild_chat_guild_id_idx").on(t.guildId, t.id),
@@ -1951,6 +1963,8 @@ export const guildChatReports = pgTable(
     authorNickname: text("author_nickname").notNull().default(""),
     body: text("body").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-14 --- (migration 040): copied into chat_reports.
+    movedAt: timestamp("moved_at", { withTimezone: true }),
   },
   (t) => ({
     once: uniqueIndex("guild_chat_reports_once_idx").on(t.messageId, t.reporterId),
@@ -2034,22 +2048,44 @@ export const seasonPasses = pgTable(
   }),
 );
 
-/** Season points ledger (lib/season/points.ts): one row per earning; guild = the raid session's guild (GS P-1). */
+/**
+ * Season points ledger (lib/season/award.ts): one row per earning, also when it counts 0 (`zero_reason`, GS §2.12);
+ * guild = the raid session's guild (GS P-1), null for a personal-only row. Append-only (GS §8.7, a trigger of
+ * migration 037): a void is a compensating row (`voids_id`, `rule`, points ≤ 0).
+ */
 export const seasonPoints = pgTable(
   "season_points",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
     seasonId: text("season_id").notNull(),
-    guildId: uuid("guild_id").notNull(),
+    // --- WP-11 --- (migration 037): null = a personal-only row (no_guild, guild_changed, level, staff).
+    guildId: uuid("guild_id"),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    source: text("source").$type<"extract" | "boss" | "pvp" | "verified_daily">().notNull(),
+    source: text("source").$type<"extract" | "donate" | "trophy" | "boss" | "pvp" | "verified_daily">().notNull(),
     refId: text("ref_id").notNull(),
     rawPoints: integer("raw_points").notNull(),
     points: integer("points").notNull(),
     week: date("week").notNull(),
     at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-11 --- (migration 037)
+    /** Tile tier of the row (P-3 depth, P-6 boss, P-7 kill); null for verified_daily. */
+    tier: smallint("tier"),
+    /** Leg of the session (HW §7.5; 1 on the Steppe). */
+    legNo: smallint("leg_no"),
+    /** Why points < raw_points or why the guild does not get it (GS §2.12); null = counted in full. */
+    zeroReason: text("zero_reason"),
+    /** A compensating row: the row it voids (points ≤ 0). */
+    voidsId: bigint("voids_id", { mode: "number" }),
+    /** Rule of a compensating row (P-11, P-12, A-2, …). */
+    rule: text("rule"),
+    /** The account that earned the row when a merge re-pointed user_id (GS §5.7). */
+    origUserId: uuid("orig_user_id"),
+    /** The account the T−21 roster names, kept when a merge re-points the row after the roster lock (GS §5.7, M-8). */
+    lockUserId: uuid("lock_user_id"),
+    /** pvp: the victim's session guild (P-7 pair limit, P-12). */
+    victimGuildId: uuid("victim_guild_id"),
   },
   (t) => ({
     ref: uniqueIndex("season_points_ref_idx").on(t.source, t.refId),
@@ -2057,12 +2093,23 @@ export const seasonPoints = pgTable(
     guild: index("season_points_guild_idx").on(t.seasonId, t.guildId),
     // --- WP-1 --- (migration 032): GS P-8's verified bonuses of one guild in a UTC day, without reading the guild's whole season.
     verifiedDay: index("season_points_verified_day_idx").on(t.seasonId, t.guildId, t.at).where(sql`source = 'verified_daily'`),
-    source: check("season_points_source", sql`${t.source} in ('extract', 'boss', 'pvp', 'verified_daily')`),
-    amounts: check("season_points_amounts", sql`${t.points} >= 0 and ${t.rawPoints} >= ${t.points}`),
+    // --- WP-11 --- (migration 037)
+    week: index("season_points_week_idx").on(t.seasonId, t.week),
+    voids: index("season_points_voids_idx").on(t.voidsId).where(sql`voids_id is not null`),
+    userWeek: index("season_points_user_week_idx").on(t.seasonId, t.userId, t.week),
+    /** P-7: the victim guild's non-PvP points over the last 7 days, any season (lib/season/award.ts guildNonPvp). */
+    guildAt: index("season_points_guild_at_idx").on(t.guildId, t.at).where(sql`guild_id is not null`),
+    source: check("season_points_source", sql`${t.source} in ('extract', 'donate', 'trophy', 'boss', 'pvp', 'verified_daily')`),
+    amounts: check("season_points_amounts", sql`${t.rawPoints} >= ${t.points}`),
+    sign: check("season_points_sign", sql`(${t.voidsId} is null and ${t.points} >= 0) or (${t.voidsId} is not null and ${t.points} <= 0)`),
   }),
 );
 
-/** Per guild and UTC week: raid points + the verified daily bonus, as earned (the board counts each week through the GS P-13 knee). */
+/**
+ * Per guild and season week (`week` = the week's first day): the cache of the guild week (lib/season/week-close.ts,
+ * GS P-13) — points (raid sources) + bonus (verified) = S of the week's score holders, raw, w = the knee of S,
+ * closed, reached_at, digest. The board reads the journal; the cache is written at the week close.
+ */
 export const seasonGuildWeeks = pgTable(
   "season_guild_weeks",
   {
@@ -2072,6 +2119,12 @@ export const seasonGuildWeeks = pgTable(
     points: integer("points").notNull().default(0),
     bonus: integer("bonus").notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-11 --- (migration 037)
+    raw: integer("raw").notNull().default(0),
+    w: integer("w").notNull().default(0),
+    closed: boolean("closed").notNull().default(false),
+    reachedAt: timestamp("reached_at", { withTimezone: true }),
+    digest: text("digest"),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.seasonId, t.guildId, t.week] }),
@@ -2247,6 +2300,8 @@ export const userSanctions = pgTable(
     revokedBy: uuid("revoked_by"),
     revokeNote: text("revoke_note"),
     appealId: bigint("appeal_id", { mode: "number" }),
+    // --- WP-14 --- (migration 040): a chat sanction's channel scope — null every chat channel, 'g' Global only (HW §11.4–§11.5).
+    chatScope: text("chat_scope").$type<"g" | "guild" | "party">(),
   },
   (t) => ({
     user: index("user_sanctions_user_idx").on(t.userId, t.at),
@@ -2257,6 +2312,8 @@ export const userSanctions = pgTable(
     ),
     scopeKnown: check("user_sanctions_scope", sql`${t.scope} in ('chat', 'season', 'account')`),
     sourceKnown: check("user_sanctions_source", sql`${t.source} in ('auto', 'admin')`),
+    // --- WP-14 --- (migration 040)
+    chatScopeKnown: check("user_sanctions_chat_scope", sql`${t.chatScope} is null or ${t.chatScope} in ('g', 'guild', 'party')`),
   }),
 );
 
@@ -2313,5 +2370,554 @@ export const spoilsFaucet = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.userId, t.seasonId] }),
     nonneg: check("spoils_faucet_nonneg", sql`${t.receivedBase} >= 0 and ${t.idosSpentBase} >= 0 and ${t.poolSkippedBase} >= 0`),
+  }),
+);
+
+// --- WP-11 --- (migration 037; docs/GUILD_SEASON_RULES.md §1–§3, §6, §8.7)
+
+/** Seasons (GS §1): one row per season, written once and shown publicly; points belong to the season holding their time. */
+export const seasons = pgTable(
+  "seasons",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    rulesVersion: text("rules_version").notNull(),
+    rulesSha256: text("rules_sha256"),
+    rosterLockAt: timestamp("roster_lock_at", { withTimezone: true }),
+    status: text("status").$type<"preseason" | "live" | "final">().notNull().default("live"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    starts: index("seasons_starts_idx").on(t.startsAt),
+    status: check("seasons_status", sql`${t.status} in ('preseason', 'live', 'final')`),
+    dates: check("seasons_dates", sql`${t.endsAt} is null or ${t.endsAt} > ${t.startsAt}`),
+  }),
+);
+
+/** Public changelog of everything that touches the competition (GS §8.7): time, was → now, reason. */
+export const seasonRulesChangelog = pgTable(
+  "season_rules_changelog",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    seasonId: text("season_id").notNull(),
+    version: text("version").notNull(),
+    effectiveWeek: integer("effective_week"),
+    param: text("param").notNull(),
+    oldValue: jsonb("old_value"),
+    newValue: jsonb("new_value"),
+    reason: text("reason").notNull(),
+    by: uuid("by"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    season: index("season_rules_changelog_season_idx").on(t.seasonId, t.at),
+  }),
+);
+
+/** A closed week's public digest (GS §8.7): sha256 of its ordered rows and the totals per guild. */
+export const seasonWeekDigests = pgTable(
+  "season_week_digests",
+  {
+    seasonId: text("season_id").notNull(),
+    week: date("week").notNull(),
+    weekNo: integer("week_no").notNull(),
+    sha256: text("sha256").notNull(),
+    rowCount: integer("row_count").notNull(),
+    totals: jsonb("totals").$type<Record<string, unknown>>().notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.week] }),
+  }),
+);
+
+/** GS P-11: counted and raw points of one account in one season week (Σ its rows = counted). */
+export const seasonUserWeeks = pgTable(
+  "season_user_weeks",
+  {
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    week: date("week").notNull(),
+    counted: integer("counted").notNull().default(0),
+    raw: integer("raw").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.userId, t.week] }),
+  }),
+);
+
+/** GS M-8: one prize claim per account and season — the guild of its T−21 roster row. */
+export const seasonClaims = pgTable(
+  "season_claims",
+  {
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.userId] }),
+    guild: index("season_claims_guild_idx").on(t.seasonId, t.guildId),
+  }),
+);
+
+/** GS M-8: the T−21 roster (cron season-roster-lock, written once): the score holders at the lock. */
+export const seasonRosters = pgTable(
+  "season_rosters",
+  {
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    kind: text("kind").$type<"member" | "kicked">().notNull().default("member"),
+    joinedAt: timestamp("joined_at", { withTimezone: true }),
+    lockedAt: timestamp("locked_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.userId] }),
+    guild: index("season_rosters_guild_idx").on(t.seasonId, t.guildId),
+    kind: check("season_rosters_kind", sql`${t.kind} in ('member', 'kicked')`),
+  }),
+);
+
+/** The season's standings at the review (WP-16): `removed` + rule drops a guild from the prizes (GS §7.2). */
+export const seasonResults = pgTable(
+  "season_results",
+  {
+    seasonId: text("season_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    pos: integer("pos").notNull(),
+    prizeRank: integer("prize_rank"),
+    score: integer("score").notNull(),
+    status: text("status").$type<"draft" | "provisional" | "final" | "removed">().notNull().default("draft"),
+    rule: text("rule"),
+    note: text("note"),
+    data: jsonb("data").$type<Record<string, unknown>>(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.guildId] }),
+    status: check("season_results_status", sql`${t.status} in ('draft', 'provisional', 'final', 'removed')`),
+  }),
+);
+
+/** The board's daily snapshot (GS §6.6 «Daily standings», the trend arrow of §6.1). */
+export const seasonBoardDaily = pgTable(
+  "season_board_daily",
+  {
+    seasonId: text("season_id").notNull(),
+    day: date("day").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    pos: integer("pos").notNull(),
+    score: integer("score").notNull(),
+    weekCounted: integer("week_counted").notNull().default(0),
+    /** The week of the snapshot's This week board (the trend of that tab), and the guild's place on it (null: not on it). */
+    week: date("week"),
+    weekPos: integer("week_pos"),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.day, t.guildId] }),
+  }),
+);
+
+/** Hold / release of point rows (GS §8.7): the latest mark of a row wins. */
+export const seasonPointMarks = pgTable(
+  "season_point_marks",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    pointId: bigint("point_id", { mode: "number" }).notNull(),
+    kind: text("kind").$type<"hold" | "release">().notNull(),
+    rule: text("rule"),
+    flagId: bigint("flag_id", { mode: "number" }),
+    by: uuid("by"),
+    note: text("note"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    point: index("season_point_marks_point_idx").on(t.pointId, t.at),
+    kind: check("season_point_marks_kind", sql`${t.kind} in ('hold', 'release')`),
+  }),
+);
+
+// --- WP-14 --- (migration 040; docs/HEX_WORLD.md §11)
+
+/** Revisions of chat lines: an insert and every later change of a line take the next one (lib/chat). */
+export const chatRevSeq = pgSequence("chat_rev_seq");
+
+export type ChatLineState = "ok" | "hidden" | "shadow" | "deleted" | "queued";
+
+/**
+ * Every chat line (HW §11.1): Global `g:<world>`, Guild `guild:<id>`, Party `party:<id>`, the feed `sys:<world>`.
+ * A poll reads `rev > after` per channel: a hidden, deleted or unhidden line takes a new revision and reaches the
+ * clients like a new one. `to_user` — only that account sees the line; `mentions` — the accounts an @Nick named.
+ */
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    rev: bigint("rev", { mode: "number" }).notNull().default(sql`nextval('chat_rev_seq'::regclass)`),
+    channel: text("channel").notNull(),
+    ckind: text("ckind").$type<"g" | "guild" | "party" | "sys">().notNull(),
+    userId: uuid("user_id"),
+    nickname: text("nickname").notNull().default(""),
+    tag: text("tag"),
+    kind: text("kind").$type<"msg" | "system" | "feed">().notNull().default("msg"),
+    body: text("body").notNull(),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+    mentions: uuid("mentions").array(),
+    state: text("state").$type<ChatLineState>().notNull().default("ok"),
+    toUser: uuid("to_user"),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    channelRev: index("chat_messages_channel_rev_idx").on(t.channel, t.rev),
+    channelId: index("chat_messages_channel_id_idx").on(t.channel, t.id),
+    channelAt: index("chat_messages_channel_at_idx").on(t.channel, t.createdAt),
+    user: index("chat_messages_user_idx").on(t.userId, t.createdAt).where(sql`user_id is not null`),
+    ckindAt: index("chat_messages_ckind_at_idx").on(t.ckind, t.createdAt),
+    mentions: index("chat_messages_mentions_idx").using("gin", t.mentions).where(sql`mentions is not null`),
+    queued: index("chat_messages_queued_idx").on(t.channel, t.id).where(sql`state = 'queued'`),
+    ckindKnown: check("chat_messages_ckind", sql`${t.ckind} in ('g', 'guild', 'party', 'sys')`),
+    kindKnown: check("chat_messages_kind", sql`${t.kind} in ('msg', 'system', 'feed')`),
+    stateKnown: check("chat_messages_state", sql`${t.state} in ('ok', 'hidden', 'shadow', 'deleted', 'queued')`),
+    bodyLength: check("chat_messages_body_length", sql`char_length(${t.body}) between 1 and 500`),
+  }),
+);
+
+/** The newest line id an account has read in a channel (unread badges, PartyStateDto.chat). */
+export const chatCursors = pgTable(
+  "chat_cursors",
+  {
+    userId: uuid("user_id").notNull(),
+    channel: text("channel").notNull(),
+    lastReadId: bigint("last_read_id", { mode: "number" }).notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.channel] }),
+    channel: index("chat_cursors_channel_idx").on(t.channel),
+  }),
+);
+
+/** «Block» by account (≤ CHAT.BLOCK_MAX): lines cut on the server, no party invites or friend requests between the two. */
+export const userBlocks = pgTable(
+  "user_blocks",
+  {
+    userId: uuid("user_id").notNull(),
+    blockedId: uuid("blocked_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.blockedId] }),
+    blocked: index("user_blocks_blocked_idx").on(t.blockedId),
+    notSelf: check("user_blocks_not_self", sql`${t.userId} <> ${t.blockedId}`),
+  }),
+);
+
+/** A report on a line (HW §11.5): a copy of it, ±CHAT.REPORT.CONTEXT_LINES of context, the reporter's group at the time. */
+export const chatReports = pgTable(
+  "chat_reports",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    messageId: bigint("message_id", { mode: "number" }).notNull(),
+    channel: text("channel").notNull(),
+    /** null — an automatic report (a spam wave, CHAT.FILTER.WAVE). */
+    reporterId: uuid("reporter_id"),
+    authorId: uuid("author_id"),
+    authorNickname: text("author_nickname").notNull().default(""),
+    body: text("body").notNull(),
+    reason: text("reason").$type<"spam" | "abuse" | "scam" | "cheating" | "other">().notNull(),
+    context: jsonb("context").$type<Array<{ id: number; nick: string; text: string; at: number }>>().notNull().default(sql`'[]'::jsonb`),
+    /** The reporter's guild id, or `none`, when filed (all guildless reporters are one group). */
+    reporterGroup: text("reporter_group"),
+    /** The reporter qualified for the auto action when filing (age, level, not reports_ignored). */
+    counts: boolean("counts").notNull().default(false),
+    status: text("status").$type<"open" | "confirmed" | "rejected">().notNull().default("open"),
+    /** 1 — the author drew an auto action: the group goes to the top of the queue. */
+    priority: smallint("priority").notNull().default(0),
+    auto: boolean("auto").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decidedBy: uuid("decided_by"),
+  },
+  (t) => ({
+    once: uniqueIndex("chat_reports_once_idx").on(t.messageId, t.reporterId),
+    author: index("chat_reports_author_idx").on(t.authorId, t.createdAt),
+    reporter: index("chat_reports_reporter_idx").on(t.reporterId, t.createdAt),
+    queue: index("chat_reports_queue_idx").on(t.status, t.priority, t.createdAt),
+    reasonKnown: check("chat_reports_reason", sql`${t.reason} in ('spam', 'abuse', 'scam', 'cheating', 'other')`),
+    statusKnown: check("chat_reports_status", sql`${t.status} in ('open', 'confirmed', 'rejected')`),
+  }),
+);
+
+/** Per channel: the admin's slow mode and lock, Global's auto slow mode (hysteresis), the last system line (feed gaps). */
+export const chatChannelSettings = pgTable(
+  "chat_channel_settings",
+  {
+    channel: text("channel").primaryKey(),
+    slowMs: integer("slow_ms").notNull().default(0),
+    locked: boolean("locked").notNull().default(false),
+    autoSlowMs: integer("auto_slow_ms").notNull().default(0),
+    /** Since when Global has had fewer than CHAT.SLOW.RELEASE_BELOW lines a minute (null — not quiet). */
+    quietSince: timestamp("quiet_since", { withTimezone: true }),
+    lastSysAt: timestamp("last_sys_at", { withTimezone: true }),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    slow: check("chat_channel_settings_slow", sql`${t.slowMs} between 0 and 120000 and ${t.autoSlowMs} between 0 and 120000`),
+  }),
+);
+
+// --- WP-12 --- (migration 038; docs/GUILD_SEASON_RULES.md §4–§5, rules book packages/shared/src/guild-base.ts)
+
+/** The base of a guild (GS §4.2): its level 1..8, never lowered. Not a FK (plan §0.2). */
+export const guildBases = pgTable(
+  "guild_bases",
+  {
+    guildId: uuid("guild_id").primaryKey(),
+    level: smallint("level").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    upgradedAt: timestamp("upgraded_at", { withTimezone: true }),
+  },
+  (t) => ({
+    level: check("guild_bases_level", sql`${t.level} between 1 and 8`),
+  }),
+);
+
+/** The base store (B-2, B-3, B-5): BP by resource, hundredths. */
+export const guildBaseStore = pgTable(
+  "guild_base_store",
+  {
+    guildId: uuid("guild_id").notNull(),
+    resource: text("resource").notNull(),
+    bp: numeric("bp", { precision: 14, scale: 2 }).notNull().default("0"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.resource] }),
+    bp: check("guild_base_store_bp", sql`${t.bp} >= 0`),
+    resource: check(
+      "guild_base_store_resource",
+      sql`${t.resource} in ('oil', 'water', 'provisions', 'scrap', 'electronics', 'gold', 'serum')`,
+    ),
+  }),
+);
+
+/** One donation (B-2; WP-10 writes them, requestId idempotent per user). */
+export const guildDonations = pgTable(
+  "guild_donations",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    requestId: text("request_id").notNull(),
+    resource: text("resource").notNull(),
+    units: integer("units").notNull(),
+    bp: numeric("bp", { precision: 14, scale: 2 }).notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    request: uniqueIndex("guild_donations_request_idx").on(t.userId, t.requestId),
+    guild: index("guild_donations_guild_idx").on(t.guildId, t.at),
+    units: check("guild_donations_units", sql`${t.units} > 0 and ${t.bp} >= 0`),
+  }),
+);
+
+export type GuildBaseLogKind = "upgrade" | "ration" | "deposit" | "withdraw" | "donate" | "design" | "equip" | "print";
+
+/** The base journal the whole guild sees (GS §4.5, §6.4). */
+export const guildBaseLog = pgTable(
+  "guild_base_log",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    userId: uuid("user_id"),
+    kind: text("kind").$type<GuildBaseLogKind>().notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    guild: index("guild_base_log_guild_idx").on(t.guildId, t.id),
+    take: index("guild_base_log_take_idx").on(t.userId, t.at).where(sql`kind = 'withdraw'`),
+    kind: check("guild_base_log_kind", sql`${t.kind} in ('upgrade', 'ration', 'deposit', 'withdraw', 'donate', 'design', 'equip', 'print')`),
+  }),
+);
+
+/** One ration per user and UTC day (B-4). */
+export const guildRations = pgTable(
+  "guild_rations",
+  {
+    userId: uuid("user_id").notNull(),
+    day: date("day").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    kit: text("kit").notNull(),
+    oilBp: numeric("oil_bp", { precision: 8, scale: 2 }).notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.day] }),
+    guild: index("guild_rations_guild_idx").on(t.guildId, t.day),
+  }),
+);
+
+/** The shared storage (B-6): a unique item (items.state 'guild_store') or a stack of a def (one row per guild and def). */
+export const guildStorage = pgTable(
+  "guild_storage",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    itemId: uuid("item_id"),
+    defId: text("def_id").notNull(),
+    qty: integer("qty").notNull().default(1),
+    depositedBy: uuid("deposited_by"),
+    depositedAt: timestamp("deposited_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    guild: index("guild_storage_guild_idx").on(t.guildId),
+    item: uniqueIndex("guild_storage_item_idx").on(t.itemId).where(sql`item_id is not null`),
+    stack: uniqueIndex("guild_storage_stack_idx").on(t.guildId, t.defId).where(sql`item_id is null`),
+    qty: check("guild_storage_qty", sql`${t.qty} > 0 and (${t.itemId} is null or ${t.qty} = 1)`),
+  }),
+);
+
+/**
+ * Membership spans (GS §5.5; the rules book's MembershipSpan — the contract WP-11, WP-13 and WP-16 read):
+ * open while ended_at is NULL (one open span per user), `end` left | kicked | disbanded.
+ */
+export const guildMemberHistory = pgTable(
+  "guild_member_history",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    userId: uuid("user_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    end: text("end").$type<"left" | "kicked" | "disbanded">(),
+    /** Why it ended beyond `end`: recruit_term, merge, account_deleted. */
+    reason: text("reason"),
+  },
+  (t) => ({
+    open: uniqueIndex("guild_member_history_open_idx").on(t.userId).where(sql`ended_at is null`),
+    guild: index("guild_member_history_guild_idx").on(t.guildId, t.joinedAt),
+    user: index("guild_member_history_user_idx").on(t.userId, t.joinedAt),
+    end: check("guild_member_history_end", sql`${t.end} is null or ${t.end} in ('left', 'kicked', 'disbanded')`),
+    closed: check("guild_member_history_closed", sql`(${t.endedAt} is null) = (${t.end} is null)`),
+  }),
+);
+
+/** A kick, leader transfer or disband waiting for an officer's veto (M-5, M-6, the top-10 delay after T−21). */
+export const guildPendingActions = pgTable(
+  "guild_pending_actions",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    kind: text("kind").$type<"kick" | "transfer" | "disband">().notNull(),
+    targetId: uuid("target_id"),
+    actorId: uuid("actor_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    runAt: timestamp("run_at", { withTimezone: true }).notNull(),
+    status: text("status").$type<"pending" | "done" | "cancelled" | "void">().notNull().default("pending"),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    closedBy: uuid("closed_by"),
+  },
+  (t) => ({
+    guild: index("guild_pending_actions_guild_idx").on(t.guildId).where(sql`status = 'pending'`),
+    due: index("guild_pending_actions_due_idx").on(t.runAt).where(sql`status = 'pending'`),
+    kind: check("guild_pending_actions_kind", sql`${t.kind} in ('kick', 'transfer', 'disband')`),
+    status: check("guild_pending_actions_status", sql`${t.status} in ('pending', 'done', 'cancelled', 'void')`),
+  }),
+);
+
+/** B-7: a design a guild owns (catalog: packages/shared/src/guild-designs.ts). */
+export const guildDesigns = pgTable(
+  "guild_designs",
+  {
+    guildId: uuid("guild_id").notNull(),
+    designId: text("design_id").notNull(),
+    boughtBy: uuid("bought_by"),
+    orderId: uuid("order_id"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.designId] }),
+  }),
+);
+
+/** B-7: the design worn in each cosmetic slot the base level opened. */
+export const guildSlots = pgTable(
+  "guild_slots",
+  {
+    guildId: uuid("guild_id").notNull(),
+    slot: text("slot").notNull(),
+    designId: text("design_id").notNull(),
+    setBy: uuid("set_by"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.slot] }),
+    slot: check("guild_slots_slot", sql`${t.slot} in ('tag_color', 'emblem', 'flag', 'extract_anim', 'tag_frame', 'banner', 'base_look')`),
+  }),
+);
+
+/**
+ * B-7 / the workshop (GS §4.6): a design purchase or a skin print waiting for its SPOILS intent (reason
+ * guild_design / guild_print, ref = id). A print holds the BP it took from the base store (`spend`) until the
+ * intent is paid (done) or dies unpaid (returned to the store).
+ */
+export const guildCosmeticOrders = pgTable(
+  "guild_cosmetic_orders",
+  {
+    id: uuid("id").primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    kind: text("kind").$type<"design" | "print">().notNull(),
+    itemId: text("item_id").notNull(),
+    targetId: uuid("target_id"),
+    intentId: uuid("intent_id").notNull(),
+    spend: jsonb("spend").$type<Record<string, number>>().notNull().default(sql`'{}'::jsonb`),
+    status: text("status").$type<"pending" | "done" | "returned">().notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    intent: uniqueIndex("guild_cosmetic_orders_intent_idx").on(t.intentId),
+    guild: index("guild_cosmetic_orders_guild_idx").on(t.guildId).where(sql`status = 'pending'`),
+    kind: check("guild_cosmetic_orders_kind", sql`${t.kind} in ('design', 'print')`),
+    status: check("guild_cosmetic_orders_status", sql`${t.status} in ('pending', 'done', 'returned')`),
+  }),
+);
+
+/** M-6: a guild that placed in the board's top 10 this season (cannot disband until Final). */
+export const guildTop10Marks = pgTable(
+  "guild_top10_marks",
+  {
+    seasonId: text("season_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
+    lastAt: timestamp("last_at", { withTimezone: true }).notNull(),
+    bestPlace: smallint("best_place").notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.guildId] }),
+  }),
+);
+
+/** M-7 tag holds: season points → until Final + 90 days; prize winners → forever (until NULL). */
+export const guildTagHolds = pgTable(
+  "guild_tag_holds",
+  {
+    tag: text("tag").primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    reason: text("reason").$type<"season" | "prize">().notNull(),
+    until: timestamp("until", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    reason: check("guild_tag_holds_reason", sql`${t.reason} in ('season', 'prize')`),
   }),
 );

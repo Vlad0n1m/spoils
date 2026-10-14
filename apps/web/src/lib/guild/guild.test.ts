@@ -3,7 +3,7 @@
  * create (paid in SPOILS: an order holds the name and tag, the payment grant founds the guild once;
  * unique case-insensitive name and tag, the 7-day tag hold), verified marks (season pass), join
  * modes, invites, requests (≤ 5 open), roles and kicks, the 12 h pause, leader succession, disband,
- * chat (trim to 200, delete, report, unread dot), party integration (guildmates invite without
+ * chat (WP-14's chat underneath: delete, report, unread dot, retention), party integration (guildmates invite without
  * friendship, Ask to join), the guild tag at raid entry and on the leaderboard, the soft shard
  * preference and the account merge. Pure rules (names, roles, succession, throttle) first.
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/guild/guild.test.ts
@@ -17,8 +17,9 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { GUILD, PARTY, worldCycleAt, worldCycleOf, type ShardOpenRequest } from "@extract/shared";
-import { creditLedger, guildChat, guildChatReports, guilds, raidEntries } from "../../db/schema";
+import { BASE, CHAT, GUILD, PARTY, worldCycleAt, worldCycleOf, type ShardOpenRequest } from "@extract/shared";
+import { creditLedger, guilds, raidEntries } from "../../db/schema";
+import { chatRetention } from "../chat/retention";
 import type { payLegs } from "../idos/store-pay";
 import { INTENT_TTL_MS, payIntentWithIdos, runGrant } from "../spoils-pay/ledger";
 import { settlePaidGuildCreates, startGuildCreate, STARTED_GRACE_MS } from "./create-pay";
@@ -40,6 +41,7 @@ import {
   kickDecision,
   parseGuildName,
   parseNewTag,
+  pendingAllowed,
   rankChangeDecision,
   requestDecision,
   successorOf,
@@ -79,6 +81,24 @@ describe("guild rules (pure)", () => {
     assert.equal(rankChangeDecision("leader", "officer", false, "promote"), "rank");
     assert.equal(rankChangeDecision("officer", "member", false, "promote"), "not_leader");
     assert.equal(rankChangeDecision("leader", "officer", false, "demote"), null);
+  });
+
+  test("a delayed action stands only while its actor could still ask for it (WP-12, GS §5.9)", () => {
+    const kick = { kind: "kick" as const, actor: "officer" as const, target: "member" as const, targetRecruit: false, bigKick: false };
+    assert.equal(pendingAllowed(kick), true);
+    assert.equal(pendingAllowed({ ...kick, actor: "member" }), false, "demoted");
+    assert.equal(pendingAllowed({ ...kick, actor: null }), false, "left");
+    assert.equal(pendingAllowed({ ...kick, target: null }), false, "the target left");
+    assert.equal(pendingAllowed({ ...kick, target: "officer" }), false, "the target was promoted");
+    assert.equal(pendingAllowed({ ...kick, bigKick: true }), false, "a big kick is the leader's");
+    assert.equal(pendingAllowed({ ...kick, actor: "leader", bigKick: true }), true);
+    const transfer = { kind: "transfer" as const, actor: "leader" as const, target: "member" as const, targetRecruit: false, bigKick: false };
+    assert.equal(pendingAllowed(transfer), true);
+    assert.equal(pendingAllowed({ ...transfer, actor: "officer" }), false, "handed over meanwhile");
+    assert.equal(pendingAllowed({ ...transfer, targetRecruit: true }), false);
+    assert.equal(pendingAllowed({ ...transfer, target: null }), false);
+    assert.equal(pendingAllowed({ kind: "disband", actor: "leader", target: null, targetRecruit: false, bigKick: false }), true);
+    assert.equal(pendingAllowed({ kind: "disband", actor: "officer", target: null, targetRecruit: false, bigKick: false }), false);
   });
 
   test("succession: the longest-serving officer, else the longest-serving member, else nobody", () => {
@@ -388,15 +408,23 @@ describe("joining", () => {
     assert.ok((await act(p, "request", { tag: tags[GUILD.MAX_OPEN_REQUESTS] })).ok);
   });
 
-  test("20 members at most", async () => {
+  test("20 members at most (+ 4 recruit seats below level 10, WP-12 M-1/M-2)", async () => {
     const a = await user();
     const tag = await found(a);
     const many = await Promise.all(Array.from({ length: GUILD.MAX_MEMBERS - 1 }, () => user()));
     await joinOpen(a, tag, ...many);
     const late = await user();
+    await db.execute(sql`update users set level = ${BASE.RECRUIT_BELOW_LEVEL} where id = ${late.userId}`);
     assert.deepEqual(await act(late, "join", { tag }), { ok: false, code: "guild_full" });
     assert.deepEqual(await act(a, "invite", { nickname: late.nickname }), { ok: false, code: "guild_full" });
     assert.equal((await publicGuild(db, "spl"))?.members, GUILD.MAX_MEMBERS);
+    // Below level 10 there are BASE.RECRUIT_SLOTS recruit seats more.
+    const rookies = await Promise.all(Array.from({ length: BASE.RECRUIT_SLOTS + 1 }, () => user()));
+    for (const r of rookies.slice(0, BASE.RECRUIT_SLOTS)) assert.ok((await act(r, "join", { tag })).ok);
+    assert.deepEqual(await act(rookies[BASE.RECRUIT_SLOTS]!, "join", { tag }), { ok: false, code: "guild_full" });
+    const st = await getGuildState(db, a.userId, NOW);
+    assert.deepEqual([st.guild!.seats.main, st.guild!.seats.recruits], [GUILD.MAX_MEMBERS, BASE.RECRUIT_SLOTS]);
+    assert.equal(st.guild!.members.filter((m) => m.recruit).length, BASE.RECRUIT_SLOTS);
   });
 
   test("leaving or a kick: 12 h before any guild again", async () => {
@@ -457,12 +485,13 @@ describe("roles and succession", () => {
 });
 
 describe("chat", () => {
-  test("post, read marks read (dot), keep the last 200, officers delete, members report once", async () => {
+  test("the guild chat over WP-14's chat: post, read marks read (dot), officers delete (kept for admins), members report once, the newest kept", async () => {
+    await db.execute(sql`truncate table chat_messages, chat_cursors, chat_reports, chat_channel_settings, user_blocks restart identity`);
     const [a, b] = [await user(), await user()];
     const tag = await found(a);
     await joinOpen(a, tag, b);
     const p = await postChat(db, b.userId, b.nickname, "hello", NOW);
-    assert.ok(p.ok);
+    assert.ok(p.ok, JSON.stringify(p));
     assert.equal((await guildDot(db, a.userId, NOW)).unread, 1);
     const l = await listChat(db, a.userId, 0, NOW);
     assert.ok(l.ok);
@@ -472,16 +501,29 @@ describe("chat", () => {
       assert.equal(l.chat.canModerate, true);
     }
     assert.equal((await guildDot(db, a.userId, NOW)).unread, 0);
-    const id = p.ok ? p.id : 0;
+    const id = p.ok ? p.line.id : 0;
     assert.ok((await reportChat(db, a.userId, id, NOW)).ok);
     assert.deepEqual(await reportChat(db, a.userId, id, NOW), { ok: false, code: "already_reported" });
-    assert.equal((await db.select().from(guildChatReports))[0]?.body, "hello");
+    const rep = await db.execute<{ body: string; reason: string }>(sql`select body, reason from chat_reports`);
+    assert.deepEqual(rep.rows[0], { body: "hello", reason: "other" });
     assert.deepEqual(await deleteChat(db, b.userId, id), { ok: false, code: "not_officer" });
     assert.ok((await deleteChat(db, a.userId, id)).ok);
-    for (let i = 0; i < GUILD.CHAT_KEEP + 15; i++) await postChat(db, a.userId, a.nickname, `line ${i}`, NOW + i);
-    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_chat`);
-    assert.equal(Number(n.rows[0]!.n), GUILD.CHAT_KEEP);
-    assert.equal((await db.select().from(guildChat)).some((x) => x.body === "line 0"), false);
+    const del = await db.execute<{ state: string; body: string }>(sql`select state, body from chat_messages where id = ${id}`);
+    assert.deepEqual(del.rows[0], { state: "deleted", body: "hello" }, "the text stays for the admins");
+    // Limits live in the database now: a second line inside the guild gap is chat_slow.
+    assert.ok((await postChat(db, a.userId, a.nickname, "one", NOW + 10_000)).ok);
+    const slow = await postChat(db, a.userId, a.nickname, "two", NOW + 10_001);
+    assert.equal(!slow.ok && slow.error, "chat_slow");
+    // The retention cron keeps the newest CHAT.CHANNELS.guild.keepRows lines.
+    await db.execute(sql`
+      insert into chat_messages (channel, ckind, user_id, nickname, kind, body, created_at)
+      select 'guild:' || g.id::text, 'guild', ${a.userId}::uuid, ${a.nickname}, 'msg', 'line ' || i, ${new Date(NOW)}
+      from guilds g, generate_series(0, ${CHAT.CHANNELS.guild.keepRows + 14}) i where g.tag = ${tag}`);
+    await chatRetention(db, NOW + 20_000);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from chat_messages where ckind = 'guild' and state <> 'deleted'`);
+    assert.equal(Number(n.rows[0]!.n), CHAT.CHANNELS.guild.keepRows);
+    const first = await db.execute(sql`select 1 from chat_messages where body = 'line 0'`);
+    assert.equal(first.rows.length, 0);
   });
 });
 

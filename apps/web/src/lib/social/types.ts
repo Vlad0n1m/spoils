@@ -4,6 +4,7 @@
  * Other players are named by nickname (unique, public on the leaderboards); user ids never leave
  * the server. Times are wall ms.
  */
+import type { ChatBadgesDto } from "../chat/channels";
 import type { Presence } from "@extract/shared";
 import type { GuildDotDto } from "../guild/types";
 
@@ -97,11 +98,14 @@ export interface PartyStateDto {
   requests: number;
   /** The Guilds button's dot (requests for officers, unread chat, invites); absent from older servers. */
   guild?: GuildDotDto | null;
+  /** Chat badges (WP-14, HW §11.2): unread guild and party lines, mentions; absent for guests and older servers. */
+  chat?: ChatBadgesDto;
   /** When to poll next (PARTY.POLL_MS in a party, else PARTY.IDLE_POLL_MS). */
   pollMs: number;
 }
 
 export type SocialErrCode =
+  | "blocked"
   | "unauthenticated"
   | "guest"
   | "bad_body"

@@ -88,13 +88,6 @@ export const CHECKED: readonly string[] = [
 export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   // Baseline 14.10 (before the book). WP-9: the roll cooldown from the movement rules; "G or 5" is a key binding.
   "src/components/hud.tsx": ["Space — dodge roll (5 s cooldown)", "Hand grenade: throw with G or 5 toward the cursor ("],
-  // Baseline 14.10. WP-12 moves these to GUILD / BASE (hold, rejoin, invite TTL, tag hold).
-  "src/components/menu/panels/guild-panel.tsx": [
-    "The name and tag are held for you for 15 minutes while you pay.",
-    "You can join another guild 12 hours after leaving",
-    "invites last 24 h",
-    "Everyone leaves; the tag is held for 7 days; the founding price is not refunded",
-  ],
   // Baseline 14.10. WP-15 rebuilds the season pages from SEASON_RULES (LENGTH_DAYS, PRIZE.POOL_BPS, COSMETIC_PLACES, …).
   "src/app/season/page.tsx": [
     ". The top 3 guilds split a live SPOILS prize pool 50/30/20, and every eligible verified member of those guilds gets a gold, silver or bronze Founders NFT.",
@@ -114,6 +107,17 @@ export const ALLOW: Readonly<Record<string, readonly string[]>> = {
     "+1 per",
     "Season 1 NFTs are never minted again.",
     "pass, get your guild in the top 3, and own the proof forever.",
+  ],
+  // Baseline 15.10: WP-11 took the season length to SEASON_RULES.LENGTH_DAYS (the v0 alias SEASON.S1_LENGTH_DAYS is gone),
+  // which puts the home page teaser under the rule. WP-15 rebuilds the season pages from SEASON_RULES (as above).
+  "src/components/season/season-landing.tsx": [
+    "Season 1 · Founders is live",
+    "Season 1",
+    "Top 3 guilds",
+    "days the top 3 guilds split the prize pool — and every eligible verified member of those guilds gets a Founders NFT that is never minted again.",
+    "See Season 1",
+    "Season 1 prizes",
+    "Gold · silver · bronze NFT for every eligible verified member of the top 3 · places 4–10 get cosmetics",
   ],
   // Baseline 14.10: the airdrop / hot-zone multipliers of world-events.ts (not a hex rule yet). WP-10 takes them to the book.
   "src/game/world-events.ts": ["· loot refill · ×1.5 container XP", "· containers refilled · ×1.5 XP ·"],

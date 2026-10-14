@@ -1,6 +1,14 @@
 {
   "crons": [
     {
+      "path": "/api/cron/season-week-close",
+      "schedule": "10 0 * * *"
+    },
+    {
+      "path": "/api/cron/season-roster-lock",
+      "schedule": "0 * * * *"
+    },
+    {
       "path": "/api/cron/watch-deposits",
       "schedule": "*/1 * * * *"
     },
@@ -38,6 +46,18 @@
     },
     {
       "path": "/api/cron/integrity-roots",
+      "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/guild-recruit-term",
+      "schedule": "15 0 * * *"
+    },
+    {
+      "path": "/api/cron/guild-pending",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/chat-retention",
       "schedule": "0 * * * *"
     }
   ]

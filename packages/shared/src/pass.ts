@@ -15,7 +15,7 @@
  * - Invite reward (PASS.INVITE_RAIDS): a friend you invited (you sent the friend request) who then
  *   dropped with you in a party and settles their 3rd raid gives you the "Recruiter" title.
  */
-import { XP } from "./economy.js";
+import { XP, cosmeticDef } from "./economy.js";
 import { mulberry32, pickWeighted } from "./rng.js";
 import type { ExitType } from "./types.js";
 
@@ -84,11 +84,36 @@ export function passTierOfReward(id: string): PassTier | null {
 
 /** The skin a pass-tier-8 player wears (also drawn in the raid as a tint). */
 export const ALPHA_SKIN = "s-alpha-veteran";
-/** Player.skin codes of the wearable skins (0 = the default look; 2 = the Seeker skin, economy.ts SEEKER_SKIN). */
-export const SKIN_CODES: Readonly<Record<string, number>> = { "s-alpha-veteran": 1, "s-seeker": 2 };
+/**
+ * Player.skin codes of the wearable skins (0 = the default look; 2 = the Seeker skin, economy.ts SEEKER_SKIN;
+ * 3+ = the guild workshop's skins, WP-12 — a tint of the raider, skinTint). A client that does not know a code
+ * draws the default look (Player.skin is an existing number field: no schema change).
+ */
+export const SKIN_CODES: Readonly<Record<string, number>> = {
+  "s-alpha-veteran": 1,
+  "s-seeker": 2,
+  "s-ws-rust": 3,
+  "s-ws-steel": 4,
+  "s-ws-gilded": 5,
+  "s-ws-night": 6,
+};
 /** Player.skin of a skin id (0 for none / unknown). */
 export function skinCode(id: string | null | undefined): number {
   return id && Object.prototype.hasOwnProperty.call(SKIN_CODES, id) ? SKIN_CODES[id]! : 0;
+}
+
+/**
+ * The tint (0xRRGGBB) the raid draws a tinted skin with: a workshop skin's colour halfway to white (a multiply
+ * tint keeps the sprite readable), null for codes drawn otherwise (0 default, 1 and 2 have their own look).
+ */
+export function skinTint(code: number): number | null {
+  if (!(code >= 3)) return null;
+  const id = Object.keys(SKIN_CODES).find((k) => SKIN_CODES[k] === code);
+  const hex = id ? cosmeticDef(id)?.hex : undefined;
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return null;
+  const n = parseInt(hex.slice(1), 16);
+  const half = (c: number) => Math.round((c + 255) / 2);
+  return (half((n >> 16) & 255) << 16) | (half((n >> 8) & 255) << 8) | half(n & 255);
 }
 /** The permanent leaderboard badge (tier 10). */
 export const FOUNDER_BADGE = "b-founder";
