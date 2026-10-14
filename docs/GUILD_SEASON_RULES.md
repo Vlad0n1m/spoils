@@ -36,8 +36,10 @@
    `reviewChecksFor`, время сезона `seasonWeekNo`/`seasonSchedule`/`seasonPhaseAt`/`donateDeadline`, коды `zero_reason`,
    `PAYOUT_KINDS`/`PAYOUT_STATUSES`, подписи с числами правил — `preseasonBannerLabel`, `prizePoolLabel`,
    `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`,
-   `prizeCheckLabel`, `leaveGuildLabel`) и `packages/shared/src/guild-base.ts` (`BASE`, `gateMinBp`, подписи
-   `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel`).
+   `prizeCheckLabel`, `leaveGuildLabel`), `packages/shared/src/guild-base.ts` (`BASE`, `gateMinBp`, подписи
+   `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel`) и `packages/shared/src/integrity-rules.ts` (§8: `INTEGRITY` —
+   веса сигналов, пороги A-1…A-15, отметки, реплеи, телеметрия; `linkWeight`/`isLinked`, `DETECTORS`, `SANCTION_SCOPE`,
+   `appealMaxChars`, `routeRepeat`; WP-13).
    Их импортируют web, game-server, доска, чек-лист `You` и страница `/season/rules`. Чисел, написанных в UI руками, нет
    (grep-тест `apps/web/src/lib/ui-numbers.test.ts`); подписи `zero_reason` собираются из констант (`Below level 5` —
    из `MIN_LEVEL`), `rules-book.test.ts` не пропускает цифру, набранную в подписи модуля, а `spec-labels.test.ts` —
@@ -793,6 +795,82 @@ appeal_id)` на чат и сезон. Виды: `warn`, `strike`, `chat_hide`, 
 - Каждый uid с `scored_at` встречается ровно в одной строке `extract`.
 - ×0,5 стоит только у неоспоренных ивентов.
 - `loadout_match`, `transit_conservation`, `mint_conservation` (`HEX_WORLD.md` §7.6, §10.16).
+
+### 8.11 Как это сделано (WP-13, 14.10; ветка `wp-13-integrity`, не влито, не выкачено)
+Числа §8 — в `packages/shared/src/integrity-rules.ts` (`INTEGRITY`, часть сезонной книги правил: хэш правил их покрывает).
+Код — `apps/web/src/lib/integrity/`, миграция `039_integrity.sql`, админка `/admin/integrity`.
+- **Граф (§8.2)** — `graph.ts`: пары `account_links` (`user_lo < user_hi`), `evidence` только растёт (запись на сигнал и
+  адрес или источник, повтор обновляет её), вес — сумма весов видов сигналов (`INTEGRITY.SIGNAL_WEIGHT`, вид считается
+  один раз), связаны при весе ≥ `INTEGRITY.LINK_MIN_WEIGHT`; компонент не строится. Сигналы: `wallet_root` (`roots.ts`:
+  первый входящий SOL кошелька и его источник, `INTEGRITY.ROOT_HOPS` перехода, биржи — env `INTEGRITY_ROOT_WHITELIST`;
+  пути двух кошельков пересеклись или один кошелёк в пути другого), `pass_payer` (кошелёк одного аккаунта оплатил интент
+  другого), `dev_h` (общий хэш устройства у каждого ≥ `INTEGRITY.DEV_H_MIN_DAYS` дней), `handoff` (`detectors/handoff.ts`,
+  по рейдам: смена ≤ `INTEGRITY.HANDOFF.GAP_MS` в ≥ `INTEGRITY.HANDOFF.MIN_DAYS` дней и ни одного пересечения), `visitor`
+  (отметки или общий первый визит в `player_origin`), `merge` (два id одного игрока после слияния). Хэш или кошелёк-источник
+  у более чем 50 аккаунтов — публичная сеть, модель телефона или биржа вне белого списка: рёбер не даёт (защита от
+  квадратичного соединения, не правило; такие источники админка показывает как кандидатов в белый список).
+- **Отметки сессии** — `signals.ts`, таблица `session_marks`: HMAC-SHA256 (`INTEGRITY_HASH_SECRET`, ≥ 32 символов) от
+  `соль|вид|значение`, соль — id сезона. Сеть — префикс /24 или /48 (`INTEGRITY.MARKS`); устройство — UA, экран, часовой
+  пояс, язык, число ядер, память, точки касания и id установки из `localStorage` (POST `/api/integrity/device` раз в сутки
+  из лобби). **Рендерер GPU не читается**: для него нужен свой WebGL-контекст, а второй контекст — известный риск краша
+  iframe на iOS (`HEX_WORLD_PLAN.md` §4). Сеть и cookie посетителя отмечаются при загрузке лобби и PLAY (`trackActivity`).
+  Без секрета отметки не пишутся вовсе; секрет включается только после выкатки страницы privacy (§7.6). Слабая подсказка
+  «общая сеть ≥ `INTEGRITY.WEAK.IP_H_MIN_DAYS` дней» считается только в досье гильдии и никогда не правило.
+- **Флаги (§8.3)** — `flags.ts`, `integrity_flags`: уникальность `(rule, subject_id, window_key)`, повтор детектора
+  дописывает `evidence` под своим именем и аккаунты, статус, выставленный админом, не трогает. Окна: `s:<сезон>`,
+  `w:<понедельник>`, `d:<день>`. Cron `integrity` (03:00 UTC, 120 с, `run.ts`): отметки старше
+  `INTEGRITY.MARKS.RETENTION_DAYS` удаляются, порция корней кошельков, граф, все детекторы (`detectors/index.ts`), флаги,
+  закрепление реплеев новых флагов и лучших сессий прошлой недели, алерт о новых флагах. Санкций сам не выдаёт.
+  Детекторы на данных, которые есть сейчас: A-1 (из графа, флаг пары на сезон, имя — по сильнейшему сигналу), A-2
+  (`pvp_matrix`: доля считается от `INTEGRITY.A2.SHARE_MIN_KILLS` убийств гильдии; `passive_victim`: ≥
+  `INTEGRITY.A5.PER_PAIR_WEEK` пассивных смертей жертвы от одной гильдии за окно — сторона жертвы), A-7 (вступления — по
+  текущему составу; уходы, кики и прошлые гильдии — из `guild_member_history` WP-12, когда таблица есть), A-9, A-10
+  (считаются только void самого входа при закрытом без void шарде: падение шарда void-ит всех и ни о ком не говорит),
+  A-11 (по телеметрии; повтор маршрута — маршруты от `INTEGRITY.A11.ROUTE_MIN_CELLS` клеток в ≥
+  `INTEGRITY.A11.ROUTE_REPEATS` сессиях окна; упор в `ACCOUNT_WEEK_MAX` — с `season_user_weeks` WP-11), A-13 `staff_link`.
+  A-3, A-4, A-5, A-6, A-8, A-12, A-13 `transit_conservation`, A-15 — чистые функции над сводками событий
+  (`detectors/events.ts`) с тестами на синтетике; пока таблиц WP-8/WP-10/WP-12 нет, они ничего не находят (в сводке прогона
+  `waitingFor`), загрузчик дописывает пакет, создающий таблицу.
+- **Телеметрия (A-11)** — game-server `sim/telemetry.ts` → `PlayerExitReport.telemetry` → `raid_exits.telemetry` (только
+  счётчики, `INTEGRITY.TELEMETRY`): кадры ввода и сообщения, σ интервала прихода сообщений (паузы длиннее
+  `INTEGRITY.TELEMETRY.INPUT_GAP_MS` не входят) и покрытое ими время, число направлений прицела из
+  `INTEGRITY.TELEMETRY.AIM_BUCKETS`, реакции (первое попадание после появления цели в видимости стрелка) и их медиана,
+  выстрелы и попадания по оружию и полосам дальности, активное время, отключения после урона (A-10), первые
+  `INTEGRITY.TELEMETRY.ROUTE_MAX` клеток маршрута. Битая телеметрия отбрасывается, выход — нет.
+- **Падение процесса после сообщения (A-10)** — комната держит кольцо последних `INTEGRITY.A10.CRASH_RING` кадров клиентов
+  (время, userId, сессия, размер, первые байты; `rooms/message-ring.ts`); при падении процесса и при ошибке тика кольцо
+  уходит в лог, отправители последних `INTEGRITY.A10.CRASH_AFTER_MSG_MS` помечены. Это ручная улика, флаг не пишется.
+- **Санкции (§8.4)** — `sanctions.ts`: сезонные (`no_points`, `no_prize`, `ban`) админ выдаёт только с номером флага и
+  отметкой «реплей просмотрен»; живой `ban` делает аккаунт анонимом в `caller()` (сессия не уничтожается, чтобы игрок видел
+  причину и подал апелляцию — `GET/POST /api/account/sanctions`). Апелляция одна на санкцию, только владельцем, в течение
+  `SEASON_RULES.APPEAL_MS`, длина — по `appealMaxChars` (чат — как в `CHAT`, остальное — как на доске); удовлетворённая
+  снимает санкцию. Слияние переносит санкции на основной аккаунт.
+- **Реплеи (§8.5, `HEX_WORLD.md` §13)** — `replay-pins.ts`: флаг закрепляет реплеи своих аккаунтов за окно (не больше 20 на
+  флаг) до конца сезона + `INTEGRITY.REPLAYS.FLAG_PIN_DAYS` (без даты конца — жизнь реплея + столько же); каждую ночь —
+  `INTEGRITY.REPLAYS.WEEKLY_PINS` лучших по очкам сессий каждого участника топ-`SEASON_RULES.TOP_PLACES` гильдий прошлой
+  недели (снимает WP-16 на `Final`); админ закрепляет вручную.
+- **Права (§8.6)** — читают все админы, пишут только id из env `INTEGRITY_WRITERS` (иначе 403 `read_only`): решение флага,
+  санкции, апелляции, сброс сессий, закрепление реплея, ручной прогон. Каждая запись — строка `admin_audit`; чтение досье
+  гильдии и реплея, пока сезон открыт, — тоже (`dossier_read`, `replay_read`, §5.8).
+- **Сессии и адрес (§8.8)** — сессия при входе получает `epoch` (= `users.session_epoch`) и `authAt`; `caller()` сверяет
+  epoch и бан по кэшу `INTEGRITY.SESSION_CACHE_MS` (как слияния); старые сессии без epoch считаются нулевыми. `Log out
+  everywhere` — `POST /api/account/logout-all` (эта сессия остаётся), сброс админом — `/api/admin/integrity/sessions`.
+  Повторное подтверждение: вход паролем, `POST /api/account/reauth`, подпись привязанного кошелька (`POST /api/wallet/link`)
+  или свежий вход iDos; нужно всегда для адреса выплаты и с T−30 — для ухода, кика, роспуска и передачи лидерства
+  (`/api/guild/<action>`, 403 `reauth_required`). Адрес выплаты — `POST /api/account/payout-dest` (`sol:<кошелёк>` или
+  `idos:<id>`); заданный или сменённый после T−14 — флаг Z-6 `payout_dest` с прежним адресом (выплата `held` до проверки;
+  «уведомление на старый адрес» — админ пишет владельцу по этому флагу, канала до кошелька нет).
+- **Квестовые SPOILS (§8.9)** — `lib/spoils-pay/faucet.ts`, одна строка вызова в `recordPayment`: при оплате через iDos
+  доля фонда считается только с части трат сверх `received_base` (сумма квестовых и соц-наград `sent`/`claimed`/`iou`),
+  остальное переходит в долю владельца; `spoils_faucet` хранит полученное, потраченное через iDos и не попавшее в фонд.
+  Квестовые награды за день — не больше `INTEGRITY.QUEST_ACCOUNTS_PER_DEVICE_DAY` аккаунта на хэш устройства
+  (`questDeviceFree` в `enqueueSpoilsGrants`; без отметок ограничения нет).
+- **Слияние (§5.7)** — `lib/account/merge.ts`: отказ при открытом флаге любого из аккаунтов (`open_flags`) и для участников
+  гильдий топ-`SEASON_RULES.TOP_PLACES` доски от T−21 до выплаты (`season_lock`); пропуск вторичного считается купленным в
+  момент слияния; санкции и апелляции, `spoils_faucet` и (если у основного нет) адрес выплаты переходят основному; пара
+  остаётся связанной (`merge`), отметки и связи вторичного не переписываются, его `session_epoch` растёт.
+- **Инварианты (§8.10)** — `lib/admin/invariants/links.ts` (`account_links`: вес = сумма видов, `linked` строго по порогу,
+  порядок пары) и `staff.ts` (`staff_points`: у персонала и прямо связанных с ним аккаунтов нет очков вне предсезона).
 
 ## 9. Пример в цифрах
 

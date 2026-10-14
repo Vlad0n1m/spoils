@@ -523,6 +523,37 @@ WP-3) делаются строкой вызова после ребейза (§
 кошельков; порог — `SEASON_RULES.Z9`, решение — `sisterGuilds` (на проверке WP-16 снимает гильдии через `sisterRemoved`).
 Запрет слияний с T−21 — для гильдий топ-`SEASON_RULES.TOP_PLACES`.
 **Зависит от:** WP-2; вливается после WP-3. **Параллельно с:** WP-3, WP-4.
+**Статус (14.10): сделано** в ветке `wp-13-integrity` (от `hex-world`; не влито, не выкачено; что и как —
+`GUILD_SEASON_RULES.md` §8.11, выкатка — `OPERATIONS.md` «Целостность и анти-абуз»).
+- **Книга правил:** новый модуль `packages/shared/src/integrity-rules.ts` (`INTEGRITY`, `linkWeight`/`isLinked`,
+  `DETECTORS`, `SANCTION_SCOPE`, `SEASON_SANCTIONS`, `appealMaxChars`, `ExitTelemetry`, `routeRepeat`) — в
+  `RULES_BOOK.season` и в проверках `rules-book.test.ts`. WP-2 чисел §8 не заводил; новые числа, которых нет в спеке:
+  `A2.SHARE_MIN_KILLS`, `A11.ROUTE_MIN_CELLS` / `ROUTE_REPEATS`, `A15.DMG_MULT` (= «2 ×» спеки), `TELEMETRY.*`,
+  `REPLAYS.FLAG_PIN_DAYS`/`WEEKLY_PINS` (= «+30 дней», «3 сессии»), `QUEST_ACCOUNTS_PER_DEVICE_DAY`. `REPLAY.RETENTION_DAYS`
+  в `replay.ts` теперь 60 (= `INTEGRITY.REPLAYS.RETENTION_DAYS`, проверяет тест).
+- **Миграция 039** + блок `// --- WP-13 ---` в `schema.ts`; дрейф проверен скриптом WP-3 `scripts/db/schema-drift.sh`
+  (`--base hex-world`): пусто сверх шума drizzle-kit. Сверх списка плана: у `replay_chunks.data` снят NOT NULL (чанки на
+  диске), CHECK `users_payout_dest_kind`.
+- **Строки вызова в файлах волны 1:** `ledger.ts` — `faucetShare()` перед записью долей; `raids.ts` — `telemetry` в
+  `insert(raidExits)`; `match.ts` — `attachTelemetry()` в `finishPlayer`. Ещё по строке-две: `invariants.ts` (реестр, свой
+  `invariants/check.ts` — копия файла WP-3, при слиянии совпадёт), `report-schemas.ts` (поле `telemetry`), `types.ts`
+  (необязательное `PlayerExitReport.telemetry`), `track.ts` (отметки), `lobby-context.tsx` (`useDeviceMark`),
+  `spoils-grants.ts` (`questDeviceFree`), `route-helpers.ts` (`caller()`), маршруты входа (`stampSession`),
+  `/api/guild/[action]` (re-auth), `/api/wallet/link` (re-auth подписью), `/api/admin/replays/[matchId]` (журнал чтения),
+  `replay-recorder.ts`/`replay-upload.ts` (чанки без людей), `battle-room.ts` (телеметрия, кольцо).
+- **Тесты:** shared `integrity-rules.test.ts`; game server `sim/telemetry.test.ts`, `rooms/message-ring.test.ts`, дополнения
+  `replay-upload.test.ts`, `replay-recorder.test.ts`; web `lib/integrity/{detectors,pure,integrity-db,replays}.test.ts` —
+  связь только по прямым рёбрам, каждый детектор на синтетике, флаги идемпотентны, бан в `caller()` (`sessionGate`) в
+  пределах `INTEGRITY.SESSION_CACHE_MS`, запись в админке только `INTEGRITY_WRITERS`, доля фонда с iDos-трат только сверх
+  `received_base` (через настоящую оплату `payIntentWithIdos`), закреплённые реплеи не удаляет ни ретенция, ни аварийная
+  очистка, слияние (отказы `open_flags` / `season_lock`, перенос санкций, связь пары).
+- **Осталось / решения:** детекторы A-3…A-6, A-8, A-12, A-13 `transit_conservation`, A-15 — правила и тесты готовы,
+  загрузчики допишут WP-8/WP-10/WP-12 (пока `waitingFor`); смешанные отряды для Z-9 — с `party_id` входов WP-8; упор в
+  `ACCOUNT_WEEK_MAX` (A-11) — WP-11; кик и уход с повторным подтверждением — уже в маршруте, путь выхода при слиянии — WP-12;
+  выплаты и манифест — WP-16 (вкладка «Выплаты» показывает фонд через iDos, долю квестовых SPOILS и удержания Z-6). Том
+  под `REPLAY_DIR` в compose и `REPLAY_DISK_BUDGET_GB` — **[Влад/WP-17]**; `INTEGRITY_HASH_SECRET` включать после выкатки
+  `/privacy` (текст обновлён, дата 14.10). Рендерер GPU в отпечатке устройства не читается (риск второго WebGL-контекста
+  на iOS, §4) — **[Влад]** если нужен, только после замера.
 
 ### WP-14. Чат, лента, модерация (web — main; клиент — hex-world)
 **Цель.** HW §11: `chat_messages` и каналы, long-poll + LISTEN/NOTIFY, фильтр, лимиты в БД, slow mode, блоки, жалобы с
