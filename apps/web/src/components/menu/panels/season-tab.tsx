@@ -102,8 +102,8 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
               <li>Eligible for the season prizes (NFT + SPOILS) when your guild places.</li>
               <li>The verified check next to your name — guild leaders see it when recruiting.</li>
               <li>
-                +{pub.rules.verifiedDaily} points for your guild each day you play a raid of 8+ min (pass held when the raid starts, {pub.rules.verifiedTenureHours} h in
-                the guild).
+                +{pub.rules.verifiedDaily} points for your guild each day you play a raid of {pub.rules.raidMinMinutes}+ min (pass held when the raid starts,{" "}
+                {pub.rules.verifiedTenureHours} h in the guild).
               </li>
             </ul>
             <p className="font-body text-xs text-white/60">Everyone can play and earn points for a guild; only verified members can receive prizes.</p>
@@ -174,17 +174,17 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
         </h3>
         <ul className="font-body list-disc space-y-0.5 pl-5 text-sm text-white/80">
           <li>
-            Extract (8+ min on the map): {pub.rules.extract} + 1 per {n(pub.rules.lootCrPerPoint)} CR of loot found in that raid (up to {pub.rules.lootMax}). Gear
-            brought in — yours or a guildmate&apos;s — adds nothing.
+            Extract ({pub.rules.raidMinMinutes}+ min on the map): {pub.rules.extract} + 1 per {n(pub.rules.lootCrPerPoint)} CR of loot found in that raid (up to{" "}
+            {pub.rules.lootMax}). Gear brought in — yours or a guildmate&apos;s — adds nothing.
           </li>
-          <li>Boss kill: {pub.rules.boss}.</li>
+          <li>Boss kill: {pub.rules.boss}, if you extract.</li>
           <li>
-            Killing a raider of another guild: {pub.rules.pvp} (same anti-farm rules as PvP XP; their guild {pub.rules.pvpGuildMinHours} h+ old; each raider counts once a
-            day; up to {pub.rules.pvpKillerDaily} kills a day).
+            Killing a raider of another guild: {pub.rules.pvp}, if you extract (same anti-farm rules as PvP XP; their guild {pub.rules.pvpGuildMinHours} h+ old; each
+            raider counts once a day; up to {pub.rules.pvpKillerDaily} kills a day).
           </li>
           <li>
-            Each verified member who plays a raid of 8+ min that day: +{pub.rules.verifiedDaily} (pass held at the raid&apos;s start, {pub.rules.verifiedTenureHours} h in the
-            guild).
+            Each verified member who plays a raid of {pub.rules.raidMinMinutes}+ min that day: +{pub.rules.verifiedDaily} (pass held at the raid&apos;s start,{" "}
+            {pub.rules.verifiedTenureHours} h in the guild).
           </li>
           <li>Points go to the guild you were in when the raid started; join or leave mid-raid and that raid scores for nobody.</li>
           <li>Raid points cap at {n(pub.rules.weeklyCap)} per guild per week (resets Monday 00:00 UTC).</li>

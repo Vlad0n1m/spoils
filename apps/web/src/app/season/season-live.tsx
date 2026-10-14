@@ -54,8 +54,8 @@ export function SeasonLive({ initial }: { initial: SeasonPublicDto }) {
 
   return (
     <main>
-      <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} preseason={s.preseason} />
-      <Ticker />
+      <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} preseason={s.preseason} days={data.rules.seasonDays} />
+      <Ticker days={data.rules.seasonDays} />
       <PoolBlock poolSpoils={poolSpoils} usd={usd} wallet={data.pool.wallet} />
       <section className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
         <SeasonWhatIf passUsd={passUsd} poolUsd={usd} />
@@ -105,6 +105,7 @@ function Hero({
   poolSpoils,
   usd,
   preseason,
+  days,
 }: {
   name: string;
   endsAt: number | null;
@@ -112,6 +113,8 @@ function Hero({
   poolSpoils: number;
   usd: number | null;
   preseason: boolean;
+  /** Season length in days (rules.seasonDays). */
+  days: number;
 }) {
   const [first, ...rest] = name.split("—").map((x) => x.trim());
   const title2 = rest.join(" — ") || "Founders";
@@ -127,7 +130,7 @@ function Hero({
       <div className="season-grain absolute inset-0 -z-10 opacity-[0.07]" aria-hidden />
 
       <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 pt-6 md:px-8">
-        <Kicker>Guild season · 100 days</Kicker>
+        <Kicker>{`Guild season · ${days} days`}</Kicker>
         <Kicker className="text-right">{endsAt ? `Ends ${new Date(endsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}` : "Live now"}</Kicker>
       </div>
 
@@ -141,7 +144,7 @@ function Hero({
             <span className="toon-text season-tilt mt-2 block text-[clamp(4rem,13vw,11rem)] text-zooa-lime drop-shadow-[0_8px_0_#000] md:mt-4">{title2}</span>
           </h1>
           <p className="font-body mt-6 max-w-md text-base leading-relaxed text-white/80 md:text-lg">
-            100 days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every verified member walks away with a Founders NFT.
+            {days} days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every verified member walks away with a Founders NFT.
           </p>
           {preseason && <PreseasonNote size="lg" className="mt-5 max-w-md" />}
         </div>
@@ -198,8 +201,8 @@ function Hero({
   );
 }
 
-function Ticker() {
-  const items = ["Season 1 — Founders", "Prize pool is live", "Top 3 guilds split the pool", "50 / 30 / 20", "Gold · Silver · Bronze NFT", "Guilds only", "100 days"];
+function Ticker({ days }: { days: number }) {
+  const items = ["Season 1 — Founders", "Prize pool is live", "Top 3 guilds split the pool", "50 / 30 / 20", "Gold · Silver · Bronze NFT", "Guilds only", `${days} days`];
   const row = items.map((t, i) => (
     <span key={i} className="mx-6 inline-flex items-center gap-6">
       {t}
@@ -313,13 +316,17 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
     { n: "01", h: "Join or found a guild", t: "Only guilds compete. Found one for $10 in SPOILS or join a crew that is already climbing." },
     { n: "02", h: "Get the season pass", t: `$${passUsd} in SPOILS makes you verified ✓ — eligible for the pool and the NFT. Guildmasters see who is verified when they recruit.` },
     { n: "03", h: "Raid and score", t: "Every raid of every member feeds the guild. Extract, kill bosses, hunt rival guilds." },
-    { n: "04", h: "Take the pool", t: "After 100 days the top 3 split the pool 50/30/20. Inside a guild it goes by personal contribution." },
+    { n: "04", h: "Take the pool", t: `After ${rules.seasonDays} days the top 3 split the pool 50/30/20. Inside a guild it goes by personal contribution.` },
   ];
   const points = [
-    [`${rules.extract}–${rules.extract + rules.lootMax}`, "Extract (8+ min)", `+1 per ${rules.lootCrPerPoint} CR of loot found in that raid`],
-    [String(rules.boss), "Boss kill", "the whole raid counts"],
-    [String(rules.pvp), "Raider of another guild", `PvP anti-farm rules apply · each raider once a day · up to ${rules.pvpKillerDaily} a day`],
-    [`+${rules.verifiedDaily}`, "Per verified member", "who plays an 8+ min raid that day"],
+    [`${rules.extract}–${rules.extract + rules.lootMax}`, `Extract (${rules.raidMinMinutes}+ min)`, `+1 per ${rules.lootCrPerPoint} CR of loot found in that raid`],
+    [String(rules.boss), "Boss kill", "counts when you extract"],
+    [
+      String(rules.pvp),
+      "Raider of another guild",
+      `counts when you extract · PvP anti-farm rules apply · their guild ${rules.pvpGuildMinHours} h+ old · each raider once a day · up to ${rules.pvpKillerDaily} a day`,
+    ],
+    [`+${rules.verifiedDaily}`, "Per verified member", `who plays a ${rules.raidMinMinutes}+ min raid that day`],
   ];
   return (
     <section className="border-y-[3px] border-black bg-[#10151d] py-20 md:py-28">
@@ -348,7 +355,7 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
             ))}
           </div>
           <p className="font-body mt-4 text-sm text-white/60">
-            Raid points are capped at {rules.weeklyCap.toLocaleString("en-US")} per guild per week (reset Monday 00:00 UTC) — nobody runs away in two days, the race stays open all 100.
+            Raid points are capped at {rules.weeklyCap.toLocaleString("en-US")} per guild per week (reset Monday 00:00 UTC) — nobody runs away in two days, the race stays open all {rules.seasonDays}.
           </p>
         </div>
       </div>
