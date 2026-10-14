@@ -624,6 +624,95 @@ function batchable(r: PayoutRow, currentHeight: number | null): boolean {
 }
 
 /**
+ * The unsigned SPOILS transfers of a batch (pure; buildSpoilsBatch, the devnet dry run): per item the receiver's
+ * SPOILS account (CreateIdempotent, paid by the pool) and TransferChecked from the pool's account, packed up to
+ * TX_MAX_BYTES with one memo `<memoPrefix>:<nnn>` each; fee payer and token authority = the pool wallet.
+ */
+export function spoilsTxs(o: {
+  pool: string;
+  mint: string;
+  decimals: number;
+  blockhash: string;
+  lastValidBlockHeight: number;
+  memoPrefix: string;
+  items: ReadonlyArray<{ id: number; wallet: string; amount: bigint }>;
+}): BatchTx[] {
+  const pool = new PublicKey(o.pool);
+  const mint = new PublicKey(o.mint);
+  const source = ataAddress(pool, mint);
+  // Fixed width: the packing measures each transaction with its own memo's length.
+  const memoOf = (k: number) => `${o.memoPrefix}:${String(k).padStart(3, "0")}`;
+  let k = 0;
+  const build = (_items: unknown[], ixs: TransactionInstruction[]) => {
+    const t = new Transaction({ feePayer: pool, blockhash: o.blockhash, lastValidBlockHeight: o.lastValidBlockHeight });
+    t.add(...ixs, payMemoIx(memoOf(k), pool));
+    return t;
+  };
+  const groups = o.items.map((r) => {
+    const owner = new PublicKey(r.wallet);
+    return {
+      item: r,
+      ixs: [createAtaIdempotentIx(pool, owner, mint), transferCheckedIx({ source, mint, destination: ataAddress(owner, mint), owner: pool, amount: r.amount, decimals: o.decimals })],
+    };
+  });
+  const txs: BatchTx[] = [];
+  for (const p of pack(groups, build)) {
+    const memo = memoOf(k);
+    const t = build(p.items, p.tx.instructions.slice(0, -1));
+    txs.push({ base64: t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), payoutIds: p.items.map((r) => r.id), bytes: txSize(t), memo });
+    k++;
+  }
+  return txs;
+}
+
+/**
+ * The CreateV1 transactions of an NFT batch (pure; buildNftBatch, the devnet dry run): per item one Core asset into
+ * `collection`, owned by the item's wallet, name nftName, metadata nftUri; packed up to TX_MAX_BYTES and signed by
+ * the new assets' own keys only — the authority and the fee payer (`payer`, default the authority) sign later.
+ */
+export function nftTxs(o: {
+  authority: string;
+  payer?: string;
+  collection: string;
+  uriBase: string;
+  season: Pick<SeasonInfo, "pointsId" | "name">;
+  blockhash: string;
+  lastValidBlockHeight: number;
+  items: ReadonlyArray<{ id: number; owner: string; tier: NftTier; asset: Keypair }>;
+}): BatchTx[] {
+  const authority = new PublicKey(o.authority);
+  const payer = new PublicKey(o.payer ?? o.authority);
+  const collection = new PublicKey(o.collection);
+  const build = (_items: unknown[], ixs: TransactionInstruction[]) => {
+    const t = new Transaction({ feePayer: payer, blockhash: o.blockhash, lastValidBlockHeight: o.lastValidBlockHeight });
+    t.add(...ixs);
+    return t;
+  };
+  const groups = o.items.map((m) => ({
+    item: m,
+    ixs: [
+      createV1Ix({
+        asset: m.asset.publicKey,
+        collection,
+        authority,
+        payer,
+        owner: new PublicKey(m.owner),
+        name: nftName(o.season, m.tier),
+        uri: nftUri(o.uriBase, o.season, m.tier),
+      }),
+    ],
+  }));
+  const txs: BatchTx[] = [];
+  for (const p of pack(groups, build)) {
+    const t = p.tx;
+    t.partialSign(...p.items.map((m) => m.asset));
+    const raw = t.serialize({ requireAllSignatures: false, verifySignatures: false });
+    txs.push({ base64: raw.toString("base64"), payoutIds: p.items.map((m) => m.id), bytes: raw.length, assets: p.items.map((m) => m.asset.publicKey.toBase58()) });
+  }
+  return txs;
+}
+
+/**
  * The SPOILS batch for Vlad (module doc): every approved `spoils` row paid to a `sol:` wallet (or `ids`), as
  * TransferChecked from the pool wallet's SPOILS account, fee payer = the pool wallet. A destination that changed since
  * the approval is held (`dest_changed`) and left out; a row in a batch whose blockhash is still valid (or unknown:
@@ -636,9 +725,6 @@ export async function buildSpoilsBatch(
   o: { pool: string; mint: string; decimals: number; blockhash: string; lastValidBlockHeight: number; currentHeight?: number | null; ids?: readonly number[]; poolBalance?: bigint | null },
   now: Date = new Date(),
 ): Promise<{ ok: true; batch: Batch } | { ok: false; error: "nothing" | "pool_short"; need?: string }> {
-  const pool = new PublicKey(o.pool);
-  const mint = new PublicKey(o.mint);
-  const source = ataAddress(pool, mint);
   return db.transaction(async (tx) => {
     const all = (await tx.execute<RawPayout>(sql`
       select ${PAYOUT_COLS} from season_payouts where season_id = ${season.pointsId} and kind = 'spoils' and status = 'approved'
@@ -664,30 +750,15 @@ export async function buildSpoilsBatch(
     const total = ok.reduce((s, r) => s + r.amount, 0n);
     if (o.poolBalance !== undefined && o.poolBalance !== null && total > o.poolBalance) return { ok: false as const, error: "pool_short" as const, need: total.toString() };
     const batchId = `b${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    // Fixed width: the packing measures each transaction with its own memo's length.
-    const memoOf = (k: number) => `spoils:prize:${season.pointsId}:${batchId}:${String(k).padStart(3, "0")}`;
-    let k = 0;
-    const build = (_items: PayoutRow[], ixs: TransactionInstruction[]) => {
-      const t = new Transaction({ feePayer: pool, blockhash: o.blockhash, lastValidBlockHeight: o.lastValidBlockHeight });
-      t.add(...ixs, payMemoIx(memoOf(k), pool));
-      return t;
-    };
-    const groups = ok.map((r) => {
-      const owner = new PublicKey(solWallet(r.dest)!);
-      return {
-        item: r,
-        ixs: [createAtaIdempotentIx(pool, owner, mint), transferCheckedIx({ source, mint, destination: ataAddress(owner, mint), owner: pool, amount: r.amount, decimals: o.decimals })],
-      };
+    const txs = spoilsTxs({
+      pool: o.pool,
+      mint: o.mint,
+      decimals: o.decimals,
+      blockhash: o.blockhash,
+      lastValidBlockHeight: o.lastValidBlockHeight,
+      memoPrefix: `spoils:prize:${season.pointsId}:${batchId}`,
+      items: ok.map((r) => ({ id: r.id, wallet: solWallet(r.dest)!, amount: r.amount })),
     });
-    const packed = pack(groups, build);
-    const txs: BatchTx[] = [];
-    for (const p of packed) {
-      const memo = memoOf(k);
-      const t = build(p.items, p.tx.instructions.slice(0, -1));
-      const bytes = txSize(t);
-      txs.push({ base64: t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), payoutIds: p.items.map((r) => r.id), bytes, memo });
-      k++;
-    }
     for (const r of ok) {
       await tx.execute(sql`update season_payouts set batch_id = ${batchId}, valid_until_height = ${o.lastValidBlockHeight}, updated_at = ${now} where id = ${r.id}`);
     }
@@ -720,10 +791,6 @@ export async function buildNftBatch(
   o: { authority: string; payer?: string; collection: string; uriBase: string; blockhash: string; lastValidBlockHeight: number; currentHeight?: number | null; ids?: readonly number[] },
   now: Date = new Date(),
 ): Promise<{ ok: true; batch: Batch } | { ok: false; error: "nothing" }> {
-  const authority = new PublicKey(o.authority);
-  const payer = new PublicKey(o.payer ?? o.authority);
-  const collection = new PublicKey(o.collection);
-  const base = o.uriBase.replace(/\/+$/, "");
   return db.transaction(async (tx) => {
     const r = await tx.execute<RawPayout & { mint_id: string; tier: NftTier; owner: string | null; mint_status: string }>(sql`
       select p.id, p.user_id::text as user_id, p.kind, p.guild_id::text as guild_id, p.place, p.amount_base, p.p_milli, p.share_ppm, p.dest,
@@ -751,32 +818,16 @@ export async function buildNftBatch(
     if (ok.length === 0) return { ok: false as const, error: "nothing" as const };
     const batchId = `n${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const assets = new Map(ok.map((m) => [m.mintId, Keypair.generate()] as const));
-    const build = (_items: typeof ok, ixs: TransactionInstruction[]) => {
-      const t = new Transaction({ feePayer: payer, blockhash: o.blockhash, lastValidBlockHeight: o.lastValidBlockHeight });
-      t.add(...ixs);
-      return t;
-    };
-    const groups = ok.map((m) => ({
-      item: m,
-      ixs: [
-        createV1Ix({
-          asset: assets.get(m.mintId)!.publicKey,
-          collection,
-          authority,
-          payer,
-          owner: new PublicKey(m.owner),
-          name: nftName(season, m.tier),
-          uri: nftUri(base, season, m.tier),
-        }),
-      ],
-    }));
-    const txs: BatchTx[] = [];
-    for (const p of pack(groups, build)) {
-      const t = p.tx;
-      t.partialSign(...p.items.map((m) => assets.get(m.mintId)!));
-      const raw = t.serialize({ requireAllSignatures: false, verifySignatures: false });
-      txs.push({ base64: raw.toString("base64"), payoutIds: p.items.map((m) => m.row.id), bytes: raw.length, assets: p.items.map((m) => assets.get(m.mintId)!.publicKey.toBase58()) });
-    }
+    const txs = nftTxs({
+      authority: o.authority,
+      payer: o.payer,
+      collection: o.collection,
+      uriBase: o.uriBase,
+      season,
+      blockhash: o.blockhash,
+      lastValidBlockHeight: o.lastValidBlockHeight,
+      items: ok.map((m) => ({ id: m.row.id, owner: m.owner, tier: m.tier, asset: assets.get(m.mintId)! })),
+    });
     for (const m of ok) {
       await tx.execute(sql`
         update season_nft_mints set asset = ${assets.get(m.mintId)!.publicKey.toBase58()}, batch_id = ${batchId}, valid_until_height = ${o.lastValidBlockHeight},
