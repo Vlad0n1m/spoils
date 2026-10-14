@@ -72,4 +72,10 @@ test("chat: raid ticker lines — the room's own from the book, the wire checked
   assert.equal(parseTickerLine({ k: "server_opened", t: "x".repeat(CHAT.TICKER.MAX_CHARS * 2) })!.t.length, CHAT.TICKER.MAX_CHARS);
   // The ticker shows fewer lines than it queues on a phone, and holds a line shorter than it lets one wait.
   assert.ok(CHAT.TICKER.LINES <= CHAT.TICKER.LINES_PC && CHAT.TICKER.HOLD_MS < CHAT.TICKER.DROP_OLDER_MS);
+  // A feed line keeps its id (W's merge «… ×2» replaces it on the client); a tile line or a bad id carries none.
+  assert.deepEqual(parseTickerLine({ k: "boss_killed", t: "Rook killed the Warden", i: 42 }), { k: "boss_killed", t: "Rook killed the Warden", i: 42 });
+  for (const i of [0, -3, 1.5, "42", Number.NaN, 2 ** 60]) assert.equal("i" in parseTickerLine({ k: "boss_killed", t: "x", i })!, false, String(i));
+  assert.equal("i" in parseTickerLine({ k: "airdrop", t: "Supply drop incoming", i: 7 })!, false);
+  // A revision of a merged feed line can still arrive after the first one left the screen: SEEN_MS outlasts it.
+  assert.ok(CHAT.TICKER.SEEN_MS >= CHAT.FEED_GAP_MS + CHAT.TICKER.DROP_OLDER_MS);
 });

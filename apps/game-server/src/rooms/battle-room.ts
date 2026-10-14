@@ -26,7 +26,6 @@ import {
   type MatchSummaryMsg,
   type SpectateEndReason,
   type SpectateMsg,
-  type TickerEvMsg,
 } from "@extract/shared";
 import { registerInventoryHandlers } from "./inventory-handlers.js";
 import { IntentLimiter } from "./intent-limit.js";
@@ -234,19 +233,11 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   /** WP-13 (A-10): the last client frames, logged on a crash or a failed tick (message-ring.ts). */
   private ring: MessageRing | null = null;
   private releaseRing: (() => void) | null = null;
-  /** WP-14 (HW §11.1): raid ticker lines waiting for the next `ev` batches (world/feed-relay.ts). */
-  private readonly ticker = new TickerOutbox();
+  /** WP-14 (HW §11.1): the raid ticker's lines for the next `ev` batches — feed relay, tile lines, event plans (world/feed-relay.ts). */
+  readonly ticker = new TickerOutbox();
 
   get disposed(): boolean {
     return this.disposedFlag;
-  }
-
-  /**
-   * WP-14 (HW §11.1 «Лента в рейде»): ticker lines for every client of the room on their next `ev` batch — the world
-   * feed lines the host relays (world/feed-relay.ts relayFeed) and the room's own tile lines (tileTicker).
-   */
-  pushTicker(lines: readonly TickerEvMsg[]): void {
-    this.ticker.push(lines, Date.now());
   }
 
   /** Refuse a create without leaving timers behind (Colyseus starts the room clock before onCreate). */
@@ -596,7 +587,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     // Watched mates get a batch built even when they are not connected themselves (spectate.ts).
     for (const { target } of this.spectating.values()) if (!this.byRoster.has(target)) recipients.push(target);
     const batches = buildBatches(this.match, events, recipients);
-    const ticker = this.ticker.take(Date.now());
+    const ticker = this.ticker.take(this.match.tile ? events : null);
     for (const [r, client] of this.byRoster) {
       const watched = this.spectating.get(r);
       const batch = withTicker(watched ? spectatorBatch(batches.get(r), batches.get(watched.target)) : batches.get(r), ticker);

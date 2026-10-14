@@ -1,57 +1,138 @@
 /**
- * Feed relay of a hex host (WP-14 client; HW §11.1 «Лента в рейде», plan §0.3): the assignment's new world feed lines
- * (W's feedSince: published `sys:<world>` lines above the host's cursor, oldest first) go to the people of every room
- * of this host as raid ticker lines (`EventsMsg.ticker`, chat.ts TickerEvMsg). WP-7 fixed the call site
- * (TileDirectory.fetch: every assignment that lands, its `feed.lines`) and keeps the cursor (`feedAfter`).
+ * Raid ticker of a hex host (WP-14 client; HW §11.1 «Лента в рейде», Tile; plan §0.3): what the people of a tile room
+ * read in the ticker line (`EventsMsg.ticker`, chat.ts TickerEvMsg) and where it comes from.
  *
- *   - Only fresh lines go out: a line older than CHAT.TICKER.DROP_OLDER_MS by W's own clock (the assignment's
- *     `serverTime` minus the line's `at`) is no news any more — after a web outage the first answer may hold a page of
- *     them; of the rest, the newest CHAT.TICKER.QUEUE (the client never queues more).
- *   - A room takes them through its TickerSink (BattleRoom.pushTicker): they wait in the room's TickerOutbox and ride
- *     on each client's next `ev` batch (withTicker) — one batch per client per tick stays the rule. A line that waited
- *     in a sleeping room longer than DROP_OLDER_MS is dropped there.
- *   - The room's own tile lines (`Oil pump starts in 1:00`, `Boss is awake`; CHAT.TILE_TICKER) take the same sink:
- *     tileTicker(room, kind, fields) — WP-10's event runner has the rooms (TileDirectory.allRooms). The supply drop
- *     has its own toast on every client (BattleState.wev, game/world-events.ts), so it is not repeated as a ticker
- *     line (plan §5 p. 166).
- * Pure but for the rooms it is handed; no timers.
+ *   - World feed: the assignment's new `sys:<world>` lines (W's feedSince: published lines above the host's cursor,
+ *     oldest first) go to every room of this host (relayFeed). WP-7 fixed the call site (TileDirectory.fetch: every
+ *     assignment that lands, its `feed.lines`) and keeps the cursor (`feedAfter`). Only fresh lines go out: a line older
+ *     than CHAT.TICKER.DROP_OLDER_MS by W's own clock (the assignment's `serverTime` minus the line's `at`) is no news —
+ *     after a web outage the first answer may hold a page of them; of the rest, the newest CHAT.TICKER.QUEUE. Each line
+ *     keeps its W id (`i`): W merges a repeated event into its line («… ×2», a new revision of the same id), and the
+ *     revision replaces the line instead of becoming a second one (here and on the client, game/feed-ticker.ts).
+ *   - The room's own lines (Tile, CHAT.TILE_TICKER; W not involved, nothing stored):
+ *       · `Supply drop incoming` — the tick a supply drop of the tile is announced (the match's `wev` drop_announce
+ *         event: TickerOutbox.take reads the tick's events), next to its toast;
+ *       · `Oil pump starts in 1:00` and `Boss is awake` — from WP-10's event plans: the event runner calls
+ *         scheduleEventTicker(room, plan) for every plan it applies (idempotent per plan id, so the repeated assignment
+ *         does no harm) and cancelEventTicker when a plan is voided or skipped; the lines wait in the room and go out
+ *         at their time (event_soon CHAT.TICKER.SOON_MS before the start, boss_awake when the event's boss wakes);
+ *       · tileTicker(room, kind, fields) — any other tile line at once.
+ *   - A room takes them in its TickerOutbox (BattleRoom.ticker): they ride on each client's next `ev` batch
+ *     (withTicker) — one batch per client per tick stays the rule. A line that waited in a sleeping room longer than
+ *     DROP_OLDER_MS (or whose time passed that long ago) is dropped.
+ * Pure but for the rooms it is handed; no timers (the room's own tick takes what is due).
  */
 import {
   CHAT,
+  RES_EVENTS,
+  RES_EVENT_KINDS,
+  RES_MECH,
+  RES_PLAN,
+  fmtCountdown,
   isFeedKind,
   tileTickerLine,
   type AssignmentFeedLine,
   type EventsMsg,
+  type ResEventKind,
   type TickerEvMsg,
   type TileTickerKind,
 } from "@extract/shared";
+import type { MatchEvent } from "../sim/types.js";
+import { worldNow } from "./clock.js";
 import type { TileDirectory, TileRoom } from "./tile-directory.js";
 
-/** A room that takes raid ticker lines (BattleRoom): they go out on every client's next `ev` batch. */
-export interface TickerSink {
-  pushTicker(lines: readonly TickerEvMsg[]): void;
+/**
+ * A room's ticker lines on their way to the clients: lines waiting for the next dispatch (at most CHAT.TICKER.QUEUE,
+ * the newest win; a feed line of a waiting id replaces it) and the room's planned lines (event plans: each at its
+ * time, by key). `take` hands out what is due once. The clock is W's world clock (world/clock.ts): plans are on it.
+ */
+export class TickerOutbox {
+  private lines: Array<{ msg: TickerEvMsg; at: number }> = [];
+  private readonly planned = new Map<string, { msg: TickerEvMsg; at: number }>();
+
+  constructor(private readonly now: () => number = worldNow) {}
+
+  /** Lines waiting for the next dispatch. */
+  get size(): number {
+    return this.lines.length;
+  }
+
+  /** Planned lines not due yet (or due and not taken). */
+  get plannedCount(): number {
+    return this.planned.size;
+  }
+
+  push(lines: readonly TickerEvMsg[]): void {
+    const at = this.now();
+    for (const msg of lines) {
+      const twin = msg.i === undefined ? undefined : this.lines.find((l) => l.msg.i === msg.i);
+      if (twin) twin.msg = msg;
+      else this.lines.push({ msg, at });
+    }
+    if (this.lines.length > CHAT.TICKER.QUEUE) this.lines.splice(0, this.lines.length - CHAT.TICKER.QUEUE);
+  }
+
+  /** A line for `at` (W's clock) under `key`: a line planned under the same key is replaced. */
+  schedule(key: string, msg: TickerEvMsg, at: number): void {
+    if (Number.isFinite(at)) this.planned.set(key, { msg, at });
+  }
+
+  /** Drops the planned lines whose key starts with `prefix`; returns how many. */
+  cancel(prefix: string): number {
+    let n = 0;
+    for (const k of [...this.planned.keys()]) {
+      if (!k.startsWith(prefix)) continue;
+      this.planned.delete(k);
+      n++;
+    }
+    return n;
+  }
+
+  /**
+   * The lines for this tick's batches (null when none), oldest first, at most CHAT.TICKER.QUEUE (the newest): what waits,
+   * the planned lines that came due, and `Supply drop incoming` when the tick's match `events` announce a supply drop
+   * (a tile room passes them; a Steppe room does not). Everything handed out, or waited past DROP_OLDER_MS, is gone.
+   */
+  take(events?: readonly MatchEvent[] | null): TickerEvMsg[] | null {
+    const now = this.now();
+    const out: Array<{ msg: TickerEvMsg; at: number }> = this.lines.filter((l) => now - l.at <= CHAT.TICKER.DROP_OLDER_MS);
+    this.lines = [];
+    for (const [k, p] of this.planned) {
+      if (p.at > now) continue;
+      this.planned.delete(k);
+      if (now - p.at <= CHAT.TICKER.DROP_OLDER_MS) out.push(p);
+    }
+    if (events?.some((e) => e.type === "wev" && e.ev === "drop_announce")) out.push({ msg: tileTickerLine("airdrop"), at: now });
+    if (out.length === 0) return null;
+    out.sort((a, b) => a.at - b.at);
+    return out.slice(Math.max(0, out.length - CHAT.TICKER.QUEUE)).map((l) => l.msg);
+  }
 }
 
-const sinkOf = (room: TileRoom): TickerSink | null => {
-  const s = room as TileRoom & Partial<TickerSink>;
-  return typeof s.pushTicker === "function" ? (s as TickerSink) : null;
+/** The room's outbox (BattleRoom.ticker), or null for a room that takes no ticker lines. */
+const outboxOf = (room: TileRoom): TickerOutbox | null => {
+  const t = (room as TileRoom & { ticker?: unknown }).ticker;
+  return t instanceof TickerOutbox ? t : null;
 };
+
+const running = (room: TileRoom): boolean => !room.disposed && !room.match.ended;
 
 /**
  * The feed lines of one assignment as ticker lines: well-formed (a feed kind, a text, a time), not older than
  * CHAT.TICKER.DROP_OLDER_MS at `now` (W's clock: the assignment's serverTime), the newest CHAT.TICKER.QUEUE of them,
- * oldest first, texts cut to CHAT.TICKER.MAX_CHARS.
+ * oldest first, texts cut to CHAT.TICKER.MAX_CHARS, W's line id kept (`i`).
  */
 export function feedTickerLines(lines: unknown, now: number): TickerEvMsg[] {
   if (!Array.isArray(lines) || !Number.isFinite(now)) return [];
   const out: TickerEvMsg[] = [];
   for (const raw of lines as Array<Partial<AssignmentFeedLine> | null>) {
     if (!raw || typeof raw !== "object") continue;
-    const { kind, text, at } = raw;
+    const { kind, text, at, id } = raw;
     if (!isFeedKind(kind) || typeof text !== "string" || typeof at !== "number" || !Number.isFinite(at)) continue;
     if (now - at > CHAT.TICKER.DROP_OLDER_MS) continue;
     const t = text.replace(/\s+/g, " ").trim().slice(0, CHAT.TICKER.MAX_CHARS);
-    if (t) out.push({ k: kind, t });
+    if (!t) continue;
+    out.push(typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? { k: kind, t, i: id } : { k: kind, t });
   }
   return out.length > CHAT.TICKER.QUEUE ? out.slice(out.length - CHAT.TICKER.QUEUE) : out;
 }
@@ -62,54 +143,82 @@ export function feedTickerLines(lines: unknown, now: number): TickerEvMsg[] {
  */
 export function relayFeed(dir: Pick<TileDirectory, "current" | "allRooms">, lines: readonly AssignmentFeedLine[]): number {
   const now = dir.current()?.serverTime;
-  const out = feedTickerLines(lines, typeof now === "number" ? now : Date.now());
+  const out = feedTickerLines(lines, typeof now === "number" ? now : worldNow());
   if (out.length === 0) return 0;
   let rooms = 0;
   for (const e of dir.allRooms()) {
-    if (e.room.disposed || e.room.match.ended) continue;
-    const sink = sinkOf(e.room);
-    if (!sink) continue;
-    sink.pushTicker(out);
+    const box = running(e.room) ? outboxOf(e.room) : null;
+    if (!box) continue;
+    box.push(out);
     rooms++;
   }
   return rooms;
 }
 
-/**
- * The room's own ticker line to everyone in it (HW §11.1 Tile: no channel, not stored, W not involved) — for WP-10's
- * event runner (`event_soon`, `boss_awake`). False when the room takes no ticker lines or is gone.
- */
+/** The room's own ticker line to everyone in it now (HW §11.1 Tile). False when the room takes no ticker lines or is gone. */
 export function tileTicker(room: TileRoom, kind: TileTickerKind, fields: Readonly<Record<string, string | number>> = {}): boolean {
-  if (room.disposed || room.match.ended) return false;
-  const sink = sinkOf(room);
-  if (!sink) return false;
-  sink.pushTicker([tileTickerLine(kind, fields)]);
+  const box = running(room) ? outboxOf(room) : null;
+  if (!box) return false;
+  box.push([tileTickerLine(kind, fields)]);
   return true;
 }
 
+// ---------------------------------------------------------------- event plans (WP-10's event runner calls these)
+
 /**
- * A room's ticker lines waiting for the next dispatch: at most CHAT.TICKER.QUEUE (the newest win), each dropped once it
- * waited CHAT.TICKER.DROP_OLDER_MS (a sleeping room dispatches nothing); `take` hands them out once.
+ * What the ticker needs of one event plan (WP-10's plan, HW §9.2; its own type carries more): the plan's id, its kind —
+ * a resource event (RES_EVENTS.KINDS) or an event boss (RES_PLAN.BOSS_KIND) — and its start on W's clock; `wakeAt`
+ * overrides when the event's boss wakes (default: an event boss at the start, Serum Lab's Chemist at
+ * start + RES_MECH.LAB.WAKE_MS − the lab's startMs, i.e. 15:00 of the cycle).
  */
-export class TickerOutbox {
-  private lines: Array<{ msg: TickerEvMsg; at: number }> = [];
+export interface EventTickerPlan {
+  id: string;
+  kind: string;
+  startsAt: number;
+  wakeAt?: number | null;
+}
 
-  get size(): number {
-    return this.lines.length;
-  }
+const isResEvent = (k: string): k is ResEventKind => (RES_EVENT_KINDS as readonly string[]).includes(k);
+const isEventBoss = (k: string): boolean => (Object.values(RES_PLAN.BOSS_KIND) as string[]).includes(k);
+/** "Oil Pump" → "Oil pump" (HW §11.1: `Oil pump starts in 1:00`). */
+const sentence = (name: string): string => name.charAt(0) + name.slice(1).toLowerCase();
 
-  push(lines: readonly TickerEvMsg[], now: number): void {
-    for (const msg of lines) this.lines.push({ msg, at: now });
-    if (this.lines.length > CHAT.TICKER.QUEUE) this.lines.splice(0, this.lines.length - CHAT.TICKER.QUEUE);
+/**
+ * The room's ticker lines of one plan, each with its key (`<plan id>:soon`, `<plan id>:boss`) and time: a resource event
+ * says `<Event> starts in 1:00` CHAT.TICKER.SOON_MS before its start; an event with a boss (an event boss, Serum Lab)
+ * says `Boss is awake` when it wakes. An unknown kind or a start that is not a time — none.
+ */
+export function eventTickerLines(plan: EventTickerPlan): Array<{ key: string; at: number; msg: TickerEvMsg }> {
+  const { id, kind, startsAt } = plan;
+  if (typeof id !== "string" || !id || typeof kind !== "string" || !Number.isFinite(startsAt)) return [];
+  const wake = (dflt: number) => (typeof plan.wakeAt === "number" && Number.isFinite(plan.wakeAt) ? plan.wakeAt : dflt);
+  const out: Array<{ key: string; at: number; msg: TickerEvMsg }> = [];
+  if (isResEvent(kind)) {
+    const event = sentence(RES_EVENTS.KINDS[kind].name);
+    out.push({ key: `${id}:soon`, at: startsAt - CHAT.TICKER.SOON_MS, msg: tileTickerLine("event_soon", { event, time: fmtCountdown(CHAT.TICKER.SOON_MS) }) });
+    if (kind === "lab") out.push({ key: `${id}:boss`, at: wake(startsAt + RES_MECH.LAB.WAKE_MS - RES_EVENTS.KINDS.lab.startMs), msg: tileTickerLine("boss_awake") });
+  } else if (isEventBoss(kind)) {
+    out.push({ key: `${id}:boss`, at: wake(startsAt), msg: tileTickerLine("boss_awake") });
   }
+  return out;
+}
 
-  /** The lines for this tick's batches (null when none), and the outbox is empty again. */
-  take(now: number): TickerEvMsg[] | null {
-    if (this.lines.length === 0) return null;
-    const fresh = this.lines.filter((l) => now - l.at <= CHAT.TICKER.DROP_OLDER_MS).map((l) => l.msg);
-    this.lines = [];
-    return fresh.length ? fresh : null;
-  }
+/**
+ * WP-10's event runner, for every plan it applies to `room` (every assignment repeats the plans: the same keys are
+ * replaced, nothing doubles): the plan's ticker lines wait in the room and go out at their time. Returns how many
+ * lines are planned (0 — the room is gone or takes no ticker lines, or the plan says nothing).
+ */
+export function scheduleEventTicker(room: TileRoom, plan: EventTickerPlan): number {
+  const box = running(room) ? outboxOf(room) : null;
+  if (!box) return 0;
+  const lines = eventTickerLines(plan);
+  for (const l of lines) box.schedule(l.key, l.msg, l.at);
+  return lines.length;
+}
+
+/** A plan voided or skipped (HW §9.2, §9.9): its lines that have not gone out yet never do. Returns how many. */
+export function cancelEventTicker(room: TileRoom, planId: string): number {
+  return outboxOf(room)?.cancel(`${planId}:`) ?? 0;
 }
 
 /**

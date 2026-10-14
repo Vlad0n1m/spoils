@@ -70,8 +70,11 @@ export const CHAT = {
    * Raid ticker: 1 line (3 on PC), 4 s each, ≤ 3 queued, lines older than 10 s are dropped. WP-14 client: the host relays
    * a feed line only while it is younger than DROP_OLDER_MS by W's clock (the assignment's serverTime) and at most QUEUE
    * of them per poll; a waiting line on the client is dropped DROP_OLDER_MS after it arrived; MAX_CHARS cuts a line's text.
+   * SOON_MS — the room's `event_soon` line goes this long before the event starts ("Oil pump starts in 1:00").
+   * SEEN_MS — a feed line the ticker showed is not shown again for this long: W merges a repeated event into the line
+   * («… ×2», a new revision of the same id, inside FEED_GAP_MS), and the revision only replaces the line while it is up.
    */
-  TICKER: { LINES: 1, LINES_PC: 3, HOLD_MS: 4_000, QUEUE: 3, DROP_OLDER_MS: 10_000, MAX_CHARS: 160 },
+  TICKER: { LINES: 1, LINES_PC: 3, HOLD_MS: 4_000, QUEUE: 3, DROP_OLDER_MS: 10_000, MAX_CHARS: 160, SOON_MS: 60_000, SEEN_MS: 30_000 },
   /** NOTIFY payload limit. */
   NOTIFY_MAX_BYTES: 1_024,
   /** Ring per channel in each web process: 100 lines, ≤ 2 000 channels, LRU, evicted after 10 min idle. */
@@ -168,8 +171,12 @@ export const CHAT = {
   ABUSER: { REJECTED: 10, WINDOW_MS: 7 * DAY, IGNORE_MS: 30 * DAY },
   /** One appeal per sanction, ≤ 500 chars (a textarea + Send, no <form>). */
   APPEAL_MAX_CHARS: 500,
-  /** UI: PC dock 380 × 44 folded, 380 × 420 open; phone drawer 340 px; targets ≥ 44 px, text ≥ 13 px; ≤ 150 lines in the DOM. */
-  UI: { DOCK_FOLDED: [380, 44], DOCK_OPEN: [380, 420], DRAWER_PX: 340, TOUCH_MIN_PX: 44, TEXT_MIN_PX: 13, DOM_MAX_LINES: 150, BADGE_CAP: 99 },
+  /**
+   * UI: PC dock 380 × 44 folded, 380 × 420 open; phone drawer 340 px; targets ≥ 44 px, text ≥ 13 px; ≤ 150 lines in the DOM.
+   * KEYBOARD_MIN_PX — the visible viewport this much shorter than the layout: the on-screen keyboard is up (the Guild
+   * panel's chat then follows visualViewport, HW §11.6).
+   */
+  UI: { DOCK_FOLDED: [380, 44], DOCK_OPEN: [380, 420], DRAWER_PX: 340, TOUCH_MIN_PX: 44, TEXT_MIN_PX: 13, DOM_MAX_LINES: 150, BADGE_CAP: 99, KEYBOARD_MIN_PX: 120 },
 } as const;
 
 /** Channel key: "g:eu1", "guild:<id>", "party:<id>", "sys:eu1". */
@@ -231,6 +238,11 @@ export type TickerKind = FeedKind | TileTickerKind;
 export interface TickerEvMsg {
   k: TickerKind;
   t: string;
+  /**
+   * A world feed line's id on W. W merges a repeated event into its line (same id, new text «… ×2»); the client replaces
+   * the shown or waiting line of this id and never shows one id twice (CHAT.TICKER.SEEN_MS). Absent on the room's lines.
+   */
+  i?: number;
 }
 
 /** A world feed kind (the `World feed in raid` switch hides these; the room's own lines stay). */
@@ -248,13 +260,17 @@ export function tileTickerLine(kind: TileTickerKind, fields: Readonly<Record<str
   return { k: kind, t: tileTickerText(kind, fields).slice(0, CHAT.TICKER.MAX_CHARS) };
 }
 
-/** A ticker line off the wire (an `ev` batch), checked: a known kind and a non-empty text, cut to MAX_CHARS; else null. */
+/**
+ * A ticker line off the wire (an `ev` batch), checked: a known kind and a non-empty text, cut to MAX_CHARS, the feed
+ * line's id kept when it is a positive integer on a feed kind; else null.
+ */
 export function parseTickerLine(v: unknown): TickerEvMsg | null {
   if (!v || typeof v !== "object") return null;
-  const { k, t } = v as { k?: unknown; t?: unknown };
+  const { k, t, i } = v as { k?: unknown; t?: unknown; i?: unknown };
   if (!(isFeedKind(k) || isTileTickerKind(k)) || typeof t !== "string") return null;
   const text = t.replace(/\s+/g, " ").trim().slice(0, CHAT.TICKER.MAX_CHARS);
-  return text ? { k, t: text } : null;
+  if (!text) return null;
+  return isFeedKind(k) && typeof i === "number" && Number.isSafeInteger(i) && i > 0 ? { k, t: text, i } : { k, t: text };
 }
 
 /**

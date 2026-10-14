@@ -9,8 +9,10 @@
  *   - sleep: an empty room drops to SERVER.SLEEP_TICK_HZ and records no replay; an admission wakes it;
  *   - the paid T2 extract: the flare burns at the channel start and the host posts /api/world/evac with a
  *     use id (the same id on a retry);
- *   - the feed relay (WP-14 client): an assignment's fresh feed lines reach a raider in a room of the host as
- *     `ev.ticker`, a stale one does not, and the next poll sends the feed cursor back.
+ *   - the raid ticker (WP-14 client): an assignment's fresh feed lines reach a raider in a room of the host as
+ *     `ev.ticker` with W's line id, a stale one does not, W's merged revision («×2») comes with the same id, the next
+ *     poll sends the feed cursor back; an event plan's line (scheduleEventTicker) and a supply drop's announcement
+ *     reach the raider too.
  * The world clock is shifted (WORLD_DEV_CLOCK_OFFSET_MS) to two minutes into a T1 tile's cycle.
  */
 
@@ -36,6 +38,7 @@ const { setAdmitter } = await import("./admission.js");
 const { ReplayRecorder } = await import("../sim/replay-recorder.js");
 const { killPlayer } = await import("../sim/death.js");
 const { giveStack } = await import("../sim/test-utils.js");
+const { scheduleEventTicker } = await import("./feed-relay.js");
 type Dir = InstanceType<typeof TileDirectory>;
 type Rec = InstanceType<typeof ReplayRecorder>;
 
@@ -279,7 +282,7 @@ test("the paid T2 extract: the flare burns at the start, the host posts /api/wor
   assert.equal(left, 1, "one flare burnt");
 });
 
-test("the feed relay: an assignment's fresh feed lines reach a raider of the host as ev.ticker; the cursor goes back", async () => {
+test("the raid ticker: fresh feed lines (W's id kept, a merged revision too), an event plan's line and a supply drop reach a raider as ev.ticker; the cursor goes back", async () => {
   // The raider admitted last into the T1 room (the admission test) is alive and connected.
   const sdkRoom = joined[joined.length - 1]!;
   const tickers: EventsMsg["ticker"][] = [];
@@ -295,10 +298,25 @@ test("the feed relay: an assignment's fresh feed lines reach a raider of the hos
   };
   await dir.poll();
   await waitFor(() => tickers.length > 0);
-  assert.deepEqual(tickers[0], [{ k: "base_level", t: "[ABC] base reached level 3" }], "the stale line stays behind");
+  assert.deepEqual(tickers[0], [{ k: "base_level", t: "[ABC] base reached level 3", i: 42 }], "the stale line stays behind");
   await sleepMs(300);
   assert.equal(tickers.length, 1, "a line goes out once, on one batch");
+  // W merged a repeated event into the line (a new revision of id 42, «×2»): it comes with the same id, so the client
+  // replaces the line it shows (game/feed-ticker.ts) instead of showing a second one.
+  feedNext = { lines: [{ ...line(43, "base_level", "[ABC] base reached level 3 ×2", now), id: 42 }], cursor: 43 };
+  await dir.poll();
+  await waitFor(() => tickers.length > 1);
+  assert.deepEqual(tickers[1], [{ k: "base_level", t: "[ABC] base reached level 3 ×2", i: 42 }]);
   await dir.poll();
   const last = calls.filter((c) => c.path === "/api/world/assignment").at(-1)!;
-  assert.equal(new URLSearchParams(last.query).get("feedAfter"), "42");
+  assert.equal(new URLSearchParams(last.query).get("feedAfter"), "43");
+  // The room's own lines take the same way: an event plan's line at its time (WP-10 schedules it) and the supply
+  // drop's announcement read from the tick's match events (BattleRoom.dispatch hands a tile room's events over).
+  const e = dir.allRooms().find((x) => x.key === T1 && !x.wiped)!;
+  assert.equal(scheduleEventTicker(e.room, { id: "plan-1", kind: "warden", startsAt: worldNowT() }), 1);
+  await waitFor(() => tickers.length > 2);
+  assert.deepEqual(tickers[2], [{ k: "boss_awake", t: "Boss is awake" }]);
+  (e.room as unknown as { match: import("../sim/match.js").Match }).match.emit({ type: "wev", ev: "drop_announce", n: 1, x: 0, y: 0, r: 0, zone: "" });
+  await waitFor(() => tickers.length > 3);
+  assert.deepEqual(tickers[3], [{ k: "airdrop", t: "Supply drop incoming" }]);
 });
