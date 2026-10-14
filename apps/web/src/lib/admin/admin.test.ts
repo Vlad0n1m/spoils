@@ -18,6 +18,7 @@ import { AUTOSELL, worldCycleAt, type PlayerExitReport } from "@extract/shared";
 import {
   adminAudit,
   creditLedger,
+  economyParamLog,
   economyParams,
   pvpKills,
   raidEntries,
@@ -225,6 +226,15 @@ describe("admin params", () => {
     );
     const rows = await db.select().from(adminAudit);
     assert.ok(rows.every((x) => x.adminId === admin.id && x.adminNickname === "vlad"));
+    // HW §10.15: a hand edit of the public autosell multiplier is in the public journal too (reason manual); the pause is not.
+    const log = await db.select().from(economyParamLog).orderBy(economyParamLog.id);
+    assert.deepEqual(
+      log.map((x) => [x.key, x.fromValue, x.toValue, x.reason]),
+      [
+        ["autosell_mult", 1, 0.9123, "manual"],
+        ["autosell_mult", 0.9123, 1, "manual"],
+      ],
+    );
     const dto = await readAdminParams(db);
     assert.equal(dto.params.find((p) => p.key === PARAM.MARKET_PAUSED)!.value, 1);
     assert.equal(dto.audit.length, 3);

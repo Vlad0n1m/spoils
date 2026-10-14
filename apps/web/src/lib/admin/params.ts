@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { AUTOSELL } from "@extract/shared";
-import { adminAudit } from "../../db/schema";
+import { adminAudit, economyParamLog } from "../../db/schema";
 import { PARAM, mintMultParam, setParam } from "../economy/params";
 import type { Db } from "../inventory/db";
 import type {
@@ -217,6 +217,11 @@ export async function setAdminParam(db: Db, admin: AdminUser, body: AdminParamSe
       };
     }
     await setParam(tx, spec.key, value);
+    // A public economy parameter (the junk autosell multiplier) changed by hand goes to the public "Economy changes"
+    // journal too (HW §10.15: an emergency edit is public, reason 'manual'), so its steps stay continuous.
+    if (spec.key === PARAM.AUTOSELL_MULT && value !== before) {
+      await tx.insert(economyParamLog).values({ key: spec.key, fromValue: before, toValue: value, reason: "manual", data: {}, at: now });
+    }
     const ins = await tx
       .insert(adminAudit)
       .values({
