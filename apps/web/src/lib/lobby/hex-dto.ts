@@ -333,7 +333,7 @@ export interface HexSelfFields {
   /** Arrival shield (HW §7.1) on the room clock, like gateReadyAt: hidden and safe while clockMs < it; 0 = none. */
   shieldUntil: number;
   /**
-   * Room clock the running gate channel started at, 0 = none (proposal to WP-8, plan §5 p. 211: the ring
+   * Room clock the running gate channel started at, 0 = none (proposal to WP-8, plan §5 p. 411: the ring
    * "как у эвакуации" reads it like extractStartedAt). Until the field exists the ring is predicted locally.
    */
   gateChannelAt: number;

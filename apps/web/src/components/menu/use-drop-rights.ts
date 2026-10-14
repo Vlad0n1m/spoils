@@ -25,7 +25,7 @@ export interface DropRightsValue {
 }
 
 /**
- * Who may choose the drop tile (HW §8.5, §12.2; plan §5 p. 201, 210) — one rule for the World panel, the
+ * Who may choose the drop tile (HW §8.5, §12.2; plan §5 p. 401, 410) — one rule for the World panel, the
  * world card and PLAY. A newcomer is a player the server still treats as a first raid
  * (`MeWorldDto.firstRaidDue`, the server's ftueDueSql); an older web without the field falls back to
  * "has finished a raid" (hasRaided).
