@@ -1,5 +1,5 @@
 /**
- * WP-6: getting bench results off a phone (docs/HEX_BENCH.md §6).
+ * WP-6: getting bench results off a phone (docs/HEX_BENCH.md §7.2).
  *
  * `navigator.clipboard` exists only in a secure context (https, http://localhost — e.g. through
  * `adb reverse`), not on http://<lan-ip>:8787 or on /dev/hex-bench opened over the LAN. So:

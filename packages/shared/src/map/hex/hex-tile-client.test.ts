@@ -1,6 +1,6 @@
 /**
- * The client's path to a hex tile (docs/HEX_BENCH.md §5, plan §5 HB-2; HW §6.9): a phone generates the tile
- * WITHOUT validateTile (`validate: "none"`, a quarter of the time on the median and up to half on the tail)
+ * The client's path to a hex tile (docs/HEX_BENCH.md §6, plan §5 HB-2; HW §6.9): a phone generates the tile
+ * WITHOUT validateTile (`validate: "none"`: validation is about a quarter of the time, on the median and on the tail)
  * and checks mapHash against world-s1a.ts. That is safe only while generation does not depend on
  * validation — this test holds it in CI (`pnpm test` of packages/shared runs in scripts/ci.sh): every tile
  * of the layout generated without validation is the map the runtime builds (generateMap, validation

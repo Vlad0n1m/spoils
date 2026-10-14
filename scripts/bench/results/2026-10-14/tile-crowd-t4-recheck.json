@@ -1,0 +1,253 @@
+{
+  "at": "2026-10-14T17:32:07.845Z",
+  "node": "v25.5.0",
+  "cpu": "Apple M3 Pro",
+  "cpuClock": "main thread",
+  "loadavg": {
+    "before": [
+      10.4,
+      9.8,
+      10.8
+    ],
+    "after": [
+      15,
+      11,
+      11.2
+    ]
+  },
+  "view": {
+    "w": 1600,
+    "h": 900
+  },
+  "budget": {
+    "stepAvgMs": 3,
+    "stepP99Ms": 10,
+    "stepMaxMs": 25
+  },
+  "npcMaxPerRaid": 140,
+  "minutes": 10,
+  "scripted": {
+    "minutes": 3,
+    "seeds": [
+      2026,
+      2027,
+      2028
+    ]
+  },
+  "densities": [
+    {
+      "mapId": "steppe",
+      "tier": 0,
+      "seats": 24,
+      "npcs": 135,
+      "containers": 260,
+      "sizePx": 20480,
+      "playableMpx2": 416,
+      "walkableMpx2": 353,
+      "per100": {
+        "seats": 5.8,
+        "npcs": 32.4,
+        "containers": 62.5
+      },
+      "humansPerViewUniform": 0.09,
+      "containersInView": {
+        "n": 5461,
+        "mean": 0.8,
+        "p50": 0,
+        "p95": 4,
+        "max": 9,
+        "min": 0
+      },
+      "npcsInView": {
+        "n": 5461,
+        "mean": 0.5,
+        "p50": 0,
+        "p95": 3,
+        "max": 6,
+        "min": 0
+      },
+      "viewSamples": 5461
+    },
+    {
+      "mapId": "hex/s1a/3/-2",
+      "tier": 4,
+      "seats": 20,
+      "npcs": 119,
+      "containers": 95,
+      "sizePx": 16384,
+      "playableMpx2": 173,
+      "walkableMpx2": 146,
+      "per100": {
+        "seats": 11.6,
+        "npcs": 68.9,
+        "containers": 55
+      },
+      "humansPerViewUniform": 0.19,
+      "containersInView": {
+        "n": 2210,
+        "mean": 0.7,
+        "p50": 0,
+        "p95": 4,
+        "max": 12,
+        "min": 0
+      },
+      "npcsInView": {
+        "n": 2210,
+        "mean": 1.1,
+        "p50": 0,
+        "p95": 6,
+        "max": 14,
+        "min": 0
+      },
+      "viewSamples": 2210
+    }
+  ],
+  "runs": [
+    {
+      "mapId": "steppe",
+      "tier": 0,
+      "drive": "tour",
+      "humans": 24,
+      "npcs": 135,
+      "minutes": 10,
+      "seeds": [
+        2026
+      ],
+      "ticks": 12000,
+      "stepWall": {
+        "n": 11980,
+        "mean": 1.4,
+        "p50": 0.9,
+        "p95": 3.2,
+        "max": 145.5,
+        "min": 0.6,
+        "p99": 9.63
+      },
+      "stepCpu": {
+        "n": 11980,
+        "mean": 1.1,
+        "p50": 0.9,
+        "p95": 2.5,
+        "max": 9.2,
+        "min": 0.6,
+        "p99": 3.46
+      },
+      "npcBrainShare": 0.42,
+      "awakeAvg": 133.14,
+      "awakeMax": 135,
+      "humansOnMapAvg": 24,
+      "npcDeaths": 0,
+      "humanDowns": 0,
+      "shots": 12925,
+      "drawnPlayers": {
+        "n": 28752,
+        "mean": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 1,
+        "min": 0,
+        "p99": 1
+      },
+      "drawnNpcs": {
+        "n": 28752,
+        "mean": 1.7,
+        "p50": 1,
+        "p95": 5,
+        "max": 11,
+        "min": 0,
+        "p99": 7
+      },
+      "drawnTotal": {
+        "n": 28752,
+        "mean": 1.7,
+        "p50": 1,
+        "p95": 5,
+        "max": 11,
+        "min": 0,
+        "p99": 7
+      },
+      "containersInView": {
+        "n": 28752,
+        "mean": 2.3,
+        "p50": 2,
+        "p95": 6,
+        "max": 8,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/3/-2",
+      "tier": 4,
+      "drive": "tour",
+      "humans": 20,
+      "npcs": 119,
+      "minutes": 10,
+      "seeds": [
+        2026
+      ],
+      "ticks": 12000,
+      "stepWall": {
+        "n": 11980,
+        "mean": 1.7,
+        "p50": 0.9,
+        "p95": 4,
+        "max": 185.6,
+        "min": 0.6,
+        "p99": 17.2
+      },
+      "stepCpu": {
+        "n": 11980,
+        "mean": 1.1,
+        "p50": 0.9,
+        "p95": 2.4,
+        "max": 6.9,
+        "min": 0.6,
+        "p99": 3.02
+      },
+      "npcBrainShare": 0.51,
+      "awakeAvg": 119,
+      "awakeMax": 119,
+      "humansOnMapAvg": 20,
+      "npcDeaths": 0,
+      "humanDowns": 0,
+      "shots": 18418,
+      "drawnPlayers": {
+        "n": 23960,
+        "mean": 0.2,
+        "p50": 0,
+        "p95": 1,
+        "max": 2,
+        "min": 0,
+        "p99": 2
+      },
+      "drawnNpcs": {
+        "n": 23960,
+        "mean": 3.6,
+        "p50": 2,
+        "p95": 12,
+        "max": 17,
+        "min": 0,
+        "p99": 15
+      },
+      "drawnTotal": {
+        "n": 23960,
+        "mean": 3.8,
+        "p50": 3,
+        "p95": 12,
+        "max": 18,
+        "min": 0,
+        "p99": 15
+      },
+      "containersInView": {
+        "n": 23960,
+        "mean": 0.8,
+        "p50": 0,
+        "p95": 4,
+        "max": 6,
+        "min": 0
+      },
+      "errors": []
+    }
+  ]
+}
