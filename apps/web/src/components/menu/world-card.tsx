@@ -9,6 +9,9 @@ import { worldServerName } from "@/lib/lobby/hex-dto";
 import { autoPickTile, hexTileViews, shellOutdated } from "@/lib/lobby/world-map";
 import { HexMap } from "./hex-map";
 
+/** The preview's clock step: wipe-soon dots and the Auto pick move at most this often. */
+const PREVIEW_TICK_MS = 10_000;
+
 /**
  * World card above PLAY (HW §12.2): a mini preview of the hex world with `Open map` (the World panel, key
  * M). Public: everyone sees it, signed in or not. The line under the preview says where PLAY drops: the
@@ -18,10 +21,12 @@ export function WorldCard({ className, onOpenMap }: { className?: string; onOpen
   const { hex, hexError, source, serverId, servers, choice, reloadHex } = useWorld();
   const { reloadStatus } = useLobby();
   const now = useNow();
-  const views = useMemo(() => hexTileViews(hex, now), [hex, now]);
+  // The preview shows no timers: a coarse clock keeps its 27 hexes from re-rendering every second (phones).
+  const coarse = Math.floor(now / PREVIEW_TICK_MS) * PREVIEW_TICK_MS;
+  const views = useMemo(() => hexTileViews(hex, coarse), [hex, coarse]);
   const layout = hexLayout(hex?.layoutId);
   const target = choice.tile ?? autoPickTile(hex, now);
-  const tv = views.find((v) => v.key === target) ?? null;
+  const tv = useMemo(() => hexTileViews(hex, now).find((v) => v.key === target) ?? null, [hex, now, target]);
   const server = servers?.find((s) => s.id === serverId);
   const open = views.filter((v) => v.open).length;
   const offline = hexError && !hex;

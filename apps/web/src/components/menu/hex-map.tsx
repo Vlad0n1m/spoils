@@ -125,15 +125,12 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
         points={v.points}
         fill={fill}
         fillOpacity={v.open ? (compact ? (selected ? 0.85 : 0.5) : selected ? 0.42 : 0.24) : 1}
-        stroke={selected ? "#fff" : stroke}
+        stroke={stroke}
         strokeOpacity={v.open ? 0.95 : 1}
-        strokeWidth={selected ? 5 : 2.5}
+        strokeWidth={2.5}
         strokeLinejoin="round"
       />
       {v.hatched && <polygon points={v.points} fill="url(#hex-hatch)" pointerEvents="none" />}
-      {v.wipeSoon && (
-        <polygon points={v.points} fill="none" stroke="#ef4444" strokeWidth={5} strokeLinejoin="round" pointerEvents="none" className="motion-safe:animate-pulse" />
-      )}
       {!compact && (
         <text x={x} y={y - 50} textAnchor="middle" fontSize={15} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
           {v.tierLabel}
@@ -245,6 +242,17 @@ export function HexMap({ views, layoutId, selected = null, onSelect, compact = f
       {views.map((v) => (
         <Tile key={v.key} v={v} selected={selected === v.key} onSelect={onSelect} compact={compact} />
       ))}
+      {/* Frames over every face (a neighbour drawn later would cover half of them): ≤ 5 min to the wipe — red
+          (the pulse stops under prefers-reduced-motion, the frame stays); the selected tile — white. */}
+      {views
+        .filter((v) => v.wipeSoon)
+        .map((v) => (
+          <polygon key={`w${v.key}`} points={v.points} fill="none" stroke="#ef4444" strokeWidth={6} strokeLinejoin="round" pointerEvents="none" className="motion-safe:animate-pulse" />
+        ))}
+      {selected &&
+        views
+          .filter((v) => v.key === selected)
+          .map((v) => <polygon key={`s${v.key}`} points={v.points} fill="none" stroke="#fff" strokeWidth={compact ? 8 : 6} strokeLinejoin="round" pointerEvents="none" />)}
       {/* Gates: a door on the shared side; Lobby Road: the T1 side facing the Camp. */}
       {strokes.home.map((h) => (
         <line key={`h${h.key}`} x1={h.from.x} y1={h.from.y} x2={h.to.x} y2={h.to.y} stroke="#e7e5e4" strokeOpacity={0.55} strokeWidth={3} strokeDasharray="4 6" pointerEvents="none" />

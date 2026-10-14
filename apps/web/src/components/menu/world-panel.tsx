@@ -80,6 +80,33 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
       {s.entry && (
         <p className={clsx("font-bold tabular-nums", s.entry.tone === "ok" ? "text-zooa-lime" : s.entry.tone === "warn" ? "text-amber-300" : "text-white/50")}>{s.entry.text}</p>
       )}
+      {s.dropable && (
+        <div className="flex flex-col gap-1.5">
+          {mayChoose ? (
+            chosen ? (
+              <div className="flex items-center gap-2">
+                <span className="flex-1 font-extrabold text-zooa-lime">PLAY drops you here</span>
+                <button type="button" onClick={() => setTile(null)} className="min-h-10 rounded-lg px-2 text-xs font-bold text-white/70 underline underline-offset-4">
+                  Use Auto
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTile(v.key);
+                  toast(`PLAY drops you on ${v.name}`);
+                }}
+                className="toon-btn min-h-11 px-4 text-lg tracking-wide"
+              >
+                <span className="optical-center">Drop here</span>
+              </button>
+            )
+          ) : (
+            <p className="rounded-lg bg-black/30 px-2 py-1.5 text-xs font-bold text-white/60">{block}</p>
+          )}
+        </div>
+      )}
       {v.open && (
         <p>
           <span className="text-white/55">Load </span>
@@ -110,33 +137,6 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
               → {n.name} <span style={{ color: n.color }}>{n.tierLabel}</span>
             </button>
           ))}
-        </div>
-      )}
-      {s.dropable && (
-        <div className="mt-auto flex flex-col gap-1.5 pt-1">
-          {mayChoose ? (
-            chosen ? (
-              <div className="flex items-center gap-2">
-                <span className="flex-1 font-extrabold text-zooa-lime">PLAY drops you here</span>
-                <button type="button" onClick={() => setTile(null)} className="min-h-10 rounded-lg px-2 text-xs font-bold text-white/70 underline underline-offset-4">
-                  Use Auto
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setTile(v.key);
-                  toast(`PLAY drops you on ${v.name}`);
-                }}
-                className="toon-btn min-h-11 px-4 text-lg tracking-wide"
-              >
-                <span className="optical-center">Drop here</span>
-              </button>
-            )
-          ) : (
-            <p className="rounded-lg bg-black/30 px-2 py-1.5 text-xs font-bold text-white/60">{block}</p>
-          )}
         </div>
       )}
     </div>
@@ -190,7 +190,7 @@ function MapTab() {
         </span>
       </div>
       {banner && (
-        <p role="status" className="rounded-xl border-2 border-black bg-red-900/80 px-3 py-1.5 font-body text-sm font-extrabold text-white">
+        <p role="status" className="rounded-xl border-2 border-black bg-red-900/80 px-3 py-1.5 font-body text-sm font-extrabold text-white [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-xs">
           {banner.text} <span className="text-amber-200">Rejoin from PLAY</span>
         </p>
       )}
