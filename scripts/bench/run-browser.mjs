@@ -27,7 +27,7 @@
 // Playwright: playwright-core from PLAYWRIGHT_CORE or marketing/video/devlog/01-competing/node_modules
 // (main checkout); browser: CHROME_HEADLESS or the newest ~/Library/Caches/ms-playwright headless shell.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -256,7 +256,21 @@ async function tileSuite(browser, origin, rates, rounds, tiles) {
 
 const NET = { rttMs: 100, commitMs: 50, arriveMs: 30, stateBytes: 5100 };
 
+/**
+ * Every finished hop page also lands in <out>/partial-<stamp>.json at once, so a run stopped halfway (15.10: the
+ * Mac was needed) keeps the pages it measured. The suite's own file replaces it at the end.
+ * @type {{ file: string | null, runs: object[] }}
+ */
+const partial = { file: null, runs: [] };
+
 async function hopRun(browser, origin, rate, cfg) {
+  const entry = await hopPage(browser, origin, rate, cfg);
+  partial.runs.push(entry);
+  if (partial.file) writeFileSync(partial.file, JSON.stringify({ partial: true, runs: partial.runs }, null, 2));
+  return entry;
+}
+
+async function hopPage(browser, origin, rate, cfg) {
   const { context, page, log, load1 } = await phonePage(browser, rate, origin, "/bench/hop-proto/index.html");
   try {
     const r = await page.evaluate((o) => window.hopProto.run(o), cfg);
@@ -665,6 +679,7 @@ if (arg("suite", "") === "safari" || arg("suite", "") === "webkit") {
   console.log(`chrome ${meta.chrome} (playwright-core ${version}), gpu ${gpu}; load ${meta.loadavg.join(" ")}`);
   try {
     const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}${ECORES ? "-ecores" : ""}${DUTY ? "-duty" : ""}`;
+    partial.file = join(outDir, `partial-${suite}-${stamp}.json`);
     if (suite === "tile" || suite === "all") {
       const r = await tileSuite(browser, origin, rates, Number(arg("rounds", "1")), Number(arg("tiles", "27")));
       writeFileSync(join(outDir, `tile-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
@@ -689,6 +704,7 @@ if (arg("suite", "") === "safari" || arg("suite", "") === "webkit") {
       const r = await stabilitySuite(browser, origin, Number(arg("stability-hops", arg("hops", "40"))));
       writeFileSync(join(outDir, `stability-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     }
+    if (existsSync(partial.file)) rmSync(partial.file);
     console.log(`results → ${outDir}`);
   } finally {
     await browser.close();
