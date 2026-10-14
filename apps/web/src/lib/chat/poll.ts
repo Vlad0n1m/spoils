@@ -89,7 +89,7 @@ export class ChatHub {
   private readonly listeners = new Map<string, Set<Waiter>>();
   private readonly gens = new Map<string, number>();
   private readonly supSentAt = new Map<string, number>();
-  private readonly ctxCache = new Map<string, ChatContext>();
+  private readonly ctxCache = new Map<string, { nick: string; ctx: ChatContext }>();
   private readonly settingsCache = new Map<string, { at: number; s: ChannelSettings }>();
   private readonly slowCheckedAt = new Map<string, number>();
   private bus: ChatBus | null = null;
@@ -229,9 +229,9 @@ export class ChatHub {
     const now = this.now();
     const id = who.userId.toLowerCase();
     const c = this.ctxCache.get(id);
-    if (c && now - c.loadedAt < CHAT.CACHE.CHANNELS_MS && c.nickname === who.nickname) return c;
+    if (c && now - c.ctx.loadedAt < CHAT.CACHE.CHANNELS_MS && c.nick === who.nickname) return c.ctx;
     const fresh = await loadChatContext(this.db, who, now);
-    this.ctxCache.set(id, fresh);
+    this.ctxCache.set(id, { nick: who.nickname, ctx: fresh });
     if (this.ctxCache.size > 20_000) this.ctxCache.delete(this.ctxCache.keys().next().value as string);
     return fresh;
   }
@@ -370,6 +370,8 @@ export class ChatHub {
       let done = false;
       let coalesce: ReturnType<typeof setTimeout> | null = null;
       let reading = false;
+      /** A read asked for while one runs: null — none, else whether it is the final one. */
+      let again: boolean | null = null;
       const deadline = this.now() + wait;
       const channels = Object.keys(first.channels);
       const cleanup = () => {
@@ -390,8 +392,13 @@ export class ChatHub {
         cleanup();
         resolve(r);
       };
-      const read = async (final: boolean) => {
-        if (done || reading) return;
+      const read = async (final: boolean): Promise<void> => {
+        if (done) return;
+        if (reading) {
+          // Never drop a read (the final one above all): it runs right after the current one.
+          again = again === true || final;
+          return;
+        }
         reading = true;
         try {
           const c = await this.context(who);
@@ -402,6 +409,11 @@ export class ChatHub {
           if (final) finish({ serverTime: this.now(), channels: {} });
         } finally {
           reading = false;
+          if (again !== null && !done) {
+            const f = again;
+            again = null;
+            void read(f);
+          }
         }
       };
       const w: Waiter = {
