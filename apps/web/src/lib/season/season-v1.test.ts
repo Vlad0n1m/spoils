@@ -1983,6 +1983,18 @@ describe("adversarial review: holds and voids, races, the polled reads", () => {
     assert.match(plan.rows.map((x) => x["QUERY PLAN"]).join("\n"), /One-Time Filter/);
   });
 
+  test("the day's board snapshot is written once and whole: two cron runs at the same time, one writes", async () => {
+    const season = await s1();
+    const [a, b2] = [await user(), await user()];
+    const A = await guild("SNA", [a]);
+    const B = await guild("SNB", [b2]);
+    await pt(season, a, A, "extract", 100, inWeek(10, -2 * DAY));
+    await pt(season, b2, B, "extract", 50, inWeek(10, -2 * DAY));
+    const runs = await Promise.all([snapshotBoardDaily(db, season, new Date(NOW)), snapshotBoardDaily(db, season, new Date(NOW))]);
+    assert.deepEqual([...runs].sort(), [0, 2], "one run writes both rows, the other none (the feed lines go out once)");
+    assert.equal(await snapshotBoardDaily(db, season, new Date(NOW + HOUR)), 0);
+  });
+
   test("the lobby's polled reads share the memoized season board; without the memo the read is fresh", async () => {
     const season = await s1();
     const a = await user();

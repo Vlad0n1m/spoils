@@ -222,24 +222,34 @@ export async function closeDueWeeks(db: Db, now: Date = new Date()): Promise<Wee
   return out;
 }
 
+/** Advisory lock namespace of one day's board snapshot (`<season>:<day>`). */
+const DAY_SNAPSHOT_LOCK_NS = 727_106;
+
 /**
- * The day's board snapshot (season_board_daily; once a day, a re-run keeps the first) — GS §6.6 «Daily standings»
- * (GET /api/season/board/daily) and the trend arrows: the season place and score, and the place on the board of the
- * week holding `now` (week, week_pos — the This week tab's trend). Returns rows written.
+ * The day's board snapshot (season_board_daily; once a day, written whole in one transaction — a re-run, or a
+ * second cron run at the same time, finds the day and writes nothing, so the cron's `season_top3` lines go out
+ * once) — GS §6.6 «Daily standings» (GET /api/season/board/daily) and the trend arrows: the season place and score,
+ * and the place on the board of the week holding `now` (week, week_pos — the This week tab's trend). Returns rows
+ * written.
  */
 export async function snapshotBoardDaily(db: Db, season: SeasonInfo, now: Date = new Date()): Promise<number> {
   const day = new Date(Math.floor(now.getTime() / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
-  const b = await rankBoard(db, season, { at: now.getTime() });
-  const wk = await rankBoard(db, season, { at: now.getTime(), scope: "week", holders: b.holders });
-  const weekPos = new Map(wk.ranked.map((r) => [r.calc.guildId, r.pos] as const));
-  let n = 0;
-  for (const r of b.ranked) {
-    const ins = await db.execute(sql`
-      insert into season_board_daily (season_id, day, guild_id, pos, score, week_counted, week, week_pos)
-      values (${season.pointsId}, ${day}::date, ${r.calc.guildId}::uuid, ${r.pos}, ${r.calc.score}, ${r.week?.w ?? 0}, ${wk.weekDate}::date,
-        ${weekPos.get(r.calc.guildId) ?? null})
-      on conflict do nothing returning guild_id`);
-    n += ins.rows.length;
-  }
-  return n;
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(${DAY_SNAPSHOT_LOCK_NS}, hashtext(${`${season.pointsId}:${day}`}))`);
+    const had = await tx.execute(sql`select 1 from season_board_daily where season_id = ${season.pointsId} and day = ${day}::date limit 1`);
+    if (had.rows.length > 0) return 0;
+    const b = await rankBoard(tx, season, { at: now.getTime() });
+    const wk = await rankBoard(tx, season, { at: now.getTime(), scope: "week", holders: b.holders });
+    const weekPos = new Map(wk.ranked.map((r) => [r.calc.guildId, r.pos] as const));
+    let n = 0;
+    for (const r of b.ranked) {
+      const ins = await tx.execute(sql`
+        insert into season_board_daily (season_id, day, guild_id, pos, score, week_counted, week, week_pos)
+        values (${season.pointsId}, ${day}::date, ${r.calc.guildId}::uuid, ${r.pos}, ${r.calc.score}, ${r.week?.w ?? 0}, ${wk.weekDate}::date,
+          ${weekPos.get(r.calc.guildId) ?? null})
+        on conflict do nothing returning guild_id`);
+      n += ins.rows.length;
+    }
+    return n;
+  });
 }
