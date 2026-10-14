@@ -354,6 +354,14 @@ test("hex schedule: phases, cycles on the UTC grid of the engine, room life (HW 
     assert.deepEqual(tileRoomsAt(ph, c.wipeAt + TILE.HARD_STOP_MS - 1).map((x) => x.cycle), [k, k + 1]);
     assert.deepEqual(tileRoomsAt(ph, c.wipeAt + TILE.HARD_STOP_MS).map((x) => x.cycle), [k + 1]);
   }
+  // A room times itself by its own cycle: msToWipe / tileClockMs follow the RUNNING cycle, which in the
+  // next room's prewarm is still the old one and in the old room's hard stop is already the new one.
+  const c = tileCycleOf(3, k);
+  const next = tileCycleOf(3, k + 1);
+  assert.equal(msToWipe(3, next.prewarmAt), TILE.PREWARM_MS, "the old cycle's wipe, not the new room's");
+  assert.equal(next.wipeAt - next.prewarmAt, TILE.CYCLE_MS + TILE.PREWARM_MS);
+  assert.equal(tileClockMs(3, c.wipeAt + 1_000), 1_000, "the new cycle's clock during the old room's hard stop");
+  assert.equal(c.wipeAt + 1_000 - c.startsAt, TILE.CYCLE_MS + 1_000);
   // Negative and odd phases normalise; a negative clock still floors.
   assert.equal(tilePhase(-1, 0), 7);
   assert.equal(tileCycleAt(0, -1), -1);

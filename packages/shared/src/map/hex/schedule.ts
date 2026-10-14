@@ -67,12 +67,17 @@ export function tileCycleNow(phase: number, now: number): TileCycle {
   return tileCycleOf(phase, tileCycleAt(phase, now));
 }
 
-/** Time to the tile's next wipe, ms: in (0, CYCLE_MS] (a full cycle right at its start). */
+/**
+ * Time to the tile's next wipe, ms: in (0, CYCLE_MS] (a full cycle right at its start). Of the cycle
+ * RUNNING at `now` — a room times itself by its own TileCycle (tileCycleOf(phase, cycle)): in its
+ * PREWARM_MS before the start the running cycle is the previous one (30 s to that wipe), and in its
+ * HARD_STOP_MS after the wipe it is the next one. Same for tileClockMs.
+ */
 export function msToWipe(phase: number, now: number): number {
   return tileCycleNow(phase, now).wipeAt - now;
 }
 
-/** Match clock of the running cycle (BattleState.clockMs), ms: in [0, CYCLE_MS). */
+/** Match clock of the running cycle (BattleState.clockMs), ms: in [0, CYCLE_MS); a room uses its own cycle (msToWipe). */
 export function tileClockMs(phase: number, now: number): number {
   return now - tileCycleNow(phase, now).startsAt;
 }
