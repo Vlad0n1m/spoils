@@ -11,6 +11,10 @@ import { autoRejoinStep } from "@/lib/lobby/reconnect";
 import { localWipeAt } from "@/lib/raid-screen";
 import type { WorldJoinErrorBody } from "@/lib/lobby/api-types";
 import { worldView } from "@/lib/lobby/world-clock";
+import { useWorld } from "@/lib/lobby/world-context";
+import { canChooseTile, joinWorldBody, playWorldLabel, shellOutdated } from "@/lib/lobby/world-map";
+import { hasRaided } from "@/lib/lobby/newcomer";
+import { playPageUrl } from "@/lib/play-url";
 import { useSession, type MeUser } from "@/lib/session-context";
 import { autoFollow } from "@/lib/social/menu";
 import { playUi } from "@/game/audio/ui-sounds";
@@ -122,6 +126,7 @@ export function PlayController({
   const { setUser } = useSession();
   const now = useNow();
   const party = useParty();
+  const world = useWorld();
   const touch = useTouchMode();
   const portrait = usePortrait();
 
@@ -166,6 +171,20 @@ export function PlayController({
     };
   }, [sessionKind, stash.data, stash.error]);
 
+  // Hex world (WP-9, HW §8.3, §12.2): who may pick the tile, the PLAY line, the join body, a stale shell.
+  const follower = Boolean(party.state?.party && !party.state.party.isLeader);
+  const mayChoose = canChooseTile({ signedIn: sessionKind !== "anon", raided: hasRaided(me, stash.data?.xp), partyFollower: follower });
+  const hexInput = useMemo(
+    () => ({
+      outdated: shellOutdated(world.hex),
+      // A party member's drop follows the leader's tile; until WP-7 tells it (join `party`), the line stays the solo one.
+      line: world.hex ? playWorldLabel({ choice: world.choice, mayChoose }) : null,
+    }),
+    [world.hex, world.choice, mayChoose],
+  );
+  const joinBodyRef = useRef(joinWorldBody(world.choice, mayChoose));
+  joinBodyRef.current = { ...joinWorldBody(world.choice, mayChoose), ...(world.serverId && !world.choice.server ? { server: world.serverId } : {}) };
+
   const state = derivePlayState({
     session: { loading: sessionLoading, kind: sessionKind },
     stash: stashInput,
@@ -174,6 +193,7 @@ export function PlayController({
     me,
     local: { joining, armedCycle: armed, error, hidden: !visible, inRaidUntil },
     now,
+    hex: hexInput,
   });
 
   const join = useCallback(async (opts: JoinOpts = {}) => {
@@ -208,7 +228,9 @@ export function PlayController({
             credentials: "include",
             cache: "no-store",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(opts.dropId ? { dropId: opts.dropId } : {}),
+            // `server`, `tile` and `protocolV` are the hex world's (WP-7 reads them once its flag is on; the
+            // Steppe route ignores unknown fields).
+            body: JSON.stringify(opts.dropId ? { dropId: opts.dropId, ...joinBodyRef.current } : joinBodyRef.current),
           });
           status = res.status;
           body = await res.json().catch(() => null);
@@ -327,6 +349,9 @@ export function PlayController({
         return;
       case "retry_status":
         void reloadStatus();
+        return;
+      case "reload":
+        window.location.assign(playPageUrl());
         return;
       default:
         return;

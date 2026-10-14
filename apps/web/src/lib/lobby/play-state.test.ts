@@ -290,3 +290,30 @@ describe("guestStartFailure", () => {
     assert.equal(guestStartFailure(400, "bad_body").fix, "retry");
   });
 });
+
+describe("hex world (WP-9, HW §12.2)", () => {
+  const signedIn = (hex: PlayInput["hex"]): PlayInput => ({
+    session: { loading: false, kind: "user" },
+    stash: { loaded: true, inRaid: false, atRisk: 0, starterClaimed: true },
+    world: null,
+    worldError: false,
+    me: { serverTime: 0, activeEntry: null, lastRaid: null } as unknown as PlayInput["me"],
+    local: { joining: false, armedCycle: null, error: null, hidden: false, inRaidUntil: null },
+    now: Date.UTC(2026, 9, 14, 12, 3),
+    hex,
+  });
+
+  it("a stale shell reads Update required and reloads; it never offers a join", () => {
+    const s = derivePlayState(signedIn({ outdated: true, line: "PLAY · Auto" }));
+    assert.equal(s.kind, "update_required");
+    assert.equal(playAction(s), "reload");
+  });
+
+  it("ready carries the world line; without one (a newcomer) the state is the old ready", () => {
+    const s = derivePlayState(signedIn({ outdated: false, line: "PLAY · Mill Creek (T1)" }));
+    assert.equal(s.kind, "ready");
+    assert.equal(s.kind === "ready" ? s.world : null, "PLAY · Mill Creek (T1)");
+    const n = derivePlayState(signedIn({ outdated: false, line: null }));
+    assert.equal(n.kind === "ready" ? n.world : "x", undefined);
+  });
+});

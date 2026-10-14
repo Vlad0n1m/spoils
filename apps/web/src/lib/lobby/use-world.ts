@@ -43,7 +43,7 @@ export function useTicker(ms = 1000, active = true): number {
  * Fetch once on mount (visible or not), then every `ms` while `active`, plus once when it turns
  * active again (tab visible / battle over). A new `key` (another account) starts over.
  */
-function usePoll(fn: () => void, ms: number, active: boolean, key: string | null = null): void {
+export function usePoll(fn: () => void, ms: number, active: boolean, key: string | null = null): void {
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const pollerRef = useRef<Poller | null>(null);

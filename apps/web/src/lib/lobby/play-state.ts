@@ -11,8 +11,14 @@ export type PlayState =
   | { kind: "loading" }
   | { kind: "signed_out" }
   | { kind: "offline" }
-  /** amber: wipe < 15 min ("Short raid · 4 items at risk"); the countdown itself is on the world card. */
-  | { kind: "ready"; sub: string; tone: "lime" | "amber" }
+  /**
+   * amber: wipe < 15 min ("Short raid · 4 items at risk"); the countdown itself is on the world card.
+   * `world`: the hex world line (HW §12.2) — `PLAY · Auto`, `PLAY · Mill Creek (T1)`, `Leader: Mill Creek`;
+   * absent when the player has no choice (a newcomer sees plain PLAY).
+   */
+  | { kind: "ready"; sub: string; tone: "lime" | "amber"; world?: string }
+  /** The world runs another protocol / layout than this shell (HW §12.2, §15): reload, no ticket spent. */
+  | { kind: "update_required" }
   | { kind: "joining" }
   /** Entry is closed (closing) or the new map is starting (resetting), not armed. */
   | { kind: "closed"; label: "NEXT MAP" | "NEW MAP"; nextInS: number }
@@ -62,6 +68,11 @@ export interface PlayInput {
   };
   /** Server-corrected wall clock (ms). */
   now: number;
+  /**
+   * Hex world (WP-9, HW §12.2): `outdated` — the world map DTO speaks another protocol or layout than
+   * this shell; `line` — playWorldLabel of the drop choice (null: no choice for this player).
+   */
+  hex?: { outdated: boolean; line: string | null };
   /** Local "HH:mm" formatter (injectable for tests). */
   fmtTime?: (ms: number) => string;
 }
@@ -90,6 +101,8 @@ function baseState(i: PlayInput): Exclude<PlayState, { kind: "error" }> {
   if (i.session.kind === "anon") return { kind: "signed_out" };
   if (i.me === undefined) return LOADING;
   if (i.session.kind === "user" && !i.stash?.loaded) return LOADING;
+  // A stale shell cannot join nor rejoin the hex world: ask for the update before anything spends a ticket.
+  if (i.hex?.outdated) return { kind: "update_required" };
 
   const fmt = i.fmtTime ?? ((ms: number) => fmtLocalHm(ms));
   const active = i.me?.activeEntry ?? null;
@@ -112,8 +125,9 @@ function baseState(i: PlayInput): Exclude<PlayState, { kind: "error" }> {
   if (i.local.armedCycle === v.cycle && !i.local.hidden) return { kind: "armed", nextInS: 0 };
   // The wipe countdown lives on the world card right above: the sub-line only says what is at stake.
   const risk = riskLine(i.session.kind, i.stash?.atRisk ?? 0);
-  if (v.wipeAt - i.now < SHORT_RAID_MS) return { kind: "ready", sub: `Short raid · ${risk}`, tone: "amber" };
-  return { kind: "ready", sub: risk, tone: "lime" };
+  const world = i.hex?.line ? { world: i.hex.line } : {};
+  if (v.wipeAt - i.now < SHORT_RAID_MS) return { kind: "ready", sub: `Short raid · ${risk}`, tone: "amber", ...world };
+  return { kind: "ready", sub: risk, tone: "lime", ...world };
 }
 
 /**
@@ -128,7 +142,7 @@ export function derivePlayState(i: PlayInput): PlayState {
 }
 
 /** Pressing the button: what the menu does in this state (null = nothing, the button is inert). */
-export type PlayAction = "join" | "arm" | "disarm" | "signin" | "retry_status" | null;
+export type PlayAction = "join" | "arm" | "disarm" | "signin" | "retry_status" | "reload" | null;
 
 export function playAction(s: PlayState): PlayAction {
   switch (s.kind) {
@@ -143,6 +157,8 @@ export function playAction(s: PlayState): PlayAction {
       return "signin";
     case "offline":
       return "retry_status";
+    case "update_required":
+      return "reload";
     case "error":
       return playAction(s.base);
     default:

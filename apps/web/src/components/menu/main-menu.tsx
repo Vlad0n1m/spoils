@@ -73,6 +73,8 @@ import { NewsPanel } from "./panels/news-panel";
 import { LeaderboardsPanel } from "./panels/leaderboards-panel";
 import { FriendsPanel } from "./panels/friends-panel";
 import { GuildPanel } from "./panels/guild-panel";
+import { WorldPanel } from "./world-panel";
+import { WorldProvider } from "@/lib/lobby/world-context";
 
 const VARIANT: Record<LobbyPanel, PanelVariant> = {
   inventory: "screen",
@@ -82,6 +84,7 @@ const VARIANT: Record<LobbyPanel, PanelVariant> = {
   leaderboards: "drawer-right-wide",
   friends: "drawer-right",
   guild: "drawer-right",
+  world: "screen",
 };
 
 /** "Settling your last raid…" (exit_settling): re-join after this long, at most this many times. */
@@ -151,6 +154,7 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
 
   return (
     <LobbyProvider active={!battle}>
+      <WorldProvider active={!battle}>
       <PartyProvider active={!battle}>
         <QuestsProvider active={!battle}>
           <PassProvider active={!battle}>
@@ -177,6 +181,7 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
           </PassProvider>
         </QuestsProvider>
       </PartyProvider>
+      </WorldProvider>
     </LobbyProvider>
   );
 }
@@ -465,6 +470,8 @@ function MenuScreen({
         return <FriendsPanel tab={panel.tab ?? "friends"} onTab={setTab} />;
       case "guild":
         return <GuildPanel tab={panel.tab ?? "guild"} onTab={setTab} />;
+      case "world":
+        return <WorldPanel tab={panel.tab ?? "map"} onTab={setTab} />;
       default:
         return null;
     }
@@ -542,7 +549,7 @@ function MenuScreen({
             </nav>
 
             {/* Portrait: the world card heads the stack (in landscape it lives in the right column). */}
-            <WorldCard className="land:hidden" />
+            <WorldCard className="land:hidden" onOpenMap={() => openPanel("world")} />
 
             <main className="relative flex min-h-0 flex-col items-center justify-end gap-3 short:gap-2">
               <RejoinBanner className="relative z-10 shrink-0" />
@@ -575,7 +582,7 @@ function MenuScreen({
             </main>
 
             <div className="flex min-h-0 min-w-0 flex-col gap-3 short:gap-2">
-              <WorldCard className="hidden shrink-0 land:flex" />
+              <WorldCard className="hidden shrink-0 land:flex" onOpenMap={() => openPanel("world")} />
               {/* Extra cards (FTUE 11.10) get only the room left between the world card and PLAY.
                   column-reverse + wrap: the first card sits right above PLAY, and a card that does not
                   fit wraps into a second column outside this clipped box — hidden whole, never cut — so
