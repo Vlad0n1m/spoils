@@ -1021,7 +1021,7 @@ WP-3) делаются строкой вызова после ребейза (§
 WP-12; клиент — WP-10, WP-16, WP-17.
 
 **Статус (14.10): web-часть сделана** в ветке `wp-14-chat-web` (от `hex-world`; не влито, не выкачено; что и как —
-HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В ветку влита `wp-12-guild-base` (на `b60de26`, вместе с ней —
+HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В ветку влита `wp-12-guild-base` (на `6078aec`, вместе с ней —
 `hex-world` на `534ca0d`: WP-5, WP-17-prep)** с разрешёнными конфликтами — вливать в `hex-world` после WP-12 (при
 сравнении ветки — diff от `wp-12-guild-base`). Клиентская часть
 (волна 5: `feed-ticker.ts`, `feed-relay.ts`, док вместо старого чата в `guild-panel.tsx`) — не начата.
@@ -1034,29 +1034,38 @@ HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В в
   retention,errors,route,client}.ts`; `postFeed` в `lib/world/events.ts` (сигнатура `FeedPost` — для WP-7/8/10/11/12);
   `feedSince` в `lib/chat/feed.ts` (для `assignment` WP-7). Правки чужих файлов — строки вызова: `lib/guild/members.ts` и
   `lib/guild/guild.ts` WP-12 (системная строка → `postGuildSystem`, роспуск → `dropGuildChat`, `chat_seen_id` и счётчик
-  непрочитанного → `chat_messages` / `guildUnreadSql`), `lib/account/merge.ts` (`mergeChat`), `lib/social/{party,friends}.ts`
-  (бейджи `chat` в `/api/party`, отказ `blocked`), регистрация, вход и переименование гостя, ник iDos (`nameAllowed`),
-  `main-menu.tsx` и `menu-top-bar.tsx` (монтаж дока и пузыря), `admin-nav.tsx`, `.env.example`. `guild-panel.tsx` не тронут.
+  непрочитанного → `chat_messages` / `guildUnreadSql`), `lib/guild/base.ts` WP-12 (апгрейд базы → `postFeed` `base_level`:
+  первый производитель ленты), `lib/account/merge.ts` (`mergeChat`), `lib/social/{party,friends}.ts` (бейджи `chat` в
+  `/api/party`, отказ `blocked`), регистрация, вход и переименование гостя, ник iDos (`nameAllowed`), `main-menu.tsx` и
+  `menu-top-bar.tsx` (монтаж дока и пузыря), `admin-nav.tsx`, `.env.example`. `guild-panel.tsx` не тронут.
 - **Книга правил (`chat.ts`):** добавлены `FEED_QUEUE`, `FEED_PAGE`, `AUTO.HIDE_MS`, `ABUSER.IGNORE_MS`, `CACHE`,
-  `RETENTION_BATCH`, `UI.BADGE_CAP`, `POLL.CLIENT_OFFLINE_AFTER`, `DELETED_LABEL`, `STAFF_BADGE`, `APPEAL_DECIDED`, коды
-  `chat_muted`/`chat_locked`, `chatBadgeText`.
+  `RETENTION_BATCH`, `UI.BADGE_CAP`, `POLL.CLIENT_OFFLINE_AFTER`, `POLL.CLIENT_FOLDED_GAP_MS`, `DELETED_LABEL`, `STAFF_BADGE`,
+  `APPEAL_DECIDED`, коды `chat_muted`/`chat_locked`, `chatBadgeText`.
 - **Тесты (своя БД `extract_test_wp_14_chat_web`):** `chat-pure.test.ts` (23: фильтр, кольцо, лимиты, slow mode с
-  гистерезисом, авто-действие, эскалация, видимость строк); `chat-db.test.ts` (30: лимиты в БД, Global для новых, санкции,
+  гистерезисом, авто-действие, эскалация, видимость строк); `chat-db.test.ts` (32: лимиты в БД, Global для новых, санкции,
   страйки, волна в Global, Guild и Party, два хаба с LISTEN — доставка и supersede, `retryInMs` сверх `maxWaiters`, дочитка
-  после обрыва, `gap`, жалобы и авто-действие, апелляции, блоки, лента, бейджи, удаление офицером и своей строки, скрытие /
-  показ / удаление админом, закрытие канала и ручной slow mode, вкладка «Ники» (`flaggedNames`, `resetName`), порядок id и
-  ревизий через степень десяти, 040 и его повторный запуск после деплоя, слияние); `client.test.ts` (10: цикл дока — пауза
-  1 с, backoff 2–30 с, `reconnecting`/`offline`, `kick()`, `superseded`, `retryInMs`, 401, перезапуск, блок и `refresh()`);
-  `chat-routes.test.ts` (6: фильтр ника на всех путях — регистрация, вход гостя с ником, переименование гостя, iDos;
-  блоки через маршруты; `/api/admin/moderation` — запись только `INTEGRITY_WRITERS`); `legacy-guard.test.ts` (2: живой код
-  не трогает `guild_chat`). `guild.test.ts` переведён на новый чат.
-- **Нагрузка** `scripts/load/chat-poll.mjs` (HW §11.7): без Next.js — p95 0,98 с, CPU 0,05 ядра на процесс; через Next.js
-  (`--next`, `next start`, Bearer-сессии, middleware, `caller()`), 500 клиентов на два процесса — p95 0,92 с (норма), **CPU
-  0,36–0,37 ядра на процесс (норма < 0,30 — превышение)**; 250 клиентов — p95 0,96 с, CPU 0,20. Код чата — ~13 % занятого CPU,
-  остальное — Next.js и HTTP; решение за Владом (§5 п. 138): опрос свёрнутого дока на ПК или третий web-процесс.
-- **Осталось:** клиентская часть (волна 5); производители ленты (WP-7, WP-8, WP-10, WP-11, WP-12 вызывают `postFeed`; до
-  них вкладка Feed скрыта); `users.world_server` вместо `SPOILS_WORLD_ID` (WP-7); локальный mute по нику в старом гильдейском
-  чате уйдёт вместе с ним; роль `mod` — вторая фаза.
+  после обрыва, `gap`, жалобы и авто-действие, апелляции, блоки, лента, производитель `base_level` (апгрейд базы WP-12),
+  бейджи, удаление офицером и своей строки, роспуск гильдии (удалённые строки остаются админам до `deletedKeepMs`), скрытие
+  / показ / удаление админом, закрытие канала и ручной slow mode, вкладка «Ники» (`flaggedNames`, `resetName`), порядок id и
+  ревизий через степень десяти, 040 и его повторный запуск после деплоя, слияние); `client.test.ts` (12: цикл дока — пауза
+  1 с, пауза свёрнутого дока 5 с и её конец при развороте, backoff 2–30 с, `reconnecting`/`offline`, `kick()`, `superseded`,
+  `retryInMs`, 401, перезапуск, блок и `refresh()`); `chat-routes.test.ts` (9: фильтр ника на всех путях — регистрация, вход
+  гостя с ником, переименование гостя, iDos; блоки через маршруты; гость — 403 «Register to chat» на отправке, читает Global
+  и ленту через poll, без сессии — 401; 429 `chat_slow` с `Retry-After`; `seen` двигает курсор только своего канала, у гостя —
+  ничего; `/api/admin/moderation` — запись только `INTEGRITY_WRITERS`); `legacy-guard.test.ts` (2: живой код не трогает
+  `guild_chat`). `guild.test.ts` переведён на новый чат. Схема тестовой БД — `db:push --force` и затем `psql -f` миграций с
+  CHECK, которые push не обновляет (038: `pass_unlocks_source` с `workshop`).
+- **Нагрузка** `scripts/load/chat-poll.mjs` (HW §11.7), два web-процесса, 1 строка/с в Global: без Next.js — p95 0,98 с, CPU
+  0,05 ядра на процесс; через Next.js (`--next`) **500 игроков на ПК по модели HW §11.2 (`--folded 250`: 250 развёрнутых
+  доков, 250 свёрнутых) — CPU 0,18–0,22 ядра на процесс (норма < 0,30), p95 доставки 0,89–0,98 с (норма < 1,5 с) — в норме**.
+  Норма достигнута решением §5 п. 145: свёрнутый док на ПК опрашивает не чаще раза в 5 с (раньше — на каждую строку, и
+  каждый игрок на ПК был развёрнутым доком). Худший случай — все 500 развёрнуты — 0,30–0,37 ядра; запас — третий
+  web-процесс (WP-17).
+- **Осталось:** клиентская часть (волна 5: бегущая строка в рейде, ретранслятор ленты на хостах, док вместо старого чата в
+  `guild-panel.tsx` — вместе с ним уйдёт локальный mute по нику; блок из дока уже вырезает строки и в старой панели, обёртка
+  `/api/guild/chat` их не отдаёт); остальные производители ленты — WP-7 (`sector_closes`, `server_opened`), WP-8
+  (`boss_killed`, `legendary_extracted`), WP-10 (`event_*`), WP-11 (`season_top3`); `users.world_server` вместо
+  `SPOILS_WORLD_ID` (WP-7); роль `mod` — вторая фаза. Решения по умолчанию — §5 п. 141–155.
 
 ### WP-15. Лидерборды и сезонный UI (hex-world)
 **Цель.** GS §6: доска гильдий (`Season | This week | Last week`, колонка `Prize`, раскрытие `bySource`/`Not counted`),
