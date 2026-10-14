@@ -14,12 +14,12 @@ import { Gate, StashWait } from "./gate";
  * - Store: the SPOILS store (gear up to T3, kits, cosmetics; lib/store), paid from the linked wallet or,
  *   inside the iDos client, from the iDos balance. Anyone may browse.
  * - Market: the player market in SPOILS (lib/p2p): wallet to wallet, 5 % fee. Anyone may browse.
- * - Traders: consumables for CR (registered only). CR never converts to money. Loot v2 (WP-3): the
- *   bound gear for CR, the CR market, the SOL kit, the SOL escrow and the iDos crate shop are gone.
+ * - Traders: consumables, repairs and CR cosmetics for CR (registered only). CR never converts to money. Loot v2
+ *   (WP-3): the bound gear for CR, the CR market, the SOL kit, the SOL escrow and the iDos crate shop are gone.
  * - SPOILS: Buy SPOILS (linked wallet, SOL → SPOILS via Jupiter) outside iDos; the iDos wallet link inside.
  */
 export function ShopPanel({ tab }: { tab: string }) {
-  const { registered, sessionLoading, sessionKind, stash } = useLobby();
+  const { registered, sessionLoading, sessionKind, stash, user } = useLobby();
   const { reload, mutate } = stash;
   useEffect(() => {
     if (registered) void reload();
@@ -39,8 +39,18 @@ export function ShopPanel({ tab }: { tab: string }) {
         <TraderJunker
           credits={s.credits}
           stacks={s.stacks}
+          uniques={s.uniques}
           autosellMult={s.autosellMult}
+          nickname={user?.nickname ?? ""}
           onBought={(r) => mutate((d) => ({ ...d, credits: r.credits, stacks: { ...d.stacks, [r.def]: r.qty } }))}
+          onRepaired={(r) =>
+            mutate((d) => ({
+              ...d,
+              credits: r.credits,
+              uniques: d.uniques.map((u) => (u.id === r.itemId ? { ...u, dur: r.dur, maxDur: r.maxDur, bound: r.bound, repair: null } : u)),
+            }))
+          }
+          onCredits={(credits) => mutate((d) => ({ ...d, credits }))}
         />
     </div>
   );

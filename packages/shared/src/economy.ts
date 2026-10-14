@@ -1078,13 +1078,16 @@ export const STASH_CAPACITY = [20, 35, 55, 80] as const;
  * (quests.ts): a counter, not a currency. The feature unlocks that already exist (market selling,
  * bound traders) are listed by the web next to these (apps/web lib/lobby/levels.ts).
  */
-export type CosmeticKind = "title" | "color" | "frame" | "skin" | "badge" | "spray";
+export type CosmeticKind = "title" | "color" | "frame" | "skin" | "badge" | "spray" | "banner";
 /**
- * Kinds a player wears one of (users.title / name_color / badge_frame / skin). A badge is never worn:
- * owning it shows it. A spray (a kill-feed stamp next to the killer's name, HW §10.11) is owned now and
- * picked and drawn with shell build #1 (the client and the feed of WP-14), so it is not wearable yet.
+ * Kinds a player wears one of (users.title / name_color / badge_frame / skin / spray / kill_banner). A badge is never
+ * worn: owning it shows it. A spray (a stamp next to the killer's name) and a banner (the strip behind it) are the
+ * kill feed's CR cosmetics (HW §10.11): bought and worn from the lobby now; the raid's kill feed draws them with the
+ * feed of WP-14 (KillMsg is protocol.ts, which a compatible release does not touch).
  */
-export type WearableKind = Exclude<CosmeticKind, "badge" | "spray">;
+export type WearableKind = Exclude<CosmeticKind, "badge">;
+/** How a kill-feed banner is drawn behind the killer's name (CSS only, no art). */
+export type BannerPattern = "hazard" | "chevron" | "split" | "glow";
 /** How a badge frame is drawn around the level shield (CSS / SVG only, no art). */
 export type FrameStyle = "rope" | "rivets" | "stitch" | "solid" | "double" | "glow";
 export interface CosmeticDef {
@@ -1098,6 +1101,10 @@ export interface CosmeticDef {
   animated?: boolean;
   /** A spray's image under apps/web/public (square, transparent; the kill feed draws it). */
   icon?: string;
+  /** A banner's pattern (with `hex` and `hex2`). */
+  pattern?: BannerPattern;
+  /** A banner's second colour. */
+  hex2?: string;
   /**
    * Granted, not reached: Alpha Pass tiers, the alpha top-10 trophy and the invite reward (pass.ts),
    * the iDos edition's donation titles ("donation": bought in the iDos crate shop that loot v2
@@ -1186,9 +1193,9 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "c-store-orchid", kind: "color", name: "Orchid", hex: "#e879f9", grant: "store" },
   { id: "c-store-frost", kind: "color", name: "Frost", hex: "#a5f3fc", grant: "store" },
   // CR cosmetics (loot v2, HW §10.11): the CR sink in place of the bound gear for CR. Only categories the
-  // store does not sell — titles and kill-feed sprays (the store sells name colours and frames), so CR
-  // never buys what SPOILS buys. Draft list until Vlad's. Sprays are bought and owned now; picking one
-  // and drawing it in the kill feed come with shell build #1. Prices: CR_FLOW.COSMETIC_CR.
+  // store does not sell — titles, kill-feed sprays and kill-feed banners (the store sells name colours and
+  // frames), so CR never buys what SPOILS buys. Draft list until Vlad's. Bought and worn from the lobby
+  // (Traders); the raid's kill feed draws the spray and the banner with WP-14. Prices: CR_FLOW.COSMETIC_CR.
   { id: "t-cr-salvager", kind: "title", name: "Salvager", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
   { id: "t-cr-tinkerer", kind: "title", name: "Tinkerer", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
   { id: "t-cr-road-warden", kind: "title", name: "Road Warden", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
@@ -1197,6 +1204,11 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "sp-cr-crosshair", kind: "spray", name: "Bullseye", icon: "/sprites/sprays/sp-cr-crosshair.png", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
   { id: "sp-cr-crown", kind: "spray", name: "Loot King", icon: "/sprites/sprays/sp-cr-crown.png", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
   { id: "sp-cr-bolt", kind: "spray", name: "Live Wire", icon: "/sprites/sprays/sp-cr-bolt.png", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
+  // Kill-feed banners (HW §10.11 "баннеры в ленте убийств"): the strip behind the killer's name. Draft, like the rest.
+  { id: "bn-cr-hazard", kind: "banner", name: "Hazard Tape", hex: "#ffc93c", hex2: "#111111", pattern: "hazard", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
+  { id: "bn-cr-rust", kind: "banner", name: "Rust Chevron", hex: "#e07a45", hex2: "#3b1d10", pattern: "chevron", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
+  { id: "bn-cr-field", kind: "banner", name: "Field Split", hex: "#6b8f3e", hex2: "#d9c79a", pattern: "split", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
+  { id: "bn-cr-afterglow", kind: "banner", name: "Afterglow", hex: "#ff4fd8", hex2: "#2b0f45", pattern: "glow", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
 ];
 
 /** The CR cosmetics on sale (grant "cr"), in catalog order. */

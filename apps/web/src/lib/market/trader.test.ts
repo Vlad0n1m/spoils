@@ -8,10 +8,11 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { COSMETICS, ITEM_SINKS, crCosmetics, repairQuote } from "@extract/shared";
+import { COSMETICS, ITEM_SINKS, crCosmetics, repairQuote, type WearableKind } from "@extract/shared";
 import { creditLedger, itemEvents, items, passUnlocks, users } from "../../db/schema";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { buyCrCosmetic, repairItem } from "./trader";
+import { equipCosmetic } from "../quests/quests";
 import { getStash } from "../inventory/stash";
 
 const { db, pool } = openTestDb();
@@ -96,22 +97,31 @@ describe("repair (HW §10.12)", () => {
 });
 
 describe("CR cosmetics (HW §10.11)", () => {
-  test("the catalog is titles and sprays the store does not sell; a purchase grants a pass_unlocks row of source 'cr' once", async () => {
+  test("the catalog is titles, kill-feed sprays and banners the store does not sell; a purchase grants a pass_unlocks row of source 'cr' once; then it is worn", async () => {
     const list = crCosmetics();
-    assert.ok(list.length > 0 && list.every((c) => c.grant === "cr" && (c.kind === "title" || c.kind === "spray") && (c.cr ?? 0) > 0));
-    for (const pick of [list.find((c) => c.kind === "title")!, list.find((c) => c.kind === "spray")!]) await buyOnce(pick);
+    const kinds = new Set(["title", "spray", "banner"]);
+    assert.ok(list.length > 0 && list.every((c) => c.grant === "cr" && kinds.has(c.kind) && (c.cr ?? 0) > 0));
+    for (const k of kinds) assert.ok(list.some((c) => c.kind === k), `the catalog has a ${k}`);
+    for (const k of kinds) await buyOnce(list.find((c) => c.kind === k)!);
   });
 
   async function buyOnce(pick: (typeof COSMETICS)[string]) {
     const u = await makeUser(db);
     await setCredits(u, pick.cr! + 10);
     const req = randomUUID();
+    // Not owned yet: it cannot be worn.
+    assert.deepEqual(await equipCosmetic(db, u, pick.kind as WearableKind, pick.id), { ok: false, code: "locked" });
     assert.deepEqual(await buyCrCosmetic(db, u, pick.id, req), { ok: true, applied: true, credits: 10, id: pick.id });
     assert.deepEqual(await buyCrCosmetic(db, u, pick.id, req), { ok: true, applied: false, credits: 10, id: pick.id }, "a double click");
     assert.deepEqual(await buyCrCosmetic(db, u, pick.id, randomUUID()), { ok: false, code: "owned" });
     const rows = await db.select().from(passUnlocks).where(eq(passUnlocks.userId, u));
     assert.deepEqual(rows.map((r) => [r.rewardId, r.source]), [[pick.id, "cr"]]);
     assert.equal(await credits(u), 10);
+    // Owned: worn through the same equip as the level rewards (users.title / spray / kill_banner).
+    const worn = await equipCosmetic(db, u, pick.kind as WearableKind, pick.id);
+    assert.ok(worn.ok && worn.equipped[pick.kind as WearableKind] === pick.id, JSON.stringify(worn));
+    const off = await equipCosmetic(db, u, pick.kind as WearableKind, null);
+    assert.ok(off.ok && off.equipped[pick.kind as WearableKind] === null);
   }
 
   test("not for sale: an unknown id or a cosmetic of another grant; short CR charges nothing", async () => {

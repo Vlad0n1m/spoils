@@ -105,6 +105,9 @@ export const users = pgTable(
     badgeFrame: text("badge_frame"),
     /** Equipped character skin (Alpha Pass, migration 011), checked like the others. */
     skin: text("skin"),
+    /** Worn kill-feed spray and banner (CR cosmetics, loot v2 HW §10.11, migration 033), checked like the others. */
+    spray: text("spray"),
+    killBanner: text("kill_banner"),
     /**
      * iDos Games edition only (app/api/idos/session, migration 013): `{TitleID}/{iDos UserID}` of the
      * iDos account this user was made for. NULL for every other account, so the main build never

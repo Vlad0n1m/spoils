@@ -6,11 +6,12 @@ import { questCaller, questError } from "@/lib/quests/route";
 
 export const dynamic = "force-dynamic";
 
-const KINDS: readonly WearableKind[] = ["title", "color", "frame", "skin"];
+const KINDS: readonly WearableKind[] = ["title", "color", "frame", "skin", "spray", "banner"];
 
 /**
- * POST /api/quests/equip `{ kind: "title" | "color" | "frame" | "skin", id: string | null }`: wear an
- * unlocked level, task-mark or granted (Alpha Pass) reward (null takes it off). 200 `{ ok, equipped }`; 403 locked.
+ * POST /api/quests/equip `{ kind: "title" | "color" | "frame" | "skin" | "spray" | "banner", id: string | null }`:
+ * wear an unlocked level, task-mark or granted (Alpha Pass, CR cosmetic) reward (null takes it off). 200
+ * `{ ok, equipped }`; 403 locked.
  */
 export async function POST(req: Request) {
   const who = await questCaller({ limit: true });

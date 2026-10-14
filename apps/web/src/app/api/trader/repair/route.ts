@@ -14,7 +14,7 @@ const bodySchema = z.object({
 
 /**
  * Repair at the trader for CR (loot v2, HW §10.12): back to the item's maximum, the maximum drops,
- * a tradable item becomes bound; Worn finds are never repaired. The UI arrives with shell build #1.
+ * a tradable item becomes bound; Worn finds are never repaired. UI: the Traders tab (components/lobby/trader-junker.tsx).
  */
 export async function POST(req: Request) {
   const c = await caller();

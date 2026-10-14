@@ -16,7 +16,7 @@ const T0 = Date.parse("2026-10-14T12:00:00Z"); // the pump starts here
 
 interface Replay {
   /** Minutes from T0 → { asked SPOILS, or null when no intent could be made }. */
-  minutes: Map<number, bigint | null>;
+  minutes: Map<number, number | null>;
   paused: number;
   made: number;
 }
@@ -44,7 +44,7 @@ function replay(spotAt: (min: number) => number, fromMin: number, toMin: number)
   return out;
 }
 
-const BASE = usdCentsToSpoils(CENTS, P0);
+const BASE = usdCentsToSpoils(CENTS, P0)!;
 
 test("price guard replay: a ×2 or ×4 spot for 10 minutes never lowers the SPOILS any intent asks, during or after it", () => {
   for (const k of [2, 4]) {
@@ -69,7 +69,7 @@ test("price guard replay: a pump that also leaves the price higher converts at t
   // ×2 for 10 minutes, then the spot settles 10 % above the old price for good.
   const spot = (m: number) => (m < 0 ? P0 : m < 10 ? P0 * 2 : P0 * 1.1);
   const r = replay(spot, 0, 6 * 60);
-  for (const [m, spoils] of r.minutes) if (spoils !== null) assert.ok(spoils >= usdCentsToSpoils(CENTS, P0 * 1.1), `minute ${m}: never below the new price's amount`);
+  for (const [m, spoils] of r.minutes) if (spoils !== null) assert.ok(spoils >= usdCentsToSpoils(CENTS, P0 * 1.1)!, `minute ${m}: never below the new price's amount`);
   // While the 6-hour TWAP still remembers the old price, min(…) converts below the new price: the intent asks at
   // least the SPOILS the settled new price would, never fewer (the guard only ever errs toward more SPOILS).
   const made = [...r.minutes.entries()].filter(([, s]) => s !== null);

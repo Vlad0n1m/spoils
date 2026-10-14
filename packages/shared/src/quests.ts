@@ -283,6 +283,9 @@ export interface EquippedCosmetics {
   frame: string | null;
   /** Character skin (Alpha Pass tier 8), null = the default look. */
   skin: string | null;
+  /** Kill-feed spray and banner (CR cosmetics, HW §10.11), null = none. */
+  spray: string | null;
+  banner: string | null;
 }
 
 /** GET /api/quests (registered players, private, no-store). */

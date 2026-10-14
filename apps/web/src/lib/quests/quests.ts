@@ -130,14 +130,22 @@ function slotDto(r: SlotRow, day: string): QuestSlotDto {
   };
 }
 
-type UserRow = { xp: number; title: string | null; name_color: string | null; badge_frame: string | null; skin: string | null };
+type UserRow = {
+  xp: number;
+  title: string | null;
+  name_color: string | null;
+  badge_frame: string | null;
+  skin: string | null;
+  spray: string | null;
+  kill_banner: string | null;
+};
 
 /** Locks the users row for key share (the lock order of this module); null for an unknown user. */
 async function lockUser(tx: Tx, userId: string, mode: "share" | "update"): Promise<UserRow | null> {
   const r =
     mode === "update"
-      ? await tx.execute<UserRow>(sql`select xp, title, name_color, badge_frame, skin from users where id = ${userId} for update`)
-      : await tx.execute<UserRow>(sql`select xp, title, name_color, badge_frame, skin from users where id = ${userId} for key share`);
+      ? await tx.execute<UserRow>(sql`select xp, title, name_color, badge_frame, skin, spray, kill_banner from users where id = ${userId} for update`)
+      : await tx.execute<UserRow>(sql`select xp, title, name_color, badge_frame, skin, spray, kill_banner from users where id = ${userId} for key share`);
   return r.rows[0] ?? null;
 }
 
@@ -145,7 +153,14 @@ async function lockUser(tx: Tx, userId: string, mode: "share" | "update"): Promi
 function equippedOf(u: UserRow, level: number, marks: number, granted: ReadonlySet<string>): EquippedCosmetics {
   const ok = (id: string | null, kind: WearableKind) =>
     id && cosmeticDef(id)?.kind === kind && cosmeticUnlocked(id, level, marks, granted) ? id : null;
-  return { title: ok(u.title, "title"), color: ok(u.name_color, "color"), frame: ok(u.badge_frame, "frame"), skin: ok(u.skin, "skin") };
+  return {
+    title: ok(u.title, "title"),
+    color: ok(u.name_color, "color"),
+    frame: ok(u.badge_frame, "frame"),
+    skin: ok(u.skin, "skin"),
+    spray: ok(u.spray, "spray"),
+    banner: ok(u.kill_banner, "banner"),
+  };
 }
 
 /**
@@ -154,7 +169,7 @@ function equippedOf(u: UserRow, level: number, marks: number, granted: ReadonlyS
  */
 export async function getQuests(db: Db, userId: string, now = new Date()): Promise<QuestsDto | null> {
   const day = questDay(now.getTime());
-  const ur = await db.execute<UserRow>(sql`select xp, title, name_color, badge_frame, skin from users where id = ${userId}`);
+  const ur = await db.execute<UserRow>(sql`select xp, title, name_color, badge_frame, skin, spray, kill_banner from users where id = ${userId}`);
   const user = ur.rows[0] ?? null;
   if (!user) return null;
   const cur = await db.execute<SlotRow>(sql`select ${SLOT_COLS} from quest_slots where user_id = ${userId} order by slot`);
@@ -221,7 +236,14 @@ export async function rerollQuest(db: Db, userId: string, slot: number, now = ne
   });
 }
 
-const COSMETIC_COL: Readonly<Record<WearableKind, string>> = { title: "title", color: "name_color", frame: "badge_frame", skin: "skin" };
+const COSMETIC_COL: Readonly<Record<WearableKind, string>> = {
+  title: "title",
+  color: "name_color",
+  frame: "badge_frame",
+  skin: "skin",
+  spray: "spray",
+  banner: "kill_banner",
+};
 
 /**
  * POST /api/quests/equip: wear cosmetic `id` of `kind`, or take it off (`id` null). The id must be
@@ -252,6 +274,8 @@ export async function equipCosmetic(
       name_color: kind === "color" ? id : user.name_color,
       badge_frame: kind === "frame" ? id : user.badge_frame,
       skin: kind === "skin" ? id : user.skin,
+      spray: kind === "spray" ? id : user.spray,
+      kill_banner: kind === "banner" ? id : user.kill_banner,
     };
     return { ok: true, equipped: equippedOf(next, level, marks, granted) } as const;
   });

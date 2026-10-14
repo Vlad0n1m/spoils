@@ -24,7 +24,7 @@ const REASON: Record<string, { label: string; note: string }> = {
   giveaway: { label: "Starter kits", note: "faucet" },
   consumables: { label: "Junker: ammo & meds", note: "sink" },
   repair: { label: "Repairs", note: "sink" },
-  cosmetic: { label: "Titles", note: "sink" },
+  cosmetic: { label: "Titles, sprays and banners", note: "sink" },
   bound: { label: "Trader gear (retired)", note: "sink" },
   listing_fee: { label: "Market listing fees (retired)", note: "sink" },
   guild_create: { label: "Guilds founded", note: "sink" },
@@ -246,7 +246,7 @@ function flows(currency: string): Array<{ name: string; tone: string; ins: strin
       name: "CR",
       tone: "text-amber-300",
       ins: ["Junk sold at extraction", "Dog tags", "Starting balance"],
-      outs: ["Ammo and meds", "Repairs", "Titles"],
+      outs: ["Ammo and meds", "Repairs", "Titles, sprays and banners"],
       note: "Credits never convert to money in either direction and cannot be transferred.",
     },
     {

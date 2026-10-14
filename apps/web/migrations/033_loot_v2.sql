@@ -22,6 +22,7 @@
 --   economy_params mint_mult_t1..t4 the regulator's multipliers, 1 until the first daily step.
 --   item_origin 'mint'              the origin of every unique the game creates from loot v2 on.
 --   pass_unlocks_source + 'cr'      a CR cosmetic bought from the trader (HW §10.11).
+--   users.spray / kill_banner       the worn kill-feed spray and banner (CR cosmetics; equip like the title).
 --
 -- Data (the old economy closes, HW §10.3), in a transaction of its own, idempotent:
 --   CR lots: active / pending player lots → cancelled, the item back to the seller's stash (reason
@@ -59,6 +60,11 @@ exception when duplicate_object then null;
 end $$;
 
 alter table raids add column if not exists legendary_token text;
+
+-- The CR cosmetics a player wears besides the title (HW §10.11): a kill-feed spray and a kill-feed banner
+-- (ids of @extract/shared COSMETICS, NULL = none; set only through POST /api/quests/equip).
+alter table users add column if not exists spray text;
+alter table users add column if not exists kill_banner text;
 
 create table if not exists spoils_price_samples (
   id bigserial primary key,
