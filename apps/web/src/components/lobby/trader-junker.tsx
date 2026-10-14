@@ -171,8 +171,8 @@ export function TraderJunker({
                   <ItemCard def={u.def} rarity={u.rarity} dur={u.dur} size="sm" />
                   <RowText
                     name={d.name}
-                    sub={`${Math.round(u.dur)}% → ${Math.round(q.maxAfter)}% · max ${Math.round(u.maxDur)}% → ${Math.round(q.maxAfter)}%`}
-                    warn={q.binds ? "Becomes yours only: can't be sold after" : undefined}
+                    sub={`${Math.round(u.dur)}% → ${Math.round(q.maxAfter)}% · the new max`}
+                    warn={q.binds ? "Then yours only: can't be sold" : undefined}
                   />
                   <PriceButton cr={q.cr} afford={credits >= q.cr} busy={busy === `repair:${u.id}`} disabled={busy !== null} onClick={() => void repair(u)} label="Repair" />
                 </Row>
