@@ -87,10 +87,13 @@ export const SEASON_RULES = {
     VICTIM_GUILD_MIN_AGE_MS: 72 * HOUR,
     LEGIT_MIN_POINTS: 1_000,
     LEGIT_WINDOW_DAYS: 7,
-    /** Ranked: victim level ≥ 5, account ≥ 72 h, ≤ 2 kills of the pair in 24 h, not a teammate. */
-    VICTIM_MIN_LEVEL: 5,
-    VICTIM_ACCOUNT_MIN_AGE_MS: 72 * HOUR,
-    PAIR_KILLS_24H: 2,
+    /**
+     * Ranked — "the PvP XP rules" (P-7): victim level ≥ 5, account ≥ 72 h, ≤ 2 kills of the pair in
+     * 24 h, not a teammate. Read from XP, not copied: a change of the ranked rule moves both at once.
+     */
+    VICTIM_MIN_LEVEL: XP.PVP_VICTIM_MIN_LEVEL,
+    VICTIM_ACCOUNT_MIN_AGE_MS: XP.PVP_VICTIM_MIN_AGE_MS,
+    PAIR_KILLS_24H: XP.PVP_PAIR_PER_DAY,
     /** The victim was in the session at least this long. */
     VICTIM_MIN_SESSION_MS: 3 * MIN,
     /** One counted death of a victim per UTC day; ≤ 10 per killer and ≤ 10 per guild pair per day. */

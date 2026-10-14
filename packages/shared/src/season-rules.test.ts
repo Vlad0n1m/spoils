@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { XP } from "./economy.js";
 import { mulberry32 } from "./rng.js";
 import { LOAD, RES_EVENT_KINDS, canContest, unitsForLoad } from "./resource-events.js";
 import {
@@ -760,6 +761,12 @@ test("§5, §7.4, §7.5: top 10, the review checklist by place, payout kinds and
   assert.deepEqual([reviewChecksFor(11), reviewChecksFor(0)], [[], []]);
   assert.deepEqual(PAYOUT_KINDS, ["spoils", "nft", "cosmetic"]);
   assert.deepEqual(PAYOUT_STATUSES, ["draft", "approved", "sent", "held", "returned"]);
+});
+
+test("P-7 review fix: ranked victim numbers are the PvP XP rule itself, not a copy", () => {
+  assert.equal(SEASON_RULES.PVP.VICTIM_MIN_LEVEL, XP.PVP_VICTIM_MIN_LEVEL);
+  assert.equal(SEASON_RULES.PVP.VICTIM_ACCOUNT_MIN_AGE_MS, XP.PVP_VICTIM_MIN_AGE_MS);
+  assert.equal(SEASON_RULES.PVP.PAIR_KILLS_24H, XP.PVP_PAIR_PER_DAY);
 });
 
 test("P-10: one number per ceiling — the extract row cap is EXTRACT.MAX, the PvP legit guild is PVP.LEGIT_MIN_POINTS", () => {
