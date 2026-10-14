@@ -9,20 +9,27 @@ import { sql } from "drizzle-orm";
 import { CHAT, SANCTION_SCOPE, chatChannelKey, type SanctionKind } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import type { AdminUser } from "../admin/types";
-import { decideAppeal, fileAppeal, type AppealResult, type DecideResult } from "../integrity/sanctions";
+import { decideAppeal, fileAppeal, type AppealError, type AppealResult, type DecideResult } from "../integrity/sanctions";
 import { chatWorld } from "./channels";
 import { insertLine, notifyCtl } from "./send";
 
-export type ChatAppealResult = AppealResult | { ok: false; error: "not_chat" };
+/**
+ * WP-13's `not_found` is `no_sanction` here: the chat's error texts keep `not_found` for a nickname (blocks,
+ * invites), and «No raider with that nickname.» would be the wrong answer to an appeal.
+ */
+export type ChatAppealResult =
+  | Extract<AppealResult, { ok: true }>
+  | { ok: false; error: Exclude<AppealError, "not_found"> | "no_sanction" | "not_chat" };
 
 /** The owner appeals a chat sanction (POST /api/chat/appeal). */
 export async function appealChat(db: Db, userId: string, sanctionId: number, text: unknown, now: number): Promise<ChatAppealResult> {
-  if (!Number.isSafeInteger(sanctionId) || sanctionId <= 0) return { ok: false, error: "not_found" };
+  if (!Number.isSafeInteger(sanctionId) || sanctionId <= 0) return { ok: false, error: "no_sanction" };
   const k = await db.execute<{ kind: SanctionKind }>(sql`select kind from user_sanctions where id = ${sanctionId}`);
   const kind = k.rows[0]?.kind;
-  if (!kind) return { ok: false, error: "not_found" };
+  if (!kind) return { ok: false, error: "no_sanction" };
   if (SANCTION_SCOPE[kind] !== "chat") return { ok: false, error: "not_chat" };
-  return fileAppeal(db, userId, sanctionId, typeof text === "string" ? text : "", new Date(now));
+  const r = await fileAppeal(db, userId, sanctionId, typeof text === "string" ? text : "", new Date(now));
+  return r.ok || r.error !== "not_found" ? (r as ChatAppealResult) : { ok: false, error: "no_sanction" };
 }
 
 /**

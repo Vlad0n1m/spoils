@@ -7,6 +7,7 @@
  *    blocked author's lines until the unblock;
  *  - send and poll: a guest gets 403 «Register to chat» on send and reads Global and the feed; 429 chat_slow with
  *    Retry-After; `seen` moves the read cursor of a channel the account reads (never another's, never a guest's);
+ *  - /api/chat/appeal: an unknown or hidden sanction is `no_sanction` (not the nickname text of `not_found`);
  *  - /api/admin/moderation: every admin reads, only INTEGRITY_WRITERS write (GS §8.6), each write journaled.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_14_chat_web \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/chat/chat-routes.test.ts
@@ -57,6 +58,7 @@ before(async () => {
   R.blocks = (await import("../../app/api/chat/blocks/route")).GET as H;
   R.send = (await import("../../app/api/chat/send/route")).POST as H;
   R.poll = (await import("../../app/api/chat/poll/route")).GET as H;
+  R.appeal = (await import("../../app/api/chat/appeal/route")).POST as H;
   R.modGet = (await import("../../app/api/admin/moderation/route")).GET as H;
   R.modPost = (await import("../../app/api/admin/moderation/route")).POST as H;
 });
@@ -218,6 +220,27 @@ describe("send and poll through the routes (HW §11.2–§11.4)", () => {
     assert.equal((await get(R.poll!, `/api/chat/poll?wait=0&seen=${encodeURIComponent(`g:eu1@${id}`)}`, guest)).status, 200);
     const gk = await db.execute(sql`select 1 from chat_cursors where user_id = ${guestId}::uuid`);
     assert.equal(gk.rows.length, 0, "guests keep no cursors");
+  });
+});
+
+describe("/api/chat/appeal (HW §11.5)", () => {
+  test("the owner appeals once; an unknown or hidden sanction is no_sanction with its own text; another's is not_yours", async () => {
+    const [a, b] = [await account(), await account()];
+    const { insertChatSanction } = await import("./sanctions");
+    const { SYSTEM_ACTOR } = await import("../integrity/audit");
+    const now = new Date();
+    const mute = await insertChatSanction(db, SYSTEM_ACTOR, { userId: a.id, kind: "chat_mute", reason: "test", until: new Date(now.getTime() + DAY), chatScope: "g" }, now);
+    const shadow = await insertChatSanction(db, SYSTEM_ACTOR, { userId: a.id, kind: "chat_shadow", reason: "test", until: null }, now);
+    for (const sanctionId of [999_999, 0, "x", shadow]) {
+      const r = await post(R.appeal!, "/api/chat/appeal", a.token, { sanctionId, text: "please" });
+      assert.deepEqual([r.status, r.body.error, r.body.message], [404, "no_sanction", "That restriction can't be found."], String(sanctionId));
+    }
+    const other = await post(R.appeal!, "/api/chat/appeal", b.token, { sanctionId: mute, text: "not mine" });
+    assert.deepEqual([other.status, other.body.error], [403, "not_yours"]);
+    const ok = await post(R.appeal!, "/api/chat/appeal", a.token, { sanctionId: mute, text: "I was quoting someone" });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const again = await post(R.appeal!, "/api/chat/appeal", a.token, { sanctionId: mute, text: "again" });
+    assert.deepEqual([again.status, again.body.error], [409, "already_appealed"]);
   });
 });
 

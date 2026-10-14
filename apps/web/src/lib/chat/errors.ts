@@ -26,6 +26,7 @@ export const CHAT_ERROR_TEXT: Readonly<Record<string, string>> = {
   report_limit: "Too many reports. Try again later.",
   bad_reason: "Pick a reason.",
   not_found: "No raider with that nickname.",
+  no_sanction: "That restriction can't be found.",
   block_limit: "Your block list is full.",
   not_blocked: "Not blocked.",
   not_yours: "That isn't yours.",
@@ -42,7 +43,7 @@ const STATUS: Readonly<Record<string, number>> = {
   unauthenticated: 401, guest: 403, bad_body: 400, no_channel: 403, chat_muted: 403, chat_locked_new: 403, chat_locked: 403,
   chat_empty: 400, chat_link: 400, chat_address: 400, chat_blocked: 400, chat_slow: 429, chat_repeat: 400,
   no_message: 404, self: 400, system: 400, already_reported: 409, report_limit: 429, bad_reason: 400,
-  not_found: 404, block_limit: 409, not_blocked: 404, not_yours: 403, revoked: 409, already_appealed: 409, too_late: 410,
+  not_found: 404, no_sanction: 404, block_limit: 409, not_blocked: 404, not_yours: 403, revoked: 409, already_appealed: 409, too_late: 410,
   bad_text: 400, not_chat: 400, not_officer: 403, rate_limited: 429,
 };
 

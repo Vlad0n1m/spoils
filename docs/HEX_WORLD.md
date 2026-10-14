@@ -1754,7 +1754,9 @@ SSE не работает в iDos; комната чата на игровом �
 - **Удаление офицером** в гильдии: строка `deleted`, участники видят `Removed by officer <Nick> · 2m`; текст хранится
   30 дней для админов (`CHAT.CHANNELS.guild.deletedKeepMs`), действие — в аудит.
 - **Апелляция:** плашка `Muted until 18:40 · Appeal`; одна на санкцию, ≤ 500 символов (`<textarea>` + `Send`, без
-  `<form>`); решение (`upheld` / `lifted`) приходит системной строкой только этому пользователю.
+  `<form>`); решение (`upheld` — санкция остаётся / `granted` — санкция снята; статусы `sanction_appeals` WP-13)
+  приходит системной строкой только этому пользователю. Неизвестная или скрытая от игрока санкция — ошибка
+  `no_sanction` («That restriction can't be found.»).
 - Санкции — одна таблица `user_sanctions` на чат и сезон (`GUILD_SEASON_RULES.md` §8.4); проверяются в БД на каждой
   отправке. Отзыв Bearer-сессий — `users.session_epoch`.
 - **`/admin/moderation`** (`withAdmin`): Reports, Appeals, Sanctions, Search (последние 200 строк игрока), Channels,
