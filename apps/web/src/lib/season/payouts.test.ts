@@ -20,7 +20,10 @@
  * asset, a forged memo is no landing, a lookup that fails); what a season leaves unpaid carried into the next fund
  * once; a full guild (24 seats + 3 kicked with the right, M-5) through the manifest, the NFT and SPOILS batches and
  * the proofs; places 4–10 cosmetics (a title per season); the public results (no wallet, every ended season by
- * `?season=`, the NFT links to its season); the cron; the invariants with planted breaks; the routes; migration 041.
+ * `?season=`, the NFT links to its season); the cron; the invariants with planted breaks; the routes; migration 041;
+ * the replays as evidence (the nightly pins on the season's own weeks, the Final releasing those of guilds outside its
+ * top 10, item 7's sessions picked among kept replays, linked and pinned, ✓ without one needs a note), item 4 per week
+ * against reviewWeekTop, and the recipient's own prize status (what it waits for and until when).
  * The pure proof on real devnet transactions and the 3 × 27 mint batch: payouts-proof.test.ts.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_16_payouts \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/season/payouts.test.ts
@@ -40,12 +43,15 @@ import { createServer, type Server } from "node:http";
 import type { PoolClient } from "pg";
 import { sql } from "drizzle-orm";
 import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import { SEASON_RULES, canonicalJson } from "@extract/shared";
+import { INTEGRITY, SEASON_RULES, canonicalJson } from "@extract/shared";
 import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { setPayoutDest } from "../integrity/payout-dest";
 import { seasonLocks } from "../integrity/season-clock";
 import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
-import { endedSeasons, expirePayouts, finalizeSeason, fundCarry, fundSnapshot, goProvisional, nftMetadata, resultsSeason, runSeasonFinal, seasonResultsView, storedManifest } from "./final";
+import { endedSeasons, expirePayouts, finalizeSeason, fundCarry, fundSnapshot, goProvisional, nftMetadata, resultsSeason, runSeasonFinal, seasonResultsView, seasonWeekDates, storedManifest } from "./final";
+import { myPrizes } from "./my-prizes";
+import { pinReplay, releaseWeeklyPins, weeklyPinRef } from "../integrity/replay-pins";
+import { lastFullSeasonWeek, lastFullWeek, runIntegrity, weeklyPinTargets } from "../integrity/run";
 import {
   TX_MAX_BYTES,
   approvePayouts,
@@ -80,7 +86,7 @@ after(() => closeTestDb(pool));
 beforeEach(async () => {
   await resetDb(db);
   await db.execute(sql`truncate table guilds, guild_members, season_guild_weeks, account_links, integrity_flags, user_sanctions, sanction_appeals,
-    analytics_exclude, admin_audit, season_passes, spoils_intents, spoils_pay_splits, pass_unlocks restart identity cascade`);
+    analytics_exclude, admin_audit, season_passes, spoils_intents, spoils_pay_splits, pass_unlocks, replays, replay_chunks, replay_pins restart identity cascade`);
 });
 
 const H = 3_600_000;
@@ -183,7 +189,13 @@ async function earn(u: string, g: string, points: number, weeks: readonly number
 /** Every item of every placed guild's checklist marked ok. */
 async function reviewAll(s: SeasonInfo, at: number): Promise<void> {
   const st = await reviewState(db, s, at);
-  for (const g of st.guilds) for (const c of g.checks) assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: g.guildId, check: c.key, ok: true }, new Date(at)), { ok: true });
+  // Item 7 with no replay left to watch takes a note (review.ts `no_replays`): the guilds here mostly have none.
+  for (const g of st.guilds) {
+    for (const c of g.checks) {
+      const note = c.key === "replays" ? "watched what is left" : undefined;
+      assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: g.guildId, check: c.key, ok: true, note }, new Date(at)), { ok: true });
+    }
+  }
 }
 
 /** Draft → checklist → Provisional (T+5 d) → Final (T+8 d + 1 h) with `fund` SPOILS added to the snapshot. */
@@ -1427,3 +1439,227 @@ describe("migration 041 and the routes", () => {
     }
   });
 });
+
+/** A session of `u` for guild g at `at`: its entry, a counted row of `points`, and its replay unless `replay` is false. */
+async function played(u: string, g: string, points: number, at: number, o: { replay?: boolean; week?: string; source?: "extract" | "boss" } = {}): Promise<string> {
+  const match = randomUUID();
+  const entry = randomUUID();
+  await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, guild_id, status, created_at)
+    values (${entry}::uuid, ${match}::uuid, 1, ${u}::uuid, ${g}::uuid, 'exited', ${new Date(at - H)})`);
+  const week = o.week ?? new Date(START + Math.floor((at - START) / WEEK) * WEEK).toISOString().slice(0, 10);
+  await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+    values ('s1', ${g}::uuid, ${u}::uuid, ${o.source ?? "extract"}, ${entry}, ${points}, ${points}, ${week}::date, ${new Date(at)})`);
+  if (o.replay !== false) {
+    await db.execute(sql`insert into replays (match_id, cycle_id, shard, map_id, started_at) values (${match}::uuid, 1, 0, 'steppe', ${new Date(at - H)})`);
+  }
+  return match;
+}
+
+const quiet = async () => {};
+
+describe("replays as review evidence (GS §8.5, §7.4 p. 7)", () => {
+  test("the nightly run pins the season's own weeks: a season started on a Thursday; after T its last week, also once the next season runs", async () => {
+    const start = Date.UTC(2026, 4, 7); // a Thursday
+    const end = start + SEASON_RULES.LENGTH_DAYS * DAY;
+    await db.execute(sql`
+      insert into seasons (id, name, starts_at, ends_at, rules_version, roster_lock_at, status)
+      values ('s1', 'Season 1 — Founders', ${new Date(start)}, ${new Date(end)}, '1.0-draft', ${new Date(end - SEASON_RULES.ROSTER_LOCK_DAYS * DAY)}, 'live')`);
+    resetSeasonCache();
+    const s = (await listSeasons(db)).find((x) => x.pointsId === "s1")!;
+    const week1 = new Date(start).toISOString().slice(0, 10);
+    const lastWeek = new Date(start + Math.floor((end - 1 - start) / WEEK) * WEEK).toISOString().slice(0, 10);
+    assert.equal(lastFullWeek(new Date(start + 8 * DAY)), "2026-05-04", "the old Monday calendar names a week the board never writes");
+    assert.equal(lastFullSeasonWeek(s, start + 3 * DAY), null, "no week has ended yet");
+    assert.equal(lastFullSeasonWeek(s, start + 8 * DAY), week1);
+    assert.equal(lastFullSeasonWeek(s, end + DAY), lastWeek, "after T: the last week, which ends with the season");
+    const s2 = { ...s, id: "s2", pointsId: "s2", startsAt: end, endsAt: end + SEASON_RULES.LENGTH_DAYS * DAY, status: "live" as const };
+    assert.deepEqual(
+      weeklyPinTargets(s2, [s, s2], end + 8 * DAY).map((t) => [t.season.pointsId, t.week]),
+      [["s2", new Date(end).toISOString().slice(0, 10)], ["s1", lastWeek]],
+      "S2 runs and S1 is not final yet: both",
+    );
+    assert.deepEqual(weeklyPinTargets(s2, [{ ...s, status: "final" }, s2], end + 8 * DAY).map((t) => t.season.pointsId), ["s2"], "a final season is never pinned again");
+
+    const u = await user();
+    const g = randomUUID();
+    await db.execute(sql`insert into guilds (id, name, tag) values (${g}::uuid, 'Thursday', 'THU')`);
+    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}::uuid, ${week1}::date, 100)`);
+    const m = await played(u, g, 100, start + DAY, { week: week1 });
+    const run = await runIntegrity(db, { now: new Date(start + 8 * DAY), season: s, detectors: [], alert: quiet });
+    assert.equal(run.pins.weekly, 1, "the Monday calendar pinned nothing here");
+    const pins = await db.execute<{ match_id: string; ref: string; until: Date | null }>(sql`select match_id::text as match_id, ref, until from replay_pins where reason = 'weekly'`);
+    assert.deepEqual(pins.rows.map((x) => [x.match_id, x.ref]), [[m, weeklyPinRef(week1, g, u)]]);
+    assert.equal(new Date(pins.rows[0]!.until!).getTime(), end + INTEGRITY.REPLAYS.FLAG_PIN_DAYS * DAY);
+  });
+
+  test("the Final releases the weekly pins of guilds outside its top 10 — not their flag pins, not another season's, not a removed guild's — and they are not pinned again", async () => {
+    const s = await seasonRow();
+    const a = await eligible();
+    const g = await guild("PIN", [a.id]);
+    await earn(a.id, g, 2_000);
+    const weeks = seasonWeekDates(s);
+    const lastWeek = weeks.at(-1)!;
+    assert.equal(weeks.length, Math.floor((END - 1 - START) / WEEK) + 1);
+    // OUT disbanded before T: on the board, never a place — outside the final top 10.
+    const outsider = await user();
+    const x = randomUUID();
+    await db.execute(sql`insert into guilds (id, name, tag, disbanded_at) values (${x}::uuid, 'Outside', 'OUT', ${new Date(END - 2 * DAY)})`);
+    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}::uuid, ${lastWeek}::date, 500), ('s1', ${x}::uuid, ${lastWeek}::date, 400)`);
+    const mA = await played(a.id, g, 300, END - DAY);
+    const mX = await played(outsider, x, 200, END - DAY);
+    await pinReplay(db, { matchId: mX, reason: "flag", ref: "77", until: null });
+    await pinReplay(db, { matchId: mX, reason: "weekly", ref: weeklyPinRef("2025-12-01", x, outsider), until: null });
+    // The run after T pins the ended season's last week.
+    const r1 = await runIntegrity(db, { now: new Date(END + DAY), season: s, detectors: [], alert: quiet });
+    assert.equal(r1.pins.weekly, 2);
+    await toFinal(s, 10_000n * SPOILS);
+    const left = (await db.execute<{ match_id: string; reason: string; ref: string }>(sql`select match_id::text as match_id, reason, ref from replay_pins`)).rows;
+    const has = (reason: string, ref: string) => left.some((p) => p.reason === reason && p.ref === ref);
+    assert.ok(has("weekly", weeklyPinRef(lastWeek, g, a.id)), "the top 10 keep theirs to the season end + FLAG_PIN_DAYS");
+    assert.ok(!has("weekly", weeklyPinRef(lastWeek, x, outsider)), "outside the top 10: released at the Final");
+    assert.ok(left.some((p) => p.reason === "flag" && p.match_id === mX), "a flag pin of the same replay stays");
+    assert.ok(has("weekly", weeklyPinRef("2025-12-01", x, outsider)), "a week of another season is not this Final's");
+    assert.ok(left.some((p) => p.match_id === mA));
+    const audit = await db.execute<{ n: number }>(sql`select (new_value->>'pinsReleased')::int as n from admin_audit where action = 'season_final'`);
+    assert.equal(audit.rows[0]!.n, 1);
+    // The nightly run after the Final never pins the final season again.
+    const fin = (await listSeasons(db)).find((z) => z.pointsId === "s1")!;
+    assert.equal(fin.status, "final");
+    const r2 = await runIntegrity(db, { now: new Date(T.finalAt + 2 * DAY), season: fin, detectors: [], alert: quiet });
+    assert.equal(r2.pins.weekly, 0);
+    // A guild the review removed is in the Final's `keep` (evidence of its removal): its pins stay.
+    await pinReplay(db, { matchId: mX, reason: "weekly", ref: weeklyPinRef(lastWeek, x, outsider), until: null });
+    assert.equal(await releaseWeeklyPins(db, [lastWeek], [g, x]), 0);
+    assert.equal(await releaseWeeklyPins(db, [lastWeek], [g]), 1);
+    // A pin without a guild in its ref (the old `<week>:<user>` form) is never released.
+    await pinReplay(db, { matchId: mX, reason: "weekly", ref: `${lastWeek}:${outsider}`, until: null });
+    assert.equal(await releaseWeeklyPins(db, [lastWeek], [g]), 0);
+  });
+
+  test("checklist item 7: the sessions to watch still have a replay, are linked and pinned by the cron; ✓ with nothing to watch needs a note", async () => {
+    const s = await seasonRow();
+    const a = await eligible();
+    const b = await eligible();
+    const g = await guild("RPL", [a.id]);
+    const h = await guild("NOR", [b.id]);
+    await earn(a.id, g, 2_000);
+    await earn(b.id, h, 1_000);
+    // RPL: 8 sessions; the two most profitable have lost their replays (weeks out of the weekly top 10).
+    const ms: string[] = [];
+    for (let k = 0; k < 8; k++) ms.push(await played(a.id, g, 10 * (k + 1), inWeek(1 + k), { replay: k < 6 }));
+    await db.transaction((tx) => writeDraftResults(tx, s, new Date(T.draftAt)));
+    const read = async (at: number) => (await reviewState(db, s, at)).guilds.find((x) => x.guildId === g)!;
+    const r1 = await read(T.draftAt + H);
+    assert.deepEqual(r1.sessions.filter((x) => x.pick === "top").map((x) => x.matchId), [ms[5], ms[4], ms[3]], "the most profitable that still have a replay");
+    assert.deepEqual(new Set(r1.sessions.filter((x) => x.pick === "random").map((x) => x.matchId)), new Set([ms[0], ms[1], ms[2]]));
+    assert.ok(r1.sessions.every((x) => !x.pinned));
+    const info = r1.checks.find((c) => c.key === "replays")!.info!;
+    assert.match(info, /сессий с очками: 8, с реплеем: 6/);
+    assert.match(info, /закреплено 0 из 6/);
+    assert.match(info, /более доходных без реплея: 2/);
+    // The cron pins them for the review: reason admin, ref review:s1, to the season end + FLAG_PIN_DAYS.
+    const run = await runSeasonFinal(db, new Date(T.draftAt + 2 * H));
+    assert.equal(run[0]!.pinned, 6);
+    const r2 = await read(T.draftAt + 3 * H);
+    assert.ok(r2.sessions.every((x) => x.pinned));
+    assert.deepEqual(r2.sessions.map((x) => x.matchId), r1.sessions.map((x) => x.matchId), "the same picks on every read");
+    const pins = await db.execute<{ reason: string; ref: string; until: Date }>(sql`select reason, ref, until from replay_pins`);
+    assert.equal(pins.rows.length, 6);
+    assert.ok(pins.rows.every((p) => p.reason === "admin" && p.ref === "review:s1" && new Date(p.until).getTime() === END + INTEGRITY.REPLAYS.FLAG_PIN_DAYS * DAY));
+    // The retention deletes an unpinned replay: the picks stay the same.
+    await db.execute(sql`delete from replays where match_id not in (select match_id from replay_pins)`);
+    assert.deepEqual((await read(T.draftAt + 4 * H)).sessions.map((x) => x.matchId), r1.sessions.map((x) => x.matchId));
+    // NOR has no session with a replay: ✓ needs a note; RPL's does not.
+    const at = new Date(T.draftAt + 4 * H);
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: h, check: "replays", ok: true }, at), { ok: false, error: "no_replays" });
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: h, check: "replays", ok: true, note: "no session with points" }, at), { ok: true });
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: g, check: "replays", ok: true }, at), { ok: true });
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: h, check: "replays", ok: false }, at), { ok: true }, "✗ needs no replay");
+    // The admin page links every session to its replay.
+    const page = readFileSync(new URL("../../app/admin/season/page.tsx", import.meta.url), "utf8");
+    assert.ok(page.includes("href={`/admin/replays/${x.matchId}`}"));
+  });
+
+  test("checklist item 4 compares each week with that week's top REVIEW_MEDIAN_TOP (reviewWeekTop)", async () => {
+    const s = await seasonRow();
+    const [a, b, c] = [await eligible(), await eligible(), await eligible()];
+    const ga = await guild("MXA", [a.id]);
+    const gb = await guild("MXB", [b.id]);
+    const gc = await guild("MXC", [c.id]);
+    await earn(a.id, ga, 3_000);
+    await earn(b.id, gb, 2_000);
+    await earn(c.id, gc, 1_000);
+    // MXA's week 3: a boss haul no other guild of that week's top has.
+    const week3 = new Date(START + 2 * WEEK).toISOString().slice(0, 10);
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('s1', ${ga}::uuid, ${a.id}::uuid, 'boss', ${randomUUID()}, 600, 600, ${week3}::date, ${new Date(inWeek(3))})`);
+    await db.transaction((tx) => writeDraftResults(tx, s, new Date(T.draftAt)));
+    const st = await reviewState(db, s, T.draftAt + H);
+    const mix = (g: string) => st.guilds.find((x) => x.guildId === g)!.checks.find((x) => x.key === "score_mix")!.info!;
+    assert.match(mix(ga), new RegExp(`по неделям против медианы топ-${SEASON_RULES.REVIEW_MEDIAN_TOP} недели: ${week3} boss [\\d.]+% \\(медиана 0%\\)`));
+    assert.match(mix(gb), /по неделям против медианы топ-\d+ недели: превышений нет/);
+  });
+});
+
+describe("the recipient's own prizes (GS §7.5: what each waits for and until when)", () => {
+  test("Provisional, then waiting for a wallet with its date, a manual check, paid with its transaction, returned", async () => {
+    const s = await seasonRow();
+    const a = await eligible(); // a wallet and a payout address by T−14
+    const b = await eligible({ walletAt: null }); // neither: the NFT only, waiting for a wallet
+    const c = await eligible();
+    const g = await guild("MINE", [a.id, b.id, c.id]);
+    await earn(a.id, g, 2_000);
+    await earn(b.id, g, 1_000);
+    await earn(c.id, g, 1_500);
+    assert.deepEqual(await myPrizes(db, b.id, T.draftAt + H), [], "nothing before the Provisional");
+    // The season's pool (paid before T): the Provisional splits it without Vlad's addition.
+    const intent = randomUUID();
+    await db.execute(sql`insert into spoils_intents (id, user_id, reason, ref_id, season_id, amount_base, splits, status, created_at, expires_at, paid_at)
+      values (${intent}::uuid, ${c.id}::uuid, 'season_pass', ${randomUUID()}, 's1', ${(20_000n * SPOILS).toString()}::bigint, '[]'::jsonb, 'granted', ${new Date(START)}, ${new Date(START + DAY)}, ${new Date(START + DAY)})`);
+    await db.execute(sql`insert into spoils_pay_splits (intent_id, idx, kind, wallet, amount_base, settlement, season_id)
+      values (${intent}::uuid, 0, 'owner', null, ${(10_000n * SPOILS).toString()}::bigint, 'onchain', 's1'), (${intent}::uuid, 1, 'pool', null, ${(10_000n * SPOILS).toString()}::bigint, 'owed_to_pool', 's1')`);
+    await db.transaction((tx) => writeDraftResults(tx, s, new Date(T.draftAt)));
+    await reviewAll(s, T.draftAt + H);
+    assert.ok((await goProvisional(db, admin, s, new Date(T.provisionalAt))).ok);
+    const pv = await myPrizes(db, b.id, T.provisionalAt + H);
+    assert.deepEqual(pv.map((p) => [p.kind, p.state, p.action, p.tier, p.place, p.tag, p.seasonName]), [["nft", "provisional", "link_wallet", "gold", 1, "MINE", "Season 1 — Founders"]]);
+    const pa = await myPrizes(db, a.id, T.provisionalAt + H);
+    assert.deepEqual(pa.map((p) => [p.kind, p.state, p.action]), [["spoils", "provisional", null], ["nft", "provisional", null]]);
+    assert.match(pa[0]!.amount!, /^\d{1,3}(,\d{3})*(\.\d+)?$/);
+
+    const f = await finalizeSeason(db, admin, s, { fundExtraBase: 100_000n * SPOILS, reason: "seed" }, new Date(T.finalAt + H));
+    assert.ok(f.ok);
+    const fin = (await storedManifest(db, s, "final"))!;
+    const now = T.finalAt + 2 * H;
+    const fb = await myPrizes(db, b.id, now);
+    assert.deepEqual(fb.map((p) => [p.kind, p.state, p.action]), [["nft", "waiting_you", "link_wallet"]]);
+    assert.equal(fb[0]!.deadline, new Date(fin.createdAt + SEASON_RULES.PRIZE.NFT_WALLET_WAIT_DAYS * DAY).toISOString());
+    assert.deepEqual((await myPrizes(db, a.id, now)).map((p) => [p.kind, p.state, p.deadline]), [["nft", "preparing", null], ["spoils", "preparing", null]]);
+    assert.ok((await myPrizes(db, a.id, now)).find((p) => p.kind === "spoils")!.amount!.includes(","), "grouped by thousands");
+
+    // a re-links another wallet: the share waits for the player (its address lost its link), the NFT for Vlad's check.
+    await db.execute(sql`update users set wallet_pubkey = ${wallet()}, wallet_linked_at = ${new Date(now)} where id = ${a.id}::uuid`);
+    // b links a wallet after the Final: no longer the player's step — Vlad's manual check (late_wallet), no date.
+    await db.execute(sql`update users set wallet_pubkey = ${wallet()}, wallet_linked_at = ${new Date(now)} where id = ${b.id}::uuid`);
+    await recheckHolds(db, s, new Date(now + H));
+    const ra = await myPrizes(db, a.id, now + 2 * H);
+    assert.deepEqual(ra.map((p) => [p.kind, p.state, p.action]), [["nft", "checking", null], ["spoils", "waiting_you", "relink_dest"]]);
+    assert.equal(ra[1]!.deadline, new Date(fin.createdAt + SEASON_RULES.PRIZE.UNCLAIMED_DAYS * DAY).toISOString());
+    assert.deepEqual((await myPrizes(db, b.id, now + 2 * H)).map((p) => [p.state, p.deadline]), [["checking", null]]);
+
+    // c is paid: the wallet transaction links to the payout cluster, an iDos transfer to nothing.
+    const sig = sigOf("P", 1);
+    await db.execute(sql`update season_payouts set status = 'sent', tx_sig = case when kind = 'nft' then ${sig} else 'idos:ref-1' end where user_id = ${c.id}::uuid`);
+    const rc = await myPrizes(db, c.id, now + 2 * H, "devnet");
+    assert.deepEqual(rc.map((p) => [p.kind, p.state, p.txUrl]), [["nft", "paid", `https://solscan.io/tx/${sig}?cluster=devnet`], ["spoils", "paid", null]]);
+
+    // UNCLAIMED_DAYS after the Final the share that waited for a's address is returned; the NFT under the check is not.
+    await expirePayouts(db, s, new Date(fin.createdAt + (SEASON_RULES.PRIZE.UNCLAIMED_DAYS + 1) * DAY));
+    assert.deepEqual((await myPrizes(db, a.id, fin.createdAt + (SEASON_RULES.PRIZE.UNCLAIMED_DAYS + 1) * DAY)).map((p) => [p.kind, p.state]), [["nft", "checking"], ["spoils", "returned"]]);
+    // Nothing of anyone else, never a wallet.
+    const outsider = await user();
+    assert.deepEqual(await myPrizes(db, outsider, now), []);
+    assert.ok(!JSON.stringify(ra).includes("sol:"));
+  });
+});
+
