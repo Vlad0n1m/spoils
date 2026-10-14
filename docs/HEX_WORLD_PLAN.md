@@ -701,10 +701,19 @@ Client), `lib/game-server-url.ts`; квест `First crossing` только ри
 подсказка `noFreeExtractHint` — в экранном слое под игроком (под воротами она закрывала подсказку F). Стенд
 `/dev/hex-raid` (только dev) — настоящие HUD, ворота, стрелка вайпа, кромка, `First crossing`, `Tile | World`,
 `Crossing…` на карте тайла с навязанным состоянием комнаты: скриншоты рейда до комнаты гекса WP-7/WP-8.
+По третьему ревью (15.10): мир на раскладке, которой нет в этой сборке, — `Update required` на карте и PLAY
+вместо падения лобби в рендере (`layoutFor`), а вход шлёт `worldDigest = "unknown"`, чтобы WP-7 ответил 426 до
+блокировки лоадаута (без поля проверка пропускалась); лист тайла и карточка — по раскладке DTO; `TRANSIT` без
+кода 4106 (сокет упал) — обрыв, карточка `Crossing…` снимается; `TRANSIT` без строки `hostPath` отбрасывается;
+`MapCache.ownHash` — хэш полученной карты (вытеснение в том же тике не роняет хоп); воркер карт, не уложившийся в
+8 с (< `HOP.ARRIVE_GRACE_MS`), отключается для страницы; повторное E во время канала этих ворот ничего не шлёт
+(`gatePress`); неудачный `/api/game-server` не кэшируется (иначе сессия навсегда шла на адрес по умолчанию);
+ответ карты прежнего сервера после смены сервера отбрасывается; запланированный ивент после `endsAt` — `done`;
+в продакшн-сборке мок сам не включается (флаг `client-config` больше не обходится 404), только `?world=mock`.
 `game/terrain-tiles.ts` и `game/world-events.ts` из списка файлов не понадобились: кромка `TERRAIN.RIM` уже в базе,
 метки ивентов — в `world-events-marks.ts`.
-Тесты: `lib/lobby/world-map.test.ts` (32), `lib/lobby/hex-api.test.ts` (6), `lib/game-server-pick.test.ts` (3),
-`game/hex-client.test.ts` (36, в том числе передача `switchRoom`),
+Тесты: `lib/lobby/world-map.test.ts` (35), `lib/lobby/hex-api.test.ts` (7), `lib/game-server-pick.test.ts` (4),
+`game/hex-client.test.ts` (41, в том числе передача `switchRoom`),
 `game/map-worker.test.ts` (3: клон из воркера, оверлей, хэш), `firstRaidDue` в `lib/world/world-api.test.ts`,
 дополнены `play-state.test.ts`, `reconnect.test.ts`, `panels.test.ts`; E2E `apps/web/scripts/e2e-world-lobby.mjs`
 (`pnpm --filter web e2e:world` сам поднимает `next dev`, джоб CI `lobby-e2e`; гость, новичок и игрок после первого
