@@ -154,7 +154,7 @@ describe("sanctions: season scope, the ban cache after the commit", () => {
 
 describe("merge and the payout address (Z-6)", () => {
   test("a primary taking the secondary's address after T−14 is an address set now: Z-6 flag, held; before T−14 nothing", async () => {
-    const season = (endsAt: number): SeasonInfo => ({ id: "s1", pointsId: "s1", name: "S1", endsAt, preseason: false });
+    const season = (endsAt: number): SeasonInfo => ({ id: "s1", pointsId: "s1", name: "S1", endsAt, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null });
     for (const [label, endsAt, flagged] of [
       ["after the lock", NOW.getTime() + 5 * DAY, true],
       ["before the lock", NOW.getTime() + 40 * DAY, false],
@@ -184,7 +184,7 @@ describe("merge lock on the T−21 roster (GS §5.7, M-8)", () => {
     const leader = await makeUser(db);
     const g = await guild("TOPR", [[leader, "leader"]]);
     await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-12', 500)`);
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null };
     const lockAt = seasonLocks(season)!.rosterLockAt;
     const t = NOW.getTime();
     const late = await makeUser(db);
@@ -243,7 +243,7 @@ describe("A-7 on WP-12's history (contract: MembershipSpan)", () => {
     assert.equal(r.status, "schema_mismatch");
     assert.match(r.note!, /ended_at, end/);
     const alerts: string[] = [];
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     await runIntegrity(db, { now: NOW, season, detectors: [rosterChurnDetector], alert: async (x) => void alerts.push(x) });
     assert.equal(alerts.length, 1);
     assert.match(alerts[0]!, /roster_churn schema_mismatch/);
@@ -273,7 +273,7 @@ describe("event rules: the loader registry", () => {
     assert.equal(r.status, "loader_missing");
     assert.match(r.note!, /WP-10/);
     const alerts: string[] = [];
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     const run = await runIntegrity(db, { now: NOW, season, detectors: [coexistDetector], alert: async (x) => void alerts.push(x) });
     assert.equal(run.detectors[0]!.status, "loader_missing");
     assert.match(alerts[0] ?? "", /coexist loader_missing/);
@@ -360,7 +360,7 @@ describe("crowds in the nightly run", () => {
       await db.execute(sql`update users set wallet_pubkey = ${w} where id = ${u}`);
       await db.execute(sql`insert into wallet_roots (wallet, status, path, root) values (${w}, 'resolved', ${JSON.stringify([{ wallet: F, sig: `s${i}` }])}::jsonb, ${F})`);
     }
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
+    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     const r = await runIntegrity(db, { now: NOW, season, detectors: [], alert: async () => undefined });
     assert.deepEqual(r.errors, []);
     assert.equal(r.graph?.crowds, 1);

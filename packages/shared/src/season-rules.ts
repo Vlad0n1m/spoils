@@ -9,8 +9,9 @@
  * once on the row. Money is in token base units (bigint) and is always rounded down; what cannot be
  * paid goes to the next season pool as explicit lines.
  *
- * season.ts keeps the v0 points (WEEKLY_GUILD_CAP) until WP-11 moves the callers here; the v1
- * `extractPoints` is exported from the package root as `extractPointsV1` meanwhile.
+ * WP-11 moved the v0 copies of season.ts here (the web engine is apps/web lib/season/{award,board,
+ * week-close}.ts); `extractPoints` is exported from the package root under its own name (and the WP-2
+ * alias `extractPointsV1`).
  */
 import { XP } from "./economy.js";
 import { itemDef } from "./item-defs.js";
@@ -170,7 +171,7 @@ export type ZeroReason =
   | "not_extracted" | "foreign_resource" | "late_donation" | "uncontested" | "home_server" | "trophy_daily"
   | "boss_share" | "victim_guild" | "victim_unranked" | "victim_no_stake" | "victim_daily" | "killer_daily"
   | "pair_daily" | "verified_no_pass" | "verified_tenure" | "verified_guild_max" | "account_week_max"
-  | "pvp_victim_share" | "pvp_share" | "held";
+  | "pvp_victim_share" | "pvp_share" | "held" | "row_cap" | "sanctioned";
 
 /**
  * UI labels of the zero reasons (GS §2.12). Every number in them is read from SEASON_RULES — a
@@ -205,6 +206,8 @@ export const ZERO_REASON_LABEL: Readonly<Record<ZeroReason, string>> = {
   pvp_victim_share: `PvP over ${fmtPct(SEASON_RULES.PVP_FROM_VICTIM_MAX)} of victim guild`,
   pvp_share: `PvP over ${fmtPct(SEASON_RULES.PVP_SHARE_MAX / (1 + SEASON_RULES.PVP_SHARE_MAX))} of week`,
   held: "Under review",
+  row_cap: "Over the row limit",
+  sanctioned: "Account sanctioned",
 };
 
 /** Rule number of each zero reason (`Removed: rule P-7`). */
@@ -214,7 +217,7 @@ export const ZERO_REASON_RULE: Readonly<Record<ZeroReason, string>> = {
   home_server: "P-9", trophy_daily: "P-5", boss_share: "P-6", victim_guild: "P-7", victim_unranked: "P-7",
   victim_no_stake: "P-7", victim_daily: "P-7", killer_daily: "P-7", pair_daily: "P-7", verified_no_pass: "P-8",
   verified_tenure: "P-8", verified_guild_max: "P-8", account_week_max: "P-11", pvp_victim_share: "P-12",
-  pvp_share: "P-12", held: "§8.7",
+  pvp_share: "P-12", held: "§8.7", row_cap: "P-10", sanctioned: "§8.4",
 };
 
 export const ZERO_REASONS = Object.keys(ZERO_REASON_LABEL) as ZeroReason[];
@@ -774,6 +777,11 @@ export function compareGuilds(a: GuildStanding, b: GuildStanding): number {
   if (a.donatePoints !== b.donatePoints) return b.donatePoints - a.donatePoints;
   if (a.foundedAt !== b.foundedAt) return a.foundedAt - b.foundedAt;
   return a.guildId < b.guildId ? -1 : a.guildId > b.guildId ? 1 : 0;
+}
+
+/** GS P-15 hint next to a guild that shares its score with a neighbour: "Tied on points — ranked by guild age". */
+export function tieLabel(step: TieStep): string {
+  return `Tied on points — ranked by ${TIE_STEP_LABEL[step]}`;
 }
 
 /** The step that broke a tie on points (`Tied on points — ranked by <step>`), null when the scores differ. */

@@ -1,8 +1,10 @@
 /**
- * JSON shapes of the season API (GET /api/season, GET /api/season/me, POST /api/season/pass) and the
- * /season page. Players are named by nickname, guilds by tag; ids never leave the server. Times are wall ms.
+ * JSON shapes of the season API and the /season page. The lobby's Season tab and /season read
+ * GET /api/season and GET /api/season/me (players by nickname, guilds by tag); the v1 board reads
+ * GET /api/season/board, /board/me, /rules, /digests (GS §6.8: rows carry the guild id; `bySource` and
+ * `notCounted` are open maps — a new source or reason never breaks a client). Times are wall ms.
  */
-import type { SeasonTieStep } from "@extract/shared";
+import type { PrizeCheck, TieStep } from "@extract/shared";
 import type { IntentDto } from "../spoils-pay/ledger";
 
 export interface SeasonInfoDto {
@@ -11,7 +13,7 @@ export interface SeasonInfoDto {
   /** null = no end set (no countdown). */
   endsAt: number | null;
   open: boolean;
-  /** GS §1: the preseason runs (points reset at the hex world launch; PRESEASON_NOTE is shown). */
+  /** GS §1: the preseason runs (points reset at the hex world launch; the preseason plate is shown). */
   preseason: boolean;
 }
 
@@ -20,12 +22,15 @@ export interface SeasonGuildRowDto {
   rank: number | null;
   tag: string;
   name: string;
+  /** The season score (GS P-14: the best weeks' W). */
   points: number;
   members: number;
   /** Members holding this season's pass (eligible for prizes). */
   verified: number;
-  /** GS P-15: another guild has the same points; the step that ordered them (SEASON_TIE_LABEL). */
-  tie: SeasonTieStep | null;
+  /** GS P-15: another guild has the same score; the step that ordered them. */
+  tie: TieStep | null;
+  /** `Tied on points — ranked by …` (tieLabel), null without a tie. */
+  tieLabel: string | null;
 }
 
 export interface SeasonPoolPublicDto {
@@ -46,9 +51,9 @@ export interface SeasonPublicDto {
   /** The signed-in caller's guild (also when outside the top). */
   mine: SeasonGuildRowDto | null;
   rules: {
-    /** GS P-13: a guild's points in a week count in full up to this many (SEASON.KNEE_K) … */
+    /** GS P-13: a guild's points in a week count in full up to this many (SEASON_RULES.KNEE_K) … */
     weekKnee: number;
-    /** … and past it at this percent (SEASON.KNEE_RATE × 100). No hard weekly cap. */
+    /** … and past it at this percent (SEASON_RULES.KNEE_RATE × 100). No hard weekly cap. */
     weekKneePct: number;
     /** Minutes on the map a raid needs for extract points and the verified bonus (XP.MIN_ONMAP_MS). */
     raidMinMinutes: number;
@@ -74,7 +79,7 @@ export interface SeasonMemberDto {
   nickname: string;
   points: number;
   verified: boolean;
-  /** Still in the guild (former members keep their recorded contribution). */
+  /** Still in the guild (former members whose rows count keep their contribution). */
   member: boolean;
   you: boolean;
 }
@@ -88,21 +93,137 @@ export interface SeasonMeDto {
     tag: string;
     name: string;
     rank: number | null;
-    /** GS P-15: the step that placed the guild among equal points (SEASON_TIE_LABEL). */
-    tie: SeasonTieStep | null;
+    /** GS P-15: the step that placed the guild among equal scores. */
+    tie: TieStep | null;
+    tieLabel: string | null;
     points: number;
     /**
-     * This UTC week: raid points and the verified bonus as earned, what they count after the knee
-     * (GS P-13, `counted` < points + bonus only past `knee`), the knee itself and the next reset.
+     * This season week: raid points and the verified bonus as counted (S), what they count after the knee
+     * (W, GS P-13, `counted` < points + bonus only past `knee`), the knee itself and the week's end.
      */
     week: { points: number; bonus: number; counted: number; knee: number; resetsAt: number };
     members: SeasonMemberDto[];
   } | null;
-  /** The caller's points in their current guild this season. */
+  /** The caller's contribution to their current guild this season. */
   myPoints: number;
 }
 
 /** POST /api/season/pass → the payment intent to pay with lib/spoils-pay (pay-client.ts payIntent). */
 export interface SeasonPassBuyDto {
   intent: IntentDto;
+}
+
+// ---------------------------------------------------------------------------- v1 board (GS §6.8)
+
+export type BoardStateDto = "live" | "closing" | "review" | "provisional" | "final";
+
+export interface BoardRowDto {
+  /** Unique place (P-15). */
+  pos: number;
+  guildId: string;
+  tag: string;
+  name: string;
+  disbanded: boolean;
+  /** A staff member is in the guild (§5.8): `STAFF`, no prize place. */
+  staff: boolean;
+  /** Guild base level (WP-12), null until known. */
+  baseLevel: number | null;
+  members: number;
+  verified: number;
+  /** Home server (WP-7), null until known. */
+  homeServer: string | null;
+  /** Members holding the prize right now (Z-1…Z-5, claims.ts), null where not computed. */
+  prizeEligible: number | null;
+  /** Prize place 1…TOP_PLACES (staff, disbanded and removed guilds are skipped), null outside. */
+  prizeRank: number | null;
+  /** `1st` … `4–10`, or `No prize recipients`, `Staff guild — no prize`, `Removed: rule N`, `Disbanded`. */
+  prizeStatus: string | null;
+  /** Scope `season`: the season score (P-14); `week`: W of the week. */
+  counted: number;
+  /** Scope `season`: Σ S of the weeks; `week`: S of the week (the «raw» of weekCountedLabel). */
+  raw: number;
+  /** W of the scope's week (season scope: the current week). */
+  w: number;
+  /** S of the scope's week. */
+  s: number;
+  /** Counted points by source (open map). */
+  bySource: Record<string, number>;
+  /** Not counted: zero_reason codes, `rule:<N>` compensations, `held`, `left` (M-4), `knee`, `best_weeks` (open map). */
+  notCounted: Record<string, number>;
+  /** Places gained since yesterday's snapshot (season_board_daily), null without one. */
+  trend: number | null;
+  tie: TieStep | null;
+  tieLabel: string | null;
+}
+
+/** GET /api/season/board (public). */
+export interface BoardDto {
+  season: { id: string; name: string; startsAt: number | null; endsAt: number | null; preseason: boolean };
+  rulesVersion: string;
+  scope: "season" | "week";
+  weekNo: number;
+  weekStart: number;
+  state: BoardStateDto;
+  /** From T−21 on: `Roster locked for prizes`. */
+  rosterLocked: boolean;
+  updatedAt: number;
+  rows: BoardRowDto[];
+}
+
+/** One journal row of the caller (GS §6.3, §9.5). */
+export interface MyPointRowDto {
+  id: number;
+  source: string;
+  at: number;
+  raw: number;
+  points: number;
+  /** zero_reason code and its label (ZERO_REASON_LABEL), null when counted in full. */
+  reason: string | null;
+  reasonLabel: string | null;
+  /** A compensating row: the rule (`Removed: rule N`). */
+  rule: string | null;
+  held: boolean;
+  /** The guild the row counts for (tag), null for a personal-only row. */
+  guildTag: string | null;
+}
+
+/** GET /api/season/board/me (registered, no-store). */
+export interface BoardMeDto {
+  season: { id: string; name: string; preseason: boolean };
+  weekNo: number;
+  /** P-11: the account's counted points this week and the limit label (weeklyAccountLimitLabel). */
+  account: { weekCounted: number; weekLimit: number; label: string };
+  guild: {
+    guildId: string;
+    tag: string;
+    row: BoardRowDto | null;
+    /** P_u of the prize split in milli-points (Z-1: rows after pass_at) and the share of S_g if the season ended now. */
+    contributionMilli: number;
+    share: number;
+    shareLabel: string;
+    /** The prize checklist (prizeEligible, GS §6.3) and its labels. */
+    eligible: boolean;
+    spoils: boolean;
+    checks: PrizeCheck[];
+    checkLabels: string[];
+  } | null;
+  /** The caller's latest rows (newest first). */
+  rows: MyPointRowDto[];
+}
+
+/** GET /api/season/rules (public). */
+export interface RulesDto {
+  season: { id: string; name: string; startsAt: number | null; endsAt: number | null; rulesVersion: string; rulesSha256: string | null };
+  /** The running code's rules (SEASON_RULES_V) and the sha256 of its canonical JSON (rules-book.ts). */
+  code: { version: string; sha256: string };
+  /** The season's frozen hash equals the running code's. */
+  frozenMatches: boolean | null;
+  rules: Record<string, unknown>;
+  changelog: Array<{ at: number; version: string; effectiveWeek: number | null; param: string; was: unknown; now: unknown; reason: string }>;
+}
+
+/** GET /api/season/digests (public). */
+export interface DigestDto {
+  season: string;
+  weeks: Array<{ week: string; weekNo: number; sha256: string; rows: number; closedAt: number; totals: Record<string, unknown> }>;
 }

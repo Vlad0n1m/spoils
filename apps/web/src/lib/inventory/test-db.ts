@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
+import { resetSeasonCache } from "../season/config";
 import { Pool } from "pg";
 import * as schema from "../../db/schema";
 import { items, users, type ItemState } from "../../db/schema";
@@ -91,8 +92,12 @@ export async function resetDb(db: Db): Promise<void> {
   await db.execute(sql`truncate table
     users, items, item_events, stash_stacks, loadouts, loadout_drafts, raids, raid_exits, raid_entries, pvp_kills,
     credit_ledger, dog_tag_payouts, economy_params, economy_daily, listings, trades, money_ledger,
-    match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples
+    match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples,
+    seasons, season_rules_changelog, season_week_digests, season_user_weeks, season_claims, season_rosters, season_results,
+    season_board_daily, season_point_marks
     restart identity cascade`);
+  // WP-11: the seasons a test wrote are gone — drop the process cache of lib/season/config.ts too.
+  resetSeasonCache();
 }
 
 export async function makeUser(db: Db, nick = `u${randomUUID().slice(0, 8)}`): Promise<string> {

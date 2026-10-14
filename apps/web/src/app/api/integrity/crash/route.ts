@@ -1,7 +1,7 @@
 import { db } from "@/db/client";
 import { coreEnv } from "@/lib/env";
 import { handleCrashReport } from "@/lib/integrity/crash";
-import { currentSeason } from "@/lib/season/config";
+import { seasonNow } from "@/lib/season/config";
 
 export const dynamic = "force-dynamic";
 
@@ -11,5 +11,5 @@ export const dynamic = "force-dynamic";
  * `crash_after_msg` flag (lib/integrity/crash.ts); nothing else happens.
  */
 export async function POST(req: Request) {
-  return handleCrashReport(req, db, coreEnv().GAME_SERVER_HMAC_SECRET, currentSeason().pointsId);
+  return handleCrashReport(req, db, coreEnv().GAME_SERVER_HMAC_SECRET, (await seasonNow(db)).pointsId);
 }

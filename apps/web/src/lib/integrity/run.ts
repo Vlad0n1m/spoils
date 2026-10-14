@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "../inventory/db";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 import { sendAlert } from "./alert";
 import { crowdDrafts } from "./crowds";
 import { DETECTOR_LIST } from "./detectors";
@@ -73,7 +73,7 @@ export async function runIntegrity(db: Db, deps: IntegrityRunDeps = {}): Promise
   const t0 = clock();
   const deadline = t0 + (deps.budgetMs ?? RUN_BUDGET_MS);
   const now = deps.now ?? new Date();
-  const season = deps.season ?? currentSeason();
+  const season = deps.season ?? (await seasonNow(db));
   const seasonId = season.pointsId;
   const locks = seasonLocks(season);
   const errors: string[] = [];

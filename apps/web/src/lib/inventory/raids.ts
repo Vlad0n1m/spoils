@@ -52,7 +52,7 @@ import { enqueueMatchSettled, enqueueRareExtracts } from "../chain/queue";
 import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
 import { enqueueSpoilsGrants } from "../idos/spoils-grants";
-import { awardSeasonPointsForExit } from "../season/points";
+import { awardSessionPoints } from "../season/award";
 
 /**
  * The game server keeps retrying an exit report this long (apps/game-server net/web-api.ts
@@ -488,15 +488,15 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       await tx.execute(
         sql`update users set xp = ${total}, level = ${level}, matches_played = matches_played + 1 where id = ${user!.id}`,
       );
-      // Season points (lib/season/points.ts): extract + raid-found loot value, bosses, ranked kills of
-      // other guilds' players, the verified daily bonus — to the session's guild (the entry's snapshot,
-      // while the player is still in it); the board counts each week through the knee (GS P-13). Live raids.
+      // Season points v1 (lib/season/award.ts, GS §2): extract + raid-found loot value, bosses, kills, the
+      // verified daily bonus — every row journaled (also with 0 and its zero_reason) for the session's guild
+      // (the entry's snapshot, while the player is still in it). Live raids.
       if (live) {
         if (scored.length > 0) {
           const ids = sql.join(scored.map((id) => sql`${id}::uuid`), sql`, `);
           await tx.execute(sql`update items set scored_at = ${now} where id in (${ids}) and scored_at is null`);
         }
-        await awardSeasonPointsForExit(tx, {
+        await awardSessionPoints(tx, {
           userId: user!.id,
           entryId,
           matchId: report.matchId,
@@ -507,6 +507,8 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           lootCr: foundHaulCr + Math.floor(foundGearRv),
           bossKills,
           rankedKills: pvp.rankedKills,
+          freeKit: Boolean(entry.free_kit), // WP-11: P-3 low_stake (×0.5 on the free kit)
+          level: levelBefore, // WP-11: P-1 `level` (members below SEASON_RULES.MIN_LEVEL score personally)
           now,
         });
       }

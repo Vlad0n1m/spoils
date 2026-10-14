@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { SEASON } from "@extract/shared";
+import { SEASON_RULES } from "@extract/shared";
 import { countdownParts, spoilsText } from "@/lib/season/format";
 import type { SeasonPublicDto } from "@/lib/season/types";
 import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
@@ -14,11 +14,11 @@ import { SeasonWhatIf } from "./season-what-if";
  * The guild season woven into the landing page (/): the live strip at the bottom of the hero and the
  * Season 1 teaser right under it, both linking to /season. They read the public GET /api/season (one
  * shared poll per page, every 30 s) and tick the countdown every second; until the first answer they
- * show the season without live numbers. The season length is SEASON.S1_LENGTH_DAYS (plan §0.4: no
+ * show the season without live numbers. The season length is SEASON_RULES.LENGTH_DAYS (plan §0.4: no
  * number literals in UI strings); the teaser shows the GS §1 preseason note while the season DTO has it.
  */
 
-const DAYS = SEASON.S1_LENGTH_DAYS;
+const DAYS = SEASON_RULES.LENGTH_DAYS;
 
 let shared: { data: SeasonPublicDto | null; subs: Set<(d: SeasonPublicDto) => void>; timer: number | null } = { data: null, subs: new Set(), timer: null };
 

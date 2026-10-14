@@ -7,6 +7,7 @@ import { closedStates } from "./invariants/closed-states";
 import { linksCheck } from "./invariants/links";
 import { mintConservation } from "./invariants/mint-conservation";
 import { staffCheck } from "./invariants/staff";
+import { SEASON_CHECKS } from "./invariants/season";
 
 /**
  * B6 nightly invariant check (docs/ALPHA_PLAN.md): items, CR and market money must agree with
@@ -251,6 +252,7 @@ export const CHECKS: readonly CheckDef[] = [
   // --- WP-13 --- integrity (lib/admin/invariants/*.ts)
   linksCheck,
   staffCheck,
+  ...SEASON_CHECKS, // WP-11 (GS §8.10)
 ];
 
 export interface InvariantRun {

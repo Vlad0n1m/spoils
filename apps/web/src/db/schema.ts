@@ -2034,22 +2034,42 @@ export const seasonPasses = pgTable(
   }),
 );
 
-/** Season points ledger (lib/season/points.ts): one row per earning; guild = the raid session's guild (GS P-1). */
+/**
+ * Season points ledger (lib/season/award.ts): one row per earning, also when it counts 0 (`zero_reason`, GS §2.12);
+ * guild = the raid session's guild (GS P-1), null for a personal-only row. Append-only (GS §8.7, a trigger of
+ * migration 037): a void is a compensating row (`voids_id`, `rule`, points ≤ 0).
+ */
 export const seasonPoints = pgTable(
   "season_points",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
     seasonId: text("season_id").notNull(),
-    guildId: uuid("guild_id").notNull(),
+    // --- WP-11 --- (migration 037): null = a personal-only row (no_guild, guild_changed, level, staff).
+    guildId: uuid("guild_id"),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    source: text("source").$type<"extract" | "boss" | "pvp" | "verified_daily">().notNull(),
+    source: text("source").$type<"extract" | "donate" | "trophy" | "boss" | "pvp" | "verified_daily">().notNull(),
     refId: text("ref_id").notNull(),
     rawPoints: integer("raw_points").notNull(),
     points: integer("points").notNull(),
     week: date("week").notNull(),
     at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-11 --- (migration 037)
+    /** Tile tier of the row (P-3 depth, P-6 boss, P-7 kill); null for verified_daily. */
+    tier: smallint("tier"),
+    /** Leg of the session (HW §7.5; 1 on the Steppe). */
+    legNo: smallint("leg_no"),
+    /** Why points < raw_points or why the guild does not get it (GS §2.12); null = counted in full. */
+    zeroReason: text("zero_reason"),
+    /** A compensating row: the row it voids (points ≤ 0). */
+    voidsId: bigint("voids_id", { mode: "number" }),
+    /** Rule of a compensating row (P-11, P-12, A-2, …). */
+    rule: text("rule"),
+    /** The account that earned the row when a merge re-pointed user_id (GS §5.7). */
+    origUserId: uuid("orig_user_id"),
+    /** pvp: the victim's session guild (P-7 pair limit, P-12). */
+    victimGuildId: uuid("victim_guild_id"),
   },
   (t) => ({
     ref: uniqueIndex("season_points_ref_idx").on(t.source, t.refId),
@@ -2057,12 +2077,21 @@ export const seasonPoints = pgTable(
     guild: index("season_points_guild_idx").on(t.seasonId, t.guildId),
     // --- WP-1 --- (migration 032): GS P-8's verified bonuses of one guild in a UTC day, without reading the guild's whole season.
     verifiedDay: index("season_points_verified_day_idx").on(t.seasonId, t.guildId, t.at).where(sql`source = 'verified_daily'`),
-    source: check("season_points_source", sql`${t.source} in ('extract', 'boss', 'pvp', 'verified_daily')`),
-    amounts: check("season_points_amounts", sql`${t.points} >= 0 and ${t.rawPoints} >= ${t.points}`),
+    // --- WP-11 --- (migration 037)
+    week: index("season_points_week_idx").on(t.seasonId, t.week),
+    voids: index("season_points_voids_idx").on(t.voidsId).where(sql`voids_id is not null`),
+    userWeek: index("season_points_user_week_idx").on(t.seasonId, t.userId, t.week),
+    source: check("season_points_source", sql`${t.source} in ('extract', 'donate', 'trophy', 'boss', 'pvp', 'verified_daily')`),
+    amounts: check("season_points_amounts", sql`${t.rawPoints} >= ${t.points}`),
+    sign: check("season_points_sign", sql`(${t.voidsId} is null and ${t.points} >= 0) or (${t.voidsId} is not null and ${t.points} <= 0)`),
   }),
 );
 
-/** Per guild and UTC week: raid points + the verified daily bonus, as earned (the board counts each week through the GS P-13 knee). */
+/**
+ * Per guild and season week (`week` = the week's first day): the cache of the guild week (lib/season/week-close.ts,
+ * GS P-13) — points (raid sources) + bonus (verified) = S of the week's score holders, raw, w = the knee of S,
+ * closed, reached_at, digest. The board reads the journal; the cache is written at the week close.
+ */
 export const seasonGuildWeeks = pgTable(
   "season_guild_weeks",
   {
@@ -2072,6 +2101,12 @@ export const seasonGuildWeeks = pgTable(
     points: integer("points").notNull().default(0),
     bonus: integer("bonus").notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-11 --- (migration 037)
+    raw: integer("raw").notNull().default(0),
+    w: integer("w").notNull().default(0),
+    closed: boolean("closed").notNull().default(false),
+    reachedAt: timestamp("reached_at", { withTimezone: true }),
+    digest: text("digest"),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.seasonId, t.guildId, t.week] }),
@@ -2313,5 +2348,170 @@ export const spoilsFaucet = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.userId, t.seasonId] }),
     nonneg: check("spoils_faucet_nonneg", sql`${t.receivedBase} >= 0 and ${t.idosSpentBase} >= 0 and ${t.poolSkippedBase} >= 0`),
+  }),
+);
+
+// --- WP-11 --- (migration 037; docs/GUILD_SEASON_RULES.md §1–§3, §6, §8.7)
+
+/** Seasons (GS §1): one row per season, written once and shown publicly; points belong to the season holding their time. */
+export const seasons = pgTable(
+  "seasons",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    rulesVersion: text("rules_version").notNull(),
+    rulesSha256: text("rules_sha256"),
+    rosterLockAt: timestamp("roster_lock_at", { withTimezone: true }),
+    status: text("status").$type<"preseason" | "live" | "final">().notNull().default("live"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    starts: index("seasons_starts_idx").on(t.startsAt),
+    status: check("seasons_status", sql`${t.status} in ('preseason', 'live', 'final')`),
+    dates: check("seasons_dates", sql`${t.endsAt} is null or ${t.endsAt} > ${t.startsAt}`),
+  }),
+);
+
+/** Public changelog of everything that touches the competition (GS §8.7): time, was → now, reason. */
+export const seasonRulesChangelog = pgTable(
+  "season_rules_changelog",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    seasonId: text("season_id").notNull(),
+    version: text("version").notNull(),
+    effectiveWeek: integer("effective_week"),
+    param: text("param").notNull(),
+    oldValue: jsonb("old_value"),
+    newValue: jsonb("new_value"),
+    reason: text("reason").notNull(),
+    by: uuid("by"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    season: index("season_rules_changelog_season_idx").on(t.seasonId, t.at),
+  }),
+);
+
+/** A closed week's public digest (GS §8.7): sha256 of its ordered rows and the totals per guild. */
+export const seasonWeekDigests = pgTable(
+  "season_week_digests",
+  {
+    seasonId: text("season_id").notNull(),
+    week: date("week").notNull(),
+    weekNo: integer("week_no").notNull(),
+    sha256: text("sha256").notNull(),
+    rowCount: integer("row_count").notNull(),
+    totals: jsonb("totals").$type<Record<string, unknown>>().notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.week] }),
+  }),
+);
+
+/** GS P-11: counted and raw points of one account in one season week (Σ its rows = counted). */
+export const seasonUserWeeks = pgTable(
+  "season_user_weeks",
+  {
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    week: date("week").notNull(),
+    counted: integer("counted").notNull().default(0),
+    raw: integer("raw").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.userId, t.week] }),
+  }),
+);
+
+/** GS M-8: one prize claim per account and season — the guild of its T−21 roster row. */
+export const seasonClaims = pgTable(
+  "season_claims",
+  {
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.userId] }),
+    guild: index("season_claims_guild_idx").on(t.seasonId, t.guildId),
+  }),
+);
+
+/** GS M-8: the T−21 roster (cron season-roster-lock, written once): the score holders at the lock. */
+export const seasonRosters = pgTable(
+  "season_rosters",
+  {
+    seasonId: text("season_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    kind: text("kind").$type<"member" | "kicked">().notNull().default("member"),
+    joinedAt: timestamp("joined_at", { withTimezone: true }),
+    lockedAt: timestamp("locked_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.userId] }),
+    guild: index("season_rosters_guild_idx").on(t.seasonId, t.guildId),
+    kind: check("season_rosters_kind", sql`${t.kind} in ('member', 'kicked')`),
+  }),
+);
+
+/** The season's standings at the review (WP-16): `removed` + rule drops a guild from the prizes (GS §7.2). */
+export const seasonResults = pgTable(
+  "season_results",
+  {
+    seasonId: text("season_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    pos: integer("pos").notNull(),
+    prizeRank: integer("prize_rank"),
+    score: integer("score").notNull(),
+    status: text("status").$type<"draft" | "provisional" | "final" | "removed">().notNull().default("draft"),
+    rule: text("rule"),
+    note: text("note"),
+    data: jsonb("data").$type<Record<string, unknown>>(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.guildId] }),
+    status: check("season_results_status", sql`${t.status} in ('draft', 'provisional', 'final', 'removed')`),
+  }),
+);
+
+/** The board's daily snapshot (GS §6.6 «Daily standings», the trend arrow of §6.1). */
+export const seasonBoardDaily = pgTable(
+  "season_board_daily",
+  {
+    seasonId: text("season_id").notNull(),
+    day: date("day").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    pos: integer("pos").notNull(),
+    score: integer("score").notNull(),
+    weekCounted: integer("week_counted").notNull().default(0),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.day, t.guildId] }),
+  }),
+);
+
+/** Hold / release of point rows (GS §8.7): the latest mark of a row wins. */
+export const seasonPointMarks = pgTable(
+  "season_point_marks",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    pointId: bigint("point_id", { mode: "number" }).notNull(),
+    kind: text("kind").$type<"hold" | "release">().notNull(),
+    rule: text("rule"),
+    flagId: bigint("flag_id", { mode: "number" }),
+    by: uuid("by"),
+    note: text("note"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    point: index("season_point_marks_point_idx").on(t.pointId, t.at),
+    kind: check("season_point_marks_kind", sql`${t.kind} in ('hold', 'release')`),
   }),
 );
