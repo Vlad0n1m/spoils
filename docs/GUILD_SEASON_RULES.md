@@ -851,6 +851,10 @@ Oct 23, 00:00 UTC`, журнал склада и апгрейдов, слоты 
   week …` на `This week`, `PvP of last week is provisional until the week is closed` на `Last week` (между концом недели и
   её закрытием кроном). Снимок дня (`season_board_daily`, крон `season-week-close`) заодно ставит отметки `guild_top10_marks` первым
   `TOP_PLACES` местам (M-6) — в сезоне с концом и до конца, как 5-минутный `topPlacesSweep` WP-12, который остаётся.
+  Колонка `Prize` на `This week` / `Last week` — место **сезона** (призы решает только доска сезона, §7.2): лидер недели
+  не `1st`, если он не первый в сезоне, `Prize-eligible` и Z-7 считаются по местам сезона; медали кружков места — только
+  на вкладке `Season`. Доска и вкладка `Season` гильдии просят `board/me?journal=0` (только блок гильдии и пропуск, без
+  журнала игрока: `journal: false`), полный ответ — у `Contribution`. `Daily standings` — первые `SEASON_RULES.BOARD.TOP` снимка.
 - **Личные доски (§6.2)** — `Season`: сумма строк журнала игрока за сезон (компенсации входят, `hold` — нет),
   `All / My guild`, без персонала (и связанных с ним) и гостей (`GET /api/season/players`, `lib/season/players.ts`; тег
   игрока — цветом и рамкой гильдии);

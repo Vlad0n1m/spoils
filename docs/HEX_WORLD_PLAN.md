@@ -1850,7 +1850,9 @@ WP-12, WP-14-web, WP-7, WP-6, WP-9 и перенумерации решений 
   строкой), публичный топ-5 вклада. Своя строка — внизу, если гильдия ниже топа, на каждой подвкладке (`board/me`; недели
   — `?weeks=1`, п. 315). В первой неделе сезона `Last week` пуста и своей строки там нет (`weekNo: 0`, п. 332); строка
   шапки про PvP называет неделю вкладки (`this week` / `last week`, `weekHeaderBits`, п. 333). Снимок дня ставит
-  `guild_top10_marks` первым `TOP_PLACES` (M-6, `markTop10`, п. 314).
+  `guild_top10_marks` первым `TOP_PLACES` (M-6, `markTop10`, п. 314). После ревью: `Prize` на вкладках недель — место
+  сезона (`boardDto` берёт места из доски сезона, `seasonBoard`; раньше лидер недели показывался `1st`), доска и вкладка
+  `Season` опрашивают `board/me?journal=0` (без журнала игрока), `Daily standings` — первые `SEASON_RULES.BOARD.TOP` снимка.
 - **Guild · Contribution** (`components/menu/panels/guild-contribution-tab.tsx`, регистрация — одна ветка в
   `guild-panel.tsx`, вкладка `contribution` в `panels.ts`): блок `You` — `weeklyAccountLimitLabel`, `prizeShareLabel`,
   чек-лист `prizeCheckLabel` и одна строка о недостающем (кошелёк — только доля SPOILS), неделя по источникам (сырые и
