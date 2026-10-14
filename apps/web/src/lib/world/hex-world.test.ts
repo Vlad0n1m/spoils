@@ -45,7 +45,7 @@ import {
   type ShardOpenRequest,
 } from "@extract/shared";
 import { raidEntries, users } from "../../db/schema";
-import { voidStale, voidStaleForUser } from "../inventory/raids";
+import { voidOrphans, voidStale, voidStaleForUser } from "../inventory/raids";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { enterRaid, openShard, openTileRoom } from "../inventory/world";
 import { hexJoin, pickLobbyTile } from "../lobby/join";
@@ -1297,5 +1297,54 @@ describe("stale shell and the only server (HW §12.2, GS §5.6)", () => {
     await db.execute(sql`update world_servers set status = 'open' where id = 'eu2'`);
     await reset();
     assert.deepEqual(await setHomeServer(db, lead.userId, W, NOW, endsFar), { ok: false, code: "server_young" }, "two open servers: the rules apply");
+  });
+});
+
+describe("host crash in one flow (HW §5.5)", () => {
+  test("void-orphans voids only the restarted host's tile rooms → the assignment counts the row → an empty reopen → the player hears the restart and PLAY lands there", async () => {
+    await boot();
+    await voidOrphans(db, { serverId: HOST, instanceId: "inst-1", bootedAt: NOW - 10 * MIN }, new Date(NOW - 10 * MIN));
+    const a = (await openRoom(T1A)).req;
+    const b = (await openRoom(T1B)).req;
+    const other = (await openRoom(T2, NOW, { serverId: "eu1-h2" })).req;
+    await beat(a.matchId, T1A, a.cycleId);
+    await beat(b.matchId, T1B, b.cycleId);
+    const u = await user();
+    const j = await hexJoin(db, u, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(j.ok, JSON.stringify(!j.ok && j.body));
+    const key = j.body.hex!.tileKey;
+    const room = key === T1A ? a : b;
+    const ent = await enterRaid(db, { matchId: room.matchId, entryId: j.body.ticket.entryId!, userId: u.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    assert.equal(ent.status, "accepted", JSON.stringify(ent));
+    // eu1-h1 dies (kill -9) and boots again as inst-2: its rooms are voided, eu1-h2's room runs on.
+    const crashAt = NOW + 1000;
+    const v = await voidOrphans(db, { serverId: HOST, instanceId: "inst-2", bootedAt: crashAt }, new Date(crashAt));
+    assert.deepEqual(new Set(v.voided), new Set([a.matchId, b.matchId]));
+    const st = await db.execute<{ match_id: string; status: string }>(sql`select match_id, status from raids where kind = 'tile'`);
+    assert.equal(st.rows.find((r) => r.match_id === other.matchId)!.status, "running", "another host's room is not touched");
+    const e = await db.execute<{ status: string }>(sql`select status from raid_entries where user_id = ${u.userId}`);
+    assert.deepEqual(e.rows.map((r) => r.status), ["voided"]);
+    // The player hears it: the lobby and a rejoin attempt.
+    assert.equal((await meWorld(db, u.userId, crashAt)).restarted?.tileKey, key);
+    const rj = await hexJoin(db, u, { protocolV: PROTOCOL_V, rejoinOnly: true }, crashAt);
+    assert.ok(!rj.ok && rj.body.error === "not_on_map" && rj.body.message === SERVER_RESTARTED_LABEL);
+    // The new process polls: the running cycle already had a room (rows 1) and is still open → it reopens empty.
+    const asg = await boot(crashAt + 1000);
+    const c0 = asg.tiles.find((t) => t.key === key)!.cycles[0]!;
+    assert.deepEqual([c0.cycle, c0.open, c0.rows], [room.cycleId, true, 1]);
+    const re = openReq(key, NOW, { reopen: c0.rows });
+    re.instanceId = "inst-2";
+    const opened = await openTileRoom(db, re, new Date(crashAt + 2000));
+    assert.ok(opened.ok && opened.body.status === "opened" && opened.body.mintMult === 0 && opened.body.legendaryToken === null);
+    await recordHeartbeat(db, {
+      serverId: HOST, instanceId: "inst-2", worldId: W, at: crashAt + 3000,
+      rooms: [{ matchId: re.matchId, tileKey: key, tileCycle: re.cycleId, seatHolders: 0, humans: 0, bodies: 0, runtimesLeft: 400, stepP99: 3, bySide: {}, active: 0, asleep: false, evacLeft: 0 }],
+    }, crashAt + 3000);
+    const plate = (await worldHex(db, W, crashAt + 3000))!.tiles.find((t) => t.k === key)!;
+    assert.equal(hexTilePlate(plate), "Restarted · looted");
+    // The next PLAY (any T1, Auto) lands in the empty reopen — the only running T1 room left.
+    const again = await hexJoin(db, u, { server: W, protocolV: PROTOCOL_V }, crashAt + 3000);
+    assert.ok(again.ok && !again.body.rejoin, JSON.stringify(!again.ok && again.body));
+    assert.equal(again.body.matchId, re.matchId);
   });
 });
