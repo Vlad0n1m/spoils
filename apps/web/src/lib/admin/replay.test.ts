@@ -2,7 +2,7 @@
  * Admin replays against the isolated `extract_test` database (see lib/inventory/test-db.ts): the
  * ingest route's guard (size → HMAC → strict schema → data checks), idempotent storage by
  * (matchId, seq) with the replays index row, the admin reads (list with cursor, chunk index, chunk
- * pages that decode back) and the 14-day retention.
+ * pages that decode back) and the retention (pins and chunks on disk: lib/integrity/replays.test.ts).
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/admin/replay.test.ts
  */
 process.env.DATABASE_URL ??= "postgresql://localhost:5432/extract_test";
@@ -329,9 +329,9 @@ describe("replay reads and retention", () => {
     assert.deepEqual((await readReplayChunks(db, id, 50, 60))!.chunks, []);
   });
 
-  test("retention deletes replays (and their chunks) whose cycle started more than RETENTION_DAYS (90) ago", async () => {
+  test("retention deletes replays (and their chunks) whose cycle started more than RETENTION_DAYS (60) ago", async () => {
     const days = REPLAY.RETENTION_DAYS;
-    assert.equal(days, 90, "alpha keeps replays 90 days (Vlad 11.10)");
+    assert.equal(days, 60, "unpinned replays live 60 days (HW §13, plan §5 p. 48)");
     const now = new Date(T0);
     const old = randomUUID();
     const edge = randomUUID();

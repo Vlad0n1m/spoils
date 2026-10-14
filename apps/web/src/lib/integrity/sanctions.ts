@@ -1,0 +1,284 @@
+import { sql } from "drizzle-orm";
+import {
+  SANCTION_KINDS,
+  SANCTION_SCOPE,
+  SEASON_RULES,
+  SEASON_SANCTIONS,
+  SESSION_BLOCKING_SANCTIONS,
+  appealMaxChars,
+  type AppealStatus,
+  type SanctionKind,
+  type SanctionScope,
+} from "@extract/shared";
+import type { Db, Tx } from "../inventory/db";
+import { writeAudit, type AuditActor } from "./audit";
+import { noteBan, noteUnban } from "./session-gate";
+
+/**
+ * Sanctions and appeals (GS §8.4; one table for the chat and the season, WP-14's chat reads it too).
+ *  - Season sanctions (`no_points`, `no_prize`, `ban`) only after the replay was watched and with a flag
+ *    (the admin confirms both; the flag id is stored). A bot: `no_points` + `no_prize`, `ban` on a repeat.
+ *  - A live `ban` closes the account's sessions in caller() within INTEGRITY.SESSION_CACHE_MS (at once in
+ *    this process).
+ *  - Every issue / revoke / appeal decision is an admin_audit row. Only INTEGRITY_WRITERS reach the
+ *    writes (the routes check); an automatic sanction (`source = auto`, WP-14's chat) passes no admin.
+ *  - One appeal per sanction, within SEASON_RULES.APPEAL_MS of it, by its owner; granted = revoked.
+ */
+
+export interface SanctionDto {
+  id: number;
+  userId: string;
+  kind: SanctionKind;
+  scope: SanctionScope;
+  seasonId: string | null;
+  reason: string;
+  until: string | null;
+  source: "auto" | "admin";
+  flagId: number | null;
+  at: string;
+  revokedAt: string | null;
+  revokeNote: string | null;
+  appeal: AppealDto | null;
+  /** In force now: not revoked and not expired. */
+  live: boolean;
+}
+
+export interface AppealDto {
+  id: number;
+  sanctionId: number;
+  userId: string;
+  text: string;
+  status: AppealStatus;
+  at: string;
+  decidedAt: string | null;
+  decision: string | null;
+}
+
+type SanctionRow = {
+  id: string;
+  user_id: string;
+  kind: SanctionKind;
+  scope: SanctionScope;
+  season_id: string | null;
+  reason: string;
+  until: Date | string | null;
+  source: "auto" | "admin";
+  flag_id: string | null;
+  at: Date | string;
+  revoked_at: Date | string | null;
+  revoke_note: string | null;
+  appeal_id: string | null;
+  a_text: string | null;
+  a_status: AppealStatus | null;
+  a_at: Date | string | null;
+  a_decided_at: Date | string | null;
+  a_decision: string | null;
+};
+
+const iso = (d: Date | string) => new Date(d).toISOString();
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function toDto(r: SanctionRow, now: number): SanctionDto {
+  const until = r.until ? new Date(r.until).getTime() : null;
+  return {
+    id: Number(r.id),
+    userId: r.user_id,
+    kind: r.kind,
+    scope: r.scope,
+    seasonId: r.season_id,
+    reason: r.reason,
+    until: r.until ? iso(r.until) : null,
+    source: r.source,
+    flagId: r.flag_id === null ? null : Number(r.flag_id),
+    at: iso(r.at),
+    revokedAt: r.revoked_at ? iso(r.revoked_at) : null,
+    revokeNote: r.revoke_note,
+    appeal:
+      r.appeal_id && r.a_status
+        ? {
+            id: Number(r.appeal_id),
+            sanctionId: Number(r.id),
+            userId: r.user_id,
+            text: r.a_text ?? "",
+            status: r.a_status,
+            at: iso(r.a_at!),
+            decidedAt: r.a_decided_at ? iso(r.a_decided_at) : null,
+            decision: r.a_decision,
+          }
+        : null,
+    live: r.revoked_at === null && (until === null || until > now),
+  };
+}
+
+const SELECT = sql`
+  select s.id::text as id, s.user_id::text as user_id, s.kind, s.scope, s.season_id, s.reason, s.until, s.source,
+    s.flag_id::text as flag_id, s.at, s.revoked_at, s.revoke_note, a.id::text as appeal_id, a.text as a_text,
+    a.status as a_status, a.at as a_at, a.decided_at as a_decided_at, a.decision as a_decision
+  from user_sanctions s left join sanction_appeals a on a.sanction_id = s.id`;
+
+/** The account's sanctions, newest first (live ones only with `live`). */
+export async function sanctionsOf(db: Db | Tx, userId: string, opts: { live?: boolean; now?: Date } = {}): Promise<SanctionDto[]> {
+  if (!UUID_RE.test(userId)) return [];
+  const now = opts.now ?? new Date();
+  const live = opts.live ? sql`and s.revoked_at is null and (s.until is null or s.until > ${now})` : sql``;
+  const r = await db.execute<SanctionRow>(sql`${SELECT} where s.user_id = ${userId}::uuid ${live} order by s.at desc, s.id desc limit 200`);
+  return r.rows.map((x) => toDto(x, now.getTime()));
+}
+
+/** Sanctions for the admin list: live (default), all, or with an open appeal. */
+export async function listSanctions(db: Db | Tx, opts: { filter?: "live" | "all" | "appeals"; limit?: number; now?: Date } = {}): Promise<SanctionDto[]> {
+  const now = opts.now ?? new Date();
+  const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 100)));
+  const where =
+    opts.filter === "all"
+      ? sql`true`
+      : opts.filter === "appeals"
+        ? sql`a.status = 'open'`
+        : sql`s.revoked_at is null and (s.until is null or s.until > ${now})`;
+  const r = await db.execute<SanctionRow>(sql`${SELECT} where ${where} order by s.at desc, s.id desc limit ${limit}`);
+  return r.rows.map((x) => toDto(x, now.getTime()));
+}
+
+/** Kinds of the account's sanctions in force now (Z-5, chat, caller). */
+export async function liveSanctionKinds(db: Db | Tx, userId: string, now: Date = new Date()): Promise<SanctionKind[]> {
+  if (!UUID_RE.test(userId)) return [];
+  const r = await db.execute<{ kind: SanctionKind }>(sql`
+    select distinct kind from user_sanctions
+    where user_id = ${userId}::uuid and revoked_at is null and (until is null or until > ${now})`);
+  return r.rows.map((x) => x.kind).sort();
+}
+
+export interface IssueInput {
+  userId: string;
+  kind: SanctionKind;
+  reason: string;
+  until?: Date | null;
+  seasonId?: string | null;
+  flagId?: number | null;
+  /** The admin watched the replay (required with a season sanction). */
+  replayWatched?: boolean;
+  source?: "auto" | "admin";
+}
+
+export type IssueError = "bad_kind" | "bad_reason" | "bad_until" | "unknown_user" | "needs_flag" | "needs_replay" | "unknown_flag";
+export type IssueResult = { ok: true; sanction: SanctionDto } | { ok: false; error: IssueError };
+
+const REASON_MAX = 500;
+
+export async function issueSanction(db: Db, actor: AuditActor, input: IssueInput, now: Date = new Date()): Promise<IssueResult> {
+  if (!SANCTION_KINDS.includes(input.kind)) return { ok: false, error: "bad_kind" };
+  const reason = input.reason.trim();
+  if (!reason || reason.length > REASON_MAX) return { ok: false, error: "bad_reason" };
+  if (input.until && !(input.until.getTime() > now.getTime())) return { ok: false, error: "bad_until" };
+  if (!UUID_RE.test(input.userId)) return { ok: false, error: "unknown_user" };
+  const seasonal = SEASON_SANCTIONS.includes(input.kind);
+  const source = input.source ?? "admin";
+  if (seasonal && source === "admin") {
+    if (!input.flagId) return { ok: false, error: "needs_flag" };
+    if (!input.replayWatched) return { ok: false, error: "needs_replay" };
+  }
+  return db.transaction(async (tx) => {
+    const u = await tx.execute(sql`select 1 from users where id = ${input.userId}::uuid`);
+    if (u.rows.length === 0) return { ok: false as const, error: "unknown_user" as const };
+    if (input.flagId) {
+      const f = await tx.execute(sql`select 1 from integrity_flags where id = ${input.flagId}`);
+      if (f.rows.length === 0) return { ok: false as const, error: "unknown_flag" as const };
+    }
+    const ins = await tx.execute<{ id: string }>(sql`
+      insert into user_sanctions (user_id, kind, scope, season_id, reason, until, source, by, flag_id, at)
+      values (${input.userId}::uuid, ${input.kind}, ${SANCTION_SCOPE[input.kind]}, ${input.seasonId ?? null}, ${reason},
+        ${input.until ?? null}, ${source}, ${actor.id}, ${input.flagId ?? null}, ${now})
+      returning id::text as id`);
+    const id = Number(ins.rows[0]!.id);
+    await writeAudit(tx, actor, {
+      action: "sanction_issue",
+      target: `user:${input.userId}`,
+      newValue: { id, kind: input.kind, until: input.until?.toISOString() ?? null, seasonId: input.seasonId ?? null, flagId: input.flagId ?? null },
+      note: reason,
+    }, now);
+    if (SESSION_BLOCKING_SANCTIONS.includes(input.kind)) noteBan(input.userId, input.until?.getTime() ?? null);
+    const r = await tx.execute<SanctionRow>(sql`${SELECT} where s.id = ${id}`);
+    return { ok: true as const, sanction: toDto(r.rows[0]!, now.getTime()) };
+  });
+}
+
+export type RevokeResult = { ok: true; sanction: SanctionDto } | { ok: false; error: "not_found" | "already_revoked" };
+
+export async function revokeSanction(db: Db, actor: AuditActor, id: number, note: string | null, now: Date = new Date()): Promise<RevokeResult> {
+  return db.transaction((tx) => revokeTx(tx, actor, id, note, now));
+}
+
+async function revokeTx(tx: Tx, actor: AuditActor, id: number, note: string | null, now: Date): Promise<RevokeResult> {
+  const r = await tx.execute<{ user_id: string; kind: SanctionKind; revoked_at: Date | null }>(sql`
+    select user_id::text as user_id, kind, revoked_at from user_sanctions where id = ${id} for update`);
+  const s = r.rows[0];
+  if (!s) return { ok: false, error: "not_found" };
+  if (s.revoked_at) return { ok: false, error: "already_revoked" };
+  await tx.execute(sql`
+    update user_sanctions set revoked_at = ${now}, revoked_by = ${actor.id}, revoke_note = ${note} where id = ${id}`);
+  await writeAudit(tx, actor, { action: "sanction_revoke", target: `user:${s.user_id}`, oldValue: { id, kind: s.kind }, note }, now);
+  if (SESSION_BLOCKING_SANCTIONS.includes(s.kind)) {
+    const still = await tx.execute(sql`
+      select 1 from user_sanctions where user_id = ${s.user_id}::uuid and id <> ${id} and kind = ${s.kind}
+        and revoked_at is null and (until is null or until > ${now}) limit 1`);
+    if (still.rows.length === 0) noteUnban(s.user_id);
+  }
+  const out = await tx.execute<SanctionRow>(sql`${SELECT} where s.id = ${id}`);
+  return { ok: true, sanction: toDto(out.rows[0]!, now.getTime()) };
+}
+
+export type AppealError = "not_found" | "not_yours" | "revoked" | "already_appealed" | "too_late" | "bad_text";
+export type AppealResult = { ok: true; appeal: AppealDto } | { ok: false; error: AppealError };
+
+/** The owner appeals a sanction (Appeal in the notice): once, within SEASON_RULES.APPEAL_MS of it. */
+export async function fileAppeal(db: Db, userId: string, sanctionId: number, text: string, now: Date = new Date()): Promise<AppealResult> {
+  const body = text.trim();
+  return db.transaction(async (tx) => {
+    const r = await tx.execute<{ user_id: string; kind: SanctionKind; at: Date; revoked_at: Date | null }>(sql`
+      select user_id::text as user_id, kind, at, revoked_at from user_sanctions where id = ${sanctionId} for update`);
+    const s = r.rows[0];
+    if (!s) return { ok: false as const, error: "not_found" as const };
+    if (s.user_id.toLowerCase() !== userId.toLowerCase()) return { ok: false as const, error: "not_yours" as const };
+    if (s.revoked_at) return { ok: false as const, error: "revoked" as const };
+    if (!body || body.length > appealMaxChars(s.kind)) return { ok: false as const, error: "bad_text" as const };
+    if (now.getTime() - new Date(s.at).getTime() > SEASON_RULES.APPEAL_MS) return { ok: false as const, error: "too_late" as const };
+    const ins = await tx.execute<{ id: string; at: Date }>(sql`
+      insert into sanction_appeals (sanction_id, user_id, text, status, at)
+      values (${sanctionId}, ${userId}::uuid, ${body}, 'open', ${now})
+      on conflict (sanction_id) do nothing
+      returning id::text as id, at`);
+    if (ins.rows.length === 0) return { ok: false as const, error: "already_appealed" as const };
+    const id = Number(ins.rows[0]!.id);
+    await tx.execute(sql`update user_sanctions set appeal_id = ${id} where id = ${sanctionId}`);
+    return {
+      ok: true as const,
+      appeal: { id, sanctionId, userId, text: body, status: "open" as const, at: now.toISOString(), decidedAt: null, decision: null },
+    };
+  });
+}
+
+export type DecideResult = { ok: true } | { ok: false; error: "not_found" | "decided" | "bad_status" };
+
+/** An admin decides an appeal: `granted` revokes the sanction, `upheld` keeps it. */
+export async function decideAppeal(
+  db: Db,
+  actor: AuditActor,
+  appealId: number,
+  status: Exclude<AppealStatus, "open">,
+  note: string | null,
+  now: Date = new Date(),
+): Promise<DecideResult> {
+  if (status !== "upheld" && status !== "granted") return { ok: false, error: "bad_status" };
+  return db.transaction(async (tx) => {
+    const r = await tx.execute<{ sanction_id: string; status: AppealStatus }>(sql`
+      select sanction_id::text as sanction_id, status from sanction_appeals where id = ${appealId} for update`);
+    const a = r.rows[0];
+    if (!a) return { ok: false as const, error: "not_found" as const };
+    if (a.status !== "open") return { ok: false as const, error: "decided" as const };
+    await tx.execute(sql`
+      update sanction_appeals set status = ${status}, decided_at = ${now}, decided_by = ${actor.id}, decision = ${note} where id = ${appealId}`);
+    await writeAudit(tx, actor, { action: "appeal_decide", target: `appeal:${appealId}`, oldValue: { status: "open" }, newValue: { status }, note }, now);
+    if (status === "granted") await revokeTx(tx, actor, Number(a.sanction_id), note ?? "appeal granted", now);
+    return { ok: true as const };
+  });
+}

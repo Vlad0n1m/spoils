@@ -6,6 +6,7 @@ import { SOLANA_CLUSTER } from "@/lib/wallet/cluster";
 import { LINK_ERRORS } from "@/lib/wallet/errors";
 import { getLinkedWallet, linkWallet, unlinkWallet } from "@/lib/wallet/link";
 import { linkBodySchema, proofFromBody, walletLinkLimiter } from "@/lib/wallet/request";
+import { markReauth } from "@/lib/integrity/reauth-route";
 
 export const dynamic = "force-dynamic";
 
@@ -54,6 +55,8 @@ export async function POST(req: Request) {
     return apiError(e.status, r.error, e.message);
   }
   walletLinkLimiter.succeed(c.userId, ip);
+  // WP-13 (GS §8.8): a wallet signature is a re-auth (payout address, guild actions from T−30).
+  await markReauth();
   return json({ wallet: r.wallet });
 }
 

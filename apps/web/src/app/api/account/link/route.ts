@@ -6,6 +6,7 @@ import { clientIp } from "@/lib/auth-rate-limit";
 import { apiError, caller, json, readJson } from "@/lib/lobby/route-helpers";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { getSession, sessionToken } from "@/lib/session";
+import { stampSession } from "@/lib/integrity/session-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,7 @@ export async function POST(req: Request) {
       session.guest = false;
       session.userId = r.session.userId;
       session.nickname = r.session.nickname;
+      await stampSession(db, session, r.session.userId);
       await session.save();
       const token = sessionToken(session);
       return json({ status: r.status, nickname: r.session.nickname, ...(token ? { token } : {}) });

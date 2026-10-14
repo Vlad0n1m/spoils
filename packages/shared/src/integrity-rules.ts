@@ -11,6 +11,7 @@
  * Every detector only raises a flag for a human to look at (GS §8.3: no automatic bans); the account
  * links feed Z-7 and Z-9 (season-rules.ts prizeEligibleLinked, sisterGuilds).
  */
+import { CHAT } from "./chat.js";
 import { SEASON_RULES, type SanctionKind } from "./season-rules.js";
 
 const MIN = 60_000;
@@ -43,8 +44,6 @@ export const INTEGRITY = {
   // ---- §8.4, §8.8 sanctions and sessions
   /** caller() sees a new session epoch or a ban within this (in-process caches, like merged accounts). */
   SESSION_CACHE_MS: 30_000,
-  /** One appeal per sanction, at most this many characters. */
-  APPEAL_MAX_CHARS: SEASON_RULES.BOARD.APPEAL_MAX_CHARS,
   // ---- §8.9 quest SPOILS
   /** Quest rewards: at most this many accounts per device hash in a UTC day. */
   QUEST_ACCOUNTS_PER_DEVICE_DAY: 1,
@@ -78,9 +77,20 @@ export const INTEGRITY = {
   /**
    * A-11 bot_stats: median reaction < REACTION_MS over ≥ REACTION_FIGHTS reactions; σ of the input
    * interval < INPUT_SIGMA_MS over ≥ INPUT_SPAN_MS; more than DAY_ACTIVE_MS or ≥ DAY_SESSIONS sessions in
-   * a UTC day; ≥ ROUTE_REPEAT of a session's route repeated from an earlier one.
+   * a UTC day; ≥ ROUTE_REPEAT of a session's route repeated from an earlier one — routes of at least
+   * ROUTE_MIN_CELLS cells, in ≥ ROUTE_REPEATS sessions of the window (one favourite path is not a bot).
    */
-  A11: { REACTION_MS: 150, REACTION_FIGHTS: 20, INPUT_SIGMA_MS: 1, INPUT_SPAN_MS: 5 * MIN, DAY_ACTIVE_MS: 14 * HOUR, DAY_SESSIONS: 30, ROUTE_REPEAT: 0.8 },
+  A11: {
+    REACTION_MS: 150,
+    REACTION_FIGHTS: 20,
+    INPUT_SIGMA_MS: 1,
+    INPUT_SPAN_MS: 5 * MIN,
+    DAY_ACTIVE_MS: 14 * HOUR,
+    DAY_SESSIONS: 30,
+    ROUTE_REPEAT: 0.8,
+    ROUTE_MIN_CELLS: 16,
+    ROUTE_REPEATS: 3,
+  },
   /** A-12 late_spike: a donation in the last LAST_HOURS of the season above MEDIAN_MULT × the guild's median. */
   A12: { LAST_HOURS: 72, MEDIAN_MULT: 3 },
   /**
@@ -205,6 +215,10 @@ export const SANCTION_SCOPE: Readonly<Record<SanctionKind, SanctionScope>> = {
 export const SEASON_SANCTIONS: readonly SanctionKind[] = ["no_points", "no_prize", "ban"];
 /** A live sanction of these kinds closes the account's sessions in caller(). */
 export const SESSION_BLOCKING_SANCTIONS: readonly SanctionKind[] = ["ban"];
+/** One appeal per sanction: a chat sanction's text is as long as CHAT allows, any other as the season board's. */
+export function appealMaxChars(kind: SanctionKind): number {
+  return SANCTION_SCOPE[kind] === "chat" ? CHAT.APPEAL_MAX_CHARS : SEASON_RULES.BOARD.APPEAL_MAX_CHARS;
+}
 export type AppealStatus = "open" | "upheld" | "granted";
 export const APPEAL_STATUSES: readonly AppealStatus[] = ["open", "upheld", "granted"];
 

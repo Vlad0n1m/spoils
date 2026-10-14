@@ -11,6 +11,8 @@ import { spoilsPrice } from "@/lib/idos/token-price";
 import { payErrorResponse } from "@/lib/spoils-pay/server";
 import { parseNickname } from "@/lib/social/rules";
 import { worldNow } from "@/lib/world/clock";
+import { guildReauthAction } from "@/lib/integrity/reauth";
+import { reauthGate } from "@/lib/integrity/reauth-route";
 
 export const dynamic = "force-dynamic";
 
@@ -82,6 +84,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   if ("res" in who) return who.res;
   const body = (await readJson(req)) as Record<string, unknown> | null;
   const now = worldNow();
+  // WP-13 (GS §8.8): from T−30 leaving, kicking, disbanding and handing over the lead need a fresh sign-in.
+  const reauth = await reauthGate(guildReauthAction(action), now);
+  if (reauth) return reauth;
 
   if (chatAction) {
     const id = Number(body?.id);

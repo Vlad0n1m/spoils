@@ -7,12 +7,15 @@ import {
   SANCTION_SCOPE,
   SEASON_SANCTIONS,
   SESSION_BLOCKING_SANCTIONS,
+  appealMaxChars,
   isLinked,
   linkPair,
   linkWeight,
   median,
   routeRepeat,
 } from "./integrity-rules.js";
+import { CHAT } from "./chat.js";
+import { REPLAY } from "./replay.js";
 import { RULES_BOOK } from "./rules-book.js";
 import { PRIZE_BLOCKING_SANCTIONS, SANCTION_KINDS, SEASON_RULES } from "./season-rules.js";
 
@@ -62,7 +65,8 @@ test("integrity: sanctions — every kind has a scope; ban blocks sessions; priz
   for (const k of SEASON_SANCTIONS) assert.ok(SANCTION_KINDS.includes(k));
   for (const k of PRIZE_BLOCKING_SANCTIONS) assert.ok(SEASON_SANCTIONS.includes(k));
   assert.deepEqual([...SESSION_BLOCKING_SANCTIONS], ["ban"]);
-  assert.equal(INTEGRITY.APPEAL_MAX_CHARS, SEASON_RULES.BOARD.APPEAL_MAX_CHARS);
+  assert.equal(appealMaxChars("ban"), SEASON_RULES.BOARD.APPEAL_MAX_CHARS);
+  assert.equal(appealMaxChars("chat_mute"), CHAT.APPEAL_MAX_CHARS);
 });
 
 test("integrity: GS §8.3 / HW §13 numbers as the spec writes them", () => {
@@ -73,6 +77,7 @@ test("integrity: GS §8.3 / HW §13 numbers as the spec writes them", () => {
   assert.equal(INTEGRITY.A11.DAY_ACTIVE_MS, 14 * 3_600_000);
   assert.equal(INTEGRITY.A9.SESSION_MIN_MS, SEASON_RULES.MIN_SESSION_MS);
   assert.equal(INTEGRITY.REPLAYS.RETENTION_DAYS, 60);
+  assert.equal(REPLAY.RETENTION_DAYS, INTEGRITY.REPLAYS.RETENTION_DAYS);
   assert.equal(INTEGRITY.REPLAYS.DISK_PURGE, 0.85);
   assert.ok(INTEGRITY.REPLAYS.DISK_ALERT < INTEGRITY.REPLAYS.DISK_PURGE);
   assert.equal(INTEGRITY.A10.CRASH_RING, 50);

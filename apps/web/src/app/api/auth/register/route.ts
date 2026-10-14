@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { getSession } from "@/lib/session";
+import { stampSession } from "@/lib/integrity/session-gate";
 import { trackSession } from "@/lib/analytics/track";
 import { deriveDepositPubkey } from "@/lib/keypair";
 import { BcryptBusyError, hashPassword } from "@/lib/password";
@@ -113,6 +114,7 @@ export async function POST(req: Request) {
   session.guest = false;
   session.userId = created.id;
   session.nickname = nickname;
+  await stampSession(db, session, created.id);
   await session.save();
   await trackSession({ userId: created.id, guest: false }, true);
   const carried = guestId ? await carryGuestOnSignUp(db, guestId, created.id) : null;

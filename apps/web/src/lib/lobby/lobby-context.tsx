@@ -17,6 +17,7 @@ import type { StashResponse } from "./api-types";
 import type { PlayState, SessionKind } from "./play-state";
 import { clockOffsetMs } from "./world-clock";
 import { usePageVisible, useMeWorld, useTicker, useWorldStatus } from "./use-world";
+import { useDeviceMark } from "../integrity/device-hint";
 
 export interface LobbyValue {
   user: MeUser | null;
@@ -59,6 +60,8 @@ export function LobbyProvider({ active = true, children }: { active?: boolean; c
     [rawStash.data, rawStash.error, rawStash.loading, rawStash.reload, rawStash.mutate],
   );
   const visible = usePageVisible();
+  // WP-13 (GS §8.2): the device mark, once a UTC day (lib/integrity/device-hint.ts).
+  useDeviceMark(registered && active);
 
   const [offset, setOffset] = useState(0);
   const adoptServerTime = useCallback((serverTime: number, age?: string | null) => {

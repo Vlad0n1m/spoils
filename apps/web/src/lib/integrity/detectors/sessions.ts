@@ -1,0 +1,209 @@
+import { sql } from "drizzle-orm";
+import { INTEGRITY, routeRepeat, type ExitTelemetry } from "@extract/shared";
+import type { Db } from "../../inventory/db";
+import { weekKey, type FlagDraft } from "../flags";
+import { DAY_MS, type Detector } from "./types";
+
+/**
+ * Detectors over a player's own sessions (raid exits, GS §8.3):
+ *  - A-9 ration_min: A9.DAYS UTC days in a row whose only session lasted A9.SESSION_MIN_MS…SESSION_MAX_MS
+ *    with nothing extracted and no damage dealt — a dead soul kept alive for the daily verified bonus;
+ *  - A-10 void_rate: ≥ A10.VOIDS voided entries in A10.WINDOW_DAYS (the player's own entry voided while
+ *    its shard settled — a crashed shard voids everyone and says nothing about one of them), or ≥ A10.DISCONNECTS disconnects
+ *    within DISCONNECT_AFTER_HIT_MS of taking damage (telemetry). A crash right after one player's message
+ *    is read from the game server's crash log (the room's message ring), not from here;
+ *  - A-11 bot_stats: from raid_exits.telemetry — reactions, input σ, hours and sessions a day, route
+ *    repeats. The ACCOUNT_WEEK_MAX ceiling hits come with WP-11's season_user_weeks.
+ */
+
+export interface ExitRow {
+  userId: string;
+  at: number;
+  onMapMs: number;
+  extracted: number;
+  dmg: number;
+  telemetry: ExitTelemetry | null;
+}
+
+const dayNo = (t: number) => Math.floor(t / DAY_MS);
+const isoDay = (n: number) => new Date(n * DAY_MS).toISOString().slice(0, 10);
+
+/** ration_min drafts (pure). */
+export function rationMinDrafts(exits: readonly ExitRow[], windowKey: string, seasonId: string): FlagDraft[] {
+  const a = INTEGRITY.A9;
+  const byUser = new Map<string, Map<number, ExitRow[]>>();
+  for (const e of exits) {
+    let days = byUser.get(e.userId);
+    if (!days) byUser.set(e.userId, (days = new Map()));
+    const d = dayNo(e.at);
+    const l = days.get(d);
+    if (l) l.push(e);
+    else days.set(d, [e]);
+  }
+  const out: FlagDraft[] = [];
+  for (const [userId, days] of byUser) {
+    const thin = [...days.entries()]
+      .filter(([, l]) => l.length === 1 && l[0]!.onMapMs >= a.SESSION_MIN_MS && l[0]!.onMapMs <= a.SESSION_MAX_MS && l[0]!.extracted === 0 && l[0]!.dmg === 0)
+      .map(([d]) => d)
+      .sort((x, y) => x - y);
+    let best = 0;
+    let run = 0;
+    let end = 0;
+    for (let i = 0; i < thin.length; i++) {
+      run = i > 0 && thin[i]! === thin[i - 1]! + 1 ? run + 1 : 1;
+      if (run > best) {
+        best = run;
+        end = thin[i]!;
+      }
+    }
+    if (best < a.DAYS) continue;
+    out.push({
+      detector: "ration_min",
+      subjectKind: "user",
+      subjectId: userId,
+      side: "self",
+      windowKey,
+      userIds: [userId],
+      seasonId,
+      evidence: { days: best, from: isoDay(end - best + 1), to: isoDay(end) },
+    });
+  }
+  return out;
+}
+
+/** void_rate drafts (pure): voided entries and disconnects after damage of the window. */
+export function voidRateDrafts(
+  voids: ReadonlyArray<{ userId: string; n: number }>,
+  exits: readonly ExitRow[],
+  windowKey: string,
+  seasonId: string,
+): FlagDraft[] {
+  const a = INTEGRITY.A10;
+  const dc = new Map<string, number>();
+  for (const e of exits) if (e.telemetry?.dcAfterHit) dc.set(e.userId, (dc.get(e.userId) ?? 0) + e.telemetry.dcAfterHit);
+  const vmap = new Map(voids.map((v) => [v.userId, v.n] as const));
+  const users = new Set([...vmap.keys(), ...dc.keys()]);
+  const out: FlagDraft[] = [];
+  for (const u of users) {
+    const v = vmap.get(u) ?? 0;
+    const d = dc.get(u) ?? 0;
+    if (v < a.VOIDS && d < a.DISCONNECTS) continue;
+    out.push({
+      detector: "void_rate",
+      subjectKind: "user",
+      subjectId: u,
+      side: "self",
+      windowKey,
+      userIds: [u],
+      seasonId,
+      evidence: { voids: v, disconnectsAfterHit: d },
+    });
+  }
+  return out;
+}
+
+/** Median of grouped samples: each exit's median weighted by its reaction count. */
+function weightedMedian(xs: ReadonlyArray<{ v: number; w: number }>): number {
+  const s = xs.filter((x) => x.w > 0 && Number.isFinite(x.v)).sort((a, b) => a.v - b.v);
+  const total = s.reduce((n, x) => n + x.w, 0);
+  let acc = 0;
+  for (const x of s) {
+    acc += x.w;
+    if (acc * 2 >= total) return x.v;
+  }
+  return 0;
+}
+
+/** bot_stats drafts (pure): what of A-11 each account trips in the window. */
+export function botStatsDrafts(exits: readonly ExitRow[], windowKey: string, seasonId: string): FlagDraft[] {
+  const a = INTEGRITY.A11;
+  const byUser = new Map<string, ExitRow[]>();
+  for (const e of exits) {
+    const l = byUser.get(e.userId);
+    if (l) l.push(e);
+    else byUser.set(e.userId, [e]);
+  }
+  const out: FlagDraft[] = [];
+  for (const [userId, list] of byUser) {
+    const why: Record<string, unknown> = {};
+    const t = list.map((e) => e.telemetry).filter((x): x is ExitTelemetry => !!x);
+    const reactions = t.reduce((n, x) => n + x.reactions, 0);
+    if (reactions >= a.REACTION_FIGHTS) {
+      const med = weightedMedian(t.map((x) => ({ v: x.reactionMedianMs, w: x.reactions })));
+      if (med < a.REACTION_MS) why.reaction = { medianMs: Math.round(med), reactions };
+    }
+    const flat = t.filter((x) => x.inputSpanMs >= a.INPUT_SPAN_MS && x.inputSigmaMs < a.INPUT_SIGMA_MS);
+    if (flat.length > 0) why.inputSigma = { sessions: flat.length, minSigmaMs: Math.min(...flat.map((x) => x.inputSigmaMs)) };
+    const perDay = new Map<number, { ms: number; n: number }>();
+    for (const e of list) {
+      const d = dayNo(e.at);
+      const x = perDay.get(d) ?? { ms: 0, n: 0 };
+      x.ms += e.onMapMs;
+      x.n++;
+      perDay.set(d, x);
+    }
+    const heavy = [...perDay.entries()].filter(([, x]) => x.ms > a.DAY_ACTIVE_MS || x.n >= a.DAY_SESSIONS);
+    if (heavy.length > 0) why.days = heavy.map(([d, x]) => ({ day: isoDay(d), onMapMs: x.ms, sessions: x.n }));
+    const routes = list
+      .filter((e) => (e.telemetry?.route.length ?? 0) >= a.ROUTE_MIN_CELLS)
+      .sort((x, y) => x.at - y.at)
+      .map((e) => e.telemetry!.route);
+    let repeats = 0;
+    for (let i = 1; i < routes.length; i++) {
+      if (routes.slice(0, i).some((r) => routeRepeat(r, routes[i]!) >= a.ROUTE_REPEAT)) repeats++;
+    }
+    if (repeats >= a.ROUTE_REPEATS) why.route = { repeats, sessions: routes.length };
+    if (Object.keys(why).length === 0) continue;
+    out.push({ detector: "bot_stats", subjectKind: "user", subjectId: userId, side: "self", windowKey, userIds: [userId], seasonId, evidence: why });
+  }
+  return out;
+}
+
+export async function loadExits(db: Pick<Db, "execute">, since: Date): Promise<ExitRow[]> {
+  const r = await db.execute<{ user_id: string; at: Date; on_map_ms: number; extracted: number; dmg: number | null; telemetry: ExitTelemetry | null }>(sql`
+    select user_id::text as user_id, at, on_map_ms, jsonb_array_length(coalesce(report->'extracted', '[]'::jsonb)) as extracted,
+      (report->'stats'->>'dmgDealt')::numeric as dmg, telemetry
+    from raid_exits where not guest and at >= ${since}`);
+  return r.rows.map((x) => ({
+    userId: x.user_id,
+    at: new Date(x.at).getTime(),
+    onMapMs: Number(x.on_map_ms),
+    extracted: Number(x.extracted),
+    dmg: Number(x.dmg ?? 0),
+    telemetry: x.telemetry,
+  }));
+}
+
+export const rationMinDetector: Detector = {
+  name: "ration_min",
+  async run(ctx) {
+    // Twice the streak: a streak that ended within the last A9.DAYS days is still seen whole.
+    const since = new Date(ctx.now.getTime() - 2 * INTEGRITY.A9.DAYS * DAY_MS);
+    return rationMinDrafts(await loadExits(ctx.db, since), weekKey(ctx.now), ctx.seasonId);
+  },
+};
+
+export const voidRateDetector: Detector = {
+  name: "void_rate",
+  async run(ctx) {
+    const since = new Date(ctx.now.getTime() - INTEGRITY.A10.WINDOW_DAYS * DAY_MS);
+    const v = await ctx.db.execute<{ user_id: string; n: number }>(sql`
+      select e.user_id::text as user_id, count(*)::int as n from raid_entries e join raids r on r.match_id = e.match_id
+      where e.status = 'voided' and not e.guest and e.created_at >= ${since} and r.status <> 'voided'
+      group by e.user_id`);
+    return voidRateDrafts(
+      v.rows.map((x) => ({ userId: x.user_id, n: Number(x.n) })),
+      await loadExits(ctx.db, since),
+      weekKey(ctx.now),
+      ctx.seasonId,
+    );
+  },
+};
+
+export const botStatsDetector: Detector = {
+  name: "bot_stats",
+  async run(ctx) {
+    const since = new Date(ctx.now.getTime() - INTEGRITY.A10.WINDOW_DAYS * DAY_MS);
+    return botStatsDrafts(await loadExits(ctx.db, since), weekKey(ctx.now), ctx.seasonId);
+  },
+};
