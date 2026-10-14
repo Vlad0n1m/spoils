@@ -19,5 +19,7 @@
 `spoils.conf` в nginx по TLS, `joinById` и `reconnect` Colyseus 0.16 через `/h1`, `/h4b` и без пути; хост видит путь без
 `/hN`. `spoils_web` переходит на другой контейнер только при ошибке соединения или таймауте (`proxy_next_upstream error
 timeout`): нарочные 503 веба (экономика, `idos_unavailable`) с `http_503` выводили оба контейнера на 5 с — весь сайт 502.
+Карта мира `GET /api/world/hex` (WP-7, HW §12.1) — из кэша nginx `world_hex` на 5 с: ключ и запрос наверх без cookie и
+`Authorization`, `Set-Cookie` не кэшируется и не отдаётся, заголовок `X-Cache` (e2e в том же тесте).
 
 Конфиги: `spoils.conf`, `spoils-idos-redirect.conf` (вместо `spoils-idos.conf`, тот — для отката), `catch-all.conf`. HTTPS через certbot (`/var/www/certbot`). Всё на одном VPS.

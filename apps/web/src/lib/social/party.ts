@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { PARTY, worldCycleAt, type PartyDropInfo } from "@extract/shared";
+import { PARTY, hexLayout, layoutTile, lobbyEntryOpen, tileCycleNow, worldCycleAt, type PartyDropInfo } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { fail, findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q, type SocialResult } from "./common";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
@@ -39,7 +39,7 @@ import type { PartyDropDto, PartyDto, PartyInviteDto, PartyMemberDto, PartyState
 /** A real UUID (the ids are cast with ::uuid: anything looser, e.g. 36 dashes, would throw a 500). */
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const PARTY_ACTIONS = ["invite", "uninvite", "accept", "decline", "leave", "kick", "disband", "lead", "follow", "ask", "admit", "deny"] as const;
+export const PARTY_ACTIONS = ["invite", "uninvite", "accept", "decline", "leave", "kick", "disband", "lead", "follow", "ask", "admit", "deny", "tile"] as const;
 export type PartyAction = (typeof PARTY_ACTIONS)[number];
 
 export function isPartyAction(v: unknown): v is PartyAction {
@@ -89,9 +89,10 @@ async function settleParty(tx: Tx, partyId: string, now: number): Promise<number
     await tx.execute(sql`delete from parties where id = ${partyId}::uuid`);
     return 0;
   }
+  // A new leader starts from Auto: the tile pick was the old leader's (HW §12.2).
   await tx.execute(sql`
     update parties p set leader_id = (
-      select m.user_id from party_members m where m.party_id = p.id order by m.joined_at, m.user_id limit 1)
+      select m.user_id from party_members m where m.party_id = p.id order by m.joined_at, m.user_id limit 1), drop_tile = null
     where p.id = ${partyId}::uuid
       and not exists (select 1 from party_members m where m.party_id = p.id and m.user_id = p.leader_id)`);
   return c.members;
@@ -177,10 +178,13 @@ export async function getPartyState(db: Db, me: string, now: number): Promise<Pa
       invited: inv.rows.map((x) => ({ nickname: x.nickname, expiresAt: ms(x.expires_at) ?? 0 })),
       requests: (reqs?.rows ?? []).map((x) => ({ nickname: x.nickname, level: Number(x.level), expiresAt: ms(x.expires_at) ?? 0 })),
       maxSize: PARTY.MAX_SIZE,
+      tile: await partyDropTile(db, m.partyId),
     };
     // The party's live drop, started by whichever member pressed PLAY first (`leader` = that member).
     const d = await latestDrop(db, m.partyId, now);
-    if (d && d.members.includes(self) && (d.leaderId === self || canFollowDrop(d, self, worldCycleAt(now).cycle, now))) {
+    // A hex drop (WP-7) follows its tile room's clock, never the Steppe's open cycle (tile cycles run on their own phases).
+    const followable = async (x: PartyDropInfo) => (await hexDropFollowable(db, x, self, now)) ?? canFollowDrop(x, self, worldCycleAt(now).cycle, now);
+    if (d && d.members.includes(self) && (d.leaderId === self || (await followable(d)))) {
       drop = {
         dropId: d.dropId,
         cycle: d.cycle,
@@ -246,6 +250,29 @@ function dropOf(x: DropRow): PartyDropInfo {
 }
 
 /**
+ * Hex world (WP-7, HW §7.7): whether `self` may follow drop `d` when its room is a hex tile room — in the drop's
+ * window and member list, the room running its tile's current cycle with the T1 lobby entry open (the rule
+ * lib/lobby/join.ts hexDropRoom applies to a follower's PLAY). null when the drop's room is not a tile room
+ * (the Steppe's canFollowDrop decides).
+ */
+async function hexDropFollowable(q: Q, d: PartyDropInfo, self: string, now: number): Promise<boolean | null> {
+  if (!d.matchId || !UUID_RE.test(d.matchId)) return null;
+  const r = await q.execute<{ kind: string; status: string; layout_id: string | null; tile_key: string | null; tile_cycle: number | null }>(sql`
+    select kind, status, layout_id, tile_key, tile_cycle from raids where match_id = ${d.matchId}::uuid`);
+  const x = r.rows[0];
+  if (!x || x.kind !== "tile") return null;
+  if (!(now >= d.createdAt - 5_000 && now < d.expiresAt && d.members.includes(self))) return false;
+  if (x.status !== "running" || !x.tile_key || x.tile_cycle === null) return false;
+  let t: ReturnType<typeof layoutTile> = null;
+  try {
+    t = layoutTile(hexLayout(x.layout_id ?? undefined), x.tile_key);
+  } catch {
+    t = null;
+  }
+  return !!t && tileCycleNow(t.phase, now).cycle === Number(x.tile_cycle) && lobbyEntryOpen(t.phase, now);
+}
+
+/**
  * The party's newest drop that is still open at `now` (any cycle: a drop started just before its map
  * stopped taking entries stays followable on that closing map; canFollowDrop decides).
  */
@@ -267,6 +294,22 @@ export interface PartyActionInput {
   nickname?: string;
   partyId?: string;
   follow?: boolean;
+  /** `tile`: a T1 key of the layout ("q,r") or "auto". */
+  tile?: string;
+}
+
+/** A T1 key of the season's layout (the leader's pick), else null; "auto" → "auto". */
+export function parsePartyTile(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const k = v.trim();
+  if (k === "auto") return k;
+  return /^-?\d{1,2},-?\d{1,2}$/.test(k) && hexLayout().byKey.get(k)?.tier === 1 ? k : null;
+}
+
+/** The leader's T1 pick of a party (null = Auto). */
+export async function partyDropTile(q: Q, partyId: string): Promise<string | null> {
+  const r = await q.execute<{ drop_tile: string | null }>(sql`select drop_tile from parties where id = ${partyId}::uuid`);
+  return r.rows[0]?.drop_tile ?? null;
 }
 
 /** One party action of `me`. Text for the toast comes from the route (SOCIAL_ERR / partyOkText). */
@@ -285,6 +328,16 @@ export async function partyAction(
       return acceptInvite(db, self, input.partyId ?? "", now);
     case "decline":
       return declineInvite(db, self, input.partyId ?? "", now);
+    case "tile": {
+      // HW §8.3, §12.2: in a party the leader picks the T1 of its drops, whoever of it presses PLAY first.
+      const m = await membershipOf(db, self);
+      if (!m) return fail("not_in_party");
+      if (m.leaderId !== self) return fail("not_leader");
+      const k = parsePartyTile(input.tile);
+      if (!k) return fail("bad_body");
+      await db.execute(sql`update parties set drop_tile = ${k === "auto" ? null : k} where id = ${m.partyId}::uuid and leader_id = ${self}::uuid`);
+      return { ok: true, partyId: m.partyId };
+    }
     case "follow": {
       const m = await membershipOf(db, self);
       if (!m) return fail("not_in_party");
@@ -533,7 +586,7 @@ async function leaderOnTarget(
     const member = await tx.execute(sql`select 1 from party_members where party_id = ${m.partyId}::uuid and user_id = ${them}::uuid`);
     if (member.rows.length === 0) return fail("not_member");
     if (action === "lead") {
-      await tx.execute(sql`update parties set leader_id = ${them}::uuid where id = ${m.partyId}::uuid`);
+      await tx.execute(sql`update parties set leader_id = ${them}::uuid, drop_tile = null where id = ${m.partyId}::uuid`);
       await tx.execute(sql`update party_members set follow = false where user_id = ${them}::uuid`);
     } else {
       await tx.execute(sql`delete from party_members where user_id = ${them}::uuid and party_id = ${m.partyId}::uuid`);
@@ -598,6 +651,41 @@ export async function partyJoinPlan(
     const been = await db.execute(sql`select 1 from raid_entries where match_id = ${d.matchId}::uuid and user_id = ${self}::uuid limit 1`);
     if (been.rows.length > 0) return { ...base, drop: null, isNew: false };
   }
+  return { ...base, drop: d, isNew: false };
+}
+
+/**
+ * Hex world (WP-7, HW §7.7, §8.3): the party side of a hex join. Same drop model as partyJoinPlan, but a
+ * drop is pinned to a tile room (its matchId; `cycle` = that tile's cycle) instead of the Steppe's open
+ * cycle: follow the party's live drop (`dropId`, else the newest) while it lists the caller, its window
+ * runs and `runs` says its room still takes lobby entries; a drop whose room is gone gives way to a fresh
+ * one (`replaces`); a caller who already entered that room drops on their own. Not in a party of ≥
+ * PARTY.MIN_SIZE: null. The new drop's matchId and cycle are filled by the caller after it picks the tile.
+ */
+export async function hexPartyJoinPlan(
+  db: Db,
+  userId: string,
+  p: { now: number; dropId?: string; runs: (d: PartyDropInfo) => Promise<boolean> },
+): Promise<PartyJoinPlan | null> {
+  const self = userId.toLowerCase();
+  const m = await membershipOf(db, self);
+  if (!m) return null;
+  const members = await db.execute<{ user_id: string }>(sql`
+    select user_id from party_members where party_id = ${m.partyId}::uuid order by joined_at, user_id`);
+  const ids = members.rows.map((x) => String(x.user_id).toLowerCase());
+  if (!partyCanDrop(ids.length)) return null;
+  const base = { partyId: m.partyId, leader: m.leaderId === self };
+  const fresh = () =>
+    buildPartyDrop({ dropId: randomUUID(), partyId: m.partyId, leaderId: self, members: ids, cycle: 0, matchId: "", now: p.now });
+  const want = p.dropId && UUID_RE.test(p.dropId) ? p.dropId.toLowerCase() : undefined;
+  const d = (want ? await latestDrop(db, m.partyId, p.now, want) : null) ?? (await latestDrop(db, m.partyId, p.now));
+  if (!d) return { ...base, drop: fresh(), isNew: true };
+  if (!d.members.includes(self)) return { ...base, drop: null, isNew: false };
+  if (!(p.now >= d.createdAt - 5_000 && p.now < d.expiresAt) || !d.matchId || !(await p.runs(d))) {
+    return { ...base, drop: fresh(), isNew: true, replaces: d.dropId };
+  }
+  const been = await db.execute(sql`select 1 from raid_entries where match_id = ${d.matchId}::uuid and user_id = ${self}::uuid limit 1`);
+  if (been.rows.length > 0) return { ...base, drop: null, isNew: false };
   return { ...base, drop: d, isNew: false };
 }
 

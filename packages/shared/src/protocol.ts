@@ -12,6 +12,26 @@ import type { RaidXpKey } from "./economy.js";
 import type { BossKind } from "./map/types.js";
 import type { EmoteEvMsg, PingEvMsg } from "./comms.js";
 
+/**
+ * Wire protocol of the hex world (docs/HEX_WORLD.md §14, §15): `raids.protocol_v` of every tile room,
+ * `/api/client-config` and the hex join. The lobby and the gates send a client only into rooms of
+ * its own version; a shell older than this gets `Update required` instead of PLAY (the ticket is not
+ * spent). The Steppe (before the hexes) is version 1. Bump on any breaking change of the room
+ * schema, the messages or the map hash of a layout.
+ */
+export const PROTOCOL_V = 2;
+
+/**
+ * The world digests (worldMetaFile(layout).worldDigest, map/hex/world-meta.ts) the shells of each PROTOCOL_V
+ * ship — append-only (HW §12.2 "stale shell: protocolV or layout hash → Update required"). A shell with the
+ * web's PROTOCOL_V therefore has the web's maps, and the version checks (the hex join's 426, the hosts'
+ * admission, the gates) cover the map hash too. A generator or layout change moves a digest: protocol.test.ts
+ * fails until PROTOCOL_V is bumped and its row added here. Never edit an older version's row.
+ */
+export const PROTOCOL_WORLD_DIGESTS: Readonly<Record<number, Readonly<Record<string, string>>>> = Object.freeze({
+  2: Object.freeze({ s1a: "07b7bf78" }),
+});
+
 /** Colyseus room names. */
 export const ROOMS = {
   /** One room per match. Join by id with BattleJoinOptions. */
@@ -65,6 +85,9 @@ export const WORLD_JOIN_ERR = {
   ENTRY_LIMIT: "entry_limit",
   LOADOUT_REJECTED: "loadout_rejected",
   WEB_UNAVAILABLE: "web_unavailable",
+  /** Hex world (WP-7): W refused the seat (`tile_full`, `side_full:<detail>`) or the tile is sealed. */
+  TILE_FULL: "tile_full",
+  SIDE_FULL: "side_full",
 } as const;
 export type WorldJoinErrCode = (typeof WORLD_JOIN_ERR)[keyof typeof WORLD_JOIN_ERR];
 
@@ -340,6 +363,23 @@ export interface EventsMsg {
   pings?: PingEvMsg[];
   /** Emotes (comms.ts) of players the recipient sees (its published vision row), itself or a party mate. */
   emotes?: EmoteEvMsg[];
+  /** Hex world (WP-7): the paid T2 extract — the user's channel or refusal, the flare mark for the whole tile. */
+  evac?: EvacEvMsg[];
+}
+
+/**
+ * The paid T2 extract (HW §8.1; WP-7):
+ * - "start": your paid channel runs until match clock `until` (your evac flare is burnt);
+ * - "flare": someone lit a flare at (x, y): the mark shows to the whole tile until `until` (EVAC.PAID.REVEAL_MS);
+ * - "no_flare": you stand in the paid extract without an evac flare;
+ * - "used_up": every paid extract of this tile cycle is used (`left` 0).
+ */
+export interface EvacEvMsg {
+  e: "start" | "flare" | "no_flare" | "used_up";
+  x: number;
+  y: number;
+  until?: number;
+  left?: number;
 }
 
 /**

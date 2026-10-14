@@ -15,9 +15,14 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createHmac, randomUUID } from "node:crypto";
 import {
+  EVAC,
   GUILD_TAG_RE,
   HEADERS,
   REGULATOR,
+  type EvacUseRequest,
+  type EvacUseResponse,
+  type HostHeartbeat,
+  type WorldAssignment,
   type EntryRejectReason,
   type EntryRequest,
   type EntryResponse,
@@ -216,7 +221,73 @@ export async function openShard(req: ShardOpenRequest, opts: PostOptions = {}): 
   // the nearer end; a missing or broken one leaves the room at 1), and the legendary token.
   if (typeof b.mintMult === "number" && Number.isFinite(b.mintMult)) out.mintMult = clampMintMult(b.mintMult);
   if (typeof b.legendaryToken === "string" && b.legendaryToken.length > 0 && b.legendaryToken.length <= 64) out.legendaryToken = b.legendaryToken;
+  // Hex world (WP-7): paid extracts left on a T2 tile cycle and the cycle's event plan (WP-10).
+  if (Number.isSafeInteger(b.evacLeft) && (b.evacLeft as number) >= 0) out.evacLeft = Math.min(EVAC.PAID_PER_CYCLE, b.evacLeft as number);
+  if (b.plan !== undefined) out.plan = b.plan ?? null;
   return out;
+}
+
+// ---------------------------------------------------------------- hex world: assignment, heartbeat, paid extract (WP-7)
+
+/**
+ * GET `${WEB_API_BASE_URL}${path}?${query}`, signed over `${ts}.${query}` (the web's readSignedQuery).
+ * One attempt (the callers poll). Never throws.
+ */
+export async function getSigned<T = unknown>(path: string, query: URLSearchParams, opts: PostOptions = {}): Promise<PostResult<T>> {
+  const base = getWebApiBaseUrl();
+  const secret = process.env.GAME_SERVER_HMAC_SECRET;
+  if (!base || !secret) return { status: "skipped" };
+  const q = query.toString();
+  const ts = Date.now().toString();
+  const sig = createHmac("sha256", secret).update(`${ts}.${q}`).digest("hex");
+  try {
+    const res = await fetch(`${base}${path}?${q}`, {
+      headers: { [HEADERS.GAME_SERVER_TS]: ts, [HEADERS.GAME_SERVER_SIG]: sig },
+      signal: AbortSignal.timeout(opts.timeoutMs ?? REQUEST_TIMEOUT_MS),
+    });
+    const text = await res.text();
+    if (res.ok) {
+      try {
+        return { status: "ok", body: (text ? JSON.parse(text) : null) as T };
+      } catch {
+        return { status: "failed", error: "bad_json" };
+      }
+    }
+    if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+      return { status: "rejected", code: res.status, body: text.slice(0, 500) };
+    }
+    return { status: "failed", error: `status=${res.status} body=${errorBodyForLog(text)}` };
+  } catch (e) {
+    return { status: "failed", error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** The host's assignment poll (HW §5.4): the assignment, "layout_mismatch" / "rejected" (4xx), or null (retry). */
+export async function fetchAssignment(q: { host: string; world: string; digest: string; feedAfter: number | null }): Promise<WorldAssignment | "layout_mismatch" | "rejected" | null> {
+  const params = new URLSearchParams({ host: q.host, world: q.world, digest: q.digest });
+  if (q.feedAfter !== null) params.set("feedAfter", String(q.feedAfter));
+  const r = await getSigned<WorldAssignment>("/api/world/assignment", params, { timeoutMs: 5_000 });
+  if (r.status === "rejected") return r.body.includes("layout_mismatch") ? "layout_mismatch" : "rejected";
+  if (r.status !== "ok") return null;
+  const b = r.body as Partial<WorldAssignment> | null;
+  return b && Array.isArray(b.tiles) && typeof b.serverTime === "number" ? (b as WorldAssignment) : null;
+}
+
+/** POST /api/world/heartbeat (one attempt: the next one comes in SERVER.HEARTBEAT_MS). */
+export async function postHeartbeat(hb: HostHeartbeat): Promise<boolean> {
+  const r = await postSigned("/api/world/heartbeat", hb, { attempts: 1, timeoutMs: 4_000 });
+  return r.status === "ok";
+}
+
+/**
+ * POST /api/world/evac at the start of a paid channel (3 attempts, the same body: W counts `useId` once);
+ * null = no answer (the room's own count stands).
+ */
+export async function postEvacUse(req: EvacUseRequest): Promise<EvacUseResponse | null> {
+  const r = await postSigned<EvacUseResponse>("/api/world/evac", req, { attempts: 3 });
+  if (r.status !== "ok") return null;
+  const b = r.body as Partial<EvacUseResponse> | null;
+  return b && (b.status === "ok" || b.status === "used_up" || b.status === "unknown") ? { status: b.status, left: Number(b.left ?? 0) } : null;
 }
 
 /** raids/enter: 2 attempts × 4 s, 1 s backoff (the player waits on the join meanwhile). */
@@ -226,7 +297,9 @@ const ENTER_BACKOFF_MS = 1_000;
 /** @deprecated the lost pool's per-entry release and boss bag (loot v2: the web always sends []); kept to read an older web. */
 export const MAX_ENTRY_POOL = 32;
 export const MAX_BOSS_FILL = 4;
-const REJECT_REASONS: readonly EntryRejectReason[] = ["not_locked", "wrong_user", "expired", "already_active", "entry_limit", "shard_closed"];
+const REJECT_REASONS: readonly EntryRejectReason[] = ["not_locked", "wrong_user", "expired", "already_active", "entry_limit", "shard_closed", "tile_full", "side_full"];
+/** Hex world (WP-7): a side key (a guild uuid, "u:<uuid>"), as EntryResponse.side carries it. */
+const SIDE_RE = /^(u:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Shape check of the web's EntryResponse against the request: the snapshot must be the ticket's
@@ -241,7 +314,8 @@ export function parseEntryResponse(body: unknown, req: Pick<EntryRequest, "userI
   const guest = b.guest === true;
   if (b.status === "rejected") {
     const reason = REJECT_REASONS.includes(b.reason as EntryRejectReason) ? (b.reason as EntryRejectReason) : undefined;
-    return { status: "rejected", ...(reason ? { reason } : {}), snapshot: null, level, guest, pool: [], bossFill: [], autosellMult };
+    const waitMs = Number.isSafeInteger(b.waitMs) && (b.waitMs as number) > 0 ? (b.waitMs as number) : undefined;
+    return { status: "rejected", ...(reason ? { reason } : {}), ...(waitMs ? { waitMs } : {}), snapshot: null, level, guest, pool: [], bossFill: [], autosellMult };
   }
   if (b.status !== "accepted") return null;
   const seen = new Set<string>();
@@ -262,6 +336,7 @@ export function parseEntryResponse(body: unknown, req: Pick<EntryRequest, "userI
     autosellMult,
     ...(b.firstRaid === true ? { firstRaid: true } : {}),
     ...(typeof b.guild === "string" && GUILD_TAG_RE.test(b.guild) ? { guild: b.guild } : {}),
+    ...(typeof b.side === "string" && SIDE_RE.test(b.side) ? { side: b.side.toLowerCase() } : {}),
   };
 }
 

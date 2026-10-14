@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  SERVER,
   WORLD,
   mapNumber,
   worldCycleAt,
@@ -11,6 +12,8 @@ import {
 import type { Db } from "../inventory/db";
 import { bossInfo } from "./boss-info";
 import { worldNow } from "./clock";
+import { currentLevel } from "./open-level";
+import { serverList } from "./servers";
 
 type WorldRow = {
   match_id: string;
@@ -145,5 +148,49 @@ export async function worldStatus(db: Db, now = worldNow()): Promise<WorldStatus
       ? { cycle: prevWc.cycle, mapNumber: mapNumber(prevWc.cycle), wipeAt: prevWc.wipeAt, humans: closingHumans }
       : null,
     last: lastDto,
+  };
+}
+
+/**
+ * GET /api/world/status in the hex world (economy_params world_hex / SPOILS_HEX; WP-7): the same v1 card,
+ * filled from the world servers instead of Steppe shards, so the lobby does not read "offline" while WP-9
+ * replaces the card. `online` = an open server runs a tile room; `humans` = seats held over every server
+ * (heartbeat seat holders + live claims, the picker's `players`); `shards` = running tile rooms;
+ * `capacity` = SERVER.CAPACITY × open servers (at least one). The cycle fields stay the WORLD v6 clock (one
+ * TILE.CYCLE_MS; every tile wipes on its own phase inside it); boss, closing and last are null (bosses —
+ * WP-10). `hex.servers` lists each server with its level and running rooms.
+ */
+export async function hexWorldStatus(db: Db, now = worldNow()): Promise<WorldStatusDto> {
+  const wc = worldCycleAt(now);
+  const list = await serverList(db, now);
+  const rooms = await db.execute<{ world_id: string; n: number }>(sql`
+    select world_id, count(*)::int as n from raids
+    where kind = 'tile' and status = 'running' and ends_at > ${new Date(now)}
+    group by world_id`);
+  const roomsOf = new Map(rooms.rows.map((r) => [r.world_id, Number(r.n)]));
+  const servers: NonNullable<WorldStatusDto["hex"]>["servers"] = [];
+  for (const s of list) {
+    servers.push({ id: s.id, name: s.name, status: s.status, players: s.players, capacity: s.capacity, level: await currentLevel(db, s.id, now), rooms: roomsOf.get(s.id) ?? 0 });
+  }
+  const open = servers.filter((s) => s.status === "open" || s.status === "full");
+  const nextCycle = worldCycleOf(wc.cycle + 1);
+  return {
+    v: 1,
+    serverTime: now,
+    cycle: wc.cycle,
+    mapNumber: mapNumber(wc.cycle),
+    phase: worldPhase(wc, now),
+    openAt: wc.openAt,
+    entryClosesAt: wc.entryClosesAt,
+    wipeAt: wc.wipeAt,
+    online: open.some((s) => s.rooms > 0),
+    humans: servers.reduce((n, s) => n + s.players, 0),
+    shards: servers.reduce((n, s) => n + s.rooms, 0),
+    capacity: SERVER.CAPACITY * Math.max(1, open.length),
+    boss: null,
+    next: { cycle: nextCycle.cycle, mapNumber: mapNumber(nextCycle.cycle), openAt: nextCycle.openAt },
+    closing: null,
+    last: null,
+    hex: { servers },
   };
 }

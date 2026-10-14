@@ -15,6 +15,9 @@ import {
   getWalkGrid,
   getWallIndex,
   mapHash,
+  matchCollisionIndex,
+  setSiteKind,
+  siteWalkPatch,
   type BushIndex,
   type CollisionIndex,
   type MapData,
@@ -246,6 +249,42 @@ export function mapRuntime(map: MapData): MapRuntime {
     };
     rt.buildMs = performance.now() - t0;
     runtimeCache.set(map, rt);
+  }
+  return rt;
+}
+
+const siteCache = new WeakMap<MapData, Map<number, MapRuntime>>();
+
+/**
+ * Hex world (WP-7, HW §6.6): the runtime of a tile whose yard runs building set `kind` (an index of
+ * SITE_KINDS, BattleState.siteKind): the shared runtime with its own collision flags (setSiteKind on a
+ * copy — the shared index has every set off), the walk grid patched over the set's window (siteWalkPatch:
+ * the field and every solid of the set, the convoy's wrecks too) and the region graph rebuilt on it, so
+ * the NPCs walk around exactly what stands in the yard this cycle. Cached per (map, kind): static data,
+ * built at room creation (the prewarm), never inside a tick. A map without a yard: mapRuntime itself.
+ */
+export function siteMapRuntime(map: MapData, kind: number): MapRuntime {
+  const base = mapRuntime(map);
+  if (!map.site) return base;
+  let byKind = siteCache.get(map);
+  if (!byKind) {
+    byKind = new Map();
+    siteCache.set(map, byKind);
+  }
+  let rt = byKind.get(kind);
+  if (!rt) {
+    const t0 = performance.now();
+    const idx = matchCollisionIndex(base.idx);
+    setSiteKind(idx, map, kind);
+    const walk: WalkGrid = { ...base.walk, blocked: base.walk.blocked.slice() };
+    const patch = siteWalkPatch(map, kind);
+    if (patch) {
+      const w = patch.window;
+      for (let r = 0; r < w.rows; r++) walk.blocked.set(patch.blocked.subarray(r * w.cols, (r + 1) * w.cols), (w.r0 + r) * walk.cols + w.c0);
+    }
+    rt = { ...base, idx, walk, regions: new RegionGraph(walk), buildMs: 0 };
+    rt.buildMs = performance.now() - t0;
+    byKind.set(kind, rt);
   }
   return rt;
 }

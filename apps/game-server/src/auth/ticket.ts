@@ -16,6 +16,9 @@ const LOADOUT_ID_RE = /^(?:[0-9a-zA-Z-]{1,64})?$/;
 const OPT_UUID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i;
 /** Alpha: a cosmetic skin id ("" = none). */
 const SKIN_ID_RE = /^(?:[a-z0-9-]{1,40})?$/;
+/** Hex world (WP-7): a world server id ("eu1") and a tile key ("q,r"). */
+const WORLD_ID_RE = /^[a-z0-9]{1,16}$/;
+const TILE_KEY_RE = /^-?\d{1,2},-?\d{1,2}$/;
 
 let warnedNoSecret = false;
 
@@ -64,6 +67,11 @@ export function verifyJoinTicket(raw: unknown, now = Date.now()): JoinTicket | n
   if (tutorial !== undefined && typeof tutorial !== "boolean") return null;
   const skin = t.skin === undefined ? "" : t.skin;
   if (typeof skin !== "string" || !SKIN_ID_RE.test(skin)) return null;
+  // Hex world (WP-7): the room's world and tile, the client's protocol (signed last, only when present).
+  const { worldId, tileKey, protoV } = t;
+  if (worldId !== undefined && (typeof worldId !== "string" || !WORLD_ID_RE.test(worldId))) return null;
+  if (tileKey !== undefined && (typeof tileKey !== "string" || !TILE_KEY_RE.test(tileKey))) return null;
+  if (protoV !== undefined && (typeof protoV !== "number" || !Number.isSafeInteger(protoV) || protoV < 0 || protoV > 0xffff)) return null;
   if (typeof userId !== "string" || userId.length < 1 || userId.length > MAX_USER_ID_LEN) return null;
   if (typeof nickname !== "string") return null;
   const nickLen = [...nickname].length;
@@ -88,6 +96,9 @@ export function verifyJoinTicket(raw: unknown, now = Date.now()): JoinTicket | n
         ...(dropSize !== undefined ? { dropSize } : {}),
         ...(tutorial ? { tutorial } : {}),
         ...(skin ? { skin } : {}),
+        ...(worldId !== undefined ? { worldId } : {}),
+        ...(tileKey !== undefined ? { tileKey } : {}),
+        ...(protoV !== undefined ? { protoV } : {}),
       }),
     )
     .digest();
@@ -108,6 +119,9 @@ export function verifyJoinTicket(raw: unknown, now = Date.now()): JoinTicket | n
   }
   if (tutorial) out.tutorial = true;
   if (skin) out.skin = skin;
+  if (worldId !== undefined) out.worldId = worldId;
+  if (tileKey !== undefined) out.tileKey = tileKey;
+  if (protoV !== undefined) out.protoV = protoV;
   return out;
 }
 
@@ -125,6 +139,9 @@ export function signJoinTicket(
     dropSize?: number;
     tutorial?: boolean;
     skin?: string;
+    worldId?: string;
+    tileKey?: string;
+    protoV?: number;
   },
   secret: string,
 ): JoinTicket {
@@ -136,6 +153,9 @@ export function signJoinTicket(
   if (t.dropSize === undefined || !t.dropId) delete t.dropSize;
   if (!t.tutorial) delete t.tutorial;
   if (!t.skin) delete t.skin;
+  if (t.worldId === undefined) delete t.worldId;
+  if (t.tileKey === undefined) delete t.tileKey;
+  if (t.protoV === undefined) delete t.protoV;
   const sig = createHmac("sha256", secret).update(joinTicketPayload(t)).digest("hex");
   return { ...t, sig };
 }

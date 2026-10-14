@@ -46,8 +46,11 @@ async function restoreHistory(): Promise<void> {
       alter table guild_member_history_wp12 rename to guild_member_history;
     end if; end $$`);
 }
+// raid_entries.party_id is in the schema since migration 034 (WP-7): the tests below drop it to check the
+// path of a database without it, so the file puts it back for the test files that run after it.
 after(async () => {
   await restoreHistory();
+  await db.execute(sql`alter table raid_entries add column if not exists party_id uuid`);
   await closeTestDb(pool);
 });
 

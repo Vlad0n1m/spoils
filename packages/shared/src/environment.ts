@@ -3,6 +3,13 @@
  * BattleState carries envSeed, todStartMin and weatherOverride; server, bots and clients all call
  * sampleEnv(envConfigOf(state, map), clockMs). Lightning strikes are known in advance, so every
  * side agrees on the flash. Vision uses visionRangeMult(sample.vis); sound radii × sample.hear.
+ *
+ * Hex world (WP-7, HW §3.2: «погода и время суток — функции мирового времени UTC… по обе стороны ворот
+ * одинаковое небо»): a tile room (BattleState.tile set) samples the world's sky instead of its own seed —
+ * envConfigOf puts the room's wall start (BattleState.startedAt) into `worldStartMs`, the weather comes from
+ * one world timeline (worldDaySchedule: a chain of segments and strikes per UTC day) and the time of day
+ * from worldTodAt (the daylight window of RAID_TIMES, looping). Two rooms of any phases sample the same sky
+ * at the same wall instant; the Steppe keeps its per-raid schedule.
  */
 import { MATCH, WORLD } from "./constants.js";
 import { mulberry32, pickWeighted, randInt, randRange } from "./rng.js";
@@ -102,6 +109,11 @@ export interface EnvConfig {
   mapH: number;
   /** "" = scheduled weather; otherwise force one kind for the whole raid (dev / events). */
   override?: WeatherKind | "";
+  /**
+   * Hex world (HW §3.2): wall ms of the room's clock 0. Set → the weather is the world timeline's from this
+   * instant on and the time of day is worldTodAt(worldStartMs + clock); `seed` and `todStartMin` are unused.
+   */
+  worldStartMs?: number;
 }
 
 /** Server, at match creation: pick raid time + start minute. Put seed/todStartMin in BattleState. */
@@ -127,9 +139,18 @@ const scheduleCache = new Map<string, EnvSchedule>();
 
 /** Deterministic weather segments + lightning strikes for the whole raid (memoized). */
 export function envSchedule(cfg: EnvConfig): EnvSchedule {
-  const key = `${cfg.seed}|${cfg.todStartMin}|${cfg.durationMs}|${cfg.mapW}|${cfg.mapH}|${cfg.override ?? ""}`;
+  const world = cfg.worldStartMs !== undefined && Number.isFinite(cfg.worldStartMs) && !cfg.override;
+  const key = world
+    ? `w|${cfg.worldStartMs}|${cfg.durationMs}|${cfg.mapW}|${cfg.mapH}`
+    : `${cfg.seed}|${cfg.todStartMin}|${cfg.durationMs}|${cfg.mapW}|${cfg.mapH}|${cfg.override ?? ""}`;
   const hit = scheduleCache.get(key);
   if (hit) return hit;
+  if (world) {
+    const out = worldRoomSchedule(cfg.worldStartMs!, cfg.durationMs, cfg.mapW, cfg.mapH);
+    if (scheduleCache.size > 32) scheduleCache.clear();
+    scheduleCache.set(key, out);
+    return out;
+  }
   const rng = mulberry32((cfg.seed ^ 0x5eed1234) >>> 0);
   const segments: WeatherSegment[] = [];
   if (cfg.override) {
@@ -158,6 +179,92 @@ export function envSchedule(cfg: EnvConfig): EnvSchedule {
   const out = { segments, strikes };
   scheduleCache.set(key, out);
   return out;
+}
+
+// ---------------------------------------------------------------- hex world sky (HW §3.2, WP-7)
+
+export const WORLD_ENV = {
+  /** The world weather is one chain of segments per UTC day, seeded by the day number (worldDaySchedule). */
+  DAY_MS: 86_400_000,
+  /**
+   * The world's time of day loops over the in-game minutes maps may show (RAID_TIMES): from the earliest
+   * start to the latest start + RAID_SPAN_MIN — today 07:00–18:30, full daylight (night is off, Vlad 11.10).
+   * At the end it starts a new morning (light stays 1 across the cut: sunLight is 1 on both sides). A night
+   * row in RAID_TIMES widens the window up to the whole day.
+   */
+  TOD_FROM_MIN: Math.min(...RAID_TIMES.map((r) => r.startMin[0])),
+  TOD_TO_MIN: Math.min(
+    Math.min(...RAID_TIMES.map((r) => r.startMin[0])) + 1440,
+    Math.max(...RAID_TIMES.map((r) => r.startMin[1])) + RAID_SPAN_MIN,
+  ),
+} as const;
+
+/** The world's in-game minute of the day at wall ms `t` (ENV.TOD_RATE game minutes per real minute, looping over the window). */
+export function worldTodAt(t: number): number {
+  const span = WORLD_ENV.TOD_TO_MIN - WORLD_ENV.TOD_FROM_MIN;
+  const g = ((t / 60_000) * ENV.TOD_RATE) % span;
+  return WORLD_ENV.TOD_FROM_MIN + (g < 0 ? g + span : g);
+}
+
+/** Seed of UTC day `day` of the world weather. */
+function worldDaySeed(day: number): number {
+  return (Math.imul(day ^ 0x2c1b3c6d, 0x9e3779b1) ^ 0x5eed1234) >>> 0;
+}
+
+const dayCache = new Map<string, EnvSchedule>();
+
+/**
+ * The world weather of UTC day `day` in wall ms: segments covering [day × DAY_MS, (day + 1) × DAY_MS) (the
+ * last one cut at midnight; the next day starts its own chain, sampleEnv blends across the cut) and the
+ * lightning of its storms. Same rules as a raid's schedule (INITIAL of the window's time, NEXT, strikes).
+ */
+export function worldDaySchedule(day: number, mapW: number, mapH: number): EnvSchedule {
+  const key = `${day}|${mapW}|${mapH}`;
+  const hit = dayCache.get(key);
+  if (hit) return hit;
+  const rng = mulberry32(worldDaySeed(day));
+  const t0 = day * WORLD_ENV.DAY_MS;
+  const t1 = t0 + WORLD_ENV.DAY_MS;
+  const segments: WeatherSegment[] = [];
+  let kind = pickWeighted(rng, INITIAL[raidTimeOf(WORLD_ENV.TOD_FROM_MIN)]).k;
+  for (let t = t0; t < t1; ) {
+    const len = randInt(rng, ENV.SEGMENT_MIN_MS, ENV.SEGMENT_MAX_MS);
+    segments.push({ kind, startMs: t, endMs: Math.min(t1, t + len) });
+    t += len;
+    kind = pickWeighted(rng, NEXT[kind]).k;
+  }
+  const strikes: Strike[] = [];
+  for (const s of segments) {
+    if (s.kind !== "storm") continue;
+    let t = s.startMs + ENV.BLEND_MS / 2;
+    for (;;) {
+      t += -Math.log(1 - rng()) * ENV.LIGHTNING_MEAN_GAP_MS + ENV.LIGHTNING_MIN_GAP_MS;
+      if (t >= s.endMs) break;
+      strikes.push({ t: Math.round(t), x: randRange(rng, 0, mapW), y: randRange(rng, 0, mapH) });
+    }
+  }
+  if (dayCache.size > 8) dayCache.clear();
+  const out = { segments, strikes };
+  dayCache.set(key, out);
+  return out;
+}
+
+/**
+ * The world timeline seen from a room whose clock 0 is wall ms `startMs`: segments and strikes shifted to
+ * the room's clock, from the segment before clock 0 (so sampleEnv blends from the world's previous kind) to
+ * ENV.SEGMENT_MAX_MS past `durationMs` (a room outlives its wipe by the hard stop).
+ */
+function worldRoomSchedule(startMs: number, durationMs: number, mapW: number, mapH: number): EnvSchedule {
+  const from = startMs - ENV.SEGMENT_MAX_MS;
+  const to = startMs + durationMs + ENV.SEGMENT_MAX_MS;
+  const segments: WeatherSegment[] = [];
+  const strikes: Strike[] = [];
+  for (let d = Math.floor(from / WORLD_ENV.DAY_MS); d <= Math.floor(to / WORLD_ENV.DAY_MS); d++) {
+    const day = worldDaySchedule(d, mapW, mapH);
+    for (const g of day.segments) if (g.endMs > from && g.startMs < to) segments.push({ kind: g.kind, startMs: g.startMs - startMs, endMs: g.endMs - startMs });
+    for (const k of day.strikes) if (k.t >= from && k.t < to) strikes.push({ t: k.t - startMs, x: k.x, y: k.y });
+  }
+  return { segments, strikes };
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -208,7 +315,9 @@ export function sampleEnv(cfg: EnvConfig, clockMs: number): EnvSample {
   const b = WEATHER_PARAMS[seg.kind];
   const mix = (key: keyof WeatherParams) => lerp(a[key], b[key], blend);
   const wetness = lerp(a.rain > 0 ? 1 : 0, b.rain > 0 ? 1 : 0, clamp01(into / ENV.WET_BLEND_MS));
-  const todMin = (cfg.todStartMin + (t / 60_000) * ENV.TOD_RATE) % 1440;
+  const todMin = cfg.worldStartMs !== undefined && Number.isFinite(cfg.worldStartMs)
+    ? worldTodAt(cfg.worldStartMs + t)
+    : (cfg.todStartMin + (t / 60_000) * ENV.TOD_RATE) % 1440;
   let flash = 0;
   for (const s of strikes) {
     if (s.t > t) break; // strikes are sorted ascending
@@ -236,14 +345,25 @@ export function strikesBetween(cfg: EnvConfig, t0: number, t1: number): Strike[]
   return envSchedule(cfg).strikes.filter((s) => s.t >= t0 && s.t < t1);
 }
 
-/** Helper both sides use. */
-export function envConfigOf(
-  state: { envSeed: number; todStartMin: number; durationMs: number; weatherOverride: string },
-  map: { width: number; height: number },
-): EnvConfig {
+/** BattleState fields the environment reads (envConfigOf; `tile` / `startedAt`: the hex world's sky). */
+export interface EnvStateFields {
+  envSeed: number;
+  todStartMin: number;
+  durationMs: number;
+  weatherOverride: string;
+  /** Hex world: the tile key of the room ("" / absent = the Steppe: the raid's own schedule). */
+  tile?: string;
+  /** Wall ms of the room's clock 0 (BattleState.startedAt). */
+  startedAt?: number;
+}
+
+/** Helper both sides use. A tile room (state.tile set, startedAt > 0) samples the world's sky (HW §3.2). */
+export function envConfigOf(state: EnvStateFields, map: { width: number; height: number }): EnvConfig {
+  const world = !!state.tile && typeof state.startedAt === "number" && Number.isFinite(state.startedAt) && state.startedAt > 0;
   return {
     seed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs,
     mapW: map.width, mapH: map.height,
     override: (WEATHER_KINDS as readonly string[]).includes(state.weatherOverride) ? (state.weatherOverride as WeatherKind) : "",
+    ...(world ? { worldStartMs: state.startedAt } : {}),
   };
 }

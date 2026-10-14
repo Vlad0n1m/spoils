@@ -16,7 +16,7 @@ import { HEADERS, REPLAY, REPLAY_INGEST_PATH, decodeReplayChunk, encodeReplayChu
 import { signGameServerBody } from "../game-server-hmac";
 import { closeTestDb, lockTestDb, openTestDb } from "../inventory/test-db";
 import { checkApiMutation } from "../request-guard";
-import { listReplays, purgeOldReplays, readReplay, readReplayChunks } from "./replay";
+import { listReplays, purgeOldReplays, readReplay, readReplayChunks, replayChunkUploadSchema } from "./replay";
 import { handleReplayIngest } from "./replay-ingest";
 
 const { db, pool } = openTestDb();
@@ -154,6 +154,9 @@ describe("replay ingest", () => {
     await bad({ ...good, seq: REPLAY.MAX_SEQ + 1 }, "bad_body");
     await bad({ ...good, endMs: good.startMs - 1 }, "bad_body");
     await bad({ ...good, mapId: "Steppe Outskirts" }, "bad_body");
+    await bad({ ...good, mapId: "hex/s1a/9/9" }, "bad_body");
+    // A hex tile room records too (WP-7): its map id is a tile of the shipped world meta.
+    assert.equal(replayChunkUploadSchema.safeParse({ ...good, mapId: "hex/s1a/1/0" }).success, true);
     await bad({ ...good, data: "!!notbase64!!" }, "bad_body");
     await bad({ ...good, data: Buffer.from("not deflate at all").toString("base64") }, "bad_data", "inflate");
     await bad({ ...good, rawBytes: good.rawBytes + 1 }, "bad_data", "raw_size");

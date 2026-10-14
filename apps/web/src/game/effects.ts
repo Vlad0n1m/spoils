@@ -1879,7 +1879,7 @@ class WorldFxSystem implements GameSystem {
       try {
         if (!this.cfg || !sameEnvSource(this.envSrc, state, map)) {
           rememberEnvSource(this.envSrc, state, map);
-          this.cfg = envConfigOf({ envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride }, map);
+          this.cfg = envConfigOf({ envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride, tile: state.tile, startedAt: state.startedAt }, map);
         }
         this.wetness = sampleEnv(this.cfg, ctx.clockMs()).wetness;
       } catch {
@@ -2086,7 +2086,7 @@ class AmbientSystem implements GameSystem {
     try {
       if (!this.cfg || !sameEnvSource(this.envSrc, state, map)) {
         rememberEnvSource(this.envSrc, state, map);
-        this.cfg = envConfigOf({ envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride }, map);
+        this.cfg = envConfigOf({ envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride, tile: state.tile, startedAt: state.startedAt }, map);
       }
       const e = sampleEnv(this.cfg, ctx.clockMs());
       // A lightning flash is not daylight: keep the last light level through it.

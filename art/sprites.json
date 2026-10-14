@@ -329,6 +329,11 @@
       "prompt": "A heavy military door key with a red rubber head and a red metal tag on a steel ring, no text."
     },
     {
+      "id": "evac_flare",
+      "size": 128,
+      "prompt": "A red signal flare stick: a red cardboard tube with a black striker cap on one end and a short white paper fuse, a small orange spark at the fuse tip, no text."
+    },
+    {
       "id": "note_cache",
       "size": 128,
       "prompt": "A folded torn piece of yellowed paper with a hand-drawn treasure map sketch and a red X mark, no letters or text."

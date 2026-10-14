@@ -34,6 +34,7 @@ import {
   playerStatus,
   replayStatus,
   screenToWorld,
+  subjectHas,
   subjectPos,
   timelineGaps,
   visibleEvents,
@@ -274,6 +275,54 @@ describe("model", () => {
     assert.deepEqual(subjectPos(sub, entsAt(s0, s1, 450), m.leaves, 450), { x: 110, y: 100, onMap: false }, "dead: the corpse");
     assert.equal(subjectPos(m.subject("r:9")!, [], m.leaves, 100), null, "not on the map, never left yet");
   });
+});
+
+describe("reused runtime indexes (tile rooms, HW §7.8)", () => {
+  // Index 4: Alice from 0 (dies at 200), Bob from 500 on the same index (a later chunk's roster names Bob).
+  const alice = spawn(4, { nickname: "Alice", userId: "ua", entryId: "ea" });
+  const bob = spawn(4, { nickname: "Bob", userId: "ub", entryId: "eb", color: 9 });
+  const npc = spawn(6, { kind: "marauder", nickname: "", userId: "", entryId: "" });
+  const c0 = chunk(0, 0, [{ t: 0, ents: [ent(4, 100, 100), ent(6, 300, 300, { kind: "marauder" })] }, { t: 200, ents: [ent(4, 100, 100, { alive: false }), ent(6, 300, 300, { kind: "marauder" })] }], {
+    endMs: 400,
+    roster: [npc],
+    events: [
+      { t: 0, type: "spawn", spawn: alice },
+      { t: 150, type: "kill", victim: 4, killer: 6, weapon: "rifle" },
+    ],
+  });
+  const c1 = chunk(1, 400, [{ t: 500, ents: [ent(4, 900, 900), ent(6, 300, 300, { kind: "marauder" })] }, { t: 800, ents: [ent(4, 950, 900, { extracted: true, alive: false })] }], {
+    endMs: 1000,
+    roster: [npc],
+    events: [
+      { t: 500, type: "spawn", spawn: bob },
+      { t: 790, type: "exit", r: 4, exit: "extract", extractId: "N1" },
+    ],
+  });
+  const c2 = chunk(2, 1000, [{ t: 1000, ents: [ent(6, 300, 300, { kind: "marauder" })] }], { endMs: 1100, final: true, roster: [npc, bob], events: [{ t: 1100, type: "wipe" }] });
+
+  for (const order of [[c0, c1, c2], [c2, c1, c0], [c1, c2, c0]]) {
+    it(`names the runtime an index held at each moment (chunks ${order.map((c) => c.seq).join(",")})`, () => {
+      const m = new ReplayModel();
+      for (const c of order) m.add(c);
+      assert.equal(m.name(4, 100), "Alice");
+      assert.equal(m.name(4, 600), "Bob");
+      assert.equal(m.name(4), "Bob", "without a time: the latest runtime");
+      assert.equal(m.spawnAt(4, 300)?.userId, "ua");
+      const lines = m.events.filter((e) => e.type === "kill" || e.type === "exit").map((e) => describeEvent(e, (r, t) => m.name(r, t)));
+      assert.deepEqual(lines, ["Мародёр #6 убил Alice · Assault rifle", "Bob вышел через эвакуацию · N1"]);
+      const ps = m.players();
+      assert.deepEqual(ps.map((p) => [p.key, p.name, p.runs.map((r) => [r.r, r.spawnT, r.leaveT, r.leave])]), [
+        ["u:ua", "Alice", [[4, 0, 200, "dead"]]],
+        ["u:ub", "Bob", [[4, 500, 790, "extract"]]],
+      ]);
+      // A player's subject holds the index only while it was theirs.
+      const a = m.subject("u:ua")!;
+      assert.equal(subjectHas(a, 4, 100), true);
+      assert.equal(subjectHas(a, 4, 600), false);
+      assert.deepEqual(visibleEvents(m.events, a, new Set<EventCat>(EVENT_CATS)).map((e) => `${e.t}:${e.type}`), ["0:spawn", "150:kill", "1100:wipe"]);
+      assert.deepEqual(visibleEvents(m.events, m.subject("u:ub"), new Set<EventCat>(EVENT_CATS)).map((e) => `${e.t}:${e.type}`), ["500:spawn", "790:exit", "1100:wipe"]);
+    });
+  }
 });
 
 describe("filters", () => {

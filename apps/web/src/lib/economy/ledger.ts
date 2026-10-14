@@ -20,7 +20,9 @@ export type CreditReason =
   /** iDos edition SPOILS shop's CR pack (removed by loot v2, WP-3). Kept for old rows. */
   | "idos_shop"
   /** Founding a guild for 5 000 CR (before 14.10; now paid in SPOILS, lib/guild/create-pay.ts). Kept for old rows. */
-  | "guild_create";
+  | "guild_create"
+  /** Hex world (WP-7): an evac flare from the trader (lib/world/evac.ts buyFlare), ref `flare:<UTC day>:<requestId>`. */
+  | "evac_flare";
 
 export type CreditResult =
   | { ok: true; applied: boolean; balance: number }

@@ -34,7 +34,7 @@
 			"x": -40,
 			"y": 1400,
 			"width": 1240,
-			"height": 2620,
+			"height": 3120,
 			"color": "4",
 			"label": "Игра"
 		},
@@ -214,7 +214,7 @@
 			"type": "file",
 			"file": "Документы.md",
 			"x": -40,
-			"y": 4080,
+			"y": 4580,
 			"width": 760,
 			"height": 560
 		},
@@ -408,6 +408,16 @@
 			"height": 720,
 			"color": "5",
 			"text": "### Движок очков сезона v1 (WP-11)\nВетка `wp-11-season-engine`, влито в `hex-world` 15.10 (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §1–§3, как сделано — §3.1; выкатка — `docs/OPERATIONS.md` «Сезон v1».\n- web `apps/web/src/lib/season/`: сезоны — строки `seasons` (`s0` → S1 скриптом `season-start.ts`), всё читает `seasonNow`; журнал `season_points` только дописывается (триггер 037), каждая строка с `zero_reason`; лимит аккаунта (`season_user_weeks`); доска из журнала по держателям счёта (`holders.ts`, ключ строки `coalesce(lock_user_id, user_id)`: слияние после T−21 счёт не двигает)\n- cron `season-week-close` (00:10): закрытие недель — P-11 связанных, P-12 PvP, кэш, дайджест; снимок доски дня; строка ленты `season_top3` (через `postFeed` WP-14)\n- cron `season-roster-lock` (каждый час): снимок состава T−21 и заявки на приз\n- право на приз и `Your share` (`claims.ts`, `prizeSplit` книги), hold / release / void и пауза (`marks.ts`, `/admin/integrity`)\n- API: `/api/season/{board,board/me,board/daily,rules,digests}` (в доске — фонд и топ-5 вклада; `board/me` — общая часть в памяти 30 с); инварианты §8.10 — `lib/admin/invariants/season.ts`\n- метки по флагу: сторона жертвы — только PvP от её жертв (A-2), void гильдии — A-14; права `UPDATE`/`DELETE` на журнал отозваны у роли web\n- пробное слияние с WP-12 — ветка `wp-11-wp-12-trial` (рецепт — план WP-11)\nЧисла — `SEASON_RULES` книги правил. Хвосты (WP-10 ресурсы, WP-12 держатели, WP-14 лента, WP-15 UI) — план WP-11."
+		},
+		{
+			"id": "hexcode",
+			"type": "text",
+			"x": 0,
+			"y": 4060,
+			"width": 1160,
+			"height": 420,
+			"color": "4",
+			"text": "### 🧩 Мир гексов в коде (WP-7, не выкачено)\nВетка `wp-7-tile-rooms`; план `docs/HEX_WORLD_PLAN.md` WP-7, `docs/OPERATIONS.md` «Мир из гексов».\n\n- **Хост:** `game-server/src/world/tile-directory.ts` — `TileDirectory`: комната на (тайл, цикл), прогрев до listen, сон, `reopen_empty` после краха, free-list индексов; включает `WORLD_SERVER_ID`\n- **W (web):** `lib/world/*` — назначение хостов, heartbeat и void, места (`seat_claims`, квота стороны), уровни открытости, платный выход T2, домашний сервер\n- **API:** хостам (HMAC) `/api/world/{assignment,heartbeat,evac}`; публично `/api/world/{hex,servers,levels}` (hex — через кэш nginx `world_hex`); вход `/api/world/join` (флаг `world_hex`); лидер отряда — `/api/party/tile`\n- **БД:** миграция 034 — `world_servers`, `world_tiles`, `world_tile_open` (журнал уровней), `room_heartbeats`, `seat_claims`, `tile_evac_uses`, `world_metrics`, `world_fill_samples`\n- **Небо мира** — shared `environment.ts` (одна погода и час у соседей); уровень руками — только `WORLD_LEVEL_WRITERS`\n- **Серверы:** новый — когда все открытые ≥ 90 % активных (Влад); аирдропы тайла по тиру; `PROTOCOL_V` привязан к дайджестам мира"
 		},
 		{
 			"id": "payouts",
@@ -836,6 +846,46 @@
 			"toNode": "seasonengine",
 			"toSide": "right",
 			"label": "season-week-close, season-roster-lock"
+		},
+		{
+			"id": "e-hexworld-hexcode",
+			"fromNode": "hexworld",
+			"fromSide": "bottom",
+			"toNode": "hexcode",
+			"toSide": "top",
+			"label": "реализация (WP-7)"
+		},
+		{
+			"id": "e-hexcode-game",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "game",
+			"toSide": "bottom",
+			"label": "TileDirectory на хостах"
+		},
+		{
+			"id": "e-hexcode-web",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "web",
+			"toSide": "bottom",
+			"label": "lib/world, API мира"
+		},
+		{
+			"id": "e-hexcode-pg",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "pg",
+			"toSide": "bottom",
+			"label": "миграция 034"
+		},
+		{
+			"id": "e-hexcode-nginx",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "nginx",
+			"toSide": "bottom",
+			"label": "кэш /api/world/hex"
 		},
 		{
 			"id": "e_engine_payouts",

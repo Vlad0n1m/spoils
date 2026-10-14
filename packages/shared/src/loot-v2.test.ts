@@ -12,6 +12,7 @@ import {
   liveUnique,
   mintRng,
   mintTableTier,
+  rollAirdropCrate,
   rollAirdropUniques,
   rollBossBag,
   rollFieldFinds,
@@ -25,7 +26,8 @@ import { WEAPONS } from "./items.js";
 import { BOSS_KINDS } from "./map/types.js";
 import { mulberry32 } from "./rng.js";
 import { LOOT_SOURCES, MINT_TABLES, RV, rvCents, slotPrice } from "./tile-loot.js";
-import { TILE_TIERS, type TileTier } from "./world-rules.js";
+import { TILE, TILE_TIERS, type TileTier } from "./world-rules.js";
+import { DROP, planSupplyDrops, planTileAirdrops } from "./world-events.js";
 
 const isWeapon = (u: LootUnique) => itemDef(u.def)?.cat === "weapon";
 const legal = (u: LootUnique) => {
@@ -203,6 +205,56 @@ test("airdrops (HW §10.7): T1 none; T2 one with p 0.5; T3 one; T4 one or two; m
     assert.ok(Math.abs(pairs / Math.max(1, hits) - meanCount) < 0.06, `T${t} count ${(pairs / hits).toFixed(2)}`);
     if (t === 4) assert.ok(legendary > 0);
     else assert.equal(legendary, 0);
+  }
+});
+
+test("hex tile airdrops (HW §9.10, §10.7): chance and count per tile cycle, not per crate; one airdrop per crate", () => {
+  const N = 4000;
+  const from = DROP.FIRST_ANNOUNCE_MS + DROP.WARN_MS;
+  const to = TILE.CYCLE_MS - DROP.NO_LAND_LAST_MS;
+  for (const t of TILE_TIERS) {
+    const a = LOOT_SOURCES.AIRDROPS[t];
+    const counts = new Map<number, number>();
+    for (let s = 1; s <= N; s++) {
+      const plan = planTileAirdrops(s, t, TILE.CYCLE_MS);
+      assert.deepEqual(planTileAirdrops(s, t, TILE.CYCLE_MS), plan, "deterministic from the loot seed");
+      counts.set(plan.length, (counts.get(plan.length) ?? 0) + 1);
+      plan.forEach((d, i) => {
+        assert.equal(d.n, i + 1);
+        assert.equal(d.announceAt, d.landAt - DROP.WARN_MS);
+        assert.ok(d.landAt >= from && d.landAt <= to, `T${t} landing ${d.landAt} inside the cycle window`);
+        if (i > 0) assert.ok(d.landAt > plan[i - 1]!.landAt);
+      });
+    }
+    if (!a) {
+      assert.deepEqual([...counts.keys()], [0], "T1: no airdrops (and no consumable crates)");
+      continue;
+    }
+    const [lo, hi] = a.count;
+    for (const c of counts.keys()) assert.ok(c === 0 ? a.chance < 1 : c >= lo && c <= hi, `T${t}: ${c} airdrops`);
+    const hits = N - (counts.get(0) ?? 0);
+    assert.ok(Math.abs(hits / N - a.chance) < 0.03, `T${t} airdrop chance ${(hits / N).toFixed(3)}`);
+    if (hi > lo) for (let c = lo; c <= hi; c++) assert.ok((counts.get(c) ?? 0) > N * 0.4 * a.chance, `T${t}: ${c} airdrops seen`);
+  }
+  // The Steppe keeps its 2–3 crates (HW §10.17).
+  for (let s = 1; s < 200; s++) {
+    const n = planSupplyDrops(s).length;
+    assert.ok(n >= DROP.COUNT_MIN && n <= DROP.COUNT_MAX);
+  }
+  // A crate is one airdrop: a weapon of the tier's mix and an armor of its mix, no chance or count roll.
+  assert.deepEqual(rollAirdropCrate(mulberry32(1), 1, true), []);
+  for (const t of [2, 3, 4] as const) {
+    const a = LOOT_SOURCES.AIRDROPS[t]!;
+    for (let s = 1; s < 500; s++) {
+      const out = rollAirdropCrate(mulberry32(s), t, t === 4);
+      assert.deepEqual(rollAirdropCrate(mulberry32(s), t, t === 4), out);
+      assert.equal(out.length, 2);
+      legal(out[0]!);
+      legal(out[1]!);
+      assert.ok(isWeapon(out[0]!) && a.armor.some((x) => x.def === out[1]!.def));
+      assert.ok(out[0]!.rarity >= Math.min(...a.weapon.map((r) => r.rarity)), `T${t} rarity ${out[0]!.rarity}`);
+      if (t !== 4) assert.ok(out[0]!.rarity < 3);
+    }
   }
 });
 

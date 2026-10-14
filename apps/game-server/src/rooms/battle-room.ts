@@ -4,10 +4,18 @@ import {
   BOSS_KINDS,
   C2S,
   CLOSE_CODES,
+  EVAC,
+  SITE_KINDS,
+  hexLayout,
+  layoutTile,
+  type MapId,
+  type SiteKind,
   MATCH,
   PARTY,
   S2C,
+  SERVER,
   SERVER_TICK_MS,
+  TILE,
   WORLD,
   WORLD_JOIN_ERR,
   type BattleState,
@@ -33,7 +41,10 @@ import { spectateEnd, spectateTarget, spectatorBatch } from "../sim/spectate.js"
 import type { MatchEvent } from "../sim/types.js";
 import { ViewSync } from "../sim/views.js";
 import { worldNow } from "../world/clock.js";
-import { worldDirectory, type ShardRoom, type WorldCreateOptions } from "../world/directory.js";
+import { type ShardRoom, type WorldCreateOptions } from "../world/directory.js";
+import { activeAdmitter } from "../world/admission.js";
+import type { TileCreateOptions } from "../world/tile-directory.js";
+import { hostIdentity } from "../world/host.js";
 import { startShardReplay } from "../world/replay-upload.js";
 import type { ReplayRecorder } from "../sim/replay-recorder.js";
 import { trackTelemetry, type TelemetryTracker } from "../sim/telemetry.js";
@@ -42,8 +53,10 @@ import { TickStats, fmtTickSummary, perfLogEnabled } from "./tick-stats.js";
 
 // Process boot (map-boot, WP-M2): this module is imported once by index.ts before the server
 // listens, so the static map runtime (MapData, indexes, walk grid, region graph) is built here and
-// never inside a room creation or a tick.
-const bootMap = warmMatchMap();
+// never inside a room creation or a tick. A hex host (WP-7) builds its tiles' runtimes instead: those
+// of its first assignment before it listens (index.ts → TileDirectory.prepare), then those a later
+// assignment adds, on the poll (world/assignment.ts warmAssigned) — a room's creation finds them cached.
+const bootMap = hostIdentity() ? null : warmMatchMap();
 if (bootMap) console.log(`[game-server] map ${bootMap.map.id} ${bootMap.hash} ready (${bootMap.buildMs.toFixed(0)} ms, ${bootMap.regions.count} regions)`);
 
 /**
@@ -63,7 +76,9 @@ export function checkJoinMapHash(options: unknown): void {
 interface CreateOptions {
   /** Must equal LAUNCH_KEY: only the WorldDirectory may create battles. */
   launchKey: string;
-  world: WorldCreateOptions;
+  world?: WorldCreateOptions;
+  /** Hex world (WP-7): a tile room of the TileDirectory instead of a Steppe shard. */
+  tile?: TileCreateOptions;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,6 +111,51 @@ export function sanitizeWorld(raw: unknown): WorldCreateOptions | null {
     envSeed: o.envSeed,
     bossEvent: (o.bossEvent as BossKind | null) ?? null,
     mode: o.mode,
+  };
+}
+
+const TILE_KEY_RE = /^-?\d{1,2},-?\d{1,2}$/;
+
+/**
+ * The create options of a hex tile room (TileDirectory), checked again like a shard's, or null: the
+ * world part (sanitizeWorld rules, shard 0, no boss event, the tile's own entry close) and the tile part
+ * (world id, a key and map id of the layout, tier, yard set, reopen).
+ */
+export function sanitizeTile(raw: unknown): TileCreateOptions | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const w = sanitizeWorld({ ...o, entryCloseMs: Math.min(Number(o.entryCloseMs), WORLD.MAP_MS) });
+  const t = o.tile as Record<string, unknown> | undefined;
+  if (!w || !t || typeof t !== "object" || o.bossEvent !== null) return null;
+  if (typeof t.worldId !== "string" || !/^[a-z0-9]{1,16}$/.test(t.worldId)) return null;
+  if (typeof t.key !== "string" || !TILE_KEY_RE.test(t.key)) return null;
+  const lt = layoutTile(hexLayout(), t.key);
+  if (!lt || t.mapId !== lt.mapId || t.tier !== lt.tier) return null;
+  if (!(SITE_KINDS as readonly unknown[]).includes(t.siteKind)) return null;
+  if (!Number.isInteger(t.reopen) || (t.reopen as number) < 0 || (t.reopen as number) > 100) return null;
+  if (typeof t.reopenEmpty !== "boolean" || (t.reopen as number) > 0 !== t.reopenEmpty) return null;
+  const evacLeft = Number.isInteger(t.evacLeft) ? Math.max(0, Math.min(EVAC.PAID_PER_CYCLE, t.evacLeft as number)) : 0;
+  return {
+    matchId: w.matchId,
+    cycleId: w.cycleId,
+    shard: 0,
+    cycleStartsAt: w.cycleStartsAt,
+    entryCloseMs: w.entryCloseMs,
+    matchSeed: w.matchSeed,
+    lootSeed: w.lootSeed,
+    envSeed: w.envSeed,
+    bossEvent: null,
+    mode: w.mode,
+    tile: {
+      worldId: t.worldId,
+      key: t.key,
+      tier: lt.tier,
+      mapId: lt.mapId,
+      siteKind: t.siteKind as SiteKind,
+      reopen: t.reopen as number,
+      reopenEmpty: t.reopenEmpty,
+      evacLeft,
+    },
   };
 }
 
@@ -139,6 +199,8 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   // maxClients stays Infinity (D3 / B5): capacity is the directory's, so no seat count can lock the room.
   /** Tick timing samples, only with BATTLE_PERF_LOG=1. */
   private perf: TickStats | null = perfLogEnabled() ? new TickStats() : null;
+  /** Hex world heartbeat (HW §5.4 step_p99): step times since the last takeStepP99, ms. */
+  private stepTimes: number[] = [];
   // null = no automatic patch interval (Colyseus' typings say number; the setter accepts null).
   override patchRate = null as unknown as number;
   /** The shard's Match (the directory reads it for admission). */
@@ -161,6 +223,8 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   private readonly partyShown = new Set<number>();
   /** Admin replay of this shard-cycle (world/replay-upload.ts); null when recording is off. */
   private replay: ReplayRecorder | null = null;
+  /** The tile room sleeps (HW §5.5): the simulation interval runs at SERVER.SLEEP_TICK_HZ. */
+  private sleepRate = false;
   /** Spectator rosterIndex → the mate it watches and that mate's Player id as last sent. */
   private readonly spectating = new Map<number, { target: number; id: string }>();
   /** WP-13 (GS §8.3 A-11): the shard's exit telemetry counters (sim/telemetry.ts). */
@@ -188,14 +252,18 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
    */
   static override async onAuth(_token: string, options: unknown): Promise<JoinTicket> {
     const ticket = authenticate(options);
-    checkJoinMapHash(options);
-    await worldDirectory.admit(ticket);
+    const dir = activeAdmitter();
+    // A hex host checks the map hash per tile inside its admission (TileDirectory.admit).
+    if (dir.kind === "steppe") checkJoinMapHash(options);
+    await dir.admit(ticket, options);
     return ticket;
   }
 
   override onCreate(opts: CreateOptions) {
     if (!isLaunchKey(opts?.launchKey)) this.abortCreate("battle: not launched by the world directory");
-    const world = sanitizeWorld(opts?.world);
+    const tile = opts?.tile !== undefined ? sanitizeTile(opts.tile) : null;
+    if (opts?.tile !== undefined && !tile) this.abortCreate("battle: invalid tile options");
+    const world = tile ?? sanitizeWorld(opts?.world);
     if (!world) this.abortCreate("battle: invalid world options");
     this.match = new Match({
       roster: [],
@@ -209,14 +277,20 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
       mint: true,
       shellBuild: lootShellBuild(),
       now: worldNow,
+      ...(tile ? { mapId: tile.tile.mapId as MapId } : {}),
       world: {
         cycleId: world.cycleId,
         shard: world.shard,
         cycleStartsAt: world.cycleStartsAt,
         entryCloseMs: world.entryCloseMs,
         bossEvent: world.bossEvent,
+        // Hex world (WP-7): the tile, its yard set, a crash reopen, the paid extracts W counted so far.
+        ...(tile
+          ? { tile: { worldId: tile.tile.worldId, key: tile.tile.key, tier: tile.tile.tier, siteKind: tile.tile.siteKind, reopenEmpty: tile.tile.reopenEmpty, evacLeft: tile.tile.evacLeft } }
+          : {}),
       },
     });
+    this.match.onWake = () => this.wakeRate();
     this.views = new ViewSync(this.match);
     this.replay = startShardReplay(this.match);
     this.telemetry = trackTelemetry(this.match);
@@ -409,11 +483,54 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     await this.disconnect(CLOSE_CODES.WIPED);
   }
 
+  /** Tick time p99 since the last call (the heartbeat's step_p99), then a new window. */
+  takeStepP99(): number {
+    const xs = this.stepTimes.sort((a, b) => a - b);
+    this.stepTimes = [];
+    return xs.length ? xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.99))]! : 0;
+  }
+
+  /**
+   * HW §5.5 sleep of a tile room: the room ticks at SERVER.SLEEP_TICK_HZ, the Match steps only its timers
+   * (Match.sleepStep), and nothing goes out — no replay (its chunk is sealed when the room falls asleep), no
+   * telemetry, views, patches, `ev` batches or party positions. The web reports of the step (an exit, the
+   * wipe's end report) still go. Match.wake (an admission) puts the full rate back at once.
+   */
+  private sleepTick(dtMs: number): void {
+    if (!this.sleepRate) {
+      this.sleepRate = true;
+      this.replay?.pause();
+      this.setSimulationInterval((dt) => this.tick(dt), 1000 / SERVER.SLEEP_TICK_HZ);
+    }
+    try {
+      this.match.step(dtMs);
+    } catch (e) {
+      console.error(`[battle ${this.match.state.matchId}] sleep step failed:`, e);
+    }
+    const events = this.match.drainEvents();
+    if (events.length > 0) this.dispatchReports(events);
+    // The wipe ended the match in its sleep: the end report went, nobody is here to see a patch.
+    if (!this.match.asleep && !this.finishing) this.wakeRate();
+  }
+
+  /** Back to SERVER_TICK_MS after the sleep (Match.onWake, or the step itself left the sleep). */
+  private wakeRate(): void {
+    if (!this.sleepRate || this.disposedFlag) return;
+    this.sleepRate = false;
+    this.setSimulationInterval((dt) => this.tick(dt), SERVER_TICK_MS);
+  }
+
   private tick(dtMs: number) {
-    const t0 = this.perf ? performance.now() : 0;
+    if (this.match.asleep && !this.finishing) {
+      this.sleepTick(dtMs);
+      return;
+    }
+    if (this.sleepRate) this.wakeRate();
+    const t0 = this.perf || this.match.tile ? performance.now() : 0;
     if (!this.finishing) {
       try {
         this.match.step(dtMs);
+        if (this.match.tile && this.stepTimes.length < 4096) this.stepTimes.push(performance.now() - t0);
       } catch (e) {
         // One bad tick must not take down the room (and every player's items with it).
         console.error(`[battle ${this.match.state.matchId}] step failed:`, e);
@@ -480,6 +597,17 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
         case "invErr":
           this.byRoster.get(ev.to)?.send(S2C.INV_ERR, ev.msg);
           break;
+        default:
+          break;
+      }
+    }
+    this.dispatchReports(events);
+  }
+
+  /** The web reports among a step's events (exits, world events, the end): sent awake or asleep. */
+  private dispatchReports(events: readonly MatchEvent[]) {
+    for (const ev of events) {
+      switch (ev.type) {
         case "exit":
           void reportExit(ev.report);
           break;
@@ -492,7 +620,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
             boss: ev.boss,
             by: ev.by.slice(0, 64),
             ...(ev.byUserId ? { byUserId: ev.byUserId } : {}),
-            atMs: Math.min(WORLD.MAP_MS, this.match.clock),
+            atMs: Math.min(this.match.tile ? TILE.CYCLE_MS : WORLD.MAP_MS, this.match.clock),
           });
           break;
         case "ended":
@@ -581,7 +709,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     this.summary = summary;
     void this.lock();
     // NPCs have no exit report: anything one still lists rides on the end report (leftOnMap).
-    const full = withNpcSettlement(report, this.match.allRuntimes());
+    const full = withNpcSettlement(report, this.match.settlementRuntimes());
     await Promise.race([reportEnd(full), new Promise((r) => setTimeout(r, SETTLE_WAIT_MS))]);
     this.broadcast(S2C.SETTLED, summary);
     this.clock.setTimeout(() => void this.disconnect(CLOSE_CODES.WIPED), MATCH.DISPOSE_AFTER_END_MS);

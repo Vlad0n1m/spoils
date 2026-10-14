@@ -52,6 +52,7 @@ import {
   mintRng,
   mintTableTier,
   mulberry32,
+  rollAirdropCrate,
   rollAirdropUniques,
   rollBossBag,
   rollFieldFinds,
@@ -286,7 +287,12 @@ export class MintSystem {
       if (!rt.pub.alive || !rt.userId) continue;
       const session = rt.entryId || rt.userId;
       if (this.creditedSessions.has(session)) continue;
+      // Hex world (HW §10.5, WP-7): a session is credited once per tier — a second tile of a tier it was
+      // credited on (it came through a gate, WP-8 carries the mask in the TransitSnapshot) adds nothing.
+      const bit = 1 << this.tier;
+      if (this.m.tile && ((rt.creditedTiers ?? 0) & bit) !== 0) continue;
       this.creditedSessions.add(session);
+      if (this.m.tile) rt.creditedTiers = (rt.creditedTiers ?? 0) | bit;
       const stakeCents = Math.min(a.stake0, stakeCentsOfRuntime(this.m, rt));
       this.credits.push({ stakeCents, atMs: clock, placeAt: clock + BUDGET.PLACE_AFTER_MS });
     }
@@ -410,10 +416,21 @@ export class MintSystem {
    */
   planDrop(n: number, landAt: number): void {
     if (!this.enabled || this.drops.has(n)) return;
-    const items = this.liveAll(rollAirdropUniques(rngFor(this.m.lootSeed, `drop:${n}`), this.tier, this.legendaryAllowed()));
+    const items = this.liveAll(this.rollCrate(rngFor(this.m.lootSeed, `drop:${n}`)));
     const price = items.reduce((s, u) => s + slotPrice(rvCents(u.def, u.rarity), this.tier), 0);
     this.drops.set(n, { landAt, items, price, reserved: 0 });
     this.reserveDrops();
+  }
+
+  /**
+   * One crate's uniques: a hex tile rolls the airdrop chance and count once per cycle when it plans its crates
+   * (world-events planTileAirdrops), so each crate is one airdrop (rollAirdropCrate); the Steppe keeps its
+   * 2–3 crates, each rolling the T2 chance and count (rollAirdropUniques, HW §10.17).
+   */
+  private rollCrate(rng: Rng): LootUnique[] {
+    return this.m.tile
+      ? rollAirdropCrate(rng, this.tier, this.legendaryAllowed())
+      : rollAirdropUniques(rng, this.tier, this.legendaryAllowed());
   }
 
   /** Placement of what is free after the reserves, from credits past PLACE_AFTER_MS. */
@@ -556,7 +573,7 @@ export class MintSystem {
   airdrop(n: number, rng: Rng): ItemLike[] {
     if (!this.enabled) return [];
     const d = this.drops.get(n);
-    const items = d?.items ?? this.liveAll(rollAirdropUniques(rng, this.tier, this.legendaryAllowed()));
+    const items = d?.items ?? this.liveAll(this.rollCrate(rng));
     const avail = (d?.reserved ?? 0) + this.free();
     this.drops.delete(n);
     return this.bundle(items, avail, d ? rngFor(this.m.lootSeed, `dropworn:${n}`) : rng);

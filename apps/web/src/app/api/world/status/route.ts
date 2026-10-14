@@ -1,6 +1,7 @@
 import { db } from "@/db/client";
 import { json } from "@/lib/lobby/route-helpers";
-import { worldStatus } from "@/lib/world/status";
+import { hexEnabled } from "@/lib/world/flags";
+import { hexWorldStatus, worldStatus } from "@/lib/world/status";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,9 @@ export const dynamic = "force-dynamic";
  */
 export async function GET() {
   try {
-    return json(await worldStatus(db), { cache: "public, s-maxage=5, stale-while-revalidate=10" });
+    // Hex world (WP-7): the card from the world servers instead of Steppe shards.
+    const dto = (await hexEnabled(db)) ? await hexWorldStatus(db) : await worldStatus(db);
+    return json(dto, { cache: "public, s-maxage=5, stale-while-revalidate=10" });
   } catch (e) {
     console.error("[world/status] failed", e);
     return json({ error: "internal" }, { status: 500 });

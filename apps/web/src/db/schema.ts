@@ -148,6 +148,8 @@ export const users = pgTable(
     // --- WP-14 --- (migration 040, HW §11.1)
     /** «Hide my name in the world feed»: the feed names this player CHAT.HIDE_NAME_AS (lib/world/events.ts postFeed). */
     feedHideName: boolean("feed_hide_name").notNull().default(false),
+    // --- WP-7 --- (migration 034, HW §5.3): the world server the player picked in the lobby (world_servers.id).
+    worldServer: text("world_server"),
   },
   (t) => ({
     emailIdx: uniqueIndex("users_email_idx").on(t.email),
@@ -603,8 +605,8 @@ export const raids = pgTable(
     poolReleased: integer("pool_released").notNull().default(0),
     startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
-    /** 'match' (legacy roster raid) | 'world' (WORLD v6 shard-cycle). */
-    kind: text("kind").$type<"match" | "world">().notNull().default("match"),
+    /** 'match' (legacy roster raid) | 'world' (WORLD v6 shard-cycle) | 'tile' (hex tile room, WP-7). */
+    kind: text("kind").$type<"match" | "world" | "tile">().notNull().default("match"),
     /** worldCycleOf cycle (world rows). */
     cycleId: integer("cycle_id"),
     shard: smallint("shard").notNull().default(0),
@@ -628,6 +630,19 @@ export const raids = pgTable(
     bossBagFilled: boolean("boss_bag_filled").notNull().default(false),
     // --- WP-3 --- (migration 033): this room may mint one legendary (BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day).
     legendaryToken: text("legendary_token"),
+    // --- WP-7 --- (migration 034, HW §5.4–§5.5, §14): a hex tile room (kind 'tile'): (world_id, tile_key, tile_cycle, reopen).
+    worldId: text("world_id"),
+    tileKey: text("tile_key"),
+    tileCycle: integer("tile_cycle"),
+    layoutId: text("layout_id"),
+    mapHash: text("map_hash"),
+    /** Public path of the host running the room ("/h1"): the client's room URL. */
+    hostPath: text("host_path"),
+    /** 0 = the cycle's first room; n > 0 = the n-th reopen after a host crash (only with reopen_empty). */
+    reopen: smallint("reopen").notNull().default(0),
+    reopenEmpty: boolean("reopen_empty").notNull().default(false),
+    protocolV: smallint("protocol_v"),
+    siteKind: text("site_kind"),
   },
   (t) => ({
     statusStarted: index("raids_status_started_idx").on(t.status, t.startedAt),
@@ -635,6 +650,9 @@ export const raids = pgTable(
     statusEnds: index("raids_status_ends_idx").on(t.status, t.endsAt),
     // --- WP-3 --- (migration 033): today's legendary tokens.
     legendaryDay: index("raids_legendary_day_idx").on(t.startedAt).where(sql`legendary_token is not null`),
+    // --- WP-7 --- (migration 034): one room per (world, tile, cycle, reopen); a reopen only empty.
+    tileCycle: uniqueIndex("raids_tile_cycle").on(t.worldId, t.tileKey, t.tileCycle, t.reopen).where(sql`world_id is not null`),
+    reopenEmpty: check("raids_reopen_empty", sql`${t.reopen} = 0 or ${t.reopenEmpty}`),
   }),
 );
 
@@ -731,9 +749,17 @@ export const raidEntries = pgTable(
      * guild). Season points of the exit go here only while the player is still in it. Not a FK.
      */
     guildId: uuid("guild_id"),
+    // --- WP-7 --- (migration 034, HW §7.5, §15): the session's world server and its current tile (WP-8 moves it on a hop),
+    // the leg number (WP-8's raid_legs) and the party it dropped with (Z-9 mixed squads).
+    worldId: text("world_id"),
+    tileKey: text("tile_key"),
+    legNo: smallint("leg_no").notNull().default(0),
+    partyId: uuid("party_id"),
   },
   (t) => ({
     oneActive: uniqueIndex("raid_entries_one_active").on(t.userId).where(sql`status = 'active'`),
+    // --- WP-7 --- (migration 034): who is on which tile now (world map guild badges, party/where).
+    tileActive: index("raid_entries_tile_active_idx").on(t.worldId, t.tileKey).where(sql`status = 'active'`),
     match: index("raid_entries_match_idx").on(t.matchId, t.status),
     cycleUser: index("raid_entries_cycle_user_idx").on(t.cycleId, t.userId),
     userDay: index("raid_entries_user_day_idx").on(t.userId, t.createdAt),
@@ -1004,6 +1030,8 @@ export const parties = pgTable("parties", {
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  // --- WP-7 --- (migration 034, HW §8.3, §12.2): the leader's T1 pick for the party's drops ("q,r"; null = Auto).
+  dropTile: text("drop_tile"),
 });
 
 /** Party membership; the primary key on user_id is the one-party-per-user rule. */
@@ -1851,6 +1879,9 @@ export const guilds = pgTable(
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     disbandedAt: timestamp("disbanded_at", { withTimezone: true }),
+    // --- WP-7 --- (migration 034, GS §5.6): the guild's home server and when it was last set by its leader.
+    homeServerId: text("home_server_id"),
+    homeSetAt: timestamp("home_set_at", { withTimezone: true }),
   },
   (t) => ({
     tag: uniqueIndex("guilds_tag_idx").on(t.tag),
@@ -2920,6 +2951,189 @@ export const guildTagHolds = pgTable(
   },
   (t) => ({
     reason: check("guild_tag_holds_reason", sql`${t.reason} in ('season', 'prize')`),
+  }),
+);
+
+// ---------------------------------------------------------------------------- hex world (WP-7)
+// --- WP-7 --- (migration 034; docs/HEX_WORLD.md §4, §5, §7.4, §8.1, §14)
+
+/** A world server (HW §5): one hex world of SERVER.CAPACITY players; chosen in the lobby only. */
+export const worldServers = pgTable(
+  "world_servers",
+  {
+    /** "eu1"; hosts are "<id>-h1".."<id>-h<hosts>" (blue) and "-h<N>b" (green). */
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    region: text("region").notNull().default("EU"),
+    layoutId: text("layout_id").notNull(),
+    /** starting (hosts not up yet) → open → draining (no new lobby entries) → closed. full / maintenance are computed. */
+    status: text("status").$type<"starting" | "open" | "draining" | "closed">().notNull().default("starting"),
+    /** Blue host processes of the server (SERVER.HOSTS; 1 on a local one-host world). */
+    hosts: smallint("hosts").notNull().default(4),
+    sort: smallint("sort").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    openedAt: timestamp("opened_at", { withTimezone: true }),
+    drainingSince: timestamp("draining_since", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    statusKnown: check("world_servers_status", sql`${t.status} in ('starting', 'open', 'draining', 'closed')`),
+    hostsRange: check("world_servers_hosts", sql`${t.hosts} between 1 and 16`),
+  }),
+);
+
+/** Which host runs a tile of a server (HW §5.4); next_host_id takes it over at the tile's next wipe (bluegreen.sh move). */
+export const worldTiles = pgTable(
+  "world_tiles",
+  {
+    worldId: text("world_id").notNull(),
+    tileKey: text("tile_key").notNull(),
+    /** GAME_SERVER_ID of the host ("eu1-h2"; plan §5 p. 113). */
+    hostId: text("host_id"),
+    nextHostId: text("next_host_id"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.worldId, t.tileKey] }),
+    host: index("world_tiles_host_idx").on(t.hostId),
+  }),
+);
+
+/** Open level changes of a server (HW §4): the history openTiles reads and the public changelog (cron, rush, Vlad's override). */
+export const worldTileOpen = pgTable(
+  "world_tile_open",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    worldId: text("world_id").notNull(),
+    /** In force from (a tile follows it from its next prewarm). */
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    level: smallint("level").notNull(),
+    prevLevel: smallint("prev_level"),
+    source: text("source").$type<"init" | "daily" | "rush" | "override">().notNull(),
+    reason: text("reason"),
+    /** p75 of concurrent active players (daily), else null. */
+    p75: doublePrecision("p75"),
+    by: uuid("by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    world: index("world_tile_open_world_idx").on(t.worldId, t.at),
+    levelRange: check("world_tile_open_level", sql`${t.level} between 0 and 3`),
+    sourceKnown: check("world_tile_open_source", sql`${t.source} in ('init', 'daily', 'rush', 'override')`),
+  }),
+);
+
+/**
+ * Room heartbeats (HW §5.4): one row per room, upserted every SERVER.HEARTBEAT_MS by its host. UNLOGGED
+ * in SQL (migration 034): a Postgres crash empties it and the hosts fill it again within seconds; the
+ * stale void never reads a missing row as stale (lib/inventory/raids.ts). raids is never touched by it.
+ */
+export const roomHeartbeats = pgTable(
+  "room_heartbeats",
+  {
+    matchId: uuid("match_id").primaryKey(),
+    /** GAME_SERVER_ID of the host (bluegreen.sh up refuses an id with a fresh heartbeat; plan §5 p. 114). */
+    serverId: text("server_id").notNull(),
+    instanceId: text("instance_id").notNull(),
+    worldId: text("world_id").notNull(),
+    tileKey: text("tile_key").notNull(),
+    tileCycle: integer("tile_cycle").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    seatHolders: smallint("seat_holders").notNull().default(0),
+    humans: smallint("humans").notNull().default(0),
+    bodies: smallint("bodies").notNull().default(0),
+    runtimesLeft: smallint("runtimes_left").notNull().default(0),
+    stepP99: doublePrecision("step_p99").notNull().default(0),
+    bySide: jsonb("by_side").$type<Record<string, number>>().notNull().default(sql`'{}'::jsonb`),
+    active: smallint("active").notNull().default(0),
+    asleep: boolean("asleep").notNull().default(false),
+    evacLeft: smallint("evac_left").notNull().default(0),
+  },
+  (t) => ({
+    tile: index("room_heartbeats_tile_idx").on(t.worldId, t.tileKey),
+    server: index("room_heartbeats_server_idx").on(t.serverId, t.at),
+  }),
+);
+
+/** Seat claims (HW §7.4): seats W promised before the host's heartbeat shows them (lobby ticket, hop reserve, party hold). */
+export const seatClaims = pgTable(
+  "seat_claims",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    worldId: text("world_id").notNull(),
+    tileKey: text("tile_key").notNull(),
+    tileCycle: integer("tile_cycle").notNull(),
+    matchId: uuid("match_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    side: text("side").notNull(),
+    kind: text("kind").$type<"lobby" | "hop" | "party">().notNull(),
+    /** Seats held (a party hold: the members within reach; else 1). */
+    seats: smallint("seats").notNull().default(1),
+    entryId: uuid("entry_id"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    match: index("seat_claims_match_idx").on(t.matchId, t.expiresAt),
+    /** One lobby claim per user: a new PLAY replaces the old one. */
+    userLobby: uniqueIndex("seat_claims_user_lobby").on(t.userId).where(sql`kind = 'lobby'`),
+    kindKnown: check("seat_claims_kind", sql`${t.kind} in ('lobby', 'hop', 'party')`),
+  }),
+);
+
+/** Paid T2 extracts used (HW §8.1): EVAC.PAID_PER_CYCLE per (world, tile, cycle), counted under the room's raids row lock. */
+export const tileEvacUses = pgTable(
+  "tile_evac_uses",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    worldId: text("world_id").notNull(),
+    tileKey: text("tile_key").notNull(),
+    tileCycle: integer("tile_cycle").notNull(),
+    matchId: uuid("match_id").notNull(),
+    entryId: uuid("entry_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    /** The host's id of one channel start (a retried POST /api/world/evac counts once). */
+    useId: uuid("use_id").notNull(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    tile: index("tile_evac_uses_tile_idx").on(t.worldId, t.tileKey, t.tileCycle),
+    useId: uniqueIndex("tile_evac_uses_use_id").on(t.useId),
+  }),
+);
+
+/** Hourly counters of the hex world (lib/world/metrics.ts): tile_full_denied{tile, side}, entry_limit_hit{level}. */
+export const worldMetrics = pgTable(
+  "world_metrics",
+  {
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    name: text("name").notNull(),
+    labels: text("labels").notNull().default(""),
+    n: integer("n").notNull().default(0),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.hour, t.name, t.labels] }),
+  }),
+);
+
+/** Seat fill and active players of a server, once a minute (OPEN_LEVEL.RUSH_SAMPLE_EVERY_MS): rushRaise and the daily p75 (HW §4). */
+export const worldFillSamples = pgTable(
+  "world_fill_samples",
+  {
+    worldId: text("world_id").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    /** openSeatFill at `at`. */
+    fill: doublePrecision("fill").notNull(),
+    /** Seats held on the open tiles and their capacity. */
+    held: integer("held").notNull(),
+    cap: integer("cap").notNull(),
+    /** Active sessions (SERVER.ACTIVE) on the server. */
+    active: integer("active").notNull(),
+    /** Seat holders on the server (the `load` metric). */
+    load: integer("load").notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.worldId, t.at] }),
   }),
 );
 
