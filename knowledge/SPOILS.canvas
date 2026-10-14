@@ -358,7 +358,7 @@
 			"width": 560,
 			"height": 560,
 			"color": "4",
-			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, право на приз, дележ, база\n- `chat` — каналы, лента\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
+			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, право на приз, дележ, база\n- `chat` — каналы, лента\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n- `map/hex/*` (WP-4) — координаты, раскладка `s1a`, расписание вайпов, уровни открытости, форма тайла (`inHex`, `clampToTile`)\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
 		}
 	],
 	"edges": [

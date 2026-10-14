@@ -23,6 +23,7 @@
 | `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
 | `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`) | `chatChannelKey`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText`, подпись `slowModeLabel` | §11 |
 | `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`, `TOP_PLACES`), `BASE`, коды `zero_reason`, `REVIEW_CHECKS`, `PAYOUT_KINDS`/`PAYOUT_STATUSES` | очки, спор (`qualifiedRival`, `contestDamage`, `contestedFor`), неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ, проверка (`reviewChecksFor`); подписи `preseasonBannerLabel`, `prizePoolLabel`, `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`, `prizeCheckLabel`, `leaveGuildLabel`, `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel` | `GUILD_SEASON_RULES.md` |
+| `map/hex/{coords,layout,schedule,open-level,shape}.ts` (WP-4; своих чисел нет — `TILE`, `OPEN_LEVEL`, `GATE`, `SEAT` и данные раскладки) | `HEX_ORIGIN`, `SECTORS`, `HEX_LAYOUT_IDS`, `HEX_VERTICES`, `HEX_EDGE_FRAMES`, `HEX_HALF_PLANES` | координаты (`hexDistance`, `neighborOf`, `slotBetween`, `rotate120`, `tileKey`, `hexMapId`, `tileCentrePx`), раскладка (`hexLayout`, `gateHops`, `tilesConnected`), расписание (`tilePhase`, `tileCycleAt`, `tileCycleOf`, `msToWipe`, `lobbyEntryOpen`, `gateArrivalsOpen`, `autoPickOk`, `tileRoomsAt`), открытость (`tilesAtLevel`, `openLevelAt`, `tileOpenState`, `openTiles`, `lobbyEntryTiles`, `recalcOpenLevel`, `rushRaise`, `openLevelOverrideAllowed`), форма (`inHex`, `hexDepth`, `hexEdgeDepth`, `edgeToXY`/`xyToEdge`, `clampToTile`, `hexSegmentExit`, `hexReflect`, `hexCellInside`, `hexChunkOutside`) | §2–§4 |
 | `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше (полноту проверяет `rules-book.test.ts`) и `EXTERNAL` — числа старых модулей (`WORLD`, `NPC`, `XP`, `GUILD`), на которые ссылаются спецификации | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
@@ -134,13 +135,20 @@
 - **Координаты края:** u — вдоль края от его середины (|u| ≤ 4 076 до вершины), v — вглубь по внутренней нормали.
   Нормали краёв — (0, ±1) и (±A, ±R/2) / R; перевод (u, v) → (x, y) — целыми числителями с делением на R в конце, без
   trig. Всё у ворот (полукруг, коридор, укрытия, точки прибытия) и у E0 задано в (u, v), поэтому шесть краёв одинаковы с
-  точностью до поворота.
+  точностью до поворота. В коде (`map/hex/shape.ts`, WP-4): u растёт по часовой стрелке на экране (y вниз), вершина k —
+  конец края k по часовой стрелке (общая у краёв k и k + 1; вершины 4 и 1 — x 40 и 16 344); вектор края t — сам край
+  (вершина k − 1 → вершина k), нормаль n — t, повёрнутый внутрь; `edgeToXY` округляет до пикселя, `xyToEdge` — точная
+  обратная (делитель |t|²), так что круг (u, v) → (x, y) → (u, v) теряет ≤ 1 px, а v отличается от глубины края не больше
+  чем на 0,004 % (|t|² против R² на косых краях).
 - **Коллизии.** Край гекса — отдельный примитив индекса коллизий (`map/query.ts`): шесть полуплоскостей. Движение людей и
   NPC и предсказание клиента скользят вдоль края, пули и лучи обрываются на нём, гранаты отражаются. Лесенка из
-  прямоугольников отклонена: на косом крае она даёт дрожание при скольжении и сотни лишних объектов.
-- **Земля, ходьба, туман.** Клетки сеток земли и ходьбы с центром вне гекса — `RIM` (непроходимо для NPC и заливки).
-  Туман и чанки остаются квадратными; чанки целиком за кромкой (68 из 256) клиент не запекает, а рисует одной заливкой
-  кромки — это дешевле прежнего квадрата на телефоне.
+  прямоугольников отклонена: на косом крае она даёт дрожание при скольжении и сотни лишних объектов. Чистые функции
+  примитива — в `map/hex/shape.ts` (WP-4): `clampToTile` — точная проекция на линию края на глубине r (касательная часть
+  хода сохраняется, поэтому скольжение без дрожания; в углу соседние края друг друга не отменяют), `hexSegmentExit` — где
+  пуля или луч покидает гекс и через какой край, `hexReflect` — отскок от края; WP-5 встраивает их в индекс.
+- **Земля, ходьба, туман.** Клетки сеток земли и ходьбы с центром вне гекса — `RIM` (непроходимо для NPC и заливки,
+  `hexCellInside`). Туман и чанки остаются квадратными; чанки целиком за кромкой (68 из 256, `hexChunkOutside`) клиент не
+  запекает, а рисует одной заливкой кромки — это дешевле прежнего квадрата на телефоне.
 - **Площадь** — 65 % квадрата. Числа на тайл (контейнеры §6.4, места §7.4, гарнизон §6.5, бюджеты §10) не урезаны:
   на них откалиброваны доходы на игроко-час и вместимость сервера (Σ мест мира 684 ≥ 500; урезанные по площади дали бы
   ~445). Плотность на площадь выше прежнего квадрата в 1,54 раза **[Влад]**; тесноту проверяют замеры WP-6 и WP-18.
@@ -163,7 +171,8 @@
 | O8 | 3 | T4 | industrial | 3,−2 The Furnace · ф5 | −1,3 Deadlight · ф4 | −2,−1 Black Pylon · ф0 |
 | O9 | 3 | T3 | forest | 3,−1 Ashfall · ф1 | −2,3 Gallows Pass · ф2 | −1,−2 Vanta Wood · ф6 |
 
-Свойства (проверены скриптом 14.10; в коде — тест `hex-layout.test.ts`):
+Свойства (проверены скриптом 14.10; в коде — `hexLayout('s1a')` в `map/hex/layout.ts` и тест `hex-layout.test.ts`; фаза
+не хранится, а считается по формуле §3.2 и сверяется с таблицей):
 - У каждого T1 край `home` и 5 ворот: 2 к соседним T1, 2 к T2, 1 к T3 кольца 2.
 - Ворот на тайле: T2 — 4 (O3), 5 (O4) или все 6 (O5); T3 — 2–4; T4 — 4; остальные края — `rim`.
 - Кольцо 2: 9 T2 и 3 T3. Кольцо 3: три пятна T3–T4–T3 (9 из 18 мест). Каждый T4 граничит с двумя T2 и двумя T3.
@@ -206,6 +215,10 @@
 - **Погода и время суток** — функции мирового времени UTC, а не цикла тайла: по обе стороны ворот одинаковое небо.
 - Часы матча управляют временем ивентов, респаунами, ранним закрытием эвакуаций, отметками реплея. Сетка UTC — только
   вайпом, номером карты и планом ивентов.
+- В коде — `map/hex/schedule.ts` (WP-4): `tilePhase`, `tileCycleAt`, `tileCycleOf` (все моменты цикла: prewarm, старт,
+  закрытие входа из лобби, закрытие ворот, вайп, жёсткая остановка), `msToWipe`, `lobbyEntryOpen`, `gateArrivalsOpen`,
+  `autoPickOk`, `tileRoomsAt` (комнаты тайла в момент времени: две — в `PREWARM_MS` до старта и в `HARD_STOP_MS` после
+  вайпа). Фаза 0 совпадает с прежней сеткой: цикл k вайпается в (k + 1) × `WORLD.CYCLE_MS`.
 
 ## 4. Открытая часть мира (против «мёртвого мира»)
 
@@ -233,11 +246,20 @@
 - **Тайл запечатывается и открывается только на своём вайпе**: комната следующего цикла просто не открывается (или
   открывается). Набор открытых тайлов меняется без MIA. За цикл до печати на карте мира у тайла плашка
   `Closes after this wipe`, в ленте — `Sector C closes — low population`. Ворота в запечатанный тайл — `Sealed`.
-- Ивенты и боссы планируются только на открытых тайлах (`openTiles(server, at)` из shared).
+- Ивенты и боссы планируются только на открытых тайлах (`openTiles(server, at)` из shared, `map/hex/open-level.ts`).
+  `server` — уровень сервера или список его смен `{at, level}` (cron, аварийное повышение, ручная правка). Цикл k тайла
+  решает уровень, действующий в момент создания его комнаты (`startsAt − PREWARM_MS`); смена позже ждёт следующего
+  вайпа. `tileOpenState` отдаёт `open`, `closesAfterWipe` (плашка на карте мира) и `opensAfterWipe`.
+- Пересчёт (`recalcOpenLevel`): повышение — сразу до уровня последних суток; понижение — когда каждые из последних
+  `DOWN_AFTER_DAYS` суток заработали меньше текущего, до наибольшего уровня этих суток (можно сразу на два уровня).
+  Аварийное повышение (`rushRaise`) — на один уровень: выборки заполненности открытых тайлов (Σ занятых мест /
+  Σ `tileSeatCap`, T1 — по местам ворот) ≥ `RUSH_FILL` всё окно `RUSH_HOLD_MS`.
 - Хэш карт от печати не меняется — сборка оболочки не нужна.
 - Ручная правка: `economy_params.world.open_level_override`, пишет только аккаунт Влада, действует со следующего вайпа
-  тайла, каждая правка — строка публичного changelog на `/season` (время, было → стало, причина).
-- Тест: на каждом уровне набор связный и у каждого открытого тайла есть открытый сосед ближе к T1 (у T1 — эвакуация E0).
+  тайла, каждая правка — строка публичного changelog на `/season` (время, было → стало, причина). Запрет в последние
+  `NO_OVERRIDE_LAST_DAYS` суток — `openLevelOverrideAllowed`.
+- Тест (`hex-layout.test.ts`): на каждом уровне набор связный и у каждого открытого тайла есть открытый сосед ближе к T1
+  (по числу переходов во всём мире; у T1 — эвакуация E0); набор открытых тайлов меняется только на вайпе тайла.
 - **S1 стартует на L0/L1** (по факту онлайна), дальше уровни меняются сами.
 
 ## 5. Серверы и хосты
