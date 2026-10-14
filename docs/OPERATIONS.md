@@ -1005,6 +1005,43 @@ Colyseus и протокол не меняются; старая оболочк�
 8. Откат web на образ до WP-14: миграцию не откатывать. Старый web снова пишет в `guild_chat` и не видит строк, написанных
    после переноса.
 
+### Конец сезона и выплаты (WP-16, миграция 041)
+Правила — `docs/GUILD_SEASON_RULES.md` §7 (что сделано — §7.7); числа — `SEASON_RULES` (`REVIEW_DAYS`, `APPEAL_MS`,
+`FINAL_DAYS`, `PRIZE.*`); код — `apps/web/src/lib/season/{review,final,payout}.ts`, админка `/admin/season`. **Сервер не
+держит ключ Влада и ничего не отправляет в сеть**: он готовит неподписанные транзакции, подписывает и отправляет кошелёк
+Влада.
+1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/041_season_payouts.sql` — новые
+   таблицы `season_payouts`, `season_nft_mints`, `season_manifests` и `pass_unlocks_source` + `season`; идемпотентна,
+   `lock_timeout 2s`. Проверка: `scripts/db/schema-drift.sh --base hex-world` — A и B ok.
+2. **Env web (имена; значения — у Влада):** `SPOILS_SEASON_POOL_WALLET` (уже есть — кошелёк фонда платит SPOILS),
+   `SEASON_NFT_COLLECTION` (коллекция призов Metaplex Core), `SEASON_NFT_AUTHORITY` (её update authority — кошелёк Влада,
+   подписывает каждую чеканку), необязательный `SEASON_PAYOUT_RPC_URL` (для чтения blockhash, высоты, баланса фонда и статуса
+   подписи; по умолчанию RPC платёжных рельсов `SOLANA_MAINNET_RPC_URL`). Cron `season-final` — раз в час
+   (`vercel.json`, `deploy/cron/schedule.json`).
+3. **Коллекция на mainnet — Влад**, один раз до T−14: `CreateCollectionV1` с его кошельком как authority (тот же
+   `createCollectionIxs` из `lib/prizes/nft.ts`); адрес — в `SEASON_NFT_COLLECTION`.
+4. **T−14 — прогон на devnet:** `apps/game-server/node_modules/.bin/tsx apps/web/scripts/season-payout-devnet.ts --keypair
+   programs/.keys/authority.json` (только devnet, другой RPC скрипт отклоняет): коллекция, три NFT по тирам, тестовый токен и
+   три перевода теми же построителями, что у сервера; в конце `dry run: OK`. Прогон 15.10 — OK.
+5. **T+24 ч** cron пишет черновик результатов. **T+1…T+5** — `/admin/season`, вкладка «Проверка»: у каждой гильдии мест 1–10
+   отметить пункты чек-листа (рядом — данные), «Применить Z-9» по подтверждённым парам, снять гильдию по другому правилу —
+   только с подтверждённым флагом и A-14. Писать могут только `INTEGRITY_WRITERS`; каждая запись — `admin_audit`.
+6. **T+5 д** — `Provisional` (cron, когда чек-лист заполнен, или кнопка): публичный `/season/results` с хэшем
+   предварительного манифеста; 72 ч на апелляции (контакт — в Official Season Rules).
+7. **T+8 д** — вкладка «Final»: при добавке к фонду (посев, спонсор) — сумма в SPOILS и публичная причина. Final отказывает
+   раньше срока, в окне апелляций, при открытой апелляции и при расхождении двух расчётов манифеста. После Final:
+   строка сезона `final`, теги мест 1–3 навсегда.
+8. **Выплата** — вкладка «Выплаты»: проверить кошельки получателей по санкционным спискам (Official Season Rules), отметить
+   «кошельки проверены» и «Одобрить черновики» (косметика мест 4–10 выдаётся сразу); пополнить кошелёк фонда до суммы
+   одобренного (`pool_short` при нехватке); «Пачка SPOILS» / «Пачка NFT» → «Подписать в кошельке» у каждой транзакции
+   (кошелёк с адресом плательщика: фонд для SPOILS, authority для NFT) — подпись сама уходит в `sent` после проверки в сети.
+   «Список iDos» — доли на iDos-аккаунты: перевести в iDos и отметить `idos:<ref>`. Удержанные (`held`): флаг Z-6 — решить
+   флаг в `/admin/integrity` (cron вернёт строку в черновик), поздний кошелёк — «Снять удержание» после ручной проверки.
+   Пачка с неистёкшим blockhash не пересобирается — подождать ~2 мин.
+9. **Через 30 дней после Final** cron переводит неполученные NFT и удержанные доли в `returned` (фонд следующего сезона);
+   итог — строкой на `/season/results`. Ночные инварианты: `season_payouts_manifest`, `season_nft_mints_payouts` — 0.
+10. Откат web на образ до WP-16: миграцию не откатывать (только новые таблицы); старый web их не читает, выплаты ждут.
+
 ### Social tasks («Earn SPOILS»)
 
 Вкладка **Earn** в листе Daily Tasks: разовые соцзадания, платят SPOILS через тот же конвейер, что и

@@ -408,6 +408,16 @@
 			"height": 720,
 			"color": "5",
 			"text": "### Движок очков сезона v1 (WP-11)\nВетка `wp-11-season-engine`, не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §1–§3, как сделано — §3.1; выкатка — `docs/OPERATIONS.md` «Сезон v1».\n- web `apps/web/src/lib/season/`: сезоны — строки `seasons` (`s0` → S1 скриптом `season-start.ts`), всё читает `seasonNow`; журнал `season_points` только дописывается (триггер 037), каждая строка с `zero_reason`; лимит аккаунта (`season_user_weeks`); доска из журнала по держателям счёта (`holders.ts`, ключ строки `coalesce(lock_user_id, user_id)`: слияние после T−21 счёт не двигает)\n- cron `season-week-close` (00:10): закрытие недель — P-11 связанных, P-12 PvP, кэш, дайджест; снимок доски дня; строка ленты `season_top3` (до WP-14 — заглушка)\n- cron `season-roster-lock` (каждый час): снимок состава T−21 и заявки на приз\n- право на приз и `Your share` (`claims.ts`, `prizeSplit` книги), hold / release / void и пауза (`marks.ts`, `/admin/integrity`)\n- API: `/api/season/{board,board/me,board/daily,rules,digests}` (в доске — фонд и топ-5 вклада; `board/me` — общая часть в памяти 30 с); инварианты §8.10 — `lib/admin/invariants/season.ts`\n- метки по флагу: сторона жертвы — только PvP от её жертв (A-2), void гильдии — A-14; права `UPDATE`/`DELETE` на журнал отозваны у роли web\n- пробное слияние с WP-12 — ветка `wp-11-wp-12-trial` (рецепт — план WP-11)\nЧисла — `SEASON_RULES` книги правил. Хвосты (WP-10 ресурсы, WP-12 держатели, WP-14 лента, WP-15 UI) — план WP-11."
+		},
+		{
+			"id": "payouts",
+			"type": "text",
+			"x": 2820,
+			"y": 3460,
+			"width": 680,
+			"height": 640,
+			"color": "3",
+			"text": "### Конец сезона, выплаты и NFT (WP-16)\nВетка `wp-16-payouts` (поверх `wp-11-season-engine`, с влитым `hex-world`), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §7, как сделано — §7.7; выкатка — `docs/OPERATIONS.md` «Конец сезона и выплаты».\n- web `apps/web/src/lib/season/{review,final,payout}.ts`: черновик итогов T+24 ч, чек-лист проверки топ-10 (отметки — `admin_audit`), снятие по Z-9 и A-14, Provisional (T+5), Final (T+8, только Влад).\n- Манифест: канонический JSON → sha256, дважды, выплачено + остатки = фонд; без адресов.\n- Миграция 041: `season_payouts` (draft → approved → sent / held / returned), `season_nft_mints`, `season_manifests`.\n- Сервер готовит неподписанные транзакции: SPOILS `TransferChecked` из кошелька фонда, NFT Metaplex Core `CreateV1`; подписывает и отправляет кошелёк Влада в `/admin/season`. Env: `SEASON_NFT_COLLECTION`, `SEASON_NFT_AUTHORITY`, `SEASON_PAYOUT_RPC_URL`.\n- Публично `/season/results`: тег, ник, %, сумма, NFT, подписи — без кошельков.\n- cron `season-final` (раз в час). Прогон на devnet 15.10 — OK (`scripts/season-payout-devnet.ts`)."
 		}
 	],
 	"edges": [
@@ -826,6 +836,30 @@
 			"toNode": "seasonengine",
 			"toSide": "right",
 			"label": "season-week-close, season-roster-lock"
+		},
+		{
+			"id": "e_engine_payouts",
+			"fromNode": "seasonengine",
+			"fromSide": "right",
+			"toNode": "payouts",
+			"toSide": "left",
+			"label": "доска, право, вклад"
+		},
+		{
+			"id": "e_cron_payouts",
+			"fromNode": "cron",
+			"fromSide": "right",
+			"toNode": "payouts",
+			"toSide": "top",
+			"label": "season-final"
+		},
+		{
+			"id": "e_integrity_payouts",
+			"fromNode": "integrity",
+			"fromSide": "bottom",
+			"toNode": "payouts",
+			"toSide": "bottom",
+			"label": "Z-5, Z-6, Z-7, Z-9, A-14"
 		}
 	]
 }
