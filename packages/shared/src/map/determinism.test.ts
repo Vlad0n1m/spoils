@@ -29,9 +29,19 @@ function code(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 }
 
+/** Sources of map/ and its subfolders (map/hex/*: the hex math, HW §6.8), paths relative to map/. */
+function sources(sub = ""): string[] {
+  return readdirSync(dir + sub, { withFileTypes: true }).flatMap((e) => {
+    if (e.isDirectory()) return sources(`${sub}${e.name}/`);
+    const f = `${sub}${e.name}`;
+    return f.endsWith(".ts") && !f.endsWith(".test.ts") && !EXEMPT.has(f) ? [f] : [];
+  });
+}
+
 test("map generator sources use only deterministic math", () => {
-  const files = readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !EXEMPT.has(f));
+  const files = sources();
   assert.ok(files.includes("generate.ts") && files.includes("buildings.ts") && files.includes("query.ts"));
+  assert.ok(files.includes("hex/shape.ts") && files.includes("hex/schedule.ts"), "map/hex/* is covered");
   const hits: string[] = [];
   for (const f of files) {
     const lines = code(readFileSync(dir + f, "utf8")).split("\n");

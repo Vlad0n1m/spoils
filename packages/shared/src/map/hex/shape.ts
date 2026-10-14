@@ -1,0 +1,220 @@
+/**
+ * The playable zone of a tile (docs/HEX_WORLD.md §2.1–§2.2, Vlad 14.10): the generator builds the
+ * 16-block square, but only the inscribed flat-top hexagon TILE.HEX is playable; everything outside
+ * is RIM. One set of functions for the generator, the game server and the client.
+ *
+ * Integer math, no √3 and no trig (map determinism rules): the hexagon has the integer vertices
+ * (CX ± R, CY) and (CX ± R/2, CY ± A); a point is inside iff dy ≤ A and 2A·dx + R·dy ≤ 2A·R
+ * (dx = |x − CX|, dy = |y − CY|). Depth from an edge is measured in the "2R scale": the slanted
+ * normals (±2A, ±R) are 2R long to 0.002 %, so depth = (2A·R − n·d) / 2R with the division last.
+ *
+ * Edge coordinates: u runs along edge e from its middle (the gate centre), clockwise around the hex
+ * (|u| ≤ R/2 to a vertex); v runs inward along the inner normal. Frames are integer numerators over
+ * R: t = the edge vector itself (vertex e−1 → vertex e), n = t turned inward. Everything at a gate
+ * (the half-circle, the corridor, covers, arrival points) and at E0 is laid out in (u, v), so the six
+ * edges are the same up to a rotation.
+ */
+import { EDGE_SLOTS, TILE, type EdgeSlot } from "../../world-rules.js";
+
+const { CX, CY, R, A } = TILE.HEX;
+const H = R / 2;
+
+/** Divisor of a depth in the 2R scale (2R = 16 304). */
+export const HEX_DEPTH_DIV = 2 * R;
+/** Every edge's half-plane in the 2R scale: nx·(x − CX) + ny·(y − CY) ≤ HEX_EDGE_LIMIT (= 2A·R). */
+export const HEX_EDGE_LIMIT = 2 * A * R;
+
+/** Vertex k is the clockwise end of edge k (shared by edges k and k + 1): x 40 / 16 344 at y CY for k 4 / 1. */
+export const HEX_VERTICES: ReadonlyArray<{ readonly x: number; readonly y: number }> = Object.freeze([
+  { x: CX + H, y: CY - A },
+  { x: CX + R, y: CY },
+  { x: CX + H, y: CY + A },
+  { x: CX - H, y: CY + A },
+  { x: CX - R, y: CY },
+  { x: CX - H, y: CY - A },
+]);
+
+/** One edge as a half-plane: the outward normal (nx, ny) in the 2R scale and its squared length. */
+export interface HexHalfPlane {
+  readonly slot: EdgeSlot;
+  readonly nx: number;
+  readonly ny: number;
+  readonly nn: number;
+}
+
+/** Frame of edge `slot`: gate centre (gx, gy), along-edge t and inward normal n as numerators over R, ll = |t|². */
+export interface HexEdgeFrame {
+  readonly slot: EdgeSlot;
+  readonly gx: number;
+  readonly gy: number;
+  readonly tx: number;
+  readonly ty: number;
+  readonly nx: number;
+  readonly ny: number;
+  readonly ll: number;
+}
+
+export const HEX_EDGE_FRAMES: readonly HexEdgeFrame[] = Object.freeze(
+  EDGE_SLOTS.map((slot): HexEdgeFrame => {
+    const a = HEX_VERTICES[(slot + 5) % 6]!;
+    const b = HEX_VERTICES[slot]!;
+    const tx = b.x - a.x;
+    const ty = b.y - a.y;
+    // Inward normal: t turned a quarter clockwise on screen (y down) — (−ty, tx).
+    return { slot, gx: (a.x + b.x) / 2, gy: (a.y + b.y) / 2, tx, ty, nx: -ty, ny: tx, ll: tx * tx + ty * ty };
+  }),
+);
+
+export const HEX_HALF_PLANES: readonly HexHalfPlane[] = Object.freeze(
+  HEX_EDGE_FRAMES.map((f): HexHalfPlane => {
+    // Outward normal in the 2R scale: −2·n (n is R long on N/S, ≈ R on the slanted edges).
+    const nx = -2 * f.nx;
+    const ny = -2 * f.ny;
+    return { slot: f.slot, nx, ny, nn: nx * nx + ny * ny };
+  }),
+);
+
+/** Gate centre of edge `slot` = the middle of the hex edge (TILE.EDGES gateX / gateY). */
+export function hexGateCentre(slot: EdgeSlot): { x: number; y: number } {
+  const f = HEX_EDGE_FRAMES[slot]!;
+  return { x: f.gx, y: f.gy };
+}
+
+/** Is (x, y) inside the playable hexagon (the boundary included)? */
+export function inHex(x: number, y: number): boolean {
+  const dx = Math.abs(x - CX);
+  const dy = Math.abs(y - CY);
+  return dy <= A && 2 * A * dx + R * dy <= 2 * A * R;
+}
+
+/** Depth of (x, y) from the nearest hex edge, px: min(A − dy, (2A·R − 2A·dx − R·dy) / 2R); negative outside. */
+export function hexDepth(x: number, y: number): number {
+  const dx = Math.abs(x - CX);
+  const dy = Math.abs(y - CY);
+  return Math.min(A - dy, (2 * A * R - 2 * A * dx - R * dy) / HEX_DEPTH_DIV);
+}
+
+/** Depth of (x, y) from edge `slot` (its line, not the segment), px; negative beyond it. */
+export function hexEdgeDepth(slot: EdgeSlot, x: number, y: number): number {
+  const p = HEX_HALF_PLANES[slot]!;
+  return (HEX_EDGE_LIMIT - (p.nx * (x - CX) + p.ny * (y - CY))) / HEX_DEPTH_DIV;
+}
+
+/** The edge (x, y) is closest to (the smallest edge depth; ties — the lower slot). */
+export function hexNearestEdge(x: number, y: number): EdgeSlot {
+  let best: EdgeSlot = 0;
+  let bestD = Infinity;
+  for (const s of EDGE_SLOTS) {
+    const d = hexEdgeDepth(s, x, y);
+    if (d < bestD) {
+      bestD = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
+/** (u, v) of edge `slot` → (x, y), px, rounded to whole pixels: g + (u·t + v·n) / R. */
+export function edgeToXY(slot: EdgeSlot, u: number, v: number): { x: number; y: number } {
+  const f = HEX_EDGE_FRAMES[slot]!;
+  return { x: f.gx + Math.round((u * f.tx + v * f.nx) / R), y: f.gy + Math.round((u * f.ty + v * f.ny) / R) };
+}
+
+/** (x, y) → (u, v) of edge `slot`: the exact inverse of edgeToXY before its rounding (t ⟂ n, |t| = |n|). */
+export function xyToEdge(slot: EdgeSlot, x: number, y: number): { u: number; v: number } {
+  const f = HEX_EDGE_FRAMES[slot]!;
+  const dx = x - f.gx;
+  const dy = y - f.gy;
+  // `+ 0` turns −0 into 0 (a point on the gate centre is (0, 0) on every edge).
+  return { u: ((dx * f.tx + dy * f.ty) * R) / f.ll + 0, v: ((dx * f.nx + dy * f.ny) * R) / f.ll + 0 };
+}
+
+/**
+ * Keep a circle of radius r inside the hexagon: every violated edge pushes the centre back along its
+ * normal onto the line at depth r (an exact projection — the tangential part of the move stays, so
+ * a body slides along a slanted edge without jitter). At a corner the two adjacent edges never undo
+ * each other (their normals are 60° apart); a point far outside falls back to the ray toward the
+ * centre. r is capped below the apothem; non-finite input lands in the centre.
+ */
+export function clampToTile(x: number, y: number, r = 0): { x: number; y: number } {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { x: CX, y: CY };
+  const rr = Number.isFinite(r) ? Math.max(0, Math.min(A - 1, r)) : 0;
+  const lim = HEX_EDGE_LIMIT - HEX_DEPTH_DIV * rr;
+  let dx = x - CX;
+  let dy = y - CY;
+  for (let pass = 0; pass < 2; pass++) {
+    let moved = false;
+    for (const p of HEX_HALF_PLANES) {
+      const s = p.nx * dx + p.ny * dy;
+      if (s > lim) {
+        const k = (s - lim) / p.nn;
+        dx -= k * p.nx;
+        dy -= k * p.ny;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  // Still outside (only from far away): scale toward the centre onto the inset hexagon.
+  let scale = 1;
+  for (const p of HEX_HALF_PLANES) {
+    const s = p.nx * dx + p.ny * dy;
+    if (s > lim) scale = Math.min(scale, lim / s);
+  }
+  if (scale < 1) {
+    dx *= scale;
+    dy *= scale;
+  }
+  return { x: CX + dx, y: CY + dy };
+}
+
+/**
+ * Where a segment (a bullet, a ray, a thrown grenade; a circle of radius r) first leaves the
+ * hexagon: t ∈ [0, 1] along (x0, y0) → (x1, y1) and the edge it crosses; null when the end stays
+ * inside. A start already outside gives t = 0.
+ */
+export function hexSegmentExit(x0: number, y0: number, x1: number, y1: number, r = 0): { t: number; slot: EdgeSlot } | null {
+  const lim = HEX_EDGE_LIMIT - HEX_DEPTH_DIV * Math.max(0, r);
+  let best: { t: number; slot: EdgeSlot } | null = null;
+  for (const p of HEX_HALF_PLANES) {
+    const s0 = p.nx * (x0 - CX) + p.ny * (y0 - CY);
+    const s1 = p.nx * (x1 - CX) + p.ny * (y1 - CY);
+    let t: number;
+    if (s0 > lim) t = 0;
+    else if (s1 > lim) t = (lim - s0) / (s1 - s0);
+    else continue;
+    if (best === null || t < best.t) best = { t, slot: p.slot };
+  }
+  return best;
+}
+
+/** Velocity bounced off edge `slot` (a grenade): the outward normal part flips, the rest stays; inward motion is unchanged. */
+export function hexReflect(slot: EdgeSlot, vx: number, vy: number): { x: number; y: number } {
+  const p = HEX_HALF_PLANES[slot]!;
+  const d = vx * p.nx + vy * p.ny;
+  if (!(d > 0)) return { x: vx, y: vy };
+  const k = (2 * d) / p.nn;
+  return { x: vx - k * p.nx, y: vy - k * p.ny };
+}
+
+/** Is the centre of grid cell (col, row) inside the hexagon? Cells of the terrain / walk grids outside are RIM. */
+export function hexCellInside(col: number, row: number, cell: number): boolean {
+  return inHex(col * cell + cell / 2, row * cell + cell / 2);
+}
+
+/**
+ * Is the whole square chunk (col, row) of `size` px outside the hexagon (it may touch the boundary)?
+ * Such chunks are not baked: one rim fill (GEN.RIM_CHUNKS of the 16 × 16 chunks of a tile).
+ */
+export function hexChunkOutside(col: number, row: number, size: number): boolean {
+  const x0 = col * size;
+  const y0 = row * size;
+  const x1 = x0 + size;
+  const y1 = y0 + size;
+  if (x1 < CX - R || x0 > CX + R || y1 < CY - A || y0 > CY + A) return true;
+  for (const p of HEX_HALF_PLANES) {
+    const s = (x: number, y: number) => p.nx * (x - CX) + p.ny * (y - CY);
+    if (s(x0, y0) > HEX_EDGE_LIMIT && s(x1, y0) > HEX_EDGE_LIMIT && s(x0, y1) > HEX_EDGE_LIMIT && s(x1, y1) > HEX_EDGE_LIMIT) return true;
+  }
+  return false;
+}
