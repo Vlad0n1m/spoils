@@ -8,7 +8,7 @@
  */
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { eq, sql } from "drizzle-orm";
 import { itemEvents, items, listings, spoilsListings, type ItemState } from "../../db/schema";
 import { checkInvariants } from "../admin/invariants";
@@ -16,13 +16,32 @@ import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "./test-d
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
-after(() => closeTestDb(pool));
+after(async () => {
+  await restoreLaterConstraints();
+  await closeTestDb(pool);
+});
 beforeEach(async () => {
   await db.execute(sql`truncate table spoils_listings, spoils_intents cascade`);
   await resetDb(db);
 });
 
 const MIGRATION = readFileSync(new URL("../../../migrations/033_loot_v2.sql", import.meta.url), "utf8");
+
+/**
+ * 033 re-creates CHECKs that later migrations widen (pass_unlocks_source: 038 adds 'workshop'). Run here, it would
+ * leave the package's test database behind its schema for every suite after this one (a workshop grant fails the
+ * CHECK): the later migrations that name one of 033's constraints run again (idempotent by plan §0.2).
+ */
+async function restoreLaterConstraints(): Promise<void> {
+  const dir = new URL("../../../migrations/", import.meta.url);
+  const names = [...MIGRATION.matchAll(/add constraint (\w+)/gi)].map((m) => m[1]!);
+  const later = readdirSync(dir)
+    .filter((f) => /^\d{3}_.*\.sql$/.test(f) && f.slice(0, 3) > "033")
+    .sort()
+    .map((f) => readFileSync(new URL(f, dir), "utf8"))
+    .filter((text) => names.some((n) => text.includes(n)));
+  for (const text of later) await pool.query(text);
+}
 
 /** An item with its journal row (the invariants read every item's journal). */
 async function row(v: { def?: string; state: ItemState; owner?: string | null; origin?: "seed" | "alpha" | "mint"; bound?: boolean }): Promise<string> {
