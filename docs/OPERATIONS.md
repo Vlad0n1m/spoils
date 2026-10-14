@@ -490,6 +490,37 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 7. Откат web на образ до WP-13: миграцию не откатывать (всё новое nullable или с дефолтом). Старый web не пишет
    `REPLAY_DIR`-чанки и не читает их: реплеи, записанные на диск, в старой админке откроются без данных.
 
+### Чат и лента (WP-14, миграция 040)
+Правила — `docs/HEX_WORLD.md` §11 (что сделано — §11.7); числа — `CHAT` в `packages/shared/src/chat.ts`; код —
+`apps/web/src/lib/chat/`, док `components/menu/chat-dock.tsx`, админка `/admin/moderation`. Совместимый релиз: схема
+Colyseus и протокол не меняются; старая оболочка iDos ходит в `/api/guild/chat` — это обёртка над новым чатом.
+1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/040_chat.sql` — расширяющая и
+   идемпотентная (`lock_timeout 2s`), нужна 039. Новые таблицы `chat_*`, `user_blocks`, последовательность `chat_rev_seq`,
+   колонки `user_sanctions.chat_scope` (CHECK `NOT VALID` + отдельный `VALIDATE`) и `users.feed_hide_name` (default false,
+   без перезаписи). Переносит гильдейский чат в `chat_messages` с теми же id, жалобы — в `chat_reports`, курсоры участников —
+   на новейшую строку. Затем `migrate` без `--force` — пустой diff (`scripts/db/schema-drift.sh --base hex-world`: OK).
+2. Деплой web. **Сразу после — ещё раз `040_chat.sql`:** строки, которые старый web успел записать в `guild_chat` между
+   миграцией и переключением, доедут (их id меньше новых: последовательность сдвинута на 100 000 вперёд).
+3. **Env web (только имена):** `DATABASE_DIRECT_URL` — прямой DSN Postgres для LISTEN, если перед базой появится PgBouncer
+   в transaction-режиме (сейчас его нет — без переменной LISTEN идёт по `DATABASE_URL`); `SPOILS_WORLD_ID` — id сервера
+   для каналов `g:<id>` и `sys:<id>` (по умолчанию `eu1`; с WP-7 — `users.world_server`). Запись в `/admin/moderation` —
+   те же `INTEGRITY_WRITERS`, что у целостности.
+4. Каждый web-процесс держит одно дополнительное соединение с Postgres (LISTEN `spoils_chat`, `spoils_chat_ctl`) и до
+   `CHAT.POLL.MAX_WAITERS` ждущих запросов `GET /api/chat/poll` по ≤ 25 с: nginx `proxy_read_timeout` перед web не
+   ниже 30 с (по умолчанию 60 с — подходит), буферизацию ответа не трогать. Несколько процессов web работают без
+   настройки: лимиты в БД, supersede и кэши — через NOTIFY.
+5. Cron `chat-retention` (каждый час, 60 с) добавлен в `deploy/cron/schedule.json` и `apps/web/vercel.json`:
+   `docker compose restart cron`.
+6. Проверка: в лобби у зарегистрированного игрока уровня ≥ 3 и старше суток — док чата (ПК: слева внизу; телефон: пузырь
+   в верхней панели), строка в Global приходит во второе окно другого аккаунта за ~1 с; у нового аккаунта — плашка
+   `CHAT.LOCKED_NEW_LABEL`; `/admin/moderation` открывается (Жалобы, Апелляции, Санкции, Поиск, Каналы, Ники,
+   Статистика). Гильдейский чат старой панели показывает перенесённые строки и пишет через новый код.
+   `select ckind, count(*) from chat_messages group by 1`.
+7. **Оболочка iDos:** док приходит в iDos только с новой сборкой оболочки (лобби собрано в неё); собирает и загружает
+   Влад. До неё в iDos работает старый гильдейский чат через обёртку.
+8. Откат web на образ до WP-14: миграцию не откатывать. Старый web снова пишет в `guild_chat` и не видит строк, написанных
+   после переноса.
+
 ### Social tasks («Earn SPOILS»)
 
 Вкладка **Earn** в листе Daily Tasks: разовые соцзадания, платят SPOILS через тот же конвейер, что и

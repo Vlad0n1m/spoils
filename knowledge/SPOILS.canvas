@@ -369,6 +369,15 @@
 			"height": 760,
 			"color": "1",
 			"text": "### Целостность и анти-абуз (WP-13)\nВетка `wp-13-integrity`, влито в `hex-world` (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §8, как сделано — §8.11.\n- web `apps/web/src/lib/integrity/`: граф аккаунтов (только прямые сильные связи, толпы → флаг `link_crowd`), корни кошельков (первый SOL до привязки), детекторы A-1…A-15 и Z-9 (`detectors/`, реестр загрузчиков событий `detectors/loaders.ts` — WP-8/WP-10), флаги без автобанов, санкции (только по флагу самого аккаунта) и апелляции, адрес выплаты (Z-6), реплеи-улики (аварийное удаление — только от `REPLAY_DISK_BUDGET_GB`)\n- cron `integrity` (03:00, бюджет 100 с) и `integrity-roots` (каждый час)\n- `/admin/integrity` — Флаги, Связи, Досье гильдии (Z-9, A-14), Санкции, Выплаты; запись — только `INTEGRITY_WRITERS`\n- game server: телеметрия выхода (A-11, σ нажатий по часам клиента), отчёт о падении → `POST /api/integrity/crash` (A-10)\n- env: `INTEGRITY_WRITERS`, `INTEGRITY_HASH_SECRET` (после `/privacy`), `INTEGRITY_ROOT_WHITELIST`, `REPLAY_DIR`, `REPLAY_DISK_BUDGET_GB`, `CRASH_DIR` (game server)\n- игроку: «Account & payouts», уведомления о санкции и о смене адреса выплаты, «Confirm it's you»\nКонтракты с другими пакетами — в их разделах `docs/HEX_WORLD_PLAN.md` (WP-8, 10, 11, 12, 16, 17)."
+		},
+		{
+			"id": "chat",
+			"type": "text",
+			"x": 1300,
+			"y": 3640,
+			"width": 680,
+			"height": 600,
+			"text": "### Чат, лента, модерация (WP-14 web)\nВетка `wp-14-chat-web`, не влито, не выкачено. Правила — `docs/HEX_WORLD.md` §11, как сделано — §11.7; миграция 040.\n- web `apps/web/src/lib/chat/`: каналы Global `g:<server>`, Guild, Party, лента `sys:<server>`; long-poll `GET /api/chat/poll` + Postgres LISTEN/NOTIFY, кольцо на канал в каждом процессе, курсор — ревизия строки (скрытие и удаление доходят как новые строки)\n- фильтр (zero-width, bidi, look-alikes, ссылки, адреса, мат), лимиты и slow mode — в БД; страйки, авто-скрытие по жалобам (группы, кластер = один), блоки, апелляции\n- `postFeed` (`lib/world/events.ts`) — для производителей ленты WP-7/8/10/11/12; `feedSince` — для `assignment` (WP-7)\n- гильдейский чат перенесён в `guild:<id>`, `/api/guild/chat` — обёртка для старой оболочки\n- док чата в лобби (ПК — слева внизу, телефон — пузырь в верхней панели); `/admin/moderation` (запись — `INTEGRITY_WRITERS`)\n- cron `chat-retention` (каждый час); env `SPOILS_WORLD_ID`, `DATABASE_DIRECT_URL` (если появится PgBouncer)\n- нагрузка: 2 процесса, 500 клиентов — p95 доставки 0,98 с, CPU 0,05 ядра\nВ рейде (бегущая строка, ретранслятор на хостах) — клиентская часть, волна 5."
 		}
 	],
 	"edges": [
@@ -675,6 +684,22 @@
 			"toNode": "integrity",
 			"toSide": "top",
 			"label": "телеметрия, отчёт о падении"
+		},
+		{
+			"id": "e_integrity_chat",
+			"fromNode": "integrity",
+			"fromSide": "bottom",
+			"toNode": "chat",
+			"toSide": "top",
+			"label": "санкции, апелляции"
+		},
+		{
+			"id": "e_web_chat",
+			"fromNode": "web",
+			"fromSide": "bottom",
+			"toNode": "chat",
+			"toSide": "right",
+			"label": "lib/chat"
 		}
 	]
 }

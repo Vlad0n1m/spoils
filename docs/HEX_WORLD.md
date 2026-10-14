@@ -22,7 +22,7 @@
 | `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`; блок, клетка рельефа и цикл — из `WORLD` движка), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW`, `MAINTENANCE` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `fmtThousands`, `fmtPct`, `fmtMonthDay`, `fmtOrdinal`, `tierName`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState`; подписи `wipeWarnLabels`, `firstCrossingSteps`, `noFreeExtractHint`, `freeKitLimitLabel`, `paidEvacLeftLabel`, `maintenanceLabel`, `newServerLabel`, `serverPickErrorLabel` | §2–§8, §12, §15 |
 | `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, `KOTH_CTL`, `RES_MECH` (вода, конвой, свалка, спутник, банк, лаборатория), `RES_MARKET`, `RESOURCE_NAME` | `eventCapUnits`, `sideQuotaUnits`, `kothCtl`/`kothRound`/`kothAdvance`, `loadSpeedMult`, `unitsForLoad`, `maxLiveEvents`, `hourBudgetBp`, `kindWeight`, `eventObjectUnits`, `splitByWeight`, `scheduledResources`/`resEventEnabled`; подписи `pumpLabel`, `loadLabel`, `unitsToastLabel`, `eventPillLabel`, `quotaReachedLabel` | §9 |
 | `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
-| `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`) | `chatChannelKey`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText`, подпись `slowModeLabel` | §11 |
+| `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`, очередь ленты `FEED_QUEUE`, `AUTO`, `UI`) | `chatChannelKey`, `parseChatChannel`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText`, подписи `slowModeLabel`, `chatBadgeText` | §11 |
 | `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`, `TOP_PLACES`), `BASE`, коды `zero_reason`, `REVIEW_CHECKS`, `PAYOUT_KINDS`/`PAYOUT_STATUSES` | очки, спор (`qualifiedRival`, `contestDamage`, `contestedFor`), неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ, проверка (`reviewChecksFor`); подписи `preseasonBannerLabel`, `prizePoolLabel`, `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`, `prizeCheckLabel`, `leaveGuildLabel`, `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel` | `GUILD_SEASON_RULES.md` |
 | `map/hex/{coords,layout,schedule,open-level,shape}.ts` (WP-4; своих чисел нет — `TILE`, `OPEN_LEVEL`, `GATE`, `SEAT`; данные раскладки — `HEX_LAYOUTS`) | `HEX_LAYOUTS` (тир, биом, имя и место каждого тайла раскладки), `HEX_LAYOUT_IDS`, `SECTORS`, `HEX_ORIGIN`; производные `TILE.HEX` — `HEX_VERTICES`, `HEX_EDGE_FRAMES`, `HEX_HALF_PLANES`, `HEX_DEPTH_DIV`, `HEX_EDGE_LIMIT` | координаты (`slotDir`, `oppositeSlot`, `hexDistance`, `hexRing`, `neighborOf`, `slotBetween`, `rotate120`, `isLobby`, `tileKey`/`parseTileKey`, `hexMapId`/`parseHexMapId`, `tileCentrePx`, `tileCornersPx`), раскладка (`hexLayout`, `layoutTile`, `gateNeighbours`, `gateHops`, `tilesConnected`), расписание (`tilePhase`, `phaseOffsetMs`, `tileCycleAt`, `tileCycleOf`, `tileCycleNow`, `msToWipe`, `tileClockMs`, `lobbyEntryOpen`, `gateArrivalsOpen`, `autoPickOk`, `tileRoomsAt`), открытость (`tilesAtLevel`, `openLevelAt`, `openLevelChangedAt`, `tileOpenState`, `openTiles`, `lobbyEntryTiles`, `recalcOpenLevel`, `openSeatCap`, `openSeatFill`, `rushRaiseDue`, `rushRaise`, `openLevelOverrideAllowed`), форма (`hexGateCentre`, `inHex`, `hexDepth`, `hexEdgeDepth`, `hexNearestEdge`, `edgeToXY`/`xyToEdge`, `clampToTile`, `hexSegmentExit`, `hexReflect`, `hexCellInside`, `hexChunkOutside`) | §2–§4 |
 | `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше, включая `map/hex/*` (раскладка `HEX_LAYOUTS` — в части world: смена тира, биома, имени или места тайла меняет хэш Rules; полноту проверяет `rules-book.test.ts`) и `EXTERNAL` — числа старых модулей (`WORLD`, `NPC`, `XP`, `GUILD`), на которые ссылаются спецификации | `canonicalJson`, `rulesCanonicalJson` | §0 |
@@ -1576,6 +1576,56 @@ SSE не работает в iDos; комната чата на игровом �
 - Гильдейский чат переезжает в `guild:<id>` (курсоры на максимум, жалобы — в `chat_reports`); `/api/guild/chat` остаётся
   обёрткой над новым кодом, пока жива старая оболочка.
 
+### 11.7 Как сделано (WP-14 web, 14.10; ветка `wp-14-chat-web`, не влито, не выкачено)
+Код — `apps/web/src/lib/chat/`, маршруты `app/api/chat/*`, `/admin/moderation`, док `components/menu/chat-dock.tsx`,
+миграция `040_chat.sql`. Бегущая строка в рейде и ретранслятор ленты на хостах (`game/feed-ticker.ts`,
+`world/feed-relay.ts`, замена старого гильдейского чата в `guild-panel.tsx`) — клиентская часть WP-14 в волне 5.
+- **Курсор — ревизия, а не id.** У строки есть `id` (порядок показа) и `rev` из `chat_rev_seq`: новую ревизию берёт и
+  вставка, и каждое изменение строки (скрыта, удалена, снова показана, склеена «×2»). Poll читает `rev > after` по каждому
+  каналу, поэтому скрытие и удаление доходят до клиентов так же, как новая строка. Запись канала сначала берёт его
+  advisory-lock — ревизии канала коммитятся по порядку, и кольцо каждого процесса остаётся непрерывным хвостом канала
+  выше своего `floor` (курсор ниже — чтение из БД).
+- **Один poll на все каналы аккаунта** (Global, Guild, Party, Feed) с курсором на канал: `after=g:eu1@123,sys:eu1@45`;
+  `seen=<канал>@<id>` двигает курсор прочитанного (бейджи). Ответ несёт и состояние ввода каждого канала (`info`: можно ли
+  писать и почему нет, медленный режим) — из кэшей процесса (`CHAT.CACHE.CHANNELS_MS`, `CHAT.CACHE.SETTINGS_MS`), без
+  запросов к БД. Отправка проверяет санкции заново в БД.
+- **Supersede между процессами** шлётся не на каждый poll, а не чаще раза за ожидание (`CHAT.POLL.WAIT_MAX_MS`) на аккаунт
+  и процесс: при 1 строке/с иначе было бы ~250 NOTIFY в секунду. Цена — в гонке ждут два запроса (§11.2 это допускает).
+  Пока LISTEN лежит, ждущий poll перечитывает БД раз в 3 с; после переподключения кольца дочитывают пропущенное одним
+  запросом (`unnest` по каналам), кольцо, пропустившее больше `CHAT.POLL.DB_LIMIT`, заполняется заново.
+- **Без PgBouncer** (сейчас его нет) `DATABASE_DIRECT_URL` не нужен: LISTEN идёт по `DATABASE_URL`.
+- **Сервер до WP-7 один:** `g:<world>` и `sys:<world>` берут `SPOILS_WORLD_ID` (по умолчанию `eu1`); `users.world_server`
+  подставит WP-7 (`chatWorld`/`chatWorlds` в `lib/chat/channels.ts`).
+- **Лента (`postFeed`, `lib/world/events.ts`):** строка внутри паузы ждёт в очереди (`state = queued`, невидима) и
+  публикуется следующим сбросом — сам `postFeed`, опрос `assignment` (`feedSince`), poll чата этого мира (не чаще
+  `CHAT.FEED_QUEUE.FLUSH_EVERY_MS` на процесс) или cron `chat-retention`; при публикации строка вставляется заново, чтобы
+  встать по id туда, где появилась. Ждавшая дольше `CHAT.FEED_QUEUE.TTL_MS` (в Global — `CHAT.FEED_QUEUE.GLOBAL_TTL_MS`)
+  выбрасывается. Склейка — в ждущую двойню или в последнюю строку канала, пока она внутри паузы (текст «… ×2»).
+  `feedSince(world, after)` отдаёт хосту строки выше ревизии `after` (≤ `CHAT.FEED_PAGE`); `after < 0` — хост стартует:
+  только курсор, без истории. Старая лента новостей (`worldEvents`, `/api/world/events`) остаётся для Steppe до гексов.
+- **Авто-скрытие по жалобам** скрывает строки автора за окно и ещё `CHAT.AUTO.HIDE_MS` его новых строк (санкция `chat_hide`,
+  автор их видит) — иначе поток продолжался бы до админа, а второе авто-действие за сутки запрещено. Кластер жалобщиков —
+  жадно по времени жалобы: аккаунт, прямо связанный с уже засчитанным, не считается (пары, без транзитивности).
+  `reports_ignored` — на `CHAT.ABUSER.IGNORE_MS`. Решение апелляции системной строкой уходит из `/admin/moderation`;
+  апелляция, решённая в `/admin/integrity`, строку не шлёт.
+- **Страйки:** после авто-mute за страйки старые страйки не считаются заново (отсидевший начинает с нуля); эскалация
+  `CHAT.STRIKE.MUTES_MS` — по числу таких mute за `CHAT.STRIKE.ESCALATE_WINDOW_MS`. Авто-mute за страйки и по жалобам — только
+  Global (`user_sanctions.chat_scope = 'g'`); жёсткий список — только слова без невинных совпадений (иначе страйк за
+  «жидкость» или смех «kkkk»), остальное маскируется.
+- **Гильдия:** непрочитанное — строки после `max(курсор, guild_members.chat_seen_id)`; `chat_seen_id` теперь метка «новейшая
+  строка канала при вступлении». Удалить строку может её автор (в любом канале, без подписи) и офицер или лидер (в
+  гильдии, с подписью и строкой `admin_audit`).
+- **Ники:** фильтр стоит в регистрации и переименовании гостя (`name_filtered`), ник из iDos, который фильтр не пропускает,
+  становится `raider…`. Короткие корни (`mod`) — только целым словом ника, чтобы `Modest` прошёл. Вкладка «Ники» в
+  `/admin/moderation` показывает старые ники, которые фильтр не пропустил бы, и сбрасывает их (`name_reset`, сессии
+  аккаунта завершаются).
+- **Док:** на ПК свёрнутый док тоже опрашивает (он показывает последнюю строку Global); на телефоне — только открытый
+  ящик; в рейде и на скрытой вкладке — никогда. `superseded` (аккаунт открыл чат в другом окне) ставит опрос на паузу
+  до фокуса или касания.
+- **Нагрузка** (`scripts/load/chat-poll.mjs`: два процесса с настоящими хабом, кольцом, LISTEN и отправкой без Next.js,
+  500 клиентов на Global, 1 строка/с, 60 с, локально): доставка p50 0,52 с, p95 0,98 с, p99 1,0 с; CPU 0,05 ядра на процесс;
+  ошибок и потерь нет. Next.js (сессия, middleware) добавит своё — повторить на стенде WP-17.
+
 ## 12. Карта мира, выбор сервера, UI рейда
 
 ### 12.1 Данные карты мира
@@ -1749,7 +1799,9 @@ type WorldHexDto = {
 | `POST /api/quests/equip` | клиент | надеть титул / цвет / рамку / скин / спрей / баннер (`null` — снять) |
 | `GET /api/economy/changes` | все | журнал `economy_param_log` и текущие `mint_mult`, автопродажа (§10.15) |
 | `GET /api/cron/spoils-price` | крон (раз в минуту) | образец цены SPOILS: пул DBC, запасной — Jupiter (§10.14) |
-| `GET /api/chat/poll`, `POST /api/chat/{send,report,block,unblock,delete,appeal}`, `GET /api/chat/blocks` | клиент | §11 |
+| `GET /api/chat/poll`, `POST /api/chat/{send,report,block,unblock,delete,appeal,settings}`, `GET /api/chat/blocks` | клиент | §11 (`settings` — `Hide my name in the world feed`) |
+| `GET`, `POST /api/admin/moderation` | админ | §11.5: чтение — все админы, запись — `INTEGRITY_WRITERS` |
+| `GET /api/cron/chat-retention` | крон (раз в час) | хранение §11.1, сброс очереди ленты |
 
 `ShardOpenRequest` и `EntryRequest` — `.strict()`: **web выкатывается первым**.
 
