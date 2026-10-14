@@ -199,12 +199,11 @@ export class ChatHub {
     const l = lineFromNotify(payload);
     if (!l) return;
     if ("stub" in l) {
-      const ring = this.rings.peek(l.stub.channel);
-      if (!ring) return;
-      void this.db
-        .execute<LineRow>(sql`${LINE_SELECT} where m.id = ${l.stub.id}`)
-        .then((r) => r.rows[0] && this.pushLine(lineFromRow(r.rows[0])))
-        .catch(() => undefined);
+      // Too long for the payload. Fetching it by id would leave a window where a later line of the channel is
+      // answered from the ring without it (that client's cursor would pass it for good): the ring re-reads the
+      // database instead (its commit came before this NOTIFY, so the read holds it) and the waiting polls read now.
+      this.rings.peek(l.stub.channel)?.unprime();
+      for (const w of this.listeners.get(l.stub.channel) ?? []) w.wake();
       return;
     }
     this.pushLine(l);
@@ -349,6 +348,14 @@ export class ChatHub {
 
   // ------------------------------------------------------------ waiting
 
+  /** The channel's ring (primed, live) holds a revision above `cursor`, or was dropped to be read again. */
+  private ringAhead(channel: string, cursor: number): boolean {
+    if (this.stale) return false;
+    const ring = this.rings.peek(channel);
+    if (!ring) return true;
+    return !ring.primed || ring.maxRev() > cursor;
+  }
+
   private supersede(userId: string): void {
     // Bounded: a generation matters only while one of the account's polls is in flight.
     if (this.gens.size > 50_000 && !this.gens.has(userId)) this.gens.clear();
@@ -459,6 +466,9 @@ export class ChatHub {
         set.add(w);
         this.listeners.set(ch, set);
       }
+      // A line LISTEN brought while the first read waited on the database (a ring primed, a cursor below a ring)
+      // woke nobody — this poll was not listening yet: its ring is already past the cursor, so read it now.
+      if (channels.some((ch) => this.ringAhead(ch, cursors.get(ch) ?? -1))) w.wake();
     });
   }
 }

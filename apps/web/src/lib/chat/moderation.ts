@@ -13,8 +13,9 @@
  *    TRUSTED_WINDOW_MS, ≤ TRUSTED_MAX_REJECTED of them rejected). ≤ 1 auto action per author per
  *    CHAT.AUTO.PER_AUTHOR_MS; then only an admin decides.
  *  - Admin decisions (/admin/moderation, INTEGRITY_WRITERS only, each an admin_audit row): confirm or reject
- *    reports; a rejection unhides the lines; CHAT.ABUSER.REJECTED rejected reports within ABUSER.WINDOW_MS
- *    → `reports_ignored` for ABUSER.IGNORE_MS. Line hide / unhide / delete; channel slow mode and lock;
+ *    reports; a rejection unhides the lines, and an auto action whose reports are all rejected is lifted (its
+ *    chat_hide and Global mute revoked, every line it hid back — not only the reported ones);
+ *    CHAT.ABUSER.REJECTED rejected reports within ABUSER.WINDOW_MS → `reports_ignored` for ABUSER.IGNORE_MS. Line hide / unhide / delete; channel slow mode and lock;
  *    chat sanctions; a player's last 200 lines (each opening journaled); nickname resets.
  *  - An officer (or the leader) deletes a guild line: `deleted`, members see CHAT.DELETED_LABEL; the text
  *    stays for admins CHAT.CHANNELS.guild.deletedKeepMs (retention.ts); the act is an admin_audit row.
@@ -173,6 +174,82 @@ export async function maybeAutoAction(tx: Q, author: string, now: number): Promi
   return d.act;
 }
 
+/**
+ * The span of an auto action: the reports that set it off (CHAT.AUTO.WINDOW_MS before it) and the lines it hid —
+ * that window's and the new ones while its chat_hide ran (`until`, CHAT.AUTO.HIDE_MS).
+ */
+export function autoActionSpan(at: number, until: number | null): { from: number; to: number } {
+  return { from: at - CHAT.AUTO.WINDOW_MS, to: Math.max(at, until ?? at + CHAT.AUTO.HIDE_MS) };
+}
+
+/**
+ * Brings back what an auto hide of `author` hid (inside the caller's transaction): the author's lines of its span
+ * still `hidden`, unless a confirmed report holds one. Returns how many came back.
+ */
+export async function restoreAutoHidden(tx: Q, author: string, at: number, until: number | null, now: number): Promise<number> {
+  const s = autoActionSpan(at, until);
+  const r = await tx.execute<{ id: string }>(sql`
+    select m.id::text as id from chat_messages m
+    where m.user_id = ${author}::uuid and m.kind = 'msg' and m.state = 'hidden'
+      and m.created_at >= ${new Date(s.from)} and m.created_at <= ${new Date(s.to)}
+      and not exists (select 1 from chat_reports c where c.message_id = m.id and c.status = 'confirmed')`);
+  return (await setLineState(tx, r.rows.map((x) => Number(x.id)), "ok", { from: ["hidden"], now })).length;
+}
+
+/**
+ * Reports were rejected (`decided` — their authors and filing times): an auto action on one of those authors whose
+ * span they touch, with no report of its span left open or confirmed, had no standing. It is lifted: its chat_hide
+ * and Global mute, while in force, are revoked by the admin (an admin_audit row each), every line it hid comes back
+ * (restoreAutoHidden), the author's cached context drops. The once-a-day rule still counts it. Returns what was lifted.
+ */
+async function liftRejectedAutoActions(
+  tx: Q,
+  admin: AdminUser,
+  decided: ReadonlyArray<{ author: string; at: number }>,
+  now: number,
+): Promise<Array<{ author: string; revoked: number[]; lines: number }>> {
+  const spans = new Map<string, { min: number; max: number }>();
+  for (const d of decided) {
+    const x = spans.get(d.author);
+    spans.set(d.author, x ? { min: Math.min(x.min, d.at), max: Math.max(x.max, d.at) } : { min: d.at, max: d.at });
+  }
+  const out: Array<{ author: string; revoked: number[]; lines: number }> = [];
+  for (const [author, span] of spans) {
+    const hides = await tx.execute<{ id: string; at: Date | string; until: Date | string | null }>(sql`
+      select id::text as id, at, until from user_sanctions
+      where user_id = ${author}::uuid and kind = 'chat_hide' and source = 'auto' and reason = ${AUTO_REASON.reports}
+        and at >= ${new Date(span.min - CHAT.AUTO.HIDE_MS)} and at <= ${new Date(span.max + CHAT.AUTO.WINDOW_MS)}
+      order by at`);
+    for (const h of hides.rows) {
+      const at = new Date(h.at).getTime();
+      const until = h.until ? new Date(h.until).getTime() : null;
+      const s = autoActionSpan(at, until);
+      const standing = await tx.execute(sql`
+        select 1 from chat_reports where author_id = ${author}::uuid and status in ('open', 'confirmed')
+          and created_at >= ${new Date(s.from)} and created_at <= ${new Date(s.to)} limit 1`);
+      if (standing.rows.length > 0) continue;
+      const rv = await tx.execute<{ id: string; kind: SanctionKind }>(sql`
+        update user_sanctions set revoked_at = ${new Date(now)}, revoked_by = ${admin.id}::uuid, revoke_note = 'reports rejected'
+        where user_id = ${author}::uuid and source = 'auto' and reason = ${AUTO_REASON.reports} and revoked_at is null
+          and (until is null or until > ${new Date(now)})
+          and (id = ${Number(h.id)} or (kind = 'chat_mute' and at = (select x.at from user_sanctions x where x.id = ${Number(h.id)})))
+        returning id::text as id, kind`);
+      for (const x of rv.rows) {
+        await writeAudit(tx as unknown as Db, admin, {
+          action: "sanction_revoke",
+          target: `user:${author}`,
+          oldValue: { id: Number(x.id), kind: x.kind },
+          note: "reports rejected",
+        }, new Date(now));
+      }
+      const lines = await restoreAutoHidden(tx, author, at, until, now);
+      out.push({ author, revoked: rv.rows.map((x) => Number(x.id)), lines });
+    }
+  }
+  for (const author of new Set(out.map((x) => x.author))) await notifyCtl(tx, { ctx: author });
+  return out;
+}
+
 // ---------------------------------------------------------------- officer delete (Guild)
 
 export type DeleteError = "no_message" | "not_officer";
@@ -298,19 +375,27 @@ export async function decideReports(
   if (list.length === 0) return { ok: false, error: "no_reports" };
   const idArr = `{${list.join(",")}}`;
   return db.transaction(async (tx) => {
-    const r = await tx.execute<{ id: string; message_id: string; reporter_id: string | null }>(sql`
+    const r = await tx.execute<{ id: string; message_id: string; reporter_id: string | null; author_id: string | null; created_at: Date | string }>(sql`
       update chat_reports set status = ${decision}, decided_at = ${new Date(now)}, decided_by = ${admin.id}::uuid
       where id = any(${idArr}::bigint[]) and status = 'open'
-      returning id::text as id, message_id::text as message_id, reporter_id::text as reporter_id`);
+      returning id::text as id, message_id::text as message_id, reporter_id::text as reporter_id, author_id::text as author_id, created_at`);
     if (r.rows.length === 0) return { ok: false as const, error: "no_reports" as const };
     const messages = [...new Set(r.rows.map((x) => Number(x.message_id)))];
     const ignored: string[] = [];
+    let lifted: Awaited<ReturnType<typeof liftRejectedAutoActions>> = [];
     if (decision === "rejected") {
       // Lines with no confirmed report left come back.
       const back = await tx.execute<{ id: string }>(sql`
         select m.id::text as id from chat_messages m where m.id = any(${`{${messages.join(",")}}`}::bigint[]) and m.state = 'hidden'
           and not exists (select 1 from chat_reports c where c.message_id = m.id and c.status = 'confirmed')`);
       await setLineState(tx, back.rows.map((x) => Number(x.id)), "ok", { from: ["hidden"], now });
+      // An auto action left with no standing report is lifted: its sanctions and every line it hid, not only these.
+      lifted = await liftRejectedAutoActions(
+        tx,
+        admin,
+        r.rows.filter((x) => x.author_id).map((x) => ({ author: x.author_id!.toLowerCase(), at: new Date(x.created_at).getTime() })),
+        now,
+      );
       for (const rep of new Set(r.rows.map((x) => x.reporter_id?.toLowerCase()).filter((x): x is string => Boolean(x)))) {
         const n = await tx.execute<{ n: number; live: boolean }>(sql`
           select (select count(*)::int from chat_reports where reporter_id = ${rep}::uuid and status = 'rejected'
@@ -328,7 +413,7 @@ export async function decideReports(
     await writeAudit(tx as unknown as Db, admin, {
       action: "chat_reports_decide",
       target: `chat_reports:${r.rows.map((x) => x.id).join(",")}`,
-      newValue: { status: decision, deleteLines: Boolean(opts.deleteLines), messages, ignored },
+      newValue: { status: decision, deleteLines: Boolean(opts.deleteLines), messages, ignored, ...(lifted.length ? { lifted } : {}) },
       note: opts.note ?? null,
     }, new Date(now));
     return { ok: true as const, decided: r.rows.length, ignored };
@@ -431,7 +516,7 @@ export async function searchLines(db: Db, admin: AdminUser, query: string, now: 
   if (!q) return null;
   const u = await db.execute<{ id: string; nickname: string }>(sql`
     select id::text as id, nickname from users
-    where ${/^[0-9a-f-]{36}$/i.test(q) ? sql`id = ${q}::uuid` : sql`lower(nickname) = lower(${q})`} limit 1`);
+    where ${/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q) ? sql`id = ${q}::uuid` : sql`lower(nickname) = lower(${q})`} limit 1`);
   const user = u.rows[0];
   if (!user) return null;
   const r = await db.execute<{ id: string; channel: string; body: string; state: string; created_at: Date | string }>(sql`

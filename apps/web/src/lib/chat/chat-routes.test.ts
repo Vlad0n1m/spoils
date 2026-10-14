@@ -279,4 +279,52 @@ describe("/api/admin/moderation (HW §11.5, GS §8.6)", () => {
       delete process.env.INTEGRITY_WRITERS;
     }
   });
+
+  test("writes stay in the chat: a season sanction is neither revoked nor its appeal decided here; malformed ids are 400, not 500", async () => {
+    const [writer, player] = [await account({ admin: true }), await account()];
+    const { insertChatSanction } = await import("./sanctions");
+    const { SYSTEM_ACTOR } = await import("../integrity/audit");
+    const { fileAppeal } = await import("../integrity/sanctions");
+    const ban = (await insertChatSanction(db, SYSTEM_ACTOR, { userId: player.id, kind: "no_prize", reason: "flag 7", until: null }, new Date()))!;
+    const mute = (await insertChatSanction(db, SYSTEM_ACTOR, { userId: player.id, kind: "chat_mute", reason: "x", until: new Date(Date.now() + DAY), chatScope: "g" }, new Date()))!;
+    const ap = await fileAppeal(db, player.id, ban, "not me", new Date());
+    assert.ok(ap.ok);
+    process.env.INTEGRITY_WRITERS = writer.id;
+    try {
+      const rv = await post(R.modPost!, "/api/admin/moderation", writer.token, { action: "revoke", id: ban });
+      assert.deepEqual([rv.status, rv.body.error], [409, "not_chat"]);
+      const live = await db.execute(sql`select 1 from user_sanctions where id = ${ban} and revoked_at is null`);
+      assert.equal(live.rows.length, 1, "the season sanction stands");
+      const decided = await post(R.modPost!, "/api/admin/moderation", writer.token, { action: "appeal", appealId: ap.ok ? ap.appeal.id : 0, status: "granted" });
+      assert.equal(decided.status, 404);
+      const ok = await post(R.modPost!, "/api/admin/moderation", writer.token, { action: "revoke", id: mute });
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      for (const body of [
+        { action: "sanction", userId: "not-a-uuid", kind: "chat_mute", reason: "x", minutes: 10 },
+        { action: "name_reset", userId: "x".repeat(36) },
+      ]) {
+        assert.equal((await post(R.modPost!, "/api/admin/moderation", writer.token, body)).status, 400, body.action);
+      }
+      const search = await get(R.modGet!, `/api/admin/moderation?tab=search&q=${"-".repeat(36)}`, writer.token);
+      assert.deepEqual([search.status, search.body.result], [200, null]);
+    } finally {
+      delete process.env.INTEGRITY_WRITERS;
+    }
+  });
+});
+
+describe("the send flood guard (CHAT.SEND_FLOOD)", () => {
+  test("a script hammering /api/chat/send gets 429 rate_limited before the database limits", async () => {
+    const a = await account();
+    // The process's hub may still cache Global as locked by the admin test above (its table is truncated since).
+    (globalThis as { __spoilsChatHub?: ChatHub }).__spoilsChatHub?.dropSettings("g:eu1");
+    const codes: string[] = [];
+    for (let i = 0; i < CHAT.SEND_FLOOD.BURST + 2; i++) {
+      const r = await post(R.send!, "/api/chat/send", a.token, { channel: "g:eu1", text: `flood ${i}` });
+      codes.push(r.status === 200 ? "ok" : String(r.body.error));
+    }
+    assert.equal(codes[0], "ok");
+    assert.ok(codes.slice(1, CHAT.SEND_FLOOD.BURST).every((c) => c === "chat_slow"), codes.join(","));
+    assert.equal(codes.at(-1), "rate_limited");
+  });
 });

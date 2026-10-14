@@ -9,6 +9,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { CHAT, chatBadgeText } from "@extract/shared";
+import { ChatBus, type ListenClient } from "./bus";
 import { NO_RESTRICTIONS, effectiveGapMs, globalUnlocked, muteFor, restrictionsOf, slowModeMs, writeState, type ChatContext } from "./channels";
 import { mergeLines } from "./client";
 import { mergedText } from "./feed";
@@ -392,5 +393,65 @@ describe("misc", () => {
     assert.equal(parseCursors(null).size, 0);
     assert.equal(mergedText("Boss down", 1), "Boss down");
     assert.equal(mergedText("Boss down", 3), "Boss down ×3");
+  });
+});
+
+describe("the LISTEN bus and the ring after a stub (WP-14 review)", () => {
+  /** A pg.Client stand-in: connects, LISTENs and pings without a database. */
+  class FakeClient implements ListenClient {
+    async connect(): Promise<unknown> {
+      return undefined;
+    }
+    async query(): Promise<unknown> {
+      return undefined;
+    }
+    async end(): Promise<void> {}
+    on(): unknown {
+      return this;
+    }
+    removeAllListeners(): unknown {
+      return this;
+    }
+  }
+
+  test("a failed catch-up counts as a drop: the bus reconnects (backoff) and catches up again, the rings stop being stale", async () => {
+    let made = 0;
+    let ups = 0;
+    let downs = 0;
+    const bus = new ChatBus(
+      {
+        onLine: () => undefined,
+        onCtl: () => undefined,
+        onDown: () => void downs++,
+        onUp: async () => {
+          ups++;
+          if (ups === 1) throw new Error("the database went away during the catch-up");
+        },
+      },
+      () => {
+        made++;
+        return new FakeClient();
+      },
+      () => undefined,
+    );
+    bus.start();
+    const end = Date.now() + CHAT.POLL.LISTEN_BACKOFF_MS[0] + 3_000;
+    while (ups < 2 && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual([ups, made, downs, bus.isLive], [2, 2, 1, true]);
+    await bus.stop();
+  });
+
+  test("unprime: the ring answers nothing until it is read again, and keeps what LISTEN brings meanwhile", () => {
+    const ring = new ChatRing("g:eu1", 0, 5);
+    const l = (id: number, rev: number): RingLine => ({
+      id, rev, channel: "g:eu1", userId: null, nick: "", tag: null, kind: "msg", body: `l${id}`, meta: null, mentions: null,
+      state: "ok", toUser: null, deletedBy: null, at: 0,
+    });
+    ring.prime([l(1, 1), l(2, 2)], 0);
+    ring.unprime();
+    assert.equal(ring.after(0), null);
+    ring.push(l(4, 4));
+    ring.prime([l(1, 1), l(2, 2), l(3, 3)], 0);
+    assert.deepEqual(ring.after(0)?.map((x) => x.id), [1, 2, 3, 4]);
   });
 });

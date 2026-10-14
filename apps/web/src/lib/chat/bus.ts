@@ -4,7 +4,8 @@
  * listening to `spoils_chat` (lines) and `spoils_chat_ctl` (supersede, block caches, channel settings).
  * The connection is pinged every PING_MS; an error, an end or a failed ping marks it down (the hub marks
  * its rings stale and reads the database) and it reconnects with backoff CHAT.POLL.LISTEN_BACKOFF_MS
- * (1 s doubling to 30 s); once listening again the hub catches its rings up (poll.ts).
+ * (1 s doubling to 30 s); once listening again the hub catches its rings up (poll.ts) — a failed catch-up
+ * counts as a drop (reconnect, catch up again), or the rings would stay stale.
  */
 import { Client, type Notification } from "pg";
 import { CHAT } from "@extract/shared";
@@ -121,7 +122,10 @@ export class ChatBus {
     try {
       await this.handlers.onUp();
     } catch (e) {
-      this.log("catch-up failed", e);
+      // The rings stay stale until a catch-up succeeds (every waiting poll would read the database every few
+      // seconds for good): start over — reconnect with the backoff and catch up again.
+      this.log("catch-up failed; reconnecting", e instanceof Error ? e.message : e);
+      await this.down(gen, e);
     }
   }
 

@@ -6,8 +6,9 @@
  *
  * POST /api/chat/send (sendLine), in order: the write state (guest, mute or ban with its end and the
  * sanction for Appeal, Global's rule for new accounts, an admin's lock); the filter (filter.ts; a hard-list
- * word in Global is refused with a strike); under the channel lock the limits (limits.ts; none for
- * admins); the line's state — `shadow` for a shadow mute or a spam wave (CHAT.FILTER.WAVE, filter step 9 of HW
+ * word in Global is refused with a strike); under the author's lock (sanctions.ts AUTHOR_LOCK_CLASS) the limits
+ * (limits.ts; none for admins) — a refused send never takes the channel's lock; then, under the channel lock, the
+ * line's state — `shadow` for a shadow mute or a spam wave (CHAT.FILTER.WAVE, filter step 9 of HW
  * §11.3 in every channel — Global, Guild and Party: the same text from ≥ ACCOUNTS accounts within WINDOW_MS in
  * the channel — the third and later lines, with an automatic `spam` report),
  * `hidden` while an auto hide runs (CHAT.AUTO.HIDE_MS); mentions resolved to accounts; the STAFF badge by role
@@ -22,12 +23,13 @@ import { effectiveGapMs, writeState, type ChannelSettings, type ChatContext } fr
 import { LINE_SELECT, lineDto, lineFromRow, notifyPayload, type ChatLineDto, type LineRow } from "./lines";
 import { limitDecision, readLimits, updateAutoSlow } from "./limits";
 import type { RingLine } from "./ring";
-import { addStrike } from "./sanctions";
+import { addStrike, lockAuthor } from "./sanctions";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
 /** Advisory lock class of chat channels (the key is hashtext(channel)). */
 export const CHANNEL_LOCK_CLASS = 727_140;
+
 export const NOTIFY_CHANNEL = "spoils_chat";
 export const NOTIFY_CTL = "spoils_chat_ctl";
 
@@ -211,11 +213,16 @@ export async function sendLine(db: Db, ctx: ChatContext, channel: string, raw: u
   }
   const text = f.text;
   const r = await db.transaction(async (tx): Promise<SendResult> => {
-    await lockChannels(tx, [channel]);
+    // The limits need only the author's own lines: they run under the author's lock, and the channel's lock comes
+    // after them — a flood of refused sends never holds up the other writers of the channel (Global is one lock).
+    await lockAuthor(tx, ctx.userId);
     if (!ctx.admin) {
       const d = limitDecision(await readLimits(tx, ctx.userId, channel, text, now), kind, effectiveGapMs(kind, settings), now);
       if (!d.ok) return d.code === "chat_slow" ? fail("chat_slow", { retryAfterMs: d.retryAfterMs }) : fail("chat_repeat");
     }
+    const mentions = await resolveMentions(tx, f.mentions, ctx.userId);
+    // The wave counts the other accounts' lines under the channel's lock: senders racing with the same text see each other.
+    await lockChannels(tx, [channel]);
     let state: ChatLineState = "ok";
     let wave = false;
     if (ctx.restrictions.shadow) state = "shadow";
@@ -236,7 +243,7 @@ export async function sendLine(db: Db, ctx: ChatContext, channel: string, raw: u
         kind: "msg",
         body: text,
         meta: Object.keys(meta).length ? meta : null,
-        mentions: await resolveMentions(tx, f.mentions, ctx.userId),
+        mentions,
         state,
       },
       now,

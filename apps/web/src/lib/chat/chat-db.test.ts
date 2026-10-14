@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { CHAT, chatBadgeText } from "@extract/shared";
 import { SYSTEM_ACTOR } from "../integrity/audit";
+import { fileAppeal } from "../integrity/sanctions";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb, TEST_DATABASE_URL } from "../inventory/test-db";
 import { currentSeason } from "../season/config";
 import { friendAction } from "../social/friends";
@@ -32,7 +33,7 @@ import { appealChat, decideChatAppeal } from "./appeals";
 import { blockUser, listBlocks, unblockUser } from "./blocks";
 import { chatBadges, loadChatContext, loadSettings, markRead } from "./channels";
 import { updateAutoSlow } from "./limits";
-import { LINE_SELECT, lineDto, lineFromRow, type LineRow } from "./lines";
+import { LINE_SELECT, lineDto, lineFromNotify, lineFromRow, notifyPayload, type LineRow } from "./lines";
 import { dropGuildChat, mergeChat } from "./membership";
 import { adminLines, decideReports, deleteLine, fileReport, flaggedNames, officerDelete, resetName, searchLines, setChannel } from "./moderation";
 import { ChatHub } from "./poll";
@@ -919,5 +920,180 @@ describe("badges, retention, migration, merge", () => {
     assert.deepEqual(blocks.rows.map((b) => [b.user_id, b.blocked_id]).sort(), [[p.id, x.id], [x.id, p.id]].sort());
     const cur = await db.execute<{ user_id: string }>(sql`select user_id::text as user_id from chat_cursors`);
     assert.deepEqual(cur.rows.map((c) => c.user_id), [p.id]);
+  });
+});
+
+describe("races, long lines and lifted auto actions (WP-14 review)", () => {
+  const who = (u: U) => ({ userId: u.id, nickname: u.nick, guest: false });
+  const cursorsOf = (r: { channels: Record<string, { cursor: number }> }) => new Map(Object.entries(r.channels).map(([k, p]) => [k, p.cursor]));
+
+  test("a line LISTEN brings while a poll's first read runs still wakes that poll (no 25 s wait)", async () => {
+    const hub = new ChatHub(db);
+    hub.stale = false; // as if LISTEN were live: lines are pushed by hand
+    const [a, b] = [await user(), await user()];
+    const cursors = cursorsOf(await hub.poll(who(a), new Map(), 0));
+    // The line commits and reaches the hub right after the poll read Global, before it starts to wait.
+    const read = hub.collect.bind(hub);
+    let once = false;
+    hub.collect = async (ctx, after) => {
+      const r = await read(ctx, after);
+      if (!once) {
+        once = true;
+        const sent = await send(b, G, "between the read and the wait");
+        assert.ok(sent.ok);
+        hub.pushLine(sent.raw);
+      }
+      return r;
+    };
+    const t0 = Date.now();
+    const r = await hub.poll(who(a), cursors, 5_000);
+    assert.deepEqual(r.channels[G]?.lines.map((l) => l.text), ["between the read and the wait"]);
+    assert.ok(Date.now() - t0 < 2_000, `answered in ${Date.now() - t0} ms`);
+    await hub.stop();
+  });
+
+  test("a line too long for the NOTIFY payload: the ring reads the database again, a later line never skips it", async () => {
+    const hub = new ChatHub(db);
+    hub.stale = false;
+    const [a, b] = [await user(), await user()];
+    const gid = await guild("BIG", [a, "member"], [b, "member"]);
+    const ch = `guild:${gid}`;
+    const cursor = (await hub.poll(who(a), new Map(), 0)).channels[ch]!.cursor;
+    const T = Date.now();
+    const big = await db.transaction((tx) => insertLine(tx, { channel: ch, userId: b.id, nickname: b.nick, tag: null, kind: "msg", body: "ж".repeat(500) }, T));
+    assert.ok("stub" in lineFromNotify(notifyPayload(big))!, "a stub, not the line");
+    const small = await db.transaction((tx) => insertLine(tx, { channel: ch, userId: b.id, nickname: b.nick, tag: null, kind: "msg", body: "short" }, T + 1));
+    // LISTEN delivers in commit order: the stub, then the short line; a poll comes at once.
+    hub.handlers().onLine(notifyPayload(big));
+    hub.handlers().onLine(notifyPayload(small));
+    const got = await hub.linesAfter(ch, cursor);
+    assert.deepEqual(got.lines.map((l) => l.body.slice(0, 5)), ["жжжжж", "short"]);
+    await hub.stop();
+  });
+
+  test("two sends of one account at once: the limits see each other (one line); a refused send never waits for the channel's lock", async () => {
+    const a = await user();
+    const T = Date.now();
+    const both = await Promise.all([send(a, G, "same moment one", T), send(a, G, "same moment two", T)]);
+    assert.deepEqual(both.map((r) => (r.ok ? "ok" : r.error)).sort(), ["chat_slow", "ok"]);
+    // Another writer holds Global's lock: a send over the gap is refused at once, not queued behind it.
+    const holder = await pool.connect();
+    try {
+      await holder.query("begin");
+      await holder.query(`select pg_advisory_xact_lock(${CHANNEL_LOCK_CLASS}, hashtext('${G}'))`);
+      const t0 = Date.now();
+      const r = await Promise.race([send(a, G, "too soon", T + 1_000), sleep(3_000).then(() => "blocked" as const)]);
+      assert.ok(r !== "blocked" && !r.ok && r.error === "chat_slow", JSON.stringify(r));
+      assert.ok(Date.now() - t0 < 2_000);
+    } finally {
+      await holder.query("rollback");
+      holder.release();
+    }
+  });
+
+  test("hard words at once count each other: the third strike mutes Global even in parallel", async () => {
+    const a = await user();
+    const T = Date.now();
+    await Promise.all([0, 1, 2].map((i) => send(a, G, "you n1gger", T + i)));
+    const s = await sanctionsOf(a);
+    assert.equal(s.filter((x) => x.kind === "strike").length, CHAT.STRIKE.COUNT);
+    assert.deepEqual(s.filter((x) => x.kind === "chat_mute").map((x) => [x.chat_scope, x.reason]), [["g", "strikes"]]);
+  });
+
+  test("rejecting every report lifts the auto action: its hide and Global mute revoked, every line it hid back", async () => {
+    const author = await user();
+    const gid = await guild("AUT", [author, "member"]);
+    const T = Date.now();
+    const lines: number[] = [];
+    for (const [i, text] of ["first rude line", "second rude line", "third line nobody reported"].entries()) {
+      const r = await send(author, G, text, T - 60_000 + i * 10_000);
+      assert.ok(r.ok);
+      lines.push(r.ok ? r.line.id : 0);
+    }
+    const [t1, t2, t3] = [await user(), await user(), await user()];
+    await guild("LFA", [t2, "member"]);
+    await guild("LFB", [t3, "member"]);
+    for (const t of [t1, t2]) {
+      for (let i = 0; i < CHAT.AUTO.TRUSTED_CONFIRMED; i++) {
+        await db.execute(sql`insert into chat_reports (message_id, channel, reporter_id, body, reason, status, decided_at)
+          values (${800_000 + i}, ${G}, ${t.id}::uuid, 'old', 'spam', 'confirmed', ${new Date()})`);
+      }
+    }
+    const report = async (u: U, id: number) => fileReport(db, await ctxOf(u), id, "Abuse", Date.now());
+    assert.ok((await report(t1, lines[0]!)).ok);
+    assert.ok((await report(t2, lines[0]!)).ok);
+    const r3 = await report(t3, lines[1]!);
+    assert.ok(r3.ok && r3.auto === "hide_mute");
+    // While the hide runs, the author's new guild line is hidden too.
+    const during = await send(author, `guild:${gid}`, "said while hidden");
+    assert.ok(during.ok && during.line.state === "hidden");
+    assert.deepEqual((await rowsOf(G)).map((x) => x.state), ["hidden", "hidden", "hidden"]);
+    const admin = await user({ admin: true });
+    const reps = async (u: U) => (await db.execute<{ id: string }>(sql`
+      select id::text as id from chat_reports where reporter_id = ${u.id}::uuid and author_id = ${author.id}::uuid`)).rows.map((x) => Number(x.id));
+    // One report still open: nothing is lifted yet (the admin has not cleared the action).
+    assert.ok((await decideReports(db, { id: admin.id, nickname: admin.nick }, [...(await reps(t1)), ...(await reps(t2))], "rejected")).ok);
+    let c = await ctxOf(author);
+    assert.ok(c.restrictions.hide && c.restrictions.mutes.length === 1, "still in force");
+    assert.deepEqual((await rowsOf(G)).map((x) => x.state), ["ok", "hidden", "hidden"], "its own reports rejected, that line is back; the rest wait");
+    // The last one rejected: the action had no standing.
+    const d = await decideReports(db, { id: admin.id, nickname: admin.nick }, await reps(t3), "rejected");
+    assert.ok(d.ok);
+    c = await ctxOf(author);
+    assert.ok(!c.restrictions.hide && c.restrictions.mutes.length === 0, "the hide and the Global mute are revoked");
+    assert.deepEqual((await rowsOf(G)).map((x) => x.state), ["ok", "ok", "ok"], "the unreported line comes back too");
+    assert.equal((await rowsOf(`guild:${gid}`)).find((x) => x.body === "said while hidden")?.state, "ok", "and the line said during the hide");
+    const rv = await db.execute<{ kind: string; revoked_by: string }>(sql`
+      select kind, revoked_by::text as revoked_by from user_sanctions where user_id = ${author.id}::uuid and revoked_at is not null order by kind`);
+    assert.deepEqual(rv.rows.map((x) => [x.kind, x.revoked_by]), [["chat_hide", admin.id], ["chat_mute", admin.id]]);
+    const audit = await db.execute<{ n: number }>(sql`select count(*)::int as n from admin_audit where action = 'sanction_revoke' and note = 'reports rejected'`);
+    assert.equal(audit.rows[0]!.n, 2);
+    assert.ok((await send(author, G, "free to talk again", Date.now())).ok, "Global is open again");
+  });
+
+  test("a confirmed report keeps the auto action; a granted appeal of the hide brings its lines back", async () => {
+    const author = await user();
+    const T = Date.now();
+    const sent = await send(author, G, "a line under review", T - 30_000);
+    assert.ok(sent.ok);
+    const lineId = sent.ok ? sent.line.id : 0;
+    const [n1, g1, g2] = [await user(), await user(), await user()];
+    await guild("CFA", [g1, "member"]);
+    await guild("CFB", [g2, "member"]);
+    for (const u of [n1, g1, g2]) assert.ok((await fileReport(db, await ctxOf(u), lineId, "Spam", Date.now())).ok);
+    assert.equal((await rowsOf(G))[0]!.state, "hidden");
+    const admin = await user({ admin: true });
+    const all = (await db.execute<{ id: string }>(sql`select id::text as id from chat_reports order by id`)).rows.map((x) => Number(x.id));
+    assert.ok((await decideReports(db, { id: admin.id, nickname: admin.nick }, all.slice(0, 1), "confirmed")).ok);
+    assert.ok((await decideReports(db, { id: admin.id, nickname: admin.nick }, all.slice(1), "rejected")).ok);
+    assert.ok((await ctxOf(author)).restrictions.hide, "a confirmed report: the action stands");
+    assert.equal((await rowsOf(G))[0]!.state, "hidden");
+    // The author appeals the hide and the admin grants it: the restriction goes, and so does the hiding.
+    const hide = await db.execute<{ id: string }>(sql`select id::text as id from user_sanctions where user_id = ${author.id}::uuid and kind = 'chat_hide'`);
+    const ap = await appealChat(db, author.id, Number(hide.rows[0]!.id), "it was a joke between friends", Date.now());
+    assert.ok(ap.ok);
+    await db.execute(sql`update chat_reports set status = 'rejected' where status = 'confirmed'`);
+    assert.ok((await decideChatAppeal(db, { id: admin.id, nickname: admin.nick }, ap.ok ? ap.appeal.id : 0, "granted", null)).ok);
+    assert.ok(!(await ctxOf(author)).restrictions.hide);
+    assert.equal((await rowsOf(G)).find((x) => Number(x.id) === lineId)?.state, "ok");
+  });
+
+  test("/admin/moderation decides only chat appeals: a season sanction's appeal is not found there", async () => {
+    const [a, admin] = [await user(), await user({ admin: true })];
+    const season = (await insertChatSanction(db, SYSTEM_ACTOR, { userId: a.id, kind: "no_points", reason: "x", until: null }, new Date()))!;
+    const ap = await fileAppeal(db, a.id, season, "I did nothing wrong", new Date());
+    assert.ok(ap.ok);
+    assert.deepEqual(await decideChatAppeal(db, { id: admin.id, nickname: admin.nick }, ap.ok ? ap.appeal.id : 0, "granted", null), { ok: false, error: "not_found" });
+    const st = await db.execute<{ status: string }>(sql`select status from sanction_appeals`);
+    assert.equal(st.rows[0]!.status, "open", "left to /admin/integrity");
+    assert.equal((await db.execute(sql`select 1 from chat_messages`)).rows.length, 0, "no system line");
+    // Another player's sanction: whose it is comes before what it is.
+    const b = await user();
+    assert.deepEqual(await appealChat(db, b.id, season, "pls", Date.now()), { ok: false, error: "not_yours" });
+  });
+
+  test("admin search: a uuid-looking query that is no uuid is a nickname search, not a database error", async () => {
+    const admin = await user({ admin: true });
+    assert.equal(await searchLines(db, { id: admin.id, nickname: admin.nick }, "-".repeat(36)), null);
   });
 });

@@ -135,6 +135,12 @@ export const CHAT = {
     upheld: "Your appeal was reviewed: the restriction stays.",
     granted: "Your appeal was granted: the restriction is lifted.",
   },
+  /**
+   * Flood guard of POST /api/chat/send per account and web process (WP-14): a token bucket of BURST sends refilled one
+   * per REFILL_MS, over it 429 rate_limited before any database work. Far above what the channel limits let through
+   * (Party 1 s, Guild 2 s, Global 4 s apart: < 2 lines a second in all), it only stops a script hammering the route.
+   */
+  SEND_FLOOD: { BURST: 10, REFILL_MS: 400 },
   /** Per-process caches of the web (WP-14): a user's channels and write state, a channel's settings, a user's blocks. */
   CACHE: { CHANNELS_MS: 10_000, SETTINGS_MS: 5_000, BLOCKS_MS: 60_000 },
   /** chat-retention cron: rows deleted per statement (a long delete would hold the table). */

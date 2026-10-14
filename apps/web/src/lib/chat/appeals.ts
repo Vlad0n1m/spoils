@@ -11,6 +11,8 @@ import type { Db } from "../inventory/db";
 import type { AdminUser } from "../admin/types";
 import { decideAppeal, fileAppeal, type AppealError, type AppealResult, type DecideResult } from "../integrity/sanctions";
 import { chatWorld } from "./channels";
+import { restoreAutoHidden } from "./moderation";
+import { AUTO_REASON } from "./sanctions";
 import { insertLine, notifyCtl } from "./send";
 
 /**
@@ -21,12 +23,16 @@ export type ChatAppealResult =
   | Extract<AppealResult, { ok: true }>
   | { ok: false; error: Exclude<AppealError, "not_found"> | "no_sanction" | "not_chat" };
 
-/** The owner appeals a chat sanction (POST /api/chat/appeal). */
+/**
+ * The owner appeals a chat sanction (POST /api/chat/appeal). Whose it is comes first: what kind another player's
+ * sanction is (chat or season) is none of the caller's business.
+ */
 export async function appealChat(db: Db, userId: string, sanctionId: number, text: unknown, now: number): Promise<ChatAppealResult> {
   if (!Number.isSafeInteger(sanctionId) || sanctionId <= 0) return { ok: false, error: "no_sanction" };
-  const k = await db.execute<{ kind: SanctionKind }>(sql`select kind from user_sanctions where id = ${sanctionId}`);
+  const k = await db.execute<{ kind: SanctionKind; user_id: string }>(sql`select kind, user_id::text as user_id from user_sanctions where id = ${sanctionId}`);
   const kind = k.rows[0]?.kind;
   if (!kind) return { ok: false, error: "no_sanction" };
+  if (k.rows[0]!.user_id.toLowerCase() !== userId.toLowerCase()) return { ok: false, error: "not_yours" };
   if (SANCTION_SCOPE[kind] !== "chat") return { ok: false, error: "not_chat" };
   const r = await fileAppeal(db, userId, sanctionId, typeof text === "string" ? text : "", new Date(now));
   return r.ok || r.error !== "not_found" ? (r as ChatAppealResult) : { ok: false, error: "no_sanction" };
@@ -34,7 +40,9 @@ export async function appealChat(db: Db, userId: string, sanctionId: number, tex
 
 /**
  * The admin decides a chat appeal (/admin/moderation): WP-13's decideAppeal (granted lifts the sanction), then
- * the decision as a personal system line in the author's Global; their caches drop at once.
+ * the decision as a personal system line in the author's Global; their caches drop at once. Only appeals of chat
+ * sanctions (`not_found` for another's: a season sanction's appeal is decided in /admin/integrity, with its flag).
+ * A granted auto hide after reports (CHAT.AUTO) also brings back the lines it hid (moderation.ts restoreAutoHidden).
  */
 export async function decideChatAppeal(
   db: Db,
@@ -44,12 +52,19 @@ export async function decideChatAppeal(
   note: string | null,
   now: number = Date.now(),
 ): Promise<DecideResult> {
+  const s = await db.execute<{ kind: SanctionKind; source: string; reason: string; at: Date | string; until: Date | string | null }>(sql`
+    select s.kind, s.source, s.reason, s.at, s.until from sanction_appeals a join user_sanctions s on s.id = a.sanction_id where a.id = ${appealId}`);
+  const sanction = s.rows[0];
+  if (!sanction || SANCTION_SCOPE[sanction.kind] !== "chat") return { ok: false, error: "not_found" };
   const r = await decideAppeal(db, admin, appealId, status, note, new Date(now));
   if (!r.ok) return r;
   const a = await db.execute<{ user_id: string }>(sql`select user_id::text as user_id from sanction_appeals where id = ${appealId}`);
   const userId = a.rows[0]?.user_id?.toLowerCase();
   if (userId) {
     await db.transaction(async (tx) => {
+      if (status === "granted" && sanction.kind === "chat_hide" && sanction.source === "auto" && sanction.reason === AUTO_REASON.reports) {
+        await restoreAutoHidden(tx, userId, new Date(sanction.at).getTime(), sanction.until ? new Date(sanction.until).getTime() : null, now);
+      }
       await insertLine(
         tx,
         { channel: chatChannelKey("global", chatWorld()), userId: null, nickname: "", tag: null, kind: "system", body: CHAT.APPEAL_DECIDED[status], toUser: userId },

@@ -19,6 +19,18 @@ import { SYSTEM_ACTOR, writeAudit, type AuditActor } from "../integrity/audit";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
+/**
+ * Advisory lock class of an author's sends and strikes (the key is hashtext(user id)): two sends of one account
+ * run one after the other, so the limits see each other, and two strikes at once count each other (the third
+ * mutes). Taken before a channel's lock (send.ts), never after it.
+ */
+export const AUTHOR_LOCK_CLASS = 727_144;
+
+/** Takes the author's lock (AUTHOR_LOCK_CLASS) inside `tx`. */
+export async function lockAuthor(tx: Q, userId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(${AUTHOR_LOCK_CLASS}, hashtext(${userId.toLowerCase()}))`);
+}
+
 /** Reason codes of the chat's own sanctions (user_sanctions.reason). */
 export const AUTO_REASON = { strike: "hard_word", strikes: "strikes", reports: "reports", wave: "spam_wave", abuser: "rejected_reports" } as const;
 
@@ -62,6 +74,7 @@ export function strikeMuteMs(priorStrikeMutes: number): number {
  */
 export async function addStrike(tx: Q, userId: string, now: Date): Promise<{ id: number; until: Date } | null> {
   const t = now.getTime();
+  await lockAuthor(tx, userId);
   await insertChatSanction(tx, SYSTEM_ACTOR, { userId, kind: "strike", reason: AUTO_REASON.strike, until: new Date(t + CHAT.STRIKE.WINDOW_MS) }, now);
   const r = await tx.execute<{ strikes: number; mutes: number; live: boolean }>(sql`
     with last_mute as (

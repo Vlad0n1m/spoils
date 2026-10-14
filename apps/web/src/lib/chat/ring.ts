@@ -85,6 +85,17 @@ export class ChatRing {
     this.stale = false;
   }
 
+  /**
+   * The ring can no longer vouch for its suffix (a line came as a NOTIFY stub, too long for the payload: until it
+   * is read, a later line would be answered without it and a client's cursor would pass it for good). It reads the
+   * database again on its next use (prime); lines LISTEN brings meanwhile are kept for that merge.
+   */
+  unprime(): void {
+    this.primed = false;
+    this.lines = [];
+    this.floor = 0;
+  }
+
   /** Lines with a revision above `after`, or null when the ring cannot tell (not primed, stale, too old). */
   after(after: number): RingLine[] | null {
     if (!this.primed || this.stale || after < this.floor) return null;
