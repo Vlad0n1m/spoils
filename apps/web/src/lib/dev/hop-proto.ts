@@ -561,6 +561,8 @@ export interface HopRunResult {
   byOrder?: Partial<Record<HopOrder, Summary>>;
   local: Summary;
   build: Summary;
+  /** The build of B by part (the sent JSON of a device run has no samples). */
+  buildParts: Record<keyof HopSample["buildParts"], Summary>;
   appInit: Summary;
   firstFrame: Summary;
   joinWait: Summary;
@@ -619,6 +621,13 @@ export async function runHops(o: HopRunOpts): Promise<HopRunResult> {
     ...(o.orders?.length ? { byOrder } : {}),
     local: s((x) => x.teardownMs + x.appInitMs + x.buildMs),
     build: s((x) => x.buildMs),
+    buildParts: {
+      world: s((x) => x.buildParts.world),
+      warmup: s((x) => x.buildParts.warmup),
+      fog: s((x) => x.buildParts.fog),
+      minimap: s((x) => x.buildParts.minimap),
+      containers: s((x) => x.buildParts.containers),
+    },
     appInit: s((x) => x.appInitMs),
     firstFrame: s((x) => x.firstFrameMs),
     joinWait: s((x) => x.joinWaitMs),
