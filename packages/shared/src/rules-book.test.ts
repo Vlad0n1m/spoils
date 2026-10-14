@@ -88,9 +88,10 @@ test("rules book: no label of a rule module types a rule number — labels read 
 const CODE_ROOTS: ReadonlySet<string> = new Set(["C2S", "S2C", "CLOSE_CODES", "TERRAIN", "ITEM_DEFS"]);
 /**
  * Old names the specs cite on purpose as NOT the rule: the Steppe's size (HW §6.1), a constant loot v2
- * removes (§10.1), the Steppe numbers WP-3 replaces by the book (§10.4, §10.10; the plan's TRANSITION).
+ * removes (§10.1), the Steppe numbers WP-3 replaces by the book (§10.4, §10.10; the plan's TRANSITION),
+ * the preseason's season id `s0` of WP-1's season.ts (GS §1 — an id, not a rule number).
  */
-const NOT_RULES: ReadonlySet<string> = new Set(["WORLD.BLOCKS", "DROP.POOL_MAX", "CONTAINER.ROLLS", "EVENT_BUDGET.JUNK_CR"]);
+const NOT_RULES: ReadonlySet<string> = new Set(["WORLD.BLOCKS", "DROP.POOL_MAX", "CONTAINER.ROLLS", "EVENT_BUDGET.JUNK_CR", "SEASON.PRESEASON_ID"]);
 
 /** Backticked `ROOT.KEY…` names of a spec (root in upper snake case; file names skipped). */
 export function specConstantNames(text: string): string[] {

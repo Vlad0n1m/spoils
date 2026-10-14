@@ -97,24 +97,21 @@ export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   ],
   // Baseline 14.10. WP-15 rebuilds the season pages from SEASON_RULES (LENGTH_DAYS, PRIZE.POOL_BPS, COSMETIC_PLACES, …).
   "src/app/season/page.tsx": [
-    ". The top 3 guilds split a live SPOILS prize pool 50/30/20, and every verified member gets a gold, silver or bronze Founders NFT.",
+    ". The top 3 guilds split a live SPOILS prize pool 50/30/20, and every eligible verified member of those guilds gets a gold, silver or bronze Founders NFT.",
   ],
+  // After WP-1 (preseason): the day count comes from the season config, the knee text replaced the weekly cap, NFT texts say «eligible».
   "src/app/season/season-live.tsx": [
-    "Guild season · 100 days",
-    "100 days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every verified member walks away with a Founders NFT.",
+    "days. Guilds only. The top 3 split a prize pool that grows with every SPOILS spent in the game — and every eligible verified member of those guilds walks away with a Founders NFT.",
     "Season 1 — Founders",
     "Top 3 guilds split the pool",
-    "100 days",
     "Guilds, season passes, the store, market fees: 50% of every SPOILS spent in the game lands here.",
     "The more the server plays and spends, the bigger the pool the top 3 split on the last day.",
     "Top 3 take",
     "4 – 10",
     "Season cosmetics for the whole guild. Finish in the top 10 and it shows forever.",
     "Only guilds compete. Found one for $10 in SPOILS or join a crew that is already climbing.",
-    "After 100 days the top 3 split the pool 50/30/20. Inside a guild it goes by personal contribution.",
-    "Extract (8+ min)",
+    "days the top 3 split the pool 50/30/20. Inside a guild it goes by personal contribution.",
     "+1 per",
-    "per guild per week (reset Monday 00:00 UTC) — nobody runs away in two days, the race stays open all 100.",
     "Season 1 NFTs are never minted again.",
     "pass, get your guild in the top 3, and own the proof forever.",
   ],

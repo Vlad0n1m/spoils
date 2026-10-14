@@ -160,3 +160,20 @@ test("season: the preseason note is GS §1's text", () => {
     "Preseason — points reset when the hex world launches; Season 1 runs 100 days from launch. Your pass stays valid for Season 1.",
   );
 });
+
+test("season v0 copies equal WP-2's rules book (one number, one value until WP-11 moves the callers)", async () => {
+  const { SEASON_RULES, TIE_STEP_LABEL, guildWeek, preseasonBannerLabel } = await import("./season-rules.js");
+  assert.equal(SEASON.VERIFIED_DAILY_MAX, SEASON_RULES.VERIFIED_DAILY_MAX);
+  assert.equal(SEASON.VERIFIED_MIN_TENURE_MS, SEASON_RULES.VERIFIED_TENURE_MS);
+  assert.equal(SEASON.PVP_KILLER_DAILY_MAX, SEASON_RULES.PVP.KILLER_DAILY);
+  assert.equal(SEASON.PVP_VICTIM_DAILY_MAX, SEASON_RULES.PVP.VICTIM_DAILY);
+  assert.equal(SEASON.PVP_VICTIM_GUILD_MIN_AGE_MS, SEASON_RULES.PVP.VICTIM_GUILD_MIN_AGE_MS);
+  assert.equal(SEASON.S1_LENGTH_DAYS, SEASON_RULES.LENGTH_DAYS);
+  assert.equal(SEASON.KNEE_K, SEASON_RULES.KNEE_K);
+  assert.equal(SEASON.KNEE_RATE, SEASON_RULES.KNEE_RATE);
+  for (let s = 0; s < 3 * SEASON.KNEE_K; s += 113) assert.equal(preseasonWeekScore(s), guildWeek(s), `S = ${s}`);
+  for (const step of ["founded", "guild_id"] as const) {
+    assert.equal(SEASON_TIE_LABEL[step], `Tied on points — ranked by ${TIE_STEP_LABEL[step]}`);
+  }
+  assert.equal(PRESEASON_NOTE, preseasonBannerLabel("Season 1"));
+});
