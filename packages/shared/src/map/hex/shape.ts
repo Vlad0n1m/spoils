@@ -141,6 +141,15 @@ function insetLimit(r: number): number {
   return HEX_EDGE_LIMIT - HEX_DEPTH_DIV * rr;
 }
 
+/**
+ * Margin of a computed boundary point, in the 2R scale (≈ 6·10⁻⁸ px). A point put exactly on an edge
+ * line lands on either side of it after float rounding (half-plane values are ~10⁸, so ~10⁻⁸ off):
+ * without it 6 % of clampToTile(…, 0) results failed inHex and a grenade moved to its exit point could
+ * start the next step "outside" and stick (t = 0). Points are put this much inside instead; the rounding
+ * error is four orders smaller, the margin is far below a pixel.
+ */
+const INSIDE_EPS = 1e-3;
+
 /** Does (dx, dy) (from the centre) satisfy every half-plane but `skip` at the limit `lim`? */
 function insideBut(dx: number, dy: number, lim: number, skip: HexHalfPlane): boolean {
   for (const q of HEX_HALF_PLANES) if (q !== skip && q.nx * dx + q.ny * dy > lim) return false;
@@ -148,12 +157,14 @@ function insideBut(dx: number, dy: number, lim: number, skip: HexHalfPlane): boo
 }
 
 /**
- * Keep a circle of radius r inside the hexagon: the nearest point of the hexagon inset by r (an
- * exact projection onto a convex polygon). Off one edge the foot on its line at depth r is that
- * point: only the normal part of the move goes, the tangential part stays, so a body slides along a
- * slanted edge without jitter. Off a corner it is the inset vertex. All six half-planes share one
- * limit, so the inset hexagon is the hexagon scaled about the centre by lim / HEX_EDGE_LIMIT and
- * its vertices need no √3 either. r is capped below the apothem; non-finite input lands in the centre.
+ * Keep a circle of radius r inside the hexagon: a point inside the hexagon inset by r stays; any
+ * other goes to the nearest point of that inset hexagon (an exact projection onto a convex polygon),
+ * pulled INSIDE_EPS further in so it passes inHex / hexDepth ≥ r after float rounding. Off one edge
+ * the foot on its line at depth r is that point: only the normal part of the move goes, the
+ * tangential part stays, so a body slides along a slanted edge without jitter. Off a corner it is
+ * the inset vertex. All six half-planes share one limit, so the inset hexagon is the hexagon scaled
+ * about the centre by lim / HEX_EDGE_LIMIT and its vertices need no √3 either. r is capped below the
+ * apothem; non-finite input lands in the centre.
  */
 export function clampToTile(x: number, y: number, r = 0): { x: number; y: number } {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return { x: CX, y: CY };
@@ -162,19 +173,26 @@ export function clampToTile(x: number, y: number, r = 0): { x: number; y: number
   const dy = y - CY;
   let outside = false;
   for (const p of HEX_HALF_PLANES) {
-    const s = p.nx * dx + p.ny * dy;
-    if (!(s > lim)) continue;
-    outside = true;
-    // A foot that every other edge accepts is the nearest point: no point of the inset hexagon is
-    // closer than the deepest violation, and this foot is exactly that far.
-    const k = (s - lim) / p.nn;
-    const fx = dx - k * p.nx;
-    const fy = dy - k * p.ny;
-    if (insideBut(fx, fy, lim, p)) return { x: CX + fx, y: CY + fy };
+    if (p.nx * dx + p.ny * dy > lim) {
+      outside = true;
+      break;
+    }
   }
   if (!outside) return { x, y };
+  // Project onto the polygon of limit `lin` (inset by r and INSIDE_EPS).
+  const lin = lim - INSIDE_EPS;
+  for (const p of HEX_HALF_PLANES) {
+    const s = p.nx * dx + p.ny * dy;
+    if (!(s > lin)) continue;
+    // A foot that every other edge accepts is the nearest point: no point of the inset hexagon is
+    // closer than the deepest violation, and this foot is exactly that far.
+    const k = (s - lin) / p.nn;
+    const fx = dx - k * p.nx;
+    const fy = dy - k * p.ny;
+    if (insideBut(fx, fy, lin, p)) return { x: CX + fx, y: CY + fy };
+  }
   // No foot fits: the nearest point is a vertex of the inset hexagon (the nearest of the six).
-  const f = lim / HEX_EDGE_LIMIT;
+  const f = lin / HEX_EDGE_LIMIT;
   let bx = 0;
   let by = 0;
   let best = Infinity;
@@ -195,6 +213,8 @@ export function clampToTile(x: number, y: number, r = 0): { x: number; y: number
  * Where a segment (a bullet, a ray, a thrown grenade; a circle of radius r) first leaves the
  * hexagon: t ∈ [0, 1] along (x0, y0) → (x1, y1) and the edge it crosses; null when the end stays
  * inside. A start already outside gives t = 0. r is capped below the apothem, as in clampToTile.
+ * The point at t sits INSIDE_EPS inside the edge (t = 0 when the start is closer than that), so a
+ * grenade moved there, bounced and sent inward is inside on the next step — never stuck at t = 0.
  * A non-finite end is not "inside": every comparison with NaN is false, so it would fly through the
  * edge — it stops at its start (t = 0, the edge nearest the start, or slot 0 with no finite start).
  */
@@ -203,13 +223,14 @@ export function hexSegmentExit(x0: number, y0: number, x1: number, y1: number, r
     return { t: 0, slot: Number.isFinite(x0) && Number.isFinite(y0) ? hexNearestEdge(x0, y0) : 0 };
   }
   const lim = insetLimit(r);
+  const lin = lim - INSIDE_EPS;
   let best: { t: number; slot: EdgeSlot } | null = null;
   for (const p of HEX_HALF_PLANES) {
     const s0 = p.nx * (x0 - CX) + p.ny * (y0 - CY);
     const s1 = p.nx * (x1 - CX) + p.ny * (y1 - CY);
     let t: number;
     if (s0 > lim) t = 0;
-    else if (s1 > lim) t = (lim - s0) / (s1 - s0);
+    else if (s1 > lim) t = Math.max(0, (lin - s0) / (s1 - s0));
     else continue;
     if (best === null || t < best.t) best = { t, slot: p.slot };
   }

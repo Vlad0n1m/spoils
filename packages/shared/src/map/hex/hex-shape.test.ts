@@ -320,6 +320,69 @@ test("hex shape: segments stop at the edge (bullets, rays), grenades bounce", ()
   assert.deepEqual(hexSegmentExit(CX, CY, CX + 1, CY, -5), hexSegmentExit(CX, CY, CX + 1, CY, 0));
 });
 
+test("hex shape: clamped and exit points are inside after float rounding — exact checks, no tolerance", () => {
+  // The review probe: 6 % of clampToTile(…, 0) results failed inHex, 28 % of clampToTile(…, r) had a
+  // depth below r and 13 % of exit points were outside — by ~10⁻¹² px, but on the wrong side.
+  const rnd = mulberry32(77);
+  for (let i = 0; i < 50_000; i++) {
+    const x = -20_000 + rnd() * 56_000;
+    const y = -20_000 + rnd() * 56_000;
+    const c0 = clampToTile(x, y, 0);
+    assert.ok(inHex(c0.x, c0.y), `(${x}, ${y}) → (${c0.x}, ${c0.y})`);
+    const r = 1 + rnd() * 400;
+    const c = clampToTile(x, y, r);
+    assert.ok(hexDepth(c.x, c.y) >= r, `(${x}, ${y}) r ${r} → depth ${hexDepth(c.x, c.y)}`);
+    // Pulled in by far less than a pixel: still the nearest point to 10⁻⁶ px.
+    if (hexDepth(x, y) < r) assert.ok(hexDepth(c.x, c.y) - r < 1e-6);
+    const h = hexSegmentExit(CX, CY, x, y, r);
+    if (h) {
+      const px = CX + (x - CX) * h.t;
+      const py = CY + (y - CY) * h.t;
+      assert.ok(hexDepth(px, py) >= r && hexDepth(px, py) - r < 1e-6, `exit (${px}, ${py}) depth ${hexDepth(px, py)}`);
+    }
+  }
+});
+
+test("hex shape: a grenade bouncing around the tile never sticks to an edge nor leaves it", () => {
+  // The review probe: moved to its exit point, the grenade started the next step a hair outside, so every
+  // later step gave t = 0 — 2.87 M of 2.87 M bounces, the grenade glued to the edge.
+  const rnd = mulberry32(5);
+  const r = 6;
+  let bounces = 0;
+  let zero = 0;
+  for (let g = 0; g < 60; g++) {
+    let px: number = CX;
+    let py: number = CY;
+    let vx = 1_800 * (rnd() - 0.5);
+    let vy = 1_800 * (rnd() - 0.5);
+    for (let step = 0; step < 600; step++) {
+      let rem = 1;
+      for (let guard = 0; rem > 0; guard++) {
+        assert.ok(guard < 4, `grenade ${g} step ${step}: stuck`);
+        const ex = px + vx * rem;
+        const ey = py + vy * rem;
+        const h = hexSegmentExit(px, py, ex, ey, r);
+        if (!h) {
+          px = ex;
+          py = ey;
+          break;
+        }
+        bounces++;
+        if (h.t === 0) zero++;
+        px += (ex - px) * h.t;
+        py += (ey - py) * h.t;
+        rem *= 1 - h.t;
+        const b = hexReflect(h.slot, vx, vy);
+        vx = b.x;
+        vy = b.y;
+      }
+      assert.ok(hexDepth(px, py) >= r, `grenade ${g} step ${step}: depth ${hexDepth(px, py)}`);
+    }
+  }
+  assert.ok(bounces > 1_000, `bounces ${bounces}`);
+  assert.ok(zero * 100 < bounces, `t = 0 on ${zero} of ${bounces} bounces`);
+});
+
 test("hex shape: a non-finite segment stops at its start instead of flying through the edge", () => {
   // The review probe: hexSegmentExit(CX, CY, NaN, CY) was null ("the end stays inside"), so a bullet with a
   // NaN end (a bad aim vector) crossed the rim; clampToTile already sends non-finite input to the centre.
