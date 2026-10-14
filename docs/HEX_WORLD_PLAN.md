@@ -608,7 +608,11 @@ protocol_v, site_kind` и `raids_tile_cycle`; `raid_entries` + `world_id, tile_k
 Отступления от владения файлами: тест WP-13 `integrity-contracts.test.ts` возвращает `raid_entries.party_id` в `after`
 (он удаляет колонку, чтобы проверить путь «до колонки», а с 034 она в схеме — без этого падали следующие файлы общей БД);
 `lib/inventory/test-db.ts` — новые таблицы в `resetDb`; `components` не тронуты. Трактовки по умолчанию — §5 п. 117–141.
-Тесты: shared 573, game-server 477, web 1 811 на своей БД `extract_test_wp_7_tile_rooms` — зелёные; typecheck чистый;
+Локальный мир на одном хосте: web — `SPOILS_HEX=1` (или `economy_params.world_hex` = 1) и `WORLD_HOSTS_PER_SERVER=1`
+(env web, до первого опроса хоста); хост — `WORLD_SERVER_ID=eu1 GAME_SERVER_ID=eu1-h1 GAME_HOST_PATH=` (пустой путь —
+клиент без nginx); без `WEB_API_BASE_URL` хост сам открывает тайлы L0 без расчётов.
+Тесты: shared 570, game-server 477, web 1 809 на своей БД `extract_test_wp_7_tile_rooms` — зелёные; typecheck (и
+`typecheck:tests`) чистый;
 дрейф схемы — пусто. Живой прогон: хост в режиме без web (`WORLD_SERVER_ID=eu1`, без `WEB_API_BASE_URL`) поднимает
 6 комнат L0 и отвечает `/healthz`.
 **Осталось:** ручной прогон «мир L1 на одном хосте с живым web» (вход на T1, вайпы, void-orphans, DTO, платный выход
