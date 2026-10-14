@@ -3,6 +3,8 @@
 import clsx from "clsx";
 import { useLobby, useNow, usePlay } from "@/lib/lobby/lobby-context";
 import { fmtClockS } from "@/lib/lobby/world-clock";
+import { useWorldMaybe } from "@/lib/lobby/world-context";
+import { raiderWipeBanner } from "@/lib/lobby/world-map";
 
 /**
  * "You're still in a raid" over the hero while PLAY says REJOIN: the raider was left on the map (the
@@ -13,8 +15,21 @@ export function RejoinBanner({ className }: { className?: string }) {
   const { state, press } = usePlay();
   const { me } = useLobby();
   const now = useNow();
+  const world = useWorldMaybe();
   const base = state.kind === "error" ? state.base : state;
   if (base.kind !== "rejoin") return null;
+  // Hex world (HW §12.2): ≤ 5 min to the wipe of the raider's tile — the red banner names the tile.
+  const hex = raiderWipeBanner(world?.me ?? null, now);
+  if (hex) {
+    return (
+      <div role="alert" className={clsx("toon-panel flex w-[min(30rem,100%)] items-center gap-3 bg-[#3a1620]/95 px-4 py-2.5 animate-pop-in motion-reduce:animate-none short:py-1.5", className)}>
+        <p className="font-body min-w-0 flex-1 text-sm font-extrabold leading-snug text-rose-100">{hex.text}</p>
+        <button type="button" onClick={press} className="toon-btn min-h-11 shrink-0 px-4 text-lg tracking-wide">
+          <span className="optical-center">Rejoin</span>
+        </button>
+      </div>
+    );
+  }
   const wipeAt = me?.activeEntry?.wipeAt ?? 0;
   const left = wipeAt > now ? (wipeAt - now) / 1000 : 0;
   return (

@@ -53,7 +53,7 @@ export interface WorldValue {
   hexError: boolean;
   servers: WorldServerDto[] | null;
   serversMe: WorldServersMeDto | null;
-  /** /api/world/hex/me while the map is open (null otherwise or signed out). */
+  /** /api/world/hex/me while the map is open or the raider is still on a tile (null otherwise or signed out). */
   me: WorldHexMeDto | null;
   /** The server the map shows: the choice, else the account's selection, else the recommended one. */
   serverId: string | null;
@@ -70,7 +70,9 @@ export interface WorldValue {
 const WorldCtx = createContext<WorldValue | null>(null);
 
 export function WorldProvider({ active = true, children }: { active?: boolean; children: React.ReactNode }) {
-  const { user, visible, adoptServerTime } = useLobby();
+  const { user, visible, adoptServerTime, me: lobbyMe } = useLobby();
+  // The raider is still on a tile: /hex/me also feeds the lobby's wipe banner (HW §12.2), map open or not.
+  const raidLive = Boolean(lobbyMe?.activeEntry?.rejoinable);
   const signedIn = Boolean(user);
   const [choice, setChoice] = useState<DropChoice>({ server: null, tile: null });
   useEffect(() => setChoice(readChoice()), []);
@@ -114,8 +116,9 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
   }, [serverId, adoptServerTime]);
   usePoll(() => void reloadHex(), mapOpen ? HEX_OPEN_POLL_MS : HEX_POLL_MS, live && serverId !== null, serverId);
 
+  const wantMe = (mapOpen || raidLive) && signedIn;
   const loadMe = useCallback(async () => {
-    if (!mapOpen || !signedIn) {
+    if (!wantMe) {
       setMe(null);
       return;
     }
@@ -125,8 +128,8 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
     } catch {
       /* keep */
     }
-  }, [mapOpen, signedIn]);
-  usePoll(() => void loadMe(), HEX_OPEN_POLL_MS, live && mapOpen && signedIn, `${user?.id ?? ""}:${mapOpen}`);
+  }, [wantMe]);
+  usePoll(() => void loadMe(), mapOpen ? HEX_OPEN_POLL_MS : HEX_POLL_MS, live && wantMe, `${user?.id ?? ""}:${wantMe}`);
 
   const setTile = useCallback((tile: string | null) => {
     setChoice((c) => {

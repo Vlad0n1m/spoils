@@ -96,6 +96,9 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
                 onClick={() => {
                   setTile(v.key);
                   toast(`PLAY drops you on ${v.name}`);
+                  // HW §6.9: the chosen tile's map is built ahead (MapWorker), off the lobby's first load.
+                  const mapId = hexLayout().byKey.get(v.key)?.mapId;
+                  if (mapId) void import("@/game/map-cache").then((m) => m.mapCache.prefetch(mapId)).catch(() => {});
                 }}
                 className="toon-btn min-h-11 px-4 text-lg tracking-wide"
               >
