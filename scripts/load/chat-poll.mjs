@@ -1,20 +1,28 @@
 #!/usr/bin/env node
 /**
- * Chat long-poll load test (WP-14, docs/HEX_WORLD.md §11.2; plan WP-14 «нагрузка»): two "web processes"
- * (chat-web.mts: the real lib/chat hub, ring, LISTEN bus and send behind a bare HTTP server) on one local
- * test database, N clients long-polling Global the way the dock does (a new poll ≥ CHAT.POLL.CLIENT_MIN_GAP_MS
+ * Chat long-poll load test (WP-14, docs/HEX_WORLD.md §11.2; plan WP-14 «нагрузка»): two web processes on one
+ * local test database, N clients long-polling Global the way the dock does (a new poll ≥ CHAT.POLL.CLIENT_MIN_GAP_MS
  * after the previous start, cursors per channel), half on each process, and one sender writing `--rate` lines a
  * second, alternately through either process. Measured over `--seconds` after a warm-up: the delivery delay of
  * every (line, client) pair (line sent → client got it), each process's CPU as a share of one core.
  * Budget (plan): p95 delivery < 1.5 s, CPU < 30 % of a core per process.
  *
+ * Two kinds of web process:
+ *  - default: chat-web.mts — the real lib/chat hub, ring, LISTEN bus and send behind a bare HTTP server;
+ *  - `--next`: the production Next.js server (`next start` of apps/web/.next — run `pnpm --filter web build`
+ *    first) with the real routes: middleware, the iron-session Bearer seal of every client (sealed here with this
+ *    run's SESSION_SECRET), caller() and its session-epoch check in the database, GET /api/chat/poll and POST
+ *    /api/chat/send. CPU is the process tree's (ps), sampled at the start and the end of the measurement.
+ *
  *   node scripts/load/chat-poll.mjs --db postgresql://localhost:5432/extract_test_wp_14_chat_web \
- *     [--clients 500] [--seconds 60] [--warmup 10] [--rate 1] [--ports 4101,4102] [--world eu1]
+ *     [--next] [--clients 500] [--seconds 60] [--warmup 10] [--rate 1] [--ports 4101,4102] [--world eu1]
  *
  * Only a local database whose name has "test" as a word: it deletes the Global lines of `--world` and its own
  * `chatload-*` users first. Exit 1 when the budget is missed.
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { REPO, parseArgs, pct, sleep } from "./lib.mjs";
@@ -27,6 +35,7 @@ const warmup = Number(args.warmup ?? 10);
 const rate = Number(args.rate ?? 1);
 const ports = String(args.ports ?? "4101,4102").split(",").map(Number);
 const world = String(args.world ?? "eu1");
+const NEXT = Boolean(args.next);
 const G = `g:${world}`;
 const BUDGET = { p95Ms: 1_500, cpuShare: 0.3 };
 const MIN_GAP_MS = 1_000;
@@ -57,15 +66,40 @@ const snd = await pool.query(
    values ('chatload-sender@test.local', 'x', 'clsender', 'dep-chatload-sender', 10, 'admin', now() - interval '30 days') returning id`,
 );
 const sender = snd.rows[0].id;
-log(`${ids.length} clients + 1 sender (admin: no send limits) on ${G}`);
+log(`${ids.length} clients + 1 sender (admin: no send limits) on ${G}${NEXT ? " — next start (real routes, Bearer sessions)" : ""}`);
+
+// ---- sessions (--next): iron-session seals, as the iDos client sends them (Authorization: Bearer)
+const SESSION_SECRET = randomBytes(24).toString("hex");
+const seals = new Map();
+if (NEXT) {
+  const { sealData } = req("iron-session");
+  const nicks = await pool.query("select id::text as id, nickname from users where email like 'chatload-%@test.local'");
+  const now = Date.now();
+  for (const r of nicks.rows) {
+    seals.set(r.id, await sealData({ userId: r.id, nickname: r.nickname, epoch: 0, authAt: now }, { password: SESSION_SECRET, ttl: 3600 }));
+  }
+}
 
 // ---- two web processes
+if (NEXT && !existsSync(path.join(REPO, "apps/web/.next/BUILD_ID"))) throw new Error("--next: build apps/web first (pnpm --filter web build)");
 const servers = ports.map((port) => {
-  const p = spawn(process.execPath, ["--import", "tsx", path.join(REPO, "scripts/load/chat-web.mts")], {
-    cwd: path.join(REPO, "apps/web"),
-    env: { ...process.env, DATABASE_URL: dbUrl, PORT: String(port), NODE_ENV: "production" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const env = NEXT
+    ? {
+        ...process.env,
+        NODE_ENV: "production",
+        DATABASE_URL: dbUrl,
+        SESSION_SECRET,
+        CRON_SECRET: randomBytes(16).toString("hex"),
+        GAME_SERVER_HMAC_SECRET: process.env.GAME_SERVER_HMAC_SECRET ?? randomBytes(24).toString("hex"),
+        SOLANA_RPC_URL: process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899",
+        SPOILS_WORLD_ID: world,
+        NEXT_TELEMETRY_DISABLED: "1",
+      }
+    : { ...process.env, DATABASE_URL: dbUrl, PORT: String(port), NODE_ENV: "production" };
+  const cmd = NEXT
+    ? [path.join(REPO, "apps/web/node_modules/next/dist/bin/next"), "start", "--port", String(port), "--hostname", "127.0.0.1"]
+    : ["--import", "tsx", path.join(REPO, "scripts/load/chat-web.mts")];
+  const p = spawn(process.execPath, cmd, { cwd: path.join(REPO, "apps/web"), env, stdio: ["ignore", "pipe", "pipe"] });
   p.stdout.on("data", (d) => process.stdout.write(`  [web ${port}] ${d}`));
   p.stderr.on("data", (d) => process.stderr.write(`  [web ${port}] ${d}`));
   return { port, p };
@@ -77,18 +111,62 @@ process.on("SIGINT", () => {
   stopServers();
   process.exit(130);
 });
-const stats = async (port) => (await fetch(`http://127.0.0.1:${port}/stats`)).json();
+
+/** CPU seconds of a process and its descendants (ps; `next start` may run its server in a child). */
+function treeCpuMs(pid) {
+  const out = execFileSync("ps", ["-A", "-o", "pid=,ppid=,time="], { encoding: "utf8" });
+  const rows = out.trim().split("\n").map((l) => l.trim().split(/\s+/));
+  const kids = new Map();
+  const cpu = new Map();
+  for (const [p, pp, t] of rows) {
+    (kids.get(pp) ?? kids.set(pp, []).get(pp)).push(p);
+    const parts = t.split(":").map(Number); // [[hh:]mm:]ss.cc
+    let sec = 0;
+    for (const x of parts) sec = sec * 60 + x;
+    cpu.set(p, sec * 1000);
+  }
+  let total = 0;
+  const stack = [String(pid)];
+  while (stack.length) {
+    const p = stack.pop();
+    total += cpu.get(p) ?? 0;
+    stack.push(...(kids.get(p) ?? []));
+  }
+  return total;
+}
+const cpuMarks = new Map();
+const resetStats = async (s) => {
+  if (!NEXT) return void (await fetch(`http://127.0.0.1:${s.port}/reset-stats`));
+  cpuMarks.set(s.port, { cpu: treeCpuMs(s.p.pid), wall: Date.now() });
+};
+const stats = async (s) => {
+  if (!NEXT) return (await fetch(`http://127.0.0.1:${s.port}/stats`)).json();
+  const m = cpuMarks.get(s.port) ?? { cpu: 0, wall: Date.now() };
+  return { cpuMs: treeCpuMs(s.p.pid) - m.cpu, wallMs: Date.now() - m.wall, waiting: null };
+};
+const auth = (userId) => (NEXT ? { authorization: `Bearer ${seals.get(userId)}` } : {});
+const pollUrl = (port, userId, after) =>
+  NEXT
+    ? `http://127.0.0.1:${port}/api/chat/poll?wait=25000${after ? `&after=${encodeURIComponent(after)}` : ""}`
+    : `http://127.0.0.1:${port}/poll?u=${userId}&wait=25000${after ? `&after=${encodeURIComponent(after)}` : ""}`;
+const sendUrl = (port, userId) => (NEXT ? `http://127.0.0.1:${port}/api/chat/send` : `http://127.0.0.1:${port}/send?u=${userId}`);
+
 for (const s of servers) {
   for (let i = 0; ; i++) {
     try {
-      if ((await stats(s.port)).listening) break;
+      if (NEXT) {
+        // The first request also compiles nothing (a production build) but opens the hub's LISTEN.
+        const r = await fetch(`http://127.0.0.1:${s.port}/api/chat/poll?wait=0`, { headers: auth(sender) });
+        if (r.ok) break;
+      } else if ((await stats(s)).listening) break;
     } catch {
       // not up yet
     }
-    if (i > 300) throw new Error(`web ${s.port} did not come up`);
+    if (i > 600) throw new Error(`web ${s.port} did not come up`);
     await sleep(100);
   }
 }
+if (NEXT) await sleep(1_000); // the hubs' LISTEN connections
 log(`web processes up: ${ports.join(", ")}`);
 
 // ---- clients
@@ -111,7 +189,8 @@ async function client(i) {
     lastStart = Date.now();
     const after = [...cursors].map(([k, v]) => `${k}@${v}`).join(",");
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/poll?u=${id}&wait=25000${after ? `&after=${encodeURIComponent(after)}` : ""}`);
+      const res = await fetch(pollUrl(port, id, after), { headers: auth(id) });
+      if (!res.ok) throw new Error(String(res.status));
       const body = await res.json();
       const now = Date.now();
       counters.polls++;
@@ -148,6 +227,7 @@ const loops = ids.map((_, i) => sleep((i * 1000) / ids.length).then(() => client
 
 // ---- sender
 let sent = 0;
+const sendMs = [];
 let senderRun = true;
 const senderLoop = (async () => {
   let k = 0;
@@ -155,12 +235,15 @@ const senderLoop = (async () => {
     const port = ports[k % ports.length];
     const t = Date.now();
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/send?u=${sender}`, {
+      const r = await fetch(sendUrl(port, sender), {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin", ...auth(sender) },
         body: JSON.stringify({ channel: G, text: `load t=${t} n${k}` }),
       });
-      if (r.ok && measuring && t >= measureFrom) sent++;
+      if (r.ok && measuring && t >= measureFrom) {
+        sent++;
+        sendMs.push(Date.now() - t);
+      }
     } catch {
       counters.errors++;
     }
@@ -171,7 +254,7 @@ const senderLoop = (async () => {
 
 await sleep(warmup * 1000);
 log(`warm-up done: ${counters.firstDone}/${ids.length} clients polling; measuring ${seconds} s`);
-await Promise.all(ports.map((p) => fetch(`http://127.0.0.1:${p}/reset-stats`)));
+await Promise.all(servers.map((s) => resetStats(s)));
 measureFrom = Date.now();
 measuring = true;
 await sleep(seconds * 1000);
@@ -180,7 +263,7 @@ await senderLoop;
 // Lines sent in the last seconds still arrive.
 await sleep(3_000);
 measuring = false;
-const cpu = await Promise.all(ports.map(async (p) => ({ port: p, ...(await stats(p)) })));
+const cpu = await Promise.all(servers.map(async (s) => ({ port: s.port, ...(await stats(s)) })));
 running = false;
 stopServers();
 await Promise.race([Promise.allSettled(loops), sleep(3_000)]);
@@ -190,6 +273,7 @@ const p50 = pct(latencies, 0.5);
 const p95 = pct(latencies, 0.95);
 const p99 = pct(latencies, 0.99);
 const summary = {
+  mode: NEXT ? "next start (real routes)" : "chat-web.mts (hub only)",
   clients: ids.length,
   processes: ports.length,
   seconds,
@@ -197,6 +281,7 @@ const summary = {
   deliveries: latencies.length,
   delivered: expected ? latencies.length / expected : 0,
   delayMs: { p50, p95, p99, max: latencies.length ? Math.max(...latencies) : NaN },
+  sendMs: { p50: pct(sendMs, 0.5), p95: pct(sendMs, 0.95) },
   cpuShare: cpu.map((c) => ({ port: c.port, share: c.cpuMs / c.wallMs, waiting: c.waiting })),
   polls: counters.polls,
   errors: counters.errors,
