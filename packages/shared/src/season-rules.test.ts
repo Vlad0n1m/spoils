@@ -216,6 +216,23 @@ test("prizeContributionMilli: rows before pass_at and other weeks' W / S", () =>
   assert.equal(prizeContributionMilli([{ at: START + 8 * DAY, points: 90, week: 1 }], START, weeks), Math.floor((90 * 8_630 * 1_000) / 10_100));
 });
 
+test("prizeContributionMilli review fix: a cut of a pre-pass row does not take P away", () => {
+  const weeks = { 2: { s: 4_000, w: 4_000 } };
+  const PASS = START + 9 * DAY;
+  const rows: ContributionRow[] = [
+    // PvP before the pass, cut at the week close after it (P-12): neither is in P.
+    { at: START + 8 * DAY, points: 300, week: 2 },
+    { at: START + 14 * DAY + 10 * MIN, points: -200, week: 2, voidsAt: START + 8 * DAY },
+    // Earned after the pass and cut later: both are in P.
+    { at: START + 10 * DAY, points: 500, week: 2 },
+    { at: START + 14 * DAY + 10 * MIN, points: -100, week: 2, voidsAt: START + 10 * DAY },
+  ];
+  // Before the fix the first cut landed in P: (500 − 100 − 200) instead of (500 − 100).
+  assert.equal(prizeContributionMilli(rows, PASS, weeks), 400_000);
+  // Without a pass filter that cuts anything, the rows add up as before.
+  assert.equal(prizeContributionMilli(rows, START, weeks), 500_000);
+});
+
 test("Z-9 sister guilds: any one condition; the lower guild of each pair is removed", () => {
   const z = SEASON_RULES.Z9;
   const none = { mixedSquadShare: 0, handoffPairs: 0, sharedWalletRoots: 0 };

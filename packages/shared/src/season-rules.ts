@@ -718,17 +718,24 @@ export interface ContributionRow {
   points: number;
   /** Season week the row counts in (a donation counts in its extract week, P-4 p. 4). */
   week: number;
+  /**
+   * A compensating row (`voids_id`, §8.7): the time of the row it voids. The pass filter reads it
+   * instead of `at` — a P-11 / P-12 / review cut written after pass_at for points earned before it
+   * must not take P away for points that never were in P.
+   */
+  voidsAt?: number | null;
 }
 
 /**
  * P_u of a member in milli-points from their rows in guild g (GS §7.3, Z-1): only rows with
- * at ≥ pass_at count — a late pass gives the NFT, but the SPOILS share only from points after it;
+ * at ≥ pass_at count (a compensating row by the time of the row it voids, `voidsAt`) — a late pass
+ * gives the NFT, but the SPOILS share only from points after it;
  * c(u, g, w) is summed per week and weighted by W / S of g that week (contributionMilli). No pass — 0.
  */
 export function prizeContributionMilli(rows: readonly ContributionRow[], passAt: number | null, guildWeeks: Readonly<Record<number, { s: number; w: number }>>): number {
   if (passAt === null) return 0;
   const byWeek = new Map<number, number>();
-  for (const r of rows) if (r.at >= passAt) byWeek.set(r.week, (byWeek.get(r.week) ?? 0) + fin(r.points));
+  for (const r of rows) if ((r.voidsAt ?? r.at) >= passAt) byWeek.set(r.week, (byWeek.get(r.week) ?? 0) + fin(r.points));
   const weeks: Array<{ c: number; s: number; w: number }> = [];
   for (const [week, c] of [...byWeek].sort((a, b) => a[0] - b[0])) {
     const g = guildWeeks[week];
