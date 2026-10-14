@@ -14,7 +14,6 @@ import {
   dogTagPairMult,
   itemDef,
   junkSellCr,
-  lootValueOf,
   bossTrophyId,
   cosmeticDef,
   levelForXp,
@@ -54,6 +53,7 @@ import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
 import { enqueueSpoilsGrants } from "../idos/spoils-grants";
 import { awardSessionPoints } from "../season/award";
+import { foundJunkValue } from "../season/session-summary";
 
 /**
  * The game server keeps retrying an exit report this long (apps/game-server net/web-api.ts
@@ -103,23 +103,6 @@ export async function poolAllocatedIds(tx: Tx, matchId: string): Promise<Set<str
     sql`select distinct item_id from item_events where match_id = ${matchId} and reason in ('alloc', 'alloc_boss', 'alloc_npc')`,
   );
   return new Set(r.rows.map((x) => x.item_id));
-}
-
-/**
- * GS P-2/P-3 for junk: the season's loot value V of the settled junk lines — only the units the extractor found this
- * session (SettledItem.foundQty; a line without it counts in full: an older server) at the base price
- * ITEM_DEFS.value through the rules book's lootValueOf: no autosell_mult, no free-kit ×FREE_KIT.AUTOSELL_MULT (the
- * free kit is P-3's low_stake ×0.5 once, on the row), dog tags never count. 1 CR of junk = 1 ¢ of RV (points scale).
- */
-export function foundJunkValue(junk: readonly SettledItem[], userId: string, entryId: string): number {
-  const found = junk.map((j) => ({
-    def: j.def,
-    qty: j.foundQty === undefined ? j.qty : Math.min(Math.max(0, j.foundQty), j.qty),
-    rarity: j.rarity,
-    durPct: 0,
-    foundBy: userId,
-  }));
-  return lootValueOf(found, userId, entryId);
 }
 
 /** Junk lines (not dog tags) of a free-kit raid's sale at FREE_KIT.AUTOSELL_MULT. */
@@ -447,6 +430,8 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       // XP.PVP_DAILY_MAX ranked kills a UTC day pay the pvp line; the Kills board counts every ranked kill.
       const pvpPaid = Math.min(pvpRanked, Math.max(0, XP.PVP_DAILY_MAX - Number(g.rows[0]?.pvp ?? 0)));
       const haulCr = sale.lines.filter((l) => l.def !== "junk_dogtag").reduce((a, l) => a + l.cr, 0);
+      // GS P-2/P-3 V (WP-11): the junk the extractor found here at its base price, not the sale's CR above.
+      const foundHaulCr = foundJunkValue(junk, user!.id, entryId);
       const r = xpForExit({
         exit: report.exit,
         onMapMs,
@@ -489,9 +474,8 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       await tx.execute(
         sql`update users set xp = ${total}, level = ${level}, matches_played = matches_played + 1 where id = ${user!.id}`,
       );
-      // Season points v1 (lib/season/award.ts, GS §2): extract + raid-found loot value, bosses, kills, the
-      // verified daily bonus — every row journaled (also with 0 and its zero_reason) for the session's guild
-      // (the entry's snapshot, while the player is still in it). Live raids.
+      // Season points v1 (lib/season/award.ts, GS §2): every row journaled, also with 0 and its zero_reason, for
+      // the session's guild (the entry's snapshot); scored_at is set with the extract row that counts it. Live raids.
       if (live) {
         await awardSessionPoints(tx, {
           userId: user!.id,
@@ -501,15 +485,12 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           enteredAt: new Date(entry.created_at),
           exit: report.exit,
           onMapMs,
-          // GS P-2/P-3 V: the junk this entry found (foundQty from the game server, sim/found.ts — junk taken from a
-          // human body or another raider's drop adds nothing) at its base price, not the autosell CR above, plus the
-          // RV of its own finds.
-          lootCr: foundJunkValue(junk, user!.id, entryId) + Math.floor(foundGearRv),
-          scoredItemIds: scored, // WP-11: scored_at is set with the extract row that counts them (GS P-2, §8.10)
+          lootCr: foundHaulCr + Math.floor(foundGearRv),
           bossKills,
           rankedKills: pvp.rankedKills,
-          freeKit: Boolean(entry.free_kit), // WP-11: P-3 low_stake (×0.5 on the free kit)
-          level: levelBefore, // WP-11: P-1 `level` (members below SEASON_RULES.MIN_LEVEL score personally)
+          scoredItemIds: scored,
+          freeKit: Boolean(entry.free_kit),
+          level: levelBefore,
           now,
         });
       }

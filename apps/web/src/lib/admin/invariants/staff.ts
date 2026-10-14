@@ -4,9 +4,9 @@ import { countAndSample, type CheckDef } from "./check";
 
 /**
  * WP-13 (GS §5.8, A-13 staff_link): staff — users.role 'admin', analytics_exclude — and the accounts
- * directly linked to them earn no season points and hold no prize. WP-11 writes their rows with 0 (`staff`);
- * this check lists every positive season point row of such an account outside the preseason seasons
- * (`seasons.status = 'preseason'`, no prizes). Sample: `user:season`.
+ * directly linked to them earn no season points and hold no prize. Until WP-11 zeroes their rows at the
+ * award, this check lists every positive season point row of such an account outside the preseason
+ * (`s0` has no prizes). Sample: `user:season`.
  */
 export const staffCheck: CheckDef = {
   key: "staff_points",
@@ -24,7 +24,6 @@ export const staffCheck: CheckDef = {
       )
       select distinct p.user_id::text || ':' || p.season_id as id
       from season_points p join near n on n.id = p.user_id
-      where p.points > 0 and p.voids_id is null
-        and p.season_id <> ${PRESEASON_ID} and p.season_id not in (select id from seasons where status = 'preseason')`,
+      where p.points > 0 and p.season_id <> ${PRESEASON_ID}`,
     ),
 };

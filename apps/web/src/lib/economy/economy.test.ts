@@ -92,7 +92,7 @@ test("HMAC: accepts the game server's signature, rejects tampering and stale tim
 
 test("GS P-2/P-3 junk: settled lines carry foundQty ≤ qty; the season loot value counts only the found units (older servers: all) at the base price", async () => {
   const { settledItemSchema } = await import("../inventory/report-schemas");
-  const { foundJunkValue } = await import("../inventory/raids");
+  const { foundJunkValue } = await import("../season/session-summary");
   const { itemDef } = await import("@extract/shared");
   const line = { uid: "", def: "junk_bolts", qty: 4, rarity: 0, dur: 0 };
   assert.ok(settledItemSchema.safeParse({ ...line, foundQty: 4 }).success);

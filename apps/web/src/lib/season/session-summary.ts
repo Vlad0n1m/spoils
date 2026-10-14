@@ -12,7 +12,25 @@
  *     counts as staked;
  *   - the session entered on the free kit is the low stake of P-3 (`low_stake`, ×0.5, plan §5 decision 37).
  */
-import { STEPPE_BUDGET, type ExitType, type TileTier } from "@extract/shared";
+import { STEPPE_BUDGET, lootValueOf, type ExitType, type SettledItem, type TileTier } from "@extract/shared";
+
+/**
+ * GS P-2/P-3 V for the junk of an exit (lib/inventory/raids.ts passes it as the award's lootCr with the RV of the
+ * raid-found uniques): only the units the extractor found this session (SettledItem.foundQty from the game server,
+ * sim/found.ts — junk taken from a human body or another raider's drop adds nothing; a line without it counts in full:
+ * an older server) at the base price ITEM_DEFS.value through the rules book's lootValueOf — no autosell_mult, no
+ * free-kit ×FREE_KIT.AUTOSELL_MULT (the free kit is P-3's low_stake ×0.5 once, on the row); dog tags never count.
+ */
+export function foundJunkValue(junk: readonly SettledItem[], userId: string, entryId: string): number {
+  const found = junk.map((j) => ({
+    def: j.def,
+    qty: j.foundQty === undefined ? j.qty : Math.min(Math.max(0, j.foundQty), j.qty),
+    rarity: j.rarity,
+    durPct: 0,
+    foundBy: userId,
+  }));
+  return lootValueOf(found, userId, entryId);
+}
 
 /** The Steppe session's leg tier (no depth: P-3 = 5 + loot on the Steppe). */
 export const STEPPE_LEG_TIER: TileTier = 1;
@@ -84,7 +102,7 @@ export interface SteppeExit {
   exit: ExitType;
   onMapMs: number;
   /**
-   * Raid-found loot value V (GS P-2/P-3): found junk at its base price ITEM_DEFS.value (raids.ts foundJunkValue — no
+   * Raid-found loot value V (GS P-2/P-3): found junk at its base price ITEM_DEFS.value (foundJunkValue above — no
    * autosell_mult, no free-kit ×0.5) + raid-minted uniques' RV × durability. The free kit is `freeKit` below (once).
    */
   lootCr: number;
