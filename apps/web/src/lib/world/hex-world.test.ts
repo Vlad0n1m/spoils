@@ -70,7 +70,17 @@ import { defaultTileHosts, heldSeats, tileLiveStates } from "./world-state";
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
 after(() => closeTestDb(pool));
-beforeEach(() => resetDb(db));
+beforeEach(async () => {
+  await resetDb(db);
+  // WP-14's chat (migration 040): the feed lines WP-7 posts through postFeed, and the hosts' feed cursor.
+  await db.execute(sql`truncate table chat_messages, chat_channel_settings restart identity`);
+});
+
+/** Published lines of a chat channel, oldest first (WP-14: queued lines wait invisible). */
+async function chatLines(channel: string): Promise<string[]> {
+  const r = await db.execute<{ body: string }>(sql`select body from chat_messages where channel = ${channel} and state = 'ok' order by id`);
+  return r.rows.map((x) => x.body);
+}
 
 const L = hexLayout();
 const META = worldMetaFile("s1a")!;
@@ -970,6 +980,12 @@ describe("the world map's T1 entry, the feed lines, the level by hand, the statu
     const lines = recentFeedPosts().slice(before);
     assert.deepEqual(lines.map((l) => [l.kind, l.world, l.text]), [["server_opened", W, "Server EU-1 is open"]]);
     assert.deepEqual(new Set(lines[0]!.channels), new Set([`sys:${W}`, `g:${W}`, "sys:eu2", "g:eu2"]));
+    // WP-14 published it (the first line of each channel waits for no gap), and the hosts' assignment relays it.
+    for (const ch of [`sys:${W}`, `g:${W}`, "sys:eu2", "g:eu2"]) assert.deepEqual(await chatLines(ch), ["Server EU-1 is open"], ch);
+    const a = await hostAssignment(db, { host: HOST, world: W, digest: META.worldDigest, feedAfter: 0 }, NOW);
+    assert.ok(a.ok);
+    assert.deepEqual(a.body.feed.lines.map((l) => [l.kind, l.text]), [["server_opened", "Server EU-1 is open"]]);
+    assert.equal(a.body.feed.cursor, a.body.feed.lines[0]!.rev);
   });
 
   test("sector_closes: a lower level posts one line per sector losing tiles; the admin override keeps the changelog and the audit", async () => {
@@ -987,6 +1003,7 @@ describe("the world map's T1 entry, the feed lines, the level by hand, the statu
     const down = await setWorldLevel(db, { serverId: W, level: 1, reason: "quiet", by: admin.id, admin, now: NOW, seasonEndsAt: null, env });
     assert.deepEqual(down, { ok: true, serverId: W, from: 2, to: 1 });
     assert.deepEqual(recentFeedPosts().slice(before).map((l) => [l.kind, l.text, l.channels]), [["sector_closes", "Sector C closes — low population", [`sys:${W}`]]]);
+    assert.deepEqual(await chatLines(`sys:${W}`), ["Sector C closes — low population"], "WP-14's feed of the server");
     const rows = await db.execute<{ source: string; level: number; prev_level: number; reason: string; by: string | null }>(sql`
       select source, level, prev_level, reason, by from world_tile_open where world_id = ${W} order by id`);
     assert.deepEqual(rows.rows.map((r) => [r.source, r.prev_level, r.level, r.reason, r.by]), [["init", 0, 0, "server created", null], ["override", 0, 2, "local run", admin.id], ["override", 2, 1, "quiet", admin.id]]);
