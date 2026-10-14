@@ -7,15 +7,32 @@ import { items, users, type ItemState } from "../../db/schema";
 import type { Db } from "./db";
 
 /**
- * Test harness for the DB services. Uses an isolated database (default `extract_test`, override
- * with TEST_DATABASE_URL) and refuses to run against the dev database `extract`: resetDb()
- * truncates every economy table.
+ * Test harness for the DB services. Uses an isolated database and refuses to run against one whose
+ * name lacks "test" (the dev database `extract`): resetDb() truncates every economy table. Which one:
+ *   1. TEST_DATABASE_URL, when set;
+ *   2. else DATABASE_URL, when its database name contains "test" — the URL a package's own database
+ *      was set up with (`DATABASE_URL=… db:push`), so the tests use that same database instead of
+ *      truncating the shared `extract_test` under another agent (plan §0.4); a DATABASE_URL of the
+ *      dev or any other database is ignored here;
+ *   3. else `extract_test`.
  * Schema setup: `DATABASE_URL=postgresql://localhost:5432/extract_test pnpm --filter web db:push:ci`.
  */
-export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? "postgresql://localhost:5432/extract_test";
+export function testDatabaseUrl(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  if (env.TEST_DATABASE_URL) return env.TEST_DATABASE_URL;
+  if (env.DATABASE_URL && /test/i.test(dbName(env.DATABASE_URL))) return env.DATABASE_URL;
+  return "postgresql://localhost:5432/extract_test";
+}
+function dbName(url: string): string {
+  try {
+    return new URL(url).pathname.replace(/^\//, "");
+  } catch {
+    return "";
+  }
+}
+export const TEST_DATABASE_URL = testDatabaseUrl();
 
 export function openTestDb(): { db: Db; pool: Pool } {
-  const name = new URL(TEST_DATABASE_URL).pathname.replace(/^\//, "");
+  const name = dbName(TEST_DATABASE_URL);
   if (!/test/i.test(name)) throw new Error(`refusing to run DB tests against "${name}" (name must contain "test")`);
   const pool = new Pool({ connectionString: TEST_DATABASE_URL, max: 8 });
   return { db: drizzle(pool, { schema }), pool };
