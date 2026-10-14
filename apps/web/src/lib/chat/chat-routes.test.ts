@@ -5,6 +5,8 @@
  *    with a chosen name (also a returning guest's rename), the guest rename, the iDos sign-in (→ raider…);
  *  - blocks through the routes: /api/chat/block, /api/chat/blocks, /api/chat/unblock, and the poll cutting the
  *    blocked author's lines until the unblock;
+ *  - send and poll: a guest gets 403 «Register to chat» on send and reads Global and the feed; 429 chat_slow with
+ *    Retry-After; `seen` moves the read cursor of a channel the account reads (never another's, never a guest's);
  *  - /api/admin/moderation: every admin reads, only INTEGRITY_WRITERS write (GS §8.6), each write journaled.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_14_chat_web \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/chat/chat-routes.test.ts
@@ -154,6 +156,68 @@ describe("blocks through the routes (HW §11.5)", () => {
     assert.equal((await post(R.unblock!, "/api/chat/unblock", a.token, { nickname: b.nick })).status, 404, "not blocked any more");
     const guest = await seal({ userId: randomUUID(), nickname: "Guest_x", guest: true });
     assert.equal((await get(R.blocks!, "/api/chat/blocks", guest)).status, 403, "guests have no blocks");
+  });
+});
+
+describe("send and poll through the routes (HW §11.2–§11.4)", () => {
+  type Page = { lines: Array<{ text: string; id: number }>; cursor: number };
+  const pages = (r: { body: Record<string, unknown> }) => r.body.channels as Record<string, Page>;
+
+  test("a guest gets 403 «Register to chat» on send, and reads Global and the feed through the poll", async () => {
+    const a = await account();
+    assert.equal((await post(R.send!, "/api/chat/send", a.token, { channel: "g:eu1", text: "hello guests" })).status, 200);
+    const { postFeed } = await import("../world/events");
+    await postFeed(db, { kind: "base_level", world: "eu1", fields: { level: 2 }, tag: "GST" });
+    const guest = await seal({ userId: randomUUID(), nickname: "Guest_reader", guest: true });
+    const sent = await post(R.send!, "/api/chat/send", guest, { channel: "g:eu1", text: "can I?" });
+    assert.deepEqual([sent.status, sent.body.error, sent.body.message], [403, "guest", CHAT.GUEST_LABEL]);
+    const r = await get(R.poll!, "/api/chat/poll?wait=0", guest);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(Object.keys(pages(r)).sort(), ["g:eu1", "sys:eu1"], "Global and the feed, nothing else");
+    assert.deepEqual(pages(r)["g:eu1"]!.lines.map((l) => l.text), ["hello guests", "[GST] base reached level 2"]);
+    assert.deepEqual(pages(r)["sys:eu1"]!.lines.map((l) => l.text), ["[GST] base reached level 2"]);
+    const info = r.body.info as { guest: boolean; channels: Array<{ key: string; write: { ok: boolean; why?: string } }> };
+    assert.equal(info.guest, true);
+    assert.deepEqual(info.channels.map((c) => [c.key, c.write.ok, c.write.why]), [["g:eu1", false, "guest"], ["sys:eu1", false, "guest"]]);
+    assert.equal((await get(R.poll!, "/api/chat/poll?wait=0")).status, 401, "no session at all: 401 (the dock shows signed out)");
+  });
+
+  test("send over the gap: 429 chat_slow with Retry-After in seconds (the body says the same)", async () => {
+    const a = await account();
+    assert.equal((await post(R.send!, "/api/chat/send", a.token, { channel: "g:eu1", text: "first" })).status, 200);
+    const r = await post(R.send!, "/api/chat/send", a.token, { channel: "g:eu1", text: "second, too soon" });
+    assert.deepEqual([r.status, r.body.error], [429, "chat_slow"]);
+    const after = Number(r.res.headers.get("Retry-After"));
+    assert.ok(after >= 1 && after <= Math.ceil(CHAT.CHANNELS.global.gapMs / 1000), `Retry-After ${r.res.headers.get("Retry-After")}`);
+    assert.equal(r.body.retryAfterSec, after);
+  });
+
+  test("`seen` moves the read cursor of a channel the account reads, never of another; a guest's is ignored", async () => {
+    const [a, b, c] = [await account(), await account(), await account()];
+    const g = await db.execute<{ id: string }>(sql`insert into guilds (name, tag) values ('Seen crew', 'SEE'), ('Other crew', 'OTH') returning id::text as id`);
+    const [mine, other] = g.rows.map((x) => x.id);
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role) values
+      (${a.id}::uuid, ${mine}::uuid, 'leader'), (${b.id}::uuid, ${mine}::uuid, 'member'), (${c.id}::uuid, ${other}::uuid, 'leader')`);
+    const sent = await post(R.send!, "/api/chat/send", b.token, { channel: `guild:${mine}`, text: "read me" });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const id = (sent.body.line as { id: number }).id;
+    const cursor = async (u: { id: string }, ch: string) =>
+      (await db.execute<{ id: string }>(sql`select last_read_id::text as id from chat_cursors where user_id = ${u.id}::uuid and channel = ${ch}`)).rows[0]?.id ?? null;
+    const { chatBadges } = await import("./channels");
+    assert.equal((await chatBadges(db, a.id, Date.now())).guild, 1, "unread before");
+    const first = await get(R.poll!, "/api/chat/poll?wait=0", a.token);
+    assert.deepEqual(pages(first)[`guild:${mine}`]!.lines.map((l) => l.text), ["read me"]);
+    assert.equal(await cursor(a, `guild:${mine}`), null, "reading alone moves nothing");
+    const seen = encodeURIComponent(`guild:${mine}@${id},guild:${other}@${id}`);
+    assert.equal((await get(R.poll!, `/api/chat/poll?wait=0&seen=${seen}`, a.token)).status, 200);
+    assert.equal(await cursor(a, `guild:${mine}`), String(id));
+    assert.equal(await cursor(a, `guild:${other}`), null, "not a channel the account reads");
+    assert.equal((await chatBadges(db, a.id, Date.now())).guild, 0, "the badge clears");
+    const guestId = randomUUID();
+    const guest = await seal({ userId: guestId, nickname: "Guest_seen", guest: true });
+    assert.equal((await get(R.poll!, `/api/chat/poll?wait=0&seen=${encodeURIComponent(`g:eu1@${id}`)}`, guest)).status, 200);
+    const gk = await db.execute(sql`select 1 from chat_cursors where user_id = ${guestId}::uuid`);
+    assert.equal(gk.rows.length, 0, "guests keep no cursors");
   });
 });
 
