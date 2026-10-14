@@ -380,15 +380,20 @@ export interface GrantDeps {
  * success; on a throw (or no handler) the intent stays paid with grant_error. Safe to call again.
  */
 export async function runGrant(db: Db, intentId: string, deps: GrantDeps = {}): Promise<IntentStatus | null> {
+  return (await grantOnce(db, intentId, deps)).status;
+}
+
+/** runGrant plus `granted`: true only for the call that granted it (not for one that found it granted). */
+async function grantOnce(db: Db, intentId: string, deps: GrantDeps): Promise<{ status: IntentStatus | null; granted: boolean }> {
   const now = deps.now?.() ?? new Date();
   return db.transaction(async (tx) => {
     const it = await readIntent(tx, intentId, true);
-    if (!it) return null;
-    if (it.status !== "paid") return it.status;
+    if (!it) return { status: null, granted: false };
+    if (it.status !== "paid") return { status: it.status, granted: false };
     const handler = grantHandlerFor(it.reason, deps.handlers ?? GRANT_HANDLERS);
     if (!handler) {
       await tx.execute(sql`update spoils_intents set grant_error = 'no_handler', updated_at = ${now} where id = ${intentId}`);
-      return "paid";
+      return { status: "paid", granted: false };
     }
     try {
       const result = await tx.transaction(async (sp) =>
@@ -398,11 +403,11 @@ export async function runGrant(db: Db, intentId: string, deps: GrantDeps = {}): 
         update spoils_intents set status = 'granted', granted_at = ${now}, updated_at = ${now}, grant_error = null,
           detail = coalesce(detail, '{}'::jsonb) || ${JSON.stringify({ grant: result ?? {} })}::jsonb
         where id = ${intentId} and status = 'paid'`);
-      return "granted";
+      return { status: "granted", granted: true };
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
       await tx.execute(sql`update spoils_intents set grant_error = ${msg}, updated_at = ${now} where id = ${intentId}`);
-      return "paid";
+      return { status: "paid", granted: false };
     }
   });
 }
@@ -411,11 +416,13 @@ export async function runGrant(db: Db, intentId: string, deps: GrantDeps = {}): 
  * Admin / cron (`/api/cron/retry-grants`): re-runs grants of paid intents (after a handler fix or a
  * deploy that added one). Least recently tried first (a failed attempt bumps updated_at), so intents
  * that keep failing for good (already_has_pass, on record for a refund) never starve the others.
+ * Returns how many this call granted: overlapping runs wait on the intent's row lock, and the one that
+ * comes second finds it granted and does not count it.
  */
 export async function retryGrants(db: Db, deps: GrantDeps = {}, limit = 50): Promise<number> {
   const r = await db.execute<{ id: string }>(sql`select id from spoils_intents where status = 'paid' order by updated_at, paid_at limit ${limit}`);
   let n = 0;
-  for (const { id } of r.rows) if ((await runGrant(db, id, deps)) === "granted") n++;
+  for (const { id } of r.rows) if ((await grantOnce(db, id, deps)).granted) n++;
   return n;
 }
 
