@@ -80,7 +80,7 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
               </div>
               <div className="col-span-2 rounded-xl bg-white/[0.05] p-3">
                 <dt className="text-xs leading-normal text-white/60">Seats</dt>
-                <dd className="mt-1 text-xl font-bold leading-tight tabular-nums">{g.seats.label}</dd>
+                <dd className="mt-1 text-base font-bold leading-tight tabular-nums sm:text-xl">{g.seats.label}</dd>
               </div>
               <div className="rounded-xl bg-white/[0.05] p-3">
                 <dt className="text-xs leading-normal text-white/60">Joining</dt>
@@ -109,7 +109,7 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
                       <span className="min-w-0 truncate">{m.nickname}</span>
                       {m.verified && <VerifiedBadge />}
                       <span className="ml-auto shrink-0 text-xs text-white/55">
-                        {m.role === "member" ? `Lv ${m.level}` : `${m.role === "leader" ? "Leader" : "Officer"} · Lv ${m.level}`}
+                        {m.role === "member" ? `${m.recruit ? "Recruit · " : ""}Lv ${m.level}` : `${m.role === "leader" ? "Leader" : "Officer"} · Lv ${m.level}`}
                       </span>
                     </li>
                   ))}

@@ -481,11 +481,11 @@ export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | n
   const level = baseLevel(Number(x.level ?? 1)).level;
   const recruits = Number(x.recruits);
   const main = Number(x.members) - recruits;
-  const roster = await q.execute<{ nickname: string; level: number; role: GuildRole; verified: boolean }>(sql`
-    select u.nickname, u.level, m.role, ${verifiedSql(sql`u.id`, seasonId)} as verified
+  const roster = await q.execute<{ nickname: string; level: number; role: GuildRole; verified: boolean; recruit: boolean }>(sql`
+    select u.nickname, u.level, m.role, ${verifiedSql(sql`u.id`, seasonId)} as verified, m.recruit_since is not null as recruit
     from guild_members m join users u on u.id = m.user_id where m.guild_id = ${x.id}::uuid
-    order by (m.role = 'leader') desc, (m.role = 'officer') desc, m.joined_at, u.nickname`);
-  const roll = roster.rows.map((m) => ({ nickname: m.nickname, level: Number(m.level), role: m.role, verified: Boolean(m.verified) }));
+    order by (m.role = 'leader') desc, (m.role = 'officer') desc, (m.recruit_since is not null) asc, m.joined_at, u.nickname`);
+  const roll = roster.rows.map((m) => ({ nickname: m.nickname, level: Number(m.level), role: m.role, verified: Boolean(m.verified), recruit: Boolean(m.recruit) }));
   return {
     roster: roll,
     verified: roll.filter((m) => m.verified).length,

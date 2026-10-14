@@ -230,8 +230,8 @@ export interface GuildPublicDto extends GuildListItemDto {
   baseLabel: string;
   /** Main and recruit seats (M-1, M-2): "Members 18/20 · Recruits 2/4"; `full` — no seat of either kind. */
   seats: { main: number; recruits: number; label: string; full: boolean; recruitOnly: boolean };
-  /** Leader first, then officers, then by join date. */
-  roster: Array<{ nickname: string; level: number; role: GuildRole; verified: boolean }>;
+  /** Leader first, then officers, then by join date; `recruit` — on a recruit seat (M-2). */
+  roster: Array<{ nickname: string; level: number; role: GuildRole; verified: boolean; recruit: boolean }>;
 }
 
 /** A guild being founded for SPOILS (create-pay.ts): paid or still being paid, not founded yet. */

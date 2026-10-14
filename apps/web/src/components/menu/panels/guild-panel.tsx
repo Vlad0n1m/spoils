@@ -833,18 +833,18 @@ function MemberRow({
         ) : tools ? (
           <>
             {leader && m.role === "member" && !m.recruit && (
-              <button
-                type="button"
-                disabled={busy || !guild.officerRoom}
-                onClick={() => void go(run, "promote")}
-                className={BTN_WHITE}
-                title={guild.officerRoom ? undefined : "Upgrade the base for more officer seats"}
-              >
-                Make officer
-              </button>
-            )}
-            {leader && (m.role === "member" || m.role === "officer") && (
-              <span className="font-body self-center text-xs text-white/70 lg:text-[0.8125rem]">{guild.officersLabel}</span>
+              <>
+                <button
+                  type="button"
+                  disabled={busy || !guild.officerRoom}
+                  onClick={() => void go(run, "promote")}
+                  className={BTN_WHITE}
+                  title={guild.officerRoom ? undefined : "Upgrade the base for more officer seats"}
+                >
+                  Make officer
+                </button>
+                <span className="font-body self-center text-xs text-white/70 lg:text-[0.8125rem]">{guild.officersLabel}</span>
+              </>
             )}
             {leader && m.role === "officer" && (
               <button type="button" disabled={busy} onClick={() => void go(run, "demote")} className={BTN_WHITE}>
