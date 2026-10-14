@@ -12,6 +12,7 @@ import { CHAT, chatBadgeText } from "@extract/shared";
 import { NO_RESTRICTIONS, effectiveGapMs, globalUnlocked, muteFor, restrictionsOf, slowModeMs, writeState, type ChatContext } from "./channels";
 import { mergeLines } from "./client";
 import { mergedText } from "./feed";
+import { chatLinks } from "./links";
 import {
   calmCaps,
   codePoints,
@@ -364,6 +365,20 @@ describe("reports and sanctions (HW §11.5)", () => {
     assert.deepEqual(CHAT.REPORT.REASONS.map(reportReasonOf), ["spam", "abuse", "scam", "cheating", "other"]);
     assert.equal(reportReasonOf("Insult"), null);
     assert.deepEqual([0, 1, 2, 3, 9].map(strikeMuteMs), [...CHAT.STRIKE.MUTES_MS, CHAT.STRIKE.MUTES_MS.at(-1)!, CHAT.STRIKE.MUTES_MS.at(-1)!]);
+  });
+});
+
+describe("in-app links (HW §11.3)", () => {
+  test("spoils.gg/g/<TAG> and spoils.gg/season become menu hrefs; other text and links stay text", () => {
+    const text = "join https://spoils.gg/g/abc or www.spoils.gg/season/ — not spoils.gg/shop, nor evil.gg/g/ABC";
+    const links = chatLinks(text);
+    assert.deepEqual(links.map((l) => [l.href, l.label]), [
+      ["/play?guild=ABC", "[ABC]"],
+      ["/play?panel=guild&tab=season", "Season"],
+    ]);
+    assert.deepEqual(links.map((l) => text.slice(l.at, l.end)), ["https://spoils.gg/g/abc", "www.spoils.gg/season/"]);
+    assert.deepEqual(chatLinks("no links here"), []);
+    assert.deepEqual(chatLinks("spoils.gg/g/TOOLONG"), [], "a tag is 2–4 characters");
   });
 });
 

@@ -19,6 +19,7 @@
  */
 import { CHAT, type ChatChannelKind } from "@extract/shared";
 import { hasProfanity, normalizeForFilter } from "../guild/name-filter";
+import { IN_APP_LINK_RE } from "./links";
 
 export type WriteKind = Exclude<ChatChannelKind, "feed">;
 export type FilterCode = "chat_empty" | "chat_link" | "chat_address" | "chat_blocked";
@@ -104,8 +105,6 @@ const LINK_RES: readonly RegExp[] = [
   /\bdiscord(?:app)?\.(?:gg|com\/invite)\S*/iu,
   new RegExp(String.raw`(?:^|[^\p{L}\p{N}@_-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]+)*\.(?:${TLDS.join("|")})(?![\p{L}\p{N}])`, "iu"),
 ];
-/** The in-app links Global allows: `spoils.gg/g/<TAG>` (a guild page) and `spoils.gg/season`. */
-export const IN_APP_LINK_RE = /\b(?:https?:\/\/)?(?:www\.)?spoils\.gg\/(?:g\/([A-Za-z0-9]{2,4})|season)\b\/?/giu;
 
 /** The text holds a link other than the allowed in-app ones. */
 export function hasForeignLink(s: string): boolean {

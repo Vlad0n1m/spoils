@@ -9,8 +9,10 @@
  *    Targets ≥ CHAT.UI.TOUCH_MIN_PX, text ≥ CHAT.UI.TEXT_MIN_PX, bold.
  *  - A line reads `[TAG] Nick✓ text · 2m`; a long press (a click on PC) opens Mention, Invite to party, Block,
  *    Report, Delete. At most CHAT.UI.DOM_MAX_LINES lines per tab in the DOM.
- *  - iDos: `<input enterKeyHint="send">` sends on Enter and with Send, no <form>, no outside links
- *    (`spoils.gg/g/<TAG>` and `spoils.gg/season` open in the app).
+ *  - iDos: `<input enterKeyHint="send">` sends on Enter and with Send, no <form>, no outside links:
+ *    `spoils.gg/g/<TAG>` and `spoils.gg/season` are buttons that open the Guild panel through the menu's history
+ *    entry (`onLink`, main-menu.tsx openHref) — no page load, which in the iDos iframe would reload the game;
+ *    «Register to chat» is a next/link.
  *  - States: loading, live, reconnecting, offline (the device is offline, or the network failed
  *    CHAT.POLL.CLIENT_OFFLINE_AFTER times in a row; the browser's `online` event retries at once), signed out,
  *    the Global lock for new accounts, muted (until · Appeal), guest.
@@ -22,12 +24,14 @@
  * CHAT.POLL.CLIENT_FOLDED_GAP_MS, and unfolding polls at once). Badges come from /api/party (chat:
  * guild, party, mentions) while it does not run.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import Link from "next/link";
 import clsx from "clsx";
 import { CHAT, chatBadgeText, type ChatChannelKind } from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
 import { ChatClient, type ChatSnapshot } from "@/lib/chat/client";
 import type { ChatLineDto } from "@/lib/chat/lines";
+import { chatLinks } from "@/lib/chat/links";
 import type { ChannelInfo } from "@/lib/chat/poll";
 import { useParty } from "./party-context";
 import { VerifiedBadge } from "./verified-badge";
@@ -171,8 +175,14 @@ export function ChatBubble() {
 
 // ---------------------------------------------------------------------------- the dock
 
-/** The chat dock of the lobby (mounted by main-menu.tsx); `hidden` — a raid runs. */
-export function ChatDock({ hidden }: { hidden: boolean }) {
+/** Opens an in-app link of a line (`/play?guild=<TAG>`, the Guild · Season tab) in the menu; null — no menu. */
+const OpenLink = createContext<((href: string) => void) | null>(null);
+
+/**
+ * The chat dock of the lobby (mounted by main-menu.tsx); `hidden` — a raid runs; `onLink` opens a `/play?…`
+ * panel href in the menu (false — it is not one).
+ */
+export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: string) => boolean }) {
   const { sessionKind, visible, user } = useLobby();
   const desktop = useDesktop();
   const { open, tab } = useDock();
@@ -222,10 +232,24 @@ export function ChatDock({ hidden }: { hidden: boolean }) {
   const channel = snap.channels.find((c) => c.kind === tab) ?? null;
   useEffect(() => client.setActive(open ? (channel?.key ?? null) : null), [open, channel?.key, client]);
 
+  // The phone drawer covers the screen: it closes to show the panel. The PC dock stays (under the panel).
+  const openLink = useCallback(
+    (href: string) => {
+      if (onLink(href) && !desktop) setDock({ open: false });
+    },
+    [onLink, desktop],
+  );
+
   if (sessionKind === "anon" || hidden) return null;
-  if (desktop) return <DesktopDock snap={snap} open={open} tab={tab} channel={channel} />;
-  if (!open) return null;
-  return <PhoneDrawer snap={snap} tab={tab} channel={channel} />;
+  return (
+    <OpenLink.Provider value={openLink}>
+      {desktop ? (
+        <DesktopDock snap={snap} open={open} tab={tab} channel={channel} />
+      ) : open ? (
+        <PhoneDrawer snap={snap} tab={tab} channel={channel} />
+      ) : null}
+    </OpenLink.Provider>
+  );
 }
 
 function DesktopDock({ snap, open, tab, channel }: { snap: ChatSnapshot; open: boolean; tab: ChatChannelKind; channel: ChannelInfo | null }) {
@@ -454,33 +478,36 @@ function StatusLine({ snap }: { snap: ChatSnapshot }) {
   );
 }
 
-/** `spoils.gg/g/<TAG>` → the guild in the app, `spoils.gg/season` → Guild · Season; the rest stays text. */
-function richText(text: string): ReactNode {
-  const re = /\b(?:https?:\/\/)?(?:www\.)?spoils\.gg\/(?:g\/([A-Za-z0-9]{2,4})|season)\b\/?/gi;
+/** A line's text with its in-app links as buttons (no page load: `open` switches the menu's panel). */
+function richText(text: string, open: ((href: string) => void) | null): ReactNode {
+  const links = open ? chatLinks(text) : [];
+  if (links.length === 0) return text;
   const out: ReactNode[] = [];
   let last = 0;
-  for (const m of text.matchAll(re)) {
-    const at = m.index ?? 0;
-    if (at > last) out.push(text.slice(last, at));
-    const tag = m[1]?.toUpperCase();
+  for (const l of links) {
+    if (l.at > last) out.push(text.slice(last, l.at));
     out.push(
-      <a
-        key={at}
-        href={tag ? `/play?guild=${tag}` : "/play?panel=guild&tab=season"}
-        className="rounded bg-zooa-lime/15 px-1 text-zooa-lime underline-offset-2 hover:underline"
+      <button
+        key={l.at}
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          open!(l.href);
+        }}
+        className="rounded bg-zooa-lime/15 px-1 font-bold text-zooa-lime underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zooa-lime/60"
       >
-        {tag ? `[${tag}]` : "Season"}
-      </a>,
+        {l.label}
+      </button>,
     );
-    last = at + m[0].length;
+    last = l.end;
   }
-  if (last === 0) return text;
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
 
 function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLineDto[]; kind: ChatChannelKind; gap: boolean; onMenu: (l: ChatLineDto) => void; emptyText: string }) {
   const now = useNow() || Date.now();
+  const openLink = useContext(OpenLink);
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useEffect(() => {
@@ -541,7 +568,7 @@ function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLi
             </button>
             {l.verified ? <VerifiedBadge className="ml-0.5 align-[-0.15em]" /> : null}
             {l.staff ? <span className="ml-1 rounded bg-rose-500/80 px-1 text-[0.8125rem] font-black text-white">{CHAT.STAFF_BADGE}</span> : null}{" "}
-            <span className={dim ? "italic text-white/40" : "text-white/85"}>{dim ? l.text : richText(l.text)}</span>{" "}
+            <span className={dim ? "italic text-white/40" : "text-white/85"}>{dim ? l.text : richText(l.text, openLink)}</span>{" "}
             <span className="text-white/35">· {ago}</span>
           </li>
         );
@@ -604,9 +631,9 @@ function Composer({
   if (!w.ok) {
     const plaque =
       w.why === "guest" ? (
-        <a href="/auth/register?next=/play" className="text-zooa-lime underline">
+        <Link href="/auth/register?next=/play" className="text-zooa-lime underline">
           {CHAT.GUEST_LABEL}
-        </a>
+        </Link>
       ) : w.why === "locked_new" ? (
         CHAT.LOCKED_NEW_LABEL
       ) : w.why === "muted" || w.why === "banned" ? (
