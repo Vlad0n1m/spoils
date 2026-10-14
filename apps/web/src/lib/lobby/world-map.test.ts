@@ -1,0 +1,273 @@
+/**
+ * WP-9 world map model (HW §8.3, §12.1, §12.2, §12.5): geometry of the SVG hexes and gates, tile views and
+ * the tile sheet, Auto and the first-raid pick, the PLAY world line, the rejoin banner, `Update required`,
+ * the server rows, the skew of the lobby clock, the mock world and the API adapter's mode switch.
+ * Run (from apps/web): ../game-server/node_modules/.bin/tsx --test src/lib/lobby/world-map.test.ts
+ */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { EVAC, TILE, WORLD_MAP, hexLayout, paidEvacLeftLabel, tileCycleNow } from "@extract/shared";
+import { CLIENT_PROTOCOL_V, hexSelfOf, hexStateOf, type WorldHexDto, type WorldHexTileDto } from "./hex-dto";
+import { mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
+import { forcedWorldApiMode } from "./hex-api";
+import {
+  autoPickTile,
+  canChooseTile,
+  dropHereBlock,
+  exitLine,
+  hexEdgeEnds,
+  hexEventView,
+  hexSkewMs,
+  hexStrokes,
+  hexTileView,
+  hexTileViews,
+  hexViewBox,
+  joinWorldBody,
+  playWorldLabel,
+  raiderWipeBanner,
+  serverRows,
+  shellOutdated,
+  tileSheet,
+} from "./world-map";
+
+const layout = hexLayout("s1a");
+const MIN = 60_000;
+const NOW = Date.UTC(2026, 9, 14, 12, 3, 0);
+
+function tile(k: string, over: Partial<WorldHexTileDto> = {}): WorldHexTileDto {
+  const t = layout.byKey.get(k)!;
+  const c = tileCycleNow(t.phase, NOW);
+  return { k, open: true, closesAfterWipe: false, reopenEmpty: false, cyc: c.cycle, wipeAt: c.wipeAt, entry: t.tier === 1 ? "open" : null, load: 1, full: false, events: [], ...over };
+}
+function dto(tiles: WorldHexTileDto[]): WorldHexDto {
+  return { serverId: "eu1", layoutId: "s1a", protocolV: CLIENT_PROTOCOL_V, serverTime: NOW, level: 3, players: 0, capacity: 500, tiles };
+}
+
+describe("world map geometry", () => {
+  it("neighbours share the gate edge: edge e of A and edge (e + 3) % 6 of B have the same ends", () => {
+    for (const t of layout.tiles) {
+      for (const e of t.edges) {
+        if (e.kind !== "gate") continue;
+        const n = layout.byKey.get(e.to!)!;
+        const [a0, a1] = hexEdgeEnds(t.q, t.r, e.slot);
+        const [b0, b1] = hexEdgeEnds(n.q, n.r, (e.slot + 3) % 6);
+        assert.deepEqual([a0, a1].map((p) => `${p.x},${p.y}`).sort(), [b0, b1].map((p) => `${p.x},${p.y}`).sort(), `${t.key}/${e.slot}`);
+      }
+    }
+  });
+
+  it("each gate pair is drawn once; every T1 has one home edge toward the Camp", () => {
+    const all = new Set(layout.tiles.map((t) => t.key));
+    const { gates, home } = hexStrokes(layout, all);
+    const pairs = new Set(gates.map((g) => [g.a, g.b].sort().join("|")));
+    assert.equal(pairs.size, gates.length);
+    const expected = layout.tiles.reduce((s, t) => s + t.gateSlots.length, 0) / 2;
+    assert.equal(gates.length, expected);
+    assert.equal(home.length, layout.tiles.filter((t) => t.tier === 1).length);
+    assert.ok(gates.every((g) => g.live));
+    const sealedB = new Set(layout.sectors.A);
+    assert.ok(hexStrokes(layout, sealedB).gates.some((g) => !g.live));
+  });
+
+  it("the viewBox holds every tile and the Camp", () => {
+    const vb = hexViewBox(layout);
+    for (const v of hexTileViews(null, NOW)) {
+      for (const p of v.points.split(" ").map((s) => s.split(",").map(Number))) {
+        assert.ok(p[0]! >= vb.x && p[0]! <= vb.x + vb.w && p[1]! >= vb.y && p[1]! <= vb.y + vb.h);
+      }
+    }
+  });
+});
+
+describe("tile views", () => {
+  it("a tile missing from the DTO is sealed and shows no live data", () => {
+    const v = hexTileViews(dto([]), NOW)[0]!;
+    assert.equal(v.open, false);
+    assert.equal(v.plate, "Sealed");
+    assert.equal(v.timer, "");
+    assert.equal(v.events.length, 0);
+  });
+
+  it("timer, red frame at ≤ WIPE_SOON_MS, hatched T1 with entry closed, load word", () => {
+    const t = layout.byKey.get("1,0")!;
+    const soon = hexTileView(t, tile("1,0", { wipeAt: NOW + WORLD_MAP.WIPE_SOON_MS, entry: "closed", load: 3 }), NOW);
+    assert.equal(soon.timer, "5:00");
+    assert.equal(soon.wipeSoon, true);
+    assert.equal(soon.hatched, true);
+    assert.equal(soon.loadWord, WORLD_MAP.LOAD_LABEL[3]);
+    const calm = hexTileView(t, tile("1,0", { wipeAt: NOW + WORLD_MAP.WIPE_SOON_MS + 1000 }), NOW);
+    assert.equal(calm.wipeSoon, false);
+    assert.equal(calm.hatched, false);
+  });
+
+  it("plates: restarted, closes after this wipe", () => {
+    const t = layout.byKey.get("1,0")!;
+    assert.equal(hexTileView(t, tile("1,0", { reopenEmpty: true }), NOW).plate, "Restarted · looted");
+    assert.equal(hexTileView(t, tile("1,0", { closesAfterWipe: true }), NOW).plate, "Closes after this wipe");
+  });
+
+  it("T2 shows its paid extracts left from the book; you / party initials / guild count from hex/me", () => {
+    const t = layout.byKey.get("2,0")!;
+    const v = hexTileView(t, tile("2,0", { evac: { left: 2, max: EVAC.PAID_PER_CYCLE } }), NOW, { here: { k: "2,0", wipeAt: NOW + MIN, state: "active" }, party: [{ nick: "kestrel", k: "2,0" }, { nick: "Ozzy", k: null }], guild: { "2,0": 4 } });
+    assert.equal(v.evacLabel, paidEvacLeftLabel(2));
+    assert.equal(v.you, true);
+    assert.deepEqual(v.party, ["K"]);
+    assert.equal(v.guild, 4);
+  });
+
+  it("event lines: planned with a countdown, live, done (state follows the clock past its edges)", () => {
+    const base = { kind: "oil", startsAt: NOW + 200_000, endsAt: NOW + 20 * MIN };
+    assert.equal(hexEventView({ ...base, state: "planned" }, NOW).label, "Oil pump · in 3:20");
+    assert.equal(hexEventView({ ...base, state: "planned" }, NOW + 200_000).label, "Oil pump · live");
+    assert.equal(hexEventView({ ...base, state: "active", left: 3 }, NOW + 300_000).left, 3);
+    assert.equal(hexEventView({ ...base, state: "active" }, NOW + 20 * MIN).label, "Oil pump · done");
+    assert.equal(hexEventView({ ...base, kind: "meteor", state: "done" }, NOW).icon, "other");
+  });
+});
+
+describe("tile sheet", () => {
+  it("T1: entry line with the close countdown, extracts from the world meta, Drop here offered", () => {
+    const t = layout.byKey.get("1,0")!;
+    const wipeAt = NOW + 14 * MIN + 10_000;
+    const s = tileSheet(hexTileView(t, tile("1,0", { wipeAt }), NOW), layout, NOW);
+    assert.equal(s.entry?.text, "Entry open · closes in 4:10");
+    assert.equal(s.exit.kind, "free");
+    assert.match(s.exit.text, /^\d+ extracts?$/);
+    assert.equal(s.dropable, true);
+    assert.equal(s.nextWipeAt, wipeAt + TILE.CYCLE_MS);
+    assert.ok(s.neighbours.length >= 2);
+    const closed = tileSheet(hexTileView(t, tile("1,0", { entry: "closed" }), NOW), layout, NOW);
+    assert.equal(closed.entry?.text, "Entry closed");
+    assert.equal(closed.dropable, false);
+    assert.equal(tileSheet(hexTileView(t, tile("1,0", { full: true }), NOW), layout, NOW).dropable, false);
+  });
+
+  it("exit by tier: T2 paid, T3 / T4 none; deeper tiles never offer Drop here", () => {
+    assert.deepEqual(exitLine(layout.byKey.get("2,0")!), { kind: "paid", text: "Paid evac (Evac flare)" });
+    assert.equal(exitLine(layout.byKey.get("1,-2")!).kind, "none");
+    assert.equal(exitLine(layout.byKey.get("3,-2")!).text, "No extract");
+    const s = tileSheet(hexTileView(layout.byKey.get("2,0")!, tile("2,0"), NOW), layout, NOW);
+    assert.equal(s.entry, null);
+    assert.equal(s.dropable, false);
+  });
+});
+
+describe("who picks the tile (Vlad 14.10: everyone looks, few choose)", () => {
+  it("guests without a raid, newcomers and party followers cannot choose; the reasons say why", () => {
+    assert.equal(canChooseTile({ signedIn: false, raided: null, partyFollower: false }), false);
+    assert.equal(canChooseTile({ signedIn: true, raided: false, partyFollower: false }), false);
+    assert.equal(canChooseTile({ signedIn: true, raided: true, partyFollower: true }), false);
+    assert.equal(canChooseTile({ signedIn: true, raided: true, partyFollower: false }), true);
+    assert.equal(dropHereBlock({ signedIn: false, raided: null, partyFollower: false }), "Sign in to pick where you drop");
+    assert.equal(dropHereBlock({ signedIn: true, raided: true, partyFollower: false }), null);
+  });
+});
+
+describe("Auto and the first raid (HW §8.3, §8.5)", () => {
+  const long = (k: string, extra: Partial<WorldHexTileDto> = {}) => tile(k, { wipeAt: NOW + 30 * MIN, ...extra });
+
+  it("most guildmates, then most people, then most time left; closed, full and short tiles never", () => {
+    const d = dto([long("1,0", { load: 3 }), long("-1,1", { load: 1 }), long("0,-1", { load: 2, wipeAt: NOW + 40 * MIN })]);
+    assert.equal(autoPickTile(d, NOW, { party: [], guild: { "-1,1": 2 } }), "-1,1");
+    assert.equal(autoPickTile(d, NOW, null), "1,0");
+    const tie = dto([long("1,0", { load: 2 }), long("0,-1", { load: 2, wipeAt: NOW + 40 * MIN })]);
+    assert.equal(autoPickTile(tie, NOW, null), "0,-1");
+    const bad = dto([
+      long("1,0", { entry: "closed" }),
+      long("-1,1", { full: true }),
+      tile("0,-1", { wipeAt: NOW + TILE.AUTO_PICK_MIN_LEFT_MS - 1 }),
+      long("1,-1", { open: false }),
+      long("2,0"),
+    ]);
+    assert.equal(autoPickTile(bad, NOW, null), null);
+  });
+
+  it("first raid: the smallest load ≥ 1 (someone is there), else the emptiest", () => {
+    const d = dto([long("1,0", { load: 0 }), long("-1,1", { load: 3 }), long("0,-1", { load: 1 })]);
+    assert.equal(autoPickTile(d, NOW, null, true), "0,-1");
+    assert.equal(autoPickTile(dto([long("1,0", { load: 0 })]), NOW, null, true), "1,0");
+  });
+});
+
+describe("PLAY world line, join body, Update required, rejoin banner", () => {
+  it("PLAY · Auto / PLAY · Mill Creek (T1) / Leader: … / nothing for a newcomer", () => {
+    assert.equal(playWorldLabel({ choice: { server: null, tile: null }, mayChoose: true }), "PLAY · Auto");
+    assert.equal(playWorldLabel({ choice: { server: "eu1", tile: "1,0" }, mayChoose: true }), "PLAY · Mill Creek (T1)");
+    assert.equal(playWorldLabel({ choice: { server: null, tile: "1,0" }, mayChoose: false, leaderTile: "1,0" }), "Leader: Mill Creek");
+    assert.equal(playWorldLabel({ choice: { server: null, tile: "1,0" }, mayChoose: false }), null);
+  });
+
+  it("the join body carries the server, the tile or auto, and the protocol", () => {
+    assert.deepEqual(joinWorldBody({ server: "eu1", tile: "1,0" }, true), { server: "eu1", tile: "1,0", protocolV: CLIENT_PROTOCOL_V });
+    assert.deepEqual(joinWorldBody({ server: null, tile: "1,0" }, false), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+  });
+
+  it("a DTO of another protocol or an unknown layout means the shell is outdated", () => {
+    assert.equal(shellOutdated(null), false);
+    assert.equal(shellOutdated({ protocolV: CLIENT_PROTOCOL_V, layoutId: "s1a" }), false);
+    assert.equal(shellOutdated({ protocolV: CLIENT_PROTOCOL_V + 1, layoutId: "s1a" }), true);
+    assert.equal(shellOutdated({ protocolV: CLIENT_PROTOCOL_V, layoutId: "zz9" }), true);
+  });
+
+  it("raider banner only within WIPE_SOON_MS of the wipe", () => {
+    const me = (left: number) => ({ here: { k: "1,-2", wipeAt: NOW + left, state: "active" as const }, party: [], guild: {} });
+    assert.equal(raiderWipeBanner(me(250_000), NOW)?.text, "Your raider is on Blackrock (T3) — wipes in 4:10.");
+    assert.equal(raiderWipeBanner(me(WORLD_MAP.WIPE_SOON_MS + 1), NOW), null);
+    assert.equal(raiderWipeBanner(me(0), NOW), null);
+    assert.equal(raiderWipeBanner({ party: [], guild: {} }, NOW), null);
+  });
+});
+
+describe("servers, clock skew, mock world, adapter", () => {
+  it("server rows: count, people, badges, selected falls back to recommended, pinned locks others", () => {
+    const rows = serverRows(mockServers(), mockServersMe(true));
+    const eu1 = rows.find((r) => r.id === "eu1")!;
+    assert.equal(eu1.people, "Guild 7 · Friends 2");
+    assert.ok(eu1.home && eu1.recommended && eu1.selected);
+    assert.match(eu1.count, /^\d+\/\d+$/);
+    assert.equal(rows.find((r) => r.id === "us1")!.pickable, false);
+    const anon = serverRows(mockServers(), mockServersMe(false));
+    assert.equal(anon.find((r) => r.selected)!.id, "eu1");
+    const pinned = serverRows(mockServers(), { ...mockServersMe(true), pinned: { serverId: "eu1", reason: "in_raid" } });
+    assert.equal(pinned.find((r) => r.id === "eu2")!.pickable, false);
+  });
+
+  it("skew = serverTime + age − local now; garbage → 0", () => {
+    assert.equal(hexSkewMs(10_000, 0, 9_000), 1_000);
+    assert.equal(hexSkewMs(10_000, 3, 9_000), 4_000);
+    assert.equal(hexSkewMs(Number.NaN, 0, 9_000), 0);
+    assert.equal(hexSkewMs(10_000, -5, 12_000), -2_000);
+  });
+
+  it("the mock world is deterministic, runs on the tile schedule and seals what its level does not open", () => {
+    const a = mockWorldHex("eu1", NOW)!;
+    const b = mockWorldHex("eu1", NOW)!;
+    assert.deepEqual(a, b);
+    assert.equal(a.tiles.length, layout.tiles.length);
+    for (const d of a.tiles) {
+      const t = layout.byKey.get(d.k)!;
+      assert.equal(d.wipeAt, tileCycleNow(t.phase, NOW).wipeAt);
+      if (t.tier !== 1) assert.equal(d.entry, null);
+      if (!d.open) assert.equal(d.load, 0);
+    }
+    assert.ok(a.tiles.some((d) => !d.open), "level 2 leaves a sector sealed");
+    assert.equal(mockWorldHex("nope", NOW), null);
+    assert.ok(mockWorldHex("us1", NOW)!.tiles.every((d) => !d.open), "a starting server has no open tile");
+    assert.deepEqual(mockHexMe(false, NOW), { party: [], guild: {} });
+    assert.equal(mockHexMe(true, NOW, { inRaid: "2,0" }).here?.k, "2,0");
+  });
+
+  it("the adapter mode: ?world= beats the env; anything else is auto", () => {
+    assert.equal(forcedWorldApiMode("?world=mock", "live"), "mock");
+    assert.equal(forcedWorldApiMode("?world=live", undefined), "live");
+    assert.equal(forcedWorldApiMode("", "mock"), "mock");
+    assert.equal(forcedWorldApiMode("?world=x", "x"), null);
+  });
+
+  it("hex state readers tolerate a schema without the hex fields (before WP-7 / WP-8)", () => {
+    assert.deepEqual(hexStateOf({ mapId: "steppe" }), { tile: "", gates: "", siteKind: "", evacLeft: 0 });
+    assert.deepEqual(hexStateOf({ tile: "1,0", gates: "1|", siteKind: "idle", evacLeft: 3 }), { tile: "1,0", gates: "1|", siteKind: "idle", evacLeft: 3 });
+    assert.deepEqual(hexSelfOf(null), { gateFlags: 0, gateReadyAt: 0, shieldUntil: 0 });
+    assert.deepEqual(hexSelfOf({ gateFlags: 2, gateReadyAt: 5, shieldUntil: Number.NaN }), { gateFlags: 2, gateReadyAt: 5, shieldUntil: 0 });
+  });
+});
