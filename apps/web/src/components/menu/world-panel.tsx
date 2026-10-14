@@ -27,11 +27,22 @@ import { HexMap } from "./hex-map";
 import { ServerPicker } from "./server-picker";
 import { useDropRights } from "./use-drop-rights";
 
+/**
+ * The resource an event yields, as art (branch wp-art, art/hex/raw → public/sprites/hex). TODO(art): water
+ * canister, provisions crate, scrap bundle, electronics crate, gold bar, serum are pending in
+ * art/prompts-pending.md; until they land those lines show the state dot only.
+ */
+const RESOURCE_ART: Partial<Record<ResEventKind, string>> = { oil: "/sprites/hex/res-oil-barrel.webp" };
+
 function EventLine({ e }: { e: HexEventView }) {
-  const name = Object.prototype.hasOwnProperty.call(RES_EVENTS.KINDS, e.kind) ? RES_EVENTS.KINDS[e.kind as ResEventKind].name : e.kind;
+  const def = Object.prototype.hasOwnProperty.call(RES_EVENTS.KINDS, e.kind) ? RES_EVENTS.KINDS[e.kind as ResEventKind] : null;
+  const name = def?.name ?? e.kind;
+  const art = def ? RESOURCE_ART[def.kind] : undefined;
   return (
     <li className="flex items-center gap-2">
       <span className={clsx("h-2 w-2 shrink-0 rounded-full", e.state === "active" ? "bg-zooa-lime" : e.state === "planned" ? "bg-amber-300" : "bg-white/30")} aria-hidden />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {art && <img src={art} alt="" title={def?.unitName} className={clsx("h-5 w-5 shrink-0 object-contain", e.state === "done" && "opacity-45")} draggable={false} />}
       <span className={clsx("min-w-0 flex-1 truncate", e.state === "done" && "text-white/45")} title={name}>
         {e.label}
       </span>

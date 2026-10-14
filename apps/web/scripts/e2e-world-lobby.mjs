@@ -11,12 +11,15 @@
  *   3. signed-in player past the first raid (`firstRaidDue: false`): `Drop here` is offered, pressing it
  *      makes PLAY read `PLAY · Mill Creek (T1)` on the world card line (`Drop`).
  * The signed-in cases replace /api/me and /api/me/world in the browser (page.route) — the test needs no
- * account, no password and no game server. The in-raid part (gates, `Crossing…`, Tile | World) needs a hex
+ * account, no password and no game server (/api/world/status passes through with `online: true`). The
+ * in-raid part (gates, `Crossing…`, Tile | World) needs a hex
  * room (WP-7 / WP-8) and is covered by unit tests until then (game/hex-client.test.ts).
  *
  * Usage:
  *   pnpm --filter web e2e:world                       # starts `next dev` itself (--serve), needs DATABASE_URL
  *   node apps/web/scripts/e2e-world-lobby.mjs http://localhost:3001 [--out docs/screens/wp-9]
+ * --out writes the docs' screenshots there (JPEG): lobby-world-card, lobby-drop, world-map-guest,
+ * world-map-signed-in, world-servers — each for desktop-1440x900 and phone-844x390.
  * playwright-core is not a dependency of web: PLAYWRIGHT_CORE=<dir with node_modules/playwright-core>
  * (CI installs it into a temp dir), else it is resolved from the working directory. CHROMIUM=<path> picks
  * the browser binary, else playwright-core's own (`playwright-core install chromium-headless-shell`).
@@ -120,10 +123,40 @@ const check = (ok, what) => {
 /** A browser context, signed in through replaced /api/me and /api/me/world answers when `firstRaidDue` is set. */
 async function contextFor(v, firstRaidDue) {
   const ctx = await browser.newContext({ viewport: v.viewport, deviceScaleFactor: v.mobile ? 2 : 1, isMobile: v.mobile, hasTouch: v.mobile });
+  // `next dev` draws its own badge (the "N" corner button) over the page: not part of the game, out of the shots.
+  await ctx.addInitScript(() => {
+    const add = () => {
+      const st = document.createElement("style");
+      st.textContent = "nextjs-portal{display:none!important}";
+      document.head.appendChild(st);
+    };
+    if (document.head) add();
+    else document.addEventListener("DOMContentLoaded", add);
+    // The first-visit tips (coach-marks.tsx) would cover the lobby in every shot: done on this device.
+    try {
+      localStorage.setItem("spoils.coachDone", "1");
+    } catch {
+      /* no storage: the tips show */
+    }
+  });
+  // No game server runs under this test: /api/world/status reads `online: false` and PLAY says OFFLINE. The
+  // answer is passed through with `online: true` so the lobby shows PLAY as a player sees it.
+  await ctx.route("**/api/world/status", async (r) => {
+    try {
+      const res = await r.fetch();
+      const body = await res.json().catch(() => null);
+      await r.fulfill({ response: res, json: body && typeof body === "object" ? { ...body, online: true } : body });
+    } catch {
+      // The context closed while the request was in flight (the next case starts): nothing to answer.
+    }
+  });
   if (firstRaidDue !== undefined) {
     const user = { id: "00000000-0000-4000-8000-00000000e2e9", email: "", nickname: "E2E", balanceCents: "0", depositAddress: "", isGuest: false };
     await ctx.route("**/api/me", (r) => r.fulfill({ json: { user, restricted: false } }));
     await ctx.route("**/api/me/world", (r) => r.fulfill({ json: { serverTime: Date.now(), activeEntry: null, lastRaid: null, firstRaidDue } }));
+    // The made-up account has no stash row: an empty stash instead of the gear strip's load error.
+    const stash = { credits: 0, xp: 0, level: 3, matchesPlayed: firstRaidDue ? 0 : 4, starterClaimed: true, uniques: [], stacks: {}, active: null, draft: null, autosellMult: 1 };
+    await ctx.route("**/api/stash", (r) => r.fulfill({ json: stash }));
   }
   return ctx;
 }
@@ -138,8 +171,51 @@ async function openMap(page) {
   return { card, dialog };
 }
 
+/** A screenshot under docs/screens/wp-9 (JPEG, the names the docs link). */
+async function shot(page, name, v) {
+  if (out) await page.screenshot({ path: join(out, `${name}-${v.name}.jpg`), type: "jpeg", quality: 82 });
+}
+
+/** PLAY left its loading face (`…`): the session, the stash and the world answered. */
+async function playReady(page) {
+  await page
+    .waitForFunction(() => [...document.querySelectorAll(".play-btn")].some((b) => b.getClientRects().length > 0 && !b.className.includes("opacity-70")), null, { timeout: 60_000 })
+    .catch(() => null);
+}
+
+/** The visible PLAY button's text (label and sub-line). */
+async function playText(page) {
+  return page.evaluate(() => [...document.querySelectorAll(".play-btn")].find((b) => b.getClientRects().length > 0)?.textContent ?? "");
+}
+
+/**
+ * The fitted map draws whole hexes only (the frame never cuts one), fills its frame's width when the frame is
+ * short (a phone held sideways scrolls instead of shrinking) and keeps the hex names readable (≥ 10 CSS px).
+ */
+async function checkMapGeometry(dialog, v) {
+  const g = await dialog.locator('svg[aria-label="World map"]').evaluate((svg) => {
+    const r = svg.getBoundingClientRect();
+    const frame = svg.parentElement.getBoundingClientRect();
+    let cut = 0;
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    for (const p of svg.querySelectorAll("[data-hex] > polygon.hex-face")) {
+      const b = p.getBoundingClientRect();
+      if (b.left < r.left - 1 || b.right > r.right + 1 || b.top < r.top - 1 || b.bottom > r.bottom + 1) cut++;
+      x0 = Math.min(x0, b.left);
+      x1 = Math.max(x1, b.right);
+    }
+    const name = svg.querySelector('[data-hex="1,0"] text:nth-of-type(2)');
+    return { cut, fill: (x1 - x0) / frame.width, nameH: name ? name.getBoundingClientRect().height : 0 };
+  });
+  check(g.cut === 0, `${v.name}: no hex is cut by the map frame (${g.cut})`);
+  if (v.mobile) check(g.fill >= 0.85, `${v.name}: the map fills its frame's width (${Math.round(g.fill * 100)}%)`);
+  check(g.nameH >= 10, `${v.name}: hex names are readable (${g.nameH.toFixed(1)} px tall)`);
+}
+
 async function selectMillCreek(page, dialog) {
   const target = dialog.locator('[data-hex="1,0"][role="button"]');
+  await target.scrollIntoViewIfNeeded().catch(() => null);
   const box = await target.boundingBox();
   if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForTimeout(400);
@@ -158,13 +234,14 @@ for (const v of VIEWS) {
     const card = page.locator('section[aria-label="World"]:visible');
     check((await card.count()) === 1, `${v.name}: one visible world card`);
     check((await page.locator("form").count()) === 0, `${v.name}: lobby has no <form>`);
-    if (out) await page.screenshot({ path: join(out, `e2e-lobby-${v.name}.png`) });
 
     await card.getByRole("button", { name: "Open map" }).click();
     const dialog = page.locator('[role="dialog"]');
     await dialog.locator('svg[aria-label="World map"]').waitFor({ state: "attached", timeout: 30_000 });
     const hexes = await dialog.locator("[data-hex]").count();
-    check(hexes === 27, `${v.name}: the World panel draws the 27 tiles of s1a (got ${hexes})`);
+    const open = await dialog.locator("[data-hex][role=button]").evaluateAll((els) => els.filter((e) => /wipe in/.test(e.getAttribute("aria-label") ?? "")).length);
+    check(open >= 1 && hexes > open && hexes <= 27, `${v.name}: the World panel draws the open tiles (${open}) and the sealed ones touching them (${hexes} of s1a's 27)`);
+    await checkMapGeometry(dialog, v);
     check(new URL(page.url()).searchParams.get("panel") === "world", `${v.name}: the URL says panel=world`);
     check((await page.locator("form").count()) === 0, `${v.name}: World panel has no <form>`);
 
@@ -175,14 +252,14 @@ for (const v of VIEWS) {
     check(sheet.includes("Next wipe at"), `${v.name}: the sheet names the next wipe`);
     check((await dialog.getByRole("button", { name: "Drop here" }).count()) === 0, `${v.name}: guest — no Drop here`);
     check(sheet.includes("Sign in to pick where you drop"), `${v.name}: guest — the sheet says why`);
-    if (out) await page.screenshot({ path: join(out, `e2e-map-${v.name}.png`) });
+    await shot(page, "world-map-guest", v);
 
     if (!v.mobile) {
       await page.keyboard.press("Escape");
       await page.waitForTimeout(300);
       await page.keyboard.press("KeyM");
       await dialog.locator('svg[aria-label="World map"]').waitFor({ state: "attached", timeout: 10_000 }).catch(() => null);
-      check((await dialog.locator("[data-hex]").count()) === 27, `${v.name}: key M opens the World panel`);
+      check((await dialog.locator("[data-hex]").count()) === hexes, `${v.name}: key M opens the World panel`);
     }
 
     await dialog.getByRole("tab", { name: "Servers" }).click();
@@ -190,6 +267,7 @@ for (const v of VIEWS) {
     const rows = await dialog.locator("ul > li > button").count();
     check(rows >= 1, `${v.name}: the Servers tab lists servers (${rows})`);
     check((await dialog.innerText()).includes("A new server opens when every server is"), `${v.name}: the Servers footer`);
+    await shot(page, "world-servers", v);
     check((await page.locator("form").count()) === 0, `${v.name}: Servers tab has no <form>`);
     check(errors.length === 0, `${v.name}: no page errors${errors.length ? ` (${errors[0]})` : ""}`);
     await ctx.close();
@@ -211,19 +289,33 @@ for (const v of VIEWS) {
   {
     const ctx = await contextFor(v, false);
     const page = await ctx.newPage();
+    // The lobby as this player first sees it: PLAY ready, the world card's line on Auto.
+    await page.goto(`${base}/play?world=mock`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+    await page.waitForSelector('svg[aria-label="World map preview"]', { state: "attached", timeout: 120_000 }).catch(() => null);
+    await playReady(page);
+    const autoLine = await page.locator('section[aria-label="World"]:visible').innerText();
+    check(/AUTO/i.test(autoLine), `${v.name}: raided player — the world card line starts on Auto`);
+    const playAuto = await playText(page);
+    check(/^PLAY/.test(playAuto) && /Auto/.test(playAuto), `${v.name}: PLAY reads PLAY · Auto (${playAuto.replace(/\s+/g, " ")})`);
+    await shot(page, "lobby-world-card", v);
     const { dialog } = await openMap(page);
     await selectMillCreek(page, dialog);
     const drop = dialog.getByRole("button", { name: "Drop here" });
     check((await drop.count()) === 1, `${v.name}: raided player — Drop here offered`);
+    await shot(page, "world-map-signed-in", v);
     if ((await drop.count()) === 1) {
       await drop.click();
       await page.waitForTimeout(300);
       check((await dialog.locator("aside").innerText()).includes("PLAY drops you here"), `${v.name}: raided player — the sheet confirms the pick`);
-      if (out) await page.screenshot({ path: join(out, `e2e-drop-${v.name}.png`) });
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(400);
+      // The toast (`PLAY drops you on Mill Creek`) goes first: the shot shows the lobby itself.
+      await page.waitForTimeout(3500);
       const line = await page.locator('section[aria-label="World"]:visible').innerText();
       check(/DROP\s*Mill Creek/i.test(line), `${v.name}: the world card line reads Drop Mill Creek`);
+      await playReady(page);
+      const playTile = await playText(page);
+      check(/Mill Creek/.test(playTile), `${v.name}: PLAY names the picked tile (${playTile.replace(/\s+/g, " ")})`);
+      await shot(page, "lobby-drop", v);
     }
     check((await page.locator("form").count()) === 0, `${v.name}: signed-in lobby has no <form>`);
     await ctx.close();

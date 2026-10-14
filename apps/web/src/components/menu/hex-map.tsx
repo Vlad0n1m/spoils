@@ -9,10 +9,10 @@
  * on the shared sides, `rim` sides have none. Lobby panel, world card preview and the raid's World tab
  * all draw this one component from the world-map.ts view model.
  */
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { hexLayout, type HexLayout } from "@extract/shared";
-import { HEX_SVG_SCALE, hexPolygon, hexStrokes, hexViewBox, type HexEventIcon, type HexTileView } from "@/lib/lobby/world-map";
+import { HEX_SVG_SCALE, hexFocusKeys, hexPolygon, hexStrokes, hexViewBox, type HexEventIcon, type HexTileView } from "@/lib/lobby/world-map";
 
 /** Event art (branch wp-art, art/hex/raw → public/sprites/hex, black keyed out). */
 const EVENT_ART: Partial<Record<HexEventIcon, string>> = {
@@ -50,12 +50,17 @@ export interface HexMapProps {
   label?: string;
 }
 
-function EventChip({ v, x, y, compact }: { v: HexTileView; x: number; y: number; compact: boolean }) {
+/**
+ * The event icon with its timer or `left` bar on its foot. Placed in the hex's right corner beside the wipe
+ * timer: the timer and the bar stay inside the hex and clear the load dots, the `Evac` line and the
+ * guildmates badge below.
+ */
+function EventChip({ v, x, y, compact, k }: { v: HexTileView; x: number; y: number; compact: boolean; k: number }) {
   const e = v.events.find((x) => x.state !== "done") ?? v.events[0];
   if (!e) return null;
   const art = EVENT_ART[e.icon];
   const g = EVENT_GLYPH[e.icon];
-  const size = compact ? 44 : 38;
+  const size = compact ? 44 : 30;
   return (
     <g transform={`translate(${x} ${y})`} opacity={e.state === "done" ? 0.45 : 1}>
       {art ? (
@@ -63,22 +68,34 @@ function EventChip({ v, x, y, compact }: { v: HexTileView; x: number; y: number;
       ) : (
         <g>
           <circle r={size / 2.6} fill={g.fill} stroke="#000" strokeWidth={2} />
-          <path d={g.glyph} fill="#fff" transform="scale(1.3)" />
+          <path d={g.glyph} fill="#fff" transform={`scale(${size / 29})`} />
         </g>
       )}
-      {!compact && e.state === "planned" && (
-        <text y={size / 2 + 9} textAnchor="middle" className="fill-white font-body font-extrabold tabular-nums" fontSize={11} stroke="#000" strokeWidth={3} paintOrder="stroke">
-          {e.timer}
-        </text>
+      {/* The timer is a pill over the icon's foot (the hex narrows toward its corners: a line under the icon
+          would leave it); the `left` bar sits there too. */}
+      {!compact && e.state === "planned" && e.timer && (
+        <g transform={`translate(0 ${size / 2 - 1})`}>
+          <rect x={-(e.timer.length * 0.6 * 10 * k + 6) / 2} y={-6 * k - 1} width={e.timer.length * 0.6 * 10 * k + 6} height={12 * k + 2} rx={6 * k} fill="#000" opacity={0.78} />
+          <text y={3.6 * k} textAnchor="middle" className="fill-white font-body font-extrabold tabular-nums" fontSize={10 * k}>
+            {e.timer}
+          </text>
+        </g>
       )}
       {!compact && e.state === "active" && e.left !== null && (
-        <g transform={`translate(${-size / 2} ${size / 2 + 3})`}>
-          <rect width={size} height={5} rx={2.5} fill="#000" opacity={0.7} />
+        <g transform={`translate(${-size / 2} ${size / 2 - 3})`}>
+          <rect width={size} height={5} rx={2.5} fill="#000" opacity={0.8} />
           <rect width={(size * e.left) / 5} height={5} rx={2.5} fill={LIME} />
         </g>
       )}
     </g>
   );
+}
+
+/** A hex name over one line, or two when it would leave the hex at this text scale (`Northgate / Fields`). */
+function nameLines(name: string, k: number): string[] {
+  if (k <= 1.15 || name.length <= 11) return [name];
+  const i = name.lastIndexOf(" ");
+  return i > 0 ? [name.slice(0, i), name.slice(i + 1)] : [name];
 }
 
 function BossMark({ x, y, alive }: { x: number; y: number; alive: boolean }) {
@@ -92,7 +109,7 @@ function BossMark({ x, y, alive }: { x: number; y: number; alive: boolean }) {
   );
 }
 
-const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTileView; selected: boolean; onSelect?: (k: string) => void; compact: boolean }) {
+const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexTileView; selected: boolean; onSelect?: (k: string) => void; compact: boolean; k: number }) {
   const { x, y } = v.centre;
   const interactive = Boolean(onSelect) && !compact;
   const fill = v.open ? v.color : SEALED_FILL;
@@ -132,15 +149,25 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
       />
       {v.hatched && <polygon points={v.points} fill="url(#hex-hatch)" pointerEvents="none" />}
       {!compact && (
-        <text x={x} y={y - 50} textAnchor="middle" fontSize={15} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
+        <text x={x} y={y - 50} textAnchor="middle" fontSize={15 * Math.min(k, 1.3)} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
           {v.tierLabel}
         </text>
       )}
-      {!compact && (
-        <text x={x} y={y - 32} textAnchor="middle" fontSize={13} className="font-body font-bold" fill={v.open ? "#fff" : "#9ca3af"} fillOpacity={0.88} stroke="#000" strokeWidth={3} paintOrder="stroke">
-          {v.name}
-        </text>
-      )}
+      {!compact &&
+        (() => {
+          const lines = nameLines(v.name, k);
+          const fs = (lines.length > 1 ? 11.5 : 13) * k;
+          const y0 = lines.length > 1 ? y - 34 : y - 30;
+          return (
+            <text x={x} y={y0} textAnchor="middle" fontSize={fs} className="font-body font-bold" fill={v.open ? "#fff" : "#9ca3af"} fillOpacity={0.9} stroke="#000" strokeWidth={3} paintOrder="stroke">
+              {lines.map((l, i) => (
+                <tspan key={i} x={x} dy={i === 0 ? 0 : fs * 1.05}>
+                  {l}
+                </tspan>
+              ))}
+            </text>
+          );
+        })()}
       {v.open && compact && v.wipeSoon && (
         <circle cx={x} cy={y} r={14} fill="#ef4444" stroke="#000" strokeWidth={3} />
       )}
@@ -150,7 +177,7 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
         </text>
       ) : (
         !compact && (
-          <text x={x} y={y + 6} textAnchor="middle" fontSize={12} className="font-body font-extrabold uppercase" fill="#6b7280" letterSpacing={1}>
+          <text x={x} y={y + 10} textAnchor="middle" fontSize={12 * k} className="font-body font-extrabold uppercase" fill="#6b7280" letterSpacing={1}>
             {v.plate ?? "Sealed"}
           </text>
         )
@@ -163,17 +190,18 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
         </g>
       )}
       {v.open && v.plate && !compact && (
-        <text x={x} y={y + 40} textAnchor="middle" fontSize={10} className="font-body font-bold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
+        <text x={x} y={y + 40} textAnchor="middle" fontSize={10.5 * k} className="font-body font-bold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
           {v.plate}
         </text>
       )}
       {v.evacLabel && !v.plate && !compact && (
-        <text x={x} y={y + 40} textAnchor="middle" fontSize={10} className="font-body font-extrabold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
+        <text x={x} y={y + 40} textAnchor="middle" fontSize={10.5 * k} className="font-body font-extrabold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
           {v.evacLabel}
         </text>
       )}
-      {v.open && <EventChip v={v} x={x + (compact ? 30 : 46)} y={y + (compact ? -20 : 26)} compact={compact} />}
-      {v.boss && !compact && <BossMark x={x - 46} y={y + 26} alive={v.boss.alive} />}
+      {/* Beside the wipe timer, inside the hex (half-width ≥ 69 units down to the chip's timer). */}
+      {v.open && <EventChip v={v} x={x + (compact ? 30 : 56)} y={y + (compact ? -20 : -6)} compact={compact} k={k} />}
+      {v.boss && !compact && <BossMark x={x - 56} y={y - 6} alive={v.boss.alive} />}
       {v.guild > 0 && !compact && (
         <g transform={`translate(${x + 28} ${y + 52})`}>
           <rect x={-12} y={-9} width={24} height={18} rx={9} fill="#6d28d9" stroke="#000" strokeWidth={2} />
@@ -206,71 +234,142 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
   );
 });
 
-/** The SVG world map. Statics from the layout; `views` from hexTileViews (world-map.ts). */
+/** Smallest readable name on the map, CSS px: below it the text scales up (k, up to MAX_K). */
+const MIN_NAME_PX = 10.5;
+/**
+ * Names this small at the fitted scale mean a frame far too short for the map (a phone held sideways: ~5 px):
+ * it fills the frame's width and scrolls instead. A desktop frame (~10 px fitted) only scales its text.
+ */
+const SCROLL_BELOW_PX = 8;
+/** Name font, SVG units at k = 1. */
+const NAME_UNITS = 13;
+/** Text scale cap (two-line names still fit the hex at this size). */
+const MAX_K = 1.45;
+
+/** The frame's CSS size (ResizeObserver; 0 × 0 before the first layout and on the server). */
+function useFrame(ref: React.RefObject<HTMLDivElement | null>): { w: number; h: number } {
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const read = () => setBox((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight }));
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return box;
+}
+
+/**
+ * The SVG world map. Statics from the layout; `views` from hexTileViews (world-map.ts). Fitted (`fitOpen`), it
+ * draws the open tiles and the sealed ones touching them, all whole (hexFocusKeys). In a frame too short for
+ * readable names — a phone held sideways — the map fills the frame's width and scrolls vertically, starting at
+ * the selected tile, and its text grows to MIN_NAME_PX (long names on two lines).
+ */
 export function HexMap({ views, layoutId, selected = null, onSelect, compact = false, fitOpen = false, className, label = "World map" }: HexMapProps) {
   const layout: HexLayout = useMemo(() => hexLayout(layoutId), [layoutId]);
   const openSig = views.filter((v) => v.open).map((v) => v.key).join(";");
   const openKeys = useMemo(() => new Set(openSig ? openSig.split(";") : []), [openSig]);
-  const vb = useMemo(() => hexViewBox(layout, 12, fitOpen ? openKeys : undefined), [layout, fitOpen, openKeys]);
-  const strokes = useMemo(() => hexStrokes(layout, openKeys), [layout, openKeys]);
+  const focus = useMemo(() => (fitOpen && openKeys.size > 0 ? hexFocusKeys(layout, openKeys) : null), [fitOpen, layout, openKeys]);
+  const vb = useMemo(() => hexViewBox(layout, 12, focus ?? undefined), [layout, focus]);
+  const strokes = useMemo(() => {
+    const all = hexStrokes(layout, openKeys);
+    if (!focus) return all;
+    return { gates: all.gates.filter((g) => focus.has(g.a) && focus.has(g.b)), home: all.home.filter((h) => focus.has(h.key)) };
+  }, [layout, openKeys, focus]);
+  const shown = useMemo(() => (focus ? views.filter((v) => focus.has(v.key)) : views), [views, focus]);
   const camp = useMemo(() => hexPolygon(0, 0), []);
+
+  const frameRef = useRef<HTMLDivElement>(null);
+  const frame = useFrame(frameRef);
+  const meet = frame.w > 0 && frame.h > 0 ? Math.min(frame.w / vb.w, frame.h / vb.h) : 0;
+  const widthFit = frame.w > 0 ? frame.w / vb.w : 0;
+  // Names under SCROLL_BELOW_PX at the fitted scale: fill the width and scroll when that gains ≥ 15 %.
+  const scroll = !compact && meet > 0 && meet * NAME_UNITS < SCROLL_BELOW_PX && widthFit > meet * 1.15;
+  const scale = scroll ? widthFit : meet;
+  const k = compact || scale <= 0 ? 1 : Math.max(1, Math.min(MAX_K, MIN_NAME_PX / (NAME_UNITS * scale)));
+
+  // Scrolling: start at the selected tile (or the Camp), once per layout of the frame.
+  const centred = useRef<string | null>(null);
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!scroll || !el) return;
+    const sig = `${frame.w}x${frame.h}`;
+    if (centred.current === sig) return;
+    centred.current = sig;
+    const v = selected ? views.find((x) => x.key === selected) : undefined;
+    const cy = ((v?.centre.y ?? 0) - vb.y) * scale;
+    el.scrollTop = Math.max(0, cy - el.clientHeight / 2);
+  }, [scroll, frame.w, frame.h, selected, views, vb.y, scale]);
+
   return (
-    <svg
-      viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
-      className={clsx("block h-full w-full select-none", className)}
-      role="group"
-      aria-label={label}
-      preserveAspectRatio="xMidYMid meet"
-    >
-      <defs>
-        <pattern id="hex-hatch" patternUnits="userSpaceOnUse" width={10} height={10} patternTransform="rotate(45)">
-          <rect width={10} height={10} fill="#000" fillOpacity={0.35} />
-          <rect width={4} height={10} fill="#fff" fillOpacity={0.12} />
-        </pattern>
-        <radialGradient id="hex-camp" cx="50%" cy="50%" r="60%">
-          <stop offset="0%" stopColor="#3f3a2a" />
-          <stop offset="100%" stopColor="#14130e" />
-        </radialGradient>
-      </defs>
-      {/* The Camp: the lobby, not a tile, no room. */}
-      <polygon points={camp} fill="url(#hex-camp)" stroke="#57534e" strokeWidth={2.5} strokeDasharray="10 6" />
-      {!compact && (
-        <text x={0} y={4} textAnchor="middle" fontSize={18} className="font-body font-black uppercase" fill="#d6d3d1" letterSpacing={2}>
-          Camp
-        </text>
+    <div
+      ref={frameRef}
+      className={clsx(
+        "h-full w-full",
+        scroll && "overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,transparent,#000_14px,#000_calc(100%-14px),transparent)]",
+        className,
       )}
-      {views.map((v) => (
-        <Tile key={v.key} v={v} selected={selected === v.key} onSelect={onSelect} compact={compact} />
-      ))}
-      {/* Frames over every face (a neighbour drawn later would cover half of them): ≤ 5 min to the wipe — red
-          (the pulse stops under prefers-reduced-motion, the frame stays); the selected tile — white. */}
-      {views
-        .filter((v) => v.wipeSoon)
-        .map((v) => (
-          <polygon key={`w${v.key}`} points={v.points} fill="none" stroke="#ef4444" strokeWidth={6} strokeLinejoin="round" pointerEvents="none" className="motion-safe:animate-pulse" />
+    >
+      <svg
+        viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+        className={clsx("block select-none", !scroll && "h-full w-full")}
+        style={scroll ? { width: "100%", height: Math.round(vb.h * scale) } : undefined}
+        role="group"
+        aria-label={label}
+        preserveAspectRatio="xMidYMid meet"
+      >
+        <defs>
+          <pattern id="hex-hatch" patternUnits="userSpaceOnUse" width={10} height={10} patternTransform="rotate(45)">
+            <rect width={10} height={10} fill="#000" fillOpacity={0.35} />
+            <rect width={4} height={10} fill="#fff" fillOpacity={0.12} />
+          </pattern>
+          <radialGradient id="hex-camp" cx="50%" cy="50%" r="60%">
+            <stop offset="0%" stopColor="#3f3a2a" />
+            <stop offset="100%" stopColor="#14130e" />
+          </radialGradient>
+        </defs>
+        {/* The Camp: the lobby, not a tile, no room. */}
+        <polygon points={camp} fill="url(#hex-camp)" stroke="#57534e" strokeWidth={2.5} strokeDasharray="10 6" />
+        {!compact && (
+          <text x={0} y={4} textAnchor="middle" fontSize={18 * Math.min(k, 1.2)} className="font-body font-black uppercase" fill="#d6d3d1" letterSpacing={2}>
+            Camp
+          </text>
+        )}
+        {shown.map((v) => (
+          <Tile key={v.key} v={v} selected={selected === v.key} onSelect={onSelect} compact={compact} k={k} />
         ))}
-      {selected &&
-        views
-          .filter((v) => v.key === selected)
-          .map((v) => <polygon key={`s${v.key}`} points={v.points} fill="none" stroke="#fff" strokeWidth={compact ? 8 : 6} strokeLinejoin="round" pointerEvents="none" />)}
-      {/* Gates: a door on the shared side; Lobby Road: the T1 side facing the Camp. */}
-      {strokes.home.map((h) => (
-        <line key={`h${h.key}`} x1={h.from.x} y1={h.from.y} x2={h.to.x} y2={h.to.y} stroke="#e7e5e4" strokeOpacity={0.55} strokeWidth={3} strokeDasharray="4 6" pointerEvents="none" />
-      ))}
-      {strokes.gates.map((g) => (
-        <line
-          key={`${g.a}|${g.b}`}
-          x1={g.from.x}
-          y1={g.from.y}
-          x2={g.to.x}
-          y2={g.to.y}
-          stroke={g.live ? LIME : "#4b5563"}
-          strokeWidth={g.live ? 7 : 4}
-          strokeLinecap="round"
-          pointerEvents="none"
-        />
-      ))}
-    </svg>
+        {/* Frames over every face (a neighbour drawn later would cover half of them): ≤ 5 min to the wipe — red
+            (the pulse stops under prefers-reduced-motion, the frame stays); the selected tile — white. */}
+        {shown
+          .filter((v) => v.wipeSoon)
+          .map((v) => (
+            <polygon key={`w${v.key}`} points={v.points} fill="none" stroke="#ef4444" strokeWidth={6} strokeLinejoin="round" pointerEvents="none" className="motion-safe:animate-pulse" />
+          ))}
+        {selected &&
+          shown
+            .filter((v) => v.key === selected)
+            .map((v) => <polygon key={`s${v.key}`} points={v.points} fill="none" stroke="#fff" strokeWidth={compact ? 8 : 6} strokeLinejoin="round" pointerEvents="none" />)}
+        {/* Gates: a door on the shared side; Lobby Road: the T1 side facing the Camp. */}
+        {strokes.home.map((h) => (
+          <line key={`h${h.key}`} x1={h.from.x} y1={h.from.y} x2={h.to.x} y2={h.to.y} stroke="#e7e5e4" strokeOpacity={0.55} strokeWidth={3} strokeDasharray="4 6" pointerEvents="none" />
+        ))}
+        {strokes.gates.map((g) => (
+          <line
+            key={`${g.a}|${g.b}`}
+            x1={g.from.x}
+            y1={g.from.y}
+            x2={g.to.x}
+            y2={g.to.y}
+            stroke={g.live ? LIME : "#4b5563"}
+            strokeWidth={g.live ? 7 : 4}
+            strokeLinecap="round"
+            pointerEvents="none"
+          />
+        ))}
+      </svg>
+    </div>
   );
 }
 

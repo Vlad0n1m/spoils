@@ -30,6 +30,7 @@ import {
   exitLine,
   hexEdgeEnds,
   hexEventView,
+  hexFocusKeys,
   hexSkewMs,
   hexStrokes,
   hexTileView,
@@ -313,6 +314,27 @@ describe("servers, clock skew, mock world, adapter", () => {
     assert.equal(views.find((v) => v.key === "1,0")?.you, true);
     // A stale /hex/me (the raider hopped meanwhile): the pin follows the room, not the old answer.
     assert.equal(raidWorldMe("2,0", mine, []).here?.k, "2,0");
+  });
+
+  it("a fitted map draws the open tiles and the sealed ones touching them, whole (hexFocusKeys)", () => {
+    const open = new Set(["1,0", "0,1"]);
+    const f = hexFocusKeys(layout, open);
+    for (const k of open) assert.ok(f.has(k));
+    for (const k of f) {
+      const [q, r] = k.split(",").map(Number);
+      const touches = [...open].some((o) => {
+        const [oq, or] = o.split(",").map(Number);
+        const dq = q! - oq!;
+        const dr = r! - or!;
+        return Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)) <= 1;
+      });
+      assert.ok(touches, `${k} touches an open tile`);
+      assert.ok(layout.byKey.has(k), `${k} is a tile of the layout`);
+    }
+    assert.ok(f.size > open.size && f.size < layout.tiles.length);
+    const vb = hexViewBox(layout, 12, f);
+    const all = hexViewBox(layout, 12);
+    assert.ok(vb.h <= all.h && vb.w <= all.w);
   });
 
   it("tier colours of the world map are TIER_COLORS (one table with the raid map)", () => {

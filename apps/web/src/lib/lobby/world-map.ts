@@ -69,9 +69,34 @@ export function hexEdgeEnds(q: number, r: number, slot: number): [Pt, Pt] {
 }
 
 /**
+ * The tiles a fitted map draws (HW §12.2): the open ones and the sealed tiles that touch them — the edge of
+ * the world, drawn whole. Tiles farther out are not drawn, so the frame never cuts a hex in half.
+ */
+export function hexFocusKeys(layout: HexLayout, open: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const t of layout.tiles) {
+    if (!open.has(t.key)) continue;
+    out.add(t.key);
+    for (const [dq, dr] of AXIAL_DIRS) {
+      const k = `${t.q + dq},${t.r + dr}`;
+      if (layout.byKey.has(k)) out.add(k);
+    }
+  }
+  return out;
+}
+
+const AXIAL_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [1, -1],
+  [-1, 1],
+];
+
+/**
  * The viewBox that holds the Camp and the tiles in `focus` (default: every tile of the layout), with a
- * margin. The lobby fits the open tiles (a phone held sideways has ~250 px of height for the map): sealed
- * tiles past them may be cut at the frame — the world goes on.
+ * margin. The lobby fits hexFocusKeys (the open tiles and the sealed ones touching them), all drawn whole.
  */
 export function hexViewBox(layout: HexLayout, margin = 12, focus?: ReadonlySet<string>): { x: number; y: number; w: number; h: number } {
   let x0 = Infinity;
