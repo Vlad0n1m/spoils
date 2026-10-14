@@ -3,8 +3,10 @@
  * written (migration 037's trigger): a hold or a release is a season_point_marks row (the latest mark of a
  * row wins — a held row counts nowhere until released), a void is a compensating row (`voids_id`, `rule`,
  * points ≤ 0) that takes the rest of the voided row out of every total. The global pause is
- * economy_params.season_points_paused: while it is 1 every new row is written with a `hold` mark (award.ts);
- * pausing and resuming are public changelog lines (season_rules_changelog).
+ * economy_params.season_points_paused: while it is 1 every new row is written with a `hold` mark (award.ts:
+ * rule §8.7, no flag, note PAUSE_HOLD_NOTE); pausing and resuming are public changelog lines (season_rules_changelog).
+ * The pause's holds are lifted publicly for the whole season at once (releasePaused, after the resume: GS P-10,
+ * §8.6 — a global hold needs no flag); a row Vlad held with a flag on top of the pause stays held.
  *
  * Writes are Vlad's only (INTEGRITY_WRITERS, the route app/api/admin/season/marks), each an admin_audit row
  * with its flag. A hold or void of one guild needs a flag of THAT guild (integrity_flags.guild_id); of one
@@ -22,6 +24,10 @@ type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
 /** economy_params key of the global pause (GS P-10, §8.7). */
 export const PARAM_SEASON_POINTS_PAUSED = "season_points_paused";
+/** The note of the pause's hold marks (award.ts: rule §8.7, no flag) — what releasePaused lifts. */
+export const PAUSE_HOLD_NOTE = PARAM_SEASON_POINTS_PAUSED;
+/** The public changelog line of a release of the pause's holds. */
+export const PARAM_SEASON_POINTS_PAUSE_RELEASE = "season_points_paused_release";
 
 /** The global pause is on. */
 export async function pointsPaused(q: Q): Promise<boolean> {
@@ -252,5 +258,47 @@ export async function setPointsPaused(db: Db, actor: AuditActor, paused: boolean
         ${i.reason.slice(0, 500)}, ${actor.id}, ${now})`);
     await writeAudit(tx, actor, { action: "season_pause", target: PARAM_SEASON_POINTS_PAUSED, oldValue: was, newValue: paused, note: i.reason }, now);
     return { ok: true as const, changed: true };
+  });
+}
+
+export type ReleasePausedResult =
+  | { ok: true; rows: number; points: number }
+  | { ok: false; error: "still_paused" | "nothing_held" };
+
+/**
+ * Lift the global pause's holds (GS P-10, §8.6–§8.7): a `release` mark (rule §8.7, no flag) on every row of the
+ * season whose latest mark is still the pause's hold — rows held since with a flag (a later flagged hold) stay
+ * held, voided rows stay out through their compensations. Refused while the pause is on (new rows would keep
+ * being held). Public: a changelog line `season_points_paused_release` (held rows → 0, the reason) and an
+ * admin_audit row. A second run finds nothing (`nothing_held`).
+ */
+export async function releasePaused(db: Db, actor: AuditActor, i: { seasonId: string; reason: string }, now: Date = new Date()): Promise<ReleasePausedResult> {
+  return db.transaction(async (tx) => {
+    // The param row first, FOR UPDATE: a concurrent pause waits, so no row is held after this snapshot and missed.
+    await tx.execute(sql`select 1 from economy_params where key = ${PARAM_SEASON_POINTS_PAUSED} for update`);
+    if (await pointsPaused(tx)) return { ok: false as const, error: "still_paused" as const };
+    const r = await tx.execute<{ id: number; points: number }>(sql`
+      with held as (
+        select p.id, p.points + coalesce((select sum(c.points) from season_points c where c.voids_id = p.id), 0) as left_points
+        from season_points p
+        where p.season_id = ${i.seasonId} and p.voids_id is null
+          and exists (
+            select 1 from (select m.kind, m.flag_id, m.note from season_point_marks m where m.point_id = p.id order by m.at desc, m.id desc limit 1) l
+            where l.kind = 'hold' and l.flag_id is null and l.note = ${PAUSE_HOLD_NOTE})
+      ), marked as (
+        insert into season_point_marks (point_id, kind, rule, flag_id, by, note, at)
+        select h.id, 'release', '§8.7', null, ${actor.id}, ${PAUSE_HOLD_NOTE}, ${now} from held h
+        returning point_id
+      )
+      select h.id, h.left_points::int as points from held h join marked m on m.point_id = h.id`);
+    if (r.rows.length === 0) return { ok: false as const, error: "nothing_held" as const };
+    const rows = r.rows.length;
+    const points = r.rows.reduce((n, x) => n + Math.max(0, Number(x.points)), 0);
+    await tx.execute(sql`
+      insert into season_rules_changelog (season_id, version, param, old_value, new_value, reason, by, at)
+      values (${i.seasonId}, ${SEASON_RULES_V}, ${PARAM_SEASON_POINTS_PAUSE_RELEASE}, ${JSON.stringify({ held: rows, points })}::jsonb,
+        ${JSON.stringify({ held: 0 })}::jsonb, ${i.reason.slice(0, 500)}, ${actor.id}, ${now})`);
+    await writeAudit(tx, actor, { action: "season_release_paused", target: PARAM_SEASON_POINTS_PAUSED, newValue: { seasonId: i.seasonId, rows, points }, note: i.reason }, now);
+    return { ok: true as const, rows, points };
   });
 }

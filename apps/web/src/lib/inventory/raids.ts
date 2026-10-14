@@ -14,6 +14,7 @@ import {
   dogTagPairMult,
   itemDef,
   junkSellCr,
+  lootValueOf,
   bossTrophyId,
   cosmeticDef,
   levelForXp,
@@ -104,20 +105,24 @@ export async function poolAllocatedIds(tx: Tx, matchId: string): Promise<Set<str
   return new Set(r.rows.map((x) => x.item_id));
 }
 
-/** Junk lines (not dog tags) of a free-kit raid's sale at FREE_KIT.AUTOSELL_MULT. */
 /**
- * GS P-2 for junk: the CR of sale lines (one per settled junk line, in order) scaled to the units the extractor found
- * this session (SettledItem.foundQty); dog tags never count. A line without foundQty counts in full (older server).
+ * GS P-2/P-3 for junk: the season's loot value V of the settled junk lines — only the units the extractor found this
+ * session (SettledItem.foundQty; a line without it counts in full: an older server) at the base price
+ * ITEM_DEFS.value through the rules book's lootValueOf: no autosell_mult, no free-kit ×FREE_KIT.AUTOSELL_MULT (the
+ * free kit is P-3's low_stake ×0.5 once, on the row), dog tags never count. 1 CR of junk = 1 ¢ of RV (points scale).
  */
-export function foundJunkCr(lines: readonly JunkSellLine[], junk: readonly SettledItem[]): number {
-  return lines.reduce((a, l, i) => {
-    if (l.def === "junk_dogtag") return a;
-    const f = junk[i]?.def === l.def ? junk[i]!.foundQty : undefined;
-    if (f === undefined) return a + l.cr;
-    return a + Math.floor((l.cr * Math.min(Math.max(0, f), l.qty)) / Math.max(1, l.qty));
-  }, 0);
+export function foundJunkValue(junk: readonly SettledItem[], userId: string, entryId: string): number {
+  const found = junk.map((j) => ({
+    def: j.def,
+    qty: j.foundQty === undefined ? j.qty : Math.min(Math.max(0, j.foundQty), j.qty),
+    rarity: j.rarity,
+    durPct: 0,
+    foundBy: userId,
+  }));
+  return lootValueOf(found, userId, entryId);
 }
 
+/** Junk lines (not dog tags) of a free-kit raid's sale at FREE_KIT.AUTOSELL_MULT. */
 function freeKitSale(sale: { total: number; lines: JunkSellLine[] }): { total: number; lines: JunkSellLine[] } {
   const lines = sale.lines.map((l) => (l.def === "junk_dogtag" ? l : { ...l, cr: Math.floor(l.cr * FREE_KIT.AUTOSELL_MULT) }));
   return { total: lines.reduce((a, l) => a + l.cr, 0), lines };
@@ -442,10 +447,6 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       // XP.PVP_DAILY_MAX ranked kills a UTC day pay the pvp line; the Kills board counts every ranked kill.
       const pvpPaid = Math.min(pvpRanked, Math.max(0, XP.PVP_DAILY_MAX - Number(g.rows[0]?.pvp ?? 0)));
       const haulCr = sale.lines.filter((l) => l.def !== "junk_dogtag").reduce((a, l) => a + l.cr, 0);
-      // GS P-2: the season's loot value counts only the junk the extractor found here (foundQty from the game
-      // server, sim/found.ts) — junk taken from a human body or another raider's drop adds nothing. A report
-      // without foundQty (an older server) counts every unit, as before.
-      const foundHaulCr = foundJunkCr(sale.lines, junk);
       const r = xpForExit({
         exit: report.exit,
         onMapMs,
@@ -504,7 +505,10 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           enteredAt: new Date(entry.created_at),
           exit: report.exit,
           onMapMs,
-          lootCr: foundHaulCr + Math.floor(foundGearRv),
+          // GS P-2/P-3 V: the junk this entry found (foundQty from the game server, sim/found.ts — junk taken from a
+          // human body or another raider's drop adds nothing) at its base price, not the autosell CR above, plus the
+          // RV of its own finds.
+          lootCr: foundJunkValue(junk, user!.id, entryId) + Math.floor(foundGearRv),
           bossKills,
           rankedKills: pvp.rankedKills,
           freeKit: Boolean(entry.free_kit), // WP-11: P-3 low_stake (×0.5 on the free kit)

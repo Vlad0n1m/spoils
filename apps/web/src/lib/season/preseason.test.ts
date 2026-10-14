@@ -49,6 +49,7 @@ import {
   WORLD,
   XP,
   compareGuilds,
+  itemDef,
   seasonDay,
   tieLabel,
   seasonWeek,
@@ -66,6 +67,7 @@ import { applyExit } from "../inventory/raids";
 import { enterRaid, openShard } from "../inventory/world";
 import { lockLoadout } from "../inventory/loadout";
 import { fromRaidDur, itemRvValue } from "../economy/value";
+import { PARAM, setParam } from "../economy/params";
 import type { payLegs } from "../idos/store-pay";
 import { payIntentWithIdos, retryGrants } from "../spoils-pay/ledger";
 import { PRESEASON_ID, currentSeason, preseasonOn } from "./config";
@@ -399,6 +401,38 @@ describe("P-2: loot points only for raid-found uniques (gap 4)", () => {
     const g2 = er.r.snapshot!.entries.find((x) => x.uid === rifle)!;
     await applyExit(db, exitOf(er.e, 9, { extracted: [{ uid: rifle, def: "rifle", qty: 1, rarity: 2, dur: g2.dur }] }));
     assert.equal((await ofSource(a, "extract")).at(-1)!.points, EXTRACT);
+  });
+
+  test("P-3 V: found junk counts at its base price (ITEM_DEFS.value) — autosell_mult and the free kit's ×0.5 sale do not touch it; the free kit is low_stake ×0.5 once", async () => {
+    const a = await makeUser(db);
+    await guild("JNK", [a]);
+    // A low autosell multiplier: the CR the player gets halves, the season's V does not.
+    await setParam(db, PARAM.AUTOSELL_MULT, 0.5);
+    const gpu = itemDef("junk_gpu")!.value!;
+    const wires = itemDef("junk_wires")!.value!;
+    const extracted: SettledItem[] = [
+      { uid: "", def: "junk_gpu", qty: 1, rarity: 0, dur: 0, foundQty: 1 },
+      { uid: "", def: "junk_wires", qty: 5, rarity: 0, dur: 0, foundQty: 4 },
+      { uid: "", def: "junk_bolts", qty: 3, rarity: 0, dur: 0, foundQty: 0 },
+    ];
+    const v = gpu + 4 * wires;
+    const raw = Math.min(R.EXTRACT.MAX, EXTRACT + R.DEPTH[1] + Math.min(R.EXTRACT.LOOT_MAX, Math.floor(v / R.LOOT_PER_POINT)));
+    const autosellRaw = EXTRACT + R.DEPTH[1] + Math.floor(Math.floor(v * 0.5) / R.LOOT_PER_POINT);
+    assert.ok(raw > autosellRaw, "the test haul tells the base price from the autosell CR");
+    await raid(a, 9, { extracted });
+    const ex = async () =>
+      (await db.execute<{ raw_points: number; points: number; zero_reason: string | null }>(sql`
+        select raw_points, points, zero_reason from season_points where user_id = ${a}::uuid and source = 'extract' and season_id <> ${LEGIT} order by id`)).rows.map(
+        (r) => [Number(r.raw_points), Number(r.points), r.zero_reason],
+      );
+    assert.deepEqual(await ex(), [[raw, raw, null]]);
+    const cr = await db.execute<{ paid: number }>(sql`select coalesce(sum(delta), 0)::int as paid from credit_ledger where user_id = ${a}::uuid and reason = 'autosell'`);
+    assert.equal(Number(cr.rows[0]!.paid), Math.floor(gpu * 0.5) + Math.floor(5 * wires * 0.5) + Math.floor(3 * itemDef("junk_bolts")!.value! * 0.5), "the player is paid the autosell CR of every line");
+    // The free kit: the sale is ×FREE_KIT.AUTOSELL_MULT again, the season row is ×LOW_STAKE_MULT once on the same V.
+    const { e } = await enter(await shard(), a);
+    await db.execute(sql`update raid_entries set free_kit = true where entry_id = ${e.entryId}::uuid`);
+    await applyExit(db, exitOf(e, 9, { extracted }));
+    assert.deepEqual((await ex())[1], [raw, Math.floor(raw * R.LOW_STAKE_MULT), "low_stake"]);
   });
 });
 

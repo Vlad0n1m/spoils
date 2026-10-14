@@ -78,7 +78,10 @@ export interface SteppeExit {
   enteredAt: Date;
   exit: ExitType;
   onMapMs: number;
-  /** Raid-found loot value (GS P-2): found junk CR + raid-minted uniques' RV. */
+  /**
+   * Raid-found loot value V (GS P-2/P-3): found junk at its base price ITEM_DEFS.value (raids.ts foundJunkValue — no
+   * autosell_mult, no free-kit ×0.5) + raid-minted uniques' RV × durability. The free kit is `freeKit` below (once).
+   */
   lootCr: number;
   bossKills: number;
   /** Ranked kills of this exit (recordPvpKills); the award also reads the exit's unranked ones from pvp_kills. */

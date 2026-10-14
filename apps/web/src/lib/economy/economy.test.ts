@@ -90,26 +90,23 @@ test("HMAC: accepts the game server's signature, rejects tampering and stale tim
 });
 
 
-test("GS P-2 junk: settled lines carry foundQty ≤ qty; the season loot value counts only the found units (older servers: all)", async () => {
+test("GS P-2/P-3 junk: settled lines carry foundQty ≤ qty; the season loot value counts only the found units (older servers: all) at the base price", async () => {
   const { settledItemSchema } = await import("../inventory/report-schemas");
-  const { foundJunkCr } = await import("../inventory/raids");
+  const { foundJunkValue } = await import("../inventory/raids");
+  const { itemDef } = await import("@extract/shared");
   const line = { uid: "", def: "junk_bolts", qty: 4, rarity: 0, dur: 0 };
   assert.ok(settledItemSchema.safeParse({ ...line, foundQty: 4 }).success);
   assert.ok(settledItemSchema.safeParse(line).success, "absent: an older server");
   assert.ok(!settledItemSchema.safeParse({ ...line, foundQty: 5 }).success, "never above qty");
   assert.ok(!settledItemSchema.safeParse({ ...line, foundQty: -1 }).success);
-  const lines = [
-    { def: "junk_bolts", qty: 4, cr: 100 },
-    { def: "junk_dogtag", qty: 1, cr: 50 },
-    { def: "junk_gpu", qty: 2, cr: 300 },
-    { def: "junk_wires", qty: 3, cr: 30 },
-  ];
   const junk = [
     { ...line, foundQty: 1 },
-    { uid: "", def: "junk_dogtag", qty: 1, rarity: 0, dur: 0 },
+    { uid: "", def: "junk_dogtag", qty: 1, rarity: 0, dur: 0, lvl: 9 },
     { uid: "", def: "junk_gpu", qty: 2, rarity: 0, dur: 0, foundQty: 0 },
     { uid: "", def: "junk_wires", qty: 3, rarity: 0, dur: 0 },
   ];
-  // 1 of 4 bolts (25), no tag, none of the gpus, the wires without a mark in full (30).
-  assert.equal(foundJunkCr(lines, junk), 25 + 0 + 30);
+  const v = (def: string) => itemDef(def)!.value ?? 0;
+  // 1 of 4 bolts, no tag, none of the gpus, the wires without a mark in full — ITEM_DEFS.value, no sale multiplier.
+  assert.equal(foundJunkValue(junk, "u1", "e1"), v("junk_bolts") + 3 * v("junk_wires"));
+  assert.ok(v("junk_bolts") > 0 && v("junk_wires") > 0);
 });

@@ -84,7 +84,10 @@ export function SeasonMarks({ flagId, guildId = null, userIds = [], flagIds = []
   );
 }
 
-/** The global pause of new season points (public: a changelog line with the reason). */
+/**
+ * The global pause of new season points and the release of what it held (public: changelog lines with the reason).
+ * The release goes after the resume; rows Vlad held with a flag meanwhile stay held.
+ */
 export function SeasonPause() {
   const { busy, msg, post } = usePost();
   const [reason, setReason] = useState("");
@@ -96,6 +99,9 @@ export function SeasonPause() {
       </button>
       <button type="button" disabled={busy || !reason} className={btn} onClick={() => post({ action: "resume", reason })}>
         Снять паузу
+      </button>
+      <button type="button" disabled={busy || !reason} className={btn} onClick={() => post({ action: "release_paused", reason })}>
+        Вернуть удержанное паузой
       </button>
       {msg ? <span className="text-xs text-white/60">{msg}</span> : null}
     </div>

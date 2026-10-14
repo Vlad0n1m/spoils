@@ -25,7 +25,7 @@ import { SEASON_RULES, accountWeekCredit, seasonDay, type ZeroReason } from "@ex
 import type { Tx } from "../inventory/db";
 import { seasonSanctionKinds } from "../integrity/sanctions";
 import { sendAlert } from "../integrity/alert";
-import { PARAM_SEASON_POINTS_PAUSED, pointsPaused } from "./marks";
+import { PARAM_SEASON_POINTS_PAUSED, PAUSE_HOLD_NOTE, pointsPaused } from "./marks";
 import { seasonAt, seasonOpen, weekDateOf, type SeasonInfo } from "./config";
 import { p1Verdict, pvpRow, bossRow, extractRow, verifiedRow, type KillContext, type P1Verdict, type PointRowDraft } from "./points";
 import { steppeSummary, type SessionKill, type SessionSummary, type SteppeExit } from "./session-summary";
@@ -194,7 +194,7 @@ async function writeRow(tx: Tx, c: WriteCtx, d: PointRowDraft): Promise<{ writte
     where season_id = ${c.season.pointsId} and user_id = ${c.userId}::uuid and week = ${week}::date`);
   if (c.paused) {
     await tx.execute(sql`
-      insert into season_point_marks (point_id, kind, rule, note, at) values (${Number(id)}, 'hold', '§8.7', 'season_points_paused', ${c.now})`);
+      insert into season_point_marks (point_id, kind, rule, note, at) values (${Number(id)}, 'hold', '§8.7', ${PAUSE_HOLD_NOTE}, ${c.now})`);
   }
   if (reason === "row_cap") {
     void sendAlert(`season: row over its ceiling (P-10) — ${d.source} ${d.ref} raw ${d.raw}, user ${c.userId}`);

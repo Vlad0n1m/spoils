@@ -47,7 +47,7 @@ import { prizeRights } from "./claims";
 import { listSeasons, pickSeason, resetSeasonCache, seasonAt, weekBounds, weekDateOf, type SeasonInfo } from "./config";
 import { digestLine, digestOf, weekRows } from "./digest";
 import { holdersAt } from "./holders";
-import { holdPoints, pointsPaused, releasePoints, setPointsPaused, voidPoints } from "./marks";
+import { holdPoints, pointsPaused, releasePaused, releasePoints, setPointsPaused, voidPoints } from "./marks";
 import { lockRosterIfDue } from "./roster-lock";
 import { startSeason } from "./start";
 import type { SessionSummary } from "./session-summary";
@@ -688,6 +688,46 @@ describe("hold, release, void (GS §8.6–§8.7)", () => {
     assert.equal((await check(seasonCompensationsCheck)).count, 0);
     const audit = await db.execute<{ action: string }>(sql`select action from admin_audit order by id`);
     assert.deepEqual(audit.rows.map((x) => x.action), ["season_hold", "season_release", "season_void", "season_void"]);
+  });
+
+  test("the pause's holds are lifted publicly for the whole season after the resume; a flagged hold on top stays", async () => {
+    const season = await s1();
+    const [a, b2] = [await user(), await user()];
+    const g = await guild("PAU", [a]);
+    const h = await guild("PAV", [b2]);
+    await setPointsPaused(db, SYSTEM_ACTOR, true, { seasonId: season.pointsId, reason: "boss share bug" });
+    const run = (u: string, gid: string) =>
+      db.transaction((tx) => awardSummary(tx, summary({ userId: u, entryId: randomUUID(), matchId: randomUUID(), entryGuildId: gid, lootValue: 500 }), season));
+    await run(a, g);
+    await run(a, g);
+    await run(b2, h);
+    const score = async (gid: string) => (await rankBoard(db, season, { at: NOW + MIN })).ranked.find((r) => r.calc.guildId === gid)?.calc.score ?? 0;
+    assert.deepEqual([await score(g), await score(h)], [0, 0], "held by the pause: nowhere");
+    // One of H's rows is held with a flag of H on top of the pause (Vlad looks at it before the release).
+    const fh = Number((await db.execute<{ id: number }>(sql`
+      insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, user_ids, guild_id, evidence)
+      values ('A-2', 'pvp_matrix', 'guild', ${randomUUID()}, 'killer', 's:ts1', '{}'::uuid[], ${h}::uuid, '{}'::jsonb) returning id`)).rows[0]!.id);
+    assert.equal((await holdPoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, guildId: h }, flagId: fh, rule: "A-2" }, new Date(NOW + 2 * MIN))).ok, true);
+    // Refused while the pause is on: new rows would keep being held.
+    assert.deepEqual(await releasePaused(db, SYSTEM_ACTOR, { seasonId: season.pointsId, reason: "fixed" }, new Date(NOW + 3 * MIN)), { ok: false, error: "still_paused" });
+    await setPointsPaused(db, SYSTEM_ACTOR, false, { seasonId: season.pointsId, reason: "fixed in 0.3.1" }, new Date(NOW + 4 * MIN));
+    assert.equal(await score(g), 0, "the resume alone holds new rows no more, the old ones stay held");
+    const per = SEASON_RULES.EXTRACT.BASE + 5;
+    assert.deepEqual(await releasePaused(db, SYSTEM_ACTOR, { seasonId: season.pointsId, reason: "fixed in 0.3.1" }, new Date(NOW + 5 * MIN)), { ok: true, rows: 2, points: 2 * per });
+    assert.equal(await score(g), 2 * per, "G's rows count again");
+    assert.equal(await score(h), 0, "H's row held with a flag stays held");
+    assert.deepEqual(await releasePaused(db, SYSTEM_ACTOR, { seasonId: season.pointsId, reason: "again" }, new Date(NOW + 6 * MIN)), { ok: false, error: "nothing_held" });
+    assert.deepEqual(await releasePoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, guildId: h }, flagId: fh, rule: "A-2" }, new Date(NOW + 7 * MIN)), { ok: true, rows: 1, points: per });
+    assert.equal(await score(h), per);
+    const log = await db.execute<{ param: string; old_value: unknown; reason: string }>(sql`select param, old_value, reason from season_rules_changelog order by id`);
+    assert.deepEqual(log.rows.map((x) => [x.param, x.reason]), [
+      ["season_points_paused", "boss share bug"],
+      ["season_points_paused", "fixed in 0.3.1"],
+      ["season_points_paused_release", "fixed in 0.3.1"],
+    ], "pause, resume and the release are public changelog lines");
+    assert.deepEqual(log.rows[2]!.old_value, { held: 2, points: 2 * per });
+    const audit = await db.execute<{ action: string }>(sql`select action from admin_audit order by id`);
+    assert.deepEqual(audit.rows.map((x) => x.action), ["season_pause", "season_hold", "season_pause", "season_release_paused", "season_release"]);
   });
 });
 
