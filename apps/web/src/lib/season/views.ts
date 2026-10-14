@@ -16,8 +16,8 @@ import {
 } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { seasonNow, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo } from "./config";
-import { boardDto, type BoardScope } from "./board";
-import { prizeEligibleCounts, prizeRights } from "./claims";
+import { boardDto, nftPlaceGuilds, prizePlaces, rankBoard, type BoardScope } from "./board";
+import { guildPrizeShares, prizeEligibleCounts } from "./claims";
 import { heldSql } from "./marks";
 import type { BoardDto, BoardMeDto, DigestDto, MyPointRowDto, RulesDto } from "./types";
 
@@ -38,7 +38,10 @@ export async function publicBoard(db: Db, opts: { scope: BoardScope; week: "curr
     at: opts.now,
     scope: opts.scope,
     week: opts.week,
-    eligible: async (ids, b) => (season.preseason ? new Map() : prizeEligibleCounts(db, season, ids.slice(0, SEASON_RULES.TOP_PLACES), opts.now, { holders: b.holders })),
+    eligible: async (ids, b, places) =>
+      season.preseason
+        ? new Map()
+        : prizeEligibleCounts(db, season, ids.filter((g) => (places.get(g) ?? Infinity) <= SEASON_RULES.TOP_PLACES), opts.now, { holders: b.holders, blocking: nftPlaceGuilds(places) }),
   });
   memo.set(key, { at: opts.now, dto });
   return dto;
@@ -78,14 +81,18 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
   const mg = m.rows[0];
   if (mg) {
     const gid = mg.guild_id.toLowerCase();
-    const dto = await boardDto(db, season, { at: now, scope: "season", week: "current" });
+    // The guild's own row wherever it stands (GS §6.1: the top and the player's row at the bottom); null when the
+    // guild has nothing counted this season (no place).
+    const b = await rankBoard(db, season, { at: now, scope: "season" });
+    const dto = await boardDto(db, season, { at: now, scope: "season", week: "current", limit: 0, include: [gid], honor: false, board: b });
     const row = dto.rows.find((x) => x.guildId === gid) ?? null;
-    const rights: Awaited<ReturnType<typeof prizeRights>> = season.preseason ? new Map() : await prizeRights(db, season, [gid], now);
-    const mine = rights.get(me) ?? null;
-    let sum = 0;
-    for (const x of rights.values()) if (x.spoils) sum += x.p;
+    // GS §7.3 through the rules book's prizeSplit (cap, leavers after the lock); Z-7 against the NFT places' holders.
+    const blocking = nftPlaceGuilds(await prizePlaces(db, b.season, b.ranked));
+    const split = season.preseason ? null : await guildPrizeShares(db, season, gid, now, { holders: b.holders, blocking });
+    const right = split?.rights.get(me) ?? null;
+    const mine = right && right.guildId === gid ? right : null;
     const p = mine?.p ?? 0;
-    const share = mine?.spoils && sum > 0 ? p / sum : 0;
+    const share = split?.share.get(me) ?? 0;
     guild = {
       guildId: gid,
       tag: mg.tag,

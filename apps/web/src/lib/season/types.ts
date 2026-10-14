@@ -148,7 +148,16 @@ export interface BoardRowDto {
   s: number;
   /** Counted points by source (open map). */
   bySource: Record<string, number>;
-  /** Not counted: zero_reason codes, `rule:<N>` compensations, `held`, `left` (M-4), `knee`, `best_weeks` (open map). */
+  /**
+   * GS §2.8, P-12: the counted PvP (bySource.pvp) of weeks not closed yet — the week close may still cut it; the
+   * board marks it `provisional`. 0 when every week of the scope is closed.
+   */
+  pvpProvisional: number;
+  /**
+   * Not counted: zero_reason codes, `rule:<N>` compensations, `held`, `left` (members who left before the roster
+   * lock, M-4 — leftMembersPointsLabel), `joined_after_lock` (members outside the T−21 roster, GS §5.5), `knee`,
+   * `best_weeks` (open map).
+   */
   notCounted: Record<string, number>;
   /** Places gained since yesterday's snapshot (season_board_daily), null without one. */
   trend: number | null;
@@ -165,6 +174,8 @@ export interface BoardDto {
   scope: "season" | "week";
   weekNo: number;
   weekStart: number;
+  /** The scope's week is closed (P-11 linked caps and P-12 PvP cuts written, season_week_digests); false: provisional. */
+  weekClosed: boolean;
   state: BoardStateDto;
   /** From T−21 on: `Roster locked for prizes`. */
   rosterLocked: boolean;
