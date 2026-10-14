@@ -137,6 +137,8 @@ export async function publicBoard(db: Db, opts: { scope: BoardScope; week: "curr
     at: opts.now,
     scope: opts.scope,
     week: opts.week,
+    // A week tab's prize column is the season's (boardDto): the memoized season board, read once for every view.
+    ...(opts.scope === "week" ? { seasonBoard: (await seasonCore(db, season, opts.now)).b } : {}),
     pool: await boardPool(db, season),
     eligible: async (ids, b, places) =>
       season.preseason
@@ -165,7 +167,8 @@ function guildWeekRows(db: Db, season: SeasonInfo, gid: string, now: number): Pr
       // Week 1 has no last week: no pinned row under `Last week` (boardDto shows that tab empty).
       if (no < 1) return null;
       const board = await weekBoard(db, season, weekDateOf(season, weekBounds(season, no).start), now);
-      const dto = await boardDto(db, season, { at: now, scope: "week", week, limit: 0, include: [gid], honor: false, board });
+      const { b } = await seasonCore(db, season, now);
+      const dto = await boardDto(db, season, { at: now, scope: "week", week, limit: 0, include: [gid], honor: false, board, seasonBoard: b });
       return (await withLooks(db, dto.rows)).find((x) => x.guildId === gid) ?? null;
     };
     return { current: await rowOf("current"), prev: await rowOf("prev") };
@@ -308,7 +311,8 @@ const DAILY_DAYS_LISTED = 366;
 
 /**
  * GET /api/season/board/daily (GS §6.6 «Daily standings»): the snapshot of `day` (YYYY-MM-DD; default — the latest)
- * with the guilds' tags and names, and the days that have one.
+ * with the guilds' tags and names, and the days that have one. The snapshot holds every ranked guild; the answer lists
+ * its first SEASON_RULES.BOARD.TOP, as the board does (GS §6.1 top 100) — /season renders the list on phones.
  */
 export async function dailyStandings(db: Db, now: number, day: string | null, seasonIn?: SeasonInfo): Promise<DailyStandingsDto> {
   const season = seasonIn ?? (await seasonNow(db, now));
@@ -322,7 +326,7 @@ export async function dailyStandings(db: Db, now: number, day: string | null, se
     const r = await db.execute<{ pos: number; guild_id: string; tag: string | null; name: string | null; score: number; week_counted: number; week_pos: number | null }>(sql`
       select b.pos, b.guild_id::text as guild_id, g.tag, g.name, b.score, b.week_counted, b.week_pos
       from season_board_daily b left join guilds g on g.id = b.guild_id
-      where b.season_id = ${season.pointsId} and b.day = ${pick}::date order by b.pos`);
+      where b.season_id = ${season.pointsId} and b.day = ${pick}::date order by b.pos limit ${SEASON_RULES.BOARD.TOP}`);
     const looks = await tagLooks(db, r.rows.filter((x) => x.tag !== null).map((x) => x.guild_id));
     for (const x of r.rows) {
       rows.push({

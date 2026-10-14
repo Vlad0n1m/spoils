@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { DailyStandingsDto } from "@/lib/season/types";
 import { GuildTag } from "@/components/menu/guild-look";
@@ -18,16 +18,20 @@ export function DailyStandings() {
   const [day, setDay] = useState<string | null>(null);
   const [data, setData] = useState<DailyStandingsDto | null>(null);
   const [error, setError] = useState(false);
+  const seq = useRef(0);
 
+  // Only the latest pick lands: a slow answer for a day picked before never overwrites the day picked after it.
   const load = useCallback(async (d: string | null) => {
+    const my = ++seq.current;
     try {
       const res = await fetch(`/api/season/board/daily${d ? `?day=${encodeURIComponent(d)}` : ""}`, { credentials: "omit" });
       const body = (await res.json().catch(() => null)) as DailyStandingsDto | null;
+      if (my !== seq.current) return;
       if (!res.ok || !body || !Array.isArray(body.rows)) throw new Error("bad");
       setData(body);
       setError(false);
     } catch {
-      setError(true);
+      if (my === seq.current) setError(true);
     }
   }, []);
   useEffect(() => void load(day), [load, day]);

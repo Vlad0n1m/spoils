@@ -259,7 +259,10 @@ function Row({
   onToggle: () => void;
   panel: boolean;
 }) {
-  const medal = r.prizeRank !== null && r.prizeRank <= SEASON_RULES.PRIZE.POOL_BPS.length ? (["#ffc93c", "#cbd5e1", "#d97706"] as const)[r.prizeRank - 1] : undefined;
+  // The medal colours the place circle on the season tab only: `prizeRank` is the season's prize place (boardDto), so
+  // on a week tab a guild's week place would wear another place's medal; its `Prize` chip still says the season place.
+  const medal =
+    tab === "season" && r.prizeRank !== null && r.prizeRank <= SEASON_RULES.PRIZE.POOL_BPS.length ? (["#ffc93c", "#cbd5e1", "#d97706"] as const)[r.prizeRank - 1] : undefined;
   const trend = trendLabel(r.trend);
   const weekW = tab === "season" ? r.w : r.counted;
   const weekS = tab === "season" ? r.s : r.raw;

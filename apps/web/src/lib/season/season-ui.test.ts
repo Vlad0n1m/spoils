@@ -857,3 +857,51 @@ describe("Home on the board, no last week in week 1, server names (GS §6.1, §6
     assert.doesNotMatch(code("../../components/season/daily-standings.tsx"), /past midnight|00:10/, "the cron's time is in deploy/cron/schedule.json");
   });
 });
+
+describe("review fixes: the season's prize column on the week tabs, the daily list's size", () => {
+  test("`This week` prints each guild's season prize place, not its place in the week (GS §6.1, §7.2)", async () => {
+    const season = await s1();
+    const [a, b] = [await user("Rook"), await user("Kite")];
+    const [ga, gb] = [await guild("IW", [a]), await guild("DUST", [b])];
+    // IW leads the season (an old big week), DUST leads this week.
+    await pt(season, a, ga, "extract", 100, S1_START + WEEK + DAY);
+    await pt(season, a, ga, "extract", 30, NOW - HOUR);
+    await pt(season, b, gb, "extract", 60, NOW - HOUR);
+
+    const seasonTab = await publicBoard(db, { scope: "season", week: "current", now: NOW, season });
+    assert.deepEqual(seasonTab.rows.map((r) => [r.guildId, r.pos, r.prizeRank]), [
+      [ga.toLowerCase(), 1, 1],
+      [gb.toLowerCase(), 2, 2],
+    ]);
+    const week = await publicBoard(db, { scope: "week", week: "current", now: NOW, season });
+    assert.deepEqual(
+      week.rows.map((r) => [r.guildId, r.pos, r.prizeRank]),
+      [
+        [gb.toLowerCase(), 1, 2],
+        [ga.toLowerCase(), 2, 1],
+      ],
+      "the week's leader is still 2nd for the prize; the season's leader keeps 1st",
+    );
+    assert.ok(week.rows.every((r) => r.prizeEligible !== null), "eligible counts by the season's places");
+
+    const me = await boardMe(db, b, NOW, season, { weeks: true });
+    assert.equal(me.guild?.weekRows?.current?.pos, 1);
+    assert.equal(me.guild?.weekRows?.current?.prizeRank, 2, "the pinned own row of a week tab too");
+    assert.match(code("../../components/season/guild-board.tsx"), /tab === "season" && r\.prizeRank !== null/, "medals colour the season tab only");
+  });
+
+  test("Daily standings list the snapshot's first BOARD.TOP guilds (phones render the list)", async () => {
+    const season = await s1();
+    const day = new Date(NOW - DAY).toISOString().slice(0, 10);
+    const n = SEASON_RULES.BOARD.TOP + 5;
+    for (let k = 1; k <= n; k++) {
+      await db.execute(sql`
+        insert into season_board_daily (season_id, day, guild_id, pos, score, week_counted, week, week_pos)
+        values (${season.pointsId}, ${day}::date, ${randomUUID()}::uuid, ${k}, ${1_000 - k}, 0, null, null)`);
+    }
+    const dto = await dailyStandings(db, NOW, day, season);
+    assert.equal(dto.rows.length, SEASON_RULES.BOARD.TOP);
+    assert.deepEqual([dto.rows[0]!.pos, dto.rows.at(-1)!.pos], [1, SEASON_RULES.BOARD.TOP]);
+    assert.match(code("../../components/season/daily-standings.tsx"), /if \(my !== seq\.current\) return;/, "a slow answer for an older pick never lands");
+  });
+});

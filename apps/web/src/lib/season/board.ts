@@ -429,6 +429,12 @@ export async function boardDto(
     include?: readonly string[];
     honor?: boolean;
     board?: Awaited<ReturnType<typeof rankBoard>>;
+    /**
+     * The season board (scope `season`) at `at`, for a week scope's prize column: prizes are decided by the season
+     * board only (GS §6.1, §7.2), so `This week` / `Last week` print each guild's season place, never its place in
+     * the week. Read here when not given; ignored on the season scope (`board` is the season board there).
+     */
+    seasonBoard?: Awaited<ReturnType<typeof rankBoard>>;
     eligible?: (guildIds: string[], b: Awaited<ReturnType<typeof rankBoard>>, places: Map<string, number>) => Promise<Map<string, number>>;
     /** The header's live prize pool (views.ts reads it; the board itself never touches the chain). */
     pool?: BoardPoolDto | null;
@@ -455,7 +461,11 @@ export async function boardDto(
   const include = new Set((opts.include ?? []).map((g) => g.toLowerCase()));
   const shown = [...b.ranked.slice(0, limit), ...b.ranked.slice(limit).filter((r) => include.has(r.calc.guildId))];
   const removedRule = await removedRules(q, season);
-  const places = await prizePlaces(q, season, b.ranked, removedRule);
+  // The prize column is the season's (GS §7.2): on a week tab the places come from the season board, not the week's
+  // order — the week's leader is not `1st` unless it leads the season (and Z-7 blocks by the season's NFT places).
+  const seasonRanked =
+    opts.scope === "season" ? b.ranked : (opts.seasonBoard ?? (await rankBoard(q, season, { at: opts.at, scope: "season", holders: b.holders }))).ranked;
+  const places = await prizePlaces(q, season, seasonRanked, removedRule);
   // GS §2.8: PvP stays provisional until its week is closed (P-12 cuts at the close; the digest row is the mark).
   const closedRows = await q.execute<{ week: string }>(sql`
     select to_char(week, 'YYYY-MM-DD') as week from season_week_digests where season_id = ${season.pointsId}`);
