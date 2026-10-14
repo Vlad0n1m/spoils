@@ -92,7 +92,7 @@ export function lookOf(worn: ReadonlyMap<string, string>): GuildLookDto {
     flag: flag?.pattern ? { hex: flag.hex, hex2: flag.hex2 ?? flag.hex, pattern: flag.pattern } : null,
     banner: banner?.pattern ? { hex: banner.hex, hex2: banner.hex2 ?? banner.hex, pattern: banner.pattern } : null,
     extractAnim: ext?.name ?? null,
-    baseLook: base?.name ?? null,
+    baseLook: base ? { name: base.name, icon: base.art === false ? null : (base.icon ?? null) } : null,
   };
 }
 

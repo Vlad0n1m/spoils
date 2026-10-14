@@ -159,6 +159,10 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
         <h3 id="b-level" className={H3}>
           {base.levelLabel}
         </h3>
+        {base.cosmetics.look.baseLook?.icon && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={base.cosmetics.look.baseLook.icon} alt={base.cosmetics.look.baseLook.name} className="mx-auto h-28 w-28 object-contain" draggable={false} />
+        )}
         <p className={clsx("font-body text-sm font-bold", base.power.asleep ? "text-rose-300" : "text-zooa-lime")}>{base.power.label}</p>
         {base.power.hint && <p className={NOTE}>{base.power.hint}</p>}
         <ul className="grid grid-cols-2 gap-1.5 sm:grid-cols-3" aria-label="Base store">

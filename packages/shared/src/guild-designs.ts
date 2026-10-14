@@ -37,6 +37,8 @@ export interface GuildDesign {
   usdCents: number | null;
   /** false = needs art that is not drawn yet: shown as "Coming soon", never sold. */
   art?: false;
+  /** A base look's picture under apps/web/public (the Base tab draws it once `art` is no longer false). */
+  icon?: string;
 }
 
 /** The catalog, by slot in level order. Prices: Vlad's (none set yet). */
@@ -66,8 +68,8 @@ export const GUILD_DESIGNS: readonly GuildDesign[] = [
   { id: "gd_banner_dusk", slot: "banner", name: "Dusk", hex: "#ff4fd8", hex2: "#2b0f45", pattern: "glow", usdCents: null },
   { id: "gd_banner_steel", slot: "banner", name: "Steel Split", hex: "#cbd5e1", hex2: "#1d2333", pattern: "split", usdCents: null },
   // Base look (L8): art not drawn yet (art/prompts-pending.md).
-  { id: "gd_base_fortress", slot: "base_look", name: "Iron Fortress", hex: "#9ca3af", usdCents: null, art: false },
-  { id: "gd_base_oasis", slot: "base_look", name: "Desert Oasis", hex: "#e8d5a3", usdCents: null, art: false },
+  { id: "gd_base_fortress", slot: "base_look", name: "Iron Fortress", hex: "#9ca3af", usdCents: null, art: false, icon: "/sprites/guild/base_fortress.png" },
+  { id: "gd_base_oasis", slot: "base_look", name: "Desert Oasis", hex: "#e8d5a3", usdCents: null, art: false, icon: "/sprites/guild/base_oasis.png" },
 ];
 
 /**
