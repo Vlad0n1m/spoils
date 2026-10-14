@@ -9,10 +9,11 @@
  *                        and pool are Season 1's (SPOILS_SEASON_ID, `s1` unless set — lib/spoils-pay/config.ts):
  *                        a pass bought in the preseason stays valid for Season 1.
  *
- * `seasonNow(db)` reads the table (cached SEASON_CACHE_MS per process). `currentSeason()` is the synchronous
- * view for library defaults (integrity, guild helpers): the last season `seasonNow` loaded in this process,
- * or — before the first load, or on a database without any `seasons` row (a bare test database pushed from
- * schema.ts) — the env fallback below. Routes and crons use `await seasonNow(db)`.
+ * `seasonNow(db)` reads the table (cached SEASON_CACHE_MS per process): every route, cron and library default uses
+ * it (`await seasonNow(db)`). `currentSeason()` is only the last resort when that read itself failed (the season
+ * page's error path): the last season `seasonNow` loaded in this process, else the env fallback below — on a cold
+ * process that is env, which has no S1 dates (no T−21 merge lock, no season end), so nothing else may read it
+ * (season-v1.test.ts scans the sources for it).
  *
  * Env fallback (a database without `seasons` rows only; production has `s0` from migration 037):
  *   SPOILS_SEASON_ID    pass and pool id (default "s1"); SPOILS_SEASON_END an ISO end; SPOILS_SEASON_NAME;
@@ -180,8 +181,8 @@ export async function seasonNow(q: Q, now: number = Date.now()): Promise<SeasonI
 }
 
 /**
- * Synchronous view of the current season for library defaults: the last season seasonNow loaded in this
- * process, else the env fallback (module doc).
+ * @deprecated Use `await seasonNow(db)`. The last season seasonNow loaded in this process, else the env fallback —
+ * only for an error path where the database read failed (module doc).
  */
 export function currentSeason(env: EnvSource = process.env): SeasonInfo {
   return last ?? envSeason(env);

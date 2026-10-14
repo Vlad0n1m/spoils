@@ -11,7 +11,7 @@ import { linkMergedPair } from "../integrity/graph";
 import { inheritPayoutDest } from "../integrity/payout-dest";
 import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
-import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonNow, type SeasonInfo } from "../season/config";
 import { seasonLeaderboard } from "../season/points";
 
 /**
@@ -125,7 +125,7 @@ function pick(a: UserRow, b: UserRow): { p: UserRow; s: UserRow } {
 }
 
 /** The first rule that forbids merging these two accounts, or null. */
-async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: SeasonInfo = currentSeason()): Promise<MergeRefusal | null> {
+async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: SeasonInfo): Promise<MergeRefusal | null> {
   if (a.merged_into || b.merged_into) return "already_merged";
   if (a.wallet_pubkey && b.wallet_pubkey && a.wallet_pubkey !== b.wallet_pubkey) return "wallet_conflict";
   if (a.idos_user_id && b.idos_user_id && a.idos_user_id !== b.idos_user_id) return "idos_conflict";
@@ -189,7 +189,9 @@ export type MergePreview =
   | { ok: false; error: MergeRefusal | "not_found" | "same_account" };
 
 /** What a merge of the caller's account with the code owner's would do (nothing is written). */
-export async function previewMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date(), season: SeasonInfo = currentSeason()): Promise<MergePreview> {
+export async function previewMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date(), seasonIn?: SeasonInfo): Promise<MergePreview> {
+  // The season of the T−21 lock: the `seasons` table (never the process's env fallback, lib/season/config.ts).
+  const season = seasonIn ?? (await seasonNow(db, now.getTime()));
   if (callerUserId === codeOwnerId) return { ok: false, error: "same_account" };
   const rows = await loadUsers(db, [callerUserId, codeOwnerId], false);
   const a = rows.get(callerUserId);
@@ -218,7 +220,8 @@ export interface MergeResult {
  * Merges the two accounts inside `tx` (the caller runs it in one transaction together with the link
  * code's consumption). Throws MergeRefused when a rule forbids it; nothing is written then.
  */
-export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: string, now = new Date(), season: SeasonInfo = currentSeason()): Promise<MergeResult> {
+export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: string, now = new Date(), seasonIn?: SeasonInfo): Promise<MergeResult> {
+  const season = seasonIn ?? (await seasonNow(tx, now.getTime()));
   if (callerUserId === codeOwnerId) throw new Error("same_account");
   // Both rows locked in id order (two merges of overlapping pairs never deadlock).
   const rows = await loadUsers(tx, [callerUserId, codeOwnerId], true);
@@ -432,7 +435,7 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
 }
 
 /** executeMergeTx in its own transaction. */
-export async function executeMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date(), season: SeasonInfo = currentSeason()): Promise<MergeResult> {
+export async function executeMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date(), season?: SeasonInfo): Promise<MergeResult> {
   return db.transaction((tx) => executeMergeTx(tx, callerUserId, codeOwnerId, now, season));
 }
 

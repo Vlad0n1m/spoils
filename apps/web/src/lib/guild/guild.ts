@@ -14,7 +14,7 @@ import { sql } from "drizzle-orm";
 import { GUILD, PARTY, type GuildJoinMode, type GuildRole } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import type { GrantHandler } from "../spoils-pay/grants";
-import { currentSeason } from "../season/config";
+import { seasonNow } from "../season/config";
 import { verifiedSql } from "../season/verified";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q } from "../social/common";
@@ -245,7 +245,7 @@ async function pendingCreateOf(q: Q, me: string, now: number): Promise<GuildPend
 /** GET /api/guild: the caller's guild (members with presence and party), invites to them, their requests. */
 export async function getGuildState(db: Db, me: string, now: number): Promise<GuildStateDto> {
   const self = me.toLowerCase();
-  const seasonId = currentSeason().id;
+  const seasonId = (await seasonNow(db, now)).id;
   await touchPresence(db, self, now);
   const m = await membershipOf(db, self);
   let guild: GuildDto | null = null;
@@ -384,7 +384,7 @@ export async function guildDot(q: Q, me: string, now: number): Promise<GuildDotD
 export async function searchGuilds(db: Db, query: string, limit = 20): Promise<GuildListItemDto[]> {
   const q = query.trim().slice(0, 24);
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-  const seasonId = currentSeason().id;
+  const seasonId = (await seasonNow(db)).id;
   const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number; verified: number }>(sql`
     select g.tag, g.name, g.description, g.join_mode,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
@@ -407,7 +407,7 @@ export async function searchGuilds(db: Db, query: string, limit = 20): Promise<G
 
 /** The public guild page (/g/<TAG>, GET /api/guild/by-tag/<TAG>): null when no live guild has the tag. */
 export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | null> {
-  const seasonId = currentSeason().id;
+  const seasonId = (await seasonNow(q)).id;
   const r = await q.execute<{ id: string; tag: string; name: string; description: string; join_mode: GuildJoinMode; created_at: Date | string; members: number; leader: string | null }>(sql`
     select g.id, g.tag, g.name, g.description, g.join_mode, g.created_at,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,

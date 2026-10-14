@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { Db, Tx } from "../inventory/db";
 import type { AdminUser } from "../admin/types";
-import { currentSeason, seasonOpen, type SeasonInfo } from "../season/config";
+import { seasonNow, seasonOpen, type SeasonInfo } from "../season/config";
 
 /**
  * Integrity writes and their journal (GS §8.6). The admin panel is read-only for every admin (Vlad 13.10)
@@ -53,9 +53,11 @@ export const READ_AUDIT_WINDOW_MS = 30 * 60_000;
  * (`replay_read` / `dossier_read`). Every path that serves one calls this — for a replay the viewer page
  * itself, its index and its chunks — and the row is written once per admin and target in
  * READ_AUDIT_WINDOW_MS, so a live replay's polling or a chunk-by-chunk load journals one viewing, not
- * hundreds. Outside a season (none set, or ended) nothing is written. Returns whether a row was written.
+ * hundreds. Outside a season (none set, or ended) nothing is written. Returns whether a row was written. The season
+ * defaults to the `seasons` table's (seasonNow), never the process's env fallback.
  */
-export async function auditSeasonRead(q: Db | Tx, admin: AdminUser, target: string, season: SeasonInfo = currentSeason(), now: Date = new Date()): Promise<boolean> {
+export async function auditSeasonRead(q: Db | Tx, admin: AdminUser, target: string, seasonIn?: SeasonInfo, now: Date = new Date()): Promise<boolean> {
+  const season = seasonIn ?? (await seasonNow(q, now.getTime()));
   if (!seasonOpen(season, now.getTime())) return false;
   const action = target.startsWith("replay:") ? "replay_read" : "dossier_read";
   const r = await q.execute(sql`

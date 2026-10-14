@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { TopBar } from "@/components/top-bar";
 import { db } from "@/db/client";
 import { BRAND } from "@/lib/brand";
-import { currentSeason } from "@/lib/season/config";
-import { seasonInfoDto, seasonPublic, SEASON_RULES } from "@/lib/season/season";
+import { currentSeason, seasonNow } from "@/lib/season/config";
+import { seasonInfoDto, seasonPublic, seasonRulesDto } from "@/lib/season/season";
 import type { SeasonPublicDto } from "@/lib/season/types";
 import { SeasonLive } from "./season-live";
 import { EconomyChanges } from "@/components/season/economy-changes";
@@ -12,7 +12,7 @@ import { economyChanges, emptyEconomyChanges, type EconomyChangesDto } from "@/l
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
-  const s = currentSeason();
+  const s = await seasonNow(db).catch(() => currentSeason());
   const title = `${s.name} — ${BRAND.name} guild season`;
   const description = `Guilds race ${s.name} in ${BRAND.name}. The top 3 guilds split a live SPOILS prize pool 50/30/20, and every eligible verified member of those guilds gets a gold, silver or bronze Founders NFT.`;
   return {
@@ -30,7 +30,8 @@ async function load(): Promise<SeasonPublicDto> {
     return await seasonPublic(db, null, now);
   } catch (e) {
     console.error("[season] page failed", e);
-    return { serverTime: now, season: seasonInfoDto(currentSeason(), now), pool: { total: "0", usdPerSpoils: null, wallet: null }, leaderboard: [], mine: null, rules: SEASON_RULES };
+    const s = await seasonNow(db, now).catch(() => currentSeason());
+    return { serverTime: now, season: seasonInfoDto(s, now), pool: { total: "0", usdPerSpoils: null, wallet: null }, leaderboard: [], mine: null, rules: seasonRulesDto(s) };
   }
 }
 
