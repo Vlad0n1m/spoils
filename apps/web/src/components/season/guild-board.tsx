@@ -271,14 +271,14 @@ function Row({
         </span>
       </button>
       {open && (
-        <div className={clsx("font-body flex flex-col gap-2 border-t-2 border-black/50 text-xs text-white/80", panel ? "px-2 py-2" : "px-3 py-3")}>
+        <div className={clsx("font-body flex flex-col gap-2.5 border-t-2 border-black/50 text-xs text-white/80", panel ? "px-2 py-2" : "px-3 py-3")}>
           {tab === "season" && <p className="text-white/70">{seasonScoreColumnLabel()}: {n(r.counted)}</p>}
           {weekS > 0 && <p>{weekCountedLabel(weekW, weekS)}</p>}
           {r.pvpProvisional > 0 && <p className="text-amber-200">PvP {n(r.pvpProvisional)} · provisional until the week closes</p>}
           {sources.length > 0 && (
             <div>
               <p className="font-bold uppercase tracking-wider text-white/55">Counted by source</p>
-              <ul className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5">
+              <ul className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1.5">
                 {sources.map((s) => (
                   <li key={s.key} className="flex justify-between gap-2">
                     <span>{s.label}</span>
@@ -291,7 +291,7 @@ function Row({
           {notCounted.length > 0 && (
             <div>
               <p className="font-bold uppercase tracking-wider text-white/55">Not counted</p>
-              <ul className="mt-1 flex flex-col gap-0.5">
+              <ul className="mt-1.5 flex flex-col gap-1.5">
                 {notCounted.map((x) => (
                   <li key={x.key} className="flex justify-between gap-2">
                     <span>{x.label}</span>
@@ -304,7 +304,7 @@ function Row({
           {r.topContributors.length > 0 && (
             <div>
               <p className="font-bold uppercase tracking-wider text-white/55">Top contributors</p>
-              <ol className="mt-1 flex flex-col gap-0.5">
+              <ol className="mt-1.5 flex flex-col gap-1.5">
                 {r.topContributors.map((c, k) => (
                   <li key={c.nickname} className="flex justify-between gap-2">
                     <span className="truncate">
