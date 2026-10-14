@@ -1,6 +1,6 @@
 import { db } from "@/db/client";
 import { sellUnlockLevel } from "@/lib/economy/config";
-import { spoilsPrice } from "@/lib/idos/token-price";
+import { spoilsSpot } from "@/lib/spoils-pay/spot-price";
 import { MARKET_CATS, type MarketCat } from "@/lib/market/templates";
 import { caller, json } from "@/lib/lobby/route-helpers";
 import { P2P, P2P_SORTS, browseP2pListings, expireP2pListings, myP2pListings, type P2pSort } from "@/lib/p2p/market";
@@ -29,7 +29,7 @@ export async function GET(req: Request) {
         ? myP2pListings(db, viewerId)
         : Promise.resolve([])
       : browseP2pListings(db, { viewerId, cat, sort: sortParam && P2P_SORTS.includes(sortParam) ? sortParam : "price_asc" }),
-    spoilsPrice.get(),
+    spoilsSpot.get(),
     viewerId ? linkedWalletOf(viewerId) : Promise.resolve(null),
   ]);
   return json({

@@ -1,5 +1,5 @@
 import { db } from "@/db/client";
-import { spoilsPrice } from "@/lib/idos/token-price";
+import { spoilsSpot } from "@/lib/spoils-pay/spot-price";
 import { caller, json } from "@/lib/lobby/route-helpers";
 import { quoteStore } from "@/lib/store/store";
 
@@ -14,5 +14,5 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const c = await caller();
   const viewerId = c.kind === "user" ? c.userId : null;
-  return json(await quoteStore(db, viewerId, await spoilsPrice.get()));
+  return json(await quoteStore(db, viewerId, await spoilsSpot.get()));
 }

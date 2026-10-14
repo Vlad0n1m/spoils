@@ -2,7 +2,7 @@
  * SPOILS payment rails, the server service (docs/SPOILS_ECONOMY_V2.md «Платёжный слой», migration 029).
  *
  *   createIntent    a feature (guild, pass, shop, P2P) asks for `usdCents` (converted at the live
- *                   Jupiter price, rounded up to 1 000 SPOILS like the iDos shop) or an exact number
+ *                   spot — the DBC pool, Jupiter as the fallback — under the price guard, rounded up to 1 000 SPOILS like the iDos shop) or an exact number
  *                   of SPOILS, with a reason and a unique refId (one intent per (reason, refId): a
  *                   repeated call returns the same intent) and splits (default 50 % owner / 50 %
  *                   season pool). Amounts and receiver wallets are fixed at creation.
@@ -213,7 +213,7 @@ export interface CreateIntentInput {
 
 export interface CreateDeps {
   cfg?: SpoilsPayConfig;
-  /** The token price (lib/idos/token-price.ts spoilsPrice.get in production). Needed for usdCents. */
+  /** The token price (lib/spoils-pay/spot-price.ts spoilsSpot.get in production: DBC pool, Jupiter fallback). Needed for usdCents. */
   price?: () => Promise<TokenPrice | null>;
   now?: () => Date;
   /** The price guard's samples (default: spoils_price_samples of the last 6 h); null = the guard is off. */

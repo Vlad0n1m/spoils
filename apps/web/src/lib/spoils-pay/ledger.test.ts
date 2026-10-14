@@ -469,11 +469,19 @@ test("price guard in createIntent: samples from spoils_price_samples; a pumped s
   assert.equal(p2p.spoils, "1000");
 });
 
-test("spoils-price cron: one sample a run, nothing without a price, samples older than a day pruned", async () => {
+test("spoils-price cron: one sample a run with its source (DBC pool, Jupiter fallback), nothing without a price, samples older than a day pruned", async () => {
   await db.insert(spoilsPriceSamples).values({ at: new Date(NOW.getTime() - 25 * 3_600_000), usdPerSpoils: 1, source: "test" });
-  assert.deepEqual(await samplePrice(db, { fetchUsd: async () => PRICE.usd, now: () => NOW }), { at: NOW.getTime(), usd: PRICE.usd });
+  assert.deepEqual(await samplePrice(db, { fetchUsd: async () => PRICE.usd, now: () => NOW }), { at: NOW.getTime(), usd: PRICE.usd, source: "jupiter" });
   assert.equal(await samplePrice(db, { fetchUsd: async () => null, now: () => NOW }), null);
   assert.equal(await samplePrice(db, { fetchUsd: async () => -1, now: () => NOW }), null);
-  const rows = await db.select().from(spoilsPriceSamples);
-  assert.deepEqual(rows.map((r) => [r.usdPerSpoils, r.source]), [[PRICE.usd, "jupiter"]]);
+  // The default reading: the DBC pool's price with its source; nothing when no source has a price.
+  const later = new Date(NOW.getTime() + 60_000);
+  assert.deepEqual(await samplePrice(db, { read: async () => ({ usd: PRICE.usd * 0.97, source: "dbc" }), now: () => later }), {
+    at: later.getTime(),
+    usd: PRICE.usd * 0.97,
+    source: "dbc",
+  });
+  assert.equal(await samplePrice(db, { read: async () => null, now: () => later }), null);
+  const rows = await db.select().from(spoilsPriceSamples).orderBy(spoilsPriceSamples.at);
+  assert.deepEqual(rows.map((r) => [r.usdPerSpoils, r.source]), [[PRICE.usd, "jupiter"], [PRICE.usd * 0.97, "dbc"]]);
 });

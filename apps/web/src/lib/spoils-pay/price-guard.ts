@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { SHOP_GUARD } from "@extract/shared";
 import { spoilsPriceSamples } from "../../db/schema";
 import type { Db } from "../inventory/db";
-import { fetchTokenPrice } from "../idos/token-price";
+import { readSpoilsUsd, type SpotReading } from "./spot-price";
 
 /**
  * Intent price guard (loot v2, docs/HEX_WORLD.md §10.14; SHOP_GUARD.INTENT): a USD-priced intent (store,
@@ -51,22 +51,28 @@ export async function recentSamples(db: Pick<Db, "execute">, now: Date): Promise
 }
 
 export interface SampleDeps {
-  /** One price read (default: Jupiter, lib/idos/token-price.ts). */
+  /** One reading (default: readSpoilsUsd — the DBC pool's sqrtPrice, Jupiter as the fallback). */
+  read?: () => Promise<SpotReading | null>;
+  /** A bare USD read, stored as a Jupiter sample (tests and old callers). */
   fetchUsd?: () => Promise<number | null>;
   now?: () => Date;
 }
 
 /**
- * The spoils-price cron (once a minute): one sample of the SPOILS price into spoils_price_samples, and the
- * samples older than a day are pruned. Source: Jupiter's price API (the DBC pool's own sqrtPrice is the
- * spec's first choice — not read yet: it needs the pool address and a SOL/USD price). Returns the sample,
- * or null when the source had no price (nothing written).
+ * The spoils-price cron (once a minute): one sample of the SPOILS price into spoils_price_samples with its source
+ * (`dbc` or `jupiter`), and the samples older than a day are pruned. Source (HW §10.14): the DBC pool's on-chain
+ * sqrtPrice, Jupiter when the pool gives none (lib/spoils-pay/spot-price.ts — the same reading the routes'
+ * spot uses). Returns the sample, or null when no source had a price (nothing written).
  */
-export async function samplePrice(db: Db, deps: SampleDeps = {}): Promise<PriceSample | null> {
+export async function samplePrice(db: Db, deps: SampleDeps = {}): Promise<(PriceSample & { source: string }) | null> {
   const now = deps.now?.() ?? new Date();
-  const usd = await (deps.fetchUsd ?? (() => fetchTokenPrice()))();
-  if (usd === null || !(usd > 0) || !Number.isFinite(usd)) return null;
-  await db.insert(spoilsPriceSamples).values({ at: now, usdPerSpoils: usd, source: "jupiter" });
+  const fetchUsd = deps.fetchUsd;
+  const reading: SpotReading | null = fetchUsd
+    ? await fetchUsd().then((usd) => (usd === null ? null : { usd, source: "jupiter" as const }))
+    : await (deps.read ?? (() => readSpoilsUsd()))();
+  const usd = reading?.usd ?? null;
+  if (reading === null || usd === null || !(usd > 0) || !Number.isFinite(usd)) return null;
+  await db.insert(spoilsPriceSamples).values({ at: now, usdPerSpoils: usd, source: reading.source });
   await db.execute(sql`delete from spoils_price_samples where at < ${new Date(now.getTime() - 24 * 3_600_000)}`);
-  return { at: now.getTime(), usd };
+  return { at: now.getTime(), usd, source: reading.source };
 }

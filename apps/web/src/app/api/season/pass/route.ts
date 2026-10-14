@@ -1,5 +1,5 @@
 import { db } from "@/db/client";
-import { spoilsPrice } from "@/lib/idos/token-price";
+import { spoilsSpot } from "@/lib/spoils-pay/spot-price";
 import { startPassPurchase } from "@/lib/season/pass";
 import type { SeasonPassBuyDto } from "@/lib/season/types";
 import { payCaller, payErrorResponse, reply } from "@/lib/spoils-pay/server";
@@ -17,7 +17,7 @@ export async function POST() {
   const who = await payCaller();
   if (!who.ok) return who.res;
   try {
-    const r = await startPassPurchase(db, who.userId, { price: () => spoilsPrice.get() });
+    const r = await startPassPurchase(db, who.userId, { price: () => spoilsSpot.get() });
     if (!r.ok) {
       return r.code === "has_pass"
         ? reply(409, { error: "has_pass", message: "You already have this season's pass." })
