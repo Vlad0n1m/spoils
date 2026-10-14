@@ -259,9 +259,9 @@ export interface AmbientEmitter {
 
 export interface MapData {
   id: MapId;
-  /** MAP_GEN_VERSION at generation time. */
+  /** MAP_GEN_VERSION at generation time; a hex tile: TILE.GEN_VERSION (tell them apart by `shape`). */
   genVersion: number;
-  /** Layout seed (MAPS[id].layoutSeed), NOT the match seed. */
+  /** Layout seed (MAPS[id].layoutSeed; a hex tile: tileSeed(layout, q, r)), NOT the match seed. */
   seed: number;
   width: number;
   height: number;

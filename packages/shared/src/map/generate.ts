@@ -19,7 +19,6 @@
  */
 
 import { MAP_GEN_VERSION, WORLD } from "../constants.js";
-import { SOLID } from "../geometry.js";
 import { ALL, GenCtx, reserveTerrain } from "./context.js";
 import { buildPois } from "./pois.js";
 import { roadCars, wildProps } from "./props.js";
