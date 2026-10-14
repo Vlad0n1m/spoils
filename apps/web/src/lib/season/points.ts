@@ -179,13 +179,15 @@ async function countedKills(tx: Tx, who: { killerId: string } | { victimId: stri
  * victim left the map) in cases 1 and 3; otherwise the killer's exit `now` (the death is not on
  * record yet). Always within the killer's session.
  */
+type VictimSession = { guildId: string | null; foundedAt: number | null; killedAt: Date };
+
 async function victimSession(
   tx: Tx,
   victimId: string,
   matchId: string,
   killer: { nickname: string | null; enteredAt: Date },
   now: Date,
-): Promise<{ guildId: string | null; foundedAt: number | null; killedAt: Date }> {
+): Promise<VictimSession> {
   const inKillerSession = sql`x.exit = 'dead' and x.at >= ${killer.enteredAt} and x.at <= ${now}`;
   const r = await tx.execute<{ guild_id: string | null; created_at: Date | string | null; pick: number; died_at: Date | string | null }>(sql`
     select e.guild_id, g.created_at, x.at as died_at,
@@ -236,18 +238,31 @@ export async function awardSeasonPointsForExit(tx: Tx, i: ExitPointsInput, seaso
   for (const v of [...new Set(kills.map((k) => k.victimId.toLowerCase()))].sort()) {
     await tx.execute(sql`select pg_advisory_xact_lock(${VICTIM_LOCK_NS}, hashtext(${v}))`);
   }
-  const out: ExitPoints = {};
-  const base = { seasonId: season.pointsId, guildId, userId: i.userId, now: i.now };
-  const ext = extractPoints(i.exit, i.onMapMs, i.lootCr);
-  if (ext > 0) out.extract = await awardPoints(tx, { ...base, source: "extract", refId: i.entryId, raw: ext });
-  const boss = exitBossPoints(i.exit, i.bossKills);
-  if (boss.points > 0) out.boss = await awardPoints(tx, { ...base, source: "boss", refId: i.entryId, raw: boss.points });
+  // Each kill's victim session (read only): its guild and the kill's time, hence the kill's week.
+  const judged: { kill: ExitPointsInput["rankedKills"][number]; victim: VictimSession }[] = [];
   if (kills.length > 0) {
-    let pvp = 0;
     const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${i.userId}::uuid`);
     const killer = { nickname: nick.rows[0]?.nickname ?? null, enteredAt: i.enteredAt };
-    for (const k of kills) {
-      const victim = await victimSession(tx, k.victimId, i.matchId, killer, i.now);
+    for (const k of kills) judged.push({ kill: k, victim: await victimSession(tx, k.victimId, i.matchId, killer, i.now) });
+  }
+  const pass = await passStatus(tx, i.userId, season.id);
+  const ext = extractPoints(i.exit, i.onMapMs, i.lootCr);
+  const boss = exitBossPoints(i.exit, i.bossKills);
+  // Every guild week row this exit may write, locked up front in week order: the exit's own week (raid
+  // points, the verified bonus) and each kill's week (a kill before Monday 00:00 UTC settled after it
+  // goes to the week it happened). Taken one by one as the points came, two exits of one guild that
+  // straddle the week boundary could lock the two rows in opposite order — a deadlock, one exit rolled
+  // back. awardPoints' own lockGuildWeek then finds the row already held.
+  const weeks = new Set(judged.map((x) => seasonWeek(x.victim.killedAt.getTime())));
+  if (ext > 0 || boss.points > 0 || pass.has) weeks.add(seasonWeek(nowMs));
+  for (const w of [...weeks].sort()) await lockGuildWeek(tx, season.pointsId, guildId, w);
+  const out: ExitPoints = {};
+  const base = { seasonId: season.pointsId, guildId, userId: i.userId, now: i.now };
+  if (ext > 0) out.extract = await awardPoints(tx, { ...base, source: "extract", refId: i.entryId, raw: ext });
+  if (boss.points > 0) out.boss = await awardPoints(tx, { ...base, source: "boss", refId: i.entryId, raw: boss.points });
+  if (judged.length > 0) {
+    let pvp = 0;
+    for (const { kill: k, victim } of judged) {
       // GS P-7 day limits count by the UTC day of the kill (the row's `at`), not of the exit.
       const killDay = utcDay(victim.killedAt.getTime());
       const skip = pvpKillSkip({
@@ -264,11 +279,9 @@ export async function awardSeasonPointsForExit(tx: Tx, i: ExitPointsInput, seaso
     }
     if (pvp > 0) out.pvp = pvp;
   }
-  const pass = await passStatus(tx, i.userId, season.id);
   if (pass.has) {
     const day = utcDay(nowMs);
-    // The guild's week row lock (awardPoints takes it too) serializes the guild's day count.
-    await lockGuildWeek(tx, season.pointsId, guildId, seasonWeek(nowMs));
+    // The guild's week row, locked above, serializes the guild's day count.
     const today = await tx.execute<{ n: number }>(sql`
       select count(*)::int as n from season_points
       where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid and source = 'verified_daily'

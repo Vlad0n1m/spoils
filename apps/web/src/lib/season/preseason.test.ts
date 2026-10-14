@@ -260,6 +260,32 @@ describe("P-1: the guild snapshot at raid entry (gap 8)", () => {
     await raid(a, 9, BOSS(1));
     assert.deepEqual((await rows(a)).map((r) => r.source).sort(), ["boss", "extract"]);
   });
+
+  test("an entry the pre-WP-1 web admitted (no snapshot, its response names the tag) scores for that guild at the exit", async () => {
+    // The old web keeps admitting entries between `psql 032` and the deploy (and during a rollback); one
+    // that settles before preseason-sweep.sql fills its snapshot must not lose the raid's points.
+    const [a, b, c, d, lead] = [await makeUser(db), await makeUser(db), await makeUser(db), await makeUser(db), await makeUser(db)];
+    const g = await guild("OLD", [lead, a, b, c]);
+    const other = await guild("OTR", [await makeUser(db)]);
+    const m = await shard();
+    const ea = (await enter(m, a)).e; // stays in OLD → OLD
+    const eb = (await enter(m, b)).e; // leaves OLD for OTR mid-raid → nothing
+    const ec = (await enter(m, c)).e; // leaves and rejoins OLD mid-raid → nothing (a new membership)
+    const ed = (await enter(m, d)).e; // no guild at entry, joins OLD mid-raid → nothing
+    // What the old web wrote: no snapshot; the response carries the tag only when the player had a guild.
+    await db.execute(sql`update raid_entries set guild_id = null where match_id = ${m}::uuid`);
+    const tagOf = async (entryId: string) =>
+      (await db.execute<{ tag: string | null }>(sql`select response->>'guild' as tag from raid_entries where entry_id = ${entryId}::uuid`)).rows[0]?.tag ?? null;
+    assert.deepEqual([await tagOf(ea.entryId), await tagOf(eb.entryId), await tagOf(ec.entryId), await tagOf(ed.entryId)], ["OLD", "OLD", "OLD", null]);
+    await leave(b);
+    await join(b, other);
+    await leave(c);
+    await join(c, g);
+    await join(d, g);
+    for (const e of [ea, eb, ec, ed]) await applyExit(db, exitOf(e, 9));
+    assert.deepEqual((await rows(a)).map((r) => [r.source, r.guild_id]), [["extract", g]]);
+    assert.deepEqual([(await rows(b)).length, (await rows(c)).length, (await rows(d)).length], [0, 0, 0]);
+  });
 });
 
 // ---------------------------------------------------------------------------- P-6, P-7: killer extracts
@@ -592,6 +618,73 @@ describe("P-7: PvP day limits and the victim's guild (gap 3)", () => {
       where p.source = 'pvp' and p.points > 0 and k.victim_id = ${v}::uuid`);
     assert.equal(counted.rows[0]!.n, 1);
   });
+
+  test("a kill before Monday 00:00 UTC settled after it: the exit locks its guild's week rows in week order (no deadlock)", async () => {
+    // Last week's Monday, always in the past; both guilds are older than the P-7 72 h at the exit.
+    const monday = Date.parse(`${seasonWeek(Date.now())}T00:00:00Z`) - 7 * DAY;
+    const founded = new Date(monday - 10 * DAY);
+    const k = await makeUser(db);
+    const g = await guild("WKO", [k], founded);
+    const v = await rankable();
+    await guild("WKV", [v], founded);
+    const killAt = new Date(monday - 60_000); // Sunday 23:59 UTC: the week before
+    const exitAt = new Date(monday + 10 * 60_000); // settled in the new week
+    const [wPrev, wNow] = [seasonWeek(killAt.getTime()), seasonWeek(exitAt.getTime())];
+    assert.ok(wPrev < wNow);
+    const m = await shard();
+    const at = (min: number) => new Date(monday + min * 60_000);
+    const ek: EntryRequest = { matchId: m, entryId: randomUUID(), userId: k, loadoutId: "", atMs: 60_000, targets: 30, bossAlive: true };
+    const ev: EntryRequest = { ...ek, entryId: randomUUID(), userId: v };
+    assert.equal((await enterRaid(db, ek, at(-20))).status, "accepted");
+    assert.equal((await enterRaid(db, ev, at(-15))).status, "accepted");
+    await applyExit(db, exitOf(ev, 2, { exit: "dead", killedBy: await nick(k), killedByRole: 0 }), killAt);
+    const kill = await db.execute<{ id: number }>(sql`
+      insert into pvp_kills (killer_id, victim_id, match_id, entry_id, ranked, at)
+      values (${k}::uuid, ${v}::uuid, ${m}::uuid, ${ek.entryId}::uuid, true, ${exitAt}) returning id`);
+    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week) values (${PRE}, ${g}::uuid, ${wPrev}), (${PRE}, ${g}::uuid, ${wNow})`);
+    const lockRow = (week: string, nowait = "") => `select 1 from season_guild_weeks where season_id = '${PRE}' and guild_id = '${g}' and week = '${week}' for update ${nowait}`;
+    // Another exit of the guild holds last week's row (it wrote a kill of that week) …
+    const holder = await pool.connect();
+    const probe = await pool.connect();
+    try {
+      await holder.query("begin");
+      await holder.query(lockRow(wPrev));
+      // … while this exit (extract points this week, the kill last week) settles.
+      const exit = db.transaction((tx) =>
+        awardSeasonPointsForExit(tx, {
+          userId: k,
+          entryId: ek.entryId,
+          matchId: m,
+          sessionGuildId: g,
+          enteredAt: at(-20),
+          exit: "extract",
+          onMapMs: 10 * 60_000,
+          lootCr: 0,
+          bossKills: 0,
+          rankedKills: [{ killId: Number(kill.rows[0]!.id), victimId: v }],
+          now: exitAt,
+        }),
+      );
+      assert.equal(await stillPending(exit), true, "waits on last week's row");
+      // It waits before taking this week's row: a third exit of the guild can still lock it, so the two
+      // never hold the rows in opposite order. (Taken as the points came, this week's row — the extract
+      // — would already be held here, and the holder locking it next would deadlock.)
+      await probe.query("begin");
+      await probe.query(lockRow(wNow, "nowait"));
+      await probe.query("rollback");
+      await holder.query("rollback");
+      const out = await exit;
+      assert.deepEqual([out.extract, out.pvp], [SEASON.EXTRACT_POINTS, SEASON.PVP_POINTS]);
+    } finally {
+      await probe.query("rollback").catch(() => undefined);
+      await holder.query("rollback").catch(() => undefined);
+      probe.release();
+      holder.release();
+    }
+    const weeks = await db.execute<{ source: string; week: string }>(sql`
+      select source, week::text as week from season_points where user_id = ${k}::uuid order by source`);
+    assert.deepEqual(weeks.rows.map((r) => [r.source, r.week]), [["extract", wNow], ["pvp", wPrev]]);
+  });
 });
 
 // ---------------------------------------------------------------------------- P-15
@@ -678,9 +771,19 @@ describe("GS §1: preseason points are season s0", () => {
     // back: the dropped column cannot outlive the test (an assertion, a crash, a killed process).
     await rolledBack(async (q) => {
       await q.query("alter table raid_entries drop column guild_id");
+      await q.query("drop index pvp_kills_victim_idx; drop index season_points_verified_day_idx");
       const other = randomUUID();
       const body = file.replace(/^begin;$/m, "").replace(/^commit;$/m, "");
       await q.query(body);
+      // The two read paths of GS P-7 / P-8 get their indexes back, with the names the schema has.
+      const idx = await q.query<{ indexname: string; indexdef: string }>(
+        "select indexname, indexdef from pg_indexes where indexname in ('pvp_kills_victim_idx', 'season_points_verified_day_idx') order by indexname",
+      );
+      assert.deepEqual(
+        idx.rows.map((r) => r.indexname),
+        ["pvp_kills_victim_idx", "season_points_verified_day_idx"],
+      );
+      assert.match(idx.rows[1]!.indexdef, /\(season_id, guild_id, at\) WHERE \(source = 'verified_daily'::text\)/);
       await q.query("update raid_entries set guild_id = $1 where entry_id = $2", [other, el.entryId]);
       await q.query(body); // a re-run (before or after the deploy) changes nothing
       const r = await q.query<{ entry_id: string; guild_id: string | null }>("select entry_id, guild_id from raid_entries where match_id = $1", [m]);
@@ -803,9 +906,13 @@ describe("preseason banner and the retry-grants cron (gap 10)", () => {
     // One slot a run, the handler still failing: each run tries the other intent.
     const seen: string[] = [];
     const spy = { season_pass: async (_tx: unknown, it: { userId: string }) => { seen.push(it.userId); throw new Error("still down"); } };
-    await retryGrants(db, { handlers: spy }, 1);
-    await retryGrants(db, { handlers: spy }, 1);
-    assert.deepEqual(new Set(seen), new Set([x, y]));
+    // Each run a minute later (the cron's spacing): a failed attempt's updated_at never ties with the
+    // other intent's last attempt at millisecond resolution (a tie falls back to paid_at and made this flaky).
+    const later = (min: number) => () => new Date(Date.now() + min * 60_000);
+    await retryGrants(db, { handlers: spy, now: later(1) }, 1);
+    await retryGrants(db, { handlers: spy, now: later(2) }, 1);
+    assert.equal(seen.length, 2);
+    assert.deepEqual(new Set(seen), new Set([x, y]), "the second run tries the intent the first one did not");
   });
 
   test("overlapping retryGrants runs grant a stuck pass once", async () => {

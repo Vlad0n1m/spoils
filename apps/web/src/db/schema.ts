@@ -706,6 +706,8 @@ export const pvpKills = pgTable(
     pair: index("pvp_kills_pair_idx").on(t.killerId, t.victimId, t.at),
     board: index("pvp_kills_board_idx").on(t.ranked, t.at),
     cycle: index("pvp_kills_cycle_idx").on(t.cycleId),
+    // --- WP-1 --- (migration 032): GS P-7's counted deaths of one victim in a UTC day (lib/season/points.ts countedKills).
+    victim: index("pvp_kills_victim_idx").on(t.victimId, t.at),
   }),
 );
 
@@ -1985,7 +1987,7 @@ export const seasonPasses = pgTable(
   }),
 );
 
-/** Season points ledger (lib/season/points.ts): one row per earning; guild = the player's guild then. */
+/** Season points ledger (lib/season/points.ts): one row per earning; guild = the raid session's guild (GS P-1). */
 export const seasonPoints = pgTable(
   "season_points",
   {
@@ -2006,12 +2008,14 @@ export const seasonPoints = pgTable(
     ref: uniqueIndex("season_points_ref_idx").on(t.source, t.refId),
     member: index("season_points_member_idx").on(t.seasonId, t.userId, t.guildId),
     guild: index("season_points_guild_idx").on(t.seasonId, t.guildId),
+    // --- WP-1 --- (migration 032): GS P-8's verified bonuses of one guild in a UTC day, without reading the guild's whole season.
+    verifiedDay: index("season_points_verified_day_idx").on(t.seasonId, t.guildId, t.at).where(sql`source = 'verified_daily'`),
     source: check("season_points_source", sql`${t.source} in ('extract', 'boss', 'pvp', 'verified_daily')`),
     amounts: check("season_points_amounts", sql`${t.points} >= 0 and ${t.rawPoints} >= ${t.points}`),
   }),
 );
 
-/** Per guild and UTC week: capped raid points + the uncapped verified daily bonus (leaderboard, weekly cap). */
+/** Per guild and UTC week: raid points + the verified daily bonus, as earned (the board counts each week through the GS P-13 knee). */
 export const seasonGuildWeeks = pgTable(
   "season_guild_weeks",
   {

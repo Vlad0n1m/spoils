@@ -218,9 +218,19 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       return { ...base, status: "unknown_entry" };
     }
     const entryId = report.entryId;
+    // GS P-1: the session's guild is the entry's snapshot. An entry the pre-WP-1 web admitted (between
+    // migration 032 and the deploy, or during a rollback) has none; its stored response names the guild
+    // tag it was admitted with, so it gets what enterRaid would have snapshot — that live guild, if the
+    // player's membership in it began at or before the entry (the 032 fill, here at the exit: such a
+    // raid does not lose its points for settling before preseason-sweep.sql ran). A WP-1 entry with a
+    // tag always has the snapshot; one without a tag had no guild at entry.
     const er = await tx.execute<EntryRow>(sql`
-      select entry_id, match_id, cycle_id, user_id, loadout_id, guest, free_kit, status, risk_units, guild_id, created_at
-      from raid_entries where entry_id = ${entryId} for update`);
+      select e.entry_id, e.match_id, e.cycle_id, e.user_id, e.loadout_id, e.guest, e.free_kit, e.status, e.risk_units, e.created_at,
+        coalesce(e.guild_id, (
+          select m.guild_id from guild_members m join guilds g on g.id = m.guild_id
+          where e.guild_id is null and not e.guest and e.response->>'guild' = g.tag and g.disbanded_at is null
+            and m.user_id = e.user_id and m.joined_at <= e.created_at)) as guild_id
+      from raid_entries e where e.entry_id = ${entryId} for update of e`);
     const entry = er.rows[0] ?? null;
     if (!entry || entry.user_id !== report.userId || entry.match_id !== report.matchId) {
       console.warn(`[raids/exit] ${report.matchId} ${report.userId}: unknown entry ${entryId}`);
