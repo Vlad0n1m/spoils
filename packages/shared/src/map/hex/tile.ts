@@ -23,7 +23,7 @@
  */
 import { PLAYER, WORLD } from "../../constants.js";
 import { SOLID, buildCollisionIndex, type Rect } from "../../geometry.js";
-import { NPC, POI_GARRISON, garrisonRange, rollNpcSpawns } from "../../npc.js";
+import { MARAUDER, NPC, NPC_CLASSES, POI_GARRISON, garrisonRange, npcClassOfPost, rollNpcSpawns, type NpcClass } from "../../npc.js";
 import { RES_PLAN } from "../../resource-events.js";
 import { TILE_SPOTS } from "../../tile-loot.js";
 import { EVAC, GATE, GEN, NPC_TILE, SITE_KINDS, TILE, type EdgeSlot, type TileTier } from "../../world-rules.js";
@@ -49,6 +49,7 @@ import {
   placeBuildingPosts,
   placeBuildingSpots,
   placeNpcPosts,
+  placeRoadCamps,
   placeTileWildSpots,
   settleTileSpots,
 } from "../spots.js";
@@ -355,10 +356,13 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   // Zone posts and road camps keep out of the yard (its own posts are placeSitePosts').
   ctx.postOk = (x, y) => postClear(x, y) && !(yardBox && x > yardBox.x && x < yardBox.x + yardBox.w && y > yardBox.y && y < yardBox.y + yardBox.h);
   placeNpcPosts(ctx, { ids: roads.campRoads, squads: GEN.ROAD_CAMPS });
+  const RC = GEN.ROAD_CAMP_RELAXED;
+  placeRoadCamps(ctx, ctx.rng("npc-road-camps"), roads.campRoads, GEN.ROAD_CAMPS, { zone: RC.ZONE_CLEAR_PX, campSep: RC.SEP_PX, step: RC.STEP_PX });
   placeBuildingPosts(ctx);
   if (site) placeSitePosts(ctx, def.tier, site, postClear);
   settlePosts(ctx, g, reached);
   placeGarrison(ctx, def.tier, roads, postClear, yardBox, ctx.rng("npc-garrison"));
+  assignNpcMix(ctx.npcPosts, def.tier);
 
   const map: MapData = {
     id: def.mapId as MapId,
@@ -437,14 +441,114 @@ const GARRISON_SEEDS: readonly number[] = Array.from({ length: NPC_TILE.GARRISON
 const GARRISON_ROUNDS = 8;
 
 /**
- * Expected NPCs on a tile's posts in a cycle without an event: the mean of rollNpcSpawns (the chance
- * roll, the building groups, the POI minimums, the cap) over GARRISON_SEEDS fixed match seeds. The
- * garrison of HW §6.5 — what validateTile compares with NPC_TILE.TIERS[tier].garrison.
+ * Expected NPCs of every post in a cycle without an event (index = post index): the mean members of
+ * rollNpcSpawns (the chance roll, the building groups, the POI minimums, the cap) over GARRISON_SEEDS
+ * fixed match seeds. Classes do not change it (the roll reads tiers and kinds, not `cls`).
+ */
+export function postExpectations(posts: readonly NpcPost[]): number[] {
+  const at = new Map(posts.map((p, i) => [p.id, i]));
+  const e = posts.map(() => 0);
+  for (const s of GARRISON_SEEDS) for (const q of rollNpcSpawns(s, posts)) e[at.get(q.postId)!]! += q.members / GARRISON_SEEDS.length;
+  return e;
+}
+
+/**
+ * Expected NPCs on a tile's posts in a cycle without an event (Σ postExpectations): the garrison of
+ * HW §6.5 — what validateTile compares with NPC_TILE.TIERS[tier].garrison.
  */
 export function tileGarrison(posts: readonly NpcPost[]): number {
   let n = 0;
   for (const s of GARRISON_SEEDS) for (const q of rollNpcSpawns(s, posts)) n += q.members;
   return n / GARRISON_SEEDS.length;
+}
+
+/** Expected NPCs by marauder class (npcClassOfPost) on a tile's posts — the class mix of HW §6.5, NPC_TILE.TIERS[t].mix. */
+export function tileNpcMix(posts: readonly NpcPost[]): Record<NpcClass, number> {
+  const e = postExpectations(posts);
+  const out: Record<NpcClass, number> = { low: 0, mid: 0, high: 0, top: 0 };
+  posts.forEach((p, i) => (out[npcClassOfPost(p)] += e[i]!));
+  return out;
+}
+
+/** Order of post kinds inside one class rank: the first ones take a lower class of the mix, the last ones a higher one. */
+const MIX_KIND_ORDER = (p: NpcPost): number => (p.kind === "road" ? 0 : p.zone === null && p.kind === "poi" ? 1 : p.kind === "site" ? 2 : p.kind === "bld" ? 4 : 3);
+
+/** Posts on either side of a class boundary that the mix's local search may move across it. */
+const MIX_WINDOW = 8;
+
+/**
+ * Give every post its marauder class from the tile's mix (HW §6.5, NPC_TILE.TIERS[tier].mix): posts in
+ * the order of the class they would have (road camps low, POI posts by zone tier), then by kind (road
+ * camps, outposts, yard posts, zone posts, building posts — so a lower class of the mix is taken by the
+ * roads and outposts first and a higher one by the buildings), then by id; walking that order, a post
+ * takes the class whose share of the expected garrison (postExpectations) holds its midpoint. Then a
+ * local search near each class boundary (MIX_WINDOW posts each side): moving one post across it, or
+ * swapping two, while the squared misses of the classes shrink — a squad is 1–4 NPCs, so the boundary
+ * alone misses by up to two. Classes outside the mix get none (on T3/T4 the road camps are not low).
+ * Patrol points beyond half the new leash are dropped.
+ */
+function assignNpcMix(posts: NpcPost[], tier: TileTier): void {
+  const mix = NPC_TILE.TIERS[tier].mix as Readonly<Partial<Record<NpcClass, number>>>;
+  const classes = NPC_CLASSES.filter((c) => (mix[c] ?? 0) > 0);
+  const e = postExpectations(posts);
+  const total = e.reduce((a, b) => a + b, 0);
+  const pct = classes.reduce((a, c) => a + mix[c]!, 0);
+  const target = classes.map((c) => (mix[c]! * total) / pct);
+  const bounds: number[] = [];
+  let acc = 0;
+  for (const t of target) bounds.push((acc += t));
+  const rank = (p: NpcPost) => NPC_CLASSES.indexOf(npcClassOfPost({ kind: p.kind, tier: p.tier }));
+  const order = posts.map((p, i) => ({ i, r: rank(p), k: MIX_KIND_ORDER(p), id: p.id }));
+  order.sort((a, b) => a.r - b.r || a.k - b.k || a.id - b.id);
+  // Class index per post (index into `classes`), by the midpoint of each post's share.
+  const cls = posts.map(() => 0);
+  const have = classes.map(() => 0);
+  let sum = 0;
+  for (const { i } of order) {
+    const mid = sum + e[i]! / 2;
+    let j = 0;
+    while (j < classes.length - 1 && mid >= bounds[j]!) j++;
+    cls[i] = j;
+    have[j]! += e[i]!;
+    sum += e[i]!;
+  }
+  // Local search: squared misses of the two classes of a boundary.
+  const miss = (j: number) => (have[j]! - target[j]!) * (have[j]! - target[j]!);
+  for (let pass = 0, better = true; pass < 4 && better; pass++) {
+    better = false;
+    for (let j = 0; j + 1 < classes.length; j++) {
+      const at = order.findIndex(({ i }) => cls[i]! > j);
+      const pos = at < 0 ? order.length : at;
+      const near = order.slice(Math.max(0, pos - MIX_WINDOW), pos + MIX_WINDOW).map((o) => o.i).filter((i) => cls[i] === j || cls[i] === j + 1);
+      const tryMove = (moves: ReadonlyArray<readonly [number, number]>): boolean => {
+        const before = miss(j) + miss(j + 1);
+        for (const [i, to] of moves) {
+          have[cls[i]!]! -= e[i]!;
+          have[to]! += e[i]!;
+        }
+        if (miss(j) + miss(j + 1) < before - 1e-9) {
+          for (const [i, to] of moves) cls[i] = to;
+          return true;
+        }
+        for (const [i, to] of moves) {
+          have[to]! -= e[i]!;
+          have[cls[i]!]! += e[i]!;
+        }
+        return false;
+      };
+      for (const i of near) if (tryMove([[i, cls[i] === j ? j + 1 : j]])) better = true;
+      for (const a of near) {
+        for (const b of near) {
+          if (cls[a] === j && cls[b] === j + 1 && tryMove([[a, j + 1], [b, j]])) better = true;
+        }
+      }
+    }
+  }
+  posts.forEach((p, i) => {
+    p.cls = classes[cls[i]!]!;
+    const half = MARAUDER[p.cls].leashPx / 2;
+    p.patrol = p.patrol.filter((q) => d2(q.x, q.y, p.x, p.y) <= half * half);
+  });
 }
 
 /** Posts a zone needs so its POI minimum (POI_GARRISON.POI_MIN, the top of the range) fits in squads of SQUAD_MAX. */
@@ -734,6 +838,14 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
   if (!within(map.lootSpots.length, spec.lootSpots)) errors.push(`loot spots: ${map.lootSpots.length} (want ${spec.lootSpots})`);
   const safes = map.containers.filter((c) => c.kind === "safe").length;
   if (!within(safes, spec.safes)) errors.push(`safes: ${safes} (want ${spec.safes})`);
+  // No containers and no loose loot in the yard (its field: the generator keeps them out of it).
+  if (map.site) {
+    const f = map.site.field;
+    const inField = (x: number, y: number) => x > f.x && x < f.x + f.w && y > f.y && y < f.y + f.h;
+    const nc = map.containers.filter((c) => inField(c.x, c.y)).length, nl = map.lootSpots.filter((l) => inField(l.x, l.y)).length;
+    if (nc > 0) errors.push(`${nc} containers in the yard field`);
+    if (nl > 0) errors.push(`${nl} loot spots in the yard field`);
+  }
   // GATE.CLEAR.
   const C = GATE.CLEAR;
   const arrivals = map.gates.flatMap((x) => x.arrivals);
@@ -757,6 +869,11 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
     const { x, y, w, h } = z.rect;
     if (Math.min(hexDepth(x, y), hexDepth(x + w, y), hexDepth(x, y + h), hexDepth(x + w, y + h)) < edgeMargin) errors.push(`zone ${z.id} within ${edgeMargin} of the hex edge`);
     if (map.site && overlaps(z.rect, map.site.field, siteMargin)) errors.push(`zone ${z.id} within ${siteMargin} of the yard field`);
+    for (const s of gateSlots) if (rectHitsCorridor(s, z.rect)) errors.push(`zone ${z.id} in the corridor of gate ${s}`);
+    for (const e of map.extracts) {
+      const c = e.r + GEN.ZONE_EXTRACT_CLEAR_PX;
+      if (rectDist2(z.rect, e.x, e.y) < c * c) errors.push(`zone ${z.id} within ${GEN.ZONE_EXTRACT_CLEAR_PX} px of extract ${e.id}`);
+    }
   }
   if (tier >= 2) {
     const boss = GEN.RECIPES[tier].boss as BossKind;
@@ -775,6 +892,7 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
   const sitePosts = (map.npcPosts ?? []).filter((p) => p.kind === "site").length;
   const wantSite = tier >= 2 ? GEN.SITE_POSTS[tier as 2 | 3 | 4] : 0;
   if (sitePosts !== wantSite) errors.push(`${sitePosts} yard posts (GEN.SITE_POSTS ${wantSite})`);
+  validatePosts(map, tier, garrison, errors);
   // The yard.
   if (map.site) validateSite(map, g, reached, errors, opts.skipSets === true);
   return { errors };
@@ -824,6 +942,67 @@ function validateRoads(map: MapData, errors: string[]): void {
     if (site && e.kind === "gate" && polylineEntersRect(road.pts, site.rect)) intoYard++;
   }
   if (site && intoYard < GEN.SITE_MIN_ROADS) errors.push(`${intoYard} gate roads into the yard (GEN.SITE_MIN_ROADS ${GEN.SITE_MIN_ROADS})`);
+}
+
+/**
+ * NPC posts beyond the garrison count (HW §6.5): exactly GEN.ROAD_CAMPS road camps beside a road
+ * (road width / 2 + 160 px), ≥ GEN.ROAD_CAMP_RELAXED.ZONE_CLEAR_PX from zones and SEP_PX apart; every
+ * post ≥ NPC.SPAWN_CLEAR_PX from spawns and NPC.EXTRACT_CLEAR_PX from extracts (building posts:
+ * POI_GARRISON.SPAWN_CLEAR_PX from spawns); every post with its class (`cls`) and the classes' expected
+ * NPCs within NPC_TILE.MIX_TOL of the garrison of their NPC_TILE mix share, none outside the mix.
+ */
+function validatePosts(map: MapData, tier: TileTier, garrison: number, errors: string[]): void {
+  const posts = map.npcPosts ?? [];
+  const camps = posts.filter((p) => p.kind === "road");
+  if (camps.length !== GEN.ROAD_CAMPS) errors.push(`${camps.length} road camps (GEN.ROAD_CAMPS ${GEN.ROAD_CAMPS})`);
+  const RC = GEN.ROAD_CAMP_RELAXED;
+  camps.forEach((p, i) => {
+    const beside = map.roads.some((r) => r.kind !== "rail" && distSqPointPolyline(p.x, p.y, r.pts) <= (r.width / 2 + 168) * (r.width / 2 + 168));
+    if (!beside) errors.push(`road camp ${p.id} is not beside a road`);
+    for (const z of map.zones) if (rectDist2(z.rect, p.x, p.y) < RC.ZONE_CLEAR_PX * RC.ZONE_CLEAR_PX) errors.push(`road camp ${p.id} within ${RC.ZONE_CLEAR_PX} of zone ${z.id}`);
+    for (let j = i + 1; j < camps.length; j++) if (d2(p.x, p.y, camps[j]!.x, camps[j]!.y) < RC.SEP_PX * RC.SEP_PX) errors.push(`road camps ${p.id} and ${camps[j]!.id} closer than ${RC.SEP_PX}`);
+  });
+  for (const p of posts) {
+    const sc = p.kind === "bld" ? POI_GARRISON.SPAWN_CLEAR_PX : NPC.SPAWN_CLEAR_PX;
+    if (map.spawns.some((s) => d2(s.x, s.y, p.x, p.y) < sc * sc)) errors.push(`NPC post ${p.id} (${p.kind}) within ${sc} of a spawn`);
+    if (p.kind !== "bld" && map.extracts.some((e) => d2(e.x, e.y, p.x, p.y) < NPC.EXTRACT_CLEAR_PX * NPC.EXTRACT_CLEAR_PX)) errors.push(`NPC post ${p.id} (${p.kind}) within ${NPC.EXTRACT_CLEAR_PX} of an extract`);
+  }
+  // The class mix.
+  if (posts.some((p) => p.cls === undefined)) errors.push("an NPC post without its class");
+  const mix = NPC_TILE.TIERS[tier].mix as Readonly<Partial<Record<NpcClass, number>>>;
+  const have = tileNpcMix(posts);
+  const tol = NPC_TILE.MIX_TOL * garrison;
+  for (const c of NPC_CLASSES) {
+    const want = ((mix[c] ?? 0) * garrison) / 100;
+    if (Math.abs(have[c] - want) > tol + 1e-9) errors.push(`${have[c].toFixed(1)} ${c} NPCs (NPC_TILE mix ${mix[c] ?? 0} % of ${garrison.toFixed(1)} ± ${NPC_TILE.MIX_TOL * 100} %)`);
+  }
+}
+
+/**
+ * Ground of the yard rect (GEN.SITE_BASE.GROUND): every terrain cell in it GRAVEL or CONCRETE, except
+ * the roads to the yard's hub — ROAD_GROUND (DIRT / ASPHALT) within the road's half width (+ one cell)
+ * of its centre line.
+ */
+function validateYardGround(map: MapData, errors: string[]): void {
+  const r = map.site!.rect;
+  const B = GEN.SITE_BASE;
+  const ground = new Set<number>(B.GROUND.map((k) => TERRAIN[k]));
+  const road = new Set<number>(B.ROAD_GROUND.map((k) => TERRAIN[k]));
+  const cell = map.terrainCell;
+  const roads = map.roads.filter((q) => q.kind !== "rail");
+  let bad = 0, offRoad = 0;
+  for (let row = Math.floor(r.y / cell); row * cell < r.y + r.h; row++) {
+    for (let col = Math.floor(r.x / cell); col * cell < r.x + r.w; col++) {
+      const x = col * cell + cell / 2, y = row * cell + cell / 2;
+      if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) continue;
+      const byte = map.terrain[row * map.terrainCols + col]!;
+      const kind = byte & TERRAIN_KIND_MASK;
+      if ((byte & TERRAIN_INDOOR) !== 0 || (!ground.has(kind) && !road.has(kind))) bad++;
+      else if (road.has(kind) && !roads.some((q) => distSqPointPolyline(x, y, q.pts) <= (q.width / 2 + cell) * (q.width / 2 + cell))) offRoad++;
+    }
+  }
+  if (bad > 0) errors.push(`${bad} yard cells not ${B.GROUND.join(" / ")} or a road`);
+  if (offRoad > 0) errors.push(`${offRoad} yard cells of road ground off the roads`);
 }
 
 /** Does a flat polyline have a vertex inside the rect (the gate roads end at the hub)? */
@@ -938,6 +1117,7 @@ function validateSite(map: MapData, g: WalkGrid, reached: Uint8Array, errors: st
   for (const [x, y] of [[f.x, f.y], [f.x + f.w, f.y], [f.x, f.y + f.h], [f.x + f.w, f.y + f.h]] as const) {
     if (hexDepth(x, y) < GEN.SITE_EDGE_DEPTH_PX) errors.push("yard field too near the hex edge");
   }
+  validateYardGround(map, errors);
   if (site.sets.length !== SITE_KINDS.length || site.sets.some((s, i) => s.kind !== SITE_KINDS[i])) errors.push("yard sets out of SITE_KINDS order");
   // The base (GEN.SITE_BASE): covers, fence passes; the solids the sets keep their corridors from.
   const B = GEN.SITE_BASE;

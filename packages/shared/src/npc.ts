@@ -493,13 +493,16 @@ export function npcPostsOf(map: Pick<MapData, "npcPosts">): readonly NpcPost[] {
   return map.npcPosts ?? [];
 }
 
-/** Marauder class of a post: road camps are always "low", POI posts by zone tier. */
-export function npcClassOfPost(post: Pick<NpcPost, "kind" | "tier">): NpcClass {
-  return post.kind === "road" ? "low" : npcClassOfTier(post.tier);
+/**
+ * Marauder class of a post: the class the generator assigned (`cls`, hex tiles: the NPC_TILE mix),
+ * else road camps "low" and POI posts by zone tier.
+ */
+export function npcClassOfPost(post: Pick<NpcPost, "kind" | "tier" | "cls">): NpcClass {
+  return post.cls ?? (post.kind === "road" ? "low" : npcClassOfTier(post.tier));
 }
 
 /** Leash radius around the post anchor (MARAUDER[class].leashPx). Chase = leash + NPC.CHASE_EXTRA_PX. */
-export function npcLeashPx(post: Pick<NpcPost, "kind" | "tier">): number {
+export function npcLeashPx(post: Pick<NpcPost, "kind" | "tier" | "cls">): number {
   return MARAUDER[npcClassOfPost(post)].leashPx;
 }
 

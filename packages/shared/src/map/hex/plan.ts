@@ -130,9 +130,6 @@ const ZONE_GRID = Math.round(GEN.ZONE_GRID_BLOCKS * TILE.BLOCK);
 const ZONE_EDGE_MARGIN = GEN.ZONE_EDGE_MARGIN_BLOCKS * TILE.BLOCK;
 const ZONE_SITE_MARGIN = Math.round(GEN.ZONE_SITE_MARGIN_BLOCKS * TILE.BLOCK);
 const ZONE_GAP = Math.round(GEN.ZONE_GAP_BLOCKS * TILE.BLOCK);
-/** Zones keep this far from an extract circle and from a corridor. */
-const ZONE_EXTRACT_CLEAR = 400;
-const ZONE_CORRIDOR_PAD = 128;
 
 /** Does a zone rect pass every placement rule of HW §6.2 step 4? */
 function zoneFits(r: Rect, placed: readonly Zone[], def: TileDef, field: Rect | null, extracts: readonly ExtractSpot[]): boolean {
@@ -145,9 +142,9 @@ function zoneFits(r: Rect, placed: readonly Zone[], def: TileDef, field: Rect | 
     if (e.kind !== "gate") continue;
     const g = hexGateCentre(e.slot);
     if (rectDist2(r, g.x, g.y) < clear) return false;
-    if (rectHitsCorridor(e.slot, r, ZONE_CORRIDOR_PAD)) return false;
+    if (rectHitsCorridor(e.slot, r, GEN.ZONE_CORRIDOR_PAD_PX)) return false;
   }
-  for (const e of extracts) if (rectDist2(r, e.x, e.y) < (e.r + ZONE_EXTRACT_CLEAR) * (e.r + ZONE_EXTRACT_CLEAR)) return false;
+  for (const e of extracts) if (rectDist2(r, e.x, e.y) < (e.r + GEN.ZONE_EXTRACT_CLEAR_PX) * (e.r + GEN.ZONE_EXTRACT_CLEAR_PX)) return false;
   return true;
 }
 
@@ -906,7 +903,8 @@ export function porterRoads(def: TileDef, roads: RoadPlan, ring2: (key: string) 
 /**
  * The T2 paid exit "Smuggler's Exit" (HW §8.1, EVAC.PAID): the point farthest from every gate centre
  * (on a 128 px grid) that is ≥ GATE_CLEAR_PX from them, ≥ SITE_CLEAR_PX from the yard, deeper than
- * EDGE_DEPTH_PX, off zones, water and anything placed, GEN.RIVER_EXTRACT_CLEAR_PX from the river; closes
+ * EDGE_DEPTH_PX, GEN.ZONE_EXTRACT_CLEAR_PX beyond its radius from zones, off water and anything placed,
+ * GEN.RIVER_EXTRACT_CLEAR_PX from the river; closes
  * EVAC.EARLY_CLOSE_MS before the wipe.
  */
 export function placePaidExit(ctx: GenCtx, def: TileDef, site: Rect | null): ExtractSpot | null {
@@ -923,7 +921,8 @@ export function placePaidExit(ctx: GenCtx, def: TileDef, site: Rect | null): Ext
       if (dmin < P.GATE_CLEAR_PX * P.GATE_CLEAR_PX) continue;
       if (best && dmin <= best.d) continue;
       if (site && rectDist2(site, x, y) < P.SITE_CLEAR_PX * P.SITE_CLEAR_PX) continue;
-      if (ctx.zones.some((z) => rectDist2(z.rect, x, y) < (r + 300) * (r + 300))) continue;
+      const zc = r + GEN.ZONE_EXTRACT_CLEAR_PX;
+      if (ctx.zones.some((z) => rectDist2(z.rect, x, y) < zc * zc)) continue;
       const k = ctx.terrain.kindAt(x, y);
       if (k === TERRAIN.WATER || k === TERRAIN.SHALLOW || k === TERRAIN.RIM) continue;
       if (!ctx.free({ x: x - r - 64, y: y - r - 64, w: 2 * (r + 64), h: 2 * (r + 64) }, 0)) continue;

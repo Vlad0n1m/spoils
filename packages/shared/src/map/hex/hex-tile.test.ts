@@ -18,6 +18,7 @@ import { generateMap } from "../generate.js";
 import { lockedRooms, matchCollisionIndex } from "../locks.js";
 import { getCollisionIndex, hasSiteOverlay, mapHash, setSiteKind, siteKindOn, siteOverlay, terrainAt } from "../query.js";
 import { TERRAIN, type MapData } from "../types.js";
+import { distSqPointPolyline } from "../util.js";
 import { hexLayout } from "./layout.js";
 import { placeZones, planEdges, polylineCrossings } from "./plan.js";
 import { tileRecipe } from "./recipe.js";
@@ -358,7 +359,56 @@ test("hex tile: validateTile catches what it must (HW §6.8)", () => {
   }), /river crossed 0 \+ 0 times/);
 });
 
-test("hex docs: the HW §0 row of the tile generator names every value tile.ts and site.ts export, and every name in it exists", async () => {
+test("hex tile: validateTile checks posts, the class mix, zones and the yard by the spec, not by construction (HW §6.2, §6.5, §6.6)", () => {
+  const errs = (m: MapData, f: (m: MapData) => void) => {
+    const c = copyMap(m);
+    f(c);
+    return validateTile(c, { skipSets: true }).errors.join(" | ");
+  };
+  const posts = (m: MapData) => m.npcPosts!;
+  // Road camps: exactly GEN.ROAD_CAMPS, clear of zones, apart.
+  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).filter((p) => p !== posts(m).find((q) => q.kind === "road")))), /1 road camps \(GEN.ROAD_CAMPS 2\)/);
+  const camps = posts(T2).filter((p) => p.kind === "road");
+  const z0 = T2.zones[0]!.rect;
+  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => (p === camps[0] ? { ...p, x: z0.x + 200, y: z0.y + 200 } : p)))), /road camp \d+ within 256 of zone/);
+  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => (p === camps[1] ? { ...p, x: camps[0]!.x + 300, y: camps[0]!.y } : p)))), /road camps \d+ and \d+ closer than 2000/);
+  // The class mix: every post classed, the shares of NPC_TILE.TIERS[t].mix.
+  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => ({ ...p, cls: "top" as const })))), /top NPCs \(NPC_TILE mix 0 %/);
+  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p, i) => (i === 0 ? { ...p, cls: undefined } : p)))), /without its class/);
+  // Posts keep NPC.SPAWN_CLEAR_PX from spawns and NPC.EXTRACT_CLEAR_PX from extracts.
+  const sp = T1.spawns[0]!;
+  const zonePost = posts(T1).find((p) => p.kind !== "bld")!;
+  assert.match(errs(T1, (m) => (m.npcPosts = posts(m).map((p) => (p === zonePost ? { ...p, x: sp.x + 400, y: sp.y } : p)))), /within 2500 of a spawn/);
+  const p1 = T2.extracts.find((e) => e.kind === "paid")!;
+  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p, i) => (i === 0 ? { ...p, x: p1.x + 300, y: p1.y } : p)))), /within 2000 of an extract/);
+  // Zones: outside the gate corridors, GEN.ZONE_EXTRACT_CLEAR_PX beyond an extract.
+  const g = T2.gates![0]!;
+  const c = edgeToXY(g.slot as EdgeSlot, 0, 1_000);
+  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { x: c.x - 100, y: c.y - 100, w: 200, h: 200 } })), /in the corridor of gate/);
+  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { x: p1.x + p1.r + 100, y: p1.y - 100, w: 400, h: 400 } })), /within 400 px of extract P1/);
+  // The yard: no containers or loose loot in its field; its ground GRAVEL / CONCRETE beside the roads.
+  const yr = T2.site!.rect;
+  const cx = yr.x + yr.w / 2, cy = yr.y + yr.h / 2;
+  assert.match(errs(T2, (m) => (m.containers[0] = { ...m.containers[0]!, x: cx + 900, y: cy + 900 })), /containers in the yard field/);
+  assert.match(errs(T2, (m) => (m.lootSpots[0] = { ...m.lootSpots[0]!, x: cx + 900, y: cy + 900 })), /loot spots in the yard field/);
+  // A ground cell of the yard far from every road.
+  const cell = T2.terrainCell;
+  let at = -1;
+  for (let y = yr.y + cell; y < yr.y + yr.h - cell && at < 0; y += cell) {
+    for (let x = yr.x + cell; x < yr.x + yr.w - cell && at < 0; x += cell) {
+      if (T2.roads.every((r) => distSqPointPolyline(x, y, r.pts) > (r.width + 2 * cell) ** 2)) at = Math.floor(y / cell) * T2.terrainCols + Math.floor(x / cell);
+    }
+  }
+  assert.ok(at >= 0);
+  const paint = (k: number) => (m: MapData) => {
+    m.terrain = m.terrain.slice();
+    m.terrain[at] = k;
+  };
+  assert.match(errs(T2, paint(TERRAIN.FOREST)), /1 yard cells not GRAVEL \/ CONCRETE or a road/);
+  assert.match(errs(T2, paint(TERRAIN.DIRT)), /1 yard cells of road ground off the roads/);
+});
+
+test("hex docs: the HW §0 row of the tile generator names every value map/hex/{recipe,biomes,plan,gates,site,tile}.ts export, and every name in it exists", async () => {
   // No skip: a missing spec or a reworded row fails here instead of turning the guard off.
   const p = fileURLToPath(new URL("../../../../../docs/HEX_WORLD.md", import.meta.url));
   const row = readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("| `map/hex/{recipe,biomes,plan,gates,site,tile}.ts`"));
@@ -366,13 +416,20 @@ test("hex docs: the HW §0 row of the tile generator names every value tile.ts a
   const cols = row.split(" | ");
   const ticks = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
   const named = new Set(ticks(row));
-  const mods = { tile: (await import("./tile.js")) as Record<string, unknown>, site: (await import("./site.js")) as Record<string, unknown> };
+  const mods: Record<string, Record<string, unknown>> = {
+    recipe: await import("./recipe.js"),
+    biomes: await import("./biomes.js"),
+    plan: await import("./plan.js"),
+    gates: await import("./gates.js"),
+    site: await import("./site.js"),
+    tile: await import("./tile.js"),
+  };
   const query = (await import("../query.js")) as Record<string, unknown>;
   const missing: string[] = [];
   for (const [m, mod] of Object.entries(mods)) for (const name of Object.keys(mod)) if (!named.has(name)) missing.push(`${m}.${name}`);
   assert.deepEqual(missing, [], "add the export to the tile generator row of the HW §0 table");
-  // Objects and functions the row lists (its 2nd and 3rd columns) are exports of tile.ts, site.ts or map/query.ts.
+  // Objects and functions the row lists (its 2nd and 3rd columns) are exports of these modules or of map/query.ts.
   const listed = [...ticks(cols[1]!), ...ticks(cols[2]!)].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
-  const unknown = listed.filter((n) => !(n in mods.tile) && !(n in mods.site) && !(n in query));
-  assert.deepEqual(unknown, [], "the HW §0 row names something tile.ts / site.ts / map/query.ts do not export");
+  const unknown = listed.filter((n) => !Object.values(mods).some((mod) => n in mod) && !(n in query));
+  assert.deepEqual(unknown, [], "the HW §0 row names something the generator modules / map/query.ts do not export");
 });

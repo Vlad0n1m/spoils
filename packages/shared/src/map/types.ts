@@ -9,6 +9,7 @@
  */
 
 import type { Circle, Rect, SolidCircle, SolidRect } from "../geometry.js";
+import type { NpcClass } from "../npc.js";
 
 /**
  * Terrain kinds stored in MapData.terrain (one byte per TERRAIN_CELL² cell). The high bit
@@ -246,6 +247,11 @@ export interface NpcPost {
   chance: number;
   /** Building posts (kind "bld", POI garrison): index of the building it holds in MapData.buildings. */
   building?: number;
+  /**
+   * Marauder class the generator assigned (hex tiles: the NPC_TILE mix, HW §6.5); absent — the class
+   * follows the post (npcClassOfPost: road camps low, POI posts by zone tier), as on the Steppe.
+   */
+  cls?: NpcClass;
 }
 
 export type AmbientKind = "river" | "sawmill" | "generator" | "forest" | "wind";

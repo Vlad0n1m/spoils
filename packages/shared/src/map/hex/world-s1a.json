@@ -1,7 +1,7 @@
 {
   "layoutId": "s1a",
   "genVersion": 1,
-  "worldDigest": "5e1e501c",
+  "worldDigest": "3f0e65e4",
   "tiles": [
     {
       "key": "1,0",
@@ -681,7 +681,7 @@
       "name": "Saltmarsh",
       "tier": 2,
       "biome": "badlands",
-      "hash": "3ff166d5",
+      "hash": "0defe2ee",
       "zones": [
         {
           "id": "z0",
@@ -765,8 +765,8 @@
           "id": "P1",
           "name": "Smuggler's Exit",
           "kind": "paid",
-          "x": 12288,
-          "y": 13952,
+          "x": 12416,
+          "y": 13696,
           "r": 150
         }
       ]
@@ -873,7 +873,7 @@
       "name": "Ridgeback",
       "tier": 2,
       "biome": "badlands",
-      "hash": "0546aa1f",
+      "hash": "c8cc9b4d",
       "zones": [
         {
           "id": "z0",
@@ -957,8 +957,8 @@
           "id": "P1",
           "name": "Smuggler's Exit",
           "kind": "paid",
-          "x": 12160,
-          "y": 2176,
+          "x": 12288,
+          "y": 2432,
           "r": 150
         }
       ]
@@ -969,7 +969,7 @@
       "name": "Ironwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "f0f5be2c",
+      "hash": "6f3ef6a1",
       "zones": [
         {
           "id": "z0",
@@ -1059,7 +1059,7 @@
           "id": "P1",
           "name": "Smuggler's Exit",
           "kind": "paid",
-          "x": 8192,
+          "x": 8064,
           "y": 1792,
           "r": 150
         }

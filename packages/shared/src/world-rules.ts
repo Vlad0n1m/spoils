@@ -254,12 +254,20 @@ export const GEN = {
   /** A corner zone aims at its hex vertex shifted by the seed at most this far (each axis); zone layouts tried before the recipe comes up short. */
   ZONE_CORNER_JITTER_PX: 900,
   ZONE_ATTEMPTS: 12,
+  /** Zones keep this far beyond an extract's radius, and this far off the gate corridors (the rule is «outside»; the pad is the generator's margin). */
+  ZONE_EXTRACT_CLEAR_PX: 400,
+  ZONE_CORRIDOR_PAD_PX: 128,
   /** Roads: asphalt / dirt width, px; MST + this many extra edges. */
   ROAD_ASPHALT_PX: 256,
   ROAD_DIRT_PX: 160,
   ROAD_EXTRA_EDGES: 1,
-  /** NPC road camps per tile, on the gate, home and link roads (validateTile wants exactly this many). */
+  /**
+   * NPC road camps per tile, on the gate, home and link roads (validateTile wants exactly this many):
+   * first with the Steppe's clearances (NPC.ROAD_CAMP_ZONE_CLEAR_PX from zones, NPC.ROAD_CAMP_SEP_PX
+   * apart), the rest with ROAD_CAMP_RELAXED — a hex corner zone leaves little road 1 000 px clear.
+   */
   ROAD_CAMPS: 2,
+  ROAD_CAMP_RELAXED: { ZONE_CLEAR_PX: 256, SEP_PX: 2_000, STEP_PX: 128 },
   /** River: at least this many crossings, this far from gates and the yard. */
   RIVER_MIN_CROSSINGS: 2,
   RIVER_CLEAR_PX: 1_500,
@@ -350,7 +358,7 @@ export const NPC_TILE = {
    */
   GARRISON_SEEDS: 16,
   GARRISON_TOL: 0.1,
-  MIX_TOL: 0.05,
+  MIX_TOL: 0.03,
   OUTPOST_ZONE_CLEAR_PX: 256,
   /** Human reserve = this × the largest seat capacity of the tile (SEAT.CAP via gates + RIVAL_EXTRA). */
   HUMAN_RESERVE_PER_SEAT: 6,

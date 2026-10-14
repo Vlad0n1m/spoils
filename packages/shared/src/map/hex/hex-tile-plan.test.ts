@@ -9,10 +9,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { WORLD } from "../../constants.js";
 import { SOLID } from "../../geometry.js";
-import { rollNpcSpawns } from "../../npc.js";
+import { MARAUDER, NPC_CLASSES, npcClassOfPost, rollNpcSpawns, type NpcClass } from "../../npc.js";
 import { mulberry32 } from "../../rng.js";
 import { GEN, NPC_TILE, TILE, type Biome, type EdgeSlot, type TileTier } from "../../world-rules.js";
 import { GenCtx } from "../context.js";
+import { RIVER_BANK, RIVER_HALF_WIDTH } from "../steppe.js";
 import { generateMap } from "../generate.js";
 import { TERRAIN, type MapData, type ZoneKind } from "../types.js";
 import { distSqPointPolyline, rngFor } from "../util.js";
@@ -21,7 +22,7 @@ import { hexLayout } from "./layout.js";
 import { d2, polylineCrossings, rectDist2 } from "./plan.js";
 import { tileRecipe } from "./recipe.js";
 import { hexCellInside, hexDepth, hexGateCentre, hexNearestEdge, xyToEdge } from "./shape.js";
-import { generateTile, planTile, riverCrossings, tileDef, tileGarrison, zonePostsWanted, type TilePlan } from "./tile.js";
+import { generateTile, planTile, riverCrossings, tileDef, tileGarrison, tileNpcMix, zonePostsWanted, type TilePlan } from "./tile.js";
 
 const layout = hexLayout();
 const maps = new Map(layout.tiles.map((t) => [t.key, generateMap(t.mapId as MapData["id"])]));
@@ -304,7 +305,7 @@ test("hex tile: the garrison — expected NPCs on the posts within NPC_TILE.GARR
     let sum = 0;
     for (let s = 0; s < 40; s++) for (const q of rollNpcSpawns(7_000 + s * 7_919, posts)) sum += q.members;
     assert.ok(Math.abs(sum / 40 - want) <= want * (NPC_TILE.GARRISON_TOL + 0.05), `${m.id}: 40 rolls ${(sum / 40).toFixed(1)} vs ${want}`);
-    // Outposts (no zone) carry the tile's tier — its NPC class — and always spawn.
+    // Outposts (no zone) carry the tile's tier and always spawn (their class comes from the mix).
     for (const p of posts) if (p.kind === "poi" && p.zone === null) assert.deepEqual([p.tier, p.chance], [tier, 1], m.id);
     for (const z of m.zones) {
       zones++;
@@ -314,4 +315,49 @@ test("hex tile: the garrison — expected NPCs on the posts within NPC_TILE.GARR
   // Most zones get room for their POI minimum; the rest are corner zones whose ground is mostly within
   // GATE.CLEAR.POSTS of two gates' arrival points (plan §5 item 86) — the outposts make up for them.
   assert.ok(roomy / zones >= ZONES_WITH_ROOM, `${roomy} of ${zones} zones with room for their minimum`);
+});
+
+test("hex tile: GEN.ROAD_CAMPS road camps on every tile — beside a road, ROAD_CAMP_RELAXED clear of zones and apart", () => {
+  const RC = GEN.ROAD_CAMP_RELAXED;
+  let strict = 0;
+  for (const m of maps.values()) {
+    const camps = (m.npcPosts ?? []).filter((p) => p.kind === "road");
+    assert.equal(camps.length, GEN.ROAD_CAMPS, `${m.id}: ${camps.length} road camps`);
+    for (const c of camps) {
+      assert.ok(m.roads.some((r) => r.kind !== "rail" && distSqPointPolyline(c.x, c.y, r.pts) <= (r.width / 2 + 168) ** 2), `${m.id}: camp ${c.id} off the roads`);
+      assert.ok(m.zones.every((z) => rectDist2(z.rect, c.x, c.y) >= RC.ZONE_CLEAR_PX ** 2), `${m.id}: camp ${c.id} by a zone`);
+      // A camp the Steppe's clearance (1 000 px from zones) also allows.
+      if (m.zones.every((z) => rectDist2(z.rect, c.x, c.y) >= 1_000 ** 2)) strict++;
+    }
+    assert.ok(d2(camps[0]!.x, camps[0]!.y, camps[1]!.x, camps[1]!.y) >= RC.SEP_PX ** 2, `${m.id}: camps closer than ${RC.SEP_PX}`);
+  }
+  // The relaxed clearances are the fallback, not the rule: a good part keeps the Steppe's 1 000 px.
+  assert.ok(strict >= maps.size / 2, `${strict} of ${2 * maps.size} camps keep 1 000 px from zones`);
+});
+
+test("hex tile: the NPC class mix of NPC_TILE.TIERS[t].mix within NPC_TILE.MIX_TOL, every post with its class, patrols within half the leash", () => {
+  for (const m of maps.values()) {
+    const tier = m.tile!.tier as TileTier;
+    const posts = m.npcPosts ?? [];
+    const mix = NPC_TILE.TIERS[tier].mix as Readonly<Partial<Record<NpcClass, number>>>;
+    const have = tileNpcMix(posts);
+    const total = tileGarrison(posts);
+    assert.ok(Math.abs(NPC_CLASSES.reduce((a, c) => a + have[c], 0) - total) < 1e-6, m.id);
+    for (const c of NPC_CLASSES) {
+      const share = (100 * have[c]) / total;
+      assert.ok(Math.abs(share - (mix[c] ?? 0)) <= NPC_TILE.MIX_TOL * 100, `${m.id}: ${c} ${share.toFixed(1)} % (want ${mix[c] ?? 0})`);
+      if ((mix[c] ?? 0) === 0) assert.ok(posts.every((p) => p.cls !== c), `${m.id}: a ${c} post outside the mix`);
+    }
+    for (const p of posts) {
+      assert.ok(p.cls !== undefined && npcClassOfPost(p) === p.cls, `${m.id}: post ${p.id} without its class`);
+      const half = MARAUDER[p.cls].leashPx / 2;
+      for (const q of p.patrol) assert.ok(d2(q.x, q.y, p.x, p.y) <= half * half, `${m.id}: post ${p.id} patrols past half its leash`);
+    }
+    // On T3 / T4 the mix has no low class: the road camps take the lowest class of the mix.
+    if (tier >= 3) for (const p of posts) if (p.kind === "road") assert.notEqual(p.cls, "low", m.id);
+  }
+});
+
+test("hex tile: GEN.RIVER_ZONE_CLEAR_PX is the Steppe river's bank and 64 px", () => {
+  assert.equal(GEN.RIVER_ZONE_CLEAR_PX, RIVER_HALF_WIDTH + RIVER_BANK + 64);
 });

@@ -665,43 +665,80 @@ export function placeNpcPosts(ctx: GenCtx, roads: { ids: readonly string[]; squa
   }
 
   // Road camps on the wild stretches.
+  placeRoadCamps(ctx, rng, roads.ids, roads.squads, { zone: c.zone, campSep: c.campSep, step: 256 });
+}
+
+/**
+ * Road camps (NPC_CAMPS.road squads, kind "road") beside the stretches of the roads `ids` until the map
+ * has `want` of them (camps already placed count): candidates every `step` px on both sides
+ * (road width / 2 + 160 out), shuffled per road and taken round-robin over the roads so camps spread
+ * instead of clustering on the longest one; ≥ `clear.zone` px from any zone rect, ≥ `clear.campSep`
+ * from other road camps, ≥ CABIN_CLEAR_PX from hunter cabins, plus every post rule of placeNpcPosts
+ * (ground, spawn / extract / boss clearances, POST_MIN_SEP_PX from posts, ctx.postOk). The Steppe
+ * calls it once with its own clearances; hex tiles call it again with GEN.ROAD_CAMP_* when short
+ * (map/hex/tile.ts). Returns the road camps on the map.
+ */
+export function placeRoadCamps(
+  ctx: GenCtx,
+  rng: Rng,
+  ids: readonly string[],
+  want: number,
+  clear: { zone: number; campSep: number; step: number },
+): number {
+  const posts = ctx.npcPosts;
+  const camps: NpcPost[] = posts.filter((p) => p.kind === "road");
   const road = NPC_CAMPS.road;
-  if (!road || roads.squads <= 0) return;
-  // Candidates per stretch (shuffled within it), taken round-robin over the stretches so camps
-  // spread over different roads instead of clustering on the longest one.
+  if (!road || want <= camps.length) return camps.length;
+  const k = ctx.block / 1024;
+  const c = npcClearances(k);
+  const groundOk = (x: number, y: number): boolean => {
+    const r: Rect = { x: x - 40, y: y - 40, w: 80, h: 80 };
+    if (!ctx.inBounds(r, 200)) return false;
+    const byte = ctx.terrain.byteAt(x, y);
+    if ((byte & TERRAIN_INDOOR) !== 0) return false;
+    const kind = byte & TERRAIN_KIND_MASK;
+    if (kind === TERRAIN.WATER || kind === TERRAIN.SHALLOW || kind === TERRAIN.BRIDGE || kind === TERRAIN.FOREST) return false;
+    if (!ctx.blocks.free(r, 8)) return false;
+    return !ctx.buildings.some((b) => inRect(grow(b.floor, 64), x, y));
+  };
+  const apart = (x: number, y: number, list: readonly NpcPost[], d: number) => list.every((p) => dist2(p.x, p.y, x, y) >= d * d);
+  const ok = (x: number, y: number) => groundOk(x, y) && npcPostClear(ctx, c, x, y) && apart(x, y, posts, c.sep) && (ctx.postOk === null || ctx.postOk(x, y));
+  // Candidates per stretch (shuffled within it), taken round-robin over the stretches.
   const perRoad: Array<Array<[number, number]>> = [];
-  for (const id of roads.ids) {
+  for (const id of ids) {
     const ri0 = ctx.roadIds.indexOf(id);
     if (ri0 < 0) continue;
     const rd = ctx.roads[ri0]!;
     const off = Math.round(rd.width / 2 + 160);
     const list: Array<[number, number]> = [];
-    for (const q of polySamples(rd.pts, 256)) {
+    for (const q of polySamples(rd.pts, clear.step)) {
       for (const o of [off, -off]) list.push([Math.round(q.x - q.ny * o), Math.round(q.y + q.nx * o)]);
     }
     perRoad.push(shuffle(rng, list));
   }
   const cabins = ctx.buildings.filter((b) => b.zone === "");
-  const campOk = (x: number, y: number, camps: readonly NpcPost[]): boolean => {
-    if (ctx.zones.some((z) => rectDist2(z.rect, x, y) < c.zone * c.zone)) return false;
+  const campOk = (x: number, y: number): boolean => {
+    if (ctx.zones.some((z) => rectDist2(z.rect, x, y) < clear.zone * clear.zone)) return false;
     if (cabins.some((b) => rectDist2(b.floor, x, y) < c.cabin * c.cabin)) return false;
-    return apart(x, y, camps, c.campSep) && ok(x, y);
+    return apart(x, y, camps, clear.campSep) && ok(x, y);
   };
-  const camps: NpcPost[] = [];
   const cursor = perRoad.map(() => 0);
-  for (let progress = true; progress && camps.length < roads.squads; ) {
+  for (let progress = true; progress && camps.length < want; ) {
     progress = false;
-    for (let r = 0; r < perRoad.length && camps.length < roads.squads; r++) {
+    for (let r = 0; r < perRoad.length && camps.length < want; r++) {
       const list = perRoad[r]!;
       while (cursor[r]! < list.length) {
         const [x, y] = list[cursor[r]!++]!;
-        if (!campOk(x, y, camps)) continue;
-        camps.push(post(null, "road", x, y, road));
+        if (!campOk(x, y)) continue;
+        const p: NpcPost = { id: posts.length, zone: null, tier: 0, kind: "road", x, y, patrol: [], size: [road.size[0], road.size[1]], chance: road.chance };
+        posts.push(p);
+        camps.push(p);
         progress = true;
         break;
       }
     }
   }
+  return camps.length;
 }
 
 // ───────────────────────── ambient emitters (audio reads positions instead of hardcoding them)
