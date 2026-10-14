@@ -1,0 +1,10 @@
+{
+  "//": "Typecheck of the WP-6 bench harness in plain JS (run-browser.mjs, server.mjs and its test, report.mjs, build.mjs) by its JSDoc. Implicit any is allowed (bench JSON is untyped); everything else is strict. The two page entries come along for their `window.hexBench` / `window.hopProto` declarations. Part of `pnpm typecheck` (apps/web typecheck).",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noImplicitAny": false
+  },
+  "include": ["*.mjs", "tile-gen-entry.ts", "hop-proto/entry.ts"]
+}

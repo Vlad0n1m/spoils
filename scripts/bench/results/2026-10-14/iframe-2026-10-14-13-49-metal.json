@@ -1,0 +1,48 @@
+{
+  "meta": {
+    "at": "2026-10-14T13:49:27.471Z",
+    "gpu": "metal",
+    "playwright": "1.64.0",
+    "chrome": "151.0.7922.34",
+    "exe": "/Users/vlad/Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+    "cpu": "Apple M3 Pro",
+    "cores": 12,
+    "loadavg": [
+      9.4,
+      11.7,
+      9.4
+    ]
+  },
+  "runs": [
+    {
+      "sandbox": null,
+      "probe": {
+        "origin": "http://localhost:50315",
+        "inIframe": true,
+        "url": "ok 87",
+        "blob": "ok 86",
+        "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
+      }
+    },
+    {
+      "sandbox": "allow-scripts allow-same-origin",
+      "probe": {
+        "origin": "http://localhost:50315",
+        "inIframe": true,
+        "url": "ok 84",
+        "blob": "ok 77",
+        "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
+      }
+    },
+    {
+      "sandbox": "allow-scripts",
+      "probe": {
+        "origin": "null",
+        "inIframe": true,
+        "url": "error: SecurityError: Failed to construct 'Worker': Script at 'http://localhost:50315/bench/dist/hex-bench-worker.js' cannot be accessed from origin 'null'.",
+        "blob": "ok 76",
+        "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
+      }
+    }
+  ]
+}

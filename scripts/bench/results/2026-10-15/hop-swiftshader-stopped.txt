@@ -1,0 +1,15 @@
+bundles: tile-gen.js 280 KB, hex-bench-worker.js 267 KB, hop-proto.js 813 KB
+chrome 151.0.7922.34 (playwright-core 1.64.0), gpu swiftshader; load 5.5 5.5 5.9
+hop 4× switch/par rtt 100: hop p50 1122.9 p95 1355 max 1540.2 | local p50 197.7 | frame 502.6 | wait 309.2 | chan gap p95 51.6 | lost 0 (retired 0) | heap 11.7→23.6
+  waiting for load < 8 (now 10.7)
+hop 4× switch/par rtt 100: hop p50 1240.3 p95 1631.6 max 1639.9 | local p50 195.6 | frame 574.8 | wait 309.7 | chan gap p95 84.1 | lost 0 (retired 0) | heap 11.7→23.6
+  waiting for load < 8 (now 15.0)
+  waiting for load < 8 (now 11.6)
+  waiting for load < 8 (now 8.1)
+hop 4× restart/par rtt 100: hop p50 2290.3 p95 2900.3 max 2998.7 | local p50 616.5 | frame 1131.8 | wait 306.6 | chan gap p95 104.8 | lost 0 (retired 24) | heap 23.4→22.1
+  waiting for load < 8 (now 13.0)
+  waiting for load < 8 (now 13.8)
+  waiting for load < 8 (now 12.9)
+  waiting for load < 8 (now 10.1)
+  waiting for load < 8 (now 18.7)
+  waiting for load < 8 (now 21.0)
