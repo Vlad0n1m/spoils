@@ -1,0 +1,173 @@
+/**
+ * Replays on disk and as evidence (WP-13, HEX_WORLD.md §13, GS §8.5): with REPLAY_DIR a chunk is a file
+ * and its row the index; the 60-day retention and the emergency purge at DISK_PURGE never touch a
+ * pinned replay; each emergency deletion is an admin_audit row and the run alerts; weekly pins take the
+ * best sessions of the week's top guilds.
+ * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_13_integrity \
+ *   ../game-server/node_modules/.bin/tsx --test src/lib/integrity/replays.test.ts
+ */
+import { after, before, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { sql } from "drizzle-orm";
+import { INTEGRITY, REPLAY, decodeReplayChunk, encodeReplayChunk } from "@extract/shared";
+import { closeTestDb, lockTestDb, makeUser, openTestDb } from "../inventory/test-db";
+import { readReplayChunks, storeReplayChunk, type ReplayChunkUploadParsed } from "../admin/replay";
+import { chunkPath } from "../admin/replay-disk";
+import { emergencyPurge, pinReplay, pinWeeklyTop, runReplayRetention } from "./replay-pins";
+
+const { db, pool } = openTestDb();
+let dir = "";
+before(async () => {
+  await lockTestDb(pool);
+  dir = await mkdtemp(path.join(tmpdir(), "spoils-replays-"));
+});
+after(async () => {
+  await rm(dir, { recursive: true, force: true });
+  await closeTestDb(pool);
+});
+beforeEach(async () => {
+  await db.execute(sql`truncate table replays, replay_chunks, replay_pins, admin_audit, season_points, season_guild_weeks, raid_entries, guild_members, guilds restart identity cascade`);
+});
+
+const NOW = new Date("2026-10-14T12:00:00Z");
+const DAY = 86_400_000;
+
+function upload(matchId: string, seq: number, startedAt: number): { u: ReplayChunkUploadParsed; data: Buffer } {
+  const raw = encodeReplayChunk({ v: REPLAY.VERSION, seq, startMs: seq * 60_000, endMs: (seq + 1) * 60_000, final: false, roster: [], frames: [], events: [{ t: seq * 60_000, type: "wipe" }] });
+  const data = deflateRawSync(raw);
+  return {
+    u: { v: REPLAY.VERSION, matchId, cycleId: 1, shard: 0, mapId: "steppe", cycleStartsAt: startedAt, seq, startMs: seq * 60_000, endMs: (seq + 1) * 60_000, frames: 0, events: 1, entries: 1, final: false, rawBytes: raw.length, data: data.toString("base64") },
+    data,
+  };
+}
+
+async function stored(matchId: string, startedAt: number, chunks = 1): Promise<void> {
+  for (let s = 0; s < chunks; s++) {
+    const { u, data } = upload(matchId, s, startedAt);
+    assert.equal((await storeReplayChunk(db, u, data, dir)).status, "stored");
+  }
+}
+
+test("REPLAY_DIR: the chunk is a file, the row its index; reads come from the file; a repeat writes nothing", async () => {
+  const id = randomUUID();
+  await stored(id, NOW.getTime(), 2);
+  const rows = await db.execute<{ seq: number; has: boolean }>(sql`select seq, data is not null as has from replay_chunks where match_id = ${id} order by seq`);
+  assert.deepEqual(rows.rows.map((r) => r.has), [false, false]);
+  assert.ok(existsSync(chunkPath(dir, id, 0)) && existsSync(chunkPath(dir, id, 1)));
+  const { u, data } = upload(id, 1, NOW.getTime());
+  assert.equal((await storeReplayChunk(db, u, data, dir)).status, "exists");
+  const prev = process.env.REPLAY_DIR;
+  process.env.REPLAY_DIR = dir;
+  try {
+    const r = await readReplayChunks(db, id, 0, 5);
+    assert.deepEqual(r!.chunks.map((c) => c.seq), [0, 1]);
+    assert.equal(decodeReplayChunk(inflateRawSync(Buffer.from(r!.chunks[1]!.data, "base64"))).seq, 1);
+  } finally {
+    if (prev === undefined) delete process.env.REPLAY_DIR;
+    else process.env.REPLAY_DIR = prev;
+  }
+  assert.throws(() => chunkPath(dir, "../etc", 0), /bad id/);
+});
+
+test("retention: unpinned replays older than RETENTION_DAYS go with their files; pinned ones stay; expired pins are dropped", async () => {
+  const old = randomUUID();
+  const pinned = randomUUID();
+  const expired = randomUUID();
+  const fresh = randomUUID();
+  const long = NOW.getTime() - (INTEGRITY.REPLAYS.RETENTION_DAYS + 1) * DAY;
+  await stored(old, long);
+  await stored(pinned, long);
+  await stored(expired, long);
+  await stored(fresh, NOW.getTime() - DAY);
+  await pinReplay(db, { matchId: pinned, reason: "flag", ref: "7", until: new Date(NOW.getTime() + DAY) }, NOW);
+  await pinReplay(db, { matchId: expired, reason: "flag", ref: "8", until: new Date(NOW.getTime() - 1) }, NOW);
+  const alerts: string[] = [];
+  // A budget far above the use: no emergency purge (without one the REPLAY_DIR volume itself is the budget).
+  const r = await runReplayRetention(db, { now: NOW, dir, budget: 10 ** 12, alert: async (t) => void alerts.push(t) });
+  assert.equal(r.expiredPins, 1);
+  assert.equal(r.deleted, 2);
+  const left = await db.execute<{ match_id: string }>(sql`select match_id::text as match_id from replays order by started_at, match_id`);
+  assert.deepEqual(left.rows.map((x) => x.match_id).sort(), [pinned, fresh].sort());
+  assert.ok(!existsSync(path.join(dir, old)) && !existsSync(path.join(dir, expired)));
+  assert.ok(existsSync(chunkPath(dir, pinned, 0)), "a pinned replay keeps its files");
+  assert.deepEqual(alerts, []);
+});
+
+test("a later pin keeps the later end; no end wins", async () => {
+  const id = randomUUID();
+  await stored(id, NOW.getTime());
+  await pinReplay(db, { matchId: id, reason: "flag", ref: "1", until: new Date(NOW.getTime() + DAY) }, NOW);
+  await pinReplay(db, { matchId: id, reason: "flag", ref: "1", until: new Date(NOW.getTime() + 5 * DAY) }, NOW);
+  await pinReplay(db, { matchId: id, reason: "flag", ref: "1", until: new Date(NOW.getTime() + 2 * DAY) }, NOW);
+  let r = await db.execute<{ until: Date | null }>(sql`select until from replay_pins`);
+  assert.equal(new Date(r.rows[0]!.until!).getTime(), NOW.getTime() + 5 * DAY);
+  await pinReplay(db, { matchId: id, reason: "flag", ref: "1", until: null }, NOW);
+  r = await db.execute<{ until: Date | null }>(sql`select until from replay_pins`);
+  assert.equal(r.rows[0]!.until, null);
+});
+
+test("emergency purge from DISK_PURGE: the oldest unpinned replays go until the use drops, each audited; pinned never", async () => {
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  for (const [i, id] of ids.entries()) await stored(id, NOW.getTime() - (10 - i) * DAY);
+  await pinReplay(db, { matchId: ids[0]!, reason: "admin", ref: "", until: null }, NOW);
+  const bytes = await db.execute<{ b: string }>(sql`select sum(bytes)::text as b from replays`);
+  const total = Number(bytes.rows[0]!.b);
+  const per = total / ids.length;
+  // A budget the four replays fill to 100 %: two unpinned (the oldest after the pinned one) must go to drop below 85 %.
+  const alerts: string[] = [];
+  const r = await emergencyPurge(db, { now: NOW, dir, budget: total, alert: async (t) => void alerts.push(t) });
+  assert.ok(r.share !== null && r.share < INTEGRITY.REPLAYS.DISK_PURGE);
+  assert.ok(r.deleted.length >= 1 && r.deleted.length <= 3);
+  assert.ok(!r.deleted.includes(ids[0]!), "the pinned replay stays");
+  assert.equal(r.deleted[0], ids[1], "oldest unpinned first");
+  const audit = await db.execute<{ action: string; target: string; admin_nickname: string }>(sql`select action, target, admin_nickname from admin_audit order by id`);
+  assert.equal(audit.rows.length, r.deleted.length);
+  assert.ok(audit.rows.every((a) => a.action === "replay_emergency_delete" && a.admin_nickname === "system"));
+  assert.equal(alerts.length, 1);
+  assert.ok(per > 0);
+  // Only pinned left over the line: nothing more is deleted, ever.
+  const r2 = await emergencyPurge(db, { now: NOW, dir, budget: 1, alert: async () => {} });
+  const left = await db.execute<{ match_id: string }>(sql`select match_id::text as match_id from replays`);
+  assert.deepEqual(left.rows.map((x) => x.match_id), [ids[0]]);
+  assert.ok(r2.share! >= INTEGRITY.REPLAYS.DISK_PURGE, "the pinned replay keeps the disk over the line; it is never deleted");
+});
+
+test("the disk alert from DISK_ALERT without a purge", async () => {
+  const id = randomUUID();
+  await stored(id, NOW.getTime());
+  const b = Number((await db.execute<{ b: string }>(sql`select sum(bytes)::text as b from replays`)).rows[0]!.b);
+  const alerts: string[] = [];
+  const budget = Math.ceil(b / ((INTEGRITY.REPLAYS.DISK_ALERT + INTEGRITY.REPLAYS.DISK_PURGE) / 2));
+  const r = await runReplayRetention(db, { now: NOW, dir, budget, alert: async (t) => void alerts.push(t) });
+  assert.equal(r.emergency, 0);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0]!, /replay disk at/);
+});
+
+test("weekly pins: the best sessions of every member of the week's top guilds", async () => {
+  const g = randomUUID();
+  const u = await makeUser(db);
+  await db.execute(sql`insert into guilds (id, name, tag) values (${g}, 'Pinned', 'PIN')`);
+  await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-05', 100)`);
+  const matches: string[] = [];
+  for (let i = 0; i < INTEGRITY.REPLAYS.WEEKLY_PINS + 1; i++) {
+    const m = randomUUID();
+    const e = randomUUID();
+    matches.push(m);
+    await stored(m, NOW.getTime() - 5 * DAY);
+    await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status) values (${e}, ${m}, 1, ${u}, 'exited')`);
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week) values ('s1', ${g}, ${u}, 'extract', ${e}, ${10 + i}, ${10 + i}, '2026-10-05')`);
+  }
+  assert.equal(await pinWeeklyTop(db, "s1", "2026-10-05", null, NOW), INTEGRITY.REPLAYS.WEEKLY_PINS);
+  const pins = await db.execute<{ match_id: string }>(sql`select match_id::text as match_id from replay_pins where reason = 'weekly'`);
+  assert.deepEqual(pins.rows.map((r) => r.match_id).sort(), matches.slice(1).sort(), "the lowest-scoring session is not pinned");
+  assert.equal(await pinWeeklyTop(db, "s1", "2026-10-05", null, NOW), INTEGRITY.REPLAYS.WEEKLY_PINS, "idempotent");
+  const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from replay_pins`);
+  assert.equal(Number(n.rows[0]!.n), INTEGRITY.REPLAYS.WEEKLY_PINS);
+});

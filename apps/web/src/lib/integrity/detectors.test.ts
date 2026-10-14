@@ -1,0 +1,208 @@
+/**
+ * Integrity detectors on synthetic data (WP-13, GS §8.3): each rule A-1…A-15 fires on the pattern it is
+ * for and stays quiet on its look-alike. Pure — no database.
+ * Run (from apps/web): ../game-server/node_modules/.bin/tsx --test src/lib/integrity/detectors.test.ts
+ */
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { INTEGRITY, SEASON_RULES, type ExitTelemetry } from "@extract/shared";
+import { handoffPairs, type Session } from "./detectors/handoff";
+import { altLinkDraft, staffLinkDrafts } from "./detectors/links";
+import { passiveVictimDrafts, pvpMatrixDrafts, type KillRow } from "./detectors/pvp";
+import { botStatsDrafts, rationMinDrafts, voidRateDrafts, type ExitRow } from "./detectors/sessions";
+import { rosterChurnDrafts } from "./detectors/guilds";
+import {
+  afkHoldDrafts,
+  coexistDrafts,
+  feederDrafts,
+  groundPickupDrafts,
+  lateSpikeDrafts,
+  sparringDrafts,
+  sparringEvent,
+  transitDrafts,
+  uncontestedDrafts,
+  type SparringSummary,
+} from "./detectors/events";
+import { DETECTOR_LIST } from "./detectors";
+
+const MIN = 60_000;
+const DAY = 86_400_000;
+const D0 = Date.UTC(2026, 9, 1);
+const A = "00000000-0000-4000-8000-00000000000a";
+const B = "00000000-0000-4000-8000-00000000000b";
+const C = "00000000-0000-4000-8000-00000000000c";
+const G1 = "10000000-0000-4000-8000-000000000001";
+const G2 = "10000000-0000-4000-8000-000000000002";
+const G3 = "10000000-0000-4000-8000-000000000003";
+
+describe("A-1 handoff", () => {
+  const turn = (day: number, gapMs: number): Session[] => [
+    { userId: A, start: D0 + day * DAY + 10 * 60 * MIN, end: D0 + day * DAY + 10 * 60 * MIN + 20 * MIN },
+    { userId: B, start: D0 + day * DAY + 10 * 60 * MIN + 20 * MIN + gapMs, end: D0 + day * DAY + 11 * 60 * MIN + 20 * MIN },
+  ];
+  test("taking turns within GAP_MS on MIN_DAYS days, never together → a pair", () => {
+    const s = Array.from({ length: INTEGRITY.HANDOFF.MIN_DAYS }, (_, d) => turn(d, 2 * MIN)).flat();
+    assert.deepEqual(handoffPairs(s), [{ a: A, b: B, days: INTEGRITY.HANDOFF.MIN_DAYS }]);
+  });
+  test("one day short, a gap over GAP_MS, or one overlap anywhere → nothing", () => {
+    const short = Array.from({ length: INTEGRITY.HANDOFF.MIN_DAYS - 1 }, (_, d) => turn(d, MIN)).flat();
+    assert.deepEqual(handoffPairs(short), []);
+    const slow = Array.from({ length: INTEGRITY.HANDOFF.MIN_DAYS }, (_, d) => turn(d, INTEGRITY.HANDOFF.GAP_MS + 1)).flat();
+    assert.deepEqual(handoffPairs(slow), []);
+    const together = [
+      ...Array.from({ length: INTEGRITY.HANDOFF.MIN_DAYS + 1 }, (_, d) => turn(d, MIN)).flat(),
+      { userId: A, start: D0 + 20 * DAY, end: D0 + 20 * DAY + 30 * MIN },
+      { userId: B, start: D0 + 20 * DAY + 10 * MIN, end: D0 + 20 * DAY + 40 * MIN },
+    ];
+    assert.deepEqual(handoffPairs(together), [], "friends who play together are not one person");
+  });
+});
+
+describe("A-1 / A-13 from account links", () => {
+  test("a linked pair is named by its strongest evidence; a merge-only pair is no finding", () => {
+    const d = altLinkDraft({ lo: A, hi: B, weight: 5, evidence: [{ signal: "visitor", detail: "x", source: "s" }, { signal: "wallet_root", detail: "R", source: "w" }] }, "s1");
+    assert.equal(d?.detector, "wallet_root");
+    assert.equal(d?.windowKey, "s:s1");
+    assert.equal(d?.subjectId, `${A}:${B}`);
+    assert.equal(altLinkDraft({ lo: A, hi: B, weight: 3, evidence: [{ signal: "dev_h", detail: "2d", source: "m" }] }, "s1")?.detector, "alt_link");
+    assert.equal(altLinkDraft({ lo: A, hi: B, weight: 3, evidence: [{ signal: "merge", detail: "merged", source: "users" }] }, "s1"), null);
+  });
+  test("staff_link flags the non-staff side of a pair with staff; staff–staff and strangers are quiet", () => {
+    const pairs = [
+      { lo: A, hi: B, weight: 3, evidence: [{ signal: "dev_h" as const, detail: "", source: "" }] },
+      { lo: A, hi: C, weight: 3, evidence: [{ signal: "dev_h" as const, detail: "", source: "" }] },
+    ];
+    const out = staffLinkDrafts(pairs, new Set([A, C]), "s1");
+    assert.deepEqual(out.map((d) => [d.detector, d.subjectId, d.evidence.staff]), [["staff_link", B, A]]);
+  });
+});
+
+describe("A-2 pvp_matrix / passive_victim", () => {
+  const kill = (kg: string, vg: string | null, o: Partial<KillRow> = {}): KillRow => ({ killerId: A, victimId: B, killerGuild: kg, victimGuild: vg, victimShots: 3, victimDmg: 20, ...o });
+  test("more than GUILD_SHARE of a guild's kills from one victim guild (from SHARE_MIN_KILLS on)", () => {
+    const n = INTEGRITY.A2.SHARE_MIN_KILLS;
+    const farmed = Math.floor(n * INTEGRITY.A2.GUILD_SHARE) + 1;
+    const kills = [...Array.from({ length: farmed }, () => kill(G1, G2)), ...Array.from({ length: n - farmed }, () => kill(G1, G3))];
+    const out = pvpMatrixDrafts(kills, "w:x", "s1").filter((d) => d.evidence.kind === "share");
+    assert.ok(out.some((d) => d.subjectId === `${G1}>${G2}` && d.side === "killer"));
+    assert.deepEqual(pvpMatrixDrafts(kills.slice(0, n - 1), "w:x", "s1").filter((d) => d.evidence.kind === "share"), [], "below the minimum sample");
+  });
+  test("mutual kills ≥ MUTUAL_KILLS with a ratio within RATIO_MIN…RATIO_MAX; a one-sided war is not a trade", () => {
+    const half = INTEGRITY.A2.MUTUAL_KILLS / 2;
+    const trade = [...Array.from({ length: half }, () => kill(G1, G2)), ...Array.from({ length: half }, () => kill(G2, G1))];
+    assert.ok(pvpMatrixDrafts(trade, "w:x", "s1").some((d) => d.evidence.kind === "mutual"));
+    const war = [...Array.from({ length: 9 }, () => kill(G1, G2)), kill(G2, G1), kill(G2, G1)];
+    assert.ok(!pvpMatrixDrafts(war, "w:x", "s1").some((d) => d.evidence.kind === "mutual"));
+  });
+  test("passive victim: deaths without a shot or damage to one guild ≥ A5.PER_PAIR_WEEK (victim side)", () => {
+    const passive = Array.from({ length: INTEGRITY.A5.PER_PAIR_WEEK }, () => kill(G1, G2, { victimShots: 0, victimDmg: 0 }));
+    const out = passiveVictimDrafts(passive, "w:x", "s1");
+    assert.equal(out.length, 1);
+    assert.equal(out[0]!.side, "victim");
+    assert.deepEqual(passiveVictimDrafts([...passive.slice(1), kill(G1, G2)], "w:x", "s1"), []);
+  });
+});
+
+describe("A-9 ration_min, A-10 void_rate, A-11 bot_stats", () => {
+  const exit = (day: number, o: Partial<ExitRow> = {}): ExitRow => ({ userId: A, at: D0 + day * DAY + 12 * 3_600_000, onMapMs: 8.5 * MIN, extracted: 0, dmg: 0, telemetry: null, ...o });
+  test("ration_min: DAYS days in a row with one 8–9 min session without loot and damage", () => {
+    const run = Array.from({ length: INTEGRITY.A9.DAYS }, (_, d) => exit(d));
+    assert.equal(rationMinDrafts(run, "w:x", "s1").length, 1);
+    assert.deepEqual(rationMinDrafts([...run.slice(0, 2), ...run.slice(3)], "w:x", "s1"), [], "a gap day breaks the run");
+    assert.deepEqual(rationMinDrafts([...run, exit(2, { onMapMs: 30 * MIN })], "w:x", "s1"), [], "a second session that day breaks it");
+    assert.deepEqual(rationMinDrafts(run.map((e) => ({ ...e, dmg: 5 })), "w:x", "s1"), []);
+  });
+  test("void_rate: VOIDS voided entries or DISCONNECTS disconnects after damage", () => {
+    const t = (dc: number): ExitTelemetry => ({ v: 1, inputs: 0, msgs: 0, inputSigmaMs: 0, inputSpanMs: 0, aimDistinct: 0, reactions: 0, reactionMedianMs: 0, acc: [], activeMs: 0, dcAfterHit: dc, route: [] });
+    assert.equal(voidRateDrafts([{ userId: A, n: INTEGRITY.A10.VOIDS }], [], "w:x", "s1").length, 1);
+    assert.equal(voidRateDrafts([{ userId: A, n: INTEGRITY.A10.VOIDS - 1 }], [], "w:x", "s1").length, 0);
+    assert.equal(voidRateDrafts([], [exit(0, { telemetry: t(INTEGRITY.A10.DISCONNECTS - 1) }), exit(1, { telemetry: t(1) })], "w:x", "s1").length, 1);
+  });
+  test("bot_stats: inhuman reactions, a metronome input, a 14-hour day, a replayed route", () => {
+    const base: ExitTelemetry = { v: 1, inputs: 9000, msgs: 9000, inputSigmaMs: 6, inputSpanMs: 600_000, aimDistinct: 120, reactions: 0, reactionMedianMs: 0, acc: [], activeMs: 600_000, dcAfterHit: 0, route: [] };
+    const human = [exit(0, { onMapMs: 20 * MIN, telemetry: { ...base, reactions: 30, reactionMedianMs: 320 } })];
+    assert.deepEqual(botStatsDrafts(human, "w:x", "s1"), []);
+    const fast = [exit(0, { telemetry: { ...base, reactions: INTEGRITY.A11.REACTION_FIGHTS, reactionMedianMs: INTEGRITY.A11.REACTION_MS - 30 } })];
+    assert.ok(botStatsDrafts(fast, "w:x", "s1")[0]!.evidence.reaction);
+    const metronome = [exit(0, { telemetry: { ...base, inputSigmaMs: 0.2, inputSpanMs: INTEGRITY.A11.INPUT_SPAN_MS } })];
+    assert.ok(botStatsDrafts(metronome, "w:x", "s1")[0]!.evidence.inputSigma);
+    const marathon = Array.from({ length: INTEGRITY.A11.DAY_SESSIONS }, () => exit(0, { onMapMs: MIN }));
+    assert.ok(botStatsDrafts(marathon, "w:x", "s1")[0]!.evidence.days);
+    const path = Array.from({ length: INTEGRITY.A11.ROUTE_MIN_CELLS }, (_, i) => i * 7);
+    const replays = Array.from({ length: INTEGRITY.A11.ROUTE_REPEATS + 1 }, (_, k) => exit(0, { at: D0 + k * MIN, onMapMs: MIN, telemetry: { ...base, route: path } }));
+    assert.ok(botStatsDrafts(replays, "w:x", "s1")[0]!.evidence.route);
+    assert.deepEqual(botStatsDrafts(replays.slice(0, INTEGRITY.A11.ROUTE_REPEATS), "w:x", "s1"), [], "one favourite path short of ROUTE_REPEATS");
+  });
+});
+
+describe("A-7 roster_churn", () => {
+  const now = D0 + 30 * DAY;
+  test("JOINS joins in WINDOW_DAYS outside the guild's first NEW_GUILD_DAYS", () => {
+    const old = now - 60 * DAY;
+    const joins = Array.from({ length: INTEGRITY.A7.JOINS }, (_, i) => ({ guildId: G1, userId: `u${i}`, at: now - DAY, guildCreatedAt: old }));
+    assert.equal(rosterChurnDrafts({ joins, memberships: [], kicks: [], now }, "s1").length, 1);
+    const young = joins.map((j) => ({ ...j, guildCreatedAt: now - 3 * DAY }));
+    assert.equal(rosterChurnDrafts({ joins: young, memberships: [], kicks: [], now }, "s1").length, 0, "a new guild fills up");
+  });
+  test("a player in GUILDS_PER_SEASON guilds; kicks of contributors", () => {
+    const memberships = [G1, G2, G3].map((g) => ({ userId: A, guildId: g }));
+    assert.equal(rosterChurnDrafts({ joins: [], memberships, kicks: [], now }, "s1")[0]!.evidence.kind, "guilds");
+    const kicks = [{ guildId: G1, userId: B, at: now - DAY, contributor: true }, { guildId: G1, userId: C, at: now - DAY, contributor: false }];
+    const k = rosterChurnDrafts({ joins: [], memberships: [], kicks, now }, "s1");
+    assert.deepEqual(k.map((d) => d.userIds), [[B]]);
+  });
+});
+
+describe("event rules (data from WP-8 / WP-10 / WP-12), on their summaries", () => {
+  const now = D0 + 10 * DAY;
+  test("A-3 coexist: together without damage, a follow-on run, a mixed squad, quiet neighbours", () => {
+    const q = (o: object) => ({ eventId: "e1", at: now, a: G1, b: G2, togetherMs: 0, dmgBetween: 0, followMs: null, mixedSquadHeld: false, ...o });
+    assert.deepEqual(coexistDrafts([q({ togetherMs: INTEGRITY.A3.TOGETHER_MS })], now, "s1")[0]!.evidence.reasons, ["together"]);
+    assert.deepEqual(coexistDrafts([q({ followMs: INTEGRITY.A3.FOLLOW_MS })], now, "s1")[0]!.evidence.reasons, ["follow"]);
+    assert.deepEqual(coexistDrafts([q({ togetherMs: INTEGRITY.A3.TOGETHER_MS, dmgBetween: 50 })], now, "s1"), [], "they fought");
+    const quiet = Array.from({ length: INTEGRITY.A3.NEIGHBOR_EVENTS }, (_, i) => q({ eventId: `e${i}` }));
+    assert.deepEqual(coexistDrafts(quiet, now, "s1")[0]!.evidence.reasons, ["neighbours"]);
+  });
+  test("A-4 afk_hold: ROUNDS idle rounds in a row", () => {
+    const r = (round: number, shots = 0, movedPx = 10) => ({ eventId: "e", userId: A, round, shots, movedPx });
+    assert.equal(afkHoldDrafts(Array.from({ length: INTEGRITY.A4.ROUNDS }, (_, i) => r(i)), now, "s1").length, 1);
+    const broken = Array.from({ length: INTEGRITY.A4.ROUNDS }, (_, i) => r(i, i === 2 ? 1 : 0));
+    assert.equal(afkHoldDrafts(broken, now, "s1").length, 0);
+  });
+  test("A-5 feeder, A-6 uncontested, A-8 ground pickup, A-12 late spike, A-13 transit", () => {
+    const t = Array.from({ length: INTEGRITY.A5.PER_PAIR_WEEK }, () => ({ killerGuild: G1, victimId: B, victimDmgToSide: 0, at: now - DAY }));
+    assert.equal(feederDrafts(t, now, "s1").length, 1);
+    assert.equal(feederDrafts(t.map((x) => ({ ...x, victimDmgToSide: 5 })), now, "s1").length, 0);
+    assert.equal(uncontestedDrafts([{ guildId: G1, week: "2026-10-05", points: 100, uncontested: 51 }], "s1").length, 1);
+    assert.equal(uncontestedDrafts([{ guildId: G1, week: "2026-10-05", points: 100, uncontested: 50 }], "s1").length, 0);
+    assert.equal(groundPickupDrafts([{ userId: A, units: 10, ground: 3 }], now, "s1").length, 1);
+    assert.equal(groundPickupDrafts([{ userId: A, units: 10, ground: 2 }], now, "s1").length, 0);
+    const end = now;
+    const early = [10, 12, 8].map((bp, i) => ({ guildId: G1, userId: B, bp, at: end - 10 * DAY + i }));
+    const late = { guildId: G1, userId: A, bp: 10 * INTEGRITY.A12.MEDIAN_MULT + 1, at: end - 3_600_000 };
+    assert.deepEqual(lateSpikeDrafts([...early, late], end, "s1")[0]!.userIds, [A]);
+    assert.equal(lateSpikeDrafts([...early, { ...late, bp: 10 * INTEGRITY.A12.MEDIAN_MULT }], end, "s1").length, 0);
+    assert.equal(transitDrafts([{ hopId: "h", userId: A, missing: 1, extra: 0 }, { hopId: "h2", userId: B, missing: 0, extra: 0 }], now, "s1").length, 1);
+  });
+  test("A-15 sparring: qualified sides, all damage in one window, no deaths, quotas carried, small exchange — PER_PAIR times", () => {
+    const e = (i: number, o: Partial<SparringSummary> = {}): SparringSummary => ({
+      eventId: `e${i}`, at: now - i * DAY, a: G1, b: G2, qualified: true, dmgSpanMs: INTEGRITY.A15.WINDOW_MS, deathsBetween: 0,
+      quotaShareA: INTEGRITY.A15.QUOTA_SHARE, quotaShareB: 0.9, exchanged: INTEGRITY.A15.DMG_MULT * SEASON_RULES.CONTEST_DMG, ...o,
+    });
+    assert.equal(sparringEvent(e(0)), true);
+    assert.equal(sparringEvent(e(0, { deathsBetween: 1 })), false);
+    assert.equal(sparringEvent(e(0, { qualified: false })), false);
+    assert.equal(sparringEvent(e(0, { exchanged: INTEGRITY.A15.DMG_MULT * SEASON_RULES.CONTEST_DMG + 1 })), false);
+    const three = Array.from({ length: INTEGRITY.A15.PER_PAIR }, (_, i) => e(i));
+    assert.equal(sparringDrafts(three, now, "s1").length, 1);
+    assert.equal(sparringDrafts([...three.slice(1), e(INTEGRITY.A15.WINDOW_DAYS + 1)], now, "s1").length, 0, "outside the window");
+  });
+});
+
+test("the registry runs every detector once", () => {
+  const names = DETECTOR_LIST.map((d) => d.name);
+  assert.equal(new Set(names).size, names.length);
+  for (const n of ["alt_link", "staff_link", "pvp_matrix", "passive_victim", "roster_churn", "ration_min", "void_rate", "bot_stats", "coexist", "afk_hold", "feeder", "uncontested_share", "ground_pickup", "late_spike", "transit_conservation", "sparring"]) {
+    assert.ok(names.includes(n as never), n);
+  }
+});

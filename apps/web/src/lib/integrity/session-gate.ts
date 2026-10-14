@@ -25,13 +25,13 @@ async function reload(db: Pick<Db, "execute">, now: number): Promise<void> {
   const kinds = sql.join(SESSION_BLOCKING_SANCTIONS.map((k) => sql`${k}`), sql`, `);
   const [e, b] = await Promise.all([
     db.execute<{ id: string; session_epoch: number }>(sql`select id::text as id, session_epoch from users where session_epoch > 0`),
-    db.execute<{ user_id: string; until: Date | string | null }>(sql`
-      select user_id::text as user_id, max(coalesce(until, 'infinity'::timestamptz)) as until from user_sanctions
+    db.execute<{ user_id: string; forever: boolean; until: Date | string | null }>(sql`
+      select user_id::text as user_id, bool_or(until is null) as forever, max(until) as until from user_sanctions
       where kind in (${kinds}) and revoked_at is null and (until is null or until > ${new Date(now)})
       group by user_id`),
   ]);
   epochs = new Map(e.rows.map((r) => [r.id.toLowerCase(), Number(r.session_epoch)]));
-  bans = new Map(b.rows.map((r) => [r.user_id.toLowerCase(), r.until === null ? Infinity : new Date(r.until).getTime()]));
+  bans = new Map(b.rows.map((r) => [r.user_id.toLowerCase(), r.forever || r.until === null ? Infinity : new Date(r.until).getTime()]));
   loadedAt = now;
 }
 
