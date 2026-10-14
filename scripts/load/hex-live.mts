@@ -175,6 +175,8 @@ async function phaseA(): Promise<void> {
   check(bad.status === 400 && bad.json?.error === "bad_tile", `PLAY on a T2 is refused (${bad.json?.error})`);
   const old = await api(await guest(), "POST", "/api/world/join", { server: "eu1", tile, protocolV: PROTOCOL_V - 1 });
   check(old.status === 426, `an old client gets 426 update_required (${old.status})`);
+  const stale = await api(await guest(), "POST", "/api/world/join", { server: "eu1", tile, protocolV: PROTOCOL_V, worldDigest: "deadbeef" });
+  check(stale.status === 426, `a shell with another world digest gets 426 too (${stale.status})`);
 
   const ca = await connect(ja.json);
   const cb = await connect(jb.json);
