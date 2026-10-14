@@ -842,6 +842,34 @@ describe("GS §1: preseason points are season s0", () => {
       delete process.env.SPOILS_PRESEASON;
     }
   });
+
+  test("the sweep waits for an exit that holds its entry row and then writes points — no deadlock", async () => {
+    const a = await makeUser(db);
+    const g = await guild("SDL", [a]);
+    const { e } = await enter(await shard(), a);
+    await db.execute(sql`update raid_entries set guild_id = null where entry_id = ${e.entryId}::uuid`); // admitted by the old web
+    const sweep = readFileSync(new URL("../../../scripts/preseason-sweep.sql", import.meta.url), "utf8").replaceAll(":'season'", `'${SID}'`);
+    const exit = await pool.connect();
+    try {
+      // applyExit's order: the entry row first (`for update`) …
+      await exit.query("begin");
+      await exit.query("select 1 from raid_entries where entry_id = $1 for update", [e.entryId]);
+      const run = pool.query(sweep);
+      assert.equal(await stillPending(run), true, "the sweep's snapshot fill waits for the exit's entry row");
+      // … then the points. A sweep holding the point tables here would deadlock with it (one of the two aborted).
+      await exit.query(
+        "insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week) values ($1, $2, $3, 'extract', $4, 5, 5, $5)",
+        [PRE, g, a, e.entryId, seasonWeek(Date.now())],
+      );
+      await exit.query("update raid_entries set status = 'exited' where entry_id = $1", [e.entryId]);
+      await exit.query("commit");
+      await run;
+    } finally {
+      await exit.query("rollback").catch(() => undefined);
+      exit.release();
+    }
+    assert.equal((await ofSource(a, "extract")).length, 1);
+  });
 });
 
 // ---------------------------------------------------------------------------- banner, cron

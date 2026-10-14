@@ -5,7 +5,8 @@
 -- (`season` = SPOILS_SEASON_ID, `s1` unless set).
 --
 -- 1. Raid entries the old web admitted get their guild snapshot — the same fill as 032 (the old web
---    keeps admitting entries between `psql 032` and the deploy).
+--    keeps admitting entries between `psql 032` and the deploy). Their exits get the same guild even
+--    before this runs (applyExit, lib/inventory/raids.ts, by the guild tag of the stored response).
 -- 2. Points the old web journaled under the Season 1 id go to the preseason `s0`: all points earned
 --    before WP-1 and the few the old web writes during the deploy. The new web journals `s0` only while
 --    SPOILS_PRESEASON is on and the Season 1 id only after it is off, so a Season 1 row is always
@@ -15,19 +16,25 @@
 --    verified daily ref `<season>:<day>:<user>` stays unique; lib/season/points.ts also checks it, so
 --    nobody gets that day's bonus twice).
 -- 3. The week totals of both ids are recounted from the journal (season_guild_weeks is its cache).
--- The two point tables are locked against writes for the few milliseconds this takes, so no exit lands
--- between the move and the recount (the web's exits wait; lock_timeout 2 s, then simply run it again).
--- How many rows still wait for the move:
+-- Step 1 is its own transaction, committed before the point tables are locked: an exit holds its
+-- entry row (applyExit, `for update`) and then writes points, so one transaction that took the table
+-- lock first and an exit's entry row second could deadlock with that exit.
+-- Steps 2–3 lock the two point tables against writes for the few milliseconds they take, so no exit
+-- lands between the move and the recount (the web's exits wait; lock_timeout 2 s, then simply run it
+-- again). How many rows still wait for the move:
 --   select count(*) from season_points where season_id = :'season'
 --     and id < (select max(id) from season_points where season_id = 's0');
 begin;
 set local lock_timeout = '2s';
-lock table season_points, season_guild_weeks in share row exclusive mode;
-
 update raid_entries e set guild_id = m.guild_id
 from guild_members m join guilds g on g.id = m.guild_id and g.disbanded_at is null
 where e.status = 'active' and not e.guest and e.guild_id is null
   and m.user_id = e.user_id and m.joined_at <= e.created_at;
+commit;
+
+begin;
+set local lock_timeout = '2s';
+lock table season_points, season_guild_weeks in share row exclusive mode;
 
 update season_points set season_id = 's0'
 where season_id = :'season' and :'season' <> 's0'
