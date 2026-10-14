@@ -669,6 +669,9 @@ e2e в `deploy/scripts/nginx-colyseus.e2e.test.mjs` (третий проход, 
   after-crash (сессия ушла, `me/world` `restarted`, rejoin слышит `Server restarted — your gear is back in your stash`,
   новый PLAY в пустой reopen, на карте `reopenEmpty`), phase-b (флаг 800 → 1 200, вход на T2 с флагом, канал, выход,
   `tile_evac_uses` 1, карта `evac 2/4`; приход на T2 по-прежнему имитирован до WP-8).
+- *Тесты после третьего прохода:* shared 574/574, game-server 491/491 (с `soak.test.ts`), web 1 824/1 824 (`src`) и 9/9
+  (`scripts/migrate-idos-db`) на своей БД `extract_test_wp_7_tile_rooms`, `pnpm test:infra` 111 + 52 (с e2e nginx);
+  `pnpm typecheck` и `typecheck:tests` чистые; `schema-drift.sh --base hex-world` — `OK: no drift` (A и B, 034 дважды).
 **Осталось:** ворота, хопы, `parkHuman` в выходе через ворота и настоящий приход на T2–T4 — WP-8 (поэтому в живом
 прогоне приход на T2 имитирован, п. 150); планы ивентов и боссы тайлов — WP-10; строки ленты (`feedSince`, `postFeed`) —
 WP-14 (заглушки `lib/world/feed-lines.ts`, `lib/world/feed-post.ts`); читатель окна обслуживания — WP-17 (пока
