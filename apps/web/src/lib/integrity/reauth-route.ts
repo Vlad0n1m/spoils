@@ -11,9 +11,12 @@ import { seasonLocks } from "./season-clock";
 export async function reauthGate(action: ReauthAction | null, now = Date.now()): Promise<Response | null> {
   if (!action || !reauthRequired(action, seasonLocks(currentSeason()), now)) return null;
   const s = await getSession();
-  if (freshAuth(s, now)) return null;
+  // `now` may be the world clock (a dev offset, lib/world/clock.ts) for the season's deadlines; the sign-in
+  // time is wall time.
+  const wall = Date.now();
+  if (freshAuth(s, wall)) return null;
   // The next iDos launch of this account re-checks its ticket and counts as the re-auth (reauth.ts).
-  if (s.userId && !s.guest) noteReauthWanted(s.userId, now);
+  if (s.userId && !s.guest) noteReauthWanted(s.userId, wall);
   return apiError(403, "reauth_required", REAUTH_MESSAGE);
 }
 

@@ -25,6 +25,7 @@ import { noteBan, noteUnban } from "./session-gate";
  *    process at once after the commit — the cache is never told of a write that may still roll back).
  *  - Season sanctions count in their own season only (seasonSanctionKinds, Z-5); account and chat
  *    sanctions everywhere.
+ *  - A merged account's id is its primary's (merged_into): the sanction goes where the player plays now.
  *  - Every issue / revoke / appeal decision is an admin_audit row. Only INTEGRITY_WRITERS reach the
  *    writes (the routes check); an automatic sanction (`source = auto`, WP-14's chat) passes no admin.
  *  - One appeal per sanction, within SEASON_RULES.APPEAL_MS of it, by its owner; granted = revoked.
@@ -239,30 +240,36 @@ export async function issueSanction(db: Db, actor: AuditActor, input: IssueInput
     if (!input.replayWatched) return { ok: false, error: "needs_replay" };
   }
   const r = await db.transaction(async (tx) => {
-    const u = await tx.execute(sql`select 1 from users where id = ${input.userId}::uuid`);
-    if (u.rows.length === 0) return { ok: false as const, error: "unknown_user" as const };
+    // A merged account's id (a flag raised before the merge still names it) means its primary: the player
+    // plays there now, and a sanction left on the dead id would sanction nobody (§5.7: sanctions follow the player).
+    const u = await tx.execute<{ target: string }>(sql`select coalesce(merged_into, id)::text as target from users where id = ${input.userId}::uuid`);
+    const target = u.rows[0]?.target;
+    if (!target) return { ok: false as const, error: "unknown_user" as const };
     if (input.flagId) {
-      const mine = await flagConcerns(tx, input.flagId, input.userId);
+      const mine = await flagConcerns(tx, input.flagId, target);
       if (mine === null) return { ok: false as const, error: "unknown_flag" as const };
       if (!mine) return { ok: false as const, error: "flag_not_theirs" as const };
     }
     const ins = await tx.execute<{ id: string }>(sql`
       insert into user_sanctions (user_id, kind, scope, season_id, reason, until, source, by, flag_id, at)
-      values (${input.userId}::uuid, ${input.kind}, ${SANCTION_SCOPE[input.kind]}, ${input.seasonId ?? null}, ${reason},
+      values (${target}::uuid, ${input.kind}, ${SANCTION_SCOPE[input.kind]}, ${input.seasonId ?? null}, ${reason},
         ${input.until ?? null}, ${source}, ${actor.id}, ${input.flagId ?? null}, ${now})
       returning id::text as id`);
     const id = Number(ins.rows[0]!.id);
     await writeAudit(tx, actor, {
       action: "sanction_issue",
-      target: `user:${input.userId}`,
-      newValue: { id, kind: input.kind, until: input.until?.toISOString() ?? null, seasonId: input.seasonId ?? null, flagId: input.flagId ?? null },
+      target: `user:${target}`,
+      newValue: {
+        id, kind: input.kind, until: input.until?.toISOString() ?? null, seasonId: input.seasonId ?? null, flagId: input.flagId ?? null,
+        ...(target.toLowerCase() !== input.userId.toLowerCase() ? { mergedFrom: input.userId } : {}),
+      },
       note: reason,
     }, now);
     const row = await tx.execute<SanctionRow>(sql`${SELECT} where s.id = ${id}`);
     return { ok: true as const, sanction: toDto(row.rows[0]!, now.getTime()) };
   });
   // The in-process ban cache learns of it only once the row is committed (a rolled-back issue bans nobody).
-  if (r.ok && SESSION_BLOCKING_SANCTIONS.includes(input.kind)) noteBan(input.userId, input.until?.getTime() ?? null);
+  if (r.ok && SESSION_BLOCKING_SANCTIONS.includes(input.kind)) noteBan(r.sanction.userId, input.until?.getTime() ?? null);
   return r;
 }
 

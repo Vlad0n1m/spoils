@@ -101,6 +101,14 @@ describe("sanctions: season scope, the ban cache after the commit", () => {
     const [fm] = await raiseFlags(db, [{ detector: "bot_stats", subjectKind: "user", subjectId: merged, side: "self", windowKey: "w:x", userIds: [merged], evidence: {} }], NOW);
     await db.execute(sql`update users set merged_into = ${stranger} where id = ${merged}`);
     assert.ok((await issue(stranger, fm!.id)).ok);
+    // A sanction aimed at the merged id (the flag still names it) lands on the primary, where the player plays.
+    const viaOld = await issue(merged, fm!.id);
+    assert.ok(viaOld.ok);
+    assert.equal(viaOld.sanction.userId, stranger);
+    const audit = await db.execute<{ target: string; nv: { mergedFrom?: string } }>(sql`
+      select target, new_value as nv from admin_audit where action = 'sanction_issue' order by id desc limit 1`);
+    assert.equal(audit.rows[0]!.target, `user:${stranger}`);
+    assert.equal(audit.rows[0]!.nv.mergedFrom, merged);
     // A guild's flag: its members now, and (with WP-12's history) its past members.
     await historyTable();
     const g = await guild("FLG", [[member, "leader"]]);
