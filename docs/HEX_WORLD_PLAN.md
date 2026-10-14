@@ -756,7 +756,8 @@ P-15) — отметки и запрет роспуска работают да�
 конфликт в `points.ts` и потеря счёта по держателям.
 **Зависит от:** WP-1, WP-2, WP-13 (связи, санкции); `scoreHolders` — WP-12 (вливается после него); сводка ног — от WP-8
 (до него — адаптер одной ноги). **Параллельно с:** WP-5, WP-12, WP-14 (web).
-**Статус (14.10): сделано** в ветке `wp-11-season-engine` (от `hex-world` после WP-17-prep; не влито, не выкачено). Как
+**Статус (14.10): сделано** в ветке `wp-11-season-engine` (от `hex-world` после WP-17-prep; влито в `hex-world` 15.10, не
+выкачено — см. «Вливание в `hex-world`» ниже). Как
 устроено — GS §3.1; выкатка — `OPERATIONS.md` «Сезон v1». Файлы: `lib/season/{points,award,session-summary,board,holders,
 claims,digest,week-close,roster-lock,marks,views,start,config,types,season,top3-feed}.ts`, маршруты `app/api/season/{board,
 board/me,board/daily,rules,digests}`, cron `season-week-close` (00:10 UTC; закрытие недель, снимок доски дня, строки ленты
@@ -899,6 +900,18 @@ v0 из `season.ts` удалены все (остались `SEASON.PASS_USD_CEN
      ставит любую гильдию с очками, поэтому тесты «не в топ-10» (M-6, роспуск, `last_member`, тег M-7) добавляют 10
      гильдий сильнее. С п. 1–2 typecheck зелёный, тесты сезона, гильдий, слияний, админки и целостности — 396 из 404;
      8 оставшихся — именно эти фикстуры (в ветке `onBoard` уже на журнале).
+- **Вливание в `hex-world` (15.10, merge `ec542b7a`; в `hex-world` уже были WP-12 и WP-14 web).** Конфликты 11 файлов:
+  `schema.ts` (оба блока), `merge.ts` и `guild.ts` (строки WP-12 с `seasonNow`), `points.ts` (доска v1, доска v0 WP-12
+  снята), `season.ts` (сторона WP-11), остальные — документы и `SPOILS.canvas` (узел WP-11 сдвинут, чтобы не лечь на узел
+  чата). После слияния: рецепт п. 1–2 выше (все `currentSeason()` WP-12 → `seasonNow`); от WP-14 — `postFeed` по
+  умолчанию в `top3-feed.ts`, сервер строки — `chatWorld()`, `loadChatContext` читает `seasonNow`; п. 3 — фикстуры WP-12
+  (`onBoard` пишет строку лидера, тесты «не в топ-10» добавляют 10 гильдий по 5 000). Поведение доски v1 доведено до
+  решения 134: пара гильдия — игрок со строками сезона, но без истории и без членства (ушёл до 038) остаётся держателем
+  счёта без права на приз (`holders.ts` `ghosts`; снимок T−21 пишет их в состав, но не в `season_claims`; тест в
+  `season-v1.test.ts`); фикстура `season.test.ts` получила строки истории. Тесты: shared 578/578, game-server 459/459,
+  web — все 172 файла, 1 996/1 996 (своя база `extract_test_hexworld`; у неё CHECK `season_points_source` /
+  `season_points_amounts` были от 030 — `db:push` не меняет определение CHECK с тем же именем: снять оба и повторить
+  `db:push --force`).
 
 ### WP-12. База гильдии и членство (web; можно выкатить до гексов без доната)
 **Цель.** GS §4–§5: уровни, апгрейд, склад базы, паёк (с L1) и топливо, общий склад, слоты косметики и мастерская,
@@ -1247,7 +1260,7 @@ WP-14 — одна строка в `upgradeBase` (`lib/guild/base.ts`, мест�
 **От WP-11 (п. 190):** производитель `season_top3` уже есть — `apps/web/src/lib/season/top3-feed.ts` (раз в сутки из
 cron `season-week-close`); при вливании поставить `postFeed` из `lib/world/events.ts` по умолчанию вместо `postFeedStub`
 (форма записи — `FeedPost`), `feedWorld()` заменить на `chatWorld()`; `lib/chat/channels.ts` — `await seasonNow(db)`
-вместо `currentSeason()` (п. 189).
+вместо `currentSeason()` (п. 189). Сделано при вливании WP-11 в `hex-world` (15.10).
 **Зависит от:** WP-13 (миграция 039); клиент и лента в рейде — WP-7, WP-9. **Параллельно с:** web — WP-5, WP-11,
 WP-12; клиент — WP-10, WP-16, WP-17.
 
