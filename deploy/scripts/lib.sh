@@ -58,9 +58,46 @@ run_node() {
   fi
 }
 
-# compose_json: the resolved compose model with both game-host colours and the Steppe server enabled.
+# compose_profiles <compose fn>: the profiles docker-compose.yml declares (blue, green, steppe today), one
+# per line, from `config --profiles` — never a hand-written list, so CI (host-map.sh) and the deploy
+# scripts always resolve the same services, also after a profile is added or removed (WP-19 drops
+# steppe). An empty answer fails later, loudly: the host map check finds no hosts.
+compose_profiles() {
+  "$1" config --profiles
+}
+
+# compose_json: the resolved compose model with every profile enabled (both game-host colours and the
+# Steppe server).
 compose_json() {
-  compose --profile blue --profile green --profile steppe config --format json
+  local args=() p
+  for p in $(compose_profiles compose); do args+=(--profile "$p"); done
+  compose ${args[@]+"${args[@]}"} config --format json
+}
+
+# compose_isolated <args...>: docker compose on this repository's docker-compose.yml from an empty
+# project directory ($ISOLATED_DIR), so no .env of this machine is read: the committed defaults, as CI
+# sees them.
+compose_isolated() {
+  docker compose --project-directory "$ISOLATED_DIR" -f "$COMPOSE_FILE_PATH" "$@"
+}
+
+# host_map_check: the static host map check (compose ↔ nginx, deploy/scripts/check-hosts.mjs) on the
+# isolated compose model with every profile. deploy/scripts/host-map.sh = scripts/ci.sh step "host map".
+host_map_check() {
+  local args=() p model profiles=""
+  ISOLATED_DIR="$(mktemp -d)"
+  : > "$ISOLATED_DIR/.env"
+  for p in $(compose_profiles compose_isolated); do
+    args+=(--profile "$p")
+    profiles="$profiles $p"
+  done
+  if ! model="$(compose_isolated ${args[@]+"${args[@]}"} config --format json)"; then
+    rm -rf "$ISOLATED_DIR"
+    die "docker compose config failed" 3
+  fi
+  rm -rf "$ISOLATED_DIR"
+  say "profiles:${profiles:- none}"
+  printf '%s' "$model" | run_node deploy/scripts/check-hosts.mjs --compose-json -
 }
 
 MODEL=""

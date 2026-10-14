@@ -84,6 +84,12 @@ function dockerCompose(rest) {
   switch (sub) {
     case "config":
       log();
+      // `config --profiles`: every profile the file declares, whatever --profile selected.
+      if (tail.includes("--profiles")) {
+        const all = new Set(Object.values(state.compose.services ?? {}).flatMap((x) => x.profiles ?? []));
+        if (all.size) process.stdout.write(`${[...all].sort().join("\n")}\n`);
+        return 0;
+      }
       process.stdout.write(JSON.stringify(state.compose));
       return 0;
     case "ps": {

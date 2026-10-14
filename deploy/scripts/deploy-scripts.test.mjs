@@ -128,9 +128,25 @@ describe("host map: compose ↔ nginx", () => {
   });
 
   const composeCli = spawnSync("docker", ["compose", "version"], { encoding: "utf8" });
+  // CI (GitHub's ubuntu runner has the compose CLI) must run these; elsewhere they skip without it.
+  const composeSkip = composeCli.status === 0 || process.env.CI === "true" ? false : "docker compose CLI not installed";
+  test("scripts/ci.sh step \"host map\" passes on the real docker-compose.yml (the exact CI command line)", { skip: composeSkip }, () => {
+    const r = spawnSync("bash", [path.join(root, "scripts/ci.sh"), "--only", "host map"], { encoding: "utf8", cwd: root, timeout: 60_000 });
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    // Every profile the file declares, the Steppe server's included (its nginx upstream game_steppe
+    // fails the check when the profile is left out).
+    assert.match(r.stdout, /\[host-map\] profiles: blue green steppe\n/);
+    assert.match(r.stdout, /\[check-hosts\] ok: 8 game hosts/);
+    assert.match(r.stdout, /== CI step ok: host map/);
+  });
+  test("ci.sh: an unknown --only step is an error, not a green run", () => {
+    const r = spawnSync("bash", [path.join(root, "scripts/ci.sh"), "--only", "host-map"], { encoding: "utf8", cwd: root });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /no step named "host-map"/);
+  });
   test(
     "the real docker-compose.yml resolves to the same host map (docker compose config)",
-    { skip: composeCli.status === 0 ? false : "docker compose CLI not installed" },
+    { skip: composeSkip },
     () => {
       const dir = mkdtempSync(path.join(os.tmpdir(), "spoils-compose-"));
       writeFileSync(path.join(dir, ".env"), "");
@@ -246,6 +262,7 @@ function setup(s) {
   writeFileSync(path.join(dir, "state.json"), JSON.stringify(state));
   writeFileSync(path.join(dir, "calls.log"), "");
 }
+const model0 = (mutate) => model({ mutate });
 const readState = () => JSON.parse(readFileSync(path.join(dir, "state.json"), "utf8"));
 /** A process of this machine (fake /proc) with GAME_SERVER_ID in its environment. */
 function fakeProcess(pid, env, cmd) {
@@ -293,6 +310,20 @@ describe("bluegreen.sh", () => {
     for (const c of r.calls.filter((x) => x.args.includes("up"))) {
       assert.ok(c.args.includes("--no-deps") && c.args.includes("--no-build"), c.args.join(" "));
     }
+  });
+
+  test("the compose model has every profile `config --profiles` lists (host-map.sh and CI resolve the same set)", () => {
+    const r = run("bluegreen.sh", "status");
+    assert.equal(r.code, 0, r.out);
+    const model = r.calls.filter((c) => c.tool === "docker" && c.args.includes("config") && c.args.includes("json"));
+    assert.equal(model.length, 1);
+    const profiles = model[0].args.flatMap((a, i, all) => (all[i - 1] === "--profile" ? [a] : []));
+    assert.deepEqual(profiles, ["blue", "green", "steppe"]);
+    // Without the Steppe service (WP-19) the profile disappears from the model on its own.
+    setup({ compose: model0((m) => delete m.services["game-server"]) });
+    const r2 = run("bluegreen.sh", "status");
+    const m2 = r2.calls.find((c) => c.tool === "docker" && c.args.includes("config") && c.args.includes("json"));
+    assert.deepEqual(m2.args.flatMap((a, i, all) => (all[i - 1] === "--profile" ? [a] : [])), ["blue", "green"]);
   });
 
   test("status lists both colours, the Steppe server, images, game containers and rooms per host", () => {
