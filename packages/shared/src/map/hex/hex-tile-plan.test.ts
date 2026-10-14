@@ -11,7 +11,7 @@ import { WORLD } from "../../constants.js";
 import { SOLID } from "../../geometry.js";
 import { MARAUDER, NPC_CLASSES, npcClassOfPost, rollNpcSpawns, type NpcClass } from "../../npc.js";
 import { mulberry32 } from "../../rng.js";
-import { GEN, NPC_TILE, TILE, type Biome, type EdgeSlot, type TileTier } from "../../world-rules.js";
+import { EVAC, GEN, NPC_TILE, TILE, type Biome, type EdgeSlot, type TileTier } from "../../world-rules.js";
 import { GenCtx } from "../context.js";
 import { RIVER_BANK, RIVER_HALF_WIDTH } from "../steppe.js";
 import { generateMap } from "../generate.js";
@@ -361,4 +361,22 @@ test("hex tile: the NPC class mix of NPC_TILE.TIERS[t].mix within NPC_TILE.MIX_T
 
 test("hex tile: GEN.RIVER_ZONE_CLEAR_PX is the Steppe river's bank and 64 px", () => {
   assert.equal(GEN.RIVER_ZONE_CLEAR_PX, RIVER_HALF_WIDTH + RIVER_BANK + 64);
+});
+
+test("hex tile: a crowded T1 still gets EVAC.T1_SPAWNS_MIN spawns — the packing pass after the 850 and 800 px walks (plan §5 p. 108)", () => {
+  // Every seed where both walks stopped at 23 among 16 800 (each T1 tile × seeds 501 000–503 799): five gates and the
+  // home edge leave short runs of band; the packing gives 24–26.
+  const layout = hexLayout();
+  const crowded = [["0,1", 501_138], ["1,0", 501_775], ["1,0", 502_023], ["0,-1", 502_747], ["1,0", 503_009], ["-1,1", 503_098]] as const;
+  for (const [key, seed] of crowded) {
+    const { map, report } = generateTile(tileDef(layout, key, seed), { strict: false, validate: "full" });
+    assert.deepEqual(report.errors, [], `${key} seed ${seed}`);
+    assert.ok(map.spawns.length >= EVAC.T1_SPAWNS_MIN, `${key} seed ${seed}: ${map.spawns.length} spawns`);
+    for (let i = 0; i < map.spawns.length; i++) {
+      for (let j = i + 1; j < map.spawns.length; j++) {
+        const a = map.spawns[i]!, b = map.spawns[j]!;
+        assert.ok(d2(a.x, a.y, b.x, b.y) >= EVAC.T1_SPAWN.MIN_SEP_PX * EVAC.T1_SPAWN.MIN_SEP_PX, `${key} seed ${seed}: spawns ${i}, ${j}`);
+      }
+    }
+  }
 });

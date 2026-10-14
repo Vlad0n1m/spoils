@@ -810,8 +810,10 @@ export function paintTile(ctx: GenCtx, def: TileDef, rng: Rng, zones: readonly Z
  * the first point of the band that passes (depths in a seeded order), the next search STEP_PX further
  * on, else SPAWN_WALK_PX on. The walk starts at the home edge's middle (always excluded: E0), at
  * SPAWN_STARTS offsets; the start that fits the most spawns wins. A tile that stays under
- * EVAC.T1_SPAWNS_MIN this way walks again with MIN_SEP_PX as the step, from every phase of that step.
- * Reserved like the Steppe's spawns.
+ * EVAC.T1_SPAWNS_MIN this way walks again with MIN_SEP_PX as the step, from every phase of that step;
+ * still under (~0.04 % of T1 tiles: five gates and the home edge leave short runs of band), the
+ * most spawns that finer candidates (SPAWN_PACK_WALK_PX along, every SPAWN_PACK_DEPTH_STEP_PX deep)
+ * hold MIN_SEP_PX apart — packSpawns, exact. Reserved like the Steppe's spawns.
  */
 export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: ReadonlyArray<readonly number[]>): void {
   const S = EVAC.T1_SPAWN;
@@ -838,22 +840,27 @@ export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: Reado
     if (ctx.zones.some((z) => rectDist2(z.rect, x, y) < 64 * 64)) return false;
     return ctx.free({ x: x - 64, y: y - 64, w: 128, h: 128 }, 24);
   };
-  // Perimeter samples every SPAWN_WALK_PX, edge after edge (cyclic); each with its candidate points by depth.
-  const samples: Array<Array<{ x: number; y: number; slot: EdgeSlot }>> = [];
-  for (const slot of EDGE_SLOTS) {
-    for (let u = -half + SPAWN_WALK_PX / 2; u <= half - SPAWN_WALK_PX / 2; u += SPAWN_WALK_PX) {
-      const pts: Array<{ x: number; y: number; slot: EdgeSlot }> = [];
-      for (const i of order) {
-        const p = edgeToXY(slot, u, depths[i]!);
-        if (fixedOk(p.x, p.y)) pts.push({ ...p, slot });
+  // Perimeter samples every `walk` px, edge after edge (cyclic); each with its candidate points by depth.
+  type Cand = { x: number; y: number; slot: EdgeSlot };
+  const sampleBand = (walk: number, ds: readonly number[]): Cand[][] => {
+    const out: Cand[][] = [];
+    for (const slot of EDGE_SLOTS) {
+      for (let u = -half + walk / 2; u <= half - walk / 2; u += walk) {
+        const pts: Cand[] = [];
+        for (const d of ds) {
+          const p = edgeToXY(slot, u, d);
+          if (fixedOk(p.x, p.y)) pts.push({ ...p, slot });
+        }
+        out.push(pts);
       }
-      samples.push(pts);
     }
-  }
+    return out;
+  };
+  const samples = sampleBand(SPAWN_WALK_PX, order.map((i) => depths[i]!));
   const perEdge = samples.length / EDGE_SLOTS.length;
   const homeSlot = def.edges.find((e) => e.kind === "home")?.slot ?? 0;
   const origin = homeSlot * perEdge + Math.floor(perEdge / 2);
-  let best: Array<{ x: number; y: number; slot: EdgeSlot }> = [];
+  let best: Cand[] = [];
   // STEP_PX first; a tile that cannot reach EVAC.T1_SPAWNS_MIN that way packs at MIN_SEP_PX (the hard rule).
   for (const step of [S.STEP_PX, S.MIN_SEP_PX]) {
     if (best.length >= EVAC.T1_SPAWNS_MIN) break;
@@ -861,7 +868,7 @@ export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: Reado
     // The packed walk tries every phase of its step (a river's two mouths can cost the 8 starts a spawn).
     const starts = step === S.STEP_PX ? SPAWN_STARTS : Array.from({ length: stepSamples }, (_, i) => i);
     for (const off of starts) {
-      const got: Array<{ x: number; y: number; slot: EdgeSlot }> = [];
+      const got: Cand[] = [];
       for (let k = 0; k < samples.length; ) {
         const pts = samples[(origin + off + k) % samples.length]!;
         const p = pts.find((q) => got.every((s) => d2(s.x, s.y, q.x, q.y) >= S.MIN_SEP_PX * S.MIN_SEP_PX));
@@ -873,6 +880,17 @@ export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: Reado
       if (got.length > best.length) best = got;
     }
   }
+  // Still short (a crowded tile: five gates and the home edge, a zone or the river at the band): the
+  // most spawns a finer set of candidates (SPAWN_PACK_WALK_PX, every SPAWN_PACK_DEPTH_STEP_PX of the
+  // band) can hold MIN_SEP_PX apart, exactly.
+  if (best.length < EVAC.T1_SPAWNS_MIN) {
+    const ds: number[] = [];
+    for (let d = S.BAND_MIN_PX; d <= S.BAND_MAX_PX; d += SPAWN_PACK_DEPTH_STEP_PX) ds.push(d);
+    const fine = sampleBand(SPAWN_PACK_WALK_PX, ds);
+    const fineEdge = fine.length / EDGE_SLOTS.length;
+    const packed = packSpawns(fine, homeSlot * fineEdge + Math.floor(fineEdge / 2), S.MIN_SEP_PX, SPAWN_PACK_WALK_PX);
+    if (packed.length > best.length) best = packed;
+  }
   for (const p of best) {
     ctx.spawns.push({ x: p.x, y: p.y, side: sideOfSlot(p.slot), edge: p.slot });
     ctx.reserve({ x: p.x - 80, y: p.y - 80, w: 160, h: 160 });
@@ -882,6 +900,66 @@ export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: Reado
 /** Perimeter walk of placeT1Spawns, px, and the start offsets it tries (in samples). */
 const SPAWN_WALK_PX = 50;
 const SPAWN_STARTS = [0, 2, 4, 6, 8, 10, 12, 14];
+/**
+ * Walk distance past which two spawn candidates are always MIN_SEP_PX apart, px: along one edge the
+ * gap is at least the walk distance; across a 120° corner two edge points a + b apart along the edges
+ * are ≥ (a + b)·√3/2 apart, minus two depths of ≤ BAND_MAX_PX — 2 400 px leaves 878 > 800.
+ */
+const SPAWN_PACK_WINDOW_PX = 2_400;
+/** The packing pass' candidates: every 25 px of the walk, every 25 px of the band's depth. */
+const SPAWN_PACK_WALK_PX = 25;
+const SPAWN_PACK_DEPTH_STEP_PX = 25;
+
+/**
+ * The most spawns the perimeter candidates hold MIN_SEP_PX apart (placeT1Spawns' last pass): a longest
+ * chain in walk order from the home edge's middle — E0's clearance leaves a gap there, so the cycle is
+ * cut without losing a candidate. Each candidate extends the best chain that ends SPAWN_PACK_WINDOW_PX
+ * or more behind it (always far enough) or the best one within the window that is ≥ `sep` from it;
+ * ties keep the earlier candidate. Exact for these candidates; ~N × window distance tests.
+ */
+function packSpawns<P extends { x: number; y: number }>(samples: ReadonlyArray<readonly P[]>, origin: number, sep: number, walk: number): P[] {
+  const n = samples.length;
+  const win = Math.ceil(SPAWN_PACK_WINDOW_PX / walk);
+  const pts: P[] = [];
+  const first: number[] = [];
+  for (let k = 0; k < n; k++) {
+    first.push(pts.length);
+    for (const p of samples[(origin + k) % n]!) pts.push(p);
+  }
+  first.push(pts.length);
+  const len = new Int32Array(pts.length);
+  const prev = new Int32Array(pts.length).fill(-1);
+  // upTo[k]: the candidate with the longest chain among samples < k (−1: none).
+  const upTo = new Int32Array(n + 1).fill(-1);
+  const sep2 = sep * sep;
+  for (let k = 0; k < n; k++) {
+    const farArg = k - win >= 0 ? upTo[k - win + 1]! : -1;
+    const lo = first[Math.max(0, k - win + 1)]!;
+    for (let j = first[k]!; j < first[k + 1]!; j++) {
+      let arg = farArg;
+      let got = farArg >= 0 ? len[farArg]! : 0;
+      for (let i = lo; i < first[k]!; i++) {
+        if (len[i]! > got && d2(pts[i]!.x, pts[i]!.y, pts[j]!.x, pts[j]!.y) >= sep2) {
+          got = len[i]!;
+          arg = i;
+        }
+      }
+      len[j] = got + 1;
+      prev[j] = arg;
+    }
+    let top = upTo[k]!;
+    for (let j = first[k]!; j < first[k + 1]!; j++) if (top < 0 || len[j]! > len[top]!) top = j;
+    upTo[k + 1] = top;
+  }
+  const chain: P[] = [];
+  for (let j = upTo[n]!; j >= 0; j = prev[j]!) chain.push(pts[j]!);
+  chain.reverse();
+  // Neighbours in the chain are `sep` apart by construction, and along the band so is every other pair
+  // (and the last and first, across E0's gap); a spawn that still crowds an earlier one is dropped.
+  const out: P[] = [];
+  for (const p of chain) if (out.every((q) => d2(q.x, q.y, p.x, p.y) >= sep2)) out.push(p);
+  return out;
+}
 
 /**
  * The porter roads of a T1 (EVAC.T1_SPAWN.PORTER_ROAD_CLEAR_PX): from each gate toward a ring-2 tile
