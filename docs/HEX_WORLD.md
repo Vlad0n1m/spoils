@@ -517,7 +517,7 @@ T4 — две 3,2 тира 4 (Commander у одной), две 3,0 тира 3.
   `SITE_ANCHOR_KINDS`): idle — `drop`; oilfield — `pump`, 14 `npc`, 6 `wave`; waterworks — 3 `valve` (треугольник со
   стороной 1 200 px), 9 `npc`, 4 `wave`; scrapyard — 12 `wreck` (точка, где стоит разбирающий), 8 `npc`, 6 `wave`;
   crash — `crash`, 5 `terminal` в 1 250 px, 12 `npc`; vault — `vault`, `drill`, 8 `npc`, 4 `wave`; lab — `boss`, 8 `npc`,
-  6 `wave`; convoy — `start`, `end` (256 px внутрь от ворот), остовы машин вдоль всего пути, вне коридоров. Острова
+  6 `wave`; convoy — `start`, `end` (320 px внутрь от ворот), остовы машин вдоль всего пути, вне коридоров. Острова
   наборов ≤ `GEN.SITE_ISLAND_MAX_PX`, между собой и от базы ≥ `GEN.SITE_CORRIDOR_MIN_PX`.
 
 ### 6.7 Хэш карты

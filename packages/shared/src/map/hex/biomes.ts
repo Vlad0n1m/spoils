@@ -1,6 +1,8 @@
 /**
- * Biomes of hex tiles (docs/HEX_WORLD.md §6.3, GEN.BIOMES): the ground between the woods, the forest
- * share (before zones, roads and the yard carve it), the river chance and the POI weights (recipe.ts).
+ * Biomes of hex tiles (docs/HEX_WORLD.md §6.3, GEN.BIOMES): the forest share (before zones, roads and
+ * the yard carve it), the river chance and the POI weights (recipe.ts). The ground between the woods
+ * is GRASS on every biome — a terrain kind is a material (footsteps, roads), the biome's look is the
+ * client's art; dirt roads stay readable on every tile.
  * And the RIM: every terrain cell whose centre is outside the playable hexagon is TERRAIN.RIM, a water
  * cell that is not wholly inside is RIM too (a MOVE water rect never crosses the hex edge), and the
  * road mask is cleared under the rim.
@@ -11,15 +13,6 @@ import type { GenCtx } from "../context.js";
 import { ROAD_MASK } from "../terrain.js";
 import { TERRAIN } from "../types.js";
 import { hexCellInside, hexDepth } from "./shape.js";
-
-/** Open ground of a biome (badlands are bare dirt; everything else grass). */
-export const BIOME_OPEN: Readonly<Record<Biome, number>> = {
-  farmland: TERRAIN.GRASS,
-  steppe: TERRAIN.GRASS,
-  forest: TERRAIN.GRASS,
-  badlands: TERRAIN.DIRT,
-  industrial: TERRAIN.GRASS,
-};
 
 /** Forest band along the hex edge (cells) and its bias: spawns and arrivals start in some cover, like the Steppe's edge band. */
 const EDGE_BAND_CELLS = 12;
@@ -32,7 +25,7 @@ export function paintTileForest(ctx: GenCtx, biome: Biome, rng: Rng): void {
   t.fillForest(rng, GEN.BIOMES[biome].forest, EDGE_BAND_CELLS, EDGE_BIAS, {
     inside: (c, r) => hexCellInside(c, r, cell),
     edgeCells: (c, r) => Math.floor(hexDepth(c * cell + cell / 2, r * cell + cell / 2) / cell),
-    open: BIOME_OPEN[biome],
+    open: TERRAIN.GRASS,
   });
 }
 

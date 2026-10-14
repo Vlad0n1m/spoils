@@ -385,7 +385,8 @@ export function buildSiteSets(
       }
       case "convoy": {
         if (convoy) {
-          const a = edgeToXY(convoy.from, 0, 256), b = edgeToXY(convoy.to, 0, 256);
+          // 320 px in from the gate centre: deeper than the anchor floor (256) with room for rounding.
+          const a = edgeToXY(convoy.from, 0, 320), b = edgeToXY(convoy.to, 0, 320);
           s.anchor("start", a.x, a.y, true);
           s.anchor("end", b.x, b.y, true);
           convoyWrecks(ctx, s, rng, convoy.path, gateSlots);

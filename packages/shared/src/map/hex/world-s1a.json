@@ -1,7 +1,7 @@
 {
   "layoutId": "s1a",
   "genVersion": 1,
-  "worldDigest": "1cab84db",
+  "worldDigest": "9e5dacc7",
   "tiles": [
     {
       "key": "1,0",
@@ -681,7 +681,7 @@
       "name": "Saltmarsh",
       "tier": 2,
       "biome": "badlands",
-      "hash": "5f86acc2",
+      "hash": "1bbb026a",
       "zones": [
         {
           "id": "z0",
@@ -777,7 +777,7 @@
       "name": "Cinder Flats",
       "tier": 2,
       "biome": "badlands",
-      "hash": "3cb90879",
+      "hash": "1c0f5a25",
       "zones": [
         {
           "id": "z0",
@@ -873,7 +873,7 @@
       "name": "Ridgeback",
       "tier": 2,
       "biome": "badlands",
-      "hash": "571e9ab3",
+      "hash": "c12da6eb",
       "zones": [
         {
           "id": "z0",
@@ -969,7 +969,7 @@
       "name": "Ironwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "ea70eab4",
+      "hash": "452c824c",
       "zones": [
         {
           "id": "z0",
@@ -1071,7 +1071,7 @@
       "name": "Fernwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "cbb01515",
+      "hash": "e1b5d195",
       "zones": [
         {
           "id": "z0",
@@ -1173,7 +1173,7 @@
       "name": "Greywater",
       "tier": 2,
       "biome": "forest",
-      "hash": "cdeb72cf",
+      "hash": "5d3c75cf",
       "zones": [
         {
           "id": "z0",
@@ -1275,7 +1275,7 @@
       "name": "Dustbowl",
       "tier": 2,
       "biome": "steppe",
-      "hash": "af76f320",
+      "hash": "809abca0",
       "zones": [
         {
           "id": "z0",
@@ -1383,7 +1383,7 @@
       "name": "Brimstone Gap",
       "tier": 2,
       "biome": "steppe",
-      "hash": "5ff6b3d2",
+      "hash": "b9c98bd2",
       "zones": [
         {
           "id": "z0",
@@ -1491,7 +1491,7 @@
       "name": "Kestrel Ridge",
       "tier": 2,
       "biome": "steppe",
-      "hash": "f62b5ed9",
+      "hash": "aaa7c1d9",
       "zones": [
         {
           "id": "z0",
@@ -1599,7 +1599,7 @@
       "name": "Blackrock",
       "tier": 3,
       "biome": "badlands",
-      "hash": "6af2dd4e",
+      "hash": "642a61e4",
       "zones": [
         {
           "id": "z0",
@@ -1679,7 +1679,7 @@
       "name": "Hollow Sands",
       "tier": 3,
       "biome": "badlands",
-      "hash": "44efa72d",
+      "hash": "24d6252b",
       "zones": [
         {
           "id": "z0",
@@ -1759,7 +1759,7 @@
       "name": "Stormbreak",
       "tier": 3,
       "biome": "badlands",
-      "hash": "3ac5e483",
+      "hash": "223ec37c",
       "zones": [
         {
           "id": "z0",
@@ -1839,7 +1839,7 @@
       "name": "Rustmoor",
       "tier": 3,
       "biome": "industrial",
-      "hash": "54432e21",
+      "hash": "92ea05ec",
       "zones": [
         {
           "id": "z0",
@@ -1907,7 +1907,7 @@
       "name": "Bonefield",
       "tier": 3,
       "biome": "industrial",
-      "hash": "771bf1a9",
+      "hash": "46e10944",
       "zones": [
         {
           "id": "z0",
@@ -1975,7 +1975,7 @@
       "name": "Frostline",
       "tier": 3,
       "biome": "industrial",
-      "hash": "5338964e",
+      "hash": "8cc2e744",
       "zones": [
         {
           "id": "z0",
@@ -2043,7 +2043,7 @@
       "name": "The Furnace",
       "tier": 4,
       "biome": "industrial",
-      "hash": "50982865",
+      "hash": "1cf9f6e5",
       "zones": [
         {
           "id": "z0",
@@ -2116,7 +2116,7 @@
       "name": "Deadlight",
       "tier": 4,
       "biome": "industrial",
-      "hash": "98866464",
+      "hash": "8b0b1014",
       "zones": [
         {
           "id": "z0",
@@ -2189,7 +2189,7 @@
       "name": "Black Pylon",
       "tier": 4,
       "biome": "industrial",
-      "hash": "578d822c",
+      "hash": "e34d9680",
       "zones": [
         {
           "id": "z0",
@@ -2262,7 +2262,7 @@
       "name": "Ashfall",
       "tier": 3,
       "biome": "forest",
-      "hash": "3909e7f2",
+      "hash": "ab0a41cb",
       "zones": [
         {
           "id": "z0",
@@ -2336,7 +2336,7 @@
       "name": "Gallows Pass",
       "tier": 3,
       "biome": "forest",
-      "hash": "dda45260",
+      "hash": "5af876b3",
       "zones": [
         {
           "id": "z0",
@@ -2410,7 +2410,7 @@
       "name": "Vanta Wood",
       "tier": 3,
       "biome": "forest",
-      "hash": "5f716610",
+      "hash": "f78356f8",
       "zones": [
         {
           "id": "z0",

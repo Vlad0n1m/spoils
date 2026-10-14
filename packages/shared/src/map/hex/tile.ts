@@ -61,7 +61,6 @@ import {
   type WalkGrid,
 } from "../types.js";
 import { overlaps } from "../util.js";
-import { BIOME_OPEN } from "./biomes.js";
 import { arrivalVisibility, chooseArrivals, circleHitsCorridor, placeCovers, placeScreens, rectHitsCorridor } from "./gates.js";
 import { hexMapId, parseHexMapId } from "./coords.js";
 import { hexLayout, layoutTile, type HexLayout } from "./layout.js";
@@ -224,7 +223,7 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   roadCars(ctx);
   const screenRng = ctx.rng("screens");
   for (const s of gateSlots) placeScreens(ctx, screenRng, s, SCREENS_PER_GATE);
-  wildProps(ctx, BIOME_OPEN[def.biome]);
+  wildProps(ctx);
 
   const gateClear2 = GATE.CLEAR.LOOT * GATE.CLEAR.LOOT;
   const yardBox = field;

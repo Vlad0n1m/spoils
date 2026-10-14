@@ -222,19 +222,19 @@ export function roadCars(ctx: GenCtx): void {
  * forest" variant: the forest has to hide a 32-player raid). Each kind samples its own count from
  * the matching terrain area and rejects points the predicate or the placement hash refuse.
  */
-export function wildProps(ctx: GenCtx, open: number = TERRAIN.GRASS): void {
+export function wildProps(ctx: GenCtx): void {
   const rng = ctx.rng("wild-props");
   const B2 = ctx.block * ctx.block;
   const t = ctx.terrain;
   const inZone = (x: number, y: number) => ctx.zones.some((z) => x >= z.rect.x && x < z.rect.x + z.rect.w && y >= z.rect.y && y < z.rect.y + z.rect.h);
   const forestCells = t.count(TERRAIN.FOREST);
-  const grassCells = t.count(open);
+  const grassCells = t.count(TERRAIN.GRASS);
   const cellArea = t.cell * t.cell;
   const forestB = (forestCells * cellArea) / B2;
   const grassB = (grassCells * cellArea) / B2;
   const all: Rect = { x: ctx.border + 96, y: ctx.border + 96, w: ctx.width - 2 * (ctx.border + 96), h: ctx.height - 2 * (ctx.border + 96) };
   const isForest = (x: number, y: number) => t.kindAt(x, y) === TERRAIN.FOREST && t.roadAt(x, y) === ROAD_MASK.NONE && !inZone(x, y);
-  const isGrass = (x: number, y: number) => t.kindAt(x, y) === open && t.roadAt(x, y) === ROAD_MASK.NONE && !inZone(x, y);
+  const isGrass = (x: number, y: number) => t.kindAt(x, y) === TERRAIN.GRASS && t.roadAt(x, y) === ROAD_MASK.NONE && !inZone(x, y);
   const forestFrac = forestCells / (t.cols * t.rows);
   const grassFrac = grassCells / (t.cols * t.rows);
 
