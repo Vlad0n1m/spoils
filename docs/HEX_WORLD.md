@@ -18,18 +18,23 @@
 
 | Модуль (`packages/shared/src/`) | Объекты | Функции | Разделы |
 |---|---|---|---|
-| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState` | §2–§8, §12 |
-| `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, `KOTH_CTL`, `RES_MECH` (вода, конвой, свалка, спутник, банк, лаборатория), `RES_MARKET` | `eventCapUnits`, `sideQuotaUnits`, `kothCtl`/`kothRound`/`kothAdvance`, `loadSpeedMult`, `unitsForLoad`, `maxLiveEvents`, `hourBudgetBp`, `kindWeight`, `eventObjectUnits`, `splitByWeight` | §9 |
+| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `fmtThousands`, `fmtPct`, `tierName`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState`; подписи `wipeWarnLabels`, `firstCrossingSteps`, `noFreeExtractHint`, `freeKitLimitLabel`, `newServerLabel`, `serverPickErrorLabel` | §2–§8, §12 |
+| `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, `KOTH_CTL`, `RES_MECH` (вода, конвой, свалка, спутник, банк, лаборатория), `RES_MARKET`, `RESOURCE_NAME` | `eventCapUnits`, `sideQuotaUnits`, `kothCtl`/`kothRound`/`kothAdvance`, `loadSpeedMult`, `unitsForLoad`, `maxLiveEvents`, `hourBudgetBp`, `kindWeight`, `eventObjectUnits`, `splitByWeight`, `scheduledResources`/`resEventEnabled`; подписи `pumpLabel`, `loadLabel`, `unitsToastLabel`, `eventPillLabel`, `quotaReachedLabel` | §9 |
 | `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
-| `chat.ts` | `CHAT` | `chatChannelKey`, `chatSlowMs`, `feedText` | §11 |
-| `season-rules.ts`, `guild-base.ts` | `SEASON_RULES`, `BASE`, коды `zero_reason` | очки, неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`), дележ | `GUILD_SEASON_RULES.md` |
+| `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`) | `chatChannelKey`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText` | §11 |
+| `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`), `BASE`, коды `zero_reason` | очки, неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ; подпись шлюза `gateReplacedLabel` | `GUILD_SEASON_RULES.md` |
 | `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше (полноту проверяет `rules-book.test.ts`) | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
-  цифры в JSX-строках, кроме форматтеров времени и allowlist. Под правилом сами собой оказываются все `.tsx`, которые
-  импортируют значение из модулей правил, и новые UI-файлы плана (`PLANNED`) — с момента создания; запуск —
-  `pnpm --filter web test` (входит в `pnpm -r test`). Подписи с числами (ворота, отказы, кулдаун) собирают функции модуля
-  (`gateLabel`, `gateDenyLabel`, `gateReadyLabel`), а не UI.
+  цифры в UI-строках: JSX, UI-атрибуты, текст Pixi и любые строки файла, похожие на текст (константы, объекты, `toast()`,
+  пропсы), кроме классов, CSS, URL, ключей и allowlist. Под правилом сами собой оказываются все `.tsx` и `.ts` из
+  `src/game/`, `src/components/`, которые импортируют значение из модулей правил; новые UI-файлы плана (`PLANNED`, вкл.
+  `game/{gates-system,wipe-escape,event-pills,feed-ticker}.ts`) — с момента создания; существующие файлы, которые
+  переписывают WP-9/10/12/15 (`CHECKED`: `hud.tsx`, `world-card.tsx`, `guild-panel.tsx`, страницы `/season` …) — уже
+  сейчас, с базовым allowlist их прежних цифр, который только сокращается. Запуск — `pnpm --filter web test` (входит в
+  `pnpm -r test`). Подписи с числами собирают функции модулей (ворота, вайп, насос, груз, шлюзы базы, серверы — в таблице
+  выше), а не UI. Подписи внутри модулей тоже не пишут числа руками: `rules-book.test.ts` не пропускает цифру в
+  строке-подписи модуля правил.
 - Модули версионируются (`WORLD_RULES_V`) и замораживаются вместе с `SEASON_RULES_V` как **Rules v1.0** до старта S1.
   sha256 канонического JSON публикуется на `/season/rules`; печатает его `node scripts/rules-digest.mjs` (после
   `pnpm shared:build`; `--json`, `--dump world|season`). До заморозки версии — `1.0-draft`. Правка — только с границы недели сезона и записью в публичный
@@ -804,7 +809,7 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 | `RES_EVENTS.TIER_CAP` | ценность ивента по тиру тайла: T2 200 / T3 300 / T4 400 BP (решение Влада 14.10: кап нефти — 200 / 300 / 400 бочек) |
 | `RES_EVENTS.CAP_RULE` | кап в единицах = `floor(TIER_CAP[t] / w)`; единица = w BP на любом тире, грейдов нет; груз единицы = 2 × w |
 | `RES_EVENTS.SIDE_QUOTA` | 0,5 — одна сторона получает не больше `floor(cap/2)` единиц за ивент |
-| `RES_EVENTS.PHASES` | старт S1 — нефть, вода, конвой; фаза 2 (металлолом, электроника) — с 15-го дня; фаза 3 (золото, сыворотка) — с 36-го дня **[Влад]** |
+| `RES_EVENTS.PHASE_FROM_DAY` | старт S1 — нефть, вода, конвой; фаза 2 (металлолом, электроника) — с 15-го дня; фаза 3 (золото, сыворотка) — с 36-го дня **[Влад]** |
 | `RES_EVENTS.EVENT_NPC_MAX` | 30 рантаймов на ивент |
 
 - **Кап — в штуках, единица = w BP на любом тире (решение Влада 14.10).** Нефть и вода — ровно 200 / 300 / 400 бочек и
@@ -824,8 +829,10 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 - **Окна:** любой ивент заканчивается не позже 33:00 цикла — остаётся ≥ 12 мин вынести ресурс до закрытия ворот.
 - **Логистика:** квота стороны — 100 / 150 / 200 бочек на T2 / T3 / T4; сторона держит до 12 / 10 / 8 мест
   (`SEAT.SIDE_SHARE`) по 30 бочек — 360 / 300 / 240, квота выносится за одну ходку стороны.
-- Клиентский код всех 7 видов кладётся в первую сборку оболочки под флагом `RES_EVENTS[kind].enabled`; фазы 2–3 включает
-  сервер без новой сборки. Шлюзы базы по ещё не выпущенным ресурсам заменяются BP любых выпущенных (`GUILD_SEASON_RULES.md`
+- Клиентский код всех 7 видов кладётся в первую сборку оболочки. Флаг вида — не константа, а `economy_params.released_resources`
+  (W отдаёт его вместе с состоянием мира): `resEventEnabled(kind, released)`; по умолчанию список следует графику
+  `RES_EVENTS.PHASE_FROM_DAY` (`scheduledResources`). Фазы 2–3 включает сервер без новой сборки; задержка фазы —
+  правка параметра с публичной записью (`GUILD_SEASON_RULES.md` §8.7). Шлюзы базы по ещё не выпущенным ресурсам заменяются BP любых выпущенных (`GUILD_SEASON_RULES.md`
   §4.2).
 
 ### 9.2 Планировщик (web, `RES_PLAN`)
@@ -995,7 +1002,7 @@ H — люди с активной сессией на сервере; Gd — г
 | Смерть | разбитые → `destroyed` (`break`) |
 | Конец комнаты (`applyEnd`) | все `in_raid ∧ match_id = комната` → `destroyed` (`mia` / `expire`) |
 | Падение комнаты (void-orphans) | все `in_raid ∧ match_id = комната` → `void`; ивент этой комнаты → `VOID` |
-| Рынок / склад гильдии / донат | `listed` / `guild_store` / `donated` |
+| Рынок / склад гильдии / донат | `listed` / `guild_store` / `donated`; переход в `guild_store` навсегда ставит `clean = false` — такая единица очков не даёт (`GUILD_SEASON_RULES.md` §4.5, `DonatedUnit.clean`) |
 
 - Вайп тайла ивента уничтожает только то, что лежит в его комнате; бочки, унесённые на T2 или T1, живут дальше. Падение
   комнаты ивента не трогает единицы в других комнатах и на складах.
@@ -1309,12 +1316,13 @@ RV — мерка в центах по ценам магазина, не цен�
 | `base_level` | `[ABC] base reached level 3` | да |
 | `season_top3` | `[XYZ] moved to #2 in Season 1` | да |
 | `sector_closes` | `Sector C closes — low population` | нет |
-| `server_opened` | `Server EU-2 is open` | все серверы |
+| `server_opened` | `Server EU-2 is open` | все серверы (лента и Global каждого сервера, `allServers`) |
 
 - Лимиты ленты: ≤ 1 строки в 10 с на сервер, одинаковые события склеиваются; в Global — ≤ 1 системной строки в 60 с.
   Вайпов, позиций и **живых** тегов держателей в ленте нет — тег появляется только по итогам, лента не работает как радар.
   Настройка `Hide my name in the world feed` заменяет ник на `A raider`.
-- **Tile:** `Oil pump starts in 1:00`, `Supply drop incoming`, `Boss is awake` — в батче `ev` самой комнаты, W не участвует.
+- **Tile:** `Oil pump starts in 1:00`, `Supply drop incoming`, `Boss is awake` (`CHAT.TILE_TICKER`, `tileTickerText`) — в
+  батче `ev` самой комнаты, W не участвует. Куда идёт строка ленты, считает `feedChannels`.
 - **Лента в рейде:** хост получает новые строки `sys:<world>` в ответе `assignment` (`feedAfter=<id>`) и рассылает их
   через `ev` людям своих комнат. Бегущая строка под пилюлей вайпа: 1 строка (на ПК 3), держится 4 с, в очереди ≤ 3,
   строки старше 10 с выбрасываются; выключатель `World feed in raid: On/Off`.

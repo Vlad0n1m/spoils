@@ -8,7 +8,7 @@
  * numbers and the pure functions both sides share (kothRound, loadSpeedMult, caps, object splits).
  */
 import { BREAK_CHANCE_ON_DEATH, WORLD } from "./constants.js";
-import { NPC_TILE, SERVER, fmtCountdown, fmtInt, type Biome, type DeepTier, type SiteKind, type TileTier } from "./world-rules.js";
+import { NPC_TILE, SERVER, fmtCountdown, fmtThousands, type Biome, type DeepTier, type SiteKind, type TileTier } from "./world-rules.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -438,7 +438,7 @@ export function eventTextName(kind: ResEventKind): string {
 /** Units with their name: "1 Oil barrel", "2 Oil barrels", "1,200 Scrap bundles". */
 export function unitsText(kind: ResEventKind, n: number): string {
   const u = RES_EVENTS.KINDS[kind].unitName;
-  return `${fmtInt(n)} ${Math.trunc(n) === 1 ? u : `${u}s`}`;
+  return `${fmtThousands(n)} ${Math.trunc(n) === 1 ? u : `${u}s`}`;
 }
 
 /** Grant toast: "+2 Oil barrels". */
@@ -463,7 +463,7 @@ export function pumpLabel(i: { ctl: KothCtl; minted: number; cap: number; nextRo
   if (i.ctl === KOTH_CTL.RUNNING && i.nextRoundMs !== undefined) {
     return `Oil pump: running · next barrel ${fmtCountdown(i.nextRoundMs)}`;
   }
-  return `Pump ${fmtInt(Math.max(0, i.minted))}/${fmtInt(Math.max(0, i.cap))}`;
+  return `Pump ${fmtThousands(Math.max(0, i.minted))}/${fmtThousands(Math.max(0, i.cap))}`;
 }
 
 /** Side quota pill (HW §9.5, §9.6): "Pump quota reached for [ABC]" on the pump, "Quota reached for [ABC]" elsewhere. */

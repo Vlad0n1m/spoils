@@ -374,8 +374,12 @@ export function fmtCountdown(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** Whole number with thousands commas, the same on the server and every phone (no locale lookup): 1200 → "1,200". */
-export function fmtInt(n: number): string {
+/**
+ * Whole number with thousands commas, as the spec labels write them ("any 1,200 BP"), the same on the
+ * server and every phone (no locale lookup): 1200 → "1,200". (The menu's own fmtInt in xp-bar.tsx
+ * groups with spaces; a rules label uses this one.)
+ */
+export function fmtThousands(n: number): string {
   const v = Math.trunc(Number.isFinite(n) ? n : 0);
   const s = String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return v < 0 ? `-${s}` : s;

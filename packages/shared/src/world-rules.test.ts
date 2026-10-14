@@ -22,7 +22,7 @@ import {
   SERVER,
   firstCrossingSteps,
   fmtCountdown,
-  fmtInt,
+  fmtThousands,
   fmtPct,
   freeKitLimitLabel,
   gateDenyLabel,
@@ -260,7 +260,7 @@ test("world rules: gate labels carry their numbers from the rules (HW §7.2)", (
 });
 
 test("world labels: formatters and the HW §5.3, §8.5, §8.6, §12.4, §12.5 texts read their numbers from the rules", () => {
-  assert.deepEqual([fmtInt(0), fmtInt(999), fmtInt(1_200), fmtInt(1_234_567), fmtInt(-4_000), fmtInt(12.9), fmtInt(NaN)], ["0", "999", "1,200", "1,234,567", "-4,000", "12", "0"]);
+  assert.deepEqual([fmtThousands(0), fmtThousands(999), fmtThousands(1_200), fmtThousands(1_234_567), fmtThousands(-4_000), fmtThousands(12.9), fmtThousands(NaN)], ["0", "999", "1,200", "1,234,567", "-4,000", "12", "0"]);
   assert.deepEqual([fmtPct(0.9), fmtPct(0.1), fmtPct(0.2), fmtPct(1)], ["90%", "10%", "20%", "100%"]);
   assert.equal(tierName(2), "T2");
   // §8.5 First crossing and the deep-tier hint (the first tier without a free extract).
