@@ -1222,7 +1222,7 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "s-ws-night", kind: "skin", name: "Night Guard", hex: "#b07bff", grant: "workshop", workshop: 2 },
   // Season cosmetics (WP-16, GUILD_SEASON_RULES §7.3): places 4–10 of a season (after the NFT places) get its title,
   // granted at the payout to every recipient of the Z list (pass_unlocks source 'season'; lib/season/payout.ts). A look only.
-  { id: "t-s1-top10", kind: "title", name: "Season 1 Top 10", grant: "season" },
+  { id: "t-s1-top10", kind: "title", name: "Season 1 Contender", grant: "season" },
 ];
 
 /** The guild workshop's skins (grant "workshop"), in catalog order. */
