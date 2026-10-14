@@ -141,11 +141,11 @@ cmd_stop_hosts() {
   say "every game host is down. Next: bluegreen.sh web, then bluegreen.sh up $next (the release before stays in spoils-game:${live:-steppe}$( [ -n "$live" ] && echo " and spoils-game:previous"))"
 }
 
-[ $# -ge 1 ] || { sed -n '2,27p' "$0"; exit 3; }
+[ $# -ge 1 ] || { sed -n '2,26p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
-  -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
   wait-empty|stop-hosts) load_model ;;
 esac
 case "$cmd" in

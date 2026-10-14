@@ -12,10 +12,12 @@
 #   bluegreen.sh move <from> <to>            every tile of <from> moves to its twin on <to> at its own
 #                                            wipe (world_tiles.next_host_id; needs WP-7's 034_world.sql)
 #   bluegreen.sh wait-drained <colour> [--timeout-min N]   until the colour runs no room (default 50)
-#   bluegreen.sh down <colour> [--last]      stop the colour's hosts; refused while it runs a room, and
+#   bluegreen.sh down <colour> [--last [--abandon-empty-rooms]]
+#                                            stop the colour's hosts; refused while it runs a room, and
 #                                            refused when it is the only live colour (--last: only with an
 #                                            empty world, the maintenance window; tags its image
-#                                            spoils-game:previous, the rollback of a breaking release)
+#                                            spoils-game:previous; --abandon-empty-rooms: its rooms hold no
+#                                            player — the rollback of a release whose tiles already opened)
 #   bluegreen.sh release <colour> [--no-build]   compatible release onto <colour>: up, move, wait-drained
 #                                            of the other colour, down of the other colour; --no-build reuses
 #                                            the colour's last image (rollback to the previous release)
@@ -268,10 +270,11 @@ cmd_down() {
     case "$1" in
       --last) last=1 ;;
       --abandon-empty-rooms) abandon=1 ;;
-      *) die "down <colour> [--last]" 3 ;;
+      *) die "down <colour> [--last [--abandon-empty-rooms]]" 3 ;;
     esac
     shift
   done
+  [ "$abandon" = 0 ] || [ "$last" = 1 ] || die "--abandon-empty-rooms only with --last (an empty world)" 3
   other="$(other_colour "$colour")"
   if [ "$last" = 0 ]; then
     colour_healthy "$other" || die "$other is not fully up and healthy: refusing to stop $colour, the last live colour (never stop every host at once; --last only in the maintenance window)" 2
@@ -448,11 +451,11 @@ cmd_rollback_steppe() {
   say "Steppe is back. Keep the iDos shell on the old build; reopen the lobby: maintenance.sh cancel"
 }
 
-[ $# -ge 1 ] || { sed -n '2,38p' "$0"; exit 3; }
+[ $# -ge 1 ] || { sed -n '2,42p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
-  -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
   web) ;;
   *) load_model ;;
 esac

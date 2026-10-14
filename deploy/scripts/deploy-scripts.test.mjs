@@ -670,3 +670,14 @@ describe("migrate.sh", () => {
     assert.equal(readState().images["spoils-migrate:current"], "sha256:mig-live");
   });
 });
+
+describe("bluegreen.sh down --abandon-empty-rooms", () => {
+  test("only with --last; then empty rooms of a release being rolled back do not block", () => {
+    setup({ containers: { ...WEB, ...running(GREEN, "sha256:rel-2") }, rooms: { "eu1-h2b": 3 } });
+    assert.equal(run("bluegreen.sh", "down", "green", "--abandon-empty-rooms").code, 3);
+    assert.equal(run("bluegreen.sh", "down", "green", "--last").code, 2);
+    const r = run("bluegreen.sh", "down", "green", "--last", "--abandon-empty-rooms");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), GREEN);
+  });
+});
