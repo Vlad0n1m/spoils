@@ -16,17 +16,25 @@ describe("parseLobbyPanel", () => {
     assert.deepEqual(parseLobbyPanel({ panel: "shop" }), { panel: "shop", tab: "store", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: "info" }), { panel: "info", tab: "howto", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: "news" }), { panel: "news", tab: "feed", period: null });
-    assert.deepEqual(parseLobbyPanel({ panel: "leaderboards" }), { panel: "leaderboards", tab: "level", period: "week" });
+    assert.deepEqual(parseLobbyPanel({ panel: "leaderboards" }), { panel: "leaderboards", tab: "guilds", period: "week" });
     assert.deepEqual(parseLobbyPanel({ panel: "friends" }), { panel: "friends", tab: "friends", period: null });
   });
 
   it("valid tabs and periods are kept", () => {
     assert.deepEqual(parseLobbyPanel({ panel: "shop", tab: "traders" }), { panel: "shop", tab: "traders", period: null });
+    assert.deepEqual(parseLobbyPanel({ panel: "leaderboards", tab: "kills", period: "day" }), {
+      panel: "leaderboards",
+      tab: "kills",
+      period: "day",
+    });
+    // HW §12.6: an old link's `This map` opens `Today`.
     assert.deepEqual(parseLobbyPanel({ panel: "leaderboards", tab: "kills", period: "map" }), {
       panel: "leaderboards",
       tab: "kills",
-      period: "map",
+      period: "day",
     });
+    assert.deepEqual(parseLobbyPanel({ panel: "leaderboards", tab: "season" }), { panel: "leaderboards", tab: "season", period: "week" });
+    assert.deepEqual(parseLobbyPanel({ panel: "guild", tab: "contribution" }), { panel: "guild", tab: "contribution", period: null });
     assert.deepEqual(parseLobbyPanel(new URLSearchParams("panel=leaderboards&tab=npc&period=all")), {
       panel: "leaderboards",
       tab: "npc",
@@ -50,7 +58,7 @@ describe("parseLobbyPanel", () => {
     assert.deepEqual(parseLobbyPanel({ panel: "<script>" }), NO_PANEL);
     assert.deepEqual(parseLobbyPanel({ tab: "nope" }), NO_PANEL);
     assert.deepEqual(parseLobbyPanel({ panel: "shop", tab: "loadout" }), { panel: "shop", tab: "store", period: null });
-    assert.deepEqual(parseLobbyPanel({ panel: "leaderboards", period: "day" }), { panel: "leaderboards", tab: "level", period: "week" });
+    assert.deepEqual(parseLobbyPanel({ panel: "leaderboards", period: "month" }), { panel: "leaderboards", tab: "guilds", period: "week" });
     assert.deepEqual(parseLobbyPanel({ panel: "info", period: "all" }), { panel: "info", tab: "howto", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: ["news", "shop"], tab: ["patch"] }), { panel: "news", tab: "patch", period: null });
     assert.deepEqual(parseLobbyPanel({ panel: " Shop ", tab: "TRADERS" }), { panel: "shop", tab: "traders", period: null });
@@ -66,7 +74,9 @@ describe("panelHref", () => {
     assert.equal(panelHref({ panel: "shop", tab: "market" }), "/play?panel=shop&tab=market");
     assert.equal(panelHref({ panel: "shop", tab: "traders" }), "/play?panel=shop&tab=traders");
     assert.equal(panelHref({ panel: "leaderboards", tab: "kills", period: "week" }), "/play?panel=leaderboards&tab=kills");
-    assert.equal(panelHref({ panel: "leaderboards", tab: "kills", period: "map" }), "/play?panel=leaderboards&tab=kills&period=map");
+    assert.equal(panelHref({ panel: "leaderboards", tab: "kills", period: "day" }), "/play?panel=leaderboards&tab=kills&period=day");
+    assert.equal(panelHref({ panel: "leaderboards", tab: "kills", period: "map" }), "/play?panel=leaderboards&tab=kills&period=day");
+    assert.equal(panelHref({ panel: "leaderboards" }), "/play?panel=leaderboards");
     assert.equal(panelHref({ panel: "info", tab: "bogus" }), "/play?panel=info");
     for (const panel of Object.keys(PANEL_TABS) as Array<keyof typeof PANEL_TABS>) {
       for (const tab of PANEL_TABS[panel]) {

@@ -15,9 +15,10 @@ const MAIN_PANEL_TABS = {
   shop: ["store", "market", "traders"],
   info: ["howto", "rules", "controls"],
   news: ["feed", "patch"],
-  leaderboards: ["level", "kills", "npc"],
+  // Guilds (GS §6.1: the season board, Season | This week | Last week) and the players' boards (GS §6.2).
+  leaderboards: ["guilds", "season", "level", "kills", "npc"],
   friends: ["friends", "requests", "party"],
-  guild: ["guild", "chat", "manage", "season"],
+  guild: ["guild", "chat", "manage", "season", "contribution"],
 } as const satisfies Record<LobbyPanel, readonly string[]>;
 export type PanelTab<P extends LobbyPanel = LobbyPanel> = (typeof MAIN_PANEL_TABS)[P][number];
 export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
@@ -41,8 +42,11 @@ export function visibleTabs(tabs: readonly string[], _idosClient: boolean): read
   return tabs;
 }
 
-/** Leaderboard periods (the level board is all-time and ignores it). */
-export const LB_PERIODS = ["map", "week", "all"] as const;
+/**
+ * Leaderboard periods (the level board is all-time and ignores it). HW §12.6: `This map` became `Today` (`day`);
+ * an old link's `period=map` opens `day`.
+ */
+export const LB_PERIODS = ["day", "week", "all"] as const;
 export type LbPeriod = (typeof LB_PERIODS)[number];
 export const DEFAULT_LB_PERIOD: LbPeriod = "week";
 
@@ -67,6 +71,8 @@ export const TAB_LABEL: Readonly<Record<string, string>> = {
   controls: "Controls",
   feed: "World feed",
   patch: "Patch notes",
+  guilds: "Guilds",
+  contribution: "Contribution",
   level: "Level",
   kills: "Raider kills",
   npc: "NPC kills",
@@ -122,7 +128,8 @@ export function normalizePanel(
   if (!panel) return NO_PANEL;
   const tabs = tabsOf[panel];
   const t = tab && tabs.includes(tab) ? tab : tabs[0];
-  const per = panel === "leaderboards" ? ((LB_PERIODS as readonly string[]).includes(period ?? "") ? (period as LbPeriod) : DEFAULT_LB_PERIOD) : null;
+  const p = period === "map" ? "day" : period;
+  const per = panel === "leaderboards" ? ((LB_PERIODS as readonly string[]).includes(p ?? "") ? (p as LbPeriod) : DEFAULT_LB_PERIOD) : null;
   return { panel, tab: t, period: per };
 }
 

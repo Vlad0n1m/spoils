@@ -72,6 +72,10 @@ export interface SeasonPublicDto {
     passUsdCents: number;
     /** GS §1: Season 1 length in days from the hex world launch. */
     seasonDays: number;
+    /** Founding a guild, US cents in SPOILS (GUILD.CREATE_USD_CENTS). */
+    guildUsdCents: number;
+    /** The pool's share of every SPOILS spend in percent (spoils-pay DEFAULT_SPLITS, pool line). */
+    poolSpendPct: number;
   };
 }
 
@@ -265,6 +269,22 @@ export interface BoardMeDto {
   } | null;
   /** The caller's latest rows (newest first). */
   rows: MyPointRowDto[];
+}
+
+/** GET /api/season/players (GS §6.2, WP-15): the players' season board (lib/season/players.ts). */
+export interface PlayersSeasonDto {
+  season: { id: string; name: string; preseason: boolean };
+  /** `all` or the caller's guild (`My guild`). */
+  scope: "all" | "guild";
+  /** The caller's guild tag, null without a guild (or for anon / guests). */
+  guildTag: string | null;
+  updatedAt: number;
+  /** Top SEASON_RULES.BOARD.TOP, ties share a rank. */
+  rows: Array<{ rank: number; nickname: string; level: number; value: number; tag?: string }>;
+  /** The caller's place, null when not on the board. */
+  me: { rank: number; value: number } | null;
+  /** The caller can be ranked: false for anon, guests and staff (GS §5.8, §6.2). */
+  ranked: boolean;
 }
 
 /** GET /api/season/rules (public). */
