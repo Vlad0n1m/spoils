@@ -14,7 +14,8 @@
  * GS §0.3 (rule changes apply from the next week): a season whose engine changed mid-way (the preseason `s0`:
  * migration 037 writes the changelog line `engine` v0 → v1 with the week after the deploy) closes its earlier weeks
  * without steps 1–2 — the rows the WP-1 engine journaled are not cut after the fact; steps 3–4 still run.
- * `snapshotBoardDaily` writes the day's board (season_board_daily) for the trend arrow and «Daily standings».
+ * `snapshotBoardDaily` writes the day's board (season_board_daily) for the trend arrow and «Daily standings», and puts
+ * the snapshot's top-10 places on record (guild_top10_marks, M-6 — WP-15, B-7).
  */
 import { sql } from "drizzle-orm";
 import { SEASON_RULES, prorate, pvpWeekCuts } from "@extract/shared";
@@ -24,6 +25,8 @@ import { listSeasons, weekBounds, weekDateOf, type SeasonInfo } from "./config";
 import { digestOf, digestTotals, weekRows, type DigestRow } from "./digest";
 import { guildCalcs, rankBoard } from "./board";
 import { holdersAt } from "./holders";
+import { markTop10 } from "../guild/members";
+import { seasonLocks } from "../integrity/season-clock";
 import { lockSeasonWeeks, voidTargets, writeCompensation, type VoidTarget } from "./marks";
 
 const DAY_MS = 86_400_000;
@@ -229,8 +232,10 @@ const DAY_SNAPSHOT_LOCK_NS = 727_106;
  * The day's board snapshot (season_board_daily; once a day, written whole in one transaction — a re-run, or a
  * second cron run at the same time, finds the day and writes nothing, so the cron's `season_top3` lines go out
  * once) — GS §6.6 «Daily standings» (GET /api/season/board/daily) and the trend arrows: the season place and score,
- * and the place on the board of the week holding `now` (week, week_pos — the This week tab's trend). Returns rows
- * written.
+ * and the place on the board of the week holding `now` (week, week_pos — the This week tab's trend). The snapshot's
+ * first SEASON_RULES.TOP_PLACES go on record in guild_top10_marks (markTop10; M-6 «ever in the top 10» bars
+ * disbanding) in the same transaction — only in a season with an end and before it ends, as the guild-pending cron's
+ * topPlacesSweep (the preseason has no top-10 consequences). Returns rows written.
  */
 export async function snapshotBoardDaily(db: Db, season: SeasonInfo, now: Date = new Date()): Promise<number> {
   const day = new Date(Math.floor(now.getTime() / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
@@ -249,6 +254,10 @@ export async function snapshotBoardDaily(db: Db, season: SeasonInfo, now: Date =
           ${weekPos.get(r.calc.guildId) ?? null})
         on conflict do nothing returning guild_id`);
       n += ins.rows.length;
+    }
+    const locks = seasonLocks(season);
+    if (locks && now.getTime() < locks.endsAt) {
+      for (const r of b.ranked.slice(0, SEASON_RULES.TOP_PLACES)) await markTop10(tx, season.pointsId, r.calc.guildId, r.pos, now.getTime());
     }
     return n;
   });

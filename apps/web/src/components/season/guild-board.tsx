@@ -6,31 +6,37 @@ import clsx from "clsx";
 import { SEASON_RULES, membersLabel, seasonScoreColumnLabel, weekCountedLabel } from "@extract/shared";
 import type { BoardDto, BoardMeDto, BoardRowDto } from "@/lib/season/types";
 import { spoilsText } from "@/lib/season/format";
+import { usePageVisible } from "@/lib/lobby/use-world";
 import { Paged } from "@/components/paged";
-import { endsInLabel, notCountedLines, sourceLines, stateBanner, trendLabel } from "./board-text";
+import { GuildTag } from "@/components/menu/guild-look";
+import { endsInLabel, notCountedLines, ownRowOf, sourceLines, stateBanner, trendLabel, type BoardTab } from "./board-text";
 
 /**
  * The guild board v1 (GS §6.1, §6.5, §6.8; WP-15) — one component for the lobby's Leaderboards · Guilds (`panel`:
  * pages instead of a scroll, the menu's look) and the public /season (`page`). Tabs `Season | This week | Last week`
- * read GET /api/season/board (public, memo 30 s), refreshed every 30 s while shown; the signed-in player's guild row
- * comes from GET /api/season/board/me and is pinned under the list when it is outside the top.
+ * read GET /api/season/board (public, memo 30 s), refreshed every 30 s while shown and the browser tab is visible
+ * (phones: no poll in a background tab; the first answer comes whatever the visibility, and a tab that turns visible
+ * again reads at once); the signed-in player's guild row comes from GET /api/season/board/me (the week tabs ask for
+ * its week rows, `?weeks=1`) and is pinned under the list on every tab when it is outside the top (GS §6.1).
  *
  * Header: the season and its countdown, the live prize pool with the places' split and NFTs (prizePoolLabel), the
  * rules version linking /season/rules, `Roster locked for prizes` from T−21 and the season state (GS §6.5). A row:
- * the unique place (P-15) and the trend against yesterday's snapshot, `[TAG] Name` with `(disbanded)` / `STAFF` and
+ * the unique place (P-15) and the trend against yesterday's snapshot, `[TAG]` in the guild's tag colour and frame
+ * (GuildTag, B-7) and the name with `(disbanded)` / `STAFF` and
  * last week's honour, members and verified (membersLabel), base level and home server when known, the week and
  * the season score (seasonScoreColumnLabel), the prize column (`1st` … `4–10` or why not) and the prize-eligible
  * count. A tap opens the row: counted points by source, `Not counted` (zero reasons, the knee, compensations, members
  * who left — open maps: unknown keys still get a line), PvP still provisional, the public top contributors.
  */
 
-export type BoardTab = "season" | "week" | "last";
+export type { BoardTab };
 const TABS: ReadonlyArray<{ id: BoardTab; label: string }> = [
   { id: "season", label: "Season" },
   { id: "week", label: "This week" },
   { id: "last", label: "Last week" },
 ];
 const query = (t: BoardTab) => (t === "season" ? "scope=season&week=current" : t === "week" ? "scope=week&week=current" : "scope=week&week=prev");
+
 
 const REFRESH_MS = 30_000;
 const n = (v: number) => Math.round(v).toLocaleString("en-US");
@@ -59,13 +65,17 @@ export function GuildBoard({
   const [open, setOpen] = useState<string | null>(null);
   const [now, setNow] = useState(() => initial?.updatedAt ?? Date.now());
   const seq = useRef(0);
+  const pageVisible = usePageVisible();
+  const wasHidden = useRef(false);
 
   const load = useCallback(async () => {
     const my = ++seq.current;
     try {
       const [res, meRes] = await Promise.all([
         fetch(`/api/season/board?${query(tab)}`, { credentials: "omit" }),
-        signedIn ? fetch("/api/season/board/me", { credentials: "include", cache: "no-store" }).catch(() => null) : Promise.resolve(null),
+        signedIn
+          ? fetch(`/api/season/board/me${tab === "season" ? "" : "?weeks=1"}`, { credentials: "include", cache: "no-store" }).catch(() => null)
+          : Promise.resolve(null),
       ]);
       const body = (await res.json().catch(() => null)) as BoardDto | null;
       const meBody = meRes && meRes.ok ? ((await meRes.json().catch(() => null)) as BoardMeDto | null) : null;
@@ -80,12 +90,24 @@ export function GuildBoard({
     }
   }, [tab, signedIn]);
 
+  // The first answer whatever the visibility (a hidden webview still needs it), then the poll only while visible.
   useEffect(() => {
     if (!active) return;
     void load();
+  }, [load, active]);
+  useEffect(() => {
+    if (!active) return;
+    if (!pageVisible) {
+      wasHidden.current = true;
+      return;
+    }
+    if (wasHidden.current) {
+      wasHidden.current = false;
+      void load();
+    }
     const id = window.setInterval(() => void load(), REFRESH_MS);
     return () => window.clearInterval(id);
-  }, [load, active]);
+  }, [load, active, pageVisible]);
 
   const pick = (t: BoardTab) => {
     if (t === tab) return;
@@ -96,7 +118,8 @@ export function GuildBoard({
 
   const mine = (me?.guildId ?? myGuildId)?.toLowerCase() ?? null;
   const rows = data?.rows ?? [];
-  const myRow = tab === "season" && me?.row && !rows.some((r) => r.guildId === me.row!.guildId) ? me.row : null;
+  const own = ownRowOf(me, tab);
+  const myRow = own && !rows.some((r) => r.guildId === own.guildId) ? own : null;
   const honor = new Map((data?.honor ?? []).map((h) => [h.guildId, h.label] as const));
   const panel = variant === "panel";
 
@@ -246,7 +269,7 @@ function Row({
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
-            <span className="shrink-0 rounded-md border-2 border-black bg-zooa-lime px-1.5 font-display text-sm tracking-wider text-black">{r.tag}</span>
+            <GuildTag tag={r.tag} look={r.look} className="text-xs" />
             <span className={clsx("truncate text-base tracking-wide", r.disbanded ? "text-white/50" : "text-white")}>{r.name}</span>
             {r.disbanded && <span className="font-body text-xs text-white/55">(disbanded)</span>}
             {r.staff && <span className="font-body rounded border border-white/40 px-1 text-[10px] font-bold text-white/75">STAFF</span>}

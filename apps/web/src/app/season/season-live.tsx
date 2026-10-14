@@ -13,9 +13,10 @@ import {
   prizeTopLabel,
   topPlacesLabel,
 } from "@extract/shared";
-import { countdownParts, spoilsText } from "@/lib/season/format";
+import { countdownParts, spendShareHeading, spoilsText } from "@/lib/season/format";
 import type { BoardDto, SeasonPublicDto } from "@/lib/season/types";
 import { panelHref } from "@/lib/lobby/panels";
+import { usePageVisible } from "@/lib/lobby/use-world";
 import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
 import { SeasonWhatIf } from "@/components/season/season-what-if";
 import { PreseasonNote } from "@/components/season/preseason-note";
@@ -24,7 +25,8 @@ import { DailyStandings } from "@/components/season/daily-standings";
 
 /**
  * Everything live on /season: the hero countdown (ticks every second; hidden without an end), the
- * prize pool in SPOILS and dollars, the podium shares, refreshed from GET /api/season every 20 s; the
+ * prize pool in SPOILS and dollars, the podium shares, refreshed from GET /api/season every 20 s while the browser
+ * tab is visible (and at once when it turns visible again — phones: no poll in a background tab); the
  * guild board v1 (components/season/guild-board.tsx, GS §6.1: Season | This week | Last week, the prize
  * column, what counted and what did not; its own poll of GET /api/season/board), the daily standings and
  * the public journals (server-rendered, `journals`). While the preseason runs (GS §1) the hero says so and
@@ -49,9 +51,13 @@ export function SeasonLive({
   const [data, setData] = useState(initial);
   const [offset, setOffset] = useState(0); // server time − client time
   const [now, setNow] = useState(initial.serverTime);
+  const pageVisible = usePageVisible();
 
   useEffect(() => {
     setOffset(initial.serverTime - Date.now());
+  }, [initial.serverTime]);
+  useEffect(() => {
+    if (!pageVisible) return;
     const load = async () => {
       try {
         const r = await fetch("/api/season", { credentials: "include", cache: "no-store" });
@@ -66,7 +72,7 @@ export function SeasonLive({
     void load();
     const t = window.setInterval(() => void load(), 20_000);
     return () => window.clearInterval(t);
-  }, [initial.serverTime]);
+  }, [pageVisible]);
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now() + offset), 1_000);
     return () => window.clearInterval(t);
@@ -275,7 +281,7 @@ function PoolBlock({ poolSpoils, usd, wallet, poolPct }: { poolSpoils: number; u
         <SeedNote />
         <div className="mt-8 grid gap-4 md:grid-cols-3">
           {[
-            ["Half of every spend", `Guilds, season passes, the store, market fees: ${poolPct}% of every SPOILS spent in the game lands here.`],
+            [spendShareHeading(poolPct), `Guilds, season passes, the store, market fees: ${poolPct}% of every SPOILS spent in the game lands here.`],
             ["Grows all season", `The more the server plays and spends, the bigger the pool the ${prizeTopLabel().toLowerCase()} split on the last day.`],
             ["On chain, in the open", "The pool is a public Solana wallet. Check it any time — nobody has to trust a number on a page."],
           ].map(([h, t]) => (

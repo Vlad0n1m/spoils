@@ -485,6 +485,8 @@ export async function boardDto(
       pos: r.pos,
       guildId: g,
       tag: r.meta.tag,
+      // B-7: the tag's colour and frame — views.ts fills it with one guildLooks read for the page.
+      look: null,
       name: r.meta.name,
       disbanded: r.meta.disbanded,
       staff: r.meta.staff,

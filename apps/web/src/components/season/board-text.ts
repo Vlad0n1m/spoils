@@ -5,8 +5,8 @@
  * Numbers of the rules come from the rules book's builders (zeroReasonLabel, leftMembersPointsLabel, …), never typed
  * here (ui-numbers.test.ts).
  */
-import { leftMembersPointsLabel, zeroReasonLabel, ZERO_REASON_LABEL, type PointSource } from "@extract/shared";
-import type { BoardStateDto } from "@/lib/season/types";
+import { RESOURCE_NAME, TILE_TIERS, leftMembersPointsLabel, tierName, zeroReasonLabel, ZERO_REASON_LABEL, type PointSource, type TileTier } from "@extract/shared";
+import type { BoardMeDto, BoardRowDto, BoardStateDto, MyPointRowDto } from "@/lib/season/types";
 
 /** Point sources (GS §2.1) as the board names them. */
 export const SOURCE_LABEL: Readonly<Record<PointSource, string>> = {
@@ -136,4 +136,64 @@ export function journalReason(r: { reasonLabel: string | null; rule: string | nu
   if (r.held) return "Under review";
   if (r.rule && r.points <= 0) return `Removed: rule ${r.rule}`;
   return r.reasonLabel;
+}
+
+/** The first block of an id (a uuid's first eight characters) — enough to find the row in the journal. */
+const shortId = (id: string) => id.slice(0, 8);
+
+/**
+ * A journal row's reference as GS §9.5 names it: `entry 1a2b3c4d` (the raid entry of an extract or a boss row),
+ * `kill 5e6f7a8b` (a PvP kill), `donation 812 · event 9c0d1e2f`, `day 2026-10-15` (the verified bonus); an unknown
+ * shape keeps its first characters.
+ */
+export function journalRefLabel(source: string, ref: string, eventId: string | null = null): string {
+  const parts = ref.split(":");
+  switch (source) {
+    case "extract":
+    case "boss":
+      return `entry ${shortId(ref)}`;
+    case "pvp":
+      return parts[0] === "kill" && parts[1] ? `kill ${shortId(parts[1])}` : `kill ${shortId(ref)}`;
+    case "donate":
+    case "trophy": {
+      const ev = eventId ?? parts[1] ?? null;
+      return ev ? `donation ${parts[0]} · event ${shortId(ev)}` : `donation ${parts[0]}`;
+    }
+    case "verified_daily": {
+      const d = parts.find((x) => /^\d{4}-\d{2}-\d{2}$/.test(x));
+      return d ? `day ${d}` : shortId(ref);
+    }
+  }
+  return ref.length > 12 ? `${ref.slice(0, 12)}…` : ref;
+}
+
+/**
+ * What a journal row comes from (GS §9.5), as short parts the Contribution tab joins with « · »: the tile tier and
+ * the leg (`T3`, `Leg 2`), the PvP victim's guild (`vs [DUST]`), a donation's units × weight (`20 Oil × w 1`) and the
+ * reference (journalRefLabel). Empty parts are left out.
+ */
+export function journalDetail(r: Pick<MyPointRowDto, "source" | "tier" | "leg" | "ref" | "victimTag" | "donate">): string[] {
+  const out: string[] = [];
+  if (r.tier !== null && (TILE_TIERS as readonly number[]).includes(r.tier)) out.push(tierName(r.tier as TileTier));
+  if (r.leg !== null && r.leg > 0) out.push(`Leg ${r.leg}`);
+  if (r.victimTag) out.push(`vs [${r.victimTag}]`);
+  if (r.donate) {
+    const name = Object.prototype.hasOwnProperty.call(RESOURCE_NAME, r.donate.resource) ? RESOURCE_NAME[r.donate.resource as keyof typeof RESOURCE_NAME] : r.donate.resource;
+    out.push(`${r.donate.units.toLocaleString("en-US")} ${name} × w ${r.donate.w}`);
+  }
+  if (r.ref) out.push(journalRefLabel(r.source, r.ref, r.donate?.eventId ?? null));
+  return out;
+}
+
+/** The guild board's tabs (guild-board.tsx). */
+export type BoardTab = "season" | "week" | "last";
+
+/**
+ * The caller's guild row of a board tab (GS §6.1: the own row at the bottom of every tab): board/me's season row, or
+ * its week rows (`?weeks=1`) on `This week` / `Last week`; null without one (not asked yet, nothing on that board).
+ */
+export function ownRowOf(me: BoardMeDto["guild"] | null | undefined, tab: BoardTab): BoardRowDto | null {
+  if (!me) return null;
+  if (tab === "season") return me.row;
+  return (tab === "week" ? me.weekRows?.current : me.weekRows?.prev) ?? null;
 }

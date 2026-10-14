@@ -7,14 +7,16 @@
  *
  * Every open Leaderboards panel polls it, so the ranked list is memoized per season (and guild) for
  * SEASON_RULES.BOARD.API_MEMO_MS per process, like the guild board (views.ts); the caller's own place is read from
- * that list. Points pay nothing here: this is the personal mirror of the guild board, never a prize.
+ * that list. Points pay nothing here: this is the personal mirror of the guild board, never a prize. A player's guild
+ * tag wears the guild's colour and frame (B-7): one guildLooks read for the listed rows, memoized with the list.
  */
 import { sql } from "drizzle-orm";
 import { SEASON_RULES } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { isStaff } from "./award";
 import { seasonNow, type SeasonInfo } from "./config";
-import type { PlayersSeasonDto } from "./types";
+import { tagLooks } from "./views";
+import type { BoardLookDto, PlayersSeasonDto } from "./types";
 
 export type PlayersScope = "all" | "guild";
 
@@ -25,9 +27,16 @@ interface Ranked {
   level: number;
   value: number;
   tag: string | null;
+  guildId: string | null;
 }
 
-const memo = new Map<string, { at: number; v: Promise<Ranked[]> }>();
+interface Listed {
+  list: Ranked[];
+  /** The listed rows' guilds' tag looks (B-7). */
+  looks: Map<string, BoardLookDto>;
+}
+
+const memo = new Map<string, { at: number; v: Promise<Listed> }>();
 /** A memo larger than this drops its expired entries on the next write. */
 const MEMO_SWEEP = 256;
 
@@ -45,9 +54,9 @@ const STAFF_CTE = sql`staff0 as (select id from users where role = 'admin' union
   )`;
 
 /** The whole ranked list of a season (guild — only that guild's current members). */
-async function rankedPlayers(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "pointsId">, guildId: string | null): Promise<Ranked[]> {
+async function rankedPlayers(db: Db, season: Pick<SeasonInfo, "pointsId">, guildId: string | null): Promise<Ranked[]> {
   const members = guildId ? sql`and p.user_id in (select user_id from guild_members where guild_id = ${guildId}::uuid)` : sql``;
-  const r = await db.execute<{ rank: number; uid: string; nickname: string; level: number; value: number; tag: string | null }>(sql`
+  const r = await db.execute<{ rank: number; uid: string; nickname: string; level: number; value: number; tag: string | null; guild_id: string | null }>(sql`
     with ${STAFF_CTE},
     held as (select distinct on (point_id) point_id, kind from season_point_marks order by point_id, at desc, id desc),
     t as (
@@ -57,8 +66,11 @@ async function rankedPlayers(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "
       group by p.user_id
     )
     select rank() over (order by t.value desc)::int as rank, u.id::text as uid, u.nickname, u.level, t.value::bigint as value,
-      (select g.tag from guild_members gm join guilds g on g.id = gm.guild_id where gm.user_id = u.id and g.disbanded_at is null) as tag
+      mg.tag, mg.id::text as guild_id
     from t join users u on u.id = t.uid
+    left join lateral (
+      select g.id, g.tag from guild_members gm join guilds g on g.id = gm.guild_id where gm.user_id = u.id and g.disbanded_at is null limit 1
+    ) mg on true
     where t.value > 0 and t.uid not in (select id from staff)
     order by t.value desc, t.last asc, u.nickname asc`);
   return r.rows.map((x) => ({
@@ -68,16 +80,24 @@ async function rankedPlayers(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "
     level: Number(x.level),
     value: Number(x.value),
     tag: x.tag,
+    guildId: x.guild_id?.toLowerCase() ?? null,
   }));
 }
 
-function remembered(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "pointsId">, guildId: string | null, now: number): Promise<Ranked[]> {
+/** The ranked list and the looks of its listed rows' guilds (one guildLooks read). */
+async function listed(db: Db, season: Pick<SeasonInfo, "pointsId">, guildId: string | null): Promise<Listed> {
+  const list = await rankedPlayers(db, season, guildId);
+  const ids = [...new Set(list.slice(0, SEASON_RULES.BOARD.TOP).flatMap((r) => (r.guildId ? [r.guildId] : [])))];
+  return { list, looks: ids.length > 0 ? await tagLooks(db, ids) : new Map() };
+}
+
+function remembered(db: Db, season: Pick<SeasonInfo, "pointsId">, guildId: string | null, now: number): Promise<Listed> {
   const key = `${season.pointsId}:${guildId ?? "*"}`;
   const fresh = (at: number) => now - at >= 0 && now - at < SEASON_RULES.BOARD.API_MEMO_MS;
   const hit = memo.get(key);
   if (hit && fresh(hit.at)) return hit.v;
   if (memo.size > MEMO_SWEEP) for (const [k, e] of memo) if (!fresh(e.at)) memo.delete(k);
-  const v = rankedPlayers(db, season, guildId);
+  const v = listed(db, season, guildId);
   const entry = { at: now, v };
   memo.set(key, entry);
   v.catch(() => {
@@ -106,7 +126,7 @@ export async function playersSeasonBoard(
     guildTag = g.rows[0]?.tag ?? null;
   }
   const scope: PlayersScope = opts.scope === "guild" ? "guild" : "all";
-  const list = scope === "guild" && !guildId ? [] : await remembered(db, season, scope === "guild" ? guildId : null, opts.now);
+  const { list, looks } = scope === "guild" && !guildId ? { list: [], looks: new Map<string, BoardLookDto>() } : await remembered(db, season, scope === "guild" ? guildId : null, opts.now);
   const staff = me ? await isStaff(db, me) : false;
   const mine = me ? (list.find((r) => r.uid === me) ?? null) : null;
   return {
@@ -114,7 +134,10 @@ export async function playersSeasonBoard(
     scope,
     guildTag,
     updatedAt: opts.now,
-    rows: list.slice(0, SEASON_RULES.BOARD.TOP).map((r) => ({ rank: r.rank, nickname: r.nickname, level: r.level, value: r.value, ...(r.tag ? { tag: r.tag } : {}) })),
+    rows: list.slice(0, SEASON_RULES.BOARD.TOP).map((r) => {
+      const look = r.guildId ? looks.get(r.guildId) : undefined;
+      return { rank: r.rank, nickname: r.nickname, level: r.level, value: r.value, ...(r.tag ? { tag: r.tag } : {}), ...(r.tag && look ? { look } : {}) };
+    }),
     me: mine ? { rank: mine.rank, value: mine.value } : null,
     ranked: me !== null && !opts.guest && !staff,
   };

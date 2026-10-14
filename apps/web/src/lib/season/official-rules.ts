@@ -6,11 +6,18 @@
  *
  * THE TEXT IS VLAD'S AND THE LAWYER'S (GS §7.6 «[Влад / юрист — до первой выплаты]»): until they sign it off, the block
  * is a DRAFT built from the points of GS §7.6 and the page says so. The code only shows the text, its version and its
- * sha256 (officialRulesView): publishing the final text is replacing `OFFICIAL_RULES` (version, date, sections) here.
- * Numbers that are rules of the book (the appeal window, the fingerprint retention) are read from the book.
+ * sha256 (officialRulesView): publishing the final text is replacing `OFFICIAL_RULES` (version, date, sections, contact)
+ * here. Numbers that are rules of the book (the appeal window, the fingerprint retention) are read from the book.
+ *
+ * GS §7.6 asks for «окно апелляции 72 ч и контакт»: the contact is the support address the terms and privacy pages
+ * already give (`SEASON_CONTACT_EMAIL`, «to be confirmed before launch» there too) until Vlad names another; it is part
+ * of the hashed text, so changing it changes the terms' sha256.
  */
 import { createHash } from "node:crypto";
 import { INTEGRITY, SEASON_RULES, appealWindowLabel } from "@extract/shared";
+
+/** The address for appeals and disputes (the support address of /terms and /privacy; Vlad confirms it). */
+export const SEASON_CONTACT_EMAIL = "support@spoils.gg";
 
 export interface OfficialRules {
   /** True until Vlad and the lawyer publish the final text. */
@@ -19,6 +26,8 @@ export interface OfficialRules {
   version: string | null;
   publishedAt: string | null;
   sections: ReadonlyArray<{ id: string; title: string; body: readonly string[] }>;
+  /** GS §7.6: where appeals and disputes go — printed after the sections, with the address as a mail link. */
+  contact: { title: string; body: string; email: string };
 }
 
 export const OFFICIAL_RULES: OfficialRules = {
@@ -68,11 +77,17 @@ export const OFFICIAL_RULES: OfficialRules = {
       ],
     },
   ],
+  contact: {
+    title: "Appeals and disputes",
+    body: `A guild leader appeals the provisional standings within the ${appealWindowLabel()} window; any other dispute about points, a prize or a disqualification goes to the same address — write with your nickname and guild tag:`,
+    email: SEASON_CONTACT_EMAIL,
+  },
 };
 
 /** The canonical text of the terms (titles and paragraphs, one per line) — what their sha256 is of. */
 export function officialRulesText(r: OfficialRules = OFFICIAL_RULES): string {
-  return r.sections.map((s) => [`# ${s.title}`, ...s.body].join("\n")).join("\n\n");
+  const contact = [`# ${r.contact.title}`, `${r.contact.body} ${r.contact.email}`].join("\n");
+  return [...r.sections.map((s) => [`# ${s.title}`, ...s.body].join("\n")), contact].join("\n\n");
 }
 
 /** The terms as /season/rules prints them, with the sha256 of their text. */

@@ -2,12 +2,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   BASE,
+  RES_EVENTS,
   SEASON_RULES,
   TIE_STEP_LABEL,
   ZERO_REASONS,
   ZERO_REASON_LABEL,
   ZERO_REASON_RULE,
+  eventCapUnits,
   prizePoolLabel,
+  rowCap,
   tierName,
 } from "@extract/shared";
 import { TopBar } from "@/components/top-bar";
@@ -25,7 +28,8 @@ export const metadata: Metadata = {
 
 /**
  * /season/rules (GS §0 p. 3, §6.6, §7.6; WP-15): the Official Season Rules (the contest terms — Vlad's and the
- * lawyer's text, a draft until they publish it; lib/season/official-rules.ts) and then the season points rules printed
+ * lawyer's text, a draft until they publish it, with the contact for appeals and disputes; lib/season/official-rules.ts)
+ * and then the season points rules printed
  * from the rules book itself (SEASON_RULES, BASE, the zero reasons, the tie order), never retyped: the version
  * (SEASON_RULES_V) and the sha256 of the book's canonical JSON — the same hash `node scripts/rules-digest.mjs` prints
  * for «season» — with the JSON it is of, the season row's frozen hash and the public changelog. This page prints the
@@ -87,7 +91,22 @@ const SOURCES: Line[] = [
     what: "Verified daily",
     value: `+${R.VERIFIED_DAILY} per verified member who plays a raid of ${R.MIN_SESSION_MS / MIN}+ min that day (the pass held at the raid start, ${R.VERIFIED_TENURE_MS / HOUR} h in the guild), at most ${R.VERIFIED_DAILY_MAX} per guild a day`,
   },
-  { rule: "P-10", what: "Row limits", value: `an exit counts at most ${R.ROW_CAP.BOSS_KILLS_PER_EXIT} boss kills and ${R.ROW_CAP.PVP_KILLS_PER_EXIT} PvP kills` },
+  {
+    rule: "P-9",
+    what: "Home server",
+    value: "donation and trophy points count only for resources carried out on your guild's home server; resources from any other server still build the base",
+  },
+  {
+    rule: "P-10",
+    what: "Row limits",
+    value: `one row counts at most: an extract ${rowCap("extract")}; bosses ${rowCap("boss")} (${R.ROW_CAP.BOSS_KILLS_PER_EXIT} kills of an exit); PvP ${rowCap("pvp")} (${R.ROW_CAP.PVP_KILLS_PER_EXIT} kills of an exit); a donation the event's value × ${R.DONATE_PTS_PER_BP} — a full event is ${T(2)} ${RES_EVENTS.TIER_CAP[2]}, ${T(3)} ${RES_EVENTS.TIER_CAP[3]}, ${T(4)} ${RES_EVENTS.TIER_CAP[4]} BP (oil ${eventCapUnits("oil", 2)} / ${eventCapUnits("oil", 3)} / ${eventCapUnits("oil", 4)} barrels), so up to ${k(rowCap("donate", 4))}; a trophy up to ${k(rowCap("trophy", 4))}. A row above its cap counts zero and alerts the team`,
+  },
+  {
+    rule: "P-10",
+    what: "Pause",
+    value: "while the season points are paused (a public changelog line below) new rows are written but held for review; the hold is lifted publicly for the whole season at once",
+  },
+  { rule: "P-10", what: "Rounding", value: "fractional points of a row (an uncontested event, a boss damage share, trophies) are summed and rounded down once per row" },
 ];
 
 const WEEK: Line[] = [
@@ -200,6 +219,15 @@ export default async function SeasonRulesPage() {
                 ))}
               </div>
             ))}
+            <div id="official-contact">
+              <h3 className="font-display text-xl text-white">{o.contact.title}</h3>
+              <p className="font-body mt-1 text-sm leading-relaxed text-white/80">
+                {o.contact.body}{" "}
+                <a href={`mailto:${o.contact.email}`} className="font-bold text-sky-300 underline-offset-4 hover:underline">
+                  {o.contact.email}
+                </a>
+              </p>
+            </div>
           </div>
         </section>
 

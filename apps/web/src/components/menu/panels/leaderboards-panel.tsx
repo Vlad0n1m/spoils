@@ -13,6 +13,7 @@ import { SeekerBadge } from "@/components/seeker/seeker-badge";
 import { fmtInt } from "../xp-bar";
 import { Paged } from "@/components/paged";
 import { GuildBoard } from "@/components/season/guild-board";
+import { GuildTag } from "../guild-look";
 import type { PlayersSeasonDto } from "@/lib/season/types";
 
 const REFRESH_MS = 30_000;
@@ -251,7 +252,8 @@ const SCOPE_LABEL: Record<SeasonScope, string> = { all: "All", guild: "My guild"
 /**
  * Leaderboards · Season (GS §6.2): each player's counted season points — the sum of their journal rows this season
  * (what the guild board counts from, before the guild's weekly knee) — `All` or `My guild`. Staff and guests are not
- * ranked. GET /api/season/players, every 30 s while shown.
+ * ranked; a player's guild tag wears the guild's colour and frame (GuildTag, B-7). GET /api/season/players, every 30 s
+ * while shown.
  */
 function PlayersSeasonBoard() {
   const { user, sessionKind, visible } = useLobby();
@@ -342,9 +344,9 @@ function PlayersSeasonBoard() {
               >
                 <Rank rank={r.rank} />
                 <LevelBadge level={r.level} size="sm" />
-                <span className="min-w-0 flex-1 truncate text-base tracking-wide">
-                  {r.tag && <span className={clsx("mr-1 text-sm", mine ? "text-black/70" : "text-white/70")}>[{r.tag}]</span>}
-                  {r.nickname}
+                <span className="flex min-w-0 flex-1 items-center gap-1.5 text-base tracking-wide">
+                  {r.tag && <GuildTag tag={r.tag} look={r.look} className="text-xs" />}
+                  <span className="truncate">{r.nickname}</span>
                 </span>
                 <span className={clsx("font-body shrink-0 text-sm font-bold tabular-nums", mine ? "text-black" : "text-white/85")}>{pts(r.value)}</span>
               </li>

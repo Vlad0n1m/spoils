@@ -11,7 +11,12 @@
  *   - the public journals of /season: the world's open level and the events per server read their tables when they
  *     exist and answer `available: false` before (034 / 036 come with WP-7 / WP-10);
  *   - the season UI files wire what the specs ask (Guilds and Season tabs, the v1 board on /season, the
- *     Contribution tab, the Official Season Rules links).
+ *     Contribution tab, the Official Season Rules links);
+ *   - B-7 (from WP-12): every board row, the daily standings and the players' board carry the guild's tag colour and
+ *     frame (guildLooks, one read a page) and draw it with GuildTag; the day's snapshot puts its top 10 on record
+ *     (guild_top10_marks, M-6);
+ *   - the own guild row on the week tabs (board/me `weeks`), the journal rows' detail (GS §9.5: tier, leg, reference,
+ *     victim guild, donation units × w), the /season/rules lines P-9 / P-10 and the terms' appeal contact.
  * `period=map` → `day` is lib/world/world-api.test.ts; the UI numbers are lib/ui-numbers.test.ts.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_15_leaderboards \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/season/season-ui.test.ts
@@ -26,15 +31,29 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { sql } from "drizzle-orm";
-import { PRESEASON_NOTE, SEASON_RULES, ZERO_REASON_LABEL, leftMembersPointsLabel, xpToNext } from "@extract/shared";
+import { PRESEASON_NOTE, SEASON_RULES, ZERO_REASON_LABEL, ZERO_REASON_RULE, appealWindowLabel, leftMembersPointsLabel, resourceW, slotDesigns, xpToNext } from "@extract/shared";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { listSeasons, resetSeasonCache, weekDateOf, type SeasonInfo } from "./config";
 import { playersSeasonBoard, resetPlayersMemo } from "./players";
-import { boardMe, publicBoard, resetBoardMemo } from "./views";
+import { boardMe, dailyStandings, publicBoard, resetBoardMemo } from "./views";
+import { snapshotBoardDaily } from "./week-close";
 import { rulesPageData } from "./rules-page";
-import { officialRulesText, officialRulesView } from "./official-rules";
+import { SEASON_CONTACT_EMAIL, officialRulesText, officialRulesView } from "./official-rules";
 import { eventStatsByServer, tileOpenLog } from "./public-log";
-import { journalReason, notCountedLabel, notCountedLines, prizeMissingLine, sourceLabel, sourceLines, stateBanner, trendLabel } from "../../components/season/board-text";
+import {
+  journalDetail,
+  journalReason,
+  journalRefLabel,
+  notCountedLabel,
+  notCountedLines,
+  ownRowOf,
+  prizeMissingLine,
+  sourceLabel,
+  sourceLines,
+  stateBanner,
+  trendLabel,
+} from "../../components/season/board-text";
+import { spendShareHeading } from "./format";
 import { passWindowNotes } from "../../components/season/pass-copy";
 
 const { db, pool } = openTestDb();
@@ -240,6 +259,22 @@ describe("/season/rules (GS §0 p. 3, §6.6, §7.6)", () => {
     assert.ok(o.sections.length > 0);
     for (const sec of o.sections) assert.ok(officialRulesText().includes(sec.title), sec.title);
     assert.equal(o.draft, true, "a draft until Vlad and the lawyer publish the text");
+    // GS §7.6: «окно апелляции 72 ч и контакт» — the window from the book, the contact in the hashed text.
+    assert.equal(o.contact.email, SEASON_CONTACT_EMAIL);
+    assert.ok(o.contact.body.includes(appealWindowLabel()), "the appeal window comes from the rules book");
+    assert.ok(officialRulesText().includes(SEASON_CONTACT_EMAIL), "the contact is part of the hashed text");
+    const other = officialRulesView({ ...o, contact: { ...o.contact, email: "appeals@example.com" } });
+    assert.notEqual(other.sha256, o.sha256, "changing the contact changes the hash");
+    assert.match(src("../../app/season/rules/page.tsx"), /mailto:\$\{o\.contact\.email\}/, "the page prints the contact as a mail link");
+  });
+
+  test("lists every P-rule a zero reason cites (P-9 home server among them) and P-10 in full", () => {
+    const page = src("../../app/season/rules/page.tsx");
+    const cited = new Set(Object.values(ZERO_REASON_RULE).filter((r) => r.startsWith("P-")));
+    for (const r of cited) assert.match(page, new RegExp(`rule: "${r}"`), `${r} has its line`);
+    assert.match(page, /what: "Home server"/);
+    for (const cap of [/rowCap\("extract"\)/, /rowCap\("boss"\)/, /rowCap\("pvp"\)/, /rowCap\("donate", 4\)/, /rowCap\("trophy", 4\)/]) assert.match(page, cap, String(cap));
+    assert.match(page, /season points are paused/, "the pause → held");
   });
 });
 
@@ -421,5 +456,162 @@ describe("season UI wiring (GS §6.1–§6.3, §7.6; HW §12.6)", () => {
     assert.match(tab, /shareLabel/);
     assert.match(tab, /account\.label/);
     assert.doesNotMatch(code("../../components/menu/panels/guild-contribution-tab.tsx"), /<form/i);
+  });
+});
+
+// ------------------------------------------------------------------ B-7: the guild's look on the boards; M-6 marks
+
+describe("B-7 on the season boards and M-6 marks of the daily snapshot (WP-12 → WP-15)", () => {
+  const tagColor = slotDesigns("tag_color")[0]!;
+  const tagFrame = slotDesigns("tag_frame").find((d) => d.style)!;
+  const wear = async (g: string) => {
+    await db.execute(sql`insert into guild_slots (guild_id, slot, design_id) values (${g}::uuid, 'tag_color', ${tagColor.id}), (${g}::uuid, 'tag_frame', ${tagFrame.id})`);
+  };
+
+  test("every board page carries the tag colour and frame: the board, the own row, the week rows, the daily standings, the players", async () => {
+    const season = await s1();
+    const [a, b] = [await user("Rook"), await user("Moss")];
+    const g = await guild("IW", [a]);
+    const g2 = await guild("DS", [b]);
+    await wear(g);
+    await pt(season, a, g, "extract", 40, NOW - HOUR);
+    await pt(season, b, g2, "extract", 20, NOW - HOUR);
+    const want = { tagColor: tagColor.hex, tagFrame: { hex: tagFrame.hex, style: tagFrame.style } };
+    const plain = { tagColor: null, tagFrame: null };
+
+    const board = await publicBoard(db, { scope: "season", week: "current", now: NOW, season });
+    assert.deepEqual(board.rows.find((r) => r.guildId === g)!.look, want);
+    assert.deepEqual(board.rows.find((r) => r.guildId === g2)!.look, plain, "a guild wearing nothing: the default chip");
+    const week = await publicBoard(db, { scope: "week", week: "current", now: NOW, season });
+    assert.deepEqual(week.rows.find((r) => r.guildId === g)!.look, want);
+
+    const me = await boardMe(db, a, NOW, season, { weeks: true });
+    assert.deepEqual(me.guild?.row?.look, want);
+    assert.deepEqual(me.guild?.weekRows?.current?.look, want);
+
+    assert.ok((await snapshotBoardDaily(db, season, new Date(NOW))) > 0);
+    const daily = await dailyStandings(db, NOW, null, season);
+    assert.deepEqual(daily.rows.find((r) => r.guildId === g)!.look, want);
+    assert.deepEqual(daily.rows.find((r) => r.guildId === g2)!.look, plain);
+
+    const players = await playersSeasonBoard(db, { me: a, scope: "all", now: NOW, season });
+    assert.deepEqual(players.rows.find((r) => r.nickname === "Rook")!.look, want);
+    assert.deepEqual(players.rows.find((r) => r.nickname === "Moss")!.look, plain);
+  });
+
+  test("the board, the daily standings and the players' board draw the tag with GuildTag (not a fixed lime chip)", () => {
+    const board = code("../../components/season/guild-board.tsx");
+    assert.match(board, /<GuildTag tag=\{r\.tag\} look=\{r\.look\}/);
+    assert.doesNotMatch(board, /bg-zooa-lime px-1\.5 font-display text-sm tracking-wider text-black">\{r\.tag\}/);
+    assert.match(code("../../components/season/daily-standings.tsx"), /<GuildTag tag=\{r\.tag\} look=\{r\.look\}/);
+    assert.match(code("../../components/menu/panels/leaderboards-panel.tsx"), /<GuildTag tag=\{r\.tag\} look=\{r\.look\}/);
+  });
+
+  test("the day's snapshot puts its top places on record (guild_top10_marks); the preseason and after the end — none", async () => {
+    const season = await s1();
+    const ids: string[] = [];
+    for (const [i, tag] of ["AA", "BB", "CC"].entries()) {
+      const u = await user(`P${tag}`);
+      const g = await guild(tag, [u]);
+      ids.push(g);
+      await pt(season, u, g, "extract", 50 - i * 10, NOW - 2 * DAY);
+    }
+    const marks = async () =>
+      (await db.execute<{ guild_id: string; best_place: number }>(sql`select guild_id::text as guild_id, best_place from guild_top10_marks where season_id = ${season.pointsId} order by best_place`)).rows;
+    assert.ok((await snapshotBoardDaily(db, { ...season, preseason: true }, new Date(NOW - DAY))) > 0);
+    assert.deepEqual(await marks(), [], "the preseason has no top-10 consequences");
+    assert.ok((await snapshotBoardDaily(db, season, new Date(NOW))) > 0);
+    assert.deepEqual((await marks()).map((m) => [m.guild_id.toLowerCase(), Number(m.best_place)]), ids.map((g, i) => [g.toLowerCase(), i + 1]));
+    await db.execute(sql`delete from guild_top10_marks`);
+    assert.ok((await snapshotBoardDaily(db, season, new Date(season.endsAt! + HOUR))) >= 0);
+    assert.deepEqual(await marks(), [], "after the end nothing more is recorded");
+    assert.match(code("./week-close.ts"), /markTop10\(tx, season\.pointsId/);
+  });
+});
+
+// ------------------------------------------------------------------ own row on the week tabs; the journal's detail
+
+describe("board/me: the week rows of the own guild and the journal detail (GS §6.1, §9.5)", () => {
+  test("`weeks` adds the guild's rows of this and last week's board; without it they are absent", async () => {
+    const season = await s1();
+    const a = await user("Rook");
+    const g = await guild("IW", [a]);
+    await pt(season, a, g, "extract", 30, NOW - HOUR);
+    await pt(season, a, g, "extract", 12, NOW - WEEK);
+    const plain = await boardMe(db, a, NOW, season);
+    assert.equal(plain.guild?.weekRows, undefined, "not asked: no extra boards");
+    resetBoardMemo();
+    const me = await boardMe(db, a, NOW, season, { weeks: true });
+    assert.equal(me.guild?.weekRows?.current?.guildId, g.toLowerCase());
+    assert.equal(me.guild?.weekRows?.current?.counted, 30);
+    assert.equal(me.guild?.weekRows?.prev?.counted, 12);
+    assert.equal(ownRowOf(me.guild, "season"), me.guild!.row);
+    assert.equal(ownRowOf(me.guild, "week"), me.guild!.weekRows!.current);
+    assert.equal(ownRowOf(me.guild, "last"), me.guild!.weekRows!.prev);
+    assert.equal(ownRowOf(plain.guild, "week"), null, "not loaded yet: no row");
+    assert.equal(ownRowOf(null, "season"), null);
+    const board = code("../../components/season/guild-board.tsx");
+    assert.match(board, /\?weeks=1/, "the week tabs ask for the week rows");
+    assert.match(board, /ownRowOf\(me, tab\)/, "the own row is pinned on every tab");
+  });
+
+  test("journal rows carry tier, leg, the reference, the PvP victim's guild and a donation's units × w", async () => {
+    const season = await s1();
+    const [a, v] = [await user("Rook"), await user("Kite")];
+    const g = await guild("IW", [a]);
+    const vg = await guild("DUST", [v]);
+    const entry = randomUUID();
+    const ins = async (source: string, ref: string, points: number, o: { tier?: number | null; leg?: number | null; victim?: string | null; voids?: number; rule?: string; at?: number } = {}) => {
+      const r = await db.execute<{ id: number }>(sql`
+        insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at, tier, leg_no, victim_guild_id, voids_id, rule)
+        values (${season.pointsId}, ${g}::uuid, ${a}::uuid, ${source}, ${ref}, ${Math.max(0, points)}, ${points}, ${weekDateOf(season, o.at ?? NOW - HOUR)}::date,
+          ${new Date(o.at ?? NOW - HOUR)}, ${o.tier ?? null}, ${o.leg ?? null}, ${o.victim ?? null}::uuid, ${o.voids ?? null}, ${o.rule ?? null}) returning id`);
+      return Number(r.rows[0]!.id);
+    };
+    const ex = await ins("extract", entry, 38, { tier: 3, leg: 2, at: NOW - 3 * HOUR });
+    await ins("pvp", "kill:9f8e7d6c-0000-4000-8000-000000000001", 15, { tier: 3, leg: 2, victim: vg, at: NOW - 2 * HOUR });
+    const don = await db.execute<{ id: number }>(sql`
+      insert into guild_donations (guild_id, user_id, request_id, resource, units, bp) values (${g}::uuid, ${a}::uuid, 'r1', 'oil', 20, 20) returning id`);
+    const event = randomUUID();
+    await ins("donate", `${Number(don.rows[0]!.id)}:${event}`, 60, { tier: 3, at: NOW - 90 * MIN });
+    await ins("extract", `void:${ex}:P-11`, -8, { voids: ex, rule: "P-11", at: NOW - MIN });
+    const me = await boardMe(db, a, NOW, season);
+    const by = new Map(me.rows.map((r) => [r.source + (r.rule ? `:${r.rule}` : ""), r] as const));
+    const x = by.get("extract")!;
+    assert.deepEqual([x.tier, x.leg, x.ref, x.victimTag, x.donate], [3, 2, entry, null, null]);
+    const k = by.get("pvp")!;
+    assert.equal(k.victimTag, "DUST");
+    assert.equal(k.ref, "kill:9f8e7d6c-0000-4000-8000-000000000001");
+    const d = by.get("donate")!;
+    assert.deepEqual(d.donate, { resource: "oil", units: 20, w: resourceW("oil"), eventId: event });
+    const c = by.get("extract:P-11")!;
+    assert.deepEqual([c.ref, c.tier, c.leg], [entry, 3, 2], "a compensating row points at the row it voids");
+
+    assert.deepEqual(journalDetail(x), ["T3", "Leg 2", `entry ${entry.slice(0, 8)}`]);
+    assert.deepEqual(journalDetail(k), ["T3", "Leg 2", "vs [DUST]", "kill 9f8e7d6c"]);
+    assert.deepEqual(journalDetail(d), ["T3", `20 Oil × w ${resourceW("oil")}`, `donation ${Number(don.rows[0]!.id)} · event ${event.slice(0, 8)}`]);
+    assert.equal(journalRefLabel("verified_daily", `${season.pointsId}:2026-10-15:${a}`), "day 2026-10-15");
+    assert.equal(journalRefLabel("salvage", "abcdefghijklmnop"), "abcdefghijkl…", "an unknown source keeps the reference's start");
+    assert.match(code("../../components/menu/panels/guild-contribution-tab.tsx"), /journalDetail\(r\)/);
+  });
+});
+
+// ------------------------------------------------------------------ /season: the pool block and the polls
+
+describe("/season: the pool heading follows the split; the boards rest in a background tab", () => {
+  test("the heading says what the split says", () => {
+    assert.equal(spendShareHeading(50), "Half of every spend");
+    assert.equal(spendShareHeading(40), "40% of every spend");
+    assert.match(code("../../app/season/season-live.tsx"), /spendShareHeading\(poolPct\)/);
+    assert.doesNotMatch(code("../../app/season/season-live.tsx"), /"Half of every spend"/);
+  });
+
+  test("the board and the page poll only while the browser tab is visible", () => {
+    const board = code("../../components/season/guild-board.tsx");
+    assert.match(board, /usePageVisible\(\)/);
+    assert.match(board, /if \(!pageVisible\)/);
+    const live = code("../../app/season/season-live.tsx");
+    assert.match(live, /usePageVisible\(\)/);
+    assert.match(live, /if \(!pageVisible\) return;/);
   });
 });

@@ -5,6 +5,7 @@
  * `notCounted` are open maps — a new source or reason never breaks a client). Times are wall ms.
  */
 import type { PrizeCheck, TieStep } from "@extract/shared";
+import type { GuildLookDto } from "../guild/types";
 import type { IntentDto } from "../spoils-pay/ledger";
 
 export interface SeasonInfoDto {
@@ -123,11 +124,19 @@ export interface SeasonPassBuyDto {
 
 export type BoardStateDto = "live" | "closing" | "review" | "provisional" | "final";
 
+/**
+ * What a board row draws of the guild's look (GS §4.6 B-7, WP-12 guildLooks): the tag's colour and frame — the chip
+ * GuildTag (components/menu/guild-look.tsx) draws; the rest of the look stays on /g/<TAG>.
+ */
+export type BoardLookDto = Pick<GuildLookDto, "tagColor" | "tagFrame">;
+
 export interface BoardRowDto {
   /** Unique place (P-15). */
   pos: number;
   guildId: string;
   tag: string;
+  /** The tag's colour and frame (B-7; views.ts reads guildLooks once per board page), null where not read. */
+  look: BoardLookDto | null;
   name: string;
   disbanded: boolean;
   /** A staff member is in the guild (§5.8): `STAFF`, no prize place. */
@@ -223,6 +232,8 @@ export interface DailyStandingsDto {
     pos: number;
     guildId: string;
     tag: string;
+    /** The tag's colour and frame now (B-7), null for a guild without its row. */
+    look: BoardLookDto | null;
     name: string;
     /** The season score (P-14) at the snapshot. */
     score: number;
@@ -247,6 +258,22 @@ export interface MyPointRowDto {
   held: boolean;
   /** The guild the row counts for (tag), null for a personal-only row. */
   guildTag: string | null;
+  /**
+   * GS §9.5 — where the row comes from: the tile tier (T1…T4; extract — the deepest of the session, boss and PvP — the
+   * kill's tile) and the session's leg, null where the row has none (the verified bonus).
+   */
+  tier: number | null;
+  leg: number | null;
+  /**
+   * The row's reference (season_points.ref_id): the raid entry (`extract`, `boss`), `kill:<id>` (`pvp`),
+   * `<donation>:<event>` (`donate`, `trophy`), `<season>:<day>:<user>` (`verified_daily`). A compensating row carries
+   * the reference of the row it voids.
+   */
+  ref: string;
+  /** `pvp`: the victim's guild at the kill (P-7), null otherwise or when it no longer exists. */
+  victimTag: string | null;
+  /** `donate` / `trophy`: the donation's units × the resource's weight w (HW §9.1; guild_donations), null otherwise. */
+  donate: { resource: string; units: number; w: number; eventId: string | null } | null;
 }
 
 /** GET /api/season/board/me (registered, no-store). */
@@ -277,6 +304,12 @@ export interface BoardMeDto {
     spoils: boolean;
     checks: PrizeCheck[];
     checkLabels: string[];
+    /**
+     * GS §6.1 (the own row at the bottom on every tab): the guild's row on the board of this week (`current`) and of
+     * the last one (`prev`) — only when asked (`?weeks=1`, the board's week tabs), else absent; null when the guild
+     * has nothing on that week's board.
+     */
+    weekRows?: { current: BoardRowDto | null; prev: BoardRowDto | null };
   } | null;
   /** The caller's latest rows (newest first). */
   rows: MyPointRowDto[];
@@ -291,7 +324,7 @@ export interface PlayersSeasonDto {
   guildTag: string | null;
   updatedAt: number;
   /** Top SEASON_RULES.BOARD.TOP, ties share a rank. */
-  rows: Array<{ rank: number; nickname: string; level: number; value: number; tag?: string }>;
+  rows: Array<{ rank: number; nickname: string; level: number; value: number; tag?: string; look?: BoardLookDto }>;
   /** The caller's place, null when not on the board. */
   me: { rank: number; value: number } | null;
   /** The caller can be ranked: false for anon, guests and staff (GS §5.8, §6.2). */

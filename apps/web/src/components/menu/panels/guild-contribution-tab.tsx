@@ -8,7 +8,7 @@ import { useLobby } from "@/lib/lobby/lobby-context";
 import type { BoardMeDto, SeasonMeDto } from "@/lib/season/types";
 import { Paged } from "@/components/paged";
 import { VerifiedBadge } from "../verified-badge";
-import { journalReason, prizeMissingLine, sourceLabel } from "@/components/season/board-text";
+import { journalDetail, journalReason, prizeMissingLine, sourceLabel } from "@/components/season/board-text";
 
 /**
  * Guild · Contribution (GS §6.3, §9.5; WP-15): where the player's season points come from and what they are worth.
@@ -17,7 +17,9 @@ import { journalReason, prizeMissingLine, sourceLabel } from "@/components/seaso
  *   line on what is missing;
  * - this week by source, raw and counted, and the guild's week (weekCountedLabel);
  * - the journal: the latest rows, each with its zero reason (`Weekly account limit`, `Victim already counted today`,
- *   `Removed: rule P-12`, `Under review` — the answer to «where do my 118 come from», GS §9.5);
+ *   `Removed: rule P-12`, `Under review` — the answer to «where do my 118 come from», GS §9.5) and what it comes from:
+ *   tier and leg, the PvP victim's guild, a donation's units × weight, the entry / kill / donation and event reference
+ *   (journalDetail);
  * - every member's contribution this season (members only; the board shows the public top 5).
  * Reads GET /api/season/board/me and /api/season/me every 30 s while shown. No <form>.
  */
@@ -148,12 +150,18 @@ export function GuildContributionTab({ onSeason }: { onSeason: () => void }) {
           <ul className="flex flex-col gap-1">
             {me.rows.map((r) => {
               const why = journalReason(r);
+              const detail = journalDetail(r);
               return (
                 <li key={r.id} className="font-body flex items-start gap-2 rounded-lg bg-white/[0.04] px-2 py-1 text-sm">
                   <span className="min-w-0 flex-1">
                     <span className="text-white">{sourceLabel(r.source)}</span>
                     {r.guildTag && <span className="ml-1 text-xs text-white/55">[{r.guildTag}]</span>}
                     <span className="block text-[11px] text-white/50">{time(r.at)} UTC</span>
+                    {detail.length > 0 && (
+                      <span className="block break-words text-[11px] text-white/60" title={r.ref}>
+                        {detail.join(" · ")}
+                      </span>
+                    )}
                     {why && <span className={clsx("block text-xs", r.held ? "text-amber-200" : "text-rose-200")}>{why}</span>}
                   </span>
                   <span className="shrink-0 text-right tabular-nums">

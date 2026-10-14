@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import type { DailyStandingsDto } from "@/lib/season/types";
+import { GuildTag } from "@/components/menu/guild-look";
 
 /**
  * «Daily standings» of /season (GS §6.6; WP-15): the board as it stood on each day (season_board_daily, written at
  * 00:10 UTC by cron season-week-close) — the season place and score, the week's counted points and the place on that
- * week's board. A day is picked from the list the API returns (GET /api/season/board/daily?day=YYYY-MM-DD; the latest
+ * week's board; the tag in the guild's colour and frame (GuildTag, B-7). A day is picked from the list the API returns (GET /api/season/board/daily?day=YYYY-MM-DD; the latest
  * by default). No <form>: the picker is a plain select.
  */
 const n = (v: number) => Math.round(v).toLocaleString("en-US");
@@ -68,11 +69,13 @@ export function DailyStandings() {
           {data.rows.map((r) => (
             <li key={r.guildId} className="grid grid-cols-[2.5rem_1fr_auto_auto] items-center gap-3 rounded-lg bg-black/25 px-2 py-1">
               <span className="tabular-nums text-white/70">{r.pos}</span>
-              <span className="min-w-0 truncate">
-                <Link href={`/g/${r.tag}`} className="mr-1 font-bold text-zooa-lime">
-                  {r.tag}
-                </Link>
-                <span className="text-white">{r.name}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                {r.tag && (
+                  <Link href={`/g/${r.tag}`} className="shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70">
+                    <GuildTag tag={r.tag} look={r.look} className="text-xs" />
+                  </Link>
+                )}
+                <span className="truncate text-white">{r.name}</span>
               </span>
               <span className="text-right tabular-nums text-white">{n(r.score)}</span>
               <span className="text-right tabular-nums text-white/70">

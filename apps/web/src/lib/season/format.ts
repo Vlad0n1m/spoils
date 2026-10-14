@@ -20,3 +20,14 @@ export function spoilsText(v: string | number): string {
   const x = Number(v);
   return Number.isFinite(x) ? x.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "0";
 }
+
+/**
+ * The /season pool block's heading from the pool's share of every spend (spoils-pay DEFAULT_SPLITS, the DTO's
+ * `rules.poolSpendPct`): "Half of every spend" while the pool takes half, else "40% of every spend" — never a word
+ * the split no longer says.
+ */
+export function spendShareHeading(pct: number): string {
+  const p = Math.round(pct * 10) / 10;
+  if (p === 50) return "Half of every spend";
+  return `${p.toLocaleString("en-US")}% of every spend`;
+}
