@@ -174,6 +174,12 @@ export async function upgradeBase(db: Db, me: string, to: number, now: number, s
     await logBase(tx, m.guildId, self, "upgrade", { from: level, to: plan.to, costBp: plan.costBp, spend: plan.spend }, now);
     const label = baseLevelLabel(plan.to);
     await systemLine(tx, m.guildId, `The base is now ${label}`, now);
+    // TODO(WP-14): the world feed line `base_level` — HW §11.1 «Строки Feed»: `[ABC] base reached level 3`, also
+    // in Global; WP-12 produces it (plan WP-14 «Файлы»). postFeed() does not exist before WP-14
+    // (lib/world/events.ts), so WP-14 adds the one call here when it merges, inside this transaction: kind
+    // "base_level", meta { guildId: m.guildId, tag: m.tag } (the tag at the moment of the event), text
+    // feedText("base_level", { tag: `[${m.tag}]`, level: plan.to }) from @extract/shared chat.ts; the server is
+    // the guild's home server (WP-7), the default world until then. Its limits and merging are postFeed's.
     return { ok: true, level: plan.to, label } as const;
   });
 }
