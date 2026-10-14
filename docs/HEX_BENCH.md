@@ -795,7 +795,7 @@ Playwright — `playwright-core` из `marketing/video/devlog/01-competing/node_
   `runtime-mem.json` (6 свежих процессов), `tile-payload.json`;
 - первый прогон тесноты — `tile-crowd-run1.txt` (лог).
 
-Четвёртый прогон (15.10, метки файлов — UTC 14.10 20:00–21:10) — `scripts/bench/results/2026-10-15/`:
+Четвёртый прогон (15.10, метки файлов — UTC 14.10 19:58–20:50) — `scripts/bench/results/2026-10-15/`:
 - `tile-*-metal.json` (CDP 4×/6×) и `tile-*-metal-duty.json` (нарезка 1×/4×/6×) — §1.2.2; первый прогон нарезки (5,56×) —
   `run1/`;
 - `webkit-*.json` — §5.1 (1× — вся цепочка, 4× и 6× — короткая), `wkparts/` — сборка B по частям;
