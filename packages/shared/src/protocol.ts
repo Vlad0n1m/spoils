@@ -397,6 +397,11 @@ export interface EventsMsg {
   evac?: EvacEvMsg[];
   /** Hex world (WP-8): personal gate refusals (`ev {t:"gate", slot, deny, have?, need?, waitMs?}`, HW §7.2). */
   gate?: GateEvMsg[];
+  /**
+   * Hex world (WP-8, HW §7.1 «Gate watch»): while the recipient's arrival shield holds, strangers who stood within
+   * GATE.WATCH_PX of its gate for GATE.WATCH_MS — minimap dots, stride 2 [x, y]. Information, not power.
+   */
+  gw?: number[];
 }
 
 /**

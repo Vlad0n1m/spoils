@@ -662,6 +662,7 @@ async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMul
     ...(guild?.tag ? { guild: guild.tag } : {}),
     ...(gates.gateFlags ? { gateFlags: gates.gateFlags } : {}),
     ...(gates.firstCrossing ? { firstCrossing: true } : {}),
+    ...(guild?.guildId ? { guildId: guild.guildId } : {}),
   };
   await tx
     .update(raidEntries)

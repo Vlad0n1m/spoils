@@ -36,6 +36,15 @@ import {
   type WorldEventReport,
   type XpKey,
   type XpLine,
+  type EndTransit,
+  type HopAbortRequest,
+  type HopAbortResponse,
+  type HopArriveRequest,
+  type HopArriveResponse,
+  type HopCommitRequest,
+  type HopCommitResponse,
+  type HopReserveRequest,
+  type HopReserveResponse,
 } from "@extract/shared";
 import { getWebApiBaseUrl } from "./web-api-base.js";
 import { sanitizeSnapshot, sanitizeUniques } from "./sanitize.js";
@@ -290,6 +299,70 @@ export async function postEvacUse(req: EvacUseRequest): Promise<EvacUseResponse 
   return b && (b.status === "ok" || b.status === "used_up" || b.status === "unknown") ? { status: b.status, left: Number(b.left ?? 0) } : null;
 }
 
+// ---------------------------------------------------------------- WP-8: the hop (HW §7.6)
+
+/** One attempt per call: the hop driver (world/hop.ts) owns the retries and their timing. */
+const HOP_CALL_TIMEOUT_MS = 4_000;
+
+/** A W answer of a hop call: the body (2xx or a 409 with JSON), or null — no clear answer (network, 5xx, timeout). */
+export type HopAnswer<T> = { code: number; body: T } | null;
+
+async function hopCall<T>(path: string, body: unknown): Promise<HopAnswer<T>> {
+  const r = await postSigned<T>(path, body, { attempts: 1, timeoutMs: HOP_CALL_TIMEOUT_MS });
+  if (r.status === "ok") return { code: 200, body: r.body };
+  if (r.status === "rejected" && r.code === 409) {
+    try {
+      return { code: 409, body: JSON.parse(r.body) as T };
+    } catch {
+      return null;
+    }
+  }
+  if (r.status === "rejected") console.error(`[web-api] ${path} refused: ${r.code} ${r.body}`);
+  return null;
+}
+
+/** POST /api/raids/hop/reserve. null: no answer (the channel waits HOP.RESERVE_WAIT_MS past its end, then aborts). */
+export async function postHopReserve(req: HopReserveRequest): Promise<HopReserveResponse | null> {
+  const a = await hopCall<HopReserveResponse>("/api/raids/hop/reserve", req);
+  const b = a?.body;
+  if (!a || a.code !== 200 || !b || (b.status !== "reserved" && b.status !== "denied")) return null;
+  return b;
+}
+
+/** POST /api/raids/hop/commit: 200 committed, 409 refused, null — retry (then abort). */
+export async function postHopCommit(req: HopCommitRequest): Promise<HopCommitResponse | null> {
+  const a = await hopCall<HopCommitResponse>("/api/raids/hop/commit", req);
+  const b = a?.body;
+  if (!a || !b || (b.status !== "committed" && b.status !== "refused")) return null;
+  return b;
+}
+
+/** POST /api/raids/hop/abort: `aborted`, or the commit's stored answer; null — retry. */
+export async function postHopAbort(req: HopAbortRequest): Promise<HopAbortResponse | null> {
+  const a = await hopCall<HopAbortResponse>("/api/raids/hop/abort", req);
+  const b = a?.body;
+  if (!a || a.code !== 200 || !b || (b.status !== "aborted" && b.status !== "committed")) return null;
+  return b;
+}
+
+/** POST /api/raids/hop/arrive (room B's admission of a committed hop). */
+export async function postHopArrive(req: HopArriveRequest): Promise<HopArriveResponse | null> {
+  const a = await hopCall<HopArriveResponse>("/api/raids/hop/arrive", req);
+  const b = a?.body;
+  if (!a || !b || (b.status !== "arrived" && b.status !== "already_arrived" && b.status !== "refused")) return null;
+  return b;
+}
+
+/** raids/end's answer for the hops W had committed out of this room (HW §7.6): A sends TRANSIT instead of WIPED. */
+export function endTransitsOf(body: unknown): EndTransit[] {
+  const t = (body as { transit?: unknown } | null)?.transit;
+  if (!Array.isArray(t)) return [];
+  return t.filter((x): x is EndTransit => {
+    const e = x as Partial<EndTransit> | null;
+    return !!e && typeof e.hopId === "string" && typeof e.userId === "string" && !!e.msg && typeof e.msg.roomId === "string" && !!e.msg.ticket;
+  });
+}
+
 /** raids/enter: 2 attempts × 4 s, 1 s backoff (the player waits on the join meanwhile). */
 const ENTER_ATTEMPTS = 2;
 const ENTER_TIMEOUT_MS = 4_000;
@@ -337,8 +410,14 @@ export function parseEntryResponse(body: unknown, req: Pick<EntryRequest, "userI
     ...(b.firstRaid === true ? { firstRaid: true } : {}),
     ...(typeof b.guild === "string" && GUILD_TAG_RE.test(b.guild) ? { guild: b.guild } : {}),
     ...(typeof b.side === "string" && SIDE_RE.test(b.side) ? { side: b.side.toLowerCase() } : {}),
+    // WP-8 (HW §7.2, §8.5): the newcomer's gate flags, `First crossing`, the session's guild snapshot.
+    ...(Number.isInteger(b.gateFlags) && (b.gateFlags as number) > 0 ? { gateFlags: (b.gateFlags as number) & 0xff } : {}),
+    ...(b.firstCrossing === true ? { firstCrossing: true } : {}),
+    ...(typeof b.guildId === "string" && UUID_RE.test(b.guildId) ? { guildId: b.guildId.toLowerCase() } : {}),
   };
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * POST /api/raids/enter. Returns the (sanitized) response, a rejection included, or null when the

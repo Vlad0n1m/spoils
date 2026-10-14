@@ -36,6 +36,7 @@ import {
   type VisionViewer,
 } from "@extract/shared";
 import { envNow } from "./environment.js";
+import { hiddenNow } from "./gates.js";
 import type { Match } from "./match.js";
 import type { PlayerRuntime } from "./types.js";
 
@@ -129,7 +130,8 @@ export class VisionSystem {
       }
       const p = rt.pub;
       q.onMap = p.alive;
-      q.hidden = rt.shelterUntil >= 0;
+      // Hidden: the disconnect shelter, a hop's freeze, the arrival shield (sim/gates.ts, HW §7.1, §7.6).
+      q.hidden = hiddenNow(m, rt);
       q.npc = rt.isNpc;
       q.dormant = rt.dormant;
       q.viewCap = rt.viewCap;

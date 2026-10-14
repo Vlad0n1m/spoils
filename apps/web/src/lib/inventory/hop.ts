@@ -34,6 +34,7 @@ import {
   commitVerdict,
   gateKitCents,
   hexLayout,
+  itemDef,
   itemsHashOf,
   layoutTile,
   parseTileKey,
@@ -64,6 +65,7 @@ import {
 import { itemEvents, items } from "../../db/schema";
 import type { Db, Tx } from "./db";
 import { applyMoves, isUuid, lockItems, type PlannedMove } from "./transition";
+import { destroyInRaid } from "./destroy";
 import { signJoinTicket } from "../join-ticket";
 import { seatVerdict, tileSeats } from "../world/seats";
 import { seatDenied } from "../world/metrics";
@@ -565,6 +567,11 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       }
     }
     await applyMoves(tx, moves);
+    // What wore out in A on the way (armor at 0, a weapon worn out) is destroyed there, journaled with the hop.
+    const worn = (s.destroyed ?? []).filter((i) => i.uid && isUuid(i.uid));
+    if (worn.length > 0) {
+      await destroyInRaid(tx, a.match_id, worn.map((i) => ({ id: i.uid!, reportedPct: 0, reason: itemDef(i.def)?.cat === "weapon" ? "wear_zero" : "armor_zero", refId: hop.hop_id })));
+    }
     if (dropped.length) alerts.push(`hop ${hop.hop_id}: dropped ${dropped.length} uid(s) that did not check out (${dropped.slice(0, 4).join(", ")})`);
 
     if (entry.loadout_id) {

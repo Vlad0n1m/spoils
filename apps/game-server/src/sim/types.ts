@@ -8,6 +8,8 @@
  */
 
 import type { FoundBook } from "./found.js";
+import type { GateChannel, TransitHold } from "./gates.js";
+import type { FirstCrossingState } from "./first-crossing.js";
 import type { Trail } from "./lag-comp.js";
 import type { HitRing } from "./recap.js";
 import type {
@@ -40,6 +42,10 @@ import type {
   SoundMsg,
   WeaponId,
   ReplayWorldEv,
+  GateEvMsg,
+  LegKill,
+  TransitMsg,
+  TransitSnapshot,
 } from "@extract/shared";
 
 /**
@@ -73,7 +79,9 @@ export type UidOrigin = "loadout" | "pool" | "minted" | "mint" | "field" | "firs
  * "expired" = vanished with a corpse / player-dropped ground item (MatchEndReport.expired; addendum
  * A6; loot v2: destroyed on the web). "destroyed" = armor at 0 or a weapon worn to 0 on the way out.
  */
-export type UidResolution = "extract" | "lost" | "destroyed" | "left" | "expired";
+export type UidResolution = "extract" | "lost" | "destroyed" | "left" | "expired"
+  /** Hex world (WP-8, HW §7.6 H3): it left through a gate with its carrier (W moved it to room B). */
+  | "transferred";
 
 /** WORLD v6 (spec §3.4): one admitted entry (web raids/enter accepted) to put on the map. */
 export interface EntryInit {
@@ -105,6 +113,12 @@ export interface EntryInit {
   side?: string;
   /** Hex world (HW §10.5): tiers this session was credited on already (WP-8: from the TransitSnapshot). */
   creditedTiers?: number;
+  /** Hex world (WP-8, HW §7.2, §8.5): the newcomer's gate flags from raids/enter (SelfState.gateFlags). */
+  gateFlags?: number;
+  /** `First crossing` runs for this session (EntryResponse.firstCrossing). */
+  firstCrossing?: boolean;
+  /** The session's guild snapshot (EntryResponse.guildId): carried in the TransitSnapshot. */
+  guildId?: string;
 }
 
 /**
@@ -286,6 +300,33 @@ export interface PlayerRuntime {
   hits: HitRing | null;
   /** Death recap of this human's death (recap.ts buildRecap), put into the OutcomeMsg. */
   recap: DeathRecap | null;
+  // ---- Hex world, gates and hops (WP-8, docs/HEX_WORLD.md §7). Absent = none (NPCs, the Steppe).
+  /** The running gate channel (sim/gates.ts). */
+  gate?: GateChannel | null;
+  /** Frozen in a gate: the hop is being committed (hidden, unhurt, no input; not in the rejoin maps). */
+  transit?: TransitHold | null;
+  /** Left through a gate (its hop committed): no participant of this room, its index parked. */
+  hopped?: boolean;
+  /** The session's leg in this room (raid_entries.leg_no at its arrival; 0 = the lobby entry). */
+  legNo?: number;
+  /** Time on the map of the session's earlier legs (TransitSnapshot.sessionMs), ms. */
+  sessionMsBefore?: number;
+  /** This leg's kills with the victims' sessions (PlayerExitReport.victimKills; raid_kills). */
+  victimKills?: LegKill[];
+  /** Match clock of the last damage between this human and another human (GATE.COMBAT_LOCK_MS). */
+  pvpAt?: number;
+  /** C2S.READY seen (the arrival shield counts GATE.SHIELD_READY_MS from it, once). */
+  readySeen?: boolean;
+  /** The gate slot this runtime arrived through (Gate watch: no watcher of its own gate); undefined = the lobby. */
+  arrivedSlot?: number;
+  /** Slot of the last gate refusal (the commit's "failed" goes to the same gate). */
+  lastGateSlot?: number;
+  /** `First crossing` (sim/first-crossing.ts). */
+  fc?: FirstCrossingState | null;
+  /** The session's guild snapshot (EntryResponse.guildId / TransitSnapshot.guildId). */
+  guildId?: string | null;
+  /** The newcomer's gate flags at the lobby entry (carried across gates). */
+  arrivalSnapshot?: TransitSnapshot | null;
 }
 
 export interface Bullet {
@@ -337,6 +378,12 @@ export type MatchEvent =
   | { type: "obj"; to: number; msg: ObjMsg }
   /** Hex world (WP-7): a paid T2 extract notice for one recipient (extraction.ts chose them). */
   | { type: "evac"; to: number; msg: EvacEvMsg }
+  /** Hex world (WP-8): a gate refusal for one raider (sim/gates.ts). */
+  | { type: "gate"; to: number; msg: GateEvMsg }
+  /** Hex world (WP-8): Gate watch dots for a shielded newcomer (sim/gates.ts). */
+  | { type: "gatewatch"; to: number; pts: number[] }
+  /** Hex world (WP-8): the hop is committed — S2C.TRANSIT to that raider, then close 4106 (battle-room.ts). */
+  | { type: "transit"; to: number; userId: string; msg: TransitMsg }
   /** Add / remove a `loot` entry to / from one client's StateView (WP-B search sessions). */
   | { type: "view"; to: number; op: "add" | "remove"; key: string }
   | { type: "outcome"; to: number; msg: OutcomeMsg }

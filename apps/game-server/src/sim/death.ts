@@ -32,6 +32,7 @@ import { emitSound } from "./sound.js";
 import { creditRaidXp, pvpLikelyRanked } from "./xp.js";
 import type { PlayerRuntime } from "./types.js";
 import { tagRefOf } from "./runtime-ids.js";
+import { stakeCentsOfRuntime } from "./stake.js";
 
 export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | null, weapon: KillWeapon | ""): void {
   const p = rt.pub;
@@ -77,6 +78,19 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
       if (!rt.isNpc && rt.userId) {
         rt.killerUserId = killer.userId;
         killer.victims.push(rt.userId);
+        // WP-8 (GS P-7, HW §7.5): the victim's session and the kill time ride in the killer's report (raid_kills),
+        // with the victim's stake now (its gear is still on it) and its time on the map and damage.
+        if (m.tile) {
+          (killer.victimKills ??= []).push({
+            victimUserId: rt.userId,
+            ...(rt.entryId ? { victimEntryId: rt.entryId } : {}),
+            atMs: m.clock,
+            tier: m.tile.tier,
+            victimStakeCents: stakeCentsOfRuntime(m, rt),
+            victimOnMapMs: Math.max(0, (rt.sessionMsBefore ?? 0) + m.clock - rt.enteredAtMs),
+            victimDmgDealt: Math.max(0, Math.round(rt.stats.dmgDealt)),
+          });
+        }
         // In-raid estimate only (the web makes the real ranked check at settlement).
         if (pvpLikelyRanked(killer, rt)) creditRaidXp(m, killer, "pvp", killer.self.kills);
       }
@@ -87,6 +101,7 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
       killer.exitReport.kills = killer.self.kills;
       killer.exitReport.stats = { ...killer.stats };
       if (killer.exitReport.victims) killer.exitReport.victims = [...killer.victims];
+      if (killer.exitReport.victimKills) killer.exitReport.victimKills = [...(killer.victimKills ?? [])];
     }
     if (killer.outcome) {
       killer.outcome = { ...killer.outcome, kills: killer.self.kills };

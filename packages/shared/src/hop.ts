@@ -165,6 +165,10 @@ export interface TransitSnapshot {
   active?: string;
   items: TransitItem[];
   res: TransitResource[];
+  /** Uniques destroyed in A on the way (armor worn to 0): W destroys their rows at the commit (armor_zero). */
+  destroyed?: TransitItem[];
+  /** Loot v2 weapon wear: uids of the weapons that fired this session so far (the wear is paid once, at the exit). */
+  fired?: string[];
   /** Tiers whose budget credited this session (bit 1 << tier, HW §10.5). */
   creditedTiers: number;
   /** The newcomer flags at the lobby entry (SelfState.gateFlags) and `First crossing`. */

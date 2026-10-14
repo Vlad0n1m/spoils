@@ -31,6 +31,8 @@ export function startReload(m: Match, rt: PlayerRuntime): boolean {
   s.reloadUntil = m.clock + def.reloadMs;
   rt.reloadKey = s.active as "w1" | "w2";
   emitSound(m, rt, SoundKind.reload, rt.pub.x, rt.pub.y);
+  // WP-8 (HW §7.3): a reload breaks a gate channel.
+  m.gates.onAction(rt, "reload");
   return true;
 }
 
@@ -73,6 +75,8 @@ export function startHeal(m: Match, rt: PlayerRuntime, kind: HealKind): boolean 
   s.healUntil = m.clock + HEAL[kind].MS;
   s.healKind = kind;
   emitSound(m, rt, SoundKind.heal, rt.pub.x, rt.pub.y, kind === "medkit" ? 1 : 0);
+  // WP-8 (HW §7.3): healing breaks a gate channel.
+  m.gates.onAction(rt, "heal");
   return true;
 }
 

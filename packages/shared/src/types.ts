@@ -513,6 +513,11 @@ export interface EntryResponse {
   gateFlags?: number;
   /** `First crossing` runs for this session (the first extraction is done, the quest's flare not granted yet). */
   firstCrossing?: boolean;
+  /**
+   * Hex world (WP-8): the session's guild snapshot (raid_entries.guild_id, GS P-1). The host carries it in the
+   * TransitSnapshot; W refuses a snapshot whose guild is not the entry's. Absent = none.
+   */
+  guildId?: string;
 }
 /** POST /api/world/event. */
 export interface WorldEventReport {

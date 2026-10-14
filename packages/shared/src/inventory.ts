@@ -58,7 +58,9 @@ export type InvErrCode =
   /** INV_DROP: this user already has the most separate items on the ground (sim GROUND_DROPS_PER_USER). */
   | "ground_full"
   /** INV_DROP of a guild ration (ITEM_FLAG.RATION): bound to its owner, never dropped (WP-12, GS §4.4). */
-  | "bound";
+  | "bound"
+  /** Hex world (WP-8, HW §7.3): the inventory is frozen while the gate channel runs. */
+  | "crossing";
 
 export function isSlotKey(k: unknown): k is SlotKey {
   return typeof k === "string" && (EQUIP_KEYS.includes(k as EquipKey) || /^p[0-3]$/.test(k) || /^b(?:\d|1\d)$/.test(k));

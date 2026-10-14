@@ -26,12 +26,13 @@ import {
   type MatchSummaryMsg,
   type SpectateEndReason,
   type SpectateMsg,
+  type TransitMsg,
 } from "@extract/shared";
 import { registerInventoryHandlers } from "./inventory-handlers.js";
 import { IntentLimiter } from "./intent-limit.js";
 import { isolateViewPatches } from "./view-patches.js";
 import { authenticate, isLaunchKey, releasePendingSeatsOf } from "./room-auth.js";
-import { offExitSettled, reportEnd, reportExit, reportWorldEvent } from "../net/web-api.js";
+import { endTransitsOf, offExitSettled, reportEnd, reportExit, reportWorldEvent } from "../net/web-api.js";
 import { buildBatches } from "../sim/audience.js";
 import { withNpcSettlement } from "../sim/items.js";
 import { Match, expectedMapHash, warmMatchMap } from "../sim/match.js";
@@ -358,6 +359,15 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     this.onMessage(C2S.EMOTE, (client, raw: unknown) => {
       if (ok(client)) this.match.emote(client.sessionId, (raw as { e?: unknown } | null)?.e);
     });
+    // Hex world (WP-8, HW §7.3): the gate channel; READY ends the arrival shield GATE.SHIELD_READY_MS later (HW §7.1).
+    this.onMessage(C2S.GATE, (client, raw: unknown) => {
+      if (!ok(client)) return;
+      const m = raw as { slot?: unknown; mapHash?: unknown } | null;
+      this.match.gateStart(client.sessionId, m?.slot, m?.mapHash);
+    });
+    this.onMessage(C2S.READY, (client) => {
+      if (ok(client)) this.match.gateReady(client.sessionId);
+    });
     registerInventoryHandlers(this, () => this.match, ok);
     this.onMessage(C2S.SPECTATE, (client, raw: unknown) => {
       if (this.intents.take(client)) this.onSpectate(client, raw);
@@ -597,6 +607,10 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
         case "invErr":
           this.byRoster.get(ev.to)?.send(S2C.INV_ERR, ev.msg);
           break;
+        case "transit":
+          // WP-8 (HW §7.6 step 6): the hop is committed — TRANSIT, then close 4106 (not a lost connection).
+          this.sendTransit(this.byRoster.get(ev.to) ?? this.owners.get(ev.userId), ev.msg);
+          break;
         default:
           break;
       }
@@ -703,6 +717,13 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     }
   }
 
+  /** S2C.TRANSIT to the raider's client, then close CLOSE_CODES.TRANSIT a moment later (the message goes first). */
+  private sendTransit(client: Client | undefined, msg: TransitMsg): void {
+    if (!client) return;
+    client.send(S2C.TRANSIT, msg);
+    this.clock.setTimeout(() => client.leave(CLOSE_CODES.TRANSIT, "transit"), 50);
+  }
+
   private async finish(report: MatchEndReport, summary: MatchSummaryMsg) {
     if (this.finishing) return;
     this.finishing = true;
@@ -710,7 +731,16 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     void this.lock();
     // NPCs have no exit report: anything one still lists rides on the end report (leftOnMap).
     const full = withNpcSettlement(report, this.match.settlementRuntimes());
-    await Promise.race([reportEnd(full), new Promise((r) => setTimeout(r, SETTLE_WAIT_MS))]);
+    const ended = reportEnd(full);
+    // WP-8 (HW §7.6): hops W had committed out of this room — their frozen raiders get TRANSIT instead of WIPED.
+    void ended.then((r) => {
+      if (r.status !== "ok" || this.disposedFlag) return;
+      for (const t of endTransitsOf(r.body)) {
+        this.match.gates.transit.delete(t.hopId);
+        this.sendTransit(this.owners.get(t.userId), t.msg);
+      }
+    });
+    await Promise.race([ended, new Promise((r) => setTimeout(r, SETTLE_WAIT_MS))]);
     this.broadcast(S2C.SETTLED, summary);
     this.clock.setTimeout(() => void this.disconnect(CLOSE_CODES.WIPED), MATCH.DISPOSE_AFTER_END_MS);
   }

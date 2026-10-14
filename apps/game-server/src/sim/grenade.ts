@@ -47,6 +47,7 @@ import { cancelHeal } from "./actions.js";
 import { syncPublic } from "./bag.js";
 import { damagePlayer } from "./combat.js";
 import { closeSearch } from "./containers.js";
+import { hiddenNow } from "./gates.js";
 import type { Match } from "./match.js";
 import { emitSound } from "./sound.js";
 import type { PlayerRuntime } from "./types.js";
@@ -106,6 +107,8 @@ export function throwGrenade(m: Match, rt: PlayerRuntime, angle: number, frac: n
   if (s.rollLeft > 0) return "rolling";
   if (s.reloadUntil > 0) return "reloading";
   if (m.clock < rt.nextThrowAt) return "cooldown";
+  // WP-8 (HW §7.1): the first attack out of the arrival shield lands GATE.REVEAL_MS late.
+  if (m.gates.dropShield(rt, true)) return "cooldown";
   const key = consumeKey(s.slots, GRENADE_DEF);
   const it = key ? s.slots.get(key) : undefined;
   if (!key || !it) return "no_grenade";
@@ -114,6 +117,7 @@ export function throwGrenade(m: Match, rt: PlayerRuntime, angle: number, frac: n
 
   cancelHeal(rt);
   closeSearch(m, rt, "fired");
+  m.gates.onAction(rt, "shot");
   rt.nextThrowAt = m.clock + GRENADE.COOLDOWN_MS;
   rt.nextFireAt = Math.max(rt.nextFireAt, m.clock + GRENADE.FIRE_LOCK_MS);
   rt.pressPending = false;
@@ -208,7 +212,7 @@ export function explode(m: Match, g: LiveGrenade): void {
   // An NPC's grenade (a boss move) never hurts NPCs (one "locals" faction, like their bullets).
   const npcOwner = g.owner.isNpc;
   for (const rt of [...m.allRuntimes()]) {
-    if (!rt.pub.alive || (npcOwner && rt.isNpc) || rt.shelterUntil >= 0) continue;
+    if (!rt.pub.alive || (npcOwner && rt.isNpc) || hiddenNow(m, rt)) continue;
     const dx = rt.pub.x - x;
     const dy = rt.pub.y - y;
     if (dx * dx + dy * dy > R * R) continue;
