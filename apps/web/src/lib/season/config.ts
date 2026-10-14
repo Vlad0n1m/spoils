@@ -20,7 +20,7 @@
  *   SPOILS_PRESEASON    on unless "0" / "false" / "off": points under `s0`.
  */
 import { sql } from "drizzle-orm";
-import { SEASON_RULES, preseasonBannerLabel } from "@extract/shared";
+import { SEASON_RULES, preseasonBannerLabel, seasonSchedule, seasonWeek, seasonWeekBounds, seasonWeekNo } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { currentSeasonId } from "../spoils-pay/config";
 
@@ -28,7 +28,6 @@ type EnvSource = Readonly<Record<string, string | undefined>>;
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
 const DAY_MS = 86_400_000;
-const WEEK_MS = SEASON_RULES.WEEK_DAYS * DAY_MS;
 /** The preseason's season id (GS §1): the `s0` row of migration 037. */
 export const PRESEASON_ID = "s0";
 /** How long a process keeps the seasons it read (a new season row or a changed date shows within this). */
@@ -86,7 +85,7 @@ export function envSeason(env: EnvSource = process.env): SeasonInfo {
     startsAt: null,
     endsAt,
     preseason,
-    rosterLockAt: !preseason && endsAt !== null ? endsAt - SEASON_RULES.ROSTER_LOCK_DAYS * DAY_MS : null,
+    rosterLockAt: preseason ? null : lockAtOf(null, endsAt),
     status: preseason ? "preseason" : "live",
     rulesVersion: "",
     rulesSha256: null,
@@ -107,6 +106,11 @@ type SeasonRowRaw = {
 
 const ms = (d: Date | string | null): number | null => (d === null ? null : new Date(d).getTime());
 
+/** T−21 of a season ending at `endsAt` — the rules book's seasonSchedule (null without an end). */
+export function lockAtOf(startsAt: number | null, endsAt: number | null): number | null {
+  return endsAt === null ? null : seasonSchedule(startsAt ?? endsAt, endsAt).rosterLockAt;
+}
+
 /** SeasonInfo of a `seasons` row (the pass season of the preseason is Season 1's). */
 export function infoOf(r: SeasonRowRaw, env: EnvSource = process.env): SeasonInfo {
   const preseason = r.status === "preseason";
@@ -118,7 +122,7 @@ export function infoOf(r: SeasonRowRaw, env: EnvSource = process.env): SeasonInf
     startsAt: ms(r.starts_at),
     endsAt,
     preseason,
-    rosterLockAt: preseason ? null : (ms(r.roster_lock_at) ?? (endsAt !== null ? endsAt - SEASON_RULES.ROSTER_LOCK_DAYS * DAY_MS : null)),
+    rosterLockAt: preseason ? null : (ms(r.roster_lock_at) ?? lockAtOf(ms(r.starts_at), endsAt)),
     status: r.status,
     rulesVersion: r.rules_version,
     rulesSha256: r.rules_sha256,
@@ -197,27 +201,28 @@ export function seasonOpen(s: Pick<SeasonInfo, "endsAt"> & Partial<Pick<SeasonIn
   return s.endsAt === null || now < s.endsAt;
 }
 
-/** Season week number of `at` (1-based) from the season's start; weeks of an open-ended preseason keep counting. */
+/**
+ * Season week number of `at` (1-based): the rules book's seasonWeekNo from the row's start with an open end — weeks
+ * of an open-ended preseason keep counting, a time after the end gets the next (empty, weekBounds) week, a time
+ * before the start is week 1.
+ */
 export function weekNoOf(s: Pick<SeasonInfo, "startsAt">, at: number): number {
   const start = s.startsAt ?? 0;
-  return Math.max(1, Math.floor((at - start) / WEEK_MS) + 1);
+  return seasonWeekNo(start, Math.max(at, start), null)!;
 }
 
-/** [start, end) of season week `no` (the last week ends with the season). */
+/** [start, end) of season week `no`: the rules book's seasonWeekBounds with the row's end (the last week ends with the season). */
 export function weekBounds(s: Pick<SeasonInfo, "startsAt" | "endsAt">, no: number): { start: number; end: number } {
-  const start = (s.startsAt ?? 0) + (Math.max(1, Math.floor(no)) - 1) * WEEK_MS;
-  const end = start + WEEK_MS;
-  return { start, end: s.endsAt !== null && s.endsAt < end ? Math.max(start, s.endsAt) : end };
+  return seasonWeekBounds(s.startsAt ?? 0, no, s.endsAt);
 }
 
 /** The `week` date (YYYY-MM-DD, the week's first day) of `at` in the season. */
 export function weekDateOf(s: Pick<SeasonInfo, "startsAt">, at: number): string {
   if (s.startsAt === null) {
     // Env fallback: Monday weeks (the v0 calendar).
-    const day = Math.floor(at / DAY_MS);
-    return new Date((day - ((day + 3) % 7)) * DAY_MS).toISOString().slice(0, 10);
+    return seasonWeek(at);
   }
-  return new Date(s.startsAt + (weekNoOf(s, at) - 1) * WEEK_MS).toISOString().slice(0, 10);
+  return new Date(seasonWeekBounds(s.startsAt, weekNoOf(s, at), null).start).toISOString().slice(0, 10);
 }
 
 /** Season week number of a `week` date (the inverse of weekDateOf). */

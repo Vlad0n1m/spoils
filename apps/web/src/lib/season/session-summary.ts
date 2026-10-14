@@ -12,11 +12,11 @@
  *     counts as staked;
  *   - the session entered on the free kit is the low stake of P-3 (`low_stake`, ×0.5, plan §5 decision 37).
  */
-import { STEPPE_BUDGET, lootValueOf, type ExitType, type SettledItem, type TileTier } from "@extract/shared";
+import { SEASON_RULES, STEPPE_BUDGET, lootValueOf, rowCap, type ExitType, type SettledItem, type TileTier } from "@extract/shared";
 
 /**
- * GS P-2/P-3 V for the junk of an exit (lib/inventory/raids.ts passes it as the award's lootCr with the RV of the
- * raid-found uniques): only the units the extractor found this session (SettledItem.foundQty from the game server,
+ * GS P-2/P-3 V for the junk of an exit (steppeSummary adds it to the RV of the raid-found uniques the call line of
+ * lib/inventory/raids.ts passes as lootCr): only the units the extractor found this session (SettledItem.foundQty from the game server,
  * sim/found.ts — junk taken from a human body or another raider's drop adds nothing; a line without it counts in full:
  * an older server) at the base price ITEM_DEFS.value through the rules book's lootValueOf — no autosell_mult, no
  * free-kit ×FREE_KIT.AUTOSELL_MULT (the free kit is P-3's low_stake ×0.5 once, on the row); dog tags never count.
@@ -34,6 +34,13 @@ export function foundJunkValue(junk: readonly SettledItem[], userId: string, ent
 
 /** The Steppe session's leg tier (no depth: P-3 = 5 + loot on the Steppe). */
 export const STEPPE_LEG_TIER: TileTier = 1;
+
+/**
+ * The Steppe exit's boss hits the summary keeps: the first count whose boss row already exceeds P-10's ceiling
+ * (rowCap("boss") over the points of one share-1 hit on the room's tier, + 1). More kills cannot change the row — it
+ * is 0 with `row_cap` either way — so the bound only keeps the array small; the numbers are the rules book's.
+ */
+export const STEPPE_BOSS_HITS_MAX = Math.floor(rowCap("boss") / SEASON_RULES.BOSS_POINTS[STEPPE_BUDGET.TIER]) + 1;
 
 export interface SessionLeg {
   no: number;
@@ -102,10 +109,15 @@ export interface SteppeExit {
   exit: ExitType;
   onMapMs: number;
   /**
-   * Raid-found loot value V (GS P-2/P-3): found junk at its base price ITEM_DEFS.value (foundJunkValue above — no
-   * autosell_mult, no free-kit ×0.5) + raid-minted uniques' RV × durability. The free kit is `freeKit` below (once).
+   * Raid-found loot value V (GS P-2/P-3) other than `junk`: the raid-minted uniques' RV × durability. The free kit is
+   * `freeKit` below (once).
    */
   lootCr: number;
+  /**
+   * The exit's settled junk lines (SettledItem with foundQty): V adds foundJunkValue of them — the found units at the
+   * base price ITEM_DEFS.value, no autosell_mult, no free-kit ×0.5 (GS P-2/P-3). Absent: no junk.
+   */
+  junk?: readonly SettledItem[];
   bossKills: number;
   /** Ranked kills of this exit (recordPvpKills); the award also reads the exit's unranked ones from pvp_kills. */
   rankedKills: readonly { killId: number; victimId: string }[];
@@ -138,11 +150,11 @@ export function steppeSummary(x: SteppeExit, unranked: readonly { killId: number
     extracted: x.exit === "extract",
     onMapMs,
     legs: [{ no: 1, tier: STEPPE_LEG_TIER, ms: onMapMs }],
-    lootValue: cnt(x.lootCr),
+    lootValue: cnt(x.lootCr) + (x.junk && x.junk.length > 0 ? foundJunkValue(x.junk, x.userId, x.entryId) : 0),
     scoredItemIds: x.scoredItemIds ?? [],
     lowStake: x.freeKit === true,
     level: cnt(x.level ?? 0),
-    bossHits: Array.from({ length: Math.min(16, cnt(x.bossKills)) }, () => ({ tier: STEPPE_BUDGET.TIER as TileTier, share: 1, legNo: 1 })),
+    bossHits: Array.from({ length: Math.min(STEPPE_BOSS_HITS_MAX, cnt(x.bossKills)) }, () => ({ tier: STEPPE_BUDGET.TIER as TileTier, share: 1, legNo: 1 })),
     kills,
   };
 }

@@ -50,6 +50,11 @@ export const SEASON_RULES = {
   REVIEW_DAYS: 5,
   APPEAL_MS: 72 * HOUR,
   FINAL_DAYS: 8,
+  /**
+   * GS §7.4 p. 4: a guild's score mix is compared with the median of the week's top 20 — ranked before any admin hold
+   * or void (§8.7: a voided member does not give up the place).
+   */
+  REVIEW_MEDIAN_TOP: 20,
   /** Cron season-week-close runs at the week end + 24 h 10 min. */
   WEEK_CLOSE_AFTER_MS: 24 * HOUR + 10 * MIN,
   // ---- §2 sources
@@ -245,24 +250,31 @@ export function seasonEndsAt(startsAt: number): number {
   return startsAt + SEASON_RULES.LENGTH_DAYS * DAY;
 }
 
-/** Season week 1..15 holding `at`, or null outside the season. */
-export function seasonWeekNo(startsAt: number, at: number): number | null {
-  if (!(at >= startsAt) || !(at < seasonEndsAt(startsAt))) return null;
+/**
+ * Season week 1..15 holding `at`, or null outside the season. `endsAt` — the season row's end when it is not the
+ * rule's (seasonEndsAt); null = an open end (the preseason `s0` runs until Season 1 starts: its weeks keep counting).
+ */
+export function seasonWeekNo(startsAt: number, at: number, endsAt: number | null = seasonEndsAt(startsAt)): number | null {
+  if (!(at >= startsAt) || (endsAt !== null && !(at < endsAt))) return null;
   return Math.floor((at - startsAt) / (SEASON_RULES.WEEK_DAYS * DAY)) + 1;
 }
 
-/** [start, end) of season week `week` (the 15th ends with the season). */
-export function seasonWeekBounds(startsAt: number, week: number): { start: number; end: number } {
+/**
+ * [start, end) of season week `week` (the last ends with the season: `endsAt`, as in seasonWeekNo; a week past the
+ * end is empty, end = start).
+ */
+export function seasonWeekBounds(startsAt: number, week: number, endsAt: number | null = seasonEndsAt(startsAt)): { start: number; end: number } {
   const start = startsAt + (Math.max(1, Math.floor(week)) - 1) * SEASON_RULES.WEEK_DAYS * DAY;
-  return { start, end: Math.min(start + SEASON_RULES.WEEK_DAYS * DAY, seasonEndsAt(startsAt)) };
+  const end = start + SEASON_RULES.WEEK_DAYS * DAY;
+  return { start, end: endsAt === null ? end : Math.max(start, Math.min(end, endsAt)) };
 }
 
-/** Key dates of a season (T = endsAt). */
-export function seasonSchedule(startsAt: number): {
+/** Key dates of a season (T = endsAt: the rule's seasonEndsAt unless the season row sets its own). */
+export function seasonSchedule(startsAt: number, endsAt: number = seasonEndsAt(startsAt)): {
   endsAt: number; reauthFrom: number; rosterLockAt: number; walletLockAt: number; donateCloseAt: number;
   provisionalAt: number; appealsCloseAt: number; finalAt: number;
 } {
-  const T = seasonEndsAt(startsAt);
+  const T = endsAt;
   const r = SEASON_RULES;
   const provisionalAt = T + r.REVIEW_DAYS * DAY;
   return {
@@ -278,9 +290,9 @@ export function seasonSchedule(startsAt: number): {
 }
 
 export type SeasonPhase = "upcoming" | "live" | "closing" | "review" | "provisional" | "final";
-/** Scheduled state of the season (§6.5); `final` still needs the admin's Final. */
-export function seasonPhaseAt(startsAt: number, at: number): SeasonPhase {
-  const s = seasonSchedule(startsAt);
+/** Scheduled state of the season (§6.5); `final` still needs the admin's Final. `endsAt` — as in seasonSchedule. */
+export function seasonPhaseAt(startsAt: number, at: number, endsAt: number = seasonEndsAt(startsAt)): SeasonPhase {
+  const s = seasonSchedule(startsAt, endsAt);
   if (at < startsAt) return "upcoming";
   if (at < s.endsAt) return "live";
   if (at < s.donateCloseAt) return "closing";

@@ -53,7 +53,6 @@ import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
 import { enqueueSpoilsGrants } from "../idos/spoils-grants";
 import { awardSessionPoints } from "../season/award";
-import { foundJunkValue } from "../season/session-summary";
 
 /**
  * The game server keeps retrying an exit report this long (apps/game-server net/web-api.ts
@@ -430,8 +429,6 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       // XP.PVP_DAILY_MAX ranked kills a UTC day pay the pvp line; the Kills board counts every ranked kill.
       const pvpPaid = Math.min(pvpRanked, Math.max(0, XP.PVP_DAILY_MAX - Number(g.rows[0]?.pvp ?? 0)));
       const haulCr = sale.lines.filter((l) => l.def !== "junk_dogtag").reduce((a, l) => a + l.cr, 0);
-      // GS P-2/P-3 V (WP-11): the junk the extractor found here at its base price, not the sale's CR above.
-      const foundHaulCr = foundJunkValue(junk, user!.id, entryId);
       const r = xpForExit({
         exit: report.exit,
         onMapMs,
@@ -485,7 +482,8 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           enteredAt: new Date(entry.created_at),
           exit: report.exit,
           onMapMs,
-          lootCr: foundHaulCr + Math.floor(foundGearRv),
+          lootCr: Math.floor(foundGearRv),
+          junk,
           bossKills,
           rankedKills: pvp.rankedKills,
           scoredItemIds: scored,
