@@ -27,6 +27,18 @@ export function freshAuth(s: StampedSession | null | undefined, now: number): bo
   return typeof at === "number" && Number.isFinite(at) && at <= now + 60_000 && now - at < SEASON_RULES.REAUTH_FRESH_MS;
 }
 
+/**
+ * A signature of the linked wallet re-confirms the player only for a wallet linked no later than this
+ * session last proved its owner (its sign-in or a re-auth, `authAt`). A session that linked the wallet
+ * itself proves nothing by signing with it again: a stolen session (an iDos Bearer token) would link its
+ * thief's wallet, sign once more and set the payout address to it. A session without `authAt` (stamped
+ * before WP-13) has no such time: it re-confirms with a password or iDos.
+ */
+export function walletReauthCounts(walletLinkedAtMs: number, s: StampedSession | null | undefined): boolean {
+  const at = s?.authAt;
+  return typeof at === "number" && Number.isFinite(at) && Number.isFinite(walletLinkedAtMs) && walletLinkedAtMs <= at;
+}
+
 /** The guild action that asks for a re-auth from T−30 (the rest never do). */
 export function guildReauthAction(action: string): ReauthAction | null {
   switch (action) {

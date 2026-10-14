@@ -8,7 +8,7 @@ import { isIdosAccountEmail } from "@/lib/edition";
 import { idosClientSession } from "@/lib/idos/client-session";
 import { onEnterKey } from "@/lib/enter-key";
 import { WalletChooser } from "@/components/wallet/wallet-chooser";
-import { clearWalletLinkError, linkWallet, loadWalletLink, prefetchChallenge, useWalletLink } from "@/components/wallet/wallet-link-store";
+import { clearWalletLinkError, linkWallet, loadWalletLink, prefetchChallenge, useWalletLink, walletLinkReauthed } from "@/components/wallet/wallet-link-store";
 
 /**
  * Re-auth prompt (GS §8.8, WP-13). Some actions answer 403 `reauth_required` without a sign-in in the last
@@ -17,7 +17,8 @@ import { clearWalletLinkError, linkWallet, loadWalletLink, prefetchChallenge, us
  * once the player confirmed, so the caller retries the action once. Ways to confirm:
  *  - inside the iDos client: «Confirm with iDos» (the current iDos ticket, POST /api/idos/session { reauth });
  *  - an account with a password: the password (POST /api/account/reauth);
- *  - a linked wallet (outside iDos, which blocks wallet hosts): a signature of THAT wallet (POST /api/wallet/link).
+ *  - a linked wallet (outside iDos, which blocks wallet hosts): a signature of THAT wallet (POST /api/wallet/link)
+ *    — only a wallet linked before this session signed in; one this session linked itself does not count.
  * Every answer re-seals the session (cookie, or the iDos client's token, which deploy/idos-shell saves).
  * No <form>: the iDos frame drops form submits (lib/enter-key.ts).
  */
@@ -183,7 +184,8 @@ function ReauthDialog({ onDone }: { onDone: (ok: boolean) => void }) {
                       setError(null);
                       const ok = await linkWallet(w);
                       setBusy(false);
-                      if (ok) onDone(true);
+                      if (ok && walletLinkReauthed()) onDone(true);
+                      else if (ok) setError("This wallet was linked after you signed in here. Confirm another way.");
                       else setError("Sign with the wallet that is linked to this account.");
                     })()
                   }

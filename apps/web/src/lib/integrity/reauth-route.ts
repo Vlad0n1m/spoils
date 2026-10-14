@@ -1,7 +1,7 @@
 import { apiError } from "../lobby/route-helpers";
 import { currentSeason } from "../season/config";
 import { getSession, sessionToken } from "../session";
-import { REAUTH_MESSAGE, freshAuth, noteReauthWanted, reauthRequired, type ReauthAction } from "./reauth";
+import { REAUTH_MESSAGE, freshAuth, noteReauthWanted, reauthRequired, walletReauthCounts, type ReauthAction } from "./reauth";
 import { seasonLocks } from "./season-clock";
 
 /**
@@ -18,13 +18,15 @@ export async function reauthGate(action: ReauthAction | null, now = Date.now()):
 }
 
 /**
- * A proof of the player just now (a signature of the already linked wallet): stamps the session's re-auth
- * time. Returns the new seal for a Bearer (iDos) session — the route hands it back as `token`.
+ * A signature of the already linked wallet (POST /api/wallet/link): a proof of the player just now only when
+ * the wallet was linked no later than the session's last sign-in or re-auth (walletReauthCounts — never a
+ * wallet this session linked itself). Then the session's re-auth time is stamped; `token` is the new seal
+ * for a Bearer (iDos) session — the route hands it back.
  */
-export async function markReauth(now = Date.now()): Promise<string | null> {
+export async function markWalletReauth(walletLinkedAtMs: number, now = Date.now()): Promise<{ ok: boolean; token: string | null }> {
   const s = await getSession();
-  if (!s.userId || s.guest) return null;
+  if (!s.userId || s.guest || !walletReauthCounts(walletLinkedAtMs, s)) return { ok: false, token: null };
   s.authAt = now;
   await s.save();
-  return sessionToken(s);
+  return { ok: true, token: sessionToken(s) };
 }

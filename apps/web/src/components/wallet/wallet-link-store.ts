@@ -241,8 +241,18 @@ export function clearWalletLinkError(): void {
   if (state.error) set({ error: null });
 }
 
+/**
+ * WP-13 (GS §8.8): whether the last successful POST /api/wallet/link counted as a re-auth (`reauth: true` — a
+ * signature of the wallet linked before this session's sign-in). The re-auth prompt reads it after linkWallet.
+ */
+let lastLinkReauth = false;
+export function walletLinkReauthed(): boolean {
+  return lastLinkReauth;
+}
+
 export async function linkWallet(wallet: Wallet): Promise<boolean> {
   if (state.phase !== "idle") return false;
+  lastLinkReauth = false;
   set({ phase: "signing", walletName: wallet.name, error: null, justLinked: false });
   const userId = state.userId;
   try {
@@ -259,8 +269,9 @@ export async function linkWallet(wallet: Wallet): Promise<boolean> {
       }),
     });
     if (!res.ok) throw await readError(res, "Couldn't link the wallet. Try again.");
-    const body = (await res.json()) as { wallet: LinkedWallet };
+    const body = (await res.json()) as { wallet: LinkedWallet; reauth?: boolean };
     if (state.userId !== userId) return false;
+    lastLinkReauth = body.reauth === true;
     set({ phase: "idle", walletName: null, linked: body.wallet, status: "ready", justLinked: true });
     return true;
   } catch (e) {

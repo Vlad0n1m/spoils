@@ -10,7 +10,7 @@ import { INTEGRITY, SEASON_RULES } from "@extract/shared";
 import { playerExitReportSchema } from "../inventory/report-schemas";
 import { integrityWriters, isIntegrityWriter } from "./audit";
 import { writerOnly } from "./admin-route";
-import { freshAuth, guildReauthAction, reauthRequired } from "./reauth";
+import { freshAuth, guildReauthAction, reauthRequired, walletReauthCounts } from "./reauth";
 import { inMergeLock, seasonLocks } from "./season-clock";
 import { deviceString, ipPrefix, markHash, marksOf, marksSecret, parseDeviceHint } from "./signals";
 import { faucetCovered, moveToOwner } from "../spoils-pay/faucet";
@@ -100,6 +100,14 @@ describe("re-auth and season locks", () => {
     assert.equal(freshAuth({ authAt: now - SEASON_RULES.REAUTH_FRESH_MS }, now), false);
     assert.equal(freshAuth({}, now), false);
     assert.equal(freshAuth(null, now), false);
+  });
+  test("a wallet signature re-confirms only for a wallet linked no later than the session's sign-in or re-auth", () => {
+    const authAt = 1_000_000_000;
+    assert.equal(walletReauthCounts(authAt - 86_400_000, { authAt }), true, "linked before this session signed in");
+    assert.equal(walletReauthCounts(authAt, { authAt }), true);
+    assert.equal(walletReauthCounts(authAt + 1, { authAt }), false, "linked by this very session (a thief's wallet)");
+    assert.equal(walletReauthCounts(0, {}), false, "a session without authAt re-confirms another way");
+    assert.equal(walletReauthCounts(Number.NaN, { authAt }), false);
   });
 });
 

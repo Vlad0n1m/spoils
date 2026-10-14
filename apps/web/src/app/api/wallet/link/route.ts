@@ -7,7 +7,7 @@ import { SOLANA_CLUSTER } from "@/lib/wallet/cluster";
 import { LINK_ERRORS } from "@/lib/wallet/errors";
 import { getLinkedWallet, linkWallet, unlinkWallet } from "@/lib/wallet/link";
 import { linkBodySchema, proofFromBody, walletLinkLimiter } from "@/lib/wallet/request";
-import { markReauth, reauthGate } from "@/lib/integrity/reauth-route";
+import { markWalletReauth, reauthGate } from "@/lib/integrity/reauth-route";
 import { isPayoutWallet, linkGone } from "@/lib/integrity/payout-dest";
 import { seasonLocks } from "@/lib/integrity/season-clock";
 import { currentSeason } from "@/lib/season/config";
@@ -63,12 +63,15 @@ export async function POST(req: Request) {
     return apiError(e.status, r.error, e.message);
   }
   walletLinkLimiter.succeed(c.userId, ip);
-  // WP-13 (GS §8.8): a signature of the wallet ALREADY linked is a re-auth (payout address, guild actions
-  // from T−30); linking a new wallet proves nothing about the account's owner. A Bearer client gets its seal.
-  const reauth = before?.address === r.wallet.address;
-  const token = reauth ? await markReauth() : null;
+  // WP-13 (GS §8.8): a signature of the wallet ALREADY linked — linked no later than this session's sign-in
+  // or last re-auth — is a re-auth (payout address, guild actions from T−30). Linking a new wallet proves
+  // nothing about the account's owner, and neither does signing again with a wallet this session linked
+  // itself (a stolen session would link its thief's wallet, sign twice and take the payout): `reauth: false`.
+  // A Bearer client gets its seal.
+  const same = before?.address === r.wallet.address;
+  const re = same ? await markWalletReauth(Date.parse(before!.linkedAt)) : null;
   // A new wallet's funding root (GS §8.2) is read now, after the answer, not at the next cron.
-  if (!reauth) {
+  if (!same) {
     const address = r.wallet.address;
     try {
       after(async () => {
@@ -82,7 +85,7 @@ export async function POST(req: Request) {
       // No request scope that can wait (a test harness): the hourly integrity-roots cron reads it.
     }
   }
-  return json({ wallet: r.wallet, ...(reauth ? { reauth: true } : {}), ...(token ? { token } : {}) });
+  return json({ wallet: r.wallet, ...(re ? { reauth: re.ok } : {}), ...(re?.token ? { token: re.token } : {}) });
 }
 
 export async function DELETE(req: Request) {

@@ -208,17 +208,43 @@ describe("re-auth for the payout address (GS §8.8, Z-6)", () => {
     assert.equal(set.body.dest, `sol:${kp.address}`);
   });
 
-  test("a signature of the ALREADY linked wallet is a re-auth and returns the re-stamped token", async () => {
+  test("a signature of the wallet linked BEFORE the session signed in is a re-auth and returns the re-stamped token", async () => {
     const u = await makeUser(db, `wl${randomUUID().slice(0, 6)}`);
     const old = await seal({ userId: u, nickname: "wl", epoch: 0, authAt: Date.now() - 20 * MIN });
     const kp = await withWallet(u);
     assert.equal((await linkBy(kp, old)).status, 200);
+    // The wallet was linked long before this session's sign-in (another session, days ago).
+    await db.execute(sql`update users set wallet_linked_at = now() - interval '30 days' where id = ${u}`);
     const again = await linkBy(kp, old);
     assert.equal(again.status, 200);
     assert.equal(again.body.reauth, true);
     const token = again.body.token as string;
     assert.ok(Date.now() - (await unseal(token)).authAt! < MIN);
     assert.equal((await post(R.destPost!, "/api/account/payout-dest", token, { kind: "sol" })).status, 200);
+  });
+
+  test("a stolen session cannot re-auth with a wallet it linked itself (unlink, link the thief's wallet, sign again)", async () => {
+    const u = await makeUser(db, `st${randomUUID().slice(0, 6)}`);
+    // The owner's wallet, linked long ago; the payout goes to iDos, so unlinking the wallet needs no re-auth.
+    const owner = await withWallet(u);
+    await db.execute(sql`update users set wallet_pubkey = ${owner.address}, wallet_linked_at = now() - interval '30 days',
+      idos_user_id = ${`${TITLE}/victim`}, payout_dest = ${`idos:${TITLE}/victim`} where id = ${u}`);
+    // The thief holds a copy of the session (an iDos Bearer token) signed in 20 minutes ago.
+    const stolen = await seal({ userId: u, nickname: "st", epoch: 0, authAt: Date.now() - 20 * MIN });
+    assert.equal((await callRoute(R.walletUnlink!, "/api/wallet/link", { token: stolen, method: "DELETE" })).status, 200);
+    const thief = await withWallet(u);
+    const linked = await linkBy(thief, stolen);
+    assert.equal(linked.status, 200);
+    assert.equal(linked.body.reauth, undefined, "a new wallet is no re-auth");
+    const again = await linkBy(thief, stolen);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.reauth, false, "a wallet this session linked proves nothing");
+    assert.equal(again.body.token, undefined);
+    const denied = await post(R.destPost!, "/api/account/payout-dest", stolen, { kind: "sol" });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, "reauth_required");
+    const dest = await db.execute<{ d: string | null }>(sql`select payout_dest as d from users where id = ${u}`);
+    assert.equal(dest.rows[0]?.d, `idos:${TITLE}/victim`, "the payout address never moved to the thief's wallet");
   });
 
   test("an iDos-only account: the 403 makes the next launch re-check the ticket and count as the re-auth", async () => {
