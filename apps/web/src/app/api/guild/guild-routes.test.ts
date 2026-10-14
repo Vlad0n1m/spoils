@@ -26,7 +26,8 @@ process.env.SPOILS_PRESEASON = "0";
 process.env.GAME_SERVER_HMAC_SECRET ??= "guild-routes-test-secret-0123456789abcdef";
 process.env.SESSION_SECRET ??= "guild-routes-test-session-secret-0123456789";
 
-type Handler = (req: Request, ctx?: unknown) => Promise<Response>;
+/** A route's GET / POST; the context (dynamic segments) differs per route, so it is passed untyped. */
+type Handler = (req: Request, ctx: never) => Promise<Response>;
 const routes: Record<string, { GET?: Handler; POST?: Handler }> = {};
 const { db, pool } = openTestDb();
 const ENV = { end: process.env.SPOILS_SEASON_END, writers: process.env.INTEGRITY_WRITERS };
@@ -109,7 +110,7 @@ async function call(name: string, path: string, body?: unknown, who?: U | string
   const req = jsonRequest(path, body, typeof who === "string" ? who : who?.auth);
   const route = routes[name]!;
   const h = (body === undefined ? route.GET : route.POST)!;
-  const res = await inRequest(req, () => h(req, params ? { params: Promise.resolve(params) } : undefined));
+  const res = await inRequest(req, () => h(req, (params ? { params: Promise.resolve(params) } : undefined) as never));
   return { status: res.status, body: (await res.json()) as Record<string, unknown>, headers: res.headers };
 }
 const action = (a: string, body: unknown, who: U) => call("action", `/api/guild/${a}`, body, who, { action: a });
