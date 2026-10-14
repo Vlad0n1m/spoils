@@ -70,13 +70,17 @@ export async function POST(req: Request) {
   // A new wallet's funding root (GS §8.2) is read now, after the answer, not at the next cron.
   if (!reauth) {
     const address = r.wallet.address;
-    after(async () => {
-      try {
-        await resolveWalletRoot(db, createRootRpc(spoilsPayConfig().rpcUrl), address);
-      } catch (e) {
-        console.error("[wallet/link] funding root", e instanceof Error ? e.message : e);
-      }
-    });
+    try {
+      after(async () => {
+        try {
+          await resolveWalletRoot(db, createRootRpc(spoilsPayConfig().rpcUrl), address);
+        } catch (e) {
+          console.error("[wallet/link] funding root", e instanceof Error ? e.message : e);
+        }
+      });
+    } catch {
+      // No request scope that can wait (a test harness): the hourly integrity-roots cron reads it.
+    }
   }
   return json({ wallet: r.wallet, ...(reauth ? { reauth: true } : {}), ...(token ? { token } : {}) });
 }
