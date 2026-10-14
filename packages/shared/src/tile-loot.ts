@@ -167,6 +167,8 @@ export const BUDGET = {
   TARGET_WEIGHT: { weapon_box: 3, safe: 3, toolbox: 1.5, crate: 1, pc: 1, med_case: 0.5, fridge: 0.25, stash: 0.25 } as Readonly<Record<ContainerKind, number>>,
   TARGET_LOCKED_MULT: 4,
   TARGET_BOSS_MULT: 2,
+  /** "Near a boss" for TARGET_BOSS_MULT: a container within this distance of the living boss's spot. */
+  TARGET_BOSS_PX: 1_600,
   TARGET_LOOT_SPOT: 0.5,
   /** Emergency limit of minted items per room (log mint_overflow, stop). */
   HARD_CAP_PER_ROOM: 30,
@@ -193,27 +195,76 @@ export interface BudgetArrival {
 }
 
 /**
+ * The Steppe before the hexes (HEX_WORLD_PLAN WP-3, compatible release L1): one shard-cycle is one
+ * budget room with its own BASE / PER_ARRIVAL / CAP and the stake measured against STAKE.FULL[TIER].
+ * TIER is also the room's slot-price tier (slotPrice), the found_tier of its finds, the airdrop mix
+ * and the tier of the regulator's mint_mult. Mint tables follow the container's zone tier.
+ * Invariant (CI, like the tiles): PER_ARRIVAL · RV.AVG_MINT[TIER] ≤ ARRIVAL_STAKE_SHARE_MAX · STAKE.FULL[TIER].
+ */
+export const STEPPE_BUDGET = { TIER: 2, BASE: 4, PER_ARRIVAL: 0.6, CAP: 24 } as const;
+
+/** BASE / PER_ARRIVAL / CAP of one budget room and the tier its stake is measured against. */
+export interface BudgetParams {
+  tier: TileTier;
+  base: number;
+  perArrival: number;
+  cap: number;
+}
+
+/** Budget parameters of a hex tile of `tier` (BUDGET). */
+export function tileBudgetParams(tier: TileTier): BudgetParams {
+  return { tier, base: BUDGET.BASE[tier], perArrival: BUDGET.PER_ARRIVAL[tier], cap: BUDGET.CAP[tier] };
+}
+
+/** Budget parameters of a Steppe shard-cycle (STEPPE_BUDGET). */
+export function steppeBudgetParams(): BudgetParams {
+  const s = STEPPE_BUDGET;
+  return { tier: s.TIER, base: s.BASE, perArrival: s.PER_ARRIVAL, cap: s.CAP };
+}
+
+/**
+ * B = min(CAP, max(0, min(BASE, q − 1)) + Σ PER_ARRIVAL · s_i · taper_i) · mint_mult, in slots, for any
+ * budget room (a hex tile or a Steppe shard-cycle). `arrivals` are CREDITED arrivals only; q counts
+ * those with s ≥ STAKE.TRADABLE_MIN, so a solo player or stakeless players get no BASE.
+ */
+export function budgetSlots(p: BudgetParams, arrivals: readonly BudgetArrival[], mintMult?: number, wipeAtMs?: number): number {
+  let q = 0;
+  let acc = 0;
+  for (const a of arrivals) {
+    const s = stakeShare(a.stakeCents, p.tier);
+    if (s >= STAKE.TRADABLE_MIN) q++;
+    const taper = a.atMs !== undefined && wipeAtMs !== undefined ? budgetTaper(a.atMs, wipeAtMs) : 1;
+    acc += p.perArrival * s * taper;
+  }
+  const base = Math.max(0, Math.min(p.base, q - 1));
+  const mult = mintMult !== undefined && Number.isFinite(mintMult) ? Math.max(0, mintMult) : 1;
+  return Math.min(p.cap, base + acc) * mult;
+}
+
+/**
  * Tradable budget of a tile cycle in slots (HW §10.5). `arrivals` are CREDITED arrivals only (first
  * credit of a session on this tier). BASE works only with q ≥ 2 (q — arrivals with s ≥
  * STAKE.TRADABLE_MIN) and never above q − 1: a solo player or stakeless players get no BASE.
  */
 export function tileBudget(i: { tier: TileTier; arrivals: readonly BudgetArrival[]; mintMult?: number; wipeAtMs?: number }): number {
-  let q = 0;
-  let acc = 0;
-  for (const a of i.arrivals) {
-    const s = stakeShare(a.stakeCents, i.tier);
-    if (s >= STAKE.TRADABLE_MIN) q++;
-    const taper = a.atMs !== undefined && i.wipeAtMs !== undefined ? budgetTaper(a.atMs, i.wipeAtMs) : 1;
-    acc += BUDGET.PER_ARRIVAL[i.tier] * s * taper;
-  }
-  const base = Math.max(0, Math.min(BUDGET.BASE[i.tier], q - 1));
-  const mult = i.mintMult !== undefined && Number.isFinite(i.mintMult) ? Math.max(0, i.mintMult) : 1;
-  return Math.min(BUDGET.CAP[i.tier], base + acc) * mult;
+  return budgetSlots(tileBudgetParams(i.tier), i.arrivals, i.mintMult, i.wipeAtMs);
 }
 
 /** Price of an item in budget slots: ceil(RV / RV.AVG_MINT[tier]), at least 1. */
 export function slotPrice(rvCentsOfItem: number, tier: TileTier): number {
   return Math.max(1, Math.ceil(Math.max(0, rvCentsOfItem) / RV.AVG_MINT[tier]));
+}
+
+/**
+ * Regulator class (HW §10.15) of a tradable item that has no found_tier (shop, seed, pre-v2 rows):
+ * the tier whose RV.AVG_MINT is nearest to the item's RV (a tie goes to the lower tier). Items the
+ * game minted use their found_tier instead.
+ */
+export function rvTierClass(rvCentsOfItem: number): TileTier {
+  const rv = Number.isFinite(rvCentsOfItem) ? Math.max(0, rvCentsOfItem) : 0;
+  let best: TileTier = 1;
+  for (const t of [1, 2, 3, 4] as const) if (Math.abs(RV.AVG_MINT[t] - rv) < Math.abs(RV.AVG_MINT[best] - rv)) best = t;
+  return best;
 }
 
 // ---------------------------------------------------------------- §10.6 mint tables

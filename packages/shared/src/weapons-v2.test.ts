@@ -13,7 +13,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   BOSSES,
-  BOUND_OFFERS,
   CONSUMABLES_CR,
   CONTAINER,
   CONTAINER_LOOT,
@@ -206,7 +205,7 @@ const unitCr = (def: string): number => {
   const c = (CONSUMABLES_CR as Record<string, { qty: number; cr: number }>)[def];
   return c ? c.cr / c.qty : 0;
 };
-/** containerLootFor's filter and ammo scaling, for any table. */
+/** containerLootFor's filter, ammo scaling and (loot v2) consumable weight × CONS_MULT, for any table. */
 function effective(table: readonly ContainerLootEntry[], tier: number): ContainerLootEntry[] {
   const out: ContainerLootEntry[] = [];
   for (const e of table) {
@@ -215,7 +214,8 @@ function effective(table: readonly ContainerLootEntry[], tier: number): Containe
     if (e.def === "medkit" && tier < CONTAINER.MEDKIT_MIN_TIER) continue;
     if (d.cat === "throwable" && tier < CONTAINER.GRENADE_MIN_TIER) continue;
     const qty = d.cat === "ammo" ? Math.max(1, Math.round(e.qty * CONTAINER.AMMO_QTY_MULT[tier]!)) : e.qty;
-    out.push({ ...e, qty: Math.min(qty, d.stack) });
+    const weight = d.cat === "junk" ? e.weight : e.weight * CONTAINER.CONS_MULT[tier]!;
+    out.push({ ...e, weight, qty: Math.min(qty, d.stack) });
   }
   return out;
 }
@@ -314,16 +314,7 @@ test("market templates: every new gun has templates, none has a reference price 
 
 // ------------------------------------------------------------------ offers, demo chests, replay
 
-test("trader offers are CR only and respect minRarity; consumables include bolts and the grenade", () => {
-  for (const o of BOUND_OFFERS) {
-    const w = itemDef(o.def)?.weapon;
-    if (w) assert.ok(weaponRarityAllowed(w, o.rarity), `${o.def} r${o.rarity}`);
-    assert.ok(o.cr > 0 && Number.isInteger(o.cr));
-  }
-  assert.deepEqual(
-    BOUND_OFFERS.filter((o) => NEW.includes(o.def as WeaponId)).map((o) => [o.def, o.rarity, o.traderLevel]),
-    [["smg", 0, 2], ["revolver", 0, 3], ["crossbow", 1, 4], ["lmg", 1, 4]],
-  );
+test("traders sell consumables only (loot v2: no gear for CR); consumables include bolts and the grenade", () => {
   assert.deepEqual(CONSUMABLES_CR.ammo_bolt, { qty: 5, cr: 90 });
   assert.deepEqual(CONSUMABLES_CR.grenade, { qty: 1, cr: 180 });
   for (const t of Object.values(CHEST_TABLES)) {

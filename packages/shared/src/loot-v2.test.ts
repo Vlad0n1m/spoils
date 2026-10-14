@@ -1,0 +1,189 @@
+/**
+ * Loot v2 rolls (alpha-loot.ts; HW §10.5–§10.9, WP-3): budget mints by mint table, field finds,
+ * airdrops, stashes, boss bags, the downgrade step and fitting a roll into the free budget slots.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  LOOT_V2,
+  downgradeUnique,
+  fitSlots,
+  liveDef,
+  mintRng,
+  mintTableTier,
+  rollAirdropUniques,
+  rollBossBag,
+  rollFieldFinds,
+  rollMint,
+  rollStashUniques,
+  slotsOf,
+  type LootUnique,
+} from "./alpha-loot.js";
+import { itemDef } from "./item-defs.js";
+import { WEAPONS } from "./items.js";
+import { BOSS_KINDS } from "./map/types.js";
+import { mulberry32 } from "./rng.js";
+import { LOOT_SOURCES, MINT_TABLES, RV, rvCents, slotPrice } from "./tile-loot.js";
+import { TILE_TIERS, type TileTier } from "./world-rules.js";
+
+const isWeapon = (u: LootUnique) => itemDef(u.def)?.cat === "weapon";
+const legal = (u: LootUnique) => {
+  const d = itemDef(u.def);
+  assert.ok(d?.unique, `${u.def} is a live unique`);
+  if (d!.weapon) assert.ok(u.rarity >= (WEAPONS[d!.weapon].minRarity ?? 0), `${u.def} r${u.rarity} below minRarity`);
+  else assert.equal(u.rarity, d!.rarity, `${u.def}: gear rarity = level − 1`);
+};
+
+test("rollMint: deterministic, live defs, weapon share and durability by MINT_TABLES; legendary only with the token", () => {
+  for (const t of TILE_TIERS) {
+    const tab = MINT_TABLES.TIERS[t];
+    let weapons = 0, legendary = 0, legendaryNoToken = 0;
+    const N = 6000;
+    for (let n = 0; n < N; n++) {
+      const a = rollMint(mintRng(42, n), t, true);
+      assert.deepEqual(rollMint(mintRng(42, n), t, true), a, "deterministic");
+      legal(a);
+      assert.ok(a.dur! >= tab.dur[0] && a.dur! <= tab.dur[1], `T${t} dur ${a.dur}`);
+      if (isWeapon(a)) weapons++;
+      if (a.rarity === 3 && isWeapon(a)) legendary++;
+      const b = rollMint(mintRng(42, n), t, false);
+      if (b.rarity === 3 && isWeapon(b)) legendaryNoToken++;
+      assert.notEqual(b.def, "backpack_4", "backpack_4 waits for shell build #1");
+    }
+    assert.ok(Math.abs(weapons / N - tab.weaponShare) < 0.03, `T${t} weapon share ${(weapons / N).toFixed(3)}`);
+    assert.equal(legendaryNoToken, 0, "no token, no legendary");
+    if (t < 4) assert.equal(legendary, 0, `T${t} never mints a legendary`);
+    else assert.ok(legendary > 0, "T4 with the token can");
+  }
+});
+
+test("budget mints average RV.AVG_MINT of their tier (live defs: backpack_4 counts as backpack_3 until build #1)", () => {
+  for (const t of TILE_TIERS) {
+    let rv = 0;
+    const N = 8000;
+    for (let n = 0; n < N; n++) {
+      const u = rollMint(mintRng(7, n), t, true);
+      rv += rvCents(u.def, u.rarity);
+    }
+    const mean = rv / N;
+    const tol = t === 4 ? 0.08 : 0.05;
+    assert.ok(Math.abs(mean / RV.AVG_MINT[t] - 1) < tol, `T${t} mean RV ${mean.toFixed(0)} vs ${RV.AVG_MINT[t]}`);
+  }
+  assert.equal(liveDef("backpack_4"), "backpack_3");
+  assert.equal(liveDef("rifle"), "rifle");
+  assert.equal(liveDef("nope"), null);
+});
+
+test("downgradeUnique steps rarity / level down to the bottom; fitSlots fits the free budget or gives null", () => {
+  assert.deepEqual(downgradeUnique({ def: "rifle", rarity: 3 }), { def: "rifle", rarity: 2 });
+  assert.equal(downgradeUnique({ def: "rifle", rarity: 0 }), null);
+  assert.equal(downgradeUnique({ def: "lmg", rarity: 1 }), null, "LMG exists only from rare");
+  assert.deepEqual(downgradeUnique({ def: "armor_3", rarity: 2, dur: 90 }), { def: "armor_2", rarity: 1, dur: 90 });
+  assert.equal(downgradeUnique({ def: "backpack_1", rarity: 0 }), null);
+  for (const t of TILE_TIERS) {
+    for (let n = 0; n < 500; n++) {
+      const u = rollMint(mintRng(3, n), 4, true);
+      for (const free of [0, 0.9, 1, 2, 3, 5, 9]) {
+        const f = fitSlots(u, free, t as TileTier);
+        if (free < 1) {
+          assert.equal(f, null);
+          continue;
+        }
+        if (!f) continue;
+        legal(f);
+        assert.ok(slotPrice(rvCents(f.def, f.rarity), t as TileTier) <= free, `${f.def} r${f.rarity} > ${free} slots at T${t}`);
+        assert.ok(rvCents(f.def, f.rarity) <= rvCents(u.def, u.rarity), "never a dearer item");
+      }
+    }
+  }
+  // One slot at T1 (121 ¢): an epic rifle (1 000 ¢) ends as a common pistol (50 ¢).
+  assert.deepEqual(fitSlots({ def: "rifle", rarity: 2, dur: 80 }, 1, 1), { def: "pistol", rarity: 0, dur: 80 });
+  assert.equal(slotsOf([{ def: "rifle", rarity: 2 }, { def: "armor_1", rarity: 0 }], 2), slotPrice(1_000, 2) + 1);
+});
+
+test("field finds (HW §10.8): none in the wilds, chances and rarity by tier, durability 35–65, deterministic", () => {
+  const f = LOOT_SOURCES.FIELD_FINDS;
+  assert.deepEqual(rollFieldFinds(1, 2, 0), []);
+  for (const t of [1, 2, 3, 4] as const) {
+    let w = 0, g = 0;
+    const N = 20_000;
+    for (let i = 0; i < N; i++) {
+      const out = rollFieldFinds(99, i, t);
+      assert.deepEqual(rollFieldFinds(99, i, t), out);
+      for (const u of out) {
+        legal(u);
+        assert.ok(u.dur! >= f.DUR[0] && u.dur! <= f.DUR[1]);
+        if (isWeapon(u)) {
+          w++;
+          if (t === 3) assert.ok(u.rarity >= 1, "T3 field weapons are rare");
+          if (t === 1) assert.ok(["pistol", "smg", "shotgun", "rifle"].includes(u.def), "T1: the light guns");
+        } else {
+          g++;
+          assert.ok(u.def === "armor_1" || u.def === "backpack_1");
+        }
+      }
+    }
+    assert.ok(Math.abs(w / N - f.WEAPON_CHANCE[t]) < 0.006, `T${t} weapons ${(w / N).toFixed(4)}`);
+    assert.ok(Math.abs(g / N - f.GEAR_L1_CHANCE[t]) < 0.006, `T${t} gear ${(g / N).toFixed(4)}`);
+  }
+  assert.equal(mintTableTier(0), 1);
+  assert.equal(mintTableTier(7), 4);
+});
+
+test("airdrops (HW §10.7): T1 none; T2 one with p 0.5; T3 one; T4 one or two; mixes and legendary rules", () => {
+  const rng = mulberry32(5);
+  assert.deepEqual(rollAirdropUniques(rng, 1, true), []);
+  const N = 4000;
+  for (const t of [2, 3, 4] as const) {
+    const a = LOOT_SOURCES.AIRDROPS[t]!;
+    let hits = 0, pairs = 0, legendary = 0;
+    for (let i = 0; i < N; i++) {
+      const out = rollAirdropUniques(rng, t, t === 4);
+      if (out.length > 0) hits++;
+      pairs += out.length / 2;
+      for (let k = 0; k < out.length; k += 2) {
+        legal(out[k]!);
+        legal(out[k + 1]!);
+        assert.ok(isWeapon(out[k]!) && /^armor_/.test(out[k + 1]!.def));
+        assert.ok(a.armor.some((x) => x.def === out[k + 1]!.def));
+        if (out[k]!.rarity === 3) legendary++;
+      }
+      assert.ok(out.filter((u) => u.rarity === 3 && isWeapon(u)).length <= 1, "one legendary per drop at most");
+    }
+    assert.ok(Math.abs(hits / N - a.chance) < 0.03, `T${t} drop chance ${(hits / N).toFixed(3)}`);
+    const meanCount = (a.count[0] + a.count[1]) / 2;
+    assert.ok(Math.abs(pairs / Math.max(1, hits) - meanCount) < 0.06, `T${t} count ${(pairs / hits).toFixed(2)}`);
+    if (t === 4) assert.ok(legendary > 0);
+    else assert.equal(legendary, 0);
+  }
+});
+
+test("stashes and boss bags: rare+ weapons; T3 stash never legendary; gear one level up; deterministic", () => {
+  for (const tier of [1, 2, 3, 4]) {
+    for (let s = 1; s < 400; s++) {
+      const out = rollStashUniques(mulberry32(s), tier, true);
+      assert.deepEqual(rollStashUniques(mulberry32(s), tier, true), out);
+      assert.equal(out.length, 2);
+      legal(out[0]!);
+      legal(out[1]!);
+      assert.ok(isWeapon(out[0]!) && out[0]!.rarity >= 1, "rare+");
+      if (tier <= 3) assert.ok(out[0]!.rarity <= 2, `T${tier} stash: no legendary`);
+      const lvl = Number(/_(\d)$/.exec(out[1]!.def)![1]);
+      assert.ok(lvl >= Math.min(3, tier <= 2 ? 2 : 3), `T${tier} stash gear level ${lvl}`);
+    }
+  }
+  for (const kind of BOSS_KINDS) {
+    const bag = LOOT_SOURCES.BOSS_BAGS[kind];
+    for (let s = 1; s < 300; s++) {
+      const out = rollBossBag(mulberry32(s), kind, false);
+      assert.equal(out.length, 2);
+      out.forEach(legal);
+      assert.ok(isWeapon(out[0]!) && out[0]!.rarity >= 1 && out[0]!.rarity <= 2, "no token: never legendary");
+      assert.ok(bag.gear.some((g) => liveDef(g.def) === out[1]!.def), `${kind} gear ${out[1]!.def}`);
+    }
+  }
+});
+
+test("LOOT_V2 caps the finds of one exit report", () => {
+  assert.ok(LOOT_V2.MAX_PER_EXIT >= 16);
+});

@@ -13,26 +13,22 @@ import {
   CONTAINER,
   CONTAINER_LOOT,
   FLOOR_LOOT,
-  POOL,
-  POOL_CONTAINER_KINDS,
   bossSlotCount,
-  containerGuarded,
+  containerEv,
   containerLootFor,
   effectiveHp,
   floorLootTable,
-  poolContainerEligible,
-  poolContainerWeight,
-  poolReleasePlanV4,
   raidBossSlots,
   rollBossJunk,
   rollBossSpawns,
   rollContainerFungibles,
+  rollContainerFungiblesV2,
   rollFloorLoot,
   rollGuardLoot,
   GUARD_DROP,
   uniqueTierScore,
 } from "./economy.js";
-import { LOOT_TRIM } from "./alpha-loot.js";
+import { CR_FLOW } from "./tile-loot.js";
 import { itemDef } from "./item-defs.js";
 import { generateMap } from "./map/generate.js";
 import { zoneAt } from "./map/query.js";
@@ -113,25 +109,38 @@ test("10k random rolls never break the tier cap or put a medkit below T3", () =>
   }
 });
 
-test("Steppe container EV per zone class matches the v4 model (±10 %), value concentrates in T3/T4", () => {
+test("loot v2 (HW §10.4): Steppe container EV per tier = CR_FLOW.CONTAINER_EV ±5 % (model exact, 400 seeds), value concentrates in T3/T4", () => {
+  // The exact expectation (containerEv) averaged over each tier's containers is the calibration target.
+  const model: Record<number, { n: number; junk: number; cons: number }> = {};
+  for (const c of m.containers) {
+    const e = containerEv(c);
+    const a = (model[c.tier] ??= { n: 0, junk: 0, cons: 0 });
+    a.n++;
+    a.junk += e.junkCr;
+    a.cons += e.consCr;
+  }
+  for (let t = 0; t <= 4; t++) {
+    const [wj, wc] = CR_FLOW.CONTAINER_EV[t]!;
+    const a = model[t]!;
+    assert.ok(near(a.junk / a.n, wj, 0.05), `model T${t} junk ${(a.junk / a.n).toFixed(1)} vs ${wj}`);
+    assert.ok(near(a.cons / a.n, wc, 0.05), `model T${t} consumables ${(a.cons / a.n).toFixed(2)} vs ${wc}`);
+  }
+  // 400 seeds of the real rolls (both rolls: the junk bonus still running): junk and the total value
+  // ±5 % per tier. Consumables alone are a few CR-eq per container (one medkit is 220), so their
+  // 400-seed mean stays within ±15 % of the model.
   const SEEDS = 400;
-  const tierOf = new Map(m.zones.map((z) => [z.id, z.tier]));
-  const acc: Record<string, { n: number; junk: number; cons: number; empty: number }> = {};
-  let junk = 0, cons = 0, junkHot = 0, hv = 0, hvWild = 0;
+  const acc: Record<number, { n: number; junk: number; cons: number }> = {};
+  let junk = 0, junkHot = 0, hv = 0, hvWild = 0;
   for (let s = 0; s < SEEDS; s++) {
     const seed = Math.imul(s + 1, 0x9e3779b1) >>> 0;
     m.containers.forEach((c, i) => {
-      const cls = c.zone ? `T${tierOf.get(c.zone)}` : "wild";
-      const a = (acc[cls] ??= { n: 0, junk: 0, cons: 0, empty: 0 });
-      const r = rollContainerFungibles(seed, i, c);
+      const a = (acc[c.tier] ??= { n: 0, junk: 0, cons: 0 });
       a.n++;
-      if (r.length === 0) a.empty++;
-      for (const f of r) {
+      for (const f of rollContainerFungibles(seed, i, c)) {
         const j = junkCr(f.def) * f.qty;
         a.junk += j;
         a.cons += consCr(f.def) * f.qty;
         junk += j;
-        cons += consCr(f.def) * f.qty;
         if (c.tier >= 3) junkHot += j;
         if (junkCr(f.def) >= 650) {
           hv += f.qty;
@@ -140,27 +149,37 @@ test("Steppe container EV per zone class matches the v4 model (±10 %), value co
       }
     });
   }
-  // v5 tuning: wild FILL 0.25 → 0.18 (junk 6.7 → 5.2, empty 79 % → 83 %); T3/T4 ammo cut (consumables 2.4k → 1.9k).
-  // v5 iteration 2: T3/T4 ammo × 0.15 / 0.1, med_case bandage 40 → 10 / medkit 8 → 2 / pills 50 → 100,
-  // weapon_box heavy ammo 15 → 8, crate bandage 25 → 12, stash bandage 15 → 8 (consumables 1.9k → 0.69k;
-  // the extra pills lift T4 junk 173 → 191 and the match 20.2k → 21.3k).
-  // LOOT_TRIM (2026-10): every container's fill chance × DROP_MULT 0.9, so every EV below × 0.9
-  // (the values are the pre-cut model) and the empty share 1 − 0.9 × (1 − empty).
-  const D = LOOT_TRIM.DROP_MULT;
-  const want: Record<string, number> = { wild: 5.3 * D, T1: 13.0 * D, T2: 20.7 * D, T3: 176 * D, T4: 191 * D };
-  for (const [cls, w] of Object.entries(want)) {
-    const a = acc[cls]!;
-    assert.ok(near(a.junk / a.n, w, 0.1), `${cls} junk/container ${(a.junk / a.n).toFixed(1)} vs ${w}`);
+  for (let t = 0; t <= 4; t++) {
+    const [wj, wc] = CR_FLOW.CONTAINER_EV[t]!;
+    const a = acc[t]!;
+    assert.ok(near(a.junk / a.n, wj, 0.05), `T${t} junk/container ${(a.junk / a.n).toFixed(1)} vs ${wj}`);
+    assert.ok(near((a.junk + a.cons) / a.n, wj + wc, 0.05), `T${t} value/container ${((a.junk + a.cons) / a.n).toFixed(1)} vs ${wj + wc}`);
+    assert.ok(near(a.cons / a.n, model[t]!.cons / model[t]!.n, 0.15), `T${t} consumables/container ${(a.cons / a.n).toFixed(2)}`);
   }
-  assert.ok(Math.abs(acc.wild!.empty / acc.wild!.n - (1 - D * 0.17)) < 0.03, `wild empty ${(acc.wild!.empty / acc.wild!.n).toFixed(3)}`);
-  // Map v2: totals per 24-block area (AREA_K); the T3/T4 share was "elevator + radar" (now + Relay Hill).
-  assert.ok(near(junk / SEEDS / AREA_K, 21_300 * D, 0.1), `junk per 24-block area ${(junk / SEEDS / AREA_K).toFixed(0)}`);
-  assert.ok(junkHot / junk >= 0.75, `T3 + T4 share ${(junkHot / junk).toFixed(2)}`);
-  // Weapons v2: grenades (180 CR-eq each, weapon_box T2+) and bolts replace light ammo / shell weights:
-  // consumables 690 → ≈ 985 per area while the total value per container tier moves +0.2 … +2.1 %.
-  assert.ok(near(cons / SEEDS / AREA_K, 985 * D, 0.15), `container consumables per 24-block area ${(cons / SEEDS / AREA_K).toFixed(0)}`);
+  assert.ok(junkHot / junk >= 0.6, `T3 + T4 share ${(junkHot / junk).toFixed(2)}`);
   assert.equal(hvWild, 0, "no 650+ CR junk in the wilds");
-  assert.ok(near(hv / SEEDS / AREA_K, 7.1 * D, 0.2), `high-value junk per 24-block area ${(hv / SEEDS / AREA_K).toFixed(1)}`);
+  assert.ok(hv > 0, "safes still hold a little high-value junk");
+});
+
+test("loot v2 junk bonus: a T1/T2 container's second roll runs only with the bonus; T0/T3/T4 never change", () => {
+  let twice = 0, bonusCr = 0;
+  for (let s = 0; s < 200; s++) {
+    m.containers.forEach((c, i) => {
+      const full = rollContainerFungiblesV2(s * 31 + 7, i, c);
+      const one = rollContainerFungiblesV2(s * 31 + 7, i, c, { bonus: false });
+      if (!CONTAINER.BONUS_TIERS.includes(c.tier)) {
+        assert.deepEqual(one, full, "no bonus roll outside T1/T2");
+        assert.equal(full.bonusCr, 0);
+        return;
+      }
+      assert.equal(one.bonusCr, 0);
+      const n = (xs: ReadonlyArray<{ qty: number }>) => xs.reduce((a, x) => a + x.qty, 0);
+      assert.ok(n(one.items) <= n(full.items), "the bonus roll only adds");
+      if (full.bonusCr > 0) twice++;
+      bonusCr += full.bonusCr;
+    });
+  }
+  assert.ok(twice > 0 && bonusCr > 0);
 });
 
 // ───────────────────────── floor loot
@@ -224,29 +243,7 @@ test("Steppe floor loot per match: ≈ 1.5k CR-eq total (v5 tuning), wilds ≈ 6
   assert.ok(near(medkits / SEEDS / AREA_K, 0.33, 0.3), `medkits per 24-block area ${(medkits / SEEDS / AREA_K).toFixed(2)}`);
 });
 
-// ───────────────────────── pool release
-
-test("poolReleasePlanV4: risk-tied release, boss top-up gated by risk and pool size", () => {
-  assert.deepEqual(poolReleasePlanV4(700, 0, 5), { total: 0, risk: 0, boss: 0 }, "free-kit lobby: nothing, not even on bosses");
-  assert.deepEqual(poolReleasePlanV4(700, 3, 5), { total: 5, risk: 3, boss: 2 });
-  assert.deepEqual(poolReleasePlanV4(700, 24, 5), { total: 8, risk: 8, boss: 0 });
-  assert.deepEqual(poolReleasePlanV4(120, 3, 5), { total: 3, risk: 3, boss: 0 }, "pool at the reserve: no top-up");
-  assert.deepEqual(poolReleasePlanV4(5, 24, 5), { total: 5, risk: 5, boss: 0 });
-  assert.deepEqual(poolReleasePlanV4(700, 3, 0), { total: 3, risk: 3, boss: 0 }, "no boss spawned");
-  assert.deepEqual(poolReleasePlanV4(700, 1, 99), { total: POOL.MAX_PER_MATCH, risk: 1, boss: POOL.MAX_PER_MATCH - 1 });
-  assert.deepEqual(poolReleasePlanV4(POOL.BOSS_MIN_POOL + 3, 3, 6), { total: 3, risk: 3, boss: 0 }, "P − risk must exceed BOSS_MIN_POOL");
-  assert.deepEqual(poolReleasePlanV4(POOL.BOSS_MIN_POOL + 3, 2, 6), { total: 6, risk: 2, boss: 4 });
-  assert.deepEqual(poolReleasePlanV4(0, 3, 5), { total: 0, risk: 0, boss: 0 });
-  for (let P = 0; P < 400; P += 37) {
-    for (let R = 0; R < 30; R += 3) {
-      for (let B = 0; B <= 6; B++) {
-        const p = poolReleasePlanV4(P, R, B);
-        assert.ok(p.total <= Math.min(P, POOL.MAX_PER_MATCH) && p.total === p.risk + p.boss && p.boss >= 0);
-        assert.ok(p.risk <= R, "container supply never exceeds the risk");
-      }
-    }
-  }
-});
+// ───────────────────────── tier score
 
 test("uniqueTierScore: top / rare / rest", () => {
   assert.equal(uniqueTierScore("rifle", 3), 2);
@@ -261,32 +258,6 @@ test("uniqueTierScore: top / rare / rest", () => {
   assert.equal(uniqueTierScore("backpack_1", 0), 0);
   assert.equal(uniqueTierScore("junk_gpu", 3), 0);
   assert.equal(uniqueTierScore("nope", 3), 0);
-});
-
-test("pool containers: T3/T4 crate/toolbox/weapon_box/safe only; guarded ≈ 73 % of placements on the Steppe (map v3; 66 % on map v2, 72 % on 24 blocks)", () => {
-  assert.ok(!POOL_CONTAINER_KINDS.includes("stash") && !POOL_CONTAINER_KINDS.includes("fridge"));
-  assert.equal(poolContainerEligible({ kind: "safe", tier: 2 }), false);
-  assert.equal(poolContainerEligible({ kind: "stash", tier: 4 }), false);
-  assert.equal(poolContainerEligible({ kind: "weapon_box", tier: 3 }), true);
-  assert.equal(poolContainerWeight({ tier: 3 }), 16);
-  assert.equal(poolContainerWeight({ tier: 4, guarded: true }), 100);
-  const elig = m.containers.filter(poolContainerEligible);
-  // Map v2 (MAP_GEN_VERSION 4): 93 eligible = 68.3 per 24-block area (70 on the 24-block layout).
-  // Map v3 (MAP_GEN_VERSION 5): 52 = 74.9 per 24-block area — the T3/T4 boxes per km² are the same,
-  // but fewer of them are pcs / med cases (17 % of T3 + T4, 25 % on map v2): the buildings cut from
-  // the Radar and the Elevator held more of those.
-  assert.equal(elig.length, 52);
-  assert.ok(near(elig.length / AREA_K, 70, 0.1), `eligible per 24-block area ${(elig.length / AREA_K).toFixed(1)}`);
-  const guarded = elig.filter((c) => containerGuarded(c, m.bosses));
-  assert.equal(guarded.length, 18);
-  assert.equal(guarded.filter((c) => c.zone === "elevator").length, 4);
-  assert.equal(guarded.filter((c) => c.zone === "radar").length, 14);
-  const w = (c: (typeof elig)[number]) => poolContainerWeight({ tier: c.tier, guarded: containerGuarded(c, m.bosses) });
-  const share = guarded.reduce((a, c) => a + w(c), 0) / elig.reduce((a, c) => a + w(c), 0);
-  assert.ok(share > 0.6 && share < 0.78, `guarded weight share ${share.toFixed(3)}`);
-  assert.equal(containerGuarded({ x: 0, y: 0 }, []), false);
-  assert.equal(containerGuarded({ x: 0, y: POOL.GUARDED_RADIUS_PX }, [{ x: 0, y: 0 }]), true);
-  assert.equal(containerGuarded({ x: 0, y: POOL.GUARDED_RADIUS_PX + 1 }, [{ x: 0, y: 0 }]), false);
 });
 
 // ───────────────────────── bosses

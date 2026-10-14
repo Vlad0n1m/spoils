@@ -1,27 +1,25 @@
 /**
- * Economy v2.1 constants and pure functions (economy memo, trimmed per critique).
+ * Economy constants and pure functions of the engine (economy memo, trimmed per critique).
  * Two currencies:
- * - CR: soft, in-game only, never converts to money. Junk autosell, trader consumables, fees.
- * - market money: the existing custodial `users.balance_cents` unit ("minor" units, bigint);
- *   listings, trades and fees use it. The display label (SOL / USDC / iDos) is Vlad's call.
+ * - CR: soft, in-game only, never converts to money. Junk autosell, trader consumables, repairs,
+ *   CR cosmetics (HW §10.11).
+ * - SPOILS: the player market, the store, the guild and the season pass (apps/web lib/p2p, lib/store,
+ *   lib/spoils-pay; docs/SPOILS_ECONOMY_V2.md).
  * DB durability is a percentage 0..100 plus max_durability; in a raid InvItem.dur is weapon % or
  * armor absorb points — convert at the API boundary with armorPoints / armorPct.
- * REPAIR and SCRAP are cut for v2 (cut list 2): exported but unused. BOUND_OFFERS is live since
- * the v5 review (bound gear for CR, apps/web market/trader.ts buyBound).
  * Junk values, DOG_TAG and dogTagCr live in item-defs.ts (one source for the server and the API).
- * LOOT ECONOMY v4 ("risk drives reward"): CONTAINER / CONTAINER_LOOT / containerLootFor zone the
- * fungibles by tier, FLOOR_LOOT / rollFloorLoot replace the server's flat floor table, the pool
- * releases round(1.0 × riskUnits) with a boss-only top-up (poolReleasePlanV4), and BOSSES carry
- * the top pool items and the high-value junk.
+ * LOOT v2 (docs/HEX_WORLD.md §10, WP-3): the lost pool, the bound gear for CR, the SOL starter kit and
+ * the CR market are gone. CONTAINER / CONTAINER_LOOT / containerLootFor zone the fungibles by tier
+ * (the rules book's CR_FLOW), FLOOR_LOOT / rollFloorLoot the floor; every tradable unique comes from
+ * a room's budget (tile-loot.ts, alpha-loot.ts rolls); BOSSES carry the high-value junk.
  */
 
-import { ALPHA_LOOT, LOOT_TRIM } from "./alpha-loot.js";
 import { DOG_TAG, dogTagCr, itemDef } from "./item-defs.js";
 import { ARMOR, WEAPONS, type AmmoType, type Rarity, type WeaponId } from "./items.js";
 import { BOSS_CHANCE } from "./map/steppe.js";
 import { BOSS_KINDS, type BossKind, type BossSpot, type ContainerKind, type LootTier } from "./map/types.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
-import { ITEM_SINKS } from "./tile-loot.js";
+import { CR_FLOW, ITEM_SINKS } from "./tile-loot.js";
 import type { ExitType } from "./types.js";
 
 export const CR = { CODE: "CR", START_BALANCE: 1000 } as const;
@@ -29,13 +27,19 @@ export const CR = { CODE: "CR", START_BALANCE: 1000 } as const;
 // ---------------------------------------------------------------- junk autosell
 
 /**
- * Junk autosell regulator. Re-tuned 04.10 for the paid starter kit (design §25): the band 400–900 CR on
- * the geared veterans' median, ±5 %/day, 0.4..1.0. The old band (2 000–8 000, ×0.6..1.3) never bit: the
- * median veteran sits at ≈ 1 000–1 900 CR while the CR surplus piles up in a rich tail, so the regulator
- * pushed autosell UP to 1.3 and CR inflow / outflow ran at 1.5. Never above ×1: the regulator only
- * drains. A stored multiplier outside the range is clamped on the next step.
+ * Junk autosell regulator. Loot v2 (HW §10.10, WP-3): the band and the floor are the rules book's
+ * CR_FLOW.AUTOSELL — 800–2 500 CR on the geared veterans' median, floor ×0.25 (the main CR valve once
+ * the bound gear for CR is gone) — with ±5 %/day and no move below MIN_SAMPLE veterans. Never above ×1:
+ * the regulator only drains. A stored multiplier outside the range is clamped on the next step.
  */
-export const AUTOSELL = { BAL_LO: 400, BAL_HI: 900, STEP: 0.05, MIN: 0.4, MAX: 1.0, MIN_SAMPLE: 50 } as const;
+export const AUTOSELL = {
+  BAL_LO: CR_FLOW.AUTOSELL.BAL_LO,
+  BAL_HI: CR_FLOW.AUTOSELL.BAL_HI,
+  STEP: 0.05,
+  MIN: CR_FLOW.AUTOSELL.MIN,
+  MAX: 1.0,
+  MIN_SAMPLE: 50,
+} as const;
 
 /** Daily regulator: veterans' median CR balance steers the autosell multiplier (±STEP a day, clamped to MIN..MAX). */
 export function nextAutosellMult(cur: number, veteranMedianCr: number, sample: number): number {
@@ -88,37 +92,32 @@ export function dogTagPairMult(priorSamePair: number): 0 | 1 {
 }
 
 /**
- * Container contents rolls, LOOT ECONOMY v4 ("risk drives reward"; scratchpad econ4/v4model.mts).
- * Indexed by LootTier 0..4 (zone class: 0 wilds, 1 dachas/fuel/hunter cabins, 2 ordinary POIs,
- * 3 Grain Elevator, 4 Radar Base). Value is zoned by tier: the wilds and T1 give almost nothing,
- * T2 pays a small wage, only T3/T4 hold high-value container loot.
+ * Container contents rolls, LOOT v2 (HW §10.4; WP-3), on top of the v4 zoning: indexed by LootTier 0..4
+ * (zone class: 0 wilds, 1 dachas / fuel / hunter cabins, 2 ordinary POIs, 3 Grain Elevator, 4 Radar
+ * Base). The ALPHA LOOT layer is gone: containers hold fungibles only (uniques come from the room's
+ * budget or are Worn field finds, alpha-loot.ts).
+ * - ROLLS = CR_FLOW.CONTAINER_ROLLS [1, 2, 2, 2, 2]. The second roll of a T1/T2 container (BONUS_TIERS)
+ *   is the junk bonus: it runs while the room's bonus junk is under CR_FLOW.JUNK_BONUS_CR (the caller
+ *   counts it, rollContainerFungiblesV2 bonusCr), then those containers roll once.
  * - FILL_CHANCE: the container rolls empty otherwise; then ROLLS rolls, each empty with EMPTY_CHANCE.
- *   Empty rate ≈ 1 − FILL × (1 − EMPTY^ROLLS): T0 ≈ 85 %, T1 62 %, T2 58 %, T3 17 %, T4 12 %.
- *   ALPHA LOOT (alpha-loot.ts, on by default) replaces FILL_CHANCE / EMPTY_CHANCE with its own and
- *   adds weapons / gear: then T0 ≈ 58 %, T1 37 %, T2 27 %, T3 7 %, T4 2 % stay empty (Steppe ≈ 29 %, v4 ≈ 54 %).
+ * - CONS_MULT: the consumable entries' weights × this by tier (junk weights unchanged), so the junk and
+ *   the consumables of a tier land on the book's EV each (CR_FLOW.CONTAINER_EV: junk CR / consumables
+ *   CR-eq at CONSUMABLES_CR prices, per container of the tier on the Steppe, both rolls; the economy
+ *   test checks ±5 % over 400 seeds). Calibrated on the Steppe container mix by tier.
  * - JUNK_VALUE_CAP: junk entries whose unit value is above the tier cap are dropped from the table
  *   (weights renormalise over what is left; the draw count stays the same).
- * - AMMO_QTY_MULT: ammo stacks are scaled, qty = max(1, round(qty × mult)) (30 → 10 rounds in T0).
+ * - AMMO_QTY_MULT: ammo stacks are scaled, qty = max(1, round(qty × mult)).
  * - MEDKIT_MIN_TIER: medkits come only from T3/T4 containers.
- * v5 tuning (NPC model iteration 2, loot-yield harness): T0 FILL 0.25 → 0.18 (rat ≤ 120 CR / ≤ 40 CR-eq
- * consumables), T3/T4 AMMO_QTY_MULT 0.67 / 0.5 → 0.25 / 0.2 (T3/T4 consumable surplus).
- * Model EV per container (junk CR / consumables CR-eq): T0 5.2 / 0.6, T1 12.8 / 1.0,
- * T2 19.2 / 2.1, T3 169 / 10, T4 173 / 23. Per match: ≈ 20k junk CR (was 77k), ≈ 79 % of it in
- * the elevator and the radar base; ≈ 1.9k CR-eq of consumables (v4 2.4k, pre-v4 13.1k).
- * v5 iteration 2 (lever K3 + the T3/T4 follow-up, with the CONTAINER_LOOT medical / heavy-ammo cuts
- * and the FLOOR_LOOT T3/T4 cut): T3/T4 AMMO_QTY_MULT 0.25 / 0.2 → 0.15 / 0.1. With one radar squad
- * fewer (C4) the T3/T4 looter loots the radar base freely, so K3 alone left it at found − used
- * +14; these cuts take it to ≈ −97 (target ≤ −100) without touching the rifle (light) ammo a boss
- * hunter lives on. Do not cut the T0–T2 values: that drops the T2 looter below 250 CR (K1 / K2).
- * Model EV after iteration 2 (junk CR / consumables CR-eq): T0 5.3 / 0.4, T1 13.0 / 0.8,
- * T2 20.7 / 1.1, T3 176 / 3.8, T4 191 / 6.1; per match ≈ 21.3k junk CR (80 % in the elevator and
- * the radar base), ≈ 0.69k CR-eq of consumables.
  */
 export const CONTAINER = {
-  ROLLS: [1, 1, 1, 2, 2] as readonly number[],
-  FILL_CHANCE: [0.18, 0.45, 0.5, 0.85, 0.9] as readonly number[],
+  ROLLS: CR_FLOW.CONTAINER_ROLLS as readonly number[],
+  /** Container tiers whose second roll is the junk bonus (CR_FLOW.JUNK_BONUS_CR). */
+  BONUS_TIERS: [1, 2] as readonly number[],
+  FILL_CHANCE: [0.39, 0.65, 0.641, 0.814, 0.879] as readonly number[],
   /** Chance an individual roll is empty. */
-  EMPTY_CHANCE: 0.15,
+  EMPTY_CHANCE: 0.08,
+  /** Consumable weight multiplier by tier (calibration to CR_FLOW.CONTAINER_EV). */
+  CONS_MULT: [0.902, 5.058, 1.192, 1.065, 0.56] as readonly number[],
   /** Max junk unit value (CR) a container of this tier can hold. */
   JUNK_VALUE_CAP: [55, 55, 110, Infinity, Infinity] as readonly number[],
   /** Ammo stack multiplier by tier. */
@@ -142,9 +141,8 @@ export interface ContainerLootEntry {
  * Fungibles by container kind (map memo §7: "a fridge gives food and a PC gives computer parts").
  * v4: high-value junk (gold chain, GPU, cold wallet) left the ordinary containers — it drops from
  * bosses (BOSSES[kind].junk), and a little gold chain / GPU stays in safes (T3/T4 only on the
- * Steppe). Per-tier filtering and ammo scaling: containerLootFor. Uniques never come from here (ALPHA
- * LOOT mints its own, alpha-loot.ts): in
- * live mode they come only from the lost pool (WORLD v6: placed by the server, D18), in demo mode from
+ * Steppe). Per-tier filtering and ammo scaling: containerLootFor. Uniques never come from here: loot v2
+ * places budget mints into containers and rolls Worn field finds (alpha-loot.ts); demo mode rolls
  * CHEST_TABLES (tier >= CONTAINER.DEMO_UNIQUE_MIN_TIER).
  */
 export const CONTAINER_LOOT: Readonly<Record<ContainerKind, readonly ContainerLootEntry[]>> = {
@@ -209,8 +207,8 @@ const lootForCache = new Map<string, readonly ContainerLootEntry[]>();
 /**
  * The effective fungible table of a container of `kind` in a `tier` zone: CONTAINER_LOOT[kind]
  * without junk above CONTAINER.JUNK_VALUE_CAP[tier] and without medkits below MEDKIT_MIN_TIER,
- * ammo quantities scaled by AMMO_QTY_MULT[tier]. Memoized; may be empty (then the container is
- * always empty). Weights are the table's own (pickWeighted renormalises).
+ * ammo quantities scaled by AMMO_QTY_MULT[tier], consumable weights × CONS_MULT[tier]. Memoized; may be
+ * empty (then the container is always empty). pickWeighted renormalises the weights.
  */
 export function containerLootFor(spot: { kind: ContainerKind; tier: number }): readonly ContainerLootEntry[] {
   const tier = Math.max(0, Math.min(4, Math.floor(spot.tier)));
@@ -225,7 +223,8 @@ export function containerLootFor(spot: { kind: ContainerKind; tier: number }): r
       if (e.def === "medkit" && tier < CONTAINER.MEDKIT_MIN_TIER) continue;
       if (d.cat === "throwable" && tier < CONTAINER.GRENADE_MIN_TIER) continue;
       const qty = d.cat === "ammo" ? Math.max(1, Math.round(e.qty * CONTAINER.AMMO_QTY_MULT[tier]!)) : e.qty;
-      out.push({ def: e.def, weight: e.weight, qty: Math.min(qty, d.stack) });
+      const weight = d.cat === "junk" ? e.weight : e.weight * CONTAINER.CONS_MULT[tier]!;
+      out.push({ def: e.def, weight, qty: Math.min(qty, d.stack) });
     }
     t = Object.freeze(out);
     lootForCache.set(key, t);
@@ -250,35 +249,73 @@ function addFungible(out: RolledFungible[], def: string, qty: number): void {
 }
 
 /**
- * Contents of static container `idx` for this match, fungibles only. Rolled lazily on first open
- * (critique) and deterministic in (matchSeed, idx) alone, so the order containers are opened in
- * never changes what is inside, and a ledger audit can re-roll any container. Draw order: fill roll,
- * then per roll an empty roll and a pickWeighted over containerLootFor(spot). Same-def rolls merge
- * up to the def's stack size. `opts.alpha` (ALPHA LOOT, alpha-loot.ts) uses ALPHA_LOOT.FILL_CHANCE /
- * EMPTY_CHANCE instead (same draws, same tables); without it the roll is exactly the v4 one.
+ * Contents of static container `idx` for this match, fungibles only (LOOT v2). Rolled lazily on first
+ * open and deterministic in (matchSeed, idx, bonus): the order containers are opened in changes only
+ * whether a T1/T2 container still gets its bonus roll. Draw order: fill roll, then per roll an empty
+ * roll and a pickWeighted over containerLootFor(spot). Same-def rolls merge up to the def's stack size.
+ * `opts.bonus` false: the room's junk bonus is spent (CR_FLOW.JUNK_BONUS_CR), a BONUS_TIERS container
+ * rolls once. `bonusCr` = the junk CR its bonus roll gave (the caller adds it to the room's count).
  */
+export function rollContainerFungiblesV2(
+  matchSeed: number,
+  idx: number,
+  spot: { kind: ContainerKind; tier: LootTier },
+  opts: { bonus?: boolean } = {},
+): { items: RolledFungible[]; bonusCr: number } {
+  // Mix seed and index (FNV-style) so neighbouring indexes get unrelated streams.
+  const rng = mulberry32((Math.imul((matchSeed ^ 0x9e3779b9) >>> 0, 0x01000193) ^ Math.imul(idx + 1, 0x85ebca6b)) >>> 0);
+  const tier = Math.max(0, Math.min(4, spot.tier));
+  if (rng() >= CONTAINER.FILL_CHANCE[tier]!) return { items: [], bonusCr: 0 };
+  const table = containerLootFor({ kind: spot.kind, tier });
+  if (table.length === 0) return { items: [], bonusCr: 0 };
+  const bonusTier = CONTAINER.BONUS_TIERS.includes(tier);
+  const rolls = bonusTier && opts.bonus === false ? 1 : CONTAINER.ROLLS[tier]!;
+  const out: RolledFungible[] = [];
+  let bonusCr = 0;
+  for (let i = 0; i < rolls; i++) {
+    if (rng() < CONTAINER.EMPTY_CHANCE) continue;
+    const e = pickWeighted(rng, table);
+    addFungible(out, e.def, e.qty);
+    if (bonusTier && i >= 1) {
+      const d = itemDef(e.def);
+      if (d?.cat === "junk") bonusCr += (d.value ?? 0) * e.qty;
+    }
+  }
+  return { items: out, bonusCr };
+}
+
+/**
+ * The exact expectation of one container's fungibles (both rolls): junk CR at item value and
+ * consumables in CR-eq at CONSUMABLES_CR prices. The model behind CONTAINER's calibration to the
+ * rules book's CR_FLOW.CONTAINER_EV (averaged over a tier's container kinds).
+ */
+export function containerEv(spot: { kind: ContainerKind; tier: number }): { junkCr: number; consCr: number } {
+  const tier = Math.max(0, Math.min(4, Math.floor(spot.tier)));
+  const table = containerLootFor({ kind: spot.kind, tier });
+  const w = table.reduce((s, e) => s + e.weight, 0);
+  if (w <= 0) return { junkCr: 0, consCr: 0 };
+  const k = (CONTAINER.FILL_CHANCE[tier]! * CONTAINER.ROLLS[tier]! * (1 - CONTAINER.EMPTY_CHANCE)) / w;
+  let junkCr = 0;
+  let consCr = 0;
+  for (const e of table) {
+    const d = itemDef(e.def);
+    if (d?.cat === "junk") junkCr += e.weight * (d.value ?? 0) * e.qty;
+    else {
+      const c = (CONSUMABLES_CR as Readonly<Record<string, { qty: number; cr: number }>>)[e.def];
+      if (c) consCr += (e.weight * c.cr * e.qty) / c.qty;
+    }
+  }
+  return { junkCr: junkCr * k, consCr: consCr * k };
+}
+
+/** rollContainerFungiblesV2's items (both rolls of a bonus tier unless `opts.bonus` is false). */
 export function rollContainerFungibles(
   matchSeed: number,
   idx: number,
   spot: { kind: ContainerKind; tier: LootTier },
-  opts: { alpha?: boolean } = {},
+  opts: { bonus?: boolean } = {},
 ): RolledFungible[] {
-  // Mix seed and index (FNV-style) so neighbouring indexes get unrelated streams.
-  const rng = mulberry32((Math.imul((matchSeed ^ 0x9e3779b9) >>> 0, 0x01000193) ^ Math.imul(idx + 1, 0x85ebca6b)) >>> 0);
-  const tier = Math.max(0, Math.min(4, spot.tier));
-  const fill = opts.alpha ? ALPHA_LOOT.FILL_CHANCE : CONTAINER.FILL_CHANCE;
-  const emptyChance = opts.alpha ? ALPHA_LOOT.EMPTY_CHANCE : CONTAINER.EMPTY_CHANCE;
-  // LOOT_TRIM (2026-10): every container × DROP_MULT (fill chance), v4 and alpha alike.
-  if (rng() >= fill[tier]! * LOOT_TRIM.DROP_MULT) return [];
-  const table = containerLootFor({ kind: spot.kind, tier });
-  if (table.length === 0) return [];
-  const out: RolledFungible[] = [];
-  for (let i = 0; i < CONTAINER.ROLLS[tier]!; i++) {
-    if (rng() < emptyChance) continue;
-    const e = pickWeighted(rng, table);
-    addFungible(out, e.def, e.qty);
-  }
-  return out;
+  return rollContainerFungiblesV2(matchSeed, idx, spot, opts).items;
 }
 
 // ---------------------------------------------------------------- floor loot (MapData.lootSpots)
@@ -407,7 +444,7 @@ export interface EconItem {
   dur: number;
   /** Starts at 100, only goes down (repairs). */
   maxDur: number;
-  /** Trader item bought for CR: never tradable, never enters the lost pool. */
+  /** Bound (Worn find, repaired, ration, first-raid crate, pre-v2 trader gear): never listable. */
   bound: boolean;
   /** Giveaway lock: raids the ITEM must still be extracted in (by anyone) before listing. */
   lockRaids: number;
@@ -431,271 +468,19 @@ export const CONSUMABLES_CR: Readonly<Record<ConsumableId, { qty: number; cr: nu
 };
 
 /**
- * Bound gear for CR (design §15 "[позже] привязанное снаряжение у торговцев", brought forward by the
- * v5 review as the CR sink the economy needs): BOUND_OFFERS sold by the junker's colleagues for CR.
- * A bound item is never listable, never enters the lost pool (destroyed instead) and adds 0 risk
- * units, so CR never leaks into SOL value. Trader level unlocks with the player level (boundTraderLevel).
- */
-export type TraderId = "junker" | "gunsmith" | "outfitter";
-export interface BoundOffer { trader: TraderId; def: string; rarity: Rarity; cr: number; traderLevel: 1 | 2 | 3 | 4 }
-export const BOUND_OFFERS: readonly BoundOffer[] = [
-  { trader: "outfitter", def: "backpack_1", rarity: 0, cr: 700, traderLevel: 1 },
-  { trader: "outfitter", def: "armor_1", rarity: 0, cr: 900, traderLevel: 1 },
-  { trader: "gunsmith", def: "shotgun", rarity: 0, cr: 1500, traderLevel: 1 },
-  { trader: "gunsmith", def: "rifle", rarity: 0, cr: 1800, traderLevel: 2 },
-  { trader: "outfitter", def: "backpack_2", rarity: 1, cr: 2200, traderLevel: 3 },
-  { trader: "outfitter", def: "armor_2", rarity: 1, cr: 2600, traderLevel: 3 },
-  { trader: "gunsmith", def: "sniper", rarity: 0, cr: 3200, traderLevel: 3 },
-  // Weapons v2 (docs/WEAPONS_V2.md §7.3): CR prices are a proposal for Vlad. LMG and crossbow exist
-  // only at rare and above (WeaponDef.minRarity); they fill the empty trader tier 4.
-  { trader: "gunsmith", def: "smg", rarity: 0, cr: 1600, traderLevel: 2 },
-  { trader: "gunsmith", def: "revolver", rarity: 0, cr: 2400, traderLevel: 3 },
-  { trader: "gunsmith", def: "crossbow", rarity: 1, cr: 3600, traderLevel: 4 },
-  { trader: "gunsmith", def: "lmg", rarity: 1, cr: 4500, traderLevel: 4 },
-];
-
-/**
- * Bound-trader level a player of `level` may buy from: 1–4 → 1, 5–9 → 2, 10–14 → 3, 15+ → 4 (the same
- * bands as the lobby level badge, spec §6.2; the rifle unlocks at level 5).
- */
-export function boundTraderLevel(level: number): 1 | 2 | 3 | 4 {
-  return Math.max(1, Math.min(4, 1 + Math.floor(Math.max(1, Math.floor(level)) / 5))) as 1 | 2 | 3 | 4;
-}
-
-/** The BOUND_OFFERS entry for `def`, or null. */
-export function boundOffer(def: string): BoundOffer | null {
-  return BOUND_OFFERS.find((o) => o.def === def) ?? null;
-}
-
-/**
- * The game's own CR price for `def` at `rarity`: what the bound traders ask for it (the cheapest offer
- * if a def were ever sold twice), or null when no trader sells that def at this rarity or better. A
- * player lot must never cost more CR than the game's own shelf for the same thing (the anti-arbitrage
- * cap of the player market, apps/web lib/market/market.ts), so gear that entered the game outside the
- * CR loop (the iDos edition's SPOILS crates) can't be resold above the trader. A rarer copy than the
- * trader's is not the same thing: an epic rifle is not capped at the common rifle's price and keeps
- * the ordinary market band.
- */
-export function traderPriceCap(def: string, rarity = 0): bigint | null {
-  let best: number | null = null;
-  for (const o of BOUND_OFFERS) if (o.def === def && rarity <= o.rarity && (best === null || o.cr < best)) best = o.cr;
-  return best === null ? null : BigInt(best);
-}
-
-/**
- * priceBand with the trader cap applied: max = min(band max, cap). If the band's floor sits above the
- * cap (a template whose index outgrew the trader), the floor drops to the cap, so exactly one price,
- * the trader's, stays allowed instead of none. No cap: the band unchanged.
- */
-export function capBandAtTrader(
-  band: { min: bigint; max: bigint | null },
-  cap: bigint | null,
-): { min: bigint; max: bigint | null } {
-  if (cap === null) return band;
-  const max = band.max === null || band.max > cap ? cap : band.max;
-  return { min: band.min > max ? max : band.min, max };
-}
-/**
  * Unused since v2 (cut list 2); the loot v2 repair (HW §10.12) lives in the rules book and these
  * names read it, so no second copy can drift (WP-3 wires the repair to ITEM_SINKS). Index: weapon by
  * rarity, armor/backpack by level.
  */
 export const REPAIR_CR_PER_POINT = ITEM_SINKS.REPAIR_CR_PER_POINT;
 export const REPAIR_MAX_DECAY = ITEM_SINKS.REPAIR_MAX_DECAY;
-/** CUT for v2 — exported but unused. */
-export const SCRAP_CR = { weapon: [300, 700, 1600, 3500], armor: [0, 200, 500, 1200], backpack: [0, 150, 450, 1100] } as const;
 
-// ---------------------------------------------------------------- lost pool
-
-export const POOL = {
-  /** A unique that breaks on death enters the pool with −8 dur. */
-  BREAK_DUR_LOSS: 8,
-  /**
-   * v4: items released per match = round(RISK_K × riskUnits), capped. K = 1.0 (was 1.5): container
-   * uniques never exceed the gear at stake, and a lobby of free kits gets none. If the pool swells,
-   * raise K to 1.25 or MAX to 10 (economy memo §13); never reintroduce a free floor.
-   */
-  RISK_K: 1.0,
-  MAX_PER_MATCH: 8,
-  /**
-   * v5 review: a loadout unique adds a risk unit only at this durability % or more (riskUnitOf), so
-   * a worn-out 1 % backpack does not open the boss top-up and container release for a lobby.
-   */
-  RISK_MIN_DUR_PCT: 50,
-  /** 1% of the value entering the pool accrues to the treasury. */
-  TAX_SHARE: 0.01,
-  /**
-   * Boss display top-up (poolReleasePlanV4): bosses that spawned get their poolSlots filled even
-   * beyond the risk count, but only when someone in the lobby risked gear (riskUnits >=
-   * BOSS_MIN_RISK) and the pool keeps more than BOSS_MIN_POOL items after the risk release.
-   * Unlooted boss items return to the pool with no wear (leftOnMap): on display, not minted.
-   */
-  BOSS_MIN_RISK: 1,
-  BOSS_MIN_POOL: 150,
-  /** Container uniques only in containers of at least this tier (T3 elevator, T4 radar). */
-  CONTAINER_MIN_TIER: 3,
-  /** A container within this distance of a BossSpot is "guarded"… */
-  GUARDED_RADIUS_PX: 1600,
-  /** …and gets this weight multiplier in planAllocation (≈ 68 % of container uniques on the Steppe). */
-  GUARDED_WEIGHT: 4,
-  // ---- WORLD v6: per-entry release (D17), server placement (D18), boss bag (D19).
-  /** Shard-cycle cap = min(CYCLE_MAX, CYCLE_BASE + ceil(CYCLE_PER_RISK_USER × riskUsers)). */
-  CYCLE_BASE: 4,
-  CYCLE_PER_RISK_USER: 0.5,
-  CYCLE_MAX: 24,
-  /** At most this many pool items released per user per UTC day (across maps and entries). */
-  USER_DAILY_MAX: 8,
-  /** Late taper: × clamp((entryCloseMs − atMs) / LATE_TAPER_MS, 0, 1). */
-  LATE_TAPER_MS: 15 * 60_000,
-  /** No release while the map has fewer valid pool targets than this… */
-  MIN_TARGETS: 8,
-  /** …and at most floor(targets / TARGETS_PER_ITEM) items per entry. */
-  TARGETS_PER_ITEM: 3,
-  /** Released items are placed this long after the entry (or at the entrant's death). */
-  APPLY_AFTER_MS: 8 * 60_000,
-  /** A pool target must be at least this far from every living human. */
-  PLACE_MIN_HUMAN_PX: 1500,
-  /** No valid target → retry this often. */
-  PLACE_RETRY_MS: 10_000,
-  /** A boss-bag slot may take a top item only while the pool holds more than this many top items. */
-  TOP_RESERVE: 20,
-  /**
-   * Per-entry release never takes the pool below this many items (04.10, design §25): with the paid kit
-   * most entries are basic gear, and pool items they capture arrive bound and never come back, so when
-   * raiders wait out the 8-minute XP gate the pool drained to its unreleasable top in ≈ 30 days.
-   */
-  MIN_RESERVE: 150,
-  /** The server stows the boss bag only when the boss has not been hit for this long. */
-  BOSS_ENGAGED_MS: 60_000,
-} as const;
-
-/** Durability the item enters the pool with, or null if it does not enter (bound or worn out). */
-export function poolEntry(i: Pick<EconItem, "dur" | "bound">, broke: boolean): number | null {
-  if (i.bound) return null;
-  const dur = broke ? i.dur - POOL.BREAK_DUR_LOSS : i.dur;
-  return dur > 0 ? dur : null;
-}
-
-/** riskUnits = non-FREE uniques across accepted loadouts; free-kit players add nothing. */
-export function poolReleaseCount(poolSize: number, riskUnits: number): number {
-  return Math.max(0, Math.min(poolSize, POOL.MAX_PER_MATCH, Math.round(POOL.RISK_K * riskUnits)));
-}
+// ---------------------------------------------------------------- tier score
 
 /**
- * Risk units one loadout unique adds to its entry (raids/enter risk_units, v5 review): 1 when losing
- * it would really feed the lost pool — not bound (a bound item is destroyed, never pooled) and at
- * least POOL.RISK_MIN_DUR_PCT durability — else 0. Giveaway items under their trade lock DO count:
- * they enter the pool on death like any other unique (the starter kit is paid, STARTER_KIT).
- */
-export function riskUnitOf(it: Pick<EconItem, "bound" | "dur">): 0 | 1 {
-  return !it.bound && it.dur >= POOL.RISK_MIN_DUR_PCT ? 1 : 0;
-}
-
-/**
- * Pool items released into one match, v4 ("risk drives reward"). P = pool size, R = riskUnits,
- * B = bossNeed (Σ poolSlots of the bosses that spawned, raidBossSlots):
- *   risk  = min(P, MAX_PER_MATCH, round(RISK_K × R))
- *   gate  = R >= BOSS_MIN_RISK && P − risk > BOSS_MIN_POOL
- *   boss  = gate ? max(0, min(B, MAX_PER_MATCH) − risk) : 0     (display top-up for bosses only)
- *   total = risk + boss
- * Allocation: boss slots first (best tier score), the rest of `risk` to T3/T4 containers. A free-kit
- * lobby (R = 0) gets nothing, not even on its bosses.
- */
-export function poolReleasePlanV4(
-  poolSize: number,
-  riskUnits: number,
-  bossNeed: number,
-): { total: number; risk: number; boss: number } {
-  const P = Math.max(0, Math.floor(poolSize));
-  const R = Math.max(0, riskUnits);
-  const risk = poolReleaseCount(P, R);
-  const gate = R >= POOL.BOSS_MIN_RISK && P - risk > POOL.BOSS_MIN_POOL;
-  const boss = gate ? Math.max(0, Math.min(Math.max(0, Math.floor(bossNeed)), POOL.MAX_PER_MATCH) - risk) : 0;
-  return { total: risk + boss, risk, boss };
-}
-
-/** WORLD v6: inputs of poolReleaseForEntry (web raids/enter, D17). */
-export interface EntryReleaseInput {
-  poolSize: number;
-  /** Risk units of this entry (riskUnitOf sum). */
-  entryRisk: number;
-  /** Max risk_units of this user's earlier entries this cycle. */
-  userCycleMaxRisk: number;
-  /** Released by this user's earlier entries this cycle. */
-  userCycleReleased: number;
-  /** Released by this user today (UTC). */
-  userDayReleased: number;
-  /** Released on this shard-cycle so far. */
-  shardReleased: number;
-  /** Distinct users with risk ≥ 1 on this shard, including this entry. */
-  riskUsers: number;
-  /** Map clock at admission (0 = the map's opening). */
-  atMs: number;
-  /** Map clock of the entry close: MAP_MS − ENTRY_CLOSE_MS (clock 0 = the map's opening). */
-  entryCloseMs: number;
-  /** Valid pool targets on the map now (server count). */
-  targets: number;
-  /** economy_params pool_risk_k (default POOL.RISK_K). */
-  k?: number;
-  /** economy_params pool_min_reserve (default POOL.MIN_RESERVE). */
-  minReserve?: number;
-}
-
-const nn = (v: number): number => (Number.isFinite(v) ? Math.max(0, v) : 0);
-
-/**
- * WORLD v6 lost-pool release for one entry (D17). All terms ≥ 0:
- *   budget = round(K × max(userCycleMaxRisk, entryRisk)) − userCycleReleased   (re-entries add nothing)
- *   cap    = min(CYCLE_MAX, CYCLE_BASE + ceil(CYCLE_PER_RISK_USER × riskUsers)) − shardReleased
- *   daily  = USER_DAILY_MAX − userDayReleased
- *   tgt    = targets < MIN_TARGETS ? 0 : floor(targets / TARGETS_PER_ITEM)
- *   taper  = clamp((entryCloseMs − atMs) / LATE_TAPER_MS, 0, 1)
- *   n      = floor(max(0, min(budget, cap, daily, poolSize, tgt)) × taper)
- * The tier match (each item's tier score ≤ the user's max tier risked this cycle) is the caller's pick.
- */
-export function poolReleaseForEntry(i: EntryReleaseInput): { n: number; budget: number; cap: number; taper: number } {
-  const k = i.k ?? POOL.RISK_K;
-  const maxRisk = Math.max(nn(i.userCycleMaxRisk), nn(i.entryRisk));
-  const budget = nn(Math.round(k * maxRisk) - nn(i.userCycleReleased));
-  const cycleCap = Math.min(POOL.CYCLE_MAX, POOL.CYCLE_BASE + Math.ceil(POOL.CYCLE_PER_RISK_USER * nn(i.riskUsers)));
-  const cap = nn(cycleCap - nn(i.shardReleased));
-  const daily = nn(POOL.USER_DAILY_MAX - nn(i.userDayReleased));
-  const targets = Math.floor(nn(i.targets));
-  const tgt = targets < POOL.MIN_TARGETS ? 0 : Math.floor(targets / POOL.TARGETS_PER_ITEM);
-  const taper = Math.max(0, Math.min(1, (i.entryCloseMs - i.atMs) / POOL.LATE_TAPER_MS)) || 0;
-  const n = Math.floor(nn(Math.min(budget, cap, daily, Math.floor(nn(i.poolSize)) - nn(i.minReserve ?? POOL.MIN_RESERVE), tgt)) * taper);
-  return { n, budget, cap, taper };
-}
-
-/**
- * WORLD v6 boss bag (D19), once per shard-cycle. n = slots.length when !filled, Σ max risk of the
- * shard's distinct users (shardRiskSum) ≥ slots.length and poolSize − slots.length > BOSS_MIN_POOL;
- * else 0. maxTier: 2 (top allowed) only when some entrant risked a top item and the pool holds more
- * than TOP_RESERVE top items, else 1 (≤ rare); 0 when nothing is filled. maxTop: how many of the n
- * may be top items, so the fill never takes the pool's top tier below TOP_RESERVE (the rest ≤ rare).
- */
-export function bossFillPlan(i: {
-  slots: readonly number[];
-  shardRiskSum: number;
-  anyTopRisk: boolean;
-  poolSize: number;
-  topInPool: number;
-  filled: boolean;
-}): { n: number; maxTier: 0 | 1 | 2; maxTop: number } {
-  const none = { n: 0, maxTier: 0, maxTop: 0 } as const;
-  const need = i.slots.length;
-  if (i.filled || need === 0) return none;
-  if (!(i.shardRiskSum >= need)) return none;
-  if (!(i.poolSize - need > POOL.BOSS_MIN_POOL)) return none;
-  const top = Number.isFinite(i.topInPool) ? Math.floor(i.topInPool) : 0;
-  if (!(i.anyTopRisk && top > POOL.TOP_RESERVE)) return { n: need, maxTier: 1, maxTop: 0 };
-  return { n: need, maxTier: 2, maxTop: Math.min(need, top - POOL.TOP_RESERVE) };
-}
-
-/**
- * Pool tier score of a unique: 2 = top (weapon of rarity >= 2, armor_3, backpack_3), 1 = rare
- * (weapon r1, armor_2, backpack_2), 0 = everything else (incl. non-uniques). Boss slots are filled
- * `order by tier score desc, random()`, falling back to the best available.
+ * Tier score of a unique: 2 = top (weapon of rarity >= 2, armor_3, backpack_3), 1 = rare (weapon r1,
+ * armor_2, backpack_2), 0 = everything else (incl. non-uniques). Pool-era name kept for the boss's
+ * wielding order and the harness; loot v2 prices items in RV (tile-loot.ts rvCents) instead.
  */
 export function uniqueTierScore(def: string, rarity: number): 0 | 1 | 2 {
   const d = itemDef(def);
@@ -703,44 +488,6 @@ export function uniqueTierScore(def: string, rarity: number): 0 | 1 | 2 {
   if (d.cat === "weapon") return rarity >= 2 ? 2 : rarity >= 1 ? 1 : 0;
   const lvl = d.cat === "armor" ? d.armorLevel : d.cat === "backpack" ? d.bpLevel : undefined;
   return lvl === 3 ? 2 : lvl === 2 ? 1 : 0;
-}
-
-/** Container kinds that may hold a pool unique (no fridge / PC / med case, no wild stash). */
-export const POOL_CONTAINER_KINDS: readonly ContainerKind[] = ["crate", "toolbox", "weapon_box", "safe"];
-
-/** True when the container lies within POOL.GUARDED_RADIUS_PX of any of `bosses` (BossSpot x/y). */
-export function containerGuarded(c: { x: number; y: number }, bosses: ReadonlyArray<{ x: number; y: number }>): boolean {
-  const r2 = POOL.GUARDED_RADIUS_PX * POOL.GUARDED_RADIUS_PX;
-  return bosses.some((b) => (b.x - c.x) * (b.x - c.x) + (b.y - c.y) * (b.y - c.y) <= r2);
-}
-
-/** May a pool unique be placed in this container (kind in POOL_CONTAINER_KINDS, tier >= CONTAINER_MIN_TIER)? */
-export function poolContainerEligible(c: { kind: ContainerKind; tier: number }): boolean {
-  return c.tier >= POOL.CONTAINER_MIN_TIER && POOL_CONTAINER_KINDS.includes(c.kind);
-}
-
-/** planAllocation weight of an eligible container: (tier + 1)² × (guarded ? GUARDED_WEIGHT : 1). */
-export function poolContainerWeight(c: { tier: number; guarded?: boolean }): number {
-  return (c.tier + 1) * (c.tier + 1) * (c.guarded ? POOL.GUARDED_WEIGHT : 1);
-}
-
-/**
- * Accrues TAX_SHARE of the entering value and takes whole items (most valuable first) into the
- * treasury while the accumulator covers them. Returns taken uids and the new accumulator.
- */
-export function takeTreasuryTax(
-  acc: number,
-  entering: ReadonlyArray<{ uid: string; value: number }>,
-): { taken: string[]; acc: number } {
-  let a = acc + entering.reduce((s, e) => s + e.value, 0) * POOL.TAX_SHARE;
-  const taken: string[] = [];
-  for (const e of [...entering].sort((x, y) => y.value - x.value)) {
-    if (e.value > 0 && a >= e.value) {
-      taken.push(e.uid);
-      a -= e.value;
-    }
-  }
-  return { taken, acc: a };
 }
 
 // ---------------------------------------------------------------- bosses (v4: top loot on bosses)
@@ -1116,55 +863,22 @@ export function effectiveHp(hp: number, armorLevel: 0 | 1 | 2 | 3): number {
   return hp <= hpWhileArmored ? hp / (1 - a.absorb) : hp + a.durability;
 }
 
-// ---------------------------------------------------------------- market (minor units, bigint)
+// ---------------------------------------------------------------- player market (SPOILS, lib/p2p)
 
+/**
+ * The player market's rules that outlive the CR market (GAME_DESIGN §17; the market itself trades in
+ * SPOILS, apps/web lib/p2p). The fee is the rules book's ITEM_SINKS.MARKET_FEE; listing needs
+ * durability ≥ ITEM_SINKS.LIST_MIN_DUR. Loot v2 (WP-3) removed the CR lots, their listing fees, price
+ * bands and buy limits.
+ */
 export const MARKET = {
-  /** 5% fee (decided by Vlad). */
-  FEE_BPS: 500,
-  /** CR listing fee by rarity. */
-  LISTING_FEE_CR: [50, 150, 400, 1000] as const,
-  /** Cut 1 candidate: delayed lot visibility. */
-  VISIBLE_DELAY_MS: [30_000, 90_000] as const,
+  /** ITEM_SINKS.MARKET_FEE in basis points (5 %). */
+  FEE_BPS: Math.round(ITEM_SINKS.MARKET_FEE * 10_000),
   LISTING_TTL_MS: 7 * 24 * 3600_000,
   MAX_ACTIVE_LISTINGS: 20,
-  MAX_BUYS_PER_HOUR: 10,
-  MAX_BUYS_PER_TEMPLATE_PER_DAY: 30,
   /** Alpha (06.10, Vlad): selling opens at level 1. Was 5. */
   SELL_UNLOCK_LEVEL: 1,
-  BAND_MIN: 0.5,
-  BAND_MAX: 4,
-  INDEX_WINDOW_DAYS: 7,
-  INDEX_MIN_TRADES: 10,
-  INDEX_MIN_DISTINCT_SELLERS: 5,
-  INDEX_MAX_PAIR_TRADES: 2,
-  INDEX_MIN_DUR: 50,
 } as const;
-
-/** Per-rarity hard price floor in minor units (decided by Vlad; null = none). */
-export const MARKET_HARD_FLOOR_MINOR: Readonly<Record<Rarity, bigint | null>> = { 0: null, 1: null, 2: null, 3: null };
-
-/** Fee rounded up so the house never loses a minor unit to rounding. */
-export function marketFeeMinor(price: bigint, feeBps: number = MARKET.FEE_BPS): bigint {
-  return (price * BigInt(feeBps) + 9_999n) / 10_000n;
-}
-
-/** Median after dropping the top and bottom 10% (price index). */
-export function trimmedMedian(prices: readonly bigint[]): bigint | null {
-  if (prices.length === 0) return null;
-  const s = [...prices].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const cut = Math.floor(s.length * 0.1);
-  const t = s.slice(cut, s.length - cut);
-  return t[Math.floor(t.length / 2)] ?? null;
-}
-
-/** Allowed listing price band around the index (anti wash-trading / RMT). */
-export function priceBand(index: bigint | null, hardFloor: bigint | null): { min: bigint; max: bigint | null } {
-  const floor = hardFloor ?? 1n;
-  if (index === null) return { min: floor, max: null };
-  const min = (index * BigInt(Math.round(MARKET.BAND_MIN * 100))) / 100n;
-  const max = (index * BigInt(Math.round(MARKET.BAND_MAX * 100))) / 100n;
-  return { min: min > floor ? min : floor, max };
-}
 
 export type ListingStatus = "pending" | "active" | "sold" | "cancelled" | "expired";
 export interface ListingDto {
@@ -1179,68 +893,6 @@ export interface ListingDto {
   expiresAt: number;
   isTreasury: boolean;
 }
-export interface PricePoint {
-  day: string;
-  median: string | null;
-  volume: number;
-  min: string | null;
-}
-
-// ---------------------------------------------------------------- giveaway / starter kit
-
-/**
- * Giveaway-era rules that outlive the giveaway (economy memo §15.6, design §19): the trade lock on
- * starter-kit items and the world seed. The free bound kit and the 1 000-kit cap are gone (Vlad,
- * 04.10): the starter kit is always paid (STARTER_KIT).
- */
-export const GIVEAWAY = {
-  /** Raids a starter-kit item must be extracted in (by anyone) before it can be listed (demo: 1). */
-  LOCK_RAIDS: 10,
-  LOCK_RAIDS_DEMO: 1,
-  LEGENDARY_RAFFLE: 20,
-  POOL_SEED_KITS: 250,
-} as const;
-
-/**
- * The starter kit (Vlad, 04.10: "always paid, 0.05 SOL, several pistols, armor, ammo, bandages and a
- * medkit"). Bought from the market balance to the house (treasury revenue; the game never pays SOL),
- * any number of times up to DAILY_MAX per account per UTC day. The uniques are TRADABLE with the
- * giveaway lock (GIVEAWAY.LOCK_RAIDS extracts before they can be listed), enter the lost pool on
- * death and count as risk units like any unique. No CR comes with it: CR is never sold for SOL. The
- * ammo and meds are CR-shop goods (≈ 640 CR at CONSUMABLES_CR) and cannot be sold back.
- * Value check (§19): 3 common pistols + armor Lv 1 (Lv 2 at 20 %) ≈ 10 primary-price units, the price
- * of the kit when 1 unit ≈ 0.005 SOL; reselling a kit after the lock and the 5 % fee loses money.
- */
-export const STARTER_KIT = {
-  /** Price in balance_cents (5 = 0.05 SOL, Vlad). Never a tuning lever. */
-  PRICE_MINOR: 5,
-  /** Kits one account may buy per UTC day (caps market flooding by a single wallet). */
-  DAILY_MAX: 3,
-  /** Weapons: every entry is one unique. */
-  weapons: [
-    { def: "pistol", rarity: 0 },
-    { def: "pistol", rarity: 0 },
-    { def: "pistol", rarity: 0 },
-  ],
-  armor: [{ def: "armor_1", weight: 80 }, { def: "armor_2", weight: 20 }],
-  stacks: [
-    { def: "ammo_light", qty: 120 },
-    { def: "bandage", qty: 4 },
-    { def: "medkit", qty: 1 },
-  ],
-} as const;
-
-/** Weapon / armor / backpack weights of the world-seed kits (economy/seed.ts, the pool mirror). */
-export const SEED_KIT = {
-  weapon: [
-    { def: "rifle", rarity: 0, weight: 40 },
-    { def: "shotgun", rarity: 0, weight: 35 },
-    { def: "rifle", rarity: 1, weight: 15 },
-    { def: "shotgun", rarity: 1, weight: 10 },
-  ],
-  armor: [{ def: "armor_1", weight: 80 }, { def: "armor_2", weight: 20 }],
-  backpack: [{ def: "backpack_1", weight: 100 }],
-} as const;
 
 // ---------------------------------------------------------------- progression
 
@@ -1487,10 +1139,14 @@ export interface CosmeticDef {
    * Granted, not reached: Alpha Pass tiers, the alpha top-10 trophy and the invite reward (pass.ts),
    * the iDos edition's donation titles (apps/web lib/idos/shop.ts, "donation") and the Seeker
    * Genesis Token frame (apps/web lib/seeker, "seeker": once per Seeker device) and the SPOILS store's
-   * cosmetics (store.ts STORE_PRODUCTS, apps/web lib/store, "store": bought for SPOILS, a look only).
+   * cosmetics (store.ts STORE_PRODUCTS, apps/web lib/store, "store": bought for SPOILS, a look only)
+   * and the CR cosmetics (loot v2, HW §10.11, apps/web lib/market/trader.ts buyCrCosmetic, "cr": bought
+   * for CR, only in categories the store does not sell).
    * Owned only through a pass_unlocks row (migration 011), which the alpha wipe never touches.
    */
-  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store";
+  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store" | "cr";
+  /** grant "cr": the price in CR (within CR_FLOW.COSMETIC_CR). */
+  cr?: number;
 }
 
 /** The Seeker perk's one-time cosmetic (grant "seeker"). */
@@ -1565,7 +1221,19 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "c-store-teal", kind: "color", name: "Teal", hex: "#2ee6c9", grant: "store" },
   { id: "c-store-orchid", kind: "color", name: "Orchid", hex: "#e879f9", grant: "store" },
   { id: "c-store-frost", kind: "color", name: "Frost", hex: "#a5f3fc", grant: "store" },
+  // CR cosmetics (loot v2, HW §10.11): the CR sink in place of the bound gear for CR. Titles only — the
+  // store sells name colours and frames, so CR never buys what SPOILS buys. Draft list until Vlad's
+  // (kill-feed sprays and banners need art and a client build: shell build #1). Prices: CR_FLOW.COSMETIC_CR.
+  { id: "t-cr-salvager", kind: "title", name: "Salvager", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
+  { id: "t-cr-tinkerer", kind: "title", name: "Tinkerer", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
+  { id: "t-cr-road-warden", kind: "title", name: "Road Warden", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
+  { id: "t-cr-dealmaker", kind: "title", name: "Dealmaker", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
 ];
+
+/** The CR cosmetics on sale (grant "cr"), in catalog order. */
+export function crCosmetics(): CosmeticDef[] {
+  return COSMETIC_LIST.filter((c) => c.grant === "cr" && typeof c.cr === "number");
+}
 
 /** Every cosmetic by id. */
 export const COSMETICS: Readonly<Record<string, CosmeticDef>> = Object.fromEntries(COSMETIC_LIST.map((c) => [c.id, c]));
