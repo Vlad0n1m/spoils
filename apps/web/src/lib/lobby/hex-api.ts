@@ -1,13 +1,17 @@
 /**
- * The world API adapter (HW §12.1, §12.5): the only place the client fetches the world map, the server
- * list and the "where are mine" data. Live routes are WP-7's (`/api/world/hex`, `/api/world/hex/me`,
- * `/api/world/servers`, `/api/world/servers/me`, `POST /api/world/server`, `/api/party/where`); until
- * they are merged, a 404 from a route switches this page to the mock (hex-mock.ts) and every answer says
- * `source: "mock"` so the map can show a "Preview data" mark. `?world=mock` / `?world=live` in the page URL
- * or NEXT_PUBLIC_WORLD_API force a mode. Swapping to the real API needs no change outside this file.
+ * The world API adapter (HW §12.1, §12.5, §15): the only place the client fetches the client flags, the world
+ * map, the server list and the "where are mine" data. Live routes are WP-7's (`/api/client-config`,
+ * `/api/world/hex`, `/api/world/hex/me`, `/api/world/servers`, `/api/world/servers/me`, `POST /api/world/server`,
+ * `/api/party/where`); until they are merged, a MISSING route (a 404 that is not the API's own JSON
+ * `{error}` — Next's not-found page) switches this page to the mock (hex-mock.ts) and every answer says
+ * `source: "mock"` so the map can show a "Preview data" mark. An API 404 (`{error:"no_server"}` of a stale or
+ * unknown server id) is an ordinary error (WorldApiError) and never turns the page to the mock.
+ * `?world=mock` / `?world=live` in the page URL or NEXT_PUBLIC_WORLD_API force a mode. Swapping to the real
+ * API needs no change outside this file.
+ * TODO(WP-7 merge, plan §5 p. 202): delete the mock branch (hex-mock.ts and liveOrMock's fallback).
  */
-import { mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
-import type { MaintenanceDto, PartyWhereDto, ServerPickErrorCode, WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } from "./hex-dto";
+import { mockClientConfig, mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
+import type { ClientConfigDto, MaintenanceDto, PartyWhereDto, ServerPickErrorCode, WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } from "./hex-dto";
 
 export type WorldApiMode = "live" | "mock";
 export type WorldApiSource = WorldApiMode;
@@ -47,22 +51,34 @@ export function worldApiMode(): WorldApiMode | null {
   return currentMode();
 }
 
-class HttpError extends Error {
+/** A failed world API call: the HTTP status and the API's own `{error}` code ("" when the body has none). */
+export class WorldApiError extends Error {
+  readonly code: string;
   constructor(readonly status: number, readonly body: unknown) {
     super(`http ${status}`);
+    const e = (body as { error?: unknown } | null)?.error;
+    this.code = typeof e === "string" ? e : "";
   }
+}
+
+/**
+ * The route is not in this build (before the WP-7 merge): a 404 without the API's JSON `{error}` — Next's
+ * not-found page. A 404 the route itself answered (`{error:"no_server"}`) is not.
+ */
+export function routeMissing(err: unknown): boolean {
+  return err instanceof WorldApiError && err.status === 404 && err.code === "";
 }
 
 async function getJson(url: string, init: RequestInit): Promise<{ body: unknown; age: string | null }> {
   const res = await fetch(url, init);
   const body: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw new HttpError(res.status, body);
+  if (!res.ok) throw new WorldApiError(res.status, body);
   return { body, age: res.headers.get("age") };
 }
 
 /**
- * Live first unless the mode is mock; a 404 (the route is not in this build) turns the page to mock for
- * good. Other failures throw (the caller keeps its last answer).
+ * Live first unless the mode is mock; a missing route (routeMissing: not in this build) turns the page to mock
+ * for good. Other failures throw (the caller keeps its last answer), an API 404 included.
  */
 async function liveOrMock<T>(live: () => Promise<{ body: unknown; age: string | null }>, valid: (v: unknown) => v is T, mock: () => T): Promise<WorldApiResult<T>> {
   if (currentMode() !== "mock") {
@@ -72,7 +88,7 @@ async function liveOrMock<T>(live: () => Promise<{ body: unknown; age: string | 
       if (!mode) mode = "live";
       return { data: r.body, source: "live", age: r.age };
     } catch (err) {
-      if (!(err instanceof HttpError && err.status === 404) || currentMode() === "live") throw err;
+      if (!routeMissing(err) || currentMode() === "live") throw err;
       mode = "mock";
     }
   }
@@ -80,6 +96,18 @@ async function liveOrMock<T>(live: () => Promise<{ body: unknown; age: string | 
 }
 
 const obj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+function isClientConfig(v: unknown): v is ClientConfigDto {
+  return obj(v) && obj(v.features) && typeof v.features.hex === "boolean" && typeof v.protocolV === "number";
+}
+
+/**
+ * GET /api/client-config (WP-7, public, s-maxage 60): the client flags (HW §15). `features.hex` turns the lobby's
+ * hex world on (hexFeatureOn). The mock (the route is not in this build, or `?world=mock`) has it on.
+ */
+export function fetchClientConfig(): Promise<WorldApiResult<ClientConfigDto>> {
+  return liveOrMock(() => getJson("/api/client-config", { credentials: "omit" }), isClientConfig, mockClientConfig);
+}
 
 export function isWorldHexDto(v: unknown): v is WorldHexDto {
   return obj(v) && typeof v.serverId === "string" && typeof v.serverTime === "number" && Array.isArray(v.tiles);
@@ -164,13 +192,14 @@ export async function selectServer(serverId: string): Promise<SelectServerResult
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ serverId }),
     });
-    if (res.status === 404 && currentMode() !== "live") {
+    const body = (await res.json().catch(() => null)) as { error?: unknown; serverId?: unknown } | null;
+    if (routeMissing(new WorldApiError(res.status, body)) && currentMode() !== "live") {
       mode = "mock";
       mockSelected = serverId;
       return { ok: true };
     }
     if (res.ok) return { ok: true };
-    const b = (await res.json().catch(() => null)) as { error?: unknown; serverId?: unknown } | null;
+    const b = body;
     const e = b?.error;
     const code: ServerPickErrorCode | "unknown" = e === "in_raid" || e === "server_full" || e === "party_elsewhere" ? e : "unknown";
     return { ok: false, error: code, ...(typeof b?.serverId === "string" ? { serverId: b.serverId } : {}) };

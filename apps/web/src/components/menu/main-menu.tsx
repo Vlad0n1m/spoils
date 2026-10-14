@@ -74,7 +74,7 @@ import { LeaderboardsPanel } from "./panels/leaderboards-panel";
 import { FriendsPanel } from "./panels/friends-panel";
 import { GuildPanel } from "./panels/guild-panel";
 import { WorldPanel } from "./world-panel";
-import { WorldProvider } from "@/lib/lobby/world-context";
+import { WorldProvider, useWorld } from "@/lib/lobby/world-context";
 
 const VARIANT: Record<LobbyPanel, PanelVariant> = {
   inventory: "screen",
@@ -209,6 +209,8 @@ function MenuScreen({
   /** Guilds dot: join requests (officers), unread guild chat, a guild invite (docs/GUILDS.md). */
   const guildDot = guildDotOn(social);
   const quests = useQuests();
+  /** The hex world (client-config flag, HW §15): the World panel, its key M and the hex world card. */
+  const { hexOn, configKnown } = useWorld();
   const pass = usePass();
 
   // ---- panels (URL state through the native history API: Next keeps useSearchParams in sync)
@@ -242,6 +244,10 @@ function MenuScreen({
       window.history.replaceState(null, "", "/play");
     }
   }, []);
+  // A deep link to the World panel with the hex world off (client-config answered): nothing to show there.
+  useEffect(() => {
+    if (panel.panel === "world" && configKnown && !hexOn) closePanel();
+  }, [panel.panel, configKnown, hexOn, closePanel]);
   // Links inside a panel to another panel or tab (Shop · Traders, Equip in loadout, …): replace the
   // panel's history entry like setTab does. A Next <Link> would push a second entry that the menu does
   // not track, and × / Esc would then need two presses (the first one reopening the previous panel).
@@ -416,6 +422,8 @@ function MenuScreen({
       }
       const p = PANEL_HOTKEYS[e.code];
       if (!p) return;
+      // M (the world map) only with the hex world on (client-config, HW §15).
+      if (p === "world" && !hexOn) return;
       if (signIn || more || levelUp || questsTab) return;
       // A dialog inside a panel (sell dialog) owns the keyboard.
       if (document.querySelector('[role="dialog"] [role="dialog"][aria-modal="true"]')) return;
@@ -425,7 +433,7 @@ function MenuScreen({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [hidden, panel.panel, signIn, more, levelUp, questsTab, openPanel, closePanel, openQuests, closeQuests]);
+  }, [hidden, panel.panel, signIn, more, levelUp, questsTab, openPanel, closePanel, openQuests, closeQuests, hexOn]);
 
   // ---- battle: close panels first, so the menu comes back clean
   const startBattle = useCallback(
@@ -472,7 +480,7 @@ function MenuScreen({
       case "guild":
         return <GuildPanel tab={panel.tab ?? "guild"} onTab={setTab} />;
       case "world":
-        return <WorldPanel tab={panel.tab ?? "map"} onTab={setTab} />;
+        return hexOn ? <WorldPanel tab={panel.tab ?? "map"} onTab={setTab} /> : null;
       default:
         return null;
     }
@@ -601,7 +609,7 @@ function MenuScreen({
               <div className="mt-auto flex min-w-0 shrink-0 flex-col gap-2">
                 <PartyButton onInvite={() => openPanel("friends", "friends")} />
                 <div data-coach="play">
-                  <PlayButton onFixInventory={() => openPanel("inventory", "loadout")} />
+                  <PlayButton onFixInventory={() => openPanel("inventory", "loadout")} onPickServer={() => openPanel("world", "servers")} />
                 </div>
               </div>
             </div>

@@ -37,13 +37,16 @@ import {
   hexTileViews,
   hexViewBox,
   joinWorldBody,
+  livePick,
   playWorldLabel,
   publicServersMe,
   raidWorldMe,
   raiderWipeBanner,
   serverRows,
   shellOutdated,
+  stalePickNote,
   TIER_CSS,
+  tilePickBlock,
   tileSheet,
 } from "./world-map";
 
@@ -220,6 +223,40 @@ describe("Auto and the first raid (HW §8.3, §8.5)", () => {
   });
 });
 
+describe("a stale explicit pick (HW §8.3): entry closed, sealed, full → Auto, said in amber", () => {
+  const T1 = "1,0";
+  const at = (over: Partial<WorldHexTileDto>) => dto([tile(T1, { wipeAt: NOW + 30 * MIN, ...over }), tile("-1,1", { wipeAt: NOW + 40 * MIN, load: 2 })]);
+  it("tilePickBlock: open until wipeAt − LOBBY_ENTRY_CLOSE_MS; entry closed, sealed, full, not a T1", () => {
+    assert.equal(tilePickBlock(at({}), T1, NOW), null);
+    assert.equal(tilePickBlock(null, T1, NOW), null, "no map yet: the server decides");
+    const w = NOW + 30 * MIN;
+    assert.equal(tilePickBlock(at({}), T1, w - TILE.LOBBY_ENTRY_CLOSE_MS - 1), null);
+    // The clock passes the close between two map polls: the DTO still says open, the pick is closed already.
+    assert.equal(tilePickBlock(at({}), T1, w - TILE.LOBBY_ENTRY_CLOSE_MS), "closed");
+    assert.equal(tilePickBlock(at({ entry: "closed" }), T1, NOW), "closed");
+    assert.equal(tilePickBlock(at({ open: false }), T1, NOW), "sealed");
+    assert.equal(tilePickBlock(at({ full: true }), T1, NOW), "full");
+    const t2 = layout.tiles.find((t) => t.tier === 2)!.key;
+    assert.equal(tilePickBlock(at({}), t2, NOW), "not_t1");
+  });
+
+  it("dropTarget, livePick, the PLAY line and the join body all fall back to Auto; the note names the tile", () => {
+    const choice = { server: null, tile: T1 };
+    const full = at({ full: true });
+    assert.deepEqual(dropTarget({ hex: full, now: NOW, choice, mayChoose: true }), { key: "-1,1", kind: "auto", stale: { key: T1, why: "full" } });
+    assert.equal(livePick({ hex: full, now: NOW, choice, mayChoose: true }), null);
+    assert.equal(livePick({ hex: at({}), now: NOW, choice, mayChoose: true }), T1);
+    assert.equal(playWorldLabel({ choice, mayChoose: true, hex: full, now: NOW }), "PLAY · Auto");
+    assert.equal(playWorldLabel({ choice, mayChoose: true, hex: at({}), now: NOW }), "PLAY · Mill Creek (T1)");
+    assert.equal(joinWorldBody({ hexOn: true, choice, mayChoose: true, hex: full, now: NOW }).tile, "auto");
+    const closing = NOW + 30 * MIN - TILE.LOBBY_ENTRY_CLOSE_MS;
+    assert.equal(joinWorldBody({ hexOn: true, choice, mayChoose: true, hex: at({}), now: closing }).tile, "auto");
+    assert.equal(joinWorldBody({ hexOn: true, choice, mayChoose: true, hex: at({}), now: NOW }).tile, T1);
+    assert.equal(stalePickNote(T1, "full", layout), "Mill Creek is full — PLAY uses Auto");
+    assert.equal(stalePickNote(T1, "closed", layout), "Mill Creek is closed to new raiders — PLAY uses Auto");
+  });
+});
+
 describe("PLAY world line, join body, Update required, rejoin banner", () => {
   it("PLAY · Auto / PLAY · Mill Creek (T1) / Leader: … / nothing for a newcomer", () => {
     assert.equal(playWorldLabel({ choice: { server: null, tile: null }, mayChoose: true }), "PLAY · Auto");
@@ -233,13 +270,22 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
   });
 
   it("the join body carries the server, the tile or auto, and the protocol", () => {
-    assert.deepEqual(joinWorldBody({ server: "eu1", tile: "1,0" }, true), { server: "eu1", tile: "1,0", protocolV: CLIENT_PROTOCOL_V });
-    assert.deepEqual(joinWorldBody({ server: null, tile: "1,0" }, false), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+    const on = { hexOn: true };
+    assert.deepEqual(joinWorldBody({ ...on, choice: { server: "eu1", tile: "1,0" }, mayChoose: true }), { server: "eu1", tile: "1,0", protocolV: CLIENT_PROTOCOL_V });
+    assert.deepEqual(joinWorldBody({ ...on, choice: { server: null, tile: "1,0" }, mayChoose: false }), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+    // No pick of its own: the server the lobby shows (servers/me selected / recommended).
+    assert.deepEqual(joinWorldBody({ ...on, choice: { server: null, tile: null }, mayChoose: true, serverId: "eu2" }), { server: "eu2", tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+    assert.equal(joinWorldBody({ ...on, choice: { server: "eu1", tile: null }, mayChoose: true, serverId: "eu2" }).server, "eu1");
     // HW §12.2: the digest of the server's layout as this build knows it (WP-7 checks it, 426 otherwise).
     const digest = worldMetaFile("s1a")!.worldDigest;
     assert.match(digest, /^[0-9a-f]{8}$/);
-    assert.deepEqual(joinWorldBody({ server: "eu1", tile: null }, true, "s1a"), { server: "eu1", tile: "auto", protocolV: CLIENT_PROTOCOL_V, worldDigest: digest });
-    assert.deepEqual(joinWorldBody({ server: null, tile: null }, true, "zz9"), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+    assert.deepEqual(joinWorldBody({ ...on, choice: { server: "eu1", tile: null }, mayChoose: true, layoutId: "s1a" }), { server: "eu1", tile: "auto", protocolV: CLIENT_PROTOCOL_V, worldDigest: digest });
+    assert.deepEqual(joinWorldBody({ ...on, choice: { server: null, tile: null }, mayChoose: true, layoutId: "zz9" }), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+  });
+
+  it("client-config flag off (HW §15): the join sends only the shell's protocol, no server / tile / digest", () => {
+    const body = joinWorldBody({ hexOn: false, choice: { server: "eu1", tile: "1,0" }, mayChoose: true, layoutId: "s1a", serverId: "eu1" });
+    assert.deepEqual(body, { protocolV: CLIENT_PROTOCOL_V });
   });
 
   it("WP-7 join answer: hex (map, hash, host path) from the body, never from the ticket", () => {
@@ -247,7 +293,10 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
     assert.deepEqual(joinHexOf({ ticket: { mapId: "x" }, hex }), hex);
     assert.equal(joinHexOf({ ticket: { mapId: "hex/s1a/1/0", hostPath: "/h1" } }), null, "a Steppe answer (no hex) is null");
     assert.equal(joinHexOf({ hex: { ...hex, mapHash: 5 } }), null);
-    assert.equal(joinHexOf({ hex: { ...hex, hostPath: "//evil.example" } })!.hostPath, "", "a host path is a plain /hN segment");
+    // Kept as sent: hostUrl (lib/colyseus.ts) is the one check and refuses it, so the join fails instead of
+    // quietly reaching the bare game-server URL (hex-client.test.ts "host path of a hop").
+    assert.equal(joinHexOf({ hex: { ...hex, hostPath: "//evil.example" } })!.hostPath, "//evil.example");
+    assert.equal(joinHexOf({ hex: { ...hex, hostPath: 7 } })!.hostPath, "");
     assert.equal(joinHexOf(null), null);
   });
 

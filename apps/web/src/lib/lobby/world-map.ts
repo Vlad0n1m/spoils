@@ -387,10 +387,45 @@ export function autoPickTile(dto: WorldHexDto | null, now: number, me: WorldHexM
   return [...long].sort((a, b) => guild(b.k) - guild(a.k) || b.load - a.load || byTime(a, b))[0]!.k;
 }
 
+// ---------------------------------------------------------------- an explicit pick that went stale (HW §8.3)
+
+/** Why an explicit T1 pick takes no drop now. */
+export type TilePickBlock = "not_t1" | "sealed" | "closed" | "full";
+
+/**
+ * Why the explicit pick `key` takes no drop at `now` (server clock), null = it does — or the map is not known
+ * yet (the server decides). HW §8.3: an explicit pick is open until `wipeAt − TILE.LOBBY_ENTRY_CLOSE_MS` (checked
+ * here too, so the 15 s between map polls never sends a closed pick); a sealed, entry-closed or full tile is out.
+ */
+export function tilePickBlock(dto: WorldHexDto | null, key: string, now: number, layout: HexLayout = hexLayout(dto?.layoutId ?? TILE.LAYOUT_ID)): TilePickBlock | null {
+  if (!dto) return null;
+  const t = layout.byKey.get(key);
+  if (!t || t.tier !== 1) return "not_t1";
+  const d = dto.tiles.find((x) => x.k === key);
+  if (!d || !d.open) return "sealed";
+  if (d.entry === "closed" || now >= d.wipeAt - TILE.LOBBY_ENTRY_CLOSE_MS) return "closed";
+  if (d.full) return "full";
+  return null;
+}
+
+const PICK_BLOCK_TEXT: Readonly<Record<TilePickBlock, string>> = {
+  not_t1: "is not a T1 tile",
+  sealed: "is sealed",
+  closed: "is closed to new raiders",
+  full: "is full",
+};
+
+/** `Mill Creek is full — PLAY uses Auto` (the world card above PLAY, the World panel). */
+export function stalePickNote(key: string, why: TilePickBlock, layout: HexLayout = hexLayout()): string {
+  return `${layout.byKey.get(key)?.name ?? "Your tile"} ${PICK_BLOCK_TEXT[why]} — PLAY uses Auto`;
+}
+
 /** Where PLAY drops this player (HW §8.3, §12.2): a follower — the leader's pick; an allowed choice; else Auto. */
 export interface DropTarget {
   key: string | null;
   kind: "drop" | "auto" | "leader";
+  /** The player's explicit pick that takes no drop now (tilePickBlock): PLAY falls back to Auto and says so. */
+  stale?: { key: string; why: TilePickBlock };
 }
 
 export function dropTarget(o: {
@@ -405,8 +440,19 @@ export function dropTarget(o: {
   follower?: boolean;
 }): DropTarget {
   if (o.follower && o.leaderTile) return { key: o.leaderTile, kind: "leader" };
-  if (!o.follower && o.mayChoose && o.choice.tile) return { key: o.choice.tile, kind: "drop" };
-  return { key: autoPickTile(o.hex, o.now, o.me ?? null, o.firstRaid ?? false), kind: "auto" };
+  const auto = () => autoPickTile(o.hex, o.now, o.me ?? null, o.firstRaid ?? false);
+  if (!o.follower && o.mayChoose && o.choice.tile) {
+    const why = tilePickBlock(o.hex, o.choice.tile, o.now);
+    if (!why) return { key: o.choice.tile, kind: "drop" };
+    return { key: auto(), kind: "auto", stale: { key: o.choice.tile, why } };
+  }
+  return { key: auto(), kind: "auto" };
+}
+
+/** The explicit pick PLAY sends: the player's tile while it still takes drops (tilePickBlock), else null = Auto. */
+export function livePick(o: { hex: WorldHexDto | null; now: number; choice: DropChoice; mayChoose: boolean }): string | null {
+  if (!o.mayChoose || !o.choice.tile) return null;
+  return tilePickBlock(o.hex, o.choice.tile, o.now) ? null : o.choice.tile;
 }
 
 // ---------------------------------------------------------------- PLAY label (HW §12.2)
@@ -420,15 +466,30 @@ export interface DropChoice {
 
 /**
  * The drop request body part of POST /api/world/join (WP-7 HexJoinBody): `{server, tile: key | "auto",
- * protocolV, worldDigest}`. `worldDigest` is this build's digest of the layout the server runs
- * (worldMetaFile(layoutId), HW §12.2 «protocolV или хэш раскладки»): another one is 426 `update_required`
- * before anything is locked. Omitted while the map DTO (and so the layout) is not known yet.
+ * protocolV, worldDigest}`. `server` is the player's pick, else the server the lobby shows (`serverId`).
+ * `tile` is the explicit pick while it still takes drops (livePick; a stale one goes as "auto"). `worldDigest`
+ * is this build's digest of the layout the server runs (worldMetaFile(layoutId), HW §12.2 «protocolV или хэш
+ * раскладки»): another one is 426 `update_required` before anything is locked; omitted while the map DTO (and so
+ * the layout) is not known yet.
+ * The client-config flag off (`hexOn` false, HW §15): only `protocolV` — the Steppe route ignores it, and a
+ * world switched on before this page's next config poll still gets this shell's protocol (else 426).
  */
-export function joinWorldBody(choice: DropChoice, mayChoose: boolean, layoutId?: string | null): { server?: string; tile: string; protocolV: number; worldDigest?: string } {
-  const digest = layoutId ? worldMetaFile(layoutId)?.worldDigest : undefined;
+export function joinWorldBody(o: {
+  hexOn: boolean;
+  choice: DropChoice;
+  mayChoose: boolean;
+  layoutId?: string | null;
+  serverId?: string | null;
+  hex?: WorldHexDto | null;
+  now?: number;
+}): { server?: string; tile?: string; protocolV: number; worldDigest?: string } {
+  if (!o.hexOn) return { protocolV: CLIENT_PROTOCOL_V };
+  const digest = o.layoutId ? worldMetaFile(o.layoutId)?.worldDigest : undefined;
+  const server = o.choice.server ?? o.serverId ?? null;
+  const tile = livePick({ hex: o.hex ?? null, now: o.now ?? 0, choice: o.choice, mayChoose: o.mayChoose });
   return {
-    ...(choice.server ? { server: choice.server } : {}),
-    tile: mayChoose && choice.tile ? choice.tile : "auto",
+    ...(server ? { server } : {}),
+    tile: tile ?? "auto",
     protocolV: CLIENT_PROTOCOL_V,
     ...(digest ? { worldDigest: digest } : {}),
   };
@@ -438,7 +499,16 @@ export function joinWorldBody(choice: DropChoice, mayChoose: boolean, layoutId?:
  * The PLAY button's world line: `PLAY · Auto`, `PLAY · Mill Creek (T1)`, `Leader: Mill Creek` for a party
  * member, null when the player has no choice (a newcomer sees plain PLAY).
  */
-export function playWorldLabel(o: { choice: DropChoice; mayChoose: boolean; leaderTile?: string | null; follower?: boolean; layout?: HexLayout }): string | null {
+export function playWorldLabel(o: {
+  choice: DropChoice;
+  mayChoose: boolean;
+  leaderTile?: string | null;
+  follower?: boolean;
+  layout?: HexLayout;
+  /** With the map and the clock, a pick that takes no drop now (tilePickBlock) reads `PLAY · Auto`. */
+  hex?: WorldHexDto | null;
+  now?: number;
+}): string | null {
   const layout = o.layout ?? hexLayout();
   if (o.follower) {
     // The leader's pick (WP-7 PartyDto.tile): a tile, Auto (null), or not told yet (undefined).
@@ -451,7 +521,8 @@ export function playWorldLabel(o: { choice: DropChoice; mayChoose: boolean; lead
     return t ? `Leader: ${t.name}` : null;
   }
   if (!o.mayChoose) return null;
-  const t = o.choice.tile ? layout.byKey.get(o.choice.tile) : undefined;
+  const pick = o.hex ? livePick({ hex: o.hex, now: o.now ?? 0, choice: o.choice, mayChoose: true }) : o.choice.tile;
+  const t = pick ? layout.byKey.get(pick) : undefined;
   return t ? `PLAY · ${t.name} (${tierName(t.tier)})` : "PLAY · Auto";
 }
 

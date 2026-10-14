@@ -2,6 +2,7 @@
 
 import { Client } from "colyseus.js";
 import { resolveGameServerUrl } from "@/lib/game-server-url";
+import { HOST_PATH_RE } from "@/lib/lobby/hex-dto";
 
 /**
  * One Colyseus client per URL (HW §5.4, §7.6 step 7): the hex world puts every host of a world server
@@ -10,12 +11,17 @@ import { resolveGameServerUrl } from "@/lib/game-server-url";
  */
 const clients = new Map<string, Client>();
 
-/** `${base}${hostPath}` without a doubled slash; an empty / missing path is the base itself. */
+/**
+ * `${base}${hostPath}` without a doubled slash; an empty / missing path is the base itself. A path that is not
+ * one plain segment (HOST_PATH_RE, the same rule the join answer is read with) throws `bad_host_path`: the join
+ * or the hop fails (the exit screen / the reconnect path) instead of quietly reaching the bare game-server URL.
+ */
 export function hostUrl(base: string, hostPath?: string | null): string {
   const b = base.replace(/\/+$/, "");
   if (!hostPath) return b;
   const p = hostPath.startsWith("/") ? hostPath : `/${hostPath}`;
-  return /^\/[a-z0-9]{1,8}$/i.test(p) ? `${b}${p}` : b;
+  if (!HOST_PATH_RE.test(p)) throw Object.assign(new Error(`bad_host_path:${hostPath.slice(0, 32)}`), { code: "bad_host_path" });
+  return `${b}${p}`;
 }
 
 /**

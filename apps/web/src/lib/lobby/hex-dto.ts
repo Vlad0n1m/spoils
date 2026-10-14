@@ -104,11 +104,20 @@ export interface PartyWhereDto {
   members: Array<{ nick: string; k: string | null }>;
 }
 
-/** GET /api/client-config (public). */
+/** GET /api/client-config (public, s-maxage 60; WP-7 app/api/client-config). */
 export interface ClientConfigDto {
   features: { hex: boolean; chat: boolean; territory: boolean; events: string[] };
   rulesVersion: string;
   protocolV: number;
+}
+
+/**
+ * The hex world is this lobby's world (HW §15: the hex world, gates and the world map ship under client-config
+ * flags; WP-7 `features.hex` = economy_params `world_hex`). Off — or not answered yet — the lobby keeps the
+ * Steppe card and PLAY: no World panel, no server / tile choice, no hex join fields.
+ */
+export function hexFeatureOn(cfg: Pick<ClientConfigDto, "features"> | null | undefined): boolean {
+  return cfg?.features?.hex === true;
 }
 
 /** POST /api/world/server error codes (HW §5.3; serverPickErrorLabel builds the text). */
@@ -153,10 +162,19 @@ export interface JoinHexDto {
   mapId: string;
   mapHash: string;
   protocolV: number;
-  /** "/h1": the client connects to `${gameServerUrl}${hostPath}` ("" = the bare URL). */
+  /**
+   * "/h1": the client connects to `${gameServerUrl}${hostPath}` ("" = the bare URL). Kept as the server sent
+   * it: lib/colyseus.ts hostUrl checks it against HOST_PATH_RE and refuses a bad one (never the bare URL).
+   */
   hostPath: string;
   tileCycle: number;
 }
+
+/**
+ * A host path of a world server's host (HW §5.4): one plain segment, `/h1` … `/h4`, `/h2b` for a green host
+ * (WP-7 report-schemas `^(\/h\d{1,2}b?)?$` is a subset). The one check: lib/colyseus.ts hostUrl.
+ */
+export const HOST_PATH_RE = /^\/[a-z0-9]{1,8}$/;
 
 /** `body.hex` of a join / rejoin answer, validated; null on a Steppe answer or anything malformed. */
 export function joinHexOf(body: unknown): JoinHexDto | null {
@@ -164,7 +182,8 @@ export function joinHexOf(body: unknown): JoinHexDto | null {
   if (!h || typeof h !== "object") return null;
   const s = (v: unknown) => typeof v === "string";
   if (!s(h.worldId) || !s(h.tileKey) || !s(h.mapId) || !s(h.mapHash) || typeof h.protocolV !== "number") return null;
-  const hostPath = typeof h.hostPath === "string" && /^(\/[a-z0-9-]{1,16})?$/.test(h.hostPath) ? h.hostPath : "";
+  // Not filtered here: a path hostUrl refuses fails the join instead of reaching the wrong host.
+  const hostPath = typeof h.hostPath === "string" ? h.hostPath.slice(0, 64) : "";
   return {
     worldId: h.worldId as string,
     tileKey: h.tileKey as string,

@@ -225,6 +225,36 @@ describe("classifyJoinFailure", () => {
     const full = classifyJoinFailure(503, { error: "world_full" as never, message: "", serverTime: T });
     assert.equal(full.kind === "retry" && full.afterMs, 3000);
   });
+  it("hex join refusals of the choice (WP-7): a tile one goes back to Auto, a server one opens the server list", () => {
+    for (const code of ["tile_closed", "tile_full", "side_full", "bad_tile"]) {
+      const f = classifyJoinFailure(409, { error: code as never, message: "That tile is full. Try another one.", serverTime: T });
+      assert.equal(f.kind, "pick", code);
+      if (f.kind !== "pick") continue;
+      assert.equal(f.reset, "tile", code);
+      assert.equal(f.error.fix, "retry", code);
+      assert.match(f.error.message, /switched to Auto\.$/, code);
+    }
+    for (const code of ["server_full", "server_closed", "no_server"]) {
+      const f = classifyJoinFailure(code === "no_server" ? 404 : 409, { error: code as never, message: "", serverTime: T });
+      assert.equal(f.kind === "pick" && f.reset, "server", code);
+      assert.equal(f.kind === "pick" && f.error.fix, "server", code);
+      assert.ok(f.kind === "pick" && f.error.message.length > 0, code);
+    }
+    // The API's own sentence wins (server_full names the other server).
+    const full = classifyJoinFailure(409, { error: "server_full" as never, message: "EU-1 is full. Try EU-2.", serverTime: T });
+    assert.equal(full.kind === "pick" && full.error.message, "EU-1 is full. Try EU-2.");
+  });
+  it("in_transit (HW §7.6 step 10: mid-hop) retries after retryInMs, 1 s by default, at most 5 s", () => {
+    assert.deepEqual(classifyJoinFailure(409, { error: "in_transit" as never, message: "", serverTime: T, retryInMs: 1000 }), {
+      kind: "retry",
+      afterMs: 1000,
+      message: "Your raider is crossing to another tile. Try again in a moment.",
+    });
+    const none = classifyJoinFailure(409, { error: "in_transit" as never, message: "", serverTime: T });
+    assert.equal(none.kind === "retry" && none.afterMs, 1000);
+    const long = classifyJoinFailure(409, { error: "in_transit" as never, message: "", serverTime: T, retryInMs: 60_000 });
+    assert.equal(long.kind === "retry" && long.afterMs, 5000);
+  });
   it("in_raid carries settlesAt", () => {
     assert.deepEqual(classifyJoinFailure(409, { error: "in_raid", message: "m", serverTime: T, settlesAt: T + 60_000 }), {
       kind: "in_raid",

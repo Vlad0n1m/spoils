@@ -19,6 +19,7 @@ import {
 import {
   CLIENT_PROTOCOL_V,
   worldServerName,
+  type ClientConfigDto,
   type HexEntryState,
   type HexLoad,
   type WorldHexDto,
@@ -71,6 +72,11 @@ function mockEvent(server: string, key: string, tier: number, startsAt: number, 
 }
 
 /** GET /api/world/servers (mock). */
+/** GET /api/client-config of the preview: the hex world on (the mock exists to show it). */
+export function mockClientConfig(): ClientConfigDto {
+  return { features: { hex: true, chat: false, territory: false, events: [] }, rulesVersion: "mock", protocolV: CLIENT_PROTOCOL_V };
+}
+
 export function mockServers(): WorldServerDto[] {
   return MOCK_SERVERS.map((s) => ({
     id: s.id,

@@ -14,6 +14,7 @@ import { worldView } from "@/lib/lobby/world-clock";
 import { useWorld } from "@/lib/lobby/world-context";
 import { joinWorldBody, playWorldLabel, shellOutdated } from "@/lib/lobby/world-map";
 import { joinHexOf, type JoinHexDto } from "@/lib/lobby/hex-dto";
+import { setPartyTile } from "@/lib/lobby/hex-api";
 import { playPageUrl } from "@/lib/play-url";
 import { useSession, type MeUser } from "@/lib/session-context";
 import { autoFollow } from "@/lib/social/menu";
@@ -174,21 +175,31 @@ export function PlayController({
     };
   }, [sessionKind, stash.data, stash.error]);
 
-  // Hex world (WP-9, HW §8.3, §12.2): who may pick the tile, the PLAY line, the join body, a stale shell.
-  const { mayChoose, follower, leaderTile } = useDropRights();
+  // Hex world (WP-9, HW §8.3, §12.2): who may pick the tile, the PLAY line, the join body, a stale shell. All of
+  // it only under the client-config flag (HW §15, world.hexOn): off, PLAY is the Steppe's.
+  const { mayChoose, follower, leaderTile, leader } = useDropRights();
+  const hexOn = world.hexOn;
   /** The join itself said 426 update_required (another PROTOCOL_V or world digest): PLAY reads UPDATE. */
   const [joinOutdated, setJoinOutdated] = useState(false);
   const hexInput = useMemo(
     () => ({
-      outdated: joinOutdated || shellOutdated(world.hex),
-      // A party member's drop follows the leader's pick (WP-7 PartyDto.tile): `Leader: Mill Creek`.
-      line: world.hex ? playWorldLabel({ choice: world.choice, mayChoose, follower, leaderTile }) : null,
+      outdated: joinOutdated || (hexOn && shellOutdated(world.hex)),
+      // A party member's drop follows the leader's pick (WP-7 PartyDto.tile): `Leader: Mill Creek`. A pick that
+      // takes no drop now (entry closed, sealed, full) reads `PLAY · Auto`, as the join sends it.
+      line: hexOn && world.hex ? playWorldLabel({ choice: world.choice, mayChoose, follower, leaderTile, hex: world.hex, now }) : null,
     }),
-    [world.hex, world.choice, mayChoose, follower, leaderTile, joinOutdated],
+    [hexOn, world.hex, world.choice, mayChoose, follower, leaderTile, joinOutdated, now],
   );
-  const layoutId = world.hex?.layoutId ?? null;
-  const joinBodyRef = useRef(joinWorldBody(world.choice, mayChoose, layoutId));
-  joinBodyRef.current = { ...joinWorldBody(world.choice, mayChoose, layoutId), ...(world.serverId && !world.choice.server ? { server: world.serverId } : {}) };
+  const bodyArgs = { hexOn, choice: world.choice, mayChoose, layoutId: world.hex?.layoutId ?? null, serverId: world.serverId, hex: world.hex, now };
+  const joinBodyRef = useRef(joinWorldBody(bodyArgs));
+  joinBodyRef.current = joinWorldBody(bodyArgs);
+  // A refusal of the drop choice drops that part of it (play-state JoinFailure "pick"): the next press differs.
+  const resetPickRef = useRef<(part: "tile" | "server") => void>(() => {});
+  resetPickRef.current = (part) => {
+    if (part === "server") return world.clearServer();
+    world.setTile(null);
+    if (leader) void setPartyTile(null);
+  };
 
   const state = derivePlayState({
     session: { loading: sessionLoading, kind: sessionKind },
@@ -253,7 +264,7 @@ export function PlayController({
         }
         const f = classifyJoinFailure(status, body as Partial<WorldJoinErrorBody> | null);
         // The player reads plain words; the status and the API's code go to the console.
-        if (f.kind === "error") console.warn(`[play] join refused: ${status} ${String((body as { error?: unknown } | null)?.error ?? "")}`);
+        if (f.kind === "error" || f.kind === "pick") console.warn(`[play] join refused: ${status} ${String((body as { error?: unknown } | null)?.error ?? "")}`);
         if (f.kind === "retry" && tries < MAX_JOIN_TRIES) {
           await sleep(f.afterMs);
           if (!alive.current) return;
@@ -263,6 +274,10 @@ export function PlayController({
         // HW §12.2, §15: a stale shell (another PROTOCOL_V or world digest) — PLAY turns into UPDATE (reload).
         else if (f.kind === "update_required") setJoinOutdated(true);
         else if (f.kind === "closed") void reloadStatus();
+        else if (f.kind === "pick") {
+          resetPickRef.current(f.reset);
+          setError(f.error);
+        }
         else if (f.kind === "in_raid") {
           meAtInRaid.current = meRef.current;
           setInRaidUntil(f.settlesAt ?? Date.now() + IN_RAID_FALLBACK_MS);

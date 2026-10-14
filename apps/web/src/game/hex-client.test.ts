@@ -490,7 +490,11 @@ describe("room switch (HW §12.3)", () => {
     assert.equal(hostUrl("wss://eu1.spoils.gg", "/h2"), "wss://eu1.spoils.gg/h2");
     assert.equal(hostUrl("wss://eu1.spoils.gg/", "h2b"), "wss://eu1.spoils.gg/h2b");
     assert.equal(hostUrl("ws://localhost:2567", null), "ws://localhost:2567");
-    assert.equal(hostUrl("ws://localhost:2567", "/../../x"), "ws://localhost:2567");
+    assert.equal(hostUrl("ws://localhost:2567", ""), "ws://localhost:2567");
+    // A path the join answer let through but that is not one plain segment fails loudly (never the bare URL).
+    for (const bad of ["/../../x", "//evil.example", "/h-1", "/h123456789", "/H1"]) {
+      assert.throws(() => hostUrl("ws://localhost:2567", bad), /bad_host_path/, bad);
+    }
   });
 });
 

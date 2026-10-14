@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CLOSE_CODES } from "@extract/shared";
 import { describeRoomExit } from "../room-exit";
-import { RECONNECT, autoRejoinStep, reconnectDelayMs, rejoinFailureIsFinal, shouldAutoReconnect } from "./reconnect";
+import { RECONNECT, autoRejoinStep, reconnectDelayMs, rejoinFailureIsFinal, rejoinStepAfter, shouldAutoReconnect } from "./reconnect";
 
 describe("mid-raid socket drop", () => {
   it("reconnects by itself only after an abnormal close with no outcome yet", () => {
@@ -42,5 +42,22 @@ describe("page-load auto-rejoin", () => {
     assert.equal(autoRejoinStep("loading", true), "wait");
     assert.equal(autoRejoinStep("joining", true), "wait");
     for (const k of ["ready", "closed", "armed", "gear_in_raid", "offline", "signed_out"]) assert.equal(autoRejoinStep(k, true), "skip", k);
+  });
+});
+
+describe("rejoin during a hop (HW §7.6 step 10)", () => {
+  it("409 in_transit waits retryInMs (1 s default, clamped) without spending a try, then the normal backoff", () => {
+    const transit = { final: false, error: "in_transit" };
+    assert.equal(rejoinFailureIsFinal(409, "in_transit"), false);
+    assert.deepEqual(rejoinStepAfter({ ...transit, retryInMs: 1000 }, 0), { kind: "wait_transit", waitMs: 1000 });
+    assert.deepEqual(rejoinStepAfter(transit, 3), { kind: "wait_transit", waitMs: RECONNECT.IN_TRANSIT_MS });
+    assert.deepEqual(rejoinStepAfter({ ...transit, retryInMs: 1 }, 0), { kind: "wait_transit", waitMs: RECONNECT.IN_TRANSIT_MIN_MS });
+    assert.deepEqual(rejoinStepAfter({ ...transit, retryInMs: 60_000 }, 0), { kind: "wait_transit", waitMs: RECONNECT.IN_TRANSIT_MAX_MS });
+    // A hop that never settles: past MAX_IN_TRANSIT_WAITS the ordinary tries (and their cap) take over.
+    assert.deepEqual(rejoinStepAfter(transit, RECONNECT.MAX_IN_TRANSIT_WAITS), { kind: "backoff" });
+  });
+  it("other failures: final gives up, the rest back off", () => {
+    assert.deepEqual(rejoinStepAfter({ final: true, error: "not_on_map" }, 0), { kind: "give_up" });
+    assert.deepEqual(rejoinStepAfter({ final: false, error: "" }, 0), { kind: "backoff" });
   });
 });

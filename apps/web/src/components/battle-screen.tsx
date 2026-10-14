@@ -40,7 +40,7 @@ import { InventoryOverlay } from "./inventory/inventory-overlay";
 import { MatchOutcomeOverlay } from "./match-outcome-overlay";
 import { ReplayOverlay, SpectateBar, nextMateKey } from "./spectate-replay";
 import { writeLastRaidSeen } from "@/lib/lobby/news-seen";
-import { RECONNECT, fetchRejoinTicket, reconnectDelayMs, shouldAutoReconnect } from "@/lib/lobby/reconnect";
+import { RECONNECT, fetchRejoinTicket, reconnectDelayMs, rejoinStepAfter, shouldAutoReconnect } from "@/lib/lobby/reconnect";
 import { TutorialOverlay } from "./tutorial-overlay";
 import { useTouchMode } from "./use-touch-mode";
 import { RotateOverlay, usePortrait } from "./rotate-overlay";
@@ -526,6 +526,8 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
   /** Automatic reconnect after a socket drop mid-raid: the try in progress (1..MAX_TRIES), 0 = none. */
   const [reconnecting, setReconnecting] = useState(0);
   const reconnectTries = useRef(0);
+  /** in_transit waits of this drop (rejoinStepAfter): not reconnect tries, capped on their own. */
+  const transitWaits = useRef(0);
   const reconnectTimer = useRef<number | undefined>(undefined);
   const outcomeRef = useRef<OutcomeMsg | null>(null);
   const retryRef = useRef(onRetry);
@@ -552,22 +554,31 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
       setKick(exit);
       setDisconnected(true);
     };
+    // One rejoin-only POST and, on a ticket, the new session. 409 in_transit (the raider is mid-hop, HW §7.6
+    // step 10) asks again after its retryInMs without spending a try (rejoinStepAfter).
+    const rejoin = async (exit: RoomExit) => {
+      sessionRef.current?.dispose();
+      sessionRef.current = null;
+      const r = await fetchRejoinTicket();
+      if (!alive.current) return;
+      if (!r.ok) {
+        const step = rejoinStepAfter(r, transitWaits.current);
+        if (step.kind === "wait_transit") {
+          transitWaits.current++;
+          reconnectTimer.current = window.setTimeout(() => void rejoin(exit), step.waitMs);
+          return;
+        }
+        return step.kind === "give_up" ? giveUp(exit) : scheduleReconnect(exit);
+      }
+      if (!mountRef.current) return;
+      sessionRef.current = startBattle(mountRef.current, r.ticket, r.roomId, callbacks(r.ticket, exit), r.hex);
+      setWorldId(r.hex?.worldId ?? null);
+    };
     const scheduleReconnect = (exit: RoomExit) => {
       const n = ++reconnectTries.current;
       if (n > RECONNECT.MAX_TRIES) return giveUp(exit);
       setReconnecting(n);
-      reconnectTimer.current = window.setTimeout(() => {
-        void (async () => {
-          sessionRef.current?.dispose();
-          sessionRef.current = null;
-          const r = await fetchRejoinTicket();
-          if (!alive.current) return;
-          if (!r.ok) return r.final ? giveUp(exit) : scheduleReconnect(exit);
-          if (!mountRef.current) return;
-          sessionRef.current = startBattle(mountRef.current, r.ticket, r.roomId, callbacks(r.ticket, exit), r.hex);
-          setWorldId(r.hex?.worldId ?? null);
-        })();
-      }, reconnectDelayMs(n));
+      reconnectTimer.current = window.setTimeout(() => void rejoin(exit), reconnectDelayMs(n));
     };
     const callbacks = (t: JoinTicket, lastDrop: RoomExit | null): BattleCallbacks => ({
       hud: hudStore,
@@ -587,6 +598,7 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
       onSettled: setSettlement,
       onJoined: () => {
         reconnectTries.current = 0;
+        transitWaits.current = 0;
         setReconnecting(0);
       },
       onDisconnect: (exit) => {

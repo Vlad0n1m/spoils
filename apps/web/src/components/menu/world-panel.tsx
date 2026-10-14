@@ -19,6 +19,7 @@ import {
   hexTileViews,
   TIER_CSS,
   raiderWipeBanner,
+  stalePickNote,
   tileSheet,
   type HexEventView,
   type HexTileView,
@@ -198,6 +199,11 @@ function MapTab() {
           <Legend />
         </span>
       </div>
+      {target.stale && (
+        <p role="status" className="font-body text-xs font-extrabold text-amber-300">
+          {stalePickNote(target.stale.key, target.stale.why)}
+        </p>
+      )}
       {banner && (
         <p role="status" className="rounded-xl border-2 border-black bg-red-900/80 px-3 py-1.5 font-body text-sm font-extrabold text-white [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-xs">
           {banner.text} <span className="text-amber-200">Rejoin from PLAY</span>

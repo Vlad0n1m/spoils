@@ -32,9 +32,10 @@ export type PlayState =
 
 /**
  * The bubble's next action: Fix loadout, Pick gear (the free-kit limit: bring your own), Try again, Sign in (the sign-in sheet: guest, sign in,
- * register) or Reload (the page is out of date or the browser blocked the request).
+ * register), Reload (the page is out of date or the browser blocked the request) or Pick server (the World
+ * panel's Servers tab: the hex join refused the server).
  */
-export type PlayFix = "inventory" | "gear" | "retry" | "signin" | "reload";
+export type PlayFix = "inventory" | "gear" | "retry" | "signin" | "reload" | "server";
 export interface PlayError {
   message: string;
   fix?: PlayFix;
@@ -198,9 +199,23 @@ export type JoinFailure =
   | { kind: "in_raid"; settlesAt: number | null }
   /** 426 update_required (HW §12.2, §15): this shell speaks another PROTOCOL_V / world digest — PLAY becomes UPDATE. */
   | { kind: "update_required" }
+  /**
+   * The hex join refused the drop choice (WP-7 hexJoin): the menu drops that part of the choice first, so the
+   * next press is not the same refusal — `tile` (tile_closed / tile_full / side_full / bad_tile): the explicit
+   * T1 pick goes back to Auto and Try again drops there; `server` (server_full / server_closed / no_server): the
+   * page's server pick is cleared and Pick server opens the server list.
+   */
+  | { kind: "pick"; reset: "tile" | "server"; error: PlayError }
   | { kind: "error"; error: PlayError };
 
 const NO_NETWORK = "Couldn't reach the server. Check your connection and try again.";
+/** WP-7 hexJoin refusals of an explicit tile, in player words (the pick then goes back to Auto). */
+const TILE_REFUSALS: Readonly<Record<string, string>> = {
+  tile_closed: "That tile is not taking new raiders right now",
+  tile_full: "That tile is full",
+  side_full: "Your side holds every seat it may on that tile",
+  bad_tile: "That tile can't be picked",
+};
 const RESTARTING = "The server is restarting. Try again in a few seconds.";
 const BLOCKED = "Your browser blocked the request. Reload the page and try again.";
 
@@ -219,6 +234,17 @@ export function classifyJoinFailure(status: number, body: Partial<WorldJoinError
   }
   if (code === "entry_closed") return { kind: "closed" };
   if (status === 426 || code === "update_required") return { kind: "update_required" };
+  // HW §7.6 step 10: the raider is mid-hop (the last hop is `reserved`): the answer comes within a second.
+  if (code === "in_transit") {
+    const after = typeof body?.retryInMs === "number" && body.retryInMs > 0 ? Math.min(body.retryInMs, 5_000) : 1_000;
+    return { kind: "retry", afterMs: after, message: message || "Your raider is crossing to another tile. Try again in a moment." };
+  }
+  const tileWhy = TILE_REFUSALS[code];
+  if (tileWhy) return { kind: "pick", reset: "tile", error: { message: `${tileWhy} — switched to Auto.`, fix: "retry" } };
+  if (code === "server_full" || code === "server_closed" || code === "no_server") {
+    const fallback = code === "server_full" ? "That server is full. Pick another one." : code === "server_closed" ? "That server is not taking new raiders. Pick another one." : "That server is not open. Pick another one.";
+    return { kind: "pick", reset: "server", error: { message: message || fallback, fix: "server" } };
+  }
   if (code === "world_starting" || code === "world_full") {
     const after = typeof body?.retryInMs === "number" && body.retryInMs > 0 ? Math.min(body.retryInMs, 15_000) : 3_000;
     const fallback = code === "world_full" ? "The map is full right now. Try again in a moment." : "The map is starting up. Try again in a few seconds.";

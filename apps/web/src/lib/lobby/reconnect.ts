@@ -17,6 +17,15 @@ export const RECONNECT = {
   MAX_TRIES: 3,
   /** Backoff of try n (1-based): BASE_MS × 2^(n−1) → 1 s, 2 s, 4 s. */
   BASE_MS: 1_000,
+  /**
+   * HW §7.6 step 10: a rejoin while the last hop is `reserved` answers 409 `in_transit` with retryInMs 1 000 —
+   * the hop commits or aborts within seconds. Asked again after retryInMs (clamped to IN_TRANSIT_MIN_MS …
+   * IN_TRANSIT_MAX_MS, IN_TRANSIT_MS without it), at most MAX_IN_TRANSIT_WAITS times; these waits are not tries.
+   */
+  IN_TRANSIT_MS: 1_000,
+  IN_TRANSIT_MIN_MS: 250,
+  IN_TRANSIT_MAX_MS: 5_000,
+  MAX_IN_TRANSIT_WAITS: 15,
 } as const;
 
 export function reconnectDelayMs(attempt: number): number {
@@ -43,6 +52,22 @@ export function rejoinFailureIsFinal(status: number, error: string): boolean {
   return ["not_on_map", "in_raid", "unauthenticated", "no_user", "entry_limit", "entry_closed", "guest_play_disabled", "update_required"].includes(error);
 }
 
+/** What a failed rejoin-only POST leads to: ask again soon (mid-hop), the next backoff try, or the exit screen. */
+export type RejoinStep = { kind: "wait_transit"; waitMs: number } | { kind: "backoff" } | { kind: "give_up" };
+
+/**
+ * After a failed rejoin (`transitWaits` = in_transit waits already spent this drop): 409 `in_transit` waits
+ * retryInMs and asks again without spending a reconnect try (HW §7.6 step 10); past MAX_IN_TRANSIT_WAITS it
+ * falls back to the normal backoff. A final failure (rejoinFailureIsFinal) gives up.
+ */
+export function rejoinStepAfter(fail: { final: boolean; error: string; retryInMs?: number }, transitWaits: number): RejoinStep {
+  if (fail.error === "in_transit" && transitWaits < RECONNECT.MAX_IN_TRANSIT_WAITS) {
+    const ms = typeof fail.retryInMs === "number" && Number.isFinite(fail.retryInMs) && fail.retryInMs > 0 ? fail.retryInMs : RECONNECT.IN_TRANSIT_MS;
+    return { kind: "wait_transit", waitMs: Math.min(RECONNECT.IN_TRANSIT_MAX_MS, Math.max(RECONNECT.IN_TRANSIT_MIN_MS, ms)) };
+  }
+  return fail.final ? { kind: "give_up" } : { kind: "backoff" };
+}
+
 export type AutoRejoinStep = "wait" | "join" | "skip";
 
 /**
@@ -59,7 +84,7 @@ export function autoRejoinStep(baseKind: string, visible: boolean): AutoRejoinSt
 
 export type RejoinTicketResult =
   | { ok: true; ticket: JoinTicket; roomId: string; matchId: string; hex: JoinHexDto | null }
-  | { ok: false; final: boolean; status: number; error: string };
+  | { ok: false; final: boolean; status: number; error: string; retryInMs?: number };
 
 /**
  * POST /api/world/join { rejoinOnly: true, protocolV }: a fresh ticket for the caller's active entry, never a new
@@ -87,5 +112,6 @@ export async function fetchRejoinTicket(): Promise<RejoinTicketResult> {
     return { ok: true, ticket: r.ticket, roomId: r.roomId, matchId: typeof r.matchId === "string" ? r.matchId : "", hex: joinHexOf(r) };
   }
   const error = typeof (body as { error?: unknown } | null)?.error === "string" ? (body as { error: string }).error : "";
-  return { ok: false, final: rejoinFailureIsFinal(status, error), status, error };
+  const retryInMs = (body as { retryInMs?: unknown } | null)?.retryInMs;
+  return { ok: false, final: rejoinFailureIsFinal(status, error), status, error, ...(typeof retryInMs === "number" ? { retryInMs } : {}) };
 }
