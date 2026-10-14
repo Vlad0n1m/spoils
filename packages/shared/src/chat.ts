@@ -66,8 +66,12 @@ export const CHAT = {
   FEED_QUEUE: { TTL_MS: 10 * MIN, GLOBAL_TTL_MS: 5 * MIN, FLUSH_EVERY_MS: 2_000 },
   FEED_PAGE: 20,
   HIDE_NAME_AS: "A raider",
-  /** Raid ticker: 1 line (3 on PC), 4 s each, ≤ 3 queued, lines older than 10 s are dropped. */
-  TICKER: { LINES: 1, LINES_PC: 3, HOLD_MS: 4_000, QUEUE: 3, DROP_OLDER_MS: 10_000 },
+  /**
+   * Raid ticker: 1 line (3 on PC), 4 s each, ≤ 3 queued, lines older than 10 s are dropped. WP-14 client: the host relays
+   * a feed line only while it is younger than DROP_OLDER_MS by W's clock (the assignment's serverTime) and at most QUEUE
+   * of them per poll; a waiting line on the client is dropped DROP_OLDER_MS after it arrived; MAX_CHARS cuts a line's text.
+   */
+  TICKER: { LINES: 1, LINES_PC: 3, HOLD_MS: 4_000, QUEUE: 3, DROP_OLDER_MS: 10_000, MAX_CHARS: 160 },
   /** NOTIFY payload limit. */
   NOTIFY_MAX_BYTES: 1_024,
   /** Ring per channel in each web process: 100 lines, ≤ 2 000 channels, LRU, evicted after 10 min idle. */
@@ -212,6 +216,45 @@ export function feedText(kind: FeedKind, fields: Readonly<Record<string, string 
 /** Fills a raid ticker line of the room ("{event} starts in {time}" → "Oil pump starts in 1:00"). */
 export function tileTickerText(kind: TileTickerKind, fields: Readonly<Record<string, string | number>> = {}): string {
   return fillTemplate(CHAT.TILE_TICKER[kind], fields);
+}
+
+/** A raid ticker line's kind: a world feed line (FeedKind) or a line of the room itself (TileTickerKind). */
+export type TickerKind = FeedKind | TileTickerKind;
+
+/**
+ * One raid ticker line in an `ev` batch (EventsMsg.ticker; HW §11.1 «Лента в рейде», WP-14 client): `k` — its kind, `t` —
+ * the text as W's feed (`feedText`, a hidden name already `A raider`) or the room (`tileTickerText`) wrote it. A world
+ * feed line comes from the host's relay (game-server world/feed-relay.ts: the assignment's new `sys:<world>` lines go to
+ * the people of every room of the host); a tile line — from the room (`tileTickerLine`). No free text: both are
+ * templates of this book.
+ */
+export interface TickerEvMsg {
+  k: TickerKind;
+  t: string;
+}
+
+/** A world feed kind (the `World feed in raid` switch hides these; the room's own lines stay). */
+export function isFeedKind(k: unknown): k is FeedKind {
+  return typeof k === "string" && Object.prototype.hasOwnProperty.call(CHAT.FEED, k);
+}
+
+/** A kind of the room's own ticker lines (CHAT.TILE_TICKER). */
+export function isTileTickerKind(k: unknown): k is TileTickerKind {
+  return typeof k === "string" && Object.prototype.hasOwnProperty.call(CHAT.TILE_TICKER, k);
+}
+
+/** The room's own ticker line ("Oil pump starts in 1:00", "Boss is awake"), cut to CHAT.TICKER.MAX_CHARS. */
+export function tileTickerLine(kind: TileTickerKind, fields: Readonly<Record<string, string | number>> = {}): TickerEvMsg {
+  return { k: kind, t: tileTickerText(kind, fields).slice(0, CHAT.TICKER.MAX_CHARS) };
+}
+
+/** A ticker line off the wire (an `ev` batch), checked: a known kind and a non-empty text, cut to MAX_CHARS; else null. */
+export function parseTickerLine(v: unknown): TickerEvMsg | null {
+  if (!v || typeof v !== "object") return null;
+  const { k, t } = v as { k?: unknown; t?: unknown };
+  if (!(isFeedKind(k) || isTileTickerKind(k)) || typeof t !== "string") return null;
+  const text = t.replace(/\s+/g, " ").trim().slice(0, CHAT.TICKER.MAX_CHARS);
+  return text ? { k, t: text } : null;
 }
 
 /**

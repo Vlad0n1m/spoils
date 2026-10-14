@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, parseChatChannel, slowModeLabel, tileTickerText } from "./chat.js";
+import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, isFeedKind, isTileTickerKind, parseChatChannel, parseTickerLine, slowModeLabel, tileTickerLine, tileTickerText } from "./chat.js";
 
 test("chat: channel keys round-trip", () => {
   assert.equal(chatChannelKey("global", "eu1"), "g:eu1");
@@ -55,4 +55,21 @@ test("chat: slow mode line from the gap — off, auto steps, manual up to MANUAL
   assert.equal(slowModeLabel(chatSlowMs(0, 30, 0)), "Slow mode: 10s");
   assert.equal(slowModeLabel(CHAT.SLOW.MANUAL_MAX_MS * 5), `Slow mode: ${CHAT.SLOW.MANUAL_MAX_MS / 1000}s`);
   assert.equal(slowModeLabel(1_500), "Slow mode: 2s");
+});
+
+test("chat: raid ticker lines — the room's own from the book, the wire checked (WP-14 client, HW §11.1)", () => {
+  assert.deepEqual(tileTickerLine("event_soon", { event: "Oil pump", time: "1:00" }), { k: "event_soon", t: "Oil pump starts in 1:00" });
+  assert.deepEqual(tileTickerLine("boss_awake"), { k: "boss_awake", t: "Boss is awake" });
+  assert.ok(isFeedKind("boss_killed") && !isFeedKind("airdrop") && !isFeedKind("toString"));
+  assert.ok(isTileTickerKind("airdrop") && !isTileTickerKind("base_level") && !isTileTickerKind("constructor"));
+  // Off the wire: a known kind and a non-empty text, white space folded, cut to MAX_CHARS.
+  assert.deepEqual(parseTickerLine({ k: "base_level", t: "  [ABC] base  reached level 3 " }), { k: "base_level", t: "[ABC] base reached level 3" });
+  assert.equal(parseTickerLine({ k: "chat", t: "hello" }), null, "no free text: an unknown kind is not a ticker line");
+  assert.equal(parseTickerLine({ k: "airdrop", t: "   " }), null);
+  assert.equal(parseTickerLine({ k: "airdrop" }), null);
+  assert.equal(parseTickerLine("Supply drop incoming"), null);
+  assert.equal(parseTickerLine(null), null);
+  assert.equal(parseTickerLine({ k: "server_opened", t: "x".repeat(CHAT.TICKER.MAX_CHARS * 2) })!.t.length, CHAT.TICKER.MAX_CHARS);
+  // The ticker shows fewer lines than it queues on a phone, and holds a line shorter than it lets one wait.
+  assert.ok(CHAT.TICKER.LINES <= CHAT.TICKER.LINES_PC && CHAT.TICKER.HOLD_MS < CHAT.TICKER.DROP_OLDER_MS);
 });

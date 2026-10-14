@@ -5,6 +5,7 @@
  * v1 SHOT / HIT / KILL / CHEST broadcasts are gone. State (through StateView) is the truth.
  */
 
+import type { TickerEvMsg } from "./chat.js";
 import type { SlotKey } from "./inventory.js";
 import type { KillWeapon, WeaponId } from "./items.js";
 import type { SoundMsg } from "./sound.js";
@@ -350,6 +351,11 @@ export interface EventsMsg {
   booms?: BoomMsg[];
   /** In-raid XP the recipient just earned (personal: only ever sent to the earner). */
   xp?: XpMsg[];
+  /**
+   * WP-14 (HW §11.1): raid ticker lines for every client of the room — world feed lines the host relays from its
+   * assignment (world/feed-relay.ts) and the room's own tile lines (`tileTickerLine`); chat.ts TickerEvMsg.
+   */
+  ticker?: TickerEvMsg[];
   /**
    * WORLD v6 combat signals (world-events.ts): fights within FIGHT.RADIUS of the recipient, stride 2
    * [sector, band], computed from the fight cell's centre (never a shooter's position or id).

@@ -8,7 +8,9 @@
  *   - the heartbeat: the seat holder on its side;
  *   - sleep: an empty room drops to SERVER.SLEEP_TICK_HZ and records no replay; an admission wakes it;
  *   - the paid T2 extract: the flare burns at the channel start and the host posts /api/world/evac with a
- *     use id (the same id on a retry).
+ *     use id (the same id on a retry);
+ *   - the feed relay (WP-14 client): an assignment's fresh feed lines reach a raider in a room of the host as
+ *     `ev.ticker`, a stale one does not, and the next poll sends the feed cursor back.
  * The world clock is shifted (WORLD_DEV_CLOCK_OFFSET_MS) to two minutes into a T1 tile's cycle.
  */
 
@@ -20,7 +22,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
 import { Encoder } from "@colyseus/schema";
-import { EVAC, EVAC_FLARE_DEF, NET, PROTOCOL_V, S2C, SERVER, TILE, hexLayout, tileCycleNow, tilesAtLevel, type JoinedMsg, type JoinTicket } from "@extract/shared";
+import { EVAC, EVAC_FLARE_DEF, NET, PROTOCOL_V, S2C, SERVER, TILE, hexLayout, tileCycleNow, tilesAtLevel, type AssignmentFeedLine, type EventsMsg, type JoinedMsg, type JoinTicket } from "@extract/shared";
 
 Encoder.BUFFER_SIZE = NET.ENCODER_BUFFER_BYTES;
 
@@ -64,8 +66,10 @@ const worldNowT = () => Date.now() + Number(process.env.WORLD_DEV_CLOCK_OFFSET_M
 
 // ---------------------------------------------------------------- stub web
 
-const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+const calls: Array<{ path: string; body: Record<string, unknown>; query: string }> = [];
 let evacFailFirst = 0;
+/** The next assignment answer carries these feed lines and this cursor (WP-14 client), once. */
+let feedNext: { lines: AssignmentFeedLine[]; cursor: number } | null = null;
 let web: HttpServer;
 let http: HttpServer;
 let gameServer: InstanceType<typeof Server>;
@@ -80,12 +84,18 @@ function startWeb(): Promise<number> {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      const path = (req.url ?? "").split("?")[0]!;
+      const [path = "", query = ""] = (req.url ?? "").split("?");
       const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
-      calls.push({ path, body });
+      calls.push({ path, body, query });
       let status = 200;
       let out: unknown = { ok: true };
-      if (path === "/api/world/assignment") out = standaloneAssignment({ worldId: WORLD, serverId: "eu1-h1", hostPath: "/h1" }, worldNowT(), 1);
+      if (path === "/api/world/assignment") {
+        // As W does: no new lines — the cursor the host sent comes back.
+        const after = Number(new URLSearchParams(query).get("feedAfter") ?? 0);
+        const feed = feedNext ?? { lines: [], cursor: Number.isFinite(after) && after > 0 ? after : 0 };
+        out = { ...standaloneAssignment({ worldId: WORLD, serverId: "eu1-h1", hostPath: "/h1" }, worldNowT(), 1), feed };
+        feedNext = null;
+      }
       else if (path === "/api/raids/open") out = { status: "opened", autosellMult: 1, mintMult: 1, ...(body.tile && L.byKey.get((body.tile as { tileKey: string }).tileKey)?.tier === 2 ? { evacLeft: EVAC.PAID_PER_CYCLE } : {}) };
       else if (path === "/api/raids/enter") out = { status: "accepted", snapshot: null, level: 3, guest: false, pool: [], bossFill: [], autosellMult: 1, side: `u:${String(body.userId)}` };
       else if (path === "/api/world/heartbeat") out = { accepted: 1 };
@@ -267,4 +277,28 @@ test("the paid T2 extract: the flare burns at the start, the host posts /api/wor
   assert.equal(m.state.evacLeft, EVAC.PAID_PER_CYCLE - 1);
   const left = [...rt.self.slots.values()].filter((it) => it.def === EVAC_FLARE_DEF).reduce((n, it) => n + it.qty, 0);
   assert.equal(left, 1, "one flare burnt");
+});
+
+test("the feed relay: an assignment's fresh feed lines reach a raider of the host as ev.ticker; the cursor goes back", async () => {
+  // The raider admitted last into the T1 room (the admission test) is alive and connected.
+  const sdkRoom = joined[joined.length - 1]!;
+  const tickers: EventsMsg["ticker"][] = [];
+  sdkRoom.onMessage(S2C.EV, (m) => {
+    const t = (m as EventsMsg).ticker;
+    if (t) tickers.push(t);
+  });
+  const now = worldNowT();
+  const line = (rev: number, kind: string, text: string, at: number): AssignmentFeedLine => ({ rev, id: rev, kind, text, at, guildId: null, tag: null });
+  feedNext = {
+    lines: [line(41, "base_level", "[OLD] base reached level 2", now - 60_000), line(42, "base_level", "[ABC] base reached level 3", now)],
+    cursor: 42,
+  };
+  await dir.poll();
+  await waitFor(() => tickers.length > 0);
+  assert.deepEqual(tickers[0], [{ k: "base_level", t: "[ABC] base reached level 3" }], "the stale line stays behind");
+  await sleepMs(300);
+  assert.equal(tickers.length, 1, "a line goes out once, on one batch");
+  await dir.poll();
+  const last = calls.filter((c) => c.path === "/api/world/assignment").at(-1)!;
+  assert.equal(new URLSearchParams(last.query).get("feedAfter"), "42");
 });
