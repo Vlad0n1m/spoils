@@ -104,22 +104,32 @@ export interface ScorePairs {
  * from the lock on, members who joined after it — and the rules book decides (isScoreHolder over all of the
  * user's spans). A member who left before migration 038 has no history row: their points stay (the history
  * cannot tell a leave from a kick). `guildId` narrows it to one guild.
+ * With `season.pointsId` (every board read) only pairs with season_points rows under it are candidates: a pair
+ * without rows takes nothing out of the score, and the history keeps every leave of every season — without
+ * the filter each board read (the public /season page, every top-10 check, the 5-minute cron) would walk all
+ * of it and every leaver's spans, growing season after season.
  */
 export async function nonHolderPairs(
   q: Q,
-  season: Pick<SeasonInfo, "id" | "endsAt" | "preseason">,
+  season: Pick<SeasonInfo, "id" | "endsAt" | "preseason"> & Partial<Pick<SeasonInfo, "pointsId">>,
   at: number,
   guildId: string | null = null,
 ): Promise<ScorePairs> {
   const lockAt = rosterLockAt(season);
   const one = (col: string) => (guildId ? sql`and ${sql.raw(col)} = ${guildId.toLowerCase()}::uuid` : sql``);
+  const scored = (alias: string) =>
+    season.pointsId
+      ? sql`and exists (select 1 from season_points p where p.season_id = ${season.pointsId}
+          and p.user_id = ${sql.raw(alias)}.user_id and p.guild_id = ${sql.raw(alias)}.guild_id)`
+      : sql``;
   const c = await q.execute<{ guild_id: string; user_id: string }>(sql`
     select distinct h.guild_id::text as guild_id, h.user_id::text as user_id from guild_member_history h
     where h.ended_at is not null and h."end" in ('left', 'kicked') ${one("h.guild_id")}
       and not exists (select 1 from guild_members m where m.user_id = h.user_id and m.guild_id = h.guild_id)
+      ${scored("h")}
     ${at >= lockAt
       ? sql`union select m.guild_id::text as guild_id, m.user_id::text as user_id from guild_members m
-          where m.joined_at > ${new Date(lockAt)} ${one("m.guild_id")}`
+          where m.joined_at > ${new Date(lockAt)} ${one("m.guild_id")} ${scored("m")}`
       : sql``}`);
   const out: ScorePairs = { guilds: [], users: [] };
   if (c.rows.length === 0) return out;
