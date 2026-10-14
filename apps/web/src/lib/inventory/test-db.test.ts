@@ -22,3 +22,21 @@ test("a DATABASE_URL of the dev database (or anything without 'test' in its name
   assert.equal(testDatabaseUrl({ DATABASE_URL: "postgresql://db.example:5432/spoils?sslmode=require" }), SHARED);
   assert.equal(testDatabaseUrl({ DATABASE_URL: "not a url" }), SHARED);
 });
+
+test("only a local database with 'test' as a word: never another host's, never `latest` or `contest` (resetDb truncates)", () => {
+  // Another host: an exported staging URL must not be truncated by a local test run.
+  assert.equal(testDatabaseUrl({ DATABASE_URL: "postgresql://u:p@staging.example:5432/spoils_test" }), SHARED);
+  assert.equal(testDatabaseUrl({ DATABASE_URL: "postgresql://10.0.0.5:5432/extract_test_wp_1" }), SHARED);
+  // A name that merely contains the letters.
+  assert.equal(testDatabaseUrl({ DATABASE_URL: "postgresql://localhost:5432/spoils_latest" }), SHARED);
+  assert.equal(testDatabaseUrl({ DATABASE_URL: "postgresql://localhost:5432/contest" }), SHARED);
+  // Local forms that do count.
+  for (const url of [
+    "postgresql://127.0.0.1:5432/extract_test",
+    "postgresql://[::1]:5432/test-db",
+    "postgresql://u:p@localhost/extract_test_wp_2_rules",
+    "postgresql:///extract_test_link?host=/tmp",
+  ]) {
+    assert.equal(testDatabaseUrl({ DATABASE_URL: url }), url, url);
+  }
+});

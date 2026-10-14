@@ -10,16 +10,19 @@ import type { Db } from "./db";
  * Test harness for the DB services. Uses an isolated database and refuses to run against one whose
  * name lacks "test" (the dev database `extract`): resetDb() truncates every economy table. Which one:
  *   1. TEST_DATABASE_URL, when set;
- *   2. else DATABASE_URL, when its database name contains "test" — the URL a package's own database
- *      was set up with (`DATABASE_URL=… db:push`), so the tests use that same database instead of
- *      truncating the shared `extract_test` under another agent (plan §0.4); a DATABASE_URL of the
- *      dev or any other database is ignored here;
+ *   2. else DATABASE_URL, when it names a local test database — a database on this machine (localhost,
+ *      127.0.0.1, ::1 or a socket) whose name has "test" as a word (`extract_test_wp_1_preseason`,
+ *      `test-db`; not `latest` or `contest`): the URL a package's own database was set up with
+ *      (`DATABASE_URL=… db:push`), so the tests use that same database instead of truncating the shared
+ *      `extract_test` under another agent (plan §0.4). A DATABASE_URL of the dev database, of another
+ *      host (a staging `spoils_test` must never be truncated by an exported env) or of any other name is
+ *      ignored here;
  *   3. else `extract_test`.
  * Schema setup: `DATABASE_URL=postgresql://localhost:5432/extract_test pnpm --filter web db:push:ci`.
  */
 export function testDatabaseUrl(env: Readonly<Record<string, string | undefined>> = process.env): string {
   if (env.TEST_DATABASE_URL) return env.TEST_DATABASE_URL;
-  if (env.DATABASE_URL && /test/i.test(dbName(env.DATABASE_URL))) return env.DATABASE_URL;
+  if (env.DATABASE_URL && isLocalTestDb(env.DATABASE_URL)) return env.DATABASE_URL;
   return "postgresql://localhost:5432/extract_test";
 }
 function dbName(url: string): string {
@@ -28,6 +31,16 @@ function dbName(url: string): string {
   } catch {
     return "";
   }
+}
+const LOCAL_HOSTS = new Set(["", "localhost", "127.0.0.1", "::1"]);
+function isLocalTestDb(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    return false;
+  }
+  return LOCAL_HOSTS.has(host) && /(^|[_-])test([_-]|$)/i.test(dbName(url));
 }
 export const TEST_DATABASE_URL = testDatabaseUrl();
 
