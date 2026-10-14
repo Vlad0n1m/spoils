@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { itemDef, type GuildSlot } from "@extract/shared";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { Paged } from "@/components/paged";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
 import { PayBox, useIntent } from "@/components/spoils-pay/pay-box";
-import type { GuildBaseDto, GuildDesignDto, GuildErrorBody, GuildLookDto, GuildPayOkBody } from "@/lib/guild/types";
+import type { GuildBaseDto, GuildBasePollDto, GuildDesignDto, GuildErrorBody, GuildLookDto, GuildPayOkBody } from "@/lib/guild/types";
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
 import { GuildEmblem, GuildStrip, GuildTag } from "../guild-look";
 import type { ActResult } from "../party-context";
@@ -25,6 +25,11 @@ import type { ActResult } from "../party-context";
  */
 
 const REFRESH_MS = 15_000;
+/**
+ * Polls are light (`?poll=1`: no cosmetics, no deposit list — they change by the viewer's own actions or rarely);
+ * every FULL_EVERY-th poll, the tab's opening and each action read everything.
+ */
+const FULL_EVERY = 4;
 const BTN =
   "font-body inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border-[3px] border-black px-3 text-sm font-bold shadow-[0_3px_0_#000] transition-[transform,box-shadow] active:translate-y-[2px] active:shadow-[0_1px_0_#000] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70 disabled:cursor-not-allowed disabled:opacity-60";
 const BTN_LIME = `${BTN} bg-zooa-lime text-black`;
@@ -90,12 +95,29 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
   const [base, setBase] = useState<GuildBaseDto | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  /** The last full read: a light poll keeps its cosmetics and deposit list. */
+  const last = useRef<GuildBaseDto | null>(null);
+
+  const load = useCallback(async (light = false): Promise<void> => {
+    const prev = last.current;
+    const poll = light && prev !== null;
     try {
-      const res = await fetch("/api/guild/base", { credentials: "include", cache: "no-store" });
-      const body = (await res.json().catch(() => null)) as (GuildBaseDto & Partial<GuildErrorBody>) | null;
+      const res = await fetch(poll ? "/api/guild/base?poll=1" : "/api/guild/base", { credentials: "include", cache: "no-store" });
+      const body = (await res.json().catch(() => null)) as ((GuildBaseDto | GuildBasePollDto) & Partial<GuildErrorBody>) | null;
       if (!res.ok || !body || !Array.isArray(body.store)) throw new Error(body?.message ?? "Could not load the base.");
-      setBase(body);
+      if (body.cosmetics === null || body.storage.mine === null) {
+        // A light poll: what it leaves out depends on the level, the role and the deposit right — when one of
+        // them changed, read everything now instead of waiting for the next full poll.
+        if (!prev || prev.level !== body.level || prev.myRole !== body.myRole || prev.storage.canDeposit !== body.storage.canDeposit) {
+          return load();
+        }
+        const next: GuildBaseDto = { ...body, storage: { ...body.storage, mine: prev.storage.mine }, cosmetics: prev.cosmetics };
+        last.current = next;
+        setBase(next);
+      } else {
+        last.current = body as GuildBaseDto;
+        setBase(body as GuildBaseDto);
+      }
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load the base.");
@@ -104,7 +126,8 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
   useEffect(() => {
     if (!visible) return;
     void load();
-    const t = window.setInterval(() => void load(), REFRESH_MS);
+    let n = 0;
+    const t = window.setInterval(() => void load(++n % FULL_EVERY !== 0), REFRESH_MS);
     return () => window.clearInterval(t);
   }, [visible, load]);
 
@@ -120,7 +143,7 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
       </div>
     );
   }
-  return <GuildBaseView base={base} reload={load} run={run} say={say} />;
+  return <GuildBaseView base={base} reload={() => load()} run={run} say={say} />;
 }
 
 /** The Base tab's pages for one GuildBaseDto (no lobby context: GuildBaseTab loads and polls it). */

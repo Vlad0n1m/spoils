@@ -51,7 +51,7 @@ import { rationCheck } from "./ration";
 import { cosmeticsState, returnDeadOrders } from "./cosmetics";
 import { isOfficer } from "./rules";
 import { depositCandidates, storageRows, storageUsedSlots, takenToday, tenureNow } from "./storage";
-import type { GuildBaseDto, GuildBaseLogDto, GuildErrCode } from "./types";
+import type { GuildBaseDto, GuildBaseLogDto, GuildBasePollDto, GuildErrCode } from "./types";
 import type { GuildBaseLogKind } from "../../db/schema";
 
 const DAY = 86_400_000;
@@ -92,6 +92,12 @@ export async function ensureBase(q: Q, guildId: string): Promise<number> {
   await q.execute(sql`insert into guild_bases (guild_id) values (${guildId}::uuid) on conflict (guild_id) do nothing`);
   const r = await q.execute<{ level: number }>(sql`select level from guild_bases where guild_id = ${guildId}::uuid`);
   return Number(r.rows[0]?.level ?? 1);
+}
+
+/** The base level for a read, without a write: the row foundGuild made or 038 backfilled; ensureBase only when missing. */
+export async function readBaseLevel(q: Q, guildId: string): Promise<number> {
+  const r = await q.execute<{ level: number }>(sql`select level from guild_bases where guild_id = ${guildId}::uuid`);
+  return r.rows[0] ? Number(r.rows[0].level) : ensureBase(q, guildId);
 }
 
 /** Inside a transaction: the base level under a row lock. */
@@ -160,6 +166,8 @@ export async function upgradeBase(db: Db, me: string, to: number, now: number, s
   if (!m) return { ok: false, code: "no_guild" };
   if (!isOfficer(m.role)) return { ok: false, code: "not_officer" };
   const params = await baseParams(db, season);
+  /** The guild's tag under the guild's lock (the feed line names the guild as it is at the upgrade). */
+  let tag = m.tag;
   const r = await db.transaction(async (tx) => {
     await lockUsers(tx, [self]);
     if (!(await lockLiveGuild(tx, m.guildId))) return { ok: false, code: "no_guild" } as const;
@@ -178,20 +186,23 @@ export async function upgradeBase(db: Db, me: string, to: number, now: number, s
     await logBase(tx, m.guildId, self, "upgrade", { from: level, to: plan.to, costBp: plan.costBp, spend: plan.spend }, now);
     const label = baseLevelLabel(plan.to);
     await systemLine(tx, m.guildId, `The base is now ${label}`, now);
+    tag = mine.tag;
     return { ok: true, level: plan.to, label } as const;
   });
-  if (r.ok) await feedBaseLevel(db, m.guildId, r.level, now);
+  // The world feed line `base_level` (HW §11.1, plan §5 п. 143: WP-12 produces it, WP-14 calls postFeed) — after the
+  // commit, so the feed never tells of an upgrade that rolled back and a feed failure never undoes one.
+  if (r.ok) await feedBaseLevel(db, m.guildId, tag, r.level, now);
   return r;
 }
 
 /**
- * The `base_level` line of the world feed (HW §11.1; the producer's call of plan WP-14): the guild's tag at the
- * moment of the upgrade, the server of the web (chatWorld; WP-7 — the upgrader's users.world_server).
+ * The `base_level` line of the world feed: "[ABC] base reached level 3" in the feed and Global (postFeed: its
+ * gaps, queue and merging; meta — the guild and its tag at the moment of the upgrade). The server — the default
+ * world (chatWorld) until WP-7 gives the guild a home server.
  */
-async function feedBaseLevel(db: Db, guildId: string, level: number, now: number): Promise<void> {
+async function feedBaseLevel(db: Db, guildId: string, tag: string, level: number, now: number): Promise<void> {
   try {
-    const g = await db.execute<{ tag: string }>(sql`select tag from guilds where id = ${guildId}::uuid`);
-    await postFeed(db, { kind: "base_level", world: chatWorld(), fields: { level }, guildId, tag: g.rows[0]?.tag ?? null }, now);
+    await postFeed(db, { kind: "base_level", world: chatWorld(), fields: { level }, guildId, tag }, now);
   } catch (e) {
     console.error("[guild] the base_level feed line failed", e);
   }
@@ -233,6 +244,24 @@ function logText(kind: GuildBaseLogKind, d: Record<string, unknown>): string {
 
 /** The Base tab of the caller's guild (GuildBaseDto); null without a guild. Runs the guild's due delayed actions first. */
 export async function getBaseState(db: Db, me: string, now: number, season: SeasonInfo = currentSeason()): Promise<GuildBaseDto | null> {
+  return (await readBase(db, me, now, season, true)) as GuildBaseDto | null;
+}
+
+/**
+ * The Base tab's 15 s poll (GET /api/guild/base?poll=1, GuildBasePollDto): the same read without the cosmetics
+ * (5 queries) and the caller's deposit candidates (2) — they change by the caller's own actions or rarely, and
+ * the tab keeps its last full read of them (a full read on open, after each action and every 4th poll).
+ */
+export async function getBasePoll(db: Db, me: string, now: number, season: SeasonInfo = currentSeason()): Promise<GuildBasePollDto | null> {
+  return (await readBase(db, me, now, season, false)) as GuildBasePollDto | null;
+}
+
+/**
+ * One read of the Base tab. Writes only when something is due: a delayed action (runDuePending, one indexed
+ * query otherwise), a dead print order (returnDeadOrders, one query otherwise); the base row is read, not
+ * upserted; the caller's membership spans are read once (tenure for the ration and the storage).
+ */
+async function readBase(db: Db, me: string, now: number, season: SeasonInfo, full: boolean): Promise<GuildBaseDto | GuildBasePollDto | null> {
   const self = me.toLowerCase();
   let m = await memberRow(db, self);
   if (!m) return null;
@@ -242,24 +271,24 @@ export async function getBaseState(db: Db, me: string, now: number, season: Seas
   }
   // A print whose payment died gives its BP back before the store is read (GS §4.6).
   await returnDeadOrders(db, now, m.guildId);
-  const level = await ensureBase(db, m.guildId);
+  const level = await readBaseLevel(db, m.guildId);
   const store = await readStore(db, m.guildId);
   const params = await baseParams(db, season);
   const claimants = await memberCount(db, m.guildId);
   const plan = upgradePlan({ level, store, released: params.released, now, scale: params.scale, claimants });
   const oil = store.oil ?? 0;
   const asleep = baseAsleep(oil, level);
-  const rationDeny = await rationCheck(db, self, m.guildId, level, oil, now);
+  const tenure = await tenureNow(db, self, m.guildId, now);
+  const rationDeny = await rationCheck(db, self, m.guildId, level, oil, now, tenure);
   const rows = await storageRows(db, m.guildId);
   const officer = isOfficer(m.role);
   const taken = officer ? 0 : await takenToday(db, self, now);
-  const tenure = await tenureNow(db, self, m.guildId, now);
   const depositDeny = storageDepositDecision({ tenureMs: tenure, bound: false, usedSlots: storageUsedSlots(rows), addSlots: 1, level });
   const log = await db.execute<{ at: Date | string; kind: GuildBaseLogKind; nickname: string | null; data: Record<string, unknown> }>(sql`
     select l.at, l.kind, u.nickname, l.data from guild_base_log l left join users u on u.id = l.user_id
     where l.guild_id = ${m.guildId}::uuid order by l.id desc limit ${LOG_KEEP}`);
   const nameOf = (def: string) => itemDef(def)?.name ?? def;
-  return {
+  const poll: GuildBasePollDto = {
     serverTime: now,
     tag: m.tag,
     level,
@@ -297,12 +326,18 @@ export async function getBaseState(db: Db, me: string, now: number, season: Seas
       takenLabel: officer ? null : storageTakenLabel(taken),
       canDeposit: depositDeny === null,
       depositDeny: depositDeny === null ? null : storageDenyLabel(depositDeny),
-      mine: depositDeny === null ? await depositCandidates(db, self) : [],
+      mine: null,
     },
-    cosmetics: await cosmeticsState(db, m.guildId, self, level, officer, params.scale),
+    cosmetics: null,
     log: log.rows.map(
       (x): GuildBaseLogDto => ({ at: ms(x.at) ?? 0, kind: x.kind, nickname: x.nickname ?? "", text: logText(x.kind, x.data ?? {}) }),
     ),
+  };
+  if (!full) return poll;
+  return {
+    ...poll,
+    storage: { ...poll.storage, mine: depositDeny === null ? await depositCandidates(db, self) : [] },
+    cosmetics: await cosmeticsState(db, m.guildId, self, level, officer, params.scale),
   };
 }
 

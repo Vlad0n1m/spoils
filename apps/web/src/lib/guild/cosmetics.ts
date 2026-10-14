@@ -182,8 +182,9 @@ export async function returnDeadOrders(db: Db, now: number, guildId: string | nu
       );
   let n = 0;
   for (const g of gs) {
-    const has = await db.execute(sql`select 1 from guild_cosmetic_orders where guild_id = ${g}::uuid and status = 'pending' limit 1`);
-    if (has.rows.length === 0) continue;
+    // The base read runs this on every poll: lock and write only when an order is dead now (one query otherwise,
+    // also while a live order waits for its payment).
+    if (!(await pendingOrders(db, g)).some((o) => !live(o, now))) continue;
     n += await db.transaction(async (tx) => {
       await tx.execute(sql`select 1 from guilds where id = ${g}::uuid for update`);
       return returnDeadInGuild(tx, g, now);

@@ -44,6 +44,8 @@ export interface GuildSeasonDto {
   /** The guild has season points (a disband then waits BASE.DISBAND_DELAY_MS and needs the tag typed). */
   hasPoints: boolean;
   rosterLocked: boolean;
+  /** The season is final (the payout is done): leaving changes nothing for it, the M-4 warning is not shown. */
+  final: boolean;
   /** The leave confirmation (leaveGuildLabel, M-4). */
   leaveLabel: string;
   /** Disband is impossible now (DISBAND_LOCKED_LABEL): roster locked or a top-10 guild. */
@@ -184,6 +186,16 @@ export interface GuildBaseDto {
   /** Donations (WP-10): the window and the pending points live there; empty until it lands. */
   log: GuildBaseLogDto[];
 }
+
+/**
+ * GET /api/guild/base?poll=1 — the Base tab's 15 s poll: GuildBaseDto without the cosmetics and the caller's
+ * deposit candidates (they change by the caller's own actions or rarely). The tab keeps its last full read of
+ * those two and reads everything again on open, after its own actions and on every 4th poll.
+ */
+export type GuildBasePollDto = Omit<GuildBaseDto, "cosmetics" | "storage"> & {
+  cosmetics: null;
+  storage: Omit<GuildBaseDto["storage"], "mine"> & { mine: null };
+};
 
 /** A live invite to the caller. */
 export interface GuildInviteDto {

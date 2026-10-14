@@ -40,6 +40,8 @@ import { boardTopGuildIds } from "../season/points";
 import { lockUsers, ms, type Q } from "../social/common";
 import { cooldownUntil, pendingAllowed, successorOf } from "./rules";
 
+const DAY_MS = 86_400_000;
+
 // ---------------------------------------------------------------------------- the guild chat's system lines
 
 /** A system line in the guild chat ("X joined"): the guild's channel of WP-14's chat (lib/chat; trimmed by the chat-retention cron). */
@@ -290,20 +292,46 @@ export async function tagHeld(q: Q, tag: string, now: number): Promise<boolean> 
   return r.rows.length > 0;
 }
 
+/**
+ * Whether a new guild may take `name` and `tag` at `now` — one answer for the SPOILS order (create-pay.ts
+ * startGuildCreate, before anyone pays) and the founding (guild.ts foundGuild, the grant). The tag is taken
+ * by a live guild, by a guild disbanded less than GUILD.TAG_HOLD_MS ago, and by a guild_tag_holds row (M-7:
+ * a guild with season points until Final + 90 days, a prize winner's forever); the name only by a live guild.
+ */
+export async function nameTagTaken(q: Q, name: string, tag: string, now: number): Promise<{ tag: boolean; name: boolean }> {
+  const r = await q.execute<{ tag_taken: boolean; name_taken: boolean }>(sql`
+    select exists (select 1 from guilds where tag = ${tag}
+                     and (disbanded_at is null or disbanded_at > ${new Date(now - GUILD.TAG_HOLD_MS)}))
+           or exists (select 1 from guild_tag_holds where tag = ${tag} and (until is null or until > ${new Date(now)})) as tag_taken,
+           exists (select 1 from guilds where lower(name) = lower(${name}) and disbanded_at is null) as name_taken`);
+  return { tag: Boolean(r.rows[0]?.tag_taken), name: Boolean(r.rows[0]?.name_taken) };
+}
+
 // ---------------------------------------------------------------------------- the guild's season (M-4…M-6)
 
 export interface GuildSeason {
   season: SeasonInfo;
   locks: SeasonLocks | null;
-  /** From the roster lock (T−21) on. */
+  /** From the roster lock (T−21) on (after it the leaver's points stay in the score, M-4 — after Final too). */
   rosterLocked: boolean;
+  /**
+   * The season is final (T + SEASON_RULES.FINAL_DAYS, the payout): the M-6 disband lock and the top-10 delay
+   * end here (GS §1 «График», M-6 «до Final»), like WP-13's merge lock (inMergeLock). Until the next season
+   * starts, currentSeason() still points at this one and the guild keeps its points; nothing is locked by them.
+   */
+  final: boolean;
   /** The guild's season points (the rows under season.pointsId with its id) and each member's. */
   points: number;
   pointsOf: Map<string, number>;
-  /** On the board's top-10 places now (SEASON_RULES.TOP_PLACES); read only with `board: true`. */
+  /** On the board's top-10 places now (SEASON_RULES.TOP_PLACES); read only with `board: true`, never after Final. */
   top10: boolean;
-  /** Placed in the top 10 at some point this season (guild_top10_marks, M-6); read unless `board: false`. */
+  /** Placed in the top 10 at some point this season (guild_top10_marks, M-6); read unless `board: false`, never after Final. */
   everTop10: boolean;
+}
+
+/** Final of a season with an end (T + SEASON_RULES.FINAL_DAYS); null in the preseason or without an end. */
+export function seasonFinalAt(locks: SeasonLocks | null): number | null {
+  return locks ? locks.endsAt + SEASON_RULES.FINAL_DAYS * DAY_MS : null;
 }
 
 /** Σ season points of a guild under the season's points id. */
@@ -368,9 +396,11 @@ export async function guildSeason(
   const points = [...pointsOf.values()].reduce((s, v) => s + v, 0);
   let top10 = false;
   let everTop10 = false;
-  // The preseason (no end, no prizes) has no top-10 consequences.
+  const finalAt = seasonFinalAt(locks);
+  const final = finalAt !== null && now >= finalAt;
+  // The preseason (no end, no prizes) has no top-10 consequences; after Final neither (nothing is read).
   const board = opts.board ?? true;
-  if (points > 0 && locks && board !== false) {
+  if (points > 0 && locks && !final && board !== false) {
     if (board === true) {
       const place = (await boardTopGuildIds(q, season, SEASON_RULES.TOP_PLACES, now)).indexOf(guildId.toLowerCase()) + 1;
       top10 = place > 0;
@@ -378,7 +408,7 @@ export async function guildSeason(
     }
     everTop10 = top10 || (await wasTop10(q, season.pointsId, guildId));
   }
-  return { season, locks, rosterLocked: !!locks && now >= locks.rosterLockAt, points, pointsOf, top10, everTop10 };
+  return { season, locks, rosterLocked: !!locks && now >= locks.rosterLockAt, final, points, pointsOf, top10, everTop10 };
 }
 
 // ---------------------------------------------------------------------------- delayed actions
@@ -561,10 +591,11 @@ export async function runDuePending(db: Db, now: number, guildId: string | null 
 
 /**
  * M-6: a guild with season points cannot disband from the roster lock until Final, nor once it ever placed in
- * the top 10 this season (SEASON_RULES.TOP_PLACES: the place now or a guild_top10_marks row).
+ * the top 10 this season (SEASON_RULES.TOP_PLACES: the place now or a guild_top10_marks row) — until Final
+ * too: from Final on it disbands by the M-6 rules (tag typed, 72 h), and its last member can disband it.
  */
 export function disbandLocked(gs: GuildSeason): boolean {
-  return gs.points > 0 && (gs.rosterLocked || gs.top10 || gs.everTop10);
+  return gs.points > 0 && !gs.final && (gs.rosterLocked || gs.top10 || gs.everTop10);
 }
 
 /** How long `kind` waits in this guild's season (BASE delays): 0 = at once. */
@@ -572,7 +603,8 @@ export function delayFor(kind: PendingKind, gs: GuildSeason, targetPoints = 0): 
   return pendingDelayMs({
     kind,
     bigKick: kind === "kick" && gs.points > 0 && targetPoints / gs.points >= BASE.BIG_KICK_SHARE,
-    top10Locked: gs.rosterLocked && gs.top10,
+    // After T−21 for a top-10 guild, until Final (GS §5.3).
+    top10Locked: gs.rosterLocked && !gs.final && gs.top10,
     seasonPoints: gs.points > 0,
   });
 }
@@ -584,7 +616,7 @@ export function delayFor(kind: PendingKind, gs: GuildSeason, targetPoints = 0): 
  * their points and prize right stay, M-5). Each in its own transaction under the guild lock. Returns how many.
  */
 export async function recruitTermSweep(db: Db, now: number): Promise<number> {
-  const cutoff = new Date(now - BASE.RECRUIT_TERM_DAYS * 86_400_000);
+  const cutoff = new Date(now - BASE.RECRUIT_TERM_DAYS * DAY_MS);
   const due = await db.execute<{ user_id: string; guild_id: string }>(sql`
     select user_id::text as user_id, guild_id::text as guild_id from guild_members
     where recruit_since is not null and recruit_since <= ${cutoff} order by recruit_since limit 500`);

@@ -134,6 +134,13 @@ describe("GET /api/guild/base", () => {
     const cos = r.body.cosmetics as { slots: unknown[]; workshop: { label: string } };
     assert.equal(cos.slots.length, Object.keys(BASE.SLOT_UNLOCK).length);
     assert.equal(cos.workshop.label, "Workshop opens at Lv 4 · Depot");
+    // The tab's 15 s poll: the same tab without the cosmetics and the deposit list.
+    const p = await call("base", "/api/guild/base?poll=1", undefined, a);
+    assert.equal(p.status, 200);
+    assert.equal(p.headers.get("cache-control"), "no-store");
+    assert.equal(p.body.cosmetics, null);
+    assert.equal((p.body.storage as { mine: unknown }).mine, null);
+    assert.deepEqual([p.body.tag, p.body.level, p.body.store], [r.body.tag, r.body.level, r.body.store]);
   });
 });
 

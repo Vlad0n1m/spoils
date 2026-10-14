@@ -3,7 +3,8 @@
  * owner / 50 % season pool). Replaces the 5 000 CR price.
  *
  *   startGuildCreate  POST /api/guild/create: checks the caller can found a guild now (not in one, no
- *                     leave pause) and that the name and tag are free, then places an order
+ *                     leave pause) and that the name and tag are free (nameTagTaken: the M-7 tag holds too,
+ *                     the same check as the founding), then places an order
  *                     (guild_create_orders) with a payment intent (lib/spoils-pay createIntent, reason
  *                     `guild_create`, ref = the order id). The order holds the name and tag for the
  *                     intent's lifetime: nobody else can order them while it can still be paid (15 min,
@@ -23,6 +24,7 @@ import { lockUsers } from "../social/common";
 import { createIntent, getIntent, runGrant, type CreateDeps, type GrantDeps, type IntentDto } from "../spoils-pay/ledger";
 import { joinDecision } from "./rules";
 import { membershipOf } from "./guild";
+import { nameTagTaken } from "./members";
 import type { GuildErrCode } from "./types";
 
 export const GUILD_CREATE_REASON = "guild_create";
@@ -67,12 +69,11 @@ export async function startGuildCreate(db: Db, me: string, name: string, tag: st
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`spoils/guild-name/${name.toLowerCase()}`}, 0))`);
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`spoils/guild-tag/${tag}`}, 0))`);
 
-    const taken = await tx.execute<{ tag_taken: boolean; name_taken: boolean }>(sql`
-      select exists (select 1 from guilds where tag = ${tag}
-                       and (disbanded_at is null or disbanded_at > ${new Date(now - GUILD.TAG_HOLD_MS)})) as tag_taken,
-             exists (select 1 from guilds where lower(name) = lower(${name}) and disbanded_at is null) as name_taken`);
-    if (taken.rows[0]?.tag_taken) return { ok: false, code: "tag_taken" } as const;
-    if (taken.rows[0]?.name_taken) return { ok: false, code: "name_taken" } as const;
+    // The same check as the founding (foundGuild), M-7 tag holds included: a held tag is refused here, before
+    // anyone pays, and never reaches a paid order whose grant could only fail.
+    const taken = await nameTagTaken(tx, name, tag, now);
+    if (taken.tag) return { ok: false, code: "tag_taken" } as const;
+    if (taken.name) return { ok: false, code: "name_taken" } as const;
 
     const open = await tx.execute<OrderRow>(sql`
       select o.id, o.user_id, o.name, o.tag, o.intent_id, i.status, i.expires_at, i.backend, i.last_signature
