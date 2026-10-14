@@ -3,9 +3,16 @@
  * prototype and the crowd frames of apps/web/src/lib/dev/hop-proto.ts with buttons for a phone, and
  * `window.hopProto.run` / `.crowd` for the Playwright runner (../run-browser.mjs, which also serves the
  * stand-in network /mock/* and takes results at POST /results).
+ *
+ * Query:
+ *   ?img=plain|cors — how the page loads the game's sprites. Default: "cors" in an opaque origin (an
+ *     iframe with `sandbox` but no `allow-same-origin`), where WebGL refuses images loaded without CORS
+ *     (SecurityError in texImage2D, HEX_BENCH §5), else "plain" — what the game does today.
+ *     `img=plain` in an opaque frame reproduces that failure.
+ *   ?auto=switch,restart,crowd&hops=24&send=1 — run these without a click, then send the JSON.
  */
 import { copyStatus, copyText, sendResults } from "../../../apps/web/src/lib/dev/bench-export";
-import { browserEnv, workerFactory } from "../../../apps/web/src/lib/dev/hex-bench-browser";
+import { browserEnv, corsImages, workerFactory } from "../../../apps/web/src/lib/dev/hex-bench-browser";
 import {
   hopPath,
   runCrowd,
@@ -18,7 +25,14 @@ import {
 } from "../../../apps/web/src/lib/dev/hop-proto";
 
 const scriptSrc = (document.currentScript as HTMLScriptElement | null)?.src ?? location.href;
+/** The bench server (its /mock/* network, /results): the origin of this script, however the page is framed. */
 const benchOrigin = new URL(scriptSrc).origin;
+const query = new URLSearchParams(location.search);
+/** `self.origin`, not `location.origin`: only the former is "null" in a sandboxed frame. */
+const opaque = String(self.origin) === "null";
+const imgParam = query.get("img");
+const imageMode: "plain" | "cors" = imgParam === "plain" || imgParam === "cors" ? imgParam : opaque ? "cors" : "plain";
+if (imageMode === "cors") corsImages();
 /** URL worker, else the Blob copy (an opaque-origin iframe), as the MapWorker will. */
 const workers = workerFactory(new URL("hex-bench-worker.js", scriptSrc).href);
 const makeWorker = workers.make;
@@ -63,7 +77,14 @@ const $ = (id: string) => document.getElementById(id)!;
 let paused = 0;
 let resume: () => void = () => undefined;
 /** Everything this page measured, for Send / Copy. */
-const results: { env: ReturnType<typeof browserEnv>; workerKind: "url" | "blob" | null; hops: Array<Omit<HopRunResult, "samples">>; crowd: CrowdRunResult[] } = { env: browserEnv(), workerKind: null, hops: [], crowd: [] };
+const results: {
+  env: ReturnType<typeof browserEnv>;
+  workerKind: "url" | "blob" | null;
+  /** How the page loaded the sprites ("cors": every new Image() with crossOrigin, see the query above). */
+  imageMode: "plain" | "cors";
+  hops: Array<Omit<HopRunResult, "samples">>;
+  crowd: CrowdRunResult[];
+} = { env: browserEnv(), workerKind: null, imageMode, hops: [], crowd: [] };
 
 function showResults() {
   results.workerKind = workers.kind();
@@ -85,7 +106,7 @@ function run(opts: HopPageOpts = {}): Promise<HopRunResult> {
     const r = await runHops({
       mount: $("stage"),
       makeWorker,
-      base: location.origin === "null" ? benchOrigin : location.origin,
+      base: benchOrigin,
       net: { ...DEFAULT_NET, ...opts.net },
       path: hopPath(),
       hops: opts.hops ?? 8,
@@ -105,7 +126,7 @@ function run(opts: HopPageOpts = {}): Promise<HopRunResult> {
         console.log(m);
       },
     });
-    $("status").textContent = `${r.mode}/${r.order}: hop p50 ${r.hop.p50} p95 ${r.hop.p95} ms (n ${r.hop.n}) · context lost ${r.contextLost} (retired ${r.retiredLost})`;
+    $("status").textContent = `${r.mode}/${r.order}: hop p50 ${r.hop.p50} p95 ${r.hop.p95} ms (n ${r.hop.n}) · context lost ${r.contextLost} (retired ${r.retiredLost})${r.error ? ` · ERROR ${r.error}` : ""}`;
     results.hops.push({ ...r, samples: undefined } as unknown as Omit<HopRunResult, "samples">);
     showResults();
     return r;
@@ -145,3 +166,26 @@ $("send").addEventListener("click", () => {
     .then((f) => ($("status").textContent = `Saved on the bench server: ${f}`))
     .catch((e) => ($("status").textContent = `Send failed (${e instanceof Error ? e.message : String(e)}): use Copy JSON`));
 });
+
+// ?auto=switch,restart,crowd&hops=24&send=1: run without a click (a browser opened by a script, a phone on
+// a stand), then send everything to the bench server (HEX_BENCH §7.2).
+{
+  const auto = (query.get("auto") ?? "").split(",").filter(Boolean);
+  if (auto.length) {
+    const hops = Math.max(1, Number(query.get("hops")) || 24);
+    void (async () => {
+      for (const job of auto) {
+        try {
+          if (job === "switch" || job === "restart") await run({ mode: job, hops });
+          else if (job === "crowd") await crowd();
+        } catch (e) {
+          $("status").textContent = `Failed: ${String(e)}`;
+        }
+      }
+      if (query.get("send") === "1") {
+        const f = await sendResults(benchOrigin, "hop", JSON.stringify(results)).catch((e) => `send failed: ${String(e)}`);
+        $("status").textContent = `Auto run done: ${f}`;
+      }
+    })();
+  }
+}

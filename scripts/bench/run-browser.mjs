@@ -8,7 +8,7 @@
 //   node scripts/bench/run-browser.mjs --suite tile --rates 4,6 --rounds 3
 //   node scripts/bench/run-browser.mjs --suite hop --hops 24 --repeat 2 [--rows main]
 //   node scripts/bench/run-browser.mjs --suite stability --hops 40
-//   node scripts/bench/run-browser.mjs --suite iframe                 # worker / WebGL in a cross-origin iframe
+//   node scripts/bench/run-browser.mjs --suite iframe --rates 1,6     # the client in a cross-origin iframe, by sandbox
 //   node scripts/bench/run-browser.mjs --suite order --rates 6 --hops 40 --repeat 3   # par vs par-yield, alternating
 //   node scripts/bench/run-browser.mjs --suite crowd                  # K characters on screen: frame JS time
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
@@ -125,7 +125,8 @@ function startServer(host, port, outDir) {
     if (url.pathname === "/mock/delay") {
       const ms = Math.min(10_000, Math.max(0, Number(url.searchParams.get("ms")) || 0));
       setTimeout(() => {
-        res.writeHead(204, { "cache-control": "no-store" });
+        // CORS: the hop page also runs in a cross-origin and in an opaque-origin iframe (the iframe suite).
+        res.writeHead(204, { "cache-control": "no-store", "access-control-allow-origin": "*" });
         res.end();
       }, ms);
       return;
@@ -305,28 +306,100 @@ async function crowdSuite(browser, origin, rates, frames) {
   return out;
 }
 
-/** Worker and WebGL inside a cross-origin iframe, with and without a sandbox (HW §6.9 fallback). */
-async function iframeSuite(browser, origin) {
-  const port = new URL(origin).port;
-  const child = `http://localhost:${port}/bench/tile-gen-phone.html`;
-  const out = [];
-  for (const sandbox of [null, "allow-scripts allow-same-origin", "allow-scripts"]) {
-    await waitQuiet();
-    const context = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
-    const page = await context.newPage();
-    const q = new URLSearchParams({ src: child, ...(sandbox === null ? {} : { sandbox }) });
-    await page.goto(`${origin}/iframe-host?${q}`, { waitUntil: "load" });
-    const frame = page.frames().find((f) => f.url().startsWith("http://localhost"));
-    let probe;
+/**
+ * The client in a cross-origin iframe, as the game on <title>.idos.games inside idosgames.com (HW §6.9,
+ * HEX_BENCH §5): the host page on 127.0.0.1 frames localhost. Per sandbox variant:
+ *   probe     — the frame's origin and storage, URL / Blob worker, a game sprite into WebGL (plain, CORS);
+ *   switch-40 / restart-40 — stability hops in the frame (as --suite stability: short network, 1×);
+ *   crowd     — crowd frames in the frame (1×);
+ *   switch / restart at the slowest rate — timed hops (RTT 100), the frame throttled through its own CDP
+ *               session when it runs out of process (else the page's throttling covers it).
+ * `img` is the hop page's sprite mode: "plain" is how the game loads sprites today (no crossOrigin), "cors"
+ * every new Image() with crossOrigin (the WP-9 option for an opaque origin); null — the page's default.
+ */
+const IFRAME_VARIANTS = [
+  { sandbox: null, img: null },
+  { sandbox: "allow-scripts allow-same-origin", img: null },
+  { sandbox: "allow-scripts", img: "plain" },
+  { sandbox: "allow-scripts", img: "cors" },
+];
+
+async function framedPage(browser, origin, childPath, sandbox, rate) {
+  const load1 = await waitQuiet();
+  const context = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const log = [];
+  page.on("console", (m) => {
+    if (m.type() === "warning" || m.type() === "error") log.push(`${m.type()}: ${m.text()}`.slice(0, 300));
+  });
+  page.on("pageerror", (e) => log.push(`pageerror: ${String(e).slice(0, 300)}`));
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+  const child = `http://localhost:${new URL(origin).port}${childPath}`;
+  const q = new URLSearchParams({ src: child, ...(sandbox === null ? {} : { sandbox }) });
+  await page.goto(`${origin}/iframe-host?${q}`, { waitUntil: "load" });
+  const frame = page.frames().find((f) => f.url().startsWith("http://localhost"));
+  if (!frame) throw new Error(`no frame for ${child}`);
+  let frameThrottle = "page session (frame in process)";
+  if (rate !== 1) {
     try {
-      await frame.waitForFunction(() => Boolean(window.hexBench), null, { timeout: 15_000 });
-      probe = await frame.evaluate(() => window.hexBench.probe());
-    } catch (err) {
-      probe = { error: String(err).slice(0, 300) };
+      const fc = await context.newCDPSession(frame);
+      await fc.send("Emulation.setCPUThrottlingRate", { rate });
+      frameThrottle = "own session (out-of-process frame)";
+    } catch {
+      /* the frame shares the page's renderer: the page's throttling applies */
     }
-    console.log(`iframe sandbox=${sandbox ?? "none"}: ${JSON.stringify(probe)}`);
-    out.push({ sandbox, probe });
+  }
+  return { context, page, frame, log, load1, frameThrottle };
+}
+
+async function iframeJob(browser, origin, v, rate, job, fn) {
+  const childPath = job === "probe" ? "/bench/tile-gen-phone.html" : `/bench/hop-proto/index.html${v.img ? `?img=${v.img}` : ""}`;
+  const { context, frame, log, load1, frameThrottle } = await framedPage(browser, origin, childPath, v.sandbox, rate);
+  try {
+    const ready = job === "probe" ? () => Boolean(window.hexBench) : () => Boolean(window.hopProto);
+    await frame.waitForFunction(ready, null, { timeout: 30_000 });
+    let result;
+    try {
+      result = await fn(frame);
+    } catch (err) {
+      result = { error: String(err).slice(0, 300) };
+    }
+    const env = job === "probe" ? null : await frame.evaluate(() => window.hopProto.env()).catch(() => null);
+    return { job, rate, frameThrottle, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, webgl: env?.webgl ?? null, env, log: log.slice(0, 30), warnings: log.filter((l) => /WebGL|context/i.test(l)).length, result };
+  } finally {
     await context.close();
+  }
+}
+
+async function iframeSuite(browser, origin, rates, hops) {
+  const slow = Math.max(...rates);
+  const short = { ...NET, rttMs: 20, commitMs: 5, arriveMs: 5 };
+  const out = [];
+  // --variants 2,3: only these rows of IFRAME_VARIANTS (0-based).
+  const pick = arg("variants", "");
+  const variants = pick ? pick.split(",").map((i) => IFRAME_VARIANTS[Number(i)]).filter(Boolean) : IFRAME_VARIANTS;
+  for (const v of variants) {
+    const jobs = [];
+    const say = (j) => {
+      const r = j.result ?? {};
+      const what = j.job === "probe" ? JSON.stringify(r) : j.job === "crowd" ? `+${r.perCharP50Ms} ms/char p50` : `hops ${r.hops} p50 ${r.hop?.p50} p95 ${r.hop?.p95} lost ${r.contextLost} (retired ${r.retiredLost}) heap ${r.heapFirstMb}→${r.heapLastMb}`;
+      console.log(`iframe sandbox=${v.sandbox ?? "none"} img=${v.img ?? "default"} ${j.job} ${j.rate}× [${j.frameThrottle}]: ${what}${r.error ? ` | ERROR ${r.error}` : ""}`);
+      jobs.push(j);
+      return j;
+    };
+    // The probe does not depend on the hop page's sprite mode: once per sandbox.
+    if (v.img !== "cors") say(await iframeJob(browser, origin, v, 1, "probe", (f) => f.evaluate(() => window.hexBench.probe())));
+    const sw = say(await iframeJob(browser, origin, v, 1, "switch-40", (f) => f.evaluate((o) => window.hopProto.run(o), { mode: "switch", order: "par", hops: 40, channelMs: 200, forceGc: true, net: short })));
+    say(await iframeJob(browser, origin, v, 1, "restart-40", (f) => f.evaluate((o) => window.hopProto.run(o), { mode: "restart", order: "par", hops: 40, channelMs: 200, forceGc: false, net: short })));
+    say(await iframeJob(browser, origin, v, 1, "crowd", (f) => f.evaluate((o) => window.hopProto.crowd(o), { frames: 120, counts: [0, 16, 32] })));
+    // Timed hops only where the client runs at all.
+    if (!sw.result?.error && hops > 0) {
+      for (const mode of ["switch", "restart"]) {
+        say(await iframeJob(browser, origin, v, slow, mode, (f) => f.evaluate((o) => window.hopProto.run(o), { mode, order: "par", hops, channelMs: 1500, net: NET })));
+      }
+    }
+    out.push({ sandbox: v.sandbox, img: v.img, jobs });
   }
   return out;
 }
@@ -403,7 +476,7 @@ if (flag("serve")) {
       writeFileSync(join(outDir, `crowd-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     }
     if (suite === "iframe" || suite === "all") {
-      const r = await iframeSuite(browser, origin);
+      const r = await iframeSuite(browser, origin, rates, Number(arg("hops", "24")));
       writeFileSync(join(outDir, `iframe-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     }
     if (suite === "stability" || suite === "all") {

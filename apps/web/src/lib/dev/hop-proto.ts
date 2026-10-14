@@ -571,14 +571,19 @@ export async function runHops(o: HopRunOpts): Promise<HopRunResult> {
   const samples: HopSample[] = [];
   let error: string | null = null;
   try {
-    await p.enter(o.path[0]!);
-    await sleep(300);
-    for (let i = 1; i <= o.hops; i++) {
+    try {
+      await p.enter(o.path[0]!);
+    } catch (err) {
+      // E.g. SecurityError in texImage2D: the sprites of an opaque-origin frame loaded without CORS.
+      error = `enter: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`;
+    }
+    if (!error) await sleep(300);
+    for (let i = 1; i <= o.hops && !error; i++) {
       try {
         const order = o.orders?.length ? o.orders[(i - 1) % o.orders.length]! : o.order;
         samples.push(await p.hop(i, o.path[i % o.path.length]!, o.mode, order, o.channelMs));
       } catch (err) {
-        error = `hop ${i}: ${err instanceof Error ? err.message : String(err)}`;
+        error = `hop ${i}: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`;
         break;
       }
       o.onProgress?.(`${o.mode}/${o.order} hop ${i}/${o.hops}`);
@@ -665,7 +670,7 @@ export async function runCrowd(o: CrowdRunOpts): Promise<CrowdRunResult> {
       o.onProgress?.(`crowd ${k}: frame JS p50 ${samples[samples.length - 1]!.js.p50} ms`);
     }
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
+    error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   } finally {
     try {
       p.dispose();

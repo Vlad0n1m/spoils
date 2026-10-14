@@ -28,6 +28,14 @@ export interface BrowserEnv {
   dpr: number;
   screen: string;
   inIframe: boolean;
+  /**
+   * `self.origin`: "null" in an opaque origin (an iframe with `sandbox` but no `allow-same-origin`). Not
+   * `location.origin`, which always names the URL's origin. In the real iDos frame this answers whether
+   * the frame has `allow-same-origin` (HEX_BENCH §5).
+   */
+  origin: string;
+  /** localStorage readable and writable (an opaque origin throws SecurityError). */
+  storage: boolean;
   crossOriginIsolated: boolean;
   /** UNMASKED_RENDERER_WEBGL (or RENDERER) of a throw-away WebGL context; null without WebGL. */
   webgl: string | null;
@@ -53,6 +61,14 @@ export function browserEnv(): BrowserEnv {
   } catch {
     inIframe = true;
   }
+  let storage = false;
+  try {
+    localStorage.setItem("hex-bench-probe", "1");
+    localStorage.removeItem("hex-bench-probe");
+    storage = true;
+  } catch {
+    storage = false;
+  }
   return {
     ua: navigator.userAgent,
     cores: navigator.hardwareConcurrency ?? null,
@@ -60,6 +76,8 @@ export function browserEnv(): BrowserEnv {
     dpr: window.devicePixelRatio || 1,
     screen: `${window.screen.width}x${window.screen.height}`,
     inIframe,
+    origin: String(self.origin),
+    storage,
     crossOriginIsolated: Boolean(window.crossOriginIsolated),
     webgl,
   };
@@ -321,11 +339,77 @@ export async function runTileGenBench(opts: TileGenBenchOpts): Promise<TileGenBe
 export interface WorkerProbe {
   origin: string;
   inIframe: boolean;
+  storage: boolean;
   /** new Worker(script URL) → one tile back: "ok <ms>" or the error. */
   url: string;
   /** The same script through fetch → Blob → object URL (works where the URL worker does not, e.g. an opaque origin). */
   blob: string;
   webgl: string | null;
+  /** A game sprite into WebGL (texImage2D): loaded as the game loads it today, and with CORS. */
+  sprites: SpriteUploadProbe;
+}
+
+export interface SpriteUploadProbe {
+  /** `new Image()` without crossOrigin (apps/web/src/game/sprite-cache.ts, entities.ts IconCache): "ok" or the error. */
+  plain: string;
+  /** `crossOrigin = "anonymous"` (the sprite host must answer with Access-Control-Allow-Origin): "ok" or the error. */
+  cors: string;
+}
+
+function loadImage(src: string, crossOrigin: string | null): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (crossOrigin !== null) img.crossOrigin = crossOrigin;
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`image did not load (${crossOrigin === null ? "no CORS" : "CORS"})`));
+    img.src = src;
+  });
+}
+
+/**
+ * Can this document put a game sprite into WebGL? In an opaque origin every image is cross-origin, the
+ * same host included, so texImage2D of an image loaded without CORS throws SecurityError: the game's
+ * sprites then cannot be drawn at all, whatever happens to the worker (HEX_BENCH §5).
+ */
+export async function probeSpriteUpload(spriteUrl: string): Promise<SpriteUploadProbe> {
+  const one = async (crossOrigin: string | null): Promise<string> => {
+    try {
+      const img = await loadImage(`${spriteUrl}${spriteUrl.includes("?") ? "&" : "?"}probe=${crossOrigin ?? "plain"}`, crossOrigin);
+      const c = document.createElement("canvas");
+      const gl = (c.getContext("webgl2") ?? c.getContext("webgl")) as WebGLRenderingContext | null;
+      if (!gl) return "error: no WebGL";
+      try {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        const err = gl.getError();
+        return err === gl.NO_ERROR ? "ok" : `error: GL ${err}`;
+      } finally {
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      }
+    } catch (err) {
+      return `error: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`.slice(0, 200);
+    }
+  };
+  return { plain: await one(null), cors: await one("anonymous") };
+}
+
+/**
+ * Bench pages only: from now on every `new Image()` of the page asks for CORS (`crossOrigin =
+ * "anonymous"`, set before `src`). It stands in for the fix WP-9 needs if the client must run in an opaque
+ * origin (HEX_BENCH §5): the game's loaders (sprite-cache.ts, entities.ts IconCache) set no crossOrigin,
+ * and WebGL refuses such images there. The sprite host must answer with Access-Control-Allow-Origin (the
+ * bench server does). The game code is not touched.
+ */
+export function corsImages(): void {
+  const Native = window.Image;
+  const CorsImage = function (width?: number, height?: number): HTMLImageElement {
+    const img = new Native(width, height);
+    img.crossOrigin = "anonymous";
+    return img;
+  } as unknown as typeof Image;
+  CorsImage.prototype = Native.prototype;
+  window.Image = CorsImage;
 }
 
 async function probeOne(make: () => Worker, mapId: string): Promise<string> {
@@ -347,7 +431,7 @@ async function probeOne(make: () => Worker, mapId: string): Promise<string> {
  * Can this document run the map worker (HW §6.9: "if the iframe gives no worker — generate on the main
  * thread under the transition screen")? Tries the script URL, then a Blob copy of it.
  */
-export async function probeWorkers(scriptUrl: string, mapId = layoutMapIds()[0]!): Promise<WorkerProbe> {
+export async function probeWorkers(scriptUrl: string, spriteUrl: string, mapId = layoutMapIds()[0]!): Promise<WorkerProbe> {
   const url = await probeOne(() => new Worker(scriptUrl), mapId);
   let blobUrl: string | null = null;
   let blob: string;
@@ -362,7 +446,7 @@ export async function probeWorkers(scriptUrl: string, mapId = layoutMapIds()[0]!
     if (blobUrl) URL.revokeObjectURL(blobUrl);
   }
   const env = browserEnv();
-  return { origin: String(self.origin), inIframe: env.inIframe, url, blob, webgl: env.webgl };
+  return { origin: env.origin, inIframe: env.inIframe, storage: env.storage, url, blob, webgl: env.webgl, sprites: await probeSpriteUpload(spriteUrl) };
 }
 
 /** genTile re-exported for pages that only want one tile. */
