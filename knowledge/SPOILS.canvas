@@ -368,7 +368,17 @@
 			"width": 680,
 			"height": 760,
 			"color": "1",
-			"text": "### Целостность и анти-абуз (WP-13)\nВетка `wp-13-integrity`, влито в `hex-world` (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §8, как сделано — §8.11.\n- web `apps/web/src/lib/integrity/`: граф аккаунтов (только прямые сильные связи, толпы → флаг `link_crowd`), корни кошельков (первый SOL до привязки), детекторы A-1…A-15 и Z-9 (`detectors/`, реестр загрузчиков событий `detectors/loaders.ts` — WP-8/WP-10), флаги без автобанов, санкции (только по флагу самого аккаунта) и апелляции, адрес выплаты (Z-6), реплеи-улики (аварийное удаление — только от `REPLAY_DISK_BUDGET_GB`)\n- cron `integrity` (03:00, бюджет 100 с) и `integrity-roots` (каждый час)\n- `/admin/integrity` — Флаги, Связи, Досье гильдии (Z-9, A-14), Санкции, Выплаты; запись — только `INTEGRITY_WRITERS`\n- game server: телеметрия выхода (A-11, σ нажатий по часам клиента), отчёт о падении → `POST /api/integrity/crash` (A-10)\n- env: `INTEGRITY_WRITERS`, `INTEGRITY_HASH_SECRET` (после `/privacy`), `INTEGRITY_ROOT_WHITELIST`, `REPLAY_DIR`, `REPLAY_DISK_BUDGET_GB`, `CRASH_DIR` (game server)\n- игроку: «Account & payouts», уведомления о санкции и о смене адреса выплаты, «Confirm it's you»\nКонтракты с другими пакетами — в их разделах `docs/HEX_WORLD_PLAN.md` (WP-8, 10, 11, 12, 16, 17)."
+			"text": "### Целостность и анти-абуз (WP-13)\nВетка `wp-13-integrity`, влито в `hex-world` (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §8, как сделано — §8.11.\n- web `apps/web/src/lib/integrity/`: граф аккаунтов (только прямые сильные связи, толпы → флаг `link_crowd`), корни кошельков (первый SOL до привязки), детекторы A-1…A-15 и Z-9 (`detectors/`, реестр загрузчиков событий `detectors/loaders.ts` — WP-8/WP-10, A-12 `late_spike` — WP-12), флаги без автобанов, санкции (только по флагу самого аккаунта) и апелляции, адрес выплаты (Z-6), реплеи-улики (аварийное удаление — только от `REPLAY_DISK_BUDGET_GB`)\n- cron `integrity` (03:00, бюджет 100 с) и `integrity-roots` (каждый час)\n- `/admin/integrity` — Флаги, Связи, Досье гильдии (Z-9, A-14), Санкции, Выплаты; запись — только `INTEGRITY_WRITERS`\n- game server: телеметрия выхода (A-11, σ нажатий по часам клиента), отчёт о падении → `POST /api/integrity/crash` (A-10)\n- env: `INTEGRITY_WRITERS`, `INTEGRITY_HASH_SECRET` (после `/privacy`), `INTEGRITY_ROOT_WHITELIST`, `REPLAY_DIR`, `REPLAY_DISK_BUDGET_GB`, `CRASH_DIR` (game server)\n- игроку: «Account & payouts», уведомления о санкции и о смене адреса выплаты, «Confirm it's you»\nКонтракты с другими пакетами — в их разделах `docs/HEX_WORLD_PLAN.md` (WP-8, 10, 11, 12, 16, 17)."
+		},
+		{
+			"id": "guildbasecode",
+			"type": "text",
+			"x": 2060,
+			"y": 2700,
+			"width": 680,
+			"height": 700,
+			"color": "4",
+			"text": "### База гильдии и членство (WP-12)\nВетка `wp-12-guild-base` (от `hex-world`), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §4–§5, как сделано — §5.9; выкатка — `docs/OPERATIONS.md` «База гильдии и членство».\n- web `apps/web/src/lib/guild/`: `base` (уровень, склад BP, шлюзы с заменой, апгрейд), `ration` (паёк за нефть), `storage` (общий склад), `members` (вход и выход, история, места рекрутов, отложенные кик / передача / роспуск, последний участник, лимит офицеров), `holders` (держатели счёта и приза — для WP-11, WP-16, WP-13)\n- миграция 038; cron `guild-recruit-term` (00:15) и `guild-pending` (каждые 5 мин)\n- игроку: Guild → Base, места рекрутов, отложенные действия с отменой, уровень базы на `/g/<TAG>`\n- `/admin/params`: множитель цен базы (после старта сезона только вниз) и выпуск ресурсов — публично в «Economy changes»\n- game server: паёк в рейде — бит в флагах `InvItem` (схема не меняется)\nДальше: донат — WP-10, доска по держателям — WP-11, призы и теги призёров — WP-16."
 		}
 	],
 	"edges": [
@@ -675,6 +685,46 @@
 			"toNode": "integrity",
 			"toSide": "top",
 			"label": "телеметрия, отчёт о падении"
+		},
+		{
+			"id": "e_guildbase_code",
+			"fromNode": "guildbase",
+			"fromSide": "right",
+			"toNode": "guildbasecode",
+			"toSide": "left",
+			"label": "реализация WP-12"
+		},
+		{
+			"id": "e_guildbasecode_rules",
+			"fromNode": "guildbasecode",
+			"fromSide": "bottom",
+			"toNode": "rulesbook",
+			"toSide": "right",
+			"label": "числа BASE"
+		},
+		{
+			"id": "e_cron_guildbasecode",
+			"fromNode": "cron",
+			"fromSide": "right",
+			"toNode": "guildbasecode",
+			"toSide": "top",
+			"label": "guild-recruit-term, guild-pending"
+		},
+		{
+			"id": "e_guildbasecode_integrity",
+			"fromNode": "guildbasecode",
+			"fromSide": "left",
+			"toNode": "integrity",
+			"toSide": "right",
+			"label": "история членства, A-12"
+		},
+		{
+			"id": "e_guildbasecode_seasons",
+			"fromNode": "guildbasecode",
+			"fromSide": "bottom",
+			"toNode": "seasons",
+			"toSide": "right",
+			"label": "держатели счёта и приза"
 		}
 	]
 }
