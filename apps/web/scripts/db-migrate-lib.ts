@@ -62,8 +62,33 @@ const DESTRUCTIVE_HINTS: [RegExp, string][] = [
   [/\bDROP DEFAULT\b/i, "drops a default the running build may rely on"],
 ];
 
+/** The statement without its string literals and quoted identifiers (their text never counts). */
+function withoutQuoted(s: string): string {
+  return s.replace(/'(?:[^']|'')*'/g, "''").replace(/"(?:[^"]|"")*"/g, '""');
+}
+
+/**
+ * `ADD COLUMN ... NOT NULL` (or PRIMARY KEY) without a default: the running build does not know the
+ * column, so every INSERT it makes into the table fails (and on a table with rows the statement itself
+ * fails). An identity, generated or serial column fills itself. Per ADD COLUMN of a multi-column ALTER.
+ */
+function addsRequiredColumn(s: string): boolean {
+  if (!/^ALTER TABLE/i.test(s)) return false;
+  const parts = withoutQuoted(s).split(/\bADD\s+COLUMN\b/i).slice(1);
+  return parts.some(
+    (p) => /\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(p) && !/\bDEFAULT\b|\bGENERATED\b|\b(SMALL|BIG)?SERIAL\d?\b/i.test(p),
+  );
+}
+
 export function classifyStatement(sql: string): ClassifiedStatement {
   const s = normalize(sql);
+  // Several statements in one string: only the first would be judged by the allowlist below.
+  if (!FK_BLOCK.test(s) && /;\s*\S/.test(withoutQuoted(s))) {
+    return { sql, kind: "destructive", reason: "several statements in one (each must be judged on its own)" };
+  }
+  if (addsRequiredColumn(s)) {
+    return { sql, kind: "destructive", reason: "a NOT NULL column without a default: the running build's INSERTs fail" };
+  }
   // ADD COLUMN that also drops or retypes something in the same ALTER is not additive.
   const multiAction = /^ALTER TABLE/i.test(s) && /,\s*(DROP|ALTER|RENAME)\b/i.test(s);
   if (!multiAction && (ADDITIVE.some((re) => re.test(s)) || FK_BLOCK.test(s))) {
@@ -128,6 +153,11 @@ export interface DbObjects {
   tables: Record<string, string[]>;
   /** enum type name → its labels */
   enums: Record<string, string[]>;
+  /**
+   * `table.column` of the columns an INSERT must name: NOT NULL, no default, not identity, not
+   * generated (rollback mode: a newer one of these breaks an older build's INSERTs).
+   */
+  required?: string[];
 }
 
 export interface UnknownObjects {
@@ -171,6 +201,15 @@ export function unknownObjects(snapshot: SnapshotLike, db: DbObjects, schemaName
     for (const v of values) if (!known.has(v)) out.enumValues.push(`${name}.${v}`);
   }
   return out;
+}
+
+/**
+ * Rollback mode: the newer columns (on tables the older build knows) that its INSERTs cannot leave out —
+ * NOT NULL without a default. The older build never names them, so every such INSERT fails.
+ */
+export function rollbackBlockers(newer: UnknownObjects, db: DbObjects): string[] {
+  const required = new Set(db.required ?? []);
+  return newer.columns.filter((c) => required.has(c));
 }
 
 export function hasUnknown(u: UnknownObjects): boolean {

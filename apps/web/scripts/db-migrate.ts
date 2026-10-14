@@ -34,6 +34,7 @@ import {
   missingObjects,
   parseArgs,
   parseSetDefault,
+  rollbackBlockers,
   unknownObjects,
   type DbObjects,
   type SnapshotLike,
@@ -99,10 +100,17 @@ async function dbObjects(pool: pg.Pool): Promise<DbObjects> {
   );
   const tables: Record<string, string[]> = {};
   for (const r of tbl.rows) tables[r.table_name] = [];
-  const cols = await pool.query<{ table_name: string; column_name: string }>(
-    `select table_name, column_name from information_schema.columns where table_schema = 'public' order by table_name, ordinal_position`,
+  const cols = await pool.query<{ table_name: string; column_name: string; required: boolean }>(
+    `select table_name, column_name,
+            (is_nullable = 'NO' and column_default is null and is_identity = 'NO' and is_generated = 'NEVER') as required
+       from information_schema.columns where table_schema = 'public' order by table_name, ordinal_position`,
   );
-  for (const r of cols.rows) tables[r.table_name]?.push(r.column_name);
+  const required: string[] = [];
+  for (const r of cols.rows) {
+    if (!tables[r.table_name]) continue;
+    tables[r.table_name]!.push(r.column_name);
+    if (r.required) required.push(`${r.table_name}.${r.column_name}`);
+  }
   const en = await pool.query<{ typname: string; enumlabel: string }>(
     `select t.typname, e.enumlabel
        from pg_type t
@@ -113,7 +121,7 @@ async function dbObjects(pool: pg.Pool): Promise<DbObjects> {
   );
   const enums: Record<string, string[]> = {};
   for (const r of en.rows) (enums[r.typname] ??= []).push(r.enumlabel);
-  return { tables, enums };
+  return { tables, enums, required };
 }
 
 /** Drops the SET DEFAULT statements that set a column's default to the value it already has. */
@@ -184,7 +192,15 @@ async function main(): Promise<void> {
       // An older build on a newer database: never diff (the newer objects would show up as drops),
       // only make sure every object this build reads or writes exists.
       const missing = missingObjects(snapshot, objects);
-      if (args.json) console.log(JSON.stringify({ ok: !hasUnknown(missing), mode: args.mode, missing, newer: unknown, statements: [] }));
+      const blockers = rollbackBlockers(unknown, objects);
+      if (args.json) {
+        console.log(JSON.stringify({ ok: !hasUnknown(missing) && blockers.length === 0, mode: args.mode, missing, blockers, newer: unknown, statements: [] }));
+      }
+      if (blockers.length > 0) {
+        console.error("[migrate] newer NOT NULL column(s) without a default on tables this build writes (its INSERTs leave them out and fail):");
+        for (const c of blockers) console.error(`  ! column ${c}`);
+        fail(EXIT.DESTRUCTIVE, "rollback refused: give them a default (or drop NOT NULL) in a SQL migration first; nothing applied");
+      }
       if (hasUnknown(missing)) {
         console.error("[migrate] the database lacks objects of src/db/schema.ts (this build would fail on them):");
         for (const t of missing.tables) console.error(`  ! table ${t}`);

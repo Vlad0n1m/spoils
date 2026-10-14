@@ -23,6 +23,7 @@ import {
   normalizeDefault,
   parseArgs,
   parseSetDefault,
+  rollbackBlockers,
   unknownObjects,
 } from "./db-migrate-lib";
 import { DEFAULT_INFRA_DB, assertReachable, infraTestDb, isLocalTestDb, pgReachable, pgSkip, query, resetInfraDb } from "./infra-test-db";
@@ -44,6 +45,11 @@ describe("classifyStatement", () => {
     `ALTER TABLE "users" ALTER COLUMN "balance_cents" SET DEFAULT 0;`,
     `DO $$ BEGIN\n ALTER TABLE "raid_hops" ADD CONSTRAINT "raid_hops_user_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;\nEXCEPTION\n WHEN duplicate_object THEN null;\nEND $$;`,
     `CREATE SEQUENCE IF NOT EXISTS "public"."s" INCREMENT BY 1;`,
+    // A required column that fills itself, and a ';' inside a literal or an identifier.
+    `ALTER TABLE "raids" ADD COLUMN "seq" bigserial NOT NULL;`,
+    `ALTER TABLE "raids" ADD COLUMN "n" integer GENERATED ALWAYS AS IDENTITY NOT NULL;`,
+    `ALTER TABLE "raids" ADD COLUMN "note" text DEFAULT 'a;b' NOT NULL;`,
+    `CREATE TABLE "semi;colon" ("a" integer);`,
   ];
   for (const sql of additive) {
     test(`additive: ${sql.slice(0, 60)}`, () => assert.equal(classifyStatement(sql).kind, "additive"));
@@ -63,6 +69,13 @@ describe("classifyStatement", () => {
     [`DELETE FROM "users";`, /deletes/],
     [`ALTER TABLE "raids" ADD COLUMN "x" text, DROP COLUMN "y";`, /drops/],
     [`ALTER TABLE "raids" DISABLE ROW LEVEL SECURITY;`, /allowlist/],
+    // Review: a NOT NULL column without a default breaks the running build's INSERTs.
+    [`ALTER TABLE "raids" ADD COLUMN "host_path" text NOT NULL;`, /NOT NULL column without a default/],
+    [`ALTER TABLE "raids" ADD COLUMN "a" text DEFAULT 'x', ADD COLUMN "b" text NOT NULL;`, /NOT NULL column without a default/],
+    [`ALTER TABLE "raids" ADD COLUMN "k" uuid PRIMARY KEY;`, /NOT NULL column without a default/],
+    // Review: only the first statement of a string would be judged.
+    [`CREATE TABLE "x" ("a" integer); DROP TABLE "users";`, /several statements/],
+    [`ALTER TABLE "raids" ADD COLUMN "x" text;\nTRUNCATE "users";`, /several statements/],
   ];
   for (const [sql, reason] of destructive) {
     test(`destructive: ${sql.slice(0, 60)}`, () => {
@@ -139,6 +152,15 @@ describe("missingObjects (rollback mode)", () => {
     assert.deepEqual(m, { tables: ["raids"], columns: ["users.nickname"], enums: [], enumValues: ["raid_status.settled"] });
     const noEnum = missingObjects(snapshot, { tables: { users: ["id", "nickname"], raids: ["match_id"] }, enums: {} });
     assert.deepEqual(noEnum.enums, ["raid_status"]);
+  });
+});
+
+describe("rollbackBlockers (review)", () => {
+  test("a newer NOT NULL column without a default on a table the older build writes refuses the rollback", () => {
+    const newer = { tables: ["wp17_new"], columns: ["raids.host_path", "raids.note"], enums: [], enumValues: [] };
+    const db = { tables: {}, enums: {}, required: ["raids.host_path", "raids.id", "wp17_new.id"] };
+    assert.deepEqual(rollbackBlockers(newer, db), ["raids.host_path"]);
+    assert.deepEqual(rollbackBlockers(newer, { tables: {}, enums: {} }), []);
   });
 });
 
@@ -269,6 +291,18 @@ describe(`migrate on a database (${DB.name})`, { skip: pgSkip(reachable, DB) }, 
     assert.match(bad.out, /column raids\.boss_bag_filled/);
     await sql(`drop table wp17_newer`);
     await sql(`alter table raids drop column wp17_newer_col`);
+    // Review: a newer NOT NULL column without a default — the rolled-back web's INSERTs into raids fail.
+    await sql(`alter table raids add column boss_bag_filled boolean default false not null`);
+    await sql(`alter table raids add column wp17_required int not null default 0`);
+    await sql(`alter table raids alter column wp17_required drop default`);
+    const req = migrate("--mode", "rollback");
+    assert.equal(req.code, EXIT.DESTRUCTIVE, req.out);
+    assert.match(req.out, /column raids\.wp17_required/);
+    assert.match(req.out, /INSERTs/);
+    await sql(`alter table raids alter column wp17_required set default 0`);
+    assert.equal(migrate("--mode", "rollback").code, EXIT.OK, "with a default the older build's INSERTs work");
+    await sql(`alter table raids drop column wp17_required`);
+    await sql(`alter table raids drop column boss_bag_filled`);
     assert.equal(migrate().code, EXIT.OK, "additive restores the column");
     assert.equal(migrate("--check").code, EXIT.OK);
   });
