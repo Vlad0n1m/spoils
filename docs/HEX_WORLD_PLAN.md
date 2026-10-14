@@ -1394,7 +1394,7 @@ WP-12, WP-14-web; не влито, не выкачено). Миграции не
   sha256 канонического JSON (тот же, что печатает `scripts/rules-digest.mjs` для `season`), замороженный хэш строки
   `seasons`, changelog и сам JSON.
 - **`/season`** — прежний дизайн сохранён (герой, живой фонд со значком сида — заголовок блока из доли фонда
-  `spendShareHeading(poolSpendPct)`, п. 253, — What-if, подиум, How it works); доска —
+  `spendShareHeading(poolSpendPct)`, п. 253, — What-if с долей фонда из того же сплита, подиум, How it works); доска —
   v1; добавлены `Daily standings` (`components/season/daily-standings.tsx`) и публичные журналы
   (`components/season/season-journals.tsx`): дайджесты недель с `−X pts (rule N)`, changelog правил, открытость мира по
   серверам (`world_tile_open` WP-7) и ивенты по серверам (`world_events` / `resource_units` WP-10), плюс прежний блок
@@ -2237,5 +2237,9 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 252. Опрос на телефоне: доска гильдий (`guild-board.tsx`) и `/season` (`season-live.tsx`, 20 с) опрашивают API только при
     видимой вкладке браузера (`usePageVisible`); первый ответ доски — при любой видимости (скрытый webview), при возврате
     на вкладку — чтение сразу (да). HW §0 (телефоны)
-253. Заголовок блока фонда на `/season` — `spendShareHeading(rules.poolSpendPct)` (`lib/season/format.ts`): «Half of every
-    spend» только при 50 %, иначе «N% of every spend» — заголовок не расходится с долей `DEFAULT_SPLITS` (да).
+253. Доля фонда в текстах и расчёте — из `DEFAULT_SPLITS`, а не «половина» руками: заголовок блока фонда на `/season` —
+    `spendShareHeading(rules.poolSpendPct)` («Half of every spend» только при 50 %, иначе «N% of every spend»), строка
+    фонда тизера главной — `spendShareWord`, калькулятор What-if прибавляет к фонду `bought × poolPct / 100` (было
+    `bought / 2`) и пишет долю словом; «top 3 guilds» в нём — `prizeTopLabel("guilds")` от родителя (сам файл не
+    импортирует книгу, иначе `ui-numbers` потребовал бы ALLOW для чисел кривой Meteora). Помощники — `lib/season/format.ts`
+    (`poolSpendPct`, `spendShareWord`, `spendShareHeading`) (да).

@@ -53,7 +53,7 @@ import {
   stateBanner,
   trendLabel,
 } from "../../components/season/board-text";
-import { spendShareHeading } from "./format";
+import { poolSpendPct, spendShareHeading, spendShareWord } from "./format";
 import { passWindowNotes } from "../../components/season/pass-copy";
 
 const { db, pool } = openTestDb();
@@ -599,11 +599,17 @@ describe("board/me: the week rows of the own guild and the journal detail (GS §
 // ------------------------------------------------------------------ /season: the pool block and the polls
 
 describe("/season: the pool heading follows the split; the boards rest in a background tab", () => {
-  test("the heading says what the split says", () => {
+  test("the heading, the landing strip and the What-if calculator say and use what the split says", () => {
     assert.equal(spendShareHeading(50), "Half of every spend");
     assert.equal(spendShareHeading(40), "40% of every spend");
+    assert.equal(spendShareWord(50), "Half");
+    assert.equal(poolSpendPct(), 50, "DEFAULT_SPLITS: half to the pool today");
     assert.match(code("../../app/season/season-live.tsx"), /spendShareHeading\(poolPct\)/);
     assert.doesNotMatch(code("../../app/season/season-live.tsx"), /"Half of every spend"/);
+    const whatIf = code("../../components/season/season-what-if.tsx");
+    assert.match(whatIf, /\(bought \* poolPct\) \/ 100/, "the What-if adds the pool's share, not a typed half");
+    assert.doesNotMatch(whatIf, /bought \/ 2|half of every spend|top 3 guilds/i);
+    assert.match(code("../../components/season/season-landing.tsx"), /spendShareWord\(/);
   });
 
   test("the board and the page poll only while the browser tab is visible", () => {

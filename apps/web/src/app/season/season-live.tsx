@@ -92,7 +92,7 @@ export function SeasonLive({
       <Ticker days={data.rules.seasonDays} name={s.preseason ? `${S1.NAME} — ${S1.TITLE}` : s.name} />
       <PoolBlock poolSpoils={poolSpoils} usd={usd} wallet={data.pool.wallet} poolPct={data.rules.poolSpendPct} />
       <section className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
-        <SeasonWhatIf passUsd={passUsd} poolUsd={usd} />
+        <SeasonWhatIf passUsd={passUsd} poolUsd={usd} poolPct={data.rules.poolSpendPct} prizeTop={prizeTopLabel("guilds").toLowerCase()} />
       </section>
       <Podium usd={usd} poolSpoils={poolSpoils} />
       <HowItWorks passUsd={passUsd} rules={data.rules} />

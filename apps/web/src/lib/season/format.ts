@@ -1,4 +1,5 @@
 /** Display helpers of the season views (server and client). */
+import { BPS_TOTAL, DEFAULT_SPLITS } from "../spoils-pay/rules";
 
 /** "12d 4h left" / "3h 20m left" / "5m left" / "ended". */
 export function timeLeftText(ms: number): string {
@@ -22,12 +23,20 @@ export function spoilsText(v: string | number): string {
 }
 
 /**
- * The /season pool block's heading from the pool's share of every spend (spoils-pay DEFAULT_SPLITS, the DTO's
- * `rules.poolSpendPct`): "Half of every spend" while the pool takes half, else "40% of every spend" — never a word
- * the split no longer says.
+ * The pool's share of every SPOILS spend in percent — spoils-pay DEFAULT_SPLITS, the pool line (what the season DTO's
+ * `rules.poolSpendPct` carries; the client's fallback before the DTO arrives).
  */
-export function spendShareHeading(pct: number): string {
+export function poolSpendPct(): number {
+  return Math.round((DEFAULT_SPLITS.filter((x) => x.to === "pool").reduce((n, x) => n + x.bps, 0) * 100) / BPS_TOTAL);
+}
+
+/** The pool's share as a word: "Half" while the pool takes half, else "40%" — never a word the split no longer says. */
+export function spendShareWord(pct: number): string {
   const p = Math.round(pct * 10) / 10;
-  if (p === 50) return "Half of every spend";
-  return `${p.toLocaleString("en-US")}% of every spend`;
+  return p === 50 ? "Half" : `${p.toLocaleString("en-US")}%`;
+}
+
+/** The /season pool block's heading: "Half of every spend" / "40% of every spend" (spendShareWord). */
+export function spendShareHeading(pct: number): string {
+  return `${spendShareWord(pct)} of every spend`;
 }

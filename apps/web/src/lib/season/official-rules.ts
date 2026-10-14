@@ -79,7 +79,7 @@ export const OFFICIAL_RULES: OfficialRules = {
   ],
   contact: {
     title: "Appeals and disputes",
-    body: `A guild leader appeals the provisional standings within the ${appealWindowLabel()} window; any other dispute about points, a prize or a disqualification goes to the same address — write with your nickname and guild tag:`,
+    body: `Appeals of the provisional standings (a guild leader, within the ${appealWindowLabel()} window) and any other dispute about points, a prize or a disqualification: write to this address with your nickname and guild tag —`,
     email: SEASON_CONTACT_EMAIL,
   },
 };

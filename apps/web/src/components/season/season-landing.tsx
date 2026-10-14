@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { S1, SEASON, cosmeticPlacesLabel, prizePlaceShareLabel, prizeSplitLabel, prizeTopLabel, seasonLengthLabel } from "@extract/shared";
-import { countdownParts, spoilsText } from "@/lib/season/format";
+import { countdownParts, poolSpendPct, spendShareWord, spoilsText } from "@/lib/season/format";
 import type { SeasonPublicDto } from "@/lib/season/types";
 import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
 import { PreseasonNote } from "./preseason-note";
@@ -166,7 +166,7 @@ export function SeasonTeaser() {
             <div>
               <p className="font-body text-xs font-extrabold uppercase tracking-wider text-white/70 md:text-[13px]">Prize pool · live</p>
               <p className="toon-text mt-1 font-display text-5xl tabular-nums text-zooa-lime">{spoils !== null ? spoilsText(spoils) : "—"}</p>
-              <p className="font-body text-sm text-white/60">SPOILS{usd !== null ? ` ≈ ${usdText(usd)}` : ""} · half of every SPOILS spend</p>
+              <p className="font-body text-sm text-white/60">SPOILS{usd !== null ? ` ≈ ${usdText(usd)}` : ""} · {spendShareWord(data?.rules.poolSpendPct ?? poolSpendPct()).toLowerCase()} of every SPOILS spend</p>
               <a href={seedTxUrl()} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 rounded-full border-[3px] border-black bg-zooa-lime px-3 py-1 font-display text-sm text-black shadow-[0_3px_0_#000] md:text-base">
                 <span aria-hidden>🚀</span> The dev seeded the first {SEASON_SEED.spoils.toLocaleString("en-US")} SPOILS <span className="font-body text-xs font-bold text-black/60">tx ↗</span>
               </a>
@@ -200,7 +200,13 @@ export function SeasonTeaser() {
         </Link>
       </div>
       <div className="relative mx-auto mt-12 w-full max-w-6xl px-4 md:px-8">
-        <SeasonWhatIf passUsd={(data?.rules.passUsdCents ?? SEASON.PASS_USD_CENTS) / 100} poolUsd={usd} compact />
+        <SeasonWhatIf
+          passUsd={(data?.rules.passUsdCents ?? SEASON.PASS_USD_CENTS) / 100}
+          poolUsd={usd}
+          poolPct={data?.rules.poolSpendPct ?? poolSpendPct()}
+          prizeTop={prizeTopLabel("guilds").toLowerCase()}
+          compact
+        />
       </div>
     </section>
   );
