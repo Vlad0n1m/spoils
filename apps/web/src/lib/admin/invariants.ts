@@ -2,6 +2,8 @@ import { desc, sql, type SQL } from "drizzle-orm";
 import { CR } from "@extract/shared";
 import { invariantRuns, type InvariantCheckResult, type InvariantRunRow } from "../../db/schema";
 import type { Db, Tx } from "../inventory/db";
+import { linksCheck } from "./invariants/links";
+import { staffCheck } from "./invariants/staff";
 
 /**
  * B6 nightly invariant check (docs/ALPHA_PLAN.md): items, CR and market money must agree with
@@ -264,6 +266,9 @@ export const CHECKS: readonly CheckDef[] = [
       return { ...out, detail: `в пуле ${Number(p.rows[0]?.n ?? 0)}` };
     },
   },
+  // --- WP-13 --- integrity (lib/admin/invariants/*.ts)
+  linksCheck,
+  staffCheck,
 ];
 
 export interface InvariantRun {

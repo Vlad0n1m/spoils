@@ -10,7 +10,8 @@
  * after RETRY_MS (and whenever a new chunk arrives). A 4xx answer drops that chunk (logged).
  *
  * Recording runs only when the web API is configured (WEB_API_BASE_URL + GAME_SERVER_HMAC_SECRET)
- * and REPLAY_RECORD is not "0" (the switch to turn it off without a deploy of the code).
+ * and REPLAY_RECORD is not "0" (the switch to turn it off without a deploy of the code). Chunks without
+ * a human on the map are not uploaded (uploadWorthy, HW §13); the web keeps them on disk (REPLAY_DIR).
  */
 
 import { promisify } from "node:util";
@@ -78,7 +79,7 @@ export class ReplayUploader {
   private readonly queue: Pending[] = [];
   private pumping = false;
   private retry: unknown = null;
-  readonly stats = { queued: 0, sent: 0, dropped: 0, rejected: 0, failedRounds: 0 };
+  readonly stats = { queued: 0, sent: 0, dropped: 0, rejected: 0, failedRounds: 0, empty: 0 };
 
   constructor(deps: Partial<ReplayUploaderDeps> = {}) {
     this.deps = { ...defaultUploaderDeps(), ...deps };
@@ -91,6 +92,10 @@ export class ReplayUploader {
 
   /** Compress, queue and start posting a sealed chunk. Never rejects. */
   async submit(meta: ReplayShardMeta, chunk: SealedReplayChunk): Promise<void> {
+    if (!uploadWorthy(chunk)) {
+      this.stats.empty++;
+      return;
+    }
     try {
       const data = await this.deps.compress(chunk.raw);
       if (data.length > REPLAY.MAX_CHUNK_BYTES) {
@@ -188,6 +193,16 @@ export class ReplayUploader {
     if (this.retry !== null) this.deps.clearTimer(this.retry);
     this.retry = null;
   }
+}
+
+/**
+ * HW §13 (WP-13): replays are kept only while people are on the map. A chunk in which no human was
+ * alive on the map is not uploaded (the viewer shows the gap of its seq); the final chunk still goes
+ * when the shard ever had an entry (it closes the replay), and a shard nobody entered leaves no replay.
+ */
+export function uploadWorthy(chunk: Pick<SealedReplayChunk, "humans" | "final" | "entries">): boolean {
+  if (chunk.humans) return true;
+  return chunk.final && chunk.entries > 0;
 }
 
 /** The process-wide uploader every shard's recorder feeds. */

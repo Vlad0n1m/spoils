@@ -13,13 +13,13 @@ import { REPLAY, decodeReplayChunk, encodeReplayChunk, type ReplayChunkUpload } 
 import type { PostResult } from "../net/web-api.js";
 import type { SealedReplayChunk } from "../sim/replay-recorder.js";
 import { testMatch, worldMatch } from "../sim/test-utils.js";
-import { ReplayUploader, startShardReplay, type ReplayShardMeta } from "./replay-upload.js";
+import { ReplayUploader, startShardReplay, uploadWorthy, type ReplayShardMeta } from "./replay-upload.js";
 
 const meta: ReplayShardMeta = { matchId: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", cycleId: 1234, shard: 0, mapId: "steppe", cycleStartsAt: 1_700_000_000_000, genVersion: 4 };
 
-function chunk(seq: number, final = false): SealedReplayChunk {
+function chunk(seq: number, final = false, humans = true, entries = 3): SealedReplayChunk {
   const raw = encodeReplayChunk({ v: REPLAY.VERSION, seq, startMs: seq * 60_000, endMs: (seq + 1) * 60_000, final, roster: [], frames: [], events: [{ t: seq * 60_000, type: "wipe" }] });
-  return { seq, startMs: seq * 60_000, endMs: (seq + 1) * 60_000, frames: 0, events: 1, entries: 3, final, raw };
+  return { seq, startMs: seq * 60_000, endMs: (seq + 1) * 60_000, frames: 0, events: 1, entries, final, humans, raw };
 }
 
 function harness(results: Array<PostResult["status"]> = []) {
@@ -119,4 +119,18 @@ test("startShardReplay records world shards only, and only when enabled", () => 
   const { m } = worldMatch();
   assert.equal(startShardReplay(m, h.up, false), null, "recording off");
   assert.ok(startShardReplay(m, h.up, true));
+});
+
+test("HW §13 (WP-13): chunks without a human on the map are not uploaded; the final one closes a replay that had entries", async () => {
+  assert.equal(uploadWorthy({ humans: true, final: false, entries: 0 }), true);
+  assert.equal(uploadWorthy({ humans: false, final: false, entries: 5 }), false);
+  assert.equal(uploadWorthy({ humans: false, final: true, entries: 5 }), true);
+  assert.equal(uploadWorthy({ humans: false, final: true, entries: 0 }), false, "a shard nobody entered leaves no replay");
+  const h = harness();
+  await h.up.submit(meta, chunk(0, false, false));
+  await h.up.submit(meta, chunk(1, false, true));
+  await h.up.submit(meta, chunk(2, false, false));
+  await h.up.submit(meta, chunk(3, true, false));
+  assert.deepEqual(h.posted.map((b) => b.seq), [1, 3]);
+  assert.equal(h.up.stats.empty, 2);
 });
