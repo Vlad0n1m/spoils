@@ -48,6 +48,30 @@ function rawGet(path) {
   });
 }
 
+/**
+ * A raw POST with the given headers (a declared length the body does not have): the status code.
+ * @param {string} path
+ * @param {string} body
+ * @param {Record<string, string>} headers
+ */
+function rawPost(path, body, headers) {
+  const { port } = new URL(base);
+  const head = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("");
+  return new Promise((ok, fail) => {
+    const s = connect(Number(port), "127.0.0.1", () => s.write(`POST ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${head}\r\n${body}`));
+    let data = "";
+    s.on("data", (d) => {
+      data += d;
+      const m = /^HTTP\/1\.1 (\d+)/.exec(data);
+      if (m) {
+        s.destroy();
+        ok(Number(m[1]));
+      }
+    });
+    s.on("error", fail);
+  });
+}
+
 test("serves the bench pages, a directory's index.html and the public files, with CORS", async () => {
   const r = await fetch(`${base}/bench/page.html`);
   assert.equal(r.status, 200);
@@ -80,6 +104,54 @@ test("POST /results saves JSON under a made-up name; not JSON is a 400", async (
   assert.deepEqual(JSON.parse(readFileSync(join(outDir, file), "utf8")).body, { a: 1 });
   assert.equal((await fetch(`${base}/results`, { method: "POST", body: "{" })).status, 400);
   assert.equal((await fetch(`${base}/results`)).status, 405);
+});
+
+test("POST /results: sends in the same millisecond from the same browser are separate files, none lost", async () => {
+  const before = new Set(readdirSync(outDir));
+  const sends = Array.from({ length: 12 }, (_, i) =>
+    fetch(`${base}/results?kind=hop`, { method: "POST", body: JSON.stringify({ i }), headers: { "user-agent": "SamePhone/1" } }).then(async (r) => {
+      assert.equal(r.status, 201);
+      return /** @type {{ file: string }} */ (await r.json()).file;
+    }),
+  );
+  const files = await Promise.all(sends);
+  assert.equal(new Set(files).size, 12);
+  const fresh = readdirSync(outDir).filter((f) => !before.has(f));
+  assert.equal(fresh.length, 12);
+  const got = fresh.map((f) => JSON.parse(readFileSync(join(outDir, f), "utf8")).body.i).sort((a, b) => a - b);
+  assert.deepEqual(got, Array.from({ length: 12 }, (_, i) => i));
+});
+
+test("POST /results: over 4 MB is a 413 by the declared length too; the inbox stops at its cap with a 507", async () => {
+  const big = await rawPost("/results?kind=tile", "{}", { "content-length": String(5 * 1024 * 1024) });
+  assert.equal(big, 413);
+  const capDir = join(tmp, "cap-out");
+  const small = await startServer({ host: "127.0.0.1", port: 0, outDir: capDir, benchDir, publicDir, log: () => {}, maxResultsBytes: 600 });
+  try {
+    const at = `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (small.address()).port}`;
+    const send = () => fetch(`${at}/results?kind=tile`, { method: "POST", body: JSON.stringify({ pad: "x".repeat(200) }) });
+    assert.equal((await send()).status, 201);
+    const full = await send();
+    assert.equal(full.status, 507);
+    assert.equal(readdirSync(capDir).length, 1);
+  } finally {
+    small.close();
+  }
+});
+
+test("the results are not served, even when the out dir sits inside the /bench/ root", async () => {
+  const inside = join(benchDir, "out");
+  mkdirSync(inside, { recursive: true });
+  writeFileSync(join(inside, "device-tile-x.json"), JSON.stringify({ from: "192.168.1.20" }));
+  const s = await startServer({ host: "127.0.0.1", port: 0, outDir: inside, benchDir, publicDir, log: () => {} });
+  try {
+    const at = `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (s.address()).port}`;
+    assert.equal((await fetch(`${at}/bench/out/device-tile-x.json`)).status, 404);
+    assert.equal((await fetch(`${at}/bench/out/`)).status, 404);
+    assert.equal((await fetch(`${at}/bench/page.html`)).status, 200);
+  } finally {
+    s.close();
+  }
 });
 
 test("the stand-in network answers with CORS after the delay", async () => {

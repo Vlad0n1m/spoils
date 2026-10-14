@@ -5,7 +5,8 @@
 // GET /mock/delay?ms=N answers after N ms; a WebSocket on /mock/ws?delay=N&bytes=B is accepted after N ms
 // (TCP + TLS + upgrade of a new connection) and sends one B-byte JSON message (JOIN + state).
 // POST /results?kind=K: a device run sends its JSON here (the pages' "Send to bench server"; a phone page on
-// http://<lan-ip> is not a secure context, so it has no Clipboard API) → <outDir>/device-*.json.
+// http://<lan-ip> is not a secure context, so it has no Clipboard API) → <outDir>/device-*.json, one new file
+// per body (never an overwrite), up to `maxResultsBytes` per server; the out dir itself is never served.
 // GET /iframe-host?src=<url>&sandbox=<tokens>: a page that frames `src`, as idosgames.com frames a game.
 // A bad request (malformed %-escape, a path outside the roots) gets 400/404; nothing a client sends ends the
 // server: a phone run must not die on one stray request.
@@ -82,15 +83,60 @@ function acceptWs(req, socket, delayMs, bytes) {
   }, delayMs);
 }
 
+/** One device result at most (bytes of the request body). */
+export const RESULT_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The results inbox of one server. `--serve` listens on the LAN, so anybody in the Wi-Fi can POST: every
+ * body gets its own file (never an overwrite: two sends in the same millisecond from the same browser are two
+ * runs), and the inbox stops taking files past `maxTotalBytes` instead of filling the disk.
+ * @param {string} outDir
+ * @param {number} maxTotalBytes
+ */
+function resultsInbox(outDir, maxTotalBytes) {
+  let seq = 0;
+  let total = 0;
+  return {
+    /** @param {number} bytes */
+    full: (bytes) => total + bytes > maxTotalBytes,
+    /**
+     * @param {string} kind
+     * @param {string} ua
+     * @param {string} text
+     * @returns {string} the file name
+     */
+    save(kind, ua, text) {
+      mkdirSync(outDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      for (;;) {
+        const file = `device-${kind}-${stamp}-${String(++seq).padStart(4, "0")}-${ua}.json`;
+        try {
+          // `wx`: a name that exists (another server on the same out dir) is a retry with the next number.
+          writeFileSync(join(outDir, file), text, { flag: "wx" });
+          total += Buffer.byteLength(text);
+          return file;
+        } catch (err) {
+          if (/** @type {NodeJS.ErrnoException} */ (err).code !== "EEXIST") throw err;
+        }
+      }
+    },
+  };
+}
+
 /**
  * A device's results (POST /results): ≤ 4 MB of JSON, saved under a name the server makes up.
  * @param {import("node:http").IncomingMessage} req
  * @param {import("node:http").ServerResponse} res
- * @param {string} outDir
+ * @param {ReturnType<typeof resultsInbox>} inbox
  * @param {(line: string) => void} log
  */
-function saveResults(req, res, outDir, log) {
+function saveResults(req, res, inbox, log) {
   const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "POST", "access-control-allow-headers": "content-type" };
+  /** @param {number} status @param {string} error */
+  const fail = (status, error) => {
+    res.writeHead(status, { ...cors, "content-type": "application/json", connection: "close" });
+    res.end(JSON.stringify({ error }));
+  };
   if (req.method === "OPTIONS") {
     res.writeHead(204, cors);
     return res.end();
@@ -99,34 +145,39 @@ function saveResults(req, res, outDir, log) {
     res.writeHead(405, cors);
     return res.end();
   }
+  // A declared length over the limit is refused before a byte is read.
+  const declared = Number(req.headers["content-length"] ?? NaN);
+  if (declared > RESULT_MAX_BYTES) {
+    req.resume();
+    return fail(413, "over 4 MB");
+  }
   /** @type {Buffer[]} */
   const chunks = [];
   let size = 0;
   let tooBig = false;
   req.on("data", (/** @type {Buffer} */ c) => {
     size += c.length;
-    if (size > 4 * 1024 * 1024) tooBig = true;
+    if (size > RESULT_MAX_BYTES) tooBig = true;
     else chunks.push(c);
   });
   req.on("error", () => {});
   req.on("end", () => {
-    if (tooBig) {
-      res.writeHead(413, { ...cors, "content-type": "application/json" });
-      return res.end(JSON.stringify({ error: "over 4 MB" }));
-    }
+    if (tooBig) return fail(413, "over 4 MB");
     let body;
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     } catch {
-      res.writeHead(400, { ...cors, "content-type": "application/json" });
-      return res.end(JSON.stringify({ error: "not JSON" }));
+      return fail(400, "not JSON");
     }
     const url = new URL(req.url ?? "/", "http://x");
     const kind = (url.searchParams.get("kind") ?? "run").replace(/[^a-z0-9-]/gi, "").slice(0, 16) || "run";
     const ua = String(req.headers["user-agent"] ?? "").replace(/[^a-z0-9]+/gi, "-").slice(0, 60);
-    const file = `device-${kind}-${new Date().toISOString().replace(/[:.]/g, "-")}-${ua}.json`;
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(join(outDir, file), JSON.stringify({ receivedAt: new Date().toISOString(), userAgent: req.headers["user-agent"] ?? null, from: req.socket.remoteAddress ?? null, kind, body }, null, 2));
+    const text = JSON.stringify({ receivedAt: new Date().toISOString(), userAgent: req.headers["user-agent"] ?? null, from: req.socket.remoteAddress ?? null, kind, body }, null, 2);
+    if (inbox.full(Buffer.byteLength(text))) {
+      log(`results from ${req.socket.remoteAddress} refused: the inbox of this server is full`);
+      return fail(507, "results inbox full: restart the bench server");
+    }
+    const file = inbox.save(kind, ua, text);
     log(`results from ${req.socket.remoteAddress}: ${file}`);
     res.writeHead(201, { ...cors, "content-type": "application/json" });
     res.end(JSON.stringify({ file }));
@@ -147,10 +198,17 @@ export function iframeHostHtml(url) {
 }
 
 /**
- * @param {{ host: string, port: number, outDir: string, logRequests?: boolean, benchDir?: string, publicDir?: string, log?: (line: string) => void }} o
+ * `maxResultsBytes`: what POST /results may write over the server's life (default 256 MB).
+ * @param {{ host: string, port: number, outDir: string, logRequests?: boolean, benchDir?: string, publicDir?: string, log?: (line: string) => void, maxResultsBytes?: number }} o
  * @returns {Promise<import("node:http").Server>}
  */
-export function startServer({ host, port, outDir, logRequests = false, benchDir = here, publicDir = resolve(root, "apps/web/public"), log = console.log }) {
+export function startServer({ host, port, outDir, logRequests = false, benchDir = here, publicDir = resolve(root, "apps/web/public"), log = console.log, maxResultsBytes = 256 * 1024 * 1024 }) {
+  const inbox = resultsInbox(outDir, maxResultsBytes);
+  // The results (device-*.json: LAN addresses and user agents of the phones, the runs) are not pages: the
+  // default out dir is scripts/bench/out, inside the /bench/ root a LAN client can read.
+  const outAbs = resolve(outDir);
+  /** @param {string} f */
+  const servable = (f) => f !== outAbs && !f.startsWith(outAbs + sep);
   /**
    * @param {import("node:http").IncomingMessage} req
    * @param {import("node:http").ServerResponse} res
@@ -167,7 +225,7 @@ export function startServer({ host, port, outDir, logRequests = false, benchDir 
       }, ms);
       return;
     }
-    if (url.pathname === "/results") return saveResults(req, res, outDir, log);
+    if (url.pathname === "/results") return saveResults(req, res, inbox, log);
     if (url.pathname === "/iframe-host") {
       // The iDos layout: our page in a cross-origin iframe (here 127.0.0.1 hosts, localhost is framed).
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -181,7 +239,7 @@ export function startServer({ host, port, outDir, logRequests = false, benchDir 
     // The raw path (URL keeps it %-encoded): resolveServePath decodes it once and refuses a malformed one.
     const f = url.pathname.startsWith("/bench/") ? resolveServePath(benchDir, url.pathname.slice("/bench/".length)) : null;
     const g = f ?? resolveServePath(publicDir, url.pathname.slice(1));
-    if (g) return sendFile(res, g);
+    if (g && servable(g)) return sendFile(res, g);
     const bad = hasBadEscape(url.pathname);
     res.writeHead(bad ? 400 : 404);
     res.end(bad ? "bad request" : "not found");
