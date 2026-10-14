@@ -1,12 +1,12 @@
 /**
  * What other modules call when their data touches the chat (WP-14): the guild's system lines ("X joined"),
- * a disbanded guild's channel, an account merge (lib/account/merge.ts). No import of lib/guild here (it
- * imports this module).
+ * the account's channels changed (a guild joined or left), a disbanded guild's channel, an account merge
+ * (lib/account/merge.ts). No import of lib/guild here (it imports this module).
  */
 import { sql } from "drizzle-orm";
 import { CHAT, chatChannelKey } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { insertLine } from "./send";
+import { insertLine, notifyCtl } from "./send";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -15,6 +15,16 @@ export async function postGuildSystem(tx: Q, guildId: string, body: string, now:
   const text = body.trim().slice(0, CHAT.CHANNELS.guild.maxChars);
   if (!text) return;
   await insertLine(tx, { channel: chatChannelKey("guild", guildId), userId: null, nickname: "", tag: null, kind: "system", body: text }, now);
+}
+
+/**
+ * `userId` joined or left a guild (lib/guild/members.ts openSpan / closeSpan), inside the caller's transaction: on commit
+ * every web process drops the account's cached chat context (CHAT.CACHE.CHANNELS_MS) and answers its waiting poll at once
+ * with the new channel list (poll.ts), so the Guild tab and the Guild panel's chat (WP-14 client) get the guild's channel
+ * without the old ~25 s wait.
+ */
+export async function chatContextChanged(tx: Q, userId: string): Promise<void> {
+  await notifyCtl(tx, { ctx: userId.toLowerCase() });
 }
 
 /**

@@ -62,15 +62,29 @@ export interface DockView {
 /**
  * The dock's loop rule (HW §11.2, §11.6, §11.7): the client runs in the lobby on a visible tab when the PC dock shows
  * (folded or open), the drawer is open or a GuildChat pane is mounted (a phone too); it polls folded only for the
- * folded PC dock with no pane; the channel read now — the open dock's tab, else a pane's Guild channel.
+ * folded PC dock with no pane. The channel read now is the one on top: on a phone the open drawer covers the Guild
+ * panel (its tab is read); on PC the panel covers the dock (the dock stays open under the panel's dim), so a pane's
+ * Guild channel is read, not the hidden dock tab.
  */
 export function dockLoop(v: DockView): { active: boolean; folded: boolean; reading: string | null } {
   const embedded = v.embeds > 0;
+  const paneOnTop = embedded && (v.desktop || !v.open);
   return {
     active: v.session !== "anon" && !v.hidden && v.visible && (v.desktop || v.open || embedded),
     folded: v.desktop && !v.open && !embedded,
-    reading: v.open ? v.tabKey : embedded ? v.guildKey : null,
+    reading: paneOnTop ? v.guildKey : v.open ? v.tabKey : null,
   };
+}
+
+/**
+ * Where the Guild panel's chat (chat-dock.tsx GuildChat) sits on a phone while the on-screen keyboard is up (HW §11.6:
+ * the input stays at the bottom and follows visualViewport): a fixed sheet over the visible viewport (`vv`), or null —
+ * in place (PC; no keyboard; a webview that shrinks the layout itself, where the panel already fits). `layoutHeight` —
+ * the layout viewport (document.documentElement.clientHeight), which the keyboard does not shrink on iOS or Chrome.
+ */
+export function keyboardSheet(vv: { height: number; top: number } | null, layoutHeight: number, desktop: boolean): { top: number; height: number } | null {
+  if (desktop || !vv || !(layoutHeight > 0) || !(vv.height > 0)) return null;
+  return layoutHeight - vv.height >= CHAT.UI.KEYBOARD_MIN_PX ? { top: Math.max(0, vv.top), height: vv.height } : null;
 }
 
 const EMPTY: ChatSnapshot = { status: "idle", channels: [], lines: {}, gaps: {}, unread: {}, viewed: {}, feedHideName: false, guest: false };
@@ -218,6 +232,17 @@ export class ChatClient {
    */
   refresh(): void {
     this.cursors.clear();
+    if (this.ctrl && !this.ctrl.signal.aborted) {
+      this.refreshing = true;
+      this.ctrl.abort();
+    }
+  }
+
+  /**
+   * The waiting poll ends now and the next one starts after the usual gap, cursors kept (the Guild panel's chat when the
+   * account's guild channel is not in the list yet: the server answers the new list to a new poll — WP-14 client).
+   */
+  repoll(): void {
     if (this.ctrl && !this.ctrl.signal.aborted) {
       this.refreshing = true;
       this.ctrl.abort();

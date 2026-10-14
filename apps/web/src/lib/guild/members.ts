@@ -33,7 +33,7 @@ import {
   type SeatKind,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { dropGuildChat, postGuildSystem } from "../chat/membership";
+import { chatContextChanged, dropGuildChat, postGuildSystem } from "../chat/membership";
 import { seasonLocks, type SeasonLocks } from "../integrity/season-clock";
 import { seasonNow, type SeasonInfo } from "../season/config";
 import { boardTopGuildIds } from "../season/points";
@@ -64,6 +64,7 @@ export async function openSpan(tx: Tx, userId: string, guildId: string, at: numb
     where user_id = ${userId}::uuid and ended_at is null`);
   await tx.execute(sql`
     insert into guild_member_history (user_id, guild_id, joined_at) values (${userId}::uuid, ${guildId}::uuid, ${new Date(at)})`);
+  await chatContextChanged(tx, userId);
 }
 
 /**
@@ -71,6 +72,7 @@ export async function openSpan(tx: Tx, userId: string, guildId: string, at: numb
  * migration 038 and missed by its backfill) gets the closed span written from `joinedAt`.
  */
 export async function closeSpan(tx: Tx, userId: string, guildId: string, joinedAt: number, at: number, end: MemberEnd, reason: string | null = null): Promise<void> {
+  await chatContextChanged(tx, userId);
   const r = await tx.execute(sql`
     update guild_member_history set ended_at = greatest(joined_at, ${new Date(at)}), "end" = ${end}, reason = ${reason}
     where user_id = ${userId}::uuid and guild_id = ${guildId}::uuid and ended_at is null`);

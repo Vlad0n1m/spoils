@@ -164,7 +164,7 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
         )
       ) : tab === "chat" ? (
         guild ? (
-          <GuildChat />
+          <GuildChat guildTag={guild.tag} />
         ) : (
           <NoGuildHint text="Join or create a guild to chat with it." onGuild={() => onTab("guild")} />
         )

@@ -29,6 +29,7 @@ import { partyAction } from "../social/party";
 import { feedSince, flushFeed } from "./feed";
 import { postFeed } from "../world/events";
 import { upgradeBase } from "../guild/base";
+import { addMember, removeMember } from "../guild/members";
 import { appealChat, decideChatAppeal } from "./appeals";
 import { blockUser, listBlocks, unblockUser } from "./blocks";
 import { chatBadges, loadChatContext, loadSettings, markRead } from "./channels";
@@ -1134,5 +1135,51 @@ describe("races, long lines and lifted auto actions (WP-14 review)", () => {
   test("admin search: a uuid-looking query that is no uuid is a nickname search, not a database error", async () => {
     const admin = await user({ admin: true });
     assert.equal(await searchLines(db, { id: admin.id, nickname: admin.nick }, "-".repeat(36)), null);
+  });
+});
+
+describe("the Guild panel's chat after joining (WP-14 client review)", () => {
+  const who = (u: U) => ({ userId: u.id, nickname: u.nick, guest: false });
+  const cursorsOf = (r: { channels: Record<string, { cursor: number }> }) => new Map(Object.entries(r.channels).map(([k, p]) => [k, p.cursor]));
+
+  test("joining or leaving a guild answers the account's waiting poll at once with the new channel list ({ctx} NOTIFY)", async () => {
+    const hub = new ChatHub(db);
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [a, lead] = [await user(), await user()];
+      const gid = await guild("JNX", [lead, "leader"]);
+      const key = `guild:${gid}`;
+      const first = await hub.poll(who(a), new Map(), 0);
+      assert.ok(!(key in first.channels));
+      // `a` waits with a cached context of no guild (CHAT.CACHE.CHANNELS_MS); the waiting poll listens to no guild channel.
+      const waiting = hub.poll(who(a), cursorsOf(first), 10_000);
+      await sleep(100);
+      const t0 = Date.now();
+      assert.ok(await db.transaction((tx) => addMember(tx, gid, a.id, "member", a.nick, t0)));
+      const r = await waiting;
+      assert.ok(Date.now() - t0 < 2_000, `answered in ${Date.now() - t0} ms`);
+      assert.ok(r.info?.channels.some((c) => c.key === key && c.kind === "guild"), "the new channel list");
+      assert.deepEqual(r.channels[key]?.lines.map((l) => l.text), [`${a.nick} joined`], "with the guild's first page");
+      // Leaving: answered at once too, without the guild.
+      const waiting2 = hub.poll(who(a), cursorsOf(r), 10_000);
+      await sleep(100);
+      const t1 = Date.now();
+      const left = await db.transaction((tx) => removeMember(tx, gid, a.id, "left", t1));
+      assert.ok(left.removed);
+      const r2 = await waiting2;
+      assert.ok(Date.now() - t1 < 2_000, `answered in ${Date.now() - t1} ms`);
+      assert.ok(r2.info && !r2.info.channels.some((c) => c.key === key));
+      // A context change that moves no channel (a sanction, say) wakes the poll without answering it.
+      const waiting3 = hub.poll(who(a), cursorsOf(r2), 1_500);
+      await sleep(100);
+      hub.contextChanged(a.id);
+      const t2 = Date.now();
+      const r3 = await waiting3;
+      assert.ok(Date.now() - t2 > 800, "it kept waiting");
+      assert.equal(Object.values(r3.channels).reduce((n, p) => n + p.lines.length, 0), 0);
+    } finally {
+      await hub.stop();
+    }
   });
 });

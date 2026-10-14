@@ -34,7 +34,7 @@ import Link from "next/link";
 import clsx from "clsx";
 import { CHAT, chatBadgeText, type ChatChannelKind } from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
-import { ChatClient, dockLoop, type ChatSnapshot } from "@/lib/chat/client";
+import { ChatClient, dockLoop, keyboardSheet, type ChatSnapshot } from "@/lib/chat/client";
 import type { ChatLineDto } from "@/lib/chat/lines";
 import { chatLinks } from "@/lib/chat/links";
 import type { ChannelInfo } from "@/lib/chat/poll";
@@ -239,7 +239,8 @@ export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: s
     };
   }, [active, client]);
 
-  // The tab read now: the open dock's, else the Guild channel of a GuildChat pane (the phone drawer covers the pane).
+  // The channel read now — the one on top: a GuildChat pane's Guild channel (on PC the panel covers the open dock),
+  // the phone drawer's tab (it covers the panel), else the open dock's tab (dockLoop).
   useEffect(() => client.setActive(loop.reading), [loop.reading, client]);
 
   // The phone drawer covers the screen: it closes to show the panel. The PC dock stays (under the panel).
@@ -352,20 +353,50 @@ function PhoneDrawer({ snap, tab, channel }: { snap: ChatSnapshot; tab: ChatChan
 
 /**
  * The Guild channel in place — the Guild panel's Chat tab (components/menu/panels/guild-panel.tsx) instead of the old
- * guild chat. One client with the dock: while a pane is mounted the client runs (a phone too, where the dock polls only
- * with its drawer open) and unfolded, and the Guild channel counts as read (`seen`, the badges).
+ * guild chat; the panel mounts it only for a member (`guildTag` — their guild now). One client with the dock: while a
+ * pane is mounted the client runs (a phone too, where the dock polls only with its drawer open) and unfolded, and the
+ * Guild channel counts as read (`seen`, the badges). Just joined or created: the server answers the new channel list at
+ * once (membership.ts chatContextChanged); until it is here the pane says `Loading guild chat…` (never `Join a guild`)
+ * and asks again (repoll) every CHAT.CACHE.CHANNELS_MS, and a new guild tag asks at once. On a phone with the keyboard
+ * up the pane becomes a sheet over the visible viewport, the input at its bottom (keyboardSheet; HW §11.6).
  */
-export function GuildChat() {
+export function GuildChat({ guildTag }: { guildTag: string }) {
   const snap = useChat();
+  const client = chatClient();
+  const desktop = useDesktop();
+  const vv = useVisualViewport();
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     setDock({ embeds: dock.embeds + 1 });
     return () => setDock({ embeds: Math.max(0, dock.embeds - 1) });
   }, []);
   const channel = snap.channels.find((c) => c.kind === "guild") ?? null;
+  // The list came (the client answered) and has no guild yet: ask again until it does.
+  const pending = !channel && snap.status === "live";
+  useEffect(() => {
+    if (!pending) return;
+    client.repoll();
+    const id = window.setInterval(() => client.repoll(), CHAT.CACHE.CHANNELS_MS);
+    return () => window.clearInterval(id);
+  }, [pending, client]);
+  // Another guild (left one, joined the next): its channel replaces the old one at the next answer — ask now.
+  const lastTag = useRef(guildTag);
+  useEffect(() => {
+    if (lastTag.current === guildTag) return;
+    lastTag.current = guildTag;
+    client.repoll();
+  }, [guildTag, client]);
+  const sheet = keyboardSheet(vv, typeof document === "undefined" ? 0 : document.documentElement.clientHeight, desktop);
   return (
-    <section aria-label="Guild chat" className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border-[3px] border-black bg-[#0d111b]/95 text-white">
-      <ChatPanel snap={snap} tab="guild" channel={channel} inputRef={inputRef} only />
+    <section
+      aria-label="Guild chat"
+      className={clsx(
+        "flex min-h-0 flex-1 flex-col overflow-hidden border-black bg-[#0d111b]/95 text-white",
+        sheet ? "fixed inset-x-0 z-[60] border-y-[3px] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]" : "rounded-2xl border-[3px]",
+      )}
+      style={sheet ? { top: sheet.top, height: sheet.height } : undefined}
+    >
+      <ChatPanel snap={snap} tab="guild" channel={channel} inputRef={inputRef} only emptyOverride={channel ? undefined : snap.channels.length > 0 ? "Loading guild chat…" : ""} />
     </section>
   );
 }
@@ -381,6 +412,7 @@ function ChatPanel({
   closeLabel,
   phone = false,
   only = false,
+  emptyOverride,
 }: {
   snap: ChatSnapshot;
   tab: ChatChannelKind;
@@ -392,6 +424,8 @@ function ChatPanel({
   phone?: boolean;
   /** One channel in place (GuildChat): no tab bar, no close button. */
   only?: boolean;
+  /** The empty tab's line instead of the usual one (GuildChat before its channel came: not «Join a guild»). */
+  emptyOverride?: string;
 }) {
   const badges = useBadges(snap, chatClient().isRunning);
   const lines = channel ? (snap.lines[channel.key] ?? []) : [];
@@ -450,7 +484,7 @@ function ChatPanel({
         ) : null}
       </header>
       <StatusLine snap={snap} />
-      <Lines lines={lines} kind={tab} gap={channel ? Boolean(snap.gaps[channel.key]) : false} onMenu={setMenu} emptyText={emptyText(tab, channel, snap.channels.length > 0)} />
+      <Lines lines={lines} kind={tab} gap={channel ? Boolean(snap.gaps[channel.key]) : false} onMenu={setMenu} emptyText={emptyOverride ?? emptyText(tab, channel, snap.channels.length > 0)} />
       {note ? <p className="font-body shrink-0 px-3 py-1 text-[0.8125rem] font-bold text-zooa-lime">{note}</p> : null}
       <Composer
         channel={channel}

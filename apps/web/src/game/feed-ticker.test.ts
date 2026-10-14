@@ -1,6 +1,7 @@
 /**
  * The raid ticker (WP-14 client, HW §11.1): the queue — slots per layout, the hold, the queue cap, stale waiting lines,
- * repeats, the `World feed in raid` switch — and the system that feeds the store from `ev` batches.
+ * repeats, W's merged feed lines replacing theirs, the `World feed in raid` switch — and the system that feeds the store
+ * from `ev` batches.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -71,6 +72,44 @@ test("bad and repeated lines are skipped; the switch hides world feed lines, nev
   assert.deepEqual(texts(q), ["A", "Boss is awake"]);
   assert.equal(q.dropFeed(30), true);
   assert.deepEqual(texts(q), ["Boss is awake"]);
+});
+
+test("same events merge (HW §11.1): W's revision of a feed line («… ×2», same id) replaces it, never a second line", () => {
+  const kill = (t: string, i = 42) => ({ k: "boss_killed", t, i });
+  // On screen: the new text in place, held HOLD_MS again (the count changed — worth reading).
+  const q = new TickerQueue(LINES);
+  q.push([kill("[ABC] Rook killed the Warden")], 0);
+  const id = q.lines()[0]!.id;
+  assert.equal(q.push([kill("[ABC] Rook killed the Warden ×2")], 1_000), true);
+  assert.deepEqual(texts(q), ["[ABC] Rook killed the Warden ×2"]);
+  assert.equal(q.lines()[0]!.id, id, "the same line, not a new one");
+  assert.equal(q.waitingCount, 0);
+  assert.equal(q.nextAt(), 1_000 + HOLD_MS);
+  assert.equal(q.push([kill("[ABC] Rook killed the Warden ×2")], 1_500), false, "the same revision again changes nothing");
+  // Waiting behind another line: the waiting one takes the new text.
+  const w = new TickerQueue(LINES);
+  w.push([feed("A"), kill("K")], 0);
+  w.push([kill("K ×2")], 100);
+  assert.equal(w.waitingCount, 1);
+  w.step(HOLD_MS);
+  assert.deepEqual(texts(w), ["K ×2"]);
+  // Gone from the screen: a later revision is not shown again (the raider read that news); another id is.
+  q.step(1_000 + HOLD_MS);
+  assert.deepEqual(texts(q), []);
+  assert.equal(q.push([kill("[ABC] Rook killed the Warden ×3")], 6_000), false);
+  assert.equal(q.waitingCount, 0);
+  q.push([kill("[ABC] Rook killed the Warden", 43)], 6_000);
+  assert.deepEqual(texts(q), ["[ABC] Rook killed the Warden"], "a different feed line with the same words still shows");
+  // SEEN_MS later the id is forgotten (W never sends a revision that late: it merges inside FEED_GAP_MS).
+  q.push([kill("X", 42)], 6_000 + CHAT.TICKER.SEEN_MS + 1);
+  assert.deepEqual(texts(q), ["X"]);
+  // A new raid forgets everything.
+  const c = new TickerQueue(LINES);
+  c.push([kill("K", 7)], 0);
+  c.step(HOLD_MS);
+  c.clear();
+  c.push([kill("K ×2", 7)], HOLD_MS + 1);
+  assert.deepEqual(texts(c), ["K ×2"]);
 });
 
 test("fewer slots (PC → phone) keep the newest shown line", () => {

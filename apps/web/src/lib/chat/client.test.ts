@@ -10,7 +10,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { CHAT } from "@extract/shared";
-import { ChatClient, dockLoop, type ChatStatus, type DockView } from "./client";
+import { ChatClient, dockLoop, keyboardSheet, type ChatStatus, type DockView } from "./client";
 import type { ChatLineDto } from "./lines";
 import type { PollResult } from "./poll";
 
@@ -264,6 +264,36 @@ describe("ChatClient: the dock's poll loop (HW §11.2)", () => {
     assert.deepEqual(env.client.getSnapshot().lines[G]?.map((l) => l.text), ["back", "yo", "new"]);
   });
 
+  test("repoll() (the Guild panel's chat without its channel yet): the waiting poll ends, the next keeps the cursors", async () => {
+    const GK = "guild:g1";
+    const withGuild: Partial<PollResult> = {
+      serverTime: 0,
+      channels: { [GK]: { lines: [line(9, "Rook joined")], cursor: 9 } },
+      info: {
+        channels: [
+          { key: G, kind: "global", write: { ok: true }, slow: null },
+          { key: GK, kind: "guild", write: { ok: true }, slow: null },
+        ],
+        feedHideName: false,
+        guest: false,
+      },
+    };
+    const env = new Env([{ body: page(5, [line(5, "yo")]) }, "hang", { body: withGuild }]);
+    env.client.start();
+    await until(() => env.starts.length === 2, "the second poll waits");
+    env.client.repoll();
+    await env.client.settled();
+    assert.equal(env.starts.length, 4, "the hung poll, the new one, then the script ends");
+    assert.ok(env.starts[2]! - env.starts[1]! >= GAP, "the usual gap");
+    assert.ok(env.urls[2]!.includes(`after=${encodeURIComponent(`${G}@5`)}`), `cursors kept: ${env.urls[2]}`);
+    assert.equal(env.sleeps.filter((x) => x.ms >= B0).length, 0, "an aborted poll for a repoll is no failure");
+    assert.ok(!env.statuses.includes("reconnecting"));
+    const snap = env.client.getSnapshot();
+    assert.ok(snap.channels.some((c) => c.key === GK));
+    assert.deepEqual(snap.lines[GK]?.map((l) => l.text), ["Rook joined"]);
+    assert.deepEqual(snap.lines[G]?.map((l) => l.text), ["yo"], "nothing read again");
+  });
+
   test("stop() aborts the waiting poll; a loop stopped and started again runs once, not twice", async () => {
     const env = new Env(["hang", { body: page(4) }, { body: page(4) }]);
     env.client.start();
@@ -291,10 +321,34 @@ describe("dockLoop: when the lobby chat polls (HW §11.6; WP-14 client — the G
     assert.deepEqual(dockLoop({ ...base, embeds: 1, open: true }), { active: true, folded: false, reading: "g:eu1" });
     assert.equal(dockLoop({ ...base, embeds: 1, guildKey: null }).reading, null, "no guild channel yet: nothing is marked read");
   });
+  test("PC: the Guild panel covers the open dock — its Guild channel is read, not the dock's hidden tab", () => {
+    // The dock stays open under the panel's dim: Global must not be marked read while hidden, and the Guild badge clears.
+    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true, embeds: 1 }), { active: true, folded: false, reading: "guild:g1" });
+    assert.equal(dockLoop({ ...base, desktop: true, open: true, embeds: 1, guildKey: null }).reading, null);
+    // The panel closed: the open dock's tab again.
+    assert.equal(dockLoop({ ...base, desktop: true, open: true, embeds: 0 }).reading, "g:eu1");
+  });
   test("never in a raid, on a hidden tab or without a session", () => {
     for (const v of [{ hidden: true }, { visible: false }, { session: "anon" as const }]) {
       assert.equal(dockLoop({ ...base, desktop: true, open: true, embeds: 1, ...v }).active, false, JSON.stringify(v));
     }
     assert.equal(dockLoop({ ...base, session: "guest", open: true }).active, true, "a guest reads Global and the feed");
+  });
+});
+
+describe("keyboardSheet: the Guild panel's chat follows the on-screen keyboard on a phone (HW §11.6)", () => {
+  test("keyboard up (the visible viewport much shorter than the layout): a fixed sheet over the visible part", () => {
+    assert.deepEqual(keyboardSheet({ height: 380, top: 0 }, 800, false), { top: 0, height: 380 });
+    // iOS scrolls the layout under the keyboard: the sheet follows the visible part's top.
+    assert.deepEqual(keyboardSheet({ height: 300, top: 120 }, 800, false), { top: 120, height: 300 });
+    assert.deepEqual(keyboardSheet({ height: 300, top: -4 }, 800, false), { top: 0, height: 300 });
+  });
+  test("in place: PC, no keyboard (a URL bar, a short difference), a webview that shrinks the layout, no visualViewport", () => {
+    assert.equal(keyboardSheet({ height: 380, top: 0 }, 800, true), null);
+    assert.equal(keyboardSheet({ height: 800 - CHAT.UI.KEYBOARD_MIN_PX + 1, top: 0 }, 800, false), null);
+    assert.equal(keyboardSheet({ height: 420, top: 0 }, 420, false), null);
+    assert.equal(keyboardSheet(null, 800, false), null);
+    assert.equal(keyboardSheet({ height: 0, top: 0 }, 800, false), null);
+    assert.equal(keyboardSheet({ height: 380, top: 0 }, 0, false), null);
   });
 });

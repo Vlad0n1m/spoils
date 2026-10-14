@@ -4,7 +4,10 @@
  * Audio settings popover (WP-A1): master / sfx / ambience / ui volumes, mute, "visualize sounds"
  * (the sound ring, WP-S) and "reduce flashes" (lightning). Mute lives here only — M is the full
  * map (critique "Key bindings"). On a touch device that can vibrate it also holds "Vibration"
- * (game/haptics.ts, its own localStorage key `extract.haptics.v1`, default on).
+ * (game/haptics.ts, its own localStorage key `extract.haptics.v1`, default on). It also holds
+ * "World feed in raid" (WP-14 client, HW §11.1: game/feed-ticker.ts, this device, default on) — the one settings
+ * popover a raider reaches mid-raid (the HUD's chip on PC, next to the touch menu on a phone); the lobby's chat dock
+ * has the same switch.
  *
  * Everything persists through game/audio/settings.ts (localStorage `extract.audio.v1`, wrapped in
  * try/catch there); the AudioEngine and WeatherFx subscribe to the same store, so a slider drag is
@@ -15,6 +18,7 @@ import clsx from "clsx";
 import { useAudioSettings, type AudioSettings } from "../game/audio/settings";
 import { useUiSound } from "../game/audio/ui-sounds";
 import { useHaptics } from "../game/haptics";
+import { setFeedInRaid, useFeedInRaid } from "../game/feed-ticker";
 
 export type VolumeKey = "master" | "sfx" | "ambience" | "ui";
 export type ToggleKey = "muted" | "visualize" | "reduceFlashes" | "reduceShake";
@@ -35,6 +39,9 @@ export const TOGGLE_ROWS: ReadonlyArray<{ key: ToggleKey; label: string; hint: s
 
 /** Shown only on touch devices that can vibrate (game/haptics.ts hapticsSupported). */
 export const HAPTICS_ROW = { label: "Vibration", hint: "Short buzzes for hits, damage, kills, loot and extraction" } as const;
+
+/** The raid ticker's switch (game/feed-ticker.ts feedInRaid; the dock's Chat settings say the same): world feed lines only. */
+export const RAID_FEED_ROW = { label: "World feed in raid", hint: "World events as a short line at the top of the raid screen" } as const;
 
 /** Slider value 0..1 → whole percent for the label and the range input. */
 export function toPercent(v: number): number {
@@ -81,6 +88,7 @@ export function AudioSettingsButton({ className, align = "right", direction = "d
   const panelId = useId();
   const ui = useUiSound();
   const [canVibrate, vibrate, setVibrate] = useHaptics();
+  const feedOn = useFeedInRaid();
 
   // Close on outside pointer and on Escape (focus goes back to the button for keyboard users).
   useEffect(() => {
@@ -210,6 +218,22 @@ export function AudioSettingsButton({ className, align = "right", direction = "d
                 </span>
               </label>
             )}
+            <label htmlFor={`${panelId}-raid-feed`} className="flex cursor-pointer items-start gap-3 text-sm" title={RAID_FEED_ROW.hint}>
+              <input
+                id={`${panelId}-raid-feed`}
+                type="checkbox"
+                checked={feedOn}
+                onChange={(e) => {
+                  ui.click();
+                  setFeedInRaid(e.currentTarget.checked);
+                }}
+                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-zooa-lime"
+              />
+              <span className="flex flex-col">
+                <span className="font-body">{RAID_FEED_ROW.label}</span>
+                <span className="font-body text-xs lg:text-[0.8125rem] text-white/70">{RAID_FEED_ROW.hint}</span>
+              </span>
+            </label>
           </div>
         </div>
       )}

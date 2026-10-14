@@ -234,7 +234,7 @@ export class ChatHub {
     if (typeof m.sup === "string" && m.pid !== this.pid) this.supersede(m.sup.toLowerCase());
     if (typeof m.cfg === "string") this.settingsCache.delete(m.cfg);
     if (typeof m.blk === "string") this.ctxCache.delete(m.blk.toLowerCase());
-    if (typeof m.ctx === "string") this.ctxCache.delete(m.ctx.toLowerCase());
+    if (typeof m.ctx === "string") this.contextChanged(m.ctx);
     if (m.rings === "reset") this.resetRings();
   }
 
@@ -262,6 +262,16 @@ export class ChatHub {
 
   dropContext(userId: string): void {
     this.ctxCache.delete(userId.toLowerCase());
+  }
+
+  /**
+   * The account's chat context changed elsewhere (`{ctx}`: a sanction, a guild joined or left — membership.ts
+   * chatContextChanged): the cache goes, and its waiting poll reads again — a changed channel list answers at once.
+   */
+  contextChanged(userId: string): void {
+    const id = userId.toLowerCase();
+    this.ctxCache.delete(id);
+    this.waiters.get(id)?.wake();
   }
 
   async settings(channel: string): Promise<ChannelSettings> {
@@ -440,7 +450,9 @@ export class ChatHub {
           const c = await this.context(who);
           const got = await this.collect(c, cursors);
           if (done) return;
-          if (got.news || final) finish({ serverTime: this.now(), channels: got.channels, info: await this.info(c) });
+          // A guild or party joined or left (the channel list changed): answer now with the new list.
+          const moved = Object.keys(got.channels).length !== channels.length || channels.some((ch) => !(ch in got.channels));
+          if (got.news || final || moved) finish({ serverTime: this.now(), channels: got.channels, info: await this.info(c) });
         } catch {
           if (final) finish({ serverTime: this.now(), channels: {} });
         } finally {
