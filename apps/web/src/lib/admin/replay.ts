@@ -4,11 +4,13 @@ import { z } from "zod";
 import { REPLAY, REPLAY_REC, WORLD, mapNumber, readReplayHeader } from "@extract/shared";
 import { replayChunks, replays } from "../../db/schema";
 import type { Db } from "../inventory/db";
+import { readChunkFile, removeReplayFiles, replayDir, writeChunkFile } from "./replay-disk";
 
 /**
  * Admin replays (@extract/shared replay.ts): the game server posts one deflate-raw compressed chunk
  * (about a minute) of every world shard-cycle to /api/admin/replays/ingest, HMAC-signed
- * (replay-ingest.ts). Chunks are stored idempotently by (match_id, seq) in replay_chunks, with one
+ * (replay-ingest.ts). Chunks are stored idempotently by (match_id, seq) in replay_chunks — on disk under
+ * REPLAY_DIR when it is set (WP-13, replay-disk.ts; the row is then the index) — with one
  * replays index row per shard-cycle (cycle, map, started / ended, entries, bytes). Admins list and
  * read them through /api/admin/replays/** (adminRoute); the replays-retention cron deletes replays
  * older than REPLAY.RETENTION_DAYS. Replays are an admin tool only: no money, CR or items.
@@ -81,7 +83,7 @@ export type ReplayStoreResult = { status: "stored" | "exists"; seq: number } | {
  * already stored (same match_id, seq) changes nothing ("exists"). A chunk whose cycle / shard / map
  * disagree with the stored row is refused ("conflict").
  */
-export async function storeReplayChunk(db: Db, u: ReplayChunkUploadParsed, data: Buffer): Promise<ReplayStoreResult> {
+export async function storeReplayChunk(db: Db, u: ReplayChunkUploadParsed, data: Buffer, dir: string | null = replayDir()): Promise<ReplayStoreResult> {
   return db.transaction(async (tx) => {
     await tx
       .insert(replays)
@@ -105,11 +107,14 @@ export async function storeReplayChunk(db: Db, u: ReplayChunkUploadParsed, data:
         bytes: data.length,
         rawBytes: u.rawBytes,
         final: u.final,
-        data,
+        // WP-13 (HW §13): with REPLAY_DIR the chunk goes to disk and the row is its index.
+        data: dir ? null : data,
       })
       .onConflictDoNothing()
       .returning({ seq: replayChunks.seq });
     if (inserted.length === 0) return { status: "exists", seq: u.seq };
+    // Inside the transaction: a failed write rolls the row back and the game server retries the chunk.
+    if (dir) await writeChunkFile(dir, u.matchId, u.seq, data);
     await tx
       .update(replays)
       .set({
@@ -276,10 +281,14 @@ export async function readReplayChunks(db: Db, matchId: string, from: number, to
     .limit(REPLAY.READ_MAX_CHUNKS + 1);
   const more = rows.length > REPLAY.READ_MAX_CHUNKS;
   const page = rows.slice(0, REPLAY.READ_MAX_CHUNKS);
-  return {
-    chunks: page.map(({ data, ...c }) => ({ ...c, data: Buffer.from(data).toString("base64") })),
-    next: more ? rows[REPLAY.READ_MAX_CHUNKS]!.seq : null,
-  };
+  const dir = replayDir();
+  const chunks: AdminReplayChunk[] = [];
+  for (const { data, ...c } of page) {
+    // A chunk on disk (data null, WP-13): read its file; a missing file is skipped (the viewer shows the gap).
+    const bytes = data ?? (dir ? await readChunkFile(dir, id, c.seq) : null);
+    if (bytes) chunks.push({ ...c, data: Buffer.from(bytes).toString("base64") });
+  }
+  return { chunks, next: more ? rows[REPLAY.READ_MAX_CHUNKS]!.seq : null };
 }
 
 // ------------------------------------------------------------------------------- retention
@@ -289,17 +298,31 @@ const PURGE_BATCH = 200;
 const PURGE_MAX_BATCHES = 10;
 
 /**
- * Delete replays whose cycle started more than `days` ago (their chunks go with them: FK cascade),
- * oldest first, in batches. Returns how many replays were deleted.
+ * A replay may be deleted: no pin holds it (replay_pins with no end or an end still ahead, GS §8.5).
+ * Pinned replays are evidence and outlive the retention and the emergency disk purge.
  */
-export async function purgeOldReplays(db: Db, now: Date = new Date(), days: number = REPLAY.RETENTION_DAYS): Promise<{ deleted: number; cutoff: string }> {
+export const unpinned = (now: Date) => sql`not exists (
+  select 1 from replay_pins p where p.match_id = replays.match_id and (p.until is null or p.until > ${now.toISOString()}::timestamptz))`;
+
+/**
+ * Delete unpinned replays whose cycle started more than `days` ago (their chunk rows go with them: FK
+ * cascade; their files with REPLAY_DIR), oldest first, in batches. Returns how many replays were deleted.
+ */
+export async function purgeOldReplays(
+  db: Db,
+  now: Date = new Date(),
+  days: number = REPLAY.RETENTION_DAYS,
+  dir: string | null = replayDir(),
+): Promise<{ deleted: number; cutoff: string }> {
   const cutoff = new Date(now.getTime() - days * 86_400_000);
   let deleted = 0;
   for (let i = 0; i < PURGE_MAX_BATCHES; i++) {
     const r = await db.execute<{ match_id: string }>(sql`
       delete from replays where match_id in (
-        select match_id from replays where started_at < ${cutoff.toISOString()}::timestamptz order by started_at limit ${PURGE_BATCH}
+        select match_id from replays where started_at < ${cutoff.toISOString()}::timestamptz and ${unpinned(now)}
+        order by started_at limit ${PURGE_BATCH}
       ) returning match_id`);
+    if (dir) for (const row of r.rows) await removeReplayFiles(dir, row.match_id);
     deleted += r.rows.length;
     if (r.rows.length < PURGE_BATCH) break;
   }

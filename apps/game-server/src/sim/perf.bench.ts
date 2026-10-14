@@ -12,6 +12,10 @@
  * - "scripted": econ/human.ts HumanAgents with mixed strategies (real looting, fighting, extracting);
  * - "idle": standing at their spawn (most NPCs stay dormant).
  *
+ * The shard's exit telemetry (sim/telemetry.ts, WP-13) runs as BattleRoom runs it: an INPUT message per
+ * living human per tick (noteInput), then tick(events, vision flips) after each step. Its wall time is
+ * measured on its own (telemetry*) and added to the step's (tick*, what PERF_BUDGET is asserted on).
+ *
  * Used by soak.test.ts (asserts against PERF_BUDGET) and runnable on its own:
  *   apps/game-server/node_modules/.bin/tsx apps/game-server/src/sim/perf.bench.ts [humans] [minutes] [seed] [tour|scripted|idle] [roll|max]
  */
@@ -21,6 +25,7 @@ import { MATCH, NPC, SERVER_TICK_MS, bossGroupNpcCount, generateMap, mulberry32,
 import { HumanAgent, STRATEGIES } from "./econ/human.js";
 import { Match } from "./match.js";
 import type { Pt } from "./nav.js";
+import { trackTelemetry } from "./telemetry.js";
 import { counterUid } from "./test-utils.js";
 import type { MatchEvent, PlayerRuntime, RosterEntry } from "./types.js";
 
@@ -35,6 +40,8 @@ export interface SoakOptions {
   hopMs?: number;
   /** "max": every NPC post at its largest squad (cap NPC.MAX_PER_RAID incl. boss groups); "roll": the seed's roll. */
   npcFill?: "roll" | "max";
+  /** Run the exit telemetry tracker as BattleRoom does (default true). */
+  telemetry?: boolean;
 }
 
 export interface SoakResult {
@@ -63,6 +70,15 @@ export interface SoakResult {
   npcExtracted: number;
   /** Uncaught exceptions inside step (the soak asserts there are none). */
   errors: unknown[];
+  /** Exit telemetry per tick (noteInput of every living human + tick): avg / p99 / max ms after warm-up. */
+  telemetryAvg: number;
+  telemetryP99: number;
+  telemetryMax: number;
+  /** Step + telemetry per tick: what the room's tick spends on the simulation (PERF_BUDGET). */
+  tickAvg: number;
+  tickP99: number;
+  /** Exit reports of humans that carried telemetry. */
+  telemetryReports: number;
 }
 
 function roster(humans: number): RosterEntry[] {
@@ -130,6 +146,8 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
     rt.pub.aim = Math.atan2(m.map.height / 2 - s.y, m.map.width / 2 - s.x) + Math.PI;
   };
 
+  const tracker = o.telemetry === false ? null : trackTelemetry(m);
+  const tms: number[] = [];
   const ticks = Math.round((minutes * 60_000) / SERVER_TICK_MS);
   const ms: number[] = [];
   const counts: Record<string, number> = {};
@@ -172,7 +190,15 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
       stepTotal += dt;
       npcTotal += npcMs - n0;
     }
-    for (const e of m.drainEvents() as MatchEvent[]) {
+    const events = m.drainEvents() as MatchEvent[];
+    if (tracker) {
+      // As BattleRoom: one INPUT message per living human per tick (its samples' aims), then the tick's events and flips.
+      const tt = performance.now();
+      for (const h of people) if (h.pub.alive) tracker.noteInput(h, [{ aim: h.pub.aim }], i * SERVER_TICK_MS + (h.rosterIndex % 7));
+      tracker.tick(events, m.vision.drainChanges());
+      tms.push(performance.now() - tt);
+    } else tms.push(0);
+    for (const e of events) {
       counts[e.type] = (counts[e.type] ?? 0) + 1;
       if (e.type === "kill") {
         const v = m.allRuntimes().find((r) => r.id === e.msg.victimId);
@@ -203,6 +229,9 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
   // The first second is JIT warm-up of every system; the budget is about steady state.
   const steady = ms.slice(20).sort((x, y) => x - y);
   const avg = steady.reduce((s, v) => s + v, 0) / Math.max(1, steady.length);
+  const tele = tms.slice(20).sort((x, y) => x - y);
+  const both = ms.slice(20).map((v, k) => v + (tms[k + 20] ?? 0)).sort((x, y) => x - y);
+  const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
   let npcLooted = 0;
   let npcExtracted = 0;
   for (const rt of npcs) {
@@ -220,6 +249,12 @@ export function runSoak(o: SoakOptions = {}): SoakResult {
     peaceViolations,
     lodShare: awakeTicks > 0 ? lodTicks / awakeTicks : 0,
     leashMaxOut, npcLooted, npcExtracted, errors,
+    telemetryAvg: mean(tele),
+    telemetryP99: tele[Math.floor(tele.length * 0.99)] ?? 0,
+    telemetryMax: tele[tele.length - 1] ?? 0,
+    tickAvg: mean(both),
+    tickP99: both[Math.floor(both.length * 0.99)] ?? 0,
+    telemetryReports: m.exitReports.filter((x) => x.telemetry).length,
   };
 }
 
@@ -246,6 +281,8 @@ export function describeSoak(r: SoakResult): string {
     `  peace violations ${r.peaceViolations}; NPC loot ops ${r.npcLooted}; NPC extracts ${r.npcExtracted}`,
     `  events ${JSON.stringify(r.counts)}`,
     `  planner: served ${st.served}, unreachable ${st.unreachable}, deferred ${st.deferred}, route hits ${st.routeHits}, max tick work ${st.maxTickWork}/${r.m.planner.budgetWork}`,
+    `  exit telemetry: avg ${r.telemetryAvg.toFixed(4)} ms, p99 ${r.telemetryP99.toFixed(4)} ms, max ${r.telemetryMax.toFixed(3)} ms per tick; ` +
+      `step + telemetry avg ${r.tickAvg.toFixed(3)} ms, p99 ${r.tickP99.toFixed(3)} ms; ${r.telemetryReports} exit reports carried it`,
   ].join("\n");
 }
 

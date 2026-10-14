@@ -5,6 +5,7 @@ import { db as appDb } from "../../db/client";
 import type { Db } from "../inventory/db";
 import { detectPlatform, isBotUserAgent, parseVisitorId, type CleanVisit } from "./platform";
 import { ACTIVITY_WINDOW_MS, WriteThrottle } from "./throttle";
+import { trackMarks } from "../integrity/track-marks";
 import { PLATFORM_COOKIE, VISITOR_COOKIE, type Platform, type StoredFunnelStep } from "./types";
 
 /**
@@ -173,6 +174,8 @@ export async function trackActivity(actor: AnalyticsActor, signals?: RequestSign
   if (!enabled()) return;
   const s = signals ?? (await requestSignals());
   if (s.bot) return;
+  // WP-13 (GS §8.2): the network and visitor marks of a registered account (off without INTEGRITY_HASH_SECRET).
+  if (!actor.guest) await trackMarks(actor.userId);
   if (!activityThrottle.take(`${actor.userId}|${utcDay(new Date())}|${s.platform}`)) return;
   later("activity", () => writeActivity(appDb, { ...actor, platform: s.platform, visitorId: s.visitorId }));
 }

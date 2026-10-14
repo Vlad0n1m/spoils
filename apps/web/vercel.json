@@ -31,6 +31,14 @@
     {
       "path": "/api/cron/spoils-price",
       "schedule": "*/1 * * * *"
+    },
+    {
+      "path": "/api/cron/integrity",
+      "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/integrity-roots",
+      "schedule": "0 * * * *"
     }
   ]
 }

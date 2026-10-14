@@ -73,6 +73,9 @@ test("a tiny world match records spawns, frames, a kill, an extract and the wipe
   assert.equal(chunks.length, n);
 
   const cs = decodeAll(chunks);
+  // WP-13 (HW §13): chunks with the raiders on the map are flagged (the uploader skips the others,
+  // replay-upload.ts uploadWorthy).
+  assert.ok(chunks.some((c) => c.humans), "chunks with the raiders on the map are flagged");
   // seq 0..n-1, contiguous clock windows, only the last one final
   assert.deepEqual(cs.map((c) => c.seq), cs.map((_, i) => i));
   for (let i = 1; i < cs.length; i++) assert.equal(cs[i]!.startMs, cs[i - 1]!.endMs, `chunk ${i} starts where ${i - 1} ended`);
@@ -273,4 +276,19 @@ test("cost: < 0.2 ms per tick on average with ~250 moving runtimes and steady fi
   const c = decodeReplayChunk(inflateRawSync(deflateRawSync(sealed.at(-1)!)));
   assert.ok(c.final);
   assert.equal(c.roster.length, rts.length);
+});
+
+test("WP-13 (HW §13): a shard nobody is on seals chunks without the humans flag", () => {
+  const { m, wall } = worldMatch({ startOffsetMs: -100, ...npcOpts([testPost(0, 3600, 3600)]), npcBrains: false });
+  const chunks: SealedReplayChunk[] = [];
+  const rec = new ReplayRecorder(m, { onChunk: (c) => chunks.push(c), chunkMs: 1000 });
+  tickN(m, wall, rec, 3500);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks.every((c) => !c.humans && c.entries === 0));
+  const a = enter(m, "ua", { nickname: "Alpha" });
+  a.pub.x = a.prevX = 1234;
+  a.pub.y = a.prevY = 2346;
+  const before = chunks.length;
+  tickN(m, wall, rec, 1500);
+  assert.ok(chunks.slice(before).some((c) => c.humans && c.entries === 1));
 });

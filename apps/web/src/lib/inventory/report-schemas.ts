@@ -2,7 +2,9 @@ import { z } from "zod";
 import {
   BOSS_KINDS,
   BUDGET,
+  INTEGRITY,
   LOOT_V2,
+  type ExitTelemetry,
   MAP_IDS,
   QUEST_STEPS,
   WORLD,
@@ -65,6 +67,33 @@ const statsSchema = z.object({
   objectives: z.number().int().min(0).max(1000).optional(),
 });
 
+/**
+ * WP-13 (GS §8.3 A-11): the exit's telemetry counters, clamped. Invalid telemetry is dropped (`catch`),
+ * never the exit: the counters are evidence for a human, not part of the settlement.
+ */
+const count = (max: number) => z.number().int().min(0).max(max);
+export const exitTelemetrySchema = z
+  .object({
+    v: z.literal(1),
+    inputs: count(10_000_000),
+    msgs: count(10_000_000),
+    inputSigmaMs: z.number().finite().min(0).max(3_600_000),
+    inputSpanMs: count(2 * WORLD.MAP_MS),
+    presses: count(10_000_000).optional(),
+    pressSigmaMs: z.number().finite().min(0).max(3_600_000).optional(),
+    pressSpanMs: count(2 * WORLD.MAP_MS).optional(),
+    aimDistinct: count(INTEGRITY.TELEMETRY.AIM_BUCKETS),
+    reactions: count(1_000_000),
+    reactionMedianMs: z.number().finite().min(0).max(3_600_000),
+    acc: z
+      .array(z.object({ w: z.string().min(1).max(32), shots: count(1_000_000), hits: z.tuple([count(1_000_000), count(1_000_000), count(1_000_000)]) }).strict())
+      .max(INTEGRITY.TELEMETRY.WEAPONS_MAX),
+    activeMs: count(2 * WORLD.MAP_MS),
+    dcAfterHit: count(10_000),
+    route: z.array(count(0x7fffffff)).max(INTEGRITY.TELEMETRY.ROUTE_MAX),
+  })
+  .strict() satisfies z.ZodType<ExitTelemetry>;
+
 export const playerExitReportSchema = z.object({
   matchId: uuid,
   /** Registered users and guests both have uuid ids; NPCs are never reported. */
@@ -117,6 +146,8 @@ export const playerExitReportSchema = z.object({
   firstRaidFound: z.array(uuid).max(LOOT_V2.MAX_PER_EXIT).optional(),
   /** First raid: the quest step the entry left on (QUEST_STEPS index; FTUE funnel, kept in raid_exits.report). */
   firstRaid: z.number().int().min(0).max(QUEST_STEPS.length - 1).optional(),
+  /** WP-13: A-11 counters (sim/telemetry.ts) → raid_exits.telemetry; dropped when malformed. */
+  telemetry: exitTelemetrySchema.optional().catch(undefined),
 }) as unknown as z.ZodType<PlayerExitReport>;
 
 export const matchEndReportSchema = z.object({

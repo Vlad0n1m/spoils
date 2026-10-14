@@ -6,6 +6,7 @@ import { clientIp } from "@/lib/auth-rate-limit";
 import { apiError, caller, json, readJson } from "@/lib/lobby/route-helpers";
 import { checkSameOriginRequest } from "@/lib/request-guard";
 import { getSession, sessionToken } from "@/lib/session";
+import { stampSession } from "@/lib/integrity/session-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,9 @@ export async function POST(req: Request) {
       session.guest = false;
       session.userId = r.session.userId;
       session.nickname = r.session.nickname;
+      // WP-13 (GS §8.8): the account's current epoch, but no sign-in time — a code proves a session, not the
+      // player (a stolen session issues codes too), so it is no re-auth (session-gate.ts stampSession).
+      await stampSession(db, session, r.session.userId, Date.now(), { proof: false });
       await session.save();
       const token = sessionToken(session);
       return json({ status: r.status, nickname: r.session.nickname, ...(token ? { token } : {}) });
