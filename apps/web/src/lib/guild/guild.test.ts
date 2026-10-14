@@ -40,6 +40,7 @@ import {
   kickDecision,
   parseGuildName,
   parseNewTag,
+  pendingAllowed,
   rankChangeDecision,
   requestDecision,
   successorOf,
@@ -79,6 +80,24 @@ describe("guild rules (pure)", () => {
     assert.equal(rankChangeDecision("leader", "officer", false, "promote"), "rank");
     assert.equal(rankChangeDecision("officer", "member", false, "promote"), "not_leader");
     assert.equal(rankChangeDecision("leader", "officer", false, "demote"), null);
+  });
+
+  test("a delayed action stands only while its actor could still ask for it (WP-12, GS §5.9)", () => {
+    const kick = { kind: "kick" as const, actor: "officer" as const, target: "member" as const, targetRecruit: false, bigKick: false };
+    assert.equal(pendingAllowed(kick), true);
+    assert.equal(pendingAllowed({ ...kick, actor: "member" }), false, "demoted");
+    assert.equal(pendingAllowed({ ...kick, actor: null }), false, "left");
+    assert.equal(pendingAllowed({ ...kick, target: null }), false, "the target left");
+    assert.equal(pendingAllowed({ ...kick, target: "officer" }), false, "the target was promoted");
+    assert.equal(pendingAllowed({ ...kick, bigKick: true }), false, "a big kick is the leader's");
+    assert.equal(pendingAllowed({ ...kick, actor: "leader", bigKick: true }), true);
+    const transfer = { kind: "transfer" as const, actor: "leader" as const, target: "member" as const, targetRecruit: false, bigKick: false };
+    assert.equal(pendingAllowed(transfer), true);
+    assert.equal(pendingAllowed({ ...transfer, actor: "officer" }), false, "handed over meanwhile");
+    assert.equal(pendingAllowed({ ...transfer, targetRecruit: true }), false);
+    assert.equal(pendingAllowed({ ...transfer, target: null }), false);
+    assert.equal(pendingAllowed({ kind: "disband", actor: "leader", target: null, targetRecruit: false, bigKick: false }), true);
+    assert.equal(pendingAllowed({ kind: "disband", actor: "officer", target: null, targetRecruit: false, bigKick: false }), false);
   });
 
   test("succession: the longest-serving officer, else the longest-serving member, else nobody", () => {

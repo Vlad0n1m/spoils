@@ -5,7 +5,11 @@
  * storage (tenure, bound items and rations refused, slots, the members' daily take, clean = false), the
  * membership history and scoreHolders before and after T−21 (leave, kick, a join elsewhere), a big kick
  * after 24 h with the officers' veto, a disband after 72 h and its lock, the recruit seats and their term,
- * the M-7 tag hold, the merge's guild exit, the guild_base invariant.
+ * the M-7 tag hold, the merge's guild exit, the guild_base invariant; the officer cap on promotion and on a
+ * leader's hand-over, the top-10 delay after T−21 (kick, transfer, transfer-cancel), the M-6 lock by a top-10
+ * place, a kick after the lock and a join elsewhere, the last member of a guild with season points, delayed
+ * actions re-checked after role changes and run at their own time, the Join list after the first extraction,
+ * the base level on the public page.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_12_guild_base \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/guild/guild-base.test.ts
  */
@@ -18,14 +22,14 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { BASE, GUILD, SEASON_RULES, baseLevel, rationKit } from "@extract/shared";
-import { executeMerge } from "../account/merge";
+import { BASE, GUILD, SEASON_RULES, baseLevel, lastMemberLabel, leaveKeepsScoreLabel, rationKit } from "@extract/shared";
+import { MergeRefused, executeMerge, previewMerge } from "../account/merge";
 import { checkInvariants } from "../admin/invariants";
 import { guildBaseCheck } from "../admin/invariants/guild-base";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import type { SeasonInfo } from "../season/config";
 import { baseParams, getBaseState, upgradeBase } from "./base";
-import { foundGuild, getGuildState, guildAction, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
+import { foundGuild, getGuildState, guildAction, joinListFor, publicGuild, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
 import { guildSpans, prizeHoldersOf, scoreHoldersOf } from "./holders";
 import { recruitTermSweep, runDuePending } from "./members";
 import { claimRation } from "./ration";
@@ -90,6 +94,12 @@ const storeOf = async (guildId: string) => {
 const points = (guildId: string, u: U, pts: number) =>
   db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
     values ('s1', ${guildId}::uuid, ${u.id}::uuid, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(NOW - DAY)})`);
+/** The guild on the live board (season_guild_weeks): `pts` this season, so it places in the top 10. */
+const onBoard = (guildId: string, pts: number) =>
+  db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points, bonus) values ('s1', ${guildId}::uuid, '2026-11-23', ${pts}, 0)`);
+const roleOf = async (u: U) => (await db.execute<{ role: string }>(sql`select role from guild_members where user_id = ${u.id}::uuid`)).rows[0]?.role ?? null;
+const pendingRows = async (guildId: string) =>
+  (await db.execute<{ kind: string; status: string }>(sql`select kind, status from guild_pending_actions where guild_id = ${guildId}::uuid order by id`)).rows.map((x) => [x.kind, x.status]);
 const session = (u: U, at = NOW - H, onMapMs = BASE.RATION.SESSION_MIN_MS) =>
   db.execute(sql`insert into raid_exits (match_id, user_id, exit, report, on_map_ms, at)
     values (${randomUUID()}::uuid, ${u.id}::uuid, 'extract', '{}'::jsonb, ${onMapMs}, ${new Date(at)})`);
@@ -395,5 +405,241 @@ describe("merge (GS §5.7)", () => {
     );
     assert.equal((await guildSpans(db, null, [s.id])).length, 0);
     assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
+  });
+});
+
+describe("officers by the base level (GS §4.2)", () => {
+  test("a promotion past the cap is refused; a hand-over steps the old leader down to Member when the officer seats are full", async () => {
+    const a = await user();
+    const ms = await Promise.all(Array.from({ length: 5 }, () => user()));
+    const g = await guild(a, ms);
+    const cap = baseLevel(1).officers;
+    for (const m of ms.slice(0, cap)) assert.ok((await act(a, "promote", { nickname: m.nick })).ok);
+    assert.deepEqual(await act(a, "promote", { nickname: ms[cap]!.nick }), { ok: false, code: "officer_cap" });
+    let st = await getGuildState(db, a.id, NOW);
+    assert.equal(st.guild!.officersLabel, `Officers ${cap}/${cap}`);
+    assert.equal(st.guild!.officerRoom, false);
+    assert.equal(st.guild!.baseLabel, "Lv 1 · Tent");
+    // To a plain member: the officers stay at the cap, the old leader becomes Member.
+    const b = ms[cap]!;
+    assert.ok((await act(a, "transfer", { nickname: b.nick })).ok);
+    assert.equal(await roleOf(b), "leader");
+    assert.equal(await roleOf(a), "member");
+    // To an officer: that officer's seat frees and the old leader takes it.
+    assert.ok((await act(b, "transfer", { nickname: ms[0]!.nick })).ok);
+    assert.equal(await roleOf(b), "officer");
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_members where guild_id = ${g.id}::uuid and role = 'officer'`);
+    assert.equal(Number(n.rows[0]!.n), cap);
+    // A higher base level has more seats.
+    await db.execute(sql`update guild_bases set level = 3 where guild_id = ${g.id}::uuid`);
+    assert.ok((await act(ms[0]!, "promote", { nickname: a.nick })).ok);
+    st = await getGuildState(db, a.id, NOW);
+    assert.equal(st.guild!.officersLabel, `Officers ${baseLevel(3).officers}/${baseLevel(3).officers}`);
+    assert.equal(st.guild!.baseLabel, "Lv 3 · Outpost");
+  });
+});
+
+describe("the top-10 delay after T−21 and the M-6 lock (GS §5.3, §5.4)", () => {
+  test("a top-10 guild's kick and leader transfer wait 24 h after the roster lock; an officer cancels the transfer; a delayed hand-over respects the officer cap", async () => {
+    const a = await user();
+    const [o, o2, o3, m1, m2] = await Promise.all([user(), user(), user(), user(), user()]);
+    const g = await guild(a, [o, o2, o3, m1, m2]);
+    for (const x of [o, o2, o3]) assert.ok((await act(a, "promote", { nickname: x.nick })).ok);
+    await points(g.id, a, 500);
+    await onBoard(g.id, 500);
+    const t = LOCK + DAY;
+    // A plain kick by an officer: 24 h.
+    const k = await act(o, "kick", { nickname: m1.nick }, t);
+    assert.ok(k.ok && k.runAt === t + BASE.TOP10_ACTION_DELAY_MS);
+    // A transfer: 24 h; an officer cancels it.
+    const tr = await act(a, "transfer", { nickname: m2.nick }, t);
+    assert.ok(tr.ok && tr.runAt === t + BASE.TOP10_ACTION_DELAY_MS);
+    assert.equal(await roleOf(m2), "member", "not yet");
+    const st = await getGuildState(db, o.id, t + H);
+    assert.deepEqual(st.guild!.pending.map((p) => p.kind).sort(), ["kick", "transfer"]);
+    assert.ok((await act(o, "transfer-cancel", { nickname: m2.nick }, t + H)).ok);
+    assert.deepEqual(await act(o, "transfer-cancel", { nickname: m2.nick }, t + H), { ok: false, code: "no_pending" });
+    assert.equal(await runDuePending(db, t + BASE.TOP10_ACTION_DELAY_MS - 1, g.id, SEASON), 0);
+    assert.equal(await runDuePending(db, t + BASE.TOP10_ACTION_DELAY_MS, g.id, SEASON), 1, "only the kick");
+    assert.equal(await roleOf(m1), null);
+    assert.equal(await roleOf(a), "leader");
+    // Again, nobody cancels: the lead moves after 24 h; the officer seats are full, so the old leader is a Member.
+    assert.ok((await act(a, "transfer", { nickname: m2.nick }, t + 2 * DAY)).ok);
+    assert.equal(await runDuePending(db, t + 3 * DAY, g.id, SEASON), 1);
+    assert.equal(await roleOf(m2), "leader");
+    assert.equal(await roleOf(a), "member");
+  });
+
+  test("M-6: a guild placed in the top 10 cannot disband even before the roster lock; a place won during the 72 h voids it", async () => {
+    const a = await user();
+    const g = await guild(a, [await user()]);
+    await points(g.id, a, 40);
+    await onBoard(g.id, 40);
+    assert.ok(NOW < LOCK);
+    assert.deepEqual(await act(a, "disband", { confirmTag: g.tag }), { ok: false, code: "disband_locked" });
+    assert.equal((await getGuildState(db, a.id, NOW)).guild!.season.disbandLocked, true);
+    // Off the board: the 72 h disband again.
+    await db.execute(sql`delete from season_guild_weeks where guild_id = ${g.id}::uuid`);
+    const r = await act(a, "disband", { confirmTag: g.tag });
+    assert.ok(r.ok && r.runAt === NOW + BASE.DISBAND_DELAY_MS);
+    await onBoard(g.id, 40);
+    assert.equal(await runDuePending(db, NOW + BASE.DISBAND_DELAY_MS, g.id, SEASON), 0);
+    assert.deepEqual(await pendingRows(g.id), [["disband", "void"]]);
+    assert.ok((await getGuildState(db, a.id, NOW + BASE.DISBAND_DELAY_MS)).guild, "still there");
+  });
+
+  test("a disband due just before the roster lock runs at its due time even when the sweep comes after the lock", async () => {
+    const a = await user();
+    const g = await guild(a, [await user()]);
+    await points(g.id, a, 20);
+    const r = await act(a, "disband", { confirmTag: g.tag }, LOCK - BASE.DISBAND_DELAY_MS - H);
+    assert.ok(r.ok && r.runAt === LOCK - H);
+    assert.equal(await runDuePending(db, LOCK + 2 * H, g.id, SEASON), 1);
+    const row = await db.execute<{ disbanded_at: Date }>(sql`select disbanded_at from guilds where id = ${g.id}::uuid`);
+    assert.equal(new Date(row.rows[0]!.disbanded_at).getTime(), LOCK - H);
+    const spans = await guildSpans(db, [g.id]);
+    assert.ok(spans.every((x) => x.end === "disbanded" && x.endedAt === LOCK - H));
+  });
+});
+
+describe("delayed actions re-checked (GS §5.9)", () => {
+  test("a pending kick by an officer who is demoted or leaves is void at once and never runs", async () => {
+    const a = await user();
+    const [o, o2, m1, m2] = await Promise.all([user(), user(), user(), user()]);
+    const g = await guild(a, [o, o2, m1, m2]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    assert.ok((await act(a, "promote", { nickname: o2.nick })).ok);
+    await points(g.id, a, 900);
+    await onBoard(g.id, 900);
+    const t = LOCK + DAY;
+    assert.ok((await act(o, "kick", { nickname: m1.nick }, t)).ok);
+    assert.ok((await act(o2, "kick", { nickname: m2.nick }, t)).ok);
+    assert.deepEqual(await pendingRows(g.id), [["kick", "pending"], ["kick", "pending"]]);
+    assert.ok((await act(a, "demote", { nickname: o.nick }, t + H)).ok);
+    assert.ok((await act(o2, "leave", {}, t + H)).ok);
+    assert.deepEqual(await pendingRows(g.id), [["kick", "void"], ["kick", "void"]]);
+    assert.equal(await runDuePending(db, t + 2 * DAY, g.id, SEASON), 0);
+    assert.equal(await roleOf(m1), "member");
+    assert.equal(await roleOf(m2), "member");
+  });
+
+  test("a leader's big kick is void once they hand over the lead; a late sweep runs a kick at its due time", async () => {
+    const a = await user();
+    const [o, big, x] = await Promise.all([user(), user(), user()]);
+    const g = await guild(a, [o, big, x]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    await points(g.id, a, 900);
+    await points(g.id, big, 100);
+    assert.ok((await act(a, "kick", { nickname: big.nick })).ok);
+    assert.ok((await act(a, "transfer", { nickname: o.nick }, NOW + H)).ok, "before the lock: at once");
+    assert.equal(await roleOf(a), "officer");
+    assert.deepEqual(await pendingRows(g.id), [["kick", "void"]], "a big kick is the leader's");
+    // The new leader kicks; the sweep comes 5 h late: the history, the pause and the chat read the due time.
+    const k = await act(o, "kick", { nickname: big.nick }, NOW + 2 * H);
+    const due = NOW + 2 * H + BASE.BIG_KICK_DELAY_MS;
+    assert.ok(k.ok && k.runAt === due);
+    assert.equal(await runDuePending(db, due + 5 * H, null, SEASON), 1);
+    const h = await db.execute<{ ended_at: Date; end: string }>(sql`select ended_at, "end" from guild_member_history where user_id = ${big.id}::uuid`);
+    assert.deepEqual(h.rows.map((r) => [new Date(r.ended_at).getTime(), r.end]), [[due, "kicked"]]);
+    const cd = await db.execute<{ until: Date }>(sql`select until from guild_cooldowns where user_id = ${big.id}::uuid`);
+    assert.equal(new Date(cd.rows[0]!.until).getTime(), due + GUILD.LEAVE_COOLDOWN_MS);
+  });
+});
+
+describe("the last member (M-6)", () => {
+  test("the last member of a guild with season points cannot leave: disband it (72 h) instead, and after the lock not at all", async () => {
+    const a = await user();
+    const g = await guild(a);
+    await points(g.id, a, 30);
+    assert.equal((await getGuildState(db, a.id, NOW)).guild!.season.leaveBlocked, lastMemberLabel(false));
+    assert.deepEqual(await act(a, "leave"), { ok: false, code: "last_member" });
+    assert.ok((await getGuildState(db, a.id, NOW)).guild, "still in it");
+    const r = await act(a, "disband", { confirmTag: g.tag });
+    assert.ok(r.ok && r.runAt === NOW + BASE.DISBAND_DELAY_MS);
+    assert.equal(await runDuePending(db, NOW + BASE.DISBAND_DELAY_MS, g.id, SEASON), 1);
+    assert.deepEqual((await guildSpans(db, [g.id])).map((x) => x.end), ["disbanded"]);
+    // After the roster lock: no way out until Final.
+    const c = await user();
+    const g2 = await guild(c);
+    await points(g2.id, c, 30);
+    assert.deepEqual(await act(c, "leave", {}, LOCK + H), { ok: false, code: "disband_locked" });
+    assert.equal((await getGuildState(db, c.id, LOCK + H)).guild!.season.leaveBlocked, lastMemberLabel(true));
+    // Without season points the last one out disbands it at once, as before.
+    const d = await user();
+    const g3 = await guild(d);
+    assert.equal((await getGuildState(db, d.id, NOW)).guild!.season.leaveBlocked, null);
+    assert.ok((await act(d, "leave")).ok);
+    assert.equal(await publicGuild(db, g3.tag), null);
+  });
+
+  test("a merge whose secondary is the last member of a guild with season points is refused (GS §5.7)", async () => {
+    const p = await user();
+    const s = await user();
+    await db.execute(sql`update users set xp = 1000 where id = ${p.id}::uuid`);
+    await guild(p);
+    const gs = await guild(s);
+    await points(gs.id, s, 30);
+    assert.deepEqual(await previewMerge(db, p.id, s.id, new Date(NOW), SEASON), { ok: false, error: "guild_last_member" });
+    await assert.rejects(executeMerge(db, p.id, s.id, new Date(NOW), SEASON), (e: unknown) => e instanceof MergeRefused && e.code === "guild_last_member");
+    assert.ok((await getGuildState(db, s.id, NOW)).guild, "nothing moved");
+  });
+
+  test("M-4 text before the lock: the v0 board keeps a leaver's points in the guild's sum, so the text says they stay", async () => {
+    const a = await user();
+    const m = await user();
+    const g = await guild(a, [m]);
+    await points(g.id, m, 1_240);
+    assert.equal((await getGuildState(db, m.id, NOW)).guild!.season.leaveLabel, leaveKeepsScoreLabel(g.tag, 1_240));
+  });
+});
+
+describe("score holders around T−21 on the real history (M-5, M-8)", () => {
+  test("a member kicked after T−21 keeps the old guild's score and prize right even after joining another; the new guild gets neither", async () => {
+    const a = await user();
+    const k = await user();
+    const g = await guild(a, [k], NOW - 30 * DAY);
+    const b = await user();
+    const other = await guild(b, [], NOW - 30 * DAY);
+    const t = LOCK + DAY;
+    assert.ok((await act(a, "kick", { nickname: k.nick }, t)).ok);
+    assert.ok((await act(k, "join", { tag: other.tag }, t + GUILD.LEAVE_COOLDOWN_MS)).ok);
+    const at = t + GUILD.LEAVE_COOLDOWN_MS + H;
+    assert.deepEqual(await scoreHoldersOf(db, g.id, at, LOCK), [a.id, k.id].sort());
+    assert.deepEqual(await prizeHoldersOf(db, g.id, at, LOCK), [a.id, k.id].sort());
+    assert.deepEqual(await scoreHoldersOf(db, other.id, at, LOCK), [b.id]);
+    assert.deepEqual(await prizeHoldersOf(db, other.id, at, LOCK), [b.id]);
+    const spans = await guildSpans(db, [g.id, other.id]);
+    assert.deepEqual(spans.filter((x) => x.userId === k.id).map((x) => [x.guildId, x.end]), [[g.id, "kicked"], [other.id, null]]);
+  });
+});
+
+describe("Join list after the first extraction and the public page (M-2, GS §4.1)", () => {
+  test("a newcomer who extracted once sees the guilds where they would sit as a recruit first, marked so", async () => {
+    const a = await user();
+    const mains = await Promise.all(Array.from({ length: GUILD.MAX_MEMBERS - 1 }, () => user()));
+    const full = await guild(a, mains);
+    const small = await guild(await user());
+    const young = await user({ level: 3 });
+    const before = await joinListFor(db, young.id, "");
+    assert.deepEqual(before.map((x) => [x.tag, x.seat, x.asRecruit]), [[full.tag, true, true], [small.tag, true, false]]);
+    await session(young);
+    const after = await joinListFor(db, young.id, "");
+    assert.deepEqual(after.map((x) => x.tag), [full.tag, small.tag], "recruit seats first");
+    const vet = await user({ level: 12 });
+    await session(vet);
+    assert.deepEqual((await joinListFor(db, vet.id, "")).map((x) => [x.tag, x.seat, x.asRecruit]), [[small.tag, true, false], [full.tag, false, false]]);
+    // Recruits sit only in guilds whose main seats are full (decision 86), so the size order agrees with the
+    // recruit-first clause; the clause keeps it so whatever the size tie-breaks become.
+    assert.deepEqual((await searchGuilds(db, "", 20, 3, { recruitFirst: true })).map((x) => x.tag), [full.tag, small.tag]);
+  });
+
+  test("the public page shows the base level and both kinds of seats", async () => {
+    const a = await user();
+    const g = await guild(a);
+    await db.execute(sql`update guild_bases set level = 4 where guild_id = ${g.id}::uuid`);
+    const p = (await publicGuild(db, g.tag))!;
+    assert.equal(p.baseLevel, 4);
+    assert.equal(p.baseLabel, "Lv 4 · Depot");
+    assert.deepEqual(p.seats, { main: 1, recruits: 0, label: `Members 1/${BASE.SEATS} · Recruits 0/${BASE.RECRUIT_SLOTS}`, full: false, recruitOnly: false });
   });
 });

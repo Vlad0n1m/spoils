@@ -443,6 +443,17 @@ export async function searchGuilds(
   });
 }
 
+/**
+ * GET /api/guild/search for `userId` (M-2): searchGuilds with their level, recruit seats first once they made
+ * their first extraction.
+ */
+export async function joinListFor(db: Db, userId: string, query: string, limit = 20): Promise<GuildListItemDto[]> {
+  const me = await db.execute<{ level: number; extracted: boolean }>(sql`
+    select level, exists (select 1 from raid_exits x where x.user_id = u.id and x.exit = 'extract') as extracted
+    from users u where u.id = ${userId}::uuid`);
+  return searchGuilds(db, query, limit, Number(me.rows[0]?.level ?? 1), { recruitFirst: Boolean(me.rows[0]?.extracted) });
+}
+
 /** The public guild page (/g/<TAG>, GET /api/guild/by-tag/<TAG>): null when no live guild has the tag. */
 export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | null> {
   const seasonId = currentSeason().id;
