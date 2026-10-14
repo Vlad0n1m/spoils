@@ -7,9 +7,19 @@
  * (the prize inside a guild is split by personal contribution). Shared by the web (lib/season) and
  * the lobby. Points never buy power and are never sold for SPOILS.
  * Preseason fixes (WP-1, docs/HEX_WORLD_PLAN.md): guild snapshot at entry (P-1), loot points only for
- * raid-found uniques (P-2, simplified for Steppe), verified daily only for an 8-min raid with the pass
- * at entry and 24 h tenure (P-8), PvP day limits and the victim guild's age (part of P-7), a unique
- * place on the board (P-15 without reached_at).
+ * raid-found uniques (P-2, simplified for Steppe), boss and PvP points only when the killer extracts
+ * (P-6, P-7), verified daily only for an 8-min raid with the pass at entry and 24 h tenure (P-8), PvP
+ * day limits and the victim guild's age (part of P-7), a unique place on the board (P-15 without
+ * reached_at), preseason points kept apart as `s0` (GS §1).
+ *
+ * WP-2's rules book (season-rules.ts, `SEASON_RULES`) holds the same numbers for v1. Until WP-11 moves
+ * the callers there, these v0 copies stay here and must keep the same values: VERIFIED_DAILY_MAX
+ * (= SEASON_RULES.VERIFIED_DAILY_MAX), VERIFIED_MIN_TENURE_MS (VERIFIED_TENURE_MS), PVP_KILLER_DAILY_MAX
+ * (PVP.KILLER_DAILY), PVP_VICTIM_DAILY_MAX (PVP.VICTIM_DAILY), PVP_VICTIM_GUILD_MIN_AGE_MS
+ * (PVP.VICTIM_GUILD_MIN_AGE_MS), S1_LENGTH_DAYS (LENGTH_DAYS); verifiedDailySkip ≈ verifiedDaily,
+ * pvpKillSkip ≈ pvpCounts, seasonBoardCompare / seasonTieStep ≈ compareGuilds / tieStep without
+ * reached_at and donations, SEASON_TIE_LABEL = "Tied on points — ranked by " + TIE_STEP_LABEL. Names
+ * here never repeat a season-rules.ts export (both are `export *` from index.ts).
  */
 import { XP } from "./economy.js";
 import type { ExitType } from "./types.js";
@@ -27,11 +37,12 @@ export const SEASON = {
   LOOT_CR_PER_POINT: 100,
   /** … up to this many loot points per extract. */
   LOOT_MAX_POINTS: 25,
-  /** Each boss killed (RaidStats.bossKills of the exit). */
+  /** Each boss killed (RaidStats.bossKills of the exit), only when the killer extracts (GS P-6). */
   BOSS_POINTS: 30,
   /**
    * Each ranked PvP kill (the PvP XP anti-farm rules: victim level ≥ 5, account ≥ 72 h old, ≤ 2
-   * ranked kills per pair per 24 h) of a player who is in ANOTHER guild at that moment.
+   * ranked kills per pair per 24 h) of a player of ANOTHER guild (the victim's session guild), only
+   * when the killer extracts (GS P-7).
    */
   PVP_POINTS: 10,
   /**
@@ -60,6 +71,11 @@ export const SEASON = {
   LEADERBOARD_SIZE: 100,
   /** GS §1: Season 1 runs this many days from the hex world launch (Vlad 14.10). */
   S1_LENGTH_DAYS: 100,
+  /**
+   * GS §1: the season id of points earned before the hex world launches (`s0`). The pass and the prize
+   * pool keep the Season 1 id (SPOILS_SEASON_ID), so a preseason pass stays valid for Season 1.
+   */
+  PRESEASON_ID: "s0",
 } as const;
 
 /**
@@ -111,6 +127,7 @@ export type SeasonSkip =
   | "no_guild"
   | "guild_changed"
   | "short_session"
+  | "not_extracted"
   | "verified_no_pass"
   | "verified_tenure"
   | "verified_guild_max"
@@ -120,15 +137,40 @@ export type SeasonSkip =
 
 const sameId = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+/** The player's guild at the exit: its id and when the player joined it (guild_members.joined_at). */
+export interface GuildNow {
+  guildId: string;
+  /** Wall ms the player joined this guild (a rejoin is a new membership with a new time). */
+  joinedAt: number;
+}
+
 /**
  * GS P-1: the guild a raid session scores for — the snapshot taken when the raid was entered from the
- * lobby (raid_entries.guild_id), and only while the player is still in that guild at the exit. Joined
- * a guild mid-raid → `no_guild`; left it (or it was disbanded) mid-raid → `guild_changed`.
+ * lobby (raid_entries.guild_id), and only while the player is still in that same membership at the
+ * exit. Joined a guild mid-raid → `no_guild`; left it (or it was disbanded) mid-raid → `guild_changed`,
+ * also when the player came back to the same guild before the exit (the membership began after the
+ * entry: `joinedAt > enteredAt`).
  */
-export function sessionGuild(entryGuildId: string | null, guildNow: string | null): { guildId: string; skip: null } | { guildId: null; skip: "no_guild" | "guild_changed" } {
+export function sessionGuild(
+  entryGuildId: string | null,
+  now: GuildNow | null,
+  enteredAt: number,
+): { guildId: string; skip: null } | { guildId: null; skip: "no_guild" | "guild_changed" } {
   if (!entryGuildId) return { guildId: null, skip: "no_guild" };
-  if (!guildNow || !sameId(guildNow, entryGuildId)) return { guildId: null, skip: "guild_changed" };
+  if (!now || !sameId(now.guildId, entryGuildId) || !(now.joinedAt <= enteredAt)) return { guildId: null, skip: "guild_changed" };
   return { guildId: entryGuildId, skip: null };
+}
+
+/**
+ * GS P-6: boss points of one exit — SEASON.BOSS_POINTS per boss killed, only when the exit is an
+ * extract (`not_extracted` otherwise: a killer who dies keeps the kill's XP, not the guild points).
+ * `maxKills` bounds a malformed report.
+ */
+export function exitBossPoints(exit: ExitType, bossKills: number, maxKills = 16): { points: number; skip: "not_extracted" | null } {
+  const kills = Math.min(maxKills, cnt(bossKills));
+  if (kills === 0) return { points: 0, skip: null };
+  if (exit !== "extract") return { points: 0, skip: "not_extracted" };
+  return { points: kills * SEASON.BOSS_POINTS, skip: null };
 }
 
 export interface VerifiedDailyInput {
@@ -157,27 +199,34 @@ export function verifiedDailySkip(i: VerifiedDailyInput): SeasonSkip | null {
   return null;
 }
 
-export interface PvpKillInput {
+export interface PreseasonPvpKillInput {
+  /** The killer's exit is an extract (GS P-7: a kill scores on the killer's extraction). */
+  killerExtracted: boolean;
   /** The killer's session guild. */
   killerGuildId: string;
   /** The victim's session guild (the snapshot of its raid entry), null without one. */
   victimGuildId: string | null;
   /** Wall ms the victim's guild was founded, null when it is gone (disbanded). */
   victimGuildFoundedAt: number | null;
-  /** Counted deaths of the victim this UTC day, from any killer. */
+  /**
+   * Counted deaths of the victim this UTC day, from any killer. Counted = the kill credited points
+   * (a row with points > 0): a kill zeroed by the killer guild's weekly cap does not use up the
+   * victim's day or the killer's limit.
+   */
   victimToday: number;
-  /** Counted kills of the killer this UTC day. */
+  /** Counted kills of the killer this UTC day (points > 0, as above). */
   killerToday: number;
   now: number;
 }
 
 /**
  * GS P-7, the preseason part (the kill is already ranked by the PvP XP rules): null when it counts,
- * else why not — the victim's session guild is none, the killer's own or younger than
+ * else why not — the killer did not extract (`not_extracted`); the victim's session guild is none, the killer's own or younger than
  * PVP_VICTIM_GUILD_MIN_AGE_MS (`victim_guild`); the victim already counted PVP_VICTIM_DAILY_MAX times
  * today (`victim_daily`); the killer already counted PVP_KILLER_DAILY_MAX kills today (`killer_daily`).
  */
-export function pvpKillSkip(i: PvpKillInput): SeasonSkip | null {
+export function pvpKillSkip(i: PreseasonPvpKillInput): SeasonSkip | null {
+  if (!i.killerExtracted) return "not_extracted";
   if (!i.victimGuildId || sameId(i.victimGuildId, i.killerGuildId)) return "victim_guild";
   if (i.victimGuildFoundedAt === null || !(i.victimGuildFoundedAt <= i.now - SEASON.PVP_VICTIM_GUILD_MIN_AGE_MS)) return "victim_guild";
   if (cnt(i.victimToday) >= SEASON.PVP_VICTIM_DAILY_MAX) return "victim_daily";
@@ -202,16 +251,20 @@ export function seasonBoardCompare(a: SeasonBoardKey, b: SeasonBoardKey): number
   return b.points - a.points || a.foundedAt - b.foundedAt || (a.guildId < b.guildId ? -1 : a.guildId > b.guildId ? 1 : 0);
 }
 
-export type SeasonTieStep = "founded" | "id";
+/** The steps of the preseason order — a subset of season-rules.ts TieStep (WP-11 adds reached_at, donate). */
+export type SeasonTieStep = "founded" | "guild_id";
 
 /** The step of seasonBoardCompare that ordered two guilds with equal points (null when the points differ). */
 export function seasonTieStep(a: SeasonBoardKey, b: SeasonBoardKey): SeasonTieStep | null {
   if (a.points !== b.points) return null;
-  return a.foundedAt !== b.foundedAt ? "founded" : "id";
+  return a.foundedAt !== b.foundedAt ? "founded" : "guild_id";
 }
 
-/** GS P-15 hint next to a guild that shares its points with a neighbour on the board. */
+/**
+ * GS P-15 hint next to a guild that shares its points with a neighbour on the board: the same text
+ * WP-11 builds from season-rules.ts (`Tied on points — ranked by ` + TIE_STEP_LABEL[step]).
+ */
 export const SEASON_TIE_LABEL: Readonly<Record<SeasonTieStep, string>> = {
-  founded: "Tied on points — ranked by founding date",
-  id: "Tied on points — ranked by guild ID",
+  founded: "Tied on points — ranked by guild age",
+  guild_id: "Tied on points — ranked by guild id",
 };

@@ -6,27 +6,32 @@
  *                   extracted loot (the autosell CR of the haul, dog tags excluded, + the reference CR
  *                   value of uniques the game minted in this raid — GS P-2 on Steppe, never loadout
  *                   gear), ≤ SEASON.LOOT_MAX_POINTS loot points;
- *   boss            SEASON.BOSS_POINTS per boss kill of the exit;
+ *   boss            SEASON.BOSS_POINTS per boss kill of the exit, only when the exit is an extract
+ *                   (GS P-6, exitBossPoints);
  *   pvp             SEASON.PVP_POINTS per ranked PvP kill (the PvP XP anti-farm rules: victim level ≥ 5,
  *                   account ≥ 72 h, ≤ 2 ranked kills per pair per 24 h) that also passes GS P-7's
- *                   preseason part (pvpKillSkip): the victim's session guild is another guild founded
- *                   ≥ 72 h ago, one counted death per victim a UTC day, ≤ 10 counted kills per killer
- *                   a UTC day. One row per kill (ref `kill:<pvp_kills.id>`);
+ *                   preseason part (pvpKillSkip): the killer extracts, the victim's session guild is
+ *                   another guild founded ≥ 72 h ago, one counted death per victim a UTC day, ≤ 10
+ *                   counted kills per killer a UTC day (counted = a row with points > 0). One row per
+ *                   kill (ref `kill:<pvp_kills.id>`);
  *   verified_daily  +SEASON.VERIFIED_DAILY_POINTS once a UTC day for a verified member (season pass)
  *                   whose raid that day lasted ≥ 8 min on the map, with the pass held at the raid's
  *                   entry and ≥ 24 h in the guild at the entry, ≤ 20 a guild a day (GS P-8).
  * Points go to the guild of the session (GS P-1): the snapshot raid_entries.guild_id taken at entry,
- * and only while the player is still in that guild at the exit (joined mid-raid or left mid-raid =
- * nothing earned). Every row keeps the member, so leaving keeps the personal contribution on record.
+ * and only while the player is still in that membership at the exit (joined mid-raid, left mid-raid,
+ * or left and rejoined the same guild mid-raid = nothing earned). Every row keeps the member, so leaving keeps the personal contribution on record.
  * The raid sources share a weekly cap per guild (SEASON.WEEKLY_GUILD_CAP, season_guild_weeks row
  * lock); the verified bonus is outside it. Idempotent: season_points is unique on (source, ref_id)
  * (ref = the raid entry, the kill, or season:day:user). No points after SPOILS_SEASON_END.
+ * Rows are journaled under SeasonInfo.pointsId — `s0` in the preseason (GS §1), so turning
+ * SPOILS_PRESEASON off resets the board; the pass (verified) is always the SeasonInfo.id one.
  */
 import { sql } from "drizzle-orm";
 import {
   SEASON,
   capPoints,
   cappedSource,
+  exitBossPoints,
   extractPoints,
   pvpKillSkip,
   seasonDay,
@@ -38,7 +43,7 @@ import {
   type SeasonTieStep,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { currentSeason, seasonOpen, type SeasonInfo } from "./config";
+import { currentSeason, seasonOpen, type SeasonInfo, type SeasonKeys } from "./config";
 import { passStatus, verifiedSql } from "./verified";
 import type { SeasonGuildRowDto, SeasonMemberDto } from "./types";
 
@@ -127,13 +132,15 @@ const utcDay = (ms: number): { from: Date; to: Date } => {
 const VICTIM_LOCK_NS = 727_101;
 
 /**
- * Counted season kills (a pvp row of the kill, written by this module) in the UTC day `day`, of one
- * killer or of one victim. Only ranked kills ever count, so the victim side reads pvp_kills_board_idx.
+ * Counted season kills in the UTC day `day`, of one killer or of one victim: a pvp row of the kill
+ * (written by this module) that credited points. A kill zeroed by the killer guild's weekly cap is
+ * not counted, so it neither uses up the victim's one death a day nor the killer's limit (GS P-7
+ * «засчитанная»). Only ranked kills ever count, so the victim side reads pvp_kills_board_idx.
  */
 async function countedKills(tx: Tx, who: { killerId: string } | { victimId: string }, day: { from: Date; to: Date }): Promise<number> {
   const r = await tx.execute<{ n: number }>(sql`
     select count(*)::int as n from pvp_kills k
-    join season_points p on p.source = 'pvp' and p.ref_id = 'kill:' || k.id::text
+    join season_points p on p.source = 'pvp' and p.ref_id = 'kill:' || k.id::text and p.points > 0
     where k.ranked and k.at >= ${day.from} and k.at < ${day.to}
       and ${"killerId" in who ? sql`k.killer_id = ${who.killerId}::uuid` : sql`k.victim_id = ${who.victimId}::uuid`}`);
   return Number(r.rows[0]?.n ?? 0);
@@ -161,27 +168,35 @@ export async function awardSeasonPointsForExit(tx: Tx, i: ExitPointsInput, seaso
     select m.guild_id, m.joined_at from guild_members m join guilds g on g.id = m.guild_id
     where m.user_id = ${i.userId}::uuid and g.disbanded_at is null`);
   const mem = member.rows[0];
-  const session = sessionGuild(i.sessionGuildId, mem ? String(mem.guild_id) : null);
+  const session = sessionGuild(
+    i.sessionGuildId,
+    mem ? { guildId: String(mem.guild_id), joinedAt: new Date(mem.joined_at).getTime() } : null,
+    i.enteredAt.getTime(),
+  );
   if (!session.guildId || !mem) return {};
   const guildId = session.guildId;
   const day = utcDay(nowMs);
+  // GS P-7: kills score on the killer's extract only (pvpKillSkip `not_extracted`); a kill of an exit
+  // that did not extract writes nothing and leaves the victim's day untouched.
+  const kills = i.exit === "extract" ? i.rankedKills : [];
   // Two killers of one victim settling at once must not both count it (a killer's own exits are
   // serialized by applyExit's users row lock). Taken sorted and before any guild week row lock, so
   // two exits never wait on each other in opposite order.
-  for (const v of [...new Set(i.rankedKills.map((k) => k.victimId.toLowerCase()))].sort()) {
+  for (const v of [...new Set(kills.map((k) => k.victimId.toLowerCase()))].sort()) {
     await tx.execute(sql`select pg_advisory_xact_lock(${VICTIM_LOCK_NS}, hashtext(${v}))`);
   }
   const out: ExitPoints = {};
-  const base = { seasonId: season.id, guildId, userId: i.userId, now: i.now };
+  const base = { seasonId: season.pointsId, guildId, userId: i.userId, now: i.now };
   const ext = extractPoints(i.exit, i.onMapMs, i.lootCr);
   if (ext > 0) out.extract = await awardPoints(tx, { ...base, source: "extract", refId: i.entryId, raw: ext });
-  const bosses = Math.max(0, Math.min(16, Math.floor(i.bossKills) || 0));
-  if (bosses > 0) out.boss = await awardPoints(tx, { ...base, source: "boss", refId: i.entryId, raw: bosses * SEASON.BOSS_POINTS });
-  if (i.rankedKills.length > 0) {
+  const boss = exitBossPoints(i.exit, i.bossKills);
+  if (boss.points > 0) out.boss = await awardPoints(tx, { ...base, source: "boss", refId: i.entryId, raw: boss.points });
+  if (kills.length > 0) {
     let pvp = 0;
-    for (const k of i.rankedKills) {
+    for (const k of kills) {
       const victim = await victimSession(tx, k.victimId, i.matchId, i.now);
       const skip = pvpKillSkip({
+        killerExtracted: i.exit === "extract",
         killerGuildId: guildId,
         victimGuildId: victim.guildId,
         victimGuildFoundedAt: victim.foundedAt,
@@ -197,10 +212,10 @@ export async function awardSeasonPointsForExit(tx: Tx, i: ExitPointsInput, seaso
   const pass = await passStatus(tx, i.userId, season.id);
   if (pass.has) {
     // The guild's week row lock (awardPoints takes it too) serializes the guild's day count.
-    await lockGuildWeek(tx, season.id, guildId, seasonWeek(nowMs));
+    await lockGuildWeek(tx, season.pointsId, guildId, seasonWeek(nowMs));
     const today = await tx.execute<{ n: number }>(sql`
       select count(*)::int as n from season_points
-      where season_id = ${season.id} and guild_id = ${guildId}::uuid and source = 'verified_daily'
+      where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid and source = 'verified_daily'
         and at >= ${day.from} and at < ${day.to}`);
     const skip = verifiedDailySkip({
       onMapMs: i.onMapMs,
@@ -210,7 +225,7 @@ export async function awardSeasonPointsForExit(tx: Tx, i: ExitPointsInput, seaso
       guildToday: Number(today.rows[0]?.n ?? 0),
     });
     if (!skip) {
-      const ref = `${season.id}:${seasonDay(nowMs)}:${i.userId.toLowerCase()}`;
+      const ref = `${season.pointsId}:${seasonDay(nowMs)}:${i.userId.toLowerCase()}`;
       const got = await awardPoints(tx, { ...base, source: "verified_daily", refId: ref, raw: SEASON.VERIFIED_DAILY_POINTS });
       if (got > 0) out.verified_daily = got;
     }
@@ -236,16 +251,17 @@ type BoardRow = {
  * The board (live guilds with points). GS P-15: every place is unique — `row_number` over points ↓,
  * founding time ↑, guild id ↑ (seasonBoardCompare in @extract/shared; `reached_at` and donation
  * points join with WP-11). same_points / same_founded name the step that broke a tie (SEASON_TIE_LABEL).
+ * Points of `season.pointsId`, verified members by the pass of `season.id`.
  */
-function boardQuery(seasonId: string) {
+function boardQuery(season: SeasonKeys) {
   return sql`
     with totals as (
       select w.guild_id, sum(w.points + w.bonus)::int as points
-      from season_guild_weeks w where w.season_id = ${seasonId} group by w.guild_id
+      from season_guild_weeks w where w.season_id = ${season.pointsId} group by w.guild_id
     ), ranked as (
       select t.guild_id, g.tag, g.name, t.points,
         (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
-        (select count(*)::int from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and ${verifiedSql(sql`u.id`, seasonId)}) as verified,
+        (select count(*)::int from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and ${verifiedSql(sql`u.id`, season.id)}) as verified,
         row_number() over (order by t.points desc, g.created_at asc, g.id asc)::int as rank,
         count(*) over (partition by t.points)::int as same_points,
         count(*) over (partition by t.points, g.created_at)::int as same_founded,
@@ -255,7 +271,7 @@ function boardQuery(seasonId: string) {
     )`;
 }
 
-const tieOf = (r: BoardRow): SeasonTieStep | null => (Number(r.same_points) > 1 ? (Number(r.same_founded) > 1 ? "id" : "founded") : null);
+const tieOf = (r: BoardRow): SeasonTieStep | null => (Number(r.same_points) > 1 ? (Number(r.same_founded) > 1 ? "guild_id" : "founded") : null);
 
 const toRow = (r: BoardRow): SeasonGuildRowDto => ({
   rank: Number(r.rank),
@@ -270,23 +286,23 @@ const toRow = (r: BoardRow): SeasonGuildRowDto => ({
 /** The top of the season's guild leaderboard (live guilds with points), and the caller's guild row. */
 export async function seasonLeaderboard(
   q: Q,
-  seasonId: string,
+  season: SeasonKeys,
   me: string | null,
   limit: number = SEASON.LEADERBOARD_SIZE,
 ): Promise<{ rows: SeasonGuildRowDto[]; mine: SeasonGuildRowDto | null }> {
-  const top = await q.execute<BoardRow>(sql`${boardQuery(seasonId)} select * from ranked order by rank limit ${limit}`);
+  const top = await q.execute<BoardRow>(sql`${boardQuery(season)} select * from ranked order by rank limit ${limit}`);
   const rows = top.rows.map(toRow);
   let mine: SeasonGuildRowDto | null = null;
   if (me) {
     const g = await liveGuildOf(q, me);
     if (g) {
-      const r = await q.execute<BoardRow>(sql`${boardQuery(seasonId)} select * from ranked where guild_id = ${g}::uuid`);
+      const r = await q.execute<BoardRow>(sql`${boardQuery(season)} select * from ranked where guild_id = ${g}::uuid`);
       if (r.rows[0]) mine = toRow(r.rows[0]);
       else {
         const t = await q.execute<{ tag: string; name: string; members: number; verified: number }>(sql`
           select g.tag, g.name,
             (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
-            (select count(*)::int from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and ${verifiedSql(sql`u.id`, seasonId)}) as verified
+            (select count(*)::int from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and ${verifiedSql(sql`u.id`, season.id)}) as verified
           from guilds g where g.id = ${g}::uuid`);
         const x = t.rows[0];
         if (x) mine = { rank: null, tag: x.tag, name: x.name, points: 0, members: Number(x.members), verified: Number(x.verified), tie: null };
@@ -296,10 +312,13 @@ export async function seasonLeaderboard(
   return { rows, mine };
 }
 
-/** A guild's season standing for its members: total, this week's capped points, each member's contribution. */
+/**
+ * A guild's season standing for its members: total, this week's capped points, each member's
+ * contribution (points of `season.pointsId`, verified marks by the pass of `season.id`).
+ */
 export async function guildSeasonStanding(
   q: Q,
-  seasonId: string,
+  season: SeasonKeys,
   guildId: string,
   me: string,
   now: number,
@@ -309,17 +328,17 @@ export async function guildSeasonStanding(
     select coalesce(sum(points + bonus), 0)::int as points,
       coalesce(sum(points) filter (where week = ${week}), 0)::int as week_points,
       coalesce(sum(bonus) filter (where week = ${week}), 0)::int as week_bonus
-    from season_guild_weeks where season_id = ${seasonId} and guild_id = ${guildId}::uuid`);
+    from season_guild_weeks where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid`);
   // Current members (0 when they earned nothing yet) and former ones who earned points here.
   const m = await q.execute<{ user_id: string; nickname: string; points: number; verified: boolean; member: boolean }>(sql`
     with earned as (
       select user_id, sum(points)::int as points from season_points
-      where season_id = ${seasonId} and guild_id = ${guildId}::uuid group by user_id
+      where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid group by user_id
     ), people as (
       select user_id from guild_members where guild_id = ${guildId}::uuid
       union select user_id from earned
     )
-    select u.id as user_id, u.nickname, coalesce(e.points, 0)::int as points, ${verifiedSql(sql`u.id`, seasonId)} as verified,
+    select u.id as user_id, u.nickname, coalesce(e.points, 0)::int as points, ${verifiedSql(sql`u.id`, season.id)} as verified,
       exists (select 1 from guild_members gm where gm.user_id = u.id and gm.guild_id = ${guildId}::uuid) as member
     from people p join users u on u.id = p.user_id left join earned e on e.user_id = p.user_id
     order by points desc, u.nickname`);

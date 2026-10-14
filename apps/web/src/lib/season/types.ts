@@ -47,6 +47,8 @@ export interface SeasonPublicDto {
   mine: SeasonGuildRowDto | null;
   rules: {
     weeklyCap: number;
+    /** Minutes on the map a raid needs for extract points and the verified bonus (XP.MIN_ONMAP_MS). */
+    raidMinMinutes: number;
     extract: number;
     lootCrPerPoint: number;
     lootMax: number;
@@ -60,6 +62,8 @@ export interface SeasonPublicDto {
     /** GS P-8: hours in the guild before a raid earns the verified bonus. */
     verifiedTenureHours: number;
     passUsdCents: number;
+    /** GS §1: Season 1 length in days from the hex world launch. */
+    seasonDays: number;
   };
 }
 

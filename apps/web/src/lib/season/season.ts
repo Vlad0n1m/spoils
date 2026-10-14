@@ -2,7 +2,7 @@
  * The season page and the lobby's Season tab (GET /api/season, GET /api/season/me): season info, the
  * live prize pool (lib/spoils-pay seasonPool), the guild leaderboard and the caller's standing.
  */
-import { SEASON, seasonWeek } from "@extract/shared";
+import { SEASON, XP, seasonWeek } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { membershipOf } from "../guild/guild";
 import { seasonPool } from "../spoils-pay/ledger";
@@ -19,9 +19,12 @@ export function seasonInfoDto(s: SeasonInfo, now: number): SeasonInfoDto {
 }
 
 const HOUR_MS = 3_600_000;
+const MIN_MS = 60_000;
 
+/** The numbers the season UI prints, all from @extract/shared (no rule number is written in the UI). */
 export const SEASON_RULES: SeasonPublicDto["rules"] = {
   weeklyCap: SEASON.WEEKLY_GUILD_CAP,
+  raidMinMinutes: XP.MIN_ONMAP_MS / MIN_MS,
   extract: SEASON.EXTRACT_POINTS,
   lootCrPerPoint: SEASON.LOOT_CR_PER_POINT,
   lootMax: SEASON.LOOT_MAX_POINTS,
@@ -32,13 +35,14 @@ export const SEASON_RULES: SeasonPublicDto["rules"] = {
   verifiedDaily: SEASON.VERIFIED_DAILY_POINTS,
   verifiedTenureHours: SEASON.VERIFIED_MIN_TENURE_MS / HOUR_MS,
   passUsdCents: SEASON.PASS_USD_CENTS,
+  seasonDays: SEASON.S1_LENGTH_DAYS,
 };
 
 export async function seasonPublic(db: Db, me: string | null, now: number, season: SeasonInfo = currentSeason()): Promise<SeasonPublicDto> {
   const wallet = payWallets()?.pool ?? null;
   const [pool, board, price] = await Promise.all([
     seasonPool(db, season.id),
-    seasonLeaderboard(db, season.id, me),
+    seasonLeaderboard(db, season, me),
     spoilsPrice.get().catch(() => null),
   ]);
   return {
@@ -57,8 +61,8 @@ export async function seasonMe(db: Db, me: string, now: number, season: SeasonIn
   let guild: SeasonMeDto["guild"] = null;
   let myPoints = 0;
   if (m) {
-    const st = await guildSeasonStanding(db, season.id, m.guildId, me, now);
-    const board = await seasonLeaderboard(db, season.id, me, 1);
+    const st = await guildSeasonStanding(db, season, m.guildId, me, now);
+    const board = await seasonLeaderboard(db, season, me, 1);
     myPoints = st.mine;
     guild = {
       tag: m.tag,
