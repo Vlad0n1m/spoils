@@ -1,7 +1,8 @@
 import { db } from "@/db/client";
 import { trackActivity, trackMapJoin } from "@/lib/analytics/track";
-import { entriesSchema, worldJoin } from "@/lib/lobby/join";
+import { entriesSchema } from "@/lib/lobby/join";
 import { caller, json, readJson } from "@/lib/lobby/route-helpers";
+import { worldJoinUnlessMaintenance } from "@/lib/maintenance/join-gate";
 import { UUID_RE } from "@/lib/social/party";
 import { worldNow } from "@/lib/world/clock";
 
@@ -12,7 +13,8 @@ export const dynamic = "force-dynamic";
  * saved draft; the party drop to follow, else the party's newest live one — lib/social/party.ts;
  * `rejoinOnly: true` = only a rejoin ticket for the active entry, else 409 `not_on_map`).
  * 200 WorldJoinResponse (a fresh entry, or `rejoin: true` for the caller's active entry); errors
- * `{ error, message, serverTime, openAt?, retryInMs?, settlesAt?, key? }` (WorldJoinErrorBody).
+ * `{ error, message, serverTime, openAt?, retryInMs?, settlesAt?, key? }` (WorldJoinErrorBody); during a
+ * maintenance window 503 `{ error: "maintenance", message, serverTime, maintenanceAt }` (lib/maintenance).
  * Private: never cached.
  */
 export async function POST(req: Request) {
@@ -27,7 +29,8 @@ export async function POST(req: Request) {
   }
   const dropId = typeof body?.dropId === "string" && UUID_RE.test(body.dropId) ? body.dropId : undefined;
   const c = await caller();
-  const r = await worldJoin(db, c, entries, undefined, { dropId, rejoinOnly: body?.rejoinOnly === true });
+  // Maintenance window (HW §15, WP-17): from lobbyCloseAt only rejoins and admins; else 503 `maintenance`.
+  const r = await worldJoinUnlessMaintenance(db, c, entries, { dropId, rejoinOnly: body?.rejoinOnly === true });
   // Analytics (lib/analytics, after the answer): a fresh entry is the map_join / second_raid step.
   if (c.kind !== "anon") {
     const actor = { userId: c.userId, guest: c.kind === "guest" };
