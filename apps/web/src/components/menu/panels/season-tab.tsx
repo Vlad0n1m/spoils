@@ -1,11 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { lootPointsLabel, prizePoolLabel, seasonScoreColumnLabel, weekCountedLabel } from "@extract/shared";
 import { api } from "@/components/lobby/use-lobby";
-import { useLobby } from "@/lib/lobby/lobby-context";
 import type { BoardMeDto, SeasonPublicDto } from "@/lib/season/types";
 import { Paged } from "@/components/paged";
 import { VerifiedBadge } from "../verified-badge";
@@ -13,6 +12,7 @@ import { timeLeftText } from "@/lib/season/format";
 import { PreseasonNote } from "@/components/season/preseason-note";
 import { trendLabel } from "@/components/season/board-text";
 import { SeasonPassDialog } from "../season-pass-dialog";
+import { useVisiblePoll } from "@/components/season/use-visible-poll";
 
 /**
  * Guild · Season (lib/season, GS §6.1–§6.3; WP-15 on the v1 board): the season (name, time left, the live prize
@@ -21,7 +21,8 @@ import { SeasonPassDialog } from "../season-pass-dialog";
  * the caller's guild on the v1 board (GET /api/season/board/me: the unique place, the season score of the best weeks,
  * this week's counted and raw points with the knee, the prize place and the share if the season ended now). The
  * points journal, the checklist and every member's contribution are Guild · Contribution. While the preseason runs
- * (GS §1) its plate sits on top and in the pass window. No <form>.
+ * (GS §1) its plate sits on top and in the pass window. Reads once when shown (a hidden webview too), then every 30 s
+ * while the browser tab is visible (useVisiblePoll). No <form>.
  */
 
 const BTN =
@@ -35,10 +36,10 @@ const BTN =
 const BULLETS = "font-body list-disc space-y-2.5 pl-5 text-sm text-white/80";
 
 const n = (v: number) => v.toLocaleString("en-US");
+const REFRESH_MS = 30_000;
 const usd = (cents: number) => `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
 
 export function SeasonTab({ inGuild, onGuild, onContribution }: { inGuild: boolean; onGuild: () => void; onContribution?: () => void }) {
-  const { visible } = useLobby();
   const [me, setMe] = useState<BoardMeDto | null>(null);
   const [pub, setPub] = useState<SeasonPublicDto | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -54,13 +55,10 @@ export function SeasonTab({ inGuild, onGuild, onContribution }: { inGuild: boole
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load the season.");
     }
-  }, []);
-  useEffect(() => {
-    if (!visible) return;
-    void load();
-    const t = window.setInterval(() => void load(), 30_000);
-    return () => window.clearInterval(t);
-  }, [visible, load, inGuild]);
+    // A guild joined or left reads the tab again at once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inGuild]);
+  useVisiblePoll(load, REFRESH_MS);
 
   if (!me || !pub) {
     return <p className="font-body text-sm text-white/70">{error ?? "Loading the season…"}</p>;
@@ -83,7 +81,8 @@ export function SeasonTab({ inGuild, onGuild, onContribution }: { inGuild: boole
           </p>
           <p className="font-body text-xs text-white/65">{prizePoolLabel()} · gold, silver and bronze NFT for every eligible verified member of the winning guilds.</p>
           {s.preseason && <PreseasonNote />}
-          <Link href="/season" className="font-body text-sm text-sky-300 underline">
+          {/* In the lobby (and the iDos frame) the season pages open beside the game, never over it. */}
+          <Link href="/season" target="_blank" rel="noreferrer" className="font-body text-sm text-sky-300 underline">
             Season page and leaderboard ↗
           </Link>
         </section>

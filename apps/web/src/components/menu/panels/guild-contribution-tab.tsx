@@ -1,14 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import clsx from "clsx";
 import { weekCountedLabel } from "@extract/shared";
 import { api } from "@/components/lobby/use-lobby";
-import { useLobby } from "@/lib/lobby/lobby-context";
-import type { BoardMeDto, SeasonMeDto } from "@/lib/season/types";
+import type { BoardMeDto } from "@/lib/season/types";
 import { Paged } from "@/components/paged";
 import { VerifiedBadge } from "../verified-badge";
 import { journalDetail, journalReason, prizeMissingLine, sourceLabel } from "@/components/season/board-text";
+import { useVisiblePoll } from "@/components/season/use-visible-poll";
 
 /**
  * Guild · Contribution (GS §6.3, §9.5; WP-15): where the player's season points come from and what they are worth.
@@ -21,7 +21,8 @@ import { journalDetail, journalReason, prizeMissingLine, sourceLabel } from "@/c
  *   tier and leg, the PvP victim's guild, a donation's units × weight, the entry / kill / donation and event reference
  *   (journalDetail);
  * - every member's contribution this season (members only; the board shows the public top 5).
- * Reads GET /api/season/board/me and /api/season/me every 30 s while shown. No <form>.
+ * Reads GET /api/season/board/me?members=1 — one request — once when shown (a hidden webview too), then every 30 s while
+ * the browser tab is visible (useVisiblePoll). No <form>.
  */
 const n = (v: number) => Math.round(v).toLocaleString("en-US");
 const time = (at: number) => {
@@ -29,30 +30,23 @@ const time = (at: number) => {
   return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })} ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
 };
 
+const REFRESH_MS = 30_000;
 const CARD = "flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3";
 
 export function GuildContributionTab({ onSeason }: { onSeason: () => void }) {
-  const { visible } = useLobby();
   const [me, setMe] = useState<BoardMeDto | null>(null);
-  const [legacy, setLegacy] = useState<SeasonMeDto | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // One request a poll: the members' contributions come with the `You` data (`?members=1`).
   const load = useCallback(async () => {
     try {
-      const [m, l] = await Promise.all([api<BoardMeDto>("/api/season/board/me"), api<SeasonMeDto>("/api/season/me").catch(() => null)]);
-      setMe(m);
-      setLegacy(l);
+      setMe(await api<BoardMeDto>("/api/season/board/me?members=1"));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load your season points.");
     }
   }, []);
-  useEffect(() => {
-    if (!visible) return;
-    void load();
-    const t = window.setInterval(() => void load(), 30_000);
-    return () => window.clearInterval(t);
-  }, [visible, load]);
+  useVisiblePoll(load, REFRESH_MS);
 
   if (!me) return <p className="font-body text-sm text-white/70">{error ?? "Loading your season points…"}</p>;
 
@@ -61,7 +55,7 @@ export function GuildContributionTab({ onSeason }: { onSeason: () => void }) {
   const missing = g ? prizeMissingLine({ eligible: g.eligible, spoils: g.spoils, checks: g.checks, labels: g.checkLabels }) : null;
   const weekRaw = me.week.bySource.reduce((s, x) => s + x.raw, 0);
   const weekCounted = me.week.bySource.reduce((s, x) => s + x.counted, 0);
-  const members = legacy?.guild?.members ?? [];
+  const members = g?.members ?? [];
 
   return (
     <Paged gap={8} minCol={340} maxCols={2} label="Contribution pages">
@@ -175,10 +169,10 @@ export function GuildContributionTab({ onSeason }: { onSeason: () => void }) {
         )}
       </section>
 
-      {members.length > 0 && legacy?.guild && (
+      {g && members.length > 0 && (
         <section aria-labelledby="c-members" className={CARD}>
           <h3 id="c-members" className="text-lg tracking-wide text-white">
-            [{legacy.guild.tag}] contributions
+            [{g.tag}] contributions
           </h3>
           <p className="font-body text-xs text-white/60">Each member&apos;s counted points this season, after the guild&apos;s weekly knee. Members only.</p>
           <ul className="flex flex-col gap-1">

@@ -7,14 +7,15 @@
  * THE TEXT IS VLAD'S AND THE LAWYER'S (GS §7.6 «[Влад / юрист — до первой выплаты]»): until they sign it off, the block
  * is a DRAFT built from the points of GS §7.6 and the page says so. The code only shows the text, its version and its
  * sha256 (officialRulesView): publishing the final text is replacing `OFFICIAL_RULES` (version, date, sections, contact)
- * here. Numbers that are rules of the book (the appeal window, the fingerprint retention) are read from the book.
+ * here. Numbers that are rules of the book (the appeal window and its length limit, the fingerprint retention) are read
+ * from the book.
  *
  * GS §7.6 asks for «окно апелляции 72 ч и контакт»: the contact is the support address the terms and privacy pages
  * already give (`SEASON_CONTACT_EMAIL`, «to be confirmed before launch» there too) until Vlad names another; it is part
  * of the hashed text, so changing it changes the terms' sha256.
  */
 import { createHash } from "node:crypto";
-import { INTEGRITY, SEASON_RULES, appealWindowLabel } from "@extract/shared";
+import { INTEGRITY, SEASON_RULES, appealLimitLabel, appealWindowLabel } from "@extract/shared";
 
 /** The address for appeals and disputes (the support address of /terms and /privacy; Vlad confirms it). */
 export const SEASON_CONTACT_EMAIL = "support@spoils.gg";
@@ -57,7 +58,7 @@ export const OFFICIAL_RULES: OfficialRules = {
       title: "Review, disqualification and appeals",
       body: [
         "Before the payout the top guilds are reviewed: detectors, replays and the points journal. Voided points and disqualifications always name the rule they apply (P-, Z-, A- numbers below).",
-        `The provisional standings are published for ${appealWindowLabel()} of appeals; a guild leader appeals from the board, the review answers before the final standings.`,
+        `The provisional standings are published for ${appealWindowLabel()} of appeals; a guild leader appeals from the board (${appealLimitLabel().toLowerCase()}), the review answers before the final standings.`,
       ],
     },
     {

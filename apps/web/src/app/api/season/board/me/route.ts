@@ -10,12 +10,13 @@ export const dynamic = "force-dynamic";
  * guild's board row, their prize contribution and share (if the season ended now), the prize checklist
  * (prizeEligible) and their latest journal rows with the zero reasons (GS §9.5: tier, leg, reference, the PvP victim's
  * guild, a donation's units). `?weeks=1` (the board's week tabs) adds the guild's rows on this and last week's board
- * (GS §6.1: the own row at the bottom of every tab). Registered players only; no-store.
+ * (GS §6.1: the own row at the bottom of every tab); `?members=1` (the Contribution tab) adds every member's counted
+ * season points — the caller's own guild only (GS §6.3: the full list is for members). Registered players only; no-store.
  */
 export async function GET(req: Request) {
   const c = await caller();
   const deny = registeredOnly(c);
   if (deny || c.kind !== "user") return deny!;
-  const weeks = new URL(req.url).searchParams.get("weeks") === "1";
-  return json(await boardMe(db, c.userId, worldNow(), undefined, { weeks }));
+  const q = new URL(req.url).searchParams;
+  return json(await boardMe(db, c.userId, worldNow(), undefined, { weeks: q.get("weeks") === "1", members: q.get("members") === "1" }));
 }

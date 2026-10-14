@@ -2,11 +2,14 @@ import Link from "next/link";
 import clsx from "clsx";
 import type { DigestDto, RulesDto } from "@/lib/season/types";
 import type { SeasonChangelogDto } from "@/lib/season/public-log";
+import { GuildTag } from "@/components/menu/guild-look";
+import { sourceLines } from "./board-text";
 
 /**
  * The public journals of /season (GS §6.6, §8.7; HW §4, §9.2; WP-15), server-rendered:
- * - the week digests — `Week 3 digest: 9f2c…` (sha256 of the week's journal rows) and the public voids of the week
- *   (`−X pts (rule N)`, voidedPointsLabel);
+ * - the week digests — `Week 3 digest: 9f2c…` (sha256 of the week's journal rows), the public voids of the week
+ *   (`[TAG] −X pts (rule N)`, voidedPointsLabel) and the week's totals per guild (counted, voided, under review, by
+ *   source — GS §8.7), collapsed; the first TOTALS_SHOWN guilds on the page, all of them in GET /api/season/digests;
  * - the rules changelog (season_rules_changelog: a version, the week it takes effect, was → now, why);
  * - the open level of the world per server (world_tile_open) and the season's events per server (planned, contested,
  *   carried out) — empty, with a line saying so, until the hex world writes them.
@@ -15,6 +18,7 @@ import type { SeasonChangelogDto } from "@/lib/season/public-log";
 const day = (at: number) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const value = (v: unknown): string => (v === null || v === undefined ? "—" : typeof v === "string" ? v : JSON.stringify(v));
 const pct = (v: number) => `${Math.round(v * 100)}%`;
+const pts = (v: number) => Math.round(v).toLocaleString("en-US");
 /** The hash's name (an algorithm, not a rule number). */
 const HASH = "sha256";
 
@@ -26,6 +30,69 @@ function Card({ id, title, children, className }: { id: string; title: string; c
       </h3>
       <div className="mt-3">{children}</div>
     </section>
+  );
+}
+
+/** Guild lines a week's totals print on the page; the rest are in GET /api/season/digests (the same totals, in full). */
+const TOTALS_SHOWN = 30;
+
+/**
+ * GS §8.7: a week's totals per guild as the digest published them — counted (the journal rows before the weekly knee,
+ * voids subtracted), voided, under review and counted by source — collapsed under the week's hash.
+ */
+function WeekTotals({ guilds }: { guilds: DigestDto["weeks"][number]["guilds"] }) {
+  if (guilds.length === 0) return null;
+  const shown = guilds.slice(0, TOTALS_SHOWN);
+  const more = guilds.length - shown.length;
+  return (
+    <details className="mt-1.5">
+      <summary className="cursor-pointer text-xs font-bold text-sky-300">Totals by guild ({guilds.length.toLocaleString("en-US")})</summary>
+      <p className="mt-1 text-[11px] text-white/55">Journal points of the week before the weekly knee: counted, voided and under review.</p>
+      <table className="mt-1 w-full text-xs">
+        <thead>
+          <tr className="text-left text-[11px] uppercase tracking-wider text-white/55">
+            <th className="py-0.5 font-bold">Guild</th>
+            <th className="py-0.5 text-right font-bold">Counted</th>
+            <th className="py-0.5 text-right font-bold">Voided</th>
+            <th className="py-0.5 text-right font-bold">Review</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((g) => {
+            const sources = sourceLines(g.bySource);
+            return (
+              <tr key={g.guildId ?? "none"} className="border-t border-white/10 align-top">
+                <td className="py-1 pr-2">
+                  {g.guildId === null ? (
+                    <span className="text-white/70">No guild</span>
+                  ) : g.tag ? (
+                    <span className="flex flex-wrap items-center gap-1">
+                      <GuildTag tag={g.tag} look={g.look} className="text-[10px]" />
+                      <span className="text-white/80">{g.name}</span>
+                    </span>
+                  ) : (
+                    <code className="font-mono text-white/60">{g.guildId.slice(0, 8)}…</code>
+                  )}
+                  {sources.length > 0 && <span className="block text-[11px] text-white/50">{sources.map((x) => `${x.label} ${pts(x.points)}`).join(" · ")}</span>}
+                </td>
+                <td className="py-1 text-right tabular-nums text-white">{pts(g.counted)}</td>
+                <td className="py-1 text-right tabular-nums text-rose-200">{g.voided > 0 ? `−${pts(g.voided)}` : "—"}</td>
+                <td className="py-1 text-right tabular-nums text-amber-200">{g.held > 0 ? pts(g.held) : "—"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {more > 0 && (
+        <p className="mt-1 text-[11px] text-white/55">
+          And {more.toLocaleString("en-US")} more —{" "}
+          <a href="/api/season/digests" className="text-sky-300 underline-offset-4 hover:underline">
+            every guild&apos;s totals as data
+          </a>
+          .
+        </p>
+      )}
+    </details>
   );
 }
 
@@ -49,10 +116,14 @@ export function SeasonJournals({ digests, rules, changelog }: { digests: DigestD
                 {w.voided.length > 0 && (
                   <ul className="mt-1 text-xs text-rose-200">
                     {w.voided.map((v, k) => (
-                      <li key={`${v.guildId}:${v.rule}:${k}`}>{v.label}</li>
+                      <li key={`${v.guildId}:${v.rule}:${k}`}>
+                        {v.tag ? `[${v.tag}] ` : ""}
+                        {v.label}
+                      </li>
                     ))}
                   </ul>
                 )}
+                <WeekTotals guilds={w.guilds} />
               </li>
             ))}
           </ol>

@@ -7,9 +7,9 @@ import { GUILD, SEASON, SEASON_RULES, XP } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { membershipOf } from "../guild/guild";
 import { seasonPool } from "../spoils-pay/ledger";
-import { BPS_TOTAL, DEFAULT_SPLITS } from "../spoils-pay/rules";
 import { payWallets } from "../spoils-pay/config";
 import { poolTotal } from "./pool-balance";
+import { poolSpendPct } from "./format";
 import { spoilsSpot } from "../spoils-pay/spot-price";
 import { seasonDays, seasonNow, seasonOpen, type SeasonInfo } from "./config";
 import { passStatus } from "./verified";
@@ -44,7 +44,7 @@ export function seasonRulesDto(s?: Pick<SeasonInfo, "startsAt" | "endsAt" | "pre
     passUsdCents: SEASON.PASS_USD_CENTS,
     seasonDays: s ? seasonDays(s) : r.LENGTH_DAYS,
     guildUsdCents: GUILD.CREATE_USD_CENTS,
-    poolSpendPct: Math.round((DEFAULT_SPLITS.filter((x) => x.to === "pool").reduce((n, x) => n + x.bps, 0) * 100) / BPS_TOTAL),
+    poolSpendPct: poolSpendPct(),
   };
 }
 

@@ -310,6 +310,12 @@ export interface BoardMeDto {
      * has nothing on that week's board.
      */
     weekRows?: { current: BoardRowDto | null; prev: BoardRowDto | null };
+    /**
+     * GS §6.3: every member's counted points this season (after the guild's weekly knee; members who left and still
+     * count keep a line, `member` false) — the caller's own guild only, and only when asked (`?members=1`, the
+     * Contribution tab), else absent.
+     */
+    members?: SeasonMemberDto[];
   } | null;
   /** The caller's latest rows (newest first). */
   rows: MyPointRowDto[];
@@ -352,7 +358,25 @@ export interface DigestDto {
     rows: number;
     closedAt: number;
     totals: Record<string, unknown>;
-    /** GS §8.7 public voids of the week: per guild and rule, `−X pts (rule N)` (voidedPointsLabel). */
-    voided: Array<{ guildId: string | null; rule: string; points: number; label: string }>;
+    /** GS §8.7 public voids of the week: per guild and rule, `−X pts (rule N)` (voidedPointsLabel); `tag` — the guild's. */
+    voided: Array<{ guildId: string | null; tag: string | null; rule: string; points: number; label: string }>;
+    /**
+     * GS §8.7 the week's totals per guild as published (`totals`, digest.ts guildTotalLines): counted (journal points
+     * before the weekly knee, voids subtracted), voided, held (under review) and counted by source — the most counted
+     * first, with the guild's tag, name and look (B-7); `guildId` null: players without a guild.
+     */
+    guilds: DigestGuildDto[];
   }>;
+}
+
+export interface DigestGuildDto {
+  guildId: string | null;
+  /** Null for `guildId` null and for a guild row that no longer exists. */
+  tag: string | null;
+  name: string | null;
+  look: BoardLookDto | null;
+  counted: number;
+  voided: number;
+  held: number;
+  bySource: Record<string, number>;
 }

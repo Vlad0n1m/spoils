@@ -2,13 +2,14 @@
  * The v1 season API views (GS §6.8, WP-11): GET /api/season/board (public, memo BOARD.API_MEMO_MS per
  * process and `s-maxage`; the header's live prize pool), /board/daily (a day's snapshot, GS §6.6 «Daily
  * standings»), /board/me (the caller's `You` block, no-store), /rules (the rules book, its hash and the public
- * changelog) and /digests (the closed weeks' digests).
+ * changelog) and /digests (the closed weeks' digests with the totals per guild, GS §8.7).
  *
  * /board/me is polled by every player's Season tab, so its season-wide part is shared: the ranked board and the
  * NFT places (one per season) and each guild's row and prize split (one per guild) are memoized for
  * BOARD.API_MEMO_MS per process, as the public board is; only the caller's own journal rows and weekly limit are
  * read fresh on every call. The board's week tabs ask for the guild's rows of this and last week too (`weeks`): the
- * week boards are memoized per season and week, the guild's rows per guild.
+ * week boards are memoized per season and week, the guild's rows per guild; the Contribution tab asks for the
+ * members' contributions (`members`), memoized per guild.
  *
  * Every board row carries the guild's tag colour and frame (B-7, WP-12): one guildLooks read per board page (the
  * public board, the caller's guild rows, a day's snapshot), memoized with the page.
@@ -32,16 +33,16 @@ import {
 import type { Db } from "../inventory/db";
 import type { Q } from "../social/common";
 import { seasonNow, weekBounds, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo } from "./config";
-import { boardDto, nftPlaceGuilds, prizePlaces, rankBoard, type BoardScope } from "./board";
+import { boardDto, guildSeasonStanding, nftPlaceGuilds, prizePlaces, rankBoard, type BoardScope } from "./board";
 import { guildPrizeShares, prizeEligibleCounts } from "./claims";
 import { guildLooks } from "../guild/cosmetics";
-import { voidedLines } from "./digest";
+import { guildTotalLines, voidedLines } from "./digest";
 import { heldSql } from "./marks";
 import { poolTotal } from "./pool-balance";
 import { passStatus } from "./verified";
 import { payWallets } from "../spoils-pay/config";
 import { seasonPool } from "../spoils-pay/ledger";
-import type { BoardDto, BoardLookDto, BoardMeDto, BoardPoolDto, BoardRowDto, DailyStandingsDto, DigestDto, MyPointRowDto, RulesDto } from "./types";
+import type { BoardDto, BoardLookDto, BoardMeDto, BoardPoolDto, BoardRowDto, DailyStandingsDto, DigestDto, DigestGuildDto, MyPointRowDto, RulesDto, SeasonMemberDto } from "./types";
 
 const memo = new Map<string, { at: number; dto: BoardDto }>();
 
@@ -53,6 +54,8 @@ const guildMemo = new Map<string, { at: number; v: Promise<{ row: BoardRowDto | 
 /** The week boards (`<season>:<week date>`) and a guild's rows on this and last week's board (`<season>:<guild>`). */
 const weekMemo = new Map<string, { at: number; v: Promise<Ranked> }>();
 const guildWeeksMemo = new Map<string, { at: number; v: Promise<{ current: BoardRowDto | null; prev: BoardRowDto | null }> }>();
+/** The members' contributions of a guild (`<season>:<guild>`, the Contribution tab's `?members=1`). */
+const membersMemo = new Map<string, { at: number; v: Promise<SeasonMemberDto[]> }>();
 /** A guild memo larger than this drops its expired entries on the next write. */
 const GUILD_MEMO_SWEEP = 512;
 
@@ -63,6 +66,7 @@ export function resetBoardMemo(): void {
   guildMemo.clear();
   weekMemo.clear();
   guildWeeksMemo.clear();
+  membersMemo.clear();
 }
 
 /** B-7 (WP-12): the tag colour and frame of these guilds (lower-case id → look) — one guildLooks read. */
@@ -170,7 +174,7 @@ function guildWeekRows(db: Db, season: SeasonInfo, gid: string, now: number): Pr
  * GET /api/season/board/me (module doc). `weeks`: add the guild's rows of this and last week's board (the board's
  * week tabs, `?weeks=1`).
  */
-export async function boardMe(db: Db, userId: string, now: number, seasonIn?: SeasonInfo, opts: { weeks?: boolean } = {}): Promise<BoardMeDto> {
+export async function boardMe(db: Db, userId: string, now: number, seasonIn?: SeasonInfo, opts: { weeks?: boolean; members?: boolean } = {}): Promise<BoardMeDto> {
   const season = seasonIn ?? (await seasonNow(db, now));
   const me = userId.toLowerCase();
   const week = weekDateOf(season, now);
@@ -223,8 +227,9 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
     donate: donationOf(x.ref_id, x.resource, x.units),
   }));
   let guild: BoardMeDto["guild"] = null;
-  const m = await db.execute<{ guild_id: string; tag: string }>(sql`
-    select g.id::text as guild_id, g.tag from guild_members gm join guilds g on g.id = gm.guild_id and g.disbanded_at is null
+  const m = await db.execute<{ guild_id: string; tag: string; nickname: string }>(sql`
+    select g.id::text as guild_id, g.tag, u.nickname from guild_members gm join guilds g on g.id = gm.guild_id and g.disbanded_at is null
+    join users u on u.id = gm.user_id
     where gm.user_id = ${me}::uuid`);
   const mg = m.rows[0];
   if (mg) {
@@ -255,6 +260,8 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
       checks: mine?.checks ?? [],
       checkLabels: (mine?.checks ?? []).map(prizeCheckLabel),
       ...(opts.weeks ? { weekRows: await guildWeekRows(db, season, gid, now) } : {}),
+      // Nicknames are unique (users_nickname_idx): the shared list marks the caller by theirs.
+      ...(opts.members ? { members: (await guildMembers(db, season, gid, now)).map((x) => ({ ...x, you: x.nickname === mg.nickname })) } : {}),
     };
   }
   return {
@@ -271,6 +278,18 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
     guild,
     rows,
   };
+}
+
+/**
+ * GS §6.3: the guild's members and their counted season points (board.ts guildSeasonStanding on the memoized board's
+ * score holders), memoized per guild for BOARD.API_MEMO_MS like the guild's row — every member's open Contribution tab
+ * polls it. `you` is set per caller (boardMe).
+ */
+function guildMembers(db: Db, season: SeasonInfo, gid: string, now: number): Promise<SeasonMemberDto[]> {
+  return remember(membersMemo, `${season.pointsId}:${gid}`, now, async () => {
+    const { b } = await seasonCore(db, season, now);
+    return (await guildSeasonStanding(db, season, gid, "", now, { holders: b.holders })).members;
+  });
 }
 
 /** A donation row's units and weight (the ref's donation id found in guild_donations; the event id after the colon). */
@@ -354,16 +373,33 @@ export async function digestsView(db: Db, now: number, seasonIn?: SeasonInfo): P
   const r = await db.execute<{ week: string; week_no: number; sha256: string; row_count: number; closed_at: Date | string; totals: Record<string, unknown> }>(sql`
     select to_char(week, 'YYYY-MM-DD') as week, week_no, sha256, row_count, closed_at, totals from season_week_digests
     where season_id = ${season.pointsId} order by week`);
+  // GS §8.7: the totals per guild with the guilds' tags, names and looks — one read of each for every week.
+  const lines = r.rows.map((x) => guildTotalLines(x.totals));
+  const ids = [...new Set(lines.flatMap((l) => l.map((g) => g.guildId)).filter((g): g is string => g !== null && UUID.test(g)))];
+  const names = new Map<string, { tag: string; name: string }>();
+  if (ids.length > 0) {
+    const g = await db.execute<{ id: string; tag: string; name: string }>(sql`
+      select id::text as id, tag, name from guilds where id = any(${`{${ids.join(",")}}`}::uuid[])`);
+    for (const x of g.rows) names.set(x.id.toLowerCase(), { tag: x.tag, name: x.name });
+  }
+  const looks = await tagLooks(db, [...names.keys()]);
+  const guildOf = (id: string | null) => (id === null ? undefined : names.get(id));
   return {
     season: season.pointsId,
-    weeks: r.rows.map((x) => ({
+    weeks: r.rows.map((x, k) => ({
       week: x.week,
       weekNo: Number(x.week_no) || weekNoOfDate(season, x.week),
       sha256: x.sha256,
       rows: Number(x.row_count),
       closedAt: new Date(x.closed_at).getTime(),
       totals: x.totals,
-      voided: voidedLines(x.totals ?? {}),
+      voided: voidedLines(x.totals ?? {}).map((v) => ({ ...v, tag: guildOf(v.guildId)?.tag ?? null })),
+      guilds: lines[k]!.map((l): DigestGuildDto => {
+        const n = guildOf(l.guildId);
+        return { ...l, tag: n?.tag ?? null, name: n?.name ?? null, look: n && l.guildId ? (looks.get(l.guildId) ?? null) : null };
+      }),
     })),
   };
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

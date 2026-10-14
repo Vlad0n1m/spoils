@@ -13,6 +13,7 @@ import { SeekerBadge } from "@/components/seeker/seeker-badge";
 import { fmtInt } from "../xp-bar";
 import { Paged } from "@/components/paged";
 import { GuildBoard } from "@/components/season/guild-board";
+import { useVisiblePoll } from "@/components/season/use-visible-poll";
 import { GuildTag } from "../guild-look";
 import type { PlayersSeasonDto } from "@/lib/season/types";
 
@@ -69,11 +70,13 @@ async function loadBadges(nicks: readonly string[]): Promise<Badges> {
  * (components/season/guild-board.tsx: Season | This week | Last week, the prize column, a tap opens what counted);
  * Season — the players' counted season points (All / My guild, GET /api/season/players); Level (all time), Raider
  * kills and NPC kills for today / this week / all time. Public top 100; the caller's own rank pinned at the bottom
- * when outside the list. Refreshes every 30 s while open and visible. Guests and staff are not ranked.
+ * when outside the list. Each board reads once when opened (a hidden webview too) and then every 30 s while the browser
+ * tab is visible (useVisiblePoll). Guests and staff are not ranked.
  */
 export function LeaderboardsPanel({ board, period, onPeriod }: { board: LeaderboardBoard | "guilds" | "season"; period: LbPeriod; onPeriod: (p: LbPeriod) => void }) {
-  const { sessionKind, visible } = useLobby();
-  if (board === "guilds") return <GuildBoard variant="panel" active={visible} signedIn={sessionKind === "user"} />;
+  const { sessionKind } = useLobby();
+  // The board polls only while the browser tab is visible and reads once whatever the visibility (useVisiblePoll).
+  if (board === "guilds") return <GuildBoard variant="panel" signedIn={sessionKind === "user"} />;
   if (board === "season") return <PlayersSeasonBoard />;
   return <PersonalBoard board={board} period={period} onPeriod={onPeriod} />;
 }
@@ -85,7 +88,7 @@ export function LeaderboardsPanel({ board, period, onPeriod }: { board: Leaderbo
  * The rows page (two columns on wide screens) instead of scrolling and open on the page with your own row.
  */
 function PersonalBoard({ board, period, onPeriod }: { board: LeaderboardBoard; period: LbPeriod; onPeriod: (p: LbPeriod) => void }) {
-  const { user, sessionKind, visible } = useLobby();
+  const { user, sessionKind } = useLobby();
   const effPeriod: LbPeriod = board === "level" ? "all" : period;
   const [data, setData] = useState<LeaderboardDto | null>(null);
   /** undefined = loading, null = not on this board, "error" = the own-rank request failed. */
@@ -127,12 +130,7 @@ function PersonalBoard({ board, period, onPeriod }: { board: LeaderboardBoard; p
     setMe(undefined);
   }, [board, effPeriod]);
 
-  useEffect(() => {
-    if (!visible) return;
-    void load();
-    const id = window.setInterval(() => void load(), REFRESH_MS);
-    return () => window.clearInterval(id);
-  }, [load, visible]);
+  useVisiblePoll(load, REFRESH_MS);
 
   const myNick = sessionKind === "user" ? (user?.nickname ?? null) : null;
   const rows = data?.rows ?? [];
@@ -256,7 +254,7 @@ const SCOPE_LABEL: Record<SeasonScope, string> = { all: "All", guild: "My guild"
  * while shown.
  */
 function PlayersSeasonBoard() {
-  const { user, sessionKind, visible } = useLobby();
+  const { user, sessionKind } = useLobby();
   const [scope, setScope] = useState<SeasonScope>("all");
   const [data, setData] = useState<PlayersSeasonDto | null>(null);
   const [error, setError] = useState(false);
@@ -277,12 +275,7 @@ function PlayersSeasonBoard() {
   }, [scope]);
 
   useEffect(() => setData(null), [scope]);
-  useEffect(() => {
-    if (!visible) return;
-    void load();
-    const id = window.setInterval(() => void load(), REFRESH_MS);
-    return () => window.clearInterval(id);
-  }, [load, visible]);
+  useVisiblePoll(load, REFRESH_MS);
 
   const myNick = sessionKind === "user" ? (user?.nickname ?? null) : null;
   const rows = data?.rows ?? [];

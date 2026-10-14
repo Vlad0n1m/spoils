@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   BASE,
+  LOAD,
   RES_EVENTS,
   SEASON_RULES,
   TIE_STEP_LABEL,
@@ -16,7 +17,7 @@ import {
 import { TopBar } from "@/components/top-bar";
 import { db } from "@/db/client";
 import { BRAND } from "@/lib/brand";
-import { rulesPageData } from "@/lib/season/rules-page";
+import { donationUnitPoints, rulesPageData } from "@/lib/season/rules-page";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,17 @@ const value = (v: unknown): string => (v === null || v === undefined ? "—" : t
 
 type Line = { rule: string; what: string; value: string };
 
+/** GS §2.5 (P-4): what a donated unit of each weight brings (rules-page.ts donationUnitPoints). */
+const UNITS = donationUnitPoints();
+/** "90 (Gold 84)": the points of a full load — the common value, then the resources that differ. */
+function fullLoadText(): string {
+  const count = new Map<number, number>();
+  for (const u of UNITS) count.set(u.fullLoad, (count.get(u.fullLoad) ?? 0) + u.resources.length);
+  const main = [...count.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0] ?? 0;
+  const other = UNITS.filter((u) => u.fullLoad !== main).map((u) => `${u.resources.join(", ")} ${u.fullLoad}`);
+  return other.length > 0 ? `${main} (${other.join(", ")})` : `${main}`;
+}
+
 const TIME: Line[] = [
   { rule: "§1", what: "Season length", value: `${R.LENGTH_DAYS} days from the hex world launch, starting at midnight UTC; days are UTC days` },
   { rule: "§1", what: "Weeks", value: `${R.WEEKS} weeks of ${R.WEEK_DAYS} days counted from the season start; the last one is shorter` },
@@ -74,6 +86,11 @@ const SOURCES: Line[] = [
     rule: "P-4",
     what: "Resource donations",
     value: `${R.DONATE_PTS_PER_BP} points per BP of your guild's own resource donated to its base; an uncontested event ×${R.UNCONTESTED_MULT} (contested: ${R.CONTEST_DMG} PvP damage with a qualified rival guild)`,
+  },
+  {
+    rule: "P-4",
+    what: "Points per unit",
+    value: `${UNITS.map((u) => `${u.resources.join(", ")}: weight ${u.w} → ${u.points} points a unit`).join(" · ")}. A unit's weight is its BP, the same on every tier; a full load (Load ${LOAD.MAX}) is ${fullLoadText()} points, before the uncontested ×${R.UNCONTESTED_MULT}`,
   },
   { rule: "P-5", what: "Trophies", value: `${pct(R.TROPHY_SHARE)} of the donation points of a rival's resource, at most ${R.TROPHY_DAILY_MAX} per guild a day` },
   {

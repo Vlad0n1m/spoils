@@ -88,6 +88,39 @@ export async function weekRows(q: Q, seasonId: string, week: string): Promise<Di
   }));
 }
 
+/** One guild's line of a published week digest (GS §8.7: counted, voided, by source; held — under review). */
+export interface GuildTotalLine {
+  /** Lower-case guild id; null for the rows of players without a guild (the totals' "" key). */
+  guildId: string | null;
+  counted: number;
+  voided: number;
+  held: number;
+  /** Counted points by source (open map: a source this code does not know keeps its key). */
+  bySource: Record<string, number>;
+}
+
+const num = (v: unknown): number => {
+  const x = Number(v);
+  return Number.isFinite(x) ? x : 0;
+};
+
+/**
+ * GS §8.7: the per-guild totals of a published digest (season_week_digests.totals, digestTotals at the close) as lines,
+ * the most counted first. The stored JSON is read defensively — a missing field is 0, a malformed entry is skipped — so a
+ * digest written by an older close still prints.
+ */
+export function guildTotalLines(totals: Readonly<Record<string, unknown>> | null | undefined): GuildTotalLine[] {
+  const out: GuildTotalLine[] = [];
+  for (const [g, t] of Object.entries(totals ?? {})) {
+    if (!t || typeof t !== "object") continue;
+    const x = t as Partial<Record<keyof GuildTotals, unknown>>;
+    const bySource: Record<string, number> = {};
+    if (x.bySource && typeof x.bySource === "object") for (const [k, v] of Object.entries(x.bySource as Record<string, unknown>)) bySource[k] = num(v);
+    out.push({ guildId: g ? g.toLowerCase() : null, counted: num(x.counted), voided: num(x.voided), held: num(x.held), bySource });
+  }
+  return out.sort((a, b) => b.counted - a.counted || b.held - a.held || (a.guildId ?? "~").localeCompare(b.guildId ?? "~"));
+}
+
 /** GS §8.7: the public lines of a week's voids — one per (guild, rule), `−X pts (rule N)`, larger first. */
 export function voidedLines(totals: Readonly<Record<string, unknown>>): Array<{ guildId: string | null; rule: string; points: number; label: string }> {
   const out: Array<{ guildId: string | null; rule: string; points: number; label: string }> = [];

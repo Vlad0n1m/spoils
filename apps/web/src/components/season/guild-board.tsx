@@ -1,15 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { SEASON_RULES, membersLabel, seasonScoreColumnLabel, weekCountedLabel } from "@extract/shared";
 import type { BoardDto, BoardMeDto, BoardRowDto } from "@/lib/season/types";
 import { spoilsText } from "@/lib/season/format";
-import { usePageVisible } from "@/lib/lobby/use-world";
 import { Paged } from "@/components/paged";
 import { GuildTag } from "@/components/menu/guild-look";
 import { endsInLabel, notCountedLines, ownRowOf, sourceLines, stateBanner, trendLabel, type BoardTab } from "./board-text";
+import { useVisiblePoll } from "./use-visible-poll";
 
 /**
  * The guild board v1 (GS §6.1, §6.5, §6.8; WP-15) — one component for the lobby's Leaderboards · Guilds (`panel`:
@@ -20,7 +20,9 @@ import { endsInLabel, notCountedLines, ownRowOf, sourceLines, stateBanner, trend
  * its week rows, `?weeks=1`) and is pinned under the list on every tab when it is outside the top (GS §6.1).
  *
  * Header: the season and its countdown, the live prize pool with the places' split and NFTs (prizePoolLabel), the
- * rules version linking /season/rules, `Roster locked for prizes` from T−21 and the season state (GS §6.5). A row:
+ * rules version linking /season/rules, `Roster locked for prizes` from T−21 and the season state (GS §6.5; while
+ * `provisional`, `How to appeal` links the appeal contact of the Official Season Rules until WP-16's button). Then the
+ * column heads (place, guild, the tab's score — seasonScoreColumnLabel on `Season` — and `Prize`); a row:
  * the unique place (P-15) and the trend against yesterday's snapshot, `[TAG]` in the guild's tag colour and frame
  * (GuildTag, B-7) and the name with `(disbanded)` / `STAFF` and
  * last week's honour, members and verified (membersLabel), base level and home server when known, the week and
@@ -51,7 +53,7 @@ export function GuildBoard({
   variant: "panel" | "page";
   /** The season tab's board, server-rendered (the page). */
   initial?: BoardDto | null;
-  /** Poll only while shown (the lobby's `visible`). */
+  /** Read and poll only while shown (false: the parent hides the board); the browser tab's visibility is handled here. */
   active?: boolean;
   /** Read the caller's own guild row (GET /api/season/board/me). */
   signedIn?: boolean;
@@ -65,8 +67,6 @@ export function GuildBoard({
   const [open, setOpen] = useState<string | null>(null);
   const [now, setNow] = useState(() => initial?.updatedAt ?? Date.now());
   const seq = useRef(0);
-  const pageVisible = usePageVisible();
-  const wasHidden = useRef(false);
 
   const load = useCallback(async () => {
     const my = ++seq.current;
@@ -91,23 +91,7 @@ export function GuildBoard({
   }, [tab, signedIn]);
 
   // The first answer whatever the visibility (a hidden webview still needs it), then the poll only while visible.
-  useEffect(() => {
-    if (!active) return;
-    void load();
-  }, [load, active]);
-  useEffect(() => {
-    if (!active) return;
-    if (!pageVisible) {
-      wasHidden.current = true;
-      return;
-    }
-    if (wasHidden.current) {
-      wasHidden.current = false;
-      void load();
-    }
-    const id = window.setInterval(() => void load(), REFRESH_MS);
-    return () => window.clearInterval(id);
-  }, [load, active, pageVisible]);
+  useVisiblePoll(load, REFRESH_MS, active);
 
   const pick = (t: BoardTab) => {
     if (t === tab) return;
@@ -167,11 +151,17 @@ export function GuildBoard({
           {tab === "last" ? "No guild scored last week." : "No guild has scored yet. The first extract of a guild puts it on the board."}
         </p>
       ) : panel ? (
-        <Paged as="ol" gap={6} minCol={340} maxCols={2} resetKey={tab} seek={'[aria-current="true"]'} label="Board pages">
-          {list}
-        </Paged>
+        <>
+          <ColumnHeads tab={tab} />
+          <Paged as="ol" gap={6} minCol={340} maxCols={2} resetKey={tab} seek={'[aria-current="true"]'} label="Board pages">
+            {list}
+          </Paged>
+        </>
       ) : (
-        <ol className="flex flex-col gap-1.5">{list}</ol>
+        <div className="flex flex-col gap-1">
+          <ColumnHeads tab={tab} />
+          <ol className="flex flex-col gap-1.5">{list}</ol>
+        </div>
       )}
 
       {myRow && (
@@ -182,6 +172,25 @@ export function GuildBoard({
           </ol>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * The board's column heads (GS §6.1): place, guild, the score of the tab — `Season (best 10 of 15)`
+ * (seasonScoreColumnLabel) with this week under it, or the week's counted points — and the `Prize` column under the
+ * score. One strip over the list (in the lobby's two-column pages it heads the strip's right end).
+ */
+function ColumnHeads({ tab }: { tab: BoardTab }) {
+  const score = tab === "season" ? seasonScoreColumnLabel() : tab === "week" ? "This week, counted" : "Last week, counted";
+  return (
+    <div className="font-body flex shrink-0 items-end gap-2.5 px-2 text-[11px] font-bold leading-tight text-white/55">
+      <span className="w-10 shrink-0 text-center">Place</span>
+      <span className="min-w-0 flex-1">Guild</span>
+      <span className="shrink-0 text-right">
+        {score}
+        <span className="block font-normal">{tab === "season" ? "Week · Prize" : "Prize"}</span>
+      </span>
     </div>
   );
 }
@@ -218,8 +227,14 @@ function Header({ data, now, panel }: { data: BoardDto; now: number; panel: bool
         </p>
       )}
       {state && (
-        <p role="status" className="font-body self-start rounded-lg border-2 border-black bg-sky-300 px-2 py-0.5 text-xs font-bold text-black">
-          {state}
+        <p role="status" className="font-body flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <span className="rounded-lg border-2 border-black bg-sky-300 px-2 py-0.5 font-bold text-black">{state}</span>
+          {/* Until the board's own appeal button (WP-16) an appeal goes to the contact of the Official Season Rules. */}
+          {data.state === "provisional" && (
+            <Link href="/season/rules#official-contact" target={panel ? "_blank" : undefined} rel={panel ? "noreferrer" : undefined} className="text-sky-300 underline-offset-4 hover:underline">
+              How to appeal
+            </Link>
+          )}
         </p>
       )}
     </div>

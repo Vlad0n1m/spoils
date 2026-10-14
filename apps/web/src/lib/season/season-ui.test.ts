@@ -16,7 +16,11 @@
  *     frame (guildLooks, one read a page) and draw it with GuildTag; the day's snapshot puts its top 10 on record
  *     (guild_top10_marks, M-6);
  *   - the own guild row on the week tabs (board/me `weeks`), the journal rows' detail (GS §9.5: tier, leg, reference,
- *     victim guild, donation units × w), the /season/rules lines P-9 / P-10 and the terms' appeal contact.
+ *     victim guild, donation units × w), the /season/rules lines P-9 / P-10 and the terms' appeal contact;
+ *   - the week digests' totals per guild on /season (GS §8.7), the P-4 points per unit by resource weight on
+ *     /season/rules (GS §2.5), the members' contributions in board/me (`members`, one request for the Contribution
+ *     tab), one poll schedule for every season view (the first read whatever the visibility), the board's column
+ *     heads and the provisional table's appeal link.
  * `period=map` → `day` is lib/world/world-api.test.ts; the UI numbers are lib/ui-numbers.test.ts.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_15_leaderboards \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/season/season-ui.test.ts
@@ -31,13 +35,26 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { sql } from "drizzle-orm";
-import { PRESEASON_NOTE, SEASON_RULES, ZERO_REASON_LABEL, ZERO_REASON_RULE, appealWindowLabel, leftMembersPointsLabel, resourceW, slotDesigns, xpToNext } from "@extract/shared";
+import {
+  PRESEASON_NOTE,
+  SEASON_RULES,
+  ZERO_REASON_LABEL,
+  ZERO_REASON_RULE,
+  appealLimitLabel,
+  appealWindowLabel,
+  leftMembersPointsLabel,
+  resourceW,
+  slotDesigns,
+  xpToNext,
+} from "@extract/shared";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { listSeasons, resetSeasonCache, weekDateOf, type SeasonInfo } from "./config";
 import { playersSeasonBoard, resetPlayersMemo } from "./players";
-import { boardMe, dailyStandings, publicBoard, resetBoardMemo } from "./views";
-import { snapshotBoardDaily } from "./week-close";
-import { rulesPageData } from "./rules-page";
+import { boardMe, dailyStandings, digestsView, publicBoard, resetBoardMemo } from "./views";
+import { closeWeek, snapshotBoardDaily } from "./week-close";
+import { donationUnitPoints, rulesPageData } from "./rules-page";
+import { guildTotalLines } from "./digest";
+import { seasonMe, seasonRulesDto } from "./season";
 import { SEASON_CONTACT_EMAIL, officialRulesText, officialRulesView } from "./official-rules";
 import { eventStatsByServer, tileOpenLog } from "./public-log";
 import {
@@ -613,11 +630,142 @@ describe("/season: the pool heading follows the split; the boards rest in a back
   });
 
   test("the board and the page poll only while the browser tab is visible", () => {
-    const board = code("../../components/season/guild-board.tsx");
-    assert.match(board, /usePageVisible\(\)/);
-    assert.match(board, /if \(!pageVisible\)/);
+    assert.match(code("../../components/season/guild-board.tsx"), /useVisiblePoll\(/, "the board: use-visible-poll.ts (its own test below)");
     const live = code("../../app/season/season-live.tsx");
     assert.match(live, /usePageVisible\(\)/);
     assert.match(live, /if \(!pageVisible\) return;/);
+  });
+});
+
+// ------------------------------------------------------------------ third pass: digest totals, P-4 units, members, polls
+
+describe("/season digests per guild (GS §8.7), the P-4 units of /season/rules (GS §2.5), Contribution in one request", () => {
+  test("a closed week publishes every guild's totals — counted, voided, under review, by source — with its tag and look", async () => {
+    const season = await s1();
+    const [a, b, c] = [await user("Rook"), await user("Moss"), await user("Solo")];
+    const g = await guild("IW", [a]);
+    const g2 = await guild("DS", [b]);
+    const tagColor = slotDesigns("tag_color")[0]!;
+    await db.execute(sql`insert into guild_slots (guild_id, slot, design_id) values (${g}::uuid, 'tag_color', ${tagColor.id})`);
+    const at = S1_START + DAY;
+    await pt(season, a, g, "extract", 30, at);
+    await pt(season, a, g, "boss", 20, at + HOUR);
+    const cut = await pt(season, a, g, "extract", 12, at + 2 * HOUR);
+    await pt(season, a, g, "extract", -12, at + 3 * HOUR, { raw: 0, voids: cut, rule: "P-7" });
+    await hold(await pt(season, a, g, "boss", 10, at + 4 * HOUR));
+    await pt(season, b, g2, "extract", 40, at);
+    await pt(season, c, null, "extract", 5, at);
+    const closed = await closeWeek(db, season, 1, new Date(NOW));
+    assert.equal(closed.status, "closed");
+
+    const w = (await digestsView(db, NOW, season)).weeks.find((x) => x.weekNo === 1)!;
+    assert.deepEqual(
+      w.guilds.map((x) => [x.tag, x.name, x.counted, x.voided, x.held, x.bySource]),
+      [
+        ["IW", "Guild IW", 50, 12, 10, { extract: 30, boss: 20 }],
+        ["DS", "Guild DS", 40, 0, 0, { extract: 40 }],
+        [null, null, 5, 0, 0, { extract: 5 }],
+      ],
+      "the most counted first; voids subtracted from counted; a held row only under review; players without a guild last",
+    );
+    assert.equal(w.guilds[0]!.guildId, g.toLowerCase());
+    assert.equal(w.guilds[0]!.look?.tagColor, tagColor.hex, "B-7: the tag wears the guild's colour");
+    assert.equal(w.guilds[2]!.guildId, null);
+    assert.deepEqual(w.voided.map((v) => [v.tag, v.label]), [["IW", "−12 pts (rule P-7)"]], "a void names its guild");
+    const journals = code("../../components/season/season-journals.tsx");
+    assert.match(journals, /<WeekTotals guilds=\{w\.guilds\} \/>/, "/season prints the totals of every week");
+    assert.match(journals, /sourceLines\(g\.bySource\)/, "by source through the board's open-map text");
+    assert.match(journals, /<GuildTag tag=\{g\.tag\} look=\{g\.look\}/);
+    assert.match(journals, /\/api\/season\/digests/, "guilds past the page's cut stay one link away");
+  });
+
+  test("published totals are read defensively: missing fields are 0, a malformed entry is skipped, unknown sources kept", () => {
+    const lines = guildTotalLines({
+      "": { counted: 4 },
+      "9F2C0000-0000-4000-8000-000000000001": { counted: "7", voided: 2, held: null, bySource: { extract: 5, salvage: "2" } },
+      broken: null,
+      other: 3,
+    });
+    assert.deepEqual(lines, [
+      { guildId: "9f2c0000-0000-4000-8000-000000000001", counted: 7, voided: 2, held: 0, bySource: { extract: 5, salvage: 2 } },
+      { guildId: null, counted: 4, voided: 0, held: 0, bySource: {} },
+    ]);
+    assert.deepEqual(guildTotalLines(null), []);
+  });
+
+  test("/season/rules prints each resource's weight and points per unit, as the GS §2.5 table", () => {
+    assert.deepEqual(
+      donationUnitPoints().map((u) => [u.resources, u.w, u.points, u.fullLoad]),
+      [
+        [["Oil", "Water"], 1, 3, 90],
+        [["Provisions", "Scrap"], 2, 6, 90],
+        [["Electronics"], 3, 9, 90],
+        [["Gold"], 4, 12, 84],
+        [["Serum"], 5, 15, 90],
+      ],
+    );
+    for (const r of ["oil", "water", "provisions", "scrap", "electronics", "gold", "serum"] as const) {
+      const line = donationUnitPoints().find((u) => u.w === resourceW(r))!;
+      assert.equal(line.points, resourceW(r) * SEASON_RULES.DONATE_PTS_PER_BP, r);
+    }
+    const page = code("../../app/season/rules/page.tsx");
+    assert.match(page, /rule: "P-4",\s*what: "Points per unit"/);
+    assert.match(page, /donationUnitPoints\(\)/);
+    assert.match(page, /fullLoadText\(\)/);
+    // The official terms say how long an appeal may be (appealLimitLabel — the book's BOARD.APPEAL_MAX_CHARS).
+    assert.ok(officialRulesText().includes(appealLimitLabel().toLowerCase()));
+  });
+
+  test("board/me `members` lists the caller's guild like /api/season/me did, only when asked, memoized per guild", async () => {
+    const season = await s1();
+    const [a, b] = [await user("Rook"), await user("Kite")];
+    const g = await guild("IW", [a, b]);
+    await pt(season, a, g, "extract", 30, NOW - HOUR);
+    await pt(season, b, g, "extract", 12, NOW - HOUR);
+    const plain = await boardMe(db, a, NOW, season);
+    assert.equal(plain.guild?.members, undefined, "not asked: no members' list");
+    const me = await boardMe(db, a, NOW, season, { members: true });
+    assert.deepEqual(
+      me.guild?.members?.map((m) => [m.nickname, m.points, m.member, m.you]),
+      [
+        ["Rook", 30, true, true],
+        ["Kite", 12, true, false],
+      ],
+    );
+    assert.deepEqual(me.guild?.members, (await seasonMe(db, a, NOW, season)).guild?.members, "the same list as the legacy route");
+    const theirs = await boardMe(db, b, NOW, season, { members: true });
+    assert.deepEqual(theirs.guild?.members?.map((m) => [m.nickname, m.you]), [["Rook", false], ["Kite", true]], "`you` is per caller over the shared list");
+    await pt(season, b, g, "extract", 50, NOW - MIN);
+    assert.equal((await boardMe(db, a, NOW + 1_000, season, { members: true })).guild?.members?.[0]?.nickname, "Rook", "memoized for API_MEMO_MS");
+    resetBoardMemo();
+    assert.equal((await boardMe(db, a, NOW + 1_000, season, { members: true })).guild?.members?.[0]?.nickname, "Kite");
+    const tab = code("../../components/menu/panels/guild-contribution-tab.tsx");
+    assert.match(tab, /\/api\/season\/board\/me\?members=1/);
+    assert.doesNotMatch(tab, /"\/api\/season\/me"/, "no second poll of the legacy route");
+  });
+
+  test("every season view reads once whatever the visibility, then polls only while the browser tab is visible", () => {
+    const hook = code("../../components/season/use-visible-poll.ts");
+    assert.match(hook, /new Poller\(/, "the lobby's tested schedule (poller.test.ts)");
+    assert.match(hook, /p\.start\(\)/, "the first read, visible or not");
+    assert.match(hook, /setActive\(enabled && visible\)/, "the interval only while the tab is visible");
+    assert.match(code("../../components/season/guild-board.tsx"), /useVisiblePoll\(load, REFRESH_MS, active\)/);
+    const panel = code("../../components/menu/panels/leaderboards-panel.tsx");
+    assert.doesNotMatch(panel, /active=\{visible\}/, "the lobby's `visible` is the page's: it would hold back the first read");
+    assert.equal(panel.match(/useVisiblePoll\(load, REFRESH_MS\)/g)?.length, 2, "Level / Kills / NPC and Season");
+    assert.doesNotMatch(panel, /if \(!visible\) return;/);
+    for (const f of ["guild-contribution-tab.tsx", "season-tab.tsx"]) assert.match(code(`../../components/menu/panels/${f}`), /useVisiblePoll\(load, REFRESH_MS\)/, f);
+    assert.match(code("../../components/menu/panels/season-tab.tsx"), /href="\/season" target="_blank" rel="noreferrer"/, "the season page opens beside the game");
+  });
+
+  test("the board heads its columns and points a provisional table at the appeal contact; the pool share has one source", () => {
+    const board = code("../../components/season/guild-board.tsx");
+    assert.equal(board.match(/<ColumnHeads tab=\{tab\} \/>/g)?.length, 2, "both variants");
+    assert.match(board, /tab === "season" \? seasonScoreColumnLabel\(\)/);
+    assert.match(board, /data\.state === "provisional"/);
+    assert.match(board, /\/season\/rules#official-contact/);
+    assert.match(src("../../app/season/rules/page.tsx"), /id="official-contact"/);
+    assert.equal(seasonRulesDto().poolSpendPct, poolSpendPct());
+    assert.doesNotMatch(code("./season.ts"), /DEFAULT_SPLITS/);
   });
 });
