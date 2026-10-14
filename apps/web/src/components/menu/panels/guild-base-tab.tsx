@@ -397,9 +397,9 @@ export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; 
             return (
               <li key={k.id} className="font-body flex items-center gap-2 rounded-xl border-2 border-black bg-black/30 px-2 py-1.5 text-sm">
                 <span aria-hidden className="h-6 w-6 shrink-0 rounded-full border-2 border-black" style={{ background: k.hex }} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-white">{k.name}</span>
-                  <span className="block text-xs text-white/60">{k.deny ?? (owns ? `${printFor} has it` : k.costLabel)}</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate leading-5 text-white">{k.name}</span>
+                  <span className="text-xs leading-4 text-white/60">{k.deny ?? (owns ? `${printFor} has it` : k.costLabel)}</span>
                 </span>
                 {base.cosmetics.canManage && (
                   <button
