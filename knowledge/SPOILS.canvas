@@ -34,7 +34,7 @@
 			"x": -40,
 			"y": 1400,
 			"width": 1240,
-			"height": 2020,
+			"height": 2620,
 			"color": "4",
 			"label": "Игра"
 		},
@@ -214,7 +214,7 @@
 			"type": "file",
 			"file": "Документы.md",
 			"x": -40,
-			"y": 3460,
+			"y": 4080,
 			"width": 760,
 			"height": 560
 		},
@@ -339,6 +339,26 @@
 			"y": 2820,
 			"width": 560,
 			"height": 560
+		},
+		{
+			"id": "hexworld",
+			"type": "file",
+			"file": "Игра/Мир из гексов (как Albion).md",
+			"x": 0,
+			"y": 3440,
+			"width": 560,
+			"height": 560,
+			"color": "4"
+		},
+		{
+			"id": "rulesbook",
+			"type": "text",
+			"x": 600,
+			"y": 3440,
+			"width": 560,
+			"height": 560,
+			"color": "4",
+			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, право на приз, дележ, база\n- `chat` — каналы, лента\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
 		}
 	],
 	"edges": [
@@ -573,6 +593,46 @@
 			"fromNode": "seasons",
 			"toNode": "idospool",
 			"label": "фонд сезона"
+		},
+		{
+			"id": "e-guildbase-hexworld",
+			"fromNode": "guildbase",
+			"fromSide": "bottom",
+			"toNode": "hexworld",
+			"toSide": "top",
+			"label": "тайлы, ивенты, ресурсы"
+		},
+		{
+			"id": "e-hexworld-rulesbook",
+			"fromNode": "hexworld",
+			"fromSide": "right",
+			"toNode": "rulesbook",
+			"toSide": "left",
+			"label": "числа и функции"
+		},
+		{
+			"id": "e-seasons-rulesbook",
+			"fromNode": "seasons",
+			"fromSide": "bottom",
+			"toNode": "rulesbook",
+			"toSide": "top",
+			"label": "очки и призы S1"
+		},
+		{
+			"id": "e-rulesbook-web",
+			"fromNode": "rulesbook",
+			"fromSide": "right",
+			"toNode": "web",
+			"toSide": "bottom",
+			"label": "импорт @extract/shared"
+		},
+		{
+			"id": "e-rulesbook-game",
+			"fromNode": "rulesbook",
+			"fromSide": "right",
+			"toNode": "game",
+			"toSide": "bottom",
+			"label": "импорт @extract/shared"
 		}
 	]
 }

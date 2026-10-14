@@ -9,6 +9,7 @@
     "start": "next start --port 3000",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/lib/ui-numbers.test.ts",
     "db:ensure": "node ./scripts/ensure-db.mjs",
     "db:push": "drizzle-kit push",
     "db:push:ci": "drizzle-kit push --force",
@@ -51,6 +52,7 @@
     "eslint-config-next": "^15.1.0",
     "postcss": "^8.5.0",
     "tailwindcss": "^3.4.17",
+    "tsx": "^4.21.0",
     "typescript": "^5.6.3"
   }
 }
