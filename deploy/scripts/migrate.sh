@@ -60,11 +60,46 @@ done
 
 [ "$CHECK_ONLY" = 1 ] || [ "${#FILES[@]}" -gt 0 ] || die "no migration given (e.g. migrate.sh 034 035), or --check-only" 3
 
-# lint <file>: destructive statements outside comments. Prints the offending lines.
+# lint <file>: destructive statements outside `--` comments, one statement at a time (a statement may
+# span lines: `ALTER TABLE t\n  DROP x;`). Prints "<first line>: <statement>" per offending statement.
+# Postgres makes COLUMN optional, so `ALTER TABLE t DROP c`, `RENAME c TO d` and `ALTER c TYPE int` are
+# caught as well as their COLUMN forms. Not flagged (as before): DROP CONSTRAINT / INDEX, DROP DEFAULT /
+# NOT NULL, UPDATE — the idempotent rewrite of a CHECK and data backfills of existing migrations.
 lint() {
-  sed -e 's/--.*$//' "$1" | tr 'A-Z' 'a-z' | grep -nE \
-    '(^|[^a-z_])(drop[[:space:]]+(table|column|schema|type|view|materialized[[:space:]]+view|sequence|function)|truncate|delete[[:space:]]+from|rename[[:space:]]+(column|to|constraint)|alter[[:space:]]+column[[:space:]]+[^[:space:]]+[[:space:]]+(set[[:space:]]+data[[:space:]]+)?type)([^a-z_]|$)' \
-    || true
+  awk '
+    function flag(stmt, line,    t, rest, w) {
+      t = " " stmt " "
+      gsub(/[ \t\r]+/, " ", t)
+      if (t ~ /[^a-z0-9_](drop (table|column|schema|type|view|materialized view|sequence|function)|truncate|delete from|rename)[^a-z0-9_]/) return report(line, t)
+      if (t ~ /[^a-z0-9_]alter (column )?[a-z0-9_"]+ (set data )?type[^a-z0-9_]/ && t !~ /^ alter type /) return report(line, t)
+      if (t ~ /^ alter table /) {
+        rest = t
+        while (match(rest, / drop [a-z0-9_"]+/)) {
+          w = substr(rest, RSTART + 6, RLENGTH - 6)
+          if (w != "constraint" && w != "not" && w != "default" && w != "identity" && w != "expression") return report(line, t)
+          rest = substr(rest, RSTART + RLENGTH)
+        }
+      }
+    }
+    function report(line, t) {
+      sub(/^ +/, "", t)
+      sub(/ +$/, "", t)
+      if (length(t) > 160) t = substr(t, 1, 157) "..."
+      print line ": " t
+    }
+    {
+      text = tolower($0)
+      sub(/--.*$/, "", text)
+      if (stmt !~ /[^ \t\r]/) { stmt = ""; start = NR }
+      stmt = stmt " " text
+      while ((i = index(stmt, ";")) > 0) {
+        flag(substr(stmt, 1, i - 1), start)
+        stmt = substr(stmt, i + 1)
+        start = NR
+      }
+    }
+    END { if (stmt ~ /[^ \t\r]/) flag(stmt, start) }
+  ' "$1"
 }
 
 check_in_sync() {

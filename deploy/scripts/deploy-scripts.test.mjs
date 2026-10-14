@@ -1014,3 +1014,51 @@ describe("review: a compatible release never stops a colour that still holds til
     assert.deepEqual(composeCalls(r.calls, "up"), []);
   });
 });
+
+describe("review: migrate.sh lint catches destructive SQL in every Postgres spelling", () => {
+  const lintRun = (sql) => {
+    const d = mkdtempSync(path.join(os.tmpdir(), "spoils-lint-"));
+    const f = path.join(d, "960_probe.sql");
+    writeFileSync(f, sql);
+    const r = spawnSync("bash", [path.join(here, "migrate.sh"), "--dry-run", f], {
+      encoding: "utf8",
+      env: { ...process.env, DATABASE_URL: "postgresql://never-used/x" },
+      timeout: 30_000,
+    });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  for (const [sql, line] of [
+    ["alter table users drop nickname;\n", /line 1: alter table users drop nickname/], // COLUMN is optional
+    ["alter table users drop if exists nickname;\n", /line 1: alter table users drop if exists nickname/],
+    ["ALTER TABLE users\n  DROP COLUMN nickname;\n", /line 1: alter table users drop column nickname/], // over two lines
+    ["alter table users rename nickname to nick;\n", /rename nickname to nick/],
+    ["alter table raids alter reopen type bigint;\n", /alter reopen type bigint/],
+    ["alter table raids alter column reopen set data type bigint;\n", /set data type bigint/],
+    ["create table a (id int);\nDROP\n  TABLE users;\n", /line 2: drop table users/],
+    ["truncate raids;\n", /truncate raids/],
+    ["delete from raids where true;\n", /delete from raids/],
+  ]) {
+    test(`refused: ${sql.trim().replace(/\s+/g, " ")}`, () => {
+      const r = lintRun(sql);
+      assert.equal(r.code, 2, r.out);
+      assert.match(r.out, line);
+      assert.match(r.out, /refused: nothing applied/);
+    });
+  }
+  test("the forms existing migrations use stay allowed (CHECK rewrite, defaults, enum values, comments)", () => {
+    const r = lintRun(
+      [
+        "set lock_timeout = '2s';",
+        "alter table pass_unlocks drop constraint if exists pass_unlocks_source;",
+        "alter table pass_unlocks add constraint pass_unlocks_source check (source in ('a', 'b'));",
+        "alter table raids alter column reopen drop default;",
+        "alter table raids alter reopen drop not null;",
+        "alter type raid_status add value if not exists 'paused';",
+        "create table if not exists t (id int, renamed_at timestamptz); -- drop table t later",
+        "update raids set reopen = 0 where reopen is null;",
+      ].join("\n"),
+    );
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /would apply 960_probe\.sql/);
+  });
+});
