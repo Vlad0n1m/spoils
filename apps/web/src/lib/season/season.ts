@@ -32,6 +32,7 @@ export function seasonRulesDto(s?: Pick<SeasonInfo, "startsAt" | "endsAt" | "pre
     weekKneePct: Math.round(r.KNEE_RATE * 100),
     raidMinMinutes: XP.MIN_ONMAP_MS / MIN_MS,
     extract: r.EXTRACT.BASE,
+    extractMax: r.EXTRACT.MAX,
     lootCrPerPoint: r.LOOT_PER_POINT,
     lootMax: r.EXTRACT.LOOT_MAX,
     boss: r.BOSS_POINTS[2],

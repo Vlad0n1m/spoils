@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
+  SEASON,
   SEASON_RULES,
   SEASON_RULES_V,
   prizeCheckLabel,
@@ -22,12 +23,13 @@ import {
   zeroReasonLabel,
 } from "@extract/shared";
 import type { Db } from "../inventory/db";
-import { seasonNow, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo } from "./config";
+import { seasonNow, weekBounds, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo } from "./config";
 import { boardDto, nftPlaceGuilds, prizePlaces, rankBoard, type BoardScope } from "./board";
 import { guildPrizeShares, prizeEligibleCounts } from "./claims";
 import { voidedLines } from "./digest";
 import { heldSql } from "./marks";
 import { poolTotal } from "./pool-balance";
+import { passStatus } from "./verified";
 import { payWallets } from "../spoils-pay/config";
 import { seasonPool } from "../spoils-pay/ledger";
 import type { BoardDto, BoardMeDto, BoardPoolDto, BoardRowDto, DailyStandingsDto, DigestDto, MyPointRowDto, RulesDto } from "./types";
@@ -121,6 +123,17 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
   const uw = await db.execute<{ counted: number }>(sql`
     select counted from season_user_weeks where season_id = ${season.pointsId} and user_id = ${me}::uuid and week = ${week}::date`);
   const weekCounted = Number(uw.rows[0]?.counted ?? 0);
+  // GS §6.3 (WP-15): this week's rows by source, raw and counted, and the season's counted total.
+  const ws = await db.execute<{ source: string; raw: number; counted: number }>(sql`
+    select p.source, sum(case when p.voids_id is null then p.raw_points else 0 end)::bigint as raw,
+      sum(case when ${heldSql("p")} then 0 else p.points end)::bigint as counted
+    from season_points p where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid and p.week = ${week}::date
+    group by p.source order by p.source`);
+  const tot = await db.execute<{ counted: number | null }>(sql`
+    select sum(case when ${heldSql("p")} then 0 else p.points end)::bigint as counted
+    from season_points p where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid`);
+  const bounds = weekBounds(season, weekNoOf(season, now));
+  const pass = await passStatus(db, me, season.id);
   const r = await db.execute<{
     id: number; source: string; at: Date | string; raw_points: number; points: number; zero_reason: string | null; rule: string | null; held: boolean; tag: string | null;
   }>(sql`
@@ -176,6 +189,13 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
   return {
     season: { id: season.pointsId, name: season.name, preseason: season.preseason },
     weekNo: weekNoOf(season, now),
+    week: {
+      start: bounds.start,
+      end: bounds.end,
+      bySource: ws.rows.map((x) => ({ source: x.source, raw: Number(x.raw), counted: Number(x.counted) })),
+    },
+    seasonCounted: Number(tot.rows[0]?.counted ?? 0),
+    pass: { has: pass.has, since: pass.since, usdCents: SEASON.PASS_USD_CENTS },
     account: { weekCounted, weekLimit: SEASON_RULES.ACCOUNT_WEEK_MAX, label: weeklyAccountLimitLabel(weekCounted) },
     guild,
     rows,

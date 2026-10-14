@@ -58,6 +58,8 @@ export interface SeasonPublicDto {
     /** Minutes on the map a raid needs for extract points and the verified bonus (XP.MIN_ONMAP_MS). */
     raidMinMinutes: number;
     extract: number;
+    /** GS P-3: an extract row's ceiling (5 + depth + loot, SEASON_RULES.EXTRACT.MAX). */
+    extractMax: number;
     lootCrPerPoint: number;
     lootMax: number;
     boss: number;
@@ -251,6 +253,15 @@ export interface MyPointRowDto {
 export interface BoardMeDto {
   season: { id: string; name: string; preseason: boolean };
   weekNo: number;
+  /**
+   * GS §6.3 (WP-15): the caller's rows of this season week by source — raw (what the original rows would have been)
+   * and counted (compensations included, rows under review count nothing) — and the week's bounds.
+   */
+  week: { start: number; end: number; bySource: Array<{ source: string; raw: number; counted: number }> };
+  /** The caller's counted points this season (all their rows; the players' Season board value). */
+  seasonCounted: number;
+  /** This season's pass (GS §7.1 Z-1; the Season tab and the pass window). */
+  pass: { has: boolean; since: number | null; usdCents: number };
   /** P-11: the account's counted points this week and the limit label (weeklyAccountLimitLabel). */
   account: { weekCounted: number; weekLimit: number; label: string };
   guild: {

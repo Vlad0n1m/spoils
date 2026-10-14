@@ -30,6 +30,8 @@ import { useParty, type ActResult } from "../party-context";
 import { CHIP_TONE, PresenceDot } from "./friends-panel";
 import { VerifiedBadge } from "../verified-badge";
 import { SeasonTab } from "./season-tab";
+import { GuildContributionTab } from "./guild-contribution-tab";
+import { OfficialRulesLink } from "@/components/season/official-rules-link";
 import { PayBox, useIntent } from "@/components/spoils-pay/pay-box";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
 import type { GuildCreateOkBody } from "@/lib/guild/types";
@@ -149,7 +151,9 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
       {!data ? (
         <LoadState error={error} onRetry={() => void load()} />
       ) : tab === "season" ? (
-        <SeasonTab inGuild={guild !== null} onGuild={() => onTab("guild")} />
+        <SeasonTab inGuild={guild !== null} onGuild={() => onTab("guild")} onContribution={() => onTab("contribution")} />
+      ) : tab === "contribution" ? (
+        <GuildContributionTab onSeason={() => onTab("season")} />
       ) : tab === "chat" ? (
         guild ? (
           <ChatTab guild={guild} onError={(t) => say({ ok: false, message: t })} />
@@ -483,6 +487,7 @@ function CreateGuild({
         Up to {GUILD.MAX_MEMBERS} raiders. Costs <b className="text-amber-300">{price} in SPOILS</b> once — half of it goes to the season prize pool. The tag
         shows before your name on the map.
       </p>
+      <OfficialRulesLink />
       {pending?.status === "paid" && !started && (
         <p className="font-body rounded-xl border-2 border-black bg-amber-300 p-2 text-sm font-bold text-black">
           Payment for [{pending.tag}] {pending.name} received.{" "}

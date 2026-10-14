@@ -3,7 +3,7 @@
  * their journal rows in the season: compensations included, rows under review — the last mark `hold` — left out),
  * filter `All` / `My guild` (the caller's guild's current members). Staff (§5.8: an admin, an analytics-excluded
  * account or one directly linked to them) and guests are never on it; a guest sees `Register to get ranked`.
- * Ties share a rank (1, 2, 2, 4); among them the one whose last counted row is older is listed first.
+ * Ties share a rank (1, 2, 2, 4); among them the one whose last row that moved the value is older is listed first.
  *
  * Every open Leaderboards panel polls it, so the ranked list is memoized per season (and guild) for
  * SEASON_RULES.BOARD.API_MEMO_MS per process, like the guild board (views.ts); the caller's own place is read from
@@ -51,7 +51,7 @@ async function rankedPlayers(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "
     with ${STAFF_CTE},
     held as (select distinct on (point_id) point_id, kind from season_point_marks order by point_id, at desc, id desc),
     t as (
-      select p.user_id as uid, sum(p.points)::bigint as value, max(p.at) as last
+      select p.user_id as uid, sum(p.points)::bigint as value, max(p.at) filter (where p.points <> 0) as last
       from season_points p left join held h on h.point_id = coalesce(p.voids_id, p.id)
       where p.season_id = ${season.pointsId} and h.kind is distinct from 'hold' ${members}
       group by p.user_id
