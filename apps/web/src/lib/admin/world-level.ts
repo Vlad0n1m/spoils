@@ -13,7 +13,7 @@ import { sql } from "drizzle-orm";
 import { OPEN_LEVEL, openLevelAt, type OpenLevel } from "@extract/shared";
 import { adminAudit } from "../../db/schema";
 import type { Db } from "../inventory/db";
-import { currentSeason } from "../season/config";
+import { seasonNow } from "../season/config";
 import { levelHistory, overrideOpenLevel } from "../world/open-level";
 import type { AdminUser } from "./types";
 
@@ -107,7 +107,8 @@ export async function setWorldLevel(
     reason: a.reason,
     by: a.by,
     now: a.now,
-    seasonEndsAt: a.seasonEndsAt === undefined ? currentSeason().endsAt : a.seasonEndsAt,
+    // The seasons table (WP-11), never the env fallback: the override is refused in the season's last days.
+    seasonEndsAt: a.seasonEndsAt === undefined ? (await seasonNow(db, a.now)).endsAt : a.seasonEndsAt,
   });
   if (!r.ok) return { ok: false, error: r.code, message: MESSAGE[r.code] };
   if (a.admin) {

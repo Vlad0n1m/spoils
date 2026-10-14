@@ -736,11 +736,26 @@ e2e в `deploy/scripts/nginx-colyseus.e2e.test.mjs` (третий проход, 
 параллельного агента), web 1 844/1 844 на `extract_test_wp_7_tile_rooms`; `pnpm typecheck` чистый; `schema-drift.sh --base
 hex-world` — `OK: no drift`.
 **Осталось:** ворота, хопы, `parkHuman` в выходе через ворота и настоящий приход на T2–T4 — WP-8 (поэтому в живом
-прогоне приход на T2 имитирован, п. 234); планы ивентов и боссы тайлов — WP-10; строки ленты (`feedSince`, `postFeed`) —
-WP-14 (заглушки `lib/world/feed-lines.ts`, `lib/world/feed-post.ts`); читатель окна обслуживания — WP-17 (пока
+прогоне приход на T2 имитирован, п. 234); планы ивентов и боссы тайлов — WP-10; чат на нескольких
+серверах (HW §11.7 «Сервер до WP-7 один»: `chatWorld`/`chatWorlds` в `lib/chat/channels.ts` читают `users.world_server` и
+`world_servers` вместо env `SPOILS_WORLD_ID`; сервер строки `base_level` — сервер апгрейдившего) — по спеке это WP-7, но
+WP-14 web влит раньше, и при вливании это не сделано: отдельный шаг WP-7 × WP-14 до второго сервера (с одним `eu1`
+всё работает); читатель окна обслуживания — WP-17 (пока
 `lib/world/flags.ts`); комментарии в `docker-compose.yml` «no game-server code reads them yet» — файл WP-17 (теперь
 читает, `OPERATIONS.md` исправлен); удаление `WorldDirectory`/`pickWorldShard`/Steppe-пути — WP-19 (п. 201); клиент
 новых полей (`PartyDto.tile`, `MeWorldDto.restarted`, `hexTilePlate`) — WP-9; журнал уровней на `/season` — WP-15.
+- **Вливание в `hex-world` (15.10; в `hex-world` уже были WP-3, WP-11, WP-12, WP-13, WP-14 web).** Конфликты 9 файлов:
+  `schema.ts` (поле `users.world_server` рядом с `feed_hide_name` WP-14, блок таблиц WP-7 — в конец), `test-db.ts`
+  (`resetDb`: таблицы WP-12 и WP-7), `integrity-contracts.test.ts` (`after`: и `restoreHistory` WP-12, и `party_id`
+  WP-7), `tsconfig.scripts.json` (`season-start.ts` и `world-level.ts`), кроны `vercel.json` / `schedule.json`
+  (`world-event-plan` после `chat-retention`), `Cron.md`, `SPOILS.canvas` (узел `hexcode` и его рёбра рядом с узлами
+  WP-11/WP-12/WP-14), этот план. Решения WP-7 в §5 были 117–163 и совпали с номерами WP-12/WP-14 — сдвинуты на +84
+  (201–247) со ссылками «п. …» в коде и документах. После слияния: `setWorldLevel` и `setHomeServer` берут конец сезона
+  из таблицы `seasons` (`seasonNow`, WP-11), а не `currentSeason()` (ловил тест WP-11 «the seasons table, never the env
+  fallback»); заглушки ленты подключены к WP-14: `feed-post.ts` → `postFeed` (`lib/world/events.ts`), `feed-lines.ts` →
+  `feedSince` (`lib/chat/feed.ts`), тесты WP-7 проверяют строки в `chat_messages` и их выдачу хостам в `assignment`.
+  `schema-drift.sh --base a946caad` — `OK: no drift`. Тесты: shared 587/587, game-server 500/500, web — все 173 файла,
+  2 057/2 057 (своя база `extract_test_hexworld`); `pnpm typecheck` чистый.
 
 ### WP-8. Ворота и протокол хопа (hex-world)
 **Цель.** HW §7.1–§7.3, §7.5–§7.8: ворота в симуляции (зона, канал, щит, точки прибытия, Gate watch, строка `gates`,
@@ -2397,7 +2412,8 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 220. Ключи тиров — по комнате: `ref` = `<tileKey>#<lockId>` (вариант (2) хвоста WP-5) (да); с п. 244 в `ref` и цикл тайла. HW §10.7
 221. Фаза окна обслуживания читается из `economy_params.maintenance` в `lib/world/flags.ts` с теми же фазами, что у
     читателя WP-17 (`lib/maintenance/window.ts`); когда он придёт из `main`, — вызов его функции (да). HW §15
-222. Строки ленты для хостов — заглушка `lib/world/feed-lines.ts` с сигнатурой `feedSince` WP-14 (да). Plan §0.3
+222. Строки ленты для хостов — `lib/world/feed-lines.ts` с сигнатурой `feedSince` WP-14: в ветке WP-7 — заглушка, с
+    вливания в `hex-world` (15.10) — вызов `feedSince` (да). Plan §0.3
 223. Гекс-PLAY требует `protocolV` в теле: другая версия — 426 `update_required`, тикет не тратится (да). HW §12.2
 224. `raids/open` тайла отвечает 409 (`reopen_taken`, `layout_mismatch`, `bad_cycle`); хост бросает комнату и не
     открывает её снова, пока W не покажет другое число комнат цикла (да). HW §5.5
@@ -2412,7 +2428,8 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 228. Строки ленты WP-7: `sector_closes` — при записи понижения уровня (дневной пересчёт — после коммита, ручная правка),
     по строке на сектор, теряющий тайлы (L1 → L0 — «Sector A», его внешние тайлы); `server_opened` — когда сервер
     выходит из `starting` (первый heartbeat: до него сервер не выбрать), а не при создании строки (да). Производитель —
-    заглушка `lib/world/feed-post.ts` с сигнатурой `postFeed` WP-14. HW §4.2, §11.1
+    `postFeed` WP-14 через `lib/world/feed-post.ts` (в ветке WP-7 — заглушка, подключена при вливании в `hex-world`, 15.10).
+    HW §4.2, §11.1
 229. Ручная правка уровня — только аккаунт Влада, как в спеке (третий проход; было «любой админ»): env
     `WORLD_LEVEL_WRITERS` (id через запятую, как `INTEGRITY_WRITERS`; пусто — никто); `POST /api/admin/world/level`
     (строка `admin_audit`) и CLI `apps/web/scripts/world-level.ts --as <id>` (id из списка — в `world_tile_open.by`);
