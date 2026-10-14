@@ -246,7 +246,7 @@ test("claims: only reached tiers; the reward is owned, wearable, and survives an
   assert.equal(p.tier, 8);
   assert.equal(p.skin, "s-alpha-veteran");
   const q = (await getQuests(db, u, DAY1))!;
-  assert.deepEqual(q.equipped, { title: "t-alpha-raider", color: null, frame: "f-founder", skin: "s-alpha-veteran" });
+  assert.deepEqual(q.equipped, { title: "t-alpha-raider", color: null, frame: "f-founder", skin: "s-alpha-veteran", spray: null, banner: null });
   assert.ok(q.granted.includes("f-founder"));
 });
 
