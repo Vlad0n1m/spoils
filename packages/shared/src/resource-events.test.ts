@@ -266,6 +266,16 @@ test("resource events: Chemist cases by damage with the side quota; excess to ot
   assert.deepEqual(splitByWeight(10, { A: 1, B: 1, C: 1 }).alloc, { A: 4, B: 3, C: 3 });
 });
 
+test("resource events review fix: splitByWeight ignores non-finite weights and never gives a negative share", () => {
+  const a = splitByWeight(80, { A: Number.POSITIVE_INFINITY, B: Number.NaN, C: 100 }, 40);
+  assert.deepEqual(a.alloc, { A: 0, B: 0, C: 40 });
+  assert.equal(a.burned, 40);
+  const b = splitByWeight(10, { A: 1, B: 1 }, -5);
+  assert.deepEqual(b.alloc, { A: 0, B: 0 });
+  assert.equal(b.burned, 10);
+  assert.deepEqual(splitByWeight(Number.NaN, { A: 1 }), { alloc: { A: 0 }, burned: 0 });
+});
+
 test("resources: def ids, the kind of a resource and its w; the release list (HW §9.1)", () => {
   assert.equal(resDefId("oil"), "res_oil");
   assert.equal(resDefId("serum"), "res_serum");

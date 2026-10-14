@@ -375,6 +375,18 @@ test("P-11 / P-12: account week limit and PvP cuts spread over rows", () => {
   assert.equal(contributionMilli([{ c: 1_000, s: 10_100, w: 8_630 }, { c: 50, s: 0, w: 0 }]), 854_455);
 });
 
+test("P-12 review fix: one allowance per victim guild, however its PvP comes in", () => {
+  // B's 400 PvP passed as two entries must be cut like one: 10 % of 1 500 = 150 allowed, not 2 × 150.
+  const split = pvpWeekCuts({
+    nonPvp: 10_000,
+    byVictim: [{ victimGuildId: "B", pvp: 200, victimNonPvp: 1_500 }, { victimGuildId: "B", pvp: 200, victimNonPvp: 1_500 }],
+  });
+  const whole = pvpWeekCuts({ nonPvp: 10_000, byVictim: [{ victimGuildId: "B", pvp: 400, victimNonPvp: 1_500 }] });
+  assert.deepEqual(split, whole);
+  assert.deepEqual(whole.victimCuts, [{ victimGuildId: "B", cut: 250 }]);
+  assert.equal(whole.pvpAfter, 150);
+});
+
 test("P-13 / P-14: the knee and the best 10 weeks", () => {
   assert.equal(guildWeek(0), 0);
   assert.equal(guildWeek(8_000), 8_000);
@@ -453,6 +465,43 @@ test("M-8: score and prize holders before and after the roster lock", () => {
   assert.equal(isScoreHolder(of("kickedMoved"), "G", 600, LOCK), false);
   assert.equal(isScoreHolder(of("mover"), "H", 300, LOCK), true);
   assert.equal(isScoreHolder(of("mover"), "H", 600, LOCK), false);
+});
+
+test("M-8 review fix: the latest membership decides — an old kick does not survive a return and a voluntary leave", () => {
+  const LOCK = 1_000;
+  // Kicked, came back, then left of their own will (and stays guildless): M-4 — the points leave the
+  // score and the prize right goes; before the fix the old kick kept both.
+  const back: MembershipSpan[] = [
+    { userId: "u", guildId: "G", joinedAt: 0, endedAt: 100, end: "kicked" },
+    { userId: "u", guildId: "G", joinedAt: 200, endedAt: 300, end: "left" },
+  ];
+  assert.equal(isScoreHolder(back, "G", 150, LOCK), true);
+  assert.equal(isScoreHolder(back, "G", 250, LOCK), true);
+  assert.equal(isScoreHolder(back, "G", 400, LOCK), false);
+  assert.equal(isPrizeHolder(back, "G", 400, LOCK), false);
+  assert.equal(isScoreHolder(back, "G", 2_000, LOCK), false);
+  assert.equal(isPrizeHolder(back, "G", 2_000, LOCK), false);
+  assert.deepEqual(scoreHolders(back, "G", 2_000, LOCK), []);
+  // Left, came back, then kicked: the kick is the latest end — a holder until another guild.
+  const kickedLast: MembershipSpan[] = [
+    { userId: "u", guildId: "G", joinedAt: 0, endedAt: 100, end: "left" },
+    { userId: "u", guildId: "G", joinedAt: 200, endedAt: 300, end: "kicked" },
+  ];
+  assert.equal(isScoreHolder(kickedLast, "G", 400, LOCK), true);
+  assert.equal(isPrizeHolder(kickedLast, "G", 2_000, LOCK), true);
+  // A disband ends the right as well, even after an earlier kick.
+  const disbanded: MembershipSpan[] = [
+    { userId: "u", guildId: "G", joinedAt: 0, endedAt: 100, end: "kicked" },
+    { userId: "u", guildId: "G", joinedAt: 200, endedAt: 300, end: "disbanded" },
+  ];
+  assert.equal(isScoreHolder(disbanded, "G", 400, LOCK), false);
+  // Joining another guild at the very instant of the kick counts as joining another guild.
+  const sameMs: MembershipSpan[] = [
+    { userId: "u", guildId: "G", joinedAt: 0, endedAt: 100, end: "kicked" },
+    { userId: "u", guildId: "H", joinedAt: 100, endedAt: null, end: null },
+  ];
+  assert.equal(isScoreHolder(sameMs, "G", 100, LOCK), false);
+  assert.equal(isScoreHolder(sameMs, "G", 99, LOCK), true);
 });
 
 const sched = seasonSchedule(START);
@@ -548,6 +597,25 @@ test("§7.1 prizeEligibleLinked: Z-7 among accounts that hold the right (Z-1…Z
   assert.deepEqual([noDest.get("main")!.ok, noDest.get("main")!.spoils], [false, false]);
 });
 
+test("§7.1 prizeEligibleLinked review fix: a pair counts when only one side of it lists the link", () => {
+  const link = (userId: string, p: number) => ({ userId, p, passAt: START, eligible: true });
+  // Only the weaker account lists the link (the other side's query missed it): still one prize.
+  const r1 = prizeEligibleLinked([
+    eligible({ userId: "main", p: 9_000, linked: [] }),
+    eligible({ userId: "alt", p: 5_000, linked: [link("main", 9_000)] }),
+  ]);
+  assert.deepEqual([r1.get("main")!.ok, r1.get("alt")!.ok], [true, false]);
+  // Only the stronger account lists it: before the fix the weaker one kept a second prize.
+  const r2 = prizeEligibleLinked([
+    eligible({ userId: "main", p: 9_000, linked: [link("alt", 5_000)] }),
+    eligible({ userId: "alt", p: 5_000, linked: [] }),
+  ]);
+  assert.deepEqual([r2.get("main")!.ok, r2.get("alt")!.ok], [true, false]);
+  assert.deepEqual(r2.get("alt")!.checks.filter((c) => !c.ok).map((c) => c.key), ["one_prize"]);
+  // A link to oneself is ignored.
+  assert.equal(prizeEligibleLinked([eligible({ userId: "u", linked: [link("u", 99_999)] })]).get("u")!.ok, true);
+});
+
 test("§7.3 prizeSplit: cap max(25 %, 1/n), leavers after the lock, P = 0, rounding — never above S_g", () => {
   // n = 2: the cap is 1/2; a recipient with P = 0 gets the NFT and 0 SPOILS.
   const z = prizeSplit({ fund: 1_000n, place: 2, recipients: [{ userId: "a", p: 0 }, { userId: "b", p: 100 }] });
@@ -590,6 +658,15 @@ test("§7.3 prizeSplit: cap max(25 %, 1/n), leavers after the lock, P = 0, round
     assert.ok(u.rounding >= 0n);
     assert.equal(r.shares.length, k);
   }
+});
+
+test("§7.3 prizeSplit review fix: a user listed twice is refused, never paid twice", () => {
+  const one = { userId: "a", p: 100 };
+  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one, one, { userId: "b", p: 100 }] }), /more than once/);
+  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one], leftAfterLock: [{ userId: "a", p: 50 }] }), /more than once/);
+  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one], nftOnly: [{ userId: "a" }] }), /more than once/);
+  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [], nftOnly: [{ userId: "w" }, { userId: "w" }] }), /more than once/);
+  assert.doesNotThrow(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one], leftAfterLock: [{ userId: "c", p: 1 }], nftOnly: [{ userId: "w" }] }));
 });
 
 test("§1 season time: weeks, schedule, phases, the donate deadline", () => {

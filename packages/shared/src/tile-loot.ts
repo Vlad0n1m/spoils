@@ -48,7 +48,10 @@ export const STAKE = {
 export function rvCents(def: string, rarity: number): number {
   const d = itemDef(def);
   if (d?.cat === "weapon" && d.weapon) {
-    const r = Math.max(WEAPONS[d.weapon].minRarity ?? 0, Math.max(0, Math.min(3, Math.floor(rarity))));
+    // A broken rarity (NaN from a bad row) reads as the lowest one: one bad item must not turn the
+    // whole stake (or a loot value) into NaN, which fails every ≥ check silently.
+    const rr = Number.isFinite(rarity) ? Math.floor(rarity) : 0;
+    const r = Math.max(WEAPONS[d.weapon].minRarity ?? 0, Math.max(0, Math.min(3, rr)));
     return RV.WEAPON[d.weapon] * RV.RARITY_MULT[r]!;
   }
   const armor = /^armor_([1-3])$/.exec(def);

@@ -526,11 +526,22 @@ export const GATES_STALE_LABEL = "No live gate data";
 
 const u32 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(0xffff_ffff, Math.floor(v))) : 0);
 
-/** "<stampS>|<slot>,<st>,<destWipeS>,<load>;…" — one encoder for the server (HW §7.2). */
+/**
+ * "<stampS>|<slot>,<st>,<destWipeS>,<load>;…" — one encoder for the server (HW §7.2). It writes only
+ * what parseGates reads back: a gate with a bad slot or state is dropped here, a load outside 0–4 or
+ * a float is clamped to a bucket, a slot is written once (the first wins) — so a float load never
+ * makes a real gate vanish on the client.
+ */
 export function encodeGates(stampS: number, gates: readonly GateEntry[]): string {
-  const parts = [...gates]
-    .sort((a, b) => a.slot - b.slot)
-    .map((g) => `${g.slot},${g.st},${u32(g.destWipeS)},${g.load}`);
+  const seen = new Set<number>();
+  const parts: string[] = [];
+  for (const g of [...gates].sort((a, b) => a.slot - b.slot)) {
+    if (!Number.isInteger(g.slot) || g.slot < 0 || g.slot > 5 || seen.has(g.slot)) continue;
+    if (!Number.isInteger(g.st) || g.st < GATE_STATE.OPEN || g.st > GATE_STATE.DRAIN) continue;
+    seen.add(g.slot);
+    const load = Math.max(0, Math.min(4, Math.floor(Number.isFinite(g.load) ? g.load : 0)));
+    parts.push(`${g.slot},${g.st},${u32(g.destWipeS)},${load}`);
+  }
   return `${u32(stampS)}|${parts.join(";")}`;
 }
 

@@ -110,6 +110,14 @@ test("tile loot: the stake counts only equipped unbound non-free gear with ≥ 3
   assert.equal(mintClassFor(stakeShare(199, 2)), "worn");
 });
 
+test("tile loot review fix: a broken rarity reads as the lowest, never NaN in the stake", () => {
+  assert.equal(rvCents("pistol", Number.NaN), 50);
+  assert.equal(rvCents("lmg", Number.NaN), 400);
+  assert.equal(rvCents("rifle", Number.POSITIVE_INFINITY), 250);
+  // Before the fix one NaN rarity turned the whole stake into NaN — every gate and P-7 check failed silently.
+  assert.equal(stakeCentsOf([{ def: "pistol", rarity: Number.NaN, durPct: 100 }, { def: "armor_2", rarity: 0, durPct: 100 }]), 250);
+});
+
 test("tile loot: tile budget formula and its calibration table (HW §10.5)", () => {
   const norm = (t: TileTier) =>
     tileBudget({ tier: t, arrivals: Array.from({ length: BUDGET.NORM_ARRIVALS[t] }, () => ({ stakeCents: BUDGET.NORM_S[t] * STAKE.FULL[t] })) });

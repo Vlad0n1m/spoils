@@ -548,8 +548,11 @@ export function splitByWeight(
   cap: number = Infinity,
 ): { alloc: Record<string, number>; burned: number } {
   const alloc: Record<string, number> = {};
-  let left = Math.max(0, Math.floor(total));
-  let open = Object.keys(weights).filter((k) => weights[k]! > 0).sort();
+  let left = Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0;
+  // A non-finite weight (Infinity / NaN from a bad damage sum) would turn every share into NaN, and a
+  // negative cap would hand out negative units: both are read as "no claim" / "no room".
+  const lim = Number.isNaN(cap) ? 0 : Math.max(0, Math.floor(cap));
+  let open = Object.keys(weights).filter((k) => Number.isFinite(weights[k]) && weights[k]! > 0).sort();
   for (const k of Object.keys(weights)) alloc[k] = 0;
   while (left > 0 && open.length > 0) {
     const sum = open.reduce((s, k) => s + weights[k]!, 0);
@@ -564,7 +567,7 @@ export function splitByWeight(
     let spill = 0;
     const next: string[] = [];
     for (const k of open) {
-      const room = cap - alloc[k]!;
+      const room = lim - alloc[k]!;
       const g = give.get(k)!;
       if (g >= room) {
         alloc[k] = alloc[k]! + room;

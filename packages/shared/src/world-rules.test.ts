@@ -159,6 +159,20 @@ test("world rules: gates string round-trips and goes stale (HW §7.2)", () => {
   }
 });
 
+test("world rules review fix: encodeGates writes only what parseGates reads back", () => {
+  const s = encodeGates(10, [
+    { slot: 2, st: GATE_STATE.OPEN, destWipeS: 900, load: 2.6 as GateEntry["load"] },
+    { slot: 1, st: GATE_STATE.OPEN, destWipeS: 900, load: 7 as GateEntry["load"] },
+    { slot: 2, st: GATE_STATE.SEALED, destWipeS: 1, load: 0 },
+    { slot: 6 as GateEntry["slot"], st: GATE_STATE.OPEN, destWipeS: 1, load: 0 },
+    { slot: 3, st: 9 as GateEntry["st"], destWipeS: 1, load: 0 },
+    { slot: 4, st: GATE_STATE.OPEN, destWipeS: -5, load: Number.NaN as GateEntry["load"] },
+  ]);
+  assert.equal(s, "10|1,0,900,4;2,0,900,2;4,0,0,0");
+  // A float or out-of-range load used to drop the whole gate on the client.
+  assert.deepEqual(parseGates(s, 10_000).gates.map((g) => [g.slot, g.load]), [[1, 4], [2, 2], [4, 0]]);
+});
+
 test("world rules: map buckets and wipe warnings (HW §12)", () => {
   assert.equal(loadBucket(0, 24), 0);
   assert.equal(loadBucket(1, 24), 1);

@@ -637,9 +637,19 @@ export function pvpWeekCuts(i: { nonPvp: number; byVictim: ReadonlyArray<{ victi
   pvpAfter: number;
 } {
   const r = SEASON_RULES;
+  // One allowance per victim guild: entries of the same guild (rows passed one by one) are summed
+  // first, else each copy would get its own 10 % and the cap would multiply.
+  const merged = new Map<string, { victimGuildId: string; pvp: number; victimNonPvp: number }>();
+  for (const v of i.byVictim) {
+    const m = merged.get(v.victimGuildId);
+    if (m) {
+      m.pvp += cnt(v.pvp);
+      m.victimNonPvp = Math.max(m.victimNonPvp, cnt(v.victimNonPvp));
+    } else merged.set(v.victimGuildId, { victimGuildId: v.victimGuildId, pvp: cnt(v.pvp), victimNonPvp: cnt(v.victimNonPvp) });
+  }
   const victimCuts: Array<{ victimGuildId: string; cut: number }> = [];
   let after = 0;
-  for (const v of i.byVictim) {
+  for (const v of merged.values()) {
     const allowed = Math.floor(cnt(v.victimNonPvp) * r.PVP_FROM_VICTIM_MAX + 1e-9);
     const cut = Math.max(0, cnt(v.pvp) - allowed);
     if (cut > 0) victimCuts.push({ victimGuildId: v.victimGuildId, cut });
@@ -778,16 +788,23 @@ export interface MembershipSpan {
   end: MemberEnd | null;
 }
 
+/**
+ * Holder of g at t by the LATEST membership in g that began by t: open at t — a member; ended by a
+ * kick — a holder until the user joins another guild (by t); ended by leaving or a disband — not a
+ * holder. An earlier kick does not survive a later return and voluntary leave (M-4: the leaver's
+ * points leave the score and the prize right goes).
+ */
 function holderAt(spans: readonly MembershipSpan[], guildId: string, t: number): boolean {
-  let lastKick: number | null = null;
+  let last: MembershipSpan | null = null;
   for (const s of spans) {
     if (s.guildId !== guildId || s.joinedAt > t) continue;
     if (s.endedAt === null || s.endedAt > t) return true;
-    if (s.end === "kicked") lastKick = Math.max(lastKick ?? -Infinity, s.endedAt);
+    if (last === null || s.endedAt > last.endedAt! || (s.endedAt === last.endedAt && s.joinedAt > last.joinedAt)) last = s;
   }
-  if (lastKick === null) return false;
-  // A kicked member stays a holder until they join another guild.
-  return !spans.some((s) => s.guildId !== guildId && s.joinedAt > lastKick! && s.joinedAt <= t);
+  if (last === null || last.end !== "kicked") return false;
+  const kickedAt = last.endedAt!;
+  // A kicked member stays a holder until they join another guild (a join at the kick instant counts).
+  return !spans.some((s) => s.guildId !== guildId && s.joinedAt >= kickedAt && s.joinedAt <= t);
 }
 
 /**
@@ -960,6 +977,18 @@ function outranks(a: { userId: string; p: number; passAt: number | null }, b: { 
  */
 export function prizeEligibleLinked(inputs: readonly PrizeEligibilityInput[]): Map<string, PrizeEligibility> {
   const byId = new Map(inputs.map((i) => [i.userId, i] as const));
+  // A link is a pair (GS §8.2): when only one side of a pair in the batch lists it, both still see
+  // it — else the account that does not list its linked one would keep a second prize.
+  const links = new Map<string, Map<string, LinkedPrizeAccount>>(inputs.map((i) => [i.userId, new Map()] as const));
+  for (const i of inputs) {
+    for (const o of i.linked) {
+      if (o.userId === i.userId) continue;
+      links.get(i.userId)!.set(o.userId, o);
+      const back = links.get(o.userId);
+      if (back && !back.has(i.userId)) back.set(i.userId, { userId: i.userId, p: i.p, passAt: i.passAt, eligible: false });
+    }
+  }
+  const linkedOf = (u: string): LinkedPrizeAccount[] => [...links.get(u)!.values()];
   const baseOk = new Set(inputs.filter((i) => prizeEligible({ ...i, linked: [] }).ok).map((i) => i.userId));
   const order = inputs.filter((i) => baseOk.has(i.userId)).sort((a, b) => (outranks(a, b) ? -1 : outranks(b, a) ? 1 : 0));
   const holds = new Set<string>();
@@ -968,10 +997,10 @@ export function prizeEligibleLinked(inputs: readonly PrizeEligibilityInput[]): M
     return b ? { userId: b.userId, p: b.p, passAt: b.passAt, eligible: holds.has(b.userId) } : o;
   };
   for (const c of order) {
-    if (!c.linked.some((o) => o.userId !== c.userId && view(o).eligible && outranks(view(o), c))) holds.add(c.userId);
+    if (!linkedOf(c.userId).some((o) => view(o).eligible && outranks(view(o), c))) holds.add(c.userId);
   }
   const out = new Map<string, PrizeEligibility>();
-  for (const i of inputs) out.set(i.userId, prizeEligible({ ...i, linked: i.linked.map(view) }));
+  for (const i of inputs) out.set(i.userId, prizeEligible({ ...i, linked: linkedOf(i.userId).map(view) }));
   return out;
 }
 
@@ -1039,6 +1068,13 @@ export function prizeSplit(i: {
   leftAfterLock?: ReadonlyArray<{ userId: string; p: number }>;
   nftOnly?: ReadonlyArray<{ userId: string }>;
 }): PrizeSplit {
+  // One person, one line: a user listed twice (a join that duplicated a row, a leaver who is also a
+  // recipient) would be paid twice or counted twice in Σ P — refuse the manifest instead.
+  const seen = new Set<string>();
+  for (const r of [...i.recipients, ...(i.leftAfterLock ?? []), ...(i.nftOnly ?? [])]) {
+    if (seen.has(r.userId)) throw new Error(`prizeSplit: user ${r.userId} is listed more than once`);
+    seen.add(r.userId);
+  }
   const pr = SEASON_RULES.PRIZE;
   const fund = i.fund > 0n ? i.fund : 0n;
   const sg = (fund * BigInt(pr.POOL_BPS[i.place - 1]!)) / 10_000n;
