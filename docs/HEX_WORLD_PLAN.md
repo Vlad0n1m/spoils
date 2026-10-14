@@ -51,22 +51,23 @@ push` в режиме сравнения даёт пустой diff; кажды�
 |---|---|---|
 | `apps/web/src/db/schema.ts` | все с миграциями | свой блок `// --- WP-N ---` в конец |
 | `deploy/cron/schedule.json`, `apps/web/vercel.json` | WP-1, WP-3, WP-7, WP-10, WP-11, WP-12, WP-13, WP-14, WP-15, WP-16 | одна строка на задачу; итоговую сверку делает WP-17 |
-| `packages/shared/src/index.ts` | WP-2, WP-4, WP-5 | одна строка `export` на модуль |
+| `packages/shared/src/index.ts` | WP-2, WP-4, WP-5, WP-13 (`integrity-rules`, `crash-report`) | одна строка `export` на модуль |
 | `packages/shared/src/item-defs.ts` | WP-3, WP-5, WP-7, WP-10, WP-12 | только дописывание своих def |
 | `apps/web/src/lib/admin/invariants.ts` | WP-3, WP-8, WP-10, WP-11, WP-13 | каждая проверка — свой файл `lib/admin/invariants/<name>.ts`, в реестре строка регистрации |
+| `apps/web/src/lib/integrity/detectors/loaders.ts` (`EVENT_LOADERS`) | WP-13 (реестр), WP-8 (A-13 `transit_conservation`), WP-10 (A-3, A-4, A-5, A-6, A-8, A-12, A-15) | загрузчик — свой файл `detectors/loaders/<rule>.ts` (строки своих таблиц → вход чистого правила из `detectors/events.ts`), в реестре одна строка; без неё ночной прогон шлёт алерт `loader_missing`, как только таблица появилась |
 
 **Файлы с владельцем** — правятся строго по очереди волн; в одной волне у файла один владелец:
 
 | Файл | Владельцы по волнам | Правило |
 |---|---|---|
-| `packages/shared/src/{types,schema,protocol}.ts` | WP-7 (3) → WP-8 (4) → WP-10 (5) | WP-9 работает на типах из WP-7/WP-8 |
+| `packages/shared/src/{types,schema,protocol}.ts` | WP-13 (1, только `types.ts`) → WP-7 (3) → WP-8 (4) → WP-10 (5) | WP-13 — одна строка: необязательное `PlayerExitReport.telemetry` (протокол не меняется); WP-9 работает на типах из WP-7/WP-8 |
 | `apps/web/src/lib/inventory/raids.ts` | WP-1 (0) → WP-3 (1), затем WP-13 (1) → WP-11 (2) → WP-8 (4) → WP-10 (5) | WP-13 и WP-11 меняют только строку вызова (запись `telemetry`, `awardSessionPoints`) |
 | `apps/game-server/src/sim/match.ts` | WP-3 (1), затем WP-13 (1) → WP-7 (3) → WP-8 (4) → WP-10 (5) | WP-13 — только строка вызова `sim/telemetry.ts` после вливания WP-3 |
 | `apps/web/src/lib/spoils-pay/ledger.ts` | WP-1 (0) → WP-3 (1), затем WP-13 (1) | WP-1 — только `retryGrants` (порядок и счёт своих выдач для cron); WP-3 ветвится после вливания WP-1 (зависит от него, §2); WP-13 вливается после WP-3, его правка — строка вызова `faucetShare()` из нового `lib/spoils-pay/faucet.ts` |
 | `apps/web/src/lib/economy/daily.ts` (`economy-daily`) | WP-3 (1) → WP-7 (3) → WP-15 (4) | регулятор → уровни открытости → снимки доски |
 | `components/menu/panels/guild-panel.tsx` | WP-1 (0) → WP-12 (2) → WP-15 (4) → WP-14 клиент (5) | новые вкладки — отдельными файлами, в панели только регистрация |
 | `components/menu/panels/season-tab.tsx` (вкладка Season) | WP-1 (0) → WP-15 (4) | WP-11 меняет только DTO (`lib/season/types.ts`), вкладку под доску v1 переводит WP-15 |
-| `lib/account/merge.ts` | WP-13 (1) → WP-12 (2) | WP-13 — флаги и `account_links`, WP-12 — путь выхода из гильдии |
+| `lib/account/merge.ts` | WP-13 (1) → WP-12 (2) | WP-13 — флаги, `account_links`, санкции, адрес выплаты (`inheritPayoutDest`, Z-6); WP-12 — путь выхода из гильдии |
 | `components/hud.tsx` | WP-9 (4) | WP-9 монтирует пустые `<FeedTicker/>` (`game/feed-ticker.ts`) и `<EventPills/>` (`game/event-pills.ts`); WP-10 и WP-14 наполняют свои файлы и `hud.tsx` не трогают |
 | Контракт `assignment` (`app/api/world/assignment`, game-server `world/assignment.ts`, `index.ts`) | WP-7 (3) | WP-7 задаёт все поля (`plans`, `feed` пустые до WP-10/WP-14) и создаёт заглушки-подписчики `world/event-runner.ts`, `world/feed-relay.ts` и провайдер `lib/world/event-planner.ts`; WP-10 и WP-14 наполняют только их |
 
@@ -371,7 +372,13 @@ arrive}`, `lib/admin/invariants/{loadout-match,transit}.ts` (реестр).
 (`gateFlags`), ставка ниже `GATE.KIT_CENTS` — `kit_light` с числами `have`/`need` (подпись `gateDenyLabel`, HW §7.2;
 так же `guild_limit` и `waitMs` у `reserve_cooldown`); `First crossing` выдаёт флаг один раз и только после
 возврата на T1 с эвакуацией.
-**Готово, когда:** все тесты зелёные; ручной прогон T1 → T2 → T3 → T2 → T1 → эвакуация на локальном мире.
+**Целостность (контракт с WP-13):** загрузчик A-13 `transit_conservation` — файл `lib/integrity/detectors/loaders/transit.ts`
+(хопы, чьи предметы не сходятся по ночной проверке `transit`, → `{ hopId, userId, missing, extra }`) и одна строка в
+`detectors/loaders.ts`; колонка `raid_entries.party_id` (HW §15) — по ней Z-9 считает смешанные отряды
+(`lib/integrity/sisters.ts` читает её сам, как только колонка есть: отряд = матч + `party_id`, гильдия — гильдия сессии);
+id тайла входа — для слабой подсказки «входы в один тайл» (`lib/integrity/weak.ts`, сейчас тайл = матч).
+**Готово, когда:** все тесты зелёные; ручной прогон T1 → T2 → T3 → T2 → T1 → эвакуация на локальном мире; ночной прогон
+целостности показывает `transit_conservation` со статусом `ok` (не `waiting`/`loader_missing`).
 **Зависит от:** WP-7. **Параллельно с:** WP-9, WP-15.
 
 ### WP-9. Клиент мира (hex-world)
@@ -435,6 +442,13 @@ property-тест уравнения ивента со случайными хо
 «оспорено» на `DONE` — `contestedFor(G, удары EventLedger, гильдии)`: квалифицированный соперник — `qualifiedRival`, урон
 считается в обе стороны и только от стрелков, проходящих `canContest` (`ContestHit.fromCanContest`); результат идёт в
 `DonatedUnit.contested`. Сброс HP Chemist — `RES_PLAN.BOSS_RESET_MS`, как у всех боссов ивентов.
+**Целостность (контракт с WP-13):** загрузчики чистых правил `lib/integrity/detectors/events.ts` — каждый своим файлом
+`detectors/loaders/<rule>.ts` и одной строкой в реестре `detectors/loaders.ts` (`EventLoaders` задаёт, что вернуть):
+A-3 `coexist` (`SidePairSummary` по сторонам ивента), A-4 `afk_hold` (`HolderRound` по раундам насоса), A-5 `feeder`
+(трофеи P-5 с уроном жертвы по стороне убийцы), A-6 `uncontested_share` (очки гильдии за закрытую неделю и их часть с
+неоспоренных ивентов), A-8 `ground_pickup` (единицы ресурса и поднятые с земли), A-12 `late_spike` (донаты сезона в BP),
+A-15 `sparring` (пары квалифицированных сторон на `DONE`). Тест пакета: ночной прогон на локальном мире показывает эти
+правила со статусом `ok`, ни одного `loader_missing`.
 **Зависит от:** WP-5, WP-7, WP-8, WP-11, WP-12. **Параллельно с:** WP-16, WP-14 (клиент), WP-17.
 
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
@@ -470,6 +484,11 @@ CHECK знака для компенсаций; отзыв `UPDATE`/`DELETE` н�
 дайджеста; пример GS §9.2–§9.3 и журнал GS §9.5 воспроизводятся из строк.
 **Из книги правил (WP-2):** потолок строки — `rowCap` (эвакуация — `EXTRACT.MAX`), легитимность гильдии жертвы —
 `SEASON_RULES.PVP.LEGIT_MIN_POINTS` за `LEGIT_WINDOW_DAYS`.
+**Целостность (контракт с WP-13):** A-11 «упор в `ACCOUNT_WEEK_MAX`» WP-13 уже читает сам (`detectors/sessions.ts`
+`loadCapWeeks`): неделя аккаунта, чьи засчитанные очки в `season_points` сезона дошли до потолка, плюс строки с
+`zero_reason = 'account_week_max'` — пакет сохраняет это имя колонки и значение. Z-5 (санкции) — только через
+`seasonSanctionKinds(season, users)` (сезонная санкция действует в своём сезоне), не `liveSanctionKinds`. Персонал и
+общий потолок связанных (P-11) — `account_links` (`isLinked`) и подтверждённые толпы `confirmedCrowds`.
 **Зависит от:** WP-1, WP-2, WP-13 (связи, санкции); `scoreHolders` — WP-12 (вливается после него); сводка ног — от WP-8
 (до него — адаптер одной ноги). **Параллельно с:** WP-5, WP-12, WP-14 (web).
 
@@ -497,6 +516,13 @@ T−21 (уход, кик, вступление в другую гильдию).
 «топ-10» для задержки действий и запрета роспуска — `SEASON_RULES.TOP_PLACES`. `guild-panel.tsx` уже под `ui-numbers`
 (`CHECKED`) с базовым allowlist из 4 строк (`15 minutes`, `12 hours`, `24 h`, `7 days`): пакет переносит эти сроки в
 `GUILD`/`BASE` и убирает строки из `ALLOW`.
+**Целостность (контракт с WP-13):** `guild_member_history` — одна строка на промежуток членства с колонками книги правил
+`MembershipSpan`: `user_id uuid`, `guild_id uuid`, `joined_at timestamptz`, `ended_at timestamptz null`, `"end" text null`
+(`left` | `kicked` | `disbanded`; null, пока открыт). Открытые промежутки можно хранить или нет — адаптер
+`lib/integrity/membership.ts` добавляет текущих участников сам. По нему WP-13 считает A-7 (вступления ушедших, кики
+вкладчиков, ≥ 3 гильдий за сезон) и состав T−21 для Z-9; таблица не по контракту — алерт `schema_mismatch` ночного
+прогона. Тесты WP-13 `lib/integrity/integrity-contracts.test.ts` («A-7 on WP-12's history», «from the roster lock on, the
+T−21 roster counts») создают таблицу сами — после вливания WP-12 убрать из них `create table` и прогнать на настоящей.
 **Зависит от:** WP-2, WP-13 (`merge.ts`). **Параллельно с:** WP-5, WP-11, WP-14 (web).
 
 ### WP-13. Целостность и анти-абуз (main)
@@ -508,10 +534,15 @@ Sanctions/Appeals, Payouts), `user_sanctions` и проверка в `caller()`,
 сети и устройства (GS §7.6) — до включения `session_marks`.
 **Файлы:** web `lib/integrity/{signals,roots,graph,flags}.ts`, `lib/integrity/detectors/*`, `app/admin/integrity/*`,
 `app/api/admin/integrity/*`, `lib/lobby/route-helpers.ts`, `lib/session.ts`, `lib/account/merge.ts`,
-`lib/spoils-pay/{grants,faucet}.ts` и строка вызова в `ledger.ts`, `lib/admin/guard.ts`,
-`lib/admin/invariants/{links,staff}.ts` (реестр), строка записи телеметрии в `lib/inventory/raids.ts`, хранение реплеев,
-`app/privacy/page.tsx`; game-server `sim/telemetry.ts` и строка вызова в `sim/match.ts`, `rooms/battle-room.ts` (буфер),
-`world/replay-upload.ts`; cron `integrity`, `replays-retention`.
+`lib/spoils-pay/faucet.ts` и строки вызова в `ledger.ts` (`faucetShare()`) и `lib/idos/spoils-grants.ts`
+(`questDeviceFree` — квестовые выдачи ставятся в очередь там, а не в `lib/spoils-pay/grants.ts`: тот — обработчики оплат),
+`lib/admin/guard.ts`, `lib/admin/invariants/{links,staff}.ts` (реестр), строка записи телеметрии в
+`lib/inventory/raids.ts`, хранение реплеев, `app/privacy/page.tsx`; game-server `sim/telemetry.ts` и строка вызова в
+`sim/match.ts`, `rooms/{battle-room,message-ring}.ts` (буфер, отчёт о падении), `world/replay-upload.ts`; shared
+`integrity-rules.ts`, `crash-report.ts` (+ строки в `index.ts`, необязательное поле в `types.ts`); cron `integrity`,
+`integrity-roots`, `replays-retention`. По одной строке сверх списка (третий проход): `lib/request-guard.ts`
+(`/api/integrity/crash` — маршрут сервер-сервер), `game/renderer.ts` (`rememberGpu`), `components/menu/main-menu.tsx`
+(`PayoutChangeNotice`).
 **Порядок в волне 1:** WP-13 вливается после WP-3 — его правки в `ledger.ts`, `raids.ts`, `match.ts` (владелец в волне —
 WP-3) делаются строкой вызова после ребейза (§0.3).
 **Миграция 039:** `session_marks`, `wallet_roots`, `account_links`, `integrity_flags`, `user_sanctions`, `sanction_appeals`,
@@ -555,21 +586,43 @@ WP-3) делаются строкой вызова после ребейза (§
   вставка в очередь `wallet_roots` падала (тип параметра) — шаг корней в cron не работал.
 - **Тесты:** shared `integrity-rules.test.ts`; game server `sim/telemetry.test.ts`, `rooms/message-ring.test.ts`, дополнения
   `replay-upload.test.ts`, `replay-recorder.test.ts`, soak с телеметрией; web `lib/integrity/{detectors,pure,integrity-db,
-  replays,roots,routes}.test.ts` (`routes.test.ts` — маршруты в request scope Next: штамп iDos, Log out everywhere, сброс
+  integrity-contracts,replays,roots,routes}.test.ts` (`routes.test.ts` — маршруты в request scope Next: штамп iDos, Log out everywhere, сброс
   админом, все пути подтверждения, ворота T−30 гильдии, бан через `caller()`) —
   связь только по прямым рёбрам, каждый детектор на синтетике, флаги идемпотентны, бан в `caller()` (`sessionGate`) в
   пределах `INTEGRITY.SESSION_CACHE_MS`, запись в админке только `INTEGRITY_WRITERS`, доля фонда с iDos-трат только сверх
   `received_base` (через настоящую оплату `payIntentWithIdos`), закреплённые реплеи не удаляет ни ретенция, ни аварийная
   очистка, слияние (отказы `open_flags` / `season_lock`, перенос санкций, связь пары).
-- **Осталось / решения:** детекторы A-3…A-6, A-8, A-12, A-13 `transit_conservation`, A-15 — правила и тесты готовы,
-  загрузчики допишут WP-8/WP-10/WP-12 (пока `waitingFor`); смешанные отряды для Z-9 — с `party_id` входов WP-8; упор в
-  `ACCOUNT_WEEK_MAX` (A-11) — WP-11; кик и уход с повторным подтверждением — уже в маршруте, путь выхода при слиянии — WP-12;
-  выплаты и манифест — WP-16 (вкладка «Выплаты» показывает фонд через iDos, долю квестовых SPOILS и удержания Z-6; платить
-  только при `current` адреса выплаты). Новая сборка оболочки iDos (окна этого пакета внутри iDos, сохранение токенов
-  подтверждения) — **[Влад]**, квота сборок. Фонд «за сезон» буквально или сквозным счётом — **[Влад]** (GS §8.9). Том
-  под `REPLAY_DIR` в compose и `REPLAY_DISK_BUDGET_GB` — **[Влад/WP-17]**; `INTEGRITY_HASH_SECRET` включать после выкатки
-  `/privacy` (текст обновлён, дата 14.10). Рендерер GPU в отпечатке устройства не читается (риск второго WebGL-контекста
-  на iOS, §4) — **[Влад]** если нужен, только после замера.
+- **Третий проход (14.10):** загрузчики правил событий — реестр `detectors/loaders.ts` (§0.3; владельцы — WP-8 и WP-10, их
+  разделы), без загрузчика при живой таблице — алерт `loader_missing`; A-7 и состав Z-9 — через адаптер `membership.ts` на
+  контракте `MembershipSpan` (колонки `guild_member_history` записаны в разделе WP-12; не по контракту — алерт
+  `schema_mismatch`, без таблицы — `partial`); A-11 «упор в `ACCOUNT_WEEK_MAX`» — из `season_points` уже сейчас (+
+  `zero_reason` WP-11); σ ввода A-11 — между нажатиями по часам клиента (`seq` × `INPUT_DT_MS`), без сетевого джиттера,
+  порог спеки без изменений, σ прихода — только улика; падение процесса после сообщения (A-10) — отчёт `CrashReport` →
+  `POST /api/integrity/crash` → флаг `crash_after_msg` на последнего отправителя не-ввода; Z-9 — `sisters.ts` на составе
+  T−21, смешанные отряды по `raid_entries.party_id` WP-8 (до него `null`), ночной флаг `sister_guilds`,
+  `confirmedSisterPairs` для WP-16; толпы — рёбра считаются (GS §8.2 исключает только белый список), с `REVIEW_FROM` —
+  флаг A-1 `link_crowd`, выше `EDGE_MAX` рёбер нет, подтверждённый флаг — группа для Z-7 (`confirmedCrowds`); запись
+  рёбер пачками; корни кошельков — ежечасный cron `integrity-roots` (4 параллельно, бюджет 40 с) и сразу при привязке,
+  ночной прогон их не ждёт и держит бюджет 100 с; handoff — без таблицы всех пар (замер 1 500 аккаунтов × 28 дней, 126 тыс.
+  сессий: ≈ 0,1–1,6 с), смена после вайпа не считается (`FORCED_END_MS`), аккаунт со сменами больше чем с `MAX_PARTNERS`
+  аккаунтами рёбер не даёт (иначе соседние ежедневные слоты дают сотни тысяч ложных пар — найдено замером);
+  `seasonSanctionKinds` (сезонная санкция — только в своём сезоне); кэш банов и epoch — после коммита; слияние: адрес
+  выплаты вторичного у основного — дата слияния и Z-6 после T−14; A-14 — `guildSanctionAllowed` в книге правил и
+  чек-лист в досье; рендерер GPU — из WebGL-контекста самой игры (`gpu-hint.ts`, своего контекста нет), `/privacy`
+  дописана; Z-6 — уведомление владельцу в лобби на каждом устройстве. Новые числа (нет в спеке): `CROWD.REVIEW_FROM`
+  (50), `CROWD.EDGE_MAX` (500), `HANDOFF.FORCED_END_MS` (1 мин), `HANDOFF.MAX_PARTNERS` (3 — §8.1 «2–4 аккаунта»),
+  `A14.MIN_MEMBERS` (= «≥ 3» спеки). Константы реализации: 4 корня параллельно, ≤ 1 000 за прогон, 40 с бюджета
+  `integrity-roots`, 100 с бюджета ночного прогона, 1 000 аккаунтов в списке флага толпы.
+- **Осталось / решения:** загрузчики A-3…A-6, A-8, A-12, A-15 пишет WP-10, A-13 `transit_conservation` — WP-8 (их
+  разделы; до того статус `waiting`); смешанные отряды Z-9 — с колонкой `party_id` WP-8; контрактные тесты A-7/Z-9
+  прогнать на настоящей `guild_member_history` после WP-12; выход из гильдии при слиянии — WP-12; выплаты, манифест, Z-7 с
+  толпами, Z-9 и A-14 на проверке — WP-16 (его раздел). **[Влад]:** фонд «за сезон» буквально или сквозным счётом (GS §8.9;
+  сейчас сквозной); новая сборка оболочки iDos — окна пакета внутри iDos и сохранение токенов (квота сборок, шаги —
+  `OPERATIONS.md`); уведомление на сам старый адрес выплаты (Z-6) — только транзакцией, сейчас владельцу пишет игра и
+  админ по флагу; `INTEGRITY_HASH_SECRET` включать после выкатки `/privacy` (текст обновлён 14.10, теперь с рендерером GPU и
+  отчётом о падении); том `REPLAY_DIR` и `REPLAY_DISK_BUDGET_GB` — **[Влад/WP-17]** (фрагмент compose — `OPERATIONS.md`).
+  Новые числа выше (`CROWD.*`, `HANDOFF.FORCED_END_MS`, `HANDOFF.MAX_PARTNERS`) — **[Влад]** подтвердить до заморозки
+  правил (WP-18).
 
 ### WP-14. Чат, лента, модерация (web — main; клиент — hex-world)
 **Цель.** HW §11: `chat_messages` и каналы, long-poll + LISTEN/NOTIFY, фильтр, лимиты в БД, slow mode, блоки, жалобы с
@@ -640,6 +693,12 @@ cron `season-final`.
 выводит 15 получателей из 16 кандидатов и `P` позднего покупателя из строк. Получатели доли — `prizeEligible().spoils`,
 NFT — `.ok`: право без адреса выплаты (Z-6) идёт в `prizeSplit({nftOnly})` — NFT без SPOILS (§5 п. 76). Чек-лист проверки —
 `reviewChecksFor(place)` (`REVIEW_CHECKS`), виды и статусы выплат — `PAYOUT_KINDS`/`PAYOUT_STATUSES`.
+**Из целостности (WP-13):** Z-9 — `confirmedSisterPairs(db, season)` (подтверждённые флаги `sister_guilds`) →
+`sisterRemoved(доска, пары)`; Z-7 — прямые связи `account_links` и группы подтверждённых толп `confirmedCrowds` (выше
+`INTEGRITY.CROWD.EDGE_MAX` попарных рёбер нет); Z-5 — `seasonSanctionKinds(season, users)`; Z-6 — открытый флаг
+`payout_dest` держит выплату, платить только по адресу с `current = true`; **санкция против гильдии целиком** (место, очки)
+— только при `guildSanctionAllowed(...).ok` (A-14, чек-лист в досье гильдии: участие её стороны и доказательство с её
+стороны), иначе — только строки PvP от конкретных жертв (A-2).
 **Зависит от:** WP-11, WP-12 (`prizeHolders`), WP-13. **Параллельно с:** WP-10, WP-14 (клиент), WP-17.
 
 ### WP-17. Инфраструктура и деплой (hex-world)
@@ -655,6 +714,9 @@ CI: `scripts/db/schema-drift.sh` (§0.2) на каждый PR; `pnpm -r test` (�
 **Тесты:** прогон на стенде (копия прода): падение одного хоста — `reopen_empty` только его тайлов; рестарт одного
 web-контейнера во время хопа — хоп завершается; `migrate` отказывается от разрушающего diff; дрейф схемы в CI ловится на
 синтетическом примере (индекс только в SQL).
+**Из WP-13:** именованный том под `REPLAY_DIR` у сервиса `web` и `REPLAY_DISK_BUDGET_GB` (фрагмент — `OPERATIONS.md`
+«Целостность и анти-абуз», п. 3), необязательный том под `CRASH_DIR` game server; задачи cron `integrity` (03:00, 120 с) и
+`integrity-roots` (каждый час, 60 с) в сверке реестров.
 **Зависит от:** подготовка (compose, nginx, скрипты миграций и окна, CI дрейфа) — ни от чего; финал (4 хоста по тайлам,
 blue/green, сверка cron) — от WP-7. **Параллельно с:** волна 3 — WP-6, WP-7 (только `docker-compose.yml`, nginx, скрипты,
 `OPERATIONS.md`, `SCALING.md`); волна 5 — WP-10, WP-14 (клиент), WP-16.
