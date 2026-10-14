@@ -528,7 +528,7 @@ WP-3) делаются строкой вызова после ребейза (§
 - **Книга правил:** новый модуль `packages/shared/src/integrity-rules.ts` (`INTEGRITY`, `linkWeight`/`isLinked`,
   `DETECTORS`, `SANCTION_SCOPE`, `SEASON_SANCTIONS`, `appealMaxChars`, `ExitTelemetry`, `routeRepeat`) — в
   `RULES_BOOK.season` и в проверках `rules-book.test.ts`. WP-2 чисел §8 не заводил; новые числа, которых нет в спеке:
-  `A2.SHARE_MIN_KILLS`, `A11.ROUTE_MIN_CELLS` / `ROUTE_REPEATS`, `A15.DMG_MULT` (= «2 ×» спеки), `TELEMETRY.*`,
+  `A2.SHARE_MIN_KILLS`, `HANDOFF.WINDOW_DAYS`, `A11.ROUTE_MIN_CELLS` / `ROUTE_REPEATS`, `A15.DMG_MULT` (= «2 ×» спеки), `TELEMETRY.*`,
   `REPLAYS.FLAG_PIN_DAYS`/`WEEKLY_PINS` (= «+30 дней», «3 сессии»), `QUEST_ACCOUNTS_PER_DEVICE_DAY`. `REPLAY.RETENTION_DAYS`
   в `replay.ts` теперь 60 (= `INTEGRITY.REPLAYS.RETENTION_DAYS`, проверяет тест).
 - **Миграция 039** + блок `// --- WP-13 ---` в `schema.ts`; дрейф проверен скриптом WP-3 `scripts/db/schema-drift.sh`

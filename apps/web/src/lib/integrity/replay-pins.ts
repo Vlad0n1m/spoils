@@ -79,9 +79,11 @@ export async function pinFlagReplays(
     const users = f.userIds.filter((u) => /^[0-9a-f-]{36}$/i.test(u));
     if (users.length === 0) continue;
     const r = await db.execute<{ match_id: string }>(sql`
-      select distinct on (e.match_id) e.match_id::text as match_id from raid_entries e join replays r on r.match_id = e.match_id
-      where e.user_id = any(${`{${users.join(",")}}`}::uuid[]) and e.created_at >= ${new Date(windowStart(f.windowKey, now.getTime()))}
-      order by e.match_id, e.created_at desc limit ${FLAG_PIN_MAX}`);
+      select match_id::text as match_id from (
+        select e.match_id, max(e.created_at) as at from raid_entries e join replays r on r.match_id = e.match_id
+        where e.user_id = any(${`{${users.join(",")}}`}::uuid[]) and e.created_at >= ${new Date(windowStart(f.windowKey, now.getTime()))}
+        group by e.match_id
+      ) x order by at desc, match_id limit ${FLAG_PIN_MAX}`);
     for (const row of r.rows) {
       await pinReplay(db, { matchId: row.match_id, reason: "flag", ref: String(f.id), until }, now);
       n++;

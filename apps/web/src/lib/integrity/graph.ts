@@ -54,7 +54,7 @@ export async function collectEvidence(db: Db, now: Date = new Date()): Promise<P
     join users ux on ux.id = x.actor_id join users uy on uy.id = y.actor_id
     where x.visitor_id is not null and not x.guest and not y.guest`);
   for (const r of origins.rows) out.push({ a: r.a, b: r.b, signal: "visitor", detail: "first visit", source: "player_origin" });
-  for (const h of handoffPairs(await loadSessions(db, since))) {
+  for (const h of handoffPairs(await loadSessions(db, new Date(now.getTime() - INTEGRITY.HANDOFF.WINDOW_DAYS * DAY)))) {
     out.push({ a: h.a, b: h.b, signal: "handoff", detail: `${h.days}d`, source: "raid_entries" });
   }
   const merged = await db.execute<{ a: string; b: string }>(sql`

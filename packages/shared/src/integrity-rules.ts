@@ -29,8 +29,11 @@ export const INTEGRITY = {
   SIGNAL_WEIGHT: { wallet_root: 3, pass_payer: 3, dev_h: 3, handoff: 3, visitor: 2, merge: 3 },
   /** A shared device hash counts after this many distinct UTC days. */
   DEV_H_MIN_DAYS: 2,
-  /** handoff: the two accounts are never on together and take turns within GAP_MS on ≥ MIN_DAYS UTC days. */
-  HANDOFF: { GAP_MS: 3 * MIN, MIN_DAYS: 5 },
+  /**
+   * handoff: the two accounts are never on together and take turns within GAP_MS on ≥ MIN_DAYS UTC days,
+   * looked for in the last WINDOW_DAYS of raids.
+   */
+  HANDOFF: { GAP_MS: 3 * MIN, MIN_DAYS: 5, WINDOW_DAYS: 28 },
   /** Funding root: the source of the first incoming SOL before the wallet link, followed this many hops back. */
   ROOT_HOPS: 2,
   /** Weak signals: only a hint for the reviewer, never an automatic rule. */

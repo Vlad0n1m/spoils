@@ -26,6 +26,8 @@ export interface ExitRow {
 }
 
 const dayNo = (t: number) => Math.floor(t / DAY_MS);
+/** Earlier sessions a route is compared with (A-11 route repeat). */
+const ROUTE_LOOKBACK = 20;
 const isoDay = (n: number) => new Date(n * DAY_MS).toISOString().slice(0, 10);
 
 /** ration_min drafts (pure). */
@@ -150,7 +152,8 @@ export function botStatsDrafts(exits: readonly ExitRow[], windowKey: string, sea
       .map((e) => e.telemetry!.route);
     let repeats = 0;
     for (let i = 1; i < routes.length; i++) {
-      if (routes.slice(0, i).some((r) => routeRepeat(r, routes[i]!) >= a.ROUTE_REPEAT)) repeats++;
+      // Against the ROUTE_LOOKBACK sessions before it (a guard on the quadratic compare, not a rule).
+      if (routes.slice(Math.max(0, i - ROUTE_LOOKBACK), i).some((r) => routeRepeat(r, routes[i]!) >= a.ROUTE_REPEAT)) repeats++;
     }
     if (repeats >= a.ROUTE_REPEATS) why.route = { repeats, sessions: routes.length };
     if (Object.keys(why).length === 0) continue;
