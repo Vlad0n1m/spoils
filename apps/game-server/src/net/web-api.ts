@@ -17,6 +17,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import {
   GUILD_TAG_RE,
   HEADERS,
+  REGULATOR,
   type EntryRejectReason,
   type EntryRequest,
   type EntryResponse,
@@ -192,6 +193,12 @@ export type ShardOpenOutcome = ShardOpenResponse | "rejected" | null;
  * POST /api/raids/open (5 fast attempts). The directory keeps retrying a null every 10 s until the
  * wipe; until it lands /api/world/join finds no running row, so nobody enters the shard.
  */
+/** The regulator's mint_mult as a room may use it: inside REGULATOR.RANGE (HW §10.15), whatever the web sent. */
+export function clampMintMult(v: number): number {
+  const [lo, hi] = REGULATOR.RANGE;
+  return Math.min(hi, Math.max(lo, v));
+}
+
 export async function openShard(req: ShardOpenRequest, opts: PostOptions = {}): Promise<ShardOpenOutcome> {
   const r = await postSigned<unknown>("/api/raids/open", req, opts);
   if (r.status === "rejected") {
@@ -205,8 +212,9 @@ export async function openShard(req: ShardOpenRequest, opts: PostOptions = {}): 
     return null;
   }
   const out: ShardOpenResponse = { status: b.status, autosellMult: typeof b.autosellMult === "number" && Number.isFinite(b.autosellMult) ? b.autosellMult : 1 };
-  // Loot v2 (sim/mint.ts): the regulator's multiplier (0..REGULATOR.RANGE hi, else 1) and the legendary token.
-  if (typeof b.mintMult === "number" && Number.isFinite(b.mintMult) && b.mintMult >= 0 && b.mintMult <= 4) out.mintMult = b.mintMult;
+  // Loot v2 (sim/mint.ts): the regulator's multiplier, held to REGULATOR.RANGE (a value outside it is clamped to
+  // the nearer end; a missing or broken one leaves the room at 1), and the legendary token.
+  if (typeof b.mintMult === "number" && Number.isFinite(b.mintMult)) out.mintMult = clampMintMult(b.mintMult);
   if (typeof b.legendaryToken === "string" && b.legendaryToken.length > 0 && b.legendaryToken.length <= 64) out.legendaryToken = b.legendaryToken;
   return out;
 }

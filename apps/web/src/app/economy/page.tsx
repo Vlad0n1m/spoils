@@ -7,6 +7,8 @@ import { fmtCr } from "@/lib/items-ui";
 import { formatSpoils } from "@/lib/idos/shop-rules";
 import { BRAND } from "@/lib/brand";
 import { OnChainBlock } from "./on-chain";
+import { EconomyChanges } from "@/components/season/economy-changes";
+import { economyChanges, emptyEconomyChanges, type EconomyChangesDto } from "@/lib/economy/changes";
 
 export const dynamic = "force-dynamic";
 
@@ -38,12 +40,14 @@ const STATE: Array<{ key: string; label: string; note: string }> = [
 
 /**
  * Public /economy (critique cut 11: numbers only). Server-rendered straight from the DB with the
- * same query as GET /api/economy/stats, so the page needs no client JS.
+ * same queries as GET /api/economy/stats and GET /api/economy/changes (the public "Economy changes" journal,
+ * HW §10.15), so the page needs no client JS.
  */
 export default async function EconomyPage() {
   let stats: EconomyStatsDto | null = null;
+  let changes: EconomyChangesDto = emptyEconomyChanges();
   try {
-    stats = await getEconomyStats(db);
+    [stats, changes] = await Promise.all([getEconomyStats(db), economyChanges(db)]);
   } catch (e) {
     console.error("[economy] stats failed", e);
   }
@@ -118,7 +122,7 @@ export default async function EconomyPage() {
                 </table>
                 <p className="font-body mt-3 text-xs lg:text-[0.8125rem] text-white/70">
                   Junk payout multiplier today: ×{stats.autosellMult.toFixed(2)} (steered daily by the veterans&apos; median
-                  balance).
+                  balance; every step is in Economy changes below).
                 </p>
               </Panel>
 
@@ -203,6 +207,7 @@ export default async function EconomyPage() {
                 </div>
               </Panel>
             )}
+            <EconomyChanges data={changes} tone="economy" className="mt-6" />
             <p className="font-body mt-6 text-xs lg:text-[0.8125rem] text-white/70">Updated {new Date(stats.generatedAt).toUTCString()}.</p>
           </>
         )}

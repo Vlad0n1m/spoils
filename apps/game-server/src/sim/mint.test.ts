@@ -266,19 +266,23 @@ test("class of a find (HW §10.8): fixed at the first human pick-up — a staked
   assert.equal(free.exitReport!.finds, undefined, "a death reports no finds");
 });
 
-test("legendary (HW §10.5): never without the room's token; with it at most LEGENDARY_PER_T4_ROOM", () => {
+test("legendary (HW §10.5): never without the room's token, there it drops as epic; with it at most LEGENDARY_PER_T4_ROOM", () => {
   const radar: ContainerSpot[] = Array.from({ length: 12 }, (_, i) => ({ x: 3000 + (i % 4) * 400, y: 3000 + Math.floor(i / 4) * 400, kind: "weapon_box" as const, tier: 4 as const, zone: null }));
-  let withToken = 0;
+  let withToken = 0, asEpic = 0;
   for (let seed = 1; seed <= 40; seed++) {
+    const made: Record<string, Array<{ def: string; rarity: number }>> = {};
     for (const token of [null, "tok"]) {
       const { m, wall } = richRoom(radar, { lootSeed: seed });
       m.configureLoot({ legendaryToken: token, mintMult: 1 });
       credit(m, 40);
       jump(m, wall, 1000);
-      const legendary = mintedUids(m).filter((uid) => {
+      // In mint order (rngFor(lootSeed, "mint:" + n)): the same seed draws the same n-th mint in both rooms.
+      const list = mintedUids(m).map((uid) => {
         const it = m.containers.leftInside().find((x) => x.uid === uid)!;
-        return itemDef(it.def)?.cat === "weapon" && it.rarity >= 3;
-      }).length;
+        return { def: it.def, rarity: it.rarity };
+      });
+      made[token ?? "none"] = list;
+      const legendary = list.filter((it) => itemDef(it.def)?.cat === "weapon" && it.rarity >= 3).length;
       if (!token) assert.equal(legendary, 0, `seed ${seed}: no token, no legendary`);
       else {
         assert.ok(legendary <= BUDGET.LEGENDARY_PER_T4_ROOM, `seed ${seed}: ${legendary} legendaries`);
@@ -286,8 +290,16 @@ test("legendary (HW §10.5): never without the room's token; with it at most LEG
         withToken += legendary;
       }
     }
+    // The first legendary of the token room: up to it both rooms minted the same; at it the room without
+    // the token has the same weapon as an epic (an epic costs fewer slots, so it always fits).
+    const i = made.tok!.findIndex((it) => itemDef(it.def)?.cat === "weapon" && it.rarity >= 3);
+    if (i < 0) continue;
+    assert.deepEqual(made.none!.slice(0, i), made.tok!.slice(0, i), `seed ${seed}: same draws before the legendary`);
+    assert.deepEqual(made.none![i], { def: made.tok![i]!.def, rarity: 2 }, `seed ${seed}: the legendary drops as epic`);
+    asEpic++;
   }
   assert.ok(withToken > 0, "the token does let a legendary through");
+  assert.ok(asEpic > 0, "and without it the same draw is an epic");
 });
 
 test("mint_mult scales the budget; HARD_CAP_PER_ROOM stops the room (mint_overflow) and the end report says so", () => {

@@ -57,6 +57,31 @@ test("rollMint: deterministic, live defs, weapon share and durability by MINT_TA
   }
 });
 
+test("legendary without the token drops as epic (HW §10.5): same draws, same weapon, rarity 2", () => {
+  // The token changes nothing but the legendary step: every draw that is a legendary with the token is the
+  // same weapon type as an epic without it, and every other draw is identical.
+  const check = (label: string, roll: (n: number, token: boolean) => readonly LootUnique[]) => {
+    let seen = 0;
+    for (let n = 0; n < 4000; n++) {
+      const a = roll(n, true);
+      const b = roll(n, false);
+      assert.equal(b.length, a.length, `${label} #${n}: same count`);
+      a.forEach((u, i) => {
+        const v = b[i]!;
+        if (u.rarity === 3 && isWeapon(u)) {
+          seen++;
+          assert.deepEqual(v, { ...u, rarity: 2 }, `${label} #${n}: the legendary ${u.def} comes out epic`);
+        } else assert.deepEqual(v, u, `${label} #${n}: the rest is the same draw`);
+      });
+    }
+    assert.ok(seen > 0, `${label}: the token made legendaries`);
+  };
+  check("mint T4", (n, t) => [rollMint(mintRng(7, n), 4, t)]);
+  check("airdrop T4", (n, t) => rollAirdropUniques(mintRng(8, n), 4, t));
+  check("stash T4", (n, t) => rollStashUniques(mintRng(9, n), 4, t));
+  check("Commander bag", (n, t) => rollBossBag(mintRng(10, n), "commander", t));
+});
+
 test("budget mints average RV.AVG_MINT of their tier (live defs: backpack_4 counts as backpack_3 until build #1)", () => {
   for (const t of TILE_TIERS) {
     let rv = 0;
