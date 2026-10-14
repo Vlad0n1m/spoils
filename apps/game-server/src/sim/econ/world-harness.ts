@@ -1,13 +1,14 @@
 /**
  * Loot-yield harness, WORLD v6 world mode (spec §8.4, addendum A2): one 45-minute shard-cycle of the
- * persistent world on the real sim core (Match world mode: cycle clock, addHuman, server pool
- * placement, event boss with the HP reset, marauder respawns, A6 ground / corpse expiry, the wipe)
+ * persistent world on the real sim core (Match world mode: cycle clock, addHuman, the room's loot v2
+ * budget — credits, placement, airdrops, the boss bag, field finds (sim/mint.ts) — event boss with the
+ * HP reset, marauder respawns, A6 ground / corpse expiry, the wipe)
  * with scripted humans (human.ts) dropping in and out. There are no player-bots: every runtime is a
  * scripted human or an NPC the match spawns itself.
  *
  *   T=apps/game-server/node_modules/.bin/tsx; B=apps/game-server/src/sim/econ/loot-yield.bench.ts
  *   nice -n 10 $T $B --world [--cycles 4] [--users 36] [--seed0 1] [--boss foreman,commander,warden,foreman]
- *        [--enter-at 0,10,20,30] [--probe-strats full,poi] [--taggers 3] [--pool 700] [--tag T] [--out DIR]
+ *        [--enter-at 0,10,20,30] [--probe-strats full,poi] [--taggers 3] [--mint-mult 1] [--tag T] [--out DIR]
  *
  * At most 4 shard-cycles per run (addendum A2: the owner's laptop). The wall clock is injected and
  * advanced in lockstep with the server ticks, so a 45-minute cycle runs as fast as the CPU allows.
@@ -19,45 +20,40 @@
  * entries at fixed minutes for the late-joiner curve; taggers (`--taggers`) are free-kit "tags"
  * entries in minutes 25–33 that only search other humans' bodies (tag CR per late free-kit entry).
  *
- * The web side of raids/enter is mirrored in-process (KEEP IN SYNC with apps/web/src/lib/economy/
- * pool.ts releaseForEntry / fillBossBag): the per-entry release with the real poolReleaseForEntry
- * over the per-(cycle, user) / per-day / per-shard aggregates and Match.poolTargetCount(), items picked
- * at random with tier score ≤ the user's max tier risked this cycle; the boss bag once per shard with
- * the real bossFillPlan, best tier first (top only down to POOL.TOP_RESERVE), only while the boss lives.
+ * Loot v2 (WP-3): the web releases nothing; the room mints from its own budget. The web side the
+ * harness mirrors (mint-mirror.ts MdBook, KEEP IN SYNC with apps/web lib/economy/regulator.ts) is the
+ * regulator's M/D: RV of budget mints extracted / RV of tradable rows destroyed.
  *
  * Per entry the record carries the entry minute, the exit, CR (junk, D22 tag CR, consumables found /
- * used / net), pool items released / captured, kills by NPC role (respawned marauders apart) and the
- * XP of the exit (xpForExit, no daily state: grindToday 0, no first-extract bonus). Per shard: pool
- * flow (released → placed / returned / extracted / broken / left / expired), the boss event (attempts,
- * reached, killed, HP resets, bag), respawns, A6 expiry (to the treasury / to the pool) and how the
- * surviving uniques of dead humans ended (looted by another human / expired to the treasury / left).
+ * used / net), finds extracted by class, kills by NPC role (respawned marauders apart) and the XP of the
+ * exit (xpForExit, no daily state: grindToday 0, no first-extract bonus). Per shard: the budget account
+ * (B, spent, minted, legendary, overflow), M/D, the boss event (attempts, reached, killed, HP resets,
+ * bag), respawns, A6 expiry and how the surviving uniques of dead humans ended (looted by another human
+ * / expired / left).
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  BOSSES,
   CONTAINER_STATE,
   DOG_TAG,
   ITEM_FLAG,
   NPC_ROLE,
   SERVER_TICK_MS,
+  STAKE,
   WORLD,
-  bossFillPlan,
   cycleEnvSeed,
   worldCycleOf,
   dogTagCr,
   itemDef,
   junkSellCr,
   mulberry32,
-  poolReleaseForEntry,
-  riskUnitOf,
   uniqueTierScore,
   xpForExit,
   type BossKind,
   type LoadoutSnapshot,
+  type MintSummary,
   type PlayerExitReport,
-  type SettledItem,
   type XpLine,
 } from "@extract/shared";
 import { Match } from "../match.js";
@@ -75,7 +71,7 @@ import {
   type Kit,
   type Stat,
 } from "./loot-yield.bench.js";
-import { fromRaidDur, refValueCr, seedPool, toRaidDur, topTierCount, type PoolItem } from "./pool-mirror.js";
+import { MdBook, fromRaidDur, rvValue } from "./mint-mirror.js";
 
 /** Hard cap of shard-cycles per run (addendum A2). */
 export const WORLD_MAX_CYCLES = 4;
@@ -104,10 +100,8 @@ export interface WorldShardOptions {
   probes?: ReadonlyArray<{ atMin: number; strategy: Strategy; kit: Kit }>;
   /** Free-kit "tags" entries, uniform in [fromMin, toMin]. */
   taggers?: { n: number; fromMin: number; toMin: number };
-  /** Lost pool size at the cycle start (seedPool, default 700). */
-  poolSize?: number;
-  /** POOL.RISK_K (economy_params pool_risk_k). */
-  k?: number;
+  /** The regulator's mint_mult for the room (raids/open; default 1). */
+  mintMult?: number;
   /** Progress lines (default none). */
   log?: (line: string) => void;
 }
@@ -132,7 +126,7 @@ export interface WorldEntryRecord {
   onMapMin: number;
   /** Humans on the map when this entry was admitted (itself excluded). */
   humansAtEntry: number;
-  /** Match.poolTargetCount() at admission. */
+  /** Match.mintTargetCount() at admission. */
   targetsAtEntry: number;
   /** Static containers already opened (not untouched) at admission, of the map's total. */
   openedAtEntry: number;
@@ -157,10 +151,10 @@ export interface WorldEntryRecord {
   containersXp: number;
   corpsesSearched: number;
   kills: { human: number; boss: number; guard: number; marauder: number; respawned: number };
-  /** Pool items released to this entry / never placed (extract before APPLY_AFTER_MS) / boss bag items it triggered. */
-  pool: { released: number; unplaced: number; bossFill: number };
+  /** Loot v2 finds this entry extracted: budget mints by class, Worn field finds. */
+  mint: { tradable: number; worn: number; field: number };
   /** Uniques extracted that were not this entry's own, by origin. */
-  gained: { pool: number; carrier: number; boss: number; corpse: number; other: number; top: number };
+  gained: { mint: number; field: number; corpse: number; other: number; top: number };
   /** Boss strategy: reached the event boss's spot / killed it. */
   hunt: { reached: boolean; killed: boolean };
   xp: number;
@@ -180,19 +174,17 @@ export interface WorldShardResult {
   entryLimit: number;
   maxHumans: number;
   exits: Record<string, number>;
-  pool: {
-    sizeBefore: number;
-    topBefore: number;
-    released: number;
-    entriesWithRelease: number;
-    /** Never placed: handed back at an extract (unplaced) / still waiting at the wipe. */
-    returnedUnplaced: number;
-    pendingAtWipe: number;
-    placed: number;
-    /** Fate of every released entry item (last life). */
+  /** The room's budget account at the wipe and the regulator's M / D of this room. */
+  mint: MintSummary & {
+    credits: number;
+    /** RV cents of budget mints extracted (M) and of tradable rows destroyed (D); md = M / D. */
+    mRv: number;
+    dRv: number;
+    md: number | null;
+    extracted: { tradable: number; worn: number; field: number };
+    destroyedRows: number;
+    /** Fate of every budget mint (last life). */
     fate: Record<string, number>;
-    /** Released / extracted by any human, by the releasing entry's minute bucket (0, 5, 10, …). */
-    byEntryMin: Record<string, { released: number; extracted: number }>;
   };
   boss: {
     kind: BossKind | null;
@@ -202,17 +194,16 @@ export interface WorldShardResult {
     /** human | npc | "" (alive at the wipe). */
     killedBy: string;
     resets: number;
-    bagFilled: number;
-    bagStowed: boolean;
+    /** Budget uniques found in the event boss's body (its bag). */
+    bag: number;
     bagFate: Record<string, number>;
   };
   respawn: { squads: number; npcs: number; killedByHumans: number; consumablesCr: number };
   expiry: {
-    /** A6: player valuables → treasury (count, top tier, scrap CR) and NPC-corpse pool items → pool. */
-    treasury: number;
-    treasuryTop: number;
-    treasuryRefCr: number;
-    toPool: number;
+    /** A6: uniques that vanished with bodies / ground drops (loot v2: destroyed): count, top tier, RV cents × dur. */
+    expired: number;
+    expiredTop: number;
+    expiredRv: number;
   };
   /** Uniques that survived on dead humans' bodies, by final fate. */
   corpseUniques: Record<string, number>;
@@ -231,9 +222,6 @@ interface User {
   stance: PvpStance;
   level: number;
   entries: number;
-  maxRisk: number;
-  maxTier: number;
-  released: number;
 }
 
 interface Live {
@@ -282,26 +270,13 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
     envSeed: cycleEnvSeed(cycle),
     world: { cycleId: cycle, shard: 0, cycleStartsAt: startAt, entryCloseMs, bossEvent: o.bossEvent },
     objectives: o.objectives ?? true,
+    mint: true,
   });
+  m.configureLoot({ mintMult: o.mintMult ?? 1, legendaryToken: null });
 
-  // ---- the lost pool and the web's per-entry release (mirrored in-process)
-  const pool: PoolItem[] = seedPool(o.poolSize ?? 700, mulberry32((o.seed ^ 0x5eed9001) >>> 0), `wp${o.seed}`);
-  const sizeBefore = pool.length;
-  const topBefore = topTierCount(pool);
-  const prng = mulberry32((o.seed ^ 0xa110c) >>> 0);
-  const tierOf = (p: PoolItem) => uniqueTierScore(p.def, p.rarity);
-  const take = (n: number, maxTier: number, bestFirst: boolean): SettledItem[] => {
-    const cand = pool.map((p, i) => ({ p, i, r: prng() })).filter((c) => tierOf(c.p) <= maxTier);
-    cand.sort((a, b) => (bestFirst ? tierOf(b.p) - tierOf(a.p) : 0) || a.r - b.r);
-    const picked = cand.slice(0, Math.max(0, n));
-    const idx = new Set(picked.map((c) => c.i));
-    for (let i = pool.length - 1; i >= 0; i--) if (idx.has(i)) pool.splice(i, 1);
-    return picked.map(({ p }) => ({ uid: p.uid, def: p.def, qty: 1, rarity: p.rarity, dur: toRaidDur(p.def, p.dur) }));
-  };
-  let shardReleased = 0;
-  let bagFilled = false;
-  const riskUsers = new Set<string>();
-  const poolUid = new Map<string, { entry: WorldEntryRecord; boss: boolean }>();
+  // ---- the regulator's M / D (mint-mirror.ts): bench loadout items are tradable rows unless bound.
+  const loadoutUids = new Set<string>();
+  const md = new MdBook((uid) => loadoutUids.has(uid) && !isBoundUid(uid));
 
   // ---- users and arrivals
   const mix = o.mix ?? [{ key: "rat", w: 0.3 }, { key: "poi", w: 0.4 }, { key: "boss", w: o.bossEvent ? 0.15 : 0 }, { key: "full", w: 0.15 }];
@@ -312,7 +287,7 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
   const newUser = (strategy: Strategy, kit: Kit, stance?: PvpStance): User => {
     const u: User = {
       id: `ws${o.seed}-u${users.length}`, strategy, kit, stance: stance ?? DEFAULT_STANCE[strategy],
-      level: kit === "hunter" ? 5 : kit === "starter" ? 3 : 1 /* "pistol": a new kit buyer */, entries: 0, maxRisk: 0, maxTier: 0, released: 0,
+      level: kit === "hunter" ? 5 : kit === "starter" ? 3 : 1 /* "pistol": a new kit buyer */, entries: 0,
     };
     users.push(u);
     return u;
@@ -347,21 +322,24 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
   const records: WorldEntryRecord[] = [];
   const res: WorldShardResult = {
     seed: o.seed, cycle, bossEvent: o.bossEvent, wallMs: 0, entries: 0, users: 0, worldFull: 0, entryLimit: 0, maxHumans: 0, exits: {},
-    pool: { sizeBefore, topBefore, released: 0, entriesWithRelease: 0, returnedUnplaced: 0, pendingAtWipe: 0, placed: 0, fate: {}, byEntryMin: {} },
-    boss: { kind: o.bossEvent, attempts: 0, reached: 0, killedAtMin: -1, killedBy: "", resets: 0, bagFilled: 0, bagStowed: false, bagFate: {} },
+    mint: {
+      budget: 0, spent: 0, minted: 0, legendary: 0, credits: 0, mRv: 0, dRv: 0, md: null,
+      extracted: { tradable: 0, worn: 0, field: 0 }, destroyedRows: 0, fate: {},
+    },
+    boss: { kind: o.bossEvent, attempts: 0, reached: 0, killedAtMin: -1, killedBy: "", resets: 0, bag: 0, bagFate: {} },
     respawn: { squads: 0, npcs: 0, killedByHumans: 0, consumablesCr: 0 },
-    expiry: { treasury: 0, treasuryTop: 0, treasuryRefCr: 0, toPool: 0 },
+    expiry: { expired: 0, expiredTop: 0, expiredRv: 0 },
     corpseUniques: {}, humanDeaths: 0, mapAge: [],
     containers: m.map.containers.length, t34Containers: m.map.containers.filter((c) => c.tier >= 3).length,
   };
-  /** uid → fate of its last life ("extracted:<entryId>", "broken", "mia", "returned", "left", "expired", "expired_pool"). */
+  /** uid → fate of its last life ("extracted:<entryId>", "broken", "mia", "destroyed", "left", "expired"). */
   const fate = new Map<string, string>();
   const corpseUids = new Set<string>();
   const seenCorpses = new Set<string>();
   const respawned = new Set<PlayerRuntime>();
   const seenSquads = new Set<object>();
   let bossPrevHp = -1;
-  let bossStowSeen = false;
+  const bagUids = new Set<string>();
   const usedUsers = new Set<string>();
 
   const mapAgeNow = () => {
@@ -393,42 +371,16 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
     const entryId = `${u.id}-e${u.entries}`;
     const snapshot: LoadoutSnapshot | null = u.kit === "free" ? null : withUidPrefix(starterLoadout(u.id, u.kit), `${entryId}:`);
     if (snapshot) snapshot.level = u.level;
-    const risky = (snapshot?.entries ?? []).filter((e) => e.uid && !isBoundUid(e.uid) && riskUnitOf({ bound: false, dur: fromRaidDur(e.def, e.dur) }) === 1);
+    // Stake items (HW §10.2: unbound, durability ≥ STAKE.MIN_DUR) — the record's riskUnits / maxTier.
+    const risky = (snapshot?.entries ?? []).filter((e) => e.uid && !isBoundUid(e.uid) && fromRaidDur(e.def, e.dur) >= STAKE.MIN_DUR * 100);
     const risk = risky.length;
     const entryTier = risky.reduce((t, e) => Math.max(t, uniqueTierScore(e.def, e.rarity)), 0);
-    if (risk >= 1) riskUsers.add(u.id);
+    for (const e of snapshot?.entries ?? []) if (e.uid) loadoutUids.add(e.uid);
     const humansAtEntry = m.humansOnMap();
-    const targets = m.poolTargetCount();
+    const targets = m.mintTargetCount();
     const age = mapAgeNow();
-    // raids/enter step 6 (releaseForEntry): budget per (cycle, user), shard cap, daily cap, taper, targets.
-    const plan = poolReleaseForEntry({
-      poolSize: pool.length, entryRisk: risk, userCycleMaxRisk: u.maxRisk, userCycleReleased: u.released,
-      userDayReleased: u.released, shardReleased, riskUsers: riskUsers.size, atMs: m.clock, entryCloseMs, targets, k: o.k,
-    });
-    const maxTier = Math.max(u.maxTier, entryTier);
-    const released = take(plan.n, maxTier, false);
-    u.maxRisk = Math.max(u.maxRisk, risk);
-    u.maxTier = maxTier;
-    u.released += released.length;
-    shardReleased += released.length;
-    // Step 7 (fillBossBag): once per shard, while the event boss lives, gated by the shard's risk.
-    let bossFill: SettledItem[] = [];
-    if (o.bossEvent && !bagFilled && m.bossAlive()) {
-      const shardRiskSum = users.filter((x) => x.entries > 0).reduce((s, x) => s + x.maxRisk, 0);
-      const anyTopRisk = users.some((x) => x.entries > 0 && x.maxTier === 2);
-      const fp = bossFillPlan({
-        slots: BOSSES[o.bossEvent].poolSlots, shardRiskSum, anyTopRisk, poolSize: pool.length, topInPool: topTierCount(pool), filled: bagFilled,
-      });
-      if (fp.n > 0) {
-        const best = fp.maxTop > 0 ? take(Math.min(fp.n, fp.maxTop), 2, true) : [];
-        bossFill = [...best, ...take(fp.n - best.length, Math.min(fp.maxTier, 1), true)];
-        bagFilled = bossFill.length > 0;
-        res.boss.bagFilled = bossFill.length;
-      }
-    }
     const rt = m.addHuman({
-      entryId, userId: u.id, nickname: u.id.toUpperCase(), loadoutId: snapshot?.loadoutId ?? "", guest: false, level: u.level,
-      snapshot, pool: released, bossFill,
+      entryId, userId: u.id, nickname: u.id.toUpperCase(), loadoutId: snapshot?.loadoutId ?? "", guest: false, level: u.level, snapshot,
     });
     m.attachHuman(u.id, `s-${entryId}`);
     const agent = new HumanAgent(m, rt, {
@@ -445,15 +397,9 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
       openedAtEntry: age.opened, attempt: u.strategy === "boss" && !!o.bossEvent && m.bossAlive(),
       riskUnits: risk, maxTier: entryTier, junkCr: 0, junkPaidCr: 0, tags: 0, tagCr: 0, consFoundCr: 0, consUsedCr: 0, consNetCr: 0, crTotal: 0,
       containers: 0, containersXp: 0, corpsesSearched: 0, kills: { human: 0, boss: 0, guard: 0, marauder: 0, respawned: 0 },
-      pool: { released: released.length, unplaced: 0, bossFill: bossFill.length }, gained: { pool: 0, carrier: 0, boss: 0, corpse: 0, other: 0, top: 0 },
+      mint: { tradable: 0, worn: 0, field: 0 }, gained: { mint: 0, field: 0, corpse: 0, other: 0, top: 0 },
       hunt: { reached: false, killed: false }, xp: 0, xpLines: [], leaveReason: "",
     };
-    for (const s of released) poolUid.set(s.uid, { entry: rec, boss: false });
-    for (const s of bossFill) poolUid.set(s.uid, { entry: rec, boss: true });
-    if (released.length) res.pool.entriesWithRelease++;
-    res.pool.released += released.length;
-    const b = (res.pool.byEntryMin[bucketOf(rec.enterMin)] ??= { released: 0, extracted: 0 });
-    b.released += released.length;
     const live: Live = { rec, user: u, rt, agent, ownUids: new Set((snapshot?.entries ?? []).map((e) => e.uid).filter(Boolean)), brought };
     lives.push(live);
     byRoster.set(rt.rosterIndex, live);
@@ -461,7 +407,7 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
     usedUsers.add(u.id);
     res.entries++;
     if (rec.attempt) res.boss.attempts++;
-    o.log?.(`  [${(m.clock / MIN).toFixed(1)}m] enter ${entryId} ${u.strategy}/${u.kit} humans ${humansAtEntry} targets ${targets} pool +${released.length}${bossFill.length ? ` bag ${bossFill.length}` : ""}`);
+    o.log?.(`  [${(m.clock / MIN).toFixed(1)}m] enter ${entryId} ${u.strategy}/${u.kit} humans ${humansAtEntry} targets ${targets} budget ${m.mint.budget().toFixed(2)}`);
   };
 
   const finalize = (l: Live, rep: PlayerExitReport): void => {
@@ -490,24 +436,27 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
     r.hunt.reached = l.agent.log.boss.reachedAt >= 0;
     r.hunt.killed = rep.stats.bossKills > 0;
     if (r.hunt.reached && o.bossEvent && u.strategy === "boss") res.boss.reached++;
-    r.pool.unplaced = rep.unplaced?.length ?? 0;
-    res.pool.returnedUnplaced += r.pool.unplaced;
+    md.onExit(rep);
+    const finds = new Map((rep.finds ?? []).map((f) => [f.uid, f] as const));
+    for (const f of finds.values()) {
+      if (f.src === "field") r.mint.field++;
+      else if (f.cls === "tradable") r.mint.tradable++;
+      else r.mint.worn++;
+    }
     for (const s of rep.extracted) {
       if (!itemDef(s.def)?.unique) continue;
       fate.set(s.uid, `extracted:${r.entryId}`);
       if (l.ownUids.has(s.uid)) continue;
       const src = l.agent.log.uniqueSource.get(s.uid);
-      const pu = poolUid.get(s.uid);
+      const f = finds.get(s.uid);
       if (uniqueTierScore(s.def, s.rarity) === 2) r.gained.top++;
-      if (pu?.boss || src === "boss_body") r.gained.boss++;
-      else if (pu && src === "npc_body") r.gained.carrier++;
-      else if (pu) r.gained.pool++;
+      if (f?.src === "mint") r.gained.mint++;
+      else if (f?.src === "field") r.gained.field++;
       else if (src === "human_body") r.gained.corpse++;
       else r.gained.other++;
     }
     for (const s of rep.lost) fate.set(s.uid, rep.exit === "mia" ? "mia" : rep.exit === "dead" ? "broken" : rep.exit);
     for (const s of rep.destroyed ?? []) fate.set(s.uid, "destroyed");
-    for (const s of rep.unplaced ?? []) fate.set(s.uid, "returned");
     const npcKills = rep.stats.npcKills ?? 0;
     const guards = rep.stats.guardKills ?? 0;
     const xp = xpForExit({
@@ -531,11 +480,6 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
   while (!m.ended) {
     while (queue.length && queue[0]!.at <= m.clock) admit(queue.shift()!);
     for (const l of lives) if (l.rt.pub.alive) l.agent.update(SERVER_TICK_MS);
-    if (m.clock >= WORLD.MAP_MS - 2 * SERVER_TICK_MS) {
-      res.pool.pendingAtWipe =
-        m.allRuntimes().reduce((n, rt) => n + rt.pendingPool.filter((it) => poolUid.has(it.uid) && !poolUid.get(it.uid)!.boss).length, 0) +
-        m.unplacedPool.filter((u) => poolUid.has(u.it.uid)).length;
-    }
     wall.t += SERVER_TICK_MS;
     m.step(SERVER_TICK_MS);
     for (const ev of m.drainEvents()) {
@@ -565,6 +509,9 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
         if (victim && victim === m.eventBoss()) {
           res.boss.killedAtMin = round2(m.clock / MIN);
           res.boss.killedBy = kl ? "human" : "npc";
+          // Its bag (loot v2): the budget uniques in its body.
+          for (const it of m.containers.corpseOf(victim.rosterIndex)?.items ?? []) if (it.uid && m.mint.info.has(it.uid)) bagUids.add(it.uid);
+          res.boss.bag = bagUids.size;
         }
       } else if (ev.type === "exit") {
         const rt = m.entryById(ev.report.entryId ?? "");
@@ -572,12 +519,11 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
         if (l) finalize(l, ev.report);
       }
     }
-    // Boss HP reset (D14) and the bag being stowed (D19).
+    // Boss HP reset (D14).
     const boss = m.eventBoss();
     if (boss?.pub.alive) {
       if (bossPrevHp >= 0 && bossPrevHp < boss.pub.maxHp && boss.pub.hp >= boss.pub.maxHp) res.boss.resets++;
       bossPrevHp = boss.pub.hp;
-      if (!bossStowSeen && bagFilled && m.pendingBossFill.length === 0) bossStowSeen = res.boss.bagStowed = true;
     }
     if (m.clock % MIN < SERVER_TICK_MS) res.mapAge.push({ min: Math.round(m.clock / MIN), ...mapAgeNow(), humans: m.humansOnMap() });
     // Once a second: respawned squads (D15), new human bodies (their surviving uniques).
@@ -606,26 +552,25 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
   const end = m.report!;
   for (const s of end.leftOnMap) fate.set(s.uid, "left");
   for (const s of end.expired ?? []) fate.set(s.uid, "expired");
-  for (const s of end.expiredToPool ?? []) fate.set(s.uid, "expired_pool");
-  // Pool flow.
+  md.onEnd(end);
+  // The budget account and M / D.
   const kindOf = (f: string) => (f.startsWith("extracted:") ? "extracted" : f);
-  for (const [uid, pu] of poolUid) {
-    const f = kindOf(fate.get(uid) ?? "unknown");
-    if (pu.boss) {
-      res.boss.bagFate[f] = (res.boss.bagFate[f] ?? 0) + 1;
-      continue;
-    }
-    res.pool.fate[f] = (res.pool.fate[f] ?? 0) + 1;
-    if (f === "extracted") res.pool.byEntryMin[bucketOf(pu.entry.enterMin)]!.extracted++;
+  for (const [uid, info] of m.mint.info) {
+    if (info.src !== "mint") continue;
+    const f = kindOf(fate.get(uid) ?? "never_picked");
+    res.mint.fate[f] = (res.mint.fate[f] ?? 0) + 1;
+    if (bagUids.has(uid)) res.boss.bagFate[f] = (res.boss.bagFate[f] ?? 0) + 1;
   }
-  res.pool.placed = res.pool.released - res.pool.returnedUnplaced - res.pool.pendingAtWipe;
+  Object.assign(res.mint, m.mint.summary(), {
+    credits: m.mint.creditedCount(), mRv: md.minted, dRv: md.destroyed, md: md.md(),
+    extracted: { tradable: md.n.tradable, worn: md.n.worn, field: md.n.field }, destroyedRows: md.n.destroyed,
+  });
   // A6 expiry.
   for (const s of end.expired ?? []) {
-    res.expiry.treasury++;
-    if (uniqueTierScore(s.def, s.rarity) === 2) res.expiry.treasuryTop++;
-    res.expiry.treasuryRefCr += Math.round(refValueCr({ def: s.def, rarity: s.rarity, dur: fromRaidDur(s.def, s.dur) }));
+    res.expiry.expired++;
+    if (uniqueTierScore(s.def, s.rarity) === 2) res.expiry.expiredTop++;
+    res.expiry.expiredRv += Math.round(rvValue({ def: s.def, rarity: s.rarity, dur: fromRaidDur(s.def, s.dur) }));
   }
-  res.expiry.toPool = (end.expiredToPool ?? []).length;
   for (const uid of corpseUids) {
     const f = fate.get(uid) ?? "unknown";
     const k = f.startsWith("extracted:") ? "looted" : f;
@@ -637,7 +582,7 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
   // WORLD v6 map events (world-events.ts): what the drops, hot zones and late refills added to this cycle.
   const we = m.worldEvents;
   console.log(
-    `[world] seed ${o.seed} events: drops ${we.drops.map((d) => `${d.plan.n}@${Math.round(d.plan.landAt / 60_000)}m ${d.zone?.name ?? "-"}${d.target ? ` searched ${d.target.searchedBy.size} pool ${d.poolItems}` : ""}`).join(", ") || "-"} · ` +
+    `[world] seed ${o.seed} events: drops ${we.drops.map((d) => `${d.plan.n}@${Math.round(d.plan.landAt / 60_000)}m ${d.zone?.name ?? "-"}${d.target ? ` searched ${d.target.searchedBy.size} uniques ${d.target.initial.filter((it) => it.uid).length}` : ""}`).join(", ") || "-"} · ` +
       `hot ${we.hots.map((h) => `${h.plan.n}@${Math.round(h.plan.startAt / 60_000)}m ${h.zone?.name ?? "-"} refilled ${h.refilled.length}`).join(", ") || "-"} · ` +
       `late refills ${we.rolled.lateRefills} (junk ${we.rolled.lateJunkCr} CR) · ` +
       `rolled junk ${we.rolled.junkCr} CR in ${we.rolled.items} stacks (budget left ${we.budget.left})`,
@@ -674,10 +619,11 @@ export interface WorldSummary {
   byStrategy: Record<string, { n: number; junk: Stat; crTotal: Stat; consFound: Stat; consUsed: Stat; consFoundMinusUsed: Stat; containers: Stat; xp: Stat; extractRate: number }>;
   taggers: { n: number; tagCr: Stat; tags: Stat; crTotal: Stat };
   freeLate: { n: number; tagCr: Stat };
-  pool: { released: number; placed: number; returned: number; pendingAtWipe: number; fate: Record<string, number>; captureOfReleased: number; captureOfPlaced: number; byEntryMin: Record<string, { released: number; extracted: number; rate: number }> };
-  boss: { events: number; killed: number; attempts: number; reached: number; perAttempt: number; perEvent: number; resets: number; bagFilled: number; bagFate: Record<string, number> };
+  /** Loot v2: budget account over the cycles and the regulator's M / D (RV cents). */
+  mint: { budget: number; spent: number; minted: number; legendary: number; overflow: number; credits: number; mRv: number; dRv: number; md: number | null; extracted: { tradable: number; worn: number; field: number }; fate: Record<string, number> };
+  boss: { events: number; killed: number; attempts: number; reached: number; perAttempt: number; perEvent: number; resets: number; bag: number; bagFate: Record<string, number> };
   respawn: { squads: number; npcs: number; killedByHumans: number; consumablesCr: number };
-  expiry: { treasury: number; treasuryTop: number; treasuryRefCr: number; toPool: number; perCycle: number };
+  expiry: { expired: number; expiredTop: number; expiredRv: number; perCycle: number };
   corpseUniques: Record<string, number>;
   mia: number;
   worldFull: number;
@@ -722,22 +668,25 @@ export function summarizeWorld(results: readonly WorldShardResult[], entries: re
   }
   const tg = entries.filter((e) => e.role === "tagger");
   const freeLate = entries.filter((e) => e.kit === "free" && e.enterMin >= 25);
-  const poolFate: Record<string, number> = {};
-  const poolBy: Record<string, { released: number; extracted: number; rate: number }> = {};
-  let released = 0, placed = 0, returned = 0, pending = 0;
+  const mint: WorldSummary["mint"] = {
+    budget: 0, spent: 0, minted: 0, legendary: 0, overflow: 0, credits: 0, mRv: 0, dRv: 0, md: null,
+    extracted: { tradable: 0, worn: 0, field: 0 }, fate: {},
+  };
   for (const r of results) {
-    add(poolFate, r.pool.fate);
-    released += r.pool.released;
-    placed += r.pool.placed;
-    returned += r.pool.returnedUnplaced;
-    pending += r.pool.pendingAtWipe;
-    for (const [b, v] of Object.entries(r.pool.byEntryMin)) {
-      const o = (poolBy[b] ??= { released: 0, extracted: 0, rate: 0 });
-      o.released += v.released;
-      o.extracted += v.extracted;
-    }
+    mint.budget = round2(mint.budget + r.mint.budget);
+    mint.spent += r.mint.spent;
+    mint.minted += r.mint.minted;
+    mint.legendary += r.mint.legendary;
+    mint.overflow += r.mint.overflow ? 1 : 0;
+    mint.credits += r.mint.credits;
+    mint.mRv += r.mint.mRv;
+    mint.dRv += r.mint.dRv;
+    mint.extracted.tradable += r.mint.extracted.tradable;
+    mint.extracted.worn += r.mint.extracted.worn;
+    mint.extracted.field += r.mint.extracted.field;
+    add(mint.fate, r.mint.fate);
   }
-  for (const o of Object.values(poolBy)) o.rate = round2(o.released ? o.extracted / o.released : 0);
+  mint.md = mint.dRv > 0 ? Math.round((mint.mRv / mint.dRv) * 1000) / 1000 : null;
   const events = results.filter((r) => r.bossEvent);
   const attempts = events.reduce((n, r) => n + r.boss.attempts, 0);
   const killedByHuman = events.filter((r) => r.boss.killedBy === "human").length;
@@ -750,22 +699,17 @@ export function summarizeWorld(results: readonly WorldShardResult[], entries: re
     byStrategy,
     taggers: { n: tg.length, tagCr: stat(tg.map((e) => e.tagCr)), tags: stat(tg.map((e) => e.tags)), crTotal: stat(tg.map((e) => e.crTotal)) },
     freeLate: { n: freeLate.length, tagCr: stat(freeLate.map((e) => e.tagCr)) },
-    pool: {
-      released, placed, returned, pendingAtWipe: pending, fate: poolFate,
-      captureOfReleased: round2(released ? (poolFate["extracted"] ?? 0) / released : 0),
-      captureOfPlaced: round2(placed ? (poolFate["extracted"] ?? 0) / placed : 0),
-      byEntryMin: poolBy,
-    },
+    mint,
     boss: {
       events: events.length, killed: killedByHuman, attempts, reached: events.reduce((n, r) => n + r.boss.reached, 0),
       perAttempt: round2(attempts ? bossKillsByAttempt / attempts : 0), perEvent: round2(events.length ? killedByHuman / events.length : 0),
-      resets: events.reduce((n, r) => n + r.boss.resets, 0), bagFilled: events.reduce((n, r) => n + r.boss.bagFilled, 0),
+      resets: events.reduce((n, r) => n + r.boss.resets, 0), bag: events.reduce((n, r) => n + r.boss.bag, 0),
       bagFate: events.reduce((a, r) => add(a, r.boss.bagFate), {} as Record<string, number>),
     },
     respawn: results.reduce((a, r) => ({ squads: a.squads + r.respawn.squads, npcs: a.npcs + r.respawn.npcs, killedByHumans: a.killedByHumans + r.respawn.killedByHumans, consumablesCr: a.consumablesCr + r.respawn.consumablesCr }), { squads: 0, npcs: 0, killedByHumans: 0, consumablesCr: 0 }),
     expiry: {
-      ...results.reduce((a, r) => ({ treasury: a.treasury + r.expiry.treasury, treasuryTop: a.treasuryTop + r.expiry.treasuryTop, treasuryRefCr: a.treasuryRefCr + r.expiry.treasuryRefCr, toPool: a.toPool + r.expiry.toPool }), { treasury: 0, treasuryTop: 0, treasuryRefCr: 0, toPool: 0 }),
-      perCycle: round2(results.reduce((n, r) => n + r.expiry.treasury, 0) / Math.max(1, results.length)),
+      ...results.reduce((a, r) => ({ expired: a.expired + r.expiry.expired, expiredTop: a.expiredTop + r.expiry.expiredTop, expiredRv: a.expiredRv + r.expiry.expiredRv }), { expired: 0, expiredTop: 0, expiredRv: 0 }),
+      perCycle: round2(results.reduce((n, r) => n + r.expiry.expired, 0) / Math.max(1, results.length)),
     },
     corpseUniques: results.reduce((a, r) => add(a, r.corpseUniques), {} as Record<string, number>),
     mia: round2(entries.filter((e) => e.exit === "mia").length / Math.max(1, entries.length)),
@@ -777,7 +721,7 @@ export function summarizeWorld(results: readonly WorldShardResult[], entries: re
 
 export function worldMarkdown(s: WorldSummary, results: readonly WorldShardResult[], note: string): string {
   const L: string[] = [`# World harness — ${s.cycles} shard-cycles, ${s.entries} entries`, "", note, ""];
-  L.push("## Late-joiner curve (background + probes)", "", "| entry min | entries | junk CR paid (mean / median) | CR total (mean) | XP (mean) | extracted | humans at entry | pool targets |", "|---|---:|---|---:|---:|---:|---:|---:|");
+  L.push("## Late-joiner curve (background + probes)", "", "| entry min | entries | junk CR paid (mean / median) | CR total (mean) | XP (mean) | extracted | humans at entry | mint targets |", "|---|---:|---|---:|---:|---:|---:|---:|");
   for (const [b, v] of Object.entries(s.byMinute)) {
     L.push(`| ${b}–${Number(b) + 5} | ${v.n} | ${v.junk.mean} / ${v.junk.median} | ${v.crTotal.mean} | ${v.xp.mean} | ${Math.round(v.extractRate * 100)}% | ${v.humansAtEntry} | ${v.targets} |`);
   }
@@ -790,23 +734,23 @@ export function worldMarkdown(s: WorldSummary, results: readonly WorldShardResul
     "",
     `**Tag tour (free-kit late taggers):** ${s.taggers.n} entries, tag CR median ${s.taggers.tagCr.median} (mean ${s.taggers.tagCr.mean}, p90 ${s.taggers.tagCr.p90}), tags median ${s.taggers.tags.median}; every free-kit entry after minute 25: ${s.freeLate.n}, tag CR median ${s.freeLate.tagCr.median}.`,
     "",
-    `**Pool:** released ${s.pool.released}, placed ${s.pool.placed}, returned unplaced ${s.pool.returned}, waiting at the wipe ${s.pool.pendingAtWipe}; fates ${JSON.stringify(s.pool.fate)}; captured ${Math.round(s.pool.captureOfReleased * 100)}% of released, ${Math.round(s.pool.captureOfPlaced * 100)}% of placed; by entry minute ${JSON.stringify(s.pool.byEntryMin)}.`,
+    `**Loot v2 budget:** B ${s.mint.budget} slots over ${s.mint.credits} credited arrivals, spent ${s.mint.spent}, minted ${s.mint.minted} (legendary ${s.mint.legendary}, rooms at the hard cap ${s.mint.overflow}); fates ${JSON.stringify(s.mint.fate)}; extracted tradable ${s.mint.extracted.tradable} / worn ${s.mint.extracted.worn}, field finds ${s.mint.extracted.field}. **M/D ${s.mint.md ?? "n/a"}** (M ${s.mint.mRv} ¢, D ${s.mint.dRv} ¢; target REGULATOR.TARGET 0.8–0.95).`,
     "",
-    `**Boss events:** ${s.boss.events}, killed by humans ${s.boss.killed} (${Math.round(s.boss.perEvent * 100)}% per event); attempts ${s.boss.attempts}, reached ${s.boss.reached}, per-attempt kill ${Math.round(s.boss.perAttempt * 100)}%; HP resets ${s.boss.resets}; bag items ${s.boss.bagFilled} → ${JSON.stringify(s.boss.bagFate)}.`,
+    `**Boss events:** ${s.boss.events}, killed by humans ${s.boss.killed} (${Math.round(s.boss.perEvent * 100)}% per event); attempts ${s.boss.attempts}, reached ${s.boss.reached}, per-attempt kill ${Math.round(s.boss.perAttempt * 100)}%; HP resets ${s.boss.resets}; bag uniques ${s.boss.bag} → ${JSON.stringify(s.boss.bagFate)}.`,
     "",
     `**Respawns:** squads ${s.respawn.squads}, NPCs ${s.respawn.npcs}, killed by humans ${s.respawn.killedByHumans}, consumables in their bags ${s.respawn.consumablesCr} CR-eq.`,
     "",
-    `**A6 expiry:** to the treasury ${s.expiry.treasury} uniques (${s.expiry.perCycle} per cycle, top ${s.expiry.treasuryTop}, scrap ${s.expiry.treasuryRefCr} CR), NPC-corpse pool items to the pool ${s.expiry.toPool}. Surviving uniques on dead humans: ${JSON.stringify(s.corpseUniques)}.`,
+    `**A6 expiry (destroyed):** ${s.expiry.expired} uniques (${s.expiry.perCycle} per cycle, top ${s.expiry.expiredTop}, RV ${s.expiry.expiredRv} ¢). Surviving uniques on dead humans: ${JSON.stringify(s.corpseUniques)}.`,
     "",
     `**Entries:** MIA ${Math.round(s.mia * 100)}%, map full ${s.worldFull} arrivals, median humans at entry ${s.medianHumansAtEntry}, XP per entry mean ${s.xpPerEntry.mean} / median ${s.xpPerEntry.median}.`,
     "",
     "## Shards",
     "",
-    "| seed | boss | entries | users | full | max humans | exits | pool rel → fates | boss killed (min) / resets / bag | respawn sq / killed | expired → treasury / pool | wall s |",
-    "|---:|---|---:|---:|---:|---:|---|---|---|---|---|---:|",
+    "| seed | boss | entries | users | full | max humans | exits | B / minted → fates | M/D | boss killed (min) / resets / bag | respawn sq / killed | expired | wall s |",
+    "|---:|---|---:|---:|---:|---:|---|---|---:|---|---|---:|---:|",
   );
   for (const r of results) {
-    L.push(`| ${r.seed} | ${r.bossEvent ?? "-"} | ${r.entries} | ${r.users} | ${r.worldFull} | ${r.maxHumans} | ${JSON.stringify(r.exits)} | ${r.pool.released} → ${JSON.stringify(r.pool.fate)} | ${r.boss.killedBy || "alive"} (${r.boss.killedAtMin}) / ${r.boss.resets} / ${r.boss.bagFilled} | ${r.respawn.squads} / ${r.respawn.killedByHumans} | ${r.expiry.treasury} / ${r.expiry.toPool} | ${round2(r.wallMs / 1000)} |`);
+    L.push(`| ${r.seed} | ${r.bossEvent ?? "-"} | ${r.entries} | ${r.users} | ${r.worldFull} | ${r.maxHumans} | ${JSON.stringify(r.exits)} | ${r.mint.budget} / ${r.mint.minted} → ${JSON.stringify(r.mint.fate)} | ${r.mint.md ?? "-"} | ${r.boss.killedBy || "alive"} (${r.boss.killedAtMin}) / ${r.boss.resets} / ${r.boss.bag} | ${r.respawn.squads} / ${r.respawn.killedByHumans} | ${r.expiry.expired} | ${round2(r.wallMs / 1000)} |`);
   }
   return L.join("\n") + "\n";
 }
@@ -823,7 +767,7 @@ export function worldCli(arg: (name: string) => string | undefined, out: string,
   const probeStrats = (arg("probe-strats") ?? "full,poi").split(",").filter(Boolean) as Strategy[];
   const taggers = num("taggers") ?? 3;
   const users = num("users") ?? 36;
-  const poolSize = num("pool");
+  const mintMult = num("mint-mult");
   // --kit-mix pistol:3,free:2,starter:1,hunter:1 (background users) and --probe-kit (default starter).
   const kitMix = arg("kit-mix")
     ?.split(",")
@@ -843,21 +787,21 @@ export function worldCli(arg: (name: string) => string | undefined, out: string,
     const b = bossList[i % bossList.length]!;
     const bossEvent = b === "none" || b === "" ? null : (b as BossKind);
     const probes = enterAt.flatMap((atMin) => probeStrats.map((strategy) => ({ atMin, strategy, kit: probeKit })));
-    const r = runWorldShard({ seed, bossEvent, users, probes, kitMix, taggers: { n: taggers, fromMin: 25, toMin: 33 }, poolSize, objectives });
+    const r = runWorldShard({ seed, bossEvent, users, probes, kitMix, taggers: { n: taggers, fromMin: 25, toMin: 33 }, mintMult, objectives });
     results.push(r.result);
     entries.push(...r.entries);
     const x = r.result;
     console.log(
       `[world] seed ${seed} boss ${bossEvent ?? "-"}: ${x.entries} entries (${x.users} users, map full ${x.worldFull}, max ${x.maxHumans} on map), exits ${JSON.stringify(x.exits)}, ` +
-        `pool ${x.pool.released} → ${JSON.stringify(x.pool.fate)}, boss ${x.boss.killedBy || "alive"} @${x.boss.killedAtMin}m resets ${x.boss.resets} bag ${x.boss.bagFilled}, ` +
-        `respawn ${x.respawn.squads}/${x.respawn.killedByHumans}, expired ${x.expiry.treasury}/${x.expiry.toPool} — ${round2(x.wallMs / 1000)} s`,
+        `budget ${x.mint.budget} minted ${x.mint.minted} → ${JSON.stringify(x.mint.fate)}, M/D ${x.mint.md ?? "-"}, boss ${x.boss.killedBy || "alive"} @${x.boss.killedAtMin}m resets ${x.boss.resets} bag ${x.boss.bag}, ` +
+        `respawn ${x.respawn.squads}/${x.respawn.killedByHumans}, expired ${x.expiry.expired} — ${round2(x.wallMs / 1000)} s`,
     );
   }
   const s = summarizeWorld(results, entries);
   const note =
     `WORLD v6 harness (spec §8.4): ${cycles} shard-cycles on the real sim (Match world mode, 45 min, wipe), ${users} users per cycle ` +
     `(35 % arriving in minutes 0–5, re-entry 40 % after death / 20 % after extract), probes ${probeStrats.join("+")} ${probeKit} at ${enterAt.join("/")} min, kits ${kitMix ? kitMix.map((k) => `${k.key}:${k.w}`).join(",") : "starter:3,free:1,hunter:1"}, ` +
-    `${taggers} free-kit taggers in minutes 25–33, boss events ${bossList.slice(0, cycles).join(", ")} (forced: one per cycle), pool ${poolSize ?? 700}. ` +
+    `${taggers} free-kit taggers in minutes 25–33, boss events ${bossList.slice(0, cycles).join(", ")} (forced: one per cycle), loot v2 budget (Steppe room, mint_mult ${mintMult ?? 1}). ` +
     `CR at autosell 1; free-kit junk × 0.5; tags under D22. XP per entry without daily state (no cap, no first-extract bonus).` +
     (objectives ? "" : " In-raid objectives OFF (--no-objectives).") +
     (stale.length ? ` WARNING: shared sources newer than the dist: ${stale.slice(0, 3).join(", ")}.` : "");

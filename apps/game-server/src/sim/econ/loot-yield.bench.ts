@@ -3,10 +3,9 @@
  * Steppe raid, by play style, with the real sim core. There are no player-bots: a raid holds only
  * the scripted humans (human.ts; 1 by default = a PvE measurement, 2–24 = a multi-human lobby with
  * PvP) and the NPCs the match spawns itself (boss groups from rollBossSpawns, marauder squads from
- * rollNpcSpawns over map.npcPosts — the server NPC system). Per raid: a fresh lost pool sampled
- * like the seeded DB pool (pool-mirror.ts seedPool) and the legacy per-match release rule mirrored
- * in-process (poolReleasePlanV4 + boss slots + T3/T4 containers + v5 marauder carriers → containerLoot;
- * the pre-v6 raids/start wiring — WORLD v6 releases per entry, see world-harness.ts).
+ * rollNpcSpawns over map.npcPosts — the server NPC system). Loot v2 (WP-3): the lost pool and its
+ * per-match release are gone; a roster raid runs with Match.mint, so its containers give fungibles and
+ * Worn field finds (the room's budget credits and places on the world tick: world-harness.ts runs it).
  *
  *   T=apps/game-server/node_modules/.bin/tsx; B=apps/game-server/src/sim/econ/loot-yield.bench.ts
  *   $T $B --strategy rat|poi|full|boss|fighter|npcfarm [--seeds 40] [--seed0 1] [--kit starter|free|hunter]
@@ -70,11 +69,8 @@ import {
   ammoDefOf,
   storageKeys,
   type BossKind,
-  containerGuarded,
   itemDef,
   npcPostsOf,
-  raidBossSlots,
-  raidNpcCarriers,
   rollBossSpawns,
   rollNpcSpawns,
   bossGroupNpcCount,
@@ -104,16 +100,7 @@ import {
   type Strategy,
 } from "./human.js";
 import { worldCli } from "./world-harness.js";
-import {
-  fromRaidDur,
-  mirrorAllocatePool,
-  npcPriceMinor,
-  refValueCr,
-  seedPool,
-  toRaidDur,
-  topTierCount,
-  type UniqueOrigin,
-} from "./pool-mirror.js";
+import { fromRaidDur, npcPriceMinor, rvValue, toRaidDur, type UniqueOrigin } from "./mint-mirror.js";
 
 export type Kit = "starter" | "free" | "hunter" | "pistol";
 export const KITS: readonly Kit[] = ["starter", "free", "hunter", "pistol"];
@@ -183,7 +170,7 @@ export interface UniqueOut {
   rarity: number;
   durPct: number;
   origin: UniqueOrigin;
-  /** value.ts itemRefValueCr (scrap CR × dur). */
+  /** RV cents × dur (mint-mirror.ts rvValue; HW §10.2). */
   refCr: number;
   /** Market reference (NPC price, minor units = SOL cents placeholder). */
   minor: number;
@@ -354,7 +341,7 @@ export function uniqueOut(s: SettledItem, origin: UniqueOrigin): UniqueOut {
   const v = { def: s.def, rarity: s.rarity, dur: durPct };
   return {
     uid: s.uid, def: s.def, rarity: s.rarity, durPct: Math.round(durPct), origin,
-    refCr: Math.round(refValueCr(v)), minor: npcPriceMinor(v), tier: uniqueTierScore(s.def, s.rarity),
+    refCr: Math.round(rvValue(v)), minor: npcPriceMinor(v), tier: uniqueTierScore(s.def, s.rarity),
   };
 }
 
@@ -386,8 +373,9 @@ export function applySharedOverrides(set: Record<string, unknown>): void {
 
 /** A giveaway kit like the owner's test account (3 risk units), or the hunter kit. */
 export function starterLoadout(userId: string, kit: Kit = "starter"): LoadoutSnapshot {
+  // Loot v2: a bound bench item (isBoundUid) is marked so the server never counts it toward the stake.
   const e = (key: SlotKey, def: string, qty: number, uid = "", rarity = 0, durPct = 100) =>
-    ({ key, uid, def, qty, rarity, dur: toRaidDur(def, durPct) });
+    ({ key, uid, def, qty, rarity, dur: toRaidDur(def, durPct), ...(isBoundUid(uid) ? { bound: true } : {}) });
   if (kit === "pistol") {
     return {
       loadoutId: "bench-loadout",
@@ -482,10 +470,9 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   const riskOf = ownUids.map((s) => [...s].filter((u) => !isBoundUid(u)).length);
   const lobbyR = o.lobbyR ?? riskOf.reduce((a, b) => a + b, 0);
 
-  // Legacy raids/start (pre-v6): a fresh seeded-like pool, the per-match release rule mirrored in-process.
-  const pool = seedPool(o.poolSize ?? 700, mulberry32((o.seed ^ 0x5eed9001) >>> 0));
-  const sizeBefore = pool.length;
-  const topBefore = topTierCount(pool);
+  // Loot v2: no lost pool and no per-match release (the pool fields of the record stay 0).
+  const sizeBefore = 0;
+  const topBefore = 0;
   let uidSeq = 0;
   const newUid = () => `u${o.seed}-${uidSeq++}`;
   if (o.bossAi) Object.assign(BOSS_AI as unknown as Record<string, unknown>, o.bossAi);
@@ -494,21 +481,9 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   // The match rolls its NPCs from the match seed alone; the legacy room made the same rolls for raids/start.
   const spawned = rollBossSpawns(matchSeed, map.bosses);
   const posts = npcPostsOf(map);
-  const squads = rollNpcSpawns(matchSeed, posts, bossGroupNpcCount(spawned));
-  const containers = map.containers.map((c, idx) => ({
-    idx, kind: c.kind, tier: c.tier, guarded: wiring !== "prod" && containerGuarded(c, map.bosses),
-  }));
-  const alloc = mirrorAllocatePool(
-    pool,
-    {
-      matchSeed,
-      containers,
-      bosses: wiring !== "prod" ? raidBossSlots(spawned) : [],
-      riskUnits: lobbyR,
-      carriers: wiring === "v5" ? raidNpcCarriers(squads, posts) : [],
-    },
-    mulberry32((o.seed ^ 0xa110c) >>> 0),
-  );
+  rollNpcSpawns(matchSeed, posts, bossGroupNpcCount(spawned));
+  void wiring;
+  const alloc = { released: 0, risk: 0, boss: 0, container: 0, guarded: 0, carrier: 0, carriersOffered: 0, origin: new Map<string, UniqueOrigin>() };
 
   const roster: RosterEntry[] = specs.map((_, i) => ({
     userId: `bench-human-${i}`, nickname: `Bench${i}`, loadoutId: loadouts[i]?.loadoutId,
@@ -520,7 +495,7 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
     mapId: "steppe",
     mode: "live",
     loadouts: loadouts.filter((l): l is LoadoutSnapshot => l !== null),
-    containerLoot: alloc.containerLoot,
+    mint: true,
     newUid,
     now: () => 1_700_000_000_000,
   });
@@ -556,10 +531,7 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   const byId = new Map(m.allRuntimes().map((r) => [r.id, r]));
   const find = (id: string) => (id ? (byId.get(id) ?? m.allRuntimes().find((r) => r.id === id)) : undefined);
   const bossFate = new Map<PlayerRuntime, BossFate>();
-  for (const g of m.npcs.groups) {
-    const n = alloc.containerLoot[`boss:${g.kind}`]?.length ?? 0;
-    bossFate.set(g.boss, { kind: g.kind, fate: "alive", atMin: -1, poolItems: n });
-  }
+  for (const g of m.npcs.groups) bossFate.set(g.boss, { kind: g.kind, fate: "alive", atMin: -1, poolItems: 0 });
   const killedBy = specs.map(() => "");
   const killsBy = specs.map(() => ({ human: 0, boss: 0, guard: 0, marauder: 0 }));
   const npcKilled = ZERO_NPC();
@@ -595,7 +567,8 @@ export function runLobbyRaid(o: LobbyOptions): { records: RaidRecord[]; lobby: L
   const originFor = (i: number) => (uid: string): UniqueOrigin => {
     const owner = ownerOf.get(uid);
     if (owner !== undefined) return owner === i ? "own" : "looted";
-    return alloc.origin.get(uid) ?? "other";
+    const f = reps[i]?.finds?.find((x) => x.uid === uid);
+    return f ? f.src : (alloc.origin.get(uid) ?? "other");
   };
   const hauls = reps.map((rep, i) => haulOf(rep.extracted, originFor(i)));
   const pooled = (u: UniqueOut) => u.origin === "pool" || u.origin === "boss" || u.origin === "carrier" || u.origin === "floor";

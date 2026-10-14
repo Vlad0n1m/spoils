@@ -1,15 +1,16 @@
 /**
  * WORLD v6 sim (spec §3.4 / §3.5, tests T6–T12) and addendum A6 (ground / corpse expiry): the
  * world-mode Match driven by an injected wall clock, entries, the personal extract arm, ledger
- * lives, the wipe, server-side pool placement, the late-join spawn and expiry to the treasury.
+ * lives, the wipe, the late-join spawn and expiry (loot v2: the budget's placement is mint.test.ts).
  */
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NPC_ROLE, POOL, SERVER_TICK_MS, WORLD, type ContainerSpot, type MapData, type MapSide, type SlotKey } from "@extract/shared";
+import { NPC_ROLE, SERVER_TICK_MS, WORLD, type MapData, type MapSide, type SlotKey } from "@extract/shared";
 import { killPlayer } from "./death.js";
 import { extractPlayer } from "./extraction.js";
 import { spawnGroundItem } from "./inventory.js";
+import { stow } from "./boss.js";
 import { makeItem } from "./items.js";
 import type { Match } from "./match.js";
 import { chooseSpawn } from "./spawn.js";
@@ -21,7 +22,6 @@ import {
   giveStack,
   jump,
   npcOpts,
-  poolItem,
   snapshotOf,
   testMap,
   testMatch,
@@ -46,9 +46,6 @@ function arenaMap(o: TestMapOpts & Partial<Pick<MapData, "extracts" | "bosses">>
   return map;
 }
 
-/** A T3 crate (pool-eligible) in the north-east. */
-const C0: ContainerSpot = { x: 4000, y: 1000, kind: "crate", tier: 3, zone: null };
-
 function put(rt: PlayerRuntime, x: number, y: number): void {
   rt.pub.x = rt.prevX = x;
   rt.pub.y = rt.prevY = y;
@@ -61,8 +58,8 @@ function kill(m: Match, rt: PlayerRuntime, by: PlayerRuntime | null = null): voi
 
 /**
  * Conservation over lives (spec §3.4): every life of every uid appears in exactly one report entry
- * (an exit report's extracted / lost / destroyed / unplaced, or the end report's leftOnMap /
- * expired / expiredToPool), and nothing is unresolved after the wipe.
+ * (an exit report's extracted / lost / destroyed, or the end report's leftOnMap / expired), and
+ * nothing is unresolved after the wipe.
  */
 function assertLives(m: Match): void {
   assert.ok(m.ended, "the map was wiped");
@@ -70,8 +67,8 @@ function assertLives(m: Match): void {
   const r = m.report!;
   const seen = new Map<string, number>();
   const add = (uid: string) => uid && seen.set(uid, (seen.get(uid) ?? 0) + 1);
-  for (const x of m.exitReports) for (const it of [...x.extracted, ...x.lost, ...x.destroyed, ...(x.unplaced ?? [])]) add(it.uid);
-  for (const it of [...r.leftOnMap, ...(r.expired ?? []), ...(r.expiredToPool ?? [])]) add(it.uid);
+  for (const x of m.exitReports) for (const it of [...x.extracted, ...x.lost, ...x.destroyed]) add(it.uid);
+  for (const it of [...r.leftOnMap, ...(r.expired ?? [])]) add(it.uid);
   for (const uid of m.ledger.known.keys()) {
     assert.equal(seen.get(uid) ?? 0, m.ledger.livesOf(uid), `uid ${uid}: reported ${seen.get(uid) ?? 0}× for ${m.ledger.livesOf(uid)} lives`);
   }
@@ -217,8 +214,8 @@ test("T8 extract arm: a fresh entrant cannot extract before enteredAt + 3 min wh
 
 // ---------------------------------------------------------------- T9 ledger lives
 
-test("T9 ledger lives: extract X and re-enter with it, die → two lives; a lost pool item released again is a new life; conservation after the wipe", () => {
-  const { m, wall } = worldMatch({ map: arenaMap({ containers: [C0] }) });
+test("T9 ledger lives: extract X and re-enter with it, die → two lives; conservation after the wipe", () => {
+  const { m, wall } = worldMatch({ map: arenaMap() });
   jump(m, wall, 1000);
   const X = "uid-life-x";
   const Y = "uid-life-y";
@@ -240,21 +237,16 @@ test("T9 ledger lives: extract X and re-enter with it, die → two lives; a lost
   kill(m, b);
   m.rng = rng;
   assert.equal(m.ledger.resolved.get(Y), "lost");
-  // The web put Y into the pool and releases it to the next entrant: a new life, placed after their death.
-  const c = enter(m, "uc", { pool: [poolItem(Y, "shotgun", 1)] });
-  assert.equal(m.ledger.livesOf(Y), 2);
-  kill(m, c);
-  jump(m, wall, 1000);
-  assert.ok(m.containers.poolPlaced.has(0), "placed at once after the death");
+  // Loot v2: a lost item is destroyed on the web; it never comes back to the map.
   m.wipe();
   assertLives(m);
-  assert.ok(m.report!.leftOnMap.some((i) => i.uid === Y), "the placed life is left on the map");
-  assert.deepEqual(m.ledger.pastLives.map((l) => [l.uid, l.how]), [[X, "extract"], [Y, "lost"]]);
+  assert.equal(m.ledger.livesOf(Y), 1);
+  assert.deepEqual(m.ledger.pastLives.map((l) => [l.uid, l.how]), [[X, "extract"]]);
 });
 
 // ---------------------------------------------------------------- T10 wipe
 
-test("T10 wipe: alive humans (connected or not) leave MIA with everything in lost; pending pool and boss fill are leftOnMap; the end report lists every entry", () => {
+test("T10 wipe: alive humans (connected or not) leave MIA with everything in lost; the end report lists every entry", () => {
   const { m, wall } = worldMatch({ map: arenaMap() });
   jump(m, wall, 1000);
   const d = enter(m, "ud");
@@ -264,8 +256,6 @@ test("T10 wipe: alive humans (connected or not) leave MIA with everything in los
   m.attachHuman("ua", "sess-a");
   const b = enter(m, "ub", {
     snapshot: snapshotOf("ub", [{ def: "armor_2", key: "armor", uid: "uid-wipe-b", dur: 60 }]),
-    pool: [poolItem("uid-pool-p1")],
-    bossFill: [poolItem("uid-boss-f1", "shotgun", 1)],
   });
   m.drainEvents();
   wall.t = WORLD_T0 + WORLD.MAP_MS;
@@ -279,15 +269,14 @@ test("T10 wipe: alive humans (connected or not) leave MIA with everything in los
   assert.ok(a.exitReport!.lost.some((i) => i.uid === "uid-wipe-a"));
   assert.ok(a.exitReport!.lost.some((i) => i.def === "junk_gpu"), "everything carried, fungibles too");
   assert.ok(b.exitReport!.lost.some((i) => i.uid === "uid-wipe-b" && i.dur === 60), "no wear");
-  assert.deepEqual(b.exitReport!.unplaced, [], "MIA: nothing handed back, the pool items stay on the map");
+  assert.equal(b.exitReport!.unplaced, undefined, "loot v2: no pool hand-back");
   const r = m.report!;
-  assert.ok(r.leftOnMap.some((i) => i.uid === "uid-pool-p1"), "pending pool → leftOnMap");
-  assert.ok(r.leftOnMap.some((i) => i.uid === "uid-boss-f1"), "boss fill without a boss → leftOnMap");
   assert.deepEqual(r.entries, [d.entryId, a.entryId, b.entryId]);
   assert.equal(r.cycleId, 1000);
   assert.equal(r.shard, 0);
   assert.deepEqual(r.expired, []);
-  assert.deepEqual(r.expiredToPool, []);
+  assert.equal(r.expiredToPool, undefined, "loot v2: every expired unique is in expired");
+  assert.equal(r.mint, undefined, "no budget account without Match.mint");
   assert.equal(r.participants.length, 3, "one row per entry");
   assert.equal(ev.filter((e) => e.type === "exit").length, 2);
   assertLives(m);
@@ -295,66 +284,9 @@ test("T10 wipe: alive humans (connected or not) leave MIA with everything in los
   assert.equal(m.report, r);
 });
 
-// ---------------------------------------------------------------- T11 pool placement
+// ---------------------------------------------------------------- T11 the event boss (loot v2: its bag is mint.test.ts)
 
-test("T11 pool placement: items wait 8 min; extract before → unplaced; death before → placed at once", () => {
-  const { m, wall } = worldMatch({ map: arenaMap({ containers: [C0] }) });
-  jump(m, wall, 1000);
-  assert.equal(m.poolTargetCount(), 1);
-  const a = enter(m, "ua", { pool: [poolItem("uid-p-wait")] });
-  put(a, 500, 4300);
-  jump(m, wall, POOL.APPLY_AFTER_MS - 2000);
-  assert.equal(a.pendingPool.length, 1, "still waiting");
-  assert.equal(m.containers.poolPlaced.size, 0);
-  jump(m, wall, 3000);
-  assert.equal(a.pendingPool.length, 0);
-  assert.ok(m.containers.poolPlaced.has(0), "placed into the T3 crate");
-  assert.equal(m.poolTargetCount(), 0, "one pool item per container per cycle");
-  assert.ok(m.containers.leftInside().some((i) => i.uid === "uid-p-wait"));
-
-  // Extract before APPLY_AFTER_MS: back in the exit report (→ pool untaxed), ledger "returned".
-  const b = enter(m, "ub", { pool: [poolItem("uid-p-back")] });
-  jump(m, wall, WORLD.EXTRACT_ARM_MS);
-  extractPlayer(m, b);
-  assert.deepEqual(b.exitReport!.unplaced, [poolItem("uid-p-back")]);
-  assert.equal(m.ledger.resolved.get("uid-p-back"), "returned");
-  assert.equal(b.exitReport!.entryId, b.entryId);
-  assert.equal(b.exitReport!.enteredAtMs, b.enteredAtMs);
-});
-
-test("T11 pool placement: never within 1500 px of a human (retry every 10 s); one per container; carriers get one", () => {
-  const post = testPost(0, 1500, 4000, { tier: 3, kind: "poi" });
-  const { m, wall } = worldMatch({ map: arenaMap({ containers: [C0] }), ...npcOpts([post]), npcBrains: false });
-  const npc = m.npcs.runtimes()[0]!;
-  jump(m, wall, 1000);
-  assert.equal(m.poolTargetCount(), 2, "the crate and the T3 marauder");
-  const guard = enter(m, "uguard");
-  put(guard, C0.x, C0.y + 200);
-  const watcher = enter(m, "uwatch");
-  put(watcher, npc.pub.x + 300, npc.pub.y);
-  const a = enter(m, "ua", { pool: [poolItem("uid-p-1"), poolItem("uid-p-2"), poolItem("uid-p-3")] });
-  put(a, 500, 500);
-  kill(m, a);
-  jump(m, wall, 1000);
-  assert.equal(m.unplacedPool.length, 3, "every target is within 1500 px of a human");
-  put(guard, 500, 2400);
-  put(watcher, 2400, 500);
-  jump(m, wall, 5000);
-  assert.equal(m.unplacedPool.length, 3, "retry waits PLACE_RETRY_MS");
-  jump(m, wall, POOL.PLACE_RETRY_MS);
-  assert.equal(m.unplacedPool.length, 1, "one into the crate, one onto the carrier, the third waits");
-  assert.ok(m.containers.poolPlaced.has(0));
-  const carried = [...npc.self.slots.values()].filter((i) => i.uid.startsWith("uid-p-"));
-  assert.equal(carried.length, 1, "a carrier gets exactly one");
-  jump(m, wall, 60_000);
-  assert.equal(m.unplacedPool.length, 1, "no valid target left");
-  m.wipe();
-  const left = m.report!.leftOnMap.map((i) => i.uid).sort();
-  assert.deepEqual(left, ["uid-p-1", "uid-p-2", "uid-p-3"], "crate, living carrier and the unplaced one: all left on the map");
-  assertLives(m);
-});
-
-test("T11 boss bag: stowed on the event boss 60 s after its last hit; the event boss dies → boss_killed event; later fills stay leftOnMap", () => {
+test("T11 event boss: alive in world mode; its death → boss_killed event and bossState killed", () => {
   const spot = { kind: "foreman" as const, zone: "z-elevator", x: 3500, y: 3800, guards: [], chance: 1 };
   const { m, wall } = worldMatch({ map: arenaMap({ bosses: [spot] }), bossEvent: "foreman", bosses: true, npcBrains: false });
   assert.equal(m.state.bossKind, "foreman");
@@ -364,14 +296,7 @@ test("T11 boss bag: stowed on the event boss 60 s after its last hit; the event 
   assert.equal(boss.pub.role, NPC_ROLE.BOSS);
   assert.equal(m.bossAlive(), true);
   jump(m, wall, 1000);
-  boss.lastHitAt = m.clock;
-  const a = enter(m, "ua", { bossFill: [poolItem("uid-bf-1", "shotgun", 2)] });
-  jump(m, wall, 1000);
-  assert.equal(m.pendingBossFill.length, 1, "engaged: waits");
-  jump(m, wall, POOL.BOSS_ENGAGED_MS);
-  assert.equal(m.pendingBossFill.length, 0);
-  assert.ok([...boss.self.slots.values()].some((i) => i.uid === "uid-bf-1"), "stowed on the boss");
-
+  const a = enter(m, "ua");
   m.drainEvents();
   kill(m, boss, a);
   const ev = m.drainEvents();
@@ -379,14 +304,7 @@ test("T11 boss bag: stowed on the event boss 60 s after its last hit; the event 
   assert.equal(m.bossAlive(), false);
   assert.ok(ev.some((e) => e.type === "world" && e.kind === "boss_killed" && e.boss === "foreman" && e.by === "UA" && e.byUserId === "ua"));
   assert.equal(a.stats.bossKills, 1);
-
-  enter(m, "ub", { bossFill: [poolItem("uid-bf-2", "rifle", 2)] });
-  jump(m, wall, POOL.BOSS_ENGAGED_MS + 1000);
-  assert.equal(m.pendingBossFill.length, 1, "never diverted elsewhere");
   m.wipe();
-  const left = m.report!.leftOnMap.map((i) => i.uid);
-  assert.ok(left.includes("uid-bf-2"), "boss dead first → leftOnMap");
-  assert.ok(left.includes("uid-bf-1"), "the boss corpse still holds the first fill");
   assertLives(m);
 });
 
@@ -455,7 +373,7 @@ test("A6 ground expiry: a player-dropped item vanishes 10 min after it hit the g
   assertLives(m);
 });
 
-test("A6 corpse expiry: a player corpse vanishes 15 min after the death (open search closed first, uniques → expired); an NPC corpse's pool item → expiredToPool", () => {
+test("A6 corpse expiry: a player corpse vanishes 15 min after the death (open search closed first, uniques → expired); an NPC corpse's carried mint → expired too", () => {
   const post = testPost(0, 1500, 4000, { tier: 3, kind: "poi" });
   const { m, wall } = worldMatch({ map: arenaMap(), ...npcOpts([post]), npcBrains: false });
   const npc = m.npcs.runtimes()[0]!;
@@ -468,12 +386,11 @@ test("A6 corpse expiry: a player corpse vanishes 15 min after the death (open se
   m.rng = rng;
   const corpse = m.state.corpses.get(String(v.rosterIndex))!;
   assert.equal(corpse.expiresAt, m.clock + WORLD.CORPSE_EXPIRE_MS);
-  // A pool item placed on the T3 marauder, which is then killed: its corpse holds the item.
-  const p = enter(m, "up", { pool: [poolItem("uid-c-pool")] });
-  put(p, 500, 500);
-  kill(m, p);
-  jump(m, wall, 1000);
-  assert.ok([...npc.self.slots.values()].some((i) => i.uid === "uid-c-pool"));
+  // A unique stowed on the T3 marauder (a legacy allocation here; loot v2 places budget mints the same
+  // way), which is then killed: its corpse holds the item.
+  const carried = makeItem("rifle", { uid: "uid-c-pool", rarity: 2 });
+  m.ledger.register(carried, "pool");
+  assert.ok(stow(npc, carried));
   kill(m, npc);
   const npcCorpse = m.state.corpses.get(String(npc.rosterIndex))!;
 
@@ -496,10 +413,10 @@ test("A6 corpse expiry: a player corpse vanishes 15 min after the death (open se
   // The NPC died ~1 s later: its corpse goes next.
   jump(m, wall, 3000);
   assert.equal(m.state.corpses.has(npcCorpse.id), false);
-  assert.deepEqual(m.expiredToPool.map((i) => i.uid), ["uid-c-pool"]);
-  assert.equal(m.ledger.resolved.get("uid-c-pool"), "expired_pool");
+  assert.ok(m.expired.some((i) => i.uid === "uid-c-pool"));
+  assert.equal(m.ledger.resolved.get("uid-c-pool"), "expired");
   m.wipe();
-  assert.deepEqual(m.report!.expiredToPool!.map((i) => i.uid), ["uid-c-pool"]);
+  assert.ok(m.report!.expired!.some((i) => i.uid === "uid-c-pool"));
   assertLives(m);
 });
 

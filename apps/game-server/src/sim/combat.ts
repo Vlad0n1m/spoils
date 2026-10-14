@@ -90,6 +90,8 @@ export function tryFire(m: Match, rt: PlayerRuntime): void {
   // No flash (crossbow): the bush reveal (SHOT_REVEAL_MS) still applies, the flash (FLASH_MS) never.
   rt.lastShotAt = weaponHasFlash(def.id) ? m.clock : Math.max(rt.lastShotAt, m.clock - VISION.FLASH_MS);
   rt.stats.shotsFired++;
+  // Loot v2 weapon wear (extraction.ts applyWeaponWear): this weapon fired this raid.
+  if (w.uid && !rt.isNpc) rt.firedUids.add(w.uid);
   w.mag -= 1;
 
   const p = rt.pub;

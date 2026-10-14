@@ -7,7 +7,7 @@
  * Leaving resets the channel; damage restarts it (combat.ts).
  */
 
-import { ITEM_FLAG, MATCH, SOUND, SoundKind, type Extract, type ItemLike } from "@extract/shared";
+import { ITEM_FLAG, ITEM_SINKS, MATCH, SOUND, SoundKind, itemDef, type Extract, type ItemLike } from "@extract/shared";
 import { cancelHeal, cancelReload } from "./actions.js";
 import { carriedItems, clearSlots, syncPublic } from "./bag.js";
 import { closeSearch } from "./containers.js";
@@ -84,9 +84,38 @@ function nonFree(rt: PlayerRuntime): ItemLike[] {
   return carriedItems(rt).map((c) => c.item).filter((it) => !(it.flags & ITEM_FLAG.FREE));
 }
 
+/** Weapon durability points (of 100) one raid of firing costs (ITEM_SINKS.WEAPON_WEAR_PER_RAID). */
+export const WEAPON_WEAR_PTS = ITEM_SINKS.WEAPON_WEAR_PER_RAID * 100;
+
+/**
+ * Loot v2 weapon wear (HW §10.12) on the way out: every extracted weapon that fired this raid
+ * (rt.firedUids) loses WEAPON_WEAR_PTS durability; one worn to 0 is destroyed (rt.destroyed, ledger
+ * "destroyed", PlayerExitReport.wornOut) instead of extracted. Returns what still leaves.
+ */
+export function applyWeaponWear(m: Match, rt: PlayerRuntime, items: ItemLike[]): ItemLike[] {
+  if (rt.isNpc || rt.firedUids.size === 0) return items;
+  const out: ItemLike[] = [];
+  for (const it of items) {
+    if (!it.uid || !rt.firedUids.has(it.uid) || itemDef(it.def)?.cat !== "weapon") {
+      out.push(it);
+      continue;
+    }
+    const dur = Math.max(0, Math.round((it.dur - WEAPON_WEAR_PTS) * 100) / 100);
+    if (dur > 0) {
+      out.push({ ...it, dur });
+      continue;
+    }
+    const gone = { ...it, dur: 0 };
+    rt.destroyed.push(gone);
+    rt.wornOut.push(it.uid);
+    m.ledger.resolve(gone, "destroyed");
+  }
+  return out;
+}
+
 export function extractPlayer(m: Match, rt: PlayerRuntime): void {
   if (!rt.pub.alive) return;
-  const extracted = nonFree(rt);
+  const extracted = applyWeaponWear(m, rt, nonFree(rt));
   leaveMap(m, rt);
   rt.self.extractedAt = m.clock;
   clearSlots(rt);
@@ -96,7 +125,7 @@ export function extractPlayer(m: Match, rt: PlayerRuntime): void {
 
 /**
  * Match over: whoever is still on the map loses everything they carry (GDD §6). Legacy roster
- * matches: "timeout"; WORLD v6 wipe: "mia" (D9, the same soft rule: everything to the pool, no wear).
+ * matches: "timeout"; WORLD v6 wipe: "mia" (loot v2: the web destroys it all, reason mia).
  */
 export function timeoutPlayer(m: Match, rt: PlayerRuntime, exit: "timeout" | "mia" = "timeout"): void {
   if (!rt.pub.alive) return;

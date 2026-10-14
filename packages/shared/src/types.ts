@@ -50,7 +50,11 @@ export interface LoadoutSnapshot {
   userId: string;
   /** Player level at raid start (dog tag value, XP). */
   level: number;
-  entries: Array<SettledItem & { key: SlotKey }>;
+  /**
+   * `bound` (loot v2, HW §10.5): the item is bound (Worn find, repaired, ration, pre-v2 trader gear),
+   * so it never counts toward the stake (stakeCentsOf). Absent from an older web = not bound.
+   */
+  entries: Array<SettledItem & { key: SlotKey; bound?: boolean }>;
 }
 
 export type RaidMode = "live" | "demo";

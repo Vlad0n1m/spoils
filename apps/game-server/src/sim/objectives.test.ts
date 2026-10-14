@@ -1,6 +1,6 @@
 /**
  * In-raid objectives (objectives.ts): lock / key rules and the per-match gate flags, channel
- * interruption (moving, damage), safe cracking, hidden-cache fog safety and clue notes, pool rules
+ * interruption (moving, damage), safe cracking, hidden-cache fog safety and clue notes, mint placement
  * for locked-room containers, the objective budget and XP bounds.
  */
 
@@ -14,7 +14,7 @@ import {
   LOCK_STATE,
   OBJ_BUDGET,
   PLAYER,
-  POOL,
+  BUDGET,
   ROOM_KEYS,
   SOLID,
   SoundKind,
@@ -29,15 +29,13 @@ import {
   itemDef,
   lockOverlay,
   lockedRooms,
-  poolContainerEligible,
-  poolContainerWeight,
   raidXpGain,
   xpForExit,
   type LockedRoom,
 } from "@extract/shared";
 import { damagePlayer } from "./combat.js";
 import type { Match } from "./match.js";
-import { poolCandidates } from "./pool-place.js";
+import { mintCandidates } from "./pool-place.js";
 import { advance, enter, giveItem, send, worldMatch, type WallClock } from "./test-utils.js";
 import type { PlayerRuntime } from "./types.js";
 
@@ -316,26 +314,22 @@ test("caches: opening one is an objective; points are deterministic in the loot 
 
 // ---------------------------------------------------------------- pool, budget, XP
 
-test("pool: eligible locked-room containers weigh × POOL_WEIGHT_MULT; T2 locked rooms never take a pool item", () => {
+test("loot v2 placement: locked-room containers weigh × BUDGET.TARGET_LOCKED_MULT (kind weight × (tier + 1)²)", () => {
   const { m } = objMatch(41);
-  const cands = poolCandidates(m, 0);
+  const cands = mintCandidates(m, 0);
   let seen = 0;
   for (const l of m.objectives.locks) {
     for (const idx of l.containers) {
       const spot = steppe.containers[idx]!;
       const c = cands.find((q) => q.container === idx);
-      if (!poolContainerEligible(spot)) {
-        assert.equal(c, undefined, `T${spot.tier} ${spot.kind} is no pool target`);
-        continue;
-      }
+      assert.ok(c, `T${spot.tier} ${spot.kind} in a locked room is a mint target`);
       seen++;
-      assert.ok(c);
-      const base = poolContainerWeight({ tier: spot.tier, guarded: false });
-      assert.equal(c!.weight, base * LOCK.POOL_WEIGHT_MULT);
+      const base = BUDGET.TARGET_WEIGHT[spot.kind] * (spot.tier + 1) * (spot.tier + 1);
+      // No event boss in objMatch: only the locked-room multiplier applies.
+      assert.equal(c!.weight, base * BUDGET.TARGET_LOCKED_MULT);
     }
   }
-  assert.ok(seen > 0, "the radar / relay rooms hold eligible containers");
-  assert.ok(POOL.CONTAINER_MIN_TIER >= 3);
+  assert.ok(seen > 0, "the map has locked rooms with containers");
 });
 
 test("budget: strongroom rolls and caches never add more than OBJ_BUDGET junk CR per cycle", () => {

@@ -127,7 +127,7 @@ async function listing() {
 }
 
 function filler(userId = randomUUID()) {
-  return match.addHuman({ entryId: randomUUID(), userId, nickname: "Filler", loadoutId: "", guest: false, level: 0, snapshot: null, pool: [], bossFill: [] });
+  return match.addHuman({ entryId: randomUUID(), userId, nickname: "Filler", loadoutId: "", guest: false, level: 0, snapshot: null });
 }
 
 const waitFor = async (cond: () => boolean, ms = 5_000) => {

@@ -65,7 +65,8 @@ export function sanitizeSnapshot(raw: unknown, userId: string, loadoutId: string
     const it = sanitizeItem(e, seen, false);
     if (!it) continue;
     keys.add(key);
-    entries.push({ ...it, key });
+    // Loot v2: a bound entry never counts toward the stake (sim/stake.ts).
+    entries.push((e as Record<string, unknown>).bound === true ? { ...it, key, bound: true } : { ...it, key });
   }
   return { loadoutId, userId, level: intIn(snap.level, 0, 1000) ? snap.level : 0, entries };
 }

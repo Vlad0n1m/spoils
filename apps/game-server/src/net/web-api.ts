@@ -204,14 +204,18 @@ export async function openShard(req: ShardOpenRequest, opts: PostOptions = {}): 
     console.error(`[web-api] raids/open ${req.matchId}: malformed reply`);
     return null;
   }
-  return { status: b.status, autosellMult: typeof b.autosellMult === "number" && Number.isFinite(b.autosellMult) ? b.autosellMult : 1 };
+  const out: ShardOpenResponse = { status: b.status, autosellMult: typeof b.autosellMult === "number" && Number.isFinite(b.autosellMult) ? b.autosellMult : 1 };
+  // Loot v2 (sim/mint.ts): the regulator's multiplier (0..REGULATOR.RANGE hi, else 1) and the legendary token.
+  if (typeof b.mintMult === "number" && Number.isFinite(b.mintMult) && b.mintMult >= 0 && b.mintMult <= 4) out.mintMult = b.mintMult;
+  if (typeof b.legendaryToken === "string" && b.legendaryToken.length > 0 && b.legendaryToken.length <= 64) out.legendaryToken = b.legendaryToken;
+  return out;
 }
 
 /** raids/enter: 2 attempts × 4 s, 1 s backoff (the player waits on the join meanwhile). */
 const ENTER_ATTEMPTS = 2;
 const ENTER_TIMEOUT_MS = 4_000;
 const ENTER_BACKOFF_MS = 1_000;
-/** Most pool items one entry may carry in (D17 caps it far lower) and boss bag items (D19). */
+/** @deprecated the lost pool's per-entry release and boss bag (loot v2: the web always sends []); kept to read an older web. */
 export const MAX_ENTRY_POOL = 32;
 export const MAX_BOSS_FILL = 4;
 const REJECT_REASONS: readonly EntryRejectReason[] = ["not_locked", "wrong_user", "expired", "already_active", "entry_limit", "shard_closed"];

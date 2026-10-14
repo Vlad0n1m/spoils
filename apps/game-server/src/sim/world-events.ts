@@ -19,14 +19,15 @@
  * within LATE_REFILL.HUMAN_MIN_PX (stepLate; containers.ts refill).
  *
  * Economy: crate, hot-zone and late refill rolls share one junk-CR budget per cycle
- * (EVENT_BUDGET.JUNK_CR; late refills at most LATE_REFILL.JUNK_CR_MAX of it); a crate's lost-pool
- * unique comes only from pool-place.ts (dropPoolCandidates), never minted; with Match.alphaLoot the
- * crate also gets the ALPHA LOOT rare+ weapon and armor (rollAlphaDropUniques, ledger origin "alpha").
+ * (eventJunkBudgetCr of the room's tier = CR_FLOW.EVENT_JUNK_CR; late refills at most
+ * LATE_REFILL.JUNK_CR_MAX of it). Loot v2: a crate's uniques are the airdrop of the room's tier
+ * (LOOT_SOURCES.AIRDROPS), paid from the room's free tradable budget at landing (sim/mint.ts airdrop);
+ * no budget → a Worn weapon at most.
  */
 
 import {
   DROP,
-  EVENT_BUDGET,
+  BUDGET,
   FIGHT,
   HOT,
   HOT_ZONE_LOOT,
@@ -39,8 +40,8 @@ import {
   WorldEvent,
   CONTAINER_STATE,
   centreWeight,
-  containerGuarded,
   encodeHeat,
+  eventJunkBudgetCr,
   eventJunkCr,
   eventSeed,
   fightCellCentre,
@@ -52,7 +53,6 @@ import {
   planSupplyDrops,
   quantizeFight,
   resolveCircle,
-  rollAlphaDropUniques,
   rollEventLoot,
   rollEventLootCapped,
   supplyDropId,
@@ -90,8 +90,6 @@ export interface DropRt {
   ev: WorldEvent | null;
   /** The crate's search target once landed. */
   target: SearchTarget | null;
-  /** Pool uniques placed into the crate. */
-  poolItems: number;
 }
 
 /** One hot zone of this cycle. */
@@ -114,8 +112,8 @@ export interface WorldEventsOverride {
 export class WorldEvents {
   readonly drops: DropRt[];
   readonly hots: HotRt[];
-  /** Junk CR the event tables may still add this cycle. */
-  readonly budget = { left: EVENT_BUDGET.JUNK_CR as number };
+  /** Junk CR the event tables may still add this cycle (CR_FLOW.EVENT_JUNK_CR of the room's tier). */
+  readonly budget: { left: number };
   /** Junk CR / consumable units rolled into crates and refills so far (tests, logs, the harness). */
   readonly rolled = { junkCr: 0, items: 0, crates: 0, refills: 0, lateRefills: 0, lateJunkCr: 0 };
   /** Junk CR late refills may still take out of `budget` this cycle (LATE_REFILL.JUNK_CR_MAX). */
@@ -139,8 +137,9 @@ export class WorldEvents {
     const hasZones = m.map.zones.length > 0;
     const dropPlans = override.drops ?? (enabled && hasZones ? planSupplyDrops(seed, WORLD_CYCLE(m)) : []);
     const hotPlans = override.hots ?? (enabled && hasZones ? planHotZones(seed, WORLD_CYCLE(m)) : []);
+    this.budget = { left: eventJunkBudgetCr(m.mint.params.tier) };
     this.drops = dropPlans.map((plan) => ({
-      plan, key: `d${plan.n}`, zone: null, x: 0, y: 0, cx: 0, cy: 0, state: -1, ev: null, target: null, poolItems: 0,
+      plan, key: `d${plan.n}`, zone: null, x: 0, y: 0, cx: 0, cy: 0, state: -1, ev: null, target: null,
     }));
     this.hots = hotPlans.map((plan) => ({ plan, key: `h${plan.n}`, zone: null, state: -1, ev: null, refilled: [] }));
     const n = Math.ceil(FIGHT.HEAT_WINDOW_MS / FIGHT.HEAT_BUCKET_MS);
@@ -232,8 +231,8 @@ export class WorldEvents {
     const m = this.m;
     const rng = mulberry32(eventSeed(m.lootSeed, DROP_LOOT_SALT, d.plan.n));
     const items: ItemLike[] = rollEventLoot(rng, SUPPLY_DROP_LOOT, DROP.ROLLS, this.budget).map((f) => this.count(makeItem(f.def, { qty: f.qty })));
-    // ALPHA LOOT: a guaranteed rare+ weapon and an armor piece, drawn after the crate's own rolls.
-    if (m.alphaLoot) items.push(...rollAlphaDropUniques(rng).map((u) => m.mintAlpha(u)));
+    // Loot v2: the airdrop uniques of the room's tier from its free budget, drawn after the crate's own rolls.
+    items.push(...m.mint.airdrop(rng));
     d.target = m.containers.addSupplyDrop(supplyDropId(d.plan.n), d.x, d.y, items);
     d.state = WEV_STATE.ACTIVE;
     this.rolled.crates++;
@@ -253,27 +252,6 @@ export class WorldEvents {
     this.rolled.junkCr += v;
     this.rolled.items++;
     return it;
-  }
-
-  /**
-   * Pool placement targets (pool-place.ts): landed crates nobody has touched yet, holding fewer than
-   * DROP.POOL_MAX pool items. `far` = the human-distance rule of the caller.
-   */
-  dropPoolCandidates(): Array<{ x: number; y: number; weight: number; drop: DropRt }> {
-    const out: Array<{ x: number; y: number; weight: number; drop: DropRt }> = [];
-    for (const d of this.drops) {
-      const t = d.target;
-      if (!t || d.poolItems >= DROP.POOL_MAX || !this.m.containers.untouchedTarget(t)) continue;
-      out.push({ x: d.x, y: d.y, weight: DROP.POOL_WEIGHT, drop: d });
-    }
-    return out;
-  }
-
-  /** Put an (already registered) pool item into crate `d` (pool-place.ts placeOne). */
-  placeInDrop(d: DropRt, it: ItemLike): boolean {
-    if (!d.target || d.poolItems >= DROP.POOL_MAX || !this.m.containers.addToUntouched(d.target, it)) return false;
-    d.poolItems++;
-    return true;
   }
 
   // ---------------------------------------------------------------- hot zones
@@ -344,7 +322,7 @@ export class WorldEvents {
     const m = this.m;
     const out: Array<{ idx: number; cooldownMs: number }> = [];
     m.map.containers.forEach((c, idx) => {
-      if (c.tier > LATE_REFILL.MAX_TIER || containerGuarded(c, m.map.bosses)) return;
+      if (c.tier > LATE_REFILL.MAX_TIER || nearBoss(c, m.map.bosses)) return;
       const plan = lateRefillPlan(m.lootSeed, idx);
       if (plan.refills) out.push({ idx, cooldownMs: plan.cooldownMs });
     });
@@ -586,3 +564,8 @@ export function resetDropCaches(): void {
   spawnCompCache = new WeakMap();
 }
 
+/** Within BUDGET.TARGET_BOSS_PX of any boss spot (a guarded container never late-refills). */
+function nearBoss(c: { x: number; y: number }, bosses: ReadonlyArray<{ x: number; y: number }>): boolean {
+  const r2 = BUDGET.TARGET_BOSS_PX * BUDGET.TARGET_BOSS_PX;
+  return bosses.some((b) => (b.x - c.x) ** 2 + (b.y - c.y) ** 2 <= r2);
+}

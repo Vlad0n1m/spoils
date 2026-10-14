@@ -13,13 +13,15 @@
  * the loser gets INV_ERR "gone"; both UIs update from the next patch (no extra messages).
  *
  * Contents of static containers roll lazily on first open and are deterministic in
- * (matchSeed, idx) alone, so the open order never changes what is inside and an audit can re-roll:
- * - fungibles (junk / ammo / meds) from the shared CONTAINER_LOOT tables (rollContainerFungibles);
- * - uniques: live mode = lost-pool items (legacy roster mode: the containerLoot allocation,
- *   registered in the ledger at match start; world maps: placed by pool-place.ts); demo mode = minted from CHEST_TABLES (registered as "minted" when rolled), only
- *   in containers of tier >= CONTAINER.DEMO_UNIQUE_MIN_TIER (v4 zoning, same as the live pool);
- *   ALPHA LOOT (either mode, Match.alphaLoot) = minted from alpha-loot.ts on first open (ledger "alpha").
- * Boss pool items (containerLoot "boss:<kind>") and marauder carrier items ("npc:<post>.<member>") are held
+ * (matchSeed, idx) and the room's junk-bonus state, so an audit can re-roll:
+ * - fungibles (junk / ammo / meds) from the shared CONTAINER_LOOT tables (rollContainerFungiblesV2;
+ *   a T1/T2 container's second roll is the junk bonus while the room has it, sim/mint.ts);
+ * - uniques, loot v2 (world rooms, Match.mint): budget mints placed by sim/mint.ts (pool-place.ts),
+ *   Worn field finds (rollFieldFinds) and a locked room's stash (its first container), all rolled in on
+ *   first open; demo mode also mints from CHEST_TABLES (registered as "minted" when rolled), only in
+ *   containers of tier >= CONTAINER.DEMO_UNIQUE_MIN_TIER; legacy roster mode (tests, harness): the
+ *   containerLoot allocation, registered in the ledger at match start.
+ * Legacy boss items (containerLoot "boss:<kind>") and marauder carrier items ("npc:<post>.<member>") are held
  * here until npc.ts hands them to the NPC.
  *
  * A session closes on SEARCH_CLOSE, distance > SEARCH.CANCEL_RANGE (checked every tick; 128 vs the
@@ -59,12 +61,8 @@ import {
   parseNpcCarrierKey,
   pickWeighted,
   planPlace,
-  poolContainerEligible,
   revealMs,
-  rollAlphaContainerUniques,
-  rollStrongroomStash,
-  strongroomTier,
-  rollContainerFungibles,
+  rollContainerFungiblesV2,
   type BossKind,
   type ContainerSpot,
   type InvErrCode,
@@ -112,7 +110,7 @@ export interface SearchTarget {
   owner: number;
   /** Corpses: the dead human's userId (own-corpse lock, D11); null for NPCs and containers. */
   ownerUser: string | null;
-  /** Corpses: the dead runtime was an NPC (A6 expiry: pool items → pool, not treasury). */
+  /** Corpses: the dead runtime was an NPC. */
   npcCorpse: boolean;
   /** Personal crates: roster index of the only human who sees / opens it; -1 for everything else. */
   personalTo: number;
@@ -147,14 +145,14 @@ export function corpseRot(i: number): number {
 }
 
 export class ContainerSystem {
-  /** Live-mode pool uniques allocated to a container, by index (registered at match start / placed, v6). */
+  /** Uniques waiting inside a container, by index: legacy roster allocations (match start) and budget mints (loot v2). */
   private readonly pool = new Map<number, ItemLike[]>();
-  /** WORLD v6 (D18): containers that got a placed pool item this cycle (one per container per cycle). */
-  readonly poolPlaced = new Set<number>();
+  /** Loot v2: containers that got a budget mint this cycle (one per container per cycle). */
+  readonly mintPlaced = new Set<number>();
   /** WORLD v6 (A6): corpses in death order = expiry order (constant CORPSE_EXPIRE_MS), consumed from `expHead`. */
   private readonly expQueue: SearchTarget[] = [];
   private expHead = 0;
-  /** WORLD v6 hot zones: refilled containers (never pool targets again) and their pending contents. */
+  /** WORLD v6 hot zones: refilled containers (never mint targets again) and their pending contents. */
   readonly refilled = new Set<number>();
   private readonly refillItems = new Map<number, ItemLike[]>();
   /** Live-mode pool uniques allocated to a boss that has not taken them (yet / did not spawn). */
@@ -276,19 +274,19 @@ export class ContainerSystem {
   }
 
   /**
-   * WORLD v6 (D18, pool-place.ts): may a released pool item go into container `idx` now? Untouched,
-   * pool-eligible (kind + tier) and no pool item placed in it this cycle.
+   * Loot v2 (pool-place.ts): may a budget mint go into container `idx` now? Untouched, never refilled,
+   * no legacy allocation and no mint placed in it this cycle.
    */
-  poolTargetOk(idx: number): boolean {
+  mintTargetOk(idx: number): boolean {
     const spot = this.m.map.containers[idx];
-    return !!spot && poolContainerEligible(spot) && !this.poolPlaced.has(idx) && !this.pool.has(idx) && !this.refilled.has(idx) &&
+    return !!spot && !this.mintPlaced.has(idx) && !this.pool.has(idx) && !this.refilled.has(idx) &&
       this.stateOf(idx) === CONTAINER_STATE.UNTOUCHED && !this.targets.has(containerLootKey(idx));
   }
 
-  /** WORLD v6: put an (already registered) pool item into untouched container `idx` (rolled in on first open). */
-  placePoolItem(idx: number, it: ItemLike): void {
+  /** Loot v2: put a budget mint into untouched container `idx` (rolled in on first open; registered once placed). */
+  placeMinted(idx: number, it: ItemLike): void {
     this.pool.set(idx, [...(this.pool.get(idx) ?? []), it]);
-    this.poolPlaced.add(idx);
+    this.mintPlaced.add(idx);
   }
 
   /**
@@ -323,20 +321,19 @@ export class ContainerSystem {
         }
       }
     }
-    // ALPHA LOOT: a weapon / armor / backpack minted on first open, deterministic in (lootSeed, idx).
-    // Locked rooms roll them one tier up, and the room's first container holds its stash (STRONGROOM).
-    if (m.alphaLoot) {
+    // Loot v2 (Match.mint): Worn field finds outside the budget, deterministic in (lootSeed, idx), and
+    // the locked room's stash in its first container, paid from the room's free budget.
+    if (m.mint.enabled) {
+      out.push(...m.mint.fieldFinds(idx, spot.tier));
       const lock = m.objectives.strongroomOf(idx);
-      const at = lock ? { kind: spot.kind, tier: strongroomTier(lock.tier) } : spot;
-      for (const u of rollAlphaContainerUniques(m.lootSeed, idx, at)) out.push(m.mintAlpha(u));
-      if (lock && lock.containers[0] === idx) for (const u of rollStrongroomStash(m.lootSeed, lock.id, lock.tier)) out.push(m.mintAlpha(u));
+      if (lock && lock.containers[0] === idx) out.push(...m.mint.stash(lock));
     }
-    // Live allocations, and (WORLD v6) server-placed pool items in either mode.
+    // Budget mints placed here (loot v2) and legacy roster allocations.
     out.push(...(this.pool.get(idx) ?? []));
     this.pool.delete(idx);
-    for (const f of rollContainerFungibles(m.lootSeed, idx, spot, { alpha: m.alphaLoot })) {
-      out.push(makeItem(f.def, { qty: f.qty, rarity: f.rarity }));
-    }
+    const fung = rollContainerFungiblesV2(m.lootSeed, idx, spot, { bonus: m.mint.bonusLeft() });
+    m.mint.addBonus(fung.bonusCr);
+    for (const f of fung.items) out.push(makeItem(f.def, { qty: f.qty, rarity: f.rarity }));
     // In-raid objectives: a key or clue note placed here this cycle, the strongroom rolls.
     out.push(...m.objectives.extraItems(idx));
     return out;
@@ -448,7 +445,7 @@ export class ContainerSystem {
 
   /**
    * In-raid objectives: a hidden cache (Corpse "hc<n>", objectives.ts). Hidden from every view
-   * (aoi.hide) until a human finds it; never expires before the wipe; no pool items.
+   * (aoi.hide) until a human finds it; never expires before the wipe; no budget mints.
    */
   addHiddenCache(id: string, x: number, y: number, items: ItemLike[]): SearchTarget {
     const c = new Corpse();
@@ -470,7 +467,7 @@ export class ContainerSystem {
   /**
    * First raid (first-raid.ts): a personal crate (Corpse "fr<rosterIndex>.<k>") of `owner`, holding
    * `items`. Hidden from every view but the owner's (aoi.hide + reveal), opened by the owner alone,
-   * never expiring before the wipe (what is left inside is left on the map), no pool items.
+   * never expiring before the wipe (what is left inside is left on the map), no budget mints.
    */
   addPersonalCrate(id: string, x: number, y: number, items: ItemLike[], owner: PlayerRuntime, label: string): SearchTarget {
     const c = new Corpse();
@@ -498,12 +495,12 @@ export class ContainerSystem {
     return true;
   }
 
-  /** Nobody has searched `t` yet and nothing is revealed (a crate may still take a pool item). */
+  /** Nobody has searched `t` yet and nothing is revealed. */
   untouchedTarget(t: SearchTarget): boolean {
     return !t.emptied && t.searchers.size === 0 && t.searchedBy.size === 0 && t.loot.revealed === 0;
   }
 
-  /** Append an (already registered) item to an untouched target (pool item into a crate). */
+  /** Append an (already registered) item to an untouched target. */
   addToUntouched(t: SearchTarget, it: ItemLike): boolean {
     if (!this.untouchedTarget(t) || t.items.length >= 255) return false;
     t.items.push(it);
@@ -516,7 +513,7 @@ export class ContainerSystem {
    * WORLD v6 hot zone / late refill (world-events.ts): an EMPTIED container goes back to UNTOUCHED
    * holding exactly `items` (event fungibles). Its old search target is dropped (it held nothing:
    * emptied), the public state flips at once (a hot zone is public; a late refill happens only with
-   * no human near), and it never becomes a pool target. Returns false when the container is not emptied.
+   * no human near), and it never becomes a mint target. Returns false when the container is not emptied.
    */
   refill(idx: number, items: ItemLike[]): boolean {
     const spot = this.m.map.containers[idx];
@@ -539,17 +536,17 @@ export class ContainerSystem {
 
   /**
    * WORLD v6 (A6): remove every corpse whose time is up (expiry order = death order, so this only
-   * looks at the head of the queue). Open searches close first (nothing is half-moved). Returns what
-   * was still inside: tracked uniques by destination; fungibles are destroyed (not returned).
+   * looks at the head of the queue). Open searches close first (nothing is half-moved). Returns the
+   * tracked uniques still inside (loot v2: destroyed, MatchEndReport.expired); fungibles just vanish.
    */
-  expireCorpses(clock: number): { treasury: ItemLike[]; pool: ItemLike[] } {
-    const out = { treasury: [] as ItemLike[], pool: [] as ItemLike[] };
+  expireCorpses(clock: number): ItemLike[] {
+    const out: ItemLike[] = [];
     while (this.expHead < this.expQueue.length) {
       const t = this.expQueue[this.expHead]!;
       if (t.corpse!.expiresAt > clock) break;
       this.expHead++;
       for (const rt of [...t.searchers]) closeSearch(this.m, rt, "expired");
-      for (const it of this.remaining(t)) if (isTrackedUnique(it)) (t.npcCorpse ? out.pool : out.treasury).push(it);
+      for (const it of this.remaining(t)) if (isTrackedUnique(it)) out.push(it);
       this.targets.delete(t.key);
       this.active.delete(t);
       const k = this.corpseList.indexOf(t);
@@ -805,9 +802,9 @@ export class ContainerSystem {
 
   /**
    * Uniques still on the map inside containers and corpses (MatchEndReport.leftOnMap): unopened
-   * live pool allocations (containers, bosses and carriers that did not spawn) plus the remaining contents
-   * of every target. Broken copies in a corpse are
-   * not included (they were reported lost at death).
+   * budget mints and legacy allocations (containers, bosses and carriers that did not spawn) plus the
+   * remaining contents of every target. Broken copies in a corpse are not included (they were
+   * reported lost at death).
    */
   leftInside(): ItemLike[] {
     const out = [...this.pool.values(), ...this.bossPool.values(), ...this.carrierPool.values(), this.legacyBossPool].flat();
@@ -893,6 +890,8 @@ function takeSlot(m: Match, rt: PlayerRuntime, t: SearchTarget, key: string, qty
   }
   if (placed >= src.qty) t.loot.slots.delete(key);
   else src.qty -= placed;
+  // Loot v2: the first human to take a created unique fixes its class and find record (sim/mint.ts).
+  if (item.uid) m.mint.onPick(rt, item);
   fixActive(rt);
   if (touched || (rt.reloadKey !== "" && !s.get(rt.reloadKey))) cancelReload(rt);
   return { placed };

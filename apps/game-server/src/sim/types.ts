@@ -58,20 +58,20 @@ export interface RosterEntry {
 }
 
 /**
- * Where a known unique uid came from (ledger, inventory memo §2.6). "alpha" = minted by the ALPHA LOOT
- * layer (alpha-loot.ts): reported in PlayerExitReport.alphaFound when extracted, so the web creates it.
- * "first_raid" = minted for a first raider's personal crate (first-raid.ts): reported in
- * PlayerExitReport.firstRaidFound only when that raider extracts it (the web creates it bound).
+ * Where a known unique uid came from (ledger, inventory memo §2.6). Loot v2 (sim/mint.ts): "mint" = a
+ * unique the room's tradable budget paid for, "field" = a Worn field find outside the budget; both are
+ * reported in PlayerExitReport.finds when extracted, so the web creates them. "first_raid" = minted for
+ * a first raider's personal crate (first-raid.ts): reported in PlayerExitReport.firstRaidFound only
+ * when that raider extracts it (the web creates it bound). "pool" = a legacy roster allocation (tests,
+ * the harness); "minted" = a demo-mode CHEST_TABLES roll (never persisted).
  */
-export type UidOrigin = "loadout" | "pool" | "minted" | "alpha" | "first_raid";
+export type UidOrigin = "loadout" | "pool" | "minted" | "mint" | "field" | "first_raid";
 /**
  * How one life of a known uid left the match; every life ends in exactly one of these.
- * WORLD v6: "returned" = an entry's pool item never placed (extract before POOL.APPLY_AFTER_MS,
- * PlayerExitReport.unplaced); "expired" = vanished with a player corpse / player-dropped ground item
- * (MatchEndReport.expired → treasury); "expired_pool" = vanished with an NPC corpse
- * (MatchEndReport.expiredToPool → pool, untaxed). Addendum A6.
+ * "expired" = vanished with a corpse / player-dropped ground item (MatchEndReport.expired; addendum
+ * A6; loot v2: destroyed on the web). "destroyed" = armor at 0 or a weapon worn to 0 on the way out.
  */
-export type UidResolution = "extract" | "lost" | "destroyed" | "left" | "returned" | "expired" | "expired_pool";
+export type UidResolution = "extract" | "lost" | "destroyed" | "left" | "expired";
 
 /** WORLD v6 (spec §3.4): one admitted entry (web raids/enter accepted) to put on the map. */
 export interface EntryInit {
@@ -83,10 +83,6 @@ export interface EntryInit {
   guest: boolean;
   level: number;
   snapshot: LoadoutSnapshot | null;
-  /** Lost-pool items released for this entry (placed by pool-place.ts after POOL.APPLY_AFTER_MS). */
-  pool: SettledItem[];
-  /** Boss bag items (D19), stowed on the event boss once it is not engaged. */
-  bossFill: SettledItem[];
   /**
    * Party (shared party.ts, JoinTicket.partyId): no damage between runtimes of the same party,
    * S2C.PARTY positions. Absent / "" = solo.
@@ -239,10 +235,10 @@ export interface PlayerRuntime {
   victims: string[];
   /** userId of the human who killed this one (dog tag SettledItem.by); null otherwise. */
   killerUserId: string | null;
-  /** Pool items released for this entry and not placed yet (pool-place.ts). */
-  pendingPool: ItemLike[];
-  /** Match clock when pendingPool goes to placement (enteredAtMs + POOL.APPLY_AFTER_MS). */
-  poolApplyAt: number;
+  /** Loot v2 weapon wear: uids of the weapons that fired this raid (extraction.ts applyWeaponWear). */
+  firedUids: Set<string>;
+  /** Loot v2: uids of the weapons that wore out to 0 on the way out (PlayerExitReport.wornOut). */
+  wornOut: string[];
   /** The web applied this entry's exit (the room merges the receipt into the outcome). */
   exitSettled: boolean;
   /**

@@ -289,6 +289,14 @@ export function nearestGroundItem(m: Match, rt: PlayerRuntime): GroundRt | null 
  * one goes to storage or the ground), otherwise stored. Everything else is auto-placed.
  */
 export function pickupGround(m: Match, rt: PlayerRuntime, g: GroundRt): boolean {
+  const it = g.item;
+  if (!pickupGroundItem(m, rt, g)) return false;
+  // Loot v2: the first human to take a created unique fixes its class and find record (sim/mint.ts).
+  if (it.uid) m.mint.onPick(rt, it);
+  return true;
+}
+
+function pickupGroundItem(m: Match, rt: PlayerRuntime, g: GroundRt): boolean {
   if (rt.isNpc) return false;
   const it = g.item;
   const d = itemDef(it.def);

@@ -295,8 +295,6 @@ export function enter(m: Match, userId: string, o: Partial<EntryInit> = {}): Pla
     guest: false,
     level: 3,
     snapshot: null,
-    pool: [],
-    bossFill: [],
     ...o,
   });
 }
