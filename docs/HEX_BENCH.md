@@ -534,15 +534,15 @@ iframe с непрозрачным origin бенч тайлов идёт на в
 | Seeker, APK dApp Store (`webshell/`, Android System WebView) | Отладочная сборка webshell с адресом страницы замеров и своим id, ставится рядом с боевой: `webshell init android --url http://localhost:8787/bench/hop-proto/ --application-id app.spoils.bench …` по разделу «Debug build» `webshell/README.md`, затем `adb reverse tcp:8787 tcp:8787` | Тот же системный WebView, что у боевой сборки. Если WebView не грузит `http` (cleartext запрещён по умолчанию), в манифест отладочной сборки — `android:usesCleartextTraffic="true"`. Здесь не проверено: нет устройства |
 | iPhone, iframe iDos | Safari: `http://<lan-ip>:8787/bench/…`. Iframe чужого origin с песочницей как у iDos: `http://<lan-ip>:8787/iframe-host?src=http://<имя-mac>.local:8787/bench/hop-proto/&sandbox=allow-scripts` (IP и `.local` — разные origin). Консоль — через Web Inspector Safari на Mac | Safari — это JSC и WebKit, тот же движок, что в iframe iDos на iPhone. Настоящий iframe iDos — только тестовая сборка оболочки с этими страницами; квота iDos — решение Влада |
 
-`/dev/hex-bench` (бандл Next, настоящие шрифты, без сети): `pnpm dev:web` на Mac и `adb reverse tcp:3000 tcp:3000` →
-`http://localhost:3000/dev/hex-bench`; результаты — **Copy JSON** или **Download JSON**. В продакшн-сборке страница
+`/dev/hex-bench` (бандл Next, настоящие шрифты, без сети): `pnpm dev:web` на Mac (порт 3001) и `adb reverse tcp:3001 tcp:3001` →
+`http://localhost:3001/dev/hex-bench`; результаты — **Copy JSON** или **Download JSON**. В продакшн-сборке страница
 пустая («Not available in production builds»): на боевом origin её нет и быть не должно, деплой ради замеров не нужен.
 
 Что записать с каждого устройства:
 - генерация тайла: p95 режима `none` в воркере (и в основном потоке), холодный первый тайл;
 - хоп: `switch` и `restart` p95 и **столбец «первый кадр»** — главная неизвестная, §3.2;
 - худший кадр в A во время канала;
-- потери контекста за 40 хопов — главное на iPhone;
+- потери контекста за 48 хопов (каждую кнопку хопов нажать дважды) — главное на iPhone;
 - рост памяти вкладки;
 - crowd: JS кадра p50/p95 по K и наклон.
 

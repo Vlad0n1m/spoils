@@ -6,7 +6,7 @@
  * Tile generation on this device (main thread vs a Worker, cold vs warm, frame gaps), the client's own
  * part of a hop (switchRoom vs dispose + start with the game's map layers, no network) and the crowd frames
  * (K characters on a T4 scene, HEX_BENCH §4). Open it on a phone through `pnpm dev:web`: over USB with
- * `adb reverse tcp:3000 tcp:3000` and http://localhost:3000/dev/hex-bench (a secure context), or on the LAN.
+ * `adb reverse tcp:3001 tcp:3001` and http://localhost:3001/dev/hex-bench (a secure context), or on the LAN.
  * Results: "Copy JSON" (Clipboard API in a secure context, else the execCommand fallback) or "Download JSON".
  * The same code runs headless with CPU throttling in scripts/bench/run-browser.mjs (which also stands in for
  * the network).
