@@ -15,6 +15,7 @@ import {
   EVAC,
   EVAC_FLARE_DEF,
   LOCK_STATE,
+  NPC,
   NPC_TILE,
   SERVER,
   SERVER_TICK_MS,
@@ -43,7 +44,7 @@ import { extractPlayer } from "./extraction.js";
 import { cloneItem, makeItem } from "./items.js";
 import { Match, capSquads, npcStartCap, type MatchOptions } from "./match.js";
 import { mapRuntime, siteMapRuntime, NavGrid } from "./nav.js";
-import { counterUid, enter, giveStack, jump, type WallClock } from "./test-utils.js";
+import { counterUid, enter, giveStack, jump, testMap, testPost, worldMatch, type WallClock } from "./test-utils.js";
 import { tagRefOf } from "./runtime-ids.js";
 import { worldTodMin } from "./environment.js";
 import type { PlayerRuntime } from "./types.js";
@@ -518,4 +519,172 @@ test("the wipe of a tile room with reused indexes: every entry is a participant 
   assert.deepEqual(names, [...users, "stays"].sort());
   assert.equal(r.participants.find((p) => p.userId === "stays")!.exitType, "mia");
   assert.deepEqual(m.ledgerGaps(), []);
+});
+
+// ---------------------------------------------------------------- NPC_TILE respawn caps (HW §6.5, plan §5 p. 133)
+
+/** A tile-mode room on the open test arena: `squads` marauder squads of `size` at their own posts, brains off. */
+function respawnRoom(tier: 1 | 2 | 3 | 4, squads: number, size: number) {
+  const posts = Array.from({ length: squads }, (_, i) => testPost(100 + i, 600 + (i % 6) * 300, 600 + Math.floor(i / 6) * 300, { size: [size, size] }));
+  const map = testMap();
+  map.spawns = [{ x: 4400, y: 4400, side: 0 }];
+  const { m, wall } = worldMatch({
+    map,
+    npcBrains: false,
+    npcPosts: posts,
+    // Explicit spawns skip the start cap (capSquads), so a test can start at or above npcCap − eventReserve.
+    npcSpawns: posts.map((p) => ({ postId: p.id, members: size })),
+    world: { cycleId: 1000, shard: 0, cycleStartsAt: 1000 * WORLD.CYCLE_MS, entryCloseMs: TILE.CYCLE_MS - TILE.LOBBY_ENTRY_CLOSE_MS, bossEvent: null, tile: { worldId: "eu1", key: "1,0", tier, siteKind: "idle", reopenEmpty: false, evacLeft: 0 } },
+  });
+  jump(m, wall, 60_000);
+  const hunter = enter(m, "hunter");
+  const marauders = () => m.npcs.squads.filter((q) => q.type === "marauder");
+  const alive = () => m.allRuntimes().filter((r) => r.isNpc && r.pub.alive).length;
+  const clear = (k: number) => {
+    for (const q of marauders().filter((q) => !q.retired && q.members.every((r) => r.pub.alive)).slice(0, k)) for (const rt of q.members) killPlayer(m, rt, hunter, "rifle");
+  };
+  return { m, wall, hunter, marauders, alive, clear, cap: NPC_TILE.TIERS[tier] };
+}
+
+test("NPC_TILE respawns (HW §6.5): alive at most npcCap − eventReserve — the event reserve stays free", () => {
+  const T = NPC_TILE.TIERS[2];
+  const limit = T.npcCap - T.eventReserve;
+  // 12 squads of 5 = 60 alive on a T2 (limit 55): one cleared squad back would make 60 again → refused.
+  const { m, wall, alive, clear } = respawnRoom(2, 12, 5);
+  assert.equal(alive(), 60);
+  clear(1);
+  assert.equal(alive(), 55);
+  jump(m, wall, NPC_TILE.RESPAWN_MS + 30_000);
+  assert.equal(alive(), 55, "55 + 5 > npcCap − eventReserve: no respawn");
+  // Two more cleared (45 alive, three squads due): two fit back under the limit, the third waits.
+  clear(2);
+  assert.equal(alive(), 45);
+  jump(m, wall, NPC_TILE.RESPAWN_MS + 30_000);
+  assert.equal(alive(), limit, "up to the limit, never past it");
+  assert.equal(m.npcs.squads.filter((q) => q.type === "marauder" && q.gen === 1).length, 2);
+  jump(m, wall, 60_000);
+  assert.equal(alive(), limit);
+});
+
+test("NPC_TILE respawns: at most spawnBudget NPC spawns a cycle (the start included)", () => {
+  const T = NPC_TILE.TIERS[1];
+  const { m, wall, alive, clear } = respawnRoom(1, 6, 3);
+  assert.equal(m.npcs.squadSpawns, 18, "the start counts");
+  clear(2);
+  // 3 left in the budget: one squad of 3 fits, the next does not.
+  m.npcs.squadSpawns = T.spawnBudget - 3;
+  jump(m, wall, NPC_TILE.RESPAWN_MS + 30_000);
+  assert.equal(alive(), 15);
+  assert.equal(m.npcs.squadSpawns, T.spawnBudget);
+  jump(m, wall, 60_000);
+  assert.equal(alive(), 15, "the budget is spent");
+});
+
+test("NPC_TILE respawns: humanReserve runtime indexes stay free for humans", () => {
+  const T = NPC_TILE.TIERS[1];
+  const { m, wall, alive, clear } = respawnRoom(1, 6, 3);
+  clear(2);
+  // The dead NPCs' indexes come back after the quarantine (free-list); then humans until a squad of 3 would
+  // leave fewer than humanReserve indexes: runtimesLeft() − 3 < humanReserve.
+  jump(m, wall, NPC_TILE.FREE_LIST_QUARANTINE_MS + 2_000);
+  let n = 0;
+  while (m.runtimesLeft() - 3 >= T.humanReserve) enter(m, `h${n++}`);
+  assert.equal(m.runtimesLeft(), T.humanReserve + 2);
+  jump(m, wall, NPC_TILE.RESPAWN_MS + 30_000);
+  assert.equal(alive(), 12, "no respawn into the humans' reserve");
+  // One human leaves its index (outcome, no client, quarantine): one squad fits again, the second does not.
+  extractPlayer(m, m.currentOf("h0")!);
+  jump(m, wall, NPC_TILE.FREE_LIST_QUARANTINE_MS + 2_000);
+  assert.equal(m.runtimesLeft(), T.humanReserve + 3);
+  jump(m, wall, 60_000);
+  assert.equal(alive(), 15);
+  assert.equal(m.runtimesLeft(), T.humanReserve);
+  assert.equal(NPC.RESPAWN.MAX_PER_POST, 1, "one respawn per post (gen), as on the Steppe");
+});
+
+// ---------------------------------------------------------------- extracts of a fresh T1 spawn (HW §8.1 EVAC.FAR_PX)
+
+test("tile extract mask (HW §8.1): a fresh T1 spawn sees extracts beyond EVAC.FAR_PX (at least the farthest), a first raid and T2 see all", () => {
+  const { m } = tileMatch(T1);
+  const ex = m.map.extracts;
+  assert.ok(ex.length >= 2 && ex.length <= EVAC.MAX_PER_TILE);
+  const all = (1 << ex.length) - 1;
+  const expected = (p: { x: number; y: number }) => {
+    let mask = 0;
+    let far = 0;
+    ex.forEach((e, i) => {
+      const d = Math.hypot(e.x - p.x, e.y - p.y);
+      if (d > EVAC.FAR_PX) mask |= 1 << i;
+      if (d > Math.hypot(ex[far]!.x - p.x, ex[far]!.y - p.y)) far = i;
+    });
+    return mask || 1 << far;
+  };
+  const maskAt = (p: { x: number; y: number }, first = false) => (m as unknown as { tileExtractMask(p: { x: number; y: number }, first: boolean): number }).tileExtractMask(p, first);
+  // Next to an extract (everything within FAR_PX): only the farthest; across the hex: all of them.
+  const near = { x: ex[0]!.x, y: ex[0]!.y };
+  assert.equal(maskAt(near), expected(near));
+  assert.equal(maskAt(near) & 1, 0, "never the extract it stands on");
+  const farSide = { x: 2 * TILE.HEX.CX - ex[0]!.x, y: 2 * TILE.HEX.CY - ex[0]!.y };
+  assert.equal(maskAt(farSide), all);
+  assert.equal(maskAt(near, true), all, "a first raid sees every extract");
+  // Real entries: the mask of each spawn is the rule's (and never empty).
+  let partial = 0;
+  for (let i = 0; i < 24; i++) {
+    const rt = enter(m, `t1-${i}`);
+    assert.equal(rt.self.extractMask, expected(rt.pub), `spawn ${Math.round(rt.pub.x)},${Math.round(rt.pub.y)}`);
+    assert.ok(rt.self.extractMask !== 0);
+    if (rt.self.extractMask !== all) partial++;
+  }
+  assert.ok(partial > 0, "some T1 spawns are near an extract and do not see it");
+  assert.equal(enter(m, "rookie", { tutorial: true }).self.extractMask, all);
+  // T2: the paid exit, always visible; T3: no extract at all.
+  const t2 = tileMatch(T2).m;
+  assert.equal(enter(t2, "porter").self.extractMask, (1 << t2.map.extracts.length) - 1);
+  assert.equal(tileMatch(T3).m.map.extracts.length, 0);
+});
+
+// ---------------------------------------------------------------- the T2 key (HW §10.7)
+
+test("the tier key of a T2 tile (HW §10.7): one locked room; planKeys issues its key with ref <tile>#0; it reserves and opens with that key, a T2 key of another tile opens nothing", () => {
+  let seen = 0;
+  for (let seed = 1; seed <= 80 && seen === 0; seed++) {
+    const { m } = tileMatch(T2, { lootSeed: seed });
+    const locks = m.objectives.locks;
+    assert.equal(locks.length, 1, "one locked room on T2");
+    assert.equal(locks[0]!.key, "key_t2");
+    const keys: Array<{ def: string; ref?: string }> = [];
+    for (const plan of m.objectives.keyPlans) {
+      if (plan.holder === "container") for (const it of m.objectives.extraItems(Number(plan.at))) if (it.def === "key_t2") keys.push(it);
+    }
+    for (const rt of m.allRuntimes()) for (const it of rt.self.slots.values()) if (it.def === "key_t2") keys.push(it);
+    for (const k of keys) assert.equal(k.ref, `${T2}#0`);
+    seen += keys.length;
+  }
+  assert.ok(seen > 0, "the T2 key drops somewhere (objectives are on for tiles)");
+  const { m, wall } = tileMatch(T2, { mint: true });
+  const lock = m.objectives.locks[0]!;
+  const ref = m.objectives.keyRef(lock);
+  assert.equal(ref, `${T2}#0`);
+  const appeared: number[] = [];
+  const orig = m.mint.keyAppeared.bind(m.mint);
+  m.mint.keyAppeared = (l) => {
+    appeared.push(l.id);
+    orig(l);
+  };
+  m.objectives.onKeysSeen([makeItem(lock.key, { ref })]);
+  assert.deepEqual(appeared, [0], "the room reserves its stash when its key shows up");
+  const foreign = enter(m, "foreign");
+  foreign.self.slots.set("p0", cloneItem(makeItem(lock.key, { ref: "2,-1#0" })));
+  assert.equal(m.objectives.hasKey(foreign, lock), false);
+  const spot = doorSpot(m, lock);
+  put(foreign, spot.x, spot.y);
+  m.objectives.interact(foreign, -1);
+  for (let i = 0; i < 12; i++) jump(m, wall, 1000);
+  assert.equal(m.objectives.isOpen(0), false, "a T2 key of another tile opens nothing");
+  const opener = enter(m, "opener");
+  opener.self.slots.set("p0", cloneItem(makeItem(lock.key, { ref })));
+  put(opener, spot.x, spot.y);
+  assert.equal(m.objectives.interact(opener, -1), true);
+  for (let i = 0; i < 12; i++) jump(m, wall, 1000);
+  assert.equal(m.objectives.isOpen(0), true, "its own key opens it");
 });
