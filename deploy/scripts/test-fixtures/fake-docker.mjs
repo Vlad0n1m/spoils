@@ -13,6 +13,8 @@
 //   columns     { <table>: [columns] }   worldTiles: shorthand for world_tiles.host_id / next_host_id
 //   heartbeats  { <server id>: fresh room heartbeats }   tileHosts: world_tiles host ids
 //   maintenance stored window or null
+//   tilesLeft   { <server id>: world_tiles rows on it without a move away }
+//   psqlFail    a regex source: a query matching it fails like a lost connection (exit 2, no output)
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -205,6 +207,10 @@ function psql() {
     return state.psqlFileExit ?? 0;
   }
   log({ sql });
+  if (state.psqlFail && new RegExp(state.psqlFail).test(sql)) {
+    console.error("psql: error: connection to server failed (fake)");
+    return 2;
+  }
   const out = (v) => process.stdout.write(`${v}\n`);
   const columns = { ...(state.worldTiles ? { world_tiles: ["host_id", "next_host_id"] } : {}), ...(state.columns ?? {}) };
   const ids = (list) => list.split(",").map((s) => s.trim().replace(/^'|'$/g, ""));
@@ -216,6 +222,8 @@ function psql() {
     const known = ids(m[1]);
     const unknown = [...new Set((state.tileHosts ?? []).filter((h) => !known.includes(h)))].sort();
     out(unknown.join(" "));
+  } else if ((m = /from world_tiles where host_id in \(([^)]*)\) and \(next_host_id is null or next_host_id in/.exec(sql))) {
+    out(ids(m[1]).reduce((n, id) => n + (state.tilesLeft?.[id] ?? 0), 0));
   } else if ((m = /from raids where status = 'running' and server_id in \(([^)]*)\)/.exec(sql))) {
     out(ids(m[1]).reduce((n, id) => n + (state.rooms?.[id] ?? 0), 0));
   } else if ((m = /from raids where status = 'running' and server_id = '([^']*)'/.exec(sql))) {

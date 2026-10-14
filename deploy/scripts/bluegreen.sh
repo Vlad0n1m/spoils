@@ -99,13 +99,32 @@ colour_running_any() { # <colour>: 0 when any host of the colour has a live cont
   return 1
 }
 
-running_rooms() { # <colour>: rooms (raids rows) still running on its hosts
+running_rooms() { # <colour>: rooms (raids rows) still running on its hosts; fails when the database does not answer
+  local ids
   # shellcheck disable=SC2046
-  db_value "select count(*) from raids where status = 'running' and server_id in ($(sql_list $(host_ids "$1")))"
+  ids="$(sql_list $(host_ids "$1"))" || return 1
+  db_count "select count(*) from raids where status = 'running' and server_id in ($ids)"
 }
 
+# world_tiles_ready: 0 when WP-7's world_tiles.host_id / next_host_id exist, 1 when not; stops the
+# script when the database does not answer (never read as "before WP-7").
 world_tiles_ready() {
-  has_columns world_tiles host_id next_host_id
+  local rc=0
+  has_columns world_tiles host_id next_host_id || rc=$?
+  [ "$rc" -le 1 ] || die "database not reachable: cannot tell whether world_tiles exists" 1
+  return "$rc"
+}
+
+# tiles_left <colour>: world_tiles rows that stay on the colour after its rooms close — host_id on it
+# and no move away (next_host_id unset or on the same colour): a tile WP-7 assigned to one of its
+# hosts after `move` ran. Stopping the colour would leave such a tile without a host. 0 before WP-7.
+tiles_left() {
+  local rc=0 ids
+  has_columns world_tiles host_id next_host_id || rc=$?
+  case "$rc" in 0) ;; 1) echo 0; return 0 ;; *) return 1 ;; esac
+  # shellcheck disable=SC2046
+  ids="$(sql_list $(host_ids "$1"))" || return 1
+  db_count "select count(*) from world_tiles where host_id in ($ids) and (next_host_id is null or next_host_id in ($ids))"
 }
 
 web_healthy() {
@@ -124,17 +143,22 @@ stray_project_games() {
 
 # refuse_live_id <id> <takeover 0|1>: the duplicate GAME_SERVER_ID check (header).
 refuse_live_id() {
-  local id="$1" takeover="$2" where procs n
+  local id="$1" takeover="$2" where procs n rc
   sql_list "$id" >/dev/null
   where="$(live_containers "$id" | tr '\n' ' ')" || die "docker ps / inspect failed: cannot check GAME_SERVER_ID $id" 1
   [ -z "$where" ] || die "GAME_SERVER_ID $id is already running in container(s) ${where% }: a second process with a live id would void its rooms. Use status / down / restart-host" 2
   procs="$(game_processes "$id")"
   [ -z "$procs" ] || die "GAME_SERVER_ID $id is in the environment of a running process on this machine: $(printf '%s' "$procs" | head -n 1). Stop it first" 2
-  if has_columns room_heartbeats server_id at; then
-    n="$(db_value "select count(*) from room_heartbeats where server_id = '$id' and at > now() - interval '$HEARTBEAT_FRESH_S seconds'")"
+  rc=0
+  has_columns room_heartbeats server_id at || rc=$?
+  [ "$rc" -le 1 ] || die "database not reachable: cannot check GAME_SERVER_ID $id against the web" 1
+  if [ "$rc" = 0 ]; then
+    n="$(db_count "select count(*) from room_heartbeats where server_id = '$id' and at > now() - interval '$HEARTBEAT_FRESH_S seconds'")" \
+      || die "database not reachable: cannot check GAME_SERVER_ID $id against the web" 1
     [ "$n" = 0 ] || die "GAME_SERVER_ID $id is alive per the web: $n room heartbeat(s) in the last ${HEARTBEAT_FRESH_S}s (a process on another machine or a stand on this database?). Stop it first" 2
   else
-    n="$(db_value "select count(*) from raids where status = 'running' and server_id = '$id'")"
+    n="$(db_count "select count(*) from raids where status = 'running' and server_id = '$id'")" \
+      || die "database not reachable: cannot check GAME_SERVER_ID $id against the web" 1
     if [ "$n" != 0 ] && [ "$takeover" = 0 ]; then
       die "GAME_SERVER_ID $id has $n running room(s) and the database has no heartbeats (WP-7) to tell a live process from a dead one. Make sure no process with this id runs anywhere (another machine, a stand), then up --takeover (the boot voids those rooms)" 2
     fi
@@ -222,7 +246,8 @@ cmd_move() {
   world_tiles_ready || die "world_tiles.host_id / next_host_id do not exist: the tile move needs WP-7 (034_world.sql)" 4
   # WP-7 contract: host_id / next_host_id hold exactly the GAME_SERVER_ID of a compose host.
   # shellcheck disable=SC2046
-  unknown="$(db_value "select string_agg(distinct h, ' ' order by h) from (select host_id as h from world_tiles union all select next_host_id from world_tiles) x where h is not null and h not in ($(sql_list $(host_ids blue) $(host_ids green)))")"
+  unknown="$(db_value "select string_agg(distinct h, ' ' order by h) from (select host_id as h from world_tiles union all select next_host_id from world_tiles) x where h is not null and h not in ($(sql_list $(host_ids blue) $(host_ids green)))")" \
+    || die "database not reachable: cannot read world_tiles, nothing moved" 1
   [ -z "$unknown" ] || die "world_tiles.host_id / next_host_id hold ids the host map does not know: $unknown (WP-7 contract: the GAME_SERVER_ID of a compose host, <server>-hN / <server>-hNb)" 3
   colour_healthy "$to" || die "$to is not fully up and healthy: bluegreen.sh up $to first" 1
   # Pair the hosts by position: h1 ↔ h1b, ...
@@ -249,14 +274,22 @@ SQL
 }
 
 cmd_wait_drained() {
-  local colour="$1" timeout_min=50 waited=0 n
+  local colour="$1" timeout_min=50 waited=0 n t
   shift
   [ "${1:-}" = "--timeout-min" ] && timeout_min="${2:?}"
+  case "$timeout_min" in ''|*[!0-9]*) die "--timeout-min needs a number of minutes" 3 ;; esac
   other_colour "$colour" >/dev/null
   while :; do
-    n="$(running_rooms "$colour")"
-    [ "$n" = 0 ] && { say "$colour runs no room"; return 0; }
-    [ "$waited" -ge $((timeout_min * 60)) ] && die "$colour still runs $n room(s) after ${timeout_min} min" 1
+    n="$(running_rooms "$colour")" || die "database not reachable: cannot count the rooms of $colour" 1
+    t="$(tiles_left "$colour")" || die "database not reachable: cannot read world_tiles" 1
+    if [ "$n" = 0 ] && [ "$t" = 0 ]; then
+      say "$colour runs no room"
+      return 0
+    fi
+    if [ "$t" != 0 ]; then
+      warn "$t tile(s) are on $colour without a move away (assigned after move?): bluegreen.sh move $colour $(other_colour "$colour") again"
+    fi
+    [ "$waited" -ge $((timeout_min * 60)) ] && die "$colour still runs $n room(s), $t tile(s) stay on it after ${timeout_min} min" 1
     say "$colour still runs $n room(s), waiting"
     sleep "$POLL_S"
     waited=$((waited + POLL_S))
@@ -279,12 +312,17 @@ cmd_down() {
   if [ "$last" = 0 ]; then
     colour_healthy "$other" || die "$other is not fully up and healthy: refusing to stop $colour, the last live colour (never stop every host at once; --last only in the maintenance window)" 2
   else
-    n="$(in_world)"
+    n="$(in_world)" || die "--last: database not reachable, cannot tell whether the world is empty: refusing" 1
     [ "$n" = 0 ] || die "--last: $n player(s) / hop(s) still in the world; it must be empty (maintenance.sh wait-empty)" 2
   fi
-  n="$(running_rooms "$colour")"
+  n="$(running_rooms "$colour")" || die "database not reachable: cannot count the rooms of $colour, refusing to stop it" 1
   if [ "$n" != 0 ] && [ "$abandon" = 0 ]; then
     die "$colour still runs $n room(s): move its tiles and wait-drained first (stopping now would void them; in a maintenance window the tiles stop reopening after lobbyCloseAt, so wait-empty)" 2
+  fi
+  if [ "$last" = 0 ]; then
+    # The tiles of a compatible release must have moved: a tile still on this colour has no host after it.
+    n="$(tiles_left "$colour")" || die "database not reachable: cannot read world_tiles, refusing to stop $colour" 1
+    [ "$n" = 0 ] || die "$n tile(s) of world_tiles stay on $colour (no move away): bluegreen.sh move $colour $other, wait-drained $colour, then down" 2
   fi
   if [ "$last" = 1 ]; then
     # The rollback image of a breaking release: the next build goes onto the other colour, and even a
@@ -408,7 +446,7 @@ cmd_web() {
 
 cmd_stop_legacy() {
   local n cid img have
-  n="$(in_world)"
+  n="$(in_world)" || die "database not reachable: cannot tell whether the world is empty, the Steppe server keeps running" 1
   [ "$n" = 0 ] || die "$n player(s) / hop(s) in the world: the Steppe server stops only with an empty world (maintenance.sh wait-empty)" 2
   cid="$(container_of game-server)"
   if [ -z "$cid" ]; then
@@ -431,11 +469,15 @@ cmd_stop_legacy() {
 }
 
 cmd_rollback_steppe() {
-  local n colour
+  local n colour steppe_id
   window_set || die "no maintenance window: the Steppe rollback runs inside the window (lobby closed); maintenance.sh schedule first" 2
-  n="$(in_world)"
+  n="$(in_world)" || die "database not reachable: cannot tell whether the world is empty" 1
   [ "$n" = 0 ] || die "$n player(s) / hop(s) in the world: wait-empty first" 2
   [ -n "$(hosts steppe)" ] || die "no Steppe game-server service in docker-compose.yml" 3
+  # The Steppe id must not be alive anywhere else (a stand, a manual run): its boot would void that
+  # process's rooms. Its own empty shards from before stop-legacy are expected (takeover).
+  steppe_id="$(hosts steppe | awk 'NF {print $2; exit}')"
+  refuse_live_id "$steppe_id" 1
   [ -n "$(image_id spoils-game:steppe)" ] || die "no spoils-game:steppe image (stop-legacy / maintenance.sh stop-hosts tags it)" 2
   [ -n "$(image_id spoils-web:steppe)" ] || die "no spoils-web:steppe image (the first bluegreen.sh web tags the running Steppe web)" 2
   for colour in blue green; do

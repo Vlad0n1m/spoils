@@ -37,6 +37,11 @@ x-web: &web
   environment: &web-env
     DATABASE_URL: *db-url
     DATABASE_DIRECT_URL: *db-direct-url
+    # The web is not a game server. A Steppe-era .env may still carry GAME_SERVER_ID (world-1), and
+    # env_file would hand it to both web containers: the deploy scripts would then see them as game
+    # servers of that id (bluegreen.sh up refuses a "stray" game server; the host map check fails on
+    # the resolved model). Blanked here, whatever .env says.
+    GAME_SERVER_ID: ""
     # Replay chunks on disk, the index in the database (HW §13, WP-13). Both web containers mount the
     # same volume; REPLAY_VOLUME may be a host path of a separate disk (chown 1001:1001 it first).
     # Disk only with a budget: REPLAY_DIR is set ONLY when REPLAY_DISK_BUDGET_GB is (in .env). Without

@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkHosts, gameHosts, legacyHosts, nginxUpstreams } from "./check-hosts.mjs";
+import { checkHosts, gameHosts, legacyHosts, nginxUpstreams, nonGameServices } from "./check-hosts.mjs";
 import { MAINTENANCE_MIRROR, parseUtc, planWindow } from "./maintenance-plan.mjs";
 import { MAINTENANCE } from "../../packages/shared/src/world-rules.ts";
 
@@ -127,6 +127,29 @@ describe("host map: compose ↔ nginx", () => {
     assert.equal(idos.match(/proxy_pass http:\/\/game_steppe;/g)?.length, 2);
   });
 
+  test("an empty GAME_SERVER_ID is no game server: env_file puts `GAME_SERVER_ID=` of .env on web and web2", () => {
+    // `docker compose config` merges env_file into the environment: with the .env.example line the
+    // web containers carry the key (docker-compose.yml blanks it for them).
+    const m = model({
+      mutate: (x) => {
+        x.services.web.environment = { GAME_SERVER_ID: "" };
+        x.services.web2.environment = { GAME_SERVER_ID: " " };
+      },
+    });
+    assert.deepEqual(checkHosts(m, nginx), []);
+    assert.deepEqual(nonGameServices(m), ["migrate", "postgres", "web", "web2"]);
+    // A real id on a service without the label still counts (an unlabelled game server).
+    const labelless = model({ mutate: (x) => (x.services.web2.environment = { GAME_SERVER_ID: "world-1" }) });
+    assert.match(checkHosts(labelless, nginx).join("\n"), /web2: GAME_HOST_PATH "" is not/);
+  });
+
+  test("hosts sort by number, so blue and green pair up by position past h9 (h2 ↔ h2b, h10 ↔ h10b)", () => {
+    const m = model({ hosts: 11 });
+    const order = (colour) => gameHosts(m).filter((h) => h.colour === colour).map((h) => h.path);
+    assert.deepEqual(order("blue"), Array.from({ length: 11 }, (_, i) => `/h${i + 1}`));
+    assert.deepEqual(order("green"), Array.from({ length: 11 }, (_, i) => `/h${i + 1}b`));
+  });
+
   const composeCli = spawnSync("docker", ["compose", "version"], { encoding: "utf8" });
   // CI (GitHub's ubuntu runner has the compose CLI) must run these; elsewhere they skip without it.
   const composeSkip = composeCli.status === 0 || process.env.CI === "true" ? false : "docker compose CLI not installed";
@@ -138,6 +161,22 @@ describe("host map: compose ↔ nginx", () => {
     assert.match(r.stdout, /\[host-map\] profiles: blue green steppe\n/);
     assert.match(r.stdout, /\[check-hosts\] ok: 8 game hosts/);
     assert.match(r.stdout, /== CI step ok: host map/);
+  });
+
+  test("host-map.sh on the real docker-compose.yml with a production .env (.env.example, and a Steppe-era GAME_SERVER_ID=world-1)", { skip: composeSkip }, () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "spoils-env-"));
+    const steppeEra = path.join(tmp, "env");
+    writeFileSync(steppeEra, readFileSync(path.join(root, ".env.example"), "utf8").replace(/^GAME_SERVER_ID=.*$/m, "GAME_SERVER_ID=world-1"));
+    for (const envFile of [path.join(root, ".env.example"), steppeEra]) {
+      const r = spawnSync("bash", [path.join(root, "deploy/scripts/host-map.sh")], {
+        encoding: "utf8",
+        cwd: root,
+        env: { ...process.env, HOST_MAP_ENV_FILE: envFile },
+        timeout: 60_000,
+      });
+      assert.equal(r.status, 0, `${envFile}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /\[check-hosts\] ok: 8 game hosts/);
+    }
   });
   test("ci.sh: an unknown --only step is an error, not a green run", () => {
     const r = spawnSync("bash", [path.join(root, "scripts/ci.sh"), "--only", "host-map"], { encoding: "utf8", cwd: root });
@@ -853,5 +892,125 @@ describe("bluegreen.sh down --abandon-empty-rooms", () => {
     const r = run("bluegreen.sh", "down", "green", "--last", "--abandon-empty-rooms");
     assert.equal(r.code, 0, r.out);
     assert.deepEqual(composeCalls(r.calls, "stop"), GREEN);
+  });
+});
+
+// ---------------------------------------------------------------- adversarial review (WP-17 prep)
+
+describe("review: a database that does not answer is never an empty world", () => {
+  const FAIL_WORLD = "raid_entries";
+  test("stop-legacy keeps the Steppe server running", () => {
+    setup({ containers: { ...WEB, ...STEPPE }, psqlFail: FAIL_WORLD });
+    const r = run("bluegreen.sh", "stop-legacy");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /database not reachable/);
+    assert.deepEqual(composeCalls(r.calls, "stop"), []);
+    assert.deepEqual(tags(r.calls), []);
+  });
+  test("down --last --abandon-empty-rooms (the rollback path) stops nothing", () => {
+    setup({ containers: { ...WEB, ...running(GREEN, "sha256:rel-2") }, rooms: { "eu1-h2b": 3 }, psqlFail: FAIL_WORLD });
+    const r = run("bluegreen.sh", "down", "green", "--last", "--abandon-empty-rooms");
+    assert.equal(r.code, 1, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), []);
+  });
+  test("the hop count failing is not 'no hops' (raid_hops exists, its query fails)", () => {
+    setup({ containers: { ...WEB, ...STEPPE }, columns: { raid_hops: ["state"] }, psqlFail: "raid_hops where state" });
+    const r = run("bluegreen.sh", "stop-legacy");
+    assert.equal(r.code, 1, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), []);
+    setup({ containers: { ...WEB, ...STEPPE }, psqlFail: "information_schema" });
+    assert.equal(run("bluegreen.sh", "stop-legacy").code, 1, "a failed table lookup is not 'before WP-8'");
+  });
+  test("rollback-steppe stops no hex host", () => {
+    setup({
+      containers: { ...WEB, ...running(BLUE, "sha256:hex-1") },
+      maintenance: { at: "2026-11-02T03:00:00.000Z" },
+      images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game" },
+      psqlFail: FAIL_WORLD,
+    });
+    const r = run("bluegreen.sh", "rollback-steppe");
+    assert.equal(r.code, 1, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), []);
+    assert.deepEqual(composeCalls(r.calls, "up"), []);
+  });
+  test("maintenance.sh stop-hosts and wait-empty stop instead of reading 0; status says it does not know", () => {
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, maintenance: { at: "2026-11-02T03:00:00.000Z" }, psqlFail: FAIL_WORLD });
+    const stop = run("maintenance.sh", "stop-hosts");
+    assert.equal(stop.code, 1, stop.out);
+    assert.deepEqual(composeCalls(stop.calls, "stop"), []);
+    const wait = run("maintenance.sh", "wait-empty", "--timeout-min", "5");
+    assert.equal(wait.code, 1, wait.out);
+    assert.match(wait.out, /database not reachable/);
+    setup({ psqlFail: FAIL_WORLD });
+    assert.match(run("maintenance.sh", "status").out, /hops in flight: \? \(database not reachable\)/);
+  });
+  test("up: a failed heartbeat-table lookup refuses instead of falling back to the room count", () => {
+    setup({ psqlFail: "information_schema" });
+    const r = run("bluegreen.sh", "up", "blue");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /cannot check GAME_SERVER_ID eu1-h1/);
+    assert.deepEqual(composeCalls(r.calls, "up"), []);
+  });
+  test("down (compatible release): a failed room count refuses", () => {
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, psqlFail: "from raids where status" });
+    const r = run("bluegreen.sh", "down", "blue");
+    assert.equal(r.code, 1, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), []);
+  });
+});
+
+describe("review: the web containers are no game servers, whatever .env carries", () => {
+  test("a running web of this project with GAME_SERVER_ID=world-1 from env_file (Steppe-era .env) is not stray", () => {
+    const steppeWeb = { web: { ...WEB.web, env: { GAME_SERVER_ID: "world-1", NODE_ENV: "production" } } };
+    setup({ containers: { ...steppeWeb } });
+    const r = run("bluegreen.sh", "up", "blue");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(composeCalls(r.calls, "up"), BLUE);
+    // stop-legacy (first window): the old web is not "still running outside the host map".
+    setup({ containers: { ...steppeWeb, ...STEPPE } });
+    const s = run("bluegreen.sh", "stop-legacy");
+    assert.equal(s.code, 0, s.out);
+    assert.doesNotMatch(run("bluegreen.sh", "status").out, /extract-web-1/);
+  });
+  test("an unlabelled game server of another project with the same env still refuses", () => {
+    setup({ foreign: [{ name: "stand-web-1", project: "stand", service: "web", env: { GAME_SERVER_ID: "eu1-h1" } }] });
+    assert.equal(run("bluegreen.sh", "up", "blue").code, 2);
+  });
+  test("docker-compose.yml blanks GAME_SERVER_ID for the web containers (environment wins over env_file)", () => {
+    const text = readFileSync(path.join(root, "docker-compose.yml"), "utf8");
+    const web = text.slice(text.indexOf("x-web: &web"), text.indexOf("x-game-host:"));
+    assert.match(web, /environment: &web-env[\s\S]*\n    GAME_SERVER_ID: ""\n/);
+  });
+});
+
+describe("review: a compatible release never stops a colour that still holds tiles", () => {
+  test("down refuses while world_tiles keeps a tile on the colour without a move away", () => {
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, worldTiles: true, tilesLeft: { "eu1-h3": 1 } });
+    const r = run("bluegreen.sh", "down", "blue");
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /1 tile\(s\) of world_tiles stay on blue/);
+    assert.deepEqual(composeCalls(r.calls, "stop"), []);
+    // Before WP-7 (no world_tiles) and with every tile moved, down goes on.
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, worldTiles: true });
+    assert.equal(run("bluegreen.sh", "down", "blue").code, 0);
+  });
+  test("wait-drained waits for those tiles too and says to move again", () => {
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, worldTiles: true, tilesLeft: { "eu1-h2": 2 } });
+    const r = run("bluegreen.sh", "wait-drained", "blue", "--timeout-min", "0");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /2 tile\(s\) stay on it/);
+    assert.match(r.out, /move blue green again/);
+  });
+  test("rollback-steppe refuses while the Steppe id is alive in another container", () => {
+    setup({
+      containers: { ...WEB },
+      foreign: [{ name: "stand-steppe", project: "stand", service: "game-server", env: { GAME_SERVER_ID: "world-1" } }],
+      maintenance: { at: "2026-11-02T03:00:00.000Z" },
+      images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game" },
+    });
+    const r = run("bluegreen.sh", "rollback-steppe");
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /GAME_SERVER_ID world-1 is already running in container\(s\) stand-steppe/);
+    assert.deepEqual(composeCalls(r.calls, "up"), []);
   });
 });

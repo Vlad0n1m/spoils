@@ -12,9 +12,11 @@
 //   docker compose --profile blue --profile green --profile steppe config --format json | node deploy/scripts/check-hosts.mjs --compose-json -
 //   ... | node deploy/scripts/check-hosts.mjs --compose-json - --list blue     # "service id path port" lines
 //   ... | node deploy/scripts/check-hosts.mjs --compose-json - --list steppe   # "service id - port"
+//   ... | node deploy/scripts/check-hosts.mjs --compose-json - --list non-game # services without a game server
 //
 // Options: --compose-json <file|->  (required), --nginx <file> (default deploy/nginx/spoils.conf next
-// to this script), --list <colour> (print the hosts of a colour after the check).
+// to this script), --list <colour> (print the hosts of a colour after the check; `non-game`: the
+// services that run no game server).
 // Exit: 0 ok, 1 problems (listed on stderr), 3 bad input. Plain Node 20, no dependencies.
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -30,9 +32,34 @@ const PATH_RE = /^\/h([1-9][0-9]*)(b?)$/;
  *   colour: string, port: number | null, image: string }} GameHost
  */
 
-/** Services that run a game server: the spoils.game-server-id label or GAME_SERVER_ID in the environment. */
+/**
+ * Services that run a game server: the spoils.game-server-id label or a non-empty GAME_SERVER_ID in the
+ * environment. An empty GAME_SERVER_ID is not one: `docker compose config` merges env_file into the
+ * environment, so with a .env that has the line `GAME_SERVER_ID=` (.env.example) the web containers
+ * carry the key too (docker-compose.yml blanks it for them).
+ */
+function isGameService(s) {
+  return "spoils.game-server-id" in (s?.labels ?? {}) || String(s?.environment?.GAME_SERVER_ID ?? "").trim() !== "";
+}
 function gameServices(compose) {
-  return Object.entries(compose?.services ?? {}).filter(([, s]) => "GAME_SERVER_ID" in (s.environment ?? {}) || "spoils.game-server-id" in (s.labels ?? {}));
+  return Object.entries(compose?.services ?? {}).filter(([, s]) => isGameService(s));
+}
+
+/** Services of the model that run no game server (web, web2, cron, migrate, postgres). */
+export function nonGameServices(compose) {
+  return Object.entries(compose?.services ?? {})
+    .filter(([, s]) => !isGameService(s))
+    .map(([name]) => name)
+    .sort();
+}
+
+/** Sort key of a host path: /h2 < /h2b < /h10 (numeric, so blue and green pair up by position). */
+function pathOrder(a, b) {
+  const pa = PATH_RE.exec(a.path);
+  const pb = PATH_RE.exec(b.path);
+  if (pa && pb) return Number(pa[1]) - Number(pb[1]) || pa[2].localeCompare(pb[2]) || a.service.localeCompare(b.service);
+  if (pa || pb) return pa ? -1 : 1;
+  return a.service.localeCompare(b.service);
 }
 
 /** Game hosts (blue / green) of a resolved compose model. The Steppe server is legacyHosts(). */
@@ -55,7 +82,9 @@ export function gameHosts(compose) {
       image: String(s.image ?? ""),
     });
   }
-  return out.sort((a, b) => a.service.localeCompare(b.service));
+  // By host number, never by service name: bluegreen.sh move pairs the n-th blue host with the n-th
+  // green one, and a name sort puts game-h10 before game-h2 (and game-h10b before game-h1b).
+  return out.sort(pathOrder);
 }
 
 /** The Steppe server(s) of the rollback (label spoils.colour=steppe): { service, id, labelId, port }. */
@@ -227,7 +256,9 @@ function main(argv) {
     for (const p of problems) console.error(`[check-hosts] ${p}`);
     return 1;
   }
-  if (list === "steppe") {
+  if (list === "non-game") {
+    for (const name of nonGameServices(compose)) console.log(name);
+  } else if (list === "steppe") {
     for (const l of legacyHosts(compose)) console.log(`${l.service} ${l.id} - ${l.port}`);
   } else if (list) {
     for (const h of gameHosts(compose).filter((x) => x.colour === list)) console.log(`${h.service} ${h.id} ${h.path} ${h.port}`);

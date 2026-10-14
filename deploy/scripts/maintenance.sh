@@ -148,8 +148,10 @@ SQL
 # Rooms on the blue/green hosts. The Steppe server keeps opening an empty shard every cycle, so its
 # rooms are listed by status but never waited for (no player can enter them: the lobby is closed).
 host_rooms() {
+  local ids
   # shellcheck disable=SC2046
-  db_value "select count(*) from raids where status = 'running' and server_id in ($(sql_list $(host_ids blue) $(host_ids green)))"
+  ids="$(sql_list $(host_ids blue) $(host_ids green))" || return 1
+  db_count "select count(*) from raids where status = 'running' and server_id in ($ids)"
 }
 
 cmd_status() {
@@ -174,7 +176,7 @@ cmd_status() {
   if [ -n "$reader_phase" ] && [ "$reader_phase" != "$phase" ]; then
     warn "WARNING: the web reader reports phase $reader_phase, the stored window says $phase (clock, cache or a reader that reads it differently)"
   fi
-  say "players in a raid + hops in flight: $(in_world)"
+  say "players in a raid + hops in flight: $(in_world || echo "? (database not reachable)")"
   say "running rooms per host:"
   rooms_per_host | sed 's/^/  /'
 }
@@ -182,9 +184,11 @@ cmd_status() {
 cmd_wait_empty() {
   local timeout_min=60 waited=0 p r
   [ "${1:-}" = "--timeout-min" ] && timeout_min="${2:?}"
+  case "$timeout_min" in ''|*[!0-9]*) die "--timeout-min needs a number of minutes" 3 ;; esac
   while :; do
-    p="$(in_world)"
-    r="$(host_rooms)"
+    # A database that does not answer is never an empty world.
+    p="$(in_world)" || die "database not reachable: cannot count the players and hops in the world" 1
+    r="$(host_rooms)" || die "database not reachable: cannot count the rooms on the hosts" 1
     if [ "$p" = 0 ] && [ "$r" = 0 ]; then
       say "the world is empty"
       return 0
@@ -207,7 +211,7 @@ colour_up() { # <colour>: any host of the colour has a container (running or not
 cmd_stop_hosts() {
   local p live="" colour next
   window_set || die "no maintenance window scheduled: stopping every host outside a window would void live rooms" 2
-  p="$(in_world)"
+  p="$(in_world)" || die "database not reachable: cannot tell whether the world is empty, nothing stopped" 1
   [ "$p" = 0 ] || die "the world is not empty ($p player(s) / hop(s)): wait-empty first" 2
   for colour in blue green; do
     if colour_up "$colour"; then live="$live $colour"; fi

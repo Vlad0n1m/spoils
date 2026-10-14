@@ -18,6 +18,7 @@ PROC_ROOT="${PROC_ROOT:-/proc}"
 # A host is alive per the web when one of its rooms sent a heartbeat this recently: SERVER.OFFLINE_AFTER_MS
 # (20 s, packages/shared/src/world-rules.ts) plus a margin. WP-7 contract: room_heartbeats.server_id, .at.
 HEARTBEAT_FRESH_S="${HEARTBEAT_FRESH_S:-30}"
+case "$HEARTBEAT_FRESH_S" in ''|*[!0-9]*) echo "HEARTBEAT_FRESH_S must be a number of seconds" >&2; exit 3 ;; esac
 
 say() { echo "[$SCRIPT_NAME] $*"; }
 warn() { echo "[$SCRIPT_NAME] $*" >&2; }
@@ -83,10 +84,13 @@ compose_isolated() {
 
 # host_map_check: the static host map check (compose ↔ nginx, deploy/scripts/check-hosts.mjs) on the
 # isolated compose model with every profile. deploy/scripts/host-map.sh = scripts/ci.sh step "host map".
+# The .env is the committed template (.env.example, what a VPS .env starts from): `config` merges
+# env_file into the model, so a key of the template that lands on a non-game service (GAME_SERVER_ID=
+# on web) shows up here, not first on the VPS. HOST_MAP_ENV_FILE overrides it (tests).
 host_map_check() {
   local args=() p model profiles=""
   ISOLATED_DIR="$(mktemp -d)"
-  : > "$ISOLATED_DIR/.env"
+  cp "${HOST_MAP_ENV_FILE:-$ROOT/.env.example}" "$ISOLATED_DIR/.env" || die "cannot copy the env template" 3
   for p in $(compose_profiles compose_isolated); do
     args+=(--profile "$p")
     profiles="$profiles $p"
@@ -104,6 +108,8 @@ MODEL=""
 HOSTS_BLUE=""
 HOSTS_GREEN=""
 HOSTS_STEPPE=""
+# Services of the model that run no game server (web, web2, cron, migrate, postgres), space separated.
+NON_GAME_SERVICES=""
 # load_model: the compose model after the static host map check (check-hosts.mjs), and the hosts of
 # each colour ("service id path port" lines). Runs in the main shell (never inside $(...)), so a
 # failure stops the script.
@@ -116,6 +122,7 @@ load_model() {
   HOSTS_BLUE="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list blue)" || die "cannot list blue hosts" 3
   HOSTS_GREEN="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list green)" || die "cannot list green hosts" 3
   HOSTS_STEPPE="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list steppe)" || die "cannot list the Steppe server" 3
+  NON_GAME_SERVICES="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list non-game | tr '\n' ' ')" || die "cannot list the services" 3
   [ -n "$HOSTS_BLUE" ] && [ -n "$HOSTS_GREEN" ] || die "no blue or no green game hosts in docker-compose.yml" 3
 }
 
@@ -152,16 +159,25 @@ image_id() {
 # game_containers: "name project service id" of every RUNNING container of this machine that runs a
 # game server — the spoils.game-server-id label, else GAME_SERVER_ID in its environment: also an
 # unlabelled container of an older compose file, another compose project (a stand) or a plain
-# `docker run`. "-" for an empty project / service.
+# `docker run`. "-" for an empty project / service. An unlabelled container of THIS project whose
+# service runs no game server (NON_GAME_SERVICES: web, web2, cron...) is not one even with the
+# variable: the Steppe-era web got the whole .env (env_file), GAME_SERVER_ID=world-1 included.
 game_containers() {
-  local ids name project service label env id
+  local ids out name project service label env id
   ids="$(docker ps -q)" || return 1
   [ -n "$ids" ] || return 0
   # shellcheck disable=SC2086
-  docker inspect --format '{{.Name}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "spoils.game-server-id"}}|{{range .Config.Env}}{{.}}{{"\t"}}{{end}}' $ids \
+  out="$(docker inspect --format '{{.Name}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "spoils.game-server-id"}}|{{range .Config.Env}}{{.}}{{"\t"}}{{end}}' $ids)" || return 1
+  printf '%s\n' "$out" \
     | while IFS='|' read -r name project service label env; do
+        [ -n "$name" ] || continue
         id="$label"
-        [ -n "$id" ] || id="$(printf '%s' "$env" | tr '\t' '\n' | sed -n 's/^GAME_SERVER_ID=//p' | head -n 1)"
+        if [ -z "$id" ]; then
+          if [ "$project" = "$PROJECT" ] && [ -n "$service" ] && case " $NON_GAME_SERVICES " in *" $service "*) true ;; *) false ;; esac; then
+            continue
+          fi
+          id="$(printf '%s' "$env" | tr '\t' '\n' | sed -n 's/^GAME_SERVER_ID=//p' | head -n 1)"
+        fi
         [ -n "$id" ] || continue
         echo "${name#/} ${project:--} ${service:--} $id"
       done
@@ -183,26 +199,49 @@ game_processes() {
   done
 }
 
-# has_columns <table> <column>...: 0 when the table exists with every column (schema public).
+# db_count <sql>: a count(*) query; prints the number. Non-zero (and nothing printed) when psql fails or
+# answers anything but a number: callers that gate a destructive step must never read a failed query
+# as 0 (bash clears `set -e` inside $(...), so this check is explicit).
+db_count() {
+  local n
+  n="$(db_value "$1")" || return 1
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  echo "$n"
+}
+
+# has_columns <table> <column>...: 0 when the table exists with every column (schema public), 1 when it
+# does not, 2 when the database could not be asked (never read as "no such table").
 has_columns() {
-  local t="$1"
+  local t="$1" n tname cols
   shift
-  # shellcheck disable=SC2046
-  [ "$(db_value "select count(*) from information_schema.columns where table_schema = 'public' and table_name = '$(sql_list "$t" | tr -d "'")' and column_name in ($(sql_list "$@"))")" = "$#" ]
+  tname="$(sql_list "$t")" || return 2
+  cols="$(sql_list "$@")" || return 2
+  n="$(db_count "select count(*) from information_schema.columns where table_schema = 'public' and table_name = $tname and column_name in ($cols)")" || return 2
+  [ "$n" = "$#" ]
 }
 
 # in_world: players in a raid (active raid entries) plus hops in flight (raid_hops reserved /
 # committed, WP-8; 0 before that table exists). Zero = nobody's gear is at stake on any host.
+# Fails (non-zero, nothing printed) when the database does not answer: an unreadable world is never
+# an empty one (stop-legacy, down --last and stop-hosts act on this zero).
 in_world() {
-  local p h=0
-  p="$(db_value "select count(*) from raid_entries where status = 'active'")"
-  if has_columns raid_hops state; then h="$(db_value "select count(*) from raid_hops where state in ('reserved', 'committed')")"; fi
+  local p h=0 rc=0
+  p="$(db_count "select count(*) from raid_entries where status = 'active'")" || return 1
+  has_columns raid_hops state || rc=$?
+  case "$rc" in
+    0) h="$(db_count "select count(*) from raid_hops where state in ('reserved', 'committed')")" || return 1 ;;
+    1) ;;
+    *) return 1 ;;
+  esac
   echo $((p + h))
 }
 
-# window_set: 0 when a maintenance window is stored (economy_params.maintenance).
+# window_set: 0 when a maintenance window is stored (economy_params.maintenance), 1 when none; stops
+# the script when the database does not answer.
 window_set() {
-  [ -n "$(db_value "select 1 from economy_params where key = 'maintenance'")" ]
+  local v
+  v="$(db_value "select 1 from economy_params where key = 'maintenance'")" || die "database not reachable: cannot read the maintenance window" 1
+  [ -n "$v" ]
 }
 
 # sql_list <word...>: 'a','b','c' for an IN (...) list. Values must be [A-Za-z0-9_-] (game server ids).
