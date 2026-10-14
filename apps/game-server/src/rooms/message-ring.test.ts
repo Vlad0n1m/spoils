@@ -86,6 +86,23 @@ test("crash report: the accounts with a non-input message in the window, most re
   rel2();
 });
 
+test("a busy room: input and pings from everyone neither push the culprit's message out nor point at anyone", () => {
+  clearRings();
+  const now = 9_000_000;
+  const { ring, release } = registerRing("3f6c1a52-0000-4000-8000-000000000009");
+  // The culprit's message 5 s before the crash; then 20 players' input (30 a second) and pings (every 2 s).
+  ring.push({ at: now - 5_000, userId: "u-culprit", sessionId: "c", frame: frame(C2S.INV_MOVE) });
+  for (let t = now - 4_999; t <= now; t += 33) {
+    for (let p = 0; p < 20; p++) ring.push({ at: t, userId: `u-${p}`, sessionId: `s${p}`, frame: frame(C2S.INPUT) });
+  }
+  for (let p = 0; p < 20; p++) ring.push({ at: now - 100 - p, userId: `u-${p}`, sessionId: `s${p}`, frame: frame(C2S.PING) });
+  assert.deepEqual(crashSenders(now).map((x) => [x.userId, x.type]), [["u-culprit", C2S.INV_MOVE]]);
+  const es = ring.entries();
+  assert.equal(es.length, 1 + INTEGRITY.A10.CRASH_RING, "the culprit's message and the last routine frames, both kept");
+  assert.ok(es.every((e, i) => i === 0 || es[i - 1]!.at <= e.at), "oldest first");
+  release();
+});
+
 test("a dying process leaves its report on disk; the next boot posts it and deletes it once taken", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "crash-test-"));
   try {

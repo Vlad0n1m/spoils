@@ -1,10 +1,12 @@
 /**
  * Crash evidence for A-10 (docs/GUILD_SEASON_RULES.md §8.3, WP-13): each world room keeps a ring of the
- * last INTEGRITY.A10.CRASH_RING client frames it accepted (wall time, userId, session, size, the message
- * type, the first bytes). When the process dies (uncaughtExceptionMonitor — Node's own crash handling is
- * unchanged) or a tick throws, the rings go to the log, and a CrashReport names the accounts that sent a
- * non-input message within A10.CRASH_AFTER_MSG_MS (input frames come from everyone, 30 a second, and
- * point at nobody). A tick failure is posted to the web at once (CRASH_INGEST_PATH); a dying process
+ * last INTEGRITY.A10.CRASH_RING client messages it accepted (wall time, userId, session, size, the message
+ * type, the first bytes). Routine frames — movement input (30 a second from everyone) and the latency
+ * ping (every 2 s from everyone) — go to a ring of their own of the same size: in one shared ring a busy
+ * room's input would push every other message out within a fraction of a second, and no message of the
+ * last CRASH_AFTER_MSG_MS would be left to name. When the process dies (uncaughtExceptionMonitor — Node's
+ * own crash handling is unchanged) or a tick throws, both rings go to the log, and a CrashReport names the
+ * accounts that sent a non-routine message within A10.CRASH_AFTER_MSG_MS (routine frames point at nobody). A tick failure is posted to the web at once (CRASH_INGEST_PATH); a dying process
  * writes its report to CRASH_DIR synchronously and the next boot posts it. The web turns a report with
  * senders into an A-10 `crash_after_msg` flag (a reviewer looks; nobody is sanctioned by it). Only frame
  * heads and message types are kept, never a payload.
@@ -48,29 +50,53 @@ export function frameType(frame: Uint8Array): string {
   return t;
 }
 
-export class MessageRing {
+/** Message types every client sends on a timer: they point at nobody (A-10). */
+export const ROUTINE_TYPES: ReadonlySet<string> = new Set<string>([C2S.INPUT, C2S.PING]);
+
+/** A fixed-size ring of entries, oldest first. */
+class Ring {
   private readonly buf: Array<RingEntry | undefined>;
   private next = 0;
   private size = 0;
 
-  constructor(readonly capacity: number = INTEGRITY.A10.CRASH_RING) {
+  constructor(private readonly capacity: number) {
     this.buf = new Array<RingEntry | undefined>(capacity);
+  }
+
+  push(e: RingEntry): void {
+    this.buf[this.next] = e;
+    this.next = (this.next + 1) % this.capacity;
+    if (this.size < this.capacity) this.size++;
+  }
+
+  entries(): RingEntry[] {
+    const out: RingEntry[] = [];
+    for (let k = 0; k < this.size; k++) out.push(this.buf[(this.next - this.size + k + this.capacity) % this.capacity]!);
+    return out;
+  }
+}
+
+export class MessageRing {
+  /** The last `capacity` messages that are not routine (ROUTINE_TYPES), and the last `capacity` routine frames. */
+  private readonly main: Ring;
+  private readonly routine: Ring;
+
+  constructor(readonly capacity: number = INTEGRITY.A10.CRASH_RING) {
+    this.main = new Ring(capacity);
+    this.routine = new Ring(capacity);
   }
 
   push(e: { at: number; userId: string; sessionId: string; frame: Uint8Array }): void {
     const n = Math.min(HEAD_BYTES, e.frame.length);
     let head = "";
     for (let i = 0; i < n; i++) head += e.frame[i]!.toString(16).padStart(2, "0");
-    this.buf[this.next] = { at: e.at, userId: e.userId, sessionId: e.sessionId, bytes: e.frame.length, head, type: frameType(e.frame) };
-    this.next = (this.next + 1) % this.capacity;
-    if (this.size < this.capacity) this.size++;
+    const type = frameType(e.frame);
+    (ROUTINE_TYPES.has(type) ? this.routine : this.main).push({ at: e.at, userId: e.userId, sessionId: e.sessionId, bytes: e.frame.length, head, type });
   }
 
-  /** Oldest first. */
+  /** Both rings, oldest first. */
   entries(): RingEntry[] {
-    const out: RingEntry[] = [];
-    for (let k = 0; k < this.size; k++) out.push(this.buf[(this.next - this.size + k + this.capacity) % this.capacity]!);
-    return out;
+    return [...this.main.entries(), ...this.routine.entries()].sort((a, b) => a.at - b.at);
   }
 }
 
@@ -104,15 +130,15 @@ export function crashReport(now: number, only: string | null = null): string {
 }
 
 /**
- * Accounts with a non-input message within A10.CRASH_AFTER_MSG_MS before `now` (all rooms, or `only`), the
- * most recent first.
+ * Accounts with a non-routine message (ROUTINE_TYPES) within A10.CRASH_AFTER_MSG_MS before `now` (all rooms,
+ * or `only`), the most recent first.
  */
 export function crashSenders(now: number, only: string | null = null): CrashSender[] {
   const by = new Map<string, CrashSender>();
   for (const [matchId, ring] of rings) {
     if (only && matchId !== only) continue;
     for (const e of ring.entries()) {
-      if (!e.userId || e.type === C2S.INPUT || now - e.at > INTEGRITY.A10.CRASH_AFTER_MSG_MS || e.at > now) continue;
+      if (!e.userId || ROUTINE_TYPES.has(e.type) || now - e.at > INTEGRITY.A10.CRASH_AFTER_MSG_MS || e.at > now) continue;
       const k = `${e.userId}|${matchId}`;
       const s = by.get(k);
       if (!s) by.set(k, { userId: e.userId, matchId, lastAt: e.at, msgs: 1, type: e.type || e.head });
@@ -128,7 +154,7 @@ export function crashSenders(now: number, only: string | null = null): CrashSend
   return [...by.values()].sort((a, b) => b.lastAt - a.lastAt);
 }
 
-/** The crash report of `now` (null when no account sent anything but input in the window). */
+/** The crash report of `now` (null when no account sent anything but routine frames in the window). */
 export function crashRecord(now: number, kind: CrashReport["kind"], error: unknown, only: string | null = null, server = process.env.GAME_SERVER_ID ?? ""): CrashReport | null {
   const senders = crashSenders(now, only);
   if (senders.length === 0) return null;
