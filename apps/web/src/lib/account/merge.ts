@@ -12,7 +12,7 @@ import { inheritPayoutDest } from "../integrity/payout-dest";
 import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
-import { seasonLeaderboard } from "../season/points";
+import { boardTopGuildIds } from "../season/points";
 import { lastMemberBlock, removeMember } from "../guild/members";
 
 /**
@@ -156,7 +156,7 @@ async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: 
   if ((await openFlagCount(q, [a.id, b.id])) > 0) return "open_flags";
   const locks = seasonLocks(season);
   if (locks && inMergeLock(locks, now.getTime())) {
-    const top = await topGuildIds(q, season, SEASON_RULES.TOP_PLACES);
+    const top = await boardTopGuildIds(q, season, SEASON_RULES.TOP_PLACES, now.getTime());
     const seasonFrom = locks.endsAt - SEASON_RULES.LENGTH_DAYS * DAY_MS;
     const held = await seasonRosterMembers(q, [a.id, b.id], top, { now: now.getTime(), lockAt: locks.rosterLockAt, seasonFrom });
     if (held.length > 0) return "season_lock";
@@ -172,15 +172,6 @@ async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: 
     return "guild_last_member";
   }
   return null;
-}
-
-/** Guild ids of the board's first `n` places (the season board, lib/season/points.ts). */
-async function topGuildIds(q: Db | Tx, season: SeasonInfo, n: number): Promise<string[]> {
-  const board = await seasonLeaderboard(q as Db, season, null, n);
-  const tags = board.rows.map((r) => r.tag);
-  if (tags.length === 0) return [];
-  const r = await q.execute<{ id: string }>(sql`select id::text as id from guilds where tag in (${sql.join(tags.map((t) => sql`${t}`), sql`, `)})`);
-  return r.rows.map((x) => x.id);
 }
 
 async function summaryOf(q: Db | Tx, u: UserRow): Promise<AccountSummary> {

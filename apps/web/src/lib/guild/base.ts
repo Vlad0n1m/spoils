@@ -15,8 +15,11 @@ import {
   baseLevel,
   baseLevelLabel,
   bpLabel,
+  cosmeticDef,
   gateResourceLive,
   gateRowLabel,
+  guildDesign,
+  isGuildSlot,
   itemDef,
   poweredLabel,
   rationDenyLabel,
@@ -43,6 +46,7 @@ import { currentSeason, type SeasonInfo } from "../season/config";
 import { lockUsers, ms, type Q } from "../social/common";
 import { lockLiveGuild, memberRow, runDuePending, systemLine } from "./members";
 import { rationCheck } from "./ration";
+import { cosmeticsState, returnDeadOrders } from "./cosmetics";
 import { isOfficer } from "./rules";
 import { depositCandidates, storageRows, storageUsedSlots, takenToday, tenureNow } from "./storage";
 import type { GuildBaseDto, GuildBaseLogDto, GuildErrCode } from "./types";
@@ -194,6 +198,17 @@ function logText(kind: GuildBaseLogKind, d: Record<string, unknown>): string {
       const r = d.resource as ResourceKey;
       return `Donated ${RESOURCE_NAME[r] ?? "resources"} (${bpLabel(n("bp"))})`;
     }
+    case "design":
+      return `Bought the design ${guildDesign(d.design)?.name ?? "?"}`;
+    case "equip": {
+      const slot = isGuildSlot(d.slot) ? (BASE.UNLOCK_LABEL[BASE.SLOT_UNLOCK[d.slot]] ?? d.slot) : "a slot";
+      return d.design ? `Put ${guildDesign(d.design)?.name ?? "?"} in the ${slot.toLowerCase()}` : `Cleared the ${slot.toLowerCase()}`;
+    }
+    case "print": {
+      const skin = cosmeticDef(d.skin)?.name ?? "a skin";
+      const spent = bpLabel(Object.values((d.spend ?? {}) as Record<string, number>).reduce((a, b) => a + Number(b), 0));
+      return d.returned ? `The print of ${skin} was not paid: ${spent} back in the store` : `Printed ${skin} (${spent})`;
+    }
   }
 }
 
@@ -206,6 +221,8 @@ export async function getBaseState(db: Db, me: string, now: number, season: Seas
     m = await memberRow(db, self);
     if (!m) return null;
   }
+  // A print whose payment died gives its BP back before the store is read (GS §4.6).
+  await returnDeadOrders(db, now, m.guildId);
   const level = await ensureBase(db, m.guildId);
   const store = await readStore(db, m.guildId);
   const params = await baseParams(db, season);
@@ -263,7 +280,7 @@ export async function getBaseState(db: Db, me: string, now: number, season: Seas
       depositDeny: depositDeny === null ? null : storageDenyLabel(depositDeny),
       mine: depositDeny === null ? await depositCandidates(db, self) : [],
     },
-    unlocks: BASE.LEVELS.flatMap((l) => l.unlocks.map((u) => ({ key: u, label: BASE.UNLOCK_LABEL[u] ?? u, level: l.level, open: l.level <= level }))),
+    cosmetics: await cosmeticsState(db, m.guildId, self, level, officer, params.scale),
     log: log.rows.map(
       (x): GuildBaseLogDto => ({ at: ms(x.at) ?? 0, kind: x.kind, nickname: x.nickname ?? "", text: logText(x.kind, x.data ?? {}) }),
     ),

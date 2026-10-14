@@ -21,6 +21,15 @@
 --                         delay after T−21): run_at, then done / cancelled / void.
 --   guild_tag_holds       M-7: tags of guilds with season points held until Final + 90 days (`until`), prize
 --                         winners' tags forever (until NULL, WP-16 writes them).
+--   guild_designs         B-7: the designs a guild owns (bought in the store for SPOILS by the leader or an officer;
+--                         the catalog: packages/shared/src/guild-designs.ts).
+--   guild_slots           B-7: the design worn in each cosmetic slot its base level opened (one per guild and slot).
+--   guild_cosmetic_orders B-7 and the workshop (GS §4.6): a design purchase or a skin print waiting for its SPOILS
+--                         payment intent (reason guild_design / guild_print, ref = the order id); a print holds the
+--                         BP it took from the base store (`spend`) and gives it back when the intent dies unpaid.
+--   guild_top10_marks     M-6: guilds that placed in the board's top 10 this season (first and last time, best
+--                         place): "a guild ever in the top 10 cannot disband until Final".
+--   pass_unlocks_source + 'workshop'  a skin printed in a guild workshop for its member (bound to them).
 --   guild_members.recruit_since   M-2: set while the member sits on a recruit seat (joined below level 10 with the
 --                         20 main seats full); cleared when a main seat frees; the 21-day term counts from it.
 --   item_state 'guild_store'      a unique lying in a guild storage.
@@ -31,7 +40,7 @@
 -- invariants (lib/admin/invariants/guild-base.ts).
 --
 -- Names match the Drizzle schema (block `// --- WP-12 ---`), so `pnpm --filter web db:push` shows no diff
--- afterwards. Extending only: new tables, a nullable column, an enum value, parameter rows, a backfill.
+-- afterwards. Extending only: new tables, a nullable column, an enum value, wider CHECKs, parameter rows, a backfill.
 -- Idempotent:
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/038_guild_base.sql
 
@@ -80,8 +89,12 @@ create table if not exists guild_base_log (
   kind text not null,
   data jsonb not null default '{}'::jsonb,
   at timestamp with time zone not null default now(),
-  constraint guild_base_log_kind check (kind in ('upgrade', 'ration', 'deposit', 'withdraw', 'donate'))
+  constraint guild_base_log_kind check (kind in ('upgrade', 'ration', 'deposit', 'withdraw', 'donate', 'design', 'equip', 'print'))
 );
+-- A database that ran an earlier draft of this file (before design / equip / print): the same check, rebuilt.
+alter table guild_base_log drop constraint if exists guild_base_log_kind;
+alter table guild_base_log add constraint guild_base_log_kind
+  check (kind in ('upgrade', 'ration', 'deposit', 'withdraw', 'donate', 'design', 'equip', 'print'));
 create index if not exists guild_base_log_guild_idx on guild_base_log (guild_id, id);
 create index if not exists guild_base_log_take_idx on guild_base_log (user_id, at) where kind = 'withdraw';
 
@@ -150,6 +163,56 @@ create table if not exists guild_tag_holds (
   created_at timestamp with time zone not null default now(),
   constraint guild_tag_holds_reason check (reason in ('season', 'prize'))
 );
+
+create table if not exists guild_designs (
+  guild_id uuid not null,
+  design_id text not null,
+  bought_by uuid,
+  order_id uuid,
+  at timestamp with time zone not null default now(),
+  constraint guild_designs_guild_id_design_id_pk primary key (guild_id, design_id)
+);
+
+create table if not exists guild_slots (
+  guild_id uuid not null,
+  slot text not null,
+  design_id text not null,
+  set_by uuid,
+  at timestamp with time zone not null default now(),
+  constraint guild_slots_guild_id_slot_pk primary key (guild_id, slot),
+  constraint guild_slots_slot check (slot in ('tag_color', 'emblem', 'flag', 'extract_anim', 'tag_frame', 'banner', 'base_look'))
+);
+
+create table if not exists guild_cosmetic_orders (
+  id uuid primary key,
+  guild_id uuid not null,
+  user_id uuid not null,
+  kind text not null,
+  item_id text not null,
+  target_id uuid,
+  intent_id uuid not null,
+  spend jsonb not null default '{}'::jsonb,
+  status text not null default 'pending',
+  created_at timestamp with time zone not null default now(),
+  closed_at timestamp with time zone,
+  constraint guild_cosmetic_orders_kind check (kind in ('design', 'print')),
+  constraint guild_cosmetic_orders_status check (status in ('pending', 'done', 'returned'))
+);
+create unique index if not exists guild_cosmetic_orders_intent_idx on guild_cosmetic_orders (intent_id);
+create index if not exists guild_cosmetic_orders_guild_idx on guild_cosmetic_orders (guild_id) where status = 'pending';
+
+create table if not exists guild_top10_marks (
+  season_id text not null,
+  guild_id uuid not null,
+  first_at timestamp with time zone not null,
+  last_at timestamp with time zone not null,
+  best_place smallint not null,
+  constraint guild_top10_marks_season_id_guild_id_pk primary key (season_id, guild_id)
+);
+
+alter table pass_unlocks drop constraint if exists pass_unlocks_source;
+alter table pass_unlocks add constraint pass_unlocks_source
+  check (source in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr', 'workshop'));
 
 alter table guild_members add column if not exists recruit_since timestamp with time zone;
 

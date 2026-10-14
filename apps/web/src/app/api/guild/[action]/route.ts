@@ -1,4 +1,4 @@
-import { disbandScheduledLabel, parseGuildTag, type GuildJoinMode } from "@extract/shared";
+import { bigKickLabel, disbandScheduledLabel, parseGuildTag, top10DelayLabel, type GuildJoinMode } from "@extract/shared";
 import { db } from "@/db/client";
 import { json, readJson } from "@/lib/lobby/route-helpers";
 import { deleteChat, reportChat } from "@/lib/guild/chat";
@@ -30,14 +30,18 @@ const NICK_ACTIONS: ReadonlySet<GuildAction> = new Set([
   "transfer-cancel",
 ]);
 
-function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?: string; runAt?: number }): string {
+/** The answer of a delayed action (M-5, M-6, the top-10 delay): when it runs and who may cancel, from the rules book. */
+function delayedText(action: GuildAction, nickname: string, why: "big_kick" | "top10" | undefined): string {
+  if (action === "disband") return disbandScheduledLabel();
+  if (action === "kick" && why === "big_kick") return bigKickLabel(nickname);
+  return `${action === "kick" ? `Kick of ${nickname}` : `Leadership to ${nickname}`} scheduled. ${top10DelayLabel()}`;
+}
+
+function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?: string; runAt?: number; why?: "big_kick" | "top10" }): string {
   const g = r.tag ? `[${r.tag}]${r.name ? ` ${r.name}` : ""}` : "the guild";
   const n = r.nickname ?? "";
   // WP-12 (M-5, M-6, the top-10 delay): a delayed action says so; the builders carry the rule numbers.
-  if (r.runAt !== undefined) {
-    if (action === "disband") return disbandScheduledLabel();
-    return `${action === "kick" ? `Kick of ${n}` : `Leadership to ${n}`} scheduled: it runs later unless an officer cancels it.`;
-  }
+  if (r.runAt !== undefined) return delayedText(action, n, r.why);
   switch (action) {
     case "create":
       return `${g} is reserved for you. Pay to found it.`;

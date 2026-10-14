@@ -1,7 +1,8 @@
 /**
  * The guild cron routes of WP-12 (docs/GUILD_SEASON_RULES.md M-2, M-5, M-6) against the package's test
  * database: guild-recruit-term (daily 00:15 UTC: recruits past BASE.RECRUIT_TERM_DAYS leave as kicked, then
- * due delayed actions) and guild-pending (every 5 minutes: due delayed actions). Both answer 401 without
+ * due delayed actions) and guild-pending (every 5 minutes: due delayed actions, the top-10 marks, the officer cap,
+ * dead design / print orders). Both answer 401 without
  * `Authorization: Bearer <CRON_SECRET>` before any database work; an authorized call reports its counts and
  * a second one finds nothing left. The sweeps themselves: lib/guild/guild-base.test.ts.
  * The routes read the app's `db` (db/client.ts, DATABASE_URL): the test points it at TEST_DATABASE_URL
@@ -113,11 +114,28 @@ describe("GET /api/cron/guild-recruit-term and /api/cron/guild-pending (WP-12)",
     }
     const first = await call(pending, "guild-pending", `Bearer ${SECRET}`);
     assert.equal(first.status, 200);
-    assert.deepEqual(await first.json(), { ok: true, pending: 1 });
+    assert.deepEqual(await first.json(), { ok: true, pending: 1, top10: 0, officers: 0, orders: 0 });
     assert.equal(await memberOf(due.member), null);
     assert.deepEqual((await ended(due.member)).map((x) => x.end), ["kicked"]);
     assert.equal(await memberOf(later.member), later.guildId);
     const again = await call(pending, "guild-pending", `Bearer ${SECRET}`);
-    assert.deepEqual(await again.json(), { ok: true, pending: 0 });
+    assert.deepEqual(await again.json(), { ok: true, pending: 0, top10: 0, officers: 0, orders: 0 });
+  });
+
+  test("guild-pending: officers past the base level's cap step down (GS §4.2), once", async () => {
+    const x = await guildWith({ joinedAgo: 10 * DAY });
+    const extra = [];
+    for (let i = 0; i < 4; i++) {
+      const u = (await makeUser(db)).toLowerCase();
+      await db.execute(sql`
+        insert into guild_members (user_id, guild_id, role, joined_at, chat_seen_id) values (${u}::uuid, ${x.guildId}::uuid, 'officer', ${new Date(Date.now() - (9 - i) * DAY)}, 0)`);
+      extra.push(u);
+    }
+    const first = await call(pending, "guild-pending", `Bearer ${SECRET}`);
+    assert.deepEqual(await first.json(), { ok: true, pending: 0, top10: 0, officers: 1, orders: 0 });
+    const role = await db.execute<{ role: string }>(sql`select role from guild_members where user_id = ${extra[3]!}::uuid`);
+    assert.equal(role.rows[0]!.role, "member", "the newest officer steps down");
+    const again = await call(pending, "guild-pending", `Bearer ${SECRET}`);
+    assert.deepEqual(await again.json(), { ok: true, pending: 0, top10: 0, officers: 0, orders: 0 });
   });
 });

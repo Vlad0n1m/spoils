@@ -33,6 +33,7 @@ export * from "./resource-events.js";
 export * from "./tile-loot.js";
 export * from "./season-rules.js";
 export * from "./guild-base.js";
+export * from "./guild-designs.js";
 export * from "./chat.js";
 export * from "./integrity-rules.js";
 export * from "./crash-report.js";

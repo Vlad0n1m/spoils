@@ -43,7 +43,7 @@ export async function seasonPublic(db: Db, me: string | null, now: number, seaso
   const wallet = payWallets()?.pool ?? null;
   const [pool, board, price] = await Promise.all([
     seasonPool(db, season.id),
-    seasonLeaderboard(db, season, me),
+    seasonLeaderboard(db, season, me, SEASON.LEADERBOARD_SIZE, now),
     spoilsSpot.get().catch(() => null),
   ]);
   return {
@@ -63,7 +63,7 @@ export async function seasonMe(db: Db, me: string, now: number, season: SeasonIn
   let myPoints = 0;
   if (m) {
     const st = await guildSeasonStanding(db, season, m.guildId, me, now);
-    const board = await seasonLeaderboard(db, season, me, 1);
+    const board = await seasonLeaderboard(db, season, me, 1, now);
     myPoints = st.mine;
     guild = {
       tag: m.tag,

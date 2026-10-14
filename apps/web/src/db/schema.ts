@@ -1333,7 +1333,8 @@ export const passUnlocks = pgTable(
     // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 021; removed when it no longer does).
     // 'store': a cosmetic bought in the SPOILS store (lib/store, migration 031).
     // --- WP-3 --- 'cr': a CR cosmetic bought from the trader (lib/market/trader.ts buyCrCosmetic, migration 033).
-    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr')`),
+    // --- WP-12 --- 'workshop': a skin printed in a guild workshop for its member (lib/guild/cosmetics.ts, migration 038).
+    source: check("pass_unlocks_source", sql`${t.source} in ('pass', 'trophy', 'invite', 'donation', 'seeker', 'skr', 'store', 'cr', 'workshop')`),
   }),
 );
 
@@ -2376,7 +2377,7 @@ export const guildDonations = pgTable(
   }),
 );
 
-export type GuildBaseLogKind = "upgrade" | "ration" | "deposit" | "withdraw" | "donate";
+export type GuildBaseLogKind = "upgrade" | "ration" | "deposit" | "withdraw" | "donate" | "design" | "equip" | "print";
 
 /** The base journal the whole guild sees (GS §4.5, §6.4). */
 export const guildBaseLog = pgTable(
@@ -2392,7 +2393,7 @@ export const guildBaseLog = pgTable(
   (t) => ({
     guild: index("guild_base_log_guild_idx").on(t.guildId, t.id),
     take: index("guild_base_log_take_idx").on(t.userId, t.at).where(sql`kind = 'withdraw'`),
-    kind: check("guild_base_log_kind", sql`${t.kind} in ('upgrade', 'ration', 'deposit', 'withdraw', 'donate')`),
+    kind: check("guild_base_log_kind", sql`${t.kind} in ('upgrade', 'ration', 'deposit', 'withdraw', 'donate', 'design', 'equip', 'print')`),
   }),
 );
 
@@ -2478,6 +2479,80 @@ export const guildPendingActions = pgTable(
     due: index("guild_pending_actions_due_idx").on(t.runAt).where(sql`status = 'pending'`),
     kind: check("guild_pending_actions_kind", sql`${t.kind} in ('kick', 'transfer', 'disband')`),
     status: check("guild_pending_actions_status", sql`${t.status} in ('pending', 'done', 'cancelled', 'void')`),
+  }),
+);
+
+/** B-7: a design a guild owns (catalog: packages/shared/src/guild-designs.ts). */
+export const guildDesigns = pgTable(
+  "guild_designs",
+  {
+    guildId: uuid("guild_id").notNull(),
+    designId: text("design_id").notNull(),
+    boughtBy: uuid("bought_by"),
+    orderId: uuid("order_id"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.designId] }),
+  }),
+);
+
+/** B-7: the design worn in each cosmetic slot the base level opened. */
+export const guildSlots = pgTable(
+  "guild_slots",
+  {
+    guildId: uuid("guild_id").notNull(),
+    slot: text("slot").notNull(),
+    designId: text("design_id").notNull(),
+    setBy: uuid("set_by"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.guildId, t.slot] }),
+    slot: check("guild_slots_slot", sql`${t.slot} in ('tag_color', 'emblem', 'flag', 'extract_anim', 'tag_frame', 'banner', 'base_look')`),
+  }),
+);
+
+/**
+ * B-7 / the workshop (GS §4.6): a design purchase or a skin print waiting for its SPOILS intent (reason
+ * guild_design / guild_print, ref = id). A print holds the BP it took from the base store (`spend`) until the
+ * intent is paid (done) or dies unpaid (returned to the store).
+ */
+export const guildCosmeticOrders = pgTable(
+  "guild_cosmetic_orders",
+  {
+    id: uuid("id").primaryKey(),
+    guildId: uuid("guild_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    kind: text("kind").$type<"design" | "print">().notNull(),
+    itemId: text("item_id").notNull(),
+    targetId: uuid("target_id"),
+    intentId: uuid("intent_id").notNull(),
+    spend: jsonb("spend").$type<Record<string, number>>().notNull().default(sql`'{}'::jsonb`),
+    status: text("status").$type<"pending" | "done" | "returned">().notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    intent: uniqueIndex("guild_cosmetic_orders_intent_idx").on(t.intentId),
+    guild: index("guild_cosmetic_orders_guild_idx").on(t.guildId).where(sql`status = 'pending'`),
+    kind: check("guild_cosmetic_orders_kind", sql`${t.kind} in ('design', 'print')`),
+    status: check("guild_cosmetic_orders_status", sql`${t.status} in ('pending', 'done', 'returned')`),
+  }),
+);
+
+/** M-6: a guild that placed in the board's top 10 this season (cannot disband until Final). */
+export const guildTop10Marks = pgTable(
+  "guild_top10_marks",
+  {
+    seasonId: text("season_id").notNull(),
+    guildId: uuid("guild_id").notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
+    lastAt: timestamp("last_at", { withTimezone: true }).notNull(),
+    bestPlace: smallint("best_place").notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.seasonId, t.guildId] }),
   }),
 );
 
