@@ -1,0 +1,219 @@
+/**
+ * Pure helpers of the safe schema push (scripts/db-migrate.ts, HEX_WORLD_PLAN §0.2, WP-17):
+ * which statements of a drizzle-kit push are additive (safe on a live database) and which DB objects
+ * the schema does not know (a push would drop them). No database, no drizzle-kit here: unit-tested.
+ */
+
+export type StatementKind = "additive" | "destructive";
+
+export interface ClassifiedStatement {
+  sql: string;
+  kind: StatementKind;
+  /** Why it is destructive (empty for additive). */
+  reason: string;
+}
+
+/** Collapses whitespace and strips `--` line comments; the statement text drizzle-kit generates. */
+function normalize(sql: string): string {
+  return sql
+    .replace(/--[^\n]*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const ID = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
+const QUALIFIED = String.raw`${ID}(?:\.${ID})?`;
+
+/**
+ * Additive = cannot lose or rewrite data and keeps the previous web build working: new tables,
+ * indexes, types, sequences, schemas, new enum values, new columns, new constraints (they may fail on
+ * existing rows, which loses nothing), a new column default. Everything else — DROP, RENAME, TRUNCATE,
+ * a column type change, SET/DROP NOT NULL, DROP DEFAULT, DELETE/UPDATE — is destructive: such a change
+ * goes into a hand-written SQL migration (deploy/scripts/migrate.sh), never through migrate.
+ */
+const ADDITIVE: RegExp[] = [
+  new RegExp(String.raw`^CREATE TABLE (?:IF NOT EXISTS )?${QUALIFIED} ?\(`, "i"),
+  new RegExp(String.raw`^CREATE (?:UNIQUE )?INDEX (?:CONCURRENTLY )?(?:IF NOT EXISTS )?${ID} ON `, "i"),
+  new RegExp(String.raw`^CREATE TYPE ${QUALIFIED} AS ENUM ?\(`, "i"),
+  new RegExp(String.raw`^CREATE SEQUENCE (?:IF NOT EXISTS )?${QUALIFIED}`, "i"),
+  new RegExp(String.raw`^CREATE SCHEMA (?:IF NOT EXISTS )?${ID};?$`, "i"),
+  new RegExp(String.raw`^ALTER TYPE ${QUALIFIED} ADD VALUE `, "i"),
+  new RegExp(String.raw`^ALTER TABLE (?:ONLY )?${QUALIFIED} ADD COLUMN `, "i"),
+  new RegExp(String.raw`^ALTER TABLE (?:ONLY )?${QUALIFIED} ADD CONSTRAINT `, "i"),
+  new RegExp(String.raw`^ALTER TABLE (?:ONLY )?${QUALIFIED} ALTER COLUMN ${ID} SET DEFAULT `, "i"),
+];
+
+/** drizzle-kit wraps a new foreign key in this block (idempotent ADD CONSTRAINT). */
+const FK_BLOCK = new RegExp(
+  String.raw`^DO \$\$ BEGIN ALTER TABLE (?:ONLY )?${QUALIFIED} ADD CONSTRAINT [^;]+; EXCEPTION WHEN duplicate_object THEN null; END \$\$;?$`,
+  "i",
+);
+
+const DESTRUCTIVE_HINTS: [RegExp, string][] = [
+  [/\bDROP\s+(TABLE|COLUMN|SCHEMA|TYPE|VIEW|MATERIALIZED VIEW|SEQUENCE|FUNCTION|POLICY|ROLE)\b/i, "drops data or an object"],
+  [/\bDROP\s+(INDEX|CONSTRAINT)\b/i, "drops an index or a constraint (a hand-written migration must say so)"],
+  [/\bTRUNCATE\b/i, "truncates a table"],
+  [/\bDELETE\s+FROM\b/i, "deletes rows"],
+  [/\bUPDATE\s+\S+\s+SET\b/i, "rewrites rows"],
+  [/\bRENAME\b/i, "renames (the running build still uses the old name)"],
+  [/\b(SET DATA TYPE|TYPE\s+\S+\s+USING)\b|\bALTER COLUMN \S+ (SET DATA )?TYPE\b/i, "changes a column type"],
+  [/\bSET NOT NULL\b/i, "tightens a column to NOT NULL"],
+  [/\bDROP NOT NULL\b/i, "loosens NOT NULL (hand-written migration)"],
+  [/\bDROP DEFAULT\b/i, "drops a default the running build may rely on"],
+];
+
+export function classifyStatement(sql: string): ClassifiedStatement {
+  const s = normalize(sql);
+  // ADD COLUMN that also drops or retypes something in the same ALTER is not additive.
+  const multiAction = /^ALTER TABLE/i.test(s) && /,\s*(DROP|ALTER|RENAME)\b/i.test(s);
+  if (!multiAction && (ADDITIVE.some((re) => re.test(s)) || FK_BLOCK.test(s))) {
+    return { sql, kind: "additive", reason: "" };
+  }
+  const hint = DESTRUCTIVE_HINTS.find(([re]) => re.test(s));
+  return { sql, kind: "destructive", reason: hint ? hint[1] : "not on the additive allowlist" };
+}
+
+export function classifyAll(statements: readonly string[]): ClassifiedStatement[] {
+  return statements.map(classifyStatement);
+}
+
+// ------------------------------------------------------------------ no-op SET DEFAULT
+
+/** `ALTER TABLE "t" ALTER COLUMN "c" SET DEFAULT <expr>;` → its table, column and expression. */
+export function parseSetDefault(sql: string): { table: string; column: string; expr: string } | null {
+  const m = new RegExp(
+    String.raw`^ALTER TABLE (?:ONLY )?(?:${ID}\.)?(${ID}) ALTER COLUMN (${ID}) SET DEFAULT (.+?);?$`,
+    "i",
+  ).exec(normalize(sql));
+  if (!m) return null;
+  const unquote = (id: string) => (id.startsWith('"') ? id.slice(1, -1).replace(/""/g, '"') : id.toLowerCase());
+  return { table: unquote(m[1]!), column: unquote(m[2]!), expr: m[3]!.trim() };
+}
+
+/** A default expression without casts, outer parentheses and quotes around a plain number. */
+export function normalizeDefault(expr: string): string {
+  let s = expr.trim();
+  for (let prev = ""; prev !== s; ) {
+    prev = s;
+    s = s.replace(/::[a-z_ ]+(\[\])?(\([0-9, ]+\))?$/i, "").trim();
+    if (/^\(.*\)$/.test(s)) s = s.slice(1, -1).trim();
+    if (/^'-?[0-9]+(\.[0-9]+)?'$/.test(s)) s = s.slice(1, -1);
+  }
+  // Keywords and functions are case-insensitive (now() / NOW()); a quoted literal is not.
+  return s.includes("'") ? s : s.toLowerCase();
+}
+
+/**
+ * drizzle-kit 0.28 re-emits `SET DEFAULT 0` on every push for a bigint column with `.default(sql\`0\`)`
+ * (users.balance_cents, match_participants.payout_cents / delta_cents): it compares its own text with
+ * the introspected one. Setting a default to the value it already has changes nothing: not drift.
+ */
+export function isNoopSetDefault(sql: string, currentDefault: string | null | undefined): boolean {
+  const p = parseSetDefault(sql);
+  if (!p || currentDefault == null) return false;
+  return normalizeDefault(p.expr) === normalizeDefault(currentDefault);
+}
+
+// ------------------------------------------------------------------ objects the schema does not know
+
+/** The part of a drizzle-kit PG snapshot this check reads (generateDrizzleJson). */
+export interface SnapshotLike {
+  tables: Record<string, { name: string; schema: string; columns: Record<string, { name: string }> }>;
+  enums: Record<string, { name: string; schema: string; values: string[] }>;
+}
+
+/** What the live database has (information_schema / pg_catalog, schema `public`). */
+export interface DbObjects {
+  /** table name → its column names */
+  tables: Record<string, string[]>;
+  /** enum type name → its labels */
+  enums: Record<string, string[]>;
+}
+
+export interface UnknownObjects {
+  tables: string[];
+  columns: string[];
+  enums: string[];
+  enumValues: string[];
+}
+
+/**
+ * Objects of the database that the schema lacks: a push would drop them (and drizzle-kit would stop
+ * at an interactive "renamed or dropped?" prompt when the same table also gets a new column). Found
+ * before the diff runs, so migrate refuses instead of hanging on a prompt without a terminal.
+ */
+export function unknownObjects(snapshot: SnapshotLike, db: DbObjects, schemaName = "public"): UnknownObjects {
+  const tables = new Map<string, Set<string>>();
+  for (const t of Object.values(snapshot.tables)) {
+    if ((t.schema || "public") !== schemaName) continue;
+    tables.set(t.name, new Set(Object.values(t.columns).map((c) => c.name)));
+  }
+  const enums = new Map<string, Set<string>>();
+  for (const e of Object.values(snapshot.enums)) {
+    if ((e.schema || "public") !== schemaName) continue;
+    enums.set(e.name, new Set(e.values));
+  }
+  const out: UnknownObjects = { tables: [], columns: [], enums: [], enumValues: [] };
+  for (const [table, cols] of Object.entries(db.tables).sort(([a], [b]) => a.localeCompare(b))) {
+    const known = tables.get(table);
+    if (!known) {
+      out.tables.push(table);
+      continue;
+    }
+    for (const c of cols) if (!known.has(c)) out.columns.push(`${table}.${c}`);
+  }
+  for (const [name, values] of Object.entries(db.enums).sort(([a], [b]) => a.localeCompare(b))) {
+    const known = enums.get(name);
+    if (!known) {
+      out.enums.push(name);
+      continue;
+    }
+    for (const v of values) if (!known.has(v)) out.enumValues.push(`${name}.${v}`);
+  }
+  return out;
+}
+
+export function hasUnknown(u: UnknownObjects): boolean {
+  return u.tables.length + u.columns.length + u.enums.length + u.enumValues.length > 0;
+}
+
+// ------------------------------------------------------------------ CLI arguments
+
+export type MigrateMode = "check" | "additive";
+
+export interface MigrateArgs {
+  mode: MigrateMode;
+  schemaPath: string | null;
+  json: boolean;
+}
+
+/** `--check` / `--mode check|additive` / `--schema <file>` / `--json`; MIGRATE_MODE is the default mode. */
+export function parseArgs(argv: readonly string[], env: Readonly<Record<string, string | undefined>> = {}): MigrateArgs {
+  let mode: string = env.MIGRATE_MODE?.trim() || "additive";
+  let schemaPath: string | null = null;
+  let json = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--check") mode = "check";
+    else if (a === "--json") json = true;
+    else if (a === "--mode") mode = argv[++i] ?? "";
+    else if (a.startsWith("--mode=")) mode = a.slice("--mode=".length);
+    else if (a === "--schema") schemaPath = argv[++i] ?? null;
+    else if (a.startsWith("--schema=")) schemaPath = a.slice("--schema=".length);
+    else throw new Error(`unknown argument ${a}`);
+  }
+  // There is deliberately no "force" mode: a destructive change is a hand-written SQL migration.
+  if (mode !== "check" && mode !== "additive") throw new Error(`MIGRATE_MODE must be check or additive, got "${mode}"`);
+  return { mode, schemaPath, json };
+}
+
+/** Exit codes, also read by deploy/scripts/migrate.sh and scripts/db/schema-drift.sh. */
+export const EXIT = {
+  OK: 0,
+  /** check mode: the diff is not empty (schema drift). */
+  DRIFT: 1,
+  /** a destructive statement or an object the schema does not know: nothing was applied. */
+  DESTRUCTIVE: 2,
+  /** connection, timeout, an interactive prompt, a bad argument. */
+  ERROR: 3,
+} as const;

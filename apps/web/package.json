@@ -13,6 +13,8 @@
     "db:ensure": "node ./scripts/ensure-db.mjs",
     "db:push": "drizzle-kit push",
     "db:push:ci": "drizzle-kit push --force",
+    "db:migrate": "tsx scripts/db-migrate.ts",
+    "db:check": "tsx scripts/db-migrate.ts --check",
     "db:generate": "drizzle-kit generate",
     "db:studio": "drizzle-kit studio"
   },

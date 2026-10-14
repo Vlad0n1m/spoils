@@ -31,10 +31,13 @@ ENV DATABASE_URL=postgres://postgres:postgres@localhost:5432/extract
 RUN pnpm --filter @extract/shared build && pnpm --filter web build
 
 FROM deps AS migrate
-WORKDIR /repo
-# Fail migrate if Compose forgot to inject DATABASE_URL; --force avoids interactive prompts in headless containers.
-ENV DRIZZLE_REQUIRE_DB=1
-CMD ["pnpm", "--filter", "web", "run", "db:push:ci"]
+WORKDIR /repo/apps/web
+# Safe schema push, never --force (scripts/db-migrate.ts, HEX_WORLD_PLAN §0.2): MIGRATE_MODE=additive
+# (default) applies only additive statements and refuses any destructive diff (exit 2, nothing
+# applied); MIGRATE_MODE=check applies nothing and fails on any diff (deploy/scripts/migrate.sh runs it
+# after the SQL migrations). Destructive changes are reviewed SQL migrations applied with psql.
+ENV MIGRATE_MODE=additive
+CMD ["node_modules/.bin/tsx", "scripts/db-migrate.ts"]
 
 FROM base AS runner
 WORKDIR /app
@@ -47,6 +50,9 @@ COPY --from=builder --chown=nextjs:nodejs /repo/apps/web/.next/static ./apps/web
 COPY --from=builder --chown=nextjs:nodejs /repo/apps/web/public ./apps/web/public
 # Boot check: refuses to start in production without CRON_SECRET & co (names only, never values).
 COPY --chown=nextjs:nodejs deploy/web-preflight.mjs ./deploy/web-preflight.mjs
+# Replay chunks on disk (REPLAY_DIR, HW §13): compose mounts the replay volume here. Created in the
+# image so a new named volume starts owned by nextjs (a bind mount must be chowned to 1001 on the host).
+RUN mkdir -p /data/replays && chown nextjs:nodejs /data/replays
 USER nextjs
 EXPOSE 3000
 CMD ["sh", "-c", "node deploy/web-preflight.mjs && exec node apps/web/server.js"]

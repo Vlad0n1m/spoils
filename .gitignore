@@ -32,3 +32,5 @@ dist-mobile/
 # The public APK copy (served by nginx in production, see deploy/nginx/spoils.conf); never in git
 apps/web/public/*.apk
 .gstack/
+# Throw-away copies of a base revision's schema made by scripts/db/schema-drift.sh
+apps/web/.schema-drift-tmp.*
