@@ -538,12 +538,17 @@ containers}.ts` (паёк). Совместимый релиз: схема Colyse
 Colyseus и протокол не меняются; старая оболочка iDos ходит в `/api/guild/chat` — это обёртка над новым чатом.
 1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/040_chat.sql` — расширяющая и
    идемпотентная (`lock_timeout 2s`), нужна 039. Новые таблицы `chat_*`, `user_blocks`, последовательность `chat_rev_seq`,
-   колонки `user_sanctions.chat_scope` (CHECK `NOT VALID` + отдельный `VALIDATE`) и `users.feed_hide_name` (default false,
-   без перезаписи). Переносит гильдейский чат в `chat_messages` с теми же id, жалобы — в `chat_reports`, курсоры участников —
-   на новейшую строку. Затем `migrate` без `--force` — пустой diff (`scripts/db/schema-drift.sh --base hex-world`: OK).
+   колонки `user_sanctions.chat_scope` (CHECK `NOT VALID` + отдельный `VALIDATE`), `users.feed_hide_name` (default false,
+   без перезаписи) и отметки переноса `guild_chat.moved_at`, `guild_chat_reports.moved_at` (nullable). Переносит
+   гильдейский чат живых гильдий в `chat_messages` с теми же id, жалобы — в `chat_reports`, курсоры участников — на
+   новейшую строку; каждая перенесённая строка отмечается `moved_at`. На время копирования запись в `guild_chat` ждёт
+   (`lock table … share row exclusive`, миллисекунды). Затем `migrate` без `--force` — пустой diff
+   (`scripts/db/schema-drift.sh --base hex-world`: OK).
 2. Деплой web. **Сразу после — ещё раз `040_chat.sql`:** строки, которые старый web успел записать в `guild_chat` между
-   миграцией и переключением, доедут (их id меньше новых: последовательность сдвинута на 100 000 вперёд).
-3. **Env web (только имена):** `DATABASE_DIRECT_URL` — прямой DSN Postgres для LISTEN, если перед базой появится PgBouncer
+   миграцией и переключением, доедут (их id меньше новых: последовательность сдвинута на 100 000 вперёд). Повторный запуск
+   безопасен в любой момент: копирует только строки без `moved_at`, не возвращает обрезанные, удалённые и строки
+   распущенных гильдий, курсоры не трогает; живой web получает `spoils_chat_ctl {rings: "reset"}` и перечитывает БД.
+3. **Env web (только имена; оба есть в `.env.example`):** `DATABASE_DIRECT_URL` — прямой DSN Postgres для LISTEN, если перед базой появится PgBouncer
    в transaction-режиме (сейчас его нет — без переменной LISTEN идёт по `DATABASE_URL`); `SPOILS_WORLD_ID` — id сервера
    для каналов `g:<id>` и `sys:<id>` (по умолчанию `eu1`; с WP-7 — `users.world_server`). Запись в `/admin/moderation` —
    те же `INTEGRITY_WRITERS`, что у целостности.
@@ -551,8 +556,12 @@ Colyseus и протокол не меняются; старая оболочк�
    `CHAT.POLL.MAX_WAITERS` ждущих запросов `GET /api/chat/poll` по ≤ 25 с: nginx `proxy_read_timeout` перед web не
    ниже 30 с (по умолчанию 60 с — подходит), буферизацию ответа не трогать. Несколько процессов web работают без
    настройки: лимиты в БД, supersede и кэши — через NOTIFY.
-5. Cron `chat-retention` (каждый час, 60 с) добавлен в `deploy/cron/schedule.json` и `apps/web/vercel.json`:
+5. Cron `chat-retention` (каждый час в :00, 60 с) добавлен в `deploy/cron/schedule.json` и `apps/web/vercel.json`:
    `docker compose restart cron`.
+   **Нагрузка** (HW §11.7): через Next.js при 500 опрашивающих клиентах на два процесса и 1 строке/с в Global — 0,36–0,37
+   ядра на процесс (норма плана < 0,30; доставка p95 0,92 с в норме), при 250 — 0,20. CPU растёт с числом открытых доков:
+   при росте онлайна — ещё один web-процесс (работает без настройки). Повторить на стенде:
+   `pnpm --filter web build && node scripts/load/chat-poll.mjs --next --db <тестовая БД>`.
 6. Проверка: в лобби у зарегистрированного игрока уровня ≥ 3 и старше суток — док чата (ПК: слева внизу; телефон: пузырь
    в верхней панели), строка в Global приходит во второе окно другого аккаунта за ~1 с; у нового аккаунта — плашка
    `CHAT.LOCKED_NEW_LABEL`; `/admin/moderation` открывается (Жалобы, Апелляции, Санкции, Поиск, Каналы, Ники,

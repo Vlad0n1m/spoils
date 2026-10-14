@@ -823,7 +823,8 @@ Cron `integrity` в 03:00 UTC (таймаут 120 с), `lib/integrity/detectors/
 
 ### 8.4 Санкции
 Одна таблица `user_sanctions(id, user_id, kind, scope, season_id, reason, until, source auto|admin, by, at, revoked_at,
-appeal_id)` на чат и сезон. Виды: `warn`, `strike`, `chat_hide`, `chat_mute`, `chat_shadow`, `chat_ban`, `name_reset`,
+appeal_id, chat_scope)` на чат и сезон; `chat_scope` (WP-14, миграция 040) — у чатовых санкций канал: null — все каналы
+чата, `g` — только Global (авто-mute по жалобам и за страйки, `HEX_WORLD.md` §11.5). Виды: `warn`, `strike`, `chat_hide`, `chat_mute`, `chat_shadow`, `chat_ban`, `name_reset`,
 `reports_ignored`, `no_points`, `no_prize`, `ban`. Сезонные (`no_points`, `no_prize`, `ban`) — только после просмотра
 реплея и флага; бот: `no_points` + `no_prize`, при повторе `ban`. В уведомлении — кнопка `Appeal` (`sanction_appeals`).
 
