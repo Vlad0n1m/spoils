@@ -18,10 +18,10 @@ import { TERRAIN, type MapData, type ZoneKind } from "../types.js";
 import { distSqPointPolyline, rngFor } from "../util.js";
 import { paintTileForest } from "./biomes.js";
 import { hexLayout } from "./layout.js";
-import { RIVER_INNER_DEPTH, RIVER_MIN_SPAN, RIVER_ZONE_CLEAR, d2, polylineCrossings, rectDist2 } from "./plan.js";
+import { d2, polylineCrossings, rectDist2 } from "./plan.js";
 import { tileRecipe } from "./recipe.js";
 import { hexCellInside, hexDepth, hexGateCentre, hexNearestEdge, xyToEdge } from "./shape.js";
-import { GARRISON_TOL, generateTile, planTile, riverCrossings, tileDef, tileGarrison, zonePostsWanted, type TilePlan } from "./tile.js";
+import { generateTile, planTile, riverCrossings, tileDef, tileGarrison, zonePostsWanted, type TilePlan } from "./tile.js";
 
 const layout = hexLayout();
 const maps = new Map(layout.tiles.map((t) => [t.key, generateMap(t.mapId as MapData["id"])]));
@@ -185,15 +185,15 @@ test("hex plan: the river enters and leaves at the vertices' stretches or throug
       if (kind !== "rim") assert.ok(Math.abs(xyToEdge(slot, x, y).u) >= GEN.RIVER_CLEAR_PX, `${key}: mouth through the middle of ${kind} edge ${slot}`);
     }
     assert.notEqual(slots[0], slots[1], `${key}: both mouths on one edge`);
-    assert.ok(d2(mouths[0][0], mouths[0][1], mouths[1][0], mouths[1][1]) >= RIVER_MIN_SPAN * RIVER_MIN_SPAN, `${key}: span`);
+    assert.ok(d2(mouths[0][0], mouths[0][1], mouths[1][0], mouths[1][1]) >= GEN.RIVER_MIN_SPAN_PX * GEN.RIVER_MIN_SPAN_PX, `${key}: span`);
     for (const g of p.gates) assert.ok(distSqPointPolyline(g.x, g.y, r) >= GEN.RIVER_CLEAR_PX * GEN.RIVER_CLEAR_PX, `${key}: river near gate ${g.slot}`);
     for (let i = 0; i + 3 < r.length; i += 2) {
       const n = Math.ceil(Math.max(Math.abs(r[i + 2]! - r[i]!), Math.abs(r[i + 3]! - r[i + 1]!)) / 64);
       for (let s = 0; s <= n; s++) {
         const x = r[i]! + ((r[i + 2]! - r[i]!) * s) / n, y = r[i + 1]! + ((r[i + 3]! - r[i + 1]!) * s) / n;
         if (p.yard) assert.ok(rectDist2(p.yard, x, y) >= GEN.RIVER_CLEAR_PX * GEN.RIVER_CLEAR_PX, `${key}: river near the yard`);
-        for (const z of p.zones) assert.ok(rectDist2(z.rect, x, y) >= RIVER_ZONE_CLEAR * RIVER_ZONE_CLEAR, `${key}: river in zone ${z.id}`);
-        if (i > 0 && i + 4 < r.length) assert.ok(hexDepth(x, y) >= RIVER_INNER_DEPTH / 2, `${key}: river along the edge`);
+        for (const z of p.zones) assert.ok(rectDist2(z.rect, x, y) >= GEN.RIVER_ZONE_CLEAR_PX * GEN.RIVER_ZONE_CLEAR_PX, `${key}: river in zone ${z.id}`);
+        if (i > 0 && i + 4 < r.length) assert.ok(hexDepth(x, y) >= GEN.RIVER_INNER_DEPTH_PX / 2, `${key}: river along the edge`);
       }
     }
     let bridges = 0;
@@ -292,18 +292,18 @@ test("hex tile: the yard base — SITE_BASE.COVERS MOVE|SHOT covers, ≥ FENCE_P
 /** Share of zones that get zonePostsWanted posts on the layout's tiles (measured 14.10: see the test). */
 const ZONES_WITH_ROOM = 0.5;
 
-test("hex tile: the garrison — expected NPCs on the posts within GARRISON_TOL of NPC_TILE, zones with room for their POI minimum", () => {
+test("hex tile: the garrison — expected NPCs on the posts within NPC_TILE.GARRISON_TOL of NPC_TILE, zones with room for their POI minimum", () => {
   let zones = 0, roomy = 0;
   for (const m of maps.values()) {
     const tier = m.tile!.tier as TileTier;
     const want = NPC_TILE.TIERS[tier].garrison;
     const posts = m.npcPosts ?? [];
     const g = tileGarrison(posts);
-    assert.ok(Math.abs(g - want) <= want * GARRISON_TOL, `${m.id}: garrison ${g.toFixed(1)} vs ${want}`);
+    assert.ok(Math.abs(g - want) <= want * NPC_TILE.GARRISON_TOL, `${m.id}: garrison ${g.toFixed(1)} vs ${want}`);
     // Other match seeds than the estimate's: the mean of 40 rolls stays in the band too.
     let sum = 0;
     for (let s = 0; s < 40; s++) for (const q of rollNpcSpawns(7_000 + s * 7_919, posts)) sum += q.members;
-    assert.ok(Math.abs(sum / 40 - want) <= want * (GARRISON_TOL + 0.05), `${m.id}: 40 rolls ${(sum / 40).toFixed(1)} vs ${want}`);
+    assert.ok(Math.abs(sum / 40 - want) <= want * (NPC_TILE.GARRISON_TOL + 0.05), `${m.id}: 40 rolls ${(sum / 40).toFixed(1)} vs ${want}`);
     // Outposts (no zone) carry the tile's tier — its NPC class — and always spawn.
     for (const p of posts) if (p.kind === "poi" && p.zone === null) assert.deepEqual([p.tier, p.chance], [tier, 1], m.id);
     for (const z of m.zones) {

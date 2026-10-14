@@ -83,11 +83,7 @@ import {
   polylineCrossings,
   rectDist2,
   paintTile,
-  RIVER_EXTRACT_CLEAR,
-  RIVER_INNER_DEPTH,
-  RIVER_ZONE_CLEAR,
   rollRiver,
-  RIVER_ZONE_REDRAWS,
   type RiverPlan,
   type RoadPlan,
   type TileDef,
@@ -144,11 +140,6 @@ export function tileDefOfMapId(id: string): TileDef | null {
 export function isHexTileId(id: string): boolean {
   return tileDefOfMapId(id) !== null;
 }
-
-/** NPC road camps per tile (squads of NPC_CAMPS.road size and chance). */
-const ROAD_CAMPS = 2;
-/** Arrival screens tried per gate band (rocks, log piles, crates). */
-const SCREENS_PER_GATE = 26;
 
 export interface TileReport {
   errors: string[];
@@ -217,7 +208,7 @@ export function planTile(def: TileDef): TilePlan {
   planEdges(ctx, def);
   // 3. the yard (T2–T4), 4. zones, 5. roads, 6. river. A tile that rolls a river (its biome's chance)
   // and finds no course for it redraws the zone layout, from the second half of the tries with a new
-  // yard shift too (RIVER_ZONE_REDRAWS layouts in all); none fits — the first layout without the river.
+  // yard shift too (GEN.RIVER_ZONE_REDRAWS layouts in all); none fits — the first layout without the river.
   const siteRng = ctx.rng("site");
   const placeSite = () => {
     const rect = def.tier >= 2 ? placeYard(siteRng, gates, GATE.CLEAR.SITE) : null;
@@ -240,8 +231,8 @@ export function planTile(def: TileDef): TilePlan {
   let site = placeSite();
   let first: { site: typeof site; zones: Zone[] } | null = null;
   let got: Layout | null = null;
-  for (let a = 0; a < (wantRiver ? RIVER_ZONE_REDRAWS : 1); a++) {
-    if (a >= RIVER_ZONE_REDRAWS / 2 && def.tier >= 2) site = placeSite();
+  for (let a = 0; a < (wantRiver ? GEN.RIVER_ZONE_REDRAWS : 1); a++) {
+    if (a >= GEN.RIVER_ZONE_REDRAWS / 2 && def.tier >= 2) site = placeSite();
     const zones = placeZones(ctx, def, plans, zoneRng, site.field);
     if (first === null || zones.length > first.zones.length) first = { site, zones };
     if (zones.length < plans.length && wantRiver) continue;
@@ -289,7 +280,7 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   for (const s of gateSlots) covers.set(s, placeCovers(ctx, s));
   roadCars(ctx);
   const screenRng = ctx.rng("screens");
-  for (const s of gateSlots) placeScreens(ctx, screenRng, s, SCREENS_PER_GATE);
+  for (const s of gateSlots) placeScreens(ctx, screenRng, s, GATE.ARRIVALS.SCREENS);
   wildProps(ctx);
 
   const gateClear2 = GATE.CLEAR.LOOT * GATE.CLEAR.LOOT;
@@ -363,7 +354,7 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
     reachedAt(x, y);
   // Zone posts and road camps keep out of the yard (its own posts are placeSitePosts').
   ctx.postOk = (x, y) => postClear(x, y) && !(yardBox && x > yardBox.x && x < yardBox.x + yardBox.w && y > yardBox.y && y < yardBox.y + yardBox.h);
-  placeNpcPosts(ctx, { ids: roads.campRoads, squads: ROAD_CAMPS });
+  placeNpcPosts(ctx, { ids: roads.campRoads, squads: GEN.ROAD_CAMPS });
   placeBuildingPosts(ctx);
   if (site) placeSitePosts(ctx, def.tier, site, postClear);
   settlePosts(ctx, g, reached);
@@ -440,13 +431,10 @@ function placeSitePosts(ctx: GenCtx, tier: TileTier, site: NonNullable<MapData["
 
 // ---------------------------------------------------------------- the garrison (HW §6.5, NPC_TILE)
 
-/** Match seeds of the garrison estimate (fixed: the generator and the tests read the same number). */
-const GARRISON_SEEDS: readonly number[] = Array.from({ length: 16 }, (_, i) => Math.imul(i + 1, 0x9e3779b1) >>> 0);
-/** validateTile wants the garrison within ± GARRISON_TOL of NPC_TILE.TIERS[t].garrison; the generator tops it up to within a third of that. */
-export const GARRISON_TOL = 0.1;
-/** Outpost batches at most (each re-estimates the garrison); outposts stay this far outside zone rects. */
+/** Match seeds of the garrison estimate, NPC_TILE.GARRISON_SEEDS of them (fixed: the generator and the tests read the same number). */
+const GARRISON_SEEDS: readonly number[] = Array.from({ length: NPC_TILE.GARRISON_SEEDS }, (_, i) => Math.imul(i + 1, 0x9e3779b1) >>> 0);
+/** Outpost batches at most (each re-estimates the garrison). */
 const GARRISON_ROUNDS = 8;
-const OUTPOST_ZONE_CLEAR_PX = 256;
 
 /**
  * Expected NPCs on a tile's posts in a cycle without an event: the mean of rollNpcSpawns (the chance
@@ -470,10 +458,10 @@ export function zonePostsWanted(tier: number): number {
  *    ground inside it until it has zonePostsWanted(tier) posts — room for its POI minimum — or no
  *    ground is left (posts keep GATE.CLEAR.POSTS from gates and arrival points: a corner zone by two
  *    gates may have little);
- * 2. while tileGarrison is under garrison × (1 − GARRISON_TOL / 3): outposts — "poi" posts without a zone,
+ * 2. while tileGarrison is under garrison × (1 − NPC_TILE.GARRISON_TOL / 3): outposts — "poi" posts without a zone,
  *    the tile's tier (its NPC class), CAMP_BY_TIER squads that always spawn (the garrison, chance 1) —
  *    beside the gate, home and link roads
- *    (seeded order), OUTPOST_ZONE_CLEAR_PX outside zone rects and outside the yard field, then on any
+ *    (seeded order), NPC_TILE.OUTPOST_ZONE_CLEAR_PX outside zone rects and outside the yard field, then on any
  *    free ground of the tile; added in batches of the missing NPCs over one outpost's expectation.
  * Every post: reached ground, `clear` (the gate / arrival clearance), NPC clearances from spawns,
  * extracts and boss points, POI_GARRISON.POST_SEP_PX from zone posts and NPC.POST_MIN_SEP_PX between
@@ -539,7 +527,7 @@ function placeGarrison(
   const goal = NPC_TILE.TIERS[tier].garrison;
   const camp = CAMP_BY_TIER[tier];
   const each = (camp.size[0] + camp.size[1]) / 2;
-  const zoneClear2 = OUTPOST_ZONE_CLEAR_PX * OUTPOST_ZONE_CLEAR_PX;
+  const zoneClear2 = NPC_TILE.OUTPOST_ZONE_CLEAR_PX * NPC_TILE.OUTPOST_ZONE_CLEAR_PX;
   const offZones = (x: number, y: number) => !ctx.zones.some((z) => rectDist2(z.rect, x, y) < zoneClear2);
   const besideRoads: Array<[number, number]> = [];
   for (const id of roads.campRoads) {
@@ -561,7 +549,7 @@ function placeGarrison(
   for (let y = 256; y < TILE.SIZE; y += 512) for (let x = 256; x < TILE.SIZE; x += 512) wild.push([x, y]);
   const queue = [...shuffled(besideRoads), ...shuffled(wild)];
   let at = 0;
-  for (let est = tileGarrison(posts), round = 0; est < goal * (1 - GARRISON_TOL / 3) && at < queue.length && round < GARRISON_ROUNDS; round++) {
+  for (let est = tileGarrison(posts), round = 0; est < goal * (1 - NPC_TILE.GARRISON_TOL / 3) && at < queue.length && round < GARRISON_ROUNDS; round++) {
     let need = Math.ceil((goal - est) / each);
     for (; need > 0 && at < queue.length; at++) {
       const [x, y] = queue[at]!;
@@ -614,7 +602,7 @@ export interface ValidateTileOpts {
  *   yard field; zone margins (GEN.ZONE_EDGE_MARGIN_BLOCKS from the edge, ZONE_SITE_MARGIN_BLOCKS from
  *   the field); roads (validateRoads), the river (validateRiver); the yard base — SITE_BASE.COVERS
  *   MOVE|SHOT covers, FENCE_PASSES passes, SITE_IDLE_COVERS, SITE_POSTS yard posts, set islands
- *   GEN.SITE_CORRIDOR_MIN_PX apart and from the base; the garrison within GARRISON_TOL of NPC_TILE.
+ *   GEN.SITE_CORRIDOR_MIN_PX apart and from the base; the garrison within NPC_TILE.GARRISON_TOL of NPC_TILE.
  */
 export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { errors: string[] } {
   const errors: string[] = [];
@@ -783,7 +771,7 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
   validateRiver(map, errors);
   const garrison = tileGarrison(map.npcPosts ?? []);
   const wantGarrison = NPC_TILE.TIERS[tier].garrison;
-  if (Math.abs(garrison - wantGarrison) > wantGarrison * GARRISON_TOL) errors.push(`garrison ${garrison.toFixed(1)} (NPC_TILE ${wantGarrison} ± ${GARRISON_TOL * 100} %)`);
+  if (Math.abs(garrison - wantGarrison) > wantGarrison * NPC_TILE.GARRISON_TOL) errors.push(`garrison ${garrison.toFixed(1)} (NPC_TILE ${wantGarrison} ± ${NPC_TILE.GARRISON_TOL * 100} %)`);
   const sitePosts = (map.npcPosts ?? []).filter((p) => p.kind === "site").length;
   const wantSite = tier >= 2 ? GEN.SITE_POSTS[tier as 2 | 3 | 4] : 0;
   if (sitePosts !== wantSite) errors.push(`${sitePosts} yard posts (GEN.SITE_POSTS ${wantSite})`);
@@ -847,8 +835,8 @@ function polylineEntersRect(pts: readonly number[], r: Rect): boolean {
 /**
  * The river (HW §6.2 step 6): its two mouths on the hex edge — on a `rim` edge, or on a gate / home
  * edge farther than GEN.RIVER_CLEAR_PX from its middle, never through a gate —, its course deeper than
- * RIVER_INNER_DEPTH / 2 between them; every 64 px of it ≥ GEN.RIVER_CLEAR_PX from gate centres and the
- * yard, its banks off the corridors, RIVER_ZONE_CLEAR from zones, RIVER_EXTRACT_CLEAR from extracts;
+ * GEN.RIVER_INNER_DEPTH_PX / 2 between them; every 64 px of it ≥ GEN.RIVER_CLEAR_PX from gate centres and the
+ * yard, its banks off the corridors, GEN.RIVER_ZONE_CLEAR_PX from zones, GEN.RIVER_EXTRACT_CLEAR_PX from extracts;
  * at least GEN.RIVER_MIN_CROSSINGS crossings (bridges — roads over it — and fords, SHALLOW patches).
  */
 function validateRiver(map: MapData, errors: string[]): void {
@@ -875,14 +863,14 @@ function validateRiver(map: MapData, errors: string[]): void {
     for (let s = 0; s <= n && !bad; s++) {
       const x = ax + ((bx - ax) * s) / n, y = ay + ((by - ay) * s) / n;
       const inner = i > 0 && i + 4 < p.length;
-      if (inner && hexDepth(x, y) < RIVER_INNER_DEPTH / 2) bad = `runs along the hex edge at ${Math.round(x)},${Math.round(y)}`;
+      if (inner && hexDepth(x, y) < GEN.RIVER_INNER_DEPTH_PX / 2) bad = `runs along the hex edge at ${Math.round(x)},${Math.round(y)}`;
       for (const gt of map.gates ?? []) {
         if (d2(gt.x, gt.y, x, y) < gc2) bad = `within ${GEN.RIVER_CLEAR_PX} of gate ${gt.slot}`;
         else if (circleHitsCorridor(gt.slot as EdgeSlot, x, y, RIVER_HALF_WIDTH + RIVER_BANK)) bad = `banks in the corridor of gate ${gt.slot}`;
       }
       if (map.site && rectDist2(map.site.rect, x, y) < gc2) bad = `within ${GEN.RIVER_CLEAR_PX} of the yard`;
-      for (const z of map.zones) if (rectDist2(z.rect, x, y) < RIVER_ZONE_CLEAR * RIVER_ZONE_CLEAR) bad = `within ${RIVER_ZONE_CLEAR} of zone ${z.id}`;
-      for (const e of map.extracts) if (d2(e.x, e.y, x, y) < RIVER_EXTRACT_CLEAR * RIVER_EXTRACT_CLEAR) bad = `within ${RIVER_EXTRACT_CLEAR} of extract ${e.id}`;
+      for (const z of map.zones) if (rectDist2(z.rect, x, y) < GEN.RIVER_ZONE_CLEAR_PX * GEN.RIVER_ZONE_CLEAR_PX) bad = `within ${GEN.RIVER_ZONE_CLEAR_PX} of zone ${z.id}`;
+      for (const e of map.extracts) if (d2(e.x, e.y, x, y) < GEN.RIVER_EXTRACT_CLEAR_PX * GEN.RIVER_EXTRACT_CLEAR_PX) bad = `within ${GEN.RIVER_EXTRACT_CLEAR_PX} of extract ${e.id}`;
     }
   }
   if (bad) errors.push(`river ${bad}`);

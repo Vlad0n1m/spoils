@@ -81,22 +81,30 @@ export function siteField(rect: Rect): Rect {
   return { x: rect.x - m, y: rect.y - m, w: rect.w + 2 * m, h: rect.h + 2 * m };
 }
 
-/** The six base covers (MOVE|SHOT sandbags) on a ring 1 300 px from the yard centre. */
-const BASE_COVER_RING: ReadonlyArray<readonly [number, number]> = [[1_300, 0], [650, 1_126], [-650, 1_126], [-1_300, 0], [-650, -1_126], [650, -1_126]];
-/** A ring slot taken by a road tries these shifts along its side (px), at these radial nudges (px). */
-const BASE_COVER_SHIFTS: readonly number[] = [0, 256, -256, 512, -512, 768, -768];
-const BASE_COVER_RADIAL: readonly number[] = [0, -256, 256];
-/** Spare spots (12 directions, 1 000 and 1 650 px out) when the ring still holds fewer than SITE_BASE.COVERS. */
-const BASE_COVER_SPARE: ReadonlyArray<readonly [number, number]> = [
-  [866, 500], [0, 1_000], [-866, 500], [-866, -500], [0, -1_000], [866, -500],
-  [1_429, 825], [0, 1_650], [-1_429, 825], [-1_429, -825], [0, -1_650], [1_429, -825],
-];
+/** cos 30° in thousandths: hexagon ring offsets in integer math (HW §6.8, no trig in map/hex). */
+const COS30_MILLI = 866;
+/** Six points of a ring `r` px out, from `first` (0: east, then every 60°; 1: 30° off, every 60°). */
+function ring6(r: number, first: 0 | 1): Array<readonly [number, number]> {
+  const a = Math.round((r * COS30_MILLI) / 1_000), h = r / 2;
+  return first === 0
+    ? [[r, 0], [h, a], [-h, a], [-r, 0], [-h, -a], [h, -a]]
+    : [[a, h], [0, r], [-a, h], [-a, -h], [0, -r], [a, -h]];
+}
+const CB = GEN.SITE_BASE;
+/** The six base covers (MOVE|SHOT sandbags) on a ring GEN.SITE_BASE.COVER_RING_PX from the yard centre. */
+const BASE_COVER_RING = ring6(CB.COVER_RING_PX, 0);
+/** A ring slot taken by a road tries these shifts along its side (0, ±step … ±COVER_SHIFT_MAX_PX), at these radial nudges. */
+const BASE_COVER_SHIFTS: number[] = [0];
+for (let d = CB.COVER_SHIFT_STEP_PX; d <= CB.COVER_SHIFT_MAX_PX; d += CB.COVER_SHIFT_STEP_PX) BASE_COVER_SHIFTS.push(d, -d);
+const BASE_COVER_RADIAL: readonly number[] = [0, -CB.COVER_RADIAL_PX, CB.COVER_RADIAL_PX];
+/** Spare spots (12 directions on the GEN.SITE_BASE.COVER_SPARE_RINGS_PX rings) when the ring still holds fewer than SITE_BASE.COVERS. */
+const BASE_COVER_SPARE: ReadonlyArray<readonly [number, number]> = CB.COVER_SPARE_RINGS_PX.flatMap((r) => ring6(r, 1));
 
 /**
  * The yard's permanent geometry (GEN.SITE_BASE): a corrugated fence 32 px inside the rect with a pass
  * where every road crosses it (road width + 128, at least PASS_MIN_PX) and passes in the middle of
  * bare sides until there are FENCE_PASSES; SITE_BASE.COVERS sandbags (LOW: MOVE|SHOT) on a ring
- * 1 300 px out — a slot a road takes slides along its side and in or out (BASE_COVER_SHIFTS,
+ * COVER_RING_PX out — a slot a road takes slides along its side and in or out (BASE_COVER_SHIFTS,
  * BASE_COVER_RADIAL), then spare spots fill up (BASE_COVER_SPARE). Returns the base solids (the sets
  * keep their corridors from them).
  */
@@ -145,7 +153,7 @@ export function buildYardBase(ctx: GenCtx, rect: Rect): Rect[] {
     const vert = i % 3 === 0;
     for (const rad of BASE_COVER_RADIAL) {
       for (const shift of BASE_COVER_SHIFTS) {
-        const px = cx + dx + Math.round((dx * rad) / 1_300) + (vert ? 0 : shift), py = cy + dy + Math.round((dy * rad) / 1_300) + (vert ? shift : 0);
+        const px = cx + dx + Math.round((dx * rad) / CB.COVER_RING_PX) + (vert ? 0 : shift), py = cy + dy + Math.round((dy * rad) / CB.COVER_RING_PX) + (vert ? shift : 0);
         if (cover(px, py, vert)) continue ring;
       }
     }
@@ -405,8 +413,8 @@ export function buildSiteSets(
       }
       case "convoy": {
         if (convoy) {
-          // 320 px in from the gate centre: deeper than the anchor floor (256) with room for rounding.
-          const a = edgeToXY(convoy.from, 0, 320), b = edgeToXY(convoy.to, 0, 320);
+          // GEN.SITE_CONVOY_INSET_PX in from the gate centre: deeper than the anchor floor (256) with room for rounding.
+          const a = edgeToXY(convoy.from, 0, GEN.SITE_CONVOY_INSET_PX), b = edgeToXY(convoy.to, 0, GEN.SITE_CONVOY_INSET_PX);
           s.anchor("start", a.x, a.y, true);
           s.anchor("end", b.x, b.y, true);
           convoyWrecks(ctx, s, rng, convoy.path, gateSlots);

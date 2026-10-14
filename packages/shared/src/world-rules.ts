@@ -251,13 +251,38 @@ export const GEN = {
   ZONE_EDGE_MARGIN_BLOCKS: 0.6,
   ZONE_SITE_MARGIN_BLOCKS: 0.5,
   ZONE_GAP_BLOCKS: 1.0,
+  /** A corner zone aims at its hex vertex shifted by the seed at most this far (each axis); zone layouts tried before the recipe comes up short. */
+  ZONE_CORNER_JITTER_PX: 900,
+  ZONE_ATTEMPTS: 12,
   /** Roads: asphalt / dirt width, px; MST + this many extra edges. */
   ROAD_ASPHALT_PX: 256,
   ROAD_DIRT_PX: 160,
   ROAD_EXTRA_EDGES: 1,
+  /** NPC road camps per tile, on the gate, home and link roads (validateTile wants exactly this many). */
+  ROAD_CAMPS: 2,
   /** River: at least this many crossings, this far from gates and the yard. */
   RIVER_MIN_CROSSINGS: 2,
   RIVER_CLEAR_PX: 1_500,
+  /**
+   * River course (HW §6.2 «Как это сделано»): mouths this far apart; the course deeper than
+   * RIVER_INNER_DEPTH_PX from the hex edge between them; its centre line this far from zones (bank and
+   * 64 px: the Steppe river's half width 210 + bank 96 + 64) and from extracts; searched on a grid of
+   * RIVER_CELL_PX, simplified within RIVER_SIMPLIFY_PX; RIVER_PAIRS mouth pairs per zone layout and
+   * RIVER_ZONE_REDRAWS layouts before the tile goes without its river.
+   */
+  RIVER_MIN_SPAN_PX: 4_096,
+  RIVER_INNER_DEPTH_PX: 768,
+  RIVER_ZONE_CLEAR_PX: 370,
+  RIVER_EXTRACT_CLEAR_PX: 900,
+  RIVER_CELL_PX: 128,
+  RIVER_SIMPLIFY_PX: 192,
+  RIVER_PAIRS: 12,
+  RIVER_ZONE_REDRAWS: 16,
+  /** Fords (SHALLOW squares of this side) keep this far from bridges and from each other. */
+  RIVER_FORD_PX: 512,
+  RIVER_FORD_SEP_PX: 1_500,
+  /** A bridge deck is this much wider than its road on each side near the crossing (a slanted crossing stays walkable). */
+  BRIDGE_PAD_PX: 96,
   // ---- §6.6 event yard (T2–T4)
   /** 4 × 4 blocks plus a 512 px field. */
   SITE_BLOCKS: 4,
@@ -270,9 +295,18 @@ export const GEN = {
   SITE_MIN_ROADS: 2,
   /**
    * Yard base (HW §6.6 `GEN.SITE_BASE`): a fence with 4 passes ≥ 256 px, 6 covers that block
-   * SOLID MOVE|SHOT, yard ground GRAVEL / CONCRETE (TERRAIN keys of map/surface.ts).
+   * SOLID MOVE|SHOT, yard ground GRAVEL / CONCRETE (TERRAIN keys of map/surface.ts) — the gate roads
+   * to the yard's hub cross it as ROAD_GROUND (their own DIRT / ASPHALT). The covers stand on a ring
+   * COVER_RING_PX from the yard centre; a ring slot a road takes slides along its side up to
+   * COVER_SHIFT_MAX_PX (steps of COVER_SHIFT_STEP_PX) and in or out by COVER_RADIAL_PX, then the
+   * spare rings COVER_SPARE_RINGS_PX (12 directions) fill up.
    */
-  SITE_BASE: { FENCE_PASSES: 4, PASS_MIN_PX: 256, COVERS: 6, COVER_FLAGS: ["MOVE", "SHOT"], GROUND: ["GRAVEL", "CONCRETE"] },
+  SITE_BASE: {
+    FENCE_PASSES: 4, PASS_MIN_PX: 256, COVERS: 6, COVER_FLAGS: ["MOVE", "SHOT"], GROUND: ["GRAVEL", "CONCRETE"], ROAD_GROUND: ["DIRT", "ASPHALT"],
+    COVER_RING_PX: 1_300, COVER_SHIFT_MAX_PX: 768, COVER_SHIFT_STEP_PX: 256, COVER_RADIAL_PX: 256, COVER_SPARE_RINGS_PX: [1_000, 1_650],
+  },
+  /** Convoy start / end anchors: this far in from their gate centres, on the convoy path. */
+  SITE_CONVOY_INSET_PX: 320,
   /** Idle set: 6–8 covers. */
   SITE_IDLE_COVERS: [6, 8],
   /** Building sets are islands ≤ 256 px wide with corridors ≥ 256 px. */
@@ -308,6 +342,16 @@ export const NPC_TILE = {
     3: { garrison: 80, mix: { mid: 15, high: 60, top: 25 }, eventReserve: 20, npcCap: 100, spawnBudget: 150, humanReserve: 144 },
     4: { garrison: 105, mix: { high: 30, top: 70 }, eventReserve: 30, npcCap: 135, spawnBudget: 190, humanReserve: 120 },
   },
+  /**
+   * The generator (HW §6.5 «В коде»): the garrison is the mean of rollNpcSpawns over GARRISON_SEEDS
+   * fixed match seeds; validateTile wants it within ± GARRISON_TOL of TIERS[t].garrison (outposts top
+   * it up to within a third of that) and each class of the mix within ± MIX_TOL of the garrison
+   * (classes outside the mix: none). Outposts stay OUTPOST_ZONE_CLEAR_PX outside zone rects.
+   */
+  GARRISON_SEEDS: 16,
+  GARRISON_TOL: 0.1,
+  MIX_TOL: 0.05,
+  OUTPOST_ZONE_CLEAR_PX: 256,
   /** Human reserve = this × the largest seat capacity of the tile (SEAT.CAP via gates + RIVAL_EXTRA). */
   HUMAN_RESERVE_PER_SEAT: 6,
   /** Runtime index space of a room and the headroom kept for NPC respawns: 512 − 64 = 448 alive at once. */
@@ -472,8 +516,11 @@ export const GATE = {
   CORRIDOR: { HALF_U: 384, V: 1_536, COVERS: 3, COVER_RECT: [128, 48], COVER_CIRCLE_R: 56 },
   /** Clearance from a gate centre. */
   CLEAR: { LOOT: 600, ZONES: 1_000, POSTS: 1_800, SPAWNS: 2_000, EVACS: 2_500, SITE: 3_500 },
-  /** 16 arrival candidates in v 600–1 800, |u| ≤ 2 000; pairwise ≥ 300 px; each sees ≤ 3 others. */
-  ARRIVALS: { COUNT: 16, V_MIN: 600, V_MAX: 1_800, U_MAX: 2_000, MIN_SEP: 300, MAX_VISIBLE: 3 },
+  /**
+   * 16 arrival candidates in v 600–1 800, |u| ≤ 2 000; pairwise ≥ 300 px; each sees ≤ 3 others; the
+   * generator tries SCREENS rocks, log piles and crates per gate band.
+   */
+  ARRIVALS: { COUNT: 16, V_MIN: 600, V_MAX: 1_800, U_MAX: 2_000, MIN_SEP: 300, MAX_VISIBLE: 3, SCREENS: 26 },
   /** An arrival point is free when no human is closer. */
   ARRIVAL_FREE_PX: 400,
   /** A party member through the same gate within 15 s lands 150–300 px from the first. */
