@@ -662,6 +662,13 @@ e2e в `deploy/scripts/nginx-colyseus.e2e.test.mjs` (третий проход, 
   rejoin (клиент WP-9, п. 157).
 - *Документы:* HW §3.2, §4.2, §5.5, §8.3, §10.7 (`ref` = `<tileKey>#<lockId>`), §12.1; `OPERATIONS.md`; база знаний и
   `knowledge/SPOILS.canvas`.
+- *Живой прогон повторён* на коде третьего прохода (`extract_wp7_live`, `next dev` :3101, хост `eu1-h1` :2701):
+  phase-a (вход по тайлу и Auto, отказы `bad_tile` и 426, JOINED, выход и смерть рассчитаны, DTO карты, публичный журнал
+  уровней, минута мира, статус), вайп 3,-3 с открытием следующего цикла на prewarm, CLI уровня (без `--as` — usage,
+  чужой id — `not_writer`, писатель — строка с его id), `kill -9` хоста → void-orphans 9 комнат и 9 пустых reopen,
+  after-crash (сессия ушла, `me/world` `restarted`, rejoin слышит `Server restarted — your gear is back in your stash`,
+  новый PLAY в пустой reopen, на карте `reopenEmpty`), phase-b (флаг 800 → 1 200, вход на T2 с флагом, канал, выход,
+  `tile_evac_uses` 1, карта `evac 2/4`; приход на T2 по-прежнему имитирован до WP-8).
 **Осталось:** ворота, хопы, `parkHuman` в выходе через ворота и настоящий приход на T2–T4 — WP-8 (поэтому в живом
 прогоне приход на T2 имитирован, п. 150); планы ивентов и боссы тайлов — WP-10; строки ленты (`feedSince`, `postFeed`) —
 WP-14 (заглушки `lib/world/feed-lines.ts`, `lib/world/feed-post.ts`); читатель окна обслуживания — WP-17 (пока

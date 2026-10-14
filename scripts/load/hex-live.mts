@@ -158,6 +158,8 @@ async function phaseA(): Promise<void> {
     log(`  ${t.k} T${tier} cycle ${t.cyc} wipe in ${Math.round((t.wipeAt - wnow()) / 1000)} s entry=${t.entry} load=${t.load}${t.evac ? ` evac ${t.evac.left}/${t.evac.max}` : ""}`);
   }
   check((hex0.json?.tiles ?? []).filter((t: any) => t.open && L.byKey.get(t.k)!.tier === 2).every((t: any) => t.evac?.max === EVAC.PAID_PER_CYCLE), "T2 tiles show their paid extracts");
+  const levels = await api(null, "GET", "/api/world/levels?server=eu1");
+  check(levels.status === 200 && levels.json?.level === 1 && levels.json?.changes?.some((c: any) => c.source === "override" && c.to === 1) && !JSON.stringify(levels.json).includes('"by"'), `public level changelog: L${levels.json?.level}, ${levels.json?.changes?.length} change(s), no account ids`);
 
   // Entries by tile.
   const tile = T1s.find((k) => cycleAt(k, wnow()).lobbyCloseAt - wnow() > 10 * 60_000)!;
@@ -222,6 +224,10 @@ async function afterCrash(): Promise<void> {
   const b: Session = { cookie: st.b.cookie };
   const me = await api(b, "GET", "/api/world/hex/me");
   check(!me.json?.here, `${st.b.nickname}'s session on ${st.b.tile} is gone (voided with the host's rooms)`);
+  const mw = await api(b, "GET", "/api/me/world");
+  check(mw.json?.restarted?.tileKey === st.b.tile, `me/world says the server restarted (restarted.tileKey ${mw.json?.restarted?.tileKey})`);
+  const rj = await api(b, "POST", "/api/world/join", { protocolV: PROTOCOL_V, rejoinOnly: true });
+  check(rj.status === 409 && rj.json?.message === shared.SERVER_RESTARTED_LABEL, `a rejoin hears "${rj.json?.message}"`);
   const j = await api(b, "POST", "/api/world/join", { server: "eu1", tile: st.b.tile, protocolV: PROTOCOL_V });
   check(j.status === 200 && j.json.matchId !== st.b.matchId, `a new PLAY on ${st.b.tile} lands in the reopened room (${j.status} ${j.json?.error ?? ""})`);
   if (j.status === 200) {
