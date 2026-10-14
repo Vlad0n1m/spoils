@@ -4,6 +4,10 @@
  * public changelog) through overrideOpenLevel, plus an admin_audit row when an admin did it from /admin.
  * Takes effect at each tile's next prewarm (a tile opens or is sealed only on its own wipe); refused in the
  * last OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS of the season.
+ *
+ * Only Vlad's account writes (HW §4.2 «пишет только аккаунт Влада»): the user ids of WORLD_LEVEL_WRITERS
+ * (comma-separated uuids, like INTEGRITY_WRITERS; unset → nobody). Every admin reads. The CLI names its
+ * writer (`--as <uuid>`), so every override row carries that account in `by`.
  */
 import { sql } from "drizzle-orm";
 import { OPEN_LEVEL, openLevelAt, type OpenLevel } from "@extract/shared";
@@ -49,7 +53,24 @@ export async function worldLevels(db: Db, now: number, limit = 20): Promise<Worl
 
 export type SetWorldLevelResult =
   | { ok: true; serverId: string; from: OpenLevel; to: OpenLevel }
-  | { ok: false; error: "bad_body" | "bad_level" | "season_end" | "no_server"; message: string };
+  | { ok: false; error: "bad_body" | "bad_level" | "season_end" | "no_server" | "not_writer"; message: string };
+
+type Env = Readonly<Record<string, string | undefined>>;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The accounts that may change the open level by hand (WORLD_LEVEL_WRITERS; anything but a uuid is dropped). */
+export function worldLevelWriters(env: Env = process.env): Set<string> {
+  return new Set(
+    (env.WORLD_LEVEL_WRITERS ?? "")
+      .split(/[\s,]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => UUID_RE.test(s)),
+  );
+}
+
+export function isWorldLevelWriter(userId: string | null | undefined, env: Env = process.env): boolean {
+  return !!userId && worldLevelWriters(env).has(userId.toLowerCase());
+}
 
 /** Parses `{ serverId, level, reason }` (POST body / CLI args). */
 export function parseWorldLevelBody(raw: unknown): { serverId: string; level: OpenLevel; reason: string } | null {
@@ -63,21 +84,23 @@ export function parseWorldLevelBody(raw: unknown): { serverId: string; level: Op
   return { serverId, level: level as OpenLevel, reason: reason.slice(0, 200) };
 }
 
-const MESSAGE: Record<"bad_level" | "season_end" | "no_server", string> = {
+const MESSAGE: Record<"bad_level" | "season_end" | "no_server" | "not_writer", string> = {
   bad_level: "Уровень — от 0 до 3.",
   season_end: "В последние дни сезона ручные правки уровня запрещены.",
   no_server: "Нет такого открытого сервера.",
+  not_writer: "Уровень меняет только аккаунт из WORLD_LEVEL_WRITERS (HW §4.2: аккаунт Влада).",
 };
 
 /**
- * Sets the level of `serverId` from `now` (source 'override'; `by` = the admin's user id, null from the CLI,
- * which names its operator in the reason). With an admin: an admin_audit row (world_level_set, old → new,
- * the reason as the note).
+ * Sets the level of `serverId` from `now` (source 'override'; `by` = the writer's user id: the admin's from
+ * /admin, the `--as` account from the CLI). Refused (`not_writer`) unless `by` is in WORLD_LEVEL_WRITERS.
+ * With an admin: an admin_audit row (world_level_set, old → new, the reason as the note).
  */
 export async function setWorldLevel(
   db: Db,
-  a: { serverId: string; level: OpenLevel; reason: string; by: string | null; admin?: AdminUser; now: number; seasonEndsAt?: number | null },
+  a: { serverId: string; level: OpenLevel; reason: string; by: string; admin?: AdminUser; now: number; seasonEndsAt?: number | null; env?: Env },
 ): Promise<SetWorldLevelResult> {
+  if (!isWorldLevelWriter(a.by, a.env)) return { ok: false, error: "not_writer", message: MESSAGE.not_writer };
   const r = await overrideOpenLevel(db, {
     worldId: a.serverId,
     level: a.level,

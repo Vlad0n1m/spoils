@@ -5,11 +5,13 @@
  *
  *   DATABASE_URL=postgresql://localhost:5432/<db> apps/game-server/node_modules/.bin/tsx apps/web/scripts/world-level.ts
  *     → lists the servers, their level and last changes
- *   … world-level.ts <serverId> <level 0-3> "<reason>" [--by <name>]
+ *   … world-level.ts <serverId> <level 0-3> "<reason>" --as <user uuid>
  *     → sets the level from now (each tile follows at its next wipe)
  *
- * Refused in the last OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS of the season (SPOILS_SEASON_END). DATABASE_URL may
- * also come from the repo-root / apps/web .env files; it is never printed.
+ * Only Vlad's account writes (HW §4.2): `--as` must be a user id of WORLD_LEVEL_WRITERS (the same list as
+ * POST /api/admin/world/level), and that id is the change row's `by`. A local world lists its own test
+ * account there. Refused in the last OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS of the season (SPOILS_SEASON_END).
+ * DATABASE_URL may also come from the repo-root / apps/web .env files; it is never printed.
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,9 +32,10 @@ if (!url) {
   process.exit(2);
 }
 const args = process.argv.slice(2);
-const byAt = args.indexOf("--by");
-const by = byAt >= 0 ? (args[byAt + 1] ?? "cli") : (process.env.USER ?? "cli");
-const pos = byAt >= 0 ? args.filter((_, i) => i !== byAt && i !== byAt + 1) : args;
+const asAt = args.indexOf("--as");
+const as = asAt >= 0 ? (args[asAt + 1] ?? "").trim().toLowerCase() : "";
+const pos = asAt >= 0 ? args.filter((_, i) => i !== asAt && i !== asAt + 1) : args;
+const USAGE = 'usage: world-level.ts <serverId> <level 0-3> "<reason>" --as <user uuid of WORLD_LEVEL_WRITERS>';
 
 const pool = new Pool({ connectionString: url, max: 1 });
 const db = drizzle(pool, { schema });
@@ -40,15 +43,15 @@ try {
   const now = worldNow();
   if (pos.length > 0) {
     const body = parseWorldLevelBody({ serverId: pos[0], level: pos[1], reason: pos.slice(2).join(" ") });
-    if (!body) {
-      console.error('usage: world-level.ts <serverId> <level 0-3> "<reason>" [--by <name>]');
+    if (!body || !as) {
+      console.error(USAGE);
       process.exitCode = 2;
     } else {
-      // world_tile_open.by is a user id: the CLI leaves it empty and names its operator in the reason.
-      const r = await setWorldLevel(db, { ...body, reason: `${body.reason} (cli: ${by})`.slice(0, 200), by: null, now });
+      // world_tile_open.by is the writer's user id (setWorldLevel refuses an id outside WORLD_LEVEL_WRITERS).
+      const r = await setWorldLevel(db, { ...body, reason: `${body.reason} (cli)`.slice(0, 200), by: as, now });
       if (r.ok) console.log(`${r.serverId}: L${r.from} -> L${r.to} from now (each tile at its next wipe)`);
       else {
-        console.error(`${body.serverId}: ${r.error}`);
+        console.error(`${body.serverId}: ${r.error}${r.error === "not_writer" ? " (--as must be listed in WORLD_LEVEL_WRITERS)" : ""}`);
         process.exitCode = 1;
       }
     }

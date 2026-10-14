@@ -243,11 +243,11 @@ docker compose logs -f web web2 cron
   | `POST /api/integrity/device`, `POST /api/account/{logout-all,reauth,payout-dest}`, `GET /api/account/payout-dest`, `GET/POST /api/account/sanctions` | registered players (WP-13) |
   | `GET /api/admin/integrity[/flags,links,dossier,sanctions,payouts]`, `POST /api/admin/integrity/{flags,sanctions,sessions,replays,run}` | admins read; writes only `INTEGRITY_WRITERS` (WP-13) |
   | `GET /api/world/assignment`, `POST /api/world/{heartbeat,evac}` | hex world hosts (HMAC; the GET signs its query string) (WP-7) |
-  | `GET /api/world/hex?server=`, `GET /api/world/servers`, `GET /api/client-config` | public, cached (WP-7) |
+  | `GET /api/world/hex?server=`, `GET /api/world/servers`, `GET /api/world/levels?server=`, `GET /api/client-config` | public, cached (WP-7; `/api/world/hex` also through the nginx `proxy_cache world_hex`) |
   | `GET /api/world/hex/me`, `GET /api/world/servers/me`, `POST /api/world/server`, `GET /api/party/where` | players (WP-7) |
   | `POST /api/guild/home-server`, `GET`/`POST /api/trader/flare` | registered players (WP-7) |
   | `GET /api/cron/world-event-plan` | cron (Bearer `CRON_SECRET`), every minute (WP-7) |
-  | `GET`/`POST /api/admin/world/level` | admins (the open level by hand, WP-7) |
+  | `GET`/`POST /api/admin/world/level` | admins read; writes only `WORLD_LEVEL_WRITERS` (the open level by hand, HW §4.2: Vlad's account; WP-7) |
 - Order: migrations (`deploy/scripts/migrate.sh`), then the web (`deploy/scripts/bluegreen.sh web`: `web`, then `web2`),
   then the game hosts (`bluegreen.sh release <colour>` or, for a breaking release, the maintenance window). **Never
   restart every game host at once**: a host restart voids its rooms (gear back to the stash) and reopens its tiles empty
@@ -615,10 +615,16 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
 - **Уровень открытости** (L0–L3, HW §4) пересчитывается в `economy-daily` (00:05 UTC) и аварийно в минуту мира;
   смена действует с prewarm следующего цикла каждого тайла, так что тайлы открываются и запечатываются по одному на
   своих вайпах. Понижение пишет в ленту `Sector C closes — low population` (`sector_closes`). Ручная правка — каждая
-  строка `world_tile_open` (публичный changelog, `source = 'override'`), запрещена в последние 14 дней сезона:
-  - админка: `GET`/`POST /api/admin/world/level` `{ serverId, level, reason }` (строка `admin_audit`);
-  - shell: `DATABASE_URL=… apps/game-server/node_modules/.bin/tsx apps/web/scripts/world-level.ts eu1 1 "причина"` (без
+  строка `world_tile_open` (публичный changelog, `source = 'override'`), запрещена в последние 14 дней сезона. Пишет
+  **только аккаунт Влада** (HW §4.2): env web `WORLD_LEVEL_WRITERS` — id аккаунтов через запятую, как
+  `INTEGRITY_WRITERS`; пусто — правка закрыта всем. Остальные админы видят уровни, `POST` им отвечает 403 `not_writer`.
+  - админка: `GET`/`POST /api/admin/world/level` `{ serverId, level, reason }` (строка `admin_audit`; `GET` говорит
+    `writer`);
+  - shell: `DATABASE_URL=… WORLD_LEVEL_WRITERS=<id> apps/game-server/node_modules/.bin/tsx apps/web/scripts/world-level.ts
+    eu1 1 "причина" --as <id>` — `--as` обязателен и должен быть в списке, он же пишется в `world_tile_open.by` (без
     аргументов — уровни и последние смены).
+  - публичный журнал для `/season`: `GET /api/world/levels?server=eu1` (время, было → стало, источник, причина ручной
+    правки; без `by`).
 - **Heartbeat и void.** Хост шлёт `POST /api/world/heartbeat` раз в 5 с (unlogged `room_heartbeats`). Комната без
   heartbeat 15 минут (`SERVER.STALE_VOID_MS`) void-ится cron `void-raids` (снаряжение входа возвращается); без строки
   heartbeat — только по `ends_at` + грация. Падение хоста: его следующий старт void-ит комнаты своего `GAME_SERVER_ID`
@@ -635,7 +641,8 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   `SPOILS_HEX=1 WORLD_HOSTS_PER_SERVER=1 GUEST_PLAY_ENABLED=true`, хост `WORLD_SERVER_ID=eu1 GAME_SERVER_ID=eu1-h1
   GAME_HOST_PATH= GAME_SERVER_PORT=2701 WEB_API_BASE_URL=http://127.0.0.1:3101 GAME_TEST_HOOKS=1`, общие секреты
   `GAME_SERVER_HMAC_SECRET`, `SESSION_SECRET`, `CRON_SECRET` и одинаковый `WORLD_DEV_CLOCK_OFFSET_MS` у обоих. Первый
-  опрос хоста заводит `eu1` на L0; `world-level.ts eu1 1 …` поднимает до L1; новые тайлы откроются на своих prewarm
+  опрос хоста заводит `eu1` на L0; `world-level.ts eu1 1 … --as <id тестового аккаунта>` (тот же id — в
+  `WORLD_LEVEL_WRITERS`) поднимает до L1; новые тайлы откроются на своих prewarm
   (до 45 минут), поэтому web и хост перезапускают со сдвигом часов `scripts/load/hex-live.mts pick-offset <время
   смены>`. Затем `hex-live.mts phase-a` (входы по тайлу, выход, смерть, DTO карты, минута мира), `kill -9` хоста и его
   рестарт, `after-crash` (void-orphans, PLAY в пустой reopen), `phase-b` (платный выход на T2; приход на T2 —

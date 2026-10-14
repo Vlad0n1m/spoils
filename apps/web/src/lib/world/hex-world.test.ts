@@ -44,7 +44,7 @@ import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inven
 import { enterRaid, openTileRoom } from "../inventory/world";
 import { hexJoin, pickLobbyTile } from "../lobby/join";
 import type { Caller } from "../lobby/route-helpers";
-import { parseWorldLevelBody, setWorldLevel, worldLevels } from "../admin/world-level";
+import { isWorldLevelWriter, parseWorldLevelBody, setWorldLevel, worldLevelWriters, worldLevels } from "../admin/world-level";
 import { hostAssignment } from "./assignment";
 import { buyFlare, evacLeft, useEvac } from "./evac";
 import { recordHeartbeat } from "./heartbeat";
@@ -822,29 +822,39 @@ describe("the world map's T1 entry, the feed lines, the level by hand, the statu
     assert.deepEqual(closingSectors(1, 0), ["A"], "L1 → L0 closes the outer tiles of sector A");
     assert.deepEqual(closingSectors(0, 2), []);
     const admin = { id: (await user("vlad")).userId, nickname: "vlad" };
-    const up = await setWorldLevel(db, { serverId: W, level: 2, reason: "local run", by: admin.id, admin, now: NOW - DAY, seasonEndsAt: null });
+    const env = { WORLD_LEVEL_WRITERS: ` ${admin.id.toUpperCase()}, nope ,` };
+    const up = await setWorldLevel(db, { serverId: W, level: 2, reason: "local run", by: admin.id, admin, now: NOW - DAY, seasonEndsAt: null, env });
     assert.deepEqual(up, { ok: true, serverId: W, from: 0, to: 2 });
     const before = recentFeedPosts().length;
-    const down = await setWorldLevel(db, { serverId: W, level: 1, reason: "quiet", by: admin.id, admin, now: NOW, seasonEndsAt: null });
+    const down = await setWorldLevel(db, { serverId: W, level: 1, reason: "quiet", by: admin.id, admin, now: NOW, seasonEndsAt: null, env });
     assert.deepEqual(down, { ok: true, serverId: W, from: 2, to: 1 });
     assert.deepEqual(recentFeedPosts().slice(before).map((l) => [l.kind, l.text, l.channels]), [["sector_closes", "Sector C closes — low population", [`sys:${W}`]]]);
-    const rows = await db.execute<{ source: string; level: number; prev_level: number; reason: string }>(sql`
-      select source, level, prev_level, reason from world_tile_open where world_id = ${W} order by id`);
-    assert.deepEqual(rows.rows.map((r) => [r.source, r.prev_level, r.level, r.reason]), [["init", 0, 0, "server created"], ["override", 0, 2, "local run"], ["override", 2, 1, "quiet"]]);
+    const rows = await db.execute<{ source: string; level: number; prev_level: number; reason: string; by: string | null }>(sql`
+      select source, level, prev_level, reason, by from world_tile_open where world_id = ${W} order by id`);
+    assert.deepEqual(rows.rows.map((r) => [r.source, r.prev_level, r.level, r.reason, r.by]), [["init", 0, 0, "server created", null], ["override", 0, 2, "local run", admin.id], ["override", 2, 1, "quiet", admin.id]]);
     const audit = await db.execute<{ action: string; target: string; old_value: number; new_value: number }>(sql`
       select action, target, old_value, new_value from admin_audit order by id`);
     assert.deepEqual(audit.rows.map((r) => [r.action, r.target, r.old_value, r.new_value]), [["world_level_set", `world_tile_open.${W}`, 0, 2], ["world_level_set", `world_tile_open.${W}`, 2, 1]]);
+    // Only WORLD_LEVEL_WRITERS write (HW §4.2: Vlad's account): another admin, an empty list, no account.
+    const other = { id: (await user("mod")).userId, nickname: "mod" };
+    const refused = { ok: false, error: "not_writer", message: "Уровень меняет только аккаунт из WORLD_LEVEL_WRITERS (HW §4.2: аккаунт Влада)." };
+    assert.deepEqual(await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: other.id, admin: other, now: NOW, seasonEndsAt: null, env }), refused);
+    assert.deepEqual(await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: admin.id, admin, now: NOW, seasonEndsAt: null, env: {} }), refused);
+    assert.deepEqual(await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: "", now: NOW, seasonEndsAt: null, env }), refused);
+    assert.deepEqual([...worldLevelWriters(env)], [admin.id]);
+    assert.equal(isWorldLevelWriter(other.id, env), false);
     // Refusals: the season's last days, an unknown server, a bad body.
     const end = NOW + (OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS - 1) * DAY;
-    assert.equal((await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: null, now: NOW, seasonEndsAt: end })).ok, false);
-    assert.deepEqual(await setWorldLevel(db, { serverId: "eu9", level: 1, reason: "x", by: null, now: NOW, seasonEndsAt: null }), { ok: false, error: "no_server", message: "Нет такого открытого сервера." });
-    // The CLI's change (no user id): the changelog row has by = null.
-    assert.deepEqual(await setWorldLevel(db, { serverId: W, level: 2, reason: "cli run (cli: ops)", by: null, now: NOW + MIN, seasonEndsAt: null }), { ok: true, serverId: W, from: 1, to: 2 });
+    assert.equal((await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: admin.id, now: NOW, seasonEndsAt: end, env })).ok, false);
+    assert.deepEqual(await setWorldLevel(db, { serverId: "eu9", level: 1, reason: "x", by: admin.id, now: NOW, seasonEndsAt: null, env }), { ok: false, error: "no_server", message: "Нет такого открытого сервера." });
+    // The CLI's change (`--as` the writer, no admin): the changelog row names the writer, no audit row.
+    assert.deepEqual(await setWorldLevel(db, { serverId: W, level: 2, reason: "cli run (cli)", by: admin.id, now: NOW + MIN, seasonEndsAt: null, env }), { ok: true, serverId: W, from: 1, to: 2 });
     assert.equal(parseWorldLevelBody({ serverId: W, level: 4, reason: "x" }), null);
     assert.equal(parseWorldLevelBody({ serverId: W, level: 1, reason: " " }), null);
     const list = await worldLevels(db, NOW);
     assert.deepEqual(list.map((s) => [s.serverId, s.level, s.changes.length]), [[W, 1, 4]]);
-    assert.equal(list[0]!.changes[0]!.by, null);
+    assert.equal(list[0]!.changes[0]!.by, admin.id);
+    assert.equal((await db.execute(sql`select 1 from admin_audit`)).rows.length, 2);
   });
 
   test("the daily recalculation going down posts sector_closes after its commit", async () => {
