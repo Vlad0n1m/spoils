@@ -613,7 +613,8 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   `init`) и становится `open` с первым heartbeat комнаты; тогда же в ленту всех серверов уходит `Server EU-2 is open`
   (`server_opened`). Число хостов нового сервера — env web `WORLD_HOSTS_PER_SERVER` (по умолчанию `SERVER.HOSTS` = 4;
   локально 1), от него раскладка тайлов по хостам (`world_tiles.host_id`). Новый сервер (`eu2`) cron
-  `world-event-plan` заводит сам, когда все серверы на L3 и `active_fill` ≥ 90 % 10 минут — строкой `starting` и
+  `world-event-plan` заводит сам, когда у всех открытых серверов `active_fill` ≥ 90 % 10 минут (уровень открытости не
+  условие, план §5 п. 158; `draining` не считается) — строкой `starting` и
   предупреждением в логе web `new server eu2 (start its hosts)`. **Хосты нового сервера поднимает оператор**: compose с
   `WORLD_SERVER_ID=eu2` (id `eu2-h1…`, свои порты и пути в nginx), `bluegreen.sh up`. Сервер (кроме первого) с
   `active_fill` < 10 % 6 часов уходит в `draining` сам; назад в `open` — только руками (`update world_servers set
@@ -635,6 +636,9 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   heartbeat 15 минут (`SERVER.STALE_VOID_MS`) void-ится cron `void-raids` (снаряжение входа возвращается); без строки
   heartbeat — только по `ends_at` + грация. Падение хоста: его следующий старт void-ит комнаты своего `GAME_SERVER_ID`
   (`raids/void-orphans`) и открывает текущие циклы своих тайлов пустыми (`reopen_empty`, на карте `Restarted · looted`).
+- **Окно обслуживания в мире гексов.** В `closing` и `deploying` (`economy_params.maintenance`) список серверов
+  показывает `maintenance`, PLAY отвечает 503 всем, кроме админов (смоук после выкатки идёт под админом); цикл, чей
+  prewarm в `closing`, хост не открывает — за ≤ 45 минут мир пустеет; в `deploying` тайлы снова открываются.
 - **Платный выход T2.** `POST /api/world/evac` считает каналы в `tile_evac_uses` (не больше `EVAC.PAID_PER_CYCLE` на
   тайл и цикл); `use_id` канала уникален, повтор хоста засчитывается один раз (тот же вход и игрок).
 - **Отряд.** Тайл дропа выбирает лидер (`POST /api/party/tile`, `parties.drop_tile`; смена лидера — снова Auto): кто бы
