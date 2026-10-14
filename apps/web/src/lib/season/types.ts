@@ -238,5 +238,14 @@ export interface RulesDto {
 /** GET /api/season/digests (public). */
 export interface DigestDto {
   season: string;
-  weeks: Array<{ week: string; weekNo: number; sha256: string; rows: number; closedAt: number; totals: Record<string, unknown> }>;
+  weeks: Array<{
+    week: string;
+    weekNo: number;
+    sha256: string;
+    rows: number;
+    closedAt: number;
+    totals: Record<string, unknown>;
+    /** GS §8.7 public voids of the week: per guild and rule, `−X pts (rule N)` (voidedPointsLabel). */
+    voided: Array<{ guildId: string | null; rule: string; points: number; label: string }>;
+  }>;
 }

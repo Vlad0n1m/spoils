@@ -18,6 +18,7 @@ import type { Db } from "../inventory/db";
 import { seasonNow, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo } from "./config";
 import { boardDto, nftPlaceGuilds, prizePlaces, rankBoard, type BoardScope } from "./board";
 import { guildPrizeShares, prizeEligibleCounts } from "./claims";
+import { voidedLines } from "./digest";
 import { heldSql } from "./marks";
 import type { BoardDto, BoardMeDto, DigestDto, MyPointRowDto, RulesDto } from "./types";
 
@@ -159,6 +160,7 @@ export async function digestsView(db: Db, now: number, seasonIn?: SeasonInfo): P
       rows: Number(x.row_count),
       closedAt: new Date(x.closed_at).getTime(),
       totals: x.totals,
+      voided: voidedLines(x.totals ?? {}),
     })),
   };
 }

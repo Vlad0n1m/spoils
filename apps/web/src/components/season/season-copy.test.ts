@@ -2,7 +2,7 @@
  * Season copy on /season and the home page teaser (WP-1 review): the Founders NFT goes to every
  * *eligible* verified member of a top-3 guild (GS §7.1, Vlad 14.10: tenure, activity, no sanctions,
  * one prize per person), never to «every verified member»; the season length and the raid minutes
- * come from the rules (SEASON_RULES.LENGTH_DAYS, XP.MIN_ONMAP_MS), not number literals (plan §0.4).
+ * come from the rules (SEASON.S1_LENGTH_DAYS, XP.MIN_ONMAP_MS), not number literals (plan §0.4).
  * Static: reads the sources. Run (from apps/web):
  * ../game-server/node_modules/.bin/tsx --test src/components/season/season-copy.test.ts
  */

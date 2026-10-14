@@ -857,15 +857,21 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    (конец — старт + 100 дней, T−21, версия правил и, с `--freeze`, sha256 книги правил этого кода). Повторный запуск
    ничего не пишет. Доска S1 начинается с нуля с 00:00 UTC дня старта (процесс web видит новую строку за ≤ 30 с), `s0`
    остаётся в журнале, пропуска действуют. `SPOILS_SEASON_ID` должен совпасть с `--id` (`s1`): пропуск и фонд S1.
+   В тот же день поставить и `SPOILS_PRESEASON=0` (только имя env): база его не читает, но `currentSeason()` берёт env, пока
+   процесс ещё ни разу не прочитал `seasons`, — например, заголовок `/season` (`app/season/page.tsx`, metadata) на
+   холодном старте, пока WP-15 не переведёт страницу на `seasonNow(db)`.
 6. **Пауза очков (GS §8.7):** `/admin/integrity` → «Пауза очков» (только `INTEGRITY_WRITERS`, причина публична —
-   строка `season_rules_changelog`): новые строки пишутся с меткой `hold` и никуда не идут до Release. Hold / Release /
+   строка `season_rules_changelog`): новые строки пишутся с меткой `hold` и никуда не идут до Release. Снять паузу —
+   «Снять паузу» (новые строки снова идут), затем «Вернуть удержанное паузой» (`release_paused`): строки, удержанные
+   паузой, возвращаются в счёт все сразу, публичной строкой changelog `season_points_paused_release`; строку, которую
+   за время паузы удержали по флагу, это не трогает. Пока пауза включена, возврат отказывается (`still_paused`). Hold / Release /
    Void строк гильдии или аккаунта — у флага (кнопки в строке флага и в досье гильдии; гильдия — только с флагом этой
    гильдии, аккаунт — с флагом про него), каждое действие — строка `admin_audit`. API: `POST /api/admin/season/marks`.
 7. Проверка: `GET /api/season/board?scope=season|week&week=current|prev` (места уникальны, `bySource` / `notCounted`),
    `GET /api/season/board/me` (у игрока: `Weekly account limit …`, чек-лист права на приз, строки журнала с причинами),
    `GET /api/season/rules` (версия, sha256 кода и замороженный), `GET /api/season/digests`. Ночные инварианты
    (`/admin` → инварианты): `season_user_weeks`, `season_compensations`, `season_claims_roster`,
-   `season_guild_weeks_closed`, `staff_points` — 0.
+   `season_guild_weeks_closed`, `season_scored_items`, `season_roster_score`, `staff_points` — 0.
 8. Откат web на образ до WP-11: миграцию не откатывать. Старый web пишет строки без `zero_reason` и лимита аккаунта
    под env (`SPOILS_PRESEASON`) — оставить включённым до возврата; его `UPDATE season_guild_weeks` триггер не трогает,
    но слияние аккаунтов и `preseason-sweep.sql` после 037 работают только как описано в п. 1.

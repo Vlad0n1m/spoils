@@ -265,6 +265,17 @@ describe("A-11: the account's week at ACCOUNT_WEEK_MAX (P-11)", () => {
     assert.deepEqual(drafts[0]!.evidence.accountWeekMax, [{ week: "2026-10-12", counted: SEASON_RULES.ACCOUNT_WEEK_MAX, zeroed: 0 }]);
     assert.equal(asResult(await botStatsDetector.run(ctx({ seasonId: "s2" }))).drafts.length, 0, "another season's rows");
   });
+
+  test("season weeks that start on another weekday (S1 from its launch day): the last week is still in the window", async () => {
+    // NOW is Wed 2026-10-14; a season started on a Thursday has weeks from Thu 10-08 and Thu 10-01 in the window.
+    const u = await makeUser(db);
+    const g = randomUUID();
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week) values
+      ('s1', ${g}, ${u}, 'extract', 'last', ${SEASON_RULES.ACCOUNT_WEEK_MAX}, ${SEASON_RULES.ACCOUNT_WEEK_MAX}, '2026-10-01'),
+      ('s1', ${g}, ${u}, 'extract', 'older', ${SEASON_RULES.ACCOUNT_WEEK_MAX}, ${SEASON_RULES.ACCOUNT_WEEK_MAX}, '2026-09-24')`);
+    const drafts = asResult(await botStatsDetector.run(ctx())).drafts;
+    assert.deepEqual(drafts.flatMap((d) => (d.evidence.accountWeekMax as Array<{ week: string }>).map((w) => w.week)), ["2026-10-01"]);
+  });
 });
 
 describe("event rules: the loader registry", () => {

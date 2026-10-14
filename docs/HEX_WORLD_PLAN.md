@@ -738,10 +738,19 @@ claims,digest,week-close,roster-lock,marks,views,start,config,types,season}.ts`,
 rules,digests}`, cron `season-week-close` (00:10 UTC) и `season-roster-lock` (каждый час), `app/api/admin/season/marks` и
 кнопки `app/admin/integrity/season-marks.tsx`, `lib/admin/invariants/season.ts` (4 проверки, строка в реестре),
 `scripts/season-start.ts` (строка S1 в день запуска — вместо `SPOILS_PRESEASON=0`), миграция 037 (+ триггер «журнал только
-дописывается»), блок `// --- WP-11 ---` в `schema.ts`; строка вызова в `raids.ts` (`awardSessionPoints`, + `freeKit`,
-`level`). Shared: копии v0 из `season.ts` удалены (остались `SEASON.PASS_USD_CENTS`, `LEADERBOARD_SIZE` — ссылка на
-книгу, `PRESEASON_NOTE` — из `preseasonBannerLabel`, `seasonWeek`/`seasonDay`); в книгу — `tieLabel`, коды `row_cap`
-(P-10) и `sanctioned` (§8.4). Проверка дрейфа (`scripts/db/schema-drift.sh --base hex-world`): A и B ok.
+дописывается»), блок `// --- WP-11 ---` в `schema.ts`; вызов в `raids.ts` (`awardSessionPoints`, + `freeKit`, `level`,
+`scoredItemIds`; V — `foundJunkValue`: найденный хлам по базовой цене книги, без `autosell_mult` и ×0,5 бесплатного кита;
+`scored_at` ставит `award.ts` вместе со строкой `extract`). Shared: копии v0 из `season.ts` удалены (остались
+`SEASON.PASS_USD_CENTS`, `LEADERBOARD_SIZE` — ссылка на книгу, `PRESEASON_NOTE` — из `preseasonBannerLabel`,
+`seasonWeek`/`seasonDay` и устаревшие псевдонимы книги для файлов WP-15, п. 187); в книгу — `tieLabel`,
+`voidedPointsLabel`, коды `row_cap` (P-10) и `sanctioned` (§8.4). Проверка дрейфа (`scripts/db/schema-drift.sh --base
+hex-world`): A и B ok.
+- **Доработка (14.10, после ревью):** снятие глобального удержания `release_paused` (п. 182); `board/me` — своя строка и
+  ниже топ-100, доля через `prizeSplit` (потолок, ушедшие после T−21) и Z-7 против мест 1–3 (п. 183–184); `pvpProvisional`
+  / `weekClosed` (п. 186); `joined_after_lock` (п. 185); дайджест с `−X pts (rule N)`; инварианты §8.10
+  `season_scored_items` и `season_roster_score` (6 проверок); A-11 WP-13 (`loadCapWeeks`) берёт прошлую неделю сезона с
+  любого дня недели. Тесты: `season-v1.test.ts` 25, в `preseason.test.ts` — V по базовой цене через `applyExit` и
+  инвариант `scored_at`, в `integrity-contracts.test.ts` — окно A-11 для недели с четверга.
 - **Тесты плана** — `apps/web/src/lib/season/season-v1.test.ts` (20): журнал §9.5 из строк (128 / 118, донат — функцией
   книги), §9.2–§9.3 (8 630 / 2 595 / 8 483, подпись недели), излом и 10 лучших недель (доска = функции книги), деление
   аккаунта на N (свойство + общий потолок связанных), поправки PvP P-12, уникальность мест с `reached_at`, уход до T−21 /
@@ -756,8 +765,10 @@ rules,digests}`, cron `season-week-close` (00:10 UTC) и `season-roster-lock` (�
   `totalsCte` в `points.ts`) при слиянии заменяется доской v1 (`boardTopGuildIds` экспортируется из `points.ts` для
   `members.ts` / `merge.ts`). Очки за ресурсы (P-4, P-5, P-9), `resource-score`, `bySource.donate` с базы — WP-10;
   `baseLevel` / `homeServer` строки доски — WP-12 / WP-7; ноги и id входа жертвы — WP-8 (`awardSummary` уже принимает
-  многоногую сводку); вкладка Season и `/season` на DTO v1 — WP-15; закрепление реплеев WP-13 (`replay-pins.ts`) ищет
-  гильдии прошлой недели по понедельнику — с недели S1, начатой не в понедельник, ей нужен `weekDateOf` сезона (WP-16).
+  многоногую сводку; уники в V — `scoredItemIds`); вкладка Season и `/season` на DTO v1 — WP-15 (вместе с удалением
+  псевдонимов п. 187, подписями `pvpProvisional`, `joined_after_lock` и строк `voided` дайджеста); закрепление реплеев WP-13
+  (`replay-pins.ts`) ищет гильдии прошлой недели по понедельнику — с недели S1, начатой не в понедельник, ей нужен
+  `weekDateOf` сезона (WP-16). A-11 (`loadCapWeeks`) это уже не касается: окно — недели, начатые не раньше 13 дней назад.
 
 ### WP-12. База гильдии и членство (web; можно выкатить до гексов без доната)
 **Цель.** GS §4–§5: уровни, апгрейд, склад базы, паёк (с L1) и топливо, общий склад, слоты косметики и мастерская,
@@ -958,6 +969,12 @@ WP-12; клиент — WP-10, WP-16, WP-17.
 `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`,
 `prizeCheckLabel` (чек-лист `You` из `prizeEligible().checks`), `membersLabel`; `/season/rules` печатает саму книгу и
 от этого правила освобождён.
+**От WP-11 (п. 187):** `season-tab.tsx` и `season-live.tsx` — подпись тай-брейка из `row.tieLabel` (не `SEASON_TIE_LABEL`),
+`season-landing.tsx` — `SEASON_RULES.LENGTH_DAYS` (не `SEASON.S1_LENGTH_DAYS`; файл тогда попадает под `ui-numbers` —
+его тексты с числами собрать функциями книги), `app/season/page.tsx` — `seasonRulesDto()` и `await seasonNow(db)` в
+metadata (не `SEASON_RULES` и `currentSeason()`); после этого удалить три псевдонима. Подписи новых полей DTO:
+`pvpProvisional` (PvP недели до закрытия — `provisional`), ключ раскрытия `joined_after_lock`, `voided[].label`
+дайджестов (`voidedPointsLabel`).
 **Зависит от:** WP-11. **Параллельно с:** WP-8, WP-9.
 
 ### WP-16. Конец сезона, выплаты, NFT (hex-world; готов до T−14)
@@ -1512,4 +1529,22 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
     GS §5.7, §8.7
 180. Колонка «Prize-eligible» доски считается для мест до `TOP_PLACES` (Z-1…Z-7, без адреса выплаты); у остальных — `null`
     (да). GS §6.1
+181. `items.scored_at` ставится вместе со строкой `extract`, которая засчитала uid (в `award.ts`, не до вызова), вне сезона
+    не ставится — так держится инвариант §8.10 «uid с `scored_at` — ровно в одной строке `extract`» (да). GS P-2, §8.10
+182. Глобальное удержание снимается отдельным действием `release_paused` после `resume`, сразу для всего сезона, публичной
+    строкой changelog; пока пауза включена — отказ; строка, удержанная за это время по флагу, остаётся удержанной (да).
+    Вариант — `resume` сам возвращает все удержанные паузой строки. GS P-10, §8.6
+183. Z-7 на доске (`Prize-eligible`) и в `board/me`: держатели права мест с NFT (1–3) решаются одной пачкой, кандидат
+    другой гильдии — только против них; кандидаты вне топ-3 друг друга не блокируют (да). GS §7.1 Z-7
+184. Ушедшие после T−21 стоят в знаменателе дележа со своим P_u по тому же Z-1 (очки после покупки пропуска; без пропуска —
+    0) (да). Вариант — их P без фильтра пропуска. GS §7.3
+185. Строки участника не из снимка T−21 с момента блокировки — ключ `joined_after_lock` раскрытия доски, `left` — только
+    строки до блокировки (уходы до неё, M-4) (да). GS §5.5, §6.1
+186. PvP доски `provisional` — засчитанный PvP недель без дайджеста (`pvpProvisional` строки, `weekClosed` DTO); дайджест
+    несёт аннулирование по правилам (`voidedByRule`, строки `−X pts (rule N)`), правило не входит в хэшируемую строку (да).
+    GS §2.8, §8.7
+187. WP-11 не правит файлы WP-1 / WP-15 (`season-tab.tsx`, `season-live.tsx`, `season-landing.tsx`, `app/season/page.tsx`,
+    §0.3): для них оставлены устаревшие псевдонимы книги — `SEASON_TIE_LABEL`, `SEASON.S1_LENGTH_DAYS` (shared) и
+    `SEASON_RULES` (`lib/season/season.ts`); WP-15 переводит эти файлы на `tieLabel` / `SEASON_RULES.LENGTH_DAYS` /
+    `seasonRulesDto()` / `seasonNow(db)` и удаляет псевдонимы (да). Plan §0.3
 

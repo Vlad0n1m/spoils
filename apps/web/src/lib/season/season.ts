@@ -43,8 +43,12 @@ export function seasonRulesDto(s?: Pick<SeasonInfo, "startsAt" | "endsAt" | "pre
   };
 }
 
-/** @deprecated the static rules of the DTO (seasonRulesDto()). */
+/**
+ * @deprecated The static rules of the DTO (seasonRulesDto() without a season) under the v0 name, kept for
+ * app/season/page.tsx (a WP-1 / WP-15 file WP-11 does not edit, plan §0.3); WP-15 calls seasonRulesDto().
+ */
 export const SEASON_RULES_DTO: SeasonPublicDto["rules"] = seasonRulesDto();
+export { SEASON_RULES_DTO as SEASON_RULES };
 
 export async function seasonPublic(db: Db, me: string | null, now: number, seasonIn?: SeasonInfo): Promise<SeasonPublicDto> {
   const season = seasonIn ?? (await seasonNow(db, now));

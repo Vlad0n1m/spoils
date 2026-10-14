@@ -1200,6 +1200,11 @@ export function leftMembersPointsLabel(points: number): string {
   return `Points of members who left are not counted (−${fmtThousands(Math.abs(points))})`;
 }
 
+/** Week digest (GS §8.7): a guild's voided points by rule — "−1,240 pts (rule P-12)". */
+export function voidedPointsLabel(points: number, rule: string): string {
+  return `−${fmtThousands(Math.abs(points))} pts (rule ${rule})`;
+}
+
 /** `You` block (GS §6.3, P-11): "Weekly account limit 2,140/3,000". */
 export function weeklyAccountLimitLabel(points: number): string {
   return `Weekly account limit ${fmtThousands(points)}/${fmtThousands(SEASON_RULES.ACCOUNT_WEEK_MAX)}`;

@@ -369,7 +369,10 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
   игрока); персонал (§5.8: `admin`, `analytics_exclude` и прямо связанные с ними) и живая `no_points` / `ban` этого сезона
   (`seasonSanctionKinds`) — 0. P-10: строка сверх `rowCap` — 0 (`row_cap`) и алерт. P-11 — при записи, по строке
   `season_user_weeks` аккаунта (единственная строка, которую блокирует выход); P-8 — advisory-блокировка «гильдия +
-  сутки», горячей строки на гильдию нет. Пауза (`economy_params.season_points_paused`) — новые строки с меткой `hold`.
+  сутки», горячей строки на гильдию нет. Пауза (`economy_params.season_points_paused`) — новые строки с меткой `hold`
+  (правило §8.7, без флага). P-2: `items.scored_at` ставится вместе со строкой `extract`, которая засчитала uid (вне
+  сезона — не ставится). V в P-3 — найденный хлам по `ITEM_DEFS.value` (`foundJunkValue` → `lootValueOf`), без
+  `autosell_mult` и без ×0,5 продажи на бесплатном ките: бесплатный кит режет очки один раз — `low_stake`.
 - **Адаптер одной ноги Steppe** (до WP-8): одна нога T1 (эвакуация = 5 + лут, как в предсезоне); убийство босса — доля 1
   на боссе тира комнаты (`STEPPE_BUDGET.TIER`, очки как в предсезоне); PvP — на тире ноги; ставка жертвы неизвестна
   серверу Steppe: вход на бесплатном ките — `victim_no_stake`, остальные — со ставкой; время жертвы в сессии до
@@ -378,9 +381,15 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
 - **Доска** (`board.ts`) считается из журнала, не из счётчика: S(g, w) — засчитанные строки держателей счёта
   (компенсации включены, строки с последней меткой `hold` — нет), W = `guildWeek`, счёт — `seasonScore`, порядок —
   `compareGuilds` (`reached_at` — точно, повтором строк, только у равных счетов). Раскрытие строки (`notCounted`): коды
-  `zero_reason`, `rule:<N>` компенсаций, `held`, `left` (очки ушедших до блокировки, M-4), `knee`, `best_weeks`.
+  `zero_reason`, `rule:<N>` компенсаций, `held`, `left` (очки ушедших до блокировки, M-4), `joined_after_lock` (строки
+  вступивших после T−21: не в снимке состава, §5.5), `knee`, `best_weeks`. PvP незакрытой недели — `pvpProvisional` строки
+  доски (`weekClosed` у DTO), до закрытия недели он помечен `provisional` (§2.8).
   `/api/season/board` — память процесса `SEASON_RULES.BOARD.API_MEMO_MS` и `s-maxage`. Колонка права на приз считается для
   мест до `SEASON_RULES.TOP_PLACES` (Z-1…Z-7, `claims.ts`); базы (WP-12) и домашнего сервера (WP-7) пока нет — `null`.
+  Z-7 решается по держателям мест с NFT (1–3): их права — одной пачкой, остальные кандидаты — только против них (вне
+  топ-3 никого не блокирует). `/api/season/board/me` — строка своей гильдии и ниже топ-100 (P-15, `null` — у гильдии нет
+  засчитанных очков); `Your share` — `prizeSplit` книги (потолок max(25 %, 1/n), ушедшие после T−21 в знаменателе со
+  своим P_u по Z-1).
 - **Держатели счёта** (`holders.ts`): правило книги (`isScoreHolder` / `isPrizeHolder`) над промежутками членства —
   адаптер WP-13 `membershipSpans`: с таблицей WP-12 `guild_member_history` — кики и уходы по истории, без неё — заглушка
   плана «текущие участники». С T−21 — снимок `season_rosters` (cron `season-roster-lock` пишет его один раз вместе с
@@ -396,10 +405,15 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
   `points ≤ 0` (CHECK знака). Hold / release / void и пауза — `marks.ts`, маршрут `POST /api/admin/season/marks`
   (только `INTEGRITY_WRITERS`, строка `admin_audit` со ссылкой на флаг; гильдия — только с флагом этой гильдии,
   аккаунт — с флагом про него), кнопки — `app/admin/integrity/season-marks.tsx` в строке флага и в досье гильдии.
+  Глобальное удержание снимается публично и целиком (`release_paused`, после `resume`): метка `release` на всех строках
+  сезона, чья последняя метка — удержание паузы; строка, которую Влад за это время удержал с флагом, остаётся
+  удержанной; строка changelog `season_points_paused_release` с причиной.
 - **API v1** (§6.8): `GET /api/season/{board,board/me,rules,digests}`; старые `/api/season` и `/api/season/me` (вкладка
   Season и `/season`) отдают ту же доску в прежнем DTO (`tieLabel` вместо таблицы подписей v0). Ночные инварианты —
   `lib/admin/invariants/season.ts` (§8.10: сумма строк = `season_user_weeks.counted`, компенсации, заявки только из
-  состава T−21, кэш закрытой недели не больше журнала).
+  состава T−21, кэш закрытой недели не больше журнала, uid с `scored_at` — ровно в одной строке `extract`, кэш недели,
+  закрытой после T−21, равен строкам участников снимка состава). Дайджест недели несёт аннулирование по правилам:
+  `totals[guild].voidedByRule` и строки `−X pts (rule N)` (`voidedPointsLabel`) в `GET /api/season/digests`.
 
 ## 4. База гильдии
 
@@ -1157,7 +1171,8 @@ Mill Creek → эвакуация E0. Сессия 31 мин, 20 бочек не
   `users.payout_dest`, `users.payout_dest_at`.
 - **API:** `GET /api/guild/base`; `POST /api/guild/base/{donate,upgrade,ration}`, `/api/guild/storage/{deposit,withdraw}`,
   `/api/guild/{kick,disband,disband-cancel,kick-cancel,home-server}`; `GET /api/season/{board,board/me,rules,digests}`;
-  `/api/admin/season/{review,hold,release,void,finalize,approve,payout-manifest}`; `/api/admin/integrity/*`.
+  `POST /api/admin/season/marks` (hold / release / void по флагу, `pause` / `resume`, `release_paused` — WP-11);
+  `/api/admin/season/{review,finalize,approve,payout-manifest}` (WP-16); `/api/admin/integrity/*`.
 - **Cron:** `season-week-close` (конец недели + 24 ч 10 мин), `resource-score` (по событию + раз в 5 мин),
   `season-roster-lock` (раз в час; при `now ≥ roster_lock_at` один раз пишет `season_rosters`, идемпотентно),
   `season-final` (раз в час с T+24 ч), `guild-recruit-term` (00:15 UTC), `integrity` (03:00 UTC).

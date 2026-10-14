@@ -9,6 +9,7 @@ import { panelHref } from "@/lib/lobby/panels";
 import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
 import { SeasonWhatIf } from "@/components/season/season-what-if";
 import { PreseasonNote } from "@/components/season/preseason-note";
+import { SEASON_TIE_LABEL } from "@extract/shared";
 
 /**
  * Everything live on /season: the hero countdown (ticks every second; hidden without an end), the
@@ -426,7 +427,7 @@ function BoardRow({ r, mine }: { r: SeasonGuildRowDto; mine: boolean }) {
         <span className="flex min-w-0 flex-col">
           <span className="truncate font-display text-xl">{r.name}</span>
           {/* Wraps instead of truncating: at phone width the step that broke the tie is the part that matters. */}
-          {r.tieLabel && <span className="font-body text-[11px] leading-tight text-white/55">{r.tieLabel}</span>}
+          {r.tie && <span className="font-body text-[11px] leading-tight text-white/55">{SEASON_TIE_LABEL[r.tie]}</span>}
         </span>
         {mine && <span className="toon-chip shrink-0 px-2 py-0.5 font-body text-[11px] font-extrabold text-zooa-lime">YOU</span>}
       </span>

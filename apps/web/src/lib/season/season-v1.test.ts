@@ -604,6 +604,13 @@ describe("week close: P-11 linked, P-12 PvP cuts, the cache, the digest", () => 
     const wk = (g: string) => b.ranked.find((x) => x.calc.guildId === g)!.week!;
     assert.deepEqual([wk(G).s, wk(H).s, wk(X).s], [700, 125, 5]);
     assert.equal(wk(G).notCounted["rule:P-12"], 200);
+    // GS §8.7: the digest shows the voids per guild and rule, `−X pts (rule N)`.
+    const dg = (await digestsView(db, NOW, season)).weeks.find((x) => x.weekNo === 5)!;
+    assert.deepEqual(dg.voided.map((x) => [x.guildId, x.label]), [
+      [G, "−200 pts (rule P-12)"],
+      [H, "−25 pts (rule P-12)"],
+      [X, "−5 pts (rule P-11)"],
+    ]);
     // A second close of the week writes nothing.
     assert.equal((await closeWeek(db, season, 5, new Date(NOW))).status, "already");
     const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_points where voids_id is not null`);
