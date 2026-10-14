@@ -10,10 +10,11 @@
  *                   (GS P-6, exitBossPoints);
  *   pvp             SEASON.PVP_POINTS per ranked PvP kill (the PvP XP anti-farm rules: victim level ≥ 5,
  *                   account ≥ 72 h, ≤ 2 ranked kills per pair per 24 h) that also passes GS P-7's
- *                   preseason part (pvpKillSkip): the killer extracts, the victim's session guild is
- *                   another guild founded ≥ 72 h ago, one counted death per victim a UTC day, ≤ 10
- *                   counted kills per killer a UTC day (counted = a row with points > 0). One row per
- *                   kill (ref `kill:<pvp_kills.id>`);
+ *                   preseason part (pvpKillSkip): the killer extracts, the victim's session guild (the
+ *                   snapshot of the victim's entry the kill ended, victimSession) is another guild
+ *                   founded ≥ 72 h ago, one counted death per victim a UTC day, ≤ 10 counted kills
+ *                   per killer a UTC day (counted = a row with points > 0). One row per kill
+ *                   (ref `kill:<pvp_kills.id>`);
  *   verified_daily  +SEASON.VERIFIED_DAILY_POINTS once a UTC day for a verified member (season pass)
  *                   whose raid that day lasted ≥ 8 min on the map, with the pass held at the raid's
  *                   entry and ≥ 24 h in the guild at the entry, ≤ 20 a guild a day (GS P-8).
@@ -147,15 +148,42 @@ async function countedKills(tx: Tx, who: { killerId: string } | { victimId: stri
 }
 
 /**
- * The victim's session guild (GS P-1, `pvpKillSkip`): the snapshot of its latest entry in this shard,
- * with that guild's founding time (null when the guild is gone).
+ * The victim's session guild (GS P-1, `pvpKillSkip`) with that guild's founding time (null when the
+ * guild is gone): the snapshot of the victim's entry in this shard that this kill ended. The exit
+ * report names victims only, so the entry is found from what the web already has, best first:
+ *   1. the victim's death settled in this shard during the killer's session (raid_exits.at between
+ *      the killer's entry and exit) whose report names this killer (`killedBy` = nickname, a human
+ *      killer: `killedByRole` 0) — the exact session;
+ *   2. the victim's entry still active (its death report not settled yet; one active entry a user,
+ *      so it cannot have re-entered);
+ *   3. a death in this shard during the killer's session (older servers without `killedBy`);
+ *   4. the latest entry admitted before the killer's exit.
+ * So a victim who died, switched guilds and re-entered the same shard before the killer settled is
+ * judged by the session the kill ended, not the newer one (WP-1 review).
  */
-async function victimSession(tx: Tx, victimId: string, matchId: string, now: Date): Promise<{ guildId: string | null; foundedAt: number | null }> {
+async function victimSession(
+  tx: Tx,
+  victimId: string,
+  matchId: string,
+  killer: { nickname: string | null; enteredAt: Date },
+  now: Date,
+): Promise<{ guildId: string | null; foundedAt: number | null }> {
+  const inKillerSession = sql`x.exit = 'dead' and x.at >= ${killer.enteredAt} and x.at <= ${now}`;
   const r = await tx.execute<{ guild_id: string | null; created_at: Date | string | null }>(sql`
     select e.guild_id, g.created_at from raid_entries e
+    left join raid_exits x on x.entry_id = e.entry_id
     left join guilds g on g.id = e.guild_id and g.disbanded_at is null
     where e.user_id = ${victimId}::uuid and e.match_id = ${matchId}::uuid and e.created_at <= ${now}
-    order by e.created_at desc limit 1`);
+    order by
+      case
+        when ${inKillerSession} and x.report->>'killedBy' = ${killer.nickname ?? ""}
+          and coalesce(x.report->>'killedByRole', '0') = '0' then 0
+        when e.status = 'active' then 1
+        when ${inKillerSession} then 2
+        else 3
+      end,
+      e.created_at desc
+    limit 1`);
   const x = r.rows[0];
   return { guildId: x?.guild_id ? String(x.guild_id) : null, foundedAt: x?.created_at ? new Date(x.created_at).getTime() : null };
 }
@@ -193,8 +221,10 @@ export async function awardSeasonPointsForExit(tx: Tx, i: ExitPointsInput, seaso
   if (boss.points > 0) out.boss = await awardPoints(tx, { ...base, source: "boss", refId: i.entryId, raw: boss.points });
   if (kills.length > 0) {
     let pvp = 0;
+    const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${i.userId}::uuid`);
+    const killer = { nickname: nick.rows[0]?.nickname ?? null, enteredAt: i.enteredAt };
     for (const k of kills) {
-      const victim = await victimSession(tx, k.victimId, i.matchId, i.now);
+      const victim = await victimSession(tx, k.victimId, i.matchId, killer, i.now);
       const skip = pvpKillSkip({
         killerExtracted: i.exit === "extract",
         killerGuildId: guildId,

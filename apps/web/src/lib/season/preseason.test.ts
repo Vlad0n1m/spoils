@@ -10,7 +10,8 @@
  *   - P-8  verified daily only for an 8-min raid, with the pass at entry, 24 h tenure, ≤ 20 a guild
  *          — gaps 1 (the uncapped bonus is bounded) and 2;
  *   - P-7  PvP: ≤ 10 counted kills a killer a day, one counted death a victim a day (a kill zeroed
- *          by the weekly cap is not counted), the victim's session guild founded ≥ 72 h ago — gap 3;
+ *          by the weekly cap is not counted), the victim's session guild founded ≥ 72 h ago — the
+ *          session the kill ended, not a later re-entry of the same shard — gap 3;
  *   - P-15 every board place is unique at equal points, with the tie step;
  *   - §1   preseason points are season `s0`, apart from the pass; SPOILS_PRESEASON=0 resets the board;
  *          migration 032 re-tags the points on record and backfills active entries once;
@@ -384,6 +385,33 @@ describe("P-7: PvP day limits and the victim's guild (gap 3)", () => {
     assert.equal(pvp.length, 1, "only the leaver (VIC at entry) counts");
     const kill = await db.execute<{ victim_id: string }>(sql`select victim_id from pvp_kills where 'kill:' || id::text = ${pvp[0]!.ref_id}`);
     assert.equal(String(kill.rows[0]!.victim_id), leaver);
+  });
+
+  test("the victim's guild is the one of the session the kill ended, not a later re-entry of the same shard", async () => {
+    const k = await makeUser(db);
+    const [v, w] = [await rankable(), await rankable()];
+    await guild("KIL", [k, v]); // v dies to its own guildmate: never a season kill
+    const other = await guild("ALT", [await makeUser(db)]); // an old guild
+    const nick = async (u: string) => (await db.execute<{ nickname: string }>(sql`select nickname from users where id = ${u}::uuid`)).rows[0]!.nickname;
+    const m = await shard();
+    const { e } = await enter(m, k);
+    const v1 = (await enter(m, v)).e;
+    // v dies to k (its death settles), switches to ALT and re-enters the same shard before k extracts.
+    await applyExit(db, exitOf(v1, 2, { exit: "dead", killedBy: await nick(k), killedByRole: 0 }));
+    await leave(v);
+    await join(v, other);
+    const v2 = (await enter(m, v)).e;
+    assert.equal(await entryGuild(v2.entryId), other);
+    // w died there too, its report naming no `k` (an older server, a renamed killer): a death in k's
+    // session still decides w's guild (WGD, old enough) — it counts.
+    await guild("WGD", [w]);
+    const w1 = (await enter(m, w)).e;
+    await applyExit(db, exitOf(w1, 2, { exit: "dead", killedBy: "SomeoneElse", killedByRole: 0 }));
+    await applyExit(db, exitOf(e, 9, { victims: [v, w] }));
+    const pvp = await ofSource(k, "pvp");
+    assert.equal(pvp.length, 1, "only w counts: v's killed session was in the killer's own guild");
+    const kill = await db.execute<{ victim_id: string }>(sql`select victim_id from pvp_kills where 'kill:' || id::text = ${pvp[0]!.ref_id}`);
+    assert.equal(String(kill.rows[0]!.victim_id), w);
   });
 
   test("a kill zeroed by the killer guild's weekly cap is not a counted death: another guild still scores the victim", async () => {
