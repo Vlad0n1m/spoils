@@ -580,8 +580,11 @@ export interface Batch {
   skipped: Array<{ id: number; reason: string }>;
 }
 
+/** The wire size of a transaction (shortvec signature count + 64 bytes a signature + the message), without serializing it (that throws past the limit). */
 function txSize(t: Transaction): number {
-  return t.serialize({ requireAllSignatures: false, verifySignatures: false }).length;
+  const message = t.compileMessage();
+  const n = message.header.numRequiredSignatures;
+  return (n < 0x80 ? 1 : 2) + 64 * n + message.serialize().length;
 }
 
 /**

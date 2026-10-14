@@ -1,0 +1,796 @@
+/**
+ * Season end, payouts and prize NFTs (WP-16, docs/HEX_WORLD_PLAN.md; docs/GUILD_SEASON_RULES.md §7) against the
+ * package's test database (inventory/test-db.ts; schema from db:push — migration 041 itself runs on a rolled-back
+ * copy). The plan's tests:
+ *   - the manifest is deterministic (built twice, the same hash; key order does not matter; the journal moves it);
+ *   - the sum paid never exceeds the fund (paid + every unallocated line = the fund, a property over funds);
+ *   - the cap, the shares of leavers after T−21 and the rounding are separate lines;
+ *   - payouts are unique; a repeat Final writes nothing; a repeat batch never pays twice;
+ *   - a recipient with P_u = 0 gets the NFT and 0 SPOILS;
+ *   - GS §9.6 to SPOILS: 16 candidates, 15 recipients and 15 NFTs, shares 37 000 and 2 500, the leader capped at
+ *     125 000 with 30 000 to the next pool.
+ * Plus: the Z-6 holds (an open flag, a destination off its link, a wallet changed after T−14 keeps the share, no
+ * wallet → returned after 30 days, a wallet linked after T−14 → the manual check); the review (checklist, Z-9, A-14,
+ * the Provisional and Final gates, open appeals); the Final's writes (season row, changelog, prize tags); places
+ * 4–10 cosmetics; the public results (no wallet); the cron; the invariants; the routes; migration 041.
+ * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_16_payouts \
+ *   ../game-server/node_modules/.bin/tsx --test src/lib/season/payouts.test.ts
+ */
+process.env.SPOILS_SEASON_ID = "s1";
+delete process.env.SPOILS_SEASON_END;
+delete process.env.SPOILS_PRESEASON;
+process.env.SESSION_SECRET ??= "wp16-payouts-test-session-secret-0123456789";
+process.env.CRON_SECRET ??= "wp16-cron-secret-0123456789";
+process.env.GAME_SERVER_HMAC_SECRET ??= "wp16-payouts-test-hmac-secret-0123456789";
+
+import { after, before, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { PoolClient } from "pg";
+import { sql } from "drizzle-orm";
+import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { SEASON_RULES, canonicalJson } from "@extract/shared";
+import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import { setPayoutDest } from "../integrity/payout-dest";
+import { seasonLocks } from "../integrity/season-clock";
+import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
+import { expirePayouts, finalizeSeason, fundSnapshot, goProvisional, nftMetadata, runSeasonFinal, seasonResultsView, storedManifest } from "./final";
+import {
+  TX_MAX_BYTES,
+  approvePayouts,
+  buildManifest,
+  buildManifestTwice,
+  buildNftBatch,
+  buildSpoilsBatch,
+  manifestSha256,
+  recheckHolds,
+  recordSent,
+  seasonPayouts,
+  setPayoutHold,
+  type Manifest,
+} from "./payout";
+import { applySisterRule, endTimeline, markReviewCheck, removeGuild, restoreGuild, reviewState, writeDraftResults } from "./review";
+import { CORE_PROGRAM_ID } from "../prizes/nft";
+import { ataAddress } from "../spoils-pay/tx";
+import { payoutsManifestCheck, nftMintsCheck } from "../admin/invariants/payouts";
+
+const { db, pool } = openTestDb();
+before(() => lockTestDb(pool));
+after(() => closeTestDb(pool));
+beforeEach(async () => {
+  await resetDb(db);
+  await db.execute(sql`truncate table guilds, guild_members, season_guild_weeks, account_links, integrity_flags, user_sanctions, sanction_appeals,
+    analytics_exclude, admin_audit, season_passes, spoils_intents, spoils_pay_splits, pass_unlocks restart identity cascade`);
+});
+
+const H = 3_600_000;
+const DAY = 24 * H;
+const WEEK = 7 * DAY;
+/** Season 1: 100 days from 00:00 UTC (prizeEligible's schedule assumes the book's length). */
+const START = Date.UTC(2026, 4, 4);
+const END = START + SEASON_RULES.LENGTH_DAYS * DAY;
+const LOCK = END - SEASON_RULES.ROSTER_LOCK_DAYS * DAY;
+const WLOCK = END - SEASON_RULES.WALLET_LOCK_DAYS * DAY;
+const T = endTimeline({ endsAt: END })!;
+const SPOILS = 1_000_000n;
+const inWeek = (no: number, plus = 0) => START + (no - 1) * WEEK + 3 * DAY + plus;
+
+let admin: { id: string; nickname: string };
+
+async function seasonRow(): Promise<SeasonInfo> {
+  await db.execute(sql`
+    insert into seasons (id, name, starts_at, ends_at, rules_version, roster_lock_at, status)
+    values ('s1', 'Season 1 — Founders', ${new Date(START)}, ${new Date(END)}, '1.0-draft', ${new Date(LOCK)}, 'live')`);
+  resetSeasonCache();
+  admin = { id: (await makeUser(db, `vlad${randomUUID().slice(0, 6)}`)).toLowerCase(), nickname: "vlad" };
+  return (await listSeasons(db)).find((s) => s.pointsId === "s1")!;
+}
+
+const wallet = () => Keypair.generate().publicKey.toBase58();
+
+async function user(level = 10): Promise<string> {
+  const id = (await makeUser(db, `p${randomUUID().slice(0, 8)}`)).toLowerCase();
+  await db.execute(sql`update users set level = ${level}, created_at = ${new Date(START - 30 * DAY)} where id = ${id}::uuid`);
+  return id;
+}
+
+/** A Solana wallet linked and set as the payout destination at `at`. */
+async function withWallet(u: string, at = START + DAY): Promise<string> {
+  const w = wallet();
+  await db.execute(sql`update users set wallet_pubkey = ${w}, payout_dest = ${`sol:${w}`}, payout_dest_at = ${new Date(at)} where id = ${u}::uuid`);
+  return w;
+}
+
+async function pass(u: string, at = START - DAY): Promise<void> {
+  await db.execute(sql`insert into season_passes (season_id, user_id, created_at) values ('s1', ${u}::uuid, ${new Date(at)})`);
+}
+
+/** Z-3: `n` sessions of 8+ min in the season, the first `extracts` of them extracts. */
+async function sessions(u: string, n: number = SEASON_RULES.Z.MIN_SESSIONS, extracts: number = SEASON_RULES.Z.MIN_EXTRACTS): Promise<void> {
+  for (let k = 0; k < n; k++) {
+    await db.execute(sql`insert into raid_exits (entry_id, match_id, user_id, exit, report, at, on_map_ms)
+      values (${randomUUID()}::uuid, ${randomUUID()}::uuid, ${u}::uuid, ${k < extracts ? "extract" : "dead"}, '{}'::jsonb, ${new Date(START + 5 * DAY + k * H)}, ${SEASON_RULES.MIN_SESSION_MS})`);
+  }
+}
+
+/** A member who passes Z-1…Z-6: pass before the start, level 10, the sessions, a wallet before T−14. */
+async function eligible(o: { passAt?: number; walletAt?: number | null; sessions?: number } = {}): Promise<{ id: string; wallet: string | null }> {
+  const u = await user();
+  await pass(u, o.passAt ?? START - DAY);
+  const w = o.walletAt === null ? null : await withWallet(u, o.walletAt ?? START + DAY);
+  await sessions(u, o.sessions ?? SEASON_RULES.Z.MIN_SESSIONS);
+  return { id: u, wallet: w };
+}
+
+/** A guild whose members joined `joined` (history rows too: tenure, holders). */
+async function guild(tag: string, members: readonly string[], joined = START - 10 * DAY): Promise<string> {
+  const id = randomUUID();
+  await db.execute(sql`insert into guilds (id, name, tag, created_by, created_at) values (${id}::uuid, ${`Guild ${tag}`}, ${tag}, ${members[0] ?? null}::uuid, ${new Date(joined - DAY)})`);
+  for (const [i, m] of members.entries()) {
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${m}::uuid, ${id}::uuid, ${i === 0 ? "leader" : "member"}, ${new Date(joined)})`);
+    await db.execute(sql`insert into guild_member_history (user_id, guild_id, joined_at) values (${m}::uuid, ${id}::uuid, ${new Date(joined)})`);
+  }
+  return id;
+}
+
+/** Journal rows: `points` of `u` in guild g spread over `weeks` (mid-week; the remainder in the first). */
+async function earn(u: string, g: string, points: number, weeks: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], at?: number): Promise<void> {
+  const each = Math.floor(points / weeks.length);
+  const rows = weeks.map((w, k) => ({ at: at ?? inWeek(w, k), points: each + (k === 0 ? points - each * weeks.length : 0) })).filter((r) => r.points > 0);
+  for (const r of rows) {
+    const weekNo = Math.floor((r.at - START) / WEEK) + 1;
+    const week = new Date(START + (weekNo - 1) * WEEK).toISOString().slice(0, 10);
+    await db.execute(sql`
+      insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('s1', ${g}::uuid, ${u}::uuid, 'extract', ${randomUUID()}, ${r.points}, ${r.points}, ${week}::date, ${new Date(r.at)})`);
+  }
+}
+
+/** Every item of every placed guild's checklist marked ok. */
+async function reviewAll(s: SeasonInfo, at: number): Promise<void> {
+  const st = await reviewState(db, s, at);
+  for (const g of st.guilds) for (const c of g.checks) assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: g.guildId, check: c.key, ok: true }, new Date(at)), { ok: true });
+}
+
+/** Draft → checklist → Provisional (T+5 d) → Final (T+8 d + 1 h) with `fund` SPOILS added to the snapshot. */
+async function toFinal(s: SeasonInfo, fund: bigint): Promise<{ sha256: string; payouts: number }> {
+  await db.transaction((tx) => writeDraftResults(tx, s, new Date(T.draftAt)));
+  await reviewAll(s, T.draftAt + H);
+  const p = await goProvisional(db, admin, s, new Date(T.provisionalAt));
+  assert.ok(p.ok, JSON.stringify(p));
+  const f = await finalizeSeason(db, admin, s, { fundExtraBase: fund, reason: "seed" }, new Date(T.finalAt + H));
+  assert.ok(f.ok && !f.existed, JSON.stringify(f));
+  return { sha256: f.sha256, payouts: f.payouts };
+}
+
+const spoilsOf = (m: Manifest, u: string) => m.lines.find((l) => l.kind === "spoils" && l.userId === u);
+const un = (m: Manifest, place: number, reason: string) => BigInt(m.unallocated.find((x) => x.place === place && x.reason === reason)?.amount ?? "0");
+
+describe("the manifest (GS §7.3, §7.5)", () => {
+  test("GS §9.6 to SPOILS: 15 recipients of 16 candidates, 15 gold NFTs, 37 000 and 2 500, the leader capped at 125 000", async () => {
+    const s = await seasonRow();
+    const leader = await eligible();
+    const m5180 = await eligible();
+    const late = await eligible({ passAt: END - 10 * DAY });
+    const short = await eligible({ sessions: SEASON_RULES.Z.MIN_SESSIONS - 1 });
+    const rest = [];
+    for (let k = 0; k < 12; k++) rest.push(await eligible());
+    const g = await guild("IW", [leader.id, m5180.id, late.id, short.id, ...rest.map((r) => r.id)]);
+    await earn(leader.id, g, 21_700);
+    await earn(m5180.id, g, 5_180);
+    await earn(short.id, g, 1_000);
+    for (const [k, r] of rest.entries()) await earn(r.id, g, k < 10 ? 3_563 : 3_570);
+    await earn(late.id, g, 500, [2]); // before the pass: not in P_u (Z-1)
+    await earn(late.id, g, 350, [14], END - 5 * DAY); // after the pass
+    const fund = 1_000_000n * SPOILS;
+    const m = await buildManifest(db, s, { fundBase: fund, now: T.finalAt });
+    const nft = m.lines.filter((l) => l.kind === "nft");
+    assert.equal(nft.length, 15, "every recipient but the one short of Z-3");
+    assert.ok(nft.every((l) => l.tier === "gold" && l.place === 1));
+    assert.ok(!m.lines.some((l) => l.userId === short.id), "Z-3: 9 sessions — no right, no NFT");
+    assert.equal(m.places[0]!.sg, (500_000n * SPOILS).toString());
+    assert.equal(spoilsOf(m, m5180.id)!.amount, (37_000n * SPOILS).toString());
+    assert.equal(spoilsOf(m, m5180.id)!.pMilli, 5_180_000);
+    assert.equal(spoilsOf(m, late.id)!.amount, (2_500n * SPOILS).toString(), "the late pass: P from the points after it only");
+    assert.equal(spoilsOf(m, leader.id)!.amount, (125_000n * SPOILS).toString());
+    assert.equal(spoilsOf(m, leader.id)!.capped, true);
+    assert.equal(un(m, 1, "cap_cut"), 30_000n * SPOILS, "Unallocated → next season pool: 30,000 SPOILS");
+    assert.equal(un(m, 1, "rounding"), 0n);
+    assert.equal(BigInt(m.totals.paid), 470_000n * SPOILS);
+    assert.equal(un(m, 2, "no_guild") + un(m, 3, "no_guild"), 500_000n * SPOILS, "no guild on places 2 and 3: their S_g to the next pool");
+    assert.equal(BigInt(m.totals.paid) + BigInt(m.totals.unallocated), fund);
+  });
+
+  test("deterministic: built twice with one hash; key order does not matter; a void moves it", async () => {
+    const s = await seasonRow();
+    const a = await eligible();
+    const b = await eligible();
+    const g = await guild("DET", [a.id, b.id]);
+    await earn(a.id, g, 3_000);
+    await earn(b.id, g, 1_000);
+    const fund = 777_777n * SPOILS + 3n;
+    const one = await buildManifestTwice(db, s, { fundBase: fund, now: T.finalAt });
+    const two = await buildManifestTwice(db, s, { fundBase: fund, now: T.finalAt });
+    assert.equal(one.sha256, two.sha256);
+    assert.match(one.sha256, /^[0-9a-f]{64}$/);
+    const reordered = JSON.parse(JSON.stringify(one.manifest), (_k, v) =>
+      v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse()) : v) as Manifest;
+    assert.notEqual(JSON.stringify(reordered), JSON.stringify(one.manifest));
+    assert.equal(manifestSha256(reordered), one.sha256, "canonicalJson: the hash does not depend on key order");
+    assert.equal(canonicalJson(reordered), canonicalJson(one.manifest));
+    // A compensating row of the review (a void) changes the journal — and the manifest.
+    const row = await db.execute<{ id: number; points: number; week: string; at: Date }>(sql`
+      select id, points, to_char(week, 'YYYY-MM-DD') as week, at from season_points where user_id = ${a.id}::uuid order by id limit 1`);
+    const r0 = row.rows[0]!;
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at, voids_id, rule)
+      values ('s1', ${g}::uuid, ${a.id}::uuid, 'extract', ${`void:${r0.id}`}, ${-r0.points}, ${-r0.points}, ${r0.week}::date, ${new Date(T.draftAt)}, ${r0.id}, 'A-1')`);
+    const three = await buildManifestTwice(db, s, { fundBase: fund, now: T.finalAt });
+    assert.notEqual(three.sha256, one.sha256);
+    assert.ok(!JSON.stringify(one.manifest).includes("sol:"), "the manifest holds who and how much, never where");
+  });
+
+  test("the sum never exceeds the fund; the cap, the leavers after T−21 and the rounding are separate lines (property over funds)", async () => {
+    const s = await seasonRow();
+    // Place 1: three recipients and one leaver after the lock (a score holder, no prize holder): in Σ P, not paid.
+    const r1 = await eligible();
+    const r2 = await eligible();
+    const r3 = await eligible();
+    const gone = await eligible();
+    const g1 = await guild("ONE", [r1.id, r2.id, r3.id, gone.id]);
+    for (const u of [r1.id, r2.id, r3.id, gone.id]) await earn(u, g1, 1_001);
+    await db.execute(sql`delete from guild_members where user_id = ${gone.id}::uuid`);
+    await db.execute(sql`update guild_member_history set ended_at = ${new Date(LOCK + DAY)}, "end" = 'left' where user_id = ${gone.id}::uuid`);
+    // Place 2: two recipients, 90 % / 10 %: the cap max(25 %, 1/2) cuts the first to half of S_g.
+    const big = await eligible();
+    const small = await eligible();
+    const g2 = await guild("TWO", [big.id, small.id]);
+    await earn(big.id, g2, 900);
+    await earn(small.id, g2, 100);
+    for (const fund of [1n, 999n, 10_000_000_001n, 123_456_789_012_345n, 7n * SPOILS + 333_333n]) {
+      const m = await buildManifest(db, s, { fundBase: fund, now: T.finalAt });
+      const paid = BigInt(m.totals.paid);
+      const left = BigInt(m.totals.unallocated);
+      assert.ok(paid <= fund, `fund ${fund}`);
+      assert.equal(paid + left, fund, `fund ${fund}: paid + unallocated = fund`);
+      assert.ok(m.unallocated.every((x) => BigInt(x.amount) > 0n));
+      const sg1 = BigInt(m.places[0]!.sg);
+      const p = 1_001_000n;
+      assert.equal(un(m, 1, "left_after_lock"), (sg1 * p) / (4n * p), "the leaver's share stays out (GS §7.3)");
+      assert.ok(!m.lines.some((l) => l.userId === gone.id), "a leaver after the lock gets nothing");
+      const sg2 = BigInt(m.places[1]!.sg);
+      const capped = spoilsOf(m, big.id)!;
+      assert.equal(BigInt(capped.amount!), sg2 / 2n);
+      if (sg2 >= 10n) assert.ok(capped.capped && un(m, 2, "cap_cut") > 0n);
+      const sum = m.lines.filter((l) => l.kind === "spoils").reduce((a, l) => a + BigInt(l.amount!), 0n);
+      assert.equal(sum, paid);
+    }
+    const m = await buildManifest(db, s, { fundBase: 10_000_000_001n, now: T.finalAt });
+    assert.ok(un(m, 0, "rounding") + un(m, 1, "rounding") + un(m, 2, "rounding") + un(m, 3, "rounding") > 0n, "an odd fund leaves rounding lines");
+  });
+
+  test("P_u = 0 gets the NFT and no SPOILS; without a payout address (Z-6) the NFT only, held for a wallet", async () => {
+    const s = await seasonRow();
+    const a = await eligible();
+    const zero = await eligible({ passAt: END - DAY }); // every row before the pass: P_u = 0
+    const nowallet = await eligible({ walletAt: null });
+    const g = await guild("ZER", [a.id, zero.id, nowallet.id]);
+    await earn(a.id, g, 2_000);
+    await earn(zero.id, g, 1_500);
+    await earn(nowallet.id, g, 500);
+    const { sha256 } = await toFinal(s, 10_000n * SPOILS);
+    const m = (await storedManifest(db, s, "final"))!.body;
+    assert.equal(manifestSha256(m), sha256);
+    assert.equal(spoilsOf(m, zero.id)!.amount, "0");
+    assert.equal(spoilsOf(m, zero.id)!.pMilli, 0);
+    assert.equal(spoilsOf(m, nowallet.id), undefined, "Z-6: not in the split");
+    assert.deepEqual([spoilsOf(m, a.id)!.amount, spoilsOf(m, a.id)!.capped], [(2_500n * SPOILS).toString(), true], "all of Σ P, capped at 1/n = 1/2 (the NFT-only member is not in n)");
+    assert.equal(un(m, 1, "cap_cut"), 2_500n * SPOILS);
+    assert.deepEqual(m.lines.filter((l) => l.kind === "nft").map((l) => l.userId).sort(), [a.id, zero.id, nowallet.id].sort());
+    const rows = await seasonPayouts(db, "s1");
+    assert.deepEqual(rows.filter((r) => r.userId === zero.id).map((r) => [r.kind, r.status]), [["nft", "draft"]], "no spoils row for 0");
+    assert.deepEqual(rows.filter((r) => r.userId === nowallet.id).map((r) => [r.kind, r.status, r.holdReason]), [["nft", "held", "no_wallet"]]);
+    const mint = await db.execute<{ owner: string | null; tier: string }>(sql`select owner, tier from season_nft_mints where user_id = ${nowallet.id}::uuid`);
+    assert.deepEqual(mint.rows[0], { owner: null, tier: "gold" });
+  });
+});
+
+describe("payouts: unique, approved by Vlad, batched unsigned, never paid twice (GS §7.5)", () => {
+  test("a repeat Final writes nothing; screening; SPOILS batches ≤ 1232 bytes; a live or sent row is never batched again", async () => {
+    const s = await seasonRow();
+    const members = [];
+    for (let k = 0; k < 24; k++) members.push(await eligible());
+    const g = await guild("BIG", members.map((m) => m.id));
+    for (const [k, m] of members.entries()) await earn(m.id, g, 1_000 + k * 10);
+    const { payouts } = await toFinal(s, 1_000_000n * SPOILS);
+    assert.equal(payouts, 48, "24 spoils + 24 nft");
+    const again = await finalizeSeason(db, admin, s, {}, new Date(T.finalAt + 2 * H));
+    assert.ok(again.ok && again.existed && again.payouts === 0);
+    assert.equal((await seasonPayouts(db, "s1")).length, 48);
+    await assert.rejects(db.execute(sql`insert into season_payouts (season_id, user_id, kind, guild_id, place, manifest_sha256)
+      values ('s1', ${members[0]!.id}::uuid, 'nft', ${g}::uuid, 1, 'x')`), /season_payouts_once_idx|duplicate key/);
+
+    const spoils = (await seasonPayouts(db, "s1", { kind: "spoils" })).map((r) => r.id);
+    assert.deepEqual(await approvePayouts(db, admin, s, { ids: spoils, screened: false }), { ok: false, error: "not_screened" });
+    const ap = await approvePayouts(db, admin, s, { ids: spoils, screened: true }, new Date(T.finalAt + 3 * H));
+    assert.ok(ap.ok && ap.approved === 24 && ap.held === 0);
+    assert.deepEqual(await approvePayouts(db, admin, s, { ids: spoils.slice(0, 1), screened: true }), { ok: false, error: "bad_status", ids: spoils.slice(0, 1) });
+
+    const poolKey = Keypair.generate().publicKey;
+    const mint = Keypair.generate().publicKey;
+    const chain = { pool: poolKey.toBase58(), mint: mint.toBase58(), decimals: 6, blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1_000 };
+    const total = (await seasonPayouts(db, "s1", { kind: "spoils" })).reduce((a, r) => a + r.amount, 0n);
+    assert.deepEqual(await buildSpoilsBatch(db, s, { ...chain, currentHeight: 900, poolBalance: total - 1n }), { ok: false, error: "pool_short", need: total.toString() });
+    const b1 = await buildSpoilsBatch(db, s, { ...chain, currentHeight: 900, poolBalance: total });
+    assert.ok(b1.ok);
+    const batch = b1.batch;
+    assert.ok(batch.txs.length >= 2, "24 transfers do not fit one transaction");
+    assert.equal(batch.total, total.toString());
+    assert.deepEqual(batch.txs.flatMap((t) => t.payoutIds).sort((a, b) => a - b), [...spoils].sort((a, b) => a - b));
+    const wallets = new Map(members.map((m) => [m.id, m.wallet!] as const));
+    const rows = new Map((await seasonPayouts(db, "s1", { kind: "spoils" })).map((r) => [r.id, r] as const));
+    for (const t of batch.txs) {
+      assert.ok(t.bytes <= TX_MAX_BYTES);
+      const tx = Transaction.from(Buffer.from(t.base64, "base64"));
+      assert.ok(tx.feePayer!.equals(poolKey), "the pool wallet pays the fee");
+      assert.ok(tx.signatures.every((x) => x.signature === null), "unsigned: Vlad signs");
+      const ix = tx.instructions;
+      assert.equal(ix.length, t.payoutIds.length * 2 + 1);
+      assert.equal(Buffer.from(ix.at(-1)!.data).toString("utf8"), t.memo);
+      for (const [k, id] of t.payoutIds.entries()) {
+        const transfer = ix[2 * k + 1]!;
+        const r = rows.get(id)!;
+        assert.equal(transfer.data.readBigUInt64LE(1), r.amount);
+        assert.ok(transfer.keys[0]!.pubkey.equals(ataAddress(poolKey, mint)));
+        assert.ok(transfer.keys[2]!.pubkey.equals(ataAddress(new PublicKey(wallets.get(r.userId)!), mint)));
+      }
+    }
+    // The blockhash still valid: nothing goes into a second batch (the first may still land).
+    const live = await buildSpoilsBatch(db, s, { ...chain, currentHeight: 950 });
+    assert.deepEqual(live, { ok: false, error: "nothing" });
+    // Height unknown: the same.
+    assert.deepEqual(await buildSpoilsBatch(db, s, { ...chain, currentHeight: null }), { ok: false, error: "nothing" });
+    // Vlad signs and sends the first transaction; its rows are sent.
+    const sig = "5".repeat(88);
+    const first = batch.txs[0]!.payoutIds;
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }, new Date(T.finalAt + 4 * H)), { ok: true, sent: first.length });
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }), { ok: true, sent: 0 }, "a repeat is a no-op");
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first.slice(0, 1), proof: "4".repeat(88) }), { ok: false, error: "signature_mismatch", ids: first.slice(0, 1) });
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: "not a signature" }), { ok: false, error: "bad_signature" });
+    // The rest expired unsent: a new batch takes only them — the sent rows never again.
+    const b2 = await buildSpoilsBatch(db, s, { ...chain, blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 3_000, currentHeight: 2_000 });
+    assert.ok(b2.ok);
+    const again2 = b2.batch.txs.flatMap((t) => t.payoutIds);
+    assert.ok(again2.every((id) => !first.includes(id)));
+    assert.equal(again2.length, spoils.length - first.length);
+    // verify (the route checks the cluster): a signature the cluster does not confirm is refused.
+    assert.deepEqual(await recordSent(db, admin, s, { ids: again2, proof: "3".repeat(88) }, new Date(), async () => false), { ok: false, error: "bad_signature" });
+    const audit = await db.execute<{ action: string }>(sql`select action from admin_audit where action like 'season_payout%' order by id`);
+    assert.deepEqual(audit.rows.map((x) => x.action), ["season_payout_approve", "season_payout_sent"]);
+  });
+
+  test("NFT batch: Core CreateV1 into the collection, signed by the new assets only, the owner's wallet, metadata per tier", async () => {
+    const s = await seasonRow();
+    const ms = [];
+    for (let k = 0; k < 6; k++) ms.push(await eligible());
+    const g = await guild("NFT", ms.map((m) => m.id));
+    for (const m of ms) await earn(m.id, g, 700);
+    await toFinal(s, 1_000n * SPOILS);
+    const nft = (await seasonPayouts(db, "s1", { kind: "nft" })).map((r) => r.id);
+    assert.ok((await approvePayouts(db, admin, s, { ids: nft, screened: true })).ok);
+    const authority = Keypair.generate().publicKey;
+    const collection = Keypair.generate().publicKey;
+    const o = { authority: authority.toBase58(), collection: collection.toBase58(), uriBase: "https://spoils.example/", blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 500, currentHeight: 400 };
+    const r = await buildNftBatch(db, s, o);
+    assert.ok(r.ok);
+    const owners = new Set(ms.map((m) => m.wallet!));
+    const assets = new Set<string>();
+    for (const t of r.batch.txs) {
+      assert.ok(t.bytes <= TX_MAX_BYTES);
+      const tx = Transaction.from(Buffer.from(t.base64, "base64"));
+      assert.ok(tx.feePayer!.equals(authority));
+      assert.ok(tx.verifySignatures(false), "the assets' signatures are valid");
+      assert.ok(!tx.verifySignatures(true), "the authority (Vlad) has not signed");
+      for (const [k, ix] of tx.instructions.entries()) {
+        assert.ok(ix.programId.equals(CORE_PROGRAM_ID));
+        assert.equal(ix.keys[0]!.pubkey.toBase58(), t.assets![k]);
+        assert.ok(ix.keys[1]!.pubkey.equals(collection));
+        assert.ok(ix.keys[2]!.pubkey.equals(authority) && ix.keys[2]!.isSigner);
+        assert.ok(owners.has(ix.keys[4]!.pubkey.toBase58()));
+        assert.ok(ix.data.includes(Buffer.from("SPOILS Season 1 Gold")));
+        assert.ok(ix.data.includes(Buffer.from("https://spoils.example/api/season/nft/s1/gold")));
+        assets.add(t.assets![k]!);
+      }
+    }
+    assert.equal(assets.size, 6);
+    const prepared = await db.execute<{ status: string; asset: string }>(sql`select status, asset from season_nft_mints order by id`);
+    assert.ok(prepared.rows.every((x) => x.status === "prepared" && assets.has(x.asset)));
+    assert.deepEqual(await buildNftBatch(db, s, o), { ok: false, error: "nothing" }, "a live batch is never rebuilt");
+    const ids = r.batch.txs[0]!.payoutIds;
+    assert.ok((await recordSent(db, admin, s, { ids, proof: "6".repeat(87) })).ok);
+    const minted = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_nft_mints where status = 'minted'`);
+    assert.equal(minted.rows[0]!.n, ids.length);
+    // The invariants hold on a real payout.
+    const check = async (c: typeof payoutsManifestCheck) => db.transaction((tx) => c.run(tx));
+    assert.equal((await check(payoutsManifestCheck)).count, 0);
+    assert.equal((await check(nftMintsCheck)).count, 0);
+    // A planted break is caught: an amount off the manifest, a minted NFT whose payout is not sent.
+    await db.execute(sql`update season_nft_mints set status = 'minted', tx_sig = 'x' where id = (select min(id) from season_nft_mints where status = 'prepared')`);
+    assert.equal((await check(nftMintsCheck)).count, 1);
+    const meta = await nftMetadata(db, "s1", "silver", "https://spoils.example");
+    assert.deepEqual(meta?.attributes, [{ trait_type: "Season", value: "Season 1 — Founders" }, { trait_type: "Place", value: 2 }, { trait_type: "Tier", value: "Silver" }]);
+    assert.equal(meta?.image, "https://spoils.example/nft/s1-silver.png");
+    assert.equal(await nftMetadata(db, "s1", "platinum"), null);
+    assert.equal(await nftMetadata(db, "s9", "gold"), null);
+  });
+});
+
+describe("Z-6 holds and returns (GS §7.1, §7.5, §8.8)", () => {
+  test("a changed address keeps the share but waits for the flag; off its link waits; no wallet → returned after 30 days; a late wallet waits for the manual check", async () => {
+    const s = await seasonRow();
+    const locks = seasonLocks(s);
+    const keep = await eligible();
+    const moved = await eligible();
+    const offLink = await eligible();
+    const none = await eligible({ walletAt: null });
+    const late = await eligible({ walletAt: null });
+    const g = await guild("HLD", [keep.id, moved.id, offLink.id, none.id, late.id]);
+    for (const u of [keep.id, moved.id, offLink.id, none.id, late.id]) await earn(u, g, 1_000);
+    // moved: a new wallet after T−14 (a Z-6 flag keeps the previous address): still «by T−14» — the share stays.
+    const w2 = wallet();
+    await db.execute(sql`update users set wallet_pubkey = ${w2} where id = ${moved.id}::uuid`);
+    assert.ok((await setPayoutDest(db, moved.id, "sol", locks, new Date(WLOCK + DAY))).ok);
+    // offLink: the wallet the address was copied from is no longer linked.
+    await db.execute(sql`update users set wallet_pubkey = ${wallet()} where id = ${offLink.id}::uuid`);
+    // late: a first wallet only after T−14 (flagged too): no share, the NFT waits for the manual check.
+    const w3 = wallet();
+    await db.execute(sql`update users set wallet_pubkey = ${w3} where id = ${late.id}::uuid`);
+    assert.ok((await setPayoutDest(db, late.id, "sol", locks, new Date(WLOCK + 2 * DAY))).ok);
+    await toFinal(s, 100_000n * SPOILS);
+    const m = (await storedManifest(db, s, "final"))!.body;
+    assert.ok(spoilsOf(m, moved.id) && BigInt(spoilsOf(m, moved.id)!.amount!) > 0n, "a destination by T−14, changed after: the share stays");
+    assert.equal(spoilsOf(m, late.id), undefined, "a first destination after T−14: NFT only");
+    const rows = async () => new Map((await seasonPayouts(db, "s1")).map((r) => [`${r.userId}|${r.kind}`, r] as const));
+    let r = await rows();
+    assert.deepEqual([r.get(`${keep.id}|spoils`)!.status, r.get(`${keep.id}|nft`)!.status], ["draft", "draft"]);
+    assert.deepEqual([r.get(`${moved.id}|spoils`)!.status, r.get(`${moved.id}|spoils`)!.holdReason], ["held", "payout_dest_flag"]);
+    assert.deepEqual([r.get(`${offLink.id}|spoils`)!.holdReason, r.get(`${offLink.id}|nft`)!.holdReason], ["dest_not_current", "no_wallet"]);
+    assert.deepEqual([r.get(`${none.id}|nft`)!.status, r.get(`${none.id}|nft`)!.holdReason], ["held", "no_wallet"]);
+    assert.equal(r.get(`${late.id}|nft`)!.holdReason, "payout_dest_flag");
+    // Vlad checks the flags (dismissed): the change was the owner's own. The moved share goes back to draft — to the new
+    // wallet; the late wallet still waits for its manual check (late_wallet).
+    await db.execute(sql`update integrity_flags set status = 'dismissed' where detector = 'payout_dest'`);
+    const re = await recheckHolds(db, s, new Date(T.finalAt + DAY));
+    assert.ok(re.released >= 2);
+    r = await rows();
+    assert.deepEqual([r.get(`${moved.id}|spoils`)!.status, r.get(`${moved.id}|spoils`)!.dest], ["draft", `sol:${w2}`]);
+    assert.deepEqual([r.get(`${late.id}|nft`)!.status, r.get(`${late.id}|nft`)!.holdReason], ["held", "late_wallet"]);
+    const rel = await setPayoutHold(db, admin, s, { id: r.get(`${late.id}|nft`)!.id, hold: false, note: "wallet checked" });
+    assert.deepEqual(rel, { ok: true, status: "draft" });
+    const owner = await db.execute<{ owner: string }>(sql`select owner from season_nft_mints where user_id = ${late.id}::uuid`);
+    assert.equal(owner.rows[0]!.owner, w3);
+    // A manual hold of a draft row, and its release.
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(`${keep.id}|spoils`)!.id, hold: true, note: "screening" }), { ok: true, status: "held" });
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(`${none.id}|nft`)!.id, hold: false }), { ok: false, error: "still_held", reason: "no_wallet" });
+    // 30 days after the Final: the NFT still without a wallet and the shares still held go to the next pool.
+    assert.equal(await expirePayouts(db, s, new Date(T.finalAt + 29 * DAY)), 0);
+    const ret = await expirePayouts(db, s, new Date(T.finalAt + 31 * DAY));
+    assert.ok(ret >= 2);
+    r = await rows();
+    assert.equal(r.get(`${none.id}|nft`)!.status, "returned");
+    assert.equal(r.get(`${offLink.id}|spoils`)!.status, "returned");
+    const mint = await db.execute<{ status: string }>(sql`select status from season_nft_mints where user_id = ${none.id}::uuid`);
+    assert.equal(mint.rows[0]!.status, "returned");
+    const pub = await seasonResultsView(db, s);
+    assert.ok(BigInt(pub.returned.spoils.split(".")[0]!) > 0n && pub.returned.nft >= 1);
+  });
+});
+
+describe("the review, the Provisional and the Final (GS §7.2, §7.4, §1)", () => {
+  test("Z-9 removes the lower sister; another rule needs a confirmed flag and A-14; the gates of the Provisional and the Final", async () => {
+    const s = await seasonRow();
+    const tags = ["AAA", "BBB", "CCC", "DDD"];
+    const gs: string[] = [];
+    const leaders: string[] = [];
+    for (const [k, tag] of tags.entries()) {
+      const a = await eligible();
+      const b = await eligible();
+      const g = await guild(tag, [a.id, b.id]);
+      await earn(a.id, g, 4_000 - k * 500);
+      await earn(b.id, g, 1_000);
+      gs.push(g);
+      leaders.push(a.id);
+    }
+    // Before T: no review.
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: gs[0]!, check: "flags", ok: true }, new Date(END - H)), { ok: false, error: "not_in_review" });
+    assert.equal((await reviewState(db, s, END - H)).phase, "live");
+    assert.equal((await reviewState(db, s, END + H)).phase, "grace");
+    await db.transaction((tx) => writeDraftResults(tx, s, new Date(T.draftAt)));
+    let st = await reviewState(db, s, T.draftAt + H);
+    assert.equal(st.phase, "review");
+    assert.deepEqual(st.guilds.map((g) => [g.place, g.tag]), [[1, "AAA"], [2, "BBB"], [3, "CCC"], [4, "DDD"]]);
+    assert.equal(st.guilds[0]!.checks.length, 10);
+    assert.deepEqual(st.guilds[3]!.checks.map((c) => c.n), [1, 3, 4, 6, 9], "places 4–10: items 1, 3, 4, 6, 9");
+    assert.match(st.guilds[0]!.checks.find((c) => c.key === "eligibility")!.info!, /с правом: 2/);
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: gs[3]!, check: "replays", ok: true }, new Date(T.draftAt + H)), { ok: false, error: "bad_check" });
+    // Z-9: a confirmed sister pair AAA–BBB removes BBB (the lower one); CCC and DDD move up.
+    await db.execute(sql`insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, season_id, user_ids, status)
+      values ('Z-9', 'sister_guilds', 'pair', ${`${gs[0]}:${gs[1]}`}, 'self', 's:s1', 's1', '{}'::uuid[], 'confirmed')`);
+    st = await reviewState(db, s, T.draftAt + H);
+    assert.equal(st.sisters[0]!.removes, gs[1]);
+    assert.equal(st.complete, false, "a sister to remove: not complete");
+    assert.deepEqual(await removeGuild(db, admin, s, { guildId: gs[0]!, rule: "Z-9" }, new Date(T.draftAt + H)), { ok: false, error: "not_sister" }, "the upper one stays");
+    assert.deepEqual(await applySisterRule(db, admin, s, new Date(T.draftAt + H)), { ok: true, removed: [gs[1]!] });
+    st = await reviewState(db, s, T.draftAt + 2 * H);
+    assert.deepEqual(st.guilds.map((g) => [g.place, g.tag]), [[1, "AAA"], [2, "CCC"], [3, "DDD"]]);
+    assert.deepEqual(st.removed.map((r) => [r.tag, r.rule]), [["BBB", "Z-9"]]);
+    // A guild-wide removal under another rule: a confirmed flag of that guild and A-14.
+    assert.deepEqual(await removeGuild(db, admin, s, { guildId: gs[3]!, rule: "A-1" }, new Date(T.draftAt + H)), { ok: false, error: "needs_flag" });
+    const f = await db.execute<{ id: number }>(sql`insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, season_id, user_ids, guild_id, status)
+      values ('A-1', 'loot_rate', 'guild', ${gs[3]!}, 'self', 's:s1', 's1', ${`{${leaders[3]}}`}::uuid[], ${gs[3]!}::uuid, 'open') returning id`);
+    const flagId = Number(f.rows[0]!.id);
+    assert.deepEqual(await removeGuild(db, admin, s, { guildId: gs[3]!, rule: "A-1", flagId }, new Date(T.draftAt + H)), { ok: false, error: "flag_not_confirmed" });
+    await db.execute(sql`update integrity_flags set status = 'confirmed' where id = ${flagId}`);
+    const noEvidence = await removeGuild(db, admin, s, { guildId: gs[3]!, rule: "A-1", flagId }, new Date(T.draftAt + H));
+    assert.deepEqual(noEvidence, { ok: false, error: "guild_sanction", missing: ["evidence"] }, "the leader is flagged (involvement), no evidence of its side");
+    assert.deepEqual(await removeGuild(db, admin, s, { guildId: gs[3]!, rule: "A-1", flagId, replayRoutes: true }, new Date(T.draftAt + H)), { ok: true });
+    assert.deepEqual(await restoreGuild(db, admin, s, { guildId: gs[3]!, note: "appeal granted" }, new Date(T.draftAt + 2 * H)), { ok: true });
+    assert.deepEqual(await restoreGuild(db, admin, s, { guildId: gs[3]! }, new Date(T.draftAt + 2 * H)), { ok: false, error: "not_removed" });
+    // The Provisional: not before T+5 d, not with the checklist open.
+    assert.deepEqual(await goProvisional(db, admin, s, new Date(T.provisionalAt - H)), { ok: false, error: "too_early" });
+    assert.deepEqual(await goProvisional(db, admin, s, new Date(T.provisionalAt)), { ok: false, error: "review_incomplete" });
+    await reviewAll(s, T.provisionalAt);
+    const prov = await goProvisional(db, admin, s, new Date(T.provisionalAt + DAY));
+    assert.ok(prov.ok);
+    assert.equal((await reviewState(db, s, T.provisionalAt + DAY)).phase, "provisional");
+    // The Final: from T+8 d, after the 72 h of appeals, without an open appeal.
+    const fund = 90_000n * SPOILS;
+    assert.deepEqual(await finalizeSeason(db, admin, s, { fundExtraBase: fund, reason: "seed" }, new Date(T.finalAt - H)), { ok: false, error: "too_early" });
+    assert.deepEqual(await finalizeSeason(db, admin, s, { fundExtraBase: fund, reason: "seed" }, new Date(T.finalAt + H)), { ok: false, error: "appeal_window" }, "72 h from the Provisional at T+6 d");
+    assert.deepEqual(await finalizeSeason(db, admin, s, { fundExtraBase: fund }, new Date(T.finalAt + 2 * DAY)), { ok: false, error: "bad_fund" }, "an addition needs a public reason");
+    const sanction = await db.execute<{ id: number }>(sql`insert into user_sanctions (user_id, kind, scope, season_id, reason, source)
+      values (${leaders[2]!}::uuid, 'warn', 'account', null, 'test', 'admin') returning id`);
+    await db.execute(sql`insert into sanction_appeals (sanction_id, user_id, text) values (${sanction.rows[0]!.id}, ${leaders[2]!}::uuid, 'not me')`);
+    const blocked = await finalizeSeason(db, admin, s, { fundExtraBase: fund, reason: "seed" }, new Date(T.finalAt + 2 * DAY));
+    assert.deepEqual(blocked, { ok: false, error: "open_appeals", detail: "1" });
+    await db.execute(sql`update sanction_appeals set status = 'upheld'`);
+    const fin = await finalizeSeason(db, admin, s, { fundExtraBase: fund, reason: "seed" }, new Date(T.finalAt + 2 * DAY));
+    assert.ok(fin.ok && !fin.existed);
+    const m = (await storedManifest(db, s, "final"))!.body;
+    assert.deepEqual(m.places.map((p) => p.guildId), [gs[0], gs[2], gs[3]]);
+    assert.deepEqual(m.removed, [{ guildId: gs[1], rule: "Z-9" }]);
+    assert.deepEqual(m.lines.filter((l) => l.kind === "nft").map((l) => l.tier).sort(), ["bronze", "bronze", "gold", "gold", "silver", "silver"]);
+    // The season row is final with a public changelog line; the results are final; the prize tags are held for good.
+    resetSeasonCache();
+    assert.equal((await listSeasons(db)).find((x) => x.pointsId === "s1")!.status, "final");
+    const log = await db.execute<{ param: string; new_value: unknown }>(sql`select param, new_value from season_rules_changelog where season_id = 's1' order by id`);
+    assert.deepEqual(log.rows.map((x) => x.param), ["status", "prize_fund"]);
+    const results = await db.execute<{ tag: string; status: string; prize_rank: number | null }>(sql`
+      select g.tag, r.status, r.prize_rank from season_results r join guilds g on g.id = r.guild_id order by r.pos`);
+    assert.deepEqual(results.rows.map((x) => [x.tag, x.status, x.prize_rank]), [["AAA", "final", 1], ["BBB", "removed", null], ["CCC", "final", 2], ["DDD", "final", 3]]);
+    const holds = await db.execute<{ tag: string; reason: string; until: Date | null }>(sql`select tag, reason, until from guild_tag_holds order by tag`);
+    assert.deepEqual(holds.rows.map((x) => [x.tag, x.reason, x.until]), [["AAA", "prize", null], ["CCC", "prize", null], ["DDD", "prize", null]]);
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: gs[0]!, check: "flags", ok: false }, new Date(T.finalAt + 3 * DAY)), { ok: false, error: "not_in_review" });
+    const audit = await db.execute<{ action: string }>(sql`select distinct action from admin_audit order by 1`);
+    assert.deepEqual(audit.rows.map((x) => x.action), ["season_final", "season_provisional", "season_review_check", "season_review_remove", "season_review_restore"]);
+  });
+
+  test("places 4–10 get the season cosmetic by the same Z list; the approval grants it", async () => {
+    const s = await seasonRow();
+    const gs: Array<{ g: string; ok: string; no: string }> = [];
+    for (let k = 0; k < 5; k++) {
+      const ok = await eligible();
+      const no = await eligible({ sessions: 2 });
+      const g = await guild(`C${k}`, [ok.id, no.id]);
+      await earn(ok.id, g, 5_000 - k * 100);
+      gs.push({ g, ok: ok.id, no: no.id });
+    }
+    await toFinal(s, 10_000n * SPOILS);
+    const cos = await seasonPayouts(db, "s1", { kind: "cosmetic" });
+    assert.deepEqual(cos.map((r) => [r.place, r.userId]), [[4, gs[3]!.ok], [5, gs[4]!.ok]]);
+    const ap = await approvePayouts(db, admin, s, { ids: cos.map((r) => r.id), screened: false });
+    assert.deepEqual(ap, { ok: true, approved: 0, granted: 2, held: 0 }, "no wallet, no money: no screening");
+    const unlocks = await db.execute<{ user_id: string; reward_id: string; source: string }>(sql`select user_id::text as user_id, reward_id, source from pass_unlocks order by user_id`);
+    assert.deepEqual(unlocks.rows.map((x) => [x.reward_id, x.source]), [["t-s1-top10", "season"], ["t-s1-top10", "season"]]);
+    assert.ok((await seasonPayouts(db, "s1", { kind: "cosmetic" })).every((r) => r.status === "sent"));
+  });
+
+  test("the public results: tag, nick, %, amount and the sorted signatures — never a wallet", async () => {
+    const s = await seasonRow();
+    const a = await eligible();
+    const b = await eligible();
+    const g = await guild("PUB", [a.id, b.id]);
+    await earn(a.id, g, 3_000);
+    await earn(b.id, g, 1_000);
+    assert.equal((await seasonResultsView(db, s)).state, "none");
+    await toFinal(s, 40_000n * SPOILS);
+    const ids = (await seasonPayouts(db, "s1", { kind: "spoils" })).map((r) => r.id);
+    await approvePayouts(db, admin, s, { ids, screened: true });
+    await recordSent(db, admin, s, { ids: ids.slice(0, 1), proof: "9".repeat(88) });
+    await recordSent(db, admin, s, { ids: ids.slice(1), proof: "2".repeat(88) });
+    const v = await seasonResultsView(db, s);
+    assert.equal(v.state, "final");
+    assert.equal(v.fund, "40000");
+    assert.deepEqual(v.places.map((p) => [p.place, p.tag, p.recipients]), [[1, "PUB", 2], [2, null, 0], [3, null, 0]]);
+    assert.deepEqual(v.recipients.map((r) => [r.tag, r.sharePct, r.amount, r.nft]), [["PUB", 50, "10000", "gold"], ["PUB", 25, "5000", "gold"]]);
+    assert.deepEqual(v.signatures, ["2".repeat(88), "9".repeat(88)]);
+    const text = JSON.stringify(v);
+    for (const id of [a.id, b.id]) {
+      const w = (await db.execute<{ w: string }>(sql`select wallet_pubkey as w from users where id = ${id}::uuid`)).rows[0]!.w;
+      assert.ok(!text.includes(w), "no wallet on the public page");
+    }
+    assert.match(v.manifestSha256!, /^[0-9a-f]{64}$/);
+  });
+
+  test("cron season-final: the draft at T+24 h, the Provisional once the checklist is complete, then the holds", async () => {
+    const s = await seasonRow();
+    const a = await eligible();
+    const g = await guild("CRN", [a.id]);
+    await earn(a.id, g, 2_000);
+    assert.deepEqual(await runSeasonFinal(db, new Date(T.draftAt - H)), []);
+    const r1 = await runSeasonFinal(db, new Date(T.draftAt + H));
+    assert.deepEqual(r1.map((x) => [x.seasonId, x.phase, x.draft]), [["s1", "review", 1]]);
+    const r2 = await runSeasonFinal(db, new Date(T.provisionalAt + H));
+    assert.equal(r2[0]!.provisional, "review_incomplete");
+    await reviewAll(s, T.provisionalAt + H);
+    const r3 = await runSeasonFinal(db, new Date(T.provisionalAt + 2 * H));
+    assert.match(String(r3[0]!.provisional), /^[0-9a-f]{64}$/);
+    const r4 = await runSeasonFinal(db, new Date(T.provisionalAt + 3 * H));
+    assert.equal(r4[0]!.phase, "provisional", "the Final is Vlad's: the cron waits");
+    assert.ok((await finalizeSeason(db, admin, s, { fundExtraBase: SPOILS, reason: "seed" }, new Date(T.provisionalAt + 2 * H + SEASON_RULES.APPEAL_MS))).ok);
+    const r5 = await runSeasonFinal(db, new Date(T.finalAt + 4 * H));
+    assert.deepEqual([r5[0]!.phase, r5[0]!.returned], ["final", 0]);
+  });
+
+  test("the fund snapshot: the season's pool splits paid before T", async () => {
+    const s = await seasonRow();
+    const u = await user();
+    const intent = async (paidAt: number | null, pool: number, seasonId = "s1") => {
+      const id = randomUUID();
+      await db.execute(sql`insert into spoils_intents (id, user_id, reason, ref_id, season_id, amount_base, splits, status, created_at, expires_at, paid_at)
+        values (${id}::uuid, ${u}::uuid, 'season_pass', ${randomUUID()}, ${seasonId}, ${pool * 2}, '[]'::jsonb, ${paidAt === null ? "pending" : "granted"},
+          ${new Date(START)}, ${new Date(START + DAY)}, ${paidAt === null ? null : new Date(paidAt)})`);
+      await db.execute(sql`insert into spoils_pay_splits (intent_id, idx, kind, wallet, amount_base, settlement, season_id)
+        values (${id}::uuid, 0, 'owner', null, ${pool}, 'onchain', ${seasonId}), (${id}::uuid, 1, 'pool', null, ${pool}, 'owed_to_pool', ${seasonId})`);
+    };
+    await intent(START + DAY, 1_000);
+    await intent(END - 1, 2_000);
+    await intent(END, 4_000); // at T: not in
+    await intent(null, 8_000); // never paid
+    await intent(START + DAY, 16_000, "s2"); // another season
+    assert.equal(await fundSnapshot(db, s), 3_000n);
+  });
+});
+
+describe("migration 041 and the routes", () => {
+  test("migration 041 extends and is idempotent", async () => {
+    const file = readFileSync(new URL("../../../migrations/041_season_payouts.sql", import.meta.url), "utf8");
+    const body = file.replace(/^begin;$/gm, "").replace(/^commit;$/gm, "");
+    assert.doesNotMatch(body, /^\s*(begin|commit)\s*;/im);
+    assert.match(file, /set local lock_timeout = '2s'/);
+    assert.doesNotMatch(body.replace(/^--.*$/gm, ""), /\bdrop table\b|\bdrop column\b|\btruncate\b/i);
+    const c: PoolClient = await pool.connect();
+    try {
+      await c.query("begin");
+      await c.query(body);
+      await c.query(body);
+      const t = await c.query("select table_name from information_schema.tables where table_name in ('season_payouts', 'season_nft_mints', 'season_manifests') order by 1");
+      assert.deepEqual(t.rows.map((x) => x.table_name), ["season_manifests", "season_nft_mints", "season_payouts"]);
+      const u = (await c.query("insert into users (email, password_hash, nickname, deposit_address) values ('m41@test.local', 'x', 'm41', 'dep-m41') returning id")).rows[0].id;
+      await c.query("insert into pass_unlocks (user_id, reward_id, source) values ($1, 't-s1-top10', 'season')", [u]);
+      await c.query("savepoint x");
+      await assert.rejects(c.query("insert into season_payouts (season_id, user_id, kind, guild_id, place, amount_base, manifest_sha256) values ('s1', $1, 'nft', $1, 1, 5, 'h')", [u]), /season_payouts_amount/);
+      await c.query("rollback to savepoint x");
+      await assert.rejects(c.query("insert into season_payouts (season_id, user_id, kind, guild_id, place, status, manifest_sha256) values ('s1', $1, 'spoils', $1, 1, 'sent', 'h')", [u]), /season_payouts_sent/);
+      await c.query("rollback to savepoint x");
+    } finally {
+      await c.query("rollback");
+      c.release();
+    }
+  });
+
+  test("routes: admins read, only INTEGRITY_WRITERS write; the batch reads the chain (fake RPC); results and NFT metadata are public; the cron needs its secret", async () => {
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
+    const rpcHits: string[] = [];
+    let sigOk = true;
+    const rpc: Server = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        const b = JSON.parse(raw) as { id: number; method: string; params: unknown[] };
+        rpcHits.push(b.method);
+        const result =
+          b.method === "getLatestBlockhash" ? { value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 5_000 } }
+          : b.method === "getBlockHeight" ? 4_900
+          : b.method === "getTokenAccountsByOwner" ? { value: [{ account: { data: { parsed: { info: { mint: (b.params[1] as { mint: string }).mint, owner: b.params[0], tokenAmount: { amount: "999999999999999" } } } } } }] }
+          : b.method === "getSignatureStatuses" ? { value: [sigOk ? { err: null, confirmationStatus: "finalized" } : null] }
+          : null;
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: b.id, result }));
+      });
+    });
+    await new Promise<void>((ok) => rpc.listen(0, "127.0.0.1", ok));
+    const env = { ...process.env };
+    process.env.SEASON_PAYOUT_RPC_URL = `http://127.0.0.1:${(rpc.address() as { port: number }).port}`;
+    const pool58 = Keypair.generate().publicKey.toBase58();
+    process.env.SPOILS_SEASON_POOL_WALLET = pool58;
+    process.env.SPOILS_OWNER_WALLET = Keypair.generate().publicKey.toBase58();
+    try {
+      const { callRoute, seal } = await import("../integrity/route-harness");
+      type H = (req: Request, ctx: never) => Promise<Response>;
+      const review = await import("../../app/api/admin/season/review/route");
+      const finalize = (await import("../../app/api/admin/season/finalize/route")).POST as H;
+      const approve = (await import("../../app/api/admin/season/approve/route")).POST as H;
+      const manifest = await import("../../app/api/admin/season/payout-manifest/route");
+      const results = (await import("../../app/api/season/results/route")).GET as H;
+      const nft = (await import("../../app/api/season/nft/[season]/[tier]/route")).GET as unknown as (req: Request, ctx: { params: Promise<{ season: string; tier: string }> }) => Promise<Response>;
+      const cron = (await import("../../app/api/cron/season-final/route")).GET as H;
+
+      const s = await seasonRow();
+      const a = await eligible();
+      const g = await guild("RTE", [a.id]);
+      await earn(a.id, g, 2_000);
+      await db.execute(sql`update users set role = 'admin' where id = ${admin.id}::uuid`);
+      const token = await seal({ userId: admin.id, nickname: "vlad", epoch: 0, authAt: Date.now() });
+      const player = await user();
+      const playerToken = await seal({ userId: player, nickname: "p", epoch: 0, authAt: Date.now() });
+      // The routes read the real clock (Date.now()): this test season ended in August 2026, so «now» is past its Final.
+      delete process.env.INTEGRITY_WRITERS;
+      assert.equal((await callRoute(review.GET as H, "/api/admin/season/review", { token: playerToken })).status, 404, "admins only");
+      const st = await callRoute(review.GET as H, "/api/admin/season/review", { token });
+      assert.equal(st.status, 200);
+      assert.equal(st.body.seasonId, "s1");
+      const ro = await callRoute(review.POST as H, "/api/admin/season/review", { token, body: { action: "draft" } });
+      assert.deepEqual([ro.status, ro.body.error], [403, "read_only"]);
+      process.env.INTEGRITY_WRITERS = admin.id;
+      const draft = await callRoute(review.POST as H, "/api/admin/season/review", { token, body: { action: "draft" } });
+      assert.deepEqual([draft.status, draft.body.rows], [200, 1]);
+      const bad = await callRoute(review.POST as H, "/api/admin/season/review", { token, body: { action: "check", guildId: g, check: "nope", ok: true } });
+      assert.deepEqual([bad.status, bad.body.error], [400, "bad_check"]);
+      // The Provisional and the Final through the lib (their dates are the season's, not today's); the payouts via routes.
+      await reviewAll(s, T.provisionalAt);
+      assert.ok((await goProvisional(db, admin, s, new Date(T.provisionalAt))).ok);
+      const early = await callRoute(finalize, "/api/admin/season/finalize", { token, body: { fundExtra: "-5" } });
+      assert.deepEqual([early.status, early.body.error], [400, "bad_fund"]);
+      const fin = await callRoute(finalize, "/api/admin/season/finalize", { token, body: { fundExtra: "1000.5", reason: "seed" } });
+      assert.equal(fin.status, 200, JSON.stringify(fin.body));
+      assert.equal(fin.body.fund, "1000500000");
+      const list = await callRoute(manifest.GET as H, "/api/admin/season/payout-manifest", { token });
+      const rows = (list.body.payouts as { rows: Array<{ id: number; kind: string; status: string }> }).rows;
+      assert.deepEqual(rows.map((r) => [r.kind, r.status]).sort(), [["nft", "draft"], ["spoils", "draft"]]);
+      const ap = await callRoute(approve, "/api/admin/season/approve", { token, body: { action: "approve", ids: rows.map((r) => r.id), screened: true } });
+      assert.deepEqual([ap.status, ap.body.approved], [200, 2]);
+      const batch = await callRoute(manifest.POST as H, "/api/admin/season/payout-manifest", { token, body: { kind: "spoils" } });
+      assert.equal(batch.status, 200, JSON.stringify(batch.body));
+      const b = batch.body.batch as { txs: Array<{ base64: string; payoutIds: number[] }>; validUntilHeight: number };
+      assert.equal(b.validUntilHeight, 5_000);
+      assert.ok(Transaction.from(Buffer.from(b.txs[0]!.base64, "base64")).feePayer!.equals(new PublicKey(pool58)));
+      const noNft = await callRoute(manifest.POST as H, "/api/admin/season/payout-manifest", { token, body: { kind: "nft" } });
+      assert.deepEqual([noNft.status, noNft.body.error], [503, "no_config"]);
+      sigOk = false;
+      const unconfirmed = await callRoute(approve, "/api/admin/season/approve", { token, body: { action: "sent", ids: b.txs[0]!.payoutIds, proof: "7".repeat(88) } });
+      assert.deepEqual([unconfirmed.status, unconfirmed.body.error], [400, "bad_signature"]);
+      sigOk = true;
+      const sent = await callRoute(approve, "/api/admin/season/approve", { token, body: { action: "sent", ids: b.txs[0]!.payoutIds, proof: "7".repeat(88) } });
+      assert.deepEqual([sent.status, sent.body.sent], [200, 1]);
+      assert.ok(["getLatestBlockhash", "getBlockHeight", "getTokenAccountsByOwner", "getSignatureStatuses"].every((m) => rpcHits.includes(m)));
+      assert.ok(!rpcHits.includes("sendTransaction"), "the server never sends");
+      const pub = await callRoute(results, "/api/season/results", {});
+      assert.deepEqual([pub.status, pub.body.state, pub.body.signatures], [200, "final", ["7".repeat(88)]]);
+      const meta = await nft(new Request("http://localhost/api/season/nft/s1/gold"), { params: Promise.resolve({ season: "s1", tier: "gold" }) });
+      assert.equal(meta.status, 200);
+      assert.equal(((await meta.json()) as { name: string }).name, "SPOILS Season 1 Gold");
+      const none = await nft(new Request("http://localhost/api/season/nft/s1/x"), { params: Promise.resolve({ season: "s1", tier: "x" }) });
+      assert.equal(none.status, 404);
+      assert.equal((await cron(new Request("http://localhost/api/cron/season-final"), undefined as never)).status, 401);
+      const ok = await cron(new Request("http://localhost/api/cron/season-final", { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } }), undefined as never);
+      assert.equal(ok.status, 200);
+    } finally {
+      for (const k of ["SEASON_PAYOUT_RPC_URL", "SPOILS_SEASON_POOL_WALLET", "SPOILS_OWNER_WALLET", "INTEGRITY_WRITERS"]) {
+        if (env[k] === undefined) delete process.env[k];
+        else process.env[k] = env[k];
+      }
+      await new Promise<void>((ok) => rpc.close(() => ok()));
+    }
+  });
+});

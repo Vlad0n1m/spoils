@@ -118,7 +118,7 @@ export async function destByLock(
   const lockAt = season.startsAt === null ? null : seasonSchedule(season.startsAt, season.endsAt ?? undefined).walletLockAt;
   const ids = accounts.map((a) => a.id.toLowerCase());
   const flags = lockAt === null ? { rows: [] } : await q.execute<{ u: string; previous: string | null }>(sql`
-    select distinct on (u) u::text as u, f.evidence->>'previous' as previous
+    select distinct on (u) u::text as u, coalesce(f.evidence->'payout_dest'->>'previous', f.evidence->>'previous') as previous
     from integrity_flags f cross join lateral unnest(f.user_ids[1:1]) u
     where f.detector = 'payout_dest' and f.season_id in (${season.id}, ${season.pointsId}) and u = any(${uuidArray(ids)}::uuid[])
     order by u, f.created_at, f.id`);
