@@ -11,6 +11,7 @@ import type { SoundMsg } from "./sound.js";
 import type { RaidXpKey } from "./economy.js";
 import type { BossKind } from "./map/types.js";
 import type { EmoteEvMsg, PingEvMsg } from "./comms.js";
+import type { GateDeny } from "./world-rules.js";
 
 /**
  * Wire protocol of the hex world (docs/HEX_WORLD.md §14, §15): `raids.protocol_v` of every tile room,
@@ -68,6 +69,11 @@ export const CLOSE_CODES = {
   FLOODED: 4110,
   /** This client's state patch could not be encoded whole (rooms/view-patches.ts); it rejoins with a fresh state. */
   RESYNC: 4111,
+  /**
+   * Hex world (WP-8, HW §7.6 step 6): the session crossed a gate — sent right after S2C.TRANSIT. Not a lost
+   * connection and not an outcome: the client joins room B with the transit ticket.
+   */
+  TRANSIT: 4106,
 } as const;
 
 /**
@@ -88,6 +94,11 @@ export const WORLD_JOIN_ERR = {
   /** Hex world (WP-7): W refused the seat (`tile_full`, `side_full:<detail>`) or the tile is sealed. */
   TILE_FULL: "tile_full",
   SIDE_FULL: "side_full",
+  /**
+   * Hex world (WP-8, HW §7.6 step 4): the user's session is frozen in a gate of this room (its hop is in flight).
+   * The client asks /api/world/join {rejoinOnly} again: the hop's state decides where it lands.
+   */
+  IN_TRANSIT: "in_transit",
 } as const;
 export type WorldJoinErrCode = (typeof WORLD_JOIN_ERR)[keyof typeof WORLD_JOIN_ERR];
 
@@ -134,6 +145,14 @@ export const C2S = {
   MARK: "mark",
   /** EmoteReqMsg (comms.ts) — a preset bubble over the head (COMMS.EMOTE_COOLDOWN_MS; EventsMsg.emotes). */
   EMOTE: "emote",
+  /**
+   * GateMsg — hex world (WP-8, HW §7.3): start the gate channel of `slot` (Interact inside its half-circle).
+   * `mapHash` = the client's hash of the destination map (a stale one is refused `update_required` in A).
+   * Refusals come back as EventsMsg.gate; the running channel is SelfState.gateChannelAt / gateChannelSlot.
+   */
+  GATE: "gate",
+  /** {} — hex world (WP-8, HW §7.1): the first frame in this room is drawn; the arrival shield ends GATE.SHIELD_READY_MS later. */
+  READY: "ready",
 } as const;
 
 /** Server → client message names. */
@@ -164,7 +183,18 @@ export const S2C = {
    * {key: null, reason} when spectating was refused or ended (mate down / out, wipe, stopped).
    */
   SPECTATE: "spectate",
+  /**
+   * TransitMsg (hop.ts), to one client — hex world (WP-8, HW §7.6 step 6): the hop is committed; the room closes
+   * the socket with CLOSE_CODES.TRANSIT and the client joins `roomId` on `hostPath` with `ticket`.
+   */
+  TRANSIT: "transit",
 } as const;
+
+/** C2S.GATE body. */
+export interface GateMsg {
+  slot: number;
+  mapHash: string;
+}
 
 /** C2S.SPECTATE: the party mate to watch (PartyMatePos.key), null = stop. */
 export interface SpectateReqMsg {
@@ -365,6 +395,22 @@ export interface EventsMsg {
   emotes?: EmoteEvMsg[];
   /** Hex world (WP-7): the paid T2 extract — the user's channel or refusal, the flare mark for the whole tile. */
   evac?: EvacEvMsg[];
+  /** Hex world (WP-8): personal gate refusals (`ev {t:"gate", slot, deny, have?, need?, waitMs?}`, HW §7.2). */
+  gate?: GateEvMsg[];
+}
+
+/**
+ * A gate refusal for the raider (HW §7.2): gateDenyLabel builds the text. `kit_light` — have = stake, need =
+ * GATE.KIT_CENTS of the tier; `guild_limit` — have = seats the side holds, need = its quota; `reserve_cooldown` —
+ * waitMs until the next reserve.
+ */
+export interface GateEvMsg {
+  t: "gate";
+  slot: number;
+  deny: GateDeny;
+  have?: number;
+  need?: number;
+  waitMs?: number;
 }
 
 /**

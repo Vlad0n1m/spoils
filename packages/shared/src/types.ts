@@ -12,6 +12,7 @@
  */
 
 import type { ExitTelemetry } from "./integrity-rules.js";
+import type { InflightHop, LegBossHit, LegKill } from "./hop.js";
 import type { WorldPhase } from "./constants.js";
 import type { XpLine } from "./economy.js";
 import type { InvErrCode, LoadoutEntry, LoadoutErrCode, SlotKey } from "./inventory.js";
@@ -200,6 +201,23 @@ export interface PlayerExitReport {
    * (sim/telemetry.ts), stored in raid_exits.telemetry. Optional for older servers.
    */
   telemetry?: ExitTelemetry;
+  // ---- Hex world (WP-8, HW §7.5): a report holds only ITS leg (the room's own counters); W sums the legs.
+  /**
+   * The kills of this leg with the victim's session and the kill time (GS P-7 reads them instead of guessing the
+   * victim's entry from its death report; raid_kills rows). Absent from an older server: `victims` only.
+   */
+  victimKills?: LegKill[];
+  /** The session's leg in this room (raid_entries.leg_no at the arrival; 0 = the lobby entry). */
+  legNo?: number;
+  /** Ms on tiles T1..T4 in this leg. */
+  tierMs?: [number, number, number, number];
+  /** Boss damage shares of this leg (P-5). */
+  bossHits?: LegBossHit[];
+  /**
+   * `First crossing` (HW §8.5): the quest's step when the session left (3 = done: crossed to T2, opened the marked
+   * containers, came back to T1 and extracted — the web grants one bound evac flare once). Absent = not running.
+   */
+  firstCrossing?: number;
 }
 
 /** One created unique a player extracted (PlayerExitReport.finds; items.found_* columns). */
@@ -283,6 +301,12 @@ export interface MatchEndReport {
   expiredToPool?: SettledItem[];
   /** Loot v2: the room's tradable budget account (nightly mint_conservation). Optional for older servers. */
   mint?: MintSummary;
+  /**
+   * Hex world (WP-8, HW §7.6 «Конец комнаты A с хопами в полёте»): sessions frozen in a gate at the end. The room
+   * never turns them MIA itself: W expires a reserved hop (MIA by the attached leg, or void when commit / abort did
+   * not reach W for HOP.ABORT_AFTER_MS) and answers a committed one with its transit ticket.
+   */
+  inflight?: InflightHop[];
 }
 
 /** Counts per NPC kind (MatchEndReport.npcSummary). */
@@ -336,6 +360,11 @@ export interface JoinTicket {
   worldId?: string;
   tileKey?: string;
   protoV?: number;
+  /**
+   * Hex world (WP-8, HW §7.6 step 6): a one-time transit ticket — the committed hop it admits (nonce = hopId; it lives
+   * HOP.TICKET_TTL_MS). Appended last and signed only when present.
+   */
+  hopId?: string;
   sig: string;
 }
 
@@ -353,8 +382,11 @@ export function joinTicketPayload(t: Omit<JoinTicket, "sig">): string {
   // Alpha extras: signed only when present, so older tickets keep their exact payload.
   const extras = !t.tutorial && !t.skin ? sized : `${sized}|x.${t.tutorial ? 1 : 0}.${t.skin ?? ""}`;
   // Hex world (WP-7): the room's world and tile and the client's protocol, signed only when present.
-  if (t.worldId === undefined && t.tileKey === undefined && t.protoV === undefined) return extras;
-  return `${extras}|w.${t.worldId ?? ""}.${t.tileKey ?? ""}.${t.protoV ?? ""}`;
+  const world = t.worldId === undefined && t.tileKey === undefined && t.protoV === undefined
+    ? extras
+    : `${extras}|w.${t.worldId ?? ""}.${t.tileKey ?? ""}.${t.protoV ?? ""}`;
+  // WP-8: the transit ticket's hop, signed only when present (every older ticket keeps its payload).
+  return t.hopId === undefined ? world : `${world}|h.${t.hopId}`;
 }
 
 // ---------------------------------------------------------------- WORLD v6: game server → web (HMAC-signed)
@@ -474,6 +506,13 @@ export interface EntryResponse {
   side?: string;
   /** `entry_limit` on a hex tile (ENTRY.FREE_KIT_LIMIT): ms until the next free-kit entry. */
   waitMs?: number;
+  /**
+   * Hex world (WP-8, HW §7.2, §8.5): the newcomer's gate flags (GATE_FLAG: FIRST_RAID — no gate until the first
+   * extraction; NEWBIE — fewer than NEWBIE.RAIDS counted raids). Absent = none.
+   */
+  gateFlags?: number;
+  /** `First crossing` runs for this session (the first extraction is done, the quest's flare not granted yet). */
+  firstCrossing?: boolean;
 }
 /** POST /api/world/event. */
 export interface WorldEventReport {

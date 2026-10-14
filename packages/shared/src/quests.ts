@@ -317,3 +317,49 @@ export interface CosmeticBadgesDto {
    */
   badges: Record<string, Partial<EquippedCosmetics> & { badge?: string; seeker?: boolean }>;
 }
+
+// ---------------------------------------------------------------- `First crossing` (HW §8.5, WP-8)
+
+/**
+ * `First crossing` — the newcomer's quest right after the first extraction (HW §8.5, plan §5 p. 404): 0 — cross a
+ * gate to a NEWBIE.FIRST_CROSSING_TIER tile with NEWBIE.FIRST_CROSSING_MIN_LEFT_MS or more to its wipe; 1 — open
+ * NEWBIE.FIRST_CROSSING_CONTAINERS marked containers there; 2 — come back to a T1 tile and extract; 3 — done (the web
+ * grants one bound evac flare, once a player). The game server runs it (sim/first-crossing.ts) and writes it into
+ * SelfState.quest as `fc|<step>|<opened>[|<marks>]` — `<marks>` the marked containers of step 1 in the first-raid
+ * chain's syntax (`x,y,done;x,y,done`, integer world px). The state crosses gates in TransitSnapshot.firstCrossing.
+ */
+export const FIRST_CROSSING = {
+  CROSS: 0,
+  CONTAINERS: 1,
+  RETURN: 2,
+  DONE: 3,
+  /** The reward: one bound evac flare (item-defs `evac_flare`, a stack in the stash). */
+  REWARD_DEF: "evac_flare",
+  REWARD_QTY: 1,
+} as const;
+
+export interface FirstCrossingMark {
+  x: number;
+  y: number;
+  done: boolean;
+}
+
+/** SelfState.quest of `First crossing`. */
+export function encodeFirstCrossing(step: number, opened: number, marks: readonly FirstCrossingMark[] = []): string {
+  const st = Math.max(0, Math.min(3, Math.floor(step)));
+  const op = Math.max(0, Math.min(99, Math.floor(opened)));
+  const m = marks.slice(0, 2).map((k) => `${Math.round(k.x)},${Math.round(k.y)},${k.done ? 1 : 0}`).join(";");
+  return m ? `fc|${st}|${op}|${m}` : `fc|${st}|${op}`;
+}
+
+/** SelfState.quest → `First crossing`, null for anything else (the first raid's chain, "", garbage). */
+export function decodeFirstCrossing(raw: string | undefined | null): { step: 0 | 1 | 2 | 3; opened: number; marks: FirstCrossingMark[] } | null {
+  const m = /^fc\|([0-3])\|(\d{1,2})(?:\|(.*))?$/.exec(raw ?? "");
+  if (!m) return null;
+  const marks: FirstCrossingMark[] = [];
+  for (const part of (m[3] ?? "").split(";").slice(0, 2)) {
+    const p = /^(-?\d{1,6}),(-?\d{1,6}),([01])$/.exec(part);
+    if (p) marks.push({ x: Number(p[1]), y: Number(p[2]), done: p[3] === "1" });
+  }
+  return { step: Number(m[1]) as 0 | 1 | 2 | 3, opened: Number(m[2]), marks };
+}

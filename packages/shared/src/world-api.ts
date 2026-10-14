@@ -10,9 +10,10 @@
  *   a room opens                     POST /api/raids/open   (ShardOpenRequest with `tile`)
  *   a paid T2 extract starts         POST /api/world/evac   (EvacUseRequest → EvacUseResponse)
  * The assignment contract is complete here: `plans` (WP-10) and `feed` (WP-14) are empty until those
- * packages fill their providers; `hops` belongs to WP-8.
+ * packages fill their providers; `hops` (WP-8, hop.ts AssignedHop) — the open hops into the host's rooms.
  */
 import { SEAT, sideSeatCap, tileSeatCap, type OpenLevel, type SiteKind, type TileTier } from "./world-rules.js";
+import type { AssignedHop } from "./hop.js";
 
 // ---------------------------------------------------------------- W → host: assignment
 
@@ -82,8 +83,8 @@ export interface WorldAssignment {
   maintenance: WorldMaintenancePhase;
   tiles: AssignedTile[];
   neighbours: NeighbourState[];
-  /** WP-8: hops into this host's rooms. */
-  hops: unknown[];
+  /** WP-8: open hops into this host's rooms (a reserve wakes B; a committed hop older than HOP.ARRIVE_GRACE_MS B claims itself). */
+  hops: AssignedHop[];
   /** WP-10: event plans of this host's rooms. */
   plans: unknown[];
   /** WP-14: new lines of the world feed above the host's cursor. */
