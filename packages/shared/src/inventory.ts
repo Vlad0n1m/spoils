@@ -84,7 +84,7 @@ export function accepts(key: string, d: ItemDef): boolean {
   if (key === "w1" || key === "w2") return d.cat === "weapon";
   if (key === "armor") return d.cat === "armor";
   if (key === "bp") return d.cat === "backpack";
-  return /^p[0-3]$/.test(key) || /^b(?:\d|1[0-5])$/.test(key);
+  return /^p[0-3]$/.test(key) || /^b(?:\d|1\d)$/.test(key);
 }
 
 /** Same def, same label, same FREE bit, neither broken: FREE stacks never merge with paid ones. */

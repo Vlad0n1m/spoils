@@ -178,6 +178,12 @@ test("slot keys: pockets, bag slots by level, 'bp' is not a bag slot", () => {
   assert.equal(canRemoveBackpack(new Map()), true);
 });
 
+test("backpack_4 (review): its slots b16..b19 accept items like every other bag slot; b20 never does", () => {
+  const ammo = itemDef("ammo_light")!;
+  for (const k of ["b0", "b15", "b16", "b19"]) assert.ok(accepts(k, ammo), k);
+  for (const k of ["b20", "b99", "bp"]) assert.ok(!accepts(k, ammo), k);
+});
+
 test("accepts: equipment slots take their category; pockets and bag take anything", () => {
   assert.ok(accepts("w1", itemDef("sniper")!) && !accepts("w1", itemDef("armor_1")!));
   assert.ok(accepts("armor", itemDef("armor_3")!) && !accepts("armor", itemDef("backpack_1")!));
