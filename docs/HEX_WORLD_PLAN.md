@@ -533,10 +533,11 @@ WebKit и JSC — в WKWebView на этом Mac (`scripts/bench/webkit-host.swi
   - `hex-bench-worker.ts`;
   - `hex-bench-browser.ts` — основной поток против воркера, холодный путь, худший кадр, проба воркера в iframe;
   - `hop-proto.ts` — хоп с настоящими слоями карты (`WorldView`, туман, миникарта, контейнеры) и кадры с K
-    персонажами (`runCrowd`);
+    персонажами (`runCrowd`); `hop-net.ts` — его подставная сеть (без Pixi, тест в Node);
   - `bench-export.ts` — как результаты уходят с телефона;
   - тест `hex-bench.test.ts`;
-- dev-страница `app/dev/hex-bench` (только dev);
+- dev-страница `app/dev/hex-bench` (только dev: `page.tsx` подключает `hex-bench-ui.tsx` через `next/dynamic` лишь в
+  dev-сборке, в продакшн-сборку код замеров не попадает);
 - `scripts/bench/`:
   - `tile-gen-phone.html` (+ `tile-gen-entry.ts`), `hop-proto/{index.html,entry.ts}`;
   - `tile-gen-node.mts`, `runtime-mem.mts`, `tile-crowd.mts` — теснота: плотность, тик комнаты с полными местами,
@@ -544,7 +545,11 @@ WebKit и JSC — в WKWebView на этом Mac (`scripts/bench/webkit-host.swi
   - `run-browser.mjs` — сюиты tile/hop/order/crowd/iframe/stability/safari/webkit, `--repeat`, `--ecores`, `--duty`;
     `--serve` для телефона в той же Wi-Fi или через `adb reverse`;
   - `server.mjs` — статический сервер, подставная сеть хопа, приём результатов `POST /results`; тест `server.test.mjs`
-    (в `pnpm test:infra`, то есть в CI): битый `%`-escape — 400, а не падение сервера, пути вне корней не отдаются;
+    (в `pnpm test:infra`, то есть в CI): битый `%`-escape — 400, а не падение сервера, пути вне корней не отдаются,
+    каждая отправка — свой файл, приём ограничен 256 МБ, результаты не раздаются;
+  - `run-util.mjs` — файлы и процессы раннера (метки без затирания, разбор строк хоста WebKit, проверка pid перед
+    нарезкой), тест `run-util.test.mjs`; `hop-net.test.mjs` — подставная сеть хопа против сервера замеров (оба в
+    `pnpm test:infra`);
   - `duty.c` — нарезка процесса (замедляет основной поток и воркер поровну), `webkit-host.swift` — WKWebView в
     невидимом окне;
   - `build.mjs` (esbuild из tsx), `report.mjs` (таблицы `HEX_BENCH.md`), `tsconfig.json` и `tsconfig.mjs.json` (TS и JS
@@ -621,6 +626,18 @@ Blob, Send доходит).
 `typecheck:tests` — чистые. Новое в стенде: нарезка процесса (`--duty`), WKWebView (`--suite webkit`), рукопожатие
 воркера (`workerFactory`/`workerAnswers`; в непрозрачном фрейме проверено и в WebKit, и в Chromium — 40 хопов на
 Blob-воркере), сервер замеров отдельным модулем (битый `%`-escape больше не роняет `--serve`).
+
+Ревью 15.10 (найдено → исправлено, всё в ветке `wp-6-bench`): две отправки результатов в одну миллисекунду с одного
+браузера затирали друг друга, а сервер на Wi-Fi раздавал `device-*.json` (адреса и UA телефонов) и принимал без предела
+→ свой файл на каждую отправку (`wx`), 507 после 256 МБ, каталог результатов не раздаётся; файлы прогонов с меткой до
+минуты затирались вторым прогоном в ту же минуту → `-r2`, `report.mjs` читает их по порядку; строка консоли страницы с
+переводом строки и `pid N` в WKWebView становилась строкой хоста, и `--duty` слал `SIGSTOP` этому pid → хост экранирует
+переводы строк, раннер нарезает только процесс WebContent; join хопа ждал сообщения вечно, если сокет закрылся без него
+→ ошибка хопа (закрытие, не JSON, 30 с); dev-страница при втором нажатии Tiles выдавала тёплый первый тайл за холодный
+→ `cold.mainWarmCalls` в JSON, на страницах и в отчёте; `/dev/hex-bench` тянула в продакшн-сборку ~1,2 МБ чанков
+замеров и +14 КБ к первой загрузке `/play` → код замеров только в dev-сборке; мелочи: таймер пробы воркера, `textarea`
+запасного копирования, вид `probe` у Send, выход раннера без сигнала гасит помощников. Тесты: `pnpm test:infra` (+ 3
+файла замеров), web `hex-bench.test.ts` 7, `pnpm typecheck` и `next build` — чистые.
 
 ### WP-7. Комнаты тайлов, хосты, API мира (hex-world)
 **Цель.** HW §3–§5, §7.4, §8, §12.1, §12.5: `TileDirectory` вместо `WorldDirectory`; комната на (мир, тайл, цикл) с картой,

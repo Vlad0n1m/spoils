@@ -792,8 +792,10 @@ node scripts/bench/report.mjs [каталог]                                  
 Playwright — `playwright-core` из `marketing/video/devlog/01-competing/node_modules` (или `PLAYWRIGHT_CORE`), браузер —
 свежий `chrome-headless-shell` из `~/Library/Caches/ms-playwright` (или `CHROME_HEADLESS`). Каждая страница ждёт нагрузки
 машины < 8 (`--quiet`). `--duty` и `--suite webkit` сами собирают в `scripts/bench/out/` помощников `duty` (`cc`) и
-`webkit-host` (`swiftc` из Command Line Tools); прерванный прогон их гасит, а `duty` при выходе продолжает остановленные
-процессы. Сырые результаты — `scripts/bench/results/2026-10-14/`:
+`webkit-host` (`swiftc` из Command Line Tools); прерванный или упавший прогон их гасит, а `duty` при выходе продолжает
+остановленные процессы. Нарезка WebKit останавливает только процесс WebContent (`ps` это проверяет), а текст страницы
+не может выдать себя за строку `pid N` хоста: переводы строк в нём экранируются. Сырые результаты —
+`scripts/bench/results/2026-10-14/`:
 - первый прогон — файлы с метками 13:49–15:26 UTC, `tile-node.json`, `runtime-mem-run1.json`;
 - повторный — файлы 16:03–17:20 UTC (tile, crowd, order, hop), `tile-crowd.json`, `tile-crowd-t4-recheck.json`;
 - третий (после ревью) — `iframe-2026-10-14-18-32-metal.json`, `tile-2026-10-14-18-49-metal{,-ecores}.json`,
@@ -809,7 +811,9 @@ Playwright — `playwright-core` из `marketing/video/devlog/01-competing/node_
   страниц: Mac понадобился (§3.2). Теперь `run-browser.mjs` пишет каждую законченную страницу хопа в
   `partial-<сюита>-<время>.json` сразу, так что остановленный прогон их не теряет.
 
-`node scripts/bench/report.mjs scripts/bench/results/<дата>` печатает таблицы по самым новым файлам каждого вида.
+`node scripts/bench/report.mjs scripts/bench/results/<дата>` печатает таблицы по самым новым файлам каждого вида. Метка
+файла — минута; второй прогон той же сюиты с теми же флагами в ту же минуту пишет `…-r2.json` и не затирает первый
+(`report.mjs` считает `-r2` новее).
 
 ### 7.2 На устройствах (должны до заморозки Rules v1.0)
 Сервер замеров — `node scripts/bench/run-browser.mjs --serve` на Mac (порт 8787). Он раздаёт страницы, подставную сеть хопа
@@ -821,7 +825,9 @@ Playwright — `playwright-core` из `marketing/video/devlog/01-competing/node_
   **Crowd frames**.
 
 После каждого прогона — **Send to bench server**. JSON уходит на Mac (`POST /results`) и ложится в
-`scripts/bench/out/device-*.json`. Это работает из любого контекста, в том числе из iframe с непрозрачным origin. **Copy
+`scripts/bench/out/device-*.json` — каждая отправка отдельным файлом, ничего не затирается. Сервер слушает всю Wi-Fi:
+файлы результатов он не раздаёт, а принимает не больше 256 МБ за запуск (дальше — 507, перезапустить). Это работает из
+любого контекста, в том числе из iframe с непрозрачным origin. **Copy
 JSON** — запасной путь: Clipboard API есть только в защищённом контексте (https или `http://localhost`), а на
 `http://<lan-ip>:8787` кнопка копирует через `execCommand`. Если и это не вышло, страница так и скажет; тогда JSON
 выделяют на странице руками.
@@ -859,11 +865,16 @@ WebKit прореживает кадры в чужом фрейме без вз�
 
 `/dev/hex-bench` (бандл Next, настоящие шрифты, без сети): `pnpm dev:web` на Mac (порт 3001) и `adb reverse tcp:3001 tcp:3001` →
 `http://localhost:3001/dev/hex-bench`; результаты — **Copy JSON** или **Download JSON**. В продакшн-сборке страница
-пустая («Not available in production builds»): на боевом origin её нет и быть не должно, деплой ради замеров не нужен.
+пустая («Not available in production builds»), а код замеров (`hex-bench-ui.tsx`: Pixi, слои карты, воркер) в неё не
+попадает вовсе — он подключается через `next/dynamic` только в dev-сборке. Раньше ранний `return` в том же модуле
+оставлял в продакшн-сборке ~1,2 МБ чанков замеров и прибавлял 14 КБ к первой загрузке `/play` (476 против 462 КБ).
+На боевом origin страницы нет и быть не должно, деплой ради замеров не нужен.
 
 Что записать с каждого устройства:
 - генерация тайла: p95 режима `none` **в воркере** (строка `worker · none`; это порог плана Б, §1.2.1) и в основном
-  потоке, холодный первый тайл;
+  потоке, холодный первый тайл — только со свежезагруженной страницы: в JSON `cold.mainWarmCalls` должно быть 0. На
+  `/dev/hex-bench` второе нажатие Tiles (или хопы до него) давало тёплое число под видом холодного (49 против 83 мс на
+  Mac); теперь страница пишет рядом «main thread warm», а `report.mjs` — «(warm)»;
 - хоп: `switch` и `restart` p95 и **столбец «первый кадр»** — главная неизвестная, §3.2;
 - худший кадр в A во время канала;
 - потери контекста за 48 хопов (каждую кнопку хопов нажать дважды) — главное на iPhone;
