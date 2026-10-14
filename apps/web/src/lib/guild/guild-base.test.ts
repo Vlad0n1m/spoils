@@ -25,7 +25,7 @@ import { guildBaseCheck } from "../admin/invariants/guild-base";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import type { SeasonInfo } from "../season/config";
 import { baseParams, getBaseState, upgradeBase } from "./base";
-import { foundGuild, getGuildState, guildAction, type GuildAction, type GuildActionInput } from "./guild";
+import { foundGuild, getGuildState, guildAction, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
 import { guildSpans, prizeHoldersOf, scoreHoldersOf } from "./holders";
 import { recruitTermSweep, runDuePending } from "./members";
 import { claimRation } from "./ration";
@@ -356,6 +356,19 @@ describe("recruits (M-1, M-2)", () => {
     assert.deepEqual(h.rows, [{ end: "kicked", reason: "recruit_term" }]);
     // A kicked recruit keeps the guild's score (M-5): still a holder until joining elsewhere.
     assert.deepEqual((await scoreHoldersOf(db, g.id, NOW + 22 * DAY, LOCK)).includes(r2.id), true);
+  });
+});
+
+describe("Join a guild list (M-2)", () => {
+  test("a guild with a seat for the caller's level comes before a full one; below level 10 a recruit seat counts", async () => {
+    const a = await user();
+    const mains = await Promise.all(Array.from({ length: GUILD.MAX_MEMBERS - 1 }, () => user()));
+    const full = await guild(a, mains);
+    const b = await user();
+    const small = await guild(b);
+    assert.equal((await searchGuilds(db, ""))[0]!.tag, full.tag, "without a level: the biggest first");
+    assert.equal((await searchGuilds(db, "", 20, 12))[0]!.tag, small.tag, "level 12: the full guild has no seat for them");
+    assert.equal((await searchGuilds(db, "", 20, 3))[0]!.tag, full.tag, "level 3: a recruit seat is free there");
   });
 });
 

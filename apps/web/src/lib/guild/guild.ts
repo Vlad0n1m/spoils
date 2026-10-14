@@ -372,8 +372,12 @@ export async function guildDot(q: Q, me: string, now: number): Promise<GuildDotD
   };
 }
 
-/** Search by tag or name (case-insensitive), joinable guilds first; empty query = the biggest open / request guilds. */
-export async function searchGuilds(db: Db, query: string, limit = 20): Promise<GuildListItemDto[]> {
+/**
+ * Search by tag or name (case-insensitive), joinable guilds first; empty query = the biggest open / request
+ * guilds. `forLevel` (WP-12, GS M-2: the Join list of a newcomer): guilds with a seat for that level — a free
+ * main seat or, below BASE.RECRUIT_BELOW_LEVEL, a free recruit seat — come before full ones.
+ */
+export async function searchGuilds(db: Db, query: string, limit = 20, forLevel: number | null = null): Promise<GuildListItemDto[]> {
   const q = query.trim().slice(0, 24);
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const seasonId = currentSeason().id;
@@ -384,7 +388,12 @@ export async function searchGuilds(db: Db, query: string, limit = 20): Promise<G
     from guilds g
     where g.disbanded_at is null
       ${q ? sql`and (g.tag = ${q.toUpperCase()} or g.name ilike ${like} or g.tag ilike ${like})` : sql`and g.join_mode <> 'invite'`}
-    order by (g.tag = ${q.toUpperCase()}) desc, (g.join_mode = 'invite') asc, members desc, g.created_at asc
+    order by (g.tag = ${q.toUpperCase()}) desc, (g.join_mode = 'invite') asc,
+      ${forLevel === null ? sql`` : sql`(
+        (select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is null) < ${BASE.SEATS}
+        or (${forLevel < BASE.RECRUIT_BELOW_LEVEL} and (select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is not null) < ${BASE.RECRUIT_SLOTS})
+      ) desc,`}
+      members desc, g.created_at asc
     limit ${limit}`);
   return r.rows.map((x) => ({
     tag: x.tag,
