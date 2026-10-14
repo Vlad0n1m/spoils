@@ -546,17 +546,25 @@ async function webkitSuite(origin, rates, hops) {
       // performance.memory, so a leak per hop shows only from outside (WebGL buffers live in the GPU process).
       /** @type {number | null} */
       let webPid = null;
-      /** @type {[number, number][]} */
+      /** @type {number | null} */
+      let gpuPid = null;
+      /** [ms since start, WebContent MB, GPU process MB or null] */
+      /** @type {[number, number, number | null][]} */
       const rss = [];
       const t0 = Date.now();
-      const sampler = setInterval(() => {
-        if (!webPid) return;
+      /** @param {number | null} pid */
+      const rssMb = (pid) => {
+        if (!pid) return null;
         try {
-          const kb = Number(execFileSync("ps", ["-o", "rss=", "-p", String(webPid)], { encoding: "utf8" }).trim());
-          if (kb > 0) rss.push([Date.now() - t0, Math.round(kb / 1024)]);
+          const kb = Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim());
+          return kb > 0 ? Math.round(kb / 1024) : null;
         } catch {
-          /* gone */
+          return null;
         }
+      };
+      const sampler = setInterval(() => {
+        const web = rssMb(webPid);
+        if (web !== null) rss.push([Date.now() - t0, web, rssMb(gpuPid)]);
       }, 2000);
       host.stdout.on("data", async (d) => {
         buf += d;
@@ -565,13 +573,14 @@ async function webkitSuite(origin, rates, hops) {
           const line = buf.slice(0, nl);
           buf = buf.slice(nl + 1);
           if (line.startsWith("pid ")) webPid = Number(line.slice(4));
+          if (line.startsWith("gpupid ")) gpuPid = Number(line.slice(7));
           if (line.startsWith("pid ") && rate > 1) {
             const pid = Number(line.slice(4));
             if (duty && duty.pids[0] === pid) continue;
             const prev = duty;
             duty = startDuty([pid], rate);
             if (prev) slices.push(await prev.stop());
-          } else if (!line.startsWith("pid ") && log.length < 60) log.push(line.slice(0, 300));
+          } else if (!line.startsWith("pid ") && !line.startsWith("gpupid ") && log.length < 60) log.push(line.slice(0, 300));
         }
       });
       const hostExit = new Promise((ok) => host.once("exit", ok));
@@ -584,7 +593,7 @@ async function webkitSuite(origin, rates, hops) {
         host.kill("SIGTERM");
         await hostExit;
       }
-      runs.push({ rate, tab: i + 1, startedAt: new Date(t0).toISOString(), load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, throttle: rate > 1 ? { kind: "duty", slices } : { kind: "none" }, webContentRssMb: rss, log, results: got.map(({ f, d }) => ({ file: f, ...d })) });
+      runs.push({ rate, tab: i + 1, startedAt: new Date(t0).toISOString(), load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, throttle: rate > 1 ? { kind: "duty", slices } : { kind: "none" }, rssMb: { columns: ["msSinceStart", "webContent", "gpuProcess"], gpuPid, samples: rss }, log, results: got.map(({ f, d }) => ({ file: f, ...d })) });
     }
   }
   return runs;

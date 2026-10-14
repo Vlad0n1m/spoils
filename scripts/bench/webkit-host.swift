@@ -9,7 +9,8 @@
 //   swiftc -O -o scripts/bench/out/webkit-host scripts/bench/webkit-host.swift   (run-browser.mjs does this)
 //   webkit-host <url> [--width 412] [--height 915] [--seconds 2400] [--probe]
 //
-// stdout, one line each: `pid <WebContent pid>` after every committed navigation (for --duty), `nav <url>`,
+// stdout, one line each: `pid <WebContent pid>` after every committed navigation (for --duty), `gpupid <GPU
+// process pid>` when WebKit tells it, `nav <url>`,
 // `console <level> <frame url> <text>` for warnings and errors (all frames), `probe {json}` with --probe
 // (visibility, rAF rate, WebGL renderer after 2 s; then exit). Exits after --seconds or on SIGTERM.
 import Cocoa
@@ -93,6 +94,10 @@ final class Host: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKUIDe
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     if let pid = webView.value(forKey: "_webProcessIdentifier") as? Int { say("pid \(pid)") }
+    // The GPU process (WebGL, 2D canvas): its memory is where WebGL buffers and textures live.
+    if webView.responds(to: Selector(("_gpuProcessIdentifier"))), let gpu = webView.value(forKey: "_gpuProcessIdentifier") as? Int, gpu > 0 {
+      say("gpupid \(gpu)")
+    }
     say("nav \(webView.url?.absoluteString.prefix(160) ?? "?")")
   }
 
