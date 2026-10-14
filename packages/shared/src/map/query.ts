@@ -4,14 +4,17 @@
  */
 
 import { PLAYER, WORLD } from "../constants.js";
-import { buildCollisionIndex, SOLID, type CollisionIndex } from "../geometry.js";
+import { buildCollisionIndex, SOLID, type Circle, type CollisionBound, type CollisionIndex, type Rect } from "../geometry.js";
+import { HEX_HALF_PLANES, clampToTile, hexDepth, hexSegmentExit } from "./hex/shape.js";
 import { hasLockOverlay, lockOverlay } from "./locks.js";
 import { isIndoorByte, surfaceOf, type SurfaceInfo } from "./surface.js";
 import {
   CONTAINER_KINDS,
+  EXTRACT_KINDS,
   TERRAIN,
   TERRAIN_KIND_MASK,
   type ExtractSpot,
+  type MapCircle,
   type MapData,
   type MapRect,
   type MapSide,
@@ -118,7 +121,86 @@ export function mapHash(m: MapData): string {
   let i = 0;
   for (; i + 3 < t.length; i += 4) mix(t[i]! | (t[i + 1]! << 8) | (t[i + 2]! << 16) | (t[i + 3]! << 24));
   for (; i < t.length; i++) mix(t[i]!);
+  // Hex tiles (HW §6.7): the map id, the playable hexagon, the gates (centre, radius, arrival points,
+  // corridor covers), the yard with every building set and its anchors, the convoy path and the kind
+  // of every extract. Zones, roads, NPC posts and the lock layer stay out, as on the Steppe — which has
+  // no shape, so its golden hash is untouched.
+  if (m.shape) {
+    for (let c = 0; c < m.id.length; c++) mix(m.id.charCodeAt(c));
+    mix(m.shape.cx);
+    mix(m.shape.cy);
+    mix(m.shape.r);
+    mix(m.shape.a);
+    const gates = m.gates ?? [];
+    mix(gates.length);
+    for (const g of gates) {
+      mix(g.slot); mix(g.x); mix(g.y); mix(g.r);
+      mix(g.arrivals.length);
+      for (const a of g.arrivals) { mix(a.x); mix(a.y); }
+      mix(g.covers.length);
+      for (const c of g.covers) {
+        mix(c.x); mix(c.y);
+        if ("r" in c) mix(c.r);
+        else { mix(c.w); mix(c.h); }
+      }
+    }
+    const site = m.site;
+    mix(site ? 1 : 0);
+    if (site) {
+      for (const r of [site.rect, site.field]) { mix(r.x); mix(r.y); mix(r.w); mix(r.h); }
+      mix(site.sets.length);
+      for (const set of site.sets) {
+        mix(set.rects.length);
+        for (const r of set.rects) { mix(r.x); mix(r.y); mix(r.w); mix(r.h); mix(r.f); }
+        mix(set.circles.length);
+        for (const c of set.circles) { mix(c.x); mix(c.y); mix(c.r); mix(c.f); }
+        mix(set.anchors.length);
+        for (const a of set.anchors) {
+          for (let c = 0; c < a.k.length; c++) mix(a.k.charCodeAt(c));
+          mix(a.x); mix(a.y);
+        }
+      }
+      mix(site.convoyPath.length);
+      for (const v of site.convoyPath) mix(v);
+    }
+    for (const e of m.extracts) { mix(EXTRACT_KINDS.indexOf(e.kind)); mix(e.closesAtMs ?? -1); }
+  }
   return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/** Unit normals pointing INTO the hexagon, by edge slot (grenades bounce on them). */
+const HEX_INWARD: ReadonlyArray<{ nx: number; ny: number }> = HEX_HALF_PLANES.map((p) => {
+  const l = Math.sqrt(p.nn);
+  return { nx: -p.nx / l, ny: -p.ny / l };
+});
+
+/**
+ * The edge of the playable hexagon as a primitive of the collision index (HW §2.2): map/hex/shape.ts
+ * does the math — clampToTile (movement slides along the edge), hexSegmentExit (bullets and rays stop,
+ * grenades bounce on the inward normal). One shared frozen object: TILE.HEX is the same on every tile.
+ */
+export const HEX_BOUND: CollisionBound = Object.freeze({
+  inside: (x: number, y: number, r: number): boolean => hexDepth(x, y) >= r,
+  clamp: (x: number, y: number, r: number) => clampToTile(x, y, r),
+  exit: (x0: number, y0: number, x1: number, y1: number) => {
+    const e = hexSegmentExit(x0, y0, x1, y1);
+    if (!e) return null;
+    const n = HEX_INWARD[e.slot]!;
+    return { t: e.t, nx: n.nx, ny: n.ny };
+  },
+});
+
+/** The collision bound of a map: the hex edge on a tile, none on the Steppe. */
+export function mapBound(m: Pick<MapData, "shape">): CollisionBound | undefined {
+  return m.shape ? HEX_BOUND : undefined;
+}
+
+/** buildCollisionIndex over the given solids plus the map's bound (the hex edge). */
+function indexWithBound(m: MapData, rects: ReadonlyArray<MapRect>, circles: ReadonlyArray<MapCircle>): CollisionIndex {
+  const idx = buildCollisionIndex({ rects, circles }, m.width, m.height);
+  const b = mapBound(m);
+  if (b) idx.bound = b;
+  return idx;
 }
 
 const indexCache = new WeakMap<MapData, CollisionIndex>();
@@ -130,23 +212,102 @@ const indexCache = new WeakMap<MapData, CollisionIndex>();
 export function getCollisionIndex(m: MapData): CollisionIndex {
   let idx = indexCache.get(m);
   if (!idx) {
-    idx = buildCollisionIndex({ rects: m.rects, circles: m.circles }, m.width, m.height);
+    idx = indexWithBound(m, m.rects, m.circles);
     indexCache.set(m, idx);
   }
   return idx;
 }
 
 /**
- * Append the locked-room gates and bars (locks.ts lockOverlay, flags 0 = inert) to the cached
- * collision index of a finished map. generateMap calls it once, after validation (which built the
- * walk grid without them), so every consumer of getCollisionIndex shares the same rect indexes.
+ * Append the locked-room gates and bars (locks.ts lockOverlay, flags 0 = inert) and, on a hex tile,
+ * every building set of the event yard (siteOverlay, flags 0) to the cached collision index of a
+ * finished map. generateMap calls it once, after validation (which built the walk grid without them),
+ * so every consumer of getCollisionIndex shares the same rect and circle indexes. Order: map rects,
+ * lock rects, set rects; map circles, set circles.
  */
 export function installLockOverlay(m: MapData): void {
   const o = lockOverlay(m);
-  if (o.rects.length === 0) return;
+  const so = siteOverlay(m);
+  if (o.rects.length === 0 && so.rects.length === 0 && so.circles.length === 0) return;
   const cur = indexCache.get(m);
-  if (cur && hasLockOverlay(cur, m)) return;
-  indexCache.set(m, buildCollisionIndex({ rects: [...m.rects, ...o.rects], circles: m.circles }, m.width, m.height));
+  if (cur && (o.rects.length > 0 ? hasLockOverlay(cur, m) : hasSiteOverlay(cur, m))) return;
+  const idx = indexWithBound(m, [...m.rects, ...o.rects, ...so.rects], [...m.circles, ...so.circles]);
+  idx.rectFlags.fill(0, o.base, idx.rects.length);
+  idx.circleFlags.fill(0, so.circleBase, idx.circles.length);
+  indexCache.set(m, idx);
+}
+
+/** The yard's building sets as one overlay: per set [start, end) offsets of its rects and circles. */
+export interface SiteOverlay {
+  /** Index of the first set rect in the collision index (map rects + lock rects). */
+  rectBase: number;
+  /** Index of the first set circle (= MapData.circles.length). */
+  circleBase: number;
+  rects: MapRect[];
+  circles: MapCircle[];
+  rectRanges: Array<[number, number]>;
+  circleRanges: Array<[number, number]>;
+}
+
+const siteOverlayCache = new WeakMap<MapData, SiteOverlay>();
+
+/** Every set of MapData.site in SITE_KINDS order, appended after the lock overlay (empty without a yard). */
+export function siteOverlay(m: MapData): SiteOverlay {
+  let o = siteOverlayCache.get(m);
+  if (o) return o;
+  const rects: MapRect[] = [];
+  const circles: MapCircle[] = [];
+  const rectRanges: Array<[number, number]> = [];
+  const circleRanges: Array<[number, number]> = [];
+  for (const set of m.site?.sets ?? []) {
+    const r0 = rects.length;
+    rects.push(...set.rects);
+    rectRanges.push([r0, rects.length]);
+    const c0 = circles.length;
+    circles.push(...set.circles);
+    circleRanges.push([c0, circles.length]);
+  }
+  o = { rectBase: m.rects.length + lockOverlay(m).rects.length, circleBase: m.circles.length, rects, circles, rectRanges, circleRanges };
+  siteOverlayCache.set(m, o);
+  return o;
+}
+
+/** Does `idx` carry this map's yard sets (getCollisionIndex after installLockOverlay, matchCollisionIndex)? */
+export function hasSiteOverlay(idx: CollisionIndex, m: MapData): boolean {
+  const o = siteOverlay(m);
+  if (o.rects.length === 0 && o.circles.length === 0) return false;
+  return idx.rects.length === o.rectBase + o.rects.length && idx.circles.length === o.circleBase + o.circles.length;
+}
+
+/**
+ * Switch the yard to building set `kind` (the index in SITE_KINDS, BattleState.siteKind; 0 = idle):
+ * its solids get their flags, every other set goes inert. Out-of-range kinds switch everything off.
+ * Call it on a match's own copy (matchCollisionIndex); the client calls it on the shared index.
+ */
+export function setSiteKind(idx: CollisionIndex, m: MapData, kind: number): void {
+  if (!hasSiteOverlay(idx, m)) return;
+  const o = siteOverlay(m);
+  const sets = m.site!.sets;
+  sets.forEach((set, k) => {
+    const on = k === kind;
+    const [r0, r1] = o.rectRanges[k]!;
+    for (let i = r0; i < r1; i++) idx.rectFlags[o.rectBase + i] = on ? set.rects[i - r0]!.f : 0;
+    const [c0, c1] = o.circleRanges[k]!;
+    for (let i = c0; i < c1; i++) idx.circleFlags[o.circleBase + i] = on ? set.circles[i - c0]!.f : 0;
+  });
+}
+
+/** The building set currently on in `idx` (its first solid has flags), or -1 when none is. */
+export function siteKindOn(idx: CollisionIndex, m: MapData): number {
+  if (!hasSiteOverlay(idx, m)) return -1;
+  const o = siteOverlay(m);
+  for (let k = 0; k < o.rectRanges.length; k++) {
+    const [r0, r1] = o.rectRanges[k]!;
+    if (r1 > r0 && idx.rectFlags[o.rectBase + r0] !== 0) return k;
+    const [c0, c1] = o.circleRanges[k]!;
+    if (c1 > c0 && idx.circleFlags[o.circleBase + c0] !== 0) return k;
+  }
+  return -1;
 }
 
 /** Rect kinds that muffle sound (critique: occlusion = one ray against a walls-only index). */
@@ -188,19 +349,49 @@ export function buildWalkGrid(
 ): WalkGrid {
   const cols = Math.ceil(m.width / cell);
   const rows = Math.ceil(m.height / cell);
-  const blocked = new Uint8Array(cols * rows);
+  const g: WalkGrid = { cell, cols, rows, blocked: new Uint8Array(cols * rows) };
+  const window = { c0: 0, r0: 0, cols, rows };
+  stampSolids(g.blocked, window, cell, clearance, idx.rects, (i) => idx.rectFlags[i]!, idx.circles, (i) => idx.circleFlags[i]!);
+  if (idx.bound) stampBound(g.blocked, window, cell, clearance, idx.bound);
+  return g;
+}
+
+/** A window of a walk grid: columns [c0, c0 + cols) and rows [r0, r0 + rows) of the full grid. */
+export interface WalkWindow {
+  c0: number;
+  r0: number;
+  cols: number;
+  rows: number;
+}
+
+/**
+ * Mark the cells of `window` (row-major in `blocked`, window-local) whose centre circle of radius
+ * `clearance` would overlap a MOVE solid. Shared by buildWalkGrid and the yard walk patches
+ * (map/hex/site.ts siteWalkPatch), so a patch blocks exactly what the full grid would.
+ */
+export function stampSolids(
+  blocked: Uint8Array,
+  window: WalkWindow,
+  cell: number,
+  clearance: number,
+  rects: ReadonlyArray<Rect>,
+  rectFlag: (i: number) => number,
+  circles: ReadonlyArray<Circle>,
+  circleFlag: (i: number) => number,
+): void {
+  const { c0, r0, cols, rows } = window;
   const c2 = clearance * clearance;
-  const range = (lo: number, hi: number, n: number): [number, number] => [
-    Math.max(0, Math.floor(lo / cell)),
-    Math.min(n - 1, Math.floor(hi / cell)),
+  const range = (lo: number, hi: number, o: number, n: number): [number, number] => [
+    Math.max(0, Math.floor(lo / cell) - o),
+    Math.min(n - 1, Math.floor(hi / cell) - o),
   ];
-  for (let i = 0; i < idx.rects.length; i++) {
-    if ((idx.rectFlags[i]! & SOLID.MOVE) === 0) continue;
-    const r = idx.rects[i]!;
-    const [ca, cb] = range(r.x - clearance, r.x + r.w + clearance, cols);
-    const [ra, rb] = range(r.y - clearance, r.y + r.h + clearance, rows);
+  for (let i = 0; i < rects.length; i++) {
+    if ((rectFlag(i) & SOLID.MOVE) === 0) continue;
+    const r = rects[i]!;
+    const [ca, cb] = range(r.x - clearance, r.x + r.w + clearance, c0, cols);
+    const [ra, rb] = range(r.y - clearance, r.y + r.h + clearance, r0, rows);
     for (let y = ra; y <= rb; y++) {
-      const cy = (y + 0.5) * cell;
+      const cy = (y + r0 + 0.5) * cell;
       const ny = cy < r.y ? r.y : cy > r.y + r.h ? r.y + r.h : cy;
       const dy = cy - ny;
       const dy2 = dy * dy;
@@ -208,29 +399,39 @@ export function buildWalkGrid(
       const row = y * cols;
       for (let x = ca; x <= cb; x++) {
         if (blocked[row + x]) continue;
-        const cx = (x + 0.5) * cell;
+        const cx = (x + c0 + 0.5) * cell;
         const nx = cx < r.x ? r.x : cx > r.x + r.w ? r.x + r.w : cx;
         const dx = cx - nx;
         if (dx * dx + dy2 < c2) blocked[row + x] = 1;
       }
     }
   }
-  for (let i = 0; i < idx.circles.length; i++) {
-    if ((idx.circleFlags[i]! & SOLID.MOVE) === 0) continue;
-    const c = idx.circles[i]!;
+  for (let i = 0; i < circles.length; i++) {
+    if ((circleFlag(i) & SOLID.MOVE) === 0) continue;
+    const c = circles[i]!;
     const rr = c.r + clearance;
     const rr2 = rr * rr;
-    const [ca, cb] = range(c.x - rr, c.x + rr, cols);
-    const [ra, rb] = range(c.y - rr, c.y + rr, rows);
+    const [ca, cb] = range(c.x - rr, c.x + rr, c0, cols);
+    const [ra, rb] = range(c.y - rr, c.y + rr, r0, rows);
     for (let y = ra; y <= rb; y++) {
-      const dy = (y + 0.5) * cell - c.y;
+      const dy = (y + r0 + 0.5) * cell - c.y;
       for (let x = ca; x <= cb; x++) {
-        const dx = (x + 0.5) * cell - c.x;
+        const dx = (x + c0 + 0.5) * cell - c.x;
         if (dx * dx + dy * dy < rr2) blocked[y * cols + x] = 1;
       }
     }
   }
-  return { cell, cols, rows, blocked };
+}
+
+/** Mark the cells of `window` whose centre circle of radius `clearance` is not wholly inside the bound (the RIM). */
+export function stampBound(blocked: Uint8Array, window: WalkWindow, cell: number, clearance: number, bound: CollisionBound): void {
+  const { c0, r0, cols, rows } = window;
+  for (let y = 0; y < rows; y++) {
+    const cy = (y + r0 + 0.5) * cell;
+    for (let x = 0; x < cols; x++) {
+      if (!bound.inside((x + c0 + 0.5) * cell, cy, clearance)) blocked[y * cols + x] = 1;
+    }
+  }
 }
 
 const walkCache = new WeakMap<MapData, WalkGrid>();

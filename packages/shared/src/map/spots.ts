@@ -384,6 +384,10 @@ export function placeBosses(ctx: GenCtx): void {
       b = ctx.buildings.find((q) => q.zone === z.id && q.arch === arch);
       if (b) break;
     }
+    // Hex tiles: a zone of another kind than the boss prefers holds him in its largest building.
+    if (!b && ctx.hex) {
+      for (const q of ctx.buildings) if (q.zone === z.id && (!b || q.floor.w * q.floor.h > b.floor.w * b.floor.h)) b = q;
+    }
     if (!b) continue;
     const rooms = b.rooms.slice().sort((p, q) => q.w * q.h - p.w * p.h);
     const main = rooms[0]!;
@@ -484,7 +488,8 @@ export function placeBuildingPosts(ctx: GenCtx): void {
   const spawnClear = Math.round(POI_GARRISON.SPAWN_CLEAR_PX * k), extractClear = Math.round(NPC.EXTRACT_CLEAR_PX * k);
   const clear = (x: number, y: number) =>
     !ctx.spawns.some((s) => dist2(s.x, s.y, x, y) < spawnClear * spawnClear) &&
-    !ctx.extracts.some((e) => dist2(e.x, e.y, x, y) < extractClear * extractClear);
+    !ctx.extracts.some((e) => dist2(e.x, e.y, x, y) < extractClear * extractClear) &&
+    (ctx.postOk === null || ctx.postOk(x, y));
   const apart = (x: number, y: number, d: number) => posts.every((p) => dist2(p.x, p.y, x, y) >= d * d);
   const terrainOk = (x: number, y: number, indoor: boolean): boolean => {
     const byte = ctx.terrain.byteAt(x, y);
@@ -551,7 +556,7 @@ export function placeBuildingPosts(ctx: GenCtx): void {
  * - Every post: ≥ SPAWN_CLEAR_PX from spawns, ≥ EXTRACT_CLEAR_PX from extracts (scaled with the block).
  * - Every other POI post patrols 2–3 points within leash/2; road camps hold.
  */
-export function placeNpcPosts(ctx: GenCtx): void {
+export function placeNpcPosts(ctx: GenCtx, roads: { ids: readonly string[]; squads: number } = { ids: ROAD_CAMP_ROADS, squads: NPC_CAMPS.road?.squads ?? 0 }): void {
   const rng = ctx.rng("npc-posts");
   const k = ctx.block / 1024;
   const c = npcClearances(k);
@@ -568,7 +573,7 @@ export function placeNpcPosts(ctx: GenCtx): void {
     return !ctx.buildings.some((b) => inRect(grow(b.floor, 64), x, y));
   };
   const apart = (x: number, y: number, list: readonly NpcPost[], d: number) => list.every((p) => dist2(p.x, p.y, x, y) >= d * d);
-  const ok = (x: number, y: number) => groundOk(x, y) && npcPostClear(ctx, c, x, y) && apart(x, y, posts, c.sep);
+  const ok = (x: number, y: number) => groundOk(x, y) && npcPostClear(ctx, c, x, y) && apart(x, y, posts, c.sep) && (ctx.postOk === null || ctx.postOk(x, y));
 
   const post = (zone: Zone | null, kind: NpcPost["kind"], x: number, y: number, camp: { size: readonly [number, number]; chance: number }): NpcPost => {
     const p: NpcPost = {
@@ -650,7 +655,7 @@ export function placeNpcPosts(ctx: GenCtx): void {
       const d2 = dx * dx + dy * dy;
       if (d2 > L * L || d2 * 9 < L * L) continue;
       const x = p.x + dx, y = p.y + dy;
-      if (!inRect(z.rect, x, y) || !groundOk(x, y) || !npcPostClear(ctx, c, x, y)) continue;
+      if (!inRect(z.rect, x, y) || !groundOk(x, y) || !npcPostClear(ctx, c, x, y) || (ctx.postOk !== null && !ctx.postOk(x, y))) continue;
       if (p.patrol.some((q) => dist2(q.x, q.y, x, y) < (L / 2) * (L / 2))) continue;
       p.patrol.push({ x, y });
     }
@@ -658,11 +663,11 @@ export function placeNpcPosts(ctx: GenCtx): void {
 
   // Road camps on the wild stretches.
   const road = NPC_CAMPS.road;
-  if (!road || road.squads <= 0) return;
+  if (!road || roads.squads <= 0) return;
   // Candidates per stretch (shuffled within it), taken round-robin over the stretches so camps
   // spread over different roads instead of clustering on the longest one.
   const perRoad: Array<Array<[number, number]>> = [];
-  for (const id of ROAD_CAMP_ROADS) {
+  for (const id of roads.ids) {
     const ri0 = ctx.roadIds.indexOf(id);
     if (ri0 < 0) continue;
     const rd = ctx.roads[ri0]!;
@@ -681,9 +686,9 @@ export function placeNpcPosts(ctx: GenCtx): void {
   };
   const camps: NpcPost[] = [];
   const cursor = perRoad.map(() => 0);
-  for (let progress = true; progress && camps.length < road.squads; ) {
+  for (let progress = true; progress && camps.length < roads.squads; ) {
     progress = false;
-    for (let r = 0; r < perRoad.length && camps.length < road.squads; r++) {
+    for (let r = 0; r < perRoad.length && camps.length < roads.squads; r++) {
       const list = perRoad[r]!;
       while (cursor[r]! < list.length) {
         const [x, y] = list[cursor[r]!++]!;

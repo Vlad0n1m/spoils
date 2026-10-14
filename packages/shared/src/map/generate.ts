@@ -39,7 +39,7 @@ import {
 import { RIVER_BANK, RIVER_HALF_WIDTH, STEPPE_CROSSINGS, STEPPE_RIVER, STEPPE_ROADS, STEPPE_ZONES } from "./steppe.js";
 import { installLockOverlay } from "./query.js";
 import { ROAD_MASK } from "./terrain.js";
-import { MAPS, TERRAIN, type MapData, type MapId, type ZoneKind } from "./types.js";
+import { MAPS, TERRAIN, type MapData, type MapId, type TemplateMapId, type ZoneKind } from "./types.js";
 import { polyXAtY } from "./util.js";
 
 /** Ground painted over a zone's rect (clears forest inside POIs). */
@@ -69,7 +69,7 @@ const cache = new Map<MapId, MapData>();
 export function generateMap(id: MapId = "steppe"): MapData {
   let m = cache.get(id);
   if (!m) {
-    m = generateMapWithReport(id).map;
+    m = generateMapWithReport(id as TemplateMapId).map;
     // Locked-room gates / bars (locks.ts): inert rects after MapData.rects, not part of mapHash.
     installLockOverlay(m);
     cache.set(id, m);
@@ -82,7 +82,7 @@ export function generateMap(id: MapId = "steppe"): MapData {
  * broken layout for inspection instead of throwing.
  */
 export function generateMapWithReport(
-  id: MapId = "steppe",
+  id: TemplateMapId = "steppe",
   opts: { strict?: boolean; block?: number } = {},
 ): { map: MapData; report: GenReport } {
   const seed = MAPS[id].layoutSeed;

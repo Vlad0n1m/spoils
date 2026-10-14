@@ -41,7 +41,7 @@ import {
   bush,
 } from "./props.js";
 import { ROAD_MASK } from "./terrain.js";
-import { TERRAIN, TERRAIN_INDOOR, type BuildingArch, type MapSide, type Zone } from "./types.js";
+import { TERRAIN, TERRAIN_INDOOR, type BuildingArch, type MapSide, type Road, type Zone } from "./types.js";
 import { chance, grow, inRect, pick, pickW, polyXAtY, polyYAtX, ri, rs, shuffle } from "./util.js";
 
 export function buildPois(ctx: GenCtx): void {
@@ -186,8 +186,11 @@ function dachas(ctx: GenCtx): void {
 // ───────────────────────── farm, fuel stop, sawmill: small templated scatter
 
 function kolkhoz(ctx: GenCtx): void {
-  const z = ctx.zone("kolkhoz");
-  const rng = ctx.rng("poi:kolkhoz");
+  farmLayout(ctx, ctx.zone("kolkhoz"), ctx.rng("poi:kolkhoz"));
+}
+
+/** Farm (ZoneKind "farm"): farmhouse, barns, a shed, a paddock, haystacks, a tractor wreck. */
+export function farmLayout(ctx: GenCtx, z: Zone, rng: Rng): void {
   const area = inner(z, 160);
   // Farmhouse near the road (east half), barns anywhere.
   const east: Rect = { x: area.x + Math.floor(area.w / 2), y: area.y, w: Math.ceil(area.w / 2), h: area.h };
@@ -214,8 +217,11 @@ function kolkhoz(ctx: GenCtx): void {
 }
 
 function fuelStop(ctx: GenCtx): void {
-  const z = ctx.zone("fuel");
-  const rng = ctx.rng("poi:fuel");
+  fuelLayout(ctx, ctx.zone("fuel"), ctx.rng("poi:fuel"));
+}
+
+/** Fuel stop (ZoneKind "gas"): shop, shed, pump islands, cars. */
+export function fuelLayout(ctx: GenCtx, z: Zone, rng: Rng): void {
   const area = inner(z, 128);
   const top: Rect = { x: area.x, y: area.y, w: area.w, h: Math.floor(area.h * 0.55) };
   ctx.scatterBuilding(rng, "shop", z.id, top, 40);
@@ -236,8 +242,11 @@ function fuelStop(ctx: GenCtx): void {
 }
 
 function sawmill(ctx: GenCtx): void {
-  const z = ctx.zone("sawmill");
-  const rng = ctx.rng("poi:sawmill");
+  sawmillLayout(ctx, ctx.zone("sawmill"), ctx.rng("poi:sawmill"));
+}
+
+/** Sawmill (ZoneKind "lumber"): the hall, sheds, log pile rows. */
+export function sawmillLayout(ctx: GenCtx, z: Zone, rng: Rng): void {
   const area = inner(z, 128);
   const hall = ctx.scatterBuilding(rng, "warehouse", z.id, area, 60);
   ctx.scatterBuilding(rng, "shed", z.id, area, 40);
@@ -260,8 +269,14 @@ function sawmill(ctx: GenCtx): void {
 // ───────────────────────── Grain Elevator: industrial pads
 
 function elevator(ctx: GenCtx): void {
-  const z = ctx.zone("elevator");
-  const rng = ctx.rng("poi:elevator");
+  elevatorLayout(ctx, ctx.zone("elevator"), ctx.rng("poi:elevator"), ctx.road("highway").pts, 256);
+}
+
+/**
+ * Grain elevator / works (ZoneKind "industrial"): 2 × 2 pads — warehouse, silos with the office,
+ * two container yards; lamp posts along `lampRoad` (width `lampWidth`) when given.
+ */
+export function elevatorLayout(ctx: GenCtx, z: Zone, rng: Rng, lampRoad: readonly number[] | null, lampWidth: number): void {
   // Map v3: 2 × 2 pads (map v2: 3 × 2 with three warehouses) — half the T3 boxes on half the area.
   const kinds = [["wh", "silo"], ["yard", "yard"]] as const;
   const padW = Math.floor(z.rect.w / kinds[0].length), padH = Math.floor(z.rect.h / kinds.length);
@@ -296,7 +311,7 @@ function elevator(ctx: GenCtx): void {
     }
   }
   clutter(ctx, rng, inner(z, 128), { crates: 4, barrels: 4, decals: 10, decal: "oil" });
-  streetLamps(ctx, ctx.road("highway").pts, 256, z.rect, 640);
+  if (lampRoad) streetLamps(ctx, lampRoad, lampWidth, z.rect, 640);
 }
 
 /**
@@ -322,9 +337,15 @@ function containerYard(ctx: GenCtx, rng: Rng, pin: Rect): void {
 // ───────────────────────── Rail Depot: tracks with wagon rows (scatter for the rest)
 
 function depot(ctx: GenCtx): void {
-  const z = ctx.zone("depot");
-  const rng = ctx.rng("poi:depot");
-  const sideTracks = [ctx.road("track-n"), ctx.road("track-s")];
+  depotLayout(ctx, ctx.zone("depot"), ctx.rng("poi:depot"), ctx.road("track-n"), ctx.road("track-s"));
+}
+
+/**
+ * Rail depot (ZoneKind "rail"): wagons on two horizontal side tracks ([x0, y, x1, y] rail roads), a
+ * warehouse and a shed on each side, containers, a chain-link fence on the north edge.
+ */
+export function depotLayout(ctx: GenCtx, z: Zone, rng: Rng, trackN: Road, trackS: Road): void {
+  const sideTracks = [trackN, trackS];
   const yN = sideTracks[0]!.pts[1]!, yS = sideTracks[1]!.pts[1]!;
   // Wagons on the side tracks (the main line stays a clear lane). Never on the N–S road crossing.
   for (const tr of sideTracks) {
@@ -356,9 +377,11 @@ function depot(ctx: GenCtx): void {
 // ───────────────────────── Bridge Checkpoint
 
 function checkpoint(ctx: GenCtx): void {
-  const z = ctx.zone("checkpoint");
-  const rng = ctx.rng("poi:checkpoint");
-  const hw = ctx.road("highway").pts;
+  checkpointLayout(ctx, ctx.zone("checkpoint"), ctx.rng("poi:checkpoint"), ctx.road("highway").pts);
+}
+
+/** Road checkpoint (ZoneKind "checkpoint") on a roughly W–E road `hw` through the zone. */
+export function checkpointLayout(ctx: GenCtx, z: Zone, rng: Rng, hw: readonly number[]): void {
   const roadY = Math.round(polyYAtX(hw, z.rect.x + 400));
   const area = inner(z, 96);
   const north: Rect = { x: area.x, y: area.y, w: area.w, h: roadY - 200 - area.y };
@@ -458,8 +481,11 @@ function radar(ctx: GenCtx): void {
 // ───────────────────────── Quarry (scatter)
 
 function quarry(ctx: GenCtx): void {
-  const z = ctx.zone("quarry");
-  const rng = ctx.rng("poi:quarry");
+  quarryLayout(ctx, ctx.zone("quarry"), ctx.rng("poi:quarry"));
+}
+
+/** Quarry (ZoneKind "quarry"): sheds, an excavator wreck, the pit's rocks. */
+export function quarryLayout(ctx: GenCtx, z: Zone, rng: Rng): void {
   const area = inner(z, 128);
   ctx.scatterBuilding(rng, "shed", z.id, area, 40);
   ctx.scatterBuilding(rng, "shed", z.id, area, 40);
@@ -480,7 +506,7 @@ function quarry(ctx: GenCtx): void {
 
 // ───────────────────────── wilderness hunter cabins (zone "", containers tier 1)
 
-function hunterCabins(ctx: GenCtx): void {
+export function hunterCabins(ctx: GenCtx): void {
   const rng = ctx.rng("poi:cabins");
   const area: Rect = { x: 1600, y: 1600, w: ctx.width - 3200, h: ctx.height - 3200 };
   let placed = 0;
@@ -535,9 +561,15 @@ function streetRow(
 }
 
 function millbrook(ctx: GenCtx): void {
-  const z = ctx.zone("millbrook");
-  const rng = ctx.rng("poi:millbrook");
-  const hw = ctx.road("highway").pts, ns = ctx.road("ns").pts;
+  townLayout(ctx, ctx.zone("millbrook"), ctx.rng("poi:millbrook"), ctx.road("highway").pts, ctx.road("ns").pts);
+}
+
+/**
+ * Town on a crossroads (ZoneKind "village", the T1 centre L zone): a W–E main street `hw` and a N–S
+ * street `ns` through the zone; street rows of shops, a diner, a clinic, offices and a garage,
+ * houses behind.
+ */
+export function townLayout(ctx: GenCtx, z: Zone, rng: Rng, hw: readonly number[], ns: readonly number[]): void {
   const X = Math.round(polyXAtY(ns, z.rect.y + z.rect.h / 2));
   const Y = Math.round(polyYAtX(hw, X));
   const t = ctx.terrain;
@@ -630,7 +662,7 @@ function relay(ctx: GenCtx): void {
 
 // ───────────────────────── sign posts where roads enter a place (map v2 decor)
 
-function zoneSigns(ctx: GenCtx): void {
+export function zoneSigns(ctx: GenCtx): void {
   for (const z of ctx.zones) {
     let placed = 0;
     for (const road of ctx.roads) {

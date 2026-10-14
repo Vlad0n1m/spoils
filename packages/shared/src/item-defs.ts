@@ -161,6 +161,22 @@ export function roomKeyDef(zone: string): string {
   return `key_${zone}`;
 }
 
+/**
+ * Hex tiles (HW §10.7): one key per tile tier, `key_t2..t4`, found with ref = the tile key; it opens a
+ * locked room of its tier only on the tile where it was found (map/locks.ts lockedRooms). Junk, like
+ * the Steppe keys: sold by the auto-sale at exit, no migration of the old ones.
+ */
+export const TIER_KEYS: ReadonlyArray<{ tier: 2 | 3 | 4; name: string }> = [
+  { tier: 2, name: "Storeroom key" },
+  { tier: 3, name: "Strongroom key" },
+  { tier: 4, name: "Command room key" },
+];
+
+/** Item def id of the hex tile key of `tier` ("key_t2" … "key_t4"). */
+export function tierKeyDef(tier: 2 | 3 | 4): string {
+  return `key_t${tier}`;
+}
+
 /** Hidden-cache clue note (objectives.ts): label = the clue, ref = "cache:<n>:<x>:<y>:<r>" (fuzzy circle). */
 export const CACHE_NOTE_DEF = "note_cache";
 
@@ -168,8 +184,14 @@ const KEY_DEFS: ItemDef[] = ROOM_KEYS.map((k) => ({
   id: roomKeyDef(k.zone), cat: "junk", name: k.name, icon: `key_t${k.tier}`, stack: 1, unique: false,
   rarity: KEY_RARITY[k.tier], value: KEY_VALUE_CR[k.tier], opens: k.zone,
 }));
+// --- WP-5: hex tile keys (opens = "tier:<n>": the locked rooms of that tile tier, map/locks.ts).
+const TIER_KEY_DEFS: ItemDef[] = TIER_KEYS.map((k) => ({
+  id: tierKeyDef(k.tier), cat: "junk", name: k.name, icon: `key_t${k.tier}`, stack: 1, unique: false,
+  rarity: KEY_RARITY[k.tier], value: KEY_VALUE_CR[k.tier], opens: `tier:${k.tier}`,
+}));
 ALL_DEFS.push(
   ...KEY_DEFS,
+  ...TIER_KEY_DEFS,
   // value 0: a clue, not loot (the auto-sale pays nothing for it).
   { id: CACHE_NOTE_DEF, cat: "junk", name: "Cache note", icon: "note_cache", stack: 1, unique: false, rarity: 0, value: 0 },
 );
