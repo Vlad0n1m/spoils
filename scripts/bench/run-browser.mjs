@@ -12,6 +12,7 @@
 //   node scripts/bench/run-browser.mjs --suite order --rates 6 --hops 40 --repeat 3   # par vs par-yield, alternating
 //   node scripts/bench/run-browser.mjs --suite crowd                  # K characters on screen: frame JS time
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
+//   node scripts/bench/run-browser.mjs --suite tile --rates 1 --rounds 2 --ecores   # page AND worker on the E-cores
 //   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8),
 //            --repeat R (hop/order: every configuration in R fresh pages; report.mjs pools the hops and
 //            prints the spread between pages), --rows main (hop: only the switch/restart rows per rate)
@@ -139,7 +140,7 @@ function startServer(host, port, outDir) {
       const sandbox = url.searchParams.get("sandbox");
       const attr = sandbox === null ? "" : ` sandbox="${sandbox.replace(/[^a-z -]/g, "")}"`;
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe id="f" src="${src}"${attr} allow="fullscreen" style="border:0;width:100vw;height:100vh"></iframe>`);
+      res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe id="f" src="${src.replace(/&/g, "&amp;")}"${attr} allow="fullscreen" style="border:0;width:100vw;height:100vh"></iframe>`);
       return;
     }
     if (url.pathname === "/" || url.pathname === "/bench") {
@@ -204,6 +205,39 @@ async function waitQuiet() {
   return Math.round(os.loadavg()[0] * 10) / 10;
 }
 
+/**
+ * --ecores: the renderer processes of this browser go to the background band (`taskpolicy -b -p`,
+ * PRIO_DARWIN_BG): on Apple Silicon they then run on the efficiency cores only — a real slow CPU for every
+ * thread of the page, the worker included (CDP throttles the page's main thread only). Background priority
+ * also yields to every other process, so this needs a calm machine (--quiet) and gives an upper bound.
+ */
+const ECORES = flag("ecores");
+function childPids(pid) {
+  try {
+    return execFileSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).split("\n").filter(Boolean).map(Number);
+  } catch {
+    return [];
+  }
+}
+function clampRenderers() {
+  const done = [];
+  for (const b of childPids(process.pid)) {
+    for (const c of childPids(b)) {
+      let cmd = "";
+      try {
+        cmd = execFileSync("ps", ["-o", "command=", "-p", String(c)], { encoding: "utf8" });
+      } catch {
+        continue;
+      }
+      if (!cmd.includes("--type=renderer")) continue;
+      execFileSync("/usr/sbin/taskpolicy", ["-b", "-p", String(c)]);
+      done.push(c);
+    }
+  }
+  if (!done.length) throw new Error("--ecores: no renderer process found");
+  return done;
+}
+
 /** A phone-sized page with the CPU throttled `rate`× (CDP Emulation.setCPUThrottlingRate) before load. */
 async function phonePage(browser, rate, origin, path) {
   const load1 = await waitQuiet();
@@ -217,6 +251,7 @@ async function phonePage(browser, rate, origin, path) {
   const cdp = await context.newCDPSession(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate });
   await page.goto(`${origin}${path}`, { waitUntil: "load" });
+  if (ECORES) clampRenderers();
   return { context, page, log, load1 };
 }
 
@@ -417,7 +452,8 @@ async function stabilitySuite(browser, origin, hops) {
 
 // ------------------------------------------------------------------ main
 
-const host = flag("serve") ? "0.0.0.0" : "127.0.0.1";
+// --serve listens on the LAN (a phone in the same Wi-Fi); --host 127.0.0.1 keeps it on this Mac (Safari here, adb reverse).
+const host = arg("host", flag("serve") ? "0.0.0.0" : "127.0.0.1");
 const port = Number(arg("port", flag("serve") ? "8787" : "0"));
 const outDir = resolve(arg("out", join(here, "out")));
 if (!flag("no-build")) {
@@ -428,7 +464,7 @@ const server = await startServer(host, port, outDir);
 const origin = `http://127.0.0.1:${server.address().port}`;
 
 if (flag("serve")) {
-  const lan = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => i.address);
+  const lan = host === "0.0.0.0" ? Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => i.address) : [];
   for (const ip of lan.length ? lan : ["127.0.0.1"]) {
     console.log(`tile bench:    http://${ip}:${server.address().port}/bench/tile-gen-phone.html`);
     console.log(`hop prototype: http://${ip}:${server.address().port}/bench/hop-proto/`);
@@ -455,10 +491,10 @@ if (flag("serve")) {
   // times here are unthrottled and are NOT a phone number. docs/HEX_BENCH.md §1.1 takes worker generation at
   // 4×/6× from the main thread at the same throttle (the same code); from the worker it uses only what lands
   // on the main thread (clone, finish, frame gaps). Worker generation under throttling is not measured.
-  const meta = { at: new Date().toISOString(), gpu, workerThrottled: false, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
+  const meta = { at: new Date().toISOString(), gpu, workerThrottled: false, ecores: ECORES, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
   console.log(`chrome ${meta.chrome} (playwright-core ${version}), gpu ${gpu}; load ${meta.loadavg.join(" ")}`);
   try {
-    const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}`;
+    const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}${ECORES ? "-ecores" : ""}`;
     if (suite === "tile" || suite === "all") {
       const r = await tileSuite(browser, origin, rates, Number(arg("rounds", "1")), Number(arg("tiles", "27")));
       writeFileSync(join(outDir, `tile-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));

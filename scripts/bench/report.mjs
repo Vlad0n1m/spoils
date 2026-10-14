@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // WP-6: Markdown tables for docs/HEX_BENCH.md from the bench outputs (run-browser.mjs, tile-gen-node.mts,
-// runtime-mem.mts, tile-crowd.mts). Reads the newest file of each kind in the directory (default
+// runtime-mem.mts, tile-crowd.mts, tile-payload.mts). Reads the newest file of each kind in the directory (default
 // scripts/bench/out). Hop rows pool the hops of every page of one configuration (--repeat) and print n and
 // the spread between pages; a nearest-rank p95 of n < 20 is the max and is marked "p95=max".
 //
@@ -163,12 +163,63 @@ function stability(s, label) {
 
 function iframe(f) {
   if (!f) return;
-  console.log(`\n### Worker in a cross-origin iframe (${f.file})\n`);
-  console.log(row(["sandbox", "origin", "URL worker", "Blob worker", "WebGL"]));
-  console.log(sep(5));
+  console.log(`\n### The client in a cross-origin iframe (${f.file})\n`);
+  if (!f.data.runs.some((r) => r.jobs)) {
+    // The first run: the worker probe only.
+    console.log(row(["sandbox", "origin", "URL worker", "Blob worker", "WebGL"]));
+    console.log(sep(5));
+    for (const r of f.data.runs) {
+      const p = r.probe;
+      console.log(row([r.sandbox ?? "none", p.origin ?? "—", p.url ?? p.error ?? "—", p.blob ?? "—", p.webgl ? "yes" : "no"]));
+    }
+    return;
+  }
+  const short = (v) => (v === undefined || v === null ? "—" : String(v).replace(/^error: /, "").replace(/Failed to execute 'texImage2D' on 'WebGL2?RenderingContext': /, "texImage2D: ").replace(/Failed to construct 'Worker': .*/, "Failed to construct 'Worker'").slice(0, 120));
+  console.log(row(["sandbox", "origin", "storage", "URL worker", "Blob worker", "sprite → WebGL: plain / CORS"]));
+  console.log(sep(6));
   for (const r of f.data.runs) {
-    const p = r.probe;
-    console.log(row([r.sandbox ?? "none", p.origin ?? "—", p.url ?? p.error ?? "—", p.blob ?? "—", p.webgl ? "yes" : "no"]));
+    const p = r.jobs.find((j) => j.job === "probe")?.result;
+    if (!p) continue;
+    console.log(row([r.sandbox ?? "none", p.origin ?? "—", String(p.storage ?? "—"), short(p.url ?? p.error), short(p.blob), `${short(p.sprites?.plain)} / ${short(p.sprites?.cors)}`]));
+  }
+  console.log("");
+  console.log(row(["sandbox", "sprites", "job", "CPU", "hops", "hop p50 / p95 / max", "first frame p50", "context lost: in use / retired", "heap first → last MB", "crowd: per character p50 / p95", "load", "error"]));
+  console.log(sep(12));
+  for (const r of f.data.runs) {
+    for (const j of r.jobs) {
+      if (j.job === "probe") continue;
+      const x = j.result ?? {};
+      const hop = j.job !== "crowd";
+      const hops = hop && x.samples ? x.samples.map((s) => s.hopMs) : [];
+      console.log(
+        row([
+          r.sandbox ?? "none",
+          r.img ?? "default",
+          j.job,
+          `${j.rate}×`,
+          hop ? String(x.hops ?? 0) : "—",
+          hop && hops.length ? triple(hops) : "—",
+          hop && x.samples?.length ? ms(pool(x.samples.map((s) => s.firstFrameMs)).p50) : "—",
+          hop ? `${x.contextLost ?? "—"} / ${x.retiredLost ?? "—"}` : "—",
+          hop ? `${x.heapFirstMb ?? "—"} → ${x.heapLastMb ?? "—"}` : "—",
+          j.job === "crowd" && !x.error ? `${x.perCharP50Ms} / ${x.perCharP95Ms}` : "—",
+          `${j.load1}→${j.loadAfter}`,
+          short(x.error ?? ""),
+        ]),
+      );
+    }
+  }
+}
+
+function payload(p) {
+  if (!p) return;
+  const d = p.data;
+  console.log(`\n### Plan B payload (${p.file}; ${d.format}; ${d.tiles} tiles, hash ok ${d.hashOk}; KB = 1 024 bytes)\n`);
+  console.log(row(["encoding", "tile p50 / max, KB", "world as 27 files, KB", "world as one file, KB"]));
+  console.log(sep(4));
+  for (const [k, label] of [["raw", "raw JSON"], ["gzip6", "gzip -6"], ["gzip9", "gzip -9"], ["br5", "brotli 5"], ["br11", "brotli 11"]]) {
+    const t = d.perTileKb[k];
+    console.log(row([label, `${t.p50} / ${t.max}`, String(t.sum), String(d.bundleKb[k])]));
   }
 }
 
@@ -188,21 +239,30 @@ function mem(m) {
   if (!m) return;
   const d = m.data;
   console.log(`\n### Static runtimes (${m.file}; ${d.node}, load ${d.loadavg.join(" ")})\n`);
-  console.log(`Boot ${d.tiles} tiles: ${d.boot.ms} ms (${d.boot.perTileMs} ms/tile; first ${d.boot.firstTileMs}, p50 ${d.boot.p50TileMs}, max ${d.boot.maxTileMs}).`);
+  if (d.boot.cpuMs !== undefined) {
+    console.log(`Boot ${d.tiles} tiles in the memory process (load ${d.boot.load1}): CPU ${d.boot.cpuMs} ms (${d.boot.perTileCpuMs} ms/tile; first ${d.boot.firstTileCpuMs}, p50 ${d.boot.p50TileCpuMs}, max ${d.boot.maxTileCpuMs}); wall ${d.boot.ms} ms (${d.boot.perTileMs} ms/tile).`);
+    const r = d.bootRuns;
+    if (r?.cpuMs) {
+      console.log(`Boot in ${r.cpuMs.n} fresh processes (each after load < ${r.quiet}): CPU p50 ${r.cpuMs.p50} ms (${r.cpuMs.min}–${r.cpuMs.max}), ${r.perTileCpuMs.p50} ms/tile (${r.perTileCpuMs.min}–${r.perTileCpuMs.max}); wall p50 ${r.wallMs.p50} ms (${r.wallMs.min}–${r.wallMs.max}), ${r.perTileWallMs.p50} ms/tile; load before each: ${r.runs.map((x) => x.load1).join(", ")}.`);
+    }
+  } else {
+    console.log(`Boot ${d.tiles} tiles: ${d.boot.ms} ms (${d.boot.perTileMs} ms/tile; first ${d.boot.firstTileMs}, p50 ${d.boot.p50TileMs}, max ${d.boot.maxTileMs}).`);
+  }
   console.log(`Memory: +${d.memory.totalMb} MB heap + external (${d.memory.perTileMb} MB/tile: heap ${d.memory.heapMb}, external ${d.memory.externalMb}); RSS ${d.memory.baseRssMb} → ${d.memory.endRssMb} MB.`);
   console.log(`Steppe for scale: ${d.steppe.ms} ms, ${d.steppe.totalMb} MB. Room on ${d.room.mapId ?? "—"}: ${JSON.stringify(d.room)}\n`);
   console.log(row(["part", "ms", "MB"]));
   console.log(sep(3));
   for (const [k, v] of Object.entries(d.parts)) console.log(row([k, String(v.ms), String(v.mb)]));
   console.log("");
-  console.log(row(["tier", "tiles", "generateMap ms (avg)", "mapRuntime ms (avg)", "MB per tile (parts)"]));
+  console.log(row(["tier", "tiles", "generateMap ms (avg): CPU / wall", "mapRuntime ms (avg): CPU / wall", "MB per tile (parts)"]));
   console.log(sep(5));
-  for (const [t, b] of Object.entries(d.byTier)) console.log(row([t, String(b.n), String(b.genMs), String(b.runtimeMs), b.partsMb.join(" / ")]));
+  for (const [t, b] of Object.entries(d.byTier)) console.log(row([t, String(b.n), `${b.genCpuMs ?? "—"} / ${b.genMs}`, `${b.runtimeCpuMs ?? "—"} / ${b.runtimeMs}`, b.partsMb.join(" / ")]));
 }
 
 node(newest("tile-node"));
 tile(newest("tile-2"));
 mem(newest("runtime-mem"));
+payload(newest("tile-payload"));
 hop(newest("hop-", "metal"), "GPU: Metal");
 hop(newest("hop-", "swiftshader"), "GPU: SwiftShader");
 hop(newest("order-"), "join order");

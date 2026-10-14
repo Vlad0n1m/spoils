@@ -5,7 +5,8 @@
  * context) or "Copy JSON" (Clipboard API only in a secure context, else the execCommand fallback).
  *
  * Without a click (a browser opened by a script, a phone that should not be touched while it runs):
- *   ?auto=all|quick|probe&send=1  — run, then send the JSON to the bench server.
+ *   ?auto=all|quick|probe&send=1  — run, then send the JSON to the bench server;
+ *   &next=<url on the bench server>   — then open that page (chains runs in one tab or frame).
  */
 import { copyStatus, copyText, sendResults } from "../../apps/web/src/lib/dev/bench-export";
 import { browserEnv, probeWorkers, runTileGenBench, workerFactory, type TileGenBenchOpts, type TileGenBenchResult, type WorkerProbe } from "../../apps/web/src/lib/dev/hex-bench-browser";
@@ -98,6 +99,17 @@ $("send").addEventListener("click", () => {
     .catch((e) => ($("status").textContent = `Send failed (${e instanceof Error ? e.message : String(e)}): use Copy JSON`));
 });
 
+/** `next` of an auto run: only a page of the bench server itself. */
+function goNext(next: string | null): void {
+  if (!next) return;
+  try {
+    const u = new URL(next, scriptSrc);
+    if (u.origin === benchOrigin) location.href = u.href;
+  } catch {
+    /* not a URL */
+  }
+}
+
 // ?auto=all|quick|probe&send=1: run without a click, then send (HEX_BENCH §7.2).
 {
   const q = new URLSearchParams(location.search);
@@ -111,6 +123,7 @@ $("send").addEventListener("click", () => {
         if (q.get("send") !== "1") return;
         return sendResults(benchOrigin, auto === "probe" ? "probe" : "tile", JSON.stringify(r)).then((f) => ($("status").textContent = `Saved on the bench server: ${f}`));
       })
-      .catch((e) => ($("status").textContent = `Auto run failed: ${e instanceof Error ? e.message : String(e)}`));
+      .catch((e) => ($("status").textContent = `Auto run failed: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => goNext(q.get("next")));
   }
 }

@@ -1,34 +1,140 @@
 {
-  "at": "2026-10-14T15:22:18.030Z",
+  "at": "2026-10-14T18:32:29.651Z",
   "node": "v25.5.0",
   "cpu": "Apple M3 Pro",
+  "cpuClock": "main thread",
   "loadavg": [
-    8.3,
-    10.8,
-    11.6
+    7.4,
+    16.2,
+    17.9
   ],
   "tiles": 27,
   "boot": {
-    "ms": 1459,
-    "perTileMs": 54,
-    "firstTileMs": 111,
+    "load1": 7.4,
+    "ms": 1518,
+    "perTileMs": 56,
+    "firstTileMs": 107,
     "p50TileMs": 44,
-    "maxTileMs": 111
+    "maxTileMs": 172,
+    "cpuMs": 1509,
+    "perTileCpuMs": 56,
+    "firstTileCpuMs": 106,
+    "p50TileCpuMs": 44,
+    "maxTileCpuMs": 171
+  },
+  "bootRuns": {
+    "quiet": 8,
+    "cpuMs": {
+      "n": 5,
+      "p50": 1392,
+      "min": 1322,
+      "max": 1700
+    },
+    "wallMs": {
+      "n": 5,
+      "p50": 1400,
+      "min": 1326,
+      "max": 1908
+    },
+    "perTileCpuMs": {
+      "p50": 52,
+      "min": 49,
+      "max": 63
+    },
+    "perTileWallMs": {
+      "p50": 52,
+      "min": 49,
+      "max": 71
+    },
+    "runs": [
+      {
+        "wallMs": 1543,
+        "cpuMs": 1468,
+        "firstTile": {
+          "mapId": "hex/s1a/1/0",
+          "tier": 1,
+          "genMs": 120,
+          "runtimeMs": 11,
+          "genCpuMs": 109,
+          "runtimeCpuMs": 11
+        },
+        "load1": 7.3,
+        "loadAfter": 7.3
+      },
+      {
+        "wallMs": 1908,
+        "cpuMs": 1700,
+        "firstTile": {
+          "mapId": "hex/s1a/1/0",
+          "tier": 1,
+          "genMs": 91,
+          "runtimeMs": 11,
+          "genCpuMs": 90,
+          "runtimeCpuMs": 11
+        },
+        "load1": 7.3,
+        "loadAfter": 8.3
+      },
+      {
+        "wallMs": 1326,
+        "cpuMs": 1322,
+        "firstTile": {
+          "mapId": "hex/s1a/1/0",
+          "tier": 1,
+          "genMs": 87,
+          "runtimeMs": 11,
+          "genCpuMs": 87,
+          "runtimeCpuMs": 11
+        },
+        "load1": 7.5,
+        "loadAfter": 7.5
+      },
+      {
+        "wallMs": 1398,
+        "cpuMs": 1384,
+        "firstTile": {
+          "mapId": "hex/s1a/1/0",
+          "tier": 1,
+          "genMs": 88,
+          "runtimeMs": 11,
+          "genCpuMs": 88,
+          "runtimeCpuMs": 11
+        },
+        "load1": 7.5,
+        "loadAfter": 7.5
+      },
+      {
+        "wallMs": 1400,
+        "cpuMs": 1392,
+        "firstTile": {
+          "mapId": "hex/s1a/1/0",
+          "tier": 1,
+          "genMs": 95,
+          "runtimeMs": 10,
+          "genCpuMs": 94,
+          "runtimeCpuMs": 10
+        },
+        "load1": 7.5,
+        "loadAfter": 7.4
+      }
+    ]
   },
   "memory": {
-    "heapMb": 40.6,
+    "heapMb": 39.8,
     "externalMb": 145.4,
-    "totalMb": 186,
-    "rssMb": 230,
+    "totalMb": 185.2,
+    "rssMb": 252.3,
     "perTileMb": 6.9,
-    "baseRssMb": 122.1,
-    "endRssMb": 366.3
+    "baseRssMb": 63.9,
+    "endRssMb": 332.2
   },
   "byTier": {
     "T1": {
       "n": 6,
-      "genMs": 70,
+      "genMs": 87,
       "runtimeMs": 8,
+      "genCpuMs": 86,
+      "runtimeCpuMs": 8,
       "partsMb": [
         6.8,
         6.9
@@ -36,8 +142,10 @@
     },
     "T2": {
       "n": 9,
-      "genMs": 58,
+      "genMs": 53,
       "runtimeMs": 4,
+      "genCpuMs": 53,
+      "runtimeCpuMs": 4,
       "partsMb": [
         6.8,
         6.7
@@ -45,38 +153,42 @@
     },
     "T3": {
       "n": 9,
-      "genMs": 30,
+      "genMs": 31,
       "runtimeMs": 4,
+      "genCpuMs": 31,
+      "runtimeCpuMs": 4,
       "partsMb": [
         6.8,
-        6.7
+        6.8
       ]
     },
     "T4": {
       "n": 3,
-      "genMs": 38,
+      "genMs": 37,
       "runtimeMs": 4,
+      "genCpuMs": 37,
+      "runtimeCpuMs": 4,
       "partsMb": [
-        6.9,
+        6.8,
         6.9
       ]
     }
   },
   "parts": {
     "MapData (generateTile, no validation)": {
-      "ms": 59.5,
+      "ms": 61.5,
       "mb": 0.4
     },
     "lock + yard overlay, collision index": {
       "ms": 1.1,
-      "mb": 0.6
+      "mb": 0.5
     },
     "walls index": {
-      "ms": 0.6,
+      "ms": 0.5,
       "mb": 0.4
     },
     "walk grid (32 px)": {
-      "ms": 2.3,
+      "ms": 3,
       "mb": 0.3
     },
     "region graph": {
@@ -89,183 +201,237 @@
     }
   },
   "steppe": {
-    "ms": 55,
-    "heapMb": 2.9,
+    "ms": 56,
+    "heapMb": 2.8,
     "externalMb": 8.5,
-    "totalMb": 11.4,
+    "totalMb": 11.3,
     "rssMb": 3.1
   },
   "room": {
     "mapId": "hex/s1a/3/-2",
-    "createMs": 14,
+    "createMs": 15,
     "npcs": 105,
     "heapMb": 2.7,
     "externalMb": 0.1,
     "totalMb": 2.8,
-    "rssMb": 1.5
+    "rssMb": 0.7
   },
   "perTile": [
     {
       "mapId": "hex/s1a/1/0",
       "tier": 1,
-      "genMs": 100,
-      "runtimeMs": 11
+      "genMs": 96,
+      "runtimeMs": 11,
+      "genCpuMs": 95,
+      "runtimeCpuMs": 11
     },
     {
       "mapId": "hex/s1a/-1/1",
       "tier": 1,
-      "genMs": 65,
-      "runtimeMs": 7
+      "genMs": 66,
+      "runtimeMs": 7,
+      "genCpuMs": 65,
+      "runtimeCpuMs": 7
     },
     {
       "mapId": "hex/s1a/0/-1",
       "tier": 1,
-      "genMs": 71,
-      "runtimeMs": 13
+      "genMs": 158,
+      "runtimeMs": 14,
+      "genCpuMs": 157,
+      "runtimeCpuMs": 14
     },
     {
       "mapId": "hex/s1a/1/-1",
       "tier": 1,
-      "genMs": 68,
-      "runtimeMs": 5
+      "genMs": 60,
+      "runtimeMs": 6,
+      "genCpuMs": 60,
+      "runtimeCpuMs": 6
     },
     {
       "mapId": "hex/s1a/0/1",
       "tier": 1,
-      "genMs": 73,
-      "runtimeMs": 5
+      "genMs": 96,
+      "runtimeMs": 5,
+      "genCpuMs": 96,
+      "runtimeCpuMs": 5
     },
     {
       "mapId": "hex/s1a/-1/0",
       "tier": 1,
-      "genMs": 41,
-      "runtimeMs": 4
+      "genMs": 43,
+      "runtimeMs": 4,
+      "genCpuMs": 43,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/2/0",
       "tier": 2,
-      "genMs": 40,
-      "runtimeMs": 4
+      "genMs": 56,
+      "runtimeMs": 5,
+      "genCpuMs": 56,
+      "runtimeCpuMs": 5
     },
     {
       "mapId": "hex/s1a/-2/2",
       "tier": 2,
-      "genMs": 48,
-      "runtimeMs": 5
+      "genMs": 42,
+      "runtimeMs": 4,
+      "genCpuMs": 42,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/0/-2",
       "tier": 2,
-      "genMs": 40,
-      "runtimeMs": 4
+      "genMs": 37,
+      "runtimeMs": 4,
+      "genCpuMs": 36,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/2/-2",
       "tier": 2,
-      "genMs": 48,
-      "runtimeMs": 4
+      "genMs": 43,
+      "runtimeMs": 5,
+      "genCpuMs": 43,
+      "runtimeCpuMs": 5
     },
     {
       "mapId": "hex/s1a/0/2",
       "tier": 2,
-      "genMs": 41,
-      "runtimeMs": 5
+      "genMs": 39,
+      "runtimeMs": 5,
+      "genCpuMs": 39,
+      "runtimeCpuMs": 5
     },
     {
       "mapId": "hex/s1a/-2/0",
       "tier": 2,
-      "genMs": 42,
-      "runtimeMs": 4
+      "genMs": 53,
+      "runtimeMs": 4,
+      "genCpuMs": 53,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/2/-1",
       "tier": 2,
-      "genMs": 105,
-      "runtimeMs": 5
+      "genMs": 91,
+      "runtimeMs": 4,
+      "genCpuMs": 90,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-1/2",
       "tier": 2,
-      "genMs": 77,
-      "runtimeMs": 4
+      "genMs": 51,
+      "runtimeMs": 4,
+      "genCpuMs": 51,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-1/-1",
       "tier": 2,
-      "genMs": 82,
-      "runtimeMs": 5
+      "genMs": 63,
+      "runtimeMs": 4,
+      "genCpuMs": 63,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/1/-2",
       "tier": 3,
-      "genMs": 32,
-      "runtimeMs": 4
+      "genMs": 33,
+      "runtimeMs": 4,
+      "genCpuMs": 33,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/1/1",
       "tier": 3,
       "genMs": 38,
-      "runtimeMs": 4
+      "runtimeMs": 4,
+      "genCpuMs": 37,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-2/1",
       "tier": 3,
-      "genMs": 29,
-      "runtimeMs": 4
+      "genMs": 28,
+      "runtimeMs": 4,
+      "genCpuMs": 28,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/3/-3",
       "tier": 3,
       "genMs": 23,
-      "runtimeMs": 4
+      "runtimeMs": 4,
+      "genCpuMs": 23,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/0/3",
       "tier": 3,
-      "genMs": 24,
-      "runtimeMs": 4
+      "genMs": 31,
+      "runtimeMs": 4,
+      "genCpuMs": 31,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-3/0",
       "tier": 3,
-      "genMs": 24,
-      "runtimeMs": 4
+      "genMs": 29,
+      "runtimeMs": 4,
+      "genCpuMs": 28,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/3/-2",
       "tier": 4,
       "genMs": 38,
-      "runtimeMs": 5
+      "runtimeMs": 4,
+      "genCpuMs": 38,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-1/3",
       "tier": 4,
-      "genMs": 36,
-      "runtimeMs": 4
+      "genMs": 35,
+      "runtimeMs": 4,
+      "genCpuMs": 35,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-2/-1",
       "tier": 4,
       "genMs": 39,
-      "runtimeMs": 4
+      "runtimeMs": 4,
+      "genCpuMs": 39,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/3/-1",
       "tier": 3,
-      "genMs": 28,
-      "runtimeMs": 4
+      "genMs": 27,
+      "runtimeMs": 4,
+      "genCpuMs": 27,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-2/3",
       "tier": 3,
-      "genMs": 34,
-      "runtimeMs": 4
+      "genMs": 33,
+      "runtimeMs": 4,
+      "genCpuMs": 33,
+      "runtimeCpuMs": 4
     },
     {
       "mapId": "hex/s1a/-1/-2",
       "tier": 3,
-      "genMs": 34,
-      "runtimeMs": 4
+      "genMs": 36,
+      "runtimeMs": 4,
+      "genCpuMs": 36,
+      "runtimeCpuMs": 4
     }
   ]
 }

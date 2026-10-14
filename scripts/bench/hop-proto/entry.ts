@@ -9,7 +9,10 @@
  *     iframe with `sandbox` but no `allow-same-origin`), where WebGL refuses images loaded without CORS
  *     (SecurityError in texImage2D, HEX_BENCH §5), else "plain" — what the game does today.
  *     `img=plain` in an opaque frame reproduces that failure.
- *   ?auto=switch,restart,crowd&hops=24&send=1 — run these without a click, then send the JSON.
+ *   ?auto=switch,restart,crowd&hops=24&send=1 — run these without a click, then send the JSON. Jobs:
+ *     switch, restart, restart-leak (hops), crowd. `&net=short` — the stability network of
+ *     run-browser.mjs --suite stability (RTT 20 ms, channel 200 ms): a run about context reuse, not time.
+ *     `&next=<url on the bench server>` — then open that page (chains runs in one tab or frame).
  */
 import { copyStatus, copyText, sendResults } from "../../../apps/web/src/lib/dev/bench-export";
 import { browserEnv, corsImages, workerFactory } from "../../../apps/web/src/lib/dev/hex-bench-browser";
@@ -173,11 +176,13 @@ $("send").addEventListener("click", () => {
   const auto = (query.get("auto") ?? "").split(",").filter(Boolean);
   if (auto.length) {
     const hops = Math.max(1, Number(query.get("hops")) || 24);
+    const short = query.get("net") === "short";
     void (async () => {
       for (const job of auto) {
         try {
-          if (job === "switch" || job === "restart") await run({ mode: job, hops });
-          else if (job === "crowd") await crowd();
+          if (job === "switch" || job === "restart" || job === "restart-leak") {
+            await run(short ? { mode: job, hops, channelMs: 200, net: { rttMs: 20, commitMs: 5, arriveMs: 5 } } : { mode: job, hops });
+          } else if (job === "crowd") await crowd();
         } catch (e) {
           $("status").textContent = `Failed: ${String(e)}`;
         }
@@ -185,6 +190,15 @@ $("send").addEventListener("click", () => {
       if (query.get("send") === "1") {
         const f = await sendResults(benchOrigin, "hop", JSON.stringify(results)).catch((e) => `send failed: ${String(e)}`);
         $("status").textContent = `Auto run done: ${f}`;
+      }
+      const next = query.get("next");
+      if (next) {
+        try {
+          const u = new URL(next, scriptSrc);
+          if (u.origin === benchOrigin) location.href = u.href;
+        } catch {
+          /* not a URL */
+        }
       }
     })();
   }
