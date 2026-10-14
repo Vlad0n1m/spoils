@@ -271,11 +271,20 @@
 ### 5.4 Хосты, маршрутизация, директор
 - У каждого процесса **уникальный** `GAME_SERVER_ID`; деплой-скрипт отказывается запускать процесс с id, который уже жив.
   void-orphans трогает только комнаты своего `server_id` (как сейчас), поэтому падение одного хоста не задевает другие.
+  `deploy/scripts/bluegreen.sh up` считает id живым в трёх случаях:
+  - id есть у работающего контейнера на этой машине — в метке или в окружении, в любом compose-проекте;
+  - id есть в окружении процесса на этой машине (`/proc`);
+  - у id есть свежий heartbeat комнаты (`room_heartbeats.server_id` = `GAME_SERVER_ID`, `room_heartbeats.at`, моложе
+    `OFFLINE_AFTER_MS` + 10 с). Так ловится процесс на другой машине или стенд на той же базе.
+
+  До WP-7 вместо heartbeat отказывают `running`-комнаты этого id; `--takeover` снимает отказ после ручной проверки.
 - Один hostname (для iDos `IframeConnectHosts`), разделение по пути: `wss://game.spoils.gg/h1/` … (nginx `location /hN/`).
   URL комнаты — в `raids.host_path`; `lib/colyseus.ts` держит Map url → Client. Клиент Colyseus 0.16 с endpoint с путём
   проверен (WP-17): `/h1/matchmake/…` и `/h1/<processId>/<roomId>`, nginx срезает `/h1` (`deploy/nginx/spoils.conf`).
   Хост знает свой путь из env `GAME_HOST_PATH` (`/h1`…`/h4`, green `/h1b`…`/h4b`), id — `<WORLD_SERVER_ID>-h1`…
-  (`docker-compose.yml`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green и окно обслуживания»).
+  (`docker-compose.yml`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green и окно обслуживания»). Контракт с WP-17
+  (`HEX_WORLD_PLAN.md` §1 WP-7): id оканчивается сегментом пути, `world_tiles.host_id` / `next_host_id` хранят ровно эти
+  id; `check-hosts.mjs` и `bluegreen.sh move` это проверяют.
 - `TileDirectory` заменяет `WorldDirectory`; `MAX_SHARDS`, `pickWorldShard` и копии карт уходят. Тайлы раскладываются по
   хостам по ожидаемой нагрузке открытых тайлов (`world_tiles.host_id`); переезд — через `next_host_id` на вайпе тайла.
 - Раз в `ASSIGNMENT_POLL_MS` хост вызывает `GET /api/world/assignment?host=` (HMAC). Ответ: свои тайлы и циклы, планы
@@ -1600,15 +1609,28 @@ type WorldHexDto = {
 - **Два класса релизов.** Совместимый (хэш, схема и `protocolV` не меняются) — blue/green по тайлам: поднимаются
   `h1b..h4b`, каждый тайл на своём вайпе открывает новую комнату на green; за ≤ 46 мин переезжают все; ворота между blue и
   green работают (`deploy/scripts/bluegreen.sh release`). Ломающий (схема, хэш, протокол, раскладка) — окно
-  обслуживания (`deploy/scripts/maintenance.sh`; окно хранится в `economy_params.maintenance` =
-  `{at, bannerFrom, lobbyCloseAt, note}`, запись и отмена — в `admin_audit`, web читает ключ):
-  1. за 24 ч баннер на `/play` и в ленте (`MAINTENANCE.BANNER_BEFORE_MS`);
-  2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`);
-     всем в рейде — `Maintenance in 45:00 — leave through T1` (`maintenanceLabel`);
-  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`);
-  4. тайлы после своего вайпа не открываются — за ≤ 45 мин мир пустеет;
-  5. выкатка: web → хосты → переключение оболочки, загруженной заранее с `deploy=false`.
-- Миграции — только расширяющие, отдельным шагом **до** деплоя, `SET lock_timeout = '2s'` (`deploy/scripts/migrate.sh`);
+  обслуживания (`deploy/scripts/maintenance.sh`).
+  - Окно хранится в `economy_params.maintenance` = `{at, bannerFrom, lobbyCloseAt, note}`; запись и отмена — в
+    `admin_audit`.
+  - Web читает ключ в `apps/web/src/lib/maintenance/window.ts` (фазы `announced` / `closing` / `deploying`), отдаёт его в
+    `GET /api/maintenance`, а `POST /api/world/join` с `lobbyCloseAt` до `cancel` пускает только rejoin и админов.
+
+  Шаги окна:
+  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`; `components/maintenance-banner.tsx`) и в
+     ленте (WP-14);
+  2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`):
+     свежий вход получает 503 `maintenance`. Всем в рейде — `Maintenance in 45:00 — leave through T1`
+     (`maintenanceLabel`, WP-9);
+  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`, WP-8);
+  4. тайлы после своего вайпа не открываются (WP-7) — за ≤ 45 мин мир пустеет;
+  5. выкатка: web → хосты новой сборки на **другом** цвете (прошлый релиз остаётся в своём образе и в
+     `spoils-game:previous`) → смоук под админом (лобби для остальных закрыто до `cancel`, тайлы новой сборки
+     открываются) → переключение оболочки, загруженной заранее с `deploy=false` → `maintenance.sh cancel`.
+
+  Откат до переключения оболочки — прошлые образы web и хостов. Первое окно (Steppe → гексы) откатывает
+  `bluegreen.sh rollback-steppe`: `spoils-web:steppe` и `spoils-game:steppe`; миграции не откатываются (`OPERATIONS.md`).
+- Миграции — только расширяющие, отдельным шагом **до** деплоя и до закрытия лобби окна, `SET lock_timeout = '2s'`
+  (`deploy/scripts/migrate.sh`);
   никакого `drizzle-kit push --force` по живым `raids`, `raid_entries`, `items`: сервис `migrate` применяет только
   расширяющий diff и отказывается от разрушающего (`apps/web/scripts/db-migrate.ts`). `raids.protocol_v`: лобби и ворота отправляют
   клиента только в комнаты его версии.

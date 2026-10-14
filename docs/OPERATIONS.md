@@ -200,19 +200,21 @@ for mints (~0.003 SOL each) and receives fees and kit payments; keep it topped u
 | `migrate` | One-shot safe schema push (`apps/web/scripts/db-migrate.ts`), then exits. Never `--force`: `MIGRATE_MODE=additive` (default) applies only additive statements in one transaction with `lock_timeout 2s` and stops on any destructive diff (exit 2, nothing applied, the web does not start); `MIGRATE_MODE=check` applies nothing and fails on any diff |
 | `web`, `web2` | Two Next.js standalone containers on `127.0.0.1:3000` and `:3001` (same image `spoils-web`, built by `web`), behind the nginx upstream `spoils_web`; inside compose the name `web` resolves to both. Before `server.js` each runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET`. `DATABASE_DIRECT_URL` (LISTEN/NOTIFY of the chat) and the replay volume (`REPLAY_DIR=/data/replays`) are set by compose |
 | `game-h1`…`game-h4` (blue), `game-h1b`…`game-h4b` (green) | Colyseus game hosts of one world server, profiles `blue` / `green`: `127.0.0.1:2571–2574` and `2581–2584`, ids `<WORLD_SERVER_ID>-h1…` (default `eu1`), public paths `/h1/`…`/h4b/`. Only `deploy/scripts/bluegreen.sh` starts, releases and stops them (below). Each refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET` |
+| `game-server` (profile `steppe`) | The single-world Steppe game server (`127.0.0.1:2567`, id `world-1`), kept only for the rollback of the first cut-over: `maintenance.sh stop-hosts` stops it (image kept as `spoils-game:steppe`), `bluegreen.sh rollback-steppe` starts it again. Never built here; removed after the iDos shell switch (WP-19) |
 | `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 90 days, REPLAY.RETENTION_DAYS), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent). Schedule: `deploy/cron/schedule.json` (mirror of `apps/web/vercel.json`, checked by `scripts/ci/cron-registry.mjs`) |
 
 ```bash
 cp .env.example .env        # fill it: see the list below; never commit it
 docker compose config -q    # validate
-docker compose up -d --build                 # postgres, migrate, web, web2, cron
+docker compose up -d --build                 # postgres, migrate, web, web2, cron (a new machine only;
+                                             # an existing one: bluegreen.sh web, see the section below)
 deploy/scripts/bluegreen.sh up blue          # the four game hosts, one by one
 docker compose logs -f web web2 cron
 ```
 
 - TLS and the public entry: `deploy/nginx/spoils.conf` (`SPOILS_DOMAIN` → upstream `spoils_web` of both web containers,
   `game.SPOILS_DOMAIN/hN/` → game host N: nginx strips `/hN` and passes `/matchmake/…` and `/<processId>/<roomId>`; a
-  request without a host path gets 404). Build the web with `NEXT_PUBLIC_GAME_SERVER_URL=wss://game.SPOILS_DOMAIN`:
+  request without a host path goes to the Steppe server of the rollback, upstream `game_steppe`, 502 once it is down). Build the web with `NEXT_PUBLIC_GAME_SERVER_URL=wss://game.SPOILS_DOMAIN`:
   `NEXT_PUBLIC_*` values are baked in at build time, so rebuild the `web` image after changing them. Install `deploy/nginx/catch-all.conf` once per host
   (unknown Host names never reach the web) and set `SIWS_ALLOWED_HOSTS=SPOILS_DOMAIN` (wallet linking signs in to that
   domain only; unset, it works on localhost only).
@@ -273,62 +275,104 @@ docker compose logs -f web web2 cron
 ### Хосты, миграции, blue/green и окно обслуживания (мир из гексов, WP-17)
 
 Спека — `docs/HEX_WORLD.md` §5.4, §5.5, §13, §15; план — `docs/HEX_WORLD_PLAN.md` §0.2, §3. Подготовка WP-17 не зависит
-от WP-7: compose, nginx, скрипты и проверки готовы; раскладка тайлов по хостам и переезд тайлов работают, когда WP-7
-добавит `world_tiles` (034) и код хостов (`GAME_HOST_PATH`, `WORLD_SERVER_ID`, `raids.host_path`).
+от WP-7: compose, nginx, скрипты и проверки готовы. Раскладка тайлов по хостам и переезд тайлов заработают, когда WP-7
+добавит `world_tiles` (034) и код хостов (`GAME_HOST_PATH`, `WORLD_SERVER_ID`, `raids.host_path`). Контракт с WP-7 —
+план §1 WP-7, абзац «Контракт с WP-17».
 
-**Хосты.** Один мировой сервер = 4 процесса Colyseus на цвет (HW §5.1 `SERVER.HOSTS`):
+**Хосты.** Один мировой сервер — 4 процесса Colyseus на цвет (HW §5.1 `SERVER.HOSTS`):
 
 | Цвет | Сервисы | `GAME_SERVER_ID` | Порт на хосте | Путь на `game.<домен>` |
 |---|---|---|---|---|
 | blue | `game-h1`…`game-h4` | `eu1-h1`…`eu1-h4` | `127.0.0.1:2571–2574` | `/h1/`…`/h4/` |
 | green | `game-h1b`…`game-h4b` | `eu1-h1b`…`eu1-h4b` | `127.0.0.1:2581–2584` | `/h1b/`…`/h4b/` |
+| steppe (только откат) | `game-server` | `world-1` (`GAME_SERVER_ID` из `.env`, как в старом compose) | `127.0.0.1:2567` | `/` (без пути) |
 
-`eu1` — `WORLD_SERVER_ID` из `.env`. У каждого хоста в compose: `GAME_HOST_PATH` (путь комнаты для `raids.host_path`),
-метка `spoils.game-server-id` и `NODE_OPTIONS=--max-old-space-size=3072` (`GAME_NODE_OPTIONS`). Хосты — за профилями
-`blue`/`green`: обычный `docker compose up` их не трогает. Карта «хост ↔ порт ↔ путь» в compose и в nginx сверяется
-`deploy/scripts/check-hosts.mjs` (уникальные id, порты и пути, у каждого blue-хоста есть green-двойник, upstream nginx
-совпадают с портами compose, `spoils_web` — оба web-контейнера); `bluegreen.sh` запускает проверку перед каждой командой.
+`eu1` — `WORLD_SERVER_ID` из `.env`. У каждого хоста в compose есть:
+- `GAME_HOST_PATH` — путь комнаты для `raids.host_path`;
+- метка `spoils.game-server-id`;
+- `NODE_OPTIONS=--max-old-space-size=3072` (`GAME_NODE_OPTIONS`).
+
+Хосты стоят за профилями `blue` и `green`, а Steppe-сервер — за профилем `steppe`, поэтому обычный `docker compose up`
+их не трогает.
+
+`deploy/scripts/check-hosts.mjs` сверяет карту «хост ↔ порт ↔ путь» в compose и в nginx; `bluegreen.sh` запускает эту
+проверку перед каждой командой. Проверка требует:
+- уникальные id, порты и пути;
+- id вида `<сервер>-<сегмент пути>`, один мировой сервер на файл;
+- у каждого blue-хоста есть green-двойник;
+- upstream nginx совпадают с портами compose; `spoils_web` — оба web-контейнера, `game_steppe` — порт Steppe-сервера.
+
+Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose нужен только для отката первого окна (ниже). Имя
+сервиса — то же, что в старом compose, поэтому его работающий контейнер не считается сиротой. По той же причине nginx
+шлёт `game.<домен>/` без пути и `game-idos.<домен>` в upstream `game_steppe`; после переключения там ничего не
+слушает, и запрос получает 502. Сервис и upstream убираются после переключения оболочки (WP-19).
 
 **Правила.**
-- Никогда не перезапускать все хосты разом. Падение или рестарт одного хоста: web void-ит только комнаты его
-  `server_id` (снаряжение входа возвращается), хост открывает свои тайлы как `reopen_empty` (HW §5.5); остальные не задеты.
+- Никогда не перезапускать все хосты разом. Падение или рестарт одного хоста задевает только его: web void-ит комнаты его
+  `server_id` (снаряжение входа возвращается), хост открывает свои тайлы как `reopen_empty` (HW §5.5).
 - Два живых процесса с одним `GAME_SERVER_ID` недопустимы: новый процесс void-ит комнаты старого. `bluegreen.sh up`
-  отказывается (exit 2), если контейнер с таким id уже работает где угодно на машине (в том числе в другом compose-проекте,
-  например стенде).
-- Порядок выкатки: миграции → web → хосты. Web — два контейнера: `bluegreen.sh web` собирает образы `web` и `migrate`,
-  проверяет новым образом `migrate --check` (база уже должна совпадать с новой `schema.ts`, иначе ничего не
-  перезапускается), затем перезапускает `web`, ждёт healthy, затем `web2`; nginx всё это время шлёт запросы в живой
-  контейнер. Внутри compose имя `web` резолвится в оба контейнера (у `web2` алиас `web`): хосты и `cron` переживают
-  рестарт одного из них.
+  отказывается (exit 2) в любом из случаев:
+  1. id есть у работающего контейнера на этой машине — в метке или в окружении, в любом compose-проекте (стенд, старый
+     compose без меток, `docker run`);
+  2. id есть в окружении процесса на этой машине (`/proc`, например `pnpm start` вне docker);
+  3. web видит id живым: свежий heartbeat комнаты, моложе 30 с (`room_heartbeats.server_id` / `.at`, контракт WP-7). Так
+     ловится процесс на другой машине или стенд, подключённый к той же базе.
 
-**Команды** (`deploy/scripts/`, bash; на VPS без node на хосте скрипты запускают его в образе `node:20-bookworm-slim`;
-база — `psql` внутри контейнера `postgres`, или `DATABASE_URL` для стенда):
+  До WP-7 heartbeat нет, поэтому отказывают и `running`-комнаты этого id. `--takeover` снимает этот отказ, если вы
+  проверили, что процесса нигде нет; boot void-ит такие комнаты.
+- `up` отказывается и тогда, когда работает Steppe-сервер этого проекта: он ходит в тот же web.
+- Порядок выкатки: миграции → web → хосты.
+
+**Образы.**
+
+| Тег | Что это |
+|---|---|
+| `spoils-web:candidate`, `spoils-migrate:candidate` | сборка `bluegreen.sh web` и проверка `migrate.sh`; ещё не выкачена |
+| `spoils-web:current`, `spoils-migrate:current` | то, что запускает compose (`WEB_TAG`, по умолчанию `current`) |
+| `spoils-web:previous`, `spoils-migrate:previous` | прошлый полностью выкаченный web (откат) |
+| `spoils-web:steppe`, `spoils-game:steppe` | Steppe-сборки первого окна; ставятся один раз и не перезаписываются |
+| `spoils-game:blue`, `spoils-game:green` | образ цвета (собирает `up <цвет>`) |
+| `spoils-game:previous` | образ цвета, который был живым до окна обслуживания (`down --last`) |
+
+`bluegreen.sh web` работает так:
+1. собирает образы `:candidate`;
+2. проверяет их `migrate --check`: база уже должна совпадать с новой `schema.ts`. Если не совпадает — ничего не
+   перезапускается и `:current` не меняется, так что обычный `docker compose up` по-прежнему поднимает старый web;
+3. переводит `:candidate` в `:current`. Старый `:current` становится `:previous`, только если на нём работали оба
+   контейнера. Если прошлый деплой остановился на полпути, `:previous` не трогается;
+4. перезапускает `web`, ждёт healthy, затем `web2`. Всё это время nginx шлёт запросы в живой контейнер, а хосты и `cron`
+   ходят по имени `web`, которое ведёт в оба контейнера.
+
+**Команды** (`deploy/scripts/`, bash). На VPS без node на хосте скрипты запускают его в образе `node:20-bookworm-slim`.
+База — `psql` внутри контейнера `postgres` или `DATABASE_URL` для стенда.
 
 ```bash
-deploy/scripts/bluegreen.sh status                   # хосты, health, комнаты по хостам
+deploy/scripts/bluegreen.sh status                   # хосты, health, образы, игровые контейнеры машины, комнаты
 deploy/scripts/bluegreen.sh up blue                  # первый запуск: образ blue из checkout, h1..h4 по одному
-deploy/scripts/bluegreen.sh web                      # новый web: migrate --check, web, затем web2
+deploy/scripts/bluegreen.sh web                      # candidate → migrate --check → current, web, затем web2
 deploy/scripts/bluegreen.sh release green            # совместимый релиз на green (ниже)
 deploy/scripts/bluegreen.sh restart-host game-h2     # один хост, только пока остальные его цвета healthy
-deploy/scripts/bluegreen.sh web --rollback           # откат web на spoils-web:previous (по одному контейнеру)
-deploy/scripts/bluegreen.sh release blue --no-build  # откат хостов: обратно на прошлый образ другого цвета
+deploy/scripts/bluegreen.sh web --rollback           # web обратно на :previous (сначала проверка схемы)
+deploy/scripts/bluegreen.sh release blue --no-build  # откат совместимого релиза: тайлы обратно на прошлый образ
+deploy/scripts/bluegreen.sh up green --previous      # откат ломающего релиза: образ, живой до окна
+deploy/scripts/bluegreen.sh rollback-steppe          # откат первого окна (Steppe → гексы), до переключения оболочки
 ```
 
-Откат (HW §15, план §3 фаза B п. 6): до переключения оболочки iDos — предыдущие образы. Web: `bluegreen.sh web` перед
-сборкой сохраняет работающий образ как `spoils-web:previous`, `web --rollback` возвращает его без проверки схемы
-(миграции только расширяющие, старый web работает на новой базе), затем `WEB_TAG=previous` в `.env` до исправленной
-сборки. Хосты: у каждого цвета свой образ (`spoils-game:blue` / `:green`), прошлый релиз живёт в образе другого цвета —
-`release <другой цвет> --no-build` переводит тайлы обратно без сборки.
+**Совместимый релиз — blue/green по тайлам.** Так выкатывается всё, что не меняет хэш карты, схему Colyseus и
+`protocolV` (HW §15). `bluegreen.sh release green` выполняет по порядку:
+1. `up green` — собирает образ green из текущего checkout и поднимает хосты по одному; каждый должен стать healthy;
+2. `move blue green` — пишет двойника в `world_tiles.next_host_id`; каждый тайл переезжает на своём вайпе, ворота между
+   цветами работают. Если в `world_tiles` есть id, которых нет в карте хостов, `move` отказывается (exit 3);
+3. `wait-drained blue` — ждёт до 50 мин, пока на blue не останется ни одной комнаты `raids.status = 'running'`;
+4. `down blue`.
 
-**Совместимый релиз — blue/green по тайлам** (хэш карты, схема Colyseus и `protocolV` не меняются; HW §15):
-`bluegreen.sh release green` = `up green` (сборка образа green из текущего checkout, хосты по одному, каждый должен стать
-healthy) → `move blue green` (`world_tiles.next_host_id` = двойник; каждый тайл переезжает на своём вайпе, ворота между
-цветами работают) → `wait-drained blue` (до 50 мин: на blue не осталось ни одной комнаты `raids.status = 'running'`) →
-`down blue`. Следующий релиз идёт обратно на blue. `down` отказывается, пока цвет держит комнаты, и если другой цвет не
-поднят целиком (последний живой цвет гасится только `--last` при пустом мире — окно обслуживания). До WP-7 (нет
-`world_tiles`) `move` и `release` отказываются с exit 4, ничего не запустив.
+Следующий релиз идёт обратно на blue. Откат — `release blue --no-build`: прошлый образ живёт в образе другого цвета.
+`down` отказывается, пока цвет держит комнаты или пока другой цвет поднят не целиком. Последний живой цвет гасит только
+`--last` при пустом мире (окно обслуживания). До WP-7 (нет `world_tiles`) `move` и `release` отказываются с exit 4, ничего
+не запустив.
 
-**Миграции — до деплоя, через psql** (план §0.2, §3; HW §15). Только расширяющие и идемпотентные, `SET lock_timeout = '2s'`:
+**Миграции — до деплоя, через psql** (план §0.2, §3; HW §15). Только расширяющие и идемпотентные,
+`SET lock_timeout = '2s'`:
 
 ```bash
 deploy/scripts/migrate.sh --backup ~/backup 034 035 036 041   # дамп, psql по порядку, затем пустой diff
@@ -336,63 +380,139 @@ deploy/scripts/migrate.sh --dry-run 034                        # список и
 deploy/scripts/migrate.sh --check-only                         # только сверка базы со schema.ts этого checkout
 ```
 
-- Каждый файл — `psql -v ON_ERROR_STOP=1` с `lock_timeout=2s` на каждый оператор (если файл не задаёт свой); упал
-  файл — следующие не применяются, повтор безопасен.
-- До применения скрипт ищет в файлах разрушающее (`DROP TABLE/COLUMN`, `TRUNCATE`, `DELETE FROM`, `RENAME`, смена типа
-  колонки) и отказывается (exit 2, ничего не применено). Проверенная разрушающая миграция — строка
-  `-- migrate: destructive-ok <причина>` в файле или `--allow-destructive`.
-- Затем `migrate` в режиме `check` (образ `migrate` этого checkout или `tsx` при `DATABASE_URL`): база должна совпасть
-  со `schema.ts` новой сборки — пустой diff. Не пустой — **web не выкатывать** (exit 2): не хватает миграции или
-  `schema.ts` не знает объекта из SQL.
-- Сервис `migrate` в compose больше не делает `drizzle-kit push --force`: `MIGRATE_MODE=additive` применяет только
-  расширяющие операторы (новая база с нуля — тоже так), разрушающий diff или таблица/колонка/enum, которых нет в
-  `schema.ts`, останавливают деплой (exit 2) и не трогают базу. Режима force нет. Локально: `pnpm --filter web db:migrate`
-  и `db:check` (`DATABASE_URL=…`).
+- Каждый файл применяется через `psql -v ON_ERROR_STOP=1` с `lock_timeout=2s` на каждый оператор, если файл не задаёт
+  свой. Если файл упал, следующие не применяются; повтор безопасен.
+- До применения скрипт ищет в файлах разрушающее: `DROP TABLE/COLUMN`, `TRUNCATE`, `DELETE FROM`, `RENAME`, смену типа
+  колонки. Найдёт — отказывается (exit 2) и ничего не применяет. Проверенную разрушающую миграцию пропускает строка
+  `-- migrate: destructive-ok <причина>` в файле или флаг `--allow-destructive`.
+- Затем идёт `migrate` в режиме `check`: образ `spoils-migrate:candidate` этого checkout (`:current` не трогается) или
+  `tsx` при `DATABASE_URL`. База должна совпасть со `schema.ts` новой сборки — пустой diff. Если diff не пустой
+  (exit 2) — **web не выкатывать**: не хватает миграции или `schema.ts` не знает объекта из SQL.
+- Сервис `migrate` в compose больше не делает `drizzle-kit push --force`. Режимы `MIGRATE_MODE`:
+  - `additive` применяет только расширяющие операторы; так же строится и новая база с нуля. Разрушающий diff или
+    таблица/колонка/enum, которых нет в `schema.ts`, останавливают деплой (exit 2) и не трогают базу;
+  - `check` ничего не применяет и падает на любом diff;
+  - `rollback` ничего не применяет и проходит, если в базе есть всё, что читает эта (старая) сборка; более новые объекты
+    остаются.
 
-**Проверка дрейфа схемы** (`scripts/db/schema-drift.sh`, `pnpm db:drift`; в CI на каждый PR): на локальном Postgres две
-временные базы. A — `schema.ts` + все SQL-миграции (кроме `001`, она до базовой линии) → пустой diff: объект только в SQL
-(индекс, CHECK, частичный уникальный индекс) поймается, иначе следующий push его удалил бы; такие объекты зеркалятся в
-`schema.ts` (`uniqueIndex(...).where(...)`, `check(...)`). B — `schema.ts` базовой ревизии (`--base`, по умолчанию
-merge-base с `main`) + миграции, добавленные с тех пор → пустой diff с текущей `schema.ts`: изменение схемы без SQL-миграции
-поймается. `DRIFT_PG_URL` (по умолчанию `postgresql://localhost:5432`), `DRIFT_DB_PREFIX` — имя временных баз.
+  Режима force нет. Локально: `pnpm --filter web db:migrate` и `db:check` (`DATABASE_URL=…`).
 
-**Окно обслуживания — ломающий релиз** (карта, схема Colyseus, `protocolV`, раскладка; HW §15, `MAINTENANCE`):
+**Проверка дрейфа схемы** (`scripts/db/schema-drift.sh`, `pnpm db:drift`; в CI — на каждый PR). Работает на локальном
+Postgres, на двух временных базах:
+- **A:** `schema.ts` + все SQL-миграции (кроме `001`, она старше базовой линии) → diff должен быть пустым. Так ловится
+  объект, который есть только в SQL (индекс, CHECK, частичный уникальный индекс): иначе следующий push удалил бы его.
+  Такие объекты зеркалятся в `schema.ts` через `uniqueIndex(...).where(...)` и `check(...)`;
+- **B:** `schema.ts` базовой ревизии (`--base`, по умолчанию merge-base с `main`) + миграции, добавленные с тех пор →
+  diff с текущей `schema.ts` должен быть пустым. Так ловится изменение схемы без SQL-миграции.
+
+Переменные: `DRIFT_PG_URL` (по умолчанию `postgresql://localhost:5432`) и `DRIFT_DB_PREFIX` — префикс имён временных баз.
+
+**Окно обслуживания — ломающий релиз** (карта, схема Colyseus, `protocolV`, раскладка; HW §15, `MAINTENANCE`). Порядок —
+план §3 фаза B: миграции идут **до** закрытия лобби, чтобы их ошибка всплыла до начала окна.
 
 ```bash
-deploy/scripts/maintenance.sh plan 2026-11-02T03:00:00Z        # баннер T−24 ч, вход из лобби закрыт T−55 мин, деплой T
-deploy/scripts/maintenance.sh schedule 2026-11-02T03:00:00Z --note "S1"   # за ≥ 24 ч; иначе --short-notice
-deploy/scripts/maintenance.sh status                            # окно, игроки в рейде, комнаты по хостам
-deploy/scripts/maintenance.sh wait-empty                        # после вайпа последнего тайла
-deploy/scripts/maintenance.sh stop-hosts                        # все хосты — только при окне и пустом мире
+# 1. За ≥ 24 ч: окно (баннер с T−24 ч, вход из лобби закрыт с T−55 мин)
+deploy/scripts/maintenance.sh plan 2026-11-02T03:00:00Z
+deploy/scripts/maintenance.sh schedule 2026-11-02T03:00:00Z --note "S1"   # иначе --short-notice
+# 2. Миграции релиза — до T−55 мин, пока старый мир работает (они расширяющие); затем пустой diff
 deploy/scripts/migrate.sh --backup ~/backup 034 035 036 041
+# 3. С T−55 мин лобби закрыто; ждём пустой мир (игроки, хопы, комнаты хостов)
+deploy/scripts/maintenance.sh status
+deploy/scripts/maintenance.sh wait-empty
+# 4. Все хосты вниз: живой цвет (его образ → spoils-game:previous) и Steppe-сервер (образ → spoils-game:steppe)
+deploy/scripts/maintenance.sh stop-hosts                        # печатает цвет для новой сборки
+deploy/scripts/migrate.sh --check-only                          # если после шага 2 что-то менялось
+# 5. Web, затем хосты новой сборки — на ДРУГОМ цвете (прошлый релиз остаётся в своём образе)
 deploy/scripts/bluegreen.sh web
-deploy/scripts/bluegreen.sh up blue                             # хосты новой сборки (worldDigest = JSON веба)
-# переключение оболочки iDos (deploy=true), затем:
+deploy/scripts/bluegreen.sh up green                            # цвет из вывода stop-hosts; worldDigest = JSON веба
+docker compose up -d --no-deps --force-recreate cron            # cron перечитывает deploy/cron/schedule.json
+# 6. Смоук под админом (лобби для остальных закрыто), переключение оболочки iDos (deploy=true), затем:
 deploy/scripts/maintenance.sh cancel
 ```
 
-Окно хранится в `economy_params` под ключом `maintenance`: `{"at", "bannerFrom", "lobbyCloseAt", "note"}` (ISO UTC), каждая
-запись и отмена — строка `admin_audit` (`maintenance.schedule` / `maintenance.cancel`, `admin_nickname = 'ops'`). Web
-читает ключ (WP-7/WP-9): баннер с `bannerFrom`, вход из лобби закрыт с `lobbyCloseAt`, в рейде
-`Maintenance in 45:00 — leave through T1`, ворота только к T1 (`GATE_STATE.DRAIN`), тайлы после своего вайпа не
-открываются; статус сервера в `/api/world/servers` — `maintenance`. Числа окна — `MAINTENANCE` в
-`packages/shared/src/world-rules.ts` (`deploy/scripts/maintenance-plan.mjs` повторяет их для хоста без сборки shared;
-тест держит их равными).
+- **Где хранится окно.** `economy_params` под ключом `maintenance`: `{"at", "bannerFrom", "lobbyCloseAt", "note"}` (ISO
+  UTC). Каждая запись и отмена — строка `admin_audit` (`maintenance.schedule` / `maintenance.cancel`,
+  `admin_nickname = 'ops'`).
+- **Как web читает ключ** (`apps/web/src/lib/maintenance/window.ts`, кэш 5 с). Фазы:
+
+  | Фаза | Когда | Что происходит |
+  |---|---|---|
+  | `announced` | с `bannerFrom` | баннер на `/play` и в оболочке iDos (`components/maintenance-banner.tsx`, `GET /api/maintenance`) |
+  | `closing` | с `lobbyCloseAt` | `POST /api/world/join` пускает только rejoin активного входа и админов; остальным — 503 `maintenance` с фразой для игрока (старые клиенты показывают её как есть) |
+  | `deploying` | с `at` до `cancel` | лобби закрыто так же, админы делают смоук |
+
+  Гекс-мир в `closing` (план §1, контракт WP-7/8/9/14):
+  - тайлы после своего вайпа не открываются (WP-7);
+  - ворота работают только к T1 (`GATE_STATE.DRAIN`, WP-8);
+  - в рейде показывается `Maintenance in 45:00 — leave through T1` (WP-9);
+  - в ленте — строка (WP-14);
+  - сервер в `/api/world/servers` — `maintenance` (WP-7).
+
+  В `deploying` тайлы новой сборки открываются как обычно.
+- **Числа окна** — `MAINTENANCE` в `packages/shared/src/world-rules.ts`. `deploy/scripts/maintenance-plan.mjs` повторяет
+  их для хоста без сборки shared; тест держит их равными.
+- **`wait-empty`** ждёт, пока в рейде не останется игроков, в полёте — хопов (`raid_hops`), а на blue/green-хостах —
+  комнат. Пустые шарды, которые Steppe-сервер открывает каждый цикл, только показываются: войти в них нельзя.
+- **`stop-hosts`** требует окно и пустой мир. Если подняты оба цвета (blue/green-релиз не доведён), он отказывается.
+
+**Первое окно: Steppe → гексы.**
+- **Читатель окна на Steppe.** Steppe-web должен уметь читать окно до `schedule`. Читатель — новые файлы
+  `lib/maintenance/*`, `app/api/maintenance` и `components/maintenance-banner.tsx`, а также по одной строке в
+  `app/api/world/join/route.ts` и `app/play/page.tsx`. Их выкатывают на `main` совместимым релизом web (план §3 фаза A,
+  п. 5). Старая оболочка iDos баннер не показывает: новой сборки оболочки не будет. Но закрытое лобби она видит — как
+  отказ с фразой.
+- **Checkout на VPS.** Checkout гекс-релиза на VPS нужен уже на шаге 2: в нём скрипты и миграции. После `git pull` и до
+  шага 5 нельзя запускать обычный `docker compose up`: новый compose собрал бы и поднял гекс-web раньше времени. Только
+  скрипты. Альтернатива — отдельный каталог для гекс-checkout; имя проекта `extract` то же.
+- **Остановка Steppe-сервера.** Старый `game-server` (`extract-game-server-1`, id `world-1`, `:2567`) гасит
+  `maintenance.sh stop-hosts` (через `bluegreen.sh stop-legacy`), а его образ сохраняется как `spoils-game:steppe`. Без
+  этого шага он остался бы работать и ходить в новый web. `docker compose up -d --remove-orphans` его не уберёт: это
+  сервис `game-server` профиля `steppe`, а не сирота.
+- **Сохранение Steppe-web.** Первый `bluegreen.sh web` сохраняет работающий Steppe-web как `spoils-web:previous` и
+  `spoils-web:steppe`.
+- **Откат первого окна** (план §3 фаза B п. 6) — только до переключения оболочки iDos:
+  1. `bluegreen.sh rollback-steppe`. Команда требует окно и пустой мир. Она гасит хосты гексов (пустые комнаты смоука
+     бросаются), возвращает `spoils-web:steppe` в `:current` и перезапускает `web` и `web2`, затем поднимает Steppe-сервер
+     из `spoils-game:steppe`;
+  2. `maintenance.sh cancel`.
+
+  Миграции не откатываются: они расширяющие, Steppe-web работает на расширенной базе. `spoils-migrate:current` остаётся
+  гексовым (он совпадает с базой). Старый `migrate` Steppe (`drizzle-kit push --force`) **никогда не запускать**: он
+  удалил бы новые таблицы. Поэтому старый compose-файл для отката не нужен. `cron` из нового checkout будет звать и
+  гекс-маршруты — на Steppe-web они дают 404, это безвредно. Не делать `docker image prune -a`, пока откат возможен.
+- **После переключения оболочки** — только вперёд (резервная сборка №2).
+
+**Откат ломающего релиза гексов** (следующие окна, до переключения оболочки):
+1. `bluegreen.sh down <новый цвет> --last --abandon-empty-rooms`: тайлы новой сборки уже открылись на смоуке, но игроков
+   в них нет — мир пуст, окно не отменено;
+2. `bluegreen.sh up <старый цвет> --no-build` — прошлый образ лежит в образе того цвета. Если цвет пересобрали —
+   `up <цвет> --previous`;
+3. `bluegreen.sh web --rollback`. Перед перезапуском он проверяет `MIGRATE_MODE=rollback` образом
+   `spoils-migrate:previous`: в базе должно быть всё, что читает прошлый web. Затем `:current` = прошлый web.
 
 **Chat LISTEN.** `DATABASE_DIRECT_URL` — прямой DSN Postgres для `LISTEN spoils_chat` (HW §11.2): через PgBouncer в
-transaction-режиме LISTEN не работает. В compose он указывает на `postgres:5432` (как и `DATABASE_URL`); если
-`DATABASE_URL` когда-нибудь пойдёт через пулер, прямой останется. Long-poll 25 с меньше `proxy_read_timeout 60s` nginx.
+transaction-режиме LISTEN не работает. В compose он указывает на `postgres:5432`, как и `DATABASE_URL`. Если
+`DATABASE_URL` когда-нибудь пойдёт через пулер, прямой DSN останется. Long-poll длится 25 с — меньше
+`proxy_read_timeout 60s` nginx.
 
-**Реплеи на диске** (HW §13). Оба web-контейнера монтируют один том в `/data/replays` (`REPLAY_DIR`): по умолчанию
-именованный том `extract_replays`; отдельный диск — `REPLAY_VOLUME=/mnt/replays` в `.env` и `chown -R 1001:1001
-/mnt/replays` (web работает под uid 1001). Объём по оценке — 1,6–4,5 ГБ в сутки на полный сервер, хранение 60 дней;
-размер тома — решение Влада по замеру WP-18 (`docs/SCALING.md` §11). Код записи и аварийной очистки — WP-13.
+**Реплеи на диске** (HW §13). Оба web-контейнера монтируют один том в `/data/replays` (`REPLAY_DIR`):
+- по умолчанию это именованный том `extract_replays`;
+- отдельный диск — `REPLAY_VOLUME=/mnt/replays` в `.env` и `chown -R 1001:1001 /mnt/replays` (web работает под uid 1001).
 
-**CI.** `scripts/ci.sh` (`pnpm check:ci`; `.github/workflows/ci.yml` на PR и пуши в `main`/`hex-world`): `shared:build`,
-`typecheck`, `pnpm -r test`, `pnpm test:infra` (скрипты деплоя на поддельных docker/psql и на временных базах, safe push,
-дрейф), сверка реестров cron (`scripts/ci/cron-registry.mjs`: `schedule.json` = `vercel.json`, у каждой задачи есть
-маршрут; намеренная разница — `watch-deposits`), карта хостов (`check-hosts.mjs` по `docker compose config`), дрейф
-схемы против базы PR.
+Объём по оценке — 1,6–4,5 ГБ в сутки на полный сервер, хранение — 60 дней. Размер тома решает Влад по замеру WP-18
+(`docs/SCALING.md` §11). Код записи и аварийной очистки — WP-13.
+
+**CI.** `scripts/ci.sh` (`pnpm check:ci`; `.github/workflows/ci.yml` на PR и на пуши в `main`/`hex-world`) выполняет:
+- `shared:build`, `typecheck`, `pnpm -r test`;
+- `pnpm test:infra` — скрипты деплоя на поддельных docker/psql, safe push и дрейф на базе, читатель окна;
+- сверку реестров cron (`scripts/ci/cron-registry.mjs`): `schedule.json` = `vercel.json`, у каждой задачи есть маршрут;
+  намеренная разница — `watch-deposits`;
+- карту хостов (`check-hosts.mjs` по `docker compose config`);
+- дрейф схемы против базы PR.
+
+Тесты с базой работают на своей базе пакета, а не на общей `extract_test` (`apps/web/scripts/infra-test-db.ts`):
+`DATABASE_URL` пакета, если это локальная тестовая база, иначе `extract_test_infra`. В CI
+(`CI=true` / `INFRA_PG_REQUIRED=1`) без Postgres они падают, а не пропускаются.
 
 ### Единый билд (iDos Games)
 

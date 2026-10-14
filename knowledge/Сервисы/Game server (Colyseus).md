@@ -11,6 +11,10 @@
   (green), `127.0.0.1:2571–2574` / `2581–2584`, путь `/hN/` на `game.spoils.gg`; `GAME_SERVER_ID` = `<WORLD_SERVER_ID>-hN`
   (уникален, дубль — отказ), `GAME_HOST_PATH`. Запуск, blue/green и рестарт одного хоста — только
   `deploy/scripts/bluegreen.sh`; никогда не все хосты разом (`docs/OPERATIONS.md` «Хосты, миграции, blue/green…»).
+  Дубль id ловится по меткам и окружению контейнеров, по `/proc` и по свежему heartbeat в базе. Ломающий релиз
+  выкатывается на другой цвет; прошлый образ хранится в `spoils-game:previous`. Старый Steppe-сервер (`game-server`,
+  профиль `steppe`) гасит `maintenance.sh stop-hosts`, а `bluegreen.sh rollback-steppe` возвращает его до переключения
+  оболочки.
 - Общий контракт: `packages/shared` (`@extract/shared`) — константы, экономика, схема, предметы, генератор карты.
 
 Связи: [[Геймплей]], [[Потоки данных]]

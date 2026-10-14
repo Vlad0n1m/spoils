@@ -9,4 +9,7 @@
   разрушающих файлов, затем пустой diff); сервис `migrate` — safe push без `--force` (`apps/web/scripts/db-migrate.ts`:
   только расширяющее, разрушающий diff останавливает деплой). Дрейф SQL ↔ `schema.ts` ловит `scripts/db/schema-drift.sh`
   (CI). `DATABASE_DIRECT_URL` — прямой DSN для LISTEN чата. Окно обслуживания — ключ `economy_params.maintenance`.
+  Его пишет `maintenance.sh`, а читает web (`lib/maintenance/window.ts`): баннер с T−24 ч, с T−55 мин вход из лобби
+  закрыт для всех, кроме rejoin и админов, до `cancel`. Режим `migrate` `rollback` проверяет, что в базе есть всё, что
+  нужно старой сборке (откат web).
 - Доступ только у [[Web (Next.js)]]. Обзор индексов: `docs/DB_REVIEW.md`.
