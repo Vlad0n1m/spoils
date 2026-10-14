@@ -19,6 +19,8 @@ import {
   frameType,
   registerRing,
   reportTickCrash,
+  TICK_REPORT_EVERY_MS,
+  tickCrashDue,
   writeCrashFile,
 } from "./message-ring.js";
 
@@ -145,4 +147,18 @@ test("a tick failure is reported at once when someone sent a message", async () 
   assert.equal(posted[0]!.kind, "tick");
   assert.equal(posted[0]!.matchId, "3f6c1a52-0000-4000-8000-000000000003");
   release();
+});
+
+test("a tick that keeps failing is reported once per TICK_REPORT_EVERY_MS per room, not 30 times a second", () => {
+  clearRings();
+  const id = "3f6c1a52-0000-4000-8000-00000000000a";
+  const { release } = registerRing(id);
+  const t0 = 50_000_000;
+  let due = 0;
+  for (let k = 0; k < 30 * 60; k++) if (tickCrashDue(id, t0 + k * 33)) due++;
+  assert.equal(due, 1, "a minute of failing ticks: one report");
+  assert.equal(tickCrashDue(id, t0 + TICK_REPORT_EVERY_MS), true);
+  assert.equal(tickCrashDue("3f6c1a52-0000-4000-8000-00000000000b", t0), true, "another room on its own");
+  release();
+  assert.equal(tickCrashDue(id, t0 + TICK_REPORT_EVERY_MS + 1), true, "a new room under the id starts afresh");
 });

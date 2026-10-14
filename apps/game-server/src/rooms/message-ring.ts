@@ -101,11 +101,35 @@ export class MessageRing {
 }
 
 const rings = new Map<string, MessageRing>();
+/** Wall ms of each room's last tick-failure report (tickCrashDue). */
+const tickReports = new Map<string, number>();
 
 /** A room's ring, registered under its match id until `release` (room dispose). */
 export function registerRing(matchId: string, ring: MessageRing = new MessageRing()): { ring: MessageRing; release: () => void } {
   rings.set(matchId, ring);
-  return { ring, release: () => void (rings.get(matchId) === ring && rings.delete(matchId)) };
+  return {
+    ring,
+    release: () => {
+      if (rings.get(matchId) !== ring) return;
+      rings.delete(matchId);
+      tickReports.delete(matchId);
+    },
+  };
+}
+
+/** A failing tick is reported (ring to the log, CrashReport to the web) at most once per room in this. */
+export const TICK_REPORT_EVERY_MS = 10 * 60_000;
+
+/**
+ * Whether a tick failure of room `matchId` at `now` is reported. A tick that fails keeps failing — 30 times a
+ * second — and each report would log the whole ring and raise another A-10 flag on the same last sender:
+ * the first failure is reported, the next only TICK_REPORT_EVERY_MS later.
+ */
+export function tickCrashDue(matchId: string, now: number): boolean {
+  const last = tickReports.get(matchId);
+  if (last !== undefined && now - last < TICK_REPORT_EVERY_MS) return false;
+  tickReports.set(matchId, now);
+  return true;
 }
 
 /**
@@ -250,4 +274,5 @@ export function installCrashRingLog(proc: NodeJS.Process = process): void {
 /** Tests only. */
 export function clearRings(): void {
   rings.clear();
+  tickReports.clear();
 }
