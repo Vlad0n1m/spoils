@@ -9,8 +9,10 @@ import type { Detector } from "./types";
  * A-1 (alt_link, pass_payer, wallet_root, handoff) and A-13 staff_link, both read from account_links
  * (graph.ts builds it first in the cron run).
  *  - A-1: one flag per linked pair per season, named after its strongest kind of evidence (a wallet
- *    root, then a payer, then a handoff, else alt_link for a device / visitor match). A pair linked only
- *    by a merge is one player by definition, not a finding.
+ *    root, then a payer, then a handoff, else alt_link for a device / visitor match). A merged pair (the
+ *    two ids of one player, GS §5.7) is no finding, whatever else it shares: one player's two ids share
+ *    the device, the visitor cookie and the wallet as a matter of course, and an open flag on them would
+ *    block the primary's next merge (`open_flags`) for nothing.
  *  - A-13 staff_link: an account directly linked to staff (users.role admin, analytics_exclude) — staff
  *    gets no points or prizes and neither may its alts (GS §5.8).
  */
@@ -30,9 +32,10 @@ export interface LinkedPairRow {
   evidence: ReadonlyArray<Pick<AccountLinkEvidence, "signal" | "detail" | "source">>;
 }
 
-/** The A-1 draft of a linked pair, or null when only a merge links it (pure). */
+/** The A-1 draft of a linked pair, or null for a merged pair (pure). */
 export function altLinkDraft(p: LinkedPairRow, seasonId: string): FlagDraft | null {
   const kinds = new Set(p.evidence.map((e) => e.signal));
+  if (kinds.has("merge")) return null;
   const named = ORDER.find(([k]) => kinds.has(k));
   if (!named) return null;
   return {

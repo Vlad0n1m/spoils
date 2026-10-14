@@ -131,13 +131,17 @@ describe("A-1 handoff at scale (synchronized wipes)", () => {
 });
 
 describe("A-1 / A-13 from account links", () => {
-  test("a linked pair is named by its strongest evidence; a merge-only pair is no finding", () => {
+  test("a linked pair is named by its strongest evidence; a merged pair is no finding", () => {
     const d = altLinkDraft({ lo: A, hi: B, weight: 5, evidence: [{ signal: "visitor", detail: "x", source: "s" }, { signal: "wallet_root", detail: "R", source: "w" }] }, "s1");
     assert.equal(d?.detector, "wallet_root");
     assert.equal(d?.windowKey, "s:s1");
     assert.equal(d?.subjectId, `${A}:${B}`);
     assert.equal(altLinkDraft({ lo: A, hi: B, weight: 3, evidence: [{ signal: "dev_h", detail: "2d", source: "m" }] }, "s1")?.detector, "alt_link");
     assert.equal(altLinkDraft({ lo: A, hi: B, weight: 3, evidence: [{ signal: "merge", detail: "merged", source: "users" }] }, "s1"), null);
+    // One player's two ids share the device and the visitor cookie as a matter of course: still no finding
+    // (an open flag would refuse the primary's next merge).
+    const merged = [{ signal: "merge", detail: "merged", source: "users" }, { signal: "dev_h", detail: "9d", source: "session_marks" }, { signal: "visitor", detail: "3d", source: "session_marks" }] as const;
+    assert.equal(altLinkDraft({ lo: A, hi: B, weight: 8, evidence: merged }, "s1"), null);
   });
   test("staff_link flags the non-staff side of a pair with staff; staff–staff and strangers are quiet", () => {
     const pairs = [
