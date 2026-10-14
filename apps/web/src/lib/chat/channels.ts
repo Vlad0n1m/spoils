@@ -91,14 +91,14 @@ export function restrictionsOf(rows: readonly SanctionRow[], now: number): ChatR
 
 /** The sanction that keeps the account from writing in a channel of `kind` (the one lasting longest), or null. */
 export function muteFor(r: ChatRestrictions, kind: ChatChannelKind): { id: number; until: number | null; kind: "chat_ban" | "chat_mute" } | null {
-  if (r.ban) return { ...r.ban, kind: "chat_ban" };
+  if (r.ban) return { id: r.ban.id, until: r.ban.until, kind: "chat_ban" };
   const scope = kind === "global" ? "g" : kind;
   let best: { id: number; until: number | null } | null = null;
   for (const m of r.mutes) {
     if (m.scope !== null && m.scope !== scope) continue;
     if (!best || best.until !== null && (m.until === null || m.until > best.until)) best = m;
   }
-  return best ? { ...best, kind: "chat_mute" } : null;
+  return best ? { id: best.id, until: best.until, kind: "chat_mute" } : null;
 }
 
 export const CHAT_SANCTION_KINDS = ["chat_ban", "chat_mute", "chat_shadow", "chat_hide", "reports_ignored"] as const;

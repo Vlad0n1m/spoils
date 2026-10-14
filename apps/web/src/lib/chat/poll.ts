@@ -141,6 +141,16 @@ export class ChatHub {
     return this.waiters.size;
   }
 
+  /** LISTEN is up and the rings are trusted. */
+  get listening(): boolean {
+    return Boolean(this.bus?.isLive) && !this.stale;
+  }
+
+  /** Breaks the LISTEN connection as a network drop would (tests): rings go stale, the bus reconnects with backoff. */
+  async dropListen(): Promise<void> {
+    await this.bus?.drop();
+  }
+
   private onDown(): void {
     this.stale = true;
     this.rings.markStale();

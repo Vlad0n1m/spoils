@@ -137,19 +137,19 @@ export interface FeedLineDto {
 }
 
 /**
- * New published lines of `sys:<world>` above `after` (a revision; ≤ 0 — a host starting: no backlog, just the
- * cursor), at most CHAT.FEED_PAGE, oldest first, with the cursor to send back (`feedAfter`).
+ * New published lines of `sys:<world>` above `after` (a revision; negative or missing — a host starting: no
+ * backlog, just the cursor), at most CHAT.FEED_PAGE, oldest first, with the cursor to send back (`feedAfter`).
  */
-export async function feedSince(db: Db, world: string, after: number, now: number): Promise<{ lines: FeedLineDto[]; cursor: number }> {
+export async function feedSince(db: Db, world: string, after: number | null | undefined, now: number): Promise<{ lines: FeedLineDto[]; cursor: number }> {
   await maybeFlushWorld(db, world, now);
   const channel = chatChannelKey("feed", world);
-  if (!(after > 0)) {
+  if (typeof after !== "number" || !Number.isFinite(after) || after < 0) {
     const top = await db.execute<{ rev: string | null }>(sql`select max(rev)::text as rev from chat_messages where channel = ${channel}`);
     return { lines: [], cursor: Number(top.rows[0]?.rev ?? 0) };
   }
   const r = await db.execute<{ id: string; rev: string; body: string; meta: Record<string, unknown> | null; tag: string | null; created_at: Date | string }>(sql`
     select id::text as id, rev::text as rev, body, meta, tag, created_at from chat_messages
-    where channel = ${channel} and rev > ${after} and state = 'ok'
+    where channel = ${channel} and rev > ${Math.floor(after)} and state = 'ok'
     order by rev limit ${CHAT.FEED_PAGE}`);
   const lines = r.rows.map((x) => ({
     id: Number(x.id),
@@ -160,6 +160,6 @@ export async function feedSince(db: Db, world: string, after: number, now: numbe
     guildId: typeof x.meta?.guildId === "string" ? x.meta.guildId : null,
     tag: x.tag,
   }));
-  const cursor = lines.length ? lines[lines.length - 1]!.rev : after;
+  const cursor = lines.length ? lines[lines.length - 1]!.rev : Math.floor(after);
   return { lines, cursor };
 }

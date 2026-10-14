@@ -152,3 +152,17 @@ export function lineDto(l: RingLine, v: Viewer): ChatLineDto | null {
   }
   return dto;
 }
+
+/** `g:eu1@123,sys:eu1@45` (GET /api/chat/poll `after` / `seen`) → channel → revision (-1 for a bad one). At most 8 channels. */
+export function parseCursors(raw: string | null): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!raw) return out;
+  for (const part of raw.split(",").slice(0, 8)) {
+    const at = part.lastIndexOf("@");
+    if (at <= 0) continue;
+    const key = part.slice(0, at);
+    const rev = Number(part.slice(at + 1));
+    out.set(key, Number.isSafeInteger(rev) && rev >= -1 ? rev : -1);
+  }
+  return out;
+}
