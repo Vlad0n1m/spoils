@@ -335,18 +335,30 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 `deploy/idos.compose.yml` и `deploy/nginx/spoils-idos.conf` оставлены только для отката.
 
 ### Предсезон: исправления очков сезона (WP-1, миграция 032)
-Правила — `docs/GUILD_SEASON_RULES.md` (P-1, P-2, P-7, P-8, P-15, §1), код — `apps/web/src/lib/season/points.ts`,
+Правила — `docs/GUILD_SEASON_RULES.md` (P-1, P-2, P-6, P-7, P-8, P-15, §1), код — `apps/web/src/lib/season/points.ts`,
 `packages/shared/src/season.ts`. Выкатка — только web; оболочка iDos и game server не меняются.
 1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/032_preseason.sql`
-   (идемпотентна, `lock_timeout 2s`; добавляет `raid_entries.guild_id` и при создании колонки проставляет её активным
-   входам по текущей гильдии игрока, чтобы рейды на карте в момент выкатки не потеряли очки). Затем `migrate` без
-   `--force` — пустой diff по `raid_entries`.
-2. Деплой web. Cron `retry-grants` (каждые 10 мин) — в `deploy/cron/schedule.json` и `apps/web/vercel.json`; сервис
-   `cron` читает расписание только при старте: `docker compose restart cron`.
-3. Env `SPOILS_PRESEASON` (только имя; по умолчанию включён): плашка предсезона на `/season`, во вкладке Season и у
-   покупки пропуска. В день запуска мира из гексов — `SPOILS_PRESEASON=0` (дальше сезон ведёт таблица `seasons`, WP-11).
-4. Проверка: новый вход в рейд пишет `raid_entries.guild_id`; строки PvP в `season_points` — по одной на убийство
-   (`ref_id = kill:<pvp_kills.id>`); на `/season` места уникальны при равных очках.
+   (идемпотентна, `lock_timeout 2s`). Добавляет `raid_entries.guild_id` и при создании колонки проставляет её активным
+   входам по текущей гильдии игрока, чтобы рейды на карте в момент выкатки не потеряли очки. Один раз переносит все уже
+   записанные очки (`season_points`, `season_guild_weeks`) в сезон предсезона `s0` (GS §1), ref бонуса verified — с
+   префиксом `s0:`; пропуска и фонд не трогает. Повторный запуск ничего не переносит (есть строки `s0` или снимки гильдий
+   у входов). Затем `migrate` без `--force` — пустой diff по `raid_entries`.
+2. Деплой web сразу после 032: старый web между шагами пишет очки снова под `s1`. Cron `retry-grants` (каждые 10 мин) —
+   в `deploy/cron/schedule.json` и `apps/web/vercel.json`; сервис `cron` читает расписание только при старте:
+   `docker compose restart cron`.
+3. Env `SPOILS_PRESEASON` (только имя, есть в `.env.example`; по умолчанию включён): плашка предсезона на `/season`, во
+   вкладке Season и у покупки пропуска; очки пишутся и считаются под `season_id = 's0'`, пропуск и фонд — под
+   `SPOILS_SEASON_ID`.
+4. Проверка: новый вход в рейд пишет `raid_entries.guild_id`; новые строки `season_points` — с `season_id = 's0'`, строки
+   PvP — по одной на убийство (`ref_id = kill:<pvp_kills.id>`); доска на `/season` та же, что до выкатки; места уникальны
+   при равных очках. `select count(*) from season_points where season_id = 's1'` (id из `SPOILS_SEASON_ID`) после деплоя
+   должен быть 0; иначе это строки старого web из окна между шагами 1 и 2 — перенести в `s0` (ручной скрипт, только пока
+   предсезон включён): `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v season=s1 -f apps/web/scripts/preseason-sweep.sql`.
+5. **День запуска мира из гексов (сброс очков, обещанный плашкой):** та же проверка `count(*)` под `s1` = 0 (иначе —
+   скрипт из п. 4), затем `SPOILS_PRESEASON=0` в env web → рестарт web. Доска S1 начинается с нуля (очки пишутся под
+   `SPOILS_SEASON_ID`), строки `s0` остаются в журнале, пропуска действуют в S1. После переключения скрипт не запускать.
+   Лучше в 00:00 UTC: бонус verified этого дня под `s0` не мешает бонусу под `s1`, но в один день дал бы оба. После WP-11
+   это делает строка `seasons` (env больше не нужен).
 
 ### Social tasks («Earn SPOILS»)
 

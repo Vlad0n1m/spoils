@@ -99,8 +99,28 @@ Steppe); `verified_daily` только за сессию ≥ 8 мин с про�
 **Статус (14.10):** сделано в ветке `wp-1-preseason` (не влито, не выкачено). Отклонения от списка файлов: вкладка Season
 живёт в `components/menu/panels/season-tab.tsx` (в `guild-panel.tsx` только регистрация — не менялась); плашка —
 `components/season/preseason-note.tsx`; колонка 032 добавлена в определение `raidEntries` с меткой `// --- WP-1 ---`
-(новых таблиц нет); `retryGrants` в `ledger.ts` берёт давно не пробованные первыми (строка `order by`). P-2 на Steppe —
-только `alphaFound` (предметы пула не в луте). Флаг предсезона — env `SPOILS_PRESEASON` до таблицы `seasons` (WP-11).
+(новых таблиц нет); `retryGrants` в `ledger.ts` берёт давно не пробованные первыми (строка `order by`) и считает только
+свои выдачи. P-2 на Steppe — только `alphaFound` (предметы пула не в луте). Флаг предсезона — env `SPOILS_PRESEASON` до
+таблицы `seasons` (WP-11); пока он включён, очки идут в сезон `s0` (`SeasonInfo.pointsId`), пропуск и фонд — в
+`SPOILS_SEASON_ID`; 032 один раз переносит в `s0` очки, записанные до неё. Сверх цели: P-6/P-7 «только при эвакуации
+убийцы» (решение 36 — пробел 5 карты кода), лимит verified 20 на гильдию в сутки (P-8), «засчитанное» убийство = строка с
+очками > 0 (GS P-7).
+
+**Пробелы карты кода «guild-season»** (разведка 14.10 по коду, в репозиторий не клалась; формулировки — здесь) и тесты,
+которые их закрывают (`apps/web/src/lib/season/preseason.test.ts` — имя `describe` содержит номер пробела;
+`packages/shared/src/season.test.ts` — чистые функции):
+
+| № | Пробел | Чем закрыт в WP-1 | Тест |
+|---|---|---|---|
+| 1 | Недельный лимит насыщает доску; место решает бонус verified без лимита — топ покупается пропусками | бонус ограничен: ≤ 20 × 5 на гильдию в сутки, только сессия ≥ 8 мин с пропуском на входе и стажем 24 ч. **Частично:** сам лимит 2 500 заменяет излом P-13 в WP-11 | `P-8: verified daily (gaps 1, 2)` — «at most 20 verified bonuses a guild a day» |
+| 2 | Бонус verified за любой выход любой длины | P-8: ≥ `XP.MIN_ONMAP_MS`, исход любой | там же — «only for a raid of 8+ min», «the pass must be held at entry; 24 h …» |
+| 3 | PvP без лимита на убийцу; кормушка из альтов | P-7: ≤ 10 на убийцу, 1 смерть жертвы в сутки, гильдия жертвы по снимку и ≥ 72 ч, строка на убийство | `P-7: PvP day limits … (gap 3)` — три теста; `season P-7` в shared |
+| 4 | Очки лута за передаваемое снаряжение | P-2 для Steppe: только `alphaFound` этого рейда | `P-2 … (gap 4)` |
+| 5 | Очки босса (и PvP) при смерти убийцы | P-6/P-7: только при эвакуации (`exitBossPoints`, `pvpKillSkip` → `not_extracted`) | `P-6, P-7 … (gap 5)`; `season P-6` в shared; `season.test.ts` «boss kills pay … on an extract» |
+| 8 | Смена гильдии посреди рейда | P-1: снимок `raid_entries.guild_id` + то же членство на выходе (`joined_at ≤` входа) | `P-1 … (gap 8)` — четыре теста, включая выход и возврат в ту же гильдию; `season P-1` в shared |
+| 10 | У `retryGrants` нет вызова | cron `retry-grants` каждые 10 мин; повтор и пересекающиеся запуски ничего не выдают дважды | `preseason banner and the retry-grants cron (gap 10)` — три теста |
+
+Пробелы 6, 7, 9, 11–13 — не WP-1 (WP-11, WP-12, WP-14, WP-16).
 
 ### WP-2. Книга правил (main, только новые файлы)
 **Цель.** Все константы и чистые функции обеих спецификаций в shared-модулях; это контракт для всех остальных пакетов.
@@ -316,6 +336,12 @@ property-тест уравнения ивента со случайными хо
 zero_reason, voids_id, rule, orig_user_id, victim_guild_id`, nullable `guild_id`, CHECK источников + `donate`, `trophy`,
 CHECK знака для компенсаций; отзыв `UPDATE`/`DELETE` на `season_points` у роли приложения;
 `economy_params.season_points_paused`; `season_guild_weeks` + `raw, w, closed, reached_at, digest`.
+**Наследство WP-1:** очки предсезона уже лежат под `season_id = 's0'` (архивировать нечего — только строка `seasons` для
+`s0`, если нужна); env `SPOILS_PRESEASON` и `SeasonInfo.pointsId` заменить на `seasons`. Убрать v0-копии в
+`packages/shared/src/season.ts` в пользу `season-rules.ts`: `SEASON.VERIFIED_DAILY_MAX`, `VERIFIED_MIN_TENURE_MS`,
+`PVP_KILLER_DAILY_MAX`, `PVP_VICTIM_DAILY_MAX`, `PVP_VICTIM_GUILD_MIN_AGE_MS`, `S1_LENGTH_DAYS`, `PRESEASON_ID`,
+`sessionGuild`, `exitBossPoints`, `verifiedDailySkip`, `pvpKillSkip` (`PreseasonPvpKillInput`), `seasonBoardCompare`,
+`seasonTieStep`, `SEASON_TIE_LABEL` (тексты уже совпадают с `TIE_STEP_LABEL`), тип `SeasonSkip` (→ `ZeroReason`).
 **Тесты:** пересчёт доски из журнала совпадает с кэшем; деление аккаунта на N не поднимает очки (свойство); излом и лучшие
 недели; поправки PvP; уникальность мест; уход до T−21 пересчитывает счёт, после T−21 — нет, кик — никогда; снимок
 состава пишется один раз при повторных запусках; связанные аккаунты — один потолок и один P-8; стабильный хэш
@@ -500,7 +526,8 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 ## 3. Последовательность выкатки (web + game server + оболочка iDos)
 
 ### Фаза A — совместимые релизы на Steppe (до гексов)
-1. **WP-1:** psql `032` → деплой web. Оболочка не меняется.
+1. **WP-1:** psql `032` (колонка, перенос уже записанных очков в `s0`) → деплой web → `docker compose restart cron`.
+   Оболочка не меняется. `SPOILS_PRESEASON` не задавать (включён).
 2. **WP-3:** psql `033` → деплой web → game server **через минуту после вайпа** (правило `OPERATIONS.md`). Оболочка не
    меняется; подпись `Worn` и ремонт в UI придут со сборкой №1.
 3. **WP-13, WP-12, WP-11:** psql `039`, `038`, `037` → деплой web; паёк WP-12 в симуляции — game server через минуту после
@@ -516,7 +543,8 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
    без `--force` показывает пустой diff.
 3. **T−55 мин:** вход из лобби на Steppe закрыт; после последнего вайпа Steppe мир пуст.
 4. **Web** (флаг `hex` выключен) → проверка `/api/world/*` → **хосты h1…h4** (`worldDigest` совпадает с JSON веба) →
-   строка `seasons` S1 (`starts_at` = 00:00 UTC дня запуска), архив `s0` → флаг `hex` включён, открыт уровень по онлайну
+   строка `seasons` S1 (`starts_at` = 00:00 UTC дня запуска), архив `s0` (до WP-11 — `SPOILS_PRESEASON=0` и рестарт web:
+   доска S1 с нуля, `s0` в журнале) → флаг `hex` включён, открыт уровень по онлайну
    (L0/L1) → **переключение оболочки iDos** на сборку №1 (`deploy=true`) и обновление spoils.gg / TWA.
 5. **Смоук:** вход на T1, хоп T1 → T2 → T1, эвакуация, донат, карта мира, чат, доска, падение одного хоста на стенде.
 6. **Откат:** до переключения оболочки — предыдущие образы web и сервера; после — только вперёд (резервная сборка №2).
