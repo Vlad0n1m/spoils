@@ -100,13 +100,20 @@ export const BASE = {
 
 /** Level row (1..8). */
 export function baseLevel(level: number): BaseLevel {
-  const l = Math.max(1, Math.min(BASE.MAX_LEVEL, Math.floor(level)));
+  // A broken level (NaN from a bad row) reads as L1 instead of returning undefined.
+  const l = Math.max(1, Math.min(BASE.MAX_LEVEL, Number.isFinite(level) ? Math.floor(level) : 1));
   return BASE.LEVELS[l - 1]!;
 }
 
-/** Oil a base needs for `days` of rations for `members` claimants at `level`, BP. */
+const nonNeg = (v: number): number => (Number.isFinite(v) ? Math.max(0, v) : 0);
+
+/**
+ * Oil a base needs for `days` of rations for `members` claimants at `level`, BP. Always a finite
+ * number: B-3 compares the oil left after an upgrade with it, and a NaN reserve would let any
+ * upgrade through (`left < NaN` is false).
+ */
 export function rationOilBp(level: number, members: number, days: number): number {
-  return baseLevel(level).oilPerRationBp * Math.max(0, members) * Math.max(0, days);
+  return baseLevel(level).oilPerRationBp * nonNeg(members) * nonNeg(days);
 }
 
 /** Smallest BP of a store that satisfies a gate (B-1 says it never exceeds the step's BP). */

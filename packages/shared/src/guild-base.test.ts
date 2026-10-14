@@ -42,3 +42,12 @@ test("guild base: days since release and the B-1 label of a replaced gate", () =
   assert.equal(gateReplacedLabel("gold", l6.min!.gold!), "Gold not released — any 1,200 BP");
   assert.equal(gateReplacedLabel("electronics", 600), "Electronics not released — any 600 BP");
 });
+
+test("guild base review fix: a broken level or count never yields undefined or NaN", () => {
+  assert.equal(baseLevel(Number.NaN).level, 1);
+  assert.equal(baseLevel(Number.POSITIVE_INFINITY).level, 1);
+  assert.equal(baseLevel(99).level, BASE.MAX_LEVEL);
+  assert.equal(rationOilBp(8, Number.NaN, 7), 0);
+  assert.equal(rationOilBp(Number.NaN, 4, 7), 4 * 7 * BASE.LEVELS[0]!.oilPerRationBp);
+  assert.ok(Number.isFinite(rationOilBp(8, 24, Number.NaN)));
+});
