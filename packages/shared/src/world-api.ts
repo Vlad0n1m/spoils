@@ -205,6 +205,40 @@ export interface WorldServersMeDto {
   friends: Record<string, number>;
 }
 
+// ---------------------------------------------------------------- crash and level labels (HW §4.2, §5.5)
+
+/** HW §5.5: a tile reopened empty after its host crashed (WorldHexTileDto.reopenEmpty), on the world map. */
+export const TILE_RESTARTED_LABEL = "Restarted · looted";
+/** HW §5.5: to a player whose session a host crash voided (gear back in the stash, finds lost). */
+export const SERVER_RESTARTED_LABEL = "Server restarted — your gear is back in your stash";
+/** HW §4.2: the plate of a tile sealed at its next wipe, and of a sealed tile (its gates say the same). */
+export const TILE_CLOSES_LABEL = "Closes after this wipe";
+export const TILE_SEALED_LABEL = "Sealed";
+
+/** The plate of a world map tile (HW §4.2, §5.5): sealed, closing at the wipe, restarted empty; null = none. */
+export function hexTilePlate(t: Pick<WorldHexTileDto, "open" | "closesAfterWipe" | "reopenEmpty">): string | null {
+  if (!t.open) return TILE_SEALED_LABEL;
+  if (t.reopenEmpty) return TILE_RESTARTED_LABEL;
+  if (t.closesAfterWipe) return TILE_CLOSES_LABEL;
+  return null;
+}
+
+/** GET /api/world/levels?server= cache (public, s). */
+export const WORLD_LEVELS_S_MAXAGE_S = 60;
+
+/**
+ * GET /api/world/levels?server= (public; HW §4.2: «каждая правка — строка публичного changelog на /season (время,
+ * было → стало, причина)»): the server's open level now and its changes, newest first — the daily recalculation,
+ * the rush raise and Vlad's overrides. No account ids.
+ */
+export interface WorldLevelLogDto {
+  serverId: string;
+  name: string;
+  serverTime: number;
+  level: OpenLevel;
+  changes: Array<{ at: number; from: OpenLevel | null; to: OpenLevel; source: "init" | "daily" | "rush" | "override"; reason: string | null }>;
+}
+
 /** GET /api/party/where (in the raid, while the world map is open). */
 export interface PartyWhereDto {
   members: Array<{ nick: string; k: string | null }>;

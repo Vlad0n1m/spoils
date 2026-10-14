@@ -27,6 +27,7 @@ import {
   type OpenLevel,
   type OpenLevelChange,
   type OpenLevelSource,
+  type WorldLevelLogDto,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { postFeedSafe } from "./feed-post";
@@ -132,6 +133,35 @@ export async function overrideOpenLevel(
   await recordLevelChange(db, { worldId: a.worldId, at: a.now, level: a.level, source: "override", reason: a.reason.slice(0, 200), by: a.by });
   await announceLevelDrop(db, a.worldId, from, a.level, a.now, srv.rows[0].layout_id);
   return { ok: true, from, to: a.level };
+}
+
+/**
+ * The public changelog of a server's open level (GET /api/world/levels, HW §4.2): its level at `now` and its
+ * last `limit` changes, newest first (time, was → now, source, reason). No `by`: the account stays private.
+ * null for an unknown or closed server.
+ */
+export async function levelChangelog(db: Q, worldId: string, now: number, limit = 50): Promise<WorldLevelLogDto | null> {
+  const srv = await db.execute<{ id: string; name: string }>(sql`select id, name from world_servers where id = ${worldId} and status <> 'closed'`);
+  const s = srv.rows[0];
+  if (!s) return null;
+  const r = await db.execute<{ at: Date | string; level: number; prev_level: number | null; source: string; reason: string | null }>(sql`
+    select at, level, prev_level, source, reason from world_tile_open
+    where world_id = ${worldId} and at <= ${new Date(now)}
+    order by at desc, id desc limit ${Math.max(1, Math.min(200, Math.floor(limit)))}`);
+  const lvl = (v: number): OpenLevel => Math.max(0, Math.min(3, Math.floor(v))) as OpenLevel;
+  return {
+    serverId: s.id,
+    name: s.name,
+    serverTime: now,
+    level: await currentLevel(db, worldId, now),
+    changes: r.rows.map((x) => ({
+      at: new Date(x.at).getTime(),
+      from: x.prev_level === null ? null : lvl(Number(x.prev_level)),
+      to: lvl(Number(x.level)),
+      source: x.source as WorldLevelLogDto["changes"][number]["source"],
+      reason: x.reason,
+    })),
+  };
 }
 
 /** Sectors that lose tiles when a server goes from level `from` to `to` (A → C → B order of HW §4.2), sorted. */

@@ -35,6 +35,8 @@ import {
   tileCycleOf,
   tilesAtLevel,
   worldMetaFile,
+  SERVER_RESTARTED_LABEL,
+  hexTilePlate,
   type OpenLevel,
   type ShardOpenRequest,
 } from "@extract/shared";
@@ -53,8 +55,10 @@ import { partyWhere, worldHex, worldHexMemo, worldHexMemoSize } from "./hex";
 import { setHomeServer } from "./home-server";
 import { recentFeedPosts } from "./feed-post";
 import { metricLabels, worldMetricCounts } from "./metrics";
-import { announceLevelDrop, closingSectors, levelSource, recalcServerLevel, recordLevelChange, rushCheck } from "./open-level";
+import { announceLevelDrop, closingSectors, levelChangelog, levelSource, recalcServerLevel, recordLevelChange, rushCheck } from "./open-level";
 import { hexWorldStatus } from "./status";
+import { meWorld } from "./me";
+import { serverRestartOf } from "./restart";
 import { claimLobbySeat, seatVerdict, tileSeats } from "./seats";
 import { selectServer, serverList, worldMinute } from "./servers";
 import { defaultTileHosts } from "./world-state";
@@ -774,6 +778,24 @@ describe("void by heartbeat", () => {
     assert.deepEqual(await voidStaleForUser(db, ub.userId, new Date(NOW)), []);
     assert.ok((await openTileRoom(db, openReq(T1B, NOW, { reopen: 1 }), new Date(NOW))).ok);
     assert.deepEqual(await voidStaleForUser(db, ub.userId, new Date(NOW)), [b.matchId]);
+    // HW §5.5: both players hear `Server restarted — your gear is back in your stash` — the lobby (me/world) and a
+    // rejoin attempt; the world map's plate of the empty reopen is `Restarted · looted`.
+    for (const [u, k] of [[ua, T1A], [ub, T1B]] as const) {
+      assert.deepEqual((await serverRestartOf(db, u.userId))?.tileKey, k);
+      assert.equal((await meWorld(db, u.userId, NOW)).restarted?.tileKey, k);
+      const rj = await hexJoin(db, u, { protocolV: PROTOCOL_V, rejoinOnly: true }, NOW);
+      assert.ok(!rj.ok && rj.body.error === "not_on_map" && rj.body.message === SERVER_RESTARTED_LABEL, JSON.stringify(rj));
+    }
+    assert.equal(SERVER_RESTARTED_LABEL, "Server restarted — your gear is back in your stash");
+    assert.equal(hexTilePlate({ open: true, closesAfterWipe: false, reopenEmpty: true }), "Restarted · looted");
+    // An entry voided on its own (never materialized; the room runs on) is no restart.
+    const { req: c } = await openRoom(T1A, NOW, { reopen: 1 });
+    const uc = await user();
+    await addEntry({ matchId: c.matchId, userId: uc.userId, tileKey: T1A, cycle: c.cycleId, status: "voided" });
+    assert.equal(await serverRestartOf(db, uc.userId), null);
+    assert.equal((await meWorld(db, uc.userId, NOW)).restarted, undefined);
+    const rj = await hexJoin(db, uc, { protocolV: PROTOCOL_V, rejoinOnly: true }, NOW);
+    assert.ok(!rj.ok && rj.body.message === "Your raider is no longer on the map.");
   });
 });
 
@@ -913,6 +935,18 @@ describe("the world map's T1 entry, the feed lines, the level by hand, the statu
     assert.deepEqual(list.map((s) => [s.serverId, s.level, s.changes.length]), [[W, 1, 4]]);
     assert.equal(list[0]!.changes[0]!.by, admin.id);
     assert.equal((await db.execute(sql`select 1 from admin_audit`)).rows.length, 2);
+    // The public changelog for /season (HW §4.2): newest first, was → now, source, reason; no account ids.
+    const log = await levelChangelog(db, W, NOW + MIN);
+    assert.equal(log?.level, 2);
+    assert.deepEqual(log!.changes.map((c) => [c.from, c.to, c.source, c.reason]), [
+      [1, 2, "override", "cli run (cli)"],
+      [2, 1, "override", "quiet"],
+      [0, 2, "override", "local run"],
+      [0, 0, "init", "server created"],
+    ]);
+    assert.ok(!JSON.stringify(log).includes(admin.id), "the writer's id stays private");
+    assert.equal((await levelChangelog(db, W, NOW))!.changes.length, 3, "nothing from the future");
+    assert.equal(await levelChangelog(db, "eu9", NOW), null);
   });
 
   test("the daily recalculation going down posts sector_closes after its commit", async () => {

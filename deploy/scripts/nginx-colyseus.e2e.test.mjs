@@ -44,6 +44,7 @@ let port;
 let rooms;
 let processIds;
 const webHits = { web1: [], web2: [] };
+const worldHexHits = [];
 const webs = {};
 
 /** A game host stand-in; resolves with {port, roomId, processId}. */
@@ -68,6 +69,15 @@ const DELIBERATE_503 = ["/api/economy/stats", "/api/economy/changes", "/api/idos
 function startWeb(name) {
   const server = createServer((q, r) => {
     webHits[name].push({ url: q.url, host: q.headers.host, proto: q.headers["x-forwarded-proto"] });
+    // The world map (HW §12.1): public, s-maxage=5 like the real route; it reports what credentials reached it
+    // and tries to set a cookie, which nginx must neither cache nor pass on.
+    if (q.url.startsWith("/api/world/hex")) {
+      worldHexHits.push({ url: q.url, cookie: q.headers.cookie ?? null, auth: q.headers.authorization ?? null });
+      const known = q.url.endsWith("server=eu1") || q.url.endsWith("server=eu2");
+      r.writeHead(known ? 200 : 404, { "content-type": "application/json", "cache-control": "public, s-maxage=5", "set-cookie": "sid=leak; Path=/" });
+      r.end(JSON.stringify(known ? { serverId: q.url.split("=").pop(), n: worldHexHits.length, from: name } : { error: "no_server" }));
+      return;
+    }
     if (DELIBERATE_503.some((p) => q.url.startsWith(p))) {
       r.writeHead(503, { "content-type": "application/json" });
       r.end(JSON.stringify({ error: q.url.startsWith("/api/idos/") ? "idos_unavailable" : "unavailable", from: name }));
@@ -116,6 +126,33 @@ function fetchSite(paths) {
            return l(h, o, cb); };
          (async () => { const out = [];
            for (const p of ${JSON.stringify(paths)}) { const res = await fetch("https://spoils.test:${port}" + p); out.push(res.status + " " + (await res.text())); }
+           console.log(JSON.stringify(out)); })();`,
+      ],
+      { env: { ...process.env, NODE_EXTRA_CA_CERTS: path.join(tmp, "certs/fullchain.pem") }, timeout: 30_000 },
+      (error, stdout, stderr) => resolve({ error, out: error ? null : JSON.parse(stdout.trim().split("\n").pop()), stderr }),
+    );
+  });
+}
+
+/**
+ * Like fetchSite, with request headers per request: resolves with {status, body, cache, setCookie} per request
+ * (cache = the X-Cache header nginx adds on the world map).
+ */
+function fetchSiteWith(reqs) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [
+        "-e",
+        `const dns = require("node:dns"); const l = dns.lookup;
+         dns.lookup = (h, o, cb) => { if (typeof o === "function") { cb = o; o = {}; }
+           if (h === "spoils.test") return o && o.all ? cb(null, [{ address: "127.0.0.1", family: 4 }]) : cb(null, "127.0.0.1", 4);
+           return l(h, o, cb); };
+         (async () => { const out = [];
+           for (const q of ${JSON.stringify(reqs)}) {
+             const res = await fetch("https://spoils.test:${port}" + q.path, { headers: q.headers || {} });
+             out.push({ status: res.status, body: await res.text(), cache: res.headers.get("x-cache"), setCookie: res.headers.get("set-cookie") });
+           }
            console.log(JSON.stringify(out)); })();`,
       ],
       { env: { ...process.env, NODE_EXTRA_CA_CERTS: path.join(tmp, "certs/fullchain.pem") }, timeout: 30_000 },
@@ -240,6 +277,29 @@ describe("nginx + Colyseus 0.16 with a host path, end to end (spoils.conf, HW §
     assert.equal(hits() - before, r.out.length);
     const log = docker("logs", NAME);
     assert.doesNotMatch(`${log.stdout}${log.stderr}`, /no live upstreams/);
+  });
+
+  test("the world map comes from the nginx cache (HW §12.1): one upstream request per server, no credentials up, no cookie down", async () => {
+    const before = worldHexHits.length;
+    const hex = (server, headers) => ({ path: `/api/world/hex?server=${server}`, headers });
+    const r = await fetchSiteWith([
+      hex("eu1", { cookie: "spoils_session=alice" }),
+      hex("eu1", { cookie: "spoils_session=bob", authorization: "Bearer bob" }),
+      hex("eu1", {}),
+      hex("eu2", { cookie: "spoils_session=alice" }),
+      hex("zz9", {}),
+      hex("zz9", { cookie: "spoils_session=carol" }),
+    ]);
+    assert.equal(r.error, null, r.stderr);
+    const o = r.out;
+    assert.deepEqual(o.map((x) => x.status), [200, 200, 200, 200, 404, 404]);
+    assert.deepEqual(o.map((x) => x.cache), ["MISS", "HIT", "HIT", "MISS", "MISS", "HIT"]);
+    assert.equal(o[1].body, o[0].body, "every player gets the same cached map");
+    assert.equal(o[2].body, o[0].body);
+    for (const x of o) assert.equal(x.setCookie, null, "a Set-Cookie never reaches a player");
+    const hits = worldHexHits.slice(before);
+    assert.deepEqual(hits.map((h) => h.url), ["/api/world/hex?server=eu1", "/api/world/hex?server=eu2", "/api/world/hex?server=zz9"]);
+    for (const h of hits) assert.deepEqual([h.cookie, h.auth], [null, null], "no cookie or Authorization goes up");
   });
 
   test("one web container gone: every request still answered by the other one", async () => {

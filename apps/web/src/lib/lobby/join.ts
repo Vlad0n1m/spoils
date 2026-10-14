@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   PARTY,
   PROTOCOL_V,
+  SERVER_RESTARTED_LABEL,
   SEAT,
   TILE,
   WORLD,
@@ -45,6 +46,7 @@ import { entryLimitHit, seatDenied } from "../world/metrics";
 import { claimLobbySeat, dropLobbyClaim, seatVerdict, sessionSide, tileSeats } from "../world/seats";
 import { guildHomeServer, partyServer, recommendServer, serverList } from "../world/servers";
 import { heldSeats, tileLiveStates, worldServer } from "../world/world-state";
+import { serverRestartOf } from "../world/restart";
 import { canFollowDrop } from "../social/rules";
 import { worldNow } from "../world/clock";
 import type { WorldJoinErrorBody } from "./api-types";
@@ -583,7 +585,8 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
       ...(a.room_ends ? { settlesAt: new Date(a.room_ends).getTime() + RAID_USER_VOID_GRACE_MS } : {}),
     });
   }
-  if (body.rejoinOnly) return fail(409, "not_on_map", "Your raider is no longer on the map.");
+  // HW §5.5: a session a host crash voided says so (the gear is back in the stash).
+  if (body.rejoinOnly) return fail(409, "not_on_map", (await serverRestartOf(db, c.userId)) ? SERVER_RESTARTED_LABEL : "Your raider is no longer on the map.");
 
   const phase = maintenancePhaseAt(await readMaintenance(db), now);
   if (phase === "closing" || phase === "deploying") {

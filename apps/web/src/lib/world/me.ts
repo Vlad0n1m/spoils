@@ -15,6 +15,7 @@ import {
 import type { Db } from "../inventory/db";
 import { GUEST_CARRY_WINDOW_MS, voidStaleForUser } from "../inventory/raids";
 import { worldNow } from "./clock";
+import { serverRestartOf } from "./restart";
 
 /**
  * GET /api/me/world (spec §4.9, private, no-store): the caller's world state for the lobby.
@@ -121,6 +122,11 @@ export async function meWorld(db: Db, userId: string, now = worldNow()): Promise
   ) {
     const kept = (Array.isArray(l.report.extracted) ? l.report.extracted : []).filter((it) => !!it.uid).length;
     out.guestSave = { entryId: l.entry_id, kept };
+  }
+  // Hex world (HW §5.5): the last session ended in a host crash — `Server restarted — your gear is back in your stash`.
+  if (!a) {
+    const restarted = await serverRestartOf(db, userId);
+    if (restarted) out.restarted = restarted;
   }
   return out;
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SEAT, sideSeatCap, tileSeatCap } from "./world-rules.js";
-import { parseHostId, seatRefusal, sideKey, worldServerName } from "./world-api.js";
+import { SERVER_RESTARTED_LABEL, TILE_CLOSES_LABEL, TILE_RESTARTED_LABEL, TILE_SEALED_LABEL, hexTilePlate, parseHostId, seatRefusal, sideKey, worldServerName } from "./world-api.js";
 import { PROTOCOL_V } from "./protocol.js";
 import { joinTicketPayload } from "./types.js";
 
@@ -40,4 +40,17 @@ test("the join ticket signs the hex fields last and only when present", () => {
   assert.equal(joinTicketPayload(base), "u.n.1...");
   assert.equal(joinTicketPayload({ ...base, worldId: "eu1", tileKey: "1,0", protoV: PROTOCOL_V }), `u.n.1...|w.eu1.1,0.${PROTOCOL_V}`);
   assert.equal(joinTicketPayload({ ...base, tutorial: true, tileKey: "1,0" }), "u.n.1...|x.1.|w..1,0.");
+});
+
+test("tile plates of the world map (HW §4.2, §5.5): sealed, restarted empty, closing at the wipe", () => {
+  assert.equal(hexTilePlate({ open: false, closesAfterWipe: false, reopenEmpty: false }), TILE_SEALED_LABEL);
+  assert.equal(hexTilePlate({ open: true, closesAfterWipe: true, reopenEmpty: true }), TILE_RESTARTED_LABEL);
+  assert.equal(hexTilePlate({ open: true, closesAfterWipe: true, reopenEmpty: false }), TILE_CLOSES_LABEL);
+  assert.equal(hexTilePlate({ open: true, closesAfterWipe: false, reopenEmpty: false }), null);
+  assert.deepEqual([TILE_RESTARTED_LABEL, SERVER_RESTARTED_LABEL, TILE_CLOSES_LABEL, TILE_SEALED_LABEL], [
+    "Restarted · looted",
+    "Server restarted — your gear is back in your stash",
+    "Closes after this wipe",
+    "Sealed",
+  ]);
 });

@@ -639,6 +639,12 @@ export interface MeWorldDto {
    * brought out. POST /api/me/guest-save marks it asked.
    */
   guestSave?: { entryId: string; kept: number };
+  /**
+   * Hex world (HW §5.5): the caller's last session was voided by a host crash (its room voided: void-orphans or a
+   * stale heartbeat) — the gear is back in the stash, the finds are lost. The lobby says SERVER_RESTARTED_LABEL
+   * once per `at`. Absent otherwise.
+   */
+  restarted?: { at: number; tileKey: string | null };
 }
 export type LeaderboardBoard = "level" | "kills" | "npc";
 export type LeaderboardPeriod = "map" | "week" | "all";
