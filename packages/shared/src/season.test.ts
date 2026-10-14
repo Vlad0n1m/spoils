@@ -28,16 +28,22 @@ test("season (WP-11): the v0 copies are gone — one number, one place (the rule
   const root = shared as unknown as Record<string, unknown>;
   for (const name of [
     "SEASON_KNEE_RATE_BPS", "preseasonWeekScore", "isBonusSource", "sessionGuild", "exitBossPoints", "verifiedDailySkip",
-    "pvpKillSkip", "seasonBoardCompare", "seasonTieStep", "SEASON_TIE_LABEL", "SEASON_POINT_SOURCES",
+    "pvpKillSkip", "seasonBoardCompare", "seasonTieStep", "SEASON_POINT_SOURCES",
   ]) {
     assert.equal(root[name], undefined, `${name} must not be exported any more`);
   }
   for (const key of [
     "VERIFIED_DAILY_MAX", "VERIFIED_MIN_TENURE_MS", "PVP_KILLER_DAILY_MAX", "PVP_VICTIM_DAILY_MAX", "PVP_VICTIM_GUILD_MIN_AGE_MS",
-    "S1_LENGTH_DAYS", "KNEE_K", "KNEE_RATE", "PRESEASON_ID", "EXTRACT_POINTS", "BOSS_POINTS", "PVP_POINTS", "VERIFIED_DAILY_POINTS",
+    "KNEE_K", "KNEE_RATE", "PRESEASON_ID", "EXTRACT_POINTS", "BOSS_POINTS", "PVP_POINTS", "VERIFIED_DAILY_POINTS",
   ]) {
     assert.ok(!(key in SEASON), `SEASON.${key} must not exist (SEASON_RULES holds it)`);
   }
+  // Deprecated aliases for the WP-1 / WP-15 UI files WP-11 does not edit (plan §0.3, decision 187): they read the
+  // book, they are not copies. WP-15 drops them with its rewrite of those files.
+  assert.equal(SEASON.S1_LENGTH_DAYS, SEASON_RULES.LENGTH_DAYS);
+  const labels = root.SEASON_TIE_LABEL as Record<string, string>;
+  assert.deepEqual(Object.keys(labels).sort(), Object.keys(TIE_STEP_LABEL).sort());
+  for (const step of Object.keys(TIE_STEP_LABEL) as Array<keyof typeof TIE_STEP_LABEL>) assert.equal(labels[step], tieLabel(step));
   // The package root's extractPoints is the rules book's (v1), the WP-2 alias the same function.
   assert.equal(shared.extractPoints, extractPoints);
   assert.equal(shared.extractPointsV1, extractPoints);

@@ -120,7 +120,10 @@ export async function guildCalcs(q: Q, season: SeasonInfo, holders: HolderView, 
   const p = pairs(holders, only);
   const one = only ? sql`and p.guild_id = any(${uuidArray([...only])}::uuid[])` : sql``;
   const lockAt = season.preseason || season.rosterLockAt === null ? null : lockOf(season);
-  const late = lockAt === null ? sql`false` : sql`(h.user_id is null and p.at >= ${new Date(lockAt)})`;
+  // A compensating row goes with the row it voids (a P-11 cut at the close of a week before the lock stays `left`).
+  const late = lockAt === null
+    ? sql`false`
+    : sql`(h.user_id is null and coalesce((select o.at from season_points o where o.id = p.voids_id), p.at) >= ${new Date(lockAt)})`;
   const r = await q.execute<{
     guild_id: string; week: string; source: string; holder: boolean; held: boolean; comp: boolean; reason: string | null; rule: string | null;
     late: boolean; points: number; raw: number; last_at: Date | string | null;
