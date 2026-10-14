@@ -18,15 +18,18 @@
 
 | Модуль (`packages/shared/src/`) | Объекты | Функции | Разделы |
 |---|---|---|---|
-| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`), `OPEN_LEVEL`, `SERVER`, `GEN`, `NPC_TILE`, `GATE`, `GATE_STATE`, `GATE_DENY_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW` | `parseGates`/`encodeGates`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState` | §2–§8, §12 |
+| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState` | §2–§8, §12 |
 | `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, `KOTH_CTL`, `RES_MECH` (вода, конвой, свалка, спутник, банк, лаборатория), `RES_MARKET` | `eventCapUnits`, `sideQuotaUnits`, `kothCtl`/`kothRound`/`kothAdvance`, `loadSpeedMult`, `unitsForLoad`, `maxLiveEvents`, `hourBudgetBp`, `kindWeight`, `eventObjectUnits`, `splitByWeight` | §9 |
 | `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
 | `chat.ts` | `CHAT` | `chatChannelKey`, `chatSlowMs`, `feedText` | §11 |
-| `season-rules.ts`, `guild-base.ts` | `SEASON_RULES`, `BASE`, коды `zero_reason` | очки, неделя, место, держатели, право, дележ | `GUILD_SEASON_RULES.md` |
-| `rules-book.ts` | `RULES_BOOK` (все объекты выше) | `canonicalJson`, `rulesCanonicalJson` | §0 |
+| `season-rules.ts`, `guild-base.ts` | `SEASON_RULES`, `BASE`, коды `zero_reason` | очки, неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`), дележ | `GUILD_SEASON_RULES.md` |
+| `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше (полноту проверяет `rules-book.test.ts`) | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
-  цифры в JSX-строках, кроме форматтеров времени и allowlist.
+  цифры в JSX-строках, кроме форматтеров времени и allowlist. Под правилом сами собой оказываются все `.tsx`, которые
+  импортируют значение из модулей правил, и новые UI-файлы плана (`PLANNED`) — с момента создания; запуск —
+  `pnpm --filter web test` (входит в `pnpm -r test`). Подписи с числами (ворота, отказы, кулдаун) собирают функции модуля
+  (`gateLabel`, `gateDenyLabel`, `gateReadyLabel`), а не UI.
 - Модули версионируются (`WORLD_RULES_V`) и замораживаются вместе с `SEASON_RULES_V` как **Rules v1.0** до старта S1.
   sha256 канонического JSON публикуется на `/season/rules`; печатает его `node scripts/rules-digest.mjs` (после
   `pnpm shared:build`; `--json`, `--dump world|season`). До заморозки версии — `1.0-draft`. Правка — только с границы недели сезона и записью в публичный
@@ -325,6 +328,11 @@
 | T3 | 5 | 2, 3, 3, 3, 4 | 3,2 (зона 4), 3,0, 3,0, 3,0, 2,6 (зона 2) | Foreman у зоны 4 |
 | T4 | 4 | 3, 3, 4, 4 | 3,2, 3,2 (зоны 4), 3,0, 3,0 | Commander у зоны 4 |
 
+Колонки «Тиры зон» и «Размеры» — не пары по позиции: пару тир–размер задаёт пометка «(зона N)». В коде рецепт записан
+по зонам (`GEN.RECIPES[t].zones`: тир, размер, центр/угол, точка босса): T1 — центр L 4,4 тира 2, углы 3,0 — четыре
+тира 1 и один тира 2; T2 — 3,2 тира 3 (Warden), остальные тира 2; T3 — 3,2 тира 4 (Foreman), три 3,0 тира 3, 2,6 тира 2;
+T4 — две 3,2 тира 4 (Commander у одной), две 3,0 тира 3.
+
 - **Зоны по углам гекса.** Шесть углов (между серединами краёв, где ворота) — шесть мест под зоны, по одной зоне на угол;
   на T2–T4 центр занят двором, на T1 центр — место для зоны L. Углы под зоны рецепт берёт в порядке от сида.
   Проверено скриптом 14.10 (худший случай — все шесть краёв с воротами, двор сдвинут на 512 px в любую сторону, отступы
@@ -332,7 +340,8 @@
 - Строители `pois.ts` привязываются к `ZoneKind`, а не к id зоны. Размеры зон в блоках: S 2,2–2,6, M 2,8–3,2 (в
   квадрате было 3,0–3,6 — угол гекса уже), L 4,0–4,4 — только в центре T1. Зоны тира ≥ 3 — military, industrial или
   rail. `NPC_CAMPS`, `ZONE_CAMPS`, `ROAD_CAMP_ROADS`, `ROOM_KEYS` переходят на вид и тир.
-- Запертых комнат (сейфов): T1 0, T2 1, T3 2, T4 2. Ключ — §10.7.
+- Запертых комнат (`GEN.LOCKED_ROOMS`, слой замков `locks.ts`): T1 0, T2 1, T3 2, T4 2. Ключ — §10.7. Это не контейнеры
+  `safe`: их число — колонка «Сейфы» `TILE_SPOTS` (§6.4); у комнаты свой тайник (§10.7), сейф может стоять и вне комнаты.
 
 | Биом | Лес | Шанс реки | Веса POI тира ≤ 2 |
 |---|---|---|---|
@@ -344,7 +353,7 @@
 
 ### 6.4 Плотность (`TILE_SPOTS`, допуск ±5 %)
 
-| Тайл | Контейнеры t0 / t1 / t2 / t3 / t4 | Всего | Точки лута | Сейфы |
+| Тайл | Контейнеры t0 / t1 / t2 / t3 / t4 | Всего | Точки лута | Сейфы (контейнеры `safe`) |
 |---|---|---|---|---|
 | T1 | 40 / 90 / 20 / 0 / 0 | 150 | 220 | 0 |
 | T2 | 35 / 10 / 85 / 20 / 0 | 150 | 200 | 0 |
@@ -502,7 +511,10 @@ x, y, r, 16 точек прибытия, укрытия коридора),
   `NEWBIE.GATE_MIN_LEFT_MS`);
 - `SelfState.gateReadyAt` (uint32, часы комнаты) — кулдаун: `Gate ready in 0:14`;
 - `SelfState.shieldUntil` (uint32) — щит;
-- отказы reserve приходят пакетом `ev {t:"gate", slot, deny}`:
+- отказы reserve приходят пакетом `ev {t:"gate", slot, deny, have?, need?, waitMs?}`: `kit_light` — ставка и минимум
+  (`stakeCentsOf`, `GATE.KIT_CENTS`), `guild_limit` — занято стороной и её квота (`sideSeatCap`), `reserve_cooldown` —
+  мс до следующего reserve. Подпись собирает `gateDenyLabel` (шаблоны `GATE_DENY_LABEL`); пришёл отказ без чисел —
+  подпись без цифр из `GATE_DENY_FALLBACK`. Метки `open`/`warn` — `gateLabel`, кулдаун — `gateReadyLabel`:
 
 | `deny` | Подпись |
 |---|---|
@@ -892,6 +904,8 @@ H — люди с активной сессией на сервере; Gd — г
 - `prog` растёт только в `RUNNING`; раунд — `ROUND_MS`, `prog −= ROUND_MS`. В остальных состояниях `prog` стоит, не
   сбрасывается.
 - Держатель копит `presence` в `RUNNING`; право на единицу — `presence ≥ PRESENCE_MS`; после раунда обнуляется.
+  `SIDE_HYST_MS` решает только, присутствует ли сторона для `ctl`: держатель, который вышел и вернулся в зону меньше 2 с
+  назад, единицу за раунд получает (на тике он в зоне и вводил за `INPUT_MS`).
 - Выдача: стороне не больше `PER_ROUND`, держателю не больше 2; кандидат должен иметь право, свободный слот и запас груза
   ≥ груза единицы (на вторую единицу — ещё раз). Порядок: у кого меньше единиц за этот ивент → у кого больше `presence` →
   по кругу по индексу рантайма; вторая единица держателю — только после первой всем кандидатам.
@@ -1537,7 +1551,7 @@ type WorldHexDto = {
   `prog` uint8, `minted` uint16, `cap` uint16, `holder` string, `aux` string.
 - `SelfState`: `gateFlags` uint8, `gateReadyAt` uint32, `shieldUntil` uint32, `load` uint8.
 - Протокол: `C2S.GATE {slot, mapHash}`, `C2S.READY`, `S2C.TRANSIT`, `CLOSE_CODES.TRANSIT = 4106`; `ev`:
-  `{t:"gate", slot, deny}`, `{t:"res", def, qty}`, `{t:"res_full"}`, `{t:"res_quota"}`, строки Tile и Feed.
+  `{t:"gate", slot, deny, have?, need?, waitMs?}`, `{t:"res", def, qty}`, `{t:"res_full"}`, `{t:"res_quota"}`, строки Tile и Feed.
 - JoinTicket: поля `worldId`, `tileKey`, `hopId`, `protoV` дописываются в конец; старые тикеты валидны.
 
 **API:**

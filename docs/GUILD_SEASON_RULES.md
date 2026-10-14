@@ -23,7 +23,7 @@
    `p1Reason`, `raidFound`/`lootValueOf`, `extractPoints` (из корня пакета — `extractPointsV1`, пока WP-11 не уберёт
    очки v0 из `season.ts`), `unitPoints`/`sumPoints`/`trophyDailyCredit`, `bossPoints`, `pvpCounts`, `verifiedDaily`,
    `rowCap`, `accountWeekCredit`, `pvpWeekCuts`/`prorate`, `guildWeek`, `seasonScore`, `contributionMilli`,
-   `compareGuilds`/`tieStep`, `scoreHolders`/`prizeHolders`, `prizeEligible`, `prizeSplit`, время сезона
+   `compareGuilds`/`tieStep`, `scoreHolders`/`prizeHolders`, `prizeEligible`/`prizeEligibleLinked`, `prizeSplit`, время сезона
    `seasonWeekNo`/`seasonSchedule`/`seasonPhaseAt`/`donateDeadline`, коды `zero_reason`) и
    `packages/shared/src/guild-base.ts` (`BASE`, `gateMinBp`). Их импортируют web, game-server, доска, чек-лист `You`
    и страница `/season/rules`. Чисел, написанных в UI руками, нет (grep-тест `apps/web/src/lib/ui-numbers.test.ts`).
@@ -216,7 +216,8 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
 
 ### 2.11 P-10. Предохранители строки
 - Потолки одной строки: `extract` ≤ 60; `boss` ≤ 4 × 60 за выход; `pvp` ≤ 10 × 20 за выход; `donate` ≤ кап ивента × w ×
-  `DONATE_PTS_PER_BP` (≤ 1 200 на ивент T4); `trophy` ≤ половины этого. Строка сверх — 0 и алерт.
+  `DONATE_PTS_PER_BP` (≤ 1 200 на ивент T4); `trophy` ≤ половины этого. Строка сверх — 0 и алерт. Потолок считается по
+  виду ивента строки (`rowCap(source, tier, kind)`): электроника T4 — 133 × 3 × 3 = 1 197, нефть T4 — 1 200.
 - `economy_params.season_points_paused`: новые строки получают метку `held` (§8.7); снимается публично.
 - Любой итог пересчитывается из журнала.
 - **Округление.** Дробные очки (×0,5, доля урона босса, трофеи по 1,5 за бочку) суммируются по строке и округляются вниз
@@ -518,7 +519,10 @@ NFT своего места (золото / серебро / бронза) по�
 - **Z-6. Кошелёк** (или iDos-аккаунт для SPOILS) привязан не позже T−14; кошелёк для NFT — Solana. Смена адреса позже —
   выплата `held` до ручной проверки и уведомление на старый адрес.
 - **Z-7. Один человек — один приз.** Из прямо связанных аккаунтов (§8.2) право получает один — с наибольшим P (при
-  равенстве — раньше купивший пропуск).
+  равенстве — раньше купивший пропуск). Отнять право может только связанный аккаунт, который сам его держит: проходит
+  Z-1…Z-6 и не уступил своему связанному. Альт без пропуска, с санкцией или вне топ-3 никого не блокирует. Связи — пары, а
+  не компоненты (§8.2): при связях A–B и B–C и P(A) > P(B) право у A и у C. Порядок разбора — по P сверху вниз
+  (`prizeEligibleLinked`).
 - **Z-8 — снят 14.10** (было «не больше 20 получателей»). Получателей в гильдии не больше её держателей права: мест
   20 + 4 рекрута (M-1) и кикнутые с правом (M-5).
 
