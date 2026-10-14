@@ -414,7 +414,8 @@ export interface GuildLookDto {
   flag: { hex: string; hex2: string; pattern: BannerPattern } | null;
   banner: { hex: string; hex2: string; pattern: BannerPattern } | null;
   extractAnim: string | null;
-  baseLook: string | null;
+  /** The base look's name and picture (null until its art is drawn). */
+  baseLook: { name: string; icon: string | null } | null;
 }
 
 /** One design of a slot in the Base tab. */

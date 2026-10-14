@@ -89,11 +89,6 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
   const { visible } = useLobby();
   const [base, setBase] = useState<GuildBaseDto | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [ammo, setAmmo] = useState<string | null>(null);
-  const [pay, setPay] = useState<{ intent: IntentDto; label: string } | { intentId: string; label: string } | null>(null);
-  const [printFor, setPrintFor] = useState<string>("");
-  const printForId = useId();
 
   const load = useCallback(async () => {
     try {
@@ -112,6 +107,30 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
     const t = window.setInterval(() => void load(), REFRESH_MS);
     return () => window.clearInterval(t);
   }, [visible, load]);
+
+  if (!base) {
+    return (
+      <div className="font-body flex flex-1 flex-col items-center justify-center gap-3 text-sm text-white/75" role="status">
+        {error ?? "Loading the base…"}
+        {error && (
+          <button type="button" onClick={() => void load()} className={BTN_WHITE}>
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
+  return <GuildBaseView base={base} reload={load} run={run} say={say} />;
+}
+
+/** The Base tab's pages for one GuildBaseDto (no lobby context: GuildBaseTab loads and polls it). */
+export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; reload: () => Promise<void>; run: Run; say?: (r: ActResult) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [ammo, setAmmo] = useState<string | null>(null);
+  const [pay, setPay] = useState<{ intent: IntentDto; label: string } | { intentId: string; label: string } | null>(null);
+  const [printFor, setPrintFor] = useState<string>("");
+  const printForId = useId();
+  const load = reload;
 
   const go = async (key: string, action: string, body: Record<string, unknown>) => {
     setBusy(key);
@@ -139,18 +158,6 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
     await load();
   };
 
-  if (!base) {
-    return (
-      <div className="font-body flex flex-1 flex-col items-center justify-center gap-3 text-sm text-white/75" role="status">
-        {error ?? "Loading the base…"}
-        {error && (
-          <button type="button" onClick={() => void load()} className={BTN_WHITE}>
-            Retry
-          </button>
-        )}
-      </div>
-    );
-  }
   const officer = base.myRole !== "member";
   const kit = ammo ?? base.ration.kits[0]?.ammo ?? null;
   return (
@@ -159,6 +166,10 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
         <h3 id="b-level" className={H3}>
           {base.levelLabel}
         </h3>
+        {base.cosmetics.look.baseLook?.icon && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={base.cosmetics.look.baseLook.icon} alt={base.cosmetics.look.baseLook.name} className="mx-auto h-28 w-28 object-contain" draggable={false} />
+        )}
         <p className={clsx("font-body text-sm font-bold", base.power.asleep ? "text-rose-300" : "text-zooa-lime")}>{base.power.label}</p>
         {base.power.hint && <p className={NOTE}>{base.power.hint}</p>}
         <ul className="grid grid-cols-2 gap-1.5 sm:grid-cols-3" aria-label="Base store">
@@ -386,9 +397,9 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
             return (
               <li key={k.id} className="font-body flex items-center gap-2 rounded-xl border-2 border-black bg-black/30 px-2 py-1.5 text-sm">
                 <span aria-hidden className="h-6 w-6 shrink-0 rounded-full border-2 border-black" style={{ background: k.hex }} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-white">{k.name}</span>
-                  <span className="block text-xs text-white/60">{k.deny ?? (owns ? `${printFor} has it` : k.costLabel)}</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate leading-5 text-white">{k.name}</span>
+                  <span className="text-xs leading-4 text-white/60">{k.deny ?? (owns ? `${printFor} has it` : k.costLabel)}</span>
                 </span>
                 {base.cosmetics.canManage && (
                   <button
