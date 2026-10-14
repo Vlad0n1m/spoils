@@ -798,9 +798,13 @@ export function inviteTtlLabel(): string {
   return `invites last ${GUILD.INVITE_TTL_MS / HOUR} h`;
 }
 
-/** Disband hint (GUILD.TAG_HOLD_MS, M-7): "Everyone leaves; the tag is held for 7 days; the founding price is not refunded". */
+/**
+ * Disband hint (GUILD.TAG_HOLD_MS, M-7; B-6 — the storage goes back to its depositors, web lib/guild/disband.ts):
+ * "Everyone leaves; the storage goes back to whoever put each item in; the tag is held for 7 days; the founding price
+ * is not refunded".
+ */
 export function disbandNoteLabel(): string {
-  return `Everyone leaves; the tag is held for ${GUILD.TAG_HOLD_MS / DAY} days; the founding price is not refunded`;
+  return `Everyone leaves; the storage goes back to whoever put each item in; the tag is held for ${GUILD.TAG_HOLD_MS / DAY} days; the founding price is not refunded`;
 }
 
 /** M-7 note next to it: "A guild with season points keeps its tag until 90 days after the season is final". */
