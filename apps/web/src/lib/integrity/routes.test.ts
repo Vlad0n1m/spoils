@@ -73,6 +73,8 @@ before(async () => {
   R.walletLink = (await import("../../app/api/wallet/link/route")).POST as H;
   R.walletUnlink = (await import("../../app/api/wallet/link/route")).DELETE as H;
   R.adminSessions = (await import("../../app/api/admin/integrity/sessions/route")).POST as H;
+  R.linkCode = (await import("../../app/api/account/link-code/route")).POST as H;
+  R.linkEnter = (await import("../../app/api/account/link/route")).POST as H;
 });
 after(async () => {
   await new Promise<void>((ok) => idos.close(() => ok()));
@@ -284,6 +286,25 @@ describe("re-auth for the payout address (GS §8.8, Z-6)", () => {
     const yes = await post(R.idos!, "/api/idos/session", old, { titleId: TITLE, userId: a.player, ticket: ticket("GOOD"), reauth: true });
     assert.equal(yes.body.reauth, true);
     assert.equal((await post(R.destPost!, "/api/account/payout-dest", yes.body.token as string, { kind: "idos" })).status, 200);
+  });
+
+  test("a link code proves a session, not the player: signing in with one is no re-auth", async () => {
+    const u = await makeUser(db, `lc${randomUUID().slice(0, 6)}`);
+    await db.execute(sql`update users set idos_user_id = ${`${TITLE}/lc`} where id = ${u}`);
+    // A stolen session (signed in 20 minutes ago) issues a code and signs a fresh client in with it.
+    const stolen = await seal({ userId: u, nickname: "lc", epoch: 0, authAt: Date.now() - 20 * MIN });
+    const issued = await post(R.linkCode!, "/api/account/link-code", stolen);
+    assert.equal(issued.status, 200, JSON.stringify(issued.body));
+    const entered = await callRoute(R.linkEnter!, "/api/account/link", { token: "none", body: { code: issued.body.code } });
+    assert.equal(entered.status, 200, JSON.stringify(entered.body));
+    assert.equal(entered.body.status, "signed_in");
+    const fresh = await unseal(entered.body.token as string);
+    assert.equal(fresh.userId, u);
+    assert.equal(fresh.epoch, 0, "a current session (stamped with the epoch)");
+    assert.equal(fresh.authAt, undefined, "but no sign-in time");
+    const denied = await post(R.destPost!, "/api/account/payout-dest", entered.body.token as string, { kind: "idos" });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, "reauth_required");
   });
 
   test("unlinking the wallet that is the payout address clears it", async () => {

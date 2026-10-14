@@ -102,11 +102,22 @@ export async function currentEpoch(db: Pick<Db, "execute">, userId: string): Pro
 
 /**
  * A sign-in (password, iDos, link code, sign-up) stamps the session before save(): the account's
- * current epoch, and the time of the sign-in (re-auth, lib/integrity/reauth.ts).
+ * current epoch, and the time of the sign-in (re-auth, lib/integrity/reauth.ts) — only for a sign-in that
+ * proves the player (`proof`, the default: a password, an iDos ticket, a new account). A link code
+ * (POST /api/account/link: a sign-in or a merge by a code another session issued) proves only that its
+ * user holds some session of the account — a stolen one can issue codes — so it carries no sign-in time:
+ * the payout address and the late guild actions then ask for a password, iDos or the linked wallet.
  */
-export async function stampSession(db: Pick<Db, "execute">, session: StampedSession, userId: string, now = Date.now()): Promise<void> {
+export async function stampSession(
+  db: Pick<Db, "execute">,
+  session: StampedSession,
+  userId: string,
+  now = Date.now(),
+  opts: { proof?: boolean } = {},
+): Promise<void> {
   session.epoch = await currentEpoch(db, userId);
-  session.authAt = now;
+  if (opts.proof === false) delete session.authAt;
+  else session.authAt = now;
 }
 
 /**
