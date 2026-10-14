@@ -140,13 +140,16 @@ export async function replayDiskStatus(db: Pick<Db, "execute">, dir: string | nu
   return { share: null, source: "none", usedBytes: used, budgetBytes: null };
 }
 
-const EMERGENCY_BATCH = 20;
-const EMERGENCY_MAX_BATCHES = 50;
+/** Most replays one emergency run deletes (the next run, a day later, goes on if the disk is still over). */
+const EMERGENCY_MAX = 1000;
+/** Candidates read per query (in age order; each is deleted on its own). */
+const EMERGENCY_PAGE = 50;
 
 /**
- * From REPLAYS.DISK_PURGE on: delete the oldest unpinned replays, a batch at a time, until the use drops
- * below it (or nothing unpinned is left). Each deleted replay: an admin_audit row (system); the run: one
- * alert listing them.
+ * From REPLAYS.DISK_PURGE on: delete the oldest unpinned replays ONE AT A TIME, oldest first, re-reading
+ * the use after each, until it drops below DISK_PURGE (or nothing unpinned is left, or EMERGENCY_MAX).
+ * Each deleted replay: an admin_audit row (system); the run: one alert listing them. A replay pinned
+ * between the read and its delete stays (the delete re-checks the pin).
  */
 export async function emergencyPurge(
   db: Db,
@@ -157,13 +160,18 @@ export async function emergencyPurge(
   const status = opts.status ?? ((d: Db) => replayDiskStatus(d, dir, opts.budget === undefined ? replayBudgetBytes() : opts.budget));
   const deleted: string[] = [];
   let s = await status(db);
-  for (let i = 0; i < EMERGENCY_MAX_BATCHES && s.share !== null && s.share >= INTEGRITY.REPLAYS.DISK_PURGE; i++) {
-    const r = await db.execute<{ match_id: string; started_at: Date; bytes: string }>(sql`
-      delete from replays where match_id in (
-        select match_id from replays where ${unpinned(now)} order by started_at, match_id limit ${EMERGENCY_BATCH}
-      ) returning match_id::text as match_id, started_at, bytes::text as bytes`);
-    if (r.rows.length === 0) break;
-    for (const row of r.rows) {
+  const over = () => s.share !== null && s.share >= INTEGRITY.REPLAYS.DISK_PURGE;
+  outer: while (over() && deleted.length < EMERGENCY_MAX) {
+    const page = await db.execute<{ match_id: string }>(sql`
+      select match_id::text as match_id from replays where ${unpinned(now)}
+      order by started_at, match_id limit ${EMERGENCY_PAGE}`);
+    if (page.rows.length === 0) break;
+    for (const c of page.rows) {
+      const r = await db.execute<{ match_id: string; started_at: Date; bytes: string }>(sql`
+        delete from replays where match_id = ${c.match_id}::uuid and ${unpinned(now)}
+        returning match_id::text as match_id, started_at, bytes::text as bytes`);
+      const row = r.rows[0];
+      if (!row) continue;
       if (dir) await removeReplayFiles(dir, row.match_id);
       await writeAudit(db, SYSTEM_ACTOR, {
         action: "replay_emergency_delete",
@@ -172,8 +180,9 @@ export async function emergencyPurge(
         note: `disk ${Math.round((s.share ?? 0) * 100)}% ≥ ${Math.round(INTEGRITY.REPLAYS.DISK_PURGE * 100)}%`,
       }, now);
       deleted.push(row.match_id);
+      s = await status(db);
+      if (!over() || deleted.length >= EMERGENCY_MAX) break outer;
     }
-    s = await status(db);
   }
   if (deleted.length > 0) {
     await (opts.alert ?? sendAlert)(

@@ -112,30 +112,54 @@ test("a later pin keeps the later end; no end wins", async () => {
   assert.equal(r.rows[0]!.until, null);
 });
 
-test("emergency purge from DISK_PURGE: the oldest unpinned replays go until the use drops, each audited; pinned never", async () => {
-  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-  for (const [i, id] of ids.entries()) await stored(id, NOW.getTime() - (10 - i) * DAY);
+test("emergency purge from DISK_PURGE: the oldest unpinned replays go one by one, in age order, and stop once below the line; each audited; pinned never", async () => {
+  // Eight replays of the same size (one identical chunk each), started a day apart; the oldest is pinned.
+  const ids = Array.from({ length: 8 }, () => randomUUID());
+  for (const [i, id] of ids.entries()) await stored(id, NOW.getTime() - (20 - i) * DAY);
   await pinReplay(db, { matchId: ids[0]!, reason: "admin", ref: "", until: null }, NOW);
-  const bytes = await db.execute<{ b: string }>(sql`select sum(bytes)::text as b from replays`);
-  const total = Number(bytes.rows[0]!.b);
-  const per = total / ids.length;
-  // A budget the four replays fill to 100 %: two unpinned (the oldest after the pinned one) must go to drop below 85 %.
+  const sizes = await db.execute<{ b: string }>(sql`select bytes::text as b from replays`);
+  assert.equal(new Set(sizes.rows.map((r) => r.b)).size, 1, "equal sizes");
+  const total = sizes.rows.reduce((a, r) => a + Number(r.b), 0);
+  // A budget the eight fill to 100 %: 7/8 = 87.5 % is still over 85 %, 6/8 = 75 % is below — exactly the two
+  // oldest unpinned (ids[1], ids[2]) go, in that order, and ids[3] (next in age) stays.
   const alerts: string[] = [];
   const r = await emergencyPurge(db, { now: NOW, dir, budget: total, alert: async (t) => void alerts.push(t) });
-  assert.ok(r.share !== null && r.share < INTEGRITY.REPLAYS.DISK_PURGE);
-  assert.ok(r.deleted.length >= 1 && r.deleted.length <= 3);
-  assert.ok(!r.deleted.includes(ids[0]!), "the pinned replay stays");
-  assert.equal(r.deleted[0], ids[1], "oldest unpinned first");
+  assert.deepEqual(r.deleted, [ids[1], ids[2]]);
+  assert.equal(r.share, 6 / 8);
+  const left = await db.execute<{ match_id: string }>(sql`select match_id::text as match_id from replays order by started_at`);
+  assert.deepEqual(left.rows.map((x) => x.match_id), [ids[0], ...ids.slice(3)]);
+  assert.ok(!existsSync(path.join(dir, ids[1]!)) && !existsSync(path.join(dir, ids[2]!)), "their files go too");
   const audit = await db.execute<{ action: string; target: string; admin_nickname: string }>(sql`select action, target, admin_nickname from admin_audit order by id`);
-  assert.equal(audit.rows.length, r.deleted.length);
+  assert.deepEqual(audit.rows.map((a) => a.target), [`replay:${ids[1]}`, `replay:${ids[2]}`]);
   assert.ok(audit.rows.every((a) => a.action === "replay_emergency_delete" && a.admin_nickname === "system"));
   assert.equal(alerts.length, 1);
-  assert.ok(per > 0);
+  // Below the line: a second run deletes nothing.
+  const again = await emergencyPurge(db, { now: NOW, dir, budget: total, alert: async () => {} });
+  assert.deepEqual(again.deleted, []);
   // Only pinned left over the line: nothing more is deleted, ever.
   const r2 = await emergencyPurge(db, { now: NOW, dir, budget: 1, alert: async () => {} });
-  const left = await db.execute<{ match_id: string }>(sql`select match_id::text as match_id from replays`);
-  assert.deepEqual(left.rows.map((x) => x.match_id), [ids[0]]);
+  assert.deepEqual(r2.deleted, ids.slice(3));
+  const rest = await db.execute<{ match_id: string }>(sql`select match_id::text as match_id from replays`);
+  assert.deepEqual(rest.rows.map((x) => x.match_id), [ids[0]]);
   assert.ok(r2.share! >= INTEGRITY.REPLAYS.DISK_PURGE, "the pinned replay keeps the disk over the line; it is never deleted");
+});
+
+test("emergency purge: a replay pinned after it was read as a candidate stays", async () => {
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [i, id] of ids.entries()) await stored(id, NOW.getTime() - (10 - i) * DAY);
+  let calls = 0;
+  // The status hook runs before each pick: on the first re-read, pin the next candidate (a flag landing mid-run).
+  const r = await emergencyPurge(db, {
+    now: NOW,
+    dir,
+    alert: async () => {},
+    status: async () => {
+      calls++;
+      if (calls === 2) await pinReplay(db, { matchId: ids[1]!, reason: "flag", ref: "9", until: null }, NOW);
+      return { share: calls < 3 ? 1 : 0.5, source: "budget", usedBytes: 0, budgetBytes: 1 };
+    },
+  });
+  assert.deepEqual(r.deleted, [ids[0], ids[2]]);
 });
 
 test("the disk alert from DISK_ALERT without a purge", async () => {
