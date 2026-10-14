@@ -1,9 +1,9 @@
 import { sql } from "drizzle-orm";
-import { AUTOSELL, REGULATOR, nextAutosellMult, regulatorStep, rvCents, rvTierClass, type NpcCounts, type TileTier } from "@extract/shared";
+import { AUTOSELL, REGULATOR, nextAutosellMult, regulatorStep, rvCents, rvTierClass, type NpcCounts, type OpenLevel, type TileTier } from "@extract/shared";
 import { economyDaily, economyParamLog } from "../../db/schema";
 import type { Db, Tx } from "../inventory/db";
 import { PARAM, getNumberParam, mintMultParam, setParam } from "./params";
-import { recalcServerLevel } from "../world/open-level";
+import { announceLevelDrop, recalcServerLevel } from "../world/open-level";
 
 /**
  * Veterans for the autosell regulator: accounts older than this that raided within the same window
@@ -170,6 +170,15 @@ export async function raidKpis(db: Pick<Db, "execute">, now: Date): Promise<Raid
  *   size, solo share and NPC totals) goes to economy_daily. Meant for a daily cron.
  */
 export async function runEconomyDaily(db: Db, now = new Date()): Promise<EconomyDailyResult> {
+  const r = await runEconomyDailyTx(db, now);
+  // Hex world (HW §4.2): a server whose level went down posts its sector_closes lines, after the commit.
+  if (r.status === "applied") {
+    for (const [id, l] of Object.entries(r.openLevels ?? {})) await announceLevelDrop(db, id, l.from as OpenLevel, l.to as OpenLevel, now.getTime());
+  }
+  return r;
+}
+
+function runEconomyDailyTx(db: Db, now: Date): Promise<EconomyDailyResult> {
   const day = now.toISOString().slice(0, 10);
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('economy-daily'))`);

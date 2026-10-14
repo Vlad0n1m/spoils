@@ -11,7 +11,10 @@
 --                       A Postgres crash empties it; the stale void never reads a missing row as stale.
 --   seat_claims         seats W promised (lobby ticket SEAT.LOBBY_CLAIM_TTL_MS, then SEAT.CLAIM_LINGER_MS after
 --                       the entry; hop reserves and party holds — WP-8); one lobby claim per user.
---   tile_evac_uses      paid T2 extracts started (EVAC.PAID_PER_CYCLE per world, tile and tile cycle).
+--   tile_evac_uses      paid T2 extracts started (EVAC.PAID_PER_CYCLE per world, tile and tile cycle); use_id
+--                       (the host's id of one channel start) is unique, so a retried post counts once.
+--   world_metrics       hourly counters of the hex world (HW §7.4 tile_full_denied{tile, side}, HW §8.6
+--                       entry_limit_hit{level}): one row per (hour, name, labels).
 --   world_fill_samples  once a minute per server: the open tiles' seat fill (rush raise), active sessions (the
 --                       daily p75 of the open level) and seat holders (load).
 --   raids               + world_id, tile_key, tile_cycle, layout_id, map_hash, host_path, reopen, reopen_empty,
@@ -117,9 +120,19 @@ create table if not exists tile_evac_uses (
   match_id uuid not null,
   entry_id uuid not null,
   user_id uuid not null,
+  use_id uuid not null,
   at timestamp with time zone not null default now()
 );
 create index if not exists tile_evac_uses_tile_idx on tile_evac_uses (world_id, tile_key, tile_cycle);
+create unique index if not exists tile_evac_uses_use_id on tile_evac_uses (use_id);
+
+create table if not exists world_metrics (
+  hour timestamp with time zone not null,
+  name text not null,
+  labels text not null default '',
+  n integer not null default 0,
+  constraint world_metrics_hour_name_labels_pk primary key (hour, name, labels)
+);
 
 create table if not exists world_fill_samples (
   world_id text not null,

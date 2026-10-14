@@ -2483,10 +2483,27 @@ export const tileEvacUses = pgTable(
     matchId: uuid("match_id").notNull(),
     entryId: uuid("entry_id").notNull(),
     userId: uuid("user_id").notNull(),
+    /** The host's id of one channel start (a retried POST /api/world/evac counts once). */
+    useId: uuid("use_id").notNull(),
     at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => ({
     tile: index("tile_evac_uses_tile_idx").on(t.worldId, t.tileKey, t.tileCycle),
+    useId: uniqueIndex("tile_evac_uses_use_id").on(t.useId),
+  }),
+);
+
+/** Hourly counters of the hex world (lib/world/metrics.ts): tile_full_denied{tile, side}, entry_limit_hit{level}. */
+export const worldMetrics = pgTable(
+  "world_metrics",
+  {
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    name: text("name").notNull(),
+    labels: text("labels").notNull().default(""),
+    n: integer("n").notNull().default(0),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.hour, t.name, t.labels] }),
   }),
 );
 

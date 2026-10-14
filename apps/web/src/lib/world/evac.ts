@@ -5,11 +5,13 @@
  *     into the stash (a stack: never tradable — bound);
  *   - a host asks W at the START of the paid channel (POST /api/world/evac): at most EVAC.PAID_PER_CYCLE
  *     uses per (world, tile, tile cycle), counted in tile_evac_uses under the room's raids row lock, so
- *     the 5th concurrent channel of a cycle is refused. The flare burns at the start on the host and is
- *     never given back, even if the channel is cancelled.
+ *     the 5th concurrent channel of a cycle is refused; one row per channel start (`useId`), so the
+ *     host's retries count once. The flare burns at the start on the host and is never given back, even
+ *     if the channel is cancelled;
+ *   - flares are also found: 1.5 % of the containers of a T3/T4 tile (game server, sim/containers.ts).
  */
 import { sql } from "drizzle-orm";
-import { CR_FLOW, EVAC, EVAC_FLARE_DEF, flarePriceCr, type EvacUseRequest, type EvacUseResponse } from "@extract/shared";
+import { CR_FLOW, EVAC, EVAC_FLARE_DEF, flarePriceCr, hexLayout, layoutTile, type EvacUseRequest, type EvacUseResponse } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { addStack, isUuid } from "../inventory/transition";
 import { credit } from "../economy/ledger";
@@ -63,24 +65,45 @@ export async function buyFlare(db: Db, userId: string, requestId: string, now: n
 
 /**
  * POST /api/world/evac (host, HMAC): one paid extract of the room's tile cycle starts. Refused when the
- * cycle's EVAC.PAID_PER_CYCLE are used (`used_up`) or the room is not a running T2 tile room (`unknown`).
+ * cycle's EVAC.PAID_PER_CYCLE are used (`used_up`) or the room is not a running T2 tile room, or the entry
+ * is not an active session of it (`unknown`). Idempotent by `useId`: a retry of a channel already counted
+ * answers `ok` with what is left and counts nothing (the unique tile_evac_uses.use_id backs it up).
  */
 export async function useEvac(db: Db, req: EvacUseRequest, now: number): Promise<EvacUseResponse> {
+  if (!isUuid(req.useId)) return { status: "unknown", left: 0 };
   return db.transaction(async (tx) => {
-    const r = await tx.execute<{ world_id: string; tile_key: string; tile_cycle: number; kind: string; status: string }>(sql`
-      select world_id, tile_key, tile_cycle, kind, status from raids where match_id = ${req.matchId} for no key update`);
+    const r = await tx.execute<{ world_id: string; tile_key: string; tile_cycle: number; layout_id: string | null; kind: string; status: string }>(sql`
+      select world_id, tile_key, tile_cycle, layout_id, kind, status from raids where match_id = ${req.matchId} for no key update`);
     const row = r.rows[0];
     if (!row || row.kind !== "tile" || row.status !== "running") return { status: "unknown", left: 0 };
+    // Only T2 has the paid extract (HW §8.1: T1 free ones, T3/T4 none).
+    let tier: number | null = null;
+    try {
+      tier = layoutTile(hexLayout(row.layout_id ?? undefined), row.tile_key)?.tier ?? null;
+    } catch {
+      tier = null;
+    }
+    if (tier !== 2) return { status: "unknown", left: 0 };
+    const count = async () => {
+      const used = await tx.execute<{ n: number }>(sql`
+        select count(*)::int as n from tile_evac_uses where world_id = ${row.world_id} and tile_key = ${row.tile_key} and tile_cycle = ${row.tile_cycle}`);
+      return Number(used.rows[0]?.n ?? 0);
+    };
+    const again = await tx.execute<{ match_id: string; entry_id: string }>(sql`
+      select match_id, entry_id from tile_evac_uses where use_id = ${req.useId}`);
+    if (again.rows[0]) {
+      const same = again.rows[0].match_id === req.matchId && again.rows[0].entry_id === req.entryId;
+      return same ? { status: "ok", left: Math.max(0, EVAC.PAID_PER_CYCLE - (await count())) } : { status: "unknown", left: 0 };
+    }
     const e = await tx.execute<{ n: number }>(sql`
-      select count(*)::int as n from raid_entries where entry_id = ${req.entryId} and user_id = ${req.userId} and status = 'active'`);
+      select count(*)::int as n from raid_entries
+      where entry_id = ${req.entryId} and user_id = ${req.userId} and match_id = ${req.matchId} and status = 'active'`);
     if (Number(e.rows[0]?.n ?? 0) === 0) return { status: "unknown", left: 0 };
-    const used = await tx.execute<{ n: number }>(sql`
-      select count(*)::int as n from tile_evac_uses where world_id = ${row.world_id} and tile_key = ${row.tile_key} and tile_cycle = ${row.tile_cycle}`);
-    const n = Number(used.rows[0]?.n ?? 0);
+    const n = await count();
     if (n >= EVAC.PAID_PER_CYCLE) return { status: "used_up", left: 0 };
     await tx.execute(sql`
-      insert into tile_evac_uses (world_id, tile_key, tile_cycle, match_id, entry_id, user_id, at)
-      values (${row.world_id}, ${row.tile_key}, ${row.tile_cycle}, ${req.matchId}, ${req.entryId}, ${req.userId}, ${new Date(now)})`);
+      insert into tile_evac_uses (world_id, tile_key, tile_cycle, match_id, entry_id, user_id, use_id, at)
+      values (${row.world_id}, ${row.tile_key}, ${row.tile_cycle}, ${req.matchId}, ${req.entryId}, ${req.userId}, ${req.useId}, ${new Date(now)})`);
     return { status: "ok", left: EVAC.PAID_PER_CYCLE - n - 1 };
   });
 }

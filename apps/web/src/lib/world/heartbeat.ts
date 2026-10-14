@@ -1,13 +1,15 @@
 /**
  * POST /api/world/heartbeat (HW §5.4): every SERVER.HEARTBEAT_MS a host upserts one row per room into
  * the unlogged room_heartbeats. The raids table is never touched (no lock fights with reserve / enter).
- * A server whose rooms heartbeat for the first time leaves `starting` (the picker shows it open).
+ * A server whose rooms heartbeat for the first time leaves `starting` (the picker shows it open) and the
+ * world feed says `Server EU-2 is open` on every server (server_opened, lib/world/feed-post.ts).
  * Only rooms of running tile rows of that host are accepted: a stray report of a voided room or of
  * another host's room changes nothing.
  */
 import { sql } from "drizzle-orm";
-import type { HostHeartbeat } from "@extract/shared";
+import { worldServerName, type HostHeartbeat } from "@extract/shared";
 import type { Db } from "../inventory/db";
+import { postFeedSafe } from "./feed-post";
 
 export interface HeartbeatResult {
   accepted: number;
@@ -44,8 +46,14 @@ export async function recordHeartbeat(db: Db, hb: HostHeartbeat, now: number): P
     accepted++;
   }
   if (accepted > 0) {
-    await db.execute(sql`
-      update world_servers set status = 'open', opened_at = ${new Date(now)} where id = ${hb.worldId} and status = 'starting'`);
+    const opened = await db.execute<{ id: string }>(sql`
+      update world_servers set status = 'open', opened_at = ${new Date(now)} where id = ${hb.worldId} and status = 'starting'
+      returning id`);
+    if (opened.rows[0]) {
+      // HW §11.1: `Server EU-2 is open` in the feed (and Global) of every server, once — the picker offers it from now.
+      const all = await db.execute<{ id: string }>(sql`select id from world_servers where status <> 'closed' order by sort, id`);
+      await postFeedSafe(db, { kind: "server_opened", world: hb.worldId, fields: { server: worldServerName(hb.worldId) }, worlds: all.rows.map((r) => r.id) }, now);
+    }
   }
   return { accepted, ignored: hb.rooms.length - accepted };
 }

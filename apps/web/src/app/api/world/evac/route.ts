@@ -8,12 +8,13 @@ import { useEvac } from "@/lib/world/evac";
 export const dynamic = "force-dynamic";
 
 const bodySchema = z
-  .object({ matchId: z.string().uuid(), entryId: z.string().uuid(), userId: z.string().uuid() })
+  .object({ matchId: z.string().uuid(), entryId: z.string().uuid(), userId: z.string().uuid(), useId: z.string().uuid() })
   .strict() satisfies z.ZodType<EvacUseRequest>;
 
 /**
  * Host → web, HMAC-signed (HW §8.1): a paid T2 extract starts — one of EVAC.PAID_PER_CYCLE of the tile
- * cycle, counted under the room's row lock. `used_up`: the 5th concurrent channel is refused.
+ * cycle, counted under the room's row lock. `used_up`: the 5th concurrent channel is refused. `useId`
+ * names the channel start: the host's retries of a lost answer count once.
  */
 export async function POST(req: Request) {
   const signed = await readSignedJson(req);

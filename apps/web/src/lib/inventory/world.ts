@@ -3,13 +3,13 @@ import { and, eq, sql } from "drizzle-orm";
 import {
   BUDGET,
   ENTRY,
+  SEAT,
   STAKE,
   STEPPE_BUDGET,
   WEAPON_IDS,
   WORLD,
   hexLayout,
   layoutTile,
-  sideKey,
   tileCycleOf,
   uniqueTierScore,
   worldTileMeta,
@@ -33,7 +33,8 @@ import { membershipOf } from "../guild/guild";
 import { cyclePlan } from "../world/event-planner";
 import { evacLeft } from "../world/evac";
 import { claimDefaultHome } from "../world/home-server";
-import { lingerClaim, seatVerdict, tileSeats } from "../world/seats";
+import { entryLimitHit, seatDenied } from "../world/metrics";
+import { claimLobbySeat, lingerClaim, seatVerdict, sessionSide, tileSeats } from "../world/seats";
 
 /**
  * WORLD v6 web side of the game server's WorldDirectory (spec §4.2): a shard opens (raids/open),
@@ -247,6 +248,17 @@ export function ftueDueSql(userId: string) {
  * when it was issued.
  */
 export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Promise<EntryResponse> {
+  // Hex world counters of a refusal (lib/world/metrics.ts), written after the transaction, never inside it.
+  const notes: MetricNote[] = [];
+  const res = await enterRaidTx(db, req, now, notes);
+  for (const n of notes) await n(db);
+  return res;
+}
+
+/** A counter a tile entry's refusal leaves for after its transaction (tile_full_denied, entry_limit_hit). */
+type MetricNote = (db: Db) => Promise<void>;
+
+function enterRaidTx(db: Db, req: EntryRequest, now: Date, notes: MetricNote[]): Promise<EntryResponse> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`set local lock_timeout = '2s'`);
     const autosellMult = await getNumberParam(tx, PARAM.AUTOSELL_MULT);
@@ -255,7 +267,7 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
     if (replay) return replay;
 
     const kind = await tx.execute<{ kind: string }>(sql`select kind from raids where match_id = ${req.matchId}`);
-    if (kind.rows[0]?.kind === "tile") return enterTileTx(tx, req, now, autosellMult);
+    if (kind.rows[0]?.kind === "tile") return enterTileTx(tx, req, now, autosellMult, notes);
 
     const sr = await tx.execute<ShardRow>(sql`
       select match_id, kind, status, mode, cycle_id, boss_kind, boss_bag_filled
@@ -498,18 +510,6 @@ export async function openTileRoom(
   });
 }
 
-/** The side of a session (HW §9.4): its guild, else the guild most of its party is in, else "u:<userId>". */
-async function sessionSide(tx: Tx, userId: string, guildId: string | null): Promise<string> {
-  if (guildId) return sideKey(guildId, null, userId);
-  const r = await tx.execute<{ guild_id: string }>(sql`
-    select g.guild_id from party_members me
-    join party_members pm on pm.party_id = me.party_id and pm.user_id <> me.user_id
-    join guild_members g on g.user_id = pm.user_id
-    where me.user_id = ${userId}
-    group by g.guild_id order by count(*) desc, g.guild_id limit 1`);
-  return sideKey(null, r.rows[0]?.guild_id ?? null, userId);
-}
-
 /**
  * ENTRY.FREE_KIT_LIMIT (HW §8.6): a level ≥ MIN_LEVEL player on the free kit gets MAX entries per sliding
  * WINDOW_MS (counted on raid_entries.free_kit); ms until the next one, or 0 when allowed. Hops never
@@ -540,11 +540,12 @@ export async function loadoutIsFreeKit(tx: Pick<Tx, "execute">, loadoutId: strin
  * raids/enter of a tile room (HW §7.4, §8.3, §8.6), inside enterRaid's transaction (replays already
  * answered): the room must be a running tile row; the free-kit limit (ENTRY.FREE_KIT_LIMIT, `entry_limit`
  * with waitMs) replaces the Steppe's per-cycle count; the entry's lobby claim lingers SEAT.CLAIM_LINGER_MS
- * (or, past its TTL, the seat is checked again under the row lock — `tile_full` / `side_full`); the entry
- * row gets the world, tile and party; the session's side goes back to the host; the guild's first session
- * picks its home server (GS §5.6).
+ * (or, past its TTL, the seat is checked again under the row lock — `tile_full` / `side_full` — and held by
+ * a fresh claim for SEAT.CLAIM_LINGER_MS); the entry row gets the world, tile and party; the session's side
+ * (sessionSide, the same as the lobby claim's) goes back to the host; the guild's first session picks its
+ * home server (GS §5.6). Refusals are counted after the transaction (enterRaid: lib/world/metrics.ts).
  */
-async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMult: number): Promise<EntryResponse> {
+async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMult: number, notes: MetricNote[]): Promise<EntryResponse> {
   const now = nowDate.getTime();
   const rr = await tx.execute<{ status: string; mode: "live" | "demo"; tile_cycle: number; world_id: string; tile_key: string; layout_id: string }>(sql`
     select status, mode, tile_cycle, world_id, tile_key, layout_id from raids where match_id = ${req.matchId} and kind = 'tile' for key share`);
@@ -565,7 +566,10 @@ async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMul
   const live = room.mode === "live";
   const freeKitGuess = guest || !live || (await loadoutIsFreeKit(tx, req.loadoutId));
   const waitMs = await freeKitWaitMs(tx, req.userId, level, freeKitGuess, now);
-  if (waitMs > 0) return { ...rejected("entry_limit", autosellMult), waitMs };
+  if (waitMs > 0) {
+    notes.push((db) => entryLimitHit(db, level, now));
+    return { ...rejected("entry_limit", autosellMult), waitMs };
+  }
 
   const guild = guest ? null : await membershipOf(tx, req.userId);
   const side = await sessionSide(tx, req.userId, guild?.guildId ?? null);
@@ -573,7 +577,13 @@ async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMul
     const seats = await tileSeats(tx, req.matchId, side, tier, now);
     if (!seats) return rejected("shard_closed", autosellMult);
     const no = seatVerdict(seats, tier === 1 ? "lobby" : "gate");
-    if (no) return rejected(no, autosellMult);
+    if (no) {
+      notes.push((db) => seatDenied(db, room.world_id, room.tile_key, side, no, now));
+      return rejected(no, autosellMult);
+    }
+    // The seat counts from now until the room's heartbeat shows the session (SEAT.CLAIM_LINGER_MS), so an
+    // enter running right after this one under the same row lock sees it.
+    await claimLobbySeat(tx, seats, { userId: req.userId, side, entryId: req.entryId, ttlMs: SEAT.CLAIM_LINGER_MS }, now);
   }
 
   const atMs = Math.max(0, Math.min(WORLD.MAP_MS, Math.floor(req.atMs) || 0));

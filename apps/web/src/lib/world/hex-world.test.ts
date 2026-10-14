@@ -28,6 +28,7 @@ import {
   SEASON_RULES,
   TILE,
   hexLayout,
+  sideSeatCap,
   joinTicketPayload,
   lobbyEntryTiles,
   tileCycleNow,
@@ -43,12 +44,16 @@ import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inven
 import { enterRaid, openTileRoom } from "../inventory/world";
 import { hexJoin, pickLobbyTile } from "../lobby/join";
 import type { Caller } from "../lobby/route-helpers";
+import { parseWorldLevelBody, setWorldLevel, worldLevels } from "../admin/world-level";
 import { hostAssignment } from "./assignment";
 import { buyFlare, evacLeft, useEvac } from "./evac";
 import { recordHeartbeat } from "./heartbeat";
 import { partyWhere, worldHex } from "./hex";
 import { setHomeServer } from "./home-server";
-import { levelSource, recalcServerLevel, recordLevelChange, rushCheck } from "./open-level";
+import { recentFeedPosts } from "./feed-post";
+import { metricLabels, worldMetricCounts } from "./metrics";
+import { announceLevelDrop, closingSectors, levelSource, recalcServerLevel, recordLevelChange, rushCheck } from "./open-level";
+import { hexWorldStatus } from "./status";
 import { claimLobbySeat, seatVerdict, tileSeats } from "./seats";
 import { selectServer, serverList, worldMinute } from "./servers";
 import { defaultTileHosts } from "./world-state";
@@ -482,21 +487,127 @@ describe("the paid T2 extract", () => {
     assert.deepEqual(await buyFlare(db, poor.userId, randomUUID(), NOW), { ok: false, code: "insufficient_credits", price: 800 });
   });
 
-  test("EVAC.PAID_PER_CYCLE paid extracts per tile cycle: the 5th is refused, a reopen keeps the count", async () => {
+  test("EVAC.PAID_PER_CYCLE paid extracts per tile cycle: the 5th of 5 parallel channels is refused, a retry counts once, a reopen keeps the count", async () => {
     await boot();
     const { req } = await openRoom(T2);
-    const res: string[] = [];
-    for (let i = 0; i < EVAC.PAID_PER_CYCLE + 1; i++) {
-      const u = await user();
-      const entryId = await addEntry({ matchId: req.matchId, userId: u.userId, tileKey: T2, cycle: req.cycleId });
-      res.push((await useEvac(db, { matchId: req.matchId, entryId, userId: u.userId }, NOW)).status);
-    }
-    assert.deepEqual(res, ["ok", "ok", "ok", "ok", "used_up"]);
+    const chans = await Promise.all(
+      Array.from({ length: EVAC.PAID_PER_CYCLE + 1 }, async () => {
+        const u = await user();
+        const entryId = await addEntry({ matchId: req.matchId, userId: u.userId, tileKey: T2, cycle: req.cycleId });
+        return { matchId: req.matchId, entryId, userId: u.userId, useId: randomUUID() };
+      }),
+    );
+    const res = await Promise.all(chans.map((c) => useEvac(db, c, NOW)));
+    assert.equal(res.filter((r) => r.status === "ok").length, EVAC.PAID_PER_CYCLE, JSON.stringify(res));
+    assert.equal(res.filter((r) => r.status === "used_up").length, 1);
+    assert.deepEqual(res.filter((r) => r.status === "ok").map((r) => r.left).sort(), [0, 1, 2, 3]);
     assert.equal(await evacLeft(db, W, T2, req.cycleId), 0);
+    // The host's retries after a lost answer (same useId): an ok channel stays ok and counts nothing more; the refused stays refused.
+    const ok = chans[res.findIndex((r) => r.status === "ok")]!;
+    const no = chans[res.findIndex((r) => r.status === "used_up")]!;
+    assert.deepEqual(await Promise.all([useEvac(db, ok, NOW), useEvac(db, ok, NOW)]), [{ status: "ok", left: 0 }, { status: "ok", left: 0 }]);
+    assert.deepEqual(await useEvac(db, no, NOW), { status: "used_up", left: 0 });
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from tile_evac_uses`);
+    assert.equal(n.rows[0]!.n, EVAC.PAID_PER_CYCLE);
     const re = await openTileRoom(db, openReq(T2, NOW, { reopen: 1 }), new Date(NOW));
     assert.ok(re.ok && re.body.evacLeft === 0);
-    // A stranger's entry or an unknown room gets nothing.
-    assert.equal((await useEvac(db, { matchId: req.matchId, entryId: randomUUID(), userId: randomUUID() }, NOW)).status, "unknown");
+    // A stranger's entry, an unknown room, a use id of another channel get nothing.
+    assert.equal((await useEvac(db, { matchId: req.matchId, entryId: randomUUID(), userId: randomUUID(), useId: randomUUID() }, NOW)).status, "unknown");
+    assert.equal((await useEvac(db, { ...chans[0]!, entryId: chans[1]!.entryId, useId: ok.useId }, NOW)).status, "unknown");
+  });
+
+  test("only a T2 room has the paid extract: a T1 room answers unknown and counts nothing", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    const u = await user();
+    const entryId = await addEntry({ matchId: req.matchId, userId: u.userId, tileKey: T1A, cycle: req.cycleId });
+    assert.deepEqual(await useEvac(db, { matchId: req.matchId, entryId, userId: u.userId, useId: randomUUID() }, NOW), { status: "unknown", left: 0 });
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from tile_evac_uses`);
+    assert.equal(n.rows[0]!.n, 0);
+  });
+});
+
+describe("parallel entries under the room lock (HW §7.4)", () => {
+  /** A T1 whose lobby entry is open now, its room registered and heartbeating `held` seats; the server open. */
+  async function openT1(held: number) {
+    await boot();
+    const key = lobbyEntryTiles(await levelSource(db, W), NOW, L)[0]!;
+    assert.ok(key, "a T1 takes lobby entries now");
+    const { req } = await openRoom(key);
+    await beat(req.matchId, key, req.cycleId, { seatHolders: held });
+    return { key, req };
+  }
+
+  test("parallel hex joins on one T1 never pass SEAT.CAP.T1_LOBBY; the granted tickets all enter, later enters without a claim are refused", async () => {
+    const { key, req } = await openT1(SEAT.CAP.T1_LOBBY - 4);
+    const us = await Promise.all(Array.from({ length: 10 }, () => user()));
+    const joins = await Promise.all(us.map((u) => hexJoin(db, u, { server: W, tile: key, protocolV: PROTOCOL_V }, NOW)));
+    const granted = joins.flatMap((j, i) => (j.ok ? [{ u: us[i]!, ticket: j.body.ticket }] : []));
+    assert.equal(granted.length, 4, JSON.stringify(joins.filter((j) => !j.ok).map((j) => !j.ok && j.body.error)));
+    assert.ok(joins.every((j) => j.ok || j.body.error === "tile_full"));
+    const claims = await db.execute<{ n: number }>(sql`select coalesce(sum(seats), 0)::int as n from seat_claims where match_id = ${req.matchId}`);
+    assert.equal(claims.rows[0]!.n, 4);
+    // The admissions of the granted tickets, in parallel: every one enters (its claim lingers).
+    const enters = await Promise.all(
+      granted.map((g) => enterRaid(db, { matchId: req.matchId, entryId: g.ticket.entryId!, userId: g.u.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW))),
+    );
+    assert.deepEqual(enters.map((e) => e.status), ["accepted", "accepted", "accepted", "accepted"]);
+    // Entries without a claim (a ticket past its TTL), in parallel: the tile is full.
+    const late = await Promise.all(Array.from({ length: 3 }, () => user()));
+    const refused = await Promise.all(
+      late.map((u) => enterRaid(db, { matchId: req.matchId, entryId: randomUUID(), userId: u.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW))),
+    );
+    assert.deepEqual(refused.map((e) => e.reason), ["tile_full", "tile_full", "tile_full"]);
+    // tile_full_denied{tile, side, reason}: 6 lobby joins + 3 enters, all solo sides.
+    const m = await worldMetricCounts(db, "tile_full_denied", NOW);
+    assert.equal(m[metricLabels({ tile: `${W}:${key}`, side: "solo", reason: "tile_full" })], 9);
+  });
+
+  test("parallel entries on a T2 room without claims: one side never passes its quota, the room never passes SEAT.CAP", async () => {
+    await boot();
+    const { req } = await openRoom(T2);
+    await beat(req.matchId, T2, req.cycleId, { seatHolders: 0 });
+    const lead = await user();
+    const g = await guild(lead.userId, "QQ");
+    const members = [lead, ...(await Promise.all(Array.from({ length: sideSeatCap(2) + 3 }, () => user())))];
+    for (const m of members.slice(1)) await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${m.userId}, ${g}, 'member')`);
+    const enter = (u: string) => enterRaid(db, { matchId: req.matchId, entryId: randomUUID(), userId: u, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    const mine = await Promise.all(members.map((m) => enter(m.userId)));
+    assert.equal(mine.filter((r) => r.status === "accepted").length, sideSeatCap(2));
+    assert.ok(mine.filter((r) => r.status === "rejected").every((r) => r.reason === "side_full"));
+    const solo = await Promise.all(Array.from({ length: SEAT.CAP[2] }, () => user()));
+    const theirs = await Promise.all(solo.map((u) => enter(u.userId)));
+    assert.equal(theirs.filter((r) => r.status === "accepted").length, SEAT.CAP[2] - sideSeatCap(2));
+    assert.ok(theirs.filter((r) => r.status === "rejected").every((r) => r.reason === "tile_full"));
+    const m = await worldMetricCounts(db, "tile_full_denied", NOW);
+    assert.equal(m[metricLabels({ tile: `${W}:${T2}`, side: g, reason: "side_full" })], members.length - sideSeatCap(2));
+  });
+
+  test("the lobby claim and the entry count the same side: a guildless player in a guild's party is that guild's", async () => {
+    const { key, req } = await openT1(0);
+    const [lead, mate] = [await user(), await user()];
+    const g = await guild(lead.userId, "PQ");
+    const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${lead.userId}) returning id`);
+    await db.execute(sql`insert into party_members (user_id, party_id) values (${lead.userId}, ${p.rows[0]!.id}), (${mate.userId}, ${p.rows[0]!.id})`);
+    const j = await hexJoin(db, mate, { server: W, tile: key, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(j.ok, JSON.stringify(!j.ok && j.body));
+    const c = await db.execute<{ side: string }>(sql`select side from seat_claims where user_id = ${mate.userId} and kind = 'lobby'`);
+    assert.equal(c.rows[0]!.side, g, "the party's guild, not u:<id>");
+    const e = await enterRaid(db, { matchId: req.matchId, entryId: j.body.ticket.entryId!, userId: mate.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    assert.equal(e.side, g);
+  });
+
+  test("entry_limit_hit{level}: the free-kit refusals of the hex join and of raids/enter are counted by level", async () => {
+    const { key, req } = await openT1(0);
+    const vet = await user(undefined, ENTRY.FREE_KIT_LIMIT.MIN_LEVEL + 2);
+    for (let i = 0; i < ENTRY.FREE_KIT_LIMIT.MAX; i++) {
+      await addEntry({ matchId: randomUUID(), userId: vet.userId, tileKey: key, cycle: req.cycleId, status: "exited", createdAt: NOW - (20 - i) * MIN });
+    }
+    const j = await hexJoin(db, vet, { server: W, tile: key, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(!j.ok && j.body.error === "entry_limit");
+    const e = await enterRaid(db, { matchId: req.matchId, entryId: randomUUID(), userId: vet.userId, loadoutId: "", atMs: 0, targets: 0, bossAlive: false }, new Date(NOW));
+    assert.equal(e.reason, "entry_limit");
+    assert.deepEqual(await worldMetricCounts(db, "entry_limit_hit", NOW), { [`level=${ENTRY.FREE_KIT_LIMIT.MIN_LEVEL + 2}`]: 2 });
   });
 });
 
@@ -639,7 +750,8 @@ describe("open levels and the world minute", () => {
     assert.deepEqual(await rushCheck(db, W, NOW), { from: 1, to: 2 });
     assert.deepEqual(await rushCheck(db, W, NOW + 1000), { from: 2, to: 2 }, "never two raises on the same samples");
     // The minute: one sample per server per minute (a second call in the same minute writes nothing).
-    const later = NOW + 5 * MIN;
+    // Inside one minute whatever NOW is (a minute boundary between the two calls would give two samples).
+    const later = Math.floor((NOW + 5 * MIN) / MIN) * MIN + 10_000;
     const m1 = await worldMinute(db, later);
     const m2 = await worldMinute(db, later + 1000);
     assert.equal(m1.samples, 1);
@@ -673,5 +785,85 @@ describe("open levels and the world minute", () => {
     const m = await worldMinute(db, NOW + SEAT.LOBBY_CLAIM_TTL_MS + 1000);
     assert.equal(m.claimsExpired, 1);
     void users;
+  });
+});
+
+describe("the world map's T1 entry, the feed lines, the level by hand, the status card", () => {
+  test("a T1 is full on the map at SEAT.CAP.T1_LOBBY, where Drop here stops (not at the gate cap)", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await beat(req.matchId, T1A, req.cycleId, { seatHolders: SEAT.CAP.T1_LOBBY - 1 });
+    let t = (await worldHex(db, W, NOW))!.tiles.find((x) => x.k === T1A)!;
+    assert.equal(t.full, false);
+    await beat(req.matchId, T1A, req.cycleId, { seatHolders: SEAT.CAP.T1_LOBBY });
+    t = (await worldHex(db, W, NOW))!.tiles.find((x) => x.k === T1A)!;
+    assert.equal(t.full, true);
+    assert.equal(t.load, 4);
+    assert.ok(SEAT.CAP.T1_LOBBY < SEAT.CAP.T1_GATE);
+  });
+
+  test("server_opened: the first room heartbeat of a starting server posts `Server EU-1 is open` once, to every server", async () => {
+    await boot();
+    await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
+    const { req } = await openRoom(T1A);
+    const before = recentFeedPosts().length;
+    await beat(req.matchId, T1A, req.cycleId);
+    await beat(req.matchId, T1A, req.cycleId);
+    const lines = recentFeedPosts().slice(before);
+    assert.deepEqual(lines.map((l) => [l.kind, l.world, l.text]), [["server_opened", W, "Server EU-1 is open"]]);
+    assert.deepEqual(new Set(lines[0]!.channels), new Set([`sys:${W}`, `g:${W}`, "sys:eu2", "g:eu2"]));
+  });
+
+  test("sector_closes: a lower level posts one line per sector losing tiles; the admin override keeps the changelog and the audit", async () => {
+    await boot(NOW - 3 * DAY);
+    assert.deepEqual(closingSectors(3, 2), ["B"]);
+    assert.deepEqual(closingSectors(2, 1), ["C"]);
+    assert.deepEqual(closingSectors(3, 1), ["B", "C"]);
+    assert.deepEqual(closingSectors(1, 0), ["A"], "L1 → L0 closes the outer tiles of sector A");
+    assert.deepEqual(closingSectors(0, 2), []);
+    const admin = { id: (await user("vlad")).userId, nickname: "vlad" };
+    const up = await setWorldLevel(db, { serverId: W, level: 2, reason: "local run", by: admin.id, admin, now: NOW - DAY, seasonEndsAt: null });
+    assert.deepEqual(up, { ok: true, serverId: W, from: 0, to: 2 });
+    const before = recentFeedPosts().length;
+    const down = await setWorldLevel(db, { serverId: W, level: 1, reason: "quiet", by: admin.id, admin, now: NOW, seasonEndsAt: null });
+    assert.deepEqual(down, { ok: true, serverId: W, from: 2, to: 1 });
+    assert.deepEqual(recentFeedPosts().slice(before).map((l) => [l.kind, l.text, l.channels]), [["sector_closes", "Sector C closes — low population", [`sys:${W}`]]]);
+    const rows = await db.execute<{ source: string; level: number; prev_level: number; reason: string }>(sql`
+      select source, level, prev_level, reason from world_tile_open where world_id = ${W} order by id`);
+    assert.deepEqual(rows.rows.map((r) => [r.source, r.prev_level, r.level, r.reason]), [["init", 0, 0, "server created"], ["override", 0, 2, "local run"], ["override", 2, 1, "quiet"]]);
+    const audit = await db.execute<{ action: string; target: string; old_value: number; new_value: number }>(sql`
+      select action, target, old_value, new_value from admin_audit order by id`);
+    assert.deepEqual(audit.rows.map((r) => [r.action, r.target, r.old_value, r.new_value]), [["world_level_set", `world_tile_open.${W}`, 0, 2], ["world_level_set", `world_tile_open.${W}`, 2, 1]]);
+    // Refusals: the season's last days, an unknown server, a bad body.
+    const end = NOW + (OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS - 1) * DAY;
+    assert.equal((await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: "t", now: NOW, seasonEndsAt: end })).ok, false);
+    assert.deepEqual(await setWorldLevel(db, { serverId: "eu9", level: 1, reason: "x", by: "t", now: NOW, seasonEndsAt: null }), { ok: false, error: "no_server", message: "Нет такого открытого сервера." });
+    assert.equal(parseWorldLevelBody({ serverId: W, level: 4, reason: "x" }), null);
+    assert.equal(parseWorldLevelBody({ serverId: W, level: 1, reason: " " }), null);
+    const list = await worldLevels(db, NOW);
+    assert.deepEqual(list.map((s) => [s.serverId, s.level, s.changes.length]), [[W, 1, 3]]);
+  });
+
+  test("the daily recalculation going down posts sector_closes after its commit", async () => {
+    await boot(NOW - 10 * DAY);
+    await recordLevelChange(db, { worldId: W, at: NOW - 5 * DAY, level: 1, source: "override", reason: "test" });
+    const before = recentFeedPosts().length;
+    assert.deepEqual(await announceLevelDrop(db, W, 1, 0, NOW), ["A"]);
+    assert.deepEqual(await announceLevelDrop(db, W, 0, 1, NOW), []);
+    assert.deepEqual(recentFeedPosts().slice(before).map((l) => l.text), ["Sector A closes — low population"]);
+  });
+
+  test("the status card in the hex world: servers, seats held, running rooms, the level", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await openRoom(T2);
+    await beat(req.matchId, T1A, req.cycleId, { seatHolders: 7 });
+    const s = await hexWorldStatus(db, NOW);
+    assert.equal(s.online, true);
+    assert.equal(s.humans, 7);
+    assert.equal(s.shards, 2);
+    assert.equal(s.capacity, SERVER.CAPACITY);
+    assert.equal(s.boss, null);
+    assert.deepEqual(s.hex!.servers.map((x) => [x.id, x.status, x.players, x.level, x.rooms]), [[W, "open", 7, 0, 2]]);
   });
 });

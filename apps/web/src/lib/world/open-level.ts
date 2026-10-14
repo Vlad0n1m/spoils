@@ -8,22 +8,28 @@
  *   - the rush raise (W's world minute): world_fill_samples.fill of the last RUSH_HOLD_MS + a margin;
  *   - Vlad's manual override: one more change row (source 'override'), refused in the last
  *     OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS of the season (openLevelOverrideAllowed); the public changelog is
- *     the table itself.
+ *     the table itself. Handles: POST /api/admin/world/level (admins), apps/web/scripts/world-level.ts (CLI);
+ *   - a level going down posts `Sector C closes — low population` to the world feed (HW §4.2), one line per
+ *     sector losing tiles (announceLevelDrop, after the change is committed).
  * Every change is a new row, never an update: the history is the changelog.
  */
 import { sql } from "drizzle-orm";
 import {
   OPEN_LEVEL,
+  TILE,
+  hexLayout,
   openLevelAt,
   openLevelOverrideAllowed,
   recalcOpenLevel,
   rushRaise,
+  tilesAtLevel,
   type FillSample,
   type OpenLevel,
   type OpenLevelChange,
   type OpenLevelSource,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
+import { postFeedSafe } from "./feed-post";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -111,14 +117,46 @@ export async function rushCheck(db: Q, worldId: string, now: number): Promise<{ 
 
 /**
  * Vlad's manual override (HW §4.2): from the next wipe of each tile, like every change; refused in the
- * last OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS of the season (`seasonEndsAt` null: no end set → allowed).
+ * last OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS of the season (`seasonEndsAt` null: no end set → allowed) and for a
+ * server that does not exist or is closed. A lower level posts its sector_closes lines.
  */
 export async function overrideOpenLevel(
-  db: Q,
+  db: Db,
   a: { worldId: string; level: OpenLevel; reason: string; by: string; now: number; seasonEndsAt: number | null },
-): Promise<{ ok: true } | { ok: false; code: "season_end" | "bad_level" }> {
+): Promise<{ ok: true; from: OpenLevel; to: OpenLevel } | { ok: false; code: "season_end" | "bad_level" | "no_server" }> {
   if (!Number.isInteger(a.level) || a.level < 0 || a.level > 3) return { ok: false, code: "bad_level" };
   if (a.seasonEndsAt !== null && !openLevelOverrideAllowed(a.now, a.seasonEndsAt)) return { ok: false, code: "season_end" };
+  const srv = await db.execute<{ layout_id: string }>(sql`select layout_id from world_servers where id = ${a.worldId} and status <> 'closed'`);
+  if (!srv.rows[0]) return { ok: false, code: "no_server" };
+  const from = await currentLevel(db, a.worldId, a.now);
   await recordLevelChange(db, { worldId: a.worldId, at: a.now, level: a.level, source: "override", reason: a.reason.slice(0, 200), by: a.by });
-  return { ok: true };
+  await announceLevelDrop(db, a.worldId, from, a.level, a.now, srv.rows[0].layout_id);
+  return { ok: true, from, to: a.level };
+}
+
+/** Sectors that lose tiles when a server goes from level `from` to `to` (A → C → B order of HW §4.2), sorted. */
+export function closingSectors(from: OpenLevel, to: OpenLevel, layoutId: string = TILE.LAYOUT_ID): string[] {
+  if (to >= from) return [];
+  const layout = hexLayout(layoutId);
+  const stays = new Set(tilesAtLevel(to, layout));
+  const sectors = new Set<string>();
+  for (const k of tilesAtLevel(from, layout)) if (!stays.has(k)) sectors.add(layout.byKey.get(k)!.sector);
+  return [...sectors].sort();
+}
+
+/**
+ * HW §4.2: a lower level seals tiles at their next wipes — the feed says `Sector C closes — low population`
+ * now, one tile cycle ahead (a line per sector losing tiles; L1 → L0 closes the outer tiles of sector A).
+ * Call it after the change is committed (postFeed writes in its own transactions). Never throws.
+ */
+export async function announceLevelDrop(db: Db, worldId: string, from: OpenLevel, to: OpenLevel, now: number, layoutId?: string): Promise<string[]> {
+  if (to >= from) return [];
+  let lid = layoutId;
+  if (!lid) {
+    const r = await db.execute<{ layout_id: string }>(sql`select layout_id from world_servers where id = ${worldId}`);
+    lid = r.rows[0]?.layout_id ?? TILE.LAYOUT_ID;
+  }
+  const sectors = closingSectors(from, to, lid);
+  for (const sector of sectors) await postFeedSafe(db, { kind: "sector_closes", world: worldId, fields: { sector } }, now);
+  return sectors;
 }

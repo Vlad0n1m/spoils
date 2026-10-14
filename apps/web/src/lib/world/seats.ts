@@ -7,8 +7,24 @@
  * twice (the claim lingers SEAT.CLAIM_LINGER_MS to cover the heartbeat delay).
  */
 import { sql } from "drizzle-orm";
-import { SEAT, seatRefusal, type SeatRefusal, type TileTier } from "@extract/shared";
+import { SEAT, seatRefusal, sideKey, type SeatRefusal, type TileTier } from "@extract/shared";
 import type { Tx } from "../inventory/db";
+
+/**
+ * The side of a session (HW §9.4, plan §5 p. 125) — one definition for the lobby claim (hexJoin), the entry
+ * (raids/enter) and the hop reserve (WP-8): the player's guild, else the guild most of its party mates are
+ * in, else "u:<userId>". `guildId` = the player's own guild when the caller already read it.
+ */
+export async function sessionSide(tx: Pick<Tx, "execute">, userId: string, guildId: string | null): Promise<string> {
+  if (guildId) return sideKey(guildId, null, userId);
+  const r = await tx.execute<{ guild_id: string }>(sql`
+    select g.guild_id from party_members me
+    join party_members pm on pm.party_id = me.party_id and pm.user_id <> me.user_id
+    join guild_members g on g.user_id = pm.user_id
+    where me.user_id = ${userId}
+    group by g.guild_id order by count(*) desc, g.guild_id limit 1`);
+  return sideKey(null, r.rows[0]?.guild_id ?? null, userId);
+}
 
 export interface TileSeats {
   matchId: string;
@@ -67,20 +83,20 @@ export async function dropLobbyClaim(tx: Pick<Tx, "execute">, userId: string): P
 }
 
 /**
- * A lobby seat claim for the ticket's entry (SEAT.LOBBY_CLAIM_TTL_MS): one per user, a new one replaces
- * the old. Call after tileSeats + seatVerdict in the same transaction.
+ * A lobby seat claim for the ticket's entry (SEAT.LOBBY_CLAIM_TTL_MS, or `ttlMs`): one per user, a new one
+ * replaces the old. Call after tileSeats + seatVerdict in the same transaction.
  */
 export async function claimLobbySeat(
   tx: Pick<Tx, "execute">,
   s: Pick<TileSeats, "matchId" | "worldId" | "tileKey" | "tileCycle">,
-  a: { userId: string; side: string; entryId: string; seats?: number },
+  a: { userId: string; side: string; entryId: string; seats?: number; ttlMs?: number },
   now: number,
 ): Promise<void> {
   await dropLobbyClaim(tx, a.userId);
   await tx.execute(sql`
     insert into seat_claims (world_id, tile_key, tile_cycle, match_id, user_id, side, kind, seats, entry_id, expires_at)
     values (${s.worldId}, ${s.tileKey}, ${s.tileCycle}, ${s.matchId}, ${a.userId}, ${a.side}, 'lobby', ${Math.max(1, a.seats ?? 1)},
-      ${a.entryId}, ${new Date(now + SEAT.LOBBY_CLAIM_TTL_MS)})`);
+      ${a.entryId}, ${new Date(now + (a.ttlMs ?? SEAT.LOBBY_CLAIM_TTL_MS))})`);
 }
 
 /** The entry was admitted: its claim lingers SEAT.CLAIM_LINGER_MS more (until the heartbeat shows it). Returns whether one existed. */

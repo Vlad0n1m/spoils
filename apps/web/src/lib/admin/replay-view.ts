@@ -336,10 +336,37 @@ export interface PlayerInfo {
   runs: PlayerRun[];
 }
 
-/** Filter subject: one player's runtimes (key "u:<userId>") or one runtime (key "r:<r>"). */
+/**
+ * Filter subject: one player's runtimes (key "u:<userId>") or one runtime index (key "r:<r>"). Tile rooms
+ * reuse runtime indexes (HW §7.8), so a player's index is theirs only inside `lives` (per index, the
+ * [from, to) cycle-clock windows of their runtimes there); without `lives` the index is the subject's
+ * all the time (the Steppe: indexes never change hands).
+ */
 export interface Subject {
   key: string;
   rs: ReadonlySet<number>;
+  lives?: ReadonlyMap<number, ReadonlyArray<readonly [number, number]>>;
+}
+
+/** Is index `r` the subject's at cycle clock `t`? */
+export function subjectHas(subject: Subject, r: number, t: number): boolean {
+  if (!subject.rs.has(r)) return false;
+  const w = subject.lives?.get(r);
+  if (!w) return true;
+  return w.some(([from, to]) => t >= from && t < to);
+}
+
+/** Same identity of two spawns (a roster entry and the SPAWN event of the same runtime). */
+function sameLife(a: ReplaySpawn, b: ReplaySpawn): boolean {
+  return a.kind === b.kind && a.userId === b.userId && a.entryId === b.entryId && a.nickname === b.nickname && a.partyId === b.partyId;
+}
+
+/** One runtime on an index from cycle clock `t` (a SPAWN event's time, or the start of the chunk whose roster named it). */
+interface Life {
+  t: number;
+  spawn: ReplaySpawn;
+  /** From a SPAWN event (its real time), not a roster's chunk start. */
+  exact: boolean;
 }
 
 export const subjectKeyOf = (s: Pick<ReplaySpawn, "r" | "kind" | "userId">): string =>
@@ -350,8 +377,11 @@ export const subjectKeyOf = (s: Pick<ReplaySpawn, "r" | "kind" | "userId">): str
  * whatever order the chunks arrive in. `version` changes on every add (React memo key).
  */
 export class ReplayModel {
+  /** The latest known runtime of each index (bosses list, a click on the map uses spawnAt). */
   readonly spawns = new Map<number, ReplaySpawn>();
   readonly spawnT = new Map<number, number>();
+  /** Every runtime of each index by time (tile rooms reuse indexes, HW §7.8), oldest first. */
+  private readonly lives = new Map<number, Life[]>();
   private readonly bySeq = new Map<number, { events: NotableEvent[]; leaves: Leave[] }>();
   private cache: { version: number; events: NotableEvent[]; leaves: Leave[]; deaths: Death[] } | null = null;
   version = 0;
@@ -362,14 +392,11 @@ export class ReplayModel {
 
   add(c: ReplayChunkData): void {
     if (this.bySeq.has(c.seq)) return;
-    for (const s of c.roster) if (!this.spawns.has(s.r)) this.spawns.set(s.r, s);
+    for (const s of c.roster) this.addLife(s, c.startMs, false);
     const events: NotableEvent[] = [];
     for (const e of c.events) {
       if (e.type === "shot" || e.type === "hit") continue;
-      if (e.type === "spawn") {
-        this.spawns.set(e.spawn.r, e.spawn);
-        this.spawnT.set(e.spawn.r, e.t);
-      }
+      if (e.type === "spawn") this.addLife(e.spawn, e.t, true);
       events.push(e);
     }
     const leaves: Leave[] = [];
@@ -426,29 +453,87 @@ export class ReplayModel {
     return w ? w.t : null;
   }
 
-  name(r: number): string {
-    return spawnName(this.spawns.get(r), r);
+  /**
+   * A runtime on index `s.r` from `t`. A SPAWN event (`exact`) fixes when it came; a roster entry only says
+   * it was there at its chunk's start, so a roster life moves back to an earlier sighting of the same
+   * runtime, and a SPAWN of a runtime already known from a later roster replaces that guess. The latest
+   * life of an index is `spawns` / `spawnT`.
+   */
+  private addLife(s: ReplaySpawn, t: number, exact: boolean): void {
+    const list = this.lives.get(s.r) ?? [];
+    // No other runtime on the index between two sightings of `s`.
+    const clear = (a: number, b: number) => !list.some((o) => !sameLife(o.spawn, s) && o.t > Math.min(a, b) && o.t <= Math.max(a, b));
+    let done = false;
+    for (const l of list) {
+      if (!sameLife(l.spawn, s)) continue;
+      if (exact) {
+        if (l.exact && l.t === t) done = true;
+        else if (!l.exact && l.t >= t && clear(t, l.t)) {
+          l.t = t;
+          l.exact = true;
+          l.spawn = s;
+          done = true;
+        }
+      } else if ((l.t <= t || !l.exact) && clear(l.t, t)) {
+        if (!l.exact) l.t = Math.min(l.t, t);
+        done = true;
+      }
+      if (done) break;
+    }
+    if (!done) list.push({ t, spawn: s, exact });
+    list.sort((a, b) => a.t - b.t);
+    this.lives.set(s.r, list);
+    const last = list[list.length - 1]!;
+    this.spawns.set(s.r, last.spawn);
+    if (last.exact) this.spawnT.set(s.r, last.t);
+    else this.spawnT.delete(s.r);
   }
 
-  /** Humans seen so far, by first spawn. */
+  /** The runtime on index `r` at cycle clock `t` (the earliest known one before its first sighting). */
+  spawnAt(r: number, t: number): ReplaySpawn | undefined {
+    const list = this.lives.get(r);
+    if (!list || list.length === 0) return undefined;
+    let cur = list[0]!;
+    for (const l of list) if (l.t <= t) cur = l;
+    return cur.spawn;
+  }
+
+  /** The name of index `r` (at cycle clock `t`: tile rooms reuse indexes; without `t` the latest runtime). */
+  name(r: number, t?: number): string {
+    return spawnName(t === undefined ? this.spawns.get(r) : this.spawnAt(r, t), r);
+  }
+
+  /** Every runtime of every index with its [from, to) window, oldest first per index. */
+  private allLives(): Array<{ r: number; from: number; to: number; spawn: ReplaySpawn }> {
+    const out: Array<{ r: number; from: number; to: number; spawn: ReplaySpawn }> = [];
+    for (const [r, list] of this.lives) {
+      list.forEach((l, i) => out.push({ r, from: i === 0 ? -Infinity : l.t, to: list[i + 1]?.t ?? Infinity, spawn: l.spawn }));
+    }
+    return out;
+  }
+
+  /** Humans seen so far, by first spawn (one run per runtime: a reused index is another player's run). */
   players(): PlayerInfo[] {
     const byKey = new Map<string, PlayerInfo>();
-    const exits = new Map<number, { t: number; exit: string }>();
-    for (const e of this.events) if (e.type === "exit") exits.set(e.r, { t: e.t, exit: e.exit });
-    const leaveT = new Map<number, Leave>();
-    for (const l of this.leaves) leaveT.set(l.r, l);
-    const humans = [...this.spawns.values()].filter((s) => s.kind === "human").sort((a, b) => a.r - b.r);
-    for (const s of humans) {
+    const exits = new Map<number, Array<{ t: number; exit: string }>>();
+    for (const e of this.events) if (e.type === "exit") exits.set(e.r, [...(exits.get(e.r) ?? []), { t: e.t, exit: e.exit }]);
+    const leaves = new Map<number, Leave[]>();
+    for (const l of this.leaves) leaves.set(l.r, [...(leaves.get(l.r) ?? []), l]);
+    const humans = this.allLives().filter((x) => x.spawn.kind === "human").sort((a, b) => a.from - b.from || a.r - b.r);
+    for (const life of humans) {
+      const s = life.spawn;
       const key = subjectKeyOf(s);
       let p = byKey.get(key);
       if (!p) {
         p = { key, name: spawnName(s, s.r), color: s.color, level: s.level, guest: s.guest, partyId: s.partyId, runs: [] };
         byKey.set(key, p);
       }
-      const ex = exits.get(s.r);
-      const lv = leaveT.get(s.r);
+      const inLife = (t: number) => t >= life.from && t < life.to;
+      const ex = (exits.get(s.r) ?? []).find((x) => inLife(x.t));
+      const lv = (leaves.get(s.r) ?? []).find((x) => inLife(x.t));
       const leave = ex ? (ex.exit as PlayerRun["leave"]) : lv ? (lv.extracted ? "extract" : "dead") : null;
-      p.runs.push({ r: s.r, spawnT: this.spawnT.get(s.r) ?? null, leaveT: ex?.t ?? lv?.t ?? null, leave });
+      const own = this.lives.get(s.r)!.find((x) => x.spawn === s);
+      p.runs.push({ r: s.r, spawnT: own?.exact ? own.t : null, leaveT: ex?.t ?? lv?.t ?? null, leave });
       // The latest run's identity wins (level, colour and party can change between entries).
       p.name = spawnName(s, s.r);
       p.color = s.color;
@@ -458,7 +543,10 @@ export class ReplayModel {
     return [...byKey.values()];
   }
 
-  /** The subject of a filter key ("u:<userId>" → every runtime of that user, "r:<r>" → that runtime). */
+  /**
+   * The subject of a filter key ("u:<userId>" → every runtime of that user, each index only while it was
+   * theirs; "r:<r>" → that index).
+   */
   subject(key: string): Subject | null {
     if (key.startsWith("r:")) {
       const r = Number(key.slice(2));
@@ -466,8 +554,16 @@ export class ReplayModel {
     }
     if (key.startsWith("u:")) {
       const rs = new Set<number>();
-      for (const s of this.spawns.values()) if (subjectKeyOf(s) === key) rs.add(s.r);
-      return { key, rs };
+      const lives = new Map<number, Array<readonly [number, number]>>();
+      let shared = false;
+      for (const l of this.allLives()) {
+        const list = this.lives.get(l.r)!;
+        if (list.some((x) => subjectKeyOf(x.spawn) !== key)) shared = true;
+        if (subjectKeyOf(l.spawn) !== key) continue;
+        rs.add(l.r);
+        lives.set(l.r, [...(lives.get(l.r) ?? []), [l.from, l.to] as const]);
+      }
+      return shared ? { key, rs, lives } : { key, rs };
     }
     return null;
   }
@@ -508,22 +604,26 @@ export function eventCat(e: NotableEvent): EventCat | null {
   }
 }
 
-/** Does the event concern one of these runtimes? (The wipe concerns everyone.) */
-export function eventInvolves(e: ReplayEvent, rs: ReadonlySet<number>): boolean {
+/**
+ * Does the event concern one of these runtimes? (The wipe concerns everyone.) A Subject is matched at the
+ * event's time (subjectHas: a reused index is not its old runtime's).
+ */
+export function eventInvolves(e: ReplayEvent, who: ReadonlySet<number> | Subject): boolean {
+  const has = who instanceof Set ? (r: number) => who.has(r) : (r: number) => subjectHas(who as Subject, r, e.t);
   switch (e.type) {
     case "spawn":
-      return rs.has(e.spawn.r);
+      return has(e.spawn.r);
     case "kill":
-      return rs.has(e.victim) || rs.has(e.killer);
+      return has(e.victim) || has(e.killer);
     case "hit":
-      return rs.has(e.src) || rs.has(e.target);
+      return has(e.src) || has(e.target);
     case "loot":
-      return rs.has(e.r) || (e.target === "corpse" && rs.has(e.id));
+      return has(e.r) || (e.target === "corpse" && has(e.id));
     case "wev":
     case "wipe":
       return true;
     default:
-      return rs.has(e.r);
+      return has(e.r);
   }
 }
 
@@ -538,7 +638,7 @@ export function visibleEvents(events: readonly NotableEvent[], subject: Subject 
     const c = eventCat(e);
     if (!c || !cats.has(c)) continue;
     if (c === "loot" && !subject) continue;
-    if (subject && !eventInvolves(e, subject.rs)) continue;
+    if (subject && !eventInvolves(e, subject)) continue;
     out.push(e);
   }
   return out;
@@ -564,8 +664,12 @@ const WEV_TEXT: Readonly<Record<ReplayWorldEv, (zone: string) => string>> = {
 
 const weaponName = (w: KillWeapon | ""): string => (w === "grenade" ? "граната" : w ? (WEAPONS[w]?.name ?? w) : "");
 
-/** One line of the events list. `names(r)` = ReplayModel.name; `extractName(id)` = the map's extract name. */
-export function describeEvent(e: NotableEvent, names: (r: number) => string, extractName: (id: string) => string = (id) => id): string {
+/**
+ * One line of the events list. `names(r, t)` = ReplayModel.name (at the event's time: a reused index names
+ * the runtime it held then); `extractName(id)` = the map's extract name.
+ */
+export function describeEvent(e: NotableEvent, nameAt: (r: number, t: number) => string, extractName: (id: string) => string = (id) => id): string {
+  const names = (r: number) => nameAt(r, e.t);
   switch (e.type) {
     case "spawn": {
       const s = e.spawn;
@@ -608,12 +712,12 @@ export function eventFocus(e: NotableEvent, leaves: readonly Leave[]): { x: numb
 /** Where a subject is at t: its runtime on the map, else where it last left the map, else null. */
 export function subjectPos(subject: Subject, ents: readonly EntView[], leaves: readonly Leave[], t: number): { x: number; y: number; onMap: boolean } | null {
   let best: EntView | null = null;
-  for (const e of ents) if (subject.rs.has(e.r) && (!best || e.r > best.r)) best = e;
+  for (const e of ents) if (subjectHas(subject, e.r, t) && (!best || e.r > best.r)) best = e;
   if (best) return { x: best.x, y: best.y, onMap: true };
   let last: Leave | null = null;
   for (const l of leaves) {
     if (l.t > t) break;
-    if (subject.rs.has(l.r)) last = l;
+    if (subjectHas(subject, l.r, l.t)) last = l;
   }
   return last ? { x: last.x, y: last.y, onMap: false } : null;
 }

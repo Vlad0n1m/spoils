@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import {
   EVAC,
   PROTOCOL_V,
+  SEAT,
   SERVER,
   WORLD_MAP,
   hexLayout,
@@ -49,7 +50,9 @@ export async function worldHex(db: Q, serverId: string, now: number): Promise<Wo
     const cyc = tileCycleNow(t.phase, now);
     const held = heldSeats(l);
     players += held;
-    const cap = tileSeatCap(t.tier);
+    // A T1's map entry is its lobby entry: full (and its load bucket) by SEAT.CAP.T1_LOBBY, where "Drop here"
+    // stops (seatRefusal via "lobby"); gate arrivals may still fill it to T1_GATE.
+    const cap = t.tier === 1 ? SEAT.CAP.T1_LOBBY : tileSeatCap(t.tier);
     const room = l.room;
     const dto: WorldHexTileDto = {
       k: t.key,

@@ -15,7 +15,6 @@ import {
   lobbyEntryOpen,
   lobbyEntryTiles,
   serverPickErrorLabel,
-  sideKey,
   tileCycleNow,
   tileCycleOf,
   type WorldJoinHex,
@@ -42,7 +41,8 @@ import { claimPartyDrop, hexPartyJoinPlan, partyJoinPlan, type PartyJoinPlan } f
 import { guildmatesOnShards, membershipOf } from "../guild/guild";
 import { maintenancePhaseAt, readMaintenance } from "../world/flags";
 import { levelSource } from "../world/open-level";
-import { claimLobbySeat, dropLobbyClaim, seatVerdict, tileSeats } from "../world/seats";
+import { entryLimitHit, seatDenied } from "../world/metrics";
+import { claimLobbySeat, dropLobbyClaim, seatVerdict, sessionSide, tileSeats } from "../world/seats";
 import { guildHomeServer, partyServer, recommendServer, serverList } from "../world/servers";
 import { heldSeats, tileLiveStates, worldServer } from "../world/world-state";
 import { canFollowDrop } from "../social/rules";
@@ -503,7 +503,8 @@ export function pickLobbyTile(
   const room = cands.filter((c) => c.held + pick.need <= SEAT.CAP.T1_LOBBY);
   if (pick.firstRaid) {
     const ok = room.filter((c) => c.msLeft >= TILE.AUTO_PICK_MIN_LEFT_MS);
-    const busy = ok.filter((c) => c.held >= 1).sort((a, b) => loadBucket(a.held, SEAT.CAP.T1_GATE) - loadBucket(b.held, SEAT.CAP.T1_GATE) || b.msLeft - a.msLeft);
+    // The load bucket the world map shows for a T1 (of its lobby seats, lib/world/hex.ts).
+    const busy = ok.filter((c) => c.held >= 1).sort((a, b) => loadBucket(a.held, SEAT.CAP.T1_LOBBY) - loadBucket(b.held, SEAT.CAP.T1_LOBBY) || b.msLeft - a.msLeft);
     const pickIt = busy[0] ?? [...ok].sort((a, b) => b.msLeft - a.msLeft)[0];
     if (pickIt) return { key: pickIt.key };
   } else if (pick.tile !== "auto") {
@@ -639,9 +640,12 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
     }
     const p = pickLobbyTile(cands, { tile: want, firstRaid, need });
     if ("error" in p) {
-      return p.error === "tile_full"
-        ? fail(409, "tile_full", "That tile is full. Try another one.")
-        : fail(409, "tile_closed", "That tile is not taking new raiders right now.");
+      if (p.error === "tile_full") {
+        const side = await sessionSide(db, c.userId, c.kind === "user" ? ((await membershipOf(db, c.userId))?.guildId ?? null) : null);
+        await seatDenied(db, row.id, want, side, "tile_full", now);
+        return fail(409, "tile_full", "That tile is full. Try another one.");
+      }
+      return fail(409, "tile_closed", "That tile is not taking new raiders right now.");
     }
     const rr = await db.execute<TileRoomRow>(sql`
       select ${TILE_ROOM_COLS} from raids r where r.match_id = ${live.get(p.key)!.room!.matchId}`);
@@ -652,17 +656,21 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
   // 7. free-kit limit
   if (c.kind === "user") {
     const lvl = await db.execute<{ level: number }>(sql`select level from users where id = ${c.userId}`);
-    const waitMs = await freeKitWaitMs(db, c.userId, Number(lvl.rows[0]?.level ?? 0), await draftIsFreeKit(db, c.userId, body.entries), now);
-    if (waitMs > 0) return fail(409, "entry_limit", freeKitLimitLabel(waitMs), { retryInMs: waitMs });
+    const level = Number(lvl.rows[0]?.level ?? 0);
+    const waitMs = await freeKitWaitMs(db, c.userId, level, await draftIsFreeKit(db, c.userId, body.entries), now);
+    if (waitMs > 0) {
+      await entryLimitHit(db, level, now);
+      return fail(409, "entry_limit", freeKitLimitLabel(waitMs), { retryInMs: waitMs });
+    }
   }
 
   // 8. the seat
   const entryId = randomUUID();
   const tier = layout.byKey.get(room.tile_key)?.tier ?? 1;
   const following = !!plan?.drop && !plan.isNew;
+  // The side as raids/enter will count it (HW §9.4: own guild, else the party's majority guild, else solo).
+  const side = await sessionSide(db, c.userId, c.kind === "user" ? ((await membershipOf(db, c.userId))?.guildId ?? null) : null);
   const seat = await db.transaction(async (tx) => {
-    const guild = c.kind === "user" ? await membershipOf(tx, c.userId) : null;
-    const side = sideKey(guild?.guildId ?? null, null, c.userId);
     const s = await tileSeats(tx, room!.match_id, side, tier, now);
     if (!s) return { error: "tile_closed" as const };
     // A follower takes one of the seats its drop holds; with none left (expired, or taken), it needs a free seat like anyone.
@@ -685,6 +693,7 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
     }
     return { error: null };
   });
+  if (seat.error === "tile_full" || seat.error === "side_full") await seatDenied(db, room.world_id, room.tile_key, side, seat.error, now);
   if (seat.error === "tile_full") return fail(409, "tile_full", "That tile is full. Try another one.");
   if (seat.error === "side_full") return fail(409, "side_full", "Your side holds every seat it may on that tile.");
   if (seat.error) return fail(409, "tile_closed", "That tile is not taking new raiders right now.");
