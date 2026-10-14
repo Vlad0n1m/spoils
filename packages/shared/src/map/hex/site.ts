@@ -22,7 +22,7 @@ import { GEN, SITE_KINDS, TILE, type EdgeSlot, type SiteKind } from "../../world
 import { LOW, type GenCtx } from "../context.js";
 import { fenceLine } from "../props.js";
 import { WALK_CLEARANCE, getWalkGrid, stampSolids, type WalkWindow } from "../query.js";
-import type { MapCircle, MapData, MapRect, SiteAnchor, SiteSet } from "../types.js";
+import type { MapCircle, MapData, MapRect, SiteAnchor, SiteSet, WalkGrid } from "../types.js";
 import { overlaps } from "../util.js";
 import { rectHitsCorridor } from "./gates.js";
 import { polylineCrossings, rectDist2 } from "./plan.js";
@@ -477,23 +477,50 @@ export function reserveYard(ctx: GenCtx, rect: Rect, sets: readonly SiteSet[]): 
   }
 }
 
-/** The window of the walk grid that covers a yard's field (HW §6.6: the per-set walk patches). */
-export function siteWindow(map: MapData): WalkWindow | null {
-  if (!map.site) return null;
-  const g = getWalkGrid(map);
-  const f = map.site.field;
-  const c0 = Math.max(0, Math.floor(f.x / g.cell)), r0 = Math.max(0, Math.floor(f.y / g.cell));
-  const c1 = Math.min(g.cols - 1, Math.floor((f.x + f.w) / g.cell)), r1 = Math.min(g.rows - 1, Math.floor((f.y + f.h) / g.cell));
+/**
+ * The window of a walk grid (`cell`, `cols` × `rows`) that covers the yard's field and, with a set,
+ * every solid of that set grown by the walk clearance and a cell — the convoy's wrecks stand along its
+ * whole path, gate to gate, far outside the field.
+ */
+export function siteWalkWindow(g: Pick<WalkGrid, "cell" | "cols" | "rows">, field: Rect, set?: SiteSet): WalkWindow {
+  let x0 = field.x, y0 = field.y, x1 = field.x + field.w, y1 = field.y + field.h;
+  if (set) {
+    const m = WALK_CLEARANCE + g.cell;
+    for (const r of set.rects) {
+      x0 = Math.min(x0, r.x - m);
+      y0 = Math.min(y0, r.y - m);
+      x1 = Math.max(x1, r.x + r.w + m);
+      y1 = Math.max(y1, r.y + r.h + m);
+    }
+    for (const c of set.circles) {
+      x0 = Math.min(x0, c.x - c.r - m);
+      y0 = Math.min(y0, c.y - c.r - m);
+      x1 = Math.max(x1, c.x + c.r + m);
+      y1 = Math.max(y1, c.y + c.r + m);
+    }
+  }
+  const c0 = Math.max(0, Math.floor(x0 / g.cell)), r0 = Math.max(0, Math.floor(y0 / g.cell));
+  const c1 = Math.min(g.cols - 1, Math.floor(x1 / g.cell)), r1 = Math.min(g.rows - 1, Math.floor(y1 / g.cell));
   return { c0, r0, cols: c1 - c0 + 1, rows: r1 - r0 + 1 };
 }
 
 /**
- * The walk patch of building set `kind` (an index of SITE_KINDS): the base walk grid over the yard's
- * field with that set's MOVE solids stamped in (the same rasterisation as buildWalkGrid). A match
- * pastes it over its walk grid for its cycle (~16 thousand cells). Null without a yard.
+ * The window of the walk grid that a yard's walk patch covers (HW §6.6): the field; with `kind` (an
+ * index of SITE_KINDS) also every solid of that set (siteWalkWindow — the convoy's wrecks).
+ */
+export function siteWindow(map: MapData, kind?: number): WalkWindow | null {
+  if (!map.site) return null;
+  return siteWalkWindow(getWalkGrid(map), map.site.field, kind === undefined ? undefined : map.site.sets[kind]);
+}
+
+/**
+ * The walk patch of building set `kind` (an index of SITE_KINDS): the base walk grid over the set's
+ * window (the yard's field, and for the convoy every wreck along its path) with that set's MOVE solids
+ * stamped in (the same rasterisation as buildWalkGrid). A match pastes it over its walk grid for its
+ * cycle (~26 thousand cells for a yard set, up to ~90 thousand for the convoy). Null without a yard.
  */
 export function siteWalkPatch(map: MapData, kind: number): { window: WalkWindow; blocked: Uint8Array } | null {
-  const window = siteWindow(map);
+  const window = siteWindow(map, kind);
   const set = map.site?.sets[kind];
   if (!window || !set) return null;
   const g = getWalkGrid(map);

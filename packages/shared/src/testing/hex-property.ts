@@ -23,6 +23,9 @@ export function tilePropertyTest(tier: TileTier): void {
     assert.ok(tiles.length > 0);
     const failures: string[] = [];
     const times: number[] = [];
+    // One untimed tile first: the JIT compiles the generator on it (a server warms up once per process),
+    // and a quick run (HEX_TILE_SEEDS=20, where p95 is the slowest tile) must not time the compiler.
+    generateTile(tileDef(layout, tiles[0]!.key, PROPERTY_SEED_BASE - 1), { strict: false, validate: "none" });
     for (let i = 0; i < seeds; i++) {
       const t = tiles[i % tiles.length]!;
       const seed = PROPERTY_SEED_BASE + i;

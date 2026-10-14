@@ -17,7 +17,7 @@ import { EDGE_SLOTS, EVAC, GATE, GEN, SITE_KINDS, TILE, type EdgeSlot } from "..
 import { GenCtx } from "../context.js";
 import { generateMap } from "../generate.js";
 import { lockedRooms, matchCollisionIndex } from "../locks.js";
-import { getCollisionIndex, hasSiteOverlay, mapHash, setSiteKind, siteKindOn, siteOverlay, terrainAt } from "../query.js";
+import { buildWalkGrid, getCollisionIndex, getWalkGrid, hasSiteOverlay, mapHash, setSiteKind, siteKindOn, siteOverlay, terrainAt } from "../query.js";
 import { TERRAIN, type MapData } from "../types.js";
 import { distSqPointPolyline } from "../util.js";
 import { hexLayout } from "./layout.js";
@@ -249,6 +249,36 @@ test("hex tile: the yard on T2–T4 — every SITE_KINDS set with its anchors, i
   const idle = siteWalkPatch(T2, 0)!;
   assert.deepEqual(idle.window, patch.window);
   assert.ok(patch.blocked.some((b, i) => b !== idle.blocked[i]));
+});
+
+test("hex tile: a set's walk patch is exactly the walk grid with that set on, and nothing changes outside it (the convoy's wrecks too)", () => {
+  const ck = SITE_KINDS.indexOf("convoy");
+  let outsideField = 0;
+  for (const t of layout.tiles) {
+    const m = maps.get(t.key)!;
+    if (!m.site) continue;
+    const base = getWalkGrid(m);
+    for (let k = 0; k < SITE_KINDS.length; k++) {
+      // Every set on T2, the convoy on every tile (its wrecks line the path from gate to gate).
+      if (t.key !== "2,0" && k !== ck) continue;
+      const mine = matchCollisionIndex(getCollisionIndex(m));
+      setSiteKind(mine, m, k);
+      const full = buildWalkGrid(m, mine);
+      const { window: w, blocked } = siteWalkPatch(m, k)!;
+      for (let i = 0; i < full.blocked.length; i++) {
+        const c = i % full.cols, r = Math.floor(i / full.cols);
+        const inWin = c >= w.c0 && c < w.c0 + w.cols && r >= w.r0 && r < w.r0 + w.rows;
+        const want = inWin ? blocked[(r - w.r0) * w.cols + (c - w.c0)] : base.blocked[i];
+        if (full.blocked[i] !== want) assert.fail(`${t.key} ${SITE_KINDS[k]}: cell ${c},${r} ${full.blocked[i]} ≠ patch ${want} (in window: ${inWin})`);
+      }
+      if (k === ck) {
+        const f = m.site.field;
+        outsideField += m.site.sets[k]!.rects.filter((q) => q.x < f.x || q.y < f.y || q.x + q.w > f.x + f.w || q.y + q.h > f.y + f.h).length;
+      }
+    }
+  }
+  // The case this guards: most convoy wrecks stand outside the yard's field.
+  assert.ok(outsideField > 20, `${outsideField} convoy wrecks outside the field`);
 });
 
 test("hex tile: the recipe's zones fit with the yard shifted 512 px in any direction (HW §6.6)", () => {

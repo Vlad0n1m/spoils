@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { SOLID } from "../../geometry.js";
-import { EVAC, GATE, GEN, TILE, type EdgeSlot } from "../../world-rules.js";
+import { EVAC, GATE, GEN, SITE_KINDS, TILE, type EdgeSlot } from "../../world-rules.js";
 import { copyTileMap } from "../../testing/hex-map.js";
 import { generateMap } from "../generate.js";
 import { floodWalk, getWalkGrid } from "../query.js";
@@ -319,7 +319,15 @@ const cases: Case[] = [
     map: T2,
     full: true,
     f: (m) => m.site!.sets[0]!.rects.push(...ring(openInField, 300, T2.site!.sets[0]!.rects[0]?.k ?? "crate")),
-    want: /^set idle cuts off \d+ cells of the yard$/,
+    want: /^set idle cuts off \d+ reached cells$/,
+  },
+  {
+    // The convoy's wrecks stand along its path, gate to gate: the check covers the whole tile, not the field.
+    name: "convoy wrecks cut off ground outside the yard",
+    map: T2,
+    full: true,
+    f: (m) => m.site!.sets[SITE_KINDS.indexOf("convoy")]!.rects.push(...ring(offRoad, 300, "car")),
+    want: /^set convoy cuts off \d+ reached cells$/,
   },
   {
     name: "convoy path walled off",

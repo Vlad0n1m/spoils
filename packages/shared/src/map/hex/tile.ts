@@ -716,8 +716,8 @@ export interface ValidateTileOpts {
  * - GATE.CLEAR from gate centres (loot, zones, posts — also from arrival points —, spawns, extracts,
  *   the yard); GATE.ARRIVALS count, separation and visibility;
  * - each building set: its required anchors, islands ≤ GEN.SITE_ISLAND_MAX_PX, and with the set on,
- *   every cell of the yard's field that the base flood reached and the set does not cover is still
- *   reached (the yard's regions do not split);
+ *   every cell of the tile that the base flood reached and the set does not cover is still reached
+ *   (no region splits — the whole tile: the convoy's wrecks stand along its path, outside the yard);
  * - what the generator keeps by construction: arrival points in the GATE.ARRIVALS band; T1 spawns
  *   E0_CLEAR_PX from E0 and PORTER_ROAD_CLEAR_PX from the porter roads, GEN.SITE_SPAWN_CLEAR_PX from a
  *   yard field; zone margins (GEN.ZONE_EDGE_MARGIN_BLOCKS from the edge, ZONE_SITE_MARGIN_BLOCKS from
@@ -1189,8 +1189,7 @@ function validateSite(map: MapData, g: WalkGrid, reached: Uint8Array, errors: st
     if (close > 0) errors.push(`set ${set.kind}: ${close} islands closer than ${C} px`);
   }
   const start = floodStart(map)!;
-  const cols = g.cols;
-  site.sets.forEach((set, k) => {
+  site.sets.forEach((set) => {
     for (const [ak, n] of SITE_REQUIRED_ANCHORS[set.kind]) {
       const have = set.anchors.filter((a) => a.k === ak).length;
       if (have < n) errors.push(`set ${set.kind}: ${have} ${ak} anchors (want ${n})`);
@@ -1207,16 +1206,12 @@ function validateSite(map: MapData, g: WalkGrid, reached: Uint8Array, errors: st
     const gk: WalkGrid = { cell: g.cell, cols: g.cols, rows: g.rows, blocked };
     const rk = floodWalk(gk, start.x, start.y);
     for (const a of set.anchors) if (!reachedNear(gk, rk, a.x, a.y, 80)) errors.push(`set ${set.kind}: anchor ${a.k} at ${a.x},${a.y} unreachable`);
-    // Regions of the field keep their connectivity: a cell the base flood reached is reached with the set on (unless the set covers it).
-    const c0 = Math.max(0, Math.floor(f.x / g.cell)), c1 = Math.min(cols - 1, Math.floor((f.x + f.w) / g.cell));
-    const r0 = Math.max(0, Math.floor(f.y / g.cell)), r1 = Math.min(g.rows - 1, Math.floor((f.y + f.h) / g.cell));
+    // Regions keep their connectivity: a cell the base flood reached is reached with the set on (unless
+    // the set covers it) — over the whole tile, not only the field: the convoy's wrecks stand along its
+    // path from gate to gate.
     let cut = 0;
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-      const i = r * cols + c;
-      if (reached[i] && !blocked[i] && !rk[i]) cut++;
-    }
-    if (cut > 0) errors.push(`set ${set.kind} cuts off ${cut} cells of the yard`);
-    void k;
+    for (let i = 0; i < reached.length; i++) if (reached[i] && !blocked[i] && !rk[i]) cut++;
+    if (cut > 0) errors.push(`set ${set.kind} cuts off ${cut} reached cells`);
   });
   // The convoy path: every ~256 px of it reached (its ends sit on the gate centres, at the edge).
   const p = site.convoyPath;
