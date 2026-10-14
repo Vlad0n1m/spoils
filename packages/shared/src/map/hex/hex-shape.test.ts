@@ -320,6 +320,31 @@ test("hex shape: segments stop at the edge (bullets, rays), grenades bounce", ()
   assert.deepEqual(hexSegmentExit(CX, CY, CX + 1, CY, -5), hexSegmentExit(CX, CY, CX + 1, CY, 0));
 });
 
+test("hex shape: a non-finite segment stops at its start instead of flying through the edge", () => {
+  // The review probe: hexSegmentExit(CX, CY, NaN, CY) was null ("the end stays inside"), so a bullet with a
+  // NaN end (a bad aim vector) crossed the rim; clampToTile already sends non-finite input to the centre.
+  const g = hexGateCentre(2);
+  const nearSE = { x: CX + (g.x - CX) * 0.9, y: CY + (g.y - CY) * 0.9 };
+  for (const bad of [Number.NaN, Infinity, -Infinity]) {
+    assert.deepEqual(hexSegmentExit(CX, CY, bad, CY), { t: 0, slot: hexNearestEdge(CX, CY) });
+    assert.deepEqual(hexSegmentExit(nearSE.x, nearSE.y, nearSE.x, bad), { t: 0, slot: 2 }, "the edge nearest the start");
+    assert.deepEqual(hexSegmentExit(bad, CY, CX, CY), { t: 0, slot: 0 }, "no finite start: slot 0");
+  }
+});
+
+test("hex shape: the shared geometry is frozen — a write cannot move an edge for every room", () => {
+  assert.throws(() => {
+    (HEX_VERTICES[0] as { x: number }).x = 0;
+  }, TypeError);
+  assert.throws(() => {
+    (HEX_EDGE_FRAMES[1] as { nx: number }).nx = 0;
+  }, TypeError);
+  assert.throws(() => {
+    (HEX_HALF_PLANES[2] as { nn: number }).nn = 1;
+  }, TypeError);
+  assert.equal(inHex(TILE.HEX.CX + TILE.HEX.R, TILE.HEX.CY), true);
+});
+
 test("hex shape: grid masks — RIM cells by their centre, 68 chunks fully outside (GEN.RIM_CHUNKS)", () => {
   const n = TILE.SIZE / WORLD.CHUNK;
   let outside = 0;

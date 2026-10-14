@@ -14,41 +14,46 @@ import { tilePhase } from "./schedule.js";
 export type EdgeKind = "gate" | "home" | "rim";
 export const SECTORS: readonly SectorId[] = ["A", "B", "C"];
 
+/**
+ * The layout is static and shared by every room of a process (hexLayout memoises it), so it is
+ * read-only all the way down — typed and frozen: a sealed gate is a gate state, never a write into
+ * the layout (HW §2.2).
+ */
 export interface HexEdge {
-  slot: EdgeSlot;
-  kind: EdgeKind;
+  readonly slot: EdgeSlot;
+  readonly kind: EdgeKind;
   /** Key of the neighbour behind a gate (a sealed neighbour stays a gate; its gate state is `sealed`). */
-  to: string | null;
+  readonly to: string | null;
 }
 
 export interface HexTile extends Axial {
-  key: string;
+  readonly key: string;
   /** "hex/<layoutId>/<q>/<r>". */
-  mapId: string;
-  name: string;
-  tier: TileTier;
-  biome: Biome;
-  ring: number;
+  readonly mapId: string;
+  readonly name: string;
+  readonly tier: TileTier;
+  readonly biome: Biome;
+  readonly ring: number;
   /** Orbit 1..9 of the 120° rotation. */
-  orbit: number;
-  sector: SectorId;
+  readonly orbit: number;
+  readonly sector: SectorId;
   /** Wipe phase (schedule.ts). */
-  phase: number;
+  readonly phase: number;
   /** Six edges by slot. */
-  edges: readonly HexEdge[];
+  readonly edges: readonly HexEdge[];
   /** Slots with a gate, ascending. */
-  gateSlots: readonly EdgeSlot[];
+  readonly gateSlots: readonly EdgeSlot[];
   /** Slot of the `home` edge (T1 only). */
-  homeSlot: EdgeSlot | null;
+  readonly homeSlot: EdgeSlot | null;
 }
 
 export interface HexLayout {
-  id: string;
+  readonly id: string;
   /** Orbit by orbit, sectors A, B, C inside an orbit (the HW §2.3 table order). */
-  tiles: readonly HexTile[];
-  byKey: ReadonlyMap<string, HexTile>;
-  sectors: Readonly<Record<SectorId, readonly string[]>>;
-  orbits: number;
+  readonly tiles: readonly HexTile[];
+  readonly byKey: ReadonlyMap<string, HexTile>;
+  readonly sectors: Readonly<Record<SectorId, readonly string[]>>;
+  readonly orbits: number;
 }
 
 /** One tile of an orbit row: axial (q, r) and the tile's name. */
@@ -66,6 +71,15 @@ export interface HexOrbitRow {
   readonly tiles: readonly [HexRowTile, HexRowTile, HexRowTile];
 }
 
+/** Freeze an object and everything inside it (plain data: arrays and records). */
+function deepFreeze<T>(v: T): T {
+  if (typeof v === "object" && v !== null && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    for (const k of Object.keys(v)) deepFreeze((v as Record<string, unknown>)[k]);
+  }
+  return v;
+}
+
 const row = (orbit: number, tier: TileTier, biome: Biome, a: HexRowTile, b: HexRowTile, c: HexRowTile): HexOrbitRow => ({ orbit, tier, biome, tiles: [a, b, c] });
 const at = (q: number, r: number, name: string): HexRowTile => ({ q, r, name });
 
@@ -74,7 +88,7 @@ const at = (q: number, r: number, name: string): HexRowTile => ({ q, r, name });
  * changes with any tier, biome, name or position of a tile. Ring, phase, edges and sectors' key
  * lists follow from these rows. HW §2.3, orbit by orbit, sectors A, B, C.
  */
-export const HEX_LAYOUTS: Readonly<Record<string, readonly HexOrbitRow[]>> = {
+export const HEX_LAYOUTS: Readonly<Record<string, readonly HexOrbitRow[]>> = deepFreeze({
   s1a: [
     row(1, 1, "farmland", at(1, 0, "Mill Creek"), at(-1, 1, "Larkspur"), at(0, -1, "Northgate Fields")),
     row(2, 1, "steppe", at(1, -1, "Copper Hollow"), at(0, 1, "Southwind"), at(-1, 0, "Old Pike")),
@@ -86,7 +100,7 @@ export const HEX_LAYOUTS: Readonly<Record<string, readonly HexOrbitRow[]>> = {
     row(8, 4, "industrial", at(3, -2, "The Furnace"), at(-1, 3, "Deadlight"), at(-2, -1, "Black Pylon")),
     row(9, 3, "forest", at(3, -1, "Ashfall"), at(-2, 3, "Gallows Pass"), at(-1, -2, "Vanta Wood")),
   ],
-};
+});
 
 /** Layout ids this build knows. */
 export const HEX_LAYOUT_IDS: readonly string[] = Object.keys(HEX_LAYOUTS);
@@ -115,7 +129,10 @@ function build(id: string, rows: readonly HexOrbitRow[]): HexLayout {
   });
   const sectors: Record<SectorId, string[]> = { A: [], B: [], C: [] };
   for (const t of tiles) sectors[t.sector].push(t.key);
-  return { id, tiles, byKey: new Map(tiles.map((t) => [t.key, t])), sectors, orbits: rows.length };
+  deepFreeze(tiles);
+  deepFreeze(sectors);
+  // A Map cannot be frozen; ReadonlyMap keeps writers out at compile time and byKey is built here only.
+  return Object.freeze({ id, tiles, byKey: new Map(tiles.map((t) => [t.key, t])), sectors, orbits: rows.length });
 }
 
 const memo = new Map<string, HexLayout>();

@@ -290,6 +290,29 @@ test("hex layout s1a: rings — ring 2 is 9 T2 + 3 T3; ring 3 is three runs T3�
   assert.deepEqual(runs, ["343", "343", "343"]);
 });
 
+test("hex layout s1a: the shared layout and its data are frozen — a write cannot reshape the world for every room", () => {
+  // The review probe: hexLayout() is memoised per process, and `tile.edges[0].kind = "sealed"` stuck for every caller.
+  const t = L.tiles[0]!;
+  const e = t.edges[0]!;
+  assert.throws(() => {
+    (e as { kind: string }).kind = "sealed";
+  }, TypeError);
+  assert.throws(() => {
+    (t as { phase: number }).phase = 0;
+  }, TypeError);
+  assert.throws(() => (L.tiles as HexTile[]).push(t), TypeError);
+  assert.throws(() => (L.sectors.A as string[]).push("9,9"), TypeError);
+  assert.throws(() => (t.gateSlots as EdgeSlot[]).pop(), TypeError);
+  const row0 = HEX_LAYOUTS[TILE.LAYOUT_ID]![0]!;
+  assert.throws(() => {
+    (row0 as { tier: number }).tier = 4;
+  }, TypeError);
+  assert.throws(() => {
+    (row0.tiles[0] as { name: string }).name = "X";
+  }, TypeError);
+  assert.equal(hexLayout().tiles[0]!.edges[0]!.kind, e.kind);
+});
+
 // ---------------------------------------------------------------- schedule
 
 test("hex schedule: phases, cycles on the UTC grid of the engine, room life (HW §3.2)", () => {
@@ -517,17 +540,92 @@ test("hex open levels: lobby entry tiles — open T1 with entry open", () => {
   });
 });
 
+const DAY = 86_400_000;
+/** 00:05 UTC (OPEN_LEVEL.RECALC_AT_UTC) of day `d`. */
+const recalcAt = (d: number) => d * DAY + 5 * MIN;
+
 test("hex open levels: daily recalculation — up at once, down after DOWN_AFTER_DAYS days in a row", () => {
   assert.equal(OPEN_LEVEL.DOWN_AFTER_DAYS, 2);
-  assert.equal(recalcOpenLevel(0, []), 0);
-  assert.equal(recalcOpenLevel(0, [10, 200]), 3, "up at once");
-  assert.equal(recalcOpenLevel(1, [30, 90]), 2);
-  assert.equal(recalcOpenLevel(3, [200, 100]), 3, "one low day is not enough");
-  assert.equal(recalcOpenLevel(3, [100]), 3, "fewer days than DOWN_AFTER_DAYS");
-  assert.equal(recalcOpenLevel(3, [100, 90]), 2);
-  assert.equal(recalcOpenLevel(3, [10, 50]), 1, "down to the highest level the days earned");
-  assert.equal(recalcOpenLevel(3, [500, 10, 5]), 0);
-  assert.equal(recalcOpenLevel(2, [100, 10, 120]), 2);
+  assert.equal(OPEN_LEVEL.RECALC_AT_UTC, "00:05");
+  const now = recalcAt(20_000);
+  assert.equal(recalcOpenLevel(0, [], now), 0);
+  assert.equal(recalcOpenLevel(0, [10, 200], now), 3, "up at once");
+  assert.equal(recalcOpenLevel(1, [30, 90], now), 2);
+  assert.equal(recalcOpenLevel(3, [200, 100], now), 3, "one low day is not enough");
+  assert.equal(recalcOpenLevel(3, [100], now), 3, "fewer days than DOWN_AFTER_DAYS");
+  assert.equal(recalcOpenLevel(3, [100, 90], now), 2);
+  assert.equal(recalcOpenLevel(3, [10, 50], now), 1, "down to the highest level the days earned");
+  assert.equal(recalcOpenLevel(3, [500, 10, 5], now), 0);
+  assert.equal(recalcOpenLevel(2, [100, 10, 120], now), 2);
+  // The level in force at `now` is the current one: a history works like a constant that long ago.
+  const old: OpenLevelSource = { levels: [{ at: 0, level: 3 }] };
+  assert.equal(recalcOpenLevel(old, [100, 90], now), 2);
+  assert.equal(recalcOpenLevel(old, [200, 100], now), 3);
+});
+
+test("hex open levels: a rush raise or Vlad's override is not undone by the next daily run", () => {
+  const d = 20_000;
+  // The review probe: L1 for weeks, the open tiles fill up at 23:00 → rush raise to L2. The 7-day p75
+  // still earns L1, so the 00:05 run used to drop L2 an hour later (sector C sealing while full).
+  const rush: OpenLevelSource = { levels: [{ at: 0, level: 1 }, { at: d * DAY + 23 * 60 * MIN, level: 2 }] };
+  assert.equal(recalcOpenLevel(rush, [30, 30], recalcAt(d + 1)), 2, "one midnight on L2: not yet");
+  assert.equal(recalcOpenLevel(rush, [30, 30, 30], recalcAt(d + 2)), 1, "two midnights on L2 and two low days: down");
+  assert.equal(recalcOpenLevel(rush, [30, 30, 200], recalcAt(d + 2)), 3, "up is still at once");
+  assert.equal(recalcOpenLevel(rush, [30, 90, 30], recalcAt(d + 2)), 2, "a day that earned L2 keeps it");
+  // A cron that fires a little early or late counts the same midnights.
+  assert.equal(recalcOpenLevel(rush, [30, 30, 30], d * DAY + 2 * DAY + 4 * MIN), 1);
+  assert.equal(recalcOpenLevel(rush, [30, 30], d * DAY + 2 * DAY - 1), 2);
+  // Vlad's override to L3 at 23:59: held through the next run, the run after decides by the days.
+  const override: OpenLevelSource = { levels: [{ at: 0, level: 0 }, { at: d * DAY + DAY - MIN, level: 3 }] };
+  assert.equal(recalcOpenLevel(override, [10, 10], recalcAt(d + 1)), 3);
+  assert.equal(recalcOpenLevel(override, [10, 10, 10], recalcAt(d + 2)), 0);
+  // The run's own change counts from its day: up at 00:05 of day d, down possible at day d + 2 —
+  // the same as before (day d earned the raise, so day d + 1 alone was never enough).
+  const up: OpenLevelSource = { levels: [{ at: 0, level: 1 }, { at: recalcAt(d), level: 3 }] };
+  assert.equal(recalcOpenLevel(up, [200, 30], recalcAt(d + 1)), 3);
+  assert.equal(recalcOpenLevel(up, [200, 30, 30], recalcAt(d + 2)), 1);
+  // A row that repeats the level is not a change: it does not restart the count.
+  const repeat: OpenLevelSource = { levels: [{ at: 0, level: 2 }, { at: recalcAt(d + 1) - MIN, level: 2 }] };
+  assert.equal(recalcOpenLevel(repeat, [30, 30], recalcAt(d + 1)), 1);
+});
+
+test("hex open levels: a missing daily p75 (non-finite) is no measurement, not an empty server", () => {
+  const now = recalcAt(20_000);
+  assert.equal(recalcOpenLevel(3, [Number.NaN, Number.NaN], now), 3, "the review probe: two NaN days used to drop L3 to L0");
+  assert.equal(recalcOpenLevel(3, [10, Number.NaN], now), 3, "a missing latest day changes nothing");
+  assert.equal(recalcOpenLevel(3, [Number.NaN, 10], now), 3, "a missing day among the last DOWN_AFTER_DAYS blocks the way down");
+  assert.equal(recalcOpenLevel(1, [Number.NaN, Infinity], now), 1);
+  assert.equal(recalcOpenLevel(1, [Number.NaN, 200], now), 3, "a measured latest day still raises");
+  assert.equal(recalcOpenLevel(3, [Number.NaN, 10, 10], now), 0, "the missing day is out of the last two");
+});
+
+test("hex open levels: a bad level row or constant never crashes the planner nor opens a level that does not exist", () => {
+  const at = 640_000 * TILE.CYCLE_MS;
+  // The review probe: openTiles(4) / a stored row with level 7 / NaN threw a TypeError (no tile set for that level).
+  const bad = [
+    [4, 3], [7.9, 3], [-2, 0], [1.6, 1], [Number.NaN, 0], [Infinity, 0], ["2", 0], [null, 0], [undefined, 0],
+  ] as const;
+  for (const [src, want] of bad) {
+    const s = src as unknown as OpenLevelSource;
+    assert.equal(openLevelAt(s, at), want, String(src));
+    assert.deepEqual(openTiles(s, at), tilesAtLevel(want), String(src));
+    assert.deepEqual(tilesAtLevel(src as unknown as OpenLevel), tilesAtLevel(want), String(src));
+    assert.equal(rushRaise(s, [], at), want);
+    assert.equal(openLevelChangedAt(s, at), -Infinity);
+  }
+  // In a history, a row with a non-finite time or a non-number level is skipped; a number is clamped.
+  const rows = {
+    levels: [
+      { at: 0, level: 1 }, { at: Number.NaN, level: 3 }, { at: at - 10 * DAY, level: "3" }, null, { at: at - 9 * DAY, level: Number.NaN },
+      { at: at - 8 * DAY, level: 9 },
+    ],
+  } as unknown as OpenLevelSource;
+  assert.equal(openLevelAt(rows, at), 3);
+  assert.equal(openLevelAt(rows, at - 8 * DAY - 1), 1);
+  assert.equal(openLevelChangedAt(rows, at), at - 8 * DAY);
+  assert.deepEqual(openTiles(rows, at), tilesAtLevel(3));
+  assert.equal(openLevelAt({ levels: [{ at: Number.NaN, level: 2 }] } as OpenLevelSource, at), 0, "no valid row: L0");
+  assert.equal(openLevelAt({ levels: "x" } as unknown as OpenLevelSource, at), 0);
 });
 
 test("hex open levels: rush raise — open tiles ≥ RUSH_FILL of their seats for RUSH_HOLD_MS", () => {

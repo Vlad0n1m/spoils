@@ -25,14 +25,16 @@ export const HEX_DEPTH_DIV = 2 * R;
 export const HEX_EDGE_LIMIT = 2 * A * R;
 
 /** Vertex k is the clockwise end of edge k (shared by edges k and k + 1): x 40 / 16 344 at y CY for k 4 / 1. */
-export const HEX_VERTICES: ReadonlyArray<{ readonly x: number; readonly y: number }> = Object.freeze([
-  { x: CX + H, y: CY - A },
-  { x: CX + R, y: CY },
-  { x: CX + H, y: CY + A },
-  { x: CX - H, y: CY + A },
-  { x: CX - R, y: CY },
-  { x: CX - H, y: CY - A },
-]);
+export const HEX_VERTICES: ReadonlyArray<{ readonly x: number; readonly y: number }> = Object.freeze(
+  [
+    { x: CX + H, y: CY - A },
+    { x: CX + R, y: CY },
+    { x: CX + H, y: CY + A },
+    { x: CX - H, y: CY + A },
+    { x: CX - R, y: CY },
+    { x: CX - H, y: CY - A },
+  ].map((v) => Object.freeze(v)),
+);
 
 /** One edge as a half-plane: the outward normal (nx, ny) in the 2R scale and its squared length. */
 export interface HexHalfPlane {
@@ -60,8 +62,9 @@ export const HEX_EDGE_FRAMES: readonly HexEdgeFrame[] = Object.freeze(
     const b = HEX_VERTICES[slot]!;
     const tx = b.x - a.x;
     const ty = b.y - a.y;
-    // Inward normal: t turned a quarter clockwise on screen (y down) — (−ty, tx).
-    return { slot, gx: (a.x + b.x) / 2, gy: (a.y + b.y) / 2, tx, ty, nx: -ty, ny: tx, ll: tx * tx + ty * ty };
+    // Inward normal: t turned a quarter clockwise on screen (y down) — (−ty, tx). Frozen: one process
+    // serves every room, so a caller that wrote into a frame would move the edge for all of them.
+    return Object.freeze({ slot, gx: (a.x + b.x) / 2, gy: (a.y + b.y) / 2, tx, ty, nx: -ty, ny: tx, ll: tx * tx + ty * ty });
   }),
 );
 
@@ -70,7 +73,7 @@ export const HEX_HALF_PLANES: readonly HexHalfPlane[] = Object.freeze(
     // Outward normal in the 2R scale: −2·n (n is R long on N/S, ≈ R on the slanted edges).
     const nx = -2 * f.nx;
     const ny = -2 * f.ny;
-    return { slot: f.slot, nx, ny, nn: nx * nx + ny * ny };
+    return Object.freeze({ slot: f.slot, nx, ny, nn: nx * nx + ny * ny });
   }),
 );
 
@@ -192,8 +195,13 @@ export function clampToTile(x: number, y: number, r = 0): { x: number; y: number
  * Where a segment (a bullet, a ray, a thrown grenade; a circle of radius r) first leaves the
  * hexagon: t ∈ [0, 1] along (x0, y0) → (x1, y1) and the edge it crosses; null when the end stays
  * inside. A start already outside gives t = 0. r is capped below the apothem, as in clampToTile.
+ * A non-finite end is not "inside": every comparison with NaN is false, so it would fly through the
+ * edge — it stops at its start (t = 0, the edge nearest the start, or slot 0 with no finite start).
  */
 export function hexSegmentExit(x0: number, y0: number, x1: number, y1: number, r = 0): { t: number; slot: EdgeSlot } | null {
+  if (!(Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1))) {
+    return { t: 0, slot: Number.isFinite(x0) && Number.isFinite(y0) ? hexNearestEdge(x0, y0) : 0 };
+  }
   const lim = insetLimit(r);
   let best: { t: number; slot: EdgeSlot } | null = null;
   for (const p of HEX_HALF_PLANES) {

@@ -18,9 +18,29 @@ import { lobbyEntryOpen, tileCycleAt, tileCycleNow, tileCycleOf } from "./schedu
 const DAY = 24 * 60 * 60_000;
 const MAX_LEVEL = OPEN_LEVEL.LEVELS.length - 1;
 
+/**
+ * A level as stored (a level change row, Vlad's override, a caller's constant): a number floors and
+ * clamps into L0..L3; anything else (NaN, a string, null) is no level. One bad row must not take the
+ * world planner down (levelSet has no set for L7) nor open a level that does not exist.
+ */
+function levelOf(l: unknown): OpenLevel | null {
+  if (typeof l !== "number" || !Number.isFinite(l)) return null;
+  return Math.max(0, Math.min(MAX_LEVEL, Math.floor(l))) as OpenLevel;
+}
+
+/** A change row that counts: an object with a finite time and a level (levelOf). */
+function validChange(c: OpenLevelChange | null | undefined): c is OpenLevelChange {
+  return typeof c === "object" && c !== null && Number.isFinite(c.at) && levelOf(c.level) !== null;
+}
+
+/** The change rows of a source; null for a constant (or anything that is not a `{ levels: [...] }`). */
+function changesOf(src: OpenLevelSource): readonly OpenLevelChange[] | null {
+  return typeof src === "object" && src !== null && Array.isArray(src.levels) ? src.levels : null;
+}
+
 /** Keys of the tiles a level opens, in layout order (L0 Core — an explicit list; L1–L3 — whole sectors). */
 export function tilesAtLevel(level: OpenLevel, layout: HexLayout = hexLayout()): string[] {
-  const def = OPEN_LEVEL.LEVELS[Math.max(0, Math.min(MAX_LEVEL, Math.floor(level)))]!;
+  const def = OPEN_LEVEL.LEVELS[levelOf(level) ?? 0]!;
   const listed = new Set<string>(def.tiles);
   const sectors = new Set<string>(def.sectors);
   return layout.tiles.filter((t) => listed.has(t.key) || sectors.has(t.sector)).map((t) => t.key);
@@ -32,19 +52,25 @@ export interface OpenLevelChange {
   readonly level: OpenLevel;
 }
 
-/** A server's open level: a constant, or its changes (any order; the earliest one also covers the time before it). */
+/**
+ * A server's open level: a constant, or its changes (any order; the earliest one also covers the time
+ * before it). A row with a non-finite time or a level that is not a number is skipped; a level out of
+ * L0..L3 is clamped (a constant that is not a number is L0).
+ */
 export type OpenLevelSource = OpenLevel | { readonly levels: readonly OpenLevelChange[] };
 
 /** Level in force at `at`. Equal timestamps: the later entry wins. No changes at all: L0. */
 export function openLevelAt(src: OpenLevelSource, at: number): OpenLevel {
-  if (typeof src === "number") return src;
+  const rows = changesOf(src);
+  if (rows === null) return levelOf(src) ?? 0;
   let best: OpenLevelChange | null = null;
   let first: OpenLevelChange | null = null;
-  for (const c of src.levels) {
+  for (const c of rows) {
+    if (!validChange(c)) continue;
     if (first === null || c.at < first.at) first = c;
     if (c.at <= at && (best === null || c.at >= best.at)) best = c;
   }
-  return (best ?? first)?.level ?? 0;
+  return levelOf((best ?? first)?.level) ?? 0;
 }
 
 /** Open state of one tile at `at` (the world map DTO: open, closesAfterWipe). */
@@ -102,19 +128,39 @@ export function lobbyEntryTiles(src: OpenLevelSource, at: number, layout: HexLay
 }
 
 /**
- * Daily recalculation (OPEN_LEVEL.RECALC_AT_UTC, cron economy-daily) from the daily p75 of concurrent
- * active players, oldest first: up at once to what the latest day earns; down only when each of the
- * last OPEN_LEVEL.DOWN_AFTER_DAYS days earned less than `current` — then to the highest level those
- * days earned. Fewer days than that: never down.
+ * UTC day boundaries (00:00) passed since the open level last changed (openLevelChangedAt), at `now`:
+ * how many daily recalculations ran on the level in force. Midnights, not 00:05 marks, so a cron that
+ * fires a little early or late counts the same. Infinity for a level that never changed.
  */
-export function recalcOpenLevel(current: OpenLevel, dailyP75: readonly number[]): OpenLevel {
+function daysOnLevel(src: OpenLevelSource, now: number): number {
+  const changed = openLevelChangedAt(src, now);
+  if (changed === -Infinity) return Infinity;
+  return Math.floor(now / DAY) - Math.floor(changed / DAY);
+}
+
+/**
+ * Daily recalculation (OPEN_LEVEL.RECALC_AT_UTC, cron economy-daily) at `now` from the daily p75 of
+ * concurrent active players, oldest first; `src` — the server's level history (as for openTiles and
+ * rushRaise), the current level is the one in force at `now`. Up at once to what the latest day earns.
+ * Down only when each of the last OPEN_LEVEL.DOWN_AFTER_DAYS days earned less than the current level
+ * AND the current level has run that many UTC days (an emergency raise or Vlad's override is not
+ * undone by the next 00:05 run, whose 7-day p75 has not seen it yet) — then to the highest level
+ * those days earned. A non-finite p75 is a missing measurement, not an empty server: a missing
+ * latest day changes nothing, a missing day among the last DOWN_AFTER_DAYS blocks the way down.
+ * Fewer days than that: never down.
+ */
+export function recalcOpenLevel(src: OpenLevelSource, dailyP75: readonly number[], now: number): OpenLevel {
+  const current = openLevelAt(src, now);
   if (dailyP75.length === 0) return current;
-  const latest = openLevelForP75(dailyP75[dailyP75.length - 1]!);
+  const last = dailyP75[dailyP75.length - 1]!;
+  if (!Number.isFinite(last)) return current;
+  const latest = openLevelForP75(last);
   if (latest >= current) return latest;
   const n = OPEN_LEVEL.DOWN_AFTER_DAYS;
-  if (dailyP75.length < n) return current;
-  const earned = dailyP75.slice(-n).map(openLevelForP75);
-  const top = Math.max(...earned) as OpenLevel;
+  if (dailyP75.length < n || daysOnLevel(src, now) < n) return current;
+  const days = dailyP75.slice(-n);
+  if (!days.every((d) => Number.isFinite(d))) return current;
+  const top = Math.max(...days.map(openLevelForP75)) as OpenLevel;
   return top < current ? top : current;
 }
 
@@ -164,16 +210,21 @@ export interface FillSample {
  * constant level or a list that never changes.
  */
 export function openLevelChangedAt(src: OpenLevelSource, at: number): number {
-  if (typeof src === "number") return -Infinity;
-  // Same order as openLevelAt: by time, equal timestamps in list order (the later entry wins).
-  const sorted = src.levels.map((c, i) => ({ c, i })).sort((a, b) => a.c.at - b.c.at || a.i - b.i);
-  let cur = sorted[0]?.c.level;
+  const rows = changesOf(src);
+  if (rows === null) return -Infinity;
+  // Same rows and order as openLevelAt: by time, equal timestamps in list order (the later entry wins).
+  const sorted = rows
+    .map((c, i) => ({ c, i }))
+    .filter(({ c }) => validChange(c))
+    .sort((a, b) => a.c.at - b.c.at || a.i - b.i);
+  let cur = levelOf(sorted[0]?.c.level);
   let changed = -Infinity;
   for (const { c } of sorted) {
     if (!(c.at <= at)) break;
-    if (c.level !== cur) {
+    const l = levelOf(c.level);
+    if (l !== cur) {
       changed = c.at;
-      cur = c.level;
+      cur = l;
     }
   }
   return changed;
