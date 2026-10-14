@@ -101,11 +101,14 @@ const storeOf = async (guildId: string) => {
 const points = (guildId: string, u: U, pts: number) =>
   db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
     values ('s1', ${guildId}::uuid, ${u.id}::uuid, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(NOW - DAY)})`);
-/** The guild on the live board (the v1 board reads the journal, WP-11): `pts` this season by one of its members. */
+/**
+ * The guild on the live board (the v1 board reads the journal, WP-11): `pts` this season by its leader — never by a
+ * random member, who would then hold a big share of the score (a big kick, GS M-5) and change what the test asks.
+ */
 const onBoard = (guildId: string, pts: number) =>
   db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
     select 's1', ${guildId}::uuid, m.user_id, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(NOW - DAY)}
-    from guild_members m where m.guild_id = ${guildId}::uuid order by m.joined_at, m.user_id limit 1`);
+    from guild_members m where m.guild_id = ${guildId}::uuid order by (m.role = 'leader') desc, m.joined_at, m.user_id limit 1`);
 /**
  * The v1 board (WP-11) places every guild with counted points: a test of a guild that is NOT in the top 10 first puts
  * TOP_PLACES stronger guilds on the board (one member each, `pts` points this season).
