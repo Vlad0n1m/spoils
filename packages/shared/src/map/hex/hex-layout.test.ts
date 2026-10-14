@@ -479,9 +479,6 @@ test("hex open levels: a level change seals or opens a tile only on its own wipe
 });
 
 test("hex open levels: a change after a room's prewarm waits for the next cycle", () => {
-  const t = tile("1,0");
-  const c = tileCycleOf(t.phase, 640_000);
-  const src = { levels: [{ at: 0, level: 1 as OpenLevel }, { at: c.prewarmAt + 1, level: 3 as OpenLevel }] };
   // A sector B tile is decided at its own prewarm: one millisecond late is one cycle late.
   const b = tile("-1,1");
   const cb = tileCycleOf(b.phase, 640_000);
@@ -491,7 +488,21 @@ test("hex open levels: a change after a room's prewarm waits for the next cycle"
   assert.equal(tileOpenState(late, b.key, cb.wipeAt)!.open, true);
   const onTime = { levels: [{ at: 0, level: 1 as OpenLevel }, { at: cb.prewarmAt, level: 3 as OpenLevel }] };
   assert.equal(tileOpenState(onTime, b.key, cb.startsAt)!.open, true);
-  assert.equal(tileOpenState(src, t.key, c.startsAt)!.open, true);
+  // A drop after the prewarm waits too: the room already made runs to its wipe, then the tile seals.
+  const drop = { levels: [{ at: 0, level: 3 as OpenLevel }, { at: cb.prewarmAt + 1, level: 1 as OpenLevel }] };
+  const ds = tileOpenState(drop, b.key, cb.startsAt)!;
+  assert.equal(ds.open, true);
+  assert.equal(ds.closesAfterWipe, true);
+  assert.equal(tileOpenState(drop, b.key, cb.wipeAt)!.open, false);
+  // A sector A tile outside the Core (L0) is not open on L0, so L0 → L1 after its prewarm also waits a cycle.
+  const a = tile("3,-1");
+  assert.equal(a.sector, "A");
+  assert.ok(!(OPEN_LEVEL.LEVELS[0]!.tiles as readonly string[]).includes(a.key));
+  const ca = tileCycleOf(a.phase, 640_000);
+  const up = { levels: [{ at: 0, level: 0 as OpenLevel }, { at: ca.prewarmAt + 1, level: 1 as OpenLevel }] };
+  assert.equal(tileOpenState(up, a.key, ca.startsAt)!.open, false);
+  assert.equal(tileOpenState(up, a.key, ca.startsAt)!.opensAfterWipe, true);
+  assert.equal(tileOpenState(up, a.key, ca.wipeAt)!.open, true);
 });
 
 test("hex open levels: lobby entry tiles — open T1 with entry open", () => {
@@ -691,13 +702,12 @@ test("hex open levels: Vlad's override is refused in the last NO_OVERRIDE_LAST_D
   assert.equal(openLevelOverrideAllowed(end + 1, end), false);
 });
 
-test("hex docs: the HW §0 row of map/hex names every value the five modules export", async (t) => {
+test("hex docs: the HW §0 row of map/hex names every value the five modules export", async () => {
+  // No skip: a missing spec or a reworded row fails here instead of turning the guard off.
   const p = fileURLToPath(new URL("../../../../../docs/HEX_WORLD.md", import.meta.url));
-  const row = existsSync(p) ? readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("| `map/hex/")) : undefined;
-  if (row === undefined) {
-    t.skip("docs/HEX_WORLD.md has no map/hex row");
-    return;
-  }
+  assert.ok(existsSync(p), `docs/HEX_WORLD.md not found at ${p}`);
+  const row = readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("| `map/hex/"));
+  assert.ok(row !== undefined, "the HW §0 table has no row starting with '| `map/hex/'");
   const named = new Set([...row.matchAll(/`([^`]+)`/g)].flatMap((m) => m[1]!.split("/")));
   const missing: string[] = [];
   for (const m of ["coords", "layout", "schedule", "open-level", "shape"]) {

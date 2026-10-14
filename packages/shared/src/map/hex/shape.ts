@@ -138,42 +138,54 @@ function insetLimit(r: number): number {
   return HEX_EDGE_LIMIT - HEX_DEPTH_DIV * rr;
 }
 
+/** Does (dx, dy) (from the centre) satisfy every half-plane but `skip` at the limit `lim`? */
+function insideBut(dx: number, dy: number, lim: number, skip: HexHalfPlane): boolean {
+  for (const q of HEX_HALF_PLANES) if (q !== skip && q.nx * dx + q.ny * dy > lim) return false;
+  return true;
+}
+
 /**
- * Keep a circle of radius r inside the hexagon: every violated edge pushes the centre back along its
- * normal onto the line at depth r (an exact projection — the tangential part of the move stays, so
- * a body slides along a slanted edge without jitter). At a corner the two adjacent edges never undo
- * each other (their normals are 60° apart); a point far outside falls back to the ray toward the
- * centre. r is capped below the apothem; non-finite input lands in the centre.
+ * Keep a circle of radius r inside the hexagon: the nearest point of the hexagon inset by r (an
+ * exact projection onto a convex polygon). Off one edge the foot on its line at depth r is that
+ * point: only the normal part of the move goes, the tangential part stays, so a body slides along a
+ * slanted edge without jitter. Off a corner it is the inset vertex. All six half-planes share one
+ * limit, so the inset hexagon is the hexagon scaled about the centre by lim / HEX_EDGE_LIMIT and
+ * its vertices need no √3 either. r is capped below the apothem; non-finite input lands in the centre.
  */
 export function clampToTile(x: number, y: number, r = 0): { x: number; y: number } {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return { x: CX, y: CY };
   const lim = insetLimit(r);
-  let dx = x - CX;
-  let dy = y - CY;
-  for (let pass = 0; pass < 2; pass++) {
-    let moved = false;
-    for (const p of HEX_HALF_PLANES) {
-      const s = p.nx * dx + p.ny * dy;
-      if (s > lim) {
-        const k = (s - lim) / p.nn;
-        dx -= k * p.nx;
-        dy -= k * p.ny;
-        moved = true;
-      }
-    }
-    if (!moved) break;
-  }
-  // Still outside (only from far away): scale toward the centre onto the inset hexagon.
-  let scale = 1;
+  const dx = x - CX;
+  const dy = y - CY;
+  let outside = false;
   for (const p of HEX_HALF_PLANES) {
     const s = p.nx * dx + p.ny * dy;
-    if (s > lim) scale = Math.min(scale, lim / s);
+    if (!(s > lim)) continue;
+    outside = true;
+    // A foot that every other edge accepts is the nearest point: no point of the inset hexagon is
+    // closer than the deepest violation, and this foot is exactly that far.
+    const k = (s - lim) / p.nn;
+    const fx = dx - k * p.nx;
+    const fy = dy - k * p.ny;
+    if (insideBut(fx, fy, lim, p)) return { x: CX + fx, y: CY + fy };
   }
-  if (scale < 1) {
-    dx *= scale;
-    dy *= scale;
+  if (!outside) return { x, y };
+  // No foot fits: the nearest point is a vertex of the inset hexagon (the nearest of the six).
+  const f = lim / HEX_EDGE_LIMIT;
+  let bx = 0;
+  let by = 0;
+  let best = Infinity;
+  for (const v of HEX_VERTICES) {
+    const vx = (v.x - CX) * f;
+    const vy = (v.y - CY) * f;
+    const d = (vx - dx) * (vx - dx) + (vy - dy) * (vy - dy);
+    if (d < best) {
+      best = d;
+      bx = vx;
+      by = vy;
+    }
   }
-  return { x: CX + dx, y: CY + dy };
+  return { x: CX + bx, y: CY + by };
 }
 
 /**

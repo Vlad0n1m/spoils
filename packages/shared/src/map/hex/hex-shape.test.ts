@@ -211,7 +211,68 @@ test("hex shape: pushed into a corner, a body settles inside without jitter", ()
       assert.ok(hexDepth(p.x, p.y) >= r - 1e-6);
     }
     assert.ok(Math.hypot(p.x - last.x, p.y - last.y) < 1e-6, `corner ${k} settled`);
-    assert.ok(Math.hypot(p.x - v.x, p.y - v.y) < 4 * r, `corner ${k} close to the vertex`);
+    // It settles on the vertex of the hexagon inset by r: depth r from both edges of the corner.
+    const iv = insetVertex(k, r);
+    assert.ok(Math.hypot(p.x - iv.x, p.y - iv.y) < 1e-6, `corner ${k} on the inset vertex`);
+    assert.ok(Math.abs(hexEdgeDepth(k, p.x, p.y) - r) < 1e-6 && Math.abs(hexEdgeDepth(((k + 1) % 6) as EdgeSlot, p.x, p.y) - r) < 1e-6);
+  }
+});
+
+/** Vertex k of the hexagon inset by r: all six half-planes share one limit, so it is vertex k scaled by 1 − r / A. */
+function insetVertex(k: number, r: number): { x: number; y: number } {
+  const v = HEX_VERTICES[k]!;
+  const f = 1 - Math.max(0, Math.min(A - 1, r)) / A;
+  return { x: CX + (v.x - CX) * f, y: CY + (v.y - CY) * f };
+}
+
+/** Brute force: squared distance from (x, y) to the nearest point of the six edges of the hexagon inset by r. */
+function insetBoundaryDist2(x: number, y: number, r: number): number {
+  let best = Infinity;
+  for (let k = 0; k < 6; k++) {
+    const a = insetVertex((k + 5) % 6, r);
+    const b = insetVertex(k, r);
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * ex + (y - a.y) * ey) / (ex * ex + ey * ey)));
+    const px = a.x + t * ex - x;
+    const py = a.y + t * ey - y;
+    best = Math.min(best, px * px + py * py);
+  }
+  return best;
+}
+
+test("hex shape: clampToTile moves an outside point to the nearest point of the inset hexagon (corners too)", () => {
+  // The inset vertices are where two inset edge lines meet.
+  for (const r of [0, 24, 400]) {
+    for (const k of EDGE_SLOTS) {
+      const iv = insetVertex(k, r);
+      assert.ok(Math.abs(hexEdgeDepth(k, iv.x, iv.y) - r) < 1e-6, `vertex ${k} r ${r}`);
+      assert.ok(Math.abs(hexEdgeDepth(((k + 1) % 6) as EdgeSlot, iv.x, iv.y) - r) < 1e-6, `vertex ${k} r ${r}`);
+    }
+  }
+  const rnd = mulberry32(1410);
+  const check = (x: number, y: number, r: number) => {
+    const c = clampToTile(x, y, r);
+    const moved = (c.x - x) * (c.x - x) + (c.y - y) * (c.y - y);
+    const ref = insetBoundaryDist2(x, y, r);
+    assert.ok(Math.abs(Math.sqrt(moved) - Math.sqrt(ref)) < 1e-6, `(${x}, ${y}) r ${r}: moved ${Math.sqrt(moved)}, nearest ${Math.sqrt(ref)}`);
+  };
+  // Just outside each corner (the review probe: up to 30 px out, moved 4.5 px too far), at any angle.
+  for (const k of EDGE_SLOTS) {
+    const v = HEX_VERTICES[k]!;
+    for (let i = 0; i < 400; i++) {
+      const x = v.x + (rnd() - 0.5) * 120;
+      const y = v.y + (rnd() - 0.5) * 120;
+      const r = i % 2 === 0 ? 0 : 24;
+      if (hexDepth(x, y) < r) check(x, y, r);
+    }
+  }
+  // Anywhere outside, near and far.
+  for (let i = 0; i < 5_000; i++) {
+    const x = -20_000 + rnd() * 56_000;
+    const y = -20_000 + rnd() * 56_000;
+    const r = i % 3 === 0 ? 0 : 1 + rnd() * 400;
+    if (hexDepth(x, y) < r) check(x, y, r);
   }
 });
 
