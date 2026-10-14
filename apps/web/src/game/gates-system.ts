@@ -16,7 +16,7 @@
  *     left, step 3 the gates back to a T1 (a pulsing halo on the half-circle);
  *   - the channel ring "как у эвакуации" (HW §7.3): a progress arc along the half-circle for
  *     GATE.CHANNEL_MS — from SelfState.gateChannelAt when the server sends it (proposal to WP-8, plan §5
- *     p. 181), predicted from the C2S.GATE this client sent until then (cancelled by leaving the zone,
+ *     p. 211), predicted from the C2S.GATE this client sent until then (cancelled by leaving the zone,
  *     reloading, healing, taking damage, or a refusal).
  * The zone is the GATE.R half-circle inside the hexagon (its flat side on the hex edge), never the rim.
  * The protocol names come from lib/lobby/hex-dto.ts (WP-8 mirror).

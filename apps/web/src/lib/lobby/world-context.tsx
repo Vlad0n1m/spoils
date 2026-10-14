@@ -8,7 +8,7 @@
  * Polling (light, the CDN serves the public routes): servers every SERVERS_POLL_MS; the map every
  * HEX_POLL_MS in the menu and HEX_OPEN_POLL_MS while the World panel is open; /hex/me while it is open
  * (HW §12.1) and, map closed, only in the raider's last WORLD_MAP.WIPE_SOON_MS before its wipe (me/world's
- * activeEntry.wipeAt), every HEX_ME_BANNER_POLL_MS — the lobby's wipe banner names the tile (plan §5 p. 183).
+ * activeEntry.wipeAt), every HEX_ME_BANNER_POLL_MS — the lobby's wipe banner names the tile (plan §5 p. 213).
  * Server picks: a registered account's go to POST /api/world/server; a guest's or a signed-out viewer's stay
  * on this page (WP-7's picker routes are registered-only) and ride with the join as `server`. Every answer's serverTime feeds the lobby clock (`skew`, adoptServerTime): timers never
  * run on the device clock. Data comes through hex-api.ts (live, or the mock until WP-7 is merged).

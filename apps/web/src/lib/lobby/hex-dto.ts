@@ -3,7 +3,10 @@
  *
  * WP-9 is built on mocks while WP-7 (world DTOs, servers, assignment) and WP-8 (gate / hop protocol) are
  * not merged. This file is the ONE place their shapes live on the client: a field-for-field copy of
- * `packages/shared/src/world-api.ts` of branch `wp-7-tile-rooms` and of the HW §7.2 / §7.6 protocol.
+ * `packages/shared/src/world-api.ts` of branch `wp-7-tile-rooms` and of the HW §7.2 / §7.6 protocol, plus the
+ * loose readers of fields other branches add: the join answer's `hex` (WP-7 WorldJoinHex), `PartyDto.tile`
+ * (WP-7), `MeWorldDto.firstRaidDue` (WP-9, lib/world/me.ts), the gate channel fields (proposal to WP-8) and
+ * WP-17's GET /api/maintenance.
  * When WP-7 / WP-8 land, replace the bodies below with re-exports from `@extract/shared`
  * (`WorldHexDto`, `WorldServerDto`, `PROTOCOL_V`, `C2S.GATE`, `CLOSE_CODES.TRANSIT`, …) and nothing else
  * in the client changes. Pure types and constants, no React.
@@ -281,7 +284,7 @@ export interface HexSelfFields {
   gateReadyAt: number;
   shieldUntil: number;
   /**
-   * Room clock the running gate channel started at, 0 = none (proposal to WP-8, plan §5 p. 181: the ring
+   * Room clock the running gate channel started at, 0 = none (proposal to WP-8, plan §5 p. 211: the ring
    * "как у эвакуации" reads it like extractStartedAt). Until the field exists the ring is predicted locally.
    */
   gateChannelAt: number;
