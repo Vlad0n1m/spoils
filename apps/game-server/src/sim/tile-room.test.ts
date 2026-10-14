@@ -29,6 +29,9 @@ import {
   siteWindow,
   tileCycleOf,
   decodeReplayChunk,
+  envConfigOf,
+  sampleEnv,
+  sunLight,
   type MapId,
   type ReplayEvent,
   type SiteKind,
@@ -451,13 +454,22 @@ test("the yard set (HW §6.6): a tile room runs its set's flags, walk grid and r
   assert.equal(siteKindOn(m.idx, m.map), 1);
 });
 
-test("the world's time of day (HW §3.2): tiles of different phases show the same hour at the same instant", () => {
-  const a = tileMatch(T1).m;
-  const b = tileMatch(T2).m;
-  const tod = (m: Match, at: number) => (m.state.todStartMin + ((at - m.state.startedAt) / 60_000) * 4) % 1440;
-  const at = Math.max(a.state.startedAt, b.state.startedAt) + 60_000;
-  assert.ok(Math.abs(tod(a, at) - tod(b, at)) < 1.01, `${tod(a, at)} vs ${tod(b, at)}`);
+test("the world's sky (HW §3.2): tiles of different phases show the same weather and hour at the same instant, in full daylight", () => {
+  const a = tileMatch(T1, { weatherOverride: "" }).m;
+  const b = tileMatch(T2, { weatherOverride: "" }).m;
+  assert.notEqual(a.state.startedAt, b.state.startedAt, "different phases");
+  assert.equal(a.env.cfg.worldStartMs, a.state.startedAt);
   assert.equal(a.state.todStartMin, worldTodMin(a.state.startedAt));
+  const from = Math.max(a.state.startedAt, b.state.startedAt);
+  for (let at = from; at < from + 30 * 60_000; at += 13_000) {
+    const x = sampleEnv(a.env.cfg, at - a.state.startedAt);
+    const y = sampleEnv(b.env.cfg, at - b.state.startedAt);
+    assert.equal(x.kind, y.kind);
+    assert.ok(Math.abs(x.light - y.light) < 1e-9 && Math.abs(x.vis - y.vis) < 1e-9 && Math.abs(x.todMin - y.todMin) < 1e-6, `${at}`);
+    assert.equal(sunLight(x.todMin), 1, "night is off in the world too");
+  }
+  // The client's config from the synced state is the server's (envConfigOf reads tile + startedAt).
+  assert.deepEqual(envConfigOf(a.state, a.map), a.env.cfg);
 });
 
 test("the tile budget (HW §10.5): the tile tier's BASE / PER_ARRIVAL / CAP; a session is credited once per tier (creditedTiers)", () => {

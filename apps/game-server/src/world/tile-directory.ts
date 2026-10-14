@@ -381,7 +381,9 @@ export class TileDirectory {
         entryCloseMs: (tier === 1 ? tc.lobbyCloseAt : tc.gateCloseAt) - tc.startsAt,
         matchSeed: randomInt(0, 2 ** 32),
         lootSeed: randomInt(0, 2 ** 32),
-        // HW §3.2: the sky is the world's — the env of the grid cycle the room starts in (environment.ts).
+        // HW §3.2: the sky is the world's — a tile room's weather and hour come from the world timeline at its
+        // wall start (shared environment.ts, envConfigOf: BattleState.tile + startedAt), not from this seed; the
+        // seed stays the grid cycle's for anything else that reads it.
         envSeed: cycleEnvSeed(Math.floor(tc.startsAt / TILE.CYCLE_MS)),
         bossEvent: null,
         mode: this.deps.mode(),

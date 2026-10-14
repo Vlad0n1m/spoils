@@ -167,17 +167,21 @@ export interface EnvSource {
   tod: number;
   dur: number;
   override: string;
+  /** Hex world (HW §3.2): the room's tile and wall start pick the world's sky (envConfigOf). */
+  tile: string;
+  startedAt: number;
   map: object | null;
 }
 
-type EnvState = { envSeed: number; todStartMin: number; durationMs: number; weatherOverride: string };
+type EnvState = { envSeed: number; todStartMin: number; durationMs: number; weatherOverride: string; tile?: string; startedAt?: number };
 
 export function emptyEnvSource(): EnvSource {
-  return { seed: Number.NaN, tod: Number.NaN, dur: Number.NaN, override: "", map: null };
+  return { seed: Number.NaN, tod: Number.NaN, dur: Number.NaN, override: "", tile: "", startedAt: Number.NaN, map: null };
 }
 
 export function sameEnvSource(src: EnvSource, s: EnvState, map: object): boolean {
-  return src.map === map && src.seed === s.envSeed && src.tod === s.todStartMin && src.dur === s.durationMs && src.override === s.weatherOverride;
+  return src.map === map && src.seed === s.envSeed && src.tod === s.todStartMin && src.dur === s.durationMs && src.override === s.weatherOverride &&
+    src.tile === (s.tile ?? "") && src.startedAt === (s.startedAt ?? 0);
 }
 
 export function rememberEnvSource(src: EnvSource, s: EnvState, map: object): void {
@@ -185,6 +189,8 @@ export function rememberEnvSource(src: EnvSource, s: EnvState, map: object): voi
   src.tod = s.todStartMin;
   src.dur = s.durationMs;
   src.override = s.weatherOverride;
+  src.tile = s.tile ?? "";
+  src.startedAt = s.startedAt ?? 0;
   src.map = map;
 }
 

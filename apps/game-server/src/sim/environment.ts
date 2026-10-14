@@ -1,16 +1,17 @@
 /**
  * Raid environment (immersion contract): weather, time of day, lightning. Fully determined by
- * BattleState.envSeed / todStartMin / durationMs / weatherOverride and the map size, so the
- * client computes the same sampleEnv from synced state and nothing per-tick goes over the wire.
+ * BattleState.envSeed / todStartMin / durationMs / weatherOverride (a hex tile room: tile and startedAt — the
+ * world's sky, HW §3.2) and the map size, so the client computes the same sampleEnv from synced state and
+ * nothing per-tick goes over the wire.
  * The server samples it for vision (env.vis) and hearing (env.hear).
  */
 
 import {
-  ENV,
   WEATHER_KINDS,
   envConfigOf,
   rollRaidTime,
   sampleEnv,
+  worldTodAt,
   type EnvConfig,
   type EnvSample,
   type WeatherKind,
@@ -49,10 +50,11 @@ export function envNow(m: Match): EnvSample {
 
 /**
  * Hex world (WP-7, HW §3.2: weather and time of day are functions of world UTC time, not of a tile's
- * cycle): the in-game minute of the day at wall ms `t` — ENV.TOD_RATE game minutes per real minute
- * since the epoch. A tile room starts its clock there, so both sides of a gate show the same hour.
+ * cycle): the whole in-game minute of the world's day at wall ms `t` (shared worldTodAt: ENV.TOD_RATE game
+ * minutes per real minute, looping over the daylight window of RAID_TIMES). A tile room keeps it in
+ * BattleState.todStartMin; its env samples worldTodAt itself (envConfigOf: worldStartMs = startedAt), so both
+ * sides of a gate show the same hour and the same weather.
  */
 export function worldTodMin(t: number): number {
-  const m = Math.floor((t / 60_000) * ENV.TOD_RATE) % 1440;
-  return m < 0 ? m + 1440 : m;
+  return Math.floor(worldTodAt(t));
 }
