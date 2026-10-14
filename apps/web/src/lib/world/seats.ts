@@ -20,6 +20,8 @@ export interface TileSeats {
   eventTile: boolean;
   held: number;
   sideHeld: number;
+  /** Runtime indexes the room has left (heartbeat), minus the live claims; null without a heartbeat. */
+  runtimesSpare: number | null;
 }
 
 /**
@@ -31,8 +33,8 @@ export async function tileSeats(tx: Tx, matchId: string, side: string, tier: Til
     select world_id, tile_key, tile_cycle, status, kind, site_kind from raids where match_id = ${matchId} for no key update`);
   const row = r.rows[0];
   if (!row || row.kind !== "tile" || row.status !== "running") return null;
-  const hb = await tx.execute<{ seat_holders: number; side_n: number | null }>(sql`
-    select seat_holders, (by_side ->> ${side})::int as side_n from room_heartbeats where match_id = ${matchId}`);
+  const hb = await tx.execute<{ seat_holders: number; side_n: number | null; runtimes_left: number }>(sql`
+    select seat_holders, (by_side ->> ${side})::int as side_n, runtimes_left from room_heartbeats where match_id = ${matchId}`);
   const c = await tx.execute<{ seats: number; side_seats: number }>(sql`
     select coalesce(sum(seats), 0)::int as seats, coalesce(sum(seats) filter (where side = ${side}), 0)::int as side_seats
     from seat_claims where match_id = ${matchId} and expires_at > ${new Date(now)}`);
@@ -46,11 +48,16 @@ export async function tileSeats(tx: Tx, matchId: string, side: string, tier: Til
     eventTile: !!row.site_kind && row.site_kind !== "idle",
     held: Number(h?.seat_holders ?? 0) + Number(c.rows[0]?.seats ?? 0),
     sideHeld: Number(h?.side_n ?? 0) + Number(c.rows[0]?.side_seats ?? 0),
+    runtimesSpare: h ? Number(h.runtimes_left) - Number(c.rows[0]?.seats ?? 0) : null,
   };
 }
 
-/** The seat rule on a tileSeats reading (seatRefusal, shared). */
+/**
+ * The seat rule on a tileSeats reading (seatRefusal, shared), and the runtime spare (HW §7.4): a new
+ * session only while the room's runtimes_left − claims ≥ SEAT.RUNTIME_SPARE (no heartbeat yet: no check).
+ */
 export function seatVerdict(s: TileSeats, via: "lobby" | "gate", need = 1): SeatRefusal | null {
+  if (s.runtimesSpare !== null && s.runtimesSpare - need < SEAT.RUNTIME_SPARE) return "tile_full";
   return seatRefusal({ tier: s.tier, via, held: s.held, sideHeld: s.sideHeld, need, eventTile: s.eventTile });
 }
 

@@ -143,7 +143,8 @@ async function ensureRaid(tx: Tx, report: MatchEndReport, now: Date): Promise<vo
       started: false,
       startedAt: now,
       endsAt: cycleId !== null ? new Date((cycleId + 1) * WORLD.CYCLE_MS) : new Date(now.getTime() + MATCH.DURATION_MS),
-      ...(cycleId !== null ? { kind: "world" as const, cycleId, shard: report.shard ?? 0 } : {}),
+      // A hex tile room (WP-7) stays kind 'tile', so the Steppe's shard rules (SUPERSEDED_SQL) never see it.
+      ...(cycleId !== null ? { kind: report.mapId.startsWith("hex/") ? ("tile" as const) : ("world" as const), cycleId, shard: report.shard ?? 0 } : {}),
     })
     .onConflictDoNothing();
 }

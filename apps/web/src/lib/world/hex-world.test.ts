@@ -294,6 +294,17 @@ describe("heartbeats and seats", () => {
     assert.equal(results.filter((x) => x === "tile_full").length, 6);
   });
 
+  test("a room short of runtime indexes takes no new session (SEAT.RUNTIME_SPARE)", async () => {
+    await boot();
+    const { req } = await openRoom(T1A);
+    await recordHeartbeat(db, {
+      serverId: HOST, instanceId: "inst-1", worldId: W, at: NOW,
+      rooms: [{ matchId: req.matchId, tileKey: T1A, tileCycle: req.cycleId, seatHolders: 0, humans: 0, bodies: 0, runtimesLeft: SEAT.RUNTIME_SPARE, stepP99: 1, bySide: {}, active: 0, asleep: false, evacLeft: 0 }],
+    }, NOW);
+    const no = await db.transaction(async (tx) => seatVerdict((await tileSeats(tx, req.matchId, "x", 1, NOW))!, "lobby"));
+    assert.equal(no, "tile_full");
+  });
+
   test("one side holds at most half of a T2 tile; others fill it to SEAT.CAP", async () => {
     await boot();
     const { req } = await openRoom(T2);
