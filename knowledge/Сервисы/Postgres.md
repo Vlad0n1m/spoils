@@ -5,4 +5,8 @@
 - `account_link_codes` (код связки, 10 мин), `users.merged_into` (слитый аккаунт → основной).
 - `raid_exits.carried_from` / `carried_at` — эвакуация гостя, перенесённая в аккаунт; `users.guest_origin` — гость, из которого сделан аккаунт (11.10).
 - Аналитика игроков: `activity_days`, `player_origin`, `visitors`, `funnel_events` (027) → [[Аналитика игроков]]; исключения `analytics_exclude` (026).
+- Мир из гексов (WP-17): миграции — **до деплоя** через `deploy/scripts/migrate.sh` (psql, `lock_timeout 2s`, отказ от
+  разрушающих файлов, затем пустой diff); сервис `migrate` — safe push без `--force` (`apps/web/scripts/db-migrate.ts`:
+  только расширяющее, разрушающий diff останавливает деплой). Дрейф SQL ↔ `schema.ts` ловит `scripts/db/schema-drift.sh`
+  (CI). `DATABASE_DIRECT_URL` — прямой DSN для LISTEN чата. Окно обслуживания — ключ `economy_params.maintenance`.
 - Доступ только у [[Web (Next.js)]]. Обзор индексов: `docs/DB_REVIEW.md`.

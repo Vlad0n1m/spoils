@@ -7,6 +7,10 @@
 - `world/directory.ts` (шарды), `world/clock.ts`, `world/boss-schedule.ts` (`WORLD_SEED_SECRET`), `world/replay-upload.ts`
 - `sim/*`: бой, NPC, боссы, лут пула, экстракт, гранаты, vision/AOI, пати, XP, события, реплеи
 - Лаг-компенсация (12.10, `sim/lag-comp.ts`): клиент шлёт в каждом инпуте `vt` — часы матча того мира, что он рисует; пули человека бьют NPC там, где их видел стрелок (откат ≤ 400 мс). Игроков (PvP) не откатываем.
+- **Мир из гексов (ветка hex-world, WP-17):** на сервер 4 хоста `game-h1…h4` (blue) и на время релиза `game-h1b…h4b`
+  (green), `127.0.0.1:2571–2574` / `2581–2584`, путь `/hN/` на `game.spoils.gg`; `GAME_SERVER_ID` = `<WORLD_SERVER_ID>-hN`
+  (уникален, дубль — отказ), `GAME_HOST_PATH`. Запуск, blue/green и рестарт одного хоста — только
+  `deploy/scripts/bluegreen.sh`; никогда не все хосты разом (`docs/OPERATIONS.md` «Хосты, миграции, blue/green…»).
 - Общий контракт: `packages/shared` (`@extract/shared`) — константы, экономика, схема, предметы, генератор карты.
 
 Связи: [[Геймплей]], [[Потоки данных]]

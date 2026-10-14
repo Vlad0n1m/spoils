@@ -272,8 +272,10 @@
 - У каждого процесса **уникальный** `GAME_SERVER_ID`; деплой-скрипт отказывается запускать процесс с id, который уже жив.
   void-orphans трогает только комнаты своего `server_id` (как сейчас), поэтому падение одного хоста не задевает другие.
 - Один hostname (для iDos `IframeConnectHosts`), разделение по пути: `wss://game.spoils.gg/h1/` … (nginx `location /hN/`).
-  URL комнаты — в `raids.host_path`; `lib/colyseus.ts` держит Map url → Client. Первым делом проверить, что клиент
-  Colyseus 0.16 работает с endpoint с путём.
+  URL комнаты — в `raids.host_path`; `lib/colyseus.ts` держит Map url → Client. Клиент Colyseus 0.16 с endpoint с путём
+  проверен (WP-17): `/h1/matchmake/…` и `/h1/<processId>/<roomId>`, nginx срезает `/h1` (`deploy/nginx/spoils.conf`).
+  Хост знает свой путь из env `GAME_HOST_PATH` (`/h1`…`/h4`, green `/h1b`…`/h4b`), id — `<WORLD_SERVER_ID>-h1`…
+  (`docker-compose.yml`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green и окно обслуживания»).
 - `TileDirectory` заменяет `WorldDirectory`; `MAX_SHARDS`, `pickWorldShard` и копии карт уходят. Тайлы раскладываются по
   хостам по ожидаемой нагрузке открытых тайлов (`world_tiles.host_id`); переезд — через `next_host_id` на вайпе тайла.
 - Раз в `ASSIGNMENT_POLL_MS` хост вызывает `GET /api/world/assignment?host=` (HMAC). Ответ: свои тайлы и циклы, планы
@@ -1597,15 +1599,18 @@ type WorldHexDto = {
 ## 15. Выкатка и сборки оболочки
 - **Два класса релизов.** Совместимый (хэш, схема и `protocolV` не меняются) — blue/green по тайлам: поднимаются
   `h1b..h4b`, каждый тайл на своём вайпе открывает новую комнату на green; за ≤ 46 мин переезжают все; ворота между blue и
-  green работают. Ломающий (схема, хэш, протокол, раскладка) — окно обслуживания:
+  green работают (`deploy/scripts/bluegreen.sh release`). Ломающий (схема, хэш, протокол, раскладка) — окно
+  обслуживания (`deploy/scripts/maintenance.sh`; окно хранится в `economy_params.maintenance` =
+  `{at, bannerFrom, lobbyCloseAt, note}`, запись и отмена — в `admin_audit`, web читает ключ):
   1. за 24 ч баннер на `/play` и в ленте (`MAINTENANCE.BANNER_BEFORE_MS`);
   2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`);
      всем в рейде — `Maintenance in 45:00 — leave through T1` (`maintenanceLabel`);
   3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`);
   4. тайлы после своего вайпа не открываются — за ≤ 45 мин мир пустеет;
   5. выкатка: web → хосты → переключение оболочки, загруженной заранее с `deploy=false`.
-- Миграции — только расширяющие, отдельным шагом **до** деплоя, `SET lock_timeout = '2s'`; никакого
-  `drizzle-kit push --force` по живым `raids`, `raid_entries`, `items`. `raids.protocol_v`: лобби и ворота отправляют
+- Миграции — только расширяющие, отдельным шагом **до** деплоя, `SET lock_timeout = '2s'` (`deploy/scripts/migrate.sh`);
+  никакого `drizzle-kit push --force` по живым `raids`, `raid_entries`, `items`: сервис `migrate` применяет только
+  расширяющий diff и отказывается от разрушающего (`apps/web/scripts/db-migrate.ts`). `raids.protocol_v`: лобби и ворота отправляют
   клиента только в комнаты его версии.
 - **Бюджет оболочки iDos на S1 — 3 сборки по ~21–23 МБ, нужна свободная квота ≥ 70 МБ (удаляет только Влад):**
   1. мир из гексов, ворота, карта мира, клиентский код всех 7 ивентов, чат и Territory — под флагами `client-config`;

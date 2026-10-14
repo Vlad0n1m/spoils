@@ -16,7 +16,7 @@
     "db:studio": "pnpm --filter web db:studio",
     "db:drift": "bash scripts/db/schema-drift.sh",
     "test:infra": "apps/game-server/node_modules/.bin/tsx --test --test-concurrency=1 deploy/scripts/*.test.mjs scripts/db/*.test.mjs scripts/ci/*.test.mjs && cd apps/web && ../game-server/node_modules/.bin/tsx --test scripts/db-migrate.test.ts",
-    "ci": "bash scripts/ci.sh"
+    "check:ci": "bash scripts/ci.sh"
   },
   "engines": {
     "node": ">=20"

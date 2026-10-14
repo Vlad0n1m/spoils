@@ -228,6 +228,19 @@ describe("bluegreen.sh", () => {
     }
   });
 
+  test("status lists both colours, their health and the running rooms per host", () => {
+    const c = running(BLUE);
+    c["game-h4"].health = "unhealthy";
+    setup({ containers: { ...c, web: { id: "c-web", running: true, health: "healthy", labels: {} } }, rooms: { "eu1-h1": 3 } });
+    const r = run("bluegreen.sh", "status");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /game-h1\s+eu1-h1\s+\/h1\s+127\.0\.0\.1:2571\s+healthy/);
+    assert.match(r.out, /game-h4\s+eu1-h4\s+\/h4\s+127\.0\.0\.1:2574\s+unhealthy/);
+    assert.match(r.out, /game-h2b\s+eu1-h2b\s+\/h2b\s+127\.0\.0\.1:2582\s+stopped/);
+    assert.match(r.out, /web2\s+stopped/);
+    assert.match(r.out, /eu1-h1 3/);
+  });
+
   test("up refuses an id that is already running anywhere on the machine (nothing built or started)", () => {
     setup({ foreign: [{ name: "stand-game-h2-1", gameServerId: "eu1-h2" }] });
     const r = run("bluegreen.sh", "up", "blue");

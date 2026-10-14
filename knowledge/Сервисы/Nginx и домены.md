@@ -11,4 +11,8 @@
 | `api.idosgames.com/api/v2` | iDos Client API |
 | `site.idosgames.com/api/v2/mcp` | iDos Title MCP |
 
+Мир из гексов (hex-world, WP-17): `spoils.gg` → upstream `spoils_web` (два web-контейнера :3000 и :3001),
+`game.spoils.gg/hN/` → хост N (`/h1/`…`/h4/` → :2571–2574, green `/h1b/`…`/h4b/` → :2581–2584; nginx срезает `/hN`),
+без пути — 404; `game-idos.spoils.gg` — 404. Карту compose ↔ nginx проверяет `deploy/scripts/check-hosts.mjs`.
+
 Конфиги: `spoils.conf`, `spoils-idos-redirect.conf` (вместо `spoils-idos.conf`, тот — для отката), `catch-all.conf`. HTTPS через certbot (`/var/www/certbot`). Всё на одном VPS.
