@@ -1,7 +1,8 @@
 # Мир из гексов — спецификация Season 1
 
 > Статус: **дизайн, код пишется по `docs/HEX_WORLD_PLAN.md`** (14.10.2026): что уже в коде — строка «Статус» пакета в плане
-> (книга правил WP-2 влита в `hex-world`; гекс-математика WP-4 и генератор тайла WP-5 — в своих ветках). Основа — решения Влада 13–14.10:
+> (книга правил WP-2, гекс-математика WP-4 и генератор тайла WP-5 влиты в `hex-world`; комнаты тайлов, хосты и API мира
+> WP-7 — в ветке `wp-7-tile-rooms`). Основа — решения Влада 13–14.10:
 > `knowledge/Игра/Мир из гексов (как Albion).md`, `knowledge/Игра/Гильдейская база и тиры шардов.md`,
 > `knowledge/Бизнес/Решения Влада.md`. Очки сезона, база гильдии, призы и анти-абуз очков —
 > `docs/GUILD_SEASON_RULES.md`. Порядок работ и миграции — `docs/HEX_WORLD_PLAN.md`.
@@ -26,6 +27,7 @@
 | `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`, `TOP_PLACES`), `BASE`, коды `zero_reason`, `REVIEW_CHECKS`, `PAYOUT_KINDS`/`PAYOUT_STATUSES` | очки, спор (`qualifiedRival`, `contestDamage`, `contestedFor`), неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ, проверка (`reviewChecksFor`); подписи `preseasonBannerLabel`, `prizePoolLabel`, `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`, `prizeCheckLabel`, `leaveGuildLabel`, `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel` | `GUILD_SEASON_RULES.md` |
 | `map/hex/{coords,layout,schedule,open-level,shape}.ts` (WP-4; своих чисел нет — `TILE`, `OPEN_LEVEL`, `GATE`, `SEAT`; данные раскладки — `HEX_LAYOUTS`) | `HEX_LAYOUTS` (тир, биом, имя и место каждого тайла раскладки), `HEX_LAYOUT_IDS`, `SECTORS`, `HEX_ORIGIN`; производные `TILE.HEX` — `HEX_VERTICES`, `HEX_EDGE_FRAMES`, `HEX_HALF_PLANES`, `HEX_DEPTH_DIV`, `HEX_EDGE_LIMIT` | координаты (`slotDir`, `oppositeSlot`, `hexDistance`, `hexRing`, `neighborOf`, `slotBetween`, `rotate120`, `isLobby`, `tileKey`/`parseTileKey`, `hexMapId`/`parseHexMapId`, `tileCentrePx`, `tileCornersPx`), раскладка (`hexLayout`, `layoutTile`, `gateNeighbours`, `gateHops`, `tilesConnected`), расписание (`tilePhase`, `phaseOffsetMs`, `tileCycleAt`, `tileCycleOf`, `tileCycleNow`, `msToWipe`, `tileClockMs`, `lobbyEntryOpen`, `gateArrivalsOpen`, `autoPickOk`, `tileRoomsAt`), открытость (`tilesAtLevel`, `openLevelAt`, `openLevelChangedAt`, `tileOpenState`, `openTiles`, `lobbyEntryTiles`, `recalcOpenLevel`, `openSeatCap`, `openSeatFill`, `rushRaiseDue`, `rushRaise`, `openLevelOverrideAllowed`), форма (`hexGateCentre`, `inHex`, `hexDepth`, `hexEdgeDepth`, `hexNearestEdge`, `edgeToXY`/`xyToEdge`, `clampToTile`, `hexSegmentExit`, `hexReflect`, `hexCellInside`, `hexChunkOutside`) | §2–§4 |
 | `map/hex/{recipe,biomes,plan,gates,site,tile,world-meta}.ts` (WP-5, генератор тайла; не правила — в книгу не входят; их числа, и те, что цитирует §6, — в `GEN`, `GATE`, `EVAC`, `TILE_SPOTS`, `NPC_TILE`; локальны только внутренние шаги алгоритмов, которых спека не называет; край гекса в индексе — `HEX_BOUND` в `map/query.ts`) | `TILE_GEN_VERSION`, `SITE_ANCHOR_KINDS`, `SITE_REQUIRED_ANCHORS`, `GATE_COVER_FLAGS`, `ZONE_KIND_LABEL`, `CORNER_NAME`, `WORLD_METAS`; данные `world-s1a.ts` (`WORLD_META_S1A`, пишет `scripts/gen-world-meta.mjs`) | `planTile`, `generateTile`, `validateTile`, `tileDef`, `tileSeed`, `tileDefOfMapId`, `isHexTileId`, `worldMeta`, `tileMeta`, `riverCrossings`, `rimFloodError`; статика мира для веба: `worldMetaFile`, `worldTileMeta`; рецепт и биомы: `tileRecipe`, `zoneSizeClass`, `paintTileForest`, `applyRim`, `cellWhollyInside`; план (шаги 2–8): `planEdges`, `placeZones`, `planRoads`, `rollRiver`, `planRiver`, `paintTile`, `placeT1Spawns`, `porterRoads`, `placePaidExit`, помощники `gateCentres`, `edgeVertices`, `vertexInset`, `sideOfSlot`, `sideOfPoint`, `pointAlong`, `polylineCrossings`, `d2`, `rectDist2`; ворота: `reserveCorridor`, `straightEdge`, `inCorridor`, `rectHitsCorridor`, `circleHitsCorridor`, `placeCovers`, `placeScreens`, `chooseArrivals`, `arrivalVisibility`; гарнизон и классы NPC: `tileGarrison`, `postExpectations`, `tileNpcMix`, `zonePostsWanted`; двор: `placeYard`, `buildYardBase`, `buildSiteSets`, `reserveYard`, `siteWalkPatch`, `siteWindow`, `siteWalkWindow`, `siteField`, `convoyPathOf`; в `map/query.ts`: `setSiteKind`, `siteKindOn`, `siteOverlay`, `hasSiteOverlay`, `mapBound`, `stampSolids` | §6–§8 |
+| `world-api.ts` (WP-7: контракт мира хост ↔ W ↔ клиент; не правила — в книгу не входит, числа — из `SEAT`, `SERVER`, `EVAC`) | типы `WorldAssignment`, `AssignedTile`, `NeighbourState`, `HostHeartbeat`, `RoomHeartbeat`, `EvacUseRequest`, `WorldHexDto`, `WorldHexMeDto`, `WorldServerDto`, `WorldServersMeDto`, `PartyWhereDto`, `ClientConfigDto` | `seatRefusal`, `sideKey`, `parseHostId`, `worldServerName` | §5, §7.4, §12 |
 | `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше, включая `map/hex/*` (раскладка `HEX_LAYOUTS` — в части world: смена тира, биома, имени или места тайла меняет хэш Rules; полноту проверяет `rules-book.test.ts`) и `EXTERNAL` — числа старых модулей (`WORLD`, `NPC`, `XP`, `GUILD`), на которые ссылаются спецификации | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
@@ -356,6 +358,14 @@
   TS-модуль, а не `.json`: пакет отдаёт только `dist/*.js`, а Node (хост на `node:20`) требует для JSON атрибуты импорта.
   Хост при старте шлёт `worldDigest`; расхождение с данными веба — `layout_mismatch`: тревога и отказ `raids/open`.
 - Хост строит статические рантаймы своих тайлов до `listen` (оценка ~50 мс и ~14 МБ на тайл — замерить, WP-6).
+- **В коде (WP-7).** Хост — `apps/game-server/src/world/tile-directory.ts` (`TileDirectory`; процесс выбирает его, когда
+  задан `WORLD_SERVER_ID`, `world/host.ts`): опрос `GET /api/world/assignment?host=&world=&digest=&feedAfter=` (HMAC по
+  строке запроса), комната на цикл тайла с `prewarmAt` до `hardStopAt`, `raids/open` с частью `tile`, heartbeat раз в
+  `SERVER.HEARTBEAT_MS`, допуск. Контракт — `packages/shared/src/world-api.ts` (`WorldAssignment`, `HostHeartbeat`,
+  `seatRefusal`). W — `apps/web/src/lib/world/*`: `world-state.ts` (сервер, тайлы, комната и heartbeat каждого тайла,
+  раскладка по хостам `defaultTileHosts`), `assignment.ts`, `heartbeat.ts`, `seats.ts`, `servers.ts`, `open-level.ts`,
+  `hex.ts`. Комната гекса — строка `raids` с `kind = 'tile'`. Хост с другим `worldDigest` получает `layout_mismatch` и
+  комнат не открывает.
 
 ### 5.5 Комната тайла: один экземпляр, сон, крах
 - **Один экземпляр на `(world, tile, tile_cycle)`**, уникальный индекс `raids_tile_cycle (world_id, tile_key, tile_cycle,
@@ -967,7 +977,9 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 - Лимит 448 рантаймов (512 − 64) становится лимитом одновременно живых; бюджет NPC (`NPC_TILE`) работает и без free-list.
 - Индекс человека паркуется только при уходе через ворота. После исхода сессии в этой комнате (эвакуация; смерть — когда
   тело истекло или облутано до конца) индекс идёт в тот же free-list с карантином: на загруженном T1 за цикл проходят сотни
-  сессий из лобби, и без этого индексы кончатся раньше мест. Property-тест: 300 входов из лобби за цикл T1 при 24 местах
+  сессий из лобби, и без этого индексы кончатся раньше мест. В коде (WP-7) — `Match` комнаты тайла
+  (free-list с карантином, «жизнь» индекса в sessionId, id тела и `ref` жетона; `parkHuman` для выхода через ворота, WP-8).
+  Property-тест: 300 входов из лобби за цикл T1 при 24 местах
   не упираются в 448.
 
 ## 8. Вход, эвакуация, новички
@@ -1950,6 +1962,12 @@ type WorldHexDto = {
 | `GET /api/chat/poll`, `POST /api/chat/{send,report,block,unblock,delete,appeal}`, `GET /api/chat/blocks` | клиент | §11 |
 
 `ShardOpenRequest` и `EntryRequest` — `.strict()`: **web выкатывается первым**.
+
+Сделано в WP-7 сверх таблицы: `POST /api/world/evac` (хост, HMAC: начало платного канала T2, §8.1), `GET`/`POST
+/api/trader/flare` (цена и покупка `evac_flare`, §10.11), `POST /api/guild/home-server` (GS §5.6), cron
+`world-event-plan` (раз в минуту: выборка заполненности, аварийное повышение, новые серверы и `draining`, протухшие брони,
+затем планировщик WP-10), таблица `world_fill_samples` (выборки мира), `PROTOCOL_V` в `protocol.ts`, `kind = 'tile'` у
+строк `raids` комнат гексов.
 
 ## 15. Выкатка и сборки оболочки
 - **Два класса релизов.** Совместимый (хэш, схема и `protocolV` не меняются) — blue/green по тайлам: поднимаются
