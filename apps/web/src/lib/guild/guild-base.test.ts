@@ -348,6 +348,9 @@ describe("recruits (M-1, M-2)", () => {
     st = await getGuildState(db, a.id, NOW + 2 * H);
     assert.equal(st.guild!.members.find((m) => m.nickname === r1.nick)!.recruit, null);
     assert.equal(st.guild!.seats.recruits, 1);
+    // A recruit holds no main seat: no officer rank, no lead.
+    assert.deepEqual(await act(a, "promote", { nickname: r2.nick }, NOW + 3 * H), { ok: false, code: "rank" });
+    assert.deepEqual(await act(a, "transfer", { nickname: r2.nick }, NOW + 3 * H), { ok: false, code: "rank" });
     // r2's term: 21 days after joining as a recruit.
     assert.equal(await recruitTermSweep(db, NOW + H + BASE.RECRUIT_TERM_DAYS * DAY - 1), 0);
     assert.equal(await recruitTermSweep(db, NOW + H + BASE.RECRUIT_TERM_DAYS * DAY), 1);

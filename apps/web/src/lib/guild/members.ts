@@ -176,6 +176,8 @@ export async function removeMember(
     return { removed: true, role: row.role, disbanded: true, successor: null };
   }
   if (opts.line) await systemLine(tx, guildId, opts.line, now);
+  // A freed main seat goes to a recruit first, so the successor is picked among seated members.
+  await promoteRecruits(tx, guildId, now);
   let successor: string | null = null;
   if (row.role === "leader") {
     const next = successorOf(rest.rows.map((x) => ({ userId: String(x.user_id), role: x.role, joinedAt: ms(x.joined_at) ?? 0, nickname: x.nickname })));
@@ -185,7 +187,6 @@ export async function removeMember(
       successor = next.nickname;
     }
   }
-  await promoteRecruits(tx, guildId, now);
   return { removed: true, role: row.role, disbanded: false, successor };
 }
 
@@ -258,7 +259,13 @@ export async function guildSeasonPoints(q: Q, guildId: string, season: SeasonInf
  * kick, M-5; the leave label, M-4), the roster lock and the top-10 place. WP-11 keeps season_points and the
  * board; a guild ever placed in the top 10 (its daily snapshots) joins `top10` there.
  */
-export async function guildSeason(q: Q, guildId: string, now: number, season: SeasonInfo = currentSeason()): Promise<GuildSeason> {
+export async function guildSeason(
+  q: Q,
+  guildId: string,
+  now: number,
+  season: SeasonInfo = currentSeason(),
+  opts: { board?: boolean } = {},
+): Promise<GuildSeason> {
   const locks = seasonLocks(season);
   const rows = await q.execute<{ user_id: string; n: string | number }>(sql`
     select user_id::text as user_id, sum(points) as n from season_points
@@ -266,8 +273,9 @@ export async function guildSeason(q: Q, guildId: string, now: number, season: Se
   const pointsOf = new Map(rows.rows.map((x) => [x.user_id.toLowerCase(), Number(x.n)]));
   const points = [...pointsOf.values()].reduce((s, v) => s + v, 0);
   let top10 = false;
-  // The preseason (no end, no prizes) has no top-10 consequences.
-  if (points > 0 && locks) {
+  // The preseason (no end, no prizes) has no top-10 consequences; `board: false` skips the board read
+  // (a member's guild poll — only the leader's disband button needs it).
+  if (points > 0 && locks && opts.board !== false) {
     const board = await seasonLeaderboard(q as Db, season, null, SEASON_RULES.TOP_PLACES);
     const tag = await q.execute<{ tag: string }>(sql`select tag from guilds where id = ${guildId}::uuid`);
     top10 = board.rows.some((x) => x.tag === tag.rows[0]?.tag && x.points > 0);
@@ -337,6 +345,10 @@ export async function runDuePending(db: Db, now: number, guildId: string | null 
   let ran = 0;
   for (const d of due.rows) {
     const ok = await db.transaction(async (tx) => {
+      // Lock order as every guild action: the users first (advisory), then the guild row.
+      const pre = await tx.execute<{ target_id: string | null }>(sql`
+        select target_id::text as target_id from guild_pending_actions where id = ${d.id}`);
+      if (pre.rows[0]?.target_id) await lockUsers(tx, [pre.rows[0].target_id]);
       const g = await tx.execute(sql`select 1 from guilds where id = ${d.guild_id}::uuid and disbanded_at is null for update`);
       const r = await tx.execute<{ kind: PendingKind; target_id: string | null; actor_id: string; status: string }>(sql`
         select kind, target_id::text as target_id, actor_id::text as actor_id, status from guild_pending_actions where id = ${d.id} for update`);
@@ -355,7 +367,6 @@ export async function runDuePending(db: Db, now: number, guildId: string | null 
           await close("void");
           return false;
         }
-        await lockUsers(tx, [p.target_id]);
         const nick = await nicknameOf(tx, p.target_id);
         await close("done");
         await removeMember(tx, d.guild_id, p.target_id, "kicked", now, { line: `${nick} was kicked by ${await nicknameOf(tx, p.actor_id)}` });

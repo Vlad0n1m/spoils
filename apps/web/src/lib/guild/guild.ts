@@ -277,7 +277,7 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
       : [];
     const seats = await seatCounts(db, m.guildId);
     const level = await baseLevelOf(db, m.guildId);
-    const gs = await guildSeason(db, m.guildId, now, season);
+    const gs = await guildSeason(db, m.guildId, now, season, { board: m.role === "leader" });
     const myPoints = gs.pointsOf.get(self) ?? 0;
     const pending = await pendingOf(db, m.guildId);
     guild = {
@@ -699,6 +699,8 @@ async function onMember(
         if (!theirsHere) return fail("not_member");
         const err = rankChangeDecision(mine.role, theirsHere.role, false, action);
         if (err) return fail(err);
+        // A recruit (M-2) has no main seat: no officer rank until one frees.
+        if (action === "promote" && (await isRecruit(tx, them, m.guildId))) return fail("rank");
         if (action === "promote") {
           // The base level caps the officers (GS §4.2, BASE.LEVELS officers).
           const n = await tx.execute<{ n: number }>(sql`
@@ -706,15 +708,14 @@ async function onMember(
           if (Number(n.rows[0]?.n ?? 0) >= baseLevel(await baseLevelOf(tx, m.guildId)).officers) return fail("officer_cap");
         }
         const role: GuildRole = action === "promote" ? "officer" : "member";
-        await tx.execute(sql`
-          update guild_members set role = ${role}${action === "promote" ? sql`, recruit_since = null` : sql``}
-          where user_id = ${them}::uuid and guild_id = ${m.guildId}::uuid`);
+        await tx.execute(sql`update guild_members set role = ${role} where user_id = ${them}::uuid and guild_id = ${m.guildId}::uuid`);
         await systemLine(tx, m.guildId, action === "promote" ? `${target.nickname} is now Officer` : `${target.nickname} is now Member`, now);
         return done;
       }
       case "transfer": {
         if (!theirsHere) return fail("not_member");
         if (mine.role !== "leader") return fail("not_leader");
+        if (await isRecruit(tx, them, m.guildId)) return fail("rank");
         const gs = await guildSeason(tx, m.guildId, now);
         const delay = delayFor("transfer", gs);
         if (delay > 0) {
@@ -739,6 +740,12 @@ async function onMember(
       }
     }
   });
+}
+
+async function isRecruit(q: Q, userId: string, guildId: string): Promise<boolean> {
+  const r = await q.execute(sql`
+    select 1 from guild_members where user_id = ${userId}::uuid and guild_id = ${guildId}::uuid and recruit_since is not null`);
+  return r.rows.length > 0;
 }
 
 async function leave(db: Db, me: string, now: number): Promise<GuildActionResult> {

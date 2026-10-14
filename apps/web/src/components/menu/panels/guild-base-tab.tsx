@@ -24,7 +24,8 @@ const BTN =
 const BTN_LIME = `${BTN} bg-zooa-lime text-black`;
 const BTN_WHITE = `${BTN} bg-white text-black`;
 const BTN_DARK = `${BTN} bg-[#1d2333] text-white`;
-const CARD = "paged-group rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3 short:p-2";
+/** A section whose children page one by one (components/paged.tsx: `paged-group` is display: contents). */
+const CARD = "paged-group";
 const H3 = "text-lg tracking-wide text-white";
 const NOTE = "font-body text-xs text-white/70 lg:text-[0.8125rem]";
 
