@@ -270,10 +270,12 @@ export async function reserveHop(db: Db, req: HopReserveRequest, now: number): P
     if (recent.rows.length >= HOP.RESERVE_PER_MIN) {
       return { res: deny("reserve_cooldown", { waitMs: Math.max(1, ms(recent.rows[0]!.reserved_at) + 60_000 - now) }) };
     }
-    const last = await tx.execute<{ state: string; closed_at: Date | string | null }>(sql`
-      select state, closed_at from raid_hops where entry_id = ${entry.entry_id} and to_match is not null
+    // «2 отмены подряд»: A's own aborts (a channel broken or given up) — a refusal of W closes a hop as expired and
+    // does not count.
+    const last = await tx.execute<{ state: string; reason: string | null; closed_at: Date | string | null }>(sql`
+      select state, reason, closed_at from raid_hops where entry_id = ${entry.entry_id} and to_match is not null
       order by reserved_at desc limit ${HOP.ABORT_STREAK}`);
-    if (last.rows.length === HOP.ABORT_STREAK && last.rows.every((h) => h.state === "aborted" || h.state === "expired")) {
+    if (last.rows.length === HOP.ABORT_STREAK && last.rows.every((h) => h.state === "aborted")) {
       const until = ms(last.rows[0]!.closed_at) + HOP.ABORT_PAUSE_MS;
       if (until > now) return { res: deny("reserve_cooldown", { waitMs: until - now }) };
     }

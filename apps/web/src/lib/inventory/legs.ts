@@ -48,8 +48,9 @@ const STAT_KEYS = ["shotsFired", "dmgDealt", "containersSearched", "corpsesSearc
  * The session's report: the final leg's report with the closed legs' counters added (stats, kills, victims, boss
  * trophies); items (extracted / lost / destroyed) are the final room's only — a hop moved everything else.
  */
-export function mergeSessionReport(report: PlayerExitReport, legs: readonly LegRow[]): PlayerExitReport {
-  const closed = legs.filter((l) => l.leg && l.leftAt !== null);
+export function mergeSessionReport(report: PlayerExitReport, legs: readonly LegRow[], finalLegNo: number): PlayerExitReport {
+  // The closed legs a hop ended (their TransitLeg); the final leg is the report itself.
+  const closed = legs.filter((l) => l.legNo !== finalLegNo && l.leg && l.leftAt !== null && l.leg.stats);
   if (closed.length === 0) return report;
   const stats: RaidStats = { ...report.stats };
   let kills = report.kills;

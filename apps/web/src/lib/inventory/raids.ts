@@ -343,7 +343,7 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
       const legs = await sessionLegs(tx, entryId);
       if (legNo > 0) {
         sessionMs = sessionOnMapMs(legs, now.getTime());
-        report = mergeSessionReport(report, legs);
+        report = mergeSessionReport(report, legs, legNo);
       }
       const ks = await sessionKills(tx, entryId);
       if (ks.length > 0 || report.victimKills !== undefined) sessionVictims = ks;
