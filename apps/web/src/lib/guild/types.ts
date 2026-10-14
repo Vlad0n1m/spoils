@@ -44,6 +44,8 @@ export interface GuildSeasonDto {
   /** The guild has season points (a disband then waits BASE.DISBAND_DELAY_MS and needs the tag typed). */
   hasPoints: boolean;
   rosterLocked: boolean;
+  /** The season is final (the payout is done): leaving changes nothing for it, the M-4 warning is not shown. */
+  final: boolean;
   /** The leave confirmation (leaveGuildLabel, M-4). */
   leaveLabel: string;
   /** Disband is impossible now (DISBAND_LOCKED_LABEL): roster locked or a top-10 guild. */

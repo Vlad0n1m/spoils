@@ -31,7 +31,8 @@ import type { SeasonInfo } from "../season/config";
 import { baseParams, getBaseState, upgradeBase } from "./base";
 import { foundGuild, getGuildState, guildAction, joinListFor, publicGuild, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
 import { guildSpans, prizeHoldersOf, scoreHoldersOf } from "./holders";
-import { exitForAccountDeletion, officerCapSweep, recruitTermSweep, runDuePending, topPlacesSweep } from "./members";
+import { exitForAccountDeletion, holdTag, officerCapSweep, recruitTermSweep, runDuePending, topPlacesSweep } from "./members";
+import { startGuildCreate } from "./create-pay";
 import { guildSeasonStanding, seasonLeaderboard } from "../season/points";
 import { claimRation } from "./ration";
 import { depositToStorage, withdrawFromStorage } from "./storage";
@@ -614,6 +615,46 @@ describe("the last member (M-6)", () => {
     assert.ok((await getGuildState(db, s.id, NOW)).guild, "nothing moved");
   });
 
+  test("from Final on (T + FINAL_DAYS) the M-6 lock and the top-10 delay are over: kick and hand-over at once, disband by M-6, the last member is not stuck", async () => {
+    const FINAL = END + SEASON_RULES.FINAL_DAYS * DAY;
+    const a = await user();
+    const [o, m1, m2] = [await user(), await user(), await user()];
+    const g = await guild(a, [o, m1, m2]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    await points(g.id, a, 500);
+    await onBoard(g.id, 500);
+    // An hour before Final: still locked, a top-10 guild's kick still waits 24 h.
+    assert.deepEqual(await act(a, "disband", { confirmTag: g.tag }, FINAL - H), { ok: false, code: "disband_locked" });
+    const k0 = await act(o, "kick", { nickname: m1.nick }, FINAL - H);
+    assert.ok(k0.ok && k0.runAt === FINAL - H + BASE.TOP10_ACTION_DELAY_MS);
+    assert.ok((await act(o, "kick-cancel", { nickname: m1.nick }, FINAL - H)).ok);
+    // From Final on, the same guild (still on the board, still with Season 1 points while no new season started): at once.
+    const k = await act(o, "kick", { nickname: m1.nick }, FINAL);
+    assert.ok(k.ok && k.runAt === undefined, JSON.stringify(k));
+    assert.equal(await roleOf(m1), null);
+    const tr = await act(a, "transfer", { nickname: m2.nick }, FINAL + H);
+    assert.ok(tr.ok && tr.runAt === undefined, JSON.stringify(tr));
+    assert.equal(await roleOf(m2), "leader");
+    const st = (await getGuildState(db, m2.id, FINAL + H)).guild!.season;
+    assert.equal(st.final, true);
+    assert.equal(st.disbandLocked, false);
+    // The disband of a guild with points: tag typed, 72 h (M-6), no longer locked; it runs when due.
+    const d = await act(m2, "disband", { confirmTag: g.tag }, FINAL + 2 * H);
+    assert.ok(d.ok && d.runAt === FINAL + 2 * H + BASE.DISBAND_DELAY_MS, JSON.stringify(d));
+    assert.equal(await runDuePending(db, FINAL + 2 * H + BASE.DISBAND_DELAY_MS, g.id, SEASON), 1);
+    assert.equal(await publicGuild(db, g.tag), null);
+    // The last member of a top-10 guild: disband_locked until Final, then last_member (disband it, 72 h).
+    const c = await user();
+    const g2 = await guild(c);
+    await points(g2.id, c, 30);
+    await onBoard(g2.id, 30);
+    assert.deepEqual(await act(c, "leave", {}, END + H), { ok: false, code: "disband_locked" });
+    assert.deepEqual(await act(c, "leave", {}, FINAL), { ok: false, code: "last_member" });
+    assert.equal((await getGuildState(db, c.id, FINAL)).guild!.season.leaveBlocked, lastMemberLabel(false));
+    const d2 = await act(c, "disband", { confirmTag: g2.tag }, FINAL);
+    assert.ok(d2.ok && d2.runAt === FINAL + BASE.DISBAND_DELAY_MS);
+  });
+
   test("M-4 text before the lock: the leaver's points leave the guild's score (the board counts score holders)", async () => {
     const a = await user();
     const m = await user();
@@ -733,5 +774,43 @@ describe("Join list after the first extraction and the public page (M-2, GS §4.
     assert.equal(p.baseLevel, 4);
     assert.equal(p.baseLabel, "Lv 4 · Depot");
     assert.deepEqual(p.seats, { main: 1, recruits: 0, label: `Members 1/${BASE.SEATS} · Recruits 0/${BASE.RECRUIT_SLOTS}`, full: false, recruitOnly: false });
+  });
+});
+
+describe("M-7 tag holds at the order (create-pay startGuildCreate)", () => {
+  const PAY = { price: async () => ({ usd: 0.00001, at: Date.now() }), samples: null };
+  const order = (u: U, name: string, tag: string, at: number) => startGuildCreate(db, u.id, name, tag, at, { ...PAY, now: () => new Date(at) });
+  const intents = async (u: U) =>
+    Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from spoils_intents where user_id = ${u.id}::uuid`)).rows[0]!.n);
+
+  test("the tag of a disbanded guild with season points is refused before anyone pays — past the 7-day hold, until Final + 90 days", async () => {
+    const a = await user();
+    const g = await guild(a);
+    await points(g.id, a, 50);
+    assert.ok((await act(a, "disband", { confirmTag: g.tag })).ok);
+    const gone = NOW + BASE.DISBAND_DELAY_MS;
+    assert.equal(await runDuePending(db, gone, g.id, SEASON), 1);
+    const b = await user();
+    // The plain 7-day hold of a disbanded tag is over; M-7 (guild_tag_holds) still holds it.
+    const past7 = gone + GUILD.TAG_HOLD_MS + DAY;
+    assert.deepEqual(await order(b, "Copycats", g.tag, past7), { ok: false, code: "tag_taken" });
+    assert.equal(await intents(b), 0, "no payment intent: nothing to pay, no grant to fail");
+    const until = END + (SEASON_RULES.FINAL_DAYS + BASE.TAG_HOLD_AFTER_FINAL_DAYS) * DAY;
+    assert.deepEqual(await order(b, "Copycats", g.tag, until - 1), { ok: false, code: "tag_taken" });
+    const ok = await order(b, "Copycats", g.tag, until + 1);
+    assert.ok(ok.ok, JSON.stringify(ok));
+  });
+
+  test("a prize winner's tag (WP-16: holdTag(..., 'prize', null)) is refused for good; without the hold it frees after 7 days", async () => {
+    const a = await user();
+    const g = await guild(a);
+    assert.ok((await act(a, "disband")).ok, "no season points: at once");
+    await db.transaction((tx) => holdTag(tx, g.tag, g.id, "prize", null));
+    const b = await user();
+    assert.deepEqual(await order(b, "Champions", g.tag, NOW + 3 * 365 * DAY), { ok: false, code: "tag_taken" });
+    assert.equal(await intents(b), 0);
+    await db.execute(sql`delete from guild_tag_holds where tag = ${g.tag}`);
+    assert.deepEqual(await order(b, "Champions", g.tag, NOW + GUILD.TAG_HOLD_MS - H), { ok: false, code: "tag_taken" });
+    assert.ok((await order(b, "Champions", g.tag, NOW + GUILD.TAG_HOLD_MS + H)).ok);
   });
 });

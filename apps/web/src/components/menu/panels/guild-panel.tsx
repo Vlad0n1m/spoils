@@ -698,7 +698,7 @@ function GuildTab({
           </>
         ) : confirmLeave ? (
           <>
-            {(guild.season.myPoints > 0 || guild.season.rosterLocked) && (
+            {!guild.season.final && (guild.season.myPoints > 0 || guild.season.rosterLocked) && (
               <p className="font-body w-full text-sm text-amber-200" role="alert">
                 {guild.season.leaveLabel}
               </p>

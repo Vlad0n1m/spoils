@@ -44,6 +44,7 @@ import {
   disbandGuild,
   disbandLocked,
   guildSeason,
+  nameTagTaken,
   officerCap,
   officerCount,
   pendingOf,
@@ -323,6 +324,7 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
         myPoints,
         hasPoints: gs.points > 0,
         rosterLocked: gs.rosterLocked,
+        final: gs.final,
         // M-4: before the lock the leaver's points leave the score (the board counts score holders,
         // lib/season/points.ts totalsCte); after it they stay, and the prize share goes.
         leaveLabel: leaveGuildLabel({ tag: m.tag, points: myPoints, rosterLocked: gs.rosterLocked }),
@@ -586,12 +588,10 @@ export async function foundGuild(tx: Tx, me: string, name: string, tag: string, 
     await tx.execute(sql`
       delete from guilds where tag = ${tag} and disbanded_at is not null and disbanded_at <= ${new Date(now - GUILD.TAG_HOLD_MS)}`);
   }
-  const taken = await tx.execute<{ tag_taken: boolean; name_taken: boolean }>(sql`
-    select exists (select 1 from guilds where tag = ${tag}) or exists (
-             select 1 from guild_tag_holds where tag = ${tag} and (until is null or until > ${new Date(now)})) as tag_taken,
-           exists (select 1 from guilds where lower(name) = lower(${name}) and disbanded_at is null) as name_taken`);
-  if (taken.rows[0]?.tag_taken) throw new Error("tag_taken");
-  if (taken.rows[0]?.name_taken) throw new Error("name_taken");
+  // The order asked the same (create-pay.ts), so a held tag never gets this far unless it was held after the order.
+  const taken = await nameTagTaken(tx, name, tag, now);
+  if (taken.tag) throw new Error("tag_taken");
+  if (taken.name) throw new Error("name_taken");
   const id = randomUUID();
   await tx.execute(sql`
     insert into guilds (id, name, tag, description, join_mode, created_by, created_at)
