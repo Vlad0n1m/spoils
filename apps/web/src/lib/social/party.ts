@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { PARTY, hexLayout, worldCycleAt, type PartyDropInfo } from "@extract/shared";
+import { PARTY, hexLayout, layoutTile, lobbyEntryOpen, tileCycleNow, worldCycleAt, type PartyDropInfo } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { fail, findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q, type SocialResult } from "./common";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
@@ -180,7 +180,9 @@ export async function getPartyState(db: Db, me: string, now: number): Promise<Pa
     };
     // The party's live drop, started by whichever member pressed PLAY first (`leader` = that member).
     const d = await latestDrop(db, m.partyId, now);
-    if (d && d.members.includes(self) && (d.leaderId === self || canFollowDrop(d, self, worldCycleAt(now).cycle, now))) {
+    // A hex drop (WP-7) follows its tile room's clock, never the Steppe's open cycle (tile cycles run on their own phases).
+    const followable = async (x: PartyDropInfo) => (await hexDropFollowable(db, x, self, now)) ?? canFollowDrop(x, self, worldCycleAt(now).cycle, now);
+    if (d && d.members.includes(self) && (d.leaderId === self || (await followable(d)))) {
       drop = {
         dropId: d.dropId,
         cycle: d.cycle,
@@ -242,6 +244,29 @@ function dropOf(x: DropRow): PartyDropInfo {
     createdAt: ms(x.created_at) ?? 0,
     expiresAt: ms(x.expires_at) ?? 0,
   };
+}
+
+/**
+ * Hex world (WP-7, HW §7.7): whether `self` may follow drop `d` when its room is a hex tile room — in the drop's
+ * window and member list, the room running its tile's current cycle with the T1 lobby entry open (the rule
+ * lib/lobby/join.ts hexDropRoom applies to a follower's PLAY). null when the drop's room is not a tile room
+ * (the Steppe's canFollowDrop decides).
+ */
+async function hexDropFollowable(q: Q, d: PartyDropInfo, self: string, now: number): Promise<boolean | null> {
+  if (!d.matchId || !UUID_RE.test(d.matchId)) return null;
+  const r = await q.execute<{ kind: string; status: string; layout_id: string | null; tile_key: string | null; tile_cycle: number | null }>(sql`
+    select kind, status, layout_id, tile_key, tile_cycle from raids where match_id = ${d.matchId}::uuid`);
+  const x = r.rows[0];
+  if (!x || x.kind !== "tile") return null;
+  if (!(now >= d.createdAt - 5_000 && now < d.expiresAt && d.members.includes(self))) return false;
+  if (x.status !== "running" || !x.tile_key || x.tile_cycle === null) return false;
+  let t: ReturnType<typeof layoutTile> = null;
+  try {
+    t = layoutTile(hexLayout(x.layout_id ?? undefined), x.tile_key);
+  } catch {
+    t = null;
+  }
+  return !!t && tileCycleNow(t.phase, now).cycle === Number(x.tile_cycle) && lobbyEntryOpen(t.phase, now);
 }
 
 /**

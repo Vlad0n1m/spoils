@@ -447,11 +447,14 @@ export async function openTileRoom(
   return db.transaction(async (tx) => {
     const server = await tx.execute<{ status: string }>(sql`select status from world_servers where id = ${t.worldId}`);
     if (!server.rows[0] || server.rows[0].status === "closed") return { ok: false, error: "no_server" } as const;
+    // Serialize the opens of one tile cycle: the reopen number is checked against what is there. The replay is
+    // read under that lock: a retry of the host that overtook its own first attempt (that one still running, a
+    // lost answer, a timeout) must see its row and answer `exists` — read before the lock, it would count that row
+    // as another room's and answer `reopen_taken`, and the host would dispose its registered room.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tile-open:${t.worldId}:${t.tileKey}:${t.tileCycle}`}))`);
     const replay = await tx.execute<{ legendary_token: string | null; world_id: string | null }>(sql`
       select legendary_token, world_id from raids where match_id = ${req.matchId}`);
     if (!replay.rows[0]) {
-      // Serialize the opens of one tile cycle: the reopen number is checked against what is there.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tile-open:${t.worldId}:${t.tileKey}:${t.tileCycle}`}))`);
       const have = await tx.execute<{ n: number }>(sql`
         select count(*)::int as n from raids where world_id = ${t.worldId} and tile_key = ${t.tileKey} and tile_cycle = ${t.tileCycle}`);
       if (Number(have.rows[0]?.n ?? 0) !== t.reopen) return { ok: false, error: "reopen_taken" } as const;

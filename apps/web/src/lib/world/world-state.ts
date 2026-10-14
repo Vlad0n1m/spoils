@@ -108,28 +108,43 @@ export function defaultTileHosts(layout: HexLayout, worldId: string, hosts: numb
 /**
  * The server row, its initial level and its tile rows, created on the first poll of one of its hosts
  * (idempotent). `hostId` that does not follow "<world>-h<N>" makes a one-host world on that id.
+ * A server whose row already exists without tiles — the one W's world minute opened (`starting`, its hosts
+ * started by the operator) — is bootstrapped the same way on its first host poll: without world_tiles rows
+ * no tile would be assigned to its hosts and it would never leave `starting`. The bootstrap runs once per
+ * server under an advisory lock, so the first polls of its four hosts write one `init` row between them.
  */
-export async function ensureWorld(db: Q, worldId: string, hostId: string, now: number): Promise<WorldServerRow> {
+export async function ensureWorld(db: Db, worldId: string, hostId: string, now: number): Promise<WorldServerRow> {
   const have = await worldServer(db, worldId);
-  if (have) return have;
-  const parsed = parseHostId(hostId);
-  const dev = !parsed || parsed.worldId !== worldId;
-  const hosts = dev ? 1 : hostsPerServer();
-  const sort = await db.execute<{ n: number }>(sql`select count(*)::int as n from world_servers`);
-  await db.execute(sql`
-    insert into world_servers (id, name, region, layout_id, status, hosts, sort)
-    values (${worldId}, ${worldServerName(worldId)}, ${"EU"}, ${TILE.LAYOUT_ID}, 'starting', ${hosts}, ${Number(sort.rows[0]?.n ?? 0)})
-    on conflict (id) do nothing`);
-  const server = (await worldServer(db, worldId))!;
-  if ((await levelHistory(db, worldId)).length === 0) {
-    await recordLevelChange(db, { worldId, at: now, level: 0, source: "init", reason: "server created" });
-  }
-  const layout = hexLayout(server.layoutId);
-  const split = defaultTileHosts(layout, worldId, server.hosts, dev ? hostId : undefined);
-  for (const [key, host] of split) {
-    await db.execute(sql`insert into world_tiles (world_id, tile_key, host_id) values (${worldId}, ${key}, ${host}) on conflict do nothing`);
-  }
-  return server;
+  if (have && (await hasTiles(db, worldId))) return have;
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`world-bootstrap:${worldId}`}))`);
+    const parsed = parseHostId(hostId);
+    const dev = !parsed || parsed.worldId !== worldId;
+    if (!(await worldServer(tx, worldId))) {
+      const sort = await tx.execute<{ n: number }>(sql`select count(*)::int as n from world_servers`);
+      await tx.execute(sql`
+        insert into world_servers (id, name, region, layout_id, status, hosts, sort)
+        values (${worldId}, ${worldServerName(worldId)}, ${"EU"}, ${TILE.LAYOUT_ID}, 'starting', ${dev ? 1 : hostsPerServer()}, ${Number(sort.rows[0]?.n ?? 0)})
+        on conflict (id) do nothing`);
+    }
+    const server = (await worldServer(tx, worldId))!;
+    if ((await levelHistory(tx, worldId)).length === 0) {
+      await recordLevelChange(tx, { worldId, at: now, level: 0, source: "init", reason: "server created" });
+    }
+    if (!(await hasTiles(tx, worldId))) {
+      const layout = hexLayout(server.layoutId);
+      const split = defaultTileHosts(layout, worldId, server.hosts, dev ? hostId : undefined);
+      for (const [key, host] of split) {
+        await tx.execute(sql`insert into world_tiles (world_id, tile_key, host_id) values (${worldId}, ${key}, ${host}) on conflict do nothing`);
+      }
+    }
+    return server;
+  });
+}
+
+async function hasTiles(db: Q, worldId: string): Promise<boolean> {
+  const r = await db.execute(sql`select 1 from world_tiles where world_id = ${worldId} limit 1`);
+  return r.rows.length > 0;
 }
 
 /** The running room of a tile (newest cycle, newest reopen) and its last heartbeat. */

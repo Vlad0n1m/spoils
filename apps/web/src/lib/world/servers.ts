@@ -271,7 +271,12 @@ export async function worldMinute(db: Db, now: number): Promise<WorldMinuteResul
       values (${s.id}, ${new Date(at)}, ${openSeatFill(src, now, l.heldByTile, layout)}, ${held}, ${openSeatCap(src, now, layout)}, ${l.active}, ${l.load})
       on conflict do nothing`);
     out.samples += ins.rowCount ?? 0;
-    const r = await rushCheck(db, s.id, now);
+    // One rush check per server at a time: two overlapping minutes (a slow run, a retried cron) would both read
+    // the level before the raise and both write the same `rush` row into the public changelog.
+    const r = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`world-rush:${s.id}`}))`);
+      return rushCheck(tx, s.id, now);
+    });
     if (r.to > r.from) out.raised.push(s.id);
     fills.push({ s, active: l.active });
   }

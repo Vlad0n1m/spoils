@@ -89,6 +89,13 @@ async function boot(now = NOW, host = HOST) {
   return r.body;
 }
 
+/** A T1 of L0 whose lobby entry is open at `now` (tests that join must not depend on the time of day). */
+function lobbyT1(now: number): string {
+  const key = lobbyEntryTiles({ levels: [] }, now, L)[0];
+  assert.ok(key, "a T1 of L0 takes lobby entries at any time (their lobbies never close together)");
+  return key;
+}
+
 function openReq(key: string, now: number, over: { reopen?: number; serverId?: string; matchId?: string; cycle?: number; hash?: string } = {}): ShardOpenRequest {
   const t = L.byKey.get(key)!;
   const c = over.cycle !== undefined ? tileCycleOf(t.phase, over.cycle) : tileCycleNow(t.phase, now);
@@ -1219,8 +1226,10 @@ describe("maintenance in the hex world (HW §15 step 4, plan §5 p. 111, 115, 13
 
   test("hexJoin: 503 `maintenance` to players in closing and deploying; an admin passes (the smoke test)", async () => {
     await boot();
-    const { req } = await openRoom(T1A);
-    await beat(req.matchId, T1A, req.cycleId);
+    // A T1 that takes lobby entries now (T1A's own lobby closes for the last minutes of each of its cycles).
+    const key = lobbyT1(NOW);
+    const { req } = await openRoom(key);
+    await beat(req.matchId, key, req.cycleId);
     const p = await user();
     for (const w of [
       { bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 5 * MIN, at: NOW + 20 * MIN },
@@ -1265,8 +1274,9 @@ describe("maintenance in the hex world (HW §15 step 4, plan §5 p. 111, 115, 13
 describe("stale shell and the only server (HW §12.2, GS §5.6)", () => {
   test("hexJoin: another world digest is `update_required` before anything is locked; the server's digest joins", async () => {
     await boot();
-    const { req } = await openRoom(T1A);
-    await beat(req.matchId, T1A, req.cycleId);
+    const key = lobbyT1(NOW);
+    const { req } = await openRoom(key);
+    await beat(req.matchId, key, req.cycleId);
     const u = await user();
     const old = await hexJoin(db, u, { server: W, protocolV: PROTOCOL_V, worldDigest: "deadbeef" }, NOW);
     assert.ok(!old.ok && old.status === 426 && old.body.error === "update_required");
@@ -1346,5 +1356,107 @@ describe("host crash in one flow (HW §5.5)", () => {
     const again = await hexJoin(db, u, { server: W, protocolV: PROTOCOL_V }, crashAt + 3000);
     assert.ok(again.ok && !again.body.rejoin, JSON.stringify(!again.ok && again.body));
     assert.equal(again.body.matchId, re.matchId);
+  });
+});
+
+// ---------------------------------------------------------------- adversarial review fixes (WP-7)
+
+describe("review fixes: bootstrap, concurrent opens, tile clocks, double PLAY", () => {
+  const at0 = Math.floor(NOW / MIN) * MIN;
+  const busy = Math.ceil(SERVER.NEW_AT_FILL * SERVER.CAPACITY);
+
+  test("a server the world minute opened gets its tiles and its L0 on its hosts' first polls (four hosts at once: one `init`)", async () => {
+    await server(W);
+    await db.execute(sql`update world_servers set hosts = 4 where id = ${W}`);
+    await samples(W, busy, at0 - SERVER.NEW_HOLD_MS - 2 * MIN, at0);
+    assert.equal((await worldMinute(db, at0 + 10_000)).opened, "eu2");
+    const count = async (q: ReturnType<typeof sql>) => Number((await db.execute<{ n: number }>(q)).rows[0]!.n);
+    assert.equal(await count(sql`select count(*)::int as n from world_tiles where world_id = 'eu2'`), 0, "nothing until its hosts poll");
+    // The operator starts eu2-h1..h4; their first polls land together.
+    const polls = await Promise.all([1, 2, 3, 4].map((h) => hostAssignment(db, { host: `eu2-h${h}`, world: "eu2", digest: META.worldDigest }, NOW)));
+    assert.ok(polls.every((p) => p.ok));
+    const keys = polls.flatMap((p) => (p.ok ? p.body.tiles.map((t) => t.key) : []));
+    assert.equal(keys.length, L.tiles.length, "every tile on exactly one of the four hosts");
+    assert.equal(new Set(keys).size, L.tiles.length);
+    assert.ok(polls.every((p) => p.ok && p.body.tiles.length > 0), "each host runs some tiles");
+    assert.ok(polls.some((p) => p.ok && p.body.tiles.some((t) => t.cycles[0]!.open)), "L0 tiles open");
+    assert.equal(await count(sql`select count(*)::int as n from world_tile_open where world_id = 'eu2' and source = 'init'`), 1);
+    assert.equal(await count(sql`select count(*)::int as n from world_tiles where world_id = 'eu2'`), L.tiles.length);
+    assert.deepEqual(await statuses(), [[W, "open"], ["eu2", "starting"]], "starting until a room heartbeats");
+  });
+
+  test("raids/open: a retry that overtakes the host's own first attempt answers `exists`, never `reopen_taken`", async () => {
+    await boot();
+    const req = openReq(T1A, NOW);
+    const both = await Promise.all([openTileRoom(db, req, new Date(NOW)), openTileRoom(db, req, new Date(NOW))]);
+    assert.ok(both.every((r) => r.ok), JSON.stringify(both));
+    assert.deepEqual(both.map((r) => (r.ok ? r.body.status : r.error)).sort(), ["exists", "opened"]);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from raids where kind = 'tile'`);
+    assert.equal(n.rows[0]!.n, 1);
+    // Another room of the same cycle (another matchId, reopen 0) is still refused.
+    const other = await openTileRoom(db, openReq(T1A, NOW), new Date(NOW));
+    assert.ok(!other.ok && other.error === "reopen_taken");
+  });
+
+  /** "1,-1" (T1, L0) wipes 30 min after the Steppe clock's 45-minute marks: a minute where the two clocks disagree. */
+  function lateInTileCycle() {
+    const key = "1,-1";
+    const t = L.byKey.get(key)!;
+    assert.equal(t.tier, 1);
+    const c = tileCycleNow(t.phase, NOW);
+    const at = (c.cycle + 1) * TILE.CYCLE_MS + 5 * MIN;
+    assert.ok(at >= c.startsAt && at < c.lobbyCloseAt, "inside the tile's cycle, its lobby open");
+    return { key, c, at };
+  }
+
+  test("/api/me/world: a tile room is rejoinable until its own wipe, not the Steppe cycle's", async () => {
+    const { key, c, at } = lateInTileCycle();
+    await boot(at);
+    const { req } = await openRoom(key, at);
+    assert.equal(req.cycleId, c.cycle);
+    const u = await user();
+    await addEntry({ matchId: req.matchId, userId: u.userId, tileKey: key, cycle: c.cycle, createdAt: at });
+    const me = await meWorld(db, u.userId, at);
+    assert.equal(me.activeEntry?.matchId, req.matchId);
+    assert.equal(me.activeEntry?.wipeAt, c.wipeAt);
+    assert.equal(me.activeEntry?.rejoinable, true, "the room runs until its tile's wipe");
+    assert.equal((await meWorld(db, u.userId, c.wipeAt + 1000)).activeEntry?.rejoinable, false, "past the wipe");
+  });
+
+  test("party state: a hex drop is followable while its tile room takes lobby entries, whatever the Steppe clock says", async () => {
+    const { key, at } = lateInTileCycle();
+    await boot(at);
+    const { req } = await openRoom(key, at);
+    await beat(req.matchId, key, req.cycleId, { at });
+    const [lead, mate] = [await user(), await user()];
+    for (const u of [lead, mate]) await veteran(u.userId);
+    const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${lead.userId}) returning id`);
+    await db.execute(sql`insert into party_members (user_id, party_id) values (${lead.userId}, ${p.rows[0]!.id}), (${mate.userId}, ${p.rows[0]!.id})`);
+    const a = await hexJoin(db, lead, { server: W, tile: key, protocolV: PROTOCOL_V }, at);
+    assert.ok(a.ok && a.body.party?.dropId, JSON.stringify(!a.ok && a.body));
+    const st = await getPartyState(db, mate.userId, at + 1000);
+    assert.equal(st.drop?.dropId, a.body.party!.dropId, "the mate sees the drop to follow");
+    const b = await hexJoin(db, mate, { protocolV: PROTOCOL_V }, at + 1000);
+    assert.ok(b.ok && b.body.matchId === req.matchId);
+  });
+
+  test("a double PLAY of one player (two tabs, two tiles) never fails on the one-lobby-claim-per-user index", async () => {
+    // A minute with both T1 lobbies open; each PLAY locks its own room's row, so nothing serializes the two claims.
+    let t = NOW;
+    while (lobbyEntryTiles({ levels: [] }, t, L).length < 2) t += MIN;
+    const [ka, kb] = lobbyEntryTiles({ levels: [] }, t, L) as [string, string];
+    await boot(t);
+    for (const k of [ka, kb]) {
+      const { req } = await openRoom(k, t);
+      await beat(req.matchId, k, req.cycleId, { at: t });
+    }
+    for (let i = 0; i < 5; i++) {
+      const u = await user();
+      await veteran(u.userId);
+      const rs = await Promise.all([ka, kb].map((k) => hexJoin(db, u, { server: W, tile: k, protocolV: PROTOCOL_V }, t)));
+      assert.ok(rs.some((r) => r.ok), JSON.stringify(rs.map((r) => !r.ok && r.body)));
+      const c = await db.execute<{ n: number }>(sql`select count(*)::int as n from seat_claims where user_id = ${u.userId} and kind = 'lobby'`);
+      assert.equal(c.rows[0]!.n, 1);
+    }
   });
 });

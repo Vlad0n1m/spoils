@@ -84,7 +84,9 @@ export async function dropLobbyClaim(tx: Pick<Tx, "execute">, userId: string): P
 
 /**
  * A lobby seat claim for the ticket's entry (SEAT.LOBBY_CLAIM_TTL_MS, or `ttlMs`): one per user, a new one
- * replaces the old. Call after tileSeats + seatVerdict in the same transaction.
+ * replaces the old. Call after tileSeats + seatVerdict in the same transaction. An upsert on the one-per-user
+ * index (seat_claims_user_lobby): two PLAYs of one player at once (a double tap, two tabs) lock different rows
+ * or none, and a delete-then-insert would let the second fail on the unique index with a 500.
  */
 export async function claimLobbySeat(
   tx: Pick<Tx, "execute">,
@@ -92,11 +94,14 @@ export async function claimLobbySeat(
   a: { userId: string; side: string; entryId: string; seats?: number; ttlMs?: number },
   now: number,
 ): Promise<void> {
-  await dropLobbyClaim(tx, a.userId);
   await tx.execute(sql`
-    insert into seat_claims (world_id, tile_key, tile_cycle, match_id, user_id, side, kind, seats, entry_id, expires_at)
+    insert into seat_claims (world_id, tile_key, tile_cycle, match_id, user_id, side, kind, seats, entry_id, expires_at, created_at)
     values (${s.worldId}, ${s.tileKey}, ${s.tileCycle}, ${s.matchId}, ${a.userId}, ${a.side}, 'lobby', ${Math.max(1, a.seats ?? 1)},
-      ${a.entryId}, ${new Date(now + (a.ttlMs ?? SEAT.LOBBY_CLAIM_TTL_MS))})`);
+      ${a.entryId}, ${new Date(now + (a.ttlMs ?? SEAT.LOBBY_CLAIM_TTL_MS))}, ${new Date(now)})
+    on conflict (user_id) where kind = 'lobby' do update set
+      world_id = excluded.world_id, tile_key = excluded.tile_key, tile_cycle = excluded.tile_cycle, match_id = excluded.match_id,
+      side = excluded.side, seats = excluded.seats, entry_id = excluded.entry_id, expires_at = excluded.expires_at,
+      created_at = excluded.created_at`);
 }
 
 /** The entry was admitted: its claim lingers SEAT.CLAIM_LINGER_MS more (until the heartbeat shows it). Returns whether one existed. */
