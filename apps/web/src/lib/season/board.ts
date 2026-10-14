@@ -30,6 +30,8 @@ import type { BoardDto, BoardRowDto, SeasonGuildRowDto, SeasonMemberDto } from "
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
 const DAY_MS = 86_400_000;
+/** compareGuilds' tie steps, shallow to deep (P-15). */
+const TIE_DEPTH: readonly TieStep[] = ["reached_at", "donate", "founded", "guild_id"];
 const uuidArray = (ids: readonly string[]) => `{${ids.join(",")}}`;
 
 /** A board read's season: the table's SeasonInfo (older callers may pass less; the rest defaults). */
@@ -311,10 +313,14 @@ export async function rankBoard(
     }
   }
   items.sort((a, b) => compareGuilds(a.standing, b.standing));
+  // The tie hint names the deepest step that placed the guild among its equal-score neighbours.
+  const depth = (t: TieStep | null) => (t === null ? -1 : TIE_DEPTH.indexOf(t));
   const ranked = items.map((it, k) => {
     const prev = items[k - 1];
     const next = items[k + 1];
-    const tie = (prev && tieStep(prev.standing, it.standing)) || (next && tieStep(it.standing, next.standing)) || null;
+    const a = prev ? tieStep(prev.standing, it.standing) : null;
+    const b = next ? tieStep(it.standing, next.standing) : null;
+    const tie = depth(a) >= depth(b) ? a : b;
     return { pos: k + 1, ...it, tie };
   });
   return { season, holders, ranked, weekDate };

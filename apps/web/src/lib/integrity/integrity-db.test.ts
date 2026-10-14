@@ -503,8 +503,11 @@ describe("merges (GS §5.7)", () => {
     const s = await makeUser(db);
     const g = randomUUID();
     await db.execute(sql`insert into guilds (id, name, tag, created_by) values (${g}, 'Top Dogs', 'TOP', ${p})`);
-    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${p}, ${g}, 'leader', ${JOINED})`);
-    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-12', 500)`);
+    // Joined before the roster lock (T−21 = NOW − 11 d): from the lock on the v1 board counts the T−21 roster only (M-8).
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${p}, ${g}, 'leader', ${new Date(NOW.getTime() - 20 * DAY)})`);
+    // WP-11: the board reads the journal (season_guild_weeks is only the week close's cache).
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('s1', ${g}, ${p}, 'extract', 'top-guild-seed', 500, 500, '2026-10-12', ${new Date(NOW.getTime() - 20 * DAY)})`);
     const locked: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null };
     await assert.rejects(executeMerge(db, p, s, NOW, locked), (e: unknown) => e instanceof MergeRefused && e.code === "season_lock");
     const before: SeasonInfo = { ...locked, endsAt: NOW.getTime() + 40 * DAY };

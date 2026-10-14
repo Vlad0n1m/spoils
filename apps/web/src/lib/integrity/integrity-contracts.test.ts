@@ -183,7 +183,9 @@ describe("merge lock on the T−21 roster (GS §5.7, M-8)", () => {
     await historyTable();
     const leader = await makeUser(db);
     const g = await guild("TOPR", [[leader, "leader"]]);
-    await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-12', 500)`);
+    // WP-11: the board reads the journal (season_guild_weeks is only the week close's cache).
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('s1', ${g}, ${leader}, 'extract', 'top-guild-seed', 500, 500, '2026-10-12', ${new Date(NOW.getTime() - 20 * DAY)})`);
     const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false, startsAt: null, rosterLockAt: null, status: "live" as const, rulesVersion: "", rulesSha256: null };
     const lockAt = seasonLocks(season)!.rosterLockAt;
     const t = NOW.getTime();
