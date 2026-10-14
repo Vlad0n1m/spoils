@@ -72,108 +72,108 @@ export function SeasonTab({ inGuild, onGuild, onContribution }: { inGuild: boole
 
   return (
     <>
-    <Paged gap={8} minCol={340} maxCols={2} label="Season pages">
-      <section aria-labelledby="s-head" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
-        <h3 id="s-head" className="text-xl tracking-wide text-zooa-lime">
-          {s.name}
-        </h3>
-        <p className="font-body text-sm text-white/80">
-          Prize pool <b className="tabular-nums text-amber-300">{n(Number(pub.pool.total))} SPOILS</b>
-          {s.endsAt !== null && <> · {s.open ? timeLeftText(s.endsAt - pub.serverTime) : "season ended"}</>}
-        </p>
-        <p className="font-body text-xs text-white/65">{prizePoolLabel()} · gold, silver and bronze NFT for every eligible verified member of the winning guilds.</p>
-        {s.preseason && <PreseasonNote />}
-        <Link href="/season" className="font-body text-sm text-sky-300 underline">
-          Season page and leaderboard ↗
-        </Link>
-      </section>
-
-      <section aria-labelledby="s-pass" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
-        <h3 id="s-pass" className="flex items-center gap-2 text-lg tracking-wide text-white">
-          Season pass {me.pass.has && <VerifiedBadge />}
-        </h3>
-        {me.pass.has ? (
-          <p className="font-body text-sm text-zooa-lime">You are verified for this season: eligible for season prizes with your guild.</p>
-        ) : (
-          <>
-            <p className="font-body text-sm text-white/80">Every eligible verified member of a winning guild gets the season prizes: the NFT of the place and a share of the prize.</p>
-            <p className="font-body text-xs text-white/60">Everyone can play and earn points for a guild; only verified members can receive prizes.</p>
-            {s.open ? (
-              <button type="button" onClick={() => setPassOpen(true)} className={clsx(BTN, "self-start bg-zooa-lime text-black")}>
-                Get the pass · {usd(me.pass.usdCents)} in SPOILS
-              </button>
-            ) : (
-              <p className="font-body text-sm text-white/70">The season is over.</p>
-            )}
-          </>
-        )}
-        {note && <p className={clsx("font-body text-sm", note.ok ? "text-zooa-lime" : "text-rose-300")}>{note.text}</p>}
-      </section>
-
-      {g ? (
-        <section aria-labelledby="s-guild" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
-          <h3 id="s-guild" className="text-lg tracking-wide text-white">
-            [{g.tag}] on the board
+      <Paged gap={8} minCol={340} maxCols={2} label="Season pages">
+        <section aria-labelledby="s-head" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
+          <h3 id="s-head" className="text-xl tracking-wide text-zooa-lime">
+            {s.name}
           </h3>
-          {row ? (
-            <>
-              <p className="font-body text-sm text-white/80">
-                Place <b className="tabular-nums text-zooa-lime">#{row.pos}</b>
-                {trend && <span className={clsx("ml-1 text-xs font-bold", (row.trend ?? 0) > 0 ? "text-zooa-lime" : "text-rose-300")}>{trend}</span>}
-                {row.prizeStatus && <> · {row.prizeStatus}</>}
-              </p>
-              <p className="font-body text-sm text-white/80">
-                {seasonScoreColumnLabel()}: <b className="tabular-nums text-white">{n(row.counted)}</b>
-              </p>
-              {row.s > 0 && <p className="font-body text-xs text-white/70">This week: {weekCountedLabel(row.w, row.s)}</p>}
-              {row.tieLabel && <p className="font-body text-xs text-white/60">{row.tieLabel}</p>}
-            </>
-          ) : (
-            <p className="font-body text-sm text-white/75">No counted points yet: the first extract puts your guild on the board.</p>
-          )}
-          {!s.preseason && <p className="font-body text-sm font-bold text-amber-300">{g.shareLabel}</p>}
-          {onContribution && (
-            <button type="button" onClick={onContribution} className={clsx(BTN, "self-start bg-[#1d2333] text-white")}>
-              Your contribution and prize checklist
-            </button>
-          )}
+          <p className="font-body text-sm text-white/80">
+            Prize pool <b className="tabular-nums text-amber-300">{n(Number(pub.pool.total))} SPOILS</b>
+            {s.endsAt !== null && <> · {s.open ? timeLeftText(s.endsAt - pub.serverTime) : "season ended"}</>}
+          </p>
+          <p className="font-body text-xs text-white/65">{prizePoolLabel()} · gold, silver and bronze NFT for every eligible verified member of the winning guilds.</p>
+          {s.preseason && <PreseasonNote />}
+          <Link href="/season" className="font-body text-sm text-sky-300 underline">
+            Season page and leaderboard ↗
+          </Link>
         </section>
-      ) : (
-        <section className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
-          <p className="font-body text-sm text-white/80">Season points are earned for a guild. Join or found one to take part.</p>
-          <button type="button" onClick={onGuild} className={clsx(BTN, "self-start bg-zooa-lime text-black")}>
-            Find a guild
-          </button>
-        </section>
-      )}
 
-      <section aria-labelledby="s-how" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
-        <h3 id="s-how" className="text-lg tracking-wide text-white">
-          How guilds score
-        </h3>
-        <ul className={BULLETS}>
-          <li>
-            Extract ({pub.rules.raidMinMinutes}+ min on the map): {pub.rules.extract} and more for depth. {lootPointsLabel()}. Gear brought in — yours or a guildmate&apos;s — adds nothing.
-          </li>
-          <li>Boss kill: {pub.rules.boss}, if you extract.</li>
-          <li>
-            Killing a raider of another guild: {pub.rules.pvp}, if you extract (their guild {pub.rules.pvpGuildMinHours} h+ old; each raider counts once a day; up to{" "}
-            {pub.rules.pvpKillerDaily} kills a day).
-          </li>
-          <li>
-            Each verified member who plays a raid of {pub.rules.raidMinMinutes}+ min that day: +{pub.rules.verifiedDaily} (pass held at the raid&apos;s start,{" "}
-            {pub.rules.verifiedTenureHours} h in the guild).
-          </li>
-          <li>Points go to the guild you were in when the raid started; join or leave mid-raid and that raid scores for nobody.</li>
-          <li>
-            A guild&apos;s first {n(pub.rules.weekKnee)} points of a week count in full, the rest at {pub.rules.weekKneePct}%. The season score is the guild&apos;s best weeks.
-          </li>
-        </ul>
-        <Link href="/season/rules" className="font-body text-sm text-sky-300 underline">
-          All the rules ↗
-        </Link>
-      </section>
-    </Paged>
+        <section aria-labelledby="s-pass" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
+          <h3 id="s-pass" className="flex items-center gap-2 text-lg tracking-wide text-white">
+            Season pass {me.pass.has && <VerifiedBadge />}
+          </h3>
+          {me.pass.has ? (
+            <p className="font-body text-sm text-zooa-lime">You are verified for this season: eligible for season prizes with your guild.</p>
+          ) : (
+            <>
+              <p className="font-body text-sm text-white/80">Every eligible verified member of a winning guild gets the season prizes: the NFT of the place and a share of the prize.</p>
+              <p className="font-body text-xs text-white/60">Everyone can play and earn points for a guild; only verified members can receive prizes.</p>
+              {s.open ? (
+                <button type="button" onClick={() => setPassOpen(true)} className={clsx(BTN, "self-start bg-zooa-lime text-black")}>
+                  Get the pass · {usd(me.pass.usdCents)} in SPOILS
+                </button>
+              ) : (
+                <p className="font-body text-sm text-white/70">The season is over.</p>
+              )}
+            </>
+          )}
+          {note && <p className={clsx("font-body text-sm", note.ok ? "text-zooa-lime" : "text-rose-300")}>{note.text}</p>}
+        </section>
+
+        {g ? (
+          <section aria-labelledby="s-guild" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
+            <h3 id="s-guild" className="text-lg tracking-wide text-white">
+              [{g.tag}] on the board
+            </h3>
+            {row ? (
+              <>
+                <p className="font-body text-sm text-white/80">
+                  Place <b className="tabular-nums text-zooa-lime">#{row.pos}</b>
+                  {trend && <span className={clsx("ml-1 text-xs font-bold", (row.trend ?? 0) > 0 ? "text-zooa-lime" : "text-rose-300")}>{trend}</span>}
+                  {row.prizeStatus && <> · {row.prizeStatus}</>}
+                </p>
+                <p className="font-body text-sm text-white/80">
+                  {seasonScoreColumnLabel()}: <b className="tabular-nums text-white">{n(row.counted)}</b>
+                </p>
+                {row.s > 0 && <p className="font-body text-xs text-white/70">This week: {weekCountedLabel(row.w, row.s)}</p>}
+                {row.tieLabel && <p className="font-body text-xs text-white/60">{row.tieLabel}</p>}
+              </>
+            ) : (
+              <p className="font-body text-sm text-white/75">No counted points yet: the first extract puts your guild on the board.</p>
+            )}
+            {!s.preseason && <p className="font-body text-sm font-bold text-amber-300">{g.shareLabel}</p>}
+            {onContribution && (
+              <button type="button" onClick={onContribution} className={clsx(BTN, "self-start bg-[#1d2333] text-white")}>
+                Your contribution and prize checklist
+              </button>
+            )}
+          </section>
+        ) : (
+          <section className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
+            <p className="font-body text-sm text-white/80">Season points are earned for a guild. Join or found one to take part.</p>
+            <button type="button" onClick={onGuild} className={clsx(BTN, "self-start bg-zooa-lime text-black")}>
+              Find a guild
+            </button>
+          </section>
+        )}
+
+        <section aria-labelledby="s-how" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">
+          <h3 id="s-how" className="text-lg tracking-wide text-white">
+            How guilds score
+          </h3>
+          <ul className={BULLETS}>
+            <li>
+              Extract ({pub.rules.raidMinMinutes}+ min on the map): {pub.rules.extract} and more for depth. {lootPointsLabel()}. Gear brought in — yours or a guildmate&apos;s — adds nothing.
+            </li>
+            <li>Boss kill: {pub.rules.boss}, if you extract.</li>
+            <li>
+              Killing a raider of another guild: {pub.rules.pvp}, if you extract (their guild {pub.rules.pvpGuildMinHours} h+ old; each raider counts once a day; up to{" "}
+              {pub.rules.pvpKillerDaily} kills a day).
+            </li>
+            <li>
+              Each verified member who plays a raid of {pub.rules.raidMinMinutes}+ min that day: +{pub.rules.verifiedDaily} (pass held at the raid&apos;s start,{" "}
+              {pub.rules.verifiedTenureHours} h in the guild).
+            </li>
+            <li>Points go to the guild you were in when the raid started; join or leave mid-raid and that raid scores for nobody.</li>
+            <li>
+              A guild&apos;s first {n(pub.rules.weekKnee)} points of a week count in full, the rest at {pub.rules.weekKneePct}%. The season score is the guild&apos;s best weeks.
+            </li>
+          </ul>
+          <Link href="/season/rules" target="_blank" rel="noreferrer" className="font-body text-sm text-sky-300 underline">
+            All the rules ↗
+          </Link>
+        </section>
+      </Paged>
       {passOpen && (
         <SeasonPassDialog
           rules={pub.rules}

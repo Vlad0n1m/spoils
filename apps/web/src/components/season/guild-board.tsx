@@ -180,10 +180,11 @@ function Header({ data, now, panel }: { data: BoardDto; now: number; panel: bool
         </p>
       )}
       <p className="font-body flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/65">
-        <Link href="/season/rules" className="text-sky-300 underline-offset-4 hover:underline">
+        {/* In the lobby (and the iDos frame) the pages open beside the game, never over it. */}
+        <Link href="/season/rules" target={panel ? "_blank" : undefined} rel={panel ? "noreferrer" : undefined} className="text-sky-300 underline-offset-4 hover:underline">
           Rules v{data.rulesVersion} · How points work
         </Link>
-        <Link href="/season#daily" className="text-sky-300 underline-offset-4 hover:underline">
+        <Link href="/season#daily" target={panel ? "_blank" : undefined} rel={panel ? "noreferrer" : undefined} className="text-sky-300 underline-offset-4 hover:underline">
           Daily standings
         </Link>
         {data.scope === "week" && !data.weekClosed && <span>PvP of this week is provisional until the week closes</span>}
@@ -315,7 +316,7 @@ function Row({
               </ol>
             </div>
           )}
-          <Link href={`/g/${r.tag}`} className="self-start text-sky-300 underline-offset-4 hover:underline">
+          <Link href={`/g/${r.tag}`} target={panel ? "_blank" : undefined} rel={panel ? "noreferrer" : undefined} className="self-start text-sky-300 underline-offset-4 hover:underline">
             Guild page
           </Link>
         </div>
