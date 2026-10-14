@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { SEASON_RULES } from "@extract/shared";
-import type { Db } from "../inventory/db";
+import type { Db, Tx } from "../inventory/db";
 import { raiseFlags, seasonKey } from "./flags";
 import type { SeasonLocks } from "./season-clock";
 
@@ -85,7 +85,7 @@ export async function linkGone(db: Db, userId: string, locks: SeasonLocks | null
     const kind = kindOf(u.payout_dest);
     if (kind && destOf(u, kind) === u.payout_dest) return false;
     await tx.execute(sql`update users set payout_dest = null, payout_dest_at = ${now} where id = ${userId}::uuid`);
-    if (locks && now.getTime() > locks.walletLockAt && now.getTime() < payoutWindowEnd(locks)) {
+    if (afterWalletLock(locks, now)) {
       await raiseFlags(tx, [
         {
           detector: "payout_dest",
@@ -101,6 +101,41 @@ export async function linkGone(db: Db, userId: string, locks: SeasonLocks | null
     }
     return true;
   });
+}
+
+/** Set or changed inside the payout window after T−14 (the payout is held: Z-6). */
+export function afterWalletLock(locks: SeasonLocks | null, now: Date): locks is SeasonLocks {
+  return !!locks && now.getTime() > locks.walletLockAt && now.getTime() < payoutWindowEnd(locks);
+}
+
+/**
+ * A merge (lib/account/merge.ts): a primary without a payout address takes the secondary's. For the
+ * primary that is an address set now, so its date is now — not the secondary's old date — and after T−14
+ * it raises the same Z-6 flag a change does (`reason: merge`, the secondary named). Returns whether the
+ * address moved.
+ */
+export async function inheritPayoutDest(tx: Tx, primaryId: string, secondaryId: string, locks: SeasonLocks | null, now: Date = new Date()): Promise<boolean> {
+  const r = await tx.execute<{ dest: string }>(sql`
+    update users p set payout_dest = s.payout_dest, payout_dest_at = ${now}
+    from users s where p.id = ${primaryId}::uuid and s.id = ${secondaryId}::uuid and p.payout_dest is null and s.payout_dest is not null
+    returning p.payout_dest as dest`);
+  const dest = r.rows[0]?.dest;
+  if (!dest) return false;
+  if (afterWalletLock(locks, now)) {
+    await raiseFlags(tx, [
+      {
+        detector: "payout_dest",
+        subjectKind: "user",
+        subjectId: `${primaryId}@${now.toISOString()}`,
+        side: "self",
+        windowKey: seasonKey(locks.seasonId),
+        userIds: [primaryId, secondaryId],
+        seasonId: locks.seasonId,
+        evidence: { previous: null, next: dest, reason: "merge", from: secondaryId, at: now.toISOString(), walletLockAt: new Date(locks.walletLockAt).toISOString() },
+      },
+    ], now);
+  }
+  return true;
 }
 
 export type SetPayoutDestResult =
@@ -119,7 +154,7 @@ export async function setPayoutDest(db: Db, userId: string, kind: PayoutDestKind
     let flagged = false;
     if (changed) {
       await tx.execute(sql`update users set payout_dest = ${dest}, payout_dest_at = ${now} where id = ${userId}::uuid`);
-      if (locks && now.getTime() > locks.walletLockAt && now.getTime() < payoutWindowEnd(locks)) {
+      if (afterWalletLock(locks, now)) {
         await raiseFlags(tx, [
           {
             detector: "payout_dest",

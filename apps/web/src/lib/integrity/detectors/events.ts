@@ -1,13 +1,16 @@
 import { INTEGRITY, SEASON_RULES } from "@extract/shared";
 import { weekKey, seasonKey, type FlagDraft } from "../flags";
-import { DAY_MS, tableExists, type Detector, type DetectorContext } from "./types";
+import { EVENT_LOADERS, EVENT_RULE_DATA, type EventLoaders, type EventRule } from "./loaders";
+import { DAY_MS, tableExists, type Detector, type DetectorContext, type DetectorResult } from "./types";
 
 /**
  * Detectors over the hex world's events, resources, trophies, donations and hops (GS §8.3). Their data
  * comes with later packages — world_events / resource_units / guild_donations (WP-10, WP-12), raid_hops
  * (WP-8) — so each rule is a pure function over the summaries the owning package will hand in, tested
- * on synthetic rows now. Until the table exists the detector finds nothing (`dataFrom` in the summary);
- * the package that creates the table adds its loader here (one function each).
+ * on synthetic rows now. The loaders are a registry (detectors/loaders.ts, plan §0.3): the package named
+ * in EVENT_RULE_DATA writes its loader in a file of its own and registers it there with one line. Until
+ * then the run summary says `waiting` (the table is missing) or `loader_missing` (the table is there and
+ * nobody loads it — the cron alerts, so a rule never stays silent unnoticed).
  *
  *  A-3  coexist (SOFT_ALLIANCE)  two sides of one event: together ≥ A3.TOGETHER_MS in the yard + zone
  *       without damage between them; side B starts carrying ≤ A3.FOLLOW_MS after side A left with the
@@ -291,24 +294,33 @@ export function sparringDrafts(events: readonly SparringSummary[], now: number, 
 
 // ---------------------------------------------------------------- detectors (data from later packages)
 
-/** A detector whose table does not exist yet: finds nothing, says which package brings the data. */
-function waiting(name: Detector["name"], table: string, dataFrom: string): Detector {
+/**
+ * A rule over a later package's data: with its loader registered it decides on what the loader reads;
+ * without one it finds nothing and says why — `waiting` while the table is missing, `loader_missing`
+ * once the table exists (the owner forgot the registry line: an alert, not silence).
+ */
+function eventDetector<K extends EventRule>(name: K, decide: (input: Awaited<ReturnType<NonNullable<EventLoaders[K]>>>, ctx: DetectorContext) => FlagDraft[]): Detector {
   return {
     name,
-    dataFrom,
-    async run(ctx: DetectorContext) {
-      if (!(await tableExists(ctx.db, table))) return [];
-      // The package that creates `table` adds the loader of this rule (the pure rule above is ready).
-      return [];
+    async run(ctx: DetectorContext): Promise<DetectorResult> {
+      const load = EVENT_LOADERS[name] as EventLoaders[K] | undefined;
+      const { table, owner } = EVENT_RULE_DATA[name];
+      if (load) return { drafts: decide((await load(ctx)) as Awaited<ReturnType<NonNullable<EventLoaders[K]>>>, ctx) };
+      if (!(await tableExists(ctx.db, table))) return { drafts: [], status: "waiting", note: `${table} (${owner})` };
+      return { drafts: [], status: "loader_missing", note: `${table} exists, no loader registered in detectors/loaders.ts (${owner})` };
     },
   };
 }
 
-export const coexistDetector = waiting("coexist", "world_events", "WP-10");
-export const afkHoldDetector = waiting("afk_hold", "world_events", "WP-10");
-export const feederDetector = waiting("feeder", "world_events", "WP-10");
-export const uncontestedDetector = waiting("uncontested_share", "world_events", "WP-10/WP-11");
-export const groundPickupDetector = waiting("ground_pickup", "resource_units", "WP-10");
-export const lateSpikeDetector = waiting("late_spike", "guild_donations", "WP-10/WP-12");
-export const transitDetector = waiting("transit_conservation", "raid_hops", "WP-8");
-export const sparringDetector = waiting("sparring", "world_events", "WP-10");
+const ms = (ctx: DetectorContext) => ctx.now.getTime();
+
+export const coexistDetector = eventDetector("coexist", (rows, ctx) => coexistDrafts(rows, ms(ctx), ctx.seasonId));
+export const afkHoldDetector = eventDetector("afk_hold", (rows, ctx) => afkHoldDrafts(rows, ms(ctx), ctx.seasonId));
+export const feederDetector = eventDetector("feeder", (rows, ctx) => feederDrafts(rows, ms(ctx), ctx.seasonId));
+export const uncontestedDetector = eventDetector("uncontested_share", (rows, ctx) => uncontestedDrafts(rows, ctx.seasonId));
+export const groundPickupDetector = eventDetector("ground_pickup", (rows, ctx) => groundPickupDrafts(rows, ms(ctx), ctx.seasonId));
+export const lateSpikeDetector = eventDetector("late_spike", (rows, ctx) =>
+  ctx.seasonEndsAt === null ? [] : lateSpikeDrafts(rows, ctx.seasonEndsAt, ctx.seasonId),
+);
+export const transitDetector = eventDetector("transit_conservation", (rows, ctx) => transitDrafts(rows, ms(ctx), ctx.seasonId));
+export const sparringDetector = eventDetector("sparring", (rows, ctx) => sparringDrafts(rows, ms(ctx), ctx.seasonId));

@@ -7,7 +7,10 @@
  *
  *   inputs / msgs        INPUT samples and the messages they came in;
  *   inputSigmaMs / Span  σ of the arrival interval between INPUT messages (pauses over INPUT_GAP_MS left
- *                        out) and the time it covers — a macro or a bot sends with no jitter at all;
+ *                        out) and the time it covers — network jitter included: evidence only;
+ *   presses / pressSigma σ of the interval between presses (trigger / roll / walk pressed, a new movement
+ *                        direction) on the client's sample clock (seq × INPUT_DT_MS): no network jitter —
+ *                        a timer-driven macro presses every N samples exactly (σ 0), a hand never does;
  *   aimDistinct          distinct aim directions of AIM_BUCKETS;
  *   reactions / median   first hit on a target after it came into the shooter's view, and the median delay;
  *   acc                  shots and hits per weapon, hits by range band (RANGE_BANDS_PX);
@@ -17,13 +20,34 @@
  * Cheap by design: a handful of map / array operations per event, a cell check per human per tick.
  */
 
-import { INTEGRITY, median, type ExitTelemetry, type PlayerExitReport, type TelemetryAccuracy } from "@extract/shared";
+import { INPUT_DT_MS, INTEGRITY, median, type ExitTelemetry, type PlayerExitReport, type TelemetryAccuracy } from "@extract/shared";
 import type { Match } from "./match.js";
 import type { MatchEvent, PlayerRuntime } from "./types.js";
 import type { VisionChange } from "./vision.js";
 
 const T = INTEGRITY.TELEMETRY;
 const TWO_PI = Math.PI * 2;
+/** Samples in INPUT_GAP_MS: a longer gap in the client's sample clock breaks the press chain. */
+const GAP_SAMPLES = Math.floor(T.INPUT_GAP_MS / INPUT_DT_MS);
+/** A stick past this is a direction (keys send ±1; a touch stick's small wobble is no press). */
+const DIR_MIN = 0.5;
+const FIRE = 1 << 4;
+const ROLL = 1 << 5;
+const WALK = 1 << 6;
+const DIR_MASK = 0xf;
+
+/** The press-relevant state of one sample: movement direction (2 bits a side) and the held buttons. */
+export function inputState(s: { mx?: unknown; my?: unknown; fire?: unknown; roll?: unknown; walk?: unknown }): number {
+  const side = (v: unknown) => (typeof v !== "number" ? 0 : v > DIR_MIN ? 1 : v < -DIR_MIN ? 2 : 0);
+  return side(s.mx) | (side(s.my) << 2) | (s.fire === true ? FIRE : 0) | (s.roll === true ? ROLL : 0) | (s.walk === true ? WALK : 0);
+}
+
+/** A press between two states: a button went down, or the stick took a new (non-neutral) direction. */
+export function isPress(prev: number, next: number): boolean {
+  const down = next & ~prev & (FIRE | ROLL | WALK);
+  const dir = next & DIR_MASK;
+  return down !== 0 || (dir !== 0 && dir !== (prev & DIR_MASK));
+}
 
 interface Acc {
   inputs: number;
@@ -34,6 +58,15 @@ interface Acc {
   mean: number;
   m2: number;
   spanMs: number;
+  /** Press chain on the client's sample clock: last seq and state, the seq of the last press, Welford of the press intervals (ms). */
+  lastSeq: number;
+  lastState: number;
+  pressSeq: number;
+  presses: number;
+  pn: number;
+  pmean: number;
+  pm2: number;
+  pspanMs: number;
   activeMs: number;
   aim: Uint8Array;
   aimDistinct: number;
@@ -59,6 +92,14 @@ function fresh(): Acc {
     mean: 0,
     m2: 0,
     spanMs: 0,
+    lastSeq: -1,
+    lastState: 0,
+    pressSeq: -1,
+    presses: 0,
+    pn: 0,
+    pmean: 0,
+    pm2: 0,
+    pspanMs: 0,
     activeMs: 0,
     aim: new Uint8Array(T.AIM_BUCKETS),
     aimDistinct: 0,
@@ -110,8 +151,13 @@ export class TelemetryTracker {
     const a = this.of(rt);
     if (!a) return;
     a.msgs++;
+    // A pause on the wire (tab hidden, lag spike) breaks the press chain like a gap in the samples.
+    if (a.lastMsgAt >= 0 && nowMs - a.lastMsgAt > T.INPUT_GAP_MS) a.pressSeq = -1;
     for (const s of samples) {
-      const aim = (s as { aim?: unknown } | null)?.aim;
+      const o = s as { aim?: unknown; seq?: unknown } | null;
+      if (!o || typeof o !== "object") continue;
+      this.notePress(a, o);
+      const aim = o.aim;
       if (typeof aim !== "number" || !Number.isFinite(aim)) continue;
       a.inputs++;
       const b = aimBucket(aim);
@@ -132,6 +178,28 @@ export class TelemetryTracker {
       }
     }
     a.lastMsgAt = nowMs;
+  }
+
+  /** One sample on the client's clock: a press adds the interval since the previous press (in samples × INPUT_DT_MS). */
+  private notePress(a: Acc, o: { seq?: unknown }): void {
+    const seq = o.seq;
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= a.lastSeq) return;
+    if (a.lastSeq >= 0 && seq - a.lastSeq > GAP_SAMPLES) a.pressSeq = -1;
+    const state = inputState(o as Parameters<typeof inputState>[0]);
+    if (a.lastSeq >= 0 && isPress(a.lastState, state)) {
+      a.presses++;
+      if (a.pressSeq >= 0 && seq - a.pressSeq <= GAP_SAMPLES) {
+        const dt = (seq - a.pressSeq) * INPUT_DT_MS;
+        a.pn++;
+        const d = dt - a.pmean;
+        a.pmean += d / a.pn;
+        a.pm2 += d * (dt - a.pmean);
+        a.pspanMs += dt;
+      }
+      a.pressSeq = seq;
+    }
+    a.lastSeq = seq;
+    a.lastState = state;
   }
 
   /** The client of `rt` dropped: counts when it came right after taking damage (A-10). */
@@ -203,12 +271,16 @@ export class TelemetryTracker {
     if (!a) return null;
     this.acc.delete(rt.rosterIndex);
     const sigma = a.n > 1 ? Math.sqrt(a.m2 / (a.n - 1)) : 0;
+    const pSigma = a.pn > 1 ? Math.sqrt(Math.max(0, a.pm2) / (a.pn - 1)) : 0;
     return {
       v: 1,
       inputs: a.inputs,
       msgs: a.msgs,
       inputSigmaMs: Math.round(sigma * 100) / 100,
       inputSpanMs: Math.round(a.spanMs),
+      presses: a.presses,
+      pressSigmaMs: Math.round(pSigma * 100) / 100,
+      pressSpanMs: Math.round(a.pspanMs),
       aimDistinct: a.aimDistinct,
       reactions: a.reactionsTotal,
       reactionMedianMs: Math.round(median(a.reactions)),

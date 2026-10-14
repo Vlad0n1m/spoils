@@ -8,8 +8,9 @@
 --   account_links     one row per pair of accounts (user_lo < user_hi) with its direct strong signals
 --                     (evidence) and their weight; linked = weight ≥ INTEGRITY.LINK_MIN_WEIGHT. Pairs only:
 --                     no component is ever built (lib/integrity/graph.ts).
---   integrity_flags   detector findings (A-1…A-15, Z-6), idempotent by (rule, subject_id, window_key); a side
---                     killer | victim | self; open → dismissed | confirmed by the admin (no automatic bans).
+--   integrity_flags   detector findings (A-1…A-15, Z-6, Z-9), idempotent by (rule, subject_id, window_key); a
+--                     subject user | guild | pair | group (a crowd); a side killer | victim | self;
+--                     open → dismissed | confirmed by the admin (no automatic bans).
 --   user_sanctions    chat and season sanctions (GS §8.4); a live `ban` closes the account's sessions
 --                     (caller(), lib/integrity/session-gate.ts). WP-14's chat (040) uses the same table.
 --   sanction_appeals  one appeal per sanction (Appeal in the notice).
@@ -96,7 +97,7 @@ create table if not exists integrity_flags (
   resolved_at timestamp with time zone,
   resolved_by uuid,
   resolution text,
-  constraint integrity_flags_subject_kind check (subject_kind in ('user', 'guild', 'pair')),
+  constraint integrity_flags_subject_kind check (subject_kind in ('user', 'guild', 'pair', 'group')),
   constraint integrity_flags_side check (side in ('killer', 'victim', 'self')),
   constraint integrity_flags_status check (status in ('open', 'dismissed', 'confirmed'))
 );

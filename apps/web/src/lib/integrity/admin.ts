@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { skewedTrades, tileCoEntries, type CoEntryPair, type SkewedTrade } from "./weak";
-import { INTEGRITY, sisterGuilds, type LinkSignal, type SanctionKind } from "@extract/shared";
+import { INTEGRITY, guildSanctionAllowed, type GuildEvidence, type LinkSignal, type SanctionKind } from "@extract/shared";
 import type { AccountLinkEvidence } from "../../db/schema";
 import type { Db } from "../inventory/db";
 import type { SeasonInfo } from "../season/config";
@@ -9,6 +9,7 @@ import { crowdedFunders } from "./roots";
 import { replayDiskStatus, type DiskStatus } from "./replay-pins";
 import { faucetSummary, type FaucetSummary } from "../spoils-pay/faucet";
 import { sharedMarks } from "./signals";
+import { sisterPairs } from "./sisters";
 
 /**
  * Reads of /admin/integrity (GS §8.6): Flags, Links, Guild dossier, Sanctions / Appeals, Payouts. The admin
@@ -104,10 +105,20 @@ export interface SisterDto {
   handoffPairs: number;
   sharedWalletRoots: number;
   linkedPairs: number;
-  /** Share of sessions in squads mixed with the other guild: party ids of raid entries come with WP-8. */
+  /** Share of sessions in squads mixed with the other guild: null until WP-8's raid_entries.party_id. */
   mixedSquadShare: number | null;
   /** sisterGuilds (Z-9) on what is known now. */
   sister: boolean;
+}
+
+/** A-14 for this guild (guildSanctionAllowed): what the review has for a sanction against the guild itself. */
+export interface GuildSanctionDto {
+  leaderOrOfficer: boolean;
+  confirmedMembers: number;
+  /** Evidence from the guild's side found in the data; `replay_routes` is the reviewer's own attestation. */
+  evidence: GuildEvidence[];
+  ok: boolean;
+  missing: Array<"involvement" | "evidence">;
 }
 
 export interface GuildDossier {
@@ -115,6 +126,10 @@ export interface GuildDossier {
   members: DossierMember[];
   flags: FlagDto[];
   sisters: SisterDto[];
+  /** Whose members the Z-9 inputs counted: the T−21 roster, the holders now, or current members (no history). */
+  sisterRoster: "t21" | "holders" | "current";
+  /** A-14: a sanction against the guild itself needs this to be ok (WP-16 review). */
+  guildSanction: GuildSanctionDto;
   pvp: { kills: number; byVictimGuild: Array<{ tag: string | null; kills: number }>; passiveVictimKills: number };
   /** Weak hint (GS §8.2): member pairs on one network prefix ≥ WEAK.IP_H_MIN_DAYS days — never a rule. */
   weakIp: Array<{ a: string; b: string; days: number }>;
@@ -133,7 +148,7 @@ export async function findGuild(db: Pick<Db, "execute">, key: string): Promise<{
   return r.rows[0] ?? null;
 }
 
-export async function guildDossier(db: Db, guildId: string, now: Date = new Date()): Promise<GuildDossier | null> {
+export async function guildDossier(db: Db, guildId: string, now: Date = new Date(), rosterLockAt: number | null = null): Promise<GuildDossier | null> {
   const g = await db.execute<{ id: string; tag: string; name: string; created_at: Date; disbanded_at: Date | null }>(sql`
     select id::text as id, tag, name, created_at, disbanded_at from guilds where id = ${guildId}::uuid`);
   const guild = g.rows[0];
@@ -164,20 +179,14 @@ export async function guildDossier(db: Db, guildId: string, now: Date = new Date
         ) x left join users u on u.id = x.other left join guild_members gm on gm.user_id = x.other left join guilds g on g.id = gm.guild_id`)
     : { rows: [] };
   const linksOf = new Map<string, DossierMember["links"]>();
-  const sisters = new Map<string, { tag: string; handoff: number; roots: Set<string>; pairs: number }>();
   for (const l of links.rows) {
     const signals = [...new Set((l.evidence ?? []).map((e) => e.signal as LinkSignal))].sort();
     const list = linksOf.get(l.me) ?? [];
     list.push({ userId: l.other, nickname: l.nick, weight: Number(l.weight), signals, guildTag: l.tag, sameGuild: l.other_guild === guildId });
     linksOf.set(l.me, list);
-    if (l.other_guild && l.other_guild !== guildId) {
-      const s = sisters.get(l.other_guild) ?? { tag: l.tag ?? "", handoff: 0, roots: new Set<string>(), pairs: 0 };
-      s.pairs++;
-      if (signals.includes("handoff")) s.handoff++;
-      for (const e of l.evidence ?? []) if (e.signal === "wallet_root") s.roots.add(e.detail);
-      sisters.set(l.other_guild, s);
-    }
   }
+  // Z-9 on the season's roster (the T−21 snapshot from the lock on), not on today's members (sisters.ts).
+  const sis = await sisterPairs(db, { now, rosterLockAt, guildId });
   const since = new Date(now.getTime() - INTEGRITY.A2.WINDOW_DAYS * DAY);
   const pvp = await db.execute<{ tag: string | null; kills: number; passive: number }>(sql`
     select vg.tag, count(*)::int as kills,
@@ -190,6 +199,7 @@ export async function guildDossier(db: Db, guildId: string, now: Date = new Date
     where k.ranked and k.at >= ${since}
     group by vg.tag order by kills desc`);
   const weakSince = new Date(now.getTime() - INTEGRITY.MARKS.RETENTION_DAYS * DAY);
+  const guildSanction = await guildSanctionOf(db, guildId, m.rows, since);
   return {
     guild: { id: guild.id, tag: guild.tag, name: guild.name, createdAt: new Date(guild.created_at).toISOString(), disbandedAt: guild.disbanded_at ? new Date(guild.disbanded_at).toISOString() : null },
     members: m.rows.map((x) => ({
@@ -207,17 +217,20 @@ export async function guildDossier(db: Db, guildId: string, now: Date = new Date
     flags: [...(await listFlags(db, { status: "all", guildId, limit: 100 })), ...(ids.length ? await flagsOfUsers(db, ids) : [])]
       .filter((f, i, all) => all.findIndex((x) => x.id === f.id) === i)
       .sort((a, b) => b.id - a.id),
-    sisters: [...sisters.entries()]
-      .map(([id, s]) => ({
-        guildId: id,
-        tag: s.tag,
-        handoffPairs: s.handoff,
-        sharedWalletRoots: s.roots.size,
-        linkedPairs: s.pairs,
-        mixedSquadShare: null,
-        sister: sisterGuilds({ mixedSquadShare: 0, handoffPairs: s.handoff, sharedWalletRoots: s.roots.size }),
-      }))
-      .sort((a, b) => b.linkedPairs - a.linkedPairs),
+    sisters: sis.pairs.map((p) => {
+      const mine = p.a === guildId.toLowerCase();
+      return {
+        guildId: mine ? p.b : p.a,
+        tag: mine ? p.tagB : p.tagA,
+        handoffPairs: p.handoffPairs,
+        sharedWalletRoots: p.sharedWalletRoots,
+        linkedPairs: p.linkedPairs,
+        mixedSquadShare: p.mixedSquadShare,
+        sister: p.sister,
+      };
+    }),
+    sisterRoster: sis.roster,
+    guildSanction,
     pvp: {
       kills: pvp.rows.reduce((n, r) => n + Number(r.kills), 0),
       byVictimGuild: pvp.rows.map((r) => ({ tag: r.tag, kills: Number(r.kills) })),
@@ -227,6 +240,42 @@ export async function guildDossier(db: Db, guildId: string, now: Date = new Date
     weakTrades: await skewedTrades(db, ids, now),
     weakTiles: await tileCoEntries(db, ids, now),
   };
+}
+
+/**
+ * A-14 inputs from the data: members (leader / officer or not) with a CONFIRMED flag; a direct link between
+ * a member and an account the guild killed in PvP (victim_link); the guild in a pvp_matrix mutual-kills flag
+ * (reciprocity). Agreed routes in a replay are the reviewer's own call (not computed).
+ */
+async function guildSanctionOf(
+  db: Pick<Db, "execute">,
+  guildId: string,
+  members: ReadonlyArray<{ user_id: string; role: string }>,
+  since: Date,
+): Promise<GuildSanctionDto> {
+  const ids = members.map((m) => m.user_id);
+  const arr = `{${ids.join(",")}}`;
+  const confirmed = ids.length
+    ? await db.execute<{ u: string }>(sql`
+        select distinct u::text as u from integrity_flags f cross join lateral unnest(f.user_ids) u
+        where f.status = 'confirmed' and u = any(${arr}::uuid[])`)
+    : { rows: [] };
+  const hit = new Set(confirmed.rows.map((r) => r.u));
+  const leaderOrOfficer = members.some((m) => (m.role === "leader" || m.role === "officer") && hit.has(m.user_id));
+  const evidence: GuildEvidence[] = [];
+  if (ids.length) {
+    const v = await db.execute(sql`
+      select 1 from pvp_kills k join account_links l
+        on l.linked and ((l.user_lo = any(${arr}::uuid[]) and l.user_hi = k.victim_id) or (l.user_hi = any(${arr}::uuid[]) and l.user_lo = k.victim_id))
+      where k.killer_id = any(${arr}::uuid[]) and k.at >= ${since} limit 1`);
+    if (v.rows.length > 0) evidence.push("victim_link");
+  }
+  const r = await db.execute(sql`
+    select 1 from integrity_flags where detector = 'pvp_matrix' and status <> 'dismissed' and evidence->'pvp_matrix'->>'kind' = 'mutual'
+      and (guild_id = ${guildId}::uuid or subject_id like ${`%${guildId.toLowerCase()}%`}) limit 1`);
+  if (r.rows.length > 0) evidence.push("reciprocity");
+  const a = guildSanctionAllowed({ leaderOrOfficer, confirmedMembers: hit.size, evidence });
+  return { leaderOrOfficer, confirmedMembers: hit.size, evidence, ok: a.ok, missing: a.missing };
 }
 
 async function flagsOfUsers(db: Pick<Db, "execute">, ids: readonly string[]): Promise<FlagDto[]> {

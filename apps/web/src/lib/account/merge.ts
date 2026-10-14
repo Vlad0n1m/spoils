@@ -8,6 +8,7 @@ import { dropUnusedCodes } from "./link";
 import { SEASON_RULES } from "@extract/shared";
 import { openFlagCount } from "../integrity/flags";
 import { linkMergedPair } from "../integrity/graph";
+import { inheritPayoutDest } from "../integrity/payout-dest";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { seasonLeaderboard } from "../season/points";
@@ -335,7 +336,8 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   // Integrity (WP-13, GS §5.7, §8): sanctions and appeals follow the player (a merge never washes a
   // ban off); the two ids stay a linked pair in account_links, and the secondary keeps its own links and
   // session marks (it remains a node of the graph); quest SPOILS counted for the pool add up; the
-  // primary keeps its payout address, or takes the secondary's (with its date) when it has none.
+  // primary keeps its payout address, or takes the secondary's when it has none — for the primary that is
+  // an address set now (Z-6 after T−14, payout-dest.ts inheritPayoutDest).
   await tx.execute(sql`update user_sanctions set user_id = ${P}::uuid where user_id = ${S}::uuid`);
   await tx.execute(sql`update sanction_appeals set user_id = ${P}::uuid where user_id = ${S}::uuid`);
   await linkMergedPair(tx, P, S, now);
@@ -348,9 +350,7 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
       pool_skipped_base = spoils_faucet.pool_skipped_base + excluded.pool_skipped_base,
       updated_at = excluded.updated_at`);
   await tx.execute(sql`delete from spoils_faucet where user_id = ${S}::uuid`);
-  await tx.execute(sql`
-    update users p set payout_dest = s.payout_dest, payout_dest_at = s.payout_dest_at
-    from users s where p.id = ${P}::uuid and s.id = ${S}::uuid and p.payout_dest is null and s.payout_dest is not null`);
+  await inheritPayoutDest(tx, P, S, seasonLocks(season), now);
   await tx.execute(sql`update users set payout_dest = null, payout_dest_at = null, session_epoch = session_epoch + 1 where id = ${S}::uuid`);
   // Older merges into the secondary now point straight at the primary.
   await tx.execute(sql`update users set merged_into = ${P}::uuid where merged_into = ${S}::uuid`);

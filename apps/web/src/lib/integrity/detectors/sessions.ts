@@ -1,8 +1,8 @@
 import { sql } from "drizzle-orm";
-import { INTEGRITY, routeRepeat, type ExitTelemetry } from "@extract/shared";
+import { INTEGRITY, SEASON_RULES, routeRepeat, type ExitTelemetry } from "@extract/shared";
 import type { Db } from "../../inventory/db";
 import { weekKey, type FlagDraft } from "../flags";
-import { DAY_MS, type Detector } from "./types";
+import { DAY_MS, tableColumns, type Detector } from "./types";
 
 /**
  * Detectors over a player's own sessions (raid exits, GS §8.3):
@@ -12,8 +12,10 @@ import { DAY_MS, type Detector } from "./types";
  *    its shard settled — a crashed shard voids everyone and says nothing about one of them), or ≥ A10.DISCONNECTS disconnects
  *    within DISCONNECT_AFTER_HIT_MS of taking damage (telemetry). A crash right after one player's message
  *    is read from the game server's crash log (the room's message ring), not from here;
- *  - A-11 bot_stats: from raid_exits.telemetry — reactions, input σ, hours and sessions a day, route
- *    repeats. The ACCOUNT_WEEK_MAX ceiling hits come with WP-11's season_user_weeks.
+ *  - A-11 bot_stats: from raid_exits.telemetry — reactions, σ of the interval between input presses (in
+ *    the client's own sample clock: no network jitter, sim/telemetry.ts), hours and sessions a day, route
+ *    repeats; and the account's week reaching SEASON_RULES.ACCOUNT_WEEK_MAX (P-11) — the week's counted
+ *    points in season_points (with WP-11, also the rows it zeroed as `account_week_max`).
  */
 
 export interface ExitRow {
@@ -116,14 +118,30 @@ function weightedMedian(xs: ReadonlyArray<{ v: number; w: number }>): number {
   return 0;
 }
 
+/** An account's week at the P-11 ceiling (A-11): its counted points, and the rows WP-11 zeroed for it. */
+export interface CapWeek {
+  userId: string;
+  week: string;
+  counted: number;
+  zeroed: number;
+}
+
 /** bot_stats drafts (pure): what of A-11 each account trips in the window. */
-export function botStatsDrafts(exits: readonly ExitRow[], windowKey: string, seasonId: string): FlagDraft[] {
+export function botStatsDrafts(exits: readonly ExitRow[], windowKey: string, seasonId: string, capWeeks: readonly CapWeek[] = []): FlagDraft[] {
   const a = INTEGRITY.A11;
   const byUser = new Map<string, ExitRow[]>();
   for (const e of exits) {
     const l = byUser.get(e.userId);
     if (l) l.push(e);
     else byUser.set(e.userId, [e]);
+  }
+  const caps = new Map<string, CapWeek[]>();
+  for (const c of capWeeks) {
+    if (c.counted < SEASON_RULES.ACCOUNT_WEEK_MAX && c.zeroed === 0) continue;
+    const l = caps.get(c.userId);
+    if (l) l.push(c);
+    else caps.set(c.userId, [c]);
+    if (!byUser.has(c.userId)) byUser.set(c.userId, []);
   }
   const out: FlagDraft[] = [];
   for (const [userId, list] of byUser) {
@@ -134,8 +152,17 @@ export function botStatsDrafts(exits: readonly ExitRow[], windowKey: string, sea
       const med = weightedMedian(t.map((x) => ({ v: x.reactionMedianMs, w: x.reactions })));
       if (med < a.REACTION_MS) why.reaction = { medianMs: Math.round(med), reactions };
     }
-    const flat = t.filter((x) => x.inputSpanMs >= a.INPUT_SPAN_MS && x.inputSigmaMs < a.INPUT_SIGMA_MS);
-    if (flat.length > 0) why.inputSigma = { sessions: flat.length, minSigmaMs: Math.min(...flat.map((x) => x.inputSigmaMs)) };
+    // σ of the interval between presses, on the client's sample clock (no network jitter); the arrival σ
+    // of the messages is evidence only — an honest client on a steady line sends as evenly as a macro.
+    const flat = t.filter((x) => (x.pressSpanMs ?? 0) >= a.INPUT_SPAN_MS && (x.pressSigmaMs ?? Infinity) < a.INPUT_SIGMA_MS);
+    if (flat.length > 0) {
+      why.inputSigma = {
+        sessions: flat.length,
+        minSigmaMs: Math.min(...flat.map((x) => x.pressSigmaMs!)),
+        presses: flat.reduce((n, x) => n + (x.presses ?? 0), 0),
+        arrivalSigmaMs: Math.min(...flat.map((x) => x.inputSigmaMs)),
+      };
+    }
     const perDay = new Map<number, { ms: number; n: number }>();
     for (const e of list) {
       const d = dayNo(e.at);
@@ -156,6 +183,8 @@ export function botStatsDrafts(exits: readonly ExitRow[], windowKey: string, sea
       if (routes.slice(Math.max(0, i - ROUTE_LOOKBACK), i).some((r) => routeRepeat(r, routes[i]!) >= a.ROUTE_REPEAT)) repeats++;
     }
     if (repeats >= a.ROUTE_REPEATS) why.route = { repeats, sessions: routes.length };
+    const cap = caps.get(userId);
+    if (cap) why.accountWeekMax = cap.sort((x, y) => (x.week < y.week ? -1 : 1)).map((c) => ({ week: c.week, counted: c.counted, zeroed: c.zeroed }));
     if (Object.keys(why).length === 0) continue;
     out.push({ detector: "bot_stats", subjectKind: "user", subjectId: userId, side: "self", windowKey, userIds: [userId], seasonId, evidence: why });
   }
@@ -203,10 +232,35 @@ export const voidRateDetector: Detector = {
   },
 };
 
+/** Monday (UTC, ISO date) of the week of `t`. */
+const mondayOf = (t: number): string => {
+  const d = new Date(t);
+  const day = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return new Date(day - ((d.getUTCDay() + 6) % 7) * DAY_MS).toISOString().slice(0, 10);
+};
+
+/**
+ * P-11 weeks of the window (this week and the last) that reached ACCOUNT_WEEK_MAX: the counted points of
+ * the account's week in season_points (compensating rows included), and — once WP-11 adds `zero_reason`
+ * — the rows the ceiling zeroed.
+ */
+export async function loadCapWeeks(db: Pick<Db, "execute">, seasonId: string, now: Date): Promise<CapWeek[]> {
+  const from = mondayOf(now.getTime() - SEASON_RULES.WEEK_DAYS * DAY_MS);
+  const zeroCol = (await tableColumns(db, "season_points")).has("zero_reason");
+  const r = await db.execute<{ user_id: string; week: string; counted: number; zeroed: number }>(sql`
+    select user_id::text as user_id, week::text as week, coalesce(sum(points), 0)::int as counted,
+      ${zeroCol ? sql`count(*) filter (where zero_reason = 'account_week_max')::int` : sql`0`} as zeroed
+    from season_points where season_id = ${seasonId} and week >= ${from}::date
+    group by user_id, week
+    having coalesce(sum(points), 0) >= ${SEASON_RULES.ACCOUNT_WEEK_MAX}
+      ${zeroCol ? sql`or count(*) filter (where zero_reason = 'account_week_max') > 0` : sql``}`);
+  return r.rows.map((x) => ({ userId: x.user_id, week: x.week, counted: Number(x.counted), zeroed: Number(x.zeroed) }));
+}
+
 export const botStatsDetector: Detector = {
   name: "bot_stats",
   async run(ctx) {
     const since = new Date(ctx.now.getTime() - INTEGRITY.A10.WINDOW_DAYS * DAY_MS);
-    return botStatsDrafts(await loadExits(ctx.db, since), weekKey(ctx.now), ctx.seasonId);
+    return botStatsDrafts(await loadExits(ctx.db, since), weekKey(ctx.now), ctx.seasonId, await loadCapWeeks(ctx.db, ctx.seasonId, ctx.now));
   },
 };

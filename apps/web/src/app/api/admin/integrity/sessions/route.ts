@@ -3,7 +3,7 @@ import { adminJson } from "@/lib/admin/guard";
 import { adminRoute } from "@/lib/admin/server";
 import { noteOf, readBody, writerOnly } from "@/lib/integrity/admin-route";
 import { writeAudit } from "@/lib/integrity/audit";
-import { bumpEpoch } from "@/lib/integrity/session-gate";
+import { bumpEpoch, noteEpoch } from "@/lib/integrity/session-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -18,10 +18,11 @@ export async function POST(req: Request) {
     if (typeof b?.userId !== "string" || !UUID_RE.test(b.userId)) return adminJson({ error: "bad_body" }, 400);
     const userId = b.userId;
     const epoch = await db.transaction(async (tx) => {
-      const e = await bumpEpoch(tx, userId);
+      const e = await bumpEpoch(tx, userId, { inTx: true });
       if (e > 0) await writeAudit(tx, admin, { action: "session_reset", target: `user:${userId}`, newValue: { epoch: e }, note: noteOf(b.note) });
       return e;
     });
+    noteEpoch(userId, epoch);
     return epoch > 0 ? adminJson({ ok: true, epoch }) : adminJson({ error: "not_found" }, 404);
   });
 }

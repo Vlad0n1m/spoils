@@ -37,6 +37,16 @@ export const INTEGRITY = {
   /** Funding root: the source of the first incoming SOL before the wallet link, followed this many hops back. */
   ROOT_HOPS: 2,
   /**
+   * Crowds — one funder, device hash or visitor shared by many accounts. GS §8.2 excludes only the
+   * whitelisted exchanges and hot wallets, so a crowd's edges count like any others; from REVIEW_FROM
+   * accounts on, the crowd is also an A-1 `link_crowd` flag (whitelist an exchange, or confirm a farm).
+   * Above EDGE_MAX accounts its pairwise edges are not written (EDGE_MAX² / 2 rows a night, and such a
+   * crowd is an unlisted exchange far more often than one person): the flag lists its accounts and a
+   * confirmed one links them for Z-7 / Z-9 (lib/integrity/crowds.ts). A bound of the nightly work, not a
+   * rule of who is linked below it.
+   */
+  CROWD: { REVIEW_FROM: 50, EDGE_MAX: 500 },
+  /**
    * Weak signals: only a hint for the reviewer, never an automatic rule. A shared network ≥ IP_H_MIN_DAYS
    * days; P2P trades priced below P2P_PRICE_LOW or above P2P_PRICE_HIGH × the template's median (the median
    * of at least P2P_MEDIAN_MIN counted trades in the window); ≥ TILE_ENTRIES entries of two accounts into one
@@ -84,7 +94,8 @@ export const INTEGRITY = {
   A10: { VOIDS: 2, WINDOW_DAYS: 7, DISCONNECTS: 5, DISCONNECT_AFTER_HIT_MS: 3_000, CRASH_AFTER_MSG_MS: 10_000, CRASH_RING: 50 },
   /**
    * A-11 bot_stats: median reaction < REACTION_MS over ≥ REACTION_FIGHTS reactions; σ of the input
-   * interval < INPUT_SIGMA_MS over ≥ INPUT_SPAN_MS; more than DAY_ACTIVE_MS or ≥ DAY_SESSIONS sessions in
+   * interval (between presses, on the client's sample clock — ExitTelemetry.pressSigmaMs) < INPUT_SIGMA_MS
+   * over ≥ INPUT_SPAN_MS; more than DAY_ACTIVE_MS or ≥ DAY_SESSIONS sessions in
    * a UTC day; ≥ ROUTE_REPEAT of a session's route repeated from an earlier one — routes of at least
    * ROUTE_MIN_CELLS cells, in ≥ ROUTE_REPEATS sessions of the window (one favourite path is not a bot).
    */
@@ -101,6 +112,13 @@ export const INTEGRITY = {
   },
   /** A-12 late_spike: a donation in the last LAST_HOURS of the season above MEDIAN_MULT × the guild's median. */
   A12: { LAST_HOURS: 72, MEDIAN_MULT: 3 },
+  /**
+   * A-14: a sanction against a GUILD (its points or place, never only some of its PvP rows) needs evidence
+   * from the guild's own side — its leader or an officer, or at least MIN_MEMBERS confirmed members, AND at
+   * least one of GUILD_EVIDENCE (guildSanctionAllowed). Alts dying to a rival on purpose can cost the rival
+   * only those PvP rows (A-2), never its place.
+   */
+  A14: { MIN_MEMBERS: 3 },
   /**
    * A-15 SPARRING: all mutual damage of two qualified sides in one window ≤ WINDOW_MS, no deaths between
    * them, both carried out ≥ QUOTA_SHARE of their quota, ≤ 2 × CONTEST_DMG exchanged; ≥ PER_PAIR such
@@ -174,14 +192,21 @@ export type FlagSide = "killer" | "victim" | "self";
 export const FLAG_SIDES: readonly FlagSide[] = ["killer", "victim", "self"];
 export type FlagStatus = "open" | "dismissed" | "confirmed";
 export const FLAG_STATUSES: readonly FlagStatus[] = ["open", "dismissed", "confirmed"];
-export type FlagSubject = "user" | "guild" | "pair";
+/** What a flag is about: an account, a guild (or a guild pair `a:b`), an account pair, a crowd (`link_crowd`). */
+export type FlagSubject = "user" | "guild" | "pair" | "group";
 
-/** Detectors (lib/integrity/detectors) and the rule each one raises; Z-6 — a payout address changed after T−14. */
+/**
+ * Detectors (lib/integrity/detectors) and the rule each one raises. Raised elsewhere: Z-6 `payout_dest` —
+ * a payout address set or changed after T−14 (payout-dest.ts); A-1 `link_crowd` — a crowd (graph step);
+ * A-10 `crash_after_msg` — a game-server crash right after a player's message (the server's crash report,
+ * POST CRASH_INGEST_PATH); Z-9 `sister_guilds` — a guild pair meeting sisterGuilds (sisters.ts).
+ */
 export const DETECTORS = {
   alt_link: "A-1",
   pass_payer: "A-1",
   wallet_root: "A-1",
   handoff: "A-1",
+  link_crowd: "A-1",
   pvp_matrix: "A-2",
   passive_victim: "A-2",
   coexist: "A-3",
@@ -192,15 +217,46 @@ export const DETECTORS = {
   ground_pickup: "A-8",
   ration_min: "A-9",
   void_rate: "A-10",
+  crash_after_msg: "A-10",
   bot_stats: "A-11",
   late_spike: "A-12",
   transit_conservation: "A-13",
   staff_link: "A-13",
   sparring: "A-15",
   payout_dest: "Z-6",
+  sister_guilds: "Z-9",
 } as const;
 export type DetectorName = keyof typeof DETECTORS;
 export type IntegrityRule = (typeof DETECTORS)[DetectorName];
+
+// ---------------------------------------------------------------- §8.3 A-14 guild sanctions
+
+/**
+ * Evidence from a guild's own side (A-14): a strong edge (a direct link, §8.2) between its members and
+ * the victims it scored on; agreed routes seen in a replay (the reviewer attests it); reciprocity — the
+ * mutual kills of A-2 `pvp_matrix` with the other guild.
+ */
+export type GuildEvidence = "victim_link" | "replay_routes" | "reciprocity";
+export const GUILD_EVIDENCE: readonly GuildEvidence[] = ["victim_link", "replay_routes", "reciprocity"];
+
+export interface GuildSanctionInput {
+  /** The leader or an officer of the guild is among the accounts with a confirmed flag. */
+  leaderOrOfficer: boolean;
+  /** Members of the guild with a confirmed flag. */
+  confirmedMembers: number;
+  evidence: readonly GuildEvidence[];
+}
+
+/**
+ * A-14 (pure): may the review sanction the guild itself (WP-16: removal of a place, its points)? Both
+ * the guild's own involvement and evidence from its side; `missing` says what is not there yet.
+ */
+export function guildSanctionAllowed(i: GuildSanctionInput): { ok: boolean; missing: Array<"involvement" | "evidence"> } {
+  const missing: Array<"involvement" | "evidence"> = [];
+  if (!(i.leaderOrOfficer || i.confirmedMembers >= INTEGRITY.A14.MIN_MEMBERS)) missing.push("involvement");
+  if (!i.evidence.some((e) => GUILD_EVIDENCE.includes(e))) missing.push("evidence");
+  return { ok: missing.length === 0, missing };
+}
 
 // ---------------------------------------------------------------- §8.4 sanctions
 
@@ -230,6 +286,40 @@ export function appealMaxChars(kind: SanctionKind): number {
 export type AppealStatus = "open" | "upheld" | "granted";
 export const APPEAL_STATUSES: readonly AppealStatus[] = ["open", "upheld", "granted"];
 
+// ---------------------------------------------------------------- A-10 crash reports
+
+/** Web route the game server posts its crash reports to (HMAC-signed like every server post). */
+export const CRASH_INGEST_PATH = "/api/integrity/crash";
+
+/** One account that sent a non-input message shortly before a crash (the ring's frame types, never payloads). */
+export interface CrashSender {
+  userId: string;
+  matchId: string;
+  /** Wall ms of its last such message before the crash. */
+  lastAt: number;
+  /** Such messages within A10.CRASH_AFTER_MSG_MS. */
+  msgs: number;
+  /** Message type of the last one (C2S name), or the frame's first bytes in hex when it has none. */
+  type: string;
+}
+
+/**
+ * A game-server crash (A-10, GS §8.3): the process died of an uncaught exception (`process`, sent at the
+ * next boot) or a room's tick threw (`tick`, sent at once). `senders` — accounts with a non-input message
+ * within A10.CRASH_AFTER_MSG_MS before it, the most recent first (movement input arrives from everyone
+ * 30 times a second and points at nobody).
+ */
+export interface CrashReport {
+  server: string;
+  at: number;
+  kind: "process" | "tick";
+  /** The room of a tick failure; null for a process crash (every room). */
+  matchId: string | null;
+  /** The error's first line, clipped. */
+  error: string;
+  senders: CrashSender[];
+}
+
 // ---------------------------------------------------------------- telemetry (A-11)
 
 /** One weapon's shots and hits; hits by range band (near, mid, far — INTEGRITY.TELEMETRY.RANGE_BANDS_PX). */
@@ -248,9 +338,24 @@ export interface ExitTelemetry {
   /** Input samples received and the INPUT messages they came in. */
   inputs: number;
   msgs: number;
-  /** σ (ms) of the arrival interval between INPUT messages (pauses above INPUT_GAP_MS left out) and the span it covers. */
+  /**
+   * σ (ms) of the arrival interval between INPUT messages (pauses above INPUT_GAP_MS left out) and the span
+   * it covers. Network jitter is in it, and an honest client on a steady line sends as evenly as a macro:
+   * evidence for the reviewer, not A-11's trigger (that is the press σ below).
+   */
   inputSigmaMs: number;
   inputSpanMs: number;
+  /**
+   * A-11's «σ of the input interval»: presses (trigger, roll or walk pressed, or a new movement direction)
+   * and the σ (ms) of the interval between consecutive presses on the CLIENT's sample clock (InputSample.seq
+   * × INPUT_DT_MS — free of network jitter; intervals above INPUT_GAP_MS and gaps in the samples left out),
+   * with the span those intervals cover. The clock ticks in INPUT_DT_MS steps, so σ below
+   * A11.INPUT_SIGMA_MS means every interval was the same number of samples: a timer, not a hand. Absent in
+   * telemetry from servers before this counter.
+   */
+  presses?: number;
+  pressSigmaMs?: number;
+  pressSpanMs?: number;
   /** Distinct aim directions of AIM_BUCKETS. */
   aimDistinct: number;
   /** First hits on a target after it came into view: how many, and their median delay. */

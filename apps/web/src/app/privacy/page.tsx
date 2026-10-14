@@ -95,15 +95,18 @@ export default function PrivacyPage() {
             <strong>Fair-play signals</strong> (to find one person playing several accounts, bots and cheating in the guild
             season): for each day you play, a one-way keyed hash of your network (only the first part of your IP address —
             /{INTEGRITY.MARKS.IPV4_PREFIX} for IPv4, /{INTEGRITY.MARKS.IPV6_PREFIX} for IPv6 — never the full address), a one-way
-            keyed hash of your device (browser or app name, screen size, time zone, language, basic hardware hints and a random
-            install id kept in your device&rsquo;s local storage) and of the visitor cookie. The hashes cannot be turned back
+            keyed hash of your device (browser or app name, the graphics chip name the game&rsquo;s own renderer reports, screen
+            size, time zone, language, basic hardware hints and a random install id kept in your device&rsquo;s local storage)
+            and of the visitor cookie. The hashes cannot be turned back
             into the address or the device, use a new key every season, and our team sees only whether two accounts match,
             never the values.
           </li>
           <li>
             <strong>Play statistics for bot detection:</strong> with every raid we keep a few counters — how evenly your inputs
-            arrive, how many aim directions you use, reaction time from seeing an enemy to the first hit, accuracy by weapon and
-            distance, active time, and a coarse list of the map squares you passed. No keystrokes and no exact movements.
+            arrive and how evenly you press buttons (only the spread of the time between presses), how many aim directions you
+            use, reaction time from seeing an enemy to the first hit, accuracy by weapon and distance, active time, and a coarse
+            list of the map squares you passed. No keystrokes and no exact movements. If a game server crashes, the account
+            that sent the last message before it (its type, never its content) is noted for a fair-play review.
           </li>
           <li>
             <strong>Fair-play reviews:</strong> flags our checks raise, any sanctions (for example a chat mute or a season

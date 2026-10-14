@@ -5,6 +5,7 @@ import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, 
 import { auditSeasonRead, isIntegrityWriter } from "@/lib/integrity/audit";
 import { listFlags, type FlagDto } from "@/lib/integrity/flags";
 import { listSanctions } from "@/lib/integrity/sanctions";
+import { seasonLocks } from "@/lib/integrity/season-clock";
 import { currentSeason } from "@/lib/season/config";
 import { Panel, Segmented, Tile, pctText } from "../ui";
 import { AccountLookup, DecideAppeal, FlagActions, GuildLookup, IssueSanction, RevokeSanction, RunNow, SessionReset } from "./actions";
@@ -178,7 +179,7 @@ async function LinksTab({ user, writer }: { user: string; writer: boolean }) {
         )}
       </Panel>
       {crowded.length ? (
-        <Panel title="Кошельки-источники у многих аккаунтов" aside="кандидаты в INTEGRITY_ROOT_WHITELIST">
+        <Panel title="Кошельки-источники у многих аккаунтов" aside={`кандидаты в INTEGRITY_ROOT_WHITELIST; с ${INTEGRITY.CROWD.REVIEW_FROM} — флаг link_crowd`}>
           <ul className="space-y-1 text-xs text-white/70">
             {crowded.map((c) => (
               <li key={c.addr}>
@@ -194,7 +195,7 @@ async function LinksTab({ user, writer }: { user: string; writer: boolean }) {
 
 async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminId: string; adminNick: string }) {
   const g = guild ? await findGuild(db, guild) : null;
-  const d = g ? await guildDossier(db, g.id) : null;
+  const d = g ? await guildDossier(db, g.id, new Date(), seasonLocks(currentSeason())?.rosterLockAt ?? null) : null;
   if (d) await auditSeasonRead(db, { id: adminId, nickname: adminNick }, `guild:${d.guild.id}`, currentSeason());
   return (
     <div className="space-y-4">
@@ -224,7 +225,10 @@ async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminI
               ))}
             </ul>
           </Panel>
-          <Panel title="Кандидаты в сестринские (Z-9)" aside="смешанные отряды — с WP-8">
+          <Panel
+            title="Кандидаты в сестринские (Z-9)"
+            aside={`состав: ${d.sisterRoster === "t21" ? "снимок T−21" : d.sisterRoster === "holders" ? "держатели счёта сейчас" : "текущие участники (нет истории WP-12)"}`}
+          >
             {d.sisters.length === 0 ? (
               <p className="text-sm text-white/55">Прямых связей с другими гильдиями нет.</p>
             ) : (
@@ -232,11 +236,28 @@ async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminI
                 {d.sisters.map((s) => (
                   <li key={s.guildId}>
                     <a className="underline decoration-white/30" href={`/admin/integrity?tab=dossier&guild=${s.guildId}`}>[{s.tag}]</a> — связанных пар {s.linkedPairs}, handoff {s.handoffPairs},
-                    общих корней {s.sharedWalletRoots} {s.sister ? <span className="ml-1 rounded bg-red-500/20 px-1.5 text-red-200">Z-9</span> : null}
+                    общих корней {s.sharedWalletRoots}, смешанные отряды {s.mixedSquadShare === null ? "— (WP-8)" : pctText(s.mixedSquadShare)}{" "}
+                    {s.sister ? <span className="ml-1 rounded bg-red-500/20 px-1.5 text-red-200">Z-9</span> : null}
                   </li>
                 ))}
               </ul>
             )}
+          </Panel>
+          <Panel title="Санкция против гильдии (A-14)" aside={d.guildSanction.ok ? "основания есть" : "оснований нет"}>
+            <ul className="space-y-1 text-xs text-white/70">
+              <li>
+                Участие стороны гильдии: лидер или офицер с подтверждённым флагом — {d.guildSanction.leaderOrOfficer ? "да" : "нет"}; участников с
+                подтверждённым флагом — {d.guildSanction.confirmedMembers} (нужно ≥ {INTEGRITY.A14.MIN_MEMBERS})
+              </li>
+              <li>
+                Доказательства с её стороны: связь участника с жертвой — {d.guildSanction.evidence.includes("victim_link") ? "есть" : "нет"}; взаимность
+                (pvp_matrix) — {d.guildSanction.evidence.includes("reciprocity") ? "есть" : "нет"}; договорённые маршруты в реплее — решает проверяющий
+              </li>
+              <li className="text-white/45">
+                Без обоих пунктов гильдию не наказывают целиком (место, очки) — только строки PvP от конкретных жертв (A-2). Решение — на проверке
+                сезона (WP-16).
+              </li>
+            </ul>
           </Panel>
           <Panel title="PvP за неделю" aside={`пассивных жертв: ${d.pvp.passiveVictimKills}`}>
             <p className="text-xs text-white/70">

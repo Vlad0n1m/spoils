@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { db } from "@/db/client";
 import { clientIp } from "@/lib/auth-rate-limit";
 import { apiError, caller, json, readJson, registeredOnly } from "@/lib/lobby/route-helpers";
@@ -10,6 +11,9 @@ import { markReauth, reauthGate } from "@/lib/integrity/reauth-route";
 import { isPayoutWallet, linkGone } from "@/lib/integrity/payout-dest";
 import { seasonLocks } from "@/lib/integrity/season-clock";
 import { currentSeason } from "@/lib/season/config";
+import { resolveWalletRoot } from "@/lib/integrity/roots";
+import { spoilsPayConfig } from "@/lib/spoils-pay/config";
+import { createRootRpc } from "@/lib/spoils-pay/rpc";
 
 export const dynamic = "force-dynamic";
 
@@ -63,6 +67,17 @@ export async function POST(req: Request) {
   // from T−30); linking a new wallet proves nothing about the account's owner. A Bearer client gets its seal.
   const reauth = before?.address === r.wallet.address;
   const token = reauth ? await markReauth() : null;
+  // A new wallet's funding root (GS §8.2) is read now, after the answer, not at the next cron.
+  if (!reauth) {
+    const address = r.wallet.address;
+    after(async () => {
+      try {
+        await resolveWalletRoot(db, createRootRpc(spoilsPayConfig().rpcUrl), address);
+      } catch (e) {
+        console.error("[wallet/link] funding root", e instanceof Error ? e.message : e);
+      }
+    });
+  }
   return json({ wallet: r.wallet, ...(reauth ? { reauth: true } : {}), ...(token ? { token } : {}) });
 }
 

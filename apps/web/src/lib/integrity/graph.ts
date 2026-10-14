@@ -3,8 +3,8 @@ import { INTEGRITY, isLinked, linkPair, linkWeight, type LinkSignal } from "@ext
 import type { AccountLinkEvidence } from "../../db/schema";
 import type { Db, Tx } from "../inventory/db";
 import { handoffPairs, loadSessions } from "./detectors/handoff";
-import { sharedRoots } from "./roots";
-import { sharedMarks } from "./signals";
+import { funderCrowds, sharedRoots } from "./roots";
+import { CROWD_LIST, markCrowds, sharedMarks, type Crowd } from "./signals";
 
 /**
  * The account graph (GS §8.2): pairs of accounts and the DIRECT strong signals between them. Two
@@ -18,8 +18,10 @@ import { sharedMarks } from "./signals";
  *   handoff      they take turns on ≥ HANDOFF.MIN_DAYS days and are never on together (detectors/handoff.ts);
  *   visitor      the same visitor cookie (session marks, or the first-touch visitor of both origins);
  *   merge        the two ids of one merged player (lib/account/merge.ts).
- * Evidence only grows (an entry per signal and address or source, with its time; a repeat refreshes it):
- * what once decided a link stays on record even after the marks behind it expire.
+ * Evidence only grows (an entry per signal and address or source, with the time it was first seen; a
+ * repeat with a new detail — a longer day count — replaces it): what once decided a link stays on record
+ * even after the marks behind it expire. Crowds (INTEGRITY.CROWD): a source shared by more than
+ * EDGE_MAX accounts gives no pairs; from REVIEW_FROM on it is an A-1 `link_crowd` flag (crowds.ts).
  */
 
 export interface PairEvidence {
@@ -49,10 +51,14 @@ export async function collectEvidence(db: Db, now: Date = new Date()): Promise<P
     out.push({ a: r.a, b: r.b, signal: "visitor", detail: `${r.days}d`, source: "session_marks" });
   }
   const origins = await db.execute<{ a: string; b: string }>(sql`
+    with o as (
+      select distinct p.visitor_id, p.actor_id from player_origin p join users u on u.id = p.actor_id
+      where p.visitor_id is not null and not p.guest
+    ), grp as (
+      select visitor_id from o group by visitor_id having count(*) between 2 and ${INTEGRITY.CROWD.EDGE_MAX}
+    )
     select x.actor_id::text as a, y.actor_id::text as b
-    from player_origin x join player_origin y on y.visitor_id = x.visitor_id and y.actor_id > x.actor_id
-    join users ux on ux.id = x.actor_id join users uy on uy.id = y.actor_id
-    where x.visitor_id is not null and not x.guest and not y.guest`);
+    from o x join grp g on g.visitor_id = x.visitor_id join o y on y.visitor_id = x.visitor_id and y.actor_id > x.actor_id`);
   for (const r of origins.rows) out.push({ a: r.a, b: r.b, signal: "visitor", detail: "first visit", source: "player_origin" });
   for (const h of handoffPairs(await loadSessions(db, new Date(now.getTime() - INTEGRITY.HANDOFF.WINDOW_DAYS * DAY)))) {
     out.push({ a: h.a, b: h.b, signal: "handoff", detail: `${h.days}d`, source: "raid_entries" });
@@ -61,6 +67,27 @@ export async function collectEvidence(db: Db, now: Date = new Date()): Promise<P
     select id::text as a, merged_into::text as b from users where merged_into is not null`);
   for (const r of merged.rows) out.push({ a: r.a, b: r.b, signal: "merge", detail: "merged", source: "users" });
   return out;
+}
+
+/**
+ * The crowds of the night (INTEGRITY.CROWD): funders, device hashes and visitors shared by more than
+ * REVIEW_FROM accounts — A-1 `link_crowd` flags (crowds.ts). Above EDGE_MAX they gave no pairs above.
+ */
+export async function collectCrowds(db: Db, now: Date = new Date()): Promise<Crowd[]> {
+  const since = new Date(now.getTime() - INTEGRITY.MARKS.RETENTION_DAYS * DAY);
+  const origins = await db.execute<{ v: string; n: number; users: string[] }>(sql`
+    with o as (
+      select distinct p.visitor_id, p.actor_id from player_origin p join users u on u.id = p.actor_id
+      where p.visitor_id is not null and not p.guest
+    )
+    select visitor_id::text as v, count(*)::int as n, (array_agg(actor_id::text order by actor_id))[1:${CROWD_LIST}] as users
+    from o group by visitor_id having count(*) > ${INTEGRITY.CROWD.REVIEW_FROM}`);
+  return [
+    ...(await funderCrowds(db)),
+    ...(await markCrowds(db, "dev", INTEGRITY.DEV_H_MIN_DAYS, since)),
+    ...(await markCrowds(db, "visitor", 1, since)),
+    ...origins.rows.map((x) => ({ kind: "origin" as const, label: `origin#${x.v.replace(/-/g, "").slice(0, 8)}`, accounts: Number(x.n), userIds: x.users })),
+  ];
 }
 
 /**
@@ -78,9 +105,18 @@ export interface LinkUpdate {
   newlyLinked: Array<[string, string]>;
 }
 
+/** Pairs written per statement (two statements a chunk: read with FOR UPDATE, then one upsert). */
+const UPSERT_CHUNK = 1_000;
+
+/** An evidence list without the times, to tell a real change from a refresh. */
+const evidenceShape = (l: readonly AccountLinkEvidence[]): string =>
+  JSON.stringify(l.map((e) => [e.signal, e.detail, e.source ?? null]));
+
 /**
- * Merges evidence into account_links (one statement per touched pair, lower id first): an entry per
- * evidenceKey is kept once, the weight and `linked` are recomputed from the whole evidence.
+ * Merges evidence into account_links, set-based (a chunk of UPSERT_CHUNK pairs is one read FOR UPDATE and
+ * one upsert, lower ids first): an entry per evidenceKey is kept once, the weight and `linked` are
+ * recomputed from the whole evidence. A pair whose evidence did not change but for the time it was seen
+ * again is not rewritten (most pairs, most nights).
  */
 export async function upsertLinks(q: Db | Tx, evidence: readonly PairEvidence[], now: Date = new Date()): Promise<LinkUpdate> {
   const byPair = new Map<string, AccountLinkEvidence[]>();
@@ -94,27 +130,40 @@ export async function upsertLinks(q: Db | Tx, evidence: readonly PairEvidence[],
   }
   let linked = 0;
   const newlyLinked: Array<[string, string]> = [];
-  for (const [key, add] of byPair) {
-    const [lo, hi] = key.split("|") as [string, string];
-    const prev = await q.execute<{ evidence: AccountLinkEvidence[]; linked: boolean }>(sql`
-      select evidence, linked from account_links where user_lo = ${lo}::uuid and user_hi = ${hi}::uuid for update`);
-    const merged = [...(prev.rows[0]?.evidence ?? [])];
-    const at = new Map(merged.map((x, k) => [evidenceKey(x), k] as const));
-    for (const x of add) {
-      const k = evidenceKey(x);
-      const i = at.get(k);
-      if (i === undefined) {
-        at.set(k, merged.length);
-        merged.push(x);
-      } else merged[i] = x;
+  const keys = [...byPair.keys()].sort();
+  for (let c = 0; c < keys.length; c += UPSERT_CHUNK) {
+    const chunk = keys.slice(c, c + UPSERT_CHUNK).map((k) => k.split("|") as [string, string]);
+    const prev = await q.execute<{ lo: string; hi: string; evidence: AccountLinkEvidence[]; linked: boolean }>(sql`
+      select l.user_lo::text as lo, l.user_hi::text as hi, l.evidence, l.linked from account_links l
+      join unnest(${`{${chunk.map((p) => p[0]).join(",")}}`}::uuid[], ${`{${chunk.map((p) => p[1]).join(",")}}`}::uuid[]) as k(lo, hi)
+        on l.user_lo = k.lo and l.user_hi = k.hi
+      order by l.user_lo, l.user_hi
+      for update of l`);
+    const old = new Map(prev.rows.map((r) => [`${r.lo}|${r.hi}`, r] as const));
+    const rows: Array<{ lo: string; hi: string; weight: number; linked: boolean; evidence: AccountLinkEvidence[]; linked_at: string | null }> = [];
+    for (const [lo, hi] of chunk) {
+      const before = old.get(`${lo}|${hi}`);
+      const merged = [...(before?.evidence ?? [])];
+      const at = new Map(merged.map((x, k) => [evidenceKey(x), k] as const));
+      for (const x of byPair.get(`${lo}|${hi}`)!) {
+        const k = evidenceKey(x);
+        const i = at.get(k);
+        if (i === undefined) {
+          at.set(k, merged.length);
+          merged.push(x);
+        } else if (merged[i]!.detail !== x.detail || merged[i]!.source !== x.source) merged[i] = x;
+      }
+      const isNow = isLinked(merged as Array<{ signal: LinkSignal }>);
+      if (isNow) linked++;
+      if (isNow && !before?.linked) newlyLinked.push([lo, hi]);
+      if (before && before.linked === isNow && evidenceShape(before.evidence ?? []) === evidenceShape(merged)) continue;
+      rows.push({ lo, hi, weight: linkWeight(merged as Array<{ signal: LinkSignal }>), linked: isNow, evidence: merged, linked_at: isNow ? now.toISOString() : null });
     }
-    const weight = linkWeight(merged as Array<{ signal: LinkSignal }>);
-    const isNow = isLinked(merged as Array<{ signal: LinkSignal }>);
-    if (isNow) linked++;
-    if (isNow && !prev.rows[0]?.linked) newlyLinked.push([lo, hi]);
+    if (rows.length === 0) continue;
     await q.execute(sql`
       insert into account_links (user_lo, user_hi, weight, linked, evidence, first_at, linked_at, updated_at)
-      values (${lo}::uuid, ${hi}::uuid, ${weight}, ${isNow}, ${JSON.stringify(merged)}::jsonb, ${now}, ${isNow ? now : null}, ${now})
+      select x.lo, x.hi, x.weight, x.linked, x.evidence, ${now}, x.linked_at, ${now}
+      from jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) as x(lo uuid, hi uuid, weight smallint, linked boolean, evidence jsonb, linked_at timestamptz)
       on conflict (user_lo, user_hi) do update set
         weight = excluded.weight, linked = excluded.linked, evidence = excluded.evidence, updated_at = excluded.updated_at,
         linked_at = coalesce(account_links.linked_at, excluded.linked_at)`);
@@ -122,11 +171,11 @@ export async function upsertLinks(q: Db | Tx, evidence: readonly PairEvidence[],
   return { pairs: byPair.size, linked, newlyLinked };
 }
 
-/** Collect and merge every signal (the integrity cron). */
-export async function rebuildGraph(db: Db, now: Date = new Date()): Promise<LinkUpdate & { evidence: number }> {
+/** Collect and merge every signal, and list the crowds (the integrity cron). */
+export async function rebuildGraph(db: Db, now: Date = new Date()): Promise<LinkUpdate & { evidence: number; crowds: Crowd[] }> {
   const evidence = await collectEvidence(db, now);
   const r = await db.transaction((tx) => upsertLinks(tx, evidence, now));
-  return { ...r, evidence: evidence.length };
+  return { ...r, evidence: evidence.length, crowds: await collectCrowds(db, now) };
 }
 
 export interface LinkedAccount {

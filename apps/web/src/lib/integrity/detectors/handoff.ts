@@ -24,19 +24,26 @@ export interface HandoffPair {
 
 const utcDay = (t: number) => Math.floor(t / 86_400_000);
 
-function lowerBound(xs: readonly Session[], t: number): number {
+/** First index whose value is ≥ t (sorted ascending). */
+function lowerBound(xs: Float64Array, t: number): number {
   let lo = 0;
   let hi = xs.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (xs[mid]!.start < t) lo = mid + 1;
+    if (xs[mid]! < t) lo = mid + 1;
     else hi = mid;
   }
   return lo;
 }
 
+interface Stay {
+  u: number;
+  start: number;
+  end: number;
+}
+
 /** Do two sorted session lists overlap anywhere? */
-function overlaps(x: readonly Session[], y: readonly Session[]): boolean {
+function overlaps(x: readonly Stay[], y: readonly Stay[]): boolean {
   let i = 0;
   let j = 0;
   while (i < x.length && j < y.length) {
@@ -49,34 +56,45 @@ function overlaps(x: readonly Session[], y: readonly Session[]): boolean {
   return false;
 }
 
-/** Handoff pairs among the sessions (pure). */
+/**
+ * Handoff pairs among the sessions (pure). One account at a time: its turns in both directions (it ends
+ * and the other starts within gapMs; the other ends within gapMs before it starts), counted by the UTC
+ * day of the later session's start; partners with ≥ minDays such days and no overlap anywhere are a pair
+ * (reported once, from the account with the smaller id). Memory is the sessions plus one account's
+ * partners — synchronized wipes, where every session of a wipe ends within minutes of the next map's
+ * starts, never build a table of all account pairs (the scale test in detectors.test.ts measures it).
+ */
 export function handoffPairs(sessions: readonly Session[], gapMs = INTEGRITY.HANDOFF.GAP_MS, minDays = INTEGRITY.HANDOFF.MIN_DAYS): HandoffPair[] {
   const valid = sessions.filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end >= s.start);
-  const byStart = [...valid].sort((a, b) => a.start - b.start);
-  const days = new Map<string, Set<number>>();
-  for (const s of valid) {
-    for (let k = lowerBound(byStart, s.end); k < byStart.length; k++) {
-      const n = byStart[k]!;
-      if (n.start > s.end + gapMs) break;
-      if (n.userId === s.userId) continue;
-      const key = s.userId < n.userId ? `${s.userId}|${n.userId}` : `${n.userId}|${s.userId}`;
-      let set = days.get(key);
-      if (!set) days.set(key, (set = new Set()));
-      set.add(utcDay(n.start));
-    }
-  }
-  const byUser = new Map<string, Session[]>();
-  for (const s of byStart) {
-    let l = byUser.get(s.userId);
-    if (!l) byUser.set(s.userId, (l = []));
-    l.push(s);
-  }
+  const ids = [...new Set(valid.map((s) => s.userId))].sort();
+  const idx = new Map(ids.map((u, i) => [u, i] as const));
+  const byStart: Stay[] = valid.map((s) => ({ u: idx.get(s.userId)!, start: s.start, end: s.end })).sort((a, b) => a.start - b.start);
+  const byEnd = [...byStart].sort((a, b) => a.end - b.end);
+  const starts = Float64Array.from(byStart, (s) => s.start);
+  const ends = Float64Array.from(byEnd, (s) => s.end);
+  const own: Stay[][] = ids.map(() => []);
+  for (const s of byStart) own[s.u]!.push(s);
+  const n = byStart.length;
   const out: HandoffPair[] = [];
-  for (const [key, set] of days) {
-    if (set.size < minDays) continue;
-    const [a, b] = key.split("|") as [string, string];
-    if (overlaps(byUser.get(a)!, byUser.get(b)!)) continue;
-    out.push({ a, b, days: set.size });
+  for (let u = 0; u < ids.length; u++) {
+    const days = new Map<number, Set<number>>();
+    const add = (v: number, day: number) => {
+      if (v <= u) return; // the pair is counted from the smaller index's side only
+      let set = days.get(v);
+      if (!set) days.set(v, (set = new Set()));
+      set.add(day);
+    };
+    for (const s of own[u]!) {
+      // u hands over: another account starts within gapMs after this session ends.
+      for (let k = lowerBound(starts, s.end); k < n && starts[k]! <= s.end + gapMs; k++) add(byStart[k]!.u, utcDay(byStart[k]!.start));
+      // u takes over: another account's session ended within gapMs before this one starts.
+      const day = utcDay(s.start);
+      for (let k = lowerBound(ends, s.start - gapMs); k < n && ends[k]! <= s.start; k++) add(byEnd[k]!.u, day);
+    }
+    for (const [v, set] of days) {
+      if (set.size < minDays || overlaps(own[u]!, own[v]!)) continue;
+      out.push({ a: ids[u]!, b: ids[v]!, days: set.size });
+    }
   }
   return out.sort((x, y) => (x.a === y.a ? (x.b < y.b ? -1 : 1) : x.a < y.a ? -1 : 1));
 }

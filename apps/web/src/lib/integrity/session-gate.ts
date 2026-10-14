@@ -107,11 +107,15 @@ export async function stampSession(db: Pick<Db, "execute">, session: StampedSess
   session.authAt = now;
 }
 
-/** «Log out everywhere» / an admin reset: the account's epoch + 1 (returned); older sessions die. */
-export async function bumpEpoch(q: Db | Tx, userId: string): Promise<number> {
+/**
+ * «Log out everywhere» / an admin reset: the account's epoch + 1 (returned); older sessions die. Inside a
+ * transaction the caller tells the cache (noteEpoch) after the commit — a rolled-back bump must not end the
+ * account's sessions here; on a plain connection (`db`, autocommit) the cache learns of it at once.
+ */
+export async function bumpEpoch(q: Db | Tx, userId: string, opts: { inTx?: boolean } = {}): Promise<number> {
   const r = await q.execute<{ e: number }>(sql`
     update users set session_epoch = session_epoch + 1 where id = ${userId}::uuid returning session_epoch as e`);
   const e = Number(r.rows[0]?.e ?? 0);
-  noteEpoch(userId, e);
+  if (!opts.inTx) noteEpoch(userId, e);
   return e;
 }

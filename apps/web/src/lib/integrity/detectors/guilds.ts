@@ -1,14 +1,16 @@
 import { sql } from "drizzle-orm";
 import { INTEGRITY, SEASON_RULES } from "@extract/shared";
 import { weekKey, seasonKey, type FlagDraft } from "../flags";
-import { DAY_MS, tableExists, type Detector } from "./types";
+import { historyNote, historyState, membershipSpans } from "../membership";
+import { DAY_MS, type Detector, type DetectorContext, type DetectorResult } from "./types";
 
 /**
  * A-7 roster_churn (GS §8.3): a guild that takes in ≥ A7.JOINS members within A7.WINDOW_DAYS (joins in
  * its first A7.NEW_GUILD_DAYS do not count — a new guild fills up); a player in ≥ A7.GUILDS_PER_SEASON
- * guilds in a season; a guild that kicked contributors within A7.KICK_DAYS. Joins of current members come
- * from guild_members; leaves, kicks and earlier guilds need WP-12's membership history
- * (guild_member_history), read once that table exists.
+ * guilds in a season; a guild that kicked contributors within A7.KICK_DAYS. Memberships come through
+ * lib/integrity/membership.ts: WP-12's guild_member_history (members who already left, kicks, earlier
+ * guilds) plus the current guild_members. Without the history only current members are seen (`partial`);
+ * a history table that does not match the MembershipSpan contract is an alert (`schema_mismatch`).
  */
 
 export interface JoinRow {
@@ -76,36 +78,32 @@ export function rosterChurnDrafts(
 
 export const rosterChurnDetector: Detector = {
   name: "roster_churn",
-  async run(ctx) {
+  async run(ctx): Promise<DetectorResult> {
     const now = ctx.now.getTime();
-    const since = new Date(now - INTEGRITY.A7.WINDOW_DAYS * DAY_MS);
-    const j = await ctx.db.execute<{ guild_id: string; user_id: string; at: Date; created_at: Date }>(sql`
-      select m.guild_id::text as guild_id, m.user_id::text as user_id, m.joined_at as at, g.created_at
-      from guild_members m join guilds g on g.id = m.guild_id where m.joined_at >= ${since}`);
-    const joins = j.rows.map((x) => ({ guildId: x.guild_id, userId: x.user_id, at: new Date(x.at).getTime(), guildCreatedAt: new Date(x.created_at).getTime() }));
-    // WP-12's membership history: leaves and kicks of the season (read only once it exists).
-    const history = (await tableExists(ctx.db, "guild_member_history")) ? await readHistory(ctx, now) : { memberships: [], kicks: [] };
-    return rosterChurnDrafts({ joins, ...history, now }, ctx.seasonId);
+    const seasonFrom = new Date(now - SEASON_RULES.LENGTH_DAYS * DAY_MS);
+    const history = await historyState(ctx.db);
+    // Every membership of the season (members who already left included, once WP-12's history is there).
+    const spans = await membershipSpans(ctx.db, seasonFrom, history);
+    const guilds = await ctx.db.execute<{ id: string; created_at: Date }>(sql`select id::text as id, created_at from guilds`);
+    const created = new Map(guilds.rows.map((g) => [g.id, new Date(g.created_at).getTime()] as const));
+    const joins: JoinRow[] = spans.map((s) => ({ guildId: s.guildId, userId: s.userId, at: s.joinedAt, guildCreatedAt: created.get(s.guildId) ?? 0 }));
+    const memberships: MembershipRow[] = spans.map((s) => ({ userId: s.userId, guildId: s.guildId }));
+    const kickFrom = now - INTEGRITY.A7.KICK_DAYS * DAY_MS;
+    const kicked = spans.filter((s) => s.end === "kicked" && s.endedAt !== null && s.endedAt >= kickFrom);
+    const contributors = kicked.length ? await contributorsOf(ctx, kicked) : new Set<string>();
+    const kicks: KickRow[] = kicked.map((s) => ({ guildId: s.guildId, userId: s.userId, at: s.endedAt!, contributor: contributors.has(`${s.userId}|${s.guildId}`) }));
+    const drafts = rosterChurnDrafts({ joins, memberships, kicks, now }, ctx.seasonId);
+    const note = historyNote(history);
+    if (!note) return { drafts };
+    return { drafts, status: history.state === "mismatch" ? "schema_mismatch" : "partial", note };
   },
 };
 
-/** guild_member_history (WP-12): user_id, guild_id, joined_at, left_at, end ('left' | 'kicked' | 'disbanded'). */
-async function readHistory(ctx: Parameters<Detector["run"]>[0], now: number): Promise<{ memberships: MembershipRow[]; kicks: KickRow[] }> {
-  try {
-    const m = await ctx.db.execute<{ user_id: string; guild_id: string }>(sql`
-      select distinct user_id::text as user_id, guild_id::text as guild_id from guild_member_history
-      where coalesce(left_at, now()) >= ${new Date(now - SEASON_RULES.LENGTH_DAYS * DAY_MS)}`);
-    const k = await ctx.db.execute<{ user_id: string; guild_id: string; at: Date; contributor: boolean }>(sql`
-      select h.user_id::text as user_id, h.guild_id::text as guild_id, h.left_at as at,
-        exists (select 1 from season_points p where p.user_id = h.user_id and p.guild_id = h.guild_id and p.points > 0) as contributor
-      from guild_member_history h where h."end" = 'kicked' and h.left_at >= ${new Date(now - INTEGRITY.A7.KICK_DAYS * DAY_MS)}`);
-    return {
-      memberships: m.rows.map((x) => ({ userId: x.user_id, guildId: x.guild_id })),
-      kicks: k.rows.map((x) => ({ guildId: x.guild_id, userId: x.user_id, at: new Date(x.at).getTime(), contributor: x.contributor === true })),
-    };
-  } catch (e) {
-    // The history table of WP-12 may differ from this reading of its plan: no history rather than no run.
-    console.warn("[integrity] roster_churn: guild_member_history unreadable", e instanceof Error ? e.message : e);
-    return { memberships: [], kicks: [] };
-  }
+/** Kicked members who had counted points in that guild (contributors), as `user|guild`. */
+async function contributorsOf(ctx: DetectorContext, kicked: ReadonlyArray<{ userId: string; guildId: string }>): Promise<Set<string>> {
+  const users = `{${[...new Set(kicked.map((k) => k.userId))].join(",")}}`;
+  const r = await ctx.db.execute<{ user_id: string; guild_id: string }>(sql`
+    select distinct user_id::text as user_id, guild_id::text as guild_id from season_points
+    where user_id = any(${users}::uuid[]) and points > 0`);
+  return new Set(r.rows.map((x) => `${x.user_id}|${x.guild_id}`));
 }

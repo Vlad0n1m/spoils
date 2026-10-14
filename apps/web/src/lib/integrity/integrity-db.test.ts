@@ -31,7 +31,7 @@ import { runIntegrity } from "./run";
 import { decideAppeal, fileAppeal, issueSanction, liveSanctionKinds, revokeSanction } from "./sanctions";
 import { seasonLocks } from "./season-clock";
 import { bumpEpoch, resetSessionGate, sessionGate, stampSession } from "./session-gate";
-import { MAX_ACCOUNTS_PER_HASH, purgeOldMarks, sharedMarks, writeMarks } from "./signals";
+import { markCrowds, purgeOldMarks, sharedMarks, writeMarks } from "./signals";
 import { skewedTrades, tileCoEntries } from "./weak";
 
 const { db, pool } = openTestDb();
@@ -136,11 +136,25 @@ describe("account graph (GS §8.2): direct pairs only", () => {
     assert.equal(await areLinked(db, a, b), true);
   });
 
-  test("a hash on too many accounts (a public network or device model) makes no pairs", async () => {
+  test("a crowd: its edges count up to CROWD.EDGE_MAX accounts, it is listed from REVIEW_FROM on; above EDGE_MAX no pairs", async () => {
     const users: string[] = [];
-    for (let i = 0; i < MAX_ACCOUNTS_PER_HASH + 1; i++) users.push(await makeUser(db));
+    for (let i = 0; i < INTEGRITY.CROWD.REVIEW_FROM + 1; i++) users.push(await makeUser(db));
     for (const u of users) await writeMarks(db, u, "s1", [{ kind: "dev", hash: "crowd" }], NOW);
-    assert.deepEqual(await sharedMarks(db, "dev", 1, new Date(NOW.getTime() - DAY)), []);
+    const since = new Date(NOW.getTime() - DAY);
+    const pairs = await sharedMarks(db, "dev", 1, since);
+    assert.equal(pairs.length, (users.length * (users.length - 1)) / 2, "GS §8.2 excludes only the whitelist: a crowd's edges count");
+    const crowds = await markCrowds(db, "dev", 1, since);
+    assert.equal(crowds.length, 1);
+    assert.equal(crowds[0]!.accounts, users.length);
+    assert.match(crowds[0]!.label, /^dev#[0-9a-z-]{1,8}$/, "a match label, never the hash itself in full");
+    // Above EDGE_MAX: no pairs (marks only — the accounts need not exist for the join).
+    await db.execute(sql`
+      insert into session_marks (user_id, day, kind, hash, salt)
+      select gen_random_uuid(), ${NOW.toISOString().slice(0, 10)}::date, 'dev', 'huge', 's1' from generate_series(1, ${INTEGRITY.CROWD.EDGE_MAX + 1})`);
+    const after = await sharedMarks(db, "dev", 1, since);
+    assert.equal(after.length, pairs.length, "the huge crowd adds no pairs");
+    const big = (await markCrowds(db, "dev", 1, since)).find((c) => c.accounts > INTEGRITY.CROWD.EDGE_MAX);
+    assert.ok(big, "but it is listed for the admin");
   });
 });
 
@@ -396,16 +410,17 @@ describe("nightly run, invariants", () => {
     await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, created_at) values (${randomUUID()}, ${match}, 1, ${a}, ${NOW})`);
     const alerts: string[] = [];
     const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true };
-    const r1 = await runIntegrity(db, { now: NOW, season, rpc: null, alert: async (t) => void alerts.push(t) });
+    const r1 = await runIntegrity(db, { now: NOW, season, alert: async (t) => void alerts.push(t) });
     assert.equal(r1.ok, true, r1.errors.join("; "));
     assert.equal(r1.graph?.linked, 1);
     assert.equal(r1.detectors.find((d) => d.name === "alt_link")?.created, 1);
-    assert.ok(r1.detectors.find((d) => d.name === "sparring")?.waitingFor, "event rules wait for WP-10's tables");
+    assert.equal(r1.detectors.find((d) => d.name === "sparring")?.status, "waiting", "event rules wait for WP-10's tables");
+    assert.equal(r1.detectors.find((d) => d.name === "roster_churn")?.status, "partial", "no WP-12 history yet: current members only");
     assert.equal(r1.pins.flags, 1);
     const pin = await db.execute<{ reason: string }>(sql`select reason from replay_pins where match_id = ${match}`);
     assert.deepEqual(pin.rows, [{ reason: "flag" }]);
     assert.equal(alerts.length, 1);
-    const r2 = await runIntegrity(db, { now: new Date(NOW.getTime() + 3_600_000), season, rpc: null, alert: async (t) => void alerts.push(t) });
+    const r2 = await runIntegrity(db, { now: new Date(NOW.getTime() + 3_600_000), season, alert: async (t) => void alerts.push(t) });
     assert.equal(r2.detectors.reduce((n, d) => n + d.created, 0), 0);
     assert.equal(alerts.length, 1, "no new flags, no alert");
   });

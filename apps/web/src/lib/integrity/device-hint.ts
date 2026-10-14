@@ -1,15 +1,17 @@
 "use client";
 
 import { useEffect } from "react";
+import { rememberedGpu } from "./gpu-hint";
 
 /**
  * The device part of the session marks (GS §8.2, lib/integrity/signals.ts): once a UTC day, a little
  * after the lobby opened, a registered client posts its screen, time zone, language, hardware and an
  * install id it keeps in local storage. The server stores only an HMAC of it (with the user agent).
  *
- * No GPU renderer: reading it needs a WebGL context of its own, and a second WebGL context is a known
- * crash risk in the iOS iframe (HEX_WORLD_PLAN §4) — hardware concurrency, memory and touch points stand
- * in for it. Nothing here runs in a raid; every failure is silent.
+ * The GPU renderer comes from the game's own WebGL context (gpu-hint.ts, remembered at the first raid of
+ * this browser) — never from a context of its own: a second WebGL context is a known crash risk in the iOS
+ * iframe (HEX_WORLD_PLAN §4). Hardware concurrency, memory and touch points go with it. Nothing here runs
+ * in a raid; every failure is silent.
  */
 
 const INSTALL_KEY = "spoils_install";
@@ -54,8 +56,9 @@ export function deviceHint(s: Storage): { gpu: string; screen: string; tz: strin
   } catch {
     tz = "";
   }
+  const gpu = rememberedGpu(s);
   return {
-    gpu: `hc${nav.hardwareConcurrency ?? 0}/m${nav.deviceMemory ?? 0}/t${nav.maxTouchPoints ?? 0}`,
+    gpu: `${gpu ? `${gpu}|` : ""}hc${nav.hardwareConcurrency ?? 0}/m${nav.deviceMemory ?? 0}/t${nav.maxTouchPoints ?? 0}`,
     screen: scr,
     tz,
     lang: nav.language ?? "",

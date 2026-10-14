@@ -18,8 +18,10 @@ import { noteBan, noteUnban } from "./session-gate";
  * Sanctions and appeals (GS §8.4; one table for the chat and the season, WP-14's chat reads it too).
  *  - Season sanctions (`no_points`, `no_prize`, `ban`) only after the replay was watched and with a flag
  *    (the admin confirms both; the flag id is stored). A bot: `no_points` + `no_prize`, `ban` on a repeat.
- *  - A live `ban` closes the account's sessions in caller() within INTEGRITY.SESSION_CACHE_MS (at once in
- *    this process).
+ *  - A live `ban` closes the account's sessions in caller() within INTEGRITY.SESSION_CACHE_MS (in this
+ *    process at once after the commit — the cache is never told of a write that may still roll back).
+ *  - Season sanctions count in their own season only (seasonSanctionKinds, Z-5); account and chat
+ *    sanctions everywhere.
  *  - Every issue / revoke / appeal decision is an admin_audit row. Only INTEGRITY_WRITERS reach the
  *    writes (the routes check); an automatic sanction (`source = auto`, WP-14's chat) passes no admin.
  *  - One appeal per sanction, within SEASON_RULES.APPEAL_MS of it, by its owner; granted = revoked.
@@ -146,13 +148,41 @@ export async function listSanctions(db: Db | Tx, opts: { filter?: "live" | "all"
   return r.rows.map((x) => toDto(x, now.getTime()));
 }
 
-/** Kinds of the account's sanctions in force now (Z-5, chat, caller). */
+/**
+ * Kinds of the account's sanctions in force now, whatever their season (chat, caller, the admin). Not
+ * for a season's points or prizes: a season sanction issued in one season says nothing about the next —
+ * that is seasonSanctionKinds.
+ */
 export async function liveSanctionKinds(db: Db | Tx, userId: string, now: Date = new Date()): Promise<SanctionKind[]> {
   if (!UUID_RE.test(userId)) return [];
   const r = await db.execute<{ kind: SanctionKind }>(sql`
     select distinct kind from user_sanctions
     where user_id = ${userId}::uuid and revoked_at is null and (until is null or until > ${now})`);
   return r.rows.map((x) => x.kind).sort();
+}
+
+/**
+ * The live sanctions that count in season `seasonId` (Z-5 — WP-11's points, WP-16's prize review), by
+ * account: a season sanction (`no_points`, `no_prize`; SANCTION_SCOPE `season`) counts only in the season
+ * it was issued for (`season_id`; null — issued for every season); account and chat sanctions (`ban`,
+ * `warn`, mutes…) count as they are. Accounts without one are left out of the map.
+ */
+export async function seasonSanctionKinds(
+  db: Pick<Db, "execute">,
+  seasonId: string,
+  userIds: readonly string[],
+  now: Date = new Date(),
+): Promise<Map<string, SanctionKind[]>> {
+  const ids = [...new Set(userIds.map((u) => u.toLowerCase()).filter((u) => UUID_RE.test(u)))];
+  const out = new Map<string, SanctionKind[]>();
+  if (ids.length === 0) return out;
+  const r = await db.execute<{ user_id: string; kinds: SanctionKind[] }>(sql`
+    select user_id::text as user_id, array_agg(distinct kind order by kind) as kinds from user_sanctions
+    where user_id = any(${`{${ids.join(",")}}`}::uuid[]) and revoked_at is null and (until is null or until > ${now})
+      and (scope <> 'season' or season_id is null or season_id = ${seasonId})
+    group by user_id`);
+  for (const x of r.rows) out.set(x.user_id.toLowerCase(), [...x.kinds].sort());
+  return out;
 }
 
 export interface IssueInput {
@@ -184,7 +214,7 @@ export async function issueSanction(db: Db, actor: AuditActor, input: IssueInput
     if (!input.flagId) return { ok: false, error: "needs_flag" };
     if (!input.replayWatched) return { ok: false, error: "needs_replay" };
   }
-  return db.transaction(async (tx) => {
+  const r = await db.transaction(async (tx) => {
     const u = await tx.execute(sql`select 1 from users where id = ${input.userId}::uuid`);
     if (u.rows.length === 0) return { ok: false as const, error: "unknown_user" as const };
     if (input.flagId) {
@@ -203,35 +233,45 @@ export async function issueSanction(db: Db, actor: AuditActor, input: IssueInput
       newValue: { id, kind: input.kind, until: input.until?.toISOString() ?? null, seasonId: input.seasonId ?? null, flagId: input.flagId ?? null },
       note: reason,
     }, now);
-    if (SESSION_BLOCKING_SANCTIONS.includes(input.kind)) noteBan(input.userId, input.until?.getTime() ?? null);
-    const r = await tx.execute<SanctionRow>(sql`${SELECT} where s.id = ${id}`);
-    return { ok: true as const, sanction: toDto(r.rows[0]!, now.getTime()) };
+    const row = await tx.execute<SanctionRow>(sql`${SELECT} where s.id = ${id}`);
+    return { ok: true as const, sanction: toDto(row.rows[0]!, now.getTime()) };
   });
+  // The in-process ban cache learns of it only once the row is committed (a rolled-back issue bans nobody).
+  if (r.ok && SESSION_BLOCKING_SANCTIONS.includes(input.kind)) noteBan(input.userId, input.until?.getTime() ?? null);
+  return r;
 }
 
 export type RevokeResult = { ok: true; sanction: SanctionDto } | { ok: false; error: "not_found" | "already_revoked" };
 
 export async function revokeSanction(db: Db, actor: AuditActor, id: number, note: string | null, now: Date = new Date()): Promise<RevokeResult> {
-  return db.transaction((tx) => revokeTx(tx, actor, id, note, now));
+  const r = await db.transaction((tx) => revokeTx(tx, actor, id, note, now));
+  if (r.unbanned) noteUnban(r.unbanned);
+  return r.result;
 }
 
-async function revokeTx(tx: Tx, actor: AuditActor, id: number, note: string | null, now: Date): Promise<RevokeResult> {
+/**
+ * Revokes inside the caller's transaction. `unbanned` — the account whose last live ban this was: the
+ * caller tells the in-process ban cache (noteUnban) after the commit, never before (a rolled-back revoke
+ * must not unban anyone early).
+ */
+async function revokeTx(tx: Tx, actor: AuditActor, id: number, note: string | null, now: Date): Promise<{ result: RevokeResult; unbanned: string | null }> {
   const r = await tx.execute<{ user_id: string; kind: SanctionKind; revoked_at: Date | null }>(sql`
     select user_id::text as user_id, kind, revoked_at from user_sanctions where id = ${id} for update`);
   const s = r.rows[0];
-  if (!s) return { ok: false, error: "not_found" };
-  if (s.revoked_at) return { ok: false, error: "already_revoked" };
+  if (!s) return { result: { ok: false, error: "not_found" }, unbanned: null };
+  if (s.revoked_at) return { result: { ok: false, error: "already_revoked" }, unbanned: null };
   await tx.execute(sql`
     update user_sanctions set revoked_at = ${now}, revoked_by = ${actor.id}, revoke_note = ${note} where id = ${id}`);
   await writeAudit(tx, actor, { action: "sanction_revoke", target: `user:${s.user_id}`, oldValue: { id, kind: s.kind }, note }, now);
+  let unbanned: string | null = null;
   if (SESSION_BLOCKING_SANCTIONS.includes(s.kind)) {
     const still = await tx.execute(sql`
       select 1 from user_sanctions where user_id = ${s.user_id}::uuid and id <> ${id} and kind = ${s.kind}
         and revoked_at is null and (until is null or until > ${now}) limit 1`);
-    if (still.rows.length === 0) noteUnban(s.user_id);
+    if (still.rows.length === 0) unbanned = s.user_id;
   }
   const out = await tx.execute<SanctionRow>(sql`${SELECT} where s.id = ${id}`);
-  return { ok: true, sanction: toDto(out.rows[0]!, now.getTime()) };
+  return { result: { ok: true, sanction: toDto(out.rows[0]!, now.getTime()) }, unbanned };
 }
 
 export type AppealError = "not_found" | "not_yours" | "revoked" | "already_appealed" | "too_late" | "bad_text";
@@ -277,7 +317,8 @@ export async function decideAppeal(
   now: Date = new Date(),
 ): Promise<DecideResult> {
   if (status !== "upheld" && status !== "granted") return { ok: false, error: "bad_status" };
-  return db.transaction(async (tx) => {
+  let unbanned: string | null = null;
+  const r = await db.transaction(async (tx) => {
     const r = await tx.execute<{ sanction_id: string; status: AppealStatus }>(sql`
       select sanction_id::text as sanction_id, status from sanction_appeals where id = ${appealId} for update`);
     const a = r.rows[0];
@@ -286,7 +327,9 @@ export async function decideAppeal(
     await tx.execute(sql`
       update sanction_appeals set status = ${status}, decided_at = ${now}, decided_by = ${actor.id}, decision = ${note} where id = ${appealId}`);
     await writeAudit(tx, actor, { action: "appeal_decide", target: `appeal:${appealId}`, oldValue: { status: "open" }, newValue: { status }, note }, now);
-    if (status === "granted") await revokeTx(tx, actor, Number(a.sanction_id), note ?? "appeal granted", now);
+    if (status === "granted") unbanned = (await revokeTx(tx, actor, Number(a.sanction_id), note ?? "appeal granted", now)).unbanned;
     return { ok: true as const };
   });
+  if (r.ok && unbanned) noteUnban(unbanned);
+  return r;
 }

@@ -36,7 +36,7 @@ import { alphaLootEnabled, worldDirectory, type ShardRoom, type WorldCreateOptio
 import { startShardReplay } from "../world/replay-upload.js";
 import type { ReplayRecorder } from "../sim/replay-recorder.js";
 import { trackTelemetry, type TelemetryTracker } from "../sim/telemetry.js";
-import { MessageRing, crashReport, installCrashRingLog, registerRing } from "./message-ring.js";
+import { MessageRing, crashReport, installCrashRingLog, registerRing, reportTickCrash } from "./message-ring.js";
 import { TickStats, fmtTickSummary, perfLogEnabled } from "./tick-stats.js";
 
 // Process boot (map-boot, WP-M2): this module is imported once by index.ts before the server
@@ -414,6 +414,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
         // One bad tick must not take down the room (and every player's items with it).
         console.error(`[battle ${this.match.state.matchId}] step failed:`, e);
         console.error(crashReport(Date.now(), this.match.state.matchId));
+        reportTickCrash(this.match.state.matchId, e);
       }
     }
     const t1 = this.perf ? performance.now() : 0;

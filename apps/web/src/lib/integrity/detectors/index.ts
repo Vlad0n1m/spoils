@@ -13,11 +13,14 @@ import {
   transitDetector,
   uncontestedDetector,
 } from "./events";
+import { sisterGuildsDetector } from "../sisters";
 
 /**
  * Every detector the integrity cron runs, in order (GS §8.3). A-1's pass_payer / wallet_root / handoff
  * are names of altLinkDetector's flags (the graph decides them); Z-6 payout_dest is raised when the
- * address changes (payout-dest.ts). A later package adds its detector here by one line.
+ * address changes (payout-dest.ts); A-1 link_crowd by the graph step (crowds.ts); A-10 crash_after_msg by
+ * the game server's crash report (crash.ts). Z-9 sister_guilds runs here (sisters.ts). A later package
+ * adds a detector here by one line; the event rules' loaders go to detectors/loaders.ts.
  */
 export const DETECTOR_LIST: readonly Detector[] = [
   altLinkDetector,
@@ -36,4 +39,5 @@ export const DETECTOR_LIST: readonly Detector[] = [
   lateSpikeDetector,
   transitDetector,
   sparringDetector,
+  sisterGuildsDetector,
 ];

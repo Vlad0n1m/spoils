@@ -8,8 +8,9 @@ import type { Db } from "../inventory/db";
  * keeping either. Only HMAC-SHA256 (INTEGRITY_HASH_SECRET) of `salt|kind|value` is stored, cut to 32 hex
  * chars, where salt = the season id (a new season, new hashes: last season's marks match nothing). Kinds:
  *   ip       the network prefix (IPv4 /24, IPv6 /48), never the address;
- *   dev      the device fingerprint: user agent + GPU renderer + screen + time zone + language + the
- *            install id the client keeps in local storage (POST /api/integrity/device);
+ *   dev      the device fingerprint: user agent + GPU renderer (read from the game's own WebGL context,
+ *            once known) + screen + hardware + time zone + language + the install id the client keeps in
+ *            local storage (POST /api/integrity/device);
  *   visitor  the first-party visitor cookie `sv` (lib/analytics).
  * One row per account, UTC day, kind and hash (hits counted). Rows older than MARKS.RETENTION_DAYS are
  * deleted by the integrity cron. Off unless INTEGRITY_HASH_SECRET is set (≥ 32 chars): the privacy page
@@ -132,16 +133,11 @@ export async function purgeOldMarks(db: Pick<Db, "execute">, now: Date = new Dat
 }
 
 /**
- * A hash seen on more accounts than this is a public device model or network, not a person: the cron
- * skips it (a guard against a quadratic join, not a rule).
- */
-export const MAX_ACCOUNTS_PER_HASH = 50;
-
-/**
  * Pairs of accounts that share a mark of `kind` (same salt), each of them seen with it on at least
  * `minDays` distinct UTC days since `since`: the graph's dev_h (≥ DEV_H_MIN_DAYS) and visitor (≥ 1)
  * edges, and the weak ip hint of a dossier (`only`: limited to these accounts). Hash values never leave
- * the query; the caller gets the two accounts and the day count.
+ * the query; the caller gets the two accounts and the day count. A hash on more than
+ * INTEGRITY.CROWD.EDGE_MAX such accounts gives no pairs (markCrowds reports it as a crowd).
  */
 export async function sharedMarks(
   db: Pick<Db, "execute">,
@@ -158,14 +154,41 @@ export async function sharedMarks(
       where kind = ${kind} and day >= ${utcDay(since)}::date
         ${ids ? sql`and user_id = any(${`{${ids.join(",")}}`}::uuid[])` : sql``}
       group by user_id, hash, salt
-    ), crowd as (
-      select hash, salt from d group by hash, salt having count(*) between 2 and ${MAX_ACCOUNTS_PER_HASH}
+      having count(distinct day) >= ${minDays}
+    ), grp as (
+      select hash, salt from d group by hash, salt having count(*) between 2 and ${INTEGRITY.CROWD.EDGE_MAX}
     )
     select x.user_id::text as a, y.user_id::text as b, max(least(x.days, y.days))::int as days
     from d x
-    join crowd c on c.hash = x.hash and c.salt = x.salt
+    join grp c on c.hash = x.hash and c.salt = x.salt
     join d y on y.hash = x.hash and y.salt = x.salt and y.user_id > x.user_id
-    group by x.user_id, y.user_id
-    having max(least(x.days, y.days)) >= ${minDays}`);
+    group by x.user_id, y.user_id`);
   return r.rows.map((x) => ({ a: x.a, b: x.b, days: Number(x.days) }));
+}
+
+/** A crowd (INTEGRITY.CROWD): one funder, mark or visitor shared by many accounts. */
+export interface Crowd {
+  /** What is shared: a device hash, a visitor cookie, a first-visit visitor, a wallet funder. */
+  kind: "dev" | "visitor" | "origin" | "funder";
+  /** A label, never a hash value or an IP: `dev#<8 hex of the HMAC>`, the funder's public address. */
+  label: string;
+  accounts: number;
+  /** Its accounts, at most CROWD_LIST of them (sorted). */
+  userIds: string[];
+}
+
+/** Accounts a crowd flag lists (the rest are counted). */
+export const CROWD_LIST = 1_000;
+
+/** Marks of `kind` shared by more than INTEGRITY.CROWD.REVIEW_FROM accounts (each with ≥ minDays days on it). */
+export async function markCrowds(db: Pick<Db, "execute">, kind: "dev" | "visitor", minDays: number, since: Date): Promise<Crowd[]> {
+  const r = await db.execute<{ hash: string; n: number; users: string[] }>(sql`
+    with d as (
+      select user_id, hash, salt from session_marks
+      where kind = ${kind} and day >= ${utcDay(since)}::date
+      group by user_id, hash, salt having count(distinct day) >= ${minDays}
+    )
+    select hash, count(*)::int as n, (array_agg(user_id::text order by user_id))[1:${CROWD_LIST}] as users
+    from d group by hash, salt having count(*) > ${INTEGRITY.CROWD.REVIEW_FROM}`);
+  return r.rows.map((x) => ({ kind, label: `${kind}#${x.hash.slice(0, 8)}`, accounts: Number(x.n), userIds: x.users }));
 }

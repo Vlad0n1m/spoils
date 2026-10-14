@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { INTEGRITY } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import type { RootRpc, SignatureInfo } from "../spoils-pay/rpc";
+import { CROWD_LIST, type Crowd } from "./signals";
 
 /**
  * Funding roots of linked wallets (GS §8.2, the strongest signal a third party cannot fake): for a
@@ -12,7 +13,8 @@ import type { RootRpc, SignatureInfo } from "../spoils-pay/rpc";
  * edge (graph.ts).
  *
  * Mainnet reads through the payment rails' RPC (spoils-pay/rpc.ts createRootRpc); tests pass fixtures.
- * The cron resolves a bounded batch per run: `pending` first, `failed` retried up to MAX_ATTEMPTS, and
+ * A wallet is resolved right after it is linked, and the hourly cron `integrity-roots` works the queue
+ * within its time budget: `pending` first, `failed` retried up to MAX_ATTEMPTS, and
  * `unknown` (no incoming SOL yet — a fresh alt wallet is usually linked before it is funded) re-checked
  * 1, 2, 4… days after each check up to UNKNOWN_MAX_ATTEMPTS (about two months); a wallet whose history is
  * too long to reach its first transaction (MAX_PAGES) is final at once — waiting only makes it longer.
@@ -135,61 +137,104 @@ export function rootWhitelist(env: Readonly<Record<string, string | undefined>> 
   );
 }
 
+/** Resolves one wallet and stores the result (`failed` with the error on an RPC failure). True when resolved. */
+async function resolveOne(db: Pick<Db, "execute">, rpc: RootRpc, wallet: string, whitelist: ReadonlySet<string>, now: Date): Promise<boolean> {
+  try {
+    const r = await resolveRoot(rpc, wallet, whitelist);
+    await db.execute(sql`
+      update wallet_roots set status = ${r.status}, path = ${JSON.stringify(r.path)}::jsonb, root = ${r.root}, first_sig = ${r.firstSig},
+        attempts = ${r.tooOld ? sql`greatest(attempts + 1, ${UNKNOWN_MAX_ATTEMPTS})` : sql`attempts + 1`},
+        last_error = ${r.tooOld ? "too_old" : null}, checked_at = ${now}
+      where wallet = ${wallet}`);
+    return true;
+  } catch (e) {
+    await db.execute(sql`
+      update wallet_roots set status = 'failed', attempts = attempts + 1, last_error = ${String(e instanceof Error ? e.message : e).slice(0, 300)},
+        checked_at = ${now}
+      where wallet = ${wallet}`);
+    return false;
+  }
+}
+
+/** Wallets one run takes at most (the queue is ordered: pending first, then the fewest attempts). */
+export const ROOTS_BATCH_MAX = 1_000;
+/** Wallets resolved at once (each walk is a few dozen sequential RPC reads; the RPC's rate limit bounds this). */
+export const ROOTS_CONCURRENCY = 4;
+
+export interface RootsRunOpts {
+  limit?: number;
+  whitelist?: ReadonlySet<string>;
+  now?: Date;
+  /** Wall ms after which no new wallet is started (the cron's time budget); the ones running finish. */
+  deadline?: number;
+  concurrency?: number;
+  /** Wall clock (tests). */
+  clock?: () => number;
+}
+
 /**
- * One cron batch: queue every linked wallet without a row, then resolve up to `limit` wallets — pending
- * first, then failed (below MAX_ATTEMPTS) and due unknown ones (below UNKNOWN_MAX_ATTEMPTS, checked
- * 2^(attempts−1) days ago or earlier), fewest attempts first. An RPC failure marks the row `failed` with
- * the error and counts an attempt. Returns how many rows were resolved and failed.
+ * One run: queue every linked wallet without a row, then resolve up to `limit` wallets — pending first,
+ * then failed (below MAX_ATTEMPTS) and due unknown ones (below UNKNOWN_MAX_ATTEMPTS, checked
+ * 2^(attempts−1) days ago or earlier), fewest attempts first — `concurrency` at a time, starting no new
+ * one after `deadline`. An RPC failure marks the row `failed` with the error and counts an attempt.
+ * Runs: the hourly cron `integrity-roots` (its own time budget, so the nightly graph and detectors never
+ * wait on the RPC), and one wallet right after it is linked (resolveWalletRoot). Returns how many rows
+ * were resolved and failed, and how many are still due.
  */
-export async function resolvePendingRoots(
-  db: Db,
-  rpc: RootRpc,
-  opts: { limit?: number; whitelist?: ReadonlySet<string>; now?: Date } = {},
-): Promise<{ resolved: number; failed: number }> {
+export async function resolvePendingRoots(db: Db, rpc: RootRpc, opts: RootsRunOpts = {}): Promise<{ resolved: number; failed: number; left: number }> {
   const now = opts.now ?? new Date();
+  const clock = opts.clock ?? Date.now;
   const whitelist = opts.whitelist ?? rootWhitelist();
+  const limit = Math.max(1, Math.min(ROOTS_BATCH_MAX, Math.floor(opts.limit ?? 200)));
   await db.execute(sql`
     insert into wallet_roots (wallet, created_at)
     select distinct wallet_pubkey, ${now}::timestamptz from users where wallet_pubkey is not null
     on conflict (wallet) do nothing`);
-  const todo = await db.execute<{ wallet: string }>(sql`
-    select wallet from wallet_roots
-    where status = 'pending' or (status = 'failed' and attempts < ${MAX_ATTEMPTS})
+  const due = sql`(status = 'pending' or (status = 'failed' and attempts < ${MAX_ATTEMPTS})
       or (status = 'unknown' and attempts < ${UNKNOWN_MAX_ATTEMPTS}
-        and coalesce(checked_at, created_at) + power(2, greatest(attempts - 1, 0)) * interval '1 day' <= ${now})
-    order by (status = 'pending') desc, attempts, created_at limit ${Math.max(1, Math.min(200, opts.limit ?? 20))}`);
+        and coalesce(checked_at, created_at) + power(2, greatest(attempts - 1, 0)) * interval '1 day' <= ${now}))`;
+  const todo = await db.execute<{ wallet: string }>(sql`
+    select wallet from wallet_roots where ${due}
+    order by (status = 'pending') desc, attempts, created_at limit ${limit}`);
   let resolved = 0;
   let failed = 0;
-  for (const { wallet } of todo.rows) {
-    try {
-      const r = await resolveRoot(rpc, wallet, whitelist);
-      await db.execute(sql`
-        update wallet_roots set status = ${r.status}, path = ${JSON.stringify(r.path)}::jsonb, root = ${r.root}, first_sig = ${r.firstSig},
-          attempts = ${r.tooOld ? sql`greatest(attempts + 1, ${UNKNOWN_MAX_ATTEMPTS})` : sql`attempts + 1`},
-          last_error = ${r.tooOld ? "too_old" : null}, checked_at = ${now}
-        where wallet = ${wallet}`);
-      resolved++;
-    } catch (e) {
-      await db.execute(sql`
-        update wallet_roots set status = 'failed', attempts = attempts + 1, last_error = ${String(e instanceof Error ? e.message : e).slice(0, 300)},
-          checked_at = ${now}
-        where wallet = ${wallet}`);
-      failed++;
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.rows.length && (opts.deadline === undefined || clock() < opts.deadline)) {
+      const { wallet } = todo.rows[next++]!;
+      if (await resolveOne(db, rpc, wallet, whitelist, now)) resolved++;
+      else failed++;
     }
-  }
-  return { resolved, failed };
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(16, opts.concurrency ?? ROOTS_CONCURRENCY)) }, worker));
+  const left = await db.execute<{ n: number }>(sql`select count(*)::int as n from wallet_roots where ${due}`);
+  return { resolved, failed, left: Number(left.rows[0]?.n ?? 0) };
 }
 
 /**
- * A funder shared by more accounts than this is an exchange or a faucet missing from the whitelist, not
- * one person: no edges from it (the admin Links tab lists such addresses to whitelist).
+ * Right after a wallet is linked (POST /api/wallet/link, in `after()`): queue it and resolve it now, so a
+ * new wallet does not wait for the next cron. Never throws (the cron retries a failure).
  */
-export const MAX_ACCOUNTS_PER_FUNDER = 50;
+export async function resolveWalletRoot(db: Db, rpc: RootRpc, wallet: string, now: Date = new Date()): Promise<boolean> {
+  try {
+    const q = await db.execute<{ status: string }>(sql`
+      insert into wallet_roots (wallet, created_at) values (${wallet}, ${now})
+      on conflict (wallet) do update set wallet = excluded.wallet
+      returning status`);
+    if (q.rows[0]?.status !== "pending") return false;
+    return await resolveOne(db, rpc, wallet, rootWhitelist(), now);
+  } catch (e) {
+    console.error("[integrity] wallet root at link failed", e instanceof Error ? e.message : e);
+    return false;
+  }
+}
 
 /**
  * Pairs of accounts whose wallets' funding walks meet: a funder in both paths, or one account's wallet
  * in the other's path (own wallets are unique, so two accounts can only meet on a funder). `detail` names
- * the shared address (a public chain address, not a secret).
+ * the shared address (a public chain address, not a secret). Whitelisted funders never got into a path
+ * (resolveRoot stops before them); an address shared by more than INTEGRITY.CROWD.EDGE_MAX accounts gives
+ * no pairs (funderCrowds reports it).
  */
 export async function sharedRoots(db: Pick<Db, "execute">): Promise<Array<{ a: string; b: string; detail: string }>> {
   const r = await db.execute<{ a: string; b: string; detail: string }>(sql`
@@ -200,24 +245,33 @@ export async function sharedRoots(db: Pick<Db, "execute">): Promise<Array<{ a: s
       select user_id, wallet as addr from w
       union
       select w.user_id, p->>'wallet' from w cross join lateral jsonb_array_elements(w.path) p
-    ), crowd as (
-      select addr from nodes group by addr having count(*) between 2 and ${MAX_ACCOUNTS_PER_FUNDER}
+    ), grp as (
+      select addr from nodes group by addr having count(*) between 2 and ${INTEGRITY.CROWD.EDGE_MAX}
     )
     select x.user_id::text as a, y.user_id::text as b, min(x.addr) as detail
     from nodes x
-    join crowd c on c.addr = x.addr
+    join grp c on c.addr = x.addr
     join nodes y on y.addr = x.addr and y.user_id > x.user_id
     group by x.user_id, y.user_id`);
   return r.rows;
 }
 
-/** Funders shared by more than MAX_ACCOUNTS_PER_FUNDER accounts (candidates for INTEGRITY_ROOT_WHITELIST). */
-export async function crowdedFunders(db: Pick<Db, "execute">): Promise<Array<{ addr: string; accounts: number }>> {
-  const r = await db.execute<{ addr: string; accounts: number }>(sql`
-    select p->>'wallet' as addr, count(distinct u.id)::int as accounts
+/**
+ * Funders in the paths of more than INTEGRITY.CROWD.REVIEW_FROM accounts: an exchange or hot wallet to
+ * put on INTEGRITY_ROOT_WHITELIST, or a farm's funder to confirm (A-1 `link_crowd`, crowds.ts).
+ */
+export async function funderCrowds(db: Pick<Db, "execute">): Promise<Crowd[]> {
+  const r = await db.execute<{ addr: string; n: number; users: string[] }>(sql`
+    select p->>'wallet' as addr, count(distinct u.id)::int as n,
+      (array_agg(distinct u.id::text order by u.id::text))[1:${CROWD_LIST}] as users
     from users u join wallet_roots r on r.wallet = u.wallet_pubkey cross join lateral jsonb_array_elements(r.path) p
     where r.status = 'resolved'
-    group by 1 having count(distinct u.id) > ${MAX_ACCOUNTS_PER_FUNDER}
-    order by 2 desc limit 50`);
-  return r.rows.map((x) => ({ addr: x.addr, accounts: Number(x.accounts) }));
+    group by 1 having count(distinct u.id) > ${INTEGRITY.CROWD.REVIEW_FROM}
+    order by 2 desc`);
+  return r.rows.map((x) => ({ kind: "funder" as const, label: x.addr, accounts: Number(x.n), userIds: x.users }));
+}
+
+/** Funders shared by more than INTEGRITY.CROWD.REVIEW_FROM accounts (the Links tab: candidates for the whitelist). */
+export async function crowdedFunders(db: Pick<Db, "execute">): Promise<Array<{ addr: string; accounts: number }>> {
+  return (await funderCrowds(db)).slice(0, 50).map((c) => ({ addr: c.label, accounts: c.accounts }));
 }

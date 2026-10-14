@@ -96,7 +96,7 @@ describe("checkApiMutation (middleware.ts, every /api route)", () => {
   });
 
   it("leaves the game server (HMAC) and cron (Bearer) routes to their own checks", () => {
-    for (const path of ["/api/raids/end", "/api/raids/exit", "/api/world/event", "/api/cron/chain-events", "/api/admin/replays/ingest"]) {
+    for (const path of ["/api/raids/end", "/api/raids/exit", "/api/world/event", "/api/cron/chain-events", "/api/admin/replays/ingest", "/api/integrity/crash"]) {
       assert.equal(checkApiMutation(api(path, "POST", { origin: "null", "content-type": "application/json" })), null, path);
       assert.equal(isServerToServerApi(path), true, path);
     }
