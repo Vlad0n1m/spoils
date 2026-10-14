@@ -820,7 +820,7 @@ Oct 23, 00:00 UTC`, журнал склада и апгрейдов, слоты 
 (`season-rules.ts`: `seasonLengthLabel`, `prizeSplitLabel`, `prizePlaceShareLabel`, `prizeTopLabel`, `cosmeticPlacesLabel`,
 `topPlacesLabel`, `minRaidLabel`, `lootPointsLabel`, `appealWindowLabel`, `appealLimitLabel` и прежние подписи §6), базовый
 `ALLOW` страниц сезона в `ui-numbers.test.ts` пуст; эти подписи закрепляет `packages/shared/src/season-page-labels.test.ts`.
-Решения по умолчанию — `HEX_WORLD_PLAN.md` §5 п. 233–261.
+Решения по умолчанию — `HEX_WORLD_PLAN.md` §5 п. 300–328.
 - **Доска гильдий (§6.1)** — один компонент `components/season/guild-board.tsx` для панели `L` → `Guilds` и для `/season`:
   подвкладки `Season | This week | Last week` (`GET /api/season/board`, опрос раз в 30 с, пока панель видна и вкладка
   браузера не скрыта; первый ответ — в любом случае, при возврате на вкладку — сразу: `components/season/use-visible-poll.ts`

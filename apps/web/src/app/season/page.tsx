@@ -77,7 +77,7 @@ export default async function SeasonPage() {
         soft<BoardDto>("board", () => publicBoard(db, { scope: "season", week: "current", now, season })),
         soft<DigestDto>("digests", () => digestsView(db, now, season)),
         soft<RulesDto>("rules", () => rulesView(db, now, season)),
-        soft<SeasonChangelogDto>("changelog", () => seasonChangelog(db, season)),
+        soft<SeasonChangelogDto>("changelog", () => seasonChangelog(db, season, now)),
       ])
     : [null, null, null, null];
   return (

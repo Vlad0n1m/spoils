@@ -5,8 +5,8 @@
  *   the rush raise, Vlad's override), newest first;
  * - `eventStatsByServer` — the resource events of the season per server (HW §9.2 «Прозрачность»: planned,
  *   contested, the share of the minted units carried out).
- * Both tables arrive with later packages (034 — WP-7, 036 — WP-10): until a table exists its block is empty and the
- * page says so, never an error. Nothing here is per player.
+ * Both tables arrive with other packages (034 — WP-7, in hex-world; 036 — WP-10): until a table exists its block is
+ * empty and the page says so, never an error. Nothing here is per player.
  */
 import { sql } from "drizzle-orm";
 import type { Db } from "../inventory/db";
@@ -48,12 +48,16 @@ async function columns(db: Pick<Db, "execute">, table: string): Promise<Set<stri
   return new Set(r.rows.map((x) => x.column_name));
 }
 
-/** `world_tile_open` newest first (HW §4), or `available: false` before migration 034. */
-export async function tileOpenLog(db: Pick<Db, "execute">, limit = LIMIT): Promise<SeasonChangelogDto["tiles"]> {
+/**
+ * `world_tile_open` newest first (HW §4), or `available: false` before migration 034. Only steps in force at `now`
+ * (`at <= now`), as WP-7's GET /api/world/levels (lib/world/open-level.ts levelChangelog) prints them.
+ */
+export async function tileOpenLog(db: Pick<Db, "execute">, now: number = Date.now(), limit = LIMIT): Promise<SeasonChangelogDto["tiles"]> {
   const cols = await columns(db, "world_tile_open");
   if (!["world_id", "at", "level", "prev_level", "source", "reason"].every((c) => cols.has(c))) return { available: false, steps: [] };
   const r = await db.execute<{ at: Date | string; world_id: string; level: number; prev_level: number | null; source: string; reason: string | null }>(sql`
-    select at, world_id, level, prev_level, source, reason from world_tile_open order by at desc, id desc limit ${Math.max(1, Math.min(LIMIT, limit))}`);
+    select at, world_id, level, prev_level, source, reason from world_tile_open where at <= ${new Date(now)}
+    order by at desc, id desc limit ${Math.max(1, Math.min(LIMIT, limit))}`);
   return {
     available: true,
     steps: r.rows.map((x) => ({
@@ -109,7 +113,7 @@ export async function eventStatsByServer(db: Pick<Db, "execute">, season: Pick<S
 }
 
 /** GET /api/season/changelog: the world's open level steps and the season's event stats per server. */
-export async function seasonChangelog(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "startsAt" | "endsAt">): Promise<SeasonChangelogDto> {
-  const [tiles, events] = await Promise.all([tileOpenLog(db), eventStatsByServer(db, season)]);
+export async function seasonChangelog(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "startsAt" | "endsAt">, now: number = Date.now()): Promise<SeasonChangelogDto> {
+  const [tiles, events] = await Promise.all([tileOpenLog(db, now), eventStatsByServer(db, season)]);
   return { tiles, events };
 }

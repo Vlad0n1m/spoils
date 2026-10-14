@@ -14,8 +14,9 @@ export const dynamic = "force-dynamic";
  */
 export async function GET() {
   try {
-    const season = await seasonNow(db, worldNow());
-    return json(await seasonChangelog(db, season), { cache: "public, s-maxage=60, stale-while-revalidate=60" });
+    const now = worldNow();
+    const season = await seasonNow(db, now);
+    return json(await seasonChangelog(db, season, now), { cache: "public, s-maxage=60, stale-while-revalidate=60" });
   } catch (e) {
     console.error("[season/changelog] failed", e);
     return apiError(500, "internal");

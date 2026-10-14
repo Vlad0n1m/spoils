@@ -395,17 +395,18 @@ describe("public journals of /season", () => {
   test("the open world log reads world_tile_open when it exists (WP-7, migration 034)", async () => {
     const had = await tableExists("world_tile_open");
     if (!had) {
-      assert.deepEqual(await tileOpenLog(db), { available: false, steps: [] });
+      assert.deepEqual(await tileOpenLog(db, NOW), { available: false, steps: [] });
       await db.execute(sql`create table world_tile_open (id bigserial primary key, world_id text not null, at timestamptz not null, level smallint not null,
         prev_level smallint, source text not null, reason text, p75 double precision, by uuid, created_at timestamptz not null default now())`);
     }
     try {
       await db.execute(sql`delete from world_tile_open`);
       await db.execute(sql`insert into world_tile_open (world_id, at, level, prev_level, source, reason) values
-        ('eu1', ${new Date(NOW - DAY)}, 1, null, 'init', null), ('eu1', ${new Date(NOW - HOUR)}, 2, 1, 'daily', 'p75 120')`);
-      const log = await tileOpenLog(db);
+        ('eu1', ${new Date(NOW - DAY)}, 1, null, 'init', null), ('eu1', ${new Date(NOW - HOUR)}, 2, 1, 'daily', 'p75 120'),
+        ('eu1', ${new Date(NOW + HOUR)}, 3, 2, 'rush', 'scheduled')`);
+      const log = await tileOpenLog(db, NOW);
       assert.equal(log.available, true);
-      assert.deepEqual(log.steps.map((s) => [s.server, s.prev, s.level, s.source]), [["eu1", 1, 2, "daily"], ["eu1", null, 1, "init"]]);
+      assert.deepEqual(log.steps.map((s) => [s.server, s.prev, s.level, s.source]), [["eu1", 1, 2, "daily"], ["eu1", null, 1, "init"]], "newest first; a step not in force yet is not shown");
     } finally {
       if (!had) await db.execute(sql`drop table if exists world_tile_open`);
       else await db.execute(sql`delete from world_tile_open`);

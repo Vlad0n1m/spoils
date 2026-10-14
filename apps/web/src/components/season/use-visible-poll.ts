@@ -5,7 +5,7 @@ import { Poller } from "@/lib/lobby/poller";
 import { usePageVisible } from "@/lib/lobby/use-world";
 
 /**
- * The season views' poll (WP-15, plan decisions 252 and 256) on the lobby's Poller (lib/lobby/poller.ts, tested in
+ * The season views' poll (WP-15, plan decisions 319 and 323) on the lobby's Poller (lib/lobby/poller.ts, tested in
  * poller.test.ts): `load` runs once as soon as it is enabled — whatever the page visibility, so a webview that starts
  * hidden (the iDos frame, a phone tab opened in the background) still gets its first answer — and again whenever it
  * changes (a new tab or scope); then every `ms` while the browser tab is visible. A hidden tab never polls (phones), a
