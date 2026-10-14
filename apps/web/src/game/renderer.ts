@@ -112,6 +112,7 @@ import { playUi } from "./audio/ui-sounds";
 import { DelayQueue, shotCentre } from "./shots";
 import type { CameraView, GameContext, GameLayers, GameSystem, SystemCommand } from "./systems";
 import { SYSTEM_FACTORIES } from "./systems-registry";
+import { rememberGpu } from "../lib/integrity/gpu-hint";
 import { worldEventsView } from "./world-events-marks";
 import type { GameRendererApi, HudSnapshot, KillFeedEntry, RendererOptions, XpGain } from "./types";
 import { KnownEmpty } from "./known-empty";
@@ -457,6 +458,7 @@ export class GameRenderer implements GameRendererApi {
       return;
     }
     this.app = app;
+    rememberGpu(app.renderer); // WP-13 (GS §8.2): the device mark's GPU renderer, from this context only
 
     const tex = await loadTextures();
     if (this.stopped) {

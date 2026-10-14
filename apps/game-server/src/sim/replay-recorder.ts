@@ -40,6 +40,8 @@ export interface SealedReplayChunk {
   /** Human entries on the shard so far. */
   entries: number;
   final: boolean;
+  /** A human was on the map during the chunk (WP-13, HW §13: chunks without people are not uploaded). */
+  humans: boolean;
   raw: Uint8Array;
 }
 
@@ -89,6 +91,8 @@ export class ReplayRecorder {
   private nextFrameAt = 0;
   private entries = 0;
   private lastFrameAt = -1;
+  /** A human was alive on the map in a frame of the chunk being written. */
+  private humansInChunk = false;
 
   readonly stats = { ticks: 0, frames: 0, chunks: 0, errors: 0, droppedChunks: 0 };
 
@@ -187,8 +191,10 @@ export class ReplayRecorder {
       events: this.enc.events,
       entries: this.entries,
       final,
+      humans: this.humansInChunk,
       raw: this.enc.bytes(),
     };
+    this.humansInChunk = false;
     this.seq++;
     this.open = false;
     this.stats.chunks++;
@@ -200,6 +206,7 @@ export class ReplayRecorder {
     if (this.open) this.stats.droppedChunks++;
     // Drop the chunk being written; the next tick starts a fresh one (seq skipped) with a KEY frame.
     if (this.open) this.seq++;
+    this.humansInChunk = false;
     this.open = false;
     this.keyNext = true;
     if (this.stats.errors >= MAX_ERRORS) {
@@ -299,6 +306,7 @@ export class ReplayRecorder {
       const i = rt.rosterIndex;
       if (i >= cap) continue;
       const p = rt.pub;
+      if (p.alive && !rt.isNpc) this.humansInChunk = true;
       if (!p.alive) {
         // Left since the last frame (died / extracted / MIA): one row with ALIVE cleared.
         if (onMap[i]) {

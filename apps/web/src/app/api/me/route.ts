@@ -4,6 +4,7 @@ import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { getSession } from "@/lib/session";
 import { GUEST_DEMO_BALANCE_CENTS } from "@/lib/guest-play";
+import { sessionGate } from "@/lib/integrity/session-gate";
 
 export async function GET() {
   const session = await getSession();
@@ -32,8 +33,17 @@ export async function GET() {
     session.destroy();
     return NextResponse.json({ user: null }, { status: 200 });
   }
+  // WP-13 (GS §8.8): a session older than the account's epoch (Log out everywhere, an admin reset) is over
+  // here too, so the lobby shows the sign-in instead of an account every other route refuses. A banned
+  // account stays signed in with `restricted` (the lobby shows the sanction and the Appeal button).
+  const gate = await sessionGate(db, session.userId, session.epoch);
+  if (gate === "stale") {
+    session.destroy();
+    return NextResponse.json({ user: null }, { status: 200 });
+  }
   const u = rows[0]!;
   return NextResponse.json({
+    ...(gate === "banned" ? { restricted: true } : {}),
     user: {
       id: u.id,
       email: u.email,

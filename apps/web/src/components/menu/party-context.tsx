@@ -13,6 +13,7 @@ import { useLobby } from "@/lib/lobby/lobby-context";
 import { freshInvites, moreRequests, socialErrorText } from "@/lib/social/menu";
 import type { PartyStateDto } from "@/lib/social/types";
 import { playUi } from "@/game/audio/ui-sounds";
+import { fetchWithReauth } from "@/components/account/reauth";
 
 export interface ActResult {
   ok: boolean;
@@ -111,7 +112,9 @@ export function PartyProvider({ active, children }: { active: boolean; children:
       let status = 0;
       let json: unknown = null;
       try {
-        const res = await fetch(`/api/${scope}/${action}`, {
+        // WP-13 (GS §8.8): from T−30 leave / kick / disband / transfer may ask for a fresh sign-in — the
+        // prompt opens and, once confirmed, the action goes again (components/account/reauth.tsx).
+        const res = await fetchWithReauth(`/api/${scope}/${action}`, {
           method: "POST",
           credentials: "include",
           cache: "no-store",

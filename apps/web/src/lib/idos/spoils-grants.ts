@@ -23,6 +23,7 @@
 import { sql } from "drizzle-orm";
 import { QUEST, questDay, type QuestId, type QuestSlotDto } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
+import { questDeviceFree } from "../spoils-pay/faucet";
 import { claimReward, executeAward, type SpoilsCallOptions } from "./spoils-award";
 import { SOCIAL_QUEST_SLOT } from "./spoils-social";
 import {
@@ -61,6 +62,8 @@ export async function enqueueSpoilsGrants(
       if (!u) return [];
       const facts = { linked: !!u.idos_user_id, level, createdAt: new Date(u.created_at) };
       const day = questDay(now.getTime());
+      // WP-13 (GS §8.9): one account per device hash a day gets quest SPOILS (always true while marks are off).
+      if (!(await questDeviceFree(sp, userId, day))) return [];
       // The day's finished tasks in order (this exit's rows are already in quest_log); the rank of a
       // task is its place among the eligible ones, whatever slot it was in.
       const log = await sp.execute<{ slot: number; quest_id: string }>(sql`

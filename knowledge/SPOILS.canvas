@@ -358,7 +358,7 @@
 			"width": 560,
 			"height": 560,
 			"color": "4",
-			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, право на приз, дележ, база\n- `chat` — каналы, лента\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n- `map/hex/*` (WP-4) — координаты, раскладка `s1a` (данные `HEX_LAYOUTS` — в книге, под хэшем), расписание вайпов, уровни открытости, форма тайла (`inHex`, `clampToTile`)\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
+			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, право на приз, дележ, база\n- `chat` — каналы, лента\n- `integrity-rules` — граф аккаунтов, детекторы A-1…A-15, Z-9, A-14, санкции, телеметрия, реплеи (WP-13)\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n- `map/hex/*` (WP-4) — координаты, раскладка `s1a` (данные `HEX_LAYOUTS` — в книге, под хэшем), расписание вайпов, уровни открытости, форма тайла (`inHex`, `clampToTile`)\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
 		},
 		{
 			"id": "deploy",
@@ -369,6 +369,16 @@
 			"height": 660,
 			"text": "### 🚀 Деплой мира гексов (WP-17, не выкачено)\nВетка `wp-17-infra-prep`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green…».\n\n- **compose:** `web` + `web2`; хосты `game-h1…h4` (blue) и `game-h1b…h4b` (green), id `eu1-hN`; `game-server` (профиль `steppe`) — только откат первого окна\n- **nginx:** `/hN/` → хост, `spoils_web` — оба web; проверено e2e (Colyseus 0.16 через nginx)\n- **порядок:** `migrate.sh` (psql, до деплоя, без `--force`) → `bluegreen.sh web` → хосты на другом цвете\n- **совместимый релиз:** blue/green по тайлам (`bluegreen.sh release`)\n- **ломающий:** окно `maintenance.sh` (T−24 ч баннер, T−55 мин лобби закрыто); читатель окна в web — ветка `wp-17-maintenance-web` (ждёт Влада, план §5 п. 86)\n- **CI:** `scripts/ci.sh` — тесты, карта хостов, дрейф схемы, e2e nginx\n\n[[Game server (Colyseus)]] · [[Nginx и домены]] · [[Postgres]]",
 			"color": "4"
+		},
+		{
+			"id": "integrity",
+			"type": "text",
+			"x": 1300,
+			"y": 2820,
+			"width": 680,
+			"height": 760,
+			"color": "1",
+			"text": "### Целостность и анти-абуз (WP-13)\nВетка `wp-13-integrity`, влито в `hex-world` (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §8, как сделано — §8.11.\n- web `apps/web/src/lib/integrity/`: граф аккаунтов (только прямые сильные связи, толпы → флаг `link_crowd`), корни кошельков (первый SOL до привязки), детекторы A-1…A-15 и Z-9 (`detectors/`, реестр загрузчиков событий `detectors/loaders.ts` — WP-8/WP-10), флаги без автобанов, санкции (только по флагу самого аккаунта) и апелляции, адрес выплаты (Z-6), реплеи-улики (аварийное удаление — только от `REPLAY_DISK_BUDGET_GB`)\n- cron `integrity` (03:00, бюджет 100 с) и `integrity-roots` (каждый час)\n- `/admin/integrity` — Флаги, Связи, Досье гильдии (Z-9, A-14), Санкции, Выплаты; запись — только `INTEGRITY_WRITERS`\n- game server: телеметрия выхода (A-11, σ нажатий по часам клиента), отчёт о падении → `POST /api/integrity/crash` (A-10)\n- env: `INTEGRITY_WRITERS`, `INTEGRITY_HASH_SECRET` (после `/privacy`), `INTEGRITY_ROOT_WHITELIST`, `REPLAY_DIR`, `REPLAY_DISK_BUDGET_GB`, `CRASH_DIR` (game server)\n- игроку: «Account & payouts», уведомления о санкции и о смене адреса выплаты, «Confirm it's you»\nКонтракты с другими пакетами — в их разделах `docs/HEX_WORLD_PLAN.md` (WP-8, 10, 11, 12, 16, 17)."
 		}
 	],
 	"edges": [
@@ -667,6 +677,38 @@
 			"toNode": "web",
 			"toSide": "right",
 			"label": "web, затем web2; окно обслуживания"
+		},
+		{
+			"id": "e_seasons_integrity",
+			"fromNode": "seasons",
+			"fromSide": "right",
+			"toNode": "integrity",
+			"toSide": "left",
+			"label": "анти-абуз §8"
+		},
+		{
+			"id": "e_integrity_rules",
+			"fromNode": "integrity",
+			"fromSide": "bottom",
+			"toNode": "rulesbook",
+			"toSide": "right",
+			"label": "числа INTEGRITY"
+		},
+		{
+			"id": "e_cron_integrity",
+			"fromNode": "cron",
+			"fromSide": "bottom",
+			"toNode": "integrity",
+			"toSide": "top",
+			"label": "integrity, integrity-roots"
+		},
+		{
+			"id": "e_game_integrity",
+			"fromNode": "game",
+			"fromSide": "right",
+			"toNode": "integrity",
+			"toSide": "top",
+			"label": "телеметрия, отчёт о падении"
 		}
 	]
 }

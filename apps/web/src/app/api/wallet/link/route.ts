@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { db } from "@/db/client";
 import { clientIp } from "@/lib/auth-rate-limit";
 import { apiError, caller, json, readJson, registeredOnly } from "@/lib/lobby/route-helpers";
@@ -6,6 +7,13 @@ import { SOLANA_CLUSTER } from "@/lib/wallet/cluster";
 import { LINK_ERRORS } from "@/lib/wallet/errors";
 import { getLinkedWallet, linkWallet, unlinkWallet } from "@/lib/wallet/link";
 import { linkBodySchema, proofFromBody, walletLinkLimiter } from "@/lib/wallet/request";
+import { markWalletReauth, reauthGate } from "@/lib/integrity/reauth-route";
+import { isPayoutWallet, linkGone } from "@/lib/integrity/payout-dest";
+import { seasonLocks } from "@/lib/integrity/season-clock";
+import { currentSeason } from "@/lib/season/config";
+import { resolveWalletRoot } from "@/lib/integrity/roots";
+import { spoilsPayConfig } from "@/lib/spoils-pay/config";
+import { createRootRpc } from "@/lib/spoils-pay/rpc";
 
 export const dynamic = "force-dynamic";
 
@@ -47,6 +55,7 @@ export async function POST(req: Request) {
     walletLinkLimiter.fail(c.userId, ip);
     return apiError(400, "bad_body", "The wallet answer was incomplete. Try again.");
   }
+  const before = await getLinkedWallet(db, c.userId);
   const r = await linkWallet(db, c.userId, proofFromBody(parsed.data));
   if (!r.ok) {
     if (!NOT_COUNTED.has(r.error)) walletLinkLimiter.fail(c.userId, ip);
@@ -54,7 +63,29 @@ export async function POST(req: Request) {
     return apiError(e.status, r.error, e.message);
   }
   walletLinkLimiter.succeed(c.userId, ip);
-  return json({ wallet: r.wallet });
+  // WP-13 (GS §8.8): a signature of the wallet ALREADY linked — linked no later than this session's sign-in
+  // or last re-auth — is a re-auth (payout address, guild actions from T−30). Linking a new wallet proves
+  // nothing about the account's owner, and neither does signing again with a wallet this session linked
+  // itself (a stolen session would link its thief's wallet, sign twice and take the payout): `reauth: false`.
+  // A Bearer client gets its seal.
+  const same = before?.address === r.wallet.address;
+  const re = same ? await markWalletReauth(Date.parse(before!.linkedAt)) : null;
+  // A new wallet's funding root (GS §8.2) is read now, after the answer, not at the next cron.
+  if (!same) {
+    const address = r.wallet.address;
+    try {
+      after(async () => {
+        try {
+          await resolveWalletRoot(db, createRootRpc(spoilsPayConfig().rpcUrl), address);
+        } catch (e) {
+          console.error("[wallet/link] funding root", e instanceof Error ? e.message : e);
+        }
+      });
+    } catch {
+      // No request scope that can wait (a test harness): the hourly integrity-roots cron reads it.
+    }
+  }
+  return json({ wallet: r.wallet, ...(re ? { reauth: re.ok } : {}), ...(re?.token ? { token: re.token } : {}) });
 }
 
 export async function DELETE(req: Request) {
@@ -63,6 +94,14 @@ export async function DELETE(req: Request) {
   const c = await caller();
   const deny = registeredOnly(c);
   if (deny || c.kind !== "user") return deny!;
+  // WP-13 (GS §8.8, Z-6): unlinking the payout wallet changes the payout address — a fresh sign-in first,
+  // and the address goes with the link (lib/integrity/payout-dest.ts linkGone).
+  const linked = await getLinkedWallet(db, c.userId);
+  if (linked && (await isPayoutWallet(db, c.userId, linked.address))) {
+    const reauth = await reauthGate("payout_dest");
+    if (reauth) return reauth;
+  }
   const r = await unlinkWallet(db, c.userId);
+  if (r.unlinked) await linkGone(db, c.userId, seasonLocks(currentSeason()));
   return json({ wallet: null, unlinked: r.unlinked });
 }

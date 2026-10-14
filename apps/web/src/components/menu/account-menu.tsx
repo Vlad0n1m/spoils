@@ -7,6 +7,7 @@ import { useLobby } from "@/lib/lobby/lobby-context";
 import { AccountWalletEntry } from "@/components/wallet/account-wallet-entry";
 import { useInIdosClient } from "./use-idos-frame";
 import { LinkAccountsDialog } from "@/components/account/link-accounts";
+import { AccountSafetyDialog } from "@/components/account/account-safety";
 import { GuestNicknameDialog } from "./guest-nickname-dialog";
 import { isIdosAccountEmail } from "@/lib/edition";
 import { playPageUrl } from "@/lib/play-url";
@@ -20,6 +21,8 @@ const item =
  * nickname (one-tap guest play names the guest itself), Register to keep your raider, Sign out.
  * Signed out: Sign in, Register.
  * Closes on Escape (focus back to the button) and on an outside click.
+ * Account & payouts (WP-13: payout address, account standing and appeals, Log out everywhere;
+ * components/account/account-safety.tsx) for registered users.
  * Link accounts (one-time code, components/account/link-accounts.tsx) for registered users. Inside the
  * iDos client Connect wallet becomes a link to spoils.gg (iDos blocks wallet hosts there).
  */
@@ -32,6 +35,7 @@ export function AccountMenu() {
   const inIdos = useInIdosClient();
   const [linking, setLinking] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [safety, setSafety] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -93,6 +97,16 @@ export function AccountMenu() {
             {sessionKind === "user" && user && (
               <>
                 <AccountWalletEntry userId={user.id} itemClassName={item} inIdos={inIdos} />
+                <button
+                  type="button"
+                  className={item}
+                  onClick={() => {
+                    setOpen(false);
+                    setSafety(true);
+                  }}
+                >
+                  Account &amp; payouts
+                </button>
                 <Link href="/economy" className={item}>
                   Economy stats
                 </Link>
@@ -147,6 +161,7 @@ export function AccountMenu() {
       )}
       {linking && <LinkAccountsDialog onClose={() => setLinking(false)} />}
       {renaming && <GuestNicknameDialog onClose={() => setRenaming(false)} />}
+      {safety && <AccountSafetyDialog onClose={() => setSafety(false)} />}
     </div>
   );
 }

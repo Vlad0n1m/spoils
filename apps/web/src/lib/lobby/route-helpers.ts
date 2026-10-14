@@ -4,6 +4,7 @@ import { getSession } from "../session";
 import { isMergedAccount } from "../account/merged";
 import { ITEM_SINKS, MARKET } from "@extract/shared";
 import { sellUnlockLevel } from "../economy/config";
+import { sessionGate } from "../integrity/session-gate";
 import { LEGACY_MARKET_COMPAT } from "./legacy-gone";
 import type { ApiError, MarketConfigDto } from "./api-types";
 
@@ -21,6 +22,12 @@ export async function caller(): Promise<Caller> {
   if (!s.guest && (await isMergedAccount(db, s.userId))) {
     s.destroy();
     return { kind: "anon" };
+  }
+  // WP-13 (GS §8.4, §8.8): a session older than the account's epoch is over; a banned account acts as nobody.
+  if (!s.guest) {
+    const gate = await sessionGate(db, s.userId, s.epoch);
+    if (gate === "stale") s.destroy();
+    if (gate !== "ok") return { kind: "anon" };
   }
   return s.guest ? { kind: "guest", userId: s.userId, nickname: s.nickname } : { kind: "user", userId: s.userId, nickname: s.nickname };
 }

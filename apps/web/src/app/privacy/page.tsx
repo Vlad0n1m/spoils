@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { REPLAY } from "@extract/shared";
+import { INTEGRITY, REPLAY } from "@extract/shared";
 import { LegalPage, LegalSection, legalLinkCls } from "@/components/legal-page";
 import { BRAND } from "@/lib/brand";
 
 /** Contact address for privacy requests (to be confirmed before launch). */
 const SUPPORT_EMAIL = "support@spoils.gg";
-const EFFECTIVE = "2026-10-13";
+const EFFECTIVE = "2026-10-14";
 
 const DESCRIPTION = `What data ${BRAND.name} collects, why, who it is shared with, how long it is kept and how to have it deleted.`;
 
@@ -40,8 +40,11 @@ const mail = (
  * Public /privacy (Solana Mobile dApp Store listing). Every line is derived from the code: db/schema.ts
  * (users, raids, replays, social, seeker, payment intents, analytics tables), lib/session.ts (the session cookie),
  * lib/analytics (the visitor and platform cookies),
- * lib/auth-rate-limit.ts (IP in memory only), lib/seeker, lib/wallet, lib/spoils-pay, lib/idos,
- * components/trailer.tsx. Update it when any of those start collecting something new.
+ * lib/auth-rate-limit.ts (IP in memory only), lib/seeker, lib/wallet, lib/onchain, lib/spoils-pay, lib/idos,
+ * components/trailer.tsx, and the fair-play signals of lib/integrity (WP-13: HMAC session marks, exit
+ * telemetry, wallet funding roots, sanctions, the payout address). Update it when any of those start
+ * collecting something new. The session marks may only be switched on (INTEGRITY_HASH_SECRET) once this
+ * text is live (GS §7.6).
  */
 export default function PrivacyPage() {
   return (
@@ -89,6 +92,27 @@ export default function PrivacyPage() {
             you were last active in the menu (used to show friends who is online).
           </li>
           <li>
+            <strong>Fair-play signals</strong> (to find one person playing several accounts, bots and cheating in the guild
+            season): for each day you play, a one-way keyed hash of your network (only the first part of your IP address —
+            /{INTEGRITY.MARKS.IPV4_PREFIX} for IPv4, /{INTEGRITY.MARKS.IPV6_PREFIX} for IPv6 — never the full address), a one-way
+            keyed hash of your device (browser or app name, the graphics chip name the game&rsquo;s own renderer reports, screen
+            size, time zone, language, basic hardware hints and a random install id kept in your device&rsquo;s local storage)
+            and of the visitor cookie. The hashes cannot be turned back
+            into the address or the device, use a new key every season, and our team sees only whether two accounts match,
+            never the values.
+          </li>
+          <li>
+            <strong>Play statistics for bot detection:</strong> with every raid we keep a few counters — how evenly your inputs
+            arrive and how evenly you press buttons (only the spread of the time between presses), how many aim directions you
+            use, reaction time from seeing an enemy to the first hit, accuracy by weapon and distance, active time, and a coarse
+            list of the map squares you passed. No keystrokes and no exact movements. If a game server crashes, the account
+            that sent the last message before it (its type, never its content) is noted for a fair-play review.
+          </li>
+          <li>
+            <strong>Fair-play reviews:</strong> flags our checks raise, any sanctions (for example a chat mute or a season
+            disqualification) with their reason, and your appeals.
+          </li>
+          <li>
             <strong>Things you send us:</strong> bug reports and answers to the in-game alpha survey.
           </li>
           <li>
@@ -124,6 +148,15 @@ export default function PrivacyPage() {
             it paid for. The game also records some match events on chain as hashes of internal ids.
           </li>
           <li>
+            <strong>Funding check:</strong> for a linked wallet we read public Solana history to see which wallet sent it its
+            first SOL, up to {INTEGRITY.ROOT_HOPS} steps back, and compare that with other players&rsquo; wallets (known
+            exchanges are skipped). It is a fair-play signal only.
+          </li>
+          <li>
+            <strong>Payout address:</strong> if you choose where season prizes are paid (your linked wallet or your iDos
+            account), we keep that choice and when you made it.
+          </li>
+          <li>
             Blockchain transactions and wallet addresses are <strong>public and permanent</strong>. Anyone can see them, and
             neither we nor anyone else can delete them.
           </li>
@@ -140,7 +173,7 @@ export default function PrivacyPage() {
           <li>
             <strong>Local storage on your device</strong> remembers your settings (sound, vibration, reduced motion, HUD
             layout) and small flags such as whether you have finished the tutorial or seen the latest news. It never leaves
-            your device.
+            your device, except a random install id that goes into the device hash described in &ldquo;Fair-play signals&rdquo;.
           </li>
           <li>
             <strong>Two first-party cookies</strong> help us count players, only on our own site: a random visitor id (no
@@ -156,7 +189,11 @@ export default function PrivacyPage() {
         <ul>
           <li>To run the game: sign you in, save your progress, items and stats, match you to the live map, and show leaderboards.</li>
           <li>To run social features, the market, quests, Alpha Pass rewards and the Seeker perk.</li>
-          <li>To keep the game fair and secure: detect cheating, multi-accounting and abuse, and investigate bugs (including with replays).</li>
+          <li>
+            To keep the game fair and secure: detect cheating, multi-accounting and abuse, and investigate bugs (including with
+            replays). Our checks only raise flags for a person on our team to review; nobody is banned automatically, and every
+            sanction can be appealed.
+          </li>
           <li>To answer your bug reports and requests, and to improve the game from survey answers.</li>
         </ul>
         <p>We do not use your data for advertising or profiling, and we do not sell or rent it to anyone.</p>
@@ -166,8 +203,8 @@ export default function PrivacyPage() {
         <p>Some features depend on outside services. They receive only what the feature needs, under their own privacy policies:</p>
         <ul>
           <li>
-            <strong>Solana RPC providers</strong> receive your wallet address when we check Seeker / SKR holdings or process
-            on-chain transactions.
+            <strong>Solana RPC providers</strong> receive your wallet address when we check Seeker / SKR holdings, check where a
+            linked wallet&rsquo;s first SOL came from, or process on-chain transactions.
           </li>
           <li>
             <strong>Your wallet app</strong> (for example Phantom, Solflare or Seed Vault) handles every signature; we never
@@ -192,7 +229,12 @@ export default function PrivacyPage() {
       <LegalSection id="retention" title="6. How long we keep data">
         <ul>
           <li>Account, gameplay and social data: as long as your account exists.</li>
-          <li>Map replays: deleted automatically after {REPLAY.RETENTION_DAYS} days.</li>
+          <li>
+            Map replays: deleted automatically after {REPLAY.RETENTION_DAYS} days. Some are kept longer for fair-play reviews —
+            raids of accounts our checks flagged, raids a reviewer marks, and each week the best raids of the members of the top
+            guilds of the season — and are deleted {INTEGRITY.REPLAYS.FLAG_PIN_DAYS} days after that season ends at the latest.
+          </li>
+          <li>Fair-play hashes of network and device: {INTEGRITY.MARKS.RETENTION_DAYS} days, then deleted.</li>
           <li>Session cookie: 7 days. Visitor and platform cookies: 1 year. Wallet sign-in challenges and account link codes: minutes, then removed.</li>
           <li>Web server logs: a limited period for security and troubleshooting.</li>
           <li>Blockchain records: permanent, outside our control.</li>
