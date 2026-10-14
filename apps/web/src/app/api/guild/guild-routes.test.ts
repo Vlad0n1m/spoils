@@ -101,6 +101,16 @@ const store = (guildId: string, bp: Partial<Record<string, number>>) =>
 const points = (guildId: string, u: U, pts: number) =>
   db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
     values ('s1', ${guildId}::uuid, ${u.id}::uuid, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(Date.now() - DAY)})`);
+/**
+ * Ten guilds with 5 000 points each: the v1 board ranks every guild with points (WP-11), so a test guild with fewer
+ * is off the top 10 (M-6) — as a guild with points was off the v0 board without a week cache row.
+ */
+async function strongerTen(): Promise<void> {
+  for (let i = 0; i < SEASON_RULES.TOP_PLACES; i++) {
+    const l = await user();
+    await points((await guild(l)).id, l, 5_000);
+  }
+}
 const roleOf = async (u: U) => (await db.execute<{ role: string }>(sql`select role from guild_members where user_id = ${u.id}::uuid`)).rows[0]?.role ?? null;
 const pendingOf = async (guildId: string) =>
   (await db.execute<{ kind: string; status: string }>(sql`select kind, status from guild_pending_actions where guild_id = ${guildId}::uuid order by id`)).rows.map((x) => [x.kind, x.status]);
@@ -255,15 +265,11 @@ describe("POST /api/guild/<action>: delayed actions and their cancels (M-5, M-6,
   });
 
   test("disband with season points: the tag typed (brackets, case and spaces forgiven), 72 h, an officer cancels", async () => {
-    // The v1 board (WP-11) places every guild with points: TOP_PLACES stronger guilds keep this one out of the top 10 (M-6).
-    for (let i = 0; i < SEASON_RULES.TOP_PLACES; i++) {
-      const lead = await user();
-      await points((await guild(lead)).id, lead, 5_000);
-    }
     const a = await user();
     const o = await user();
     const g = await guild(a, [o]);
     await db.execute(sql`update guild_members set role = 'officer' where user_id = ${o.id}::uuid`);
+    await strongerTen();
     await points(g.id, a, 30);
     const none = await action("disband", {}, a);
     assert.deepEqual([none.status, none.body.error], [400, "confirm_tag"]);

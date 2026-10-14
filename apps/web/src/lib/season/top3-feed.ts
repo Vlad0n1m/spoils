@@ -6,12 +6,14 @@
  * preseason (no prizes) and nothing for a disbanded guild.
  *
  * The line goes through WP-14's `postFeed` (lib/world/events.ts: template, channels, limits) — the default poster
- * since WP-14 is merged; `postFeedStub` (writes nothing) stays for tests. The server is the default world (env
- * SPOILS_WORLD_ID, `eu1` — WP-14's chatWorld) until the guild's home server is known (WP-12 / WP-7 `homeServer`).
+ * since the WP-11 merge into hex-world (the post's shape is WP-14's FeedPost); `postFeedStub` (writes nothing) stays for
+ * callers that only want the moves. The server is the default world (WP-14's chatWorld: env SPOILS_WORLD_ID, `eu1`)
+ * until the guild's home server is known (WP-12 / WP-7 `homeServer`).
  */
 import { sql } from "drizzle-orm";
 import { SEASON_RULES, feedText } from "@extract/shared";
 import type { Db } from "../inventory/db";
+import { chatWorld } from "../chat/channels";
 import { postFeed } from "../world/events";
 import type { SeasonInfo } from "./config";
 
@@ -29,13 +31,12 @@ export interface SeasonTop3Post {
 /** WP-14's postFeed signature (the result is not read). */
 export type FeedPoster = (db: Db, post: SeasonTop3Post, now: number) => Promise<unknown>;
 
-/** A poster that writes nothing (tests; the cron's answer still lists the moves). */
+/** A poster that writes nothing (the cron's answer still lists the moves). */
 export const postFeedStub: FeedPoster = async () => ({ channels: [], outcome: {}, published: 0 });
 
 /** The server of the line until the guild's home server is known: WP-14's chatWorld (env SPOILS_WORLD_ID, `eu1`). */
 export function feedWorld(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  const w = env.SPOILS_WORLD_ID?.trim().toLowerCase();
-  return w && /^[a-z0-9-]{1,16}$/.test(w) ? w : "eu1";
+  return chatWorld(env);
 }
 
 export interface Top3Move {

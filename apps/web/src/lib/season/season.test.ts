@@ -71,7 +71,8 @@ async function buyPass(userId: string) {
 /**
  * A guild with `leader` and `members` (plain rows; the founding itself is guild.test.ts's business),
  * founded and joined 4 days ago: old enough for the PvP victim guild rule (72 h) and the verified
- * bonus tenure (24 h).
+ * bonus tenure (24 h). Each membership has its open span in guild_member_history (WP-12), as since 038: a
+ * member without any span is one who left before 038, whose points stay in the score (holders.ts ghosts).
  */
 const OLD = new Date(Date.now() - 4 * 86_400_000);
 async function guild(tag: string, leader: string, ...members: string[]): Promise<string> {
@@ -79,6 +80,7 @@ async function guild(tag: string, leader: string, ...members: string[]): Promise
   await db.execute(sql`insert into guilds (id, name, tag, created_by, created_at) values (${id}::uuid, ${`Guild ${tag}`}, ${tag}, ${leader}::uuid, ${OLD})`);
   await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${leader}::uuid, ${id}::uuid, 'leader', ${OLD})`);
   for (const m of members) await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${m}::uuid, ${id}::uuid, 'member', ${OLD})`);
+  for (const m of [leader, ...members]) await db.execute(sql`insert into guild_member_history (user_id, guild_id, joined_at) values (${m}::uuid, ${id}::uuid, ${OLD})`);
   // P-1: members of level 5 score for the guild; P-7: the guild is a legit victim guild (a row of its own season).
   for (const m of [leader, ...members]) await db.execute(sql`update users set xp = greatest(xp, ${XP_L5}), level = greatest(level, 5) where id = ${m}::uuid`);
   await db.execute(sql`
@@ -392,7 +394,10 @@ describe("season points", () => {
     assert.equal(before.points, 3 * BOSS_PTS);
     // Ben leaves ONE and joins TWO between raids: his ONE rows stay in the journal (and his personal record) but
     // leave ONE's score — the score is the points of those who stay (GS §0 p. 6, M-4); TWO gets his new raids only.
-    await db.execute(sql`update guild_members set guild_id = ${g2}::uuid where user_id = ${b}::uuid`);
+    const moved = new Date();
+    await db.execute(sql`update guild_member_history set ended_at = ${moved}, "end" = 'left' where user_id = ${b}::uuid and ended_at is null`);
+    await db.execute(sql`insert into guild_member_history (user_id, guild_id, joined_at) values (${b}::uuid, ${g2}::uuid, ${moved})`);
+    await db.execute(sql`update guild_members set guild_id = ${g2}::uuid, joined_at = ${moved} where user_id = ${b}::uuid`);
     await raid(b, 3, boss(1));
     const s1 = await guildSeasonStanding(db, currentSeason(), g1, a, Date.now());
     assert.equal(s1.points, BOSS_PTS);

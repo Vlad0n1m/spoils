@@ -757,7 +757,8 @@ P-15) — отметки и запрет роспуска работают да�
 конфликт в `points.ts` и потеря счёта по держателям.
 **Зависит от:** WP-1, WP-2, WP-13 (связи, санкции); `scoreHolders` — WP-12 (вливается после него); сводка ног — от WP-8
 (до него — адаптер одной ноги). **Параллельно с:** WP-5, WP-12, WP-14 (web).
-**Статус (14.10): сделано** в ветке `wp-11-season-engine` (от `hex-world` после WP-17-prep; не влито, не выкачено). Как
+**Статус (14.10): сделано** в ветке `wp-11-season-engine` (от `hex-world` после WP-17-prep; влито в `hex-world` 15.10, не
+выкачено — см. «Вливание в `hex-world`» ниже). Как
 устроено — GS §3.1; выкатка — `OPERATIONS.md` «Сезон v1». Файлы: `lib/season/{points,award,session-summary,board,holders,
 claims,digest,week-close,roster-lock,marks,views,start,config,types,season,top3-feed}.ts`, маршруты `app/api/season/{board,
 board/me,board/daily,rules,digests}`, cron `season-week-close` (00:10 UTC; закрытие недель, снимок доски дня, строки ленты
@@ -900,6 +901,18 @@ v0 из `season.ts` удалены все (остались `SEASON.PASS_USD_CEN
      ставит любую гильдию с очками, поэтому тесты «не в топ-10» (M-6, роспуск, `last_member`, тег M-7) добавляют 10
      гильдий сильнее. С п. 1–2 typecheck зелёный, тесты сезона, гильдий, слияний, админки и целостности — 396 из 404;
      8 оставшихся — именно эти фикстуры (в ветке `onBoard` уже на журнале).
+- **Вливание в `hex-world` (15.10, merge `ec542b7a`; в `hex-world` уже были WP-12 и WP-14 web).** Конфликты 11 файлов:
+  `schema.ts` (оба блока), `merge.ts` и `guild.ts` (строки WP-12 с `seasonNow`), `points.ts` (доска v1, доска v0 WP-12
+  снята), `season.ts` (сторона WP-11), остальные — документы и `SPOILS.canvas` (узел WP-11 сдвинут, чтобы не лечь на узел
+  чата). После слияния: рецепт п. 1–2 выше (все `currentSeason()` WP-12 → `seasonNow`); от WP-14 — `postFeed` по
+  умолчанию в `top3-feed.ts`, сервер строки — `chatWorld()`, `loadChatContext` читает `seasonNow`; п. 3 — фикстуры WP-12
+  (`onBoard` пишет строку лидера, тесты «не в топ-10» добавляют 10 гильдий по 5 000). Поведение доски v1 доведено до
+  решения 134: пара гильдия — игрок со строками сезона, но без истории и без членства (ушёл до 038) остаётся держателем
+  счёта без права на приз (`holders.ts` `ghosts`; снимок T−21 пишет их в состав, но не в `season_claims`; тест в
+  `season-v1.test.ts`); фикстура `season.test.ts` получила строки истории. Тесты: shared 578/578, game-server 459/459,
+  web — все 172 файла, 1 996/1 996 (своя база `extract_test_hexworld`; у неё CHECK `season_points_source` /
+  `season_points_amounts` были от 030 — `db:push` не меняет определение CHECK с тем же именем: снять оба и повторить
+  `db:push --force`).
 
 ### WP-12. База гильдии и членство (web; можно выкатить до гексов без доната)
 **Цель.** GS §4–§5: уровни, апгрейд, склад базы, паёк (с L1) и топливо, общий склад, слоты косметики и мастерская,
@@ -1248,7 +1261,7 @@ WP-14 — одна строка в `upgradeBase` (`lib/guild/base.ts`, мест�
 **От WP-11 (п. 190):** производитель `season_top3` уже есть — `apps/web/src/lib/season/top3-feed.ts` (раз в сутки из
 cron `season-week-close`); при вливании поставить `postFeed` из `lib/world/events.ts` по умолчанию вместо `postFeedStub`
 (форма записи — `FeedPost`), `feedWorld()` заменить на `chatWorld()`; `lib/chat/channels.ts` — `await seasonNow(db)`
-вместо `currentSeason()` (п. 189).
+вместо `currentSeason()` (п. 189). Сделано при вливании WP-11 в `hex-world` (15.10).
 **Зависит от:** WP-13 (миграция 039); клиент и лента в рейде — WP-7, WP-9. **Параллельно с:** web — WP-5, WP-11,
 WP-12; клиент — WP-10, WP-16, WP-17.
 
@@ -1373,9 +1386,9 @@ NFT — `.ok`: право без адреса выплаты (Z-6) идёт в `
 — только при `guildSanctionAllowed(...).ok` (A-14, чек-лист в досье гильдии: участие её стороны и доказательство с её
 стороны), иначе — только строки PvP от конкретных жертв (A-2).
 **Зависит от:** WP-11, WP-12 (`prizeHolders`), WP-13. **Параллельно с:** WP-10, WP-14 (клиент), WP-17.
-**Статус (15.10): сделано** в ветке `wp-16-payouts` (от `wp-11-season-engine`, в неё влит `hex-world` с WP-12 и WP-14
-web; не влито, не выкачено, ничего не отправлено в mainnet). Как устроено — GS §7.7; выкатка — `OPERATIONS.md` «Конец сезона и
-выплаты». Решения по умолчанию — §5 п. 210–227.
+**Статус (15.10): сделано** в ветке `wp-16-payouts` (от `wp-11-season-engine`, в неё влит `hex-world` с WP-11, WP-12 и
+WP-14 web; не влито, не выкачено, ничего не отправлено в mainnet). Как устроено — GS §7.7; выкатка — `OPERATIONS.md` «Конец сезона и
+выплаты». Решения по умолчанию — §5 п. 210–226.
 - **Файлы:** `lib/season/{review,final,payout,payout-route}.ts`, `lib/prizes/nft.ts` (+ `createV1Ix` по публичным ключам),
   `app/admin/season/{page,actions}.tsx`, `app/api/admin/season/{review,finalize,approve,payout-manifest}/route.ts`,
   `app/api/cron/season-final/route.ts`, публично `app/season/results/page.tsx`, `app/api/season/results/route.ts`,
@@ -1406,11 +1419,10 @@ web; не влито, не выкачено, ничего не отправле�
   - `lib/inventory/test-db.ts` — строка таблиц WP-16 в `resetDb`; `lib/admin/invariants.ts` — строка `...PAYOUT_CHECKS`;
     `app/admin/admin-nav.tsx` — ссылка «Конец сезона»; `db/schema.ts` — CHECK `pass_unlocks_source` + `season`;
     `packages/shared/src/economy.ts` — `grant: "season"` и титул `t-s1-top10`; `tsconfig.scripts.json` — скрипт прогона;
-  - слияние с `hex-world` (WP-12, WP-14 web; разрешение по рецепту WP-11 «Слияние с WP-12» из `wp-11-wp-12-trial` и
-    трёхстороннее слияние с правками WP-14): `lib/chat/channels.ts` — `seasonNow` вместо `currentSeason()`;
-    `lib/season/top3-feed.ts` — по умолчанию `postFeed` WP-14; фикстуры WP-12 под доску v1 (`guild-base.test.ts`:
-    `ahead()` — 10 гильдий сильнее для «не в топ-10», `onBoard` пишет очки лидеру; `guild-routes.test.ts` — то же для
-    роспуска), п. 227.
+  - слияние с `hex-world`: ветка начата от `wp-11-season-engine`, `hex-world` с WP-12 и WP-14 web влит по рецепту пробного
+    слияния WP-11 («Слияние с WP-12»), затем — `hex-world` с влитым WP-11 (15.10, `a946caa`): его разрешения (`seasonNow`
+    в `chat/channels.ts`, `postFeed` в `top3-feed.ts`, фикстуры WP-12 под доску v1, п. 134 в доске v1) взяты как есть —
+    вне файлов WP-16 дерево ветки совпадает с `hex-world`.
 - **Хвосты.** Коллекцию призов на mainnet создаёт Влад (env `SEASON_NFT_COLLECTION`, `SEASON_NFT_AUTHORITY`); ссылку на
   `/season/results` со страницы `/season` и вкладки Season ставит WP-15; текст Official Season Rules (§7.6) — Влад и юрист;
   проверка P-4 по единицам (п. 6 чек-листа) — с WP-10; доля смешанных отрядов Z-9 — с WP-8.
@@ -2177,6 +2189,3 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 225. NFT-метаданные — одни на сезон и тир (`/api/season/nft/<сезон>/<тир>`: сезон, место, тир), картинка — медали Founders
      с `/season` (`public/season/medal-<тир>.jpg`) (да); вариант — свои арты NFT. GS §7.5
 226. Итоги — новая страница `/season/results` (+ `GET /api/season/results`), ссылку с `/season` ставит WP-15 (да). GS §7.5
-227. Слияние `hex-world` в ветку WP-16: доска v1 WP-11 не держит п. 134 «ушедшие до 038 без истории — очки остаются»
-     (строка без истории — не держатель); в S1 у всех участников есть история (038 до старта), фикстура WP-12 переведена
-     (да); вариант — вернуть правило п. 134 в `holders.ts`. GS M-8
