@@ -12,11 +12,15 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = resolve(process.argv[2] ?? join(here, "out"));
 
-/** Newest JSON whose name starts with `prefix` (and contains `infix`), parsed, or null. */
-function newest(prefix, infix = "") {
+/** Newest JSON whose name starts with `prefix` (and contains `infix`, and passes `keep`), parsed, or null. */
+function newest(prefix, infix = "", keep = () => true) {
   if (!existsSync(dir)) return null;
-  const f = readdirSync(dir).filter((n) => n.startsWith(prefix) && n.includes(infix) && n.endsWith(".json")).sort().pop();
-  return f ? { file: f, data: JSON.parse(readFileSync(join(dir, f), "utf8")) } : null;
+  const names = readdirSync(dir).filter((n) => n.startsWith(prefix) && n.includes(infix) && n.endsWith(".json")).sort();
+  for (let i = names.length - 1; i >= 0; i--) {
+    const data = JSON.parse(readFileSync(join(dir, names[i]), "utf8"));
+    if (keep(data, names[i])) return { file: names[i], data };
+  }
+  return null;
 }
 
 const row = (cells) => `| ${cells.join(" | ")} |`;
@@ -69,6 +73,28 @@ function tile(t) {
   for (const r of t.data.runs) {
     const mb = r.main.find((m) => m.validate === "basic");
     console.log(row([`${r.rate}×`, ...["T1", "T2", "T3", "T4"].map((k) => (mb?.byTier[k] ? `${ms(mb.byTier[k].p50)} / ${ms(mb.byTier[k].max)}` : "—"))]));
+  }
+}
+
+/**
+ * Worker generation under a real slowdown (run-browser.mjs --ecores: page and worker on the E-cores) against
+ * the same page on the P-cores: gen (+ hash) inside the worker vs on the main thread, per validate mode.
+ */
+function ecores(e, p) {
+  if (!e) return;
+  console.log(`\n### Worker vs main thread, E-cores (${e.file}) and P-cores (${p?.file ?? "—"})\n`);
+  console.log(row(["cores", "validate", "main gen p50 / p95 / max", "worker gen p50 / p95 / max", "worker / main p50, p95", "worker round trip p95", "frame gap during worker gen", "cold: main / new worker", "load"]));
+  console.log(sep(9));
+  for (const [label, f] of [["P (1×)", p], ["E (1×)", e]]) {
+    if (!f) continue;
+    const r = f.data.runs[0];
+    for (const v of ["none", "basic"]) {
+      const m = r.main.find((x) => x.validate === v)?.gen;
+      const w = r.worker.find((x) => x.validate === v);
+      if (!m || !w) continue;
+      const g = w.workerGen;
+      console.log(row([label, v, `${ms(m.p50)} / ${ms(m.p95)} / ${ms(m.max)} (n ${m.n})`, `${ms(g.p50)} / ${ms(g.p95)} / ${ms(g.max)} (n ${g.n})`, `${(g.p50 / m.p50).toFixed(2)}, ${(g.p95 / m.p95).toFixed(2)}`, ms(w.roundTrip.p95), ms(w.maxFrameGapMs), `${ms(r.cold.mainFirstMs)} / ${ms(r.cold.workerFirstMs)}`, `${r.load1}→${r.loadAfter}`]));
+    }
   }
 }
 
@@ -259,8 +285,44 @@ function mem(m) {
   for (const [t, b] of Object.entries(d.byTier)) console.log(row([t, String(b.n), `${b.genCpuMs ?? "—"} / ${b.genMs}`, `${b.runtimeCpuMs ?? "—"} / ${b.runtimeMs}`, b.partsMb.join(" / ")]));
 }
 
+/** Runs sent from a real browser (POST /results of --serve: phones, Safari): one block per file. */
+function devices() {
+  if (!existsSync(dir)) return;
+  const files = readdirSync(dir).filter((n) => n.startsWith("device-") && n.endsWith(".json")).sort();
+  if (!files.length) return;
+  console.log(`\n### Device runs (${files.length} files)\n`);
+  console.log(row(["file", "browser", "origin / in iframe", "what", "result"]));
+  console.log(sep(5));
+  const f3 = (x) => (x ? `${ms(x.p50)} / ${ms(x.p95)} / ${ms(x.max)}` : "—");
+  for (const f of files) {
+    const d = JSON.parse(readFileSync(join(dir, f), "utf8"));
+    const b = d.body ?? {};
+    const ua = String(d.userAgent ?? "").match(/(Version\/[\d.]+ (Mobile\/\S+ )?Safari|Chrome\/[\d.]+|Firefox\/[\d.]+)/)?.[0] ?? String(d.userAgent ?? "").slice(0, 40);
+    const env = b.env ?? {};
+    const where = `${env.origin ?? b.origin ?? "—"} / ${env.inIframe ?? b.inIframe ?? "—"}`;
+    if (d.kind === "tile") {
+      const g = (a, v) => a?.find((x) => x.validate === v);
+      const parts = ["none", "basic"].map((v) => `main ${v} ${f3(g(b.main, v)?.total)}; worker ${v} gen ${f3(g(b.worker, v)?.workerGen)}`);
+      console.log(row([f.slice(0, 40), ua, where, `tile (${b.tiles}×${b.rounds}, worker ${b.workerKind ?? "?"})`, `cold main ${ms(b.cold?.mainFirstMs)} / worker ${ms(b.cold?.workerFirstMs)}; ${parts.join("; ")}`]));
+    } else if (d.kind === "probe") {
+      console.log(row([f.slice(0, 40), ua, where, "probe", `storage ${b.storage}; URL worker ${b.url}; Blob worker ${b.blob}; sprite plain ${b.sprites?.plain}; CORS ${b.sprites?.cors}`]));
+    } else if (d.kind === "hop") {
+      for (const h of b.hops ?? []) {
+        console.log(row([f.slice(0, 40), ua, where, `hops ${h.mode}/${h.order} RTT ${h.net?.rttMs} (sprites ${b.imageMode ?? "plain"}, worker ${b.workerKind ?? "?"})`, `n ${h.hops}: hop ${f3(h.hop)}; first frame p50 ${ms(h.firstFrame?.p50)}; lost ${h.contextLost} / retired ${h.retiredLost}; heap ${h.heapFirstMb ?? "—"} → ${h.heapLastMb ?? "—"}${h.error ? `; **${h.error}**` : ""}`]));
+      }
+      for (const c of b.crowd ?? []) {
+        console.log(row([f.slice(0, 40), ua, where, `crowd ${c.mapId}`, `${(c.samples ?? []).map((x) => `K ${x.k}: ${x.js.p50} / ${x.js.p95}`).join(", ")}; per character ${c.perCharP50Ms} / ${c.perCharP95Ms}${c.error ? `; **${c.error}**` : ""}`]));
+      }
+    }
+  }
+}
+
 node(newest("tile-node"));
-tile(newest("tile-2"));
+tile(newest("tile-2", "", (d) => !d.meta?.ecores && d.runs.length > 1));
+{
+  const e = newest("tile-2", "ecores", (d) => d.meta?.ecores);
+  ecores(e, e ? newest("tile-2", "", (d, f) => !d.meta?.ecores && d.runs.length === 1 && d.runs[0].rate === 1 && f.slice(0, 21) === e.file.slice(0, 21)) : null);
+}
 mem(newest("runtime-mem"));
 payload(newest("tile-payload"));
 hop(newest("hop-", "metal"), "GPU: Metal");
@@ -272,3 +334,4 @@ tileCrowd(newest("tile-crowd"));
 stability(newest("stability-", "metal"), "GPU: Metal");
 stability(newest("stability-", "swiftshader"), "GPU: SwiftShader");
 iframe(newest("iframe-"));
+devices();
