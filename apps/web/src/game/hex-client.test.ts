@@ -347,3 +347,20 @@ describe("hex wipe warnings (HW §12.4)", () => {
     assert.equal(hexWipeView(0).banner, "Wiped — MIA");
   });
 });
+
+describe("crossing card (HW §12.3)", () => {
+  it("a gate arrival reads CROSSING with the tile name and tier; the mark is taken once", async () => {
+    const { titleCardText, hexTileName, hexExtractKind } = await import("./intro");
+    const { markCrossing, takeCrossing } = await import("./crossing");
+    const c = titleCardText({ mapId: "hex/s1a/0/-2", place: "Ridge Camp", todMin: null, weather: null, clockMs: 0, enteredAtMs: 0, crossing: true });
+    assert.equal(c.kicker, "CROSSING");
+    assert.equal(c.sub, "RIDGEBACK · T2");
+    assert.equal(titleCardText({ mapId: "hex/s1a/0/-2", place: "x", todMin: null, weather: null, clockMs: 0, enteredAtMs: 0 }).kicker, "DEPLOYING");
+    assert.equal(hexTileName("steppe"), null);
+    assert.equal(hexExtractKind({ tile: { tier: 3 } as never }), "none");
+    assert.equal(hexExtractKind({}), null);
+    markCrossing();
+    assert.equal(takeCrossing(), true);
+    assert.equal(takeCrossing(), false);
+  });
+});

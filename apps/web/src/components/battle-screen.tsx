@@ -9,7 +9,10 @@ import {
   S2C,
   WORLD,
   generateMap,
+  hexLayout,
   mapHash,
+  parseHexMapId,
+  tierName,
   type BattleJoinOptions,
   type JoinTicket,
   type JoinedMsg,
@@ -23,6 +26,9 @@ import { describeJoinFailure, describeRoomExit, errorCodeAndReason, reloadForNew
 import { createHudStore, shallowEqual, type HudStore } from "@/game/hud";
 import type { GameRendererApi, HudSnapshot, PanelActions, RendererOptions } from "@/game/types";
 import { createRoomInventoryClient } from "@/game/inventory-client";
+import { mapCache } from "@/game/map-cache";
+import { markCrossing } from "@/game/crossing";
+import { CLIENT_PROTOCOL_V, HOP_PROTOCOL, type TransitMsg } from "@/lib/lobby/hex-dto";
 import { cineExitOf, outcomeHoldMs } from "@/game/outcome-hold";
 import { warmSpritesFor } from "@/game/sprite-cache";
 import { shouldUseTouch } from "@/game/touch-mode";
@@ -138,7 +144,13 @@ export const BATTLE_OVERLAYS: BattleOverlay[] = [
 
 /** mapHash of the v2 map, sent on join so the server can log generator drift (computed once). */
 let steppeHash: string | null = null;
-function clientMapHash(): string {
+/**
+ * The hash of the map this client will draw, sent on join: a hex ticket names its tile (WP-7 appends
+ * `mapId` / `mapHash` to JoinTicket) — the cached build's hash, else the world meta's; else the Steppe.
+ */
+function clientMapHash(ticket?: JoinTicket): string {
+  const hex = ticketHex(ticket);
+  if (hex?.mapId) return mapCache.hashOf(hex.mapId) ?? hex.mapHash ?? "";
   if (steppeHash === null) {
     try {
       steppeHash = mapHash(generateMap("steppe"));
@@ -147,6 +159,37 @@ function clientMapHash(): string {
     }
   }
   return steppeHash;
+}
+
+/** The hex fields a WP-7 ticket carries at its tail (absent on a Steppe ticket). */
+function ticketHex(ticket?: JoinTicket): { mapId?: string; mapHash?: string; hostPath?: string } | null {
+  const t = ticket as unknown as { mapId?: unknown; mapHash?: unknown; hostPath?: unknown } | undefined;
+  if (!t || typeof t.mapId !== "string") return null;
+  return { mapId: t.mapId, ...(typeof t.mapHash === "string" ? { mapHash: t.mapHash } : {}), ...(typeof t.hostPath === "string" ? { hostPath: t.hostPath } : {}) };
+}
+
+/** The host path of a hex ticket (`/h1`), null on the Steppe. */
+function ticketHostPath(ticket: JoinTicket): string | null {
+  return ticketHex(ticket)?.hostPath ?? null;
+}
+
+/** WebSocket "abnormal closure": a failed hop reads as a lost connection (the reconnect path). */
+const CLOSE_ABNORMAL = 1006;
+
+function isTransitMsg(v: unknown): v is TransitMsg {
+  const m = v as Partial<TransitMsg> | null;
+  return !!m && typeof m === "object" && typeof m.roomId === "string" && typeof m.mapId === "string" && typeof m.tileKey === "string" && "ticket" in m;
+}
+
+/** "Ridgeback · T2" for the Crossing… card (layout), the key when the layout does not know it. */
+function transitDestName(t: TransitMsg): string {
+  const hex = parseHexMapId(t.mapId);
+  try {
+    const tile = hex ? hexLayout(hex.layoutId).byKey.get(t.tileKey) : undefined;
+    return tile ? `${tile.name} · ${tierName(tile.tier)}` : t.tileKey;
+  } catch {
+    return t.tileKey;
+  }
 }
 
 interface BattleCallbacks {
@@ -162,20 +205,175 @@ interface BattleCallbacks {
   onJoined?: () => void;
   /** The screen itself holds the mouse (the leave question): no fire, aim frozen. */
   inputBlocked?: () => boolean;
+  /** Hex hop: `Crossing…` toward this tile ("Ridgeback · T2"), null once B is drawn (or the hop failed). */
+  onCrossing?: (dest: string | null) => void;
 }
 
 /**
  * Joins the battle room and boots the renderer. Lives outside React so a StrictMode
  * mount → unmount → mount cycle does not join the room twice (see the effect below).
+ *
+ * Hex hop (docs/HEX_WORLD.md §7.6 step 6–8, §12.3): room A sends S2C.TRANSIT and closes with
+ * CLOSE_TRANSIT (not a connection loss, not an outcome). The session then joins room B on its host path
+ * with the one-time transit ticket and the hash of B's map (built ahead by the map cache), hands the
+ * Pixi Application over (GameRenderer.switchRoom — the fallback is a fresh renderer, safe because the
+ * arrival shield waits for C2S.READY), re-creates the overlays for B and sends C2S.READY after B's first
+ * frame. A failed hop falls into the reconnect path: the rejoin by hop state lands in B (or back in A).
  */
 function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: string, cb: BattleCallbacks) {
   let disposed = false;
   let room: Room<BattleState> | null = null;
   let renderer: GameRendererApi | null = null;
+  let Renderer: (new (o: RendererOptions) => GameRendererApi) | null = null;
   let selfKey: string | null = null;
   // The wipe close (CLOSE_CODES.WIPED) is benign once the player has a result on screen.
   let hadOutcome = false;
+  /** The committed hop of the room we are leaving (S2C.TRANSIT), until its CLOSE_TRANSIT. */
+  let transit: TransitMsg | null = null;
   const overlays: BattleOverlayInstance[] = [];
+
+  const disposeOverlays = () => {
+    for (const o of overlays.splice(0)) {
+      try {
+        o.dispose?.();
+      } catch {
+        /* best effort */
+      }
+    }
+  };
+
+  /** Message handlers of one room (A, then B after each hop). */
+  const wire = (joined: Room<BattleState>) => {
+    // JOINED arrives right after the join, long before the renderer module has loaded.
+    joined.onMessage(S2C.JOINED, (msg: JoinedMsg) => {
+      if (typeof msg?.selfKey === "string" && msg.selfKey) selfKey = msg.selfKey;
+      cb.onJoined?.();
+    });
+    joined.onMessage(S2C.OUTCOME, (msg: OutcomeMsg) => {
+      hadOutcome = true;
+      cb.onOutcome(msg);
+    });
+    joined.onMessage(S2C.SETTLED, (msg: MatchSummaryMsg) => cb.onSettled(msg));
+    // Party mates' positions (S2C.PARTY, ~2 Hz) start before the renderer module has loaded; the
+    // renderer adds its own handler (game/party.ts). This one only keeps the console quiet.
+    joined.onMessage(S2C.PARTY, () => {});
+    joined.onMessage(HOP_PROTOCOL.TRANSIT, (msg: TransitMsg) => {
+      if (!isTransitMsg(msg)) return;
+      transit = msg;
+      cb.onCrossing?.(transitDestName(msg));
+      mapCache.prefetch(msg.mapId);
+    });
+    joined.onLeave((code, reason) => {
+      if (disposed || room !== joined) return;
+      if (code === HOP_PROTOCOL.CLOSE_TRANSIT && transit) {
+        const t = transit;
+        transit = null;
+        void hopTo(t);
+        return;
+      }
+      cb.onDisconnect(describeRoomExit(code, reason, { hadOutcome }));
+    });
+  };
+
+  /** Overlays of one room (the inventory client is bound to its room). */
+  const createOverlays = (joined: Room<BattleState>) => {
+    disposeOverlays();
+    const ctx: BattleOverlayContext = {
+      room: joined,
+      selfKey: () => selfKey ?? renderer?.selfKey?.() ?? null,
+      map: () => renderer?.map?.() ?? null,
+      hud: cb.hud,
+    };
+    for (const o of BATTLE_OVERLAYS) {
+      try {
+        overlays.push(o.create(ctx));
+      } catch (err) {
+        console.error(`[battle] overlay ${o.id} failed`, err);
+      }
+    }
+    cb.onOverlays(overlays.map((o, i) => ({ id: BATTLE_OVERLAYS[i]?.id ?? String(i), node: o.node })));
+  };
+
+  const rendererOpts = (): Omit<RendererOptions, "room"> => {
+    // First overlay that handles a panel key wins.
+    const panel = (k: keyof PanelActions) => () => {
+      for (const o of overlays) {
+        const f = o.panelActions?.[k];
+        if (f) return f();
+      }
+    };
+    // Only forward a key some overlay handles: an unhandled M must stay with the map system.
+    const has = (k: keyof PanelActions) => overlays.some((o) => o.panelActions?.[k]);
+    return {
+      mountEl,
+      onHud: cb.onHud,
+      selfKey: () => selfKey,
+      isInputBlocked: () => cb.inputBlocked?.() === true || overlays.some((o) => o.isInputBlocked?.() === true),
+      panelActions: overlays.some((o) => o.panelActions)
+        ? {
+            toggleInventory: panel("toggleInventory"),
+            takeAll: has("takeAll") ? panel("takeAll") : undefined,
+            closePanel: panel("closePanel"),
+            toggleMap: has("toggleMap") ? panel("toggleMap") : undefined,
+          }
+        : undefined,
+    };
+  };
+
+  /** HW §7.6 step 7: C → B on B's host path, the same Application (switchRoom), READY after B's first frame. */
+  const hopTo = async (t: TransitMsg) => {
+    try {
+      selfKey = null;
+      // The worker usually built it during the channel; a miss builds it now, under `Crossing…`.
+      const map = await mapCache.load(t.mapId).catch(() => null);
+      if (disposed) return;
+      const client = await getColyseusClient(t.hostPath);
+      const options = {
+        ticket: t.ticket as JoinTicket,
+        mapHash: (map ? mapCache.hashOf(t.mapId) : null) ?? t.mapHash,
+        protoV: CLIENT_PROTOCOL_V,
+        ...(shouldUseTouch() ? { touch: true } : {}),
+      } as BattleJoinOptions;
+      const joined = await joinRoomById(client, t.roomId, options, BattleState);
+      if (disposed) {
+        void joined.leave().catch(() => {});
+        return;
+      }
+      room = joined;
+      wire(joined);
+      createOverlays(joined);
+      markCrossing();
+      const prev = renderer;
+      let next: GameRendererApi;
+      try {
+        next = prev?.switchRoom ? prev.switchRoom(joined, rendererOpts()) : (prev?.stop(), new Renderer!({ ...rendererOpts(), room: joined }));
+      } catch (err) {
+        console.warn("[battle] switchRoom failed, fresh renderer", err);
+        prev?.stop();
+        next = new Renderer!({ ...rendererOpts(), room: joined });
+      }
+      renderer = next;
+      await next.start();
+      // The arrival shield counts SHIELD_READY_MS from READY: send it once B's first frame is drawn.
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          try {
+            if (!disposed && room === joined) joined.send(HOP_PROTOCOL.READY, {});
+          } catch {
+            /* the room closed meanwhile */
+          }
+        }),
+      );
+      cb.onCrossing?.(null);
+    } catch (e) {
+      if (disposed) return;
+      cb.onCrossing?.(null);
+      const { code, reason } = errorCodeAndReason(e);
+      console.warn(`[battle] hop failed: ${code ?? "-"} ${reason}`);
+      // The rejoin by hop state (committed → a fresh transit ticket into B) takes it from here.
+      cb.onDisconnect(describeRoomExit(CLOSE_ABNORMAL, "hop_failed", { hadOutcome }));
+    }
+  };
 
   void (async () => {
     try {
@@ -186,9 +384,9 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       rendererMod.catch(() => {});
       await warmSpritesFor();
       if (disposed) return;
-      const client = await getColyseusClient();
+      const client = await getColyseusClient(ticketHostPath(ticket));
       // touch: the Alpha Pass "phone" tester task (the server only echoes it into the exit report).
-      const options: BattleJoinOptions = { ticket, mapHash: clientMapHash(), ...(shouldUseTouch() ? { touch: true } : {}) };
+      const options: BattleJoinOptions = { ticket, mapHash: clientMapHash(ticket), ...(shouldUseTouch() ? { touch: true } : {}) };
       // joinById with a deadline on the attach after the matchmake answer (lib/room-join.ts).
       const joined = await joinRoomById(client, battleRoomId, options, BattleState);
       if (disposed) {
@@ -201,66 +399,15 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
         void joined.leave().catch(() => {});
         throw new Error(`unexpected_room_${joined.name}`);
       }
-      // JOINED arrives right after the join, long before the renderer module has loaded.
-      joined.onMessage(S2C.JOINED, (msg: JoinedMsg) => {
-        if (typeof msg?.selfKey === "string" && msg.selfKey) selfKey = msg.selfKey;
-        cb.onJoined?.();
-      });
-      joined.onMessage(S2C.OUTCOME, (msg: OutcomeMsg) => {
-        hadOutcome = true;
-        cb.onOutcome(msg);
-      });
-      joined.onMessage(S2C.SETTLED, (msg: MatchSummaryMsg) => cb.onSettled(msg));
-      // Party mates' positions (S2C.PARTY, ~2 Hz) start before the renderer module has loaded; the
-      // renderer adds its own handler (game/party.ts). This one only keeps the console quiet.
-      joined.onMessage(S2C.PARTY, () => {});
-      joined.onLeave((code, reason) => {
-        if (!disposed) cb.onDisconnect(describeRoomExit(code, reason, { hadOutcome }));
-      });
+      wire(joined);
 
       // Dynamic import keeps Pixi out of the server bundle and out of the lobby's first load.
       const mod = await rendererMod;
       if (disposed) return;
       // src/game/types.ts is the contract; the renderer module is built against it separately.
-      const Renderer = mod.GameRenderer as unknown as new (o: RendererOptions) => GameRendererApi;
-      const ctx: BattleOverlayContext = {
-        room: joined,
-        selfKey: () => selfKey ?? renderer?.selfKey?.() ?? null,
-        map: () => renderer?.map?.() ?? null,
-        hud: cb.hud,
-      };
-      for (const o of BATTLE_OVERLAYS) {
-        try {
-          overlays.push(o.create(ctx));
-        } catch (err) {
-          console.error(`[battle] overlay ${o.id} failed`, err);
-        }
-      }
-      // First overlay that handles a panel key wins.
-      const panel = (k: keyof PanelActions) => () => {
-        for (const o of overlays) {
-          const f = o.panelActions?.[k];
-          if (f) return f();
-        }
-      };
-      // Only forward a key some overlay handles: an unhandled M must stay with the map system.
-      const has = (k: keyof PanelActions) => overlays.some((o) => o.panelActions?.[k]);
-      renderer = new Renderer({
-        mountEl,
-        room: joined,
-        onHud: cb.onHud,
-        selfKey: () => selfKey,
-        isInputBlocked: () => cb.inputBlocked?.() === true || overlays.some((o) => o.isInputBlocked?.() === true),
-        panelActions: overlays.some((o) => o.panelActions)
-          ? {
-              toggleInventory: panel("toggleInventory"),
-              takeAll: has("takeAll") ? panel("takeAll") : undefined,
-              closePanel: panel("closePanel"),
-              toggleMap: has("toggleMap") ? panel("toggleMap") : undefined,
-            }
-          : undefined,
-      });
-      cb.onOverlays(overlays.map((o, i) => ({ id: BATTLE_OVERLAYS[i]?.id ?? String(i), node: o.node })));
+      Renderer = mod.GameRenderer as unknown as new (o: RendererOptions) => GameRendererApi;
+      createOverlays(joined);
+      renderer = new Renderer({ ...rendererOpts(), room: joined });
       await renderer.start();
     } catch (e) {
       if (disposed) return;
@@ -279,13 +426,7 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
     dispose() {
       disposed = true;
       renderer?.stop();
-      for (const o of overlays.splice(0)) {
-        try {
-          o.dispose?.();
-        } catch {
-          /* best effort */
-        }
-      }
+      disposeOverlays();
       void room?.leave().catch(() => {});
     },
   };
@@ -353,6 +494,8 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
   const [settlement, setSettlement] = useState<MatchSummaryMsg | null>(null);
   const [overlayNodes, setOverlayNodes] = useState<Array<{ id: string; node: ReactNode }>>([]);
   const [disconnected, setDisconnected] = useState(false);
+  /** Hex hop in progress: `Crossing…` toward this tile (HW §12.3), null otherwise. */
+  const [crossing, setCrossing] = useState<string | null>(null);
   const [kick, setKick] = useState<RoomExit | null>(null);
   /** Automatic reconnect after a socket drop mid-raid: the try in progress (1..MAX_TRIES), 0 = none. */
   const [reconnecting, setReconnecting] = useState(0);
@@ -407,6 +550,7 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
       },
       inputBlocked: () => leaveAskRef.current,
       onOverlays: setOverlayNodes,
+      onCrossing: setCrossing,
       onOutcome: (o) => {
         outcomeRef.current = o;
         setOutcome(o);
@@ -570,7 +714,7 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
           {overlayNodes.map((o) => (
             <Fragment key={o.id}>{o.node}</Fragment>
           ))}
-          {!hasSelf && !overlayVisible && (
+          {!hasSelf && !overlayVisible && crossing === null && (
             <div className="pointer-events-none absolute inset-0 grid place-items-center">
               <div className="toon-panel flex items-center gap-3 px-6 py-4 text-xl tracking-wide">
                 <span className="h-6 w-6 animate-spin rounded-full border-4 border-black border-t-zooa-lime" aria-hidden />
@@ -581,6 +725,18 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
         </>
       )}
 
+      {/* Hex hop (HW §12.3): the screen between room A's TRANSIT and room B's first frame. */}
+      {!err && crossing !== null && !disconnected && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/55" role="status" aria-live="polite">
+          <div className="toon-panel flex flex-col items-center gap-1 px-7 py-4 tracking-wide">
+            <span className="flex items-center gap-3 text-xl">
+              <span className="h-6 w-6 animate-spin rounded-full border-4 border-black border-t-zooa-lime motion-reduce:animate-none" aria-hidden />
+              <span className="toon-text-thin">Crossing…</span>
+            </span>
+            <span className="font-body text-sm font-extrabold text-white/80">{crossing}</span>
+          </div>
+        </div>
+      )}
       {!err && reconnecting > 0 && !disconnected && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/40" role="status" aria-live="polite">
           <div className="toon-panel flex items-center gap-3 px-6 py-4 text-xl tracking-wide">

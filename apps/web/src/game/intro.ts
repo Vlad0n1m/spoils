@@ -16,9 +16,14 @@
 
 import { Container, Graphics, Text } from "pixi.js";
 import {
+  EVAC,
   MAPS,
   MATCH,
   envConfigOf,
+  hexLayout,
+  parseHexMapId,
+  tierName,
+  tileKey,
   extractOpenAtFor,
   sampleEnv,
   zoneAt,
@@ -31,6 +36,7 @@ import {
 import { getCameraRig, reducedMotion } from "./camera";
 import { COMPACT_SCALE, bottomLaneBottom, compactScreen, holdBottomLane } from "./notice-lanes";
 import { TIER_COLORS } from "./fullmap";
+import { takeCrossing } from "./crossing";
 import type { GameContext, GameSystem } from "./systems";
 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
@@ -186,14 +192,33 @@ export function titleCardText(i: {
   weather: WeatherKind | null;
   clockMs?: number;
   enteredAtMs?: number;
+  /** Arrived through a gate (HW §12.3): `CROSSING` instead of `DEPLOYING`. */
+  crossing?: boolean;
 }): TitleCardText {
-  const mapName = MAPS[i.mapId as keyof typeof MAPS]?.name ?? (i.mapId === "legacy" ? "Proving Grounds" : "Unknown sector");
+  const mapName = hexTileName(i.mapId) ?? MAPS[i.mapId as keyof typeof MAPS]?.name ?? (i.mapId === "legacy" ? "Proving Grounds" : "Unknown sector");
   const parts = [mapName];
   if (i.todMin !== null && Number.isFinite(i.todMin)) parts.push(formatTod(i.todMin));
   if (i.weather) parts.push(WEATHER_LABEL[i.weather] ?? i.weather);
-  // A reconnect mid-raid is not a drop-in.
-  const kicker = isFreshEntry(i.clockMs ?? 0, i.enteredAtMs) ? "DEPLOYING" : "BACK IN THE RAID";
+  // A reconnect mid-raid is not a drop-in; a gate arrival is a crossing.
+  const kicker = i.crossing ? "CROSSING" : isFreshEntry(i.clockMs ?? 0, i.enteredAtMs) ? "DEPLOYING" : "BACK IN THE RAID";
   return { kicker, title: i.place, sub: parts.join(" · ").toUpperCase() };
+}
+
+/** "Ridgeback · T2" for a hex tile map id (layout), null otherwise. */
+export function hexTileName(mapId: string): string | null {
+  const h = parseHexMapId(mapId);
+  if (!h) return null;
+  try {
+    const t = hexLayout(h.layoutId).byKey.get(tileKey(h.q, h.r));
+    return t ? `${t.name} · ${tierName(t.tier)}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A hex tile without a free extract (T2 paid, T3 / T4 none: HW §8.2), null for any other map. */
+export function hexExtractKind(map: Pick<MapData, "tile">): "free" | "paid" | "none" | null {
+  return map.tile ? EVAC.BY_TIER[map.tile.tier] : null;
 }
 
 /**
@@ -252,6 +277,10 @@ class IntroSystem implements GameSystem {
   private compact = false;
   private listening = false;
   private readonly pose = { alpha: 0, slide: 0 };
+  /** This room was entered through a gate (crossing.ts mark, taken once at init). */
+  private crossing = false;
+  /** T3 / T4: no extract on this tile — the card says so instead of a countdown. */
+  private noExtract = false;
 
   private readonly onSkip = () => {
     if (!this.shown || this.done || this.skipAt !== null) return;
@@ -260,6 +289,7 @@ class IntroSystem implements GameSystem {
   };
 
   init(ctx: GameContext): void {
+    this.crossing = takeCrossing();
     const root = new Container();
     root.label = "intro-card";
     root.eventMode = "none";
@@ -316,8 +346,8 @@ class IntroSystem implements GameSystem {
     const s = left > 0 ? Math.ceil(left / 1000) : 0;
     if (s !== this.countdownS) {
       this.countdownS = s;
-      this.extracts!.text = extractsLine(left).toUpperCase();
-      this.extracts!.style.fill = left > 0 ? 0xffd43b : 0x8ce99a;
+      this.extracts!.text = (this.noExtract ? EVAC.NO_EXTRACT_LABEL : extractsLine(left)).toUpperCase();
+      this.extracts!.style.fill = this.noExtract ? 0xff8787 : left > 0 ? 0xffd43b : 0x8ce99a;
       this.layoutPanel();
     }
     if (this.wipeAt > 0) {
@@ -356,7 +386,8 @@ class IntroSystem implements GameSystem {
     }
     // World maps (entryCloseMs > 0): fresh vs rejoin by the entry's own start, plus the wipe line.
     const world = state.entryCloseMs > 0;
-    const card = titleCardText({ mapId: state.mapId, place: place.name, todMin, weather, clockMs: clock, enteredAtMs: world ? self.enteredAt : undefined });
+    const card = titleCardText({ mapId: state.mapId, place: place.name, todMin, weather, clockMs: clock, enteredAtMs: world ? self.enteredAt : undefined, crossing: this.crossing });
+    this.noExtract = hexExtractKind(map) === "none";
     const fresh = isFreshEntry(clock, world ? self.enteredAt : undefined);
     this.kicker!.text = card.kicker;
     this.title!.text = card.title;
