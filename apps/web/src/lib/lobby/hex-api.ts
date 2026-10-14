@@ -9,7 +9,7 @@
  * unknown server id) is an ordinary error (WorldApiError) and never turns the page to the mock.
  * `?world=mock` / `?world=live` in the page URL or NEXT_PUBLIC_WORLD_API force a mode. Swapping to the real
  * API needs no change outside this file.
- * TODO(WP-7 merge, plan §5 p. 202): delete the mock branch (hex-mock.ts and liveOrMock's fallback).
+ * TODO(WP-7 merge, plan §5 p. 402): delete the mock branch (hex-mock.ts and liveOrMock's fallback).
  */
 import { mockClientConfig, mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
 import type { ClientConfigDto, MaintenanceDto, PartyWhereDto, ServerPickErrorCode, WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } from "./hex-dto";
@@ -65,7 +65,7 @@ export class WorldApiError extends Error {
 /**
  * A missing route may turn the page to the mock only outside production builds (dev, the E2E, the bench). In
  * production it is an error like any other: the client-config flag then stays unanswered and the lobby keeps
- * the Steppe (HW §15, plan §5 p. 226) — the mock's `features.hex: true` must never switch a live lobby to fake
+ * the Steppe (HW §15, plan §5 p. 426) — the mock's `features.hex: true` must never switch a live lobby to fake
  * world data because a route is missing or a proxy answered a bare 404. `?world=mock` still forces it.
  */
 function autoMockAllowed(): boolean {

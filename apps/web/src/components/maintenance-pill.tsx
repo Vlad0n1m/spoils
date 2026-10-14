@@ -10,7 +10,7 @@ import { maintenanceRaidTarget, type MaintenanceDto } from "@/lib/lobby/hex-dto"
 export const MAINTENANCE_POLL_MS = 60_000;
 
 /**
- * The in-raid maintenance line (HW §15 step 2, plan §5 p. 208): from the window's `closing` phase on, every
+ * The in-raid maintenance line (HW §15 step 2, plan §5 p. 408): from the window's `closing` phase on, every
  * raider reads `Maintenance in 45:00 — leave through T1` (maintenanceLabel), counted on the server clock to
  * the window's `at`. Source: WP-17's GET /api/maintenance through the world adapter (a build without the
  * route reads as no window). Nothing shows outside a window.

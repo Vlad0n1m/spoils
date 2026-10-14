@@ -34,7 +34,7 @@
 			"x": -40,
 			"y": 1400,
 			"width": 1240,
-			"height": 3120,
+			"height": 3150,
 			"color": "4",
 			"label": "Игра"
 		},
@@ -425,9 +425,9 @@
 			"x": 0,
 			"y": 4060,
 			"width": 1160,
-			"height": 420,
+			"height": 470,
 			"color": "4",
-			"text": "### 🧩 Мир гексов в коде (WP-7, не выкачено)\nВетка `wp-7-tile-rooms`, влито в `hex-world` 15.10; план `docs/HEX_WORLD_PLAN.md` WP-7, `docs/OPERATIONS.md` «Мир из гексов».\n\n- **Хост:** `game-server/src/world/tile-directory.ts` — `TileDirectory`: комната на (тайл, цикл), прогрев до listen, сон, `reopen_empty` после краха, free-list индексов; включает `WORLD_SERVER_ID`\n- **W (web):** `lib/world/*` — назначение хостов, heartbeat и void, места (`seat_claims`, квота стороны), уровни открытости, платный выход T2, домашний сервер\n- **API:** хостам (HMAC) `/api/world/{assignment,heartbeat,evac}`; публично `/api/world/{hex,servers,levels}` (hex — через кэш nginx `world_hex`); вход `/api/world/join` (флаг `world_hex`); лидер отряда — `/api/party/tile`\n- **БД:** миграция 034 — `world_servers`, `world_tiles`, `world_tile_open` (журнал уровней), `room_heartbeats`, `seat_claims`, `tile_evac_uses`, `world_metrics`, `world_fill_samples`\n- **Небо мира** — shared `environment.ts` (одна погода и час у соседей); уровень руками — только `WORLD_LEVEL_WRITERS`\n- **Серверы:** новый — когда все открытые ≥ 90 % активных (Влад); аирдропы тайла по тиру; `PROTOCOL_V` привязан к дайджестам мира"
+			"text": "### 🧩 Мир гексов в коде (WP-7, WP-9, не выкачено)\nВетка `wp-7-tile-rooms`, влито в `hex-world` 15.10; план `docs/HEX_WORLD_PLAN.md` WP-7, `docs/OPERATIONS.md` «Мир из гексов».\n\n- **Хост:** `game-server/src/world/tile-directory.ts` — `TileDirectory`: комната на (тайл, цикл), прогрев до listen, сон, `reopen_empty` после краха, free-list индексов; включает `WORLD_SERVER_ID`\n- **W (web):** `lib/world/*` — назначение хостов, heartbeat и void, места (`seat_claims`, квота стороны), уровни открытости, платный выход T2, домашний сервер\n- **API:** хостам (HMAC) `/api/world/{assignment,heartbeat,evac}`; публично `/api/world/{hex,servers,levels}` (hex — через кэш nginx `world_hex`); вход `/api/world/join` (флаг `world_hex`); лидер отряда — `/api/party/tile`\n- **БД:** миграция 034 — `world_servers`, `world_tiles`, `world_tile_open` (журнал уровней), `room_heartbeats`, `seat_claims`, `tile_evac_uses`, `world_metrics`, `world_fill_samples`\n- **Небо мира** — shared `environment.ts` (одна погода и час у соседей); уровень руками — только `WORLD_LEVEL_WRITERS`\n- **Серверы:** новый — когда все открытые ≥ 90 % активных (Влад); аирдропы тайла по тиру; `PROTOCOL_V` привязан к дайджестам мира\n- **Клиент (WP-9, `wp-9-world-client`, влито 15.10):** панель World (клавиша `M`: карта гексов и серверы, `components/menu/world-panel.tsx`), PLAY `Auto` / тайл / `Leader: …`, ворота и хоп без перезагрузки (`game/gates-system.ts`, `switchRoom`), тайлы в воркере (`game/map-worker.ts`, LRU 3); всё под флагом `client-config` `features.hex`; формы WP-7/WP-8 — `lib/lobby/hex-dto.ts`"
 		}
 	],
 	"edges": [

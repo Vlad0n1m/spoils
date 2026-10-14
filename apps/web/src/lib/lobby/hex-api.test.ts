@@ -29,7 +29,7 @@ afterEach(() => {
   resetWorldApiMode(null);
 });
 
-describe("a missing route vs the API's own 404 (plan §5 p. 202)", () => {
+describe("a missing route vs the API's own 404 (plan §5 p. 402)", () => {
   it("routeMissing: a 404 without the API's JSON {error} only", () => {
     assert.equal(routeMissing(new WorldApiError(404, null)), true);
     assert.equal(routeMissing(new WorldApiError(404, { error: "no_server" })), false);
