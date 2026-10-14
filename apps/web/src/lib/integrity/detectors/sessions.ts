@@ -106,6 +106,46 @@ export function voidRateDrafts(
   return out;
 }
 
+/**
+ * A route ready for the repeat checks: its cells, and each cell's position when every cell is distinct (the
+ * game server's routes are, sim/telemetry.ts; a report that breaks it falls back to the plain DP).
+ */
+export interface PreparedRoute {
+  cells: readonly number[];
+  pos: Map<number, number> | null;
+}
+
+export function prepareRoute(cells: readonly number[]): PreparedRoute {
+  const pos = new Map<number, number>();
+  for (let i = 0; i < cells.length; i++) pos.set(cells[i]!, i);
+  return { cells, pos: pos.size === cells.length ? pos : null };
+}
+
+/**
+ * routeRepeat(a, b) of the rules book, the same value, in O(n log n): for routes of distinct cells the longest
+ * common subsequence is the longest increasing run of b's cells' positions in a. The nightly bot_stats compares
+ * every session with up to ROUTE_LOOKBACK earlier ones — with the O(n²) DP that was seconds of a blocked web
+ * process for a few thousand players (detectors.test.ts measures it).
+ */
+export function routeRepeatFast(a: PreparedRoute, b: PreparedRoute): number {
+  if (!a.pos || !b.pos) return routeRepeat(a.cells, b.cells);
+  if (a.cells.length === 0 || b.cells.length === 0) return 0;
+  const tails: number[] = [];
+  for (const c of b.cells) {
+    const p = a.pos.get(c);
+    if (p === undefined) continue;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid]! < p) lo = mid + 1;
+      else hi = mid;
+    }
+    tails[lo] = p;
+  }
+  return tails.length / b.cells.length;
+}
+
 /** Median of grouped samples: each exit's median weighted by its reaction count. */
 function weightedMedian(xs: ReadonlyArray<{ v: number; w: number }>): number {
   const s = xs.filter((x) => x.w > 0 && Number.isFinite(x.v)).sort((a, b) => a.v - b.v);
@@ -176,11 +216,16 @@ export function botStatsDrafts(exits: readonly ExitRow[], windowKey: string, sea
     const routes = list
       .filter((e) => (e.telemetry?.route.length ?? 0) >= a.ROUTE_MIN_CELLS)
       .sort((x, y) => x.at - y.at)
-      .map((e) => e.telemetry!.route);
+      .map((e) => prepareRoute(e.telemetry!.route));
     let repeats = 0;
     for (let i = 1; i < routes.length; i++) {
-      // Against the ROUTE_LOOKBACK sessions before it (a guard on the quadratic compare, not a rule).
-      if (routes.slice(Math.max(0, i - ROUTE_LOOKBACK), i).some((r) => routeRepeat(r, routes[i]!) >= a.ROUTE_REPEAT)) repeats++;
+      // Against the ROUTE_LOOKBACK sessions before it (a guard on the compare, not a rule).
+      for (let k = Math.max(0, i - ROUTE_LOOKBACK); k < i; k++) {
+        if (routeRepeatFast(routes[k]!, routes[i]!) >= a.ROUTE_REPEAT) {
+          repeats++;
+          break;
+        }
+      }
     }
     if (repeats >= a.ROUTE_REPEATS) why.route = { repeats, sessions: routes.length };
     const cap = caps.get(userId);

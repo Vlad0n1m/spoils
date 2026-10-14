@@ -5,11 +5,11 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { INTEGRITY, SEASON_RULES, type ExitTelemetry } from "@extract/shared";
+import { INTEGRITY, SEASON_RULES, routeRepeat, type ExitTelemetry } from "@extract/shared";
 import { handoffPairs, type Session } from "./detectors/handoff";
 import { altLinkDraft, staffLinkDrafts } from "./detectors/links";
 import { passiveVictimDrafts, pvpMatrixDrafts, type KillRow } from "./detectors/pvp";
-import { botStatsDrafts, rationMinDrafts, voidRateDrafts, type ExitRow } from "./detectors/sessions";
+import { botStatsDrafts, prepareRoute, rationMinDrafts, routeRepeatFast, voidRateDrafts, type ExitRow } from "./detectors/sessions";
 import { rosterChurnDrafts } from "./detectors/guilds";
 import {
   afkHoldDrafts,
@@ -222,6 +222,51 @@ describe("A-9 ration_min, A-10 void_rate, A-11 bot_stats", () => {
     assert.deepEqual(out[0]!.evidence.accountWeekMax, [{ week: "2026-10-12", counted: SEASON_RULES.ACCOUNT_WEEK_MAX, zeroed: 0 }]);
     assert.deepEqual(botStatsDrafts([], "w:x", "s1", [{ ...cap, counted: SEASON_RULES.ACCOUNT_WEEK_MAX - 1 }]), [], "below the ceiling");
     assert.equal(botStatsDrafts([], "w:x", "s1", [{ ...cap, counted: 10, zeroed: 3 }]).length, 1, "rows WP-11 zeroed at the ceiling");
+  });
+});
+
+describe("A-11 route repeat at scale", () => {
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  /** A walk of `n` distinct cells around a start (the shape sim/telemetry.ts sends). */
+  const walk = (n: number, span = 24): number[] => {
+    const out: number[] = [];
+    const seen = new Set<number>();
+    let r = Math.floor(rnd() * span);
+    let c = Math.floor(rnd() * span);
+    const want = Math.min(n, (span + 1) * (span + 1));
+    while (out.length < want) {
+      r = Math.max(0, Math.min(span, r + Math.floor(rnd() * 3) - 1));
+      c = Math.max(0, Math.min(span, c + Math.floor(rnd() * 3) - 1));
+      const cell = r * 4096 + c;
+      if (!seen.has(cell)) {
+        seen.add(cell);
+        out.push(cell);
+      }
+    }
+    return out;
+  };
+  test("the fast compare equals the rules book's routeRepeat (distinct cells, and the DP fallback)", () => {
+    for (let k = 0; k < 400; k++) {
+      // A small area: two walks share many cells, in all kinds of orders.
+      const a = walk(1 + Math.floor(rnd() * 40), 6);
+      const b = rnd() < 0.3 ? [...a].sort(() => rnd() - 0.5).slice(0, 1 + Math.floor(rnd() * a.length)) : walk(1 + Math.floor(rnd() * 40), 6);
+      assert.equal(routeRepeatFast(prepareRoute(a), prepareRoute(b)), routeRepeat(a, b));
+    }
+    const dup = [1, 2, 1, 3];
+    assert.equal(prepareRoute(dup).pos, null);
+    assert.equal(routeRepeatFast(prepareRoute(dup), prepareRoute([1, 1, 3])), routeRepeat(dup, [1, 1, 3]));
+    assert.equal(routeRepeatFast(prepareRoute([]), prepareRoute([1])), 0);
+  });
+  test("a week of 1 500 busy players stays well inside the nightly budget (the web process is not blocked for long)", () => {
+    const exits: ExitRow[] = [];
+    const t: ExitTelemetry = { v: 1, inputs: 1, msgs: 1, inputSigmaMs: 5, inputSpanMs: 1, aimDistinct: 10, reactions: 0, reactionMedianMs: 0, acc: [], activeMs: 1, dcAfterHit: 0, route: [] };
+    for (let u = 0; u < 1_500; u++) for (let k = 0; k < 40; k++) exits.push({ userId: `u${u}`, at: D0 + k * 3_600_000, onMapMs: 10 * MIN, extracted: 1, dmg: 1, telemetry: { ...t, route: walk(INTEGRITY.TELEMETRY.ROUTE_MAX) } });
+    const t0 = performance.now();
+    botStatsDrafts(exits, "w:x", "s1");
+    const ms = performance.now() - t0;
+    console.log(`[bot_stats scale] ${exits.length} exits: ${Math.round(ms)} ms`);
+    assert.ok(ms < 10_000, `${Math.round(ms)} ms`);
   });
 });
 
