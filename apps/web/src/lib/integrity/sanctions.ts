@@ -116,12 +116,19 @@ const SELECT = sql`
     a.status as a_status, a.at as a_at, a.decided_at as a_decided_at, a.decision as a_decision
   from user_sanctions s left join sanction_appeals a on a.sanction_id = s.id`;
 
-/** The account's sanctions, newest first (live ones only with `live`). */
-export async function sanctionsOf(db: Db | Tx, userId: string, opts: { live?: boolean; now?: Date } = {}): Promise<SanctionDto[]> {
+/**
+ * Sanctions the player is never told of (the player's own list and appeals skip them): a shadow mute
+ * works only while its author does not know, and so do ignored reports (WP-14's chat).
+ */
+export const PLAYER_HIDDEN_SANCTIONS: readonly SanctionKind[] = ["chat_shadow", "reports_ignored"];
+
+/** The account's sanctions, newest first (live ones only with `live`; `forPlayer` leaves out PLAYER_HIDDEN_SANCTIONS). */
+export async function sanctionsOf(db: Db | Tx, userId: string, opts: { live?: boolean; now?: Date; forPlayer?: boolean } = {}): Promise<SanctionDto[]> {
   if (!UUID_RE.test(userId)) return [];
   const now = opts.now ?? new Date();
   const live = opts.live ? sql`and s.revoked_at is null and (s.until is null or s.until > ${now})` : sql``;
-  const r = await db.execute<SanctionRow>(sql`${SELECT} where s.user_id = ${userId}::uuid ${live} order by s.at desc, s.id desc limit 200`);
+  const hidden = opts.forPlayer ? sql`and s.kind not in (${sql.join(PLAYER_HIDDEN_SANCTIONS.map((k) => sql`${k}`), sql`, `)})` : sql``;
+  const r = await db.execute<SanctionRow>(sql`${SELECT} where s.user_id = ${userId}::uuid ${live} ${hidden} order by s.at desc, s.id desc limit 200`);
   return r.rows.map((x) => toDto(x, now.getTime()));
 }
 
@@ -239,6 +246,7 @@ export async function fileAppeal(db: Db, userId: string, sanctionId: number, tex
     const s = r.rows[0];
     if (!s) return { ok: false as const, error: "not_found" as const };
     if (s.user_id.toLowerCase() !== userId.toLowerCase()) return { ok: false as const, error: "not_yours" as const };
+    if (PLAYER_HIDDEN_SANCTIONS.includes(s.kind)) return { ok: false as const, error: "not_found" as const };
     if (s.revoked_at) return { ok: false as const, error: "revoked" as const };
     if (!body || body.length > appealMaxChars(s.kind)) return { ok: false as const, error: "bad_text" as const };
     if (now.getTime() - new Date(s.at).getTime() > SEASON_RULES.APPEAL_MS) return { ok: false as const, error: "too_late" as const };

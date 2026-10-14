@@ -19,7 +19,7 @@ const APPEAL_ERRORS = {
 /**
  * The player's own sanctions and appeals (GS §8.4). Read from the session directly, not caller(): a
  * banned account is anonymous to every other route but must still see why and appeal.
- *   GET  → { sanctions: SanctionDto[] } (the latest, live or not)
+ *   GET  → { sanctions: SanctionDto[] } (the latest, live or not; never a shadow mute or ignored reports)
  *   POST { sanctionId, text } → files the one appeal of that sanction (within the appeal window)
  * A session older than the account's epoch (Log out everywhere) is refused like everywhere else.
  */
@@ -33,7 +33,7 @@ async function owner(): Promise<string | null> {
 export async function GET() {
   const userId = await owner();
   if (!userId) return apiError(401, "unauthenticated", "Sign in first.");
-  return json({ sanctions: await sanctionsOf(db, userId) });
+  return json({ sanctions: await sanctionsOf(db, userId, { forPlayer: true }) });
 }
 
 export async function POST(req: Request) {

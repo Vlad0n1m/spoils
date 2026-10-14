@@ -32,6 +32,8 @@ export interface PayoutDestDto {
   held: boolean;
   /** The destination still matches the account's link (false: the wallet or iDos link it was copied from is gone). */
   current: boolean;
+  /** T−14 of the season (ISO): set or changed after it, the payout is held; null without season locks. */
+  lockAt: string | null;
 }
 
 type Row = { payout_dest: string | null; payout_dest_at: Date | string | null; wallet_pubkey: string | null; idos_user_id: string | null };
@@ -55,6 +57,7 @@ export async function payoutDestOf(db: Pick<Db, "execute">, userId: string, lock
     idos: u.idos_user_id !== null,
     held: !!locks && !!at && at.getTime() > locks.walletLockAt,
     current: u.payout_dest === null || u.payout_dest === destOf(u, kindOf(u.payout_dest)!),
+    lockAt: locks ? new Date(locks.walletLockAt).toISOString() : null,
   };
 }
 

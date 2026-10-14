@@ -52,6 +52,8 @@ import { PlayButton, PlayMiniChip } from "./play-button";
 import { PlayController, type BattleStart, type RetryRequest } from "./play-controller";
 import { PlayAgain } from "./play-again";
 import { RejoinBanner } from "./rejoin-banner";
+import { ReauthHost } from "@/components/account/reauth";
+import { SanctionNotice } from "@/components/account/sanction-notice";
 import { PassProvider, usePass } from "./pass-context";
 import { CoachMarks } from "./coach-marks";
 import { QuestsProvider, useQuests } from "./quests-context";
@@ -677,6 +679,9 @@ function MenuScreen({
             this device). */}
         <CoachMarks paused={hidden || blocked || showCard} veteran={sessionKind === "user" && raided === true} />
         <MenuToast />
+        {/* WP-13 (GS §8.4, §8.8): the sanction notice with Appeal, and the re-auth prompt any action may ask for. */}
+        <SanctionNotice hidden={hidden} />
+        <ReauthHost />
       </div>
     </PlayController>
   );
