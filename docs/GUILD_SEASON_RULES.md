@@ -760,7 +760,7 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
 
 ### 6.2 Личные доски
 `Players`: `Season` (личные засчитанные очки, фильтр `All / My guild`), `Level`, `Kills`, `NPC` (`Today / Week / All`;
-`This map` → `Today`). Персонала и гостей в `Season` нет; гость видит `Register to get ranked`.
+`This map` → `Today`). Персонала и гостей в `Season` нет; гость видит `Register to get ranked`. Сделано в WP-15 (§6.9).
 
 ### 6.3 Вкладка гильдии `Contribution` и блок `You`
 - Сырые и засчитанные очки недели по источникам; `zero_reason` по строкам с подписями (§2.12); вклад за сезон.
@@ -805,6 +805,36 @@ Oct 23, 00:00 UTC`, журнал склада и апгрейдов, слоты 
   `topContributors` (топ-5 вклада, публично; во вкладках недели — вклад этой недели); `trend` вкладки `Season` — к месту
   сезона во вчерашнем снимке, `This week` — к месту на доске той же недели во вчерашнем снимке (снимок прошлой недели не
   сравнивается), у `Last week` — нет.
+
+### 6.9 Как сделано (WP-15, 15.10; ветка `wp-15-leaderboards`, не выкачено)
+Миграции нет: доска и журнал — таблицы WP-11 (037), уровень базы — WP-12 (038). Числа правил в UI — только функциями книги
+(`season-rules.ts`: `seasonLengthLabel`, `prizeSplitLabel`, `prizePlaceShareLabel`, `prizeTopLabel`, `cosmeticPlacesLabel`,
+`topPlacesLabel`, `minRaidLabel`, `lootPointsLabel`, `appealWindowLabel`, `appealLimitLabel` и прежние подписи §6), базовый
+`ALLOW` страниц сезона в `ui-numbers.test.ts` пуст. Решения по умолчанию — `HEX_WORLD_PLAN.md` §5 п. 233–245.
+- **Доска гильдий (§6.1)** — один компонент `components/season/guild-board.tsx` для панели `L` → `Guilds` и для `/season`:
+  подвкладки `Season | This week | Last week` (`GET /api/season/board`, опрос раз в 30 с, пока видно), шапка (сезон и
+  отсчёт, живой фонд, `prizePoolLabel` и NFT, ссылка на `/season/rules`, `Daily standings`, `Roster locked for prizes`,
+  строка состояния §6.5), строка (место и тренд, тег и имя, `(disbanded)` / `STAFF`, почёт недели, `membersLabel`,
+  `Base Lv` из `guild_bases`, `Home` — после WP-7, `Prize-eligible`, неделя, счёт сезона, `Prize`). Тап открывает
+  `weekCountedLabel`, PvP `provisional`, засчитанное по источникам и `Not counted` — открытые карты: ключ, которого клиент не
+  знает, получает свою строку (`components/season/board-text.ts`), — и публичный топ-5 вклада. Своя гильдия ниже топа —
+  строкой внизу (`board/me`).
+- **Личные доски (§6.2)** — `Season`: сумма строк журнала игрока за сезон (компенсации входят, `hold` — нет),
+  `All / My guild`, без персонала (и связанных с ним) и гостей (`GET /api/season/players`, `lib/season/players.ts`);
+  `Level`, `Kills`, `NPC` — `Today / This week / All time` (период `day`, HW §12.6).
+- **`Contribution` и `You` (§6.3)** — `components/menu/panels/guild-contribution-tab.tsx`: лимит недели аккаунта
+  (`weeklyAccountLimitLabel`), доля приза в процентах (`prizeShareLabel`), чек-лист `prizeCheckLabel` и одна строка о
+  недостающем (адрес выплаты влияет только на долю SPOILS), неделя по источникам (сырые и засчитанные), журнал строк с
+  подписями `zero_reason`, `Removed: rule N`, `Under review` (как §9.5) и вклад всех участников — только участникам.
+- **Окно пропуска (Z-1)** — `components/menu/season-pass-dialog.tsx`: строка `SEASON_RULES.PASS_SHARE_NOTE` всегда,
+  плашка предсезона, ссылка на Official Season Rules (та же ссылка — в окне основания гильдии).
+- **Прозрачность (§6.6, §8.7)** — `/season/rules`: блок Official Season Rules (§7.6; до текста Влада и юриста — черновик с
+  пометкой, у текста свой sha256), правила очков, напечатанные из `SEASON_RULES` и `BASE`, версия и sha256 книги (тот же
+  хэш, что у `scripts/rules-digest.mjs` для `season`), замороженный хэш строки `seasons`, changelog, канонический JSON.
+  `/season`: доска v1, `Daily standings`, дайджесты недель с аннулированием по правилам, changelog правил, открытость мира
+  и статистика ивентов по серверам (`GET /api/season/changelog`; пусто, пока нет таблиц WP-7 / WP-10), `Economy changes`.
+- **Не сделано:** Territory (§6.7) — после WP-10; `Appeal standings`, список выплат и нераспределённое (§6.5 `provisional` /
+  `final`) — WP-16; `Home` строки — WP-7.
 
 ## 7. Призы
 

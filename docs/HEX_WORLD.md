@@ -1979,6 +1979,8 @@ type WorldHexDto = {
 ### 12.6 Личные лидерборды
 Доски `Level`, `Kills`, `NPC` остаются; период `This map` → `Today` (`map` → `day`; пока жива старая оболочка, `period=map`
 принимается как `day`). Гильдейские и сезонные доски — `GUILD_SEASON_RULES.md` §6.
+Сделано в WP-15: `day` — сутки UTC с 00:00 (`lib/world/leaderboards.ts` `lbPeriod`), ссылка `?period=map` открывает `day`;
+панель `L` — `Guilds`, `Season`, `Level`, `Kills`, `NPC` (`GUILD_SEASON_RULES.md` §6.9).
 
 ## 13. Анти-абуз мира
 Анти-абуз очков, аккаунтов и призов — `GUILD_SEASON_RULES.md` §8. Здесь — механики мира.
