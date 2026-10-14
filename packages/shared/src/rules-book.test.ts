@@ -34,6 +34,7 @@ test("rules book: every exported constant of the rule modules is in the book (th
     ["world", await import("./chat.js")],
     ["season", await import("./season-rules.js")],
     ["season", await import("./guild-base.js")],
+    ["season", await import("./integrity-rules.js")],
   ];
   const versions = new Set([WORLD_RULES_V, SEASON_RULES_V]);
   const missing: string[] = [];
@@ -48,7 +49,7 @@ test("rules book: every exported constant of the rule modules is in the book (th
 });
 
 /** Rule modules whose label strings are checked for typed numbers. */
-const RULE_MODULES = ["world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book"];
+const RULE_MODULES = ["world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "integrity-rules", "rules-book"];
 
 /**
  * Strings of the rule modules that carry a digit and read like text (a space and a word) but are not

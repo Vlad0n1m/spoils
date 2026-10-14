@@ -9,6 +9,9 @@ import { WORLD } from "./constants.js";
 import { XP } from "./economy.js";
 import { GUILD } from "./guild.js";
 import { BASE } from "./guild-base.js";
+import {
+  APPEAL_STATUSES, DETECTORS, FLAG_SIDES, FLAG_STATUSES, INTEGRITY, LINK_SIGNALS, SANCTION_SCOPE, SEASON_SANCTIONS, SESSION_BLOCKING_SANCTIONS,
+} from "./integrity-rules.js";
 import { NPC } from "./npc.js";
 import {
   KOTH_CTL, LOAD, OIL, RES_ACQ, RES_EVENT_KINDS, RES_EVENT_STATES, RES_EVENTS, RES_MARKET, RES_MECH, RES_PLAN, RES_UNIT_STATES,
@@ -44,8 +47,8 @@ export const SEASON_EXTERNAL = {
 
 /**
  * Every exported constant of the rule modules, under its export name (rules-book.test.ts checks
- * that none is missing): world-rules, resource-events, tile-loot and chat in `world`; season-rules
- * and guild-base in `season`; `EXTERNAL` — the older modules' numbers the specs cite. Version strings
+ * that none is missing): world-rules, resource-events, tile-loot and chat in `world`; season-rules,
+ * guild-base and integrity-rules in `season`; `EXTERNAL` — the older modules' numbers the specs cite. Version strings
  * are the parts' `version`.
  */
 export const RULES_BOOK = {
@@ -72,6 +75,8 @@ export const RULES_BOOK = {
     PRIZE_BLOCKING_SANCTIONS, PAYOUT_KINDS, PAYOUT_STATUSES, REVIEW_CHECKS,
     // guild-base.ts
     BASE,
+    // integrity-rules.ts (GS §8, WP-13)
+    INTEGRITY, LINK_SIGNALS, FLAG_SIDES, FLAG_STATUSES, DETECTORS, SANCTION_SCOPE, SEASON_SANCTIONS, SESSION_BLOCKING_SANCTIONS, APPEAL_STATUSES,
     // older modules, by qualified name
     EXTERNAL: SEASON_EXTERNAL,
   },

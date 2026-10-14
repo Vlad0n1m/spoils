@@ -11,6 +11,7 @@
  * live several lives in one match (extract X, re-enter with X).
  */
 
+import type { ExitTelemetry } from "./integrity-rules.js";
 import type { WorldPhase } from "./constants.js";
 import type { XpLine } from "./economy.js";
 import type { InvErrCode, LoadoutEntry, LoadoutErrCode, SlotKey } from "./inventory.js";
@@ -169,7 +170,11 @@ export interface PlayerExitReport {
    * on when it left (0 = the starter crate not even searched … 4 = only the extract left; with exit
    * "extract" the chain is complete). FTUE funnel only. Absent for every other entry.
    */
-  firstRaid?: number;
+  firstRaid?: number;  /**
+   * Integrity (WP-13, GS §8.3 A-11): the entry's input, aim, reaction, accuracy and route counters
+   * (sim/telemetry.ts), stored in raid_exits.telemetry. Optional for older servers.
+   */
+  telemetry?: ExitTelemetry;
 }
 
 export interface MatchEndParticipant {
