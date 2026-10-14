@@ -103,6 +103,21 @@ export interface HudExtract {
 /** Wipe warning just crossed (seconds before the wipe: WORLD.WARN_AT_MS / 1000), 0 = none. */
 export type WipeWarn = 0 | 600 | 300 | 60;
 
+/**
+ * Hex tile wipe warnings (docs/HEX_WORLD.md §12.4, TILE.WARN_AT_S, wipeWarnLabels): the pill text and
+ * tone, the toast / banner of the current state (toasts only for a few seconds after their threshold),
+ * the 1 Hz edge pulse from warn1 and the last-seconds count.
+ */
+export interface HexWipe {
+  state: "calm" | "warn10" | "warn5" | "warn3" | "warn1" | "final" | "mia";
+  pill: string;
+  tone: "calm" | "amber" | "red";
+  banner: string | null;
+  edgePulse: boolean;
+  /** 10…1 in the last seconds, else null. */
+  final: number | null;
+}
+
 /** The map's event boss (BattleState.bossKind / bossZone / bossState). */
 export interface HudBoss {
   kind: BossKind;
@@ -123,6 +138,18 @@ export interface HudSnapshot {
   extractOpenAtMs: number;
   /** WORLD v6: the wipe warning to show right now (shown WIPE_WARN_SHOW_MS after each threshold). */
   wipeWarn: WipeWarn;
+  /** Hex tile (WP-9): the wipe pill and warnings; null on the Steppe (wipeWarn above). */
+  hexWipe?: HexWipe | null;
+  /** Hex tile (WP-9): this room's tile key ("1,0") for the World tab's `You` pin; null on the Steppe. */
+  hexTile?: string | null;
+  /** Hex tile without a free or paid extract (T3/T4, HW §8.2, §12.4): the extract pill reads EVAC.NO_EXTRACT_LABEL. */
+  noExtract?: boolean;
+  /** Hex arrival shield (HW §7.1): SelfState.shieldUntil is ahead of the room clock — the chip says so. */
+  hexShield?: boolean;
+  /** T2 tile (HW §8.1): the paid extracts left this cycle, `Evac 2/4` on the extract pill; null elsewhere / before WP-7. */
+  paidEvac?: string | null;
+  /** `First crossing` (HW §8.5) from SelfState.quest (game/first-crossing.ts); null when not running. */
+  firstCrossing?: import("./first-crossing").FirstCrossingView | null;
   /** WORLD v6: the event boss of this map, null without one. */
   boss: HudBoss | null;
   /** WORLD v6: match clock when this player's entry started (SelfState.enteredAt), 0 = unknown / legacy. */
@@ -228,6 +255,19 @@ export interface RendererOptions {
   /** An overlay owns the mouse (inventory / search panel): no fire, aim frozen. */
   isInputBlocked?: () => boolean;
   panelActions?: PanelActions;
+  /**
+   * Hex hop (docs/HEX_WORLD.md §12.3): the Pixi Application, textures and icons of the previous room's
+   * renderer (GameRenderer.switchRoom). Reused instead of a new WebGL context — creating one per hop
+   * crashes the iOS tab inside the iDos iframe.
+   */
+  gpu?: GpuSession;
+}
+
+/** What a renderer hands to the next room's renderer (opaque outside renderer.ts). */
+export interface GpuSession {
+  readonly app: unknown;
+  readonly tex: unknown;
+  readonly icons: unknown;
 }
 
 /** Public surface of the renderer used by battle-screen.tsx and the overlays. */
@@ -244,4 +284,10 @@ export interface GameRendererApi {
   startReplay?(): boolean;
   /** Skip the death replay. */
   stopReplay?(): void;
+  /**
+   * Hex hop (HW §12.3): stop this renderer but keep the Pixi Application, textures and atlases, and
+   * return the renderer of room `room` built on them (not started: the caller starts it). Map layers,
+   * fog and systems are rebuilt; module singletons are reset (raid-reset.ts).
+   */
+  switchRoom?(room: Room, opts?: Partial<Omit<RendererOptions, "room" | "gpu">>): GameRendererApi;
 }

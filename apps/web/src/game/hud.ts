@@ -10,6 +10,7 @@
 
 import {
   ARMOR,
+  EVAC,
   CONTAINER_STATE,
   GRENADE_DEF,
   HEAL,
@@ -17,7 +18,12 @@ import {
   BOSSES,
   MATCH,
   PLAYER,
+  TILE,
   WORLD,
+  paidEvacLeftLabel,
+  parseHexMapId,
+  tileKey,
+  wipeWarnLabels,
   POCKET_SLOTS,
   BACKPACK_SLOTS,
   RARITY_NAMES,
@@ -63,9 +69,11 @@ import {
   type SlotStore,
 } from "@extract/shared";
 import { hudQuest } from "./tutorial";
+import { firstCrossingView } from "./first-crossing";
+import { hexSelfOf, hexStateOf } from "../lib/lobby/hex-dto";
 import { containerTitle, fmtClock } from "../lib/items-ui";
 import type { ExtractStatus } from "./entities";
-import type { HudBoss, HudExtract, HudSelf, HudSlot, HudSnapshot, KillFeedEntry, WipeWarn } from "./types";
+import type { HexWipe, HudBoss, HudExtract, HudSelf, HudSlot, HudSnapshot, KillFeedEntry, WipeWarn } from "./types";
 import { bodyTitle, type KillTally } from "./npc-labels";
 import type { KnownEmpty } from "./known-empty";
 
@@ -110,6 +118,28 @@ export function wipeWarnAt(leftMs: number): WipeWarn {
     if (leftMs <= t && leftMs > t - WIPE_WARN_SHOW_MS) return (t / 1000) as WipeWarn;
   }
   return 0;
+}
+
+/**
+ * Hex tile wipe view (HW §12.4) at `leftMs` on the room clock: wipeWarnLabels of the rules book for the
+ * texts; warn10 / warn5 toast for WIPE_WARN_SHOW_MS after their threshold, warn3 / warn1 banners stay,
+ * the edge pulses from warn1, the last seconds count down.
+ */
+export function hexWipeView(leftMs: number): HexWipe {
+  const { state, pill, message } = wipeWarnLabels(leftMs);
+  const tone: HexWipe["tone"] = state === "calm" ? "calm" : state === "warn10" || state === "warn5" ? "amber" : "red";
+  let banner = message;
+  if (state === "warn10" || state === "warn5") {
+    const at = TILE.WARN_AT_S[state === "warn10" ? 0 : 1]! * 1000;
+    if (leftMs <= at - WIPE_WARN_SHOW_MS) banner = null;
+  }
+  return { state, pill, tone, banner, edgePulse: state === "warn1" || state === "final", final: state === "final" ? Math.ceil(leftMs / 1000) : null };
+}
+
+/** Tile key "q,r" of a hex map id ("hex/s1a/1/0" → "1,0"), null otherwise. */
+export function hexTileKeyOf(mapId: string): string | null {
+  const h = parseHexMapId(mapId);
+  return h ? tileKey(h.q, h.r) : null;
 }
 
 /** "Wipe in 10:00 — head for an extract". */
@@ -328,6 +358,17 @@ export interface InteractInput {
 /** Prefix of the interact hint for a ground item that does not fit (InteractHint styles it). */
 export const BAG_FULL_HINT = "Bag full — no room for ";
 
+/** Prefix of the interact hint at a lock whose key the player does not carry. */
+export const LOCKED_HINT = "Locked — needs ";
+
+/**
+ * E acts on this hint's target (GameContext.interactTarget): not a full bag, not a lock without its key.
+ * A hex gate under the player takes E only when this is false (gates-system.ts gateTakesInteract).
+ */
+export function hintActionable(hint: string | null): boolean {
+  return hint !== null && !hint.startsWith(BAG_FULL_HINT) && !hint.startsWith(LOCKED_HINT);
+}
+
 /** Display name of an item def ("Radar office key"). */
 function defName(def: string): string {
   return itemDef(def)?.name ?? def;
@@ -367,7 +408,7 @@ export function interactHint({ state, map, x, y, idx = null, known = null, objec
         const d = (nx - x) ** 2 + (ny - y) ** 2;
         if (d > gateD) continue;
         gateD = d;
-        gateHint = objectives.carries(l.key) ? `F — unlock with ${defName(l.key)}` : `Locked — needs ${defName(l.key)}`;
+        gateHint = objectives.carries(l.key) ? `F — unlock with ${defName(l.key)}` : `${LOCKED_HINT}${defName(l.key)}`;
       }
     }
     if (gateHint && (hint === null || gateD < bestD)) return gateHint;
@@ -454,6 +495,16 @@ export function channelHint(kind: "unlock" | "crack"): string {
   return kind === "crack" ? "Cracking… (move or get hit to stop)" : "Unlocking… (move or get hit to stop)";
 }
 
+/** The chip while the hex arrival shield holds (HW §7.1): invisible and safe until the first action. */
+export const ARRIVAL_SHIELD_LABEL = "Shielded — hidden until you act";
+
+/** `Evac 2/4` on a T2 tile (EVAC.BY_TIER paid) from BattleState.evacLeft; null elsewhere or while the field is absent. */
+export function paidEvacOf(map: Pick<MapData, "tile"> | null | undefined, state: unknown): string | null {
+  if (!map?.tile || EVAC.BY_TIER[map.tile.tier] !== "paid") return null;
+  const left = hexStateOf(state).evacLeft;
+  return left >= 0 ? paidEvacLeftLabel(left) : null;
+}
+
 /** interactHint's objectives input: on only while BattleState.lockState lists the map's locks. */
 function objectivesOf(state: BattleState, map: MapData | null, priv: SelfState | null): InteractInput["objectives"] {
   if (!map || !priv || !(state.lockState?.length > 0)) return null;
@@ -501,12 +552,20 @@ export function buildHud({
   const durationMs = state.durationMs || MATCH.DURATION_MS;
   // World maps only (entryCloseMs > 0): legacy roster matches have no wipe.
   const world = state.entryCloseMs > 0;
+  // Hex tiles (WP-9): the tile's own warnings (TILE.WARN_AT_S) instead of the Steppe's.
+  const hex = typeof state.mapId === "string" && state.mapId.startsWith("hex/");
   return {
     phase,
     clockMs,
     durationMs,
     extractOpenAtMs: armAt || (Number.isFinite(extractOpenAtMs) ? extractOpenAtMs : MATCH.EXTRACT_OPEN_AT_MS),
-    wipeWarn: world && phase !== "ended" ? wipeWarnAt(durationMs - clockMs) : 0,
+    wipeWarn: world && !hex && phase !== "ended" ? wipeWarnAt(durationMs - clockMs) : 0,
+    hexWipe: hex && phase !== "ended" ? hexWipeView(durationMs - clockMs) : null,
+    hexTile: hex ? hexTileKeyOf(state.mapId) : null,
+    noExtract: hex && !!map?.tile && EVAC.BY_TIER[map.tile.tier] === "none",
+    hexShield: hex && phase !== "ended" && hexSelfOf(priv).shieldUntil > clockMs,
+    paidEvac: hex && phase !== "ended" ? paidEvacOf(map, state) : null,
+    firstCrossing: hex ? firstCrossingView(priv?.quest) : null,
     boss: hudBoss(state),
     enteredAtMs: priv?.enteredAt ?? 0,
     self,
@@ -650,7 +709,8 @@ export function extractPillSlice(s: HudSnapshot) {
   const ex = s.self?.extracting ?? null;
   const t = s.nearestExtract;
   return {
-    kind: ex ? "extracting" : s.phase === "ended" ? "none" : s.phase === "drop" ? "closed" : "open",
+    // T3/T4 (HW §12.4): no extract on the tile at all — the pill says so and points at the gates.
+    kind: ex ? "extracting" : s.phase === "ended" ? "none" : s.noExtract ? "noextract" : s.phase === "drop" ? "closed" : "open",
     countdown: s.phase === "drop" && !ex ? fmtClock(s.extractOpenAtMs - s.clockMs) : "",
     startedAtMs: ex?.startedAtMs ?? 0,
     channelMs: ex?.channelMs ?? 0,
@@ -659,6 +719,8 @@ export function extractPillSlice(s: HudSnapshot) {
     deg: t ? Math.round((Math.atan2(t.dy, t.dx) * 180) / Math.PI) : 0,
     meters: t ? Math.max(0, Math.round(t.dist / PX_PER_METER)) : 0,
     name: s.extracts[0]?.name ?? "",
+    // T2: the paid extracts left this cycle (`Evac 2/4`), next to Extract open / closed.
+    paidEvac: s.paidEvac ?? "",
   } as const;
 }
 

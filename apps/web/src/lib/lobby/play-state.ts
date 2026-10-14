@@ -3,7 +3,7 @@
  * the world status, /api/me/world, its local flags and the server-corrected clock; the tests cover
  * every row. The button only renders what this returns.
  */
-import type { LoadoutErrCode, MeWorldDto, WorldStatusDto } from "@extract/shared";
+import { freeKitLimitLabel, type LoadoutErrCode, type MeWorldDto, type WorldStatusDto } from "@extract/shared";
 import type { WorldJoinErrorBody } from "./api-types";
 import { fmtLocalHm, secsUntil, worldView } from "./world-clock";
 
@@ -11,8 +11,14 @@ export type PlayState =
   | { kind: "loading" }
   | { kind: "signed_out" }
   | { kind: "offline" }
-  /** amber: wipe < 15 min ("Short raid · 4 items at risk"); the countdown itself is on the world card. */
-  | { kind: "ready"; sub: string; tone: "lime" | "amber" }
+  /**
+   * amber: wipe < 15 min ("Short raid · 4 items at risk"); the countdown itself is on the world card.
+   * `world`: the hex world line (HW §12.2) — `PLAY · Auto`, `PLAY · Mill Creek (T1)`, `Leader: Mill Creek`;
+   * absent when the player has no choice (a newcomer sees plain PLAY).
+   */
+  | { kind: "ready"; sub: string; tone: "lime" | "amber"; world?: string }
+  /** The world runs another protocol / layout than this shell (HW §12.2, §15): reload, no ticket spent. */
+  | { kind: "update_required" }
   | { kind: "joining" }
   /** Entry is closed (closing) or the new map is starting (resetting), not armed. */
   | { kind: "closed"; label: "NEXT MAP" | "NEW MAP"; nextInS: number }
@@ -25,13 +31,19 @@ export type PlayState =
   | { kind: "error"; base: Exclude<PlayState, { kind: "error" }>; message: string; fix?: PlayFix };
 
 /**
- * The bubble's next action: Fix loadout, Try again, Sign in (the sign-in sheet: guest, sign in,
- * register) or Reload (the page is out of date or the browser blocked the request).
+ * The bubble's next action: Fix loadout, Pick gear (the free-kit limit: bring your own), Try again, Sign in (the sign-in sheet: guest, sign in,
+ * register), Reload (the page is out of date or the browser blocked the request) or Pick server (the World
+ * panel's Servers tab: the hex join refused the server).
  */
-export type PlayFix = "inventory" | "retry" | "signin" | "reload";
+export type PlayFix = "inventory" | "gear" | "retry" | "signin" | "reload" | "server";
 export interface PlayError {
   message: string;
   fix?: PlayFix;
+  /**
+   * Free-kit limit (HW §8.6, WP-7 409 `entry_limit` with retryInMs): server-clock ms when the next free-kit
+   * entry frees up. The bubble counts down freeKitLimitLabel to it and goes away at 0.
+   */
+  freeKitUntil?: number;
 }
 
 export type SessionKind = "anon" | "guest" | "user";
@@ -62,6 +74,11 @@ export interface PlayInput {
   };
   /** Server-corrected wall clock (ms). */
   now: number;
+  /**
+   * Hex world (WP-9, HW §12.2): `outdated` — the world map DTO speaks another protocol or layout than
+   * this shell; `line` — playWorldLabel of the drop choice (null: no choice for this player).
+   */
+  hex?: { outdated: boolean; line: string | null };
   /** Local "HH:mm" formatter (injectable for tests). */
   fmtTime?: (ms: number) => string;
 }
@@ -90,6 +107,8 @@ function baseState(i: PlayInput): Exclude<PlayState, { kind: "error" }> {
   if (i.session.kind === "anon") return { kind: "signed_out" };
   if (i.me === undefined) return LOADING;
   if (i.session.kind === "user" && !i.stash?.loaded) return LOADING;
+  // A stale shell cannot join nor rejoin the hex world: ask for the update before anything spends a ticket.
+  if (i.hex?.outdated) return { kind: "update_required" };
 
   const fmt = i.fmtTime ?? ((ms: number) => fmtLocalHm(ms));
   const active = i.me?.activeEntry ?? null;
@@ -112,8 +131,9 @@ function baseState(i: PlayInput): Exclude<PlayState, { kind: "error" }> {
   if (i.local.armedCycle === v.cycle && !i.local.hidden) return { kind: "armed", nextInS: 0 };
   // The wipe countdown lives on the world card right above: the sub-line only says what is at stake.
   const risk = riskLine(i.session.kind, i.stash?.atRisk ?? 0);
-  if (v.wipeAt - i.now < SHORT_RAID_MS) return { kind: "ready", sub: `Short raid · ${risk}`, tone: "amber" };
-  return { kind: "ready", sub: risk, tone: "lime" };
+  const world = i.hex?.line ? { world: i.hex.line } : {};
+  if (v.wipeAt - i.now < SHORT_RAID_MS) return { kind: "ready", sub: `Short raid · ${risk}`, tone: "amber", ...world };
+  return { kind: "ready", sub: risk, tone: "lime", ...world };
 }
 
 /**
@@ -124,11 +144,16 @@ export function derivePlayState(i: PlayInput): PlayState {
   const base = baseState(i);
   const err = i.local.error;
   if (!err || base.kind === "loading" || base.kind === "joining") return base;
+  if (err.freeKitUntil !== undefined) {
+    const left = err.freeKitUntil - i.now;
+    if (left <= 0) return base;
+    return { kind: "error", base, message: freeKitLimitLabel(left), ...(err.fix ? { fix: err.fix } : {}) };
+  }
   return { kind: "error", base, message: err.message, ...(err.fix ? { fix: err.fix } : {}) };
 }
 
 /** Pressing the button: what the menu does in this state (null = nothing, the button is inert). */
-export type PlayAction = "join" | "arm" | "disarm" | "signin" | "retry_status" | null;
+export type PlayAction = "join" | "arm" | "disarm" | "signin" | "retry_status" | "reload" | null;
 
 export function playAction(s: PlayState): PlayAction {
   switch (s.kind) {
@@ -143,6 +168,8 @@ export function playAction(s: PlayState): PlayAction {
       return "signin";
     case "offline":
       return "retry_status";
+    case "update_required":
+      return "reload";
     case "error":
       return playAction(s.base);
     default:
@@ -170,9 +197,25 @@ export type JoinFailure =
   | { kind: "retry"; afterMs: number; message: string }
   /** in_raid: gear held by an unsettled raid. */
   | { kind: "in_raid"; settlesAt: number | null }
+  /** 426 update_required (HW §12.2, §15): this shell speaks another PROTOCOL_V / world digest — PLAY becomes UPDATE. */
+  | { kind: "update_required" }
+  /**
+   * The hex join refused the drop choice (WP-7 hexJoin): the menu drops that part of the choice first, so the
+   * next press is not the same refusal — `tile` (tile_closed / tile_full / side_full / bad_tile): the explicit
+   * T1 pick goes back to Auto and Try again drops there; `server` (server_full / server_closed / no_server): the
+   * page's server pick is cleared and Pick server opens the server list.
+   */
+  | { kind: "pick"; reset: "tile" | "server"; error: PlayError }
   | { kind: "error"; error: PlayError };
 
 const NO_NETWORK = "Couldn't reach the server. Check your connection and try again.";
+/** WP-7 hexJoin refusals of an explicit tile, in player words (the pick then goes back to Auto). */
+const TILE_REFUSALS: Readonly<Record<string, string>> = {
+  tile_closed: "That tile is not taking new raiders right now",
+  tile_full: "That tile is full",
+  side_full: "Your side holds every seat it may on that tile",
+  bad_tile: "That tile can't be picked",
+};
 const RESTARTING = "The server is restarting. Try again in a few seconds.";
 const BLOCKED = "Your browser blocked the request. Reload the page and try again.";
 
@@ -180,7 +223,7 @@ const BLOCKED = "Your browser blocked the request. Reload the page and try again
  * Every refusal in player words with a next action (FTUE 11.10): the API's own sentence where it has
  * one, else ours; a raw code or HTTP status never reaches the bubble (play-controller logs it).
  */
-export function classifyJoinFailure(status: number, body: Partial<WorldJoinErrorBody> | null): JoinFailure {
+export function classifyJoinFailure(status: number, body: Partial<WorldJoinErrorBody> | null, localNow: number = Date.now()): JoinFailure {
   const code: string = typeof body?.error === "string" ? body.error : "";
   const message = typeof body?.message === "string" && body.message ? body.message : "";
   if (status === 401 || code === "unauthenticated" || code === "no_user") {
@@ -190,6 +233,18 @@ export function classifyJoinFailure(status: number, body: Partial<WorldJoinError
     return { kind: "error", error: { message: "Guest play is off right now. Sign in or register to drop in.", fix: "signin" } };
   }
   if (code === "entry_closed") return { kind: "closed" };
+  if (status === 426 || code === "update_required") return { kind: "update_required" };
+  // HW §7.6 step 10: the raider is mid-hop (the last hop is `reserved`): the answer comes within a second.
+  if (code === "in_transit") {
+    const after = typeof body?.retryInMs === "number" && body.retryInMs > 0 ? Math.min(body.retryInMs, 5_000) : 1_000;
+    return { kind: "retry", afterMs: after, message: message || "Your raider is crossing to another tile. Try again in a moment." };
+  }
+  const tileWhy = TILE_REFUSALS[code];
+  if (tileWhy) return { kind: "pick", reset: "tile", error: { message: `${tileWhy} — switched to Auto.`, fix: "retry" } };
+  if (code === "server_full" || code === "server_closed" || code === "no_server") {
+    const fallback = code === "server_full" ? "That server is full. Pick another one." : code === "server_closed" ? "That server is not taking new raiders. Pick another one." : "That server is not open. Pick another one.";
+    return { kind: "pick", reset: "server", error: { message: message || fallback, fix: "server" } };
+  }
   if (code === "world_starting" || code === "world_full") {
     const after = typeof body?.retryInMs === "number" && body.retryInMs > 0 ? Math.min(body.retryInMs, 15_000) : 3_000;
     const fallback = code === "world_full" ? "The map is full right now. Try again in a moment." : "The map is starting up. Try again in a few seconds.";
@@ -200,6 +255,12 @@ export function classifyJoinFailure(status: number, body: Partial<WorldJoinError
   }
   if (code === "not_on_map") {
     return { kind: "error", error: { message: "Your raider is no longer on the map. Drop in again.", fix: "retry" } };
+  }
+  // The free-kit limit (WP-7, ENTRY.FREE_KIT_LIMIT) carries retryInMs: a live `next in 12:30`, and own gear
+  // gets in now. Without it, entry_limit is the per-map drop-in cap.
+  if (code === "entry_limit" && typeof body?.retryInMs === "number" && body.retryInMs > 0) {
+    const at = typeof body.serverTime === "number" && body.serverTime > 0 ? body.serverTime : localNow;
+    return { kind: "error", error: { message: freeKitLimitLabel(body.retryInMs), fix: "gear", freeKitUntil: at + body.retryInMs } };
   }
   if (code === "entry_limit") {
     return { kind: "error", error: { message: message || "You've dropped into this map too many times. The next map opens soon." } };

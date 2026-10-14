@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { WORLD, worldCycleOf, type MeWorldDto, type WorldStatusDto } from "@extract/shared";
+import { WORLD, freeKitLimitLabel, worldCycleOf, type MeWorldDto, type WorldStatusDto } from "@extract/shared";
 import {
   SETTLE_GRACE_MS,
   classifyJoinFailure,
@@ -225,12 +225,45 @@ describe("classifyJoinFailure", () => {
     const full = classifyJoinFailure(503, { error: "world_full" as never, message: "", serverTime: T });
     assert.equal(full.kind === "retry" && full.afterMs, 3000);
   });
+  it("hex join refusals of the choice (WP-7): a tile one goes back to Auto, a server one opens the server list", () => {
+    for (const code of ["tile_closed", "tile_full", "side_full", "bad_tile"]) {
+      const f = classifyJoinFailure(409, { error: code as never, message: "That tile is full. Try another one.", serverTime: T });
+      assert.equal(f.kind, "pick", code);
+      if (f.kind !== "pick") continue;
+      assert.equal(f.reset, "tile", code);
+      assert.equal(f.error.fix, "retry", code);
+      assert.match(f.error.message, /switched to Auto\.$/, code);
+    }
+    for (const code of ["server_full", "server_closed", "no_server"]) {
+      const f = classifyJoinFailure(code === "no_server" ? 404 : 409, { error: code as never, message: "", serverTime: T });
+      assert.equal(f.kind === "pick" && f.reset, "server", code);
+      assert.equal(f.kind === "pick" && f.error.fix, "server", code);
+      assert.ok(f.kind === "pick" && f.error.message.length > 0, code);
+    }
+    // The API's own sentence wins (server_full names the other server).
+    const full = classifyJoinFailure(409, { error: "server_full" as never, message: "EU-1 is full. Try EU-2.", serverTime: T });
+    assert.equal(full.kind === "pick" && full.error.message, "EU-1 is full. Try EU-2.");
+  });
+  it("in_transit (HW §7.6 step 10: mid-hop) retries after retryInMs, 1 s by default, at most 5 s", () => {
+    assert.deepEqual(classifyJoinFailure(409, { error: "in_transit" as never, message: "", serverTime: T, retryInMs: 1000 }), {
+      kind: "retry",
+      afterMs: 1000,
+      message: "Your raider is crossing to another tile. Try again in a moment.",
+    });
+    const none = classifyJoinFailure(409, { error: "in_transit" as never, message: "", serverTime: T });
+    assert.equal(none.kind === "retry" && none.afterMs, 1000);
+    const long = classifyJoinFailure(409, { error: "in_transit" as never, message: "", serverTime: T, retryInMs: 60_000 });
+    assert.equal(long.kind === "retry" && long.afterMs, 5000);
+  });
   it("in_raid carries settlesAt", () => {
     assert.deepEqual(classifyJoinFailure(409, { error: "in_raid", message: "m", serverTime: T, settlesAt: T + 60_000 }), {
       kind: "in_raid",
       settlesAt: T + 60_000,
     });
     assert.deepEqual(classifyJoinFailure(409, { error: "in_raid", message: "m", serverTime: T }), { kind: "in_raid", settlesAt: null });
+    // Hex world (WP-7 hexJoin): another PROTOCOL_V or world digest → 426 update_required → PLAY becomes UPDATE.
+    assert.deepEqual(classifyJoinFailure(426, { error: "update_required" as never, message: "Update required", serverTime: T }), { kind: "update_required" });
+    assert.deepEqual(classifyJoinFailure(426, null), { kind: "update_required" });
   });
   it("loadout codes offer Fix loadout; 401 offers Sign in; conflict and 5xx offer Try again", () => {
     for (const code of ["bad_item", "dup_slot", "bad_slot", "no_backpack_room", "item_unavailable", "bad_qty", "not_enough"] as const) {
@@ -249,6 +282,21 @@ describe("classifyJoinFailure", () => {
   it("entry_limit is a plain message (nothing to fix until the next map)", () => {
     const f = classifyJoinFailure(409, { error: "entry_limit", message: "4 times", serverTime: T });
     assert.deepEqual(f, { kind: "error", error: { message: "4 times" } });
+  });
+  it("the free-kit limit (entry_limit + retryInMs, HW §8.6) counts `next in` down on the PLAY bubble and goes away at 0", () => {
+    const wait = 12 * 60_000 + 30_000;
+    const f = classifyJoinFailure(409, { error: "entry_limit", message: freeKitLimitLabel(wait), serverTime: T, retryInMs: wait });
+    assert.deepEqual(f, { kind: "error", error: { message: freeKitLimitLabel(wait), fix: "gear", freeKitUntil: T + wait } });
+    const err = f.kind === "error" ? f.error : null;
+    const s0 = derivePlayState(input({ now: T, local: { error: err } }));
+    assert.equal(s0.kind === "error" && s0.message, "Free-kit entries: next in 12:30 — or bring your own gear");
+    assert.equal(s0.kind === "error" && s0.fix, "gear");
+    const s1 = derivePlayState(input({ now: T + 90_000, local: { error: err } }));
+    assert.equal(s1.kind === "error" && s1.message, "Free-kit entries: next in 11:00 — or bring your own gear");
+    assert.notEqual(derivePlayState(input({ now: T + wait, local: { error: err } })).kind, "error", "free again: the bubble is gone");
+    // No server time in the answer: the local clock anchors it.
+    const g = classifyJoinFailure(409, { error: "entry_limit", message: "", retryInMs: 1000 }, 5_000);
+    assert.equal(g.kind === "error" && g.error.freeKitUntil, 6_000);
   });
   it("every other refusal gets player words and a next action, never a bare code or HTTP status", () => {
     const cases: Array<[number, Partial<WorldJoinErrorBody> | null, RegExp, string]> = [
@@ -288,5 +336,32 @@ describe("guestStartFailure", () => {
     assert.match(guestStartFailure(0, undefined).message, /Check your connection/);
     assert.match(guestStartFailure(503, "busy").message, /restarting/);
     assert.equal(guestStartFailure(400, "bad_body").fix, "retry");
+  });
+});
+
+describe("hex world (WP-9, HW §12.2)", () => {
+  const signedIn = (hex: PlayInput["hex"]): PlayInput => ({
+    session: { loading: false, kind: "user" },
+    stash: { loaded: true, inRaid: false, atRisk: 0, starterClaimed: true },
+    world: null,
+    worldError: false,
+    me: { serverTime: 0, activeEntry: null, lastRaid: null } as unknown as PlayInput["me"],
+    local: { joining: false, armedCycle: null, error: null, hidden: false, inRaidUntil: null },
+    now: Date.UTC(2026, 9, 14, 12, 3),
+    hex,
+  });
+
+  it("a stale shell reads Update required and reloads; it never offers a join", () => {
+    const s = derivePlayState(signedIn({ outdated: true, line: "PLAY · Auto" }));
+    assert.equal(s.kind, "update_required");
+    assert.equal(playAction(s), "reload");
+  });
+
+  it("ready carries the world line; without one (a newcomer) the state is the old ready", () => {
+    const s = derivePlayState(signedIn({ outdated: false, line: "PLAY · Mill Creek (T1)" }));
+    assert.equal(s.kind, "ready");
+    assert.equal(s.kind === "ready" ? s.world : null, "PLAY · Mill Creek (T1)");
+    const n = derivePlayState(signedIn({ outdated: false, line: null }));
+    assert.equal(n.kind === "ready" ? n.world : "x", undefined);
   });
 });

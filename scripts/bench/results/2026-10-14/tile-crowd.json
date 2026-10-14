@@ -1,0 +1,946 @@
+{
+  "at": "2026-10-14T17:31:14.074Z",
+  "node": "v25.5.0",
+  "cpu": "Apple M3 Pro",
+  "cpuClock": "main thread",
+  "loadavg": {
+    "before": [
+      9.5,
+      9.6,
+      10.9
+    ],
+    "after": [
+      11.7,
+      10,
+      10.9
+    ]
+  },
+  "view": {
+    "w": 1600,
+    "h": 900
+  },
+  "budget": {
+    "stepAvgMs": 3,
+    "stepP99Ms": 10,
+    "stepMaxMs": 25
+  },
+  "npcMaxPerRaid": 140,
+  "minutes": 10,
+  "scripted": {
+    "minutes": 3,
+    "seeds": [
+      2026,
+      2027,
+      2028
+    ]
+  },
+  "densities": [
+    {
+      "mapId": "steppe",
+      "tier": 0,
+      "seats": 24,
+      "npcs": 135,
+      "containers": 260,
+      "sizePx": 20480,
+      "playableMpx2": 416,
+      "walkableMpx2": 353,
+      "per100": {
+        "seats": 5.8,
+        "npcs": 32.4,
+        "containers": 62.5
+      },
+      "humansPerViewUniform": 0.09,
+      "containersInView": {
+        "n": 5461,
+        "mean": 0.8,
+        "p50": 0,
+        "p95": 4,
+        "max": 9,
+        "min": 0
+      },
+      "npcsInView": {
+        "n": 5461,
+        "mean": 0.5,
+        "p50": 0,
+        "p95": 3,
+        "max": 6,
+        "min": 0
+      },
+      "viewSamples": 5461
+    },
+    {
+      "mapId": "hex/s1a/1/0",
+      "tier": 1,
+      "seats": 40,
+      "npcs": 29,
+      "containers": 150,
+      "sizePx": 16384,
+      "playableMpx2": 173,
+      "walkableMpx2": 153,
+      "per100": {
+        "seats": 23.2,
+        "npcs": 16.8,
+        "containers": 86.9
+      },
+      "humansPerViewUniform": 0.37,
+      "containersInView": {
+        "n": 2315,
+        "mean": 1.2,
+        "p50": 1,
+        "p95": 4,
+        "max": 8,
+        "min": 0
+      },
+      "npcsInView": {
+        "n": 2315,
+        "mean": 0.2,
+        "p50": 0,
+        "p95": 2,
+        "max": 4,
+        "min": 0
+      },
+      "viewSamples": 2315
+    },
+    {
+      "mapId": "hex/s1a/2/0",
+      "tier": 2,
+      "seats": 28,
+      "npcs": 68,
+      "containers": 150,
+      "sizePx": 16384,
+      "playableMpx2": 173,
+      "walkableMpx2": 156,
+      "per100": {
+        "seats": 16.2,
+        "npcs": 39.4,
+        "containers": 86.9
+      },
+      "humansPerViewUniform": 0.25,
+      "containersInView": {
+        "n": 2359,
+        "mean": 1.2,
+        "p50": 1,
+        "p95": 4,
+        "max": 8,
+        "min": 0
+      },
+      "npcsInView": {
+        "n": 2359,
+        "mean": 0.6,
+        "p50": 0,
+        "p95": 4,
+        "max": 8,
+        "min": 0
+      },
+      "viewSamples": 2359
+    },
+    {
+      "mapId": "hex/s1a/3/-1",
+      "tier": 3,
+      "seats": 24,
+      "npcs": 90,
+      "containers": 125,
+      "sizePx": 16384,
+      "playableMpx2": 173,
+      "walkableMpx2": 147,
+      "per100": {
+        "seats": 13.9,
+        "npcs": 52.1,
+        "containers": 72.4
+      },
+      "humansPerViewUniform": 0.23,
+      "containersInView": {
+        "n": 2237,
+        "mean": 0.9,
+        "p50": 0,
+        "p95": 4,
+        "max": 10,
+        "min": 0
+      },
+      "npcsInView": {
+        "n": 2237,
+        "mean": 0.7,
+        "p50": 0,
+        "p95": 4,
+        "max": 12,
+        "min": 0
+      },
+      "viewSamples": 2237
+    },
+    {
+      "mapId": "hex/s1a/3/-2",
+      "tier": 4,
+      "seats": 20,
+      "npcs": 119,
+      "containers": 95,
+      "sizePx": 16384,
+      "playableMpx2": 173,
+      "walkableMpx2": 146,
+      "per100": {
+        "seats": 11.6,
+        "npcs": 68.9,
+        "containers": 55
+      },
+      "humansPerViewUniform": 0.19,
+      "containersInView": {
+        "n": 2210,
+        "mean": 0.7,
+        "p50": 0,
+        "p95": 4,
+        "max": 12,
+        "min": 0
+      },
+      "npcsInView": {
+        "n": 2210,
+        "mean": 1.1,
+        "p50": 0,
+        "p95": 6,
+        "max": 14,
+        "min": 0
+      },
+      "viewSamples": 2210
+    }
+  ],
+  "runs": [
+    {
+      "mapId": "steppe",
+      "tier": 0,
+      "drive": "tour",
+      "humans": 24,
+      "npcs": 135,
+      "minutes": 10,
+      "seeds": [
+        2026
+      ],
+      "ticks": 12000,
+      "stepWall": {
+        "n": 11980,
+        "mean": 0.8,
+        "p50": 0.8,
+        "p95": 1.1,
+        "max": 6.2,
+        "min": 0.6,
+        "p99": 1.33
+      },
+      "stepCpu": {
+        "n": 11980,
+        "mean": 0.8,
+        "p50": 0.8,
+        "p95": 1.1,
+        "max": 4.9,
+        "min": 0.6,
+        "p99": 1.3
+      },
+      "npcBrainShare": 0.43,
+      "awakeAvg": 133.14,
+      "awakeMax": 135,
+      "humansOnMapAvg": 24,
+      "npcDeaths": 0,
+      "humanDowns": 0,
+      "shots": 12925,
+      "drawnPlayers": {
+        "n": 28752,
+        "mean": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 1,
+        "min": 0,
+        "p99": 1
+      },
+      "drawnNpcs": {
+        "n": 28752,
+        "mean": 1.7,
+        "p50": 1,
+        "p95": 5,
+        "max": 11,
+        "min": 0,
+        "p99": 7
+      },
+      "drawnTotal": {
+        "n": 28752,
+        "mean": 1.7,
+        "p50": 1,
+        "p95": 5,
+        "max": 11,
+        "min": 0,
+        "p99": 7
+      },
+      "containersInView": {
+        "n": 28752,
+        "mean": 2.3,
+        "p50": 2,
+        "p95": 6,
+        "max": 8,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "steppe",
+      "tier": 0,
+      "drive": "scripted",
+      "humans": 24,
+      "npcs": 136,
+      "minutes": 3,
+      "seeds": [
+        2026,
+        2027,
+        2028
+      ],
+      "ticks": 10800,
+      "stepWall": {
+        "n": 10740,
+        "mean": 0.6,
+        "p50": 0.5,
+        "p95": 0.8,
+        "max": 8.8,
+        "min": 0.3,
+        "p99": 1.12
+      },
+      "stepCpu": {
+        "n": 10740,
+        "mean": 0.6,
+        "p50": 0.5,
+        "p95": 0.8,
+        "max": 3.7,
+        "min": 0.3,
+        "p99": 1.1
+      },
+      "npcBrainShare": 0.28,
+      "awakeAvg": 89.52,
+      "awakeMax": 129,
+      "humansOnMapAvg": 24,
+      "npcDeaths": 105,
+      "humanDowns": 0,
+      "shots": 8484,
+      "drawnPlayers": {
+        "n": 25776,
+        "mean": 0.4,
+        "p50": 0,
+        "p95": 3,
+        "max": 4,
+        "min": 0,
+        "p99": 4
+      },
+      "drawnNpcs": {
+        "n": 25776,
+        "mean": 0.3,
+        "p50": 0,
+        "p95": 2,
+        "max": 8,
+        "min": 0,
+        "p99": 4
+      },
+      "drawnTotal": {
+        "n": 25776,
+        "mean": 0.7,
+        "p50": 0,
+        "p95": 3,
+        "max": 8,
+        "min": 0,
+        "p99": 4
+      },
+      "containersInView": {
+        "n": 25776,
+        "mean": 0.9,
+        "p50": 0,
+        "p95": 4,
+        "max": 10,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/1/0",
+      "tier": 1,
+      "drive": "tour",
+      "humans": 40,
+      "npcs": 29,
+      "minutes": 10,
+      "seeds": [
+        2026
+      ],
+      "ticks": 12000,
+      "stepWall": {
+        "n": 11980,
+        "mean": 0.3,
+        "p50": 0.3,
+        "p95": 0.4,
+        "max": 1.8,
+        "min": 0.3,
+        "p99": 0.54
+      },
+      "stepCpu": {
+        "n": 11980,
+        "mean": 0.3,
+        "p50": 0.3,
+        "p95": 0.4,
+        "max": 1,
+        "min": 0.3,
+        "p99": 0.53
+      },
+      "npcBrainShare": 0.34,
+      "awakeAvg": 29,
+      "awakeMax": 29,
+      "humansOnMapAvg": 40,
+      "npcDeaths": 0,
+      "humanDowns": 0,
+      "shots": 2064,
+      "drawnPlayers": {
+        "n": 47920,
+        "mean": 1.5,
+        "p50": 1,
+        "p95": 3,
+        "max": 4,
+        "min": 1,
+        "p99": 4
+      },
+      "drawnNpcs": {
+        "n": 47920,
+        "mean": 1.2,
+        "p50": 1,
+        "p95": 3,
+        "max": 4,
+        "min": 0,
+        "p99": 3
+      },
+      "drawnTotal": {
+        "n": 47920,
+        "mean": 2.7,
+        "p50": 3,
+        "p95": 5,
+        "max": 6,
+        "min": 1,
+        "p99": 5
+      },
+      "containersInView": {
+        "n": 47920,
+        "mean": 1,
+        "p50": 1,
+        "p95": 3,
+        "max": 3,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/1/0",
+      "tier": 1,
+      "drive": "scripted",
+      "humans": 40,
+      "npcs": 29,
+      "minutes": 3,
+      "seeds": [
+        2026,
+        2027,
+        2028
+      ],
+      "ticks": 10800,
+      "stepWall": {
+        "n": 10740,
+        "mean": 0.2,
+        "p50": 0.2,
+        "p95": 0.4,
+        "max": 1.3,
+        "min": 0.1,
+        "p99": 0.62
+      },
+      "stepCpu": {
+        "n": 10740,
+        "mean": 0.3,
+        "p50": 0.2,
+        "p95": 0.4,
+        "max": 1.3,
+        "min": 0.1,
+        "p99": 0.61
+      },
+      "npcBrainShare": 0.12,
+      "awakeAvg": 10.61,
+      "awakeMax": 29,
+      "humansOnMapAvg": 40,
+      "npcDeaths": 77,
+      "humanDowns": 0,
+      "shots": 7691,
+      "drawnPlayers": {
+        "n": 42960,
+        "mean": 1.7,
+        "p50": 0,
+        "p95": 9,
+        "max": 13,
+        "min": 0,
+        "p99": 12
+      },
+      "drawnNpcs": {
+        "n": 42960,
+        "mean": 0.1,
+        "p50": 0,
+        "p95": 1,
+        "max": 4,
+        "min": 0,
+        "p99": 2
+      },
+      "drawnTotal": {
+        "n": 42960,
+        "mean": 1.8,
+        "p50": 0,
+        "p95": 9,
+        "max": 13,
+        "min": 0,
+        "p99": 12
+      },
+      "containersInView": {
+        "n": 42960,
+        "mean": 1.4,
+        "p50": 1,
+        "p95": 5,
+        "max": 9,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/2/0",
+      "tier": 2,
+      "drive": "tour",
+      "humans": 28,
+      "npcs": 68,
+      "minutes": 10,
+      "seeds": [
+        2026
+      ],
+      "ticks": 12000,
+      "stepWall": {
+        "n": 11980,
+        "mean": 0.6,
+        "p50": 0.5,
+        "p95": 0.7,
+        "max": 3.9,
+        "min": 0.5,
+        "p99": 1.09
+      },
+      "stepCpu": {
+        "n": 11980,
+        "mean": 0.6,
+        "p50": 0.5,
+        "p95": 0.7,
+        "max": 2.3,
+        "min": 0.5,
+        "p99": 1
+      },
+      "npcBrainShare": 0.48,
+      "awakeAvg": 68,
+      "awakeMax": 68,
+      "humansOnMapAvg": 28,
+      "npcDeaths": 0,
+      "humanDowns": 0,
+      "shots": 6621,
+      "drawnPlayers": {
+        "n": 33544,
+        "mean": 0.6,
+        "p50": 0,
+        "p95": 2,
+        "max": 3,
+        "min": 0,
+        "p99": 2
+      },
+      "drawnNpcs": {
+        "n": 33544,
+        "mean": 2.5,
+        "p50": 3,
+        "p95": 5,
+        "max": 8,
+        "min": 0,
+        "p99": 6
+      },
+      "drawnTotal": {
+        "n": 33544,
+        "mean": 3.1,
+        "p50": 3,
+        "p95": 6,
+        "max": 10,
+        "min": 0,
+        "p99": 7
+      },
+      "containersInView": {
+        "n": 33544,
+        "mean": 1.4,
+        "p50": 1,
+        "p95": 4,
+        "max": 4,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/2/0",
+      "tier": 2,
+      "drive": "scripted",
+      "humans": 28,
+      "npcs": 60,
+      "minutes": 3,
+      "seeds": [
+        2026,
+        2027,
+        2028
+      ],
+      "ticks": 10800,
+      "stepWall": {
+        "n": 10740,
+        "mean": 0.3,
+        "p50": 0.3,
+        "p95": 0.6,
+        "max": 3.5,
+        "min": 0.2,
+        "p99": 0.76
+      },
+      "stepCpu": {
+        "n": 10740,
+        "mean": 0.3,
+        "p50": 0.3,
+        "p95": 0.6,
+        "max": 1.9,
+        "min": 0.2,
+        "p99": 0.75
+      },
+      "npcBrainShare": 0.28,
+      "awakeAvg": 40.89,
+      "awakeMax": 66,
+      "humansOnMapAvg": 28,
+      "npcDeaths": 73,
+      "humanDowns": 0,
+      "shots": 8307,
+      "drawnPlayers": {
+        "n": 30072,
+        "mean": 4.2,
+        "p50": 0,
+        "p95": 15,
+        "max": 15,
+        "min": 0,
+        "p99": 15
+      },
+      "drawnNpcs": {
+        "n": 30072,
+        "mean": 0.3,
+        "p50": 0,
+        "p95": 2,
+        "max": 8,
+        "min": 0,
+        "p99": 4
+      },
+      "drawnTotal": {
+        "n": 30072,
+        "mean": 4.5,
+        "p50": 1,
+        "p95": 15,
+        "max": 15,
+        "min": 0,
+        "p99": 15
+      },
+      "containersInView": {
+        "n": 30072,
+        "mean": 1.5,
+        "p50": 1,
+        "p95": 5,
+        "max": 8,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/3/-1",
+      "tier": 3,
+      "drive": "tour",
+      "humans": 24,
+      "npcs": 90,
+      "minutes": 10,
+      "seeds": [
+        2026
+      ],
+      "ticks": 12000,
+      "stepWall": {
+        "n": 11980,
+        "mean": 0.8,
+        "p50": 0.7,
+        "p95": 1.1,
+        "max": 5.7,
+        "min": 0.6,
+        "p99": 1.91
+      },
+      "stepCpu": {
+        "n": 11980,
+        "mean": 0.8,
+        "p50": 0.7,
+        "p95": 1.1,
+        "max": 3.4,
+        "min": 0.6,
+        "p99": 1.76
+      },
+      "npcBrainShare": 0.51,
+      "awakeAvg": 90,
+      "awakeMax": 90,
+      "humansOnMapAvg": 24,
+      "npcDeaths": 0,
+      "humanDowns": 0,
+      "shots": 12080,
+      "drawnPlayers": {
+        "n": 28752,
+        "mean": 0.3,
+        "p50": 0,
+        "p95": 1,
+        "max": 2,
+        "min": 0,
+        "p99": 2
+      },
+      "drawnNpcs": {
+        "n": 28752,
+        "mean": 3.3,
+        "p50": 3,
+        "p95": 8,
+        "max": 16,
+        "min": 0,
+        "p99": 11
+      },
+      "drawnTotal": {
+        "n": 28752,
+        "mean": 3.6,
+        "p50": 3,
+        "p95": 9,
+        "max": 16,
+        "min": 0,
+        "p99": 11
+      },
+      "containersInView": {
+        "n": 28752,
+        "mean": 1.6,
+        "p50": 0,
+        "p95": 6,
+        "max": 8,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/3/-1",
+      "tier": 3,
+      "drive": "scripted",
+      "humans": 24,
+      "npcs": 82,
+      "minutes": 3,
+      "seeds": [
+        2026,
+        2027,
+        2028
+      ],
+      "ticks": 10800,
+      "stepWall": {
+        "n": 10740,
+        "mean": 0.6,
+        "p50": 0.6,
+        "p95": 0.8,
+        "max": 17.2,
+        "min": 0.3,
+        "p99": 1.44
+      },
+      "stepCpu": {
+        "n": 10740,
+        "mean": 0.6,
+        "p50": 0.6,
+        "p95": 0.8,
+        "max": 3.1,
+        "min": 0.3,
+        "p99": 1.25
+      },
+      "npcBrainShare": 0.36,
+      "awakeAvg": 69.43,
+      "awakeMax": 86,
+      "humansOnMapAvg": 24,
+      "npcDeaths": 27,
+      "humanDowns": 0,
+      "shots": 11421,
+      "drawnPlayers": {
+        "n": 25776,
+        "mean": 0.2,
+        "p50": 0,
+        "p95": 2,
+        "max": 3,
+        "min": 0,
+        "p99": 2
+      },
+      "drawnNpcs": {
+        "n": 25776,
+        "mean": 1,
+        "p50": 0,
+        "p95": 6,
+        "max": 14,
+        "min": 0,
+        "p99": 8
+      },
+      "drawnTotal": {
+        "n": 25776,
+        "mean": 1.2,
+        "p50": 0,
+        "p95": 7,
+        "max": 14,
+        "min": 0,
+        "p99": 10
+      },
+      "containersInView": {
+        "n": 25776,
+        "mean": 2.3,
+        "p50": 2,
+        "p95": 7,
+        "max": 11,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/3/-2",
+      "tier": 4,
+      "drive": "tour",
+      "humans": 20,
+      "npcs": 119,
+      "minutes": 10,
+      "seeds": [
+        2026
+      ],
+      "ticks": 12000,
+      "stepWall": {
+        "n": 11980,
+        "mean": 2,
+        "p50": 1.1,
+        "p95": 4.6,
+        "max": 116.9,
+        "min": 0.6,
+        "p99": 15.08
+      },
+      "stepCpu": {
+        "n": 11980,
+        "mean": 1.4,
+        "p50": 1,
+        "p95": 2.9,
+        "max": 5.6,
+        "min": 0.6,
+        "p99": 3.67
+      },
+      "npcBrainShare": 0.5,
+      "awakeAvg": 119,
+      "awakeMax": 119,
+      "humansOnMapAvg": 20,
+      "npcDeaths": 0,
+      "humanDowns": 0,
+      "shots": 18418,
+      "drawnPlayers": {
+        "n": 23960,
+        "mean": 0.2,
+        "p50": 0,
+        "p95": 1,
+        "max": 2,
+        "min": 0,
+        "p99": 2
+      },
+      "drawnNpcs": {
+        "n": 23960,
+        "mean": 3.6,
+        "p50": 2,
+        "p95": 12,
+        "max": 17,
+        "min": 0,
+        "p99": 15
+      },
+      "drawnTotal": {
+        "n": 23960,
+        "mean": 3.8,
+        "p50": 3,
+        "p95": 12,
+        "max": 18,
+        "min": 0,
+        "p99": 15
+      },
+      "containersInView": {
+        "n": 23960,
+        "mean": 0.8,
+        "p50": 0,
+        "p95": 4,
+        "max": 6,
+        "min": 0
+      },
+      "errors": []
+    },
+    {
+      "mapId": "hex/s1a/3/-2",
+      "tier": 4,
+      "drive": "scripted",
+      "humans": 20,
+      "npcs": 114,
+      "minutes": 3,
+      "seeds": [
+        2026,
+        2027,
+        2028
+      ],
+      "ticks": 10800,
+      "stepWall": {
+        "n": 10740,
+        "mean": 0.8,
+        "p50": 0.7,
+        "p95": 1.5,
+        "max": 14.5,
+        "min": 0.3,
+        "p99": 2.67
+      },
+      "stepCpu": {
+        "n": 10740,
+        "mean": 0.8,
+        "p50": 0.7,
+        "p95": 1.3,
+        "max": 3.4,
+        "min": 0.3,
+        "p99": 2.25
+      },
+      "npcBrainShare": 0.35,
+      "awakeAvg": 96.77,
+      "awakeMax": 110,
+      "humansOnMapAvg": 20,
+      "npcDeaths": 37,
+      "humanDowns": 0,
+      "shots": 10423,
+      "drawnPlayers": {
+        "n": 21480,
+        "mean": 0.3,
+        "p50": 0,
+        "p95": 2,
+        "max": 3,
+        "min": 0,
+        "p99": 2
+      },
+      "drawnNpcs": {
+        "n": 21480,
+        "mean": 1,
+        "p50": 0,
+        "p95": 6,
+        "max": 17,
+        "min": 0,
+        "p99": 10
+      },
+      "drawnTotal": {
+        "n": 21480,
+        "mean": 1.3,
+        "p50": 0,
+        "p95": 7,
+        "max": 18,
+        "min": 0,
+        "p99": 11
+      },
+      "containersInView": {
+        "n": 21480,
+        "mean": 1.7,
+        "p50": 1,
+        "p95": 6,
+        "max": 11,
+        "min": 0
+      },
+      "errors": []
+    }
+  ]
+}

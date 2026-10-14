@@ -63,3 +63,47 @@ jobs:
             base=none
           fi
           bash scripts/ci.sh --base "$base"
+
+  # WP-9: the public lobby world map in headless Chromium (apps/web/scripts/e2e-world-lobby.mjs): guest,
+  # newcomer and raided player, desktop and a phone held sideways, no <form>. The script starts `next dev`
+  # itself on the mock world; playwright-core is not a web dependency, so it goes into a temp dir here.
+  lobby-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: extract_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/extract_e2e
+      PLAYWRIGHT_CORE: /tmp/pw
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: pnpm
+        run: corepack enable
+      - name: install
+        run: pnpm install --frozen-lockfile
+      - name: shared build
+        run: pnpm shared:build
+      - name: schema
+        run: pnpm --filter web db:push:ci
+      - name: playwright-core and its headless Chromium
+        run: |
+          mkdir -p "$PLAYWRIGHT_CORE"
+          npm install --prefix "$PLAYWRIGHT_CORE" --no-save --no-audit --no-fund playwright-core@1.58.2
+          node "$PLAYWRIGHT_CORE/node_modules/playwright-core/cli.js" install --with-deps chromium-headless-shell
+      - name: lobby world map e2e
+        run: pnpm --filter web e2e:world

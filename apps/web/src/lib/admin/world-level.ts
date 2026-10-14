@@ -107,7 +107,7 @@ export async function setWorldLevel(
     reason: a.reason,
     by: a.by,
     now: a.now,
-    // The seasons table (a cold process has no S1 dates in env — season-v1.test.ts guards the env fallback).
+    // The seasons table (WP-11), never the env fallback: the override is refused in the season's last days.
     seasonEndsAt: a.seasonEndsAt === undefined ? (await seasonNow(db, a.now)).endsAt : a.seasonEndsAt,
   });
   if (!r.ok) return { ok: false, error: r.code, message: MESSAGE[r.code] };

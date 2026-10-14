@@ -1,6 +1,6 @@
 /**
  * World feed lines WP-7 writes (HW §11.1 table «Строки Feed»; plan WP-14: «`sector_closes`, `server_opened`
- * пишет WP-7»): the call sites and this stub of WP-14's producer API.
+ * пишет WP-7»): the call sites go through here to WP-14's producer `postFeed` (lib/world/events.ts).
  *
  *   sector_closes  `Sector C closes — low population`: when a server's open level goes down (the daily
  *                  recalculation or Vlad's override), one line per sector losing tiles. The change takes each
@@ -9,36 +9,17 @@
  *   server_opened  `Server EU-2 is open`: when a server leaves `starting` (its first room heartbeat, the
  *                  moment the picker offers it), to every server (feedChannels: allServers).
  *
- * WP-14's `postFeed(db, post, now)` lives in lib/world/events.ts (branch wp-14-chat-web, not on hex-world
- * yet), with the FeedPost shape below. Until it lands, `postFeed` here renders the line (shared feedText /
- * feedChannels), logs it and keeps the last lines in memory (tests, the local run); then its body becomes
- * `return postFeedWp14(db, post, now)` (an import of events.ts's postFeed) — the call sites do not change.
+ * WP-14's postFeed writes the line to `sys:<world>` (and Global for `global` kinds) with its gap, queue and
+ * merging (lib/chat/feed.ts). It runs its own transactions: call it after the change is committed. The
+ * process also keeps the last lines it posted (recentFeedPosts: tests, the local run's log).
  */
-import { feedChannels, feedText, type FeedKind } from "@extract/shared";
+import { feedText, type FeedKind } from "@extract/shared";
 import type { Db } from "../inventory/db";
+import { postFeed as postWorldFeed, type FeedPost, type FeedPostResult } from "./events";
 
-/** WP-14's FeedPost (lib/world/events.ts on wp-14-chat-web), field for field. */
-export interface FeedPost {
-  kind: FeedKind;
-  /** The server where it happened ("eu1"). */
-  world: string;
-  /** Template fields of CHAT.FEED[kind].text (sector, server, …). */
-  fields: Readonly<Record<string, string | number>>;
-  userId?: string | null;
-  guildId?: string | null;
-  tag?: string | null;
-  /** Every server, for `allServers` kinds (server_opened). */
-  worlds?: readonly string[];
-}
+export type { FeedPost, FeedPostResult };
 
-/** WP-14's FeedPostResult. */
-export interface FeedPostResult {
-  channels: string[];
-  outcome: Record<string, "merged" | "queued">;
-  published: number;
-}
-
-/** The last lines the stub took (newest last). */
+/** The last lines this process posted (newest last). */
 const recent: Array<{ at: number; kind: FeedKind; world: string; text: string; channels: string[] }> = [];
 const KEEP = 200;
 
@@ -46,14 +27,12 @@ export function recentFeedPosts(): ReadonlyArray<{ at: number; kind: FeedKind; w
   return recent;
 }
 
-/** Stub of WP-14's postFeed: the line and its channels, logged and kept in memory; nothing is published yet. */
-export async function postFeed(_db: Db, post: FeedPost, now: number): Promise<FeedPostResult> {
-  const text = feedText(post.kind, post.fields).slice(0, 400);
-  const channels = feedChannels(post.kind, post.world, post.worlds ?? [post.world]);
-  recent.push({ at: now, kind: post.kind, world: post.world, text, channels });
+/** WP-14's postFeed, and the line kept in memory. */
+export async function postFeed(db: Db, post: FeedPost, now: number): Promise<FeedPostResult> {
+  const r = await postWorldFeed(db, post, now);
+  recent.push({ at: now, kind: post.kind, world: post.world, text: feedText(post.kind, post.fields).slice(0, 400), channels: r.channels });
   if (recent.length > KEEP) recent.splice(0, recent.length - KEEP);
-  console.info(`[feed] ${post.world} ${post.kind}: ${text} → ${channels.join(" ")} (WP-14 publishes it)`);
-  return { channels, outcome: {}, published: 0 };
+  return r;
 }
 
 /** Posts a feed line without ever failing the caller (a level change or a heartbeat must not fail on the feed). */

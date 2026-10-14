@@ -30,9 +30,8 @@ export async function dayActiveFill(db: Q, worldId: string, now: number): Promis
   return Number(r.rows[0]?.a ?? 0) / SERVER.CAPACITY;
 }
 
-/** POST /api/guild/home-server {serverId}: the leader's change (GS §5.6). */
+/** POST /api/guild/home-server {serverId}: the leader's change (GS §5.6). The season end — the seasons table (WP-11) unless given. */
 export async function setHomeServer(db: Db, userId: string, serverId: string, now: number, seasonEndsAtIn?: number | null): Promise<HomeServerResult> {
-  // The seasons table (a cold process has no S1 dates in env — season-v1.test.ts guards the env fallback).
   const seasonEndsAt = seasonEndsAtIn === undefined ? (await seasonNow(db, now)).endsAt : seasonEndsAtIn;
   return db.transaction(async (tx) => {
     const g = await tx.execute<{ guild_id: string; role: string; home_server_id: string | null; home_set_at: Date | string | null }>(sql`

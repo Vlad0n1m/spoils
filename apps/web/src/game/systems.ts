@@ -87,6 +87,12 @@ export interface GameContext {
    * (grenades.ts draws the throw preview); null otherwise.
    */
   grenadeAim?(): { angle: number; frac: number } | null;
+  /**
+   * E has a target of its own right now — a body, container, ground item or lock in reach (the HUD's F hint,
+   * the server's Match.interact rule); a hint E cannot act on (bag full, a lock without its key) is not one.
+   * Systems that take Interact (a hex gate) step aside while it is true. Absent = false.
+   */
+  interactTarget?(): boolean;
   /** Party pings and emote bubbles still up (comms.ts CommsStore, fed by the renderer). */
   comms?(): CommsStore | null;
   /** The ping / emote wheel while it is open (comms.ts), else null. */
@@ -106,13 +112,21 @@ export interface GameSystem {
   isInputBlocked?(): boolean;
   /** A UI command that has no key of its own here (the touch MAP button). True when handled. */
   command?(name: SystemCommand): boolean;
+  /**
+   * The F hint this system offers when E has no target of its own (GameContext.interactTarget false): a hex
+   * gate's `F — cross to Ridgeback · T2`. The first system with one wins; it also lights the touch Use button.
+   */
+  interactHint?(): string | null;
   /** Screen resize. */
   resize?(width: number, height: number, ctx: GameContext): void;
   /** Release textures, audio nodes, listeners. Must be safe to call twice. */
   dispose(): void;
 }
 
-/** Commands the renderer forwards to systems (GameSystem.command). */
-export type SystemCommand = "toggleMap";
+/**
+ * Commands the renderer forwards to systems (GameSystem.command). `interact` goes to the systems first
+ * (a hex gate starts its channel with C2S.GATE, gates-system.ts); unhandled, it is the usual C2S.INTERACT.
+ */
+export type SystemCommand = "toggleMap" | "interact";
 
 export type SystemFactory = () => GameSystem;

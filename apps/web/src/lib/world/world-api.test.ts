@@ -601,6 +601,19 @@ describe("meWorld", () => {
     const later = await meWorld(db, u.userId, WC.wipeAt);
     assert.equal(later.activeEntry?.rejoinable, false);
   });
+  test("firstRaidDue (WP-9, HW §8.5): true until an extraction on the first-raid chain; a death does not end it", async () => {
+    const u = await user();
+    const s = shardReq();
+    await openShard(db, s);
+    const due = async () => ((await meWorld(db, u.userId, OPEN_NOW)) as { firstRaidDue?: boolean }).firstRaidDue;
+    assert.equal(await due(), true);
+    const died = await addEntry({ matchId: s.matchId, cycleId: C, userId: u.userId, status: "exited" });
+    await addExit({ matchId: s.matchId, cycleId: C, userId: u.userId, exit: "dead", entryId: died, firstRaid: 3 });
+    assert.equal(await due(), true, "a first raid that ended in death leaves the player a newcomer");
+    const out = await addEntry({ matchId: s.matchId, cycleId: C, userId: u.userId, status: "exited" });
+    await addExit({ matchId: s.matchId, cycleId: C, userId: u.userId, exit: "extract", entryId: out, firstRaid: 5 });
+    assert.equal(await due(), false);
+  });
   test("guest save prompt: a guest's newest extraction on the first-raid chain, until asked; any device", async () => {
     const g = randomUUID();
     const s = shardReq();

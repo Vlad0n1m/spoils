@@ -57,3 +57,11 @@ export function hudPanel(id: string): ScreenRect | null {
 export function hudPanelsVersion(): number {
   return version;
 }
+
+/** A room switch (raid-reset.ts): forget every report; the panels still shown report again when they re-show. */
+export function clearHudPanels(): void {
+  if (panels.size === 0) return;
+  panels.clear();
+  list = [];
+  version++;
+}
