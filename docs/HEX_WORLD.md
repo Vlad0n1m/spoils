@@ -675,6 +675,11 @@ x, y, r, 16 точек прибытия, укрытия коридора),
   краях.
 - Бюджет генерации на телефоне ≤ 400 мс (замерить на Seeker, среднем Android в TWA и iPhone в iframe iDos, WP-6).
   **План Б:** `GET /api/world/tile/<mapId>.bin` — immutable, кэш CDN, файлы готовит CI, клиент проверяет хэш.
+- **В коде (WP-9):** `game/map-worker.ts` (воркер; без него — главный поток), `game/map-build.ts` (сборка тайла без общего
+  мемо `generateMap`), `game/map-cache.ts` (LRU, текущая карта закреплена; префетч — выбор тайла в лобби, ворота ближе
+  `GATE.PREFETCH_PX`, старт канала); `ground-chunks.ts` `hexChunkSkip` — чанки вне гекса не пекутся, под ними заливка
+  кромки; `map-art.ts` `paintHexFrame` — кромка, контур, ворота с именами соседей и сторона `home` на миникарте и во
+  вкладке `Tile`.
 
 ## 7. Ворота и переходы
 
@@ -1821,6 +1826,10 @@ type WorldHexDto = {
   Новичок до первой эвакуации выбора не видит.
 - Снаряжение на тайле при ≤ 5 мин до вайпа: красный баннер `Your raider is on Red Mesa (T3) — wipes in 4:10. Rejoin`.
 - Устаревшая оболочка (`protocolV` или хэш раскладки) — вместо PLAY `Update required`, тикет не тратится.
+- **В коде (WP-9):** панель `components/menu/world-panel.tsx` (вкладки Map и Servers), карта `hex-map.tsx`, модель
+  `lib/lobby/world-map.ts` (виды тайлов, лист, `Auto`, строка PLAY, баннер вайпа), данные — `lib/lobby/world-context.tsx`
+  через адаптер `lib/lobby/hex-api.ts` (до WP-7 — мок `hex-mock.ts` с плашкой `Preview data`). Кадр карты в лобби —
+  по открытым тайлам (запечатанные за ними могут обрезаться рамкой). Выбор тайла — план §5 п. 171.
 
 ### 12.3 Рейд: переход без перезагрузки
 - **`GameRenderer.switchRoom(room, map)` уже в v1:** `Application`, текстуры и атласы переиспользуются; пересобираются
@@ -1833,6 +1842,11 @@ type WorldHexDto = {
 - Новые системы `gates` (зоны, кольцо канала, подписи из `BattleState.gates`) и `wipeEscape` (стрелка); `C2S.READY`.
 - Оверлей `M` получает вкладки `Tile | World` (на телефоне — тап по миникарте, цели 44 px); вкладка World — тот же
   `<HexMap>`, `/api/world/hex` опрашивается раз в 15 с только пока вкладка открыта.
+- **В коде (WP-9):** `switchRoom` отдаёт `Application`, текстуры и атласы новому рендереру комнаты B (план §5 п. 173),
+  при ошибке — новый рендерер; `battle-screen.tsx` ведёт хоп: `S2C.TRANSIT` → экран `Crossing…` → вход в B по
+  `hostPath` с транзит-тикетом и хэшем карты B → `C2S.READY` после первого кадра; код закрытия 4106 — не обрыв; сбой хопа —
+  путь переподключения (`rejoinOnly` по состоянию хопа). Карточка новой комнаты — `CROSSING`. Синглтоны —
+  `game/raid-reset.ts`. Вкладки `Tile | World` — `components/raid-world-map.tsx`.
 
 ### 12.4 Предупреждения о вайпе и стрелка
 `T = TILE.CYCLE_MS − clockMs` по часам комнаты, пороги `TILE.WARN_AT_S`.
@@ -1854,6 +1868,10 @@ type WorldHexDto = {
 
 Кандидатов нет — стрелка красная, `No safe exit`, ведёт к воротам с наибольшим остатком. На T3/T4 пилюля эвакуации —
 `No extract on this tile — use a gate`.
+
+**В коде (WP-9):** `game/wipe-escape.ts` (`pickEscape`, стрелка в экранном слое), пилюля и тосты — `game/hud.ts`
+`hexWipeView` из `wipeWarnLabels` (тосты warn10 / warn5 держатся несколько секунд, баннеры warn3 / warn1 — до следующего
+порога, пульс краёв с warn1), ворота — `game/gates-system.ts`.
 
 ### 12.5 Выбор сервера (только лобби)
 - `GET /api/world/servers` — публичный, `s-maxage=10`: `[{id, name, region, players, capacity, status:
