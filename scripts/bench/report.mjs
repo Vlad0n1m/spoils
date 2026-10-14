@@ -125,12 +125,13 @@ function crowd(c, label) {
   if (!c) return;
   console.log(`\n### Crowd frames, ${label} (${c.file}; ${c.data.runs[0]?.webgl ?? ""}; scene ${c.data.runs[0]?.result.mapId ?? ""})\n`);
   const ks = c.data.runs[0]?.result.samples.map((x) => x.k) ?? [];
-  console.log(row(["CPU", ...ks.map((k) => `K ${k}: JS p50 / p95`), "per character p50 / p95", "of it: characters' update at max K, p50", "frames > 16.7 ms at max K", "load"]));
-  console.log(sep(ks.length + 5));
+  console.log(row(["CPU", ...ks.map((k) => `K ${k}: JS p50 / p95`), "per character p50 / p95", "of it: characters' update at max K, p50", "frames > 16.7 ms at max K", "rAF gap p95: K 0 → max K", "load"]));
+  console.log(sep(ks.length + 6));
   for (const r of c.data.runs) {
     const x = r.result;
+    const first = x.samples[0];
     const last = x.samples[x.samples.length - 1];
-    console.log(row([`${r.rate}×`, ...x.samples.map((s) => `${s.js.p50} / ${s.js.p95}`), `${x.perCharP50Ms} / ${x.perCharP95Ms}`, last ? String(last.chars.p50) : "—", last ? `${last.over16} of ${last.frames}` : "—", `${r.load1}→${r.loadAfter}`]) + (x.error ? ` **${x.error}**` : ""));
+    console.log(row([`${r.rate}×`, ...x.samples.map((s) => `${s.js.p50} / ${s.js.p95}`), `${x.perCharP50Ms} / ${x.perCharP95Ms}`, last ? String(last.chars.p50) : "—", last ? `${last.over16} of ${last.frames}` : "—", first && last ? `${first.gap.p95} → ${last.gap.p95}` : "—", `${r.load1}→${r.loadAfter}`]) + (x.error ? ` **${x.error}**` : ""));
   }
 }
 
@@ -142,10 +143,10 @@ function tileCrowd(t) {
   console.log(sep(9));
   for (const x of d.densities) console.log(row([x.mapId, String(x.seats), String(x.npcs), String(x.containers), `${x.playableMpx2} / ${x.walkableMpx2}`, `${x.per100.seats} / ${x.per100.npcs} / ${x.per100.containers}`, `${x.containersInView.p95} / ${x.containersInView.max}`, `${x.npcsInView.p95} / ${x.npcsInView.max}`, String(x.humansPerViewUniform)]));
   console.log("");
-  console.log(row(["map", "drive", "humans / NPC", "step CPU avg / p99 / max, ms", "step wall p99 / max", "NPC brains", "awake NPC avg / max", "shots", "drawn players p95 / max", "drawn NPC p95 / max", "drawn total p50 / p95 / p99 / max", "containers in view p95"]));
+  console.log(row(["map", "drive (min × seeds)", "humans / NPC", "step CPU avg / p99 / max, ms", "step wall p99 / max", "NPC brains", "awake NPC avg / max", "shots", "drawn players p95 / max", "drawn NPC p95 / max", "drawn total p50 / p95 / p99 / max", "containers in view p95"]));
   console.log(sep(12));
   for (const r of d.runs) {
-    console.log(row([r.mapId, r.drive, `${r.humans} / ${r.npcs}`, `${r.stepCpu.mean} / ${r.stepCpu.p99} / ${r.stepCpu.max}`, `${r.stepWall.p99} / ${r.stepWall.max}`, `${Math.round(r.npcBrainShare * 100)} %`, `${r.awakeAvg} / ${r.awakeMax}`, String(r.shots), `${r.drawnPlayers.p95} / ${r.drawnPlayers.max}`, `${r.drawnNpcs.p95} / ${r.drawnNpcs.max}`, `${r.drawnTotal.p50} / ${r.drawnTotal.p95} / ${r.drawnTotal.p99} / ${r.drawnTotal.max}`, String(r.containersInView.p95)]) + (r.errors.length ? ` **${r.errors.join("; ")}**` : ""));
+    console.log(row([r.mapId, `${r.drive} (${r.minutes} min × ${r.seeds?.length ?? 1})`, `${r.humans} / ${r.npcs}`, `${r.stepCpu.mean} / ${r.stepCpu.p99} / ${r.stepCpu.max}`, `${r.stepWall.p99} / ${r.stepWall.max}`, `${Math.round(r.npcBrainShare * 100)} %`, `${r.awakeAvg} / ${r.awakeMax}`, String(r.shots), `${r.drawnPlayers.p95} / ${r.drawnPlayers.max}`, `${r.drawnNpcs.p95} / ${r.drawnNpcs.max}`, `${r.drawnTotal.p50} / ${r.drawnTotal.p95} / ${r.drawnTotal.p99} / ${r.drawnTotal.max}`, String(r.containersInView.p95)]) + (r.errors.length ? ` **${r.errors.join("; ")}**` : ""));
   }
 }
 

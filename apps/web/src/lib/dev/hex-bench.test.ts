@@ -1,13 +1,16 @@
 /**
- * WP-6 bench core (docs/HEX_BENCH.md): the statistics the reports print, the tile list, the hop walk, and
- * the property the plan-B decision leans on — generating a tile without validation gives the same map
- * (mapHash equals the shipped world-s1a hash), so a phone may skip validateTile and check the hash only.
+ * WP-6 bench core (docs/HEX_BENCH.md): the statistics the reports print, the tile list, the hop walk, the
+ * crowd slope, and the bench's own check of the property decision HB-2 leans on — generating a tile without
+ * validation gives the same map (mapHash equals the shipped world-s1a hash). This file is not in CI (the web
+ * `test` script runs ui-numbers only); CI holds the property in packages/shared
+ * (src/map/hex/hex-tile-client.test.ts: same hash and the same MapData field by field).
  * Run (from apps/web): ../game-server/node_modules/.bin/tsx --test src/lib/dev/hex-bench.test.ts
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gateNeighbours, hexLayout, mapHash, worldMetaFile } from "@extract/shared";
 import { HOP_WALK, approxMapBytes, genTile, hopPath, layoutMapIds, percentile, roundSummary, summarize, timeTile } from "./hex-bench";
+import { slope } from "./hop-proto";
 
 test("percentile is nearest-rank and summarize reports n, mean, p50, p95, min, max", () => {
   const xs = Array.from({ length: 20 }, (_, i) => i + 1); // 1..20
@@ -61,4 +64,11 @@ test("timeTile reports every phase and the client path keeps the hash", () => {
   assert.equal(bytes.terrain, map.terrain.byteLength);
   assert.ok(bytes.other > 0);
   assert.throws(() => genTile("hex/s1a/9/9", "none"), /unknown hex tile/);
+});
+
+test("the crowd slope is the least-squares cost of one more character", () => {
+  assert.equal(slope([0, 8, 16, 32], [1, 2, 3, 5]), 0.125);
+  assert.ok(Math.abs(slope([0, 4, 8], [2, 2.5, 2.9]) - 0.1125) < 1e-9);
+  assert.ok(Number.isNaN(slope([4], [1])));
+  assert.ok(Number.isNaN(slope([3, 3], [1, 2])));
 });

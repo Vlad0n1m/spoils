@@ -9,9 +9,10 @@
  *     containers and NPCs at their posts;
  *  2. server — Match.step of one room with the tier's largest seat count (tileSeatCap, event tile) and its
  *     garrison, 20 Hz in simulated time: "tour" (every human stands in view of a different NPC post and is
- *     moved on every `hopMs`, HP topped up — the whole tile fighting at once, the worst case) and "scripted"
- *     (econ/human.ts agents with the mixed strategies, HP topped up so the seats stay full). Wall and
- *     main-thread CPU time per step (CPU is what a busy machine does not inflate);
+ *     moved on every `hopMs`, HP topped up — the whole tile fighting at once, the worst case; 10 min) and
+ *     "scripted" (econ/human.ts agents with the mixed strategies, HP topped up; 3 min before extraction opens ×
+ *     3 seeds, so every seat stays on the tile). Wall and main-thread CPU time per step (CPU is what a busy
+ *     machine does not inflate);
  *  3. what a client draws — per living human and sampled tick: the players and NPCs it receives (its row of
  *     the server vision matrix, as the room sends them) inside its view, and the containers there.
  *
@@ -21,7 +22,7 @@
  *
  * Run from apps/game-server (its tsx and tsconfig; --expose-gc for a clean heap between runs):
  *   cd apps/game-server && node --expose-gc --import tsx ../../scripts/bench/tile-crowd.mts [--minutes 10]
- *       [--drives tour,scripted] [--json ../../scripts/bench/out/tile-crowd.json]
+ *       [--scripted-minutes 3] [--seeds 3] [--drives tour,scripted] [--json ../../scripts/bench/out/tile-crowd.json]
  */
 import { writeFileSync } from "node:fs";
 import os from "node:os";
@@ -154,6 +155,8 @@ interface CrowdRun {
   humans: number;
   npcs: number;
   minutes: number;
+  /** One room per seed, samples pooled. */
+  seeds: number[];
   ticks: number;
   /** Match.step after 20 warm-up ticks: wall and main-thread CPU, ms. */
   stepWall: Summary & { p99: number };
@@ -193,17 +196,81 @@ function entryPoints(map: MapData, n: number): Array<{ x: number; y: number }> {
   return out;
 }
 
-function runRoom(mapId: string, tier: TileTier | 0, drive: Drive, minutes: number): { run: CrowdRun; m: Match } {
+interface Acc {
+  wall: number[];
+  cpu: number[];
+  drawnP: number[];
+  drawnN: number[];
+  drawnT: number[];
+  contIn: number[];
+  errors: string[];
+  ticks: number;
+  stepTotal: number;
+  npcTotal: number;
+  awakeSum: number;
+  awakeMax: number;
+  onMapSum: number;
+  npcDeaths: number;
+  humanDowns: number;
+  shots: number;
+  npcs: number;
+}
+
+/**
+ * One room per seed (match rng, loot, NPC roll on the Steppe, agents), the samples pooled. Scripted runs
+ * stop before extraction opens (MATCH.EXTRACT_OPEN_AT_MS, 3 min): the econ agents were written for raids
+ * and most of them leave through an extract then (on T2 half the seats queued at the single extract) —
+ * a full tile is what is measured here, so several short seeds instead of one long run.
+ */
+function runRoom(mapId: string, tier: TileTier | 0, drive: Drive, minutes: number, seeds: readonly number[]): { run: CrowdRun; m: Match } {
+  const acc: Acc = { wall: [], cpu: [], drawnP: [], drawnN: [], drawnT: [], contIn: [], errors: [], ticks: 0, stepTotal: 0, npcTotal: 0, awakeSum: 0, awakeMax: 0, onMapSum: 0, npcDeaths: 0, humanDowns: 0, shots: 0, npcs: 0 };
+  let m: Match | null = null;
+  for (const seed of seeds) {
+    gc?.();
+    m = oneRoom(mapId, tier, drive, minutes, seed, acc);
+  }
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const humans = seatsOf(tier);
+  return {
+    m: m!,
+    run: {
+      mapId,
+      tier,
+      drive,
+      humans,
+      npcs: Math.round(acc.npcs / Math.max(1, seeds.length)),
+      minutes,
+      seeds: [...seeds],
+      ticks: acc.ticks,
+      stepWall: sum99(acc.wall),
+      stepCpu: sum99(acc.cpu),
+      npcBrainShare: r2(acc.stepTotal > 0 ? acc.npcTotal / acc.stepTotal : 0),
+      awakeAvg: r2(acc.awakeSum / Math.max(1, acc.ticks)),
+      awakeMax: acc.awakeMax,
+      humansOnMapAvg: r2(acc.onMapSum / Math.max(1, acc.ticks)),
+      npcDeaths: acc.npcDeaths,
+      humanDowns: acc.humanDowns,
+      shots: acc.shots,
+      drawnPlayers: sum99(acc.drawnP),
+      drawnNpcs: sum99(acc.drawnN),
+      drawnTotal: sum99(acc.drawnT),
+      containersInView: roundSummary(summarize(acc.contIn)),
+      errors: acc.errors,
+    },
+  };
+}
+
+function oneRoom(mapId: string, tier: TileTier | 0, drive: Drive, minutes: number, seed: number, acc: Acc): Match {
   const humans = seatsOf(tier);
   let uid = 0;
   const m = new Match({
     roster: Array.from({ length: humans }, (_, i) => ({ userId: `crowd-${i}`, nickname: `Crowd${i}` })),
-    rng: mulberry32(SEED),
-    mapSeed: SEED,
+    rng: mulberry32(seed),
+    mapSeed: seed,
     mapId: mapId as MapId,
     newUid: () => `c${++uid}`,
     now: () => 1_700_000_000_000,
-    npcSpawns: tier === 0 ? maxNpcFill(SEED) : undefined,
+    npcSpawns: tier === 0 ? maxNpcFill(seed) : undefined,
   });
   const people = m.allRuntimes().filter((r) => !r.isNpc);
   const npcs = m.npcs.runtimes();
@@ -226,7 +293,7 @@ function runRoom(mapId: string, tier: TileTier | 0, drive: Drive, minutes: numbe
     };
   }
   const agents = drive === "scripted"
-    ? people.map((rt, i) => new HumanAgent(m, rt, { strategy: STRATEGIES[i % STRATEGIES.length]!, rng: mulberry32((SEED ^ (0x51ed + i * 7919)) >>> 0) }))
+    ? people.map((rt, i) => new HumanAgent(m, rt, { strategy: STRATEGIES[i % STRATEGIES.length]!, rng: mulberry32((seed ^ (0x51ed + i * 7919)) >>> 0) }))
     : [];
   // Tour stops (perf.bench.ts): every NPC post, 450 px off toward the map centre — in view, out of the post.
   const stops = m.npcs.squads.map((sq) => {
@@ -245,21 +312,8 @@ function runRoom(mapId: string, tier: TileTier | 0, drive: Drive, minutes: numbe
   };
 
   const ticks = Math.round((minutes * 60_000) / SERVER_TICK_MS);
-  const wall: number[] = [];
-  const cpu: number[] = [];
-  const drawnP: number[] = [];
-  const drawnN: number[] = [];
-  const drawnT: number[] = [];
-  const contIn: number[] = [];
-  const errors: string[] = [];
-  let stepTotal = 0;
-  let npcTotal = 0;
-  let awakeSum = 0;
-  let awakeMax = 0;
-  let onMapSum = 0;
-  let npcDeaths = 0;
-  let humanDowns = 0;
-  let shots = 0;
+  const { wall, cpu, drawnP, drawnN, drawnT, contIn, errors } = acc;
+  acc.npcs += npcs.length;
   const byIndex = new Map<number, PlayerRuntime>();
   for (const rt of m.allRuntimes()) byIndex.set(rt.rosterIndex, rt);
   for (let i = 0; i < ticks && !m.ended; i++) {
@@ -280,28 +334,29 @@ function runRoom(mapId: string, tier: TileTier | 0, drive: Drive, minutes: numbe
     }
     const dt = performance.now() - t0;
     const dc = cpuNow() - c0;
+    acc.ticks++;
     if (i >= 20) {
       wall.push(dt);
       cpu.push(dc);
-      stepTotal += dt;
-      npcTotal += npcMs - n0;
+      acc.stepTotal += dt;
+      acc.npcTotal += npcMs - n0;
     }
     for (const e of m.drainEvents() as MatchEvent[]) {
-      if (e.type === "shot") shots++;
+      if (e.type === "shot") acc.shots++;
       if (e.type === "kill") {
         const v = m.allRuntimes().find((r) => r.id === e.msg.victimId);
-        if (v?.isNpc) npcDeaths++;
-        else humanDowns++;
+        if (v?.isNpc) acc.npcDeaths++;
+        else acc.humanDowns++;
       }
     }
     m.vision.drainChanges();
     let awake = 0;
     for (const b of m.npcs.brains) if (b.rt.pub.alive && !b.rt.dormant) awake++;
-    awakeSum += awake;
-    awakeMax = Math.max(awakeMax, awake);
+    acc.awakeSum += awake;
+    acc.awakeMax = Math.max(acc.awakeMax, awake);
     let onMap = 0;
     for (const h of people) if (h.pub.alive && !h.exitReport) onMap++;
-    onMapSum += onMap;
+    acc.onMapSum += onMap;
     if (i >= 20 && i % 10 === 0) {
       for (const h of people) {
         if (!h.pub.alive || h.exitReport) continue;
@@ -322,38 +377,15 @@ function runRoom(mapId: string, tier: TileTier | 0, drive: Drive, minutes: numbe
       }
     }
   }
-  const r2 = (v: number) => Math.round(v * 100) / 100;
-  return {
-    m,
-    run: {
-      mapId,
-      tier,
-      drive,
-      humans,
-      npcs: npcs.length,
-      minutes,
-      ticks: wall.length + 20,
-      stepWall: sum99(wall),
-      stepCpu: sum99(cpu),
-      npcBrainShare: r2(stepTotal > 0 ? npcTotal / stepTotal : 0),
-      awakeAvg: r2(awakeSum / Math.max(1, ticks)),
-      awakeMax,
-      humansOnMapAvg: r2(onMapSum / Math.max(1, ticks)),
-      npcDeaths,
-      humanDowns,
-      shots,
-      drawnPlayers: sum99(drawnP),
-      drawnNpcs: sum99(drawnN),
-      drawnTotal: sum99(drawnT),
-      containersInView: roundSummary(summarize(contIn)),
-      errors,
-    },
-  };
+  return m;
 }
 
 // ------------------------------------------------------------------ main
 
 const minutes = Number(arg("minutes", "10"));
+/** Scripted: minutes per room (before extraction opens) and how many seeds. */
+const scriptedMinutes = Number(arg("scripted-minutes", "3"));
+const scriptedSeeds = Array.from({ length: Number(arg("seeds", "3")) }, (_, i) => SEED + i);
 const drives = arg("drives", "tour,scripted").split(",") as Drive[];
 const subjects = SUBJECTS.filter((s) => arg("only", "") === "" || arg("only", "").split(",").includes(s.mapId));
 const load0 = os.loadavg().map((l) => Math.round(l * 10) / 10);
@@ -362,15 +394,14 @@ const runs: CrowdRun[] = [];
 for (const s of subjects) {
   // Warm the map memo and the runtime caches first (a room on a warm map, as on a host after warmMap).
   generateMap(s.mapId as MapId);
-  const probe = runRoom(s.mapId, s.tier, "tour", 0);
+  const probe = runRoom(s.mapId, s.tier, "tour", 0, [SEED]);
   densities.push(density(probe.m.map, s.tier, probe.m));
   const d = densities[densities.length - 1]!;
   console.log(`${s.mapId}: seats ${d.seats}, NPC ${d.npcs}, containers ${d.containers}; playable ${d.playableMpx2} Mpx² (walkable ${d.walkableMpx2}); per 100 Mpx²: seats ${d.per100.seats}, NPC ${d.per100.npcs}, containers ${d.per100.containers}; in a view: containers p50 ${d.containersInView.p50} p95 ${d.containersInView.p95} max ${d.containersInView.max}, NPC p95 ${d.npcsInView.p95} max ${d.npcsInView.max}; humans uniform ${d.humansPerViewUniform}`);
   for (const drive of drives) {
-    gc?.();
-    const { run } = runRoom(s.mapId, s.tier, drive, minutes);
+    const { run } = drive === "scripted" ? runRoom(s.mapId, s.tier, drive, scriptedMinutes, scriptedSeeds) : runRoom(s.mapId, s.tier, drive, minutes, [SEED]);
     runs.push(run);
-    console.log(`  ${drive}: ${run.humans} humans (on map avg ${run.humansOnMapAvg}), ${run.npcs} NPC; step wall avg ${run.stepWall.mean} p99 ${run.stepWall.p99} max ${run.stepWall.max} | cpu avg ${run.stepCpu.mean} p99 ${run.stepCpu.p99} max ${run.stepCpu.max} ms; NPC brains ${Math.round(run.npcBrainShare * 100)} %; awake avg ${run.awakeAvg} max ${run.awakeMax}; NPC deaths ${run.npcDeaths}, human downs ${run.humanDowns}, shots ${run.shots}; drawn players p95 ${run.drawnPlayers.p95} max ${run.drawnPlayers.max}, NPC p95 ${run.drawnNpcs.p95} max ${run.drawnNpcs.max}, total p50 ${run.drawnTotal.p50} p95 ${run.drawnTotal.p95} p99 ${run.drawnTotal.p99} max ${run.drawnTotal.max}; containers in view p95 ${run.containersInView.p95}${run.errors.length ? ` | ERRORS ${run.errors.join("; ")}` : ""}`);
+    console.log(`  ${drive} (${run.minutes} min × ${run.seeds.length} seeds): ${run.humans} humans (on map avg ${run.humansOnMapAvg}), ${run.npcs} NPC; step wall avg ${run.stepWall.mean} p99 ${run.stepWall.p99} max ${run.stepWall.max} | cpu avg ${run.stepCpu.mean} p99 ${run.stepCpu.p99} max ${run.stepCpu.max} ms; NPC brains ${Math.round(run.npcBrainShare * 100)} %; awake avg ${run.awakeAvg} max ${run.awakeMax}; NPC deaths ${run.npcDeaths}, human downs ${run.humanDowns}, shots ${run.shots}; drawn players p95 ${run.drawnPlayers.p95} max ${run.drawnPlayers.max}, NPC p95 ${run.drawnNpcs.p95} max ${run.drawnNpcs.max}, total p50 ${run.drawnTotal.p50} p95 ${run.drawnTotal.p95} p99 ${run.drawnTotal.p99} max ${run.drawnTotal.max}; containers in view p95 ${run.containersInView.p95}${run.errors.length ? ` | ERRORS ${run.errors.join("; ")}` : ""}`);
   }
 }
 const report = {
@@ -383,6 +414,7 @@ const report = {
   budget: { stepAvgMs: PERF_BUDGET.SERVER_STEP_AVG_MS, stepP99Ms: PERF_BUDGET.SERVER_STEP_P99_MS, stepMaxMs: PERF_BUDGET.SERVER_STEP_MAX_MS },
   npcMaxPerRaid: NPC.MAX_PER_RAID,
   minutes,
+  scripted: { minutes: scriptedMinutes, seeds: scriptedSeeds },
   densities,
   runs,
 };
