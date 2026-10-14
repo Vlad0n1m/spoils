@@ -265,7 +265,7 @@ function openSetSettled(src: OpenLevelSource, from: number, to: number, changedA
  */
 export function rushRaiseDue(src: OpenLevelSource, samples: readonly FillSample[], now: number, layout: HexLayout = hexLayout()): boolean {
   const from = now - OPEN_LEVEL.RUSH_HOLD_MS;
-  const seen = samples.filter((s) => Number.isFinite(s.at) && s.at <= now).sort((a, b) => a.at - b.at);
+  const seen = samples.filter((s) => Number.isFinite(s.at) && s.at <= now).sort((a, b) => a.at - b.at || a.fill - b.fill);
   let i = -1;
   while (i + 1 < seen.length && seen[i + 1]!.at <= from) i++;
   if (i < 0) return false;

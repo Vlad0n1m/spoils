@@ -19,7 +19,7 @@ import {
   baseLevelLabel,
   lastMemberLabel,
   leaveGuildLabel,
-  leaveKeepsScoreLabel,
+  membersLabel,
   officersLabel,
   pendingActionLabel,
   recruitLabel,
@@ -37,7 +37,7 @@ import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q } from "../social/common";
 import { comparePresence, presenceOf } from "../social/rules";
 import { baseLevelOf, ensureBase } from "./base";
-import { BOARD_COUNTS_HOLDERS } from "./holders";
+import { guildLook, guildLooks } from "./cosmetics";
 import {
   addMember,
   cancelPending,
@@ -286,8 +286,10 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
       : [];
     const seats = await seatCounts(db, m.guildId);
     const level = await baseLevelOf(db, m.guildId);
-    // The board (top-10 place) matters to the leader's disband button and to the last member's leave.
-    const gs = await guildSeason(db, m.guildId, now, season, { board: m.role === "leader" || members.length === 1 });
+    // The top-10 place matters to the leader's disband button and to the last member's leave (M-6): the poll reads
+    // only the guild's top-10 marks (the guild-pending cron records the board's top places every few minutes);
+    // the disband and the leave themselves read the board now.
+    const gs = await guildSeason(db, m.guildId, now, season, { board: "marks" });
     const myPoints = gs.pointsOf.get(self) ?? 0;
     const pending = await pendingOf(db, m.guildId);
     const officers = members.filter((x) => x.role === "officer").length;
@@ -295,6 +297,7 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
     guild = {
       name: m.name,
       tag: m.tag,
+      look: await guildLook(db, m.guildId),
       description: g.rows[0]?.description ?? "",
       joinMode: m.joinMode,
       createdAt: ms(g.rows[0]?.created_at) ?? 0,
@@ -320,12 +323,9 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
         myPoints,
         hasPoints: gs.points > 0,
         rosterLocked: gs.rosterLocked,
-        // M-4: before the lock the leaver's points leave the score — once the board counts score holders
-        // (WP-11); until then the v0 board keeps them in the guild's sum, and the text says so.
-        leaveLabel:
-          gs.rosterLocked || BOARD_COUNTS_HOLDERS
-            ? leaveGuildLabel({ tag: m.tag, points: myPoints, rosterLocked: gs.rosterLocked })
-            : leaveKeepsScoreLabel(m.tag, myPoints),
+        // M-4: before the lock the leaver's points leave the score (the board counts score holders,
+        // lib/season/points.ts totalsCte); after it they stay, and the prize share goes.
+        leaveLabel: leaveGuildLabel({ tag: m.tag, points: myPoints, rosterLocked: gs.rosterLocked }),
         disbandLocked: disbandLocked(gs),
         leaveBlocked: lastBlock ? lastMemberLabel(lastBlock === "disband_locked") : null,
       },
@@ -412,8 +412,8 @@ export async function searchGuilds(
   const young = forLevel !== null && forLevel < BASE.RECRUIT_BELOW_LEVEL;
   const mainFree = sql`(select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is null) < ${BASE.SEATS}`;
   const recruitFree = sql`(select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is not null) < ${BASE.RECRUIT_SLOTS}`;
-  const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number; recruits: number; verified: number }>(sql`
-    select g.tag, g.name, g.description, g.join_mode,
+  const r = await db.execute<{ id: string; tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number; recruits: number; verified: number }>(sql`
+    select g.id::text as id, g.tag, g.name, g.description, g.join_mode,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
       (select count(*)::int from guild_members m where m.guild_id = g.id and m.recruit_since is not null) as recruits,
       (select count(*)::int from guild_members m where m.guild_id = g.id and ${verifiedSql(sql`m.user_id`, seasonId)}) as verified
@@ -425,6 +425,7 @@ export async function searchGuilds(
       ${young && opts.recruitFirst ? sql`(not ${mainFree} and ${recruitFree}) desc,` : sql``}
       members desc, g.created_at asc
     limit ${limit}`);
+  const looks = await guildLooks(db, r.rows.map((x) => x.id));
   return r.rows.map((x) => {
     const recruits = Number(x.recruits);
     const main = Number(x.members) - recruits;
@@ -437,6 +438,8 @@ export async function searchGuilds(
       members: Number(x.members),
       maxMembers: GUILD.MAX_MEMBERS,
       verified: Number(x.verified),
+      membersLabel: membersLabel(main, Number(x.verified)),
+      look: looks.get(x.id.toLowerCase())!,
       ...(forLevel === null ? {} : { seat: seat !== null, asRecruit: seat === "recruit" }),
     };
   });
@@ -485,9 +488,12 @@ export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | n
     from guild_members m join users u on u.id = m.user_id where m.guild_id = ${x.id}::uuid
     order by (m.role = 'leader') desc, (m.role = 'officer') desc, (m.recruit_since is not null) asc, m.joined_at, u.nickname`);
   const roll = roster.rows.map((m) => ({ nickname: m.nickname, level: Number(m.level), role: m.role, verified: Boolean(m.verified), recruit: Boolean(m.recruit) }));
+  const verified = roll.filter((m) => m.verified).length;
   return {
     roster: roll,
-    verified: roll.filter((m) => m.verified).length,
+    verified,
+    membersLabel: membersLabel(main, verified),
+    look: await guildLook(q, String(x.id)),
     tag: x.tag,
     name: x.name,
     description: x.description,
@@ -521,7 +527,11 @@ export interface GuildActionInput {
 }
 
 /** `runAt`: the action waits for an officer's veto until then (M-5, M-6, top-10 after T−21). */
-export type GuildActionResult = GuildResult<{ tag?: string; nickname?: string; name?: string; runAt?: number }>;
+/**
+ * `runAt`: the action is delayed (M-5, M-6, the top-10 delay) and runs then unless an officer cancels; `why` —
+ * the rule that delayed a kick or a hand-over (the route's answer names it with its rule-book label).
+ */
+export type GuildActionResult = GuildResult<{ tag?: string; nickname?: string; name?: string; runAt?: number; why?: "big_kick" | "top10" }>;
 
 /** One guild action of `me` (inputs already parsed by the route). */
 export async function guildAction(db: Db, me: string, action: GuildAction, input: GuildActionInput, now: number): Promise<GuildActionResult> {
@@ -762,7 +772,7 @@ async function onMember(
         if (delay > 0) {
           const runAt = await schedulePending(tx, { guildId: m.guildId, kind: "kick", targetId: them, actorId: me, now, delayMs: delay });
           await systemLine(tx, m.guildId, `Kick of ${target.nickname} pending`, now);
-          return { ...done, runAt } as const;
+          return { ...done, runAt, why: big ? "big_kick" : "top10" } as const;
         }
         await removeMember(tx, m.guildId, them, "kicked", now, { line: `${target.nickname} was removed from the guild` });
         return done;
@@ -792,7 +802,7 @@ async function onMember(
         if (delay > 0) {
           const runAt = await schedulePending(tx, { guildId: m.guildId, kind: "transfer", targetId: them, actorId: me, now, delayMs: delay });
           await systemLine(tx, m.guildId, `Leadership to ${target.nickname} pending`, now);
-          return { ...done, runAt } as const;
+          return { ...done, runAt, why: "top10" } as const;
         }
         // The old leader steps down to officer — or to member when the base level's officer seats are full.
         await transferLeadership(tx, m.guildId, me, them, now);

@@ -295,9 +295,87 @@ test("guild base: the admin edits of B-1 / B-3 — released_resources parsed str
   assert.equal(costScaleChangeDeny({ from: 1, to: BASE.COST_SCALE_EDIT_RANGE[1] + 1, seasonStartsAt: null, now: start }), "range");
 });
 
-test("guild base: the last member's and the v0 board's leave texts", async () => {
-  const { lastMemberLabel, leaveKeepsScoreLabel } = await import("./guild-base.js");
+test("guild base: the last member's leave texts", async () => {
+  const { lastMemberLabel } = await import("./guild-base.js");
   assert.equal(lastMemberLabel(false), "You are the last member of a guild with season points: disband it instead (it runs in 72 h).");
   assert.equal(lastMemberLabel(true), "You are the last member. Disband is locked until the season is final.");
-  assert.equal(leaveKeepsScoreLabel("ABC", 1_240), "Your 1,240 points stay in [ABC]'s score, but you lose your prize share");
+});
+
+test("guild base: cosmetic slots open by level, one per BaseLevel unlock key (B-7)", async () => {
+  const { guildSlots, isGuildSlot, slotLevel, slotOpen, slotOpensLabel } = await import("./guild-base.js");
+  assert.deepEqual(guildSlots(), ["tag_color", "emblem", "flag", "extract_anim", "tag_frame", "banner", "base_look"]);
+  assert.deepEqual(guildSlots().map(slotLevel), [2, 3, 4, 5, 6, 7, 8]);
+  for (const s of guildSlots()) {
+    assert.ok(BASE.LEVELS[slotLevel(s) - 1]!.unlocks.includes(BASE.SLOT_UNLOCK[s]), s);
+    assert.equal(slotOpen(s, slotLevel(s) - 1), false);
+    assert.equal(slotOpen(s, slotLevel(s)), true);
+    assert.equal(slotOpen(s, BASE.MAX_LEVEL), true);
+  }
+  assert.equal(isGuildSlot("flag"), true);
+  assert.equal(isGuildSlot("toString"), false);
+  assert.equal(slotOpensLabel("flag"), "Opens at Lv 4 · Depot");
+});
+
+test("guild base: the workshop — tiers by level, print BP × scale, the spend keeps the oil reserve (GS §4.6)", async () => {
+  const { printBp, printCostLabel, printDenyLabel, printPlan, workshopLabel, workshopLevel, workshopTier } = await import("./guild-base.js");
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].map(workshopTier), [0, 0, 0, 1, 1, 2, 2, 2]);
+  assert.deepEqual([workshopLevel(1), workshopLevel(2)], [4, 6]);
+  assert.equal(printBp(1), BASE.WORKSHOP.PRINT_BP[0]);
+  assert.equal(printBp(2, 0.5), Math.ceil(BASE.WORKSHOP.PRINT_BP[1] * 0.5));
+  assert.equal(printBp(1, Number.NaN), BASE.WORKSHOP.PRINT_BP[0], "a broken scale reads as 1");
+  assert.equal(printCostLabel(1), "250 BP from the base store + the print fee in SPOILS");
+  assert.equal(workshopLabel(0), "Workshop opens at Lv 4 · Depot");
+  assert.deepEqual([workshopLabel(1), workshopLabel(2)], ["Workshop I", "Workshop II"]);
+  assert.equal(printDenyLabel("workshop", 2), "This skin needs Workshop II (Lv 6 · Stronghold)");
+  assert.equal(printDenyLabel("fee"), "The print fee is not set yet");
+  // Fullest first, oil last and never below the reserve.
+  assert.deepEqual(printPlan({ store: { scrap: 200, water: 100, oil: 300 }, bp: 250, keepOilBp: 100 }), { ok: true, spend: { scrap: 200, water: 50 } });
+  assert.deepEqual(printPlan({ store: { scrap: 100, oil: 300 }, bp: 250, keepOilBp: 100 }), { ok: true, spend: { scrap: 100, oil: 150 } });
+  assert.deepEqual(printPlan({ store: { scrap: 100, oil: 200 }, bp: 250, keepOilBp: 100 }), { ok: false, code: "oil_reserve" });
+  assert.deepEqual(printPlan({ store: { scrap: 100 }, bp: 250, keepOilBp: 0 }), { ok: false, code: "bp" });
+});
+
+test("guild designs: one catalog per slot, stable ids, looks without art except the base looks; prices are Vlad's", async () => {
+  const { GUILD_DESIGNS, GUILD_PRINT_FEE_USD_CENTS, designOffLabel, designOnSale, guildDesign, slotDesigns } = await import("./guild-designs.js");
+  const { guildSlots } = await import("./guild-base.js");
+  assert.equal(new Set(GUILD_DESIGNS.map((d) => d.id)).size, GUILD_DESIGNS.length);
+  for (const d of GUILD_DESIGNS) {
+    assert.match(d.id, /^[a-z0-9_]{1,40}$/);
+    assert.match(d.hex, /^#[0-9a-f]{6}$/i);
+    if (d.slot === "emblem") assert.ok(d.glyph, d.id);
+    if (d.slot === "flag" || d.slot === "banner") assert.ok(d.pattern && d.hex2, d.id);
+    if (d.slot === "tag_frame") assert.ok(d.style, d.id);
+    assert.equal(d.art === false, d.slot === "base_look", d.id);
+    // No price typed here: B-7 «цены — Влада».
+    assert.equal(d.usdCents, null, d.id);
+    assert.equal(designOnSale(d), false);
+    assert.equal(designOffLabel(d), d.art === false ? "Coming soon" : "Price not set yet");
+  }
+  for (const s of guildSlots()) assert.ok(slotDesigns(s).length > 0, s);
+  assert.equal(guildDesign("gd_tag_sky")?.slot, "tag_color");
+  assert.equal(guildDesign("nope"), null);
+  assert.equal(GUILD_PRINT_FEE_USD_CENTS, null);
+  const priced = { ...guildDesign("gd_tag_sky")!, usdCents: 100 };
+  assert.equal(designOnSale(priced), true);
+  assert.equal(designOffLabel(priced), null);
+  assert.equal(designOnSale({ ...guildDesign("gd_base_oasis")!, usdCents: 100 }), false, "no art, no sale");
+});
+
+test("workshop skins: grant workshop, a tier each, a Player.skin code and a raid tint each", async () => {
+  const { workshopSkins } = await import("./economy.js");
+  const { SKIN_CODES, skinCode, skinTint } = await import("./pass.js");
+  const skins = workshopSkins();
+  assert.ok(skins.some((s) => s.workshop === 1) && skins.some((s) => s.workshop === 2));
+  const codes = skins.map((s) => skinCode(s.id));
+  assert.equal(new Set(codes).size, skins.length);
+  assert.ok(codes.every((c) => c >= 3), "codes 0–2 are the default, Alpha Veteran and Seeker looks");
+  assert.equal(new Set(Object.values(SKIN_CODES)).size, Object.keys(SKIN_CODES).length);
+  for (const s of skins) {
+    const t = skinTint(skinCode(s.id));
+    assert.ok(t !== null && t >= 0 && t <= 0xffffff, s.id);
+    // Halfway to white: every channel at least half.
+    assert.ok(((t! >> 16) & 255) >= 127 && ((t! >> 8) & 255) >= 127 && (t! & 255) >= 127, s.id);
+  }
+  assert.equal(skinTint(skinCode("s-ws-rust")), 0xf0bda2);
+  assert.deepEqual([skinTint(0), skinTint(1), skinTint(2), skinTint(99)], [null, null, null, null]);
 });

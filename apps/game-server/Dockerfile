@@ -22,7 +22,10 @@ FROM base AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /out/ .
-# Not root (security audit): the game server parses untrusted traffic and writes nothing to disk.
+# Crash reports (A-10, WP-13; CRASH_DIR in docker-compose.yml): the mount point exists owned by `node`,
+# so a new named volume there starts writable for the process below.
+RUN mkdir -p /data/crash && chown node:node /data/crash
+# Not root (security audit): the game server parses untrusted traffic; it writes only its crash report.
 USER node
 EXPOSE 2567
 CMD ["node", "dist/index.js"]

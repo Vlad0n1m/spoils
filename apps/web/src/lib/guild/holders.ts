@@ -11,20 +11,16 @@
  * are added as open spans, so a missed write never drops a member.
  */
 import { sql } from "drizzle-orm";
-import { prizeHolders, scoreHolders, tenureMs, type MemberEnd, type MembershipSpan } from "@extract/shared";
+import { isScoreHolder, prizeHolders, scoreHolders, tenureMs, type MemberEnd, type MembershipSpan } from "@extract/shared";
 import { seasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
-import type { Q } from "../social/common";
+import type { Db, Tx } from "../inventory/db";
+
+/** Any reader (a pool, a transaction, the board's narrowed one). */
+type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
 const ms = (d: Date | string | null): number | null => (d === null ? null : new Date(d).getTime());
 
-/**
- * The live season board counts a guild's score over its score holders (M-8). false while the board still
- * sums the guild's season rows by guild id (the v0 board, lib/season/points.ts: a voluntary leaver's points
- * stay in the old guild's score). The M-4 leave confirmation reads it, so it never promises what the board
- * does not do. WP-11 sets it to true in the commit that moves the board to scoreHoldersByGuild.
- */
-export const BOARD_COUNTS_HOLDERS = false;
 const uuidList = (ids: readonly string[]) => `{${ids.join(",")}}`;
 
 /** The season's roster lock (T−21) in wall ms; never in the preseason or without an end date. */
@@ -92,4 +88,54 @@ export async function scoreHoldersByGuild(q: Q, guildIds: readonly string[], at:
 export async function tenureOf(q: Q, userId: string, guildId: string, from: number, to: number): Promise<number> {
   const u = userId.toLowerCase();
   return tenureMs(await guildSpans(q, null, [u]), guildId.toLowerCase(), from, to);
+}
+
+/** (guild, user) pairs as two parallel arrays (lower-case ids), the shape the board's SQL unnests. */
+export interface ScorePairs {
+  guilds: string[];
+  users: string[];
+}
+
+/**
+ * The (guild, user) pairs whose season rows a guild's score does not count at `at` (M-4, M-8): the user is not
+ * a score holder of that guild — before the roster lock a voluntary leaver, or a kicked member who joined
+ * another guild since; from the lock on anyone outside the roster at the lock (a later joiner). Candidates
+ * come from the history — closed spans (left, kicked) of users who are not members of that guild now and,
+ * from the lock on, members who joined after it — and the rules book decides (isScoreHolder over all of the
+ * user's spans). A member who left before migration 038 has no history row: their points stay (the history
+ * cannot tell a leave from a kick). `guildId` narrows it to one guild.
+ */
+export async function nonHolderPairs(
+  q: Q,
+  season: Pick<SeasonInfo, "id" | "endsAt" | "preseason">,
+  at: number,
+  guildId: string | null = null,
+): Promise<ScorePairs> {
+  const lockAt = rosterLockAt(season);
+  const one = (col: string) => (guildId ? sql`and ${sql.raw(col)} = ${guildId.toLowerCase()}::uuid` : sql``);
+  const c = await q.execute<{ guild_id: string; user_id: string }>(sql`
+    select distinct h.guild_id::text as guild_id, h.user_id::text as user_id from guild_member_history h
+    where h.ended_at is not null and h."end" in ('left', 'kicked') ${one("h.guild_id")}
+      and not exists (select 1 from guild_members m where m.user_id = h.user_id and m.guild_id = h.guild_id)
+    ${at >= lockAt
+      ? sql`union select m.guild_id::text as guild_id, m.user_id::text as user_id from guild_members m
+          where m.joined_at > ${new Date(lockAt)} ${one("m.guild_id")}`
+      : sql``}`);
+  const out: ScorePairs = { guilds: [], users: [] };
+  if (c.rows.length === 0) return out;
+  const users = [...new Set(c.rows.map((x) => x.user_id.toLowerCase()))];
+  const spansOf = new Map<string, MembershipSpan[]>();
+  for (const s of await guildSpans(q, null, users)) {
+    const l = spansOf.get(s.userId);
+    if (l) l.push(s);
+    else spansOf.set(s.userId, [s]);
+  }
+  for (const x of c.rows) {
+    const u = x.user_id.toLowerCase();
+    const g = x.guild_id.toLowerCase();
+    if (isScoreHolder(spansOf.get(u) ?? [], g, at, lockAt)) continue;
+    out.guilds.push(g);
+    out.users.push(u);
+  }
+  return out;
 }

@@ -1,11 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { baseLevelLabel, itemDef } from "@extract/shared";
+import { itemDef, type GuildSlot } from "@extract/shared";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { Paged } from "@/components/paged";
-import type { GuildBaseDto, GuildErrorBody } from "@/lib/guild/types";
+import { ApiCallError, api } from "@/components/lobby/use-lobby";
+import { PayBox, useIntent } from "@/components/spoils-pay/pay-box";
+import type { GuildBaseDto, GuildDesignDto, GuildErrorBody, GuildLookDto, GuildPayOkBody } from "@/lib/guild/types";
+import type { IntentDto } from "@/lib/spoils-pay/ledger";
+import { GuildEmblem, GuildStrip, GuildTag } from "../guild-look";
 import type { ActResult } from "../party-context";
 
 /**
@@ -13,9 +17,11 @@ import type { ActResult } from "../party-context";
  * the next step with its gates (a resource not released reads "… not released — any N BP", B-1) and the
  * Upgrade button (leader and officers), power ("Powered · 41 rations of oil" / "Asleep — donate oil"),
  * today's ration (a kit per ammo type, B-4), the shared storage (deposit from the stash, take — B-6),
- * cosmetic slots by level and the journal the whole guild sees. Every text with a rule number comes
- * from the server, built by the rules book (guild-base.ts); this file types none. WP-10 adds the
- * Donate button (one line, guild-donate-dialog.tsx). No <form>: buttons only (the iDos frame).
+ * the cosmetic slots with the guild's designs (wear, buy for SPOILS — B-7) and the workshop (print a skin
+ * for a member: base BP + a SPOILS fee, GS §4.6; payments through PayBox), and the journal the whole guild
+ * sees. Every text with a rule number comes from the server, built by the rules book (guild-base.ts); this
+ * file types none. WP-10 adds the Donate button (one line, guild-donate-dialog.tsx). No <form>: buttons only
+ * (the iDos frame).
  */
 
 const REFRESH_MS = 15_000;
@@ -38,7 +44,37 @@ const LOG_LABEL: Readonly<Record<GuildBaseDto["log"][number]["kind"], string>> =
   deposit: "Storage",
   withdraw: "Storage",
   donate: "Donation",
+  design: "Design",
+  equip: "Looks",
+  print: "Workshop",
 };
+
+const NO_LOOK: GuildLookDto = { tagColor: null, tagFrame: null, emblem: null, flag: null, banner: null, extractAnim: null, baseLook: null };
+const usdText = (cents: number) => `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+
+/** A design's look in small: the tag chip, the emblem, the strip, or a colour dot (extract animation, base look). */
+function DesignSwatch({ slot, d, tag }: { slot: GuildSlot; d: GuildDesignDto; tag: string }) {
+  switch (slot) {
+    case "tag_color":
+      return <GuildTag tag={tag} look={{ ...NO_LOOK, tagColor: d.hex }} className="text-xs" />;
+    case "tag_frame":
+      return d.style ? <GuildTag tag={tag} look={{ ...NO_LOOK, tagFrame: { hex: d.hex, style: d.style } }} className="text-xs" /> : null;
+    case "emblem":
+      return d.glyph ? <GuildEmblem emblem={{ hex: d.hex, glyph: d.glyph }} size={24} /> : null;
+    case "flag":
+    case "banner":
+      return d.pattern ? <GuildStrip strip={{ hex: d.hex, hex2: d.hex2 ?? d.hex, pattern: d.pattern }} className="h-5 w-10" label={d.name} /> : null;
+    default:
+      return <span aria-hidden className="h-5 w-5 shrink-0 rounded-full border-2 border-black" style={{ background: d.hex }} />;
+  }
+}
+
+/** An order of the caller still waiting for payment: loads its intent and pays it. */
+function ResumePay({ intentId, label, onDone, onCancel }: { intentId: string; label: string; onDone: () => void; onCancel: () => void }) {
+  const { intent } = useIntent(intentId);
+  if (!intent) return <p className="font-body text-sm text-white/70">Loading the payment…</p>;
+  return <PayBox intent={intent} label={label} onDone={onDone} onCancel={onCancel} />;
+}
 
 function ago(at: number, now: number): string {
   const s = Math.max(0, Math.floor((now - at) / 1000));
@@ -49,12 +85,15 @@ function ago(at: number, now: number): string {
   return h < 48 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
 }
 
-export function GuildBaseTab({ run }: { run: Run }) {
+export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => void }) {
   const { visible } = useLobby();
   const [base, setBase] = useState<GuildBaseDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [ammo, setAmmo] = useState<string | null>(null);
+  const [pay, setPay] = useState<{ intent: IntentDto; label: string } | { intentId: string; label: string } | null>(null);
+  const [printFor, setPrintFor] = useState<string>("");
+  const printForId = useId();
 
   const load = useCallback(async () => {
     try {
@@ -78,6 +117,25 @@ export function GuildBaseTab({ run }: { run: Run }) {
     setBusy(key);
     await run(action, body);
     setBusy(null);
+    await load();
+  };
+  /** Starts a SPOILS purchase (a design for the guild, a print for a member) and opens its payment. */
+  const buy = async (key: string, url: string, body: Record<string, unknown>, label: string) => {
+    setBusy(key);
+    try {
+      const r = await api<GuildPayOkBody>(url, { body });
+      say?.({ ok: true, message: r.message });
+      setPay({ intent: r.intent, label });
+    } catch (e) {
+      say?.({ ok: false, message: e instanceof ApiCallError || e instanceof Error ? e.message : "Something went wrong. Try again." });
+    } finally {
+      setBusy(null);
+      await load();
+    }
+  };
+  const paid = async () => {
+    setPay(null);
+    say?.({ ok: true, message: "Paid. It is yours once the payment lands." });
     await load();
   };
 
@@ -233,19 +291,134 @@ export function GuildBaseTab({ run }: { run: Run }) {
         <p className={NOTE}>What went through the storage never counts as found loot.</p>
       </section>
 
+      {pay && (
+        <section aria-labelledby="b-pay" className={CARD}>
+          <h3 id="b-pay" className={H3}>
+            Payment
+          </h3>
+          {"intent" in pay ? (
+            <PayBox intent={pay.intent} label={pay.label} onDone={() => void paid()} onCancel={() => setPay(null)} />
+          ) : (
+            <ResumePay intentId={pay.intentId} label={pay.label} onDone={() => void paid()} onCancel={() => setPay(null)} />
+          )}
+        </section>
+      )}
+
       <section aria-labelledby="b-slots" className={CARD}>
         <h3 id="b-slots" className={H3}>
-          Slots and workshop
+          Guild looks
         </h3>
-        <ul className="paged-group" aria-label="What each level opens">
-          {base.unlocks.map((u) => (
-            <li key={u.key} className={clsx("font-body flex items-center justify-between gap-2 text-sm", u.open ? "text-white" : "text-white/50")}>
-              <span>{u.label}</span>
-              <span className="text-xs">{u.open ? "Open" : baseLevelLabel(u.level)}</span>
+        <ul className="paged-group" aria-label="Cosmetic slots">
+          {base.cosmetics.slots.map((sl) => (
+            <li key={sl.slot} className="font-body flex flex-col gap-1.5 rounded-xl border-2 border-black bg-black/30 p-2 text-sm">
+              <span className="flex items-center justify-between gap-2">
+                <b className={sl.open ? "text-white" : "text-white/50"}>{sl.label}</b>
+                <span className="text-xs text-white/60">{sl.opensLabel ?? (sl.worn ? "Worn" : "Empty")}</span>
+              </span>
+              {sl.open && (
+                <ul className="flex flex-col gap-1" aria-label={`${sl.label} designs`}>
+                  {sl.designs.map((d) => (
+                    <li key={d.id} className={clsx("flex items-center gap-2", !d.owned && d.off && "opacity-70")}>
+                      <DesignSwatch slot={sl.slot} d={d} tag={base.tag} />
+                      <span className="min-w-0 flex-1 truncate text-white/90">
+                        {d.name}
+                        {d.worn && <span className="text-zooa-lime"> · worn</span>}
+                        {!d.owned && d.off && <span className="text-white/55"> · {d.off}</span>}
+                      </span>
+                      {base.cosmetics.canManage &&
+                        (d.owned ? (
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => void go(`e:${d.id}`, "design/equip", { slot: sl.slot, design: d.worn ? null : d.id })}
+                            className={d.worn ? BTN_DARK : BTN_WHITE}
+                          >
+                            {d.worn ? "Take off" : "Wear"}
+                          </button>
+                        ) : d.off === null && d.usdCents !== null ? (
+                          <button
+                            type="button"
+                            disabled={busy !== null || pay !== null}
+                            onClick={() => void buy(`b:${d.id}`, "/api/guild/design/buy", { design: d.id }, `${d.name} for [${base.tag}]`)}
+                            className={BTN_LIME}
+                          >
+                            {usdText(d.usdCents)}
+                          </button>
+                        ) : null)}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>
-        <p className={NOTE}>A level opens a slot; the designs are in the store. The base never adds seats, points or power.</p>
+        <p className={NOTE}>A level opens a slot; designs are bought for SPOILS (half goes to the season pool). Looks only: no seats, points or power.</p>
+      </section>
+
+      <section aria-labelledby="b-workshop" className={CARD}>
+        <h3 id="b-workshop" className={H3}>
+          {base.cosmetics.workshop.label}
+        </h3>
+        <p className={NOTE}>A printed skin is bound to the member it is printed for. The base store pays the BP, the printer pays the fee.</p>
+        {base.cosmetics.workshop.feeLabel && <p className="font-body text-sm text-amber-200">{base.cosmetics.workshop.feeLabel}</p>}
+        {base.cosmetics.canManage && base.cosmetics.workshop.tier > 0 && (
+          <div className="font-body flex flex-wrap items-center gap-2 text-sm text-white/85">
+            <label htmlFor={printForId}>Print for</label>
+            <select
+              id={printForId}
+              value={printFor}
+              onChange={(e) => setPrintFor(e.target.value)}
+              className="min-h-11 min-w-0 flex-1 rounded-xl border-[3px] border-black bg-[#1d2333] px-2 text-white"
+            >
+              <option value="">Pick a member</option>
+              {base.cosmetics.workshop.members.map((m) => (
+                <option key={m.nickname} value={m.nickname}>
+                  {m.nickname}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <ul className="paged-group" aria-label="Workshop skins">
+          {base.cosmetics.workshop.skins.map((k) => {
+            const owner = base.cosmetics.workshop.members.find((m) => m.nickname === printFor);
+            const owns = owner?.owns.includes(k.id) ?? false;
+            return (
+              <li key={k.id} className="font-body flex items-center gap-2 rounded-xl border-2 border-black bg-black/30 px-2 py-1.5 text-sm">
+                <span aria-hidden className="h-6 w-6 shrink-0 rounded-full border-2 border-black" style={{ background: k.hex }} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-white">{k.name}</span>
+                  <span className="block text-xs text-white/60">{k.deny ?? (owns ? `${printFor} has it` : k.costLabel)}</span>
+                </span>
+                {base.cosmetics.canManage && (
+                  <button
+                    type="button"
+                    disabled={busy !== null || pay !== null || k.deny !== null || !printFor || owns}
+                    onClick={() => void buy(`p:${k.id}`, "/api/guild/workshop/print", { skin: k.id, nickname: printFor }, `${k.name} for ${printFor}`)}
+                    className={BTN_LIME}
+                  >
+                    Print
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        {base.cosmetics.orders.length > 0 && (
+          <ul className="paged-group" aria-label="Waiting for your payment">
+            {base.cosmetics.orders.map((o) => {
+              const label = o.kind === "print" ? `${o.name} for ${o.nickname ?? "a member"}` : `${o.name} for [${base.tag}]`;
+              return (
+                <li key={o.id} className="font-body flex items-center gap-2 text-sm text-white/85">
+                  <span className="min-w-0 flex-1 truncate">Waiting for payment: {label}</span>
+                  <button type="button" disabled={pay !== null} onClick={() => setPay({ intentId: o.intentId, label })} className={BTN_WHITE}>
+                    Pay
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
       <section aria-labelledby="b-log" className={CARD}>

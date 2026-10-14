@@ -4,7 +4,7 @@
  * Guild panel and the public /g/<TAG> page. Players are named by nickname; user and guild ids never
  * leave the server (a guild is named by its tag). Times are wall ms.
  */
-import type { GuildJoinMode, GuildRole, Presence } from "@extract/shared";
+import type { BannerPattern, EmblemGlyph, FrameStyle, GuildJoinMode, GuildRole, GuildSlot, Presence } from "@extract/shared";
 
 export type { GuildJoinMode, GuildRole } from "@extract/shared";
 
@@ -74,6 +74,8 @@ export interface GuildRequestInDto {
 export interface GuildDto {
   name: string;
   tag: string;
+  /** What the guild wears (B-7): tag colour and frame, emblem, flag, banner. */
+  look: GuildLookDto;
   description: string;
   joinMode: GuildJoinMode;
   createdAt: number;
@@ -133,7 +135,7 @@ export interface GuildStorageRowDto {
 
 export interface GuildBaseLogDto {
   at: number;
-  kind: "upgrade" | "ration" | "deposit" | "withdraw" | "donate";
+  kind: "upgrade" | "ration" | "deposit" | "withdraw" | "donate" | "design" | "equip" | "print";
   nickname: string;
   /** One line ("Upgraded to Lv 2 · Camp", "Deposited Rifle", …). */
   text: string;
@@ -177,8 +179,8 @@ export interface GuildBaseDto {
     /** Deposit candidates from the caller's stash (not bound, not rations). */
     mine: Array<{ itemId: string | null; def: string; name: string; qty: number; rarity: number }>;
   };
-  /** Cosmetic slots and accesses by level (B-7). */
-  unlocks: Array<{ key: string; label: string; level: number; open: boolean }>;
+  /** B-7 designs in their slots and the workshop (GS §4.6; lib/guild/cosmetics.ts). */
+  cosmetics: GuildCosmeticsDto;
   /** Donations (WP-10): the window and the pending points live there; empty until it lands. */
   log: GuildBaseLogDto[];
 }
@@ -209,6 +211,10 @@ export interface GuildListItemDto {
   maxMembers: number;
   /** Members holding this season's pass. */
   verified: number;
+  /** The board's members line (GS §6.1, membersLabel): main seats of BASE.SEATS and the verified — "Members 18/20 · ✓ 9". */
+  membersLabel: string;
+  /** What the guild wears (B-7): its tag chip, emblem, flag and banner. */
+  look: GuildLookDto;
   /**
    * WP-12 (M-1/M-2): the search caller has a seat there — a free main seat or, below level 10, a free
    * recruit seat. Absent where the viewer is unknown (the public page): `members ≥ maxMembers` then.
@@ -350,7 +356,16 @@ export type GuildErrCode =
   | "storage_bound"
   | "storage_full"
   | "storage_take_limit"
-  | "storage_gone";
+  | "storage_gone"
+  | "design_unknown"
+  | "design_off_sale"
+  | "design_owned"
+  | "design_not_owned"
+  | "slot_locked"
+  | "cosmetic_pending"
+  | "print_workshop"
+  | "print_fee"
+  | "print_owned";
 
 export interface GuildErrorBody {
   error: GuildErrCode;
@@ -372,10 +387,78 @@ export interface GuildOkBody {
 }
 
 /** POST /api/guild/create success body: pay this intent (components/spoils-pay/pay-client.ts payIntent). */
+/** POST /api/guild/design/buy, /api/guild/workshop/print: the payment intent to pay (B-7, GS §4.6). */
+export interface GuildPayOkBody {
+  ok: true;
+  message: string;
+  intent: import("../spoils-pay/ledger").IntentDto;
+}
+
 export interface GuildCreateOkBody {
   ok: true;
   message: string;
   name: string;
   tag: string;
   intent: import("../spoils-pay/ledger").IntentDto;
+}
+
+/**
+ * What a guild wears (B-7; lib/guild/cosmetics.ts guildLooks): the tag colour and frame, the emblem, the flag
+ * and banner patterns (economy.ts BannerPattern), the names of the extract animation and the base look (drawn
+ * by the raid client / with their art). null = the slot is empty.
+ */
+export interface GuildLookDto {
+  tagColor: string | null;
+  tagFrame: { hex: string; style: FrameStyle } | null;
+  emblem: { hex: string; glyph: EmblemGlyph } | null;
+  flag: { hex: string; hex2: string; pattern: BannerPattern } | null;
+  banner: { hex: string; hex2: string; pattern: BannerPattern } | null;
+  extractAnim: string | null;
+  baseLook: string | null;
+}
+
+/** One design of a slot in the Base tab. */
+export interface GuildDesignDto {
+  id: string;
+  name: string;
+  hex: string;
+  hex2: string | null;
+  pattern: BannerPattern | null;
+  style: FrameStyle | null;
+  glyph: EmblemGlyph | null;
+  owned: boolean;
+  worn: boolean;
+  /** Vlad's price in US cents (null = not priced: not sold). */
+  usdCents: number | null;
+  /** Why it is not for sale now ("Price not set yet", "Coming soon"); null when owned or on sale. */
+  off: string | null;
+}
+
+/** The Base tab's slots, designs and workshop (GS §4.6). */
+export interface GuildCosmeticsDto {
+  /** The caller may buy, wear and print (leader, officers). */
+  canManage: boolean;
+  look: GuildLookDto;
+  slots: Array<{
+    slot: GuildSlot;
+    label: string;
+    open: boolean;
+    /** "Opens at Lv 4 · Depot" while closed. */
+    opensLabel: string | null;
+    worn: string | null;
+    designs: GuildDesignDto[];
+  }>;
+  workshop: {
+    tier: 0 | 1 | 2;
+    /** "Workshop I" / "Workshop II" / "Workshop opens at Lv 4 · Depot". */
+    label: string;
+    /** Vlad's print fee in US cents; null = not set (feeLabel says so). */
+    feeUsdCents: number | null;
+    feeLabel: string | null;
+    skins: Array<{ id: string; name: string; hex: string; tier: 1 | 2; costLabel: string; deny: string | null }>;
+    /** Members and the workshop skins each owns (the print's target picker). */
+    members: Array<{ nickname: string; owns: string[] }>;
+  };
+  /** The caller's own orders still waiting for payment (resume with PayBox). */
+  orders: Array<{ id: string; kind: "design" | "print"; itemId: string; name: string; nickname: string | null; intentId: string }>;
 }

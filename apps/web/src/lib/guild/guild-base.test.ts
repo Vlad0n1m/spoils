@@ -22,7 +22,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { BASE, GUILD, SEASON_RULES, baseLevel, lastMemberLabel, leaveKeepsScoreLabel, rationKit } from "@extract/shared";
+import { BASE, GUILD, SEASON_RULES, baseLevel, lastMemberLabel, leaveGuildLabel, rationKit } from "@extract/shared";
 import { MergeRefused, executeMerge, previewMerge } from "../account/merge";
 import { checkInvariants } from "../admin/invariants";
 import { guildBaseCheck } from "../admin/invariants/guild-base";
@@ -31,7 +31,8 @@ import type { SeasonInfo } from "../season/config";
 import { baseParams, getBaseState, upgradeBase } from "./base";
 import { foundGuild, getGuildState, guildAction, joinListFor, publicGuild, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
 import { guildSpans, prizeHoldersOf, scoreHoldersOf } from "./holders";
-import { recruitTermSweep, runDuePending } from "./members";
+import { exitForAccountDeletion, officerCapSweep, recruitTermSweep, runDuePending, topPlacesSweep } from "./members";
+import { guildSeasonStanding, seasonLeaderboard } from "../season/points";
 import { claimRation } from "./ration";
 import { depositToStorage, withdrawFromStorage } from "./storage";
 
@@ -470,22 +471,51 @@ describe("the top-10 delay after T−21 and the M-6 lock (GS §5.3, §5.4)", () 
     assert.equal(await roleOf(a), "member");
   });
 
-  test("M-6: a guild placed in the top 10 cannot disband even before the roster lock; a place won during the 72 h voids it", async () => {
+  test("M-6: a guild ever placed in the top 10 cannot disband until Final, even off the board now; a place won during the 72 h voids it", async () => {
     const a = await user();
     const g = await guild(a, [await user()]);
     await points(g.id, a, 40);
     await onBoard(g.id, 40);
     assert.ok(NOW < LOCK);
     assert.deepEqual(await act(a, "disband", { confirmTag: g.tag }), { ok: false, code: "disband_locked" });
+    // The read put the place on record (guild_top10_marks); the guild tab's poll reads the mark, not the board.
+    const mark = await db.execute<{ best_place: number }>(sql`select best_place from guild_top10_marks where season_id = 's1' and guild_id = ${g.id}::uuid`);
+    assert.equal(mark.rows[0]?.best_place, 1);
     assert.equal((await getGuildState(db, a.id, NOW)).guild!.season.disbandLocked, true);
-    // Off the board: the 72 h disband again.
+    // Off the board now: still locked — "a guild that was ever in the top 10" (GS M-6).
     await db.execute(sql`delete from season_guild_weeks where guild_id = ${g.id}::uuid`);
-    const r = await act(a, "disband", { confirmTag: g.tag });
+    assert.deepEqual(await act(a, "disband", { confirmTag: g.tag }, NOW + DAY), { ok: false, code: "disband_locked" });
+    assert.equal((await getGuildState(db, a.id, NOW + DAY)).guild!.season.disbandLocked, true);
+    // A guild never placed schedules the 72 h disband; a place won meanwhile voids it when due.
+    const b = await user();
+    const h = await guild(b, [await user()]);
+    await points(h.id, b, 40);
+    const r = await act(b, "disband", { confirmTag: h.tag });
     assert.ok(r.ok && r.runAt === NOW + BASE.DISBAND_DELAY_MS);
-    await onBoard(g.id, 40);
-    assert.equal(await runDuePending(db, NOW + BASE.DISBAND_DELAY_MS, g.id, SEASON), 0);
-    assert.deepEqual(await pendingRows(g.id), [["disband", "void"]]);
-    assert.ok((await getGuildState(db, a.id, NOW + BASE.DISBAND_DELAY_MS)).guild, "still there");
+    await onBoard(h.id, 40);
+    assert.equal(await runDuePending(db, NOW + BASE.DISBAND_DELAY_MS, h.id, SEASON), 0);
+    assert.deepEqual(await pendingRows(h.id), [["disband", "void"]]);
+    assert.ok((await getGuildState(db, b.id, NOW + BASE.DISBAND_DELAY_MS)).guild, "still there");
+  });
+
+  test("the guild-pending sweep records the board's top-10 places (topPlacesSweep); the preseason records none", async () => {
+    const guilds = [];
+    for (let i = 0; i < SEASON_RULES.TOP_PLACES + 2; i++) {
+      const u = await user();
+      const g = await guild(u, [], NOW - 30 * DAY, `T${String.fromCharCode(65 + i)}${i}`.slice(0, 4));
+      await onBoard(g.id, 1_000 - i * 10);
+      guilds.push(g);
+    }
+    assert.equal(await topPlacesSweep(db, NOW, SEASON), SEASON_RULES.TOP_PLACES);
+    const marks = await db.execute<{ guild_id: string; best_place: number }>(sql`select guild_id::text as guild_id, best_place from guild_top10_marks order by best_place`);
+    assert.deepEqual(marks.rows.map((x) => x.guild_id), guilds.slice(0, SEASON_RULES.TOP_PLACES).map((g) => g.id));
+    // A later sweep keeps the first time and the best place.
+    await db.execute(sql`update season_guild_weeks set points = 5000 where guild_id = ${guilds[SEASON_RULES.TOP_PLACES]!.id}::uuid`);
+    assert.equal(await topPlacesSweep(db, NOW + H, SEASON), SEASON_RULES.TOP_PLACES);
+    const again = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_top10_marks`);
+    assert.equal(again.rows[0]!.n, SEASON_RULES.TOP_PLACES + 1);
+    assert.equal(await topPlacesSweep(db, NOW, { ...SEASON, preseason: true }), 0);
+    assert.equal(await topPlacesSweep(db, END + H, SEASON), 0, "after the end nothing more is recorded");
   });
 
   test("a disband due just before the roster lock runs at its due time even when the sweep comes after the lock", async () => {
@@ -584,12 +614,74 @@ describe("the last member (M-6)", () => {
     assert.ok((await getGuildState(db, s.id, NOW)).guild, "nothing moved");
   });
 
-  test("M-4 text before the lock: the v0 board keeps a leaver's points in the guild's sum, so the text says they stay", async () => {
+  test("M-4 text before the lock: the leaver's points leave the guild's score (the board counts score holders)", async () => {
     const a = await user();
     const m = await user();
     const g = await guild(a, [m]);
     await points(g.id, m, 1_240);
-    assert.equal((await getGuildState(db, m.id, NOW)).guild!.season.leaveLabel, leaveKeepsScoreLabel(g.tag, 1_240));
+    assert.equal((await getGuildState(db, m.id, NOW)).guild!.season.leaveLabel, leaveGuildLabel({ tag: g.tag, points: 1_240, rosterLocked: false }));
+    assert.equal((await getGuildState(db, m.id, LOCK + H)).guild!.season.leaveLabel, leaveGuildLabel({ tag: g.tag, points: 1_240, rosterLocked: true }));
+  });
+});
+
+/** A season row of `u` in guild `guildId` and the guild's week cache, as awardPoints writes them (raid points, one week). */
+async function earn(guildId: string, u: U, pts: number, week = "2026-11-23") {
+  await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+    values ('s1', ${guildId}::uuid, ${u.id}::uuid, 'extract', ${randomUUID()}, ${pts}, ${pts}, ${week}, ${new Date(NOW - DAY)})`);
+  await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points, bonus) values ('s1', ${guildId}::uuid, ${week}, ${pts}, 0)
+    on conflict (season_id, guild_id, week) do update set points = season_guild_weeks.points + excluded.points`);
+}
+const boardPoints = async (tag: string, at: number) => (await seasonLeaderboard(db, SEASON, null, 50, at)).rows.find((r) => r.tag === tag)?.points ?? 0;
+const standingOf = async (guildId: string, u: U, at: number) => guildSeasonStanding(db, SEASON, guildId, u.id, at);
+
+describe("M-4 on the board: a guild's score is its score holders' rows (M-8, lib/season/points.ts totalsCte)", () => {
+  test("before the lock: a leaver's points leave the board and the standing; a kicked member's stay until they join another guild", async () => {
+    const a = await user();
+    const l = await user();
+    const k = await user();
+    const g = await guild(a, [l, k]);
+    await earn(g.id, a, 100);
+    await earn(g.id, l, 40);
+    await earn(g.id, k, 30);
+    assert.equal(await boardPoints(g.tag, NOW), 170);
+    assert.ok((await act(l, "leave")).ok);
+    assert.equal(await boardPoints(g.tag, NOW + H), 130, "the leaver's 40 left the score");
+    let st = await standingOf(g.id, a, NOW + H);
+    assert.equal(st.points, 130);
+    assert.equal(st.weekPoints, 130);
+    assert.ok(!st.members.some((x) => x.nickname === l.nick), "the leaver is off the guild's list");
+    // k holds 30 / 130 of the season points (≥ 2 %): the leader's kick runs after 24 h.
+    assert.ok((await act(a, "kick", { nickname: k.nick }, NOW + H)).ok);
+    assert.equal(await runDuePending(db, NOW + 26 * H), 1);
+    assert.equal(await boardPoints(g.tag, NOW + 26 * H), 130, "a kick keeps the points in the score (M-5)");
+    st = await standingOf(g.id, a, NOW + 26 * H);
+    assert.deepEqual(st.members.filter((x) => x.nickname === k.nick).map((x) => [x.points, x.member]), [[30, false]]);
+    // Joining another guild before the lock takes them out of the old score (M-8).
+    const b = await user();
+    const g2 = await guild(b, [], NOW - 30 * DAY);
+    assert.ok((await act(k, "join", { tag: g2.tag }, NOW + 2 * DAY)).ok);
+    assert.equal(await boardPoints(g.tag, NOW + 2 * DAY), 100);
+    // The rows stay on record: the personal contribution is journaled (season_points untouched).
+    const rows = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_points where guild_id = ${g.id}::uuid`);
+    assert.equal(rows.rows[0]!.n, 3);
+  });
+
+  test("from the lock on: the roster at the lock holds the score — a leaver's points stay, a later joiner brings none", async () => {
+    const a = await user();
+    const l = await user();
+    const g = await guild(a, [l]);
+    await earn(g.id, a, 100);
+    await earn(g.id, l, 40);
+    assert.ok((await act(l, "leave", {}, LOCK + H)).ok);
+    assert.equal(await boardPoints(g.tag, LOCK + 2 * H), 140, "after the lock the leaver's points stay (M-4)");
+    const late = await user();
+    assert.ok((await act(late, "join", { tag: g.tag }, LOCK + 2 * DAY)).ok);
+    await earn(g.id, late, 25);
+    assert.equal(await boardPoints(g.tag, LOCK + 3 * DAY), 140, "a joiner after the lock brings no points (M-8)");
+    // A member who left before migration 038 has no history row: their points stay (leave or kick is unknown).
+    const ghost = await user();
+    await earn(g.id, ghost, 7);
+    assert.equal(await boardPoints(g.tag, LOCK + 3 * DAY), 147);
   });
 });
 
@@ -628,7 +720,7 @@ describe("Join list after the first extraction and the public page (M-2, GS §4.
     const vet = await user({ level: 12 });
     await session(vet);
     assert.deepEqual((await joinListFor(db, vet.id, "")).map((x) => [x.tag, x.seat, x.asRecruit]), [[small.tag, true, false], [full.tag, false, false]]);
-    // Recruits sit only in guilds whose main seats are full (decision 86), so the size order agrees with the
+    // Recruits sit only in guilds whose main seats are full (decision 117), so the size order agrees with the
     // recruit-first clause; the clause keeps it so whatever the size tie-breaks become.
     assert.deepEqual((await searchGuilds(db, "", 20, 3, { recruitFirst: true })).map((x) => x.tag), [full.tag, small.tag]);
   });

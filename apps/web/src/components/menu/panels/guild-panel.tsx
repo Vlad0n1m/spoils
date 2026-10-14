@@ -26,6 +26,7 @@ import type {
   GuildChatLineDto,
   GuildDto,
   GuildListItemDto,
+  GuildLookDto,
   GuildMemberDto,
   GuildPublicDto,
   GuildSearchDto,
@@ -42,6 +43,7 @@ import { CHIP_TONE, PresenceDot } from "./friends-panel";
 import { VerifiedBadge } from "../verified-badge";
 import { SeasonTab } from "./season-tab";
 import { GuildBaseTab } from "./guild-base-tab";
+import { GuildEmblem, GuildTag } from "../guild-look";
 import { PayBox, useIntent } from "@/components/spoils-pay/pay-box";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
 import type { GuildCreateOkBody } from "@/lib/guild/types";
@@ -164,7 +166,7 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
         <SeasonTab inGuild={guild !== null} onGuild={() => onTab("guild")} />
       ) : tab === "base" ? (
         guild ? (
-          <GuildBaseTab run={run} />
+          <GuildBaseTab run={run} say={say} />
         ) : (
           <NoGuildHint text="Join or create a guild to build its base." onGuild={() => onTab("guild")} />
         )
@@ -263,23 +265,19 @@ function Row({ children, className }: { children: React.ReactNode; className?: s
   return <li className={clsx("flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-white/[0.04] px-2 py-1.5 short:min-h-12 short:py-1", className)}>{children}</li>;
 }
 
-function TagChip({ tag, className }: { tag: string; className?: string }) {
-  return (
-    <span className={clsx("font-body shrink-0 rounded-lg border-2 border-black bg-zooa-lime px-1.5 text-sm font-black tracking-wider text-black", className)}>
-      [{tag}]
-    </span>
-  );
+/** The guild tag in the guild's tag colour and frame (B-7; lime without a design). */
+function TagChip({ tag, look, className }: { tag: string; look?: GuildLookDto | null; className?: string }) {
+  return <GuildTag tag={tag} look={look} className={clsx("text-sm", className)} />;
 }
 
 function GuildLine({ g, sub }: { g: GuildListItemDto; sub?: string }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2.5">
-      <TagChip tag={g.tag} />
+      <TagChip tag={g.tag} look={g.look} />
       <span className="min-w-0">
         <span className="block truncate text-base tracking-wide text-white">{g.name}</span>
         <span className="font-body block truncate text-xs text-white/70 lg:text-[0.8125rem]">
-          {g.members}/{g.maxMembers}
-          {g.verified > 0 ? ` · ${g.verified} verified` : ""} · {MODE_LABEL[g.joinMode]}
+          {g.membersLabel} · {MODE_LABEL[g.joinMode]}
           {g.asRecruit ? " · Recruit seat" : ""}
           {sub ? ` · ${sub}` : g.description ? ` · ${g.description}` : ""}
         </span>
@@ -653,7 +651,8 @@ function GuildTab({
   return (
     <>
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3 short:p-2">
-        <TagChip tag={guild.tag} className="text-base" />
+        <TagChip tag={guild.tag} look={guild.look} className="text-base" />
+        <GuildEmblem emblem={guild.look.emblem} size={32} />
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-xl tracking-wide text-white short:text-lg">{guild.name}</h3>
           <p className="font-body truncate text-xs text-white/70 lg:text-[0.8125rem]">

@@ -7,6 +7,7 @@ import { publicGuild } from "@/lib/guild/guild";
 import type { GuildPublicDto } from "@/lib/guild/types";
 import { BRAND } from "@/lib/brand";
 import { VerifiedBadge } from "@/components/menu/verified-badge";
+import { GuildEmblem, GuildStrip, GuildTag } from "@/components/menu/guild-look";
 
 export const dynamic = "force-dynamic";
 
@@ -42,8 +43,9 @@ export async function generateMetadata({ params }: { params: Promise<{ tag: stri
 
 /**
  * Public guild invite page /g/<TAG> (docs/GUILDS.md "Ссылка-приглашение", for Telegram / Discord /
- * X): name, tag, the base level (GS §4.1: the base is the guild's status here), main and recruit seats
- * (M-1, M-2), verified = season pass holders, description, the roster with
+ * X): name, tag, the base level (GS §4.1: the base is the guild's status here), what the guild wears (B-7:
+ * tag colour and frame, emblem, flag, banner), main and recruit seats (M-1, M-2), verified = season pass
+ * holders, description, the roster with
  * verified checks; Join / Request leads to /play?guild=<TAG>, which opens
  * the lobby's Guild panel on this guild (sign-in / register first when needed). Server-rendered.
  */
@@ -64,14 +66,20 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
           </div>
         ) : (
           <div className="toon-panel bg-[#161b28]/95 p-6 md:p-8">
+            <GuildStrip strip={g.look.banner} className="-mx-2 mb-4 h-6 md:-mx-4" label="Guild banner" />
             <p className="text-xs uppercase tracking-[0.25em] text-white/60">{BRAND.name} guild</p>
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/lobby/menu_guilds.png" alt="" className="h-16 w-16 object-contain" draggable={false} />
-              <span className="font-body rounded-xl border-[3px] border-black bg-zooa-lime px-2 py-0.5 text-2xl font-black tracking-wider text-black">
-                [{g.tag}]
-              </span>
+              {g.look.emblem ? (
+                <GuildEmblem emblem={g.look.emblem} size={64} />
+              ) : (
+                <>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src="/lobby/menu_guilds.png" alt="" className="h-16 w-16 object-contain" draggable={false} />
+                </>
+              )}
+              <GuildTag tag={g.tag} look={g.look} className="rounded-xl border-[3px] px-2 py-0.5 text-2xl" />
               <h1 className="toon-text min-w-0 break-words text-3xl tracking-wide text-white md:text-4xl">{g.name}</h1>
+              <GuildStrip strip={g.look.flag} className="h-8 w-12" label="Guild flag" />
             </div>
             <dl className="font-body mt-5 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
               <div className="rounded-xl bg-white/[0.05] p-3">

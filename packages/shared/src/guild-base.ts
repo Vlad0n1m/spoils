@@ -107,6 +107,23 @@ export const BASE = {
     banner_slot: "Banner slot",
     base_look_slot: "Base look slot",
   } as Readonly<Record<string, string>>,
+  /** B-7: the BaseLevel.unlocks key that opens each cosmetic slot (one design worn per slot; the designs: guild-designs.ts). */
+  SLOT_UNLOCK: {
+    tag_color: "tag_color_slot",
+    emblem: "emblem_slot",
+    flag: "flag_slot",
+    extract_anim: "extract_anim_slot",
+    tag_frame: "tag_frame_slot",
+    banner: "banner_slot",
+    base_look: "base_look_slot",
+  },
+  /**
+   * The workshop (GS §4.6): a character skin printed for a member from the base store's BP plus a SPOILS print
+   * fee (50/50, Vlad's price — guild-designs.ts). UNLOCK: the BaseLevel.unlocks keys of Workshop I (L4) and II
+   * (L6); a workshop prints the skins of its tier and below. PRINT_BP by tier, × base_cost_scale (rounded up):
+   * the plan's default until WP-18 calibrates it (~1 day of a core guild's carry for tier 1, §4.2).
+   */
+  WORKSHOP: { UNLOCK: ["workshop_1", "workshop_2"], PRINT_BP: [250, 500] },
   /** M-1: 20 seats (GUILD.MAX_MEMBERS) + 4 recruit seats; the base level never adds seats. */
   SEATS: GUILD.MAX_MEMBERS,
   RECRUIT_SLOTS: 4,
@@ -803,15 +820,6 @@ export function lastMemberLabel(locked: boolean): string {
     : `You are the last member of a guild with season points: disband it instead (it runs in ${BASE.DISBAND_DELAY_MS / HOUR} h).`;
 }
 
-/**
- * M-4 leave confirmation while the live board still sums a guild's season rows by guild id (the v0
- * board; WP-11 moves it to the score holders of lib/guild/holders.ts): the leaver's points stay in the
- * score there — "Your 1,240 points stay in [ABC]'s score, but you lose your prize share".
- */
-export function leaveKeepsScoreLabel(tag: string, points: number): string {
-  return `Your ${fmtThousands(points)} points stay in [${tag}]'s score, but you lose your prize share`;
-}
-
 /** Members line of the guild tab with the recruit seats: "Members 18/20 · Recruits 2/4". */
 export function seatsLabel(main: number, recruits: number): string {
   return `Members ${fmtThousands(main)}/${BASE.SEATS} · Recruits ${fmtThousands(recruits)}/${BASE.RECRUIT_SLOTS}`;
@@ -825,4 +833,99 @@ export function recruitSeatsOpenLabel(): string {
 /** Officer cap of the base level (BaseLevel.officers): "Officers 3/4". */
 export function officersLabel(officers: number, level: number): string {
   return `Officers ${fmtThousands(officers)}/${fmtThousands(baseLevel(level).officers)}`;
+}
+
+// ---------------------------------------------------------------- B-7 cosmetic slots and the workshop
+
+/** A cosmetic slot of the guild (GS §4.6, B-7): one design worn in each slot its base level opened. */
+export type GuildSlot = keyof typeof BASE.SLOT_UNLOCK;
+
+/** The slots in level order. */
+export function guildSlots(): GuildSlot[] {
+  return (Object.keys(BASE.SLOT_UNLOCK) as GuildSlot[]).sort((a, b) => slotLevel(a) - slotLevel(b));
+}
+
+export function isGuildSlot(v: unknown): v is GuildSlot {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(BASE.SLOT_UNLOCK, v);
+}
+
+/** The base level that opens `slot` (the first level whose unlocks name it). */
+export function slotLevel(slot: GuildSlot): number {
+  return BASE.LEVELS.find((l) => l.unlocks.includes(BASE.SLOT_UNLOCK[slot]))?.level ?? BASE.MAX_LEVEL;
+}
+
+/** The slot is open at base level `level` (levels never fall, so an open slot stays open). */
+export function slotOpen(slot: GuildSlot, level: number): boolean {
+  return baseLevel(level).level >= slotLevel(slot);
+}
+
+/** "Opens at Lv 4 · Depot". */
+export function slotOpensLabel(slot: GuildSlot): string {
+  return `Opens at ${baseLevelLabel(slotLevel(slot))}`;
+}
+
+/** The workshop tier open at `level`: 0 (none), 1 (Workshop I) or 2 (Workshop II). */
+export function workshopTier(level: number): 0 | 1 | 2 {
+  const open = openUnlocks(level);
+  return open.includes(BASE.WORKSHOP.UNLOCK[1]) ? 2 : open.includes(BASE.WORKSHOP.UNLOCK[0]) ? 1 : 0;
+}
+
+/** The base level of a workshop tier. */
+export function workshopLevel(tier: 1 | 2): number {
+  return BASE.LEVELS.find((l) => l.unlocks.includes(BASE.WORKSHOP.UNLOCK[tier - 1]!))?.level ?? BASE.MAX_LEVEL;
+}
+
+/** BP a print of a `tier` skin takes from the base store (× base_cost_scale, rounded up). */
+export function printBp(tier: 1 | 2, scale: number = BASE.COST_SCALE_DEFAULT): number {
+  return Math.ceil(BASE.WORKSHOP.PRINT_BP[tier - 1]! * costScale(scale));
+}
+
+export type PrintDeny = "workshop" | "fee" | "owned" | "bp" | "oil_reserve";
+
+/**
+ * The BP of the base store a print spends (GS §4.6): the fullest resources first, oil last and never below
+ * `keepOilBp` (a week of rations, as an upgrade, B-3). Pure; "bp" when the store is short, "oil_reserve" when
+ * only the oil reserve would cover it.
+ */
+export function printPlan(i: { store: BaseStore; bp: number; keepOilBp: number }): { ok: true; spend: Partial<Record<ResourceKey, number>> } | { ok: false; code: "bp" | "oil_reserve" } {
+  const bp = roundBp(nonNeg(i.bp));
+  if (storeTotalBp(i.store) < bp) return { ok: false, code: "bp" };
+  const free = (r: ResourceKey) => Math.max(0, have(i.store, r) - (r === "oil" ? nonNeg(i.keepOilBp) : 0));
+  const order = [...RESOURCE_KEYS].sort((a, b) => Number(a === "oil") - Number(b === "oil") || free(b) - free(a));
+  const spend: Partial<Record<ResourceKey, number>> = {};
+  let left = bp;
+  for (const r of order) {
+    const n = roundBp(Math.min(free(r), left));
+    if (n <= 0) continue;
+    spend[r] = n;
+    left = roundBp(left - n);
+  }
+  return left > 0 ? { ok: false, code: "oil_reserve" } : { ok: true, spend };
+}
+
+/** "Workshop I" / "Workshop II", or where it opens: "Workshop opens at Lv 4 · Depot". */
+export function workshopLabel(tier: 0 | 1 | 2): string {
+  if (tier === 0) return `Workshop opens at ${baseLevelLabel(workshopLevel(1))}`;
+  return BASE.UNLOCK_LABEL[BASE.WORKSHOP.UNLOCK[tier - 1]!] ?? "Workshop";
+}
+
+/** What a print takes: "250 BP from the base store + the print fee in SPOILS". */
+export function printCostLabel(tier: 1 | 2, scale: number = BASE.COST_SCALE_DEFAULT): string {
+  return `${fmtThousands(printBp(tier, scale))} BP from the base store + the print fee in SPOILS`;
+}
+
+/** Why a print of a `skinTier` skin is refused (PrintDeny), for the Base tab. */
+export function printDenyLabel(code: PrintDeny, skinTier: 1 | 2 = 1): string {
+  switch (code) {
+    case "workshop":
+      return `This skin needs ${workshopLabel(skinTier)} (${baseLevelLabel(workshopLevel(skinTier))})`;
+    case "fee":
+      return "The print fee is not set yet";
+    case "owned":
+      return "They already have this skin";
+    case "bp":
+      return "Not enough BP in the base store";
+    case "oil_reserve":
+      return `Keep ${BASE.UPGRADE_KEEP_OIL_DAYS} days of ration oil — donate more first`;
+  }
 }

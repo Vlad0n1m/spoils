@@ -9,6 +9,7 @@ import {
   GUILD_TAG_RE,
   lastMemberLabel,
   leaveCooldownLabel,
+  printDenyLabel,
   rationDenyLabel,
   seasonTagHoldLabel,
   storageDenyLabel,
@@ -295,4 +296,14 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
   storage_full: { status: 409, message: storageDenyLabel("full") },
   storage_take_limit: { status: 409, message: storageDenyLabel("take_limit") },
   storage_gone: { status: 404, message: "That is not in the storage (or your stash) any more." },
+  // B-7 designs and the workshop (GS §4.6).
+  design_unknown: { status: 404, message: "No such design." },
+  design_off_sale: { status: 409, message: "That design is not on sale yet." },
+  design_owned: { status: 409, message: "The guild already owns that design." },
+  design_not_owned: { status: 409, message: "Buy that design for the guild first." },
+  slot_locked: { status: 409, message: "The base level has not opened that slot yet." },
+  cosmetic_pending: { status: 409, message: "Another officer is paying for that right now." },
+  print_workshop: { status: 409, message: "The base's workshop can't print that skin yet." },
+  print_fee: { status: 409, message: printDenyLabel("fee") },
+  print_owned: { status: 409, message: printDenyLabel("owned") },
 };

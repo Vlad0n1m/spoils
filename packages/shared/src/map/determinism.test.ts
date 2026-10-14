@@ -42,6 +42,8 @@ test("map generator sources use only deterministic math", () => {
   const files = sources();
   assert.ok(files.includes("generate.ts") && files.includes("buildings.ts") && files.includes("query.ts"));
   assert.ok(files.includes("hex/shape.ts") && files.includes("hex/schedule.ts"), "map/hex/* is covered");
+  // The hex tile generator (WP-5): every module of it is under the same rules.
+  for (const f of ["hex/tile.ts", "hex/plan.ts", "hex/gates.ts", "hex/site.ts", "hex/recipe.ts", "hex/biomes.ts"]) assert.ok(files.includes(f), f);
   const hits: string[] = [];
   for (const f of files) {
     const lines = code(readFileSync(dir + f, "utf8")).split("\n");
@@ -50,6 +52,37 @@ test("map generator sources use only deterministic math", () => {
     });
   }
   assert.deepEqual(hits, []);
+});
+
+/**
+ * A sort comparator with a full tie-break (HW §6.8): `(a, b) => a - b` on primitives (equal values are
+ * the same value), or a chain with `||` down to a key no two elements share (an index, a position).
+ * `.sort()` without a comparator only sorts typed arrays of numbers here.
+ */
+function sortWithoutTieBreak(line: string): boolean {
+  for (let at = line.indexOf(".sort("); at >= 0; at = line.indexOf(".sort(", at + 1)) {
+    const rest = line.slice(at + ".sort(".length);
+    if (rest.startsWith(")")) continue;
+    if (/^\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*=>\s*(\1\s*-\s*\2|\2\s*-\s*\1)\s*\)/.test(rest)) continue;
+    if (!rest.includes("||")) return true;
+  }
+  return false;
+}
+
+test("map generator sort comparators break every tie (HW §6.8)", () => {
+  const hits: string[] = [];
+  for (const f of sources()) {
+    code(readFileSync(dir + f, "utf8")).split("\n").forEach((line, i) => {
+      if (sortWithoutTieBreak(line)) hits.push(`${f}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(hits, []);
+  // Self-check.
+  assert.ok(sortWithoutTieBreak("cands.sort((p, q) => q.tier - p.tier);"));
+  assert.ok(sortWithoutTieBreak("xs.sort((a, b) => a.at - b.at)"));
+  assert.ok(!sortWithoutTieBreak("xs.sort((a, b) => a.at - b.at || a.i - b.i)"));
+  assert.ok(!sortWithoutTieBreak("ns.sort((a, b) => a - b)"));
+  assert.ok(!sortWithoutTieBreak("const s = Float64Array.from(v).sort();"));
 });
 
 test("the grep itself catches violations (self-check)", () => {

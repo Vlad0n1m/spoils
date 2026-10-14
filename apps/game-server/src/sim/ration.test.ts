@@ -2,17 +2,19 @@
  * Guild ration in a raid (WP-12, docs/GUILD_SEASON_RULES.md §4.4): a `ration_*` loadout entry is carried as
  * its base def with ITEM_FLAG.RATION — the clients' reload and heal use it as is, the HUD counts it — and the
  * server keeps it bound: it never merges with a bought stack, cannot be dropped, never reaches the corpse
- * (it vanishes at death), never goes on the ground when a swap displaces it, and leaves at the extract as
+ * (it vanishes at death), never goes on the ground when a swap displaces it (sim/containers.ts takeSlot: with
+ * room it moves to another slot, still a ration; without room it vanishes), and leaves at the extract as
  * `ration_*` again (the web puts it back as a ration, never as bought ammo).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEM_FLAG, type SlotKey } from "@extract/shared";
+import { ITEM_FLAG, type ContainerSpot, type SlotKey } from "@extract/shared";
 import { ammoCount, consumeUnits, placeItem } from "./bag.js";
+import { takeFromLoot } from "./containers.js";
 import { killPlayer } from "./death.js";
 import { extractPlayer } from "./extraction.js";
 import { makeItem, toSettled } from "./items.js";
-import { advance, enter, snapshotOf, worldMatch } from "./test-utils.js";
+import { advance, enter, giveItem, ids, place, rtOf, run, snapshotOf, testMap, testMatch, worldMatch } from "./test-utils.js";
 
 const rationKit = (user: string) =>
   snapshotOf(user, [
@@ -86,4 +88,46 @@ test("ration: the extract reports it as ration_* (back to the stash as a ration)
     out.filter((i) => !i.uid).map((i) => [i.def, i.qty]).sort(),
     [["ammo_light", 30], ["ration_ammo_light", 60], ["ration_bandage", 1]].sort(),
   );
+});
+
+/**
+ * A one-player match with a crate of 30 bought light ammo next to the player, who carries a 60-round ration
+ * in p0 and junk in the other pockets (`roomy`: p3 left empty); no backpack. The crate is open and searched.
+ */
+function rationSwap(roomy: boolean) {
+  const crate: ContainerSpot = { x: 1100, y: 1500, kind: "crate", tier: 1, zone: null };
+  const m = testMatch(1, { map: testMap({ containers: [crate] }) });
+  m.containers.roll = () => [makeItem("ammo_light", { qty: 30 })];
+  const [a] = ids(m);
+  place(m, a!, 1040, 1500);
+  const rt = rtOf(m, a!);
+  const s = rt.self.slots;
+  for (const k of [...s.keys()]) if (/^(p\d|b\d+|bp)$/.test(k)) s.delete(k);
+  giveItem(m, a!, "ration_ammo_light", "p0" as SlotKey, { qty: 60 });
+  for (const k of roomy ? ["p1", "p2"] : ["p1", "p2", "p3"]) giveItem(m, a!, "junk_gpu", k as SlotKey);
+  assert.ok(m.interact(a!));
+  run(m, 5_000);
+  const loot = m.state.loot.get("c0")!;
+  const key = [...loot.slots.keys()][0]!;
+  return { m, rt, s, key };
+}
+
+test("ration: a take onto its slot moves it to a free slot, still a ration", () => {
+  const { m, rt, s, key } = rationSwap(true);
+  assert.equal(takeFromLoot(m, rt, { from: "loot", key, uid: "", def: "ammo_light", to: "p0" as SlotKey }), null);
+  assert.equal(s.get("p0")!.qty, 30);
+  assert.equal(s.get("p0")!.flags & ITEM_FLAG.RATION, 0, "the bought stack sits in p0");
+  assert.equal(s.get("p3")!.qty, 60);
+  assert.equal(s.get("p3")!.flags & ITEM_FLAG.RATION, ITEM_FLAG.RATION, "the ration moved, still bound");
+  assert.equal(m.ground.byId.size, 0);
+});
+
+test("ration: displaced by a take with no room left, it vanishes and never reaches the ground", () => {
+  const { m, rt, s, key } = rationSwap(false);
+  assert.equal(takeFromLoot(m, rt, { from: "loot", key, uid: "", def: "ammo_light", to: "p0" as SlotKey }), null);
+  assert.equal(s.get("p0")!.def, "ammo_light");
+  assert.equal(s.get("p0")!.qty, 30);
+  assert.equal(s.get("p0")!.flags & ITEM_FLAG.RATION, 0);
+  assert.equal([...s.values()].filter((i) => i.flags & ITEM_FLAG.RATION).length, 0, "the ration is gone");
+  assert.equal(m.ground.byId.size, 0, "nothing on the ground (a bought stack would have dropped there)");
 });

@@ -93,7 +93,7 @@ export async function resetDb(db: Db): Promise<void> {
     credit_ledger, dog_tag_payouts, economy_params, economy_daily, listings, trades, money_ledger,
     match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples,
     guild_bases, guild_base_store, guild_donations, guild_base_log, guild_rations, guild_storage, guild_member_history,
-    guild_pending_actions, guild_tag_holds
+    guild_pending_actions, guild_tag_holds, guild_designs, guild_slots, guild_cosmetic_orders, guild_top10_marks
     restart identity cascade`);
 }
 

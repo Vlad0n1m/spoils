@@ -21,8 +21,9 @@
  */
 
 import { SOLID, type CollisionIndex, type Rect } from "../geometry.js";
-import { ROOM_KEYS, roomKeyDef } from "../item-defs.js";
-import type { LootTier, MapData, MapRect } from "./types.js";
+import { ROOM_KEYS, roomKeyDef, tierKeyDef } from "../item-defs.js";
+import { GEN } from "../world-rules.js";
+import type { LootTier, MapData, MapRect, Zone } from "./types.js";
 
 export const LOCK_GEOM = {
   /** Lowest zone tier with a locked room. */
@@ -73,20 +74,33 @@ const POOL_KINDS = new Set(["crate", "toolbox", "weapon_box", "safe"]);
 
 const lockCache = new WeakMap<MapData, readonly LockedRoom[]>();
 
-/** The locked rooms of a map (memoized per MapData). Empty for maps without zoned buildings. */
+/**
+ * The locked rooms of a map (memoized per MapData). Empty for maps without zoned buildings.
+ * Steppe: one room per T2–T4 zone listed in ROOM_KEYS, its own key. Hex tile (HW §6.3, §10.7):
+ * GEN.LOCKED_ROOMS[tile tier] rooms, one per zone, from the zones of tier ≥ LOCK_GEOM.MIN_TIER — the
+ * highest zone tier first, then the zone order; every room opens with the tile tier's key
+ * `key_t<tier>` (found on this tile: the item's ref is the tile key).
+ */
 export function lockedRooms(map: MapData): readonly LockedRoom[] {
   const have = lockCache.get(map);
   if (have) return have;
   const out: LockedRoom[] = [];
+  const tile = map.tile;
   const keyOf = new Map(ROOM_KEYS.map((k) => [k.zone, k]));
+  const tileKey = tile && tile.tier >= 2 ? tierKeyDef(tile.tier as 2 | 3 | 4) : null;
+  const want = tile ? GEN.LOCKED_ROOMS[tile.tier] : Infinity;
+  const zones: Zone[] = tile
+    ? map.zones.filter((z) => z.tier >= LOCK_GEOM.MIN_TIER).map((z, i) => ({ z, i })).sort((a, b) => b.z.tier - a.z.tier || a.i - b.i).map((e) => e.z)
+    : map.zones;
   const windows = map.rects.filter((r) => r.k === "window");
   const avoid: Array<{ x: number; y: number }> = [
     // Building posts (POI garrison) stand at doors on purpose; they do not move the locked rooms.
     ...map.spawns, ...map.extracts, ...(map.npcPosts ?? []).filter((p) => p.kind !== "bld"),
     ...map.bosses.flatMap((b) => [{ x: b.x, y: b.y }, ...b.guards]),
   ];
-  for (const zone of map.zones) {
-    if (zone.tier < LOCK_GEOM.MIN_TIER || !keyOf.has(zone.id)) continue;
+  for (const zone of zones) {
+    if (out.length >= want) break;
+    if (zone.tier < LOCK_GEOM.MIN_TIER || (!tile && !keyOf.has(zone.id))) continue;
     let best: { score: number; lock: Omit<LockedRoom, "id"> } | null = null;
     map.buildings.forEach((b, bi) => {
       if (b.zone !== zone.id) return;
@@ -109,7 +123,7 @@ export function lockedRooms(map: MapData): readonly LockedRoom[] {
         best = {
           score,
           lock: {
-            zone: zone.id, zoneName: zone.name, tier: zone.tier, key: roomKeyDef(zone.id),
+            zone: zone.id, zoneName: zone.name, tier: zone.tier, key: tileKey ?? roomKeyDef(zone.id),
             room: { x: room.x, y: room.y, w: room.w, h: room.h },
             doors: doors.map((di) => ({ ...b.doors[di]! })), bars, containers, building: bi,
           },
@@ -184,10 +198,15 @@ export function lockOverlay(map: MapData): LockOverlay {
   return o;
 }
 
-/** Does `idx` carry this map's lock overlay (getCollisionIndex / matchCollisionIndex)? */
+/**
+ * Does `idx` carry this map's lock overlay (getCollisionIndex / matchCollisionIndex)? On a hex tile the
+ * yard's building sets follow the lock rects (map/query.ts installLockOverlay, siteOverlay).
+ */
 export function hasLockOverlay(idx: CollisionIndex, map: MapData): boolean {
   const o = lockOverlay(map);
-  return o.rects.length > 0 && idx.rects.length === o.base + o.rects.length;
+  let siteRects = 0;
+  for (const set of map.site?.sets ?? []) siteRects += set.rects.length;
+  return o.rects.length > 0 && idx.rects.length === o.base + o.rects.length + siteRects;
 }
 
 /** Turn every gate and bar on (objectives running: everything locked) or off (inert). */
@@ -227,6 +246,8 @@ export function matchCollisionIndex(base: CollisionIndex): CollisionIndex {
   return {
     ...base,
     rectFlags: base.rectFlags.slice(),
+    // Circles switch too: the yard's building sets (map/query.ts setSiteKind).
+    circleFlags: base.circleFlags.slice(),
     rectStamp: new Uint32Array(base.rects.length),
     circleStamp: new Uint32Array(base.circles.length),
     stamp: 0,

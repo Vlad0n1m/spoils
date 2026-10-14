@@ -1,18 +1,143 @@
-# SPOILS on a single VPS: postgres + one-shot schema push + web (Next.js standalone) + game-server
-# (Colyseus, one always-live world) + cron (calls the web cron routes with the Bearer CRON_SECRET).
+# SPOILS on a single VPS, hex world (docs/HEX_WORLD.md §5.4, §15; docs/OPERATIONS.md "Deploy"):
+#   postgres, migrate (one-shot safe schema push), web + web2 (two Next.js containers behind nginx),
+#   cron, and the game hosts of one world server: four Colyseus processes per colour, blue h1..h4 and
+#   green h1b..h4b (blue/green releases, deploy/scripts/bluegreen.sh).
 #
-#   cp .env.example .env    # fill it (README "Deploy"); compose also reads it for ${...} below
-#   docker compose up -d --build
+#   cp .env.example .env                          # fill it (README "Deploy"); compose also reads it for ${...}
+#   docker compose up -d --build                  # postgres, migrate, web, web2, cron
+#   deploy/scripts/bluegreen.sh up blue           # the four game hosts (first start)
 #
-# web and game-server listen on 127.0.0.1 only: put deploy/nginx/spoils.conf in front (TLS, body and
-# connection limits). Do not expose them directly (WEB_BIND / GAME_BIND=0.0.0.0): that skips every
-# nginx limit and the web's absolute-URL proxy guard (security audit, docs/SECURITY_AUDIT.md).
-# Networks: postgres is on `db` (web, migrate) only; the internet-facing game server is on `app`
-# (web, cron) and gets an explicit list of variables, never the whole .env.
+# Game hosts sit behind the profiles `blue` and `green` (the Steppe server of the rollback behind
+# `steppe`): a plain `docker compose up` never starts, rebuilds or restarts them. Start, release and stop them only with deploy/scripts/bluegreen.sh — it
+# refuses a GAME_SERVER_ID that is already running and never stops the last running colour
+# (OPERATIONS.md: never restart every host at once).
+#
+# web and the game hosts listen on 127.0.0.1 only: put deploy/nginx/spoils.conf in front (TLS, body and
+# connection limits, /hN/ paths). Do not expose them directly (WEB_BIND / GAME_BIND=0.0.0.0): that skips
+# every nginx limit and the web's absolute-URL proxy guard (security audit, docs/SECURITY_AUDIT.md).
+# Networks: postgres is on `db` (web, web2, migrate) only; the internet-facing game hosts are on `app`
+# (web, web2, cron) and get an explicit list of variables, never the whole .env.
 # The project keeps its old name so the existing postgres volume (extract_postgres_data) stays attached.
 name: extract
 
 x-db-url: &db-url postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/extract
+# Direct DSN for the chat's LISTEN/NOTIFY client (HW §11.2): LISTEN does not work through PgBouncer in
+# transaction mode. Today DATABASE_URL is direct as well; if it ever moves behind a pooler, this one
+# stays on postgres:5432.
+x-db-direct-url: &db-direct-url postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/extract
+
+# ---------------------------------------------------------------- web (two containers)
+x-web: &web
+  # NEXT_PUBLIC_* are baked into the client at build: rebuild the image after changing them.
+  image: spoils-web:${WEB_TAG:-current}
+  # The image runs NODE_ENV=production: deploy/web-preflight.mjs refuses to start without
+  # CRON_SECRET (16+ chars), DATABASE_URL, SESSION_SECRET or GAME_SERVER_HMAC_SECRET.
+  env_file:
+    - .env
+  environment: &web-env
+    DATABASE_URL: *db-url
+    DATABASE_DIRECT_URL: *db-direct-url
+    # The web is not a game server. A Steppe-era .env may still carry GAME_SERVER_ID (world-1), and
+    # env_file would hand it to both web containers: the deploy scripts would then see them as game
+    # servers of that id (bluegreen.sh up refuses a "stray" game server; the host map check fails on
+    # the resolved model). Blanked here, whatever .env says.
+    GAME_SERVER_ID: ""
+    # Replay chunks on disk, the index in the database (HW §13, WP-13). Both web containers mount the
+    # same volume; REPLAY_VOLUME may be a host path of a separate disk (chown 1001:1001 it first).
+    # Disk only with a budget: REPLAY_DIR is set ONLY when REPLAY_DISK_BUDGET_GB is (in .env). Without
+    # the budget the emergency purge of unpinned replays at 85 % never runs (WP-13), so the chunks stay
+    # in the database as before; web-preflight refuses REPLAY_DIR without a valid budget in production.
+    REPLAY_DIR: ${REPLAY_DISK_BUDGET_GB:+/data/replays}
+    REPLAY_DISK_BUDGET_GB: ${REPLAY_DISK_BUDGET_GB:-}
+  volumes:
+    - ${REPLAY_VOLUME:-replays}:/data/replays
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  healthcheck:
+    test:
+      [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+      ]
+    interval: 5s
+    timeout: 5s
+    retries: 12
+    start_period: 25s
+
+# ---------------------------------------------------------------- game host (one Colyseus process)
+x-game-host: &game-host
+  # Production boot needs GAME_SERVER_ID, WEB_API_BASE_URL and GAME_SERVER_HMAC_SECRET (src/env.ts).
+  # Only the variables the game server reads, interpolated from .env (security audit: the process
+  # that parses every player's traffic must not get the wallet keys, MASTER_SEED_HEX, SESSION_SECRET,
+  # CRON_SECRET or the DB password). It never opens Postgres and is not on `db`.
+  networks: [app]
+  restart: unless-stopped
+  # A crash restarts only this host: the web voids its rooms (gear back to the stash) and it reopens
+  # its tiles as reopen_empty (HW §5.5). The other hosts are not touched.
+  stop_grace_period: 30s
+  # Crash reports (A-10, WP-13): a dying process writes its report to CRASH_DIR and the next boot posts
+  # it. One volume for every host of both colours, so a report survives the container being recreated
+  # (bluegreen.sh up/restart-host/release) and any host may post it: the report names the dead host's
+  # id and the web's flag is idempotent. /data/crash is created owned by `node` in the game image, so a
+  # new named volume starts writable; a host path (CRASH_VOLUME) must be chowned 1000:1000 first.
+  volumes:
+    - ${CRASH_VOLUME:-crash}:/data/crash
+  healthcheck:
+    test:
+      [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:2567/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+      ]
+    interval: 5s
+    timeout: 5s
+    retries: 12
+    start_period: 20s
+  depends_on:
+    web:
+      condition: service_healthy
+
+x-game-env: &game-env
+  GAME_SERVER_HMAC_SECRET: ${GAME_SERVER_HMAC_SECRET:-}
+  # Boss schedule secret; unset → derived from GAME_SERVER_HMAC_SECRET. Prefer its own value.
+  WORLD_SEED_SECRET: ${WORLD_SEED_SECRET:-}
+  ECONOMY_MODE: ${ECONOMY_MODE:-}
+  # The iDos shell build the clients run (loot v2: backpack_4 from 1); unset → 0.
+  LOOT_SHELL_BUILD: ${LOOT_SHELL_BUILD:-}
+  REPLAY_RECORD: ${REPLAY_RECORD:-}
+  BATTLE_PERF_LOG: ${BATTLE_PERF_LOG:-}
+  # Crash report directory (the `crash` volume of x-game-host); not from .env.
+  CRASH_DIR: /data/crash
+  # `web` resolves to both web containers (web2 carries the alias): a restart of one of them does
+  # not cut the host off the web.
+  WEB_API_BASE_URL: http://web:3000
+  GAME_SERVER_PORT: "2567"
+  # World server of these hosts (HW §5: `eu1`, ids eu1-h1..h4); GAME_SERVER_ID = <server>-<host>.
+  # WORLD_SERVER_ID and GAME_HOST_PATH (below) are the env contract proposed to WP-7 (HEX_WORLD_PLAN
+  # section 5 p. 88, waiting for Vlad): no game-server code reads them yet. GAME_SERVER_ID is read today.
+  WORLD_SERVER_ID: ${WORLD_SERVER_ID:-eu1}
+  # HW §5.6: 1–1.5 GB RSS per host at peak.
+  NODE_OPTIONS: ${GAME_NODE_OPTIONS:---max-old-space-size=3072}
+
+x-game-blue: &game-blue
+  <<: *game-host
+  image: spoils-game:${GAME_BLUE_TAG:-blue}
+  profiles: [blue]
+  # Built by game-h1 only; the other blue hosts run the same image.
+  pull_policy: never
+
+x-game-green: &game-green
+  <<: *game-host
+  image: spoils-game:${GAME_GREEN_TAG:-green}
+  profiles: [green]
+  pull_policy: never
 
 services:
   postgres:
@@ -31,28 +156,33 @@ services:
       timeout: 5s
       retries: 15
 
+  # Safe schema push (apps/web/scripts/db-migrate.ts), never --force: additive statements only, a
+  # destructive diff stops here (exit 2) and the web does not start. Production migrations go first
+  # through deploy/scripts/migrate.sh (psql, lock_timeout 2s), which then runs this with MIGRATE_MODE=check.
   migrate:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
       target: migrate
+    image: spoils-migrate:${WEB_TAG:-current}
     networks: [db]
-    # drizzle-kit needs DATABASE_URL only (no secrets from .env).
+    # Needs DATABASE_URL only (no secrets from .env).
     environment:
       CI: "true"
       DATABASE_URL: *db-url
+      MIGRATE_MODE: ${MIGRATE_MODE:-additive}
     depends_on:
       postgres:
         condition: service_healthy
     restart: "no"
 
   web:
+    <<: *web
     build:
       context: .
       dockerfile: apps/web/Dockerfile
       target: runner
       args:
-        # NEXT_PUBLIC_* are baked into the client at build: rebuild the image after changing them.
         NEXT_PUBLIC_GAME_SERVER_URL: ${NEXT_PUBLIC_GAME_SERVER_URL:-ws://localhost:2567}
         NEXT_PUBLIC_SOLANA_RPC_URL: ${NEXT_PUBLIC_SOLANA_RPC_URL:-https://api.devnet.solana.com}
         NEXT_PUBLIC_SOLANA_CLUSTER: ${NEXT_PUBLIC_SOLANA_CLUSTER:-devnet}
@@ -61,71 +191,35 @@ services:
         NEXT_PUBLIC_MARKET_CURRENCY: ${NEXT_PUBLIC_MARKET_CURRENCY:-}
         # Public https origin of the site (absolute og:url / og:image); unset → relative links only.
         NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
-    # The image runs NODE_ENV=production: deploy/web-preflight.mjs refuses to start without
-    # CRON_SECRET (16+ chars), DATABASE_URL, SESSION_SECRET or GAME_SERVER_HMAC_SECRET.
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: *db-url
     networks: [db, app]
     ports:
-      - "${WEB_BIND:-127.0.0.1}:3000:3000"
-    restart: unless-stopped
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-3000}:3000"
+
+  # Second web container (HW §11.2: chat long-polls are spread over two processes; one can restart
+  # while the other serves). Same image as `web`, built by it. nginx balances both
+  # (upstream spoils_web); inside compose the alias `web` resolves to both.
+  web2:
+    <<: *web
+    pull_policy: never
+    networks:
+      db: {}
+      app:
+        aliases: [web]
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB2_PORT:-3001}:3000"
     depends_on:
       postgres:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-      start_period: 25s
-
-  game-server:
-    build:
-      context: .
-      dockerfile: apps/game-server/Dockerfile
-    # Production boot needs GAME_SERVER_ID, WEB_API_BASE_URL and GAME_SERVER_HMAC_SECRET (src/env.ts).
-    # Only the variables the game server reads, interpolated from .env (security audit: the process
-    # that parses every player's traffic used to get the whole .env: wallet keys, MASTER_SEED_HEX,
-    # SESSION_SECRET, CRON_SECRET, the DB password). It never opens Postgres and is not on `db`.
-    networks: [app]
-    environment:
-      GAME_SERVER_HMAC_SECRET: ${GAME_SERVER_HMAC_SECRET:-}
-      # Boss schedule secret; unset → derived from GAME_SERVER_HMAC_SECRET. Prefer its own value.
-      WORLD_SEED_SECRET: ${WORLD_SEED_SECRET:-}
-      ECONOMY_MODE: ${ECONOMY_MODE:-}
-      # The iDos shell build the clients run (loot v2: backpack_4 from 1); unset → 0.
-      LOOT_SHELL_BUILD: ${LOOT_SHELL_BUILD:-}
-      REPLAY_RECORD: ${REPLAY_RECORD:-}
-      BATTLE_PERF_LOG: ${BATTLE_PERF_LOG:-}
-      WEB_API_BASE_URL: http://web:3000
-      GAME_SERVER_PORT: "2567"
-      # Stable across restarts so the web can void the shards of a crashed process.
-      # One game server per world: any fixed name works.
-      GAME_SERVER_ID: ${GAME_SERVER_ID:-world-1}
-    ports:
-      - "${GAME_BIND:-127.0.0.1}:2567:2567"
-    depends_on:
+      # Start after the first one is healthy: never both cold at once.
       web:
         condition: service_healthy
-    # The world is always live: a crash must not leave it offline until someone restarts it by hand.
-    # The new process opens a fresh shard of the current cycle and the web returns the old shard's gear.
-    restart: unless-stopped
 
   # Replaces Vercel Cron (apps/web/vercel.json) on the VPS. Schedule: deploy/cron/schedule.json
   # (void-raids every 5 min, watch-deposits every 10 min, economy-daily at 00:05 UTC, chain-events
   # every minute: queued game results to the Solana program, README "On-chain"; replays-retention at
-  # 03:30 UTC: admin replays older than 90 days).
-  # Only CRON_SECRET is passed in, not the whole .env.
+  # 03:30 UTC; invariants 02:40 UTC; retry-grants every 10 min). Only CRON_SECRET is passed in.
   cron:
     image: node:20-bookworm-slim
     command: ["node", "/opt/spoils-cron/scheduler.mjs"]
@@ -145,8 +239,182 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # ------------------------------------------------------------ game hosts, blue (h1..h4)
+  # Public path /hN/ on game.<domain> (deploy/nginx/spoils.conf), port 127.0.0.1:257N. GAME_HOST_PATH
+  # is the room URL path the host would report (raids.host_path, HW §5.4) once WP-7 reads it (plan
+  # section 5 p. 88; unread today). The label is what bluegreen.sh checks before a start: one live
+  # process per GAME_SERVER_ID.
+  game-h1:
+    <<: *game-blue
+    pull_policy: missing
+    build:
+      context: .
+      dockerfile: apps/game-server/Dockerfile
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h1
+      GAME_HOST_PATH: /h1
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h1
+      spoils.host-path: /h1
+      spoils.colour: blue
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2571:2567"
+
+  game-h2:
+    <<: *game-blue
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h2
+      GAME_HOST_PATH: /h2
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h2
+      spoils.host-path: /h2
+      spoils.colour: blue
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2572:2567"
+
+  game-h3:
+    <<: *game-blue
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h3
+      GAME_HOST_PATH: /h3
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h3
+      spoils.host-path: /h3
+      spoils.colour: blue
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2573:2567"
+
+  game-h4:
+    <<: *game-blue
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h4
+      GAME_HOST_PATH: /h4
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h4
+      spoils.host-path: /h4
+      spoils.colour: blue
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2574:2567"
+
+  # ------------------------------------------------------------ game hosts, green (h1b..h4b)
+  # The other colour of a compatible release (HW §15): started next to blue with the new image, each
+  # tile moves on its own wipe, then the old colour stops. Port 127.0.0.1:258N, path /hNb/.
+  game-h1b:
+    <<: *game-green
+    pull_policy: missing
+    build:
+      context: .
+      dockerfile: apps/game-server/Dockerfile
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h1b
+      GAME_HOST_PATH: /h1b
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h1b
+      spoils.host-path: /h1b
+      spoils.colour: green
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2581:2567"
+
+  game-h2b:
+    <<: *game-green
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h2b
+      GAME_HOST_PATH: /h2b
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h2b
+      spoils.host-path: /h2b
+      spoils.colour: green
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2582:2567"
+
+  game-h3b:
+    <<: *game-green
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h3b
+      GAME_HOST_PATH: /h3b
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h3b
+      spoils.host-path: /h3b
+      spoils.colour: green
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2583:2567"
+
+  game-h4b:
+    <<: *game-green
+    environment:
+      <<: *game-env
+      GAME_SERVER_ID: ${WORLD_SERVER_ID:-eu1}-h4b
+      GAME_HOST_PATH: /h4b
+    labels:
+      spoils.game-server-id: ${WORLD_SERVER_ID:-eu1}-h4b
+      spoils.host-path: /h4b
+      spoils.colour: green
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2584:2567"
+
+  # ------------------------------------------------------------ Steppe game server (rollback only)
+  # The single-world game server of the Steppe release, kept under the profile `steppe` for the
+  # rollback of the first breaking release (HEX_WORLD_PLAN §3 phase B p. 6, docs/OPERATIONS.md
+  # «Откат»): until the iDos shell switches to the hex build, `bluegreen.sh rollback-steppe` starts it
+  # again on 127.0.0.1:2567 (nginx sends game.<domain>/ without a host path there). Same service name
+  # as the Steppe compose file, so its running container is this service (not an orphan), and
+  # `maintenance.sh stop-hosts` stops it with the other hosts. Never built here: the image is the one
+  # the Steppe container ran, tagged spoils-game:steppe at that stop. Remove after the shell switch (WP-19).
+  game-server:
+    image: spoils-game:steppe
+    pull_policy: never
+    profiles: [steppe]
+    networks: [app]
+    environment:
+      GAME_SERVER_HMAC_SECRET: ${GAME_SERVER_HMAC_SECRET:-}
+      WORLD_SEED_SECRET: ${WORLD_SEED_SECRET:-}
+      ECONOMY_MODE: ${ECONOMY_MODE:-}
+      # Loot v2 on Steppe (WP-3); the saved Steppe image reads it.
+      LOOT_SHELL_BUILD: ${LOOT_SHELL_BUILD:-}
+      REPLAY_RECORD: ${REPLAY_RECORD:-}
+      BATTLE_PERF_LOG: ${BATTLE_PERF_LOG:-}
+      WEB_API_BASE_URL: http://web:3000
+      GAME_SERVER_PORT: "2567"
+      # The Steppe id: GAME_SERVER_ID of .env as in the Steppe compose file (default world-1); a different
+      # id would leave the old shards to the stale void instead of void-orphans.
+      GAME_SERVER_ID: ${STEPPE_SERVER_ID:-${GAME_SERVER_ID:-world-1}}
+    labels:
+      spoils.game-server-id: ${STEPPE_SERVER_ID:-${GAME_SERVER_ID:-world-1}}
+      spoils.colour: steppe
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2567:2567"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:2567/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      web:
+        condition: service_healthy
+
 volumes:
   postgres_data:
+  # Replay chunks (HW §13), used once REPLAY_DISK_BUDGET_GB is set: alert at 70 % of the budget,
+  # emergency cleanup of unpinned replays at 85 % (WP-13).
+  replays:
+  # Crash reports of the game hosts (A-10, WP-13), shared by every host.
+  crash:
 
 networks:
   db: {}

@@ -48,6 +48,7 @@ import {
   type SeasonTieStep,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
+import { nonHolderPairs, type ScorePairs } from "../guild/holders";
 import { currentSeason, seasonOpen, type SeasonInfo, type SeasonKeys } from "./config";
 import { passStatus, verifiedSql } from "./verified";
 import type { SeasonGuildRowDto, SeasonMemberDto } from "./types";
@@ -325,18 +326,53 @@ type BoardRow = {
 };
 
 /**
- * The board (live guilds with points): a guild's points are the sum of its counted weeks (GS P-13,
- * weekScoreSql over the week row's points + bonus). GS P-15: every place is unique — `row_number` over points ↓,
- * founding time ↑, guild id ↑ (seasonBoardCompare in @extract/shared; `reached_at` and donation
- * points join with WP-11). same_points / same_founded name the step that broke a tie (SEASON_TIE_LABEL).
- * Points of `season.pointsId`, verified members by the pass of `season.id`.
+ * The season of a board read: the points and pass ids, and — for the M-8 score holders — the end (the roster
+ * lock is T−21) and the preseason flag (no lock). Without them the read is before any lock.
  */
-function boardQuery(season: SeasonKeys) {
+export type BoardSeason = SeasonKeys & Partial<Pick<SeasonInfo, "endsAt" | "preseason">>;
+
+const lockSeason = (s: BoardSeason) => ({ id: s.id, endsAt: s.endsAt ?? null, preseason: s.preseason ?? false });
+const uuidArray = (ids: readonly string[]) => `{${ids.join(",")}}`;
+
+/**
+ * The guilds' counted totals (GS P-13) over their score holders (M-8, WP-12): each week's points + bonus less
+ * the rows of the (guild, user) pairs that are not score holders at the read (`ex`, holders.ts
+ * nonHolderPairs — a voluntary leaver before the roster lock, M-4), then the knee. CTE `totals(guild_id, points)`.
+ */
+function totalsCte(season: SeasonKeys, ex: ScorePairs, guildId: string | null = null) {
+  const one = guildId ? sql`and w.guild_id = ${guildId}::uuid` : sql``;
   return sql`
-    with totals as (
-      select w.guild_id, sum(${weekScoreSql(sql`w.points + w.bonus`)})::int as points
-      from season_guild_weeks w where w.season_id = ${season.pointsId} group by w.guild_id
-    ), ranked as (
+    ex as (
+      select * from unnest(${uuidArray(ex.guilds)}::uuid[], ${uuidArray(ex.users)}::uuid[]) as e(guild_id, user_id)
+    ), xw as (
+      select p.guild_id, p.week,
+        coalesce(sum(p.points) filter (where p.source <> 'verified_daily'), 0)::bigint as points,
+        coalesce(sum(p.points) filter (where p.source = 'verified_daily'), 0)::bigint as bonus
+      from season_points p join ex on ex.guild_id = p.guild_id and ex.user_id = p.user_id
+      where p.season_id = ${season.pointsId} group by p.guild_id, p.week
+    ), counted as (
+      -- isBonusSource: the verified bonus sits in bonus, every other source in points (awardPoints).
+      select w.guild_id, w.week,
+        greatest(w.points - coalesce(xw.points, 0), 0) as points,
+        greatest(w.bonus - coalesce(xw.bonus, 0), 0) as bonus,
+        greatest(w.points - coalesce(xw.points, 0), 0) + greatest(w.bonus - coalesce(xw.bonus, 0), 0) as s
+      from season_guild_weeks w left join xw on xw.guild_id = w.guild_id and xw.week = w.week
+      where w.season_id = ${season.pointsId} ${one}
+    ), totals as (
+      select guild_id, sum(${weekScoreSql(sql`s`)})::int as points from counted group by guild_id
+    )`;
+}
+
+/**
+ * The board (live guilds with points): a guild's points are the sum of its counted weeks (GS P-13,
+ * weekScoreSql over the week's points + bonus of its score holders, totalsCte). GS P-15: every place is unique —
+ * `row_number` over points ↓, founding time ↑, guild id ↑ (seasonBoardCompare in @extract/shared; `reached_at`
+ * and donation points join with WP-11). same_points / same_founded name the step that broke a tie
+ * (SEASON_TIE_LABEL). Points of `season.pointsId`, verified members by the pass of `season.id`.
+ */
+function boardQuery(season: SeasonKeys, ex: ScorePairs) {
+  return sql`
+    with ${totalsCte(season, ex)}, ranked as (
       select t.guild_id, g.tag, g.name, t.points,
         (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
         (select count(*)::int from guild_members m join users u on u.id = m.user_id where m.guild_id = g.id and ${verifiedSql(sql`u.id`, season.id)}) as verified,
@@ -347,6 +383,19 @@ function boardQuery(season: SeasonKeys) {
       from totals t join guilds g on g.id = t.guild_id and g.disbanded_at is null
       where t.points > 0
     )`;
+}
+
+/**
+ * Ids of the guilds on the board's first `n` places at `at` (the order of boardQuery, without its member counts):
+ * the top-10 checks of M-5 / M-6 (lib/guild/members.ts) and the merge lock (lib/account/merge.ts).
+ */
+export async function boardTopGuildIds(q: Q, season: BoardSeason, n: number, at: number = Date.now()): Promise<string[]> {
+  const ex = await nonHolderPairs(q, lockSeason(season), at);
+  const r = await q.execute<{ guild_id: string }>(sql`
+    with ${totalsCte(season, ex)}
+    select t.guild_id::text as guild_id from totals t join guilds g on g.id = t.guild_id and g.disbanded_at is null
+    where t.points > 0 order by t.points desc, g.created_at asc, g.id asc limit ${n}`);
+  return r.rows.map((x) => x.guild_id.toLowerCase());
 }
 
 const tieOf = (r: BoardRow): SeasonTieStep | null => (Number(r.same_points) > 1 ? (Number(r.same_founded) > 1 ? "guild_id" : "founded") : null);
@@ -364,17 +413,19 @@ const toRow = (r: BoardRow): SeasonGuildRowDto => ({
 /** The top of the season's guild leaderboard (live guilds with points), and the caller's guild row. */
 export async function seasonLeaderboard(
   q: Q,
-  season: SeasonKeys,
+  season: BoardSeason,
   me: string | null,
   limit: number = SEASON.LEADERBOARD_SIZE,
+  at: number = Date.now(),
 ): Promise<{ rows: SeasonGuildRowDto[]; mine: SeasonGuildRowDto | null }> {
-  const top = await q.execute<BoardRow>(sql`${boardQuery(season)} select * from ranked order by rank limit ${limit}`);
+  const ex = await nonHolderPairs(q, lockSeason(season), at);
+  const top = await q.execute<BoardRow>(sql`${boardQuery(season, ex)} select * from ranked order by rank limit ${limit}`);
   const rows = top.rows.map(toRow);
   let mine: SeasonGuildRowDto | null = null;
   if (me) {
     const g = await liveGuildOf(q, me);
     if (g) {
-      const r = await q.execute<BoardRow>(sql`${boardQuery(season)} select * from ranked where guild_id = ${g}::uuid`);
+      const r = await q.execute<BoardRow>(sql`${boardQuery(season, ex)} select * from ranked where guild_id = ${g}::uuid`);
       if (r.rows[0]) mine = toRow(r.rows[0]);
       else {
         const t = await q.execute<{ tag: string; name: string; members: number; verified: number }>(sql`
@@ -396,30 +447,35 @@ export async function seasonLeaderboard(
  * of `season.pointsId`, verified marks by the pass of `season.id`). A contribution is the member's
  * share of each counted week, c × W / S rounded down (GS «Вклад участника», without the pass date
  * filter Z-1 of the prize split): past the knee every member's points count at the same rate, whoever
- * raided first (gap 6 of the «guild-season» code map).
+ * raided first (gap 6 of the «guild-season» code map). Only score holders count (M-8, totalsCte): a
+ * voluntary leaver's rows leave the weeks and the list before the roster lock (M-4); a kicked member who
+ * has not joined another guild stays in both.
  */
 export async function guildSeasonStanding(
   q: Q,
-  season: SeasonKeys,
+  season: BoardSeason,
   guildId: string,
   me: string,
   now: number,
 ): Promise<{ points: number; weekPoints: number; weekBonus: number; weekCounted: number; members: SeasonMemberDto[]; mine: number }> {
   const week = seasonWeek(now);
+  const ex = await nonHolderPairs(q, lockSeason(season), now, guildId);
   const t = await q.execute<{ points: number; week_points: number; week_bonus: number; week_counted: number }>(sql`
-    select coalesce(sum(${weekScoreSql(sql`points + bonus`)}), 0)::int as points,
+    with ${totalsCte(season, ex, guildId)}
+    select coalesce(sum(${weekScoreSql(sql`s`)}), 0)::int as points,
       coalesce(sum(points) filter (where week = ${week}), 0)::int as week_points,
       coalesce(sum(bonus) filter (where week = ${week}), 0)::int as week_bonus,
-      coalesce(sum(${weekScoreSql(sql`points + bonus`)}) filter (where week = ${week}), 0)::int as week_counted
-    from season_guild_weeks where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid`);
-  // Current members (0 when they earned nothing yet) and former ones who earned points here.
+      coalesce(sum(${weekScoreSql(sql`s`)}) filter (where week = ${week}), 0)::int as week_counted
+    from counted`);
+  // Current members (0 when they earned nothing yet) and former ones whose rows still count here.
   const m = await q.execute<{ user_id: string; nickname: string; points: number; verified: boolean; member: boolean }>(sql`
-    with weeks as (
-      select week, points + bonus as s, ${weekScoreSql(sql`points + bonus`)} as w from season_guild_weeks
-      where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid
+    with ${totalsCte(season, ex, guildId)}, weeks as (
+      select week, s, ${weekScoreSql(sql`s`)} as w from counted
     ), mine as (
-      select user_id, week, sum(points)::bigint as c from season_points
-      where season_id = ${season.pointsId} and guild_id = ${guildId}::uuid group by user_id, week
+      select p.user_id, p.week, sum(p.points)::bigint as c from season_points p
+      where p.season_id = ${season.pointsId} and p.guild_id = ${guildId}::uuid
+        and not exists (select 1 from ex where ex.guild_id = p.guild_id and ex.user_id = p.user_id)
+      group by p.user_id, p.week
     ), earned as (
       select c.user_id,
         sum(case when wk.s is null or wk.s <= 0 or wk.w >= wk.s then c.c else (c.c * wk.w) / wk.s end)::int as points

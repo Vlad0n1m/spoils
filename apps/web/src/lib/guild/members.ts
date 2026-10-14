@@ -36,7 +36,7 @@ import type { Db, Tx } from "../inventory/db";
 import { dropGuildChat, postGuildSystem } from "../chat/membership";
 import { seasonLocks, type SeasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
-import { seasonLeaderboard } from "../season/points";
+import { boardTopGuildIds } from "../season/points";
 import { lockUsers, ms, type Q } from "../social/common";
 import { cooldownUntil, pendingAllowed, successorOf } from "./rules";
 
@@ -201,7 +201,8 @@ export async function lastMemberBlock(q: Q, guildId: string, userId: string, at:
  * deleted account) or `kicked` (a kick, a recruit's term). The span closes, the 12 h pause starts, the
  * delayed actions about them or by them are void, a leader hands over to the successor (successorOf), the
  * last one out disbands the guild — unless it has season points (lastMemberBlock: nothing happens, `blocked`
- * says why) — and a freed main seat goes to a recruit. `line` — the chat line (null = none).
+ * says why; `force` — an account deletion — disbands it anyway) — and a freed main seat goes to a recruit.
+ * `line` — the chat line (null = none).
  */
 export async function removeMember(
   tx: Tx,
@@ -209,10 +210,11 @@ export async function removeMember(
   userId: string,
   end: Exclude<MemberEnd, "disbanded">,
   now: number,
-  opts: { reason?: string | null; line?: string | null; cooldown?: boolean; season?: SeasonInfo } = {},
+  opts: { reason?: string | null; line?: string | null; cooldown?: boolean; season?: SeasonInfo; force?: boolean } = {},
 ): Promise<RemoveResult> {
   const season = opts.season ?? currentSeason();
-  const blocked = await lastMemberBlock(tx, guildId, userId, now, season);
+  // `force` (an account deletion, GS §5.2): never refused — the last member's guild is disbanded.
+  const blocked = opts.force ? null : await lastMemberBlock(tx, guildId, userId, now, season);
   if (blocked) return { removed: false, role: null, disbanded: false, successor: null, blocked };
   const r = await tx.execute<{ role: GuildRole; joined_at: Date | string }>(sql`
     delete from guild_members where user_id = ${userId}::uuid and guild_id = ${guildId}::uuid returning role, joined_at`);
@@ -298,8 +300,10 @@ export interface GuildSeason {
   /** The guild's season points (the rows under season.pointsId with its id) and each member's. */
   points: number;
   pointsOf: Map<string, number>;
-  /** On the board's top-10 places now (SEASON_RULES.TOP_PLACES). */
+  /** On the board's top-10 places now (SEASON_RULES.TOP_PLACES); read only with `board: true`. */
   top10: boolean;
+  /** Placed in the top 10 at some point this season (guild_top10_marks, M-6); read unless `board: false`. */
+  everTop10: boolean;
 }
 
 /** Σ season points of a guild under the season's points id. */
@@ -310,16 +314,51 @@ export async function guildSeasonPoints(q: Q, guildId: string, season: SeasonInf
 }
 
 /**
+ * M-6 "ever in the top 10": the guild's place `place` (1-based, ≤ SEASON_RULES.TOP_PLACES) at `at` goes on
+ * record — the first time, the latest time and the best place. Written by every fresh board read here and by
+ * the guild-pending cron (topPlacesSweep), so a guild that placed between two reads is caught within minutes.
+ */
+export async function markTop10(q: Q, seasonId: string, guildId: string, place: number, at: number): Promise<void> {
+  await q.execute(sql`
+    insert into guild_top10_marks (season_id, guild_id, first_at, last_at, best_place)
+    values (${seasonId}, ${guildId}::uuid, ${new Date(at)}, ${new Date(at)}, ${place})
+    on conflict (season_id, guild_id) do update set
+      last_at = greatest(guild_top10_marks.last_at, excluded.last_at),
+      first_at = least(guild_top10_marks.first_at, excluded.first_at),
+      best_place = least(guild_top10_marks.best_place, excluded.best_place)`);
+}
+
+/** The guild placed in the top 10 this season (a guild_top10_marks row). */
+export async function wasTop10(q: Q, seasonId: string, guildId: string): Promise<boolean> {
+  const r = await q.execute(sql`select 1 from guild_top10_marks where season_id = ${seasonId} and guild_id = ${guildId}::uuid`);
+  return r.rows.length > 0;
+}
+
+/**
+ * The guild-pending cron (every 5 minutes): the board's top-10 places at `now` go on record (markTop10). Only
+ * in a season with an end (the preseason has no top-10 consequences) and before it ends. Returns how many.
+ */
+export async function topPlacesSweep(db: Db, now: number, season: SeasonInfo = currentSeason()): Promise<number> {
+  const locks = seasonLocks(season);
+  if (!locks || now >= locks.endsAt) return 0;
+  const top = await boardTopGuildIds(db, season, SEASON_RULES.TOP_PLACES, now);
+  for (const [i, g] of top.entries()) await markTop10(db, season.pointsId, g, i + 1, now);
+  return top.length;
+}
+
+/**
  * What the guild's season says about leaving, kicking and disbanding: the points (per member — the big
- * kick, M-5; the leave label, M-4), the roster lock and the top-10 place. WP-11 keeps season_points and the
- * board; a guild ever placed in the top 10 (its daily snapshots) joins `top10` there.
+ * kick, M-5; the leave label, M-4), the roster lock, the top-10 place now and ever (M-6). `board`: true (the
+ * default) reads the place now from the board (boardTopGuildIds — no member counts) and records a top-10 place;
+ * "marks" reads only whether the guild ever placed (the guild tab's poll: the cron records places every few
+ * minutes); false reads neither (role re-checks need neither).
  */
 export async function guildSeason(
   q: Q,
   guildId: string,
   now: number,
   season: SeasonInfo = currentSeason(),
-  opts: { board?: boolean } = {},
+  opts: { board?: boolean | "marks" } = {},
 ): Promise<GuildSeason> {
   const locks = seasonLocks(season);
   const rows = await q.execute<{ user_id: string; n: string | number }>(sql`
@@ -328,14 +367,18 @@ export async function guildSeason(
   const pointsOf = new Map(rows.rows.map((x) => [x.user_id.toLowerCase(), Number(x.n)]));
   const points = [...pointsOf.values()].reduce((s, v) => s + v, 0);
   let top10 = false;
-  // The preseason (no end, no prizes) has no top-10 consequences; `board: false` skips the board read
-  // (a member's guild poll — only the leader's disband button needs it).
-  if (points > 0 && locks && opts.board !== false) {
-    const board = await seasonLeaderboard(q as Db, season, null, SEASON_RULES.TOP_PLACES);
-    const tag = await q.execute<{ tag: string }>(sql`select tag from guilds where id = ${guildId}::uuid`);
-    top10 = board.rows.some((x) => x.tag === tag.rows[0]?.tag && x.points > 0);
+  let everTop10 = false;
+  // The preseason (no end, no prizes) has no top-10 consequences.
+  const board = opts.board ?? true;
+  if (points > 0 && locks && board !== false) {
+    if (board === true) {
+      const place = (await boardTopGuildIds(q, season, SEASON_RULES.TOP_PLACES, now)).indexOf(guildId.toLowerCase()) + 1;
+      top10 = place > 0;
+      if (top10) await markTop10(q, season.pointsId, guildId, place, now);
+    }
+    everTop10 = top10 || (await wasTop10(q, season.pointsId, guildId));
   }
-  return { season, locks, rosterLocked: !!locks && now >= locks.rosterLockAt, points, pointsOf, top10 };
+  return { season, locks, rosterLocked: !!locks && now >= locks.rosterLockAt, points, pointsOf, top10, everTop10 };
 }
 
 // ---------------------------------------------------------------------------- delayed actions
@@ -517,11 +560,11 @@ export async function runDuePending(db: Db, now: number, guildId: string | null 
 }
 
 /**
- * M-6: a guild with season points cannot disband from the roster lock until Final, nor once it placed in
- * the top 10 (SEASON_RULES.TOP_PLACES; WP-11's daily board snapshots extend `top10` to "ever").
+ * M-6: a guild with season points cannot disband from the roster lock until Final, nor once it ever placed in
+ * the top 10 this season (SEASON_RULES.TOP_PLACES: the place now or a guild_top10_marks row).
  */
 export function disbandLocked(gs: GuildSeason): boolean {
-  return gs.points > 0 && (gs.rosterLocked || gs.top10);
+  return gs.points > 0 && (gs.rosterLocked || gs.top10 || gs.everTop10);
 }
 
 /** How long `kind` waits in this guild's season (BASE delays): 0 = at once. */
@@ -565,6 +608,76 @@ export async function recruitTermSweep(db: Db, now: number): Promise<number> {
     if (done) n++;
   }
   return n;
+}
+
+// ---------------------------------------------------------------------------- officer cap (GS §4.2)
+
+/**
+ * GS §4.2 for guilds over their officer cap: before migration 038 a guild had no cap, and 038 starts every
+ * base at L1 (3 officers). The officers past the cap step down to Member — the longest-standing ones (by join
+ * time) keep the rank — each with a chat line, and their pending actions that no longer stand are void. Levels
+ * never fall and promotions and hand-overs respect the cap, so only a guild from before the cap is ever over
+ * it. Run by the guild-pending cron (the first run after the deploy reconciles them); each guild in its own
+ * transaction under its lock. Returns how many stepped down.
+ */
+export async function officerCapSweep(db: Db, now: number, season: SeasonInfo = currentSeason()): Promise<number> {
+  const over = await db.execute<{ guild_id: string; level: number | null; n: number }>(sql`
+    select m.guild_id::text as guild_id, max(b.level) as level, count(*)::int as n from guild_members m
+    join guilds g on g.id = m.guild_id and g.disbanded_at is null
+    left join guild_bases b on b.guild_id = m.guild_id
+    where m.role = 'officer' group by m.guild_id`);
+  let n = 0;
+  for (const x of over.rows) {
+    if (Number(x.n) <= baseLevel(Number(x.level ?? 1)).officers) continue;
+    n += await db.transaction(async (tx) => {
+      if (!(await lockLiveGuild(tx, x.guild_id))) return 0;
+      const extra = await tx.execute<{ user_id: string; nickname: string }>(sql`
+        select m.user_id::text as user_id, u.nickname from guild_members m join users u on u.id = m.user_id
+        where m.guild_id = ${x.guild_id}::uuid and m.role = 'officer'
+        order by m.joined_at, m.user_id offset ${await officerCap(tx, x.guild_id)}`);
+      for (const e of extra.rows) {
+        await tx.execute(sql`update guild_members set role = 'member' where user_id = ${e.user_id}::uuid and guild_id = ${x.guild_id}::uuid`);
+        await systemLine(tx, x.guild_id, `${e.nickname} is now Member (the base has no officer seat free)`, now);
+      }
+      if (extra.rows.length > 0) await voidStalePending(tx, x.guild_id, now, season);
+      return extra.rows.length;
+    });
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------------------- account deletion (GS §5.2)
+
+/**
+ * GS §5.2: deleting an account during the season counts as leaving. The deletion runbook (docs/OPERATIONS.md,
+ * POST /api/admin/players/<id>/guild-exit) runs this before the personal data goes: the member leaves as `left`
+ * with the reason `account_deleted` (the span closes, so M-4 takes their points out of the score before the
+ * roster lock; pending actions about or by them are void; a leader hands over), their invites and requests go,
+ * no leave pause. A deletion is never refused: the last member's guild is disbanded (archived, its tag held by
+ * M-7) even with season points. The chat line names nobody (the nickname is about to be anonymized).
+ */
+export async function exitForAccountDeletion(
+  db: Db,
+  userId: string,
+  now: number,
+  season: SeasonInfo = currentSeason(),
+): Promise<{ guildId: string | null; disbanded: boolean }> {
+  const self = userId.toLowerCase();
+  return db.transaction(async (tx) => {
+    await lockUsers(tx, [self]);
+    await tx.execute(sql`delete from guild_invites where to_id = ${self}::uuid or from_id = ${self}::uuid`);
+    await tx.execute(sql`delete from guild_requests where user_id = ${self}::uuid`);
+    const m = await memberRow(tx, self);
+    if (!m || !(await lockLiveGuild(tx, m.guildId))) return { guildId: null, disbanded: false };
+    const r = await removeMember(tx, m.guildId, self, "left", now, {
+      reason: "account_deleted",
+      line: "A member left: the account was deleted",
+      cooldown: false,
+      season,
+      force: true,
+    });
+    return { guildId: r.removed ? m.guildId : null, disbanded: r.disbanded };
+  });
 }
 
 // ---------------------------------------------------------------------------- the caller's membership

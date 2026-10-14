@@ -44,6 +44,8 @@ after(() => closeTestDb(pool));
 const ADMIN = { id: "", nickname: "vlad" };
 const DAY = 86_400_000;
 const NOW = new Date("2026-10-14T12:00:00Z");
+/** Joined a day before NOW: guild_members.joined_at defaults to the real clock, which passed NOW on 14.10 12:00 UTC. */
+const JOINED = new Date(NOW.getTime() - DAY);
 
 beforeEach(async () => {
   await db.execute(sql`truncate table guild_create_orders, season_passes, spoils_pay_splits, spoils_payments, spoils_intents, spoils_season_pool, spoils_grants cascade`);
@@ -501,7 +503,7 @@ describe("merges (GS §5.7)", () => {
     const s = await makeUser(db);
     const g = randomUUID();
     await db.execute(sql`insert into guilds (id, name, tag, created_by) values (${g}, 'Top Dogs', 'TOP', ${p})`);
-    await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${p}, ${g}, 'leader')`);
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${p}, ${g}, 'leader', ${JOINED})`);
     await db.execute(sql`insert into season_guild_weeks (season_id, guild_id, week, points) values ('s1', ${g}, '2026-10-12', 500)`);
     const locked: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() + 10 * DAY, preseason: false };
     await assert.rejects(executeMerge(db, p, s, NOW, locked), (e: unknown) => e instanceof MergeRefused && e.code === "season_lock");
@@ -516,7 +518,7 @@ describe("feeding a rival (GS §8.1, A-2 / A-14)", () => {
     const killers = [await makeUser(db), await makeUser(db), await makeUser(db)];
     const g = randomUUID();
     await db.execute(sql`insert into guilds (id, name, tag) values (${g}, 'Rivals', 'RIV')`);
-    for (const [i, k] of killers.entries()) await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${k}, ${g}, ${i === 0 ? "leader" : "member"})`);
+    for (const [i, k] of killers.entries()) await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${k}, ${g}, ${i === 0 ? "leader" : "member"}, ${JOINED})`);
     const kills = killers.flatMap((k) =>
       Array.from({ length: INTEGRITY.A5.PER_PAIR_WEEK }, () => ({ killerId: k, victimId: victim, killerGuild: g, victimGuild: null, victimShots: 0, victimDmg: 0 })),
     );
@@ -537,9 +539,7 @@ describe("/admin/integrity reads", () => {
     const g2 = randomUUID();
     await db.execute(sql`insert into guilds (id, name, tag) values (${g1}, 'Alpha Wolves', 'ALW'), (${g2}, 'Beta Wolves', 'BEW')`);
     // Joined before NOW: with WP-12's history the roster is the score holders at NOW.
-    const joined = new Date(NOW.getTime() - 30 * DAY);
-    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at)
-      values (${a}, ${g1}, 'leader', ${joined}), (${b}, ${g1}, 'member', ${joined}), (${c}, ${g2}, 'leader', ${joined})`);
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${a}, ${g1}, 'leader', ${JOINED}), (${b}, ${g1}, 'member', ${JOINED}), (${c}, ${g2}, 'leader', ${JOINED})`);
     await upsertLinks(db, [
       { a, b: c, signal: "handoff", detail: "6d", source: "raid_entries" },
       { a, b: c, signal: "wallet_root", detail: "ROOT1", source: "wallet_roots" },

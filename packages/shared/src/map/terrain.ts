@@ -6,11 +6,35 @@
 
 import type { Rect } from "../geometry.js";
 import type { Rng } from "../rng.js";
-import { TERRAIN, TERRAIN_KIND_MASK } from "./types.js";
+import { TERRAIN, TERRAIN_KIND_MASK, type ZoneKind } from "./types.js";
 import { distSqPointSeg } from "./util.js";
+
+/** Ground painted over a zone's rect (clears forest inside POIs). */
+export const ZONE_GROUND: Readonly<Record<ZoneKind, number>> = {
+  village: TERRAIN.GRASS,
+  farm: TERRAIN.DIRT,
+  lumber: TERRAIN.DIRT,
+  industrial: TERRAIN.CONCRETE,
+  gas: TERRAIN.ASPHALT,
+  rail: TERRAIN.DIRT,
+  military: TERRAIN.CONCRETE,
+  checkpoint: TERRAIN.CONCRETE,
+  quarry: TERRAIN.GRAVEL,
+};
 
 /** roadMask values: which road family stamped a cell (wagons must not block real roads). */
 export const ROAD_MASK = { NONE: 0, ASPHALT: 1, DIRT: 2, RAIL: 3 } as const;
+
+/**
+ * Playable-zone mask of a hex tile for TerrainGrid.fillForest: which cells are inside (by their
+ * centre), how many cells a cell lies from the playable edge, and the open ground between the woods
+ * (grass, or the biome's dirt).
+ */
+export interface TerrainMask {
+  inside(col: number, row: number): boolean;
+  edgeCells(col: number, row: number): number;
+  open: number;
+}
 
 export class TerrainGrid {
   readonly cols: number;
@@ -50,7 +74,7 @@ export class TerrainGrid {
    * biased up near the map edge so the spawn band has cover. The threshold is the exact quantile
    * for `forestFrac`, so retuning the noise never silently changes how much forest there is.
    */
-  fillForest(rng: Rng, forestFrac: number, edgeBand: number, edgeBias: number): void {
+  fillForest(rng: Rng, forestFrac: number, edgeBand: number, edgeBias: number, mask?: TerrainMask): void {
     const { cols, rows } = this;
     const octaves = [
       { step: 8, amp: 0.65 }, // 512 px lattice: forest blobs
@@ -74,6 +98,29 @@ export class TerrainGrid {
           v[r * cols + c] += o.amp * ((a * (1 - tx) + b * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty);
         }
       }
+    }
+    if (mask) {
+      // Hex tile: the edge band follows the playable edge, the quantile counts only cells inside it
+      // and every cell outside is RIM.
+      const inside: number[] = [];
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const i = r * cols + c;
+          if (!mask.inside(c, r)) continue;
+          const edge = mask.edgeCells(c, r);
+          if (edge < edgeBand) v[i] += (edgeBias * (edgeBand - edge)) / edgeBand;
+          inside.push(v[i]!);
+        }
+      }
+      const sorted = Float64Array.from(inside).sort();
+      const thr = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * (1 - forestFrac)))]!;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const i = r * cols + c;
+          this.data[i] = !mask.inside(c, r) ? TERRAIN.RIM : v[i]! >= thr ? TERRAIN.FOREST : mask.open;
+        }
+      }
+      return;
     }
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
