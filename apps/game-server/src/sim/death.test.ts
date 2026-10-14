@@ -425,7 +425,7 @@ test("11.10: no NPC ever fires its non-FREE rounds, a boss included; humans fire
   assert.equal(ammoCount(rtOf(m, h!), "heavy"), 7);
 });
 
-test("11.10 + ALPHA LOOT: a T1 armor piece from an NPC bag is minted as an alpha item and stowed (never worn, no pool item), only when it fits; without ALPHA LOOT it is never minted", () => {
+test("11.10 + loot v2: a T1 armor piece from an NPC bag is a Worn field find (ledger field, class worn), stowed, never worn, only when it fits; without Match.mint it is never created", () => {
   // A lootSeed whose low marauder (post 0, member 0) rolls the armor extra.
   let lootSeed = -1;
   for (let s = 1; s < 5000 && lootSeed < 0; s++) {
@@ -434,7 +434,7 @@ test("11.10 + ALPHA LOOT: a T1 armor piece from an NPC bag is minted as an alpha
   }
   assert.ok(lootSeed > 0, "some seed rolls the armor");
   const post = testPost(0, 1550, 1500);
-  const m = testMatch(1, { ...npcOpts([post]), npcBrains: false, lootSeed, alphaLoot: true, mode: "live" });
+  const m = testMatch(1, { ...npcOpts([post]), npcBrains: false, lootSeed, mint: true, mode: "live" });
   const [h] = ids(m);
   place(m, h!, 1000, 1000);
   const npc = npcsOf(m)[0]!;
@@ -442,30 +442,28 @@ test("11.10 + ALPHA LOOT: a T1 armor piece from an NPC bag is minted as an alpha
   const vest = carriedItems(npc).find(({ item }) => item.def === "armor_1")!;
   assert.ok(vest && vest.item.uid && !(vest.item.flags & ITEM_FLAG.FREE), "a non-FREE armor_1 in storage");
   assert.notEqual(vest.key, "armor");
-  assert.equal(m.ledger.known.get(vest.item.uid)?.origin, "alpha");
+  assert.equal(m.ledger.known.get(vest.item.uid)?.origin, "field");
+  assert.equal(m.mint.info.get(vest.item.uid)?.cls, "worn", "HW §10.8: marauder armor_1 is Worn");
+  assert.equal(m.mint.info.get(vest.item.uid)?.slots, 0, "outside the budget");
   killPlayer(m, npc, rtOf(m, h!), "rifle");
   assert.ok(m.containers.corpseOf(npc.rosterIndex)!.items.some((i) => i.uid === vest.item.uid), "NPC.NO_BREAK: it reaches the body");
 
-  // The alpha armor is no pool item: a T3 marauder holding one stays a pool carrier candidate.
-  const m1 = testMatch(1, { ...npcOpts([testPost(0, 1550, 1500, { tier: 3 })]), npcBrains: false, alphaLoot: true });
+  // A field find is no budget mint: a T3 marauder holding one stays a carrier candidate.
+  const m1 = testMatch(1, { ...npcOpts([testPost(0, 1550, 1500, { tier: 3 })]), npcBrains: false, mint: true });
   const n1 = npcsOf(m1)[0]!;
-  const targets = m1.poolTargetCount();
+  const targets = m1.mintTargetCount();
   placeBagLine(m1, n1, { def: "armor_1", qty: 1, rarity: 0 });
   assert.ok(carriedItems(n1).some(({ key, item }) => item.def === "armor_1" && key !== "armor" && item.uid));
-  assert.equal(m1.poolTargetCount(), targets, "still a carrier candidate");
-  const poolItem = makeItem("rifle", { uid: "pool-rifle" });
-  m1.ledger.register(poolItem, "pool");
-  assert.ok(stow(n1, poolItem));
-  assert.equal(m1.poolTargetCount(), targets - 1, "a pool item makes it a full carrier");
+  assert.equal(m1.mintTargetCount(), targets, "still a carrier candidate");
 
-  // No room: nothing is minted (a minted uid is never left unplaced).
-  const m2 = testMatch(1, { ...npcOpts([post]), npcBrains: false, alphaLoot: true });
+  // No room: nothing is created (a created uid is never left unplaced).
+  const m2 = testMatch(1, { ...npcOpts([post]), npcBrains: false, mint: true });
   const n2 = npcsOf(m2)[0]!;
   for (let i = 0; i < 20; i++) giveStack(m2, n2.id, "junk_gpu", 1);
   const known = m2.ledger.known.size;
   placeBagLine(m2, n2, { def: "armor_1", qty: 1, rarity: 0 });
-  assert.equal(m2.ledger.known.size, known, "storage full: not minted");
-  // ALPHA LOOT off: never minted, the same seed rolls a bandage instead.
+  assert.equal(m2.ledger.known.size, known, "storage full: not created");
+  // Loot v2 off: never created, the same seed rolls a bandage instead.
   const off = testMatch(1, { ...npcOpts([post]), npcBrains: false, lootSeed });
   const n3 = npcsOf(off)[0]!;
   placeBagLine(off, n3, { def: "armor_1", qty: 1, rarity: 0 });

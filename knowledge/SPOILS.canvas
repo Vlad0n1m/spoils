@@ -448,7 +448,7 @@
 			"fromSide": "right",
 			"toNode": "progs",
 			"toSide": "left",
-			"label": "события, Core-минт, escrow"
+			"label": "события, Core-минт призов (escrow снят, WP-3)"
 		},
 		{
 			"id": "web-tokens",
@@ -512,7 +512,7 @@
 			"fromSide": "right",
 			"toNode": "idos",
 			"toSide": "left",
-			"label": "SPOILS только в iDos сейчас"
+			"label": "всё на SPOILS (v2): магазин, P2P, пропуск"
 		},
 		{
 			"id": "gameplay-game",

@@ -132,6 +132,15 @@ export function describeItem(ref: ItemRefLike): ItemDescription {
   };
 }
 
+/**
+ * Durability with its maximum for a market lot and the sell dialog (HW §10.12: the lot card shows the
+ * durability and the maximum; a repaired item's maximum is below 100): "84% · max 90%".
+ */
+export function durWithMax(dur: number, maxDur: number): string {
+  const pct = (v: number) => Math.max(0, Math.min(100, Math.round(Number.isFinite(v) ? v : 0)));
+  return `${pct(dur)}% · max ${pct(maxDur)}%`;
+}
+
 export function isBroken(it: { flags?: number }): boolean {
   return ((it.flags ?? 0) & ITEM_FLAG.BROKEN) !== 0;
 }

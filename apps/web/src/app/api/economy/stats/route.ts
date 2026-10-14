@@ -5,7 +5,7 @@ import type { EconomyStatsDto } from "@/lib/lobby/api-types";
 
 export const dynamic = "force-dynamic";
 
-/** Public economy numbers for /economy (CR flows, items by state, pool, treasury, trades). */
+/** Public economy numbers for /economy (CR flows, items by state, the P2P market, daily snapshots). */
 export async function GET() {
   try {
     return json<EconomyStatsDto>(await getEconomyStats(db), { cache: "public, max-age=0, s-maxage=60" });

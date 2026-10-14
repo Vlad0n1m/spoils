@@ -33,6 +33,9 @@ import { BattleState, SelfState } from "./schema.js";
 import { SoundKind, baseSoundRadius, effectiveSoundRadius } from "./sound.js";
 import { buildBushIndex, bushIndexAt, canSee, visionRangeMult } from "./vision.js";
 
+
+/** The fungibles a container rolls (rollContainerFungibles items; bonus roll as the caller says). */
+const containerFungibles = (...a: Parameters<typeof rollContainerFungibles>) => rollContainerFungibles(...a).items;
 const m = generateMap("steppe");
 const idx = getCollisionIndex(m);
 
@@ -143,8 +146,8 @@ test("containers: every kind has a fungible table of real stackable defs", () =>
 test("containers: rolls are deterministic per (seed, idx), valid, and some come out empty", () => {
   let empty = 0, items = 0;
   m.containers.forEach((spot, i) => {
-    const a = rollContainerFungibles(42, i, spot);
-    assert.deepEqual(rollContainerFungibles(42, i, spot), a);
+    const a = containerFungibles(42, i, spot);
+    assert.deepEqual(containerFungibles(42, i, spot), a);
     assert.ok(a.length <= CONTAINER.ROLLS[spot.tier]!);
     for (const it of a) {
       const d = itemDef(it.def)!;
@@ -159,13 +162,13 @@ test("containers: rolls are deterministic per (seed, idx), valid, and some come 
   // Tarkov-like: a real share searches empty, most hold something. Map v3 has half the boxes, so one
   // seed's share is noisier (58 % on average, 60.0 % at seed 42): measured over seeds 42–51.
   let emptyMean = 0;
-  for (let seed = 42; seed < 52; seed++) emptyMean += m.containers.filter((s, i) => rollContainerFungibles(seed, i, s).length === 0).length / 10;
+  for (let seed = 42; seed < 52; seed++) emptyMean += m.containers.filter((s, i) => containerFungibles(seed, i, s).length === 0).length / 10;
   assert.ok(empty > 0, "seed 42 has empty boxes");
   assert.ok(emptyMean > m.containers.length * 0.1 && emptyMean < m.containers.length * 0.6, `empty ${emptyMean.toFixed(1)} of ${m.containers.length}`);
   assert.ok(items > m.containers.length * 0.45, `items ${items}`); // LOOT_TRIM: was 0.5 before the × 0.9 drop cut
   // A different match seed reshuffles contents.
   const diff = m.containers.filter((s, i) =>
-    JSON.stringify(rollContainerFungibles(42, i, s)) !== JSON.stringify(rollContainerFungibles(43, i, s))).length;
+    JSON.stringify(containerFungibles(42, i, s)) !== JSON.stringify(containerFungibles(43, i, s))).length;
   assert.ok(diff > m.containers.length * 0.3, `diff ${diff}`);
 });
 

@@ -231,6 +231,11 @@
       "prompt": "A large military raid backpack, dark green, bulky with many pouches and a bedroll on top."
     },
     {
+      "id": "backpack_4",
+      "size": 240,
+      "prompt": "A huge expedition backpack, the biggest of the set: dark olive with a sand-colored top lid, an external metal frame, a rolled sleeping mat strapped on top, two big side water bottles and many bulging pouches. Clearly larger and more elaborate than a military raid pack."
+    },
+    {
       "id": "corpse",
       "size": 256,
       "prompt": "A defeated soldier lying flat on the ground on his back seen from above, arms spread, gray helmet, gray uniform, small backpack, no blood, cartoon style, clearly lifeless (closed X eyes not needed since helmet covers face).",

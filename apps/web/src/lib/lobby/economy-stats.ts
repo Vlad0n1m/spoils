@@ -1,13 +1,14 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "../inventory/db";
+import { MARKET } from "@extract/shared";
 import { PARAM, getNumberParam } from "../economy/params";
-import { MARKET_PRICE } from "../market/config";
 import type { EconomyStatsDto } from "./api-types";
 
 /**
  * Public /economy numbers (critique cut 11: a numbers table, no charts): CR faucets and sinks
- * from credit_ledger, items by lifecycle state, lost-pool and treasury size, market trades and
- * fees, plus the stored economy_daily snapshots. All aggregates over indexed columns; the route
+ * from credit_ledger, items by lifecycle state, the player market in SPOILS (lots, sales, volume,
+ * the fee; loot v2: the CR lots, the lost pool and the treasury are gone), plus the stored
+ * economy_daily snapshots. All aggregates over indexed columns; the route
  * caches the result for 60 s. "Raids in 24 h" (WORLD v6, spec §4.9) = world entries (raid_entries:
  * one stay of one user) plus legacy roster raids (raids.kind = 'match'); world shard rows are not
  * raids a player plays, so they are not counted themselves.
@@ -31,17 +32,15 @@ export async function getEconomyStats(db: Db, now = new Date()): Promise<Economy
       group by reason order by reason`),
     db.execute<{ total: string | null }>(sql`select sum(credits) as total from users`),
     db.execute<{ state: string; n: number }>(sql`select state, count(*)::int as n from items group by state`),
-    db.execute<{ t24: number; t_all: number; v24: string; v_all: string; f24: string; f_all: string }>(sql`
+    db.execute<{ t24: number; t_all: number; v24: string; v_all: string }>(sql`
       select
-        count(*) filter (where at > ${dayAgo})::int as t24,
+        count(*) filter (where closed_at > ${dayAgo})::int as t24,
         count(*)::int as t_all,
-        coalesce(sum(price_minor) filter (where at > ${dayAgo}), 0) as v24,
-        coalesce(sum(price_minor), 0) as v_all,
-        coalesce(sum(fee_minor) filter (where at > ${dayAgo}), 0) as f24,
-        coalesce(sum(fee_minor), 0) as f_all
-      from trades`),
+        coalesce(sum(price_spoils) filter (where closed_at > ${dayAgo}), 0) as v24,
+        coalesce(sum(price_spoils), 0) as v_all
+      from spoils_listings where status = 'sold'`),
     db.execute<{ n: number }>(sql`
-      select count(*)::int as n from listings where status in ('pending', 'active') and expires_at > ${now}`),
+      select count(*)::int as n from spoils_listings where status = 'active' and expires_at > ${now}`),
     db.execute<{ registered: number }>(sql`select count(*)::int as registered from users`),
     db.execute<{ raids24: number; exits24: number; extracts24: number; active24: number }>(sql`
       select
@@ -70,7 +69,7 @@ export async function getEconomyStats(db: Db, now = new Date()): Promise<Economy
   const exits = Number(rd?.exits24 ?? 0);
   return {
     generatedAt: now.getTime(),
-    currency: MARKET_PRICE.code,
+    currency: "SPOILS",
     players: {
       registered: Number(players.rows[0]?.registered ?? 0),
       active24h: Number(rd?.active24 ?? 0),
@@ -88,8 +87,6 @@ export async function getEconomyStats(db: Db, now = new Date()): Promise<Economy
     items: {
       byState,
       circulating: (byState.in_stash ?? 0) + (byState.listed ?? 0) + (byState.in_raid ?? 0),
-      poolSize: byState.lost_pool ?? 0,
-      treasury: byState.treasury ?? 0,
       destroyed: byState.destroyed ?? 0,
     },
     market: {
@@ -98,8 +95,8 @@ export async function getEconomyStats(db: Db, now = new Date()): Promise<Economy
       tradesAll: Number(m?.t_all ?? 0),
       volume24h: String(m?.v24 ?? "0"),
       volumeAll: String(m?.v_all ?? "0"),
-      fees24h: String(m?.f24 ?? "0"),
-      feesAll: String(m?.f_all ?? "0"),
+      fees24h: String(Math.floor((Number(m?.v24 ?? 0) * MARKET.FEE_BPS) / 10_000)),
+      feesAll: String(Math.floor((Number(m?.v_all ?? 0) * MARKET.FEE_BPS) / 10_000)),
     },
     autosellMult,
     daily: daily.rows.map((d) => ({ day: d.day, data: d.data ?? {} })),

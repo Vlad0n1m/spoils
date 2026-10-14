@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import type { LoadoutEntry } from "@extract/shared";
+import { repairQuote, type LoadoutEntry, type MintClass } from "@extract/shared";
 import { items, loadoutDrafts, loadouts, stashStacks, users, type ItemState, type LoadoutRowEntry } from "../../db/schema";
 import type { Db } from "./db";
 import { expireStaleLocks } from "./loadout";
@@ -19,6 +19,24 @@ export interface StashItemDto {
   lockRaids: number;
   origin: string;
   loadoutId: string | null;
+  /**
+   * Loot v2 class of a find (HW §10.8): "worn" — bound, never sold or repaired (UI "Worn · can't be
+   * sold"); "tradable"; null for gear that is not a loot v2 find (shop, kit, older rows).
+   */
+  mintClass: MintClass | null;
+  /**
+   * Repair at the trader (HW §10.12, POST /api/trader/repair) while the item is in the stash, below its
+   * maximum and not Worn: the CR price, the maximum it comes back at, and whether the repair binds it
+   * ("Repairing makes this item yours only"). Null when it cannot be repaired now.
+   */
+  repair: { cr: number; maxAfter: number; binds: boolean } | null;
+}
+
+/** StashItemDto.repair of a row (repairItem's rules: in the stash, not Worn, something to restore). */
+export function repairOffer(r: { defId: string; rarity: number; durability: number; maxDurability: number; state: string; mintClass: string | null; bound: boolean }): StashItemDto["repair"] {
+  if (r.state !== "in_stash" || r.mintClass === "worn") return null;
+  const q = repairQuote(r.defId, r.rarity, r.durability, r.maxDurability);
+  return q ? { cr: q.cr, maxAfter: q.maxAfter, binds: !r.bound } : null;
 }
 
 export interface StashDto {
@@ -75,6 +93,8 @@ export async function getStash(db: Db, userId: string, now = new Date()): Promis
         lockRaids: r.lockRaids,
         origin: r.origin,
         loadoutId: r.loadoutId,
+        mintClass: r.mintClass === "worn" || r.mintClass === "tradable" ? r.mintClass : null,
+        repair: repairOffer(r),
       }))
       .sort((x, y) => y.rarity - x.rarity || x.def.localeCompare(y.def) || x.id.localeCompare(y.id)),
     stacks: Object.fromEntries(stackRows.filter((s) => s.qty > 0).map((s) => [s.defId, s.qty])),

@@ -12,8 +12,9 @@
  * WORLD v6 (MatchOptions.world, spec §3.4): one shard-cycle of the persistent world. The clock is
  * the cycle clock (injected now() − cycleStartsAt), humans arrive and leave through addHuman /
  * extract / death (re-entries are new runtimes; indexes are never reused), the wipe at
- * WORLD.MAP_MS (the cycle's wipe) sends everyone left MIA, released pool items are placed by the server
- * (pool-place.ts) and player drops / corpses expire (A6). Legacy roster matches are unchanged.
+ * WORLD.MAP_MS (the cycle's wipe) sends everyone left MIA, the room's tradable budget mints and places
+ * its loot (loot v2, sim/mint.ts, MatchOptions.mint) and player drops / corpses expire (A6). Legacy
+ * roster matches are unchanged.
  *
  * Tick order inside step() (later WPs fill the hooks, never the structure):
  *   NPCs (npc.ts) → reload/heal timers → inputs (stepMovement, fire) → stepSearches → bullets →
@@ -66,10 +67,10 @@ import {
   readRoll,
   pickWeighted,
   rollBossSpawns,
-  rollAlphaFloorGun,
   rollFloorLoot,
-  type AlphaUnique,
+  type LootUnique,
   sanitizeInput,
+  steppeBudgetParams,
   selfKeyOf,
   stepMovement,
   terrainAt,
@@ -114,7 +115,9 @@ import { stepExtraction, timeoutPlayer } from "./extraction.js";
 import { GROUND_DROPS_PER_USER, GroundStore, autoPickup, dropSpot, findDropPile, groundUniques, mergeIntoPile, nearestGroundItem, pickupGround, spawnGroundItem } from "./inventory.js";
 import { Ledger, cloneItem, isTrackedUnique, makeItem, toPlain, toSettled } from "./items.js";
 import { NpcSystem, type NpcSpawn } from "./npc.js";
-import { leftoverPool, poolTargetCount, poolTick, receiveBossFill, receiveEntryPool, takeUnplaced, type UnplacedPoolItem } from "./pool-place.js";
+import { MintSystem } from "./mint.js";
+import { markFound } from "./found.js";
+import { mintTargetCount } from "./pool-place.js";
 import { pickDropSpawn, pickEntrySpawn, pickFirstRaidSpawn, type PartyDropAnchor } from "./spawn.js";
 import { deliverSounds, emitSound, footstep } from "./sound.js";
 import type { Bullet, EntryInit, LoadoutMap, MatchEvent, PlayerRuntime, RosterEntry } from "./types.js";
@@ -213,17 +216,23 @@ export interface MatchOptions {
   /** Skip extracts / floor loot from the map (rule tests place their own). */
   emptyWorld?: boolean;
   matchId?: string;
-  /** "demo" (default): the server mints container uniques itself. "live": uniques only from loadouts + pool. */
+  /** "demo" (default): the server also mints CHEST_TABLES uniques (never persisted). "live": the real economy. */
   mode?: RaidMode;
   /**
-   * ALPHA LOOT (alpha-loot.ts): generous containers, weapons / gear in containers, supply-drop and
-   * floor guns, in either mode. Default false here so the sim tests and benches keep the v4 numbers;
-   * world shards pass the game server's ALPHA_LOOT env flag (on unless set to 0 / false / off).
+   * Loot v2 (sim/mint.ts, HW §10.5–§10.8): the room's tradable budget mints, airdrop / stash / boss
+   * bag uniques and Worn field finds (credits and placement run on the world tick, so a legacy roster
+   * match only gets the field finds). Default false here so the sim tests and benches keep a loot-free
+   * map; the battle room always passes true.
    */
-  alphaLoot?: boolean;
+  mint?: boolean;
+  /**
+   * The iDos shell build the room's clients run (HW §15; env LOOT_SHELL_BUILD, default 0): defs that need a newer
+   * one (LOOT_V2.SHELL_BUILD_OF — backpack_4 from build #1) are minted as their LOOT_V2.LIVE_FALLBACK.
+   */
+  shellBuild?: number;
   /** Legacy roster mode (tests, harness): accepted loadouts (by userId, or as an array). World entries bring theirs via addHuman. */
   loadouts?: LoadoutMap | readonly LoadoutSnapshot[];
-  /** Legacy roster mode (tests, harness): lost-pool allocation by container key. World shards place pool items themselves (pool-place.ts). */
+  /** Legacy roster mode (tests, harness): uniques allocated by container key. World rooms mint their own (sim/mint.ts). */
   containerLoot?: Readonly<Record<string, SettledItem[]>>;
   /** Throw on ledger violations (tests). Production logs them instead. */
   strictLedger?: boolean;
@@ -287,7 +296,7 @@ export interface WorldOptions {
 
 /** Human palette slots (Player.color) handed out least-used first among living humans. */
 const HUMAN_COLORS = 16;
-/** worldTick period (pool placement, NPC respawn checks, expiry). */
+/** worldTick period (budget credits and placement, NPC respawn checks, expiry). */
 const WORLD_TICK_MS = 1_000;
 
 export class Match {
@@ -303,9 +312,11 @@ export class Match {
   readonly newUid: () => string;
   readonly now: () => number;
   readonly mode: RaidMode;
-  /** ALPHA LOOT layer on (MatchOptions.alphaLoot). */
-  readonly alphaLoot: boolean;
   readonly ledger: Ledger;
+  /** Loot v2: the room's tradable budget and find book (sim/mint.ts); disabled outside world rooms with MatchOptions.mint. */
+  readonly mint: MintSystem;
+  /** Loot v2: loadout uids the web marked bound (LoadoutSnapshot entry `bound`): never in the stake (stake.ts). */
+  readonly boundUids = new Set<string>();
   readonly ground: GroundStore;
   readonly containers: ContainerSystem;
   readonly vision: VisionSystem;
@@ -342,18 +353,12 @@ export class Match {
   readonly recentSpawns: Array<{ x: number; y: number; at: number }> = [];
   /** Party drops by dropId: the first member's spot, where later members of the drop land (spawn.ts). */
   readonly partyDrops = new Map<string, PartyDropAnchor>();
-  /** Released entry pool items waiting for a valid target (pool-place.ts). */
-  readonly unplacedPool: UnplacedPoolItem[] = [];
-  /** Boss bag items waiting for the event boss to calm down (pool-place.ts). */
-  readonly pendingBossFill: ItemLike[] = [];
   /** BossSpot of the event boss that spawned (world mode), else null. */
   readonly eventBossSpot: BossSpot | null = null;
   /** Latest end of any human's NPC peace window (npc.ts skips the peace pass after it). */
   peaceUntil: number = NPC.PEACE_MS;
-  /** A6: uniques that vanished with player corpses / player-dropped ground items (→ treasury). */
+  /** A6: uniques that vanished with corpses / player-dropped ground items (loot v2: destroyed on the web). */
   readonly expired: ItemLike[] = [];
-  /** A6: pool items that vanished with NPC corpses (→ pool, untaxed). */
-  readonly expiredToPool: ItemLike[] = [];
   private readonly byUser = new Map<string, PlayerRuntime>();
   private readonly byEntry = new Map<string, PlayerRuntime>();
   private readonly npcAnchors: NpcAnchor[];
@@ -371,7 +376,6 @@ export class Match {
     this.newUid = opts.newUid ?? randomUUID;
     this.now = opts.now ?? Date.now;
     this.mode = opts.mode ?? "demo";
-    this.alphaLoot = opts.alphaLoot ?? false;
     this.ledger = new Ledger(opts.strictLedger ?? false);
     const seed = (opts.mapSeed ?? Math.floor(this.rng() * 2 ** 32)) >>> 0;
 
@@ -390,6 +394,8 @@ export class Match {
     this.state.mapSeed = seed;
     this.lootSeed = (opts.lootSeed ?? seed) >>> 0;
     this.world = opts.world ? { ...opts.world, durationMs: WORLD.MAP_MS } : null;
+    // Loot v2: the Steppe shard-cycle is one budget room (STEPPE_BUDGET); the hex tiles pass theirs (WP-7).
+    this.mint = new MintSystem(this, opts.mint ?? false, steppeBudgetParams(), opts.shellBuild ?? 0);
     this.state.phase = this.world ? "open" : "drop";
     this.state.startedAt = this.world ? this.world.cycleStartsAt : this.now();
     this.state.clockMs = 0;
@@ -518,15 +524,13 @@ export class Match {
    * Floor loot of one loot spot (v4 zoning, shared FLOOR_LOOT): most spots stay empty, the rest roll
    * their tier's table (wilds almost nothing, medkits only on T3/T4 spots). Demo mode: a common gun
    * with DEMO_GUN_CHANCE, only on spots of tier >= DEMO_GUN_MIN_TIER. Maps without zones (the v1
-   * legacy test layout) keep the v1 flat table and demo gun. ALPHA LOOT (zoned maps, either mode):
-   * an alpha floor gun (rollAlphaFloorGun) replaces the demo gun rule; no gun → the normal roll.
+   * legacy test layout) keep the v1 flat table and demo gun. Loot v2 rooms (Match.mint): no floor guns
+   * at all (BUDGET.FLOOR_GUN_CHANCE = 0: everything tradable is in the budget).
    */
   private rollFloorLoot(tier: number): ItemLike | null {
     // A map without zones (the v1 legacy test layout, every spot "tier 1") has no zoning: v1 rules.
     const zoneless = this.map.zones.length === 0;
-    if (this.alphaLoot && !zoneless) {
-      const gun = rollAlphaFloorGun(this.rng, tier);
-      if (gun) return this.mintAlpha(gun);
+    if (this.mint.enabled && !zoneless) {
       const roll = rollFloorLoot(this.rng, tier);
       return roll ? makeItem(roll.def, { qty: roll.qty }) : null;
     }
@@ -539,18 +543,11 @@ export class Match {
     return roll ? makeItem(roll.def, { qty: roll.qty }) : null;
   }
 
-  /** A fresh ALPHA LOOT unique: a new uid, registered in the ledger as "alpha" (PlayerExitReport.alphaFound). */
-  mintAlpha(u: AlphaUnique): ItemLike {
-    const it = makeItem(u.def, { uid: this.newUid(), rarity: u.rarity });
-    this.ledger.register(it, "alpha");
-    return it;
-  }
-
   /**
    * A fresh unique for a first raider's personal crate (first-raid.ts): a new uid, registered in the
    * ledger as "first_raid" (PlayerExitReport.firstRaidFound when its owner extracts it).
    */
-  mintFirstRaid(u: AlphaUnique): ItemLike {
+  mintFirstRaid(u: LootUnique): ItemLike {
     const it = makeItem(u.def, { uid: this.newUid(), rarity: u.rarity });
     this.ledger.register(it, "first_raid");
     return it;
@@ -604,8 +601,8 @@ export class Match {
   /**
    * Put an admitted entry on the map (spec §3.4): the next runtime index (after every NPC and
    * earlier entry), a late-join spawn (spawn.ts), extracts armed EXTRACT_ARM_MS from now (a first
-   * raider's at once, first-raid.ts), the loadout + free kit, and the entry's released pool items /
-   * boss bag (pool-place.ts). The runtime stands idle (not connected) until attachHuman. World mode only.
+   * raider's at once, first-raid.ts), the loadout + free kit, and the arrival's stake reading for the
+   * room's budget (sim/mint.ts). The runtime stands idle (not connected) until attachHuman. World mode only.
    */
   addHuman(e: EntryInit): PlayerRuntime {
     if (!this.world) throw new Error("addHuman: world mode only");
@@ -666,8 +663,7 @@ export class Match {
     this.byUser.set(e.userId, rt);
     this.byEntry.set(e.entryId, rt);
     this.peaceUntil = Math.max(this.peaceUntil, clock + NPC.PEACE_MS);
-    receiveEntryPool(this, rt, e.pool);
-    receiveBossFill(this, e.bossFill);
+    this.mint.onArrival(rt);
     if (first) this.firstRaid.start(rt);
     this.updateCounters();
     return rt;
@@ -707,9 +703,14 @@ export class Match {
     return n;
   }
 
-  /** Valid pool targets now, without the human-distance rule (EntryRequest.targets, D17). */
-  poolTargetCount(): number {
-    return poolTargetCount(this);
+  /** Loot v2: raids/open answered — the regulator's mint_mult and the room's legendary token (sim/mint.ts). */
+  configureLoot(o: { mintMult?: number; legendaryToken?: string | null }): void {
+    this.mint.configure(o);
+  }
+
+  /** Loot v2: valid mint targets now, without the human-distance rule (EntryRequest.targets, kept for older webs). */
+  mintTargetCount(): number {
+    return mintTargetCount(this);
   }
 
   /** The event boss runtime of this world shard, or null (none this cycle / legacy match). */
@@ -812,6 +813,8 @@ export class Match {
       const it = makeItem(e.def, { uid: e.uid, qty: e.qty, rarity: e.rarity, dur: e.dur, label: e.label, lvl: e.lvl });
       // A uid that is on the map right now (non-strict ledger anomaly) is never duplicated.
       if (d.unique && !this.ledger.register(it, "loadout")) continue;
+      // Loot v2: a bound item never counts toward the stake (stake.ts).
+      if (e.bound && it.uid) this.boundUids.add(it.uid);
       s.set(e.key, cloneItem(it));
     }
     fixActive(rt);
@@ -1174,31 +1177,29 @@ export class Match {
   }
 
   /**
-   * Once a second in world mode: pool placement / boss bag (pool-place.ts), marauder respawns
-   * (npc.ts, every RESPAWN_CHECK_MS, spec §3.6), then ground and corpse expiry (A6). The event
-   * boss's HP reset runs in NpcSystem.update.
+   * Once a second in world mode: the room's budget — credits, the boss reserve, placement
+   * (sim/mint.ts) — marauder respawns (npc.ts, every RESPAWN_CHECK_MS, spec §3.6), then ground and
+   * corpse expiry (A6). The event boss's HP reset runs in NpcSystem.update.
    */
   private worldTick(): void {
-    poolTick(this);
+    this.mint.tick();
     this.npcs.respawnTick();
     this.expireTick();
   }
 
   /**
    * A6: player-dropped ground items older than GROUND_EXPIRE_MS and corpses older than
-   * CORPSE_EXPIRE_MS vanish. Player valuables → expired (treasury), NPC-corpse pool items →
-   * expiredToPool (pool, untaxed); fungibles are destroyed. Time-ordered queues: no scan of all items.
+   * CORPSE_EXPIRE_MS vanish: their uniques → MatchEndReport.expired (loot v2: destroyed on the web,
+   * reason expire); fungibles just vanish. Time-ordered queues: no scan of all items.
    */
   private expireTick(): void {
-    const ground = this.ground.expire(this, this.clock);
-    const corpses = this.containers.expireCorpses(this.clock);
-    for (const it of [...ground, ...corpses.treasury]) {
+    // A room key that vanishes with its pile or body leaves the map: its room's stash reserve is freed.
+    const gone = (it: ItemLike) => this.objectives.onKeysGone([it]);
+    const ground = this.ground.expire(this, this.clock, gone);
+    const corpses = this.containers.expireCorpses(this.clock, gone);
+    for (const it of [...ground, ...corpses]) {
       this.ledger.resolve(it, "expired");
       this.expired.push(toPlain(it));
-    }
-    for (const it of corpses.pool) {
-      this.ledger.resolve(it, "expired_pool");
-      this.expiredToPool.push(toPlain(it));
     }
   }
 
@@ -1279,6 +1280,9 @@ export class Match {
     rt.dropped = parts.dropped ?? [];
     for (const it of extracted) this.ledger.resolve(it, "extract");
     for (const it of lost) this.ledger.resolve(it, "lost");
+    // A room key carried off the map (extracted, or lost with its holder): a still-locked room frees its stash reserve.
+    this.objectives.onKeysGone(extracted);
+    this.objectives.onKeysGone(lost);
     const settle = (it: ItemLike): SettledItem => {
       const out = toSettled(it);
       if (it.def === "junk_dogtag" && it.ref) {
@@ -1289,9 +1293,6 @@ export class Match {
       }
       return out;
     };
-    // World: pool items of this entry never placed go back with the exit (extract only; a death
-    // places them at once, the wipe leaves them on the map).
-    const unplaced = exit === "extract" ? takeUnplaced(this, rt) : [];
     const report: PlayerExitReport = {
       matchId: this.state.matchId,
       userId: rt.userId ?? "",
@@ -1299,7 +1300,8 @@ export class Match {
       atMs: this.clock,
       kills: rt.self.kills,
       level: rt.level,
-      extracted: extracted.map(settle),
+      // GS P-2: an extract's junk lines say how much of each the extractor found here (sim/found.ts).
+      extracted: exit === "extract" ? markFound(rt, extracted.map(settle)) : extracted.map(settle),
       lost: lost.map(settle),
       destroyed: rt.destroyed.map(settle),
       stats: { ...rt.stats },
@@ -1308,23 +1310,28 @@ export class Match {
       report.entryId = rt.entryId;
       report.enteredAtMs = rt.enteredAtMs;
       report.victims = [...rt.victims];
-      report.unplaced = unplaced.map(toSettled);
     }
     if (rt.touch) report.touch = true;
     const firstRaid = this.firstRaid.onLeave(rt, exit);
     if (firstRaid !== undefined) report.firstRaid = firstRaid;
-    // Minted finds: ALPHA LOOT for whoever extracts it; a first raider's crate loot only for that raider
-    // (picked up and extracted by anyone else it is never created: no free rares through a throwaway guest).
-    const alphaFound: string[] = [];
+    // Created finds: loot v2 budget mints and Worn field finds for whoever extracts them, with their
+    // find record (sim/mint.ts); a first raider's crate loot only for that raider (picked up and
+    // extracted by anyone else it is never created: no free rares through a throwaway guest).
+    const finds = this.mint.finds(rt, extracted.filter(isTrackedUnique));
     const firstRaidFound: string[] = [];
     for (const it of extracted) {
       if (!isTrackedUnique(it)) continue;
       const origin = this.ledger.known.get(it.uid)?.origin;
-      if (origin === "alpha") alphaFound.push(it.uid);
-      else if (origin === "first_raid" && this.firstRaid.ownerOf(it.uid) === rt) firstRaidFound.push(it.uid);
+      if (origin === "first_raid" && this.firstRaid.ownerOf(it.uid) === rt) firstRaidFound.push(it.uid);
     }
-    if (alphaFound.length > 0) report.alphaFound = alphaFound;
+    if (finds.length > 0) report.finds = finds;
     if (firstRaidFound.length > 0) report.firstRaidFound = firstRaidFound;
+    // Loot v2 weapon wear (extraction.ts): the weapons that fired, and those worn out to 0.
+    if (exit === "extract" && rt.firedUids.size > 0) {
+      const fired = extracted.filter((it) => it.uid && rt.firedUids.has(it.uid)).map((it) => it.uid);
+      if (fired.length > 0) report.fired = fired;
+    }
+    if (rt.wornOut.length > 0) report.wornOut = [...rt.wornOut];
     if (rt.bossTrophies.size > 0) report.bossTrophies = [...rt.bossTrophies];
     if (exit === "dead" && rt.killedBy) {
       report.killedBy = rt.killedBy;
@@ -1386,9 +1393,9 @@ export class Match {
   }
 
   /**
-   * WORLD v6 wipe (D9): every human still on the map leaves with "mia" (everything carried → lost
-   * pool, no wear); pending pool items and the boss bag stay on the map (leftOnMap, untaxed); the
-   * end report lists every entry. The room calls it at the wipe time; step() is the backstop.
+   * WORLD v6 wipe (D9): every human still on the map leaves with "mia" (loot v2: everything carried is
+   * destroyed on the web); the end report lists every entry and the room's budget account. The room
+   * calls it at the wipe time; step() is the backstop.
    */
   wipe(): void {
     if (!this.world || this.ended) return;
@@ -1396,8 +1403,8 @@ export class Match {
   }
 
   private close(exit: "timeout" | "mia"): void {
-    // NPCs still standing hold what they carry until the map is gone: their pool uniques (boss bag,
-    // carrier) go back to the pool with no wear (leftOnMap), never "lost"; FREE gear just vanishes.
+    // NPCs still standing hold what they carry until the map is gone: their uniques (a carrier's budget
+    // mint, a legacy allocation) are leftOnMap, never "lost"; FREE gear just vanishes.
     // (Their fungibles end in the NPC's own exit report, which is never posted.)
     const npcLeft: ItemLike[] = [];
     for (const rt of this.ordered) {
@@ -1416,7 +1423,7 @@ export class Match {
     this.releaseHeldExits();
     this.state.phase = "ended";
     this.updateCounters();
-    const leftOnMap = [...groundUniques(this), ...this.containers.leftInside(), ...npcLeft, ...(this.world ? leftoverPool(this) : [])];
+    const leftOnMap = [...groundUniques(this), ...this.containers.leftInside(), ...npcLeft];
     for (const it of leftOnMap) this.ledger.resolve(it, "left");
     const gaps = this.ledgerGaps();
     if (gaps.length) {
@@ -1449,7 +1456,7 @@ export class Match {
       report.shard = this.world.shard;
       report.entries = this.ordered.filter((rt) => !rt.isNpc && rt.entryId).map((rt) => rt.entryId);
       report.expired = this.expired.map(toSettled);
-      report.expiredToPool = this.expiredToPool.map(toSettled);
+      if (this.mint.enabled) report.mint = this.mint.summary();
     }
     this.report = report;
     this.emit({
@@ -1534,8 +1541,8 @@ function newRuntime(
     guest: false,
     victims: [],
     killerUserId: null,
-    pendingPool: [],
-    poolApplyAt: 0,
+    firedUids: new Set(),
+    wornOut: [],
     exitSettled: false,
     partyId: "",
     dropId: "",

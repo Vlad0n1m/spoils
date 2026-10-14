@@ -209,7 +209,7 @@ test("boss pool items (live): the best pool weapon is wielded, the rest stowed (
   assert.deepEqual(m.ledgerGaps(), []);
   assert.ok(m.report!.leftOnMap.some((i) => i.uid === "pw-sniper"));
   const left = new Set(m.report!.leftOnMap.map((i) => i.uid));
-  for (const uid of [...uids, "pw-sniper"]) assert.ok(left.has(uid), `${uid} back to the pool (leftOnMap)`);
+  for (const uid of [...uids, "pw-sniper"]) assert.ok(left.has(uid), `${uid} left on the map (leftOnMap)`);
   for (const uid of uids) assert.equal(m.ledger.resolved.get(uid), "left", "nothing on a boss is ever lost with wear");
   assert.equal(m.report!.botLost, undefined, "no deprecated bot buckets");
   assert.deepEqual(withNpcSettlement(m.report!, m.allRuntimes()), m.report!);
@@ -385,8 +385,10 @@ function poolFor(seed: number): Record<string, SettledItem[]> {
   const defs = ["rifle", "armor_3", "shotgun", "backpack_2", "sniper", "armor_2"];
   const out: Record<string, SettledItem[]> = {};
   let k = 0;
+  // A legacy roster allocation (MatchOptions.containerLoot): three, two and one items per boss.
+  const PER_BOSS: Record<string, number> = { commander: 3, foreman: 2, warden: 1 };
   for (const kind of ["commander", "foreman", "warden"] as BossKind[]) {
-    for (const _ of BOSSES[kind].poolSlots) {
+    for (let n = 0; n < PER_BOSS[kind]!; n++) {
       const def = defs[k % defs.length]!;
       (out[`boss:${kind}`] ??= []).push(settled({ uid: `P${seed}-${k}`, def, rarity: k % 4 }));
       k++;
@@ -399,7 +401,7 @@ function poolFor(seed: number): Record<string, SettledItem[]> {
   return out;
 }
 
-test("ledger over live Steppe raids with bosses and carriers: every pool uid resolves once; NPC items never break; an unlooted carrier item returns to the pool", () => {
+test("ledger over live Steppe raids with bosses and carriers: every pool uid resolves once; NPC items never break; an unlooted carrier item is left on the map", () => {
   for (const seed of [11, 12]) {
     const mapSeed = 0x5eed0 + seed;
     const loot = poolFor(seed);
@@ -449,10 +451,10 @@ test("ledger over live Steppe raids with bosses and carriers: every pool uid res
     }
     for (const it of r.leftOnMap) put(it.uid, "left");
     for (const [uid] of m.ledger.known) assert.equal((where.get(uid) ?? []).length, 1, `seed ${seed}: ${uid} in ${where.get(uid)}`);
-    // Boss and carrier items: never broken or worn on an NPC; nobody took them, so all back to the pool.
+    // Boss and carrier items: never broken or worn on an NPC; nobody took them, so all left on the map.
     const npcUids = Object.entries(loot).filter(([k]) => k.startsWith("boss:") || k.startsWith("npc:")).flatMap(([, v]) => v.map((x) => x.uid));
     for (const uid of npcUids) if (m.ledger.known.has(uid)) assert.equal(m.ledger.resolved.get(uid), "left", `NPC item ${uid}`);
-    assert.equal(m.ledger.resolved.get(carried), "left", "the unlooted carrier item returns to the pool");
+    assert.equal(m.ledger.resolved.get(carried), "left", "the unlooted carrier item is left on the map");
     for (const rt of m.npcs.runtimes()) {
       if (rt.exitReport?.exit === "dead") assert.deepEqual(rt.exitReport.lost, [], `${rt.nickname}: no break roll on death`);
       else assert.equal(rt.exitReport?.exit, "timeout", `${rt.nickname} never extracts`);

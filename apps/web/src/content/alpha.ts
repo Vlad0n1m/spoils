@@ -6,8 +6,8 @@
  * Fill in when decided: WIPE_DATE (UTC day, announced at least 7 days ahead) and BUG_CHANNEL_URL
  * (Telegram / Discord, B13). Until then the page says "to be announced".
  *
- * One product everywhere (lib/edition.ts): the copy with the test market balance (market, starter kit,
- * /economy) is the default. The `sol = false` variant is the old iDos-edition copy without a balance,
+ * One product everywhere (lib/edition.ts): the copy with the test market balance (/economy) is the
+ * default (loot v2 removed the SOL starter kit and the SOL market it paid for). The `sol = false` variant is the old iDos-edition copy without a balance,
  * kept only behind the parameter (tests).
  */
 
@@ -70,7 +70,6 @@ export function alphaRulesCopy(sol: boolean = true): AlphaRulesCopy {
         title: "A test balance, not real money",
         items: [
           "Your market balance in the alpha is test money. You cannot deposit real money and you cannot withdraw any.",
-          "The starter kit and market trades are paid from that test balance, so the economy can be tested the way it will work later.",
           "CR (credits) is the in-game currency for traders and fees. It never turns into money.",
         ],
       },

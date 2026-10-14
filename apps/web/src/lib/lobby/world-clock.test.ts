@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BOUND_OFFERS, MARKET, WORLD, boundTraderLevel, worldCycleOf, type WorldStatusDto } from "@extract/shared";
+import { MARKET, WORLD, worldCycleOf, type WorldStatusDto } from "@extract/shared";
 import { clockOffsetMs, fmtClockS, fmtLocalHm, mapLabel, parseAgeSec, secsUntil, worldView } from "./world-clock";
 import { levelColor, levelUnlocks, unlocksBetween } from "./levels";
 import { hasUnseenNews, parseNewsSeen } from "./news-seen";
@@ -131,18 +131,11 @@ describe("levels", () => {
     assert.equal(levelColor(20), "#ffc93c");
     assert.equal(levelColor(77), "#ffc93c");
   });
-  it("unlocks: market selling at the sell level, each new bound-trader tier with offers", () => {
+  it("unlocks: market selling at the sell level and badge bands; loot v2 has no trader tiers", () => {
     assert.ok(levelUnlocks(MARKET.SELL_UNLOCK_LEVEL).includes("Market selling unlocked"));
     assert.ok(levelUnlocks(MARKET.SELL_UNLOCK_LEVEL, MARKET.SELL_UNLOCK_LEVEL + 1).every((s) => s !== "Market selling unlocked"));
-    // Follows boundTraderLevel exactly: a line on the first level of every tier that has offers.
-    for (let l = 2; l <= 30; l++) {
-      const tier = boundTraderLevel(l);
-      const fresh = tier > boundTraderLevel(l - 1) && BOUND_OFFERS.some((o) => o.traderLevel === tier);
-      assert.equal(levelUnlocks(l).some((s) => s.startsWith(`Traders tier ${tier}: `)), fresh, `level ${l}`);
-    }
-    assert.deepEqual(levelUnlocks(1, 5), []);
-    const tier2 = Array.from({ length: 30 }, (_, i) => i + 2).find((l) => boundTraderLevel(l) === 2)!;
-    assert.match(levelUnlocks(tier2).join(" | "), /Traders tier 2: Assault rifle/);
+    for (let l = 2; l <= 30; l++) assert.ok(levelUnlocks(l).every((s) => !s.startsWith("Traders")), `level ${l}`);
+    assert.ok(levelUnlocks(10).includes("Level badge turns blue"));
     assert.deepEqual(unlocksBetween(1, 30), Array.from({ length: 29 }, (_, i) => levelUnlocks(i + 2)).flat());
     assert.deepEqual(unlocksBetween(7, 7), []);
   });

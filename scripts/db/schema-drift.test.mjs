@@ -46,7 +46,7 @@ describe(`schema-drift.sh (${DB.name}_drift_*)`, { skip: pgSkip(reachable, DB) }
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /A: ok/);
     if (base) assert.match(r.out, /B: \+ 032_preseason\.sql[\s\S]*B: ok/);
-    assert.match(r.out, /no schema drift/);
+    assert.match(r.out, /OK: no drift/);
   });
 
   test("A catches an index that exists only in SQL", () => {
@@ -56,6 +56,20 @@ describe(`schema-drift.sh (${DB.name}_drift_*)`, { skip: pgSkip(reachable, DB) }
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /DROP INDEX IF EXISTS "drift_probe_idx"/);
     assert.match(r.out, /A: DRIFT/);
+  });
+
+  test("B runs every new migration twice: a non-idempotent one fails (migrate.sh may rerun it)", () => {
+    // Untracked, as a package's migration is before its first commit; removed whatever happens.
+    const f = path.join(root, "apps/web/migrations/998_drift_probe_not_idempotent.sql");
+    writeFileSync(f, "set lock_timeout = '2s';\ncreate table drift_probe_ni (id integer);\n");
+    try {
+      const r = drift("--base", "HEAD");
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /B: \+ 998_drift_probe_not_idempotent\.sql \(twice\)/);
+      assert.match(r.out, /998_drift_probe_not_idempotent\.sql is not idempotent/);
+    } finally {
+      rmSync(f, { force: true });
+    }
   });
 
   test("B catches a schema.ts change without a SQL migration", () => {

@@ -1,211 +1,258 @@
 /**
- * ALPHA LOOT (Vlad, 2026-10: "gameplay first, generous loot"). A layer on top of the LOOT ECONOMY v4
- * tables that is ON by default (game-server env ALPHA_LOOT, default ALPHA_LOOT.ENABLED) and works in
- * live mode too. With it off every roll is exactly the v4 one.
+ * LOOT v2 rolls (docs/HEX_WORLD.md §10.5–§10.9; HEX_WORLD_PLAN WP-3). The ALPHA LOOT layer is gone: no
+ * unique is minted from nothing any more. What the game creates is rolled here from the rules book
+ * tables (tile-loot.ts MINT_TABLES, LOOT_SOURCES) and paid for by the room's tradable budget
+ * (tile-loot.ts budgetSlots / slotPrice; the game server's sim/mint.ts keeps the account):
+ * - budget mints placed into untouched containers (rollMint by the container's zone tier);
+ * - airdrop uniques, locked-room stashes and boss bags, reserved from the same budget
+ *   (rollAirdropUniques, rollStashUniques, rollBossBag; too dear → fitSlots steps the rarity down);
+ * - field finds outside the budget: bound "Worn" items (rollFieldFinds), never tradable.
+ * The module keeps its old file name so the server and web imports of the loot rolls stay in one place.
  *
- * What it adds:
- * - containers: higher FILL_CHANCE and a lower per-roll EMPTY_CHANCE for the fungibles (≈ 30 % of
- *   containers stay empty instead of ≈ 54 %), plus a weapon (WEAPON_CHANCE / WEAPON_RARITY by tier;
- *   a weapon_box of tier ≥ WEAPON_BOX_MIN_TIER always holds one) and an armor / backpack
- *   (GEAR_CHANCE, level GEAR_LEVEL by tier);
- * - supply drops: one guaranteed rare+ weapon and one armor piece on top of SUPPLY_DROP_LOOT;
- * - floor guns: FLOOR_GUN_CHANCE on loot spots of tier ≥ FLOOR_GUN_MIN_TIER (common / rare).
- *
- * These uniques are minted from nothing (accepted for the alpha). The server registers them in the
- * ledger with origin "alpha" and lists the extracted ones in PlayerExitReport.alphaFound; the web
- * creates the item rows on extract (origin 'alpha', tradable: the alpha market runs on CR and SOL
- * trades only go through the devnet escrow). NPC gear still never drops.
- *
- * Everything here is pure and deterministic in its seed (containers: (lootSeed, idx) alone, so the
- * open order never changes what is inside).
+ * Everything is pure and deterministic in its rng; each roll makes a fixed number of draws, so one
+ * outcome never shifts the next. Legendary weapons exist only with the room's legendary token
+ * (BUDGET.LEGENDARY_PER_SERVER_DAY): without it a legendary draw comes out epic.
  */
 
-import type { Rarity, WeaponId } from "./items.js";
-import type { ContainerKind } from "./map/types.js";
+import { itemDef } from "./item-defs.js";
+import { WEAPONS, type Rarity, type WeaponId } from "./items.js";
+import type { BossKind } from "./map/types.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
+import { LOOT_SOURCES, MINT_TABLES, rvCents, slotPrice, type WeightedGear, type WeightedRarity, type WeightedWeapon } from "./tile-loot.js";
+import type { TileTier } from "./world-rules.js";
 
-interface RarityW {
-  rarity: Rarity;
-  weight: number;
-}
-interface WeaponW {
-  weapon: WeaponId;
-  weight: number;
-}
-const R = (rarity: Rarity, weight: number): RarityW => ({ rarity, weight });
-const W = (weapon: WeaponId, weight: number): WeaponW => ({ weapon, weight });
-
-/**
- * Loot trim (owner, 2026-10, after looting the T4 Radar to an epic backpack and an epic rifle from
- * almost every case):
- * - DROP_MULT: every static container gives 10 % less: the fungible fill chance (v4 and alpha,
- *   economy.ts rollContainerFungibles), the alpha weapon and gear chances, and the weapon-box
- *   guarantee (now DROP_MULT instead of always) are all × DROP_MULT. Expected items per container
- *   (fungible stacks and uniques) are exactly × 0.9 at every tier; the draw order is unchanged.
- * - T4 on top: WEAPON_RARITY[4] epic 70 / legendary 30 → rare 70 / epic 25 / legendary 5 and
- *   GEAR_CHANCE[4] 0.2 → 0.1 (gear stays level 3: an epic backpack / armor is still a T4 find, just
- *   rarer). Epic+ per full Radar visit (55 containers, 30 weapon boxes; loot model, alpha-loot.test.ts):
- *   ≈ 56 → ≈ 17 (weapons 12.2 + gear 5.0). Fewer epic items per container, not fewer containers, so the map and its hash stay.
- * Prices and fees do not change.
- */
-export const LOOT_TRIM = {
-  DROP_MULT: 0.9,
-} as const;
-
-export const ALPHA_LOOT = {
-  /** Default of the game server's ALPHA_LOOT env flag. */
-  ENABLED: true,
-  /** Container fungibles (replace CONTAINER.FILL_CHANCE / EMPTY_CHANCE while on). */
-  FILL_CHANCE: [0.45, 0.65, 0.7, 0.85, 0.9] as readonly number[],
-  EMPTY_CHANCE: 0.08,
-  /** Weapon per opened container, by tier, and its rarity mix (rarity 0 common … 3 legendary). */
-  WEAPON_CHANCE: [0, 0.08, 0.15, 0.35, 0.6] as readonly number[],
-  WEAPON_RARITY: [
-    [R(0, 100)],
-    [R(0, 100)],
-    [R(0, 70), R(1, 30)],
-    [R(1, 60), R(2, 40)],
-    [R(1, 70), R(2, 25), R(3, 5)], // LOOT_TRIM (2026-10): was epic 70 / legendary 30
-  ] as ReadonlyArray<readonly RarityW[]>,
-  /** A weapon_box of at least this tier always holds one weapon of its tier's mix. */
-  WEAPON_BOX_MIN_TIER: 2,
-  /**
-   * Weapon types. T1 (common only) rolls the light guns; T2+ the whole arsenal. The crossbow is in
-   * (bolts come from crates / weapon boxes / supply drops).
-   */
-  WEAPON_TYPES_LOW: [W("pistol", 30), W("smg", 25), W("shotgun", 25), W("rifle", 20)] as readonly WeaponW[],
-  WEAPON_TYPES: [
-    W("rifle", 24), W("smg", 18), W("shotgun", 18), W("pistol", 8), W("revolver", 10), W("sniper", 10), W("crossbow", 6), W("lmg", 6),
-  ] as readonly WeaponW[],
-  /** Armor or backpack per opened container, by tier; level by tier (0 = none); armor share of the draw. */
-  GEAR_CHANCE: [0, 0, 0.08, 0.15, 0.1] as readonly number[], // LOOT_TRIM (2026-10): T4 0.2 → 0.1
-  GEAR_LEVEL: [0, 0, 1, 2, 3] as readonly (0 | 1 | 2 | 3)[],
-  GEAR_ARMOR_SHARE: 0.6,
-  /** Supply crate: one weapon of this rarity mix (rare+) and one armor of this level mix. */
-  DROP_WEAPON_RARITY: [R(1, 50), R(2, 35), R(3, 15)] as readonly RarityW[],
-  DROP_ARMOR_LEVEL: [{ level: 2 as const, weight: 60 }, { level: 3 as const, weight: 40 }],
-  /** Floor guns (match.ts rollFloorLoot): chance per loot spot of tier ≥ FLOOR_GUN_MIN_TIER. */
-  FLOOR_GUN_CHANCE: 0.25,
-  FLOOR_GUN_MIN_TIER: 2,
-  FLOOR_GUN_RARITY: [R(0, 70), R(1, 30)] as readonly RarityW[],
-  /** Container stream salt (independent of the fungible and demo streams). */
-  SALT: 0xa1fa_1007,
-  /** The web caps alphaFound at this many uids per exit report (bug guard, not anti-cheat: the report is signed). */
-  MAX_PER_EXIT: 32,
-} as const;
-
-/** One alpha unique to mint (the server gives it a uid). Armor / backpack rarity = level − 1, as their defs. */
-export interface AlphaUnique {
+/** One unique the game creates (the server gives it a uid). `dur` in % (absent = full). */
+export interface LootUnique {
   def: string;
   rarity: Rarity;
+  dur?: number;
 }
 
-function clampTier(tier: number): 0 | 1 | 2 | 3 | 4 {
-  return Math.max(0, Math.min(4, Math.floor(tier))) as 0 | 1 | 2 | 3 | 4;
+export const LOOT_V2 = {
+  /** The web caps the finds of one exit report at this many uids (bug guard: the report is signed). */
+  MAX_PER_EXIT: 32,
+  /** rng salts of the field-find stream (per container) and of the mint stream (per room). */
+  FIELD_SALT: 0xf1e1_d0f5,
+  MINT_SALT: 0x5e1f_a11d,
+  /**
+   * Defs that need a newer client than the live iDos shell (HW §15): the shell build that first shows each one, and
+   * what a room mints instead until its clients run that build (liveUnique; the game server's LOOT_SHELL_BUILD).
+   * backpack_4 "Expedition pack" (20 slots) comes with shell build #1: before it a T4 mint of it is a backpack_3.
+   */
+  SHELL_BUILD_OF: { backpack_4: 1 } as Readonly<Record<string, number>>,
+  LIVE_FALLBACK: { backpack_4: "backpack_3" } as Readonly<Record<string, string>>,
+} as const;
+
+/**
+ * `u` as a room whose clients run shell build `shellBuild` may create it: a def that needs a newer build becomes
+ * its LIVE_FALLBACK (same rarity rule: gear rarity = level − 1, durability kept). Draws are made before this, so
+ * the rng streams never depend on the build.
+ */
+export function liveUnique(u: LootUnique, shellBuild: number): LootUnique {
+  const need = LOOT_V2.SHELL_BUILD_OF[u.def];
+  if (need === undefined || shellBuild >= need) return u;
+  const f = LOOT_V2.LIVE_FALLBACK[u.def];
+  return f && itemDef(f) ? { ...u, def: f, rarity: gearRarity(f) } : u;
 }
 
-/** A weapon of `tier`'s type table (T0–T1: WEAPON_TYPES_LOW) with a rarity from `rarities`. Two draws. */
-export function rollAlphaWeapon(rng: Rng, tier: number, rarities: readonly RarityW[]): AlphaUnique {
-  const types = clampTier(tier) <= 1 ? ALPHA_LOOT.WEAPON_TYPES_LOW : ALPHA_LOOT.WEAPON_TYPES;
-  const w = pickWeighted(rng, types);
-  const r = pickWeighted(rng, rarities);
-  return { def: w.weapon, rarity: r.rarity };
+/** The mint table tier of a container in a zone of `tier` (Steppe zones 0..4; the wilds roll as T1). */
+export function mintTableTier(tier: number): TileTier {
+  const t = Number.isFinite(tier) ? Math.floor(tier) : 1;
+  return Math.max(1, Math.min(4, t)) as TileTier;
 }
 
-/** Armor or backpack of `level` (1..3). One draw. */
-function rollGear(rng: Rng, level: 1 | 2 | 3): AlphaUnique {
-  const armor = rng() < ALPHA_LOOT.GEAR_ARMOR_SHARE;
-  return { def: armor ? `armor_${level}` : `backpack_${level}`, rarity: (level - 1) as Rarity };
+/** `def` if the game has it, else its live fallback (LOOT_V2.LIVE_FALLBACK), else null. */
+export function liveDef(def: string): string | null {
+  if (itemDef(def)) return def;
+  const f = LOOT_V2.LIVE_FALLBACK[def];
+  return f && itemDef(f) ? f : null;
 }
 
-/** Per-container stream of the alpha uniques (FNV-style mix of seed and index). */
-function alphaRng(lootSeed: number, idx: number): Rng {
-  return mulberry32((Math.imul((lootSeed ^ ALPHA_LOOT.SALT) >>> 0, 0x01000193) ^ Math.imul(idx + 11, 0x85ebca6b)) >>> 0);
+/** Rarity of armor / a backpack: its def's (level − 1). */
+function gearRarity(def: string): Rarity {
+  return (itemDef(def)?.rarity ?? 0) as Rarity;
+}
+
+/** Two draws: type, then rarity (a type below its minRarity rises to it; legendary without the token is epic). */
+function rollWeapon(rng: Rng, types: readonly WeightedWeapon[], rarities: readonly WeightedRarity[], legendary: boolean): LootUnique {
+  const w = pickWeighted(rng, types).weapon;
+  let r = pickWeighted(rng, rarities).rarity;
+  if (r >= 3 && !legendary) r = 2;
+  return { def: w, rarity: Math.max(WEAPONS[w].minRarity ?? 0, r) as Rarity };
+}
+
+/** One draw over a gear mix (live defs only). */
+function rollGear(rng: Rng, gear: readonly WeightedGear[]): LootUnique {
+  const def = liveDef(pickWeighted(rng, gear).def) ?? "backpack_1";
+  return { def, rarity: gearRarity(def) };
+}
+
+/** One draw: a durability % in [lo, hi]. */
+function rollDur(rng: Rng, range: readonly [number, number] | readonly number[]): number {
+  const lo = range[0] ?? 100;
+  const hi = range[1] ?? lo;
+  return Math.min(100, lo + Math.floor(rng() * (hi - lo + 1)));
 }
 
 /**
- * Alpha uniques of static container `idx` (rolled once, on first open). Fixed draw order: weapon
- * chance, weapon type, weapon rarity, gear chance, gear kind — always all five, so one result never
- * shifts another. Deterministic in (lootSeed, idx, spot).
+ * One budget mint of mint table `tier` (MINT_TABLES): weapon or gear by the weapon share, the weapon's
+ * type and rarity, the gear piece, the durability — always five draws.
  */
-export function rollAlphaContainerUniques(lootSeed: number, idx: number, spot: { kind: ContainerKind; tier: number }): AlphaUnique[] {
-  const tier = clampTier(spot.tier);
-  const rng = alphaRng(lootSeed, idx);
-  const out: AlphaUnique[] = [];
-  const box = spot.kind === "weapon_box" && tier >= ALPHA_LOOT.WEAPON_BOX_MIN_TIER;
-  // LOOT_TRIM: weapon / gear chances and the weapon-box guarantee × DROP_MULT (same draws).
-  const rWeapon = rng();
-  const weaponHit = rWeapon < (box ? 1 : ALPHA_LOOT.WEAPON_CHANCE[tier]!) * LOOT_TRIM.DROP_MULT;
-  const weapon = rollAlphaWeapon(rng, tier, ALPHA_LOOT.WEAPON_RARITY[tier]!);
-  if (weaponHit && ALPHA_LOOT.WEAPON_RARITY[tier]!.length > 0) out.push(weapon);
-  const gearHit = rng() < ALPHA_LOOT.GEAR_CHANCE[tier]! * LOOT_TRIM.DROP_MULT;
-  const level = ALPHA_LOOT.GEAR_LEVEL[tier]!;
-  const gear = rollGear(rng, (level || 1) as 1 | 2 | 3);
-  if (gearHit && level > 0) out.push(gear);
+export function rollMint(rng: Rng, tier: TileTier, legendary = false): LootUnique {
+  const t = MINT_TABLES.TIERS[tier];
+  const weapon = rng() < t.weaponShare;
+  const w = rollWeapon(rng, t.lowTypes ? MINT_TABLES.WEAPON_TYPES_LOW : MINT_TABLES.WEAPON_TYPES, t.rarity, legendary);
+  const g = rollGear(rng, t.gear);
+  const dur = rollDur(rng, t.dur);
+  return { ...(weapon ? w : g), dur };
+}
+
+/**
+ * One step down (HW §10.5 "редкость понижается по шагу"): a weapon loses a rarity (never below its
+ * type's minRarity), armor / a backpack a level. null at the bottom.
+ */
+export function downgradeUnique(u: LootUnique): LootUnique | null {
+  const d = itemDef(u.def);
+  if (!d) return null;
+  if (d.cat === "weapon" && d.weapon) {
+    if (u.rarity <= (WEAPONS[d.weapon].minRarity ?? 0)) return null;
+    return { ...u, rarity: (u.rarity - 1) as Rarity };
+  }
+  const m = /^(armor|backpack)_(\d)$/.exec(u.def);
+  if (!m || Number(m[2]) <= 1) return null;
+  const def = liveDef(`${m[1]}_${Number(m[2]) - 1}`);
+  return def ? { ...u, def, rarity: gearRarity(def) } : null;
+}
+
+/** Every weapon type a mint can roll (MINT_TABLES.WEAPON_TYPES ∪ WEAPON_TYPES_LOW), each at its lowest rarity. */
+const WEAPON_FLOORS: ReadonlyArray<{ def: WeaponId; rarity: Rarity }> = [
+  ...new Set([...MINT_TABLES.WEAPON_TYPES, ...MINT_TABLES.WEAPON_TYPES_LOW].map((w) => w.weapon)),
+]
+  .sort()
+  .map((w) => ({ def: w, rarity: (WEAPONS[w].minRarity ?? 0) as Rarity }));
+
+/**
+ * `u` priced into `freeSlots` budget slots of a room of slot-price tier `tier` (HW §10.5): the rarity steps
+ * down until slotPrice(RV) fits. A weapon still too dear at its type's lowest rarity becomes the dearest
+ * weapon type that fits at its lowest rarity (on a T2 room with one slot a common rifle, revolver or sniper
+ * becomes an SMG or a shotgun; the pistol is the floor), its durability kept; between types of the same RV
+ * the roll's durability picks (even → the first by name), so the result stays deterministic. Gear that
+ * does not fit even at L1, and no free slot at all → null (the caller makes Worn and junk).
+ */
+export function fitSlots(u: LootUnique, freeSlots: number, tier: TileTier): LootUnique | null {
+  if (!(freeSlots >= 1)) return null;
+  let cur: LootUnique | null = u;
+  while (cur && slotPrice(rvCents(cur.def, cur.rarity), tier) > freeSlots) cur = downgradeUnique(cur);
+  if (cur) return cur;
+  if (itemDef(u.def)?.cat !== "weapon") return null;
+  const fits = WEAPON_FLOORS.filter((w) => slotPrice(rvCents(w.def, w.rarity), tier) <= freeSlots);
+  if (fits.length === 0) return null;
+  const top = Math.max(...fits.map((w) => rvCents(w.def, w.rarity)));
+  const ties = fits.filter((w) => rvCents(w.def, w.rarity) === top);
+  const pick = ties[Math.floor(Math.abs(u.dur ?? 0)) % ties.length]!;
+  return { def: pick.def, rarity: pick.rarity, ...(u.dur !== undefined ? { dur: u.dur } : {}) };
+}
+
+/** Budget slots of a list of uniques (Σ slotPrice). */
+export function slotsOf(us: readonly LootUnique[], tier: TileTier): number {
+  return us.reduce((s, u) => s + slotPrice(rvCents(u.def, u.rarity), tier), 0);
+}
+
+/** Per-container field-find stream (FNV-style mix of the loot seed and the container index). */
+function fieldRng(lootSeed: number, idx: number): Rng {
+  return mulberry32((Math.imul((lootSeed ^ LOOT_V2.FIELD_SALT) >>> 0, 0x01000193) ^ Math.imul(idx + 13, 0x85ebca6b)) >>> 0);
+}
+
+/**
+ * Field finds of static container `idx` in a zone of `tier` (HW §10.8, outside the budget): a weapon
+ * with FIELD_FINDS.WEAPON_CHANCE (T3: rare), an L1 armor / backpack with GEAR_L1_CHANCE; durability
+ * FIELD_FINDS.DUR. Always bound "Worn" and never repaired. The wilds (tier 0) have none. Fixed draw
+ * order (weapon chance, type, gear chance, armor-or-pack, two durabilities): one result never shifts
+ * another. Deterministic in (lootSeed, idx, tier).
+ */
+export function rollFieldFinds(lootSeed: number, idx: number, tier: number): LootUnique[] {
+  if (!(Math.floor(tier) >= 1)) return [];
+  const t = mintTableTier(tier);
+  const f = LOOT_SOURCES.FIELD_FINDS;
+  const rng = fieldRng(lootSeed, idx);
+  const out: LootUnique[] = [];
+  const weaponHit = rng() < f.WEAPON_CHANCE[t];
+  const w = pickWeighted(rng, t <= 1 ? MINT_TABLES.WEAPON_TYPES_LOW : MINT_TABLES.WEAPON_TYPES).weapon;
+  const gearHit = rng() < f.GEAR_L1_CHANCE[t];
+  const armor = rng() < MINT_TABLES.GEAR_ARMOR_SHARE;
+  const durW = rollDur(rng, f.DUR);
+  const durG = rollDur(rng, f.DUR);
+  if (weaponHit) out.push({ def: w, rarity: Math.max(WEAPONS[w].minRarity ?? 0, f.WEAPON_RARITY[t]) as Rarity, dur: durW });
+  if (gearHit) out.push({ def: armor ? "armor_1" : "backpack_1", rarity: 0, dur: durG });
   return out;
 }
 
 /**
- * Locked rooms (Vlad 13.10: "the loot behind a key is not worth it"; objectives.ts, map/locks.ts).
- * With alpha loot on, every container of a locked room rolls its uniques one tier up (ROOM tier + 1,
- * T4 stays T4), and each room's first container also holds a STASH: one weapon of STASH_WEAPON_RARITY
- * by room tier and one armor / backpack of STASH_GEAR_LEVEL. Deterministic in (lootSeed, lock id).
+ * Airdrop uniques of a room of `tier` (LOOT_SOURCES.AIRDROPS; T1: none): with the tier's chance,
+ * count in its range, each a weapon of its rarity mix (the whole arsenal) and an armor of its mix;
+ * durability by MINT_TABLES[tier]. Draws: chance, count, then four per unique.
  */
-export const STRONGROOM = {
-  /** Room tier → the tier its containers roll their alpha uniques at. */
-  TIER_UP: 1,
-  STASH_WEAPON_RARITY: [
-    [R(1, 100)],
-    [R(1, 100)],
-    [R(1, 65), R(2, 35)], // T2 room: rare, often epic
-    [R(1, 35), R(2, 50), R(3, 15)],
-    [R(2, 65), R(3, 35)], // T4 room: epic / legendary
-  ] as ReadonlyArray<readonly RarityW[]>,
-  STASH_GEAR_LEVEL: [1, 1, 2, 3, 3] as readonly (1 | 2 | 3)[],
-  SALT: 0x5709_e0f1,
-} as const;
-
-/** The container tier a locked room's containers roll their alpha uniques at. */
-export function strongroomTier(tier: number): number {
-  return Math.min(4, clampTier(tier) + STRONGROOM.TIER_UP);
-}
-
-/** The guaranteed stash of locked room `lockId` (room tier `tier`): a weapon and an armor / backpack. */
-export function rollStrongroomStash(lootSeed: number, lockId: number, tier: number): AlphaUnique[] {
-  const t = clampTier(tier);
-  const rng = mulberry32((Math.imul((lootSeed ^ STRONGROOM.SALT) >>> 0, 0x01000193) ^ Math.imul(lockId + 7, 0x85ebca6b)) >>> 0);
-  const weapon = rollAlphaWeapon(rng, Math.max(2, t), STRONGROOM.STASH_WEAPON_RARITY[t]!);
-  return [weapon, rollGear(rng, STRONGROOM.STASH_GEAR_LEVEL[t]!)];
-}
-
-/** Alpha uniques of a supply crate: one rare+ weapon (T4 type table) and one armor. Uses `rng` after the crate's own rolls. */
-export function rollAlphaDropUniques(rng: Rng): AlphaUnique[] {
-  const weapon = rollAlphaWeapon(rng, 4, ALPHA_LOOT.DROP_WEAPON_RARITY);
-  const lv = pickWeighted(rng, ALPHA_LOOT.DROP_ARMOR_LEVEL).level;
-  return [weapon, { def: `armor_${lv}`, rarity: (lv - 1) as Rarity }];
-}
-
-/**
- * Floor gun of a loot spot, or null: one chance draw on spots of tier ≥ FLOOR_GUN_MIN_TIER (none
- * below, no draw), then type and rarity. `rng` is the match's setup stream.
- */
-export function rollAlphaFloorGun(rng: Rng, tier: number): AlphaUnique | null {
-  if (clampTier(tier) < ALPHA_LOOT.FLOOR_GUN_MIN_TIER) return null;
-  if (!(rng() < ALPHA_LOOT.FLOOR_GUN_CHANCE)) return null;
-  return rollAlphaWeapon(rng, tier, ALPHA_LOOT.FLOOR_GUN_RARITY);
-}
-
-/**
- * Expected alpha weapons from opening containers of the given tiers, with `weaponBoxShare[t]` the
- * share of weapon boxes among the tier's containers (they always hold one at tier ≥ WEAPON_BOX_MIN_TIER).
- */
-export function expectedAlphaWeapons(tiers: readonly number[], weaponBoxShare: readonly number[] = [0, 0, 0, 0, 0]): number {
-  let e = 0;
-  for (const t0 of tiers) {
-    const t = clampTier(t0);
-    const p = ALPHA_LOOT.WEAPON_CHANCE[t]!;
-    const box = t >= ALPHA_LOOT.WEAPON_BOX_MIN_TIER ? (weaponBoxShare[t] ?? 0) : 0;
-    e += (box + (1 - box) * p) * LOOT_TRIM.DROP_MULT;
+export function rollAirdropUniques(rng: Rng, tier: TileTier, legendary = false): LootUnique[] {
+  const a = LOOT_SOURCES.AIRDROPS[tier];
+  if (!a) return [];
+  const hit = rng() < a.chance;
+  const [lo, hi] = a.count;
+  const n = lo + Math.floor(rng() * (hi - lo + 1));
+  if (!hit) return [];
+  const dur = MINT_TABLES.TIERS[tier].dur;
+  const out: LootUnique[] = [];
+  for (let k = 0; k < n; k++) {
+    const w = rollWeapon(rng, MINT_TABLES.WEAPON_TYPES, a.weapon, legendary && out.every((u) => u.rarity < 3));
+    const g = rollGear(rng, a.armor);
+    out.push({ ...w, dur: rollDur(rng, dur) });
+    out.push({ ...g, dur: rollDur(rng, dur) });
   }
-  return e;
+  return out;
+}
+
+/** The gear mix of `tier`'s mint table, each level `up` higher (capped at 3; backpack_4 stays). */
+function gearLevelUp(gear: readonly WeightedGear[], up: number): WeightedGear[] {
+  return gear.map((g) => {
+    const m = /^(armor|backpack)_(\d)$/.exec(g.def);
+    if (!m) return g;
+    const lvl = Number(m[2]);
+    return lvl >= 4 ? g : { def: `${m[1]}_${Math.min(3, lvl + up)}`, weight: g.weight };
+  });
+}
+
+/**
+ * The stash of a locked room of `tier` (LOOT_SOURCES.STASH, Vlad 13.10 "the room pays for the key"): a
+ * rare+ weapon (T3: rare 30 / epic 70, never legendary) and gear one level above the tier's mint mix.
+ * Rooms below T2 roll the T2 stash. Draws: weapon (2), gear (1), two durabilities.
+ */
+export function rollStashUniques(rng: Rng, tier: number, legendary = false): LootUnique[] {
+  const t = Math.max(2, mintTableTier(tier)) as 2 | 3 | 4;
+  const s = LOOT_SOURCES.STASH[t];
+  const w = rollWeapon(rng, MINT_TABLES.WEAPON_TYPES, s.weapon, legendary && t === 4);
+  const g = rollGear(rng, gearLevelUp(MINT_TABLES.TIERS[t].gear, s.gearLevelUp));
+  const dur = MINT_TABLES.TIERS[t].dur;
+  return [{ ...w, dur: rollDur(rng, dur) }, { ...g, dur: rollDur(rng, dur) }];
+}
+
+/**
+ * A boss bag (LOOT_SOURCES.BOSS_BAGS; boss junk is unchanged): Warden — a weapon rare 80 / epic 20 and
+ * armor_2; Foreman — rare 30 / epic 70 and L3 gear; Commander — epic 60 / legendary 40 and armor_3 or
+ * backpack_4. Durability by the bag tier's mint table. Draws: weapon (2), gear (1), two durabilities.
+ */
+export function rollBossBag(rng: Rng, kind: BossKind, legendary = false): LootUnique[] {
+  const b = LOOT_SOURCES.BOSS_BAGS[kind];
+  const w = rollWeapon(rng, MINT_TABLES.WEAPON_TYPES, b.weapon, legendary);
+  const g = rollGear(rng, b.gear);
+  const dur = MINT_TABLES.TIERS[b.tier as TileTier].dur;
+  return [{ ...w, dur: rollDur(rng, dur) }, { ...g, dur: rollDur(rng, dur) }];
+}
+
+/** The stream of budget mint `n` of a room (HW §10.5: rngFor(lootSeed, "mint:" + n)). */
+export function mintRng(lootSeed: number, n: number): Rng {
+  return mulberry32((Math.imul((lootSeed ^ LOOT_V2.MINT_SALT) >>> 0, 0x01000193) ^ Math.imul(n + 17, 0xc2b2ae35)) >>> 0);
+}
+
+/** Is `def` a weapon type (narrowing helper for callers holding a plain string). */
+export function isWeaponDef(def: string): def is WeaponId {
+  return itemDef(def)?.cat === "weapon";
 }

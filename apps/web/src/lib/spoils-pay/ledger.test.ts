@@ -5,7 +5,7 @@
  * signature), exactly-once grant (replays, concurrent confirms, duplicate payments), verification
  * failures through the service (signer not linked, wrong amount / mint, missing memo, reused
  * signature), grant errors and retries, the iDos backend (owed-to-pool, refund_owed, unsupported
- * splits) and the season pool balance.
+ * splits) and the season pool balance; loot v2's intent price guard (HW §10.14) and the spoils-price cron.
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/spoils-pay/ledger.test.ts
  * No network: nothing here talks to Solana or iDos.
  */
@@ -31,7 +31,11 @@ import {
   type WalletDeps,
 } from "./ledger";
 import type { PayRpc, SignatureStatus } from "./rpc";
-import { p2pSplits, payMemo } from "./rules";
+import { p2pSplits, payMemo, usdCentsToSpoils } from "./rules";
+import { PRICE_GUARD, guardedPrice, inJumpHour, priceGuardEnabled, quoteGuarded, samplePrice } from "./price-guard";
+import { PARAM, setParam } from "../economy/params";
+import { SHOP_GUARD } from "@extract/shared";
+import { spoilsPriceSamples } from "../../db/schema";
 import { paymentTxFixture, type FixtureLeg } from "./test-fixtures";
 
 const { db, pool: pgPool } = openTestDb();
@@ -94,7 +98,7 @@ const intentFor = (userId: string, o: { refId?: string; usdCents?: number; spoil
   createIntent(
     db,
     { userId, reason: "test", refId: o.refId ?? randomUUID(), ...(o.spoils !== undefined ? { spoils: o.spoils } : { usdCents: o.usdCents ?? 1000 }), ...(o.splits ? { splits: o.splits } : {}) },
-    { cfg: CFG, price: async () => PRICE, now: () => NOW },
+    { cfg: CFG, price: async () => PRICE, now: () => NOW, samples: null },
   );
 
 /** The fixture of a correct payment of `intent` by `payer` (legs from the intent). */
@@ -416,4 +420,120 @@ test("season pool sums both backends; admin view lists intents and balances", as
     admin.byReason.map((r) => [r.backend, r.status, r.spoils]).sort(),
     [["idos", "granted", "10000"], ["wallet", "granted", "4000"]],
   );
+});
+
+// ------------------------------------------------------------------------------- price guard (loot v2)
+
+/** One sample a minute at `usd`, from `fromMin` to `toMin` minutes before NOW. */
+const steady = (usd: number, fromMin: number, toMin: number) =>
+  Array.from({ length: toMin - fromMin }, (_, i) => ({ at: NOW.getTime() - (fromMin + i) * 60_000, usd }));
+
+test("price guard (pure): min(spot, TWAP 30 min, TWAP 6 h); a jump over JUMP_MAX or too few samples pause", () => {
+  const t = NOW.getTime();
+  const base = steady(1, 0, 360);
+  assert.deepEqual(guardedPrice(base, 1, t), { ok: true, usd: 1, twap30: 1, twap6h: 1 });
+  // A pumped spot (×2, ×4): no intent at all, so nobody pays fewer SPOILS for a USD price.
+  for (const k of [2, 4]) assert.deepEqual(guardedPrice(base, k, t), { ok: false, reason: "jump" });
+  // A pump inside the band converts at the TWAP, never at the higher spot.
+  const small = guardedPrice(base, 1 + PRICE_GUARD.JUMP_MAX * 0.9, t);
+  assert.ok(small.ok && small.usd === 1);
+  // A pump that held 30 minutes (the short TWAP caught up): the 6 h TWAP keeps the price down.
+  const held = guardedPrice([...steady(2, 0, 30), ...steady(1, 30, 360)], 2, t);
+  assert.ok(held.ok);
+  assert.equal(held.ok && held.usd, (30 * 2 + 330) / 360);
+  // Too few samples in the last 30 minutes; future, zero and broken samples do not count.
+  assert.deepEqual(guardedPrice(steady(1, 0, PRICE_GUARD.MIN_SAMPLES - 1), 1, t), { ok: false, reason: "too_few_samples" });
+  const junk = [...steady(1, 0, PRICE_GUARD.MIN_SAMPLES - 1), { at: t + 60_000, usd: 1 }, { at: t - 1000, usd: 0 }, { at: t - 2000, usd: Number.NaN }];
+  assert.deepEqual(guardedPrice(junk, 1, t), { ok: false, reason: "too_few_samples" });
+  assert.deepEqual(guardedPrice(base, Number.NaN, t), { ok: false, reason: "too_few_samples" });
+  assert.equal(priceGuardEnabled({}), true);
+  assert.equal(priceGuardEnabled({ SPOILS_PRICE_GUARD: " 0 " }), false);
+});
+
+test("price guard in createIntent: samples from spoils_price_samples; a pumped spot never lowers the SPOILS asked; jump or no samples → no_price; TTL 5 min", async () => {
+  const u = await userWithWallet();
+  const mk = (refId: string, spot: number) =>
+    createIntent(db, { userId: u.id, reason: "test", refId, usdCents: 1000 }, { cfg: CFG, price: async () => ({ usd: spot, at: NOW.getTime() }), now: () => NOW });
+  await rejects(mk("g0", PRICE.usd), "no_price");
+  await assert.rejects(mk("g0b", PRICE.usd), (e: unknown) => e instanceof PayError && e.message === SHOP_GUARD.INTENT_PAUSED_LABEL);
+  await db.insert(spoilsPriceSamples).values(steady(PRICE.usd, 0, 360).map((x) => ({ at: new Date(x.at), usdPerSpoils: x.usd, source: "test" })));
+  const a = await mk("g1", PRICE.usd);
+  assert.equal(a.spoils, "2500000", "$10 at $0.000004");
+  assert.equal(a.expiresAt - NOW.getTime(), PRICE_GUARD.TTL_MS);
+  const pumped = await mk("g2", PRICE.usd * 1.1);
+  assert.equal(pumped.spoils, "2500000", "a +10 % spot converts at the TWAP");
+  for (const k of [2, 4]) await rejects(mk(`gx${k}`, PRICE.usd * k), "no_price");
+  const dumped = await mk("g3", PRICE.usd * 0.9);
+  assert.equal(dumped.spoils, String(usdCentsToSpoils(1000, PRICE.usd * 0.9)), "a lower spot is the price");
+  // A P2P price in whole SPOILS needs no price at all.
+  const p2p = await createIntent(db, { userId: u.id, reason: "test", refId: "g4", spoils: 1000 }, { cfg: CFG, now: () => NOW });
+  assert.equal(p2p.spoils, "1000");
+});
+
+test("price guard (pure): a price-jump hour is the hour after a sample that sat over JUMP_MAX off its own TWAP 30 min; the quote is the price an intent converts at", () => {
+  const t = NOW.getTime();
+  const steadyAll = steady(1, 0, 360);
+  assert.equal(inJumpHour(steadyAll, t), false);
+  const jumped = steadyAll.map((x) => (x.at === t - 40 * 60_000 ? { ...x, usd: 2 } : x));
+  assert.equal(inJumpHour(jumped, t), true, "a ×2 sample 40 minutes ago");
+  assert.equal(inJumpHour(jumped, t + 21 * 60_000), false, "an hour after it");
+  const small = steadyAll.map((x) => (x.at === t - 40 * 60_000 ? { ...x, usd: 1 + PRICE_GUARD.JUMP_MAX * 0.9 } : x));
+  assert.equal(inJumpHour(small, t), false, "inside the band is no jump");
+  // The early samples of a fresh history (fewer than MIN_SAMPLES in their window) never count as a jump.
+  assert.equal(inJumpHour([...steady(1, 0, 5), { at: t - 5 * 60_000, usd: 3 }], t), false);
+  // Quote: the guarded price, the pause, no price, the guard off.
+  assert.deepEqual(quoteGuarded(steadyAll, 1.1, t), { usd: 1, moving: false });
+  assert.deepEqual(quoteGuarded(steadyAll, 0.9, t), { usd: 0.9, moving: false });
+  assert.deepEqual(quoteGuarded(steadyAll, 2, t), { usd: null, moving: true });
+  assert.deepEqual(quoteGuarded([], 1, t), { usd: null, moving: true }, "no samples: paused like createIntent");
+  assert.deepEqual(quoteGuarded(steadyAll, null, t), { usd: null, moving: false });
+  assert.deepEqual(quoteGuarded(null, 2, t), { usd: 2, moving: false }, "guard off: the spot");
+});
+
+test("price guard in createIntent: in a price-jump hour the open USD intents are capped by intent_jump_cap_cents (0 = no cap)", async () => {
+  const u = await userWithWallet();
+  const v = await userWithWallet();
+  const mk = (userId: string, refId: string, usdCents: number) =>
+    createIntent(db, { userId, reason: "test", refId, usdCents }, { cfg: CFG, price: async () => PRICE, now: () => NOW });
+  // Six steady hours with one ×2 sample 40 minutes ago: the spot is back (the guard lets intents through), but it is
+  // a price-jump hour.
+  const samples = steady(PRICE.usd, 0, 360).map((x) => (x.at === NOW.getTime() - 40 * 60_000 ? { ...x, usd: x.usd * 2 } : x));
+  assert.ok(inJumpHour(samples, NOW.getTime()));
+  await db.insert(spoilsPriceSamples).values(samples.map((x) => ({ at: new Date(x.at), usdPerSpoils: x.usd, source: "test" })));
+  try {
+    await mk(u.id, "j0", 1000);
+    await mk(v.id, "j0v", 5000);
+    assert.ok((await mk(u.id, "j0x", 1000)).spoils, "no cap set (0): as before");
+    await db.execute(sql`update spoils_intents set status = 'cancelled' where ref_id in ('j0v', 'j0x')`);
+    await setParam(db, PARAM.INTENT_JUMP_CAP_CENTS, 2500);
+    await mk(v.id, "j1", 1000); // open 2 000 ≤ 2 500
+    await rejects(mk(u.id, "j2", 1000), "no_price"); // 3 000 > 2 500
+    await assert.rejects(mk(u.id, "j2b", 1000), (e: unknown) => e instanceof PayError && e.message === SHOP_GUARD.INTENT_PAUSED_LABEL);
+    assert.equal((await mk(u.id, "j0", 1000)).spoils, "2500000", "an existing intent comes back whatever the cap");
+    await mk(u.id, "j3", 500); // exactly the cap
+    // An expired intent is not open any more; P2P intents (whole SPOILS) are never capped.
+    await db.execute(sql`update spoils_intents set expires_at = ${new Date(NOW.getTime() - 1)} where ref_id = 'j1'`);
+    await mk(v.id, "j4", 1000);
+    await rejects(mk(v.id, "j5", 1), "no_price");
+    assert.equal((await createIntent(db, { userId: u.id, reason: "test", refId: "j6", spoils: 1000 }, { cfg: CFG, now: () => NOW })).spoils, "1000");
+  } finally {
+    await setParam(db, PARAM.INTENT_JUMP_CAP_CENTS, 0);
+  }
+});
+
+test("spoils-price cron: one sample a run with its source (DBC pool, Jupiter fallback), nothing without a price, samples older than a day pruned", async () => {
+  await db.insert(spoilsPriceSamples).values({ at: new Date(NOW.getTime() - 25 * 3_600_000), usdPerSpoils: 1, source: "test" });
+  assert.deepEqual(await samplePrice(db, { fetchUsd: async () => PRICE.usd, now: () => NOW }), { at: NOW.getTime(), usd: PRICE.usd, source: "jupiter" });
+  assert.equal(await samplePrice(db, { fetchUsd: async () => null, now: () => NOW }), null);
+  assert.equal(await samplePrice(db, { fetchUsd: async () => -1, now: () => NOW }), null);
+  // The default reading: the DBC pool's price with its source; nothing when no source has a price.
+  const later = new Date(NOW.getTime() + 60_000);
+  assert.deepEqual(await samplePrice(db, { read: async () => ({ usd: PRICE.usd * 0.97, source: "dbc" }), now: () => later }), {
+    at: later.getTime(),
+    usd: PRICE.usd * 0.97,
+    source: "dbc",
+  });
+  assert.equal(await samplePrice(db, { read: async () => null, now: () => later }), null);
+  const rows = await db.select().from(spoilsPriceSamples).orderBy(spoilsPriceSamples.at);
+  assert.deepEqual(rows.map((r) => [r.usdPerSpoils, r.source]), [[PRICE.usd, "jupiter"], [PRICE.usd * 0.97, "dbc"]]);
 });

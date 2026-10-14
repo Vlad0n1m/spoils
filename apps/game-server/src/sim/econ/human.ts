@@ -94,7 +94,7 @@ import { toPlain } from "../items.js";
 import type { Match } from "../match.js";
 import type { Pt } from "../nav.js";
 import type { PlayerRuntime } from "../types.js";
-import { fromRaidDur, refValueCr } from "./pool-mirror.js";
+import { fromRaidDur, rvValue } from "./mint-mirror.js";
 
 export type Strategy = "rat" | "poi" | "full" | "boss" | "fighter" | "npcfarm" | "tags";
 export const STRATEGIES: readonly Strategy[] = ["rat", "poi", "full", "boss", "fighter", "npcfarm", "tags"];
@@ -179,7 +179,7 @@ export interface HumanLog {
   /** Static containers this player opened (once each). */
   searched: Array<{ idx: number; tier: number; zone: string }>;
   corpsesSearched: number;
-  /** CR-equivalent value taken into the inventory, by source (junk at sell value, consumables at CONSUMABLES_CR, uniques at refValueCr). */
+  /** CR-equivalent value taken into the inventory, by source (junk at sell value, consumables at CONSUMABLES_CR, uniques at rvValue: RV cents × dur). */
   taken: Record<string, number>;
   /** Uniques taken (uid → source). */
   uniqueSource: Map<string, Source>;
@@ -285,7 +285,7 @@ export function humanValue(it: ItemLike): number {
     case "armor":
     case "backpack":
       // A unique is market (SOL) value: always worth more than any junk.
-      return 5000 + refValueCr({ def: it.def, rarity: it.rarity, dur: fromRaidDur(it.def, it.dur) });
+      return 5000 + rvValue({ def: it.def, rarity: it.rarity, dur: fromRaidDur(it.def, it.dur) });
     default:
       return 0;
   }

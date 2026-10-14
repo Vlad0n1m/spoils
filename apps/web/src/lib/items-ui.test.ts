@@ -9,6 +9,7 @@ import {
   INV_ERR_TEXT,
   buildReceipt,
   describeItem,
+  durWithMax,
   durInfo,
   fmtCr,
   isKillWeapon,
@@ -154,5 +155,14 @@ describe("xpLineText", () => {
   });
   it("the daily cap line is negative and has no detail", () => {
     assert.deepEqual(xpLineText({ key: "daily_cap", qty: 1, xp: -75 }), { label: XP_LINE_LABEL.daily_cap, detail: "", xp: "−75 XP" });
+  });
+});
+
+describe("durWithMax (HW §10.12: a lot shows durability and its maximum)", () => {
+  it("rounds and clamps both", () => {
+    assert.equal(durWithMax(84.4, 90), "84% · max 90%");
+    assert.equal(durWithMax(100, 100), "100% · max 100%");
+    assert.equal(durWithMax(-3, 140), "0% · max 100%");
+    assert.equal(durWithMax(Number.NaN, 75.6), "0% · max 76%");
   });
 });

@@ -1,22 +1,13 @@
-import { SCRAP_CR, armorMaxPoints, armorPct, armorPoints, itemDef } from "@extract/shared";
+import { armorMaxPoints, armorPct, armorPoints, itemDef, rvCents } from "@extract/shared";
 
 /**
- * Reference CR value of a unique (scrap table × durability). Used where the economy needs an
- * ordering or a weight without a market index: the 1% treasury tax accumulator and the
- * "best N go to the boss" pick. Scrapping itself is cut for v2; only the table is reused.
+ * Reference value of a unique in US cents (loot v2: the rules book's RV × durability %, HW §10.2;
+ * REF_VALUE_CENTS replaces the old scrap table). The yardstick of season points for found gear
+ * (GUILD_SEASON_RULES P-3: uniques at RV × durability %, junk at its CR value) — never a sale price.
  */
-export function itemRefValueCr(item: { def: string; rarity: number; dur: number }): number {
-  const d = itemDef(item.def);
-  if (!d) return 0;
-  const pct = Math.max(0, Math.min(100, item.dur)) / 100;
-  if (d.cat === "weapon") return SCRAP_CR.weapon[clampIdx(item.rarity, 3)]! * pct;
-  if (d.cat === "armor" && d.armorLevel) return SCRAP_CR.armor[d.armorLevel] * pct;
-  if (d.cat === "backpack" && d.bpLevel) return SCRAP_CR.backpack[d.bpLevel] * pct;
-  return 0;
-}
-
-function clampIdx(v: number, max: number): number {
-  return Math.max(0, Math.min(max, Math.floor(v)));
+export function itemRvValue(item: { def: string; rarity: number; dur: number }): number {
+  if (!itemDef(item.def)) return 0;
+  return (rvCents(item.def, item.rarity) * Math.max(0, Math.min(100, Number.isFinite(item.dur) ? item.dur : 0))) / 100;
 }
 
 /**

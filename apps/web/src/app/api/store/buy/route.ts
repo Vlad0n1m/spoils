@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { db } from "@/db/client";
-import { spoilsPrice } from "@/lib/idos/token-price";
+import { spoilsSpot } from "@/lib/spoils-pay/spot-price";
 import { readJson } from "@/lib/lobby/route-helpers";
 import { payCaller, payErrorResponse, reply } from "@/lib/spoils-pay/server";
 import { startStorePurchase, type StoreBuyErr } from "@/lib/store/store";
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
   const parsed = bodySchema.safeParse(await readJson(req));
   if (!parsed.success) return reply(400, { error: "bad_body", message: "Pick a product." });
   try {
-    const r = await startStorePurchase(db, who.userId, parsed.data.product, parsed.data.requestId, { price: () => spoilsPrice.get() });
+    const r = await startStorePurchase(db, who.userId, parsed.data.product, parsed.data.requestId, { price: () => spoilsSpot.get() });
     if (!r.ok) return reply(r.code === "bad_product" ? 404 : 409, { error: r.code, message: MESSAGES[r.code] });
     return reply(200, { intent: r.intent });
   } catch (e) {

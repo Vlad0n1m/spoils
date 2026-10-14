@@ -9,7 +9,7 @@
 #                                                  = {"at","bannerFrom","lobbyCloseAt","note"} + an
 #                                                  admin_audit row. The web's reader (GET /api/maintenance,
 #                                                  lib/maintenance/window.ts — branch wp-17-maintenance-web
-#                                                  on main, HEX_WORLD_PLAN §5 п. 77) shows the banner from
+#                                                  on main, HEX_WORLD_PLAN §5 п. 86) shows the banner from
 #                                                  bannerFrom and closes the lobby from lobbyCloseAt
 #                                                  (rejoins and admins only) until `cancel`. schedule and
 #                                                  status probe that reader and warn when the running web

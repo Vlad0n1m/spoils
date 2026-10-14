@@ -1,6 +1,6 @@
 /**
- * WORLD v6 map events (world-events.ts): schedule determinism, supply-drop placement, the crate as
- * a lost-pool target (never minted), the damage-interrupted channel, hot-zone refill bounds and XP,
+ * WORLD v6 map events (world-events.ts): schedule determinism, supply-drop placement, the crate's
+ * airdrop uniques from the room's budget (loot v2), the damage-interrupted channel, hot-zone refill bounds and XP,
  * fog safety of the combat signals, the replay WEV record, and the late refill for late joiners.
  */
 
@@ -15,13 +15,14 @@ import {
   HOT_ZONE_LOOT,
   LATE_REFILL,
   LATE_REFILL_LOOT,
-  POOL,
+  STEPPE_BUDGET,
+  STAKE,
   SUPPLY_DROP_LOOT,
   SoundKind,
   WEV_KIND,
   WEV_STATE,
   WORLD,
-  containerGuarded,
+  BUDGET,
   decodeReplayChunk,
   encodeReplayChunk,
   eventJunkCr,
@@ -45,7 +46,7 @@ import { damagePlayer } from "./combat.js";
 import { lootItems } from "./containers.js";
 import type { Match } from "./match.js";
 import { emitSound } from "./sound.js";
-import { enter, jump, poolItem, testMap, worldMatch } from "./test-utils.js";
+import { enter, jump, testMap, worldMatch } from "./test-utils.js";
 import type { PlayerRuntime } from "./types.js";
 import { dropPointValid, fightSignalsFor, pickDropPoint } from "./world-events.js";
 
@@ -145,37 +146,74 @@ test("world events: the announced circle holds the landing point; landing makes 
   assert.ok(m.state.corpses.get("sd1"), "the crate stays until the wipe");
 });
 
-// ---------------------------------------------------------------- pool rules
+// ---------------------------------------------------------------- loot v2: the airdrop
 
-test("world events: an untouched crate is a pool target (one item), never minted; leftovers go back at the wipe", () => {
-  const { m, wall } = worldMatch({
-    map: eventMap(), mode: "demo", worldEvents: true,
-    worldEventsOverride: { drops: [{ n: 1, announceAt: 60_000, landAt: 120_000 }], hots: [] },
-  });
-  const a = enter(m, "alice", { pool: [poolItem("pool-1"), poolItem("pool-2", "shotgun")] });
-  put(a, 400, 4400);
-  jump(m, wall, 121_000);
-  const t = crateTarget(m)!;
-  const before = t.items.length;
-  assert.ok(t.items.every((it) => !it.uid), "demo mode mints nothing into a crate");
-  jump(m, wall, POOL.APPLY_AFTER_MS);
-  jump(m, wall, 1_000);
-  const uniques = t.items.filter((it) => it.uid);
-  assert.equal(uniques.length, DROP.POOL_MAX, "exactly one pool item (the crate is the only target)");
-  assert.ok(["pool-1", "pool-2"].includes(uniques[0]!.uid));
-  assert.equal(t.items.length, before + 1);
-  assert.equal(m.unplacedPool.length, 1, "the second item waits for another target");
-  // A crate somebody opened is no target any more.
-  const b = enter(m, "bob");
-  put(b, t.x + 40, t.y);
-  assert.ok(m.openSearch(b.id, "ksd1"));
-  assert.equal(m.worldEvents.dropPoolCandidates().length, 0);
-  m.searchClose(b.id);
-  put(b, 400, 4300);
-  // Wipe: the unlooted pool item is left on the map (back to the pool), the ledger stays clean.
-  jump(m, wall, WORLD.MAP_MS);
-  assert.ok(m.report);
-  assert.ok(m.report!.leftOnMap.some((s) => s.uid === uniques[0]!.uid), "unlooted crate unique → leftOnMap");
+test("world events (loot v2): a crate's uniques are the room's airdrop from its free budget; no budget → a Worn weapon at most", () => {
+  const plan = { drops: [{ n: 1, announceAt: 60_000, landAt: 120_000 }], hots: [] };
+  const full = STAKE.FULL[STEPPE_BUDGET.TIER];
+  let hits = 0, misses = 0, worn = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    // A rich room: forty credited full stakes (the cap), all placeable at landing.
+    const rich = worldMatch({ map: eventMap(), mode: "live", worldEvents: true, mint: true, lootSeed: seed, worldEventsOverride: plan });
+    for (let i = 0; i < 40; i++) rich.m.mint.credits.push({ stakeCents: full, atMs: 0, placeAt: 0 });
+    // A poor room: no credit at all.
+    const poor = worldMatch({ map: eventMap(), mode: "live", worldEvents: true, mint: true, lootSeed: seed, worldEventsOverride: plan });
+    for (const { m, wall } of [rich, poor]) {
+      const a = enter(m, "alice");
+      put(a, 400, 4400);
+      jump(m, wall, 121_000);
+    }
+    const us = crateTarget(rich.m)!.items.filter((it) => it.uid);
+    if (us.length === 0) {
+      misses++;
+      continue;
+    }
+    hits++;
+    for (const it of us) {
+      assert.equal(rich.m.ledger.known.get(it.uid)?.origin, "mint", "paid from the budget");
+      assert.ok(rich.m.mint.info.get(it.uid)!.slots >= 1);
+      assert.equal(rich.m.mint.info.get(it.uid)!.cls, undefined, "class fixed only at the first human pick-up");
+    }
+    assert.equal(rich.m.mint.spent, us.reduce((s2, it) => s2 + rich.m.mint.info.get(it.uid)!.slots, 0), "the crate's price is spent");
+    // The same seed with no budget: no tradable unique, a Worn (field) weapon at most.
+    const pu = crateTarget(poor.m)!.items.filter((it) => it.uid);
+    for (const it of pu) {
+      assert.equal(poor.m.ledger.known.get(it.uid)?.origin, "field");
+      assert.equal(poor.m.mint.info.get(it.uid)?.cls, "worn");
+      worn++;
+    }
+    assert.equal(poor.m.mint.spent, 0);
+  }
+  assert.ok(hits > 10 && misses > 10, `T2 airdrop chance 0.5: ${hits} hits, ${misses} misses`);
+  assert.ok(worn > 0, "a weapon that finds no slot is a Worn find");
+});
+
+test("world events (loot v2, HW §10.5): an announced airdrop reserves its price first; placement after the announcement never takes it", () => {
+  const plan = { drops: [{ n: 1, announceAt: 60_000, landAt: 120_000 }], hots: [] };
+  const full = STAKE.FULL[STEPPE_BUDGET.TIER];
+  const boxes: ContainerSpot[] = Array.from({ length: 30 }, (_, i) => ({ x: 600 + (i % 6) * 600, y: 600 + Math.floor(i / 6) * 600, kind: "crate" as const, tier: 2, zone: null }));
+  let checked = 0;
+  for (let seed = 1; seed <= 40 && checked < 5; seed++) {
+    const { m, wall } = worldMatch({ map: eventMap(boxes), mode: "live", worldEvents: true, mint: true, lootSeed: seed, worldEventsOverride: plan });
+    // Forty full stakes (the cap), placeable only from 90 s: after the announcement, before the landing.
+    for (let i = 0; i < 40; i++) m.mint.credits.push({ stakeCents: full, atMs: 0, placeAt: 90_000 });
+    jump(m, wall, 61_000);
+    const held = m.mint.reserved();
+    if (held === 0) continue; // the T2 drop rolled no uniques this seed
+    checked++;
+    const B = Math.floor(m.mint.budget() + 1e-9);
+    assert.equal(m.mint.free(), B - held, "the reserve is out of the free budget from the announcement");
+    jump(m, wall, 35_000); // 96 s: placement ran
+    assert.ok(m.mint.minted > 0, "placement ran");
+    assert.equal(m.mint.reserved(), held, "placement left the drop's slots alone");
+    assert.ok(m.mint.spent + held <= B);
+    jump(m, wall, 25_000); // 121 s: landed
+    const us = crateTarget(m)!.items.filter((it) => it.uid);
+    assert.equal(us.reduce((s2, it) => s2 + m.mint.info.get(it.uid)!.slots, 0), held, "the crate got exactly what it reserved");
+    assert.ok(us.every((it) => m.ledger.known.get(it.uid)?.origin === "mint"));
+    assert.equal(m.mint.reserved(), 0, "the reserve is spent at the landing");
+  }
+  assert.ok(checked >= 3, `seeds with a T2 airdrop: ${checked}`);
 });
 
 test("world events: damage interrupts the crate's open channel, not an open crate", () => {
@@ -202,7 +240,7 @@ test("world events: damage interrupts the crate's open channel, not an open crat
 test("world events: a hot zone refills at most MAX_REFILL emptied containers (CR economy only) and pays × 1.5 container XP", () => {
   const spots: ContainerSpot[] = [];
   for (let i = 0; i < 15; i++) spots.push({ x: 2800 + (i % 5) * 300, y: 1700 + Math.floor(i / 5) * 160, kind: "safe", tier: 0, zone: "z1" });
-  // A T3 safe: pool-eligible before the refill, never after it.
+  // A T3 safe: a mint target before the refill, never after it.
   spots.push({ x: 2800, y: 2150, kind: "safe", tier: 3, zone: "z1" });
   const { m, wall } = worldMatch({
     map: eventMap(spots), mode: "live", worldEvents: true,
@@ -230,9 +268,9 @@ test("world events: a hot zone refills at most MAX_REFILL emptied containers (CR
   for (const i of h.refilled) {
     assert.equal(m.containers.stateOf(i), CONTAINER_STATE.UNTOUCHED);
     assert.equal(m.state.containerState[i], CONTAINER_STATE.UNTOUCHED, "public at once (the zone is public)");
-    assert.equal(m.containers.poolTargetOk(i), false, "a refilled container is never a pool target");
+    assert.equal(m.containers.mintTargetOk(i), false, "a refilled container is never a mint target");
   }
-  assert.ok(m.worldEvents.rolled.junkCr <= EVENT_BUDGET.JUNK_CR);
+  assert.ok(m.worldEvents.rolled.junkCr <= EVENT_BUDGET.JUNK_CR[STEPPE_BUDGET.TIER]);
   // Search one refilled container inside the active hot zone: hot XP.
   const i = h.refilled[0]!;
   const c = spots[i]!;
@@ -340,7 +378,7 @@ function sweepTo(m: Match, wall: { t: number }, ms: number): void {
   while (m.clock < ms) jump(m, wall, Math.min(LATE_REFILL.SWEEP_MS, ms - m.clock));
 }
 
-test("late refill: from minute 15 a seeded share of emptied, unguarded T0–T2 containers refills after its cooldown from the cheap table, once, never a pool target", () => {
+test("late refill: from minute 15 a seeded share of emptied, unguarded T0–T2 containers refills after its cooldown from the cheap table, once, never a mint target", () => {
   const spots: ContainerSpot[] = [];
   for (let i = 0; i < 16; i++) spots.push({ x: 2800 + (i % 8) * 180, y: 700 + Math.floor(i / 8) * 260, kind: "safe", tier: (i % 3) as 0 | 1 | 2, zone: null });
   spots.push({ x: 2800, y: 1300, kind: "safe", tier: 3, zone: null }); // T3: never
@@ -353,7 +391,7 @@ test("late refill: from minute 15 a seeded share of emptied, unguarded T0–T2 c
   put(a, 500, 4400);
   const eligible = spots
     .map((c, i) => ({ c, i, plan: lateRefillPlan(m.lootSeed, i) }))
-    .filter(({ c, plan }) => c.tier <= LATE_REFILL.MAX_TIER && !containerGuarded(c, map.bosses) && plan.refills);
+    .filter(({ c, plan }) => c.tier <= LATE_REFILL.MAX_TIER && !nearBoss(c, map.bosses) && plan.refills);
   assert.ok(eligible.length >= 3 && eligible.length < 16, `a share refills (${eligible.length} of 16)`);
 
   sweepTo(m, wall, LATE_REFILL.START_MS - 1_000);
@@ -366,12 +404,12 @@ test("late refill: from minute 15 a seeded share of emptied, unguarded T0–T2 c
     assert.equal(m.containers.stateOf(i), want, `c${i} truth`);
     assert.equal(m.state.containerState[i], want, `c${i} public (refill flips at once, nobody near)`);
   }
-  for (const i of late) assert.equal(m.containers.poolTargetOk(i), false, "a refilled container is never a pool target");
+  for (const i of late) assert.equal(m.containers.mintTargetOk(i), false, "a refilled container is never a mint target");
   const we = m.worldEvents;
   assert.equal(we.rolled.lateRefills, late.length);
   assert.ok(we.rolled.lateJunkCr <= LATE_REFILL.JUNK_CR_MAX, "late refills stay under their share");
-  assert.ok(we.rolled.junkCr <= EVENT_BUDGET.JUNK_CR && we.budget.left >= 0, "inside the shared event budget");
-  assert.equal(we.budget.left, EVENT_BUDGET.JUNK_CR - we.rolled.junkCr);
+  assert.ok(we.rolled.junkCr <= EVENT_BUDGET.JUNK_CR[STEPPE_BUDGET.TIER] && we.budget.left >= 0, "inside the shared event budget");
+  assert.equal(we.budget.left, EVENT_BUDGET.JUNK_CR[STEPPE_BUDGET.TIER] - we.rolled.junkCr);
 
   // Contents: the late table only (no uniques), and a search counts again.
   const i = late[0]!;
@@ -437,3 +475,8 @@ test("late refill: rollEventLootCapped charges the shared budget and its own cap
   assert.ok(none.every((f) => eventJunkCr(f.def, f.qty) === 0), "no shared budget → consumables only");
   for (const e of LATE_REFILL_LOOT) assert.ok(eventJunkCr(e.def, e.qty) <= 55, `${e.def}: cheap junk only`);
 });
+
+/** BUDGET.TARGET_BOSS_PX of any boss spot (late refill's "guarded"). */
+function nearBoss(c: { x: number; y: number }, bosses: ReadonlyArray<{ x: number; y: number }>): boolean {
+  return bosses.some((b) => (b.x - c.x) ** 2 + (b.y - c.y) ** 2 <= BUDGET.TARGET_BOSS_PX ** 2);
+}

@@ -58,7 +58,7 @@ import type { PoolClient } from "pg";
 import { applyExit } from "../inventory/raids";
 import { enterRaid, openShard } from "../inventory/world";
 import { lockLoadout } from "../inventory/loadout";
-import { fromRaidDur, itemRefValueCr } from "../economy/value";
+import { fromRaidDur, itemRvValue } from "../economy/value";
 import type { payLegs } from "../idos/store-pay";
 import { payIntentWithIdos, retryGrants } from "../spoils-pay/ledger";
 import { currentSeason, preseasonOn } from "./config";
@@ -336,14 +336,28 @@ describe("P-2: loot points only for raid-found uniques (gap 4)", () => {
     assert.deepEqual([String(own.rows[0]!.owner_id), own.rows[0]!.state], [a, "in_stash"]);
     assert.deepEqual((await ofSource(a, "extract")).map((r) => r.points), [SEASON.EXTRACT_POINTS], "no loot points for handed-over gear");
 
-    // A rifle the game minted in this raid (alpha find) is raid-found: its reference value counts.
+    // A rifle the game minted in this raid and A picked up first (loot v2 find) is raid-found: RV × durability counts.
     const minted = randomUUID();
     const find: SettledItem = { uid: minted, def: "rifle", qty: 1, rarity: 2, dur: gun.dur };
-    const value = itemRefValueCr({ def: "rifle", rarity: 2, dur: fromRaidDur("rifle", gun.dur) });
+    const value = itemRvValue({ def: "rifle", rarity: 2, dur: fromRaidDur("rifle", gun.dur) });
     const want = SEASON.EXTRACT_POINTS + Math.min(SEASON.LOOT_MAX_POINTS, Math.floor(value / SEASON.LOOT_CR_PER_POINT));
     assert.ok(want > SEASON.EXTRACT_POINTS, "the test rifle is worth loot points");
-    await raid(a, 9, { extracted: [find], alphaFound: [minted] });
+    const ef = (await enter(await shard(), a)).e;
+    const mint = (uid: string, by: string, entry: string) => ({ uid, src: "mint" as const, cls: "tradable" as const, tier: 2 as const, by, entry, atMs: 1 });
+    await applyExit(db, exitOf(ef, 9, { extracted: [find], finds: [mint(minted, a, ef.entryId)] }));
     assert.deepEqual((await ofSource(a, "extract")).map((r) => r.points), [SEASON.EXTRACT_POINTS, want]);
+    const row = await db.execute<{ found_by: string; found_entry_id: string; scored_at: Date | null; origin: string }>(
+      sql`select found_by, found_entry_id, scored_at, origin from items where id = ${minted}::uuid`,
+    );
+    assert.deepEqual([String(row.rows[0]!.found_by), String(row.rows[0]!.found_entry_id), row.rows[0]!.origin], [a, ef.entryId, "mint"]);
+    assert.ok(row.rows[0]!.scored_at, "scored once: scored_at is set");
+    // A find B picked up first, extracted by A (handed over in the raid): created for A, 0 loot points.
+    const byB = randomUUID();
+    const eh = (await enter(await shard(), a)).e;
+    await applyExit(db, exitOf(eh, 9, { extracted: [{ ...find, uid: byB }], finds: [mint(byB, b, randomUUID())] }));
+    assert.equal((await ofSource(a, "extract")).at(-1)!.points, SEASON.EXTRACT_POINTS, "found by someone else");
+    const hb = await db.execute<{ owner_id: string; scored_at: Date | null }>(sql`select owner_id, scored_at from items where id = ${byB}::uuid`);
+    assert.deepEqual([String(hb.rows[0]!.owner_id), hb.rows[0]!.scored_at], [a, null]);
     // A's own stash rifle (now in A's loadout) extracted again: 0 loot points.
     const relock = await lockLoadout(db, a, [{ key: "w1", itemId: rifle, def: "rifle", qty: 1 }]);
     assert.ok(relock.ok);
@@ -898,7 +912,7 @@ describe("preseason banner and the retry-grants cron (gap 10)", () => {
       const total = legs.reduce((a, l) => a + l.spoils, 0);
       return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
     }) as typeof payLegs;
-    const r = await startPassPurchase(db, u, { price });
+    const r = await startPassPurchase(db, u, { price, samples: null });
     assert.ok(r.ok);
     if (!r.ok) return;
     const failing = { season_pass: async () => { throw new Error("deploy in progress"); } };
@@ -926,7 +940,7 @@ describe("preseason banner and the retry-grants cron (gap 10)", () => {
     const player = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
     const failing = { season_pass: async () => { throw new Error("down"); } };
     const pay = async (userId: string) => {
-      const r = await startPassPurchase(db, userId, { price });
+      const r = await startPassPurchase(db, userId, { price, samples: null });
       assert.ok(r.ok);
       if (r.ok) await payIntentWithIdos(db, userId, player, r.intent.id, { pay: paid, handlers: failing });
     };
@@ -955,7 +969,7 @@ describe("preseason banner and the retry-grants cron (gap 10)", () => {
     const failing = { season_pass: async () => { throw new Error("down"); } };
     const users = [await makeUser(db), await makeUser(db), await makeUser(db)];
     for (const u of users) {
-      const r = await startPassPurchase(db, u, { price });
+      const r = await startPassPurchase(db, u, { price, samples: null });
       assert.ok(r.ok);
       if (r.ok) await payIntentWithIdos(db, u, player, r.intent.id, { pay: paid, handlers: failing });
     }

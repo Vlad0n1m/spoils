@@ -96,14 +96,22 @@ describe("content/news.ts", () => {
     assert.deepEqual(NEWS_POSTS, newsPosts(true), "tests run as the main build");
     const all = JSON.stringify(newsPosts(true));
     assert.match(all, /Sign-In with Solana/);
-    assert.match(all, /Valuables go to the treasury/);
+    assert.match(all, /Until the loot update, valuables went to the treasury/);
+  });
+  it("the loot update closed the treasury and the loot pool: no post says they still take anything", () => {
+    for (const sol of [true, false]) {
+      const all = JSON.stringify(newsPosts(sol));
+      assert.doesNotMatch(all, /Valuables go (to the treasury|back into the loot pool)/i);
+      assert.match(all, /Worn/);
+    }
+    assert.equal(NEWS_POSTS[0]!.id, "2026-10-14-loot-update");
   });
   it("iDos edition: same posts without wallet, Solana or treasury lines", () => {
     const main = newsPosts(true);
     const ed = newsPosts(false);
     assert.deepEqual(ed.map((p) => p.id), main.map((p) => p.id));
     assert.doesNotMatch(JSON.stringify(ed), /wallet|solana|phantom|treasury|market|\bSOL\b/i);
-    assert.match(JSON.stringify(ed), /Valuables go back into the loot pool/);
+    assert.match(JSON.stringify(ed), /Until the loot update, valuables went back into the loot pool/);
     for (const p of ed) for (const b of p.body) assert.equal(plainInline(b), b);
   });
 });

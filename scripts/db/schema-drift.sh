@@ -6,8 +6,12 @@
 #      Check: clean database → push schema.ts → every SQL migration (idempotent) → diff must be empty.
 #   B. an object only in schema.ts (no SQL migration): production gets its schema from SQL before the
 #      deploy (deploy/scripts/migrate.sh), so `migrate --check` fails on the day of the release.
-#      Check: clean database → push schema.ts of the base revision → the SQL migrations added since
-#      → diff against the current schema.ts must be empty.
+#      Check: clean database → push schema.ts of the base revision → every SQL migration added or changed
+#      since, each TWICE (a migration must be idempotent: migrate.sh may rerun it) → diff against the
+#      current schema.ts must be empty.
+# One script for a package's own check before its merge (WP-3 wrote the first one: base schema, its
+# migrations twice, push diff) and for CI (WP-17, scripts/ci.sh). drizzle-kit's own noise (statements it
+# repeats on a matching database) never counts: apps/web/scripts/db-migrate.ts compares, not push.
 # Runs on a local Postgres only (two throw-away databases, dropped at the end). Never point it at
 # production: it creates and drops databases.
 #
@@ -18,7 +22,8 @@
 #   --schema     schema module to compare against instead of apps/web/src/db/schema.ts (tests).
 #   --extra-sql  one more SQL file applied after the migrations in A (tests: a synthetic drift).
 #   --keep       keep the throw-away databases (their names are printed).
-# Env: DRIFT_PG_URL   server URL without a database name, default postgresql://localhost:5432
+# Env: DRIFT_PG_URL   server URL without a database name, default postgresql://$PGHOST:$PGPORT
+#                     (localhost:5432)
 #      DRIFT_DB_PREFIX  name prefix of the throw-away databases, default schema_drift_test
 # Exit: 0 no drift, 1 drift, 3 setup error. Needs psql and pnpm install (apps/web/node_modules).
 set -euo pipefail
@@ -33,7 +38,7 @@ MIGRATIONS="$WEB/migrations"
 # them for a long time.
 PRE_BASELINE="001_lamports_to_cents.sql"
 
-PG_URL="${DRIFT_PG_URL:-postgresql://localhost:5432}"
+PG_URL="${DRIFT_PG_URL:-postgresql://${PGHOST:-localhost}:${PGPORT:-5432}}"
 PG_URL="${PG_URL%/}"
 PREFIX="${DRIFT_DB_PREFIX:-schema_drift_test}"
 BASE="${DRIFT_BASE:-}"
@@ -49,7 +54,7 @@ while [ $# -gt 0 ]; do
     --schema) SCHEMA="${2:?--schema needs a file}"; shift 2 ;;
     --extra-sql) EXTRA_SQL+=("${2:?--extra-sql needs a file}"); shift 2 ;;
     --keep) KEEP=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) die "unknown argument $1" ;;
   esac
 done
@@ -122,23 +127,36 @@ if [ "$BASE" = none ]; then
   echo "[drift] B: skipped (no base revision)"
 else
   base_sha="$(git -C "$ROOT" rev-parse --verify --quiet "$BASE^{commit}")" || die "unknown base revision $BASE"
-  echo "[drift] B: schema.ts of ${base_sha:0:10} + SQL migrations added since → empty diff"
+  echo "[drift] B: schema.ts of ${base_sha:0:10} + SQL migrations added or changed since (each twice) → empty diff"
   git -C "$ROOT" archive "$base_sha" apps/web/src/db | tar -x -C "$TMP" || die "cannot read apps/web/src/db at $BASE"
   base_schema="$TMP/apps/web/src/db/schema.ts"
   [ -f "$base_schema" ] || die "no apps/web/src/db/schema.ts at $BASE"
   # The extracted copy sits under apps/web, so drizzle-orm resolves from apps/web/node_modules.
+  # Added since the base (any file the base lacks, untracked ones too) or changed since (the working
+  # tree, as the package will merge it).
   git -C "$ROOT" ls-tree --name-only "$base_sha" apps/web/migrations/ | sed 's#.*/##' >"$TMP/base-migrations.txt"
+  {
+    for f in "$MIGRATIONS"/*.sql; do
+      grep -qxF "$(basename "$f")" "$TMP/base-migrations.txt" || basename "$f"
+    done
+    git -C "$ROOT" diff --name-only --diff-filter=M "$base_sha" -- apps/web/migrations | grep '\.sql$' | sed 's#.*/##' || true
+  } | sort -u >"$TMP/changed-migrations.txt"
   fresh_db "$DB_B"
   migrate "$DB_B" additive "$base_schema" >"$TMP/push-b.log" 2>&1 || { cat "$TMP/push-b.log" >&2; die "push of the base schema failed"; }
   added=0
   for f in "$MIGRATIONS"/*.sql; do
     name="$(basename "$f")"
-    grep -qxF "$name" "$TMP/base-migrations.txt" && continue
-    echo "[drift] B: + $name"
+    grep -qxF "$name" "$TMP/changed-migrations.txt" || continue
+    echo "[drift] B: + $name (twice)"
     apply_sql "$DB_B" "$f"
+    psql -X -q -v ON_ERROR_STOP=1 "$PG_URL/$DB_B" -f "$f" >"$TMP/psql.log" 2>&1 || {
+      cat "$TMP/psql.log" >&2
+      echo "[drift] B: $name is not idempotent: its second run failed" >&2
+      exit 1
+    }
     added=$((added + 1))
   done
-  [ "$added" -gt 0 ] || echo "[drift] B: no SQL migration added since the base"
+  [ "$added" -gt 0 ] || echo "[drift] B: no SQL migration added or changed since the base"
   if migrate "$DB_B" check "$SCHEMA"; then
     echo "[drift] B: ok"
   else
@@ -149,5 +167,5 @@ else
   fi
 fi
 
-if [ "$drift" = 0 ]; then echo "[drift] no schema drift"; else echo "[drift] schema drift found" >&2; fi
+if [ "$drift" = 0 ]; then echo "[drift] OK: no drift (base ${BASE})"; else echo "[drift] schema drift found" >&2; fi
 exit "$drift"

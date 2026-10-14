@@ -1,8 +1,6 @@
 import { db } from "@/db/client";
 import { getStash } from "@/lib/inventory/stash";
-import { PARAM, getNumberParam, pausedParam } from "@/lib/economy/params";
-import { kitsBoughtToday } from "@/lib/inventory/starter";
-import { STARTER_KIT } from "@extract/shared";
+import { PARAM, getNumberParam } from "@/lib/economy/params";
 import { apiError, caller, json, marketConfig, registeredOnly } from "@/lib/lobby/route-helpers";
 import type { StashMoneyDto, StashResponse } from "@/lib/lobby/api-types";
 import { stashResponse } from "@/lib/lobby/stash-response";
@@ -10,24 +8,15 @@ import { sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
-/** Market wallet, market rules and the starter-kit offer of a user (main build only). */
+/** Market wallet and the player market's rules of a user (main build only). */
 async function stashMoney(userId: string): Promise<StashMoneyDto> {
-  const [bal, boughtToday, paused] = await Promise.all([
-    db.execute<{ balance_cents: string }>(sql`select balance_cents from users where id = ${userId}`),
-    kitsBoughtToday(db, userId),
-    pausedParam(db, PARAM.KIT_SALE_PAUSED),
-  ]);
-  return {
-    balance: String(bal.rows[0]?.balance_cents ?? "0"),
-    market: marketConfig(),
-    kit: { priceMinor: String(STARTER_KIT.PRICE_MINOR), dailyMax: STARTER_KIT.DAILY_MAX, boughtToday, paused },
-  };
+  const bal = await db.execute<{ balance_cents: string }>(sql`select balance_cents from users where id = ${userId}`);
+  return { balance: String(bal.rows[0]?.balance_cents ?? "0"), market: marketConfig() };
 }
 
 /**
- * Lobby stash: uniques, stacks, CR, level, active loadout, saved draft, junker multiplier and the CR
- * market's rules; in the main build also the market wallet and the starter-kit offer (left out in
- * the iDos edition).
+ * Lobby stash: uniques, stacks, CR, level, active loadout, saved draft, junker multiplier and the player
+ * market's rules; in the main build also the market wallet (left out in the iDos edition).
  */
 export async function GET() {
   const c = await caller();

@@ -6,7 +6,7 @@ import clsx from "clsx";
 import type { StashItemDto, StashResponse } from "@/lib/lobby/api-types";
 import type { P2pListingDto } from "@/lib/p2p/market";
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
-import { describeItem } from "@/lib/items-ui";
+import { describeItem, durWithMax } from "@/lib/items-ui";
 import { formatSpoils } from "@/lib/idos/shop-rules";
 import { MAIN_SITE_URL } from "@/lib/edition";
 import { MARKET_CATS, type MarketCat } from "@/lib/market/templates";
@@ -59,7 +59,9 @@ export function P2pMarketTab({ stash, registered }: { stash: Resource<StashRespo
     void stash?.reload();
     void payer.reload();
   };
-  const sellable = s ? s.uniques.filter((u) => u.state === "in_stash" && !u.bound && u.lockRaids === 0 && u.dur > 0) : [];
+  // Loot v2: a lot needs durability ≥ the market's minimum (ITEM_SINKS.LIST_MIN_DUR, sent with the stash).
+  const minDur = Math.max(s?.market?.listMinDurPct ?? 0, Number.MIN_VALUE);
+  const sellable = s ? s.uniques.filter((u) => u.state === "in_stash" && !u.bound && u.lockRaids === 0 && u.dur >= minDur) : [];
   const locked = s ? s.uniques.filter((u) => u.state === "in_stash" && !u.bound && u.lockRaids > 0).length : 0;
   const rules = useResource<P2pResponse>(registered ? `/api/p2p/listings?mine=1&k=${refreshKey}` : null);
   const r = rules.data;
@@ -267,7 +269,7 @@ function P2pBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; re
               <div className="min-w-0">
                 <p className="truncate text-sm tracking-wide text-white">{d.name}</p>
                 <p className="font-body truncate text-xs text-white/70 lg:text-[0.8125rem]">
-                  <span style={{ color: d.color }}>{d.rarityName}</span> · {Math.round(l.item.dur)}% · {l.mine ? "you" : l.seller}
+                  <span style={{ color: d.color }}>{d.rarityName}</span> · {durWithMax(l.item.dur, l.item.maxDur)} · {l.mine ? "you" : l.seller}
                   <span className="hidden sm:inline"> · {timeLeft(l.expiresAt, now)} left</span>
                 </p>
               </div>
@@ -399,7 +401,7 @@ function P2pListDialog({ item, feeBps, rate, onClose, onListed }: { item: StashI
                 Sell {d.name}
               </h2>
               <p className="text-xs uppercase tracking-wider lg:text-[0.8125rem]" style={{ color: d.color }}>
-                {d.rarityName} · {Math.round(item.dur)}% durability
+                {d.rarityName} · {durWithMax(item.dur, item.maxDur)} durability
               </p>
             </div>
           </div>

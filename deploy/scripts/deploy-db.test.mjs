@@ -17,7 +17,7 @@ import { assertReachable, infraTestDb, pgReachable, pgSkip, query as q, resetInf
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
-// The web's reader of the window lives on main (branch wp-17-maintenance-web, HEX_WORLD_PLAN §5 п. 77):
+// The web's reader of the window lives on main (branch wp-17-maintenance-web, HEX_WORLD_PLAN §5 п. 86):
 // app/api/world/join belongs to WP-7 on hex-world in wave 3. It reaches hex-world with the weekly main
 // merge; from then on the round trip below runs here too.
 const READER = path.join(root, "apps/web/src/lib/maintenance/window.ts");

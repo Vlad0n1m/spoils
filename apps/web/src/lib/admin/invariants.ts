@@ -1,7 +1,10 @@
-import { desc, sql, type SQL } from "drizzle-orm";
+import { desc, sql } from "drizzle-orm";
 import { CR } from "@extract/shared";
 import { invariantRuns, type InvariantCheckResult, type InvariantRunRow } from "../../db/schema";
-import type { Db, Tx } from "../inventory/db";
+import type { Db } from "../inventory/db";
+import { SAMPLE, countAndSample, type CheckDef } from "./invariants/check";
+import { closedStates } from "./invariants/closed-states";
+import { mintConservation } from "./invariants/mint-conservation";
 
 /**
  * B6 nightly invariant check (docs/ALPHA_PLAN.md): items, CR and market money must agree with
@@ -15,7 +18,7 @@ import type { Db, Tx } from "../inventory/db";
  * The only write is the invariant_runs row afterwards.
  */
 
-export const SAMPLE = 10;
+export { SAMPLE };
 /** Per-statement cap: the cron route has 60 s; a slow check fails alone instead of the whole run. */
 const STATEMENT_TIMEOUT_MS = 20_000;
 
@@ -25,40 +28,15 @@ export const PAIRED_MONEY_REASONS = ["buy", "sale", "fee", "treasury_sale", "kit
 const SPEND_MONEY_REASONS = ["buy", "kit_buy"] as const;
 export const HOUSE_ACCOUNT = "house";
 
-interface CheckOut {
-  count: number;
-  sample: string[];
-  detail?: string;
-}
-
-interface CheckDef {
-  key: string;
-  title: string;
-  run: (tx: Tx) => Promise<CheckOut>;
-}
-
 const inList = (xs: readonly string[]) => sql.join(xs.map((x) => sql`${x}`), sql`, `);
-
-/**
- * `bad` must select one text column `id` per offending row. Materialized once: the count and the
- * sample come from the same rows.
- */
-async function countAndSample(tx: Tx, bad: SQL): Promise<CheckOut> {
-  const r = await tx.execute<{ n: number; sample: string[] | null }>(sql`
-    with bad as materialized (${bad})
-    select (select count(*)::int from bad) as n,
-           array(select id::text from bad order by id limit ${SAMPLE}) as sample`);
-  const row = r.rows[0];
-  return { count: Number(row?.n ?? 0), sample: row?.sample ?? [] };
-}
 
 export const CHECKS: readonly CheckDef[] = [
   {
     key: "item_placement",
     title: "Каждая вещь ровно в одном месте: колонки совпадают с состоянием",
     // in_stash: owner, no match / loadout. listed: no match / loadout. in_raid: own gear (owner +
-    // loadout) or a pool allocation (no owner, no loadout, a match). lost_pool / treasury /
-    // destroyed: nobody's; a bound item never enters the pool.
+    // loadout) or a lost-pool allocation still in flight from before loot v2 (no owner, no loadout, a
+    // match). destroyed (and the closed lost_pool / treasury, closed_states): nobody's.
     run: (tx) =>
       countAndSample(
         tx,
@@ -243,9 +221,10 @@ export const CHECKS: readonly CheckDef[] = [
   },
   {
     key: "pool",
-    title: "Пул потерь: выдачи сходятся с журналом",
+    title: "Пул потерь (закрыт лутом v2): старые выдачи сходятся с журналом",
     // World raids: raids.pool_released = Σ raid_entries.released, and each entry's released =
-    // its 'alloc' journal rows (ref = entry id). Detail: pool size now.
+    // its 'alloc' journal rows (ref = entry id). Loot v2 releases nothing (released = 0 from 033 on);
+    // the check guards the history. Detail: pool size now (0 after migration 033).
     run: async (tx) => {
       const out = await countAndSample(
         tx,
@@ -264,6 +243,9 @@ export const CHECKS: readonly CheckDef[] = [
       return { ...out, detail: `в пуле ${Number(p.rows[0]?.n ?? 0)}` };
     },
   },
+  // --- WP-3 --- loot v2 (lib/admin/invariants/*.ts)
+  mintConservation,
+  closedStates,
 ];
 
 export interface InvariantRun {

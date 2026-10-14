@@ -38,11 +38,16 @@ export function StashFilterSelect({ value, onChange, className }: { value: Stash
   );
 }
 
+/** Tooltip of a Worn find (HW §10.8). */
+export const WORN_TITLE = "Worn · can't be sold";
+
 /** Badge for a unique's state: why it can't be equipped or sold right now. */
 export function uniqueBadge(u: StashItemDto): { text: string; tone: "sky" | "amber" | "rose" | "dark" } | undefined {
   if (u.state === "listed") return { text: "Listed", tone: "sky" };
   if (u.state === "in_raid") return { text: "Locked", tone: "amber" };
   if (u.dur <= 0) return { text: "Broken", tone: "rose" };
+  // Loot v2 (HW §10.8): a Worn find is bound, never sold or repaired (older webs omit mintClass).
+  if (u.mintClass === "worn") return { text: "Worn", tone: "dark" };
   if (u.bound) return { text: "Bound", tone: "dark" };
   if (u.lockRaids > 0) return { text: `Lock ${u.lockRaids}`, tone: "dark" };
   return undefined;
@@ -143,6 +148,7 @@ export function StashList({
                   dim={u.state === "in_raid" || u.dur <= 0}
                   selected={selectedId === u.id}
                   showName={!small}
+                  title={u.mintClass === "worn" ? WORN_TITLE : undefined}
                   onClick={onPickUnique ? () => onPickUnique(u) : undefined}
                 />
               </li>

@@ -7,7 +7,7 @@ import { guildCaller, guildError } from "@/lib/guild/route";
 import { isJoinMode, parseDescription, parseGuildName, parseNewTag } from "@/lib/guild/rules";
 import type { GuildCreateOkBody, GuildOkBody } from "@/lib/guild/types";
 import { startGuildCreate } from "@/lib/guild/create-pay";
-import { spoilsPrice } from "@/lib/idos/token-price";
+import { spoilsSpot } from "@/lib/spoils-pay/spot-price";
 import { payErrorResponse } from "@/lib/spoils-pay/server";
 import { parseNickname } from "@/lib/social/rules";
 import { worldNow } from "@/lib/world/clock";
@@ -100,7 +100,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
     if (!tag.ok) return guildError(tag.code);
     // Founding is paid in SPOILS (lib/guild/create-pay.ts): an order + payment intent; the grant founds it.
     try {
-      const r = await startGuildCreate(db, who.userId, name.name, tag.tag, now, { price: () => spoilsPrice.get() });
+      const r = await startGuildCreate(db, who.userId, name.name, tag.tag, now, { price: () => spoilsSpot.get() });
       if (!r.ok) return guildError(r.code, r.until ? { until: r.until } : {});
       return json({ ok: true, message: okText("create", r), name: r.name, tag: r.tag, intent: r.intent } satisfies GuildCreateOkBody);
     } catch (e) {

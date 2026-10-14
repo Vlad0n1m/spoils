@@ -1,10 +1,10 @@
 /**
  * Player market in SPOILS (Shop · Market; docs/SPOILS_ECONOMY_V2.md «Сделано: рынок», GAME_DESIGN §17
- * for the rules kept). Replaces the CR lots (lib/market/market.ts) and the SOL escrow (lib/onchain) in
- * the menu; both stay in the code until a later cleanup.
+ * for the rules kept). Replaced the CR lots and the SOL escrow (both removed by loot v2, WP-3).
  *
- * - List: a stash unique (not bound, trade lock spent, durability > 0, a weapon / armor / backpack) at
- *   a whole-SPOILS price. The seller needs a linked wallet (the money goes straight to it), the market
+ * - List: a stash unique (not bound, trade lock spent, durability ≥ ITEM_SINKS.LIST_MIN_DUR — loot v2,
+ *   HW §10.12 — a weapon / armor / backpack) at a whole-SPOILS price; the lot shows durability and its
+ *   maximum. The seller needs a linked wallet (the money goes straight to it), the market
  *   unlock level and fewer than MAX_ACTIVE open lots. The item moves to `listed`. Lots live 7 days.
  * - Buy: the buyer reserves the lot with a payment intent of the SPOILS rails (reason "p2p", ref
  *   `<lot>.<reserve_n>`, splits p2pSplits(seller wallet): 95 % to the seller, 5 % fee 50/50 owner /
@@ -18,7 +18,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
-import { MARKET, templateKey, type ItemCat } from "@extract/shared";
+import { ITEM_SINKS, MARKET, templateKey, type ItemCat } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { applyMove, isUuid, lockItem } from "../inventory/transition";
 import { PARAM, pausedParam } from "../economy/params";
@@ -62,6 +62,7 @@ export type P2pListErr =
   | "bound"
   | "trade_locked"
   | "broken"
+  | "worn_down"
   | "not_tradable"
   | "market_paused";
 
@@ -93,6 +94,7 @@ export async function createP2pListing(
       if (it.bound) throw new Abort<P2pListErr>("bound");
       if (it.lockRaids > 0) throw new Abort<P2pListErr>("trade_locked");
       if (it.durability <= 0) throw new Abort<P2pListErr>("broken");
+      if (it.durability < ITEM_SINKS.LIST_MIN_DUR * 100) throw new Abort<P2pListErr>("worn_down");
       const template = templateKey({ def: it.defId, rarity: it.rarity });
       if (!template) throw new Abort<P2pListErr>("not_tradable");
       const listingId = randomUUID();

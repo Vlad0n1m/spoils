@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
-import { AUTOSELL, POOL } from "@extract/shared";
-import { adminAudit } from "../../db/schema";
-import { PARAM, setParam } from "../economy/params";
+import { AUTOSELL } from "@extract/shared";
+import { adminAudit, economyParamLog } from "../../db/schema";
+import { PARAM, mintMultParam, setParam } from "../economy/params";
 import type { Db } from "../inventory/db";
 import type {
   AdminAuditEntry,
@@ -14,10 +14,11 @@ import type {
 } from "./types";
 
 /**
- * Stop-cranes (docs/ALPHA_PLAN.md B7) over the economy_params rows that the live World v6 code
- * reads. No new money numbers: the ranges are the ones the code already enforces (AUTOSELL.MIN..MAX
- * of the daily regulator, readReleaseParams' 0..2 clamp of k), and the two pauses are 0/1 switches
- * (market_paused: market list / buy; kit_sale_paused: the paid starter kit).
+ * Stop-cranes (docs/ALPHA_PLAN.md B7) over the economy_params rows that the live code reads. No new
+ * money numbers: the range is the one the code already enforces (AUTOSELL.MIN..MAX of the daily
+ * regulator) and the pause is a 0/1 switch (market_paused: P2P list / buy). Loot v2 (WP-3): the
+ * pool's k and the kit sale pause are gone with the pool and the kit; the regulator's mint_mult_t<N>
+ * is read-only here (HW §10.15: no manual edit).
  * Every change runs in one transaction with an admin_audit row (who, when, old → new, note) and
  * is refused when the value moved since the admin looked at it (`expected`).
  */
@@ -41,7 +42,7 @@ export const EDITABLE_PARAMS: readonly ParamSpec[] = [
     label: "Множитель автопродажи хлама",
     help:
       "CR за хлам при выходе = цена хлама × множитель. Читают расчёт выхода (applyExit), вход на карту и открытие карты " +
-      "(сервер показывает цены), склад и /economy. Крон economy-daily раз в сутки сдвигает его на ±3 % от текущего значения " +
+      `(сервер показывает цены), склад и /economy. Крон economy-daily раз в сутки сдвигает его на ±${Math.round(AUTOSELL.STEP * 100)} % от текущего значения ` +
       `в пределах ${AUTOSELL.MIN}–${AUTOSELL.MAX}, если ветеранов не меньше ${AUTOSELL.MIN_SAMPLE}.`,
     kind: "number",
     min: AUTOSELL.MIN,
@@ -51,24 +52,6 @@ export const EDITABLE_PARAMS: readonly ParamSpec[] = [
     quick: [
       { label: `Минимум (${AUTOSELL.MIN})`, value: AUTOSELL.MIN },
       { label: "По умолчанию (1)", value: 1 },
-    ],
-  },
-  {
-    key: PARAM.POOL_RISK_K,
-    label: "Коэффициент выдачи пула (k)",
-    help:
-      "Сколько вещей из пула потерь получает вход: round(k × риск входа), дальше потолки карты, суток и целей. " +
-      "Читает raids/enter (releaseForEntry) на каждом входе. k = 0 останавливает выдачу входам; сумка босса " +
-      "заполняется отдельно и от k не зависит. Рычаг, если пул разбухает: 1.25 (экономика §13).",
-    kind: "number",
-    // readReleaseParams (lib/economy/pool.ts) clamps k to 0..2.
-    min: 0,
-    max: 2,
-    step: 0.05,
-    def: POOL.RISK_K,
-    quick: [
-      { label: "Стоп выдачи входам (0)", value: 0 },
-      { label: `По умолчанию (${POOL.RISK_K})`, value: POOL.RISK_K },
     ],
   },
   {
@@ -87,33 +70,24 @@ export const EDITABLE_PARAMS: readonly ParamSpec[] = [
       { label: "Рынок работает (0)", value: 0 },
     ],
   },
-  {
-    key: PARAM.KIT_SALE_PAUSED,
-    label: "Пауза продажи торгуемого набора (0 — продаётся, 1 — пауза)",
-    help:
-      "1: платный (торгуемый) стартовый набор не продаётся — ответ 503 sale_paused, ничего не списывается и не выдаётся. " +
-      "Бесплатный привязанный набор выдаётся как обычно. Цена набора и размер раздачи отсюда не меняются.",
-    kind: "int",
-    min: 0,
-    max: 1,
-    step: 1,
-    def: 0,
-    quick: [
-      { label: "Пауза (1)", value: 1 },
-      { label: "Продаётся (0)", value: 0 },
-    ],
-  },
 ];
 
 /** Shown read-only: internal state, or a knob the live World v6 code does not read. */
+const MINT_NOTE =
+  "Множитель бюджета торгуемого (лут v2, HW §10.15): двигает только economy-daily по M/D за 7 дней, каждый шаг — в economy_param_log. Ручной правки нет.";
+const POOL_GONE = "Пул потерянного закрыт лутом v2 (миграция 033): не читается.";
 const READ_ONLY_NOTES: Record<string, string> = {
-  [PARAM.TAX_ACC]: "Дробный остаток 1 % налога в казну (takeTreasuryTax). Внутренний счётчик, руками не трогать.",
-  [PARAM.POOL_MIN_RESERVE]:
-    "Нижний предел пула: выдача на вход не опускает пул ниже этого числа вещей (POOL.MIN_RESERVE = 150, §25 дизайна). Меньше — пул выбирается быстрее; 0 — без предела.",
-  [PARAM.SEEDED_AT]: "Когда последний раз засевали экономику (seed-economy).",
   [PARAM.DAILY_RAN_ON]: "UTC-день последнего запуска economy-daily (регулятор запускается раз в сутки).",
-  [PARAM.POOL_MAX_PER_MATCH]:
-    "Потолок выдачи старых матчей (releasePlan). В World v6 не читается: выдачу на карту ограничивают POOL.CYCLE_MAX и k.",
+  [mintMultParam(1)]: MINT_NOTE,
+  [mintMultParam(2)]: `${MINT_NOTE} Steppe считается комнатой T2.`,
+  [mintMultParam(3)]: MINT_NOTE,
+  [mintMultParam(4)]: MINT_NOTE,
+  tax_acc: POOL_GONE,
+  pool_risk_k: POOL_GONE,
+  pool_min_reserve: POOL_GONE,
+  pool_max_per_match: POOL_GONE,
+  kit_sale_paused: "Платный стартовый набор за SOL убран лутом v2: не читается.",
+  seeded_at: "Засев пула и NPC-лотов убран лутом v2: не читается.",
 };
 const GS_BOOT_PREFIX = "gs_boot:";
 
@@ -243,6 +217,11 @@ export async function setAdminParam(db: Db, admin: AdminUser, body: AdminParamSe
       };
     }
     await setParam(tx, spec.key, value);
+    // A public economy parameter (the junk autosell multiplier) changed by hand goes to the public "Economy changes"
+    // journal too (HW §10.15: an emergency edit is public, reason 'manual'), so its steps stay continuous.
+    if (spec.key === PARAM.AUTOSELL_MULT && value !== before) {
+      await tx.insert(economyParamLog).values({ key: spec.key, fromValue: before, toValue: value, reason: "manual", data: {}, at: now });
+    }
     const ins = await tx
       .insert(adminAudit)
       .values({

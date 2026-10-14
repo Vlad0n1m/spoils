@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { db } from "../../db/client";
 import { getSession } from "../session";
 import { isMergedAccount } from "../account/merged";
-import { MARKET_PRICE, listingFeeCr } from "../market/config";
-import { marketRules } from "../market/server-config";
+import { ITEM_SINKS, MARKET } from "@extract/shared";
+import { sellUnlockLevel } from "../economy/config";
+import { LEGACY_MARKET_COMPAT } from "./legacy-gone";
 import type { ApiError, MarketConfigDto } from "./api-types";
 
 /** Lobby route plumbing: who is calling, uniform JSON errors, market config for the UI. */
@@ -51,14 +52,16 @@ export async function readJson(req: Request): Promise<unknown> {
   }
 }
 
+/** The player market's rules for the UI (lib/p2p: whole SPOILS, fee ITEM_SINKS.MARKET_FEE, LIST_MIN_DUR). */
 export function marketConfig(): MarketConfigDto {
-  const r = marketRules();
   return {
-    currency: MARKET_PRICE.code,
-    decimals: MARKET_PRICE.decimals,
-    feeBps: r.feeBps,
-    sellUnlockLevel: r.sellUnlockLevel,
-    maxActiveListings: r.maxActiveListings,
-    listingFeeCr: [0, 1, 2, 3].map(listingFeeCr),
+    currency: "SPOILS",
+    decimals: 0,
+    feeBps: MARKET.FEE_BPS,
+    sellUnlockLevel: sellUnlockLevel(),
+    maxActiveListings: MARKET.MAX_ACTIVE_LISTINGS,
+    listMinDurPct: Math.round(ITEM_SINKS.LIST_MIN_DUR * 100),
+    // The old iDos shell's CR list dialog reads it while rendering (legacy-gone.ts); remove with shell build #1.
+    ...LEGACY_MARKET_COMPAT,
   };
 }

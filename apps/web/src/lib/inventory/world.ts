@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import {
+  BUDGET,
+  STAKE,
+  STEPPE_BUDGET,
+  WEAPON_IDS,
   WORLD,
-  riskUnitOf,
   uniqueTierScore,
-  type BossKind,
   type EntryRejectReason,
   type EntryRequest,
   type EntryResponse,
@@ -13,8 +16,7 @@ import {
   type WorldEventReport,
 } from "@extract/shared";
 import { loadouts, raidEntries, raids } from "../../db/schema";
-import { PARAM, getNumberParam } from "../economy/params";
-import { fillBossBag, releaseForEntry } from "../economy/pool";
+import { PARAM, getNumberParam, mintMultParam } from "../economy/params";
 import { toRaidDur } from "../economy/value";
 import { LOADOUT_LOCK_TTL_MS, type Db, type Tx } from "./db";
 import { releaseLoadout } from "./loadout";
@@ -30,12 +32,58 @@ import { membershipOf } from "../guild/guild";
 
 // ============================================================================ open
 
+/** UTC midnight of `now` (the legendary tokens' day). */
+function utcDay(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
+/** A room past its wipe may still send its end report this long (the game server retries). */
+export const LEGENDARY_REPORT_GRACE_MS = 15 * 60_000;
+
+/**
+ * Loot v2 (HW §10.5): a legendary token for a new room, or null when BUDGET.LEGENDARY_PER_SERVER_DAY
+ * legendaries of this UTC day are made or may still be made. The cap is on legendaries, not on rooms:
+ * a token of a room opened today counts while that room can still mint one (running, its wipe less
+ * than LEGENDARY_REPORT_GRACE_MS ago) and, once the room ended, only when it did mint one
+ * (match_results.payload.mint.legendary > 0, MatchEndReport.mint). A room that ended without a
+ * legendary, a voided room and a room that never reported give their token back, so tokens keep
+ * going round all day instead of the first 12 rooms after midnight taking them all — unless a legendary of that room
+ * already reached a stash (a room voided after the extract has no end report; review fix). Each token mints
+ * at most BUDGET.LEGENDARY_PER_T4_ROOM (1). The count is per world server (`raids.server_id`, the game
+ * server's GAME_SERVER_ID: the Steppe has one; a second deployment is a second world with its own day).
+ * Concurrent opens of one server serialize on its day's advisory lock (a 13th live token never goes
+ * out). The hexes (WP-7): if one world server's rooms open from several deployments, the key becomes the
+ * world server's id instead. Every Steppe shard holds a T4 zone (the Radar), so every room may get one.
+ */
+async function issueLegendaryToken(tx: Tx, now: Date, serverId: string): Promise<string | null> {
+  const day = utcDay(now);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`legendary-day:${serverId}:${day.toISOString().slice(0, 10)}`}))`);
+  const r = await tx.execute<{ n: number }>(sql`
+    select count(*)::int as n from raids r
+    left join match_results mr on mr.match_id = r.match_id
+    where r.legendary_token is not null and r.server_id = ${serverId}
+      and r.started_at >= ${day} and r.started_at < ${new Date(day.getTime() + 86_400_000)}
+      and (
+        (r.status = 'running' and mr.match_id is null and r.ends_at > ${new Date(now.getTime() - LEGENDARY_REPORT_GRACE_MS)})
+        or coalesce((mr.payload->'mint'->>'legendary')::int, 0) > 0
+        or exists (
+          select 1 from item_events e join items i on i.id = e.item_id
+          where e.match_id = r.match_id and e.reason in ('mint_found', 'guest_carry') and i.rarity >= 3
+            and i.def_id in (${sql.join(WEAPON_IDS.map((w) => sql`${w}`), sql`, `)}))
+      )`);
+  return Number(r.rows[0]?.n ?? 0) < BUDGET.LEGENDARY_PER_SERVER_DAY ? randomUUID() : null;
+}
+
 /**
  * POST /api/raids/open: one raids row per shard-cycle (kind 'world'), idempotent on match_id — a
- * replay answers `exists` and changes nothing. Nothing is released here (D17: per entry).
+ * replay answers `exists` and changes nothing. Loot v2: the answer carries the regulator's mint_mult
+ * for the room's tier (the Steppe: STEPPE_BUDGET.TIER) and the room's legendary token (stored on the
+ * row, so a replay returns the same one; a demo shard takes none — its finds never persist). Nothing is
+ * released (the lost pool is gone).
  */
 export async function openShard(db: Db, req: ShardOpenRequest, now = new Date()): Promise<ShardOpenResponse> {
   return db.transaction(async (tx) => {
+    const token = req.mode === "live" ? await issueLegendaryToken(tx, now, req.serverId) : null;
     const ins = await tx
       .insert(raids)
       .values({
@@ -58,10 +106,17 @@ export async function openShard(db: Db, req: ShardOpenRequest, now = new Date())
         bossZone: req.boss?.zone ?? null,
         nextBossKind: req.nextBoss?.kind ?? null,
         nextBossZone: req.nextBoss?.zone ?? null,
+        legendaryToken: token,
       })
       .onConflictDoNothing()
       .returning({ matchId: raids.matchId });
-    return { status: ins.length ? "opened" : "exists", autosellMult: await getNumberParam(tx, PARAM.AUTOSELL_MULT) };
+    const row = await tx.execute<{ legendary_token: string | null }>(sql`select legendary_token from raids where match_id = ${req.matchId}`);
+    return {
+      status: ins.length ? "opened" : "exists",
+      autosellMult: await getNumberParam(tx, PARAM.AUTOSELL_MULT),
+      mintMult: await getNumberParam(tx, mintMultParam(STEPPE_BUDGET.TIER)),
+      legendaryToken: row.rows[0]?.legendary_token ?? null,
+    };
   });
 }
 
@@ -82,10 +137,20 @@ type LoadoutCheck =
   | { ok: false; reason: "not_locked" | "wrong_user" | "expired" };
 
 /**
+ * A loadout unique that can count toward the stake (HW §10.2): not bound and at durability ≥
+ * STAKE.MIN_DUR. Loot v2 keeps raid_entries.risk_units as the count of such items (KPIs, the season's
+ * free-kit rule); the stake itself the game server measures on what is worn (stakeCentsOf).
+ */
+function stakeItem(it: { bound: boolean; durability: number }): 0 | 1 {
+  return !it.bound && it.durability >= STAKE.MIN_DUR * 100 ? 1 : 0;
+}
+
+/**
  * Accepts one entry's loadout (raids/enter step 5): the loadout must be `locked`, belong
  * to the user and be younger than LOADOUT_LOCK_TTL_MS (expired → back to the stash); it moves
  * locked → in_raid (match_id set) and its items in_raid with match_id, journal `start` ref entryId.
- * Risk units = Σ riskUnitOf; maxTier = max uniqueTierScore among the risk items.
+ * Risk units = stake items (stakeItem); maxTier = max uniqueTierScore among them. Loot v2: a bound
+ * item goes into the snapshot with `bound: true`, so the game server never counts it as a stake.
  */
 export async function acceptLoadout(
   tx: Tx,
@@ -119,14 +184,15 @@ export async function acceptLoadout(
     // snapshot so the server can never spawn an item the DB does not hold for it.
     if (!it || it.state !== "in_raid" || it.loadoutId !== lo.id || it.matchId !== null) continue;
     await applyMove(tx, it, { state: "in_raid", matchId: a.matchId }, { reason: "start", refId: a.entryId });
-    entries.push({ key: e.key, uid: it.id, def: it.defId, qty: 1, rarity: it.rarity, dur: toRaidDur(it.defId, it.durability) });
-    const r = riskUnitOf({ bound: it.bound, dur: it.durability });
+    entries.push({ key: e.key, uid: it.id, def: it.defId, qty: 1, rarity: it.rarity, dur: toRaidDur(it.defId, it.durability), ...(it.bound ? { bound: true } : {}) });
+    const r = stakeItem(it);
     riskUnits += r;
     if (r) maxTier = Math.max(maxTier, uniqueTierScore(it.defId, it.rarity));
   }
   return { ok: true, snapshot: { loadoutId: lo.id, userId: lo.user_id, level: a.level, entries }, riskUnits, maxTier };
 }
 
+/** A refusal (`pool` / `bossFill` stay [] for a game server from before loot v2, which reads them). */
 function rejected(reason: EntryRejectReason, autosellMult: number): EntryResponse {
   return { status: "rejected", reason, snapshot: null, level: 0, guest: false, pool: [], bossFill: [], autosellMult };
 }
@@ -154,11 +220,9 @@ export function ftueDueSql(userId: string) {
  * 4. The entry row (one active per user: a conflict is a concurrent replay or `already_active`).
  * 5. Registered user on a live shard with a loadout: acceptLoadout (a failure deletes the entry row:
  *    nothing stored, a replay re-evaluates). Guests and demo shards enter on the free kit.
- * 6. Live: the raids row is locked `for no key update` (only the release serializes per shard);
- *    registered users get releaseForEntry (D17).
- * 7. Live, event boss alive, bag not filled: fillBossBag (D19) → boss_bag_filled.
- * 8. raids.pool_released / risk_units and the entry's released / response / guild_id (the session's
- *    guild snapshot, GS P-1) are written.
+ * 6. Live: raids.risk_units (Σ the users' max stake items, KPIs) is refreshed. Loot v2: nothing is
+ *    released (no lost pool, no boss bag fill — the room mints from its own budget).
+ * 7. The entry's response / guild_id (the session's guild snapshot, GS P-1) are written.
  * `firstRaid` (the first-raid quest chain, game-server first-raid.ts): the user has not completed the
  * chain yet (ftueDueSql), decided here at admission. The ticket's `tutorial` is only the lobby's guess
  * when it was issued.
@@ -232,45 +296,14 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
       .set({ guest, freeKit, riskUnits, maxTier, loadoutId: snapshot ? snapshot.loadoutId : null })
       .where(eq(raidEntries.entryId, req.entryId));
 
-    let pool: EntryResponse["pool"] = [];
-    let bossFill: EntryResponse["bossFill"] = [];
     if (live) {
-      const lk = await tx.execute<{ boss_bag_filled: boolean; boss_kind: string | null }>(
-        sql`select boss_bag_filled, boss_kind from raids where match_id = ${req.matchId} for no key update`,
-      );
-      const row = lk.rows[0]!;
-      if (!guest) {
-        const rel = await releaseForEntry(tx, {
-          matchId: req.matchId,
-          cycleId,
-          entryId: req.entryId,
-          userId: req.userId,
-          riskUnits,
-          maxTier,
-          atMs,
-          targets: req.targets,
-          now,
-        });
-        pool = rel.items;
-      }
-      if (row.boss_kind && !row.boss_bag_filled && req.bossAlive) {
-        bossFill = await fillBossBag(tx, {
-          matchId: req.matchId,
-          entryId: req.entryId,
-          boss: row.boss_kind as BossKind,
-          filled: row.boss_bag_filled,
-        });
-      }
+      // KPIs only (loot v2 releases nothing): the shard's Σ of its users' largest stake-item counts.
+      await tx.execute(sql`select 1 from raids where match_id = ${req.matchId} for no key update`);
       const sum = await tx.execute<{ risk: number }>(sql`
         select coalesce(sum(m), 0)::int as risk from (
           select max(risk_units) as m from raid_entries
           where match_id = ${req.matchId} and status <> 'voided' group by user_id) x`);
-      await tx.execute(sql`
-        update raids set
-          pool_released = pool_released + ${pool.length},
-          risk_units = ${Number(sum.rows[0]?.risk ?? 0)},
-          boss_bag_filled = boss_bag_filled or ${bossFill.length > 0}
-        where match_id = ${req.matchId}`);
+      await tx.execute(sql`update raids set risk_units = ${Number(sum.rows[0]?.risk ?? 0)} where match_id = ${req.matchId}`);
     }
 
     // Guild tag (docs/GUILDS.md "В рейде"): drawn as "[TAG] Nick"; stored with the response, so a replay keeps it.
@@ -283,15 +316,15 @@ export async function enterRaid(db: Db, req: EntryRequest, now = new Date()): Pr
       snapshot,
       level,
       guest,
-      pool,
-      bossFill,
+      pool: [],
+      bossFill: [],
       autosellMult,
       ...(firstRaid ? { firstRaid } : {}),
       ...(tag ? { guild: tag } : {}),
     };
     await tx
       .update(raidEntries)
-      .set({ released: pool.length, response, guildId: guild?.guildId ?? null })
+      .set({ released: 0, response, guildId: guild?.guildId ?? null })
       .where(eq(raidEntries.entryId, req.entryId));
     return response;
   });

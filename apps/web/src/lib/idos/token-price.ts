@@ -36,6 +36,11 @@ export interface TokenPriceOptions {
   now?: () => number;
   mint?: string;
   timeoutMs?: number;
+  /**
+   * The read a source caches (default: one Jupiter fetch of `mint`). lib/spoils-pay/spot-price.ts passes the
+   * DBC pool's on-chain price with Jupiter as the fallback (HW §10.14).
+   */
+  read?: () => Promise<number | null>;
 }
 
 /** Reads usdPrice of `mint` from a Jupiter v3 body; null unless it is a positive finite number. */
@@ -82,7 +87,7 @@ export function createTokenPriceSource(opts: TokenPriceOptions = {}) {
   const usable = (): TokenPrice | null => (last && now() - last.at <= IDOS_SHOP.PRICE_MAX_AGE_MS ? last : null);
 
   async function refresh(): Promise<TokenPrice | null> {
-    const usd = await fetchTokenPrice(opts);
+    const usd = await (opts.read ?? (() => fetchTokenPrice(opts)))();
     if (usd !== null) last = { usd, at: now() };
     return usable();
   }
@@ -104,5 +109,8 @@ export function createTokenPriceSource(opts: TokenPriceOptions = {}) {
 
 export type TokenPriceSource = ReturnType<typeof createTokenPriceSource>;
 
-/** The process-wide source the API routes use. */
+/**
+ * A process-wide Jupiter-only source. The API routes use spoilsSpot (lib/spoils-pay/spot-price.ts: the DBC pool
+ * first, Jupiter as the fallback — the same reading the intent price guard samples).
+ */
 export const spoilsPrice: TokenPriceSource = createTokenPriceSource();

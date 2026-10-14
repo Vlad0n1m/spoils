@@ -6,6 +6,8 @@ import { currentSeason } from "@/lib/season/config";
 import { seasonInfoDto, seasonPublic, SEASON_RULES } from "@/lib/season/season";
 import type { SeasonPublicDto } from "@/lib/season/types";
 import { SeasonLive } from "./season-live";
+import { EconomyChanges } from "@/components/season/economy-changes";
+import { economyChanges, emptyEconomyChanges, type EconomyChangesDto } from "@/lib/economy/changes";
 
 export const dynamic = "force-dynamic";
 
@@ -32,18 +34,27 @@ async function load(): Promise<SeasonPublicDto> {
   }
 }
 
+async function loadEconomy(): Promise<EconomyChangesDto> {
+  try {
+    return await economyChanges(db);
+  } catch (e) {
+    console.error("[season] economy changes failed", e);
+    return emptyEconomyChanges();
+  }
+}
+
 /**
  * Public season page /season (docs/GUILDS.md «Сезон», docs/SPOILS_ECONOMY_V2.md «Призы сезона»): a
  * full-bleed hero over the gameplay loop with the countdown, the live prize pool (with its public
- * wallet), the 50/30/20 podium with the Founders medals, how a season works, the guild leaderboard
- * and the fine print. Server-rendered for sharing and search; season-live.tsx refreshes it. No <form>.
+ * wallet), the 50/30/20 podium with the Founders medals, how a season works, the guild leaderboard,
+ * the public "Economy changes" journal (HW §10.15) and the fine print. Server-rendered for sharing and search; season-live.tsx refreshes it. No <form>.
  */
 export default async function SeasonPage() {
-  const data = await load();
+  const [data, economy] = await Promise.all([load(), loadEconomy()]);
   return (
     <div className="min-h-[100dvh] overflow-x-clip bg-[#0b0f14] text-white">
       <TopBar />
-      <SeasonLive initial={data} />
+      <SeasonLive initial={data} economy={<EconomyChanges data={economy} />} />
     </div>
   );
 }

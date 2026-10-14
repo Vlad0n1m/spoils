@@ -172,7 +172,7 @@ function isReportedUnique(s: SettledItem): boolean {
 
 /**
  * NPCs are never reported to the web (no PlayerExitReport). Match.end already settles what they
- * carry: a living NPC's pool uniques (boss bag, carrier) are leftOnMap (back to the pool, no wear),
+ * carry: a living NPC's uniques (boss bag, carrier) are leftOnMap (the web destroys them, reason expire),
  * a dead NPC's are in its corpse (leftOnMap unless a human took them) and nothing of theirs ever
  * breaks (NPC.NO_BREAK) or wears out (their armor is FREE). This is the safety net for anything an
  * NPC exit report still lists (`lost` / `extracted` of a timeout): appended to leftOnMap, once per
