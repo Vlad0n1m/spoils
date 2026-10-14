@@ -8,6 +8,7 @@
 //   node scripts/bench/run-browser.mjs --suite tile --rates 4,6
 //   node scripts/bench/run-browser.mjs --suite hop --hops 8
 //   node scripts/bench/run-browser.mjs --suite stability --hops 40
+//   node scripts/bench/run-browser.mjs --suite iframe                 # worker / WebGL in a cross-origin iframe
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
 //   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8)
 //
@@ -45,7 +46,8 @@ function serveFile(res, base, rel) {
   let f = p;
   if (existsSync(f) && statSync(f).isDirectory()) f = join(f, "index.html");
   if (!existsSync(f)) return false;
-  res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream", "cache-control": "no-store" });
+  // CORS for the iframe probe: a sandboxed frame without allow-same-origin has an opaque origin.
+  res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream", "cache-control": "no-store", "access-control-allow-origin": "*" });
   res.end(readFileSync(f));
   return true;
 }
@@ -82,6 +84,15 @@ function startServer(host, port) {
         res.writeHead(204, { "cache-control": "no-store" });
         res.end();
       }, ms);
+      return;
+    }
+    if (url.pathname === "/iframe-host") {
+      // The iDos layout: our page in a cross-origin iframe (here 127.0.0.1 hosts, localhost is framed).
+      const src = url.searchParams.get("src") ?? "";
+      const sandbox = url.searchParams.get("sandbox");
+      const attr = sandbox === null ? "" : ` sandbox="${sandbox.replace(/[^a-z -]/g, "")}"`;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe id="f" src="${src.replace(/"/g, "")}"${attr} allow="fullscreen" style="border:0;width:100vw;height:100vh"></iframe>`);
       return;
     }
     if (url.pathname === "/" || url.pathname === "/bench") {
@@ -186,8 +197,9 @@ async function hopRun(browser, origin, rate, cfg) {
   try {
     const r = await page.evaluate((o) => window.hopProto.run(o), cfg);
     const env = await page.evaluate(() => window.hopProto.env());
-    console.log(`hop ${rate}× ${cfg.mode}/${cfg.order} rtt ${cfg.net?.rttMs ?? NET.rttMs}: hop p50 ${r.hop.p50} p95 ${r.hop.p95} max ${r.hop.max} | local p50 ${r.local.p50} | frame ${r.firstFrame.p50} | wait ${r.joinWait.p50} | chan gap p95 ${r.channelGap.p95} | lost ${r.contextLost} | heap ${r.heapFirstMb}→${r.heapLastMb}${r.error ? ` | ERROR ${r.error}` : ""}`);
-    return { rate, ...cfg, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, webgl: env.webgl, log: log.slice(0, 30), warnings: log.filter((l) => /WebGL|context/i.test(l)).length, result: r };
+    console.log(`hop ${rate}× ${cfg.mode}/${cfg.order} rtt ${cfg.net?.rttMs ?? NET.rttMs}: hop p50 ${r.hop.p50} p95 ${r.hop.p95} max ${r.hop.max} | local p50 ${r.local.p50} | frame ${r.firstFrame.p50} | wait ${r.joinWait.p50} | chan gap p95 ${r.channelGap.p95} | lost ${r.contextLost} (retired ${r.retiredLost}) | heap ${r.heapFirstMb}→${r.heapLastMb}${r.error ? ` | ERROR ${r.error}` : ""}`);
+    const heap = r.samples.map((x) => x.heapMb);
+    return { rate, ...cfg, heapSeries: heap, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, webgl: env.webgl, log: log.slice(0, 30), warnings: log.filter((l) => /WebGL|context/i.test(l)).length, result: r };
   } finally {
     await context.close();
   }
@@ -205,10 +217,39 @@ async function hopSuite(browser, origin, rates, hops) {
   return out;
 }
 
+/** Worker and WebGL inside a cross-origin iframe, with and without a sandbox (HW §6.9 fallback). */
+async function iframeSuite(browser, origin) {
+  const port = new URL(origin).port;
+  const child = `http://localhost:${port}/bench/tile-gen-phone.html`;
+  const out = [];
+  for (const sandbox of [null, "allow-scripts allow-same-origin", "allow-scripts"]) {
+    await waitQuiet();
+    const context = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    const q = new URLSearchParams({ src: child, ...(sandbox === null ? {} : { sandbox }) });
+    await page.goto(`${origin}/iframe-host?${q}`, { waitUntil: "load" });
+    const frame = page.frames().find((f) => f.url().startsWith("http://localhost"));
+    let probe;
+    try {
+      await frame.waitForFunction(() => Boolean(window.hexBench), null, { timeout: 15_000 });
+      probe = await frame.evaluate(() => window.hexBench.probe());
+    } catch (err) {
+      probe = { error: String(err).slice(0, 300) };
+    }
+    console.log(`iframe sandbox=${sandbox ?? "none"}: ${JSON.stringify(probe)}`);
+    out.push({ sandbox, probe });
+    await context.close();
+  }
+  return out;
+}
+
 async function stabilitySuite(browser, origin, hops) {
   const out = [];
+  // Switch variants with a forced GC before each heap reading (a leak shows as a steady climb); restart
+  // variants without (leaked contexts pile up until the browser's own GC, as on a phone).
   for (const mode of ["switch", "switch-nopool", "restart", "restart-leak"]) {
-    out.push(await hopRun(browser, origin, 1, { mode, order: "par", hops, channelMs: 200, net: { ...NET, rttMs: 20, commitMs: 5, arriveMs: 5 } }));
+    const forceGc = mode.startsWith("switch");
+    out.push(await hopRun(browser, origin, 1, { mode, order: "par", hops, channelMs: 200, forceGc, net: { ...NET, rttMs: 20, commitMs: 5, arriveMs: 5 } }));
   }
   return out;
 }
@@ -248,7 +289,9 @@ if (flag("serve")) {
     headless: true,
     args: ["--enable-precise-memory-info", "--js-flags=--expose-gc", "--ignore-gpu-blocklist", ...GPU_ARGS[gpu]],
   });
-  const meta = { at: new Date().toISOString(), gpu, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
+  // CDP CPU throttling applies to pages only ("Operation is only supported for pages, not workers"): worker
+  // times are unthrottled; docs/HEX_BENCH.md scales the 1× worker time by the rate instead.
+  const meta = { at: new Date().toISOString(), gpu, workerThrottled: false, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
   console.log(`chrome ${meta.chrome} (playwright-core ${version}), gpu ${gpu}; load ${meta.loadavg.join(" ")}`);
   try {
     const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}`;
@@ -259,6 +302,10 @@ if (flag("serve")) {
     if (suite === "hop" || suite === "all") {
       const r = await hopSuite(browser, origin, rates, Number(arg("hops", "8")));
       writeFileSync(join(outDir, `hop-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
+    }
+    if (suite === "iframe" || suite === "all") {
+      const r = await iframeSuite(browser, origin);
+      writeFileSync(join(outDir, `iframe-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     }
     if (suite === "stability" || suite === "all") {
       const r = await stabilitySuite(browser, origin, Number(arg("stability-hops", arg("hops", "40"))));

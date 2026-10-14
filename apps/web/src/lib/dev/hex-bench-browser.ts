@@ -287,5 +287,52 @@ export async function runTileGenBench(opts: TileGenBenchOpts): Promise<TileGenBe
   return { env: browserEnv(), at: new Date().toISOString(), tiles: ids.length, rounds, cold, main, worker };
 }
 
+export interface WorkerProbe {
+  origin: string;
+  inIframe: boolean;
+  /** new Worker(script URL) → one tile back: "ok <ms>" or the error. */
+  url: string;
+  /** The same script through fetch → Blob → object URL (works where the URL worker does not, e.g. an opaque origin). */
+  blob: string;
+  webgl: string | null;
+}
+
+async function probeOne(make: () => Worker, mapId: string): Promise<string> {
+  const t0 = performance.now();
+  let gw: GenWorker | null = null;
+  try {
+    gw = new GenWorker(make());
+    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 20_000));
+    await Promise.race([gw.gen(mapId, "none"), timeout]);
+    return `ok ${Math.round(performance.now() - t0)}`;
+  } catch (err) {
+    return `error: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`.slice(0, 200);
+  } finally {
+    gw?.close();
+  }
+}
+
+/**
+ * Can this document run the map worker (HW §6.9: "if the iframe gives no worker — generate on the main
+ * thread under the transition screen")? Tries the script URL, then a Blob copy of it.
+ */
+export async function probeWorkers(scriptUrl: string, mapId = layoutMapIds()[0]!): Promise<WorkerProbe> {
+  const url = await probeOne(() => new Worker(scriptUrl), mapId);
+  let blobUrl: string | null = null;
+  let blob: string;
+  try {
+    const text = await (await fetch(scriptUrl)).text();
+    blobUrl = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+    const u = blobUrl;
+    blob = await probeOne(() => new Worker(u), mapId);
+  } catch (err) {
+    blob = `error: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`.slice(0, 200);
+  } finally {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+  }
+  const env = browserEnv();
+  return { origin: String(self.origin), inIframe: env.inIframe, url, blob, webgl: env.webgl };
+}
+
 /** genTile re-exported for pages that only want one tile. */
 export { genTile };

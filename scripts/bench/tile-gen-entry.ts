@@ -2,15 +2,19 @@
  * Entry of scripts/bench/tile-gen-phone.html (bundled by build.mjs into dist/tile-gen.js): buttons for a
  * person holding a phone, `window.hexBench.run(opts)` for the Playwright runner (run-browser.mjs).
  */
-import { browserEnv, runTileGenBench, type TileGenBenchOpts, type TileGenBenchResult } from "../../apps/web/src/lib/dev/hex-bench-browser";
+import { browserEnv, probeWorkers, runTileGenBench, type TileGenBenchOpts, type TileGenBenchResult, type WorkerProbe } from "../../apps/web/src/lib/dev/hex-bench-browser";
 import type { Summary } from "../../apps/web/src/lib/dev/hex-bench";
 
 const scriptSrc = (document.currentScript as HTMLScriptElement | null)?.src ?? location.href;
-const makeWorker = () => new Worker(new URL("hex-bench-worker.js", scriptSrc).href);
+const workerUrl = new URL("hex-bench-worker.js", scriptSrc).href;
+const makeWorker = () => new Worker(workerUrl);
 
 declare global {
   interface Window {
-    hexBench: { run(opts?: Partial<Omit<TileGenBenchOpts, "makeWorker">>): Promise<TileGenBenchResult> };
+    hexBench: {
+      run(opts?: Partial<Omit<TileGenBenchOpts, "makeWorker">>): Promise<TileGenBenchResult>;
+      probe(): Promise<WorkerProbe>;
+    };
   }
 }
 
@@ -52,7 +56,7 @@ async function run(opts: Partial<Omit<TileGenBenchOpts, "makeWorker">> = {}): Pr
   }
 }
 
-window.hexBench = { run };
+window.hexBench = { run, probe: () => probeWorkers(workerUrl) };
 
 const env = browserEnv();
 $("env").textContent = `${env.ua}\ncores ${env.cores ?? "?"} · memory ${env.deviceMemoryGb ?? "?"} GB · dpr ${env.dpr} · screen ${env.screen} · iframe ${env.inIframe}\nWebGL ${env.webgl ?? "none"}`;

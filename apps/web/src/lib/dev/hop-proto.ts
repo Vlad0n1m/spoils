@@ -9,8 +9,10 @@
  *   2. freeze → TRANSIT: A commits the hop at W and tells the client (`net.commitMs` + RTT / 2);
  *   3. local switch, by `mode`:
  *        switch       — GameRenderer.switchRoom: same Application, textures and WebGL context, the map
- *                       layers of A torn down and those of B built (HW §12.3), Pixi's BigPool cleared;
- *        switch-nopool — the same without BigPool.clear(): the first bake of B crashes (HEX_BENCH §3);
+ *                       layers of A torn down and those of B built (HW §12.3), Pixi's BigPool cleared
+ *                       (without it the first bake of B crashes; releasing every global pool —
+ *                       GlobalResourceRegistry.release(), as renderer.destroy(true) does — crashes too);
+ *        switch-nopool — no BigPool.clear(): the crash, kept as a regression probe (HEX_BENCH §3);
  *        restart      — dispose + start: textures and Application destroyed (Pixi's destroy calls
  *                       WEBGL_lose_context), a new Application, init and textures, then the layers;
  *        restart-leak — as restart but WITHOUT WEBGL_lose_context (the old context waits for GC): the
@@ -76,7 +78,10 @@ export interface HopSample {
   firstFrameMs: number;
   /** Freeze → first frame of B: the HW §12.3 number. */
   hopMs: number;
+  /** webglcontextlost on the canvas in use (a real failure). */
   contextLost: number;
+  /** webglcontextlost on retired canvases: Pixi's destroy (expected) or the browser evicting a leaked context. */
+  retiredLost: number;
   heapMb: number | null;
 }
 
@@ -99,9 +104,9 @@ function arrivalOf(map: MapData, k: number): { x: number; y: number } {
   return a ? { x: a.x, y: a.y } : { x: map.width / 2, y: map.height / 2 };
 }
 
-function heapMb(): number | null {
+function heapMb(forceGc: boolean): number | null {
   const g = globalThis as unknown as { gc?: () => void };
-  g.gc?.();
+  if (forceGc) g.gc?.();
   const mem = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
   return mem ? Math.round((mem.usedJSHeapSize / 1048576) * 10) / 10 : null;
 }
@@ -149,6 +154,8 @@ export interface HopProtoOpts {
   base: string | null;
   net: HopNet;
   validate?: GenValidate;
+  /** Full GC before each heap reading (needs --js-flags=--expose-gc; default true). False lets leaked contexts pile up as on a phone. */
+  forceGc?: boolean;
 }
 
 /** One Pixi app on the page, hopping between tiles. */
@@ -159,6 +166,7 @@ export class HopProto {
   private worker: Worker;
   private nextId = 1;
   contextLost = 0;
+  retiredLost = 0;
   private readonly world = new Container();
   private readonly netw: MockNet;
 
@@ -178,7 +186,10 @@ export class HopProto {
       powerPreference: "high-performance",
       preference: "webgl",
     });
-    app.canvas.addEventListener("webglcontextlost", () => this.contextLost++);
+    app.canvas.addEventListener("webglcontextlost", () => {
+      if (this.app === app) this.contextLost++;
+      else this.retiredLost++;
+    });
     this.opts.mount.appendChild(app.canvas);
     this.app = app;
     this.tex = await loadTextures();
@@ -192,13 +203,13 @@ export class HopProto {
     if (this.tex) destroyTextures(this.tex);
     this.tex = null;
     this.world.removeFromParent();
+    this.app = null; // retired from here on: its context-lost event is counted as retiredLost
     if (leak) {
       // The failure mode: no WEBGL_lose_context, the context lives until the canvas is collected.
       const ctx = (app.renderer as unknown as { context?: { extensions?: { loseContext?: unknown } } }).context;
       if (ctx?.extensions) ctx.extensions.loseContext = undefined;
     }
     app.destroy(true, { children: false });
-    this.app = null;
   }
 
   private gen(mapId: string): Promise<MapData> {
@@ -332,7 +343,8 @@ export class HopProto {
     this.teardownScene();
     // Pixi's BigPool (module-global) keeps the alpha-mask filters of the last bakes; their bind groups
     // still point at the old map's mask textures and die with them (BindGroup.onResourceChange), so the
-    // next bake crashes. renderer.destroy(true) clears the pool, a switch must do it itself.
+    // next bake crashes. renderer.destroy(true) releases every global pool; a switch keeps the renderer
+    // and must clear BigPool itself (GlobalResourceRegistry.release() on a live renderer crashes too).
     if (mode === "switch") BigPool.clear();
     let appInitMs = 0;
     const l1 = performance.now();
@@ -382,7 +394,8 @@ export class HopProto {
       firstFrameMs: r(t1 - f0),
       hopMs: r(t1 - t0),
       contextLost: this.contextLost,
-      heapMb: heapMb(),
+      retiredLost: this.retiredLost,
+      heapMb: heapMb(this.opts.forceGc ?? true),
     };
   }
 
@@ -402,6 +415,8 @@ export interface HopRunOpts extends HopProtoOpts {
   order: HopOrder;
   channelMs: number;
   onProgress?: (msg: string) => void;
+  /** Awaited after each hop (debugging: heap snapshots at fixed points of a live run). */
+  afterHop?: (i: number) => Promise<void>;
 }
 
 export interface HopRunResult {
@@ -418,6 +433,7 @@ export interface HopRunResult {
   prefetch: Summary;
   channelGap: Summary;
   contextLost: number;
+  retiredLost: number;
   heapFirstMb: number | null;
   heapLastMb: number | null;
   /** First error of the run (the hop number and message); the run stops there. */
@@ -441,6 +457,7 @@ export async function runHops(o: HopRunOpts): Promise<HopRunResult> {
         break;
       }
       o.onProgress?.(`${o.mode}/${o.order} hop ${i}/${o.hops}`);
+      await o.afterHop?.(i);
       await sleep(150);
     }
   } finally {
@@ -465,6 +482,7 @@ export async function runHops(o: HopRunOpts): Promise<HopRunResult> {
     prefetch: s((x) => x.prefetchMs),
     channelGap: s((x) => x.channelGapMs),
     contextLost: p.contextLost,
+    retiredLost: p.retiredLost,
     heapFirstMb: samples[0]?.heapMb ?? null,
     heapLastMb: samples[samples.length - 1]?.heapMb ?? null,
     error,
