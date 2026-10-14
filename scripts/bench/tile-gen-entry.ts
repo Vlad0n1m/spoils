@@ -5,14 +5,16 @@
  * context) or "Copy JSON" (Clipboard API only in a secure context, else the execCommand fallback).
  */
 import { copyStatus, copyText, sendResults } from "../../apps/web/src/lib/dev/bench-export";
-import { browserEnv, probeWorkers, runTileGenBench, type TileGenBenchOpts, type TileGenBenchResult, type WorkerProbe } from "../../apps/web/src/lib/dev/hex-bench-browser";
+import { browserEnv, probeWorkers, runTileGenBench, workerFactory, type TileGenBenchOpts, type TileGenBenchResult, type WorkerProbe } from "../../apps/web/src/lib/dev/hex-bench-browser";
 import type { Summary } from "../../apps/web/src/lib/dev/hex-bench";
 
 const scriptSrc = (document.currentScript as HTMLScriptElement | null)?.src ?? location.href;
 /** The bench server (also from an opaque-origin iframe, where location.origin is "null"). */
 const benchOrigin = new URL(scriptSrc).origin;
 const workerUrl = new URL("hex-bench-worker.js", scriptSrc).href;
-const makeWorker = () => new Worker(workerUrl);
+/** URL worker, else the Blob copy (an opaque-origin iframe), as the MapWorker will. */
+const workers = workerFactory(workerUrl);
+const makeWorker = workers.make;
 
 declare global {
   interface Window {
@@ -49,7 +51,8 @@ async function run(opts: Partial<Omit<TileGenBenchOpts, "makeWorker">> = {}): Pr
   $("status").textContent = "Running…";
   for (const b of document.querySelectorAll("button")) b.disabled = true;
   try {
-    const r = await runTileGenBench({ ...opts, makeWorker, onProgress: (m) => ($("status").textContent = m) });
+    await workers.ready;
+    const r: TileGenBenchResult = { ...(await runTileGenBench({ ...opts, makeWorker, onProgress: (m) => ($("status").textContent = m) })), workerKind: workers.kind() };
     render(r);
     $("status").textContent = "Done";
     return r;

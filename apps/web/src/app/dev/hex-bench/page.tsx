@@ -97,7 +97,7 @@ function HexBench() {
   }, []);
 
   const json = JSON.stringify({ env, tile, hops: hops.map((h) => ({ ...h, samples: undefined })), crowd }, null, 2);
-  const btn = "mr-2 mb-2 min-h-11 rounded border border-white/30 bg-white/10 px-4 py-2 disabled:opacity-40";
+  const btn = "min-h-11 rounded border border-white/30 bg-white/10 px-4 py-2 disabled:opacity-40";
 
   return (
     <main className="min-h-screen bg-neutral-950 p-4 font-mono text-sm text-white/80">
@@ -109,7 +109,8 @@ function HexBench() {
           {"\n"}WebGL {env.webgl ?? "none"}
         </pre>
       )}
-      <div>
+      {/* A wrapping flex row: inline buttons with vertical padding overlapped the lines around them on a phone. */}
+      <div className="flex flex-wrap gap-2">
         <button type="button" className={btn} disabled={busy} onClick={() => void runTiles(false)}>Tiles: all</button>
         <button type="button" className={btn} disabled={busy} onClick={() => void runTiles(true)}>Tiles: quick</button>
         <button type="button" className={btn} disabled={busy} onClick={() => void runHop("switch")}>Hops: switchRoom</button>

@@ -5,7 +5,7 @@
  * stand-in network /mock/* and takes results at POST /results).
  */
 import { copyStatus, copyText, sendResults } from "../../../apps/web/src/lib/dev/bench-export";
-import { browserEnv } from "../../../apps/web/src/lib/dev/hex-bench-browser";
+import { browserEnv, workerFactory } from "../../../apps/web/src/lib/dev/hex-bench-browser";
 import {
   hopPath,
   runCrowd,
@@ -19,7 +19,9 @@ import {
 
 const scriptSrc = (document.currentScript as HTMLScriptElement | null)?.src ?? location.href;
 const benchOrigin = new URL(scriptSrc).origin;
-const makeWorker = () => new Worker(new URL("hex-bench-worker.js", scriptSrc).href);
+/** URL worker, else the Blob copy (an opaque-origin iframe), as the MapWorker will. */
+const workers = workerFactory(new URL("hex-bench-worker.js", scriptSrc).href);
+const makeWorker = workers.make;
 
 export interface HopPageOpts {
   mode?: HopMode;
@@ -61,15 +63,17 @@ const $ = (id: string) => document.getElementById(id)!;
 let paused = 0;
 let resume: () => void = () => undefined;
 /** Everything this page measured, for Send / Copy. */
-const results: { env: ReturnType<typeof browserEnv>; hops: Array<Omit<HopRunResult, "samples">>; crowd: CrowdRunResult[] } = { env: browserEnv(), hops: [], crowd: [] };
+const results: { env: ReturnType<typeof browserEnv>; workerKind: "url" | "blob" | null; hops: Array<Omit<HopRunResult, "samples">>; crowd: CrowdRunResult[] } = { env: browserEnv(), workerKind: null, hops: [], crowd: [] };
 
 function showResults() {
+  results.workerKind = workers.kind();
   $("json").textContent = JSON.stringify(results, null, 2);
 }
 
 async function busy<T>(f: () => Promise<T>): Promise<T> {
   for (const b of document.querySelectorAll("button")) b.disabled = true;
   try {
+    await workers.ready;
     return await f();
   } finally {
     for (const b of document.querySelectorAll("button")) b.disabled = false;

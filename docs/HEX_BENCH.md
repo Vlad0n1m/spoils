@@ -523,6 +523,11 @@ JSON** — запасной путь: Clipboard API есть только в з�
 `http://<lan-ip>:8787` кнопка копирует через `execCommand`. Если и это не вышло, страница так и скажет; тогда JSON
 выделяют на странице руками.
 
+Воркер страницы заводят так же, как будет заводить `MapWorker`: сначала по URL, при `SecurityError` (iframe с `sandbox`
+без `allow-same-origin`) — из `Blob`. Какой путь сработал, пишется в JSON (`workerKind`). Проверено в headless Chromium:
+на `http://<lan-ip>:8787` (не защищённый контекст) Copy JSON срабатывает через `execCommand`, Send сохраняет файл; в
+iframe с непрозрачным origin бенч тайлов идёт на воркере из Blob, и Send тоже доходит.
+
 | Устройство и оболочка | Как открыть без деплоя | Почему это тот же движок |
 |---|---|---|
 | Средний Android, TWA (`twa/`, Bubblewrap) | USB: `adb reverse tcp:8787 tcp:8787`, в Chrome телефона `http://localhost:8787/bench/…`. Это защищённый контекст, Copy JSON работает напрямую. Консоль и JSON видны на Mac в `chrome://inspect` | TWA — окно установленного Chrome без адресной строки: тот же V8, GPU-процесс и WebGL. Отдельная TWA-сборка на страницу замеров ничего не добавит: на origin без `assetlinks.json` TWA открывается Custom Tab (`fallbackType: customtabs`), а это тот же Chrome |

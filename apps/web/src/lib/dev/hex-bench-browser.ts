@@ -143,6 +143,35 @@ export async function runMainThread(opts: { mapIds: string[]; validate: GenValid
 /** A worker the bench can talk to (the phone page and the dev page build it differently). */
 export type MakeWorker = () => Worker;
 
+/**
+ * The MapWorker order of HW §6.9 (HEX_BENCH §5) for the bench pages, so they also run in the iDos iframe:
+ * the script URL first; on SecurityError (an opaque-origin iframe — `sandbox` without `allow-same-origin`)
+ * the same script from a Blob fetched at startup (the bench server sends it with CORS). `kind()` says which
+ * one the last worker used; the pages put it into their JSON.
+ */
+export function workerFactory(scriptUrl: string): { make: MakeWorker; kind(): "url" | "blob" | null; ready: Promise<void> } {
+  let blobUrl: string | null = null;
+  let kind: "url" | "blob" | null = null;
+  const ready = fetch(scriptUrl)
+    .then((r) => r.text())
+    .then((text) => {
+      blobUrl = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+    })
+    .catch(() => undefined);
+  const make = () => {
+    try {
+      const w = new Worker(scriptUrl);
+      kind = "url";
+      return w;
+    } catch (err) {
+      if (!blobUrl) throw err;
+      kind = "blob";
+      return new Worker(blobUrl);
+    }
+  };
+  return { make, kind: () => kind, ready };
+}
+
 class GenWorker {
   private next = 1;
   private readonly waiting = new Map<number, (r: WorkerGenReply) => void>();
@@ -263,6 +292,8 @@ export interface TileGenBenchOpts {
 
 export interface TileGenBenchResult {
   env: BrowserEnv;
+  /** Which worker the page could start (workerFactory): the script URL or its Blob copy. */
+  workerKind?: "url" | "blob" | null;
   at: string;
   tiles: number;
   rounds: number;
