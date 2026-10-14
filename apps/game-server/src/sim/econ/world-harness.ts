@@ -15,7 +15,8 @@
  *
  * Arrivals: `users` distinct users make a first entry, 35 % uniformly in minutes 0:20–5:00 and the rest
  * in 5:00–35:00 (entry closes at 35:00); after a death 40 % and after an extract 20 % come back 1–3 min
- * later (≤ WORLD.MAX_ENTRIES_PER_CYCLE entries, only while entry is open). A full map (WORLD.CAPACITY
+ * later (≤ WORLD.MAX_ENTRIES_PER_CYCLE entries, only while entry is open) — after a death on the free kit
+ * (the kit stayed in the body; `--fresh-kit` gives every re-entry a fresh kit). A full map (WORLD.CAPACITY
  * humans on it) turns the arrival away as `world_full`. Probes (`--enter-at`) are fixed-strategy
  * entries at fixed minutes for the late-joiner curve; taggers (`--taggers`) are free-kit "tags"
  * entries in minutes 25–33 that only search other humans' bodies (tag CR per late free-kit entry).
@@ -104,6 +105,14 @@ export interface WorldShardOptions {
   taggers?: { n: number; fromMin: number; toMin: number };
   /** The regulator's mint_mult for the room (raids/open; default 1). */
   mintMult?: number;
+  /**
+   * Every re-entry brings a fresh copy of the user's kit (the harness before 14.10). Default off: a user who died
+   * comes back on the free kit — their kit is in their body (broken, looted or left) and a real player has no
+   * second one in the stash this cycle — while one who extracted comes back with the kit they carried out.
+   * With fresh kits each death re-buys a tradable kit, so D per hour (and the cycle's M/D) runs ~3.5× the
+   * §10.13 norm (HW §10.17).
+   */
+  freshKitOnReentry?: boolean;
   /** Progress lines (default none). */
   log?: (line: string) => void;
 }
@@ -467,6 +476,8 @@ export function runWorldShard(o: WorldShardOptions): { result: WorldShardResult;
     });
     r.xp = xp.total;
     r.xpLines = xp.lines;
+    // A death costs the kit: the user's next entry is on the free kit (o.freshKitOnReentry restores the old harness).
+    if (rep.exit === "dead" && !o.freshKitOnReentry) u.kit = "free";
     // A re-entry (D5) while entry is open.
     const p = rep.exit === "dead" ? (o.reenterDead ?? 0.4) : rep.exit === "extract" ? (o.reenterExtract ?? 0.2) : 0;
     if (r.role === "background" && u.entries < WORLD.MAX_ENTRIES_PER_CYCLE && arng() < p) {
@@ -806,6 +817,8 @@ export function worldCli(arg: (name: string) => string | undefined, out: string,
   const probeKit = (arg("probe-kit") ?? "starter") as Kit;
   // --no-objectives: the same cycles without locked rooms / cracking / caches (A/B of their CR effect).
   const objectives = !process.argv.includes("--no-objectives");
+  // --fresh-kit: every re-entry brings a fresh copy of the kit (the pre-14.10 harness; D per hour runs high).
+  const freshKitOnReentry = process.argv.includes("--fresh-kit");
   const results: WorldShardResult[] = [];
   const entries: WorldEntryRecord[] = [];
   for (let i = 0; i < cycles; i++) {
@@ -813,7 +826,7 @@ export function worldCli(arg: (name: string) => string | undefined, out: string,
     const b = bossList[i % bossList.length]!;
     const bossEvent = b === "none" || b === "" ? null : (b as BossKind);
     const probes = enterAt.flatMap((atMin) => probeStrats.map((strategy) => ({ atMin, strategy, kit: probeKit })));
-    const r = runWorldShard({ seed, bossEvent, users, probes, kitMix, taggers: { n: taggers, fromMin: 25, toMin: 33 }, mintMult, objectives });
+    const r = runWorldShard({ seed, bossEvent, users, probes, kitMix, taggers: { n: taggers, fromMin: 25, toMin: 33 }, mintMult, objectives, freshKitOnReentry });
     results.push(r.result);
     entries.push(...r.entries);
     const x = r.result;
@@ -830,6 +843,7 @@ export function worldCli(arg: (name: string) => string | undefined, out: string,
     `${taggers} free-kit taggers in minutes 25–33, boss events ${bossList.slice(0, cycles).join(", ")} (forced: one per cycle), loot v2 budget (Steppe room, mint_mult ${mintMult ?? 1}). ` +
     `CR at autosell 1; free-kit junk × 0.5; tags under D22. XP per entry without daily state (no cap, no first-extract bonus).` +
     (objectives ? "" : " In-raid objectives OFF (--no-objectives).") +
+    (freshKitOnReentry ? " Fresh kit on every re-entry (--fresh-kit)." : " A death costs the kit: re-entries after a death are on the free kit.") +
     (stale.length ? ` WARNING: shared sources newer than the dist: ${stale.slice(0, 3).join(", ")}.` : "");
   mkdirSync(out, { recursive: true });
   const base = join(out, `yield-world${tag ? "-" + tag : ""}`);

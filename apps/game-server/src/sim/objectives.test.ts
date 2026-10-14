@@ -434,6 +434,23 @@ test("loot v2 stash reserve (HW §10.5): the key's appearance reserves the stash
   }
 });
 
+test("loot v2 stash reserve: BUDGET.STASH_RESERVES_PER_ROOM at once, in the order the keys appeared; the next one takes over", () => {
+  const { m, wall } = worldMatch({ map: steppe, lootSeed: 3, objectives: true, mint: true, mode: "live" });
+  advance(m, wall, 1000);
+  const [l1, l2] = m.objectives.locks;
+  assert.ok(l1 && l2);
+  for (let i = 0; i < 40; i++) m.mint.credits.push({ stakeCents: 1_000_000, atMs: 0, placeAt: m.clock + 3_600_000 });
+  m.mint.keyAppeared(l1);
+  m.mint.keyAppeared(l2);
+  advance(m, wall, 1100);
+  assert.equal(BUDGET.STASH_RESERVES_PER_ROOM, 1);
+  assert.ok(m.mint.stashReserve(l1.id) > 0, "the first key's room reserves");
+  assert.equal(m.mint.stashReserve(l2.id), 0, "the second waits");
+  m.mint.keyLeft(l1.id);
+  assert.equal(m.mint.stashReserve(l1.id), 0);
+  assert.ok(m.mint.stashReserve(l2.id) > 0, "and takes over when the first key leaves");
+});
+
 test("loot v2 stash reserve: a key a marauder carried appears in its body when it dies", () => {
   let checked = 0;
   for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) {

@@ -179,6 +179,12 @@ export const BUDGET = {
   /** "Near a boss" for TARGET_BOSS_MULT: a container within this distance of the living boss's spot. */
   TARGET_BOSS_PX: 1_600,
   TARGET_LOOT_SPOT: 0.5,
+  /**
+   * Locked-room stashes that hold a reserve at once in one budget room (HW §10.5 "тайник запертой комнаты"; WP-3
+   * default): a hex tile has one locked room; the Steppe room holds ten, and ten reserves of keys nobody uses would
+   * starve the placement. The next key in play reserves when the first stash is made or its key leaves.
+   */
+  STASH_RESERVES_PER_ROOM: 1,
   /** Emergency limit of minted items per room (log mint_overflow, stop). */
   HARD_CAP_PER_ROOM: 30,
   /** Legendaries per server per UTC day (only with a legendaryToken from the web), ≤ 1 per T4 room per cycle. */

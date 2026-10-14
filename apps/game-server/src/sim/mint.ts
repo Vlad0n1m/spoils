@@ -12,7 +12,7 @@
  *   user per room; s = stake share of the smaller of the two readings (admission and credit). q counts
  *   the credits with s ≥ STAKE.TRADABLE_MIN. The taper is BUDGET.TAPER at the credit's time.
  * - Reserves first: the living event boss's bag, then every announced airdrop (in landing order), then
- *   every locked room whose key is in play (in the order the keys appeared) reserve their price as the
+ *   locked rooms whose key is in play (in the order the keys appeared, BUDGET.STASH_RESERVES_PER_ROOM at once) reserve their price as the
  *   budget grows (planDrop rolls the drop's uniques at its announcement, keyAppeared the stash's when its
  *   key first lies open to humans: rolled into an opened container or dropped by the NPC that carried it).
  *   A stash reserve holds through the unlock until the room's first container is opened and is released
@@ -371,8 +371,10 @@ export class MintSystem {
       d.reserved = Math.min(d.price, room);
       room -= d.reserved;
     }
+    let n = 0;
     for (const st of this.stashes.values()) {
-      st.reserved = Math.min(st.price, room);
+      // At most BUDGET.STASH_RESERVES_PER_ROOM at once, in the order the keys appeared.
+      st.reserved = n++ < BUDGET.STASH_RESERVES_PER_ROOM ? Math.min(st.price, room) : 0;
       room -= st.reserved;
     }
   }
