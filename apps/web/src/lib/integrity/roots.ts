@@ -12,10 +12,15 @@ import type { RootRpc, SignatureInfo } from "../spoils-pay/rpc";
  * edge (graph.ts).
  *
  * Mainnet reads through the payment rails' RPC (spoils-pay/rpc.ts createRootRpc); tests pass fixtures.
- * The cron resolves a bounded batch per run (`pending` first, `failed` retried up to MAX_ATTEMPTS).
+ * The cron resolves a bounded batch per run: `pending` first, `failed` retried up to MAX_ATTEMPTS, and
+ * `unknown` (no incoming SOL yet — a fresh alt wallet is usually linked before it is funded) re-checked
+ * 1, 2, 4… days after each check up to UNKNOWN_MAX_ATTEMPTS (about two months); a wallet whose history is
+ * too long to reach its first transaction (MAX_PAGES) is final at once — waiting only makes it longer.
  */
 
 export const MAX_ATTEMPTS = 5;
+/** Checks of an `unknown` wallet in all (backoff 2^(attempts−1) days between them). */
+export const UNKNOWN_MAX_ATTEMPTS = 7;
 /** Signature pages read backwards per address before giving up on finding its first transaction. */
 export const MAX_PAGES = 5;
 /** Oldest transactions read to find the first incoming SOL. */
@@ -86,6 +91,8 @@ export async function firstFunder(rpc: RootRpc, address: string): Promise<{ wall
 
 export interface RootResult {
   status: "resolved" | "whitelisted" | "unknown";
+  /** The wallet's own history was too long to find its first transaction: re-checking will not help. */
+  tooOld?: boolean;
   /** Funders, nearest first (whitelisted ones excluded: the walk stops before them). */
   path: Array<{ wallet: string; sig: string }>;
   root: string | null;
@@ -97,8 +104,10 @@ export async function resolveRoot(rpc: RootRpc, wallet: string, whitelist: Reado
   const path: Array<{ wallet: string; sig: string }> = [];
   let cur = wallet;
   let stoppedAtWhitelist = false;
+  let tooOld = false;
   for (let hop = 0; hop < INTEGRITY.ROOT_HOPS; hop++) {
     const f = await firstFunder(rpc, cur);
+    if (f === "too_old") tooOld = hop === 0;
     if (!f || f === "too_old") break;
     if (whitelist.has(f.wallet)) {
       stoppedAtWhitelist = true;
@@ -110,6 +119,7 @@ export async function resolveRoot(rpc: RootRpc, wallet: string, whitelist: Reado
   }
   return {
     status: path.length > 0 ? "resolved" : stoppedAtWhitelist ? "whitelisted" : "unknown",
+    ...(tooOld ? { tooOld: true } : {}),
     path,
     root: path.at(-1)?.wallet ?? null,
     firstSig: path[0]?.sig ?? null,
@@ -126,9 +136,10 @@ export function rootWhitelist(env: Readonly<Record<string, string | undefined>> 
 }
 
 /**
- * One cron batch: queue every linked wallet without a row, then resolve up to `limit` pending (or
- * failed, below MAX_ATTEMPTS) wallets, oldest first. An RPC failure marks the row `failed` with the
- * error and counts an attempt. Returns how many rows were resolved and failed.
+ * One cron batch: queue every linked wallet without a row, then resolve up to `limit` wallets — pending
+ * first, then failed (below MAX_ATTEMPTS) and due unknown ones (below UNKNOWN_MAX_ATTEMPTS, checked
+ * 2^(attempts−1) days ago or earlier), fewest attempts first. An RPC failure marks the row `failed` with
+ * the error and counts an attempt. Returns how many rows were resolved and failed.
  */
 export async function resolvePendingRoots(
   db: Db,
@@ -139,12 +150,14 @@ export async function resolvePendingRoots(
   const whitelist = opts.whitelist ?? rootWhitelist();
   await db.execute(sql`
     insert into wallet_roots (wallet, created_at)
-    select distinct wallet_pubkey, ${now} from users where wallet_pubkey is not null
+    select distinct wallet_pubkey, ${now}::timestamptz from users where wallet_pubkey is not null
     on conflict (wallet) do nothing`);
   const todo = await db.execute<{ wallet: string }>(sql`
     select wallet from wallet_roots
     where status = 'pending' or (status = 'failed' and attempts < ${MAX_ATTEMPTS})
-    order by attempts, created_at limit ${Math.max(1, Math.min(200, opts.limit ?? 20))}`);
+      or (status = 'unknown' and attempts < ${UNKNOWN_MAX_ATTEMPTS}
+        and coalesce(checked_at, created_at) + power(2, greatest(attempts - 1, 0)) * interval '1 day' <= ${now})
+    order by (status = 'pending') desc, attempts, created_at limit ${Math.max(1, Math.min(200, opts.limit ?? 20))}`);
   let resolved = 0;
   let failed = 0;
   for (const { wallet } of todo.rows) {
@@ -152,7 +165,8 @@ export async function resolvePendingRoots(
       const r = await resolveRoot(rpc, wallet, whitelist);
       await db.execute(sql`
         update wallet_roots set status = ${r.status}, path = ${JSON.stringify(r.path)}::jsonb, root = ${r.root}, first_sig = ${r.firstSig},
-          attempts = attempts + 1, last_error = null, checked_at = ${now}
+          attempts = ${r.tooOld ? sql`greatest(attempts + 1, ${UNKNOWN_MAX_ATTEMPTS})` : sql`attempts + 1`},
+          last_error = ${r.tooOld ? "too_old" : null}, checked_at = ${now}
         where wallet = ${wallet}`);
       resolved++;
     } catch (e) {

@@ -60,7 +60,7 @@ export async function auditSeasonRead(q: Db | Tx, admin: AdminUser, target: stri
   const action = target.startsWith("replay:") ? "replay_read" : "dossier_read";
   const r = await q.execute(sql`
     insert into admin_audit (admin_id, admin_nickname, action, target, old_value, new_value, note, at)
-    select ${admin.id}, ${admin.nickname}, ${action}, ${target}, null, null, ${season.pointsId}, ${now}
+    select ${admin.id}::uuid, ${admin.nickname}::text, ${action}::text, ${target}::text, null::jsonb, null::jsonb, ${season.pointsId}::text, ${now}::timestamptz
     where not exists (
       select 1 from admin_audit where at > ${new Date(now.getTime() - READ_AUDIT_WINDOW_MS)} and at <= ${now}
         and admin_id = ${admin.id} and action = ${action} and target = ${target})`);

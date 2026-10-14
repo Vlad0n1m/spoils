@@ -7,11 +7,15 @@ import { SPOILS_BASE } from "./rules";
  * Quest SPOILS and the season pool (GS §8.9, WP-13). The loop it closes: alts earn quest SPOILS (up to
  * 800 a day), spend them on passes and guilds through the iDos backend, half of that lands in the pool,
  * and a cartel takes the pool back as a prize — the pool would grow from emission. So:
- *  - spoils_faucet(user, season).received_base = the quest and social SPOILS the account has received
- *    (spoils_grants sent / claimed / iou, all of them: a preseason reward spent in the season counts);
+ *  - received quest SPOILS are a stock: spoils_grants sent / claimed / iou of the account, all of them
+ *    (a preseason reward spent in the season counts), stored as received_base in its row of the season;
  *  - an iDos-backend payment adds to the pool only for the part of the account's iDos spending ABOVE
- *    received_base; the pool split of the part quest SPOILS paid moves to the owner split. Wallet
- *    payments never change (faucetShare is called for every payment and leaves them as they are);
+ *    that stock, the spending counted over ALL seasons (the sum of idos_spent_base of every row of the
+ *    account): a quest SPOILS covers one spend, once — spent in S1 it does not cover an S2 spend again,
+ *    and hoarded in S1 it still covers a spend in S2 (spoils_faucet keeps one row per season for the
+ *    Payouts tab: what that season's spends were and how much pool share they skipped). The pool split
+ *    of the part quest SPOILS paid moves to the owner split. Wallet payments never change (faucetShare is
+ *    called for every payment and leaves them as they are);
  *  - quest rewards: at most INTEGRITY.QUEST_ACCOUNTS_PER_DEVICE_DAY account per device hash a UTC day
  *    (questDeviceFree, lib/idos/spoils-grants.ts) — only while session marks are on.
  * The admin Payouts tab shows how much of the pool came through iDos and how much of it quest SPOILS
@@ -34,7 +38,7 @@ export interface FaucetIntent {
   splits: FaucetSplit[];
 }
 
-/** Quest and social SPOILS the account has received, in base units. */
+/** Quest and social SPOILS the account has received (all time: the stock its iDos spends draw on), in base units. */
 export async function receivedBase(q: Db | Tx, userId: string): Promise<bigint> {
   const r = await q.execute<{ s: string }>(sql`
     select coalesce(sum(amount_hint), 0)::text as s from spoils_grants
@@ -86,11 +90,10 @@ export async function faucetShare(tx: Tx, it: FaucetIntent, backend: string, now
   await tx.execute(sql`
     insert into spoils_faucet (user_id, season_id, updated_at) values (${it.user_id}::uuid, ${it.season_id}, ${now})
     on conflict (user_id, season_id) do nothing`);
-  const row = (
-    await tx.execute<{ spent: string }>(sql`
-      select idos_spent_base::text as spent from spoils_faucet where user_id = ${it.user_id}::uuid and season_id = ${it.season_id} for update`)
-  ).rows[0];
-  const spentBefore = BigInt(row?.spent ?? "0");
+  // The account's rows, locked (this season's was just made): its iDos spending over every season so far.
+  const rows = await tx.execute<{ spent: string }>(sql`
+    select idos_spent_base::text as spent from spoils_faucet where user_id = ${it.user_id}::uuid order by season_id for update`);
+  const spentBefore = rows.rows.reduce((n, r) => n + BigInt(r.spent), 0n);
   const received = await receivedBase(tx, it.user_id);
   const covered = faucetCovered(spentBefore, amount, received);
   const pool = it.splits.filter((s) => s.kind === "pool").reduce((n, s) => n + BigInt(s.amount), 0n);

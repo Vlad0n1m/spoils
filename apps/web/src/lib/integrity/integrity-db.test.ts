@@ -277,6 +277,29 @@ describe("quest SPOILS faucet (GS §8.9)", () => {
     assert.deepEqual(f.rows[0], { received: "300000000", spent: "2000000000", skipped: "150000000" });
   });
 
+  test("quest SPOILS cover one spend once, across seasons: spent in S1 they do not cover S2 again; hoarded they still do", async () => {
+    const S2: SpoilsPayConfig = { ...CFG, seasonId: "t2" };
+    const u = await makeUser(db);
+    await db.execute(sql`insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint, status)
+      values ('h1', ${u}, 'i', 3, 0, '2026-10-13', 'm', 'q', 300, 'claimed')`);
+    const a = await createIntent(db, { userId: u, reason: "test", refId: "s1a", spoils: 1000 }, { cfg: CFG, now: () => NOW });
+    await payIntentWithIdos(db, u, PLAYER, a.id, { pay, handlers, now: () => NOW });
+    assert.equal((await seasonPool(db, "t1")).owed, "350", "S1: 300 of 1 000 paid by quest SPOILS");
+    const b = await createIntent(db, { userId: u, reason: "test", refId: "s2a", spoils: 1000 }, { cfg: S2, now: () => NOW });
+    await payIntentWithIdos(db, u, PLAYER, b.id, { pay, handlers, now: () => NOW });
+    assert.equal((await seasonPool(db, "t2")).owed, "500", "S2: the S1-spent quest SPOILS cover nothing again — the pool gets its half");
+    // Another account hoards its quest SPOILS through S1 (no iDos spend there) and spends them in S2: still covered.
+    const h = await makeUser(db);
+    await db.execute(sql`insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint, status)
+      values ('h2', ${h}, 'j', 3, 0, '2026-10-13', 'm', 'q', 400, 'claimed')`);
+    const c = await createIntent(db, { userId: h, reason: "test", refId: "s2h", spoils: 1000 }, { cfg: S2, now: () => NOW });
+    await payIntentWithIdos(db, h, { ...PLAYER, userId: "idos_2" }, c.id, { pay, handlers, now: () => NOW });
+    assert.equal((await seasonPool(db, "t2")).owed, "800", "S2: +300 (400 of 1 000 covered: 200 of its 500 pool share skipped)");
+    const f = await db.execute<{ season_id: string; spent: string; skipped: string }>(sql`
+      select season_id, idos_spent_base::text as spent, pool_skipped_base::text as skipped from spoils_faucet where user_id = ${u} order by season_id`);
+    assert.deepEqual(f.rows, [{ season_id: "t1", spent: "1000000000", skipped: "150000000" }, { season_id: "t2", spent: "1000000000", skipped: "0" }]);
+  });
+
   test("a wallet payment never changes: the splits come back as they were", async () => {
     const it = { user_id: randomUUID(), season_id: "t1", amount_base: "1000", splits: [{ kind: "pool" as const, wallet: "P", bps: 10000, amount: "1000" }] };
     const out = await db.transaction((tx) => faucetShare(tx, it, "wallet", NOW));
