@@ -30,6 +30,7 @@ import { mapCache } from "@/game/map-cache";
 import { markCrossing } from "@/game/crossing";
 import { CLIENT_PROTOCOL_V, DEFAULT_SERVER_ID, HOP_PROTOCOL, ticketWorldId, type TransitMsg } from "@/lib/lobby/hex-dto";
 import { RaidWorldMap } from "./raid-world-map";
+import { FirstCrossingPanel } from "./first-crossing-panel";
 import { cineExitOf, outcomeHoldMs } from "@/game/outcome-hold";
 import { warmSpritesFor } from "@/game/sprite-cache";
 import { shouldUseTouch } from "@/game/touch-mode";
@@ -714,6 +715,7 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
           {/* First raid (the server runs the quest chain: SelfState.quest): the quest line, for guests and
               accounts alike and across a rejoin; nothing shows on any other raid. */}
           {hasSelf && !overlayVisible && <TutorialOverlay store={hudStore} touch={touch} />}
+          {hasSelf && !overlayVisible && <FirstCrossingPanel store={hudStore} touch={touch} />}
           {overlayNodes.map((o) => (
             <Fragment key={o.id}>{o.node}</Fragment>
           ))}

@@ -142,6 +142,8 @@ export interface HudSnapshot {
   hexWipe?: HexWipe | null;
   /** Hex tile (WP-9): this room's tile key ("1,0") for the World tab's `You` pin; null on the Steppe. */
   hexTile?: string | null;
+  /** `First crossing` (HW §8.5) from SelfState.quest (game/first-crossing.ts); null when not running. */
+  firstCrossing?: import("./first-crossing").FirstCrossingView | null;
   /** WORLD v6: the event boss of this map, null without one. */
   boss: HudBoss | null;
   /** WORLD v6: match clock when this player's entry started (SelfState.enteredAt), 0 = unknown / legacy. */

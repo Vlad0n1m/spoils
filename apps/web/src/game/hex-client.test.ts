@@ -364,3 +364,18 @@ describe("crossing card (HW §12.3)", () => {
     assert.equal(takeCrossing(), false);
   });
 });
+
+describe("First crossing (HW §8.5)", () => {
+  it("decodes only its own wire format; lines from firstCrossingSteps with the containers count", async () => {
+    const { decodeFirstCrossing, firstCrossingView } = await import("./first-crossing");
+    const { firstCrossingSteps } = await import("@extract/shared");
+    assert.equal(decodeFirstCrossing("0|1,2,0,a"), null, "the first-raid chain is not First crossing");
+    assert.equal(decodeFirstCrossing(""), null);
+    assert.equal(decodeFirstCrossing("fc|4|0"), null);
+    const v = firstCrossingView("fc|1|1")!;
+    assert.deepEqual(v.lines.map((l) => l.text), firstCrossingSteps());
+    assert.deepEqual(v.lines.map((l) => l.state), ["done", "active", "todo"]);
+    assert.equal(v.lines[1]!.count, `1/${NEWBIE.FIRST_CROSSING_CONTAINERS}`);
+    assert.equal(firstCrossingView("fc|2|9")!.lines[1]!.count, `${NEWBIE.FIRST_CROSSING_CONTAINERS}/${NEWBIE.FIRST_CROSSING_CONTAINERS}`);
+  });
+});

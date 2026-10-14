@@ -67,6 +67,7 @@ import {
   type SlotStore,
 } from "@extract/shared";
 import { hudQuest } from "./tutorial";
+import { firstCrossingView } from "./first-crossing";
 import { containerTitle, fmtClock } from "../lib/items-ui";
 import type { ExtractStatus } from "./entities";
 import type { HexWipe, HudBoss, HudExtract, HudSelf, HudSlot, HudSnapshot, KillFeedEntry, WipeWarn } from "./types";
@@ -537,6 +538,7 @@ export function buildHud({
     wipeWarn: world && !hex && phase !== "ended" ? wipeWarnAt(durationMs - clockMs) : 0,
     hexWipe: hex && phase !== "ended" ? hexWipeView(durationMs - clockMs) : null,
     hexTile: hex ? hexTileKeyOf(state.mapId) : null,
+    firstCrossing: hex ? firstCrossingView(priv?.quest) : null,
     boss: hudBoss(state),
     enteredAtMs: priv?.enteredAt ?? 0,
     self,
