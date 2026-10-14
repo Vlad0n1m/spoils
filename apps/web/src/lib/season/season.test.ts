@@ -347,12 +347,28 @@ describe("season points", () => {
 
   test("no points after the season's end", async () => {
     const a = await makeUser(db);
-    await guild("END", a);
-    const over = { ...currentSeason(), endsAt: Date.now() - 1 };
-    const g = await db.execute<{ guild_id: string }>(sql`select guild_id from guild_members where user_id = ${a}::uuid`);
-    const got = await db.transaction((tx) => awardSeasonPointsForExit(tx, { ...direct(a, String(g.rows[0]!.guild_id)), bossKills: 3 }, over));
-    assert.deepEqual(got, {});
+    const g = await guild("END", a);
+    await givePass(a);
+    // An exit that scores every source but PvP while the season runs: a qualifying extract with loot,
+    // boss kills and a verified member's 8+ min raid. Only the season-end check can turn it into {}.
+    const now = new Date();
+    const exit: ExitPointsInput = {
+      ...direct(a, g),
+      enteredAt: new Date(now.getTime() - XP.MIN_ONMAP_MS),
+      exit: "extract",
+      onMapMs: XP.MIN_ONMAP_MS,
+      lootCr: 10 * SEASON.LOOT_CR_PER_POINT,
+      bossKills: 3,
+      now,
+    };
+    const over = { ...currentSeason(), endsAt: now.getTime() - 1 };
+    assert.deepEqual(await db.transaction((tx) => awardSeasonPointsForExit(tx, exit, over)), {});
     assert.equal((await rows(a)).length, 0);
+    // The same exit before the end scores all three.
+    const open = { ...currentSeason(), endsAt: now.getTime() + 1 };
+    const got = await db.transaction((tx) => awardSeasonPointsForExit(tx, exit, open));
+    assert.deepEqual(Object.keys(got).sort(), ["boss", "extract", "verified_daily"]);
+    assert.ok(Object.values(got).every((n) => (n ?? 0) > 0), JSON.stringify(got));
   });
 
   test("account merge carries the pass and the season points", async () => {
