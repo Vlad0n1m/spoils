@@ -11,6 +11,9 @@
  *   3. the cache season_guild_weeks of the week (S, raw, W, reached_at, the guild's digest, closed) from
  *      board.ts guildCalcs — the same function the board reads with;
  *   4. the week digest (digest.ts) in season_week_digests.
+ * GS §0.3 (rule changes apply from the next week): a season whose engine changed mid-way (the preseason `s0`:
+ * migration 037 writes the changelog line `engine` v0 → v1 with the week after the deploy) closes its earlier weeks
+ * without steps 1–2 — the rows the WP-1 engine journaled are not cut after the fact; steps 3–4 still run.
  * `snapshotBoardDaily` writes the day's board (season_board_daily) for the trend arrow and «Daily standings».
  */
 import { sql } from "drizzle-orm";
@@ -142,30 +145,44 @@ export interface WeekCloseResult {
   week: string;
   weekNo: number;
   status: "closed" | "already";
+  /** Steps 1–2 ran (false: a week before the season's v1 engine, engineFromWeek). */
+  cuts: boolean;
   p11: number;
   p12: number;
   guilds: number;
   sha256: string | null;
 }
 
+/**
+ * The first week of the season the v1 week close cuts (module doc, GS §0.3): the season's changelog line `engine`
+ * → v1 (its effective_week), else 1.
+ */
+export async function engineFromWeek(q: Pick<Tx, "execute">, seasonId: string): Promise<number> {
+  const r = await q.execute<{ w: number | null }>(sql`
+    select min(effective_week)::int as w from season_rules_changelog
+    where season_id = ${seasonId} and param = 'engine' and new_value = '"v1"'::jsonb`);
+  return Number(r.rows[0]?.w ?? 1) || 1;
+}
+
 /** Close season week `weekNo` (module doc). Idempotent. */
 export async function closeWeek(db: Db, season: SeasonInfo, weekNo: number, now: Date = new Date()): Promise<WeekCloseResult> {
   const bounds = weekBounds(season, weekNo);
   const week = weekDateOf(season, bounds.start);
-  const base = { seasonId: season.pointsId, week, weekNo, p11: 0, p12: 0, guilds: 0, sha256: null };
+  const base = { seasonId: season.pointsId, week, weekNo, cuts: false, p11: 0, p12: 0, guilds: 0, sha256: null };
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${WEEK_LOCK_NS}, hashtext(${`${season.pointsId}:${week}`}))`);
     const had = await tx.execute(sql`select 1 from season_week_digests where season_id = ${season.pointsId} and week = ${week}::date`);
     if (had.rows.length > 0) return { ...base, status: "already" as const };
-    const p11 = await linkedCaps(tx, season, week, now);
-    const p12 = await pvpCuts(tx, season, week, now);
+    const cuts = weekNo >= (await engineFromWeek(tx, season.pointsId));
+    const p11 = cuts ? await linkedCaps(tx, season, week, now) : 0;
+    const p12 = cuts ? await pvpCuts(tx, season, week, now) : 0;
     const guilds = await refreshGuildWeeks(tx, season, week, now.getTime(), true);
     const rows = await weekRows(tx, season.pointsId, week);
     const sha256 = digestOf(rows);
     await tx.execute(sql`
       insert into season_week_digests (season_id, week, week_no, sha256, row_count, totals, closed_at)
       values (${season.pointsId}, ${week}::date, ${weekNo}, ${sha256}, ${rows.length}, ${JSON.stringify(digestTotals(rows))}::jsonb, ${now})`);
-    return { ...base, status: "closed" as const, p11, p12, guilds, sha256 };
+    return { ...base, status: "closed" as const, cuts, p11, p12, guilds, sha256 };
   });
 }
 
