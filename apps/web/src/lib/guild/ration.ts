@@ -34,7 +34,16 @@ export function isRationAmmo(v: unknown): v is AmmoType {
 }
 
 /** B-4 for `userId` in `guildId` now (null = they can claim). `oilBp` — the store's oil, `level` — the base level. */
-export async function rationCheck(q: Q, userId: string, guildId: string, level: number, oilBp: number, now: number): Promise<RationDeny | null> {
+export async function rationCheck(
+  q: Q,
+  userId: string,
+  guildId: string,
+  level: number,
+  oilBp: number,
+  now: number,
+  /** The caller's tenure in the guild when already read (the base read reads the spans once); read here otherwise. */
+  tenureMs?: number,
+): Promise<RationDeny | null> {
   const u = await q.execute<{ level: number; created_at: Date | string; claimed: boolean; session: boolean }>(sql`
     select u.level, u.created_at,
       exists (select 1 from guild_rations r where r.user_id = u.id and r.day = ${dayOf(now)}::date) as claimed,
@@ -46,7 +55,7 @@ export async function rationCheck(q: Q, userId: string, guildId: string, level: 
   return rationDecision({
     asleep: baseAsleep(oilBp, level),
     claimedToday: Boolean(x.claimed),
-    tenureMs: await tenureOf(q, userId, guildId, 0, now),
+    tenureMs: tenureMs ?? (await tenureOf(q, userId, guildId, 0, now)),
     accountAgeMs: now - (ms(x.created_at) ?? now),
     level: Number(x.level),
     recentSession: Boolean(x.session),

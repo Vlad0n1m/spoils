@@ -27,7 +27,8 @@ import { guildSeasonStanding, seasonLeaderboard } from "../season/points";
 import type { SeasonInfo } from "../season/config";
 import type { SpoilsPayConfig } from "../spoils-pay/config";
 import { payIntentWithIdos } from "../spoils-pay/ledger";
-import { getBaseState } from "./base";
+import { getBasePoll, getBaseState } from "./base";
+import { countQueries } from "../test/count-queries";
 import { equipDesign, returnDeadOrders, startDesignBuy, startPrint } from "./cosmetics";
 import { foundGuild, getGuildState, guildAction, publicGuild, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
 import { exitForAccountDeletion, officerCapSweep } from "./members";
@@ -212,6 +213,23 @@ describe("the workshop (GS §4.6): base BP + a SPOILS fee, the skin bound to the
     const base = (await getBaseState(db, a.id, NOW, SEASON))!;
     assert.match(base.log[0]!.text, /was not paid/);
     assert.equal(base.cosmetics.orders.length, 0);
+  });
+
+  test("while a print waits for its payment the Base poll takes no lock and writes nothing; once it died, the poll gives the BP back", async () => {
+    const a = await user();
+    const g = await guild(a, []);
+    await setLevel(g.id, 6);
+    const keep = rationOilBp(6, 1, BASE.UPGRADE_KEEP_OIL_DAYS);
+    await store(g.id, { oil: keep, water: printBp(2) });
+    const r = await startPrint(db, a.id, gilded().id, a.nick, NOW, { ...PAY, fee: 100 });
+    assert.ok(r.ok);
+    if (!r.ok) return;
+    const live = await countQueries(() => getBasePoll(db, a.id, NOW + 60_000, SEASON));
+    assert.deepEqual(live.writes, [], "a live order: no guild lock every 15 s");
+    await db.execute(sql`update spoils_intents set expires_at = ${new Date(NOW - H)} where id = ${r.intent.id}::uuid`);
+    const dead = await countQueries(() => getBasePoll(db, a.id, NOW, SEASON));
+    assert.ok(dead.writes.some((q) => /^\s*begin/i.test(q)), "the dead order closes under the guild lock");
+    assert.deepEqual(await storeOf(g.id), { oil: keep, water: printBp(2) });
   });
 });
 

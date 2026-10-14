@@ -187,6 +187,16 @@ export interface GuildBaseDto {
   log: GuildBaseLogDto[];
 }
 
+/**
+ * GET /api/guild/base?poll=1 — the Base tab's 15 s poll: GuildBaseDto without the cosmetics and the caller's
+ * deposit candidates (they change by the caller's own actions or rarely). The tab keeps its last full read of
+ * those two and reads everything again on open, after its own actions and on every 4th poll.
+ */
+export type GuildBasePollDto = Omit<GuildBaseDto, "cosmetics" | "storage"> & {
+  cosmetics: null;
+  storage: Omit<GuildBaseDto["storage"], "mine"> & { mine: null };
+};
+
 /** A live invite to the caller. */
 export interface GuildInviteDto {
   tag: string;

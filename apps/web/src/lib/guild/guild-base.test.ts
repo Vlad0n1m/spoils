@@ -28,7 +28,8 @@ import { checkInvariants } from "../admin/invariants";
 import { guildBaseCheck } from "../admin/invariants/guild-base";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import type { SeasonInfo } from "../season/config";
-import { baseParams, getBaseState, upgradeBase } from "./base";
+import { baseParams, getBasePoll, getBaseState, upgradeBase } from "./base";
+import { countQueries } from "../test/count-queries";
 import { foundGuild, getGuildState, guildAction, joinListFor, publicGuild, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
 import { guildSpans, prizeHoldersOf, scoreHoldersOf } from "./holders";
 import { exitForAccountDeletion, holdTag, officerCapSweep, recruitTermSweep, runDuePending, topPlacesSweep } from "./members";
@@ -812,5 +813,36 @@ describe("M-7 tag holds at the order (create-pay startGuildCreate)", () => {
     await db.execute(sql`delete from guild_tag_holds where tag = ${g.tag}`);
     assert.deepEqual(await order(b, "Champions", g.tag, NOW + GUILD.TAG_HOLD_MS - H), { ok: false, code: "tag_taken" });
     assert.ok((await order(b, "Champions", g.tag, NOW + GUILD.TAG_HOLD_MS + H)).ok);
+  });
+});
+
+describe("the Base tab's read and its 15 s poll (GET /api/guild/base, ?poll=1)", () => {
+  test("a quiet guild: neither read writes; the poll is the full read without the cosmetics and the deposit list, in fewer queries", async () => {
+    const a = await user();
+    const m = await user();
+    const g = await guild(a, [m]);
+    await store(g.id, { oil: 500, scrap: 100 });
+    await getBaseState(db, m.id, NOW, SEASON);
+    const full = await countQueries(() => getBaseState(db, m.id, NOW, SEASON));
+    const poll = await countQueries(() => getBasePoll(db, m.id, NOW, SEASON));
+    assert.deepEqual(full.writes, [], "no upsert of the base row, no transaction");
+    assert.deepEqual(poll.writes, []);
+    // The budgets of a member's read (an officer skips the daily-take count): 13 for the poll, 20 for the full read.
+    assert.ok(poll.queries.length <= 13, `poll: ${poll.queries.length} queries`);
+    assert.ok(full.queries.length <= 20, `full: ${full.queries.length} queries`);
+    assert.ok(poll.queries.length < full.queries.length);
+    const f = full.out!;
+    const p = poll.out!;
+    assert.equal(p.cosmetics, null);
+    assert.equal(p.storage.mine, null);
+    assert.deepEqual({ ...p, cosmetics: f.cosmetics, storage: { ...p.storage, mine: f.storage.mine } }, f);
+  });
+
+  test("a guild from before migration 038 without its base row: the read makes the L1 row", async () => {
+    const a = await user();
+    const g = await guild(a);
+    await db.execute(sql`delete from guild_bases where guild_id = ${g.id}::uuid`);
+    assert.equal((await getBasePoll(db, a.id, NOW, SEASON))!.level, 1);
+    assert.equal((await db.execute(sql`select 1 from guild_bases where guild_id = ${g.id}::uuid`)).rows.length, 1);
   });
 });
