@@ -38,12 +38,9 @@ test("season (WP-11): the v0 copies are gone — one number, one place (the rule
   ]) {
     assert.ok(!(key in SEASON), `SEASON.${key} must not exist (SEASON_RULES holds it)`);
   }
-  // Deprecated aliases for the WP-1 / WP-15 UI files WP-11 does not edit (plan §0.3, decision 187): they read the
-  // book, they are not copies. WP-15 drops them with its rewrite of those files.
-  assert.equal(SEASON.S1_LENGTH_DAYS, SEASON_RULES.LENGTH_DAYS);
-  const labels = root.SEASON_TIE_LABEL as Record<string, string>;
-  assert.deepEqual(Object.keys(labels).sort(), Object.keys(TIE_STEP_LABEL).sort());
-  for (const step of Object.keys(TIE_STEP_LABEL) as Array<keyof typeof TIE_STEP_LABEL>) assert.equal(labels[step], tieLabel(step));
+  // The last two v0 aliases are gone too (plan WP-11 «Наследство WP-1»): the UI reads tieLabel and SEASON_RULES.LENGTH_DAYS.
+  assert.equal(root.SEASON_TIE_LABEL, undefined, "SEASON_TIE_LABEL must not be exported any more");
+  assert.ok(!("S1_LENGTH_DAYS" in SEASON), "SEASON.S1_LENGTH_DAYS must not exist (SEASON_RULES.LENGTH_DAYS)");
   // The package root's extractPoints is the rules book's (v1), the WP-2 alias the same function.
   assert.equal(shared.extractPoints, extractPoints);
   assert.equal(shared.extractPointsV1, extractPoints);

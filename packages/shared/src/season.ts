@@ -7,31 +7,14 @@
  * (ids, dates, the preseason `s0`) are rows of the `seasons` table (apps/web lib/season/config.ts).
  * Points never buy power and are never sold for SPOILS.
  */
-import { SEASON_RULES, preseasonBannerLabel, tieLabel, type TieStep } from "./season-rules.js";
+import { SEASON_RULES, preseasonBannerLabel } from "./season-rules.js";
 
 export const SEASON = {
   /** Season pass price in US cents, paid in SPOILS at the live rate ($5; 50 % owner / 50 % pool). */
   PASS_USD_CENTS: 500,
   /** Rows of the public guild leaderboard (SEASON_RULES.BOARD.TOP). */
   LEADERBOARD_SIZE: SEASON_RULES.BOARD.TOP,
-  /**
-   * @deprecated The book's SEASON_RULES.LENGTH_DAYS (an alias, not a copy). Kept only for the home page teaser
-   * (season-landing.tsx), a WP-1 / WP-15 file WP-11 does not edit (plan §0.3); WP-15 reads the book and drops it.
-   */
-  S1_LENGTH_DAYS: SEASON_RULES.LENGTH_DAYS,
 } as const;
-
-/**
- * @deprecated The book's tieLabel by step (an alias, not a copy). Kept only for the lobby's Season tab and
- * /season (season-tab.tsx, season-live.tsx — WP-1 / WP-15 files, plan §0.3), which print it from the row's
- * `tie`; the rows carry `tieLabel` already. WP-15 switches them to `tieLabel` and drops this.
- */
-export const SEASON_TIE_LABEL: Readonly<Record<TieStep, string>> = {
-  reached_at: tieLabel("reached_at"),
-  donate: tieLabel("donate"),
-  founded: tieLabel("founded"),
-  guild_id: tieLabel("guild_id"),
-};
 
 /**
  * GS §1 (Vlad 14.10): points earned before the hex world launches are the preseason (`s0`): they
