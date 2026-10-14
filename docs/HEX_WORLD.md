@@ -321,16 +321,23 @@
   - id есть у работающего контейнера на этой машине — в метке или в окружении, в любом compose-проекте;
   - id есть в окружении процесса на этой машине (`/proc`);
   - у id есть свежий heartbeat комнаты (`room_heartbeats.server_id` = `GAME_SERVER_ID`, `room_heartbeats.at`, моложе
-    `OFFLINE_AFTER_MS` + 10 с). Так ловится процесс на другой машине или стенд на той же базе.
+    `OFFLINE_AFTER_MS` + 10 с). Так ловится процесс на другой машине или стенд на той же базе. Колонки — предложение
+    к миграции 034, `HEX_WORLD_PLAN.md` §5 п. 85.
 
-  До WP-7 вместо heartbeat отказывают `running`-комнаты этого id; `--takeover` снимает отказ после ручной проверки.
+  Пока колонок нет, вместо heartbeat отказывают `running`-комнаты этого id; `--takeover` снимает отказ после ручной
+  проверки.
 - Один hostname (для iDos `IframeConnectHosts`), разделение по пути: `wss://game.spoils.gg/h1/` … (nginx `location /hN/`).
-  URL комнаты — в `raids.host_path`; `lib/colyseus.ts` держит Map url → Client. Клиент Colyseus 0.16 с endpoint с путём
-  проверен (WP-17): `/h1/matchmake/…` и `/h1/<processId>/<roomId>`, nginx срезает `/h1` (`deploy/nginx/spoils.conf`).
-  Хост знает свой путь из env `GAME_HOST_PATH` (`/h1`…`/h4`, green `/h1b`…`/h4b`), id — `<WORLD_SERVER_ID>-h1`…
-  (`docker-compose.yml`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green и окно обслуживания»). Контракт с WP-17
-  (`HEX_WORLD_PLAN.md` §1 WP-7): id оканчивается сегментом пути, `world_tiles.host_id` / `next_host_id` хранят ровно эти
-  id; `check-hosts.mjs` и `bluegreen.sh move` это проверяют.
+  URL комнаты — в `raids.host_path`; `lib/colyseus.ts` держит Map url → Client. Colyseus 0.16 с endpoint с путём
+  проверен вживую (WP-17, `deploy/scripts/nginx-colyseus.e2e.test.mjs`): `spoils.conf` в nginx по TLS, `joinById`,
+  обрыв и `reconnect` по токену через `/h1`, `/h4b` и без пути. Хост видит `/matchmake/…` и
+  `/<processId>/<roomId>?sessionId&reconnectionToken` — nginx срезает `/hN` и сохраняет query. Сам Colyseus 0.16
+  стерпел бы и префикс (matchmake ищет `/matchmake` в любом месте URL, сокет читает два последних сегмента), срез нужен
+  для express-маршрутов хоста (`/healthz`).
+  Compose задаёт хосту env `GAME_HOST_PATH` (`/h1`…`/h4`, green `/h1b`…`/h4b`) и id `<WORLD_SERVER_ID>-h1`…
+  (`docker-compose.yml`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green и окно обслуживания»). Как хост и
+  `world_tiles` используют эти id и путь — предложение WP-17 для WP-7 (`HEX_WORLD_PLAN.md` §1 WP-17 «Интерфейс деплоя»,
+  §5 п. 84): id оканчивается сегментом пути, `world_tiles.host_id` / `next_host_id` хранят ровно эти id;
+  `check-hosts.mjs` и `bluegreen.sh move` это проверяют.
 - `TileDirectory` заменяет `WorldDirectory`; `MAX_SHARDS`, `pickWorldShard` и копии карт уходят. Тайлы раскладываются по
   хостам по ожидаемой нагрузке открытых тайлов (`world_tiles.host_id`); переезд — через `next_host_id` на вайпе тайла.
 - Раз в `ASSIGNMENT_POLL_MS` хост вызывает `GET /api/world/assignment?host=` (HMAC). Ответ: свои тайлы и циклы, планы
@@ -1659,9 +1666,11 @@ type WorldHexDto = {
   - Окно хранится в `economy_params.maintenance` = `{at, bannerFrom, lobbyCloseAt, note}`; запись и отмена — в
     `admin_audit`.
   - Web читает ключ в `apps/web/src/lib/maintenance/window.ts` (фазы `announced` / `closing` / `deploying`), отдаёт его в
-    `GET /api/maintenance`, а `POST /api/world/join` с `lobbyCloseAt` до `cancel` пускает только rejoin и админов.
+    `GET /api/maintenance`, а `POST /api/world/join` с `lobbyCloseAt` до `cancel` пускает только rejoin и админов. Код —
+    ветка `wp-17-maintenance-web` от `main`, ждёт решения (`HEX_WORLD_PLAN.md` §5 п. 82, 83); `maintenance.sh`
+    предупреждает, если работающий web его не отдаёт.
 
-  Шаги окна:
+  Шаги окна (кто читает фазу в мире гексов — предложение, `HEX_WORLD_PLAN.md` §5 п. 86):
   1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`; `components/maintenance-banner.tsx`) и в
      ленте (WP-14);
   2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`):

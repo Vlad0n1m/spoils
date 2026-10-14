@@ -14,8 +14,7 @@
 ### 0.1 Две ветки
 - **`main`** — совместимые релизы, которые можно выкатить на текущую Steppe без новой сборки оболочки iDos (схема
   Colyseus, хэш карты и `protocolV` не меняются): WP-1, WP-2, WP-3, WP-13, WP-11, WP-12 (web и паёк в симуляции на
-  существующих полях `InvItem`), web-часть WP-14 и web-часть WP-17 (читатель окна обслуживания: баннер и закрытие
-  лобби, §3 фаза A п. 5).
+  существующих полях `InvItem`) и web-часть WP-14.
 - **`hex-world`** — интеграционная ветка ломающего релиза (новая карта, схема, протокол). Ответвляется от `main` после WP-2,
   раз в неделю вливает `main`. Пакеты WP-4…WP-10, WP-14 (клиент), WP-15…WP-19 ветвятся от неё и вливаются в неё.
 - Совместимые пакеты не трогают `packages/shared/src/schema.ts`, `protocol.ts` и генератор карты Steppe — иначе их нельзя
@@ -71,8 +70,6 @@ push` в режиме сравнения даёт пустой diff; кажды�
 | `lib/account/merge.ts` | WP-13 (1) → WP-12 (2) | WP-13 — флаги и `account_links`, WP-12 — путь выхода из гильдии |
 | `components/hud.tsx` | WP-9 (4) | WP-9 монтирует пустые `<FeedTicker/>` (`game/feed-ticker.ts`) и `<EventPills/>` (`game/event-pills.ts`); WP-10 и WP-14 наполняют свои файлы и `hud.tsx` не трогают |
 | Контракт `assignment` (`app/api/world/assignment`, game-server `world/assignment.ts`, `index.ts`) | WP-7 (3) | WP-7 задаёт все поля (`plans`, `feed` пустые до WP-10/WP-14) и создаёт заглушки-подписчики `world/event-runner.ts`, `world/feed-relay.ts` и провайдер `lib/world/event-planner.ts`; WP-10 и WP-14 наполняют только их |
-| Контракт хостов и окна обслуживания (env хоста, id хостов, `world_tiles.host_id`, `room_heartbeats.server_id/at`, `economy_params.maintenance`) | WP-17 задаёт (3), WP-7 / WP-8 / WP-9 / WP-14 реализуют | целиком — §1 WP-7 «Контракт с WP-17»; сторону деплоя проверяют `deploy/scripts/check-hosts.mjs` и `bluegreen.sh`; читатель окна — `lib/maintenance/window.ts` (WP-17), пакеты только вызывают его |
-| `app/api/world/join/route.ts` | WP-17 (3, строка вызова) → WP-7 (3) | WP-17 заменил вызов `worldJoin` на `worldJoinUnlessMaintenance` (`lib/maintenance/join-gate.ts`); WP-7, переписывая маршрут, сохраняет этот вызов |
 
 ### 0.4 Общие требования к каждому пакету
 - Тесты на всю логику, которую пакет меняет; `pnpm -r test` и `pnpm -r typecheck` зелёные; для сервера — `soak.test.ts`
@@ -394,25 +391,6 @@ protocol_v, site_kind` и `raids_tile_cycle`; `raid_entries` + `world_id, tile_k
 сервер ≥ 7 дней и ≥ 30 % `active_fill`, заморозка с T−21; `party/where` не отдаёт чужих.
 **Готово, когда:** локально мир L1 (9 тайлов) на одном хосте: вход на T1 по тайлу, вайпы вразнобой, void-orphans по хосту,
 карта мира отдаёт DTO, платный выход на T2 работает.
-**Контракт с WP-17 (инфраструктура; деплой уже на него опирается — `docker-compose.yml`, `deploy/scripts/`, OPERATIONS).**
-- Env хоста (compose задаёт сам, `.env` не читается): `GAME_SERVER_ID` = `<WORLD_SERVER_ID>-h<N>` (blue) или
-  `<WORLD_SERVER_ID>-h<N>b` (green); `WORLD_SERVER_ID` (`eu1`); `GAME_HOST_PATH` = `/h<N>` / `/h<N>b` — id оканчивается
-  сегментом пути. `env.ts` в production требует все три. Хост сообщает `GAME_HOST_PATH` в `raids/open` →
-  `raids.host_path`; клиент строит URL комнаты как `wss://game.<домен>` + `host_path`. `raids.server_id` =
-  `GAME_SERVER_ID` (как сейчас).
-- `world_tiles.host_id` и `next_host_id` хранят ровно `GAME_SERVER_ID` хостов compose. `bluegreen.sh move` пишет
-  `next_host_id = case host_id when 'eu1-h1' then 'eu1-h1b' …` и отказывается (exit 3), если в таблице есть
-  другие значения.
-- `room_heartbeats`: колонки `server_id` (`GAME_SERVER_ID` хоста) и `at` (`timestamptz` последнего heartbeat). Проверка
-  дубля в `bluegreen.sh up` читает `server_id = <id> and at > now() − 30 с`.
-- Окно обслуживания: `lib/maintenance/window.ts` (`readMaintenanceWindow`, `maintenancePhase`).
-  - В фазе `closing` (`lobbyCloseAt ≤ now < at`) директор и `assignment` не открывают тайл после его вайпа.
-  - В фазе `deploying` (с `at` до `maintenance.sh cancel`) тайлы открываются как обычно: идёт смоук под админом.
-  - `/api/world/servers` отдаёт статус `maintenance` с `closing` до `cancel`.
-  - `app/api/world/join` сохраняет вызов `worldJoinUnlessMaintenance`.
-- Тест пакета: разбор id и пути из env (`eu1-h2b` ↔ `/h2b`), отказ в production без них; `assignment` не открывает тайл в
-  `closing`.
-
 **Зависит от:** WP-4, WP-5, WP-14 (web: `feedSince`). **Параллельно с:** WP-6, WP-17.
 
 ### WP-8. Ворота и протокол хопа (hex-world)
@@ -446,9 +424,6 @@ arrive}`, `lib/admin/invariants/{loadout-match,transit}.ts` (реестр).
 (`gateFlags`), ставка ниже `GATE.KIT_CENTS` — `kit_light` с числами `have`/`need` (подпись `gateDenyLabel`, HW §7.2;
 так же `guild_limit` и `waitMs` у `reserve_cooldown`); `First crossing` выдаёт флаг один раз и только после
 возврата на T1 с эвакуацией.
-**Окно обслуживания (контракт WP-17):** в фазе `closing` (`lib/maintenance/window.ts`) ворота — `GATE_STATE.DRAIN`:
-только в тайл кольцом ниже или T1↔T1 (HW §15 п. 3, подпись ворот из книги правил). Тест: в `closing` reserve в тайл
-кольцом выше отказан.
 **Готово, когда:** все тесты зелёные; ручной прогон T1 → T2 → T3 → T2 → T1 → эвакуация на локальном мире.
 **Зависит от:** WP-7. **Параллельно с:** WP-9, WP-15.
 
@@ -476,10 +451,6 @@ Client), `lib/game-server-url.ts`; квест `First crossing` только ри
 `fmtCountdown`/книгу и убирает из списка.
 `hud.tsx`, `world-card.tsx`, `play-controller.tsx`, `game/hud.ts`, `game/world-events.ts` уже под `ui-numbers` (`CHECKED`);
 базовый allowlist `hud.tsx` (`5 s cooldown`) пакет переводит на константу движения и убирает из `ALLOW`.
-**Окно обслуживания (контракт WP-17):** всем в рейде в фазе `closing` — `maintenanceLabel(at − now)` (окно — из
-`GET /api/maintenance` или поля `client-config`). Баннер лобби уже смонтирован WP-17
-(`components/maintenance-banner.tsx` в `app/play/page.tsx` и `deploy/idos-shell/src/app.tsx`); WP-9 может перенести
-его в свою вёрстку. Отказ входа `maintenance` (503) показывается фразой из ответа.
 **Зависит от:** WP-7 (DTO), WP-8 (протокол). Можно начать на моках после WP-4. **Параллельно с:** WP-8, WP-10.
 
 ### WP-10. Ивенты и ресурсы (hex-world)
@@ -629,8 +600,6 @@ WP-3) делаются строкой вызова после ребейза (§
 комнаты — `tileTickerText` (`CHAT.TILE_TICKER`), подпись запрета Global — `CHAT.LOCKED_NEW_LABEL` (собрана из
 `GLOBAL_WRITE`), строка медленного режима — `slowModeLabel(gapMs)`; срок хранения удалённых офицером строк —
 `CHAT.CHANNELS.guild.deletedKeepMs`.
-**Окно обслуживания (контракт WP-17):** строка ленты `maintenance` во все серверы с `bannerFrom` (окно —
-`lib/maintenance/window.ts`; баннер в лобби уже есть у WP-17).
 **Зависит от:** WP-13 (миграция 039); клиент и лента в рейде — WP-7, WP-9. **Параллельно с:** web — WP-5, WP-11,
 WP-12; клиент — WP-10, WP-16, WP-17.
 
@@ -692,15 +661,33 @@ CI: `scripts/db/schema-drift.sh` (§0.2) на каждый PR; `pnpm -r test` (�
 **Тесты:** прогон на стенде (копия прода): падение одного хоста — `reopen_empty` только его тайлов; рестарт одного
 web-контейнера во время хопа — хоп завершается; `migrate` отказывается от разрушающего diff; дрейф схемы в CI ловится на
 синтетическом примере (индекс только в SQL).
-**Подготовка сделана (14.10, ветка `wp-17-infra-prep`).**
+**Подготовка сделана (14.10, ветка `wp-17-infra-prep`).** Только файлы WP-17 из списка выше и тесты к ним; исходники
+web и game-server других пакетов не тронуты.
 - **Compose.** 4 хоста blue и 4 green с уникальными id, два web-контейнера. Steppe-сервер `game-server` (профиль
-  `steppe`) оставлен для отката первого окна.
-- **nginx.** `/hN/`, upstream `spoils_web` и `game_steppe`.
+  `steppe`) оставлен для отката первого окна (§5 п. 87).
+- **nginx.** `/hN/`, upstream `spoils_web` и `game_steppe`. Живой путь проверен e2e: `deploy/scripts/nginx-colyseus.e2e.test.mjs`
+  (`spoils.conf` в `nginx:1.27-alpine` по TLS, `joinById` и `reconnect` Colyseus 0.16 через `/h1`, `/h4b` и без пути).
 - **Миграции.** `migrate` без `--force` (`additive` / `check` / `rollback`), `deploy/scripts/{migrate,bluegreen,maintenance}.sh`,
-  `check-hosts.mjs`, `scripts/db/schema-drift.sh`, CI.
-- **Web: читатель окна обслуживания** — `lib/maintenance/{window,join-gate}.ts`, `app/api/maintenance`,
-  `components/maintenance-banner.tsx`, строка вызова в `app/api/world/join/route.ts`, монтаж в `app/play/page.tsx` и
-  `deploy/idos-shell/src/app.tsx`. Можно cherry-pick на `main` (§3 фаза A п. 5).
+  `check-hosts.mjs`, `host-map.sh`, `scripts/db/schema-drift.sh`, CI (`scripts/ci.sh`, `.github/workflows/ci.yml`).
+- **Web-читатель окна обслуживания** — не в этой ветке: маршрут `app/api/world/join` в волне 3 у WP-7. Он лежит в ветке
+  `wp-17-maintenance-web` от `main` (новые `lib/maintenance/*`, `app/api/maintenance`, `components/maintenance-banner.tsx`
+  и по строке в `app/api/world/join/route.ts`, `app/play/page.tsx`, `deploy/idos-shell/src/app.tsx`) и ждёт решения
+  (§5 п. 82). `maintenance.sh schedule` / `status` предупреждают, если работающий web его не отдаёт.
+
+**Интерфейс деплоя для других пакетов — предложение WP-17, ждёт подтверждения Влада (§5 п. 82–87).** Разделы WP-7, WP-8,
+WP-9, WP-14 не менялись. Деплой работает и без этого, на запасных путях:
+- **WP-7:** env хоста и id (п. 84) — без него хост не знает свой путь, и `raids.host_path` WP-7 берёт из другого
+  источника; колонки `room_heartbeats.server_id` / `at` (п. 85) — без них дубль id ловится по контейнерам, процессам
+  машины и `running`-комнатам id; фазы окна в мире (п. 86): тайлы не открываются в `closing`, `/api/world/servers` —
+  `maintenance`; маршрут `join` сохраняет вызов `worldJoinUnlessMaintenance`, когда читатель придёт из `main` (п. 82).
+  Тесты WP-7 при подтверждении: разбор id и пути из env (`eu1-h2b` ↔ `/h2b`), отказ в production без них;
+  `assignment` не открывает тайл в `closing`.
+- **WP-8:** ворота `GATE_STATE.DRAIN` в `closing`; тест — reserve в тайл кольцом выше отказан (п. 86).
+- **WP-9:** `maintenanceLabel` всем в рейде в `closing`; баннер лобби может перенести в свою вёрстку (п. 86).
+- **WP-14:** строка ленты `maintenance` с `bannerFrom` (п. 86).
+
+Сторону деплоя проверяют `check-hosts.mjs` (id оканчивается сегментом пути) и `bluegreen.sh move` (отказ, если в
+`world_tiles` чужие id).
 
 **Осталось на финал** (после WP-7): путь хоста в `VITE_SPOILS_GAME_SERVER_URL` оболочки; итоговая сверка cron; стенд
 (падение одного хоста, рестарт web во время хопа, `nginx -t`); удаление `game-server`/`game_steppe` после переключения
@@ -785,11 +772,12 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
    вайпа (схема не меняется). Доска v1 и база (без доната) работают в предсезон на реальных данных. Страница privacy
    (WP-13) — до включения `session_marks`.
 4. **WP-14 (web):** psql `040` → деплой web; старая оболочка продолжает ходить в `/api/guild/chat` (обёртка).
-5. **WP-17 (web, читатель окна обслуживания):** cherry-pick на `main` — новые файлы `lib/maintenance/*`,
-   `app/api/maintenance`, `components/maintenance-banner.tsx` и строки вызова в `app/api/world/join/route.ts` и
-   `app/play/page.tsx`. Деплой web на Steppe — до `maintenance.sh schedule` первого окна, иначе баннер T−24 ч и
-   закрытие лобби T−55 мин на Steppe не сработают. Оболочка не меняется: старая показывает закрытое лобби фразой
-   отказа (503 `maintenance`), баннера в ней нет.
+5. **WP-17 (web, читатель окна обслуживания; если Влад примет §5 п. 82):** влить ветку `wp-17-maintenance-web` в
+   `main` — новые файлы `lib/maintenance/*`, `app/api/maintenance`, `components/maintenance-banner.tsx` и строки
+   вызова в `app/api/world/join/route.ts`, `app/play/page.tsx`, `deploy/idos-shell/src/app.tsx`. Деплой web на Steppe —
+   до `maintenance.sh schedule` первого окна, иначе баннер T−24 ч и закрытие лобби T−55 мин на Steppe не сработают
+   (`schedule` об этом предупредит). Оболочка не меняется: старая показывает закрытое лобби фразой отказа
+   (503 `maintenance`), баннера в ней нет.
 
 ### Фаза B — ломающий релиз «мир из гексов»
 0. **Предусловия:** Влад освободил квоту iDos ≥ 70 МБ; WP-18 пройден, Rules v1.0 заморожены; репетиция на стенде с копией
@@ -806,8 +794,9 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
    строка `seasons` S1 (`starts_at` = 00:00 UTC дня запуска), архив `s0` (до WP-11 — `SPOILS_PRESEASON=0` и рестарт web:
    доска S1 с нуля, `s0` в журнале) → флаг `hex` включён, открыт уровень по онлайну
    (L0/L1) → **переключение оболочки iDos** на сборку №1 (`deploy=true`) и обновление spoils.gg / TWA.
-5. **Смоук** (под админом — лобби для остальных закрыто до `maintenance.sh cancel`): вход на T1, хоп T1 → T2 → T1,
-   эвакуация, донат, карта мира, чат, доска, падение одного хоста на стенде. Затем `maintenance.sh cancel`.
+5. **Смоук** (под админом — лобби для остальных закрыто до `maintenance.sh cancel`, §5 п. 83): вход на T1,
+   хоп T1 → T2 → T1, эвакуация, донат, карта мира, чат, доска, падение одного хоста на стенде. Затем
+   `maintenance.sh cancel`.
 6. **Откат:** до переключения оболочки — предыдущие образы web и сервера: `bluegreen.sh rollback-steppe` (хосты гексов
    вниз, `spoils-web:steppe` и Steppe-сервер из `spoils-game:steppe`), затем `maintenance.sh cancel`. После
    переключения — только вперёд (резервная сборка №2). Миграции назад не откатываются: они расширяющие, Steppe-web
@@ -997,3 +986,28 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
     понизили через двое суток» не меняется); нечисловое p75 суток — нет замера: уровень не понижает (да); вариант —
     считать сутки только для понижений после аварийного повышения или правки Влада, а пересчёт cron — как раньше.
     HW §4.1–§4.2
+
+**Добавлено при подготовке инфраструктуры (WP-17, 14.10) — ждут подтверждения Влада**
+
+82. Читатель окна обслуживания в web пишет WP-17: баннер на `/play` и в оболочке с T−24 ч, с T−55 мин свежий вход —
+    503 `maintenance` с фразой для игрока, rejoin и админы проходят. Код — ветка `wp-17-maintenance-web` от `main`, а не
+    `hex-world`: маршрут входа в волне 3 у WP-7. Вливается в `main` и выкатывается на Steppe до первого
+    `maintenance.sh schedule`, в `hex-world` приходит со слиянием `main` (да); вариант — читатель пишет WP-9 или WP-19,
+    тогда первое окно на Steppe — без баннера и закрытия лобби, только объявление. HW §15
+83. Лобби закрыто с `lobbyCloseAt` до `maintenance.sh cancel`, а не до `at`: между `at` и `cancel` — смоук новой сборки
+    под админом, админы входят при закрытом лобби (да); вариант — открыть лобби на `at`, смоук на живых игроках. HW §15
+84. Env хоста задаёт compose: `GAME_SERVER_ID` = `<WORLD_SERVER_ID>-h<N>` (green `-h<N>b`), `WORLD_SERVER_ID` (`eu1`),
+    `GAME_HOST_PATH` = `/h<N>` (`/h<N>b`) — id оканчивается сегментом пути; `env.ts` WP-7 в production требует все три,
+    хост отдаёт `GAME_HOST_PATH` в `raids/open` → `raids.host_path`; `world_tiles.host_id` / `next_host_id` хранят ровно
+    эти id (да); вариант — WP-7 выводит путь из id сам, `GAME_HOST_PATH` остаётся в compose для совместимости. HW §5.4
+85. Таблица `room_heartbeats` (034, WP-7) хранит `server_id` (= `GAME_SERVER_ID`) и `at` (`timestamptz`):
+    `bluegreen.sh up` отказывает id со свежим heartbeat (< 30 с) — так ловится дубль на другой машине или стенд на той же
+    базе (да). Без колонок — отказ по контейнерам и процессам этой машины и по `running`-комнатам id; флаг `--takeover`
+    снимает отказ по комнатам после ручной проверки. HW §5.4
+86. Окно в мире гексов (поведение — HW §15; новое здесь — источник фазы и границы): фаза — из
+    `economy_params.maintenance` через `lib/maintenance/window.ts` (п. 82); в `closing` тайл после вайпа не открывается
+    (WP-7), ворота `DRAIN` (WP-8), `maintenanceLabel` в рейде (WP-9), строка ленты (WP-14); `/api/world/servers` —
+    `maintenance` с `lobbyCloseAt` до `cancel` (WP-7); в `deploying` тайлы открываются (да). HW §15
+87. Steppe-сервер (`game-server`, профиль `steppe`) и маршрут nginx `game.<домен>/` без пути живут до переключения
+    оболочки — для отката первого окна (`bluegreen.sh rollback-steppe`); после переключения там 502 до WP-19, который
+    удаляет сервис и маршрут (да); вариант — сразу после окна 404 или редирект на `/h1`. HW §15

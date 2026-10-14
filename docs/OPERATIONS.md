@@ -276,8 +276,9 @@ docker compose logs -f web web2 cron
 
 Спека — `docs/HEX_WORLD.md` §5.4, §5.5, §13, §15; план — `docs/HEX_WORLD_PLAN.md` §0.2, §3. Подготовка WP-17 не зависит
 от WP-7: compose, nginx, скрипты и проверки готовы. Раскладка тайлов по хостам и переезд тайлов заработают, когда WP-7
-добавит `world_tiles` (034) и код хостов (`GAME_HOST_PATH`, `WORLD_SERVER_ID`, `raids.host_path`). Контракт с WP-7 —
-план §1 WP-7, абзац «Контракт с WP-17».
+добавит `world_tiles` (034) и код хостов (`GAME_HOST_PATH`, `WORLD_SERVER_ID`, `raids.host_path`). Что деплой ждёт от
+WP-7/8/9/14 — план §1 WP-17, «Интерфейс деплоя»; это предложение, оно ждёт подтверждения Влада (план §5 п. 77–83).
+Без него скрипты работают на запасных путях, они указаны ниже.
 
 **Хосты.** Один мировой сервер — 4 процесса Colyseus на цвет (HW §5.1 `SERVER.HOSTS`):
 
@@ -302,6 +303,19 @@ docker compose logs -f web web2 cron
 - у каждого blue-хоста есть green-двойник;
 - upstream nginx совпадают с портами compose; `spoils_web` — оба web-контейнера, `game_steppe` — порт Steppe-сервера.
 
+Отдельно ту же проверку делает `deploy/scripts/host-map.sh` — шаг CI «host map». Он берёт compose без `.env` машины и
+со **всеми** профилями файла (`docker compose config --profiles`; `bluegreen.sh` и `maintenance.sh` берут тот же набор).
+Список профилей нигде не написан руками, поэтому CI и скрипты не разойдутся, когда профиль добавят или уберут (WP-19
+уберёт `steppe`).
+
+Путь хоста проверен вживую тестом `deploy/scripts/nginx-colyseus.e2e.test.mjs` (входит в `pnpm test:infra`; нужен
+docker, в CI обязателен). Тест поднимает `spoils.conf` в `nginx:1.27-alpine` по TLS, рядом — хосты на Colyseus 0.16
+сервера, клиент — `colyseus.js` 0.16 веба. Сценарий для `/h1`, `/h4b` и пути без префикса (Steppe): `joinById`, обрыв
+связи, `reconnect` по токену. Хост видит `/matchmake/…` и `/<processId>/<roomId>?sessionId&reconnectionToken` без
+сегмента `/hN`. Кроме того: `/hN/healthz` доходит до хоста, хост без процесса даёт 502, а падение одного web-контейнера
+незаметно. Сам Colyseus 0.16 стерпел бы префикс: matchmake ищет `/matchmake` в любом месте URL, сокет читает два
+последних сегмента. Срезать префикс всё равно нужно для express-маршрутов хоста (`/healthz`).
+
 Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose нужен только для отката первого окна (ниже). Имя
 сервиса — то же, что в старом compose, поэтому его работающий контейнер не считается сиротой. По той же причине nginx
 шлёт `game.<домен>/` без пути и `game-idos.<домен>` в upstream `game_steppe`; после переключения там ничего не
@@ -315,10 +329,11 @@ Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose �
   1. id есть у работающего контейнера на этой машине — в метке или в окружении, в любом compose-проекте (стенд, старый
      compose без меток, `docker run`);
   2. id есть в окружении процесса на этой машине (`/proc`, например `pnpm start` вне docker);
-  3. web видит id живым: свежий heartbeat комнаты, моложе 30 с (`room_heartbeats.server_id` / `.at`, контракт WP-7). Так
-     ловится процесс на другой машине или стенд, подключённый к той же базе.
+  3. web видит id живым: свежий heartbeat комнаты, моложе 30 с (`room_heartbeats.server_id` / `.at` — колонки
+     предложены для миграции 034 WP-7, план §5 п. 80). Так ловится процесс на другой машине или стенд, подключённый к
+     той же базе.
 
-  До WP-7 heartbeat нет, поэтому отказывают и `running`-комнаты этого id. `--takeover` снимает этот отказ, если вы
+  Пока этих колонок нет (до WP-7 или если п. 80 не примут), вместо heartbeat отказывают `running`-комнаты этого id. `--takeover` снимает этот отказ, если вы
   проверили, что процесса нигде нет; boot void-ит такие комнаты.
 - `up` отказывается и тогда, когда работает Steppe-сервер этого проекта: он ходит в тот же web.
 - Порядок выкатки: миграции → web → хосты.
@@ -433,7 +448,13 @@ deploy/scripts/maintenance.sh cancel
 - **Где хранится окно.** `economy_params` под ключом `maintenance`: `{"at", "bannerFrom", "lobbyCloseAt", "note"}` (ISO
   UTC). Каждая запись и отмена — строка `admin_audit` (`maintenance.schedule` / `maintenance.cancel`,
   `admin_nickname = 'ops'`).
-- **Как web читает ключ** (`apps/web/src/lib/maintenance/window.ts`, кэш 5 с). Фазы:
+- **Кто читает ключ.** Читатель в web: `lib/maintenance/window.ts` (кэш 5 с), `GET /api/maintenance`, баннер и
+  закрытие лобби в `POST /api/world/join`. Он лежит не в этой ветке, а в ветке `wp-17-maintenance-web` от `main`: маршрут
+  входа в волне 3 принадлежит WP-7. Влить её в `main` и выкатить на Steppe до первого `schedule` — решение Влада, план §5
+  п. 77; в `hex-world` она придёт с еженедельным слиянием `main`. `maintenance.sh schedule` и `status` спрашивают
+  работающий web (`MAINTENANCE_READER_URL`, по умолчанию `http://127.0.0.1:3000/api/maintenance`; `-` — не
+  спрашивать). Если web отвечает 404 или недоступен, скрипт громко предупреждает: тогда баннера и закрытия лобби не
+  будет. Это предупреждение, а не отказ — окно можно записать до выкатки читателя. Фазы читателя:
 
   | Фаза | Когда | Что происходит |
   |---|---|---|
@@ -441,14 +462,15 @@ deploy/scripts/maintenance.sh cancel
   | `closing` | с `lobbyCloseAt` | `POST /api/world/join` пускает только rejoin активного входа и админов; остальным — 503 `maintenance` с фразой для игрока (старые клиенты показывают её как есть) |
   | `deploying` | с `at` до `cancel` | лобби закрыто так же, админы делают смоук |
 
-  Гекс-мир в `closing` (план §1, контракт WP-7/8/9/14):
+  Гекс-мир в `closing` по HW §15 (кто и как это читает — предложение, план §5 п. 81):
   - тайлы после своего вайпа не открываются (WP-7);
   - ворота работают только к T1 (`GATE_STATE.DRAIN`, WP-8);
   - в рейде показывается `Maintenance in 45:00 — leave through T1` (WP-9);
   - в ленте — строка (WP-14);
   - сервер в `/api/world/servers` — `maintenance` (WP-7).
 
-  В `deploying` тайлы новой сборки открываются как обычно.
+  В `deploying` тайлы новой сборки открываются как обычно. Лобби до `cancel` закрыто для всех, кроме админов (смоук) —
+  план §5 п. 78.
 - **Числа окна** — `MAINTENANCE` в `packages/shared/src/world-rules.ts`. `deploy/scripts/maintenance-plan.mjs` повторяет
   их для хоста без сборки shared; тест держит их равными.
 - **`wait-empty`** ждёт, пока в рейде не останется игроков, в полёте — хопов (`raid_hops`), а на blue/green-хостах —
@@ -456,11 +478,12 @@ deploy/scripts/maintenance.sh cancel
 - **`stop-hosts`** требует окно и пустой мир. Если подняты оба цвета (blue/green-релиз не доведён), он отказывается.
 
 **Первое окно: Steppe → гексы.**
-- **Читатель окна на Steppe.** Steppe-web должен уметь читать окно до `schedule`. Читатель — новые файлы
-  `lib/maintenance/*`, `app/api/maintenance` и `components/maintenance-banner.tsx`, а также по одной строке в
-  `app/api/world/join/route.ts` и `app/play/page.tsx`. Их выкатывают на `main` совместимым релизом web (план §3 фаза A,
-  п. 5). Старая оболочка iDos баннер не показывает: новой сборки оболочки не будет. Но закрытое лобби она видит — как
-  отказ с фразой.
+- **Читатель окна на Steppe.** Steppe-web должен уметь читать окно до `schedule`. Читатель — ветка
+  `wp-17-maintenance-web` от `main`: новые файлы `lib/maintenance/*`, `app/api/maintenance` и
+  `components/maintenance-banner.tsx`, а также по одной строке в `app/api/world/join/route.ts`, `app/play/page.tsx` и
+  `deploy/idos-shell/src/app.tsx`. Если Влад примет (план §5 п. 77), её выкатывают на Steppe совместимым релизом web
+  (план §3 фаза A, п. 5). Старая оболочка iDos баннер не показывает: новой сборки оболочки не будет. Но закрытое лобби
+  она видит — как отказ с фразой. `maintenance.sh schedule` предупредит, если читателя на web нет.
 - **Checkout на VPS.** Checkout гекс-релиза на VPS нужен уже на шаге 2: в нём скрипты и миграции. После `git pull` и до
   шага 5 нельзя запускать обычный `docker compose up`: новый compose собрал бы и поднял гекс-web раньше времени. Только
   скрипты. Альтернатива — отдельный каталог для гекс-checkout; имя проекта `extract` то же.
@@ -502,13 +525,19 @@ transaction-режиме LISTEN не работает. В compose он указ�
 Объём по оценке — 1,6–4,5 ГБ в сутки на полный сервер, хранение — 60 дней. Размер тома решает Влад по замеру WP-18
 (`docs/SCALING.md` §11). Код записи и аварийной очистки — WP-13.
 
-**CI.** `scripts/ci.sh` (`pnpm check:ci`; `.github/workflows/ci.yml` на PR и на пуши в `main`/`hex-world`) выполняет:
-- `shared:build`, `typecheck`, `pnpm -r test`;
-- `pnpm test:infra` — скрипты деплоя на поддельных docker/psql, safe push и дрейф на базе, читатель окна;
-- сверку реестров cron (`scripts/ci/cron-registry.mjs`): `schedule.json` = `vercel.json`, у каждой задачи есть маршрут;
+**CI.** `scripts/ci.sh` (`pnpm check:ci`; `.github/workflows/ci.yml` на PR и на пуши в `main`/`hex-world`) выполняет
+шаги по порядку; `scripts/ci.sh --only "<шаг>"` запускает один шаг:
+- `shared build`, `typecheck`;
+- `package tests` — пакеты по одному, `game-server` последним и с одним объявленным повтором. Его проверки по
+  стенным часам (`map-boot.test.ts` «room creation on a warm map is cheap» < 100 мс, `planner.test.ts` «p95 < 1 ms»)
+  иногда падают на занятой машине и проходят отдельно; настоящая регрессия падает оба раза;
+- `infra tests` (`pnpm test:infra`) — скрипты деплоя на поддельных docker/psql, safe push и дрейф на базе,
+  e2e nginx + Colyseus (docker);
+- `cron registry` (`scripts/ci/cron-registry.mjs`): `schedule.json` = `vercel.json`, у каждой задачи есть маршрут;
   намеренная разница — `watch-deposits`;
-- карту хостов (`check-hosts.mjs` по `docker compose config`);
-- дрейф схемы против базы PR.
+- `host map` — `deploy/scripts/host-map.sh` (все профили compose, без `.env`); тест запускает именно
+  `scripts/ci.sh --only "host map"`;
+- `schema drift` — дрейф схемы против базы PR.
 
 Тесты с базой работают на своей базе пакета, а не на общей `extract_test` (`apps/web/scripts/infra-test-db.ts`):
 `DATABASE_URL` пакета, если это локальная тестовая база, иначе `extract_test_infra`. В CI
