@@ -74,7 +74,8 @@ export function GuildBoard({
       const [res, meRes] = await Promise.all([
         fetch(`/api/season/board?${query(tab)}`, { credentials: "omit" }),
         signedIn
-          ? fetch(`/api/season/board/me${tab === "season" ? "" : "?weeks=1"}`, { credentials: "include", cache: "no-store" }).catch(() => null)
+          ? // Only the guild block: the board never pays for the caller's own journal (`journal=0`).
+            fetch(`/api/season/board/me?journal=0${tab === "season" ? "" : "&weeks=1"}`, { credentials: "include", cache: "no-store" }).catch(() => null)
           : Promise.resolve(null),
       ]);
       const body = (await res.json().catch(() => null)) as BoardDto | null;

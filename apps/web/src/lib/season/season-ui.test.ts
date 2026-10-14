@@ -574,7 +574,7 @@ describe("board/me: the week rows of the own guild and the journal detail (GS §
     assert.equal(ownRowOf(plain.guild, "week"), null, "not loaded yet: no row");
     assert.equal(ownRowOf(null, "season"), null);
     const board = code("../../components/season/guild-board.tsx");
-    assert.match(board, /\?weeks=1/, "the week tabs ask for the week rows");
+    assert.match(board, /[?&]weeks=1/, "the week tabs ask for the week rows");
     assert.match(board, /ownRowOf\(me, tab\)/, "the own row is pinned on every tab");
   });
 
@@ -888,6 +888,25 @@ describe("review fixes: the season's prize column on the week tabs, the daily li
     assert.equal(me.guild?.weekRows?.current?.pos, 1);
     assert.equal(me.guild?.weekRows?.current?.prizeRank, 2, "the pinned own row of a week tab too");
     assert.match(code("../../components/season/guild-board.tsx"), /tab === "season" && r\.prizeRank !== null/, "medals colour the season tab only");
+  });
+
+  test("board/me `journal: false` (the board, the Season tab): the guild block and the pass without the caller's journal", async () => {
+    const season = await s1();
+    const a = await user("Rook");
+    const g = await guild("IW", [a]);
+    await pt(season, a, g, "extract", 30, NOW - HOUR);
+    const full = await boardMe(db, a, NOW, season, { weeks: true });
+    const slim = await boardMe(db, a, NOW, season, { weeks: true, journal: false });
+    assert.equal(full.journal, true);
+    assert.equal(full.rows.length, 1);
+    assert.equal(full.seasonCounted, 30);
+    assert.deepEqual([slim.journal, slim.rows, slim.week.bySource, slim.seasonCounted], [false, [], [], 0], "nothing of the journal is read");
+    assert.deepEqual(slim.guild?.row, full.guild?.row, "the guild row is the same");
+    assert.deepEqual(slim.guild?.weekRows, full.guild?.weekRows);
+    assert.deepEqual([slim.pass, slim.account, slim.weekNo], [full.pass, full.account, full.weekNo]);
+    assert.match(code("../../components/season/guild-board.tsx"), /\/api\/season\/board\/me\?journal=0/, "the board polls the slim answer");
+    assert.match(code("../../components/menu/panels/season-tab.tsx"), /\/api\/season\/board\/me\?journal=0/, "the Season tab too");
+    assert.doesNotMatch(code("../../components/menu/panels/guild-contribution-tab.tsx"), /journal=0/, "Contribution prints the journal");
   });
 
   test("Daily standings list the snapshot's first BOARD.TOP guilds (phones render the list)", async () => {

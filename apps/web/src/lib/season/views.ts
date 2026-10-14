@@ -177,32 +177,46 @@ function guildWeekRows(db: Db, season: SeasonInfo, gid: string, now: number): Pr
 
 /**
  * GET /api/season/board/me (module doc). `weeks`: add the guild's rows of this and last week's board (the board's
- * week tabs, `?weeks=1`).
+ * week tabs, `?weeks=1`). `journal: false` (`?journal=0` — the guild board and the Season tab, which poll it only for
+ * the guild block and the pass): the caller's own journal is not read — `rows` and `week.bySource` empty,
+ * `seasonCounted` 0 and `journal: false` in the answer — so a board poll never pays for the 100-row journal.
  */
-export async function boardMe(db: Db, userId: string, now: number, seasonIn?: SeasonInfo, opts: { weeks?: boolean; members?: boolean } = {}): Promise<BoardMeDto> {
+export async function boardMe(
+  db: Db,
+  userId: string,
+  now: number,
+  seasonIn?: SeasonInfo,
+  opts: { weeks?: boolean; members?: boolean; journal?: boolean } = {},
+): Promise<BoardMeDto> {
   const season = seasonIn ?? (await seasonNow(db, now));
   const me = userId.toLowerCase();
   const week = weekDateOf(season, now);
+  const journal = opts.journal !== false;
   const uw = await db.execute<{ counted: number }>(sql`
     select counted from season_user_weeks where season_id = ${season.pointsId} and user_id = ${me}::uuid and week = ${week}::date`);
   const weekCounted = Number(uw.rows[0]?.counted ?? 0);
   // GS §6.3 (WP-15): this week's rows by source, raw and counted, and the season's counted total.
-  const ws = await db.execute<{ source: string; raw: number; counted: number }>(sql`
-    select p.source, sum(case when p.voids_id is null then p.raw_points else 0 end)::bigint as raw,
-      sum(case when ${heldSql("p")} then 0 else p.points end)::bigint as counted
-    from season_points p where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid and p.week = ${week}::date
-    group by p.source order by p.source`);
-  const tot = await db.execute<{ counted: number | null }>(sql`
-    select sum(case when ${heldSql("p")} then 0 else p.points end)::bigint as counted
-    from season_points p where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid`);
+  const ws = journal
+    ? await db.execute<{ source: string; raw: number; counted: number }>(sql`
+        select p.source, sum(case when p.voids_id is null then p.raw_points else 0 end)::bigint as raw,
+          sum(case when ${heldSql("p")} then 0 else p.points end)::bigint as counted
+        from season_points p where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid and p.week = ${week}::date
+        group by p.source order by p.source`)
+    : { rows: [] as Array<{ source: string; raw: number; counted: number }> };
+  const tot = journal
+    ? await db.execute<{ counted: number | null }>(sql`
+        select sum(case when ${heldSql("p")} then 0 else p.points end)::bigint as counted
+        from season_points p where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid`)
+    : { rows: [] as Array<{ counted: number | null }> };
   const bounds = weekBounds(season, weekNoOf(season, now));
   const pass = await passStatus(db, me, season.id);
   // GS §9.5: each row with what it comes from — tier and leg, the reference (a compensating row: the voided row's),
   // the PvP victim's guild, a donation's units (guild_donations; the donate ref is `<donation id>:<event id>`).
-  const r = await db.execute<{
+  type JournalRow = {
     id: number; source: string; at: Date | string; raw_points: number; points: number; zero_reason: string | null; rule: string | null; held: boolean; tag: string | null;
     tier: number | null; leg_no: number | null; ref_id: string; victim_tag: string | null; resource: string | null; units: number | null;
-  }>(sql`
+  };
+  const r = !journal ? { rows: [] as JournalRow[] } : await db.execute<JournalRow>(sql`
     select p.id, p.source, p.at, p.raw_points, p.points, p.zero_reason, p.rule, ${heldSql("p")} as held, g.tag,
       coalesce(p.tier, o.tier) as tier, coalesce(p.leg_no, o.leg_no) as leg_no, coalesce(o.ref_id, p.ref_id) as ref_id, vg.tag as victim_tag,
       d.resource, d.units
@@ -278,6 +292,7 @@ export async function boardMe(db: Db, userId: string, now: number, seasonIn?: Se
       bySource: ws.rows.map((x) => ({ source: x.source, raw: Number(x.raw), counted: Number(x.counted) })),
     },
     seasonCounted: Number(tot.rows[0]?.counted ?? 0),
+    journal,
     pass: { has: pass.has, since: pass.since, usdCents: SEASON.PASS_USD_CENTS },
     account: { weekCounted, weekLimit: SEASON_RULES.ACCOUNT_WEEK_MAX, label: weeklyAccountLimitLabel(weekCounted) },
     guild,

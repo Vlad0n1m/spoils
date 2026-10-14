@@ -286,8 +286,13 @@ export interface BoardMeDto {
    * and counted (compensations included, rows under review count nothing) — and the week's bounds.
    */
   week: { start: number; end: number; bySource: Array<{ source: string; raw: number; counted: number }> };
-  /** The caller's counted points this season (all their rows; the players' Season board value). */
+  /** The caller's counted points this season (all their rows; the players' Season board value); 0 when not read. */
   seasonCounted: number;
+  /**
+   * The caller's own journal was read: `rows`, `week.bySource` and `seasonCounted` are real. False for `?journal=0`
+   * (the guild board and the Season tab poll only the guild block and the pass).
+   */
+  journal: boolean;
   /** This season's pass (GS §7.1 Z-1; the Season tab and the pass window). */
   pass: { has: boolean; since: number | null; usdCents: number };
   /** P-11: the account's counted points this week and the limit label (weeklyAccountLimitLabel). */

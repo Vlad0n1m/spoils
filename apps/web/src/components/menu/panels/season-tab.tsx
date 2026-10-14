@@ -48,7 +48,7 @@ export function SeasonTab({ inGuild, onGuild, onContribution }: { inGuild: boole
 
   const load = useCallback(async () => {
     try {
-      const [m, p] = await Promise.all([api<BoardMeDto>("/api/season/board/me"), api<SeasonPublicDto>("/api/season")]);
+      const [m, p] = await Promise.all([api<BoardMeDto>("/api/season/board/me?journal=0"), api<SeasonPublicDto>("/api/season")]);
       setMe(m);
       setPub(p);
       setError(null);
