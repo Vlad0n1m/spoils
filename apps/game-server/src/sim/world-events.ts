@@ -1,5 +1,6 @@
 /**
- * WORLD v6 map events on the server (rules: @extract/shared world-events.ts): supply drops, hot
+ * WORLD v6 map events on the server (rules: @extract/shared world-events.ts): supply drops (a hex tile's
+ * by its tier, planTileAirdrops; the Steppe's 2–3, planSupplyDrops), hot
  * zones and combat signals — what pulls 24 players on the 20-block map into the same fights.
  *
  * Everything that must not be predictable comes from the shard's secret loot seed (schedules,
@@ -52,6 +53,7 @@ import {
   mulberry32,
   planHotZones,
   planSupplyDrops,
+  planTileAirdrops,
   quantizeFight,
   resolveCircle,
   rollEventLoot,
@@ -136,7 +138,10 @@ export class WorldEvents {
   constructor(private readonly m: Match, readonly enabled: boolean, override: WorldEventsOverride = {}) {
     const seed = m.lootSeed;
     const hasZones = m.map.zones.length > 0;
-    const dropPlans = override.drops ?? (enabled && hasZones ? planSupplyDrops(seed, WORLD_CYCLE(m)) : []);
+    // Hex tiles plan their airdrops by tier (HW §9.10, §10.7: T1 none, T2 one with p 0.5, T3 one, T4 1–2).
+    const dropPlans = override.drops ?? (enabled && hasZones
+      ? m.tile ? planTileAirdrops(seed, m.tile.tier, WORLD_CYCLE(m)) : planSupplyDrops(seed, WORLD_CYCLE(m))
+      : []);
     const hotPlans = override.hots ?? (enabled && hasZones ? planHotZones(seed, WORLD_CYCLE(m)) : []);
     this.budget = { left: eventJunkBudgetCr(m.mint.params.tier) };
     this.drops = dropPlans.map((plan) => ({

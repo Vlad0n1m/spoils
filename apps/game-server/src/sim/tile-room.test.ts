@@ -16,8 +16,10 @@ import {
   EVAC_FLARE_DEF,
   LOCK_STATE,
   NPC,
+  LOOT_SOURCES,
   NPC_TILE,
   SERVER,
+  STAKE,
   SERVER_TICK_MS,
   SITE_KINDS,
   TILE,
@@ -26,6 +28,7 @@ import {
   circleIsFree,
   hexLayout,
   mulberry32,
+  planTileAirdrops,
   siteKindOn,
   siteWindow,
   tileCycleOf,
@@ -122,6 +125,49 @@ test("crash reopen (HW §5.5): every container empty, no floor loot, budget, eve
   // A normal room of the same tile has its containers untouched.
   const normal = tileMatch(T2).m;
   assert.equal(normal.state.containerState[0], CONTAINER_STATE.UNTOUCHED);
+});
+
+test("airdrops by tile tier (HW §9.10, §10.7): T1 none, T2 0–1, T3 one, T4 1–2 per cycle; never the Steppe's 2–3", () => {
+  const counts = new Map<string, Set<number>>();
+  for (const key of [T1, T2, T3, T4]) {
+    const tier = L.byKey.get(key)!.tier;
+    const seen = new Set<number>();
+    for (const lootSeed of [1, 99, 12345, 7, 8, 9, 10, 11]) {
+      const { m } = tileMatch(key, { lootSeed });
+      assert.ok(m.worldEvents.enabled && m.map.zones.length > 0, `${key}: events on, zones present`);
+      const plans = m.worldEvents.drops.map((d) => d.plan);
+      assert.deepEqual(plans, planTileAirdrops(lootSeed, tier, TILE.CYCLE_MS));
+      seen.add(plans.length);
+    }
+    counts.set(key, seen);
+  }
+  assert.deepEqual([...counts.get(T1)!], [0], "T1: no airdrop crates at all");
+  for (const n of counts.get(T2)!) assert.ok(n === 0 || n === 1);
+  assert.deepEqual([...counts.get(T3)!], [1]);
+  for (const n of counts.get(T4)!) assert.ok(n === 1 || n === 2);
+  assert.equal(counts.get(T2)!.size, 2, "T2 rolls its 0.5 chance per tile cycle");
+  assert.equal(counts.get(T4)!.size, 2, "T4 has one or two");
+  // A crash reopen plans none.
+  assert.equal(tileMatch(T3, { reopenEmpty: true }).m.worldEvents.drops.length, 0);
+});
+
+test("a tile crate is one airdrop of the tile's tier: a weapon and an armor of its mix, from the budget", () => {
+  const plan = { drops: [{ n: 1, announceAt: 60_000, landAt: 120_000 }], hots: [] };
+  for (const key of [T3, T4]) {
+    const tier = L.byKey.get(key)!.tier as 3 | 4;
+    const a = LOOT_SOURCES.AIRDROPS[tier]!;
+    for (const lootSeed of [1, 2, 3]) {
+      const { m, wall } = tileMatch(key, { mint: true, lootSeed, worldEventsOverride: plan });
+      for (let i = 0; i < 40; i++) m.mint.credits.push({ stakeCents: STAKE.FULL[tier], atMs: 0, placeAt: 1e12 });
+      enter(m, "alice");
+      jump(m, wall, 125_000);
+      const us = m.containers.targets.get("ksd1")!.items.filter((it) => it.uid);
+      assert.equal(us.length, 2, `${key} seed ${lootSeed}: one weapon and one armor (no second pair from a per-crate count)`);
+      const [w, g] = us;
+      assert.equal(m.mint.info.get(w!.uid)?.src, "mint");
+      assert.ok(a.armor.some((x) => x.def === g!.def), `${key}: ${g!.def} from the tier's armor mix`);
+    }
+  }
 });
 
 test("sleep (HW §5.5): an empty room sleeps after SERVER.SLEEP_AFTER_MS, wakes on admission; containers keep their roll", () => {

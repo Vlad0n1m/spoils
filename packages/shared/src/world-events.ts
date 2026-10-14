@@ -4,8 +4,9 @@
  * game server, the client and the tests share one definition; the game server's
  * sim/world-events.ts runs them.
  *
- * - SUPPLY DROP: 2–3 per cycle at times drawn from the shard's secret loot seed (first announce at
- *   ≥ 8:00, last landing ≥ 6 min before the wipe). Announced to everyone 60 s before landing with a
+ * - SUPPLY DROP: 2–3 per cycle on the Steppe (planSupplyDrops); on a hex tile by its tier (planTileAirdrops,
+ *   HW §9.10/§10.7: T1 none, T2 one with p 0.5, T3 one, T4 one or two); at times drawn from the room's secret
+ *   loot seed (first announce at ≥ 8:00, last landing ≥ 6 min before the wipe). Announced to everyone 60 s before landing with a
  *   400 px zone circle (the exact point is somewhere inside it); at landing the crate (a search
  *   target, Corpse id "sd<n>") lands with a flare / smoke column and a loud world sound. Contents:
  *   SUPPLY_DROP_LOOT (CR economy) plus the airdrop uniques of the room's tier (loot v2, HW §10.7:
@@ -33,7 +34,7 @@ import { WORLD } from "./constants.js";
 import { HOT_ZONE_XP_MULT } from "./economy.js";
 import { itemDef } from "./item-defs.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
-import { CR_FLOW } from "./tile-loot.js";
+import { CR_FLOW, LOOT_SOURCES } from "./tile-loot.js";
 import type { TileTier } from "./world-rules.js";
 
 export const DROP = {
@@ -290,6 +291,7 @@ export function rollEventLoot(
 // ---------------------------------------------------------------- schedules (secret seed)
 
 const DROP_SALT = 0x5d0b_1e55;
+const TILE_DROP_SALT = 0x5d0b_7113;
 const HOT_SALT = 0x4071_2a3e;
 
 /** Seed of one event stream (drops / hot zones) of a shard. */
@@ -312,6 +314,28 @@ export interface DropPlan {
 export function planSupplyDrops(lootSeed: number, cycleMs: number = WORLD.MAP_MS): DropPlan[] {
   const rng = mulberry32(eventSeed(lootSeed, DROP_SALT));
   const count = DROP.COUNT_MIN + Math.floor(rng() * (DROP.COUNT_MAX - DROP.COUNT_MIN + 1));
+  return spreadDrops(rng, count, cycleMs);
+}
+
+/**
+ * Airdrops of one hex tile cycle (HW §9.10, §10.7; LOOT_SOURCES.AIRDROPS of the tile's tier): T1 none, T2 one
+ * with p 0.5, T3 one, T4 one or two. The chance and the count roll once per tile cycle from the secret loot
+ * seed, the landings spread like planSupplyDrops; each crate carries one airdrop's uniques (alpha-loot.ts
+ * rollAirdropCrate) plus DROP.ROLLS consumable rolls. The event tile's own limits (at most one, away from the
+ * yard and its start, §9.10) are WP-10's.
+ */
+export function planTileAirdrops(lootSeed: number, tier: TileTier, cycleMs: number): DropPlan[] {
+  const a = LOOT_SOURCES.AIRDROPS[tier];
+  if (!a) return [];
+  const rng = mulberry32(eventSeed(lootSeed, TILE_DROP_SALT));
+  const hit = rng() < a.chance;
+  const [lo, hi] = a.count;
+  const count = lo + Math.floor(rng() * (hi - lo + 1));
+  return hit && count > 0 ? spreadDrops(rng, count, cycleMs) : [];
+}
+
+/** `count` landings over [FIRST_ANNOUNCE_MS + WARN_MS, cycleMs − NO_LAND_LAST_MS] in equal segments. */
+function spreadDrops(rng: Rng, count: number, cycleMs: number): DropPlan[] {
   const from = DROP.FIRST_ANNOUNCE_MS + DROP.WARN_MS;
   const to = cycleMs - DROP.NO_LAND_LAST_MS;
   const seg = (to - from) / count;

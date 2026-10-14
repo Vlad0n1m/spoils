@@ -199,15 +199,23 @@ export function rollAirdropUniques(rng: Rng, tier: TileTier, legendary = false):
   const [lo, hi] = a.count;
   const n = lo + Math.floor(rng() * (hi - lo + 1));
   if (!hit) return [];
-  const dur = MINT_TABLES.TIERS[tier].dur;
   const out: LootUnique[] = [];
-  for (let k = 0; k < n; k++) {
-    const w = rollWeapon(rng, MINT_TABLES.WEAPON_TYPES, a.weapon, legendary && out.every((u) => u.rarity < 3));
-    const g = rollGear(rng, a.armor);
-    out.push({ ...w, dur: rollDur(rng, dur) });
-    out.push({ ...g, dur: rollDur(rng, dur) });
-  }
+  for (let k = 0; k < n; k++) out.push(...rollAirdropCrate(rng, tier, legendary && out.every((u) => u.rarity < 3)));
   return out;
+}
+
+/**
+ * One airdrop crate of a room of `tier` (LOOT_SOURCES.AIRDROPS; T1: none): a weapon of the tier's rarity mix
+ * and an armor of its mix, durability by MINT_TABLES[tier] — no chance and no count: a hex tile rolls those
+ * once per cycle when it plans its crates (world-events planTileAirdrops). Draws: four.
+ */
+export function rollAirdropCrate(rng: Rng, tier: TileTier, legendary = false): LootUnique[] {
+  const a = LOOT_SOURCES.AIRDROPS[tier];
+  if (!a) return [];
+  const dur = MINT_TABLES.TIERS[tier].dur;
+  const w = rollWeapon(rng, MINT_TABLES.WEAPON_TYPES, a.weapon, legendary);
+  const g = rollGear(rng, a.armor);
+  return [{ ...w, dur: rollDur(rng, dur) }, { ...g, dur: rollDur(rng, dur) }];
 }
 
 /** The gear mix of `tier`'s mint table, each level `up` higher (capped at 3; backpack_4 stays). */
