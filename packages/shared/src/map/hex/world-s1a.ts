@@ -5,7 +5,7 @@ import type { WorldMeta } from "./tile.js";
 export const WORLD_META_S1A: WorldMeta = {
   "layoutId": "s1a",
   "genVersion": 1,
-  "worldDigest": "3f0e65e4",
+  "worldDigest": "09fb1cdb",
   "tiles": [
     {
       "key": "1,0",
@@ -685,7 +685,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Saltmarsh",
       "tier": 2,
       "biome": "badlands",
-      "hash": "0defe2ee",
+      "hash": "a8c65663",
       "zones": [
         {
           "id": "z0",
@@ -1603,7 +1603,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Blackrock",
       "tier": 3,
       "biome": "badlands",
-      "hash": "300b9c80",
+      "hash": "cd6c21f3",
       "zones": [
         {
           "id": "z0",

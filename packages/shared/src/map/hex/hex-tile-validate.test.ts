@@ -322,6 +322,15 @@ const cases: Case[] = [
     want: /^set idle cuts off \d+ reached cells$/,
   },
   {
+    name: "arrival point under a set",
+    map: T2,
+    f: (m) => {
+      const a = G1.arrivals[0]!;
+      m.site!.sets[SITE_KINDS.indexOf("convoy")]!.rects.push({ x: a.x - 56, y: a.y - 112, w: 112, h: 224, f: SOLID.MOVE | SOLID.SHOT, k: "car" });
+    },
+    want: /^gate \d arrival 0 under the convoy set$/,
+  },
+  {
     // The convoy's wrecks stand along its path, gate to gate: the check covers the whole tile, not the field.
     name: "convoy wrecks cut off ground outside the yard",
     map: T2,

@@ -300,7 +300,12 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   const g = buildWalkGrid({ width: W, height: H }, idx);
   const start0 = def.tier === 1 ? ctx.extracts.find((e) => e.id === "E0")! : edgeToXY(gateSlots[0]!, 0, GATE.ARRIVALS.V_MIN);
   let reached = floodWalk(g, start0.x, start0.y);
+  // Arrival points keep off the yard's field and every building set's solids (the convoy's wrecks stand
+  // along its path, near its two gates): a set switched on never covers an arrival point.
   const avoid: Rect[] = field ? [field] : [];
+  for (const set of site?.sets ?? []) {
+    avoid.push(...set.rects.map((q) => ({ x: q.x, y: q.y, w: q.w, h: q.h })), ...set.circles.map((c) => ({ x: c.x - c.r, y: c.y - c.r, w: 2 * c.r, h: 2 * c.r })));
+  }
   const zoneRects = zones.map((z) => z.rect);
   const screens: MapCircle[] = [];
   const tileGates: TileGate[] = [];
@@ -759,6 +764,16 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
       // The band of GATE.ARRIVALS in edge coordinates (±1 px: points are whole pixels).
       const { u, v } = xyToEdge(gt.slot as EdgeSlot, a.x, a.y);
       if (v < A.V_MIN - 1 || v > A.V_MAX + 1 || Math.abs(u) > A.U_MAX + 1) errors.push(`gate ${gt.slot} arrival ${a.x},${a.y} outside the band (u ${Math.round(u)}, v ${Math.round(v)})`);
+    }
+    // No building set covers an arrival point when it is switched on (PLAYER.RADIUS + 8: the arrival's own clearance).
+    const ac = PLAYER.RADIUS + 8;
+    for (const set of map.site?.sets ?? []) {
+      gt.arrivals.forEach((a, i) => {
+        const under =
+          set.rects.some((q) => (q.f & SOLID.MOVE) !== 0 && rectDist2(q, a.x, a.y) < ac * ac) ||
+          set.circles.some((c) => (c.f & SOLID.MOVE) !== 0 && d2(c.x, c.y, a.x, a.y) < (c.r + ac) * (c.r + ac));
+        if (under) errors.push(`gate ${gt.slot} arrival ${i} under the ${set.kind} set`);
+      });
     }
     const vis = arrivalVisibility(idx, gt.arrivals);
     const worst = Math.max(0, ...vis);
