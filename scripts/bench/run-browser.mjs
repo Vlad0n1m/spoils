@@ -137,6 +137,29 @@ const DUTY = flag("duty");
 const DUTY_QUANTUM_US = Math.max(200, Number(arg("duty-quantum", "1000")));
 
 /**
+ * Child processes to end if this script is interrupted (Ctrl+C, kill): a duty helper outliving its runner
+ * keeps slicing, and a WebKit host keeps its window for an hour. The duty helper continues its pids on exit.
+ * @type {Set<import("node:child_process").ChildProcess>}
+ */
+const children = new Set();
+for (const sig of /** @type {const} */ (["SIGINT", "SIGTERM", "SIGHUP"])) {
+  process.on(sig, () => {
+    for (const c of children) c.kill("SIGTERM");
+    process.exit(130);
+  });
+}
+/**
+ * @template {import("node:child_process").ChildProcess} C
+ * @param {C} c
+ * @returns {C}
+ */
+function track(c) {
+  children.add(c);
+  c.once("exit", () => children.delete(c));
+  return c;
+}
+
+/**
  * A native helper in scripts/bench/out/, (re)built when the source is newer.
  * @param {string} name
  * @param {(src: string, exe: string) => [string, string[]]} compile
@@ -159,7 +182,7 @@ function nativeTool(name, src, compile) {
  */
 function startDuty(pids, rate) {
   const exe = nativeTool("duty", "duty.c", (src, out) => ["cc", ["-O2", "-o", out, src]]);
-  const child = spawn(exe, [String(DUTY_QUANTUM_US), String(rate), ...pids.map(String)], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = track(spawn(exe, [String(DUTY_QUANTUM_US), String(rate), ...pids.map(String)], { stdio: ["ignore", "pipe", "inherit"] }));
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   const exited = new Promise((ok) => child.once("exit", ok));
@@ -511,7 +534,7 @@ async function webkitSuite(origin, rates, hops) {
     for (const [i, tab] of webkitChain(origin, hops, rate > 1).entries()) {
       await waitQuiet();
       const load1 = Math.round(os.loadavg()[0] * 10) / 10;
-      const host = spawn(exe, [tab.url, "--seconds", "3600"], { stdio: ["ignore", "pipe", "inherit"] });
+      const host = track(spawn(exe, [tab.url, "--seconds", "3600"], { stdio: ["ignore", "pipe", "inherit"] }));
       /** @type {string[]} */
       const log = [];
       /** @type {ReturnType<typeof startDuty> | null} */
