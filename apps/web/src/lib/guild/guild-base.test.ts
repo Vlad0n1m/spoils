@@ -1,0 +1,381 @@
+/**
+ * WP-12 against the package's test database (docs/HEX_WORLD_PLAN.md WP-12; GUILD_SEASON_RULES.md §4–§5):
+ * the base (gates replaced by economy_params.released_resources, a double upgrade upgrades once, the oil
+ * reserve), the ration (every condition, L1 included, fuel and sleep, once a day, bound stacks), the shared
+ * storage (tenure, bound items and rations refused, slots, the members' daily take, clean = false), the
+ * membership history and scoreHolders before and after T−21 (leave, kick, a join elsewhere), a big kick
+ * after 24 h with the officers' veto, a disband after 72 h and its lock, the recruit seats and their term,
+ * the M-7 tag hold, the merge's guild exit, the guild_base invariant.
+ * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_12_guild_base \
+ *   ../game-server/node_modules/.bin/tsx --test src/lib/guild/guild-base.test.ts
+ */
+process.env.GAME_SERVER_HMAC_SECRET ??= "guild-base-test-secret-0123456789abcdef";
+process.env.DATABASE_URL ??= "postgresql://localhost:5432/extract_test";
+process.env.SOLANA_RPC_URL ??= "http://127.0.0.1:8899";
+process.env.SESSION_SECRET ??= "guild-base-test-session-secret-0123456789";
+
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { BASE, GUILD, SEASON_RULES, baseLevel, rationKit } from "@extract/shared";
+import { executeMerge } from "../account/merge";
+import { checkInvariants } from "../admin/invariants";
+import { guildBaseCheck } from "../admin/invariants/guild-base";
+import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import type { SeasonInfo } from "../season/config";
+import { baseParams, getBaseState, upgradeBase } from "./base";
+import { foundGuild, getGuildState, guildAction, type GuildAction, type GuildActionInput } from "./guild";
+import { guildSpans, prizeHoldersOf, scoreHoldersOf } from "./holders";
+import { recruitTermSweep, runDuePending } from "./members";
+import { claimRation } from "./ration";
+import { depositToStorage, withdrawFromStorage } from "./storage";
+
+const { db, pool } = openTestDb();
+before(() => lockTestDb(pool));
+after(() => closeTestDb(pool));
+
+const H = 3_600_000;
+const DAY = 24 * H;
+/** Season 1 runs 100 days to END; the roster lock is END − 21 days. */
+const END = Date.UTC(2027, 0, 22);
+const START = END - SEASON_RULES.LENGTH_DAYS * DAY;
+const LOCK = END - SEASON_RULES.ROSTER_LOCK_DAYS * DAY;
+const NOW = START + 40 * DAY + 12 * H;
+const SEASON: SeasonInfo = { id: "s1", pointsId: "s1", name: "Season 1", endsAt: END, preseason: false };
+
+const ENV = { end: process.env.SPOILS_SEASON_END, pre: process.env.SPOILS_PRESEASON, id: process.env.SPOILS_SEASON_ID };
+beforeEach(async () => {
+  // The guild actions read the season from the env (lib/season/config.ts): Season 1 with an end date.
+  process.env.SPOILS_SEASON_END = new Date(END).toISOString();
+  process.env.SPOILS_PRESEASON = "0";
+  process.env.SPOILS_SEASON_ID = "s1";
+  await resetDb(db);
+  await db.execute(sql`truncate table guilds, season_points, season_guild_weeks restart identity cascade`);
+});
+afterEach(() => {
+  for (const [k, v] of [["SPOILS_SEASON_END", ENV.end], ["SPOILS_PRESEASON", ENV.pre], ["SPOILS_SEASON_ID", ENV.id]] as const) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+interface U {
+  id: string;
+  nick: string;
+}
+async function user(o: { level?: number; ageMs?: number } = {}): Promise<U> {
+  const nick = `u${randomUUID().slice(0, 8)}`;
+  const id = (await makeUser(db, nick)).toLowerCase();
+  await db.execute(sql`update users set level = ${o.level ?? 12}, created_at = ${new Date(NOW - (o.ageMs ?? 30 * DAY))} where id = ${id}::uuid`);
+  return { id, nick };
+}
+const act = (u: U, action: GuildAction, input: GuildActionInput = {}, now = NOW) => guildAction(db, u.id, action, input, now);
+
+/** A guild founded `at` by `leader` (open to join), members joined at `at` too. */
+async function guild(leader: U, members: U[] = [], at = NOW - 30 * DAY, tag = `G${randomUUID().slice(0, 3).toUpperCase()}`): Promise<{ id: string; tag: string }> {
+  const g = await db.transaction((tx) => foundGuild(tx, leader.id, `Crew ${tag}`, tag, at));
+  assert.ok((await act(leader, "settings", { joinMode: "open" }, at)).ok);
+  for (const m of members) assert.ok((await act(m, "join", { tag }, at)).ok);
+  return { id: g.id.toLowerCase(), tag };
+}
+const store = (guildId: string, bp: Partial<Record<string, number>>) =>
+  Promise.all(Object.entries(bp).map(([r, v]) => db.execute(sql`
+    insert into guild_base_store (guild_id, resource, bp) values (${guildId}::uuid, ${r}, ${v})
+    on conflict (guild_id, resource) do update set bp = excluded.bp`)));
+const storeOf = async (guildId: string) => {
+  const r = await db.execute<{ resource: string; bp: string }>(sql`select resource, bp from guild_base_store where guild_id = ${guildId}::uuid`);
+  return Object.fromEntries(r.rows.map((x) => [x.resource, Number(x.bp)]));
+};
+const points = (guildId: string, u: U, pts: number) =>
+  db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+    values ('s1', ${guildId}::uuid, ${u.id}::uuid, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(NOW - DAY)})`);
+const session = (u: U, at = NOW - H, onMapMs = BASE.RATION.SESSION_MIN_MS) =>
+  db.execute(sql`insert into raid_exits (match_id, user_id, exit, report, on_map_ms, at)
+    values (${randomUUID()}::uuid, ${u.id}::uuid, 'extract', '{}'::jsonb, ${onMapMs}, ${new Date(at)})`);
+const stack = async (u: U, def: string) => {
+  const r = await db.execute<{ qty: number }>(sql`select qty from stash_stacks where user_id = ${u.id}::uuid and def_id = ${def}`);
+  return Number(r.rows[0]?.qty ?? 0);
+};
+
+describe("base: gates, upgrade (B-1, B-3)", () => {
+  test("the gate reads released_resources: before electronics is live, L4 takes any 600 BP; a double upgrade upgrades once", async () => {
+    const a = await user();
+    const o = await user();
+    const g = await guild(a, [o]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    await db.execute(sql`update guild_bases set level = 3 where guild_id = ${g.id}::uuid`);
+    // Day 41: phase 2 (electronics) came out on day 15, so it is live; hold it back by the param instead.
+    await db.execute(sql`insert into economy_params (key, value) values ('released_resources', ${JSON.stringify({ oil: new Date(START).toISOString(), water: new Date(START).toISOString() })}::jsonb)
+      on conflict (key) do update set value = excluded.value`);
+    assert.deepEqual(Object.keys((await baseParams(db, SEASON)).released).sort(), ["oil", "water"]);
+    await store(g.id, { oil: 400, water: 2_700 });
+    const st = (await getBaseState(db, o.id, NOW, SEASON))!;
+    assert.equal(st.levelLabel, "Lv 3 · Outpost");
+    assert.deepEqual(st.next!.gates.map((x) => [x.label, x.ok, x.replaced]), [["Electronics not released — any 600 BP", true, true]]);
+    assert.equal(st.next!.canUpgrade, true);
+    // Two officers click at once: one upgrade, the other sees the level changed.
+    const [r1, r2] = await Promise.all([upgradeBase(db, a.id, 4, NOW, SEASON), upgradeBase(db, o.id, 4, NOW, SEASON)]);
+    assert.deepEqual([r1.ok, r2.ok].sort(), [false, true]);
+    const bad = r1.ok ? r2 : r1;
+    assert.equal(!bad.ok && bad.code, "level_changed");
+    const left = await storeOf(g.id);
+    assert.equal(left.oil! + left.water!, 400 + 2_700 - baseLevel(4).stepBp, "the step's BP left the store once");
+    assert.ok(left.oil! >= 2 * baseLevel(4).oilPerRationBp * BASE.UPGRADE_KEEP_OIL_DAYS, "7 days of ration oil kept");
+    const log = (await getBaseState(db, a.id, NOW, SEASON))!.log;
+    assert.match(log[0]!.text, /Upgraded the base to Lv 4 · Depot/);
+    // A member cannot upgrade; the next step's gate is live electronics ≥ … once released long enough.
+    const m = await user();
+    assert.ok((await act(m, "join", { tag: g.tag })).ok);
+    assert.deepEqual(await upgradeBase(db, m.id, 5, NOW, SEASON), { ok: false, code: "not_officer" });
+  });
+
+  test("the oil reserve: an upgrade that would burn the last week of rations is refused, nothing spent", async () => {
+    const a = await user();
+    const g = await guild(a);
+    await db.execute(sql`update guild_bases set level = 1 where guild_id = ${g.id}::uuid`);
+    await store(g.id, { water: 1_499, oil: 1 });
+    const r = await upgradeBase(db, a.id, 2, NOW, SEASON);
+    assert.deepEqual(r, { ok: false, code: "oil_reserve" });
+    assert.deepEqual(await storeOf(g.id), { water: 1_499, oil: 1 });
+  });
+});
+
+describe("ration and fuel (B-4, B-5)", () => {
+  test("from L1: every condition in turn, then the claim burns oil once a day and lands as bound ration stacks", async () => {
+    const a = await user();
+    const g = await guild(a, [], NOW - 2 * DAY);
+    const deny = async () => (await getBaseState(db, a.id, NOW, SEASON))!.ration.deny;
+    assert.equal((await getBaseState(db, a.id, NOW, SEASON))!.level, 1);
+    assert.equal(await deny(), BASE.RATION.ASLEEP_LABEL, "no oil: the base sleeps");
+    assert.deepEqual(await claimRation(db, a.id, "light", NOW), { ok: false, code: "ration_asleep" });
+    await store(g.id, { oil: 10.25 });
+    assert.equal((await getBaseState(db, a.id, NOW, SEASON))!.power.label, "Powered · 41 rations of oil");
+    assert.match((await deny())!, /Play a raid of 8 min first/);
+    await session(a, NOW - 25 * H);
+    assert.match((await deny())!, /Play a raid/, "a session older than 24 h does not count");
+    await session(a, NOW - H, BASE.RATION.SESSION_MIN_MS - 1);
+    assert.match((await deny())!, /Play a raid/, "a short session does not count");
+    await session(a, NOW - H);
+    assert.equal(await deny(), null);
+    await db.execute(sql`update users set level = ${BASE.RATION.MIN_LEVEL - 1} where id = ${a.id}::uuid`);
+    assert.deepEqual(await claimRation(db, a.id, "light", NOW), { ok: false, code: "ration_level" });
+    await db.execute(sql`update users set level = ${BASE.RATION.MIN_LEVEL}, created_at = ${new Date(NOW - BASE.RATION.ACCOUNT_AGE_MS + H)} where id = ${a.id}::uuid`);
+    assert.deepEqual(await claimRation(db, a.id, "light", NOW), { ok: false, code: "ration_account_age" });
+    await db.execute(sql`update users set created_at = ${new Date(NOW - 30 * DAY)} where id = ${a.id}::uuid`);
+    assert.deepEqual(await claimRation(db, a.id, "rockets", NOW), { ok: false, code: "bad_kit" });
+    const [c1, c2] = await Promise.all([claimRation(db, a.id, "shell", NOW), claimRation(db, a.id, "shell", NOW)]);
+    assert.deepEqual([c1.ok, c2.ok].sort(), [false, true], "a double click claims once");
+    for (const k of rationKit("shell")) assert.equal(await stack(a, k.def), k.qty);
+    assert.equal(await stack(a, "ammo_shell"), 0, "never the bought stack");
+    assert.equal((await storeOf(g.id)).oil, 10.25 - baseLevel(1).oilPerRationBp);
+    assert.deepEqual(await claimRation(db, a.id, "light", NOW + H), { ok: false, code: "ration_claimed" });
+    // The next UTC day it comes again.
+    await session(a, NOW + DAY - H);
+    assert.ok((await claimRation(db, a.id, "light", NOW + DAY)).ok);
+  });
+
+  test("tenure ≥ 24 h in the guild (a kick and a return do not reset it)", async () => {
+    const a = await user();
+    const b = await user();
+    const g = await guild(a, [], NOW - 10 * DAY);
+    await store(g.id, { oil: 5 });
+    assert.ok((await act(b, "join", { tag: g.tag }, NOW - 13 * H)).ok);
+    await session(b, NOW - 12 * H - 1);
+    assert.deepEqual(await claimRation(db, b.id, "light", NOW - 12 * H), { ok: false, code: "ration_tenure" });
+    assert.ok((await act(a, "kick", { nickname: b.nick }, NOW - 12 * H)).ok);
+    // Back after the 12 h pause (GUILD.LEAVE_COOLDOWN_MS): the hour before the kick still counts.
+    assert.equal(GUILD.LEAVE_COOLDOWN_MS, 12 * H);
+    assert.ok((await act(b, "join", { tag: g.tag }, NOW)).ok);
+    await session(b, NOW + H);
+    assert.deepEqual(await claimRation(db, b.id, "light", NOW + 22 * H), { ok: false, code: "ration_tenure" }, "1 h + 22 h");
+    assert.ok((await claimRation(db, b.id, "light", NOW + 23 * H)).ok, "1 h + 23 h = 24 h");
+  });
+});
+
+describe("shared storage (B-6)", () => {
+  test("tenure, bound items and rations refused, slots by level, members ≤ 3 a day, clean = false, the journal", async () => {
+    const a = await user();
+    const m = await user();
+    const g = await guild(a, [m], NOW - 3 * DAY);
+    const rifle = (await makeItem(db, { def: "rifle", ownerId: m.id })).toLowerCase();
+    const bound = await makeItem(db, { def: "smg", ownerId: m.id, bound: true });
+    await db.execute(sql`insert into stash_stacks (user_id, def_id, qty) values (${m.id}::uuid, 'ammo_light', 500), (${m.id}::uuid, 'ration_ammo_light', 60)`);
+    const fresh = await user();
+    assert.ok((await act(fresh, "join", { tag: g.tag })).ok);
+    const freshItem = await makeItem(db, { def: "pistol", ownerId: fresh.id });
+    assert.deepEqual(await depositToStorage(db, fresh.id, { itemId: freshItem }, NOW), { ok: false, code: "storage_tenure" });
+    assert.deepEqual(await depositToStorage(db, m.id, { itemId: bound }, NOW), { ok: false, code: "storage_bound" });
+    assert.deepEqual(await depositToStorage(db, m.id, { def: "ration_ammo_light", qty: 60 }, NOW), { ok: false, code: "storage_bound" });
+    assert.ok((await depositToStorage(db, m.id, { itemId: rifle }, NOW)).ok);
+    const it = await db.execute<{ state: string; owner_id: string | null; clean: boolean }>(sql`select state, owner_id, clean from items where id = ${rifle}::uuid`);
+    assert.deepEqual(it.rows[0], { state: "guild_store", owner_id: null, clean: false });
+    // L1: 20 slots — the rifle + 19 slots of light ammo (60 a slot) fit, one more round does not.
+    const per = 60;
+    assert.ok((await depositToStorage(db, m.id, { def: "ammo_light", qty: 19 * per }, NOW)).ok === false, "only 500 in the stash");
+    assert.ok((await depositToStorage(db, m.id, { def: "ammo_light", qty: 480 }, NOW)).ok);
+    assert.equal(await stack(m, "ammo_light"), 20);
+    await db.execute(sql`update stash_stacks set qty = 2000 where user_id = ${m.id}::uuid and def_id = 'ammo_light'`);
+    assert.ok((await depositToStorage(db, m.id, { def: "ammo_light", qty: 11 * per }, NOW)).ok, "8 + 11 = 19 slots + the rifle");
+    assert.deepEqual(await depositToStorage(db, m.id, { def: "ammo_light", qty: 1 }, NOW), { ok: false, code: "storage_full" });
+    // Members take ≤ 3 a day (a stack take is one slot at most); officers without a limit.
+    const st = (await getBaseState(db, m.id, NOW, SEASON))!;
+    assert.equal(st.storage.label, "Storage 20/20");
+    const rows = st.storage.rows;
+    const ammoRow = rows.find((r) => r.def === "ammo_light")!;
+    const rifleRow = rows.find((r) => r.itemId === rifle)!;
+    const t1 = await withdrawFromStorage(db, m.id, { id: ammoRow.id }, NOW);
+    assert.deepEqual(t1, { ok: true, name: "Light ammo", qty: per }, "one slot of the stack");
+    assert.ok((await withdrawFromStorage(db, m.id, { id: ammoRow.id, qty: 5 }, NOW)).ok);
+    assert.ok((await withdrawFromStorage(db, m.id, { id: rifleRow.id }, NOW)).ok);
+    assert.deepEqual(await withdrawFromStorage(db, m.id, { id: ammoRow.id, qty: 1 }, NOW), { ok: false, code: "storage_take_limit" });
+    assert.ok((await withdrawFromStorage(db, a.id, { id: ammoRow.id }, NOW)).ok, "the leader takes the rest");
+    assert.equal((await getBaseState(db, m.id, NOW, SEASON))!.storage.rows.length, 0);
+    const back = await db.execute<{ state: string; owner_id: string; clean: boolean }>(sql`select state, owner_id, clean from items where id = ${rifle}::uuid`);
+    assert.deepEqual(back.rows[0], { state: "in_stash", owner_id: m.id, clean: false }, "never clean again");
+    const log = (await getBaseState(db, a.id, NOW, SEASON))!.log.map((l) => l.kind);
+    assert.deepEqual(log.filter((k) => k === "deposit").length, 3);
+    assert.deepEqual(log.filter((k) => k === "withdraw").length, 4);
+    assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
+  });
+});
+
+describe("history and score holders (M-4, M-5, M-8)", () => {
+  test("before T−21 a leaver's points leave the score, a kicked member keeps them until joining elsewhere; from the lock the roster is frozen", async () => {
+    const a = await user();
+    const [stay, leaver, kicked, kickedAway, late] = await Promise.all([user(), user(), user(), user(), user()]);
+    const g = await guild(a, [stay, leaver, kicked, kickedAway], NOW - 30 * DAY);
+    const other = await guild(await user(), [], NOW - 30 * DAY);
+    const t = NOW;
+    assert.ok((await act(leaver, "leave", {}, t)).ok);
+    assert.ok((await act(a, "kick", { nickname: kicked.nick }, t)).ok);
+    assert.ok((await act(a, "kick", { nickname: kickedAway.nick }, t)).ok);
+    assert.ok((await act(kickedAway, "join", { tag: other.tag }, t + GUILD.LEAVE_COOLDOWN_MS)).ok);
+    const at = t + GUILD.LEAVE_COOLDOWN_MS + H;
+    assert.deepEqual(await scoreHoldersOf(db, g.id, at, LOCK), [a.id, stay.id, kicked.id].sort());
+    assert.deepEqual(await prizeHoldersOf(db, g.id, at, LOCK), [a.id, stay.id, kicked.id].sort());
+    // From the lock on: the roster at T−21 in full; a later leaver stays a score holder, loses the prize right.
+    assert.ok((await act(stay, "leave", {}, LOCK + DAY)).ok);
+    assert.ok((await act(late, "join", { tag: g.tag }, LOCK + 2 * DAY)).ok);
+    assert.deepEqual(await scoreHoldersOf(db, g.id, LOCK + 3 * DAY, LOCK), [a.id, stay.id, kicked.id].sort());
+    assert.deepEqual(await prizeHoldersOf(db, g.id, LOCK + 3 * DAY, LOCK), [a.id, kicked.id].sort());
+    // The spans are the contract's columns.
+    const spans = await guildSpans(db, [g.id]);
+    assert.deepEqual(spans.filter((s) => s.userId === kickedAway.id).map((s) => s.end), ["kicked", null]);
+    const lbl = await getGuildState(db, a.id, LOCK + 3 * DAY);
+    assert.equal(lbl.guild!.season.rosterLocked, true);
+    assert.equal(lbl.guild!.season.leaveLabel, `Roster is locked: your points stay in [${g.tag}]'s score, but you lose your prize share`);
+    assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
+  });
+});
+
+describe("delayed actions (M-5, M-6)", () => {
+  test("a big contributor's kick: leader only, runs after 24 h unless an officer cancels", async () => {
+    const a = await user();
+    const [o, big, small] = await Promise.all([user(), user(), user()]);
+    const g = await guild(a, [o, big, small]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    await points(g.id, a, 900);
+    await points(g.id, big, 100);
+    await points(g.id, small, 1);
+    assert.deepEqual(await act(o, "kick", { nickname: big.nick }), { ok: false, code: "not_leader" });
+    assert.ok((await act(o, "kick", { nickname: small.nick })).ok, "≤ 2 %: at once");
+    const r = await act(a, "kick", { nickname: big.nick });
+    assert.ok(r.ok && r.runAt === NOW + BASE.BIG_KICK_DELAY_MS);
+    const st = await getGuildState(db, o.id, NOW + H);
+    assert.deepEqual(st.guild!.pending.map((p) => p.label), [`Kick of ${big.nick} pending — any officer can cancel`]);
+    assert.ok((await act(o, "kick-cancel", { nickname: big.nick }, NOW + H)).ok);
+    assert.equal(await runDuePending(db, NOW + 2 * DAY, g.id, SEASON), 0);
+    assert.ok((await getGuildState(db, big.id, NOW + 2 * DAY)).guild, "still a member");
+    // Again, nobody cancels: out after 24 h, as kicked.
+    assert.ok((await act(a, "kick", { nickname: big.nick }, NOW + 2 * DAY)).ok);
+    assert.equal(await runDuePending(db, NOW + 3 * DAY - 1, g.id, SEASON), 0);
+    assert.equal(await runDuePending(db, NOW + 3 * DAY, g.id, SEASON), 1);
+    assert.equal((await getGuildState(db, big.id, NOW + 3 * DAY)).guild, null);
+    const end = await db.execute<{ end: string }>(sql`select "end" from guild_member_history where user_id = ${big.id}::uuid and ended_at is not null`);
+    assert.deepEqual(end.rows.map((x) => x.end), ["kicked"]);
+  });
+
+  test("disband of a guild with season points: tag typed, 72 h, an officer cancels; impossible after the roster lock", async () => {
+    const a = await user();
+    const o = await user();
+    const g = await guild(a, [o]);
+    assert.ok((await act(a, "promote", { nickname: o.nick })).ok);
+    await points(g.id, a, 50);
+    assert.deepEqual(await act(a, "disband", {}), { ok: false, code: "confirm_tag" });
+    const r = await act(a, "disband", { confirmTag: `[${g.tag.toLowerCase()}]` });
+    assert.ok(r.ok && r.runAt === NOW + BASE.DISBAND_DELAY_MS);
+    assert.ok((await act(o, "disband-cancel", {}, NOW + H)).ok);
+    assert.deepEqual(await act(o, "disband-cancel", {}, NOW + H), { ok: false, code: "no_pending" });
+    assert.ok((await act(a, "disband", { confirmTag: g.tag }, NOW + 2 * H)).ok);
+    assert.equal(await runDuePending(db, NOW + 2 * H + BASE.DISBAND_DELAY_MS, g.id, SEASON), 1);
+    const row = await db.execute<{ disbanded_at: Date | null }>(sql`select disbanded_at from guilds where id = ${g.id}::uuid`);
+    assert.ok(row.rows[0]!.disbanded_at);
+    // M-7: the tag is held until Final + 90 days — a new guild cannot take it, the archive row stays.
+    const hold = await db.execute<{ until: Date; reason: string }>(sql`select until, reason from guild_tag_holds where tag = ${g.tag}`);
+    assert.equal(hold.rows[0]!.reason, "season");
+    assert.equal(new Date(hold.rows[0]!.until).getTime(), END + (SEASON_RULES.FINAL_DAYS + BASE.TAG_HOLD_AFTER_FINAL_DAYS) * DAY);
+    const b = await user();
+    await assert.rejects(db.transaction((tx) => foundGuild(tx, b.id, "Copycats", g.tag, NOW + 30 * DAY)), /tag_taken/);
+    // After the roster lock: refused.
+    const c = await user();
+    const g2 = await guild(c);
+    await points(g2.id, c, 10);
+    assert.deepEqual(await act(c, "disband", { confirmTag: g2.tag }, LOCK + H), { ok: false, code: "disband_locked" });
+    // Without season points: at once, as before.
+    const d = await user();
+    const g3 = await guild(d);
+    const now3 = await act(d, "disband");
+    assert.ok(now3.ok && now3.runAt === undefined);
+    const gone = await db.execute<{ disbanded_at: Date | null }>(sql`select disbanded_at from guilds where id = ${g3.id}::uuid`);
+    assert.ok(gone.rows[0]!.disbanded_at);
+  });
+});
+
+describe("recruits (M-1, M-2)", () => {
+  test("below level 10 on a full guild: a recruit seat, a main seat when one frees, out as kicked after 21 days", async () => {
+    const a = await user();
+    const mains = await Promise.all(Array.from({ length: GUILD.MAX_MEMBERS - 1 }, () => user()));
+    const g = await guild(a, mains);
+    const [r1, r2] = [await user({ level: 3 }), await user({ level: 4 })];
+    assert.ok((await act(r1, "join", { tag: g.tag })).ok);
+    assert.ok((await act(r2, "join", { tag: g.tag }, NOW + H)).ok);
+    let st = await getGuildState(db, a.id, NOW + H);
+    assert.equal(st.guild!.seats.label, `Members ${GUILD.MAX_MEMBERS}/${BASE.SEATS} · Recruits 2/${BASE.RECRUIT_SLOTS}`);
+    assert.equal(st.guild!.members.find((m) => m.nickname === r1.nick)!.recruit, `Recruit · ${BASE.RECRUIT_TERM_DAYS} days left`);
+    // A main member leaves: the longest-waiting recruit takes the seat.
+    assert.ok((await act(mains[0]!, "leave", {}, NOW + 2 * H)).ok);
+    st = await getGuildState(db, a.id, NOW + 2 * H);
+    assert.equal(st.guild!.members.find((m) => m.nickname === r1.nick)!.recruit, null);
+    assert.equal(st.guild!.seats.recruits, 1);
+    // r2's term: 21 days after joining as a recruit.
+    assert.equal(await recruitTermSweep(db, NOW + H + BASE.RECRUIT_TERM_DAYS * DAY - 1), 0);
+    assert.equal(await recruitTermSweep(db, NOW + H + BASE.RECRUIT_TERM_DAYS * DAY), 1);
+    assert.equal((await getGuildState(db, r2.id, NOW + 22 * DAY)).guild, null);
+    const h = await db.execute<{ end: string; reason: string }>(sql`select "end", reason from guild_member_history where user_id = ${r2.id}::uuid`);
+    assert.deepEqual(h.rows, [{ end: "kicked", reason: "recruit_term" }]);
+    // A kicked recruit keeps the guild's score (M-5): still a holder until joining elsewhere.
+    assert.deepEqual((await scoreHoldersOf(db, g.id, NOW + 22 * DAY, LOCK)).includes(r2.id), true);
+  });
+});
+
+describe("merge (GS §5.7)", () => {
+  test("the secondary leaves its guild through the leave code (span left/merge, successor) and its history follows the primary", async () => {
+    const p = await user();
+    const s = await user();
+    const m = await user();
+    await db.execute(sql`update users set xp = 1000 where id = ${p.id}::uuid`);
+    const gp = await guild(p);
+    const gs = await guild(s, [m]);
+    await executeMerge(db, p.id, s.id, new Date(NOW), SEASON);
+    const st = await getGuildState(db, m.id, NOW);
+    assert.equal(st.guild!.myRole, "leader", "the successor leads");
+    const spans = await guildSpans(db, null, [p.id]);
+    assert.deepEqual(
+      spans.map((x) => [x.guildId, x.end]).sort(),
+      [[gp.id, null], [gs.id, "left"]].sort(),
+    );
+    assert.equal((await guildSpans(db, null, [s.id])).length, 0);
+    assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
+  });
+});
