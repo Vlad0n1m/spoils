@@ -63,17 +63,17 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
   const { mayChoose, block } = useDropRights();
   const chosen = choice.tile === v.key;
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 font-body text-sm text-white/85">
+    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 font-body text-sm text-white/85 [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:text-xs">
       <div>
-        <p className="menu-label flex items-baseline gap-2 text-2xl leading-none tracking-wide text-white [@media(max-height:500px)]:text-xl">
+        <p className="menu-label flex items-baseline gap-2 text-2xl leading-tight tracking-wide text-white [@media(max-height:500px)]:text-lg">
           <span className="truncate">{s.title}</span>
           <span className="shrink-0 text-base" style={{ color: v.color }}>
             {v.tierLabel}
           </span>
         </p>
-        <p className="mt-0.5 text-xs font-bold uppercase tracking-wider text-white/55">{s.sub}</p>
+        <p className="mt-2 text-xs font-bold uppercase tracking-wider text-white/55 [@media(max-height:500px)]:mt-1.5 [@media(max-height:500px)]:text-[0.625rem]">{s.sub}</p>
       </div>
-      <p className={clsx("text-base font-extrabold tabular-nums", v.wipeSoon ? "text-red-300" : "text-white")}>
+      <p className={clsx("text-base font-extrabold tabular-nums [@media(max-height:500px)]:text-sm", v.wipeSoon ? "text-red-300" : "text-white")}>
         {s.wipe}
         {v.open && <span className="ml-2 text-xs font-bold text-white/55">Next map at {fmtLocalHm(s.nextWipeAt)}</span>}
       </p>
@@ -105,7 +105,7 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
               key={n.key}
               type="button"
               onClick={() => onSelect(n.key)}
-              className="min-h-8 rounded-lg border-2 border-black bg-white/10 px-2 text-xs font-extrabold text-white hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zooa-lime"
+              className="min-h-8 rounded-lg border-2 border-black bg-white/10 px-2 text-xs font-extrabold text-white hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zooa-lime [@media(max-height:500px)]:min-h-7 [@media(max-height:500px)]:text-[0.6875rem]"
             >
               → {n.name} <span style={{ color: n.color }}>{n.tierLabel}</span>
             </button>
@@ -197,12 +197,12 @@ function MapTab() {
       <div className="flex min-h-0 flex-1 gap-3 port:flex-col">
         <div className="relative min-h-0 min-w-0 flex-[1.6] rounded-2xl border-[3px] border-black bg-[radial-gradient(circle_at_50%_50%,#1d2638,#0b0f17)] p-1">
           {hex ? (
-            <HexMap views={views} layoutId={hex.layoutId} selected={selected} onSelect={setSel} />
+            <HexMap views={views} layoutId={hex.layoutId} selected={selected} onSelect={setSel} fitOpen />
           ) : (
             <div className="grid h-full place-items-center font-body text-sm font-bold text-white/60">Loading the world…</div>
           )}
         </div>
-        <aside className="flex min-h-0 w-full flex-col rounded-2xl border-[3px] border-black bg-black/35 p-3 land:w-[min(20rem,38%)] port:max-h-[45%] [@media(max-height:500px)]:p-2">
+        <aside className="flex min-h-0 w-full flex-col rounded-2xl border-[3px] border-black bg-black/35 p-3 land:w-[min(20rem,34%)] port:max-h-[45%] [@media(max-height:500px)]:w-[min(15rem,31%)] [@media(max-height:500px)]:p-2 [@media(max-height:500px)]:text-xs">
           {view ? <TileSheetCard key={view.key} v={view} now={now} onSelect={setSel} /> : null}
         </aside>
       </div>

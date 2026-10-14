@@ -39,6 +39,8 @@ const SEALED_STROKE = "#323845";
 
 export interface HexMapProps {
   views: readonly HexTileView[];
+  /** Fit the frame to the open tiles (lobby) instead of the whole layout. */
+  fitOpen?: boolean;
   layoutId?: string;
   selected?: string | null;
   onSelect?: (key: string) => void;
@@ -53,7 +55,7 @@ function EventChip({ v, x, y, compact }: { v: HexTileView; x: number; y: number;
   if (!e) return null;
   const art = EVENT_ART[e.icon];
   const g = EVENT_GLYPH[e.icon];
-  const size = compact ? 30 : 34;
+  const size = compact ? 44 : 38;
   return (
     <g transform={`translate(${x} ${y})`} opacity={e.state === "done" ? 0.45 : 1}>
       {art ? (
@@ -122,7 +124,7 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
         className="hex-face"
         points={v.points}
         fill={fill}
-        fillOpacity={v.open ? (selected ? 0.42 : 0.24) : 1}
+        fillOpacity={v.open ? (compact ? (selected ? 0.85 : 0.5) : selected ? 0.42 : 0.24) : 1}
         stroke={selected ? "#fff" : stroke}
         strokeOpacity={v.open ? 0.95 : 1}
         strokeWidth={selected ? 5 : 2.5}
@@ -132,54 +134,59 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
       {v.wipeSoon && (
         <polygon points={v.points} fill="none" stroke="#ef4444" strokeWidth={5} strokeLinejoin="round" pointerEvents="none" className="motion-safe:animate-pulse" />
       )}
-      <text x={x} y={y - 46} textAnchor="middle" fontSize={compact ? 20 : 15} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
-        {v.tierLabel}
-      </text>
       {!compact && (
-        <text x={x} y={y - 28} textAnchor="middle" fontSize={12} className="font-body font-bold" fill={v.open ? "#fff" : "#9ca3af"} fillOpacity={0.85} stroke="#000" strokeWidth={3} paintOrder="stroke">
+        <text x={x} y={y - 50} textAnchor="middle" fontSize={15} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
+          {v.tierLabel}
+        </text>
+      )}
+      {!compact && (
+        <text x={x} y={y - 32} textAnchor="middle" fontSize={13} className="font-body font-bold" fill={v.open ? "#fff" : "#9ca3af"} fillOpacity={0.88} stroke="#000" strokeWidth={3} paintOrder="stroke">
           {v.name}
         </text>
       )}
-      {v.open ? (
-        <text x={x} y={y + 6} textAnchor="middle" fontSize={compact ? 26 : 24} className="font-body font-black tabular-nums" fill={v.wipeSoon ? "#fca5a5" : "#fff"} stroke="#000" strokeWidth={4} paintOrder="stroke">
+      {v.open && compact && v.wipeSoon && (
+        <circle cx={x} cy={y} r={14} fill="#ef4444" stroke="#000" strokeWidth={3} />
+      )}
+      {compact ? null : v.open ? (
+        <text x={x} y={y + 8} textAnchor="middle" fontSize={28} className="font-body font-black tabular-nums" fill={v.wipeSoon ? "#fca5a5" : "#fff"} stroke="#000" strokeWidth={4} paintOrder="stroke">
           {v.timer}
         </text>
       ) : (
         !compact && (
-          <text x={x} y={y + 5} textAnchor="middle" fontSize={12} className="font-body font-extrabold uppercase" fill="#6b7280" letterSpacing={1}>
+          <text x={x} y={y + 6} textAnchor="middle" fontSize={12} className="font-body font-extrabold uppercase" fill="#6b7280" letterSpacing={1}>
             {v.plate ?? "Sealed"}
           </text>
         )
       )}
-      {v.open && v.plate && !compact && (
-        <text x={x} y={y + 22} textAnchor="middle" fontSize={10} className="font-body font-bold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
-          {v.plate}
-        </text>
-      )}
-      {v.open && (
-        <g transform={`translate(${x - 21} ${y + (v.plate && !compact ? 34 : 22)})`}>
+      {v.open && !compact && (
+        <g transform={`translate(${x - 21} ${y + 20})`}>
           {[0, 1, 2, 3].map((i) => (
             <rect key={i} x={i * 11} width={9} height={6} rx={2} fill={i < v.load ? (v.full ? "#ef4444" : "#fff") : "#000"} fillOpacity={i < v.load ? 0.95 : 0.45} />
           ))}
         </g>
       )}
-      {v.open && <EventChip v={v} x={x + 40} y={y - 6} compact={compact} />}
-      {v.boss && !compact && <BossMark x={x - 42} y={y - 6} alive={v.boss.alive} />}
-      {v.evacLabel && !compact && (
-        <text x={x} y={y + 50} textAnchor="middle" fontSize={10} className="font-body font-extrabold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
+      {v.open && v.plate && !compact && (
+        <text x={x} y={y + 40} textAnchor="middle" fontSize={10} className="font-body font-bold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
+          {v.plate}
+        </text>
+      )}
+      {v.evacLabel && !v.plate && !compact && (
+        <text x={x} y={y + 40} textAnchor="middle" fontSize={10} className="font-body font-extrabold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
           {v.evacLabel}
         </text>
       )}
-      {v.guild > 0 && (
-        <g transform={`translate(${x + 34} ${y + 38})`}>
+      {v.open && <EventChip v={v} x={x + (compact ? 30 : 46)} y={y + (compact ? -20 : 26)} compact={compact} />}
+      {v.boss && !compact && <BossMark x={x - 46} y={y + 26} alive={v.boss.alive} />}
+      {v.guild > 0 && !compact && (
+        <g transform={`translate(${x + 28} ${y + 52})`}>
           <rect x={-12} y={-9} width={24} height={18} rx={9} fill="#6d28d9" stroke="#000" strokeWidth={2} />
           <text textAnchor="middle" y={4} fontSize={11} className="font-body font-black tabular-nums" fill="#fff">
             {v.guild}
           </text>
         </g>
       )}
-      {v.party.length > 0 && (
-        <g transform={`translate(${x - 34 - (v.party.length - 1) * 8} ${y + 38})`}>
+      {v.party.length > 0 && !compact && (
+        <g transform={`translate(${x - 28 - (v.party.length - 1) * 8} ${y + 52})`}>
           {v.party.map((p, i) => (
             <g key={i} transform={`translate(${i * 16} 0)`}>
               <circle r={8.5} fill="#0ea5e9" stroke="#000" strokeWidth={2} />
@@ -191,7 +198,7 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
         </g>
       )}
       {v.you && (
-        <g transform={`translate(${x} ${y - 66})`}>
+        <g transform={`translate(${x} ${y - 72})`}>
           <path d="M0 14 L-9 0 A11 11 0 1 1 9 0 Z" fill={LIME} stroke="#000" strokeWidth={2.5} />
           <text textAnchor="middle" y={-2} fontSize={8} className="font-body font-black" fill="#000">
             You
@@ -203,10 +210,11 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact }: { v: HexTile
 });
 
 /** The SVG world map. Statics from the layout; `views` from hexTileViews (world-map.ts). */
-export function HexMap({ views, layoutId, selected = null, onSelect, compact = false, className, label = "World map" }: HexMapProps) {
+export function HexMap({ views, layoutId, selected = null, onSelect, compact = false, fitOpen = false, className, label = "World map" }: HexMapProps) {
   const layout: HexLayout = useMemo(() => hexLayout(layoutId), [layoutId]);
-  const vb = useMemo(() => hexViewBox(layout), [layout]);
-  const openKeys = useMemo(() => new Set(views.filter((v) => v.open).map((v) => v.key)), [views]);
+  const openSig = views.filter((v) => v.open).map((v) => v.key).join(";");
+  const openKeys = useMemo(() => new Set(openSig ? openSig.split(";") : []), [openSig]);
+  const vb = useMemo(() => hexViewBox(layout, 12, fitOpen ? openKeys : undefined), [layout, fitOpen, openKeys]);
   const strokes = useMemo(() => hexStrokes(layout, openKeys), [layout, openKeys]);
   const camp = useMemo(() => hexPolygon(0, 0), []);
   return (
@@ -229,9 +237,11 @@ export function HexMap({ views, layoutId, selected = null, onSelect, compact = f
       </defs>
       {/* The Camp: the lobby, not a tile, no room. */}
       <polygon points={camp} fill="url(#hex-camp)" stroke="#57534e" strokeWidth={2.5} strokeDasharray="10 6" />
-      <text x={0} y={compact ? 8 : 4} textAnchor="middle" fontSize={compact ? 22 : 18} className="font-body font-black uppercase" fill="#d6d3d1" letterSpacing={2}>
-        Camp
-      </text>
+      {!compact && (
+        <text x={0} y={4} textAnchor="middle" fontSize={18} className="font-body font-black uppercase" fill="#d6d3d1" letterSpacing={2}>
+          Camp
+        </text>
+      )}
       {views.map((v) => (
         <Tile key={v.key} v={v} selected={selected === v.key} onSelect={onSelect} compact={compact} />
       ))}

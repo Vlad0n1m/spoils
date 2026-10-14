@@ -41,7 +41,7 @@ export function WorldCard({ className, onOpenMap }: { className?: string; onOpen
           </span>
         </h2>
         {source === "mock" && (
-          <span className="font-body rounded-full bg-amber-300 px-1.5 py-px text-[0.5625rem] font-black uppercase tracking-wider text-black" title="World data is a preview until the world servers are live">
+          <span className="font-body rounded-full bg-amber-300 px-1.5 py-px text-[0.5625rem] font-black uppercase tracking-wider text-black short:hidden" title="World data is a preview until the world servers are live">
             Preview
           </span>
         )}
@@ -60,9 +60,9 @@ export function WorldCard({ className, onOpenMap }: { className?: string; onOpen
         type="button"
         onClick={onOpenMap}
         aria-label="Open the world map"
-        className="relative h-28 w-full overflow-hidden rounded-xl border-2 border-black bg-[radial-gradient(circle_at_50%_50%,#1d2638,#0b0f17)] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70 short:h-16 [@media(max-height:420px)]:hidden"
+        className="relative h-36 w-full overflow-hidden rounded-xl border-2 border-black bg-[radial-gradient(circle_at_50%_50%,#1d2638,#0b0f17)] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70 short:h-16 [@media(max-height:420px)]:hidden"
       >
-        {hex && <HexMap views={views} layoutId={hex.layoutId} selected={target} compact label="World map preview" />}
+        {hex && <HexMap views={views} layoutId={hex.layoutId} selected={target} compact fitOpen label="World map preview" />}
       </button>
 
       <div className="flex min-w-0 items-center gap-2">

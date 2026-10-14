@@ -70,13 +70,18 @@ export function hexEdgeEnds(q: number, r: number, slot: number): [Pt, Pt] {
   return [c[(slot + 5) % 6]!, c[slot]!];
 }
 
-/** The viewBox that holds every tile of the layout and the Camp, with a margin. */
-export function hexViewBox(layout: HexLayout, margin = 12): { x: number; y: number; w: number; h: number } {
+/**
+ * The viewBox that holds the Camp and the tiles in `focus` (default: every tile of the layout), with a
+ * margin. The lobby fits the open tiles (a phone held sideways has ~250 px of height for the map): sealed
+ * tiles past them may be cut at the frame — the world goes on.
+ */
+export function hexViewBox(layout: HexLayout, margin = 12, focus?: ReadonlySet<string>): { x: number; y: number; w: number; h: number } {
   let x0 = Infinity;
   let y0 = Infinity;
   let x1 = -Infinity;
   let y1 = -Infinity;
-  for (const t of [...layout.tiles, { q: 0, r: 0 }]) {
+  const tiles = focus && focus.size > 0 ? layout.tiles.filter((t) => focus.has(t.key)) : layout.tiles;
+  for (const t of [...tiles, { q: 0, r: 0 }]) {
     for (const p of tileCornersPx(t).map(scale)) {
       x0 = Math.min(x0, p.x);
       y0 = Math.min(y0, p.y);
