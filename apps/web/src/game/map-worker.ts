@@ -5,10 +5,22 @@
  * phone budget (≤ 400 ms) is WP-6's measurement; plan B is a prebuilt `/api/world/tile/<mapId>.bin`.
  * Steppe ids keep the shared generateMap (one map, memoised there).
  */
-import { isHexTileId, type MapData } from "@extract/shared";
+import { installLockOverlay, isHexTileId, type MapData } from "@extract/shared";
 import { buildTileMap } from "./map-build";
 
 export { buildTileMap };
+
+/**
+ * A map that crossed the worker boundary, made whole on the main thread. The lock / site collision overlay
+ * (locked-room gates and bars, the event yard's building sets) lives in module WeakMaps keyed by the
+ * MapData object (map/locks.ts, map/query.ts): the worker's install stays in the worker, the structured
+ * clone arrives without it, and getCollisionIndex would then build an index with no lock gates — client
+ * prediction walking through locked rooms and yard sets. Installed again here, on the clone itself.
+ */
+export function adoptWorkerMap(m: MapData): MapData {
+  installLockOverlay(m);
+  return m;
+}
 
 /** A worker answer later than this falls back to the main thread. */
 export const MAP_WORKER_TIMEOUT_MS = 20_000;
@@ -49,8 +61,12 @@ function getWorker(): Worker | null {
       if (!p) return;
       pending.delete(e.data.reqId);
       clearTimeout(p.timer);
-      if (e.data.map) p.resolve(e.data.map);
-      else p.reject(new Error(e.data.error ?? "map worker failed"));
+      if (!e.data.map) return p.reject(new Error(e.data.error ?? "map worker failed"));
+      try {
+        p.resolve(adoptWorkerMap(e.data.map));
+      } catch (err) {
+        p.reject(err);
+      }
     };
     worker.onerror = (e) => failAll(e);
     return worker;
