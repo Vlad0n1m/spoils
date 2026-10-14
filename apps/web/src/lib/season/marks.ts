@@ -13,8 +13,8 @@
  *   - a dismissed flag allows nothing but a release; a void needs a CONFIRMED flag (GS §7.4 p. 1, A-2);
  *   - a victim-side flag (A-2 `passive_victim`, `pvp_matrix` of the victims) takes only the PvP rows of its guild
  *     (the killers) scored on its victim accounts — whatever the selection names, it is narrowed to those rows;
- *   - otherwise the rows of one guild need a flag of THAT guild (integrity_flags.guild_id), and voiding them — a
- *     sanction against the guild itself — also the A-14 check (guildSanctionAllowed: the guild's own leader / officer
+ *   - otherwise the rows of one guild need a flag of THAT guild (integrity_flags.guild_id), and voiding them all — a
+ *     sanction against the guild itself (not just its PvP from one victim guild, `victimGuildId`) — also the A-14 check (guildSanctionAllowed: the guild's own leader / officer
  *     or ≥ 3 members with confirmed flags, and evidence from its side; agreed routes in a replay are the reviewer's
  *     attestation); one account's rows a flag that concerns the account (flagConcerns: its own, a merged one's, or
  *     its guild's).
@@ -148,6 +148,8 @@ export interface MarkSelection {
   week?: string | null;
   source?: PointSource | null;
   pointIds?: readonly number[] | null;
+  /** Only PvP rows scored on this victim guild (A-14: «only some of its PvP rows» is not a sanction against the guild). */
+  victimGuildId?: string | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -197,6 +199,10 @@ function selectionSql(s: MarkSelection): SQL | null {
     if (!POINT_SOURCES.includes(s.source)) return null;
     parts.push(sql`p.source = ${s.source}`);
   }
+  if (s.victimGuildId) {
+    if (!UUID_RE.test(s.victimGuildId)) return null;
+    parts.push(sql`p.source = 'pvp' and p.victim_guild_id = ${s.victimGuildId}::uuid`);
+  }
   return narrowed ? sql.join(parts, sql` and `) : null;
 }
 
@@ -227,7 +233,7 @@ async function guildSanction(q: Pick<Db, "execute">, guildId: string, attested: 
 
 type Selected =
   | { error: MarkError; missing?: Array<"involvement" | "evidence"> }
-  | { rows: VoidTarget[]; scope: "victims" | "guild" | "accounts"; a14?: { evidence: GuildEvidence[] } };
+  | { rows: VoidTarget[]; scope: "victims" | "victim_guild" | "guild" | "accounts"; a14?: { evidence: GuildEvidence[] } };
 
 /**
  * The rows an action takes and whether its flag allows it (module doc, GS §8.6, A-2, A-14).
@@ -243,7 +249,6 @@ async function selected(q: Pick<Db, "execute">, s: MarkSelection, flagId: number
   const flag: FlagRow = { id: Number(raw.id), guildId: raw.guild_id?.toLowerCase() ?? null, side: raw.side, status: raw.status };
   if (kind !== "release" && flag.status === "dismissed") return { error: "flag_dismissed" };
   if (kind === "void" && flag.status !== "confirmed") return { error: "flag_not_confirmed" };
-  const wholeGuild = Boolean(s.guildId) && !s.userId && !(s.pointIds && s.pointIds.length > 0);
   if (flag.side === "victim") {
     // A-2: a victim-side flag never reaches past the killers' PvP rows from these victims.
     if (!flag.guildId || (s.guildId && s.guildId.toLowerCase() !== flag.guildId)) return { error: "flag_not_theirs" };
@@ -252,8 +257,10 @@ async function selected(q: Pick<Db, "execute">, s: MarkSelection, flagId: number
   }
   const rows = await voidTargets(q, where);
   if (rows.length === 0) return { error: "nothing_selected" };
-  if (wholeGuild) {
-    if (flag.guildId !== s.guildId!.toLowerCase()) return { error: "flag_not_theirs" };
+  if (s.guildId && !s.userId && !(s.pointIds && s.pointIds.length > 0)) {
+    if (flag.guildId !== s.guildId.toLowerCase()) return { error: "flag_not_theirs" };
+    // Its PvP from one victim guild is «only some of its PvP rows»; the rest is the guild as a whole (A-14 to void).
+    if (s.victimGuildId) return { rows, scope: "victim_guild" };
     if (kind !== "void") return { rows, scope: "guild" };
     const a14 = await guildSanction(q, flag.guildId!, attested, now);
     return a14.ok ? { rows, scope: "guild", a14: { evidence: a14.evidence } } : { error: "guild_sanction", missing: a14.missing };

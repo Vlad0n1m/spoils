@@ -18,15 +18,16 @@ const MESSAGE: Record<MarkError, string> = {
   flag_dismissed: "Флаг отклонён (dismissed): по нему можно только вернуть удержанное (release).",
   flag_not_confirmed: "Void — только по подтверждённому флагу (confirmed, GS §7.4 п. 1, A-2).",
   guild_sanction:
-    "Void всей гильдии — санкция против гильдии: нужно A-14 (лидер или офицер либо ≥ 3 участника с подтверждёнными флагами и улика с её стороны). Иначе — только строки PvP от жертв (флаг стороны жертвы, A-2) или строки аккаунтов.",
+    "Void всей гильдии — санкция против гильдии: нужно A-14 (лидер или офицер либо ≥ 3 участника с подтверждёнными флагами и улика с её стороны). Иначе — её PvP от одной гильдии жертв (victimGuildId), строки PvP от жертв (флаг стороны жертвы, A-2) или строки аккаунтов.",
 };
 
 /**
  * POST /api/admin/season/marks — season points hold / release / void and the global pause (GS §8.6–§8.7,
  * WP-11). INTEGRITY_WRITERS only (403 read_only for other admins), each write an admin_audit row:
- *   { action: "hold" | "release" | "void", flagId, rule, note?, guildId? | userId? | pointIds?, week?, source?, replayRoutes? }
+ *   { action: "hold" | "release" | "void", flagId, rule, note?, guildId? | userId? | pointIds?, week?, source?, victimGuildId?, replayRoutes? }
  *     — a guild's rows need a flag of that guild, an account's rows a flag about that account; a victim-side flag takes
- *     only its guild's PvP rows from its victims (A-2); a void needs a confirmed flag, a void of a whole guild also A-14
+ *     only its guild's PvP rows from its victims (A-2); a void needs a confirmed flag, a void of a whole guild (not narrowed
+ *     to its PvP from one victim guild, `victimGuildId`) also A-14
  *     (`replayRoutes: true` — the reviewer saw agreed routes in a replay, A-14 evidence); a dismissed flag only releases;
  *   { action: "pause" | "resume", reason } — economy_params.season_points_paused and a public changelog line;
  *   { action: "release_paused", reason, seasonId? } — after the resume, lift the pause's holds of the whole season
@@ -66,6 +67,7 @@ export async function POST(req: Request) {
       week: typeof b.week === "string" && b.week ? b.week : null,
       source,
       pointIds: Array.isArray(b.pointIds) ? b.pointIds.map(Number) : null,
+      victimGuildId: typeof b.victimGuildId === "string" && b.victimGuildId ? b.victimGuildId : null,
     };
     const input = {
       selection,

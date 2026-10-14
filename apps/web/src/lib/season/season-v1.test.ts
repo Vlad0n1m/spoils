@@ -925,11 +925,11 @@ describe("hold, release, void (GS §8.6–§8.7)", () => {
     const [k1, k2, lead, alt1, alt2, other] = [await user(), await user(), await user(), await user(), await user(), await user()];
     const K = await guild("KIL", [lead, k1, k2]);
     const V = await guild("VIC", [alt1, alt2]);
-    void V;
+    const W = await guild("WWW", [other]);
     const m = randomUUID();
     const e1 = await entry(k1, m, { guild: K });
     const kills = [await kill(k1, alt1, m, e1, inWeek(3)), await kill(k1, alt2, m, e1, inWeek(3, MIN)), await kill(k2, other, m, e1, inWeek(3, 2 * MIN))];
-    for (const [i, id] of kills.entries()) await pt(season, i < 2 ? k1 : k2, K, "pvp", 10, inWeek(3, i * MIN), { ref: `kill:${id}` });
+    for (const [i, id] of kills.entries()) await pt(season, i < 2 ? k1 : k2, K, "pvp", 10, inWeek(3, i * MIN), { ref: `kill:${id}`, victimGuild: i < 2 ? V : W });
     await pt(season, k1, K, "extract", 500, inWeek(3));
     await pt(season, lead, K, "extract", 400, inWeek(3));
     const score = async () => (await rankBoard(db, season, { at: NOW })).ranked.find((r) => r.calc.guildId === K)?.calc.score ?? 0;
@@ -955,6 +955,9 @@ describe("hold, release, void (GS §8.6–§8.7)", () => {
     // Confirmed, but one member (not the leader or an officer) and no evidence from K's side: A-14 refuses the guild's void.
     const refused = await voidPoints(db, SYSTEM_ACTOR, { selection: whole, flagId: fk, rule: "A-2" });
     assert.deepEqual(refused, { ok: false, error: "guild_sanction", missing: ["involvement", "evidence"] });
+    // Its PvP from one victim guild is «only some of its PvP rows» (A-14), not a sanction against K: no A-14 needed.
+    assert.deepEqual(await voidPoints(db, SYSTEM_ACTOR, { selection: { ...whole, victimGuildId: W }, flagId: fk, rule: "A-2" }), { ok: true, rows: 1, points: 10 });
+    assert.equal(await score(), 900);
     // The killer's own rows (an account selection) are fine with the flag about him.
     assert.equal((await voidPoints(db, SYSTEM_ACTOR, { selection: { seasonId: season.pointsId, userId: k1, source: "pvp" }, flagId: fk, rule: "A-2" })).ok, true);
     // The leader confirmed too, and the reviewer saw agreed routes in a replay: A-14 holds, the guild's void goes through.
