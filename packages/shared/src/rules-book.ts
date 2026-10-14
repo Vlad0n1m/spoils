@@ -4,27 +4,49 @@
  * v1.0 (scripts/rules-digest.mjs prints it; /season/rules shows the same hash). The hash is computed
  * where node:crypto lives (the script, the web); this module stays browser-safe.
  */
-import { CHAT } from "./chat.js";
+import { CHAT, CHAT_CHANNEL_KINDS } from "./chat.js";
 import { BASE } from "./guild-base.js";
-import { LOAD, OIL, RES_EVENTS, RES_MARKET, RES_MECH, RES_PLAN } from "./resource-events.js";
-import { SEASON_RULES, SEASON_RULES_V, ZERO_REASON_LABEL, ZERO_REASON_RULE } from "./season-rules.js";
+import {
+  KOTH_CTL, LOAD, OIL, RES_ACQ, RES_EVENT_KINDS, RES_EVENT_STATES, RES_EVENTS, RES_MARKET, RES_MECH, RES_PLAN, RES_UNIT_STATES,
+  RESOURCE_KEYS,
+} from "./resource-events.js";
+import {
+  POINT_SOURCES, PRIZE_BLOCKING_SANCTIONS, SANCTION_KINDS, SEASON_RULES, SEASON_RULES_V, TIE_STEP_LABEL, ZERO_REASON_LABEL,
+  ZERO_REASON_RULE, ZERO_REASONS,
+} from "./season-rules.js";
 import { BUDGET, CR_FLOW, INCOME_TARGETS, ITEM_SINKS, LOOT_SOURCES, MINT_TABLES, REGULATOR, RV, SHOP_GUARD, STAKE, TILE_SPOTS } from "./tile-loot.js";
 import {
-  ENTRY, EVAC, GATE, GATE_DENY_LABEL, GATE_STATE, GEN, HOP, NEWBIE, NPC_TILE, OPEN_LEVEL, SEAT, SERVER, TILE,
-  WIPE_ARROW, WORLD_MAP, WORLD_RULES_V,
+  BIOMES, DEEP_TIERS, EDGE_SLOTS, ENTRY, EVAC, GATE, GATE_DENY_FALLBACK, GATE_DENY_LABEL, GATE_FLAG, GATE_FLAG_LABEL, GATE_STATE,
+  GATE_STATE_LABEL, GATES_STALE_LABEL, GEN, HOP, HOP_STATES, NEWBIE, NPC_TILE, OPEN_LEVEL, SEAT, SERVER, SITE_KINDS, TILE,
+  TILE_TIERS, WIPE_ARROW, WORLD_MAP, WORLD_RULES_V,
 } from "./world-rules.js";
 
+/**
+ * Every exported constant of the rule modules, under its export name (rules-book.test.ts checks
+ * that none is missing): world-rules, resource-events, tile-loot and chat in `world`; season-rules
+ * and guild-base in `season`. Version strings are the parts' `version`.
+ */
 export const RULES_BOOK = {
   world: {
     version: WORLD_RULES_V,
-    TILE, OPEN_LEVEL, SERVER, GEN, NPC_TILE, GATE, GATE_STATE, GATE_DENY_LABEL, HOP, SEAT, EVAC, NEWBIE, ENTRY, WORLD_MAP, WIPE_ARROW,
-    RES_EVENTS, RES_PLAN, LOAD, OIL, RES_MECH, RES_MARKET,
+    // world-rules.ts
+    TILE_TIERS, DEEP_TIERS, EDGE_SLOTS, TILE, OPEN_LEVEL, SERVER, BIOMES, SITE_KINDS, GEN, NPC_TILE,
+    GATE_STATE, GATE_STATE_LABEL, GATE_DENY_LABEL, GATE_DENY_FALLBACK, GATE_FLAG, GATE_FLAG_LABEL, GATE, GATES_STALE_LABEL,
+    SEAT, HOP_STATES, HOP, EVAC, NEWBIE, ENTRY, WORLD_MAP, WIPE_ARROW,
+    // resource-events.ts
+    RES_EVENT_KINDS, RESOURCE_KEYS, RES_EVENTS, RES_PLAN, LOAD, RES_MARKET, RES_ACQ, RES_UNIT_STATES, RES_EVENT_STATES,
+    KOTH_CTL, OIL, RES_MECH,
+    // tile-loot.ts
     RV, STAKE, TILE_SPOTS, BUDGET, MINT_TABLES, LOOT_SOURCES, CR_FLOW, ITEM_SINKS, REGULATOR, INCOME_TARGETS, SHOP_GUARD,
-    CHAT,
+    // chat.ts
+    CHAT_CHANNEL_KINDS, CHAT,
   },
   season: {
     version: SEASON_RULES_V,
-    SEASON_RULES, ZERO_REASON_LABEL, ZERO_REASON_RULE,
+    // season-rules.ts
+    SEASON_RULES, POINT_SOURCES, ZERO_REASON_LABEL, ZERO_REASON_RULE, ZERO_REASONS, TIE_STEP_LABEL, SANCTION_KINDS,
+    PRIZE_BLOCKING_SANCTIONS,
+    // guild-base.ts
     BASE,
   },
 } as const;

@@ -22,3 +22,24 @@ test("rules book: both parts serialise, carry their versions and are stable", ()
   // Every number of the book is finite (the canonical JSON would throw otherwise).
   assert.doesNotThrow(() => rulesCanonicalJson());
 });
+
+test("rules book: every exported constant of the rule modules is in the book (the hash covers it)", async () => {
+  const parts: Array<[keyof typeof RULES_BOOK, Record<string, unknown>]> = [
+    ["world", await import("./world-rules.js")],
+    ["world", await import("./resource-events.js")],
+    ["world", await import("./tile-loot.js")],
+    ["world", await import("./chat.js")],
+    ["season", await import("./season-rules.js")],
+    ["season", await import("./guild-base.js")],
+  ];
+  const versions = new Set([WORLD_RULES_V, SEASON_RULES_V]);
+  const missing: string[] = [];
+  for (const [part, mod] of parts) {
+    const book = RULES_BOOK[part] as Record<string, unknown>;
+    for (const [name, value] of Object.entries(mod)) {
+      if (typeof value === "function" || (typeof value === "string" && versions.has(value) && /_V$/.test(name))) continue;
+      if (book[name] !== value) missing.push(`${part}.${name}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
