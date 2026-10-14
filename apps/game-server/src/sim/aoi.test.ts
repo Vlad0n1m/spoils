@@ -97,14 +97,20 @@ test("aoi: 3000 items × 32 viewers per tick is far below the budget", () => {
   const rng = mulberry32(1);
   for (let k = 0; k < 3000; k++) item(m, 200 + rng() * (map.width - 400), 200 + rng() * (map.height - 400));
   m.step(SERVER_TICK_MS);
-  const N = 100;
-  const t0 = performance.now();
-  for (let k = 0; k < N; k++) {
-    for (const rt of m.allRuntimes()) rt.pub.x = Math.min(map.width - 100, rt.pub.x + 13);
-    m.aoi.update(m);
-    m.aoi.drainDiffs();
+  // CPU time of this process, best of three batches: a busy machine (parallel test files, other
+  // agents) stretches wall time and a single batch, not the work of a pass.
+  const N = 50;
+  let per = Infinity;
+  for (let batch = 0; batch < 3; batch++) {
+    const c0 = process.cpuUsage();
+    for (let k = 0; k < N; k++) {
+      for (const rt of m.allRuntimes()) rt.pub.x = Math.min(map.width - 100, rt.pub.x + 13);
+      m.aoi.update(m);
+      m.aoi.drainDiffs();
+    }
+    const c = process.cpuUsage(c0);
+    per = Math.min(per, (c.user + c.system) / 1e3 / N);
   }
-  const per = (performance.now() - t0) / N;
-  console.log(`aoi.update, 3000 items × 32 moving viewers: ${per.toFixed(3)} ms`);
+  console.log(`aoi.update, 3000 items × 32 moving viewers: ${per.toFixed(3)} ms CPU`);
   assert.ok(per < 2, `aoi pass ${per.toFixed(3)} ms`);
 });

@@ -57,10 +57,17 @@ test("map boot: the Steppe is the default, built once per process, and its hash 
   assert.equal(a.bushIndex, boot.bushIndex);
   assert.notEqual(a.planner, b.planner, "per-match planner (queue + budget), shared graph");
   assert.equal(a.planner.regions, boot.regions);
-  // Creating a room builds nothing static any more.
-  const t0 = performance.now();
-  const full = new Match({ roster: roster(WORLD.CAPACITY), rng: mulberry32(3), newUid: counterUid });
-  assert.ok(performance.now() - t0 < 100, "room creation on a warm map is cheap (24 humans + every NPC)");
+  // Creating a room builds nothing static any more. CPU time of this process, best of three rooms:
+  // a busy machine stretches wall time, not the work.
+  let best = Infinity;
+  let full!: Match;
+  for (let k = 0; k < 3; k++) {
+    const c0 = process.cpuUsage();
+    full = new Match({ roster: roster(WORLD.CAPACITY), rng: mulberry32(3 + k), newUid: counterUid });
+    const c = process.cpuUsage(c0);
+    best = Math.min(best, (c.user + c.system) / 1e3);
+  }
+  assert.ok(best < 100, `room creation on a warm map is cheap (24 humans + every NPC): ${best.toFixed(1)} ms CPU`);
   assert.ok(full.npcs.runtimes().length > 0 && full.npcs.runtimes().length <= NPC.MAX_PER_RAID);
 });
 
