@@ -30,7 +30,7 @@
  *
  * Personal crates are corpse-like search targets ("fr<rosterIndex>.<k>", ContainerSystem.addPersonalCrate):
  * only the owner sees and opens them, so they are never empty and never fought over. Their uniques are
- * minted whatever the ALPHA_LOOT flag (ledger "first_raid", Match.mintFirstRaid) and belong to the raider
+ * minted outside the room's loot v2 budget (ledger "first_raid", Match.mintFirstRaid) and belong to the raider
  * they were minted for: only that raider's extract lists them (PlayerExitReport.firstRaidFound, created
  * BOUND by the web); dropped and extracted by anyone else they are never created, so a throwaway guest
  * cannot feed rares to another account. The stacks are ordinary, but for the starter crate's FREE

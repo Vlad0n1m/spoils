@@ -32,7 +32,7 @@ export const GEAR_STEPS: readonly CoachStep[] = [
   {
     id: "shop",
     title: "Shop",
-    text: "Traders sell gear for CR, and the market is where raiders trade what they extract.",
+    text: "Traders sell ammo and meds for CR, and the market is where raiders trade the gear they extract.",
   },
 ];
 

@@ -199,8 +199,9 @@ docker compose logs -f web game-server cron
   alpha-loot find fails with a 500 until the server's retries give up. `018_seeker.sql` adds the Seeker perk tables
   (`seeker_checks`, `seeker_claims`) and the `seeker` source of `pass_unlocks`: the party poll and the leaderboard
   badges read `seeker_checks`, so without it `/api/party` and `/api/quests/badges` answer 500.
-- Alpha loot (`packages/shared/src/alpha-loot.ts`): the game server mints extra weapons / gear in containers, supply
-  drops and on the floor, on by default. `ALPHA_LOOT=0` on the game server turns it off (the v4 loot exactly).
+- Лут v2 (WP-3) убрал слой alpha loot и переменную `ALPHA_LOOT`: торгуемое создаёт только бюджет комнаты
+  (`apps/game-server/src/sim/mint.ts`), `packages/shared/src/alpha-loot.ts` — броски находок для него. Старая
+  `ALPHA_LOOT` в env сервера ни на что не влияет; её можно убрать.
 - Ship the web, the iDos shell (`deploy/idos-shell`, it bundles the same client) and the game server together. The
   map generator is at `MAP_GEN_VERSION` 5 (map v3, 20 blocks, mapHash `b069fc24`): while any one of them still runs
   the old map every join from it is refused with `map_mismatch`. The web goes live first or at the same
@@ -354,7 +355,8 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 Правила — `docs/HEX_WORLD.md` §10, книга — `packages/shared/src/tile-loot.ts` (`STEPPE_BUDGET`, `BUDGET`, `ITEM_SINKS`,
 `REGULATOR`, `SHOP_GUARD`), код — `apps/game-server/src/sim/mint.ts` (бюджет комнаты), `apps/web/src/lib/inventory/raids.ts`
 (находки и уничтожение), `apps/web/src/lib/economy/daily.ts` (регулятор), `apps/web/src/lib/spoils-pay/price-guard.ts`.
-Выкатка — web, затем game server; оболочка iDos не меняется (UI ремонта и CR-косметики придёт со сборкой №1).
+Выкатка — web, затем game server; оболочка iDos не меняется (UI ремонта и CR-косметики придёт со сборкой №1; что
+видит старая оболочка — п. 6).
 1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/033_loot_v2.sql`. Первая
    команда — `alter type item_origin add value 'mint'` (вне транзакции); дальше три транзакции с `lock_timeout 2s`:
    колонки и таблицы (`items.found_*`, `mint_class`, `scored_at`, `clean`, `raids.legendary_token`,
@@ -381,6 +383,13 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 5. Удалены: торгуемый стартовый набор за SOL (`/api/stash/starter`), CR-рынок (`/api/market/*`, NPC-лоты), рынок за SOL
    (`/api/onchain/*`, `/onchain`), ящики iDos (`/api/idos/shop*`), снаряжение у торговца за CR (`/api/trader/bound`),
    засев пула (`scripts/seed-economy.ts`). Магазин SPOILS и P2P-рынок остаются.
+6. **Старая оболочка iDos до сборки №1.** Она собрана со старым клиентом: вкладка Traders показывает список «Bound gear» из
+   своего бандла, вкладка Market — CR-лоты, магазин — ящики. Эти пути (`/api/trader/bound`, `/api/market/*`,
+   `/api/idos/shop`, `/api/idos/shop/buy`, `/api/stash/starter`, `/api/onchain/*`) оставлены заглушками: GET и POST
+   отвечают `410 {"error": "gone", "message": …}`, и старый клиент показывает текст ошибки на клике (например, «Gear is
+   no longer sold for CR. The trader keeps ammo and meds; gear comes from raids and the Market.») вместо пустого 404.
+   Код — `apps/web/src/lib/lobby/legacy-gone.ts`. Удалить заглушки вместе со сборкой №1 (новая оболочка их не зовёт).
+   Проверка после деплоя: `curl -si -X POST https://spoils.gg/api/trader/bound | head -1` → `HTTP/2 410`.
 
 ### Social tasks («Earn SPOILS»)
 

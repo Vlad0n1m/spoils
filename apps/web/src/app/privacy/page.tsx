@@ -38,9 +38,9 @@ const mail = (
 
 /**
  * Public /privacy (Solana Mobile dApp Store listing). Every line is derived from the code: db/schema.ts
- * (users, raids, replays, social, seeker, onchain, analytics tables), lib/session.ts (the session cookie),
+ * (users, raids, replays, social, seeker, payment intents, analytics tables), lib/session.ts (the session cookie),
  * lib/analytics (the visitor and platform cookies),
- * lib/auth-rate-limit.ts (IP in memory only), lib/seeker, lib/wallet, lib/onchain, lib/idos,
+ * lib/auth-rate-limit.ts (IP in memory only), lib/seeker, lib/wallet, lib/spoils-pay, lib/idos,
  * components/trailer.tsx. Update it when any of those start collecting something new.
  */
 export default function PrivacyPage() {
@@ -119,10 +119,9 @@ export default function PrivacyPage() {
             Token or SKR, and keep the result (the token address and the amount) to grant the free Seeker cosmetic.
           </li>
           <li>
-            <strong>On-chain items and market:</strong> when you move an item to your wallet, list it on the SOL market,
-            buy one, or pay for a starter kit from your wallet, you sign a Solana transaction in your own wallet app. We keep
-            the transaction signature and the item it concerns. The game also records some match events on chain as hashes of
-            internal ids.
+            <strong>SPOILS payments:</strong> when you swap SOL for SPOILS, pay in the store or buy a lot on the market from
+            your wallet, you sign a Solana transaction in your own wallet app. We keep the signature of each payment and what
+            it paid for. The game also records some match events on chain as hashes of internal ids.
           </li>
           <li>
             Blockchain transactions and wallet addresses are <strong>public and permanent</strong>. Anyone can see them, and
