@@ -80,6 +80,8 @@ export const CHAT = {
   POLL: {
     WAIT_MAX_MS: 25_000, COALESCE_MS: 250, MAX_WAITERS: 5_000, RETRY_IN_MS: 5_000, DB_LIMIT: 100, GAP_NEWEST: 50,
     CLIENT_MIN_GAP_MS: 1_000, CLIENT_BACKOFF_MS: [2_000, 30_000], LISTEN_BACKOFF_MS: [1_000, 30_000],
+    /** The dock shows `offline` after this many network failures in a row (or at once when the device says it is offline). */
+    CLIENT_OFFLINE_AFTER: 3,
   },
   /** Filter (HW §11.3, in this order). */
   FILTER: {

@@ -1,16 +1,21 @@
 /**
  * The chat client of the lobby dock (docs/HEX_WORLD.md §11.2, §11.6): one long-poll loop over the account's
  * channels with a cursor (revision) per channel. A new poll starts at least CHAT.POLL.CLIENT_MIN_GAP_MS after
- * the previous one started; errors back off CHAT.POLL.CLIENT_BACKOFF_MS (2 s doubling to 30 s); a hidden tab,
- * a raid or a closed drawer stops it (the dock calls stop()); `superseded` (the account polls elsewhere) pauses
- * it until the dock is looked at again. Lines are kept per channel by id, a changed line replaces its old
- * copy, at most CHAT.UI.DOM_MAX_LINES per channel. Plain module: no React, the dock subscribes to it.
+ * the previous one started; errors back off CHAT.POLL.CLIENT_BACKOFF_MS (2 s doubling to 30 s); `retryInMs`
+ * (the process is full) waits that long; a hidden tab, a raid or a closed drawer stops it (the dock calls
+ * stop()); `superseded` (the account polls elsewhere) pauses it until the dock is looked at again.
+ * States: `reconnecting` — the server answers with errors or the network failed once or twice; `offline` — the
+ * device says it is offline, or CHAT.POLL.CLIENT_OFFLINE_AFTER network failures in a row (it keeps retrying, and
+ * kick() — the browser's `online` event — retries at once); `signed_out` — a 401, the session ended (the loop stops).
+ * Lines are kept per channel by id, a changed line replaces its old copy, at most CHAT.UI.DOM_MAX_LINES per
+ * channel. Plain module: no React, the dock subscribes to it; fetch, the clock, sleeping and the network state
+ * are injectable (tests).
  */
 import { CHAT } from "@extract/shared";
 import type { ChatLineDto } from "./lines";
 import type { ChannelInfo, ChannelPage, PollResult } from "./poll";
 
-export type ChatStatus = "idle" | "loading" | "live" | "reconnecting" | "offline" | "paused";
+export type ChatStatus = "idle" | "loading" | "live" | "reconnecting" | "offline" | "signed_out" | "paused";
 
 export interface ChatSnapshot {
   status: ChatStatus;
@@ -37,15 +42,25 @@ export interface SendOutcome {
 
 const EMPTY: ChatSnapshot = { status: "idle", channels: [], lines: {}, gaps: {}, unread: {}, viewed: {}, feedHideName: false, guest: false };
 
-const sleep = (ms: number, signal?: AbortSignal) =>
+const realSleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
-    if (ms <= 0) return resolve();
+    if (ms <= 0 || signal?.aborted) return resolve();
     const t = setTimeout(resolve, ms);
     signal?.addEventListener("abort", () => {
       clearTimeout(t);
       resolve();
     });
   });
+
+/** What the client runs on (the browser's by default; tests pass fakes). */
+export interface ChatClientDeps {
+  fetch?: typeof fetch;
+  now?: () => number;
+  /** Resolves after `ms` or as soon as `signal` aborts. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** The device's network state (navigator.onLine); false — offline. */
+  online?: () => boolean;
+}
 
 /** Upserts `incoming` into `have` by id (the higher revision wins), sorted by id, the newest `cap` kept. */
 export function mergeLines(have: readonly ChatLineDto[], incoming: readonly ChatLineDto[], cap: number = CHAT.UI.DOM_MAX_LINES): ChatLineDto[] {
@@ -68,14 +83,31 @@ export class ChatClient {
   private readonly cursors = new Map<string, number>();
   private readonly subs = new Set<() => void>();
   private running = false;
+  /** Each start() runs its own loop; a loop from before a stop() ends even if start() came again meanwhile. */
+  private gen = 0;
   private ctrl: AbortController | null = null;
-  private lastStart = 0;
+  private lastStart = Number.NEGATIVE_INFINITY;
   private backoff = 0;
+  private netFails = 0;
+  /** refresh() aborted the waiting poll: not a failure, poll again. */
+  private refreshing = false;
+  /** The current wait: stop() ends any, kick() a backoff or retryInMs one (never the 1 s gap between polls). */
+  private nap: { ctrl: AbortController; kickable: boolean } | null = null;
   private active: string | null = null;
   private readonly seenSent = new Map<string, number>();
   private loopDone: Promise<void> | null = null;
 
-  constructor(private readonly fetchImpl: typeof fetch = (...a) => fetch(...a)) {}
+  private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  private readonly online: () => boolean;
+
+  constructor(deps: ChatClientDeps = {}) {
+    this.fetchImpl = deps.fetch ?? ((...a) => fetch(...a));
+    this.now = deps.now ?? Date.now;
+    this.sleep = deps.sleep ?? realSleep;
+    this.online = deps.online ?? (() => typeof navigator === "undefined" || navigator.onLine !== false);
+  }
 
   subscribe = (fn: () => void): (() => void) => {
     this.subs.add(fn);
@@ -107,15 +139,54 @@ export class ChatClient {
     if (this.running) return;
     this.running = true;
     // Reopened with lines already shown: they stay "live" until the first answer refreshes them.
-    if (this.snap.status === "idle" || this.snap.status === "paused" || this.snap.status === "offline") this.set({ status: this.snap.channels.length ? "live" : "loading" });
-    this.loopDone = this.loop();
+    const s = this.snap.status;
+    if (s === "idle" || s === "paused" || s === "signed_out") this.set({ status: this.snap.channels.length ? "live" : "loading" });
+    this.loopDone = this.loop(++this.gen);
   }
 
   /** Stops polling (hidden tab, raid, closed drawer): the waiting request is aborted. */
   stop(): void {
     this.running = false;
     this.ctrl?.abort();
-    if (this.snap.status !== "paused" && this.snap.status !== "offline") this.set({ status: "idle" });
+    this.nap?.ctrl.abort();
+    const s = this.snap.status;
+    if (s !== "paused" && s !== "signed_out" && s !== "offline") this.set({ status: "idle" });
+  }
+
+  /** The network is back (the browser's `online` event): end the current wait and poll now. */
+  kick(): void {
+    this.backoff = 0;
+    if (this.nap?.kickable) this.nap.ctrl.abort();
+  }
+
+  /** The network went away (the browser's `offline` event): the waiting request ends as a network failure. */
+  netDown(): void {
+    this.ctrl?.abort();
+  }
+
+  /**
+   * Every tab reads its newest page again at the next poll (after an unblock: the server cut that player's
+   * lines and the cursors are past them). Lines already shown stay; the page merges into them by id.
+   */
+  refresh(): void {
+    this.cursors.clear();
+    if (this.ctrl && !this.ctrl.signal.aborted) {
+      this.refreshing = true;
+      this.ctrl.abort();
+    }
+  }
+
+  /** A block: the player's lines leave every tab at once (the server cuts the next ones). */
+  dropAuthor(nick: string): void {
+    const n = nick.toLowerCase();
+    const lines: Record<string, readonly ChatLineDto[]> = {};
+    let changed = false;
+    for (const [ch, ls] of Object.entries(this.snap.lines)) {
+      const keep = ls.filter((l) => l.kind !== "msg" || l.nick.toLowerCase() !== n);
+      if (keep.length !== ls.length) changed = true;
+      lines[ch] = keep;
+    }
+    if (changed) this.set({ lines });
   }
 
   /** A new account (sign-in, sign-out): everything starts over. */
@@ -166,42 +237,77 @@ export class ChatClient {
     this.set(patch);
   }
 
-  private async loop(): Promise<void> {
-    while (this.running) {
-      await sleep(this.lastStart + CHAT.POLL.CLIENT_MIN_GAP_MS - Date.now());
-      if (!this.running) break;
-      this.lastStart = Date.now();
+  /** Sleeps `ms` unless stop() (or, `kickable`, kick()) comes first. */
+  private async wait(ms: number, kickable: boolean): Promise<void> {
+    const nap = { ctrl: new AbortController(), kickable };
+    this.nap = nap;
+    await this.sleep(ms, nap.ctrl.signal);
+    if (this.nap === nap) this.nap = null;
+  }
+
+  private async loop(gen: number): Promise<void> {
+    const alive = () => this.running && this.gen === gen;
+    while (alive()) {
+      await this.wait(this.lastStart + CHAT.POLL.CLIENT_MIN_GAP_MS - this.now(), false);
+      if (!alive()) break;
+      this.lastStart = this.now();
       const ctrl = new AbortController();
       this.ctrl = ctrl;
       const after = [...this.cursors].map(([k, v]) => `${k}@${v}`).join(",");
-      const url = `/api/chat/poll?wait=${CHAT.POLL.WAIT_MAX_MS}${after ? `&after=${encodeURIComponent(after)}` : ""}${this.seenParam()}`;
+      // After a failure the first poll answers at once (wait=0): the dock shows `live` as soon as the server is back,
+      // not after a long-poll of silence.
+      const st = this.snap.status;
+      const wait = st === "reconnecting" || st === "offline" ? 0 : CHAT.POLL.WAIT_MAX_MS;
+      const url = `/api/chat/poll?wait=${wait}${after ? `&after=${encodeURIComponent(after)}` : ""}${this.seenParam()}`;
+      let res: Response;
       try {
-        const res = await this.fetchImpl(url, { credentials: "include", cache: "no-store", signal: ctrl.signal });
-        if (res.status === 401) {
-          this.running = false;
-          this.set({ status: "offline" });
-          break;
-        }
-        if (!res.ok) throw new Error(String(res.status));
-        const body = (await res.json()) as PollResult;
-        this.backoff = 0;
-        if (body.superseded) {
-          this.running = false;
-          this.set({ status: "paused" });
-          break;
-        }
-        if (body.retryInMs) {
-          await sleep(body.retryInMs, ctrl.signal);
+        res = await this.fetchImpl(url, { credentials: "include", cache: "no-store", signal: ctrl.signal });
+      } catch {
+        // No answer at all: the network (or netDown()), or refresh().
+        if (!alive()) break;
+        if (this.refreshing) {
+          this.refreshing = false;
           continue;
         }
-        this.apply(body);
-      } catch {
-        if (!this.running) break;
-        this.backoff = this.backoff ? Math.min(CHAT.POLL.CLIENT_BACKOFF_MS[1], this.backoff * 2) : CHAT.POLL.CLIENT_BACKOFF_MS[0];
-        this.set({ status: "reconnecting" });
-        await sleep(this.backoff, ctrl.signal);
+        this.netFails++;
+        this.fail(!this.online() || this.netFails >= CHAT.POLL.CLIENT_OFFLINE_AFTER ? "offline" : "reconnecting");
+        await this.wait(this.backoff, true);
+        continue;
       }
+      if (!alive()) break;
+      this.netFails = 0;
+      if (res.status === 401) {
+        this.running = false;
+        this.set({ status: "signed_out" });
+        break;
+      }
+      let body: PollResult | null = null;
+      if (res.ok) body = (await res.json().catch(() => null)) as PollResult | null;
+      if (!alive()) break;
+      if (!body) {
+        this.fail("reconnecting");
+        await this.wait(this.backoff, true);
+        continue;
+      }
+      this.backoff = 0;
+      if (body.superseded) {
+        this.running = false;
+        this.set({ status: "paused" });
+        break;
+      }
+      if (body.retryInMs) {
+        await this.wait(body.retryInMs, true);
+        continue;
+      }
+      this.apply(body);
     }
+  }
+
+  /** A failed poll: the next wait doubles (CHAT.POLL.CLIENT_BACKOFF_MS) and the dock shows `status`. */
+  private fail(status: "reconnecting" | "offline"): void {
+    const [lo, hi] = CHAT.POLL.CLIENT_BACKOFF_MS;
+    this.backoff = this.backoff ? Math.min(hi, this.backoff * 2) : lo;
+    if (this.snap.status !== status) this.set({ status });
   }
 
   /** Waits for the loop to end after stop() (tests). */
@@ -242,6 +348,17 @@ export class ChatClient {
       });
       const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
       return { ok: res.ok, message: typeof j?.message === "string" ? j.message : res.ok ? "Done." : "Something went wrong.", data: j ?? undefined };
+    } catch {
+      return { ok: false, message: "No connection. Try again." };
+    }
+  }
+
+  /** A GET of the dock (the blocked list): `{ ok, message, data }`. */
+  async get(path: string): Promise<{ ok: boolean; message: string; data?: Record<string, unknown> }> {
+    try {
+      const res = await this.fetchImpl(path, { credentials: "include", cache: "no-store" });
+      const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      return { ok: res.ok, message: typeof j?.message === "string" ? j.message : res.ok ? "" : "Something went wrong.", data: j ?? undefined };
     } catch {
       return { ok: false, message: "No connection. Try again." };
     }

@@ -14,5 +14,5 @@ export async function POST(req: Request) {
   const r = await blockUser(db, c.who.userId, typeof b?.nickname === "string" ? b.nickname : "", chatNow());
   if (!r.ok) return chatError(r.error);
   hub().dropContext(c.who.userId);
-  return json({ ok: true, nickname: r.nickname, message: `${r.nickname} is blocked.` });
+  return json({ ok: true, nickname: r.nickname, message: `${r.nickname} is blocked. Unblock in chat settings.` });
 }

@@ -11,7 +11,12 @@
  *    Report, Delete. At most CHAT.UI.DOM_MAX_LINES lines per tab in the DOM.
  *  - iDos: `<input enterKeyHint="send">` sends on Enter and with Send, no <form>, no outside links
  *    (`spoils.gg/g/<TAG>` and `spoils.gg/season` open in the app).
- *  - States: loading, live, reconnecting, offline, the Global lock for new accounts, muted (until · Appeal), guest.
+ *  - States: loading, live, reconnecting, offline (the device is offline, or the network failed
+ *    CHAT.POLL.CLIENT_OFFLINE_AFTER times in a row; the browser's `online` event retries at once), signed out,
+ *    the Global lock for new accounts, muted (until · Appeal), guest.
+ *  - Chat settings (the gear, registered players): «Hide my name in the world feed» and the blocked players with
+ *    Unblock (a blocked player's lines are cut on the server, so their line menu is gone: this is the way back).
+ *  - The Feed tab shows once the world feed has a line (on Steppe nothing writes it yet: HW §11.7).
  * Polling runs only while the lobby shows (not in a raid), the tab is visible and the dock is open (on PC
  * the folded dock counts as open: it shows the newest Global line). Badges come from /api/party (chat:
  * guild, party, mentions) while it does not run.
@@ -133,7 +138,7 @@ function useBadges(snap: ChatSnapshot, running: boolean): { byKind: Partial<Reco
 function Badge({ n, className }: { n: number; className?: string }) {
   if (n <= 0) return null;
   return (
-    <span className={clsx("inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-rose-500 px-1 text-[0.7rem] font-black leading-5 text-white", className)}>
+    <span className={clsx("inline-flex min-w-[1.375rem] items-center justify-center rounded-full bg-rose-500 px-1 text-[0.8125rem] font-black leading-[1.375rem] text-white", className)}>
       {chatBadgeText(n)}
     </span>
   );
@@ -174,20 +179,18 @@ export function ChatDock({ hidden }: { hidden: boolean }) {
   const client = chatClient();
   const userId = user?.id ?? null;
 
-  // A new account: start over.
+  // A new account starts over; then the loop runs while the dock is active. One effect: a reset (which stops the
+  // loop) must never come after the start of the same account's loop — the user id can arrive after `active`.
   const lastUser = useRef<string | null>(null);
+  const active = sessionKind !== "anon" && !hidden && visible && (desktop || open);
   useEffect(() => {
     if (lastUser.current !== userId) {
       lastUser.current = userId;
       client.reset();
     }
-  }, [userId, client]);
-
-  const active = sessionKind !== "anon" && !hidden && visible && (desktop || open);
-  useEffect(() => {
     if (active) client.start();
     else client.stop();
-  }, [active, client]);
+  }, [userId, active, client]);
   // Paused because the account polls elsewhere: looking at the dock again resumes it.
   useEffect(() => {
     if (!active || snap.status !== "paused") return;
@@ -199,6 +202,19 @@ export function ChatDock({ hidden }: { hidden: boolean }) {
       window.removeEventListener("pointerdown", resume);
     };
   }, [active, snap.status, client]);
+
+  // The network: back — poll now instead of after the backoff; gone — the waiting poll ends (offline at once).
+  useEffect(() => {
+    if (!active) return;
+    const on = () => client.kick();
+    const off = () => client.netDown();
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, [active, client]);
 
   const channel = snap.channels.find((c) => c.kind === tab) ?? null;
   useEffect(() => client.setActive(open ? (channel?.key ?? null) : null), [open, channel?.key, client]);
@@ -320,16 +336,20 @@ function ChatPanel({
   const [menu, setMenu] = useState<ChatLineDto | null>(null);
   const [report, setReport] = useState<ChatLineDto | null>(null);
   const [appeal, setAppeal] = useState<{ sanctionId: number } | null>(null);
+  const [settings, setSettings] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const { sessionKind } = useLobby();
   const flash = useCallback((t: string) => {
     setNote(t);
     window.setTimeout(() => setNote((n) => (n === t ? null : n)), 3_000);
   }, []);
-  const tabs = TABS.map((k) => ({ k, info: snap.channels.find((c) => c.kind === k) ?? null }));
+  const tabs = TABS.map((k) => ({ k, info: snap.channels.find((c) => c.kind === k) ?? null })).filter(
+    ({ k, info }) => k !== "feed" || tab === "feed" || (info !== null && (snap.lines[info.key]?.length ?? 0) > 0),
+  );
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-1 border-b border-white/10 px-1.5">
-        <nav className="flex min-w-0 flex-1 gap-0.5" aria-label="Chat channels" role="tablist">
+        <nav className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto [scrollbar-width:none]" aria-label="Chat channels" role="tablist">
           {tabs.map(({ k, info }) => (
             <button
               key={k}
@@ -349,6 +369,15 @@ function ChatPanel({
             </button>
           ))}
         </nav>
+        {sessionKind === "user" ? (
+          <button type="button" onClick={() => setSettings(true)} aria-label="Chat settings" className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10">
+            <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
+              <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
+              <circle cx="16" cy="7" r="2" />
+              <circle cx="8" cy="17" r="2" />
+            </svg>
+          </button>
+        ) : null}
         <button type="button" onClick={onClose} aria-label={closeLabel} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10">
           <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.4}>
             {phone ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M6 9l6 6 6-6" />}
@@ -383,6 +412,7 @@ function ChatPanel({
       ) : null}
       {report ? <ReportDialog line={report} onClose={() => setReport(null)} flash={flash} /> : null}
       {appeal ? <AppealDialog sanctionId={appeal.sanctionId} onClose={() => setAppeal(null)} flash={flash} /> : null}
+      {settings ? <SettingsSheet snap={snap} onClose={() => setSettings(false)} flash={flash} /> : null}
     </div>
   );
 }
@@ -402,8 +432,10 @@ function StatusLine({ snap }: { snap: ChatSnapshot }) {
       : snap.status === "reconnecting"
         ? "Reconnecting…"
         : snap.status === "offline"
-          ? "Offline. Sign in again to chat."
-          : snap.status === "paused"
+          ? "You're offline. Chat reconnects by itself."
+          : snap.status === "signed_out"
+            ? "Signed out. Sign in again to chat."
+            : snap.status === "paused"
             ? "Chat is open in another window."
             : null;
   if (!text) return null;
@@ -505,7 +537,7 @@ function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLi
               {l.nick}
             </button>
             {l.verified ? <VerifiedBadge className="ml-0.5 align-[-0.15em]" /> : null}
-            {l.staff ? <span className="ml-1 rounded bg-rose-500/80 px-1 text-[0.65rem] font-black text-white">{CHAT.STAFF_BADGE}</span> : null}{" "}
+            {l.staff ? <span className="ml-1 rounded bg-rose-500/80 px-1 text-[0.8125rem] font-black text-white">{CHAT.STAFF_BADGE}</span> : null}{" "}
             <span className={dim ? "italic text-white/40" : "text-white/85"}>{dim ? l.text : richText(l.text)}</span>{" "}
             <span className="text-white/35">· {ago}</span>
           </li>
@@ -607,7 +639,7 @@ function Composer({
   };
   return (
     <div className="shrink-0 border-t border-white/10 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5">
-      {channel.slow ? <p className="font-body px-1 pb-1 text-[0.75rem] font-bold text-amber-200/90">{channel.slow}</p> : null}
+      {channel.slow ? <p className="font-body px-1 pb-1 text-[0.8125rem] font-bold text-amber-200/90">{channel.slow}</p> : null}
       {err ? <p className="font-body px-1 pb-1 text-[0.8125rem] font-bold text-rose-300">{err}</p> : null}
       <div className="flex items-center gap-1.5">
         <input
@@ -695,7 +727,17 @@ function LineMenu({
         </button>
       ) : null}
       {registered && !mine ? (
-        <button type="button" className={sheetBtn} onClick={() => void run(() => client.post("/api/chat/block", { nickname: line.nick }))}>
+        <button
+          type="button"
+          className={sheetBtn}
+          onClick={() =>
+            void run(async () => {
+              const r = await client.post("/api/chat/block", { nickname: line.nick });
+              if (r.ok) client.dropAuthor(line.nick);
+              return r;
+            })
+          }
+        >
           Block
         </button>
       ) : null}
@@ -771,6 +813,95 @@ function AppealDialog({ sanctionId, onClose, flash }: { sanctionId: number; onCl
       <button type="button" onClick={() => void send()} disabled={busy || !text.trim()} className="min-h-[44px] w-full rounded-lg bg-zooa-lime font-black text-black disabled:opacity-40">
         Send
       </button>
+    </Sheet>
+  );
+}
+
+interface BlockRow {
+  nickname: string;
+  at: number;
+}
+
+/** Chat settings (registered players): «Hide my name in the world feed» and the blocked players with Unblock. */
+function SettingsSheet({ snap, onClose, flash }: { snap: ChatSnapshot; onClose: () => void; flash: (t: string) => void }) {
+  const client = chatClient();
+  const [blocks, setBlocks] = useState<BlockRow[] | null>(null);
+  const [max, setMax] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    const r = await client.get("/api/chat/blocks");
+    if (!r.ok || !Array.isArray(r.data?.blocks)) {
+      setFailed(true);
+      return;
+    }
+    setFailed(false);
+    setBlocks(r.data.blocks as BlockRow[]);
+    setMax(typeof r.data.max === "number" ? r.data.max : null);
+  }, [client]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const unblock = async (nickname: string) => {
+    setBusy(nickname);
+    const r = await client.post("/api/chat/unblock", { nickname });
+    setBusy(null);
+    flash(r.message);
+    if (r.ok) {
+      setBlocks((b) => (b ? b.filter((x) => x.nickname !== nickname) : b));
+      // Their lines were cut on the server and the cursors are past them: read the tabs again.
+      client.refresh();
+    }
+  };
+  return (
+    <Sheet title="Chat settings" onClose={onClose}>
+      <label className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-white/85">
+        <input
+          type="checkbox"
+          className="h-5 w-5 accent-zooa-lime"
+          checked={snap.feedHideName}
+          onChange={async (e) => {
+            const v = e.target.checked;
+            client.setFeedHideName(v);
+            const r = await client.post("/api/chat/settings", { feedHideName: v });
+            if (!r.ok) {
+              client.setFeedHideName(!v);
+              flash(r.message);
+            }
+          }}
+        />
+        Hide my name in the world feed
+      </label>
+      <p className="px-3 pt-2 text-white/60">
+        Blocked players{blocks && max ? ` · ${blocks.length}/${max}` : ""}
+      </p>
+      <div className="max-h-56 overflow-y-auto overscroll-contain">
+        {failed ? (
+          <button type="button" className={sheetBtn} onClick={() => void load()}>
+            Couldn&apos;t load the list. Tap to retry.
+          </button>
+        ) : blocks === null ? (
+          <p className="px-3 py-2 text-white/45">Loading…</p>
+        ) : blocks.length === 0 ? (
+          <p className="px-3 py-2 text-white/45">You haven&apos;t blocked anyone.</p>
+        ) : (
+          <ul>
+            {blocks.map((b) => (
+              <li key={b.nickname} className="flex min-h-[44px] items-center gap-2 px-3">
+                <span className="min-w-0 flex-1 truncate text-white">{b.nickname}</span>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void unblock(b.nickname)}
+                  className="min-h-[44px] shrink-0 rounded-lg px-3 text-zooa-lime hover:bg-white/10 disabled:opacity-40"
+                >
+                  {busy === b.nickname ? "…" : "Unblock"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </Sheet>
   );
 }
