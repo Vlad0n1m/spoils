@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { Db, Tx } from "../inventory/db";
 import type { AdminUser } from "../admin/types";
+import { currentSeason, seasonOpen, type SeasonInfo } from "../season/config";
 
 /**
  * Integrity writes and their journal (GS §8.6). The admin panel is read-only for every admin (Vlad 13.10)
@@ -42,4 +43,13 @@ export async function writeAudit(
       ${row.oldValue === undefined ? null : JSON.stringify(row.oldValue)}::jsonb,
       ${row.newValue === undefined ? null : JSON.stringify(row.newValue)}::jsonb,
       ${row.note ?? null}, ${now})`);
+}
+
+/**
+ * GS §5.8: every read of a replay or a guild dossier while a season runs is an admin_audit row
+ * (`replay_read` / `dossier_read`). Outside a season (none set, or ended) nothing is written.
+ */
+export async function auditSeasonRead(q: Db | Tx, admin: AdminUser, target: string, season: SeasonInfo = currentSeason(), now: Date = new Date()): Promise<void> {
+  if (!seasonOpen(season, now.getTime())) return;
+  await writeAudit(q, admin, { action: target.startsWith("replay:") ? "replay_read" : "dossier_read", target, note: season.pointsId }, now);
 }

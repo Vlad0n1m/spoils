@@ -32,6 +32,7 @@ import { payLegs, type IdosCallOptions, type IdosPlayer, type LegProgress } from
 import type { TokenPrice } from "../idos/token-price";
 import { spoilsPayConfig, type SpoilsPayConfig } from "./config";
 import { GRANT_HANDLERS, grantHandlerFor, type GrantHandler } from "./grants";
+import { faucetShare } from "./faucet";
 import type { PayRpc } from "./rpc";
 import {
   DEFAULT_SPLITS,
@@ -347,6 +348,7 @@ async function recordPayment(db: Db, intentId: string, proof: PaymentProof, now:
         update spoils_intents set status = 'paid', paid_at = ${now}, updated_at = ${now}, backend = ${proof.backend},
           payer = coalesce(${proof.payer}, payer), last_signature = coalesce(${proof.signature ?? null}, last_signature)
         where id = ${intentId} and status = 'pending'`);
+      it.splits = await faucetShare(tx, it, proof.backend, now); // WP-13 (GS §8.9): quest SPOILS spent through iDos add nothing to the pool
       let pool = 0n;
       for (const [i, s] of it.splits.entries()) {
         const settlement = settlementOf(proof.backend, s.kind);

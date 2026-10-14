@@ -5,6 +5,12 @@ import type { Db, Tx } from "../inventory/db";
 import { applyMove, lockItem } from "../inventory/transition";
 import { partyShouldDissolve } from "../social/rules";
 import { dropUnusedCodes } from "./link";
+import { SEASON_RULES } from "@extract/shared";
+import { openFlagCount } from "../integrity/flags";
+import { linkMergedPair } from "../integrity/graph";
+import { inMergeLock, seasonLocks } from "../integrity/season-clock";
+import { currentSeason, type SeasonInfo } from "../season/config";
+import { seasonLeaderboard } from "../season/points";
 
 /**
  * Merging two accounts of one player (POST /api/account/link with confirm). The account with more
@@ -35,7 +41,7 @@ import { dropUnusedCodes } from "./link";
  * merged account.
  */
 
-export type MergeRefusal = "wallet_conflict" | "idos_conflict" | "in_raid" | "pending_onchain" | "already_merged";
+export type MergeRefusal = "wallet_conflict" | "idos_conflict" | "in_raid" | "pending_onchain" | "already_merged" | "open_flags" | "season_lock";
 
 export const REFUSAL_MESSAGES: Record<MergeRefusal, string> = {
   wallet_conflict: "Both accounts have a different Solana wallet linked. Unlink the wallet on one of them first.",
@@ -43,6 +49,8 @@ export const REFUSAL_MESSAGES: Record<MergeRefusal, string> = {
   in_raid: "One of the accounts is in a raid or has a locked loadout. Finish the raid or unlock the loadout first.",
   pending_onchain: "One of the accounts has an on-chain transaction in progress. Try again in a few minutes.",
   already_merged: "One of the accounts was already merged into another account.",
+  open_flags: "One of the accounts is under review. Merging opens again once the review is closed.",
+  season_lock: "Members of the season's top guilds can't merge accounts from the roster lock until the season payout.",
 };
 
 export class MergeRefused extends Error {
@@ -114,7 +122,7 @@ function pick(a: UserRow, b: UserRow): { p: UserRow; s: UserRow } {
 }
 
 /** The first rule that forbids merging these two accounts, or null. */
-async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date): Promise<MergeRefusal | null> {
+async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: SeasonInfo = currentSeason()): Promise<MergeRefusal | null> {
   if (a.merged_into || b.merged_into) return "already_merged";
   if (a.wallet_pubkey && b.wallet_pubkey && a.wallet_pubkey !== b.wallet_pubkey) return "wallet_conflict";
   if (a.idos_user_id && b.idos_user_id && a.idos_user_id !== b.idos_user_id) return "idos_conflict";
@@ -129,7 +137,27 @@ async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date): Promise
     where user_id in ${ids}
       and (status = 'sent' or (status = 'prepared' and created_at > ${new Date(now.getTime() - PREPARED_OP_LIVE_MS)}))`);
   if (Number(ops.rows[0]?.n ?? 0) > 0) return "pending_onchain";
+  // WP-13 (GS §5.7): not while a flag on either account is open, and not for members of the board's
+  // top guilds from the roster lock (T−21) until the payout.
+  if ((await openFlagCount(q, [a.id, b.id])) > 0) return "open_flags";
+  if (inMergeLock(seasonLocks(season), now.getTime())) {
+    const top = await topGuildIds(q, season, SEASON_RULES.TOP_PLACES);
+    if (top.length > 0) {
+      const m = await q.execute<{ n: number }>(sql`
+        select count(*)::int as n from guild_members where user_id in ${ids} and guild_id = any(${`{${top.join(",")}}`}::uuid[])`);
+      if (Number(m.rows[0]?.n ?? 0) > 0) return "season_lock";
+    }
+  }
   return null;
+}
+
+/** Guild ids of the board's first `n` places (the season board, lib/season/points.ts). */
+async function topGuildIds(q: Db | Tx, season: SeasonInfo, n: number): Promise<string[]> {
+  const board = await seasonLeaderboard(q as Db, season, null, n);
+  const tags = board.rows.map((r) => r.tag);
+  if (tags.length === 0) return [];
+  const r = await q.execute<{ id: string }>(sql`select id::text as id from guilds where tag in (${sql.join(tags.map((t) => sql`${t}`), sql`, `)})`);
+  return r.rows.map((x) => x.id);
 }
 
 async function summaryOf(q: Db | Tx, u: UserRow): Promise<AccountSummary> {
@@ -158,13 +186,13 @@ export type MergePreview =
   | { ok: false; error: MergeRefusal | "not_found" | "same_account" };
 
 /** What a merge of the caller's account with the code owner's would do (nothing is written). */
-export async function previewMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date()): Promise<MergePreview> {
+export async function previewMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date(), season: SeasonInfo = currentSeason()): Promise<MergePreview> {
   if (callerUserId === codeOwnerId) return { ok: false, error: "same_account" };
   const rows = await loadUsers(db, [callerUserId, codeOwnerId], false);
   const a = rows.get(callerUserId);
   const b = rows.get(codeOwnerId);
   if (!a || !b) return { ok: false, error: "not_found" };
-  const refusal = await refusalOf(db, a, b, now);
+  const refusal = await refusalOf(db, a, b, now, season);
   if (refusal) return { ok: false, error: refusal };
   const { p, s } = pick(a, b);
   return {
@@ -187,14 +215,14 @@ export interface MergeResult {
  * Merges the two accounts inside `tx` (the caller runs it in one transaction together with the link
  * code's consumption). Throws MergeRefused when a rule forbids it; nothing is written then.
  */
-export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: string, now = new Date()): Promise<MergeResult> {
+export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: string, now = new Date(), season: SeasonInfo = currentSeason()): Promise<MergeResult> {
   if (callerUserId === codeOwnerId) throw new Error("same_account");
   // Both rows locked in id order (two merges of overlapping pairs never deadlock).
   const rows = await loadUsers(tx, [callerUserId, codeOwnerId], true);
   const a = rows.get(callerUserId);
   const b = rows.get(codeOwnerId);
   if (!a || !b) throw new Error("not_found");
-  const refusal = await refusalOf(tx, a, b, now);
+  const refusal = await refusalOf(tx, a, b, now, season);
   if (refusal) throw new MergeRefused(refusal);
   const { p, s } = pick(a, b);
   const P = p.id;
@@ -281,8 +309,9 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
   // on record through its intent); season points rows are re-keyed (source + ref is unique without the
   // user, so nothing clashes): the personal contribution follows the player, the guild totals do not change.
   await tx.execute(sql`update guild_create_orders set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  // GS §5.7 / Z-1 (WP-13): a pass moved by a merge counts as bought at the merge.
   await tx.execute(sql`
-    update season_passes s set user_id = ${P}::uuid where s.user_id = ${S}::uuid
+    update season_passes s set user_id = ${P}::uuid, created_at = ${now} where s.user_id = ${S}::uuid
       and not exists (select 1 from season_passes x where x.user_id = ${P}::uuid and x.season_id = s.season_id)`);
   await tx.execute(sql`delete from season_passes where user_id = ${S}::uuid`);
   await tx.execute(sql`update season_points set user_id = ${P}::uuid where user_id = ${S}::uuid`);
@@ -303,6 +332,26 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
     update social_tg_links set user_id = ${P}::uuid where user_id = ${S}::uuid
       and not exists (select 1 from social_tg_links x where x.user_id = ${P}::uuid)`);
   await tx.execute(sql`delete from social_tg_links where user_id = ${S}::uuid`);
+  // Integrity (WP-13, GS §5.7, §8): sanctions and appeals follow the player (a merge never washes a
+  // ban off); the two ids stay a linked pair in account_links, and the secondary keeps its own links and
+  // session marks (it remains a node of the graph); quest SPOILS counted for the pool add up; the
+  // primary keeps its payout address, or takes the secondary's (with its date) when it has none.
+  await tx.execute(sql`update user_sanctions set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await tx.execute(sql`update sanction_appeals set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await linkMergedPair(tx, P, S, now);
+  await tx.execute(sql`
+    insert into spoils_faucet (user_id, season_id, received_base, idos_spent_base, pool_skipped_base, updated_at)
+    select ${P}::uuid, season_id, received_base, idos_spent_base, pool_skipped_base, ${now} from spoils_faucet where user_id = ${S}::uuid
+    on conflict (user_id, season_id) do update set
+      received_base = spoils_faucet.received_base + excluded.received_base,
+      idos_spent_base = spoils_faucet.idos_spent_base + excluded.idos_spent_base,
+      pool_skipped_base = spoils_faucet.pool_skipped_base + excluded.pool_skipped_base,
+      updated_at = excluded.updated_at`);
+  await tx.execute(sql`delete from spoils_faucet where user_id = ${S}::uuid`);
+  await tx.execute(sql`
+    update users p set payout_dest = s.payout_dest, payout_dest_at = s.payout_dest_at
+    from users s where p.id = ${P}::uuid and s.id = ${S}::uuid and p.payout_dest is null and s.payout_dest is not null`);
+  await tx.execute(sql`update users set payout_dest = null, payout_dest_at = null, session_epoch = session_epoch + 1 where id = ${S}::uuid`);
   // Older merges into the secondary now point straight at the primary.
   await tx.execute(sql`update users set merged_into = ${P}::uuid where merged_into = ${S}::uuid`);
 
@@ -381,8 +430,8 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
 }
 
 /** executeMergeTx in its own transaction. */
-export async function executeMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date()): Promise<MergeResult> {
-  return db.transaction((tx) => executeMergeTx(tx, callerUserId, codeOwnerId, now));
+export async function executeMerge(db: Db, callerUserId: string, codeOwnerId: string, now = new Date(), season: SeasonInfo = currentSeason()): Promise<MergeResult> {
+  return db.transaction((tx) => executeMergeTx(tx, callerUserId, codeOwnerId, now, season));
 }
 
 /**

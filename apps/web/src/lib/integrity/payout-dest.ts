@@ -1,0 +1,93 @@
+import { sql } from "drizzle-orm";
+import { SEASON_RULES } from "@extract/shared";
+import type { Db } from "../inventory/db";
+import { raiseFlags, seasonKey } from "./flags";
+import type { SeasonLocks } from "./season-clock";
+
+/**
+ * The SPOILS payout destination (GS Z-6, §8.8): `sol:<wallet>` — the account's linked Solana wallet (the
+ * NFT goes there too), or `idos:<iDos user id>` — the linked iDos account (SPOILS only). Setting or
+ * changing it needs a re-auth (the route checks). Set or changed after the wallet lock (T−14) it raises
+ * a Z-6 flag (`payout_dest`): the payout is `held` until an admin checks it (WP-16 reads the open flag),
+ * and the flag keeps the previous destination so the admin can tell its owner. Before T−14 nothing is
+ * flagged.
+ */
+
+export type PayoutDestKind = "sol" | "idos";
+
+/** Payouts of the season are made until Final + the unclaimed window; a change after that holds nothing. */
+export function payoutWindowEnd(l: SeasonLocks): number {
+  return l.endsAt + (SEASON_RULES.FINAL_DAYS + SEASON_RULES.PRIZE.UNCLAIMED_DAYS) * 86_400_000;
+}
+
+export interface PayoutDestDto {
+  /** The destination as stored (`sol:…` / `idos:…`), null when none. */
+  dest: string | null;
+  kind: PayoutDestKind | null;
+  at: string | null;
+  /** What the account could choose now. */
+  wallet: string | null;
+  idos: boolean;
+  /** Set after T−14: the payout waits for a manual check. */
+  held: boolean;
+}
+
+type Row = { payout_dest: string | null; payout_dest_at: Date | string | null; wallet_pubkey: string | null; idos_user_id: string | null };
+
+async function readRow(db: Pick<Db, "execute">, userId: string): Promise<Row | null> {
+  const r = await db.execute<Row>(sql`select payout_dest, payout_dest_at, wallet_pubkey, idos_user_id from users where id = ${userId}::uuid`);
+  return r.rows[0] ?? null;
+}
+
+const kindOf = (dest: string | null): PayoutDestKind | null => (dest?.startsWith("sol:") ? "sol" : dest?.startsWith("idos:") ? "idos" : null);
+
+export async function payoutDestOf(db: Pick<Db, "execute">, userId: string, locks: SeasonLocks | null): Promise<PayoutDestDto | null> {
+  const u = await readRow(db, userId);
+  if (!u) return null;
+  const at = u.payout_dest_at ? new Date(u.payout_dest_at) : null;
+  return {
+    dest: u.payout_dest,
+    kind: kindOf(u.payout_dest),
+    at: at ? at.toISOString() : null,
+    wallet: u.wallet_pubkey,
+    idos: u.idos_user_id !== null,
+    held: !!locks && !!at && at.getTime() > locks.walletLockAt,
+  };
+}
+
+export type SetPayoutDestResult =
+  | { ok: true; dto: PayoutDestDto; changed: boolean; flagged: boolean }
+  | { ok: false; error: "unknown_user" | "no_wallet" | "no_idos" };
+
+export async function setPayoutDest(db: Db, userId: string, kind: PayoutDestKind, locks: SeasonLocks | null, now: Date = new Date()): Promise<SetPayoutDestResult> {
+  return db.transaction(async (tx) => {
+    const r = await tx.execute<Row>(sql`
+      select payout_dest, payout_dest_at, wallet_pubkey, idos_user_id from users where id = ${userId}::uuid for update`);
+    const u = r.rows[0];
+    if (!u) return { ok: false as const, error: "unknown_user" as const };
+    const dest = kind === "sol" ? (u.wallet_pubkey ? `sol:${u.wallet_pubkey}` : null) : u.idos_user_id ? `idos:${u.idos_user_id}` : null;
+    if (!dest) return { ok: false as const, error: kind === "sol" ? ("no_wallet" as const) : ("no_idos" as const) };
+    const changed = dest !== u.payout_dest;
+    let flagged = false;
+    if (changed) {
+      await tx.execute(sql`update users set payout_dest = ${dest}, payout_dest_at = ${now} where id = ${userId}::uuid`);
+      if (locks && now.getTime() > locks.walletLockAt && now.getTime() < payoutWindowEnd(locks)) {
+        await raiseFlags(tx, [
+          {
+            detector: "payout_dest",
+            subjectKind: "user",
+            subjectId: `${userId}@${now.toISOString()}`,
+            side: "self",
+            windowKey: seasonKey(locks.seasonId),
+            userIds: [userId],
+            seasonId: locks.seasonId,
+            evidence: { previous: u.payout_dest, next: dest, at: now.toISOString(), walletLockAt: new Date(locks.walletLockAt).toISOString() },
+          },
+        ], now);
+        flagged = true;
+      }
+    }
+    const dto = (await payoutDestOf(tx, userId, locks))!;
+    return { ok: true as const, dto, changed, flagged };
+  });
+}
