@@ -10,12 +10,18 @@
  *   - GS §9.6 to SPOILS: 16 candidates, 15 recipients and 15 NFTs, shares 37 000 and 2 500, the leader capped at
  *     125 000 with 30 000 to the next pool.
  * Plus: the Z-6 holds (an open flag, a destination off its link, a wallet changed after T−14 keeps the share, no
- * wallet → returned after 30 days, a wallet linked after T−14 → the manual check); the NFT to the linked wallet (SPOILS
- * to iDos); the review (checklist, Z-9, A-14, the Provisional and Final gates, open appeals, the draft never rewritten
- * over a Provisional or a Final, the Final re-reading the checklist); the Final's writes (season row, changelog, prize
- * tags); an expired batch checked on chain before a rebuild (SPOILS memo, NFT asset, a lookup that fails); what a
- * season leaves unpaid carried into the next fund once; places 4–10 cosmetics; the public results (no wallet); the
- * cron; the invariants with planted breaks; the routes; migration 041.
+ * wallet → returned after 30 days, a wallet linked after T−14 → the manual check, also when it is re-linked between
+ * the Final, the approval and the batch; holds that wait for Vlad never expire, he returns a row by hand); the NFT to
+ * the linked wallet (SPOILS to iDos); a sent row only with THE batch transaction as proof (an unrelated, altered or
+ * other-transaction signature refused, rows never batched refused; the fake cluster renders the built transactions,
+ * payout-test-chain.ts); the review (checklist, its data hints, Z-9, A-14, the Provisional and Final gates, open
+ * appeals, the draft never rewritten over a Provisional or a Final, the Final re-reading the checklist); the Final's
+ * writes (season row, changelog, prize tags); an expired batch checked on chain before a rebuild (SPOILS memo, NFT
+ * asset, a forged memo is no landing, a lookup that fails); what a season leaves unpaid carried into the next fund
+ * once; a full guild (24 seats + 3 kicked with the right, M-5) through the manifest, the NFT and SPOILS batches and
+ * the proofs; places 4–10 cosmetics (a title per season); the public results (no wallet, every ended season by
+ * `?season=`, the NFT links to its season); the cron; the invariants with planted breaks; the routes; migration 041.
+ * The pure proof on real devnet transactions and the 3 × 27 mint batch: payouts-proof.test.ts.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_16_payouts \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/season/payouts.test.ts
  */
@@ -39,7 +45,7 @@ import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, reset
 import { setPayoutDest } from "../integrity/payout-dest";
 import { seasonLocks } from "../integrity/season-clock";
 import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
-import { expirePayouts, finalizeSeason, fundCarry, fundSnapshot, goProvisional, nftMetadata, runSeasonFinal, seasonResultsView, storedManifest } from "./final";
+import { endedSeasons, expirePayouts, finalizeSeason, fundCarry, fundSnapshot, goProvisional, nftMetadata, resultsSeason, runSeasonFinal, seasonResultsView, storedManifest } from "./final";
 import {
   TX_MAX_BYTES,
   approvePayouts,
@@ -52,14 +58,18 @@ import {
   recheckHolds,
   reconcileBatches,
   recordSent,
+  returnPayout,
+  seasonCosmeticId,
   seasonPayouts,
   setPayoutHold,
   type BatchLanding,
   type ExpiredBatch,
   type Manifest,
+  type PayoutChain,
 } from "./payout";
 import { applySisterRule, endTimeline, markReviewCheck, redraftResults, removeGuild, restoreGuild, reviewState, writeDraftResults } from "./review";
-import { memosOf } from "./payout-route";
+import { explorerCluster, memosOf, txExplorerUrl } from "./payout-route";
+import { fakeChain, landedTx } from "./payout-test-chain";
 import { CORE_PROGRAM_ID } from "../prizes/nft";
 import { ataAddress } from "../spoils-pay/tx";
 import { payoutsManifestCheck, nftMintsCheck } from "../admin/invariants/payouts";
@@ -186,6 +196,10 @@ async function toFinal(s: SeasonInfo, fund: bigint): Promise<{ sha256: string; p
   assert.ok(f.ok && !f.existed, JSON.stringify(f));
   return { sha256: f.sha256, payouts: f.payouts };
 }
+
+/** A distinct base58 test signature per (prefix, k): 88 characters. */
+const B58 = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const sigOf = (prefix: string, k: number) => `${prefix}${B58[k % B58.length]}`.repeat(44);
 
 const spoilsOf = (m: Manifest, u: string) => m.lines.find((l) => l.kind === "spoils" && l.userId === u);
 const un = (m: Manifest, place: number, reason: string) => BigInt(m.unallocated.find((x) => x.place === place && x.reason === reason)?.amount ?? "0");
@@ -342,6 +356,12 @@ describe("payouts: unique, approved by Vlad, batched unsigned, never paid twice 
     const poolKey = Keypair.generate().publicKey;
     const mint = Keypair.generate().publicKey;
     const chain = { pool: poolKey.toBase58(), mint: mint.toBase58(), decimals: 6, blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1_000 };
+    // The fake cluster: signature → the transaction that landed (payout-test-chain.ts renders the built ones).
+    const landed = new Map<string, unknown>();
+    const cluster = fakeChain(landed, { pool: chain.pool, mint: chain.mint, decimals: 6, collection: null });
+    // A confirmed signature proves nothing about rows that were never put in a batch.
+    landed.set("2".repeat(88), { meta: { err: null }, transaction: { message: { accountKeys: [], instructions: [] } } });
+    assert.deepEqual(await recordSent(db, admin, s, { ids: spoils.slice(0, 2), proof: "2".repeat(88) }, new Date(), cluster), { ok: false, error: "not_in_batch", ids: spoils.slice(0, 2) });
     const total = (await seasonPayouts(db, "s1", { kind: "spoils" })).reduce((a, r) => a + r.amount, 0n);
     assert.deepEqual(await buildSpoilsBatch(db, s, { ...chain, poolBalance: total - 1n }), { ok: false, error: "pool_short", need: total.toString() });
     const b1 = await buildSpoilsBatch(db, s, { ...chain, poolBalance: total });
@@ -370,20 +390,42 @@ describe("payouts: unique, approved by Vlad, batched unsigned, never paid twice 
     }
     // The blockhash still valid: nothing goes into a second batch (the first may still land) — the reconcile leaves it.
     const noLookup = async (): Promise<BatchLanding> => assert.fail("a live batch is never looked up");
-    assert.deepEqual(await reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 1_000, lookup: noLookup }), { landed: [], released: [], live: 24 });
+    assert.deepEqual(await reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 1_000, lookup: noLookup, chain: cluster }), { landed: [], released: [], live: 24 });
     const live = await buildSpoilsBatch(db, s, chain);
     assert.deepEqual(live, { ok: false, error: "nothing" });
-    // Vlad signs and sends the first transaction; its rows are sent.
+    // Vlad signs and sends the first transaction; its rows are sent — once the cluster shows THAT transaction.
     const sig = "5".repeat(88);
     const first = batch.txs[0]!.payoutIds;
-    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }, new Date(T.finalAt + 4 * H)), { ok: true, sent: first.length });
-    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }), { ok: true, sent: 0 }, "a repeat is a no-op");
-    assert.deepEqual(await recordSent(db, admin, s, { ids: first.slice(0, 1), proof: "4".repeat(88) }), { ok: false, error: "signature_mismatch", ids: first.slice(0, 1) });
-    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: "not a signature" }), { ok: false, error: "bad_signature" });
-    // Expired before the build: still nothing until the chain says the rest never landed (reconcileBatches).
+    const second = batch.txs[1]!.payoutIds;
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }), { ok: false, error: "no_chain" }, "a signature is never taken unchecked");
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }, new Date(), cluster), { ok: false, error: "pending" }, "not on the cluster yet");
+    // An unrelated or mistyped confirmed signature: the cluster shows another transaction — refused, nothing marked.
+    landed.set("6".repeat(88), landedTx(batch.txs[1]!.base64));
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: "6".repeat(88) }, new Date(), cluster), { ok: false, error: "tx_mismatch" }, "the second transaction is no proof of the first");
+    landed.set("7".repeat(88), landedTx(batch.txs[0]!.base64, { amountDelta: -1n }));
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: "7".repeat(88) }, new Date(), cluster), { ok: false, error: "tx_mismatch" }, "other amounts");
+    landed.set("8".repeat(88), landedTx(batch.txs[0]!.base64, { memo: batchMemo("s1", "bother", 0) }));
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: "8".repeat(88) }, new Date(), cluster), { ok: false, error: "tx_mismatch" }, "another batch's memo");
+    assert.deepEqual(await recordSent(db, admin, s, { ids: [first[0]!, second[0]!], proof: sig }, new Date(), cluster), { ok: false, error: "not_one_tx", ids: [second[0]!] }, "one signature, one transaction");
+    assert.ok((await seasonPayouts(db, "s1", { kind: "spoils" })).every((r) => r.status === "approved" && r.txSig === null));
+    landed.set(sig, landedTx(batch.txs[0]!.base64));
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }, new Date(T.finalAt + 4 * H), cluster), { ok: true, sent: first.length });
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: sig }, new Date(), cluster), { ok: true, sent: 0 }, "a repeat is a no-op");
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first.slice(0, 1), proof: "4".repeat(88) }, new Date(), cluster), { ok: false, error: "signature_mismatch", ids: first.slice(0, 1) });
+    assert.deepEqual(await recordSent(db, admin, s, { ids: first, proof: "not a signature" }, new Date(), cluster), { ok: false, error: "bad_signature" });
+    // Expired before the build: still nothing until the chain says the rest never landed (reconcileBatches). A
+    // transaction somebody else wrote with the batch's next memo (it is guessable from the first) is no landing.
     assert.deepEqual(await buildSpoilsBatch(db, s, { ...chain, blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 3_000 }), { ok: false, error: "nothing" });
+    const forged = "3".repeat(87);
+    landed.set(forged, { ...landedTx(batch.txs[0]!.base64, { memo: batch.txs[1]!.memo! }), meta: { err: null, preTokenBalances: [], postTokenBalances: [] } });
     const asked: ExpiredBatch[] = [];
-    const rec = await reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 2_000, lookup: async (b) => (asked.push(b), new Map()) }, new Date(T.finalAt + 5 * H));
+    const rec = await reconcileBatches(
+      db,
+      admin,
+      s,
+      { kind: "spoils", currentHeight: 2_000, lookup: async (b) => (asked.push(b), new Map([[batch.txs[1]!.memo!, [forged]]])), chain: cluster },
+      new Date(T.finalAt + 5 * H),
+    );
     assert.equal(asked.length, 1);
     assert.equal(asked[0]!.builtAt !== null, true);
     assert.deepEqual([...asked[0]!.memos.keys()], batch.txs.slice(1).map((t) => t.memo), "the memos of the transactions still unsent");
@@ -394,9 +436,11 @@ describe("payouts: unique, approved by Vlad, batched unsigned, never paid twice 
     const again2 = b2.batch.txs.flatMap((t) => t.payoutIds);
     assert.ok(again2.every((id) => !first.includes(id)));
     assert.equal(again2.length, spoils.length - first.length);
-    // verify (the route checks the cluster): not confirmed yet — nothing changes, the page asks again; landed with an error — refused.
-    assert.deepEqual(await recordSent(db, admin, s, { ids: again2, proof: "3".repeat(88) }, new Date(), async () => "pending"), { ok: false, error: "pending" });
-    assert.deepEqual(await recordSent(db, admin, s, { ids: again2, proof: "3".repeat(88) }, new Date(), async () => "failed"), { ok: false, error: "tx_failed" });
+    // The cluster: not confirmed yet — nothing changes, the page asks again; landed with an error — refused.
+    const tx2 = b2.batch.txs[0]!;
+    assert.deepEqual(await recordSent(db, admin, s, { ids: tx2.payoutIds, proof: "9".repeat(88) }, new Date(), cluster), { ok: false, error: "pending" });
+    landed.set("9".repeat(88), landedTx(tx2.base64, { err: { InstructionError: [1, "Custom"] } }));
+    assert.deepEqual(await recordSent(db, admin, s, { ids: tx2.payoutIds, proof: "9".repeat(88) }, new Date(), cluster), { ok: false, error: "tx_failed" });
     assert.ok((await seasonPayouts(db, "s1", { ids: again2 })).every((r) => r.status === "approved" && r.txSig === null));
     const audit = await db.execute<{ action: string }>(sql`select action from admin_audit where action like 'season_payout%' order by id`);
     assert.deepEqual(audit.rows.map((x) => x.action), ["season_payout_approve", "season_payout_sent", "season_payout_reconcile"]);
@@ -440,7 +484,9 @@ describe("payouts: unique, approved by Vlad, batched unsigned, never paid twice 
     assert.ok(prepared.rows.every((x) => x.status === "prepared" && assets.has(x.asset)));
     assert.deepEqual(await buildNftBatch(db, s, o), { ok: false, error: "nothing" }, "a live batch is never rebuilt");
     const ids = r.batch.txs[0]!.payoutIds;
-    assert.ok((await recordSent(db, admin, s, { ids, proof: "6".repeat(87) })).ok);
+    const nftChain = fakeChain(new Map([["6".repeat(87), landedTx(r.batch.txs[0]!.base64)]]), { pool: null, mint: "", decimals: 6, collection: collection.toBase58() });
+    assert.deepEqual(await recordSent(db, admin, s, { ids, proof: "6".repeat(87) }, new Date(), { ...nftChain, collection: Keypair.generate().publicKey.toBase58() }), { ok: false, error: "tx_mismatch" }, "not into the prize collection");
+    assert.ok((await recordSent(db, admin, s, { ids, proof: "6".repeat(87) }, new Date(), nftChain)).ok);
     const minted = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_nft_mints where status = 'minted'`);
     assert.equal(minted.rows[0]!.n, ids.length);
     // The invariants hold on a real payout.
@@ -453,8 +499,74 @@ describe("payouts: unique, approved by Vlad, batched unsigned, never paid twice 
     const meta = await nftMetadata(db, "s1", "silver", "https://spoils.example");
     assert.deepEqual(meta?.attributes, [{ trait_type: "Season", value: "Season 1 — Founders" }, { trait_type: "Place", value: 2 }, { trait_type: "Tier", value: "Silver" }]);
     assert.equal(meta?.image, "https://spoils.example/season/medal-silver.jpg");
+    assert.equal(meta?.external_url, "https://spoils.example/season/results?season=s1", "an S1 NFT links to S1's results for good");
     assert.equal(await nftMetadata(db, "s1", "platinum"), null);
     assert.equal(await nftMetadata(db, "s9", "gold"), null);
+  });
+});
+
+describe("a full guild: 24 seats and 3 members kicked after the lock keep the right (M-1, M-5, GS §7.1)", () => {
+  test("27 recipients: the manifest, every NFT and share, the batches within the packet limit, each paid by its proof", async () => {
+    const s = await seasonRow();
+    const seats = [];
+    for (let k = 0; k < 24; k++) seats.push(await eligible());
+    const kicked = [];
+    for (let k = 0; k < 3; k++) kicked.push(await eligible());
+    const all = [...seats, ...kicked];
+    const g = await guild("FUL", all.map((m) => m.id));
+    for (const [k, m] of all.entries()) await earn(m.id, g, 900 + k * 7);
+    // Kicked after the roster lock: out of the guild, in the T−21 roster — the right and the points stay (M-5).
+    for (const m of kicked) {
+      await db.execute(sql`delete from guild_members where user_id = ${m.id}::uuid`);
+      await db.execute(sql`update guild_member_history set ended_at = ${new Date(LOCK + 2 * DAY)}, "end" = 'kicked' where user_id = ${m.id}::uuid`);
+    }
+    const { payouts } = await toFinal(s, 500_000n * SPOILS);
+    assert.equal(payouts, 54, "27 shares + 27 NFTs");
+    const m = (await storedManifest(db, s, "final"))!.body;
+    for (const k of kicked) {
+      assert.ok(BigInt(spoilsOf(m, k.id)?.amount ?? "0") > 0n, "a kicked member keeps the share");
+      assert.ok(m.lines.some((l) => l.kind === "nft" && l.userId === k.id && l.tier === "gold"), "and the NFT");
+    }
+    assert.equal(m.places[0]!.recipients, 27);
+    const rows = (await seasonPayouts(db, "s1")).filter((r) => r.kind !== "cosmetic");
+    assert.ok((await approvePayouts(db, admin, s, { ids: rows.map((r) => r.id), screened: true })).ok);
+    const wallet = new Map(all.map((x) => [x.id, x.wallet!] as const));
+
+    // NFTs: one mint batch for all 27, every transaction ≤ 1 232 bytes, each paid by the proof of its own transaction.
+    const collection = Keypair.generate().publicKey.toBase58();
+    const nb = await buildNftBatch(db, s, { authority: Keypair.generate().publicKey.toBase58(), collection, uriBase: "https://spoils.example", blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 900 });
+    assert.ok(nb.ok);
+    assert.equal(nb.batch.txs.flatMap((t) => t.payoutIds).length, 27);
+    assert.ok(nb.batch.txs.every((t) => t.bytes <= TX_MAX_BYTES));
+    const nftRows = new Map((await seasonPayouts(db, "s1", { kind: "nft" })).map((r) => [r.id, r] as const));
+    for (const t of nb.batch.txs) {
+      const tx = Transaction.from(Buffer.from(t.base64, "base64"));
+      for (const [j, ix] of tx.instructions.entries()) assert.equal(ix.keys[4]!.pubkey.toBase58(), wallet.get(nftRows.get(t.payoutIds[j]!)!.userId));
+    }
+    const nSigs = nb.batch.txs.map((_, k) => sigOf("9", k));
+    const nChain = fakeChain(new Map(nb.batch.txs.map((t, k) => [nSigs[k]!, landedTx(t.base64)] as const)), { pool: null, mint: "", decimals: 6, collection });
+    for (const [k, t] of nb.batch.txs.entries()) {
+      // The proof of the neighbour transaction is refused; its own is accepted.
+      if (nb.batch.txs.length > 1) assert.deepEqual(await recordSent(db, admin, s, { ids: t.payoutIds, proof: nSigs[(k + 1) % nSigs.length]! }, new Date(), nChain), { ok: false, error: "tx_mismatch" });
+      assert.deepEqual(await recordSent(db, admin, s, { ids: t.payoutIds, proof: nSigs[k]! }, new Date(), nChain), { ok: true, sent: t.payoutIds.length });
+    }
+    const minted = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_nft_mints where status = 'minted'`);
+    assert.equal(minted.rows[0]!.n, 27);
+
+    // SPOILS: the same 27, paid from the pool.
+    const pool = Keypair.generate().publicKey.toBase58();
+    const mint = Keypair.generate().publicKey.toBase58();
+    const sb = await buildSpoilsBatch(db, s, { pool, mint, decimals: 6, blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 900 });
+    assert.ok(sb.ok);
+    assert.equal(sb.batch.txs.flatMap((t) => t.payoutIds).length, 27);
+    assert.equal(sb.batch.total, m.totals.paid);
+    const sSigs = sb.batch.txs.map((_, k) => sigOf("8", k));
+    const sChain = fakeChain(new Map(sb.batch.txs.map((t, k) => [sSigs[k]!, landedTx(t.base64)] as const)), { pool, mint, decimals: 6, collection: null });
+    for (const [k, t] of sb.batch.txs.entries()) assert.ok((await recordSent(db, admin, s, { ids: t.payoutIds, proof: sSigs[k]! }, new Date(), sChain)).ok);
+    assert.ok((await seasonPayouts(db, "s1")).filter((r) => r.kind !== "cosmetic").every((r) => r.status === "sent"));
+    const check = async (c: typeof payoutsManifestCheck) => db.transaction((tx) => c.run(tx));
+    assert.equal((await check(payoutsManifestCheck)).count, 0);
+    assert.equal((await check(nftMintsCheck)).count, 0);
   });
 });
 
@@ -480,19 +592,35 @@ describe("an expired batch is checked on chain before its rows are batched again
     assert.ok(b1.ok && b1.batch.txs.length >= 2);
     const [t0, ...rest] = b1.batch.txs;
     assert.equal(t0!.memo, batchMemo("s1", b1.batch.batchId, 0));
-    // The chain cannot be read: nothing is released, nothing is batched again.
-    await assert.rejects(reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 2_000, lookup: async () => { throw new Error("rpc down"); } }), /rpc down/);
-    assert.deepEqual(await buildSpoilsBatch(db, s, { ...chain, lastValidBlockHeight: 3_000 }), { ok: false, error: "nothing" });
-    // Transaction 0 landed (found by its memo), the others never did: 0 → sent with its signature, the others → a new batch.
     const landedSig = "4".repeat(88);
+    const forgedSig = "5".repeat(88);
+    const cluster = fakeChain(
+      new Map<string, unknown>([
+        [landedSig, landedTx(t0!.base64)],
+        // Somebody else's transaction with the same memo (a memo is free text): read and refused.
+        [forgedSig, landedTx(rest[0]!.base64, { memo: t0!.memo! })],
+      ]),
+      { pool, mint: chain.mint, decimals: 6, collection: null },
+    );
+    // The chain cannot be read: nothing is released, nothing is batched again.
+    await assert.rejects(reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 2_000, lookup: async () => { throw new Error("rpc down"); }, chain: cluster }), /rpc down/);
+    // A candidate the cluster cannot confirm yet: the batch is decided later, nothing released.
+    await assert.rejects(
+      reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 2_000, lookup: async () => new Map([[t0!.memo!, ["6".repeat(88)]]]), chain: cluster }),
+      /not confirmed yet/,
+    );
+    assert.deepEqual(await buildSpoilsBatch(db, s, { ...chain, lastValidBlockHeight: 3_000 }), { ok: false, error: "nothing" });
+    // Transaction 0 landed (found by its memo, checked), the others never did: 0 → sent with its signature, the others → a new batch.
     const r = await reconcileBatches(db, admin, s, {
       kind: "spoils",
       currentHeight: 2_000,
       lookup: async (b) => {
         assert.deepEqual([...b.memos.keys()], b1.batch.txs.map((t) => t.memo));
-        return new Map([[t0!.memo!, landedSig]]);
+        return new Map([[t0!.memo!, [forgedSig, landedSig]], [rest[0]!.memo!, [forgedSig]]]);
       },
+      chain: cluster,
     }, new Date(T.finalAt + 4 * H));
+    assert.deepEqual(cluster.asked, ["6".repeat(88), forgedSig, landedSig, forgedSig], "every candidate is read and checked; the forged one is no landing");
     assert.deepEqual(r.landed, [...t0!.payoutIds].sort((a, b) => a - b));
     assert.deepEqual(r.released, rest.flatMap((t) => t.payoutIds).sort((a, b) => a - b));
     const rows = new Map((await seasonPayouts(db, "s1", { kind: "spoils" })).map((x) => [x.id, x] as const));
@@ -502,7 +630,7 @@ describe("an expired batch is checked on chain before its rows are batched again
     assert.ok(b2.ok);
     assert.deepEqual(b2.batch.txs.flatMap((t) => t.payoutIds).sort((a, b) => a - b), r.released, "only the rows that never landed");
     // A second reconcile of the same (already decided) batch finds nothing to do.
-    assert.deepEqual(await reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 2_000, lookup: async () => assert.fail("nothing expired") }), { landed: [], released: [], live: r.released.length });
+    assert.deepEqual(await reconcileBatches(db, admin, s, { kind: "spoils", currentHeight: 2_000, lookup: async () => assert.fail("nothing expired"), chain: cluster }), { landed: [], released: [], live: r.released.length });
     const audit = await db.execute<{ v: { landed: Array<{ id: number; sig: string }>; released: number[] } }>(sql`
       select new_value as v from admin_audit where action = 'season_payout_reconcile'`);
     assert.equal(audit.rows.length, 1);
@@ -519,13 +647,23 @@ describe("an expired batch is checked on chain before its rows are batched again
     const assets = b1.batch.txs.flatMap((t) => t.assets!);
     const ids = b1.batch.txs.flatMap((t) => t.payoutIds);
     assert.equal(assets.length, 4);
+    const tx0 = b1.batch.txs.find((t) => t.assets!.includes(assets[0]!))!;
+    const cluster = fakeChain(
+      new Map<string, unknown>([
+        ["5".repeat(87), landedTx(tx0.base64)],
+        // A transfer to the asset's address (anyone can send one): the asset is touched, not created by it.
+        ["4".repeat(87), { meta: { err: null }, transaction: { message: { accountKeys: [{ pubkey: assets[1]!, signer: false }], instructions: [] } } }],
+      ]),
+      { pool: null, mint: "", decimals: 6, collection: o.collection },
+    );
     const r = await reconcileBatches(db, admin, s, {
       kind: "nft",
       currentHeight: 600,
       lookup: async (b) => {
         assert.deepEqual([...b.assets.keys()].sort(), [...assets].sort());
-        return new Map([[assets[0]!, "5".repeat(87)]]);
+        return new Map([[assets[0]!, ["5".repeat(87)]], [assets[1]!, ["4".repeat(87)]]]);
       },
+      chain: cluster,
     });
     assert.deepEqual(r.landed, [ids[0]]);
     const mints = await db.execute<{ payout_id: string; status: string; asset: string | null; tx_sig: string | null }>(sql`select payout_id, status, asset, tx_sig from season_nft_mints order by payout_id`);
@@ -620,16 +758,36 @@ describe("Z-6 holds and returns (GS §7.1, §7.5, §8.8)", () => {
     assert.deepEqual(rel, { ok: true, status: "draft" });
     const owner = await db.execute<{ owner: string }>(sql`select owner from season_nft_mints where user_id = ${late.id}::uuid`);
     assert.equal(owner.rows[0]!.owner, w3);
+    // Vlad's check stays: the hourly cron does not hold the checked wallet again.
+    await recheckHolds(db, s, new Date(T.finalAt + DAY + H));
+    r = await rows();
+    assert.deepEqual([r.get(`${late.id}|nft`)!.status, r.get(`${late.id}|nft`)!.walletChecked], ["draft", w3]);
     // A manual hold of a draft row, and its release.
     assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(`${keep.id}|spoils`)!.id, hold: true, note: "screening" }), { ok: true, status: "held" });
     assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(`${none.id}|nft`)!.id, hold: false }), { ok: false, error: "still_held", reason: "no_wallet" });
-    // 30 days after the Final: the NFT still without a wallet and the shares still held go to the next pool.
+    // 30 days after the Final: what still waits for the PLAYER goes to the next pool — the NFT without a wallet, the
+    // share whose address is off its link. What waits for Vlad (his manual hold, a late wallet) never expires.
     assert.equal(await expirePayouts(db, s, new Date(T.finalAt + 29 * DAY)), 0);
+    const offNft = r.get(`${offLink.id}|nft`)!;
+    assert.equal(offNft.holdReason, "late_wallet");
     const ret = await expirePayouts(db, s, new Date(T.finalAt + 31 * DAY));
-    assert.ok(ret >= 2);
+    assert.equal(ret, 2);
     r = await rows();
     assert.equal(r.get(`${none.id}|nft`)!.status, "returned");
     assert.equal(r.get(`${offLink.id}|spoils`)!.status, "returned");
+    assert.deepEqual([r.get(`${keep.id}|spoils`)!.status, r.get(`${keep.id}|spoils`)!.holdReason], ["held", "manual"], "Vlad's own hold waits for him");
+    assert.deepEqual([r.get(`${offLink.id}|nft`)!.status, r.get(`${offLink.id}|nft`)!.holdReason], ["held", "late_wallet"], "a late wallet waits for the manual check");
+    assert.equal(await expirePayouts(db, s, new Date(T.finalAt + 300 * DAY)), 0);
+    // Vlad returns a row himself (a wallet that failed the sanctions screening): with a reason, one audit row.
+    const keepRow = r.get(`${keep.id}|spoils`)!;
+    assert.deepEqual(await returnPayout(db, admin, s, { id: keepRow.id, note: "  " }), { ok: false, error: "needs_note" });
+    assert.deepEqual(await returnPayout(db, admin, s, { id: keepRow.id, note: "screening: sanctioned wallet" }), { ok: true });
+    assert.deepEqual(await returnPayout(db, admin, s, { id: keepRow.id, note: "again" }), { ok: false, error: "bad_status" });
+    assert.deepEqual(await returnPayout(db, admin, s, { id: offNft.id, note: "wallet refused" }), { ok: true });
+    const offMint = await db.execute<{ status: string }>(sql`select status from season_nft_mints where payout_id = ${offNft.id}`);
+    assert.equal(offMint.rows[0]!.status, "returned");
+    r = await rows();
+    assert.equal(r.get(`${keep.id}|spoils`)!.status, "returned");
     const mint = await db.execute<{ status: string }>(sql`select status from season_nft_mints where user_id = ${none.id}::uuid`);
     assert.equal(mint.rows[0]!.status, "returned");
     const pub = await seasonResultsView(db, s);
@@ -643,16 +801,17 @@ describe("the NFT goes to the linked Solana wallet (GS Z-6, §7.5)", () => {
     const linked = await eligible({ walletAt: null });
     const late = await eligible({ walletAt: null });
     const none = await eligible({ walletAt: null });
+    const relink = await eligible();
     await withIdos(linked.id);
     await withIdos(late.id);
     await withIdos(none.id);
     const w1 = await linkWallet(linked.id, START + 2 * DAY);
     const w2 = await linkWallet(late.id, WLOCK + DAY);
-    const g = await guild("IDW", [linked.id, late.id, none.id]);
-    for (const u of [linked.id, late.id, none.id]) await earn(u, g, 1_000);
+    const g = await guild("IDW", [linked.id, late.id, none.id, relink.id]);
+    for (const u of [linked.id, late.id, none.id, relink.id]) await earn(u, g, 1_000);
     await toFinal(s, 30_000n * SPOILS);
     const m = (await storedManifest(db, s, "final"))!.body;
-    assert.equal(m.lines.filter((l) => l.kind === "spoils").length, 3, "an iDos account by T−14: every one keeps the SPOILS share");
+    assert.equal(m.lines.filter((l) => l.kind === "spoils").length, 4, "an iDos account (or a wallet) by T−14: every one keeps the SPOILS share");
     const rows = async () => new Map((await seasonPayouts(db, "s1")).map((r) => [`${r.userId}|${r.kind}`, r] as const));
     let r = await rows();
     assert.deepEqual([r.get(`${linked.id}|spoils`)!.status, r.get(`${linked.id}|spoils`)!.dest?.startsWith("idos:")], ["draft", true]);
@@ -673,17 +832,40 @@ describe("the NFT goes to the linked Solana wallet (GS Z-6, §7.5)", () => {
     assert.equal(flags.rows[0]!.n, 0);
     assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(`${none.id}|nft`)!.id, hold: false, note: "wallet checked" }), { ok: true, status: "draft" });
     assert.equal(await owner(none.id), w3);
+    // `relink` had its wallet by T−14 (draft at the Final) and links another one before the approval: the approval
+    // reads it again — a wallet linked after T−14 is held for the manual check, never approved past it.
+    assert.equal(r.get(`${relink.id}|nft`)!.status, "draft");
+    const w5 = await linkWallet(relink.id, T.finalAt + 2 * DAY);
+    const relinkNft = r.get(`${relink.id}|nft`)!.id;
+    assert.deepEqual(await approvePayouts(db, admin, s, { ids: [relinkNft], screened: true }), { ok: true, approved: 0, granted: 0, held: 1 });
+    r = await rows();
+    assert.deepEqual([r.get(`${relink.id}|nft`)!.status, r.get(`${relink.id}|nft`)!.holdReason], ["held", "late_wallet"]);
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: relinkNft, hold: false, note: "new wallet checked" }), { ok: true, status: "draft" });
     // Approved and batched to that wallet; a wallet changed after the approval holds the row (dest_changed).
-    const nftIds = [r.get(`${linked.id}|nft`)!.id, r.get(`${none.id}|nft`)!.id];
-    assert.ok((await approvePayouts(db, admin, s, { ids: nftIds, screened: true })).ok);
-    await linkWallet(linked.id, T.finalAt + 6 * DAY);
+    const nftIds = [r.get(`${linked.id}|nft`)!.id, r.get(`${none.id}|nft`)!.id, relinkNft];
+    assert.deepEqual(await approvePayouts(db, admin, s, { ids: nftIds, screened: true }), { ok: true, approved: 3, granted: 0, held: 0 }, "the checked wallets pass");
+    const w4 = await linkWallet(linked.id, T.finalAt + 6 * DAY);
     const o = { authority: Keypair.generate().publicKey.toBase58(), collection: Keypair.generate().publicKey.toBase58(), uriBase: "https://spoils.example", blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 500 };
     const b = await buildNftBatch(db, s, o);
     assert.ok(b.ok);
-    assert.deepEqual(b.batch.txs.flatMap((t) => t.payoutIds), [r.get(`${none.id}|nft`)!.id]);
+    assert.deepEqual(b.batch.txs.flatMap((t) => t.payoutIds).sort((x, y) => x - y), [r.get(`${none.id}|nft`)!.id, relinkNft].sort((x, y) => x - y));
     assert.deepEqual(b.batch.skipped, [{ id: r.get(`${linked.id}|nft`)!.id, reason: "dest_changed" }]);
-    const tx = Transaction.from(Buffer.from(b.batch.txs[0]!.base64, "base64"));
-    assert.equal(tx.instructions[0]!.keys[4]!.pubkey.toBase58(), w3, "the owner of the new asset");
+    const owners = b.batch.txs.flatMap((t) => Transaction.from(Buffer.from(t.base64, "base64")).instructions.map((ix) => ix.keys[4]!.pubkey.toBase58()));
+    assert.deepEqual(owners.sort(), [w3, w5].sort(), "the owners of the new assets: the checked wallets");
+    // The held `linked` row: its new wallet came after T−14 — the release first shows `late_wallet`, the next one is
+    // Vlad's check (never a release past it).
+    const linkedNft = r.get(`${linked.id}|nft`)!.id;
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: linkedNft, hold: false }), { ok: false, error: "still_held", reason: "late_wallet" });
+    assert.equal((await seasonPayouts(db, "s1", { ids: [linkedNft] }))[0]!.holdReason, "late_wallet");
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: linkedNft, hold: false, note: "checked" }), { ok: true, status: "draft" });
+    assert.equal((await seasonPayouts(db, "s1", { ids: [linkedNft] }))[0]!.walletChecked, w4);
+    // The batch checks it once more (defence in depth): an approved row whose late wallet carries no check of Vlad's
+    // (here: the check wiped) is held `late_wallet` at the build, never minted.
+    assert.ok((await approvePayouts(db, admin, s, { ids: [linkedNft], screened: true })).ok);
+    await db.execute(sql`update season_payouts set wallet_checked = null where id = ${linkedNft}`);
+    const b2 = await buildNftBatch(db, s, { ...o, lastValidBlockHeight: 600 });
+    assert.deepEqual(b2, { ok: false, error: "nothing" });
+    assert.deepEqual((await seasonPayouts(db, "s1", { ids: [linkedNft] })).map((x) => [x.status, x.holdReason]), [["held", "late_wallet"]]);
   });
 });
 
@@ -701,7 +883,8 @@ describe("what a season leaves unpaid goes to the next season's fund (GS §7.3)"
     assert.equal(BigInt(m1.totals.unallocated), 25_000n * SPOILS, "cap cut 5 000 + places 2 and 3 20 000");
     const bRow = (await seasonPayouts(db, "s1", { kind: "spoils" })).find((r) => r.userId === b.id)!;
     assert.ok((await setPayoutHold(db, admin, s, { id: bRow.id, hold: true, note: "screening failed" })).ok);
-    assert.ok((await expirePayouts(db, s, new Date(T.finalAt + 31 * DAY))) >= 1);
+    assert.equal(await expirePayouts(db, s, new Date(T.finalAt + 31 * DAY)), 0, "Vlad's hold never expires");
+    assert.deepEqual(await returnPayout(db, admin, s, { id: bRow.id, note: "screening failed" }, new Date(T.finalAt + 31 * DAY)), { ok: true });
     // Season 2 starts at the end of season 1.
     const START2 = END;
     const END2 = START2 + SEASON_RULES.LENGTH_DAYS * DAY;
@@ -742,6 +925,15 @@ describe("what a season leaves unpaid goes to the next season's fund (GS §7.3)"
     assert.match(log.rows[1]!.reason, /s1 30000/);
     const pub = await seasonResultsView(db, s2);
     assert.deepEqual(pub.fundSources, { pool: "0", carry: [{ season: "Season 1 — Founders", amount: "30000" }], extra: "1000" });
+    // Both seasons stay published: S1's results (and its NFTs' link) after S2 ended; the default is the latest with results.
+    const later = T2.finalAt + 2 * DAY;
+    assert.deepEqual((await endedSeasons(db, later)).map((x) => [x.season.pointsId, x.state]), [["s1", "final"], ["s2", "final"]]);
+    assert.equal((await resultsSeason(db, later))!.pointsId, "s2");
+    assert.equal((await resultsSeason(db, later, "s1"))!.pointsId, "s1");
+    assert.equal(await resultsSeason(db, later, "s9"), null);
+    assert.equal(await resultsSeason(db, END - DAY, "s1"), null, "not before its end");
+    const s1pub = await seasonResultsView(db, (await resultsSeason(db, later, "s1"))!);
+    assert.deepEqual([s1pub.state, s1pub.manifestSha256], ["final", (await storedManifest(db, s, "final"))!.sha256]);
     // Nothing is carried twice: a season after s2 sees only s2's own leftovers — and a share of s1 returned late (after
     // s2's Final) is carried by that one.
     const s3 = { pointsId: "s3", startsAt: END2 + 1 };
@@ -753,6 +945,9 @@ describe("what a season leaves unpaid goes to the next season's fund (GS §7.3)"
     const after = await fundCarry(db, s3);
     assert.equal(after.total, before.total + aRow.amount);
     assert.deepEqual(after.parts.find((p) => p.seasonId === "s1"), { seasonId: "s1", unallocated: 0n, returned: aRow.amount, returnedIds: [aRow.id], manifest: false });
+    // S2 ended without results yet: the default stays on S1 (the latest with a manifest).
+    await db.execute(sql`delete from season_manifests where season_id = 's2'`);
+    assert.equal((await resultsSeason(db, later))!.pointsId, "s1");
   });
 });
 
@@ -869,6 +1064,62 @@ describe("the review, the Provisional and the Final (GS §7.2, §7.4, §1)", () 
     assert.ok((await finalizeSeason(db, admin, s, { fundExtraBase: SPOILS, reason: "seed" }, new Date(T.provisionalAt + 2 * DAY + SEASON_RULES.APPEAL_MS))).ok);
   });
 
+  test("the checklist's data hints (GS §7.4): flags by side, wallet roots and dev_h, spikes and the uncontested share, passive deaths, donation reasons", async () => {
+    const s = await seasonRow();
+    const a = await eligible();
+    const b = await eligible();
+    const g = await guild("HNT", [a.id, b.id]);
+    await earn(a.id, g, 1_200);
+    await earn(b.id, g, 1_200);
+    await earn(a.id, g, 6_000, [7]); // one week far above the guild's median week
+    // 1. Open flags: one of the guild's own side, one of the victim side (A-2: a signal).
+    await db.execute(sql`insert into integrity_flags (rule, detector, subject_kind, subject_id, side, window_key, season_id, user_ids, guild_id, status)
+      values ('A-2', 'pvp_matrix', 'guild', ${`${g}>x`}, 'killer', 's:s1', 's1', '{}'::uuid[], ${g}::uuid, 'open'),
+             ('A-2', 'passive_victim', 'user', ${`${a.id}<x`}, 'victim', 's:s1', 's1', ${`{${a.id}}`}::uuid[], null, 'open')`);
+    // 3. A shared funding root (before the link) and a shared device hash on two days.
+    const funder = Keypair.generate().publicKey.toBase58();
+    for (const u of [a, b]) {
+      await db.execute(sql`insert into wallet_roots (wallet, status, path, root) values (${u.wallet}, 'resolved', ${JSON.stringify([{ wallet: funder, sig: "x", at: START }])}::jsonb, ${funder})`);
+      for (const d of [1, 2]) {
+        await db.execute(sql`insert into session_marks (user_id, day, kind, hash, salt) values (${u.id}::uuid, ${new Date(T.draftAt - d * DAY).toISOString().slice(0, 10)}::date, 'dev', 'devhash1', 'salt1')`);
+      }
+    }
+    // 4. Donations: uncontested rows (×0.5) and a late spike (A-12) over small earlier ones.
+    const week = (at: number) => new Date(START + Math.floor((at - START) / WEEK) * WEEK).toISOString().slice(0, 10);
+    const donate = async (u: string, raw: number, at: number, reason: string | null) =>
+      db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at, zero_reason)
+        values ('s1', ${g}::uuid, ${u}::uuid, 'donate', ${randomUUID()}, ${raw}, ${reason === "uncontested" ? raw / 2 : reason ? 0 : raw}, ${week(at)}::date, ${new Date(at)}, ${reason})`);
+    // Weeks 1 and 3: an uncontested haul worth more than the week's other points (A-6 over half).
+    for (const k of [1, 2, 3, 4]) await donate(b.id, k % 2 ? 600 : 30, inWeek(k), k % 2 ? "uncontested" : null);
+    await donate(b.id, 300, END - 10 * H, null);
+    await donate(a.id, 30, inWeek(5), "late_donation");
+    // 5. Ranked kills by the guild's sessions: two victims never shot (passive), one fought back.
+    for (const [k, shots] of [0, 0, 5].entries()) {
+      const match = randomUUID();
+      const killerEntry = randomUUID();
+      const victimEntry = randomUUID();
+      const victim = await user();
+      const at = new Date(inWeek(3, k * H));
+      await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, guild_id, status, created_at) values (${killerEntry}::uuid, ${match}::uuid, 1, ${a.id}::uuid, ${g}::uuid, 'exited', ${new Date(at.getTime() - H)})`);
+      await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status, created_at) values (${victimEntry}::uuid, ${match}::uuid, 1, ${victim}::uuid, 'exited', ${new Date(at.getTime() - H)})`);
+      await db.execute(sql`insert into raid_exits (entry_id, match_id, user_id, exit, report, at) values (${victimEntry}::uuid, ${match}::uuid, ${victim}::uuid, 'dead',
+        ${JSON.stringify({ stats: { shotsFired: shots, dmgDealt: shots * 10 } })}::jsonb, ${at})`);
+      await db.execute(sql`insert into pvp_kills (killer_id, victim_id, match_id, entry_id, ranked, at) values (${a.id}::uuid, ${victim}::uuid, ${match}::uuid, ${killerEntry}::uuid, true, ${at})`);
+    }
+    await db.transaction((tx) => writeDraftResults(tx, s, new Date(T.draftAt)));
+    const st = await reviewState(db, s, T.draftAt + H);
+    const info = (key: string) => st.guilds[0]!.checks.find((c) => c.key === key)!.info!;
+    assert.match(info("flags"), /открытых флагов гильдии и участников: 2 — сторона убийцы и своя: 1; сторона жертвы \(A-2: сигнал, не провал\): 1/);
+    assert.match(info("links"), /пар с общим корнем кошелька: 1; пар с общим dev_h: 1; корень найден у 2 из 2/);
+    assert.match(info("score_mix"), /всплески \(неделя > 3× медианы недель гильдии\): \d{4}-\d{2}-\d{2}/);
+    assert.match(info("score_mix"), /неоспоренное: [\d.]+% очков, недель > 50% \(A-6\): 2/);
+    assert.match(info("score_mix"), /донат-всплески последних 72 ч \(A-12\): 1/);
+    assert.match(info("pvp"), /пассивные смерти жертв \(без выстрела и урона\): 2 из 3 убийств с отчётом жертвы \(66\.7%; всего убийств 3\)/);
+    assert.match(info("resources"), /uncontested «Uncontested event ×0\.5» ×2/);
+    assert.match(info("resources"), /late_donation «[^»]+» ×1/);
+    assert.match(info("resources"), /проверка P-4 по каждой единице — после WP-10/);
+  });
+
   test("the draft is never rewritten over a Provisional or a Final (the «Пересчитать черновик» button)", async () => {
     const s = await seasonRow();
     const a = await eligible();
@@ -933,6 +1184,8 @@ describe("the review, the Provisional and the Final (GS §7.2, §7.4, §1)", () 
     const unlocks = await db.execute<{ user_id: string; reward_id: string; source: string }>(sql`select user_id::text as user_id, reward_id, source from pass_unlocks order by user_id`);
     assert.deepEqual(unlocks.rows.map((x) => [x.reward_id, x.source]), [["t-s1-top10", "season"], ["t-s1-top10", "season"]]);
     assert.ok((await seasonPayouts(db, "s1", { kind: "cosmetic" })).every((r) => r.status === "sent"));
+    // A title for every season of the catalog: a later season's approval never fails for a missing one.
+    assert.deepEqual(["s1", "s2", "s12"].map((id) => seasonCosmeticId({ pointsId: id })), ["t-s1-top10", "t-s2-top10", "t-s12-top10"]);
   });
 
   test("the public results: tag, nick, %, amount and the sorted signatures — never a wallet", async () => {
@@ -946,14 +1199,23 @@ describe("the review, the Provisional and the Final (GS §7.2, §7.4, §1)", () 
     await toFinal(s, 40_000n * SPOILS);
     const ids = (await seasonPayouts(db, "s1", { kind: "spoils" })).map((r) => r.id);
     await approvePayouts(db, admin, s, { ids, screened: true });
-    await recordSent(db, admin, s, { ids: ids.slice(0, 1), proof: "9".repeat(88) });
-    await recordSent(db, admin, s, { ids: ids.slice(1), proof: "2".repeat(88) });
+    const pool = Keypair.generate().publicKey.toBase58();
+    const mint = Keypair.generate().publicKey.toBase58();
+    const sb = await buildSpoilsBatch(db, s, { pool, mint, decimals: 6, blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 50 });
+    assert.ok(sb.ok);
+    const sigs = sb.batch.txs.map((_, k) => sigOf("2", k));
+    const cluster = fakeChain(new Map(sb.batch.txs.map((t, k) => [sigs[k]!, landedTx(t.base64)] as const)), { pool, mint, decimals: 6, collection: null });
+    for (const [k, t] of sb.batch.txs.entries()) assert.ok((await recordSent(db, admin, s, { ids: t.payoutIds, proof: sigs[k]! }, new Date(), cluster)).ok);
     const v = await seasonResultsView(db, s);
     assert.equal(v.state, "final");
     assert.equal(v.fund, "40000");
     assert.deepEqual(v.places.map((p) => [p.place, p.tag, p.recipients]), [[1, "PUB", 2], [2, null, 0], [3, null, 0]]);
     assert.deepEqual(v.recipients.map((r) => [r.tag, r.sharePct, r.amount, r.nft]), [["PUB", 50, "10000", "gold"], ["PUB", 25, "5000", "gold"]]);
-    assert.deepEqual(v.signatures, ["2".repeat(88), "9".repeat(88)]);
+    assert.deepEqual(v.signatures, [...sigs].sort());
+    assert.equal(v.cluster, "mainnet");
+    assert.equal(txExplorerUrl("abc", v.cluster), "https://solscan.io/tx/abc");
+    assert.equal(explorerCluster("https://api.devnet.solana.com"), "devnet");
+    assert.equal(txExplorerUrl("abc", explorerCluster("https://devnet.helius-rpc.com/?api-key=x")), "https://solscan.io/tx/abc?cluster=devnet", "a devnet dry run links to devnet");
     const text = JSON.stringify(v);
     for (const id of [a.id, b.id]) {
       const w = (await db.execute<{ w: string }>(sql`select wallet_pubkey as w from users where id = ${id}::uuid`)).rows[0]!.w;
@@ -1032,8 +1294,9 @@ describe("migration 041 and the routes", () => {
   test("routes: admins read, only INTEGRITY_WRITERS write; the batch reads the chain (fake RPC); results and NFT metadata are public; the cron needs its secret", async () => {
     process.env.DATABASE_URL = TEST_DATABASE_URL;
     const rpcHits: string[] = [];
-    // The fake cluster: a signature's status, the block height, and the pool wallet's history (with memos).
-    let sigStatus: { err: unknown; confirmationStatus: string } | null = { err: null, confirmationStatus: "finalized" };
+    // The fake cluster: the transactions that landed (getTransaction jsonParsed), the block height, and the pool wallet's
+    // history (with memos).
+    const txs = new Map<string, unknown>();
     let height = 4_900;
     let poolHistory: Array<{ signature: string; err: unknown; memo: string | null; blockTime: number }> = [];
     const rpc: Server = createServer((req, res) => {
@@ -1046,7 +1309,7 @@ describe("migration 041 and the routes", () => {
           b.method === "getLatestBlockhash" ? { value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: height + 100 } }
           : b.method === "getBlockHeight" ? height
           : b.method === "getTokenAccountsByOwner" ? { value: [{ account: { data: { parsed: { info: { mint: (b.params[1] as { mint: string }).mint, owner: b.params[0], tokenAmount: { amount: "999999999999999" } } } } } }] }
-          : b.method === "getSignatureStatuses" ? { value: [sigStatus] }
+          : b.method === "getTransaction" ? (txs.get(b.params[0] as string) ?? null)
           : b.method === "getSignaturesForAddress" ? (b.params[0] === process.env.SPOILS_SEASON_POOL_WALLET ? poolHistory : [])
           : null;
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: b.id, result }));
@@ -1111,12 +1374,16 @@ describe("migration 041 and the routes", () => {
       const noNft = await callRoute(manifest.POST as H, "/api/admin/season/payout-manifest", { token, body: { kind: "nft" } });
       assert.deepEqual([noNft.status, noNft.body.error], [503, "no_config"]);
       // The wallet broadcast it; the cluster does not know the signature yet: 202 pending — the page asks again.
-      sigStatus = null;
       const unconfirmed = await callRoute(approve, "/api/admin/season/approve", { token, body: { action: "sent", ids: b.txs[0]!.payoutIds, proof: "7".repeat(88) } });
       assert.deepEqual([unconfirmed.status, unconfirmed.body.error], [202, "pending"]);
-      sigStatus = { err: { InstructionError: [1, "Custom"] }, confirmationStatus: "confirmed" };
+      txs.set("7".repeat(88), landedTx(b.txs[0]!.base64, { err: { InstructionError: [1, "Custom"] } }));
       const failed = await callRoute(approve, "/api/admin/season/approve", { token, body: { action: "sent", ids: b.txs[0]!.payoutIds, proof: "7".repeat(88) } });
       assert.deepEqual([failed.status, failed.body.error], [400, "tx_failed"]);
+      // A confirmed transaction that is not this batch's (a mistyped or unrelated signature): refused with the reason.
+      txs.set("6".repeat(88), landedTx(b.txs[0]!.base64, { memo: "spoils:prize:s1:bother:000" }));
+      const other = await callRoute(approve, "/api/admin/season/approve", { token, body: { action: "sent", ids: b.txs[0]!.payoutIds, proof: "6".repeat(88) } });
+      assert.deepEqual([other.status, other.body.error], [400, "tx_mismatch"]);
+      assert.match(String(other.body.message), /не транзакция этих выплат/);
       // The page closed before the confirmation; the blockhash expires. The next build first checks the expired batch on
       // chain: its memo is on a pool wallet transaction → the row is sent with that signature, never batched again.
       height = 5_100;
@@ -1124,14 +1391,14 @@ describe("migration 041 and the routes", () => {
         { signature: "8".repeat(88), err: { InstructionError: [0, "x"] }, memo: `[${b.txs[0]!.memo.length}] ${b.txs[0]!.memo}`, blockTime: Math.floor(Date.now() / 1000) },
         { signature: "7".repeat(88), err: null, memo: `[${b.txs[0]!.memo.length}] ${b.txs[0]!.memo}`, blockTime: Math.floor(Date.now() / 1000) },
       ];
+      txs.set("7".repeat(88), landedTx(b.txs[0]!.base64)); // it landed after all (a retry of the wallet)
       const again = await callRoute(manifest.POST as H, "/api/admin/season/payout-manifest", { token, body: { kind: "spoils" } });
       assert.deepEqual([again.status, again.body.error, (again.body.reconciled as { landed: number[] }).landed], [400, "nothing", b.txs[0]!.payoutIds]);
       const paid = (await seasonPayouts(db, "s1", { kind: "spoils" }))[0]!;
       assert.deepEqual([paid.status, paid.txSig], ["sent", "7".repeat(88)], "the successful transaction's signature, not the failed one's");
-      sigStatus = { err: null, confirmationStatus: "finalized" };
       const sent = await callRoute(approve, "/api/admin/season/approve", { token, body: { action: "sent", ids: b.txs[0]!.payoutIds, proof: "7".repeat(88) } });
       assert.deepEqual([sent.status, sent.body.sent], [200, 0], "the same proof again is a no-op");
-      assert.ok(["getLatestBlockhash", "getBlockHeight", "getTokenAccountsByOwner", "getSignatureStatuses", "getSignaturesForAddress"].every((m) => rpcHits.includes(m)));
+      assert.ok(["getLatestBlockhash", "getBlockHeight", "getTokenAccountsByOwner", "getTransaction", "getSignaturesForAddress"].every((m) => rpcHits.includes(m)));
       assert.ok(!rpcHits.includes("sendTransaction"), "the server never sends");
       // A Final is never rewritten as a draft (the «Пересчитать черновик» button).
       const redraft = await callRoute(review.POST as H, "/api/admin/season/review", { token, body: { action: "draft" } });
@@ -1139,7 +1406,10 @@ describe("migration 041 and the routes", () => {
       const st2 = await db.execute<{ status: string }>(sql`select distinct status from season_results where season_id = 's1'`);
       assert.deepEqual(st2.rows.map((x) => x.status), ["final"]);
       const pub = await callRoute(results, "/api/season/results", {});
-      assert.deepEqual([pub.status, pub.body.state, pub.body.signatures], [200, "final", ["7".repeat(88)]]);
+      assert.deepEqual([pub.status, pub.body.state, pub.body.signatures, pub.body.seasons], [200, "final", ["7".repeat(88)], [{ id: "s1", name: "Season 1 — Founders", state: "final" }]]);
+      const byId = await callRoute(results, "/api/season/results?season=s1", {});
+      assert.deepEqual([byId.status, byId.body.seasonId, byId.body.cluster], [200, "s1", "mainnet"]);
+      assert.equal((await callRoute(results, "/api/season/results?season=s9", {})).status, 404);
       const meta = await nft(new Request("http://localhost/api/season/nft/s1/gold"), { params: Promise.resolve({ season: "s1", tier: "gold" }) });
       assert.equal(meta.status, 200);
       assert.equal(((await meta.json()) as { name: string }).name, "SPOILS Season 1 Gold");

@@ -10,8 +10,11 @@
  *            same hash and the sum ≤ the fund → season_manifests `final` (written once), the payout rows
  *            (payout.ts writePayouts), season_results `final`, the season row `final` with a public changelog line,
  *            the prize places' tags held for good (M-7, guild/members.ts holdTag `prize`).
- * After the Final the cron keeps the payouts: automatic holds re-read (payout.ts recheckHolds), an NFT without a
- * wallet after NFT_WALLET_WAIT_DAYS and a held share after UNCLAIMED_DAYS go `returned` (the next season's pool).
+ * After the Final the cron keeps the payouts: automatic holds re-read (payout.ts recheckHolds); a prize that waits for
+ * the PLAYER — an NFT without a wallet after NFT_WALLET_WAIT_DAYS, a share without a valid address after
+ * UNCLAIMED_DAYS — goes `returned` (the next season's pool). A hold that waits for Vlad (his manual hold, a wallet
+ * linked after T−14, an open Z-6 flag) never expires: «held до ручной проверки» (GS Z-6); he releases it or returns it
+ * (payout.ts setPayoutHold, returnPayout).
  *
  * The fund (GS §1: «снимок фонда = Σ долей с paid_at < ends_at»): the pool splits of the pass and pool season paid
  * before T (spoils_pay_splits `pool`), plus what earlier seasons left unpaid (GS §7.3: every unallocated line of their
@@ -26,6 +29,7 @@ import { writeAudit, SYSTEM_ACTOR, type AuditActor } from "../integrity/audit";
 import { holdTag } from "../guild/members";
 import { formatBase } from "../spoils-pay/rules";
 import { MAIN_SITE_URL } from "../edition";
+import { explorerCluster, type ExplorerCluster } from "./payout-route";
 import { SITE_URL } from "../site-url";
 import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
 import {
@@ -339,9 +343,15 @@ async function finalTx(
 /** The changelog's version when the season row has none (a test season): the rules book's own. */
 const SEASON_RULES_FALLBACK_V = "1.0-draft";
 
+/** Holds that wait for the player (the only ones that expire): no address, an address off its link, no NFT wallet. */
+export const PLAYER_HOLDS = ["no_dest", "dest_not_current", "no_wallet"] as const;
+
 /**
- * After the Final (GS §7.3, §7.5): an NFT still waiting for a wallet NFT_WALLET_WAIT_DAYS after it, and a share held
- * UNCLAIMED_DAYS after it, go `returned` (to the next season's pool). Returns the rows returned.
+ * After the Final (GS §7.3, §7.5): an NFT still waiting for a wallet NFT_WALLET_WAIT_DAYS after it, and a share still
+ * waiting for a valid address UNCLAIMED_DAYS after it, go `returned` (to the next season's pool). Only holds that wait
+ * for the player (PLAYER_HOLDS): a manual hold, `late_wallet`, an open Z-6 flag (`payout_dest_flag`) or `dest_changed`
+ * wait for Vlad's check and never expire — the player does not lose a prize because the check was late (GS Z-6
+ * «held до ручной проверки»). Returns the rows returned.
  */
 export async function expirePayouts(db: Db, season: SeasonInfo, now: Date = new Date()): Promise<number> {
   const fin = await storedManifest(db, season, "final");
@@ -351,7 +361,7 @@ export async function expirePayouts(db: Db, season: SeasonInfo, now: Date = new 
   return db.transaction(async (tx) => {
     const r = await tx.execute<{ id: string; kind: PayoutKind }>(sql`
       update season_payouts set status = 'returned', updated_at = ${now}
-      where season_id = ${season.pointsId} and status = 'held'
+      where season_id = ${season.pointsId} and status = 'held' and hold_reason = any(${`{${PLAYER_HOLDS.join(",")}}`}::text[])
         and ((kind = 'nft' and ${now} >= ${nftBy}) or (kind = 'spoils' and ${now} >= ${spoilsBy}))
       returning id, kind`);
     const nft = r.rows.filter((x) => x.kind === "nft").map((x) => x.id);
@@ -429,10 +439,12 @@ export interface SeasonResultsDto {
   returned: { spoils: string; nft: number };
   /** Signatures of the payout transactions, sorted, not tied to anyone (GS §7.5). */
   signatures: string[];
+  /** The cluster of the payout transactions (explorer links: a devnet dry run is not mainnet). */
+  cluster: ExplorerCluster;
 }
 
 /** The public results of a season (GS §7.5): the Final's manifest, else the Provisional's; nothing before. */
-export async function seasonResultsView(q: Q, season: SeasonInfo): Promise<SeasonResultsDto> {
+export async function seasonResultsView(q: Q, season: SeasonInfo, cluster: ExplorerCluster = explorerCluster()): Promise<SeasonResultsDto> {
   const fin = await storedManifest(q, season, "final");
   const m = fin ?? (await storedManifest(q, season, "provisional"));
   const out: SeasonResultsDto = {
@@ -449,6 +461,7 @@ export async function seasonResultsView(q: Q, season: SeasonInfo): Promise<Seaso
     unallocated: [],
     returned: { spoils: "0", nft: 0 },
     signatures: [],
+    cluster,
   };
   if (!m) return out;
   const body = m.body;
@@ -513,10 +526,26 @@ export async function seasonResultsView(q: Q, season: SeasonInfo): Promise<Seaso
   return out;
 }
 
-/** The season of the results page: the latest season with an end that has a manifest, else the latest ended one. */
-export async function resultsSeason(q: Q, now: number): Promise<SeasonInfo | null> {
+/** Every season whose end has passed (oldest first), with whether its results are published yet (a manifest). */
+export async function endedSeasons(q: Q, now: number): Promise<Array<{ season: SeasonInfo; state: "none" | "provisional" | "final" }>> {
   const seasons = (await listSeasons(q)).filter((s) => !s.preseason && s.endsAt !== null && s.endsAt <= now);
-  return seasons.at(-1) ?? null;
+  if (seasons.length === 0) return [];
+  const r = await q.execute<{ season_id: string; kind: string }>(sql`
+    select season_id, kind from season_manifests where season_id = any(${`{${seasons.map((s) => s.pointsId).join(",")}}`}::text[])`);
+  const has = new Map<string, "provisional" | "final">();
+  for (const x of r.rows) if (x.kind === "final" || !has.has(x.season_id)) has.set(x.season_id, x.kind === "final" ? "final" : "provisional");
+  return seasons.map((s) => ({ season: s, state: has.get(s.pointsId) ?? "none" }));
+}
+
+/**
+ * The season of the results page (`?season=` — any ended season, so the results of S1 stay published after S2 ends;
+ * GS §7.5, every S1 NFT links here): the asked one, else the latest ended season that has a manifest, else the latest
+ * ended one. Null — no such season.
+ */
+export async function resultsSeason(q: Q, now: number, id?: string | null): Promise<SeasonInfo | null> {
+  const ended = await endedSeasons(q, now);
+  if (id) return ended.find((x) => x.season.pointsId === id)?.season ?? null;
+  return (ended.filter((x) => x.state !== "none").at(-1) ?? ended.at(-1))?.season ?? null;
 }
 
 // ---------------------------------------------------------------- the prize NFT's metadata
@@ -547,7 +576,7 @@ export async function nftMetadata(q: Q, seasonId: string, tier: string, origin: 
     symbol: "SPOILS",
     description: `${season.name}: the ${Tier} prize of the guild season — awarded to every prize recipient of the guild in place ${place}.`,
     image: `${o}/season/medal-${tier}.jpg`,
-    external_url: `${o}/season/results`,
+    external_url: `${o}/season/results?season=${encodeURIComponent(season.pointsId)}`,
     attributes: [
       { trait_type: "Season", value: season.name },
       { trait_type: "Place", value: place },

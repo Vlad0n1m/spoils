@@ -7,7 +7,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { spoilsPayConfig } from "@/lib/spoils-pay/config";
 import { storedManifest } from "@/lib/season/final";
 import { buildNftBatch, buildSpoilsBatch, idosPayoutList, payoutsAdminView, reconcileBatches } from "@/lib/season/payout";
-import { PAYOUT_MESSAGE, batchChain, batchLookup, endSeason, payoutChainConfig, payoutRpc } from "@/lib/season/payout-route";
+import { PAYOUT_MESSAGE, batchChain, batchLookup, endSeason, payoutChain, payoutChainConfig, payoutRpc } from "@/lib/season/payout-route";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -25,8 +25,8 @@ const ids = (v: unknown): number[] | undefined =>
  *                             partially signed by the new assets' own keys;
  *   { kind: "idos" }          the list of approved shares paid to iDos accounts (a transfer Vlad makes in iDos).
  * Before a SPOILS or NFT batch, the earlier batches of that kind whose blockhash expired are checked on chain
- * (reconcileBatches: a transaction that landed marks its rows sent, the rest may be batched again); a chain that
- * cannot be read builds nothing (502 chain_unavailable). The blockhash, the height, the balance and the history are read
+ * (reconcileBatches: a transaction that landed — read back and checked to be that batch's — marks its rows sent, the
+ * rest may be batched again); a chain that cannot be read builds nothing (502 chain_unavailable). The blockhash, the height, the balance and the history are read
  * from SEASON_PAYOUT_RPC_URL (default the payment rails' RPC).
  */
 export async function GET(req: Request) {
@@ -58,7 +58,13 @@ export async function POST(req: Request) {
     const chain = await batchChain(rpc);
     let reconciled: Awaited<ReturnType<typeof reconcileBatches>>;
     try {
-      reconciled = await reconcileBatches(db, admin, season, { kind: b.kind, currentHeight: chain.currentHeight, lookup: batchLookup(cfg.rpcUrl, pool) }, now);
+      reconciled = await reconcileBatches(
+        db,
+        admin,
+        season,
+        { kind: b.kind, currentHeight: chain.currentHeight, lookup: batchLookup(cfg.rpcUrl, pool), chain: payoutChain(cfg, rpc, pay) },
+        now,
+      );
     } catch (e) {
       console.error("[season/payout-manifest] reconcile failed", e);
       return adminJson({ error: "chain_unavailable", message: PAYOUT_MESSAGE.chain_unavailable }, 502);

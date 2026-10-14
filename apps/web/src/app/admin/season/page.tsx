@@ -1,9 +1,9 @@
 import { db } from "@/db/client";
 import { requireAdminPage } from "@/lib/admin/server";
 import { isIntegrityWriter } from "@/lib/integrity/audit";
-import { storedManifest } from "@/lib/season/final";
+import { PLAYER_HOLDS, storedManifest } from "@/lib/season/final";
 import { payoutsAdminView } from "@/lib/season/payout";
-import { endSeason, payoutChainConfig } from "@/lib/season/payout-route";
+import { HOLD_MESSAGE, endSeason, payoutChainConfig } from "@/lib/season/payout-route";
 import { reviewState } from "@/lib/season/review";
 import { spoilsPayConfig } from "@/lib/spoils-pay/config";
 import { formatBase } from "@/lib/spoils-pay/rules";
@@ -206,6 +206,8 @@ async function PayoutsTab({ seasonId, writer }: { seasonId: string; writer: bool
   const v = await payoutsAdminView(db, { pointsId: seasonId });
   const cfg = payoutChainConfig();
   const pay = spoilsPayConfig();
+  // Holds that wait for Vlad never expire (final.ts expirePayouts: only the player's holds do).
+  const yours = v.rows.filter((r) => r.status === "held" && !(PLAYER_HOLDS as readonly string[]).includes(r.holdReason ?? ""));
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
@@ -218,6 +220,21 @@ async function PayoutsTab({ seasonId, writer }: { seasonId: string; writer: bool
           RPC {cfg.rpcUrl} · фонд {pay.wallets?.pool ?? "не задан"} · коллекция NFT {cfg.collection ?? "не задана"} · authority {cfg.authority ?? "не задан"}
         </p>
       </Panel>
+      {yours.length ? (
+        <Panel title={`Ждут вашей проверки (${yours.length})`}>
+          <p className="text-xs text-white/60">
+            Эти удержания не истекают сами: игрок не теряет приз из-за поздней проверки. Снимите удержание после проверки или
+            верните строку в фонд с причиной.
+          </p>
+          <ul className="mt-1 space-y-0.5 text-xs text-amber-200/80">
+            {yours.map((r) => (
+              <li key={r.id}>
+                #{r.id} [{r.tag}] {r.nickname} · {r.kind} · {HOLD_MESSAGE[r.holdReason ?? ""] ?? r.holdReason}
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
       {writer ? (
         <Panel title="Действия">
           <PayoutSteps rows={v.rows.map((r) => ({ id: r.id, kind: r.kind, status: r.status }))} />
@@ -250,10 +267,15 @@ async function PayoutsTab({ seasonId, writer }: { seasonId: string; writer: bool
                   <td className="pr-2">{r.kind === "spoils" ? `${r.amount} (${r.sharePct}%)` : "—"}</td>
                   <td className="pr-2">
                     <span className={`rounded px-1.5 py-0.5 ${STATUS_CLS[r.status] ?? ""}`}>{r.status}</span>
-                    {r.holdReason ? <span className="ml-1 text-amber-200/80">{r.holdReason}</span> : null}
+                    {r.holdReason ? <span className="ml-1 text-amber-200/80" title={HOLD_MESSAGE[r.holdReason] ?? undefined}>{r.holdReason}</span> : null}
+                    {r.walletChecked ? <span className="ml-1 text-emerald-300/70" title={`кошелёк ${r.walletChecked} проверен вручную`}>проверен</span> : null}
                   </td>
                   <td className="max-w-[12rem] truncate pr-2 font-mono text-white/50">{r.kind === "nft" ? (r.mint?.owner ?? "—") : (r.dest ?? "—")}</td>
-                  <td>{writer && (r.status === "draft" || r.status === "held" || r.status === "approved") ? <HoldToggle id={r.id} held={r.status === "held"} /> : null}</td>
+                  <td>
+                    {writer && (r.status === "draft" || r.status === "held" || r.status === "approved") ? (
+                      <HoldToggle id={r.id} held={r.status === "held"} returnable={r.kind !== "cosmetic" && r.status !== "approved"} />
+                    ) : null}
+                  </td>
                 </tr>
               ))}
             </tbody>

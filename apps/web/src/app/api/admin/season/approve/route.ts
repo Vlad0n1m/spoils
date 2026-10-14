@@ -2,8 +2,8 @@ import { db } from "@/db/client";
 import { adminJson } from "@/lib/admin/guard";
 import { adminRoute } from "@/lib/admin/server";
 import { noteOf, readBody, writerOnly } from "@/lib/integrity/admin-route";
-import { approvePayouts, recordSent, setPayoutHold } from "@/lib/season/payout";
-import { PAYOUT_MESSAGE, endSeason, payoutChainConfig, payoutRpc, signatureState } from "@/lib/season/payout-route";
+import { approvePayouts, recordSent, returnPayout, setPayoutHold } from "@/lib/season/payout";
+import { HOLD_MESSAGE, PAYOUT_MESSAGE, endSeason, payoutChain, payoutChainConfig, payoutRpc } from "@/lib/season/payout-route";
 
 export const dynamic = "force-dynamic";
 
@@ -15,11 +15,15 @@ const ids = (v: unknown): number[] => (Array.isArray(v) ? v.map(Number).filter((
  *   { action: "approve", ids, screened: true, note? }  draft → approved (the wallets checked against the sanctions lists;
  *                                                      a cosmetic is granted at once);
  *   { action: "hold", id, note? } / { action: "release", id, note? }  a manual hold, or its release (a held row whose
- *                                                      automatic reasons are gone; `late_wallet` is the manual check);
- *   { action: "sent", ids, proof, note? }              the signature of the transaction Vlad signed and sent (checked on
- *                                                      the cluster first: 202 `pending` until it is confirmed — the page
- *                                                      asks again; 400 `tx_failed` when it landed with an error), or
- *                                                      `idos:<ref>` of a transfer made in iDos.
+ *                                                      automatic reasons are gone; releasing `late_wallet` is the manual
+ *                                                      check of that wallet);
+ *   { action: "return", id, note }                     a draft or held row back to the fund (a wallet that failed the
+ *                                                      sanctions screening): `returned`, the next season's fund takes it;
+ *   { action: "sent", ids, proof, note? }              the signature of the transaction Vlad signed and sent, read back
+ *                                                      from the cluster and checked to be THAT batch transaction of these
+ *                                                      rows (202 `pending` until it is confirmed — the page asks again;
+ *                                                      400 `tx_failed` when it landed with an error, `tx_mismatch` when it
+ *                                                      is another transaction), or `idos:<ref>` of a transfer made in iDos.
  */
 export async function POST(req: Request) {
   return adminRoute(async (admin) => {
@@ -31,7 +35,10 @@ export async function POST(req: Request) {
     if (!season) return adminJson({ error: "no_season" }, 404);
     const note = noteOf(b?.note);
     const fail = (r: { error: string; ids?: number[]; reason?: string }) =>
-      adminJson({ ...r, message: PAYOUT_MESSAGE[r.error] ?? r.error }, r.error === "not_found" ? 404 : r.error === "pending" ? 202 : 400);
+      adminJson(
+        { ...r, message: `${PAYOUT_MESSAGE[r.error] ?? r.error}${r.reason ? ` (${HOLD_MESSAGE[r.reason] ?? r.reason})` : ""}` },
+        r.error === "not_found" ? 404 : r.error === "pending" ? 202 : r.error === "no_chain" ? 503 : 400,
+      );
     switch (b?.action) {
       case "approve": {
         const r = await approvePayouts(db, admin, season, { ids: ids(b.ids), screened: b.screened === true, note }, now);
@@ -42,14 +49,18 @@ export async function POST(req: Request) {
         const r = await setPayoutHold(db, admin, season, { id: Number(b.id), hold: b.action === "hold", note }, now);
         return r.ok ? adminJson(r) : fail(r);
       }
+      case "return": {
+        const r = await returnPayout(db, admin, season, { id: Number(b.id), note: note ?? "" }, now);
+        return r.ok ? adminJson(r) : fail(r);
+      }
       case "sent": {
         const proof = typeof b.proof === "string" ? b.proof : "";
-        const rpc = payoutRpc(payoutChainConfig());
-        const r = await recordSent(db, admin, season, { ids: ids(b.ids), proof, note }, now, (sig) => signatureState(rpc, sig));
+        const cfg = payoutChainConfig();
+        const r = await recordSent(db, admin, season, { ids: ids(b.ids), proof, note }, now, payoutChain(cfg, payoutRpc(cfg)));
         return r.ok ? adminJson(r) : fail(r);
       }
       default:
-        return adminJson({ error: "bad_body", message: "action: approve | hold | release | sent" }, 400);
+        return adminJson({ error: "bad_body", message: "action: approve | hold | release | return | sent" }, 400);
     }
   });
 }

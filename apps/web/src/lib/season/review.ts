@@ -1,8 +1,11 @@
 /**
  * The season's review (GS §7.2, §7.4; WP-16): T+24 h the draft results (season_results), T+1…T+5 the checklist of every
  * guild of the top TOP_PLACES — prize places all of REVIEW_CHECKS, places 4–10 the cosmetic ones (reviewChecksFor) —
- * with what the data says next to each item and the reviewer's mark (an admin_audit row: GS §7.4 «Отметки — в
- * admin_audit»), and the removals: Z-9 sister guilds (a CONFIRMED sister pair — sisterRemoved over the board order,
+ * with what the data says next to each item (infoOf: 1 open flags by side, the victim side by A-2 apart; 2 the right;
+ * 3 direct links, shared wallet roots and dev_h among the recipients; 4 the score mix against the median, week spikes,
+ * the uncontested share and late donation spikes; 5 the top victims and the passive deaths; 6 the donation rows, their
+ * zero reasons, A-8 and the per-unit P-4 check of RESOURCE_UNIT_CHECKS; 7 replays; 8 telemetry; 9 membership; 10 the
+ * payout) and the reviewer's mark (an admin_audit row: GS §7.4 «Отметки — в admin_audit»), and the removals: Z-9 sister guilds (a CONFIRMED sister pair — sisterRemoved over the board order,
  * WP-13 confirmedSisterPairs) or a guild-wide sanction under its rule, which needs A-14 (guildSanctionAllowed: the
  * guild's own involvement and evidence, as a void of the whole guild in marks.ts). A removed guild gives up its prize
  * place (`Removed: rule N`, the places below move up, GS §7.2); a restore undoes it until the Final.
@@ -17,17 +20,22 @@ import {
   guildSanctionAllowed,
   reviewChecksFor,
   sisterRemoved,
+  zeroReasonLabel,
   type GuildEvidence,
   type ReviewCheckKey,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { guildSanctionOf } from "../integrity/admin";
 import { writeAudit, type AuditActor } from "../integrity/audit";
+import { lateSpikeDrafts } from "../integrity/detectors/events";
+import { sharedRoots } from "../integrity/roots";
+import { sharedMarks } from "../integrity/signals";
 import { confirmedSisterPairs } from "../integrity/sisters";
 import { guildCalcs, rankBoard, type GuildCalc, type RankedGuild } from "./board";
 import { prizeRights, type MemberRight } from "./claims";
 import type { SeasonInfo } from "./config";
 import { finalPlaces, removedGuilds } from "./payout";
+import { RESOURCE_UNIT_CHECKS } from "./review-hints";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -201,28 +209,84 @@ async function infoOf(
   members: readonly string[],
   rights: readonly MemberRight[],
   mix: { shares: Map<string, Record<string, number>>; median: Record<string, number> },
+  signals: { roots: ReadonlyArray<{ a: string; b: string }>; now: number },
 ): Promise<Record<ReviewCheckKey, string | null>> {
   const g = r.calc.guildId;
   const T = season.endsAt!;
   const lockAt = T - SEASON_RULES.WALLET_LOCK_DAYS * DAY;
   const ids = uuidArray(members);
   const okIds = rights.filter((x) => x.ok).map((x) => x.userId);
-  const flags = await q.execute<{ n: number }>(sql`
-    select count(*)::int as n from integrity_flags f where f.status = 'open'
-      and (f.guild_id = ${g}::uuid or f.user_ids && ${ids}::uuid[])`);
+  // 1. Open flags by side: a victim-side flag (A-2 passive_victim and the like) is a signal, not a failure (GS §8.3).
+  const flags = await q.execute<{ side: string; n: number }>(sql`
+    select f.side, count(*)::int as n from integrity_flags f where f.status = 'open'
+      and (f.guild_id = ${g}::uuid or f.user_ids && ${ids}::uuid[]) group by f.side`);
+  const flagsBy = new Map(flags.rows.map((x) => [x.side, Number(x.n)] as const));
+  const flagsOpen = [...flagsBy.values()].reduce((a, b) => a + b, 0);
   const failing = new Map<string, number>();
   for (const x of rights) if (!x.ok) for (const c of x.checks) if (!c.ok && c.key !== "wallet") failing.set(c.rule, (failing.get(c.rule) ?? 0) + 1);
   const links = okIds.length < 2 ? { rows: [{ n: 0 }] } : await q.execute<{ n: number }>(sql`
     select count(*)::int as n from account_links where linked and user_lo = any(${uuidArray(okIds)}::uuid[]) and user_hi = any(${uuidArray(okIds)}::uuid[])`);
+  // 3. The raw signals among the recipients, linked or not: a shared wallet funding root (before the link, §8.2) and a
+  // shared device hash (dev_h ≥ DEV_H_MIN_DAYS days within the marks' retention), and recipients whose root is unknown.
+  const okSet = new Set(okIds);
+  const rootPairs = signals.roots.filter((p) => okSet.has(p.a.toLowerCase()) && okSet.has(p.b.toLowerCase())).length;
+  const devPairs = okIds.length < 2 ? 0 : (await sharedMarks(q, "dev", INTEGRITY.DEV_H_MIN_DAYS, new Date(signals.now - INTEGRITY.MARKS.RETENTION_DAYS * DAY), okIds)).length;
+  const roots = okIds.length === 0 ? { rows: [{ wallets: 0, resolved: 0 }] } : await q.execute<{ wallets: number; resolved: number }>(sql`
+    select count(u.wallet_pubkey)::int as wallets, count(*) filter (where r.status in ('resolved', 'whitelisted'))::int as resolved
+    from users u left join wallet_roots r on r.wallet = u.wallet_pubkey where u.id = any(${uuidArray(okIds)}::uuid[])`);
   const mine = mix.shares.get(g) ?? {};
   const sources = [...new Set([...Object.keys(mine), ...Object.keys(mix.median)])].sort();
+  // 4. Week spikes (a week above A12.MEDIAN_MULT × the guild's median week), the uncontested share (A-6: points of
+  // uncontested events, ×UNCONTESTED_MULT rows, against all counted points — the season and the weeks over A6.SHARE)
+  // and late donation spikes (A-12 over the guild's donation rows).
+  const weekS = [...r.calc.weeks.values()].map((w) => w.s).filter((v) => v > 0);
+  const medWeek = median(weekS);
+  const spikes = medWeek > 0 ? [...r.calc.weeks.values()].filter((w) => w.s > INTEGRITY.A12.MEDIAN_MULT * medWeek).map((w) => w.week).sort() : [];
+  const unc = await q.execute<{ week: string; pts: number; unc: number }>(sql`
+    select to_char(week, 'YYYY-MM-DD') as week, coalesce(sum(points) filter (where points > 0), 0)::int as pts,
+      coalesce(sum(points) filter (where points > 0 and zero_reason = 'uncontested'), 0)::int as unc
+    from season_points where season_id = ${season.pointsId} and guild_id = ${g}::uuid group by week`);
+  const uncAll = unc.rows.reduce((a, x) => a + Number(x.unc), 0);
+  const ptsAll = unc.rows.reduce((a, x) => a + Number(x.pts), 0);
+  const uncWeeks = unc.rows.filter((x) => Number(x.pts) > 0 && Number(x.unc) / Number(x.pts) > INTEGRITY.A6.SHARE).length;
+  const donations = await q.execute<{ user_id: string; raw: number; at: Date | string }>(sql`
+    select user_id::text as user_id, raw_points as raw, at from season_points
+    where season_id = ${season.pointsId} and guild_id = ${g}::uuid and source = 'donate' and raw_points > 0 and voids_id is null`);
+  // A-12 compares a donation with the guild's median donation: raw points are BP × DONATE_PTS_PER_BP, the ratio is the same.
+  const late = lateSpikeDrafts(donations.rows.map((x) => ({ guildId: g, userId: x.user_id, bp: Number(x.raw), at: new Date(x.at).getTime() })), T, season.pointsId);
+  const lateSpikes = late.reduce((a, f) => a + ((f.evidence.spikes as unknown[] | undefined)?.length ?? 0), 0);
   const victims = await q.execute<{ tag: string | null; points: number }>(sql`
     select g.tag, sum(p.points)::int as points from season_points p left join guilds g on g.id = p.victim_guild_id
     where p.season_id = ${season.pointsId} and p.guild_id = ${g}::uuid and p.source = 'pvp' and p.points > 0
     group by g.tag order by 2 desc limit 5`);
+  // 5. Passive deaths (A-2 passive_victim's test: the victim's exit report shows no shot and no damage) among the ranked
+  // kills by the guild's sessions this season — a signal, not a failure.
+  const kills = await q.execute<{ n: number; reported: number; passive: number }>(sql`
+    select count(*)::int as n,
+      count(*) filter (where vx.report->'stats' is not null)::int as reported,
+      count(*) filter (where vx.report->'stats' is not null and coalesce((vx.report->'stats'->>'shotsFired')::numeric, 0) = 0
+        and coalesce((vx.report->'stats'->>'dmgDealt')::numeric, 0) = 0)::int as passive
+    from pvp_kills k
+    join raid_entries ke on ke.entry_id = k.entry_id
+    left join lateral (
+      select e.entry_id from raid_entries e
+      where e.match_id = k.match_id and e.user_id = k.victim_id and e.created_at <= k.at
+      order by e.created_at desc limit 1) ve on true
+    left join raid_exits vx on vx.entry_id = ve.entry_id
+    where k.ranked and ke.guild_id = ${g}::uuid and k.at >= ${new Date(season.startsAt!)} and k.at < ${new Date(T)}`);
+  const kill = kills.rows[0] ?? { n: 0, reported: 0, passive: 0 };
+  // 6. Donation and trophy rows with their zero reasons (P-4 points 1–4 and 5 as the journal recorded them), the open
+  // A-8 (ground pickup) flags of the members, and the per-unit check once WP-10 registers it.
   const donate = await q.execute<{ n: number; points: number }>(sql`
     select count(*)::int as n, coalesce(sum(points), 0)::int as points from season_points
     where season_id = ${season.pointsId} and guild_id = ${g}::uuid and source in ('donate', 'trophy')`);
+  const zero = await q.execute<{ reason: string; n: number }>(sql`
+    select zero_reason as reason, count(*)::int as n from season_points
+    where season_id = ${season.pointsId} and guild_id = ${g}::uuid and source in ('donate', 'trophy') and zero_reason is not null
+    group by zero_reason order by 2 desc, 1`);
+  const ground = await q.execute<{ n: number }>(sql`
+    select count(*)::int as n from integrity_flags where detector = 'ground_pickup' and status = 'open' and user_ids && ${ids}::uuid[]`);
+  const unitChecks = await Promise.all(RESOURCE_UNIT_CHECKS.map(async (c) => `${c.by}: ${await c.run(q, season, g)}`));
   const sessions = await q.execute<{ id: string; points: number }>(sql`
     select coalesce(e.match_id::text, p.ref_id) as id, p.points from season_points p left join raid_exits e on e.entry_id::text = p.ref_id
     where p.season_id = ${season.pointsId} and p.guild_id = ${g}::uuid and p.source = 'extract' and p.points > 0`);
@@ -244,14 +308,16 @@ async function infoOf(
     from users where id = any(${uuidArray(spoils)}::uuid[])`);
   const histBy = new Map(hist.rows.map((x) => [x.ended ?? "joined", Number(x.n)] as const));
   return {
-    flags: `открытых флагов гильдии и участников: ${Number(flags.rows[0]?.n ?? 0)}`,
+    flags: `открытых флагов гильдии и участников: ${flagsOpen} — сторона убийцы и своя: ${(flagsBy.get("killer") ?? 0) + (flagsBy.get("self") ?? 0)}; сторона жертвы (A-2: сигнал, не провал): ${flagsBy.get("victim") ?? 0}`,
     eligibility: `с правом: ${okIds.length}, с долей: ${spoils.length}, только NFT: ${okIds.length - spoils.length}; без права: ${rights.length - okIds.length}${
       failing.size ? ` (${[...failing].map(([k, v]) => `${k} ×${v}`).join(", ")})` : ""
     }`,
-    links: `прямых связей между получателями: ${Number(links.rows[0]?.n ?? 0)}; корни кошельков и dev_h — в досье гильдии`,
-    score_mix: sources.length === 0 ? "строк нет" : sources.map((s) => `${s} ${pct(mine[s] ?? 0)} (медиана топ-${SEASON_RULES.REVIEW_MEDIAN_TOP} ${pct(mix.median[s] ?? 0)})`).join(", "),
-    pvp: victims.rows.length === 0 ? "PvP нет" : `жертвы: ${victims.rows.map((v) => `[${v.tag ?? "—"}] ${Number(v.points)}`).join(", ")}`,
-    resources: `донат и трофеи: ${Number(donate.rows[0]?.n ?? 0)} строк, ${Number(donate.rows[0]?.points ?? 0)} очков (проверка P-4 по единицам — с WP-10)`,
+    links: `прямых связей между получателями: ${Number(links.rows[0]?.n ?? 0)}; пар с общим корнем кошелька: ${rootPairs}; пар с общим dev_h: ${devPairs}; корень найден у ${Number(roots.rows[0]?.resolved ?? 0)} из ${Number(roots.rows[0]?.wallets ?? 0)} кошельков получателей`,
+    score_mix: `${sources.length === 0 ? "строк нет" : sources.map((s) => `${s} ${pct(mine[s] ?? 0)} (медиана топ-${SEASON_RULES.REVIEW_MEDIAN_TOP} ${pct(mix.median[s] ?? 0)})`).join(", ")}; всплески (неделя > ${INTEGRITY.A12.MEDIAN_MULT}× медианы недель гильдии): ${spikes.length ? spikes.join(", ") : "нет"}; неоспоренное: ${pct(ptsAll > 0 ? uncAll / ptsAll : 0)} очков, недель > ${pct(INTEGRITY.A6.SHARE)} (A-6): ${uncWeeks}; донат-всплески последних ${INTEGRITY.A12.LAST_HOURS} ч (A-12): ${lateSpikes}`,
+    pvp: `${victims.rows.length === 0 ? "PvP нет" : `жертвы: ${victims.rows.map((v) => `[${v.tag ?? "—"}] ${Number(v.points)}`).join(", ")}`}; пассивные смерти жертв (без выстрела и урона): ${Number(kill.passive)} из ${Number(kill.reported)} убийств с отчётом жертвы (${pct(Number(kill.reported) > 0 ? Number(kill.passive) / Number(kill.reported) : 0)}; всего убийств ${Number(kill.n)}) — сигнал, не провал`,
+    resources: `донат и трофеи: ${Number(donate.rows[0]?.n ?? 0)} строк, ${Number(donate.rows[0]?.points ?? 0)} очков; с причиной (не засчитано или ×): ${
+      zero.rows.length ? zero.rows.map((x) => `${x.reason} «${zeroReasonLabel(x.reason)}» ×${Number(x.n)}`).join(", ") : "нет"
+    }; открытых флагов A-8 (подбор с земли): ${Number(ground.rows[0]?.n ?? 0)}; ${unitChecks.length ? unitChecks.join("; ") : "проверка P-4 по каждой единице — после WP-10 (таблиц единиц ресурса ещё нет), реестр review-hints.ts"}`,
     replays: sessions.rows.length === 0 ? "сессий нет" : `доходные: ${top.map((x) => x.id.slice(0, 8)).join(", ")}; случайные: ${random.map((x) => x.id.slice(0, 8)).join(", ") || "—"}`,
     bot_telemetry: `выходы получателей с телеметрией: ${Number(tele.rows[0]?.with ?? 0)} из ${Number(tele.rows[0]?.n ?? 0)}`,
     membership: `за 30 дней до конца: вступлений ${histBy.get("joined") ?? 0}, уходов ${histBy.get("left") ?? 0}, киков ${histBy.get("kicked") ?? 0}, роспусков ${histBy.get("disbanded") ?? 0}; слитых аккаунтов участников: ${Number(merges.rows[0]?.n ?? 0)}`,
@@ -295,13 +361,14 @@ export async function reviewState(q: Q, season: SeasonInfo, now: number): Promis
   const allSources = new Set(refTop.flatMap((c) => Object.keys(shares.get(c.guildId) ?? {})));
   const med: Record<string, number> = {};
   for (const s of allSources) med[s] = median(refTop.map((c) => shares.get(c.guildId)?.[s] ?? 0));
+  const roots = byPlace.size ? await sharedRoots(q as Pick<Db, "execute">) : [];
   const guilds: ReviewGuildRow[] = [];
   for (const [place, r] of [...byPlace].sort((a, b) => a[0] - b[0])) {
     const g = r.calc.guildId;
     const keys = reviewChecksFor(place);
     const mine = [...rights.values()].filter((x) => x.guildId === g);
     const members = [...new Set([...(board.holders.score.get(g) ?? [])])];
-    const info = await infoOf(q, season, r, members, mine, { shares, median: med });
+    const info = await infoOf(q, season, r, members, mine, { shares, median: med }, { roots, now });
     const checks = keys.map((key) => ({ key, n: REVIEW_CHECKS.findIndex((c) => c.key === key) + 1, mark: marks.get(`${g}|${key}`) ?? null, info: info[key] }));
     guilds.push({ place, guildId: g, tag: r.meta.tag, name: r.meta.name, pos: r.pos, score: r.standing.score, checks, complete: checks.every((c) => c.mark?.ok === true) });
   }

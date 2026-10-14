@@ -95,6 +95,12 @@ export function SeasonTab({ inGuild, onGuild }: { inGuild: boolean; onGuild: () 
         <Link href="/season" className="font-body text-sm text-sky-300 underline">
           Season page and leaderboard ↗
         </Link>
+        {/* WP-16: an ended season's published results (GS §7.5); the page shows the latest one with results out. */}
+        {s.endsAt !== null && me.serverTime >= s.endsAt && !s.preseason && (
+          <Link href="/season/results" className="font-body text-sm text-sky-300 underline">
+            Season results ↗
+          </Link>
+        )}
       </section>
 
       <section aria-labelledby="s-pass" className="flex flex-col gap-2 rounded-2xl border-[3px] border-black bg-[#161b28]/95 p-3">

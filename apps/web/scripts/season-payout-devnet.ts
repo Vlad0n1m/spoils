@@ -6,14 +6,18 @@
  *   2. mints a gold, a silver and a bronze prize NFT to three throwaway wallets through nftTxs (the assets' keys sign
  *      in the builder, the authority here) and reads each asset back: Core program, the owner, in the collection;
  *   3. creates a 6-decimal test token (the stand-in for SPOILS), mints some to the keypair's account (the stand-in for
- *      the pool wallet) and pays three throwaway wallets through spoilsTxs, then reads their balances back.
+ *      the pool wallet) and pays three throwaway wallets through spoilsTxs, then reads their balances back;
+ *   4. reads every payout transaction back as the server does (getTransaction jsonParsed, `confirmed`) and checks it
+ *      with checkBatchTx — the proof recordSent and reconcileBatches accept — and that a wrong amount, a wrong memo, a
+ *      wrong owner or an unrelated transaction are refused. `--fixtures <dir>` writes those transactions as JSON
+ *      fixtures for the unit tests (payouts-proof.test.ts): devnet public keys and signatures only.
  * Prints only public keys, signatures and explorer links — never a secret.
  *
  *   apps/game-server/node_modules/.bin/tsx apps/web/scripts/season-payout-devnet.ts \
- *     [--keypair programs/.keys/authority.json] [--url https://api.devnet.solana.com] [--origin https://spoils.gg]
+ *     [--keypair programs/.keys/authority.json] [--url https://api.devnet.solana.com] [--origin https://spoils.gg] [--fixtures <dir>]
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   Connection,
   Keypair,
@@ -25,8 +29,9 @@ import {
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import { CORE_PROGRAM_ID, createCollectionIxs } from "../src/lib/prizes/nft";
-import { nftTxs, spoilsTxs, type NftTier } from "../src/lib/season/payout";
+import { batchMemo, checkBatchTx, nftTxs, spoilsTxs, type BatchTxRows, type NftTier } from "../src/lib/season/payout";
 import { TOKEN_PROGRAM } from "../src/lib/spoils-pay/config";
+import { createPayRpc } from "../src/lib/spoils-pay/rpc";
 import { ataAddress, createAtaIdempotentIx } from "../src/lib/spoils-pay/tx";
 
 const args = process.argv.slice(2);
@@ -37,6 +42,7 @@ const flag = (name: string, d: string) => {
 const URL_ = flag("url", "https://api.devnet.solana.com");
 const KEYPAIR = resolve(flag("keypair", "programs/.keys/authority.json"));
 const ORIGIN = flag("origin", "https://spoils.gg");
+const FIXTURES = flag("fixtures", "");
 const explorer = (kind: "tx" | "address", v: string) => `https://explorer.solana.com/${kind}/${v}?cluster=devnet`;
 
 if (!/devnet/.test(URL_) || /mainnet/.test(URL_)) {
@@ -115,11 +121,13 @@ async function main() {
     lastValidBlockHeight: bh.lastValidBlockHeight,
     items: tiers.map((tier, k) => ({ id: k + 1, owner: owners[k]!.toBase58(), tier, asset: assets[k]! })),
   });
+  const nftSent: Array<{ sig: string; ids: number[] }> = [];
   for (const t of nft) {
     const tx = Transaction.from(Buffer.from(t.base64, "base64"));
     tx.partialSign(vlad); // Vlad's signature: the collection's authority and the fee payer
     const sig = await conn.sendRawTransaction(tx.serialize(), { preflightCommitment: "confirmed" });
     await conn.confirmTransaction({ signature: sig, ...bh }, "confirmed");
+    nftSent.push({ sig, ids: t.payoutIds });
     console.log(`mint tx (${t.payoutIds.length} NFT, ${t.bytes} bytes)\n  ${explorer("tx", sig)}`);
   }
   for (const [k, a] of assets.entries()) {
@@ -151,14 +159,16 @@ async function main() {
     decimals,
     blockhash: bh2.blockhash,
     lastValidBlockHeight: bh2.lastValidBlockHeight,
-    memoPrefix: "spoils:prize:devnet:dryrun",
+    memoPrefix: `spoils:prize:${DRY_SEASON}:${DRY_BATCH}`,
     items: payees.map((p, k) => ({ id: k + 1, wallet: p.toBase58(), amount: amounts[k]! })),
   });
-  for (const t of spoils) {
+  const spoilsSent: Array<{ sig: string; ids: number[]; k: number }> = [];
+  for (const [k, t] of spoils.entries()) {
     const tx = Transaction.from(Buffer.from(t.base64, "base64"));
     tx.partialSign(vlad);
     const sig = await conn.sendRawTransaction(tx.serialize(), { preflightCommitment: "confirmed" });
     await conn.confirmTransaction({ signature: sig, ...bh2 }, "confirmed");
+    spoilsSent.push({ sig, ids: t.payoutIds, k });
     console.log(`transfer tx (${t.payoutIds.length} payouts, ${t.bytes} bytes, memo ${t.memo})\n  ${explorer("tx", sig)}`);
   }
   for (const [k, p] of payees.entries()) {
@@ -167,8 +177,69 @@ async function main() {
     console.log(`payee ${p.toBase58()} ${bal.value.uiAmountString} ${ok ? "OK" : "MISMATCH"}`);
     if (!ok) process.exitCode = 1;
   }
+
+  // 4. The proof the server accepts: every transaction read back as the server reads it, checked by checkBatchTx.
+  const rpc = createPayRpc(URL_, { timeoutMs: 15_000 });
+  const chainCfg = { pool: vlad.publicKey.toBase58(), mint: mint.publicKey.toBase58(), decimals, collection: c.collection.publicKey.toBase58() };
+  const season = { pointsId: DRY_SEASON };
+  const expect = (name: string, got: string, want: string) => {
+    const ok = got === want;
+    console.log(`proof ${name}: ${got} ${ok ? "OK" : `MISMATCH (want ${want})`}`);
+    if (!ok) process.exitCode = 1;
+  };
+  const fixtures: Array<{ name: string; signature: string; raw: unknown; rows: BatchTxRows }> = [];
+  for (const s of spoilsSent) {
+    const raw = await rpc.getTransaction(s.sig);
+    const rows: BatchTxRows = {
+      kind: "spoils",
+      batchId: DRY_BATCH,
+      batchTx: s.k,
+      rows: s.ids.map((id) => ({ id, dest: `sol:${payees[id - 1]!.toBase58()}`, amount: amounts[id - 1]!, asset: null, owner: null })),
+    };
+    expect(`spoils tx ${s.k}`, checkBatchTx(raw, season, rows, chainCfg), "confirmed");
+    expect(`spoils tx ${s.k}, an amount off by one`, checkBatchTx(raw, season, { ...rows, rows: rows.rows.map((r, i) => (i === 0 ? { ...r, amount: r.amount + 1n } : r)) }, chainCfg), "mismatch");
+    expect(`spoils tx ${s.k}, another transaction's memo`, checkBatchTx(raw, season, { ...rows, batchTx: s.k + 1 }, chainCfg), "mismatch");
+    expect(`spoils tx ${s.k} as an NFT proof`, checkBatchTx(raw, season, { kind: "nft", batchId: "x", batchTx: 0, rows: [{ id: 1, dest: null, amount: 0n, asset: assets[0]!.publicKey.toBase58(), owner: owners[0]!.toBase58() }] }, chainCfg), "mismatch");
+    if (batchMemo(DRY_SEASON, DRY_BATCH, s.k) !== spoils[s.k]!.memo) expect("memo", spoils[s.k]!.memo ?? "", batchMemo(DRY_SEASON, DRY_BATCH, s.k));
+    fixtures.push({ name: `spoils-${s.k}`, signature: s.sig, raw, rows });
+  }
+  for (const [k, n] of nftSent.entries()) {
+    const raw = await rpc.getTransaction(n.sig);
+    const rows: BatchTxRows = {
+      kind: "nft",
+      batchId: "dryrun",
+      batchTx: k,
+      rows: n.ids.map((id) => ({ id, dest: null, amount: 0n, asset: assets[id - 1]!.publicKey.toBase58(), owner: owners[id - 1]!.toBase58() })),
+    };
+    expect(`nft tx ${k}`, checkBatchTx(raw, season, rows, chainCfg), "confirmed");
+    expect(`nft tx ${k}, another owner`, checkBatchTx(raw, season, { ...rows, rows: rows.rows.map((r) => ({ ...r, owner: payees[0]!.toBase58() })) }, chainCfg), "mismatch");
+    expect(`nft tx ${k}, another collection`, checkBatchTx(raw, season, rows, { ...chainCfg, collection: mint.publicKey.toBase58() }), "mismatch");
+    fixtures.push({ name: `nft-${k}`, signature: n.sig, raw, rows });
+  }
+  // An unrelated confirmed transaction (the collection's creation) proves no payout.
+  const unrelated = await rpc.getTransaction(cSig);
+  expect("the collection's creation as a SPOILS proof", checkBatchTx(unrelated, season, fixtures[0]!.rows, chainCfg), "mismatch");
+  expect("the collection's creation as an NFT proof", checkBatchTx(unrelated, season, fixtures.find((f) => f.rows.kind === "nft")!.rows, chainCfg), "mismatch");
+  if (FIXTURES) {
+    const dir = resolve(FIXTURES);
+    mkdirSync(dir, { recursive: true });
+    const body = {
+      $comment: "Devnet dry run of the season payout (apps/web/scripts/season-payout-devnet.ts --fixtures): getTransaction jsonParsed results of the payout transactions, with the rows each one pays. Public keys and signatures of throwaway devnet accounts only.",
+      cluster: "devnet",
+      season: DRY_SEASON,
+      chain: chainCfg,
+      unrelated: { signature: cSig, raw: unrelated },
+      txs: fixtures.map((f) => ({ ...f, rows: { ...f.rows, rows: f.rows.rows.map((r) => ({ ...r, amount: r.amount.toString() })) } })),
+    };
+    writeFileSync(join(dir, "devnet-payout-txs.json"), `${JSON.stringify(body, null, 1)}\n`);
+    console.log(`fixtures → ${join(dir, "devnet-payout-txs.json")}`);
+  }
   console.log(process.exitCode ? "dry run: MISMATCH" : "dry run: OK");
 }
+
+/** The dry run's season and batch ids: its memos are `spoils:prize:devnet:dryrun:<nnn>` (batchMemo). */
+const DRY_SEASON = "devnet";
+const DRY_BATCH = "dryrun";
 
 main().catch((e) => {
   console.error(`dry run failed: ${e instanceof Error ? e.message : String(e)}`);

@@ -330,14 +330,27 @@ export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
   );
 }
 
-/** A manual hold of one row, or the release of a held one. */
-export function HoldToggle({ id, held }: { id: number; held: boolean }) {
+/**
+ * A manual hold of one row, or the release of a held one (releasing `late_wallet` is the manual check of that wallet;
+ * on a row held for another reason the server first shows `late_wallet`, and the next release is the check), and the
+ * return of a draft or held row to the fund (a wallet that failed the sanctions screening; the reason is required).
+ */
+export function HoldToggle({ id, held, returnable }: { id: number; held: boolean; returnable: boolean }) {
   const { busy, msg, post } = usePost("/api/admin/season/approve");
+  const [note, setNote] = useState("");
   return (
-    <span className="inline-flex items-center gap-1">
-      <button className={held ? btn : badBtn} disabled={busy} onClick={() => post({ action: held ? "release" : "hold", id })}>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <button className={held ? btn : badBtn} disabled={busy} onClick={() => post({ action: held ? "release" : "hold", id, note: note || null })}>
         {held ? "Снять удержание" : "Удержать"}
       </button>
+      {returnable ? (
+        <>
+          <input className={`${input} w-32`} value={note} onChange={(e) => setNote(e.target.value)} placeholder="причина" aria-label="Причина" />
+          <button className={badBtn} disabled={busy || !note.trim()} onClick={() => post({ action: "return", id, note })}>
+            Вернуть в фонд
+          </button>
+        </>
+      ) : null}
       <Msg msg={msg} />
     </span>
   );

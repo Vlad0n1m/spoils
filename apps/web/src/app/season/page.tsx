@@ -8,6 +8,8 @@ import type { SeasonPublicDto } from "@/lib/season/types";
 import { SeasonLive } from "./season-live";
 import { EconomyChanges } from "@/components/season/economy-changes";
 import { economyChanges, emptyEconomyChanges, type EconomyChangesDto } from "@/lib/economy/changes";
+import { SeasonResultsLink } from "@/components/season/results-link";
+import { endedSeasons } from "@/lib/season/final";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +46,17 @@ async function loadEconomy(): Promise<EconomyChangesDto> {
   }
 }
 
+/** The latest ended season with published results (GS §7.5, WP-16: the link to /season/results); null — none yet. */
+async function loadResults(): Promise<{ id: string; name: string; state: "provisional" | "final" } | null> {
+  try {
+    const x = (await endedSeasons(db, Date.now())).filter((e) => e.state !== "none").at(-1);
+    return x ? { id: x.season.pointsId, name: x.season.name, state: x.state as "provisional" | "final" } : null;
+  } catch (e) {
+    console.error("[season] results link failed", e);
+    return null;
+  }
+}
+
 /**
  * Public season page /season (docs/GUILDS.md «Сезон», docs/SPOILS_ECONOMY_V2.md «Призы сезона»): a
  * full-bleed hero over the gameplay loop with the countdown, the live prize pool (with its public
@@ -51,10 +64,11 @@ async function loadEconomy(): Promise<EconomyChangesDto> {
  * the public "Economy changes" journal (HW §10.15) and the fine print. Server-rendered for sharing and search; season-live.tsx refreshes it. No <form>.
  */
 export default async function SeasonPage() {
-  const [data, economy] = await Promise.all([load(), loadEconomy()]);
+  const [data, economy, results] = await Promise.all([load(), loadEconomy(), loadResults()]);
   return (
     <div className="min-h-[100dvh] overflow-x-clip bg-[#0b0f14] text-white">
       <TopBar />
+      <SeasonResultsLink results={results} />
       <SeasonLive initial={data} economy={<EconomyChanges data={economy} />} />
     </div>
   );

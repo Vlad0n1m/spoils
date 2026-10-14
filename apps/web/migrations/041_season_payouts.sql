@@ -14,6 +14,8 @@
 --                      a sent row carries its proof in `tx_sig` (the Solana signature, or `idos:<ref>` of a transfer
 --                      Vlad made in iDos) — only a cosmetic is sent without one (granted in the game).
 --                      `carried_to` — a returned share: the season whose fund took it (GS §7.3, final.ts fundCarry).
+--                      `wallet_checked` — an NFT whose wallet was linked after T−14: the wallet Vlad checked by hand
+--                      (he released its `late_wallet` hold; any other wallet waits for the check again, GS Z-6).
 --   season_nft_mints   the on-chain side of an `nft` payout (one per payout, one per account and season): the owner
 --                      wallet, the asset address of the last built CreateV1 transaction, its batch and signature;
 --                      status pending → prepared → minted, or returned.
@@ -58,6 +60,7 @@ create table if not exists season_payouts (
   approved_by uuid,
   sent_at timestamp with time zone,
   carried_to text,
+  wallet_checked text,
   created_at timestamp with time zone not null default now(),
   updated_at timestamp with time zone not null default now(),
   constraint season_payouts_kind check (kind in ('spoils', 'nft', 'cosmetic')),
@@ -69,6 +72,7 @@ create table if not exists season_payouts (
 alter table season_payouts add column if not exists batch_tx integer;
 alter table season_payouts add column if not exists batch_at timestamp with time zone;
 alter table season_payouts add column if not exists carried_to text;
+alter table season_payouts add column if not exists wallet_checked text;
 create unique index if not exists season_payouts_once_idx on season_payouts (season_id, user_id, kind);
 create index if not exists season_payouts_status_idx on season_payouts (season_id, status);
 

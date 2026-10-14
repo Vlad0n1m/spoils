@@ -1,7 +1,8 @@
 /**
  * What the season end's admin routes share (WP-16, /api/admin/season/{review,finalize,approve,payout-manifest}): the
  * season under review, amounts typed in whole SPOILS, the chain reads a batch needs (blockhash, height, the pool's
- * balance, a signature's status — read-only; nothing is ever sent from the server), and the Russian messages.
+ * balance, a payout transaction read back to check it is the batch's — read-only; nothing is ever sent from the
+ * server), and the Russian messages.
  *
  * Env (names only, GS §7.5): SPOILS_SEASON_POOL_WALLET — the pool wallet that pays (lib/spoils-pay/config.ts);
  * SEASON_NFT_COLLECTION — the prize collection (Metaplex Core, created by Vlad); SEASON_NFT_AUTHORITY — its update
@@ -9,11 +10,11 @@
  * (default the payment rails' mainnet RPC; a devnet URL for the T−14 dry run).
  */
 import { SPOILS_BASE, SPOILS_DECIMALS, isBase58Address } from "../spoils-pay/rules";
-import { payRpcUrl } from "../spoils-pay/config";
+import { payRpcUrl, spoilsPayConfig, type SpoilsPayConfig } from "../spoils-pay/config";
 import { createPayRpc, type PayRpc } from "../spoils-pay/rpc";
 import type { Db } from "../inventory/db";
 import { listSeasons, type SeasonInfo } from "./config";
-import type { BatchLanding, ExpiredBatch, SignatureState } from "./payout";
+import type { BatchLanding, ExpiredBatch, PayoutChain } from "./payout";
 
 type EnvSource = Readonly<Record<string, string | undefined>>;
 const val = (v: string | undefined) => (v && v.trim() ? v.trim() : undefined);
@@ -60,19 +61,25 @@ export function payoutRpc(cfg: PayoutChainConfig): PayRpc {
 }
 
 /**
- * A signature Vlad reports as sent: `confirmed` (or finalized) without an error; `failed` — it landed with an error;
- * `pending` — not known or not confirmed yet (a just-broadcast transaction), or the cluster could not be read: the
- * admin page asks again, and if it never confirms, reconcileBatches decides the batch once its blockhash expired.
+ * What a payout transaction is checked against (recordSent, reconcileBatches → checkBatchTx): the cluster's
+ * getTransaction (jsonParsed, `confirmed`; null — not known or not confirmed yet: the admin page asks again, and if it
+ * never confirms, reconcileBatches decides the batch once its blockhash expired), the pool wallet, the SPOILS mint and
+ * the prize collection.
  */
-export async function signatureState(rpc: PayRpc, signature: string): Promise<SignatureState> {
-  try {
-    const s = await rpc.getSignatureStatus(signature);
-    if (!s) return "pending";
-    if (s.err !== null && s.err !== undefined) return "failed";
-    return s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized" ? "confirmed" : "pending";
-  } catch {
-    return "pending";
-  }
+export function payoutChain(cfg: PayoutChainConfig, rpc: PayRpc, pay: SpoilsPayConfig = spoilsPayConfig()): PayoutChain {
+  return { fetchTx: (sig) => rpc.getTransaction(sig), pool: pay.wallets?.pool ?? null, mint: pay.mint, decimals: pay.decimals, collection: cfg.collection };
+}
+
+/** The explorer cluster of the payout RPC (a devnet dry run links its transactions to devnet, not mainnet). */
+export type ExplorerCluster = "mainnet" | "devnet" | "testnet";
+
+export function explorerCluster(rpcUrl: string = payoutChainConfig().rpcUrl): ExplorerCluster {
+  return /devnet/i.test(rpcUrl) ? "devnet" : /testnet/i.test(rpcUrl) ? "testnet" : "mainnet";
+}
+
+/** A transaction on Solscan, on the payout cluster. */
+export function txExplorerUrl(signature: string, cluster: ExplorerCluster): string {
+  return `https://solscan.io/tx/${encodeURIComponent(signature)}${cluster === "mainnet" ? "" : `?cluster=${cluster}`}`;
 }
 
 type Obj = Record<string, unknown>;
@@ -129,8 +136,9 @@ const LOOKUP_MARGIN_MS = 15 * 60_000;
 
 /**
  * The chain lookup of reconcileBatches (read-only): SPOILS — the pool wallet's successful transactions back to the
- * batch's build time (minus a margin), matched by memo; NFT — each new asset's successful transactions (its creation).
- * Throws when the history cannot be read back far enough: the batch then stays as it is.
+ * batch's build time (minus a margin), every one carrying a memo of the batch; NFT — each new asset's successful
+ * transactions. Candidates only: reconcileBatches reads each and keeps the one checkBatchTx accepts (anyone can write a
+ * memo or touch an asset account). Throws when the history cannot be read back far enough: the batch then stays as it is.
  */
 export function batchLookup(rpcUrl: string, pool: string | null): (b: ExpiredBatch) => Promise<BatchLanding> {
   return async (b) => {
@@ -144,7 +152,7 @@ export function batchLookup(rpcUrl: string, pool: string | null): (b: ExpiredBat
         const xs = await signaturesOf(rpcUrl, pool, { before, limit: 1000 });
         for (const x of xs) {
           if (x.err !== null) continue;
-          for (const memo of memosOf(x.memo)) if (b.memos.has(memo) && !out.has(memo)) out.set(memo, x.signature);
+          for (const memo of memosOf(x.memo)) if (b.memos.has(memo)) out.set(memo, [...(out.get(memo) ?? []), x.signature]);
         }
         const last = xs.at(-1);
         if (!last || xs.length < 1000 || (last.blockTime !== null && last.blockTime < floor)) return out;
@@ -154,9 +162,9 @@ export function batchLookup(rpcUrl: string, pool: string | null): (b: ExpiredBat
     }
     for (const asset of b.assets.keys()) {
       const xs = await signaturesOf(rpcUrl, asset, { limit: 20 });
-      const ok = xs.filter((x) => x.err === null);
-      // Newest first: the oldest successful one is the creation.
-      if (ok.length) out.set(asset, ok.at(-1)!.signature);
+      // Newest first: the oldest successful one is the creation — checked first.
+      const ok = xs.filter((x) => x.err === null).reverse();
+      if (ok.length) out.set(asset, ok.map((x) => x.signature));
     }
     return out;
   };
@@ -200,10 +208,26 @@ export const PAYOUT_MESSAGE: Record<string, string> = {
   bad_signature: "Это не подпись транзакции Solana и не idos:<ref>.",
   pending: "Транзакция ещё не подтверждена в сети — страница спросит снова.",
   tx_failed: "Транзакция попала в сеть с ошибкой — выплаты не отправлены; пачка сверится с сетью при следующей сборке.",
+  tx_mismatch: "Эта подпись — не транзакция этих выплат: нет перевода фонда на их кошельки с мемо пачки (SPOILS) или создания их ассетов в коллекции (NFT).",
+  not_in_batch: "Выплата не в пачке: отметить подписью можно только строки собранной пачки (iDos — idos:<ref>).",
+  not_one_tx: "Одна подпись — одна транзакция: выбраны строки разных транзакций или пачек.",
+  no_chain: "Нет настроек сети для проверки подписи (кошелёк фонда / коллекция NFT, env).",
+  needs_note: "Укажите причину.",
   signature_mismatch: "Выплата уже отмечена отправленной другой подписью.",
   no_cosmetic: "Для этого сезона нет косметики в каталоге (grant season).",
   nothing: "Нечего собирать: нет одобренных выплат вне пачек (живая пачка ждёт подписи или истечения blockhash, потом сверяется с сетью).",
   chain_unavailable: "Не удалось сверить истёкшие пачки с сетью — ничего не собрано, повторите.",
   pool_short: "В кошельке фонда меньше SPOILS, чем платит пачка.",
   no_config: "Не заданы кошелёк фонда / коллекция NFT / authority (env).",
+};
+
+/** Why a row is held, for the admin (season_payouts.hold_reason). */
+export const HOLD_MESSAGE: Record<string, string> = {
+  no_dest: "у игрока нет адреса выплаты",
+  dest_not_current: "адрес выплаты не совпадает с привязкой",
+  payout_dest_flag: "открыт флаг Z-6 (смена адреса после T−14) — проверьте флаг",
+  no_wallet: "у игрока нет Solana-кошелька для NFT",
+  late_wallet: "кошелёк NFT привязан после T−14: проверьте его и снимите удержание ещё раз — это и есть ручная проверка",
+  dest_changed: "адрес (кошелёк NFT) сменился после одобрения",
+  manual: "ручное удержание",
 };

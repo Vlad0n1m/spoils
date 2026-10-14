@@ -3173,6 +3173,8 @@ export const seasonPayouts = pgTable(
     sentAt: timestamp("sent_at", { withTimezone: true }),
     /** A `returned` share: the season whose fund took it (GS §7.3, lib/season/final.ts fundCarry). */
     carriedTo: text("carried_to"),
+    /** NFT: the wallet linked after T−14 that Vlad checked by hand (released its `late_wallet` hold, GS Z-6). */
+    walletChecked: text("wallet_checked"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
