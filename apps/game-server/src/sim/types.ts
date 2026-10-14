@@ -103,6 +103,8 @@ export interface EntryInit {
   guild?: string;
   /** Hex world (WP-7): the session's side (EntryResponse.side), counted by side in the heartbeat. */
   side?: string;
+  /** Hex world (HW §10.5): tiers this session was credited on already (WP-8: from the TransitSnapshot). */
+  creditedTiers?: number;
 }
 
 /**
@@ -269,6 +271,11 @@ export interface PlayerRuntime {
   paidNoticeAt?: number;
   /** Hex world (HW §5.2, §7.4): wall ms (Match.now) of the last input, admission or attach — seat holding and active sessions. */
   lastInputAt?: number;
+  /**
+   * Hex world (HW §10.5): tiers whose budget this session was credited on (bit 1 << tier); a second tile
+   * of the same tier adds nothing. WP-8 carries it across gates (TransitSnapshot.creditedTiers).
+   */
+  creditedTiers?: number;
   /** Walking speed multiplier of an NPC's inputs (1; the Warden's dash, boss-fight.ts). Humans: always 1. */
   moveMult: number;
   /** Bosses whose trophy this human earned this raid (PlayerExitReport.bossTrophies). */

@@ -406,6 +406,8 @@ export class Match {
   private readonly releasedRt = new WeakSet<PlayerRuntime>();
   /** Dog tag ref → the runtime it names (refs carry the life suffix, so a reused index never answers for an old tag). */
   private readonly tagRefs = new Map<string, PlayerRuntime>();
+  /** HW §7.8: indexes of sessions that left through a gate, by entry id: a return in the same cycle takes its own index. */
+  private readonly parked = new Map<string, number>();
   /** Spawn spots handed out recently (spawn.ts pickEntrySpawn). */
   readonly recentSpawns: Array<{ x: number; y: number; at: number }> = [];
   /** Party drops by dropId: the first member's spot, where later members of the drop land (spawn.ts). */
@@ -680,7 +682,7 @@ export class Match {
   addHuman(e: EntryInit): PlayerRuntime {
     if (!this.world) throw new Error("addHuman: world mode only");
     if (this.ended) throw new Error("addHuman: the map was wiped");
-    const { i, life } = this.takeIndex();
+    const { i, life } = this.takeIndex(e.entryId);
     if (i >= this.vision.n) throw new Error(`addHuman: runtime capacity ${this.vision.n} reached`);
     this.wake();
     const clock = this.clock;
@@ -730,6 +732,7 @@ export class Match {
     rt.firstRaid = first;
     rt.life = life;
     if (e.side) rt.side = e.side;
+    if (e.creditedTiers) rt.creditedTiers = e.creditedTiers;
     if (this.tile) s.extractMask = this.tileExtractMask(spawn, first);
     if (e.snapshot) this.loadLoadout(rt, e.snapshot);
     giveFreeKit(rt);
@@ -885,8 +888,26 @@ export class Match {
     return Math.max(0, this.vision.n - NPC_TILE.RUNTIME_HEADROOM - used);
   }
 
-  /** The next runtime index: a free one past its quarantine (tile rooms), else a fresh one. */
-  private takeIndex(): { i: number; life: number } {
+  /**
+   * HW §7.8 (WP-8 calls it when a session leaves through a gate): its index stays parked under its entry
+   * id for the rest of the cycle — never on the free-list — so a ping-pong through the gates spends no
+   * index: the session's return takes it back (takeIndex).
+   */
+  parkHuman(rt: PlayerRuntime): void {
+    if (!this.tile || rt.isNpc || !rt.entryId) return;
+    this.parked.set(rt.entryId, rt.rosterIndex);
+  }
+
+  /** The next runtime index: the session's parked one, a free one past its quarantine (tile rooms), else a fresh one. */
+  private takeIndex(entryId?: string): { i: number; life: number } {
+    const own = entryId !== undefined ? this.parked.get(entryId) : undefined;
+    if (own !== undefined) {
+      this.parked.delete(entryId!);
+      const life = (this.lifeOf[own] ?? 0) + 1;
+      this.lifeOf[own] = life;
+      this.evictIndex(own);
+      return { i: own, life };
+    }
     if (this.tile) {
       const k = this.freeIdx.findIndex((f) => f.at <= this.clock);
       if (k >= 0) {
@@ -933,6 +954,7 @@ export class Match {
     const at = this.clock + NPC_TILE.FREE_LIST_QUARANTINE_MS;
     for (const rt of this.ordered) {
       if (rt.pub.alive || this.releasedRt.has(rt)) continue;
+      if (rt.entryId && this.parked.get(rt.entryId) === rt.rosterIndex) continue;
       if (!rt.isNpc) {
         // A client still attached (the outcome screen, a spectator) keeps the index.
         if (!rt.outcome || rt.connected) continue;

@@ -331,3 +331,31 @@ test("the world's time of day (HW §3.2): tiles of different phases show the sam
   assert.ok(Math.abs(tod(a, at) - tod(b, at)) < 1.01, `${tod(a, at)} vs ${tod(b, at)}`);
   assert.equal(a.state.todStartMin, worldTodMin(a.state.startedAt));
 });
+
+test("the tile budget (HW §10.5): the tile tier's BASE / PER_ARRIVAL / CAP; a session is credited once per tier (creditedTiers)", () => {
+  const { m, wall } = tileMatch(T2, { mint: true, startOffsetMs: 60_000 });
+  assert.deepEqual(m.mint.params, { tier: 2, base: 2, perArrival: 0.9, cap: 14 });
+  const fresh = enter(m, "fresh");
+  const seen = enter(m, "seen", { creditedTiers: 1 << 2 });
+  const other = enter(m, "other", { creditedTiers: 1 << 3 });
+  for (let i = 0; i < 4; i++) jump(m, wall, 60_000);
+  assert.equal(m.mint.creditedCount(), 2, "the session already credited on T2 adds nothing");
+  assert.equal(fresh.creditedTiers, 1 << 2);
+  assert.equal(seen.creditedTiers, 1 << 2);
+  assert.equal(other.creditedTiers, (1 << 3) | (1 << 2));
+});
+
+test("parked indexes (HW §7.8): a session that left through a gate gets its own index back in the same cycle", () => {
+  const { m, wall } = tileMatch(T1);
+  const a = enter(m, "pingpong", { entryId: "entry-pingpong" });
+  const i = a.rosterIndex;
+  // WP-8's gate exit: the runtime leaves the map with its index parked.
+  a.pub.alive = false;
+  m.parkHuman(a);
+  for (let k = 0; k < 5; k++) jump(m, wall, 30_000);
+  const other = enter(m, "other");
+  assert.notEqual(other.rosterIndex, i, "a parked index is never on the free-list");
+  const back = enter(m, "pingpong", { entryId: "entry-pingpong" });
+  assert.equal(back.rosterIndex, i);
+  assert.equal(back.life, 1);
+});

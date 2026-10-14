@@ -286,7 +286,12 @@ export class MintSystem {
       if (!rt.pub.alive || !rt.userId) continue;
       const session = rt.entryId || rt.userId;
       if (this.creditedSessions.has(session)) continue;
+      // Hex world (HW §10.5, WP-7): a session is credited once per tier — a second tile of a tier it was
+      // credited on (it came through a gate, WP-8 carries the mask in the TransitSnapshot) adds nothing.
+      const bit = 1 << this.tier;
+      if (this.m.tile && ((rt.creditedTiers ?? 0) & bit) !== 0) continue;
       this.creditedSessions.add(session);
+      if (this.m.tile) rt.creditedTiers = (rt.creditedTiers ?? 0) | bit;
       const stakeCents = Math.min(a.stake0, stakeCentsOfRuntime(this.m, rt));
       this.credits.push({ stakeCents, atMs: clock, placeAt: clock + BUDGET.PLACE_AFTER_MS });
     }
