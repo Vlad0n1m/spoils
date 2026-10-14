@@ -10,6 +10,7 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json",
     "test": "tsx --test src/lib/ui-numbers.test.ts",
+    "e2e:world": "node scripts/e2e-world-lobby.mjs --serve",
     "db:ensure": "node ./scripts/ensure-db.mjs",
     "db:push": "drizzle-kit push",
     "db:push:ci": "drizzle-kit push --force",
