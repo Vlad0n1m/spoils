@@ -331,7 +331,8 @@ type BoardRow = {
  */
 export type BoardSeason = SeasonKeys & Partial<Pick<SeasonInfo, "endsAt" | "preseason">>;
 
-const lockSeason = (s: BoardSeason) => ({ id: s.id, endsAt: s.endsAt ?? null, preseason: s.preseason ?? false });
+/** The season as nonHolderPairs reads it: the lock, and the points id that bounds its candidates to this season's rows. */
+const lockSeason = (s: BoardSeason) => ({ id: s.id, pointsId: s.pointsId, endsAt: s.endsAt ?? null, preseason: s.preseason ?? false });
 const uuidArray = (ids: readonly string[]) => `{${ids.join(",")}}`;
 
 /**

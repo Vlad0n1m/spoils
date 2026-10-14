@@ -31,7 +31,7 @@ import type { SeasonInfo } from "../season/config";
 import { baseParams, getBasePoll, getBaseState, upgradeBase } from "./base";
 import { countQueries } from "../test/count-queries";
 import { foundGuild, getGuildState, guildAction, joinListFor, publicGuild, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
-import { guildSpans, prizeHoldersOf, scoreHoldersOf } from "./holders";
+import { guildSpans, nonHolderPairs, prizeHoldersOf, scoreHoldersOf } from "./holders";
 import { exitForAccountDeletion, holdTag, officerCapSweep, recruitTermSweep, runDuePending, topPlacesSweep } from "./members";
 import { startGuildCreate } from "./create-pay";
 import { guildSeasonStanding, seasonLeaderboard } from "../season/points";
@@ -249,6 +249,50 @@ describe("shared storage (B-6)", () => {
     const log = (await getBaseState(db, a.id, NOW, SEASON))!.log.map((l) => l.kind);
     assert.deepEqual(log.filter((k) => k === "deposit").length, 3);
     assert.deepEqual(log.filter((k) => k === "withdraw").length, 4);
+    assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
+  });
+
+  test("a disband hands the storage back to the depositors (a unique to the stash, a stack to its latest depositor), never as anyone's daily take", async () => {
+    const a = await user();
+    const m = await user();
+    const n = await user();
+    const g = await guild(a, [m, n], NOW - 3 * DAY);
+    const rifle = (await makeItem(db, { def: "rifle", ownerId: m.id })).toLowerCase();
+    const pistol = (await makeItem(db, { def: "pistol", ownerId: n.id })).toLowerCase();
+    await db.execute(sql`insert into stash_stacks (user_id, def_id, qty) values (${m.id}::uuid, 'ammo_light', 100), (${n.id}::uuid, 'ammo_light', 100), (${n.id}::uuid, 'bandage', 5)`);
+    assert.ok((await depositToStorage(db, m.id, { itemId: rifle }, NOW)).ok);
+    assert.ok((await depositToStorage(db, n.id, { itemId: pistol }, NOW)).ok);
+    assert.ok((await depositToStorage(db, m.id, { def: "ammo_light", qty: 40 }, NOW)).ok);
+    assert.ok((await depositToStorage(db, n.id, { def: "ammo_light", qty: 30 }, NOW + 1)).ok);
+    assert.ok((await depositToStorage(db, n.id, { def: "bandage", qty: 5 }, NOW + 2)).ok);
+    // The leader takes one bandage out first: what is left is what goes back.
+    const bandRow = (await getBaseState(db, a.id, NOW + 3, SEASON))!.storage.rows.find((r) => r.def === "bandage")!;
+    assert.ok((await withdrawFromStorage(db, a.id, { id: bandRow.id, qty: 1 }, NOW + 3)).ok);
+    // No season points: the leader's disband runs at once — before, the items stayed in a storage nobody could open.
+    const r = await act(a, "disband", {}, NOW + H);
+    assert.ok(r.ok && r.runAt === undefined);
+    const items = await db.execute<{ id: string; state: string; owner_id: string | null; clean: boolean }>(sql`
+      select id::text as id, state, owner_id::text as owner_id, clean from items where id in (${rifle}::uuid, ${pistol}::uuid) order by def_id`);
+    assert.deepEqual(
+      items.rows.map((x) => [x.id, x.state, x.owner_id, x.clean]),
+      [[pistol, "in_stash", n.id, false], [rifle, "in_stash", m.id, false]],
+      "each unique back with its depositor, still not clean",
+    );
+    assert.equal(await stack(m, "ammo_light"), 60, "m keeps the 60 left in the stash; the merged stack went to its latest depositor");
+    assert.equal(await stack(n, "ammo_light"), 70 + 70);
+    assert.equal(await stack(n, "bandage"), 4);
+    assert.equal(await stack(a, "bandage"), 1);
+    assert.equal((await db.execute(sql`select 1 from guild_storage where guild_id = ${g.id}::uuid`)).rows.length, 0);
+    const ev = await db.execute<{ reason: string }>(sql`select reason from item_events where item_id = ${rifle}::uuid order by id desc limit 1`);
+    assert.equal(ev.rows[0]!.reason, "guild_disband");
+    // The journal lines name nobody as the taker: they never count against anyone's daily take.
+    const lines = await db.execute<{ user_id: string | null; data: { to?: string; disband?: boolean } }>(sql`
+      select user_id::text as user_id, data from guild_base_log where guild_id = ${g.id}::uuid and kind = 'withdraw' and (data ->> 'disband') = 'true'`);
+    assert.equal(lines.rows.length, 4);
+    assert.ok(lines.rows.every((x) => x.user_id === null));
+    const h = await guild(await user(), [], NOW);
+    assert.ok((await act(m, "join", { tag: h.tag }, NOW + H + GUILD.LEAVE_COOLDOWN_MS)).ok);
+    assert.equal((await getBaseState(db, m.id, NOW + H + GUILD.LEAVE_COOLDOWN_MS, SEASON))!.storage.takenLabel, "0/3 taken today");
     assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
   });
 });
@@ -724,6 +768,23 @@ describe("M-4 on the board: a guild's score is its score holders' rows (M-8, lib
     const ghost = await user();
     await earn(g.id, ghost, 7);
     assert.equal(await boardPoints(g.tag, LOCK + 3 * DAY), 147);
+  });
+
+  test("a board read looks only at leavers with rows this season: a leave from another season (or one without points) is not a candidate", async () => {
+    const a = await user();
+    const [scorer, idle, old] = await Promise.all([user(), user(), user()]);
+    const g = await guild(a, [scorer, idle, old]);
+    await earn(g.id, a, 100);
+    await earn(g.id, scorer, 40);
+    // `old` scored under another season's points id only.
+    await db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('s0', ${g.id}::uuid, ${old.id}::uuid, 'extract', ${randomUUID()}, 9, 9, '2026-08-03', ${new Date(START - 30 * DAY)})`);
+    for (const u of [scorer, idle, old]) assert.ok((await act(u, "leave")).ok);
+    const all = await nonHolderPairs(db, { id: "s1", endsAt: END, preseason: false }, NOW + H);
+    assert.deepEqual(all.users.sort(), [scorer.id, idle.id, old.id].sort(), "without a points id: every leaver");
+    const scored = await nonHolderPairs(db, { id: "s1", pointsId: "s1", endsAt: END, preseason: false }, NOW + H);
+    assert.deepEqual(scored, { guilds: [g.id], users: [scorer.id] }, "with it: only the pair whose rows the score holds");
+    assert.equal(await boardPoints(g.tag, NOW + H), 100, "the same score either way");
   });
 });
 

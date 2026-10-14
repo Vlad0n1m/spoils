@@ -175,11 +175,16 @@ async function returnDeadInGuild(tx: Tx, guildId: string, now: number): Promise<
  * and the guild-pending cron. Each guild in its own transaction under its lock. Returns how many closed.
  */
 export async function returnDeadOrders(db: Db, now: number, guildId: string | null = null): Promise<number> {
+  // The cron: only guilds with an order whose intent can still die. A paid intent whose grant keeps failing
+  // (guild_disbanded, design_owned: on record for a refund) leaves its order pending for good; without the filter
+  // such guilds would fill the 500 and starve the rest.
   const gs = guildId
     ? [guildId.toLowerCase()]
-    : (await db.execute<{ guild_id: string }>(sql`select distinct guild_id::text as guild_id from guild_cosmetic_orders where status = 'pending' limit 500`)).rows.map(
-        (x) => x.guild_id,
-      );
+    : (
+        await db.execute<{ guild_id: string }>(sql`
+          select distinct o.guild_id::text as guild_id from guild_cosmetic_orders o join spoils_intents i on i.id = o.intent_id
+          where o.status = 'pending' and i.status not in ('paid', 'granted') limit 500`)
+      ).rows.map((x) => x.guild_id);
   let n = 0;
   for (const g of gs) {
     // The base read runs this on every poll: lock and write only when an order is dead now (one query otherwise,
@@ -248,20 +253,27 @@ async function orderOfIntent(tx: Tx, intent: GrantIntent, kind: "design" | "prin
   return o;
 }
 
-/** The grant of a paid design (lib/spoils-pay/grants.ts, reason guild_design): the guild owns it, once. */
+/**
+ * The grant of a paid design (lib/spoils-pay/grants.ts, reason guild_design): the guild owns it, once. A payment
+ * that would buy nothing — the guild was disbanded meanwhile (disband.ts cancels the unstarted orders; a payment
+ * already under way can still land), or it already owns the design through another order — throws, like a second
+ * season pass: the intent stays paid with grant_error (`guild_disbanded`, `design_owned`), on record for a refund.
+ */
 export async function grantGuildDesign(tx: Tx, intent: GrantIntent): Promise<Record<string, unknown>> {
   const o = await orderOfIntent(tx, intent, "design");
   const now = Date.now();
+  // A plain read, no guild lock: the grant holds the order row, and returnDeadInGuild takes the guild then the orders.
+  const live = await tx.execute(sql`select 1 from guilds where id = ${o.guild_id}::uuid and disbanded_at is null`);
+  if (live.rows.length === 0) throw new Error("guild_disbanded");
   const ins = await tx.execute(sql`
     insert into guild_designs (guild_id, design_id, bought_by, order_id, at)
     values (${o.guild_id}::uuid, ${o.item_id}, ${intent.userId}::uuid, ${o.id}::uuid, ${new Date(now)})
     on conflict (guild_id, design_id) do nothing returning design_id`);
+  if (ins.rows.length === 0) throw new Error("design_owned");
   await tx.execute(sql`update guild_cosmetic_orders set status = 'done', closed_at = ${new Date(now)} where id = ${o.id}::uuid`);
-  if (ins.rows.length > 0) {
-    await logBase(tx, o.guild_id, intent.userId, "design", { design: o.item_id }, now);
-    await systemLine(tx, o.guild_id, `The guild owns a new design: ${guildDesign(o.item_id)?.name ?? o.item_id}`, now);
-  }
-  return { guild: o.guild_id, design: o.item_id, ...(ins.rows.length === 0 ? { already: true } : {}) };
+  await logBase(tx, o.guild_id, intent.userId, "design", { design: o.item_id }, now);
+  await systemLine(tx, o.guild_id, `The guild owns a new design: ${guildDesign(o.item_id)?.name ?? o.item_id}`, now);
+  return { guild: o.guild_id, design: o.item_id };
 }
 
 /**

@@ -3,6 +3,7 @@ import { db } from "@/db/client";
 import { adminJson } from "@/lib/admin/guard";
 import { adminRoute } from "@/lib/admin/server";
 import { exitForAccountDeletion } from "@/lib/guild/members";
+import { isUuid } from "@/lib/inventory/transition";
 import { readBody, writerOnly } from "@/lib/integrity/admin-route";
 import { writeAudit } from "@/lib/integrity/audit";
 import { worldNow } from "@/lib/world/clock";
@@ -21,8 +22,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const deny = writerOnly(admin);
     if (deny) return deny;
     const { id } = await params;
-    const u = await db.execute<{ id: string; nickname: string }>(sql`
-      select id::text as id, nickname from users where id::text = ${id.toLowerCase()} limit 1`);
+    // A uuid compared as a uuid (the primary key), not as text (a scan of every user).
+    const u = isUuid(id)
+      ? await db.execute<{ id: string; nickname: string }>(sql`select id::text as id, nickname from users where id = ${id.toLowerCase()}::uuid`)
+      : { rows: [] };
     const user = u.rows[0];
     if (!user) return adminJson({ error: "not_found", message: "Игрок не найден." }, 404);
     const b = await readBody(req);

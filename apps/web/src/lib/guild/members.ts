@@ -38,6 +38,7 @@ import { seasonLocks, type SeasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { boardTopGuildIds } from "../season/points";
 import { lockUsers, ms, type Q } from "../social/common";
+import { closeOrdersOnDisband, returnStorageOnDisband } from "./disband";
 import { cooldownUntil, pendingAllowed, successorOf } from "./rules";
 
 const DAY_MS = 86_400_000;
@@ -251,7 +252,8 @@ export async function removeMember(
 
 /**
  * Inside the guild lock: disbands the guild. Every member's span closes as `disbanded`, delayed actions are
- * void, members, invites, requests and chat go; the row stays (disbanded_at) with its tag held
+ * void, the shared storage goes back to its depositors and unpaid design / print orders close (disband.ts),
+ * members, invites, requests and chat go; the row stays (disbanded_at) with its tag held
  * GUILD.TAG_HOLD_MS — and, for a guild with season points, until Final + 90 days (M-7, guild_tag_holds).
  * `season_points` keep the guild id: the board's archive shows `[TAG] (disbanded)`.
  */
@@ -262,6 +264,10 @@ export async function disbandGuild(tx: Tx, guildId: string, now: number, season:
   await tx.execute(sql`
     update guild_pending_actions set status = case when kind = 'disband' then 'done' else 'void' end, closed_at = ${new Date(now)}
     where guild_id = ${guildId}::uuid and status = 'pending'`);
+  // Nobody can open a disbanded guild's storage or pay its orders: the items go back to their depositors, the
+  // unpaid design / print orders close (disband.ts).
+  await returnStorageOnDisband(tx, guildId, now);
+  await closeOrdersOnDisband(tx, guildId, now);
   const locks = seasonLocks(season);
   if (locks && (await guildSeasonPoints(tx, guildId, season)) > 0) {
     const g = await tx.execute<{ tag: string }>(sql`select tag from guilds where id = ${guildId}::uuid`);
