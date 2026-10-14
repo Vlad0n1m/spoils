@@ -41,6 +41,38 @@ export interface SendOutcome {
   sanctionId?: number;
 }
 
+/** What the lobby shows of the chat now (components/menu/chat-dock.tsx). */
+export interface DockView {
+  session: "anon" | "guest" | "user";
+  /** A raid runs (the lobby is hidden). */
+  hidden: boolean;
+  /** The browser tab is visible. */
+  visible: boolean;
+  /** The PC layout: the dock is always on screen (folded or open). */
+  desktop: boolean;
+  /** The dock (PC) or the drawer (phone) is open. */
+  open: boolean;
+  /** GuildChat panes mounted: the Guild panel's Chat tab shows the Guild channel in place. */
+  embeds: number;
+  /** The channel key of the dock's tab and of the Guild channel (null while unknown). */
+  tabKey: string | null;
+  guildKey: string | null;
+}
+
+/**
+ * The dock's loop rule (HW §11.2, §11.6, §11.7): the client runs in the lobby on a visible tab when the PC dock shows
+ * (folded or open), the drawer is open or a GuildChat pane is mounted (a phone too); it polls folded only for the
+ * folded PC dock with no pane; the channel read now — the open dock's tab, else a pane's Guild channel.
+ */
+export function dockLoop(v: DockView): { active: boolean; folded: boolean; reading: string | null } {
+  const embedded = v.embeds > 0;
+  return {
+    active: v.session !== "anon" && !v.hidden && v.visible && (v.desktop || v.open || embedded),
+    folded: v.desktop && !v.open && !embedded,
+    reading: v.open ? v.tabKey : embedded ? v.guildKey : null,
+  };
+}
+
 const EMPTY: ChatSnapshot = { status: "idle", channels: [], lines: {}, gaps: {}, unread: {}, viewed: {}, feedHideName: false, guest: false };
 
 const realSleep = (ms: number, signal?: AbortSignal) =>

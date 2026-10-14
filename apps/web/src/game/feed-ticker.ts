@@ -1,14 +1,267 @@
 /**
- * The raid's world feed and tile ticker (docs/HEX_WORLD.md §11, §12.3) — mount point only. WP-9 mounts
- * `<FeedTicker/>` in components/hud.tsx; WP-14 fills this file (lines from the host's feed relay,
- * `tileTickerText` / `feedText` of the rules book) and never touches hud.tsx (HEX_WORLD_PLAN.md §0.3).
+ * The raid ticker (WP-14 client; docs/HEX_WORLD.md §11.1 «Лента в рейде», §12.3): world feed lines the host relays
+ * (game-server world/feed-relay.ts: the assignment's new `sys:<world>` lines) and the room's own tile lines
+ * (`Oil pump starts in 1:00`, `Boss is awake`) arrive on the `ev` batches as `EventsMsg.ticker`; this file shows them
+ * under the wipe pill. WP-9 mounts `<FeedTicker/>` in components/hud.tsx; this file never touches hud.tsx
+ * (HEX_WORLD_PLAN.md §0.3).
+ *   - CHAT.TICKER: 1 line on a phone, LINES_PC on PC, each held HOLD_MS; at most QUEUE wait (a newer line pushes
+ *     the oldest waiting one out); a line that waited DROP_OLDER_MS is dropped.
+ *   - Phones (Vlad 13.10: notices must not cover the raid): one short line, small, translucent, no frame, cut with an
+ *     ellipsis, in the top stack away from the raider; nothing to tap (the HUD layer takes no pointer).
+ *   - `World feed in raid: On/Off` (feedInRaid, this device; the dock's Chat settings and its Feed tab switch it):
+ *     Off hides the world feed lines; the room's own tile lines stay — they are about this tile.
+ * Layers: TickerQueue (pure, tested), the module store `feedTicker` (timers, the switch), the GameSystem that feeds
+ * it from `ev` (systems-registry.ts), the React view. No JSX here (a .ts file of game/): createElement.
  */
+import { createElement, useEffect, useSyncExternalStore } from "react";
+import clsx from "clsx";
+import { CHAT, isFeedKind, parseTickerLine, type TickerKind } from "@extract/shared";
+import type { GameSystem } from "./systems";
+
 export interface FeedTickerProps {
   /** Phone layout (touch controls on screen). */
   touch?: boolean;
 }
 
-/** Empty until WP-14. */
-export function FeedTicker(_props: FeedTickerProps): null {
-  return null;
+/** One ticker line as the view draws it. */
+export interface TickerLine {
+  id: number;
+  k: TickerKind;
+  text: string;
+  /** A world feed line (the switch hides these), not the room's own. */
+  feed: boolean;
+  /** When it arrived (the store's clock: performance.now()). */
+  at: number;
+  /** When it went on screen; null while it waits. */
+  shownAt: number | null;
+}
+
+/**
+ * The ticker's queue: up to `slots` lines on screen, each CHAT.TICKER.HOLD_MS (free slots take the oldest line first);
+ * at most CHAT.TICKER.QUEUE waiting behind them, the oldest waiting one dropped for a newer one; a waiting line dropped CHAT.TICKER.DROP_OLDER_MS after it arrived. A line
+ * whose text is already on screen or waiting is not repeated. Every method returns whether the shown lines changed.
+ */
+export class TickerQueue {
+  private shown: TickerLine[] = [];
+  private waiting: TickerLine[] = [];
+  private seq = 0;
+
+  constructor(private slots: number = CHAT.TICKER.LINES) {}
+
+  /** The lines on screen (a new array after every change). */
+  lines(): readonly TickerLine[] {
+    return this.shown;
+  }
+
+  get waitingCount(): number {
+    return this.waiting.length;
+  }
+
+  /** Phone (CHAT.TICKER.LINES) or PC (LINES_PC); fewer slots send the oldest shown lines back to nothing. */
+  setSlots(n: number, now: number): boolean {
+    const slots = Math.max(1, Math.floor(n));
+    if (slots === this.slots) return false;
+    this.slots = slots;
+    let changed = false;
+    if (this.shown.length > slots) {
+      this.shown = this.shown.slice(this.shown.length - slots);
+      changed = true;
+    }
+    return this.step(now) || changed;
+  }
+
+  /** Lines off the wire (ev.ticker); `feedOn` false — world feed lines are skipped. */
+  push(raw: readonly unknown[], now: number, feedOn = true): boolean {
+    for (const r of raw) {
+      const m = parseTickerLine(r);
+      if (!m) continue;
+      const feed = isFeedKind(m.k);
+      if (feed && !feedOn) continue;
+      if (this.shown.some((l) => l.text === m.t) || this.waiting.some((l) => l.text === m.t)) continue;
+      this.waiting.push({ id: ++this.seq, k: m.k, text: m.t, feed, at: now, shownAt: null });
+    }
+    // Free slots take the oldest first (the ticker keeps time order); then at most QUEUE wait, the newest.
+    const changed = this.step(now);
+    if (this.waiting.length > CHAT.TICKER.QUEUE) this.waiting.splice(0, this.waiting.length - CHAT.TICKER.QUEUE);
+    return changed;
+  }
+
+  /** The clock moved: held lines go, stale waiting ones are dropped, free slots take the oldest waiting ones. */
+  step(now: number): boolean {
+    let changed = false;
+    const keep = this.shown.filter((l) => now - (l.shownAt ?? now) < CHAT.TICKER.HOLD_MS);
+    if (keep.length !== this.shown.length) changed = true;
+    this.waiting = this.waiting.filter((l) => now - l.at < CHAT.TICKER.DROP_OLDER_MS);
+    while (keep.length < this.slots && this.waiting.length > 0) {
+      keep.push({ ...this.waiting.shift()!, shownAt: now });
+      changed = true;
+    }
+    if (changed) this.shown = keep;
+    return changed;
+  }
+
+  /** The switch went Off: the world feed lines leave the screen and the queue. */
+  dropFeed(now: number): boolean {
+    this.waiting = this.waiting.filter((l) => !l.feed);
+    const keep = this.shown.filter((l) => !l.feed);
+    const changed = keep.length !== this.shown.length;
+    if (changed) this.shown = keep;
+    return this.step(now) || changed;
+  }
+
+  clear(): boolean {
+    const changed = this.shown.length > 0;
+    this.shown = [];
+    this.waiting = [];
+    return changed;
+  }
+
+  /** When the next change is due (a held line ends or a waiting one goes stale), or null when nothing is up. */
+  nextAt(): number | null {
+    let at = Number.POSITIVE_INFINITY;
+    for (const l of this.shown) at = Math.min(at, (l.shownAt ?? l.at) + CHAT.TICKER.HOLD_MS);
+    for (const l of this.waiting) at = Math.min(at, l.at + CHAT.TICKER.DROP_OLDER_MS);
+    return Number.isFinite(at) ? at : null;
+  }
+}
+
+// ---------------------------------------------------------------- the switch (this device)
+
+const FEED_KEY = "spoils.raid-feed";
+let feedOn: boolean | null = null;
+const feedSubs = new Set<() => void>();
+
+/** `World feed in raid` on this device (default On; a private window without storage keeps it for the page). */
+export function feedInRaid(): boolean {
+  if (feedOn === null) {
+    try {
+      feedOn = typeof window === "undefined" || window.localStorage.getItem(FEED_KEY) !== "off";
+    } catch {
+      feedOn = true;
+    }
+  }
+  return feedOn;
+}
+
+export function setFeedInRaid(on: boolean): void {
+  feedOn = on;
+  try {
+    if (on) window.localStorage.removeItem(FEED_KEY);
+    else window.localStorage.setItem(FEED_KEY, "off");
+  } catch {
+    // Private mode: the choice lasts until the page reloads.
+  }
+  if (!on) feedTicker.dropFeed();
+  for (const f of feedSubs) f();
+}
+
+function subscribeFeedInRaid(f: () => void): () => void {
+  feedSubs.add(f);
+  return () => feedSubs.delete(f);
+}
+
+/** The switch for a settings control (the dock's Chat settings, its Feed tab). */
+export function useFeedInRaid(): boolean {
+  return useSyncExternalStore(subscribeFeedInRaid, feedInRaid, () => true);
+}
+
+// ---------------------------------------------------------------- the store
+
+const NONE: readonly TickerLine[] = [];
+const clockNow = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
+/** The raid's ticker: the queue on the page clock, a timer for its next change, subscribers (the view). */
+class TickerStore {
+  private readonly q = new TickerQueue();
+  private snap: readonly TickerLine[] = NONE;
+  private readonly subs = new Set<() => void>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  subscribe = (f: () => void): (() => void) => {
+    this.subs.add(f);
+    return () => this.subs.delete(f);
+  };
+
+  get = (): readonly TickerLine[] => this.snap;
+
+  push(raw: readonly unknown[]): void {
+    const now = clockNow();
+    this.after(this.q.push(raw, now, feedInRaid()), now);
+  }
+
+  setSlots(n: number): void {
+    const now = clockNow();
+    this.after(this.q.setSlots(n, now), now);
+  }
+
+  dropFeed(): void {
+    const now = clockNow();
+    this.after(this.q.dropFeed(now), now);
+  }
+
+  /** A raid starts or ends: nothing carries over. */
+  clear(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.after(this.q.clear(), clockNow());
+  }
+
+  private after(changed: boolean, now: number): void {
+    if (changed) {
+      this.snap = this.q.lines().length ? this.q.lines() : NONE;
+      for (const f of this.subs) f();
+    }
+    this.schedule(now);
+  }
+
+  private schedule(now: number): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    const at = this.q.nextAt();
+    if (at === null || typeof setTimeout === "undefined") return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const t = clockNow();
+      this.after(this.q.step(t), t);
+    }, Math.max(16, Math.ceil(at - now)));
+  }
+}
+
+export const feedTicker = new TickerStore();
+
+/** Feeds the ticker from the `ev` batches (systems-registry.ts); a new raid starts empty. Draws nothing itself. */
+export function createFeedTickerSystem(): GameSystem {
+  return {
+    id: "feed-ticker",
+    init() {
+      feedTicker.clear();
+    },
+    onEvents(ev) {
+      if (Array.isArray(ev.ticker) && ev.ticker.length > 0) feedTicker.push(ev.ticker);
+    },
+    dispose() {
+      feedTicker.clear();
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the view
+
+const LINE = "pointer-events-none truncate font-body font-bold leading-tight animate-panel-in motion-reduce:animate-none [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]";
+// Phone: one small translucent line, no frame (the parent stack is already scaled down on touch).
+const LINE_TOUCH = "max-w-[56vw] rounded-full bg-black/30 px-2 py-px text-[0.8125rem] [@media(max-height:480px)]:text-[0.75rem]";
+const LINE_PC = "max-w-[min(32rem,60vw)] rounded-lg bg-black/35 px-3 py-0.5 text-sm";
+
+/** The ticker under the wipe pill (hud.tsx mounts it in the top stack). */
+export function FeedTicker({ touch = false }: FeedTickerProps) {
+  const lines = useSyncExternalStore(feedTicker.subscribe, feedTicker.get, () => NONE);
+  useEffect(() => feedTicker.setSlots(touch ? CHAT.TICKER.LINES : CHAT.TICKER.LINES_PC), [touch]);
+  if (lines.length === 0) return null;
+  return createElement(
+    "div",
+    { role: "status", "aria-live": "polite", "aria-label": "World feed", className: clsx("flex max-w-full flex-col items-center", touch ? "gap-0.5" : "gap-1") },
+    lines.map((l) =>
+      createElement("p", { key: l.id, className: clsx(LINE, touch ? LINE_TOUCH : LINE_PC, l.feed ? "text-white/90" : "text-amber-200") }, l.text),
+    ),
+  );
 }

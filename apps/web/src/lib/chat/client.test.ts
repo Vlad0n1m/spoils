@@ -10,7 +10,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { CHAT } from "@extract/shared";
-import { ChatClient, type ChatStatus } from "./client";
+import { ChatClient, dockLoop, type ChatStatus, type DockView } from "./client";
 import type { ChatLineDto } from "./lines";
 import type { PollResult } from "./poll";
 
@@ -274,5 +274,27 @@ describe("ChatClient: the dock's poll loop (HW §11.2)", () => {
     // The hung poll was aborted; the new loop polled the two answers, then the script ended: 4 starts, one at a time.
     assert.equal(env.starts.length, 4);
     for (let i = 2; i < env.starts.length; i++) assert.ok(env.starts[i]! - env.starts[i - 1]! >= GAP);
+  });
+});
+
+describe("dockLoop: when the lobby chat polls (HW §11.6; WP-14 client — the Guild panel's chat in place)", () => {
+  const base: DockView = { session: "user", hidden: false, visible: true, desktop: false, open: false, embeds: 0, tabKey: "g:eu1", guildKey: "guild:g1" };
+  test("phone: only the open drawer polls; PC: the dock always (folded without a pane)", () => {
+    assert.deepEqual(dockLoop(base), { active: false, folded: false, reading: null });
+    assert.deepEqual(dockLoop({ ...base, open: true }), { active: true, folded: false, reading: "g:eu1" });
+    assert.deepEqual(dockLoop({ ...base, desktop: true }), { active: true, folded: true, reading: null });
+    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true }), { active: true, folded: false, reading: "g:eu1" });
+  });
+  test("a GuildChat pane: the client runs unfolded (a phone too) and the Guild channel is read; the open drawer wins", () => {
+    assert.deepEqual(dockLoop({ ...base, embeds: 1 }), { active: true, folded: false, reading: "guild:g1" });
+    assert.deepEqual(dockLoop({ ...base, desktop: true, embeds: 1 }), { active: true, folded: false, reading: "guild:g1" });
+    assert.deepEqual(dockLoop({ ...base, embeds: 1, open: true }), { active: true, folded: false, reading: "g:eu1" });
+    assert.equal(dockLoop({ ...base, embeds: 1, guildKey: null }).reading, null, "no guild channel yet: nothing is marked read");
+  });
+  test("never in a raid, on a hidden tab or without a session", () => {
+    for (const v of [{ hidden: true }, { visible: false }, { session: "anon" as const }]) {
+      assert.equal(dockLoop({ ...base, desktop: true, open: true, embeds: 1, ...v }).active, false, JSON.stringify(v));
+    }
+    assert.equal(dockLoop({ ...base, session: "guest", open: true }).active, true, "a guest reads Global and the feed");
   });
 });
