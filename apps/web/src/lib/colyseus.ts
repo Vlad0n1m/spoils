@@ -25,11 +25,12 @@ export function hostUrl(base: string, hostPath?: string | null): string {
 }
 
 /**
- * Resolves the Colyseus client for `hostPath` (URL from `/api/game-server` with geo or
- * `GAME_SERVER_URL_BY_COUNTRY`, see `resolveGameServerUrl`), created once per URL per page load.
+ * Resolves the Colyseus client for `hostPath` on world server `worldId` (the base URL from `/api/game-server`:
+ * the world server's own address when GAME_SERVER_URL_BY_WORLD lists it, else geo / `GAME_SERVER_URL_BY_COUNTRY`,
+ * see `resolveGameServerUrl`), created once per URL per page load.
  */
-export async function getColyseusClient(hostPath?: string | null): Promise<Client> {
-  const url = hostUrl(await resolveGameServerUrl(), hostPath);
+export async function getColyseusClient(hostPath?: string | null, worldId?: string | null): Promise<Client> {
+  const url = hostUrl(await resolveGameServerUrl(worldId ?? null), hostPath);
   let c = clients.get(url);
   if (!c) {
     c = new Client(url);

@@ -342,7 +342,8 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       // this client's own: a build that fails is a failed hop (the reconnect path), never TRANSIT's hash echoed.
       const ownHash = await mapCache.ownHash(t.mapId);
       if (disposed) return;
-      const client = await getColyseusClient(t.hostPath);
+      // A hop stays on this world server (its tiles share one public address): the join's world id.
+      const client = await getColyseusClient(t.hostPath, hex?.worldId ?? ticketWorldId(ticket));
       const options = {
         ticket: t.ticket as JoinTicket,
         mapHash: ownHash,
@@ -409,7 +410,7 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       if (disposed) return;
       const ownHash = await hashP;
       if (disposed) return;
-      const client = await getColyseusClient(joinHostPath(hex));
+      const client = await getColyseusClient(joinHostPath(hex), hex?.worldId ?? null);
       // touch: the Alpha Pass "phone" tester task (the server only echoes it into the exit report).
       const options: BattleJoinOptions = { ticket, mapHash: ownHash, ...(shouldUseTouch() ? { touch: true } : {}) };
       // joinById with a deadline on the attach after the matchmake answer (lib/room-join.ts).
