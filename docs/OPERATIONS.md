@@ -19,7 +19,7 @@ pnpm-монорепо:
 | `packages/shared` (`@extract/shared`) | Общий контракт: константы (`WORLD`, `MATCH`), экономика (`POOL`, `XP`, `BOSS_EVENT`), типы отчётов сервер → сайт, протокол, схема состояния Colyseus. Собирается в `dist`, его читают оба приложения и `scripts/econ` |
 | `apps/game-server` | Colyseus 0.16, авторитарный сервер. `src/sim` — симуляция без Colyseus (матч, NPC, пул, уборка карты). `src/world` — `WorldDirectory`: открывает карту каждого цикла (новую — за 30 с до вайпа), вайпает, пускает игроков. `src/rooms` — комната `battle`, вход только `joinById` |
 | `apps/web` | Next.js 15 + drizzle/Postgres: вход, склад, снаряжение, рынок, кошелёк, пул, расчёт выходов, опыт, лидерборды, главное меню `/play`. Клиент боя — PixiJS (`src/game`) |
-| `scripts/econ` | Модель экономики на 90 дней (`econ-sim.mjs`) |
+| `scripts/econ` | Модель экономики на 90 дней (`econ-sim.mjs`, лут v2: бюджет комнаты, регулятор M/D, рынок P2P) |
 | `scripts/gen-*.mjs` | Генерация спрайтов и арта меню (gpt-image-2) |
 
 Поток входа: `POST /api/world/join` (сайт блокирует снаряжение и подписывает билет с `matchId` и `entryId`) →
@@ -363,8 +363,9 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    `spoils_price_samples`, `economy_param_log`, источник `cr` у `pass_unlocks`, строки `mint_mult_t1..t4 = 1`), индексы,
    закрытие старой экономики: CR-лоты игроков → `cancelled`, вещь продавцу (`v2_market_closed`); лоты казны и все
    `lost_pool` / `treasury` → `destroyed` (`v2_pool_closed`); `onchain` → `destroyed` (`v2_devnet_closed`); находки
-   ALPHA LOOT (`origin = 'alpha'`) → bound (`v2_alpha_bound`, P2P-лот без оплаты снимается первым, лот, который держит
-   платёж, остаётся — повторный запуск привяжет вещь потом). Счётчики — в `NOTICE`; список — журнал:
+   ALPHA LOOT (`origin = 'alpha'`) и вещи Raider kit, купленные до 033 (по выдаче магазина: `item_events` 'grant' с
+   ref `store:<интент>` интента `raider_kit.*`), → bound (`v2_alpha_bound` / `v2_kit_bound`; P2P-лот без оплаты
+   снимается первым, лот, который держит платёж, остаётся — повторный запуск привяжет вещь потом). Счётчики — в `NOTICE`; список — журнал:
    `select reason, count(*) from item_events where ref_id = 'migration-033' or reason in ('v2_market_closed', 'p2p_cancel') group by 1;`.
    Повторный запуск ничего не двигает. Затем `migrate` без `--force` — пустой diff по `items`, `raids`, новым таблицам.
 2. **Деплой web**, потом **game server через минуту после вайпа** (00:00, 00:45, 01:30… UTC). Старый game server с новым
@@ -377,8 +378,9 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    после старта крона. Env `SPOILS_PRICE_GUARD=0` (только имя) отключает защиту — только для dev без крона.
    Источник цены — Jupiter (`lib/idos/token-price.ts`); чтение `sqrtPrice` пула DBC — не сделано.
 4. Проверка: `select count(*) from items where state in ('lost_pool', 'treasury', 'onchain')` → 0; новые находки —
-   `origin = 'mint'` с `found_by`, `found_tier = 2`, `found_world = 'steppe'`; `raids.legendary_token` не больше 12 за
-   UTC-сутки; `match_results.payload->'mint'` у закрытых комнат; инварианты `mint_conservation`, `closed_states`
+   `origin = 'mint'` с `found_by`, `found_tier = 2`, `found_world = 'steppe'`; легендарок (`match_results.payload->'mint'->>'legendary'`
+   комнат, открытых за UTC-сутки) не больше 12 — токенов за сутки может быть больше: комната без легендарки свой
+   возвращает (HW §10.17); `match_results.payload->'mint'` у закрытых комнат; инварианты `mint_conservation`, `closed_states`
    зелёные; `select * from economy_param_log order by at desc limit 10` после первого `economy-daily`.
 5. Удалены: торгуемый стартовый набор за SOL (`/api/stash/starter`), CR-рынок (`/api/market/*`, NPC-лоты), рынок за SOL
    (`/api/onchain/*`, `/onchain`), ящики iDos (`/api/idos/shop*`), снаряжение у торговца за CR (`/api/trader/bound`),

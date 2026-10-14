@@ -12,7 +12,8 @@
 --   items_found_tier_idx            the regulator's M (RV of mints by found_tier over 7 days, economy-daily).
 --   item_events_destroyed_at_idx    the regulator's D (tradable items destroyed over 7 days).
 --   raids.legendary_token           raids/open gave this room the right to one legendary (at most
---                                   BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day); a replay returns the same token.
+--                                   BUDGET.LEGENDARY_PER_SERVER_DAY legendaries a UTC day: a room that ended without
+--                                   one gives its token back, lib/inventory/world.ts); a replay returns the same token.
 --   raids_legendary_day_idx         the count of today's tokens under the day's advisory lock.
 --   spoils_price_samples            the SPOILS price once a minute (cron spoils-price): the intent price guard
 --                                   (min of spot, TWAP 30 min, TWAP 6 h; pause on a jump; SHOP_GUARD.INTENT).

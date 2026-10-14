@@ -1600,9 +1600,13 @@ nice -n 10 $T $B --world --cycles 4 --users 48 --taggers 3 --enter-at 0,10,20,30
 nice -n 10 node scripts/econ/econ-sim.mjs --data $O --scenario all --days 90 --json $O/sim.json --csv $O/csv
 #   сценарии: base | lowdau | highdau | altfarm | afkbot | tagtour | cheaprisk | crash | noexpiry | all
 #   варианты: --xp-aware [доля]   --corpse-loot 0.6   --no-expiry   --map-stock CR   --boss-mult M
-#             --set '{"POOL.CYCLE_PER_RISK_USER":0.35,"WORLD.CAPACITY":32}'   (рычаги §8.6 без правки кода)
-#             --pvp-source design   --no-giveaway-cap   --free-kit-autosell 1   --no-bound-shop   --no-primary
+#             --set '{"STEPPE_BUDGET.PER_ARRIVAL":0.9,"WORLD.CAPACITY":32}'   (рычаги без правки кода)
+#             --pvp-source design   --free-kit-autosell 1   --no-regulator   --mint-mult M   --spender-share P
 ```
+
+Лут v2 (WP-3, 14.10) переписал модель под бюджет комнаты (`docs/HEX_WORLD.md` §10): пула, казны, наборов за SOL,
+снаряжения за CR и первички больше нет, регулятор `mint_mult` идёт по M/D за 7 дней. Флаги и допущения — в шапке
+`scripts/econ/econ-sim.mjs`, результаты — `docs/HEX_WORLD_PLAN.md` WP-3. Разделы ниже (§25.5–§25.6) — история.
 
 Стенд мира пишет `yield-world-<тег>.md` (таблица для чтения) и `.json` (записи входов и карт). Модель берёт из него
 запас хлама на карту, долю захвата выставленных вещей, долю обысканных тел и множитель попыток на босса;
