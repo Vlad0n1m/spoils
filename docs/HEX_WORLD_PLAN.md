@@ -1101,7 +1101,7 @@ WP-14 — одна строка в `upgradeBase` (`lib/guild/base.ts`, мест�
 WP-12; клиент — WP-10, WP-16, WP-17.
 
 **Статус (14.10): web-часть сделана** в ветке `wp-14-chat-web` (от `hex-world`; не влито, не выкачено; что и как —
-HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В ветку влита `wp-12-guild-base` (на `006bc4a`, четвёртый проход; вместе с ней —
+HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В ветку влита `wp-12-guild-base` (на `3d45ea6`, пятый проход; вместе с ней —
 `hex-world` на `534ca0d`: WP-5, WP-17-prep)** с разрешёнными конфликтами — вливать в `hex-world` после WP-12 (при
 сравнении ветки — diff от `wp-12-guild-base`). Клиентская часть
 (волна 5: `feed-ticker.ts`, `feed-relay.ts`, док вместо старого чата в `guild-panel.tsx`) — не начата.
@@ -1110,29 +1110,32 @@ HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В в
   живых гильдий с сохранением id (старая оболочка читает `?after=<id>`), жалоб и курсоров; повторный запуск копирует только
   неотмеченное и курсоры не двигает. `guild_chat`/`guild_chat_reports` остаются (только расширение). Проверка дрейфа —
   `OK: no drift`. `sanction_appeals` уже была в 039 — используется она.
-- **Код:** `lib/chat/{bus,ring,poll,send,filter,limits,sanctions,moderation,channels,appeals,feed,lines,blocks,membership,
-  retention,errors,route,client}.ts`; `postFeed` в `lib/world/events.ts` (сигнатура `FeedPost` — для WP-7/8/10/11/12);
+- **Код:** `lib/chat/{bus,ring,poll,send,filter,links,limits,sanctions,moderation,channels,appeals,feed,lines,blocks,
+  membership,retention,errors,route,client}.ts`; `postFeed` в `lib/world/events.ts` (сигнатура `FeedPost` — для WP-7/8/10/11/12);
   `feedSince` в `lib/chat/feed.ts` (для `assignment` WP-7). Правки чужих файлов — строки вызова: `lib/guild/members.ts` и
   `lib/guild/guild.ts` WP-12 (системная строка → `postGuildSystem`, роспуск → `dropGuildChat`, `chat_seen_id` и счётчик
   непрочитанного → `chat_messages` / `guildUnreadSql`), `lib/guild/base.ts` WP-12 (апгрейд базы → `postFeed` `base_level`:
   первый производитель ленты), `lib/account/merge.ts` (`mergeChat`), `lib/social/{party,friends}.ts` (бейджи `chat` в
-  `/api/party`, отказ `blocked`), регистрация, вход и переименование гостя, ник iDos (`nameAllowed`), `main-menu.tsx` и
-  `menu-top-bar.tsx` (монтаж дока и пузыря), `admin-nav.tsx`, `.env.example`. `guild-panel.tsx` не тронут.
+  `/api/party`, отказ `blocked`), регистрация, вход и переименование гостя, ник iDos (`nameAllowed`), `main-menu.tsx`
+  (монтаж дока; `openHref` — кнопки `spoils.gg/g/<TAG>` и `spoils.gg/season` открывают панель Guild той же записью истории,
+  что и кнопки меню, без загрузки страницы) и `menu-top-bar.tsx` (пузырь), `admin-nav.tsx`, `.env.example` (одна строка
+  `DATABASE_DIRECT_URL` — у WP-17-prep, с пояснением WP-14). `guild-panel.tsx` не тронут.
 - **Книга правил (`chat.ts`):** добавлены `FEED_QUEUE`, `FEED_PAGE`, `AUTO.HIDE_MS`, `ABUSER.IGNORE_MS`, `CACHE`,
   `RETENTION_BATCH`, `UI.BADGE_CAP`, `POLL.CLIENT_OFFLINE_AFTER`, `POLL.CLIENT_FOLDED_GAP_MS`, `DELETED_LABEL`, `STAFF_BADGE`,
   `APPEAL_DECIDED`, коды `chat_muted`/`chat_locked`, `chatBadgeText`.
-- **Тесты (своя БД `extract_test_wp_14_chat_web`):** `chat-pure.test.ts` (23: фильтр, кольцо, лимиты, slow mode с
-  гистерезисом, авто-действие, эскалация, видимость строк); `chat-db.test.ts` (32: лимиты в БД, Global для новых, санкции,
+- **Тесты (своя БД `extract_test_wp_14_chat_web`):** `chat-pure.test.ts` (24: фильтр, кольцо, лимиты, slow mode с
+  гистерезисом, авто-действие, эскалация, видимость строк, ссылки внутри приложения); `chat-db.test.ts` (33: лимиты в БД, Global для новых, санкции,
   страйки, волна в Global, Guild и Party, два хаба с LISTEN — доставка и supersede, `retryInMs` сверх `maxWaiters`, дочитка
   после обрыва, `gap`, жалобы и авто-действие, апелляции, блоки, лента, производитель `base_level` (апгрейд базы WP-12),
-  бейджи, удаление офицером и своей строки, роспуск гильдии (удалённые строки остаются админам до `deletedKeepMs`), скрытие
+  бейджи (счёт до `BADGE_CAP + 1` — «99+»; упоминания — только в каналах, которые аккаунт читает сейчас), удаление офицером и своей строки, роспуск гильдии (удалённые строки остаются админам до `deletedKeepMs`), скрытие
   / показ / удаление админом, закрытие канала и ручной slow mode, вкладка «Ники» (`flaggedNames`, `resetName`), порядок id и
   ревизий через степень десяти, 040 и его повторный запуск после деплоя, слияние); `client.test.ts` (12: цикл дока — пауза
   1 с, пауза свёрнутого дока 5 с и её конец при развороте, backoff 2–30 с, `reconnecting`/`offline`, `kick()`, `superseded`,
-  `retryInMs`, 401, перезапуск, блок и `refresh()`); `chat-routes.test.ts` (9: фильтр ника на всех путях — регистрация, вход
+  `retryInMs`, 401, перезапуск, блок и `refresh()`); `chat-routes.test.ts` (10: фильтр ника на всех путях — регистрация, вход
   гостя с ником, переименование гостя, iDos; блоки через маршруты; гость — 403 «Register to chat» на отправке, читает Global
   и ленту через poll, без сессии — 401; 429 `chat_slow` с `Retry-After`; `seen` двигает курсор только своего канала, у гостя —
-  ничего; `/api/admin/moderation` — запись только `INTEGRITY_WRITERS`); `legacy-guard.test.ts` (2: живой код не трогает
+  ничего; апелляция на неизвестную или скрытую санкцию — `no_sanction`; `/api/admin/moderation` — запись только
+  `INTEGRITY_WRITERS`); `legacy-guard.test.ts` (2: живой код не трогает
   `guild_chat`). `guild.test.ts` переведён на новый чат. Схема тестовой БД — `db:push --force` и затем `psql -f` миграций с
   CHECK, которые push не обновляет (038: `pass_unlocks_source` с `workshop`); `migration-033.test.ts` (WP-3) прогонял 033
   на этой БД и откатывал этот CHECK для всех наборов после себя — теперь в конце возвращает новейшие определения
