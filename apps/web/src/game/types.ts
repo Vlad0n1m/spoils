@@ -142,6 +142,8 @@ export interface HudSnapshot {
   hexWipe?: HexWipe | null;
   /** Hex tile (WP-9): this room's tile key ("1,0") for the World tab's `You` pin; null on the Steppe. */
   hexTile?: string | null;
+  /** Hex tile without a free or paid extract (T3/T4, HW §8.2, §12.4): the extract pill reads EVAC.NO_EXTRACT_LABEL. */
+  noExtract?: boolean;
   /** `First crossing` (HW §8.5) from SelfState.quest (game/first-crossing.ts); null when not running. */
   firstCrossing?: import("./first-crossing").FirstCrossingView | null;
   /** WORLD v6: the event boss of this map, null without one. */

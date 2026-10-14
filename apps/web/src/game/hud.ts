@@ -10,6 +10,7 @@
 
 import {
   ARMOR,
+  EVAC,
   CONTAINER_STATE,
   GRENADE_DEF,
   HEAL,
@@ -538,6 +539,7 @@ export function buildHud({
     wipeWarn: world && !hex && phase !== "ended" ? wipeWarnAt(durationMs - clockMs) : 0,
     hexWipe: hex && phase !== "ended" ? hexWipeView(durationMs - clockMs) : null,
     hexTile: hex ? hexTileKeyOf(state.mapId) : null,
+    noExtract: hex && !!map?.tile && EVAC.BY_TIER[map.tile.tier] === "none",
     firstCrossing: hex ? firstCrossingView(priv?.quest) : null,
     boss: hudBoss(state),
     enteredAtMs: priv?.enteredAt ?? 0,
@@ -682,7 +684,8 @@ export function extractPillSlice(s: HudSnapshot) {
   const ex = s.self?.extracting ?? null;
   const t = s.nearestExtract;
   return {
-    kind: ex ? "extracting" : s.phase === "ended" ? "none" : s.phase === "drop" ? "closed" : "open",
+    // T3/T4 (HW §12.4): no extract on the tile at all — the pill says so and points at the gates.
+    kind: ex ? "extracting" : s.phase === "ended" ? "none" : s.noExtract ? "noextract" : s.phase === "drop" ? "closed" : "open",
     countdown: s.phase === "drop" && !ex ? fmtClock(s.extractOpenAtMs - s.clockMs) : "",
     startedAtMs: ex?.startedAtMs ?? 0,
     channelMs: ex?.channelMs ?? 0,

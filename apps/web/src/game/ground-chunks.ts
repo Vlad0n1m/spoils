@@ -14,6 +14,7 @@
  * hole. Per-frame cost is index math over ≤ 16 slots: there is no per-object culling loop.
  */
 
+import { drawHexRim } from "./hex-rim";
 import {
   CanvasSource,
   Container,
@@ -1027,9 +1028,9 @@ export class GroundChunks {
     // A lost/restored WebGL context empties every RenderTexture: re-bake on demand (the overview
     // fallback covers the gap). Runner items are called by method name.
     this.renderer.runners.contextChange?.add(this.contextListener);
-    // A hex tile's rim (the chunks never baked) is one fill under everything; the overview, when there is
-    // one, paints the same rim colour over it.
-    if (map.shape?.kind === "hex") this.root.addChild(new Graphics().rect(0, 0, map.width, map.height).fill(RIM_FILL));
+    // A hex tile's rim (the chunks never baked) is one drawing under everything — cliffs or a drop by biome
+    // (hex-rim.ts); the overview, when there is one, paints its rim colour over it.
+    if (map.shape?.kind === "hex") this.root.addChild(drawHexRim(map));
     if (opts.fallback) {
       this.fallback = new Sprite(opts.fallback);
       this.fallback.width = map.width;

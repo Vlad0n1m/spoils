@@ -25,7 +25,19 @@ import {
   type MapData,
 } from "@extract/shared";
 import { arrowVisible, escapeCaption, etaMs, gateBlocked, pickEscape, type EscapeGate, type EscapeInput } from "./wipe-escape";
-import { GATE_DENY_SHOW_MS, denyText, destMapHash, gateAt, gateViews, needsNoExtractHint, prefetchMapIds } from "./gates-system";
+import {
+  GATE_DENY_SHOW_MS,
+  channelProgress,
+  currentChannel,
+  denyText,
+  destMapHash,
+  firstCrossingLit,
+  gateAt,
+  gateViews,
+  inGateZone,
+  needsNoExtractHint,
+  prefetchMapIds,
+} from "./gates-system";
 import { MapCache } from "./map-cache";
 import { ChunkCache, chunkGridOf, chunkKey, hexChunkSkip } from "./ground-chunks";
 import { resetRaidSingletons } from "./raid-reset";
@@ -33,7 +45,9 @@ import { hudPanelRects, hudPanelsVersion, setHudPanel } from "./hud-panels";
 import { bottomLaneBusy, holdBottomLane } from "./notice-lanes";
 import { hudSelectSlot, setHudCommands } from "./hud-commands";
 import { worldEventsView } from "./world-events-marks";
-import { hexWipeView, WIPE_WARN_SHOW_MS } from "./hud";
+import { extractPillSlice, hexWipeView, WIPE_WARN_SHOW_MS } from "./hud";
+import { hexWipeWarnLevel } from "./haptics-system";
+import { hexRing, rimBoulders, rimStyle } from "./hex-rim";
 import { destroyAppAndContext } from "./renderer";
 import { hostUrl } from "../lib/colyseus";
 
@@ -110,6 +124,16 @@ describe("wipe arrow target (HW §12.4)", () => {
     assert.equal(p.target?.id, "g2");
     assert.equal(escapeCaption(p, (x) => x).startsWith(WIPE_ARROW.NO_SAFE_EXIT_LABEL), true);
     assert.deepEqual(pickEscape(base()), { target: null, safe: false });
+  });
+
+  it("stale gate data: the arrow leads only to extracts (HW §7.2), even with no safe exit", () => {
+    const g = gate(1, GATE_STATE.OPEN, 30 * 60_000, 100);
+    const e = { id: "E0", x: 9000, y: 0, closeAt: CLOCK + 1000, usable: true, paid: false };
+    const p = pickEscape(base({ gates: [g], gatesStale: true, evacs: [e] }));
+    assert.equal(p.safe, false);
+    assert.equal(p.target?.kind, "evac");
+    assert.equal(p.target?.id, "E0");
+    assert.deepEqual(pickEscape(base({ gates: [g], gatesStale: true })), { target: null, safe: false });
   });
 
   it("the arrow shows from warn5; a newbie from NEWBIE.ARROW_FROM_S; never after the wipe", () => {
@@ -197,6 +221,41 @@ describe("gates (HW §7.2)", () => {
     assert.equal(destMapHash("hex/s1a/2/-1", "abcd1234"), "abcd1234");
     assert.match(destMapHash("hex/s1a/2/-1", null), /^[0-9a-f]{8}$/);
     assert.equal(destMapHash("hex/zz/9/9", null), "");
+  });
+
+  it("the zone is the half-circle inside the hexagon: the rim side of the edge is not in it", () => {
+    for (const v of gateViews(map, str, clock, none)) {
+      const inX = v.x + v.nx * (v.r - 5);
+      const inY = v.y + v.ny * (v.r - 5);
+      assert.ok(inGateZone(v, inX, inY), `slot ${v.slot} inside`);
+      assert.equal(gateAt([v], v.x - v.nx * 40, v.y - v.ny * 40), null, `slot ${v.slot}: the rim behind the edge`);
+      // The inward normal points at the hexagon's centre.
+      assert.ok(Math.hypot(v.x + v.nx * 1000 - TILE.HEX.CX, v.y + v.ny * 1000 - TILE.HEX.CY) < Math.hypot(v.x - TILE.HEX.CX, v.y - TILE.HEX.CY));
+    }
+  });
+
+  it("First crossing lights the gates of the step: toward a T2 with 20+ min (step 1), back to a T1 (step 3)", () => {
+    const v = gateViews(map, str, clock, none);
+    const toT2Long = v.filter((x) => x.tier === NEWBIE.FIRST_CROSSING_TIER && x.entry!.destWipeS * 1000 - clock >= NEWBIE.FIRST_CROSSING_MIN_LEFT_MS).map((x) => x.slot);
+    assert.deepEqual([...firstCrossingLit(v, "fc|0|0", clock)], toT2Long);
+    assert.ok(toT2Long.length > 0 && toT2Long.length < v.length, "the warn gate (6:12 left) is not lit");
+    assert.deepEqual([...firstCrossingLit(v, "fc|1|0", clock)], []);
+    assert.deepEqual([...firstCrossingLit(v, "0|1,2,0", clock)], [], "the first-raid chain lights nothing");
+    const t1 = gateViews(map, str, clock, none).map((x) => ({ ...x, tier: 1 as const }));
+    assert.deepEqual([...firstCrossingLit(t1, "fc|2|2", clock)].sort(), t1.filter((x) => x.usable).map((x) => x.slot).sort());
+  });
+
+  it("the channel ring: GATE.CHANNEL_MS of progress, held full while the reserve answer is awaited; the server's channel wins", () => {
+    const ch = { slot: 1, startedAt: 10_000 };
+    assert.equal(channelProgress(ch, 10_000), 0);
+    assert.equal(channelProgress(ch, 10_000 + GATE.CHANNEL_MS / 2), 0.5);
+    assert.equal(channelProgress(ch, 10_000 + GATE.CHANNEL_MS + 1000), 1);
+    assert.equal(channelProgress(ch, 10_000 + GATE.CHANNEL_MS + 60_000), null);
+    assert.equal(channelProgress(null, 0), null);
+    assert.deepEqual(currentChannel({ gateChannelAt: 0, gateChannelSlot: -1 }, ch, null), ch);
+    assert.deepEqual(currentChannel({ gateChannelAt: 12_000, gateChannelSlot: 2 }, ch, 1), { slot: 2, startedAt: 12_000 });
+    assert.deepEqual(currentChannel({ gateChannelAt: 12_000, gateChannelSlot: -1 }, null, 4), { slot: 4, startedAt: 12_000 });
+    assert.equal(currentChannel({ gateChannelAt: 12_000, gateChannelSlot: -1 }, null, null), null);
   });
 
   it("the no-free-extract hint: once, only toward a tier without a free extract", () => {
@@ -320,6 +379,44 @@ describe("room switch (HW §12.3)", () => {
     assert.equal(destroyed, 3);
   });
 
+  it("switchRoom hands the Application, textures and icons to B's renderer; A's stage goes, nothing is destroyed", async () => {
+    const { GameRenderer } = await import("./renderer");
+    let tickerRemoved = 0;
+    let stageChildDestroyed = 0;
+    let appDestroyed = 0;
+    let iconsDestroyed = 0;
+    const app = {
+      ticker: { remove: () => tickerRemoved++ },
+      stage: { removeChildren: () => [{ destroy: () => stageChildDestroyed++ }, { destroy: () => stageChildDestroyed++ }] },
+      destroy: () => appDestroyed++,
+      renderer: { gl: { getExtension: () => ({ loseContext: () => assert.fail("no context loss on a hop") }), isContextLost: () => false } },
+    };
+    const tex = { atlas: "kept" };
+    const icons = { destroy: () => iconsDestroyed++ };
+    const roomA = { sessionId: "a", state: null };
+    const roomB = { sessionId: "b", state: null };
+    const a = new GameRenderer({ room: roomA, mountEl: {} } as never);
+    Object.assign(a as unknown as Record<string, unknown>, { app, tex, icons, started: true });
+    let selected = 0;
+    setHudCommands({ selectSlot: () => selected++ });
+    const b = a.switchRoom(roomB as never);
+    const opts = (b as unknown as { opts: { room: unknown; gpu?: { app: unknown; tex: unknown; icons: unknown } } }).opts;
+    assert.equal(opts.room, roomB);
+    assert.equal(opts.gpu?.app, app);
+    assert.equal(opts.gpu?.tex, tex);
+    assert.equal(opts.gpu?.icons, icons);
+    assert.deepEqual([appDestroyed, iconsDestroyed], [0, 0], "the Application and the icon cache live on in B");
+    assert.equal(tickerRemoved, 1);
+    assert.equal(stageChildDestroyed, 2, "A's stage (world, fog, minimap, screen layer) is gone");
+    assert.equal((a as unknown as { app: unknown }).app, null);
+    hudSelectSlot(0);
+    assert.equal(selected, 0, "the raid singletons were reset for B");
+    // A stopped renderer has nothing to hand over: B starts its own Application (the reconnect fallback).
+    const c = new GameRenderer({ room: roomA, mountEl: {} } as never);
+    c.stop();
+    assert.equal((c.switchRoom(roomB as never) as unknown as { opts: { gpu?: unknown } }).opts.gpu, undefined);
+  });
+
   it("host path of a hop: one client per URL", () => {
     assert.equal(hostUrl("wss://eu1.spoils.gg", "/h2"), "wss://eu1.spoils.gg/h2");
     assert.equal(hostUrl("wss://eu1.spoils.gg/", "h2b"), "wss://eu1.spoils.gg/h2b");
@@ -345,6 +442,44 @@ describe("hex wipe warnings (HW §12.4)", () => {
     assert.equal(hexWipeView(7_200).final, 8);
     assert.equal(hexWipeView(7_200).pill, "8");
     assert.equal(hexWipeView(0).banner, "Wiped — MIA");
+  });
+});
+
+describe("tile wipe haptics and the T3/T4 extract pill (HW §12.4)", () => {
+  it("hex tiles buzz on TILE.WARN_AT_S, one level per threshold", () => {
+    const [w10, w5, w3, w1, fin] = TILE.WARN_AT_S.map((s) => s * 1000);
+    assert.deepEqual([w10 + 1, w10, w5, w3, w1, fin, 0].map(hexWipeWarnLevel), [0, 1, 2, 3, 4, 5, 0]);
+  });
+
+  it("no extract on the tile: the pill says so instead of `Extract closed` / `No extract in reach`", () => {
+    const snap = { phase: "open", clockMs: 0, extractOpenAtMs: 0, nearestExtract: null, extracts: [], self: null, noExtract: true } as never;
+    assert.equal(extractPillSlice(snap).kind, "noextract");
+    assert.equal(extractPillSlice({ ...(snap as object), noExtract: false } as never).kind, "open");
+    assert.equal(extractPillSlice({ ...(snap as object), phase: "ended" } as never).kind, "none");
+  });
+});
+
+describe("hex rim (HW §6.9: cliffs or a drop by biome)", () => {
+  it("every biome has a look; boulders sit outside the hexagon, the same for every client", () => {
+    for (const b of ["farmland", "steppe", "forest", "badlands", "industrial"]) assert.ok(rimStyle(b).kind === "cliff" || rimStyle(b).kind === "drop", b);
+    assert.equal(rimStyle("farmland").kind, "drop");
+    assert.equal(rimStyle("badlands").kind, "cliff");
+    assert.notEqual(rimStyle("forest").base, rimStyle("badlands").base);
+    const shape = { kind: "hex" as const, cx: TILE.HEX.CX, cy: TILE.HEX.CY, r: TILE.HEX.R, a: TILE.HEX.A };
+    const a = rimBoulders(shape, 42);
+    assert.deepEqual(rimBoulders(shape, 42), a);
+    assert.notDeepEqual(rimBoulders(shape, 43), a);
+    // Outside the hexagon: depth from the nearest edge is negative (beyond the apothem along that normal).
+    for (const b of a) {
+      const ang = Math.atan2(b.y - shape.cy, b.x - shape.cx);
+      const sector = Math.round((ang - Math.PI / 6) / (Math.PI / 3));
+      const nAng = Math.PI / 6 + sector * (Math.PI / 3);
+      const along = (b.x - shape.cx) * Math.cos(nAng) + (b.y - shape.cy) * Math.sin(nAng);
+      assert.ok(along > shape.a, `boulder at ${b.x},${b.y} inside the hexagon`);
+    }
+    const ring = hexRing(shape, 100);
+    assert.equal(ring.length, 6);
+    assert.ok(Math.abs(Math.hypot(ring[0]!.x - shape.cx, ring[0]!.y - shape.cy) - (shape.r * (shape.a + 100)) / shape.a) < 1e-6);
   });
 });
 
@@ -377,5 +512,18 @@ describe("First crossing (HW §8.5)", () => {
     assert.deepEqual(v.lines.map((l) => l.state), ["done", "active", "todo"]);
     assert.equal(v.lines[1]!.count, `1/${NEWBIE.FIRST_CROSSING_CONTAINERS}`);
     assert.equal(firstCrossingView("fc|2|9")!.lines[1]!.count, `${NEWBIE.FIRST_CROSSING_CONTAINERS}/${NEWBIE.FIRST_CROSSING_CONTAINERS}`);
+  });
+
+  it("step 2's marked containers ride in the same field and show as quest marks (Marked crate pins)", async () => {
+    const { decodeFirstCrossing, firstCrossingMarks } = await import("./first-crossing");
+    const { questMarks } = await import("./quest-marks");
+    const raw = "fc|1|1|5200,6100,1;7300,4800,0";
+    assert.deepEqual(decodeFirstCrossing(raw)!.marks, [{ x: 5200, y: 6100, done: true }, { x: 7300, y: 4800, done: false }]);
+    const q = firstCrossingMarks(raw)!;
+    assert.equal(q.step, "crates");
+    assert.deepEqual(questMarks(q).map((m) => [m.x, m.y, m.done, m.label]), [[5200, 6100, true, "MARKED CRATE"], [7300, 4800, false, "MARKED CRATE"]]);
+    assert.equal(firstCrossingMarks("fc|0|0|5200,6100,0"), null, "marks only on the containers step");
+    assert.equal(firstCrossingMarks("fc|1|0"), null);
+    assert.equal(decodeFirstCrossing("fc|1|0|x,y,z")!.marks.length, 0, "garbage marks are dropped");
   });
 });

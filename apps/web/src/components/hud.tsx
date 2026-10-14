@@ -8,9 +8,10 @@ import { hudSelectSlot } from "@/game/hud-commands";
 import { BAR_ARROW_PAD_PX, EXTRACT_PILL_MAX_W, EXTRACT_PILL_MAX_W_DESKTOP, MINIMAP_MARGIN, minimapSize } from "@/game/hud-layout";
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { BREAK_CHANCE_ON_DEATH, GRENADE, HEAL, INPUT_DT_MS, ROLL, WEAPONS, XP, itemDef, type WeaponId } from "@extract/shared";
+import { BREAK_CHANCE_ON_DEATH, EVAC, GRENADE, HEAL, INPUT_DT_MS, ROLL, WEAPONS, XP, itemDef, type WeaponId } from "@extract/shared";
 import { BAG_FULL_HINT, PX_PER_METER, WIPE_URGENT_MS, bossToastText, deepEqual, extractPillSlice, extractXpLeftS, shallowEqual, wipeWarnText, type HudStore } from "@/game/hud";
 import { FeedTicker } from "@/game/feed-ticker";
+import { MaintenancePill } from "./maintenance-pill";
 import { EventPills } from "@/game/event-pills";
 import type { HudSelf, HudSlot, HudSnapshot, KillFeedEntry, XpGain } from "@/game/types";
 import { NPC_TAG_COLOR, cssHex, killFeedNames, npcLabels, type FeedName } from "@/game/npc-labels";
@@ -142,6 +143,7 @@ export const Hud = memo(function Hud({
       >
         {inPlay && <WipeBanner store={store} touch={touch} />}
         {inPlay && <HexWipeBanner store={store} touch={touch} />}
+        {inPlay && <MaintenancePill touch={touch} />}
         <BossToast store={store} touch={touch} />
         {/* WP-10 fills the event pills, WP-14 the feed ticker; their files only (HEX_WORLD_PLAN.md §0.3). */}
         {inPlay && <EventPills touch={touch} />}
@@ -399,6 +401,14 @@ function ExtractPill({ store, touch, box }: { store: HudStore; touch: boolean; b
 
   if (p.kind === "extracting") {
     return <ExtractingPill store={store} className={shell} style={style} icon={icon("busy")} startedAtMs={p.startedAtMs} channelMs={p.channelMs} touch={touch} />;
+  }
+  if (p.kind === "noextract") {
+    return (
+      <div className={shell} style={style} role="status" title="This tile has no extraction point: leave through a gate">
+        {icon("closed")}
+        <span className="toon-text-thin truncate text-white/85">{EVAC.NO_EXTRACT_LABEL}</span>
+      </div>
+    );
   }
   if (p.kind === "closed") {
     return (

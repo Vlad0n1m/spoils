@@ -11,17 +11,26 @@
  *   - the channel start: Interact inside an open gate sends C2S.GATE {slot, mapHash} with the hash of
  *     the destination map this client generated (or the world meta's, before it is ready) — a stale
  *     generator is refused as `update_required` while the player is still on this tile;
- *   - prefetch: an open gate closer than GATE.PREFETCH_PX asks the map cache to build the neighbour.
+ *   - prefetch: an open gate closer than GATE.PREFETCH_PX asks the map cache to build the neighbour;
+ *   - `First crossing` (HW §8.5): step 1 lights the gates toward a T2 with NEWBIE.FIRST_CROSSING_MIN_LEFT_MS
+ *     left, step 3 the gates back to a T1 (a pulsing halo on the half-circle);
+ *   - the channel ring "как у эвакуации" (HW §7.3): a progress arc along the half-circle for
+ *     GATE.CHANNEL_MS — from SelfState.gateChannelAt when the server sends it (proposal to WP-8, plan §5
+ *     p. 181), predicted from the C2S.GATE this client sent until then (cancelled by leaving the zone,
+ *     reloading, healing, taking damage, or a refusal).
+ * The zone is the GATE.R half-circle inside the hexagon (its flat side on the hex edge), never the rim.
  * The protocol names come from lib/lobby/hex-dto.ts (WP-8 mirror).
  */
 import { Container, Graphics, Text } from "pixi.js";
 import {
+  ACT,
   EVAC,
   GATE,
   GATE_FLAG,
   GATE_FLAG_LABEL,
   GATE_STATE,
   GATES_STALE_LABEL,
+  HOP,
   NEWBIE,
   gateDenyLabel,
   gateLabel,
@@ -36,6 +45,8 @@ import {
   type TileTier,
 } from "@extract/shared";
 import { HOP_PROTOCOL, hexSelfOf, hexStateOf, type GateDenyEvent } from "@/lib/lobby/hex-dto";
+import { decodeFirstCrossing } from "./first-crossing";
+import { reducedMotion } from "./camera";
 import { mapCache } from "./map-cache";
 import type { GameContext, GameSystem } from "./systems";
 
@@ -58,6 +69,9 @@ export interface GateView {
   tone: GateTone;
   /** The player may start a channel here now (state open / warn, live data, no personal block, no cooldown). */
   usable: boolean;
+  /** Unit vector from the gate centre into the hexagon: the half-circle is the side it points to. */
+  nx: number;
+  ny: number;
 }
 
 export interface GateSelf {
@@ -94,6 +108,8 @@ export function denyText(ev: GateDenyEvent, destTier: TileTier): string {
 /** Every gate of a hex map with its label at the room clock (empty on the Steppe). */
 export function gateViews(map: MapData | null, gatesStr: string, clockMs: number, self: GateSelf, denies: readonly GateDenyShown[] = [], nowPerf = 0): GateView[] {
   if (!map?.gates?.length || !map.tile) return [];
+  const cx = map.shape?.cx ?? map.width / 2;
+  const cy = map.shape?.cy ?? map.height / 2;
   const parsed = parseGates(gatesStr, clockMs);
   let layout: ReturnType<typeof hexLayout> | null = null;
   try {
@@ -117,14 +133,69 @@ export function gateViews(map: MapData | null, gatesStr: string, clockMs: number
     const deny = denies.find((d) => d.slot === g.slot && d.until > nowPerf);
     if (deny) personal = deny.text;
     const usable = (tone === "open" || tone === "warn") && !(self.gateFlags & GATE_FLAG.FIRST_RAID) && !(self.gateFlags & GATE_FLAG.NEWBIE && destLeft < NEWBIE.GATE_MIN_LEFT_MS) && self.gateReadyAt <= clockMs;
-    return { slot: g.slot, x: g.x, y: g.y, r: g.r || GATE.R, to: g.to, name, tier, mapId: dest?.mapId ?? `hex/${map.tile!.layoutId}/${g.to.replace(",", "/")}`, entry, label, personal, tone, usable };
+    const len = Math.hypot(cx - g.x, cy - g.y) || 1;
+    return {
+      slot: g.slot, x: g.x, y: g.y, r: g.r || GATE.R, to: g.to, name, tier,
+      mapId: dest?.mapId ?? `hex/${map.tile!.layoutId}/${g.to.replace(",", "/")}`,
+      entry, label, personal, tone, usable, nx: (cx - g.x) / len, ny: (cy - g.y) / len,
+    };
   });
+}
+
+/** Is (x, y) in the gate's half-circle: within GATE.R of the centre, on the hexagon's side of its edge? */
+export function inGateZone(v: Pick<GateView, "x" | "y" | "r" | "nx" | "ny">, x: number, y: number): boolean {
+  const dx = x - v.x;
+  const dy = y - v.y;
+  return dx * dx + dy * dy <= v.r * v.r && dx * v.nx + dy * v.ny >= 0;
 }
 
 /** The gate whose half-circle holds (x, y), or null. */
 export function gateAt(views: readonly GateView[], x: number, y: number): GateView | null {
-  for (const v of views) if ((v.x - x) ** 2 + (v.y - y) ** 2 <= v.r * v.r) return v;
+  for (const v of views) if (inGateZone(v, x, y)) return v;
   return null;
+}
+
+/**
+ * `First crossing` (HW §8.5) lights gates: step 0 (`Cross a gate to a T2 tile with 20+ min left`) — the open
+ * gates toward a NEWBIE.FIRST_CROSSING_TIER tile with ≥ NEWBIE.FIRST_CROSSING_MIN_LEFT_MS to its wipe; step 2
+ * (`Come back to a T1 tile and extract`) — the open gates toward a T1. Other steps / no quest: none.
+ */
+export function firstCrossingLit(views: readonly GateView[], quest: string | undefined, clockMs: number): Set<number> {
+  const q = decodeFirstCrossing(quest);
+  const lit = new Set<number>();
+  if (!q || (q.step !== 0 && q.step !== 2)) return lit;
+  for (const v of views) {
+    if (!v.usable || !v.entry) continue;
+    if (q.step === 0 && v.tier === NEWBIE.FIRST_CROSSING_TIER && v.entry.destWipeS * 1000 - clockMs >= NEWBIE.FIRST_CROSSING_MIN_LEFT_MS) lit.add(v.slot);
+    if (q.step === 2 && v.tier === 1) lit.add(v.slot);
+  }
+  return lit;
+}
+
+/** A running gate channel as the client knows it: the slot and the room clock it started at. */
+export interface GateChannel {
+  slot: number;
+  startedAt: number;
+}
+
+/**
+ * Progress 0..1 of a gate channel at `clockMs` (GATE.CHANNEL_MS), held at 1 while the player waits for the
+ * reserve answer (HOP.RESERVE_WAIT_MS); null once that is over too (the hop or a refusal decides).
+ */
+export function channelProgress(ch: GateChannel | null, clockMs: number): number | null {
+  if (!ch) return null;
+  const t = clockMs - ch.startedAt;
+  if (t < 0 || t > GATE.CHANNEL_MS + HOP.RESERVE_WAIT_MS) return null;
+  return Math.min(1, t / GATE.CHANNEL_MS);
+}
+
+/** The server's channel (SelfState.gateChannelAt / gateChannelSlot, WP-8) wins over the local prediction. */
+export function currentChannel(server: { gateChannelAt: number; gateChannelSlot: number }, predicted: GateChannel | null, standingIn: number | null): GateChannel | null {
+  if (server.gateChannelAt > 0) {
+    const slot = server.gateChannelSlot >= 0 ? server.gateChannelSlot : (standingIn ?? -1);
+    return slot >= 0 ? { slot, startedAt: server.gateChannelAt } : null;
+  }
+  return predicted;
 }
 
 /** Destination maps to prepare: open / warn gates closer than GATE.PREFETCH_PX (HW §6.9). */
@@ -155,9 +226,19 @@ const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 
 interface GateSprite {
   zone: Graphics;
+  halo: Graphics;
+  ring: Graphics;
   label: Text;
   personal: Text;
 }
+
+/** The half-circle path of a gate (flat side on the hex edge) at radius `r`. */
+function halfDisc(g: Graphics, v: GateView, r: number): Graphics {
+  const a = Math.atan2(v.ny, v.nx);
+  return g.moveTo(v.x, v.y).arc(v.x, v.y, r, a - Math.PI / 2, a + Math.PI / 2).closePath();
+}
+
+const LIT_COLOR = 0xccff00;
 
 export function createGatesSystem(): GameSystem {
   const root = new Container();
@@ -174,17 +255,25 @@ export function createGatesSystem(): GameSystem {
   })();
   let hint: Text | null = null;
   let ctxRef: GameContext | null = null;
+  /** The channel this client asked for (C2S.GATE), until the server's field or a cancel says otherwise. */
+  let predicted: GateChannel | null = null;
+  let lastHp = -1;
+  let lit = new Set<number>();
+  /** Drawn state of each ring (whole percent, −1 = none), so the arc is redrawn only when it moves. */
+  const ringPct = new Map<number, number>();
 
   const sprite = (slot: number): GateSprite => {
     let s = sprites.get(slot);
     if (!s) {
       const zone = new Graphics();
+      const halo = new Graphics();
+      const ring = new Graphics();
       const label = new Text({ text: "", style: { fontFamily: FONT, fontSize: 64, fontWeight: "900", fill: 0xffffff, stroke: { color: 0x000000, width: 12 } } });
       const personal = new Text({ text: "", style: { fontFamily: FONT, fontSize: 48, fontWeight: "800", fill: 0xfde68a, stroke: { color: 0x000000, width: 10 } } });
       label.anchor.set(0.5, 1);
       personal.anchor.set(0.5, 0);
-      root.addChild(zone, label, personal);
-      s = { zone, label, personal };
+      root.addChild(halo, zone, ring, label, personal);
+      s = { zone, halo, ring, label, personal };
       sprites.set(slot, s);
     }
     return s;
@@ -211,19 +300,34 @@ export function createGatesSystem(): GameSystem {
         nextAt = now + 250;
         const self = hexSelfOf(ctx.self());
         views = gateViews(map, hexStateOf(state).gates, clock, self, denies, now);
+        lit = firstCrossingLit(views, ctx.self()?.quest, clock);
         for (const v of views) {
           const s = sprite(v.slot);
           const color = TONE_COLOR[v.tone];
           s.zone.clear();
-          s.zone.circle(v.x, v.y, v.r).fill({ color, alpha: 0.16 }).stroke({ color, width: 10, alpha: 0.85 });
+          halfDisc(s.zone, v, v.r).fill({ color, alpha: 0.16 }).stroke({ color, width: 10, alpha: 0.85 });
+          s.halo.clear();
+          if (lit.has(v.slot)) halfDisc(s.halo, v, v.r + 70).stroke({ color: LIT_COLOR, width: 26, alpha: 0.9 });
           if (s.label.text !== v.label) s.label.text = v.label;
           s.label.style.fill = color;
-          s.label.position.set(v.x, v.y - v.r - 24);
+          // Labels inside the playable half (a gate on the top edge would put text over the rim above it).
+          const lx = v.x + v.nx * v.r * 0.5;
+          const ly = v.y + v.ny * v.r * 0.5;
+          s.label.position.set(lx, ly - 6);
           const p = v.personal ?? "";
           if (s.personal.text !== p) s.personal.text = p;
-          s.personal.position.set(v.x, v.y - v.r - 18);
+          s.personal.position.set(lx, ly + 6);
         }
         const pos = ctx.selfPos();
+        // The predicted channel ends when the player leaves its zone, reloads, heals, takes damage.
+        const me = ctx.me();
+        const hp = me?.hp ?? -1;
+        if (predicted) {
+          const v = views.find((x) => x.slot === predicted!.slot);
+          const act = me?.act ?? 0;
+          if (!v || !inGateZone(v, pos.x, pos.y) || act & (ACT.RELOAD | ACT.HEAL) || (lastHp >= 0 && hp >= 0 && hp < lastHp) || !me?.alive) predicted = null;
+        }
+        lastHp = hp;
         for (const id of prefetchMapIds(views, pos.x, pos.y)) mapCache.prefetch(id);
         const near = gateAt(views, pos.x, pos.y) ?? views.find((v) => (v.x - pos.x) ** 2 + (v.y - pos.y) ** 2 <= (GATE.R * 4) ** 2) ?? null;
         if (near && needsNoExtractHint(near, hintSeen)) {
@@ -243,6 +347,30 @@ export function createGatesSystem(): GameSystem {
           }, 8_000);
         }
       }
+      // The channel ring, every frame (it moves): the server's channel, else the predicted one.
+      const pos = ctx.selfPos();
+      const ch = currentChannel(hexSelfOf(ctx.self()), predicted, gateAt(views, pos.x, pos.y)?.slot ?? null);
+      const prog = channelProgress(ch, clock);
+      if (prog === null && predicted && clock - predicted.startedAt > GATE.CHANNEL_MS + HOP.RESERVE_WAIT_MS) predicted = null;
+      // Lit gates breathe (not with reduced motion: the halo stays still).
+      const breathe = reducedMotion() ? 0.9 : 0.55 + 0.4 * Math.sin(now / 260);
+      for (const v of views) {
+        const s = sprites.get(v.slot);
+        if (!s) continue;
+        s.halo.alpha = lit.has(v.slot) ? breathe : 1;
+        const pct = ch && ch.slot === v.slot && prog !== null ? Math.round(prog * 100) : -1;
+        if (ringPct.get(v.slot) === pct) continue;
+        ringPct.set(v.slot, pct);
+        s.ring.clear();
+        if (pct < 0) continue;
+        const a = Math.atan2(v.ny, v.nx);
+        const rr = v.r + 18;
+        s.ring.arc(v.x, v.y, rr, a - Math.PI / 2, a + Math.PI / 2).stroke({ width: 16, color: 0x000000, alpha: 0.35 });
+        if (pct > 0) {
+          const a0 = a - Math.PI / 2;
+          s.ring.moveTo(v.x + Math.cos(a0) * rr, v.y + Math.sin(a0) * rr).arc(v.x, v.y, rr, a0, a0 + (pct / 100) * Math.PI).stroke({ width: 16, color: 0xffffff, alpha: 0.95, cap: "round" });
+        }
+      }
     },
     onEvents(ev) {
       const list = (ev as unknown as { gate?: GateDenyEvent[] }).gate;
@@ -253,6 +381,7 @@ export function createGatesSystem(): GameSystem {
         const tier = (v?.tier ?? map?.tile?.tier ?? 1) as TileTier;
         const i = denies.findIndex((d) => d.slot === e.slot);
         const shown = { slot: e.slot, text: denyText(e, tier), until: performance.now() + GATE_DENY_SHOW_MS };
+        if (predicted?.slot === e.slot) predicted = null;
         if (i >= 0) denies[i] = shown;
         else denies.push(shown);
       }
@@ -265,6 +394,8 @@ export function createGatesSystem(): GameSystem {
       if (!v || !v.usable) return false;
       ctxRef.room.send(HOP_PROTOCOL.GATE, { slot: v.slot, mapHash: destMapHash(v.mapId, mapCache.hashOf(v.mapId)) });
       mapCache.prefetch(v.mapId);
+      predicted = { slot: v.slot, startedAt: ctxRef.clockMs() };
+      lastHp = ctxRef.me()?.hp ?? -1;
       return true;
     },
     dispose() {
@@ -274,6 +405,8 @@ export function createGatesSystem(): GameSystem {
       views = [];
       ctxRef = null;
       hint = null;
+      predicted = null;
+      ringPct.clear();
     },
   };
 }

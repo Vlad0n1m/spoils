@@ -13,6 +13,7 @@
  *    as clean blocks with a drop shadow and an outline, walls / containers / silos, a 2 km grid.
  */
 
+import { rimStyle } from "./hex-rim";
 import { CanvasSource, Texture } from "pixi.js";
 import { TERRAIN, TERRAIN_KIND_MASK, hexLayout, tierName, type MapData } from "@extract/shared";
 import { groundKinds } from "./terrain-tiles";
@@ -379,7 +380,7 @@ export function paintHexFrame(g: CanvasRenderingContext2D, map: MapData, px: num
   g.moveTo(pts[0]!.x, pts[0]!.y);
   for (const p of pts.slice(1)) g.lineTo(p.x, p.y);
   g.closePath();
-  g.fillStyle = css(MAP_PALETTE.rim, 0.92);
+  g.fillStyle = css(rimStyle(map.tile?.biome).base, 0.92);
   g.fill("evenodd");
   // Outline.
   g.beginPath();

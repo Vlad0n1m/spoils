@@ -5,7 +5,9 @@
  *     a destination under NEWBIE.GATE_MIN_LEFT_MS), destWipe − now − ETA ≥ GATE.CLOSE_MS + GATE_MARGIN_MS;
  *   - an extract: armed and allowed by the mask, closeAt − clock ≥ ETA + EVAC_MARGIN_MS;
  *   - the paid T2 extract: the same, only with an Evac flare in the bag.
- * Nothing qualifies: the arrow turns red, `No safe exit`, and points at the gate with the most time left.
+ * Nothing qualifies: the arrow turns red, `No safe exit`, and points at the gate with the most time left —
+ * except with stale gate data (HW §7.2: «стрелка вайпа ведёт только к эвакуациям»), when it points at the
+ * nearest usable extract instead, or nowhere.
  * Shown from the warn5 threshold (a newbie: from NEWBIE.ARROW_FROM_S). The room clock is the only clock —
  * the client never times a neighbour's wipe by Date.now (HW §7.2).
  *
@@ -122,6 +124,16 @@ export function pickEscape(i: EscapeInput): EscapePick {
     consider({ kind: e.paid ? "paid" : "evac", id: e.id, x: e.x, y: e.y, dist, etaMs: eta, label: e.id });
   }
   if (best) return { target: best, safe: true };
+  // Stale gate data: no gate at all, not even as the last resort — the nearest extract this player may use.
+  if (i.gatesStale) {
+    let near: EscapeTarget | null = null;
+    for (const e of i.evacs) {
+      if (!e.usable || (e.paid && !i.hasFlare)) continue;
+      const dist = Math.hypot(e.x - i.x, e.y - i.y);
+      if (!near || dist < near.dist) near = { kind: e.paid ? "paid" : "evac", id: e.id, x: e.x, y: e.y, dist, etaMs: etaMs(dist), label: e.id };
+    }
+    return { target: near, safe: false };
+  }
   // No safe exit: the gate whose destination has the most time left (any state but sealed / offline).
   let far: EscapeGate | null = null;
   for (const g of i.gates) {

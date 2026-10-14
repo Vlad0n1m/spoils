@@ -5,9 +5,13 @@
  * game server); WP-9 only draws it. Texts are the rules book's firstCrossingSteps().
  *
  * Wire format (proposal to WP-8, kept apart from the first-raid chain's numeric prefix in the same
- * SelfState.quest field): `fc|<step 0..3>|<containers opened>` — step 3 = done. Anything else → null.
+ * SelfState.quest field): `fc|<step 0..3>|<containers opened>[|<marks>]` — step 3 = done; `<marks>` = the
+ * marked containers of step 1 as the first-raid chain writes its marks (`x,y,done;x,y,done`, integer world
+ * px, encodeQuest's syntax). Anything else → null. The marks are drawn by quest-marks.ts (diamonds, edge
+ * arrows, minimap and full-map pins) like the first raid's marked crates; the gates of steps 0 and 2 are lit
+ * by gates-system.ts (firstCrossingLit).
  */
-import { NEWBIE, firstCrossingSteps } from "@extract/shared";
+import { NEWBIE, QUEST_MAX_MARKS, firstCrossingSteps, type QuestMark, type QuestState } from "@extract/shared";
 
 export interface FirstCrossingLine {
   text: string;
@@ -22,10 +26,25 @@ export interface FirstCrossingView {
 }
 
 /** SelfState.quest → the First crossing state, null for anything else (the first raid, "", garbage). */
-export function decodeFirstCrossing(raw: string | undefined): { step: 0 | 1 | 2 | 3; opened: number } | null {
-  const m = /^fc\|([0-3])\|(\d{1,2})$/.exec(raw ?? "");
+export function decodeFirstCrossing(raw: string | undefined): { step: 0 | 1 | 2 | 3; opened: number; marks: QuestMark[] } | null {
+  const m = /^fc\|([0-3])\|(\d{1,2})(?:\|(.*))?$/.exec(raw ?? "");
   if (!m) return null;
-  return { step: Number(m[1]) as 0 | 1 | 2 | 3, opened: Number(m[2]) };
+  const marks: QuestMark[] = [];
+  for (const part of (m[3] ?? "").split(";").slice(0, QUEST_MAX_MARKS)) {
+    const p = /^(-?\d{1,6}),(-?\d{1,6}),([01])$/.exec(part);
+    if (p) marks.push({ x: Number(p[1]), y: Number(p[2]), done: p[3] === "1" });
+  }
+  return { step: Number(m[1]) as 0 | 1 | 2 | 3, opened: Number(m[2]), marks };
+}
+
+/**
+ * The marked containers of step 1 as a quest-marks state (step "crates": `Marked crate` pins, a searched
+ * one dims with a check); null on any other step or without marks.
+ */
+export function firstCrossingMarks(raw: string | undefined): QuestState | null {
+  const q = decodeFirstCrossing(raw);
+  if (!q || q.step !== 1 || q.marks.length === 0) return null;
+  return { step: "crates", marks: q.marks };
 }
 
 /** The panel lines: done / active / todo per step, the containers count on step 2. */
