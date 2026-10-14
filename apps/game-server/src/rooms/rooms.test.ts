@@ -472,7 +472,7 @@ test("inventory message shapes are validated before they reach the sim", () => {
   assert.deepEqual(parseInvMove({ from: "self", key: "p0", uid: "", def: "ammo_light", to: "p2", qty: 5 }),
     { from: "self", key: "p0", uid: "", def: "ammo_light", to: "p2", qty: 5 });
   assert.equal(parseInvMove({ from: "ground", key: "p0", uid: "", def: "x" }), null);
-  assert.equal(parseInvMove({ from: "self", key: "p0", uid: "", def: "x", to: "b16" }), null);
+  assert.equal(parseInvMove({ from: "self", key: "p0", uid: "", def: "x", to: "b20" }), null);
   assert.equal(parseInvMove({ from: "self", key: "p0", uid: "", def: "x", qty: 0 }), null);
   assert.equal(parseInvMove({ from: "self", key: "p0", uid: "u".repeat(65), def: "x" }), null);
   assert.equal(parseInvMove(null), null);

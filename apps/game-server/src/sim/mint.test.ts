@@ -28,6 +28,8 @@ import { cloneItem } from "./items.js";
 import { extractPlayer, WEAPON_WEAR_PTS } from "./extraction.js";
 import type { Match } from "./match.js";
 import { stakeCentsOfRuntime } from "./stake.js";
+import { lootShellBuild } from "./mint.js";
+import { mintCandidates } from "./pool-place.js";
 import { advance, enter, giveWeapon, ids, jump, rtOf, run, snapshotOf, testMap, testMatch, worldMatch, type WallClock } from "./test-utils.js";
 import type { PlayerRuntime } from "./types.js";
 
@@ -215,6 +217,70 @@ test("re-placement (BUDGET.REPLACE_AFTER_MS): a mint nobody opened moves to anot
   assert.deepEqual(m.ledgerGaps(), []);
 });
 
+test("loot spots (HW §10.5 \"точки лута T2+ — 0,5\"): T2+ floor spots take one budget mint each, on the floor, weight TARGET_LOOT_SPOT × (tier + 1)²; picked up like any find; with no other target an untaken one stays", () => {
+  const spots = [
+    { x: 4300, y: 4300, tier: 2 as const },
+    { x: 4300, y: 500, tier: 3 as const },
+    { x: 500, y: 4300, tier: 1 as const },
+    { x: 2400, y: 4300, tier: 4 as const },
+  ];
+  const r = worldMatch({ map: testMap({ lootSpots: spots }), mode: "live", mint: true });
+  const { m, wall } = r;
+  jump(m, wall, 1000);
+  const cands = mintCandidates(m, 0);
+  assert.deepEqual(cands.map((c) => c.spot).sort((p, q) => p! - q!), [0, 1, 3], "T2+ spots only");
+  for (const c of cands) assert.equal(c.weight, BUDGET.TARGET_LOOT_SPOT * (c.tier + 1) * (c.tier + 1));
+  credit(m, 40);
+  jump(m, wall, 1000);
+  const onFloor = [...m.ground.byId.values()].filter((g) => g.item.uid && m.mint.placedOn(g.item.uid));
+  assert.equal(onFloor.length, 3, "one mint per T2+ spot, nothing on the T1 one");
+  assert.deepEqual(onFloor.map((g) => [g.schema.x, g.schema.y]).sort((p, q) => p[0]! - q[0]! || p[1]! - q[1]!), [[2400, 4300], [4300, 500], [4300, 4300]]);
+  assert.equal(m.mint.minted, 3);
+  assert.deepEqual(mintCandidates(m, 0), [], "every spot used this cycle");
+  // A staked raider picks one up: its class is fixed then, like a container find.
+  const g = onFloor[0]!;
+  const a = rich(m, "uspot", { x: g.schema.x - 30, y: g.schema.y });
+  assert.ok(m.pickupItem(a.id, g.schema.id));
+  assert.equal(m.mint.info.get(g.item.uid)!.cls, "tradable");
+  assert.equal(m.mint.info.get(g.item.uid)!.by, "uspot");
+  put(a, HOME.x, HOME.y);
+  // The others nobody took: after REPLACE_AFTER_MS they move (no free spot left → to a container if any; here none: they stay).
+  jump(m, wall, BUDGET.REPLACE_AFTER_MS + 2000);
+  assert.equal(m.mint.moved, 0, "no other target: they stay on their spots");
+  m.wipe();
+  assert.deepEqual(m.ledgerGaps(), []);
+});
+
+test("loot spots: an untaken floor mint moves to a container after REPLACE_AFTER_MS, unseen and uncharged; the floor item is gone", () => {
+  const crate: ContainerSpot = { x: 500, y: 4300, kind: "crate", tier: 2, zone: null };
+  const { m, wall } = worldMatch({ map: testMap({ lootSpots: [{ x: 4300, y: 4300, tier: 3 }], containers: [crate] }), mode: "live", mint: true });
+  jump(m, wall, 1000);
+  // A raider stands by the crate: only the spot is far enough for the first placement.
+  const h = rich(m, "uby", { x: crate.x + 300, y: crate.y });
+  // One slot: B = BASE 1 + 0.6 × (0.5 + 0.5) = 1.6.
+  const half = STAKE.FULL[STEPPE_BUDGET.TIER] * STAKE.TRADABLE_MIN;
+  m.mint.credits.push({ stakeCents: half, atMs: 0, placeAt: 0 }, { stakeCents: half, atMs: 0, placeAt: 0 });
+  jump(m, wall, 1000);
+  assert.equal(m.mint.minted, 1);
+  const uid = mintedUids(m)[0]!;
+  const floor = () => [...m.ground.byId.values()].filter((g) => g.item.uid === uid);
+  assert.equal(floor().length, 1, "on the spot's floor");
+  assert.equal(m.containers.mintPlaced.size, 0);
+  const spent = m.mint.spent;
+  put(h, HOME.x, HOME.y);
+  jump(m, wall, BUDGET.REPLACE_AFTER_MS + 2000);
+  assert.equal(floor().length, 0, "gone from the floor");
+  assert.deepEqual([...m.containers.mintPlaced], [0], "now in the crate");
+  assert.deepEqual([m.mint.moved, m.mint.minted, m.mint.spent], [1, 1, spent], "the same item: nothing new created or charged");
+  put(h, crate.x - 40, crate.y);
+  assert.ok(m.openSearch(h.id, "c0"));
+  advance(m, wall, 15_000);
+  m.invTakeAll(h.id);
+  assert.ok([...h.self.slots.values()].some((it) => it.uid === uid), "found where it moved");
+  m.wipe();
+  assert.deepEqual(m.ledgerGaps(), []);
+});
+
 test("class of a find (HW §10.8): fixed at the first human pick-up — a staked picker tradable, a free kit worn; the body keeps the class; finds ride in the exit report", () => {
   const boxes: ContainerSpot[] = [
     { x: 4300, y: 4300, kind: "weapon_box", tier: 3, zone: null },
@@ -300,6 +366,33 @@ test("legendary (HW §10.5): never without the room's token, there it drops as e
   }
   assert.ok(withToken > 0, "the token does let a legendary through");
   assert.ok(asEpic > 0, "and without it the same draw is an epic");
+});
+
+test("backpack_4 (HW §10.9): a T4 room mints it only for clients of shell build #1 (LOOT_SHELL_BUILD); before that the same draw is a backpack_3", () => {
+  const radar: ContainerSpot[] = Array.from({ length: 24 }, (_, i) => ({ x: 2600 + (i % 6) * 300, y: 2600 + Math.floor(i / 6) * 300, kind: "crate" as const, tier: 4 as const, zone: null }));
+  const made = (seed: number, shellBuild: number) => {
+    const { m, wall } = richRoom(radar, { lootSeed: seed, shellBuild });
+    credit(m, 40);
+    jump(m, wall, 1000);
+    return mintedUids(m).map((uid) => m.containers.leftInside().find((x) => x.uid === uid)!.def);
+  };
+  let seen = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    const before = made(seed, 0);
+    const after = made(seed, 1);
+    assert.ok(!before.includes("backpack_4"), `seed ${seed}: never before build #1`);
+    // The same draws up to the first backpack_4 (it costs more slots, so the rest of the room differs).
+    const i = after.indexOf("backpack_4");
+    if (i < 0) continue;
+    seen++;
+    assert.deepEqual(before.slice(0, i), after.slice(0, i), `seed ${seed}: same draws before it`);
+    assert.equal(before[i], "backpack_3", `seed ${seed}: before build #1 the draw is a backpack_3`);
+  }
+  assert.ok(seen > 0, "T4 mints it from build #1");
+  assert.equal(lootShellBuild({}), 0);
+  assert.equal(lootShellBuild({ LOOT_SHELL_BUILD: "1" }), 1);
+  assert.equal(lootShellBuild({ LOOT_SHELL_BUILD: "x" }), 0);
+  assert.equal(lootShellBuild({ LOOT_SHELL_BUILD: "-2" }), 0);
 });
 
 test("mint_mult scales the budget; HARD_CAP_PER_ROOM stops the room (mint_overflow) and the end report says so", () => {

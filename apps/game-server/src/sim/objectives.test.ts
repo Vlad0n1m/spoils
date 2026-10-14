@@ -18,6 +18,7 @@ import {
   ROOM_KEYS,
   SOLID,
   SoundKind,
+  WORLD,
   XP,
   circleIsFree,
   crackSafes,
@@ -36,7 +37,9 @@ import {
 import { damagePlayer } from "./combat.js";
 import type { Match } from "./match.js";
 import { mintCandidates } from "./pool-place.js";
-import { advance, enter, giveItem, send, worldMatch, type WallClock } from "./test-utils.js";
+import { advance, enter, giveItem, jump, send, worldMatch, type WallClock } from "./test-utils.js";
+import { extractPlayer } from "./extraction.js";
+import { killPlayer } from "./death.js";
 import type { PlayerRuntime } from "./types.js";
 
 const steppe = generateMap("steppe");
@@ -320,6 +323,18 @@ test("loot v2 placement: a still-locked room is no mint target; once its gate is
   const inLocks = m.objectives.locks.flatMap((l) => l.containers);
   assert.ok(inLocks.length > 0, "the map has locked rooms with containers");
   for (const idx of inLocks) assert.ok(!cands.some((q) => q.container === idx), `container ${idx} behind a locked gate is no target`);
+  // Loot spots too (with Match.mint on): none inside a still-locked room, the T2+ ones elsewhere are targets.
+  {
+    const { m: mm } = worldMatch({ map: steppe, lootSeed: 41, objectives: true, mint: true, mode: "live" });
+    const spots = mintCandidates(mm, 0).filter((q) => (q.spot ?? -1) >= 0);
+    assert.ok(spots.length > 0, "T2+ loot spots are targets");
+    const inRoom = (x: number, y: number) => mm.objectives.locks.some((l) => x >= l.room.x && x <= l.room.x + l.room.w && y >= l.room.y && y <= l.room.y + l.room.h);
+    assert.ok(steppe.lootSpots.some((q) => q.tier >= 2 && inRoom(q.x, q.y)), "the map has loot spots in locked rooms");
+    for (const q of spots) {
+      assert.ok(!inRoom(q.x, q.y), `spot ${q.spot} in a locked room is no target`);
+      assert.ok(steppe.lootSpots[q.spot!]!.tier >= 2);
+    }
+  }
   // Open one gate the way a key holder does.
   const l = m.objectives.locks.find((q) => q.doors.length === 1 && q.containers.length > 0) ?? m.objectives.locks.find((q) => q.containers.length > 0)!;
   const g = gateOf(l);
@@ -341,6 +356,103 @@ test("loot v2 placement: a still-locked room is no mint target; once its gate is
     assert.equal(c!.weight, base * BUDGET.TARGET_LOCKED_MULT);
   }
   for (const idx of inLocks) if (!l.containers.includes(idx)) assert.ok(!cands.some((q) => q.container === idx), "the other rooms stay locked");
+});
+
+test("loot v2 stash reserve (HW §10.5): the key's appearance reserves the stash; it holds through the unlock to the first open; a key that leaves the map frees it", () => {
+  // emptyWorld: no NPCs, so every planned key lies in a container until it is opened.
+  const seeds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const setup = (seed: number) => {
+    const r = worldMatch({ map: steppe, lootSeed: seed, objectives: true, mint: true, mode: "live" });
+    advance(r.m, r.wall, 1000);
+    const p = r.m.objectives.keyPlans.find((q) => q.holder === "container" && r.m.objectives.locks[q.lock]!.containers.length > 0);
+    return p ? { ...r, p, l: r.m.objectives.locks[p.lock]! } : null;
+  };
+  const credit = (m: Match, n: number) => {
+    for (let i = 0; i < n; i++) m.mint.credits.push({ stakeCents: 1_000_000, atMs: 0, placeAt: 0 });
+  };
+  const seed = seeds.find((s) => setup(s) !== null)!;
+  assert.ok(seed, "a seed with a key in a container");
+
+  // 1. No key seen: no reserve. The key comes out of its container: the stash reserves before placement takes the budget.
+  {
+    const { m, wall, p, l } = setup(seed)!;
+    assert.equal(m.mint.stashReserve(l.id), 0);
+    const items = m.containers.roll(Number(p.at));
+    assert.ok(items.some((it) => it.def === l.key), "the key came out");
+    credit(m, 40);
+    advance(m, wall, 1100);
+    const held = m.mint.stashReserve(l.id);
+    assert.ok(held > 0, "the stash holds slots back");
+    assert.ok(m.mint.reserved() >= held);
+    assert.ok(Math.floor(m.mint.budget() + 1e-9) - m.mint.spent >= held, "placement never spent the reserve");
+    // The key leaves the map with a raider who extracts: the room is still locked, the reserve is freed.
+    const a = enter(m, "aaaaaaaa-0000-4000-8000-0000000000e1");
+    giveItem(m, a.id, l.key, "p0");
+    extractPlayer(m, a);
+    assert.equal(m.mint.stashReserve(l.id), 0, "extracted key: reserve released");
+    assert.ok(!m.objectives.isOpen(l.id));
+  }
+
+  // 2. The key is used: the reserve holds through the unlock and pays the stash at the room's first open.
+  {
+    const { m, wall, p, l } = setup(seed)!;
+    m.containers.roll(Number(p.at));
+    credit(m, 40);
+    advance(m, wall, 1100);
+    const held = m.mint.stashReserve(l.id);
+    assert.ok(held > 0);
+    const g = gateOf(l);
+    const a = enter(m, "aaaaaaaa-0000-4000-8000-0000000000e2");
+    put(a, ...(Object.values(standNear(m, g.x, g.y, l.room)) as [number, number]));
+    giveItem(m, a.id, l.key, "p0");
+    assert.ok(m.interact(a.id));
+    advance(m, wall, LOCK.UNLOCK_MS + 100);
+    assert.ok(m.objectives.isOpen(l.id));
+    assert.equal(m.mint.stashReserve(l.id), held, "the unlock keeps the reserve for the stash");
+    const spent = m.mint.spent;
+    const loot = m.containers.roll(l.containers[0]!);
+    const made = loot.filter((it) => it.uid && m.mint.info.get(it.uid)?.src === "mint");
+    assert.ok(made.length > 0, "the stash came out of its reserve");
+    assert.equal(m.mint.spent - spent, made.reduce((s, it) => s + m.mint.info.get(it.uid)!.slots, 0));
+    assert.equal(m.mint.stashReserve(l.id), 0, "spent: no reserve left");
+    assert.deepEqual(m.containers.roll(l.containers[0]!).filter((it) => it.uid && m.mint.info.get(it.uid)?.src === "mint" && !made.includes(it)), [], "one stash per room");
+  }
+
+  // 3. A key dropped on the ground that vanishes there (A6 expiry) frees the reserve too.
+  {
+    const { m, wall, p, l } = setup(seed)!;
+    const key = m.containers.roll(Number(p.at)).find((it) => it.def === l.key)!;
+    credit(m, 40);
+    advance(m, wall, 1100);
+    assert.ok(m.mint.stashReserve(l.id) > 0);
+    const a = enter(m, "aaaaaaaa-0000-4000-8000-0000000000e3");
+    m.ground.add(m, key, a.pub.x, a.pub.y, a);
+    jump(m, wall, WORLD.GROUND_EXPIRE_MS - 5_000);
+    assert.ok(m.mint.stashReserve(l.id) > 0, "still on the ground");
+    jump(m, wall, 10_000);
+    assert.equal(m.mint.stashReserve(l.id), 0, "expired with the key");
+  }
+});
+
+test("loot v2 stash reserve: a key a marauder carried appears in its body when it dies", () => {
+  let checked = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) {
+    const { m, wall } = worldMatch({ map: steppe, lootSeed: seed, objectives: true, mint: true, mode: "live", emptyWorld: false });
+    advance(m, wall, 1000);
+    const holder = m.allRuntimes().find((rt) => rt.isNpc && rt.pub.alive && [...rt.self.slots.values()].some((it) => m.objectives.lockOfKey(it.def)));
+    if (!holder) continue;
+    const key = [...holder.self.slots.values()].find((it) => m.objectives.lockOfKey(it.def))!;
+    const l = m.objectives.lockOfKey(key.def)!;
+    for (let i = 0; i < 40; i++) m.mint.credits.push({ stakeCents: 1_000_000, atMs: 0, placeAt: m.clock + 3_600_000 });
+    advance(m, wall, 1100);
+    assert.equal(m.mint.stashReserve(l.id), 0, "alive: its key is nobody's yet");
+    killPlayer(m, holder, null, "rifle");
+    advance(m, wall, 1100);
+    assert.ok(m.mint.stashReserve(l.id) > 0, `seed ${seed}: the body holds the key, the stash reserves`);
+    checked++;
+    break;
+  }
+  assert.ok(checked > 0, "a seed with a marauder key holder");
 });
 
 test("budget: strongroom rolls and caches never add more than OBJ_BUDGET junk CR per cycle", () => {

@@ -173,6 +173,8 @@ export function buildCorpse(m: Match, rt: PlayerRuntime, killer: PlayerRuntime |
   if (!rt.isNpc && (!rt.guest || DOG_TAG.GUEST_TAG)) shown.push(makeItem("junk_dogtag", { label: rt.nickname, lvl: rt.level, ref: rt.selfKey }));
   // Loot v2: the event boss's bag, paid from the room's budget reserve (sim/mint.ts), lies in its body.
   if (rt.isNpc) shown.push(...m.mint.onBossDeath(rt));
+  // A room key the NPC carried now lies open to humans: its room's stash reserves its price (HW §10.5).
+  if (rt.isNpc) m.objectives.onKeysSeen(shown);
   // Broken uniques stay in the body as BROKEN copies, in their slot order: searchers see what was
   // lost (fog-safe: loot entries reach searchers only) but can never take them (takeFromLoot), and
   // they are no part of what is left inside (remaining / leftInside / emptied).

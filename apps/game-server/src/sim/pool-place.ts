@@ -9,7 +9,10 @@
  *   × TARGET_LOCKED_MULT in a locked room whose gate is open, × TARGET_BOSS_MULT within
  *   TARGET_BOSS_PX of the living event boss;
  * - living marauders of T3/T4 POI posts (NPC_CARRIER) holding fewer than MAX_PER_NPC placed items,
- *   weight npcCarrierWeight(post tier).
+ *   weight npcCarrierWeight(post tier);
+ * - the map's loot spots of tier ≥ LOOT_SPOT_MIN_TIER (HW §10.5 "точки лута T2+ — 0,5"), one budget mint per spot
+ *   per cycle, never inside a room whose gate is still locked: weight BUDGET.TARGET_LOOT_SPOT × (tier + 1)²
+ *   (× TARGET_BOSS_MULT near the living event boss), the item lies on the floor (map floor loot: it never expires).
  * No target → the caller retries every BUDGET.RETRY_MS. Draws come from mulberry32(lootSeed ^ n), so
  * placement never disturbs the match rng. A container mint nobody opened for BUDGET.REPLACE_AFTER_MS
  * moves to a new target by the same rule (MintSystem.replace; containers.withdrawMinted).
@@ -47,11 +50,30 @@ export interface MintTarget {
   x: number;
   y: number;
   weight: number;
-  /** MapData.containers index, or -1 for a carrier. */
+  /** MapData.containers index, or -1 for a carrier or a loot spot. */
   container: number;
   npc: PlayerRuntime | null;
-  /** Zone tier of the container / the carrier's post (the mint table: mintTableTier). */
+  /** MapData.lootSpots index of a floor placement, else -1 (absent on older callers: -1). */
+  spot?: number;
+  /** Zone tier of the container / the carrier's post / the loot spot (the mint table: mintTableTier). */
   tier: number;
+}
+
+/** Loot spots below this tier never get a budget mint (HW §10.5: T2+). */
+export const LOOT_SPOT_MIN_TIER = 2;
+
+/** × TARGET_BOSS_MULT within TARGET_BOSS_PX of the living event boss's spot. */
+function bossMult(m: Match, x: number, y: number): number {
+  const boss = m.eventBoss();
+  const at = boss?.pub.alive ? m.eventBossSpot : null;
+  const b = BUDGET;
+  return at && (at.x - x) ** 2 + (at.y - y) ** 2 <= b.TARGET_BOSS_PX * b.TARGET_BOSS_PX ? b.TARGET_BOSS_MULT : 1;
+}
+
+/** Placement weight of loot spot `i` (BUDGET.TARGET_LOOT_SPOT × (tier + 1)² × near the boss). */
+export function lootSpotTargetWeight(m: Match, i: number): number {
+  const spot = m.map.lootSpots[i]!;
+  return BUDGET.TARGET_LOOT_SPOT * (spot.tier + 1) * (spot.tier + 1) * bossMult(m, spot.x, spot.y);
 }
 
 /** Placement weight of container `idx` (BUDGET.TARGET_WEIGHT × (tier + 1)² × locked × near the boss). */
@@ -60,10 +82,7 @@ export function containerTargetWeight(m: Match, idx: number): number {
   const b = BUDGET;
   let w = b.TARGET_WEIGHT[spot.kind] * (spot.tier + 1) * (spot.tier + 1);
   if (m.objectives.strongroomOf(idx)) w *= b.TARGET_LOCKED_MULT;
-  const boss = m.eventBoss();
-  const at = boss?.pub.alive ? m.eventBossSpot : null;
-  if (at && (at.x - spot.x) ** 2 + (at.y - spot.y) ** 2 <= b.TARGET_BOSS_PX * b.TARGET_BOSS_PX) w *= b.TARGET_BOSS_MULT;
-  return w;
+  return w * bossMult(m, spot.x, spot.y);
 }
 
 /**
@@ -77,8 +96,15 @@ export function mintCandidates(m: Match, minHumanPx: number): MintTarget[] {
   const out: MintTarget[] = [];
   m.map.containers.forEach((spot, idx) => {
     if (!m.containers.mintTargetOk(idx) || m.objectives.containerLocked(idx) || !far(spot.x, spot.y)) return;
-    out.push({ x: spot.x, y: spot.y, weight: containerTargetWeight(m, idx), container: idx, npc: null, tier: spot.tier });
+    out.push({ x: spot.x, y: spot.y, weight: containerTargetWeight(m, idx), container: idx, npc: null, spot: -1, tier: spot.tier });
   });
+  if (m.mint.enabled) {
+    m.map.lootSpots.forEach((spot, i) => {
+      if (spot.tier < LOOT_SPOT_MIN_TIER || m.mint.lootSpotUsed(i) || !far(spot.x, spot.y)) return;
+      if (m.objectives.pointLocked(spot.x, spot.y)) return;
+      out.push({ x: spot.x, y: spot.y, weight: lootSpotTargetWeight(m, i), container: -1, npc: null, spot: i, tier: spot.tier });
+    });
+  }
   for (const sq of m.npcs.squads) {
     const post = sq.post;
     if (sq.type !== "marauder" || !post || post.kind === "road" || !npcCarrierEligible(post.tier)) continue;
@@ -87,7 +113,7 @@ export function mintCandidates(m: Match, minHumanPx: number): MintTarget[] {
       let carried = 0;
       for (const it of rt.self.slots.values()) if (it.uid && m.mint.placedOn(it.uid)) carried++;
       if (carried >= NPC_CARRIER.MAX_PER_NPC) continue;
-      out.push({ x: rt.pub.x, y: rt.pub.y, weight: npcCarrierWeight(post.tier), container: -1, npc: rt, tier: post.tier });
+      out.push({ x: rt.pub.x, y: rt.pub.y, weight: npcCarrierWeight(post.tier), container: -1, npc: rt, spot: -1, tier: post.tier });
     }
   }
   return out;
@@ -110,9 +136,13 @@ export function pickTarget(cands: readonly MintTarget[], rng: () => number): Min
   return cands[cands.length - 1]!;
 }
 
-/** Put a registered mint into `t` (a container rolls it in on first open; a carrier stows it). False when it no longer fits. */
+/**
+ * Put a registered mint into `t` (a container rolls it in on first open; a carrier stows it; a loot spot gets it
+ * on the floor). False when it no longer fits.
+ */
 export function placeInto(m: Match, t: MintTarget, it: ItemLike): boolean {
   if (t.npc) return t.npc.pub.alive && stow(t.npc, it);
+  if ((t.spot ?? -1) >= 0) return m.mint.placeOnSpot(t.spot!, it);
   if (m.containers.stateOf(t.container) !== CONTAINER_STATE.UNTOUCHED || !m.containers.mintTargetOk(t.container)) return false;
   m.containers.placeMinted(t.container, it);
   return true;

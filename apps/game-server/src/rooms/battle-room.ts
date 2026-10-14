@@ -27,6 +27,7 @@ import { offExitSettled, reportEnd, reportExit, reportWorldEvent } from "../net/
 import { buildBatches } from "../sim/audience.js";
 import { withNpcSettlement } from "../sim/items.js";
 import { Match, expectedMapHash, warmMatchMap } from "../sim/match.js";
+import { lootShellBuild } from "../sim/mint.js";
 import { partyPositions } from "../sim/party.js";
 import { spectateEnd, spectateTarget, spectatorBatch } from "../sim/spectate.js";
 import type { MatchEvent } from "../sim/types.js";
@@ -196,8 +197,10 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
       lootSeed: world.lootSeed,
       envSeed: world.envSeed,
       mode: world.mode,
-      // Loot v2 (sim/mint.ts): the room's tradable budget, always on in a world room.
+      // Loot v2 (sim/mint.ts): the room's tradable budget, always on in a world room; LOOT_SHELL_BUILD tells it
+      // which client build players run (backpack_4 from shell build #1, LOOT_V2.SHELL_BUILD_OF).
       mint: true,
+      shellBuild: lootShellBuild(),
       now: worldNow,
       world: {
         cycleId: world.cycleId,

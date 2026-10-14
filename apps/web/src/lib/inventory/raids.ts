@@ -105,6 +105,19 @@ export async function poolAllocatedIds(tx: Tx, matchId: string): Promise<Set<str
 }
 
 /** Junk lines (not dog tags) of a free-kit raid's sale at FREE_KIT.AUTOSELL_MULT. */
+/**
+ * GS P-2 for junk: the CR of sale lines (one per settled junk line, in order) scaled to the units the extractor found
+ * this session (SettledItem.foundQty); dog tags never count. A line without foundQty counts in full (older server).
+ */
+export function foundJunkCr(lines: readonly JunkSellLine[], junk: readonly SettledItem[]): number {
+  return lines.reduce((a, l, i) => {
+    if (l.def === "junk_dogtag") return a;
+    const f = junk[i]?.def === l.def ? junk[i]!.foundQty : undefined;
+    if (f === undefined) return a + l.cr;
+    return a + Math.floor((l.cr * Math.min(Math.max(0, f), l.qty)) / Math.max(1, l.qty));
+  }, 0);
+}
+
 function freeKitSale(sale: { total: number; lines: JunkSellLine[] }): { total: number; lines: JunkSellLine[] } {
   const lines = sale.lines.map((l) => (l.def === "junk_dogtag" ? l : { ...l, cr: Math.floor(l.cr * FREE_KIT.AUTOSELL_MULT) }));
   return { total: lines.reduce((a, l) => a + l.cr, 0), lines };
@@ -428,6 +441,10 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       // XP.PVP_DAILY_MAX ranked kills a UTC day pay the pvp line; the Kills board counts every ranked kill.
       const pvpPaid = Math.min(pvpRanked, Math.max(0, XP.PVP_DAILY_MAX - Number(g.rows[0]?.pvp ?? 0)));
       const haulCr = sale.lines.filter((l) => l.def !== "junk_dogtag").reduce((a, l) => a + l.cr, 0);
+      // GS P-2: the season's loot value counts only the junk the extractor found here (foundQty from the game
+      // server, sim/found.ts) — junk taken from a human body or another raider's drop adds nothing. A report
+      // without foundQty (an older server) counts every unit, as before.
+      const foundHaulCr = foundJunkCr(sale.lines, junk);
       const r = xpForExit({
         exit: report.exit,
         onMapMs,
@@ -486,7 +503,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           enteredAt: new Date(entry.created_at),
           exit: report.exit,
           onMapMs,
-          lootCr: haulCr + Math.floor(foundGearRv),
+          lootCr: foundHaulCr + Math.floor(foundGearRv),
           bossKills,
           rankedKills: pvp.rankedKills,
           now,

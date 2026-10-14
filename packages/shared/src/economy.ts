@@ -375,7 +375,7 @@ export function rollFloorLoot(rng: Rng, tier: number): { def: string; qty: numbe
 // ---------------------------------------------------------------- items & durability
 
 export type EconKind = "weapon" | "armor" | "backpack";
-export type TemplateKey = `weapon:${WeaponId}:${Rarity}` | `armor:${1 | 2 | 3}` | `backpack:${1 | 2 | 3}`;
+export type TemplateKey = `weapon:${WeaponId}:${Rarity}` | `armor:${1 | 2 | 3}` | `backpack:${1 | 2 | 3 | 4}`;
 
 /** Market template of a unique: weapons by type and rarity, armor/backpacks by level. */
 export function templateKey(item: { def: string; rarity: number }): TemplateKey | null {

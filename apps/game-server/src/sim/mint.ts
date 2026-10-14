@@ -11,10 +11,13 @@
  * - Credited arrival: a session alive on the map BUDGET.CREDIT_AFTER_MS after its admission, once per
  *   user per room; s = stake share of the smaller of the two readings (admission and credit). q counts
  *   the credits with s ≥ STAKE.TRADABLE_MIN. The taper is BUDGET.TAPER at the credit's time.
- * - Reserves first: the living event boss's bag, then every announced airdrop (in landing order) reserve
- *   their price as the budget grows (planDrop rolls the drop's uniques at its announcement); a locked
- *   room's stash takes what is free at its first open (HW §10.17). Too dear → the rarity steps down
- *   (fitSlots); not one slot → a Worn weapon (field find) instead.
+ * - Reserves first: the living event boss's bag, then every announced airdrop (in landing order), then
+ *   every locked room whose key is in play (in the order the keys appeared) reserve their price as the
+ *   budget grows (planDrop rolls the drop's uniques at its announcement, keyAppeared the stash's when its
+ *   key first lies open to humans: rolled into an opened container or dropped by the NPC that carried it).
+ *   A stash reserve holds through the unlock until the room's first container is opened and is released
+ *   when the key leaves the room still locked (extracted, or expired on the ground or in a body). Too dear
+ *   → the rarity steps down (fitSlots); not one slot → a Worn weapon (field find) instead.
  * - Placement takes only what is free after the reserves, from credits older than PLACE_AFTER_MS,
  *   into untouched containers (never behind a still-locked gate) / carriers by TARGET_WEIGHT
  *   (pool-place.ts), ≥ PLACE_CLEAR_PX from living humans, retrying every RETRY_MS. Type, rarity,
@@ -49,6 +52,7 @@ import {
   rollFieldFinds,
   rollMint,
   rollStashUniques,
+  liveUnique,
   rvCents,
   slotPrice,
   stakeShare,
@@ -86,6 +90,15 @@ export interface MintInfo {
   atMs?: number;
 }
 
+/**
+ * The iDos shell build the game's clients run (env LOOT_SHELL_BUILD, HW §15; default 0 = the shell before build #1).
+ * Set it to 1 when shell build #1 is live: from then on T4 mints and Commander's bag may hold backpack_4.
+ */
+export function lootShellBuild(env: Readonly<Record<string, string | undefined>> = process.env): number {
+  const n = Number(env.LOOT_SHELL_BUILD?.trim());
+  return Number.isInteger(n) && n >= 0 ? n : 0;
+}
+
 /** An independent stream per label of this room (the loot seed is secret: never in BattleState). */
 function rngFor(seed: number, label: string): Rng {
   return mulberry32((seed ^ hash32(label)) >>> 0);
@@ -104,9 +117,14 @@ interface Credit {
   placeAt: number;
 }
 
-/** A budget mint waiting in an untouched container (re-placement, BUDGET.REPLACE_AFTER_MS). */
+/**
+ * A budget mint nobody has taken yet (re-placement, BUDGET.REPLACE_AFTER_MS): in untouched container `idx`, or on
+ * the floor of loot spot `spot` as ground item `gid` (idx −1).
+ */
 interface Placed {
   idx: number;
+  spot: number;
+  gid: string;
   since: number;
   moves: number;
 }
@@ -114,6 +132,14 @@ interface Placed {
 /** An announced airdrop's uniques and the slots they hold back (HW §10.5 "запланированный аирдроп"). */
 interface DropReserve {
   landAt: number;
+  items: LootUnique[];
+  price: number;
+  reserved: number;
+}
+
+/** A locked room's stash, reserved while its key is in play (HW §10.5 "тайник запертой комнаты"). */
+interface StashReserve {
+  lock: LockedRoom;
   items: LootUnique[];
   price: number;
   reserved: number;
@@ -149,8 +175,14 @@ export class MintSystem {
   private bagDone = false;
   /** Announced airdrops not landed yet, by drop number. */
   private readonly drops = new Map<number, DropReserve>();
-  /** Container mints not opened yet, by uid. */
+  /** Locked rooms whose key is in play, by lock id (insertion order = the order the keys appeared). */
+  private readonly stashes = new Map<number, StashReserve>();
+  /** Locked rooms whose stash was made this cycle. */
+  private readonly stashDone = new Set<number>();
+  /** Container mints not opened yet and loot-spot mints not picked up yet, by uid. */
   private readonly waiting = new Map<string, Placed>();
+  /** Loot spots that got a budget mint this cycle (one each). */
+  private readonly spotsUsed = new Set<number>();
   /** Re-placements done (tests, logs). */
   moved = 0;
 
@@ -158,7 +190,18 @@ export class MintSystem {
     private readonly m: Match,
     readonly enabled: boolean,
     readonly params: BudgetParams,
+    /** The clients' shell build (lootShellBuild): what the room may create (liveUnique). */
+    readonly shellBuild = 0,
   ) {}
+
+  /** A rolled unique as this room's clients can show it (LOOT_V2.SHELL_BUILD_OF / LIVE_FALLBACK). */
+  private live(u: LootUnique): LootUnique {
+    return liveUnique(u, this.shellBuild);
+  }
+
+  private liveAll(us: readonly LootUnique[]): LootUnique[] {
+    return us.map((u) => this.live(u));
+  }
 
   /** raids/open answered: the regulator's mint_mult and the legendary token (null = none). */
   configure(o: { mintMult?: number; legendaryToken?: string | null }): void {
@@ -185,11 +228,17 @@ export class MintSystem {
     return Math.max(0, Math.floor(this.budget() + 1e-9) - this.spent - this.reserved());
   }
 
-  /** Slots the reserves hold back now: the boss bag and the announced airdrops. */
+  /** Slots the reserves hold back now: the boss bag, the announced airdrops and the stashes of keys in play. */
   reserved(): number {
     let r = this.bag?.reserved ?? 0;
     for (const d of this.drops.values()) r += d.reserved;
+    for (const st of this.stashes.values()) r += st.reserved;
     return r;
+  }
+
+  /** The slots a locked room's stash holds back now (tests, logs); 0 when its key is not in play. */
+  stashReserve(lockId: number): number {
+    return this.stashes.get(lockId)?.reserved ?? 0;
   }
 
   /** May the next legendary draw stay legendary? */
@@ -252,26 +301,45 @@ export class MintSystem {
     let humans: Array<{ x: number; y: number }> | null = null;
     let cands: MintTarget[] | null = null;
     for (const [uid, p] of this.waiting) {
-      if (this.m.containers.stateOf(p.idx) !== CONTAINER_STATE.UNTOUCHED) {
+      const onFloor = p.spot >= 0;
+      if (onFloor ? this.m.ground.byId.get(p.gid)?.item.uid !== uid : this.m.containers.stateOf(p.idx) !== CONTAINER_STATE.UNTOUCHED) {
         this.waiting.delete(uid);
         continue;
       }
       if (clock - p.since < BUDGET.REPLACE_AFTER_MS) continue;
-      const spot = this.m.map.containers[p.idx]!;
+      const at = onFloor ? this.m.map.lootSpots[p.spot]! : this.m.map.containers[p.idx]!;
       humans ??= this.m.allRuntimes().filter((rt) => !rt.isNpc && rt.pub.alive).map((rt) => rt.pub);
-      if (humans.some((h) => (h.x - spot.x) ** 2 + (h.y - spot.y) ** 2 < clear2)) continue;
+      if (humans.some((h) => (h.x - at.x) ** 2 + (h.y - at.y) ** 2 < clear2)) continue;
       p.since = clock;
-      cands ??= mintCandidates(this.m, BUDGET.PLACE_CLEAR_PX).filter((c) => c.container >= 0);
-      const t = pickTarget(cands.filter((c) => c.container !== p.idx), rngFor(this.m.lootSeed, `move:${uid}:${p.moves}`));
+      // Containers and loot spots (a carrier is never a re-placement target: it would show the move).
+      cands ??= mintCandidates(this.m, BUDGET.PLACE_CLEAR_PX).filter((c) => !c.npc);
+      const t = pickTarget(
+        cands.filter((c) => (onFloor ? c.spot !== p.spot : c.container !== p.idx)),
+        rngFor(this.m.lootSeed, `move:${uid}:${p.moves}`),
+      );
       if (!t) continue;
-      const it = this.m.containers.withdrawMinted(p.idx, uid);
+      let it: ItemLike | null;
+      if (onFloor) {
+        const g = this.m.ground.byId.get(p.gid);
+        it = g ? { ...g.item } : null;
+        if (g) this.m.ground.remove(this.m, p.gid);
+      } else it = this.m.containers.withdrawMinted(p.idx, uid);
       if (!it) {
         this.waiting.delete(uid);
         continue;
       }
-      this.m.containers.placeMinted(t.container, it);
-      cands = cands.filter((c) => c.container !== t.container);
-      p.idx = t.container;
+      if ((t.spot ?? -1) >= 0) {
+        p.gid = this.dropOnSpot(t.spot!, it);
+        p.spot = t.spot!;
+        p.idx = -1;
+        cands = cands.filter((c) => c.spot !== t.spot);
+      } else {
+        this.m.containers.placeMinted(t.container, it);
+        p.idx = t.container;
+        p.spot = -1;
+        p.gid = "";
+        cands = cands.filter((c) => c.container !== t.container);
+      }
       p.moves++;
       this.moved++;
     }
@@ -288,21 +356,43 @@ export class MintSystem {
     if (!kind) return;
     if (!this.bag) {
       if (this.budget() < 1) return;
-      const items = rollBossBag(rngFor(this.m.lootSeed, `bag:${kind}`), kind, this.legendaryAllowed());
+      const items = this.liveAll(rollBossBag(rngFor(this.m.lootSeed, `bag:${kind}`), kind, this.legendaryAllowed()));
       this.bag = { kind, items, price: items.reduce((s, u) => s + slotPrice(rvCents(u.def, u.rarity), this.tier), 0), reserved: 0 };
     }
     const room = Math.max(0, Math.floor(this.budget() + 1e-9) - this.spent);
     this.bag.reserved = Math.min(this.bag.price, room);
   }
 
-  /** Announced airdrops reserve what the bag left, the earliest landing first. */
+  /** Announced airdrops reserve what the bag left, the earliest landing first; then the stashes of keys in play. */
   private reserveDrops(): void {
-    if (this.drops.size === 0) return;
+    if (this.drops.size === 0 && this.stashes.size === 0) return;
     let room = Math.max(0, Math.floor(this.budget() + 1e-9) - this.spent - (this.bag?.reserved ?? 0));
     for (const d of [...this.drops.values()].sort((a, b) => a.landAt - b.landAt)) {
       d.reserved = Math.min(d.price, room);
       room -= d.reserved;
     }
+    for (const st of this.stashes.values()) {
+      st.reserved = Math.min(st.price, room);
+      room -= st.reserved;
+    }
+  }
+
+  /**
+   * Objectives: the key of locked room `lock` now lies open to humans (rolled into a container on its first open, or
+   * in the body of the NPC that carried it). The stash is rolled now from its own stream and reserves its price
+   * from here on (HW §10.5). Once per room and cycle.
+   */
+  keyAppeared(lock: LockedRoom): void {
+    if (!this.enabled || this.stashes.has(lock.id) || this.stashDone.has(lock.id)) return;
+    const items = this.liveAll(rollStashUniques(rngFor(this.m.lootSeed, `stash:${lock.id}`), lock.tier, this.legendaryAllowed() && lock.tier >= 4));
+    const price = items.reduce((sum, u) => sum + slotPrice(rvCents(u.def, u.rarity), this.tier), 0);
+    this.stashes.set(lock.id, { lock, items, price, reserved: 0 });
+    this.reserveDrops();
+  }
+
+  /** Objectives: the key of room `lockId` left the map while the room is still locked: its reserve is released. */
+  keyLeft(lockId: number): void {
+    if (this.stashes.delete(lockId)) this.reserveDrops();
   }
 
   /**
@@ -311,7 +401,7 @@ export class MintSystem {
    */
   planDrop(n: number, landAt: number): void {
     if (!this.enabled || this.drops.has(n)) return;
-    const items = rollAirdropUniques(rngFor(this.m.lootSeed, `drop:${n}`), this.tier, this.legendaryAllowed());
+    const items = this.liveAll(rollAirdropUniques(rngFor(this.m.lootSeed, `drop:${n}`), this.tier, this.legendaryAllowed()));
     const price = items.reduce((s, u) => s + slotPrice(rvCents(u.def, u.rarity), this.tier), 0);
     this.drops.set(n, { landAt, items, price, reserved: 0 });
     this.reserveDrops();
@@ -332,7 +422,7 @@ export class MintSystem {
         this.nextTryAt = clock + BUDGET.RETRY_MS;
         return;
       }
-      const roll = rollMint(mintRng(this.m.lootSeed, this.n), mintTableTier(t.tier), this.legendaryAllowed());
+      const roll = this.live(rollMint(mintRng(this.m.lootSeed, this.n), mintTableTier(t.tier), this.legendaryAllowed()));
       const u = fitSlots(roll, free, this.tier);
       if (!u) return;
       const price = slotPrice(rvCents(u.def, u.rarity), this.tier);
@@ -343,9 +433,36 @@ export class MintSystem {
       }
       this.n++;
       this.register(it, u, { src: "mint", tier: this.tier, slots: price, placed: true });
-      if (t.container >= 0) this.waiting.set(it.uid, { idx: t.container, since: clock, moves: 0 });
+      if (t.container >= 0) this.waiting.set(it.uid, { idx: t.container, spot: -1, gid: "", since: clock, moves: 0 });
+      else if ((t.spot ?? -1) >= 0) {
+        this.waiting.set(it.uid, { idx: -1, spot: t.spot!, gid: this.spotGid.get(it.uid) ?? "", since: clock, moves: 0 });
+        this.spotGid.delete(it.uid);
+      }
       free -= price;
     }
+  }
+
+  // ---------------------------------------------------------------- loot spots (HW §10.5 "точки лута T2+")
+
+  /** Has loot spot `i` had its budget mint this cycle? */
+  lootSpotUsed(i: number): boolean {
+    return this.spotsUsed.has(i);
+  }
+
+  /** Ground ids of the loot-spot mints just placed (placeInto → place()). */
+  private readonly spotGid = new Map<string, string>();
+
+  /** pool-place placeInto: a registered mint onto loot spot `i`'s floor (map floor loot: never expires). */
+  placeOnSpot(i: number, it: ItemLike): boolean {
+    if (this.spotsUsed.has(i) || !this.m.map.lootSpots[i]) return false;
+    this.spotGid.set(it.uid, this.dropOnSpot(i, it));
+    return true;
+  }
+
+  private dropOnSpot(i: number, it: ItemLike): string {
+    const spot = this.m.map.lootSpots[i]!;
+    this.spotsUsed.add(i);
+    return this.m.ground.add(this.m, it, spot.x, spot.y).id;
   }
 
   // ---------------------------------------------------------------- creation
@@ -419,17 +536,26 @@ export class MintSystem {
   airdrop(n: number, rng: Rng): ItemLike[] {
     if (!this.enabled) return [];
     const d = this.drops.get(n);
-    const items = d?.items ?? rollAirdropUniques(rng, this.tier, this.legendaryAllowed());
+    const items = d?.items ?? this.liveAll(rollAirdropUniques(rng, this.tier, this.legendaryAllowed()));
     const avail = (d?.reserved ?? 0) + this.free();
     this.drops.delete(n);
     return this.bundle(items, avail, d ? rngFor(this.m.lootSeed, `dropworn:${n}`) : rng);
   }
 
-  /** The stash of locked room `lock` (on the first open of its first container), from the free budget. */
+  /**
+   * The stash of locked room `lock` (on the first open of its first container): the uniques keyAppeared rolled,
+   * from their reserve and what else is free (a room opened without a reserve — its key never seen — rolls now
+   * from the free budget).
+   */
   stash(lock: LockedRoom): ItemLike[] {
-    if (!this.enabled) return [];
+    if (!this.enabled || this.stashDone.has(lock.id)) return [];
+    this.stashDone.add(lock.id);
     const rng = rngFor(this.m.lootSeed, `stash:${lock.id}`);
-    return this.bundle(rollStashUniques(rng, lock.tier, this.legendaryAllowed() && lock.tier >= 4), this.free(), rng);
+    const st = this.stashes.get(lock.id);
+    const items = st?.items ?? this.liveAll(rollStashUniques(rng, lock.tier, this.legendaryAllowed() && lock.tier >= 4));
+    const avail = (st?.reserved ?? 0) + this.free();
+    this.stashes.delete(lock.id);
+    return this.bundle(items, avail, st ? rngFor(this.m.lootSeed, `stashworn:${lock.id}`) : rng);
   }
 
   /** The event boss died: its bag, from the reserve (and what else is free), into the corpse. */
@@ -439,7 +565,7 @@ export class MintSystem {
     const kind = this.m.npcs.info(rt)?.kind;
     if (!kind) return [];
     const rng = rngFor(this.m.lootSeed, `bag:${kind}`);
-    const items = this.bag?.items ?? rollBossBag(rng, kind, this.legendaryAllowed());
+    const items = this.bag?.items ?? this.liveAll(rollBossBag(rng, kind, this.legendaryAllowed()));
     const avail = (this.bag?.reserved ?? 0) + this.free();
     if (this.bag) this.bag.reserved = 0;
     this.bag = null;

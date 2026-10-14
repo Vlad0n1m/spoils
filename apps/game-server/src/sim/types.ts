@@ -7,6 +7,7 @@
  * what the client knows entities by).
  */
 
+import type { FoundBook } from "./found.js";
 import type { Trail } from "./lag-comp.js";
 import type { HitRing } from "./recap.js";
 import type {
@@ -239,6 +240,8 @@ export interface PlayerRuntime {
   firedUids: Set<string>;
   /** Loot v2: uids of the weapons that wore out to 0 on the way out (PlayerExitReport.wornOut). */
   wornOut: string[];
+  /** GS P-2: fungible units this human found here (sim/found.ts; created on the first find). */
+  found?: FoundBook;
   /** The web applied this entry's exit (the room merges the receipt into the outcome). */
   exitSettled: boolean;
   /**

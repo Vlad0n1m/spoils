@@ -159,15 +159,18 @@ test("planPlace fuzz: applying plans never overfills a stack, uses only valid sl
 
 test("slot keys: pockets, bag slots by level, 'bp' is not a bag slot", () => {
   assert.equal(POCKET_SLOTS, 4);
-  assert.deepEqual([...BACKPACK_SLOTS], [0, 6, 10, 16]);
+  assert.deepEqual([...BACKPACK_SLOTS], [0, 6, 10, 16, 20]);
   assert.deepEqual(bagKeys(0), []);
   assert.equal(bagKeys(1).length, 6);
   assert.equal(bagKeys(3).at(-1), "b15");
+  assert.equal(bagKeys(4).at(-1), "b19", "backpack_4 Expedition pack: 20 slots (HW §10.9)");
   assert.deepEqual(bagKeys(7), []);
   assert.equal(isBagKey("bp"), false);
-  assert.equal(isBagKey("b0") && isBagKey("b15"), true);
-  for (const k of ["w1", "w2", "armor", "bp", "p0", "p3", "b0", "b9", "b10", "b15"]) assert.ok(isSlotKey(k), k);
-  for (const k of ["p4", "b16", "b", "w3", "", "constructor", 5]) assert.ok(!isSlotKey(k), String(k));
+  assert.equal(isBagKey("b0") && isBagKey("b15") && isBagKey("b19"), true);
+  for (const k of ["w1", "w2", "armor", "bp", "p0", "p3", "b0", "b9", "b10", "b15", "b16", "b19"]) assert.ok(isSlotKey(k), k);
+  for (const k of ["p4", "b20", "b", "w3", "", "constructor", 5]) assert.ok(!isSlotKey(k), String(k));
+  assert.equal(bpLevelOf(new Map([["bp", it("backpack_4")]])), 4);
+  assert.equal(storageKeys(new Map([["bp", it("backpack_4")]])).length, POCKET_SLOTS + 20);
   const s = new Map<string, ItemLike>([["bp", it("backpack_2")]]);
   assert.deepEqual(storageKeys(s), ["p0", "p1", "p2", "p3", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9"]);
   assert.deepEqual(allKeys(s).slice(0, 4), ["w1", "w2", "armor", "bp"]);

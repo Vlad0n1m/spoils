@@ -250,6 +250,23 @@ describe("season points", () => {
     assert.equal((await rows(solo)).length, 0);
   });
 
+  test("extract (GS P-2): junk the extractor did not find here (foundQty) adds no loot value; a partly found stack counts its found units", async () => {
+    const a = await makeUser(db);
+    const g = await guild("FND", a);
+    const gpu = { uid: "", def: "junk_gpu", qty: 2, rarity: 3, dur: 0 };
+    // Taken from a body / another raider's drop: sold as usual, but only the flat extract points.
+    const { out } = await raid(a, 12, { extracted: [{ ...gpu, foundQty: 0 }] });
+    assert.ok(out.sold.reduce((x, l) => x + l.cr, 0) > 0, "the junk still sells");
+    assert.deepEqual((await rows(a)).map((r) => [r.source, r.points, r.guild_id]), [["extract", SEASON.EXTRACT_POINTS, g]]);
+    // One of two found: half the line's CR is loot value.
+    const b = await makeUser(db);
+    await guild("FNE", b);
+    const { out: o2 } = await raid(b, 12, { extracted: [{ ...gpu, foundQty: 1 }] });
+    const half = Math.floor(o2.sold.reduce((x, l) => x + l.cr, 0) / 2);
+    const want = SEASON.EXTRACT_POINTS + Math.min(SEASON.LOOT_MAX_POINTS, Math.floor(half / SEASON.LOOT_CR_PER_POINT));
+    assert.deepEqual((await rows(b)).map((r) => [r.source, r.points]), [["extract", want]]);
+  });
+
   test("boss kills pay per boss on an extract (any time on the map); dying with the kill pays nothing; an exit replay pays nothing twice", async () => {
     const a = await makeUser(db);
     await guild("BOS", a);

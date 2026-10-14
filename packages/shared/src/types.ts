@@ -42,6 +42,11 @@ export interface SettledItem {
    * the extracting user; anyone else gets DOG_TAG.NON_KILLER_MULT.
    */
   by?: string;
+  /**
+   * GS P-2 on a fungible line of an extract (junk; resources with WP-10): how many of `qty` units the extractor first
+   * took from the game this session (game-server sim/found.ts). Absent = an older server: every unit counts.
+   */
+  foundQty?: number;
 }
 
 /** A locked loadout as accepted by raids/enter (EntryResponse.snapshot). */

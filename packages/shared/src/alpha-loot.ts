@@ -35,11 +35,25 @@ export const LOOT_V2 = {
   FIELD_SALT: 0xf1e1_d0f5,
   MINT_SALT: 0x5e1f_a11d,
   /**
-   * Defs the rules book names that the live client cannot show yet: backpack_4 "Expedition pack"
-   * (20 slots) arrives with shell build #1; until then a T4 mint of it is a backpack_3.
+   * Defs that need a newer client than the live iDos shell (HW §15): the shell build that first shows each one, and
+   * what a room mints instead until its clients run that build (liveUnique; the game server's LOOT_SHELL_BUILD).
+   * backpack_4 "Expedition pack" (20 slots) comes with shell build #1: before it a T4 mint of it is a backpack_3.
    */
+  SHELL_BUILD_OF: { backpack_4: 1 } as Readonly<Record<string, number>>,
   LIVE_FALLBACK: { backpack_4: "backpack_3" } as Readonly<Record<string, string>>,
 } as const;
+
+/**
+ * `u` as a room whose clients run shell build `shellBuild` may create it: a def that needs a newer build becomes
+ * its LIVE_FALLBACK (same rarity rule: gear rarity = level − 1, durability kept). Draws are made before this, so
+ * the rng streams never depend on the build.
+ */
+export function liveUnique(u: LootUnique, shellBuild: number): LootUnique {
+  const need = LOOT_V2.SHELL_BUILD_OF[u.def];
+  if (need === undefined || shellBuild >= need) return u;
+  const f = LOOT_V2.LIVE_FALLBACK[u.def];
+  return f && itemDef(f) ? { ...u, def: f, rarity: gearRarity(f) } : u;
+}
 
 /** The mint table tier of a container in a zone of `tier` (Steppe zones 0..4; the wilds roll as T1). */
 export function mintTableTier(tier: number): TileTier {

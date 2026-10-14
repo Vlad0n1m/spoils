@@ -257,7 +257,38 @@ export class Objectives {
       out.push(...this.roll(rng, STRONGROOM_LOOT, LOCK.STRONGROOM_ROLLS));
       this.rolled.strongroom++;
     }
+    this.onKeysSeen(out);
     return out;
+  }
+
+  /** The locked room a room key def opens (this map's locks), else null. */
+  lockOfKey(def: string): LockedRoom | null {
+    for (const l of this.locks) if (l.key === def) return l;
+    return null;
+  }
+
+  /**
+   * Loot v2 stash reserve (HW §10.5): keys among `items` now lie open to humans — a container's contents on its
+   * first open, the body of the NPC that carried one. Each still-locked room reserves its stash (Match.mint).
+   */
+  onKeysSeen(items: readonly ItemLike[]): void {
+    if (!this.enabled) return;
+    for (const it of items) {
+      const l = this.lockOfKey(it.def);
+      if (l && this.open[l.id] !== LOCK_STATE.OPEN) this.m.mint.keyAppeared(l);
+    }
+  }
+
+  /**
+   * Keys among `items` left the map (extracted, or expired on the ground / in a body): a room still locked
+   * releases its stash reserve. A key used at its gate is consumed by the unlock, never reported here.
+   */
+  onKeysGone(items: readonly ItemLike[]): void {
+    if (!this.enabled) return;
+    for (const it of items) {
+      const l = this.lockOfKey(it.def);
+      if (l && this.open[l.id] !== LOCK_STATE.OPEN) this.m.mint.keyLeft(l.id);
+    }
   }
 
   /** boss.ts equipBoss: a key this boss carries this cycle. */
@@ -285,6 +316,17 @@ export class Objectives {
     if (!this.enabled) return false;
     const l = lockOfContainer(this.m.map, idx);
     return !!l && this.open[l.id] === LOCK_STATE.LOCKED;
+  }
+
+  /** Is the point inside a locked room whose gate is still locked (truth)? */
+  pointLocked(x: number, y: number): boolean {
+    if (!this.enabled) return false;
+    for (const l of this.locks) {
+      if (this.open[l.id] === LOCK_STATE.OPEN) continue;
+      const r = l.room;
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return true;
+    }
+    return false;
   }
 
   /** Is lock `id` open (truth)? */

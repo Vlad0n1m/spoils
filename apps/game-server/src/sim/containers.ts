@@ -29,6 +29,7 @@
  * and match end. Movement and damage do not close it (prediction stays untouched).
  */
 
+import { onFungibleTaken } from "./found.js";
 import {
   BACKPACK_SLOTS,
   CACHE,
@@ -551,15 +552,19 @@ export class ContainerSystem {
    * WORLD v6 (A6): remove every corpse whose time is up (expiry order = death order, so this only
    * looks at the head of the queue). Open searches close first (nothing is half-moved). Returns the
    * tracked uniques still inside (loot v2: destroyed, MatchEndReport.expired); fungibles just vanish.
+   * `onGone` sees every item that vanishes (room keys free their stash reserve).
    */
-  expireCorpses(clock: number): ItemLike[] {
+  expireCorpses(clock: number, onGone?: (it: ItemLike) => void): ItemLike[] {
     const out: ItemLike[] = [];
     while (this.expHead < this.expQueue.length) {
       const t = this.expQueue[this.expHead]!;
       if (t.corpse!.expiresAt > clock) break;
       this.expHead++;
       for (const rt of [...t.searchers]) closeSearch(this.m, rt, "expired");
-      for (const it of this.remaining(t)) if (isTrackedUnique(it)) out.push(it);
+      for (const it of this.remaining(t)) {
+        onGone?.(it);
+        if (isTrackedUnique(it)) out.push(it);
+      }
       this.targets.delete(t.key);
       this.active.delete(t);
       const k = this.corpseList.indexOf(t);
@@ -905,6 +910,8 @@ function takeSlot(m: Match, rt: PlayerRuntime, t: SearchTarget, key: string, qty
   else src.qty -= placed;
   // Loot v2: the first human to take a created unique fixes its class and find record (sim/mint.ts).
   if (item.uid) m.mint.onPick(rt, item);
+  // GS P-2: junk out of anything but a human body is this human's find (sim/found.ts).
+  else onFungibleTaken(rt, item.def, placed, t.kind === "corpse" && !t.npcCorpse ? "human" : "game");
   fixActive(rt);
   if (touched || (rt.reloadKey !== "" && !s.get(rt.reloadKey))) cancelReload(rt);
   return { placed };

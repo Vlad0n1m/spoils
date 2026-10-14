@@ -9,6 +9,7 @@ import {
   downgradeUnique,
   fitSlots,
   liveDef,
+  liveUnique,
   mintRng,
   mintTableTier,
   rollAirdropUniques,
@@ -48,7 +49,7 @@ test("rollMint: deterministic, live defs, weapon share and durability by MINT_TA
       if (a.rarity === 3 && isWeapon(a)) legendary++;
       const b = rollMint(mintRng(42, n), t, false);
       if (b.rarity === 3 && isWeapon(b)) legendaryNoToken++;
-      assert.notEqual(b.def, "backpack_4", "backpack_4 waits for shell build #1");
+      if (t < 4) assert.notEqual(a.def, "backpack_4", "backpack_4 only on T4 (HW §10.9)");
     }
     assert.ok(Math.abs(weapons / N - tab.weaponShare) < 0.03, `T${t} weapon share ${(weapons / N).toFixed(3)}`);
     assert.equal(legendaryNoToken, 0, "no token, no legendary");
@@ -82,21 +83,34 @@ test("legendary without the token drops as epic (HW §10.5): same draws, same we
   check("Commander bag", (n, t) => rollBossBag(mintRng(10, n), "commander", t));
 });
 
-test("budget mints average RV.AVG_MINT of their tier (live defs: backpack_4 counts as backpack_3 until build #1)", () => {
+test("budget mints average RV.AVG_MINT of their tier (backpack_4 at its own RV; before shell build #1 it is a backpack_3)", () => {
   for (const t of TILE_TIERS) {
-    let rv = 0;
+    let rv = 0, rvLive = 0;
     const N = 8000;
     for (let n = 0; n < N; n++) {
       const u = rollMint(mintRng(7, n), t, true);
       rv += rvCents(u.def, u.rarity);
+      const l = liveUnique(u, 0);
+      rvLive += rvCents(l.def, l.rarity);
     }
     const mean = rv / N;
-    const tol = t === 4 ? 0.08 : 0.05;
-    assert.ok(Math.abs(mean / RV.AVG_MINT[t] - 1) < tol, `T${t} mean RV ${mean.toFixed(0)} vs ${RV.AVG_MINT[t]}`);
+    assert.ok(Math.abs(mean / RV.AVG_MINT[t] - 1) < 0.05, `T${t} mean RV ${mean.toFixed(0)} vs ${RV.AVG_MINT[t]}`);
+    if (t < 4) assert.equal(rvLive, rv, "below T4 nothing waits for a shell build");
+    else assert.ok(rvLive < rv && Math.abs(rvLive / N / RV.AVG_MINT[t] - 1) < 0.08, `T4 before build #1 ${(rvLive / N).toFixed(0)}`);
   }
-  assert.equal(liveDef("backpack_4"), "backpack_3");
+  assert.equal(liveDef("backpack_4"), "backpack_4");
   assert.equal(liveDef("rifle"), "rifle");
   assert.equal(liveDef("nope"), null);
+});
+
+test("liveUnique: backpack_4 needs shell build #1; before it the same draw is a backpack_3, durability kept", () => {
+  const bp4 = { def: "backpack_4", rarity: 3 as const, dur: 91 };
+  assert.deepEqual(liveUnique(bp4, 0), { def: "backpack_3", rarity: 2, dur: 91 });
+  assert.deepEqual(liveUnique(bp4, LOOT_V2.SHELL_BUILD_OF.backpack_4!), bp4);
+  assert.deepEqual(liveUnique({ def: "rifle", rarity: 3 }, 0), { def: "rifle", rarity: 3 });
+  const d = itemDef("backpack_4")!;
+  assert.deepEqual([d.cat, d.bpLevel, d.rarity, d.unique], ["backpack", 4, 3, true]);
+  assert.equal(slotsOf([bp4], 4), slotsOf([{ def: "backpack_4", rarity: 3 }], 4));
 });
 
 test("downgradeUnique steps rarity / level down to the bottom; fitSlots fits the free budget or gives null", () => {
@@ -204,7 +218,7 @@ test("stashes and boss bags: rare+ weapons; T3 stash never legendary; gear one l
       assert.equal(out.length, 2);
       out.forEach(legal);
       assert.ok(isWeapon(out[0]!) && out[0]!.rarity >= 1 && out[0]!.rarity <= 2, "no token: never legendary");
-      assert.ok(bag.gear.some((g) => liveDef(g.def) === out[1]!.def), `${kind} gear ${out[1]!.def}`);
+      assert.ok(bag.gear.some((g) => g.def === out[1]!.def), `${kind} gear ${out[1]!.def}`);
     }
   }
 });

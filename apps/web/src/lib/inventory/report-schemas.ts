@@ -40,7 +40,9 @@ export const settledItemSchema = z.object({
   victim: z.string().max(64).optional(),
   /** WORLD v6 (D22): dog tag killer userId. */
   by: z.string().max(64).optional(),
-}) satisfies z.ZodType<SettledItem>;
+  /** GS P-2: units of a fungible extract line the extractor found this session (≤ qty; absent = older server). */
+  foundQty: z.number().int().min(0).max(10_000).optional(),
+}).refine((s) => s.foundQty === undefined || s.foundQty <= s.qty, { message: "foundQty above qty" }) satisfies z.ZodType<SettledItem>;
 
 export const gameServerBootSchema = z.object({
   serverId: z.string().min(1).max(64),

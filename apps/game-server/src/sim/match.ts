@@ -116,6 +116,7 @@ import { GROUND_DROPS_PER_USER, GroundStore, autoPickup, dropSpot, findDropPile,
 import { Ledger, cloneItem, isTrackedUnique, makeItem, toPlain, toSettled } from "./items.js";
 import { NpcSystem, type NpcSpawn } from "./npc.js";
 import { MintSystem } from "./mint.js";
+import { markFound } from "./found.js";
 import { mintTargetCount } from "./pool-place.js";
 import { pickDropSpawn, pickEntrySpawn, pickFirstRaidSpawn, type PartyDropAnchor } from "./spawn.js";
 import { deliverSounds, emitSound, footstep } from "./sound.js";
@@ -224,6 +225,11 @@ export interface MatchOptions {
    * map; the battle room always passes true.
    */
   mint?: boolean;
+  /**
+   * The iDos shell build the room's clients run (HW §15; env LOOT_SHELL_BUILD, default 0): defs that need a newer
+   * one (LOOT_V2.SHELL_BUILD_OF — backpack_4 from build #1) are minted as their LOOT_V2.LIVE_FALLBACK.
+   */
+  shellBuild?: number;
   /** Legacy roster mode (tests, harness): accepted loadouts (by userId, or as an array). World entries bring theirs via addHuman. */
   loadouts?: LoadoutMap | readonly LoadoutSnapshot[];
   /** Legacy roster mode (tests, harness): uniques allocated by container key. World rooms mint their own (sim/mint.ts). */
@@ -389,7 +395,7 @@ export class Match {
     this.lootSeed = (opts.lootSeed ?? seed) >>> 0;
     this.world = opts.world ? { ...opts.world, durationMs: WORLD.MAP_MS } : null;
     // Loot v2: the Steppe shard-cycle is one budget room (STEPPE_BUDGET); the hex tiles pass theirs (WP-7).
-    this.mint = new MintSystem(this, opts.mint ?? false, steppeBudgetParams());
+    this.mint = new MintSystem(this, opts.mint ?? false, steppeBudgetParams(), opts.shellBuild ?? 0);
     this.state.phase = this.world ? "open" : "drop";
     this.state.startedAt = this.world ? this.world.cycleStartsAt : this.now();
     this.state.clockMs = 0;
@@ -1187,8 +1193,10 @@ export class Match {
    * reason expire); fungibles just vanish. Time-ordered queues: no scan of all items.
    */
   private expireTick(): void {
-    const ground = this.ground.expire(this, this.clock);
-    const corpses = this.containers.expireCorpses(this.clock);
+    // A room key that vanishes with its pile or body leaves the map: its room's stash reserve is freed.
+    const gone = (it: ItemLike) => this.objectives.onKeysGone([it]);
+    const ground = this.ground.expire(this, this.clock, gone);
+    const corpses = this.containers.expireCorpses(this.clock, gone);
     for (const it of [...ground, ...corpses]) {
       this.ledger.resolve(it, "expired");
       this.expired.push(toPlain(it));
@@ -1272,6 +1280,9 @@ export class Match {
     rt.dropped = parts.dropped ?? [];
     for (const it of extracted) this.ledger.resolve(it, "extract");
     for (const it of lost) this.ledger.resolve(it, "lost");
+    // A room key carried off the map (extracted, or lost with its holder): a still-locked room frees its stash reserve.
+    this.objectives.onKeysGone(extracted);
+    this.objectives.onKeysGone(lost);
     const settle = (it: ItemLike): SettledItem => {
       const out = toSettled(it);
       if (it.def === "junk_dogtag" && it.ref) {
@@ -1289,7 +1300,8 @@ export class Match {
       atMs: this.clock,
       kills: rt.self.kills,
       level: rt.level,
-      extracted: extracted.map(settle),
+      // GS P-2: an extract's junk lines say how much of each the extractor found here (sim/found.ts).
+      extracted: exit === "extract" ? markFound(rt, extracted.map(settle)) : extracted.map(settle),
       lost: lost.map(settle),
       destroyed: rt.destroyed.map(settle),
       stats: { ...rt.stats },

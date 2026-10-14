@@ -10,7 +10,7 @@
  */
 
 import { SEARCH } from "./constants.js";
-import { BACKPACK_SLOTS, POCKET_SLOTS, itemDef, type ItemDef } from "./item-defs.js";
+import { BACKPACK_SLOTS, POCKET_SLOTS, itemDef, type BpLevel, type ItemDef } from "./item-defs.js";
 import { armorIsUpgrade } from "./items.js";
 import type { ContainerKind } from "./map/types.js";
 
@@ -53,21 +53,21 @@ export type InvErrCode =
   | "ground_full";
 
 export function isSlotKey(k: unknown): k is SlotKey {
-  return typeof k === "string" && (EQUIP_KEYS.includes(k as EquipKey) || /^p[0-3]$/.test(k) || /^b(?:\d|1[0-5])$/.test(k));
+  return typeof k === "string" && (EQUIP_KEYS.includes(k as EquipKey) || /^p[0-3]$/.test(k) || /^b(?:\d|1\d)$/.test(k));
 }
 
-/** b0..b15 — NOT "bp" (a plain startsWith("b") check would treat the backpack slot as a bag slot). */
+/** b0..b19 — NOT "bp" (a plain startsWith("b") check would treat the backpack slot as a bag slot). */
 export function isBagKey(k: string): boolean {
   return /^b\d/.test(k);
 }
 
-export function bpLevelOf(s: SlotStore): 0 | 1 | 2 | 3 {
+export function bpLevelOf(s: SlotStore): 0 | BpLevel {
   const b = s.get("bp");
   return b ? (itemDef(b.def)?.bpLevel ?? 0) : 0;
 }
 
 export function bagKeys(level: number): SlotKey[] {
-  return Array.from({ length: BACKPACK_SLOTS[level as 0 | 1 | 2 | 3] ?? 0 }, (_, i) => `b${i}` as SlotKey);
+  return Array.from({ length: BACKPACK_SLOTS[level as 0 | BpLevel] ?? 0 }, (_, i) => `b${i}` as SlotKey);
 }
 
 /** Pockets then backpack slots: the auto-place order. */

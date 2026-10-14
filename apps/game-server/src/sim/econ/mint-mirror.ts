@@ -44,7 +44,7 @@ export function npcPriceMinor(item: { def: string; rarity: number; dur: number }
       : d.cat === "armor"
         ? NPC_PRICE_MINOR.armor[d.armorLevel ?? 1]
         : d.cat === "backpack"
-          ? NPC_PRICE_MINOR.backpack[d.bpLevel ?? 1]
+          ? NPC_PRICE_MINOR.backpack[Math.min(3, d.bpLevel ?? 1) as 1 | 2 | 3] // backpack_4: no old NPC price, the L3 one
           : 0;
   return Math.round(base * (0.6 + (0.4 * Math.max(0, Math.min(100, item.dur))) / 100));
 }
