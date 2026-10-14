@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { SEASON_RULES } from "@extract/shared";
 import { countAndSample, type CheckDef } from "./check";
 
 /**
@@ -13,6 +14,12 @@ import { countAndSample, type CheckDef } from "./check";
  *   was closed with (points + bonus ≤ Σ the guild's rows of that week that are not held; a later leave before
  *   the lock only lowers the journal's S over holders, never raises it above the cache's rows). Sample
  *   `season:guild:week`.
+ * - season_scored_items: every item with scored_at (GS P-2) is in exactly one extract row — the row of the entry
+ *   that created it (its first item_events ref, else found_entry_id), not voided away as a duplicate. Sample `id`.
+ * - season_roster_score: after T−21 the guild score counts by season_rosters only — the cache of a guild week
+ *   closed (written) after the season's roster lock equals Σ the rows of that guild week by its roster members, as
+ *   the journal stood when the cache was written (rows and marks up to updated_at: a later void or hold never
+ *   trips it). Sample `season:guild:week`.
  */
 export const seasonUserWeeksCheck: CheckDef = {
   key: "season_user_weeks",
@@ -80,4 +87,57 @@ export const seasonGuildWeeksCheck: CheckDef = {
     ),
 };
 
-export const SEASON_CHECKS: readonly CheckDef[] = [seasonUserWeeksCheck, seasonCompensationsCheck, seasonClaimsCheck, seasonGuildWeeksCheck];
+export const seasonScoredItemsCheck: CheckDef = {
+  key: "season_scored_items",
+  title: "Предмет с scored_at — ровно в одной строке extract (своей сессии, P-2)",
+  run: (tx) =>
+    countAndSample(
+      tx,
+      sql`
+      with i as (
+        select it.id, coalesce((select e.ref_id from item_events e where e.item_id = it.id order by e.id limit 1), it.found_entry_id::text) as entry
+        from items it where it.scored_at is not null
+      )
+      select i.id::text as id from i
+      where (select count(*) from season_points p where p.source = 'extract' and p.voids_id is null
+        and (p.ref_id = i.entry or p.ref_id = lower(i.entry))) <> 1`,
+    ),
+};
+
+export const seasonRosterScoreCheck: CheckDef = {
+  key: "season_roster_score",
+  title: "После T−21 счёт гильдии — только по season_rosters (кэш закрытой недели = строки состава)",
+  run: (tx) =>
+    countAndSample(
+      tx,
+      sql`
+      with w as (
+        select w.season_id, w.guild_id, w.week, w.points + w.bonus as cached, w.updated_at
+        from season_guild_weeks w join seasons s on s.id = w.season_id
+        where w.closed and s.status <> 'preseason'
+          and w.updated_at >= coalesce(s.roster_lock_at, s.ends_at - make_interval(days => ${SEASON_RULES.ROSTER_LOCK_DAYS}))
+          and exists (select 1 from season_rosters r where r.season_id = w.season_id)
+      ),
+      j as (
+        select w.season_id, w.guild_id, w.week, coalesce(sum(p.points), 0)::bigint as s
+        from w
+        left join season_points p on p.season_id = w.season_id and p.guild_id = w.guild_id and p.week = w.week and p.at <= w.updated_at
+          and exists (select 1 from season_rosters r where r.season_id = p.season_id and r.guild_id = p.guild_id and r.user_id = p.user_id)
+          and coalesce((select m.kind from season_point_marks m where m.point_id = p.id and m.at <= w.updated_at
+            order by m.at desc, m.id desc limit 1), 'release') <> 'hold'
+        group by 1, 2, 3
+      )
+      select w.season_id || ':' || w.guild_id::text || ':' || w.week::text as id
+      from w join j on j.season_id = w.season_id and j.guild_id = w.guild_id and j.week = w.week
+      where w.cached <> greatest(j.s, 0)`,
+    ),
+};
+
+export const SEASON_CHECKS: readonly CheckDef[] = [
+  seasonUserWeeksCheck,
+  seasonCompensationsCheck,
+  seasonClaimsCheck,
+  seasonGuildWeeksCheck,
+  seasonScoredItemsCheck,
+  seasonRosterScoreCheck,
+];

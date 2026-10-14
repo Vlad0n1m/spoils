@@ -40,11 +40,17 @@ import {
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import type { PoolClient } from "pg";
 import { SYSTEM_ACTOR } from "../integrity/audit";
-import { seasonUserWeeksCheck, seasonCompensationsCheck, seasonClaimsCheck, seasonGuildWeeksCheck } from "../admin/invariants/season";
+import {
+  seasonClaimsCheck,
+  seasonCompensationsCheck,
+  seasonGuildWeeksCheck,
+  seasonRosterScoreCheck,
+  seasonUserWeeksCheck,
+} from "../admin/invariants/season";
 import { awardSessionPoints, awardSummary } from "./award";
 import { boardDto, guildCalcs, rankBoard } from "./board";
 import { prizeRights } from "./claims";
-import { listSeasons, pickSeason, resetSeasonCache, seasonAt, weekBounds, weekDateOf, type SeasonInfo } from "./config";
+import { listSeasons, pickSeason, resetSeasonCache, seasonAt, weekBounds, weekDateOf, weekNoOf, type SeasonInfo } from "./config";
 import { digestLine, digestOf, weekRows } from "./digest";
 import { holdersAt } from "./holders";
 import { holdPoints, pointsPaused, releasePaused, releasePoints, setPointsPaused, voidPoints } from "./marks";
@@ -406,7 +412,7 @@ describe("P-7 and P-8 limits of the engine", () => {
     plan.get(killers[2]!)!.push({ v: unranked, ranked: false }, { v: brief, ranked: true });
     for (const k of killers) {
       const e = await entry(k, m, { guild: K, atMs: 0, status: "exited" });
-      const ks = [];
+      const ks: SessionSummary["kills"] = [];
       for (const x of plan.get(k)!) ks.push({ killId: await kill(k, x.v, m, e, NOW, x.ranked), victimId: x.v, ranked: x.ranked, tier: 1 as TileTier, legNo: 1 });
       await db.transaction((tx) => awardSummary(tx, summary({ userId: k, entryId: e, matchId: m, entryGuildId: K, kills: ks }), season));
     }
@@ -683,6 +689,14 @@ describe("score holders (M-4, M-5, M-8) and the T−21 roster", () => {
     // The late joiner's row is not `left` (only leaves before the lock are, M-4): joined_after_lock (GS §5.5).
     const nc = (await rankBoard(db, season, { at: NOW })).ranked.find((r) => r.calc.guildId === g)!.calc.weeks.get(weekDateOf(season, NOW - 30 * MIN))!.notCounted;
     assert.deepEqual([nc.joined_after_lock, nc.left], [50, undefined]);
+    // GS §8.10: a week closed after T−21 is cached from the roster's rows only (the mover's 100 are not in it).
+    const closed = await closeWeek(db, season, weekNoOf(season, pre), new Date(NOW));
+    assert.equal(closed.status, "closed");
+    const cache = await db.execute<{ s: number }>(sql`select points + bonus as s from season_guild_weeks where guild_id = ${g}::uuid and week = ${weekDateOf(season, pre)}::date`);
+    assert.equal(Number(cache.rows[0]!.s), 300);
+    assert.equal((await check(seasonRosterScoreCheck)).count, 0);
+    await db.execute(sql`update season_guild_weeks set points = points + 100 where guild_id = ${g}::uuid and week = ${weekDateOf(season, pre)}::date`);
+    assert.equal((await check(seasonRosterScoreCheck)).count, 1, "a cache counting a non-roster member's rows is caught");
     const h = await holdersAt(db, season, NOW);
     assert.equal(h.source, "roster");
     assert.ok(!h.prize.get(g)!.has(leaver), "the leaver after the lock loses the prize right (M-4)");

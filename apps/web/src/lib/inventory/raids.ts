@@ -493,10 +493,6 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       // verified daily bonus — every row journaled (also with 0 and its zero_reason) for the session's guild
       // (the entry's snapshot, while the player is still in it). Live raids.
       if (live) {
-        if (scored.length > 0) {
-          const ids = sql.join(scored.map((id) => sql`${id}::uuid`), sql`, `);
-          await tx.execute(sql`update items set scored_at = ${now} where id in (${ids}) and scored_at is null`);
-        }
         await awardSessionPoints(tx, {
           userId: user!.id,
           entryId,
@@ -509,6 +505,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           // human body or another raider's drop adds nothing) at its base price, not the autosell CR above, plus the
           // RV of its own finds.
           lootCr: foundJunkValue(junk, user!.id, entryId) + Math.floor(foundGearRv),
+          scoredItemIds: scored, // WP-11: scored_at is set with the extract row that counts them (GS P-2, §8.10)
           bossKills,
           rankedKills: pvp.rankedKills,
           freeKit: Boolean(entry.free_kit), // WP-11: P-3 low_stake (×0.5 on the free kit)

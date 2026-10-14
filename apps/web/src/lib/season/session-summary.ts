@@ -61,6 +61,11 @@ export interface SessionSummary {
   legs: SessionLeg[];
   /** P-3 V: raid-found value (junk CR at base value + uniques RV × durability, GS P-2). */
   lootValue: number;
+  /**
+   * GS P-2: the uniques whose RV is in lootValue; they get items.scored_at when this session's extract row is
+   * written (one uid scores once, in exactly one extract row — §8.10). Absent: none.
+   */
+  scoredItemIds?: readonly string[];
   /** P-3: entered from the lobby with a stake below SERVER.ACTIVE (the free kit). */
   lowStake: boolean;
   /** Member level before this session's XP (P-1 `level`). */
@@ -86,6 +91,8 @@ export interface SteppeExit {
   bossKills: number;
   /** Ranked kills of this exit (recordPvpKills); the award also reads the exit's unranked ones from pvp_kills. */
   rankedKills: readonly { killId: number; victimId: string }[];
+  /** The raid-found uniques in lootCr (their items rows, created by this exit): scored_at with the extract row. */
+  scoredItemIds?: readonly string[];
   /** The entry took the free kit (raid_entries.free_kit). */
   freeKit?: boolean;
   /** Level before this exit's XP. */
@@ -114,6 +121,7 @@ export function steppeSummary(x: SteppeExit, unranked: readonly { killId: number
     onMapMs,
     legs: [{ no: 1, tier: STEPPE_LEG_TIER, ms: onMapMs }],
     lootValue: cnt(x.lootCr),
+    scoredItemIds: x.scoredItemIds ?? [],
     lowStake: x.freeKit === true,
     level: cnt(x.level ?? 0),
     bossHits: Array.from({ length: Math.min(16, cnt(x.bossKills)) }, () => ({ tier: STEPPE_BUDGET.TIER as TileTier, share: 1, legNo: 1 })),

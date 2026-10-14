@@ -16,6 +16,7 @@
  *   guild); a row past ACCOUNT_WEEK_MAX keeps what fits (`account_week_max`).
  * - P-10: a row above rowCap counts 0 (`row_cap`) and alerts. §8.7: with economy_params.season_points_paused
  *   every new row gets a `hold` mark (season_point_marks).
+ * - P-2: the session's raid-found uniques (scoredItemIds) get items.scored_at with the extract row that counts them.
  * Locks, always in this order: the victims' advisory locks (sorted), the account's week rows (sorted), the
  * guild-day advisory lock of P-8. Idempotent: season_points is unique on (source, ref_id), and applyExit runs
  * once per exit (raid_exits).
@@ -265,7 +266,16 @@ export async function awardSummary(tx: Tx, s: SessionSummary, season: SeasonInfo
   };
 
   const ext = extractRow(s, p1);
-  if (ext) add("extract", (await writeRow(tx, c, ext)).points);
+  if (ext) {
+    const w = await writeRow(tx, c, ext);
+    add("extract", w.points);
+    // GS P-2: the uniques in V score once — scored_at goes with the extract row that used them (§8.10: every uid
+    // with scored_at is in exactly one extract row); outside a season, or on a replay, nothing is marked.
+    const ids = (s.scoredItemIds ?? []).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    if (w.written && ids.length > 0) {
+      await tx.execute(sql`update items set scored_at = ${now} where id = any(${`{${ids.join(",")}}`}::uuid[]) and scored_at is null`);
+    }
+  }
   const boss = bossRow(s, p1);
   if (boss) add("boss", (await writeRow(tx, c, boss)).points);
 

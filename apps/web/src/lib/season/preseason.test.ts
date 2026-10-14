@@ -64,6 +64,7 @@ import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from
 import type { Tx } from "../inventory/db";
 import type { PoolClient } from "pg";
 import { applyExit } from "../inventory/raids";
+import { seasonScoredItemsCheck } from "../admin/invariants/season";
 import { enterRaid, openShard } from "../inventory/world";
 import { lockLoadout } from "../inventory/loadout";
 import { fromRaidDur, itemRvValue } from "../economy/value";
@@ -387,6 +388,9 @@ describe("P-2: loot points only for raid-found uniques (gap 4)", () => {
     );
     assert.deepEqual([String(row.rows[0]!.found_by), String(row.rows[0]!.found_entry_id), row.rows[0]!.origin], [a, ef.entryId, "mint"]);
     assert.ok(row.rows[0]!.scored_at, "scored once: scored_at is set");
+    // GS §8.10: every uid with scored_at is in exactly one extract row (its session's).
+    const scoredCheck = () => db.transaction((tx) => seasonScoredItemsCheck.run(tx as never));
+    assert.equal((await scoredCheck()).count, 0);
     // A find B picked up first, extracted by A (handed over in the raid): created for A, 0 loot points.
     const byB = randomUUID();
     const eh = (await enter(await shard(), a)).e;
@@ -394,6 +398,10 @@ describe("P-2: loot points only for raid-found uniques (gap 4)", () => {
     assert.equal((await ofSource(a, "extract")).at(-1)!.points, EXTRACT, "found by someone else");
     const hb = await db.execute<{ owner_id: string; scored_at: Date | null }>(sql`select owner_id, scored_at from items where id = ${byB}::uuid`);
     assert.deepEqual([String(hb.rows[0]!.owner_id), hb.rows[0]!.scored_at], [a, null]);
+    const stray = await makeItem(db, { def: "rifle", rarity: 2, ownerId: a });
+    await db.execute(sql`update items set scored_at = now() where id = ${stray}::uuid`);
+    assert.equal((await scoredCheck()).count, 1, "an item marked scored without an extract row of its session is caught");
+    await db.execute(sql`update items set scored_at = null where id = ${stray}::uuid`);
     // A's own stash rifle (now in A's loadout) extracted again: 0 loot points.
     const relock = await lockLoadout(db, a, [{ key: "w1", itemId: rifle, def: "rifle", qty: 1 }]);
     assert.ok(relock.ok);
