@@ -21,7 +21,7 @@
  * entries in minutes 25–33 that only search other humans' bodies (tag CR per late free-kit entry).
  *
  * Loot v2 (WP-3): the web releases nothing; the room mints from its own budget. The web side the
- * harness mirrors (mint-mirror.ts MdBook, KEEP IN SYNC with apps/web lib/economy/regulator.ts) is the
+ * harness mirrors (mint-mirror.ts MdBook, KEEP IN SYNC with apps/web lib/economy/daily.ts mintMd) is the
  * regulator's M/D: RV of budget mints extracted / RV of tradable rows destroyed.
  *
  * Per entry the record carries the entry minute, the exit, CR (junk, D22 tag CR, consumables found /

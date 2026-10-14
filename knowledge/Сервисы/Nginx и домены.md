@@ -2,7 +2,7 @@
 
 | Хост | Куда |
 |---|---|
-| `spoils.gg` | web :3000 (`/play`, `/onchain`, `/economy`, `/news`, `/spoils.apk` — файл с хоста) |
+| `spoils.gg` | web :3000 (`/play`, `/economy`, `/news`, `/spoils.apk` — файл с хоста) |
 | `game.spoils.gg` | game server :2567 (WSS) |
 | `idos.spoils.gg` | после переезда: 301 → spoils.gg, `/api/` → web :3000 (старые сборки shell) |
 | `game-idos.spoils.gg` | после переезда: → game server :2567 |

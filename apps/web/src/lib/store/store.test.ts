@@ -67,7 +67,7 @@ test("quotes: USD → SPOILS at the live rate, rounded up to 1 000; no price →
   assert.ok(q.some((p) => !p.onSale));
 });
 
-test("store purchase: intent at the USD price, 50/50 splits; paid → the kit lands once with the trade lock", async () => {
+test("store purchase: intent at the USD price, 50/50 splits; paid → the kit lands once with the trade lock, bound (loot v2)", async () => {
   const u = await makeUser(db);
   const rid = randomUUID();
   const it = await buy(u, "raider_kit", rid);
@@ -87,9 +87,9 @@ test("store purchase: intent at the USD price, 50/50 splits; paid → the kit la
   assert.deepEqual(
     rows.rows.map((x) => [x.def_id, x.rarity, x.origin, x.lock_raids, x.bound, x.state, x.durability]),
     [
-      ["armor_2", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
-      ["backpack_2", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
-      ["smg", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
+      ["armor_2", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
+      ["backpack_2", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
+      ["smg", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
     ],
   );
   assert.equal(await count(sql`select qty as n from stash_stacks where user_id = ${u} and def_id = 'ammo_light'`), 120);

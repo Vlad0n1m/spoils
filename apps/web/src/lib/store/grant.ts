@@ -1,8 +1,8 @@
 /**
  * The SPOILS store's grant handler (lib/spoils-pay/grants.ts, reason "store"). Runs once per paid
  * intent, inside the transaction that marks it granted (lib/spoils-pay/ledger.ts runGrant): the
- * product's uniques go to the buyer's stash (origin 'primary_sale', never bound, trade lock of
- * STORE.LOCK_RAIDS raids, full durability, an item_events row each), its stacks are added, its
+ * product's uniques go to the buyer's stash (origin 'primary_sale', trade lock of STORE.LOCK_RAIDS raids,
+ * full durability, an item_events row each; bound only for a `bound` product — the Raider kit, loot v2), its stacks are added, its
  * cosmetic becomes owned (a pass_unlocks row, source 'store'). No imports from the ledger (it imports
  * this module through grants.ts).
  */
@@ -43,7 +43,7 @@ export async function grantStoreIntent(tx: Tx, intent: GrantIntent): Promise<Rec
           ownerId: intent.userId,
           origin: "primary_sale" as const,
           lockRaids: STORE.LOCK_RAIDS,
-          bound: false,
+          bound: product.bound === true,
         })),
       )
       .returning({ id: items.id });

@@ -46,6 +46,8 @@ test("store: Vlad's price table (13.10)", () => {
   assert.equal(kit.usdCents, 400);
   assert.deepEqual(kit.items!.map((i) => `${i.def}:${i.rarity}`), ["smg:1", "armor_2:1", "backpack_2:1"]);
   assert.equal(kit.stacks![0]!.def, "ammo_light");
+  assert.equal(kit.bound, true, "loot v2: the Raider kit's gear is bound (HW §10.14)");
+  assert.ok(STORE_PRODUCTS.filter((x) => x.id !== "raider_kit").every((x) => x.bound === undefined), "everything else sells tradable");
   for (const p of STORE_PRODUCTS.filter((x) => x.cat === "color")) assert.equal(p.usdCents, 100);
 });
 

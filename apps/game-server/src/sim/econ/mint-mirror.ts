@@ -10,7 +10,7 @@
  *   worn out, armor at 0). Finds never become rows until extracted, so a mint lost in the raid is in
  *   neither; Worn finds and bound gear are never in D. Same rule as apps/web lib/economy/regulator.ts.
  *
- * KEEP IN SYNC with apps/web/src/lib/economy/{value,regulator}.ts when those change.
+ * KEEP IN SYNC with apps/web/src/lib/economy/{value,daily}.ts (itemRvValue, mintMd) when those change.
  */
 
 import { armorMaxPoints, armorPoints, itemDef, rvCents, type MatchEndReport, type PlayerExitReport, type SettledItem } from "@extract/shared";

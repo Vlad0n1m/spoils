@@ -10,9 +10,11 @@
  *   (common T1, rare T2, epic T3); the store sells every gun at its base rarity (common; LMG and
  *   crossbow exist only from rare, so rare), priced by class from Vlad's table. Higher rarities of a
  *   gun come only from raids and the player market until Vlad prices them.
- * - Bought gear is normal gear: tradable later, lost on death, never bound. It carries a trade lock of
+ * - Bought gear is normal gear: tradable later, lost on death. It carries a trade lock of
  *   STORE.LOCK_RAIDS extracted raids (like the old iDos crates) so the store cannot feed the player
- *   market directly. No daily purchase limits.
+ *   market directly. No daily purchase limits. Exception (loot v2, HW §10.14, Vlad's decision 22 of the
+ *   plan): the Raider kit's gear is BOUND — the kit costs less than its parts and holds a rare SMG,
+ *   while rare+ tradable guns come only from raids.
  * - Cosmetics are looks only (no power); owned once per account.
  */
 import type { Rarity } from "./items.js";
@@ -51,6 +53,8 @@ export interface StoreProduct {
   stacks?: ReadonlyArray<{ def: string; qty: number }>;
   /** Cosmetic id (economy.ts COSMETICS, grant "store") the purchase unlocks. */
   cosmetic?: string;
+  /** The uniques arrive bound (never on the market, no stake): the Raider kit. */
+  bound?: true;
   /** False = a placeholder shown as "Coming soon" (no art yet); never sold. */
   onSale: boolean;
 }
@@ -116,7 +120,7 @@ export const STORE_PRODUCTS: readonly StoreProduct[] = [
     section: "kit",
     cat: "kit",
     name: "Raider kit",
-    blurb: "Rare SMG, Armor Lv 2, Hiking pack and 120 light ammo.",
+    blurb: "Rare SMG, Armor Lv 2, Hiking pack and 120 light ammo. Bound to you.",
     usdCents: 400,
     tier: 2,
     icon: "crate_military",
@@ -126,6 +130,7 @@ export const STORE_PRODUCTS: readonly StoreProduct[] = [
       { def: "backpack_2", rarity: 1 },
     ],
     stacks: [{ def: "ammo_light", qty: 120 }],
+    bound: true,
     onSale: true,
   },
   // ---- Cosmetics. Name colours $1 (economy.ts COSMETICS, grant "store").

@@ -59,7 +59,9 @@ export function P2pMarketTab({ stash, registered }: { stash: Resource<StashRespo
     void stash?.reload();
     void payer.reload();
   };
-  const sellable = s ? s.uniques.filter((u) => u.state === "in_stash" && !u.bound && u.lockRaids === 0 && u.dur > 0) : [];
+  // Loot v2: a lot needs durability ≥ the market's minimum (ITEM_SINKS.LIST_MIN_DUR, sent with the stash).
+  const minDur = Math.max(s?.market?.listMinDurPct ?? 0, Number.MIN_VALUE);
+  const sellable = s ? s.uniques.filter((u) => u.state === "in_stash" && !u.bound && u.lockRaids === 0 && u.dur >= minDur) : [];
   const locked = s ? s.uniques.filter((u) => u.state === "in_stash" && !u.bound && u.lockRaids > 0).length : 0;
   const rules = useResource<P2pResponse>(registered ? `/api/p2p/listings?mine=1&k=${refreshKey}` : null);
   const r = rules.data;
