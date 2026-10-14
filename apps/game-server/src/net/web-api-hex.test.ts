@@ -66,12 +66,22 @@ test("the assignment is a GET signed over its query; 409 layout_mismatch is told
 test("heartbeat and paid-extract posts; raids/open keeps evacLeft within EVAC.PAID_PER_CYCLE and the plan", async () => {
   await withServer((p) => ({ status: 200, body: p.includes("evac") ? JSON.stringify({ status: "used_up", left: 0 }) : JSON.stringify({ status: "opened", autosellMult: 1, evacLeft: 99, plan: null }) }), async (seen) => {
     assert.equal(await postHeartbeat({ serverId: "eu1-h1", instanceId: "i", worldId: "eu1", at: 1, rooms: [] }), true);
-    assert.deepEqual(await postEvacUse({ matchId: randomUUID(), entryId: randomUUID(), userId: randomUUID() }), { status: "used_up", left: 0 });
+    assert.deepEqual(await postEvacUse({ matchId: randomUUID(), entryId: randomUUID(), userId: randomUUID(), useId: randomUUID() }), { status: "used_up", left: 0 });
     const open = await openShard({} as never);
     assert.ok(open && open !== "rejected");
     assert.equal(open.evacLeft, EVAC.PAID_PER_CYCLE);
     assert.equal(open.plan, null);
     assert.deepEqual(seen.map((s) => s.path), ["/api/world/heartbeat", "/api/world/evac", "/api/raids/open"]);
+  });
+});
+
+test("a paid-extract post retried after a lost answer repeats its useId (W counts the channel once)", async () => {
+  let n = 0;
+  await withServer(() => (++n === 1 ? { status: 503, body: "{}" } : { status: 200, body: JSON.stringify({ status: "ok", left: 3 }) }), async (seen) => {
+    const useId = randomUUID();
+    assert.deepEqual(await postEvacUse({ matchId: randomUUID(), entryId: randomUUID(), userId: randomUUID(), useId }), { status: "ok", left: 3 });
+    assert.equal(seen.length, 2, "one retry");
+    assert.deepEqual(seen.map((s) => JSON.parse(s.body).useId), [useId, useId]);
   });
 });
 

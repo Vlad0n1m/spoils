@@ -195,6 +195,8 @@ export const CACHE_NOTE_DEF = "note_cache";
  * a stash stack, never listed (stacks are not tradable).
  */
 export const EVAC_FLARE_DEF = "evac_flare";
+/** Flares per slot (a stack like ammo; a tile cycle has at most EVAC.PAID_PER_CYCLE paid extracts anyway). */
+export const EVAC_FLARE_STACK = 5;
 
 const KEY_DEFS: ItemDef[] = ROOM_KEYS.map((k) => ({
   id: roomKeyDef(k.zone), cat: "junk", name: k.name, icon: `key_t${k.tier}`, stack: 1, unique: false,
@@ -210,8 +212,8 @@ ALL_DEFS.push(
   ...TIER_KEY_DEFS,
   // value 0: a clue, not loot (the auto-sale pays nothing for it).
   { id: CACHE_NOTE_DEF, cat: "junk", name: "Cache note", icon: "note_cache", stack: 1, unique: false, rarity: 0, value: 0 },
-  // --- WP-7: one flare per slot (a paid extract per flare).
-  { id: EVAC_FLARE_DEF, cat: "tool", name: "Evac flare", icon: "evac_flare", stack: 1, unique: false, rarity: 2 },
+  // --- WP-7: a stack like ammo (plan §5 p. 128); one flare burns per paid extract.
+  { id: EVAC_FLARE_DEF, cat: "tool", name: "Evac flare", icon: "evac_flare", stack: EVAC_FLARE_STACK, unique: false, rarity: 2 },
 );
 
 export const ITEM_DEFS: Readonly<Record<string, ItemDef>> = Object.freeze(

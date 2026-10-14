@@ -13,6 +13,7 @@ import {
   MATCH,
   PARTY,
   S2C,
+  SERVER,
   SERVER_TICK_MS,
   WORLD,
   WORLD_JOIN_ERR,
@@ -51,8 +52,9 @@ import { TickStats, fmtTickSummary, perfLogEnabled } from "./tick-stats.js";
 
 // Process boot (map-boot, WP-M2): this module is imported once by index.ts before the server
 // listens, so the static map runtime (MapData, indexes, walk grid, region graph) is built here and
-// never inside a room creation or a tick. A hex host (WP-7) builds its tiles' runtimes instead
-// (TileDirectory, at its first assignment and at each room's prewarm).
+// never inside a room creation or a tick. A hex host (WP-7) builds its tiles' runtimes instead: those
+// of its first assignment before it listens (index.ts → TileDirectory.prepare), then those a later
+// assignment adds, on the poll (world/assignment.ts warmAssigned) — a room's creation finds them cached.
 const bootMap = hostIdentity() ? null : warmMatchMap();
 if (bootMap) console.log(`[game-server] map ${bootMap.map.id} ${bootMap.hash} ready (${bootMap.buildMs.toFixed(0)} ms, ${bootMap.regions.count} regions)`);
 
@@ -220,6 +222,8 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   private readonly partyShown = new Set<number>();
   /** Admin replay of this shard-cycle (world/replay-upload.ts); null when recording is off. */
   private replay: ReplayRecorder | null = null;
+  /** The tile room sleeps (HW §5.5): the simulation interval runs at SERVER.SLEEP_TICK_HZ. */
+  private sleepRate = false;
   /** Spectator rosterIndex → the mate it watches and that mate's Player id as last sent. */
   private readonly spectating = new Map<number, { target: number; id: string }>();
   /** WP-13 (GS §8.3 A-11): the shard's exit telemetry counters (sim/telemetry.ts). */
@@ -285,6 +289,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
           : {}),
       },
     });
+    this.match.onWake = () => this.wakeRate();
     this.views = new ViewSync(this.match);
     this.replay = startShardReplay(this.match);
     this.telemetry = trackTelemetry(this.match);
@@ -484,7 +489,42 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     return xs.length ? xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.99))]! : 0;
   }
 
+  /**
+   * HW §5.5 sleep of a tile room: the room ticks at SERVER.SLEEP_TICK_HZ, the Match steps only its timers
+   * (Match.sleepStep), and nothing goes out — no replay (its chunk is sealed when the room falls asleep), no
+   * telemetry, views, patches, `ev` batches or party positions. The web reports of the step (an exit, the
+   * wipe's end report) still go. Match.wake (an admission) puts the full rate back at once.
+   */
+  private sleepTick(dtMs: number): void {
+    if (!this.sleepRate) {
+      this.sleepRate = true;
+      this.replay?.pause();
+      this.setSimulationInterval((dt) => this.tick(dt), 1000 / SERVER.SLEEP_TICK_HZ);
+    }
+    try {
+      this.match.step(dtMs);
+    } catch (e) {
+      console.error(`[battle ${this.match.state.matchId}] sleep step failed:`, e);
+    }
+    const events = this.match.drainEvents();
+    if (events.length > 0) this.dispatchReports(events);
+    // The wipe ended the match in its sleep: the end report went, nobody is here to see a patch.
+    if (!this.match.asleep && !this.finishing) this.wakeRate();
+  }
+
+  /** Back to SERVER_TICK_MS after the sleep (Match.onWake, or the step itself left the sleep). */
+  private wakeRate(): void {
+    if (!this.sleepRate || this.disposedFlag) return;
+    this.sleepRate = false;
+    this.setSimulationInterval((dt) => this.tick(dt), SERVER_TICK_MS);
+  }
+
   private tick(dtMs: number) {
+    if (this.match.asleep && !this.finishing) {
+      this.sleepTick(dtMs);
+      return;
+    }
+    if (this.sleepRate) this.wakeRate();
     const t0 = this.perf || this.match.tile ? performance.now() : 0;
     if (!this.finishing) {
       try {
@@ -556,6 +596,17 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
         case "invErr":
           this.byRoster.get(ev.to)?.send(S2C.INV_ERR, ev.msg);
           break;
+        default:
+          break;
+      }
+    }
+    this.dispatchReports(events);
+  }
+
+  /** The web reports among a step's events (exits, world events, the end): sent awake or asleep. */
+  private dispatchReports(events: readonly MatchEvent[]) {
+    for (const ev of events) {
+      switch (ev.type) {
         case "exit":
           void reportExit(ev.report);
           break;

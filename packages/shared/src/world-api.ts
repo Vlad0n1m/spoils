@@ -127,11 +127,16 @@ export interface HostHeartbeat {
 
 // ---------------------------------------------------------------- host → W: paid T2 extract
 
-/** POST /api/world/evac: an evac flare is burnt at the start of the paid channel (HW §8.1, §10.11). */
+/**
+ * POST /api/world/evac: an evac flare is burnt at the start of the paid channel (HW §8.1, §10.11).
+ * `useId` names this one channel start (a UUID the host draws once): the host retries a lost answer with
+ * the same id, and W counts it once (tile_evac_uses.use_id is unique).
+ */
 export interface EvacUseRequest {
   matchId: string;
   entryId: string;
   userId: string;
+  useId: string;
 }
 export interface EvacUseResponse {
   status: "ok" | "used_up" | "unknown";

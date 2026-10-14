@@ -393,6 +393,8 @@ export class Match {
   paidEvacLeft = 0;
   /** A paid T2 channel started (the room posts /api/world/evac); null in tests. */
   onPaidEvac: ((rt: PlayerRuntime) => void) | null = null;
+  /** A sleeping tile room woke (BattleRoom goes back to the full tick rate); null in tests. */
+  onWake: (() => void) | null = null;
   /** Hex world (HW §5.5): the room sleeps — nobody alive on it for SERVER.SLEEP_AFTER_MS; timers tick at SERVER.SLEEP_TICK_HZ. */
   private sleeping = false;
   /** Wall ms since the room has had no living human (-1 while someone is on it). */
@@ -415,6 +417,8 @@ export class Match {
   private readonly parked = new Map<string, number>();
   /** Runtimes whose index went to another runtime (tile rooms): the end report still settles what their exit reports list. */
   private readonly retired: PlayerRuntime[] = [];
+  /** placeRuntime calls (runtimePlacements). */
+  private placements = 0;
   /** Spawn spots handed out recently (spawn.ts pickEntrySpawn). */
   readonly recentSpawns: Array<{ x: number; y: number; at: number }> = [];
   /** Party drops by dropId: the first member's spot, where later members of the drop land (spawn.ts). */
@@ -932,6 +936,12 @@ export class Match {
     if (i < this.ordered.length) this.ordered[i] = rt;
     else this.ordered.push(rt);
     this.tagRefs.set(tagRefOf(rt), rt);
+    this.placements++;
+  }
+
+  /** Runtimes placed so far, reused indexes included (the replay recorder announces each placement once). */
+  get runtimePlacements(): number {
+    return this.placements;
   }
 
   /**
@@ -1006,8 +1016,10 @@ export class Match {
 
   /** An admission (or a hop's reserve, WP-8) wakes the room before anyone is placed; the clock jumps on. */
   wake(): void {
+    const was = this.sleeping;
     this.sleeping = false;
     this.emptySince = -1;
+    if (was) this.onWake?.();
   }
 
   /** Tile rooms: asleep after SERVER.SLEEP_AFTER_MS with no living human (connected or a body without a client). */

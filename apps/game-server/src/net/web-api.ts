@@ -279,7 +279,10 @@ export async function postHeartbeat(hb: HostHeartbeat): Promise<boolean> {
   return r.status === "ok";
 }
 
-/** POST /api/world/evac at the start of a paid channel (3 attempts); null = no answer (the room's own count stands). */
+/**
+ * POST /api/world/evac at the start of a paid channel (3 attempts, the same body: W counts `useId` once);
+ * null = no answer (the room's own count stands).
+ */
 export async function postEvacUse(req: EvacUseRequest): Promise<EvacUseResponse | null> {
   const r = await postSigned<EvacUseResponse>("/api/world/evac", req, { attempts: 3 });
   if (r.status !== "ok") return null;

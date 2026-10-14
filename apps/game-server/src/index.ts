@@ -42,6 +42,20 @@ guardMatchmakeBodies(httpServer);
 // WORLD v6: one room type (the world shard or, on a hex host, the tile room), clients may only joinById (D4).
 defineRooms(gameServer);
 
+// Hex world host (WP-7, HW §5.4): W assigns this host its tiles; their static runtimes are built before the
+// process listens, so no room creation at a prewarm pays for a map. The Steppe directory never starts here.
+const host = hostIdentity();
+let tiles: import("./world/tile-directory.js").TileDirectory | null = null;
+if (host) {
+  const { TileDirectory, defaultTileDeps } = await import("./world/tile-directory.js");
+  const { setAdmitter } = await import("./world/admission.js");
+  tiles = new TileDirectory(defaultTileDeps(host));
+  setAdmitter(tiles);
+  console.log(`[game-server] hex host ${host.serverId} of world ${host.worldId} (path "${host.hostPath}"), world meta ${tiles.digest}`);
+  const w = await tiles.prepare();
+  console.log(`[game-server] ${w.tiles} assigned tile(s); ${w.built} tile runtime(s) built before listen in ${w.ms.toFixed(0)} ms`);
+}
+
 await gameServer.listen(port);
 console.log(`[game-server] listening on :${port}`);
 // Shards of a previous (crashed) process can never settle: have the web void them first, then open
@@ -49,16 +63,6 @@ console.log(`[game-server] listening on :${port}`);
 // When the web stays unreachable for the first ≈1 min the announce keeps retrying in the background
 // (the web also voids a shard row lazily once a newer row of its cycle exists).
 await announceBoot(undefined, { retryEveryMs: BOOT_RETRY_MS });
-const host = hostIdentity();
-if (host) {
-  // Hex world host (WP-7, HW §5.4): W assigns this host its tiles; rooms of a cycle the previous process
-  // had reopen empty (HW §5.5). The Steppe directory never starts here.
-  const { TileDirectory, defaultTileDeps } = await import("./world/tile-directory.js");
-  const { setAdmitter } = await import("./world/admission.js");
-  const tiles = new TileDirectory(defaultTileDeps(host));
-  setAdmitter(tiles);
-  console.log(`[game-server] hex host ${host.serverId} of world ${host.worldId} (path "${host.hostPath}"), world meta ${tiles.digest}`);
-  await tiles.start();
-} else {
-  await worldDirectory.start();
-}
+// Rooms of a cycle the previous process had reopen empty (HW §5.5).
+if (tiles) await tiles.start();
+else await worldDirectory.start();

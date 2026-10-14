@@ -554,6 +554,15 @@ export interface WorldStatusDto {
     topKiller: { nickname: string; kills: number } | null;
     bossKilledBy: string | null;
   } | null;
+  /**
+   * Hex world (WP-7, economy_params world_hex): the world servers instead of Steppe shards. Then
+   * `online` = a server takes lobby entries, `humans` = seats held over every server, `shards` = running
+   * tile rooms, `capacity` = SERVER.CAPACITY × open servers; boss, closing and last stay null (WP-9 / WP-10
+   * replace the card).
+   */
+  hex?: {
+    servers: Array<{ id: string; name: string; status: string; players: number; capacity: number; level: number; rooms: number }>;
+  };
 }
 /** POST /api/world/join success body. */
 export interface WorldJoinResponse {

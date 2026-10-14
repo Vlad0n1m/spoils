@@ -36,8 +36,10 @@ import {
   CHEST_TABLES,
   CONTAINER,
   CONTAINER_STATE,
+  CR_FLOW,
   ContainerLoot,
   DROP,
+  EVAC_FLARE_DEF,
   FIRST_RAID,
   XP,
   Corpse,
@@ -82,7 +84,20 @@ import type { Match } from "./match.js";
 import { emitSound } from "./sound.js";
 import type { PlayerRuntime } from "./types.js";
 import { corpseIdOf } from "./runtime-ids.js";
+import { hash32 } from "./pool-place.js";
 import { creditRaidXp } from "./xp.js";
+
+/**
+ * HW §10.11: a container of a T3/T4 tile (CR_FLOW.FLARE.FIND_TIERS) holds an evac flare with
+ * CR_FLOW.FLARE.FIND_CHANCE — its own stream of the room's loot seed per container, so the roll does not
+ * move any other draw. The flare is a stack (never tradable: it binds to whoever carries it out), outside the
+ * tradable budget; a crash reopen rolls nothing (its containers are empty).
+ */
+export function rollsFlare(lootSeed: number, idx: number, tileTier: number): boolean {
+  const F = CR_FLOW.FLARE;
+  if (!(F.FIND_TIERS as readonly number[]).includes(tileTier)) return false;
+  return mulberry32((lootSeed ^ hash32(`flare:${idx}`)) >>> 0)() < F.FIND_CHANCE;
+}
 
 /** Seed of the demo unique rolls of one container (independent of the fungible stream). */
 function uniqueSeed(matchSeed: number, idx: number): number {
@@ -359,6 +374,8 @@ export class ContainerSystem {
       out.push(...m.mint.fieldFinds(idx, spot.tier));
       const lock = m.objectives.strongroomOf(idx);
       if (lock && lock.containers[0] === idx) out.push(...m.mint.stash(lock));
+      // Hex world: an evac flare in T3/T4 tile containers (HW §10.11).
+      if (m.tile && rollsFlare(m.lootSeed, idx, m.tile.tier)) out.push(makeItem(EVAC_FLARE_DEF, { qty: 1 }));
     }
     // Budget mints placed here (loot v2) and legacy roster allocations.
     out.push(...(this.pool.get(idx) ?? []));

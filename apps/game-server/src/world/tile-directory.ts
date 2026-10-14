@@ -18,6 +18,9 @@
  *     limit), then Match.addHuman (the room wakes first);
  *   - a room with nobody alive sleeps (Match, HW §5.5); runtime indexes go back to a free-list (HW §7.8).
  * A host whose world meta digest differs from W's gets `layout_mismatch` and opens nothing (an alert).
+ * Boot (index.ts): `prepare` fetches the first assignment and builds the static runtimes of the tiles it
+ * opens (world/assignment.ts warmAssigned) before the process listens (HW §5.4); later assignments warm
+ * what they add on the poll, outside room creation. The heartbeat body is world/heartbeat.ts.
  */
 
 import { randomInt, randomUUID } from "node:crypto";
@@ -34,7 +37,6 @@ import {
   cycleEnvSeed,
   hexLayout,
   tileCycleOf,
-  tilesAtLevel,
   worldMetaFile,
   worldTileMeta,
   type AssignedCycle,
@@ -46,7 +48,6 @@ import {
   type JoinTicket,
   type MapId,
   type RaidMode,
-  type RoomHeartbeat,
   type ShardOpenRequest,
   type SiteKind,
   type TileCycle,
@@ -66,12 +67,16 @@ import {
 } from "../net/web-api.js";
 import { LAUNCH_KEY } from "../rooms/room-auth.js";
 import type { Match } from "../sim/match.js";
-import { stakeCentsOfRuntime } from "../sim/stake.js";
 import type { PlayerRuntime } from "../sim/types.js";
+import { standaloneAssignment, warmAssigned } from "./assignment.js";
 import { worldNow } from "./clock.js";
 import { economyMode } from "./directory.js";
 import { applyEventPlans } from "./event-runner.js";
 import { relayFeed } from "./feed-relay.js";
+import { heartbeatBody } from "./heartbeat.js";
+
+export { standaloneAssignment } from "./assignment.js";
+export { isActiveSession, roomSeats } from "./heartbeat.js";
 
 /** The battle room's create options of a tile room (BattleRoom.onCreate sanitizes them again). */
 export interface TileCreateOptions {
@@ -189,35 +194,6 @@ export function defaultTileDeps(identity: HostIdentity): TileDirectoryDeps {
   };
 }
 
-/** Seat holders of one room by HW §7.4: connected with input within SEAT.INPUT_HOLD_MS, or a body without a client < SEAT.IDLE_SEAT_MS. */
-export function roomSeats(m: Pick<Match, "allRuntimes" | "boundUids" | "ledger" | "mint">, now: number): { holders: number; humans: number; bodies: number; bySide: Record<string, number>; active: number } {
-  let holders = 0, humans = 0, bodies = 0, active = 0;
-  const bySide: Record<string, number> = {};
-  for (const rt of m.allRuntimes()) {
-    if (rt.isNpc || !rt.pub.alive) continue;
-    humans++;
-    if (!rt.connected) bodies++;
-    // Admission and every (re)attach count as input (Match sets lastInputAt), so a fresh raider holds its seat.
-    const input = rt.lastInputAt ?? -Infinity;
-    const holds = rt.connected ? now - input < SEAT.INPUT_HOLD_MS : rt.idleSince >= 0 && now - rt.idleSince < SEAT.IDLE_SEAT_MS;
-    if (holds) {
-      holders++;
-      const side = rt.side ?? `u:${rt.userId ?? rt.id}`;
-      bySide[side] = (bySide[side] ?? 0) + 1;
-    }
-    if (isActiveSession(m as Match, rt, now)) active++;
-  }
-  return { holders, humans, bodies, bySide, active };
-}
-
-/** SERVER.ACTIVE: level ≥ MIN_LEVEL, stake ≥ MIN_STAKE_CENTS (the room's stake of what is worn), input within INPUT_WITHIN_MS. */
-export function isActiveSession(m: Match, rt: PlayerRuntime, now: number): boolean {
-  const A = SERVER.ACTIVE;
-  if (rt.isNpc || !rt.pub.alive || rt.level < A.MIN_LEVEL) return false;
-  if (!(now - (rt.lastInputAt ?? -Infinity) <= A.INPUT_WITHIN_MS)) return false;
-  return stakeCentsOfRuntime(m, rt) >= A.MIN_STAKE_CENTS;
-}
-
 export class TileDirectory {
   readonly kind = "hex" as const;
   private readonly deps: TileDirectoryDeps;
@@ -237,6 +213,26 @@ export class TileDirectory {
   constructor(deps: TileDirectoryDeps) {
     this.deps = deps;
     this.digest = worldMetaFile(TILE.LAYOUT_ID)?.worldDigest ?? "";
+  }
+
+  /** (map, yard set) static runtimes built so far (warmAssigned). */
+  private readonly warmed = new Set<string>();
+
+  /**
+   * Before the process listens (HW §5.4): the first assignment (without opening rooms) and the static
+   * runtimes of the tiles it opens. Never throws: a web that does not answer yet leaves the warm to the
+   * first poll that lands. Returns what was built.
+   */
+  async prepare(): Promise<{ tiles: number; built: number; ms: number }> {
+    try {
+      await this.fetch();
+    } catch (e) {
+      console.error("[tiles] first assignment failed (the tiles warm on the first poll that lands):", e);
+    }
+    const a = this.assignment;
+    if (!a || this.layoutMismatch) return { tiles: 0, built: 0, ms: 0 };
+    const w = warmAssigned(a, this.warmed);
+    return { tiles: a.tiles.length, built: w.built.length, ms: w.ms };
   }
 
   /** Boot: one assignment poll, the rooms it asks for, then the poll / heartbeat / reconcile timers. */
@@ -289,21 +285,33 @@ export class TileDirectory {
 
   // ---------------------------------------------------------------- assignment
 
-  /** One assignment poll; a fresh answer is applied at once (reconcile). */
+  /** One assignment poll; a fresh answer is applied at once: new runtimes warmed, then the rooms (reconcile). */
   async poll(): Promise<void> {
+    if (await this.fetch()) {
+      const w = warmAssigned(this.assignment!, this.warmed);
+      if (w.built.length) console.log(`[tiles] warmed ${w.built.length} tile runtime(s) in ${w.ms.toFixed(0)} ms: ${w.built.join(", ")}`);
+    }
+    await this.reconcile();
+  }
+
+  /**
+   * Fetches and applies W's assignment (the feed and the plans go to their relays); true when a fresh one
+   * landed. Without a web: the standalone assignment (WORLD_DEV_LEVEL), once.
+   */
+  private async fetch(): Promise<boolean> {
     if (!this.deps.webConfigured()) {
-      // Dev without a web: a one-host world of every L0 tile, no settlement (rooms register nothing).
-      if (!this.assignment) this.assignment = standaloneAssignment(this.deps.identity, this.deps.now());
-      await this.reconcile();
-      return;
+      // Dev without a web: a one-host world of the tiles of one level, no settlement (rooms register nothing).
+      if (this.assignment) return false;
+      this.assignment = standaloneAssignment(this.deps.identity, this.deps.now());
+      return true;
     }
     const a = await this.deps.fetchAssignment({ host: this.deps.identity.serverId, world: this.deps.identity.worldId, digest: this.digest, feedAfter: this.feedCursor });
     if (a === "layout_mismatch") {
       if (!this.layoutMismatch) console.error(`[tiles] layout_mismatch: W's world meta is not this build's (${this.digest}); no room opens`);
       this.layoutMismatch = true;
-      return;
+      return false;
     }
-    if (!a || a === "rejected") return;
+    if (!a || a === "rejected") return false;
     this.layoutMismatch = false;
     this.assignment = a;
     if (a.feed) {
@@ -311,7 +319,7 @@ export class TileDirectory {
       relayFeed(this, a.feed.lines);
     }
     applyEventPlans(this, a.plans);
-    await this.reconcile();
+    return true;
   }
 
   /**
@@ -467,30 +475,13 @@ export class TileDirectory {
 
   // ---------------------------------------------------------------- heartbeat
 
-  /** The heartbeat of every registered room still running (HW §5.4). */
+  /** The heartbeat of every registered room still running (HW §5.4; world/heartbeat.ts). */
   heartbeatBody(): HostHeartbeat {
     const now = this.deps.now();
-    const rooms: RoomHeartbeat[] = [];
-    for (const e of this.rooms.values()) {
-      if (!e.registered || e.room.disposed || e.room.match.ended) continue;
-      const m = e.room.match;
-      const s = roomSeats(m, now);
-      rooms.push({
-        matchId: e.matchId,
-        tileKey: e.key,
-        tileCycle: e.tc.cycle,
-        seatHolders: s.holders,
-        humans: s.humans,
-        bodies: s.bodies,
-        runtimesLeft: m.runtimesLeft(),
-        stepP99: e.room.takeStepP99?.() ?? 0,
-        bySide: s.bySide,
-        active: s.active,
-        asleep: m.asleep,
-        evacLeft: m.paidEvacLeft,
-      });
-    }
-    return { serverId: this.deps.identity.serverId, instanceId: this.deps.instanceId, worldId: this.deps.identity.worldId, at: now, rooms };
+    const rooms = [...this.rooms.values()]
+      .filter((e) => e.registered && !e.room.disposed && !e.room.match.ended)
+      .map((e) => ({ matchId: e.matchId, tileKey: e.key, tileCycle: e.tc.cycle, match: e.room.match, stepP99: e.room.takeStepP99?.() ?? 0 }));
+    return heartbeatBody({ serverId: this.deps.identity.serverId, instanceId: this.deps.instanceId, worldId: this.deps.identity.worldId }, rooms, now);
   }
 
   async heartbeat(): Promise<void> {
@@ -500,10 +491,13 @@ export class TileDirectory {
 
   // ---------------------------------------------------------------- paid extract
 
-  /** Match.onPaidEvac: W counts the use under its lock (EVAC.PAID_PER_CYCLE); the room's own count already dropped. */
+  /**
+   * Match.onPaidEvac: W counts the use under its lock (EVAC.PAID_PER_CYCLE); the room's own count already
+   * dropped. One use id per channel start: the post's retries repeat it, so W counts the channel once.
+   */
   private async paidEvac(e: TileRoomEntry, rt: PlayerRuntime): Promise<void> {
     if (!this.deps.webConfigured() || !rt.entryId || !rt.userId) return;
-    const r = await this.deps.postEvacUse({ matchId: e.matchId, entryId: rt.entryId, userId: rt.userId });
+    const r = await this.deps.postEvacUse({ matchId: e.matchId, entryId: rt.entryId, userId: rt.userId, useId: randomUUID() });
     if (r?.status === "used_up") {
       console.warn(`[tiles] ${e.key} cycle ${e.tc.cycle}: W counts every paid extract used (the room had ${e.room.match.paidEvacLeft} left)`);
       setEvacLeft(e.room.match, 0);
@@ -632,30 +626,4 @@ function setEvacLeft(m: TileMatch, n: number): void {
   const v = Math.max(0, Math.floor(n));
   (m as { paidEvacLeft: number }).paidEvacLeft = v;
   m.state.evacLeft = v;
-}
-
-/**
- * Dev without a web (WEB_API_BASE_URL unset): a one-host world of the L0 tiles of the layout (OPEN_LEVEL
- * Core), every cycle open, no rows (nothing registers, nothing settles).
- */
-export function standaloneAssignment(identity: HostIdentity, now: number): WorldAssignment {
-  const layout = hexLayout(TILE.LAYOUT_ID);
-  const core = new Set(tilesAtLevel(0, layout));
-  return {
-    worldId: identity.worldId,
-    layoutId: layout.id,
-    worldDigest: worldMetaFile(layout.id)?.worldDigest ?? "",
-    protocolV: PROTOCOL_V,
-    serverTime: now,
-    level: 0,
-    maintenance: "none",
-    tiles: layout.tiles.filter((t) => core.has(t.key)).map((t) => {
-      const k = Math.floor((now - t.phase * TILE.PHASE_STEP_MS) / TILE.CYCLE_MS);
-      return { key: t.key, mapId: t.mapId, tier: t.tier, cycles: [k, k + 1].map((cycle) => ({ cycle, open: true, rows: 0, siteKind: "idle" as SiteKind })) };
-    }),
-    neighbours: [],
-    hops: [],
-    plans: [],
-    feed: { lines: [], cursor: 0 },
-  };
 }
