@@ -228,8 +228,9 @@ export default function PrivacyPage() {
         <ul>
           <li>Account, gameplay and social data: as long as your account exists.</li>
           <li>
-            Map replays: deleted automatically after {REPLAY.RETENTION_DAYS} days, unless one is kept as evidence of a fair-play
-            review (until {INTEGRITY.REPLAYS.FLAG_PIN_DAYS} days after that season ends).
+            Map replays: deleted automatically after {REPLAY.RETENTION_DAYS} days. Some are kept longer for fair-play reviews —
+            raids of accounts our checks flagged, raids a reviewer marks, and each week the best raids of the members of the top
+            guilds of the season — and are deleted {INTEGRITY.REPLAYS.FLAG_PIN_DAYS} days after that season ends at the latest.
           </li>
           <li>Fair-play hashes of network and device: {INTEGRITY.MARKS.RETENTION_DAYS} days, then deleted.</li>
           <li>Session cookie: 7 days. Visitor and platform cookies: 1 year. Wallet sign-in challenges and account link codes: minutes, then removed.</li>

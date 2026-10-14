@@ -7,7 +7,7 @@ import { DETECTOR_LIST } from "./detectors";
 import type { Detector } from "./detectors/types";
 import { raiseFlags } from "./flags";
 import { rebuildGraph } from "./graph";
-import { flagPinUntil, pinFlagReplays, pinWeeklyTop } from "./replay-pins";
+import { flagPinUntil, pinFlagReplays, pinWeeklyTop, seasonEndOf } from "./replay-pins";
 import { resolvePendingRoots } from "./roots";
 import { purgeOldMarks } from "./signals";
 
@@ -88,7 +88,7 @@ export async function runIntegrity(db: Db, deps: IntegrityRunDeps = {}): Promise
     }
   }
 
-  const until = flagPinUntil(season.preseason ? null : season.endsAt, now.getTime());
+  const until = flagPinUntil(seasonEndOf(season), now.getTime());
   const flagPins = (await step("flag pins", () => pinFlagReplays(db, created, until, now))) ?? 0;
   const weekly = (await step("weekly pins", () => pinWeeklyTop(db, seasonId, lastFullWeek(now), until, now))) ?? 0;
 

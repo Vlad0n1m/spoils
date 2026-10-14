@@ -179,8 +179,19 @@ set local lock_timeout = '2s';
 alter table users add column if not exists session_epoch integer not null default 0;
 alter table users add column if not exists payout_dest text;
 alter table users add column if not exists payout_dest_at timestamp with time zone;
-alter table users drop constraint if exists users_payout_dest_kind;
-alter table users add constraint users_payout_dest_kind check (payout_dest is null or payout_dest ~ '^(sol|idos):.+$');
+-- NOT VALID: no scan of users under this lock; the scan is the VALIDATE below, which takes only SHARE UPDATE
+-- EXCLUSIVE (reads and writes go on). Added once: a re-run finds it and leaves it.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'users_payout_dest_kind' and conrelid = 'users'::regclass) then
+    alter table users add constraint users_payout_dest_kind check (payout_dest is null or payout_dest ~ '^(sol|idos):.+$') not valid;
+  end if;
+end $$;
+commit;
+
+begin;
+set local lock_timeout = '2s';
+alter table users validate constraint users_payout_dest_kind;
 commit;
 
 begin;

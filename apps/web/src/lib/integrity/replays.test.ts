@@ -19,7 +19,7 @@ import { INTEGRITY, REPLAY, decodeReplayChunk, encodeReplayChunk } from "@extrac
 import { closeTestDb, lockTestDb, makeUser, openTestDb } from "../inventory/test-db";
 import { readReplayChunks, storeReplayChunk, type ReplayChunkUploadParsed } from "../admin/replay";
 import { chunkPath } from "../admin/replay-disk";
-import { emergencyPurge, pinReplay, pinWeeklyTop, runReplayRetention } from "./replay-pins";
+import { adminPin, emergencyPurge, flagPinUntil, pinReplay, pinWeeklyTop, runReplayRetention, seasonEndOf } from "./replay-pins";
 
 const { db, pool } = openTestDb();
 let dir = "";
@@ -160,6 +160,23 @@ test("emergency purge: a replay pinned after it was read as a candidate stays", 
     },
   });
   assert.deepEqual(r.deleted, [ids[0], ids[2]]);
+});
+
+test("an admin pin is review evidence with an end (the season end + FLAG_PIN_DAYS), audited; unpin removes it", async () => {
+  const id = randomUUID();
+  await stored(id, NOW.getTime());
+  const admin = { id: await makeUser(db), nickname: "vlad" };
+  const end = NOW.getTime() + 10 * DAY;
+  assert.equal(await adminPin(db, admin, id, true, "look at 12:40", NOW, flagPinUntil(seasonEndOf({ endsAt: end, preseason: false }), NOW.getTime())), true);
+  const p = await db.execute<{ reason: string; until: Date | null }>(sql`select reason, until from replay_pins`);
+  assert.equal(p.rows[0]!.reason, "admin");
+  assert.equal(new Date(p.rows[0]!.until!).getTime(), end + INTEGRITY.REPLAYS.FLAG_PIN_DAYS * DAY, "never endless (app/privacy)");
+  assert.equal(seasonEndOf({ endsAt: end, preseason: true }), null, "the preseason has no season end: the replay's life + FLAG_PIN_DAYS");
+  assert.equal(await adminPin(db, admin, id, false, null, NOW), true);
+  assert.equal((await db.execute(sql`select 1 from replay_pins`)).rows.length, 0);
+  assert.equal(await adminPin(db, admin, randomUUID(), true, null, NOW), false, "no such replay");
+  const audit = await db.execute<{ action: string }>(sql`select action from admin_audit order by id`);
+  assert.deepEqual(audit.rows.map((r) => r.action), ["replay_pin", "replay_unpin"]);
 });
 
 test("the disk alert from DISK_ALERT without a purge", async () => {
