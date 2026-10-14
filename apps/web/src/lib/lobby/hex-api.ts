@@ -116,10 +116,10 @@ export function fetchServers(): Promise<WorldApiResult<WorldServerDto[]>> {
 
 /**
  * GET /api/world/servers/me — the caller's selection, pins and people per server. Registered accounts only
- * (WP-7: `registeredOnly`, a guest gets 403): guests and signed-out viewers get the public default.
+ * (WP-7: `registeredOnly`, a guest gets 403): a guest's or a signed-out viewer's answer is built from the
+ * server list instead (world-map.ts publicServersMe), so the mock never reaches live mode.
  */
-export function fetchServersMe(registered: boolean): Promise<WorldApiResult<WorldServersMeDto>> {
-  if (!registered) return Promise.resolve({ data: mockServersMe(false), source: currentMode() ?? "live", age: null });
+export function fetchServersMe(): Promise<WorldApiResult<WorldServersMeDto>> {
   return liveOrMock(
     () => getJson("/api/world/servers/me", { credentials: "include", cache: "no-store" }),
     isServersMe,

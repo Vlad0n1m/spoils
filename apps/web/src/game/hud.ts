@@ -20,6 +20,7 @@ import {
   PLAYER,
   TILE,
   WORLD,
+  paidEvacLeftLabel,
   parseHexMapId,
   tileKey,
   wipeWarnLabels,
@@ -69,6 +70,7 @@ import {
 } from "@extract/shared";
 import { hudQuest } from "./tutorial";
 import { firstCrossingView } from "./first-crossing";
+import { hexSelfOf, hexStateOf } from "../lib/lobby/hex-dto";
 import { containerTitle, fmtClock } from "../lib/items-ui";
 import type { ExtractStatus } from "./entities";
 import type { HexWipe, HudBoss, HudExtract, HudSelf, HudSlot, HudSnapshot, KillFeedEntry, WipeWarn } from "./types";
@@ -356,6 +358,17 @@ export interface InteractInput {
 /** Prefix of the interact hint for a ground item that does not fit (InteractHint styles it). */
 export const BAG_FULL_HINT = "Bag full — no room for ";
 
+/** Prefix of the interact hint at a lock whose key the player does not carry. */
+export const LOCKED_HINT = "Locked — needs ";
+
+/**
+ * E acts on this hint's target (GameContext.interactTarget): not a full bag, not a lock without its key.
+ * A hex gate under the player takes E only when this is false (gates-system.ts gateTakesInteract).
+ */
+export function hintActionable(hint: string | null): boolean {
+  return hint !== null && !hint.startsWith(BAG_FULL_HINT) && !hint.startsWith(LOCKED_HINT);
+}
+
 /** Display name of an item def ("Radar office key"). */
 function defName(def: string): string {
   return itemDef(def)?.name ?? def;
@@ -395,7 +408,7 @@ export function interactHint({ state, map, x, y, idx = null, known = null, objec
         const d = (nx - x) ** 2 + (ny - y) ** 2;
         if (d > gateD) continue;
         gateD = d;
-        gateHint = objectives.carries(l.key) ? `F — unlock with ${defName(l.key)}` : `Locked — needs ${defName(l.key)}`;
+        gateHint = objectives.carries(l.key) ? `F — unlock with ${defName(l.key)}` : `${LOCKED_HINT}${defName(l.key)}`;
       }
     }
     if (gateHint && (hint === null || gateD < bestD)) return gateHint;
@@ -482,6 +495,16 @@ export function channelHint(kind: "unlock" | "crack"): string {
   return kind === "crack" ? "Cracking… (move or get hit to stop)" : "Unlocking… (move or get hit to stop)";
 }
 
+/** The chip while the hex arrival shield holds (HW §7.1): invisible and safe until the first action. */
+export const ARRIVAL_SHIELD_LABEL = "Shielded — hidden until you act";
+
+/** `Evac 2/4` on a T2 tile (EVAC.BY_TIER paid) from BattleState.evacLeft; null elsewhere or while the field is absent. */
+export function paidEvacOf(map: Pick<MapData, "tile"> | null | undefined, state: unknown): string | null {
+  if (!map?.tile || EVAC.BY_TIER[map.tile.tier] !== "paid") return null;
+  const left = hexStateOf(state).evacLeft;
+  return left >= 0 ? paidEvacLeftLabel(left) : null;
+}
+
 /** interactHint's objectives input: on only while BattleState.lockState lists the map's locks. */
 function objectivesOf(state: BattleState, map: MapData | null, priv: SelfState | null): InteractInput["objectives"] {
   if (!map || !priv || !(state.lockState?.length > 0)) return null;
@@ -540,6 +563,8 @@ export function buildHud({
     hexWipe: hex && phase !== "ended" ? hexWipeView(durationMs - clockMs) : null,
     hexTile: hex ? hexTileKeyOf(state.mapId) : null,
     noExtract: hex && !!map?.tile && EVAC.BY_TIER[map.tile.tier] === "none",
+    hexShield: hex && phase !== "ended" && hexSelfOf(priv).shieldUntil > clockMs,
+    paidEvac: hex && phase !== "ended" ? paidEvacOf(map, state) : null,
     firstCrossing: hex ? firstCrossingView(priv?.quest) : null,
     boss: hudBoss(state),
     enteredAtMs: priv?.enteredAt ?? 0,
@@ -694,6 +719,8 @@ export function extractPillSlice(s: HudSnapshot) {
     deg: t ? Math.round((Math.atan2(t.dy, t.dx) * 180) / Math.PI) : 0,
     meters: t ? Math.max(0, Math.round(t.dist / PX_PER_METER)) : 0,
     name: s.extracts[0]?.name ?? "",
+    // T2: the paid extracts left this cycle (`Evac 2/4`), next to Extract open / closed.
+    paidEvac: s.paidEvac ?? "",
   } as const;
 }
 

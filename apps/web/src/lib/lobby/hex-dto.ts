@@ -277,11 +277,13 @@ export interface HexStateFields {
   tile: string;
   gates: string;
   siteKind: string;
+  /** T2: paid extracts left this tile cycle (WP-7 uint8); −1 while the schema has no such field. */
   evacLeft: number;
 }
 export interface HexSelfFields {
   gateFlags: number;
   gateReadyAt: number;
+  /** Arrival shield (HW §7.1) on the room clock, like gateReadyAt: hidden and safe while clockMs < it; 0 = none. */
   shieldUntil: number;
   /**
    * Room clock the running gate channel started at, 0 = none (proposal to WP-8, plan §5 p. 211: the ring
@@ -299,7 +301,7 @@ export function hexStateOf(state: unknown): HexStateFields {
     tile: typeof s.tile === "string" ? s.tile : "",
     gates: typeof s.gates === "string" ? s.gates : "",
     siteKind: typeof s.siteKind === "string" ? s.siteKind : "",
-    evacLeft: typeof s.evacLeft === "number" ? s.evacLeft : 0,
+    evacLeft: typeof s.evacLeft === "number" && Number.isFinite(s.evacLeft) ? s.evacLeft : -1,
   };
 }
 

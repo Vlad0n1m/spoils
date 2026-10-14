@@ -19,7 +19,7 @@ import type { WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } fr
 import { WORLD_MAP } from "@extract/shared";
 import { useLobby, useNow } from "./lobby-context";
 import { usePoll } from "./use-world";
-import type { DropChoice } from "./world-map";
+import { publicServersMe, type DropChoice } from "./world-map";
 
 export const HEX_POLL_MS = 15_000;
 export const HEX_OPEN_POLL_MS = 5_000;
@@ -96,9 +96,10 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
 
   const loadServers = useCallback(async () => {
     try {
-      const [list, mine] = await Promise.all([fetchServers(), fetchServersMe(registered)]);
+      // A guest or a signed-out viewer has no servers/me (WP-7 registeredOnly): the list's public default.
+      const [list, mine] = await Promise.all([fetchServers(), registered ? fetchServersMe() : null]);
       setServers(list.data);
-      setServersMe(mine.data);
+      setServersMe(mine ? mine.data : publicServersMe(list.data));
     } catch {
       /* keep the last answer */
     }

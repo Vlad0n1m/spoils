@@ -8,6 +8,7 @@ import {
   ROOMS,
   S2C,
   WORLD,
+  WORLD_JOIN_ERR,
   generateMap,
   hexLayout,
   mapHash,
@@ -151,12 +152,8 @@ export const BATTLE_OVERLAYS: BattleOverlay[] = [
 
 /** mapHash of the v2 map, sent on join so the server can log generator drift (computed once). */
 let steppeHash: string | null = null;
-/**
- * The hash of the map this client will draw, sent on join: a hex join answer names its tile (WP-7
- * `WorldJoinResponse.hex`) — the cached build's hash, else the answer's; else the Steppe.
- */
-function clientMapHash(hex: JoinHexDto | null): string {
-  if (hex?.mapId) return mapCache.hashOf(hex.mapId) ?? hex.mapHash ?? "";
+/** The Steppe's hash (generateMap, memoised there), "" when the build throws. */
+function steppeMapHash(): string {
   if (steppeHash === null) {
     try {
       steppeHash = mapHash(generateMap("steppe"));
@@ -165,6 +162,23 @@ function clientMapHash(hex: JoinHexDto | null): string {
     }
   }
   return steppeHash;
+}
+
+/**
+ * The hash of the map this client will draw, sent on join (WP-7 refuses a mismatch with 409 map_mismatch):
+ * on a hex tile (`WorldJoinResponse.hex`) the client's own build — made now, beside the sprite warm-up, when
+ * the lobby did not prepare it (Auto, guests, newcomers) — never the answer's hash echoed back; else the
+ * Steppe's. A tile this page cannot build reads as the server's `map_mismatch` (the page is older than the
+ * world: reload once).
+ */
+async function clientMapHash(hex: JoinHexDto | null): Promise<string> {
+  if (!hex?.mapId) return steppeMapHash();
+  try {
+    return await mapCache.ownHash(hex.mapId);
+  } catch (err) {
+    console.warn(`[battle] tile map ${hex.mapId} did not build`, err);
+    throw Object.assign(new Error(`${WORLD_JOIN_ERR.MAP_MISMATCH}:${hex.mapHash}`), { code: 409 });
+  }
 }
 
 /** The host path of a hex room (`/h1`) from the join answer, null on the Steppe (the bare game-server URL). */
@@ -323,13 +337,14 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
   const hopTo = async (t: TransitMsg) => {
     try {
       selfKey = null;
-      // The worker usually built it during the channel; a miss builds it now, under `Crossing…`.
-      const map = await mapCache.load(t.mapId).catch(() => null);
+      // The worker usually built it during the channel; a miss builds it now, under `Crossing…`. The hash is
+      // this client's own: a build that fails is a failed hop (the reconnect path), never TRANSIT's hash echoed.
+      const ownHash = await mapCache.ownHash(t.mapId);
       if (disposed) return;
       const client = await getColyseusClient(t.hostPath);
       const options = {
         ticket: t.ticket as JoinTicket,
-        mapHash: (map ? mapCache.hashOf(t.mapId) : null) ?? t.mapHash,
+        mapHash: ownHash,
         protoV: CLIENT_PROTOCOL_V,
         ...(shouldUseTouch() ? { touch: true } : {}),
       } as BattleJoinOptions;
@@ -337,6 +352,11 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       if (disposed) {
         void joined.leave().catch(() => {});
         return;
+      }
+      if (joined.name && joined.name !== ROOMS.BATTLE) {
+        // The same guard as the first join: never feed a non-battle state to the renderer.
+        void joined.leave().catch(() => {});
+        throw new Error(`unexpected_room_${joined.name}`);
       }
       room = joined;
       wire(joined);
@@ -381,11 +401,16 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       // the time on the map unseen is only the GPU upload. The menu already warmed most of them.
       const rendererMod = import("@/game/renderer");
       rendererMod.catch(() => {});
+      // A hex tile's map builds (MapWorker) while the sprites warm up.
+      const hashP = clientMapHash(hex);
+      hashP.catch(() => {});
       await warmSpritesFor();
+      if (disposed) return;
+      const ownHash = await hashP;
       if (disposed) return;
       const client = await getColyseusClient(joinHostPath(hex));
       // touch: the Alpha Pass "phone" tester task (the server only echoes it into the exit report).
-      const options: BattleJoinOptions = { ticket, mapHash: clientMapHash(hex), ...(shouldUseTouch() ? { touch: true } : {}) };
+      const options: BattleJoinOptions = { ticket, mapHash: ownHash, ...(shouldUseTouch() ? { touch: true } : {}) };
       // joinById with a deadline on the attach after the matchmake answer (lib/room-join.ts).
       const joined = await joinRoomById(client, battleRoomId, options, BattleState);
       if (disposed) {

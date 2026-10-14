@@ -3,7 +3,7 @@
  * the world status, /api/me/world, its local flags and the server-corrected clock; the tests cover
  * every row. The button only renders what this returns.
  */
-import type { LoadoutErrCode, MeWorldDto, WorldStatusDto } from "@extract/shared";
+import { freeKitLimitLabel, type LoadoutErrCode, type MeWorldDto, type WorldStatusDto } from "@extract/shared";
 import type { WorldJoinErrorBody } from "./api-types";
 import { fmtLocalHm, secsUntil, worldView } from "./world-clock";
 
@@ -31,13 +31,18 @@ export type PlayState =
   | { kind: "error"; base: Exclude<PlayState, { kind: "error" }>; message: string; fix?: PlayFix };
 
 /**
- * The bubble's next action: Fix loadout, Try again, Sign in (the sign-in sheet: guest, sign in,
+ * The bubble's next action: Fix loadout, Pick gear (the free-kit limit: bring your own), Try again, Sign in (the sign-in sheet: guest, sign in,
  * register) or Reload (the page is out of date or the browser blocked the request).
  */
-export type PlayFix = "inventory" | "retry" | "signin" | "reload";
+export type PlayFix = "inventory" | "gear" | "retry" | "signin" | "reload";
 export interface PlayError {
   message: string;
   fix?: PlayFix;
+  /**
+   * Free-kit limit (HW §8.6, WP-7 409 `entry_limit` with retryInMs): server-clock ms when the next free-kit
+   * entry frees up. The bubble counts down freeKitLimitLabel to it and goes away at 0.
+   */
+  freeKitUntil?: number;
 }
 
 export type SessionKind = "anon" | "guest" | "user";
@@ -138,6 +143,11 @@ export function derivePlayState(i: PlayInput): PlayState {
   const base = baseState(i);
   const err = i.local.error;
   if (!err || base.kind === "loading" || base.kind === "joining") return base;
+  if (err.freeKitUntil !== undefined) {
+    const left = err.freeKitUntil - i.now;
+    if (left <= 0) return base;
+    return { kind: "error", base, message: freeKitLimitLabel(left), ...(err.fix ? { fix: err.fix } : {}) };
+  }
   return { kind: "error", base, message: err.message, ...(err.fix ? { fix: err.fix } : {}) };
 }
 
@@ -198,7 +208,7 @@ const BLOCKED = "Your browser blocked the request. Reload the page and try again
  * Every refusal in player words with a next action (FTUE 11.10): the API's own sentence where it has
  * one, else ours; a raw code or HTTP status never reaches the bubble (play-controller logs it).
  */
-export function classifyJoinFailure(status: number, body: Partial<WorldJoinErrorBody> | null): JoinFailure {
+export function classifyJoinFailure(status: number, body: Partial<WorldJoinErrorBody> | null, localNow: number = Date.now()): JoinFailure {
   const code: string = typeof body?.error === "string" ? body.error : "";
   const message = typeof body?.message === "string" && body.message ? body.message : "";
   if (status === 401 || code === "unauthenticated" || code === "no_user") {
@@ -219,6 +229,12 @@ export function classifyJoinFailure(status: number, body: Partial<WorldJoinError
   }
   if (code === "not_on_map") {
     return { kind: "error", error: { message: "Your raider is no longer on the map. Drop in again.", fix: "retry" } };
+  }
+  // The free-kit limit (WP-7, ENTRY.FREE_KIT_LIMIT) carries retryInMs: a live `next in 12:30`, and own gear
+  // gets in now. Without it, entry_limit is the per-map drop-in cap.
+  if (code === "entry_limit" && typeof body?.retryInMs === "number" && body.retryInMs > 0) {
+    const at = typeof body.serverTime === "number" && body.serverTime > 0 ? body.serverTime : localNow;
+    return { kind: "error", error: { message: freeKitLimitLabel(body.retryInMs), fix: "gear", freeKitUntil: at + body.retryInMs } };
   }
   if (code === "entry_limit") {
     return { kind: "error", error: { message: message || "You've dropped into this map too many times. The next map opens soon." } };

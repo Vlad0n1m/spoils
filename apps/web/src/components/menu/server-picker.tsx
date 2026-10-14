@@ -2,7 +2,7 @@
 
 /**
  * Server picker (HW §12.5, lobby only): name, region, `412/500` with a bar, `Guild 7 · Friends 2`, status,
- * the `Home` (with its hint) and `Recommended` badges. Picking posts POST /api/world/server; a refusal
+ * the `Home` (its hint written under the row, readable on a phone) and `Recommended` badges. Picking posts POST /api/world/server; a refusal
  * reads serverPickErrorLabel. Signed-out viewers may switch which world they look at (the map is public);
  * the server they play on is chosen when they drop. Footer: newServerLabel. No ping in v1.
  */
@@ -60,6 +60,8 @@ function Row({ r, busy, onPick }: { r: ServerRow; busy: boolean; onPick: (id: st
           </span>
           <span className="shrink-0 text-xs font-extrabold tabular-nums text-white">{r.count}</span>
         </span>
+        {/* Written out, not a tooltip: a phone never hovers (HW §12.5). */}
+        {r.home && <span className="text-xs font-bold leading-snug text-violet-200">{HOME_SERVER_HINT}</span>}
         {(r.people || r.selected) && (
           <span className="flex items-center gap-2 text-xs font-bold text-white/70">
             {r.people && <span>{r.people}</span>}

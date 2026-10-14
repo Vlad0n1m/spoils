@@ -18,8 +18,9 @@
  */
 
 import { Container, Graphics, Sprite, Text, type TextStyleOptions } from "pixi.js";
-import { BOSSES, MAPS, TILE, WEV_STATE, extractOpenAtFor, fmtCountdown, zoneAt, type BossKind, type BossSpot, type ExtractSpot, type LootTier, type MapData, type MapSide, type Zone, type ZoneKind } from "@extract/shared";
+import { BOSSES, MAPS, TILE, WEV_STATE, extractOpenAtFor, fmtCountdown, zoneAt, type BossKind, type BossSpot, type ExtractSpot, type MapData, type MapSide, type Zone, type ZoneKind } from "@extract/shared";
 import { COLORS } from "./assets";
+import { TIER_COLORS } from "./tier-colors";
 import type { GameContext, GameSystem } from "./systems";
 import { MAP_GRID_PX, MAP_PALETTE, acquireMapArt, releaseMapArt } from "./map-art";
 import {
@@ -59,13 +60,7 @@ const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 /** The widest countdown a label can show (a whole tile cycle): status pills are sized for it. */
 const WIDEST_CLOCK = fmtCountdown(TILE.CYCLE_MS);
 
-export const TIER_COLORS: Record<LootTier, number> = {
-  0: 0xc9ced6,
-  1: 0x8ce99a,
-  2: 0xffd43b,
-  3: 0xff922b,
-  4: 0xff6b6b,
-};
+export { TIER_COLORS };
 
 export const ZONE_KIND_LABEL: Record<ZoneKind, string> = {
   village: "Village",

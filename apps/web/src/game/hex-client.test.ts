@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  BattleState,
   GATE,
   GATE_FLAG,
   GATE_FLAG_LABEL,
@@ -18,8 +19,14 @@ import {
   NEWBIE,
   TILE,
   WIPE_ARROW,
+  EVAC,
+  PLAYER,
+  Player,
+  SelfState,
   encodeGates,
   gateReadyLabel,
+  mapHash,
+  paidEvacLeftLabel,
   tileCornersPx,
   type GateEntry,
   type MapData,
@@ -33,19 +40,23 @@ import {
   destMapHash,
   firstCrossingLit,
   gateAt,
+  gateInteractHint,
+  gateTakesInteract,
   gateViews,
   inGateZone,
   needsNoExtractHint,
   prefetchMapIds,
 } from "./gates-system";
 import { MapCache } from "./map-cache";
+import { pageHapticGate } from "./haptics";
+import { setTouchLook, touchLookNow } from "./camera";
 import { ChunkCache, chunkGridOf, chunkKey, hexChunkSkip } from "./ground-chunks";
 import { resetRaidSingletons } from "./raid-reset";
 import { hudPanelRects, hudPanelsVersion, setHudPanel } from "./hud-panels";
 import { bottomLaneBusy, holdBottomLane } from "./notice-lanes";
 import { hudSelectSlot, setHudCommands } from "./hud-commands";
 import { worldEventsView } from "./world-events-marks";
-import { extractPillSlice, hexWipeView, WIPE_WARN_SHOW_MS } from "./hud";
+import { ARRIVAL_SHIELD_LABEL, BAG_FULL_HINT, buildHud, extractPillSlice, hexWipeView, hintActionable, interactHint, paidEvacOf, WIPE_WARN_SHOW_MS } from "./hud";
 import { hexWipeWarnLevel } from "./haptics-system";
 import { hexRing, rimBoulders, rimStyle } from "./hex-rim";
 import { destroyAppAndContext } from "./renderer";
@@ -258,6 +269,30 @@ describe("gates (HW §7.2)", () => {
     assert.equal(currentChannel({ gateChannelAt: 12_000, gateChannelSlot: -1 }, null, null), null);
   });
 
+  it("E in a gate: a body, container or item in reach takes it (C2S.INTERACT), the channel only when E has nothing else", () => {
+    const v = gateViews(map, str, clock, none);
+    const g = v.find((x) => x.usable)!;
+    // A gate fight left a body 60 px inside the half-circle; the player stands next to it.
+    const px = g.x + g.nx * 120;
+    const py = g.y + g.ny * 120;
+    assert.ok(gateAt(v, px, py), "the player stands in the gate");
+    const corpses = new Map([["c1", { x: px + g.nx * 60, y: py + g.ny * 60, empty: false, label: "Rook" }]]);
+    const state = { containerState: [], corpses, items: new Map() } as never;
+    const hint = interactHint({ state, map, x: px, y: py });
+    assert.equal(hint, "F — search Rook's body");
+    assert.equal(gateTakesInteract(g, hintActionable(hint)), false, "E loots the body, no 5 s channel");
+    // Nothing in reach: E starts the channel and the HUD offers it.
+    const empty = { containerState: [], corpses: new Map(), items: new Map() } as never;
+    assert.equal(interactHint({ state: empty, map, x: px, y: py }), null);
+    assert.equal(gateTakesInteract(g, hintActionable(null)), true);
+    assert.equal(gateInteractHint(g), `F — cross to ${g.name} · T${g.tier}`);
+    // A hint E cannot act on (bag full) does not hold the gate; an unusable gate never takes E.
+    assert.equal(hintActionable(`${BAG_FULL_HINT}Scrap`), false);
+    assert.equal(gateTakesInteract({ usable: false }, false), false);
+    assert.equal(gateTakesInteract(null, false), false);
+    assert.ok(PLAYER.INTERACT_RADIUS < g.r, "a dropped item can lie inside the zone");
+  });
+
   it("the no-free-extract hint: once, only toward a tier without a free extract", () => {
     const v = gateViews(map, str, clock, none)[0]!;
     assert.equal(needsNoExtractHint(v, false), true);
@@ -268,6 +303,32 @@ describe("gates (HW §7.2)", () => {
 
 describe("tile map cache (HW §6.9)", () => {
   const fake = (id: string) => ({ id, width: 1, height: 1, terrain: new Uint8Array(1) }) as unknown as MapData;
+  /** A map mapHash can read; `byte` changes its terrain (a drifting generator). */
+  const hashable = (id: string, byte: number) =>
+    ({ id, genVersion: 1, width: 1, height: 1, rects: [], circles: [], bushes: [], containers: [], lootSpots: [], spawns: [], extracts: [], terrain: new Uint8Array([byte]) }) as unknown as MapData;
+
+  it("join / hop hash: this client's own build, made now when nothing prepared it — never the server's echoed back", async () => {
+    let builds = 0;
+    const serverMap = hashable("hex/s1a/1/0", 1);
+    const serverHash = mapHash(serverMap);
+    // Auto / a guest / a newcomer: the lobby built nothing; this client's generator drifts (terrain byte 2).
+    const c = new MapCache(async (id) => {
+      builds++;
+      return hashable(id, 2);
+    });
+    assert.equal(c.has("hex/s1a/1/0"), false);
+    const own = await c.ownHash("hex/s1a/1/0");
+    assert.equal(builds, 1, "built at the join");
+    assert.equal(own, mapHash(hashable("hex/s1a/1/0", 2)));
+    assert.notEqual(own, serverHash, "the room's map_mismatch check sees the drift");
+    assert.equal(await c.ownHash("hex/s1a/1/0"), own);
+    assert.equal(builds, 1, "a prepared map is not built twice");
+    // A tile this page cannot build: the join / hop fails instead of sending any hash.
+    const broken = new MapCache(async () => {
+      throw new Error("unknown hex map");
+    });
+    await assert.rejects(broken.ownHash("hex/zz/9/9"));
+  });
 
   it("LRU of three; the current map is never evicted", async () => {
     const built: string[] = [];
@@ -348,14 +409,22 @@ describe("hex ground chunks (HW §6.9)", () => {
 });
 
 describe("room switch (HW §12.3)", () => {
-  it("raid singletons reset: HUD commands, HUD panels, the bottom lane, world-event marks", () => {
+  it("raid singletons reset: HUD commands, HUD panels, the bottom lane, world-event marks, haptics, camera look", () => {
     let called = 0;
     setHudCommands({ selectSlot: () => called++ });
     setHudPanel("x", { x0: 0, y0: 0, x1: 10, y1: 10 });
     holdBottomLane(Number.MAX_SAFE_INTEGER);
     worldEventsView.clues = [{} as never];
+    // A long buzz just played in A (its gap and priority hold the gate) and the aim stick leans the camera.
+    const hg = pageHapticGate();
+    assert.equal(hg.fire("lowHp", 1_000), true);
+    assert.equal(hg.fire("lowHp", 1_100), false, "lowHp's gap holds before the switch");
+    setTouchLook(120, -40);
+    assert.deepEqual(touchLookNow(), { x: 120, y: -40 });
     const v = hudPanelsVersion();
     resetRaidSingletons();
+    assert.equal(hg.fire("lowHp", 1_100), true, "B starts with fresh haptic gaps");
+    assert.equal(touchLookNow(), null, "B's camera follows the pointer until the stick moves again");
     hudSelectSlot(0);
     assert.equal(called, 0);
     assert.deepEqual(hudPanelRects(), []);
@@ -525,5 +594,37 @@ describe("First crossing (HW §8.5)", () => {
     assert.equal(firstCrossingMarks("fc|0|0|5200,6100,0"), null, "marks only on the containers step");
     assert.equal(firstCrossingMarks("fc|1|0"), null);
     assert.equal(decodeFirstCrossing("fc|1|0|x,y,z")!.marks.length, 0, "garbage marks are dropped");
+  });
+});
+
+describe("arrival shield and paid evac in the raid (HW §7.1, §8.1)", () => {
+  it("the HUD shows the shield while SelfState.shieldUntil is ahead of the room clock; Evac x/4 only on a T2 with the field", () => {
+    const t2 = { ...hexMap(), tile: { ...hexMap().tile!, tier: 2 } } as MapData;
+    assert.equal(paidEvacOf(t2, { evacLeft: 3 }), paidEvacLeftLabel(3));
+    assert.equal(paidEvacOf(t2, { evacLeft: 0 }), `Evac 0/${EVAC.PAID_PER_CYCLE}`);
+    assert.equal(paidEvacOf(t2, {}), null, "before WP-7's field: nothing, not a false 0/4");
+    assert.equal(paidEvacOf(hexMap(), { evacLeft: 3 }), null, "T1: free extracts, no count");
+    assert.equal(paidEvacOf(null, { evacLeft: 3 }), null);
+    assert.equal(ARRIVAL_SHIELD_LABEL, "Shielded — hidden until you act");
+    // Until WP-7 / WP-8 merge, the schema has no evacLeft / shieldUntil: set them as the patches will.
+    const state = new BattleState();
+    state.phase = "open";
+    state.mapId = "hex/s1a/2/0";
+    state.durationMs = TILE.CYCLE_MS;
+    state.entryCloseMs = 1;
+    Object.assign(state, { evacLeft: 2 });
+    state.players.set("me", Object.assign(new Player(), { sessionId: "me", x: 8000, y: 8000 }));
+    const self = new SelfState();
+    state.self.set("p0", self);
+    const snap = (shieldUntil: number) => {
+      Object.assign(self, { shieldUntil });
+      return buildHud({ state, sessionId: "me", selfKey: "p0", selfPos: { x: 8000, y: 8000 }, clockMs: 60_000, killFeed: [], pingMs: null, map: t2 });
+    };
+    const on = snap(64_000);
+    assert.equal(on.hexShield, true);
+    assert.equal(snap(59_000).hexShield, false, "the first action ended it (the server moved shieldUntil back)");
+    assert.equal(snap(0).hexShield, false);
+    assert.equal(on.paidEvac, paidEvacLeftLabel(2));
+    assert.equal(extractPillSlice(on).paidEvac, paidEvacLeftLabel(2));
   });
 });

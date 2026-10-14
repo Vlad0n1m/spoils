@@ -370,6 +370,10 @@ export function setTouchLook(x: number, y: number): void {
 export function clearTouchLook(): void {
   touchLook = null;
 }
+/** The touch look-ahead now (null = follow the pointer); the room switch's reset is tested through it. */
+export function touchLookNow(): Readonly<{ x: number; y: number }> | null {
+  return touchLook;
+}
 
 /**
  * Cursor position in canvas px, from window pointer events (the renderer's input does the same).

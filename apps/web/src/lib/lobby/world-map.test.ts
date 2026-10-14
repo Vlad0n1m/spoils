@@ -17,7 +17,9 @@ import {
   partyLeaderTile,
   type WorldHexDto,
   type WorldHexTileDto,
+  type WorldServerDto,
 } from "./hex-dto";
+import { TIER_COLORS } from "../../game/tier-colors";
 import { mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
 import { forcedWorldApiMode } from "./hex-api";
 import {
@@ -35,9 +37,12 @@ import {
   hexViewBox,
   joinWorldBody,
   playWorldLabel,
+  publicServersMe,
+  raidWorldMe,
   raiderWipeBanner,
   serverRows,
   shellOutdated,
+  TIER_CSS,
   tileSheet,
 } from "./world-map";
 
@@ -282,10 +287,36 @@ describe("servers, clock skew, mock world, adapter", () => {
     assert.ok(eu1.home && eu1.recommended && eu1.selected);
     assert.match(eu1.count, /^\d+\/\d+$/);
     assert.equal(rows.find((r) => r.id === "us1")!.pickable, false);
-    const anon = serverRows(mockServers(), mockServersMe(false));
+    const anon = serverRows(mockServers(), publicServersMe(mockServers()));
     assert.equal(anon.find((r) => r.selected)!.id, "eu1");
     const pinned = serverRows(mockServers(), { ...mockServersMe(true), pinned: { serverId: "eu1", reason: "in_raid" } });
     assert.equal(pinned.find((r) => r.id === "eu2")!.pickable, false);
+  });
+
+  it("a guest's / signed-out viewer's servers/me comes from the live list by WP-7's rule, never from the mock", () => {
+    const srv = (id: string, players: number, status: WorldServerDto["status"] = "open"): WorldServerDto => ({ id, name: id, region: "EU", players, capacity: 500, status });
+    // The first open one below SERVER.NEW_AT_FILL wins (no home, no people): not a hard-coded eu1.
+    assert.deepEqual(publicServersMe([srv("eu1", 480), srv("eu2", 120), srv("us1", 10)]), { selected: null, recommended: "eu2", guildmates: {}, friends: {} });
+    assert.equal(publicServersMe([srv("eu1", 480), srv("eu2", 470)]).recommended, "eu1", "all above the fill: the first with room");
+    assert.equal(publicServersMe([srv("eu1", 500), srv("eu2", 10, "maintenance")]).recommended, null);
+    assert.equal(publicServersMe([]).recommended, null);
+  });
+
+  it("raid World tab: You on this room's tile; its wipe and the guild badges from /hex/me, party from /party/where", () => {
+    const party = [{ nick: "Kite", k: "2,0" }];
+    assert.deepEqual(raidWorldMe("1,0", null, party), { here: { k: "1,0", wipeAt: 0, state: "active" }, party, guild: {} });
+    const mine = { here: { k: "1,0", wipeAt: NOW + 5 * MIN, state: "active" as const }, guild: { "1,0": 3, "2,0": 1 } };
+    const me = raidWorldMe("1,0", mine, party);
+    assert.equal(me.here?.wipeAt, NOW + 5 * MIN);
+    const views = hexTileViews(mockWorldHex("eu1", NOW), NOW, me);
+    assert.equal(views.find((v) => v.key === "1,0")?.guild, 3, "the lobby's guild badge in the raid too");
+    assert.equal(views.find((v) => v.key === "1,0")?.you, true);
+    // A stale /hex/me (the raider hopped meanwhile): the pin follows the room, not the old answer.
+    assert.equal(raidWorldMe("2,0", mine, []).here?.k, "2,0");
+  });
+
+  it("tier colours of the world map are TIER_COLORS (one table with the raid map)", () => {
+    for (const t of [1, 2, 3, 4] as const) assert.equal(TIER_CSS[t], `#${TIER_COLORS[t].toString(16).padStart(6, "0")}`);
   });
 
   it("skew = serverTime + age − local now; garbage → 0", () => {
@@ -321,7 +352,7 @@ describe("servers, clock skew, mock world, adapter", () => {
   });
 
   it("hex state readers tolerate a schema without the hex fields (before WP-7 / WP-8)", () => {
-    assert.deepEqual(hexStateOf({ mapId: "steppe" }), { tile: "", gates: "", siteKind: "", evacLeft: 0 });
+    assert.deepEqual(hexStateOf({ mapId: "steppe" }), { tile: "", gates: "", siteKind: "", evacLeft: -1 });
     assert.deepEqual(hexStateOf({ tile: "1,0", gates: "1|", siteKind: "idle", evacLeft: 3 }), { tile: "1,0", gates: "1|", siteKind: "idle", evacLeft: 3 });
     assert.deepEqual(hexSelfOf(null), { gateFlags: 0, gateReadyAt: 0, shieldUntil: 0, gateChannelAt: 0, gateChannelSlot: -1 });
     assert.deepEqual(hexSelfOf({ gateFlags: 2, gateReadyAt: 5, shieldUntil: Number.NaN }), { gateFlags: 2, gateReadyAt: 5, shieldUntil: 0, gateChannelAt: 0, gateChannelSlot: -1 });

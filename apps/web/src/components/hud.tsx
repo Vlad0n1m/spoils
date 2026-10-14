@@ -9,7 +9,7 @@ import { BAR_ARROW_PAD_PX, EXTRACT_PILL_MAX_W, EXTRACT_PILL_MAX_W_DESKTOP, MINIM
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { BREAK_CHANCE_ON_DEATH, EVAC, GRENADE, HEAL, INPUT_DT_MS, ROLL, WEAPONS, XP, itemDef, type WeaponId } from "@extract/shared";
-import { BAG_FULL_HINT, PX_PER_METER, WIPE_URGENT_MS, bossToastText, deepEqual, extractPillSlice, extractXpLeftS, shallowEqual, wipeWarnText, type HudStore } from "@/game/hud";
+import { ARRIVAL_SHIELD_LABEL, BAG_FULL_HINT, PX_PER_METER, WIPE_URGENT_MS, bossToastText, deepEqual, extractPillSlice, extractXpLeftS, shallowEqual, wipeWarnText, type HudStore } from "@/game/hud";
 import { FeedTicker } from "@/game/feed-ticker";
 import { MaintenancePill } from "./maintenance-pill";
 import { EventPills } from "@/game/event-pills";
@@ -142,6 +142,7 @@ export const Hud = memo(function Hud({
         )}
       >
         {inPlay && <WipeBanner store={store} touch={touch} />}
+        {inPlay && <ArrivalShield store={store} touch={touch} />}
         {inPlay && <HexWipeBanner store={store} touch={touch} />}
         {inPlay && <MaintenancePill touch={touch} />}
         <BossToast store={store} touch={touch} />
@@ -290,6 +291,31 @@ function HexWipeBanner({ store, touch }: { store: HudStore; touch: boolean }) {
   );
 }
 
+const shieldSlice = (s: HudSnapshot) => s.hexShield === true;
+
+/**
+ * Hex arrival (HW §7.1): while SelfState.shieldUntil holds, the raider is invisible and safe — until the first
+ * shot, throw, pickup, interact or channel (moving keeps it). The chip says so, so the first action is a choice.
+ */
+function ArrivalShield({ store, touch }: { store: HudStore; touch: boolean }) {
+  const on = useHud(store, shieldSlice);
+  if (!on) return null;
+  return (
+    <div
+      role="status"
+      className={clsx(
+        "toon-chip flex items-center gap-2 whitespace-nowrap bg-sky-900/90 font-body font-extrabold tracking-wide text-sky-100",
+        touch ? "px-3 py-1 text-xs" : "px-4 py-1.5 text-sm",
+      )}
+    >
+      <svg viewBox="0 0 24 24" className={touch ? "h-4 w-4" : "h-5 w-5"} aria-hidden>
+        <path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z" fill="#7dd3fc" stroke="#000" strokeWidth="2.5" strokeLinejoin="round" />
+      </svg>
+      {ARRIVAL_SHIELD_LABEL}
+    </div>
+  );
+}
+
 const edgePulseSlice = (s: HudSnapshot) => s.hexWipe?.edgePulse ?? false;
 
 /** warn1 and the last seconds: the screen edges pulse red at 1 Hz (still under prefers-reduced-motion). */
@@ -415,6 +441,7 @@ function ExtractPill({ store, touch, box }: { store: HudStore; touch: boolean; b
       <div className={shell} style={style} role="status" title="Your extraction points open when this countdown ends">
         {icon("closed")}
         <span className="toon-text-thin text-white/80">Extract closed</span>
+        {p.paidEvac && <span className="toon-text-thin text-amber-300">{p.paidEvac}</span>}
         <span className="toon-text-thin ml-auto pl-1 tabular-nums text-amber-300">{p.countdown}</span>
       </div>
     );
@@ -431,6 +458,7 @@ function ExtractPill({ store, touch, box }: { store: HudStore; touch: boolean; b
       <span className="flex min-w-0 flex-col justify-center gap-[3px] leading-none">
         <span className={clsx("toon-text-thin uppercase", touch ? "text-[0.55rem]" : "text-[0.65rem]", p.targetOpen ? "text-zooa-lime" : "text-white/60")}>
           {p.targetOpen ? "Extract open" : "Extract closed"}
+          {p.paidEvac && <span className="text-amber-300"> · {p.paidEvac}</span>}
         </span>
         <span className="toon-text-thin truncate">{p.hasTarget ? p.name || "Extract" : "No extract in reach"}</span>
       </span>

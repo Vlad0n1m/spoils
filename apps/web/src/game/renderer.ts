@@ -95,7 +95,7 @@ import { Effects } from "./effects";
 import { ContainerLayer, CorpseView, ExtractView, IconCache, ItemView, PlayerView, containerSprite } from "./entities";
 import { ANIM } from "./char-anim";
 import { FogOfWar, PLAYER_PAD, entityVisibility, fadeToward, fogLook, fogRange, type FogEye, type FogLook } from "./fog";
-import { buildHud, extractAllowed, personalExtractStatus, stickyCounts, type PlayerCounts } from "./hud";
+import { buildHud, extractAllowed, hintActionable, personalExtractStatus, stickyCounts, type PlayerCounts } from "./hud";
 import { EXPIRE_FADE_TAU_MS, expiryBlink, expiryFading } from "./expiry";
 import { InputController, sampleAim, type GrenadeAim, type TouchAim } from "./input";
 import { GRENADE_TAP_FRAC, grenadeFracFor } from "./grenades";
@@ -409,6 +409,8 @@ export class GameRenderer implements GameRendererApi {
   private readonly corpseNpc = new Map<string, { label: string; npc: NpcRoleName | null; name: string }>();
   /** Last player counts taken while the raid was running (the end of the match clears "alive"). */
   private counts: PlayerCounts | null = null;
+  /** E has a target of its own (the last HUD's F hint, hintActionable): a hex gate steps aside (GameContext.interactTarget). */
+  private ownInteract = false;
 
   // Death replay (killcam.ts): what this client drew, replayed from that record only.
   private readonly killcam = new KillcamRecorder();
@@ -1491,6 +1493,7 @@ export class GameRenderer implements GameRendererApi {
         return this.goneAt.get(id) ?? null;
       },
       partyMates: () => this.partyNow,
+      interactTarget: () => this.ownInteract,
       grenadeAim: () => this.input?.grenadeAim ?? null,
       comms: () => this.comms,
       commsWheel: () => this.commsWheel(),
@@ -2286,6 +2289,18 @@ export class GameRenderer implements GameRendererApi {
     return out;
   }
 
+  /** The first system's F hint (GameSystem.interactHint), or null. */
+  private systemInteractHint(): string | null {
+    if (!this.systemsReady) return null;
+    for (const s of this.systems) {
+      if (!s.interactHint) continue;
+      let h: string | null = null;
+      this.runSystem(s, () => (h = s.interactHint!()));
+      if (h) return h;
+    }
+    return null;
+  }
+
   /** Forward a UI command to the first system that handles it; true when one did. */
   private systemCommand(name: SystemCommand): boolean {
     for (const s of this.systems) {
@@ -2333,6 +2348,13 @@ export class GameRenderer implements GameRendererApi {
       known: this.known,
       channel: worldEventsView.channel,
     });
+    this.ownInteract = hintActionable(snapshot.interactHint);
+    // No target of its own: a system may offer one (a hex gate: `F — cross to Ridgeback · T2`), which also
+    // lights the touch Use button.
+    if (!this.ownInteract) {
+      const sys = this.systemInteractHint();
+      if (sys) snapshot = { ...snapshot, interactHint: sys };
+    }
     this.counts = stickyCounts(this.counts, snapshot);
     snapshot = {
       ...snapshot,

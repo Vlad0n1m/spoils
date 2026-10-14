@@ -60,6 +60,19 @@ export class MapCache {
     return h;
   }
 
+  /**
+   * The mapHash a join or a hop sends (HW §6.9, §7.6): the hash of the map THIS client built, built now when
+   * nothing prepared it ahead (Auto, a guest, a newcomer: the lobby builds only a chosen tile). Never the
+   * server's own hash echoed back: the room's check (WP-7 `map_mismatch`) exists to refuse a drifting
+   * generator. Rejects when this page cannot build the map.
+   */
+  async ownHash(mapId: string): Promise<string> {
+    await this.load(mapId);
+    const h = this.hashOf(mapId);
+    if (!h) throw new Error(`map ${mapId} not built`);
+    return h;
+  }
+
   /** Build in the background (no-op when built or in flight). */
   prefetch(mapId: string): void {
     void this.load(mapId).catch(() => {

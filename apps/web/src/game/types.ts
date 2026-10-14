@@ -144,6 +144,10 @@ export interface HudSnapshot {
   hexTile?: string | null;
   /** Hex tile without a free or paid extract (T3/T4, HW §8.2, §12.4): the extract pill reads EVAC.NO_EXTRACT_LABEL. */
   noExtract?: boolean;
+  /** Hex arrival shield (HW §7.1): SelfState.shieldUntil is ahead of the room clock — the chip says so. */
+  hexShield?: boolean;
+  /** T2 tile (HW §8.1): the paid extracts left this cycle, `Evac 2/4` on the extract pill; null elsewhere / before WP-7. */
+  paidEvac?: string | null;
   /** `First crossing` (HW §8.5) from SelfState.quest (game/first-crossing.ts); null when not running. */
   firstCrossing?: import("./first-crossing").FirstCrossingView | null;
   /** WORLD v6: the event boss of this map, null without one. */

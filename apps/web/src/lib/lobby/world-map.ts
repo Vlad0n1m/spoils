@@ -9,6 +9,7 @@ import {
   BOSSES,
   EVAC,
   RES_EVENTS,
+  SERVER,
   TILE,
   WORLD_MAP,
   eventTextName,
@@ -26,18 +27,14 @@ import {
   type ResEventKind,
   type TileTier,
 } from "@extract/shared";
+import { tierCss } from "../../game/tier-colors";
 import { CLIENT_PROTOCOL_V, hexTilePlate, type WorldHexDto, type WorldHexMeDto, type WorldHexTileDto, type WorldServerDto, type WorldServersMeDto } from "./hex-dto";
 
 /** World px → SVG units of the map. */
 export const HEX_SVG_SCALE = 1 / 100;
 
-/** Tier colours of the map (the raid map's TIER_COLORS of game/tier-colors.ts, as CSS). */
-export const TIER_CSS: Readonly<Record<TileTier, string>> = {
-  1: "#8ce99a",
-  2: "#ffd43b",
-  3: "#ff922b",
-  4: "#ff6b6b",
-};
+/** Tier colours of the map: TIER_COLORS (game/tier-colors.ts, the raid map's table) as CSS (HW §12.2). */
+export const TIER_CSS: Readonly<Record<TileTier, string>> = { 1: tierCss(1), 2: tierCss(2), 3: tierCss(3), 4: tierCss(4) };
 
 // ---------------------------------------------------------------- clock
 
@@ -513,6 +510,28 @@ export function serverRows(list: readonly WorldServerDto[], me: WorldServersMeDt
       pickable: (s.status === "open" || s.id === selected) && !pinned,
     };
   });
+}
+
+/**
+ * The servers/me answer for a viewer without one (a guest or a signed-out viewer: WP-7's route is
+ * registeredOnly) — built from the live server list, never from the mock: nothing selected, the recommendation
+ * by WP-7's rule (servers.ts recommendServer) with no home and no people: the first open server with room below
+ * SERVER.NEW_AT_FILL, else the first open one with room.
+ */
+export function publicServersMe(list: readonly WorldServerDto[]): WorldServersMeDto {
+  const room = (s: WorldServerDto) => s.status === "open" && s.players < s.capacity;
+  const pick = list.find((s) => room(s) && s.players < SERVER.NEW_AT_FILL * s.capacity) ?? list.find(room) ?? null;
+  return { selected: null, recommended: pick?.id ?? null, guildmates: {}, friends: {} };
+}
+
+/**
+ * The raid World tab's `me` (HW §12.3): the `You` pin always on this room's tile (the HUD knows it before any
+ * answer); its wipe and the guildmates badges from /api/world/hex/me when it answered; party mates from
+ * /api/party/where.
+ */
+export function raidWorldMe(tile: string, mine: Pick<WorldHexMeDto, "here" | "guild"> | null, party: WorldHexMeDto["party"]): WorldHexMeDto {
+  const here = mine?.here?.k === tile ? mine.here : { k: tile, wipeAt: 0, state: "active" as const };
+  return { here, party, guild: mine?.guild ?? {} };
 }
 
 /** HW §12.5: the hint at the `Home` badge. */

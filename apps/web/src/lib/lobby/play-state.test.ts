@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { WORLD, worldCycleOf, type MeWorldDto, type WorldStatusDto } from "@extract/shared";
+import { WORLD, freeKitLimitLabel, worldCycleOf, type MeWorldDto, type WorldStatusDto } from "@extract/shared";
 import {
   SETTLE_GRACE_MS,
   classifyJoinFailure,
@@ -252,6 +252,21 @@ describe("classifyJoinFailure", () => {
   it("entry_limit is a plain message (nothing to fix until the next map)", () => {
     const f = classifyJoinFailure(409, { error: "entry_limit", message: "4 times", serverTime: T });
     assert.deepEqual(f, { kind: "error", error: { message: "4 times" } });
+  });
+  it("the free-kit limit (entry_limit + retryInMs, HW §8.6) counts `next in` down on the PLAY bubble and goes away at 0", () => {
+    const wait = 12 * 60_000 + 30_000;
+    const f = classifyJoinFailure(409, { error: "entry_limit", message: freeKitLimitLabel(wait), serverTime: T, retryInMs: wait });
+    assert.deepEqual(f, { kind: "error", error: { message: freeKitLimitLabel(wait), fix: "gear", freeKitUntil: T + wait } });
+    const err = f.kind === "error" ? f.error : null;
+    const s0 = derivePlayState(input({ now: T, local: { error: err } }));
+    assert.equal(s0.kind === "error" && s0.message, "Free-kit entries: next in 12:30 — or bring your own gear");
+    assert.equal(s0.kind === "error" && s0.fix, "gear");
+    const s1 = derivePlayState(input({ now: T + 90_000, local: { error: err } }));
+    assert.equal(s1.kind === "error" && s1.message, "Free-kit entries: next in 11:00 — or bring your own gear");
+    assert.notEqual(derivePlayState(input({ now: T + wait, local: { error: err } })).kind, "error", "free again: the bubble is gone");
+    // No server time in the answer: the local clock anchors it.
+    const g = classifyJoinFailure(409, { error: "entry_limit", message: "", retryInMs: 1000 }, 5_000);
+    assert.equal(g.kind === "error" && g.error.freeKitUntil, 6_000);
   });
   it("every other refusal gets player words and a next action, never a bare code or HTTP status", () => {
     const cases: Array<[number, Partial<WorldJoinErrorBody> | null, RegExp, string]> = [

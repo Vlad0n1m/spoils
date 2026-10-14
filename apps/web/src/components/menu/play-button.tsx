@@ -88,7 +88,7 @@ function announceOf(s: PlayState): string {
  * The big PLAY (Brawl Stars layout): bottom right, a huge bevelled yellow button (sky blue to arm for
  * the next map, lime stripes once armed, grey when nothing can be done; globals.css `.play-btn`) with
  * the state's sub-line inside it. Every PlayState of lib/lobby/play-state.ts. An error keeps the base
- * state's face and adds a red bubble above with its fix (Fix loadout / Sign in / Try again / Reload). Armed
+ * state's face and adds a red bubble above with its fix (Fix loadout / Pick gear / Sign in / Try again / Reload). Armed
  * shows a Cancel tab on the button's top edge.
  */
 export function PlayButton({ onFixInventory, className }: { onFixInventory: () => void; className?: string }) {
@@ -123,6 +123,11 @@ export function PlayButton({ onFixInventory, className }: { onFixInventory: () =
           {state.fix === "inventory" && (
             <button type="button" onClick={onFixInventory} className="min-h-8 rounded-lg px-1 text-black underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
               Fix loadout
+            </button>
+          )}
+          {state.fix === "gear" && (
+            <button type="button" onClick={onFixInventory} className="min-h-8 rounded-lg px-1 text-black underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
+              Pick gear
             </button>
           )}
           {state.fix === "signin" && (

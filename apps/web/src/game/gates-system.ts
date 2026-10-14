@@ -10,7 +10,9 @@
  *   - the one-time hint at the first gate toward a tier without a free extract (noFreeExtractHint);
  *   - the channel start: Interact inside an open gate sends C2S.GATE {slot, mapHash} with the hash of
  *     the destination map this client generated (or the world meta's, before it is ready) — a stale
- *     generator is refused as `update_required` while the player is still on this tile;
+ *     generator is refused as `update_required` while the player is still on this tile. Only when E has
+ *     no target of its own (gateTakesInteract): a body, container, item or lock in reach gets C2S.INTERACT;
+ *     otherwise the HUD's F hint reads `F — cross to Ridgeback · T2` (and the touch Use button lights);
  *   - prefetch: an open gate closer than GATE.PREFETCH_PX asks the map cache to build the neighbour;
  *   - `First crossing` (HW §8.5): step 1 lights the gates toward a T2 with NEWBIE.FIRST_CROSSING_MIN_LEFT_MS
  *     left, step 3 the gates back to a T1 (a pulsing halo on the half-circle);
@@ -38,6 +40,7 @@ import {
   hexLayout,
   noFreeExtractHint,
   parseGates,
+  tierName,
   worldTileMeta,
   type GateDeny,
   type GateEntry,
@@ -211,6 +214,20 @@ export function prefetchMapIds(views: readonly GateView[], x: number, y: number)
 /** The hash C2S.GATE carries: this client's generated destination map, else the world meta's (HW §7.3). */
 export function destMapHash(mapId: string, cached: string | null): string {
   return cached ?? worldTileMeta(mapId)?.hash ?? "";
+}
+
+/**
+ * Does E start this gate's channel (HW §7.3)? Only in a usable gate and only when E has no target of its own:
+ * a body, a container, a ground item or a lock in reach — what the server's interact would take (the HUD's
+ * F hint) — wins, so pressing E to loot a body in a gate fight never starts a 5 s channel and hops the player.
+ */
+export function gateTakesInteract(v: Pick<GateView, "usable"> | null, otherTarget: boolean): boolean {
+  return !!v && v.usable && !otherTarget;
+}
+
+/** The F hint inside a usable gate when E has nothing else to do: `F — cross to Ridgeback · T2`. */
+export function gateInteractHint(v: Pick<GateView, "name" | "tier">): string {
+  return `F — cross to ${v.name} · ${tierName(v.tier)}`;
 }
 
 /** The first gate toward a tier without a free extract shows noFreeExtractHint once (HW §8.5). */
@@ -387,11 +404,19 @@ export function createGatesSystem(): GameSystem {
       }
       nextAt = 0;
     },
+    interactHint() {
+      if (!ctxRef || predicted || !ctxRef.me()?.alive || (ctxRef.view?.() ?? "live") !== "live") return null;
+      const pos = ctxRef.selfPos();
+      const v = gateAt(views, pos.x, pos.y);
+      if (!v || !gateTakesInteract(v, ctxRef.interactTarget?.() === true)) return null;
+      if (hexSelfOf(ctxRef.self()).gateChannelAt > 0) return null;
+      return gateInteractHint(v);
+    },
     command(name) {
       if (name !== "interact" || !ctxRef) return false;
       const pos = ctxRef.selfPos();
       const v = gateAt(views, pos.x, pos.y);
-      if (!v || !v.usable) return false;
+      if (!v || !gateTakesInteract(v, ctxRef.interactTarget?.() === true)) return false;
       ctxRef.room.send(HOP_PROTOCOL.GATE, { slot: v.slot, mapHash: destMapHash(v.mapId, mapCache.hashOf(v.mapId)) });
       mapCache.prefetch(v.mapId);
       predicted = { slot: v.slot, startedAt: ctxRef.clockMs() };
