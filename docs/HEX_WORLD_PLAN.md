@@ -537,6 +537,10 @@ RTT 100 мс p95 1,04 с (`switchRoom`) / 1,32 с (dispose + start), упира�
 `allow-same-origin` воркер — только из Blob, сборку B на телефоне ведёт миникарта; для
 WP-7 — общий scratch графа регионов (−4 МБ на тайл). **Ещё должны:** замеры на Seeker, среднем Android в TWA и iPhone в
 iframe iDos (`HEX_BENCH.md` §6), их повторяет на финальном клиенте WP-18.
+Тесты: shared 567, game-server 452, web 1 788 на своей БД `extract_test_wp_6_bench` (из них 5 — `hex-bench.test.ts`:
+статистика, обход хопа только через ворота, генерация без проверки даёт хэш `world-s1a.ts` на всех 27 тайлах) — все
+зелёные; `pnpm typecheck` (вместе с `scripts/bench/tsconfig.json`) и `typecheck:tests` чистые; `/dev/hex-bench` прогнана
+в `next dev` headless (воркер из бандла Next, тайлы и хопы без ошибок).
 
 ### WP-7. Комнаты тайлов, хосты, API мира (hex-world)
 **Цель.** HW §3–§5, §7.4, §8, §12.1, §12.5: `TileDirectory` вместо `WorldDirectory`; комната на (мир, тайл, цикл) с картой,
