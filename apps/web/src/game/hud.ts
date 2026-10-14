@@ -19,6 +19,8 @@ import {
   PLAYER,
   TILE,
   WORLD,
+  parseHexMapId,
+  tileKey,
   wipeWarnLabels,
   POCKET_SLOTS,
   BACKPACK_SLOTS,
@@ -128,6 +130,12 @@ export function hexWipeView(leftMs: number): HexWipe {
     if (leftMs <= at - WIPE_WARN_SHOW_MS) banner = null;
   }
   return { state, pill, tone, banner, edgePulse: state === "warn1" || state === "final", final: state === "final" ? Math.ceil(leftMs / 1000) : null };
+}
+
+/** Tile key "q,r" of a hex map id ("hex/s1a/1/0" → "1,0"), null otherwise. */
+export function hexTileKeyOf(mapId: string): string | null {
+  const h = parseHexMapId(mapId);
+  return h ? tileKey(h.q, h.r) : null;
 }
 
 /** "Wipe in 10:00 — head for an extract". */
@@ -528,6 +536,7 @@ export function buildHud({
     extractOpenAtMs: armAt || (Number.isFinite(extractOpenAtMs) ? extractOpenAtMs : MATCH.EXTRACT_OPEN_AT_MS),
     wipeWarn: world && !hex && phase !== "ended" ? wipeWarnAt(durationMs - clockMs) : 0,
     hexWipe: hex && phase !== "ended" ? hexWipeView(durationMs - clockMs) : null,
+    hexTile: hex ? hexTileKeyOf(state.mapId) : null,
     boss: hudBoss(state),
     enteredAtMs: priv?.enteredAt ?? 0,
     self,

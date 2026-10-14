@@ -18,7 +18,7 @@
  */
 
 import { Container, Graphics, Sprite, Text, type TextStyleOptions } from "pixi.js";
-import { BOSSES, MAPS, WEV_STATE, extractOpenAtFor, zoneAt, type BossKind, type BossSpot, type ExtractSpot, type LootTier, type MapData, type MapSide, type Zone, type ZoneKind } from "@extract/shared";
+import { BOSSES, MAPS, TILE, WEV_STATE, extractOpenAtFor, fmtCountdown, zoneAt, type BossKind, type BossSpot, type ExtractSpot, type LootTier, type MapData, type MapSide, type Zone, type ZoneKind } from "@extract/shared";
 import { COLORS } from "./assets";
 import type { GameContext, GameSystem } from "./systems";
 import { MAP_GRID_PX, MAP_PALETTE, acquireMapArt, releaseMapArt } from "./map-art";
@@ -55,6 +55,9 @@ import { COMPACT_SCALE, compactScreen } from "./notice-lanes";
 const PX_PER_METER_MAP = 40;
 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
+
+/** The widest countdown a label can show (a whole tile cycle): status pills are sized for it. */
+const WIDEST_CLOCK = fmtCountdown(TILE.CYCLE_MS);
 
 export const TIER_COLORS: Record<LootTier, number> = {
   0: 0xc9ced6,
@@ -743,7 +746,7 @@ export class FullMapOverlay {
       setSize(m.name, 9.5 * Math.max(0.85, fs));
       setSize(m.status, 8.5 * Math.max(0.85, fs));
       const was = m.status.text;
-      m.status.text = "CLOSES 00:00";
+      m.status.text = `CLOSES ${WIDEST_CLOCK}`;
       const sw = m.status.width;
       m.status.text = was;
       const ch = Math.max(m.name.height, m.status.height) + 3;
@@ -756,7 +759,7 @@ export class FullMapOverlay {
     setSize(m.status, 9.5 * fs);
     // Reserve the widest status so the pill never changes size while the countdown runs.
     const keep = m.status.text;
-    m.status.text = "OPEN · CLOSES 00:00";
+    m.status.text = `OPEN · CLOSES ${WIDEST_CLOCK}`;
     const statusW = m.status.width;
     m.status.text = keep;
     const padX = 6 * fs;

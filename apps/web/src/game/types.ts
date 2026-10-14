@@ -140,6 +140,8 @@ export interface HudSnapshot {
   wipeWarn: WipeWarn;
   /** Hex tile (WP-9): the wipe pill and warnings; null on the Steppe (wipeWarn above). */
   hexWipe?: HexWipe | null;
+  /** Hex tile (WP-9): this room's tile key ("1,0") for the World tab's `You` pin; null on the Steppe. */
+  hexTile?: string | null;
   /** WORLD v6: the event boss of this map, null without one. */
   boss: HudBoss | null;
   /** WORLD v6: match clock when this player's entry started (SelfState.enteredAt), 0 = unknown / legacy. */

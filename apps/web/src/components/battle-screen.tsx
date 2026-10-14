@@ -28,7 +28,8 @@ import type { GameRendererApi, HudSnapshot, PanelActions, RendererOptions } from
 import { createRoomInventoryClient } from "@/game/inventory-client";
 import { mapCache } from "@/game/map-cache";
 import { markCrossing } from "@/game/crossing";
-import { CLIENT_PROTOCOL_V, HOP_PROTOCOL, type TransitMsg } from "@/lib/lobby/hex-dto";
+import { CLIENT_PROTOCOL_V, DEFAULT_SERVER_ID, HOP_PROTOCOL, ticketWorldId, type TransitMsg } from "@/lib/lobby/hex-dto";
+import { RaidWorldMap } from "./raid-world-map";
 import { cineExitOf, outcomeHoldMs } from "@/game/outcome-hold";
 import { warmSpritesFor } from "@/game/sprite-cache";
 import { shouldUseTouch } from "@/game/touch-mode";
@@ -708,6 +709,8 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
       ) : (
         <>
           <Hud store={hudStore} selfNickname={nickname} onLeave={onLeave} earnsXp={earnsXp} />
+          {/* Hex tiles: the M overlay's Tile | World tabs (HW §12.3). */}
+          <RaidWorldMap store={hudStore} serverId={ticketWorldId(ticket) ?? DEFAULT_SERVER_ID} />
           {/* First raid (the server runs the quest chain: SelfState.quest): the quest line, for guests and
               accounts alike and across a rejoin; nothing shows on any other raid. */}
           {hasSelf && !overlayVisible && <TutorialOverlay store={hudStore} touch={touch} />}

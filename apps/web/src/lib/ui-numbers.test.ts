@@ -117,8 +117,6 @@ export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   ],
   // Baseline 14.10: the airdrop / hot-zone multipliers of world-events.ts (not a hex rule yet). WP-10 takes them to the book.
   "src/game/world-events.ts": ["· loot refill · ×1.5 container XP", "· containers refilled · ×1.5 XP ·"],
-  // Baseline 14.10: the Steppe map's cycle clock placeholders. WP-9 writes the tile's wipe with fmtCountdown.
-  "src/game/fullmap.ts": ["CLOSES 00:00", "OPEN · CLOSES 00:00"],
 };
 
 /** UI files that print the rules book itself (GUILD_SEASON_RULES.md §6.6): composing text with book values is their job. */

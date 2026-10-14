@@ -127,6 +127,15 @@ export function hexTilePlate(t: Pick<WorldHexTileDto, "open" | "closesAfterWipe"
   return null;
 }
 
+/** The first world server (WP-7's `world_servers` row `eu1`): the raid's World tab falls back to it. */
+export const DEFAULT_SERVER_ID = "eu1";
+
+/** The world server of a hex join ticket (WP-7 appends `worldId` at its tail), null on a Steppe ticket. */
+export function ticketWorldId(ticket: unknown): string | null {
+  const w = (ticket as { worldId?: unknown } | null)?.worldId;
+  return typeof w === "string" && /^[a-z0-9]{1,16}$/.test(w) ? w : null;
+}
+
 /** Display name of a world server id: "eu1" → "EU-1" (WP-7 worldServerName). */
 export function worldServerName(id: string): string {
   const m = /^([a-z]+)(\d+)$/.exec(id);

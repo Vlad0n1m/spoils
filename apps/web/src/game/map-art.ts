@@ -14,7 +14,7 @@
  */
 
 import { CanvasSource, Texture } from "pixi.js";
-import { TERRAIN, TERRAIN_KIND_MASK, type MapData } from "@extract/shared";
+import { TERRAIN, TERRAIN_KIND_MASK, hexLayout, tierName, type MapData } from "@extract/shared";
 import { groundKinds } from "./terrain-tiles";
 
 /** Map art canvas side (px, a power of two so the texture can carry mipmaps). */
@@ -52,6 +52,9 @@ export const MAP_PALETTE = {
   wall: 0xc4bdaf,
   grid: 0xffffff,
   frame: 0x0e1210,
+  /** Hex tiles: the ground outside the hexagon and the gate doors / labels. */
+  rim: 0x24211c,
+  gate: 0xccff00,
 } as const;
 
 /** Ground class of a terrain kind (INDOOR already stripped). */
@@ -356,8 +359,103 @@ export function paintMapArt(map: MapData, size = MAP_ART_PX): HTMLCanvasElement 
     g.lineTo(map.width, y);
   }
   g.stroke();
+  if (map.shape?.kind === "hex") paintHexFrame(g, map, px);
   g.restore();
   return c;
+}
+
+/**
+ * A hex tile on the map art (HW §6.9): the ground outside the hexagon is one dark rim, the hexagon gets
+ * an outline, every gate a bright door on its edge with the neighbour's name and tier just inside, the
+ * `home` edge (T1, toward the lobby) a dashed line. `px` = one art pixel in world px.
+ */
+export function paintHexFrame(g: CanvasRenderingContext2D, map: MapData, px: number): void {
+  const shape = map.shape!;
+  const pts = hexOutline(shape);
+  g.save();
+  // Rim: everything outside the hexagon, by an even-odd fill of the square minus the hexagon.
+  g.beginPath();
+  g.rect(0, 0, map.width, map.height);
+  g.moveTo(pts[0]!.x, pts[0]!.y);
+  for (const p of pts.slice(1)) g.lineTo(p.x, p.y);
+  g.closePath();
+  g.fillStyle = css(MAP_PALETTE.rim, 0.92);
+  g.fill("evenodd");
+  // Outline.
+  g.beginPath();
+  g.moveTo(pts[0]!.x, pts[0]!.y);
+  for (const p of pts.slice(1)) g.lineTo(p.x, p.y);
+  g.closePath();
+  g.lineWidth = 6 * px;
+  g.strokeStyle = css(MAP_PALETTE.frame, 0.9);
+  g.stroke();
+  // Home edge (T1): dashed, toward the lobby.
+  const home = map.edges?.find((e) => e.kind === "home");
+  if (home) {
+    const [a, b] = edgeEnds(pts, home.slot);
+    g.setLineDash([24 * px, 16 * px]);
+    g.lineWidth = 5 * px;
+    g.strokeStyle = css(MAP_PALETTE.road, 0.9);
+    g.beginPath();
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.stroke();
+    g.setLineDash([]);
+  }
+  // Gates: a door across the middle third of the edge and the neighbour's name inside.
+  let layout: ReturnType<typeof hexLayout> | null = null;
+  try {
+    layout = map.tile ? hexLayout(map.tile.layoutId) : null;
+  } catch {
+    layout = null;
+  }
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.font = `900 ${Math.round(22 * px)}px ui-rounded, 'Trebuchet MS', system-ui, sans-serif`;
+  for (const gt of map.gates ?? []) {
+    const [a, b] = edgeEnds(pts, gt.slot);
+    g.lineWidth = 12 * px;
+    g.strokeStyle = css(MAP_PALETTE.gate);
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(a.x + (b.x - a.x) / 3, a.y + (b.y - a.y) / 3);
+    g.lineTo(a.x + ((b.x - a.x) * 2) / 3, a.y + ((b.y - a.y) * 2) / 3);
+    g.stroke();
+    const dest = layout?.byKey.get(gt.to);
+    if (!dest) continue;
+    // Label inside the hexagon: from the gate toward the centre.
+    const dx = shape.cx - gt.x;
+    const dy = shape.cy - gt.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const lx = gt.x + (dx / d) * 70 * px;
+    const ly = gt.y + (dy / d) * 70 * px;
+    const text = `${dest.name} · ${tierName(dest.tier)}`;
+    g.lineWidth = 6 * px;
+    g.strokeStyle = css(MAP_PALETTE.frame, 0.85);
+    g.strokeText(text, lx, ly);
+    g.fillStyle = css(MAP_PALETTE.gate);
+    g.fillText(text, lx, ly);
+  }
+  g.restore();
+}
+
+/** The six corners of a tile's hexagon in map px (shape: centre, R to a vertex, A to an edge), corner k = clockwise end of edge k. */
+export function hexOutline(shape: { cx: number; cy: number; r: number; a: number }): Array<{ x: number; y: number }> {
+  const { cx, cy, r, a } = shape;
+  const h = r / 2;
+  return [
+    { x: cx + h, y: cy - a },
+    { x: cx + r, y: cy },
+    { x: cx + h, y: cy + a },
+    { x: cx - h, y: cy + a },
+    { x: cx - r, y: cy },
+    { x: cx - h, y: cy - a },
+  ];
+}
+
+/** Ends of edge `slot` (corners (slot + 5) % 6 and slot). */
+function edgeEnds(pts: ReadonlyArray<{ x: number; y: number }>, slot: number): [{ x: number; y: number }, { x: number; y: number }] {
+  return [pts[(slot + 5) % 6]!, pts[slot % 6]!];
 }
 
 interface ArtEntry {
