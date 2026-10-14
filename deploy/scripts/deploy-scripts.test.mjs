@@ -194,6 +194,7 @@ function setup(s) {
   writeFileSync(path.join(dir, "calls.log"), "");
 }
 function run(script, ...args) {
+  writeFileSync(path.join(dir, "calls.log"), ""); // the calls of this run only
   const r = spawnSync("bash", [path.join(here, script), ...args], {
     encoding: "utf8",
     env: {
@@ -348,6 +349,20 @@ describe("bluegreen.sh", () => {
       .filter((c) => c.tool === "docker" && c.args[0] === "compose")
       .map((c) => c.args.slice(c.args.findIndex((a) => ["build", "run", "up"].includes(a))).join(" "));
     assert.deepEqual(order, ["build migrate web", "run --rm --no-deps -e MIGRATE_MODE=check migrate", "up -d --no-deps --no-build web", "up -d --no-deps --no-build web2"]);
+  });
+
+  test("web keeps the running image as :previous; --rollback returns to it one container at a time, no build", () => {
+    setup({ images: ["spoils-web:current"] });
+    const r = run("bluegreen.sh", "web");
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.calls.some((c) => c.args.join(" ") === "image tag spoils-web:current spoils-web:previous"));
+    const back = run("bluegreen.sh", "web", "--rollback");
+    assert.equal(back.code, 0, back.out);
+    const ups = back.calls.filter((c) => c.args.includes("up"));
+    assert.deepEqual(ups.map((c) => [c.args[c.args.length - 1], c.webTag]), [["web", "previous"], ["web2", "previous"]]);
+    assert.equal(back.calls.filter((c) => c.args.includes("build") || c.args.includes("run")).length, 0);
+    setup({ images: [] });
+    assert.equal(run("bluegreen.sh", "web", "--rollback").code, 2);
   });
 });
 

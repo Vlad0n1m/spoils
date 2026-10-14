@@ -9,6 +9,7 @@
 //   onUp        health a started container gets (default "healthy")
 //   migrateCheckExit  exit code of `compose run ... migrate` (default 0)
 //   rooms       { <server id>: running raids }   inRaid: active raid entries
+//   images      local image refs (`docker image inspect` succeeds for them)
 //   worldTiles  whether world_tiles.host_id / next_host_id exist   maintenance: stored window or null
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -64,7 +65,7 @@ function dockerCompose(rest) {
       log();
       return state.buildExit ?? 0;
     case "up": {
-      log();
+      log({ webTag: process.env.WEB_TAG ?? null });
       for (const svc of services) {
         const labels = state.compose.services?.[svc]?.labels ?? {};
         state.containers ??= {};
@@ -110,6 +111,15 @@ function docker() {
     }
     for (const x of state.foreign ?? []) if (x.gameServerId === id) names.push(x.name);
     if (names.length) process.stdout.write(`${names.join("\n")}\n`);
+    return 0;
+  }
+  if (args[0] === "image" && args[1] === "inspect") {
+    return (state.images ?? []).includes(args[2]) ? 0 : 1;
+  }
+  if (args[0] === "image" && args[1] === "tag") {
+    log();
+    state.images = [...new Set([...(state.images ?? []), args[3]])];
+    save();
     return 0;
   }
   if (args[0] === "inspect") {

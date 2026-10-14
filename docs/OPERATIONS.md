@@ -310,7 +310,15 @@ deploy/scripts/bluegreen.sh up blue                  # первый запуск
 deploy/scripts/bluegreen.sh web                      # новый web: migrate --check, web, затем web2
 deploy/scripts/bluegreen.sh release green            # совместимый релиз на green (ниже)
 deploy/scripts/bluegreen.sh restart-host game-h2     # один хост, только пока остальные его цвета healthy
+deploy/scripts/bluegreen.sh web --rollback           # откат web на spoils-web:previous (по одному контейнеру)
+deploy/scripts/bluegreen.sh release blue --no-build  # откат хостов: обратно на прошлый образ другого цвета
 ```
+
+Откат (HW §15, план §3 фаза B п. 6): до переключения оболочки iDos — предыдущие образы. Web: `bluegreen.sh web` перед
+сборкой сохраняет работающий образ как `spoils-web:previous`, `web --rollback` возвращает его без проверки схемы
+(миграции только расширяющие, старый web работает на новой базе), затем `WEB_TAG=previous` в `.env` до исправленной
+сборки. Хосты: у каждого цвета свой образ (`spoils-game:blue` / `:green`), прошлый релиз живёт в образе другого цвета —
+`release <другой цвет> --no-build` переводит тайлы обратно без сборки.
 
 **Совместимый релиз — blue/green по тайлам** (хэш карты, схема Colyseus и `protocolV` не меняются; HW §15):
 `bluegreen.sh release green` = `up green` (сборка образа green из текущего checkout, хосты по одному, каждый должен стать

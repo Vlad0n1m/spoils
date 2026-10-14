@@ -12,12 +12,14 @@
 #   bluegreen.sh down <colour> [--last]      stop the colour's hosts; refused while it runs a room, and
 #                                            refused when it is the only live colour (--last: only with an
 #                                            empty world, the maintenance window)
-#   bluegreen.sh release <colour>            compatible release onto <colour>: up, move, wait-drained of
-#                                            the other colour, down of the other colour
+#   bluegreen.sh release <colour> [--no-build]   compatible release onto <colour>: up, move, wait-drained
+#                                            of the other colour, down of the other colour; --no-build reuses
+#                                            the colour's last image (rollback to the previous release)
 #   bluegreen.sh restart-host <service>      one host (e.g. game-h2) while every other host of its colour
 #                                            is healthy; its rooms are voided and reopen empty (HW §5.5)
-#   bluegreen.sh web [--no-build]            new web image: migrate --check with it, then web, then web2
-#                                            (nginx sends traffic to the healthy one meanwhile)
+#   bluegreen.sh web [--no-build|--rollback] new web image (the running one is kept as spoils-web:previous):
+#                                            migrate --check with it, then web, then web2 (nginx sends traffic
+#                                            to the healthy one meanwhile); --rollback: back to :previous
 #
 # Refuses to start a host whose GAME_SERVER_ID is already running in any container on this machine:
 # the web voids every room of an id when a newer process of that id boots. Never restarts every host
@@ -86,6 +88,9 @@ wait_healthy() { # <service>
     cid="$(container_of "$svc")"
     status="$( [ -n "$cid" ] && health_of "$cid" || echo missing )"
     [ "$status" = healthy ] && { say "$svc healthy"; return 0; }
+    case "$status" in
+      unhealthy|exited|dead) die "$svc is $status; docker compose logs $svc" 1 ;;
+    esac
     if [ "$waited" -ge "$HEALTH_TIMEOUT_S" ]; then
       die "$svc not healthy after ${HEALTH_TIMEOUT_S}s (status: $status); docker compose logs $svc" 1
     fi
@@ -240,12 +245,14 @@ cmd_down() {
 }
 
 cmd_release() {
-  local colour="$1" other
+  local colour="$1" other build_flag=""
+  shift
+  [ "${1:-}" = "--no-build" ] && build_flag="--no-build"
   other="$(other_colour "$colour")"
   colour_running_any "$colour" && die "$colour already has running hosts: status, then down $colour or release $other" 2
   colour_healthy "$other" || die "$other (the live colour) is not fully healthy: fix it before a release" 2
   world_tiles_ready || die "a release moves tiles (world_tiles.next_host_id): needs WP-7 (034_world.sql)" 4
-  cmd_up "$colour"
+  cmd_up "$colour" $build_flag
   cmd_move "$other" "$colour"
   cmd_wait_drained "$other" --timeout-min 50
   cmd_down "$other"
@@ -267,25 +274,39 @@ cmd_restart_host() {
 }
 
 cmd_web() {
-  local build=1
-  [ "${1:-}" = "--no-build" ] && build=0
-  if [ "$build" = 1 ]; then
+  local mode="${1:-}" svc
+  case "$mode" in ""|--no-build|--rollback) ;; *) die "web [--no-build | --rollback]" 3 ;; esac
+  if [ "$mode" = --rollback ]; then
+    # Migrations are additive, so the previous web runs on the new database: no schema check here.
+    docker image inspect spoils-web:previous >/dev/null 2>&1 || die "no spoils-web:previous image to roll back to" 2
+    for svc in web web2; do
+      say "rolling $svc back to spoils-web:previous"
+      WEB_TAG=previous compose up -d --no-deps --no-build "$svc"
+      wait_healthy "$svc"
+    done
+    say "web rolled back; put WEB_TAG=previous into .env until a fixed build (a plain docker compose up would return to :current)"
+    return 0
+  fi
+  if [ "$mode" != --no-build ]; then
+    # Keep the running image under :previous for `web --rollback`.
+    if docker image inspect "spoils-web:${WEB_TAG:-current}" >/dev/null 2>&1; then
+      docker image tag "spoils-web:${WEB_TAG:-current}" spoils-web:previous
+    fi
     say "building web and migrate images from this checkout"
     compose build migrate web
   fi
   say "migrate --check with the new image (the SQL migrations must already be applied: deploy/scripts/migrate.sh)"
   compose run --rm --no-deps -e MIGRATE_MODE=check migrate \
     || die "the database does not match the new schema.ts: run deploy/scripts/migrate.sh first; nothing restarted" 2
-  local svc
   for svc in web web2; do
     say "restarting $svc"
     compose up -d --no-deps --no-build "$svc"
     wait_healthy "$svc"
   done
-  say "web is on the new image"
+  say "web is on the new image (rollback: bluegreen.sh web --rollback)"
 }
 
-[ $# -ge 1 ] || { sed -n '2,29p' "$0"; exit 3; }
+[ $# -ge 1 ] || { sed -n '2,25p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
@@ -299,9 +320,9 @@ case "$cmd" in
   move) [ $# -eq 2 ] || die "move <from> <to>" 3; cmd_move "$@" ;;
   wait-drained) [ $# -ge 1 ] || die "wait-drained <colour>" 3; cmd_wait_drained "$@" ;;
   down) [ $# -ge 1 ] || die "down <colour>" 3; cmd_down "$@" ;;
-  release) [ $# -eq 1 ] || die "release <colour>" 3; cmd_release "$1" ;;
+  release) [ $# -ge 1 ] || die "release <colour> [--no-build]" 3; cmd_release "$@" ;;
   restart-host) [ $# -eq 1 ] || die "restart-host <service>" 3; cmd_restart_host "$1" ;;
   web) cmd_web "$@" ;;
-  -h|--help) sed -n '2,29p' "$0" ;;
+  -h|--help) sed -n '2,25p' "$0" ;;
   *) die "unknown command $cmd" 3 ;;
 esac
