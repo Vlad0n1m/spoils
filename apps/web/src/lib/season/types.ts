@@ -132,7 +132,7 @@ export interface BoardRowDto {
   disbanded: boolean;
   /** A staff member is in the guild (§5.8): `STAFF`, no prize place. */
   staff: boolean;
-  /** Guild base level (WP-12), null until known. */
+  /** Guild base level (WP-12 guild_bases; L1 without its row), null where not read. */
   baseLevel: number | null;
   members: number;
   verified: number;

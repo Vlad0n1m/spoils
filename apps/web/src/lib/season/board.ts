@@ -248,19 +248,22 @@ interface GuildMeta {
   members: number;
   verified: number;
   staff: boolean;
+  /** Base level (WP-12 guild_bases; a guild without its row is L1, lib/guild/base.ts). */
+  baseLevel: number;
 }
 
 async function guildMeta(q: Q, season: SeasonKeys, ids: readonly string[]): Promise<Map<string, GuildMeta>> {
   const out = new Map<string, GuildMeta>();
   if (ids.length === 0) return out;
-  const r = await q.execute<{ id: string; tag: string; name: string; created_at: Date | string; disbanded: boolean; members: number; verified: number; staff: boolean }>(sql`
+  const r = await q.execute<{ id: string; tag: string; name: string; created_at: Date | string; disbanded: boolean; members: number; verified: number; staff: boolean; base_level: number | null }>(sql`
     with staff as (select id from users where role = 'admin' union select actor_id from analytics_exclude)
     select g.id::text as id, g.tag, g.name, g.created_at, (g.disbanded_at is not null) as disbanded,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
       (select count(*)::int from guild_members m where m.guild_id = g.id and ${verifiedSql(sql`m.user_id`, season.id)}) as verified,
       exists (select 1 from guild_members m where m.guild_id = g.id and (m.user_id in (select id from staff)
         or exists (select 1 from account_links l where l.linked and ((l.user_lo = m.user_id and l.user_hi in (select id from staff))
-          or (l.user_hi = m.user_id and l.user_lo in (select id from staff)))))) as staff
+          or (l.user_hi = m.user_id and l.user_lo in (select id from staff)))))) as staff,
+      (select b.level from guild_bases b where b.guild_id = g.id) as base_level
     from guilds g where g.id = any(${uuidArray(ids)}::uuid[])`);
   for (const x of r.rows) {
     out.set(x.id.toLowerCase(), {
@@ -272,6 +275,7 @@ async function guildMeta(q: Q, season: SeasonKeys, ids: readonly string[]): Prom
       members: Number(x.members),
       verified: Number(x.verified),
       staff: Boolean(x.staff),
+      baseLevel: x.base_level === null || x.base_level === undefined ? 1 : Number(x.base_level),
     });
   }
   return out;
@@ -484,7 +488,7 @@ export async function boardDto(
       name: r.meta.name,
       disbanded: r.meta.disbanded,
       staff: r.meta.staff,
-      baseLevel: null,
+      baseLevel: r.meta.baseLevel,
       members: r.meta.members,
       verified: r.meta.verified,
       homeServer: null,

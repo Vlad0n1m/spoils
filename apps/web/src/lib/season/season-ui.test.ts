@@ -166,8 +166,14 @@ describe("board text: open maps (GS §6.8)", () => {
     await pt(season, b, g, "pvp", 15, NOW - HOUR);
     await pt(season, b, g, "verified_daily", 5, NOW - HOUR);
     await pt(season, a, g, "extract", -8, NOW - 30 * MIN, { voids: x, rule: "P-11" });
+    const c = await user("Moss");
+    const g2 = await guild("DS", [c]);
+    await pt(season, c, g2, "extract", 12, NOW - HOUR);
+    await db.execute(sql`insert into guild_bases (guild_id, level) values (${g}::uuid, 3) on conflict (guild_id) do update set level = 3`);
     const dto = await publicBoard(db, { scope: "week", week: "current", now: NOW, season });
     const row = dto.rows.find((r) => r.guildId === g)!;
+    assert.equal(row.baseLevel, 3, "Base Lv from guild_bases (WP-12)");
+    assert.equal(dto.rows.find((r) => r.guildId === g2)!.baseLevel, 1, "a guild without its base row is L1");
     assert.deepEqual(row.bySource, { extract: 30, pvp: 15, verified_daily: 5 });
     assert.equal(row.notCounted.victim_daily, 10);
     assert.equal(row.notCounted["rule:P-11"], 8);
