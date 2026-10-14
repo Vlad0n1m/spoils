@@ -11,7 +11,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { CHAT, chatChannelKey, parseChatChannel, type ChatChannelKind, type GuildRole } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { currentSeason } from "../season/config";
+import { seasonNow } from "../season/config";
 import { verifiedSql } from "../season/verified";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
@@ -163,7 +163,7 @@ export async function loadChatContext(
       blocked: new Set(),
     };
   }
-  const season = currentSeason();
+  const season = await seasonNow(q, now);
   const r = await q.execute<ContextRow>(sql`
     select u.nickname, u.level, u.created_at, u.role, u.feed_hide_name,
       g.id::text as guild_id, g.tag, gm.role as guild_role, pm.party_id::text as party_id,
