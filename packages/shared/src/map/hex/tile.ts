@@ -157,11 +157,22 @@ function floodStart(map: Pick<MapData, "extracts" | "gates">): { x: number; y: n
   return g ? edgeToXY(g.slot as EdgeSlot, 0, GATE.ARRIVALS.V_MIN) : null;
 }
 
+export interface GenerateTileOpts {
+  /** Throw when validateTile reports errors (default); false returns the map with its report. */
+  strict?: boolean;
+  /**
+   * "full" (default): every check of validateTile, the per-set floods included (CI, the property
+   * test, world meta); "basic": without the per-set floods (generateMap at runtime — the sets are
+   * proven by CI for this layout's seeds); "none": no validation (timing the generator alone).
+   */
+  validate?: "full" | "basic" | "none";
+}
+
 /**
  * Build a tile. `strict` (default) throws when validateTile reports errors; `strict: false` returns
  * the map with its report for inspection.
  */
-export function generateTile(def: TileDef, opts: { strict?: boolean } = {}): { map: MapData; report: TileReport } {
+export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: MapData; report: TileReport } {
   const size = TILE.SIZE;
   const ctx = new GenCtx(def.seed, size, size, TILE.BLOCK, WORLD.BORDER, TILE.TERRAIN_CELL, true);
   const W = ctx.width, H = ctx.height, Bd = ctx.border;
@@ -321,7 +332,8 @@ export function generateTile(def: TileDef, opts: { strict?: boolean } = {}): { m
     gates: tileGates,
     ...(site ? { site } : {}),
   };
-  const v = validateTile(map, { expectZones: plans.length });
+  const mode = opts.validate ?? "full";
+  const v = mode === "none" ? { errors: [] } : validateTile(map, { expectZones: plans.length, skipSets: mode === "basic" });
   const report: TileReport = {
     errors: v.errors,
     dropped,

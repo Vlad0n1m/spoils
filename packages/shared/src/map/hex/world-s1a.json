@@ -1,0 +1,2482 @@
+{
+  "layoutId": "s1a",
+  "genVersion": 1,
+  "worldDigest": "f5add019",
+  "tiles": [
+    {
+      "key": "1,0",
+      "mapId": "hex/s1a/1/0",
+      "name": "Mill Creek",
+      "tier": 1,
+      "biome": "farmland",
+      "hash": "8743f17b",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Mill Creek Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [6144, 6144, 4096, 4096]
+        },
+        {
+          "id": "z1",
+          "name": "Southwest Village",
+          "kind": "village",
+          "tier": 1,
+          "rect": [4352, 11264, 2995, 2995]
+        },
+        {
+          "id": "z2",
+          "name": "Southeast Farm",
+          "kind": "farm",
+          "tier": 1,
+          "rect": [8960, 11520, 2995, 2995]
+        },
+        {
+          "id": "z3",
+          "name": "East Fuel Stop",
+          "kind": "gas",
+          "tier": 1,
+          "rect": [11520, 6912, 3059, 2995]
+        },
+        {
+          "id": "z4",
+          "name": "Northeast Fuel Stop",
+          "kind": "gas",
+          "tier": 1,
+          "rect": [8960, 1792, 2867, 2867]
+        },
+        {
+          "id": "z5",
+          "name": "West Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [1792, 6400, 2995, 3059]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "1,-1",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "2,-1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "2,0",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "1,1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "0,1",
+          "x": 2078,
+          "y": 11722
+        }
+      ],
+      "site": null,
+      "bosses": [],
+      "evacs": [
+        {
+          "id": "E0",
+          "name": "Lobby Road",
+          "kind": "always",
+          "x": 2338,
+          "y": 4812,
+          "r": 150
+        },
+        {
+          "id": "E1",
+          "name": "West Trail",
+          "kind": "early",
+          "x": 640,
+          "y": 8192,
+          "r": 150
+        },
+        {
+          "id": "E2",
+          "name": "Northwest Trail",
+          "kind": "early",
+          "x": 4416,
+          "y": 1652,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "-1,1",
+      "mapId": "hex/s1a/-1/1",
+      "name": "Larkspur",
+      "tier": 1,
+      "biome": "farmland",
+      "hash": "31310518",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Larkspur Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [5984, 6112, 4416, 4160]
+        },
+        {
+          "id": "z1",
+          "name": "Southwest Village",
+          "kind": "village",
+          "tier": 1,
+          "rect": [4608, 11520, 2931, 2931]
+        },
+        {
+          "id": "z2",
+          "name": "West Farm",
+          "kind": "farm",
+          "tier": 1,
+          "rect": [1792, 6400, 2931, 2995]
+        },
+        {
+          "id": "z3",
+          "name": "Southeast Village",
+          "kind": "village",
+          "tier": 1,
+          "rect": [8960, 11520, 2867, 2931]
+        },
+        {
+          "id": "z4",
+          "name": "Northwest Farm",
+          "kind": "farm",
+          "tier": 1,
+          "rect": [4352, 2048, 2995, 2931]
+        },
+        {
+          "id": "z5",
+          "name": "East Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [11776, 6912, 2867, 2995]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-1,0",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 2,
+          "to": "0,1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-1,2",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-2,2",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-2,1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": null,
+      "bosses": [],
+      "evacs": [
+        {
+          "id": "E0",
+          "name": "Lobby Road",
+          "kind": "always",
+          "x": 14046,
+          "y": 4812,
+          "r": 150
+        },
+        {
+          "id": "E1",
+          "name": "Northeast Trail",
+          "kind": "early",
+          "x": 11968,
+          "y": 1652,
+          "r": 150
+        },
+        {
+          "id": "E2",
+          "name": "East Trail",
+          "kind": "early",
+          "x": 15744,
+          "y": 8192,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "0,-1",
+      "mapId": "hex/s1a/0/-1",
+      "name": "Northgate Fields",
+      "tier": 1,
+      "biome": "farmland",
+      "hash": "0b62d297",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northgate Fields Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [5984, 6144, 4416, 4096]
+        },
+        {
+          "id": "z1",
+          "name": "East Farm",
+          "kind": "farm",
+          "tier": 1,
+          "rect": [11776, 6656, 2931, 2931]
+        },
+        {
+          "id": "z2",
+          "name": "Northwest Farm",
+          "kind": "farm",
+          "tier": 1,
+          "rect": [4352, 2048, 2995, 2995]
+        },
+        {
+          "id": "z3",
+          "name": "Northeast Fuel Stop",
+          "kind": "gas",
+          "tier": 1,
+          "rect": [9216, 2048, 2867, 2867]
+        },
+        {
+          "id": "z4",
+          "name": "West Fuel Stop",
+          "kind": "gas",
+          "tier": 1,
+          "rect": [1792, 6400, 2931, 2995]
+        },
+        {
+          "id": "z5",
+          "name": "Southeast Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [8960, 11264, 2995, 2867]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "0,-2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "1,-2",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "1,-1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 4,
+          "to": "-1,0",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-1,-1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": null,
+      "bosses": [],
+      "evacs": [
+        {
+          "id": "E0",
+          "name": "Lobby Road",
+          "kind": "always",
+          "x": 8192,
+          "y": 14952,
+          "r": 150
+        },
+        {
+          "id": "E1",
+          "name": "Southeast Trail",
+          "kind": "early",
+          "x": 11968,
+          "y": 14732,
+          "r": 150
+        },
+        {
+          "id": "E2",
+          "name": "Southwest Trail",
+          "kind": "early",
+          "x": 4416,
+          "y": 14732,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "1,-1",
+      "mapId": "hex/s1a/1/-1",
+      "name": "Copper Hollow",
+      "tier": 1,
+      "biome": "steppe",
+      "hash": "b11d64f9",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Copper Hollow Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [5952, 6048, 4480, 4288]
+        },
+        {
+          "id": "z1",
+          "name": "Southeast Village",
+          "kind": "village",
+          "tier": 1,
+          "rect": [8960, 11520, 2931, 2995]
+        },
+        {
+          "id": "z2",
+          "name": "Northeast Sawmill",
+          "kind": "lumber",
+          "tier": 1,
+          "rect": [9216, 2048, 2867, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "East Fuel Stop",
+          "kind": "gas",
+          "tier": 1,
+          "rect": [11776, 6656, 2931, 2931]
+        },
+        {
+          "id": "z4",
+          "name": "Northwest Checkpoint",
+          "kind": "checkpoint",
+          "tier": 1,
+          "rect": [4352, 2048, 2931, 2931]
+        },
+        {
+          "id": "z5",
+          "name": "West Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [1792, 6912, 2995, 2931]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "1,-2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "2,-2",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "2,-1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "1,0",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 5,
+          "to": "0,-1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": null,
+      "bosses": [],
+      "evacs": [
+        {
+          "id": "E0",
+          "name": "Lobby Road",
+          "kind": "always",
+          "x": 2338,
+          "y": 11572,
+          "r": 150
+        },
+        {
+          "id": "E1",
+          "name": "Southwest Trail",
+          "kind": "early",
+          "x": 4416,
+          "y": 14732,
+          "r": 150
+        },
+        {
+          "id": "E2",
+          "name": "West Trail",
+          "kind": "early",
+          "x": 640,
+          "y": 8192,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "0,1",
+      "mapId": "hex/s1a/0/1",
+      "name": "Southwind",
+      "tier": 1,
+      "biome": "steppe",
+      "hash": "4a22434f",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Southwind Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [5952, 6080, 4480, 4224]
+        },
+        {
+          "id": "z1",
+          "name": "Southeast Checkpoint",
+          "kind": "checkpoint",
+          "tier": 1,
+          "rect": [8960, 11520, 2995, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "West Sawmill",
+          "kind": "lumber",
+          "tier": 1,
+          "rect": [1792, 6400, 2995, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "Southwest Village",
+          "kind": "village",
+          "tier": 1,
+          "rect": [4608, 11520, 2867, 2931]
+        },
+        {
+          "id": "z4",
+          "name": "East Fuel Stop",
+          "kind": "gas",
+          "tier": 1,
+          "rect": [11776, 6656, 2867, 2867]
+        },
+        {
+          "id": "z5",
+          "name": "Northeast Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [8448, 2048, 2995, 2995]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 1,
+          "to": "1,0",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "1,1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "0,2",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-1,2",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-1,1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": null,
+      "bosses": [],
+      "evacs": [
+        {
+          "id": "E0",
+          "name": "Lobby Road",
+          "kind": "always",
+          "x": 8192,
+          "y": 1432,
+          "r": 150
+        },
+        {
+          "id": "E1",
+          "name": "Northwest Trail",
+          "kind": "early",
+          "x": 4416,
+          "y": 1652,
+          "r": 150
+        },
+        {
+          "id": "E2",
+          "name": "Northeast Trail",
+          "kind": "early",
+          "x": 11968,
+          "y": 1652,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "-1,0",
+      "mapId": "hex/s1a/-1/0",
+      "name": "Old Pike",
+      "tier": 1,
+      "biome": "steppe",
+      "hash": "f5e9448f",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Old Pike Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [6048, 6016, 4288, 4352]
+        },
+        {
+          "id": "z1",
+          "name": "Southwest Farm",
+          "kind": "farm",
+          "tier": 1,
+          "rect": [4352, 11520, 2931, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "West Farm",
+          "kind": "farm",
+          "tier": 1,
+          "rect": [1792, 6400, 3059, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "Northwest Fuel Stop",
+          "kind": "gas",
+          "tier": 1,
+          "rect": [4352, 2048, 2995, 2867]
+        },
+        {
+          "id": "z4",
+          "name": "Northeast Sawmill",
+          "kind": "lumber",
+          "tier": 1,
+          "rect": [8960, 1792, 2931, 2867]
+        },
+        {
+          "id": "z5",
+          "name": "East Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [11520, 6912, 2995, 2995]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-1,-1",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "0,-1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 3,
+          "to": "-1,1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-2,1",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-2,0",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": null,
+      "bosses": [],
+      "evacs": [
+        {
+          "id": "E0",
+          "name": "Lobby Road",
+          "kind": "always",
+          "x": 14046,
+          "y": 11572,
+          "r": 150
+        },
+        {
+          "id": "E1",
+          "name": "East Trail",
+          "kind": "early",
+          "x": 15744,
+          "y": 8192,
+          "r": 150
+        },
+        {
+          "id": "E2",
+          "name": "Southeast Trail",
+          "kind": "early",
+          "x": 11968,
+          "y": 14732,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "2,0",
+      "mapId": "hex/s1a/2/0",
+      "name": "Saltmarsh",
+      "tier": 2,
+      "biome": "badlands",
+      "hash": "f3faf960",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "East Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [11520, 6400, 2995, 3251]
+        },
+        {
+          "id": "z1",
+          "name": "Northeast Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [8960, 2048, 2995, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "Southeast Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [8960, 11520, 2867, 2995]
+        },
+        {
+          "id": "z3",
+          "name": "Southwest Quarry",
+          "kind": "quarry",
+          "tier": 2,
+          "rect": [4608, 12032, 2317, 2445]
+        },
+        {
+          "id": "z4",
+          "name": "West Checkpoint",
+          "kind": "checkpoint",
+          "tier": 2,
+          "rect": [1536, 6912, 2509, 2637]
+        },
+        {
+          "id": "z5",
+          "name": "Northwest Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [4608, 1792, 2573, 2381]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "2,-1",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "3,-1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 4,
+          "to": "1,1",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "1,0",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [5760, 5952, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 12111,
+          "y": 8632
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 12288,
+          "y": 13952,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "-2,2",
+      "mapId": "hex/s1a/-2/2",
+      "name": "Cinder Flats",
+      "tier": 2,
+      "biome": "badlands",
+      "hash": "bd099b29",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northeast Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [8960, 1792, 2867, 3187]
+        },
+        {
+          "id": "z1",
+          "name": "Southwest Quarry",
+          "kind": "quarry",
+          "tier": 2,
+          "rect": [4608, 11520, 2867, 2995]
+        },
+        {
+          "id": "z2",
+          "name": "Northwest Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [4352, 2048, 2867, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "West Quarry",
+          "kind": "quarry",
+          "tier": 2,
+          "rect": [1536, 6912, 2637, 2637]
+        },
+        {
+          "id": "z4",
+          "name": "Southeast Base",
+          "kind": "military",
+          "tier": 2,
+          "rect": [9472, 12032, 2253, 2509]
+        },
+        {
+          "id": "z5",
+          "name": "East Checkpoint",
+          "kind": "checkpoint",
+          "tier": 2,
+          "rect": [12288, 6912, 2509, 2509]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-2,1",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "-1,1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "-1,2",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-2,3",
+          "x": 8192,
+          "y": 15252
+        }
+      ],
+      "site": [6400, 6016, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 9934,
+          "y": 2293
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 768,
+          "y": 8192,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "0,-2",
+      "mapId": "hex/s1a/0/-2",
+      "name": "Ridgeback",
+      "tier": 2,
+      "biome": "badlands",
+      "hash": "53651d45",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "West Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [1792, 6400, 2995, 2867]
+        },
+        {
+          "id": "z1",
+          "name": "East Quarry",
+          "kind": "quarry",
+          "tier": 2,
+          "rect": [11776, 6656, 2867, 3059]
+        },
+        {
+          "id": "z2",
+          "name": "Northeast Checkpoint",
+          "kind": "checkpoint",
+          "tier": 2,
+          "rect": [8704, 1792, 2995, 3059]
+        },
+        {
+          "id": "z3",
+          "name": "Southwest Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [4352, 12032, 2317, 2381]
+        },
+        {
+          "id": "z4",
+          "name": "Southeast Base",
+          "kind": "military",
+          "tier": 2,
+          "rect": [9472, 12288, 2445, 2253]
+        },
+        {
+          "id": "z5",
+          "name": "Northwest Base",
+          "kind": "military",
+          "tier": 2,
+          "rect": [4608, 1792, 2381, 2317]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 2,
+          "to": "1,-2",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "0,-1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-1,-1",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-1,-2",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [5824, 6528, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 2281,
+          "y": 6861
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 12160,
+          "y": 2176,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "2,-2",
+      "mapId": "hex/s1a/2/-2",
+      "name": "Ironwood",
+      "tier": 2,
+      "biome": "forest",
+      "hash": "7c3fc101",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northeast Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [8704, 1792, 2995, 3187]
+        },
+        {
+          "id": "z1",
+          "name": "Southwest Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [4352, 11520, 2995, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "East Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [11776, 6656, 2867, 2995]
+        },
+        {
+          "id": "z3",
+          "name": "Northwest Base",
+          "kind": "military",
+          "tier": 2,
+          "rect": [4352, 2048, 2253, 2445]
+        },
+        {
+          "id": "z4",
+          "name": "Southeast Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [9472, 12032, 2445, 2445]
+        },
+        {
+          "id": "z5",
+          "name": "West Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [1536, 6912, 2253, 2637]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 1,
+          "to": "3,-3",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "3,-2",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "2,-1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "1,-1",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "1,-2",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [6336, 6144, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 10128,
+          "y": 2369
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 8192,
+          "y": 1792,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "0,2",
+      "mapId": "hex/s1a/0/2",
+      "name": "Fernwood",
+      "tier": 2,
+      "biome": "forest",
+      "hash": "2b901fb0",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northeast Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [8960, 2048, 3123, 2995]
+        },
+        {
+          "id": "z1",
+          "name": "Southeast Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [8960, 11520, 2995, 2995]
+        },
+        {
+          "id": "z2",
+          "name": "West Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [1792, 6912, 2867, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "Southwest Base",
+          "kind": "military",
+          "tier": 2,
+          "rect": [4608, 12288, 2253, 2317]
+        },
+        {
+          "id": "z4",
+          "name": "East Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [12288, 6656, 2445, 2317]
+        },
+        {
+          "id": "z5",
+          "name": "Northwest Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [4608, 1792, 2317, 2381]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "0,1",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "1,1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 3,
+          "to": "0,3",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-1,3",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-1,2",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [5824, 6208, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 10332,
+          "y": 2530
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 13696,
+          "y": 11392,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "-2,0",
+      "mapId": "hex/s1a/-2/0",
+      "name": "Greywater",
+      "tier": 2,
+      "biome": "forest",
+      "hash": "e772bcfa",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "West Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [1792, 6656, 3187, 3251]
+        },
+        {
+          "id": "z1",
+          "name": "Southeast Base",
+          "kind": "military",
+          "tier": 2,
+          "rect": [8960, 11520, 2931, 3059]
+        },
+        {
+          "id": "z2",
+          "name": "East Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [11776, 6912, 2867, 2995]
+        },
+        {
+          "id": "z3",
+          "name": "Southwest Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [4352, 12032, 2509, 2381]
+        },
+        {
+          "id": "z4",
+          "name": "Northeast Base",
+          "kind": "military",
+          "tier": 2,
+          "rect": [9728, 2048, 2317, 2253]
+        },
+        {
+          "id": "z5",
+          "name": "Northwest Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [4608, 1792, 2445, 2509]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-2,-1",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "-1,-1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "-1,0",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-2,1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 5,
+          "to": "-3,0",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [6464, 6080, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 4052,
+          "y": 7145
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 2688,
+          "y": 11392,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "2,-1",
+      "mapId": "hex/s1a/2/-1",
+      "name": "Dustbowl",
+      "tier": 2,
+      "biome": "steppe",
+      "hash": "d3681fa7",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "East Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [11520, 6144, 2931, 3187]
+        },
+        {
+          "id": "z1",
+          "name": "Southwest Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [4352, 11520, 3059, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "Northeast Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [8960, 1792, 2931, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "West Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [1536, 6912, 2445, 2509]
+        },
+        {
+          "id": "z4",
+          "name": "Southeast Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [9472, 12288, 2445, 2253]
+        },
+        {
+          "id": "z5",
+          "name": "Northwest Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [4608, 1792, 2317, 2253]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "2,-2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "3,-2",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "3,-1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "2,0",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "1,0",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "1,-1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [5888, 5824, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 13333,
+          "y": 6658
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 768,
+          "y": 8192,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "-1,2",
+      "mapId": "hex/s1a/-1/2",
+      "name": "Brimstone Gap",
+      "tier": 2,
+      "biome": "steppe",
+      "hash": "b92f1ff6",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northwest Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [4352, 2048, 2995, 2867]
+        },
+        {
+          "id": "z1",
+          "name": "Northeast Checkpoint",
+          "kind": "checkpoint",
+          "tier": 2,
+          "rect": [8960, 1792, 2931, 3059]
+        },
+        {
+          "id": "z2",
+          "name": "East Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [11776, 6656, 2931, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "West Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [1536, 6912, 2253, 2509]
+        },
+        {
+          "id": "z4",
+          "name": "Southwest Checkpoint",
+          "kind": "checkpoint",
+          "tier": 2,
+          "rect": [4352, 11776, 2445, 2445]
+        },
+        {
+          "id": "z5",
+          "name": "Southeast Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [9472, 12032, 2317, 2381]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-1,1",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "0,1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "0,2",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-1,3",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-2,3",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-2,2",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [6016, 5952, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 5702,
+          "y": 2512
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 768,
+          "y": 8192,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "-1,-1",
+      "mapId": "hex/s1a/-1/-1",
+      "name": "Kestrel Ridge",
+      "tier": 2,
+      "biome": "steppe",
+      "hash": "1ef94455",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northwest Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [4352, 2048, 3059, 3059]
+        },
+        {
+          "id": "z1",
+          "name": "Northeast Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [8960, 1792, 2931, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "West Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [1792, 6400, 2931, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "East Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [12288, 6656, 2445, 2637]
+        },
+        {
+          "id": "z4",
+          "name": "Southeast Farm",
+          "kind": "farm",
+          "tier": 2,
+          "rect": [9472, 12288, 2381, 2253]
+        },
+        {
+          "id": "z5",
+          "name": "Southwest Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [4608, 12288, 2253, 2317]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-1,-2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "0,-2",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "0,-1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-1,0",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-2,0",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-2,-1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [6400, 6400, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "warden",
+          "x": 6459,
+          "y": 2554
+        }
+      ],
+      "evacs": [
+        {
+          "id": "P1",
+          "name": "Smuggler's Exit",
+          "kind": "paid",
+          "x": 768,
+          "y": 8192,
+          "r": 150
+        }
+      ]
+    },
+    {
+      "key": "1,-2",
+      "mapId": "hex/s1a/1/-2",
+      "name": "Blackrock",
+      "tier": 3,
+      "biome": "badlands",
+      "hash": "d463c0dd",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Southwest Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [4352, 11008, 3187, 3187]
+        },
+        {
+          "id": "z1",
+          "name": "West Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [1792, 6400, 2995, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "Southeast Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [8960, 11520, 2867, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "Northeast Base",
+          "kind": "military",
+          "tier": 3,
+          "rect": [8960, 1792, 2867, 2931]
+        },
+        {
+          "id": "z4",
+          "name": "East Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [12544, 7168, 2317, 2253]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 2,
+          "to": "2,-2",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "1,-1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "0,-1",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "0,-2",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [5952, 5888, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 5284,
+          "y": 13647
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "1,1",
+      "mapId": "hex/s1a/1/1",
+      "name": "Hollow Sands",
+      "tier": 3,
+      "biome": "badlands",
+      "hash": "56415ff8",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northwest Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [4352, 2048, 2867, 3187]
+        },
+        {
+          "id": "z1",
+          "name": "West Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [1792, 6912, 2867, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "East Base",
+          "kind": "military",
+          "tier": 3,
+          "rect": [11776, 6656, 2867, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "Southwest Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [4608, 11520, 3059, 2931]
+        },
+        {
+          "id": "z4",
+          "name": "Southeast Checkpoint",
+          "kind": "checkpoint",
+          "tier": 2,
+          "rect": [9472, 12032, 2317, 2381]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "1,0",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "2,0",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 4,
+          "to": "0,2",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "0,1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [5760, 6336, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 5063,
+          "y": 2931
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "-2,1",
+      "mapId": "hex/s1a/-2/1",
+      "name": "Stormbreak",
+      "tier": 3,
+      "biome": "badlands",
+      "hash": "9ae8ecdc",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "West Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [1792, 6656, 3059, 3251]
+        },
+        {
+          "id": "z1",
+          "name": "Northeast Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [8960, 1792, 2867, 2995]
+        },
+        {
+          "id": "z2",
+          "name": "Southwest Base",
+          "kind": "military",
+          "tier": 3,
+          "rect": [4352, 11264, 2995, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "Northwest Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [4352, 2048, 2867, 2931]
+        },
+        {
+          "id": "z4",
+          "name": "Southeast Fuel Stop",
+          "kind": "gas",
+          "tier": 2,
+          "rect": [9472, 12032, 2317, 2381]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-2,0",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "-1,0",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "-1,1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-2,2",
+          "x": 8192,
+          "y": 15252
+        }
+      ],
+      "site": [6144, 6080, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 2365,
+          "y": 9091
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "3,-3",
+      "mapId": "hex/s1a/3/-3",
+      "name": "Rustmoor",
+      "tier": 3,
+      "biome": "industrial",
+      "hash": "5fcc028c",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northeast Rail Yard",
+          "kind": "rail",
+          "tier": 4,
+          "rect": [8704, 1792, 3187, 2867]
+        },
+        {
+          "id": "z1",
+          "name": "West Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [1792, 6400, 2867, 2931]
+        },
+        {
+          "id": "z2",
+          "name": "East Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [11520, 6400, 3059, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "Southeast Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [8960, 11520, 2995, 2867]
+        },
+        {
+          "id": "z4",
+          "name": "Northwest Quarry",
+          "kind": "quarry",
+          "tier": 2,
+          "rect": [4608, 1792, 2253, 2509]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 3,
+          "to": "3,-2",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "2,-2",
+          "x": 2078,
+          "y": 11722
+        }
+      ],
+      "site": [5952, 6144, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 9781,
+          "y": 2247
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "0,3",
+      "mapId": "hex/s1a/0/3",
+      "name": "Bonefield",
+      "tier": 3,
+      "biome": "industrial",
+      "hash": "dcba149a",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Southwest Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [4352, 11264, 3187, 3123]
+        },
+        {
+          "id": "z1",
+          "name": "Northeast Base",
+          "kind": "military",
+          "tier": 3,
+          "rect": [8960, 1792, 2931, 2867]
+        },
+        {
+          "id": "z2",
+          "name": "West Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [1792, 6912, 2867, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "Southeast Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [8960, 11520, 2931, 2867]
+        },
+        {
+          "id": "z4",
+          "name": "Northwest Quarry",
+          "kind": "quarry",
+          "tier": 2,
+          "rect": [4608, 1792, 2509, 2573]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "0,2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 5,
+          "to": "-1,3",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [6400, 5888, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 5110,
+          "y": 13551
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "-3,0",
+      "mapId": "hex/s1a/-3/0",
+      "name": "Frostline",
+      "tier": 3,
+      "biome": "industrial",
+      "hash": "3564ac6c",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Southwest Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [4608, 11520, 2867, 2931]
+        },
+        {
+          "id": "z1",
+          "name": "Northeast Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [8960, 1792, 2867, 2995]
+        },
+        {
+          "id": "z2",
+          "name": "West Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [1792, 6912, 2867, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "Northwest Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [4352, 2048, 2931, 2995]
+        },
+        {
+          "id": "z4",
+          "name": "East Quarry",
+          "kind": "quarry",
+          "tier": 2,
+          "rect": [12544, 6912, 2253, 2573]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 1,
+          "to": "-2,-1",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "-2,0",
+          "x": 14306,
+          "y": 11722
+        }
+      ],
+      "site": [6464, 6208, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 5220,
+          "y": 13674
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "3,-2",
+      "mapId": "hex/s1a/3/-2",
+      "name": "The Furnace",
+      "tier": 4,
+      "biome": "industrial",
+      "hash": "2ebf7bc7",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Southeast Base",
+          "kind": "military",
+          "tier": 4,
+          "rect": [8960, 11264, 3187, 2931]
+        },
+        {
+          "id": "z1",
+          "name": "Northeast Rail Yard",
+          "kind": "rail",
+          "tier": 4,
+          "rect": [8960, 1792, 2867, 3187]
+        },
+        {
+          "id": "z2",
+          "name": "Northwest Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [4352, 2048, 2867, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "East Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [11520, 6656, 2995, 2995]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "3,-3",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 3,
+          "to": "3,-1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "2,-1",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "2,-2",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [6272, 6080, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "commander",
+          "x": 9727,
+          "y": 12430
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "-1,3",
+      "mapId": "hex/s1a/-1/3",
+      "name": "Deadlight",
+      "tier": 4,
+      "biome": "industrial",
+      "hash": "2d5a493b",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northeast Base",
+          "kind": "military",
+          "tier": 4,
+          "rect": [8960, 1792, 2867, 3187]
+        },
+        {
+          "id": "z1",
+          "name": "West Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [1792, 6912, 2995, 3059]
+        },
+        {
+          "id": "z2",
+          "name": "East Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [11776, 6656, 2867, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "Southeast Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [8960, 11520, 2931, 2995]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-1,2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "0,2",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "0,3",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "-2,3",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [6208, 6208, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "commander",
+          "x": 9838,
+          "y": 3183
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "-2,-1",
+      "mapId": "hex/s1a/-2/-1",
+      "name": "Black Pylon",
+      "tier": 4,
+      "biome": "industrial",
+      "hash": "350ff676",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "East Base",
+          "kind": "military",
+          "tier": 4,
+          "rect": [11776, 6656, 2931, 2995]
+        },
+        {
+          "id": "z1",
+          "name": "Northwest Rail Yard",
+          "kind": "rail",
+          "tier": 4,
+          "rect": [4608, 1792, 2931, 3187]
+        },
+        {
+          "id": "z2",
+          "name": "Northeast Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [8704, 1792, 2995, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "West Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [1792, 6400, 2995, 2931]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 1,
+          "to": "-1,-2",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "-1,-1",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-2,0",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-3,0",
+          "x": 2078,
+          "y": 11722
+        }
+      ],
+      "site": [6272, 6080, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "commander",
+          "x": 13589,
+          "y": 7136
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "3,-1",
+      "mapId": "hex/s1a/3/-1",
+      "name": "Ashfall",
+      "tier": 3,
+      "biome": "forest",
+      "hash": "00a163be",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northeast Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [8960, 1792, 2931, 3059]
+        },
+        {
+          "id": "z1",
+          "name": "East Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [11776, 6656, 2867, 2931]
+        },
+        {
+          "id": "z2",
+          "name": "Southwest Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [4352, 11520, 2867, 2867]
+        },
+        {
+          "id": "z3",
+          "name": "Northwest Works",
+          "kind": "industrial",
+          "tier": 3,
+          "rect": [4352, 2048, 2995, 2995]
+        },
+        {
+          "id": "z4",
+          "name": "West Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [1536, 6912, 2381, 2573]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "3,-2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 4,
+          "to": "2,0",
+          "x": 2078,
+          "y": 11722
+        },
+        {
+          "slot": 5,
+          "to": "2,-1",
+          "x": 2078,
+          "y": 4662
+        }
+      ],
+      "site": [5760, 6208, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 9755,
+          "y": 4385
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "-2,3",
+      "mapId": "hex/s1a/-2/3",
+      "name": "Gallows Pass",
+      "tier": 3,
+      "biome": "forest",
+      "hash": "c9f5ad69",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northwest Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [4352, 2048, 2995, 2931]
+        },
+        {
+          "id": "z1",
+          "name": "Southeast Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [8960, 11520, 2931, 2995]
+        },
+        {
+          "id": "z2",
+          "name": "Southwest Base",
+          "kind": "military",
+          "tier": 3,
+          "rect": [4352, 11264, 2995, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "West Base",
+          "kind": "military",
+          "tier": 3,
+          "rect": [1792, 6400, 2995, 2867]
+        },
+        {
+          "id": "z4",
+          "name": "East Village",
+          "kind": "village",
+          "tier": 2,
+          "rect": [12288, 7168, 2445, 2573]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 0,
+          "to": "-2,2",
+          "x": 8192,
+          "y": 1132
+        },
+        {
+          "slot": 1,
+          "to": "-1,2",
+          "x": 14306,
+          "y": 4662
+        },
+        {
+          "slot": 2,
+          "to": "-1,3",
+          "x": 14306,
+          "y": 11722
+        }
+      ],
+      "site": [6080, 6016, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 4755,
+          "y": 3924
+        }
+      ],
+      "evacs": []
+    },
+    {
+      "key": "-1,-2",
+      "mapId": "hex/s1a/-1/-2",
+      "name": "Vanta Wood",
+      "tier": 3,
+      "biome": "forest",
+      "hash": "326541b2",
+      "zones": [
+        {
+          "id": "z0",
+          "name": "Northwest Works",
+          "kind": "industrial",
+          "tier": 4,
+          "rect": [4608, 1792, 3187, 3123]
+        },
+        {
+          "id": "z1",
+          "name": "West Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [1792, 6400, 2931, 2931]
+        },
+        {
+          "id": "z2",
+          "name": "Northeast Base",
+          "kind": "military",
+          "tier": 3,
+          "rect": [8960, 1792, 2931, 2931]
+        },
+        {
+          "id": "z3",
+          "name": "East Rail Yard",
+          "kind": "rail",
+          "tier": 3,
+          "rect": [11776, 6912, 2867, 2867]
+        },
+        {
+          "id": "z4",
+          "name": "Southwest Sawmill",
+          "kind": "lumber",
+          "tier": 2,
+          "rect": [4608, 12288, 2317, 2253]
+        }
+      ],
+      "gates": [
+        {
+          "slot": 2,
+          "to": "0,-2",
+          "x": 14306,
+          "y": 11722
+        },
+        {
+          "slot": 3,
+          "to": "-1,-1",
+          "x": 8192,
+          "y": 15252
+        },
+        {
+          "slot": 4,
+          "to": "-2,-1",
+          "x": 2078,
+          "y": 11722
+        }
+      ],
+      "site": [6144, 6592, 4096, 4096],
+      "bosses": [
+        {
+          "kind": "foreman",
+          "x": 5137,
+          "y": 2280
+        }
+      ],
+      "evacs": []
+    }
+  ]
+}

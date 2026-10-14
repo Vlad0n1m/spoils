@@ -33,8 +33,8 @@ export type HexMapId = `hex/${string}`;
 export type TemplateMapId = "steppe";
 /** Any map generateMap builds: the Steppe template or a hex tile of a known layout. */
 export type MapId = TemplateMapId | HexMapId;
-/** Template maps only: hex tiles come from the layouts (map/hex/layout.ts, map/hex/tile.ts). */
-export const MAP_IDS: readonly TemplateMapId[] = ["steppe"];
+/** Template maps only (typed as MapId for the callers' includes()): hex tiles come from the layouts (map/hex/tile.ts isHexTileId). */
+export const MAP_IDS: readonly MapId[] = ["steppe"];
 export const MAPS: Readonly<Record<TemplateMapId, { layoutSeed: number; name: string }>> & Partial<Readonly<Record<HexMapId, { layoutSeed: number; name: string }>>> = {
   steppe: { layoutSeed: 0x5eed_2026, name: "The Outskirts" },
 };

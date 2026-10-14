@@ -508,9 +508,12 @@ export function paintTile(ctx: GenCtx, def: TileDef, rng: Rng, zones: readonly Z
 /**
  * T1 spawns (HW §8.4, EVAC.T1_SPAWN): a band BAND_MIN–BAND_MAX px from the hex edge, ≥ MIN_SEP_PX
  * apart; ≥ GATE.CLEAR.SPAWNS from gate centres, ≥ E0_CLEAR_PX from E0, ≥ PORTER_ROAD_CLEAR_PX from the
- * porter roads (from the ring-2 gates to E0); on free, dry ground outside zones. A walk along every
- * edge: a spawn as soon as a point of the band passes (depths tried in a seeded order), then the next
- * STEP_PX further on, else 64 px on. Reserved like the Steppe's spawns.
+ * porter roads (from the ring-2 gates to E0); on free, dry ground outside zones. One greedy walk
+ * around the whole perimeter (corners included, so two edges never both take a vertex): a spawn at
+ * the first point of the band that passes (depths in a seeded order), the next search STEP_PX further
+ * on, else SPAWN_WALK_PX on. The walk starts at the home edge's middle (always excluded: E0), at
+ * SPAWN_STARTS offsets; the start that fits the most spawns wins. A tile that stays under
+ * EVAC.T1_SPAWNS_MIN this way walks again with MIN_SEP_PX as the step. Reserved like the Steppe's spawns.
  */
 export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: ReadonlyArray<readonly number[]>): void {
   const S = EVAC.T1_SPAWN;
@@ -518,34 +521,67 @@ export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: Reado
   const e0 = ctx.extracts.find((e) => e.id === "E0");
   const half = R / 2;
   const depths = [450, 375, 525, 300, 600, 412, 488];
-  const ok = (x: number, y: number): boolean => {
+  const order = depths.map((_, i) => i);
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const t = order[i]!;
+    order[i] = order[j]!;
+    order[j] = t;
+  }
+  const fixedOk = (x: number, y: number): boolean => {
     const depth = hexDepth(x, y);
     if (depth < S.BAND_MIN_PX || depth > S.BAND_MAX_PX) return false;
     if (gates.some((g) => d2(g.x, g.y, x, y) < GATE.CLEAR.SPAWNS * GATE.CLEAR.SPAWNS)) return false;
     if (e0 && d2(e0.x, e0.y, x, y) < S.E0_CLEAR_PX * S.E0_CLEAR_PX) return false;
     if (porter.some((p) => distSqPointPolyline(x, y, p) < S.PORTER_ROAD_CLEAR_PX * S.PORTER_ROAD_CLEAR_PX)) return false;
-    if (ctx.spawns.some((s) => d2(s.x, s.y, x, y) < S.MIN_SEP_PX * S.MIN_SEP_PX)) return false;
     if (ctx.extracts.some((e) => d2(e.x, e.y, x, y) < (e.r + 400) * (e.r + 400))) return false;
     const k = ctx.terrain.kindAt(x, y);
     if (k === TERRAIN.WATER || k === TERRAIN.SHALLOW || k === TERRAIN.BRIDGE || k === TERRAIN.RIM) return false;
     if (ctx.zones.some((z) => rectDist2(z.rect, x, y) < 64 * 64)) return false;
     return ctx.free({ x: x - 64, y: y - 64, w: 128, h: 128 }, 24);
   };
+  // Perimeter samples every SPAWN_WALK_PX, edge after edge (cyclic); each with its candidate points by depth.
+  const samples: Array<Array<{ x: number; y: number; slot: EdgeSlot }>> = [];
   for (const slot of EDGE_SLOTS) {
-    for (let u = -half + 32; u <= half - 32; ) {
-      let placed = false;
-      const first = Math.floor(rng() * depths.length);
-      for (let i = 0; i < depths.length && !placed; i++) {
-        const { x, y } = edgeToXY(slot, u, depths[(first + i) % depths.length]!);
-        if (!ok(x, y)) continue;
-        ctx.spawns.push({ x, y, side: sideOfSlot(slot), edge: slot });
-        ctx.reserve({ x: x - 80, y: y - 80, w: 160, h: 160 });
-        placed = true;
+    for (let u = -half + SPAWN_WALK_PX / 2; u <= half - SPAWN_WALK_PX / 2; u += SPAWN_WALK_PX) {
+      const pts: Array<{ x: number; y: number; slot: EdgeSlot }> = [];
+      for (const i of order) {
+        const p = edgeToXY(slot, u, depths[i]!);
+        if (fixedOk(p.x, p.y)) pts.push({ ...p, slot });
       }
-      u += placed ? S.STEP_PX : 64;
+      samples.push(pts);
     }
   }
+  const perEdge = samples.length / EDGE_SLOTS.length;
+  const homeSlot = def.edges.find((e) => e.kind === "home")?.slot ?? 0;
+  const origin = homeSlot * perEdge + Math.floor(perEdge / 2);
+  let best: Array<{ x: number; y: number; slot: EdgeSlot }> = [];
+  // STEP_PX first; a tile that cannot reach EVAC.T1_SPAWNS_MIN that way packs at MIN_SEP_PX (the hard rule).
+  for (const step of [S.STEP_PX, S.MIN_SEP_PX]) {
+    if (best.length >= EVAC.T1_SPAWNS_MIN) break;
+    const stepSamples = Math.round(step / SPAWN_WALK_PX);
+    for (const off of SPAWN_STARTS) {
+      const got: Array<{ x: number; y: number; slot: EdgeSlot }> = [];
+      for (let k = 0; k < samples.length; ) {
+        const pts = samples[(origin + off + k) % samples.length]!;
+        const p = pts.find((q) => got.every((s) => d2(s.x, s.y, q.x, q.y) >= S.MIN_SEP_PX * S.MIN_SEP_PX));
+        if (p) {
+          got.push(p);
+          k += stepSamples;
+        } else k++;
+      }
+      if (got.length > best.length) best = got;
+    }
+  }
+  for (const p of best) {
+    ctx.spawns.push({ x: p.x, y: p.y, side: sideOfSlot(p.slot), edge: p.slot });
+    ctx.reserve({ x: p.x - 80, y: p.y - 80, w: 160, h: 160 });
+  }
 }
+
+/** Perimeter walk of placeT1Spawns, px, and the start offsets it tries (in samples). */
+const SPAWN_WALK_PX = 50;
+const SPAWN_STARTS = [0, 2, 4, 6, 8, 10, 12, 14];
 
 /**
  * The porter roads of a T1 (EVAC.T1_SPAWN.PORTER_ROAD_CLEAR_PX): from each gate toward a ring-2 tile

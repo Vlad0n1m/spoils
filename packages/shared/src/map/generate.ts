@@ -64,7 +64,8 @@ export function generateMap(id: MapId = "steppe"): MapData {
     if (id.startsWith("hex/")) {
       const def = tileDefOfMapId(id);
       if (!def) throw new Error(`unknown hex map ${id}`);
-      m = generateTile(def).map;
+      // Runtime: strict, without the per-set floods (validateTile's full run is CI's, hex-tile tests).
+      m = generateTile(def, { validate: "basic" }).map;
     } else {
       if (!Object.prototype.hasOwnProperty.call(MAPS, id)) throw new Error(`unknown map ${id}`);
       m = generateMapWithReport(id as TemplateMapId).map;
