@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { SEASON } from "@extract/shared";
+import { PRESEASON_ID } from "../../season/config";
 import { countAndSample, type CheckDef } from "./check";
 
 /**
@@ -24,6 +24,6 @@ export const staffCheck: CheckDef = {
       )
       select distinct p.user_id::text || ':' || p.season_id as id
       from season_points p join near n on n.id = p.user_id
-      where p.points > 0 and p.season_id <> ${SEASON.PRESEASON_ID}`,
+      where p.points > 0 and p.season_id <> ${PRESEASON_ID}`,
     ),
 };

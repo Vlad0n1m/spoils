@@ -108,6 +108,17 @@ export const ALLOW: Readonly<Record<string, readonly string[]>> = {
     "Season 1 NFTs are never minted again.",
     "pass, get your guild in the top 3, and own the proof forever.",
   ],
+  // Baseline 15.10: WP-11 took the season length to SEASON_RULES.LENGTH_DAYS (the v0 alias SEASON.S1_LENGTH_DAYS is gone),
+  // which puts the home page teaser under the rule. WP-15 rebuilds the season pages from SEASON_RULES (as above).
+  "src/components/season/season-landing.tsx": [
+    "Season 1 · Founders is live",
+    "Season 1",
+    "Top 3 guilds",
+    "days the top 3 guilds split the prize pool — and every eligible verified member of those guilds gets a Founders NFT that is never minted again.",
+    "See Season 1",
+    "Season 1 prizes",
+    "Gold · silver · bronze NFT for every eligible verified member of the top 3 · places 4–10 get cosmetics",
+  ],
   // Baseline 14.10: the airdrop / hot-zone multipliers of world-events.ts (not a hex rule yet). WP-10 takes them to the book.
   "src/game/world-events.ts": ["· loot refill · ×1.5 container XP", "· containers refilled · ×1.5 XP ·"],
   // Baseline 14.10: the Steppe map's cycle clock placeholders. WP-9 writes the tile's wipe with fmtCountdown.

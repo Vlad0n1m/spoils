@@ -398,6 +398,16 @@
 			"width": 680,
 			"height": 640,
 			"text": "### Чат, лента, модерация (WP-14 web)\nВетка `wp-14-chat-web` (включает `wp-12-guild-base`: вливать после WP-12), не влито, не выкачено. Правила — `docs/HEX_WORLD.md` §11, как сделано — §11.7; миграция 040.\n- web `apps/web/src/lib/chat/`: каналы Global `g:<server>`, Guild, Party, лента `sys:<server>`; long-poll `GET /api/chat/poll` + Postgres LISTEN/NOTIFY, кольцо на канал в каждом процессе, курсор — ревизия строки (скрытие и удаление доходят как новые строки)\n- фильтр (zero-width, bidi, look-alikes, ссылки, адреса, мат), лимиты и slow mode — в БД; страйки, авто-скрытие по жалобам (группы, кластер = один), блоки, апелляции\n- `postFeed` (`lib/world/events.ts`) — для производителей ленты WP-7/8/10/11/12 (первый подключён: апгрейд базы гильдии → `base_level`); `feedSince` — для `assignment` (WP-7)\n- гильдейский чат перенесён в `guild:<id>`, `/api/guild/chat` — обёртка для старой оболочки\n- док чата в лобби (ПК — слева внизу, телефон — пузырь в верхней панели; Chat settings — блоки и Unblock); `/admin/moderation` (запись — `INTEGRITY_WRITERS`)\n- cron `chat-retention` (каждый час); env `SPOILS_WORLD_ID`, `DATABASE_DIRECT_URL` (если появится PgBouncer)\n- нагрузка через Next.js, 2 процесса, 500 игроков на ПК (250 развёрнутых доков, 250 свёрнутых — свёрнутый опрашивает раз в 5 с): CPU 0,18–0,22 ядра на процесс (норма 0,30), p95 0,89–0,98 с; все 500 развёрнуты — 0,30–0,37\nВ рейде (бегущая строка, ретранслятор на хостах) — клиентская часть, волна 5."
+		},
+		{
+			"id": "seasonengine",
+			"type": "text",
+			"x": 2060,
+			"y": 3460,
+			"width": 680,
+			"height": 720,
+			"color": "5",
+			"text": "### Движок очков сезона v1 (WP-11)\nВетка `wp-11-season-engine`, не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §1–§3, как сделано — §3.1; выкатка — `docs/OPERATIONS.md` «Сезон v1».\n- web `apps/web/src/lib/season/`: сезоны — строки `seasons` (`s0` → S1 скриптом `season-start.ts`), всё читает `seasonNow`; журнал `season_points` только дописывается (триггер 037), каждая строка с `zero_reason`; лимит аккаунта (`season_user_weeks`); доска из журнала по держателям счёта (`holders.ts`, ключ строки `coalesce(lock_user_id, user_id)`: слияние после T−21 счёт не двигает)\n- cron `season-week-close` (00:10): закрытие недель — P-11 связанных, P-12 PvP, кэш, дайджест; снимок доски дня; строка ленты `season_top3` (до WP-14 — заглушка)\n- cron `season-roster-lock` (каждый час): снимок состава T−21 и заявки на приз\n- право на приз и `Your share` (`claims.ts`, `prizeSplit` книги), hold / release / void и пауза (`marks.ts`, `/admin/integrity`)\n- API: `/api/season/{board,board/me,board/daily,rules,digests}` (в доске — фонд и топ-5 вклада; `board/me` — общая часть в памяти 30 с); инварианты §8.10 — `lib/admin/invariants/season.ts`\n- метки по флагу: сторона жертвы — только PvP от её жертв (A-2), void гильдии — A-14; права `UPDATE`/`DELETE` на журнал отозваны у роли web\n- пробное слияние с WP-12 — ветка `wp-11-wp-12-trial` (рецепт — план WP-11)\nЧисла — `SEASON_RULES` книги правил. Хвосты (WP-10 ресурсы, WP-12 держатели, WP-14 лента, WP-15 UI) — план WP-11."
 		}
 	],
 	"edges": [
@@ -784,6 +794,38 @@
 			"toNode": "seasons",
 			"toSide": "right",
 			"label": "держатели счёта и приза"
+		},
+		{
+			"id": "e_seasons_engine",
+			"fromNode": "seasons",
+			"fromSide": "bottom",
+			"toNode": "seasonengine",
+			"toSide": "left",
+			"label": "очки и доска S1"
+		},
+		{
+			"id": "e_engine_integrity",
+			"fromNode": "seasonengine",
+			"fromSide": "top",
+			"toNode": "integrity",
+			"toSide": "bottom",
+			"label": "связи, санкции, флаги → hold/void"
+		},
+		{
+			"id": "e_engine_rules",
+			"fromNode": "seasonengine",
+			"fromSide": "left",
+			"toNode": "rulesbook",
+			"toSide": "right",
+			"label": "SEASON_RULES"
+		},
+		{
+			"id": "e_cron_engine",
+			"fromNode": "cron",
+			"fromSide": "right",
+			"toNode": "seasonengine",
+			"toSide": "right",
+			"label": "season-week-close, season-roster-lock"
 		}
 	]
 }

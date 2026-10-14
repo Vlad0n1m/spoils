@@ -4,7 +4,7 @@ import { checkSameOriginRequest } from "@/lib/request-guard";
 import { payoutDestOf, setPayoutDest } from "@/lib/integrity/payout-dest";
 import { reauthGate } from "@/lib/integrity/reauth-route";
 import { seasonLocks } from "@/lib/integrity/season-clock";
-import { currentSeason } from "@/lib/season/config";
+import { seasonNow } from "@/lib/season/config";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,7 @@ export async function GET() {
   const c = await caller();
   const deny = registeredOnly(c);
   if (deny || c.kind !== "user") return deny!;
-  const dto = await payoutDestOf(db, c.userId, seasonLocks(currentSeason()));
+  const dto = await payoutDestOf(db, c.userId, seasonLocks(await seasonNow(db)));
   return dto ? json(dto) : apiError(404, "not_found");
 }
 
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
   if (kind !== "sol" && kind !== "idos") return apiError(400, "bad_body", "Send { kind: \"sol\" | \"idos\" }.");
   const reauth = await reauthGate("payout_dest");
   if (reauth) return reauth;
-  const r = await setPayoutDest(db, c.userId, kind, seasonLocks(currentSeason()));
+  const r = await setPayoutDest(db, c.userId, kind, seasonLocks(await seasonNow(db)));
   if (!r.ok) {
     const [status, message] = ERRORS[r.error];
     return apiError(status, r.error, message);

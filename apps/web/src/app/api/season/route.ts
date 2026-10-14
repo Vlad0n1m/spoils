@@ -13,5 +13,5 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const c = await caller();
   const me = c.kind === "user" ? c.userId : null;
-  return json(await seasonPublic(db, me, worldNow()));
+  return json(await seasonPublic(db, me, worldNow(), undefined, { memo: true }));
 }

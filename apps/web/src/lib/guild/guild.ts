@@ -30,7 +30,7 @@ import {
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import type { GrantHandler } from "../spoils-pay/grants";
-import { currentSeason } from "../season/config";
+import { seasonNow } from "../season/config";
 import { verifiedSql } from "../season/verified";
 import { guildUnreadSql } from "../chat/channels";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
@@ -222,7 +222,7 @@ async function pendingCreateOf(q: Q, me: string, now: number): Promise<GuildPend
 /** GET /api/guild: the caller's guild (members with presence and party), invites to them, their requests. */
 export async function getGuildState(db: Db, me: string, now: number): Promise<GuildStateDto> {
   const self = me.toLowerCase();
-  const season = currentSeason();
+  const season = await seasonNow(db, now);
   const seasonId = season.id;
   await touchPresence(db, self, now);
   let m = await membershipOf(db, self);
@@ -410,7 +410,7 @@ export async function searchGuilds(
 ): Promise<GuildListItemDto[]> {
   const q = query.trim().slice(0, 24);
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-  const seasonId = currentSeason().id;
+  const seasonId = (await seasonNow(db)).id;
   const young = forLevel !== null && forLevel < BASE.RECRUIT_BELOW_LEVEL;
   const mainFree = sql`(select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is null) < ${BASE.SEATS}`;
   const recruitFree = sql`(select count(*) from guild_members m where m.guild_id = g.id and m.recruit_since is not null) < ${BASE.RECRUIT_SLOTS}`;
@@ -460,7 +460,7 @@ export async function joinListFor(db: Db, userId: string, query: string, limit =
 
 /** The public guild page (/g/<TAG>, GET /api/guild/by-tag/<TAG>): null when no live guild has the tag. */
 export async function publicGuild(q: Q, tag: string): Promise<GuildPublicDto | null> {
-  const seasonId = currentSeason().id;
+  const seasonId = (await seasonNow(q)).id;
   const r = await q.execute<{
     id: string;
     tag: string;

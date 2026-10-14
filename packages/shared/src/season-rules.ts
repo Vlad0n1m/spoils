@@ -9,8 +9,9 @@
  * once on the row. Money is in token base units (bigint) and is always rounded down; what cannot be
  * paid goes to the next season pool as explicit lines.
  *
- * season.ts keeps the v0 points (WEEKLY_GUILD_CAP) until WP-11 moves the callers here; the v1
- * `extractPoints` is exported from the package root as `extractPointsV1` meanwhile.
+ * WP-11 moved the v0 copies of season.ts here (the web engine is apps/web lib/season/{award,board,
+ * week-close}.ts); `extractPoints` is exported from the package root under its own name (and the WP-2
+ * alias `extractPointsV1`).
  */
 import { XP } from "./economy.js";
 import { itemDef } from "./item-defs.js";
@@ -49,6 +50,11 @@ export const SEASON_RULES = {
   REVIEW_DAYS: 5,
   APPEAL_MS: 72 * HOUR,
   FINAL_DAYS: 8,
+  /**
+   * GS §7.4 p. 4: a guild's score mix is compared with the median of the week's top 20 — ranked before any admin hold
+   * or void (§8.7: a voided member does not give up the place).
+   */
+  REVIEW_MEDIAN_TOP: 20,
   /** Cron season-week-close runs at the week end + 24 h 10 min. */
   WEEK_CLOSE_AFTER_MS: 24 * HOUR + 10 * MIN,
   // ---- §2 sources
@@ -170,7 +176,7 @@ export type ZeroReason =
   | "not_extracted" | "foreign_resource" | "late_donation" | "uncontested" | "home_server" | "trophy_daily"
   | "boss_share" | "victim_guild" | "victim_unranked" | "victim_no_stake" | "victim_daily" | "killer_daily"
   | "pair_daily" | "verified_no_pass" | "verified_tenure" | "verified_guild_max" | "account_week_max"
-  | "pvp_victim_share" | "pvp_share" | "held";
+  | "pvp_victim_share" | "pvp_share" | "held" | "row_cap" | "sanctioned";
 
 /**
  * UI labels of the zero reasons (GS §2.12). Every number in them is read from SEASON_RULES — a
@@ -205,6 +211,8 @@ export const ZERO_REASON_LABEL: Readonly<Record<ZeroReason, string>> = {
   pvp_victim_share: `PvP over ${fmtPct(SEASON_RULES.PVP_FROM_VICTIM_MAX)} of victim guild`,
   pvp_share: `PvP over ${fmtPct(SEASON_RULES.PVP_SHARE_MAX / (1 + SEASON_RULES.PVP_SHARE_MAX))} of week`,
   held: "Under review",
+  row_cap: "Over the row limit",
+  sanctioned: "Account sanctioned",
 };
 
 /** Rule number of each zero reason (`Removed: rule P-7`). */
@@ -214,7 +222,7 @@ export const ZERO_REASON_RULE: Readonly<Record<ZeroReason, string>> = {
   home_server: "P-9", trophy_daily: "P-5", boss_share: "P-6", victim_guild: "P-7", victim_unranked: "P-7",
   victim_no_stake: "P-7", victim_daily: "P-7", killer_daily: "P-7", pair_daily: "P-7", verified_no_pass: "P-8",
   verified_tenure: "P-8", verified_guild_max: "P-8", account_week_max: "P-11", pvp_victim_share: "P-12",
-  pvp_share: "P-12", held: "§8.7",
+  pvp_share: "P-12", held: "§8.7", row_cap: "P-10", sanctioned: "§8.4",
 };
 
 export const ZERO_REASONS = Object.keys(ZERO_REASON_LABEL) as ZeroReason[];
@@ -242,24 +250,31 @@ export function seasonEndsAt(startsAt: number): number {
   return startsAt + SEASON_RULES.LENGTH_DAYS * DAY;
 }
 
-/** Season week 1..15 holding `at`, or null outside the season. */
-export function seasonWeekNo(startsAt: number, at: number): number | null {
-  if (!(at >= startsAt) || !(at < seasonEndsAt(startsAt))) return null;
+/**
+ * Season week 1..15 holding `at`, or null outside the season. `endsAt` — the season row's end when it is not the
+ * rule's (seasonEndsAt); null = an open end (the preseason `s0` runs until Season 1 starts: its weeks keep counting).
+ */
+export function seasonWeekNo(startsAt: number, at: number, endsAt: number | null = seasonEndsAt(startsAt)): number | null {
+  if (!(at >= startsAt) || (endsAt !== null && !(at < endsAt))) return null;
   return Math.floor((at - startsAt) / (SEASON_RULES.WEEK_DAYS * DAY)) + 1;
 }
 
-/** [start, end) of season week `week` (the 15th ends with the season). */
-export function seasonWeekBounds(startsAt: number, week: number): { start: number; end: number } {
+/**
+ * [start, end) of season week `week` (the last ends with the season: `endsAt`, as in seasonWeekNo; a week past the
+ * end is empty, end = start).
+ */
+export function seasonWeekBounds(startsAt: number, week: number, endsAt: number | null = seasonEndsAt(startsAt)): { start: number; end: number } {
   const start = startsAt + (Math.max(1, Math.floor(week)) - 1) * SEASON_RULES.WEEK_DAYS * DAY;
-  return { start, end: Math.min(start + SEASON_RULES.WEEK_DAYS * DAY, seasonEndsAt(startsAt)) };
+  const end = start + SEASON_RULES.WEEK_DAYS * DAY;
+  return { start, end: endsAt === null ? end : Math.max(start, Math.min(end, endsAt)) };
 }
 
-/** Key dates of a season (T = endsAt). */
-export function seasonSchedule(startsAt: number): {
+/** Key dates of a season (T = endsAt: the rule's seasonEndsAt unless the season row sets its own). */
+export function seasonSchedule(startsAt: number, endsAt: number = seasonEndsAt(startsAt)): {
   endsAt: number; reauthFrom: number; rosterLockAt: number; walletLockAt: number; donateCloseAt: number;
   provisionalAt: number; appealsCloseAt: number; finalAt: number;
 } {
-  const T = seasonEndsAt(startsAt);
+  const T = endsAt;
   const r = SEASON_RULES;
   const provisionalAt = T + r.REVIEW_DAYS * DAY;
   return {
@@ -275,9 +290,9 @@ export function seasonSchedule(startsAt: number): {
 }
 
 export type SeasonPhase = "upcoming" | "live" | "closing" | "review" | "provisional" | "final";
-/** Scheduled state of the season (§6.5); `final` still needs the admin's Final. */
-export function seasonPhaseAt(startsAt: number, at: number): SeasonPhase {
-  const s = seasonSchedule(startsAt);
+/** Scheduled state of the season (§6.5); `final` still needs the admin's Final. `endsAt` — as in seasonSchedule. */
+export function seasonPhaseAt(startsAt: number, at: number, endsAt: number = seasonEndsAt(startsAt)): SeasonPhase {
+  const s = seasonSchedule(startsAt, endsAt);
   if (at < startsAt) return "upcoming";
   if (at < s.endsAt) return "live";
   if (at < s.donateCloseAt) return "closing";
@@ -776,6 +791,11 @@ export function compareGuilds(a: GuildStanding, b: GuildStanding): number {
   return a.guildId < b.guildId ? -1 : a.guildId > b.guildId ? 1 : 0;
 }
 
+/** GS P-15 hint next to a guild that shares its score with a neighbour: "Tied on points — ranked by guild age". */
+export function tieLabel(step: TieStep): string {
+  return `Tied on points — ranked by ${TIE_STEP_LABEL[step]}`;
+}
+
 /** The step that broke a tie on points (`Tied on points — ranked by <step>`), null when the scores differ. */
 export function tieStep(a: GuildStanding, b: GuildStanding): TieStep | null {
   if (a.score !== b.score) return null;
@@ -1190,6 +1210,11 @@ export function weekCountedLabel(counted: number, raw: number): string {
 /** Board line of the points of members who left before the lock (GS §6.1, M-4): "Points of members who left are not counted (−1,240)". */
 export function leftMembersPointsLabel(points: number): string {
   return `Points of members who left are not counted (−${fmtThousands(Math.abs(points))})`;
+}
+
+/** Week digest (GS §8.7): a guild's voided points by rule — "−1,240 pts (rule P-12)". */
+export function voidedPointsLabel(points: number, rule: string): string {
+  return `−${fmtThousands(Math.abs(points))} pts (rule ${rule})`;
 }
 
 /** `You` block (GS §6.3, P-11): "Weekly account limit 2,140/3,000". */

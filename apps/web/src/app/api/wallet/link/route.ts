@@ -10,7 +10,7 @@ import { linkBodySchema, proofFromBody, walletLinkLimiter } from "@/lib/wallet/r
 import { markWalletReauth, reauthGate } from "@/lib/integrity/reauth-route";
 import { isPayoutWallet, linkGone } from "@/lib/integrity/payout-dest";
 import { seasonLocks } from "@/lib/integrity/season-clock";
-import { currentSeason } from "@/lib/season/config";
+import { seasonNow } from "@/lib/season/config";
 import { resolveWalletRoot } from "@/lib/integrity/roots";
 import { spoilsPayConfig } from "@/lib/spoils-pay/config";
 import { createRootRpc } from "@/lib/spoils-pay/rpc";
@@ -102,6 +102,6 @@ export async function DELETE(req: Request) {
     if (reauth) return reauth;
   }
   const r = await unlinkWallet(db, c.userId);
-  if (r.unlinked) await linkGone(db, c.userId, seasonLocks(currentSeason()));
+  if (r.unlinked) await linkGone(db, c.userId, seasonLocks(await seasonNow(db)));
   return json({ wallet: null, unlinked: r.unlinked });
 }

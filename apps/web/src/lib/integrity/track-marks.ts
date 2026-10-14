@@ -4,7 +4,7 @@ import { db as appDb } from "../../db/client";
 import { parseVisitorId } from "../analytics/platform";
 import { WriteThrottle } from "../analytics/throttle";
 import { VISITOR_COOKIE } from "../analytics/types";
-import { currentSeason } from "../season/config";
+import { seasonNow } from "../season/config";
 import { marksOf, marksSecret, writeMarks, type DeviceHint } from "./signals";
 
 /**
@@ -31,7 +31,8 @@ export async function trackMarks(userId: string, device: DeviceHint | null = nul
   if (!throttle.take(`${userId}|${day}|${device ? "dev" : "net"}`)) return;
   const h = await headers();
   const c = await cookies();
-  const marks = marksOf(secret, currentSeason().id, {
+  const seasonId = (await seasonNow(appDb)).id;
+  const marks = marksOf(secret, seasonId, {
     ip: device ? null : requestIp(h),
     userAgent: h.get("user-agent"),
     device,
@@ -40,7 +41,7 @@ export async function trackMarks(userId: string, device: DeviceHint | null = nul
   if (marks.length === 0) return;
   after(async () => {
     try {
-      await writeMarks(appDb, userId, currentSeason().id, marks);
+      await writeMarks(appDb, userId, seasonId, marks);
     } catch (e) {
       console.error("[integrity] marks failed", e);
     }

@@ -15,7 +15,7 @@ import { sql } from "drizzle-orm";
 import { SEASON } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { createIntent, getIntent, type CreateDeps, type IntentDto } from "../spoils-pay/ledger";
-import { currentSeason, seasonOpen, type SeasonInfo } from "./config";
+import { seasonNow, seasonOpen, type SeasonInfo } from "./config";
 import { hasPass } from "./verified";
 
 export const SEASON_PASS_REASON = "season_pass";
@@ -32,11 +32,12 @@ type OpenIntent = { id: string; status: "pending" | "paid"; expires_at: Date | s
 
 /**
  * POST /api/season/pass: the caller's payment intent for this season's pass (the same one while it
- * can still be paid). has_pass when they hold it; season_over after SPOILS_SEASON_END.
+ * can still be paid). has_pass when they hold it; season_over after the season's end (the `seasons` table,
+ * seasonNow — never the process's env fallback).
  */
 export async function startPassPurchase(db: Db, userId: string, deps: PassBuyDeps = {}): Promise<PassBuyResult> {
-  const season = deps.season ?? currentSeason();
   const now = deps.now?.() ?? new Date();
+  const season = deps.season ?? (await seasonNow(db, now.getTime()));
   if (!seasonOpen(season, now.getTime())) return { ok: false, code: "season_over" };
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`spoils/season-pass/${userId.toLowerCase()}`}, 0))`);

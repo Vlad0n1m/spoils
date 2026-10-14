@@ -6,9 +6,10 @@ import { auditSeasonRead, isIntegrityWriter } from "@/lib/integrity/audit";
 import { listFlags, type FlagDto } from "@/lib/integrity/flags";
 import { listSanctions } from "@/lib/integrity/sanctions";
 import { seasonLocks } from "@/lib/integrity/season-clock";
-import { currentSeason } from "@/lib/season/config";
+import { seasonNow } from "@/lib/season/config";
 import { Panel, Segmented, Tile, pctText } from "../ui";
 import { AccountLookup, DecideAppeal, FlagActions, GuildLookup, IssueSanction, RevokeSanction, RunNow, SessionReset } from "./actions";
+import { SeasonMarks, SeasonPause } from "./season-marks";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +61,7 @@ export default async function AdminIntegrityPage({ searchParams }: { searchParam
           </p>
         </div>
         {writer ? <RunNow /> : null}
+        {writer ? <SeasonPause /> : null}
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
@@ -126,6 +128,7 @@ function FlagRow({ f, writer }: { f: FlagDto; writer: boolean }) {
       <Evidence value={f.evidence} />
       {f.resolution ? <p className="text-xs text-white/60">Заметка: {f.resolution}</p> : null}
       {writer ? <FlagActions id={f.id} status={f.status} /> : null}
+      {writer && (f.guildId || f.userIds.length > 0) ? <SeasonMarks flagId={f.id} guildId={f.guildId} userIds={f.userIds.slice(0, FLAG_USERS_SHOWN)} /> : null}
     </li>
   );
 }
@@ -199,8 +202,9 @@ async function LinksTab({ user, writer }: { user: string; writer: boolean }) {
 
 async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminId: string; adminNick: string }) {
   const g = guild ? await findGuild(db, guild) : null;
-  const d = g ? await guildDossier(db, g.id, new Date(), seasonLocks(currentSeason())?.rosterLockAt ?? null) : null;
-  if (d) await auditSeasonRead(db, { id: adminId, nickname: adminNick }, `guild:${d.guild.id}`, currentSeason());
+  const season = await seasonNow(db);
+  const d = g ? await guildDossier(db, g.id, new Date(), seasonLocks(season)?.rosterLockAt ?? null) : null;
+  if (d) await auditSeasonRead(db, { id: adminId, nickname: adminNick }, `guild:${d.guild.id}`, season);
   return (
     <div className="space-y-4">
       <GuildLookup value={guild} />
@@ -325,6 +329,7 @@ async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminI
           </Panel>
           <Panel title={`Флаги (${d.flags.length})`}>
             {d.flags.length === 0 ? <p className="text-sm text-white/55">Нет.</p> : <ul className="space-y-3">{d.flags.map((f) => <FlagRow key={f.id} f={f} writer={false} />)}</ul>}
+            {isIntegrityWriter({ id: adminId }) && d.flags.length > 0 ? <SeasonMarks guildId={d.guild.id} flagIds={d.flags.filter((f) => f.guildId === d.guild.id).map((f) => f.id)} /> : null}
           </Panel>
         </>
       ) : null}
@@ -384,7 +389,7 @@ async function SanctionsTab({ filter, writer }: { filter: string; writer: boolea
 }
 
 async function PayoutsTab() {
-  const season = currentSeason();
+  const season = await seasonNow(db);
   const p = await payoutsView(db, season);
   return (
     <div className="space-y-4">

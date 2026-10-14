@@ -8,6 +8,7 @@ import { guildBaseCheck } from "./invariants/guild-base";
 import { linksCheck } from "./invariants/links";
 import { mintConservation } from "./invariants/mint-conservation";
 import { staffCheck } from "./invariants/staff";
+import { SEASON_CHECKS } from "./invariants/season";
 
 /**
  * B6 nightly invariant check (docs/ALPHA_PLAN.md): items, CR and market money must agree with
@@ -34,6 +35,7 @@ export const HOUSE_ACCOUNT = "house";
 const inList = (xs: readonly string[]) => sql.join(xs.map((x) => sql`${x}`), sql`, `);
 
 export const CHECKS: readonly CheckDef[] = [
+  ...SEASON_CHECKS, // WP-11 (GS §8.10)
   {
     key: "item_placement",
     title: "Каждая вещь ровно в одном месте: колонки совпадают с состоянием",

@@ -1,5 +1,6 @@
 import { apiError } from "../lobby/route-helpers";
-import { currentSeason } from "../season/config";
+import { db as appDb } from "../../db/client";
+import { seasonNow } from "../season/config";
 import { getSession, sessionToken } from "../session";
 import { REAUTH_MESSAGE, freshAuth, noteReauthWanted, reauthRequired, walletReauthCounts, type ReauthAction } from "./reauth";
 import { seasonLocks } from "./season-clock";
@@ -9,7 +10,7 @@ import { seasonLocks } from "./season-clock";
  * answer (the client asks the player to sign in again, sign with the wallet or reopen from iDos).
  */
 export async function reauthGate(action: ReauthAction | null, now = Date.now()): Promise<Response | null> {
-  if (!action || !reauthRequired(action, seasonLocks(currentSeason()), now)) return null;
+  if (!action || !reauthRequired(action, seasonLocks(await seasonNow(appDb)), now)) return null;
   const s = await getSession();
   // `now` may be the world clock (a dev offset, lib/world/clock.ts) for the season's deadlines; the sign-in
   // time is wall time.
