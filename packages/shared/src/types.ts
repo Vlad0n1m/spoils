@@ -328,6 +328,14 @@ export interface JoinTicket {
   tutorial?: boolean;
   /** Equipped character skin (economy.ts COSMETICS kind "skin"): drawn as the raider's tint. Signed. */
   skin?: string;
+  /**
+   * Hex world (WP-7, HW §8.3, §14): the world server and the tile key ("q,r") of the room the ticket
+   * admits to, and the client's protocol version (PROTOCOL_V). Appended at the end and signed only
+   * when present, so Steppe tickets keep their exact payload. WP-8 appends `hopId`.
+   */
+  worldId?: string;
+  tileKey?: string;
+  protoV?: number;
   sig: string;
 }
 
@@ -343,8 +351,10 @@ export function joinTicketPayload(t: Omit<JoinTicket, "sig">): string {
   const party = !t.dropId && !t.partyId ? base : `${base}.${t.dropId ?? ""}.${t.partyId ?? ""}`;
   const sized = t.dropSize !== undefined && (t.dropId || t.partyId) ? `${party}.${t.dropSize}` : party;
   // Alpha extras: signed only when present, so older tickets keep their exact payload.
-  if (!t.tutorial && !t.skin) return sized;
-  return `${sized}|x.${t.tutorial ? 1 : 0}.${t.skin ?? ""}`;
+  const extras = !t.tutorial && !t.skin ? sized : `${sized}|x.${t.tutorial ? 1 : 0}.${t.skin ?? ""}`;
+  // Hex world (WP-7): the room's world and tile and the client's protocol, signed only when present.
+  if (t.worldId === undefined && t.tileKey === undefined && t.protoV === undefined) return extras;
+  return `${extras}|w.${t.worldId ?? ""}.${t.tileKey ?? ""}.${t.protoV ?? ""}`;
 }
 
 // ---------------------------------------------------------------- WORLD v6: game server → web (HMAC-signed)
@@ -372,6 +382,29 @@ export interface ShardOpenRequest {
   nextBoss: WorldBossRef | null;
   serverId: string;
   instanceId: string;
+  /**
+   * Hex world (WP-7, HW §5.4, §5.5, §14): a tile room carries the tile part; a Steppe shard has none.
+   * The room key is (worldId, tileKey, tileCycle, reopen); `mapId` is the tile's "hex/<layout>/<q>/<r>"
+   * and `cycleId` = `tileCycle`. W checks `mapHash` against the world meta (`layout_mismatch`) and
+   * `reopen`: a cycle that already had a room opens again only as `reopen_empty` (HW §5.5).
+   */
+  tile?: TileOpenFields;
+}
+/** ShardOpenRequest.tile: the hex part of raids/open (WP-7). */
+export interface TileOpenFields {
+  worldId: string;
+  tileKey: string;
+  tileCycle: number;
+  layoutId: string;
+  mapHash: string;
+  /** SITE_KINDS name of the yard set this cycle runs ("idle" until WP-10 plans events). */
+  siteKind: string;
+  /** 0 = the cycle's first room; n > 0 = the n-th reopen after a host crash (always empty). */
+  reopen: number;
+  reopenEmpty: boolean;
+  protocolV: number;
+  /** Public path of the host ("/h1"), where the clients reach the room (raids.host_path). */
+  hostPath: string;
 }
 export interface ShardOpenResponse {
   status: "opened" | "exists";
@@ -387,6 +420,10 @@ export interface ShardOpenResponse {
    * open returns the same token.
    */
   legendaryToken?: string | null;
+  /** Hex world (WP-7): paid extracts left this cycle (T2, EVAC.PAID_PER_CYCLE − uses); absent elsewhere. */
+  evacLeft?: number;
+  /** Hex world: the event plan of the room's cycle (WP-10 fills it; null = no event). */
+  plan?: unknown | null;
 }
 
 /** POST raids/enter: admission of one entry (idempotent per entryId; replays return the stored response). */
@@ -403,7 +440,10 @@ export interface EntryRequest {
   /** The event boss of this shard is alive. */
   bossAlive: boolean;
 }
-export type EntryRejectReason = "not_locked" | "wrong_user" | "expired" | "already_active" | "entry_limit" | "shard_closed";
+export type EntryRejectReason =
+  | "not_locked" | "wrong_user" | "expired" | "already_active" | "entry_limit" | "shard_closed"
+  /** Hex world (WP-7, HW §7.4): no seat on the tile, or the side's quota is used up. */
+  | "tile_full" | "side_full";
 export interface EntryResponse {
   status: "accepted" | "rejected";
   reason?: EntryRejectReason;
@@ -425,6 +465,13 @@ export interface EntryResponse {
   firstRaid?: boolean;
   /** The user's guild tag at admission (guild.ts GUILD_TAG_RE), drawn before the nickname. Absent = none. */
   guild?: string;
+  /**
+   * Hex world (WP-7, HW §9.4): the session's side — its guild id, else the guild of a party mate it
+   * dropped with, else "u:<userId>". The host counts seat holders by side for the heartbeat (`by_side`).
+   */
+  side?: string;
+  /** `entry_limit` on a hex tile (ENTRY.FREE_KIT_LIMIT): ms until the next free-kit entry. */
+  waitMs?: number;
 }
 /** POST /api/world/event. */
 export interface WorldEventReport {
@@ -524,6 +571,19 @@ export interface WorldJoinResponse {
    * this join follows (or, for the leader, started) a live party drop.
    */
   party?: WorldJoinParty;
+  /** Hex world (WP-7, HW §8.3): the room's server, tile, map, its hash, the protocol and the host path. */
+  hex?: WorldJoinHex;
+}
+/** WorldJoinResponse.hex. */
+export interface WorldJoinHex {
+  worldId: string;
+  tileKey: string;
+  mapId: string;
+  mapHash: string;
+  protocolV: number;
+  /** "/h1": the client connects to `${gameServerUrl}${hostPath}`. */
+  hostPath: string;
+  tileCycle: number;
 }
 /** WorldJoinResponse.party. `dropExpiresAt`: wall ms the drop stays open for members (null = no drop). */
 export interface WorldJoinParty {
@@ -533,7 +593,11 @@ export interface WorldJoinParty {
   leader: boolean;
 }
 /** Error body of /api/world/join: { error, message, serverTime, openAt?, retryInMs?, settlesAt?, key? }. */
-export type WorldJoinError = "unauthenticated" | "entry_closed" | "world_starting" | "in_raid" | "entry_limit" | LoadoutErrCode;
+export type WorldJoinError =
+  | "unauthenticated" | "entry_closed" | "world_starting" | "in_raid" | "entry_limit" | LoadoutErrCode
+  /** Hex world (WP-7): HW §5.3, §7.4, §8.3, §15. */
+  | "no_server" | "server_full" | "server_closed" | "bad_tile" | "tile_closed" | "tile_full" | "side_full"
+  | "update_required" | "maintenance" | "not_on_map";
 export interface LastRaidDto {
   entryId: string;
   cycle: number;

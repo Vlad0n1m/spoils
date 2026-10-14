@@ -48,3 +48,4 @@ export * from "./map/hex/world-meta.js";
 // v0 season points (season.ts) keep the bare name until WP-11 moves the callers to season-rules.ts.
 export { extractPoints } from "./season.js";
 export { extractPoints as extractPointsV1 } from "./season-rules.js";
+export * from "./world-api.js";

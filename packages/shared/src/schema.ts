@@ -315,6 +315,13 @@ export class BattleState extends Schema {
    * off (every gate inert). An unlock goes public like a container flip (disclosure.ts).
    */
   @type(["uint8"]) lockState = new ArraySchema<number>();
+  // ---- Hex world (WP-7, docs/HEX_WORLD.md §14; plain fields, no @view)
+  /** Tile key "q,r" of this room ("" = the Steppe); the world meta of the layout has its name and tier. */
+  @type("string") tile = "";
+  /** Yard set of this cycle: index in SITE_KINDS (0 = idle; WP-10 runs the events). */
+  @type("uint8") siteKind = 0;
+  /** T2: paid extracts left this tile cycle (EVAC.PAID_PER_CYCLE − uses); 0 elsewhere. */
+  @type("uint8") evacLeft = 0;
 }
 
 /** Every schema class (the no-@view lint and the codegen iterate this). */

@@ -12,6 +12,15 @@ import type { RaidXpKey } from "./economy.js";
 import type { BossKind } from "./map/types.js";
 import type { EmoteEvMsg, PingEvMsg } from "./comms.js";
 
+/**
+ * Wire protocol of the hex world (docs/HEX_WORLD.md §14, §15): `raids.protocol_v` of every tile room,
+ * `/api/client-config` and the hex join. The lobby and the gates send a client only into rooms of
+ * its own version; a shell older than this gets `Update required` instead of PLAY (the ticket is not
+ * spent). The Steppe (before the hexes) is version 1. Bump on any breaking change of the room
+ * schema, the messages or the map hash of a layout.
+ */
+export const PROTOCOL_V = 2;
+
 /** Colyseus room names. */
 export const ROOMS = {
   /** One room per match. Join by id with BattleJoinOptions. */
@@ -65,6 +74,9 @@ export const WORLD_JOIN_ERR = {
   ENTRY_LIMIT: "entry_limit",
   LOADOUT_REJECTED: "loadout_rejected",
   WEB_UNAVAILABLE: "web_unavailable",
+  /** Hex world (WP-7): W refused the seat (`tile_full`, `side_full:<detail>`) or the tile is sealed. */
+  TILE_FULL: "tile_full",
+  SIDE_FULL: "side_full",
 } as const;
 export type WorldJoinErrCode = (typeof WORLD_JOIN_ERR)[keyof typeof WORLD_JOIN_ERR];
 
