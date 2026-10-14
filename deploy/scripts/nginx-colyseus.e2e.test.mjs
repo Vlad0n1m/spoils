@@ -4,8 +4,10 @@
 // A player joins by id through /h1 and /h4b (nginx strips the host segment for /matchmake and for the
 // room socket), drops abnormally, reconnects with the token (POST /hN/matchmake/reconnect, then the
 // socket with ?sessionId&reconnectionToken); a client without a host path reaches the Steppe server;
-// /hN/healthz; a host with nothing behind it answers 502; the web behind the two-container upstream,
-// and one web container gone stays invisible (proxy_next_upstream).
+// /hN/healthz; a host with nothing behind it answers 502; the web behind the two-container upstream:
+// the web's deliberate GET 503s (economy, idos_unavailable) reach the client as they are and never take a
+// container out of the upstream (no "no live upstreams"), and one web container gone stays invisible
+// (proxy_next_upstream error timeout).
 //
 // The config is the committed file with only the domain placeholder, the certificate (self-signed,
 // generated here) and the addresses of the upstreams under test replaced; each replacement must match
@@ -56,10 +58,21 @@ function startHost(id) {
   });
 }
 
-/** A web container stand-in: records path, Host and X-Forwarded-Proto, answers its name. */
+/** GET routes the web answers with 503 on purpose (economy stats without data, iDos down). */
+const DELIBERATE_503 = ["/api/economy/stats", "/api/economy/changes", "/api/idos/balance"];
+
+/**
+ * A web container stand-in: records path, Host and X-Forwarded-Proto, answers its name — and 503 with
+ * the web's JSON on the routes of DELIBERATE_503, like the real routes do.
+ */
 function startWeb(name) {
   const server = createServer((q, r) => {
     webHits[name].push({ url: q.url, host: q.headers.host, proto: q.headers["x-forwarded-proto"] });
+    if (DELIBERATE_503.some((p) => q.url.startsWith(p))) {
+      r.writeHead(503, { "content-type": "application/json" });
+      r.end(JSON.stringify({ error: q.url.startsWith("/api/idos/") ? "idos_unavailable" : "unavailable", from: name }));
+      return;
+    }
     r.writeHead(200, { "content-type": "text/plain" });
     r.end(name);
   });
@@ -83,6 +96,30 @@ function runClient(payload) {
       [path.join(here, "test-fixtures/colyseus-client.cjs"), JSON.stringify(payload)],
       { env: { ...process.env, NODE_EXTRA_CA_CERTS: path.join(tmp, "certs/fullchain.pem") }, timeout: 60_000 },
       (error, stdout, stderr) => resolve({ error, out: JSON.parse(stdout.trim().split("\n").pop() || "{}"), stderr }),
+    );
+  });
+}
+
+/**
+ * GETs https://spoils.test:<port><path> for each path in order, in a child process (spoils.test → the
+ * nginx container, the test certificate trusted); resolves with "<status> <body>" per request.
+ */
+function fetchSite(paths) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [
+        "-e",
+        `const dns = require("node:dns"); const l = dns.lookup;
+         dns.lookup = (h, o, cb) => { if (typeof o === "function") { cb = o; o = {}; }
+           if (h === "spoils.test") return o && o.all ? cb(null, [{ address: "127.0.0.1", family: 4 }]) : cb(null, "127.0.0.1", 4);
+           return l(h, o, cb); };
+         (async () => { const out = [];
+           for (const p of ${JSON.stringify(paths)}) { const res = await fetch("https://spoils.test:${port}" + p); out.push(res.status + " " + (await res.text())); }
+           console.log(JSON.stringify(out)); })();`,
+      ],
+      { env: { ...process.env, NODE_EXTRA_CA_CERTS: path.join(tmp, "certs/fullchain.pem") }, timeout: 30_000 },
+      (error, stdout, stderr) => resolve({ error, out: error ? null : JSON.parse(stdout.trim().split("\n").pop()), stderr }),
     );
   });
 }
@@ -184,29 +221,34 @@ describe("nginx + Colyseus 0.16 with a host path, end to end (spoils.conf, HW §
     assert.deepEqual(hit, { url: "/some/page?x=1", host: "spoils.test", proto: "https" });
   });
 
+  test("the web's deliberate GET 503s reach the client as they are and never take a web container out", async () => {
+    const hits = () => webHits.web1.length + webHits.web2.length;
+    const before = hits();
+    // Six deliberate 503s in a row, well inside fail_timeout (5 s): with http_503 in proxy_next_upstream
+    // each one counted as a failure (max_fails=1), both containers were marked down and the whole site
+    // answered 502 "no live upstreams" for 5 s.
+    const bad = DELIBERATE_503.flatMap((p) => [p, p]);
+    const r = await fetchSite([...bad, ...Array.from({ length: 8 }, (_, i) => `/ok${i}`)]);
+    assert.equal(r.error, null, r.stderr);
+    const statuses = r.out.map((l) => Number(l.split(" ")[0]));
+    assert.deepEqual(statuses.slice(0, bad.length), Array(bad.length).fill(503), r.out.join(" | "));
+    for (const l of r.out.slice(0, bad.length)) assert.match(l, /^503 \{"error":"(idos_unavailable|unavailable)","from":"web[12]"\}$/, "the web's own 503 body, not nginx's");
+    assert.deepEqual(statuses.slice(bad.length), Array(8).fill(200), `every page right after: ${r.out.join(" | ")}`);
+    const served = new Set(r.out.slice(bad.length).map((l) => l.split(" ")[1]));
+    assert.deepEqual([...served].sort(), ["web1", "web2"], "both containers stay in the upstream");
+    // One upstream request per client request: a 503 is never replayed on the other container.
+    assert.equal(hits() - before, r.out.length);
+    const log = docker("logs", NAME);
+    assert.doesNotMatch(`${log.stdout}${log.stderr}`, /no live upstreams/);
+  });
+
   test("one web container gone: every request still answered by the other one", async () => {
     await new Promise((resolve) => webs.web1.close(resolve));
     webs.web1.closeAllConnections?.();
     const before2 = webHits.web2.length;
-    const r = await new Promise((resolve) => {
-      execFile(
-        process.execPath,
-        [
-          "-e",
-          `const dns = require("node:dns"); const l = dns.lookup;
-           dns.lookup = (h, o, cb) => { if (typeof o === "function") { cb = o; o = {}; }
-             if (h === "spoils.test") return o && o.all ? cb(null, [{ address: "127.0.0.1", family: 4 }]) : cb(null, "127.0.0.1", 4);
-             return l(h, o, cb); };
-           (async () => { const out = [];
-             for (let i = 0; i < 6; i++) { const res = await fetch("https://spoils.test:${port}/p" + i); out.push(res.status + " " + (await res.text())); }
-             console.log(JSON.stringify(out)); })();`,
-        ],
-        { env: { ...process.env, NODE_EXTRA_CA_CERTS: path.join(tmp, "certs/fullchain.pem") }, timeout: 30_000 },
-        (error, stdout, stderr) => resolve({ error, out: stdout, stderr }),
-      );
-    });
+    const r = await fetchSite(Array.from({ length: 6 }, (_, i) => `/p${i}`));
     assert.equal(r.error, null, r.stderr);
-    assert.deepEqual(JSON.parse(r.out.trim()), Array(6).fill("200 web2"));
+    assert.deepEqual(r.out, Array(6).fill("200 web2"));
     assert.equal(webHits.web2.length - before2, 6);
   });
 });

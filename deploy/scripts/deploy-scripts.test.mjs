@@ -6,7 +6,7 @@
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -191,6 +191,22 @@ describe("Colyseus endpoint with a host path through nginx (HW §5.4)", () => {
   const rewrite = /rewrite \^\/h\[1-4\]b\?\(\/\.\*\)\$ \$1 break;/;
   test("spoils.conf strips the host segment with one rewrite in both game locations", () => {
     assert.equal(nginx.match(new RegExp(rewrite.source, "g"))?.length, 2);
+  });
+  test("the web upstream fails over on a failed connection only, never on an HTTP status (every nginx file)", () => {
+    // The web answers some GETs with 503 on purpose (economy, idos_unavailable): counted as failures with
+    // max_fails=1 they marked both containers down — 502 "no live upstreams" for the whole site
+    // (e2e: nginx-colyseus.e2e.test.mjs). The iDos redirect file is not in the e2e, so it is checked here.
+    const files = readdirSync(path.join(root, "deploy/nginx")).filter((f) => f.endsWith(".conf"));
+    let seen = 0;
+    for (const f of files) {
+      const text = readFileSync(path.join(root, "deploy/nginx", f), "utf8");
+      for (const m of text.matchAll(/^\s*proxy_next_upstream\s+([^;]*);/gm)) {
+        seen++;
+        assert.equal(m[1].trim(), "error timeout", `${f}: proxy_next_upstream ${m[1]}`);
+      }
+      if (/proxy_pass http:\/\/spoils_web;/.test(text)) assert.match(text, /proxy_next_upstream error timeout;/, `${f}: spoils_web without proxy_next_upstream`);
+    }
+    assert.ok(seen >= 2, "spoils.conf and spoils-idos-redirect.conf");
   });
   const strip = (p) => p.replace(/^\/h[1-4]b?(\/.*)$/, "$1");
   for (const seg of ["h1", "h4", "h2b"]) {
