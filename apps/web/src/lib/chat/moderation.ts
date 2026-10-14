@@ -435,7 +435,7 @@ export async function searchLines(db: Db, admin: AdminUser, query: string, now: 
   const user = u.rows[0];
   if (!user) return null;
   const r = await db.execute<{ id: string; channel: string; body: string; state: string; created_at: Date | string }>(sql`
-    select id::text as id, channel, body, state, created_at from chat_messages where user_id = ${user.id}::uuid order by id desc limit 200`);
+    select id::text as id, channel, body, state, created_at from chat_messages where user_id = ${user.id}::uuid order by chat_messages.id desc limit 200`);
   await writeAudit(db, admin, { action: "chat_search", target: `user:${user.id}`, note: q.slice(0, 64) }, new Date(now));
   return { userId: user.id, nickname: user.nickname, lines: r.rows.map((x) => ({ id: Number(x.id), channel: x.channel, text: x.body, state: x.state, at: new Date(x.created_at).getTime() })) };
 }

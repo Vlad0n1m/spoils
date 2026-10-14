@@ -14,7 +14,8 @@
  *    and reads the database again (nothing would wake it); back up, the rings catch up in one query.
  * Each viewer sees lines through lines.ts lineDto (blocks, shadow, hidden, personal lines); a line it must
  * not see still moves its cursor. The chat context (channels, write state) is cached CHAT.CACHE.CHANNELS_MS,
- * channel settings CHAT.CACHE.SETTINGS_MS; a `{cfg}` / `{blk}` / `{ctx}` control message drops them.
+ * channel settings CHAT.CACHE.SETTINGS_MS; a `{cfg}` / `{blk}` / `{ctx}` control message drops them, `{rings:"reset"}`
+ * (migration 040 copying old guild lines while the web is live) drops every ring.
  */
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -98,10 +99,16 @@ export class ChatHub {
   /** Called (throttled by the caller) on polls of a world: the feed queue flush (feed.ts). */
   onWorldTick: ((world: string, now: number) => Promise<void>) | null = null;
 
+  /** At most this many waiting polls (CHAT.POLL.MAX_WAITERS; tests lower it). */
+  readonly maxWaiters: number;
+
   constructor(
     readonly db: Db,
     private readonly now: Clock = Date.now,
-  ) {}
+    opts: { maxWaiters?: number } = {},
+  ) {
+    this.maxWaiters = opts.maxWaiters ?? CHAT.POLL.MAX_WAITERS;
+  }
 
   // ------------------------------------------------------------ the bus
 
@@ -221,6 +228,16 @@ export class ChatHub {
     if (typeof m.cfg === "string") this.settingsCache.delete(m.cfg);
     if (typeof m.blk === "string") this.ctxCache.delete(m.blk.toLowerCase());
     if (typeof m.ctx === "string") this.ctxCache.delete(m.ctx.toLowerCase());
+    if (m.rings === "reset") this.resetRings();
+  }
+
+  /**
+   * Lines reached the database without NOTIFY (migration 040 run again while the web is live): every ring is
+   * dropped and re-read from the database on its next poll; waiting polls read now.
+   */
+  resetRings(): void {
+    this.rings.clear();
+    for (const w of this.waiters.values()) w.wake();
   }
 
   // ------------------------------------------------------------ caches
@@ -356,7 +373,7 @@ export class ChatHub {
     const wait = Math.max(0, Math.min(CHAT.POLL.WAIT_MAX_MS, waitMs));
     if (first.news || wait === 0 || signal?.aborted) return { serverTime: this.now(), channels: first.channels, info: await this.info(ctx) };
     if (this.gens.get(userId) !== gen) return { serverTime: this.now(), channels: first.channels, superseded: true };
-    if (this.waiters.size >= CHAT.POLL.MAX_WAITERS) return { serverTime: this.now(), channels: {}, retryInMs: CHAT.POLL.RETRY_IN_MS };
+    if (this.waiters.size >= this.maxWaiters) return { serverTime: this.now(), channels: {}, retryInMs: CHAT.POLL.RETRY_IN_MS };
     const now = this.now();
     if (now - (this.supSentAt.get(userId) ?? 0) >= CHAT.POLL.WAIT_MAX_MS) {
       this.supSentAt.set(userId, now);

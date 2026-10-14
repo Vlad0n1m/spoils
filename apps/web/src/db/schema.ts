@@ -1938,6 +1938,8 @@ export const guildChat = pgTable(
     kind: text("kind").$type<"msg" | "system">().notNull().default("msg"),
     body: text("body").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-14 --- (migration 040): copied into chat_messages — a second run of 040 copies only rows without it.
+    movedAt: timestamp("moved_at", { withTimezone: true }),
   },
   (t) => ({
     guildId: index("guild_chat_guild_id_idx").on(t.guildId, t.id),
@@ -1960,6 +1962,8 @@ export const guildChatReports = pgTable(
     authorNickname: text("author_nickname").notNull().default(""),
     body: text("body").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-14 --- (migration 040): copied into chat_reports.
+    movedAt: timestamp("moved_at", { withTimezone: true }),
   },
   (t) => ({
     once: uniqueIndex("guild_chat_reports_once_idx").on(t.messageId, t.reporterId),

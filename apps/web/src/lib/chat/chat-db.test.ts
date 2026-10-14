@@ -31,18 +31,19 @@ import { appealChat, decideChatAppeal } from "./appeals";
 import { blockUser, listBlocks, unblockUser } from "./blocks";
 import { chatBadges, loadChatContext, loadSettings, markRead } from "./channels";
 import { updateAutoSlow } from "./limits";
-import { lineDto } from "./lines";
-import { mergeChat } from "./membership";
-import { decideReports, fileReport, officerDelete, searchLines } from "./moderation";
+import { LINE_SELECT, lineDto, lineFromRow, type LineRow } from "./lines";
+import { dropGuildChat, mergeChat } from "./membership";
+import { adminLines, decideReports, deleteLine, fileReport, flaggedNames, officerDelete, resetName, searchLines, setChannel } from "./moderation";
 import { ChatHub } from "./poll";
 import { chatRetention } from "./retention";
 import { insertChatSanction } from "./sanctions";
-import { insertLine, sendLine } from "./send";
+import { CHANNEL_LOCK_CLASS, contextOf, insertLine, sendLine } from "./send";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
 after(() => closeTestDb(pool));
 
+const MIGRATION_040 = join(dirname(fileURLToPath(import.meta.url)), "../../../migrations/040_chat.sql");
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -75,11 +76,15 @@ async function send(u: U, channel: string, text: string, now = Date.now()) {
 }
 const rowsOf = async (channel: string) =>
   (await db.execute<{ id: string; body: string; state: string; user_id: string | null }>(sql`
-    select id::text as id, body, state, user_id::text as user_id from chat_messages where channel = ${channel} order by id`)).rows;
+    select id::text as id, body, state, user_id::text as user_id from chat_messages where channel = ${channel} order by chat_messages.id`)).rows;
 const sanctionsOf = async (u: U) =>
   (await db.execute<{ kind: string; chat_scope: string | null; until: Date | null; reason: string; source: string }>(sql`
     select kind, chat_scope, until, reason, source from user_sanctions where user_id = ${u.id}::uuid order by id`)).rows;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const rowsOfLine = async (id: number) => {
+  const r = await db.execute<LineRow>(sql`${LINE_SELECT} where m.id = ${id}`);
+  return r.rows[0] ? lineFromRow(r.rows[0]) : null;
+};
 async function until(cond: () => boolean, ms = 8_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -195,6 +200,29 @@ describe("send (HW §11.3–§11.4)", () => {
     assert.ok(short.ok);
   });
 
+  test("the spam wave runs in Guild and Party too (filter step 9 is not Global-only)", async () => {
+    const [a, b, c] = [await user(), await user(), await user()];
+    const gid = await guild("WAV", [a, "leader"], [b, "member"], [c, "member"]);
+    const pr = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${a.id}::uuid) returning id::text as id`);
+    const pid = pr.rows[0]!.id;
+    for (const u of [a, b, c]) await db.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${u.id}::uuid, ${pid}::uuid, now())`);
+    const text = "free loot at the north gate, come now";
+    const T = Date.now();
+    for (const ch of [`guild:${gid}`, `party:${pid}`]) {
+      const ra = await send(a, ch, text, T);
+      const rb = await send(b, ch, text, T + 1);
+      const rc = await send(c, ch, text, T + 2);
+      assert.ok(ra.ok && ra.raw.state === "ok" && rb.ok && rb.raw.state === "ok", ch);
+      assert.ok(rc.ok && rc.raw.state === "shadow", `${ch}: the third account is shadowed`);
+    }
+    const rep = await db.execute<{ channel: string; reason: string; auto: boolean; author_id: string }>(sql`
+      select channel, reason, auto, author_id::text as author_id from chat_reports order by chat_reports.id`);
+    assert.deepEqual(rep.rows.map((r) => [r.channel.split(":")[0], r.reason, r.auto, r.author_id]), [
+      ["guild", "spam", true, c.id],
+      ["party", "spam", true, c.id],
+    ]);
+  });
+
   test("Global's auto slow mode steps up with traffic and wears off only after the hold", async () => {
     const T = Date.now();
     const [steps] = [CHAT.SLOW.STEPS];
@@ -270,6 +298,25 @@ describe("LISTEN, two processes, the ring (HW §11.2)", () => {
     assert.equal(got.lines.at(-1)?.body, `bulk ${CHAT.POLL.DB_LIMIT + 20}`);
     const near = await hub.linesAfter(G, got.top - 3);
     assert.deepEqual([near.gap, near.lines.length], [false, 3]);
+    await hub.stop();
+  });
+
+  test("a process holding maxWaiters waiting polls answers the next one retryInMs (CHAT.POLL.MAX_WAITERS)", async () => {
+    const hub = new ChatHub(db, Date.now, { maxWaiters: 1 });
+    assert.equal(new ChatHub(db).maxWaiters, CHAT.POLL.MAX_WAITERS);
+    const [x, y] = [await user(), await user()];
+    const who = (u: U) => ({ userId: u.id, nickname: u.nick, guest: false });
+    const cur = async (u: U) => new Map(Object.entries((await hub.poll(who(u), new Map(), 0)).channels).map(([k, p]) => [k, p.cursor]));
+    const [cx, cy] = [await cur(x), await cur(y)];
+    const waiting = hub.poll(who(x), cx, 5_000);
+    await until(() => hub.waiting === 1);
+    const full = await hub.poll(who(y), cy, 5_000);
+    assert.equal(full.retryInMs, CHAT.POLL.RETRY_IN_MS);
+    assert.deepEqual(full.channels, {});
+    // x's own new poll replaces its waiting one instead of being refused.
+    const again = hub.poll(who(x), cx, 50);
+    assert.equal((await waiting).superseded, true);
+    assert.equal((await again).retryInMs, undefined);
     await hub.stop();
   });
 
@@ -490,6 +537,135 @@ describe("appeals, blocks, deletes (HW §11.5)", () => {
   });
 });
 
+describe("deletes, admin lines, channels, names (HW §11.5–§11.6)", () => {
+  const adminOf = (u: U) => ({ id: u.id, nickname: u.nick });
+  const auditActions = async () => (await db.execute<{ action: string }>(sql`select action from admin_audit order by admin_audit.id`)).rows.map((r) => r.action);
+
+  test("an author deletes their own line in any channel (gone for everyone, no officer label); not others' outside the guild", async () => {
+    const [a, b] = [await user(), await user()];
+    const gid = await guild("OWN", [a, "member"], [b, "member"]);
+    const g1 = await send(a, G, "my global line");
+    const g2 = await send(b, G, "b's global line");
+    const m1 = await send(a, `guild:${gid}`, "my guild line");
+    assert.ok(g1.ok && g2.ok && m1.ok);
+    assert.deepEqual(await deleteLine(db, await ctxOf(a), g1.line.id, Date.now()), { ok: true });
+    assert.deepEqual(await deleteLine(db, await ctxOf(a), m1.line.id, Date.now()), { ok: true });
+    const rows = await db.execute<{ id: string; state: string; deleted_by: string | null }>(sql`
+      select id::text as id, state, deleted_by::text as deleted_by from chat_messages where id in (${g1.line.id}, ${m1.line.id})`);
+    assert.deepEqual(rows.rows.map((r) => [r.state, r.deleted_by]), [["deleted", null], ["deleted", null]]);
+    assert.equal((await auditActions()).length, 0, "an author's own delete is no officer action");
+    const hub = new ChatHub(db);
+    const seen = await hub.poll({ userId: b.id, nickname: b.nick, guest: false }, new Map(), 0);
+    const dto = seen.channels[`guild:${gid}`]!.lines.find((l) => l.id === m1.line.id);
+    assert.equal(dto?.state, "deleted");
+    assert.equal(dto?.by, undefined, "no officer label: the client drops it");
+    await hub.stop();
+    assert.deepEqual(await deleteLine(db, await ctxOf(a), g2.line.id, Date.now()), { ok: false, error: "not_officer" });
+    assert.deepEqual(await deleteLine(db, await ctxOf(a), g1.line.id, Date.now()), { ok: false, error: "no_message" }, "already deleted");
+    const guest = await loadChatContext(db, { userId: "00000000-0000-4000-8000-000000000002", nickname: "Guest2", guest: true }, Date.now());
+    assert.deepEqual(await deleteLine(db, guest, g2.line.id, Date.now()), { ok: false, error: "no_message" });
+  });
+
+  test("the admin hides, unhides and deletes lines; each change is journaled with the texts", async () => {
+    const [a, b, admin] = [await user(), await user(), await user({ admin: true })];
+    const l = await send(a, G, "borderline");
+    assert.ok(l.ok);
+    const id = l.line.id;
+    assert.equal(await adminLines(db, adminOf(admin), [id], "hide", "check"), 1);
+    const viewB = lineDto((await rowsOfLine(id))!, { userId: b.id, admin: false, blocked: new Set() });
+    assert.deepEqual([viewB?.state, viewB?.text], ["hidden", CHAT.HIDDEN_LABEL]);
+    const viewA = lineDto((await rowsOfLine(id))!, { userId: a.id, admin: false, blocked: new Set() });
+    assert.equal(viewA?.text, "borderline", "the author still sees it");
+    assert.equal(await adminLines(db, adminOf(admin), [id], "hide", null), 0, "already hidden: nothing changes, no row");
+    assert.equal(await adminLines(db, adminOf(admin), [id], "unhide", null), 1);
+    assert.equal((await rowsOfLine(id))!.state, "ok");
+    assert.equal(await adminLines(db, adminOf(admin), [id, 999_999], "delete", "rule 3"), 1);
+    const row = await db.execute<{ state: string; deleted_by: string }>(sql`select state, deleted_by::text as deleted_by from chat_messages where id = ${id}`);
+    assert.deepEqual(row.rows[0], { state: "deleted", deleted_by: admin.id });
+    assert.deepEqual(await auditActions(), ["chat_line_hide", "chat_line_unhide", "chat_line_delete"]);
+    const audit = await db.execute<{ old_value: Array<{ body: string }>; note: string | null }>(sql`
+      select old_value, note from admin_audit where action = 'chat_line_delete'`);
+    assert.deepEqual([audit.rows[0]!.old_value[0]!.body, audit.rows[0]!.note], ["borderline", "rule 3"]);
+  });
+
+  test("the admin locks a channel (chat_locked) and sets a manual slow mode (clamped to MANUAL_MAX_MS); journaled", async () => {
+    const [a, admin] = [await user(), await user({ admin: true })];
+    const gid = await guild("SLO", [a, "member"]);
+    const T = Date.now();
+    assert.deepEqual(await setChannel(db, adminOf(admin), G, { locked: true }, T), { slowMs: 0, locked: true });
+    const locked = await send(a, G, "anyone here", T);
+    assert.ok(!locked.ok && locked.error === "chat_locked" && locked.status === 403);
+    const hub = new ChatHub(db);
+    const info = (await hub.poll({ userId: a.id, nickname: a.nick, guest: false }, new Map(), 0)).info!.channels.find((c) => c.key === G)!;
+    assert.deepEqual(info.write, { ok: false, why: "locked" });
+    await hub.stop();
+    const slow = 30_000;
+    assert.deepEqual(await setChannel(db, adminOf(admin), G, { locked: false, slowMs: slow }, T), { slowMs: slow, locked: false });
+    assert.ok((await send(a, G, "first after unlock", T)).ok);
+    const r = await send(a, G, "second", T + CHAT.CHANNELS.global.gapMs);
+    assert.ok(!r.ok && r.error === "chat_slow" && r.retryAfterMs === slow - CHAT.CHANNELS.global.gapMs, JSON.stringify(r));
+    assert.ok((await send(a, G, "third", T + slow)).ok);
+    // Guild channels take a manual slow mode too; the value is clamped.
+    const set = await setChannel(db, adminOf(admin), `guild:${gid}`, { slowMs: CHAT.SLOW.MANUAL_MAX_MS * 3 }, T);
+    assert.equal(set.slowMs, CHAT.SLOW.MANUAL_MAX_MS);
+    assert.ok((await send(a, `guild:${gid}`, "guild one", T)).ok);
+    const g2 = await send(a, `guild:${gid}`, "guild two", T + CHAT.CHANNELS.guild.gapMs);
+    assert.ok(!g2.ok && g2.error === "chat_slow");
+    assert.deepEqual(await auditActions(), ["chat_channel", "chat_channel", "chat_channel"]);
+  });
+
+  test("Names: flaggedNames lists nicknames the filter refuses; resetName gives a free raider_ name, a sanction, a journal row and ends the sessions", async () => {
+    const admin = await user({ admin: true });
+    const bad = await user({ nick: `AdminBob${seq++}` });
+    const fine = await user({ nick: `Modest${seq++}` });
+    const flagged = (await flaggedNames(db)).map((x) => x.userId);
+    assert.ok(flagged.includes(bad.id) && !flagged.includes(fine.id), JSON.stringify(flagged));
+    const epoch = async (u: U) => Number((await db.execute<{ e: number }>(sql`select session_epoch as e from users where id = ${u.id}::uuid`)).rows[0]!.e);
+    const before = await epoch(bad);
+    const r = await resetName(db, adminOf(admin), bad.id);
+    assert.ok(r.ok && /^raider_[0-9a-f]{6}$/.test(r.nickname), JSON.stringify(r));
+    const now = await db.execute<{ nickname: string }>(sql`select nickname from users where id = ${bad.id}::uuid`);
+    assert.equal(now.rows[0]!.nickname, r.ok ? r.nickname : "");
+    assert.equal(await epoch(bad), before + 1, "every session of the account ends");
+    assert.deepEqual((await sanctionsOf(bad)).map((x) => [x.kind, x.reason]), [["name_reset", `name: ${bad.nick}`]]);
+    assert.deepEqual(await auditActions(), ["sanction_issue", "name_reset"]);
+    assert.equal((await flaggedNames(db)).some((x) => x.userId === bad.id), false);
+    assert.deepEqual(await resetName(db, adminOf(admin), "00000000-0000-4000-8000-0000000000aa"), { ok: false, error: "not_found" });
+  });
+
+  test("ids and revisions past a digit boundary keep numeric order: search, a report's context, the feed queue, feedSince", async () => {
+    const [a, admin] = [await user(), await user({ admin: true })];
+    // Lines 85..120 in Global: a text sort would put "100" before "99".
+    await db.execute(sql`select setval('chat_messages_id_seq', 84)`);
+    await db.execute(sql`
+      insert into chat_messages (channel, ckind, user_id, nickname, kind, body, created_at)
+      select ${G}, 'g', ${a.id}::uuid, ${a.nick}, 'msg', 'n' || i, now() from generate_series(85, 120) i`);
+    const found = await searchLines(db, adminOf(admin), a.nick);
+    assert.deepEqual(found!.lines.slice(0, 3).map((l) => l.id), [120, 119, 118]);
+    const ctx = await contextOf(db, G, 105);
+    const n = CHAT.REPORT.CONTEXT_LINES;
+    assert.deepEqual(ctx.map((c) => c.id), Array.from({ length: 2 * n + 1 }, (_, i) => 105 - n + i));
+    // The feed: queued lines publish oldest first; feedSince pages in revision order across a power of ten.
+    await db.execute(sql`truncate table chat_messages restart identity`);
+    const top = Number((await db.execute<{ v: string }>(sql`select last_value::text as v from chat_rev_seq`)).rows[0]!.v);
+    const p10 = 10 ** String(top + 10).length;
+    await db.execute(sql`select setval('chat_messages_id_seq', 200)`);
+    const T = Date.now();
+    await db.execute(sql`
+      insert into chat_messages (id, channel, ckind, user_id, nickname, kind, body, meta, state, created_at)
+      select i, 'sys:eu1', 'sys', null, '', 'feed', 'q' || i, jsonb_build_object('feed', 'base_level', 'base', 'q' || i, 'count', 1), 'queued', ${new Date(T)}
+      from generate_series(98, 101) i`);
+    // Published lines take revisions p10 - 2 … p10 + 1.
+    await db.execute(sql`select setval('chat_rev_seq', ${p10 - 3})`);
+    for (let i = 0; i < 4; i++) assert.equal(await flushFeed(db, "sys:eu1", T + i * CHAT.FEED_GAP_MS), 1);
+    const page = await feedSince(db, "eu1", p10 - 3, T + 4 * CHAT.FEED_GAP_MS);
+    assert.deepEqual(page.lines.map((l) => l.text), ["q98", "q99", "q100", "q101"], "the oldest waiting line goes first");
+    assert.ok(page.lines.every((l, i) => i === 0 || l.rev > page.lines[i - 1]!.rev), "feedSince pages in revision order");
+    assert.ok(page.lines.some((l) => l.rev >= p10) && page.lines.some((l) => l.rev < p10), "the revisions crossed the power of ten");
+    assert.equal(page.cursor, page.lines.at(-1)!.rev);
+  });
+});
+
 describe("the world feed (HW §11.1)", () => {
   test("≤ 1 line per FEED_GAP_MS per server, same events merge, Global ≤ 1 per GLOBAL_SYS_GAP_MS, the queue and its TTL", async () => {
     const T = Date.now();
@@ -578,12 +754,11 @@ describe("badges, retention, migration, merge", () => {
       (42, ${gid}::uuid, ${b.id}::uuid, ${b.nick}, 'msg', 'old hello', ${new Date(Date.now() - MIN)})`);
     await db.execute(sql`insert into guild_chat_reports (message_id, guild_id, reporter_id, author_id, author_nickname, body)
       values (42, ${gid}::uuid, ${a.id}::uuid, ${b.id}::uuid, ${b.nick}, 'old hello')`);
-    const file = join(dirname(fileURLToPath(import.meta.url)), "../../../migrations/040_chat.sql");
-    const migration = readFileSync(file, "utf8");
+    const migration = readFileSync(MIGRATION_040, "utf8");
     await pool.query(migration);
     await pool.query(migration);
     const moved = await db.execute<{ id: string; channel: string; body: string; kind: string }>(sql`
-      select id::text as id, channel, body, kind from chat_messages order by id`);
+      select id::text as id, channel, body, kind from chat_messages order by chat_messages.id`);
     assert.deepEqual(moved.rows.map((x) => [Number(x.id), x.channel, x.body, x.kind]), [
       [41, `guild:${gid}`, "b joined", "system"],
       [42, `guild:${gid}`, "old hello", "msg"],
@@ -595,6 +770,58 @@ describe("badges, retention, migration, merge", () => {
     // New lines start past the old ids; the old shell's ?after=42 still reads them.
     const l = await send(a, `guild:${gid}`, "new line");
     assert.ok(l.ok && l.line.id > 42 + 1_000);
+  });
+
+  test("040 run again after the web deploy: only what the old web wrote since; no trimmed line, disbanded guild or cursor comes back; rings re-read", async () => {
+    const [a, b, c] = [await user(), await user(), await user()];
+    const gid = await guild("RUN", [a, "leader"], [b, "member"]);
+    const gone = await guild("GON", [c, "leader"]);
+    await db.execute(sql`truncate table guild_chat, guild_chat_reports restart identity`);
+    await db.execute(sql`insert into guild_chat (id, guild_id, user_id, nickname, kind, body, created_at) values
+      (41, ${gid}::uuid, ${b.id}::uuid, ${b.nick}, 'msg', 'trimmed later', ${new Date(Date.now() - 3 * MIN)}),
+      (42, ${gid}::uuid, ${b.id}::uuid, ${b.nick}, 'msg', 'kept', ${new Date(Date.now() - 2 * MIN)}),
+      (50, ${gone}::uuid, ${c.id}::uuid, ${c.nick}, 'msg', 'in a guild disbanded later', ${new Date(Date.now() - 2 * MIN)})`);
+    const migration = readFileSync(MIGRATION_040, "utf8");
+    assert.ok(migration.includes(`pg_advisory_xact_lock(${CHANNEL_LOCK_CLASS}, hashtext(ch))`), "040 locks channels like lockChannels");
+    await pool.query(migration);
+    // The new web is live: it writes a guild line, retention drops line 41, a member reads only up to 41, the other
+    // guild disbands (dropGuildChat) — and the old web, still serving a few requests, writes line 43.
+    const hub = new ChatHub(db);
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const fresh = await send(a, `guild:${gid}`, "from the new web");
+      assert.ok(fresh.ok);
+      await db.execute(sql`delete from chat_messages where id = 41`);
+      await markRead(db, b.id, `guild:${gid}`, 41, Date.now());
+      await db.execute(sql`update chat_cursors set last_read_id = 41 where user_id = ${b.id}::uuid and channel = ${`guild:${gid}`}`);
+      await db.transaction(async (tx) => {
+        await dropGuildChat(tx, gone);
+        await tx.execute(sql`update guilds set disbanded_at = now() where id = ${gone}::uuid`);
+      });
+      await db.execute(sql`insert into guild_chat (id, guild_id, user_id, nickname, kind, body, created_at)
+        values (43, ${gid}::uuid, ${b.id}::uuid, ${b.nick}, 'msg', 'old web, after the first run', now())`);
+      await hub.poll({ userId: a.id, nickname: a.nick, guest: false }, new Map(), 0);
+      assert.ok(hub.rings.peek(`guild:${gid}`)?.primed, "the ring of the guild is primed");
+      await pool.query(migration);
+      await until(() => hub.rings.peek(`guild:${gid}`) === undefined);
+    } finally {
+      await hub.stop();
+    }
+    const rows = await db.execute<{ body: string; rev: string }>(sql`
+      select body, rev::text as rev from chat_messages where channel = ${`guild:${gid}`} order by chat_messages.id`);
+    assert.deepEqual(rows.rows.map((x) => x.body), ["kept", "old web, after the first run", "from the new web"]);
+    const revOf = (body: string) => Number(rows.rows.find((x) => x.body === body)!.rev);
+    assert.ok(revOf("old web, after the first run") > revOf("from the new web"), "a copied line reaches clients like a new one");
+    const goneRows = await db.execute(sql`select 1 from chat_messages where channel = ${`guild:${gone}`}`);
+    assert.equal(goneRows.rows.length, 0, "the disbanded guild stays gone");
+    const cur = await db.execute<{ last_read_id: string }>(sql`
+      select last_read_id::text as last_read_id from chat_cursors where user_id = ${b.id}::uuid and channel = ${`guild:${gid}`}`);
+    assert.equal(cur.rows[0]?.last_read_id, "41", "a later run moves no cursor");
+    const before = await db.execute<{ n: number }>(sql`select count(*)::int as n from chat_messages`);
+    await pool.query(migration);
+    const after2 = await db.execute<{ n: number }>(sql`select count(*)::int as n from chat_messages`);
+    assert.equal(after2.rows[0]!.n, before.rows[0]!.n, "a third run copies nothing");
   });
 
   test("an account merge moves lines, blocks (both ways), cursors and reports", async () => {

@@ -51,11 +51,11 @@ export async function enqueueFeed(tx: Q, channel: string, f: FeedLineInput, now:
   const twin = await tx.execute<QueuedRow>(sql`
     (select id::text as id, body, meta, state, created_at from chat_messages
       where channel = ${channel} and state = 'queued' and kind = 'feed' and meta->>'feed' = ${f.kind} and meta->>'base' = ${f.text}
-      order by id limit 1)
+      order by chat_messages.id limit 1)
     union all
     (select id::text as id, body, meta, state, created_at from chat_messages
       where channel = ${channel} and state = 'ok' and kind = 'feed' and created_at > ${new Date(now - gapMs)}
-      order by id desc limit 1)`);
+      order by chat_messages.id desc limit 1)`);
   const hit = twin.rows.find((r) => r.state === "queued") ?? twin.rows.find((r) => r.state === "ok" && r.meta?.feed === f.kind && r.meta?.base === f.text);
   if (hit) {
     const count = Number(hit.meta?.count ?? 1) + 1;
@@ -91,7 +91,7 @@ export async function flushFeed(db: Db, channel: string, now: number): Promise<n
     await tx.execute(sql`delete from chat_messages where channel = ${channel} and state = 'queued' and created_at < ${new Date(now - ttlMs)}`);
     const q = await tx.execute<QueuedRow & { tag: string | null }>(sql`
       select id::text as id, body, meta, state, created_at, tag from chat_messages
-      where channel = ${channel} and state = 'queued' order by id limit 1`);
+      where channel = ${channel} and state = 'queued' order by chat_messages.id limit 1`);
     const next = q.rows[0];
     if (!next) return 0;
     await tx.execute(sql`insert into chat_channel_settings (channel) values (${channel}) on conflict (channel) do nothing`);
@@ -150,7 +150,7 @@ export async function feedSince(db: Db, world: string, after: number | null | un
   const r = await db.execute<{ id: string; rev: string; body: string; meta: Record<string, unknown> | null; tag: string | null; created_at: Date | string }>(sql`
     select id::text as id, rev::text as rev, body, meta, tag, created_at from chat_messages
     where channel = ${channel} and rev > ${Math.floor(after)} and state = 'ok'
-    order by rev limit ${CHAT.FEED_PAGE}`);
+    order by chat_messages.rev limit ${CHAT.FEED_PAGE}`);
   const lines = r.rows.map((x) => ({
     id: Number(x.id),
     rev: Number(x.rev),
