@@ -1,0 +1,32 @@
+<!doctype html>
+<!--
+  WP-6 hop prototype (docs/HEX_BENCH.md §3): switchRoom vs dispose + start with the game's map layers
+  and a stand-in network. Needs the runner's server for /mock/* and /sprites/*:
+    pnpm shared:build && node scripts/bench/run-browser.mjs --serve     (open /bench/hop-proto/ on a phone)
+    node scripts/bench/run-browser.mjs --suite hop                        (headless, CPU throttling)
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>SPOILS hop prototype</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 ui-monospace, Menlo, monospace; overflow: hidden; }
+      #stage { position: fixed; inset: 0; }
+      #ui { position: fixed; left: 8px; top: 8px; right: 8px; z-index: 2; pointer-events: none; }
+      #ui button { pointer-events: auto; font: inherit; padding: 10px 14px; min-height: 44px; margin: 0 6px 6px 0; background: #2a2a2aee; color: #fff; border: 1px solid #555; border-radius: 6px; }
+      #status { color: #fc6; text-shadow: 0 1px 2px #000; }
+      #json { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: 11px; color: #9a9; background: #000a; pointer-events: auto; }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <div id="ui">
+      <button id="run-switch">Hops: switchRoom</button>
+      <button id="run-restart">Hops: dispose + start</button>
+      <div id="status">Idle</div>
+      <pre id="json"></pre>
+    </div>
+    <script src="../dist/hop-proto.js"></script>
+  </body>
+</html>

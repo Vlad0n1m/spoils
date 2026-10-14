@@ -1,0 +1,61 @@
+/**
+ * Entry of scripts/bench/tile-gen-phone.html (bundled by build.mjs into dist/tile-gen.js): buttons for a
+ * person holding a phone, `window.hexBench.run(opts)` for the Playwright runner (run-browser.mjs).
+ */
+import { browserEnv, runTileGenBench, type TileGenBenchOpts, type TileGenBenchResult } from "../../apps/web/src/lib/dev/hex-bench-browser";
+import type { Summary } from "../../apps/web/src/lib/dev/hex-bench";
+
+const scriptSrc = (document.currentScript as HTMLScriptElement | null)?.src ?? location.href;
+const makeWorker = () => new Worker(new URL("hex-bench-worker.js", scriptSrc).href);
+
+declare global {
+  interface Window {
+    hexBench: { run(opts?: Partial<Omit<TileGenBenchOpts, "makeWorker">>): Promise<TileGenBenchResult> };
+  }
+}
+
+const $ = (id: string) => document.getElementById(id)!;
+
+function cells(s: Summary): string {
+  return `<td>${s.p50}</td><td>${s.p95}</td><td>${s.max}</td>`;
+}
+
+function render(r: TileGenBenchResult) {
+  const rows: string[] = [];
+  rows.push(`<tr><th colspan="4">Cold (first tile of the page / of a new worker)</th></tr>`);
+  rows.push(`<tr><td>main thread, first tile</td><td colspan="3">${r.cold.mainFirstMs} ms</td></tr>`);
+  rows.push(`<tr><td>new worker → map ready</td><td colspan="3">${r.cold.workerFirstMs} ms (gen ${r.cold.workerFirstGenMs})</td></tr>`);
+  rows.push(`<tr><th>Warm</th><th>p50</th><th>p95</th><th>max</th></tr>`);
+  for (const m of r.main) rows.push(`<tr><td>main · ${m.validate} · total</td>${cells(m.total)}</tr>`);
+  for (const w of r.worker) {
+    rows.push(`<tr><td>worker · ${w.validate} · round trip</td>${cells(w.roundTrip)}</tr>`);
+    rows.push(`<tr><td>worker · ${w.validate} · clone</td>${cells(w.clone)}</tr>`);
+    rows.push(`<tr><td>worker · ${w.validate} · frame gap max</td><td colspan="3">${w.maxFrameGapMs} ms</td></tr>`);
+  }
+  $("table").innerHTML = rows.join("");
+  $("json").textContent = JSON.stringify(r, null, 2);
+}
+
+async function run(opts: Partial<Omit<TileGenBenchOpts, "makeWorker">> = {}): Promise<TileGenBenchResult> {
+  $("status").textContent = "Running…";
+  for (const b of document.querySelectorAll("button")) b.disabled = true;
+  try {
+    const r = await runTileGenBench({ ...opts, makeWorker, onProgress: (m) => ($("status").textContent = m) });
+    render(r);
+    $("status").textContent = "Done";
+    return r;
+  } catch (err) {
+    $("status").textContent = `Failed: ${err instanceof Error ? err.message : String(err)}`;
+    throw err;
+  } finally {
+    for (const b of document.querySelectorAll("button")) b.disabled = false;
+  }
+}
+
+window.hexBench = { run };
+
+const env = browserEnv();
+$("env").textContent = `${env.ua}\ncores ${env.cores ?? "?"} · memory ${env.deviceMemoryGb ?? "?"} GB · dpr ${env.dpr} · screen ${env.screen} · iframe ${env.inIframe}\nWebGL ${env.webgl ?? "none"}`;
+$("run-all").addEventListener("click", () => void run());
+$("run-quick").addEventListener("click", () => void run({ tiles: 9, modes: ["basic"] }));
+$("copy").addEventListener("click", () => void navigator.clipboard?.writeText($("json").textContent ?? ""));

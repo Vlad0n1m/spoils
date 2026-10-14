@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+// WP-6 browser benches (docs/HEX_BENCH.md): headless Chromium with CDP CPU throttling as a phone proxy.
+// No real phone here: 4× and 6× throttling of an M-class Mac stand in for a mid Android / Seeker; real
+// devices (Seeker, a mid Android in the TWA, an iPhone in the iDos iframe) are still owed — use --serve.
+//
+//   pnpm shared:build
+//   node scripts/bench/run-browser.mjs                       # all suites, rates 1,4,6 → scripts/bench/out/
+//   node scripts/bench/run-browser.mjs --suite tile --rates 4,6
+//   node scripts/bench/run-browser.mjs --suite hop --hops 8
+//   node scripts/bench/run-browser.mjs --suite stability --hops 40
+//   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
+//   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8)
+//
+// Server: /bench/* → scripts/bench/*, /* → apps/web/public (sprites), and the hop prototype's stand-in
+// network: GET /mock/delay?ms=N answers after N ms; a WebSocket on /mock/ws?delay=N&bytes=B is accepted
+// after N ms (TCP + TLS + upgrade of a new connection) and sends one B-byte JSON message (JOIN + state).
+// Playwright: playwright-core from PLAYWRIGHT_CORE or marketing/video/devlog/01-competing/node_modules
+// (main checkout); browser: CHROME_HEADLESS or the newest ~/Library/Caches/ms-playwright headless shell.
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import { dirname, extname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildBench } from "./build.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, "../..");
+const args = process.argv.slice(2);
+const arg = (name, def) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : def;
+};
+const flag = (name) => args.includes(`--${name}`);
+
+// ------------------------------------------------------------------ static server + stand-in network
+
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".png": "image/png", ".json": "application/json", ".css": "text/css", ".webp": "image/webp", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+
+function serveFile(res, base, rel) {
+  const p = resolve(base, `.${sep}${decodeURIComponent(rel)}`);
+  if (!p.startsWith(base + sep) && p !== base) return false;
+  let f = p;
+  if (existsSync(f) && statSync(f).isDirectory()) f = join(f, "index.html");
+  if (!existsSync(f)) return false;
+  res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream", "cache-control": "no-store" });
+  res.end(readFileSync(f));
+  return true;
+}
+
+/** Minimal RFC 6455 server side: accept after `delayMs`, send one text frame, keep the socket until closed. */
+function acceptWs(req, socket, delayMs, bytes) {
+  const key = req.headers["sec-websocket-key"];
+  if (!key) return socket.destroy();
+  setTimeout(() => {
+    const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    socket.write(["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, "", ""].join("\r\n"));
+    const pad = "x".repeat(Math.max(0, bytes - 40));
+    const payload = Buffer.from(JSON.stringify({ t: "join", state: pad }));
+    const len = payload.length;
+    const head = len < 126 ? Buffer.from([0x81, len]) : len < 65536 ? Buffer.from([0x81, 126, len >> 8, len & 255]) : null;
+    if (!head) return socket.destroy();
+    socket.write(Buffer.concat([head, payload]));
+    socket.on("data", (d) => {
+      // A close frame (opcode 8) from the client: answer and end.
+      if ((d[0] & 0x0f) === 8) socket.end(Buffer.from([0x88, 0]));
+    });
+    socket.on("error", () => {});
+  }, delayMs);
+}
+
+function startServer(host, port) {
+  const benchDir = here;
+  const publicDir = resolve(root, "apps/web/public");
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    if (url.pathname === "/mock/delay") {
+      const ms = Math.min(10_000, Math.max(0, Number(url.searchParams.get("ms")) || 0));
+      setTimeout(() => {
+        res.writeHead(204, { "cache-control": "no-store" });
+        res.end();
+      }, ms);
+      return;
+    }
+    if (url.pathname === "/" || url.pathname === "/bench") {
+      res.writeHead(302, { location: "/bench/tile-gen-phone.html" });
+      return res.end();
+    }
+    if (url.pathname.startsWith("/bench/") && serveFile(res, benchDir, url.pathname.slice("/bench/".length))) return;
+    if (serveFile(res, publicDir, url.pathname.slice(1))) return;
+    res.writeHead(404);
+    res.end("not found");
+  });
+  server.on("upgrade", (req, socket) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    if (url.pathname !== "/mock/ws") return socket.destroy();
+    acceptWs(req, socket, Math.min(10_000, Number(url.searchParams.get("delay")) || 0), Math.min(60_000, Number(url.searchParams.get("bytes")) || 1000));
+  });
+  return new Promise((ok) => server.listen(port, host, () => ok(server)));
+}
+
+// ------------------------------------------------------------------ browser
+
+function findPlaywright() {
+  const cands = [process.env.PLAYWRIGHT_CORE, resolve(root, "marketing/video/devlog/01-competing/node_modules/playwright-core")];
+  try {
+    const common = execFileSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim();
+    cands.push(resolve(dirname(common), "marketing/video/devlog/01-competing/node_modules/playwright-core"));
+  } catch {
+    /* not a git checkout */
+  }
+  const dir = cands.find((c) => c && existsSync(join(c, "package.json")));
+  if (!dir) throw new Error("playwright-core not found: set PLAYWRIGHT_CORE");
+  return { pw: createRequire(join(dir, "package.json"))(dir), version: JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version };
+}
+
+function findChrome() {
+  if (process.env.CHROME_HEADLESS) return process.env.CHROME_HEADLESS;
+  const cache = join(os.homedir(), "Library/Caches/ms-playwright");
+  const dirs = existsSync(cache) ? readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")) : [];
+  dirs.sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
+  for (const d of dirs) {
+    for (const sub of readdirSync(join(cache, d))) {
+      const exe = join(cache, d, sub, "chrome-headless-shell");
+      if (existsSync(exe)) return exe;
+    }
+  }
+  throw new Error("no chrome-headless-shell in ~/Library/Caches/ms-playwright: set CHROME_HEADLESS");
+}
+
+/**
+ * CDP throttling slows the page by wall clock, so neighbours on the machine (other agents' test runs) skew
+ * it. --quiet <load1> (default 8 of 12 cores): before each page, wait until the 1-minute load average is
+ * below it (poll 10 s, give up after 15 min and record it).
+ */
+const QUIET = Number(arg("quiet", "8"));
+let quietWaits = 0;
+async function waitQuiet() {
+  const t0 = Date.now();
+  while (os.loadavg()[0] >= QUIET && Date.now() - t0 < 15 * 60_000) {
+    if (quietWaits++ % 6 === 0) console.log(`  waiting for load < ${QUIET} (now ${os.loadavg()[0].toFixed(1)})`);
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+  return Math.round(os.loadavg()[0] * 10) / 10;
+}
+
+/** A phone-sized page with the CPU throttled `rate`× (CDP Emulation.setCPUThrottlingRate) before load. */
+async function phonePage(browser, rate, origin, path) {
+  const load1 = await waitQuiet();
+  const context = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const log = [];
+  page.on("console", (m) => {
+    if (m.type() === "warning" || m.type() === "error") log.push(`${m.type()}: ${m.text()}`.slice(0, 300));
+  });
+  page.on("pageerror", (e) => log.push(`pageerror: ${String(e).slice(0, 300)}`));
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+  await page.goto(`${origin}${path}`, { waitUntil: "load" });
+  return { context, page, log, load1 };
+}
+
+// ------------------------------------------------------------------ suites
+
+async function tileSuite(browser, origin, rates, rounds, tiles) {
+  const out = [];
+  for (const rate of rates) {
+    const { context, page, log, load1 } = await phonePage(browser, rate, origin, "/bench/tile-gen-phone.html");
+    const t0 = Date.now();
+    const r = await page.evaluate((o) => window.hexBench.run(o), { rounds, tiles });
+    out.push({ rate, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, wallS: Math.round((Date.now() - t0) / 1000), log: log.slice(0, 20), ...r });
+    const m = r.main.find((x) => x.validate === "basic");
+    const w = r.worker.find((x) => x.validate === "basic");
+    console.log(`tile ${rate}×: cold main ${r.cold.mainFirstMs} worker ${r.cold.workerFirstMs} | main basic p50 ${m?.total.p50} p95 ${m?.total.p95} max ${m?.total.max} | worker rt p95 ${w?.roundTrip.p95} gap ${w?.maxFrameGapMs}`);
+    await context.close();
+  }
+  return out;
+}
+
+const NET = { rttMs: 100, commitMs: 50, arriveMs: 30, stateBytes: 5100 };
+
+async function hopRun(browser, origin, rate, cfg) {
+  const { context, page, log, load1 } = await phonePage(browser, rate, origin, "/bench/hop-proto/index.html");
+  try {
+    const r = await page.evaluate((o) => window.hopProto.run(o), cfg);
+    const env = await page.evaluate(() => window.hopProto.env());
+    console.log(`hop ${rate}× ${cfg.mode}/${cfg.order} rtt ${cfg.net?.rttMs ?? NET.rttMs}: hop p50 ${r.hop.p50} p95 ${r.hop.p95} max ${r.hop.max} | local p50 ${r.local.p50} | frame ${r.firstFrame.p50} | wait ${r.joinWait.p50} | chan gap p95 ${r.channelGap.p95} | lost ${r.contextLost} | heap ${r.heapFirstMb}→${r.heapLastMb}${r.error ? ` | ERROR ${r.error}` : ""}`);
+    return { rate, ...cfg, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, webgl: env.webgl, log: log.slice(0, 30), warnings: log.filter((l) => /WebGL|context/i.test(l)).length, result: r };
+  } finally {
+    await context.close();
+  }
+}
+
+async function hopSuite(browser, origin, rates, hops) {
+  const out = [];
+  for (const rate of rates) {
+    for (const mode of ["switch", "restart"]) out.push(await hopRun(browser, origin, rate, { mode, order: "par", hops, channelMs: 1500, net: NET }));
+  }
+  // Order and network at the slowest rate.
+  const slow = Math.max(...rates);
+  out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "seq", hops, channelMs: 1500, net: NET }));
+  for (const rttMs of [50, 200, 300]) out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "par", hops, channelMs: 1500, net: { ...NET, rttMs } }));
+  return out;
+}
+
+async function stabilitySuite(browser, origin, hops) {
+  const out = [];
+  for (const mode of ["switch", "switch-nopool", "restart", "restart-leak"]) {
+    out.push(await hopRun(browser, origin, 1, { mode, order: "par", hops, channelMs: 200, net: { ...NET, rttMs: 20, commitMs: 5, arriveMs: 5 } }));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ main
+
+const host = flag("serve") ? "0.0.0.0" : "127.0.0.1";
+const port = Number(arg("port", flag("serve") ? "8787" : "0"));
+if (!flag("no-build")) {
+  const sizes = await buildBench();
+  console.log(`bundles: ${Object.entries(sizes).map(([f, b]) => `${f} ${(b / 1024).toFixed(0)} KB`).join(", ")}`);
+}
+const server = await startServer(host, port);
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+if (flag("serve")) {
+  const lan = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => i.address);
+  for (const ip of lan.length ? lan : ["127.0.0.1"]) {
+    console.log(`tile bench:    http://${ip}:${server.address().port}/bench/tile-gen-phone.html`);
+    console.log(`hop prototype: http://${ip}:${server.address().port}/bench/hop-proto/`);
+  }
+  console.log("Ctrl+C to stop.");
+} else {
+  const suite = arg("suite", "all");
+  const rates = arg("rates", "1,4,6").split(",").map(Number);
+  const outDir = resolve(arg("out", join(here, "out")));
+  mkdirSync(outDir, { recursive: true });
+  // metal: the Mac's GPU through ANGLE (faster than any phone GPU); swiftshader: software GL on the CPU
+  // (the headless default; slower than a phone GPU for fill, not throttled by CDP). Two brackets.
+  const gpu = arg("gpu", "metal");
+  const GPU_ARGS = { metal: ["--use-angle=metal", "--enable-gpu"], swiftshader: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] };
+  if (!GPU_ARGS[gpu]) throw new Error(`--gpu metal|swiftshader, not ${gpu}`);
+  const { pw, version } = findPlaywright();
+  const exe = findChrome();
+  const browser = await pw.chromium.launch({
+    executablePath: exe,
+    headless: true,
+    args: ["--enable-precise-memory-info", "--js-flags=--expose-gc", "--ignore-gpu-blocklist", ...GPU_ARGS[gpu]],
+  });
+  const meta = { at: new Date().toISOString(), gpu, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
+  console.log(`chrome ${meta.chrome} (playwright-core ${version}), gpu ${gpu}; load ${meta.loadavg.join(" ")}`);
+  try {
+    const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}`;
+    if (suite === "tile" || suite === "all") {
+      const r = await tileSuite(browser, origin, rates, Number(arg("rounds", "1")), Number(arg("tiles", "27")));
+      writeFileSync(join(outDir, `tile-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
+    }
+    if (suite === "hop" || suite === "all") {
+      const r = await hopSuite(browser, origin, rates, Number(arg("hops", "8")));
+      writeFileSync(join(outDir, `hop-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
+    }
+    if (suite === "stability" || suite === "all") {
+      const r = await stabilitySuite(browser, origin, Number(arg("stability-hops", arg("hops", "40"))));
+      writeFileSync(join(outDir, `stability-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
+    }
+    console.log(`results → ${outDir}`);
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}

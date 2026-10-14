@@ -1,0 +1,291 @@
+/**
+ * WP-6 tile-generation bench in a browser (docs/HEX_BENCH.md §1): main thread vs a Worker, cold vs warm,
+ * and how long the page cannot draw meanwhile (rAF gaps). Shared by scripts/bench/tile-gen-phone.html
+ * (esbuild bundle, scripts/bench/build.mjs) and the dev page /dev/hex-bench; the Playwright runner
+ * (scripts/bench/run-browser.mjs) reads `runTileGenBench`'s result.
+ *
+ * Order matters: the first tile of a fresh page is the cold path (JIT not warmed) — a phone pays it on
+ * its first crossing — so runTileGenBench measures it before anything else.
+ */
+import {
+  finishTile,
+  genTile,
+  layoutMapIds,
+  roundSummary,
+  summarize,
+  timeTile,
+  type GenValidate,
+  type Summary,
+  type TileGenSample,
+  type WorkerGenReply,
+  type WorkerGenRequest,
+} from "./hex-bench";
+
+export interface BrowserEnv {
+  ua: string;
+  cores: number | null;
+  deviceMemoryGb: number | null;
+  dpr: number;
+  screen: string;
+  inIframe: boolean;
+  crossOriginIsolated: boolean;
+  /** UNMASKED_RENDERER_WEBGL (or RENDERER) of a throw-away WebGL context; null without WebGL. */
+  webgl: string | null;
+}
+
+export function browserEnv(): BrowserEnv {
+  let webgl: string | null = null;
+  try {
+    const c = document.createElement("canvas");
+    const gl = (c.getContext("webgl2") ?? c.getContext("webgl")) as WebGLRenderingContext | null;
+    if (gl) {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      webgl = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+  } catch {
+    webgl = null;
+  }
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  let inIframe = false;
+  try {
+    inIframe = window.self !== window.top;
+  } catch {
+    inIframe = true;
+  }
+  return {
+    ua: navigator.userAgent,
+    cores: navigator.hardwareConcurrency ?? null,
+    deviceMemoryGb: nav.deviceMemory ?? null,
+    dpr: window.devicePixelRatio || 1,
+    screen: `${window.screen.width}x${window.screen.height}`,
+    inIframe,
+    crossOriginIsolated: Boolean(window.crossOriginIsolated),
+    webgl,
+  };
+}
+
+/** rAF loop that records the longest gap between frames while something else runs. */
+export function watchFrames(): { stop(): { frames: number; maxGapMs: number; over50: number } } {
+  let last = performance.now();
+  let maxGap = 0;
+  let frames = 0;
+  let over50 = 0;
+  let raf = 0;
+  const loop = (t: number) => {
+    const gap = t - last;
+    last = t;
+    frames++;
+    if (gap > maxGap) maxGap = gap;
+    if (gap > 50) over50++;
+    raf = requestAnimationFrame(loop);
+  };
+  raf = requestAnimationFrame(loop);
+  return {
+    stop() {
+      cancelAnimationFrame(raf);
+      const gap = performance.now() - last;
+      return { frames, maxGapMs: Math.round(Math.max(maxGap, gap) * 10) / 10, over50 };
+    },
+  };
+}
+
+/** One macrotask + a frame: lets rAF and the network run between samples. */
+export function breathe(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
+
+function byTier(samples: readonly TileGenSample[], pick: (s: TileGenSample) => number): Record<string, Summary> {
+  const out: Record<string, Summary> = {};
+  for (const t of [...new Set(samples.map((s) => s.tier))].sort((a, b) => a - b)) {
+    out[`T${t}`] = roundSummary(summarize(samples.filter((s) => s.tier === t).map(pick)));
+  }
+  return out;
+}
+
+export interface MainRun {
+  validate: GenValidate;
+  total: Summary;
+  gen: Summary;
+  hash: Summary;
+  finish: Summary;
+  byTier: Record<string, Summary>;
+  /** Longest frame gap: on the main thread it is the slowest tile — the page freezes meanwhile. */
+  maxFrameGapMs: number;
+  hashOk: boolean;
+}
+
+export async function runMainThread(opts: { mapIds: string[]; validate: GenValidate; rounds: number; onProgress?: (msg: string) => void }): Promise<MainRun> {
+  const samples: TileGenSample[] = [];
+  const w = watchFrames();
+  for (let r = 0; r < opts.rounds; r++) {
+    for (const mapId of opts.mapIds) {
+      await breathe();
+      samples.push(timeTile(mapId, opts.validate).sample);
+      opts.onProgress?.(`main ${opts.validate} ${samples.length}`);
+    }
+  }
+  const f = w.stop();
+  return {
+    validate: opts.validate,
+    total: roundSummary(summarize(samples.map((s) => s.totalMs))),
+    gen: roundSummary(summarize(samples.map((s) => s.genMs))),
+    hash: roundSummary(summarize(samples.map((s) => s.hashMs))),
+    finish: roundSummary(summarize(samples.map((s) => s.finishMs))),
+    byTier: byTier(samples, (s) => s.totalMs),
+    maxFrameGapMs: f.maxGapMs,
+    hashOk: samples.every((s) => s.hashOk),
+  };
+}
+
+/** A worker the bench can talk to (the phone page and the dev page build it differently). */
+export type MakeWorker = () => Worker;
+
+class GenWorker {
+  private next = 1;
+  private readonly waiting = new Map<number, (r: WorkerGenReply) => void>();
+  constructor(readonly worker: Worker) {
+    worker.onmessage = (e: MessageEvent<WorkerGenReply>) => {
+      const cb = this.waiting.get(e.data.id);
+      this.waiting.delete(e.data.id);
+      cb?.(e.data);
+    };
+  }
+  gen(mapId: string, validate: GenValidate): Promise<WorkerGenReply> {
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, (r) => (r.error ? reject(new Error(r.error)) : resolve(r)));
+      const msg: WorkerGenRequest = { id, mapId, validate };
+      this.worker.postMessage(msg);
+    });
+  }
+  close() {
+    this.worker.terminate();
+  }
+}
+
+export interface WorkerRun {
+  validate: GenValidate;
+  /** Post → MapData usable on the main thread (reply + finishTile there). */
+  roundTrip: Summary;
+  /** generateTile + mapHash inside the worker. */
+  workerGen: Summary;
+  /** Round trip minus the worker's own time: messaging, structured clone (serialize + deserialize). */
+  clone: Summary;
+  /** finishTile on the main thread after the clone (collision + bush index). */
+  mainFinish: Summary;
+  byTier: Record<string, Summary>;
+  /** Longest frame gap while the worker generated: what the player in tile A sees during prefetch. */
+  maxFrameGapMs: number;
+  framesOver50: number;
+  hashOk: boolean;
+}
+
+export async function runWorker(opts: { makeWorker: MakeWorker; mapIds: string[]; validate: GenValidate; rounds: number; onProgress?: (msg: string) => void }): Promise<WorkerRun> {
+  const gw = new GenWorker(opts.makeWorker());
+  try {
+    await gw.gen(opts.mapIds[0]!, opts.validate); // warm-up (the cold worker is measured separately)
+    const rows: Array<{ s: TileGenSample; rt: number; clone: number; fin: number }> = [];
+    const w = watchFrames();
+    for (let r = 0; r < opts.rounds; r++) {
+      for (const mapId of opts.mapIds) {
+        await breathe();
+        const t0 = performance.now();
+        const rep = await gw.gen(mapId, opts.validate);
+        const t1 = performance.now();
+        const fin = finishTile(rep.map!);
+        const t2 = performance.now();
+        const s = rep.sample!;
+        rows.push({ s, rt: t2 - t0, clone: Math.max(0, t1 - t0 - s.totalMs), fin: t2 - t1 });
+        opts.onProgress?.(`worker ${opts.validate} ${rows.length}`);
+      }
+    }
+    const f = w.stop();
+    return {
+      validate: opts.validate,
+      roundTrip: roundSummary(summarize(rows.map((r) => r.rt))),
+      workerGen: roundSummary(summarize(rows.map((r) => r.s.totalMs))),
+      clone: roundSummary(summarize(rows.map((r) => r.clone))),
+      mainFinish: roundSummary(summarize(rows.map((r) => r.fin))),
+      byTier: byTier(rows.map((r) => ({ ...r.s, totalMs: r.rt })), (s) => s.totalMs),
+      maxFrameGapMs: f.maxGapMs,
+      framesOver50: f.over50,
+      hashOk: rows.every((r) => r.s.hashOk),
+    };
+  } finally {
+    gw.close();
+  }
+}
+
+export interface ColdRun {
+  /** First tile of the page on the main thread (cold JIT), generate + hash + finish. */
+  mainFirstMs: number;
+  mainFirstMapId: string;
+  /** new Worker → first MapData usable on the main thread: script load + parse + cold JIT + clone. */
+  workerFirstMs: number;
+  workerFirstGenMs: number;
+  workerFirstMapId: string;
+}
+
+export async function coldRun(makeWorker: MakeWorker, mainMapId: string, workerMapId: string, validate: GenValidate): Promise<ColdRun> {
+  const t0 = performance.now();
+  timeTile(mainMapId, validate);
+  const mainFirstMs = performance.now() - t0;
+  await breathe();
+  const w0 = performance.now();
+  const gw = new GenWorker(makeWorker());
+  try {
+    const rep = await gw.gen(workerMapId, validate);
+    finishTile(rep.map!);
+    return {
+      mainFirstMs: Math.round(mainFirstMs * 10) / 10,
+      mainFirstMapId: mainMapId,
+      workerFirstMs: Math.round((performance.now() - w0) * 10) / 10,
+      workerFirstGenMs: Math.round(rep.sample!.totalMs * 10) / 10,
+      workerFirstMapId: workerMapId,
+    };
+  } finally {
+    gw.close();
+  }
+}
+
+export interface TileGenBenchOpts {
+  makeWorker: MakeWorker;
+  rounds?: number;
+  /** Validate modes of the warm runs (default basic — today's generateMap — and none). */
+  modes?: GenValidate[];
+  /** Fewer tiles for a quick look (default: all 27 of s1a). */
+  tiles?: number;
+  onProgress?: (msg: string) => void;
+}
+
+export interface TileGenBenchResult {
+  env: BrowserEnv;
+  at: string;
+  tiles: number;
+  rounds: number;
+  cold: ColdRun;
+  main: MainRun[];
+  worker: WorkerRun[];
+}
+
+/** The whole tile bench of one page load (cold first, then warm main thread and worker runs). */
+export async function runTileGenBench(opts: TileGenBenchOpts): Promise<TileGenBenchResult> {
+  const all = layoutMapIds();
+  const ids = all.slice(0, Math.max(1, Math.min(all.length, opts.tiles ?? all.length)));
+  const rounds = opts.rounds ?? 1;
+  const modes = opts.modes ?? ["basic", "none"];
+  // Cold: a T2 tile on the main thread, a T1 tile in the worker (both among the heavier tiers).
+  const cold = await coldRun(opts.makeWorker, all.find((m) => m.endsWith("/2/0")) ?? all[0]!, all[0]!, "basic");
+  opts.onProgress?.("cold done");
+  const main: MainRun[] = [];
+  const worker: WorkerRun[] = [];
+  for (const v of modes) main.push(await runMainThread({ mapIds: ids, validate: v, rounds, onProgress: opts.onProgress }));
+  for (const v of modes) worker.push(await runWorker({ makeWorker: opts.makeWorker, mapIds: ids, validate: v, rounds, onProgress: opts.onProgress }));
+  return { env: browserEnv(), at: new Date().toISOString(), tiles: ids.length, rounds, cold, main, worker };
+}
+
+/** genTile re-exported for pages that only want one tile. */
+export { genTile };
