@@ -13,6 +13,7 @@ import { payRpcUrl } from "../spoils-pay/config";
 import { createPayRpc, type PayRpc } from "../spoils-pay/rpc";
 import type { Db } from "../inventory/db";
 import { listSeasons, type SeasonInfo } from "./config";
+import type { BatchLanding, ExpiredBatch, SignatureState } from "./payout";
 
 type EnvSource = Readonly<Record<string, string | undefined>>;
 const val = (v: string | undefined) => (v && v.trim() ? v.trim() : undefined);
@@ -58,18 +59,112 @@ export function payoutRpc(cfg: PayoutChainConfig): PayRpc {
   return createPayRpc(cfg.rpcUrl, { timeoutMs: 8_000 });
 }
 
-/** A signature Vlad reports as sent: confirmed on the cluster without an error. */
-export async function confirmedOnChain(rpc: PayRpc, signature: string): Promise<boolean> {
+/**
+ * A signature Vlad reports as sent: `confirmed` (or finalized) without an error; `failed` — it landed with an error;
+ * `pending` — not known or not confirmed yet (a just-broadcast transaction), or the cluster could not be read: the
+ * admin page asks again, and if it never confirms, reconcileBatches decides the batch once its blockhash expired.
+ */
+export async function signatureState(rpc: PayRpc, signature: string): Promise<SignatureState> {
   try {
     const s = await rpc.getSignatureStatus(signature);
-    return !!s && s.err === null && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized");
+    if (!s) return "pending";
+    if (s.err !== null && s.err !== undefined) return "failed";
+    return s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized" ? "confirmed" : "pending";
   } catch {
-    return false;
+    return "pending";
   }
+}
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : null);
+
+/** One JSON-RPC read (plain fetch, like lib/spoils-pay/rpc.ts; read-only methods only). */
+async function rpcRead(url: string, method: "getSignaturesForAddress", params: unknown[], timeoutMs = 8_000): Promise<unknown> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: ctl.signal,
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`${method}: HTTP ${res.status}`);
+    const body = obj(await res.json());
+    const err = obj(body?.error);
+    if (!body || err) throw new Error(`${method}: ${String(err?.message ?? "malformed body")}`.slice(0, 300));
+    return body.result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** One signature of an address with its memo (getSignaturesForAddress, `confirmed`), newest first. */
+interface SigEntry {
+  signature: string;
+  err: unknown;
+  memo: string | null;
+  blockTime: number | null;
+}
+
+async function signaturesOf(url: string, address: string, o: { before?: string; limit: number }): Promise<SigEntry[]> {
+  const r = await rpcRead(url, "getSignaturesForAddress", [address, { limit: o.limit, commitment: "confirmed", ...(o.before ? { before: o.before } : {}) }]);
+  if (!Array.isArray(r)) throw new Error("getSignaturesForAddress: no list");
+  return r
+    .map((e) => obj(e))
+    .filter((e): e is Obj => !!e && typeof e.signature === "string")
+    .map((e) => ({ signature: e.signature as string, err: e.err ?? null, memo: typeof e.memo === "string" ? e.memo : null, blockTime: typeof e.blockTime === "number" ? e.blockTime : null }));
+}
+
+/** The memos of a transaction as getSignaturesForAddress joins them: `[len] text; [len] text`. */
+export function memosOf(field: string | null): string[] {
+  if (!field) return [];
+  return field.split("; ").map((m) => m.replace(/^\[\d+\] /, ""));
+}
+
+/** How far back the SPOILS lookup reads the pool wallet: pages of 1 000, and a margin before the batch was built. */
+const LOOKUP_PAGES = 20;
+const LOOKUP_MARGIN_MS = 15 * 60_000;
+
+/**
+ * The chain lookup of reconcileBatches (read-only): SPOILS — the pool wallet's successful transactions back to the
+ * batch's build time (minus a margin), matched by memo; NFT — each new asset's successful transactions (its creation).
+ * Throws when the history cannot be read back far enough: the batch then stays as it is.
+ */
+export function batchLookup(rpcUrl: string, pool: string | null): (b: ExpiredBatch) => Promise<BatchLanding> {
+  return async (b) => {
+    const out: BatchLanding = new Map();
+    if (b.kind === "spoils") {
+      if (!pool) throw new Error("batch lookup: no pool wallet");
+      if (b.builtAt === null) throw new Error(`batch lookup: ${b.batchId} has no build time`);
+      const floor = (b.builtAt - LOOKUP_MARGIN_MS) / 1000;
+      let before: string | undefined;
+      for (let page = 0; page < LOOKUP_PAGES; page++) {
+        const xs = await signaturesOf(rpcUrl, pool, { before, limit: 1000 });
+        for (const x of xs) {
+          if (x.err !== null) continue;
+          for (const memo of memosOf(x.memo)) if (b.memos.has(memo) && !out.has(memo)) out.set(memo, x.signature);
+        }
+        const last = xs.at(-1);
+        if (!last || xs.length < 1000 || (last.blockTime !== null && last.blockTime < floor)) return out;
+        before = last.signature;
+      }
+      throw new Error(`batch lookup: the pool wallet's history past ${LOOKUP_PAGES} pages`);
+    }
+    for (const asset of b.assets.keys()) {
+      const xs = await signaturesOf(rpcUrl, asset, { limit: 20 });
+      const ok = xs.filter((x) => x.err === null);
+      // Newest first: the oldest successful one is the creation.
+      if (ok.length) out.set(asset, ok.at(-1)!.signature);
+    }
+    return out;
+  };
 }
 
 export const REVIEW_MESSAGE: Record<string, string> = {
   not_in_review: "Проверка идёт с конца сезона до Final.",
+  not_draft: "Черновик пересчитывается только до Provisional: итоги уже Provisional или Final. Изменить Provisional можно снятием или возвратом гильдии.",
   bad_guild: "Нужен id гильдии с доски сезона.",
   bad_check: "Этого пункта нет в чек-листе этого места (GS §7.4, reviewChecksFor).",
   not_placed: "Гильдия не на призовом месте 1–10.",
@@ -102,10 +197,13 @@ export const PAYOUT_MESSAGE: Record<string, string> = {
   not_screened: "Подтвердите проверку кошельков по санкционным спискам (screened: true, GS §7.6).",
   still_held: "Причина удержания ещё действует.",
   in_batch: "Выплата в живой пачке: дождитесь её подписи или истечения blockhash.",
-  bad_signature: "Подпись не найдена в сети или не подтверждена (или это не подпись).",
+  bad_signature: "Это не подпись транзакции Solana и не idos:<ref>.",
+  pending: "Транзакция ещё не подтверждена в сети — страница спросит снова.",
+  tx_failed: "Транзакция попала в сеть с ошибкой — выплаты не отправлены; пачка сверится с сетью при следующей сборке.",
   signature_mismatch: "Выплата уже отмечена отправленной другой подписью.",
   no_cosmetic: "Для этого сезона нет косметики в каталоге (grant season).",
-  nothing: "Нечего собирать: нет одобренных выплат вне живых пачек.",
+  nothing: "Нечего собирать: нет одобренных выплат вне пачек (живая пачка ждёт подписи или истечения blockhash, потом сверяется с сетью).",
+  chain_unavailable: "Не удалось сверить истёкшие пачки с сетью — ничего не собрано, повторите.",
   pool_short: "В кошельке фонда меньше SPOILS, чем платит пачка.",
   no_config: "Не заданы кошелёк фонда / коллекция NFT / authority (env).",
 };

@@ -14,7 +14,10 @@
  * wallet after NFT_WALLET_WAIT_DAYS and a held share after UNCLAIMED_DAYS go `returned` (the next season's pool).
  *
  * The fund (GS §1: «снимок фонда = Σ долей с paid_at < ends_at»): the pool splits of the pass and pool season paid
- * before T (spoils_pay_splits `pool`), plus what Vlad adds at the Final (a seed or a sponsor; a public changelog line).
+ * before T (spoils_pay_splits `pool`), plus what earlier seasons left unpaid (GS §7.3: every unallocated line of their
+ * final manifest and every share `returned` after it — «в фонд следующего сезона», each carried exactly once: the
+ * Final that takes it marks it `carried_to`), plus what Vlad adds at the Final (a seed or a sponsor; a public changelog
+ * line). The Provisional splits the same fund without the addition.
  */
 import { sql } from "drizzle-orm";
 import { SEASON_RULES, type PayoutKind } from "@extract/shared";
@@ -35,10 +38,11 @@ import {
   nftWalletsByLock,
   recheckHolds,
   writePayouts,
+  type FundSources,
   type Manifest,
   type NftTier,
 } from "./payout";
-import { endPhase, endTimeline, resultsStatus, reviewState, writeDraftResults, type EndPhase } from "./review";
+import { endPhase, endTimeline, lockSeasonEnd, resultsStatus, reviewState, writeDraftResults, type EndPhase } from "./review";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -52,6 +56,86 @@ export async function fundSnapshot(q: Q, season: Pick<SeasonInfo, "id" | "endsAt
     select coalesce(sum(s.amount_base), 0)::text as base from spoils_pay_splits s join spoils_intents i on i.id = s.intent_id
     where s.kind = 'pool' and s.season_id = ${season.id} and i.paid_at is not null and i.paid_at < ${new Date(season.endsAt)}`);
   return BigInt(r.rows[0]?.base ?? "0");
+}
+
+/** One earlier season's leftovers in this season's fund: its final manifest's unallocated total and its returned shares. */
+export interface CarryPart {
+  seasonId: string;
+  /** Its final manifest's `totals.unallocated` (0 when already carried or none). */
+  unallocated: bigint;
+  /** Its `returned` SPOILS shares not carried yet (Σ base units, and the rows). */
+  returned: bigint;
+  returnedIds: number[];
+  /** The final manifest is carried with this (marked `carried_to` by the Final). */
+  manifest: boolean;
+}
+
+/**
+ * GS §7.3 «всё, что раздать нельзя … уходит в фонд следующего сезона»: what earlier seasons (started before this one)
+ * left unpaid and no Final has carried yet — the unallocated total of each final manifest without `carried_to`, and every
+ * `returned` SPOILS share without `carried_to`. A share returned after the next season's Final (a late Final) is carried
+ * by the one after it: nothing is lost and nothing is counted twice.
+ */
+export async function fundCarry(q: Q, season: Pick<SeasonInfo, "pointsId" | "startsAt">): Promise<{ total: bigint; parts: CarryPart[] }> {
+  if (season.startsAt === null) return { total: 0n, parts: [] };
+  const starts = new Date(season.startsAt);
+  const m = await q.execute<{ season_id: string; unallocated: string | null }>(sql`
+    select m.season_id, m.body->'totals'->>'unallocated' as unallocated from season_manifests m join seasons s on s.id = m.season_id
+    where m.kind = 'final' and m.carried_to is null and m.season_id <> ${season.pointsId} and s.starts_at < ${starts}
+    order by s.starts_at, m.season_id`);
+  const r = await q.execute<{ id: string; season_id: string; amount_base: string }>(sql`
+    select p.id::text as id, p.season_id, p.amount_base::text as amount_base from season_payouts p join seasons s on s.id = p.season_id
+    where p.kind = 'spoils' and p.status = 'returned' and p.carried_to is null and p.season_id <> ${season.pointsId} and s.starts_at < ${starts}
+    order by p.id`);
+  const parts = new Map<string, CarryPart>();
+  const part = (id: string) => {
+    let x = parts.get(id);
+    if (!x) parts.set(id, (x = { seasonId: id, unallocated: 0n, returned: 0n, returnedIds: [], manifest: false }));
+    return x;
+  };
+  for (const x of m.rows) {
+    const p = part(x.season_id);
+    p.manifest = true;
+    p.unallocated = /^\d{1,30}$/.test(x.unallocated ?? "") ? BigInt(x.unallocated!) : 0n;
+  }
+  for (const x of r.rows) {
+    const p = part(x.season_id);
+    p.returned += BigInt(x.amount_base);
+    p.returnedIds.push(Number(x.id));
+  }
+  const out = [...parts.values()];
+  return { total: out.reduce((a, p) => a + p.unallocated + p.returned, 0n), parts: out };
+}
+
+/** The fund of a season and its parts (GS §1, §7.3): the pool snapshot, the carry from earlier seasons, Vlad's addition. */
+export async function fundParts(q: Q, season: SeasonInfo, extra: bigint = 0n): Promise<{ fund: bigint; pool: bigint; carry: CarryPart[]; sources: FundSources }> {
+  const pool = await fundSnapshot(q, season);
+  const carry = await fundCarry(q, season);
+  return {
+    fund: pool + carry.total + extra,
+    pool,
+    carry: carry.parts,
+    sources: {
+      pool: pool.toString(),
+      carry: carry.parts.map((p) => ({ seasonId: p.seasonId, unallocated: p.unallocated.toString(), returned: p.returned.toString() })),
+      extra: extra.toString(),
+    },
+  };
+}
+
+/** Marks the carry a Final took (in its transaction): it must be exactly what fundCarry read, or the Final aborts. */
+async function markCarried(tx: Pick<Tx, "execute">, season: SeasonInfo, carry: readonly CarryPart[]): Promise<void> {
+  const seasons = carry.filter((p) => p.manifest).map((p) => p.seasonId);
+  const ids = carry.flatMap((p) => p.returnedIds);
+  const a = seasons.length
+    ? await tx.execute(sql`update season_manifests set carried_to = ${season.pointsId}
+        where kind = 'final' and carried_to is null and season_id = any(${`{${seasons.join(",")}}`}::text[]) returning season_id`)
+    : { rows: [] };
+  const b = ids.length
+    ? await tx.execute(sql`update season_payouts set carried_to = ${season.pointsId}
+        where id = any(${`{${ids.join(",")}}`}::bigint[]) and carried_to is null and status = 'returned' and kind = 'spoils' returning id`)
+    : { rows: [] };
+  if (a.rows.length !== seasons.length || b.rows.length !== ids.length) throw new ManifestError("mismatch", "the carry from earlier seasons changed during the Final");
 }
 
 export interface StoredManifest {
@@ -94,10 +178,13 @@ export async function goProvisional(db: Db, actor: AuditActor, season: SeasonInf
   if (phase === "final") return { ok: false, error: "already_final" };
   const review = await reviewState(db, season, now.getTime());
   if (!review.complete) return { ok: false, error: "review_incomplete" };
-  const fund = await fundSnapshot(db, season);
   return db.transaction(async (tx) => {
-    if ((await resultsStatus(tx, season)) === "none") await writeDraftResults(tx, season, now);
-    const m = await buildManifest(tx, season, { fundBase: fund, now: now.getTime() });
+    await lockSeasonEnd(tx, season);
+    const st = await resultsStatus(tx, season);
+    if (st === "final" || (await storedManifest(tx, season, "final"))) return { ok: false as const, error: "already_final" as const };
+    if (st === "none") await writeDraftResults(tx, season, now);
+    const { fund, sources } = await fundParts(tx, season);
+    const m = await buildManifest(tx, season, { fundBase: fund, now: now.getTime(), sources });
     const sha = manifestSha256(m);
     await tx.execute(sql`
       insert into season_manifests (season_id, kind, sha256, fund_base, body, by, created_at)
@@ -146,10 +233,14 @@ export async function finalizeSeason(
   if (now.getTime() < prov.createdAt + SEASON_RULES.APPEAL_MS) return { ok: false, error: "appeal_window" };
   const extra = i.fundExtraBase ?? 0n;
   if (extra < 0n || (extra > 0n && !i.reason?.trim())) return { ok: false, error: "bad_fund" };
-  const fund = (await fundSnapshot(db, season)) + extra;
+  // GS §7.4: the checklist is re-read at the Final — a mark turned ✗ during the appeals (or a guild that moved into the
+  // top 10 without its list) stops it until the item is ✓ again or the guild is removed.
+  const review = await reviewState(db, season, now.getTime());
+  if (!review.complete) return { ok: false, error: "review_incomplete" };
+  const { fund, carry, sources } = await fundParts(db, season, extra);
   let built: { manifest: Manifest; sha256: string };
   try {
-    built = await buildManifestTwice(db, season, { fundBase: fund, now: now.getTime() });
+    built = await buildManifestTwice(db, season, { fundBase: fund, now: now.getTime(), sources });
   } catch (e) {
     if (e instanceof ManifestError && (e.code === "mismatch" || e.code === "over_fund")) return { ok: false, error: e.code, detail: e.message };
     throw e;
@@ -158,7 +249,36 @@ export async function finalizeSeason(
   if (appeals > 0) return { ok: false, error: "open_appeals", detail: String(appeals) };
   const m = built.manifest;
   const nftUsers = m.lines.filter((l) => l.kind === "nft").map((l) => l.userId);
+  try {
+    return await finalTx(db, actor, season, { built, fund, extra, carry, reason: i.reason ?? null, provSha: prov.sha256, nftUsers }, now);
+  } catch (e) {
+    if (e instanceof ManifestError && e.code === "mismatch") return { ok: false, error: "mismatch", detail: e.message };
+    throw e;
+  }
+}
+
+/** The Final's writes in one transaction (finalizeSeason), under the season-end lock with its gates read again. */
+async function finalTx(
+  db: Db,
+  actor: AuditActor,
+  season: SeasonInfo,
+  o: { built: { manifest: Manifest; sha256: string }; fund: bigint; extra: bigint; carry: readonly CarryPart[]; reason: string | null; provSha: string; nftUsers: string[] },
+  now: Date,
+): Promise<{ ok: true; sha256: string; payouts: number; fund: string; existed: boolean } | { ok: false; error: FinalError; detail?: string }> {
+  const { built, fund, extra, nftUsers } = o;
+  const m = built.manifest;
+  const i = { reason: o.reason };
   return db.transaction(async (tx) => {
+    await lockSeasonEnd(tx, season);
+    // A removal, a restore or a new Provisional between the checks above and this lock: the Final starts over.
+    const provNow = await storedManifest(tx, season, "provisional");
+    if ((await resultsStatus(tx, season)) !== "provisional" || provNow?.sha256 !== o.provSha) {
+      if (await storedManifest(tx, season, "final")) {
+        const again = (await storedManifest(tx, season, "final"))!;
+        return { ok: true as const, sha256: again.sha256, payouts: 0, fund: again.fundBase.toString(), existed: true };
+      }
+      return { ok: false as const, error: "not_provisional" as const };
+    }
     const ins = await tx.execute(sql`
       insert into season_manifests (season_id, kind, sha256, fund_base, body, by, created_at)
       values (${season.pointsId}, 'final', ${built.sha256}, ${fund.toString()}::bigint, ${JSON.stringify(m)}::jsonb, ${actor.id}::uuid, ${now})
@@ -167,6 +287,7 @@ export async function finalizeSeason(
       const again = (await storedManifest(tx, season, "final"))!;
       return { ok: true as const, sha256: again.sha256, payouts: 0, fund: again.fundBase.toString(), existed: true };
     }
+    await markCarried(tx, season, o.carry);
     const byLock = await nftWalletsByLock(tx, season, nftUsers);
     const payouts = await writePayouts(tx, season, m, built.sha256, byLock);
     const placeOf = new Map<string, number>();
@@ -189,6 +310,15 @@ export async function finalizeSeason(
       insert into season_rules_changelog (season_id, version, param, old_value, new_value, reason, by, at)
       values (${season.pointsId}, ${season.rulesVersion || SEASON_RULES_FALLBACK_V}, 'status', ${JSON.stringify(old.rows[0]?.status ?? null)}::jsonb, '"final"'::jsonb,
         ${`Final: manifest ${built.sha256}`}, ${actor.id}::uuid, ${now})`);
+    const carried = o.carry.reduce((a, p) => a + p.unallocated + p.returned, 0n);
+    if (carried > 0n) {
+      // GS §7.3: the leftovers of earlier seasons in this fund — a public changelog line (English: shown on /season/rules).
+      const from = o.carry.filter((p) => p.unallocated + p.returned > 0n).map((p) => `${p.seasonId} ${formatBase(p.unallocated + p.returned)}`).join(", ");
+      await tx.execute(sql`
+        insert into season_rules_changelog (season_id, version, param, old_value, new_value, reason, by, at)
+        values (${season.pointsId}, ${season.rulesVersion || SEASON_RULES_FALLBACK_V}, 'prize_fund_carry', ${JSON.stringify(formatBase(fund - extra - carried))}::jsonb,
+          ${JSON.stringify(formatBase(fund - extra))}::jsonb, ${`Carry-over of unpaid prizes: ${from}`.slice(0, 500)}, ${actor.id}::uuid, ${now})`);
+    }
     if (extra > 0n) {
       await tx.execute(sql`
         insert into season_rules_changelog (season_id, version, param, old_value, new_value, reason, by, at)
@@ -198,7 +328,7 @@ export async function finalizeSeason(
     await writeAudit(tx, actor, {
       action: "season_final",
       target: `season:${season.pointsId}`,
-      newValue: { sha256: built.sha256, fund: fund.toString(), extra: extra.toString(), payouts, paid: m.totals.paid, unallocated: m.totals.unallocated },
+      newValue: { sha256: built.sha256, fund: fund.toString(), extra: extra.toString(), carried: carried.toString(), payouts, paid: m.totals.paid, unallocated: m.totals.unallocated },
       note: i.reason ?? null,
     }, now);
     resetSeasonCache();
@@ -253,7 +383,11 @@ export async function runSeasonFinal(db: Db, now: Date = new Date()): Promise<Se
     const phase = await endPhase(db, season, now.getTime());
     const run: SeasonFinalRun = { seasonId: season.pointsId, phase };
     if (phase === "review") {
-      if ((await resultsStatus(db, season)) !== "provisional") run.draft = await db.transaction((tx) => writeDraftResults(tx, season, now));
+      run.draft = await db.transaction(async (tx) => {
+        await lockSeasonEnd(tx, season);
+        const st = await resultsStatus(tx, season);
+        return st === "none" || st === "draft" ? writeDraftResults(tx, season, now) : 0;
+      });
       if (now.getTime() >= t.provisionalAt) {
         const p = await goProvisional(db, SYSTEM_ACTOR, season, now);
         run.provisional = p.ok ? p.sha256 : p.error;
@@ -282,6 +416,8 @@ export interface SeasonResultsDto {
   manifestSha256: string | null;
   /** The fund split (whole SPOILS, decimal string). */
   fund: string | null;
+  /** Where the fund came from (whole SPOILS): the season's pool, the leftovers of earlier seasons, Vlad's addition. */
+  fundSources: { pool: string; carry: Array<{ season: string; amount: string }>; extra: string } | null;
   places: Array<{ place: number; tag: string | null; name: string | null; score: number; recipients: number; prize: string | null }>;
   cosmetic: Array<{ place: number; tag: string; score: number; recipients: number }>;
   removed: Array<{ tag: string; rule: string }>;
@@ -305,6 +441,7 @@ export async function seasonResultsView(q: Q, season: SeasonInfo): Promise<Seaso
     state: fin ? "final" : m ? "provisional" : "none",
     manifestSha256: m?.sha256 ?? null,
     fund: m ? formatBase(m.fundBase) : null,
+    fundSources: null,
     places: [],
     cosmetic: [],
     removed: [],
@@ -315,6 +452,17 @@ export async function seasonResultsView(q: Q, season: SeasonInfo): Promise<Seaso
   };
   if (!m) return out;
   const body = m.body;
+  if (body.fundSources) {
+    const names = new Map((await listSeasons(q)).map((x) => [x.pointsId, x.name] as const));
+    const fs = body.fundSources;
+    out.fundSources = {
+      pool: formatBase(BigInt(fs.pool)),
+      carry: fs.carry
+        .filter((c) => BigInt(c.unallocated) + BigInt(c.returned) > 0n)
+        .map((c) => ({ season: names.get(c.seasonId) ?? c.seasonId, amount: formatBase(BigInt(c.unallocated) + BigInt(c.returned)) })),
+      extra: formatBase(BigInt(fs.extra)),
+    };
+  }
   const guildIds = [...new Set([...body.places.map((p) => p.guildId).filter((g): g is string => g !== null), ...body.cosmetic.map((c) => c.guildId), ...body.removed.map((r) => r.guildId)])];
   const users = [...new Set(body.lines.map((l) => l.userId))];
   const g = guildIds.length

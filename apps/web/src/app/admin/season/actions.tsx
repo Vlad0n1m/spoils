@@ -34,6 +34,11 @@ function usePost(path: string) {
       const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) throw new Error(String(j.message ?? j.error ?? res.status));
+      if (res.status === 202) {
+        // Accepted, not done (a signature not confirmed yet): say so, change nothing.
+        setMsg(String(j.message ?? "ждёт подтверждения"));
+        return null;
+      }
       setMsg("готово");
       router.refresh();
       return j;
@@ -100,20 +105,29 @@ export function RemoveGuild({ guildId, removed }: { guildId: string; removed: bo
   );
 }
 
-/** The review's season-wide steps: rewrite the draft, Z-9 for every confirmed pair, the Provisional. */
-export function ReviewSteps() {
+/**
+ * The review's season-wide steps by phase: the draft rewrite only while the results are none or a draft (the server
+ * refuses a Provisional or a Final: `not_draft`), Z-9 until the Final, the Provisional from the review.
+ */
+export function ReviewSteps({ phase, results }: { phase: string; results: string }) {
   const { busy, msg, post } = usePost("/api/admin/season/review");
+  if (phase === "final" || phase === "live") return null;
+  const draftable = results === "none" || results === "draft";
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <button className={btn} disabled={busy} onClick={() => post({ action: "draft" })}>
-        Пересчитать черновик
-      </button>
+      {draftable ? (
+        <button className={btn} disabled={busy} onClick={() => post({ action: "draft" })}>
+          Пересчитать черновик
+        </button>
+      ) : null}
       <button className={btn} disabled={busy} onClick={() => post({ action: "sisters" })}>
         Применить Z-9
       </button>
-      <button className={okBtn} disabled={busy} onClick={() => post({ action: "provisional" })}>
-        Provisional
-      </button>
+      {phase === "review" ? (
+        <button className={okBtn} disabled={busy} onClick={() => post({ action: "provisional" })}>
+          Provisional
+        </button>
+      ) : null}
       <Msg msg={msg} />
     </div>
   );
@@ -186,11 +200,42 @@ async function signAndSend(txB64: string, chain: `solana:${string}`): Promise<st
   throw new Error(`Откройте в кошельке адрес ${payer} (плательщик комиссии пачки).`);
 }
 
-/** «Sign in wallet» for each transaction of a built batch; each signature goes back as `sent`. */
+/** How long the page asks the server to confirm a broadcast signature: about a blockhash's life. */
+const CONFIRM_TRIES = 40;
+const CONFIRM_EVERY_MS = 3_000;
+
+type TxState = { sig: string; state: "sending" | "confirmed" | "pending" | "failed"; msg?: string };
+
+/**
+ * Reports a broadcast signature as `sent` and asks again while the cluster has not confirmed it (202 `pending`) — the
+ * rows become sent only once it is confirmed. A signature that never confirms is not lost: the rows stay in their batch
+ * and the next build checks the expired batch on chain (reconcileBatches) before any row is batched again.
+ */
+async function reportSent(ids: readonly number[], sig: string, onState: (s: TxState) => void): Promise<void> {
+  for (let n = 0; n < CONFIRM_TRIES; n++) {
+    let res: Response | null = null;
+    let j: Record<string, unknown> = {};
+    try {
+      res = await fetch("/api/admin/season/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "sent", ids, proof: sig }) });
+      j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    } catch {
+      res = null; // the network: ask again
+    }
+    if (res?.ok && res.status !== 202) return onState({ sig, state: "confirmed" });
+    if (res && res.status !== 202) return onState({ sig, state: "failed", msg: String(j.message ?? j.error ?? res.status) });
+    onState({ sig, state: "pending" });
+    await new Promise((ok) => setTimeout(ok, CONFIRM_EVERY_MS));
+  }
+  onState({ sig, state: "pending", msg: "не подтверждена — пачка сверится с сетью при следующей сборке" });
+}
+
+/** «Sign in wallet» for each transaction of a built batch; each signature goes back as `sent` once the cluster confirms it. */
 function SignBatch({ batch, chain }: { batch: BatchView; chain: `solana:${string}` }) {
-  const sent = usePost("/api/admin/season/approve");
-  const [done, setDone] = useState<Record<number, string>>({});
+  const router = useRouter();
+  const [done, setDone] = useState<Record<number, TxState>>({});
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const LABEL: Record<TxState["state"], string> = { sending: "отправлена", confirmed: "подтверждена", pending: "ждёт подтверждения", failed: "ошибка" };
   return (
     <div className="space-y-1">
       {batch.txs.map((t, k) => (
@@ -199,19 +244,26 @@ function SignBatch({ batch, chain }: { batch: BatchView; chain: `solana:${string
             #{k + 1} · выплаты {t.payoutIds.join(", ")} · {t.bytes} B
           </span>
           {done[k] ? (
-            <span className="break-all font-mono text-emerald-300">{done[k]}</span>
+            <span className={`break-all font-mono ${done[k]!.state === "confirmed" ? "text-emerald-300" : done[k]!.state === "failed" ? "text-red-300" : "text-amber-200"}`}>
+              {done[k]!.sig} · {LABEL[done[k]!.state]}
+              {done[k]!.msg ? ` · ${done[k]!.msg}` : ""}
+            </span>
           ) : (
             <button
               className={okBtn}
-              disabled={sent.busy}
+              disabled={busy}
               onClick={async () => {
                 setErr(null);
+                setBusy(true);
                 try {
                   const sig = await signAndSend(t.base64, chain);
-                  setDone((d) => ({ ...d, [k]: sig }));
-                  await sent.post({ action: "sent", ids: t.payoutIds, proof: sig });
+                  setDone((d) => ({ ...d, [k]: { sig, state: "sending" } }));
+                  await reportSent(t.payoutIds, sig, (st) => setDone((d) => ({ ...d, [k]: st })));
+                  router.refresh();
                 } catch (e) {
                   setErr(e instanceof Error ? e.message : "ошибка кошелька");
+                } finally {
+                  setBusy(false);
                 }
               }}
             >
@@ -221,7 +273,6 @@ function SignBatch({ batch, chain }: { batch: BatchView; chain: `solana:${string
         </div>
       ))}
       {err ? <div className="text-xs text-red-300">{err}</div> : null}
-      <Msg msg={sent.msg} />
     </div>
   );
 }

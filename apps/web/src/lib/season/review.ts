@@ -80,12 +80,24 @@ export async function endPhase(q: Q, season: SeasonInfo, now: number): Promise<E
 // ---------------------------------------------------------------- draft results
 
 /**
+ * One writer at a time for a season's end (the draft, a removal or restore, the Provisional, the Final): a transaction
+ * advisory lock per season, so a cron run and an admin's click cannot interleave their reads and writes of
+ * season_results and season_manifests (e.g. a draft rewrite reading `draft` while the Provisional commits).
+ */
+export async function lockSeasonEnd(tx: Pick<Tx, "execute">, season: Pick<SeasonInfo, "pointsId">): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`season_end:${season.pointsId}`}))`);
+}
+
+/**
  * The draft results (GS §1: T+24 h, the end of the donation window): one season_results row per guild on the final
  * board (P-15 order, holders — the T−21 roster), its prize place (staff, disbanded and removed guilds skipped —
- * board.ts prizePlaces), status `draft`. A removed row keeps its status and rule. Rewritten while the results are a
- * draft; once Provisional only the removals' re-ranking writes (final.ts). Returns the rows written.
+ * board.ts prizePlaces), status `draft`. A removed row keeps its status and rule. Written only while there are no
+ * results or a draft: once Provisional (or Final) it throws — a rewrite would silently undo them (a removal or restore
+ * during the appeals first returns the results to a draft itself, writeDraftAfterChange). Returns the rows written.
  */
 export async function writeDraftResults(tx: Pick<Tx, "execute">, season: SeasonInfo, now: Date): Promise<number> {
+  const st = await resultsStatus(tx, season);
+  if (st === "provisional" || st === "final") throw new Error(`season ${season.pointsId}: the results are ${st}, a draft rewrite would undo them`);
   const { board, removed, byPlace } = await finalPlaces(tx, season);
   const place = new Map([...byPlace].map(([p, r]) => [r.calc.guildId, p] as const));
   let n = 0;
@@ -314,7 +326,42 @@ export async function reviewState(q: Q, season: SeasonInfo, now: number): Promis
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-export type ReviewError = "not_in_review" | "bad_guild" | "bad_check" | "not_placed" | "bad_rule" | "needs_flag" | "flag_not_theirs" | "flag_not_confirmed" | "guild_sanction" | "not_sister" | "not_removed" | "final";
+export type ReviewError =
+  | "not_in_review"
+  | "not_draft"
+  | "bad_guild"
+  | "bad_check"
+  | "not_placed"
+  | "bad_rule"
+  | "needs_flag"
+  | "flag_not_theirs"
+  | "flag_not_confirmed"
+  | "guild_sanction"
+  | "not_sister"
+  | "not_removed"
+  | "final";
+
+/**
+ * «Пересчитать черновик» (the admin's draft rewrite, /api/admin/season/review `draft`): from T, and only while the
+ * results are none or a draft — a Provisional or a Final is never rewritten (`not_draft`; a removal or a restore is the
+ * way to change a Provisional, and it returns the results to a draft itself). One admin_audit row.
+ */
+export async function redraftResults(
+  db: Db,
+  actor: AuditActor,
+  season: SeasonInfo,
+  now: Date = new Date(),
+): Promise<{ ok: true; rows: number } | { ok: false; error: ReviewError }> {
+  if (season.preseason || season.endsAt === null || season.startsAt === null || now.getTime() < season.endsAt) return { ok: false, error: "not_in_review" };
+  return db.transaction(async (tx) => {
+    await lockSeasonEnd(tx, season);
+    const st = await resultsStatus(tx, season);
+    if (st === "provisional" || st === "final" || season.status === "final") return { ok: false as const, error: "not_draft" as const };
+    const rows = await writeDraftResults(tx, season, now);
+    await writeAudit(tx, actor, { action: "season_review_draft", target: `season:${season.pointsId}`, newValue: { rows } }, now);
+    return { ok: true as const, rows };
+  });
+}
 
 /** The review accepts writes from T (the season over) until the Final. */
 async function reviewOpen(q: Q, season: SeasonInfo, now: number): Promise<boolean> {
@@ -372,6 +419,7 @@ export async function removeGuild(
   if (!RULE_RE.test(i.rule)) return { ok: false, error: "bad_rule" };
   const g = i.guildId.toLowerCase();
   return db.transaction(async (tx) => {
+    await lockSeasonEnd(tx, season);
     if (!(await reviewOpen(tx, season, now.getTime()))) return { ok: false as const, error: "not_in_review" as const };
     const board = await rankBoard(tx, season, { at: season.endsAt!, scope: "season" });
     const row = board.ranked.find((r) => r.calc.guildId === g);
@@ -414,6 +462,7 @@ export async function restoreGuild(
   if (!UUID_RE.test(i.guildId)) return { ok: false, error: "bad_guild" };
   const g = i.guildId.toLowerCase();
   return db.transaction(async (tx) => {
+    await lockSeasonEnd(tx, season);
     if (!(await reviewOpen(tx, season, now.getTime()))) return { ok: false as const, error: "not_in_review" as const };
     const r = await tx.execute<{ rule: string | null }>(sql`
       update season_results set status = 'draft', rule = null, note = ${i.note ?? null}, updated_at = ${now}

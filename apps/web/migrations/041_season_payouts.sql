@@ -8,15 +8,19 @@
 --                      `hold_reason`); returned (an NFT without a wallet after NFT_WALLET_WAIT_DAYS, an unclaimed
 --                      share after UNCLAIMED_DAYS: to the next season's pool). `manifest_sha256` — the Final's
 --                      manifest the row comes from; `batch_id` / `valid_until_height` — the last unsigned batch built
---                      for it (lib/season/payout.ts: a live batch is never rebuilt, a sent row never re-batched);
+--                      for it, `batch_tx` its transaction in it (the SPOILS memo …:<nnn>) and `batch_at` when it was
+--                      built (lib/season/payout.ts: a row of a batch comes back only after reconcileBatches found
+--                      on chain that the expired batch never landed; a sent row is never re-batched);
 --                      a sent row carries its proof in `tx_sig` (the Solana signature, or `idos:<ref>` of a transfer
 --                      Vlad made in iDos) — only a cosmetic is sent without one (granted in the game).
+--                      `carried_to` — a returned share: the season whose fund took it (GS §7.3, final.ts fundCarry).
 --   season_nft_mints   the on-chain side of an `nft` payout (one per payout, one per account and season): the owner
 --                      wallet, the asset address of the last built CreateV1 transaction, its batch and signature;
 --                      status pending → prepared → minted, or returned.
 --   season_manifests   the manifest of the Provisional (rewritten while the appeals run) and of the Final (written
 --                      once): sha256 of its canonical JSON, the fund it splits and the body (GS §7.5: built twice with
---                      the same hash, sum ≤ the fund, every unpaid amount a line to the next pool).
+--                      the same hash, sum ≤ the fund, every unpaid amount a line to the next pool); `carried_to` — a
+--                      final manifest: the season whose fund took its unallocated total.
 -- No FK between packages (plan §0.2): ids are checked by code and the nightly invariants
 -- (lib/admin/invariants/payouts.ts). The review's checklist marks are admin_audit rows (GS §7.4), the removals
 -- season_results rows (`removed` + rule, migration 037).
@@ -45,12 +49,15 @@ create table if not exists season_payouts (
   hold_reason text,
   manifest_sha256 text not null,
   batch_id text,
+  batch_tx integer,
+  batch_at timestamp with time zone,
   valid_until_height bigint,
   tx_sig text,
   note text,
   approved_at timestamp with time zone,
   approved_by uuid,
   sent_at timestamp with time zone,
+  carried_to text,
   created_at timestamp with time zone not null default now(),
   updated_at timestamp with time zone not null default now(),
   constraint season_payouts_kind check (kind in ('spoils', 'nft', 'cosmetic')),
@@ -58,6 +65,10 @@ create table if not exists season_payouts (
   constraint season_payouts_amount check (amount_base >= 0 and (kind = 'spoils' or amount_base = 0)),
   constraint season_payouts_sent check (status <> 'sent' or tx_sig is not null or kind = 'cosmetic')
 );
+-- A database where an earlier draft of 041 ran (local dev): the columns added since.
+alter table season_payouts add column if not exists batch_tx integer;
+alter table season_payouts add column if not exists batch_at timestamp with time zone;
+alter table season_payouts add column if not exists carried_to text;
 create unique index if not exists season_payouts_once_idx on season_payouts (season_id, user_id, kind);
 create index if not exists season_payouts_status_idx on season_payouts (season_id, status);
 
@@ -92,9 +103,11 @@ create table if not exists season_manifests (
   body jsonb not null,
   by uuid,
   created_at timestamp with time zone not null default now(),
+  carried_to text,
   constraint season_manifests_season_id_kind_pk primary key (season_id, kind),
   constraint season_manifests_kind check (kind in ('provisional', 'final'))
 );
+alter table season_manifests add column if not exists carried_to text;
 
 alter table pass_unlocks drop constraint if exists pass_unlocks_source;
 alter table pass_unlocks add constraint pass_unlocks_source

@@ -98,7 +98,7 @@ export default async function AdminSeasonPage({ searchParams }: { searchParams: 
 function ReviewTab({ review, writer }: { review: Awaited<ReturnType<typeof reviewState>>; writer: boolean }) {
   return (
     <div className="space-y-4">
-      <Panel title={`Чек-лист топ-10 · ${review.complete ? "заполнен" : "не заполнен"}`} aside={writer ? <ReviewSteps /> : null}>
+      <Panel title={`Чек-лист топ-10 · ${review.complete ? "заполнен" : "не заполнен"}`} aside={writer ? <ReviewSteps phase={review.phase} results={review.results} /> : null}>
         {review.guilds.length === 0 ? <p className="text-sm text-white/60">Черновика ещё нет (T+24 ч).</p> : null}
         <div className="space-y-4">
           {review.guilds.map((g) => (
@@ -160,6 +160,18 @@ async function FinalTab({ seasonId, writer, complete }: { seasonId: string; writ
         <div className="space-y-1 text-sm">
           <div className="break-all font-mono text-xs text-white/70">sha256 {m.sha256}</div>
           <div>Фонд: {formatBase(m.fundBase)} SPOILS · выплачивается {formatBase(BigInt(m.body.totals.paid))} · в фонд следующего сезона {formatBase(BigInt(m.body.totals.unallocated))}</div>
+          {m.body.fundSources ? (
+            <div className="text-xs text-white/60">
+              Из чего: взносы сезона {formatBase(BigInt(m.body.fundSources.pool))}
+              {m.body.fundSources.carry.map((c) => (
+                <span key={c.seasonId}>
+                  {" "}
+                  · перенос из {c.seasonId}: остатки {formatBase(BigInt(c.unallocated))}, возвраты {formatBase(BigInt(c.returned))}
+                </span>
+              ))}
+              {" "}· добавка {formatBase(BigInt(m.body.fundSources.extra))}
+            </div>
+          ) : null}
           <ul className="text-xs text-white/60">
             {m.body.unallocated.map((u, k) => (
               <li key={k}>

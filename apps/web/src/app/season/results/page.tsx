@@ -151,8 +151,25 @@ function Results({ r }: { r: SeasonResultsDto }) {
       <section className="space-y-2 text-sm">
         <h2 className="text-lg font-bold">Check it</h2>
         <p className="text-white/70">
-          Prize pool {r.fund} SPOILS. Manifest hash <span className="break-all font-mono text-xs text-white/60">{r.manifestSha256}</span>
+          Prize pool {r.fund} SPOILS
+          {r.fundSources ? (
+            <>
+              {" "}
+              (season passes {r.fundSources.pool}
+              {r.fundSources.carry.map((c) => (
+                <span key={c.season}> · carried over from {c.season}: {c.amount}</span>
+              ))}
+              {r.fundSources.extra !== "0" ? <> · added {r.fundSources.extra}</> : null})
+            </>
+          ) : null}
+          . Manifest hash <span className="break-all font-mono text-xs text-white/60">{r.manifestSha256}</span>
         </p>
+        {r.state === "final" && (r.returned.spoils !== "0" || r.returned.nft > 0) ? (
+          <p className="text-white/70">
+            Unclaimed after the final and moved to the next season&apos;s pool: {r.returned.spoils} SPOILS
+            {r.returned.nft > 0 ? `, ${r.returned.nft.toLocaleString("en-US")} NFTs not minted` : ""}.
+          </p>
+        ) : null}
         {r.signatures.length ? (
           <>
             <p className="text-white/70">Payout transactions (sorted, not tied to players):</p>

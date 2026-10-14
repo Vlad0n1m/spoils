@@ -87,11 +87,24 @@ export interface ManifestLine {
   capped?: boolean;
 }
 
+/**
+ * Where the fund comes from (final.ts fundParts, base units): the season's own pool splits paid before T, what earlier
+ * seasons left unpaid (GS §7.3: their final manifests' unallocated lines and their `returned` shares, each carried once),
+ * and Vlad's addition at the Final.
+ */
+export interface FundSources {
+  pool: string;
+  carry: Array<{ seasonId: string; unallocated: string; returned: string }>;
+  extra: string;
+}
+
 export interface Manifest {
   v: number;
   season: { id: string; pointsId: string; startsAt: number; endsAt: number; rulesVersion: string; rulesSha256: string | null };
   /** The fund split (base units). */
   fund: string;
+  /** Its parts (absent when the caller split a bare amount — a test). Σ = fund. */
+  fundSources?: FundSources;
   places: ManifestPlace[];
   cosmetic: Array<{ place: number; guildId: string; pos: number; score: number; recipients: number }>;
   removed: Array<{ guildId: string; rule: string }>;
@@ -145,7 +158,11 @@ export async function finalPlaces(
  * sanction of the review counts); everything else as of the season end: the roster (holders), tenure and activity
  * (Z-2, Z-3), the contribution from the journal (compensations of the review included).
  */
-export async function buildManifest(q: Q, season: SeasonInfo, o: { fundBase: bigint; now: number }): Promise<Manifest> {
+export async function buildManifest(q: Q, season: SeasonInfo, o: { fundBase: bigint; now: number; sources?: FundSources }): Promise<Manifest> {
+  if (o.sources) {
+    const sum = BigInt(o.sources.pool) + BigInt(o.sources.extra) + o.sources.carry.reduce((a, c) => a + BigInt(c.unallocated) + BigInt(c.returned), 0n);
+    if (sum !== o.fundBase) throw new ManifestError("over_fund", `fund sources ${sum} ≠ fund ${o.fundBase}`);
+  }
   const { board, removed, byPlace } = await finalPlaces(q, season);
   const at = season.endsAt!;
   const fund = o.fundBase > 0n ? o.fundBase : 0n;
@@ -232,6 +249,7 @@ export async function buildManifest(q: Q, season: SeasonInfo, o: { fundBase: big
     v: MANIFEST_V,
     season: { id: season.id, pointsId: season.pointsId, startsAt: season.startsAt!, endsAt: season.endsAt!, rulesVersion: season.rulesVersion, rulesSha256: season.rulesSha256 },
     fund: fund.toString(),
+    ...(o.sources ? { fundSources: o.sources } : {}),
     places,
     cosmetic,
     removed: [...removed].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([guildId, rule]) => ({ guildId, rule })),
@@ -243,7 +261,7 @@ export async function buildManifest(q: Q, season: SeasonInfo, o: { fundBase: big
 }
 
 /** GS §7.5 «the manifest twice, the same hash»: two independent computations; a mismatch refuses the payout. */
-export async function buildManifestTwice(q: Q, season: SeasonInfo, o: { fundBase: bigint; now: number }): Promise<{ manifest: Manifest; sha256: string }> {
+export async function buildManifestTwice(q: Q, season: SeasonInfo, o: { fundBase: bigint; now: number; sources?: FundSources }): Promise<{ manifest: Manifest; sha256: string }> {
   const a = await buildManifest(q, season, o);
   const b = await buildManifest(q, season, o);
   const ha = manifestSha256(a);
@@ -262,14 +280,25 @@ export interface DestFacts {
   current: boolean;
   /** An open Z-6 (`payout_dest`) flag of this season about the account: the payout waits for the manual check. */
   flagOpen: boolean;
+  /** The Solana wallet linked to the account now (users.wallet_pubkey, Sign-In with Solana) and when it was linked. */
+  wallet?: string | null;
+  walletAt?: number | null;
 }
 
 export async function destFacts(q: Q, season: Pick<SeasonInfo, "id" | "pointsId">, userIds: readonly string[]): Promise<Map<string, DestFacts>> {
   const out = new Map<string, DestFacts>();
   const ids = [...new Set(userIds.map((u) => u.toLowerCase()))];
   if (ids.length === 0) return out;
-  const r = await q.execute<{ id: string; payout_dest: string | null; payout_dest_at: Date | string | null; wallet_pubkey: string | null; idos_user_id: string | null; flag_open: boolean }>(sql`
-    select u.id::text as id, u.payout_dest, u.payout_dest_at, u.wallet_pubkey, u.idos_user_id,
+  const r = await q.execute<{
+    id: string;
+    payout_dest: string | null;
+    payout_dest_at: Date | string | null;
+    wallet_pubkey: string | null;
+    wallet_linked_at: Date | string | null;
+    idos_user_id: string | null;
+    flag_open: boolean;
+  }>(sql`
+    select u.id::text as id, u.payout_dest, u.payout_dest_at, u.wallet_pubkey, u.wallet_linked_at, u.idos_user_id,
       exists (select 1 from integrity_flags f where f.detector = 'payout_dest' and f.status = 'open'
         and f.season_id in (${season.id}, ${season.pointsId}) and u.id = any(f.user_ids)) as flag_open
     from users u where u.id = any(${uuidArray(ids)}::uuid[])`);
@@ -277,7 +306,14 @@ export async function destFacts(q: Q, season: Pick<SeasonInfo, "id" | "pointsId"
     const dest = x.payout_dest;
     const current =
       dest === null ? false : dest.startsWith("sol:") ? dest === `sol:${x.wallet_pubkey ?? ""}` && !!x.wallet_pubkey : dest.startsWith("idos:") ? dest === `idos:${x.idos_user_id ?? ""}` && !!x.idos_user_id : false;
-    out.set(x.id.toLowerCase(), { dest, destAt: x.payout_dest_at === null ? null : new Date(x.payout_dest_at).getTime(), current, flagOpen: Boolean(x.flag_open) });
+    out.set(x.id.toLowerCase(), {
+      dest,
+      destAt: x.payout_dest_at === null ? null : new Date(x.payout_dest_at).getTime(),
+      current,
+      flagOpen: Boolean(x.flag_open),
+      wallet: x.wallet_pubkey,
+      walletAt: x.wallet_linked_at === null ? null : new Date(x.wallet_linked_at).getTime(),
+    });
   }
   return out;
 }
@@ -294,9 +330,29 @@ export function solWallet(dest: string | null): string | null {
 }
 
 /**
+ * The NFT's wallet (GS Z-6, §7.5 «NFT ждёт привязки кошелька»): the account's linked Solana wallet — the `sol:`
+ * destination when that one is current, else the wallet linked to the account (users.wallet_pubkey, proven by Sign-In
+ * with Solana). So a recipient paid in iDos, or without a destination, gets the NFT to a wallet it linked — the SPOILS
+ * destination does not have to change (that would raise a Z-6 flag and hold the share). Null — none linked.
+ */
+export function nftWallet(f: DestFacts | undefined): string | null {
+  if (!f) return null;
+  const fromDest = f.current ? solWallet(f.dest) : null;
+  return fromDest ?? solWallet(f.wallet ? `sol:${f.wallet}` : null);
+}
+
+/** Where a payout of `kind` goes now: SPOILS — the destination; NFT — `sol:` + its wallet (nftWallet); a cosmetic — nowhere. */
+export function payDest(kind: PayoutKind, f: DestFacts | undefined): string | null {
+  if (kind === "cosmetic") return null;
+  if (kind === "spoils") return f?.dest ?? null;
+  const w = nftWallet(f);
+  return w ? `sol:${w}` : null;
+}
+
+/**
  * Why a payout of `kind` waits (null — it may be approved). SPOILS: a destination, matching its link, no open Z-6
- * flag. NFT: a current `sol:` wallet with no open Z-6 flag; one linked after T−14 (`nftWallet` false) waits for the
- * manual check (GS §7.1 Z-6). A cosmetic never waits.
+ * flag. NFT: a linked Solana wallet (nftWallet) with no open Z-6 flag; one linked after T−14 (`nftWalletByLock` false)
+ * waits for the manual check (GS §7.1 Z-6). A cosmetic never waits.
  */
 export function holdReason(kind: PayoutKind, f: DestFacts | undefined, nftWalletByLock: boolean): HoldReason | null {
   if (kind === "cosmetic") return null;
@@ -305,8 +361,7 @@ export function holdReason(kind: PayoutKind, f: DestFacts | undefined, nftWallet
     if (!f?.dest) return "no_dest";
     return f.current ? null : "dest_not_current";
   }
-  const wallet = f && f.current ? solWallet(f.dest) : null;
-  if (!wallet) return "no_wallet";
+  if (!nftWallet(f)) return "no_wallet";
   return nftWalletByLock ? null : "late_wallet";
 }
 
@@ -398,7 +453,7 @@ export async function writePayouts(
     if (l.kind === "spoils" && BigInt(l.amount ?? "0") <= 0n) continue;
     const f = facts.get(l.userId);
     const hold = holdReason(l.kind, f, nftWalletByLock.get(l.userId) ?? false);
-    const dest = l.kind === "cosmetic" ? null : (f?.dest ?? null);
+    const dest = payDest(l.kind, f);
     const ins = await tx.execute<{ id: string }>(sql`
       insert into season_payouts (season_id, user_id, kind, guild_id, place, amount_base, p_milli, share_ppm, dest, status, hold_reason, manifest_sha256)
       values (${season.pointsId}, ${l.userId}::uuid, ${l.kind}, ${l.guildId}::uuid, ${l.place}, ${l.amount ?? "0"}::bigint, ${l.pMilli ?? 0},
@@ -408,7 +463,7 @@ export async function writePayouts(
     if (id === undefined) continue;
     n++;
     if (l.kind === "nft") {
-      const owner = hold === null || hold === "late_wallet" ? solWallet(f?.current ? (f.dest ?? null) : null) : null;
+      const owner = hold === null || hold === "late_wallet" ? nftWallet(f) : null;
       await tx.execute(sql`
         insert into season_nft_mints (payout_id, season_id, user_id, tier, place, owner)
         values (${id}::bigint, ${season.pointsId}, ${l.userId}::uuid, ${l.tier!}, ${l.place}, ${owner})
@@ -432,11 +487,11 @@ export async function recheckHolds(db: Db, season: SeasonInfo, now: Date = new D
       if (r.kind === "cosmetic" || r.holdReason === "manual" || r.holdReason === "late_wallet") continue;
       const f = facts.get(r.userId);
       const why = holdReason(r.kind, f, byLock.get(r.userId) ?? false);
-      // A destination that changed since the row was written (or approved) waits as `dest_changed` for a new approval.
-      const changed = r.kind === "spoils" && r.status === "approved" && why === null && f?.dest !== r.dest;
+      // A destination (an NFT's wallet) that changed since the row was approved waits as `dest_changed` for a new approval.
+      const changed = r.status === "approved" && why === null && payDest(r.kind, f) !== r.dest;
       if (r.status === "held" && why === null) {
-        await tx.execute(sql`update season_payouts set status = 'draft', hold_reason = null, dest = ${f?.dest ?? null}, updated_at = ${now} where id = ${r.id}`);
-        if (r.kind === "nft") await tx.execute(sql`update season_nft_mints set owner = ${solWallet(f?.dest ?? null)}, updated_at = ${now} where payout_id = ${r.id} and status <> 'minted'`);
+        await tx.execute(sql`update season_payouts set status = 'draft', hold_reason = null, dest = ${payDest(r.kind, f)}, updated_at = ${now} where id = ${r.id}`);
+        if (r.kind === "nft") await tx.execute(sql`update season_nft_mints set owner = ${nftWallet(f)}, updated_at = ${now} where payout_id = ${r.id} and status <> 'minted'`);
         released++;
       } else if (r.status !== "held" && (why !== null || changed)) {
         if (r.batchId && r.status === "approved") continue; // in a batch: recordSent or the batch's expiry decides
@@ -450,19 +505,45 @@ export async function recheckHolds(db: Db, season: SeasonInfo, now: Date = new D
   });
 }
 
-/** Whether each account had a Solana wallet as its destination by T−14 (prizeEligible `nftWallet`, claims.ts destByLock). */
+/**
+ * Whether each account's NFT wallet (nftWallet: its linked wallet) counts as linked by T−14 (GS Z-6): the wallet was
+ * linked by then (users.wallet_linked_at), or it is the `sol:` destination that counts as set by then (claims.ts
+ * destByLock — also one changed after T−14 under a Z-6 flag, whose check is the manual one). Otherwise — a wallet
+ * linked after T−14 — it waits as `late_wallet` for Vlad's manual check.
+ */
 export async function nftWalletsByLock(q: Q, season: SeasonInfo, userIds: readonly string[]): Promise<Map<string, boolean>> {
   const out = new Map<string, boolean>();
   if (userIds.length === 0 || season.startsAt === null) return out;
-  const r = await q.execute<{ id: string; payout_dest: string | null; payout_dest_at: Date | string | null }>(sql`
-    select id::text as id, payout_dest, payout_dest_at from users where id = any(${uuidArray([...new Set(userIds)])}::uuid[])`);
+  const r = await q.execute<{ id: string; payout_dest: string | null; payout_dest_at: Date | string | null; wallet_pubkey: string | null; wallet_linked_at: Date | string | null }>(sql`
+    select id::text as id, payout_dest, payout_dest_at, wallet_pubkey, wallet_linked_at from users where id = any(${uuidArray([...new Set(userIds)])}::uuid[])`);
   const times = await destByLock(q, season, r.rows);
   const lock = seasonSchedule(season.startsAt, season.endsAt ?? undefined).walletLockAt;
-  for (const [u, t] of times) out.set(u, t.solAt !== null && t.solAt <= lock);
+  const acc = new Map(r.rows.map((x) => [x.id.toLowerCase(), x] as const));
+  for (const [u, t] of times) {
+    const a = acc.get(u);
+    const wallet = a?.wallet_pubkey ?? null;
+    if (!wallet) {
+      out.set(u, false);
+      continue;
+    }
+    const linkedAt = a?.wallet_linked_at ? new Date(a.wallet_linked_at).getTime() : null;
+    // The wallet itself linked by the lock, or it is the `sol:` destination that counts as set by the lock.
+    out.set(u, (linkedAt !== null && linkedAt <= lock) || (a?.payout_dest === `sol:${wallet}` && t.solAt !== null && t.solAt <= lock));
+  }
   return out;
 }
 
-export type PayoutActionError = "not_found" | "bad_status" | "not_screened" | "still_held" | "in_batch" | "bad_signature" | "signature_mismatch" | "no_cosmetic";
+export type PayoutActionError =
+  | "not_found"
+  | "bad_status"
+  | "not_screened"
+  | "still_held"
+  | "in_batch"
+  | "bad_signature"
+  | "pending"
+  | "tx_failed"
+  | "signature_mismatch"
+  | "no_cosmetic";
 
 /**
  * Vlad's approval (GS §7.5–§7.6): draft rows → approved. `screened` — he attests that the wallets were checked against
@@ -500,8 +581,8 @@ export async function approvePayouts(
           held++;
           continue;
         }
-        await tx.execute(sql`update season_payouts set dest = ${f?.dest ?? null} where id = ${r.id}`);
-        if (r.kind === "nft") await tx.execute(sql`update season_nft_mints set owner = ${solWallet(f?.dest ?? null)}, updated_at = ${now} where payout_id = ${r.id} and status <> 'minted'`);
+        await tx.execute(sql`update season_payouts set dest = ${payDest(r.kind, f)} where id = ${r.id}`);
+        if (r.kind === "nft") await tx.execute(sql`update season_nft_mints set owner = ${nftWallet(f)}, updated_at = ${now} where payout_id = ${r.id} and status <> 'minted'`);
       }
       if (r.kind === "cosmetic") {
         await tx.execute(sql`insert into pass_unlocks (user_id, reward_id, source, at) values (${r.userId}::uuid, ${cosmeticId!}, 'season', ${now}) on conflict do nothing`);
@@ -542,8 +623,8 @@ export async function setPayoutHold(
       const f = (await destFacts(tx, season, [r.userId])).get(r.userId);
       const why = holdReason(r.kind, f, r.kind === "nft" ? true : false);
       if (why !== null) return { ok: false as const, error: "still_held" as const, reason: why };
-      await tx.execute(sql`update season_payouts set status = 'draft', hold_reason = null, dest = ${r.kind === "cosmetic" ? null : (f?.dest ?? null)}, note = ${i.note ?? null}, updated_at = ${now} where id = ${r.id}`);
-      if (r.kind === "nft") await tx.execute(sql`update season_nft_mints set owner = ${solWallet(f?.dest ?? null)}, updated_at = ${now} where payout_id = ${r.id} and status <> 'minted'`);
+      await tx.execute(sql`update season_payouts set status = 'draft', hold_reason = null, dest = ${payDest(r.kind, f)}, note = ${i.note ?? null}, updated_at = ${now} where id = ${r.id}`);
+      if (r.kind === "nft") await tx.execute(sql`update season_nft_mints set owner = ${nftWallet(f)}, updated_at = ${now} where payout_id = ${r.id} and status <> 'minted'`);
     }
     await writeAudit(tx, actor, {
       action: i.hold ? "season_payout_hold" : "season_payout_release",
@@ -624,11 +705,18 @@ function pack<T>(
   return out;
 }
 
-/** Rows that may go into a new batch: approved, and no batch yet or one whose blockhash expired (`currentHeight` known). */
-function batchable(r: PayoutRow, currentHeight: number | null): boolean {
-  if (r.status !== "approved" || r.txSig) return false;
-  if (!r.batchId) return true;
-  return currentHeight !== null && r.validUntilHeight !== null && r.validUntilHeight < currentHeight;
+/**
+ * Rows that may go into a new batch: approved, unsent and in no batch. A row of an earlier batch comes back only through
+ * reconcileBatches — after that batch's blockhash expired AND the chain showed its transaction never landed — so a
+ * repeat build can never pay twice, whatever the wallet did with the earlier one.
+ */
+function batchable(r: PayoutRow): boolean {
+  return r.status === "approved" && !r.txSig && !r.batchId;
+}
+
+/** The memo of transaction `k` of a SPOILS batch (fixed width: the packing measures each transaction with its own). */
+export function batchMemo(seasonId: string, batchId: string, k: number): string {
+  return `spoils:prize:${seasonId}:${batchId}:${String(k).padStart(3, "0")}`;
 }
 
 /**
@@ -648,7 +736,7 @@ export function spoilsTxs(o: {
   const pool = new PublicKey(o.pool);
   const mint = new PublicKey(o.mint);
   const source = ataAddress(pool, mint);
-  // Fixed width: the packing measures each transaction with its own memo's length.
+  // Fixed width (batchMemo): the packing measures each transaction with its own memo's length.
   const memoOf = (k: number) => `${o.memoPrefix}:${String(k).padStart(3, "0")}`;
   let k = 0;
   const build = (_items: unknown[], ixs: TransactionInstruction[]) => {
@@ -723,14 +811,15 @@ export function nftTxs(o: {
 /**
  * The SPOILS batch for Vlad (module doc): every approved `spoils` row paid to a `sol:` wallet (or `ids`), as
  * TransferChecked from the pool wallet's SPOILS account, fee payer = the pool wallet. A destination that changed since
- * the approval is held (`dest_changed`) and left out; a row in a batch whose blockhash is still valid (or unknown:
- * `currentHeight` null) is left out — so a repeat build never pays twice. `poolBalance` (base units, read on chain by
- * the route): the batch is refused when it pays more than the pool holds.
+ * the approval is held (`dest_changed`) and left out; a row already in a batch is left out (`batch_live`) until
+ * reconcileBatches has checked that batch on chain — so a repeat build never pays twice. `poolBalance` (base units,
+ * read on chain by the route): the batch is refused when it pays more than the pool holds. Each row records its batch,
+ * the transaction's index in it (its memo, batchMemo) and when it was built.
  */
 export async function buildSpoilsBatch(
   db: Db,
   season: SeasonInfo,
-  o: { pool: string; mint: string; decimals: number; blockhash: string; lastValidBlockHeight: number; currentHeight?: number | null; ids?: readonly number[]; poolBalance?: bigint | null },
+  o: { pool: string; mint: string; decimals: number; blockhash: string; lastValidBlockHeight: number; ids?: readonly number[]; poolBalance?: bigint | null },
   now: Date = new Date(),
 ): Promise<{ ok: true; batch: Batch } | { ok: false; error: "nothing" | "pool_short"; need?: string }> {
   return db.transaction(async (tx) => {
@@ -742,7 +831,7 @@ export async function buildSpoilsBatch(
     const facts = await destFacts(tx, season, all.map((r) => r.userId));
     const ok: PayoutRow[] = [];
     for (const r of all) {
-      if (!batchable(r, o.currentHeight ?? null)) {
+      if (!batchable(r)) {
         skipped.push({ id: r.id, reason: "batch_live" });
         continue;
       }
@@ -767,8 +856,11 @@ export async function buildSpoilsBatch(
       memoPrefix: `spoils:prize:${season.pointsId}:${batchId}`,
       items: ok.map((r) => ({ id: r.id, wallet: solWallet(r.dest)!, amount: r.amount })),
     });
-    for (const r of ok) {
-      await tx.execute(sql`update season_payouts set batch_id = ${batchId}, valid_until_height = ${o.lastValidBlockHeight}, updated_at = ${now} where id = ${r.id}`);
+    for (const [k, t] of txs.entries()) {
+      if (t.memo !== batchMemo(season.pointsId, batchId, k)) throw new Error("payout: batch memo out of order");
+      await tx.execute(sql`
+        update season_payouts set batch_id = ${batchId}, batch_tx = ${k}, batch_at = ${now}, valid_until_height = ${o.lastValidBlockHeight}, updated_at = ${now}
+        where id = any(${`{${t.payoutIds.join(",")}}`}::bigint[])`);
     }
     return { ok: true as const, batch: { batchId, kind: "spoils" as const, txs, total: total.toString(), validUntilHeight: o.lastValidBlockHeight, skipped } };
   });
@@ -790,13 +882,14 @@ export function nftName(season: Pick<SeasonInfo, "name">, tier: NftTier): string
 /**
  * The NFT batch for Vlad (module doc): every approved `nft` row with an owner wallet whose mint is not minted, as
  * Metaplex Core CreateV1 into `collection` (its update authority `authority` signs, `payer` — default the authority —
- * pays), metadata at nftUri (per season and tier). Each new asset's key signs here; the rows record the asset
- * and the batch. A live batch is never rebuilt (as buildSpoilsBatch).
+ * pays), metadata at nftUri (per season and tier). The owner is read again (nftWallet): a wallet changed since the
+ * approval, or an open Z-6 flag, holds the row. Each new asset's key signs here; the rows record the asset and the
+ * batch. A row already in a batch waits for reconcileBatches (as buildSpoilsBatch).
  */
 export async function buildNftBatch(
   db: Db,
   season: SeasonInfo,
-  o: { authority: string; payer?: string; collection: string; uriBase: string; blockhash: string; lastValidBlockHeight: number; currentHeight?: number | null; ids?: readonly number[] },
+  o: { authority: string; payer?: string; collection: string; uriBase: string; blockhash: string; lastValidBlockHeight: number; ids?: readonly number[] },
   now: Date = new Date(),
 ): Promise<{ ok: true; batch: Batch } | { ok: false; error: "nothing" }> {
   return db.transaction(async (tx) => {
@@ -810,15 +903,22 @@ export async function buildNftBatch(
       order by p.id for update of p, m`);
     const skipped: Batch["skipped"] = [];
     const ok: Array<{ row: PayoutRow; mintId: number; tier: NftTier; owner: string }> = [];
+    const facts = await destFacts(tx, season, r.rows.map((x) => x.user_id));
     for (const x of r.rows) {
       const row = toRow(x);
-      if (!batchable(row, o.currentHeight ?? null)) {
+      if (!batchable(row)) {
         skipped.push({ id: row.id, reason: "batch_live" });
         continue;
       }
       const owner = x.owner && solWallet(`sol:${x.owner}`);
       if (!owner) {
         skipped.push({ id: row.id, reason: "no_wallet" });
+        continue;
+      }
+      const f = facts.get(row.userId);
+      if (!f || f.flagOpen || nftWallet(f) !== owner) {
+        await tx.execute(sql`update season_payouts set status = 'held', hold_reason = ${f?.flagOpen ? "payout_dest_flag" : "dest_changed"}, updated_at = ${now} where id = ${row.id}`);
+        skipped.push({ id: row.id, reason: "dest_changed" });
         continue;
       }
       ok.push({ row, mintId: Number(x.mint_id), tier: x.tier, owner });
@@ -836,14 +936,128 @@ export async function buildNftBatch(
       lastValidBlockHeight: o.lastValidBlockHeight,
       items: ok.map((m) => ({ id: m.row.id, owner: m.owner, tier: m.tier, asset: assets.get(m.mintId)! })),
     });
+    const txOf = new Map(txs.flatMap((t, k) => t.payoutIds.map((id) => [id, k] as const)));
     for (const m of ok) {
       await tx.execute(sql`
         update season_nft_mints set asset = ${assets.get(m.mintId)!.publicKey.toBase58()}, batch_id = ${batchId}, valid_until_height = ${o.lastValidBlockHeight},
           status = 'prepared', prepared_at = ${now}, updated_at = ${now} where id = ${m.mintId}`);
-      await tx.execute(sql`update season_payouts set batch_id = ${batchId}, valid_until_height = ${o.lastValidBlockHeight}, updated_at = ${now} where id = ${m.row.id}`);
+      await tx.execute(sql`
+        update season_payouts set batch_id = ${batchId}, batch_tx = ${txOf.get(m.row.id) ?? null}, batch_at = ${now}, valid_until_height = ${o.lastValidBlockHeight},
+          updated_at = ${now} where id = ${m.row.id}`);
     }
     return { ok: true as const, batch: { batchId, kind: "nft" as const, txs, total: "0", validUntilHeight: o.lastValidBlockHeight, skipped } };
   });
+}
+
+/** An earlier batch whose blockhash expired with rows still unsent (reconcileBatches asks the chain about it). */
+export interface ExpiredBatch {
+  batchId: string;
+  kind: "spoils" | "nft";
+  /** When it was built (ms; null — unknown, the lookup must search without a floor or refuse). */
+  builtAt: number | null;
+  /** spoils: the memo of each of its transactions (batchMemo) → the payout ids in it. */
+  memos: Map<string, number[]>;
+  /** nft: each asset the batch created → its payout id. */
+  assets: Map<string, number>;
+}
+
+/** What the chain says about an expired batch: memo (spoils) or asset (nft) → the signature that landed without an error. */
+export type BatchLanding = Map<string, string>;
+
+/**
+ * Before a new batch (the route calls it with the current block height): every earlier batch of `kind` whose blockhash
+ * expired (valid_until_height < `currentHeight` — its transactions can never land any more) with rows still approved
+ * and unsent is checked on chain (`lookup`: SPOILS by the memo of each transaction on the pool wallet, NFTs by the new
+ * asset accounts). A row whose transaction landed is marked sent with that signature (and its mint minted); every other
+ * row leaves the batch and may be batched again. A live batch is left alone; a lookup that fails throws — nothing is
+ * released, so a row is never paid twice because the chain could not be read. One admin_audit row per batch decided.
+ */
+export async function reconcileBatches(
+  db: Db,
+  actor: AuditActor,
+  season: SeasonInfo,
+  o: { kind: "spoils" | "nft"; currentHeight: number; lookup: (b: ExpiredBatch) => Promise<BatchLanding> },
+  now: Date = new Date(),
+): Promise<{ landed: number[]; released: number[]; live: number }> {
+  const r = await db.execute<{ id: string; batch_id: string; batch_tx: number | null; batch_at: Date | string | null; valid_until_height: string; asset: string | null }>(sql`
+    select p.id, p.batch_id, p.batch_tx, p.batch_at, p.valid_until_height, m.asset
+    from season_payouts p left join season_nft_mints m on m.payout_id = p.id
+    where p.season_id = ${season.pointsId} and p.kind = ${o.kind} and p.status = 'approved' and p.tx_sig is null and p.batch_id is not null
+    order by p.id`);
+  const batches = new Map<string, ExpiredBatch>();
+  let live = 0;
+  for (const x of r.rows) {
+    if (x.valid_until_height === null || Number(x.valid_until_height) >= o.currentHeight) {
+      live++;
+      continue;
+    }
+    let b = batches.get(x.batch_id);
+    if (!b) batches.set(x.batch_id, (b = { batchId: x.batch_id, kind: o.kind, builtAt: x.batch_at ? new Date(x.batch_at).getTime() : null, memos: new Map(), assets: new Map() }));
+    const id = Number(x.id);
+    if (o.kind === "spoils") {
+      // A row without its transaction's index cannot be told apart on chain: it stays in its batch (never paid twice).
+      if (x.batch_tx === null) continue;
+      const memo = batchMemo(season.pointsId, x.batch_id, Number(x.batch_tx));
+      b.memos.set(memo, [...(b.memos.get(memo) ?? []), id]);
+    } else if (x.asset) b.assets.set(x.asset, id);
+  }
+  const landed: number[] = [];
+  const released: number[] = [];
+  for (const b of batches.values()) {
+    const keys = o.kind === "spoils" ? b.memos : b.assets;
+    if (keys.size === 0) continue;
+    const found = await o.lookup(b);
+    // payout id → the key the chain is asked about (its transaction's memo, or its asset).
+    const keyOf = new Map<number, string>();
+    if (o.kind === "spoils") {
+      for (const [memo, xs] of b.memos) for (const id of xs) keyOf.set(id, memo);
+    } else {
+      for (const [asset, id] of b.assets) keyOf.set(id, asset);
+    }
+    const ids = [...keyOf.keys()];
+    const sigOf = new Map<number, string>();
+    for (const [id, key] of keyOf) {
+      const sig = found.get(key);
+      if (sig === undefined) continue;
+      if (!SOL_SIG_RE.test(sig)) throw new Error(`payout: the lookup returned a bad signature ${sig.slice(0, 20)}`);
+      sigOf.set(id, sig);
+    }
+    await db.transaction(async (tx) => {
+      // Re-read under the lock: a row reported sent meanwhile (recordSent) is not touched.
+      const still = await tx.execute<{ id: string }>(sql`
+        select id from season_payouts where id = any(${`{${ids.join(",")}}`}::bigint[]) and batch_id = ${b.batchId} and status = 'approved' and tx_sig is null
+        order by id for update`);
+      const done: { landed: Array<[number, string]>; released: number[] } = { landed: [], released: [] };
+      for (const x of still.rows) {
+        const id = Number(x.id);
+        const sig = sigOf.get(id);
+        if (sig) {
+          await tx.execute(sql`update season_payouts set status = 'sent', tx_sig = ${sig}, sent_at = ${now}, updated_at = ${now} where id = ${id}`);
+          if (o.kind === "nft") await tx.execute(sql`update season_nft_mints set status = 'minted', tx_sig = ${sig}, minted_at = ${now}, updated_at = ${now} where payout_id = ${id}`);
+          done.landed.push([id, sig]);
+        } else {
+          await tx.execute(sql`
+            update season_payouts set batch_id = null, batch_tx = null, batch_at = null, valid_until_height = null, updated_at = ${now} where id = ${id}`);
+          if (o.kind === "nft") {
+            await tx.execute(sql`
+              update season_nft_mints set asset = null, batch_id = null, valid_until_height = null, status = 'pending', prepared_at = null, updated_at = ${now}
+              where payout_id = ${id} and status = 'prepared'`);
+          }
+          done.released.push(id);
+        }
+      }
+      if (done.landed.length || done.released.length) {
+        await writeAudit(tx, actor, {
+          action: "season_payout_reconcile",
+          target: `season:${season.pointsId}`,
+          newValue: { batchId: b.batchId, kind: o.kind, landed: done.landed.map(([id, sig]) => ({ id, sig })), released: done.released },
+        }, now);
+      }
+      landed.push(...done.landed.map(([id]) => id));
+      released.push(...done.released);
+    });
+  }
+  return { landed: landed.sort((a, b) => a - b), released: released.sort((a, b) => a - b), live };
 }
 
 /** Approved SPOILS rows paid to an iDos account: the list for the transfer Vlad makes in iDos (no transaction here). */
@@ -857,11 +1071,16 @@ export async function idosPayoutList(q: Q, season: SeasonInfo): Promise<Array<{ 
 const SOL_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,90}$/;
 const IDOS_REF_RE = /^idos:[A-Za-z0-9._:-]{1,120}$/;
 
+/** A signature on the cluster: `confirmed` (or finalized) without an error, `pending` (unknown yet), `failed` (an error). */
+export type SignatureState = "confirmed" | "pending" | "failed";
+
 /**
  * Marks rows sent with the proof of the transaction Vlad signed and sent (a Solana signature — `verify`, when given,
- * confirms it on chain first) or of a transfer he made in iDos (`idos:<ref>`, iDos rows only). Only approved rows; a
- * row already sent with the same proof is left as is (a repeat is a no-op), with another proof — refused. An NFT row
- * also marks its mint `minted`. One admin_audit row.
+ * checks it on chain first: `pending` — not confirmed yet, the caller asks again; `failed` — it landed with an error)
+ * or of a transfer he made in iDos (`idos:<ref>`, iDos rows only). Only approved rows; a row already sent with the same
+ * proof is left as is (a repeat is a no-op), with another proof — refused. An NFT row also marks its mint `minted`.
+ * One admin_audit row. A signature never confirmed leaves the rows in their batch: reconcileBatches decides them once
+ * its blockhash expired.
  */
 export async function recordSent(
   db: Db,
@@ -869,12 +1088,16 @@ export async function recordSent(
   season: SeasonInfo,
   i: { ids: readonly number[]; proof: string; note?: string | null },
   now: Date = new Date(),
-  verify?: (signature: string) => Promise<boolean>,
+  verify?: (signature: string) => Promise<SignatureState>,
 ): Promise<{ ok: true; sent: number } | { ok: false; error: PayoutActionError; ids?: number[] }> {
   const proof = i.proof.trim();
   const idos = IDOS_REF_RE.test(proof);
   if (!idos && !SOL_SIG_RE.test(proof)) return { ok: false, error: "bad_signature" };
-  if (!idos && verify && !(await verify(proof))) return { ok: false, error: "bad_signature" };
+  if (!idos && verify) {
+    const st = await verify(proof);
+    if (st === "pending") return { ok: false, error: "pending" };
+    if (st === "failed") return { ok: false, error: "tx_failed" };
+  }
   return db.transaction(async (tx) => {
     const rows = (await tx.execute<RawPayout>(sql`
       select ${PAYOUT_COLS} from season_payouts where season_id = ${season.pointsId}

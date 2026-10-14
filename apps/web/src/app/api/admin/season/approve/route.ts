@@ -3,7 +3,7 @@ import { adminJson } from "@/lib/admin/guard";
 import { adminRoute } from "@/lib/admin/server";
 import { noteOf, readBody, writerOnly } from "@/lib/integrity/admin-route";
 import { approvePayouts, recordSent, setPayoutHold } from "@/lib/season/payout";
-import { PAYOUT_MESSAGE, confirmedOnChain, endSeason, payoutChainConfig, payoutRpc } from "@/lib/season/payout-route";
+import { PAYOUT_MESSAGE, endSeason, payoutChainConfig, payoutRpc, signatureState } from "@/lib/season/payout-route";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +17,9 @@ const ids = (v: unknown): number[] => (Array.isArray(v) ? v.map(Number).filter((
  *   { action: "hold", id, note? } / { action: "release", id, note? }  a manual hold, or its release (a held row whose
  *                                                      automatic reasons are gone; `late_wallet` is the manual check);
  *   { action: "sent", ids, proof, note? }              the signature of the transaction Vlad signed and sent (checked on
- *                                                      the cluster first), or `idos:<ref>` of a transfer made in iDos.
+ *                                                      the cluster first: 202 `pending` until it is confirmed — the page
+ *                                                      asks again; 400 `tx_failed` when it landed with an error), or
+ *                                                      `idos:<ref>` of a transfer made in iDos.
  */
 export async function POST(req: Request) {
   return adminRoute(async (admin) => {
@@ -28,7 +30,8 @@ export async function POST(req: Request) {
     const season = await endSeason(db, now.getTime(), typeof b?.seasonId === "string" ? b.seasonId : null);
     if (!season) return adminJson({ error: "no_season" }, 404);
     const note = noteOf(b?.note);
-    const fail = (r: { error: string; ids?: number[]; reason?: string }) => adminJson({ ...r, message: PAYOUT_MESSAGE[r.error] ?? r.error }, r.error === "not_found" ? 404 : 400);
+    const fail = (r: { error: string; ids?: number[]; reason?: string }) =>
+      adminJson({ ...r, message: PAYOUT_MESSAGE[r.error] ?? r.error }, r.error === "not_found" ? 404 : r.error === "pending" ? 202 : 400);
     switch (b?.action) {
       case "approve": {
         const r = await approvePayouts(db, admin, season, { ids: ids(b.ids), screened: b.screened === true, note }, now);
@@ -42,7 +45,7 @@ export async function POST(req: Request) {
       case "sent": {
         const proof = typeof b.proof === "string" ? b.proof : "";
         const rpc = payoutRpc(payoutChainConfig());
-        const r = await recordSent(db, admin, season, { ids: ids(b.ids), proof, note }, now, (sig) => confirmedOnChain(rpc, sig));
+        const r = await recordSent(db, admin, season, { ids: ids(b.ids), proof, note }, now, (sig) => signatureState(rpc, sig));
         return r.ok ? adminJson(r) : fail(r);
       }
       default:

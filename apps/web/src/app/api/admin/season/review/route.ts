@@ -4,7 +4,7 @@ import { adminRoute } from "@/lib/admin/server";
 import { noteOf, readBody, writerOnly } from "@/lib/integrity/admin-route";
 import { goProvisional } from "@/lib/season/final";
 import { FINAL_MESSAGE, REVIEW_MESSAGE, endSeason } from "@/lib/season/payout-route";
-import { applySisterRule, markReviewCheck, removeGuild, restoreGuild, reviewState, writeDraftResults } from "@/lib/season/review";
+import { applySisterRule, markReviewCheck, redraftResults, removeGuild, restoreGuild, reviewState } from "@/lib/season/review";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -19,7 +19,8 @@ export const maxDuration = 60;
  *                                                                      other rule — a confirmed flag of the guild and A-14);
  *   { action: "restore", guildId, note? }                              undo a removal;
  *   { action: "sisters" }                                              Z-9 for every confirmed pair at once;
- *   { action: "draft" }                                                rewrite the draft results now (from T+24 h);
+ *   { action: "draft" }                                                rewrite the draft results now (from T; only while
+ *                                                                      none or a draft — never a Provisional or a Final);
  *   { action: "provisional" }                                          Provisional (from T+5 d, the checklist complete).
  */
 export async function GET(req: Request) {
@@ -63,9 +64,8 @@ export async function POST(req: Request) {
         return r.ok ? adminJson(r) : fail(r);
       }
       case "draft": {
-        if (season.endsAt === null || now.getTime() < season.endsAt) return fail({ error: "not_in_review" });
-        const rows = await db.transaction((tx) => writeDraftResults(tx, season, now));
-        return adminJson({ ok: true, rows });
+        const r = await redraftResults(db, admin, season, now);
+        return r.ok ? adminJson(r) : fail(r);
       }
       case "provisional": {
         const r = await goProvisional(db, admin, season, now);

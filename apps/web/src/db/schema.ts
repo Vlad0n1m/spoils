@@ -2947,6 +2947,9 @@ export const seasonPayouts = pgTable(
     holdReason: text("hold_reason"),
     manifestSha256: text("manifest_sha256").notNull(),
     batchId: text("batch_id"),
+    /** The row's transaction in its batch (SPOILS: its memo `spoils:prize:<season>:<batch>:<nnn>`) and when the batch was built. */
+    batchTx: integer("batch_tx"),
+    batchAt: timestamp("batch_at", { withTimezone: true }),
     validUntilHeight: bigint("valid_until_height", { mode: "number" }),
     /** Proof of a sent row: the Solana signature, or `idos:<ref>` of a transfer made in iDos. */
     txSig: text("tx_sig"),
@@ -2954,6 +2957,8 @@ export const seasonPayouts = pgTable(
     approvedAt: timestamp("approved_at", { withTimezone: true }),
     approvedBy: uuid("approved_by"),
     sentAt: timestamp("sent_at", { withTimezone: true }),
+    /** A `returned` share: the season whose fund took it (GS §7.3, lib/season/final.ts fundCarry). */
+    carriedTo: text("carried_to"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -3007,6 +3012,8 @@ export const seasonManifests = pgTable(
     body: jsonb("body").$type<Record<string, unknown>>().notNull(),
     by: uuid("by"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    /** A final manifest: the season whose fund took its unallocated total (GS §7.3, lib/season/final.ts fundCarry). */
+    carriedTo: text("carried_to"),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.seasonId, t.kind] }),
