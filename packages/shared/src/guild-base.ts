@@ -65,6 +65,8 @@ export const BASE = {
   MAX_LEVEL: 8,
   /** economy_params.base_cost_scale: before S1 it moves both ways by econ-sim; after the start only down, publicly. */
   COST_SCALE_DEFAULT: 1,
+  /** The admin editor's sanity bounds of base_cost_scale (a typo guard, not a calibration: econ-sim sets the value). */
+  COST_SCALE_EDIT_RANGE: [0.1, 10] as readonly [number, number],
   /** B-1: a gate on a resource not released (or released < 14 days ago) is replaced by the same BP of any released ones. */
   RELEASE_GRACE_DAYS: 14,
   /** B-3: an upgrade never takes oil below 7 days of rations. */
@@ -262,6 +264,51 @@ export function releasedResourcesAt(param: unknown, seasonStartsAt: number | nul
     }
   }
   return out;
+}
+
+/**
+ * A released_resources value as an admin types it (B-1, GS §8.7: every edit is public): null (the
+ * schedule), a list of resources, or `{ resource: ISO time | ms }`. Strict, unlike releasedResourcesAt
+ * (which ignores what it cannot read): an unknown resource or an unreadable time refuses the edit.
+ * Returns the value to store (times as ISO strings) or null when it is refused.
+ */
+export function parseReleasedParam(raw: unknown): { value: null | ResourceKey[] | Partial<Record<ResourceKey, string>> } | null {
+  if (raw === null) return { value: null };
+  if (Array.isArray(raw)) {
+    if (!raw.every(isResource)) return null;
+    return { value: RESOURCE_KEYS.filter((k) => raw.includes(k)) };
+  }
+  if (typeof raw !== "object") return null;
+  const out: Partial<Record<ResourceKey, string>> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isResource(k)) return null;
+    const t = typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) : Number.NaN;
+    if (!Number.isFinite(t)) return null;
+    out[k] = new Date(t).toISOString();
+  }
+  return { value: out };
+}
+
+/** The resources whose release time differs between two readings (absent = not released), in book order. */
+export function releaseChanges(before: ReleasedAt, after: ReleasedAt): Array<{ resource: ResourceKey; from: number | null; to: number | null }> {
+  const out: Array<{ resource: ResourceKey; from: number | null; to: number | null }> = [];
+  for (const r of RESOURCE_KEYS) {
+    const a = before[r] ?? null;
+    const b = after[r] ?? null;
+    if (a !== b) out.push({ resource: r, from: a, to: b });
+  }
+  return out;
+}
+
+/**
+ * B-3 / §4.2: base_cost_scale moves both ways before the season starts and only down from the start
+ * (publicly); a value outside BASE.COST_SCALE_EDIT_RANGE is a typo. null = allowed, else why not.
+ */
+export function costScaleChangeDeny(i: { from: number; to: number; seasonStartsAt: number | null; now: number }): "range" | "only_down" | null {
+  const [lo, hi] = BASE.COST_SCALE_EDIT_RANGE;
+  if (!Number.isFinite(i.to) || i.to < lo || i.to > hi) return "range";
+  const started = i.seasonStartsAt !== null && i.now >= i.seasonStartsAt;
+  return started && i.to > i.from ? "only_down" : null;
 }
 
 /** Resources released by `now` (the list resEventEnabled reads, HW §9.1). */
@@ -744,9 +791,35 @@ export function seasonTagHoldLabel(): string {
   return `A guild with season points keeps its tag until ${BASE.TAG_HOLD_AFTER_FINAL_DAYS} days after the season is final`;
 }
 
+/**
+ * M-6 for the last member out (GS §5.4): leaving would disband the guild, so a guild with season points
+ * keeps the disband rules — "You are the last member of a guild with season points: disband it instead
+ * (it runs in 72 h)." and, once disbanding is locked, "You are the last member. Disband is locked until
+ * the season is final."
+ */
+export function lastMemberLabel(locked: boolean): string {
+  return locked
+    ? `You are the last member. ${BASE.DISBAND_LOCKED_LABEL}`
+    : `You are the last member of a guild with season points: disband it instead (it runs in ${BASE.DISBAND_DELAY_MS / HOUR} h).`;
+}
+
+/**
+ * M-4 leave confirmation while the live board still sums a guild's season rows by guild id (the v0
+ * board; WP-11 moves it to the score holders of lib/guild/holders.ts): the leaver's points stay in the
+ * score there — "Your 1,240 points stay in [ABC]'s score, but you lose your prize share".
+ */
+export function leaveKeepsScoreLabel(tag: string, points: number): string {
+  return `Your ${fmtThousands(points)} points stay in [${tag}]'s score, but you lose your prize share`;
+}
+
 /** Members line of the guild tab with the recruit seats: "Members 18/20 · Recruits 2/4". */
 export function seatsLabel(main: number, recruits: number): string {
   return `Members ${fmtThousands(main)}/${BASE.SEATS} · Recruits ${fmtThousands(recruits)}/${BASE.RECRUIT_SLOTS}`;
+}
+
+/** The public guild page when only recruit seats are left (M-2): "Main seats are full: raiders below level 10 join as recruits." */
+export function recruitSeatsOpenLabel(): string {
+  return `Main seats are full: raiders below level ${BASE.RECRUIT_BELOW_LEVEL} join as recruits.`;
 }
 
 /** Officer cap of the base level (BaseLevel.officers): "Officers 3/4". */

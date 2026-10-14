@@ -38,6 +38,7 @@ import {
   type UpgradeDeny,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
+import { PARAM } from "../economy/params";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { lockUsers, ms, type Q } from "../social/common";
 import { lockLiveGuild, memberRow, runDuePending, systemLine } from "./members";
@@ -69,12 +70,12 @@ export interface BaseParams {
 /** Reads base_cost_scale and released_resources (missing rows: 1 and the schedule). */
 export async function baseParams(q: Q, season: SeasonInfo = currentSeason()): Promise<BaseParams> {
   const r = await q.execute<{ key: string; value: unknown }>(sql`
-    select key, value from economy_params where key in ('base_cost_scale', 'released_resources')`);
+    select key, value from economy_params where key in (${PARAM.BASE_COST_SCALE}, ${PARAM.RELEASED_RESOURCES})`);
   const byKey = new Map(r.rows.map((x) => [x.key, x.value]));
-  const s = byKey.get("base_cost_scale");
+  const s = byKey.get(PARAM.BASE_COST_SCALE);
   return {
     scale: typeof s === "number" && Number.isFinite(s) && s > 0 ? s : BASE.COST_SCALE_DEFAULT,
-    released: releasedResourcesAt(byKey.has("released_resources") ? byKey.get("released_resources") : null, seasonStartOf(season)),
+    released: releasedResourcesAt(byKey.has(PARAM.RELEASED_RESOURCES) ? byKey.get(PARAM.RELEASED_RESOURCES) : null, seasonStartOf(season)),
   };
 }
 

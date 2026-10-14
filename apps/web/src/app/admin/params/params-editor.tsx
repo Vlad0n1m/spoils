@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { AdminAuditEntry, AdminParam, AdminParamSetResult, AdminParamsDto } from "@/lib/admin/types";
+import type { AdminAuditEntry, AdminParam, AdminParamSetResult, AdminParamsDto, AdminReleasedDto, AdminReleasedSetResult } from "@/lib/admin/types";
 
 /** UTC on purpose: the same text on the server render and in the browser. */
 function utcText(ms: number | null | undefined): string {
@@ -103,6 +103,17 @@ export function ParamsEditor({ initial }: { initial: AdminParamsDto }) {
           <ParamCard key={`${p.key}:${p.value}:${p.updatedAt ?? 0}`} param={p} onAsk={ask} />
         ))}
       </div>
+
+      <ReleasedCard
+        key={`released:${dto.released.updatedAt ?? 0}`}
+        released={dto.released}
+        onSaved={(released, audit) => {
+          setDto((d) => ({ ...d, released, audit: [audit, ...d.audit].slice(0, 50) }));
+          setFlash({ ok: true, text: "released_resources сохранён. Записано в журнал и в публичный «Economy changes»." });
+          router.refresh();
+        }}
+        onError={(text) => setFlash({ ok: false, text })}
+      />
 
       <section className="rounded-xl border border-white/10 bg-[#141925] p-4 md:p-5">
         <h2 className="text-base font-bold">Чего здесь нет</h2>
@@ -267,6 +278,130 @@ function ParamCard({ param: p, onAsk }: { param: AdminParam; onAsk: (p: AdminPar
           ))}
       </form>
       {parsed === null ? <p className="mt-1.5 text-xs text-red-300">Нужно число от {p.min} до {p.max}.</p> : null}
+    </section>
+  );
+}
+
+/**
+ * WP-12 (GS B-1): economy_params.released_resources — which resources count for the guild base's gates and
+ * from when. null = the phase schedule (HW §9.1) from the season start; a list = those resources on schedule;
+ * an object = exactly those, from those times (hold a phase back or open it early). Every change is public.
+ */
+function ReleasedCard({
+  released,
+  onSaved,
+  onError,
+}: {
+  released: AdminReleasedDto;
+  onSaved: (r: AdminReleasedDto, audit: AdminAuditEntry) => void;
+  onError: (text: string) => void;
+}) {
+  const [draft, setDraft] = useState(JSON.stringify(released.value));
+  const [note, setNote] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  let parsed: { ok: true; value: unknown } | { ok: false } = { ok: false };
+  try {
+    parsed = { ok: true, value: JSON.parse(draft) as unknown };
+  } catch {
+    parsed = { ok: false };
+  }
+  const changed = parsed.ok && JSON.stringify(parsed.value) !== JSON.stringify(released.value);
+  async function save() {
+    if (!parsed.ok || busy) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/params/released", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: parsed.value, expected: released.value, ...(note.trim() ? { note: note.trim() } : {}) }),
+      });
+      const body = (await res.json().catch(() => null)) as AdminReleasedSetResult | null;
+      if (body && body.ok) onSaved(body.released, body.audit);
+      else onError(body && !body.ok ? body.message : `Не сохранилось (HTTP ${res.status}).`);
+    } catch {
+      onError("Сеть недоступна, ничего не изменилось.");
+    } finally {
+      setBusy(false);
+      setConfirm(false);
+    }
+  }
+  return (
+    <section className="rounded-xl border border-white/10 bg-[#141925] p-4 md:p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold">Выпуск ресурсов для шлюзов базы</h2>
+          <code className="text-xs text-white/40">released_resources</code>
+        </div>
+        <p className="text-right text-[0.7rem] text-white/45">{released.stored ? `изменено ${utcText(released.updatedAt)}` : "по умолчанию (строки нет)"}</p>
+      </div>
+      <p className="mt-3 max-w-[75ch] text-sm leading-relaxed text-white/60">
+        Шлюз апгрейда базы на невыпущенный ресурс (или выпущенный меньше двух недель назад) заменяется тем же BP любых
+        выпущенных (GS B-1). <code>null</code> — график фаз от старта сезона; список <code>[&quot;oil&quot;, …]</code> — эти
+        ресурсы по графику; объект <code>{"{"}&quot;gold&quot;: &quot;2026-12-01T00:00:00Z&quot;{"}"}</code> — ровно эти ресурсы с
+        этого времени. Каждое изменение публично: строка на каждый ресурс в «Economy changes».
+      </p>
+      <table className="mt-3 w-full max-w-md text-sm">
+        <tbody className="divide-y divide-white/10">
+          {released.effective.map((r) => (
+            <tr key={r.resource}>
+              <td className="py-1 pr-3 text-white/80">{r.name}</td>
+              <td className="py-1 text-xs tabular-nums text-white/60">{r.at === null ? "не выпущен" : utcText(r.at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <label className="mt-3 block text-sm">
+        <span className="text-white/70">Новое значение (JSON)</span>
+        <textarea
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setConfirm(false);
+          }}
+          rows={3}
+          spellCheck={false}
+          aria-invalid={!parsed.ok}
+          className={`mt-1.5 w-full rounded-lg border bg-black/30 p-2 font-mono text-xs text-white outline-none ${
+            parsed.ok ? "border-white/15 focus:border-zooa-lime/60" : "border-red-400/60"
+          }`}
+        />
+      </label>
+      {!parsed.ok ? <p className="mt-1 text-xs text-red-300">Это не JSON.</p> : null}
+      {confirm ? (
+        <div className="mt-3 space-y-2">
+          <label className="block text-sm">
+            <span className="text-white/70">Причина (необязательно)</span>
+            <input
+              value={note}
+              onChange={(e) => setNote(e.target.value.slice(0, 500))}
+              className="mt-1.5 min-h-[44px] w-full rounded-lg border border-white/15 bg-black/30 px-3 text-sm text-white outline-none focus:border-zooa-lime/60"
+            />
+          </label>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setConfirm(false)} className="min-h-[44px] rounded-lg px-4 text-sm font-semibold text-white/75 hover:bg-white/5">
+              Отмена
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void save()}
+              className="min-h-[44px] rounded-lg bg-zooa-lime px-4 text-sm font-bold text-black disabled:opacity-50"
+            >
+              {busy ? "Сохраняю…" : "Подтвердить — действует сразу и публично"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={!changed}
+          onClick={() => setConfirm(true)}
+          className="mt-3 min-h-[44px] rounded-lg bg-white/10 px-4 text-sm font-semibold text-white hover:bg-white/15 disabled:opacity-40"
+        >
+          Изменить…
+        </button>
+      )}
     </section>
   );
 }

@@ -264,3 +264,40 @@ test("WP-12 §5.5: tenure is the sum of spans in the guild (a kick and a return 
   const r: ResourceKey = "oil";
   assert.ok(r);
 });
+
+test("guild base: the admin edits of B-1 / B-3 — released_resources parsed strictly, base_cost_scale only down after the start", async () => {
+  const { costScaleChangeDeny, parseReleasedParam, releaseChanges } = await import("./guild-base.js");
+  // released_resources: null = the schedule, a list, or resource → time; anything unreadable refuses the edit.
+  assert.deepEqual(parseReleasedParam(null), { value: null });
+  assert.deepEqual(parseReleasedParam(["water", "oil"]), { value: ["oil", "water"] }, "book order");
+  assert.equal(parseReleasedParam(["oil", "plutonium"]), null);
+  assert.deepEqual(parseReleasedParam({ gold: "2026-12-01T00:00:00Z", oil: 0 }), { value: { gold: "2026-12-01T00:00:00.000Z", oil: "1970-01-01T00:00:00.000Z" } });
+  assert.equal(parseReleasedParam({ gold: "soon" }), null);
+  assert.equal(parseReleasedParam({ unobtainium: 0 }), null);
+  assert.equal(parseReleasedParam("oil"), null);
+  assert.equal(parseReleasedParam(7), null);
+  // What changed, per resource (absent = not released).
+  assert.deepEqual(releaseChanges({ oil: 1, water: 2 }, { oil: 1, water: 3, gold: 4 }), [
+    { resource: "water", from: 2, to: 3 },
+    { resource: "gold", from: null, to: 4 },
+  ]);
+  assert.deepEqual(releaseChanges({ oil: 1 }, {}), [{ resource: "oil", from: 1, to: null }]);
+  assert.deepEqual(releaseChanges({ oil: 1 }, { oil: 1 }), []);
+  // base_cost_scale: both ways before the start (and in the preseason), only down from the start.
+  const start = 1_000_000;
+  assert.equal(costScaleChangeDeny({ from: 1, to: 1.2, seasonStartsAt: start, now: start - 1 }), null);
+  assert.equal(costScaleChangeDeny({ from: 1, to: 1.2, seasonStartsAt: null, now: start }), null);
+  assert.equal(costScaleChangeDeny({ from: 1, to: 1.2, seasonStartsAt: start, now: start }), "only_down");
+  assert.equal(costScaleChangeDeny({ from: 1, to: 0.8, seasonStartsAt: start, now: start }), null);
+  assert.equal(costScaleChangeDeny({ from: 1, to: 1, seasonStartsAt: start, now: start }), null);
+  assert.equal(costScaleChangeDeny({ from: 1, to: 0, seasonStartsAt: null, now: start }), "range");
+  assert.equal(costScaleChangeDeny({ from: 1, to: Number.NaN, seasonStartsAt: null, now: start }), "range");
+  assert.equal(costScaleChangeDeny({ from: 1, to: BASE.COST_SCALE_EDIT_RANGE[1] + 1, seasonStartsAt: null, now: start }), "range");
+});
+
+test("guild base: the last member's and the v0 board's leave texts", async () => {
+  const { lastMemberLabel, leaveKeepsScoreLabel } = await import("./guild-base.js");
+  assert.equal(lastMemberLabel(false), "You are the last member of a guild with season points: disband it instead (it runs in 72 h).");
+  assert.equal(lastMemberLabel(true), "You are the last member. Disband is locked until the season is final.");
+  assert.equal(leaveKeepsScoreLabel("ABC", 1_240), "Your 1,240 points stay in [ABC]'s score, but you lose your prize share");
+});
