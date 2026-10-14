@@ -169,10 +169,6 @@ export class ChatClient {
     if (!folded && this.nap?.gap) this.nap.ctrl.abort();
   }
 
-  get isFolded(): boolean {
-    return this.folded;
-  }
-
   /** The network is back (the browser's `online` event): end the current wait and poll now. */
   kick(): void {
     this.backoff = 0;
