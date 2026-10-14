@@ -83,12 +83,22 @@ export function siteField(rect: Rect): Rect {
 
 /** The six base covers (MOVE|SHOT sandbags) on a ring 1 300 px from the yard centre. */
 const BASE_COVER_RING: ReadonlyArray<readonly [number, number]> = [[1_300, 0], [650, 1_126], [-650, 1_126], [-1_300, 0], [-650, -1_126], [650, -1_126]];
+/** A ring slot taken by a road tries these shifts along its side (px), at these radial nudges (px). */
+const BASE_COVER_SHIFTS: readonly number[] = [0, 256, -256, 512, -512, 768, -768];
+const BASE_COVER_RADIAL: readonly number[] = [0, -256, 256];
+/** Spare spots (12 directions, 1 000 and 1 650 px out) when the ring still holds fewer than SITE_BASE.COVERS. */
+const BASE_COVER_SPARE: ReadonlyArray<readonly [number, number]> = [
+  [866, 500], [0, 1_000], [-866, 500], [-866, -500], [0, -1_000], [866, -500],
+  [1_429, 825], [0, 1_650], [-1_429, 825], [-1_429, -825], [0, -1_650], [1_429, -825],
+];
 
 /**
  * The yard's permanent geometry (GEN.SITE_BASE): a corrugated fence 32 px inside the rect with a pass
  * where every road crosses it (road width + 128, at least PASS_MIN_PX) and passes in the middle of
- * bare sides until there are FENCE_PASSES; SITE_BASE.COVERS sandbags. Returns the base solids (the
- * sets keep their corridors from them).
+ * bare sides until there are FENCE_PASSES; SITE_BASE.COVERS sandbags (LOW: MOVE|SHOT) on a ring
+ * 1 300 px out — a slot a road takes slides along its side and in or out (BASE_COVER_SHIFTS,
+ * BASE_COVER_RADIAL), then spare spots fill up (BASE_COVER_SPARE). Returns the base solids (the sets
+ * keep their corridors from them).
  */
 export function buildYardBase(ctx: GenCtx, rect: Rect): Rect[] {
   const B = GEN.SITE_BASE;
@@ -122,18 +132,28 @@ export function buildYardBase(ctx: GenCtx, rect: Rect): Rect[] {
   for (const s of sides) fenceLine(ctx, s.ax, s.ay, s.bx, s.by, s.gaps, 2);
   const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
   let covers = 0;
-  BASE_COVER_RING.forEach(([dx, dy], i) => {
-    if (covers >= B.COVERS) return;
-    const vert = i % 3 === 0;
+  const cover = (px: number, py: number, vert: boolean): boolean => {
     const w = vert ? 48 : 192, h = vert ? 192 : 48;
-    for (const shift of [0, 256, -256, 512, -512]) {
-      const x = Math.round(cx + dx + (vert ? 0 : shift) - w / 2), y = Math.round(cy + dy + (vert ? shift : 0) - h / 2);
-      if (!ctx.free({ x, y, w, h }, 24)) continue;
-      ctx.rect(x, y, w, h, LOW, "sandbags", vert ? 1 : 0);
-      covers++;
-      break;
+    const x = Math.round(px - w / 2), y = Math.round(py - h / 2);
+    if (!ctx.free({ x, y, w, h }, 24)) return false;
+    ctx.rect(x, y, w, h, LOW, "sandbags", vert ? 1 : 0);
+    covers++;
+    return true;
+  };
+  ring: for (let i = 0; i < BASE_COVER_RING.length && covers < B.COVERS; i++) {
+    const [dx, dy] = BASE_COVER_RING[i]!;
+    const vert = i % 3 === 0;
+    for (const rad of BASE_COVER_RADIAL) {
+      for (const shift of BASE_COVER_SHIFTS) {
+        const px = cx + dx + Math.round((dx * rad) / 1_300) + (vert ? 0 : shift), py = cy + dy + Math.round((dy * rad) / 1_300) + (vert ? shift : 0);
+        if (cover(px, py, vert)) continue ring;
+      }
     }
-  });
+  }
+  for (const [dx, dy] of BASE_COVER_SPARE) {
+    if (covers >= B.COVERS) break;
+    if (!cover(cx + dx, cy + dy, false)) cover(cx + dx, cy + dy, true);
+  }
   return ctx.rects.slice(f0).map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h }));
 }
 

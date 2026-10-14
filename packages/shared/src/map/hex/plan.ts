@@ -290,8 +290,8 @@ function bend(rng: Rng, ax: number, ay: number, bx: number, by: number, maxS: nu
  * Roads (HW §6.2 step 5): zone streets first (a village's N–S street, a checkpoint's W–E road, the
  * rail yard's two side tracks, the T1 town's crossroads); then a road from every gate and the home
  * edge — straight down its corridor, then bent toward the hub; then the zones join the network by a
- * minimum spanning tree over the hub and the zone centres plus GEN.ROAD_EXTRA_EDGES shortest extra
- * links. Gate roads of the convoy pair (and the home road) are asphalt, the rest dirt.
+ * minimum spanning tree over the hub and the zone centres (a zone centred on the hub counts as the hub)
+ * plus GEN.ROAD_EXTRA_EDGES shortest extra links. Gate roads of the convoy pair (and the home road) are asphalt, the rest dirt.
  */
 export function planRoads(ctx: GenCtx, def: TileDef, zones: readonly Zone[], hub: { x: number; y: number }, rng: Rng): RoadPlan {
   for (const z of zones) {
@@ -339,8 +339,10 @@ export function planRoads(ctx: GenCtx, def: TileDef, zones: readonly Zone[], hub
     bySlot.set(e.slot, pts);
     campRoads.push(id);
   }
-  // Zones join the hub component: Kruskal over hub + zone centres, squared lengths (same order).
-  const nodes = [hub, ...zones.map((z) => ({ x: z.rect.x + Math.round(z.rect.w / 2), y: z.rect.y + Math.round(z.rect.h / 2) }))];
+  // Zones join the hub component: Kruskal over hub + zone centres, squared lengths (same order). A zone
+  // centred on the hub (the T1 centre zone) is the hub already: no zero-length link, no duplicate extra.
+  const centres = zones.map((z) => ({ x: z.rect.x + Math.round(z.rect.w / 2), y: z.rect.y + Math.round(z.rect.h / 2) }));
+  const nodes = [hub, ...centres.filter((c) => c.x !== hub.x || c.y !== hub.y)];
   const edges: Array<{ a: number; b: number; d: number }> = [];
   for (let a = 0; a < nodes.length; a++) for (let b = a + 1; b < nodes.length; b++) edges.push({ a, b, d: d2(nodes[a]!.x, nodes[a]!.y, nodes[b]!.x, nodes[b]!.y) });
   edges.sort((p, q) => p.d - q.d || p.a - q.a || p.b - q.b);
@@ -371,96 +373,392 @@ export function planRoads(ctx: GenCtx, def: TileDef, zones: readonly Zone[], hub
 // ---------------------------------------------------------------- step 6: river
 
 export interface RiverPlan {
-  /** Centre line, flat [x0, y0, …]; empty when the tile has none. */
+  /** Centre line, flat [x0, y0, …]: a mouth on the edge, the course inside, the other mouth; empty when the tile has none. */
   pts: number[];
   /** Ford points: where SHALLOW bands cross the water when the roads give fewer than GEN.RIVER_MIN_CROSSINGS bridges. */
   fords: Array<{ x: number; y: number }>;
 }
 
-/** Clearances of the river centre line (HW §6.2 step 6). */
-const RIVER_ZONE_CLEAR = RIVER_HALF_WIDTH + RIVER_BANK + 160;
-const RIVER_EXTRACT_CLEAR = 900;
+/** Clearances of the river centre line (HW §6.2 step 6): zones (its banks and 160 px more), extracts, corridors. */
+export const RIVER_ZONE_CLEAR = RIVER_HALF_WIDTH + RIVER_BANK + 64;
+export const RIVER_EXTRACT_CLEAR = 900;
+const RIVER_CORRIDOR_PAD = RIVER_HALF_WIDTH + RIVER_BANK + 96;
+/** The course runs at least this deep: the river meets the hex edge only at its two mouths. */
+export const RIVER_INNER_DEPTH = 768;
+/** Mouths every RIVER_MOUTH_STEP px along an edge; the two mouths at least RIVER_MIN_SPAN apart (a river crosses the tile, it does not nick a corner). */
+const RIVER_MOUTH_STEP = 128;
+export const RIVER_MIN_SPAN = 4_096;
+/** Search grid of the course and the margin its cells keep beyond the rules (≥ half a cell diagonal: a step between two free cells stays clear). */
+const RIVER_CELL = 128;
+const RIVER_CELL_MARGIN = 64;
+/** Simplified course: a point may sit this far off the searched path. */
+const RIVER_SIMPLIFY_PX = 192;
+/** Mouth pairs tried per zone layout; zone layouts tried (the first and redraws) before the tile goes without its river. */
+const RIVER_PAIRS = 12;
+export const RIVER_ZONE_REDRAWS = 16;
+/** Fords keep this far from bridges and from each other, and this deep inside. */
+const FORD_SEP = 1_500;
+const FORD_DEPTH = 600;
+
+/** Is (x, y) clear for the river's centre line by `m` px beyond every rule (the depth aside)? */
+function riverPointOk(def: TileDef, zones: readonly Zone[], yard: Rect | null, extracts: readonly ExtractSpot[], x: number, y: number, m: number): boolean {
+  const gc = (GEN.RIVER_CLEAR_PX + m) * (GEN.RIVER_CLEAR_PX + m);
+  for (const e of def.edges) {
+    if (e.kind !== "gate") continue;
+    const g = hexGateCentre(e.slot);
+    if (d2(g.x, g.y, x, y) < gc) return false;
+    if (circleHitsCorridor(e.slot, x, y, RIVER_CORRIDOR_PAD + m)) return false;
+  }
+  if (yard && rectDist2(yard, x, y) < gc) return false;
+  const zc = (RIVER_ZONE_CLEAR + m) * (RIVER_ZONE_CLEAR + m);
+  for (const z of zones) if (rectDist2(z.rect, x, y) < zc) return false;
+  const ec = (RIVER_EXTRACT_CLEAR + m) * (RIVER_EXTRACT_CLEAR + m);
+  for (const e of extracts) if (d2(e.x, e.y, x, y) < ec) return false;
+  return true;
+}
+
+/** Is a straight stretch of the course clear (sampled every 64 px; `inner`: deeper than RIVER_INNER_DEPTH / 2 too)? */
+function riverStretchOk(def: TileDef, zones: readonly Zone[], yard: Rect | null, extracts: readonly ExtractSpot[], ax: number, ay: number, bx: number, by: number, inner: boolean): boolean {
+  const n = Math.max(1, Math.ceil(Math.max(Math.abs(bx - ax), Math.abs(by - ay)) / 64));
+  for (let s = 0; s <= n; s++) {
+    const x = ax + ((bx - ax) * s) / n, y = ay + ((by - ay) * s) / n;
+    if (inner && hexDepth(x, y) < RIVER_INNER_DEPTH / 2) return false;
+    if (!riverPointOk(def, zones, yard, extracts, x, y, 0)) return false;
+  }
+  return true;
+}
+
+/** A mouth of the river: the point on the edge, where its course starts inside, the search cell there. */
+interface Mouth {
+  slot: EdgeSlot;
+  x: number;
+  y: number;
+  ex: number;
+  ey: number;
+  cell: number;
+}
+
+/** Does the tile roll a river (GEN.BIOMES[b].river, the first draw of the "river" stream)? */
+export function rollRiver(def: TileDef, rng: Rng): boolean {
+  return rng() < GEN.BIOMES[def.biome].river;
+}
 
 /**
- * The river (HW §6.2 step 6): with the biome's chance (GEN.BIOMES[b].river) it enters and leaves at
- * hex vertices or through the middle of `rim` edges — never through a gate — and keeps
- * GEN.RIVER_CLEAR_PX from gate centres (its banks off every corridor) and from the yard, and clear of
- * zones and extracts. Seeded candidates (two bends offset along the unnormalised perpendicular); the
- * first that passes wins, none passing — no river. Fords are added where the roads cross it fewer
- * than GEN.RIVER_MIN_CROSSINGS times, spread along it and away from the bridges.
+ * The river's course (HW §6.2 step 6) on a tile that rolled one (rollRiver): from a mouth on one edge
+ * to a mouth on another, RIVER_MIN_SPAN apart. A mouth is any point of a `rim` edge, or of a gate /
+ * home edge farther than GEN.RIVER_CLEAR_PX from its middle (the stretches toward its vertices) —
+ * never through a gate. The centre line keeps GEN.RIVER_CLEAR_PX from gate centres and from the yard,
+ * its banks off every corridor, RIVER_ZONE_CLEAR from zones, RIVER_EXTRACT_CLEAR from extracts, and runs
+ * deeper than RIVER_INNER_DEPTH between its mouths. The course is found on a RIVER_CELL grid of free
+ * cells (each clear by RIVER_CELL_MARGIN more): seeded mouth pairs in one connected region (the
+ * farther third of the candidates), then Dijkstra from one mouth to the other with integer step costs
+ * (10 / 14), a penalty near anything it keeps clear of and a seeded per-cell noise, so it meanders
+ * through the gaps; the cell path is simplified (RIVER_SIMPLIFY_PX, every stretch re-checked against
+ * the rules). On T1 mouths where no spawn may stand anyway (by a gate, by E0) are tried first. Fords are added where the roads cross it fewer than GEN.RIVER_MIN_CROSSINGS times; a pair
+ * that cannot get them is skipped; RIVER_PAIRS pairs without a course — none (planTile then redraws
+ * the zones, the second half of the RIVER_ZONE_REDRAWS layouts with a new yard shift too).
  */
-export function planRiver(ctx: GenCtx, def: TileDef, zones: readonly Zone[], site: Rect | null, rng: Rng): RiverPlan {
-  if (!(rng() < GEN.BIOMES[def.biome].river)) return { pts: [], fords: [] };
-  const anchors: Array<{ x: number; y: number }> = HEX_VERTICES.map((v) => ({ x: v.x, y: v.y }));
-  for (const e of def.edges) if (e.kind === "rim") anchors.push(hexGateCentre(e.slot));
-  const gates = gateCentres(def);
-  const clear2 = GEN.RIVER_CLEAR_PX * GEN.RIVER_CLEAR_PX;
-  const ok = (pts: readonly number[]): boolean => {
-    for (const g of gates) if (distSqPointPolyline(g.x, g.y, pts) < clear2) return false;
-    for (let i = 0; i + 3 < pts.length; i += 2) {
-      // Sample the centre line every ~256 px: inside (but its ends), clear of corridors, zones, the yard, extracts.
-      const ax = pts[i]!, ay = pts[i + 1]!, bx = pts[i + 2]!, by = pts[i + 3]!;
-      const n = Math.max(1, Math.ceil(Math.max(Math.abs(bx - ax), Math.abs(by - ay)) / 256));
-      for (let s = 0; s <= n; s++) {
-        const x = ax + ((bx - ax) * s) / n, y = ay + ((by - ay) * s) / n;
-        const atEnd = (i === 0 && s === 0) || (i + 4 >= pts.length && s === n);
-        if (!atEnd && hexDepth(x, y) < 0) return false;
-        for (const g of gates) if (circleHitsCorridor(g.slot, x, y, RIVER_HALF_WIDTH + RIVER_BANK + 96)) return false;
-        for (const z of zones) if (rectDist2(z.rect, x, y) < RIVER_ZONE_CLEAR * RIVER_ZONE_CLEAR) return false;
-        if (site && rectDist2(site, x, y) < clear2) return false;
-        for (const e of ctx.extracts) if (d2(e.x, e.y, x, y) < RIVER_EXTRACT_CLEAR * RIVER_EXTRACT_CLEAR) return false;
+export function planRiver(ctx: GenCtx, def: TileDef, zones: readonly Zone[], yard: Rect | null, rng: Rng): RiverPlan {
+  const extracts = ctx.extracts;
+  const cols = Math.ceil(TILE.SIZE / RIVER_CELL), rows = cols, n = cols * rows;
+  const centre = (i: number): [number, number] => [(i % cols) * RIVER_CELL + RIVER_CELL / 2, Math.floor(i / cols) * RIVER_CELL + RIVER_CELL / 2];
+  const free = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const [x, y] = centre(i);
+    if (hexDepth(x, y) < RIVER_INNER_DEPTH + RIVER_CELL_MARGIN) continue;
+    if (riverPointOk(def, zones, yard, extracts, x, y, RIVER_CELL_MARGIN)) free[i] = 1;
+  }
+  // Mouths: along every edge (half a step off its vertices, so a mouth is on one edge only), the
+  // course starting at the first free cell inward from it.
+  const mouths: Mouth[] = [];
+  const half = R / 2;
+  for (const e of def.edges) {
+    for (let u = -half + RIVER_MOUTH_STEP / 2; u < half; u += RIVER_MOUTH_STEP) {
+      if (e.kind !== "rim" && Math.abs(u) < GEN.RIVER_CLEAR_PX) continue;
+      const m = edgeToXY(e.slot, u, 0);
+      for (let v = RIVER_INNER_DEPTH; v <= 2 * RIVER_INNER_DEPTH; v += RIVER_CELL) {
+        const p = edgeToXY(e.slot, u, v);
+        const cell = Math.floor(p.y / RIVER_CELL) * cols + Math.floor(p.x / RIVER_CELL);
+        if (!free[cell]) continue;
+        if (riverStretchOk(def, zones, yard, extracts, m.x, m.y, p.x, p.y, false)) mouths.push({ slot: e.slot, x: m.x, y: m.y, ex: p.x, ey: p.y, cell });
+        break;
       }
     }
-    return true;
+  }
+  if (mouths.length < 2) return { pts: [], fords: [] };
+  // Regions of free cells (8-connected, no corner cutting): a pair of mouths must share one.
+  const region = new Int32Array(n).fill(-1);
+  const queue = new Int32Array(n);
+  const step = (i: number, k: number): number => {
+    const c = i % cols, r = Math.floor(i / cols);
+    const [dc, dr] = NEIGHBOURS[k]!;
+    const nc = c + dc, nr = r + dr;
+    if (nc < 0 || nr < 0 || nc >= cols || nr >= rows) return -1;
+    const j = nr * cols + nc;
+    if (!free[j]) return -1;
+    if (dc !== 0 && dr !== 0 && (!free[r * cols + nc] || !free[nr * cols + c])) return -1;
+    return j;
   };
-  for (let t = 0; t < 60; t++) {
-    const a = anchors[Math.floor(rng() * anchors.length)]!;
-    const b = anchors[Math.floor(rng() * anchors.length)]!;
-    if (d2(a.x, a.y, b.x, b.y) < (R * 9) / 10 * ((R * 9) / 10)) continue;
-    const s1 = (rng() * 2 - 1) * 0.22, s2 = (rng() * 2 - 1) * 0.22;
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const p1 = { x: Math.round(a.x + dx / 3 - dy * s1), y: Math.round(a.y + dy / 3 + dx * s1) };
-    const p2 = { x: Math.round(a.x + (2 * dx) / 3 - dy * s2), y: Math.round(a.y + (2 * dy) / 3 + dx * s2) };
-    const pts = [a.x, a.y, p1.x, p1.y, p2.x, p2.y, b.x, b.y];
-    if (!ok(pts)) continue;
-    let bridges = 0;
-    const bridgeAt: Array<{ x: number; y: number }> = [];
-    for (const road of ctx.roads) {
-      if (road.kind === "rail") continue;
-      const c = polylineCrossings(road.pts, pts);
-      bridges += c.length;
-      bridgeAt.push(...c);
+  let regions = 0;
+  for (let i0 = 0; i0 < n; i0++) {
+    if (!free[i0] || region[i0] !== -1) continue;
+    let head = 0, tail = 0;
+    queue[tail++] = i0;
+    region[i0] = regions;
+    while (head < tail) {
+      const i = queue[head++]!;
+      for (let k = 0; k < 8; k++) {
+        const j = step(i, k);
+        if (j < 0 || region[j] !== -1) continue;
+        region[j] = regions;
+        queue[tail++] = j;
+      }
     }
-    const fords: Array<{ x: number; y: number }> = [];
-    for (const frac of [1 / 3, 2 / 3, 1 / 2, 1 / 6, 5 / 6]) {
-      if (bridges + fords.length >= GEN.RIVER_MIN_CROSSINGS) break;
-      const p = pointAlong(pts, frac);
-      if (hexDepth(p.x, p.y) < 600) continue;
-      if (bridgeAt.some((q) => d2(q.x, q.y, p.x, p.y) < 1_500 * 1_500)) continue;
-      if (fords.some((q) => d2(q.x, q.y, p.x, p.y) < 1_500 * 1_500)) continue;
-      fords.push(p);
-    }
-    if (bridges + fords.length < GEN.RIVER_MIN_CROSSINGS) continue;
+    regions++;
+  }
+  // Clearance in cells (chamfer distance to the nearest non-free cell) and the seeded noise: the costs.
+  const clr = chamferDistance(free, cols, rows);
+  const cost = new Int32Array(n);
+  for (let i = 0; i < n; i++) cost[i] = Math.max(0, RIVER_CLEAR_WANT - clr[i]!) * 6 + Math.floor(rng() * 9);
+  const shuffled = mouths.map((_, i) => i);
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const t = shuffled[i]!;
+    shuffled[i] = shuffled[j]!;
+    shuffled[j] = t;
+  }
+  // On T1 a mouth where no spawn may stand anyway (GATE.CLEAR.SPAWNS of a gate, E0_CLEAR_PX of E0)
+  // goes first: a mouth elsewhere cuts the spawn band and can leave a tile short of T1_SPAWNS_MIN.
+  const spawnFree = (m: Mouth): boolean => {
+    if (def.tier !== 1) return true;
+    if (def.edges.some((e) => e.kind === "gate" && d2(hexGateCentre(e.slot).x, hexGateCentre(e.slot).y, m.x, m.y) < GATE.CLEAR.SPAWNS * GATE.CLEAR.SPAWNS)) return true;
+    const e0 = extracts.find((e) => e.id === "E0");
+    return e0 !== undefined && d2(e0.x, e0.y, m.x, m.y) < EVAC.T1_SPAWN.E0_CLEAR_PX * EVAC.T1_SPAWN.E0_CLEAR_PX;
+  };
+  const order = [...shuffled.filter((i) => spawnFree(mouths[i]!)), ...shuffled.filter((i) => !spawnFree(mouths[i]!))];
+  const span2 = RIVER_MIN_SPAN * RIVER_MIN_SPAN;
+  let tried = 0;
+  for (const ai of order) {
+    if (tried >= RIVER_PAIRS) break;
+    const a = mouths[ai]!;
+    const all = mouths.filter((b) => b.slot !== a.slot && region[b.cell] === region[a.cell] && d2(a.x, a.y, b.x, b.y) >= span2);
+    const free = all.filter(spawnFree);
+    const cands = free.length > 0 ? free : all;
+    if (cands.length === 0) continue;
+    tried++;
+    // Longer rivers first: a seeded pick among the farthest third of the candidates.
+    cands.sort((p, q) => d2(a.x, a.y, q.x, q.y) - d2(a.x, a.y, p.x, p.y) || p.slot - q.slot || p.x - q.x || p.y - q.y);
+    const b = cands[Math.floor(rng() * Math.ceil(cands.length / 3))]!;
+    const path = riverCourse(a.cell, b.cell, n, cost, step);
+    if (!path) continue;
+    const course: number[] = [a.ex, a.ey];
+    for (let k = 1; k < path.length - 1; k++) course.push(...centre(path[k]!));
+    course.push(b.ex, b.ey);
+    const inner = simplifyCourse(course, (ax, ay, bx, by) => riverStretchOk(def, zones, yard, extracts, ax, ay, bx, by, true));
+    if (!inner) continue;
+    const pts = [a.x, a.y, ...inner, b.x, b.y];
+    const fords = riverFords(ctx, pts);
+    if (fords === null) continue;
     return { pts, fords };
   }
   return { pts: [], fords: [] };
 }
 
-/** The point at fraction `f` of the polyline's vertex-to-vertex steps (by segment count, not length: no square roots). */
-function pointAlong(pts: readonly number[], f: number): { x: number; y: number } {
-  const segs = pts.length / 2 - 1;
-  const s = Math.min(segs - 1, Math.floor(f * segs));
-  const k = f * segs - s;
-  const ax = pts[2 * s]!, ay = pts[2 * s + 1]!, bx = pts[2 * s + 2]!, by = pts[2 * s + 3]!;
-  return { x: Math.round(ax + (bx - ax) * k), y: Math.round(ay + (by - ay) * k) };
+/** Neighbour steps of the course search: four straight (cost 10), four diagonal (cost 14). */
+const NEIGHBOURS: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+/** Cells of clearance below which a course cell costs extra (it keeps to the middle of a gap). */
+const RIVER_CLEAR_WANT = 4;
+
+/** Chamfer distance (in cells, 8-neighbour) of every free cell to the nearest blocked one; integers. */
+function chamferDistance(free: Uint8Array, cols: number, rows: number): Int32Array {
+  const big = cols + rows;
+  const d = new Int32Array(cols * rows);
+  for (let i = 0; i < d.length; i++) d[i] = free[i] ? big : 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      if (d[i] === 0) continue;
+      let v = d[i]!;
+      if (c > 0) v = Math.min(v, d[i - 1]! + 1);
+      if (r > 0) {
+        v = Math.min(v, d[i - cols]! + 1);
+        if (c > 0) v = Math.min(v, d[i - cols - 1]! + 1);
+        if (c < cols - 1) v = Math.min(v, d[i - cols + 1]! + 1);
+      }
+      d[i] = v;
+    }
+  }
+  for (let r = rows - 1; r >= 0; r--) {
+    for (let c = cols - 1; c >= 0; c--) {
+      const i = r * cols + c;
+      if (d[i] === 0) continue;
+      let v = d[i]!;
+      if (c < cols - 1) v = Math.min(v, d[i + 1]! + 1);
+      if (r < rows - 1) {
+        v = Math.min(v, d[i + cols]! + 1);
+        if (c < cols - 1) v = Math.min(v, d[i + cols + 1]! + 1);
+        if (c > 0) v = Math.min(v, d[i + cols - 1]! + 1);
+      }
+      d[i] = v;
+    }
+  }
+  return d;
+}
+
+/**
+ * Cheapest course from cell `from` to cell `to` (Dijkstra, binary heap of (cost, cell) with the cell
+ * index breaking ties): a step costs 10 straight / 14 diagonal plus the cost of the cell it enters.
+ */
+function riverCourse(from: number, to: number, n: number, cost: Int32Array, step: (i: number, k: number) => number): number[] | null {
+  const dist = new Int32Array(n).fill(0x7fffffff);
+  const prev = new Int32Array(n).fill(-1);
+  const heapD: number[] = [];
+  const heapI: number[] = [];
+  const less = (a: number, b: number) => heapD[a]! < heapD[b]! || (heapD[a] === heapD[b] && heapI[a]! < heapI[b]!);
+  const swap = (a: number, b: number) => {
+    const d = heapD[a]!, i = heapI[a]!;
+    heapD[a] = heapD[b]!;
+    heapI[a] = heapI[b]!;
+    heapD[b] = d;
+    heapI[b] = i;
+  };
+  const push = (d: number, i: number) => {
+    heapD.push(d);
+    heapI.push(i);
+    for (let k = heapD.length - 1; k > 0; ) {
+      const p = (k - 1) >> 1;
+      if (!less(k, p)) break;
+      swap(k, p);
+      k = p;
+    }
+  };
+  const pop = (): [number, number] => {
+    const top: [number, number] = [heapD[0]!, heapI[0]!];
+    const ld = heapD.pop()!, li = heapI.pop()!;
+    if (heapD.length > 0) {
+      heapD[0] = ld;
+      heapI[0] = li;
+      for (let k = 0; ; ) {
+        const l = 2 * k + 1, r = l + 1;
+        let m = k;
+        if (l < heapD.length && less(l, m)) m = l;
+        if (r < heapD.length && less(r, m)) m = r;
+        if (m === k) break;
+        swap(k, m);
+        k = m;
+      }
+    }
+    return top;
+  };
+  dist[from] = 0;
+  push(0, from);
+  while (heapD.length > 0) {
+    const [d, i] = pop();
+    if (d !== dist[i]) continue;
+    if (i === to) break;
+    for (let k = 0; k < 8; k++) {
+      const j = step(i, k);
+      if (j < 0) continue;
+      const nd = d + (k < 4 ? 10 : 14) + cost[j]!;
+      if (nd < dist[j]!) {
+        dist[j] = nd;
+        prev[j] = i;
+        push(nd, j);
+      }
+    }
+  }
+  if (prev[to] === -1 && to !== from) return null;
+  const path: number[] = [];
+  for (let i = to; i !== -1; i = prev[i]!) path.push(i);
+  return path.reverse();
+}
+
+/**
+ * Douglas–Peucker over the course (flat [x, y, …]), squared distances only: a stretch stays straight
+ * when every point between its ends is within RIVER_SIMPLIFY_PX of it and `ok` passes it; else it
+ * splits at its farthest point (or its middle). Ends are kept; null when a stretch between two
+ * neighbouring points of the path fails `ok` (the course is unusable).
+ */
+function simplifyCourse(pts: readonly number[], ok: (ax: number, ay: number, bx: number, by: number) => boolean): number[] | null {
+  const m = pts.length / 2;
+  const keep = new Uint8Array(m);
+  keep[0] = 1;
+  keep[m - 1] = 1;
+  const stack: Array<[number, number]> = [[0, m - 1]];
+  const tol2 = RIVER_SIMPLIFY_PX * RIVER_SIMPLIFY_PX;
+  while (stack.length > 0) {
+    const [i, j] = stack.pop()!;
+    const ax = pts[2 * i]!, ay = pts[2 * i + 1]!, bx = pts[2 * j]!, by = pts[2 * j + 1]!;
+    if (j - i < 2) {
+      // Neighbouring cells of the searched path: their stretch must pass as it is.
+      if (!ok(ax, ay, bx, by)) return null;
+      continue;
+    }
+    const ll = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
+    let worst = -1, at = -1;
+    for (let k = i + 1; k < j; k++) {
+      const cr = (bx - ax) * (pts[2 * k + 1]! - ay) - (by - ay) * (pts[2 * k]! - ax);
+      const dev = cr * cr;
+      if (dev > worst) {
+        worst = dev;
+        at = k;
+      }
+    }
+    if (worst <= tol2 * ll && ok(ax, ay, bx, by)) continue;
+    const k = worst > tol2 * ll ? at : (i + j) >> 1;
+    keep[k] = 1;
+    stack.push([i, k], [k, j]);
+  }
+  const out: number[] = [];
+  for (let k = 0; k < m; k++) if (keep[k]) out.push(pts[2 * k]!, pts[2 * k + 1]!);
+  return out;
+}
+
+/**
+ * Fords of a river course (null: it cannot get GEN.RIVER_MIN_CROSSINGS): where the roads (not the rail)
+ * cross it are bridges; fords fill up to the minimum at fractions of its length (Chebyshev steps, no
+ * square roots), deeper than FORD_DEPTH and FORD_SEP from bridges and each other.
+ */
+function riverFords(ctx: GenCtx, pts: readonly number[]): Array<{ x: number; y: number }> | null {
+  const bridgeAt: Array<{ x: number; y: number }> = [];
+  for (const road of ctx.roads) if (road.kind !== "rail") bridgeAt.push(...polylineCrossings(road.pts, pts));
+  const fords: Array<{ x: number; y: number }> = [];
+  const sep2 = FORD_SEP * FORD_SEP;
+  for (const frac of [1 / 3, 2 / 3, 1 / 2, 1 / 6, 5 / 6, 1 / 4, 3 / 4]) {
+    if (bridgeAt.length + fords.length >= GEN.RIVER_MIN_CROSSINGS) break;
+    const p = pointAlong(pts, frac);
+    if (hexDepth(p.x, p.y) < FORD_DEPTH) continue;
+    if (bridgeAt.some((q) => d2(q.x, q.y, p.x, p.y) < sep2) || fords.some((q) => d2(q.x, q.y, p.x, p.y) < sep2)) continue;
+    fords.push(p);
+  }
+  return bridgeAt.length + fords.length >= GEN.RIVER_MIN_CROSSINGS ? fords : null;
+}
+
+/** The point at fraction `f` of a polyline's length, measured in Chebyshev steps (max |dx|, |dy|: integers, no square roots). */
+export function pointAlong(pts: readonly number[], f: number): { x: number; y: number } {
+  let total = 0;
+  for (let i = 0; i + 3 < pts.length; i += 2) total += Math.max(Math.abs(pts[i + 2]! - pts[i]!), Math.abs(pts[i + 3]! - pts[i + 1]!));
+  let left = f * total;
+  for (let i = 0; i + 3 < pts.length; i += 2) {
+    const ax = pts[i]!, ay = pts[i + 1]!, bx = pts[i + 2]!, by = pts[i + 3]!;
+    const len = Math.max(Math.abs(bx - ax), Math.abs(by - ay));
+    if (left <= len && len > 0) return { x: Math.round(ax + ((bx - ax) * left) / len), y: Math.round(ay + ((by - ay) * left) / len) };
+    left -= len;
+  }
+  return { x: pts[pts.length - 2]!, y: pts[pts.length - 1]! };
 }
 
 // ---------------------------------------------------------------- step 7: paint
 
+/** A bridge deck is this much wider than its road each side, within BRIDGE_REACH of the crossing. */
+const BRIDGE_PAD = 96;
+const BRIDGE_REACH = 4 * (RIVER_HALF_WIDTH + RIVER_BANK);
+
 /**
  * Ground of the tile (HW §6.2 step 7): forest by biome with RIM outside the hexagon, zone grounds,
  * the yard (GRAVEL, a CONCRETE pad in its middle), the river with its muddy banks, roads (BRIDGE where
- * they cross the water), fords (SHALLOW), then the rim again over everything painted past the edge.
+ * they cross the water, the deck BRIDGE_PAD wider), fords (SHALLOW), then the rim again over everything
+ * painted past the edge.
  */
 export function paintTile(ctx: GenCtx, def: TileDef, rng: Rng, zones: readonly Zone[], site: Rect | null, river: RiverPlan): void {
   const t = ctx.terrain;
@@ -493,6 +791,23 @@ export function paintTile(ctx: GenCtx, def: TileDef, rng: Rng, zones: readonly Z
       return kind;
     });
   });
+  // Bridge decks: BRIDGE_PAD px wider than the road each side near every crossing, so a road that
+  // crosses at a slant still leaves a walkable deck between the water rects.
+  if (river.pts.length > 0) {
+    const reach2 = BRIDGE_REACH * BRIDGE_REACH;
+    for (const road of ctx.roads) {
+      if (road.kind === "rail") continue;
+      for (const c of polylineCrossings(road.pts, river.pts)) {
+        t.paintPolyline(road.pts, road.width / 2 + BRIDGE_PAD, (old, i) => {
+          if (old !== TERRAIN.WATER) return old;
+          const x = (i % t.cols) * t.cell + t.cell / 2, y = Math.floor(i / t.cols) * t.cell + t.cell / 2;
+          if (d2(x, y, c.x, c.y) > reach2) return old;
+          t.roadMask[i] = ROAD_MASK.ASPHALT;
+          return TERRAIN.BRIDGE;
+        });
+      }
+    }
+  }
   for (const f of river.fords) {
     t.paintRect({ x: f.x - 256, y: f.y - 256, w: 512, h: 512 }, (old, i) => {
       if (old !== TERRAIN.WATER) return old;
@@ -513,7 +828,8 @@ export function paintTile(ctx: GenCtx, def: TileDef, rng: Rng, zones: readonly Z
  * the first point of the band that passes (depths in a seeded order), the next search STEP_PX further
  * on, else SPAWN_WALK_PX on. The walk starts at the home edge's middle (always excluded: E0), at
  * SPAWN_STARTS offsets; the start that fits the most spawns wins. A tile that stays under
- * EVAC.T1_SPAWNS_MIN this way walks again with MIN_SEP_PX as the step. Reserved like the Steppe's spawns.
+ * EVAC.T1_SPAWNS_MIN this way walks again with MIN_SEP_PX as the step, from every phase of that step.
+ * Reserved like the Steppe's spawns.
  */
 export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: ReadonlyArray<readonly number[]>): void {
   const S = EVAC.T1_SPAWN;
@@ -560,7 +876,9 @@ export function placeT1Spawns(ctx: GenCtx, def: TileDef, rng: Rng, porter: Reado
   for (const step of [S.STEP_PX, S.MIN_SEP_PX]) {
     if (best.length >= EVAC.T1_SPAWNS_MIN) break;
     const stepSamples = Math.round(step / SPAWN_WALK_PX);
-    for (const off of SPAWN_STARTS) {
+    // The packed walk tries every phase of its step (a river's two mouths can cost the 8 starts a spawn).
+    const starts = step === S.STEP_PX ? SPAWN_STARTS : Array.from({ length: stepSamples }, (_, i) => i);
+    for (const off of starts) {
       const got: Array<{ x: number; y: number; slot: EdgeSlot }> = [];
       for (let k = 0; k < samples.length; ) {
         const pts = samples[(origin + off + k) % samples.length]!;
@@ -603,7 +921,8 @@ export function porterRoads(def: TileDef, roads: RoadPlan, ring2: (key: string) 
 /**
  * The T2 paid exit "Smuggler's Exit" (HW §8.1, EVAC.PAID): the point farthest from every gate centre
  * (on a 128 px grid) that is ≥ GATE_CLEAR_PX from them, ≥ SITE_CLEAR_PX from the yard, deeper than
- * EDGE_DEPTH_PX, off zones, water and anything placed; closes EVAC.EARLY_CLOSE_MS before the wipe.
+ * EDGE_DEPTH_PX, off zones, water and anything placed, RIVER_EXTRACT_CLEAR from the river; closes
+ * EVAC.EARLY_CLOSE_MS before the wipe.
  */
 export function placePaidExit(ctx: GenCtx, def: TileDef, site: Rect | null): ExtractSpot | null {
   if (EVAC.BY_TIER[def.tier] !== "paid") return null;
@@ -623,6 +942,7 @@ export function placePaidExit(ctx: GenCtx, def: TileDef, site: Rect | null): Ext
       const k = ctx.terrain.kindAt(x, y);
       if (k === TERRAIN.WATER || k === TERRAIN.SHALLOW || k === TERRAIN.RIM) continue;
       if (!ctx.free({ x: x - r - 64, y: y - r - 64, w: 2 * (r + 64), h: 2 * (r + 64) }, 0)) continue;
+      if (ctx.river.length > 0 && distSqPointPolyline(x, y, ctx.river) < RIVER_EXTRACT_CLEAR * RIVER_EXTRACT_CLEAR) continue;
       best = { x, y, d: dmin };
     }
   }

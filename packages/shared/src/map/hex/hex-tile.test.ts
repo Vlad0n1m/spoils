@@ -19,7 +19,7 @@ import { lockedRooms, matchCollisionIndex } from "../locks.js";
 import { getCollisionIndex, hasSiteOverlay, mapHash, setSiteKind, siteKindOn, siteOverlay, terrainAt } from "../query.js";
 import { TERRAIN, type MapData } from "../types.js";
 import { hexLayout } from "./layout.js";
-import { placeZones, planEdges } from "./plan.js";
+import { placeZones, planEdges, polylineCrossings } from "./plan.js";
 import { tileRecipe } from "./recipe.js";
 import { siteField, siteWalkPatch, SITE_REQUIRED_ANCHORS } from "./site.js";
 import { HEX_VERTICES, edgeToXY, hexCellInside, hexDepth, hexGateCentre } from "./shape.js";
@@ -321,4 +321,58 @@ test("hex tile: validateTile catches what it must (HW §6.8)", () => {
   assert.match(errs(T1, (m) => (m.spawns = m.spawns.slice(0, 10))), /spawns \(min 24\)/);
   assert.match(errs(T1, (m) => m.spawns.push({ x: TILE.HEX.CX, y: TILE.HEX.CY, side: 0 })), /outside the band/);
   assert.match(errs(T2, (m) => m.npcPosts!.push({ ...m.npcPosts![0]!, x: g.x + 300, y: g.y + 300 })), /NPC post/);
+  // Spec clearances checked rather than trusted to construction.
+  const deep = edgeToXY(g.slot as EdgeSlot, 0, GATE.ARRIVALS.V_MAX + 400);
+  assert.match(errs(T2, (m) => (m.gates![0]!.arrivals[0] = deep)), /outside the band/);
+  const e0 = T1.extracts.find((e) => e.id === "E0")!;
+  const nearE0 = T1.spawns.find((sp) => Math.hypot(sp.x - e0.x, sp.y - e0.y) < EVAC.T1_SPAWN.E0_CLEAR_PX + 1_500)!;
+  assert.match(errs(T1, (m) => m.spawns.push({ ...nearE0, x: Math.round((nearE0.x + e0.x) / 2), y: Math.round((nearE0.y + e0.y) / 2) })), /of E0/);
+  const homeRoad = T1.roads.find((r) => r.kind === "asphalt" && r.pts[0] === hexGateCentre(T1.edges!.find((e) => e.kind === "home")!.slot as EdgeSlot).x)!;
+  assert.match(errs(T1, (m) => m.spawns.push({ x: homeRoad.pts[2]!, y: homeRoad.pts[3]!, side: 0 })), /porter road/);
+  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { ...m.zones[0]!.rect, x: 400 } })), /of the hex edge/);
+  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { x: m.site!.field.x - 300, y: m.site!.field.y - 300, w: 400, h: 400 } })), /of the yard field/);
+  // Roads.
+  assert.match(errs(T1, (m) => (m.roads = m.roads.filter((r) => r !== homeRoad))), /no road from the home edge/);
+  assert.match(errs(T1, (m) => (m.roads = m.roads.map((r) => (r === homeRoad ? { ...r, kind: "dirt", width: GEN.ROAD_DIRT_PX } : r)))), /is dirt \(want asphalt\)/);
+  assert.match(errs(T2, (m) => (m.roads = m.roads.map((r) => ({ ...r, width: r.width + 2 })))), /wide/);
+  assert.match(errs(T2, (m) => (m.roads = m.roads.filter((r) => !m.gates!.some((q) => q.x === r.pts[0] && q.y === r.pts[1])))), /gate roads into the yard/);
+  // The yard base, the idle set, yard posts, island corridors, the garrison.
+  const yr = T2.site!.rect;
+  const inYard = (q: { x: number; y: number }) => q.x >= yr.x && q.y >= yr.y && q.x < yr.x + yr.w && q.y < yr.y + yr.h;
+  assert.match(errs(T2, (m) => (m.rects = m.rects.filter((q) => !(q.k === "sandbags" && inYard(q))).concat(m.rects.filter((q) => q.k === "sandbags" && inYard(q)).slice(1)))), /yard base covers/);
+  const sides = [[yr.x + 32, yr.y + 24, yr.w - 64, 16], [yr.x + 32, yr.y + yr.h - 40, yr.w - 64, 16], [yr.x + 24, yr.y + 72, 16, yr.h - 144], [yr.x + yr.w - 40, yr.y + 72, 16, yr.h - 144]] as const;
+  assert.match(errs(T2, (m) => m.rects.push(...sides.map(([x, y, w, h]) => ({ x, y, w, h, f: SOLID.ALL, k: "fence" as const })))), /fence passes/);
+  assert.match(errs(T2, (m) => (m.site!.sets[0] = { ...m.site!.sets[0]!, rects: [], circles: [] })), /idle set: 0 covers/);
+  assert.match(errs(T2, (m) => (m.npcPosts = m.npcPosts!.filter((p) => p.kind !== "site"))), /yard posts/);
+  const oil = T2.site!.sets[1]!;
+  assert.match(errs(T2, (m) => m.site!.sets[1]!.rects.push({ ...oil.rects[0]!, x: oil.rects[0]!.x + oil.rects[0]!.w + 40 })), /islands closer than/);
+  assert.match(errs(T2, (m) => (m.npcPosts = m.npcPosts!.filter((p) => p.kind === "site"))), /garrison/);
+  // The river: a mouth through a gate, no crossings.
+  const RV = [...maps.values()].find((m) => m.river.length > 0)!;
+  assert.deepEqual(validateTile(RV).errors, []);
+  const gm = edgeToXY(RV.gates![0]!.slot as EdgeSlot, 600, 0);
+  assert.match(errs(RV, (m) => (m.river = [gm.x, gm.y, ...m.river.slice(2)])), /through the middle of gate edge|within 1500 of gate/);
+  assert.match(errs(RV, (m) => {
+    m.roads = m.roads.filter((r) => r.kind === "rail" || polylineCrossings(r.pts, m.river).length === 0);
+    m.terrain = m.terrain.map((k) => ((k & 0x7f) === TERRAIN.SHALLOW ? TERRAIN.WATER : k));
+  }), /river crossed 0 \+ 0 times/);
+});
+
+test("hex docs: the HW §0 row of the tile generator names every value tile.ts and site.ts export, and every name in it exists", async () => {
+  // No skip: a missing spec or a reworded row fails here instead of turning the guard off.
+  const p = fileURLToPath(new URL("../../../../../docs/HEX_WORLD.md", import.meta.url));
+  const row = readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("| `map/hex/{recipe,biomes,plan,gates,site,tile}.ts`"));
+  assert.ok(row !== undefined, "the HW §0 table has no row of map/hex/{recipe,biomes,plan,gates,site,tile}.ts");
+  const cols = row.split(" | ");
+  const ticks = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
+  const named = new Set(ticks(row));
+  const mods = { tile: (await import("./tile.js")) as Record<string, unknown>, site: (await import("./site.js")) as Record<string, unknown> };
+  const query = (await import("../query.js")) as Record<string, unknown>;
+  const missing: string[] = [];
+  for (const [m, mod] of Object.entries(mods)) for (const name of Object.keys(mod)) if (!named.has(name)) missing.push(`${m}.${name}`);
+  assert.deepEqual(missing, [], "add the export to the tile generator row of the HW §0 table");
+  // Objects and functions the row lists (its 2nd and 3rd columns) are exports of tile.ts, site.ts or map/query.ts.
+  const listed = [...ticks(cols[1]!), ...ticks(cols[2]!)].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+  const unknown = listed.filter((n) => !(n in mods.tile) && !(n in mods.site) && !(n in query));
+  assert.deepEqual(unknown, [], "the HW §0 row names something tile.ts / site.ts / map/query.ts do not export");
 });

@@ -1,7 +1,7 @@
 {
   "layoutId": "s1a",
   "genVersion": 1,
-  "worldDigest": "9e5dacc7",
+  "worldDigest": "5e1e501c",
   "tiles": [
     {
       "key": "1,0",
@@ -9,7 +9,7 @@
       "name": "Mill Creek",
       "tier": 1,
       "biome": "farmland",
-      "hash": "2fd6a895",
+      "hash": "3db69aeb",
       "zones": [
         {
           "id": "z0",
@@ -121,7 +121,7 @@
       "name": "Larkspur",
       "tier": 1,
       "biome": "farmland",
-      "hash": "86f9ee45",
+      "hash": "4d1e1d3d",
       "zones": [
         {
           "id": "z0",
@@ -233,7 +233,7 @@
       "name": "Northgate Fields",
       "tier": 1,
       "biome": "farmland",
-      "hash": "cc40c57f",
+      "hash": "611eb748",
       "zones": [
         {
           "id": "z0",
@@ -345,7 +345,7 @@
       "name": "Copper Hollow",
       "tier": 1,
       "biome": "steppe",
-      "hash": "db68a03c",
+      "hash": "13958e60",
       "zones": [
         {
           "id": "z0",
@@ -457,7 +457,7 @@
       "name": "Southwind",
       "tier": 1,
       "biome": "steppe",
-      "hash": "abcc639e",
+      "hash": "46247f9c",
       "zones": [
         {
           "id": "z0",
@@ -569,7 +569,7 @@
       "name": "Old Pike",
       "tier": 1,
       "biome": "steppe",
-      "hash": "4bd697bd",
+      "hash": "a8c5dff4",
       "zones": [
         {
           "id": "z0",
@@ -681,7 +681,7 @@
       "name": "Saltmarsh",
       "tier": 2,
       "biome": "badlands",
-      "hash": "1bbb026a",
+      "hash": "3ff166d5",
       "zones": [
         {
           "id": "z0",
@@ -777,7 +777,7 @@
       "name": "Cinder Flats",
       "tier": 2,
       "biome": "badlands",
-      "hash": "1c0f5a25",
+      "hash": "e16ba6d2",
       "zones": [
         {
           "id": "z0",
@@ -873,7 +873,7 @@
       "name": "Ridgeback",
       "tier": 2,
       "biome": "badlands",
-      "hash": "c12da6eb",
+      "hash": "0546aa1f",
       "zones": [
         {
           "id": "z0",
@@ -969,7 +969,7 @@
       "name": "Ironwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "452c824c",
+      "hash": "f0f5be2c",
       "zones": [
         {
           "id": "z0",
@@ -1071,7 +1071,7 @@
       "name": "Fernwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "e1b5d195",
+      "hash": "a9066c2b",
       "zones": [
         {
           "id": "z0",
@@ -1173,7 +1173,7 @@
       "name": "Greywater",
       "tier": 2,
       "biome": "forest",
-      "hash": "5d3c75cf",
+      "hash": "889f62ea",
       "zones": [
         {
           "id": "z0",
@@ -1275,49 +1275,49 @@
       "name": "Dustbowl",
       "tier": 2,
       "biome": "steppe",
-      "hash": "809abca0",
+      "hash": "b0a0067b",
       "zones": [
         {
           "id": "z0",
-          "name": "East Rail Yard",
+          "name": "Southeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [11520, 6144, 2932, 3188]
+          "rect": [8960, 11264, 2996, 3188]
         },
         {
           "id": "z1",
           "name": "Southwest Farm",
           "kind": "farm",
           "tier": 2,
-          "rect": [4352, 11520, 2996, 2868]
+          "rect": [4352, 11264, 2932, 2996]
         },
         {
           "id": "z2",
-          "name": "Northeast Village",
+          "name": "West Village",
           "kind": "village",
           "tier": 2,
-          "rect": [8960, 1792, 2932, 2932]
+          "rect": [1792, 6400, 2868, 2868]
         },
         {
           "id": "z3",
-          "name": "West Sawmill",
+          "name": "Northwest Sawmill",
           "kind": "lumber",
           "tier": 2,
-          "rect": [1536, 6912, 2445, 2509]
+          "rect": [4352, 2048, 2317, 2381]
         },
         {
           "id": "z4",
-          "name": "Southeast Village",
+          "name": "Northeast Village",
           "kind": "village",
           "tier": 2,
-          "rect": [9472, 12288, 2445, 2253]
+          "rect": [9472, 2048, 2573, 2253]
         },
         {
           "id": "z5",
-          "name": "Northwest Village",
+          "name": "East Village",
           "kind": "village",
           "tier": 2,
-          "rect": [4608, 1792, 2317, 2253]
+          "rect": [12544, 7168, 2253, 2253]
         }
       ],
       "gates": [
@@ -1358,12 +1358,12 @@
           "y": 4662
         }
       ],
-      "site": [5888, 5824, 4096, 4096],
+      "site": [6272, 5760, 4096, 4096],
       "bosses": [
         {
           "kind": "warden",
-          "x": 13334,
-          "y": 6658
+          "x": 10836,
+          "y": 11778
         }
       ],
       "evacs": [
@@ -1383,7 +1383,7 @@
       "name": "Brimstone Gap",
       "tier": 2,
       "biome": "steppe",
-      "hash": "b9c98bd2",
+      "hash": "ef80f0f7",
       "zones": [
         {
           "id": "z0",
@@ -1491,49 +1491,49 @@
       "name": "Kestrel Ridge",
       "tier": 2,
       "biome": "steppe",
-      "hash": "aaa7c1d9",
+      "hash": "acf94e75",
       "zones": [
         {
           "id": "z0",
-          "name": "Northwest Rail Yard",
+          "name": "Northeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4352, 2048, 3060, 3060]
+          "rect": [8960, 2048, 3124, 3060]
         },
         {
           "id": "z1",
-          "name": "Northeast Fuel Stop",
+          "name": "East Fuel Stop",
           "kind": "gas",
           "tier": 2,
-          "rect": [8960, 1792, 2932, 2868]
+          "rect": [11776, 6912, 2932, 2868]
         },
         {
           "id": "z2",
-          "name": "West Village",
+          "name": "Southeast Village",
           "kind": "village",
           "tier": 2,
-          "rect": [1792, 6400, 2932, 2868]
+          "rect": [8960, 11520, 2932, 2996]
         },
         {
           "id": "z3",
-          "name": "East Farm",
+          "name": "West Farm",
           "kind": "farm",
           "tier": 2,
-          "rect": [12288, 6656, 2445, 2637]
+          "rect": [1536, 7168, 2573, 2381]
         },
         {
           "id": "z4",
-          "name": "Southeast Farm",
+          "name": "Northwest Farm",
           "kind": "farm",
           "tier": 2,
-          "rect": [9472, 12288, 2381, 2253]
+          "rect": [4608, 1792, 2573, 2381]
         },
         {
           "id": "z5",
           "name": "Southwest Fuel Stop",
           "kind": "gas",
           "tier": 2,
-          "rect": [4608, 12288, 2253, 2317]
+          "rect": [4608, 12032, 2253, 2573]
         }
       ],
       "gates": [
@@ -1578,7 +1578,7 @@
       "bosses": [
         {
           "kind": "warden",
-          "x": 6459,
+          "x": 11114,
           "y": 2554
         }
       ],
@@ -1599,7 +1599,7 @@
       "name": "Blackrock",
       "tier": 3,
       "biome": "badlands",
-      "hash": "642a61e4",
+      "hash": "300b9c80",
       "zones": [
         {
           "id": "z0",
@@ -1679,7 +1679,7 @@
       "name": "Hollow Sands",
       "tier": 3,
       "biome": "badlands",
-      "hash": "24d6252b",
+      "hash": "3727ec98",
       "zones": [
         {
           "id": "z0",
@@ -1759,7 +1759,7 @@
       "name": "Stormbreak",
       "tier": 3,
       "biome": "badlands",
-      "hash": "223ec37c",
+      "hash": "5144c3d0",
       "zones": [
         {
           "id": "z0",
@@ -1839,7 +1839,7 @@
       "name": "Rustmoor",
       "tier": 3,
       "biome": "industrial",
-      "hash": "92ea05ec",
+      "hash": "8b99751e",
       "zones": [
         {
           "id": "z0",
@@ -1907,7 +1907,7 @@
       "name": "Bonefield",
       "tier": 3,
       "biome": "industrial",
-      "hash": "46e10944",
+      "hash": "bec37f37",
       "zones": [
         {
           "id": "z0",
@@ -1975,7 +1975,7 @@
       "name": "Frostline",
       "tier": 3,
       "biome": "industrial",
-      "hash": "8cc2e744",
+      "hash": "4697f2f9",
       "zones": [
         {
           "id": "z0",
@@ -2043,7 +2043,7 @@
       "name": "The Furnace",
       "tier": 4,
       "biome": "industrial",
-      "hash": "1cf9f6e5",
+      "hash": "4ec5362d",
       "zones": [
         {
           "id": "z0",
@@ -2116,7 +2116,7 @@
       "name": "Deadlight",
       "tier": 4,
       "biome": "industrial",
-      "hash": "8b0b1014",
+      "hash": "95ab16db",
       "zones": [
         {
           "id": "z0",
@@ -2189,7 +2189,7 @@
       "name": "Black Pylon",
       "tier": 4,
       "biome": "industrial",
-      "hash": "e34d9680",
+      "hash": "578d6540",
       "zones": [
         {
           "id": "z0",
@@ -2262,7 +2262,7 @@
       "name": "Ashfall",
       "tier": 3,
       "biome": "forest",
-      "hash": "ab0a41cb",
+      "hash": "a8b6894f",
       "zones": [
         {
           "id": "z0",
@@ -2336,7 +2336,7 @@
       "name": "Gallows Pass",
       "tier": 3,
       "biome": "forest",
-      "hash": "5af876b3",
+      "hash": "17fb6808",
       "zones": [
         {
           "id": "z0",
@@ -2410,7 +2410,7 @@
       "name": "Vanta Wood",
       "tier": 3,
       "biome": "forest",
-      "hash": "f78356f8",
+      "hash": "58f01c37",
       "zones": [
         {
           "id": "z0",

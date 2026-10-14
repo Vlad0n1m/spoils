@@ -12,19 +12,21 @@
  *   3. the event yard on T2–T4 (site.ts placeYard), first;
  *   4. POI zones in the hex corners, the T1 centre zone (recipe.ts, plan.ts placeZones);
  *   5. roads: zone streets, gate and home roads to the hub, MST + 1 between the zones (planRoads);
- *   6. the river by biome (planRiver);
+ *   6. the river by biome (rollRiver, planRiver): a rolled river without a course redraws the zones
+ *      (steps 1–6 are planTile);
  *   7. paintTile, reserveTerrain;
  *   8. the T2 paid exit, the yard base and every building set, POI layouts by kind, hunter cabins
  *      (T1 / T2), T1 spawns, gate covers, props (road cars, arrival screens, the wild), spots, bosses;
  *   9. the walk flood: arrival points, unreachable spots out, density to TILE_SPOTS, ambient, NPC
- *      posts (zone camps, building posts, yard posts, road camps), validateTile, the lock layer.
+ *      posts (zone camps, building posts, yard posts, road camps), the garrison (zone posts, outposts:
+ *      NPC_TILE), validateTile, the lock layer.
  */
 import { PLAYER, WORLD } from "../../constants.js";
 import { SOLID, buildCollisionIndex, type Rect } from "../../geometry.js";
-import { POI_GARRISON } from "../../npc.js";
+import { NPC, POI_GARRISON, garrisonRange, rollNpcSpawns } from "../../npc.js";
 import { RES_PLAN } from "../../resource-events.js";
 import { TILE_SPOTS } from "../../tile-loot.js";
-import { EVAC, GATE, GEN, SITE_KINDS, TILE, type EdgeSlot, type TileTier } from "../../world-rules.js";
+import { EVAC, GATE, GEN, NPC_TILE, SITE_KINDS, TILE, type EdgeSlot, type TileTier } from "../../world-rules.js";
 import { ALL, GenCtx, reserveTerrain } from "../context.js";
 import { buildHexZone, hunterCabins, zoneSigns } from "../pois.js";
 import { roadCars, wildProps } from "../props.js";
@@ -50,8 +52,11 @@ import {
   placeTileWildSpots,
   settleTileSpots,
 } from "../spots.js";
-import { BOSS_CHANCE } from "../steppe.js";
+import { BOSS_CHANCE, CAMP_BY_TIER, RIVER_BANK, RIVER_HALF_WIDTH } from "../steppe.js";
 import {
+  TERRAIN,
+  TERRAIN_INDOOR,
+  TERRAIN_KIND_MASK,
   type BossKind,
   type MapCircle,
   type MapData,
@@ -59,8 +64,9 @@ import {
   type NpcPost,
   type TileGate,
   type WalkGrid,
+  type Zone,
 } from "../types.js";
-import { overlaps } from "../util.js";
+import { distSqPointPolyline, overlaps } from "../util.js";
 import { arrivalVisibility, chooseArrivals, circleHitsCorridor, placeCovers, placeScreens, rectHitsCorridor } from "./gates.js";
 import { hexMapId, parseHexMapId } from "./coords.js";
 import { hexLayout, layoutTile, type HexLayout } from "./layout.js";
@@ -74,13 +80,21 @@ import {
   planRiver,
   planRoads,
   porterRoads,
+  polylineCrossings,
   rectDist2,
   paintTile,
+  RIVER_EXTRACT_CLEAR,
+  RIVER_INNER_DEPTH,
+  RIVER_ZONE_CLEAR,
+  rollRiver,
+  RIVER_ZONE_REDRAWS,
+  type RiverPlan,
+  type RoadPlan,
   type TileDef,
 } from "./plan.js";
-import { tileRecipe } from "./recipe.js";
+import { tileRecipe, type ZonePlan } from "./recipe.js";
 import { SITE_REQUIRED_ANCHORS, buildSiteSets, buildYardBase, convoyPathOf, placeYard, reserveYard, siteField } from "./site.js";
-import { edgeToXY, hexDepth, hexGateCentre } from "./shape.js";
+import { edgeToXY, hexDepth, hexGateCentre, hexNearestEdge, xyToEdge } from "./shape.js";
 
 export type { TileDef } from "./plan.js";
 
@@ -167,11 +181,27 @@ export interface GenerateTileOpts {
   validate?: "full" | "basic" | "none";
 }
 
+/** Steps 1–6 of a tile (HW §6.2): the context with the edges, the yard rect, zones, roads and river planned, nothing painted. */
+export interface TilePlan {
+  ctx: GenCtx;
+  gateSlots: EdgeSlot[];
+  gates: Array<{ slot: EdgeSlot; x: number; y: number }>;
+  /** The yard rect and its field (T2–T4), else null. */
+  yard: Rect | null;
+  field: Rect | null;
+  /** The recipe's zones (plans) and the ones placed. */
+  plans: ZonePlan[];
+  zones: Zone[];
+  roads: RoadPlan;
+  river: RiverPlan;
+}
+
 /**
- * Build a tile. `strict` (default) throws when validateTile reports errors; `strict: false` returns
- * the map with its report for inspection.
+ * Plan a tile (HW §6.2 steps 1–6): the square frame, gate corridors and the T1 extracts, the yard,
+ * the zones, roads and the river — every placement rule decided, nothing built yet. generateTile
+ * continues from it; tests read the plan without building the POIs.
  */
-export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: MapData; report: TileReport } {
+export function planTile(def: TileDef): TilePlan {
   const size = TILE.SIZE;
   const ctx = new GenCtx(def.seed, size, size, TILE.BLOCK, WORLD.BORDER, TILE.TERRAIN_CELL, true);
   const W = ctx.width, H = ctx.height, Bd = ctx.border;
@@ -185,17 +215,54 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   const gates = gateCentres(def);
   // 2. edges.
   planEdges(ctx, def);
-  // 3. the yard (T2–T4).
-  const yard = def.tier >= 2 ? placeYard(ctx.rng("site"), gates, GATE.CLEAR.SITE) : null;
-  const field = yard ? siteField(yard) : null;
-  // 4. zones.
+  // 3. the yard (T2–T4), 4. zones, 5. roads, 6. river. A tile that rolls a river (its biome's chance)
+  // and finds no course for it redraws the zone layout, from the second half of the tries with a new
+  // yard shift too (RIVER_ZONE_REDRAWS layouts in all); none fits — the first layout without the river.
+  const siteRng = ctx.rng("site");
+  const placeSite = () => {
+    const rect = def.tier >= 2 ? placeYard(siteRng, gates, GATE.CLEAR.SITE) : null;
+    return { yard: rect, field: rect ? siteField(rect) : null };
+  };
   const plans = tileRecipe(def.tier, def.biome, TILE.BLOCK, ctx.rng("recipe"));
-  const zones = placeZones(ctx, def, plans, ctx.rng("zones"), field);
-  ctx.zones.push(...zones);
-  // 5. roads, 6. river, 7. ground.
-  const hub = yard ? { x: yard.x + yard.w / 2, y: yard.y + yard.h / 2 } : { x: TILE.HEX.CX, y: TILE.HEX.CY };
-  const roads = planRoads(ctx, def, zones, hub, ctx.rng("roads"));
-  const river = planRiver(ctx, def, zones, field, ctx.rng("river"));
+  const zoneRng = ctx.rng("zones");
+  const riverRng = ctx.rng("river");
+  const wantRiver = rollRiver(def, riverRng);
+  type Layout = { yard: Rect | null; field: Rect | null; zones: Zone[]; roads: RoadPlan; river: RiverPlan };
+  const layoutOnce = (site: { yard: Rect | null; field: Rect | null }, zones: Zone[], river: boolean): Layout => {
+    const { yard, field } = site;
+    const hub = yard ? { x: yard.x + yard.w / 2, y: yard.y + yard.h / 2 } : { x: TILE.HEX.CX, y: TILE.HEX.CY };
+    ctx.zones.splice(0, ctx.zones.length, ...zones);
+    ctx.roads.length = 0;
+    ctx.roadIds.length = 0;
+    const roads = planRoads(ctx, def, zones, hub, ctx.rng("roads"));
+    return { yard, field, zones, roads, river: river ? planRiver(ctx, def, zones, yard, riverRng) : { pts: [], fords: [] } };
+  };
+  let site = placeSite();
+  let first: { site: typeof site; zones: Zone[] } | null = null;
+  let got: Layout | null = null;
+  for (let a = 0; a < (wantRiver ? RIVER_ZONE_REDRAWS : 1); a++) {
+    if (a >= RIVER_ZONE_REDRAWS / 2 && def.tier >= 2) site = placeSite();
+    const zones = placeZones(ctx, def, plans, zoneRng, site.field);
+    if (first === null || zones.length > first.zones.length) first = { site, zones };
+    if (zones.length < plans.length && wantRiver) continue;
+    const l = layoutOnce(site, zones, wantRiver);
+    if (!wantRiver || l.river.pts.length > 0) {
+      got = l;
+      break;
+    }
+  }
+  const { yard, field, zones, roads, river } = got ?? layoutOnce(first!.site, first!.zones, false);
+  return { ctx, gateSlots, gates, yard, field, plans, zones, roads, river };
+}
+
+/**
+ * Build a tile. `strict` (default) throws when validateTile reports errors; `strict: false` returns
+ * the map with its report for inspection.
+ */
+export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: MapData; report: TileReport } {
+  const { ctx, gateSlots, gates, yard, field, plans, zones, roads, river } = planTile(def);
+  const W = ctx.width, H = ctx.height;
+  // 7. ground.
   paintTile(ctx, def, ctx.rng("forest"), zones, yard, river);
   reserveTerrain(ctx);
   // 8. extracts, the yard, POIs, spawns, covers, props, spots.
@@ -242,6 +309,7 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   const start0 = def.tier === 1 ? ctx.extracts.find((e) => e.id === "E0")! : edgeToXY(gateSlots[0]!, 0, GATE.ARRIVALS.V_MIN);
   let reached = floodWalk(g, start0.x, start0.y);
   const avoid: Rect[] = field ? [field] : [];
+  const zoneRects = zones.map((z) => z.rect);
   const screens: MapCircle[] = [];
   const tileGates: TileGate[] = [];
   const arrRng = ctx.rng("arrivals");
@@ -258,7 +326,7 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
     for (const tg of tileGates) {
       if (tg.arrivals.length >= GATE.ARRIVALS.COUNT) continue;
       const restart = round >= 2;
-      tg.arrivals = chooseArrivals(ctx, arrRng, tg.slot as EdgeSlot, idx, (x, y) => reached[walkCellOf(g, x, y)] === 1, avoid, screens, restart ? [] : tg.arrivals, restart ? 0 : undefined);
+      tg.arrivals = chooseArrivals(ctx, arrRng, tg.slot as EdgeSlot, idx, (x, y) => reached[walkCellOf(g, x, y)] === 1, avoid, screens, restart ? [] : tg.arrivals, restart ? 0 : undefined, zoneRects);
     }
     if (screens.length === stamped) {
       if (tileGates.every((tg) => tg.arrivals.length >= GATE.ARRIVALS.COUNT)) break;
@@ -299,6 +367,7 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   placeBuildingPosts(ctx);
   if (site) placeSitePosts(ctx, def.tier, site, postClear);
   settlePosts(ctx, g, reached);
+  placeGarrison(ctx, def.tier, roads, postClear, yardBox, ctx.rng("npc-garrison"));
 
   const map: MapData = {
     id: def.mapId as MapId,
@@ -369,6 +438,141 @@ function placeSitePosts(ctx: GenCtx, tier: TileTier, site: NonNullable<MapData["
   }
 }
 
+// ---------------------------------------------------------------- the garrison (HW §6.5, NPC_TILE)
+
+/** Match seeds of the garrison estimate (fixed: the generator and the tests read the same number). */
+const GARRISON_SEEDS: readonly number[] = Array.from({ length: 16 }, (_, i) => Math.imul(i + 1, 0x9e3779b1) >>> 0);
+/** validateTile wants the garrison within ± GARRISON_TOL of NPC_TILE.TIERS[t].garrison; the generator tops it up to within a third of that. */
+export const GARRISON_TOL = 0.1;
+/** Outpost batches at most (each re-estimates the garrison); outposts stay this far outside zone rects. */
+const GARRISON_ROUNDS = 8;
+const OUTPOST_ZONE_CLEAR_PX = 256;
+
+/**
+ * Expected NPCs on a tile's posts in a cycle without an event: the mean of rollNpcSpawns (the chance
+ * roll, the building groups, the POI minimums, the cap) over GARRISON_SEEDS fixed match seeds. The
+ * garrison of HW §6.5 — what validateTile compares with NPC_TILE.TIERS[tier].garrison.
+ */
+export function tileGarrison(posts: readonly NpcPost[]): number {
+  let n = 0;
+  for (const s of GARRISON_SEEDS) for (const q of rollNpcSpawns(s, posts)) n += q.members;
+  return n / GARRISON_SEEDS.length;
+}
+
+/** Posts a zone needs so its POI minimum (POI_GARRISON.POI_MIN, the top of the range) fits in squads of SQUAD_MAX. */
+export function zonePostsWanted(tier: number): number {
+  return Math.ceil(garrisonRange(tier)[1] / POI_GARRISON.SQUAD_MAX);
+}
+
+/**
+ * Bring the tile's posts to its garrison (HW §6.5, NPC_TILE.TIERS[tier].garrison; WP-7 spends it):
+ * 1. every zone, highest tier first, gets "poi" posts (its tier, CAMP_BY_TIER squads) on free outdoor
+ *    ground inside it until it has zonePostsWanted(tier) posts — room for its POI minimum — or no
+ *    ground is left (posts keep GATE.CLEAR.POSTS from gates and arrival points: a corner zone by two
+ *    gates may have little);
+ * 2. while tileGarrison is under garrison × (1 − GARRISON_TOL / 3): outposts — "poi" posts without a zone,
+ *    the tile's tier (its NPC class), CAMP_BY_TIER squads that always spawn (the garrison, chance 1) —
+ *    beside the gate, home and link roads
+ *    (seeded order), OUTPOST_ZONE_CLEAR_PX outside zone rects and outside the yard field, then on any
+ *    free ground of the tile; added in batches of the missing NPCs over one outpost's expectation.
+ * Every post: reached ground, `clear` (the gate / arrival clearance), NPC clearances from spawns,
+ * extracts and boss points, POI_GARRISON.POST_SEP_PX from zone posts and NPC.POST_MIN_SEP_PX between
+ * outposts and from any post.
+ */
+function placeGarrison(
+  ctx: GenCtx,
+  tier: TileTier,
+  roads: RoadPlan,
+  clear: (x: number, y: number) => boolean,
+  field: Rect | null,
+  rng: () => number,
+): void {
+  const posts = ctx.npcPosts;
+  const groundOk = (x: number, y: number): boolean => {
+    const r: Rect = { x: x - 40, y: y - 40, w: 80, h: 80 };
+    if (!ctx.inBounds(r, 200)) return false;
+    const byte = ctx.terrain.byteAt(x, y);
+    if ((byte & TERRAIN_INDOOR) !== 0) return false;
+    const kind = byte & TERRAIN_KIND_MASK;
+    if (kind === TERRAIN.WATER || kind === TERRAIN.SHALLOW || kind === TERRAIN.BRIDGE || kind === TERRAIN.FOREST || kind === TERRAIN.RIM) return false;
+    if (!ctx.blocks.free(r, 8)) return false;
+    if (ctx.buildings.some((b) => x > b.floor.x - 64 && x < b.floor.x + b.floor.w + 64 && y > b.floor.y - 64 && y < b.floor.y + b.floor.h + 64)) return false;
+    if (ctx.spawns.some((p) => d2(p.x, p.y, x, y) < NPC.SPAWN_CLEAR_PX * NPC.SPAWN_CLEAR_PX)) return false;
+    if (ctx.extracts.some((e) => d2(e.x, e.y, x, y) < NPC.EXTRACT_CLEAR_PX * NPC.EXTRACT_CLEAR_PX)) return false;
+    if (ctx.bosses.some((b) => d2(b.x, b.y, x, y) < NPC.BOSS_CLEAR_PX * NPC.BOSS_CLEAR_PX)) return false;
+    if (field && x > field.x && x < field.x + field.w && y > field.y && y < field.y + field.h) return false;
+    return clear(x, y);
+  };
+  const apart = (x: number, y: number, d: number) => posts.every((p) => d2(p.x, p.y, x, y) >= d * d);
+  const add = (zone: Zone | null, x: number, y: number) => {
+    const camp = CAMP_BY_TIER[zone ? zone.tier : tier];
+    posts.push({
+      id: posts.length, zone: zone ? zone.id : null, tier: zone ? zone.tier : tier, kind: "poi", x, y, patrol: [],
+      size: [camp.size[0], camp.size[1]], chance: zone ? camp.chance : 1,
+    });
+  };
+  const shuffled = <T,>(a: T[]): T[] => {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const t = a[i]!;
+      a[i] = a[j]!;
+      a[j] = t;
+    }
+    return a;
+  };
+  // 1. Zones: room for their POI minimum.
+  const zones = [...ctx.zones].sort((a, b) => b.tier - a.tier || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const z of zones) {
+    let have = posts.filter((p) => p.zone === z.id).length;
+    const want = zonePostsWanted(z.tier);
+    if (have >= want) continue;
+    const cands: Array<[number, number]> = [];
+    for (let y = z.rect.y + 128; y < z.rect.y + z.rect.h - 96; y += 128) for (let x = z.rect.x + 128; x < z.rect.x + z.rect.w - 96; x += 128) cands.push([x, y]);
+    for (const [x, y] of shuffled(cands)) {
+      if (have >= want) break;
+      if (!groundOk(x, y) || !apart(x, y, POI_GARRISON.POST_SEP_PX)) continue;
+      add(z, x, y);
+      have++;
+    }
+  }
+  // 2. Outposts until the garrison is reached.
+  const goal = NPC_TILE.TIERS[tier].garrison;
+  const camp = CAMP_BY_TIER[tier];
+  const each = (camp.size[0] + camp.size[1]) / 2;
+  const zoneClear2 = OUTPOST_ZONE_CLEAR_PX * OUTPOST_ZONE_CLEAR_PX;
+  const offZones = (x: number, y: number) => !ctx.zones.some((z) => rectDist2(z.rect, x, y) < zoneClear2);
+  const besideRoads: Array<[number, number]> = [];
+  for (const id of roads.campRoads) {
+    const road = ctx.roads[ctx.roadIds.indexOf(id)];
+    if (!road) continue;
+    const off = Math.round(road.width / 2 + 160);
+    const p = road.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i]!, ay = p[i + 1]!, dx = p[i + 2]! - ax, dy = p[i + 3]! - ay;
+      const span = Math.max(Math.abs(dx), Math.abs(dy));
+      for (let k = 128; k < span; k += 256) {
+        const x = ax + (dx * k) / span, y = ay + (dy * k) / span;
+        // Beside the road: (−dy, dx) / span is between 1 and √2 long — off to off·√2 px out.
+        for (const side of [1, -1]) besideRoads.push([Math.round(x - (dy / span) * off * side), Math.round(y + (dx / span) * off * side)]);
+      }
+    }
+  }
+  const wild: Array<[number, number]> = [];
+  for (let y = 256; y < TILE.SIZE; y += 512) for (let x = 256; x < TILE.SIZE; x += 512) wild.push([x, y]);
+  const queue = [...shuffled(besideRoads), ...shuffled(wild)];
+  let at = 0;
+  for (let est = tileGarrison(posts), round = 0; est < goal * (1 - GARRISON_TOL / 3) && at < queue.length && round < GARRISON_ROUNDS; round++) {
+    let need = Math.ceil((goal - est) / each);
+    for (; need > 0 && at < queue.length; at++) {
+      const [x, y] = queue[at]!;
+      if (!offZones(x, y) || !groundOk(x, y) || !apart(x, y, NPC.POST_MIN_SEP_PX)) continue;
+      add(null, x, y);
+      need--;
+    }
+    est = tileGarrison(posts);
+  }
+}
+
 /** Posts onto reached ground (nudged ≤ 192 px) or dropped; ids renumbered = index (validateMap's rule). */
 function settlePosts(ctx: GenCtx, g: WalkGrid, reached: Uint8Array): void {
   const ok = (p: { x: number; y: number }) => reached[walkCellOf(g, p.x, p.y)] === 1 && hexDepth(p.x, p.y) >= GEN.VALIDATE_EDGE_DEPTH_PX * 2;
@@ -404,7 +608,13 @@ export interface ValidateTileOpts {
  *   the yard); GATE.ARRIVALS count, separation and visibility;
  * - each building set: its required anchors, islands ≤ GEN.SITE_ISLAND_MAX_PX, and with the set on,
  *   every cell of the yard's field that the base flood reached and the set does not cover is still
- *   reached (the yard's regions do not split).
+ *   reached (the yard's regions do not split);
+ * - what the generator keeps by construction: arrival points in the GATE.ARRIVALS band; T1 spawns
+ *   E0_CLEAR_PX from E0 and PORTER_ROAD_CLEAR_PX from the porter roads, GEN.SITE_SPAWN_CLEAR_PX from a
+ *   yard field; zone margins (GEN.ZONE_EDGE_MARGIN_BLOCKS from the edge, ZONE_SITE_MARGIN_BLOCKS from
+ *   the field); roads (validateRoads), the river (validateRiver); the yard base — SITE_BASE.COVERS
+ *   MOVE|SHOT covers, FENCE_PASSES passes, SITE_IDLE_COVERS, SITE_POSTS yard posts, set islands
+ *   GEN.SITE_CORRIDOR_MIN_PX apart and from the base; the garrison within GARRISON_TOL of NPC_TILE.
  */
 export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { errors: string[] } {
   const errors: string[] = [];
@@ -442,6 +652,11 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
         if (d2(a.x, a.y, b.x, b.y) < A.MIN_SEP * A.MIN_SEP) errors.push(`gate ${gt.slot} arrivals ${i},${j} closer than ${A.MIN_SEP}`);
       }
     });
+    for (const a of gt.arrivals) {
+      // The band of GATE.ARRIVALS in edge coordinates (±1 px: points are whole pixels).
+      const { u, v } = xyToEdge(gt.slot as EdgeSlot, a.x, a.y);
+      if (v < A.V_MIN - 1 || v > A.V_MAX + 1 || Math.abs(u) > A.U_MAX + 1) errors.push(`gate ${gt.slot} arrival ${a.x},${a.y} outside the band (u ${Math.round(u)}, v ${Math.round(v)})`);
+    }
     const vis = arrivalVisibility(idx, gt.arrivals);
     const worst = Math.max(0, ...vis);
     if (worst > A.MAX_VISIBLE) errors.push(`gate ${gt.slot}: an arrival point sees ${worst} others`);
@@ -485,6 +700,12 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
     if (!reachedNear(g, reached, b.x, b.y, 96)) errors.push(`boss ${b.kind} unreachable`);
   }
   // Spawns.
+  const e0 = map.extracts.find((e) => e.id === "E0");
+  const porter = tier === 1 ? mapPorterRoads(map) : [];
+  if (map.site) {
+    const f = map.site.field;
+    for (const sp of map.spawns) if (rectDist2(f, sp.x, sp.y) < GEN.SITE_SPAWN_CLEAR_PX * GEN.SITE_SPAWN_CLEAR_PX) errors.push(`spawn ${sp.x},${sp.y} within ${GEN.SITE_SPAWN_CLEAR_PX} of the yard field`);
+  }
   if (tier === 1) {
     if (map.spawns.length < EVAC.T1_SPAWNS_MIN) errors.push(`${map.spawns.length} spawns (min ${EVAC.T1_SPAWNS_MIN})`);
     for (const s of map.spawns) {
@@ -492,6 +713,9 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
       if (d < EVAC.T1_SPAWN.BAND_MIN_PX || d > EVAC.T1_SPAWN.BAND_MAX_PX) errors.push(`spawn ${s.x},${s.y} outside the band (${d.toFixed(0)} px)`);
       if (reached[walkCellOf(g, s.x, s.y)] !== 1) errors.push(`spawn ${s.x},${s.y} unreachable`);
       for (const gt of map.gates) if (d2(gt.x, gt.y, s.x, s.y) < GATE.CLEAR.SPAWNS * GATE.CLEAR.SPAWNS) errors.push(`spawn ${s.x},${s.y} near gate ${gt.slot}`);
+      const S = EVAC.T1_SPAWN;
+      if (e0 && d2(e0.x, e0.y, s.x, s.y) < S.E0_CLEAR_PX * S.E0_CLEAR_PX) errors.push(`spawn ${s.x},${s.y} within ${S.E0_CLEAR_PX} of E0`);
+      if (porter.some((p) => distSqPointPolyline(s.x, s.y, p) < S.PORTER_ROAD_CLEAR_PX * S.PORTER_ROAD_CLEAR_PX)) errors.push(`spawn ${s.x},${s.y} within ${S.PORTER_ROAD_CLEAR_PX} of a porter road`);
     }
   } else if (map.spawns.length > 0) errors.push(`T${tier} has ${map.spawns.length} spawns`);
   // MOVE solids: wholly inside, off corridors (the border frame is outside by design).
@@ -540,6 +764,12 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
   map.zones.forEach((a, i) => {
     for (let j = i + 1; j < map.zones.length; j++) if (overlaps(a.rect, map.zones[j]!.rect, gap)) errors.push(`zones ${a.id} and ${map.zones[j]!.id} closer than ${gap}`);
   });
+  const edgeMargin = GEN.ZONE_EDGE_MARGIN_BLOCKS * TILE.BLOCK, siteMargin = Math.round(GEN.ZONE_SITE_MARGIN_BLOCKS * TILE.BLOCK);
+  for (const z of map.zones) {
+    const { x, y, w, h } = z.rect;
+    if (Math.min(hexDepth(x, y), hexDepth(x + w, y), hexDepth(x, y + h), hexDepth(x + w, y + h)) < edgeMargin) errors.push(`zone ${z.id} within ${edgeMargin} of the hex edge`);
+    if (map.site && overlaps(z.rect, map.site.field, siteMargin)) errors.push(`zone ${z.id} within ${siteMargin} of the yard field`);
+  }
   if (tier >= 2) {
     const boss = GEN.RECIPES[tier].boss as BossKind;
     if (!map.bosses.some((b) => b.kind === boss)) errors.push(`no ${boss} point`);
@@ -548,12 +778,172 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
   // Locked rooms.
   const locks = lockedRooms(map).length;
   if (locks !== GEN.LOCKED_ROOMS[tier]) errors.push(`${locks} locked rooms (want ${GEN.LOCKED_ROOMS[tier]})`);
+  // Roads, the river, the garrison.
+  validateRoads(map, errors);
+  validateRiver(map, errors);
+  const garrison = tileGarrison(map.npcPosts ?? []);
+  const wantGarrison = NPC_TILE.TIERS[tier].garrison;
+  if (Math.abs(garrison - wantGarrison) > wantGarrison * GARRISON_TOL) errors.push(`garrison ${garrison.toFixed(1)} (NPC_TILE ${wantGarrison} ± ${GARRISON_TOL * 100} %)`);
+  const sitePosts = (map.npcPosts ?? []).filter((p) => p.kind === "site").length;
+  const wantSite = tier >= 2 ? GEN.SITE_POSTS[tier as 2 | 3 | 4] : 0;
+  if (sitePosts !== wantSite) errors.push(`${sitePosts} yard posts (GEN.SITE_POSTS ${wantSite})`);
   // The yard.
   if (map.site) validateSite(map, g, reached, errors, opts.skipSets === true);
   return { errors };
 }
 
-/** The yard: field depth, anchors, islands, convoy path, and the per-set floods. */
+/** The porter roads of a T1 map (EVAC.T1_SPAWN.PORTER_ROAD_CLEAR_PX): the home road and the roads from gates toward ring-2 tiles. */
+function mapPorterRoads(map: MapData): number[][] {
+  const layout = hexLayout(map.tile!.layoutId);
+  const out: number[][] = [];
+  for (const e of map.edges ?? []) {
+    const porter = e.kind === "home" || (e.kind === "gate" && e.to !== null && (layoutTile(layout, e.to)?.ring ?? 0) === 2);
+    if (!porter) continue;
+    const g = hexGateCentre(e.slot as EdgeSlot);
+    for (const r of map.roads) if (r.pts[0] === g.x && r.pts[1] === g.y) out.push(r.pts);
+  }
+  return out;
+}
+
+/**
+ * Roads (HW §6.2 step 5): a road from every gate and home edge (its first point the gate centre) to
+ * the hub — the yard's centre on T2–T4, the hex centre on T1; asphalt GEN.ROAD_ASPHALT_PX / dirt
+ * GEN.ROAD_DIRT_PX wide; of those roads only the home road and the convoy pair (the ends of the
+ * convoy path) asphalt; on T2–T4 at least GEN.SITE_MIN_ROADS roads from different gates enter the yard.
+ */
+function validateRoads(map: MapData, errors: string[]): void {
+  const site = map.site;
+  const hub = site ? { x: site.rect.x + site.rect.w / 2, y: site.rect.y + site.rect.h / 2 } : { x: TILE.HEX.CX, y: TILE.HEX.CY };
+  for (const r of map.roads) {
+    const want = r.kind === "asphalt" ? GEN.ROAD_ASPHALT_PX : r.kind === "dirt" ? GEN.ROAD_DIRT_PX : r.width;
+    if (r.width !== want) errors.push(`a ${r.kind} road ${r.width} px wide (want ${want})`);
+  }
+  const cp = site?.convoyPath ?? [];
+  const convoyEnds = cp.length >= 4 ? [[cp[0]!, cp[1]!], [cp[cp.length - 2]!, cp[cp.length - 1]!]] : [];
+  let intoYard = 0;
+  for (const e of map.edges ?? []) {
+    if (e.kind === "rim") continue;
+    const g = hexGateCentre(e.slot as EdgeSlot);
+    const road = map.roads.find((r) => r.pts[0] === g.x && r.pts[1] === g.y);
+    if (!road) {
+      errors.push(`no road from the ${e.kind} edge ${e.slot}`);
+      continue;
+    }
+    const n = road.pts.length;
+    if (road.pts[n - 2] !== hub.x || road.pts[n - 1] !== hub.y) errors.push(`the road from edge ${e.slot} does not reach the hub`);
+    const asphalt = e.kind === "home" || convoyEnds.some(([x, y]) => x === g.x && y === g.y);
+    if ((road.kind === "asphalt") !== asphalt) errors.push(`the road from edge ${e.slot} is ${road.kind} (want ${asphalt ? "asphalt" : "dirt"})`);
+    if (site && e.kind === "gate" && polylineEntersRect(road.pts, site.rect)) intoYard++;
+  }
+  if (site && intoYard < GEN.SITE_MIN_ROADS) errors.push(`${intoYard} gate roads into the yard (GEN.SITE_MIN_ROADS ${GEN.SITE_MIN_ROADS})`);
+}
+
+/** Does a flat polyline have a vertex inside the rect (the gate roads end at the hub)? */
+function polylineEntersRect(pts: readonly number[], r: Rect): boolean {
+  for (let i = 0; i + 1 < pts.length; i += 2) if (pts[i]! > r.x && pts[i]! < r.x + r.w && pts[i + 1]! > r.y && pts[i + 1]! < r.y + r.h) return true;
+  return false;
+}
+
+/**
+ * The river (HW §6.2 step 6): its two mouths on the hex edge — on a `rim` edge, or on a gate / home
+ * edge farther than GEN.RIVER_CLEAR_PX from its middle, never through a gate —, its course deeper than
+ * RIVER_INNER_DEPTH / 2 between them; every 64 px of it ≥ GEN.RIVER_CLEAR_PX from gate centres and the
+ * yard, its banks off the corridors, RIVER_ZONE_CLEAR from zones, RIVER_EXTRACT_CLEAR from extracts;
+ * at least GEN.RIVER_MIN_CROSSINGS crossings (bridges — roads over it — and fords, SHALLOW patches).
+ */
+function validateRiver(map: MapData, errors: string[]): void {
+  const p = map.river;
+  if (p.length === 0) return;
+  if (p.length < 6) {
+    errors.push("river with fewer than three points");
+    return;
+  }
+  for (const [x, y] of [[p[0]!, p[1]!], [p[p.length - 2]!, p[p.length - 1]!]] as const) {
+    if (Math.abs(hexDepth(x, y)) > 2) {
+      errors.push(`river mouth ${x},${y} not on the hex edge`);
+      continue;
+    }
+    const slot = hexNearestEdge(x, y);
+    const kind = map.edges!.find((e) => e.slot === slot)?.kind;
+    if (kind !== "rim" && Math.abs(xyToEdge(slot, x, y).u) < GEN.RIVER_CLEAR_PX) errors.push(`river mouth ${x},${y} through the middle of ${kind} edge ${slot}`);
+  }
+  const gc2 = GEN.RIVER_CLEAR_PX * GEN.RIVER_CLEAR_PX;
+  let bad = "";
+  for (let i = 0; i + 3 < p.length && !bad; i += 2) {
+    const ax = p[i]!, ay = p[i + 1]!, bx = p[i + 2]!, by = p[i + 3]!;
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(bx - ax), Math.abs(by - ay)) / 64));
+    for (let s = 0; s <= n && !bad; s++) {
+      const x = ax + ((bx - ax) * s) / n, y = ay + ((by - ay) * s) / n;
+      const inner = i > 0 && i + 4 < p.length;
+      if (inner && hexDepth(x, y) < RIVER_INNER_DEPTH / 2) bad = `runs along the hex edge at ${Math.round(x)},${Math.round(y)}`;
+      for (const gt of map.gates ?? []) {
+        if (d2(gt.x, gt.y, x, y) < gc2) bad = `within ${GEN.RIVER_CLEAR_PX} of gate ${gt.slot}`;
+        else if (circleHitsCorridor(gt.slot as EdgeSlot, x, y, RIVER_HALF_WIDTH + RIVER_BANK)) bad = `banks in the corridor of gate ${gt.slot}`;
+      }
+      if (map.site && rectDist2(map.site.rect, x, y) < gc2) bad = `within ${GEN.RIVER_CLEAR_PX} of the yard`;
+      for (const z of map.zones) if (rectDist2(z.rect, x, y) < RIVER_ZONE_CLEAR * RIVER_ZONE_CLEAR) bad = `within ${RIVER_ZONE_CLEAR} of zone ${z.id}`;
+      for (const e of map.extracts) if (d2(e.x, e.y, x, y) < RIVER_EXTRACT_CLEAR * RIVER_EXTRACT_CLEAR) bad = `within ${RIVER_EXTRACT_CLEAR} of extract ${e.id}`;
+    }
+  }
+  if (bad) errors.push(`river ${bad}`);
+  const crossings = riverCrossings(map);
+  if (crossings.bridges + crossings.fords < GEN.RIVER_MIN_CROSSINGS) errors.push(`river crossed ${crossings.bridges} + ${crossings.fords} times (GEN.RIVER_MIN_CROSSINGS ${GEN.RIVER_MIN_CROSSINGS})`);
+}
+
+/** Crossings of a map's river: roads over it (not the rail) and fords (4-connected SHALLOW patches of the ground). */
+export function riverCrossings(map: MapData): { bridges: number; fords: number } {
+  if (map.river.length === 0) return { bridges: 0, fords: 0 };
+  let bridges = 0;
+  for (const r of map.roads) if (r.kind !== "rail") bridges += polylineCrossings(r.pts, map.river).length;
+  const cols = map.terrainCols, rows = map.terrainRows;
+  const seen = new Uint8Array(cols * rows);
+  const stack: number[] = [];
+  let fords = 0;
+  const shallow = (i: number) => (map.terrain[i]! & TERRAIN_KIND_MASK) === TERRAIN.SHALLOW;
+  for (let i0 = 0; i0 < seen.length; i0++) {
+    if (seen[i0] || !shallow(i0)) continue;
+    fords++;
+    seen[i0] = 1;
+    stack.push(i0);
+    while (stack.length > 0) {
+      const i = stack.pop()!;
+      const c = i % cols, r = (i - c) / cols;
+      for (const j of [c > 0 ? i - 1 : -1, c < cols - 1 ? i + 1 : -1, r > 0 ? i - cols : -1, r < rows - 1 ? i + cols : -1]) {
+        if (j < 0 || seen[j] || !shallow(j)) continue;
+        seen[j] = 1;
+        stack.push(j);
+      }
+    }
+  }
+  return { bridges, fords };
+}
+
+/** Gaps ≥ GEN.SITE_BASE.PASS_MIN_PX in the yard fence (panels on the four lines 32 px inside the rect). */
+function fencePasses(r: Rect, fence: readonly Rect[]): number {
+  const x0 = r.x + 32, y0 = r.y + 32, x1 = r.x + r.w - 32, y1 = r.y + r.h - 32;
+  const lines: Array<{ horiz: boolean; at: number; from: number; to: number }> = [
+    { horiz: true, at: y0, from: x0, to: x1 },
+    { horiz: true, at: y1, from: x0, to: x1 },
+    { horiz: false, at: x0, from: y0 + 40, to: y1 - 40 },
+    { horiz: false, at: x1, from: y0 + 40, to: y1 - 40 },
+  ];
+  let passes = 0;
+  for (const l of lines) {
+    const spans = fence
+      .filter((q) => (l.horiz ? q.h === 16 && q.y + 8 === l.at : q.w === 16 && q.x + 8 === l.at))
+      .map((q) => (l.horiz ? [q.x, q.x + q.w] : [q.y, q.y + q.h]) as [number, number])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let cur = l.from;
+    for (const [a, b] of spans) {
+      if (a - cur >= GEN.SITE_BASE.PASS_MIN_PX) passes++;
+      cur = Math.max(cur, b);
+    }
+    if (l.to - cur >= GEN.SITE_BASE.PASS_MIN_PX) passes++;
+  }
+  return passes;
+}
+
+/** The yard: field depth, the base (covers, fence passes), the idle covers, anchors, islands and their corridors, convoy path, and the per-set floods. */
 function validateSite(map: MapData, g: WalkGrid, reached: Uint8Array, errors: string[], skipFloods: boolean): void {
   const site = map.site!;
   const f = site.field;
@@ -561,6 +951,33 @@ function validateSite(map: MapData, g: WalkGrid, reached: Uint8Array, errors: st
     if (hexDepth(x, y) < GEN.SITE_EDGE_DEPTH_PX) errors.push("yard field too near the hex edge");
   }
   if (site.sets.length !== SITE_KINDS.length || site.sets.some((s, i) => s.kind !== SITE_KINDS[i])) errors.push("yard sets out of SITE_KINDS order");
+  // The base (GEN.SITE_BASE): covers, fence passes; the solids the sets keep their corridors from.
+  const B = GEN.SITE_BASE;
+  const r = site.rect;
+  const inYard = (q: Rect) => q.x >= r.x && q.y >= r.y && q.x + q.w <= r.x + r.w && q.y + q.h <= r.y + r.h;
+  const coverFlags = B.COVER_FLAGS.reduce((f, k) => f | SOLID[k], 0);
+  const covers = map.rects.filter((q) => q.k === "sandbags" && inYard(q));
+  if (covers.length !== B.COVERS) errors.push(`${covers.length} yard base covers (GEN.SITE_BASE.COVERS ${B.COVERS})`);
+  if (covers.some((q) => (q.f & coverFlags) !== coverFlags)) errors.push("a yard base cover does not block MOVE|SHOT");
+  const fence = map.rects.filter((q) => q.k === "fence" && inYard(q));
+  const passes = fencePasses(r, fence);
+  if (passes < B.FENCE_PASSES) errors.push(`${passes} fence passes ≥ ${B.PASS_MIN_PX} px (GEN.SITE_BASE.FENCE_PASSES ${B.FENCE_PASSES})`);
+  const base: Rect[] = [...fence, ...covers];
+  const idle = site.sets[0];
+  if (idle) {
+    const n = idle.rects.length + idle.circles.length;
+    if (n < GEN.SITE_IDLE_COVERS[0] || n > GEN.SITE_IDLE_COVERS[1]) errors.push(`idle set: ${n} covers (GEN.SITE_IDLE_COVERS ${GEN.SITE_IDLE_COVERS.join("–")})`);
+  }
+  for (const set of site.sets) {
+    const boxes: Rect[] = [...set.rects, ...set.circles.map((c) => ({ x: c.x - c.r, y: c.y - c.r, w: 2 * c.r, h: 2 * c.r }))];
+    const C = GEN.SITE_CORRIDOR_MIN_PX;
+    let close = 0;
+    boxes.forEach((a, i) => {
+      for (let j = i + 1; j < boxes.length; j++) if (overlaps(a, boxes[j]!, C)) close++;
+      for (const b of base) if (overlaps(a, b, C)) close++;
+    });
+    if (close > 0) errors.push(`set ${set.kind}: ${close} islands closer than ${C} px`);
+  }
   const start = floodStart(map)!;
   const cols = g.cols;
   site.sets.forEach((set, k) => {

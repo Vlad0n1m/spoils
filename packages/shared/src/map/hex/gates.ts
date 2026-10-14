@@ -154,6 +154,13 @@ export function placeScreens(ctx: GenCtx, rng: Rng, slot: EdgeSlot, n: number): 
 /** Squared distance. */
 const d2 = (ax: number, ay: number, bx: number, by: number): number => (ax - bx) * (ax - bx) + (ay - by) * (ay - by);
 
+/** Squared distance from a point to a rect (0 inside). */
+function rectDist2(r: Rect, x: number, y: number): number {
+  const dx = x < r.x ? r.x - x : x > r.x + r.w ? x - (r.x + r.w) : 0;
+  const dy = y < r.y ? r.y - y : y > r.y + r.h ? y - (r.y + r.h) : 0;
+  return dx * dx + dy * dy;
+}
+
 /**
  * GATE.ARRIVALS.COUNT arrival points of a gate (HW §7.1), chosen greedily from seeded candidates in the
  * band: free ground for a player (no MOVE solid within PLAYER.RADIUS + 8, outdoors, not water, ford,
@@ -164,6 +171,9 @@ const d2 = (ax: number, ay: number, bx: number, by: number): number => (ax - bx)
  * candidate that sees too many gets a rock screen on the ray to each nearest visible point (an ALL
  * circle the generator adds to the map) when one fits. Returns fewer than COUNT only when the band is
  * hopeless; validateTile reports it.
+ * `zones`: the tries come in ARRIVAL_ZONE_PHASES — a candidate first has to keep GATE.CLEAR.POSTS from
+ * every zone rect, then two thirds of it, a third, nothing — so the zones by the gate keep more ground
+ * for their NPC posts (posts keep GATE.CLEAR.POSTS from arrival points, HW §6.5).
  */
 export function chooseArrivals(
   ctx: GenCtx,
@@ -175,6 +185,7 @@ export function chooseArrivals(
   screens: MapCircle[],
   existing: ReadonlyArray<{ x: number; y: number }> = [],
   plainTries = ARRIVAL_PLAIN_TRIES,
+  zones: ReadonlyArray<Rect> = [],
 ): Array<{ x: number; y: number }> {
   const A = GATE.ARRIVALS;
   const clear = PLAYER.RADIUS + 8;
@@ -204,10 +215,13 @@ export function chooseArrivals(
     if (!circleIsFree(idx, x, y, clear + 16, SOLID.MOVE)) return false;
     return walkable(x, y);
   };
+  const phase = Math.ceil(ARRIVAL_TRIES / ARRIVAL_ZONE_PHASES.length);
   for (let t = 0; t < ARRIVAL_TRIES && out.length < A.COUNT; t++) {
     const [u, v] = bandPoint(rng);
     const { x, y } = edgeToXY(slot, u, v);
     if (out.some((p) => d2(p.x, p.y, x, y) < sep2)) continue;
+    const keep = ARRIVAL_ZONE_PHASES[Math.min(ARRIVAL_ZONE_PHASES.length - 1, Math.floor(t / phase))]!;
+    if (keep > 0 && zones.some((z) => rectDist2(z, x, y) < keep * keep)) continue;
     if (!ground(x, y)) continue;
     const vis: number[] = [];
     for (let i = 0; i < out.length; i++) if (sees(x, y, out[i]!.x, out[i]!.y)) vis.push(i);
@@ -244,6 +258,8 @@ export function chooseArrivals(
 
 /** Candidates per gate, and how many are tried before screens are added. */
 const ARRIVAL_TRIES = 6_000;
+/** How far from zone rects the arrival candidates must keep, by phase of the tries (GATE.CLEAR.POSTS first, nothing last). */
+const ARRIVAL_ZONE_PHASES: readonly number[] = [GATE.CLEAR.POSTS, (GATE.CLEAR.POSTS * 2) / 3, GATE.CLEAR.POSTS / 3, 0];
 const ARRIVAL_PLAIN_TRIES = 300;
 /** Screen rocks: where on the ray (tenths of the way to the visible point) and how big. */
 const SCREEN_TRIES: ReadonlyArray<readonly [number, number]> = [[3, 64], [5, 64], [4, 56], [2, 56], [6, 72], [7, 56], [8, 48], [1, 48]];
