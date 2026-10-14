@@ -7,7 +7,7 @@
  * or NEXT_PUBLIC_WORLD_API force a mode. Swapping to the real API needs no change outside this file.
  */
 import { mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
-import type { PartyWhereDto, ServerPickErrorCode, WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } from "./hex-dto";
+import type { MaintenanceDto, PartyWhereDto, ServerPickErrorCode, WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } from "./hex-dto";
 
 export type WorldApiMode = "live" | "mock";
 export type WorldApiSource = WorldApiMode;
@@ -114,9 +114,12 @@ export function fetchServers(): Promise<WorldApiResult<WorldServerDto[]>> {
   return liveOrMock(() => getJson("/api/world/servers", { credentials: "omit" }), isServers, mockServers);
 }
 
-/** GET /api/world/servers/me — the caller's selection, pins and people per server. Signed out: the public default. */
-export function fetchServersMe(signedIn: boolean): Promise<WorldApiResult<WorldServersMeDto>> {
-  if (!signedIn) return Promise.resolve({ data: mockServersMe(false), source: currentMode() ?? "live", age: null });
+/**
+ * GET /api/world/servers/me — the caller's selection, pins and people per server. Registered accounts only
+ * (WP-7: `registeredOnly`, a guest gets 403): guests and signed-out viewers get the public default.
+ */
+export function fetchServersMe(registered: boolean): Promise<WorldApiResult<WorldServersMeDto>> {
+  if (!registered) return Promise.resolve({ data: mockServersMe(false), source: currentMode() ?? "live", age: null });
   return liveOrMock(
     () => getJson("/api/world/servers/me", { credentials: "include", cache: "no-store" }),
     isServersMe,
@@ -144,7 +147,10 @@ export function fetchPartyWhere(now: number): Promise<WorldApiResult<PartyWhereD
 
 export type SelectServerResult = { ok: true } | { ok: false; error: ServerPickErrorCode | "unknown"; serverId?: string };
 
-/** POST /api/world/server {serverId} — lobby only (HW §12.5). */
+/**
+ * POST /api/world/server {serverId} — lobby only (HW §12.5), registered accounts only (WP-7 answers 403 to a
+ * guest): a guest's or a signed-out viewer's server is a page-local choice (world-context), sent with the join.
+ */
 export async function selectServer(serverId: string): Promise<SelectServerResult> {
   if (currentMode() === "mock") {
     mockSelected = serverId;
@@ -170,5 +176,48 @@ export async function selectServer(serverId: string): Promise<SelectServerResult
     return { ok: false, error: code, ...(typeof b?.serverId === "string" ? { serverId: b.serverId } : {}) };
   } catch {
     return { ok: false, error: "unknown" };
+  }
+}
+
+/**
+ * POST /api/party/tile {tile: "q,r" | "auto"} — the party leader's pick for the party's drops (WP-7, HW §8.3,
+ * §12.2): the members' PLAY reads `Leader: <tile>`. Best effort: before WP-7 the action does not exist (an
+ * error answer, ignored); the leader's own join still sends its tile.
+ */
+export async function setPartyTile(tile: string | null): Promise<boolean> {
+  if (currentMode() === "mock") return true;
+  try {
+    const res = await fetch("/api/party/tile", {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tile: tile ?? "auto" }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function isMaintenance(v: unknown): v is MaintenanceDto {
+  return obj(v) && (v.phase === "none" || v.phase === "announced" || v.phase === "closing" || v.phase === "deploying") && typeof v.serverTime === "number";
+}
+
+/** No window (the route is not in this build yet, or the mock). */
+const NO_MAINTENANCE = (now: number): MaintenanceDto => ({ phase: "none", serverTime: now });
+
+/**
+ * GET /api/maintenance (WP-17, public, s-maxage 15): the release window (HW §15). The raid shows
+ * `Maintenance in … — leave through T1` from `closing`. A 404 (WP-17's route not merged) or a failure reads
+ * as no window; this route never switches the page to the mock.
+ */
+export async function fetchMaintenance(now: number): Promise<MaintenanceDto> {
+  if (currentMode() === "mock") return NO_MAINTENANCE(now);
+  try {
+    const r = await getJson("/api/maintenance", { credentials: "omit" });
+    return isMaintenance(r.body) ? r.body : NO_MAINTENANCE(now);
+  } catch {
+    return NO_MAINTENANCE(now);
   }
 }

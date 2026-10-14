@@ -10,6 +10,7 @@
  */
 import type { JoinTicket, WorldJoinResponse } from "@extract/shared";
 import type { RoomExit } from "../room-exit";
+import { CLIENT_PROTOCOL_V, joinHexOf, type JoinHexDto } from "./hex-dto";
 
 export const RECONNECT = {
   /** Automatic reconnects after a mid-raid socket drop before the exit screen shows. */
@@ -38,7 +39,8 @@ export function shouldAutoReconnect(exit: RoomExit | null, hadOutcome: boolean):
  */
 export function rejoinFailureIsFinal(status: number, error: string): boolean {
   if (status === 401 || status === 403) return true;
-  return ["not_on_map", "in_raid", "unauthenticated", "no_user", "entry_limit", "entry_closed", "guest_play_disabled"].includes(error);
+  if (status === 426) return true;
+  return ["not_on_map", "in_raid", "unauthenticated", "no_user", "entry_limit", "entry_closed", "guest_play_disabled", "update_required"].includes(error);
 }
 
 export type AutoRejoinStep = "wait" | "join" | "skip";
@@ -56,10 +58,14 @@ export function autoRejoinStep(baseKind: string, visible: boolean): AutoRejoinSt
 }
 
 export type RejoinTicketResult =
-  | { ok: true; ticket: JoinTicket; roomId: string; matchId: string }
+  | { ok: true; ticket: JoinTicket; roomId: string; matchId: string; hex: JoinHexDto | null }
   | { ok: false; final: boolean; status: number; error: string };
 
-/** POST /api/world/join { rejoinOnly: true }: a fresh ticket for the caller's active entry, never a new entry. */
+/**
+ * POST /api/world/join { rejoinOnly: true, protocolV }: a fresh ticket for the caller's active entry, never a new
+ * entry. The hex world (WP-7 hexJoin) checks `protocolV` before the rejoin (another one → 426) and answers
+ * the room's map, hash and host path in `hex` (the ticket carries none of them); the Steppe ignores both.
+ */
 export async function fetchRejoinTicket(): Promise<RejoinTicketResult> {
   let status = 0;
   let body: unknown = null;
@@ -69,7 +75,7 @@ export async function fetchRejoinTicket(): Promise<RejoinTicketResult> {
       credentials: "include",
       cache: "no-store",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ rejoinOnly: true }),
+      body: JSON.stringify({ rejoinOnly: true, protocolV: CLIENT_PROTOCOL_V }),
     });
     status = res.status;
     body = await res.json().catch(() => null);
@@ -78,7 +84,7 @@ export async function fetchRejoinTicket(): Promise<RejoinTicketResult> {
   }
   const r = body as Partial<WorldJoinResponse> | null;
   if (status >= 200 && status < 300 && r && r.rejoin === true && r.ticket && typeof r.roomId === "string" && r.roomId) {
-    return { ok: true, ticket: r.ticket, roomId: r.roomId, matchId: typeof r.matchId === "string" ? r.matchId : "" };
+    return { ok: true, ticket: r.ticket, roomId: r.roomId, matchId: typeof r.matchId === "string" ? r.matchId : "", hex: joinHexOf(r) };
   }
   const error = typeof (body as { error?: unknown } | null)?.error === "string" ? (body as { error: string }).error : "";
   return { ok: false, final: rejoinFailureIsFinal(status, error), status, error };

@@ -6,26 +6,31 @@ import { hexLayout, tierName } from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
 import { useWorld } from "@/lib/lobby/world-context";
 import { worldServerName } from "@/lib/lobby/hex-dto";
-import { autoPickTile, hexTileViews, shellOutdated } from "@/lib/lobby/world-map";
+import { dropTarget, hexTileViews, shellOutdated } from "@/lib/lobby/world-map";
 import { HexMap } from "./hex-map";
+import { useDropRights } from "./use-drop-rights";
 
 /** The preview's clock step: wipe-soon dots and the Auto pick move at most this often. */
 const PREVIEW_TICK_MS = 10_000;
 
 /**
  * World card above PLAY (HW §12.2): a mini preview of the hex world with `Open map` (the World panel, key
- * M). Public: everyone sees it, signed in or not. The line under the preview says where PLAY drops: the
- * chosen tile, or `Auto` with the tile Auto would pick right now, and that tile's wipe on the server clock.
+ * M). Public: everyone sees it, signed in or not. The line under the preview says where PLAY drops, by the
+ * same rule as PLAY (world-map.ts dropTarget): a follower's leader pick, the player's own choice when they
+ * may choose, else `Auto` with the tile the server's Auto would pick now (first-raid rule for a newcomer,
+ * guildmates when /hex/me is known), and that tile's wipe on the server clock.
  */
 export function WorldCard({ className, onOpenMap }: { className?: string; onOpenMap?: () => void }) {
-  const { hex, hexError, source, serverId, servers, choice, reloadHex } = useWorld();
+  const { hex, hexError, source, serverId, servers, choice, reloadHex, me } = useWorld();
+  const rights = useDropRights();
   const { reloadStatus } = useLobby();
   const now = useNow();
   // The preview shows no timers: a coarse clock keeps its 27 hexes from re-rendering every second (phones).
   const coarse = Math.floor(now / PREVIEW_TICK_MS) * PREVIEW_TICK_MS;
   const views = useMemo(() => hexTileViews(hex, coarse), [hex, coarse]);
   const layout = hexLayout(hex?.layoutId);
-  const target = choice.tile ?? autoPickTile(hex, now);
+  const drop = dropTarget({ hex, now, choice, mayChoose: rights.mayChoose, me, firstRaid: rights.firstRaid, leaderTile: rights.leaderTile, follower: rights.follower });
+  const target = drop.key;
   const tv = useMemo(() => hexTileViews(hex, now).find((v) => v.key === target) ?? null, [hex, now, target]);
   const server = servers?.find((s) => s.id === serverId);
   const open = views.filter((v) => v.open).length;
@@ -88,7 +93,7 @@ export function WorldCard({ className, onOpenMap }: { className?: string; onOpen
             </>
           ) : tile && tv ? (
             <>
-              <span className="shrink-0 uppercase tracking-wider text-white/55">{choice.tile ? "Drop" : "Auto"}</span>
+              <span className="shrink-0 uppercase tracking-wider text-white/55">{drop.kind === "drop" ? "Drop" : drop.kind === "leader" ? "Leader" : "Auto"}</span>
               <span className="truncate text-white">
                 {tile.name} <span style={{ color: tv.color }}>{tierName(tile.tier)}</span>
               </span>

@@ -12,8 +12,8 @@ import { localWipeAt } from "@/lib/raid-screen";
 import type { WorldJoinErrorBody } from "@/lib/lobby/api-types";
 import { worldView } from "@/lib/lobby/world-clock";
 import { useWorld } from "@/lib/lobby/world-context";
-import { canChooseTile, joinWorldBody, playWorldLabel, shellOutdated } from "@/lib/lobby/world-map";
-import { hasRaided } from "@/lib/lobby/newcomer";
+import { joinWorldBody, playWorldLabel, shellOutdated } from "@/lib/lobby/world-map";
+import { joinHexOf, type JoinHexDto } from "@/lib/lobby/hex-dto";
 import { playPageUrl } from "@/lib/play-url";
 import { useSession, type MeUser } from "@/lib/session-context";
 import { autoFollow } from "@/lib/social/menu";
@@ -24,6 +24,7 @@ import { needsTurn, requestGameFullscreen } from "./drop-landscape";
 import { atRiskOf, loadoutOf } from "./gear-strip";
 import { useParty } from "./party-context";
 import { RotateHint } from "./rotate-hint";
+import { useDropRights } from "./use-drop-rights";
 
 /** What the menu needs to switch to the battle stage. */
 export interface BattleStart {
@@ -32,6 +33,8 @@ export interface BattleStart {
   cycle: number;
   /** The map's wipe on this device's clock (the join answer's wipeAt): the "Dropping in…" wipe pill. */
   wipeAt?: number;
+  /** Hex world (WP-7 `WorldJoinResponse.hex`): the tile's map, its hash and the host path; null on the Steppe. */
+  hex?: JoinHexDto | null;
 }
 
 /** A re-join the battle screen asked for (RoomExit "retry"): run the join after `delayMs`. */
@@ -172,18 +175,20 @@ export function PlayController({
   }, [sessionKind, stash.data, stash.error]);
 
   // Hex world (WP-9, HW §8.3, §12.2): who may pick the tile, the PLAY line, the join body, a stale shell.
-  const follower = Boolean(party.state?.party && !party.state.party.isLeader);
-  const mayChoose = canChooseTile({ signedIn: sessionKind !== "anon", raided: hasRaided(me, stash.data?.xp), partyFollower: follower });
+  const { mayChoose, follower, leaderTile } = useDropRights();
+  /** The join itself said 426 update_required (another PROTOCOL_V or world digest): PLAY reads UPDATE. */
+  const [joinOutdated, setJoinOutdated] = useState(false);
   const hexInput = useMemo(
     () => ({
-      outdated: shellOutdated(world.hex),
-      // A party member's drop follows the leader's tile; until WP-7 tells it (join `party`), the line stays the solo one.
-      line: world.hex ? playWorldLabel({ choice: world.choice, mayChoose }) : null,
+      outdated: joinOutdated || shellOutdated(world.hex),
+      // A party member's drop follows the leader's pick (WP-7 PartyDto.tile): `Leader: Mill Creek`.
+      line: world.hex ? playWorldLabel({ choice: world.choice, mayChoose, follower, leaderTile }) : null,
     }),
-    [world.hex, world.choice, mayChoose],
+    [world.hex, world.choice, mayChoose, follower, leaderTile, joinOutdated],
   );
-  const joinBodyRef = useRef(joinWorldBody(world.choice, mayChoose));
-  joinBodyRef.current = { ...joinWorldBody(world.choice, mayChoose), ...(world.serverId && !world.choice.server ? { server: world.serverId } : {}) };
+  const layoutId = world.hex?.layoutId ?? null;
+  const joinBodyRef = useRef(joinWorldBody(world.choice, mayChoose, layoutId));
+  joinBodyRef.current = { ...joinWorldBody(world.choice, mayChoose, layoutId), ...(world.serverId && !world.choice.server ? { server: world.serverId } : {}) };
 
   const state = derivePlayState({
     session: { loading: sessionLoading, kind: sessionKind },
@@ -243,7 +248,7 @@ export function PlayController({
         if (status >= 200 && status < 300 && isJoinResponse(body)) {
           setArmedCycle(null);
           const wipeAt = typeof body.wipeAt === "number" ? localWipeAt(body.wipeAt, body.serverTime, Date.now()) : undefined;
-          onBattle({ ticket: body.ticket, roomId: body.roomId, cycle: body.cycle, wipeAt });
+          onBattle({ ticket: body.ticket, roomId: body.roomId, cycle: body.cycle, wipeAt, hex: joinHexOf(body) });
           return;
         }
         const f = classifyJoinFailure(status, body as Partial<WorldJoinErrorBody> | null);
@@ -255,6 +260,8 @@ export function PlayController({
           continue;
         }
         if (f.kind === "retry") setError({ message: f.message, fix: "retry" });
+        // HW §12.2, §15: a stale shell (another PROTOCOL_V or world digest) — PLAY turns into UPDATE (reload).
+        else if (f.kind === "update_required") setJoinOutdated(true);
         else if (f.kind === "closed") void reloadStatus();
         else if (f.kind === "in_raid") {
           meAtInRaid.current = meRef.current;

@@ -18,6 +18,7 @@ import {
   tierName,
   tileCornersPx,
   tileCentrePx,
+  worldMetaFile,
   worldTileMeta,
   type BossKind,
   type HexLayout,
@@ -247,7 +248,7 @@ export interface TileSheet {
   sub: string;
   /** "Wipe in 31:12" — or the plate of a sealed tile. */
   wipe: string;
-  /** "Next map at 16:30" (local time of the next cycle's start = this wipe). */
+  /** "Next wipe at 17:15": the wipe after this one (HW §12.2 «вайп и следующий вайп»; the new map opens at the wipe itself, §3.2). */
   nextWipeAt: number;
   /** T1: `Entry open · closes in 4:10` / `Entry closed`; null on deeper tiles. */
   entry: { text: string; tone: "ok" | "warn" | "off" } | null;
@@ -312,7 +313,10 @@ export function tileSheet(v: HexTileView, layout: HexLayout, now: number): TileS
 export interface DropRights {
   /** Signed in with an account or a guest session. */
   signedIn: boolean;
-  /** Finished a raid (newcomer.ts hasRaided): before the first one the tile is picked for the player (HW §8.5). */
+  /**
+   * Past the first raid as the server counts it (`MeWorldDto.firstRaidDue` false: an extraction on the
+   * first-raid chain; an older web: newcomer.ts hasRaided). Before it the tile is picked for the player (HW §8.5).
+   */
   raided: boolean | null;
   /** In a party and not its leader: the leader picks (HW §8.3). */
   partyFollower: boolean;
@@ -329,7 +333,7 @@ export function canChooseTile(r: DropRights): boolean {
 /** Why `Drop here` is not offered to this player (null = it is). */
 export function dropHereBlock(r: DropRights): string | null {
   if (!r.signedIn) return "Sign in to pick where you drop";
-  if (r.raided !== true) return "Your first raid picks a tile for you";
+  if (r.raided !== true) return "Extract once to pick where you drop";
   if (r.partyFollower) return "Your party leader picks the tile";
   return null;
 }
@@ -337,31 +341,50 @@ export function dropHereBlock(r: DropRights): string | null {
 // ---------------------------------------------------------------- Auto (HW §8.3, §8.5)
 
 /**
- * `Auto`: among open T1 with entry open, not full and ≥ TILE.AUTO_PICK_MIN_LEFT_MS to the wipe — the tile
- * with the most guildmates, then the most people (load), then the most time left. `firstRaid`: the open T1
- * with the same time minimum and the smallest load ≥ 1 (someone is there), else the emptiest. null = none.
+ * `Auto` as the server picks it (WP-7 `pickLobbyTile`, HW §8.3, §8.5), on the map's load buckets instead of
+ * the exact seats. Candidates: open T1 with lobby entry open and not full.
+ *  - `firstRaid`: ≥ TILE.AUTO_PICK_MIN_LEFT_MS left, the smallest load ≥ 1 (somebody is there), then the
+ *    most time left; nobody anywhere — the most time left; none with that much time — the general rule;
+ *  - otherwise: among those with ≥ AUTO_PICK_MIN_LEFT_MS left, the most guildmates (`me.guild`), then the
+ *    most people, then the most time left; none with that much time — the most time left.
+ * null = no candidate.
  */
 export function autoPickTile(dto: WorldHexDto | null, now: number, me: WorldHexMeDto | null = null, firstRaid = false, layout: HexLayout = hexLayout(dto?.layoutId ?? TILE.LAYOUT_ID)): string | null {
   if (!dto) return null;
-  const cands = dto.tiles.filter((d) => {
-    const t = layout.byKey.get(d.k);
-    return t?.tier === 1 && d.open && d.entry !== "closed" && !d.full && d.wipeAt - now >= TILE.AUTO_PICK_MIN_LEFT_MS;
-  });
+  const cands = dto.tiles.filter((d) => layout.byKey.get(d.k)?.tier === 1 && d.open && d.entry !== "closed" && !d.full);
   if (cands.length === 0) return null;
+  const left = (d: WorldHexTileDto) => d.wipeAt - now;
+  const long = cands.filter((d) => left(d) >= TILE.AUTO_PICK_MIN_LEFT_MS);
+  const byTime = (a: WorldHexTileDto, b: WorldHexTileDto) => left(b) - left(a) || (a.k < b.k ? -1 : 1);
+  if (firstRaid && long.length) {
+    const busy = long.filter((d) => d.load >= 1).sort((a, b) => a.load - b.load || byTime(a, b));
+    return (busy[0] ?? [...long].sort(byTime)[0]!).k;
+  }
+  if (!long.length) return [...cands].sort(byTime)[0]!.k;
   const guild = (k: string) => me?.guild[k] ?? 0;
-  const sorted = [...cands].sort((a, b) => {
-    if (firstRaid) {
-      const la = a.load >= 1 ? a.load : 99;
-      const lb = b.load >= 1 ? b.load : 99;
-      if (la !== lb) return la - lb;
-    } else {
-      if (guild(b.k) !== guild(a.k)) return guild(b.k) - guild(a.k);
-      if (b.load !== a.load) return b.load - a.load;
-    }
-    if (b.wipeAt !== a.wipeAt) return b.wipeAt - a.wipeAt;
-    return a.k < b.k ? -1 : 1;
-  });
-  return sorted[0]!.k;
+  return [...long].sort((a, b) => guild(b.k) - guild(a.k) || b.load - a.load || byTime(a, b))[0]!.k;
+}
+
+/** Where PLAY drops this player (HW §8.3, §12.2): a follower — the leader's pick; an allowed choice; else Auto. */
+export interface DropTarget {
+  key: string | null;
+  kind: "drop" | "auto" | "leader";
+}
+
+export function dropTarget(o: {
+  hex: WorldHexDto | null;
+  now: number;
+  choice: DropChoice;
+  mayChoose: boolean;
+  me?: WorldHexMeDto | null;
+  firstRaid?: boolean;
+  /** A follower's view of the leader's pick ("q,r", null = Auto, undefined = not a follower / unknown). */
+  leaderTile?: string | null;
+  follower?: boolean;
+}): DropTarget {
+  if (o.follower && o.leaderTile) return { key: o.leaderTile, kind: "leader" };
+  if (!o.follower && o.mayChoose && o.choice.tile) return { key: o.choice.tile, kind: "drop" };
+  return { key: autoPickTile(o.hex, o.now, o.me ?? null, o.firstRaid ?? false), kind: "auto" };
 }
 
 // ---------------------------------------------------------------- PLAY label (HW §12.2)
@@ -373,12 +396,19 @@ export interface DropChoice {
   tile: string | null;
 }
 
-/** The drop request body part of POST /api/world/join (WP-7): `{server, tile: key | "auto", protocolV}`. */
-export function joinWorldBody(choice: DropChoice, mayChoose: boolean): { server?: string; tile: string; protocolV: number } {
+/**
+ * The drop request body part of POST /api/world/join (WP-7 HexJoinBody): `{server, tile: key | "auto",
+ * protocolV, worldDigest}`. `worldDigest` is this build's digest of the layout the server runs
+ * (worldMetaFile(layoutId), HW §12.2 «protocolV или хэш раскладки»): another one is 426 `update_required`
+ * before anything is locked. Omitted while the map DTO (and so the layout) is not known yet.
+ */
+export function joinWorldBody(choice: DropChoice, mayChoose: boolean, layoutId?: string | null): { server?: string; tile: string; protocolV: number; worldDigest?: string } {
+  const digest = layoutId ? worldMetaFile(layoutId)?.worldDigest : undefined;
   return {
     ...(choice.server ? { server: choice.server } : {}),
     tile: mayChoose && choice.tile ? choice.tile : "auto",
     protocolV: CLIENT_PROTOCOL_V,
+    ...(digest ? { worldDigest: digest } : {}),
   };
 }
 
@@ -386,8 +416,14 @@ export function joinWorldBody(choice: DropChoice, mayChoose: boolean): { server?
  * The PLAY button's world line: `PLAY · Auto`, `PLAY · Mill Creek (T1)`, `Leader: Mill Creek` for a party
  * member, null when the player has no choice (a newcomer sees plain PLAY).
  */
-export function playWorldLabel(o: { choice: DropChoice; mayChoose: boolean; leaderTile?: string | null; layout?: HexLayout }): string | null {
+export function playWorldLabel(o: { choice: DropChoice; mayChoose: boolean; leaderTile?: string | null; follower?: boolean; layout?: HexLayout }): string | null {
   const layout = o.layout ?? hexLayout();
+  if (o.follower) {
+    // The leader's pick (WP-7 PartyDto.tile): a tile, Auto (null), or not told yet (undefined).
+    if (o.leaderTile === undefined) return "Leader picks the tile";
+    const t = o.leaderTile ? layout.byKey.get(o.leaderTile) : undefined;
+    return t ? `Leader: ${t.name}` : "Leader: Auto";
+  }
   if (o.leaderTile !== undefined && o.leaderTile !== null) {
     const t = layout.byKey.get(o.leaderTile);
     return t ? `Leader: ${t.name}` : null;
@@ -401,6 +437,8 @@ export function playWorldLabel(o: { choice: DropChoice; mayChoose: boolean; lead
 export function shellOutdated(dto: Pick<WorldHexDto, "protocolV" | "layoutId"> | null): boolean {
   if (!dto) return false;
   if (dto.protocolV !== CLIENT_PROTOCOL_V) return true;
+  // The layout's world meta (its maps' hashes and the digest a join sends) must be in this build.
+  if (!worldMetaFile(dto.layoutId)) return true;
   try {
     hexLayout(dto.layoutId);
     return false;

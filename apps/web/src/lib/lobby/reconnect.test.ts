@@ -26,7 +26,7 @@ describe("mid-raid socket drop", () => {
   });
 
   it("stops when the raider is gone or the session is, tries again on network and server hiccups", () => {
-    for (const [status, error] of [[409, "not_on_map"], [409, "in_raid"], [401, "unauthenticated"], [403, ""]] as const) {
+    for (const [status, error] of [[409, "not_on_map"], [409, "in_raid"], [401, "unauthenticated"], [403, ""], [426, "update_required"]] as const) {
       assert.equal(rejoinFailureIsFinal(status, error), true, `${status} ${error}`);
     }
     for (const [status, error] of [[0, ""], [500, ""], [503, "world_starting"], [502, ""]] as const) {

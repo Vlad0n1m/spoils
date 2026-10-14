@@ -173,6 +173,7 @@ export function MainMenu({ initialPanel }: { initialPanel: PanelState }) {
               nickname={user.nickname}
               earnsXp={!user.isGuest}
               wipeAt={battle.wipeAt}
+              hex={battle.hex ?? null}
               onLeave={onLeave}
               onRetry={onRetry}
               onPlayAgain={onPlayAgain}

@@ -6,20 +6,26 @@
  * Auto). One provider under LobbyProvider: the world card preview, the World panel and PLAY read it.
  *
  * Polling (light, the CDN serves the public routes): servers every SERVERS_POLL_MS; the map every
- * HEX_POLL_MS in the menu and HEX_OPEN_POLL_MS while the World panel is open; /hex/me only while it is
- * open (HW §12.1). Every answer's serverTime feeds the lobby clock (`skew`, adoptServerTime): timers never
+ * HEX_POLL_MS in the menu and HEX_OPEN_POLL_MS while the World panel is open; /hex/me while it is open
+ * (HW §12.1) and, map closed, only in the raider's last WORLD_MAP.WIPE_SOON_MS before its wipe (me/world's
+ * activeEntry.wipeAt), every HEX_ME_BANNER_POLL_MS — the lobby's wipe banner names the tile (plan §5 p. 183).
+ * Server picks: a registered account's go to POST /api/world/server; a guest's or a signed-out viewer's stay
+ * on this page (WP-7's picker routes are registered-only) and ride with the join as `server`. Every answer's serverTime feeds the lobby clock (`skew`, adoptServerTime): timers never
  * run on the device clock. Data comes through hex-api.ts (live, or the mock until WP-7 is merged).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { fetchHexMe, fetchServers, fetchServersMe, fetchWorldHex, selectServer, type SelectServerResult, type WorldApiSource } from "./hex-api";
 import type { WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } from "./hex-dto";
-import { useLobby } from "./lobby-context";
+import { WORLD_MAP } from "@extract/shared";
+import { useLobby, useNow } from "./lobby-context";
 import { usePoll } from "./use-world";
 import type { DropChoice } from "./world-map";
 
 export const HEX_POLL_MS = 15_000;
 export const HEX_OPEN_POLL_MS = 5_000;
 export const SERVERS_POLL_MS = 60_000;
+/** /hex/me with the map closed: only for the lobby wipe banner, in the raider's last minutes. */
+export const HEX_ME_BANNER_POLL_MS = 30_000;
 
 const CHOICE_KEY = "spoils.drop";
 
@@ -71,9 +77,9 @@ const WorldCtx = createContext<WorldValue | null>(null);
 
 export function WorldProvider({ active = true, children }: { active?: boolean; children: React.ReactNode }) {
   const { user, visible, adoptServerTime, me: lobbyMe } = useLobby();
-  // The raider is still on a tile: /hex/me also feeds the lobby's wipe banner (HW §12.2), map open or not.
-  const raidLive = Boolean(lobbyMe?.activeEntry?.rejoinable);
   const signedIn = Boolean(user);
+  /** A registered account (not a guest): the picker's routes are theirs (WP-7 registeredOnly). */
+  const registered = Boolean(user && !user.isGuest);
   const [choice, setChoice] = useState<DropChoice>({ server: null, tile: null });
   useEffect(() => setChoice(readChoice()), []);
 
@@ -90,13 +96,13 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
 
   const loadServers = useCallback(async () => {
     try {
-      const [list, mine] = await Promise.all([fetchServers(), fetchServersMe(signedIn)]);
+      const [list, mine] = await Promise.all([fetchServers(), fetchServersMe(registered)]);
       setServers(list.data);
       setServersMe(mine.data);
     } catch {
       /* keep the last answer */
     }
-  }, [signedIn]);
+  }, [registered]);
   usePoll(() => void loadServers(), SERVERS_POLL_MS, live, user?.id ?? "anon");
 
   const seq = useRef(0);
@@ -116,7 +122,13 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
   }, [serverId, adoptServerTime]);
   usePoll(() => void reloadHex(), mapOpen ? HEX_OPEN_POLL_MS : HEX_POLL_MS, live && serverId !== null, serverId);
 
-  const wantMe = (mapOpen || raidLive) && signedIn;
+  // The raider is still on a tile and its wipe is close: the lobby banner needs the tile (HW §12.2). The
+  // minute tick re-evaluates the window; before it, /hex/me is not asked with the map closed (HW §12.1).
+  const ae = lobbyMe?.activeEntry;
+  // The lobby clock (server time); the window opens a minute early so the banner has its tile at 5:00.
+  const now = useNow();
+  const bannerWindow = Boolean(ae?.rejoinable && ae.wipeAt > 0 && ae.wipeAt - now <= WORLD_MAP.WIPE_SOON_MS + 60_000);
+  const wantMe = (mapOpen || bannerWindow) && signedIn;
   const loadMe = useCallback(async () => {
     if (!wantMe) {
       setMe(null);
@@ -129,7 +141,7 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
       /* keep */
     }
   }, [wantMe]);
-  usePoll(() => void loadMe(), mapOpen ? HEX_OPEN_POLL_MS : HEX_POLL_MS, live && wantMe, `${user?.id ?? ""}:${wantMe}`);
+  usePoll(() => void loadMe(), mapOpen ? HEX_OPEN_POLL_MS : HEX_ME_BANNER_POLL_MS, live && wantMe, `${user?.id ?? ""}:${wantMe}:${mapOpen}`);
 
   const setTile = useCallback((tile: string | null) => {
     setChoice((c) => {
@@ -141,7 +153,7 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
 
   const pickServer = useCallback(
     async (id: string) => {
-      const r = signedIn ? await selectServer(id) : ({ ok: true } as const);
+      const r = registered ? await selectServer(id) : ({ ok: true } as const);
       if (r.ok) {
         setChoice(() => {
           const next = { server: id, tile: null };
@@ -149,11 +161,11 @@ export function WorldProvider({ active = true, children }: { active?: boolean; c
           return next;
         });
         setHex(null);
-        if (signedIn) void loadServers();
+        if (registered) void loadServers();
       }
       return r;
     },
-    [signedIn, loadServers],
+    [registered, loadServers],
   );
 
   const value = useMemo<WorldValue>(

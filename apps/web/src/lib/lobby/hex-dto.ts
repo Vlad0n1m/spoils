@@ -136,6 +136,92 @@ export function ticketWorldId(ticket: unknown): string | null {
   return typeof w === "string" && /^[a-z0-9]{1,16}$/.test(w) ? w : null;
 }
 
+// ---------------------------------------------------------------- join answer (WP-7 WorldJoinResponse.hex)
+
+/**
+ * `WorldJoinResponse.hex` of WP-7 (shared types.ts `WorldJoinHex`): the room's server, tile, map, its hash,
+ * the protocol and the host path. The JoinTicket itself carries only worldId / tileKey / protoV, so the
+ * battle session reads the map and the host from here (a join, a rejoin, the reconnect's rejoin).
+ * TODO(WP-7 merge): `export type { WorldJoinHex as JoinHexDto } from "@extract/shared"`.
+ */
+export interface JoinHexDto {
+  worldId: string;
+  tileKey: string;
+  mapId: string;
+  mapHash: string;
+  protocolV: number;
+  /** "/h1": the client connects to `${gameServerUrl}${hostPath}` ("" = the bare URL). */
+  hostPath: string;
+  tileCycle: number;
+}
+
+/** `body.hex` of a join / rejoin answer, validated; null on a Steppe answer or anything malformed. */
+export function joinHexOf(body: unknown): JoinHexDto | null {
+  const h = (body as { hex?: unknown } | null)?.hex as Partial<Record<keyof JoinHexDto, unknown>> | undefined;
+  if (!h || typeof h !== "object") return null;
+  const s = (v: unknown) => typeof v === "string";
+  if (!s(h.worldId) || !s(h.tileKey) || !s(h.mapId) || !s(h.mapHash) || typeof h.protocolV !== "number") return null;
+  const hostPath = typeof h.hostPath === "string" && /^(\/[a-z0-9-]{1,16})?$/.test(h.hostPath) ? h.hostPath : "";
+  return {
+    worldId: h.worldId as string,
+    tileKey: h.tileKey as string,
+    mapId: h.mapId as string,
+    mapHash: h.mapHash as string,
+    protocolV: h.protocolV,
+    hostPath,
+    tileCycle: typeof h.tileCycle === "number" ? h.tileCycle : 0,
+  };
+}
+
+// ---------------------------------------------------------------- party (WP-7 PartyDto.tile)
+
+/**
+ * The leader's T1 pick for the party's drops (WP-7 `PartyDto.tile`: "q,r", null = Auto); undefined when the
+ * party answer has no such field (before WP-7). Read loosely: lib/social/types.ts gets the field with WP-7.
+ */
+export function partyLeaderTile(party: unknown): string | null | undefined {
+  if (!party || typeof party !== "object" || !("tile" in party)) return undefined;
+  const t = (party as { tile?: unknown }).tile;
+  if (t === null || t === "auto") return null;
+  return typeof t === "string" && /^-?\d{1,2},-?\d{1,2}$/.test(t) ? t : undefined;
+}
+
+// ---------------------------------------------------------------- newcomer flag (GET /api/me/world)
+
+/**
+ * `MeWorldDto.firstRaidDue` (added by WP-9 in lib/world/me.ts, the server's own ftueDueSql: no extraction
+ * on the first-raid chain yet). The server's Auto puts such a player on the first-raid tile whatever the
+ * body says (WP-7 pickLobbyTile), so the lobby offers no tile choice until it is false (HW §8.5, §12.2).
+ * undefined = an answer without the field (an older web).
+ */
+export function firstRaidDueOf(me: unknown): boolean | undefined {
+  const v = (me as { firstRaidDue?: unknown } | null)?.firstRaidDue;
+  return typeof v === "boolean" ? v : undefined;
+}
+
+// ---------------------------------------------------------------- maintenance (WP-17 GET /api/maintenance)
+
+export type MaintenancePhase = "none" | "announced" | "closing" | "deploying";
+
+/**
+ * GET /api/maintenance (WP-17, branch wp-17-maintenance-web: `maintenanceDto`): the window of a breaking
+ * release (HW §15). From `closing` on every raider reads `Maintenance in 45:00 — leave through T1`
+ * (maintenanceLabel, counted to `at`).
+ */
+export interface MaintenanceDto {
+  phase: MaintenancePhase;
+  at?: number;
+  bannerFrom?: number;
+  lobbyCloseAt?: number;
+  serverTime: number;
+}
+
+/** The in-raid maintenance countdown target: `at` while the phase is closing / deploying, else null. */
+export function maintenanceRaidTarget(d: MaintenanceDto | null): number | null {
+  if (!d || (d.phase !== "closing" && d.phase !== "deploying") || typeof d.at !== "number") return null;
+  return d.at;
+}
+
 /** Display name of a world server id: "eu1" → "EU-1" (WP-7 worldServerName). */
 export function worldServerName(id: string): string {
   const m = /^([a-z]+)(\d+)$/.exec(id);
@@ -194,6 +280,13 @@ export interface HexSelfFields {
   gateFlags: number;
   gateReadyAt: number;
   shieldUntil: number;
+  /**
+   * Room clock the running gate channel started at, 0 = none (proposal to WP-8, plan §5 p. 181: the ring
+   * "как у эвакуации" reads it like extractStartedAt). Until the field exists the ring is predicted locally.
+   */
+  gateChannelAt: number;
+  /** The slot of that channel (−1 = none). */
+  gateChannelSlot: number;
 }
 
 /** The hex fields of a BattleState (empty strings / zeros when absent). */
@@ -211,5 +304,6 @@ export function hexStateOf(state: unknown): HexStateFields {
 export function hexSelfOf(self: unknown): HexSelfFields {
   const s = (self ?? {}) as Partial<Record<keyof HexSelfFields, unknown>>;
   const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  return { gateFlags: n(s.gateFlags), gateReadyAt: n(s.gateReadyAt), shieldUntil: n(s.shieldUntil) };
+  const slot = typeof s.gateChannelSlot === "number" && Number.isInteger(s.gateChannelSlot) ? s.gateChannelSlot : -1;
+  return { gateFlags: n(s.gateFlags), gateReadyAt: n(s.gateReadyAt), shieldUntil: n(s.shieldUntil), gateChannelAt: n(s.gateChannelAt), gateChannelSlot: slot };
 }

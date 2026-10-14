@@ -231,6 +231,9 @@ describe("classifyJoinFailure", () => {
       settlesAt: T + 60_000,
     });
     assert.deepEqual(classifyJoinFailure(409, { error: "in_raid", message: "m", serverTime: T }), { kind: "in_raid", settlesAt: null });
+    // Hex world (WP-7 hexJoin): another PROTOCOL_V or world digest → 426 update_required → PLAY becomes UPDATE.
+    assert.deepEqual(classifyJoinFailure(426, { error: "update_required" as never, message: "Update required", serverTime: T }), { kind: "update_required" });
+    assert.deepEqual(classifyJoinFailure(426, null), { kind: "update_required" });
   });
   it("loadout codes offer Fix loadout; 401 offers Sign in; conflict and 5xx offer Try again", () => {
     for (const code of ["bad_item", "dup_slot", "bad_slot", "no_backpack_room", "item_unavailable", "bad_qty", "not_enough"] as const) {

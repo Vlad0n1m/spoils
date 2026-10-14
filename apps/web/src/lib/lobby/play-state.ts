@@ -186,6 +186,8 @@ export type JoinFailure =
   | { kind: "retry"; afterMs: number; message: string }
   /** in_raid: gear held by an unsettled raid. */
   | { kind: "in_raid"; settlesAt: number | null }
+  /** 426 update_required (HW §12.2, §15): this shell speaks another PROTOCOL_V / world digest — PLAY becomes UPDATE. */
+  | { kind: "update_required" }
   | { kind: "error"; error: PlayError };
 
 const NO_NETWORK = "Couldn't reach the server. Check your connection and try again.";
@@ -206,6 +208,7 @@ export function classifyJoinFailure(status: number, body: Partial<WorldJoinError
     return { kind: "error", error: { message: "Guest play is off right now. Sign in or register to drop in.", fix: "signin" } };
   }
   if (code === "entry_closed") return { kind: "closed" };
+  if (status === 426 || code === "update_required") return { kind: "update_required" };
   if (code === "world_starting" || code === "world_full") {
     const after = typeof body?.retryInMs === "number" && body.retryInMs > 0 ? Math.min(body.retryInMs, 15_000) : 3_000;
     const fallback = code === "world_full" ? "The map is full right now. Try again in a moment." : "The map is starting up. Try again in a few seconds.";

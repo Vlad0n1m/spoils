@@ -6,14 +6,25 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { EVAC, TILE, WORLD_MAP, hexLayout, paidEvacLeftLabel, tileCycleNow } from "@extract/shared";
-import { CLIENT_PROTOCOL_V, hexSelfOf, hexStateOf, type WorldHexDto, type WorldHexTileDto } from "./hex-dto";
+import { EVAC, TILE, WORLD_MAP, hexLayout, paidEvacLeftLabel, tileCycleNow, worldMetaFile } from "@extract/shared";
+import {
+  CLIENT_PROTOCOL_V,
+  firstRaidDueOf,
+  hexSelfOf,
+  hexStateOf,
+  joinHexOf,
+  maintenanceRaidTarget,
+  partyLeaderTile,
+  type WorldHexDto,
+  type WorldHexTileDto,
+} from "./hex-dto";
 import { mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
 import { forcedWorldApiMode } from "./hex-api";
 import {
   autoPickTile,
   canChooseTile,
   dropHereBlock,
+  dropTarget,
   exitLine,
   hexEdgeEnds,
   hexEventView,
@@ -160,32 +171,46 @@ describe("who picks the tile (Vlad 14.10: everyone looks, few choose)", () => {
     assert.equal(canChooseTile({ signedIn: true, raided: true, partyFollower: false }), true);
     assert.equal(dropHereBlock({ signedIn: false, raided: null, partyFollower: false }), "Sign in to pick where you drop");
     assert.equal(dropHereBlock({ signedIn: true, raided: true, partyFollower: false }), null);
+    assert.equal(dropHereBlock({ signedIn: true, raided: false, partyFollower: false }), "Extract once to pick where you drop");
   });
 });
 
 describe("Auto and the first raid (HW §8.3, §8.5)", () => {
   const long = (k: string, extra: Partial<WorldHexTileDto> = {}) => tile(k, { wipeAt: NOW + 30 * MIN, ...extra });
 
-  it("most guildmates, then most people, then most time left; closed, full and short tiles never", () => {
+  it("most guildmates, then most people, then most time left; closed, full and non-T1 tiles never (WP-7 pickLobbyTile)", () => {
     const d = dto([long("1,0", { load: 3 }), long("-1,1", { load: 1 }), long("0,-1", { load: 2, wipeAt: NOW + 40 * MIN })]);
     assert.equal(autoPickTile(d, NOW, { party: [], guild: { "-1,1": 2 } }), "-1,1");
     assert.equal(autoPickTile(d, NOW, null), "1,0");
     const tie = dto([long("1,0", { load: 2 }), long("0,-1", { load: 2, wipeAt: NOW + 40 * MIN })]);
     assert.equal(autoPickTile(tie, NOW, null), "0,-1");
-    const bad = dto([
-      long("1,0", { entry: "closed" }),
-      long("-1,1", { full: true }),
-      tile("0,-1", { wipeAt: NOW + TILE.AUTO_PICK_MIN_LEFT_MS - 1 }),
-      long("1,-1", { open: false }),
-      long("2,0"),
-    ]);
+    const bad = dto([long("1,0", { entry: "closed" }), long("-1,1", { full: true }), long("1,-1", { open: false }), long("2,0")]);
     assert.equal(autoPickTile(bad, NOW, null), null);
+    // A tile short of AUTO_PICK_MIN_LEFT_MS loses to any long one, but is still taken when it is all there is.
+    const short = tile("0,-1", { wipeAt: NOW + TILE.AUTO_PICK_MIN_LEFT_MS - 1, load: 4 });
+    assert.equal(autoPickTile(dto([short, long("1,0", { load: 0 })]), NOW, null), "1,0");
+    assert.equal(autoPickTile(dto([short, tile("1,0", { wipeAt: NOW + 5 * MIN })]), NOW, null), "0,-1");
   });
 
-  it("first raid: the smallest load ≥ 1 (someone is there), else the emptiest", () => {
+  it("first raid: the smallest load ≥ 1 (someone is there), then the most time; nobody — the most time left", () => {
     const d = dto([long("1,0", { load: 0 }), long("-1,1", { load: 3 }), long("0,-1", { load: 1 })]);
     assert.equal(autoPickTile(d, NOW, null, true), "0,-1");
     assert.equal(autoPickTile(dto([long("1,0", { load: 0 })]), NOW, null, true), "1,0");
+    const two = dto([long("1,0", { load: 1 }), long("0,-1", { load: 1, wipeAt: NOW + 40 * MIN })]);
+    assert.equal(autoPickTile(two, NOW, null, true), "0,-1");
+    // Guildmates do not count for a first raid.
+    assert.equal(autoPickTile(d, NOW, { party: [], guild: { "-1,1": 5 } }, true), "0,-1");
+  });
+
+  it("dropTarget: the leader's pick for a follower, the own choice only when allowed, else Auto", () => {
+    const d = dto([long("1,0", { load: 3 }), long("-1,1", { load: 1 })]);
+    const base = { hex: d, now: NOW, choice: { server: null, tile: "-1,1" } };
+    assert.deepEqual(dropTarget({ ...base, mayChoose: true }), { key: "-1,1", kind: "drop" });
+    // A stored choice of a player who may not choose (a newcomer) is not where PLAY goes.
+    assert.deepEqual(dropTarget({ ...base, mayChoose: false, firstRaid: true }), { key: "-1,1", kind: "auto" });
+    assert.deepEqual(dropTarget({ ...base, mayChoose: false }), { key: "1,0", kind: "auto" });
+    assert.deepEqual(dropTarget({ ...base, mayChoose: false, follower: true, leaderTile: "1,0" }), { key: "1,0", kind: "leader" });
+    assert.deepEqual(dropTarget({ ...base, mayChoose: true, follower: true, leaderTile: null }), { key: "1,0", kind: "auto" });
   });
 });
 
@@ -195,11 +220,42 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
     assert.equal(playWorldLabel({ choice: { server: "eu1", tile: "1,0" }, mayChoose: true }), "PLAY · Mill Creek (T1)");
     assert.equal(playWorldLabel({ choice: { server: null, tile: "1,0" }, mayChoose: false, leaderTile: "1,0" }), "Leader: Mill Creek");
     assert.equal(playWorldLabel({ choice: { server: null, tile: "1,0" }, mayChoose: false }), null);
+    // A party member (WP-7 PartyDto.tile): the leader's tile, Auto, or not told yet.
+    assert.equal(playWorldLabel({ choice: { server: null, tile: null }, mayChoose: false, follower: true, leaderTile: "1,0" }), "Leader: Mill Creek");
+    assert.equal(playWorldLabel({ choice: { server: null, tile: null }, mayChoose: false, follower: true, leaderTile: null }), "Leader: Auto");
+    assert.equal(playWorldLabel({ choice: { server: null, tile: "1,0" }, mayChoose: true, follower: true }), "Leader picks the tile");
   });
 
   it("the join body carries the server, the tile or auto, and the protocol", () => {
     assert.deepEqual(joinWorldBody({ server: "eu1", tile: "1,0" }, true), { server: "eu1", tile: "1,0", protocolV: CLIENT_PROTOCOL_V });
     assert.deepEqual(joinWorldBody({ server: null, tile: "1,0" }, false), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+    // HW §12.2: the digest of the server's layout as this build knows it (WP-7 checks it, 426 otherwise).
+    const digest = worldMetaFile("s1a")!.worldDigest;
+    assert.match(digest, /^[0-9a-f]{8}$/);
+    assert.deepEqual(joinWorldBody({ server: "eu1", tile: null }, true, "s1a"), { server: "eu1", tile: "auto", protocolV: CLIENT_PROTOCOL_V, worldDigest: digest });
+    assert.deepEqual(joinWorldBody({ server: null, tile: null }, true, "zz9"), { tile: "auto", protocolV: CLIENT_PROTOCOL_V });
+  });
+
+  it("WP-7 join answer: hex (map, hash, host path) from the body, never from the ticket", () => {
+    const hex = { worldId: "eu1", tileKey: "1,0", mapId: "hex/s1a/1/0", mapHash: "ab12cd34", protocolV: CLIENT_PROTOCOL_V, hostPath: "/h1", tileCycle: 7 };
+    assert.deepEqual(joinHexOf({ ticket: { mapId: "x" }, hex }), hex);
+    assert.equal(joinHexOf({ ticket: { mapId: "hex/s1a/1/0", hostPath: "/h1" } }), null, "a Steppe answer (no hex) is null");
+    assert.equal(joinHexOf({ hex: { ...hex, mapHash: 5 } }), null);
+    assert.equal(joinHexOf({ hex: { ...hex, hostPath: "//evil.example" } })!.hostPath, "", "a host path is a plain /hN segment");
+    assert.equal(joinHexOf(null), null);
+  });
+
+  it("loose readers: the party leader's tile, the newcomer flag, the maintenance target", () => {
+    assert.equal(partyLeaderTile({ id: "p", tile: "1,0" }), "1,0");
+    assert.equal(partyLeaderTile({ id: "p", tile: null }), null);
+    assert.equal(partyLeaderTile({ id: "p" }), undefined);
+    assert.equal(partyLeaderTile({ id: "p", tile: "drop table" }), undefined);
+    assert.equal(firstRaidDueOf({ firstRaidDue: true }), true);
+    assert.equal(firstRaidDueOf({ lastRaid: null }), undefined);
+    assert.equal(maintenanceRaidTarget({ phase: "announced", at: 5, serverTime: 1 }), null);
+    assert.equal(maintenanceRaidTarget({ phase: "closing", at: 5, serverTime: 1 }), 5);
+    assert.equal(maintenanceRaidTarget({ phase: "deploying", serverTime: 1 }), null);
+    assert.equal(maintenanceRaidTarget(null), null);
   });
 
   it("a DTO of another protocol or an unknown layout means the shell is outdated", () => {
@@ -267,7 +323,8 @@ describe("servers, clock skew, mock world, adapter", () => {
   it("hex state readers tolerate a schema without the hex fields (before WP-7 / WP-8)", () => {
     assert.deepEqual(hexStateOf({ mapId: "steppe" }), { tile: "", gates: "", siteKind: "", evacLeft: 0 });
     assert.deepEqual(hexStateOf({ tile: "1,0", gates: "1|", siteKind: "idle", evacLeft: 3 }), { tile: "1,0", gates: "1|", siteKind: "idle", evacLeft: 3 });
-    assert.deepEqual(hexSelfOf(null), { gateFlags: 0, gateReadyAt: 0, shieldUntil: 0 });
-    assert.deepEqual(hexSelfOf({ gateFlags: 2, gateReadyAt: 5, shieldUntil: Number.NaN }), { gateFlags: 2, gateReadyAt: 5, shieldUntil: 0 });
+    assert.deepEqual(hexSelfOf(null), { gateFlags: 0, gateReadyAt: 0, shieldUntil: 0, gateChannelAt: 0, gateChannelSlot: -1 });
+    assert.deepEqual(hexSelfOf({ gateFlags: 2, gateReadyAt: 5, shieldUntil: Number.NaN }), { gateFlags: 2, gateReadyAt: 5, shieldUntil: 0, gateChannelAt: 0, gateChannelSlot: -1 });
+    assert.deepEqual(hexSelfOf({ gateChannelAt: 9_000, gateChannelSlot: 3 }), { gateFlags: 0, gateReadyAt: 0, shieldUntil: 0, gateChannelAt: 9_000, gateChannelSlot: 3 });
   });
 });

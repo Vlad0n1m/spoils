@@ -28,7 +28,7 @@ import type { GameRendererApi, HudSnapshot, PanelActions, RendererOptions } from
 import { createRoomInventoryClient } from "@/game/inventory-client";
 import { mapCache } from "@/game/map-cache";
 import { markCrossing } from "@/game/crossing";
-import { CLIENT_PROTOCOL_V, DEFAULT_SERVER_ID, HOP_PROTOCOL, ticketWorldId, type TransitMsg } from "@/lib/lobby/hex-dto";
+import { CLIENT_PROTOCOL_V, DEFAULT_SERVER_ID, HOP_PROTOCOL, ticketWorldId, type JoinHexDto, type TransitMsg } from "@/lib/lobby/hex-dto";
 import { RaidWorldMap } from "./raid-world-map";
 import { FirstCrossingPanel } from "./first-crossing-panel";
 import { cineExitOf, outcomeHoldMs } from "@/game/outcome-hold";
@@ -68,6 +68,11 @@ interface Props {
   wipeAt?: number;
   /** The result screen's "Play again": back to the menu, which presses PLAY for the player. */
   onPlayAgain?: () => void;
+  /**
+   * Hex world (WP-7 `WorldJoinResponse.hex`): the tile's map id and hash, the host path. The ticket carries
+   * only worldId / tileKey / protoV; null / absent = the Steppe (bare game-server URL, the Steppe's hash).
+   */
+  hex?: JoinHexDto | null;
 }
 
 const EMPTY_HUD: HudSnapshot = {
@@ -147,11 +152,10 @@ export const BATTLE_OVERLAYS: BattleOverlay[] = [
 /** mapHash of the v2 map, sent on join so the server can log generator drift (computed once). */
 let steppeHash: string | null = null;
 /**
- * The hash of the map this client will draw, sent on join: a hex ticket names its tile (WP-7 appends
- * `mapId` / `mapHash` to JoinTicket) — the cached build's hash, else the world meta's; else the Steppe.
+ * The hash of the map this client will draw, sent on join: a hex join answer names its tile (WP-7
+ * `WorldJoinResponse.hex`) — the cached build's hash, else the answer's; else the Steppe.
  */
-function clientMapHash(ticket?: JoinTicket): string {
-  const hex = ticketHex(ticket);
+function clientMapHash(hex: JoinHexDto | null): string {
   if (hex?.mapId) return mapCache.hashOf(hex.mapId) ?? hex.mapHash ?? "";
   if (steppeHash === null) {
     try {
@@ -163,16 +167,9 @@ function clientMapHash(ticket?: JoinTicket): string {
   return steppeHash;
 }
 
-/** The hex fields a WP-7 ticket carries at its tail (absent on a Steppe ticket). */
-function ticketHex(ticket?: JoinTicket): { mapId?: string; mapHash?: string; hostPath?: string } | null {
-  const t = ticket as unknown as { mapId?: unknown; mapHash?: unknown; hostPath?: unknown } | undefined;
-  if (!t || typeof t.mapId !== "string") return null;
-  return { mapId: t.mapId, ...(typeof t.mapHash === "string" ? { mapHash: t.mapHash } : {}), ...(typeof t.hostPath === "string" ? { hostPath: t.hostPath } : {}) };
-}
-
-/** The host path of a hex ticket (`/h1`), null on the Steppe. */
-function ticketHostPath(ticket: JoinTicket): string | null {
-  return ticketHex(ticket)?.hostPath ?? null;
+/** The host path of a hex room (`/h1`) from the join answer, null on the Steppe (the bare game-server URL). */
+export function joinHostPath(hex: JoinHexDto | null): string | null {
+  return hex?.hostPath ? hex.hostPath : null;
 }
 
 /** WebSocket "abnormal closure": a failed hop reads as a lost connection (the reconnect path). */
@@ -222,7 +219,7 @@ interface BattleCallbacks {
  * arrival shield waits for C2S.READY), re-creates the overlays for B and sends C2S.READY after B's first
  * frame. A failed hop falls into the reconnect path: the rejoin by hop state lands in B (or back in A).
  */
-function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: string, cb: BattleCallbacks) {
+function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: string, cb: BattleCallbacks, hex: JoinHexDto | null = null) {
   let disposed = false;
   let room: Room<BattleState> | null = null;
   let renderer: GameRendererApi | null = null;
@@ -386,9 +383,9 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
       rendererMod.catch(() => {});
       await warmSpritesFor();
       if (disposed) return;
-      const client = await getColyseusClient(ticketHostPath(ticket));
+      const client = await getColyseusClient(joinHostPath(hex));
       // touch: the Alpha Pass "phone" tester task (the server only echoes it into the exit report).
-      const options: BattleJoinOptions = { ticket, mapHash: clientMapHash(ticket), ...(shouldUseTouch() ? { touch: true } : {}) };
+      const options: BattleJoinOptions = { ticket, mapHash: clientMapHash(hex), ...(shouldUseTouch() ? { touch: true } : {}) };
       // joinById with a deadline on the attach after the matchmake answer (lib/room-join.ts).
       const joined = await joinRoomById(client, battleRoomId, options, BattleState);
       if (disposed) {
@@ -473,7 +470,9 @@ function parseMates(s: string): Array<{ key: string; name: string }> {
   });
 }
 
-export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry, earnsXp = true, wipeAt, onPlayAgain }: Props) {
+export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry, earnsXp = true, wipeAt, onPlayAgain, hex }: Props) {
+  /** The world server of the session after a reconnect's rejoin (its answer's `hex`); null = the join's. */
+  const [worldId, setWorldId] = useState<string | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sessionRef = useRef<{ dispose: () => void; renderer: () => GameRendererApi | null } | null>(null);
   /** Mounted (StrictMode-safe): a reconnect finishing after unmount does nothing. */
@@ -540,7 +539,8 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
           if (!alive.current) return;
           if (!r.ok) return r.final ? giveUp(exit) : scheduleReconnect(exit);
           if (!mountRef.current) return;
-          sessionRef.current = startBattle(mountRef.current, r.ticket, r.roomId, callbacks(r.ticket, exit));
+          sessionRef.current = startBattle(mountRef.current, r.ticket, r.roomId, callbacks(r.ticket, exit), r.hex);
+          setWorldId(r.hex?.worldId ?? null);
         })();
       }, reconnectDelayMs(n));
     };
@@ -573,7 +573,7 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
     });
     alive.current = true;
     if (!sessionRef.current && mountRef.current) {
-      sessionRef.current = startBattle(mountRef.current, ticket, battleRoomId, callbacks(ticket, null));
+      sessionRef.current = startBattle(mountRef.current, ticket, battleRoomId, callbacks(ticket, null), hex ?? null);
     }
     return () => {
       alive.current = false;
@@ -711,7 +711,7 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
         <>
           <Hud store={hudStore} selfNickname={nickname} onLeave={onLeave} earnsXp={earnsXp} />
           {/* Hex tiles: the M overlay's Tile | World tabs (HW §12.3). */}
-          <RaidWorldMap store={hudStore} serverId={ticketWorldId(ticket) ?? DEFAULT_SERVER_ID} />
+          <RaidWorldMap store={hudStore} serverId={worldId ?? hex?.worldId ?? ticketWorldId(ticket) ?? DEFAULT_SERVER_ID} />
           {/* First raid (the server runs the quest chain: SelfState.quest): the quest line, for guests and
               accounts alike and across a rejoin; nothing shows on any other raid. */}
           {hasSelf && !overlayVisible && <TutorialOverlay store={hudStore} touch={touch} />}

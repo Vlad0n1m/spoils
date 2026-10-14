@@ -12,6 +12,7 @@ import {
   type PlayerExitReport,
   type XpLine,
 } from "@extract/shared";
+import { ftueDueSql } from "../inventory/world";
 import type { Db } from "../inventory/db";
 import { GUEST_CARRY_WINDOW_MS, voidStaleForUser } from "../inventory/raids";
 import { worldNow } from "./clock";
@@ -31,6 +32,8 @@ import { worldNow } from "./clock";
  *   `killedByRole` = the report's killer on a death.
  * Guests (no users row) get level 0.
  * - guestSave: see MeWorldDto.guestSave (the "Keep your loot" sheet, on any device of the session).
+ * - firstRaidDue: no extraction on the first-raid chain yet (inventory/world.ts ftueDueSql) — a newcomer the
+ *   hex world's Auto treats as a first raid; the lobby gives such a player no tile choice (WP-9).
  */
 export async function meWorld(db: Db, userId: string, now = worldNow()): Promise<MeWorldDto> {
   await voidStaleForUser(db, userId, new Date(now));
@@ -109,7 +112,10 @@ export async function meWorld(db: Db, userId: string, now = worldNow()): Promise
       lastRaid.killedByRole = Number(report.killedByRole ?? 0) || 0;
     }
   }
-  const out: MeWorldDto = { serverTime: now, activeEntry, lastRaid };
+  // Hex world (WP-9, HW §8.5, §12.2): still a first raid for the server (no extraction on the first-raid chain,
+  // the rule WP-7's Auto and admission use) — the lobby offers no tile choice until this is false.
+  const due = await db.execute<{ due: boolean }>(sql`select ${ftueDueSql(userId)} as due`);
+  const out: MeWorldDto & { firstRaidDue: boolean } = { serverTime: now, activeEntry, lastRaid, firstRaidDue: due.rows[0]?.due === true };
   // Guest save prompt: an extraction on the first-raid chain, not asked yet, still carriable.
   if (
     l &&

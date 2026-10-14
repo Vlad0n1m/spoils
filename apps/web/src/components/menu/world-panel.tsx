@@ -10,15 +10,12 @@ import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { OPEN_LEVEL, RES_EVENTS, TILE_TIERS, WORLD_MAP, hexLayout, tierName, type ResEventKind } from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
-import { useParty } from "./party-context";
 import { useWorld } from "@/lib/lobby/world-context";
-import { hasRaided } from "@/lib/lobby/newcomer";
+import { setPartyTile } from "@/lib/lobby/hex-api";
 import { fmtLocalHm } from "@/lib/lobby/world-clock";
 import { worldServerName } from "@/lib/lobby/hex-dto";
 import {
-  autoPickTile,
-  canChooseTile,
-  dropHereBlock,
+  dropTarget,
   hexTileViews,
   TIER_CSS,
   raiderWipeBanner,
@@ -28,15 +25,7 @@ import {
 } from "@/lib/lobby/world-map";
 import { HexMap } from "./hex-map";
 import { ServerPicker } from "./server-picker";
-
-function useDropRights() {
-  const { user, me, stash } = useLobby();
-  const { state: party } = useParty();
-  const raided = hasRaided(me, stash.data?.xp);
-  const p = party?.party ?? null;
-  const rights = { signedIn: Boolean(user), raided, partyFollower: Boolean(p && !p.isLeader) };
-  return { rights, mayChoose: canChooseTile(rights), block: dropHereBlock(rights) };
-}
+import { useDropRights } from "./use-drop-rights";
 
 function EventLine({ e }: { e: HexEventView }) {
   const name = Object.prototype.hasOwnProperty.call(RES_EVENTS.KINDS, e.kind) ? RES_EVENTS.KINDS[e.kind as ResEventKind].name : e.kind;
@@ -60,7 +49,12 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
   const s = tileSheet(v, layout, now);
   const { choice, setTile } = useWorld();
   const { toast } = useLobby();
-  const { mayChoose, block } = useDropRights();
+  const { mayChoose, block, leader } = useDropRights();
+  // A party leader's pick is the party's (WP-7 POST /api/party/tile): members read `Leader: <tile>`.
+  const pick = (key: string | null) => {
+    setTile(key);
+    if (leader) void setPartyTile(key);
+  };
   const chosen = choice.tile === v.key;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 font-body text-sm text-white/85 [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:text-xs">
@@ -75,7 +69,7 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
       </div>
       <p className={clsx("text-base font-extrabold tabular-nums [@media(max-height:500px)]:text-sm", v.wipeSoon ? "text-red-300" : "text-white")}>
         {s.wipe}
-        {v.open && <span className="ml-2 text-xs font-bold text-white/55">Next map at {fmtLocalHm(s.nextWipeAt)}</span>}
+        {v.open && <span className="ml-2 text-xs font-bold text-white/55">Next wipe at {fmtLocalHm(s.nextWipeAt)}</span>}
       </p>
       {s.entry && (
         <p className={clsx("font-bold tabular-nums", s.entry.tone === "ok" ? "text-zooa-lime" : s.entry.tone === "warn" ? "text-amber-300" : "text-white/50")}>{s.entry.text}</p>
@@ -86,7 +80,7 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
             chosen ? (
               <div className="flex items-center gap-2">
                 <span className="flex-1 font-extrabold text-zooa-lime">PLAY drops you here</span>
-                <button type="button" onClick={() => setTile(null)} className="min-h-10 rounded-lg px-2 text-xs font-bold text-white/70 underline underline-offset-4">
+                <button type="button" onClick={() => pick(null)} className="min-h-10 rounded-lg px-2 text-xs font-bold text-white/70 underline underline-offset-4">
                   Use Auto
                 </button>
               </div>
@@ -94,8 +88,8 @@ function TileSheetCard({ v, now, onSelect }: { v: HexTileView; now: number; onSe
               <button
                 type="button"
                 onClick={() => {
-                  setTile(v.key);
-                  toast(`PLAY drops you on ${v.name}`);
+                  pick(v.key);
+                  toast(leader ? `Your party drops on ${v.name}` : `PLAY drops you on ${v.name}`);
                   // HW §6.9: the chosen tile's map is built ahead (MapWorker), off the lobby's first load.
                   const mapId = hexLayout().byKey.get(v.key)?.mapId;
                   if (mapId) void import("@/game/map-cache").then((m) => m.mapCache.prefetch(mapId)).catch(() => {});
@@ -170,9 +164,10 @@ function MapTab() {
     return () => setMapOpen(false);
   }, [setMapOpen]);
   const views = useMemo(() => hexTileViews(hex, now, me), [hex, now, me]);
-  const autoKey = useMemo(() => autoPickTile(hex, now, me), [hex, now, me]);
+  const rights = useDropRights();
+  const target = dropTarget({ hex, now, choice, mayChoose: rights.mayChoose, me, firstRaid: rights.firstRaid, leaderTile: rights.leaderTile, follower: rights.follower });
   const [sel, setSel] = useState<string | null>(null);
-  const selected = sel ?? me?.here?.k ?? choice.tile ?? autoKey ?? views.find((v) => v.open && v.tier === 1)?.key ?? views[0]?.key ?? null;
+  const selected = sel ?? me?.here?.k ?? target.key ?? views.find((v) => v.open && v.tier === 1)?.key ?? views[0]?.key ?? null;
   const view = views.find((v) => v.key === selected) ?? null;
   const banner = raiderWipeBanner(me, now);
   const server = servers?.find((s) => s.id === serverId);
