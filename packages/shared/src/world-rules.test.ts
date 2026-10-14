@@ -286,3 +286,21 @@ test("world labels: formatters and the HW §5.3, §8.5, §8.6, §12.4, §12.5 te
   assert.deepEqual(w(0), { state: "mia", pill: "Wiped", message: "Wiped — MIA" });
   assert.equal(TILE.WARN_AT_S[0] / 60, 10);
 });
+
+test("world rules: one number, one place — the tile grid and cycle are the engine's, the maintenance window derives", async () => {
+  const W = await import("./world-rules.js");
+  const { WORLD } = await import("./constants.js");
+  assert.equal(W.TILE.BLOCK, WORLD.BLOCK);
+  assert.equal(W.TILE.TERRAIN_CELL, WORLD.TERRAIN_CELL);
+  assert.equal(W.TILE.CYCLE_MS, WORLD.CYCLE_MS);
+  assert.equal(W.TILE.SIZE, W.TILE.BLOCKS * W.TILE.BLOCK);
+  // HW §15: banner 24 h before, the lobby closes 55 min before (one tile cycle + the usual lobby close).
+  assert.equal(W.MAINTENANCE.BANNER_BEFORE_MS, 24 * 3_600_000);
+  assert.equal(W.MAINTENANCE.LOBBY_CLOSE_BEFORE_MS, 55 * 60_000);
+  assert.equal(W.maintenanceLabel(45 * 60_000), "Maintenance in 45:00 — leave through T1");
+  assert.equal(W.GATE_STATE_LABEL[W.GATE_STATE.DRAIN], "Maintenance — only toward T1");
+  assert.deepEqual([0, 2, 4, 9, -1].map(W.paidEvacLeftLabel), ["Evac 0/4", "Evac 2/4", "Evac 4/4", "Evac 4/4", "Evac 0/4"]);
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 101].map(W.fmtOrdinal), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st"]);
+  assert.equal(W.fmtMonthDay(Date.UTC(2027, 0, 8, 23, 59)), "Jan 8");
+  assert.equal(W.fmtMonthDay(Date.UTC(2026, 9, 23)), "Oct 23");
+});

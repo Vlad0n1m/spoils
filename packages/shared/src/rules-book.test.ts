@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { RULES_BOOK, canonicalJson, rulesCanonicalJson } from "./rules-book.js";
@@ -52,11 +52,9 @@ const RULE_MODULES = ["world-rules", "resource-events", "tile-loot", "season-rul
 
 /**
  * Strings of the rule modules that carry a digit and read like text (a space and a word) but are not
- * a rule number: a tier name that is the tier's identity, not a tunable value.
+ * a rule number. Empty: every label builds its numbers (tiers too, through tierName).
  */
-const LABEL_DIGITS_ALLOW: ReadonlySet<string> = new Set([
-  "Maintenance — only toward T1", // GATE_STATE_LABEL DRAIN: the draining server sends players home, T1 is where home is
-]);
+const LABEL_DIGITS_ALLOW: ReadonlySet<string> = new Set([]);
 
 /** Literal string parts (strings and template pieces) of a source with a digit, a space and a word. */
 function labelDigitLiterals(source: string): Array<{ line: number; text: string }> {
@@ -82,4 +80,89 @@ test("rules book: no label of a rule module types a rule number — labels read 
   // The checker sees a typed number (as the old ZERO_REASON_LABEL had) and lets a built one, an id or a time key through.
   const probe = `const L = { level: "Below level 5", ok: \`Below level \${R.MIN_LEVEL} now\`, id: "warn10", at: "00:05", rule: "P-12" };`;
   assert.deepEqual(labelDigitLiterals(probe).map((h) => h.text), ["Below level 5"]);
+});
+
+// ---------------------------------------------------------------- spec names ↔ the book
+
+/** Roots of `ROOT.KEY` names in the specs that are protocol, map or item codes, not rule numbers. */
+const CODE_ROOTS: ReadonlySet<string> = new Set(["C2S", "S2C", "CLOSE_CODES", "TERRAIN", "ITEM_DEFS"]);
+/**
+ * Old names the specs cite on purpose as NOT the rule: the Steppe's size (HW §6.1), a constant loot v2
+ * removes (§10.1), the Steppe numbers WP-3 replaces by the book (§10.4, §10.10; the plan's TRANSITION).
+ */
+const NOT_RULES: ReadonlySet<string> = new Set(["WORLD.BLOCKS", "DROP.POOL_MAX", "CONTAINER.ROLLS", "EVENT_BUDGET.JUNK_CR"]);
+
+/** Backticked `ROOT.KEY…` names of a spec (root in upper snake case; file names skipped). */
+export function specConstantNames(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.replace(/```[\s\S]*?```/g, "").matchAll(/`([^`]+)`/g)) {
+    for (const r of m[1]!.matchAll(/(?<![\w.])([A-Z][A-Z0-9_]*(?:\.[A-Za-z0-9_]+)+)/g)) {
+      if (!/\.md$/.test(r[1]!)) out.add(r[1]!);
+    }
+  }
+  return [...out];
+}
+
+/** Does `ROOT.a.b` resolve in the book: an object of a part walked by keys, or a qualified EXTERNAL key? */
+function inBook(name: string): boolean {
+  for (const part of Object.values(RULES_BOOK) as Array<Record<string, unknown>>) {
+    if (Object.prototype.hasOwnProperty.call(part.EXTERNAL as object, name)) return true;
+    const [root, ...path] = name.split(".");
+    let v: unknown = part[root!];
+    if (v === undefined || root === "EXTERNAL") continue;
+    let ok = true;
+    for (const k of path) {
+      if (v !== null && typeof v === "object" && Object.prototype.hasOwnProperty.call(v, k)) v = (v as Record<string, unknown>)[k];
+      else {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+test("rules book: every constant name the specs cite is in the book (the hash covers it) or a code", (t) => {
+  const specs = ["HEX_WORLD.md", "GUILD_SEASON_RULES.md"].map((f) => {
+    const p = fileURLToPath(new URL(`../../../docs/${f}`, import.meta.url));
+    const text = existsSync(p) ? readFileSync(p, "utf8") : "";
+    return [f, text.includes("rules-book") ? text : null] as const;
+  });
+  if (specs.some(([, x]) => x === null)) {
+    t.skip("docs/ predate the rules book (the specs never mention rules-book)");
+    return;
+  }
+  const unknown = specs.flatMap(([f, text]) =>
+    specConstantNames(text!)
+      .filter((n) => !CODE_ROOTS.has(n.split(".")[0]!) && !NOT_RULES.has(n) && !inBook(n))
+      .map((n) => `${f}: ${n}`),
+  );
+  assert.deepEqual(unknown, [], "rename in the spec or the code, or add an older module's number to EXTERNAL");
+  const cited = new Set(specs.flatMap(([, text]) => specConstantNames(text!)));
+  const unused = [...NOT_RULES].filter((n) => !cited.has(n));
+  assert.deepEqual(unused, [], "NOT_RULES entries no longer in the specs");
+});
+
+test("rules book: the spec-name checker reads names, walks the book and the EXTERNAL keys", () => {
+  assert.deepEqual(specConstantNames("`OIL.PER_ROUND_DIV` / `PER_HOLDER`, `GEN.SITE_BASE`, `docs/HEX_WORLD.md`, `GUILD.LEAVE_COOLDOWN_MS` (12 ч), `x.Y`"), [
+    "OIL.PER_ROUND_DIV", "GEN.SITE_BASE", "GUILD.LEAVE_COOLDOWN_MS",
+  ]);
+  assert.ok(inBook("OIL.PER_ROUND_DIV") && inBook("SEASON_RULES.PVP.LEGIT_MIN_POINTS") && inBook("CHAT.CHANNELS.guild.deletedKeepMs"));
+  assert.ok(inBook("NPC.MAX_PER_RAID") && inBook("GUILD.LEAVE_COOLDOWN_MS") && inBook("XP.MIN_ONMAP_MS"));
+  for (const gone of ["OIL.PER_ROUND", "SEASON_RULES.PVP_GUILD_LEGIT_MIN", "SEASON_RULES.ROW_CAP.EXTRACT", "CR_FLOW.RATION_CR_EQ_MAX", "CHAT.OFFICER_DELETE_KEEP_MS", "RES_MECH.LAB.RESET_MS", "RES_EVENTS.CAP_RULE"]) {
+    assert.equal(inBook(gone), false, gone);
+  }
+});
+
+test("rules book: EXTERNAL holds the older modules' values the specs cite", async () => {
+  const { WORLD } = await import("./constants.js");
+  const { NPC } = await import("./npc.js");
+  const { XP } = await import("./economy.js");
+  const { GUILD } = await import("./guild.js");
+  assert.deepEqual(RULES_BOOK.world.EXTERNAL, { "WORLD.CYCLE_MS": WORLD.CYCLE_MS, "WORLD.EXTRACT_ARM_MS": WORLD.EXTRACT_ARM_MS, "NPC.MAX_PER_RAID": NPC.MAX_PER_RAID });
+  assert.deepEqual(RULES_BOOK.season.EXTERNAL, { "XP.MIN_ONMAP_MS": XP.MIN_ONMAP_MS, "GUILD.LEAVE_COOLDOWN_MS": GUILD.LEAVE_COOLDOWN_MS, "GUILD.MAX_MEMBERS": GUILD.MAX_MEMBERS });
+  assert.equal(RULES_BOOK.season.EXTERNAL["GUILD.LEAVE_COOLDOWN_MS"], 12 * 3_600_000);
+  assert.equal(RULES_BOOK.world.EXTERNAL["NPC.MAX_PER_RAID"], 140);
+  assert.ok(rulesCanonicalJson("season").includes('"GUILD.LEAVE_COOLDOWN_MS":43200000'));
 });

@@ -337,8 +337,7 @@ export const CR_FLOW = {
   LATE_REFILL: { FROM_MS: 15 * MIN, MAX_TIER: 2, MAX_CONTAINERS: 50, MAX_CR: 250 },
   /** Daily regulator band of the veterans' median balance, and the floor of the autosell multiplier. */
   AUTOSELL: { BAL_LO: 800, BAL_HI: 2_500, MIN: 0.25 },
-  /** Base ration ≤ 150 CR-eq a day (GUILD_SEASON_RULES §4.4). */
-  RATION_CR_EQ_MAX: 150,
+  // The base ration (≤ 150 CR-eq a day) is BASE.RATION.CR_EQ_MAX (guild-base.ts, GUILD_SEASON_RULES §4.4).
   /**
    * Evac flare (the only paid T2 extract): bound; trader price 800 CR + 400 CR for each further buy
    * by the same player the same UTC day; 1.5 % in T3/T4 containers (bound to the finder).

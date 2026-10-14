@@ -29,6 +29,7 @@ export const CHAT = {
    */
   CHANNELS: {
     global: { prefix: "g:", keepMs: 7 * DAY, maxChars: 140, gapMs: 4_000, perMin: 8 },
+    // deletedKeepMs: a line an officer deletes stays readable to admins this long (HW §11.5).
     guild: { prefix: "guild:", keepRows: 500, deletedKeepMs: 30 * DAY, maxChars: 200, gapMs: 2_000, perMin: 30 },
     party: { prefix: "party:", keepMs: DAY, maxChars: 200, gapMs: 1_000, perMin: 30 },
     feed: { prefix: "sys:", keepMs: 30 * DAY },
@@ -126,8 +127,6 @@ export const CHAT = {
   ABUSER: { REJECTED: 10, WINDOW_MS: 7 * DAY },
   /** One appeal per sanction, ≤ 500 chars (a textarea + Send, no <form>). */
   APPEAL_MAX_CHARS: 500,
-  /** Officer deletion in a guild: text kept 30 days for admins. */
-  OFFICER_DELETE_KEEP_MS: 30 * DAY,
   /** UI: PC dock 380 × 44 folded, 380 × 420 open; phone drawer 340 px; targets ≥ 44 px, text ≥ 13 px; ≤ 150 lines in the DOM. */
   UI: { DOCK_FOLDED: [380, 44], DOCK_OPEN: [380, 420], DRAWER_PX: 340, TOUCH_MIN_PX: 44, TEXT_MIN_PX: 13, DOM_MAX_LINES: 150 },
 } as const;
@@ -157,6 +156,12 @@ export function chatSlowMs(currentMs: number, linesLastMin: number, quietForMs: 
   if (target >= currentMs) return target;
   if (linesLastMin < CHAT.SLOW.RELEASE_BELOW && quietForMs >= CHAT.SLOW.RELEASE_HOLD_MS) return 0;
   return currentMs;
+}
+
+/** Slow mode line over the Global input (HW §11.3), from the gap chatSlowMs gives: "Slow mode: 10s"; null when off. */
+export function slowModeLabel(gapMs: number): string | null {
+  if (!(gapMs > 0)) return null;
+  return `Slow mode: ${Math.ceil(Math.min(gapMs, CHAT.SLOW.MANUAL_MAX_MS) / 1000)}s`;
 }
 
 const fillTemplate = (tpl: string, fields: Readonly<Record<string, string | number>>): string =>

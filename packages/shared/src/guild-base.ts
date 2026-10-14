@@ -139,3 +139,13 @@ export function gateResourceLive(releasedAt: number | null | undefined, now: num
 export function gateReplacedLabel(res: ResourceKey, bp: number): string {
   return `${RESOURCE_NAME[res]} not released — any ${fmtThousands(bp)} BP`;
 }
+
+/** M-6 confirmation (GS §5.4) from BASE.DISBAND_DELAY_MS: "Disbanding is scheduled in 72 h. Any officer can cancel." */
+export function disbandScheduledLabel(): string {
+  return `Disbanding is scheduled in ${BASE.DISBAND_DELAY_MS / HOUR} h. Any officer can cancel.`;
+}
+
+/** Board row (GS §6.1, M-1): members of the BASE.SEATS seats and the verified ones: "Members 18/20 · ✓ 9". */
+export function membersLabel(members: number, verified: number): string {
+  return `Members ${fmtThousands(members)}/${BASE.SEATS} · ✓ ${fmtThousands(verified)}`;
+}

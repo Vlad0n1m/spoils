@@ -21,6 +21,7 @@ import { ARMOR, WEAPONS, type AmmoType, type Rarity, type WeaponId } from "./ite
 import { BOSS_CHANCE } from "./map/steppe.js";
 import { BOSS_KINDS, type BossKind, type BossSpot, type ContainerKind, type LootTier } from "./map/types.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
+import { ITEM_SINKS } from "./tile-loot.js";
 import type { ExitType } from "./types.js";
 
 export const CR = { CODE: "CR", START_BALANCE: 1000 } as const;
@@ -494,9 +495,13 @@ export function capBandAtTrader(
   const max = band.max === null || band.max > cap ? cap : band.max;
   return { min: band.min > max ? max : band.min, max };
 }
-/** CUT for v2 — exported but unused. Index: weapon by rarity, armor/backpack by level. */
-export const REPAIR_CR_PER_POINT = { weapon: [4, 8, 14, 24], armor: [0, 1.5, 2.5, 4], backpack: [0, 1, 2, 3] } as const;
-export const REPAIR_MAX_DECAY = 0.1;
+/**
+ * Unused since v2 (cut list 2); the loot v2 repair (HW §10.12) lives in the rules book and these
+ * names read it, so no second copy can drift (WP-3 wires the repair to ITEM_SINKS). Index: weapon by
+ * rarity, armor/backpack by level.
+ */
+export const REPAIR_CR_PER_POINT = ITEM_SINKS.REPAIR_CR_PER_POINT;
+export const REPAIR_MAX_DECAY = ITEM_SINKS.REPAIR_MAX_DECAY;
 /** CUT for v2 — exported but unused. */
 export const SCRAP_CR = { weapon: [300, 700, 1600, 3500], armor: [0, 200, 500, 1200], backpack: [0, 150, 450, 1100] } as const;
 

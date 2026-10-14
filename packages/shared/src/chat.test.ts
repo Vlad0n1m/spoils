@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, parseChatChannel, tileTickerText } from "./chat.js";
+import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, parseChatChannel, slowModeLabel, tileTickerText } from "./chat.js";
 
 test("chat: channel keys round-trip", () => {
   assert.equal(chatChannelKey("global", "eu1"), "g:eu1");
@@ -45,4 +45,12 @@ test("chat: the Global lock label follows CHAT.GLOBAL_WRITE", () => {
   assert.equal(CHAT.LOCKED_NEW_LABEL, "Global chat unlocks at level 3 and 24 h after sign-up (or with the Season Pass).");
   assert.ok(CHAT.LOCKED_NEW_LABEL.includes(`level ${CHAT.GLOBAL_WRITE.MIN_LEVEL} `));
   assert.ok(CHAT.LOCKED_NEW_LABEL.includes(`${CHAT.GLOBAL_WRITE.ACCOUNT_AGE_MS / 3_600_000} h`));
+});
+
+test("chat: slow mode line from the gap — off, auto steps, manual up to MANUAL_MAX_MS", () => {
+  assert.equal(slowModeLabel(0), null);
+  assert.deepEqual(CHAT.SLOW.STEPS.map(([, ms]) => slowModeLabel(ms)), ["Slow mode: 10s", "Slow mode: 20s"]);
+  assert.equal(slowModeLabel(chatSlowMs(0, 30, 0)), "Slow mode: 10s");
+  assert.equal(slowModeLabel(CHAT.SLOW.MANUAL_MAX_MS * 5), `Slow mode: ${CHAT.SLOW.MANUAL_MAX_MS / 1000}s`);
+  assert.equal(slowModeLabel(1_500), "Slow mode: 2s");
 });

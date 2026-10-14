@@ -30,13 +30,19 @@ const HOUR = 60 * MIN;
 export type EdgeSlot = 0 | 1 | 2 | 3 | 4 | 5;
 export const EDGE_SLOTS: readonly EdgeSlot[] = [0, 1, 2, 3, 4, 5];
 
+/** Blocks per side of the tile's square grid (the Steppe keeps WORLD.BLOCKS). */
+const HEX_BLOCKS = 16;
+
 export const TILE = {
   /** One layout for every server; a new one only on a season boundary. */
   LAYOUT_ID: "s1a",
-  /** Square generator grid: 16 blocks × 1 024 px = 16 384 px; only the inscribed hexagon is playable (Vlad 14.10). */
-  BLOCKS: 16,
-  BLOCK: 1_024,
-  SIZE: 16 * 1_024,
+  /**
+   * Square generator grid: 16 blocks × 1 024 px = 16 384 px; only the inscribed hexagon is playable
+   * (Vlad 14.10). The block, the terrain cell and the cycle are the engine's (WORLD), not a second copy.
+   */
+  BLOCKS: HEX_BLOCKS,
+  BLOCK: WORLD.BLOCK,
+  SIZE: HEX_BLOCKS * WORLD.BLOCK,
   /**
    * Playable zone: a flat-top hexagon, centre (CX, CY), R to a vertex (vertices x 40 / 16 344 at y 8 192),
    * A to an edge (edges N/S at y 1 132 / 15 252). Membership with integers only: dy ≤ A and
@@ -46,7 +52,7 @@ export const TILE = {
   /** Everything outside the hexagon is RIM ground: no walking, no bullets, no loot. */
   RIM: "rim",
   /** Terrain and walk grids cover the whole square; cells whose centre is outside the hexagon are RIM. */
-  TERRAIN_CELL: 64,
+  TERRAIN_CELL: WORLD.TERRAIN_CELL,
   WALK_CELL: 32,
   /** Hex area in blocks² (density per area, TILE_SPOTS / balanceTiers). */
   HEX_AREA_BLOCKS2: 165,
@@ -69,8 +75,8 @@ export const TILE = {
   /** Generator version of hex tiles (MAP_GEN_VERSION 5 stays with the Steppe). */
   GEN_VERSION: 1,
   // ---- §3 time
-  /** Every tile has its own 45-minute cycle; one map instance per cycle, no overlapping copies. */
-  CYCLE_MS: 45 * MIN,
+  /** Every tile has its own 45-minute cycle on the engine's UTC grid; one map instance per cycle, no overlapping copies. */
+  CYCLE_MS: WORLD.CYCLE_MS,
   /** Phase of a tile: slot(q, r) = mod(PHASE_Q·q + PHASE_R·r, PHASES); phase step 5 min. */
   PHASES: 9,
   PHASE_STEP_MS: 5 * MIN,
@@ -323,7 +329,8 @@ export const GATE_STATE_LABEL: Readonly<Record<GateStateCode, string>> = {
   4: "Sealed",
   5: "Opening…",
   6: "Offline",
-  7: "Maintenance — only toward T1",
+  // The draining server sends everyone home: gates only toward the lobby tier (MAINTENANCE, HW §15).
+  7: `Maintenance — only toward ${tierName(TILE_TIERS[0]!)}`,
 };
 
 /** Reserve refusals (`ev {t:"gate", slot, deny}`), HW §7.2. */
@@ -388,6 +395,21 @@ export function fmtThousands(n: number): string {
 /** Share as a whole percent: 0.9 → "90%", 0.1 → "10%". */
 export function fmtPct(share: number): string {
   return `${Math.round((Number.isFinite(share) ? share : 0) * 100)}%`;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+/** UTC calendar day of a timestamp, as the spec labels write deadlines: "Jan 8" (no locale lookup). */
+export function fmtMonthDay(at: number): string {
+  const d = new Date(Number.isFinite(at) ? at : 0);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+/** English ordinal of a place: 1 → "1st", 2 → "2nd", 3 → "3rd", 11 → "11th", 22 → "22nd". */
+export function fmtOrdinal(n: number): string {
+  const v = Math.trunc(Number.isFinite(n) ? n : 0);
+  const t = Math.abs(v) % 100;
+  const suffix = t >= 11 && t <= 13 ? "th" : (["th", "st", "nd", "rd"][Math.abs(v) % 10] ?? "th");
+  return `${v}${suffix}`;
 }
 
 /** Tier name in the UI: "T2". Labels write a tier through this, never as a typed digit. */
@@ -691,6 +713,29 @@ export function noFreeExtractHint(): string {
 /** Free-kit entry refusal (HW §8.6, ENTRY.FREE_KIT_LIMIT): "Free-kit entries: next in 12:30 — or bring your own gear". */
 export function freeKitLimitLabel(waitMs: number): string {
   return `Free-kit entries: next in ${fmtCountdown(waitMs)} — or bring your own gear`;
+}
+
+/** Paid extracts left on a T2 tile this cycle, on the world map (HW §8.1, EVAC.PAID_PER_CYCLE): "Evac 2/4". */
+export function paidEvacLeftLabel(left: number): string {
+  const l = Math.max(0, Math.min(EVAC.PAID_PER_CYCLE, Math.floor(Number.isFinite(left) ? left : 0)));
+  return `Evac ${l}/${EVAC.PAID_PER_CYCLE}`;
+}
+
+// ---------------------------------------------------------------- §15 maintenance window
+
+/**
+ * Maintenance window of a breaking release (HW §15): the banner on /play and in the feed this long
+ * before, the lobby entry closes this long before (every tile wipes within one TILE.CYCLE_MS, so
+ * the world is empty by the switch); gates lead only toward the lobby tier (GATE_STATE.DRAIN).
+ */
+export const MAINTENANCE = {
+  BANNER_BEFORE_MS: 24 * HOUR,
+  LOBBY_CLOSE_BEFORE_MS: TILE.CYCLE_MS + TILE.LOBBY_ENTRY_CLOSE_MS,
+} as const;
+
+/** Raid banner of the maintenance window (HW §15): "Maintenance in 45:00 — leave through T1". */
+export function maintenanceLabel(leftMs: number): string {
+  return `Maintenance in ${fmtCountdown(leftMs)} — leave through ${tierName(TILE_TIERS[0]!)}`;
 }
 
 // ---------------------------------------------------------------- §12 world map, wipe warnings
