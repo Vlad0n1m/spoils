@@ -290,6 +290,19 @@ test("hex tile: the yard base — SITE_BASE.COVERS MOVE|SHOT covers, ≥ FENCE_P
   }
 });
 
+test("hex tile: the yard fence keeps FENCE_PASSES passes when two roads share an opening or a road runs along the fence", () => {
+  // 3,-3 with seed 500 013: two roads cross the south side 330 px apart (one opening), and the panel
+  // between the two west crossings is dropped (a road runs along it) — five crossings, three passes,
+  // before the generator counted the openings instead of the crossings (adversarial review 14.10).
+  const { map, report } = generateTile(tileDef(layout, "3,-3", 500_013), { strict: false, validate: "basic" });
+  assert.deepEqual(report.errors, []);
+  const r = map.site!.rect;
+  const fence = map.rects.filter((q) => q.k === "fence" && q.x >= r.x && q.y >= r.y && q.x + q.w <= r.x + r.w && q.y + q.h <= r.y + r.h);
+  // The north side had no road: it gets the fourth pass.
+  const north = fence.filter((q) => q.h === 16 && q.y + 8 === r.y + 32).sort((a, b) => a.x - b.x || a.w - b.w);
+  assert.ok(north.length >= 2, "a pass in the north fence");
+});
+
 /** Share of zones that get zonePostsWanted posts on the layout's tiles (measured 14.10: see the test). */
 const ZONES_WITH_ROOM = 0.5;
 

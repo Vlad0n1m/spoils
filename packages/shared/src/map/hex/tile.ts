@@ -303,8 +303,11 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   // Arrival points keep off the yard's field and every building set's solids (the convoy's wrecks stand
   // along its path, near its two gates): a set switched on never covers an arrival point.
   const avoid: Rect[] = field ? [field] : [];
+  const inField = (q: Rect) => field !== null && q.x >= field.x && q.y >= field.y && q.x + q.w <= field.x + field.w && q.y + q.h <= field.y + field.h;
   for (const set of site?.sets ?? []) {
-    avoid.push(...set.rects.map((q) => ({ x: q.x, y: q.y, w: q.w, h: q.h })), ...set.circles.map((c) => ({ x: c.x - c.r, y: c.y - c.r, w: 2 * c.r, h: 2 * c.r })));
+    const boxes = [...set.rects.map((q) => ({ x: q.x, y: q.y, w: q.w, h: q.h })), ...set.circles.map((c) => ({ x: c.x - c.r, y: c.y - c.r, w: 2 * c.r, h: 2 * c.r }))];
+    // The field is avoided already: only the solids outside it (the convoy's wrecks) are added.
+    avoid.push(...boxes.filter((q) => !inField(q)));
   }
   const zoneRects = zones.map((z) => z.rect);
   const screens: MapCircle[] = [];

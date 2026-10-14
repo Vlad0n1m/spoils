@@ -119,23 +119,37 @@ export function buildYardBase(ctx: GenCtx, rect: Rect): Rect[] {
     { ax: x0, ay: y0 + 40, bx: x0, by: y1 - 40, gaps: [] },
     { ax: x1, ay: y0 + 40, bx: x1, by: y1 - 40, gaps: [] },
   ];
-  let passes = 0;
   for (const s of sides) {
     for (const road of ctx.roads) {
       for (const c of polylineCrossings(road.pts, [s.ax, s.ay, s.bx, s.by])) {
         const w = Math.max(B.PASS_MIN_PX, road.width + 128);
         const at = s.ay === s.by ? c.x - s.ax : c.y - s.ay;
         s.gaps.push([Math.round(at - w / 2), w]);
-        passes++;
       }
     }
   }
-  for (let i = 0; passes < B.FENCE_PASSES && i < sides.length; i++) {
+  // Passes as the fence will have them (fencePanels): fenceLine drops a panel that hits anything (a road
+  // running along the fence) or is shorter than 48 px, and the openings on either side of it merge; a
+  // gap cut short by the side's end may be narrower than PASS_MIN_PX — so a road crossing is not always
+  // a pass of its own (counting crossings left 3 passes on ~0.1 % of seeds, e.g. 3,-3 with seed 500 013).
+  type Side = (typeof sides)[number];
+  const sideLen = (s: Side) => (s.ay === s.by ? s.bx - s.ax : s.by - s.ay);
+  const panelFree = (s: Side) => (a: number, b: number) =>
+    ctx.free(s.ay === s.by ? { x: s.ax + a, y: s.ay - 8, w: b - a, h: 16 } : { x: s.ax - 8, y: s.ay + a, w: 16, h: b - a }, 4);
+  const panels = (s: Side) => fencePanels(sideLen(s), s.gaps, panelFree(s));
+  const passes = () => sides.reduce((n, s) => n + fencePasses(sideLen(s), panels(s)), 0);
+  for (let i = 0; passes() < B.FENCE_PASSES && i < sides.length; i++) {
     const s = sides[i]!;
     if (s.gaps.length > 0) continue;
-    const len = s.ay === s.by ? s.bx - s.ax : s.by - s.ay;
-    s.gaps.push([Math.round(len / 2 - B.PASS_MIN_PX / 2), B.PASS_MIN_PX]);
-    passes++;
+    s.gaps.push([Math.round(sideLen(s) / 2 - B.PASS_MIN_PX / 2), B.PASS_MIN_PX]);
+  }
+  // Still short (every side has a road): a pass in the middle of the longest panel that leaves panels
+  // on both sides of it.
+  for (let guard = 0; passes() < B.FENCE_PASSES && guard < B.FENCE_PASSES; guard++) {
+    let best: { s: (typeof sides)[number]; a: number; b: number } | null = null;
+    for (const s of sides) for (const [a, b] of panels(s)) if (!best || b - a > best.b - best.a) best = { s, a, b };
+    if (!best || best.b - best.a < B.PASS_MIN_PX + 2 * FENCE_PANEL_MIN_PX) break;
+    best.s.gaps.push([Math.round((best.a + best.b) / 2 - B.PASS_MIN_PX / 2), B.PASS_MIN_PX]);
   }
   for (const s of sides) fenceLine(ctx, s.ax, s.ay, s.bx, s.by, s.gaps, 2);
   const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
@@ -163,6 +177,40 @@ export function buildYardBase(ctx: GenCtx, rect: Rect): Rect[] {
     if (!cover(cx + dx, cy + dy, false)) cover(cx + dx, cy + dy, true);
   }
   return ctx.rects.slice(f0).map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h }));
+}
+
+/** fenceLine drops a panel shorter than this (props.ts): the gaps on either side of it merge into one opening. */
+const FENCE_PANEL_MIN_PX = 48;
+
+/**
+ * The panels fenceLine (props.ts) puts on a line of length `len` with these gaps ([start, length]
+ * offsets), as [from, to] offsets: pieces shorter than FENCE_PANEL_MIN_PX and pieces `free` refuses
+ * (fenceLine's ctx.free test) are dropped, as fenceLine drops them.
+ */
+function fencePanels(len: number, gaps: ReadonlyArray<readonly [number, number]>, free: (a: number, b: number) => boolean): Array<[number, number]> {
+  const sorted = gaps.map((g, i) => ({ at: g[0], gl: g[1], i })).sort((p, q) => p.at - q.at || p.gl - q.gl || p.i - q.i);
+  const out: Array<[number, number]> = [];
+  let cur = 0;
+  const emit = (a: number, b: number) => {
+    if (b - a >= FENCE_PANEL_MIN_PX && free(a, b)) out.push([a, b]);
+  };
+  for (const { at, gl } of sorted) {
+    emit(cur, at);
+    cur = Math.max(cur, at + gl);
+  }
+  emit(cur, len);
+  return out;
+}
+
+/** Openings of at least GEN.SITE_BASE.PASS_MIN_PX between the panels of a line of length `len` (and at its ends). */
+function fencePasses(len: number, panels: ReadonlyArray<readonly [number, number]>): number {
+  let n = 0, cur = 0;
+  for (const [a, b] of panels) {
+    if (a - cur >= GEN.SITE_BASE.PASS_MIN_PX) n++;
+    cur = Math.max(cur, b);
+  }
+  if (len - cur >= GEN.SITE_BASE.PASS_MIN_PX) n++;
+  return n;
 }
 
 /** A set under construction: islands, corridors, anchors on free ground. */
