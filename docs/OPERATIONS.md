@@ -167,8 +167,8 @@ $T --test apps/web/src/lib/prizes/nft.test.ts
 |---|---|
 | `postgres` | Postgres 16, data in the `extract_postgres_data` volume, not published to the host |
 | `migrate` | One-shot safe schema push (`apps/web/scripts/db-migrate.ts`), then exits. Never `--force`: `MIGRATE_MODE=additive` (default) applies only additive statements in one transaction with `lock_timeout 2s` and stops on any destructive diff (exit 2, nothing applied, the web does not start); `MIGRATE_MODE=check` applies nothing and fails on any diff |
-| `web`, `web2` | Two Next.js standalone containers on `127.0.0.1:3000` and `:3001` (same image `spoils-web`, built by `web`), behind the nginx upstream `spoils_web`; inside compose the name `web` resolves to both. Before `server.js` each runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET`. `DATABASE_DIRECT_URL` (LISTEN/NOTIFY of the chat) and the replay volume (`REPLAY_DIR=/data/replays`) are set by compose |
-| `game-h1`…`game-h4` (blue), `game-h1b`…`game-h4b` (green) | Colyseus game hosts of one world server, profiles `blue` / `green`: `127.0.0.1:2571–2574` and `2581–2584`, ids `<WORLD_SERVER_ID>-h1…` (default `eu1`), public paths `/h1/`…`/h4b/`. Only `deploy/scripts/bluegreen.sh` starts, releases and stops them (below). Each refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET` |
+| `web`, `web2` | Two Next.js standalone containers on `127.0.0.1:3000` and `:3001` (same image `spoils-web`, built by `web`), behind the nginx upstream `spoils_web`; inside compose the name `web` resolves to both. Before `server.js` each runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET`. In production it also refuses `REPLAY_DIR` without a positive `REPLAY_DISK_BUDGET_GB` or a `REPLAY_DIR` it cannot write, and a `DATABASE_DIRECT_URL` that is not a `postgres://` URL. `DATABASE_DIRECT_URL` (LISTEN/NOTIFY of the chat; nothing reads it until WP-14) is set by compose; replays go to the shared volume (`REPLAY_DIR=/data/replays`) only when `.env` sets `REPLAY_DISK_BUDGET_GB`, otherwise they stay in the database |
+| `game-h1`…`game-h4` (blue), `game-h1b`…`game-h4b` (green) | Colyseus game hosts of one world server, profiles `blue` / `green`: `127.0.0.1:2571–2574` and `2581–2584`, ids `<WORLD_SERVER_ID>-h1…` (default `eu1`), public paths `/h1/`…`/h4b/`. Only `deploy/scripts/bluegreen.sh` starts, releases and stops them (below). Each refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET`. All of them share the `crash` volume (`CRASH_DIR=/data/crash`: A-10 crash reports of WP-13 outlive a recreated container) |
 | `game-server` (profile `steppe`) | The single-world Steppe game server (`127.0.0.1:2567`, id `world-1`), kept only for the rollback of the first cut-over: `maintenance.sh stop-hosts` stops it (image kept as `spoils-game:steppe`), `bluegreen.sh rollback-steppe` starts it again. Never built here; removed after the iDos shell switch (WP-19) |
 | `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (unpinned admin replays older than 60 days; the oldest unpinned ones when the replay disk passes 85 % — WP-13), `integrity` at 03:00 UTC (anti-abuse detectors and the account graph, flags only; WP-13), `integrity-roots` every hour (funding roots of linked wallets; WP-13), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent), `spoils-price` every minute (SPOILS price samples for the intent price guard; loot v2, WP-3). Schedule: `deploy/cron/schedule.json` (mirror of `apps/web/vercel.json`, checked by `scripts/ci/cron-registry.mjs`) |
 
@@ -183,7 +183,11 @@ docker compose logs -f web web2 cron
 
 - TLS and the public entry: `deploy/nginx/spoils.conf` (`SPOILS_DOMAIN` → upstream `spoils_web` of both web containers,
   `game.SPOILS_DOMAIN/hN/` → game host N: nginx strips `/hN` and passes `/matchmake/…` and `/<processId>/<roomId>`; a
-  request without a host path goes to the Steppe server of the rollback, upstream `game_steppe`, 502 once it is down). Build the web with `NEXT_PUBLIC_GAME_SERVER_URL=wss://game.SPOILS_DOMAIN`:
+  request without a host path goes to the Steppe server of the rollback, upstream `game_steppe`, 502 once it is down).
+  `spoils_web` moves a request to the other web container only when the connection fails or times out
+  (`proxy_next_upstream error timeout`): an HTTP 502/503 of the web reaches the client as it is. The web answers some GETs
+  with 503 on purpose (`/api/economy/{changes,stats}`, `GET /api/idos/balance` `idos_unavailable`); counted as failures
+  with `max_fails=1` they took both containers out and the whole site answered 502 «no live upstreams» for 5 s. Build the web with `NEXT_PUBLIC_GAME_SERVER_URL=wss://game.SPOILS_DOMAIN`:
   `NEXT_PUBLIC_*` values are baked in at build time, so rebuild the `web` image after changing them. Install `deploy/nginx/catch-all.conf` once per host
   (unknown Host names never reach the web) and set `SIWS_ALLOWED_HOSTS=SPOILS_DOMAIN` (wallet linking signs in to that
   domain only; unset, it works on localhost only).
@@ -287,9 +291,17 @@ WP-7/8/9/14 — план §1 WP-17, «Интерфейс деплоя»; это 
 docker, в CI обязателен). Тест поднимает `spoils.conf` в `nginx:1.27-alpine` по TLS, рядом — хосты на Colyseus 0.16
 сервера, клиент — `colyseus.js` 0.16 веба. Сценарий для `/h1`, `/h4b` и пути без префикса (Steppe): `joinById`, обрыв
 связи, `reconnect` по токену. Хост видит `/matchmake/…` и `/<processId>/<roomId>?sessionId&reconnectionToken` без
-сегмента `/hN`. Кроме того: `/hN/healthz` доходит до хоста, хост без процесса даёт 502, а падение одного web-контейнера
-незаметно. Сам Colyseus 0.16 стерпел бы префикс: matchmake ищет `/matchmake` в любом месте URL, сокет читает два
+сегмента `/hN`. Кроме того: `/hN/healthz` доходит до хоста, хост без процесса даёт 502, нарочные 503 веба на GET
+(экономика, `idos_unavailable`) доходят до клиента как есть и не выводят web-контейнеры из upstream (после них страницы
+отвечают 200 с обоих, в логе nginx нет «no live upstreams»), а падение одного web-контейнера незаметно. Сам Colyseus 0.16 стерпел бы префикс: matchmake ищет `/matchmake` в любом месте URL, сокет читает два
 последних сегмента. Срезать префикс всё равно нужно для express-маршрутов хоста (`/healthz`).
+
+Путь «хост → web» внутри compose проверяет `deploy/scripts/web-alias.e2e.test.mjs` (тоже docker). Хосты и cron ходят
+на `http://web:3000`; имя `web` в сети `app` — оба web-контейнера (у `web2` алиас `web`). Сети, алиасы и
+`WEB_API_BASE_URL` тест берёт из настоящего `docker-compose.yml`, контейнеры — `node:20-bookworm-slim`, как образ
+хоста. Клиент шлёт `fetch` одной попыткой, как одна попытка `postSigned`. Ответы приходят все, пока один web-контейнер
+поднят, но ещё не слушает порт (Node перебирает адреса имени — `autoSelectFamily`), и пока он остановлен (его адрес
+уходит из DNS). Без алиаса у `web2` тест падает.
 
 Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose нужен только для отката первого окна (ниже). Имя
 сервиса — то же, что в старом compose, поэтому его работающий контейнер не считается сиротой. По той же причине nginx
@@ -428,13 +440,20 @@ deploy/scripts/maintenance.sh cancel
 - **Где хранится окно.** `economy_params` под ключом `maintenance`: `{"at", "bannerFrom", "lobbyCloseAt", "note"}` (ISO
   UTC). Каждая запись и отмена — строка `admin_audit` (`maintenance.schedule` / `maintenance.cancel`,
   `admin_nickname = 'ops'`).
-- **Кто читает ключ.** Читатель в web: `lib/maintenance/window.ts` (кэш 5 с), `GET /api/maintenance`, баннер и
-  закрытие лобби в `POST /api/world/join`. Он лежит не в этой ветке, а в ветке `wp-17-maintenance-web` от `main`: маршрут
-  входа в волне 3 принадлежит WP-7. Влить её в `main` и выкатить на Steppe до первого `schedule` — решение Влада, план §5
-  п. 86; в `hex-world` она придёт с еженедельным слиянием `main`. `maintenance.sh schedule` и `status` спрашивают
-  работающий web (`MAINTENANCE_READER_URL`, по умолчанию `http://127.0.0.1:3000/api/maintenance`; `-` — не
-  спрашивать). Если web отвечает 404 или недоступен, скрипт громко предупреждает: тогда баннера и закрытия лобби не
-  будет. Это предупреждение, а не отказ — окно можно записать до выкатки читателя. Фазы читателя:
+- **Кто читает ключ. Пока никто:** читателя окна нет ни в `hex-world`, ни в `main`. Без него окно не показывает
+  баннер и не закрывает лобби, а `wait-empty` не дождётся пустого мира. Предложение WP-17 (план §5 п. 86, ждёт Влада):
+  `lib/maintenance/window.ts` (кэш 5 с), `GET /api/maintenance`, баннер, закрытие лобби в `POST /api/world/join`. Код
+  предложения лежит в локальной ветке `wp-17-maintenance-web` от `main`, не влит и нигде не выкачен. Ветка меняет по
+  строке в чужих файлах: маршрут входа (в волне 3 у WP-7) и `deploy/idos-shell/src/app.tsx`. Если Влад примет, её
+  вливают в `main` и выкатывают на Steppe до первого `schedule`, в `hex-world` она придёт с еженедельным слиянием `main`.
+- **`schedule` без читателя отказывает.** Перед записью он спрашивает работающий web (`MAINTENANCE_READER_URL`, по
+  умолчанию `http://127.0.0.1:3000/api/maintenance`). На 404 или без ответа — exit 2, в базу ничего не пишется.
+  `--without-reader` записывает окно всё равно — как объявление: баннера и закрытия лобби не будет, лобби закрывают
+  иначе. `MAINTENANCE_READER_URL=-` не спрашивает web: оператор сам ручается, что читатель есть. `status` печатает фазу
+  записанного окна по эталонному разбору (`maintenance-plan.mjs --phase`, тот же разбор, что у читателя), громко
+  предупреждает о битом значении (web прочтёт его как «окна нет») и о читателе, который отдаёт другую фазу. Тест
+  `deploy-db.test.mjs` сверяет записанное окно с эталоном всегда, а с читателем — из checkout или из локальной ветки
+  `wp-17-maintenance-web` (`git show`); в CI, где нет ни того ни другого, этот случай пропускается. Фазы читателя:
 
   | Фаза | Когда | Что происходит |
   |---|---|---|
@@ -458,12 +477,12 @@ deploy/scripts/maintenance.sh cancel
 - **`stop-hosts`** требует окно и пустой мир. Если подняты оба цвета (blue/green-релиз не доведён), он отказывается.
 
 **Первое окно: Steppe → гексы.**
-- **Читатель окна на Steppe.** Steppe-web должен уметь читать окно до `schedule`. Читатель — ветка
-  `wp-17-maintenance-web` от `main`: новые файлы `lib/maintenance/*`, `app/api/maintenance` и
+- **Читатель окна на Steppe.** Steppe-web должен уметь читать окно до `schedule`. Читателя пока нет нигде; предложение —
+  локальная ветка `wp-17-maintenance-web` от `main`: новые файлы `lib/maintenance/*`, `app/api/maintenance` и
   `components/maintenance-banner.tsx`, а также по одной строке в `app/api/world/join/route.ts`, `app/play/page.tsx` и
   `deploy/idos-shell/src/app.tsx`. Если Влад примет (план §5 п. 86), её выкатывают на Steppe совместимым релизом web
   (план §3 фаза A, п. 5). Старая оболочка iDos баннер не показывает: новой сборки оболочки не будет. Но закрытое лобби
-  она видит — как отказ с фразой. `maintenance.sh schedule` предупредит, если читателя на web нет.
+  она видит — как отказ с фразой. Без читателя на web `maintenance.sh schedule` откажет (выше).
 - **Checkout на VPS.** Checkout гекс-релиза на VPS нужен уже на шаге 2: в нём скрипты и миграции. После `git pull` и до
   шага 5 нельзя запускать обычный `docker compose up`: новый compose собрал бы и поднял гекс-web раньше времени. Только
   скрипты. Альтернатива — отдельный каталог для гекс-checkout; имя проекта `extract` то же.
@@ -495,15 +514,32 @@ deploy/scripts/maintenance.sh cancel
 
 **Chat LISTEN.** `DATABASE_DIRECT_URL` — прямой DSN Postgres для `LISTEN spoils_chat` (HW §11.2): через PgBouncer в
 transaction-режиме LISTEN не работает. В compose он указывает на `postgres:5432`, как и `DATABASE_URL`. Если
-`DATABASE_URL` когда-нибудь пойдёт через пулер, прямой DSN останется. Long-poll длится 25 с — меньше
+`DATABASE_URL` когда-нибудь пойдёт через пулер, прямой DSN останется. **Пока его никто не читает:** клиент LISTEN —
+чат WP-14. Preflight проверяет только форму (`postgres://…`, если задан); требовать его в production — когда WP-14
+начнёт читать (финал WP-17). Long-poll длится 25 с — меньше
 `proxy_read_timeout 60s` nginx.
 
-**Реплеи на диске** (HW §13). Оба web-контейнера монтируют один том в `/data/replays` (`REPLAY_DIR`):
+**Реплеи на диске** (HW §13, код записи и аварийной очистки — WP-13). Оба web-контейнера монтируют один том в
+`/data/replays`:
 - по умолчанию это именованный том `extract_replays`;
 - отдельный диск — `REPLAY_VOLUME=/mnt/replays` в `.env` и `chown -R 1001:1001 /mnt/replays` (web работает под uid 1001).
 
-Объём по оценке — 1,6–4,5 ГБ в сутки на полный сервер, хранение — 60 дней. Размер тома решает Влад по замеру WP-18
-(`docs/SCALING.md` §11). Код записи и аварийной очистки — WP-13.
+**Диск включает бюджет.** Compose задаёт `REPLAY_DIR=/data/replays` только вместе с `REPLAY_DISK_BUDGET_GB` из `.env`
+(`${REPLAY_DISK_BUDGET_GB:+/data/replays}`) и передаёт бюджет web явно. Без бюджета `REPLAY_DIR` пуст, и чанки, как
+раньше, лежат в базе: аварийная очистка WP-13 (с 85 % бюджета удаляются старые незакреплённые реплеи) работает только
+от бюджета, а диск без неё только заполнялся бы. `REPLAY_DIR` из `.env` compose перекрывает своим значением. Без compose
+`deploy/web-preflight.mjs` в production не пускает web с `REPLAY_DIR` без положительного бюджета и с каталогом, куда
+web не может писать; без `REPLAY_DIR` — предупреждение «реплеи в базе».
+
+Объём по оценке — 1,6–4,5 ГБ в сутки на полный сервер, хранение — 60 дней. Бюджет и размер тома решает Влад по замеру
+WP-18 (`docs/SCALING.md` §11); до его решения реплеи остаются в базе.
+
+**Отчёты о падении хостов** (A-10, WP-13). У всех хостов обоих цветов `CRASH_DIR=/data/crash` на одном томе `crash`
+(`extract_crash`; путь на хосте — `CRASH_VOLUME`, `chown -R 1000:1000`: игровой сервер работает под uid 1000).
+Умирающий процесс пишет туда отчёт, следующий запуск любого хоста отправляет его в web. Отчёт несёт id умершего хоста,
+флаг в web идемпотентен. Том переживает пересоздание контейнера (`bluegreen.sh up`, `restart-host`, `release`).
+Образ хоста создаёт `/data/crash` с владельцем `node`, поэтому новый именованный том доступен на запись. Без этого
+каталога том создаётся от root, и запись отчёта молча не проходит.
 
 **CI.** `scripts/ci.sh` (`pnpm check:ci`; `.github/workflows/ci.yml` на PR и на пуши в `main`/`hex-world`) выполняет
 шаги по порядку; `scripts/ci.sh --only "<шаг>"` запускает один шаг:
@@ -512,9 +548,11 @@ transaction-режиме LISTEN не работает. В compose он указ�
   стенным часам (`map-boot.test.ts` «room creation on a warm map is cheap» < 100 мс, `planner.test.ts` «p95 < 1 ms»)
   иногда падают на занятой машине и проходят отдельно; настоящая регрессия падает оба раза;
 - `infra tests` (`pnpm test:infra`) — скрипты деплоя на поддельных docker/psql, safe push и дрейф на базе,
-  e2e nginx + Colyseus (docker);
+  preflight web (`web-preflight.test.mjs`), e2e nginx + Colyseus и e2e «хост → web по алиасу `web`» (docker);
 - `cron registry` (`scripts/ci/cron-registry.mjs`): `schedule.json` = `vercel.json`, у каждой задачи есть маршрут;
-  намеренная разница — `watch-deposits`;
+  намеренная разница — `watch-deposits`. `everyMinutes` переводится так же, как его исполняет `scheduler.mjs` (минута
+  суток UTC делится на n): делители 60 — `*/n`, 60 — `0 * * * *`, целые часы, делящие сутки, — `0 */h * * *`; интервал,
+  которого нет в cron (7, 45, 90 мин), — ошибка шага;
 - `host map` — `deploy/scripts/host-map.sh` (все профили compose, без `.env`); тест запускает именно
   `scripts/ci.sh --only "host map"`;
 - `schema drift` — дрейф схемы против базы PR.
@@ -723,30 +761,20 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
      обнуляет совпадения.
    - `INTEGRITY_ROOT_WHITELIST` — адреса бирж и горячих кошельков, на которых обрывается поиск корня финансирования
      (через запятую). Кандидатов показывает вкладка «Связи».
-   - `REPLAY_DIR` — каталог чанков реплеев на диске; без него чанки, как раньше, в базе. В compose у сервиса `web` пока
-     нет тома: перед включением добавить именованный том (напр. `replays:/data/replays`) с владельцем — пользователем
-     образа web (каталог создаётся в `apps/web/Dockerfile`), иначе файлы пропадут с пересборкой контейнера (сделать с
-     WP-17 или вручную; в этом пакете compose не менялся — фрагмент ниже). Старые чанки в базе читаются и дальше, удаляются ретенцией. `REPLAY_DISK_BUDGET_GB` — бюджет диска
-     реплеев: тревога на 70 %, с 85 % удаляются самые старые незакреплённые (закреплённые — никогда; каждое удаление —
-     строка `admin_audit` и строка алерта). **Аварийное удаление работает только с бюджетом.** Без него мерой служит
-     заполненность всего тома `REPLAY_DIR` — только тревога «бюджет не задан», реплеи не удаляются (иначе рост базы на
-     том же диске стёр бы все незакреплённые реплеи впустую). В проде бюджет задать обязательно. Размер тома — решение
-     Влада по замеру WP-18 (HW §13).
-   Том для `REPLAY_DIR` (WP-17 или вручную; пример для сервиса `web` в `docker-compose.yml`):
-   ```yaml
-   services:
-     web:
-       environment:
-         REPLAY_DIR: /data/replays
-         REPLAY_DISK_BUDGET_GB: ${REPLAY_DISK_BUDGET_GB:-}
-       volumes:
-         - replays:/data/replays
-   volumes:
-     replays: {}
-   ```
-   - `CRASH_DIR` (game server, необязательно) — куда умирающий процесс пишет отчёт о падении (A-10) для следующего
-     запуска; по умолчанию временный каталог ОС внутри контейнера — переживает рестарт контейнера, но не его пересоздание.
-     Хотите не терять отчёты при пересоздании — смонтируйте том и задайте путь.
+   - `REPLAY_DIR` — каталог чанков реплеев на диске; без него чанки, как раньше, в базе. Старые чанки в базе читаются
+     и дальше, удаляются ретенцией. `REPLAY_DISK_BUDGET_GB` — бюджет диска реплеев: тревога на 70 %, с 85 % удаляются
+     самые старые незакреплённые (закреплённые — никогда; каждое удаление — строка `admin_audit` и строка алерта).
+     **Аварийное удаление работает только с бюджетом.** Без него мерой служит заполненность всего тома `REPLAY_DIR` —
+     только тревога «бюджет не задан», реплеи не удаляются (иначе рост базы на том же диске стёр бы все незакреплённые
+     реплеи впустую). В проде бюджет задать обязательно. Размер тома — решение Влада по замеру WP-18 (HW §13).
+     **В compose (WP-17)** том уже есть у обоих web-контейнеров (`replays` → `/data/replays`, отдельный диск —
+     `REPLAY_VOLUME`), а `REPLAY_DIR` compose задаёт сам и **только вместе с `REPLAY_DISK_BUDGET_GB`** из `.env`:
+     без бюджета чанки остаются в базе, `REPLAY_DIR` из `.env` перекрывается. Включение дисковых реплеев — одна строка
+     `REPLAY_DISK_BUDGET_GB=<ГБ>` в `.env` и `bluegreen.sh web`. Без compose preflight web в production не пускает
+     `REPLAY_DIR` без бюджета (раздел «Реплеи на диске» выше).
+   - `CRASH_DIR` (game server) — куда умирающий процесс пишет отчёт о падении (A-10) для следующего запуска; без него —
+     временный каталог ОС внутри контейнера: переживает рестарт контейнера, но не его пересоздание. **В compose (WP-17)**
+     у всех хостов `CRASH_DIR=/data/crash` на общем томе `crash` (раздел «Отчёты о падении хостов» выше).
 4. Cron: `integrity` (03:00 UTC, 120 с; держит бюджет 100 с — шаг, который начался бы позже, пропускается и попадает в
    алерт) и `integrity-roots` (каждый час, 60 с: корни финансирования кошельков, до 4 параллельно, новые кошельки не
    начинаются после 40 с) добавлены в `deploy/cron/schedule.json` и `apps/web/vercel.json`; `replays-retention` теперь 60

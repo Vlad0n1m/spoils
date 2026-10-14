@@ -17,6 +17,7 @@
 переключения оболочки там 502, убрать в WP-19). Карту compose ↔ nginx проверяет `deploy/scripts/check-hosts.mjs`
 (в CI — `host-map.sh`, все профили compose). Живой путь проверен e2e: `deploy/scripts/nginx-colyseus.e2e.test.mjs` —
 `spoils.conf` в nginx по TLS, `joinById` и `reconnect` Colyseus 0.16 через `/h1`, `/h4b` и без пути; хост видит путь без
-`/hN`.
+`/hN`. `spoils_web` переходит на другой контейнер только при ошибке соединения или таймауте (`proxy_next_upstream error
+timeout`): нарочные 503 веба (экономика, `idos_unavailable`) с `http_503` выводили оба контейнера на 5 с — весь сайт 502.
 
 Конфиги: `spoils.conf`, `spoils-idos-redirect.conf` (вместо `spoils-idos.conf`, тот — для отката), `catch-all.conf`. HTTPS через certbot (`/var/www/certbot`). Всё на одном VPS.

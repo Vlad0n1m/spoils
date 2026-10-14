@@ -1728,6 +1728,9 @@ type WorldHexDto = {
 считается заполненность всего тома `REPLAY_DIR` — только тревога, без удаления: база, логи и образы на том же диске
 держали бы его выше черты, и правило стёрло бы все незакреплённые реплеи впустую. Каждое удаление — строка `admin_audit` и
 строка алерта (сообщения до ~1 800 знаков). Закрепления — `GUILD_SEASON_RULES.md` §8.11.
+**Деплой (WP-17, ветка `wp-17-infra-prep`):** в compose диск включается бюджетом — `REPLAY_DIR=/data/replays` (общий том
+двух web-контейнеров) задаётся только вместе с `REPLAY_DISK_BUDGET_GB`; без бюджета чанки остаются в базе. Preflight web
+в production не пускает `REPLAY_DIR` без бюджета (`OPERATIONS.md` «Реплеи на диске»).
 
 ## 14. Данные, схема, API (сводка)
 Миграции и их номера — `HEX_WORLD_PLAN.md`. Здесь — что появляется.
@@ -1778,14 +1781,16 @@ type WorldHexDto = {
   обслуживания (`deploy/scripts/maintenance.sh`).
   - Окно хранится в `economy_params.maintenance` = `{at, bannerFrom, lobbyCloseAt, note}`; запись и отмена — в
     `admin_audit`.
-  - Web читает ключ в `apps/web/src/lib/maintenance/window.ts` (фазы `announced` / `closing` / `deploying`), отдаёт его в
-    `GET /api/maintenance`, а `POST /api/world/join` с `lobbyCloseAt` до `cancel` пускает только rejoin и админов. Код —
-    ветка `wp-17-maintenance-web` от `main`, ждёт решения (`HEX_WORLD_PLAN.md` §5 п. 86, 87); `maintenance.sh`
-    предупреждает, если работающий web его не отдаёт.
+  - **Читателя ключа в web пока нет** (ни в `hex-world`, ни в `main`): баннер и закрытие лобби ниже — предложение
+    (`HEX_WORLD_PLAN.md` §5 п. 86, 87, ждёт Влада). По предложению web читает ключ в `lib/maintenance/window.ts` (фазы
+    `announced` / `closing` / `deploying`), отдаёт его в `GET /api/maintenance`, а `POST /api/world/join` с
+    `lobbyCloseAt` до `cancel` пускает только rejoin и админов; код — локальная ветка `wp-17-maintenance-web` от `main`,
+    не влит. `maintenance.sh schedule` отказывает, если работающий web ключ не отдаёт (`--without-reader` — только
+    объявление).
 
   Шаги окна (кто читает фазу в мире гексов — предложение, `HEX_WORLD_PLAN.md` §5 п. 90):
-  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`; `components/maintenance-banner.tsx`) и в
-     ленте (WP-14);
+  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`; по предложению —
+     `components/maintenance-banner.tsx`) и в ленте (WP-14);
   2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`):
      свежий вход получает 503 `maintenance`. Всем в рейде — `Maintenance in 45:00 — leave through T1`
      (`maintenanceLabel`, WP-9);

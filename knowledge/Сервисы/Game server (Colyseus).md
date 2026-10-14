@@ -15,7 +15,9 @@
   выкатывается на другой цвет; прошлый образ хранится в `spoils-game:previous`. Старый Steppe-сервер (`game-server`,
   профиль `steppe`) гасит `maintenance.sh stop-hosts`, а `bluegreen.sh rollback-steppe` возвращает его до переключения
   оболочки. Что хост ждёт от кода WP-7 (env `GAME_HOST_PATH`, колонки heartbeat, фазы окна) — предложение, план §5
-  п. 86–91. Colyseus 0.16 с путём в endpoint проверен e2e через nginx.
+  п. 86–91. Colyseus 0.16 с путём в endpoint проверен e2e через nginx. Хосты ходят в web по имени `web` (оба
+  web-контейнера, e2e: доходит, пока один не слушает или остановлен). Отчёты о падении (A-10) — общий том `crash`
+  (`CRASH_DIR=/data/crash`) у всех хостов: переживают пересоздание контейнера.
 - Общий контракт: `packages/shared` (`@extract/shared`) — константы, экономика, схема, предметы, генератор карты.
 - Целостность (WP-13, ветка `wp-13-integrity`, влито в `hex-world`): `sim/telemetry.ts` — счётчики выхода для A-11 (σ нажатий по `seq` клиента); `rooms/message-ring.ts` — кольцо последних кадров, при падении отчёт `CrashReport` → web `POST /api/integrity/crash` (умерший процесс оставляет файл в `CRASH_DIR`, следующий запуск отправляет).
 

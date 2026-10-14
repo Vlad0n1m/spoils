@@ -872,6 +872,7 @@ NFT — `.ok`: право без адреса выплаты (Z-6) идёт в `
 шаг миграций через psql до деплоя и `migrate` без `--force`, скрипты blue/green и окна обслуживания, путь хоста в
 `VITE_SPOILS_GAME_SERVER_URL` оболочки.
 **Файлы:** `docker-compose.yml`, `deploy/nginx/spoils.conf`, `deploy/cron/schedule.json`, `apps/web/Dockerfile` (`migrate`),
+`apps/game-server/Dockerfile` (только каталог `/data/crash`), `deploy/web-preflight.mjs`,
 новые `deploy/scripts/{migrate,bluegreen,maintenance}.sh`, `deploy/idos-shell/vite.config.ts`, `docs/OPERATIONS.md`,
 `docs/SCALING.md`.
 CI: `scripts/db/schema-drift.sh` (§0.2) на каждый PR; `pnpm -r test` (в нём `pnpm --filter web test` — grep-тест
@@ -881,19 +882,30 @@ web-контейнера во время хопа — хоп завершает�
 синтетическом примере (индекс только в SQL).
 **Из WP-13:** именованный том под `REPLAY_DIR` у сервиса `web` и `REPLAY_DISK_BUDGET_GB` (фрагмент — `OPERATIONS.md`
 «Целостность и анти-абуз», п. 3), необязательный том под `CRASH_DIR` game server; задачи cron `integrity` (03:00, 120 с) и
-`integrity-roots` (каждый час, 60 с) в сверке реестров.
+`integrity-roots` (каждый час, 60 с) в сверке реестров. **Сделано в подготовке (14.10):** том `replays` у обоих
+web-контейнеров; `REPLAY_DIR` compose задаёт только вместе с `REPLAY_DISK_BUDGET_GB` (без бюджета чанки в базе: аварийная
+очистка работает только от бюджета), бюджет передаётся явно, preflight в production не пускает `REPLAY_DIR` без бюджета
+и без права записи; `CRASH_DIR=/data/crash` у всех хостов на общем томе `crash` (каталог с владельцем `node` создаёт
+`apps/game-server/Dockerfile`); сверка cron переводит `everyMinutes: 60` в `0 * * * *`.
 **Подготовка сделана (14.10, ветка `wp-17-infra-prep`).** Только файлы WP-17 из списка выше и тесты к ним; исходники
 web и game-server других пакетов не тронуты.
 - **Compose.** 4 хоста blue и 4 green с уникальными id, два web-контейнера. Steppe-сервер `game-server` (профиль
   `steppe`) оставлен для отката первого окна (§5 п. 91).
 - **nginx.** `/hN/`, upstream `spoils_web` и `game_steppe`. Живой путь проверен e2e: `deploy/scripts/nginx-colyseus.e2e.test.mjs`
   (`spoils.conf` в `nginx:1.27-alpine` по TLS, `joinById` и `reconnect` Colyseus 0.16 через `/h1`, `/h4b` и без пути).
+  `spoils_web` переключается на другой контейнер только при ошибке соединения или таймауте (`proxy_next_upstream error
+  timeout`): нарочные 503 веба на GET (экономика, `idos_unavailable`) раньше выводили оба контейнера на 5 с, e2e это ловит.
+- **Хост → web.** Имя `web` в compose — оба контейнера (алиас у `web2`); e2e `deploy/scripts/web-alias.e2e.test.mjs`:
+  `fetch` из `node:20` доходит, пока один контейнер не слушает порт или остановлен.
 - **Миграции.** `migrate` без `--force` (`additive` / `check` / `rollback`), `deploy/scripts/{migrate,bluegreen,maintenance}.sh`,
   `check-hosts.mjs`, `host-map.sh`, `scripts/db/schema-drift.sh`, CI (`scripts/ci.sh`, `.github/workflows/ci.yml`).
-- **Web-читатель окна обслуживания** — не в этой ветке: маршрут `app/api/world/join` в волне 3 у WP-7. Он лежит в ветке
-  `wp-17-maintenance-web` от `main` (новые `lib/maintenance/*`, `app/api/maintenance`, `components/maintenance-banner.tsx`
-  и по строке в `app/api/world/join/route.ts`, `app/play/page.tsx`, `deploy/idos-shell/src/app.tsx`) и ждёт решения
-  (§5 п. 86). `maintenance.sh schedule` / `status` предупреждают, если работающий web его не отдаёт.
+- **Web-читателя окна обслуживания нет ни в `hex-world`, ни в `main`.** Предложение (§5 п. 86, ждёт Влада) — локальная
+  ветка `wp-17-maintenance-web` от `main`, не влита: новые `lib/maintenance/*`, `app/api/maintenance`,
+  `components/maintenance-banner.tsx` и по строке в чужих файлах — `app/api/world/join/route.ts` (волна 3 у WP-7),
+  `app/play/page.tsx`, `deploy/idos-shell/src/app.tsx`. До решения `maintenance.sh schedule` отказывает, если работающий
+  web не отдаёт `GET /api/maintenance` (`--without-reader` — только объявление); `status` печатает фазу записанного окна
+  по эталону `maintenance-plan.mjs` и сверяет её с читателем. Контракт «что пишет `schedule` ↔ что читает читатель»
+  проверяет `deploy-db.test.mjs`: с эталоном всегда, с читателем — из checkout или локальной ветки (в CI пропуск).
 
 **Интерфейс деплоя для других пакетов — предложение WP-17, ждёт подтверждения Влада (§5 п. 86–91).** Разделы WP-7, WP-8,
 WP-9, WP-14 не менялись. Деплой работает и без этого, на запасных путях:
@@ -905,14 +917,16 @@ WP-9, WP-14 не менялись. Деплой работает и без эт�
   `assignment` не открывает тайл в `closing`.
 - **WP-8:** ворота `GATE_STATE.DRAIN` в `closing`; тест — reserve в тайл кольцом выше отказан (п. 90).
 - **WP-9:** `maintenanceLabel` всем в рейде в `closing`; баннер лобби может перенести в свою вёрстку (п. 90).
-- **WP-14:** строка ленты `maintenance` с `bannerFrom` (п. 90).
+- **WP-14:** строка ленты `maintenance` с `bannerFrom` (п. 90); клиент `LISTEN` читает `DATABASE_DIRECT_URL` (compose уже
+  задаёт; без него — `DATABASE_URL`). Пока его никто не читает, preflight проверяет только форму.
 
 Сторону деплоя проверяют `check-hosts.mjs` (id оканчивается сегментом пути) и `bluegreen.sh move` (отказ, если в
 `world_tiles` чужие id).
 
 **Осталось на финал** (после WP-7): путь хоста в `VITE_SPOILS_GAME_SERVER_URL` оболочки; итоговая сверка cron; стенд
-(падение одного хоста, рестарт web во время хопа, `nginx -t`); удаление `game-server`/`game_steppe` после переключения
-оболочки (WP-19).
+(падение одного хоста — `reopen_empty` только его тайлов, рестарт web во время хопа, `nginx -t` на версии nginx VPS);
+preflight требует `DATABASE_DIRECT_URL` в production, когда его начнёт читать WP-14; удаление `game-server`/`game_steppe`
+после переключения оболочки (WP-19). Ветка e2e для Linux (`host-gateway`, хосты на `0.0.0.0`) впервые пойдёт в CI.
 **Зависит от:** подготовка (compose, nginx, скрипты миграций и окна, CI дрейфа) — ни от чего; финал (4 хоста по тайлам,
 blue/green, сверка cron) — от WP-7. **Параллельно с:** волна 3 — WP-6, WP-7 (только `docker-compose.yml`, nginx, скрипты,
 `OPERATIONS.md`, `SCALING.md`); волна 5 — WP-10, WP-14 (клиент), WP-16.
@@ -1001,8 +1015,8 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 5. **WP-17 (web, читатель окна обслуживания; если Влад примет §5 п. 86):** влить ветку `wp-17-maintenance-web` в
    `main` — новые файлы `lib/maintenance/*`, `app/api/maintenance`, `components/maintenance-banner.tsx` и строки
    вызова в `app/api/world/join/route.ts`, `app/play/page.tsx`, `deploy/idos-shell/src/app.tsx`. Деплой web на Steppe —
-   до `maintenance.sh schedule` первого окна, иначе баннер T−24 ч и закрытие лобби T−55 мин на Steppe не сработают
-   (`schedule` об этом предупредит). Оболочка не меняется: старая показывает закрытое лобби фразой отказа
+   до `maintenance.sh schedule` первого окна: без читателя `schedule` отказывает (баннер T−24 ч и закрытие лобби T−55 мин
+   на Steppe не сработали бы). Оболочка не меняется: старая показывает закрытое лобби фразой отказа
    (503 `maintenance`), баннера в ней нет.
 
 ### Фаза B — ломающий релиз «мир из гексов»
@@ -1234,7 +1248,8 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
     503 `maintenance` с фразой для игрока, rejoin и админы проходят. Код — ветка `wp-17-maintenance-web` от `main`, а не
     `hex-world`: маршрут входа в волне 3 у WP-7. Вливается в `main` и выкатывается на Steppe до первого
     `maintenance.sh schedule`, в `hex-world` приходит со слиянием `main` (да); вариант — читатель пишет WP-9 или WP-19,
-    тогда первое окно на Steppe — без баннера и закрытия лобби, только объявление. HW §15
+    тогда первое окно на Steppe — без баннера и закрытия лобби: `schedule --without-reader` (только объявление), лобби
+    закрывают иначе. Пока нет ответа, `schedule` без читателя отказывает. HW §15
 87. Лобби закрыто с `lobbyCloseAt` до `maintenance.sh cancel`, а не до `at`: между `at` и `cancel` — смоук новой сборки
     под админом, админы входят при закрытом лобби (да); вариант — открыть лобби на `at`, смоук на живых игроках. HW §15
 88. Env хоста задаёт compose: `GAME_SERVER_ID` = `<WORLD_SERVER_ID>-h<N>` (green `-h<N>b`), `WORLD_SERVER_ID` (`eu1`),
