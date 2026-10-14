@@ -11,9 +11,10 @@
  * - Credited arrival: a session alive on the map BUDGET.CREDIT_AFTER_MS after its admission, once per
  *   user per room; s = stake share of the smaller of the two readings (admission and credit). q counts
  *   the credits with s ≥ STAKE.TRADABLE_MIN. The taper is BUDGET.TAPER at the credit's time.
- * - Reserves first: the living event boss's bag reserves its price as the budget grows; an airdrop
- *   and a stash take what is free when they happen. Too dear → the rarity steps down (fitSlots); not
- *   one slot → a Worn weapon (field find) instead.
+ * - Reserves first: the living event boss's bag, then every announced airdrop (in landing order) reserve
+ *   their price as the budget grows (planDrop rolls the drop's uniques at its announcement); a locked
+ *   room's stash takes what is free at its first open (HW §10.17). Too dear → the rarity steps down
+ *   (fitSlots); not one slot → a Worn weapon (field find) instead.
  * - Placement takes only what is free after the reserves, from credits older than PLACE_AFTER_MS,
  *   into untouched containers (never behind a still-locked gate) / carriers by TARGET_WEIGHT
  *   (pool-place.ts), ≥ PLACE_CLEAR_PX from living humans, retrying every RETRY_MS. Type, rarity,
@@ -110,6 +111,14 @@ interface Placed {
   moves: number;
 }
 
+/** An announced airdrop's uniques and the slots they hold back (HW §10.5 "запланированный аирдроп"). */
+interface DropReserve {
+  landAt: number;
+  items: LootUnique[];
+  price: number;
+  reserved: number;
+}
+
 interface BossBag {
   kind: BossKind;
   items: LootUnique[];
@@ -138,6 +147,8 @@ export class MintSystem {
   private nextTryAt = 0;
   private bag: BossBag | null = null;
   private bagDone = false;
+  /** Announced airdrops not landed yet, by drop number. */
+  private readonly drops = new Map<number, DropReserve>();
   /** Container mints not opened yet, by uid. */
   private readonly waiting = new Map<string, Placed>();
   /** Re-placements done (tests, logs). */
@@ -171,7 +182,14 @@ export class MintSystem {
 
   /** Whole slots no item and no reserve holds yet. */
   free(): number {
-    return Math.max(0, Math.floor(this.budget() + 1e-9) - this.spent - (this.bag?.reserved ?? 0));
+    return Math.max(0, Math.floor(this.budget() + 1e-9) - this.spent - this.reserved());
+  }
+
+  /** Slots the reserves hold back now: the boss bag and the announced airdrops. */
+  reserved(): number {
+    let r = this.bag?.reserved ?? 0;
+    for (const d of this.drops.values()) r += d.reserved;
+    return r;
   }
 
   /** May the next legendary draw stay legendary? */
@@ -217,6 +235,7 @@ export class MintSystem {
       this.credits.push({ stakeCents, atMs: clock, placeAt: clock + BUDGET.PLACE_AFTER_MS });
     }
     this.reserveBag();
+    this.reserveDrops();
     this.replace();
     this.place();
   }
@@ -276,6 +295,28 @@ export class MintSystem {
     this.bag.reserved = Math.min(this.bag.price, room);
   }
 
+  /** Announced airdrops reserve what the bag left, the earliest landing first. */
+  private reserveDrops(): void {
+    if (this.drops.size === 0) return;
+    let room = Math.max(0, Math.floor(this.budget() + 1e-9) - this.spent - (this.bag?.reserved ?? 0));
+    for (const d of [...this.drops.values()].sort((a, b) => a.landAt - b.landAt)) {
+      d.reserved = Math.min(d.price, room);
+      room -= d.reserved;
+    }
+  }
+
+  /**
+   * world-events announceDrop: drop `n` lands at `landAt`; its uniques (LOOT_SOURCES.AIRDROPS of the room's
+   * tier) are rolled now from the room's own stream and reserve their price from here on.
+   */
+  planDrop(n: number, landAt: number): void {
+    if (!this.enabled || this.drops.has(n)) return;
+    const items = rollAirdropUniques(rngFor(this.m.lootSeed, `drop:${n}`), this.tier, this.legendaryAllowed());
+    const price = items.reduce((s, u) => s + slotPrice(rvCents(u.def, u.rarity), this.tier), 0);
+    this.drops.set(n, { landAt, items, price, reserved: 0 });
+    this.reserveDrops();
+  }
+
   /** Placement of what is free after the reserves, from credits past PLACE_AFTER_MS. */
   private place(): void {
     const clock = this.m.clock;
@@ -283,7 +324,7 @@ export class MintSystem {
     const ready = this.credits.filter((c) => c.placeAt <= clock);
     if (ready.length === 0) return;
     const placeable = Math.min(this.budget(), budgetSlots(this.params, ready, this.mintMult, this.wipeAt()));
-    let free = Math.floor(placeable + 1e-9) - this.spent - (this.bag?.reserved ?? 0);
+    let free = Math.floor(placeable + 1e-9) - this.spent - this.reserved();
     while (free >= 1) {
       if (this.capped()) return;
       const t = pickTarget(mintCandidates(this.m, BUDGET.PLACE_CLEAR_PX), placeRng(this.m, this.n));
@@ -371,10 +412,17 @@ export class MintSystem {
     return rollFieldFinds(this.m.lootSeed, idx, tier).map((u) => this.field(u));
   }
 
-  /** The airdrop uniques of a landing crate (LOOT_SOURCES.AIRDROPS of the room's tier), from the free budget. */
-  airdrop(rng: Rng): ItemLike[] {
+  /**
+   * The airdrop uniques of landing crate `n`: the ones planDrop rolled at its announcement, from its
+   * reserve and what else is free (a drop never announced rolls now from `rng`, from the free budget).
+   */
+  airdrop(n: number, rng: Rng): ItemLike[] {
     if (!this.enabled) return [];
-    return this.bundle(rollAirdropUniques(rng, this.tier, this.legendaryAllowed()), this.free(), rng);
+    const d = this.drops.get(n);
+    const items = d?.items ?? rollAirdropUniques(rng, this.tier, this.legendaryAllowed());
+    const avail = (d?.reserved ?? 0) + this.free();
+    this.drops.delete(n);
+    return this.bundle(items, avail, d ? rngFor(this.m.lootSeed, `dropworn:${n}`) : rng);
   }
 
   /** The stash of locked room `lock` (on the first open of its first container), from the free budget. */

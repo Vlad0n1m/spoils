@@ -21,7 +21,8 @@
  * Economy: crate, hot-zone and late refill rolls share one junk-CR budget per cycle
  * (eventJunkBudgetCr of the room's tier = CR_FLOW.EVENT_JUNK_CR; late refills at most
  * LATE_REFILL.JUNK_CR_MAX of it). Loot v2: a crate's uniques are the airdrop of the room's tier
- * (LOOT_SOURCES.AIRDROPS), paid from the room's free tradable budget at landing (sim/mint.ts airdrop);
+ * (LOOT_SOURCES.AIRDROPS), rolled at the announcement and reserved in the room's tradable budget from
+ * then on (sim/mint.ts planDrop), created at landing (airdrop);
  * no budget → a Worn weapon at most.
  */
 
@@ -223,6 +224,8 @@ export class WorldEvents {
     ev.zone = at.zone?.name ?? "";
     d.ev = ev;
     d.state = WEV_STATE.ANNOUNCED;
+    // Loot v2: the drop's uniques reserve their price in the room's budget from the announcement (HW §10.5).
+    m.mint.planDrop(d.plan.n, d.plan.landAt);
     m.state.wev.set(d.key, ev);
     m.emit({ type: "wev", ev: "drop_announce", n: d.plan.n, x: d.cx, y: d.cy, r: DROP.ZONE_R, zone: ev.zone });
   }
@@ -231,8 +234,8 @@ export class WorldEvents {
     const m = this.m;
     const rng = mulberry32(eventSeed(m.lootSeed, DROP_LOOT_SALT, d.plan.n));
     const items: ItemLike[] = rollEventLoot(rng, SUPPLY_DROP_LOOT, DROP.ROLLS, this.budget).map((f) => this.count(makeItem(f.def, { qty: f.qty })));
-    // Loot v2: the airdrop uniques of the room's tier from its free budget, drawn after the crate's own rolls.
-    items.push(...m.mint.airdrop(rng));
+    // Loot v2: the airdrop uniques of the room's tier, from their reserve (planDrop) and the free budget.
+    items.push(...m.mint.airdrop(d.plan.n, rng));
     d.target = m.containers.addSupplyDrop(supplyDropId(d.plan.n), d.x, d.y, items);
     d.state = WEV_STATE.ACTIVE;
     this.rolled.crates++;

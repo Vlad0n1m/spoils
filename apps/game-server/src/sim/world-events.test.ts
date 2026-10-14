@@ -188,6 +188,34 @@ test("world events (loot v2): a crate's uniques are the room's airdrop from its 
   assert.ok(worn > 0, "a weapon that finds no slot is a Worn find");
 });
 
+test("world events (loot v2, HW §10.5): an announced airdrop reserves its price first; placement after the announcement never takes it", () => {
+  const plan = { drops: [{ n: 1, announceAt: 60_000, landAt: 120_000 }], hots: [] };
+  const full = STAKE.FULL[STEPPE_BUDGET.TIER];
+  const boxes: ContainerSpot[] = Array.from({ length: 30 }, (_, i) => ({ x: 600 + (i % 6) * 600, y: 600 + Math.floor(i / 6) * 600, kind: "crate" as const, tier: 2, zone: null }));
+  let checked = 0;
+  for (let seed = 1; seed <= 40 && checked < 5; seed++) {
+    const { m, wall } = worldMatch({ map: eventMap(boxes), mode: "live", worldEvents: true, mint: true, lootSeed: seed, worldEventsOverride: plan });
+    // Forty full stakes (the cap), placeable only from 90 s: after the announcement, before the landing.
+    for (let i = 0; i < 40; i++) m.mint.credits.push({ stakeCents: full, atMs: 0, placeAt: 90_000 });
+    jump(m, wall, 61_000);
+    const held = m.mint.reserved();
+    if (held === 0) continue; // the T2 drop rolled no uniques this seed
+    checked++;
+    const B = Math.floor(m.mint.budget() + 1e-9);
+    assert.equal(m.mint.free(), B - held, "the reserve is out of the free budget from the announcement");
+    jump(m, wall, 35_000); // 96 s: placement ran
+    assert.ok(m.mint.minted > 0, "placement ran");
+    assert.equal(m.mint.reserved(), held, "placement left the drop's slots alone");
+    assert.ok(m.mint.spent + held <= B);
+    jump(m, wall, 25_000); // 121 s: landed
+    const us = crateTarget(m)!.items.filter((it) => it.uid);
+    assert.equal(us.reduce((s2, it) => s2 + m.mint.info.get(it.uid)!.slots, 0), held, "the crate got exactly what it reserved");
+    assert.ok(us.every((it) => m.ledger.known.get(it.uid)?.origin === "mint"));
+    assert.equal(m.mint.reserved(), 0, "the reserve is spent at the landing");
+  }
+  assert.ok(checked >= 3, `seeds with a T2 airdrop: ${checked}`);
+});
+
 test("world events: damage interrupts the crate's open channel, not an open crate", () => {
   const { m, wall } = worldMatch({ map: eventMap(), worldEvents: true, worldEventsOverride: { drops: [{ n: 1, announceAt: 0, landAt: 1_000 }], hots: [] } });
   const a = enter(m, "alice");
