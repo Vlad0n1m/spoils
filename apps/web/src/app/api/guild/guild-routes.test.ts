@@ -15,7 +15,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { BASE, bigKickLabel, disbandScheduledLabel, top10DelayLabel } from "@extract/shared";
+import { BASE, SEASON_RULES, bigKickLabel, disbandScheduledLabel, top10DelayLabel } from "@extract/shared";
 import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../../../lib/inventory/test-db";
 import { foundGuild } from "../../../lib/guild/guild";
 
@@ -255,6 +255,11 @@ describe("POST /api/guild/<action>: delayed actions and their cancels (M-5, M-6,
   });
 
   test("disband with season points: the tag typed (brackets, case and spaces forgiven), 72 h, an officer cancels", async () => {
+    // The v1 board (WP-11) places every guild with points: TOP_PLACES stronger guilds keep this one out of the top 10 (M-6).
+    for (let i = 0; i < SEASON_RULES.TOP_PLACES; i++) {
+      const lead = await user();
+      await points((await guild(lead)).id, lead, 5_000);
+    }
     const a = await user();
     const o = await user();
     const g = await guild(a, [o]);

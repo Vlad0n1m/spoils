@@ -106,6 +106,16 @@ const onBoard = (guildId: string, pts: number) =>
   db.execute(sql`insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
     select 's1', ${guildId}::uuid, m.user_id, 'extract', ${randomUUID()}, ${pts}, ${pts}, '2026-11-23', ${new Date(NOW - DAY)}
     from guild_members m where m.guild_id = ${guildId}::uuid order by m.joined_at, m.user_id limit 1`);
+/**
+ * The v1 board (WP-11) places every guild with counted points: a test of a guild that is NOT in the top 10 first puts
+ * TOP_PLACES stronger guilds on the board (one member each, `pts` points this season).
+ */
+async function ahead(pts = 5_000): Promise<void> {
+  for (let i = 0; i < SEASON_RULES.TOP_PLACES; i++) {
+    const g = await guild(await user(), [], NOW - 30 * DAY, `Z${i}${randomUUID().slice(0, 2).toUpperCase()}`);
+    await onBoard(g.id, pts);
+  }
+}
 const roleOf = async (u: U) => (await db.execute<{ role: string }>(sql`select role from guild_members where user_id = ${u.id}::uuid`)).rows[0]?.role ?? null;
 const pendingRows = async (guildId: string) =>
   (await db.execute<{ kind: string; status: string }>(sql`select kind, status from guild_pending_actions where guild_id = ${guildId}::uuid order by id`)).rows.map((x) => [x.kind, x.status]);
@@ -360,6 +370,7 @@ describe("delayed actions (M-5, M-6)", () => {
   });
 
   test("disband of a guild with season points: tag typed, 72 h, an officer cancels; impossible after the roster lock", async () => {
+    await ahead();
     const a = await user();
     const o = await user();
     const g = await guild(a, [o]);
@@ -539,12 +550,13 @@ describe("the top-10 delay after T−21 and the M-6 lock (GS §5.3, §5.4)", () 
     assert.deepEqual(await act(a, "disband", { confirmTag: g.tag }, NOW + DAY), { ok: false, code: "disband_locked" });
     assert.equal((await getGuildState(db, a.id, NOW + DAY)).guild!.season.disbandLocked, true);
     // A guild never placed schedules the 72 h disband; a place won meanwhile voids it when due.
+    await ahead();
     const b = await user();
     const h = await guild(b, [await user()]);
     await points(h.id, b, 40);
     const r = await act(b, "disband", { confirmTag: h.tag });
     assert.ok(r.ok && r.runAt === NOW + BASE.DISBAND_DELAY_MS);
-    await onBoard(h.id, 40);
+    await onBoard(h.id, 10_000);
     assert.equal(await runDuePending(db, NOW + BASE.DISBAND_DELAY_MS, h.id, SEASON), 0);
     assert.deepEqual(await pendingRows(h.id), [["disband", "void"]]);
     assert.ok((await getGuildState(db, b.id, NOW + BASE.DISBAND_DELAY_MS)).guild, "still there");
@@ -562,7 +574,7 @@ describe("the top-10 delay after T−21 and the M-6 lock (GS §5.3, §5.4)", () 
     const marks = await db.execute<{ guild_id: string; best_place: number }>(sql`select guild_id::text as guild_id, best_place from guild_top10_marks order by best_place`);
     assert.deepEqual(marks.rows.map((x) => x.guild_id), guilds.slice(0, SEASON_RULES.TOP_PLACES).map((g) => g.id));
     // A later sweep keeps the first time and the best place.
-    await db.execute(sql`update season_guild_weeks set points = 5000 where guild_id = ${guilds[SEASON_RULES.TOP_PLACES]!.id}::uuid`);
+    await onBoard(guilds[SEASON_RULES.TOP_PLACES]!.id, 5_000);
     assert.equal(await topPlacesSweep(db, NOW + H, SEASON), SEASON_RULES.TOP_PLACES);
     const again = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_top10_marks`);
     assert.equal(again.rows[0]!.n, SEASON_RULES.TOP_PLACES + 1);
@@ -571,6 +583,7 @@ describe("the top-10 delay after T−21 and the M-6 lock (GS §5.3, §5.4)", () 
   });
 
   test("a disband due just before the roster lock runs at its due time even when the sweep comes after the lock", async () => {
+    await ahead();
     const a = await user();
     const g = await guild(a, [await user()]);
     await points(g.id, a, 20);
@@ -630,6 +643,7 @@ describe("delayed actions re-checked (GS §5.9)", () => {
 
 describe("the last member (M-6)", () => {
   test("the last member of a guild with season points cannot leave: disband it (72 h) instead, and after the lock not at all", async () => {
+    await ahead();
     const a = await user();
     const g = await guild(a);
     await points(g.id, a, 30);
@@ -770,10 +784,11 @@ describe("M-4 on the board: a guild's score is its score holders' rows (M-8, lib
     assert.ok((await act(late, "join", { tag: g.tag }, LOCK + 2 * DAY)).ok);
     await earn(g.id, late, 25);
     assert.equal(await boardPoints(g.tag, LOCK + 3 * DAY), 140, "a joiner after the lock brings no points (M-8)");
-    // A member who left before migration 038 has no history row: their points stay (leave or kick is unknown).
+    // A member without a history row is no score holder on the v1 board (WP-11 holders.ts: the history decides; in S1
+    // every member has one — migration 038 writes it before the season): their rows bring no points.
     const ghost = await user();
     await earn(g.id, ghost, 7);
-    assert.equal(await boardPoints(g.tag, LOCK + 3 * DAY), 147);
+    assert.equal(await boardPoints(g.tag, LOCK + 3 * DAY), 140);
   });
 
   test("a board read looks only at leavers with rows this season: a leave from another season (or one without points) is not a candidate", async () => {
@@ -852,6 +867,7 @@ describe("M-7 tag holds at the order (create-pay startGuildCreate)", () => {
     Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from spoils_intents where user_id = ${u.id}::uuid`)).rows[0]!.n);
 
   test("the tag of a disbanded guild with season points is refused before anyone pays — past the 7-day hold, until Final + 90 days", async () => {
+    await ahead();
     const a = await user();
     const g = await guild(a);
     await points(g.id, a, 50);
