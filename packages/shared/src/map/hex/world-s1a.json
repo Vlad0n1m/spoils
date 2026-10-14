@@ -1,7 +1,7 @@
 {
   "layoutId": "s1a",
   "genVersion": 1,
-  "worldDigest": "f5add019",
+  "worldDigest": "1cab84db",
   "tiles": [
     {
       "key": "1,0",
@@ -9,7 +9,7 @@
       "name": "Mill Creek",
       "tier": 1,
       "biome": "farmland",
-      "hash": "8743f17b",
+      "hash": "2fd6a895",
       "zones": [
         {
           "id": "z0",
@@ -23,35 +23,35 @@
           "name": "Southwest Village",
           "kind": "village",
           "tier": 1,
-          "rect": [4352, 11264, 2995, 2995]
+          "rect": [4352, 11264, 2996, 2996]
         },
         {
           "id": "z2",
           "name": "Southeast Farm",
           "kind": "farm",
           "tier": 1,
-          "rect": [8960, 11520, 2995, 2995]
+          "rect": [8960, 11520, 2996, 2996]
         },
         {
           "id": "z3",
           "name": "East Fuel Stop",
           "kind": "gas",
           "tier": 1,
-          "rect": [11520, 6912, 3059, 2995]
+          "rect": [11520, 6912, 3060, 2996]
         },
         {
           "id": "z4",
           "name": "Northeast Fuel Stop",
           "kind": "gas",
           "tier": 1,
-          "rect": [8960, 1792, 2867, 2867]
+          "rect": [8960, 1792, 2868, 2868]
         },
         {
           "id": "z5",
           "name": "West Farm",
           "kind": "farm",
           "tier": 2,
-          "rect": [1792, 6400, 2995, 3059]
+          "rect": [1792, 6656, 2996, 2996]
         }
       ],
       "gates": [
@@ -121,7 +121,7 @@
       "name": "Larkspur",
       "tier": 1,
       "biome": "farmland",
-      "hash": "31310518",
+      "hash": "86f9ee45",
       "zones": [
         {
           "id": "z0",
@@ -135,35 +135,35 @@
           "name": "Southwest Village",
           "kind": "village",
           "tier": 1,
-          "rect": [4608, 11520, 2931, 2931]
+          "rect": [4608, 11520, 2932, 2932]
         },
         {
           "id": "z2",
           "name": "West Farm",
           "kind": "farm",
           "tier": 1,
-          "rect": [1792, 6400, 2931, 2995]
+          "rect": [1792, 6400, 2932, 2996]
         },
         {
           "id": "z3",
           "name": "Southeast Village",
           "kind": "village",
           "tier": 1,
-          "rect": [8960, 11520, 2867, 2931]
+          "rect": [8960, 11520, 2868, 2932]
         },
         {
           "id": "z4",
           "name": "Northwest Farm",
           "kind": "farm",
           "tier": 1,
-          "rect": [4352, 2048, 2995, 2931]
+          "rect": [4352, 2048, 2996, 2932]
         },
         {
           "id": "z5",
           "name": "East Farm",
           "kind": "farm",
           "tier": 2,
-          "rect": [11776, 6912, 2867, 2995]
+          "rect": [11776, 6656, 2868, 2996]
         }
       ],
       "gates": [
@@ -233,7 +233,7 @@
       "name": "Northgate Fields",
       "tier": 1,
       "biome": "farmland",
-      "hash": "0b62d297",
+      "hash": "cc40c57f",
       "zones": [
         {
           "id": "z0",
@@ -247,35 +247,35 @@
           "name": "East Farm",
           "kind": "farm",
           "tier": 1,
-          "rect": [11776, 6656, 2931, 2931]
+          "rect": [11776, 6656, 2932, 2932]
         },
         {
           "id": "z2",
           "name": "Northwest Farm",
           "kind": "farm",
           "tier": 1,
-          "rect": [4352, 2048, 2995, 2995]
+          "rect": [4352, 2048, 2996, 2996]
         },
         {
           "id": "z3",
           "name": "Northeast Fuel Stop",
           "kind": "gas",
           "tier": 1,
-          "rect": [9216, 2048, 2867, 2867]
+          "rect": [9216, 2048, 2868, 2868]
         },
         {
           "id": "z4",
           "name": "West Fuel Stop",
           "kind": "gas",
           "tier": 1,
-          "rect": [1792, 6400, 2931, 2995]
+          "rect": [1792, 6400, 2932, 2996]
         },
         {
           "id": "z5",
           "name": "Southeast Village",
           "kind": "village",
           "tier": 2,
-          "rect": [8960, 11264, 2995, 2867]
+          "rect": [8960, 11264, 2996, 2868]
         }
       ],
       "gates": [
@@ -345,7 +345,7 @@
       "name": "Copper Hollow",
       "tier": 1,
       "biome": "steppe",
-      "hash": "b11d64f9",
+      "hash": "db68a03c",
       "zones": [
         {
           "id": "z0",
@@ -359,35 +359,35 @@
           "name": "Southeast Village",
           "kind": "village",
           "tier": 1,
-          "rect": [8960, 11520, 2931, 2995]
+          "rect": [8960, 11520, 2932, 2996]
         },
         {
           "id": "z2",
           "name": "Northeast Sawmill",
           "kind": "lumber",
           "tier": 1,
-          "rect": [9216, 2048, 2867, 2931]
+          "rect": [9216, 2048, 2868, 2932]
         },
         {
           "id": "z3",
           "name": "East Fuel Stop",
           "kind": "gas",
           "tier": 1,
-          "rect": [11776, 6656, 2931, 2931]
+          "rect": [11776, 6656, 2932, 2932]
         },
         {
           "id": "z4",
           "name": "Northwest Checkpoint",
           "kind": "checkpoint",
           "tier": 1,
-          "rect": [4352, 2048, 2931, 2931]
+          "rect": [4352, 2048, 2932, 2932]
         },
         {
           "id": "z5",
           "name": "West Farm",
           "kind": "farm",
           "tier": 2,
-          "rect": [1792, 6912, 2995, 2931]
+          "rect": [1792, 6912, 2996, 2932]
         }
       ],
       "gates": [
@@ -457,7 +457,7 @@
       "name": "Southwind",
       "tier": 1,
       "biome": "steppe",
-      "hash": "4a22434f",
+      "hash": "abcc639e",
       "zones": [
         {
           "id": "z0",
@@ -471,35 +471,35 @@
           "name": "Southeast Checkpoint",
           "kind": "checkpoint",
           "tier": 1,
-          "rect": [8960, 11520, 2995, 2867]
+          "rect": [8960, 11520, 2996, 2868]
         },
         {
           "id": "z2",
           "name": "West Sawmill",
           "kind": "lumber",
           "tier": 1,
-          "rect": [1792, 6400, 2995, 2931]
+          "rect": [1792, 6400, 2996, 2932]
         },
         {
           "id": "z3",
           "name": "Southwest Village",
           "kind": "village",
           "tier": 1,
-          "rect": [4608, 11520, 2867, 2931]
+          "rect": [4608, 11520, 2868, 2932]
         },
         {
           "id": "z4",
           "name": "East Fuel Stop",
           "kind": "gas",
           "tier": 1,
-          "rect": [11776, 6656, 2867, 2867]
+          "rect": [11776, 6656, 2868, 2868]
         },
         {
           "id": "z5",
           "name": "Northeast Village",
           "kind": "village",
           "tier": 2,
-          "rect": [8448, 2048, 2995, 2995]
+          "rect": [8448, 2048, 2996, 2996]
         }
       ],
       "gates": [
@@ -569,7 +569,7 @@
       "name": "Old Pike",
       "tier": 1,
       "biome": "steppe",
-      "hash": "f5e9448f",
+      "hash": "4bd697bd",
       "zones": [
         {
           "id": "z0",
@@ -583,35 +583,35 @@
           "name": "Southwest Farm",
           "kind": "farm",
           "tier": 1,
-          "rect": [4352, 11520, 2931, 2867]
+          "rect": [4352, 11520, 2932, 2868]
         },
         {
           "id": "z2",
           "name": "West Farm",
           "kind": "farm",
           "tier": 1,
-          "rect": [1792, 6400, 3059, 2867]
+          "rect": [1792, 6400, 3060, 2868]
         },
         {
           "id": "z3",
           "name": "Northwest Fuel Stop",
           "kind": "gas",
           "tier": 1,
-          "rect": [4352, 2048, 2995, 2867]
+          "rect": [4352, 2048, 2996, 2868]
         },
         {
           "id": "z4",
           "name": "Northeast Sawmill",
           "kind": "lumber",
           "tier": 1,
-          "rect": [8960, 1792, 2931, 2867]
+          "rect": [8960, 1792, 2932, 2868]
         },
         {
           "id": "z5",
           "name": "East Village",
           "kind": "village",
           "tier": 2,
-          "rect": [11520, 6912, 2995, 2995]
+          "rect": [11520, 6912, 2996, 2996]
         }
       ],
       "gates": [
@@ -681,28 +681,28 @@
       "name": "Saltmarsh",
       "tier": 2,
       "biome": "badlands",
-      "hash": "f3faf960",
+      "hash": "5f86acc2",
       "zones": [
         {
           "id": "z0",
           "name": "East Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [11520, 6400, 2995, 3251]
+          "rect": [11520, 6400, 2996, 3252]
         },
         {
           "id": "z1",
           "name": "Northeast Fuel Stop",
           "kind": "gas",
           "tier": 2,
-          "rect": [8960, 2048, 2995, 2867]
+          "rect": [8960, 2048, 2996, 2868]
         },
         {
           "id": "z2",
           "name": "Southeast Fuel Stop",
           "kind": "gas",
           "tier": 2,
-          "rect": [8960, 11520, 2867, 2995]
+          "rect": [8960, 11520, 2868, 2996]
         },
         {
           "id": "z3",
@@ -777,28 +777,28 @@
       "name": "Cinder Flats",
       "tier": 2,
       "biome": "badlands",
-      "hash": "bd099b29",
+      "hash": "3cb90879",
       "zones": [
         {
           "id": "z0",
           "name": "Northeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [8960, 1792, 2867, 3187]
+          "rect": [8960, 1792, 2868, 3188]
         },
         {
           "id": "z1",
           "name": "Southwest Quarry",
           "kind": "quarry",
           "tier": 2,
-          "rect": [4608, 11520, 2867, 2995]
+          "rect": [4608, 11520, 2868, 2996]
         },
         {
           "id": "z2",
           "name": "Northwest Fuel Stop",
           "kind": "gas",
           "tier": 2,
-          "rect": [4352, 2048, 2867, 2867]
+          "rect": [4352, 2048, 2868, 2868]
         },
         {
           "id": "z3",
@@ -873,28 +873,28 @@
       "name": "Ridgeback",
       "tier": 2,
       "biome": "badlands",
-      "hash": "53651d45",
+      "hash": "571e9ab3",
       "zones": [
         {
           "id": "z0",
           "name": "West Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [1792, 6400, 2995, 2867]
+          "rect": [1792, 6400, 2996, 2868]
         },
         {
           "id": "z1",
           "name": "East Quarry",
           "kind": "quarry",
           "tier": 2,
-          "rect": [11776, 6656, 2867, 3059]
+          "rect": [11776, 6656, 2868, 3060]
         },
         {
           "id": "z2",
           "name": "Northeast Checkpoint",
           "kind": "checkpoint",
           "tier": 2,
-          "rect": [8704, 1792, 2995, 3059]
+          "rect": [8704, 1792, 2996, 3060]
         },
         {
           "id": "z3",
@@ -969,28 +969,28 @@
       "name": "Ironwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "7c3fc101",
+      "hash": "ea70eab4",
       "zones": [
         {
           "id": "z0",
           "name": "Northeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [8704, 1792, 2995, 3187]
+          "rect": [8704, 1792, 2996, 3188]
         },
         {
           "id": "z1",
           "name": "Southwest Sawmill",
           "kind": "lumber",
           "tier": 2,
-          "rect": [4352, 11520, 2995, 2867]
+          "rect": [4352, 11520, 2996, 2868]
         },
         {
           "id": "z2",
           "name": "East Sawmill",
           "kind": "lumber",
           "tier": 2,
-          "rect": [11776, 6656, 2867, 2995]
+          "rect": [11776, 6656, 2868, 2996]
         },
         {
           "id": "z3",
@@ -1071,28 +1071,28 @@
       "name": "Fernwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "2b901fb0",
+      "hash": "cbb01515",
       "zones": [
         {
           "id": "z0",
           "name": "Northeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [8960, 2048, 3123, 2995]
+          "rect": [8960, 2048, 3124, 2996]
         },
         {
           "id": "z1",
           "name": "Southeast Village",
           "kind": "village",
           "tier": 2,
-          "rect": [8960, 11520, 2995, 2995]
+          "rect": [8960, 11520, 2996, 2996]
         },
         {
           "id": "z2",
           "name": "West Sawmill",
           "kind": "lumber",
           "tier": 2,
-          "rect": [1792, 6912, 2867, 2931]
+          "rect": [1792, 6912, 2868, 2932]
         },
         {
           "id": "z3",
@@ -1152,7 +1152,7 @@
       "bosses": [
         {
           "kind": "warden",
-          "x": 10332,
+          "x": 10337,
           "y": 2530
         }
       ],
@@ -1173,28 +1173,28 @@
       "name": "Greywater",
       "tier": 2,
       "biome": "forest",
-      "hash": "e772bcfa",
+      "hash": "cdeb72cf",
       "zones": [
         {
           "id": "z0",
           "name": "West Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [1792, 6656, 3187, 3251]
+          "rect": [1792, 6656, 3188, 3252]
         },
         {
           "id": "z1",
           "name": "Southeast Base",
           "kind": "military",
           "tier": 2,
-          "rect": [8960, 11520, 2931, 3059]
+          "rect": [8960, 11520, 2932, 3060]
         },
         {
           "id": "z2",
           "name": "East Sawmill",
           "kind": "lumber",
           "tier": 2,
-          "rect": [11776, 6912, 2867, 2995]
+          "rect": [11776, 6656, 2868, 2996]
         },
         {
           "id": "z3",
@@ -1275,28 +1275,28 @@
       "name": "Dustbowl",
       "tier": 2,
       "biome": "steppe",
-      "hash": "d3681fa7",
+      "hash": "af76f320",
       "zones": [
         {
           "id": "z0",
           "name": "East Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [11520, 6144, 2931, 3187]
+          "rect": [11520, 6144, 2932, 3188]
         },
         {
           "id": "z1",
           "name": "Southwest Farm",
           "kind": "farm",
           "tier": 2,
-          "rect": [4352, 11520, 3059, 2867]
+          "rect": [4352, 11520, 2996, 2868]
         },
         {
           "id": "z2",
           "name": "Northeast Village",
           "kind": "village",
           "tier": 2,
-          "rect": [8960, 1792, 2931, 2931]
+          "rect": [8960, 1792, 2932, 2932]
         },
         {
           "id": "z3",
@@ -1362,7 +1362,7 @@
       "bosses": [
         {
           "kind": "warden",
-          "x": 13333,
+          "x": 13334,
           "y": 6658
         }
       ],
@@ -1383,28 +1383,28 @@
       "name": "Brimstone Gap",
       "tier": 2,
       "biome": "steppe",
-      "hash": "b92f1ff6",
+      "hash": "5ff6b3d2",
       "zones": [
         {
           "id": "z0",
           "name": "Northwest Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4352, 2048, 2995, 2867]
+          "rect": [4352, 2048, 2996, 2868]
         },
         {
           "id": "z1",
           "name": "Northeast Checkpoint",
           "kind": "checkpoint",
           "tier": 2,
-          "rect": [8960, 1792, 2931, 3059]
+          "rect": [8960, 1792, 2932, 3060]
         },
         {
           "id": "z2",
           "name": "East Village",
           "kind": "village",
           "tier": 2,
-          "rect": [11776, 6656, 2931, 2867]
+          "rect": [11776, 6656, 2932, 2868]
         },
         {
           "id": "z3",
@@ -1491,28 +1491,28 @@
       "name": "Kestrel Ridge",
       "tier": 2,
       "biome": "steppe",
-      "hash": "1ef94455",
+      "hash": "f62b5ed9",
       "zones": [
         {
           "id": "z0",
           "name": "Northwest Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4352, 2048, 3059, 3059]
+          "rect": [4352, 2048, 3060, 3060]
         },
         {
           "id": "z1",
           "name": "Northeast Fuel Stop",
           "kind": "gas",
           "tier": 2,
-          "rect": [8960, 1792, 2931, 2867]
+          "rect": [8960, 1792, 2932, 2868]
         },
         {
           "id": "z2",
           "name": "West Village",
           "kind": "village",
           "tier": 2,
-          "rect": [1792, 6400, 2931, 2867]
+          "rect": [1792, 6400, 2932, 2868]
         },
         {
           "id": "z3",
@@ -1599,35 +1599,35 @@
       "name": "Blackrock",
       "tier": 3,
       "biome": "badlands",
-      "hash": "d463c0dd",
+      "hash": "6af2dd4e",
       "zones": [
         {
           "id": "z0",
           "name": "Southwest Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [4352, 11008, 3187, 3187]
+          "rect": [4352, 11008, 3188, 3188]
         },
         {
           "id": "z1",
           "name": "West Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [1792, 6400, 2995, 2867]
+          "rect": [1792, 6400, 2996, 2868]
         },
         {
           "id": "z2",
           "name": "Southeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [8960, 11520, 2867, 2931]
+          "rect": [8960, 11520, 2868, 2932]
         },
         {
           "id": "z3",
           "name": "Northeast Base",
           "kind": "military",
           "tier": 3,
-          "rect": [8960, 1792, 2867, 2931]
+          "rect": [8960, 1792, 2868, 2932]
         },
         {
           "id": "z4",
@@ -1668,7 +1668,7 @@
         {
           "kind": "foreman",
           "x": 5284,
-          "y": 13647
+          "y": 13649
         }
       ],
       "evacs": []
@@ -1679,35 +1679,35 @@
       "name": "Hollow Sands",
       "tier": 3,
       "biome": "badlands",
-      "hash": "56415ff8",
+      "hash": "44efa72d",
       "zones": [
         {
           "id": "z0",
           "name": "Northwest Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [4352, 2048, 2867, 3187]
+          "rect": [4352, 2048, 2868, 3188]
         },
         {
           "id": "z1",
           "name": "West Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [1792, 6912, 2867, 2867]
+          "rect": [1792, 6912, 2868, 2868]
         },
         {
           "id": "z2",
           "name": "East Base",
           "kind": "military",
           "tier": 3,
-          "rect": [11776, 6656, 2867, 2931]
+          "rect": [11776, 6656, 2868, 2932]
         },
         {
           "id": "z3",
           "name": "Southwest Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4608, 11520, 3059, 2931]
+          "rect": [4608, 11520, 3060, 2932]
         },
         {
           "id": "z4",
@@ -1759,35 +1759,35 @@
       "name": "Stormbreak",
       "tier": 3,
       "biome": "badlands",
-      "hash": "9ae8ecdc",
+      "hash": "3ac5e483",
       "zones": [
         {
           "id": "z0",
           "name": "West Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [1792, 6656, 3059, 3251]
+          "rect": [1792, 6656, 3060, 3252]
         },
         {
           "id": "z1",
           "name": "Northeast Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [8960, 1792, 2867, 2995]
+          "rect": [8960, 1792, 2868, 2996]
         },
         {
           "id": "z2",
           "name": "Southwest Base",
           "kind": "military",
           "tier": 3,
-          "rect": [4352, 11264, 2995, 2931]
+          "rect": [4352, 11264, 2996, 2932]
         },
         {
           "id": "z3",
           "name": "Northwest Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4352, 2048, 2867, 2931]
+          "rect": [4352, 2048, 2868, 2932]
         },
         {
           "id": "z4",
@@ -1828,7 +1828,7 @@
         {
           "kind": "foreman",
           "x": 2365,
-          "y": 9091
+          "y": 9092
         }
       ],
       "evacs": []
@@ -1839,35 +1839,35 @@
       "name": "Rustmoor",
       "tier": 3,
       "biome": "industrial",
-      "hash": "5fcc028c",
+      "hash": "54432e21",
       "zones": [
         {
           "id": "z0",
           "name": "Northeast Rail Yard",
           "kind": "rail",
           "tier": 4,
-          "rect": [8704, 1792, 3187, 2867]
+          "rect": [8704, 1792, 3188, 2868]
         },
         {
           "id": "z1",
           "name": "West Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [1792, 6400, 2867, 2931]
+          "rect": [1792, 6400, 2868, 2932]
         },
         {
           "id": "z2",
           "name": "East Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [11520, 6400, 3059, 2867]
+          "rect": [11520, 6400, 3060, 2868]
         },
         {
           "id": "z3",
           "name": "Southeast Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [8960, 11520, 2995, 2867]
+          "rect": [8960, 11520, 2996, 2868]
         },
         {
           "id": "z4",
@@ -1907,35 +1907,35 @@
       "name": "Bonefield",
       "tier": 3,
       "biome": "industrial",
-      "hash": "dcba149a",
+      "hash": "771bf1a9",
       "zones": [
         {
           "id": "z0",
           "name": "Southwest Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [4352, 11264, 3187, 3123]
+          "rect": [4352, 11264, 3188, 3124]
         },
         {
           "id": "z1",
           "name": "Northeast Base",
           "kind": "military",
           "tier": 3,
-          "rect": [8960, 1792, 2931, 2867]
+          "rect": [8960, 1792, 2932, 2868]
         },
         {
           "id": "z2",
           "name": "West Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [1792, 6912, 2867, 2931]
+          "rect": [1792, 6912, 2868, 2932]
         },
         {
           "id": "z3",
           "name": "Southeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [8960, 11520, 2931, 2867]
+          "rect": [8960, 11520, 2932, 2868]
         },
         {
           "id": "z4",
@@ -1964,7 +1964,7 @@
         {
           "kind": "foreman",
           "x": 5110,
-          "y": 13551
+          "y": 13552
         }
       ],
       "evacs": []
@@ -1975,35 +1975,35 @@
       "name": "Frostline",
       "tier": 3,
       "biome": "industrial",
-      "hash": "3564ac6c",
+      "hash": "5338964e",
       "zones": [
         {
           "id": "z0",
           "name": "Southwest Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [4608, 11520, 2867, 2931]
+          "rect": [4608, 11520, 2868, 2932]
         },
         {
           "id": "z1",
           "name": "Northeast Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [8960, 1792, 2867, 2995]
+          "rect": [8960, 1792, 2868, 2996]
         },
         {
           "id": "z2",
           "name": "West Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [1792, 6912, 2867, 2931]
+          "rect": [1792, 6912, 2868, 2932]
         },
         {
           "id": "z3",
           "name": "Northwest Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4352, 2048, 2931, 2995]
+          "rect": [4352, 2048, 2868, 2996]
         },
         {
           "id": "z4",
@@ -2031,8 +2031,8 @@
       "bosses": [
         {
           "kind": "foreman",
-          "x": 5220,
-          "y": 13674
+          "x": 5221,
+          "y": 13675
         }
       ],
       "evacs": []
@@ -2043,35 +2043,35 @@
       "name": "The Furnace",
       "tier": 4,
       "biome": "industrial",
-      "hash": "2ebf7bc7",
+      "hash": "50982865",
       "zones": [
         {
           "id": "z0",
           "name": "Southeast Base",
           "kind": "military",
           "tier": 4,
-          "rect": [8960, 11264, 3187, 2931]
+          "rect": [8960, 11264, 3188, 2932]
         },
         {
           "id": "z1",
           "name": "Northeast Rail Yard",
           "kind": "rail",
           "tier": 4,
-          "rect": [8960, 1792, 2867, 3187]
+          "rect": [8960, 1792, 2868, 3188]
         },
         {
           "id": "z2",
           "name": "Northwest Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4352, 2048, 2867, 2867]
+          "rect": [4352, 2048, 2868, 2868]
         },
         {
           "id": "z3",
           "name": "East Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [11520, 6656, 2995, 2995]
+          "rect": [11520, 6656, 2996, 2996]
         }
       ],
       "gates": [
@@ -2105,7 +2105,7 @@
         {
           "kind": "commander",
           "x": 9727,
-          "y": 12430
+          "y": 12431
         }
       ],
       "evacs": []
@@ -2116,35 +2116,35 @@
       "name": "Deadlight",
       "tier": 4,
       "biome": "industrial",
-      "hash": "2d5a493b",
+      "hash": "98866464",
       "zones": [
         {
           "id": "z0",
           "name": "Northeast Base",
           "kind": "military",
           "tier": 4,
-          "rect": [8960, 1792, 2867, 3187]
+          "rect": [8960, 1792, 2868, 3188]
         },
         {
           "id": "z1",
           "name": "West Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [1792, 6912, 2995, 3059]
+          "rect": [1792, 6912, 2996, 3060]
         },
         {
           "id": "z2",
           "name": "East Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [11776, 6656, 2867, 2867]
+          "rect": [11776, 6656, 2868, 2868]
         },
         {
           "id": "z3",
           "name": "Southeast Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [8960, 11520, 2931, 2995]
+          "rect": [8960, 11520, 2932, 2996]
         }
       ],
       "gates": [
@@ -2178,7 +2178,7 @@
         {
           "kind": "commander",
           "x": 9838,
-          "y": 3183
+          "y": 3184
         }
       ],
       "evacs": []
@@ -2189,35 +2189,35 @@
       "name": "Black Pylon",
       "tier": 4,
       "biome": "industrial",
-      "hash": "350ff676",
+      "hash": "578d822c",
       "zones": [
         {
           "id": "z0",
           "name": "East Base",
           "kind": "military",
           "tier": 4,
-          "rect": [11776, 6656, 2931, 2995]
+          "rect": [11776, 6656, 2932, 2996]
         },
         {
           "id": "z1",
           "name": "Northwest Rail Yard",
           "kind": "rail",
           "tier": 4,
-          "rect": [4608, 1792, 2931, 3187]
+          "rect": [4608, 1792, 2932, 3188]
         },
         {
           "id": "z2",
           "name": "Northeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [8704, 1792, 2995, 2867]
+          "rect": [8704, 1792, 2996, 2868]
         },
         {
           "id": "z3",
           "name": "West Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [1792, 6400, 2995, 2931]
+          "rect": [1792, 6400, 2996, 2932]
         }
       ],
       "gates": [
@@ -2251,7 +2251,7 @@
         {
           "kind": "commander",
           "x": 13589,
-          "y": 7136
+          "y": 7137
         }
       ],
       "evacs": []
@@ -2262,35 +2262,35 @@
       "name": "Ashfall",
       "tier": 3,
       "biome": "forest",
-      "hash": "00a163be",
+      "hash": "3909e7f2",
       "zones": [
         {
           "id": "z0",
           "name": "Northeast Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [8960, 1792, 2931, 3059]
+          "rect": [8960, 1792, 2932, 3060]
         },
         {
           "id": "z1",
           "name": "East Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [11776, 6656, 2867, 2931]
+          "rect": [11776, 6656, 2868, 2932]
         },
         {
           "id": "z2",
           "name": "Southwest Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [4352, 11520, 2867, 2867]
+          "rect": [4352, 11520, 2868, 2868]
         },
         {
           "id": "z3",
           "name": "Northwest Works",
           "kind": "industrial",
           "tier": 3,
-          "rect": [4352, 2048, 2995, 2995]
+          "rect": [4352, 2048, 2996, 2996]
         },
         {
           "id": "z4",
@@ -2325,7 +2325,7 @@
         {
           "kind": "foreman",
           "x": 9755,
-          "y": 4385
+          "y": 4386
         }
       ],
       "evacs": []
@@ -2336,35 +2336,35 @@
       "name": "Gallows Pass",
       "tier": 3,
       "biome": "forest",
-      "hash": "c9f5ad69",
+      "hash": "dda45260",
       "zones": [
         {
           "id": "z0",
           "name": "Northwest Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [4352, 2048, 2995, 2931]
+          "rect": [4352, 2048, 2996, 2932]
         },
         {
           "id": "z1",
           "name": "Southeast Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [8960, 11520, 2931, 2995]
+          "rect": [8960, 11520, 2932, 2996]
         },
         {
           "id": "z2",
           "name": "Southwest Base",
           "kind": "military",
           "tier": 3,
-          "rect": [4352, 11264, 2995, 2931]
+          "rect": [4352, 11264, 2996, 2932]
         },
         {
           "id": "z3",
           "name": "West Base",
           "kind": "military",
           "tier": 3,
-          "rect": [1792, 6400, 2995, 2867]
+          "rect": [1792, 6400, 2996, 2868]
         },
         {
           "id": "z4",
@@ -2399,7 +2399,7 @@
         {
           "kind": "foreman",
           "x": 4755,
-          "y": 3924
+          "y": 3925
         }
       ],
       "evacs": []
@@ -2410,35 +2410,35 @@
       "name": "Vanta Wood",
       "tier": 3,
       "biome": "forest",
-      "hash": "326541b2",
+      "hash": "5f716610",
       "zones": [
         {
           "id": "z0",
           "name": "Northwest Works",
           "kind": "industrial",
           "tier": 4,
-          "rect": [4608, 1792, 3187, 3123]
+          "rect": [4608, 1792, 3188, 3124]
         },
         {
           "id": "z1",
           "name": "West Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [1792, 6400, 2931, 2931]
+          "rect": [1792, 6400, 2932, 2932]
         },
         {
           "id": "z2",
           "name": "Northeast Base",
           "kind": "military",
           "tier": 3,
-          "rect": [8960, 1792, 2931, 2931]
+          "rect": [8960, 1792, 2932, 2932]
         },
         {
           "id": "z3",
           "name": "East Rail Yard",
           "kind": "rail",
           "tier": 3,
-          "rect": [11776, 6912, 2867, 2867]
+          "rect": [11776, 6912, 2868, 2868]
         },
         {
           "id": "z4",

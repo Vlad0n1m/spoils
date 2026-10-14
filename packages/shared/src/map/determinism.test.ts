@@ -42,6 +42,8 @@ test("map generator sources use only deterministic math", () => {
   const files = sources();
   assert.ok(files.includes("generate.ts") && files.includes("buildings.ts") && files.includes("query.ts"));
   assert.ok(files.includes("hex/shape.ts") && files.includes("hex/schedule.ts"), "map/hex/* is covered");
+  // The hex tile generator (WP-5): every module of it is under the same rules.
+  for (const f of ["hex/tile.ts", "hex/plan.ts", "hex/gates.ts", "hex/site.ts", "hex/recipe.ts", "hex/biomes.ts"]) assert.ok(files.includes(f), f);
   const hits: string[] = [];
   for (const f of files) {
     const lines = code(readFileSync(dir + f, "utf8")).split("\n");

@@ -73,8 +73,8 @@ export function tileRecipe(tier: TileTier, biome: Biome, block: number, rng: Rng
       id: `z${i}`,
       kind,
       tier: z.tier as LootTier,
-      minPx: Math.round(lo * block),
-      maxPx: Math.round(Math.min(z.size, hi) * block),
+      minPx: Math.ceil(lo * block),
+      maxPx: Math.floor(Math.min(z.size, hi) * block),
       at: z.at,
       boss: z.boss ? recipe.boss : null,
     };
