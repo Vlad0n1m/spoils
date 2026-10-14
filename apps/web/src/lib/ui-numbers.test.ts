@@ -27,6 +27,11 @@
  *   attributes and keys, cn() / clsx() / fetch() / console.* arguments, comparisons, `case` labels
  *   and element keys are ids, never UI text, and are skipped.
  * Time formatters and numbers read from the book are expressions, never literals, so they pass.
+ * - hand-assembled rule labels: a template literal, a JSX element's own text or a string `+` that
+ *   mixes words with a direct read of a rule constant imported from the book (`${SEASON_RULES.X}`,
+ *   `{BASE.SEATS}`) — a label carrying a rule number is written by a builder of the rule module
+ *   (HW §0: wipeWarnLabels, weekCountedLabel, membersLabel, …), the UI calls it. Files that print
+ *   the book itself (PRINTS_BOOK: /season/rules) are exempt; other exceptions go to ALLOW_COMPOSED.
  * Run: `pnpm --filter web test` (also part of `pnpm -r test`); the script runs only this file —
  * the DB-backed web suite keeps its own command (DATABASE_URL, HEX_WORLD_PLAN.md).
  */
@@ -69,6 +74,10 @@ export const CHECKED: readonly string[] = [
   "src/app/season/season-live.tsx", // WP-15
   "src/game/hud.ts", // WP-9, WP-10
   "src/game/world-events.ts", // WP-9, WP-10
+  "src/game/fullmap.ts", // WP-9: the M overlay Tile / World tabs
+  "src/game/intro.ts", // WP-9: the Crossing… / DEPLOYING card
+  "src/game/renderer.ts", // WP-9
+  "src/components/battle-screen.tsx", // WP-9
 ];
 
 /**
@@ -111,7 +120,15 @@ export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   ],
   // Baseline 14.10: the airdrop / hot-zone multipliers of world-events.ts (not a hex rule yet). WP-10 takes them to the book.
   "src/game/world-events.ts": ["· loot refill · ×1.5 container XP", "· containers refilled · ×1.5 XP ·"],
+  // Baseline 14.10: the Steppe map's cycle clock placeholders. WP-9 writes the tile's wipe with fmtCountdown.
+  "src/game/fullmap.ts": ["CLOSES 00:00", "OPEN · CLOSES 00:00"],
 };
+
+/** UI files that print the rules book itself (GUILD_SEASON_RULES.md §6.6): composing text with book values is their job. */
+export const PRINTS_BOOK: ReadonlySet<string> = new Set(["src/app/season/rules/page.tsx"]);
+
+/** Allowed hand-assembled rule labels per file (exact text as composedRuleLabels reports it). Empty: none so far. */
+export const ALLOW_COMPOSED: Readonly<Record<string, readonly string[]>> = {};
 
 /** Rule modules of @extract/shared whose values a UI file may import. */
 const RULE_MODULES = ["world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book"];
@@ -354,6 +371,105 @@ export function uiDigitHits(source: string, fileName = "x.tsx", allow: readonly 
   return hits.sort((a, b) => a.line - b.line);
 }
 
+/** Local names of the rule constants (UPPER_SNAKE value exports of the rule modules) a source imports. */
+function ruleConstLocals(sf: ts.SourceFile, ruleNames: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || !st.moduleSpecifier.text.startsWith("@extract/shared")) continue;
+    const clause = st.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    const nb = clause.namedBindings;
+    if (!nb || !ts.isNamedImports(nb)) continue;
+    for (const el of nb.elements) {
+      const name = (el.propertyName ?? el.name).text;
+      if (!el.isTypeOnly && ruleNames.has(name) && /^[A-Z][A-Z0-9_]*$/.test(name)) out.add(el.name.text);
+    }
+  }
+  return out;
+}
+
+/** Does an expression read one of `locals` directly (an identifier, not a property name)? */
+function readsRuleConst(e: ts.Node, locals: ReadonlySet<string>): boolean {
+  let hit = false;
+  const walk = (n: ts.Node): void => {
+    if (hit) return;
+    if (ts.isIdentifier(n) && locals.has(n.text) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
+      hit = true;
+      return;
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(e);
+  return hit;
+}
+
+/** Literal text of a label: words a player reads (a word of 3+ letters that is not a CSS word, and a space). */
+function labelText(text: string): boolean {
+  const t = visibleText(text);
+  if (!t.includes(" ") && !/^\s|\s$/.test(text)) return false;
+  if (/^(https?:|\/|\.\.?\/|data:|#|mailto:)/.test(t) || (t !== "" && classLike(t))) return false;
+  return (t.match(/[A-Za-z]{3,}/g) ?? []).some((w) => !CSS_WORDS.has(w.toLowerCase()));
+}
+
+/**
+ * Hand-assembled rule labels of a source: a template literal, a JSX element's own text or a `+` of
+ * strings that mixes label words with a direct read of a rule constant imported from the book.
+ * Reported as the label with `\${…}` / `{…}` in place of the expressions.
+ */
+export function composedRuleLabels(source: string, fileName = "x.tsx", ruleNames: ReadonlySet<string> = ruleExportNames(), allow: readonly string[] = []): DigitHit[] {
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, scriptKind(fileName));
+  const locals = ruleConstLocals(sf, ruleNames);
+  if (locals.size === 0) return [];
+  const hits: DigitHit[] = [];
+  const at = (n: ts.Node): number => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const push = (n: ts.Node, text: string): void => {
+    const t = text.replace(/\s+/g, " ").trim();
+    if (!allow.includes(t)) hits.push({ line: at(n), text: t });
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isImportDeclaration(n) || ts.isTaggedTemplateExpression(n)) return;
+    if (ts.isJsxAttribute(n)) {
+      const name = n.name.getText(sf);
+      if (NON_TEXT_NAMES.has(name) || name.startsWith("data-")) return;
+    }
+    if (ts.isPropertyAssignment(n)) {
+      const key = nameText(n.name);
+      if (key !== null && NON_TEXT_NAMES.has(key)) return;
+    }
+    if (ts.isCallExpression(n)) {
+      const callee = nameText(n.expression);
+      const obj = ts.isPropertyAccessExpression(n.expression) ? nameText(n.expression.expression) : null;
+      if ((callee !== null && NON_TEXT_CALLS.has(callee)) || obj === "console") return;
+    }
+    if (ts.isTemplateExpression(n)) {
+      const lits = [n.head.text, ...n.templateSpans.map((x) => x.literal.text)];
+      if (labelText(lits.join(" ")) && n.templateSpans.some((x) => readsRuleConst(x.expression, locals))) {
+        push(n, n.head.text + n.templateSpans.map((x) => "${…}" + x.literal.text).join(""));
+      }
+    } else if ((ts.isJsxElement(n) || ts.isJsxFragment(n)) && n.children.some((c) => ts.isJsxExpression(c) && c.expression && readsRuleConst(c.expression, locals))) {
+      const own = n.children.filter((c) => ts.isJsxText(c) || ts.isJsxExpression(c));
+      const text = own.map((c) => (ts.isJsxText(c) ? c.text : "{…}")).join("");
+      if (labelText(own.filter(ts.isJsxText).map((c) => c.text).join(" "))) push(n, text);
+    } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken && !ts.isBinaryExpression(n.parent)) {
+      const parts: ts.Expression[] = [];
+      const flat = (e: ts.Expression): void => {
+        if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          flat(e.left);
+          flat(e.right);
+        } else parts.push(e);
+      };
+      flat(n);
+      const strs = parts.filter((e): e is ts.StringLiteral | ts.NoSubstitutionTemplateLiteral => ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e));
+      if (strs.length > 0 && labelText(strs.map((e) => e.text).join(" ")) && parts.some((e) => !strs.includes(e as never) && readsRuleConst(e, locals))) {
+        push(n, parts.map((e) => (strs.includes(e as never) ? (e as ts.StringLiteral).text : "${…}")).join(""));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return hits.sort((a, b) => a.line - b.line);
+}
+
 test("ui numbers: the checker flags hand-written digits in JSX and lets formatted values through", () => {
   const src = `
     export function X({ ms, ok, n }: { ms: number; ok: boolean; n: number }) {
@@ -431,6 +547,31 @@ test("ui numbers: rule modules and imports are found the way the automatic regis
   assert.ok(!isUiFile("src/lib/season/points.ts") && !isUiFile("src/game/hud.test.ts") && !isUiFile("src/components/x.test.tsx"));
 });
 
+test("ui numbers: a label assembled in the UI from book constants is flagged; builders, ids and CSS are not", () => {
+  const names = new Set(["SEASON_RULES", "BASE", "TILE", "weekCountedLabel", "fmtThousands"]);
+  const src = `
+    import { SEASON_RULES, BASE as B, TILE, weekCountedLabel, fmtThousands } from "@extract/shared";
+    import { GUILD } from "@extract/shared";
+    const a = \`Season (best \${SEASON_RULES.BEST_WEEKS} of \${SEASON_RULES.WEEKS})\`;
+    const b = <p>Members {n}/{B.SEATS} · verified {v}</p>;
+    const c = "Weekly account limit " + fmtThousands(x) + "/" + fmtThousands(SEASON_RULES.ACCOUNT_WEEK_MAX);
+    const ok1 = weekCountedLabel(c1, r1);
+    const ok2 = \`\${TILE.SIZE}px\`;
+    const ok3 = <div style={{ width: \`\${TILE.SIZE}px solid\` }} className={\`w-\${B.SEATS}\`} />;
+    const ok4 = \`Guild of \${GUILD.MAX_MEMBERS}\`;
+    const ok5 = <p>{fmtThousands(SEASON_RULES.KNEE_K)}</p>;
+    const ok6 = \`\${CHAT_KEY}:\${SEASON_RULES.WEEKS}\`;
+    const ok7 = <p>Wipe in {left}</p>;
+  `;
+  assert.deepEqual(composedRuleLabels(src, "x.tsx", names).map((h) => h.text), [
+    "Season (best ${…} of ${…})",
+    "Members {…}/{…} · verified {…}",
+    "Weekly account limit ${…}/${…}",
+  ]);
+  assert.deepEqual(composedRuleLabels(src, "x.tsx", names, ["Season (best ${…} of ${…})"]).length, 2);
+  assert.deepEqual(composedRuleLabels(`const a = \`Best \${SEASON_RULES.BEST_WEEKS}\`;`, "x.ts", names), [], "no import, no rule constant");
+});
+
 test("ui numbers: UI files under the rule carry no hand-written rule numbers", (t) => {
   for (const rel of CHECKED) assert.ok(existsSync(join(webRoot, rel)), `${rel}: registered in ui-numbers.test.ts but missing`);
   const { files, pendingPlanned } = filesUnderRule();
@@ -446,5 +587,19 @@ test("ui numbers: UI files under the rule carry no hand-written rule numbers", (
     const present = new Set(uiDigitHits(source, rel).map((h) => h.text));
     const stale = allow.filter((a) => !present.has(a));
     assert.deepEqual(stale, [], `${rel}: ALLOW texts no longer in the file — remove them`);
+  }
+});
+
+test("ui numbers: UI files under the rule do not assemble rule labels from book constants", () => {
+  const { files } = filesUnderRule();
+  const names = ruleExportNames();
+  for (const rel of Object.keys(ALLOW_COMPOSED)) assert.ok(files.includes(rel), `ALLOW_COMPOSED entry for a file not under the rule: ${rel}`);
+  for (const rel of files) {
+    if (PRINTS_BOOK.has(rel)) continue;
+    const source = readFileSync(join(webRoot, rel), "utf8");
+    const allow = ALLOW_COMPOSED[rel] ?? [];
+    assert.deepEqual(composedRuleLabels(source, rel, names, allow), [], `${rel}: a label with a rule number is built by the rule module (a label builder), not in the UI`);
+    const present = new Set(composedRuleLabels(source, rel, names).map((h) => h.text));
+    assert.deepEqual(allow.filter((a) => !present.has(a)), [], `${rel}: ALLOW_COMPOSED texts no longer in the file — remove them`);
   }
 });

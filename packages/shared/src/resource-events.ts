@@ -141,7 +141,7 @@ export const RES_PLAN = {
   /** Event boss per tier, rolled first; a boss means no resource event. Bosses: Warden T2, Foreman T3, Commander T4. */
   BOSS_P: { 2: 1 / 6, 3: 1 / 3, 4: 1 / 2 } as Readonly<Record<DeepTier, number>>,
   BOSS_KIND: { 2: "warden", 3: "foreman", 4: "commander" } as Readonly<Record<DeepTier, BossEventKind>>,
-  /** Boss HP resets after this long without hits. */
+  /** An event boss's HP (Warden, Foreman, Commander, the lab's Chemist) resets after this long without hits. */
   BOSS_RESET_MS: 180_000,
   /** Resource event chance by tier × event_density. */
   EVENT_P: { 2: 0.3, 3: 0.45, 4: 0.6 } as Readonly<Record<DeepTier, number>>,
@@ -492,8 +492,11 @@ export const RES_MECH = {
   CRASH: { TERMINALS: 5, RADIUS_PX: 1_500, SCANNER_PX: 1_200, SIGNAL_MAX: 5, HACK_MS: 60_000, DAMAGE_LOSS: 0.2 },
   /** Bank Heist: drill set 5 s, drills 180 s, drill HP 400; 5 openings, each an alarm wave of 4; guard 6 / 8. */
   VAULT: { PLANT_MS: 5_000, DRILL_MS: 180_000, DRILL_HP: 400, OPENINGS: 5, ALARM_WAVE: 4, GUARD: { 3: 6, 4: 8 } },
-  /** Serum Lab: Chemist HP 1 200, guard 8, wave 6, wakes at 15:00, HP reset after 180 s without hits; share ≥ 3 % HP; 80 cases. */
-  LAB: { HP: 1_200, GUARD: 8, WAVE: 6, WAKE_MS: 15 * MIN, RESET_MS: 180_000, MIN_DMG_SHARE: 0.03 },
+  /**
+   * Serum Lab: Chemist HP 1 200, guard 8, wave 6, wakes at 15:00; damage share ≥ 3 % HP; cases = the
+   * event cap. Its HP resets like every event boss's (RES_PLAN.BOSS_RESET_MS without hits).
+   */
+  LAB: { HP: 1_200, GUARD: 8, WAVE: 6, WAKE_MS: 15 * MIN, MIN_DMG_SHARE: 0.03 },
   /** Airdrops on an event tile: ≤ 1, ≥ 3 000 px from the yard, never in [start − 2 min; start + 5 min]. */
   EVENT_TILE_AIRDROP: { MAX: 1, SITE_CLEAR_PX: 3_000, QUIET_BEFORE_MS: 2 * MIN, QUIET_AFTER_MS: 5 * MIN },
 } as const;

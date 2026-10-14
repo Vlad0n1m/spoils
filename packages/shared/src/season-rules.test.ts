@@ -1,9 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mulberry32 } from "./rng.js";
-import { LOAD, RES_EVENT_KINDS, unitsForLoad } from "./resource-events.js";
+import { LOAD, RES_EVENT_KINDS, canContest, unitsForLoad } from "./resource-events.js";
 import {
+  PAYOUT_KINDS,
+  PAYOUT_STATUSES,
+  REVIEW_CHECKS,
   SEASON_RULES,
+  type ContestGuild,
+  type ContestHit,
+  contestDamage,
+  contestedFor,
+  qualifiedRival,
+  reviewChecksFor,
   ZERO_REASON_LABEL,
   ZERO_REASON_RULE,
   accountWeekCredit,
@@ -161,8 +170,9 @@ test("GS §9.6: 16 verified, one fails Z-3 → 15 recipients; P from the rows af
   assert.equal(members.length, 16);
   const pOf = new Map(members.map((m) => [m.userId, prizeContributionMilli(m.rows, m.passAt, guildWeeks)]));
   const verdict = prizeEligibleLinked(members.map((m) => eligible({ userId: m.userId, passAt: m.passAt, p: pOf.get(m.userId)!, ...m.o })));
-  const recipients = members.filter((m) => verdict.get(m.userId)!.ok).map((m) => ({ userId: m.userId, p: pOf.get(m.userId)! }));
+  const recipients = members.filter((m) => verdict.get(m.userId)!.spoils).map((m) => ({ userId: m.userId, p: pOf.get(m.userId)! }));
   assert.equal(recipients.length, 15);
+  assert.equal(members.filter((m) => verdict.get(m.userId)!.ok).length, 15);
   assert.deepEqual(verdict.get("short")!.checks.filter((c) => !c.ok).map((c) => [c.rule, c.key]), [["Z-3", "sessions"]]);
   assert.equal(verdict.get("late")!.ok, true);
   assert.equal(pOf.get("lead"), 21_700_000);
@@ -451,8 +461,9 @@ const eligible = (o: Partial<PrizeEligibilityInput> = {}): PrizeEligibilityInput
   sanctions: [], staff: false, solanaWalletAt: START + DAY, idosAccountAt: null, p: 5_000, linked: [], ...o,
 });
 
-test("§7.1 prizeEligible: Z-1…Z-7, no contribution threshold, late pass still eligible", () => {
+test("§7.1 prizeEligible: the right by Z-1…Z-5, Z-7, the SPOILS share also by Z-6; no contribution threshold, late pass still eligible", () => {
   assert.equal(prizeEligible(eligible()).ok, true);
+  assert.equal(prizeEligible(eligible()).spoils, true);
   assert.equal(prizeEligible(eligible()).nftWallet, true);
   // No Z-4: zero contribution is still eligible (NFT, 0 SPOILS).
   assert.equal(prizeEligible(eligible({ p: 0 })).ok, true);
@@ -474,8 +485,15 @@ test("§7.1 prizeEligible: Z-1…Z-7, no contribution threshold, late pass still
   fail({ sanctions: ["no_prize"] }, "sanctions");
   fail({ sanctions: ["chat_mute", "ban"] }, "sanctions");
   fail({ staff: true }, "staff");
-  fail({ solanaWalletAt: null }, "wallet");
-  fail({ solanaWalletAt: sched.walletLockAt + 1 }, "wallet");
+  // Z-6 is not an anti-abuse check (Vlad 14.10, plan §5 p. 76): without a payout destination by T−14
+  // the member keeps the right and the NFT (it waits for a wallet) but gets no SPOILS share.
+  for (const o of [{ solanaWalletAt: null }, { solanaWalletAt: sched.walletLockAt + 1 }]) {
+    const r = prizeEligible(eligible(o));
+    assert.deepEqual([r.ok, r.spoils, r.nftWallet], [true, false, false], JSON.stringify(o));
+    assert.deepEqual(r.checks.filter((c) => !c.ok).map((c) => c.key), ["wallet"]);
+  }
+  // Any failed right check also takes the share away.
+  assert.equal(prizeEligible(eligible({ level: 9 })).spoils, false);
   fail({ linked: [{ userId: "alt", p: 5_001, passAt: START, eligible: true }] }, "one_prize");
   fail({ linked: [{ userId: "alt", p: 5_000, passAt: START - 1, eligible: true }] }, "one_prize");
   assert.equal(prizeEligible(eligible({ linked: [{ userId: "alt", p: 4_999, passAt: START - DAY, eligible: true }] })).ok, true);
@@ -485,10 +503,11 @@ test("§7.1 prizeEligible: Z-1…Z-7, no contribution threshold, late pass still
   // An iDos account is enough for SPOILS; the NFT then waits for a wallet.
   const idos = prizeEligible(eligible({ solanaWalletAt: null, idosAccountAt: START }));
   assert.equal(idos.ok, true);
+  assert.equal(idos.spoils, true);
   assert.equal(idos.nftWallet, false);
 });
 
-test("§7.1 prizeEligibleLinked: Z-7 among accounts that pass Z-1…Z-6, links are pairs not components", () => {
+test("§7.1 prizeEligibleLinked: Z-7 among accounts that hold the right (Z-1…Z-5), links are pairs not components", () => {
   const link = (userId: string, p: number) => ({ userId, p, passAt: START, eligible: true });
   // A stronger alt without a pass, sanctioned or off the roster does not take the right from the real candidate.
   for (const bad of [{ passAt: null }, { sanctions: ["ban" as const] }, { prizeHolder: false }, { level: 3 }]) {
@@ -499,7 +518,7 @@ test("§7.1 prizeEligibleLinked: Z-7 among accounts that pass Z-1…Z-6, links a
     assert.equal(r.get("main")!.ok, true, JSON.stringify(bad));
     assert.equal(r.get("alt")!.ok, false);
   }
-  // Both pass Z-1…Z-6: one prize, the larger P.
+  // Both hold the right: one prize, the larger P.
   const both = prizeEligibleLinked([
     eligible({ userId: "main", p: 5_000, linked: [link("alt", 9_000)] }),
     eligible({ userId: "alt", p: 9_000, linked: [link("main", 5_000)] }),
@@ -519,6 +538,14 @@ test("§7.1 prizeEligibleLinked: Z-7 among accounts that pass Z-1…Z-6, links a
     prizeEligibleLinked([eligible({ userId: "u", p: 5_000, linked: [{ userId: "x", p: 6_000, passAt: START, eligible: eligibleFlag }] })]).get("u")!.ok;
   assert.equal(out(true), false);
   assert.equal(out(false), true);
+  // One person, one prize — whatever the payout destination: the stronger linked account holds the
+  // right even without a wallet (NFT, no SPOILS), and the weaker one with a wallet gets nothing.
+  const noDest = prizeEligibleLinked([
+    eligible({ userId: "main", p: 5_000, linked: [link("alt", 9_000)] }),
+    eligible({ userId: "alt", p: 9_000, solanaWalletAt: null, linked: [link("main", 5_000)] }),
+  ]);
+  assert.deepEqual([noDest.get("alt")!.ok, noDest.get("alt")!.spoils], [true, false]);
+  assert.deepEqual([noDest.get("main")!.ok, noDest.get("main")!.spoils], [false, false]);
 });
 
 test("§7.3 prizeSplit: cap max(25 %, 1/n), leavers after the lock, P = 0, rounding — never above S_g", () => {
@@ -541,6 +568,12 @@ test("§7.3 prizeSplit: cap max(25 %, 1/n), leavers after the lock, P = 0, round
   const zero = prizeSplit({ fund: 1_000n, place: 1, recipients: [{ userId: "a", p: 0 }] });
   assert.equal(zero.unallocated.noPoints, 500n);
   assert.equal(zero.shares[0]!.nft, true);
+  // The right without a payout destination (Z-6): an NFT with 0 SPOILS, outside n and Σ P.
+  const nft = prizeSplit({ fund: 1_000n, place: 1, recipients: [{ userId: "a", p: 100 }, { userId: "b", p: 100 }], nftOnly: [{ userId: "w" }] });
+  assert.equal(nft.capAmount, 250n);
+  assert.deepEqual(nft.shares.map((s) => [s.userId, s.amount, s.nft, s.spoils]), [["a", 250n, true, true], ["b", 250n, true, true], ["w", 0n, true, false]]);
+  assert.equal(nft.unallocated.total, 0n);
+  assert.deepEqual(prizeSplit({ fund: 1_000n, place: 1, recipients: [], nftOnly: [{ userId: "w" }] }).shares.map((s) => s.userId), ["w"]);
   // Property: paid + unallocated = S_g, no share above the cap, the parts add up.
   const rng = mulberry32(7);
   for (let n = 0; n < 300; n++) {
@@ -613,4 +646,48 @@ test("zero reasons: every code has a label and a rule; the labels read as GS §2
   assert.equal(zeroReasonLabel("brand_new_code"), "Not counted");
   assert.equal(zeroReasonLabel(null), "");
   assert.equal(zeroReasonLabel("constructor"), "Not counted");
+});
+
+test("P-4 p. 5: contested — ≥ CONTEST_DMG exchanged with qualified rivals, only from shooters that can contest", () => {
+  const H = 3_600_000;
+  const rival = (guildId: string, o: Partial<ContestGuild> = {}): ContestGuild => ({ guildId, ageMs: 100 * H, membersAtLevel: 5, linkedGuilds: [], ...o });
+  const rivals = [rival("DUST"), rival("NEW", { ageMs: 71 * H }), rival("TINY", { membersAtLevel: 2 }), rival("ALLY", { linkedGuilds: ["IW"] })];
+  assert.deepEqual(rivals.map((r) => qualifiedRival(r, "IW")), [true, false, false, false]);
+  assert.equal(qualifiedRival(rival("IW"), "IW"), false);
+  const hit = (from: string | null, to: string | null, dmg: number, fromCanContest = true): ContestHit => ({ from, to, dmg, fromCanContest });
+  // Dealt and taken both count; hits of a shooter who cannot contest, of other pairs and of non-qualified guilds do not.
+  const hits = [
+    hit("IW", "DUST", 80), hit("DUST", "IW", 70), hit("DUST", "IW", 500, false), hit("IW", "NEW", 500), hit("IW", "ALLY", 500),
+    hit("IW", null, 500), hit("DUST", "TINY", 500), hit("IW", "IW", 500),
+  ];
+  assert.equal(contestDamage("IW", hits, rivals), 150);
+  assert.equal(contestedFor("IW", hits, rivals), false);
+  assert.equal(contestedFor("IW", [...hits, hit("IW", "DUST", SEASON_RULES.CONTEST_DMG - 150)], rivals), true);
+  // The same exchange is contested for DUST only if IW qualifies as DUST's rival.
+  assert.equal(contestDamage("DUST", hits, [rival("IW")]), 150);
+  assert.equal(contestDamage("DUST", hits, [rival("IW", { linkedGuilds: ["DUST"] })]), 0);
+  // The shooter flag is canContest (OIL.CONTEST_MIN): level ≥ 5 and a stake.
+  assert.equal(canContest(SEASON_RULES.CONTEST_RIVAL.MEMBER_MIN_LEVEL, 0), false);
+});
+
+test("§5, §7.4, §7.5: top 10, the review checklist by place, payout kinds and statuses", () => {
+  assert.equal(SEASON_RULES.TOP_PLACES, 10);
+  assert.deepEqual(SEASON_RULES.PRIZE.COSMETIC_PLACES, [SEASON_RULES.PRIZE.POOL_BPS.length + 1, SEASON_RULES.TOP_PLACES]);
+  assert.equal(REVIEW_CHECKS.length, 10);
+  // Places 4–10 — items 1, 3, 4, 6, 9 of GS §7.4; the prize places — all; nothing outside the top 10.
+  assert.deepEqual(REVIEW_CHECKS.flatMap((c, k) => (c.cosmetic ? [k + 1] : [])), [1, 3, 4, 6, 9]);
+  assert.equal(reviewChecksFor(1).length, 10);
+  assert.equal(reviewChecksFor(3).length, 10);
+  assert.deepEqual(reviewChecksFor(4), ["flags", "links", "score_mix", "resources", "membership"]);
+  assert.deepEqual(reviewChecksFor(10), reviewChecksFor(4));
+  assert.deepEqual([reviewChecksFor(11), reviewChecksFor(0)], [[], []]);
+  assert.deepEqual(PAYOUT_KINDS, ["spoils", "nft", "cosmetic"]);
+  assert.deepEqual(PAYOUT_STATUSES, ["draft", "approved", "sent", "held", "returned"]);
+});
+
+test("P-10: one number per ceiling — the extract row cap is EXTRACT.MAX, the PvP legit guild is PVP.LEGIT_MIN_POINTS", () => {
+  assert.equal(rowCap("extract"), SEASON_RULES.EXTRACT.MAX);
+  assert.equal(rowCap("boss"), SEASON_RULES.ROW_CAP.BOSS_KILLS_PER_EXIT * SEASON_RULES.BOSS_POINTS[4]);
+  assert.ok(!("EXTRACT" in SEASON_RULES.ROW_CAP) && !("PVP_GUILD_LEGIT_MIN" in SEASON_RULES));
+  assert.equal(SEASON_RULES.PVP.LEGIT_MIN_POINTS, 1_000);
 });

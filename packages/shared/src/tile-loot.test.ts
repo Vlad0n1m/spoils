@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ALPHA_LOOT } from "./alpha-loot.js";
+import { AUTOSELL, CONTAINER, MARKET, REPAIR_CR_PER_POINT, REPAIR_MAX_DECAY } from "./economy.js";
 import { ITEM_FLAG, type ItemLike } from "./inventory.js";
 import {
   BUDGET,
   CR_FLOW,
+  ITEM_SINKS,
   LOOT_SOURCES,
   MINT_TABLES,
   REGULATOR,
@@ -23,6 +25,7 @@ import {
   stakeShare,
   tileBudget,
 } from "./tile-loot.js";
+import { EVENT_BUDGET, LATE_REFILL } from "./world-events.js";
 import { TILE_TIERS, type TileTier } from "./world-rules.js";
 
 const near = (a: number, b: number, eps: number, msg?: string) => assert.ok(Math.abs(a - b) <= eps, msg ?? `${a} ≉ ${b}`);
@@ -150,4 +153,44 @@ test("tile loot: slot price, flare price, regulator, density", () => {
     const row = TILE_SPOTS.TIERS[t];
     assert.equal(row.containers.reduce((s, v) => s + v, 0), row.total, `T${t}`);
   }
+});
+
+// ---------------------------------------------------------------- transition: Steppe constants WP-3 moves to the book
+
+/**
+ * Old constants Steppe callers still read whose rule the book changes (HEX_WORLD_PLAN.md WP-3,
+ * «Переход»). Each pair must DIFFER: once WP-3 points the callers at the book (the old name becomes a
+ * re-export or goes), the pair matches and its line leaves this list; an old number changed without
+ * the list fails too. Empty at the end of WP-3.
+ */
+const TRANSITION: ReadonlyArray<{ old: string; book: string; read: () => [unknown, unknown] }> = [
+  { old: "economy CONTAINER.ROLLS", book: "CR_FLOW.CONTAINER_ROLLS", read: () => [[...CONTAINER.ROLLS], [...CR_FLOW.CONTAINER_ROLLS]] },
+  { old: "world-events EVENT_BUDGET.JUNK_CR", book: "CR_FLOW.EVENT_JUNK_CR", read: () => [EVENT_BUDGET.JUNK_CR, CR_FLOW.EVENT_JUNK_CR] },
+  {
+    old: "world-events LATE_REFILL (containers, CR)", book: "CR_FLOW.LATE_REFILL",
+    read: () => [[LATE_REFILL.MAX_PER_CYCLE, LATE_REFILL.JUNK_CR_MAX], [CR_FLOW.LATE_REFILL.MAX_CONTAINERS, CR_FLOW.LATE_REFILL.MAX_CR]],
+  },
+  {
+    old: "economy AUTOSELL (BAL_LO, BAL_HI, MIN)", book: "CR_FLOW.AUTOSELL",
+    read: () => [[AUTOSELL.BAL_LO, AUTOSELL.BAL_HI, AUTOSELL.MIN], [CR_FLOW.AUTOSELL.BAL_LO, CR_FLOW.AUTOSELL.BAL_HI, CR_FLOW.AUTOSELL.MIN]],
+  },
+];
+/** Old constants whose number the book keeps: they must stay equal until WP-3 makes them re-exports. */
+const SAME: ReadonlyArray<{ old: string; book: string; read: () => [unknown, unknown] }> = [
+  { old: "economy MARKET.FEE_BPS", book: "ITEM_SINKS.MARKET_FEE", read: () => [MARKET.FEE_BPS, Math.round(ITEM_SINKS.MARKET_FEE * 10_000)] },
+  { old: "world-events LATE_REFILL.START_MS / MAX_TIER", book: "CR_FLOW.LATE_REFILL", read: () => [[LATE_REFILL.START_MS, LATE_REFILL.MAX_TIER], [CR_FLOW.LATE_REFILL.FROM_MS, CR_FLOW.LATE_REFILL.MAX_TIER]] },
+];
+
+test("transition: the Steppe constants WP-3 replaces differ from the book exactly as listed; the kept ones match", () => {
+  for (const t of TRANSITION) {
+    const [old, book] = t.read();
+    assert.notDeepEqual(old, book, `${t.old} = ${t.book} now: WP-3 moved it — drop the TRANSITION line`);
+  }
+  for (const t of SAME) {
+    const [old, book] = t.read();
+    assert.deepEqual(old, book, `${t.old} drifted from ${t.book}`);
+  }
+  // The unused v1 repair names already read the book (no second copy).
+  assert.equal(REPAIR_CR_PER_POINT, ITEM_SINKS.REPAIR_CR_PER_POINT);
+  assert.equal(REPAIR_MAX_DECAY, ITEM_SINKS.REPAIR_MAX_DECAY);
 });
