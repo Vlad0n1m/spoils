@@ -25,7 +25,7 @@
 | `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`) | `chatChannelKey`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText`, подпись `slowModeLabel` | §11 |
 | `season-rules.ts`, `guild-base.ts` | `SEASON_RULES` (вкл. `Z9`, `TOP_PLACES`), `BASE`, коды `zero_reason`, `REVIEW_CHECKS`, `PAYOUT_KINDS`/`PAYOUT_STATUSES` | очки, спор (`qualifiedRival`, `contestDamage`, `contestedFor`), неделя, место, держатели, право (`prizeEligible`, `prizeEligibleLinked`, `sisterRemoved`), вклад (`prizeContributionMilli`), дележ, проверка (`reviewChecksFor`); подписи `preseasonBannerLabel`, `prizePoolLabel`, `seasonScoreColumnLabel`, `weekCountedLabel`, `leftMembersPointsLabel`, `weeklyAccountLimitLabel`, `prizeShareLabel`, `prizeCheckLabel`, `leaveGuildLabel`, `gateReplacedLabel`, `disbandScheduledLabel`, `membersLabel` | `GUILD_SEASON_RULES.md` |
 | `map/hex/{coords,layout,schedule,open-level,shape}.ts` (WP-4; своих чисел нет — `TILE`, `OPEN_LEVEL`, `GATE`, `SEAT`; данные раскладки — `HEX_LAYOUTS`) | `HEX_LAYOUTS` (тир, биом, имя и место каждого тайла раскладки), `HEX_LAYOUT_IDS`, `SECTORS`, `HEX_ORIGIN`; производные `TILE.HEX` — `HEX_VERTICES`, `HEX_EDGE_FRAMES`, `HEX_HALF_PLANES`, `HEX_DEPTH_DIV`, `HEX_EDGE_LIMIT` | координаты (`slotDir`, `oppositeSlot`, `hexDistance`, `hexRing`, `neighborOf`, `slotBetween`, `rotate120`, `isLobby`, `tileKey`/`parseTileKey`, `hexMapId`/`parseHexMapId`, `tileCentrePx`, `tileCornersPx`), раскладка (`hexLayout`, `layoutTile`, `gateNeighbours`, `gateHops`, `tilesConnected`), расписание (`tilePhase`, `phaseOffsetMs`, `tileCycleAt`, `tileCycleOf`, `tileCycleNow`, `msToWipe`, `tileClockMs`, `lobbyEntryOpen`, `gateArrivalsOpen`, `autoPickOk`, `tileRoomsAt`), открытость (`tilesAtLevel`, `openLevelAt`, `openLevelChangedAt`, `tileOpenState`, `openTiles`, `lobbyEntryTiles`, `recalcOpenLevel`, `openSeatCap`, `openSeatFill`, `rushRaiseDue`, `rushRaise`, `openLevelOverrideAllowed`), форма (`hexGateCentre`, `inHex`, `hexDepth`, `hexEdgeDepth`, `hexNearestEdge`, `edgeToXY`/`xyToEdge`, `clampToTile`, `hexSegmentExit`, `hexReflect`, `hexCellInside`, `hexChunkOutside`) | §2–§4 |
-| `map/hex/{recipe,biomes,plan,gates,site,tile}.ts` (WP-5, генератор тайла; не правила — в книгу не входят; их числа, и те, что цитирует §6, — в `GEN`, `GATE`, `EVAC`, `TILE_SPOTS`, `NPC_TILE`; локальны только внутренние шаги алгоритмов, которых спека не называет; край гекса в индексе — `HEX_BOUND` в `map/query.ts`) | `TILE_GEN_VERSION`, `SITE_ANCHOR_KINDS`, `SITE_REQUIRED_ANCHORS`, `GATE_COVER_FLAGS`, `ZONE_KIND_LABEL`, `CORNER_NAME`; данные `world-s1a.json` | `planTile`, `generateTile`, `validateTile`, `tileDef`, `tileSeed`, `tileDefOfMapId`, `isHexTileId`, `worldMeta`, `tileMeta`, `riverCrossings`; рецепт и биомы: `tileRecipe`, `zoneSizeClass`, `paintTileForest`, `applyRim`, `cellWhollyInside`; план (шаги 2–8): `planEdges`, `placeZones`, `planRoads`, `rollRiver`, `planRiver`, `paintTile`, `placeT1Spawns`, `porterRoads`, `placePaidExit`, помощники `gateCentres`, `edgeVertices`, `vertexInset`, `sideOfSlot`, `sideOfPoint`, `pointAlong`, `polylineCrossings`, `d2`, `rectDist2`; ворота: `reserveCorridor`, `straightEdge`, `inCorridor`, `rectHitsCorridor`, `circleHitsCorridor`, `placeCovers`, `placeScreens`, `chooseArrivals`, `arrivalVisibility`; гарнизон и классы NPC: `tileGarrison`, `postExpectations`, `tileNpcMix`, `zonePostsWanted`; двор: `placeYard`, `buildYardBase`, `buildSiteSets`, `reserveYard`, `siteWalkPatch`, `siteWindow`, `siteField`, `convoyPathOf`; в `map/query.ts`: `setSiteKind`, `siteKindOn`, `siteOverlay`, `hasSiteOverlay`, `mapBound`, `stampSolids` | §6–§8 |
+| `map/hex/{recipe,biomes,plan,gates,site,tile,world-meta}.ts` (WP-5, генератор тайла; не правила — в книгу не входят; их числа, и те, что цитирует §6, — в `GEN`, `GATE`, `EVAC`, `TILE_SPOTS`, `NPC_TILE`; локальны только внутренние шаги алгоритмов, которых спека не называет; край гекса в индексе — `HEX_BOUND` в `map/query.ts`) | `TILE_GEN_VERSION`, `SITE_ANCHOR_KINDS`, `SITE_REQUIRED_ANCHORS`, `GATE_COVER_FLAGS`, `ZONE_KIND_LABEL`, `CORNER_NAME`, `WORLD_METAS`; данные `world-s1a.ts` (`WORLD_META_S1A`, пишет `scripts/gen-world-meta.mjs`) | `planTile`, `generateTile`, `validateTile`, `tileDef`, `tileSeed`, `tileDefOfMapId`, `isHexTileId`, `worldMeta`, `tileMeta`, `riverCrossings`, `rimFloodError`; статика мира для веба: `worldMetaFile`, `worldTileMeta`; рецепт и биомы: `tileRecipe`, `zoneSizeClass`, `paintTileForest`, `applyRim`, `cellWhollyInside`; план (шаги 2–8): `planEdges`, `placeZones`, `planRoads`, `rollRiver`, `planRiver`, `paintTile`, `placeT1Spawns`, `porterRoads`, `placePaidExit`, помощники `gateCentres`, `edgeVertices`, `vertexInset`, `sideOfSlot`, `sideOfPoint`, `pointAlong`, `polylineCrossings`, `d2`, `rectDist2`; ворота: `reserveCorridor`, `straightEdge`, `inCorridor`, `rectHitsCorridor`, `circleHitsCorridor`, `placeCovers`, `placeScreens`, `chooseArrivals`, `arrivalVisibility`; гарнизон и классы NPC: `tileGarrison`, `postExpectations`, `tileNpcMix`, `zonePostsWanted`; двор: `placeYard`, `buildYardBase`, `buildSiteSets`, `reserveYard`, `siteWalkPatch`, `siteWindow`, `siteField`, `convoyPathOf`; в `map/query.ts`: `setSiteKind`, `siteKindOn`, `siteOverlay`, `hasSiteOverlay`, `mapBound`, `stampSolids` | §6–§8 |
 | `rules-book.ts` | `RULES_BOOK` — все экспортируемые константы модулей выше, включая `map/hex/*` (раскладка `HEX_LAYOUTS` — в части world: смена тира, биома, имени или места тайла меняет хэш Rules; полноту проверяет `rules-book.test.ts`) и `EXTERNAL` — числа старых модулей (`WORLD`, `NPC`, `XP`, `GUILD`), на которые ссылаются спецификации | `canonicalJson`, `rulesCanonicalJson` | §0 |
 
 - UI, `/season/rules` и подсказки `How it works` берут числа только из модулей. Grep-тест `ui-numbers.test.ts` не пропускает
@@ -126,7 +126,7 @@
 - Виды краёв: `gate` (есть сосед), `home` (сосед — центр; там эвакуация E0, §8), `rim` (соседа нет — край гекса без ворот,
   за ним кромка). Запечатанный сосед (§4) остаётся `gate` в геометрии, а состояние ворот — `sealed`.
 - Ключ тайла — `"q,r"`. Id карты — `hex/<layoutId>/<q>/<r>`, в отчётах проверяется регуляркой
-  `^hex/[a-z0-9]{2,8}/-?\d{1,2}/-?\d{1,2}$` и наличием тайла в `world-s1a.json` (§6.9).
+  `^hex/[a-z0-9]{2,8}/-?\d{1,2}/-?\d{1,2}$` и наличием тайла в `world-s1a.ts` (`worldTileMeta(mapId)`, §6.9).
 
 **Игровая зона — гекс (решение Влада 14.10).** Генератор строит квадрат 16 блоков, как раньше, но играбелен только
 вписанный в него гекс `TILE.HEX`; всё снаружи — кромка `RIM`. Гекс flat-top, как на карте мира: края N и S
@@ -332,9 +332,11 @@
 - Раз в `HEARTBEAT_MS` хост шлёт `POST /api/world/heartbeat`; W делает upsert в **unlogged** `room_heartbeats`
   (`seat_holders`, люди, тела, `runtimes_left`, `step_p99`, `by_side`). Таблицу `raids` heartbeat не трогает и не спорит за
   блокировки с reserve.
-- **Web никогда не вызывает `generateMap`.** CI генерирует `packages/shared/src/map/hex/world-s1a.json` (`worldDigest`,
-  хэш каждого тайла, зоны, ворота, двор, точки боссов, эвакуации); тест сверяет его со свежей генерацией. Хост при старте
-  шлёт `worldDigest`; расхождение с JSON веба — `layout_mismatch`: тревога и отказ `raids/open`.
+- **Web никогда не вызывает `generateMap`.** CI генерирует модуль `packages/shared/src/map/hex/world-s1a.ts`
+  (`worldDigest`, хэш каждого тайла, зоны, ворота, двор, точки боссов, эвакуации); тест сверяет его со свежей генерацией.
+  Веб читает его из `@extract/shared`: `worldMetaFile(layoutId)`, `worldTileMeta(mapId)` (`map/hex/world-meta.ts`). Это
+  TS-модуль, а не `.json`: пакет отдаёт только `dist/*.js`, а Node (хост на `node:20`) требует для JSON атрибуты импорта.
+  Хост при старте шлёт `worldDigest`; расхождение с данными веба — `layout_mismatch`: тревога и отказ `raids/open`.
 - Хост строит статические рантаймы своих тайлов до `listen` (оценка ~50 мс и ~14 МБ на тайл — замерить, WP-6).
 
 ### 5.5 Комната тайла: один экземпляр, сон, крах
@@ -388,7 +390,7 @@
 8. Эвакуации (§8.2), POI-архетипы, спавны (только T1, §8.4), пропсы, точки лута, точки боссов.
 9. Баланс плотности по `TILE_SPOTS` (§6.4), ambient, посты NPC, `validateTile` (§6.8), слой замков.
 
-**Как это сделано (WP-5, трактовки по умолчанию — план §5 п. 86–108):**
+**Как это сделано (WP-5, трактовки по умолчанию — план §5 п. 86–109):**
 - Зоны: рецепт (`tileRecipe`) даёт зоны по строке `GEN.RECIPES` с видом из весов биома (тир ≥ 3 — из
   `GEN.DEEP_ZONE_KINDS`; зона босса — вид, где есть его здание: Warden — rail/industrial, Foreman — industrial/rail,
   Commander — military/industrial). Угловая зона встаёт в ближайшую к своей вершине (со сдвигом от сида ≤
@@ -590,8 +592,8 @@ T4 — две 3,2 тира 4 (Commander у одной), две 3,0 тира 3.
 x, y, r, 16 точек прибытия, укрытия коридора),
 прямоугольник двора, все наборы и якоря, `convoyPath`, вид эвакуаций. Не покрывает: зоны, дороги, посты NPC, слой замков
 (как сейчас). В коде (WP-5) всё это подмешивается только у карты с `shape`, поэтому золотой хэш Steppe `b069fc24` не
-изменился; у наборов — и флаги тел, у эвакуаций — и `closesAtMs`. Хэши тайлов `s1a` и `worldDigest` — в `world-s1a.json`
-(`node scripts/gen-world-meta.mjs` после `pnpm shared:build`; `--check` — сверить), тест сравнивает файл со свежей
+изменился; у наборов — и флаги тел, у эвакуаций — и `closesAtMs`. Хэши тайлов `s1a` и `worldDigest` — в `world-s1a.ts`
+(`node scripts/gen-world-meta.mjs` после `pnpm shared:build`; `--check` — сверить), тест сравнивает модуль со свежей
 генерацией. Хэш — **на комнату**: комната создаётся с `mapId`, `checkJoinMapHash(room, hash)`, `raids.map_hash`;
 `/api/world/join` отдаёт `mapId` и `mapHash`, клиент сверяет хэш до тикета и при расхождении показывает
 `Update required`, не тратя тикет.
@@ -600,7 +602,7 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 - Заливка от ворот 0 (на T1 — от E0) достигает всех ворот, всех точек прибытия, эвакуаций, якорей двора во **всех**
   наборах и пути конвоя и не выходит в `RIM`.
 - Всё — внутри гекса: контейнеры, точки лута, посты NPC, точки боссов и сбросов, якоря двора — глубже 64 px от края;
-  спавны — в своей полосе (`EVAC.T1_SPAWN`); ни один MOVE-объект не пересекает край гекса.
+  спавны — в своей полосе (`EVAC.T1_SPAWN`) и ≥ `MIN_SEP_PX` друг от друга; ни один MOVE-объект не пересекает край гекса.
 - Счётчики — в допуске `TILE_SPOTS`. На T1 ≥ `EVAC.T1_SPAWNS_MIN` спавнов, на T2–T4 спавнов 0.
 - Отступы `GATE.CLEAR` соблюдены; зоны не пересекаются.
 - p95 генерации < 250 мс в Node.
@@ -615,6 +617,7 @@ x, y, r, 16 точек прибытия, укрытия коридора),
   достижима. Property-набор — `hex-tile-t1..t4.test.ts` (по файлу на тир, идут параллельно; `HEX_TILE_SEEDS`
   уменьшает число сидов для быстрого прогона); p95 считается по времени CPU процесса без валидации. В рантайме
   `generateMap` проверяет тайл без заливок по наборам (их доказал CI для сидов раскладки).
+  Эвакуации E1/E2 и платная закрываются за `EVAC.EARLY_CLOSE_MS` до вайпа (`closesAtMs`), E0 не закрывается.
   Сверх того `validateTile` проверяет то, что генератор соблюдает по построению: точки прибытия в полосе
   `GATE.ARRIVALS`; спавны T1 — ≥ `EVAC.T1_SPAWN.E0_CLEAR_PX` от E0 и ≥ `PORTER_ROAD_CLEAR_PX` от дорог носильщика, ≥
   `GEN.SITE_SPAWN_CLEAR_PX` от поля двора; зоны — 0,6 блока от края гекса и 0,5 блока от поля двора; дороги — от каждого
@@ -624,16 +627,23 @@ x, y, r, 16 точек прибытия, укрытия коридора),
   (мосты и броды — `riverCrossings`); базу двора — `GEN.SITE_BASE.COVERS` укрытий `MOVE|SHOT`, ≥ `FENCE_PASSES` проходов
   ≥ `PASS_MIN_PX` в заборе, 6–8 укрытий набора `idle`, ровно `GEN.SITE_POSTS` постов двора, острова наборов ≥
   `GEN.SITE_CORRIDOR_MIN_PX` друг от друга и от базы; гарнизон и смесь классов (§6.5): у каждого поста класс, доли в
-  ± `NPC_TILE.MIX_TOL`, классов вне смеси нет; ровно `GEN.ROAD_CAMPS` дорожных лагеря у дороги, ≥
+  ± `NPC_TILE.MIX_TOL`, классов вне смеси нет; ровно `GEN.ROAD_CAMPS` дорожных лагеря у дороги (не дальше полуширины + 160 px от оси, как их ставит
+  генератор, и 8 px запаса на округление до пикселя), ≥
   `GEN.ROAD_CAMP_RELAXED.ZONE_CLEAR_PX` от зон и `NPC.POST_MIN_SEP_PX` друг от друга; посты — `NPC.SPAWN_CLEAR_PX` от спавнов (посты зданий —
   `POI_GARRISON.SPAWN_CLEAR_PX`) и `NPC.EXTRACT_CLEAR_PX` от эвакуаций; зоны — вне коридоров ворот (без запаса) и
   `GEN.ZONE_EXTRACT_CLEAR_PX` за радиусом эвакуаций; в поле двора нет контейнеров и точек лута; земля прямоугольника
   двора — `GEN.SITE_BASE.GROUND`, дорожная (`GEN.SITE_BASE.ROAD_GROUND`) — только у осей дорог. На каждую проверку
-  есть негативный тест. Grep-тест детерминизма требует у каждого компаратора сортировки в `map/` разбор ничьих до
+  есть негативный тест (`hex-tile-validate.test.ts`): сломанная копия тайла s1a на каждую строку ошибки, заливки наборов
+  двора («отрезает клетки двора», «якорь недостижим») — с `skipSets: false`; утечку заливки за гекс, которую `HEX_BOUND`
+  не пускает, ловит `rimFloodError` на подложенной заливке. Страж-тест там же читает раздел проверок `tile.ts` и требует,
+  чтобы каждый шаблон ошибки (их больше сотни) выдал хотя бы один случай, — новая проверка без негативного теста роняет
+  CI. Grep-тест детерминизма требует у каждого компаратора сортировки в `map/` разбор ничьих до
   уникального ключа (`a - b` на числах — можно).
   Замер 14.10 (под нагрузкой соседних агентов): 1 200 тайлов property-набора и ещё 3 267 (27 тайлов × 121 сид) без
   ошибок; генерация p50 39–53 / p95 113–147 / максимум 407 мс CPU (было 36–49 / 89–131: дороже смесь классов и
-  добор лагерей; до реки и фаз точек прибытия — 30–36 / 70–100), порог p95 250.
+  добор лагерей; до реки и фаз точек прибытия — 30–36 / 70–100), порог p95 250. Порог проверяется по времени CPU
+  процесса (соседние тесты не раздувают замер); по настенному времени на свободной машине (14.10, 27 тайлов s1a × 8)
+  генерация p50 33 / p95 57 / максимум 90 мс, путь `generateMap` (с проверкой без заливок наборов) — p95 58 мс.
 
 ### 6.9 Клиент и CDN
 - `MapWorker` генерирует тайл; `MapData` переносится structured clone (земля — transfer). Если iframe не даёт воркер —
@@ -830,7 +840,7 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 
 **Шаги**
 1. **0 с — старт канала.** A проверяет локально: кэш соседа, ставку, сторону, кулдаун, прибытия, бой. Клиент генерирует
-   карту B в воркере (хэш B заранее в `world-s1a.json`).
+   карту B в воркере (хэш B заранее в `world-s1a.ts`).
 2. **`RESERVE_AT_MS` — reserve.** `POST /api/raids/hop/reserve {hopId, entryId, legNo, fromMatch, toTile, slot, partyId,
    kitCents, clientMapHash}`. W в одной транзакции проверяет: запись `active` ∧ `match_id = A` ∧ `leg_no`; A `running`;
    нет открытого хопа (частичный unique `raid_hops_one_open (entry_id) where state in ('reserved','committed')`); B
@@ -949,7 +959,7 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 | `EVAC.FAR_PX` | 6 000 — свежий спавн на T1 видит эвакуации дальше 6 000 px от точки спавна (минимум одну, самую дальнюю); пришедший через ворота видит все |
 | `EVAC.ARM_MS` | 3 мин от начала сессии (`WORLD.EXTRACT_ARM_MS`); первый рейд — сразу |
 | `EVAC.T1_SPAWNS_MIN` | 24 |
-| `EVAC.T1_SPAWN` | полоса 300–600 px от края гекса (зоны POI начинаются глубже 614), шаг 850, друг от друга ≥ 800; от ворот ≥ `GATE.CLEAR`, от E0 ≥ 3 000 и ≥ 1 000 от «дорог носильщика» (дорог от ворот кольца 2 к E0). По скрипту 14.10 — 28 мест на каждом T1; прежние шаг 1 100 и ≥ 1 000 на периметре гекса дали бы 21. В генераторе (WP-5) — 24–26 (жадный обход всего периметра с углами, 8 стартов; тайл, которому шага 850 не хватает до `T1_SPAWNS_MIN`, обходится с шагом 800 — это ~2 % сидов) |
+| `EVAC.T1_SPAWN` | полоса 300–600 px от края гекса (зоны POI начинаются глубже 614), шаг 850, друг от друга ≥ 800; от ворот ≥ `GATE.CLEAR`, от E0 ≥ 3 000 и ≥ 1 000 от «дорог носильщика» (дорог от ворот кольца 2 к E0). По скрипту 14.10 — 28 мест на каждом T1; прежние шаг 1 100 и ≥ 1 000 на периметре гекса дали бы 21. В генераторе (WP-5) — 24–26 (жадный обход всего периметра с углами, 8 стартов; тайл, которому шага 850 не хватает до `T1_SPAWNS_MIN`, обходится с шагом 800 — это ~2 % сидов; не хватило и так (пять ворот и край `home` оставляют короткие отрезки полосы) — точная упаковка `packSpawns`: самая длинная цепочка кандидатов через 25 px вдоль и 25 px вглубь полосы, ≥ 800 друг от друга. Замер 14.10: 28 800 тайлов T1 на случайных сидах — везде ≥ 24, упаковка нужна ~0,04 % тайлов) |
 | `NEWBIE.RAIDS` | 10 засчитанных рейдов (сессия ≥ 8 мин) |
 | `NEWBIE.GATE_MIN_LEFT_MS` | 15 мин — новичок не идёт на тайл с меньшим остатком до вайпа |
 | `NEWBIE.ARROW_FROM_S` | 600 — стрелка вайпа у новичка включается с этого порога |
@@ -1740,8 +1750,8 @@ SSE не работает в iDos; комната чата на игровом �
 ## 12. Карта мира, выбор сервера, UI рейда
 
 ### 12.1 Данные карты мира
-Статика тайлов (координаты, тир, имя, соседи, вид выхода) — из shared `hexLayout(layoutId)` и `world-s1a.json`, в сеть не
-передаётся.
+Статика тайлов (координаты, тир, имя, соседи, вид выхода) — из shared `hexLayout(layoutId)` и `worldMetaFile(layoutId)`
+(`world-s1a.ts`), в сеть не передаётся.
 
 `GET /api/world/hex?server=` — публичный, без данных пользователя; мемо в процессе 3 с, `Cache-Control: public,
 s-maxage=5`, `proxy_cache` в nginx (ключ без cookie и `Authorization`).

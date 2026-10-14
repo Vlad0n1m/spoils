@@ -1,14 +1,15 @@
 /**
- * Hex tile generator (docs/HEX_WORLD.md §6, map/hex/tile.ts): the layout's 27 tiles, world-s1a.json,
+ * Hex tile generator (docs/HEX_WORLD.md §6, map/hex/tile.ts): the layout's 27 tiles, world-s1a.ts,
  * the map data of a tile (hexagon, rim, edges, gates, extracts, spawns, yard, zones, locks), the hash
- * coverage (HW §6.7), the yard's building sets in the collision index, zones under every yard shift,
- * validateTile catching broken tiles. The 300-seed property set is hex-tile-t1..t4.test.ts.
+ * coverage (HW §6.7), the yard's building sets in the collision index, zones under every yard shift.
+ * validateTile on broken tiles: hex-tile-validate.test.ts; the 300-seed property set: hex-tile-t1..t4.test.ts.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { WORLD } from "../../constants.js";
+import { copyTileMap } from "../../testing/hex-map.js";
 import { SOLID } from "../../geometry.js";
 import { ITEM_DEFS, tierKeyDef } from "../../item-defs.js";
 import { mulberry32 } from "../../rng.js";
@@ -25,6 +26,8 @@ import { tileRecipe } from "./recipe.js";
 import { siteField, siteWalkPatch, SITE_REQUIRED_ANCHORS } from "./site.js";
 import { HEX_VERTICES, edgeToXY, hexCellInside, hexDepth, hexGateCentre } from "./shape.js";
 import { generateTile, isHexTileId, tileDef, tileDefOfMapId, tileSeed, validateTile, worldMeta, TILE_GEN_VERSION } from "./tile.js";
+import { WORLD_METAS, worldMetaFile, worldTileMeta } from "./world-meta.js";
+import { WORLD_META_S1A } from "./world-s1a.js";
 
 const layout = hexLayout();
 const meta = worldMeta();
@@ -32,9 +35,13 @@ const maps = new Map(layout.tiles.map((t) => [t.key, generateMap(t.mapId as MapD
 const T2 = maps.get("2,0")!;
 const T1 = maps.get("1,0")!;
 
-test("hex tile: world-s1a.json matches a fresh generation of every tile (node scripts/gen-world-meta.mjs)", () => {
-  const file = JSON.parse(readFileSync(fileURLToPath(new URL("./world-s1a.json", import.meta.url)), "utf8"));
-  assert.deepEqual(file, JSON.parse(JSON.stringify(meta)), "world-s1a.json is stale: pnpm shared:build && node scripts/gen-world-meta.mjs");
+test("hex tile: world-s1a.ts matches a fresh generation of every tile (node scripts/gen-world-meta.mjs); the web reads it by layout and map id", () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(WORLD_META_S1A)), JSON.parse(JSON.stringify(meta)), "world-s1a.ts is stale: pnpm shared:build && node scripts/gen-world-meta.mjs");
+  assert.equal(worldMetaFile("s1a"), WORLD_META_S1A);
+  assert.deepEqual(Object.keys(WORLD_METAS), [TILE.LAYOUT_ID]);
+  for (const bad of ["zz9", "toString", "__proto__"]) assert.equal(worldMetaFile(bad), null, bad);
+  for (const t of layout.tiles) assert.equal(worldTileMeta(t.mapId)!.hash, mapHash(maps.get(t.key)!), t.key);
+  for (const bad of ["steppe", "hex/s1a/9/9", "hex/zz9/1/0", "hex/s1a/-0/1"]) assert.equal(worldTileMeta(bad), null, bad);
   assert.equal(meta.tiles.length, 27);
   assert.match(meta.worldDigest, /^[0-9a-f]{8}$/);
   assert.equal(meta.genVersion, TILE.GEN_VERSION);
@@ -268,21 +275,10 @@ test("hex tile: the recipe's zones fit with the yard shifted 512 px in any direc
   }
 });
 
-/** A shallow copy of a map whose arrays and nested tile data can be broken without touching the original. */
-function copyMap(m: MapData): MapData {
-  return {
-    ...m,
-    rects: [...m.rects], circles: [...m.circles], containers: m.containers.map((c) => ({ ...c })), lootSpots: [...m.lootSpots],
-    spawns: [...m.spawns], extracts: m.extracts.map((e) => ({ ...e })), zones: [...m.zones], npcPosts: [...(m.npcPosts ?? [])],
-    gates: m.gates!.map((g) => ({ ...g, arrivals: [...g.arrivals], covers: [...g.covers] })),
-    ...(m.site ? { site: { ...m.site, sets: m.site.sets.map((s) => ({ ...s, anchors: [...s.anchors], rects: [...s.rects] })), convoyPath: [...m.site.convoyPath] } } : {}),
-  };
-}
-
 test("hex tile: mapHash covers the hexagon, gates, arrivals, covers, the yard, sets, anchors, convoy path, extract kinds — not zones, roads, posts (HW §6.7)", () => {
   const h = mapHash(T2);
   const changed = (f: (m: MapData) => void) => {
-    const c = copyMap(T2);
+    const c = copyTileMap(T2);
     f(c);
     return mapHash(c) !== h;
   };
@@ -302,117 +298,11 @@ test("hex tile: mapHash covers the hexagon, gates, arrivals, covers, the yard, s
   assert.equal(generateMap("steppe").shape, undefined);
 });
 
-test("hex tile: validateTile catches what it must (HW §6.8)", () => {
-  assert.deepEqual(validateTile(T2).errors, []);
-  assert.deepEqual(validateTile(T1).errors, []);
-  const errs = (m: MapData, f: (m: MapData) => void) => {
-    const c = copyMap(m);
-    f(c);
-    return validateTile(c, { skipSets: true }).errors.join(" | ");
-  };
-  assert.match(errs(T2, (m) => (m.containers[0] = { ...m.containers[0]!, x: 60, y: 8_192 })), /within 64 px of the hex edge/);
-  assert.match(errs(T2, (m) => m.rects.push({ x: 8_000, y: 1_000, w: 400, h: 300, f: SOLID.ALL, k: "wall" })), /crosses the hex edge/);
-  const g = T2.gates![0]!;
-  const inCorridor = edgeToXY(g.slot as EdgeSlot, 0, 900);
-  assert.match(errs(T2, (m) => m.circles.push({ x: inCorridor.x, y: inCorridor.y, r: 30, f: SOLID.ALL, k: "rock" })), /in the corridor of gate/);
-  assert.match(errs(T2, (m) => m.gates![0]!.arrivals.pop()), /arrival points \(want 16\)/);
-  assert.match(errs(T2, (m) => (m.containers = m.containers.slice(20))), /containers/);
-  assert.match(errs(T2, (m) => m.extracts.pop()), /T2 extracts/);
-  assert.match(errs(T2, (m) => (m.site!.sets[1]!.anchors = m.site!.sets[1]!.anchors.filter((a) => a.k !== "pump"))), /oilfield: 0 pump anchors/);
-  assert.match(errs(T1, (m) => (m.spawns = m.spawns.slice(0, 10))), /spawns \(min 24\)/);
-  assert.match(errs(T1, (m) => m.spawns.push({ x: TILE.HEX.CX, y: TILE.HEX.CY, side: 0 })), /outside the band/);
-  assert.match(errs(T2, (m) => m.npcPosts!.push({ ...m.npcPosts![0]!, x: g.x + 300, y: g.y + 300 })), /NPC post/);
-  // Spec clearances checked rather than trusted to construction.
-  const deep = edgeToXY(g.slot as EdgeSlot, 0, GATE.ARRIVALS.V_MAX + 400);
-  assert.match(errs(T2, (m) => (m.gates![0]!.arrivals[0] = deep)), /outside the band/);
-  const e0 = T1.extracts.find((e) => e.id === "E0")!;
-  const nearE0 = T1.spawns.find((sp) => Math.hypot(sp.x - e0.x, sp.y - e0.y) < EVAC.T1_SPAWN.E0_CLEAR_PX + 1_500)!;
-  assert.match(errs(T1, (m) => m.spawns.push({ ...nearE0, x: Math.round((nearE0.x + e0.x) / 2), y: Math.round((nearE0.y + e0.y) / 2) })), /of E0/);
-  const homeRoad = T1.roads.find((r) => r.kind === "asphalt" && r.pts[0] === hexGateCentre(T1.edges!.find((e) => e.kind === "home")!.slot as EdgeSlot).x)!;
-  assert.match(errs(T1, (m) => m.spawns.push({ x: homeRoad.pts[2]!, y: homeRoad.pts[3]!, side: 0 })), /porter road/);
-  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { ...m.zones[0]!.rect, x: 400 } })), /of the hex edge/);
-  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { x: m.site!.field.x - 300, y: m.site!.field.y - 300, w: 400, h: 400 } })), /of the yard field/);
-  // Roads.
-  assert.match(errs(T1, (m) => (m.roads = m.roads.filter((r) => r !== homeRoad))), /no road from the home edge/);
-  assert.match(errs(T1, (m) => (m.roads = m.roads.map((r) => (r === homeRoad ? { ...r, kind: "dirt", width: GEN.ROAD_DIRT_PX } : r)))), /is dirt \(want asphalt\)/);
-  assert.match(errs(T2, (m) => (m.roads = m.roads.map((r) => ({ ...r, width: r.width + 2 })))), /wide/);
-  assert.match(errs(T2, (m) => (m.roads = m.roads.filter((r) => !m.gates!.some((q) => q.x === r.pts[0] && q.y === r.pts[1])))), /gate roads into the yard/);
-  // The yard base, the idle set, yard posts, island corridors, the garrison.
-  const yr = T2.site!.rect;
-  const inYard = (q: { x: number; y: number }) => q.x >= yr.x && q.y >= yr.y && q.x < yr.x + yr.w && q.y < yr.y + yr.h;
-  assert.match(errs(T2, (m) => (m.rects = m.rects.filter((q) => !(q.k === "sandbags" && inYard(q))).concat(m.rects.filter((q) => q.k === "sandbags" && inYard(q)).slice(1)))), /yard base covers/);
-  const sides = [[yr.x + 32, yr.y + 24, yr.w - 64, 16], [yr.x + 32, yr.y + yr.h - 40, yr.w - 64, 16], [yr.x + 24, yr.y + 72, 16, yr.h - 144], [yr.x + yr.w - 40, yr.y + 72, 16, yr.h - 144]] as const;
-  assert.match(errs(T2, (m) => m.rects.push(...sides.map(([x, y, w, h]) => ({ x, y, w, h, f: SOLID.ALL, k: "fence" as const })))), /fence passes/);
-  assert.match(errs(T2, (m) => (m.site!.sets[0] = { ...m.site!.sets[0]!, rects: [], circles: [] })), /idle set: 0 covers/);
-  assert.match(errs(T2, (m) => (m.npcPosts = m.npcPosts!.filter((p) => p.kind !== "site"))), /yard posts/);
-  const oil = T2.site!.sets[1]!;
-  assert.match(errs(T2, (m) => m.site!.sets[1]!.rects.push({ ...oil.rects[0]!, x: oil.rects[0]!.x + oil.rects[0]!.w + 40 })), /islands closer than/);
-  assert.match(errs(T2, (m) => (m.npcPosts = m.npcPosts!.filter((p) => p.kind === "site"))), /garrison/);
-  // The river: a mouth through a gate, no crossings.
-  const RV = [...maps.values()].find((m) => m.river.length > 0)!;
-  assert.deepEqual(validateTile(RV).errors, []);
-  const gm = edgeToXY(RV.gates![0]!.slot as EdgeSlot, 600, 0);
-  assert.match(errs(RV, (m) => (m.river = [gm.x, gm.y, ...m.river.slice(2)])), /through the middle of gate edge|within 1500 of gate/);
-  assert.match(errs(RV, (m) => {
-    m.roads = m.roads.filter((r) => r.kind === "rail" || polylineCrossings(r.pts, m.river).length === 0);
-    m.terrain = m.terrain.map((k) => ((k & 0x7f) === TERRAIN.SHALLOW ? TERRAIN.WATER : k));
-  }), /river crossed 0 \+ 0 times/);
-});
-
-test("hex tile: validateTile checks posts, the class mix, zones and the yard by the spec, not by construction (HW §6.2, §6.5, §6.6)", () => {
-  const errs = (m: MapData, f: (m: MapData) => void) => {
-    const c = copyMap(m);
-    f(c);
-    return validateTile(c, { skipSets: true }).errors.join(" | ");
-  };
-  const posts = (m: MapData) => m.npcPosts!;
-  // Road camps: exactly GEN.ROAD_CAMPS, clear of zones, apart.
-  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).filter((p) => p !== posts(m).find((q) => q.kind === "road")))), /1 road camps \(GEN.ROAD_CAMPS 2\)/);
-  const camps = posts(T2).filter((p) => p.kind === "road");
-  const z0 = T2.zones[0]!.rect;
-  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => (p === camps[0] ? { ...p, x: z0.x + 200, y: z0.y + 200 } : p)))), /road camp \d+ within 256 of zone/);
-  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => (p === camps[1] ? { ...p, x: camps[0]!.x + 300, y: camps[0]!.y } : p)))), /road camps \d+ and \d+ closer than 900/);
-  // The class mix: every post classed, the shares of NPC_TILE.TIERS[t].mix.
-  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => ({ ...p, cls: "top" as const })))), /top NPCs \(NPC_TILE mix 0 %/);
-  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p, i) => (i === 0 ? { ...p, cls: undefined } : p)))), /without its class/);
-  // Posts keep NPC.SPAWN_CLEAR_PX from spawns and NPC.EXTRACT_CLEAR_PX from extracts.
-  const sp = T1.spawns[0]!;
-  const zonePost = posts(T1).find((p) => p.kind !== "bld")!;
-  assert.match(errs(T1, (m) => (m.npcPosts = posts(m).map((p) => (p === zonePost ? { ...p, x: sp.x + 400, y: sp.y } : p)))), /within 2500 of a spawn/);
-  const p1 = T2.extracts.find((e) => e.kind === "paid")!;
-  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p, i) => (i === 0 ? { ...p, x: p1.x + 300, y: p1.y } : p)))), /within 2000 of an extract/);
-  // Zones: outside the gate corridors, GEN.ZONE_EXTRACT_CLEAR_PX beyond an extract.
-  const g = T2.gates![0]!;
-  const c = edgeToXY(g.slot as EdgeSlot, 0, 1_000);
-  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { x: c.x - 100, y: c.y - 100, w: 200, h: 200 } })), /in the corridor of gate/);
-  assert.match(errs(T2, (m) => (m.zones[0] = { ...m.zones[0]!, rect: { x: p1.x + p1.r + 100, y: p1.y - 100, w: 400, h: 400 } })), /within 400 px of extract P1/);
-  // The yard: no containers or loose loot in its field; its ground GRAVEL / CONCRETE beside the roads.
-  const yr = T2.site!.rect;
-  const cx = yr.x + yr.w / 2, cy = yr.y + yr.h / 2;
-  assert.match(errs(T2, (m) => (m.containers[0] = { ...m.containers[0]!, x: cx + 900, y: cy + 900 })), /containers in the yard field/);
-  assert.match(errs(T2, (m) => (m.lootSpots[0] = { ...m.lootSpots[0]!, x: cx + 900, y: cy + 900 })), /loot spots in the yard field/);
-  // A ground cell of the yard far from every road.
-  const cell = T2.terrainCell;
-  let at = -1;
-  for (let y = yr.y + cell; y < yr.y + yr.h - cell && at < 0; y += cell) {
-    for (let x = yr.x + cell; x < yr.x + yr.w - cell && at < 0; x += cell) {
-      if (T2.roads.every((r) => distSqPointPolyline(x, y, r.pts) > (r.width + 2 * cell) ** 2)) at = Math.floor(y / cell) * T2.terrainCols + Math.floor(x / cell);
-    }
-  }
-  assert.ok(at >= 0);
-  const paint = (k: number) => (m: MapData) => {
-    m.terrain = m.terrain.slice();
-    m.terrain[at] = k;
-  };
-  assert.match(errs(T2, paint(TERRAIN.FOREST)), /1 yard cells not GRAVEL \/ CONCRETE or a road/);
-  assert.match(errs(T2, paint(TERRAIN.DIRT)), /1 yard cells of road ground off the roads/);
-});
-
-test("hex docs: the HW §0 row of the tile generator names every value map/hex/{recipe,biomes,plan,gates,site,tile}.ts export, and every name in it exists", async () => {
+test("hex docs: the HW §0 row of the tile generator names every value map/hex/{recipe,biomes,plan,gates,site,tile,world-meta}.ts export, and every name in it exists", async () => {
   // No skip: a missing spec or a reworded row fails here instead of turning the guard off.
   const p = fileURLToPath(new URL("../../../../../docs/HEX_WORLD.md", import.meta.url));
-  const row = readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("| `map/hex/{recipe,biomes,plan,gates,site,tile}.ts`"));
-  assert.ok(row !== undefined, "the HW §0 table has no row of map/hex/{recipe,biomes,plan,gates,site,tile}.ts");
+  const row = readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("| `map/hex/{recipe,biomes,plan,gates,site,tile,world-meta}.ts`"));
+  assert.ok(row !== undefined, "the HW §0 table has no row of map/hex/{recipe,biomes,plan,gates,site,tile,world-meta}.ts");
   const cols = row.split(" | ");
   const ticks = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
   const named = new Set(ticks(row));
@@ -423,6 +313,9 @@ test("hex docs: the HW §0 row of the tile generator names every value map/hex/{
     gates: await import("./gates.js"),
     site: await import("./site.js"),
     tile: await import("./tile.js"),
+    "world-meta": await import("./world-meta.js"),
+    // The generated data module the row names too.
+    "world-s1a": await import("./world-s1a.js"),
   };
   const query = (await import("../query.js")) as Record<string, unknown>;
   const missing: string[] = [];

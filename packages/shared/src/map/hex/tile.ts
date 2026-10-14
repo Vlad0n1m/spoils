@@ -708,11 +708,11 @@ export interface ValidateTileOpts {
  *   the yard anchors of every building set (each set switched on) and the convoy path, and never a
  *   cell outside the hexagon;
  * - containers, loot, NPC posts, boss and guard points, yard anchors deeper than
- *   GEN.VALIDATE_EDGE_DEPTH_PX; spawns in the EVAC.T1_SPAWN band; no MOVE solid (sets included)
+ *   GEN.VALIDATE_EDGE_DEPTH_PX; spawns in the EVAC.T1_SPAWN band, MIN_SEP_PX apart; no MOVE solid (sets included)
  *   crosses the hex edge or stands in a gate corridor;
  * - TILE_SPOTS counts within TILE_SPOTS.TOLERANCE; ≥ EVAC.T1_SPAWNS_MIN spawns on T1, none deeper;
- *   extracts by tier (EVAC.BY_TIER); GEN.LOCKED_ROOMS locked rooms; the recipe's zones, apart; the
- *   boss point on T2–T4;
+ *   extracts by tier (EVAC.BY_TIER), E1 / E2 / the paid exit closing EVAC.EARLY_CLOSE_MS before the
+ *   wipe; GEN.LOCKED_ROOMS locked rooms; the recipe's zones, apart; the boss point on T2–T4;
  * - GATE.CLEAR from gate centres (loot, zones, posts — also from arrival points —, spawns, extracts,
  *   the yard); GATE.ARRIVALS count, separation and visibility;
  * - each building set: its required anchors, islands ≤ GEN.SITE_ISLAND_MAX_PX, and with the set on,
@@ -739,14 +739,8 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
   if (!start) return { errors: [...errors, "no flood start"] };
   const reached = floodWalk(g, start.x, start.y);
   // The flood never leaves the hexagon (cells outside are blocked by the hex edge).
-  for (let i = 0; i < reached.length; i++) {
-    if (!reached[i]) continue;
-    const x = (i % g.cols) * g.cell + g.cell / 2, y = Math.floor(i / g.cols) * g.cell + g.cell / 2;
-    if (hexDepth(x, y) < 0) {
-      errors.push(`flood reaches the rim at ${x},${y}`);
-      break;
-    }
-  }
+  const rim = rimFloodError(g, reached);
+  if (rim) errors.push(rim);
   const gateSlots = map.edges.filter((e) => e.kind === "gate").map((e) => e.slot as EdgeSlot);
   if (map.gates.length !== gateSlots.length) errors.push(`gates ${map.gates.length} ≠ gate edges ${gateSlots.length}`);
   for (const gt of map.gates) {
@@ -783,6 +777,9 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
       const clear = e.kind === "paid" ? EVAC.PAID.GATE_CLEAR_PX : GATE.CLEAR.EVACS;
       for (const gt of map.gates) if (d2(gt.x, gt.y, e.x, e.y) < clear * clear) errors.push(`extract ${e.id} within ${clear} of gate ${gt.slot}`);
     }
+    // E1 / E2 and the paid exit close EVAC.EARLY_CLOSE_MS before the wipe; E0 never closes.
+    const closes = e.kind === "always" ? undefined : TILE.CYCLE_MS - EVAC.EARLY_CLOSE_MS;
+    if (e.closesAtMs !== closes) errors.push(`extract ${e.id} closes at ${e.closesAtMs ?? "never"} (want ${closes ?? "never"})`);
     if (e.kind === "paid" && map.site && rectDist2(map.site.rect, e.x, e.y) < EVAC.PAID.SITE_CLEAR_PX * EVAC.PAID.SITE_CLEAR_PX) errors.push("paid exit too near the yard");
     if (e.kind === "paid" && hexDepth(e.x, e.y) < EVAC.PAID.EDGE_DEPTH_PX) errors.push("paid exit too near the edge");
   }
@@ -826,6 +823,13 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
       if (e0 && d2(e0.x, e0.y, s.x, s.y) < S.E0_CLEAR_PX * S.E0_CLEAR_PX) errors.push(`spawn ${s.x},${s.y} within ${S.E0_CLEAR_PX} of E0`);
       if (porter.some((p) => distSqPointPolyline(s.x, s.y, p) < S.PORTER_ROAD_CLEAR_PX * S.PORTER_ROAD_CLEAR_PX)) errors.push(`spawn ${s.x},${s.y} within ${S.PORTER_ROAD_CLEAR_PX} of a porter road`);
     }
+    const sep2 = EVAC.T1_SPAWN.MIN_SEP_PX * EVAC.T1_SPAWN.MIN_SEP_PX;
+    map.spawns.forEach((a, i) => {
+      for (let j = i + 1; j < map.spawns.length; j++) {
+        const b = map.spawns[j]!;
+        if (d2(a.x, a.y, b.x, b.y) < sep2) errors.push(`spawns ${a.x},${a.y} and ${b.x},${b.y} closer than ${EVAC.T1_SPAWN.MIN_SEP_PX}`);
+      }
+    });
   } else if (map.spawns.length > 0) errors.push(`T${tier} has ${map.spawns.length} spawns`);
   // MOVE solids: wholly inside, off corridors (the border frame is outside by design).
   const solids = (rects: MapData["rects"], circles: MapData["circles"], what: string) => {
@@ -915,6 +919,20 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
   return { errors };
 }
 
+/**
+ * The first reached cell of a walk flood whose centre lies outside the hexagon, as validateTile's error,
+ * else null. HEX_BOUND blocks those cells, so on a real tile it is always null; the test feeds it a
+ * flood that leaks.
+ */
+export function rimFloodError(g: WalkGrid, reached: Uint8Array): string | null {
+  for (let i = 0; i < reached.length; i++) {
+    if (!reached[i]) continue;
+    const x = (i % g.cols) * g.cell + g.cell / 2, y = Math.floor(i / g.cols) * g.cell + g.cell / 2;
+    if (hexDepth(x, y) < 0) return `flood reaches the rim at ${x},${y}`;
+  }
+  return null;
+}
+
 /** The porter roads of a T1 map (EVAC.T1_SPAWN.PORTER_ROAD_CLEAR_PX): the home road and the roads from gates toward ring-2 tiles. */
 function mapPorterRoads(map: MapData): number[][] {
   const layout = hexLayout(map.tile!.layoutId);
@@ -962,8 +980,14 @@ function validateRoads(map: MapData, errors: string[]): void {
 }
 
 /**
+ * How far from a road's centre line a road camp may stand: placeRoadCamps puts it road width / 2 + 160 px
+ * out (map/spots.ts); 8 px slack for whole-pixel camp points and the road samples between vertices.
+ */
+const ROAD_CAMP_BESIDE_PX = 160 + 8;
+
+/**
  * NPC posts beyond the garrison count (HW §6.5): exactly GEN.ROAD_CAMPS road camps beside a road
- * (road width / 2 + 160 px), ≥ GEN.ROAD_CAMP_RELAXED.ZONE_CLEAR_PX from zones and NPC.POST_MIN_SEP_PX apart; every
+ * (≤ road width / 2 + ROAD_CAMP_BESIDE_PX), ≥ GEN.ROAD_CAMP_RELAXED.ZONE_CLEAR_PX from zones and NPC.POST_MIN_SEP_PX apart; every
  * post ≥ NPC.SPAWN_CLEAR_PX from spawns (building posts: POI_GARRISON.SPAWN_CLEAR_PX) and
  * NPC.EXTRACT_CLEAR_PX from extracts; every post with its class (`cls`) and the classes' expected
  * NPCs within NPC_TILE.MIX_TOL of the garrison of their NPC_TILE mix share, none outside the mix.
@@ -974,7 +998,7 @@ function validatePosts(map: MapData, tier: TileTier, garrison: number, errors: s
   if (camps.length !== GEN.ROAD_CAMPS) errors.push(`${camps.length} road camps (GEN.ROAD_CAMPS ${GEN.ROAD_CAMPS})`);
   const RC = GEN.ROAD_CAMP_RELAXED;
   camps.forEach((p, i) => {
-    const beside = map.roads.some((r) => r.kind !== "rail" && distSqPointPolyline(p.x, p.y, r.pts) <= (r.width / 2 + 168) * (r.width / 2 + 168));
+    const beside = map.roads.some((r) => r.kind !== "rail" && distSqPointPolyline(p.x, p.y, r.pts) <= (r.width / 2 + ROAD_CAMP_BESIDE_PX) * (r.width / 2 + ROAD_CAMP_BESIDE_PX));
     if (!beside) errors.push(`road camp ${p.id} is not beside a road`);
     for (const z of map.zones) if (rectDist2(z.rect, p.x, p.y) < RC.ZONE_CLEAR_PX * RC.ZONE_CLEAR_PX) errors.push(`road camp ${p.id} within ${RC.ZONE_CLEAR_PX} of zone ${z.id}`);
     const sep = NPC.POST_MIN_SEP_PX;
@@ -1212,7 +1236,7 @@ function validateSite(map: MapData, g: WalkGrid, reached: Uint8Array, errors: st
 
 // ---------------------------------------------------------------- world meta (HW §5.4, §6.9)
 
-/** One tile of world-s1a.json: what the web knows without generating maps. */
+/** One tile of world-s1a.ts (WORLD_META_S1A): what the web knows without generating maps. */
 export interface WorldTileMeta {
   key: string;
   mapId: string;
@@ -1248,7 +1272,7 @@ export function tileMeta(map: MapData): WorldTileMeta {
   };
 }
 
-/** The world meta of a layout (world-s1a.json): every tile generated, its hash and statics, the digest. */
+/** The world meta of a layout (scripts/gen-world-meta.mjs writes it to world-<layout>.ts): every tile generated, its hash and statics, the digest. */
 export function worldMeta(layoutId: string = TILE.LAYOUT_ID, gen: (def: TileDef) => MapData = (d) => generateTile(d).map): WorldMeta {
   const layout = hexLayout(layoutId);
   const tiles = layout.tiles.map((t) => tileMeta(gen(tileDef(layout, t.key))));
