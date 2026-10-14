@@ -34,7 +34,7 @@
 			"x": -40,
 			"y": 1400,
 			"width": 1240,
-			"height": 2620,
+			"height": 3120,
 			"color": "4",
 			"label": "Игра"
 		},
@@ -214,7 +214,7 @@
 			"type": "file",
 			"file": "Документы.md",
 			"x": -40,
-			"y": 4080,
+			"y": 4580,
 			"width": 760,
 			"height": 560
 		},
@@ -379,6 +379,16 @@
 			"height": 760,
 			"color": "1",
 			"text": "### Целостность и анти-абуз (WP-13)\nВетка `wp-13-integrity`, влито в `hex-world` (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §8, как сделано — §8.11.\n- web `apps/web/src/lib/integrity/`: граф аккаунтов (только прямые сильные связи, толпы → флаг `link_crowd`), корни кошельков (первый SOL до привязки), детекторы A-1…A-15 и Z-9 (`detectors/`, реестр загрузчиков событий `detectors/loaders.ts` — WP-8/WP-10), флаги без автобанов, санкции (только по флагу самого аккаунта) и апелляции, адрес выплаты (Z-6), реплеи-улики (аварийное удаление — только от `REPLAY_DISK_BUDGET_GB`)\n- cron `integrity` (03:00, бюджет 100 с) и `integrity-roots` (каждый час)\n- `/admin/integrity` — Флаги, Связи, Досье гильдии (Z-9, A-14), Санкции, Выплаты; запись — только `INTEGRITY_WRITERS`\n- game server: телеметрия выхода (A-11, σ нажатий по часам клиента), отчёт о падении → `POST /api/integrity/crash` (A-10)\n- env: `INTEGRITY_WRITERS`, `INTEGRITY_HASH_SECRET` (после `/privacy`), `INTEGRITY_ROOT_WHITELIST`, `REPLAY_DIR`, `REPLAY_DISK_BUDGET_GB`, `CRASH_DIR` (game server)\n- игроку: «Account & payouts», уведомления о санкции и о смене адреса выплаты, «Confirm it's you»\nКонтракты с другими пакетами — в их разделах `docs/HEX_WORLD_PLAN.md` (WP-8, 10, 11, 12, 16, 17)."
+		},
+		{
+			"id": "hexcode",
+			"type": "text",
+			"x": 0,
+			"y": 4060,
+			"width": 1160,
+			"height": 420,
+			"color": "4",
+			"text": "### 🧩 Мир гексов в коде (WP-7, не выкачено)\nВетка `wp-7-tile-rooms`; план `docs/HEX_WORLD_PLAN.md` WP-7, `docs/OPERATIONS.md` «Мир из гексов».\n\n- **Хост:** `game-server/src/world/tile-directory.ts` — `TileDirectory`: комната на (тайл, цикл), прогрев до listen, сон, `reopen_empty` после краха, free-list индексов; включает `WORLD_SERVER_ID`\n- **W (web):** `lib/world/*` — назначение хостов, heartbeat и void, места (`seat_claims`, квота стороны), уровни открытости, платный выход T2, домашний сервер\n- **API:** хостам (HMAC) `/api/world/{assignment,heartbeat,evac}`; публично `/api/world/{hex,servers,levels}` (hex — через кэш nginx `world_hex`); вход `/api/world/join` (флаг `world_hex`); лидер отряда — `/api/party/tile`\n- **БД:** миграция 034 — `world_servers`, `world_tiles`, `world_tile_open` (журнал уровней), `room_heartbeats`, `seat_claims`, `tile_evac_uses`, `world_metrics`, `world_fill_samples`\n- **Небо мира** — shared `environment.ts` (одна погода и час у соседей); уровень руками — только `WORLD_LEVEL_WRITERS`"
 		}
 	],
 	"edges": [
@@ -709,6 +719,46 @@
 			"toNode": "integrity",
 			"toSide": "top",
 			"label": "телеметрия, отчёт о падении"
+		},
+		{
+			"id": "e-hexworld-hexcode",
+			"fromNode": "hexworld",
+			"fromSide": "bottom",
+			"toNode": "hexcode",
+			"toSide": "top",
+			"label": "реализация (WP-7)"
+		},
+		{
+			"id": "e-hexcode-game",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "game",
+			"toSide": "bottom",
+			"label": "TileDirectory на хостах"
+		},
+		{
+			"id": "e-hexcode-web",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "web",
+			"toSide": "bottom",
+			"label": "lib/world, API мира"
+		},
+		{
+			"id": "e-hexcode-pg",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "pg",
+			"toSide": "bottom",
+			"label": "миграция 034"
+		},
+		{
+			"id": "e-hexcode-nginx",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "nginx",
+			"toSide": "bottom",
+			"label": "кэш /api/world/hex"
 		}
 	]
 }

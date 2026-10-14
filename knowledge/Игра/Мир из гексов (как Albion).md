@@ -111,3 +111,9 @@
   `/api/admin/world/level` и `apps/web/scripts/world-level.ts`). Живой прогон «L1 на одном хосте с живым web» прошёл
   (`scripts/load/hex-live.mts`): вход по тайлу, вайпы вразнобой, падение хоста и пустые reopen, DTO карты, платный выход
   на T2 (приход на T2 имитирован до ворот WP-8).
+  Третий проход 14.10 (спека буквально): уровень руками — только аккаунт Влада (env `WORLD_LEVEL_WRITERS`); одно небо у
+  соседей — погода и час мира в shared `environment.ts` (час по кругу в дневном окне, ночи нет); тайл отряда выбирает
+  лидер (`/api/party/tile`); публичный журнал уровней `/api/world/levels` для `/season`; кэш nginx для
+  `/api/world/hex`; строки краха `Restarted · looted` / `Server restarted — your gear is back in your stash`; тесты
+  капов респауна NPC, маски эвакуаций T1 и ключа T2. Трактовки — план §5 п. 151–157; на доске — карточка «Мир гексов в
+  коде».

@@ -187,7 +187,10 @@ docker compose logs -f web web2 cron
   `spoils_web` moves a request to the other web container only when the connection fails or times out
   (`proxy_next_upstream error timeout`): an HTTP 502/503 of the web reaches the client as it is. The web answers some GETs
   with 503 on purpose (`/api/economy/{changes,stats}`, `GET /api/idos/balance` `idos_unavailable`); counted as failures
-  with `max_fails=1` they took both containers out and the whole site answered 502 «no live upstreams» for 5 s. Build the web with `NEXT_PUBLIC_GAME_SERVER_URL=wss://game.SPOILS_DOMAIN`:
+  with `max_fails=1` they took both containers out and the whole site answered 502 «no live upstreams» for 5 s. The
+  public world map `GET /api/world/hex` comes from the nginx cache `world_hex` (`proxy_cache_path
+  /var/cache/nginx/spoils_world_hex`, 5 s, HW §12.1): its key and the upstream request carry no cookie or
+  `Authorization`, a `Set-Cookie` is neither cached nor passed on, the `X-Cache` header says `HIT`/`MISS`. Build the web with `NEXT_PUBLIC_GAME_SERVER_URL=wss://game.SPOILS_DOMAIN`:
   `NEXT_PUBLIC_*` values are baked in at build time, so rebuild the `web` image after changing them. Install `deploy/nginx/catch-all.conf` once per host
   (unknown Host names never reach the web) and set `SIWS_ALLOWED_HOSTS=SPOILS_DOMAIN` (wallet linking signs in to that
   domain only; unset, it works on localhost only).
@@ -229,7 +232,7 @@ docker compose logs -f web web2 cron
   | Route | Who |
   |---|---|
   | `GET /api/friends`, `POST /api/friends/{request,accept,decline,cancel,remove}` | registered players |
-  | `GET /api/party` (menu poll + presence), `POST /api/party/{invite,uninvite,accept,decline,leave,kick,disband,lead,follow}` | registered players |
+  | `GET /api/party` (menu poll + presence), `POST /api/party/{invite,uninvite,accept,decline,leave,kick,disband,lead,follow,ask,admit,deny,tile}` | registered players (`tile`: the leader's T1 pick for the party's drops, HW §8.3, WP-7) |
   | `GET /api/quests`, `POST /api/quests/reroll`, `POST /api/quests/equip` | registered players |
   | `GET /api/quests/badges?n=…` | public, cached 30 s |
   | `POST /api/admin/replays/ingest` | the game server (HMAC) |
@@ -305,7 +308,10 @@ docker, в CI обязателен). Тест поднимает `spoils.conf` �
 связи, `reconnect` по токену. Хост видит `/matchmake/…` и `/<processId>/<roomId>?sessionId&reconnectionToken` без
 сегмента `/hN`. Кроме того: `/hN/healthz` доходит до хоста, хост без процесса даёт 502, нарочные 503 веба на GET
 (экономика, `idos_unavailable`) доходят до клиента как есть и не выводят web-контейнеры из upstream (после них страницы
-отвечают 200 с обоих, в логе nginx нет «no live upstreams»), а падение одного web-контейнера незаметно. Сам Colyseus 0.16 стерпел бы префикс: matchmake ищет `/matchmake` в любом месте URL, сокет читает два
+отвечают 200 с обоих, в логе nginx нет «no live upstreams»), а падение одного web-контейнера незаметно. Карта мира
+`/api/world/hex` отдаётся из кэша `world_hex`: игроки с разными cookie и `Authorization` получают одну копию, наверх уходит
+один запрос на сервер за 5 с без cookie и `Authorization`, `Set-Cookie` до игрока не доходит, 404 неизвестного id тоже
+кэшируется. Сам Colyseus 0.16 стерпел бы префикс: matchmake ищет `/matchmake` в любом месте URL, сокет читает два
 последних сегмента. Срезать префикс всё равно нужно для express-маршрутов хоста (`/healthz`).
 
 Путь «хост → web» внутри compose проверяет `deploy/scripts/web-alias.e2e.test.mjs` (тоже docker). Хосты и cron ходят
@@ -630,7 +636,13 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   heartbeat — только по `ends_at` + грация. Падение хоста: его следующий старт void-ит комнаты своего `GAME_SERVER_ID`
   (`raids/void-orphans`) и открывает текущие циклы своих тайлов пустыми (`reopen_empty`, на карте `Restarted · looted`).
 - **Платный выход T2.** `POST /api/world/evac` считает каналы в `tile_evac_uses` (не больше `EVAC.PAID_PER_CYCLE` на
-  тайл и цикл); `use_id` канала уникален, повтор хоста засчитывается один раз.
+  тайл и цикл); `use_id` канала уникален, повтор хоста засчитывается один раз (тот же вход и игрок).
+- **Отряд.** Тайл дропа выбирает лидер (`POST /api/party/tile`, `parties.drop_tile`; смена лидера — снова Auto): кто бы
+  из отряда ни нажал PLAY первым, дроп идёт на выбор лидера.
+- **Крах хоста для игрока.** Сессия, чей вход void вместе с комнатой тайла, в лобби получает `restarted` в
+  `/api/me/world` и при rejoin — `Server restarted — your gear is back in your stash`; тайл на карте — `Restarted · looted`.
+- **Небо.** Погода и час тайлов — общие для мира (shared `environment.ts`, от `startedAt` комнаты): у соседей одно небо;
+  час идёт по кругу в дневном окне (ночи нет).
 - **Метрики** — таблица `world_metrics` (час, имя, метки → n) и строка лога `[metric] …` web:
   `tile_full_denied{tile, side, reason}` (отказ в месте: `side` — гильдия или `solo`, `reason` — `tile_full` /
   `side_full`) и `entry_limit_hit{level}` (лимит бесплатного кита). Запрос: `select name, labels, sum(n) from
