@@ -237,13 +237,23 @@ export class HopProto {
   private gen(mapId: string): Promise<MapData> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
+      const off = () => {
+        this.worker.removeEventListener("message", onMsg);
+        this.worker.removeEventListener("error", onErr);
+      };
       const onMsg = (e: MessageEvent<WorkerGenReply>) => {
         if (e.data.id !== id) return;
-        this.worker.removeEventListener("message", onMsg);
+        off();
         if (e.data.error || !e.data.map) reject(new Error(e.data.error ?? "no map"));
         else resolve(e.data.map);
       };
+      // A worker that never started (WebKit, URL worker in an opaque-origin frame) fires `error` and stays silent.
+      const onErr = (e: ErrorEvent) => {
+        off();
+        reject(new Error(`worker error event${e.message ? `: ${e.message}` : ""}`));
+      };
       this.worker.addEventListener("message", onMsg);
+      this.worker.addEventListener("error", onErr);
       const msg: WorkerGenRequest = { id, mapId, validate: this.opts.validate ?? "basic" };
       this.worker.postMessage(msg);
     });

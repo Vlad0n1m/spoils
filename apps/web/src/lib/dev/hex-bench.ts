@@ -144,6 +144,8 @@ export interface WorkerGenRequest {
   id: number;
   mapId: string;
   validate: GenValidate;
+  /** Only answer `{ id }`: the start-up handshake (a URL worker that WebKit refused never answers). */
+  ping?: true;
 }
 export interface WorkerGenReply {
   id: number;

@@ -163,31 +163,64 @@ export type MakeWorker = () => Worker;
 
 /**
  * The MapWorker order of HW §6.9 (HEX_BENCH §5) for the bench pages, so they also run in the iDos iframe:
- * the script URL first; on SecurityError (an opaque-origin iframe — `sandbox` without `allow-same-origin`)
- * the same script from a Blob fetched at startup (the bench server sends it with CORS). `kind()` says which
- * one the last worker used; the pages put it into their JSON.
+ * the script URL first, else the same script from a Blob fetched at startup (the bench server sends it with
+ * CORS). `ready` decides which one by a handshake: a worker counts once it answers a ping. A constructor
+ * exception is not the only refusal: in an opaque-origin iframe (`sandbox` without `allow-same-origin`)
+ * Chromium throws SecurityError from `new Worker(url)`, but WebKit constructs the worker and fires `error`
+ * on it a millisecond later (HEX_BENCH §5.1) — a bench (or a MapWorker) that only catches the exception
+ * waits for the map forever there. `kind()` says which one the pages used; they put it into their JSON.
  */
 export function workerFactory(scriptUrl: string): { make: MakeWorker; kind(): "url" | "blob" | null; ready: Promise<void> } {
   let blobUrl: string | null = null;
   let kind: "url" | "blob" | null = null;
-  const ready = fetch(scriptUrl)
-    .then((r) => r.text())
-    .then((text) => {
-      blobUrl = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
-    })
-    .catch(() => undefined);
-  const make = () => {
+  const ready = (async () => {
     try {
-      const w = new Worker(scriptUrl);
-      kind = "url";
-      return w;
+      const text = await (await fetch(scriptUrl)).text();
+      blobUrl = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+    } catch {
+      /* no Blob copy: the URL worker or nothing */
+    }
+    const blob = blobUrl;
+    if (await workerAnswers(() => new Worker(scriptUrl))) kind = "url";
+    else if (blob && (await workerAnswers(() => new Worker(blob)))) kind = "blob";
+  })();
+  const make = () => {
+    if (kind === "blob" && blobUrl) return new Worker(blobUrl);
+    if (kind === "url") return new Worker(scriptUrl);
+    // Before `ready` (or nothing answered): the URL, the Blob copy if the constructor refuses.
+    try {
+      return new Worker(scriptUrl);
     } catch (err) {
       if (!blobUrl) throw err;
-      kind = "blob";
       return new Worker(blobUrl);
     }
   };
   return { make, kind: () => kind, ready };
+}
+
+/**
+ * Does a worker built by `make` run? It must answer a ping (WorkerGenRequest.ping) within `ms`; a throw, an
+ * `error` event or silence is a no.
+ */
+export function workerAnswers(make: () => Worker, ms = 5000): Promise<boolean> {
+  return new Promise((ok) => {
+    let w: Worker;
+    try {
+      w = make();
+    } catch {
+      return ok(false);
+    }
+    const end = (v: boolean) => {
+      clearTimeout(timer);
+      w.terminate();
+      ok(v);
+    };
+    const timer = setTimeout(() => end(false), ms);
+    w.onerror = () => end(false);
+    w.onmessage = () => end(true);
+    const ping: WorkerGenRequest = { id: 0, mapId: "", validate: "none", ping: true };
+    w.postMessage(ping);
+  });
 }
 
 class GenWorker {
@@ -198,6 +231,13 @@ class GenWorker {
       const cb = this.waiting.get(e.data.id);
       this.waiting.delete(e.data.id);
       cb?.(e.data);
+    };
+    // A worker that fails to start (WebKit: a URL worker in an opaque-origin frame) fires `error`: fail every
+    // pending request instead of waiting for replies that never come.
+    worker.onerror = (e: ErrorEvent) => {
+      e.preventDefault();
+      for (const [id, cb] of this.waiting) cb({ id, error: `worker error event${e.message ? `: ${e.message}` : ""}` });
+      this.waiting.clear();
     };
   }
   gen(mapId: string, validate: GenValidate): Promise<WorkerGenReply> {

@@ -104,6 +104,31 @@ function ecores(e, p) {
   }
 }
 
+/**
+ * Worker vs main thread under duty slices (run-browser.mjs --duty: SIGSTOP / SIGCONT of the renderer, page and
+ * worker slowed alike), next to the CDP run of the same session as the control for the main thread.
+ */
+function duty(d, cdp) {
+  if (!d) return;
+  console.log(`\n### Worker vs main thread under duty slices (${d.file}; CDP control ${cdp?.file ?? "—"}; quantum ${d.data.meta?.throttle?.quantumUs ?? "?"} µs)\n`);
+  console.log(row(["CPU", "throttle (achieved)", "validate", "main gen p50 / p95 / max", "worker gen p50 / p95 / max", "worker / main p50, p95", "worker round trip p95", "frame gap during worker gen", "cold: main / new worker", "load"]));
+  console.log(sep(10));
+  const all = [...(cdp?.data.runs ?? []).map((r) => ({ r, how: "CDP" })), ...d.data.runs.map((r) => ({ r, how: r.throttle?.kind === "duty" ? `duty (${r.throttle.achieved ?? "?"}×)` : "none" }))];
+  all.sort((a, b) => a.r.rate - b.r.rate || a.how.localeCompare(b.how));
+  for (const { r, how } of all) {
+    for (const v of ["none", "basic"]) {
+      const m = r.main.find((x) => x.validate === v)?.gen;
+      const w = r.worker.find((x) => x.validate === v);
+      if (!m || !w) continue;
+      const g = w.workerGen;
+      // Under CDP the worker is not slowed: its numbers are not a phone's and are left out.
+      const wk = how === "CDP" ? "(not slowed)" : `${ms(g.p50)} / ${ms(g.p95)} / ${ms(g.max)} (n ${g.n})`;
+      const ratio = how === "CDP" ? "—" : `${(g.p50 / m.p50).toFixed(2)}, ${(g.p95 / m.p95).toFixed(2)}`;
+      console.log(row([`${r.rate}×`, how, v, `${ms(m.p50)} / ${ms(m.p95)} / ${ms(m.max)} (n ${m.n})`, wk, ratio, how === "CDP" ? "—" : ms(w.roundTrip.p95), ms(w.maxFrameGapMs), `${ms(r.cold.mainFirstMs)} / ${how === "CDP" ? "—" : ms(r.cold.workerFirstMs)}`, `${r.load1}→${r.loadAfter}`]));
+    }
+  }
+}
+
 function hop(h, label) {
   if (!h) return;
   console.log(`\n### Hop prototype, ${label} (${h.file}; ${h.data.runs[0]?.webgl ?? ""}; pages per configuration: ${h.data.meta?.repeat ?? 1})\n`);
@@ -301,15 +326,18 @@ function devices() {
     .map((f) => ({ f, d: JSON.parse(readFileSync(join(dir, f), "utf8")) }));
   const saf = newest("safari-");
   for (const r of saf?.data.runs ?? []) list.push({ f: r.file, d: r });
+  // --suite webkit: runs grouped by rate (duty slices at > 1×).
+  const wk = newest("webkit-");
+  for (const run of wk?.data.runs ?? []) for (const r of run.results) list.push({ f: `${run.rate}× ${r.file}`, d: r });
   list.sort((a, b) => String(a.d.receivedAt ?? a.f).localeCompare(String(b.d.receivedAt ?? b.f)));
   if (!list.length) return;
-  console.log(`\n### Device runs (${list.length}${saf ? `; ${saf.file}` : ""})\n`);
+  console.log(`\n### Device runs (${list.length}${saf ? `; ${saf.file}` : ""}${wk ? `; ${wk.file}` : ""})\n`);
   console.log(row(["file", "browser", "origin / in iframe", "what", "result"]));
   console.log(sep(5));
   const f3 = (x) => (x ? `${ms(x.p50)} / ${ms(x.p95)} / ${ms(x.max)}` : "—");
   for (const { f, d } of list) {
     const b = d.body ?? {};
-    const ua = String(d.userAgent ?? "").match(/(Version\/[\d.]+ (Mobile\/\S+ )?Safari|Chrome\/[\d.]+|Firefox\/[\d.]+)/)?.[0] ?? String(d.userAgent ?? "").slice(0, 40);
+    const ua = String(d.userAgent ?? "").match(/(Version\/[\d.]+ (Mobile\/\S+ )?Safari|SpoilsBenchWebKit\/\d+|Chrome\/[\d.]+|Firefox\/[\d.]+)/)?.[0] ?? String(d.userAgent ?? "").slice(0, 40);
     const env = b.env ?? {};
     const where = `${env.origin ?? b.origin ?? "—"} / ${env.inIframe ?? b.inIframe ?? "—"}`;
     if (d.kind === "tile") {
@@ -330,10 +358,14 @@ function devices() {
 }
 
 node(newest("tile-node"));
-tile(newest("tile-2", "", (d) => !d.meta?.ecores && d.runs.length > 1));
+tile(newest("tile-2", "", (d) => !d.meta?.ecores && d.meta?.throttle?.kind !== "duty" && d.runs.length > 1));
 {
   const e = newest("tile-2", "ecores", (d) => d.meta?.ecores);
   ecores(e, e ? newest("tile-2", "", (d, f) => !d.meta?.ecores && d.runs.length === 1 && d.runs[0].rate === 1 && f.slice(0, 21) === e.file.slice(0, 21)) : null);
+}
+{
+  const d = newest("tile-2", "duty", (x) => x.meta?.throttle?.kind === "duty");
+  duty(d, d ? newest("tile-2", "", (x, f) => x.meta?.throttle?.kind === "cdp" && !x.meta?.ecores && f < d.file) : null);
 }
 mem(newest("runtime-mem"));
 payload(newest("tile-payload"));

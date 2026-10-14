@@ -13,6 +13,7 @@ const scope = globalThis as unknown as {
 
 scope.onmessage = (e) => {
   const { id, mapId, validate } = e.data;
+  if (e.data.ping) return scope.postMessage({ id });
   try {
     const { map, sample } = genTile(mapId, validate);
     scope.postMessage({ id, sample, map }, [map.terrain.buffer]);
