@@ -324,17 +324,19 @@ function devices() {
     .filter((n) => n.startsWith("device-") && n.endsWith(".json"))
     .sort()
     .map((f) => ({ f, d: JSON.parse(readFileSync(join(dir, f), "utf8")) }));
-  // The files a collection (safari-*.json, webkit-*.json) already carries are listed once, from it.
-  const saf = newest("safari-");
-  const wk = newest("webkit-");
-  const inCollection = new Set([...(saf?.data.runs ?? []).map((r) => r.file), ...(wk?.data.runs ?? []).flatMap((run) => run.results.map((r) => r.file))]);
+  // Every collection (safari-*.json, webkit-*.json: one per run of the suite); the files one carries are listed once,
+  // from it.
+  const all = (prefix) => readdirSync(dir).filter((n) => n.startsWith(prefix) && n.endsWith(".json")).sort().map((n) => ({ file: n, data: JSON.parse(readFileSync(join(dir, n), "utf8")) }));
+  const safs = all("safari-");
+  const wks = all("webkit-");
+  const inCollection = new Set([...safs.flatMap((c) => c.data.runs.map((r) => r.file)), ...wks.flatMap((c) => c.data.runs.flatMap((run) => run.results.map((r) => r.file)))]);
   for (let i = list.length - 1; i >= 0; i--) if (inCollection.has(list[i].f)) list.splice(i, 1);
-  for (const r of saf?.data.runs ?? []) list.push({ f: r.file, d: r });
+  for (const c of safs) for (const r of c.data.runs) list.push({ f: r.file, d: r });
   // --suite webkit: runs grouped by rate (duty slices at > 1×).
-  for (const run of wk?.data.runs ?? []) for (const r of run.results) list.push({ f: `${run.rate}× ${r.file}`, d: r });
+  for (const c of wks) for (const run of c.data.runs) for (const r of run.results) list.push({ f: `${run.rate}× ${r.file}`, d: r });
   list.sort((a, b) => String(a.d.receivedAt ?? a.f).localeCompare(String(b.d.receivedAt ?? b.f)));
   if (!list.length) return;
-  console.log(`\n### Device runs (${list.length}${saf ? `; ${saf.file}` : ""}${wk ? `; ${wk.file}` : ""})\n`);
+  console.log(`\n### Device runs (${list.length}${[...safs, ...wks].map((c) => `; ${c.file}`).join("")})\n`);
   console.log(row(["file", "browser", "origin / in iframe", "what", "result"]));
   console.log(sep(5));
   const f3 = (x) => (x ? `${ms(x.p50)} / ${ms(x.p95)} / ${ms(x.max)}` : "—");
