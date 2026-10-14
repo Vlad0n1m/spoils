@@ -40,7 +40,9 @@ import {
   ITEM_FLAG,
   NPC_ROLE,
   SERVER_TICK_MS,
+  INCOME_TARGETS,
   STAKE,
+  STEPPE_BUDGET,
   WORLD,
   cycleEnvSeed,
   worldCycleOf,
@@ -619,8 +621,18 @@ export interface WorldSummary {
   byStrategy: Record<string, { n: number; junk: Stat; crTotal: Stat; consFound: Stat; consUsed: Stat; consFoundMinusUsed: Stat; containers: Stat; xp: Stat; extractRate: number }>;
   taggers: { n: number; tagCr: Stat; tags: Stat; crTotal: Stat };
   freeLate: { n: number; tagCr: Stat };
-  /** Loot v2: budget account over the cycles and the regulator's M / D (RV cents). */
-  mint: { budget: number; spent: number; minted: number; legendary: number; overflow: number; credits: number; mRv: number; dRv: number; md: number | null; extracted: { tradable: number; worn: number; field: number }; fate: Record<string, number> };
+  /**
+   * Loot v2: budget account over the cycles and the regulator's M / D (RV cents). perHour: M and D per
+   * player-hour on the map and deaths per player-hour, next to INCOME_TARGETS.PER_HOUR of the room's tier
+   * (§10.13 tradableOutUsd / kitLossUsd): scripted humans die far more often than the norm and every
+   * re-entry brings a fresh tradable kit, so D per hour (and M / D of a cycle) is not the regulator's
+   * measure — scripts/econ/econ-sim.mjs is (HW §10.17).
+   */
+  mint: {
+    budget: number; spent: number; minted: number; legendary: number; overflow: number; credits: number; mRv: number; dRv: number; md: number | null;
+    extracted: { tradable: number; worn: number; field: number }; fate: Record<string, number>;
+    perHour: { hours: number; mCents: number; dCents: number; deaths: number; targetTradableOutCents: readonly [number, number]; targetKitLossCents: number };
+  };
   boss: { events: number; killed: number; attempts: number; reached: number; perAttempt: number; perEvent: number; resets: number; bag: number; bagFate: Record<string, number> };
   respawn: { squads: number; npcs: number; killedByHumans: number; consumablesCr: number };
   expiry: { expired: number; expiredTop: number; expiredRv: number; perCycle: number };
@@ -668,9 +680,14 @@ export function summarizeWorld(results: readonly WorldShardResult[], entries: re
   }
   const tg = entries.filter((e) => e.role === "tagger");
   const freeLate = entries.filter((e) => e.kit === "free" && e.enterMin >= 25);
+  const target = INCOME_TARGETS.PER_HOUR[STEPPE_BUDGET.TIER];
   const mint: WorldSummary["mint"] = {
     budget: 0, spent: 0, minted: 0, legendary: 0, overflow: 0, credits: 0, mRv: 0, dRv: 0, md: null,
     extracted: { tradable: 0, worn: 0, field: 0 }, fate: {},
+    perHour: {
+      hours: 0, mCents: 0, dCents: 0, deaths: 0,
+      targetTradableOutCents: [target.tradableOutUsd[0] * 100, target.tradableOutUsd[1] * 100], targetKitLossCents: target.kitLossUsd * 100,
+    },
   };
   for (const r of results) {
     mint.budget = round2(mint.budget + r.mint.budget);
@@ -687,6 +704,13 @@ export function summarizeWorld(results: readonly WorldShardResult[], entries: re
     add(mint.fate, r.mint.fate);
   }
   mint.md = mint.dRv > 0 ? Math.round((mint.mRv / mint.dRv) * 1000) / 1000 : null;
+  const hours = entries.reduce((a, e) => a + e.onMapMin, 0) / 60;
+  if (hours > 0) {
+    mint.perHour.hours = round2(hours);
+    mint.perHour.mCents = Math.round(mint.mRv / hours);
+    mint.perHour.dCents = Math.round(mint.dRv / hours);
+    mint.perHour.deaths = round2(entries.filter((e) => e.exit === "dead").length / hours);
+  }
   const events = results.filter((r) => r.bossEvent);
   const attempts = events.reduce((n, r) => n + r.boss.attempts, 0);
   const killedByHuman = events.filter((r) => r.boss.killedBy === "human").length;
@@ -734,7 +758,9 @@ export function worldMarkdown(s: WorldSummary, results: readonly WorldShardResul
     "",
     `**Tag tour (free-kit late taggers):** ${s.taggers.n} entries, tag CR median ${s.taggers.tagCr.median} (mean ${s.taggers.tagCr.mean}, p90 ${s.taggers.tagCr.p90}), tags median ${s.taggers.tags.median}; every free-kit entry after minute 25: ${s.freeLate.n}, tag CR median ${s.freeLate.tagCr.median}.`,
     "",
-    `**Loot v2 budget:** B ${s.mint.budget} slots over ${s.mint.credits} credited arrivals, spent ${s.mint.spent}, minted ${s.mint.minted} (legendary ${s.mint.legendary}, rooms at the hard cap ${s.mint.overflow}); fates ${JSON.stringify(s.mint.fate)}; extracted tradable ${s.mint.extracted.tradable} / worn ${s.mint.extracted.worn}, field finds ${s.mint.extracted.field}. **M/D ${s.mint.md ?? "n/a"}** (M ${s.mint.mRv} ¢, D ${s.mint.dRv} ¢; target REGULATOR.TARGET 0.8–0.95).`,
+    `**Loot v2 budget:** B ${s.mint.budget} slots over ${s.mint.credits} credited arrivals, spent ${s.mint.spent}, minted ${s.mint.minted} (legendary ${s.mint.legendary}, rooms at the hard cap ${s.mint.overflow}); fates ${JSON.stringify(s.mint.fate)}; extracted tradable ${s.mint.extracted.tradable} / worn ${s.mint.extracted.worn}, field finds ${s.mint.extracted.field}. **M/D ${s.mint.md ?? "n/a"}** (M ${s.mint.mRv} ¢, D ${s.mint.dRv} ¢; target REGULATOR.TARGET 0.8–0.95). ` +
+      `Per player-hour (${s.mint.perHour.hours} h): M ${s.mint.perHour.mCents} ¢ (§10.13 tradable out ${s.mint.perHour.targetTradableOutCents.join("–")} ¢), ` +
+      `D ${s.mint.perHour.dCents} ¢ (§10.13 kit loss ${s.mint.perHour.targetKitLossCents} ¢), deaths ${s.mint.perHour.deaths} — the cycle's M/D is not the regulator's measure: econ-sim.mjs (HW §10.17).`,
     "",
     `**Boss events:** ${s.boss.events}, killed by humans ${s.boss.killed} (${Math.round(s.boss.perEvent * 100)}% per event); attempts ${s.boss.attempts}, reached ${s.boss.reached}, per-attempt kill ${Math.round(s.boss.perAttempt * 100)}%; HP resets ${s.boss.resets}; bag uniques ${s.boss.bag} → ${JSON.stringify(s.boss.bagFate)}.`,
     "",
