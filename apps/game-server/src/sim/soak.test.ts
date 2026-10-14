@@ -9,7 +9,13 @@
  * A second, shorter run is the §2.6 perf gate shape: 24 scripted humans (econ HumanAgents, mixed
  * strategies) + 60 NPCs. The design gate (avg ≤ 1.5 ms, p99 ≤ 6 ms) is printed; the assert uses
  * PERF_BUDGET so a busy test host does not flake.
+ *
+ * Both runs carry the WP-13 exit telemetry as BattleRoom does (perf.bench.ts): the budget is asserted on
+ * step + telemetry, and the telemetry's own share must stay a sliver of it (TELEMETRY_SHARE_MAX).
  */
+
+/** The exit telemetry may take at most this share of the tick's simulation time (avg). */
+const TELEMETRY_SHARE_MAX = 0.05;
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,6 +23,13 @@ import { MATCH, NPC, PERF_BUDGET, WORLD } from "@extract/shared";
 import { groundUniques } from "./inventory.js";
 import type { Match } from "./match.js";
 import { describeSoak, runSoak } from "./perf.bench.js";
+
+/** WP-13: the room's tick work with the exit telemetry stays inside PERF_BUDGET; the telemetry is a sliver of it. */
+function assertTelemetryCost(r: ReturnType<typeof runSoak>): void {
+  assert.ok(r.tickAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `step + telemetry avg ${r.tickAvg}`);
+  assert.ok(r.tickP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `step + telemetry p99 ${r.tickP99}`);
+  assert.ok(r.telemetryAvg <= Math.max(0.01, r.stepAvg * TELEMETRY_SHARE_MAX), `telemetry avg ${r.telemetryAvg} vs step avg ${r.stepAvg}`);
+}
 
 /** Every known uid leaves through exactly one report entry and the ledger agrees (match.test.ts rule). */
 function assertConservation(m: Match): void {
@@ -51,6 +64,8 @@ test("soak: 30-minute Steppe raid, 1 touring human + every NPC — perf budget, 
   assert.ok(r.npcs >= 50 && r.npcs <= NPC.MAX_PER_RAID, `NPCs ${r.npcs}`);
   assert.ok(r.stepAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `step avg ${r.stepAvg}`);
   assert.ok(r.stepP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `step p99 ${r.stepP99}`);
+  assertTelemetryCost(r);
+  assert.equal(r.telemetryReports, 1, "the human's exit report carries its telemetry");
   const st = r.m.planner.stats;
   assert.ok(st.served > 100, "NPCs route through the region planner");
   assert.ok(st.maxTickWork <= r.m.planner.budgetWork * 1.5, `planner tick work ${st.maxTickWork}`);
@@ -76,6 +91,7 @@ test("perf gate shape: 24 scripted humans + 60 NPCs for 6 minutes stay inside PE
   assert.ok(r.npcs >= 50, `NPCs ${r.npcs}`);
   assert.ok(r.stepAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `step avg ${r.stepAvg}`);
   assert.ok(r.stepP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `step p99 ${r.stepP99}`);
+  assertTelemetryCost(r);
   assert.equal(r.peaceViolations, 0);
   assert.equal(r.npcLooted, 0);
   assert.equal(r.npcExtracted, 0);

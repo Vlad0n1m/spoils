@@ -75,6 +75,25 @@ describe("admin guard", () => {
     assert.equal(await findAdmin(db, { userId: admin.id, nickname: "boss" }), null);
   });
 
+  test("WP-13: a session older than the account's epoch, or of a banned admin, is no admin (uncached, at once)", async () => {
+    const admin = await makeAdmin("stolen");
+    assert.deepEqual(await findAdmin(db, { userId: admin.id }), admin, "a pre-WP-13 session (no epoch) passes while the epoch is 0");
+    await db.execute(sql`update users set session_epoch = 2 where id = ${admin.id}`);
+    assert.equal(await findAdmin(db, { userId: admin.id }), null, "Log out everywhere / an admin reset ends the old session");
+    assert.equal(await findAdmin(db, { userId: admin.id, epoch: 1 }), null);
+    assert.deepEqual(await findAdmin(db, { userId: admin.id, epoch: 2 }), admin, "a session stamped after the reset passes");
+    const res = await withAdmin(async () => ({ userId: admin.id, epoch: 1 }), db, async () => new Response("{}", { status: 200 }));
+    assert.equal(res.status, 404);
+    await db.execute(sql`insert into user_sanctions (user_id, kind, scope, reason, source) values (${admin.id}, 'ban', 'account', 'test', 'admin')`);
+    assert.equal(await findAdmin(db, { userId: admin.id, epoch: 2 }), null, "a live ban");
+    await db.execute(sql`update user_sanctions set revoked_at = now() where user_id = ${admin.id}`);
+    assert.deepEqual(await findAdmin(db, { userId: admin.id, epoch: 2 }), admin, "revoked: passes again");
+    await db.execute(sql`insert into user_sanctions (user_id, kind, scope, reason, source, until) values (${admin.id}, 'ban', 'account', 'test', 'admin', now() - interval '1 minute')`);
+    assert.deepEqual(await findAdmin(db, { userId: admin.id, epoch: 2 }), admin, "an expired ban does not block");
+    await db.execute(sql`insert into user_sanctions (user_id, kind, scope, reason, source) values (${admin.id}, 'chat_mute', 'chat', 'test', 'admin')`);
+    assert.deepEqual(await findAdmin(db, { userId: admin.id, epoch: 2 }), admin, "a chat sanction does not block the panel");
+  });
+
   test("users.role accepts only NULL or 'admin'", async () => {
     const id = await makeUser(db, "typo");
     await assert.rejects(db.execute(sql`update users set role = 'Admin' where id = ${id}`), /users_role_known/);

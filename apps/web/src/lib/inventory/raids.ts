@@ -290,6 +290,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
         guest,
         at: now,
         cycleId: Number(entry.cycle_id),
+        telemetry: report.telemetry ?? null, // WP-13 (GS §8.3 A-11): the exit's telemetry counters
       })
       .onConflictDoNothing()
       .returning({ entryId: raidExits.entryId });

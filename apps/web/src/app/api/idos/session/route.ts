@@ -5,6 +5,8 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { getSession, sessionToken } from "@/lib/session";
+import { sessionGate, stampSession } from "@/lib/integrity/session-gate";
+import { clearReauthWanted, freshAuth, reauthWanted } from "@/lib/integrity/reauth";
 import { trackSession } from "@/lib/analytics/track";
 import { deriveDepositPubkey } from "@/lib/keypair";
 import { checkSameOriginRequest } from "@/lib/request-guard";
@@ -25,6 +27,8 @@ const bodySchema = z.object({
   userId: z.string().max(128),
   ticket: z.string().max(4096),
   nickname: z.string().max(64).optional(),
+  /** WP-13: re-confirm the player with iDos now (the re-auth prompt, GS §8.8). */
+  reauth: z.boolean().optional(),
 });
 
 /** The client on the iDos title subdomain keeps its session as a token (lib/session.ts): hand it the new seal. */
@@ -64,6 +68,13 @@ function reply(status: number, body: Record<string, unknown>) {
  * Answers: { status: "same" } (the session already is that account, nothing changed),
  * "signed_in", "created"; 404 while IDOS_TITLE_IDS is empty (also middleware.ts), 503
  * idos_unavailable, 403 wrong_title, 401 invalid_session, 429 rate_limited.
+ *
+ * WP-13 (GS §8.8): the «same» shortcut skips the iDos call only while the session is current. When its
+ * epoch is stale («Log out everywhere», an admin reset), or a re-auth is due (`reauth: true` from the
+ * prompt, or a 403 reauth_required of this account in the last REAUTH_WANTED_MS — «reopen the game from
+ * iDos»), the ticket is checked with iDos and the session re-stamped (epoch, authAt): the answer carries
+ * the new token, which every shell build already saves. A stale session whose ticket fails → 401 (the
+ * shell drops the token and signs in afresh); a launch-time re-auth that fails keeps «same».
  */
 export async function POST(req: Request) {
   const blocked = checkSameOriginRequest(req, { json: true });
@@ -79,13 +90,35 @@ export async function POST(req: Request) {
   const key = idosAccountKey(titleId, userId);
 
   // Already signed in as this iDos account: nothing to check, nothing to change (every page load of
-  // the framed edition posts once; this keeps those calls off the iDos API).
+  // the framed edition posts once; this keeps those calls off the iDos API) — unless the session is
+  // stale or a re-auth is due (WP-13, above).
   const session = await getSession();
   if (session.userId && !session.guest) {
     const [cur] = await db.select({ idos: users.idosUserId }).from(users).where(eq(users.id, session.userId)).limit(1);
     if (cur?.idos === key) {
+      const now = Date.now();
+      const stale = (await sessionGate(db, session.userId, session.epoch, now)) === "stale";
+      const asked = parsed.data.reauth === true;
+      const due = asked || (reauthWanted(session.userId, now) && !freshAuth(session, now));
+      if (!stale && !due) {
+        flushSpoilsLater(session.userId, ticket);
+        return reply(200, { status: "same" });
+      }
+      const limit = registerLimiter.take(`idos-re:${session.userId}`);
+      if (!limit.ok) {
+        if (!stale && !asked) return reply(200, { status: "same" });
+        return NextResponse.json({ error: "rate_limited" }, { status: 429, headers: { ...NO_STORE, "Retry-After": String(limit.retryAfterSec) } });
+      }
+      const check = await verifyIdosSession({ titleId, userId, ticket }, { baseUrl: process.env.IDOS_API_BASE_URL?.trim() || undefined });
+      if (!check.ok) {
+        if (!stale && !asked) return reply(200, { status: "same" });
+        return check.reason === "invalid" ? reply(401, { error: "invalid_session" }) : reply(503, { error: "idos_unavailable" });
+      }
+      await stampSession(db, session, session.userId, now);
+      await session.save();
+      clearReauthWanted(session.userId);
       flushSpoilsLater(session.userId, ticket);
-      return reply(200, { status: "same" });
+      return reply(200, { status: stale ? "signed_in" : "same", reauth: true, ...tokenOf(session) });
     }
   }
 
@@ -105,6 +138,7 @@ export async function POST(req: Request) {
     session.guest = false;
     session.userId = existing.id;
     session.nickname = existing.nickname;
+    await stampSession(db, session, existing.id);
     await session.save();
     await trackSession({ userId: existing.id, guest: false }, false);
     flushSpoilsLater(existing.id, ticket);
@@ -141,6 +175,7 @@ export async function POST(req: Request) {
       session.guest = false;
       session.userId = raced.id;
       session.nickname = raced.nickname;
+      await stampSession(db, session, raced.id);
       await session.save();
       await trackSession({ userId: raced.id, guest: false }, false);
       return reply(200, { status: "signed_in", ...tokenOf(session) });
@@ -148,6 +183,7 @@ export async function POST(req: Request) {
     session.guest = false;
     session.userId = id;
     session.nickname = nick;
+    await stampSession(db, session, id);
     await session.save();
     await trackSession({ userId: id, guest: false }, true);
     return reply(200, { status: "created", ...tokenOf(session) });

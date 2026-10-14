@@ -167,7 +167,7 @@ $T --test apps/web/src/lib/prizes/nft.test.ts
 | `migrate` | One-shot `drizzle-kit push` of the schema, then exits |
 | `web` | Next.js standalone server on `127.0.0.1:3000`. Before `server.js` it runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET` |
 | `game-server` | Colyseus on `127.0.0.1:2567`, one always-live world. Refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET` |
-| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (admin replays older than 90 days, REPLAY.RETENTION_DAYS), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent). Schedule: `deploy/cron/schedule.json` |
+| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (unpinned admin replays older than 60 days; the oldest unpinned ones when the replay disk passes 85 % — WP-13), `integrity` at 03:00 UTC (anti-abuse detectors and the account graph, flags only; WP-13), `integrity-roots` every hour (funding roots of linked wallets; WP-13), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent), `spoils-price` every minute (SPOILS price samples for the intent price guard; loot v2, WP-3). Schedule: `deploy/cron/schedule.json` |
 
 ```bash
 cp .env.example .env        # fill it: see the list below; never commit it
@@ -230,6 +230,9 @@ docker compose logs -f web game-server cron
   | `GET /api/cron/retry-grants` | cron (Bearer `CRON_SECRET`), every 10 min |
   | `GET /api/cron/spoils-price` | cron (Bearer `CRON_SECRET`), every minute (loot v2: the intent price guard's samples) |
   | `POST /api/trader/repair`, `GET`/`POST /api/trader/cosmetic` | registered players (loot v2: repair for CR, CR cosmetics) |
+  | `GET /api/cron/integrity` | cron (Bearer `CRON_SECRET`), daily 03:00 UTC, up to 120 s (WP-13) |
+  | `POST /api/integrity/device`, `POST /api/account/{logout-all,reauth,payout-dest}`, `GET /api/account/payout-dest`, `GET/POST /api/account/sanctions` | registered players (WP-13) |
+  | `GET /api/admin/integrity[/flags,links,dossier,sanctions,payouts]`, `POST /api/admin/integrity/{flags,sanctions,sessions,replays,run}` | admins read; writes only `INTEGRITY_WRITERS` (WP-13) |
 - Order: the web first, then the game server. Restart the game server right after a wipe (a minute past 00:00,
   00:45, 01:30… UTC): a restart in the middle of a map voids it, gear goes back to its owners, and the server opens
   a fresh copy of the current map.
@@ -417,6 +420,76 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    временная база) → `OK: no drift`; печатает лишние операторы `drizzle-kit push` и выходит с 1, если SQL 033 и
    `schema.ts` расходятся.
 
+### Целостность и анти-абуз (WP-13, миграция 039)
+Правила — `docs/GUILD_SEASON_RULES.md` §8 (что сделано — §8.11), `docs/HEX_WORLD.md` §13; числа — `INTEGRITY` в
+`packages/shared/src/integrity-rules.ts`; код — `apps/web/src/lib/integrity/`, game server `sim/telemetry.ts`,
+`rooms/message-ring.ts`. Совместимый релиз (схема Colyseus и протокол не меняются; `PlayerExitReport.telemetry` —
+необязательное поле: старый game server его не шлёт, новый web без него работает).
+1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/039_integrity.sql` — только
+   расширяющая и идемпотентная (`lock_timeout 2s`): новые таблицы, колонки `raid_exits.telemetry`, `users.session_epoch`
+   (default 0, без перезаписи таблицы), `users.payout_dest(_at)` (CHECK добавляется `NOT VALID` и проверяется отдельным
+   `VALIDATE` — без долгой блокировки `users`), у `replay_chunks.data` снят NOT NULL. Затем `migrate` без
+   `--force` — пустой diff (проверено `scripts/db/schema-drift.sh` WP-3: только шум drizzle-kit по bigint-дефолтам).
+2. Деплой web, затем game server (через минуту после вайпа, как обычно): с новым сервером в выходах появляется телеметрия,
+   а чанки реплеев без людей на карте больше не отправляются.
+3. **Env web (только имена; значения — в `.env`, не в репозитории):**
+   - `INTEGRITY_WRITERS` — id аккаунтов с правом записи в `/admin/integrity` (через запятую; GS §8.6 — аккаунт Влада).
+     Без него админка целостности только читает.
+   - `INTEGRITY_HASH_SECRET` (≥ 32 символов, `openssl rand -hex 32`) — включает отметки сети и устройства. **Задавать
+     только после того, как задеплоена страница `/privacy` этой ветки** (GS §7.6, план §3). Без секрета отметок нет, граф
+     строится на кошельках, оплатах, handoff и первом визите. Секрет не менять в сезоне: соль — id сезона, новый секрет
+     обнуляет совпадения.
+   - `INTEGRITY_ROOT_WHITELIST` — адреса бирж и горячих кошельков, на которых обрывается поиск корня финансирования
+     (через запятую). Кандидатов показывает вкладка «Связи».
+   - `REPLAY_DIR` — каталог чанков реплеев на диске; без него чанки, как раньше, в базе. В compose у сервиса `web` пока
+     нет тома: перед включением добавить именованный том (напр. `replays:/data/replays`) с владельцем — пользователем
+     образа web (каталог создаётся в `apps/web/Dockerfile`), иначе файлы пропадут с пересборкой контейнера (сделать с
+     WP-17 или вручную; в этом пакете compose не менялся — фрагмент ниже). Старые чанки в базе читаются и дальше, удаляются ретенцией. `REPLAY_DISK_BUDGET_GB` — бюджет диска
+     реплеев: тревога на 70 %, с 85 % удаляются самые старые незакреплённые (закреплённые — никогда; каждое удаление —
+     строка `admin_audit` и строка алерта). **Аварийное удаление работает только с бюджетом.** Без него мерой служит
+     заполненность всего тома `REPLAY_DIR` — только тревога «бюджет не задан», реплеи не удаляются (иначе рост базы на
+     том же диске стёр бы все незакреплённые реплеи впустую). В проде бюджет задать обязательно. Размер тома — решение
+     Влада по замеру WP-18 (HW §13).
+   Том для `REPLAY_DIR` (WP-17 или вручную; пример для сервиса `web` в `docker-compose.yml`):
+   ```yaml
+   services:
+     web:
+       environment:
+         REPLAY_DIR: /data/replays
+         REPLAY_DISK_BUDGET_GB: ${REPLAY_DISK_BUDGET_GB:-}
+       volumes:
+         - replays:/data/replays
+   volumes:
+     replays: {}
+   ```
+   - `CRASH_DIR` (game server, необязательно) — куда умирающий процесс пишет отчёт о падении (A-10) для следующего
+     запуска; по умолчанию временный каталог ОС внутри контейнера — переживает рестарт контейнера, но не его пересоздание.
+     Хотите не терять отчёты при пересоздании — смонтируйте том и задайте путь.
+4. Cron: `integrity` (03:00 UTC, 120 с; держит бюджет 100 с — шаг, который начался бы позже, пропускается и попадает в
+   алерт) и `integrity-roots` (каждый час, 60 с: корни финансирования кошельков, до 4 параллельно, новые кошельки не
+   начинаются после 40 с) добавлены в `deploy/cron/schedule.json` и `apps/web/vercel.json`; `replays-retention` теперь 60
+   дней и закрепления. `docker compose restart cron`. Новый кошелёк к тому же читается сразу после привязки (`after()` в
+   `POST /api/wallet/link`).
+5. Проверка: `/admin/integrity` открывается (вкладки Флаги, Связи, Досье гильдии, Санкции и апелляции, Выплаты); кнопка
+   «Прогнать детекторы» (у `INTEGRITY_WRITERS`) возвращает сводку — у каждого детектора `status`: `ok`, `waiting`
+   (таблицы пакета ещё нет), `partial` (часть данных: нет истории членства WP-12 или `raid_entries.party_id` WP-8),
+   `loader_missing` / `schema_mismatch` (таблица есть, загрузчика нет или колонки не по контракту — приходит алерт);
+   `select count(*) from integrity_flags`; после часа — `select status, count(*) from wallet_roots group by 1` и `left` в
+   ответе `integrity-roots`. В лобби у зарегистрированного игрока: меню ☰ → **Account & payouts** (адрес выплаты с датой
+   T−14, санкции с Appeal, Log out everywhere); тестовая санкция показывает уведомление, смена адреса выплаты после T−14 —
+   уведомление «Your payout address changed» на каждом устройстве аккаунта.
+   Падение game server: в логе `[crash-ring]`, у последнего отправителя не-ввода — флаг A-10 `crash_after_msg`
+   (`POST /api/integrity/crash`, подпись `GAME_SERVER_HMAC_SECRET`; отчёт умершего процесса уходит при следующем запуске).
+6. **Оболочка iDos:** сервер совместим с уже выпущенной (`deploy/idos-shell`): устаревший токен после Log out
+   everywhere или сброса админом, и «откройте игру из iDos» для повторного подтверждения обрабатываются ответом
+   `POST /api/idos/session` с новым токеном. Окна этого пакета (Account & payouts, уведомление о санкции, «Confirm it's
+   you») приходят в iDos только с новой сборкой оболочки; она же сохраняет токен из `/api/account/reauth`,
+   `/api/account/logout-all`, `/api/wallet/link` и `/api/idos/session` (`src/api.ts`). Сборку и загрузку делает Влад
+   (квота сборок iDos, ~250 МБ на все версии; прошлая сборка — `build.zip` ≈ 13 МБ), не этот пакет: `cd deploy/idos-shell
+   && npm ci && npm run build:zip`, затем загрузка тестовой версии, проверка окон и токенов, переключение.
+7. Откат web на образ до WP-13: миграцию не откатывать (всё новое nullable или с дефолтом). Старый web не пишет
+   `REPLAY_DIR`-чанки и не читает их: реплеи, записанные на диск, в старой админке откроются без данных.
+
 ### Social tasks («Earn SPOILS»)
 
 Вкладка **Earn** в листе Daily Tasks: разовые соцзадания, платят SPOILS через тот же конвейер, что и
@@ -594,4 +667,6 @@ Seeker card: its host does not serve the APK.
 Повторы: `/admin/replays` — список шард-циклов, открыть карту. Пробел — пуск/пауза, ←/→ — 5 с (Shift — 30 с), 1/2/3 —
 скорость, F — следовать, 0 — вся карта, +/− — масштаб, Esc — снова все. Клик по точке — следовать за ней, клик по
 событию — прыжок за 2 с до него. Если повтор записан на другом генераторе карты, сверху предупреждение (карта рисуется
-текущим генератором). Повторы хранят userId и ник игроков с их перемещениями 90 дней (`REPLAY.RETENTION_DAYS`, с 11.10) и видны только админам.
+текущим генератором). Повторы хранят userId и ник игроков с их перемещениями 60 дней (`REPLAY.RETENTION_DAYS`; было 90 с
+11.10, WP-13 — 60 и закрепление улик, HW §13) и видны только админам; закреплённые (флаг, лучшие сессии топ-10 недели,
+вручную) живут дольше. Каждое открытие реплея и досье гильдии в открытом сезоне — строка `admin_audit`.

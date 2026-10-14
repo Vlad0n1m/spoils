@@ -32,9 +32,11 @@ export interface PayRpc {
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : null);
 
-export function createPayRpc(url: string, opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {}): PayRpc {
+type RpcCall = <T = unknown>(method: string, params: unknown[]) => Promise<T>;
+
+function rpcCaller(url: string, opts: { fetchImpl?: typeof fetch; timeoutMs?: number }): RpcCall {
   let id = 0;
-  async function call<T = unknown>(method: string, params: unknown[]): Promise<T> {
+  return async function call<T = unknown>(method: string, params: unknown[]): Promise<T> {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), opts.timeoutMs ?? 10_000);
     try {
@@ -57,8 +59,11 @@ export function createPayRpc(url: string, opts: { fetchImpl?: typeof fetch; time
     } finally {
       clearTimeout(timer);
     }
-  }
+  };
+}
 
+export function createPayRpc(url: string, opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {}): PayRpc {
+  const call = rpcCaller(url, opts);
   return {
     getTransaction: (signature) =>
       call("getTransaction", [signature, { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 }]),
@@ -91,5 +96,46 @@ export function createPayRpc(url: string, opts: { fetchImpl?: typeof fetch; time
       const r = obj(await call("getBalance", [owner, { commitment: "confirmed" }]));
       return Number(r?.value ?? 0);
     },
+  };
+}
+
+/** One signature of an address (getSignaturesForAddress), newest first. */
+export interface SignatureInfo {
+  signature: string;
+  slot: number;
+  err: unknown;
+  blockTime: number | null;
+}
+
+/**
+ * The reads the integrity cron uses to find the funding root of a linked wallet (lib/integrity/roots.ts):
+ * an address's signatures, page by page backwards, and a transaction (jsonParsed).
+ */
+export interface RootRpc {
+  getSignaturesForAddress(address: string, opts?: { before?: string; limit?: number }): Promise<SignatureInfo[]>;
+  getTransaction(signature: string): Promise<unknown | null>;
+}
+
+export function createRootRpc(url: string, opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {}): RootRpc {
+  const call = rpcCaller(url, opts);
+  return {
+    async getSignaturesForAddress(address, o) {
+      const r = await call<unknown>("getSignaturesForAddress", [
+        address,
+        { limit: Math.max(1, Math.min(1000, o?.limit ?? 1000)), commitment: "confirmed", ...(o?.before ? { before: o.before } : {}) },
+      ]);
+      if (!Array.isArray(r)) throw new PayRpcError("getSignaturesForAddress: no list");
+      return r
+        .map((e) => obj(e))
+        .filter((e): e is Obj => !!e && typeof e.signature === "string")
+        .map((e) => ({
+          signature: e.signature as string,
+          slot: Number(e.slot ?? 0),
+          err: e.err ?? null,
+          blockTime: typeof e.blockTime === "number" ? e.blockTime : null,
+        }));
+    },
+    getTransaction: (signature) =>
+      call("getTransaction", [signature, { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 }]),
   };
 }

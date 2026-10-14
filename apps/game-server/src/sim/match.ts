@@ -122,6 +122,7 @@ import { pickDropSpawn, pickEntrySpawn, pickFirstRaidSpawn, type PartyDropAnchor
 import { deliverSounds, emitSound, footstep } from "./sound.js";
 import type { Bullet, EntryInit, LoadoutMap, MatchEvent, PlayerRuntime, RosterEntry } from "./types.js";
 import { VisionSystem, followAim } from "./vision.js";
+import { attachTelemetry } from "./telemetry.js";
 import { mapRuntime, warmMap, type MapRuntime } from "./nav.js";
 import { PathPlanner } from "./planner.js";
 import { WorldEvents, type WorldEventsOverride } from "./world-events.js";
@@ -1312,6 +1313,7 @@ export class Match {
       report.victims = [...rt.victims];
     }
     if (rt.touch) report.touch = true;
+    attachTelemetry(this, rt, report); // WP-13 (GS §8.3 A-11): the entry's telemetry counters
     const firstRaid = this.firstRaid.onLeave(rt, exit);
     if (firstRaid !== undefined) report.firstRaid = firstRaid;
     // Created finds: loot v2 budget mints and Worn field finds for whoever extracts them, with their

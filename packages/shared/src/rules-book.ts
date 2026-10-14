@@ -9,6 +9,10 @@ import { WORLD } from "./constants.js";
 import { XP } from "./economy.js";
 import { GUILD } from "./guild.js";
 import { BASE } from "./guild-base.js";
+import {
+  APPEAL_STATUSES, DETECTORS, FLAG_SIDES, FLAG_STATUSES, GUILD_EVIDENCE, INTEGRITY, LINK_SIGNALS, SANCTION_SCOPE, SEASON_SANCTIONS,
+  SESSION_BLOCKING_SANCTIONS,
+} from "./integrity-rules.js";
 import { HEX_ORIGIN } from "./map/hex/coords.js";
 import { HEX_LAYOUT_IDS, HEX_LAYOUTS, SECTORS } from "./map/hex/layout.js";
 import { HEX_DEPTH_DIV, HEX_EDGE_FRAMES, HEX_EDGE_LIMIT, HEX_HALF_PLANES, HEX_VERTICES } from "./map/hex/shape.js";
@@ -51,8 +55,8 @@ export const SEASON_EXTERNAL = {
  * Every exported constant of the rule modules, under its export name (rules-book.test.ts checks
  * that none is missing): world-rules, resource-events, tile-loot, chat and map/hex (the layout data
  * HEX_LAYOUTS — tier, biome, name and place of every tile — and the hexagon derived from TILE.HEX) in
- * `world`; season-rules and guild-base in `season`; `EXTERNAL` — the older modules' numbers the specs
- * cite. Version strings are the parts' `version`.
+ * `world`; season-rules, guild-base and integrity-rules in `season`; `EXTERNAL` — the older modules'
+ * numbers the specs cite. Version strings are the parts' `version`.
  */
 export const RULES_BOOK = {
   world: {
@@ -80,6 +84,9 @@ export const RULES_BOOK = {
     PRIZE_BLOCKING_SANCTIONS, PAYOUT_KINDS, PAYOUT_STATUSES, REVIEW_CHECKS,
     // guild-base.ts
     BASE,
+    // integrity-rules.ts (GS §8, WP-13)
+    INTEGRITY, LINK_SIGNALS, FLAG_SIDES, FLAG_STATUSES, DETECTORS, SANCTION_SCOPE, SEASON_SANCTIONS, SESSION_BLOCKING_SANCTIONS, APPEAL_STATUSES,
+    GUILD_EVIDENCE,
     // older modules, by qualified name
     EXTERNAL: SEASON_EXTERNAL,
   },

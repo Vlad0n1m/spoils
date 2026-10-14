@@ -36,6 +36,8 @@ import { worldNow } from "../world/clock.js";
 import { worldDirectory, type ShardRoom, type WorldCreateOptions } from "../world/directory.js";
 import { startShardReplay } from "../world/replay-upload.js";
 import type { ReplayRecorder } from "../sim/replay-recorder.js";
+import { trackTelemetry, type TelemetryTracker } from "../sim/telemetry.js";
+import { MessageRing, crashReport, installCrashRingLog, registerRing, reportTickCrash, tickCrashDue } from "./message-ring.js";
 import { TickStats, fmtTickSummary, perfLogEnabled } from "./tick-stats.js";
 
 // Process boot (map-boot, WP-M2): this module is imported once by index.ts before the server
@@ -161,6 +163,11 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   private replay: ReplayRecorder | null = null;
   /** Spectator rosterIndex → the mate it watches and that mate's Player id as last sent. */
   private readonly spectating = new Map<number, { target: number; id: string }>();
+  /** WP-13 (GS §8.3 A-11): the shard's exit telemetry counters (sim/telemetry.ts). */
+  private telemetry: TelemetryTracker | null = null;
+  /** WP-13 (A-10): the last client frames, logged on a crash or a failed tick (message-ring.ts). */
+  private ring: MessageRing | null = null;
+  private releaseRing: (() => void) | null = null;
 
   get disposed(): boolean {
     return this.disposedFlag;
@@ -212,6 +219,11 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     });
     this.views = new ViewSync(this.match);
     this.replay = startShardReplay(this.match);
+    this.telemetry = trackTelemetry(this.match);
+    const r = registerRing(world.matchId);
+    this.ring = r.ring;
+    this.releaseRing = r.release;
+    installCrashRingLog();
     this.setState(this.match.state);
     // One client's oversized view must never truncate the other clients' patches (view-patches.ts).
     const encoder = (this as unknown as { _serializer?: { encoder?: unknown } })._serializer?.encoder;
@@ -225,6 +237,8 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
       if (this.watching(client)) return;
       const samples = Array.isArray(raw) ? raw.slice(-MAX_INPUT_BATCH) : [raw];
       for (const s of samples) this.match.enqueueInput(client.sessionId, s);
+      const rt = this.telemetry ? this.match.runtime(client.sessionId) : undefined;
+      if (rt) this.telemetry!.noteInput(rt, samples, performance.now());
     });
     // Intent messages share one per-client token bucket (intent-limit.ts): floods are dropped.
     const ok = (client: Client) => !this.watching(client) && this.intents.take(client);
@@ -304,6 +318,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   /** The frame budget (FRAMES_PER_SEC) runs before Colyseus decodes anything. */
   protected override _onMessage(client: Client & ClientPrivate, buffer: Buffer): void {
     if (this.frames.take(client)) {
+      this.ring?.push({ at: Date.now(), userId: (client.auth as JoinTicket | undefined)?.userId ?? "", sessionId: client.sessionId, frame: buffer });
       super._onMessage(client, buffer);
       return;
     }
@@ -368,6 +383,8 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     }
     const ticket = client.auth as JoinTicket | undefined;
     if (ticket && this.owners.get(ticket.userId) === client) this.owners.delete(ticket.userId);
+    const left = this.telemetry ? this.match.runtime(client.sessionId) : undefined;
+    if (left) this.telemetry!.noteDisconnect(left);
     // Only a runtime still keyed by this client's sessionId (a reconnect re-keys it to the new one).
     this.match.detach(client.sessionId);
   }
@@ -375,6 +392,7 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   override onDispose() {
     this.disposedFlag = true;
     this.replay?.close();
+    this.releaseRing?.();
     if (this.match) offExitSettled(this.match.state.matchId);
   }
 
@@ -399,12 +417,19 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
       } catch (e) {
         // One bad tick must not take down the room (and every player's items with it).
         console.error(`[battle ${this.match.state.matchId}] step failed:`, e);
+        // A-10: the ring and the crash report once (a failing tick fails every tick: message-ring.ts tickCrashDue).
+        if (tickCrashDue(this.match.state.matchId, Date.now())) {
+          console.error(crashReport(Date.now(), this.match.state.matchId));
+          reportTickCrash(this.match.state.matchId, e);
+        }
       }
     }
     const t1 = this.perf ? performance.now() : 0;
     const events = this.match.drainEvents();
     // Never throws (a recorder error drops its chunk, not the tick).
     this.replay?.tick(events);
+    // Vision flips are read here and nowhere else (views.ts reconciles rows itself and only drains them).
+    this.telemetry?.tick(events, this.match.vision.drainChanges());
     if (this.spectating.size > 0) this.checkSpectators();
     this.syncViews(events);
     this.broadcastPatch();

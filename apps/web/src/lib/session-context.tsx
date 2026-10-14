@@ -21,6 +21,8 @@ export interface MeUser {
 
 interface SessionCtx {
   user: MeUser | null;
+  /** WP-13 (GS §8.4): a live ban — signed in, but every action is refused; the lobby shows the sanction. */
+  restricted: boolean;
   loading: boolean;
   refresh: () => Promise<void>;
   setUser: (u: MeUser | null) => void;
@@ -30,6 +32,7 @@ const Ctx = createContext<SessionCtx | null>(null);
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<MeUser | null>(null);
+  const [restricted, setRestricted] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -38,6 +41,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch("/api/me", { credentials: "include" });
       const data = await res.json();
       setUser(data.user ?? null);
+      setRestricted(data.restricted === true);
     } finally {
       setLoading(false);
     }
@@ -48,8 +52,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, [refresh]);
 
   const value = useMemo(
-    () => ({ user, loading, refresh, setUser }),
-    [user, loading, refresh],
+    () => ({ user, restricted, loading, refresh, setUser }),
+    [user, restricted, loading, refresh],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -8,6 +8,13 @@ export interface AppSession {
   nickname?: string;
   /** No DB row; join match without debiting balance. */
   guest?: boolean;
+  /**
+   * WP-13 (GS §8.8, lib/integrity/session-gate.ts): users.session_epoch when the session was signed in —
+   * a lower one than the account's is over (Log out everywhere). Absent on older sessions (= 0).
+   */
+  epoch?: number;
+  /** WP-13: wall ms of the last sign-in or re-auth (password, wallet signature, iDos sign-in): lib/integrity/reauth.ts. */
+  authAt?: number;
 }
 
 /**

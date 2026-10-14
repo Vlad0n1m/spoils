@@ -64,8 +64,12 @@ export const REPLAY = {
   MAX_BUFFERED_CHUNKS: 10,
   /** … and none sealed longer ago than this; older ones are dropped (logged). */
   MAX_BUFFER_MS: 10 * 60_000,
-  /** The retention cron deletes replays whose cycle started longer ago than this (alpha: 90 days, Vlad 11.10; ≈ 5 MB a day). */
-  RETENTION_DAYS: 90,
+  /**
+   * The retention cron deletes unpinned replays whose cycle started longer ago than this: 60 days (HW §13,
+   * plan §5 p. 48; was 90 in the alpha). Equal to INTEGRITY.REPLAYS.RETENTION_DAYS (integrity-rules.test.ts);
+   * pinned replays (evidence, GS §8.5) stay longer.
+   */
+  RETENTION_DAYS: 60,
   /** Most chunks one admin read returns. */
   READ_MAX_CHUNKS: 10,
   /** Highest chunk seq the ingest accepts (45 one-minute chunks per cycle, plus early seals). */

@@ -4,7 +4,9 @@ import { invariantRuns, type InvariantCheckResult, type InvariantRunRow } from "
 import type { Db } from "../inventory/db";
 import { SAMPLE, countAndSample, type CheckDef } from "./invariants/check";
 import { closedStates } from "./invariants/closed-states";
+import { linksCheck } from "./invariants/links";
 import { mintConservation } from "./invariants/mint-conservation";
+import { staffCheck } from "./invariants/staff";
 
 /**
  * B6 nightly invariant check (docs/ALPHA_PLAN.md): items, CR and market money must agree with
@@ -246,6 +248,9 @@ export const CHECKS: readonly CheckDef[] = [
   // --- WP-3 --- loot v2 (lib/admin/invariants/*.ts)
   mintConservation,
   closedStates,
+  // --- WP-13 --- integrity (lib/admin/invariants/*.ts)
+  linksCheck,
+  staffCheck,
 ];
 
 export interface InvariantRun {

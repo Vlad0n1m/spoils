@@ -39,6 +39,7 @@ test("rules book: every exported constant of the rule modules is in the book (th
     ["world", await import("./map/hex/shape.js")],
     ["season", await import("./season-rules.js")],
     ["season", await import("./guild-base.js")],
+    ["season", await import("./integrity-rules.js")],
   ];
   const versions = new Set([WORLD_RULES_V, SEASON_RULES_V]);
   const missing: string[] = [];
@@ -54,7 +55,7 @@ test("rules book: every exported constant of the rule modules is in the book (th
 
 /** Rule modules whose label strings are checked for typed numbers. */
 const RULE_MODULES = [
-  "world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "rules-book",
+  "world-rules", "resource-events", "tile-loot", "season-rules", "guild-base", "chat", "integrity-rules", "rules-book",
   "map/hex/coords", "map/hex/layout", "map/hex/schedule", "map/hex/open-level", "map/hex/shape",
 ];
 
