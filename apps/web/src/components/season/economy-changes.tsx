@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import type { TileTier } from "@extract/shared";
 import type { EconomyChangeDto, EconomyChangesDto } from "@/lib/economy/changes";
+import { formatUsdCents } from "@/lib/idos/shop-rules";
 
 /**
  * "Economy changes" (loot v2, docs/HEX_WORLD.md §10.15): the public journal of the loot budget multiplier
@@ -64,16 +65,27 @@ function Step({ s, lo, hi }: { s: EconomyChangeDto; lo: number; hi: number }) {
         <span className="font-body block text-xs leading-snug text-white/60">{why(s, lo, hi)}</span>
       </span>
       <span className={clsx("text-right font-display text-lg tabular-nums", up ? "text-zooa-lime" : "text-rose-300")}>
-        {s.from !== null ? `×${fmt(s.from)} → ` : ""}×{fmt(s.to)}
+        {s.from !== null ? `${valueText(s, s.from)} → ` : ""}
+        {valueText(s, s.to)}
       </span>
     </li>
   );
 }
 
+/** The open-intent cap of price-jump hours (HW §10.14; economy param intent_jump_cap_cents, set by hand). */
+const JUMP_CAP_KEY = "intent_jump_cap_cents";
+
 function paramLabel(s: EconomyChangeDto): string {
   if (s.tier !== null) return `Loot budget T${s.tier}`;
   if (s.key === "autosell_mult") return "Junk payout";
+  if (s.key === JUMP_CAP_KEY) return "Purchase cap after a price jump";
   return s.key.replace(/_/g, " ");
+}
+
+/** A multiplier as ×1.05; the jump cap in dollars (0 = no cap). */
+function valueText(s: EconomyChangeDto, v: number): string {
+  if (s.key === JUMP_CAP_KEY) return v > 0 ? formatUsdCents(v) : "off";
+  return `×${fmt(v)}`;
 }
 
 function why(s: EconomyChangeDto, lo: number, hi: number): string {

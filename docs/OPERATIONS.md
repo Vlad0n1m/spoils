@@ -386,8 +386,8 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    Ответ крона: `{"ok": true, "sampled": true, "usd": …, "source": "dbc"}`.
 4. Проверка: `select count(*) from items where state in ('lost_pool', 'treasury', 'onchain')` → 0; новые находки —
    `origin = 'mint'` с `found_by`, `found_tier = 2`, `found_world = 'steppe'`; легендарок (`match_results.payload->'mint'->>'legendary'`
-   комнат, открытых за UTC-сутки) не больше 12 — токенов за сутки может быть больше: комната без легендарки свой
-   возвращает (HW §10.17); `match_results.payload->'mint'` у закрытых комнат; инварианты `mint_conservation`, `closed_states`
+   комнат, открытых за UTC-сутки одним сервером, `raids.server_id`) не больше 12 — токенов за сутки может быть больше:
+   комната без легендарки свой возвращает (HW §10.17); `match_results.payload->'mint'` у закрытых комнат; инварианты `mint_conservation`, `closed_states`
    зелёные; `select * from economy_param_log order by at desc limit 10` после первого `economy-daily` — те же шаги
    публично на `/season` и `/economy` (блок «Economy changes») и в `GET /api/economy/changes`.
 5. Удалены: торгуемый стартовый набор за SOL (`/api/stash/starter`), CR-рынок (`/api/market/*`, NPC-лоты), рынок за SOL
@@ -403,6 +403,17 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 7. **`backpack_4` и сборка №1.** Game server создаёт `backpack_4` «Expedition pack» (20 слотов, только T4: зона Radar и
    сумка Commander) лишь при env `LOOT_SHELL_BUILD=1` (только имя; по умолчанию 0 — вместо него `backpack_3` на тех же
    бросках). Ставить 1, когда сборка №1 залита и включена: старая оболочка не знает этот предмет и слоты `b16`–`b19`.
+8. **Новость о луте.** Пост `2026-10-14-loot-update` в `apps/web/src/content/news.ts` (первый в списке, от него зависит
+   точка News): перед выкаткой web поменять `id` и `date` на день выкатки, если это не 14.10.
+9. **Лимит открытых интентов в часы скачков (сумма Влада).** По умолчанию лимита нет. Включить:
+   `insert into economy_params (key, value) values ('intent_jump_cap_cents', '<центы>') on conflict (key) do update set value = excluded.value, updated_at = now();`
+   и строка в публичный журнал, как у аварийного `mint_mult` (блок «Economy changes» покажет её как «Purchase cap after
+   a price jump» в долларах):
+   `insert into economy_param_log (key, from_value, to_value, reason) values ('intent_jump_cap_cents', '<было>', '<центы>', 'manual');`
+   Выключить — значение 0. Действует только в час после скачка цены (HW §10.14).
+10. **Проверка дрейфа схемы** до выкатки: `scripts/db/schema-drift.sh --base <ветка до WP-3>` (локальная Postgres, своя
+   временная база) → `OK: no drift`; печатает лишние операторы `drizzle-kit push` и выходит с 1, если SQL 033 и
+   `schema.ts` расходятся.
 
 ### Social tasks («Earn SPOILS»)
 

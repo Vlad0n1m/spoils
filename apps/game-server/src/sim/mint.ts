@@ -21,7 +21,8 @@
  *   key first lies open to humans: rolled into an opened container or dropped by the NPC that carried it).
  *   A stash reserve holds through the unlock until the room's first container is opened and is released
  *   when the key leaves the room still locked (extracted, or expired on the ground or in a body). Too dear
- *   → the rarity steps down (fitSlots); not one slot → a Worn weapon (field find) instead.
+ *   → the rarity steps down, then a weapon's type (fitSlots: the dearest type that fits); not one slot → a
+ *   Worn weapon (field find) instead.
  * - Placement takes only what is free after the reserves, from credits older than PLACE_AFTER_MS,
  *   into untouched containers (never behind a still-locked gate) / carriers by TARGET_WEIGHT
  *   (pool-place.ts), ≥ PLACE_CLEAR_PX from living humans, retrying every RETRY_MS. Type, rarity,

@@ -63,7 +63,9 @@
 // entries that only collect tags), cheaprisk (300 alts with one common 50 % unique: below STAKE.TRADABLE_MIN),
 // crash (arrivals drop at day 30), noexpiry (bodies stay to the wipe), specmix (the population §10.13 assumes: every
 // player keeps a tradable store kit, so credited s is near §10.5's 0.6 — the check of the per-hour targets).
-// KPIs per hour: of all entries and of staked entries (s ≥ STAKE.TRADABLE_MIN; §10.13 is written for a player with the kit).
+// KPIs per hour: of all entries and of staked entries (s ≥ STAKE.TRADABLE_MIN; §10.13 is written for a player with the kit),
+// and §10.13's chain factor by factor (the "§10.13 factors" table: found tradable $/h, the share carried out, minutes per
+// staked entry, staked deaths per hour, the kit at risk, the share of a dead kit destroyed) — WP-18's calibration inputs.
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -653,7 +655,7 @@ function run(name, o = {}) {
     const mint = (u, t, src) => {
       const it = mk(u.def, u.rarity, u.dur ?? 100, { src });
       spent += slotPrice(rvCents(u.def, u.rarity), TIER); minted++;
-      tot.minted++; tot.mintedSlots += slotPrice(rvCents(u.def, u.rarity), TIER); d.minted++;
+      tot.minted++; tot.mintedSlots += slotPrice(rvCents(u.def, u.rarity), TIER); d.minted++; d.placedRv += rvCents(u.def, u.rarity);
       return { it, t };
     };
     const capped = () => { if (minted >= BUDGET.HARD_CAP_PER_ROOM) { tot.hardCap++; return true; } return false; };
@@ -741,7 +743,10 @@ function run(name, o = {}) {
       const exitType = e.exit;
       const onMapMs = (e.t1 - e.t0) * MIN;
       tot.onMapH += onMapMs / 3_600_000; d.onMapH += onMapMs / 3_600_000;
-      if (e.s >= STAKE.TRADABLE_MIN) { d.onMapHstaked += onMapMs / 3_600_000; d.stakedEntries++; }
+      if (e.s >= STAKE.TRADABLE_MIN) {
+        d.onMapHstaked += onMapMs / 3_600_000; d.stakedEntries++; d.stakedKitRv += e.stake;
+        if (exitType !== "extract") d.stakedDeaths++;
+      }
       const freeKit = e.kit === "free";
       const junkPaid = exitType === "extract" ? e.junk * (freeKit ? FREE_KIT_AUTOSELL : 1) : 0;
       const tagCr = exitType === "extract" ? e.tags.reduce((a, tg) => a + dogTagCr(tg.lvl) * (tg.full ? 1 : DOG_TAG.NON_KILLER_MULT), 0) : 0;
@@ -846,7 +851,7 @@ function run(name, o = {}) {
     const d = {
       entries: 0, joins: 0, worldFull: 0, junkCr: 0, junkOut: 0, tagCr: 0, consBought: 0, repairCr: 0, cosmeticCr: 0, found: 0, used: 0, extracts: 0,
       credits: 0, minted: 0, M: 0, Mtradable: 0, D: 0, Dn: 0, onMapH: 0, storeCents: 0, storeKits: 0,
-      Dstaked: 0, onMapHstaked: 0, stakedEntries: 0, creditS: 0,
+      Dstaked: 0, onMapHstaked: 0, stakedEntries: 0, creditS: 0, placedRv: 0, stakedDeaths: 0, stakedKitRv: 0,
       bossKills: 0, bossEvents: 0, attempts: 0, geared: 0, altCr: 0, altRaids: 0, altEntries: 0, altTradable: 0, pvpDeaths: 0, npcDeaths: 0, mia: 0,
       fights: 0, npcKills: 0, foundExt: 0, freeKitRaids: 0, p2p: 0, p2pCents: 0, botXp: [],
     };
@@ -934,6 +939,7 @@ function run(name, o = {}) {
       credits: d.credits, minted: d.minted, M: Math.round(d.M), D: Math.round(d.D), Dn: d.Dn, mdDay: d.D > 0 ? +(d.M / d.D).toFixed(3) : null,
       md7: mdWin === null ? null : +mdWin.toFixed(3), mintMult: multUsed, onMapH: +d.onMapH.toFixed(1),
       onMapHstaked: +d.onMapHstaked.toFixed(2), Dstaked: Math.round(d.Dstaked), stakedEntries: d.stakedEntries, creditS: d.credits ? +(d.creditS / d.credits).toFixed(3) : 0,
+      placedRv: Math.round(d.placedRv), stakedDeaths: d.stakedDeaths, stakedKitRv: Math.round(d.stakedKitRv),
       md28: (() => { const w = mdDays.slice(-28); const D = w.reduce((a, x) => a + x.D, 0); return D > 0 ? +(w.reduce((a, x) => a + x.M, 0) / D).toFixed(3) : null; })(),
       bossEvents: d.bossEvents, bossKills: d.bossKills, attempts: d.attempts,
       crMed: Math.round(med(crs)), crP99: Math.round(pctl(crs, 0.99)), vetMed: Math.round(vetMed), mult: +autosellMult.toFixed(2),
@@ -1015,6 +1021,20 @@ function kpis(rows, log, peakHumans, allHumans, humans, players, tot, store, tag
   perH.staked.tradableOutOk = ok(perH.staked.tradableOutUsd, T.tradableOutUsd[0], T.tradableOutUsd[1]);
   perH.staked.kitLossOk = ok(perH.staked.kitLossUsd, T.kitLossUsd, T.kitLossUsd);
   perH.creditS = +m((x) => x.creditS).toFixed(3);
+  // §10.13's own chain, factor by factor (the calibration WP-18 owns): found tradable RV per player-hour (the
+  // budget's placements; target T.tradableUsd), the share of it carried out (target: the extract chance solo–squad),
+  // and for staked entries the kit at risk, deaths per hour and how much of a dead kit is destroyed (kit loss =
+  // deaths/h × kit × destroyed share; target T.kitLossUsd from kit T.kitUsd).
+  const se = sum((x) => x.stakedEntries), sd = sum((x) => x.stakedDeaths);
+  const kitUsd = se ? sum((x) => x.stakedKitRv) / se / 100 : 0;
+  perH.chain = {
+    foundUsd: +((sum((x) => x.placedRv) / 100) / Math.max(1e-9, H)).toFixed(2), foundTarget: T.tradableUsd,
+    capture: tot.minted ? +(tot.captured / tot.minted).toFixed(3) : 0, extractTarget: T.extract,
+    stakedEntriesPerH: +(se / Math.max(1e-9, Hs)).toFixed(2), stakedMinPerEntry: +((60 * Hs) / Math.max(1, se)).toFixed(1),
+    stakedDeathShare: +(sd / Math.max(1, se)).toFixed(3), stakedDeathsPerH: +(sd / Math.max(1e-9, Hs)).toFixed(2),
+    kitUsd: +kitUsd.toFixed(2), kitTarget: T.kitUsd,
+    destroyedPerDeath: +((sum((x) => x.Dstaked) / 100) / Math.max(1, sd) / Math.max(1e-9, kitUsd)).toFixed(3),
+  };
   return {
     regulator: {
       md: D > 0 ? +(M / D).toFixed(3) : null, mdTarget: REGULATOR.TARGET,
@@ -1104,6 +1124,16 @@ console.table(results.map((r) => {
     ...(r.noiseFloor ? { "7d in band, fixed mult": r.noiseFloor.md7InBand } : {}),
     "mult mean": g.multMean, "days at ceiling": g.daysAtCeiling, "staked share": h.staked.share, "credit s": h.creditS,
     "trad out $/h all | staked": `${h.tradableOutUsd} | ${h.staked.tradableOutUsd}`, "kit loss $/h all | staked": `${h.kitLossUsd} | ${h.staked.kitLossUsd}`,
+  };
+}));
+// §10.13's chain per scenario and seed (what the per-hour gap is made of).
+console.log(`\n=== §10.13 factors (T${TIER}; days 14+) ===`);
+console.table(results.map((r) => {
+  const c = r.kpi.perHour.chain;
+  return {
+    scenario: r.name, seed: r.seed, "found $/h (all)": `${c.foundUsd} / ${c.foundTarget}`, "carried out": `${c.capture} / ${c.extractTarget.join("–")}`,
+    "staked min/entry": c.stakedMinPerEntry, "staked deaths/h": c.stakedDeathsPerH, "death share": c.stakedDeathShare, "kit $": `${c.kitUsd} / ${c.kitTarget[0]}`,
+    "destroyed per death": c.destroyedPerDeath,
   };
 }));
 console.log(`§10.13 targets (T${TIER}, ±${INCOME_TARGETS.TOLERANCE * 100}%): tradable out $${INCOME_TARGETS.PER_HOUR[TIER].tradableOutUsd.join("–")}/h, kit loss $${INCOME_TARGETS.PER_HOUR[TIER].kitLossUsd}/h; REGULATOR.TARGET ${REGULATOR.TARGET.join("–")}.`);
