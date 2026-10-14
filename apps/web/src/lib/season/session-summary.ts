@@ -128,12 +128,18 @@ export interface SteppeExit {
   /** Level before this exit's XP. */
   level?: number;
   now: Date;
+  /**
+   * Hex world (WP-8, HW §7.5): the session's legs (tier and W-clock time of each room it stayed in) and the boss
+   * damage shares of every leg. With it the summary is the session's, not the one-leg Steppe adapter's.
+   */
+  hex?: { legs: SessionLeg[]; bossHits: SessionBossHit[] };
 }
 
 const cnt = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
 
 /** The one-leg session of a Steppe exit (module doc). `unranked` — the exit's other kills (pvp_kills rows, not ranked). */
-export function steppeSummary(x: SteppeExit, unranked: readonly { killId: number; victimId: string }[] = []): SessionSummary {
+export function steppeSummary(x: SteppeExit, unranked: readonly { killId: number; victimId: string }[] = [], killTier?: ReadonlyMap<number, TileTier>): SessionSummary {
+  if (x.hex && x.hex.legs.length > 0) return hexSummary(x, unranked, killTier ?? new Map());
   const onMapMs = cnt(x.onMapMs);
   const kills: SessionKill[] = [
     ...x.rankedKills.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: true, tier: STEPPE_LEG_TIER, legNo: 1 })),
@@ -155,6 +161,38 @@ export function steppeSummary(x: SteppeExit, unranked: readonly { killId: number
     lowStake: x.freeKit === true,
     level: cnt(x.level ?? 0),
     bossHits: Array.from({ length: Math.min(STEPPE_BOSS_HITS_MAX, cnt(x.bossKills)) }, () => ({ tier: STEPPE_BUDGET.TIER as TileTier, share: 1, legNo: 1 })),
+    kills,
+  };
+}
+
+/**
+ * The summary of a hex session (WP-8): its legs as they were (tier, W-clock ms), the kills on the tier of the tile they
+ * happened on (pvp_kills.tier, else the first leg's), the legs' boss hits. Everything else as the Steppe adapter.
+ */
+function hexSummary(x: SteppeExit, unranked: readonly { killId: number; victimId: string }[], killTier: ReadonlyMap<number, TileTier>): SessionSummary {
+  const legs = x.hex!.legs.map((l) => ({ no: l.no, tier: l.tier, ms: cnt(l.ms) }));
+  const onMapMs = legs.reduce((a, l) => a + l.ms, 0);
+  const tierOf = (id: number) => killTier.get(id) ?? legs[0]!.tier;
+  const kills: SessionKill[] = [
+    ...x.rankedKills.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: true, tier: tierOf(k.killId), legNo: 1 })),
+    ...unranked.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: false, tier: tierOf(k.killId), legNo: 1 })),
+  ].sort((a, b) => a.killId - b.killId);
+  return {
+    userId: x.userId,
+    entryId: x.entryId,
+    matchId: x.matchId,
+    entryGuildId: x.sessionGuildId,
+    enteredAt: x.enteredAt.getTime(),
+    exitAt: x.now.getTime(),
+    exit: x.exit,
+    extracted: x.exit === "extract",
+    onMapMs,
+    legs,
+    lootValue: cnt(x.lootCr) + (x.junk && x.junk.length > 0 ? foundJunkValue(x.junk, x.userId, x.entryId) : 0),
+    scoredItemIds: x.scoredItemIds ?? [],
+    lowStake: x.freeKit === true,
+    level: cnt(x.level ?? 0),
+    bossHits: x.hex!.bossHits.slice(0, STEPPE_BOSS_HITS_MAX),
     kills,
   };
 }

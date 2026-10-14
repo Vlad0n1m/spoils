@@ -7,6 +7,8 @@ import { closedStates } from "./invariants/closed-states";
 import { guildBaseCheck } from "./invariants/guild-base";
 import { linksCheck } from "./invariants/links";
 import { mintConservation } from "./invariants/mint-conservation";
+import { transitCheck } from "./invariants/transit";
+import { loadoutMatchCheck } from "./invariants/loadout-match";
 import { staffCheck } from "./invariants/staff";
 import { SEASON_CHECKS } from "./invariants/season";
 
@@ -258,6 +260,9 @@ export const CHECKS: readonly CheckDef[] = [
   staffCheck,
   // --- WP-12 --- guild base and membership (lib/admin/invariants/*.ts)
   guildBaseCheck,
+  // --- WP-8 --- hops (lib/admin/invariants/*.ts, HW §7.6 H2 and transit_conservation)
+  loadoutMatchCheck,
+  transitCheck,
 ];
 
 export interface InvariantRun {

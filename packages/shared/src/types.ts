@@ -647,7 +647,9 @@ export type WorldJoinError =
   | "unauthenticated" | "entry_closed" | "world_starting" | "in_raid" | "entry_limit" | LoadoutErrCode
   /** Hex world (WP-7): HW §5.3, §7.4, §8.3, §15. */
   | "no_server" | "server_full" | "server_closed" | "bad_tile" | "tile_closed" | "tile_full" | "side_full"
-  | "update_required" | "maintenance" | "not_on_map";
+  | "update_required" | "maintenance" | "not_on_map"
+  /** Hex world (WP-8, HW §7.6 step 10): the session is frozen in a gate (its hop is reserved): ask again in `retryInMs`. */
+  | "in_transit";
 export interface LastRaidDto {
   entryId: string;
   cycle: number;

@@ -29,6 +29,8 @@ export function signJoinTicket(who: {
   worldId?: string;
   tileKey?: string;
   protoV?: number;
+  /** WP-8: a one-time transit ticket of this committed hop (HOP.TICKET_TTL_MS). Signed after everything else. */
+  hopId?: string;
 }): JoinTicket {
   // loadoutId "" = free kit (guests, empty loadout); it is signed so a ticket cannot be re-pointed
   // at someone else's locked gear. issuedAt is real wall time (ticket freshness, not world logic).
@@ -52,6 +54,7 @@ export function signJoinTicket(who: {
   if (who.worldId !== undefined) unsigned.worldId = who.worldId;
   if (who.tileKey !== undefined) unsigned.tileKey = who.tileKey;
   if (who.protoV !== undefined) unsigned.protoV = who.protoV;
+  if (who.hopId !== undefined) unsigned.hopId = who.hopId;
   const sig = createHmac("sha256", coreEnv().GAME_SERVER_HMAC_SECRET)
     .update(joinTicketPayload(unsigned))
     .digest("hex");

@@ -23,7 +23,7 @@
  * once per exit (raid_exits).
  */
 import { sql } from "drizzle-orm";
-import { SEASON_RULES, accountWeekCredit, seasonDay, type ZeroReason } from "@extract/shared";
+import { SEASON_RULES, accountWeekCredit, seasonDay, type TileTier, type ZeroReason } from "@extract/shared";
 import type { Tx } from "../inventory/db";
 import { seasonSanctionKinds } from "../integrity/sanctions";
 import { sendAlert } from "../integrity/alert";
@@ -71,8 +71,11 @@ export async function isStaff(tx: Pick<Tx, "execute">, userId: string): Promise<
 /**
  * The victim's session (the entry this kill ended) and the kill's time (GS P-7, WP-1's rule): the victim's
  * death in this shard during the killer's session whose report names this killer; else the victim's active
- * entry; else a death in the killer's session; else the latest entry before the exit. WP-8 replaces it with
- * the victim's entry id and the kill time in the killer's report. The victim's time on the map before the kill
+ * entry; else a death in the killer's session; else the latest entry before the exit. WP-8: a kill whose pvp_kills
+ * row names the victim's session (victim_entry_id, from the killer's report — every hex leg) and its time (killed_at)
+ * is read from that entry and nothing is guessed: the guild snapshot of THAT session, the kill time, the victim's time
+ * on the map before the kill = killed_at − the session's lobby entry (W's clock, across its hops). The guess stays
+ * only for reports without the field (an older server). The victim's time on the map before the kill
  * (P-7 ≥ VICTIM_MIN_SESSION_MS): its settled death's on_map_ms, else the shard clock — the killer's exit (its
  * entry's at_ms + its time on the map) less the victim's admission (at_ms).
  */
@@ -82,7 +85,28 @@ async function victimSession(
   matchId: string,
   killer: { nickname: string | null; enteredAt: Date },
   now: Date,
+  killId?: number,
 ): Promise<{ guildId: string | null; guildCreatedAt: number | null; killedAt: number; atMs: number | null; diedOnMapMs: number | null; freeKit: boolean }> {
+  if (killId !== undefined) {
+    const k = await tx.execute<{ guild_id: string | null; created_at: Date | string | null; entered_at: Date | string; killed_at: Date | string; at_ms: number; free_kit: boolean }>(sql`
+      select e.guild_id::text as guild_id, g.created_at, e.created_at as entered_at, k.killed_at, e.at_ms, e.free_kit
+      from pvp_kills k
+      join raid_entries e on e.entry_id = k.victim_entry_id
+      left join guilds g on g.id = e.guild_id and g.disbanded_at is null
+      where k.id = ${killId} and k.victim_entry_id is not null and k.killed_at is not null`);
+    const x = k.rows[0];
+    if (x) {
+      const killedAt = Math.min(new Date(x.killed_at).getTime(), now.getTime());
+      return {
+        guildId: x.guild_id ? String(x.guild_id).toLowerCase() : null,
+        guildCreatedAt: x.created_at ? new Date(x.created_at).getTime() : null,
+        killedAt,
+        atMs: Number(x.at_ms),
+        diedOnMapMs: Math.max(0, killedAt - new Date(x.entered_at).getTime()),
+        freeKit: Boolean(x.free_kit),
+      };
+    }
+  }
   const inKillerSession = sql`x.exit = 'dead' and x.at >= ${killer.enteredAt} and x.at <= ${now}`;
   const r = await tx.execute<{ guild_id: string | null; created_at: Date | string | null; pick: number; died_at: Date | string | null; at_ms: number; on_map_ms: number | null; free_kit: boolean }>(sql`
     select e.guild_id::text as guild_id, g.created_at, x.at as died_at, e.at_ms, x.on_map_ms, e.free_kit,
@@ -218,12 +242,15 @@ export async function awardSessionPoints(tx: Tx, x: SteppeExit): Promise<ExitPoi
   if (!seasonOpen(season, nowMs)) return {};
   // Every kill of this exit (recordPvpKills wrote them just before, ranked or not), plus any ranked kill the
   // caller names that is not a pvp_kills row of this entry (none in practice).
-  const k = await tx.execute<{ id: number; victim_id: string; ranked: boolean }>(sql`
-    select id, victim_id::text as victim_id, ranked from pvp_kills where entry_id = ${x.entryId}::uuid and killer_id = ${x.userId}::uuid order by id`);
+  const k = await tx.execute<{ id: number; victim_id: string; ranked: boolean; tier: number | null }>(sql`
+    select id, victim_id::text as victim_id, ranked, tier from pvp_kills where entry_id = ${x.entryId}::uuid and killer_id = ${x.userId}::uuid order by id`);
+  // WP-8: the tier of the tile of each kill (a hex session's kills happen on its legs' tiles).
+  const killTier = new Map<number, TileTier>();
+  for (const r of k.rows) if (r.tier && r.tier >= 1 && r.tier <= 4) killTier.set(Number(r.id), Number(r.tier) as TileTier);
   const seen = new Set(k.rows.map((r) => Number(r.id)));
   const ranked = [...k.rows.filter((r) => r.ranked).map((r) => ({ killId: Number(r.id), victimId: r.victim_id })), ...x.rankedKills.filter((r) => !seen.has(r.killId))];
   const unranked = k.rows.filter((r) => !r.ranked).map((r) => ({ killId: Number(r.id), victimId: r.victim_id }));
-  return awardSummary(tx, steppeSummary({ ...x, rankedKills: ranked }, unranked), season);
+  return awardSummary(tx, steppeSummary({ ...x, rankedKills: ranked }, unranked, killTier), season);
 }
 
 /** The rows of one session summary in `season` (the engine; WP-8's leg summaries call this directly). */
@@ -258,7 +285,7 @@ export async function awardSummary(tx: Tx, s: SessionSummary, season: SeasonInfo
     killerExitClock = Number(ke.rows[0]?.at_ms ?? 0) + s.onMapMs;
     const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${userId}::uuid`);
     const killer = { nickname: nick.rows[0]?.nickname ?? null, enteredAt: new Date(s.enteredAt) };
-    for (const kill of kills) judged.push({ kill, v: await victimSession(tx, kill.victimId, s.matchId, killer, now) });
+    for (const kill of kills) judged.push({ kill, v: await victimSession(tx, kill.victimId, s.matchId, killer, now, kill.killId) });
   }
   // P-7 pair limit: two killers of one guild settling kills of one victim guild at once (different killers, different
   // victims — no lock above is shared) take turns here; otherwise both read the pair's count below PAIR_DAILY and

@@ -35,6 +35,7 @@ import { feedLinesSince } from "./feed-lines";
 import { maintenancePhaseAt, readMaintenance } from "./flags";
 import { levelSource } from "./open-level";
 import { ensureWorld, heartbeatFresh, heldSeats, tileLiveStates } from "./world-state";
+import { hopsInto } from "../inventory/hop";
 
 export interface AssignmentQuery {
   host: string;
@@ -131,7 +132,9 @@ export async function hostAssignment(db: Db, q: AssignmentQuery, now: number): P
       maintenance: maintenancePhaseAt(maint, now),
       tiles,
       neighbours,
-      hops: [],
+      // WP-8 (HW §7.6 step 9): open hops into this host's rooms — a reserve wakes B, a committed hop older than
+      // HOP.ARRIVE_GRACE_MS B claims itself (a body without a client).
+      hops: await hopsInto(db, server.id, keys),
       plans: await plansForHost(db, server.id, q.host, now),
       feed: await feedLinesSince(db, server.id, q.feedAfter, now),
     },

@@ -3,6 +3,9 @@ import { and, eq, sql } from "drizzle-orm";
 import {
   BUDGET,
   ENTRY,
+  GATE_FLAG,
+  NEWBIE,
+  XP,
   SEAT,
   STAKE,
   STEPPE_BUDGET,
@@ -632,6 +635,8 @@ async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMul
   const fr = await tx.execute<{ first: boolean }>(sql`select ${ftueDueSql(req.userId)} as first`);
   const firstRaid = fr.rows[0]?.first === true;
   const freeKit = !snapshot || !snapshot.entries.some((e) => !!e.uid);
+  // WP-8 (HW §7.2, §8.5): the newcomer's gate flags and `First crossing` for this session.
+  const gates = await newcomerGates(tx, req.userId, guest, firstRaid);
   await tx
     .update(raidEntries)
     .set({ guest, freeKit, riskUnits, maxTier, loadoutId: snapshot ? snapshot.loadoutId : null })
@@ -655,10 +660,27 @@ async function enterTileTx(tx: Tx, req: EntryRequest, nowDate: Date, autosellMul
     side,
     ...(firstRaid ? { firstRaid } : {}),
     ...(guild?.tag ? { guild: guild.tag } : {}),
+    ...(gates.gateFlags ? { gateFlags: gates.gateFlags } : {}),
+    ...(gates.firstCrossing ? { firstCrossing: true } : {}),
   };
   await tx
     .update(raidEntries)
     .set({ released: 0, response, guildId: guild?.guildId ?? null })
     .where(eq(raidEntries.entryId, req.entryId));
   return response;
+}
+
+/**
+ * The newcomer's gates (WP-8; HW §7.2, §8.5): GATE_FLAG.FIRST_RAID while the first raid is due (no gate until the first
+ * extraction); GATE_FLAG.NEWBIE while the player has fewer than NEWBIE.RAIDS counted raids (an exit after
+ * XP.MIN_ONMAP_MS on the map) — no gate into a tile with less than NEWBIE.GATE_MIN_LEFT_MS to its wipe; `First
+ * crossing` for a registered player past the first raid who has not finished it (users.first_crossing_at).
+ */
+export async function newcomerGates(tx: Pick<Tx, "execute">, userId: string, guest: boolean, firstRaid: boolean): Promise<{ gateFlags: number; firstCrossing: boolean }> {
+  let gateFlags = firstRaid ? GATE_FLAG.FIRST_RAID : 0;
+  const r = await tx.execute<{ n: number; done: boolean }>(sql`
+    select (select count(*)::int from raid_exits where user_id = ${userId} and on_map_ms >= ${XP.MIN_ONMAP_MS}) as n,
+      coalesce((select first_crossing_at is not null from users where id = ${userId}), false) as done`);
+  if (Number(r.rows[0]?.n ?? 0) < NEWBIE.RAIDS) gateFlags |= GATE_FLAG.NEWBIE;
+  return { gateFlags, firstCrossing: !guest && !firstRaid && r.rows[0]?.done !== true };
 }

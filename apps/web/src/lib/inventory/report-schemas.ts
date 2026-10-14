@@ -21,6 +21,13 @@ import {
   type SettledItem,
   type ShardOpenRequest,
   type WorldEventReport,
+  type HopAbortRequest,
+  type HopArriveRequest,
+  type HopCommitRequest,
+  type HopReserveRequest,
+  type TransitSnapshot,
+  HOP,
+  PARTY,
 } from "@extract/shared";
 
 /**
@@ -159,6 +166,12 @@ export const playerExitReportSchema = z.object({
   firstRaid: z.number().int().min(0).max(QUEST_STEPS.length - 1).optional(),
   /** WP-13: A-11 counters (sim/telemetry.ts) → raid_exits.telemetry; dropped when malformed. */
   telemetry: exitTelemetrySchema.optional().catch(undefined),
+  // ---- WP-8 (HW §7.5): this leg's kills with the victims' sessions, the leg, its tier times and boss hits; First crossing.
+  victimKills: z.array(z.lazy(() => legKillSchema)).max(256).optional(),
+  legNo: z.number().int().min(0).max(1000).optional(),
+  tierMs: z.lazy(() => tierMsSchema).optional(),
+  bossHits: z.array(z.lazy(() => legBossHitSchema)).max(64).optional(),
+  firstCrossing: z.number().int().min(0).max(3).optional(),
 }) as unknown as z.ZodType<PlayerExitReport>;
 
 export const matchEndReportSchema = z.object({
@@ -210,6 +223,20 @@ export const matchEndReportSchema = z.object({
       legendary: z.number().int().min(0).max(BUDGET.LEGENDARY_PER_T4_ROOM),
       overflow: z.boolean().optional(),
     })
+    .optional(),
+  /** WP-8 (HW §7.6): sessions frozen in a gate at the end, with the MIA report of their leg. */
+  inflight: z
+    .array(
+      z.object({
+        hopId: uuid,
+        entryId: uuid,
+        userId: uuid,
+        legNo: z.number().int().min(0).max(1000),
+        commitUnreachableMs: z.number().finite().min(0).max(8.64e7),
+        report: z.lazy(() => playerExitReportSchema),
+      }),
+    )
+    .max(256)
     .optional(),
 }) as unknown as z.ZodType<MatchEndReport>;
 
@@ -281,3 +308,132 @@ export const worldEventReportSchema = z
     atMs: z.number().finite().min(0).max(WORLD.MAP_MS),
   })
   .strict() satisfies z.ZodType<WorldEventReport>;
+
+// ---------------------------------------------------------------- WP-8: the hop (HW §7.6; strict)
+
+const tier = z.number().int().min(1).max(4);
+const roomMs = z.number().finite().min(0).max(8.64e7);
+const legKillSchema = z
+  .object({
+    victimUserId: z.string().max(64),
+    victimEntryId: uuid.optional(),
+    atMs: roomMs,
+    tier,
+    victimStakeCents: z.number().finite().min(0).max(1e9),
+    victimOnMapMs: roomMs,
+    victimDmgDealt: z.number().finite().min(0).max(1e9),
+  })
+  .strict();
+const tierMsSchema = z.tuple([roomMs, roomMs, roomMs, roomMs]);
+const legBossHitSchema = z.object({ bossId: z.string().min(1).max(64), kind: bossKind.optional(), tier, dmgBps: z.number().int().min(0).max(10_000) }).strict();
+const legSchema = z
+  .object({
+    legNo: z.number().int().min(0).max(1000),
+    matchId: uuid,
+    tileKey: z.string().max(8),
+    tier,
+    enteredAtMs: roomMs,
+    leftAtMs: roomMs,
+    stats: statsSchema,
+    tierMs: tierMsSchema,
+    victims: z.array(z.string().max(64)).max(256),
+    kills: z.array(legKillSchema).max(256),
+    bossHits: z.array(legBossHitSchema).max(64),
+    bossTrophies: z.array(bossKind).max(BOSS_KINDS.length).optional(),
+    telemetry: exitTelemetrySchema.optional().catch(undefined),
+  })
+  .strict();
+const transitItemSchema = z
+  .object({
+    key: z.string().min(1).max(8),
+    uid: z.string().max(64).optional(),
+    def: z.string().min(1).max(32),
+    qty: z.number().int().min(1).max(10_000),
+    rarity: z.number().int().min(0).max(3),
+    dur: z.number().finite().min(0).max(10_000),
+    maxDur: z.number().finite().min(0).max(10_000).optional(),
+    mag: z.number().int().min(0).max(1000).optional(),
+    flags: z.number().int().min(0).max(0xffff).optional(),
+    label: z.string().max(64).optional(),
+    lvl: z.number().int().min(0).max(1000).optional(),
+    victim: z.string().max(64).optional(),
+    by: z.string().max(64).optional(),
+    bound: z.boolean().optional(),
+    origin: z.enum(["loadout", "mint", "alpha", "first_raid", "store"]),
+    src: z.enum(["mint", "field"]).optional(),
+    mintClass: z.enum(["tradable", "worn"]).optional(),
+    foundBy: z.string().max(64).optional(),
+    foundEntryId: uuid.optional(),
+    foundTier: tier.optional(),
+    foundAtMs: roomMs.optional(),
+    foundQty: z.number().int().min(0).max(10_000).optional(),
+  })
+  .strict();
+const transitResSchema = z
+  .object({
+    ev: z.string().min(1).max(64),
+    seqs: z.array(z.number().int().min(0)).max(1000),
+    def: z.string().min(1).max(32),
+    mu: z.number().finite(),
+    mg: z.number().finite(),
+    acq: z.string().max(64),
+    tk: z.string().max(64).optional(),
+    tv: z.string().max(64).optional(),
+    tg: z.string().max(64).optional(),
+    kid: z.string().max(64).optional(),
+  })
+  .strict();
+export const transitSnapshotSchema = z
+  .object({
+    v: z.literal(HOP.SNAPSHOT_V),
+    hopId: uuid,
+    entryId: uuid,
+    legNo: z.number().int().min(0).max(1000),
+    userId: uuid,
+    nickname: z.string().min(1).max(64),
+    guildId: uuid.nullable(),
+    guild: z.string().max(16).optional(),
+    side: z.string().max(64).optional(),
+    level: z.number().int().min(0).max(1000),
+    guest: z.boolean(),
+    loadoutId: z.string().max(64),
+    partyId: uuid.optional(),
+    dropId: uuid.optional(),
+    skin: z.string().max(40).optional(),
+    touch: z.boolean().optional(),
+    fromTile: z.string().max(8),
+    fromSlot: z.number().int().min(0).max(5),
+    sessionMs: z.number().finite().min(0).max(8.64e7),
+    hp: z.number().finite().min(0).max(1000),
+    heal: z.object({ kind: z.enum(["bandage", "medkit"]), leftMs: z.number().finite().min(0).max(60_000) }).strict().optional(),
+    active: z.string().max(8).optional(),
+    items: z.array(transitItemSchema).max(64),
+    res: z.array(transitResSchema).max(64),
+    creditedTiers: z.number().int().min(0).max(0xff),
+    gateFlags: z.number().int().min(0).max(0xff),
+    firstCrossing: z.object({ step: z.number().int().min(0).max(3), opened: z.number().int().min(0).max(99) }).strict().optional(),
+    leg: legSchema,
+    itemsHash: z.string().regex(/^[0-9a-f]{8}$/),
+  })
+  .strict() as unknown as z.ZodType<TransitSnapshot>;
+
+const slot = z.number().int().min(0).max(5);
+const tileKey = z.string().regex(/^-?\d{1,2},-?\d{1,2}$/);
+export const hopReserveRequestSchema = z
+  .object({
+    hopId: uuid,
+    entryId: uuid,
+    userId: uuid,
+    legNo: z.number().int().min(0).max(1000),
+    fromMatch: uuid,
+    toTile: tileKey,
+    slot,
+    partyId: uuid.optional(),
+    partyNear: z.number().int().min(0).max(PARTY.MAX_SIZE).optional(),
+    kitCents: z.number().finite().min(0).max(1e9),
+    clientMapHash: z.string().max(64),
+  })
+  .strict() as unknown as z.ZodType<HopReserveRequest>;
+export const hopCommitRequestSchema = z.object({ hopId: uuid, snapshot: transitSnapshotSchema }).strict() as unknown as z.ZodType<HopCommitRequest>;
+export const hopAbortRequestSchema = z.object({ hopId: uuid, entryId: uuid, fromMatch: uuid }).strict() satisfies z.ZodType<HopAbortRequest>;
+export const hopArriveRequestSchema = z.object({ hopId: uuid, matchId: uuid, by: z.enum(["client", "server"]) }).strict() satisfies z.ZodType<HopArriveRequest>;

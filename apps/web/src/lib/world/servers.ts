@@ -33,6 +33,7 @@ import { maintenancePhaseAt, readMaintenance } from "./flags";
 import { pruneHeartbeats } from "./heartbeat";
 import { levelSource, rushCheck } from "./open-level";
 import { expireClaims } from "./seats";
+import { expireStaleHops } from "../inventory/hop";
 import { heldSeats, tileLiveStates, worldServers, type WorldServerRow } from "./world-state";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
@@ -253,6 +254,8 @@ export interface WorldMinuteResult {
   opened: string | null;
   draining: string[];
   claimsExpired: number;
+  /** WP-8: reserved hops closed as expired by the sweep. */
+  hopsExpired?: number;
 }
 
 /** W's world minute (cron world-event-plan, every OPEN_LEVEL.RUSH_SAMPLE_EVERY_MS). */
@@ -312,6 +315,9 @@ export async function worldMinute(db: Db, now: number): Promise<WorldMinuteResul
       out.draining.push(f.s.id);
     }
   }
+  // WP-8 (HW §7.6): reserved hops past HOP.RESERVE_TTL_MS close as expired (a commit checks it under the lock anyway;
+  // this frees the session's one open hop and its claim for hops nobody asks about again).
+  out.hopsExpired = await expireStaleHops(db, now);
   out.claimsExpired = await expireClaims(db, now);
   await pruneHeartbeats(db, now);
   await db.execute(sql`delete from world_fill_samples where at < ${new Date(now - SAMPLES_KEEP_DAYS * 86_400_000)}`);
