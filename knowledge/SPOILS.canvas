@@ -358,7 +358,17 @@
 			"width": 560,
 			"height": 560,
 			"color": "4",
-			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, право на приз, дележ, база\n- `chat` — каналы, лента\n- `integrity-rules` — граф аккаунтов, детекторы A-1…A-15, Z-9, A-14, санкции, телеметрия, реплеи (WP-13)\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n- `map/hex/*` (WP-4) — координаты, раскладка `s1a` (данные `HEX_LAYOUTS` — в книге, под хэшем), расписание вайпов, уровни открытости, форма тайла (`inHex`, `clampToTile`)\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
+			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, право на приз, дележ, база\n- `chat` — каналы, лента\n- `integrity-rules` — граф аккаунтов, детекторы A-1…A-15, Z-9, A-14, санкции, телеметрия, реплеи (WP-13)\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n- `map/hex/*` (WP-4) — координаты, раскладка `s1a` (данные `HEX_LAYOUTS` — в книге, под хэшем), расписание вайпов, уровни открытости, форма тайла (`inHex`, `clampToTile`)\n- генератор тайла `map/hex/{tile,plan,gates,site,recipe,biomes}` (WP-5) — не правила, но его числа — в `GEN`/`NPC_TILE`: карта тайла (река по шансу биома, гарнизон и смесь классов NPC по `NPC_TILE`, 2 дорожных лагеря, ≥ 24 спавнов на каждом T1), `validateTile` с негативным тестом на каждую проверку; хэши и `worldDigest` — модуль `map/hex/world-s1a.ts` (`scripts/gen-world-meta.mjs`), веб читает его через `worldMetaFile`/`worldTileMeta`\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
+		},
+		{
+			"id": "deploy",
+			"type": "text",
+			"x": 2100,
+			"y": 1240,
+			"width": 720,
+			"height": 660,
+			"text": "### 🚀 Деплой мира гексов (WP-17, не выкачено)\nВетка `wp-17-infra-prep`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green…».\n\n- **compose:** `web` + `web2`; хосты `game-h1…h4` (blue) и `game-h1b…h4b` (green), id `eu1-hN`; `game-server` (профиль `steppe`) — только откат первого окна\n- **nginx:** `/hN/` → хост, `spoils_web` — оба web, переход только при ошибке соединения (503 веба — как есть); проверено e2e (Colyseus 0.16 через nginx)\n- **хост → web:** имя `web` = оба контейнера (e2e)\n- **WP-13:** реплеи на диск только с `REPLAY_DISK_BUDGET_GB`; `CRASH_DIR` — общий том `crash`\n- **порядок:** `migrate.sh` (psql, до деплоя, без `--force`) → `bluegreen.sh web` → хосты на другом цвете\n- **совместимый релиз:** blue/green по тайлам (`bluegreen.sh release`)\n- **ломающий:** окно `maintenance.sh` (T−24 ч баннер, T−55 мин лобби закрыто); читателя окна в web нет — предложение в ветке `wp-17-maintenance-web` (ждёт Влада, план §5 п. 111), без него `schedule` отказывает\n- **CI:** `scripts/ci.sh` — тесты, карта хостов, дрейф схемы, e2e nginx\n\n[[Game server (Colyseus)]] · [[Nginx и домены]] · [[Postgres]]",
+			"color": "4"
 		},
 		{
 			"id": "integrity",
@@ -420,7 +430,7 @@
 			"fromSide": "right",
 			"toNode": "web",
 			"toSide": "left",
-			"label": ":3000"
+			"label": "сейчас :3000; гексы: spoils_web :3000 + :3001 (web, web2)"
 		},
 		{
 			"id": "nginx-game",
@@ -428,7 +438,7 @@
 			"fromSide": "bottom",
 			"toNode": "game",
 			"toSide": "top",
-			"label": ":2567"
+			"label": "сейчас :2567 (Steppe); гексы: /h1–/h4 → :2571–2574, green /h1b–/h4b → :2581–2584, без пути → Steppe (откат)"
 		},
 		{
 			"id": "web-game",
@@ -653,6 +663,30 @@
 			"toNode": "game",
 			"toSide": "bottom",
 			"label": "импорт @extract/shared"
+		},
+		{
+			"id": "deploy-game",
+			"fromNode": "deploy",
+			"fromSide": "left",
+			"toNode": "game",
+			"toSide": "right",
+			"label": "blue/green хосты по тайлам"
+		},
+		{
+			"id": "deploy-pg",
+			"fromNode": "deploy",
+			"fromSide": "left",
+			"toNode": "pg",
+			"toSide": "right",
+			"label": "миграции psql до деплоя"
+		},
+		{
+			"id": "deploy-web",
+			"fromNode": "deploy",
+			"fromSide": "top",
+			"toNode": "web",
+			"toSide": "right",
+			"label": "web, затем web2; окно обслуживания"
 		},
 		{
 			"id": "e_seasons_integrity",

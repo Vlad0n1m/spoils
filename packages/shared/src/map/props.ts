@@ -99,7 +99,7 @@ export function bush(ctx: GenCtx, x: number, y: number, r: number): boolean {
 export function fenceLine(ctx: GenCtx, x0: number, y0: number, x1: number, y1: number, gaps: Array<[number, number]>, style = 0): void {
   const horiz = y0 === y1;
   const len = horiz ? x1 - x0 : y1 - y0;
-  const sorted = gaps.slice().sort((a, b) => a[0] - b[0]);
+  const sorted = gaps.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   let cur = 0;
   const emit = (a: number, b: number) => {
     if (b - a < 48) return;
@@ -251,7 +251,9 @@ export function wildProps(ctx: GenCtx): void {
   // Puddles (cosmetic decal; louder steps come from terrain, not from the decal).
   scatter(rng, all, Math.round(0.6 * (ctx.width * ctx.height) / B2), (x, y) => {
     const k = t.kindAt(x, y);
-    if (k === TERRAIN.WATER || k === TERRAIN.SHALLOW || k === TERRAIN.BRIDGE || (t.byteAt(x, y) & 0x80) !== 0) return false;
+    if (k === TERRAIN.WATER || k === TERRAIN.SHALLOW || k === TERRAIN.BRIDGE || k === TERRAIN.RIM || (t.byteAt(x, y) & 0x80) !== 0) return false;
+    // Hex tiles: the whole decal on the playable ground (the Steppe has no RIM, nothing changes there).
+    if (ctx.hex && !ctx.inBounds({ x: x - 112, y: y - 112, w: 224, h: 224 }, 0)) return false;
     ctx.decal(x, y, ri(rng, 48, 112), "puddle");
     return true;
   }, 2);

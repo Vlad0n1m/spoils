@@ -2,6 +2,14 @@
 # docs/OPERATIONS.md "Единый билд"). The web ignores IDOS_BUILD; this file is kept ONLY to stop the old
 # spoils-idos stack after the player migration (apps/web/scripts/migrate-idos-db.ts) and to roll back by
 # checking out a commit before the single build. Do not start new deployments with it.
+# It fits only the docker-compose.yml from before the hex world (WP-17). The new file is another stack:
+# game hosts h1..h4 / h1b..h4b, two web containers on shared image tags (spoils-web:current), and its
+# `game-server` service is only the Steppe server of the first window's rollback (profile steppe, the
+# prebuilt image spoils-game:steppe, never built) — this overlay's `game-server` block would land on that.
+# So combine this overlay with the docker-compose.yml of a commit before the hex world, e.g.
+#   git show 94a50c8:docker-compose.yml > /tmp/spoils-old-compose.yml   # main before the hex world
+#   docker compose -p spoils-idos --project-directory . --env-file .env.idos.local \
+#     -f /tmp/spoils-old-compose.yml -f deploy/idos.compose.yml down
 #
 # SPOILS — iDos Games edition: a second, fully separate stack next to the main one on the same VPS
 # (docs/IDOS_EDITION.md §3.1). Same code and the same services as docker-compose.yml, but:

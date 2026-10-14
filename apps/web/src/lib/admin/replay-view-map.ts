@@ -29,6 +29,7 @@ const TERRAIN_RGB: Record<Terrain, [number, number, number]> = {
   [TERRAIN.BRIDGE]: [118, 86, 52],
   [TERRAIN.GRAVEL]: [112, 106, 96],
   [TERRAIN.SHALLOW]: [72, 126, 148],
+  [TERRAIN.RIM]: [34, 32, 30],
 };
 
 const PROP_COLOR: Partial<Record<PropKind, string>> = {

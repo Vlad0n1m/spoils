@@ -1,0 +1,65 @@
+# CI of every PR and of pushes to main / hex-world (HEX_WORLD_PLAN §0.2, §0.4, WP-17): typecheck,
+# package tests, infra tests, the cron registry, the game host map (compose ↔ nginx) and the schema drift
+# check against the PR's base. Everything runs in scripts/ci.sh, which also runs locally.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, hex-world]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Throw-away databases of the drift check and the DB-backed infra tests.
+      DRIFT_PG_URL: postgresql://postgres:postgres@localhost:5432
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The drift check reads the base revision's schema.ts (git archive).
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: pnpm
+        run: corepack enable
+      - name: install
+        run: pnpm install --frozen-lockfile
+      - name: ci
+        # Event values go through env, never inline into the script (workflow injection).
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            base="origin/$BASE_REF"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            base="$BEFORE"
+          else
+            base=none
+          fi
+          bash scripts/ci.sh --base "$base"

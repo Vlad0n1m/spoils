@@ -194,8 +194,8 @@ export function makeBuilding(
   const wallKind = arch === "bunker" ? "concrete_wall" : "wall";
   const run = (horiz: boolean, fixed: number, a0: number, a1: number, gaps: Array<{ r: Rect; win: boolean }>) => {
     const gs = gaps
-      .map((g) => ({ at: horiz ? g.r.x : g.r.y, len: horiz ? g.r.w : g.r.h, win: g.win }))
-      .sort((p, q) => p.at - q.at);
+      .map((g, i) => ({ at: horiz ? g.r.x : g.r.y, len: horiz ? g.r.w : g.r.h, win: g.win, i }))
+      .sort((p, q) => p.at - q.at || p.i - q.i);
     let cur = a0;
     for (const g of gs) {
       if (g.at > cur) walls.push(seg(horiz, fixed, cur, g.at - cur, t, SOLID.ALL, wallKind));

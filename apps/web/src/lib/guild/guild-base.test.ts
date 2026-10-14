@@ -628,7 +628,7 @@ describe("Join list after the first extraction and the public page (M-2, GS §4.
     const vet = await user({ level: 12 });
     await session(vet);
     assert.deepEqual((await joinListFor(db, vet.id, "")).map((x) => [x.tag, x.seat, x.asRecruit]), [[small.tag, true, false], [full.tag, false, false]]);
-    // Recruits sit only in guilds whose main seats are full (decision 86), so the size order agrees with the
+    // Recruits sit only in guilds whose main seats are full (decision 117), so the size order agrees with the
     // recruit-first clause; the clause keeps it so whatever the size tie-breaks become.
     assert.deepEqual((await searchGuilds(db, "", 20, 3, { recruitFirst: true })).map((x) => x.tag), [full.tag, small.tag]);
   });

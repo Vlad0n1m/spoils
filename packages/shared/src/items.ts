@@ -314,11 +314,14 @@ export interface GrenadePoint {
 
 const GRENADE_EPS = 1e-9;
 
-/** First SHOT solid on the segment, with the outward normal of the face hit; null when clear. */
+/**
+ * First SHOT solid on the segment, with the outward normal of the face hit; null when clear. On a hex
+ * tile the edge of the playable hexagon counts (CollisionIndex.bound): its normal points back inside.
+ */
 function rayHit(idx: CollisionIndex, x0: number, y0: number, x1: number, y1: number): { t: number; nx: number; ny: number } | null {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  let best: { t: number; nx: number; ny: number } | null = null;
+  let best: { t: number; nx: number; ny: number } | null = idx.bound ? idx.bound.exit(x0, y0, x1, y1) : null;
   forEachSolidNear(
     idx, x0, y0, x1, y1, SOLID.SHOT,
     (r) => {
