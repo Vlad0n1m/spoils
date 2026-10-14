@@ -1024,6 +1024,8 @@ export const parties = pgTable("parties", {
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  // --- WP-7 --- (migration 034, HW §8.3, §12.2): the leader's T1 pick for the party's drops ("q,r"; null = Auto).
+  dropTile: text("drop_tile"),
 });
 
 /** Party membership; the primary key on user_id is the one-party-per-user rule. */

@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { PARTY, worldCycleAt, type PartyDropInfo } from "@extract/shared";
+import { PARTY, hexLayout, worldCycleAt, type PartyDropInfo } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { fail, findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q, type SocialResult } from "./common";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
@@ -37,7 +37,7 @@ import type { PartyDropDto, PartyDto, PartyInviteDto, PartyMemberDto, PartyState
 /** A real UUID (the ids are cast with ::uuid: anything looser, e.g. 36 dashes, would throw a 500). */
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const PARTY_ACTIONS = ["invite", "uninvite", "accept", "decline", "leave", "kick", "disband", "lead", "follow", "ask", "admit", "deny"] as const;
+export const PARTY_ACTIONS = ["invite", "uninvite", "accept", "decline", "leave", "kick", "disband", "lead", "follow", "ask", "admit", "deny", "tile"] as const;
 export type PartyAction = (typeof PARTY_ACTIONS)[number];
 
 export function isPartyAction(v: unknown): v is PartyAction {
@@ -87,9 +87,10 @@ async function settleParty(tx: Tx, partyId: string, now: number): Promise<number
     await tx.execute(sql`delete from parties where id = ${partyId}::uuid`);
     return 0;
   }
+  // A new leader starts from Auto: the tile pick was the old leader's (HW §12.2).
   await tx.execute(sql`
     update parties p set leader_id = (
-      select m.user_id from party_members m where m.party_id = p.id order by m.joined_at, m.user_id limit 1)
+      select m.user_id from party_members m where m.party_id = p.id order by m.joined_at, m.user_id limit 1), drop_tile = null
     where p.id = ${partyId}::uuid
       and not exists (select 1 from party_members m where m.party_id = p.id and m.user_id = p.leader_id)`);
   return c.members;
@@ -175,6 +176,7 @@ export async function getPartyState(db: Db, me: string, now: number): Promise<Pa
       invited: inv.rows.map((x) => ({ nickname: x.nickname, expiresAt: ms(x.expires_at) ?? 0 })),
       requests: (reqs?.rows ?? []).map((x) => ({ nickname: x.nickname, level: Number(x.level), expiresAt: ms(x.expires_at) ?? 0 })),
       maxSize: PARTY.MAX_SIZE,
+      tile: await partyDropTile(db, m.partyId),
     };
     // The party's live drop, started by whichever member pressed PLAY first (`leader` = that member).
     const d = await latestDrop(db, m.partyId, now);
@@ -264,6 +266,22 @@ export interface PartyActionInput {
   nickname?: string;
   partyId?: string;
   follow?: boolean;
+  /** `tile`: a T1 key of the layout ("q,r") or "auto". */
+  tile?: string;
+}
+
+/** A T1 key of the season's layout (the leader's pick), else null; "auto" → "auto". */
+export function parsePartyTile(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const k = v.trim();
+  if (k === "auto") return k;
+  return /^-?\d{1,2},-?\d{1,2}$/.test(k) && hexLayout().byKey.get(k)?.tier === 1 ? k : null;
+}
+
+/** The leader's T1 pick of a party (null = Auto). */
+export async function partyDropTile(q: Q, partyId: string): Promise<string | null> {
+  const r = await q.execute<{ drop_tile: string | null }>(sql`select drop_tile from parties where id = ${partyId}::uuid`);
+  return r.rows[0]?.drop_tile ?? null;
 }
 
 /** One party action of `me`. Text for the toast comes from the route (SOCIAL_ERR / partyOkText). */
@@ -282,6 +300,16 @@ export async function partyAction(
       return acceptInvite(db, self, input.partyId ?? "", now);
     case "decline":
       return declineInvite(db, self, input.partyId ?? "", now);
+    case "tile": {
+      // HW §8.3, §12.2: in a party the leader picks the T1 of its drops, whoever of it presses PLAY first.
+      const m = await membershipOf(db, self);
+      if (!m) return fail("not_in_party");
+      if (m.leaderId !== self) return fail("not_leader");
+      const k = parsePartyTile(input.tile);
+      if (!k) return fail("bad_body");
+      await db.execute(sql`update parties set drop_tile = ${k === "auto" ? null : k} where id = ${m.partyId}::uuid and leader_id = ${self}::uuid`);
+      return { ok: true, partyId: m.partyId };
+    }
     case "follow": {
       const m = await membershipOf(db, self);
       if (!m) return fail("not_in_party");
@@ -528,7 +556,7 @@ async function leaderOnTarget(
     const member = await tx.execute(sql`select 1 from party_members where party_id = ${m.partyId}::uuid and user_id = ${them}::uuid`);
     if (member.rows.length === 0) return fail("not_member");
     if (action === "lead") {
-      await tx.execute(sql`update parties set leader_id = ${them}::uuid where id = ${m.partyId}::uuid`);
+      await tx.execute(sql`update parties set leader_id = ${them}::uuid, drop_tile = null where id = ${m.partyId}::uuid`);
       await tx.execute(sql`update party_members set follow = false where user_id = ${them}::uuid`);
     } else {
       await tx.execute(sql`delete from party_members where user_id = ${them}::uuid and party_id = ${m.partyId}::uuid`);

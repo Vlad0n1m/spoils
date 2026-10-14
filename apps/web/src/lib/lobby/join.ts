@@ -37,7 +37,7 @@ import { getStash } from "../inventory/stash";
 import { freeKitWaitMs, ftueDueSql } from "../inventory/world";
 import { isGuestPlayEnabled } from "../guest-play";
 import { signJoinTicket } from "../join-ticket";
-import { claimPartyDrop, hexPartyJoinPlan, partyJoinPlan, type PartyJoinPlan } from "../social/party";
+import { claimPartyDrop, hexPartyJoinPlan, partyDropTile, partyJoinPlan, type PartyJoinPlan } from "../social/party";
 import { guildmatesOnShards, membershipOf } from "../guild/guild";
 import { maintenancePhaseAt, readMaintenance } from "../world/flags";
 import { levelSource } from "../world/open-level";
@@ -530,7 +530,9 @@ export function pickLobbyTile(
  *    body's, the user's pick, the recommended one. It must be open and below SERVER.CAPACITY; the join
  *    makes it the user's pick.
  * 5. Party: follow the party's live drop to its room, else start one (hexPartyJoinPlan).
- * 6. The tile: pickLobbyTile over the open T1 rooms with lobby entry open.
+ * 6. The tile: pickLobbyTile over the open T1 rooms with lobby entry open. In a party the leader picks
+ *    (HW §8.3): a member starting the drop goes to the leader's pick (parties.drop_tile, else Auto) whatever
+ *    its body says; the leader's body `tile` wins over its stored pick.
  * 7. Free-kit limit (ENTRY.FREE_KIT_LIMIT): 409 `entry_limit` with retryInMs and freeKitLimitLabel.
  * 8. The seat (HW §7.4): under the room's row lock tileSeats + the seat rule, then a lobby claim
  *    (SEAT.LOBBY_CLAIM_TTL_MS) for the fresh entry id; a new party drop also holds its other members'
@@ -627,7 +629,10 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
   const firstRaid = (await db.execute<{ first: boolean }>(sql`select ${ftueDueSql(c.userId)} as first`)).rows[0]?.first === true;
   const need = plan?.drop && plan.isNew ? dropSizeOf(plan.drop.members.length) : 1;
   if (!room) {
-    const want = (body.tile ?? "auto").trim();
+    // HW §8.3, §12.2: in a party the leader picks the tile — whoever presses PLAY first starts the drop on the
+    // leader's pick (parties.drop_tile, null = Auto); a member's own `tile` is not theirs to choose.
+    const leaderPick = plan ? await partyDropTile(db, plan.partyId) : null;
+    const want = (plan && !plan.leader ? (leaderPick ?? "auto") : (body.tile ?? leaderPick ?? "auto")).trim();
     if (want !== "auto" && layout.byKey.get(want)?.tier !== 1) return fail(400, "bad_tile", "Pick a T1 tile.");
     const src = await levelSource(db, row.id);
     const live = await tileLiveStates(db, row.id, row.layoutId, now);

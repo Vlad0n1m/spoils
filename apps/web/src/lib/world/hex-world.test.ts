@@ -43,6 +43,7 @@ import { voidStale, voidStaleForUser } from "../inventory/raids";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { enterRaid, openTileRoom } from "../inventory/world";
 import { hexJoin, pickLobbyTile } from "../lobby/join";
+import { getPartyState, parsePartyTile, partyAction, partyDropTile } from "../social/party";
 import type { Caller } from "../lobby/route-helpers";
 import { isWorldLevelWriter, parseWorldLevelBody, setWorldLevel, worldLevelWriters, worldLevels } from "../admin/world-level";
 import { hostAssignment } from "./assignment";
@@ -165,6 +166,11 @@ async function addEntry(v: { matchId: string; userId: string; tileKey: string; c
     createdAt: new Date(v.createdAt ?? NOW),
   });
   return entryId;
+}
+
+/** Past the first raid (ftueDueSql): an extract that reported `firstRaid`, so explicit tile picks count. */
+async function veteran(userId: string) {
+  await db.execute(sql`insert into raid_exits (match_id, user_id, exit, report) values (${randomUUID()}, ${userId}, 'extract', '{"firstRaid": true}'::jsonb)`);
 }
 
 function sigOk(t: { sig: string } & Parameters<typeof joinTicketPayload>[0]): boolean {
@@ -438,6 +444,46 @@ describe("hex join", () => {
     assert.equal(b.body.matchId, a.body.matchId);
     assert.equal(b.body.ticket.dropId, a.body.ticket.dropId);
     assert.deepEqual(await held(), [["lobby", 1], ["lobby", 1], ["party", 0]]);
+  });
+
+  test("in a party the leader picks the tile (HW §8.3, §12.2): a member's PLAY starts the drop on the leader's pick, its own tile is ignored", async () => {
+    // A minute from now with both T1 lobbies open (sector A: at most one closes at a time).
+    let t = NOW;
+    while (lobbyEntryTiles({ levels: [] }, t, L).length < 2) t += MIN;
+    await boot(t);
+    const rooms = new Map<string, ShardOpenRequest>();
+    for (const k of [T1A, T1B]) rooms.set(k, (await openRoom(k, t)).req);
+    // Auto would take T1B (more people); the leader picks T1A.
+    await beat(rooms.get(T1B)!.matchId, T1B, rooms.get(T1B)!.cycleId, { seatHolders: 5, at: t });
+    const [lead, mate, third] = [await user(), await user(), await user()];
+    for (const u of [lead, mate, third]) await veteran(u.userId);
+    const p = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${lead.userId}) returning id`);
+    const pid = p.rows[0]!.id;
+    await db.execute(sql`insert into party_members (user_id, party_id) values (${lead.userId}, ${pid}), (${mate.userId}, ${pid}), (${third.userId}, ${pid})`);
+    // Only the leader sets the pick, and only a T1 of the layout.
+    assert.deepEqual(await partyAction(db, mate.userId, "tile", { tile: T1A }, t), { ok: false, code: "not_leader" });
+    assert.deepEqual(await partyAction(db, lead.userId, "tile", { tile: T2 }, t), { ok: false, code: "bad_body" });
+    assert.equal(parsePartyTile("9,9"), null);
+    assert.equal(parsePartyTile("auto"), "auto");
+    assert.ok((await partyAction(db, lead.userId, "tile", { tile: T1A }, t)).ok);
+    assert.equal(await partyDropTile(db, pid), T1A);
+    assert.equal((await getPartyState(db, mate.userId, t)).party?.tile, T1A, "members see `Leader: <tile>`");
+    // The mate presses PLAY first and asks for T1B: the drop starts on the leader's pick.
+    const a = await hexJoin(db, mate, { server: W, tile: T1B, protocolV: PROTOCOL_V }, t);
+    assert.ok(a.ok, JSON.stringify(!a.ok && a.body));
+    assert.equal(a.body.hex!.tileKey, T1A);
+    assert.ok(a.body.party?.dropId);
+    const b = await hexJoin(db, lead, { protocolV: PROTOCOL_V }, t);
+    assert.ok(b.ok && b.body.matchId === a.body.matchId, "the leader follows the drop");
+    // A new leader starts from Auto; the old pick is gone.
+    assert.ok((await partyAction(db, lead.userId, "lead", { nickname: third.nickname }, t)).ok);
+    assert.equal(await partyDropTile(db, pid), null);
+    assert.equal((await getPartyState(db, mate.userId, t)).party?.tile, null);
+    // Solo (no party): the body's tile is the player's own choice.
+    const solo = await user();
+    await veteran(solo.userId);
+    const s = await hexJoin(db, solo, { server: W, tile: T1A, protocolV: PROTOCOL_V }, t);
+    assert.ok(s.ok && s.body.hex!.tileKey === T1A);
   });
 
   test("pickLobbyTile: Auto prefers guildmates, then people, then time; first raids go where someone is", () => {

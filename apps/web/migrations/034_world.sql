@@ -22,6 +22,8 @@
 --                       (world, tile, cycle, reopen), raids_reopen_empty = a reopen is always empty (HW §5.5).
 --   raid_entries        + world_id, tile_key (the session's tile now), leg_no, party_id.
 --   users.world_server  the server the player picked (HW §5.3).
+--   parties.drop_tile   the leader's T1 pick for the party's drops ("q,r"; null = Auto): in a party the leader
+--                       picks the tile (HW §8.3, §12.2), whoever presses PLAY first.
 --   guilds.home_server_id, home_set_at   the guild's home server (GS §5.6).
 -- No FK between packages (plan §0.2).
 --
@@ -168,6 +170,8 @@ alter table raid_entries add column if not exists party_id uuid;
 create index if not exists raid_entries_tile_active_idx on raid_entries (world_id, tile_key) where status = 'active';
 
 alter table users add column if not exists world_server text;
+
+alter table parties add column if not exists drop_tile text;
 
 alter table guilds add column if not exists home_server_id text;
 alter table guilds add column if not exists home_set_at timestamp with time zone;
