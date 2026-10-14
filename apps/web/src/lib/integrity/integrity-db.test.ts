@@ -22,7 +22,8 @@ import type { SpoilsPayConfig } from "../spoils-pay/config";
 import { createIntent, payIntentWithIdos, seasonPool } from "../spoils-pay/ledger";
 import type { payLegs } from "../idos/store-pay";
 import { faucetShare, questDeviceFree } from "../spoils-pay/faucet";
-import { SYSTEM_ACTOR } from "./audit";
+import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, payoutsView } from "./admin";
+import { SYSTEM_ACTOR, auditSeasonRead } from "./audit";
 import { getFlag, openFlagCount, raiseFlags, resolveFlag, type FlagDraft } from "./flags";
 import { areLinked, collectEvidence, linkedAccounts, rebuildGraph, upsertLinks } from "./graph";
 import { payoutDestOf, setPayoutDest } from "./payout-dest";
@@ -375,5 +376,43 @@ describe("merges (GS §5.7)", () => {
     await assert.rejects(executeMerge(db, p, s, NOW, locked), (e: unknown) => e instanceof MergeRefused && e.code === "season_lock");
     const before: SeasonInfo = { ...locked, endsAt: NOW.getTime() + 40 * DAY };
     await executeMerge(db, p, s, NOW, before);
+  });
+});
+
+describe("/admin/integrity reads", () => {
+  test("overview, links, a guild dossier (members, links out of the guild, sisters, weak hints), payouts", async () => {
+    const [a, b, c] = [await makeUser(db), await makeUser(db), await makeUser(db)];
+    const g1 = randomUUID();
+    const g2 = randomUUID();
+    await db.execute(sql`insert into guilds (id, name, tag) values (${g1}, 'Alpha Wolves', 'ALW'), (${g2}, 'Beta Wolves', 'BEW')`);
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role) values (${a}, ${g1}, 'leader'), (${b}, ${g1}, 'member'), (${c}, ${g2}, 'leader')`);
+    await upsertLinks(db, [
+      { a, b: c, signal: "handoff", detail: "6d", source: "raid_entries" },
+      { a, b: c, signal: "wallet_root", detail: "ROOT1", source: "wallet_roots" },
+    ], NOW);
+    await sameDevice([a, b], INTEGRITY.WEAK.IP_H_MIN_DAYS, "ip", "net1");
+    await raiseFlags(db, [draft({ subjectKind: "guild", subjectId: g1, guildId: g1, userIds: [a] })], NOW);
+    const ov = await integrityOverview(db);
+    assert.equal(ov.linkedPairs, 1);
+    assert.equal(ov.openFlags.reduce((n, r) => n + r.n, 0), 1);
+    assert.equal((await listLinks(db, { userId: a }))[0]!.signals.join(), "handoff,wallet_root");
+    assert.deepEqual(await crowdedFunders(db), []);
+    assert.deepEqual(await findGuild(db, "alw"), { id: g1, tag: "ALW" });
+    const d = (await guildDossier(db, g1, NOW))!;
+    assert.deepEqual(d.members.map((m) => m.userId).sort(), [a, b].sort());
+    const la = d.members.find((m) => m.userId === a)!;
+    assert.equal(la.links[0]!.guildTag, "BEW");
+    assert.equal(la.links[0]!.sameGuild, false);
+    assert.deepEqual(d.sisters.map((x) => [x.tag, x.handoffPairs, x.sharedWalletRoots, x.sister]), [["BEW", 1, 1, true]]);
+    assert.equal(d.weakIp.length, 1, "one network shared ≥ IP_H_MIN_DAYS days — a hint only");
+    assert.equal(d.flags.length, 1);
+    const p = await payoutsView(db, { id: "t1" });
+    assert.equal(p.faucet.poolFromIdos, "0");
+    assert.equal(p.destinations.none >= 3, true);
+    // A dossier read while a season runs is journaled (GS §5.8); after the season ends it is not.
+    await auditSeasonRead(db, ADMIN, `guild:${g1}`, { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true }, NOW);
+    await auditSeasonRead(db, ADMIN, `guild:${g1}`, { id: "s1", pointsId: "s1", name: "S1", endsAt: NOW.getTime() - 1, preseason: false }, NOW);
+    const rows = await db.execute<{ action: string }>(sql`select action from admin_audit`);
+    assert.deepEqual(rows.rows.map((r) => r.action), ["dossier_read"]);
   });
 });
