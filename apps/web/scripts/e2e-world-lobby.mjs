@@ -19,7 +19,7 @@
  *   pnpm --filter web e2e:world                       # starts `next dev` itself (--serve), needs DATABASE_URL
  *   node apps/web/scripts/e2e-world-lobby.mjs http://localhost:3001 [--out docs/screens/wp-9]
  * --out writes the docs' screenshots there (JPEG): lobby-world-card, lobby-drop, world-map-guest,
- * world-map-signed-in, world-servers — each for desktop-1440x900 and phone-844x390.
+ * world-map-signed-in, world-servers, world-servers-signed-in — each for desktop-1440x900 and phone-844x390.
  * playwright-core is not a dependency of web: PLAYWRIGHT_CORE=<dir with node_modules/playwright-core>
  * (CI installs it into a temp dir), else it is resolved from the working directory. CHROMIUM=<path> picks
  * the browser binary, else playwright-core's own (`playwright-core install chromium-headless-shell`).
@@ -317,6 +317,13 @@ for (const v of VIEWS) {
       check(/Mill Creek/.test(playTile), `${v.name}: PLAY names the picked tile (${playTile.replace(/\s+/g, " ")})`);
       await shot(page, "lobby-drop", v);
     }
+    // A registered player's server list: the Home hint is written out (a phone never hovers a tooltip).
+    const panel = await openMap(page);
+    await panel.dialog.getByRole("tab", { name: "Servers" }).click();
+    await page.waitForTimeout(600);
+    const servers = await panel.dialog.innerText();
+    check(servers.includes("Event resources count for points only on your guild's home server"), `${v.name}: the Home hint is visible text`);
+    await shot(page, "world-servers-signed-in", v);
     check((await page.locator("form").count()) === 0, `${v.name}: signed-in lobby has no <form>`);
     await ctx.close();
   }
