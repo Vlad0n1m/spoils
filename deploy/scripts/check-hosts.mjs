@@ -1,0 +1,177 @@
+// Game host map check (HW §5.4, WP-17): every game host in docker-compose.yml has its own
+// GAME_SERVER_ID, host port and path, and nginx (deploy/nginx/spoils.conf) routes /<path>/ to that
+// port; the web upstream lists both web containers. A duplicate GAME_SERVER_ID is the dangerous one:
+// the web voids every room of an id whose newer process boots, so a second process with a live id
+// would void the first one's rooms.
+//
+//   docker compose --profile blue --profile green config --format json | node deploy/scripts/check-hosts.mjs --compose-json -
+//   ... | node deploy/scripts/check-hosts.mjs --compose-json - --list blue     # "service id path port" lines
+//
+// Options: --compose-json <file|->  (required), --nginx <file> (default deploy/nginx/spoils.conf next
+// to this script), --list <colour> (print the hosts of a colour after the check).
+// Exit: 0 ok, 1 problems (listed on stderr), 3 bad input. Plain Node 20, no dependencies.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** Host path segment: h<N> (blue) or h<N>b (green). */
+const PATH_RE = /^\/h([1-9][0-9]*)(b?)$/;
+
+/**
+ * @typedef {{ service: string, id: string, labelId: string, path: string, labelPath: string,
+ *   colour: string, port: number | null, image: string }} GameHost
+ */
+
+/** Game hosts of a resolved compose model: services carrying the spoils.game-server-id label or GAME_SERVER_ID. */
+export function gameHosts(compose) {
+  /** @type {GameHost[]} */
+  const out = [];
+  for (const [service, s] of Object.entries(compose?.services ?? {})) {
+    const env = s.environment ?? {};
+    const labels = s.labels ?? {};
+    if (!("GAME_SERVER_ID" in env) && !("spoils.game-server-id" in labels)) continue;
+    const published = (s.ports ?? []).filter((p) => Number(p.target) === Number(env.GAME_SERVER_PORT ?? 2567));
+    out.push({
+      service,
+      id: String(env.GAME_SERVER_ID ?? "").trim(),
+      labelId: String(labels["spoils.game-server-id"] ?? "").trim(),
+      path: String(env.GAME_HOST_PATH ?? "").trim(),
+      labelPath: String(labels["spoils.host-path"] ?? "").trim(),
+      colour: String(labels["spoils.colour"] ?? "").trim(),
+      port: published.length === 1 ? Number(published[0].published) : null,
+      image: String(s.image ?? ""),
+    });
+  }
+  return out.sort((a, b) => a.service.localeCompare(b.service));
+}
+
+/** Published host ports of the web containers (services whose container port 3000 is published). */
+export function webPorts(compose) {
+  const ports = [];
+  for (const [service, s] of Object.entries(compose?.services ?? {})) {
+    if (!/^web\d*$/.test(service)) continue;
+    for (const p of s.ports ?? []) if (Number(p.target) === 3000) ports.push(Number(p.published));
+  }
+  return ports.sort((a, b) => a - b);
+}
+
+/** nginx upstream blocks: name → ["host:port", ...]. */
+export function nginxUpstreams(text) {
+  const out = {};
+  const clean = text.replace(/#[^\n]*/g, "");
+  for (const m of clean.matchAll(/upstream\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}/g)) {
+    out[m[1]] = [...m[2].matchAll(/server\s+([^\s;]+)/g)].map((x) => x[1]);
+  }
+  return out;
+}
+
+/** The host-path regexes of the game server's `location ~ ^/(?<game_host>...)/` blocks. */
+export function nginxHostLocations(text) {
+  const clean = text.replace(/#[^\n]*/g, "");
+  return [...clean.matchAll(/location\s+~\s+(\^\/\(\?<game_host>[^)]*\)\/[^\s{]*)\s*\{/g)].map((m) => m[1]);
+}
+
+/** @returns {string[]} problems (empty = ok) */
+export function checkHosts(compose, nginxText) {
+  const problems = [];
+  const hosts = gameHosts(compose);
+  if (hosts.length === 0) problems.push("no game host in the compose model (enable the blue and green profiles)");
+  const seen = { id: new Map(), path: new Map(), port: new Map() };
+  for (const h of hosts) {
+    if (!h.id) problems.push(`${h.service}: GAME_SERVER_ID is empty`);
+    if (h.labelId !== h.id) problems.push(`${h.service}: label spoils.game-server-id "${h.labelId}" ≠ GAME_SERVER_ID "${h.id}"`);
+    if (!PATH_RE.test(h.path)) problems.push(`${h.service}: GAME_HOST_PATH "${h.path}" is not /h<N> or /h<N>b`);
+    if (h.labelPath !== h.path) problems.push(`${h.service}: label spoils.host-path "${h.labelPath}" ≠ GAME_HOST_PATH "${h.path}"`);
+    if (h.colour !== "blue" && h.colour !== "green") problems.push(`${h.service}: label spoils.colour must be blue or green`);
+    else if (PATH_RE.test(h.path) && (PATH_RE.exec(h.path)[2] === "b") !== (h.colour === "green")) {
+      problems.push(`${h.service}: path ${h.path} does not match colour ${h.colour} (green paths end in b)`);
+    }
+    if (h.port == null) problems.push(`${h.service}: needs exactly one published port for the game port`);
+    for (const [key, value] of [["id", h.id], ["path", h.path], ["port", h.port]]) {
+      if (value == null || value === "") continue;
+      const prev = seen[key].get(value);
+      if (prev) problems.push(`duplicate ${key === "id" ? "GAME_SERVER_ID" : key} ${value}: ${prev} and ${h.service}`);
+      else seen[key].set(value, h.service);
+    }
+  }
+  // Each blue host has its green twin (same tiles move between them on a release).
+  const blue = hosts.filter((h) => h.colour === "blue").map((h) => h.path);
+  const green = hosts.filter((h) => h.colour === "green").map((h) => h.path);
+  for (const p of blue) if (!green.includes(`${p}b`)) problems.push(`blue host ${p} has no green twin ${p}b`);
+  for (const p of green) if (!blue.includes(p.slice(0, -1))) problems.push(`green host ${p} has no blue twin ${p.slice(0, -1)}`);
+  for (const [colour, list] of [["blue", hosts.filter((h) => h.colour === "blue")], ["green", hosts.filter((h) => h.colour === "green")]]) {
+    const images = new Set(list.map((h) => h.image));
+    if (images.size > 1) problems.push(`${colour} hosts run different images: ${[...images].join(", ")}`);
+  }
+
+  if (nginxText != null) {
+    const ups = nginxUpstreams(nginxText);
+    const locations = nginxHostLocations(nginxText);
+    if (locations.length === 0) problems.push("nginx: no `location ~ ^/(?<game_host>...)/` block for the game hosts");
+    for (const h of hosts) {
+      const seg = h.path.slice(1);
+      const want = `127.0.0.1:${h.port}`;
+      const got = ups[`game_${seg}`];
+      if (!got) problems.push(`nginx: no upstream game_${seg} for ${h.service}`);
+      else if (got.length !== 1 || got[0] !== want) problems.push(`nginx: upstream game_${seg} is ${got.join(" ")}, compose publishes ${want}`);
+      for (const re of locations) {
+        if (!new RegExp(re).test(`${h.path}/matchmake/joinById/x`)) problems.push(`nginx: location ${re} does not route ${h.path}/`);
+      }
+    }
+    const hostSegs = new Set(hosts.map((h) => `game_${h.path.slice(1)}`));
+    for (const name of Object.keys(ups)) {
+      if (name.startsWith("game_") && !hostSegs.has(name)) problems.push(`nginx: upstream ${name} has no game host in compose`);
+    }
+    const web = webPorts(compose).map((p) => `127.0.0.1:${p}`);
+    const webUp = (ups.spoils_web ?? []).slice().sort();
+    if (web.length < 2) problems.push(`compose: expected two web containers, found ${web.length}`);
+    if (webUp.join(" ") !== web.slice().sort().join(" ")) {
+      problems.push(`nginx: upstream spoils_web is [${webUp.join(" ")}], compose publishes [${web.join(" ")}]`);
+    }
+  }
+  return problems;
+}
+
+function main(argv) {
+  let composePath = null;
+  let nginxPath = path.resolve(here, "../nginx/spoils.conf");
+  let list = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--compose-json") composePath = argv[++i];
+    else if (a === "--nginx") nginxPath = argv[++i];
+    else if (a === "--list") list = argv[++i];
+    else {
+      console.error(`[check-hosts] unknown argument ${a}`);
+      return 3;
+    }
+  }
+  if (!composePath) {
+    console.error("[check-hosts] --compose-json <file|-> is required");
+    return 3;
+  }
+  let compose;
+  try {
+    compose = JSON.parse(readFileSync(composePath === "-" ? 0 : composePath, "utf8"));
+  } catch (e) {
+    console.error(`[check-hosts] cannot read the compose model: ${e.message}`);
+    return 3;
+  }
+  const problems = checkHosts(compose, readFileSync(nginxPath, "utf8"));
+  if (problems.length > 0) {
+    for (const p of problems) console.error(`[check-hosts] ${p}`);
+    return 1;
+  }
+  if (list) {
+    for (const h of gameHosts(compose).filter((x) => x.colour === list)) console.log(`${h.service} ${h.id} ${h.path} ${h.port}`);
+  } else {
+    console.log(`[check-hosts] ok: ${gameHosts(compose).length} game hosts, unique ids, ports and paths; nginx matches`);
+  }
+  return 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}
