@@ -734,41 +734,79 @@ CHECK знака для компенсаций; отзыв `UPDATE`/`DELETE` н�
 (до него — адаптер одной ноги). **Параллельно с:** WP-5, WP-12, WP-14 (web).
 **Статус (14.10): сделано** в ветке `wp-11-season-engine` (от `hex-world` после WP-17-prep; не влито, не выкачено). Как
 устроено — GS §3.1; выкатка — `OPERATIONS.md` «Сезон v1». Файлы: `lib/season/{points,award,session-summary,board,holders,
-claims,digest,week-close,roster-lock,marks,views,start,config,types,season}.ts`, маршруты `app/api/season/{board,board/me,
-rules,digests}`, cron `season-week-close` (00:10 UTC) и `season-roster-lock` (каждый час), `app/api/admin/season/marks` и
-кнопки `app/admin/integrity/season-marks.tsx`, `lib/admin/invariants/season.ts` (4 проверки, строка в реестре),
+claims,digest,week-close,roster-lock,marks,views,start,config,types,season,top3-feed}.ts`, маршруты `app/api/season/{board,
+board/me,rules,digests}`, cron `season-week-close` (00:10 UTC; закрытие недель, снимок доски дня, строки ленты
+`season_top3`) и `season-roster-lock` (каждый час), `app/api/admin/season/marks` и кнопки
+`app/admin/integrity/season-marks.tsx`, `lib/admin/invariants/season.ts` (6 проверок, строка в реестре),
 `scripts/season-start.ts` (строка S1 в день запуска — вместо `SPOILS_PRESEASON=0`), миграция 037 (+ триггер «журнал только
-дописывается»), блок `// --- WP-11 ---` в `schema.ts`; вызов в `raids.ts` (`awardSessionPoints`, + `freeKit`, `level`,
-`scoredItemIds`; V — `foundJunkValue`: найденный хлам по базовой цене книги, без `autosell_mult` и ×0,5 бесплатного кита;
-`scored_at` ставит `award.ts` вместе со строкой `extract`). Shared: копии v0 из `season.ts` удалены (остались
+дописывается», `lock_user_id`, строка changelog `engine` для `s0`), блок `// --- WP-11 ---` в `schema.ts`; в `raids.ts` —
+только вызов (см. «Правки в файлах других пакетов»). Shared: копии v0 из `season.ts` удалены (остались
 `SEASON.PASS_USD_CENTS`, `LEADERBOARD_SIZE` — ссылка на книгу, `PRESEASON_NOTE` — из `preseasonBannerLabel`,
-`seasonWeek`/`seasonDay` и устаревшие псевдонимы книги для файлов WP-15, п. 187); в книгу — `tieLabel`,
-`voidedPointsLabel`, коды `row_cap` (P-10) и `sanctioned` (§8.4). Проверка дрейфа (`scripts/db/schema-drift.sh --base
-hex-world`): A и B ok.
+`seasonWeek`/`seasonDay` и два устаревших псевдонима книги для файлов WP-15 — ссылки на книгу, не копии чисел, п. 187); в
+книгу — `tieLabel`, `voidedPointsLabel`, коды `row_cap` (P-10) и `sanctioned` (§8.4). Проверка дрейфа
+(`scripts/db/schema-drift.sh --base hex-world`): A и B ok.
 - **Доработка (14.10, после ревью):** снятие глобального удержания `release_paused` (п. 182); `board/me` — своя строка и
   ниже топ-100, доля через `prizeSplit` (потолок, ушедшие после T−21) и Z-7 против мест 1–3 (п. 183–184); `pvpProvisional`
   / `weekClosed` (п. 186); `joined_after_lock` (п. 185); дайджест с `−X pts (rule N)`; инварианты §8.10
-  `season_scored_items` и `season_roster_score` (6 проверок); A-11 WP-13 (`loadCapWeeks`) берёт прошлую неделю сезона с
-  любого дня недели. Тесты: `season-v1.test.ts` 25, в `preseason.test.ts` — V по базовой цене через `applyExit` и
-  инвариант `scored_at`, в `integrity-contracts.test.ts` — окно A-11 для недели с четверга.
-- **Тесты плана** — `apps/web/src/lib/season/season-v1.test.ts` (20): журнал §9.5 из строк (128 / 118, донат — функцией
-  книги), §9.2–§9.3 (8 630 / 2 595 / 8 483, подпись недели), излом и 10 лучших недель (доска = функции книги), деление
-  аккаунта на N (свойство + общий потолок связанных), поправки PvP P-12, уникальность мест с `reached_at`, уход до T−21 /
-  после / кик / переход кикнутого, снимок состава один раз, связанные — один потолок и один P-8, кэш недели = журнал,
-  стабильный дайджест, право на приз Z-1…Z-7, hold / release / void с проверкой флага и аудитом, пауза, сезоны и S1,
-  API, миграция 037 на откатываемой копии (идемпотентна, триггер, CHECK знака). `preseason.test.ts` и `season.test.ts`
-  переведены на v1 (фикстуры: уровень 5, своё снаряжение, легитимные гильдии; блокировки v1); два теста слияния WP-13
-  сеют журнал, а не кэш недели.
+  `season_scored_items` и `season_roster_score`; A-11 WP-13 (`loadCapWeeks`) берёт прошлую неделю сезона с любого дня
+  недели. Тесты: в `preseason.test.ts` — V по базовой цене через `applyExit` и инвариант `scored_at`, в
+  `integrity-contracts.test.ts` — окно A-11 для недели с четверга.
+- **Доработка 2 (14.10, второе ревью):**
+  - слияние после T−21 больше не двигает замороженный счёт: строка сопоставляется держателям по
+    `coalesce(lock_user_id, user_id)` (доска, `reached_at`, вклад участника, P_u, инвариант `season_roster_score`), а
+    `lock_user_id` пишет триггер 037 при первой перепривязке после блокировки сезона строки (п. 188);
+  - все значения сезона по умолчанию читают таблицу `seasons` (`seasonNow`): продажа пропуска (`season_over`), блокировка
+    слияний T−21 (`merge.ts` через `redeem.ts`), счётчики verified в `guild.ts`, срок закрепления реплея, аудит чтения,
+    `/season`; `currentSeason()` устарела и вызывается только при ошибке чтения базы (п. 189);
+  - производитель строки ленты `season_top3` (`lib/season/top3-feed.ts`, раз в сутки по снимку доски, п. 190; до WP-14 —
+    заглушка `postFeedStub`);
+  - недели `s0` до деплоя 037 закрываются без P-11 для связанных и P-12 — по строке changelog `engine` (GS §0.3, п. 191);
+  - `raids.ts` сведён к вызову, `staff.ts` — к смене импорта (п. 192).
+- **Тесты плана** — `apps/web/src/lib/season/season-v1.test.ts` (34): журнал §9.5 из строк (128 / 118, донат — функцией
+  книги); §9.2 из строк (8 630 / 2 595, подпись недели); §9.3 из строк: A (9 610 → 8 483), B (1 900, в 4,5 раза меньше
+  [IW]), D (две гильдии по 9 900 → 8 570 позади [IW], одна 19 100 → 11 330 и #1), F (парковка до и после T−21), K (уход
+  топ-вкладчика на T−5: счёт тот же, доля — в фонд), L (два связанных аккаунта сверх `ACCOUNT_WEEK_MAX` — один потолок);
+  излом и 10 лучших недель (доска = функции книги), деление аккаунта на N (свойство + общий потолок связанных), поправки
+  PvP P-12, уникальность мест с `reached_at`, уход до T−21 / после / кик / переход кикнутого, снимок состава один раз,
+  связанные — один потолок и один P-8, кэш недели = журнал, стабильный дайджест, право на приз Z-1…Z-7, hold / release /
+  void с проверкой флага и аудитом, пауза, сезоны и S1, API, миграция 037 на откатываемой копии (идемпотентна, триггер,
+  CHECK знака, `lock_user_id`, строка `engine`); слияние после T−21 (гильдии вне топ-10) и до него через `executeMerge` с
+  триггером 037; лента `season_top3`; неделя до `engine` без поправок; ни один исходник не читает `currentSeason()`, кроме
+  ветки ошибки; продажа пропуска после конца сезона. `preseason.test.ts` и `season.test.ts` переведены на v1 (фикстуры:
+  уровень 5, своё снаряжение, легитимные гильдии; блокировки v1); два теста слияния WP-13 сеют журнал, а не кэш недели.
+- **Правки в файлах других пакетов (§0.3)** — только то, без чего сезон v1 не работает:
+  - `lib/inventory/raids.ts` (WP-11 — волна 2): импорт `awardSessionPoints` и `foundJunkValue`, блок вызова (+ `freeKit`,
+    `level`, `scoredItemIds`; `scored_at` ставит `award.ts` вместе со строкой `extract`, п. 181) и значение `foundHaulCr`
+    — V по базовой цене книги (`lib/season/session-summary.ts` `foundJunkValue`, без `autosell_mult` и ×0,5 бесплатного
+    кита); `foundJunkCr` удалён (его заменила эта функция, тест — в `economy.test.ts`);
+  - `lib/account/merge.ts` (WP-12): импорт `seasonNow` и значения сезона по умолчанию (4 сигнатуры, 2 строки); при
+    вливании WP-12 оставить его импорты и добавить `seasonNow`. Перепривязку строк журнала WP-11 не трогает: `orig_user_id`
+    и `lock_user_id` заполняет триггер 037;
+  - `lib/guild/guild.ts` (WP-12): три строки `seasonId` → `(await seasonNow(...)).id`; новая строка WP-12
+    `const season = currentSeason()` при вливании становится `await seasonNow(db, now)` (иначе падает тест-сканер);
+  - WP-13 (влит в `hex-world`): `lib/integrity/{audit,replay-pins,run,track-marks,reauth-route}.ts` и маршруты
+    `app/api/{admin/integrity/{dossier,payouts,sanctions},integrity/crash,account/payout-dest,wallet/link}` — `seasonNow`
+    вместо `currentSeason()`; `detectors/sessions.ts` — окно A-11 для недель сезона с любого дня (контракт A-11 этого
+    раздела); `invariants/staff.ts` — импорт `PRESEASON_ID` (v0-копию `SEASON.PRESEASON_ID` план велел убрать);
+    `app/admin/integrity/page.tsx` — две строки вызова кнопок (как в плане), одна строка `SeasonPause` в шапке (глобальной
+    паузе нужно одно место на странице) и `seasonNow`;
+  - `app/season/page.tsx` (WP-15): `seasonNow` в метаданных и ветке ошибки, `seasonRulesDto()` вместо псевдонима
+    `SEASON_RULES` (псевдоним удалён) — без этого заголовок `/season` на холодном процессе брал env.
 - **Заглушки и хвосты.** Держатели счёта — адаптер WP-13 `membershipSpans` + правило книги: с таблицей WP-12
   `guild_member_history` — полный M-8 (тест создаёт её сам, если её нет), без неё — «текущие участники». После вливания
   WP-12: `lib/guild/holders.ts` WP-12 и `holders.ts` WP-11 дают одно и то же; доска WP-12 v0 (`nonHolderPairs`,
   `totalsCte` в `points.ts`) при слиянии заменяется доской v1 (`boardTopGuildIds` экспортируется из `points.ts` для
-  `members.ts` / `merge.ts`). Очки за ресурсы (P-4, P-5, P-9), `resource-score`, `bySource.donate` с базы — WP-10;
+  `members.ts` / `merge.ts`). Строка ленты `season_top3`: до WP-14 по умолчанию `postFeedStub` (ничего не пишет, ответ
+  cron перечисляет сдвиги); при вливании WP-14 — `postFeed` из `lib/world/events.ts` по умолчанию в `top3-feed.ts` (одна
+  строка, форма записи — `FeedPost` WP-14); сервер строки — `feedWorld()` (`SPOILS_WORLD_ID`, `eu1`), с WP-12 / WP-7 —
+  домашний сервер гильдии. Очки за ресурсы (P-4, P-5, P-9), `resource-score`, `bySource.donate` с базы — WP-10;
   `baseLevel` / `homeServer` строки доски — WP-12 / WP-7; ноги и id входа жертвы — WP-8 (`awardSummary` уже принимает
-  многоногую сводку; уники в V — `scoredItemIds`); вкладка Season и `/season` на DTO v1 — WP-15 (вместе с удалением
-  псевдонимов п. 187, подписями `pvpProvisional`, `joined_after_lock` и строк `voided` дайджеста); закрепление реплеев WP-13
-  (`replay-pins.ts`) ищет гильдии прошлой недели по понедельнику — с недели S1, начатой не в понедельник, ей нужен
-  `weekDateOf` сезона (WP-16). A-11 (`loadCapWeeks`) это уже не касается: окно — недели, начатые не раньше 13 дней назад.
+  многоногую сводку; уники в V — `scoredItemIds`); вкладка Season и `/season` на DTO v1 — WP-15 (вместе с удалением двух
+  оставшихся псевдонимов п. 187, подписями `pvpProvisional`, `joined_after_lock` и строк `voided` дайджеста); закрепление
+  реплеев WP-13 (`replay-pins.ts`) ищет гильдии прошлой недели по понедельнику — с недели S1, начатой не в понедельник, ей
+  нужен `weekDateOf` сезона (WP-16). A-11 (`loadCapWeeks`) это уже не касается: окно — недели, начатые не раньше 13 дней
+  назад. Новые вызовы `currentSeason()` в ветках WP-12 / WP-14 (`guild.ts`, `lib/chat/channels.ts`) при вливании
+  переводятся на `await seasonNow(db)` — тест-сканер в `season-v1.test.ts` их найдёт.
 
 ### WP-12. База гильдии и членство (web; можно выкатить до гексов без доната)
 **Цель.** GS §4–§5: уровни, апгрейд, склад базы, паёк (с L1) и топливо, общий склад, слоты косметики и мастерская,
@@ -801,6 +839,10 @@ T−21 (уход, кик, вступление в другую гильдию).
 вкладчиков, ≥ 3 гильдий за сезон) и состав T−21 для Z-9; таблица не по контракту — алерт `schema_mismatch` ночного
 прогона. Тесты WP-13 `lib/integrity/integrity-contracts.test.ts` («A-7 on WP-12's history», «from the roster lock on, the
 T−21 roster counts») создают таблицу сами — после вливания WP-12 убрать из них `create table` и прогнать на настоящей.
+**От WP-11 (п. 188–189):** `merge.ts` — WP-11 сменил только импорт (`seasonNow`) и значения сезона по умолчанию; строки
+журнала по-прежнему перепривязывает одно `update season_points set user_id`, `orig_user_id` и `lock_user_id` пишет триггер
+037 (держатель строки после T−21 — аккаунт снимка). Новые `currentSeason()` WP-12 (`getGuildState` и др.) при вливании —
+`await seasonNow(db, now)`.
 **Зависит от:** WP-2, WP-13 (`merge.ts`). **Параллельно с:** WP-5, WP-11, WP-14 (web).
 
 ### WP-13. Целостность и анти-абуз (main)
@@ -946,6 +988,10 @@ WP-3) делаются строкой вызова после ребейза (§
 комнаты — `tileTickerText` (`CHAT.TILE_TICKER`), подпись запрета Global — `CHAT.LOCKED_NEW_LABEL` (собрана из
 `GLOBAL_WRITE`), строка медленного режима — `slowModeLabel(gapMs)`; срок хранения удалённых офицером строк —
 `CHAT.CHANNELS.guild.deletedKeepMs`.
+**От WP-11 (п. 190):** производитель `season_top3` уже есть — `apps/web/src/lib/season/top3-feed.ts` (раз в сутки из
+cron `season-week-close`); при вливании поставить `postFeed` из `lib/world/events.ts` по умолчанию вместо `postFeedStub`
+(форма записи — `FeedPost`), `feedWorld()` заменить на `chatWorld()`; `lib/chat/channels.ts` — `await seasonNow(db)`
+вместо `currentSeason()` (п. 189).
 **Зависит от:** WP-13 (миграция 039); клиент и лента в рейде — WP-7, WP-9. **Параллельно с:** web — WP-5, WP-11,
 WP-12; клиент — WP-10, WP-16, WP-17.
 
@@ -971,8 +1017,8 @@ WP-12; клиент — WP-10, WP-16, WP-17.
 от этого правила освобождён.
 **От WP-11 (п. 187):** `season-tab.tsx` и `season-live.tsx` — подпись тай-брейка из `row.tieLabel` (не `SEASON_TIE_LABEL`),
 `season-landing.tsx` — `SEASON_RULES.LENGTH_DAYS` (не `SEASON.S1_LENGTH_DAYS`; файл тогда попадает под `ui-numbers` —
-его тексты с числами собрать функциями книги), `app/season/page.tsx` — `seasonRulesDto()` и `await seasonNow(db)` в
-metadata (не `SEASON_RULES` и `currentSeason()`); после этого удалить три псевдонима. Подписи новых полей DTO:
+его тексты с числами собрать функциями книги); после этого удалить два псевдонима (`app/season/page.tsx` WP-11 уже
+перевёл на `seasonRulesDto()` и `seasonNow`, п. 189). Подписи новых полей DTO:
 `pvpProvisional` (PvP недели до закрытия — `provisional`), ключ раскрытия `joined_after_lock`, `voided[].label`
 дайджестов (`voidedPointsLabel`).
 **Зависит от:** WP-11. **Параллельно с:** WP-8, WP-9.
@@ -1543,8 +1589,29 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 186. PvP доски `provisional` — засчитанный PvP недель без дайджеста (`pvpProvisional` строки, `weekClosed` DTO); дайджест
     несёт аннулирование по правилам (`voidedByRule`, строки `−X pts (rule N)`), правило не входит в хэшируемую строку (да).
     GS §2.8, §8.7
-187. WP-11 не правит файлы WP-1 / WP-15 (`season-tab.tsx`, `season-live.tsx`, `season-landing.tsx`, `app/season/page.tsx`,
-    §0.3): для них оставлены устаревшие псевдонимы книги — `SEASON_TIE_LABEL`, `SEASON.S1_LENGTH_DAYS` (shared) и
-    `SEASON_RULES` (`lib/season/season.ts`); WP-15 переводит эти файлы на `tieLabel` / `SEASON_RULES.LENGTH_DAYS` /
-    `seasonRulesDto()` / `seasonNow(db)` и удаляет псевдонимы (да). Plan §0.3
+187. WP-11 не переводит файлы WP-1 / WP-15 (`season-tab.tsx`, `season-live.tsx`, `season-landing.tsx`,
+    `season-copy.test.ts`, §0.3) на DTO v1: для них оставлены два устаревших псевдонима книги — `SEASON_TIE_LABEL` и
+    `SEASON.S1_LENGTH_DAYS` (shared, ссылки на `TIE_STEP_LABEL` и `SEASON_RULES.LENGTH_DAYS`, не копии); WP-15 переводит эти
+    файлы на `tieLabel` / `SEASON_RULES.LENGTH_DAYS` / `seasonRulesDto()` и удаляет псевдонимы. Псевдоним `SEASON_RULES` в
+    `lib/season/season.ts` удалён: `app/season/page.tsx` правится ради `seasonNow` (п. 189) и берёт `seasonRulesDto()` (да).
+    Plan §0.3
+188. Держатель строки журнала — `coalesce(lock_user_id, user_id)`: слияние до блокировки T−21 переносит строки к
+    основному аккаунту вместе с членством и историей (они идут к нему же), слияние после блокировки оставляет строку за
+    аккаунтом из снимка состава (`lock_user_id` пишет триггер 037 при первой перепривязке после `roster_lock_at` сезона
+    строки), цепочка слияний через блокировку держит аккаунт снимка (да). Вариант — всегда `coalesce(orig_user_id,
+    user_id)`: тогда слияние до блокировки, при котором членство вторичного переходит к основному, выносит очки вторичного
+    из счёта (`left`). GS §5.7, M-8
+189. Все значения сезона по умолчанию — `await seasonNow(db)` (таблица `seasons`); `currentSeason()` устарела и вызывается
+    только в ветке ошибки чтения базы (`/season`), тест сканирует исходники; env `SPOILS_PRESEASON` / `SPOILS_SEASON_END`
+    читается только базой без строк `seasons` (да). GS §1
+190. Строка ленты `season_top3` — раз в сутки по снимку доски (cron `season-week-close`, 00:10 UTC, только первый прогон
+    дня): гильдия, которая стоит на месте 1–3 доски и в прошлом снимке стояла ниже или не стояла; в предсезоне и для
+    распущенной гильдии — нет; сервер строки — `SPOILS_WORLD_ID` (`eu1`), пока нет домашнего сервера гильдии (да).
+    Вариант — сразу при смене места (лента стала бы радаром, HW §11.1 против). HW §11.1
+191. Недели `s0`, начатые до деплоя 037, закрываются без P-11 для связанных и без P-12 (кэш и дайджест — да): строка
+    changelog `engine` v0 → v1 с `effective_week` = неделя после деплоя (миграция 037), `closeWeek` читает её
+    (`engineFromWeek`); у S1 строки нет — поправки с первой недели (да). Вариант — закрывать все недели `s0` по v1 задним
+    числом (призов в `s0` нет, но правила менялись бы назад). GS §0.3
+192. Правки WP-11 в файлах других пакетов — только без которых сезон v1 не работает, список — в статусе WP-11 «Правки в
+    файлах других пакетов»; в `raids.ts` — импорт, блок вызова и значение V (п. 181), `foundJunkCr` удалён (да). Plan §0.3
 
