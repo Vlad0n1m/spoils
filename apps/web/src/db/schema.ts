@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type {
   BossKind,
   EntryResponse,
+  ExitTelemetry,
   ExitType,
   JunkSellLine,
   LoadoutEntry,
@@ -9,6 +10,7 @@ import type {
   MatchEndParticipant,
   MatchEndReport,
   PlayerExitReport,
+  SanctionKind,
   SettledItem,
   XpLine,
 } from "@extract/shared";
@@ -133,6 +135,12 @@ export const users = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
+    // --- WP-13 --- (migration 039, GS §8.8)
+    /** Bumped by «Log out everywhere» and an admin reset: a session stamped with a lower epoch is over (caller()). */
+    sessionEpoch: integer("session_epoch").notNull().default(0),
+    /** SPOILS payout destination (Z-6): `sol:<wallet>` or `idos:<iDos user id>`; set with a re-auth (lib/integrity/payout-dest.ts). */
+    payoutDest: text("payout_dest"),
+    payoutDestAt: timestamp("payout_dest_at", { withTimezone: true }),
   },
   (t) => ({
     emailIdx: uniqueIndex("users_email_idx").on(t.email),
@@ -150,6 +158,8 @@ export const users = pgTable(
     creditsNonNeg: check("users_credits_non_negative", sql`${t.credits} >= 0`),
     /** A typo in the grant SQL ('Admin') fails loudly instead of silently granting nothing. */
     roleKnown: check("users_role_known", sql`${t.role} is null or ${t.role} = 'admin'`),
+    // --- WP-13 --- (migration 039)
+    payoutDestKind: check("users_payout_dest_kind", sql`${t.payoutDest} is null or ${t.payoutDest} ~ '^(sol|idos):.+$'`),
   }),
 );
 
@@ -629,6 +639,8 @@ export const raidExits = pgTable(
     carriedAt: timestamp("carried_at", { withTimezone: true }),
     /** Guest save prompt (migration 025, lib/world/me.ts guestSave): when the lobby asked this guest to register. */
     savePromptAt: timestamp("save_prompt_at", { withTimezone: true }),
+    // --- WP-13 --- (migration 039): the exit's A-11 counters (PlayerExitReport.telemetry, clamped by report-schemas.ts).
+    telemetry: jsonb("telemetry").$type<ExitTelemetry>(),
   },
   (t) => ({
     user: index("raid_exits_user_idx").on(t.userId, t.at),
@@ -1374,7 +1386,8 @@ export const replayChunks = pgTable(
     bytes: integer("bytes").notNull(),
     rawBytes: integer("raw_bytes").notNull(),
     final: boolean("final").notNull().default(false),
-    data: bytea("data").notNull(),
+    /** The chunk; null when it lives on disk (REPLAY_DIR, WP-13 migration 039: <dir>/<match_id>/<seq>.bin). */
+    data: bytea("data"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => ({
@@ -2029,5 +2042,206 @@ export const seasonGuildWeeks = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.seasonId, t.guildId, t.week] }),
     nonneg: check("season_guild_weeks_nonneg", sql`${t.points} >= 0 and ${t.bonus} >= 0`),
+  }),
+);
+
+// ---------------------------------------------------------------------------- integrity (WP-13)
+// --- WP-13 --- (migration 039; docs/GUILD_SEASON_RULES.md §8, docs/HEX_WORLD.md §13)
+
+/**
+ * Session marks (GS §8.2): per account, UTC day and kind, an HMAC (INTEGRITY_HASH_SECRET, salt = the
+ * season) of the network prefix, the device fingerprint or the visitor cookie — never the value.
+ * Kept INTEGRITY.MARKS.RETENTION_DAYS (the integrity cron deletes older days). Not a FK: guests.
+ */
+export const sessionMarks = pgTable(
+  "session_marks",
+  {
+    userId: uuid("user_id").notNull(),
+    day: date("day").notNull(),
+    kind: text("kind").$type<"ip" | "dev" | "visitor">().notNull(),
+    hash: text("hash").notNull(),
+    salt: text("salt").notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true }).defaultNow().notNull(),
+    lastAt: timestamp("last_at", { withTimezone: true }).defaultNow().notNull(),
+    hits: integer("hits").notNull().default(1),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.day, t.kind, t.hash] }),
+    match: index("session_marks_match_idx").on(t.kind, t.hash, t.day),
+    day: index("session_marks_day_idx").on(t.day),
+    kindKnown: check("session_marks_kind", sql`${t.kind} in ('ip', 'dev', 'visitor')`),
+  }),
+);
+
+/** Funding root of a linked wallet (lib/integrity/roots.ts): the source of its first incoming SOL, INTEGRITY.ROOT_HOPS back. */
+export const walletRoots = pgTable(
+  "wallet_roots",
+  {
+    wallet: text("wallet").primaryKey(),
+    status: text("status").$type<"pending" | "resolved" | "whitelisted" | "unknown" | "failed">().notNull().default("pending"),
+    /** Funders, nearest first (each { wallet, sig }). */
+    path: jsonb("path").$type<Array<{ wallet: string; sig: string }>>().notNull().default(sql`'[]'::jsonb`),
+    root: text("root"),
+    firstSig: text("first_sig"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    checkedAt: timestamp("checked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    root: index("wallet_roots_root_idx").on(t.root).where(sql`root is not null`),
+    status: index("wallet_roots_status_idx").on(t.status, t.checkedAt),
+    statusKnown: check("wallet_roots_status", sql`${t.status} in ('pending', 'resolved', 'whitelisted', 'unknown', 'failed')`),
+  }),
+);
+
+/** One evidence entry of a pair (lib/integrity/graph.ts): the signal, a match label (never a raw value), when, from where. */
+export interface AccountLinkEvidence {
+  signal: string;
+  detail: string;
+  at: number;
+  source: string;
+}
+
+/** A pair of accounts (user_lo < user_hi) and its direct strong signals; linked = weight ≥ INTEGRITY.LINK_MIN_WEIGHT (GS §8.2). */
+export const accountLinks = pgTable(
+  "account_links",
+  {
+    userLo: uuid("user_lo").notNull(),
+    userHi: uuid("user_hi").notNull(),
+    weight: smallint("weight").notNull().default(0),
+    linked: boolean("linked").notNull().default(false),
+    evidence: jsonb("evidence").$type<AccountLinkEvidence[]>().notNull().default(sql`'[]'::jsonb`),
+    firstAt: timestamp("first_at", { withTimezone: true }).defaultNow().notNull(),
+    linkedAt: timestamp("linked_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userLo, t.userHi] }),
+    hi: index("account_links_hi_idx").on(t.userHi),
+    order: check("account_links_order", sql`${t.userLo} < ${t.userHi}`),
+  }),
+);
+
+export type IntegrityFlagRow = typeof integrityFlags.$inferSelect;
+
+/** Detector findings (GS §8.3), idempotent by (rule, subject_id, window_key); evidence is merged per detector on a repeat. */
+export const integrityFlags = pgTable(
+  "integrity_flags",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    rule: text("rule").notNull(),
+    detector: text("detector").notNull(),
+    subjectKind: text("subject_kind").$type<"user" | "guild" | "pair">().notNull(),
+    subjectId: text("subject_id").notNull(),
+    side: text("side").$type<"killer" | "victim" | "self">().notNull(),
+    windowKey: text("window_key").notNull(),
+    seasonId: text("season_id"),
+    /** Accounts the flag is about (merge refusal, dossiers). */
+    userIds: uuid("user_ids").array().notNull(),
+    guildId: uuid("guild_id"),
+    status: text("status").$type<"open" | "dismissed" | "confirmed">().notNull().default("open"),
+    evidence: jsonb("evidence").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: uuid("resolved_by"),
+    resolution: text("resolution"),
+  },
+  (t) => ({
+    window: uniqueIndex("integrity_flags_window_idx").on(t.rule, t.subjectId, t.windowKey),
+    status: index("integrity_flags_status_idx").on(t.status, t.createdAt),
+    guild: index("integrity_flags_guild_idx").on(t.guildId).where(sql`guild_id is not null`),
+    subjectKind: check("integrity_flags_subject_kind", sql`${t.subjectKind} in ('user', 'guild', 'pair')`),
+    side: check("integrity_flags_side", sql`${t.side} in ('killer', 'victim', 'self')`),
+    statusKnown: check("integrity_flags_status", sql`${t.status} in ('open', 'dismissed', 'confirmed')`),
+  }),
+);
+
+/** Chat and season sanctions (GS §8.4); a live `ban` closes the account's sessions in caller(). */
+export const userSanctions = pgTable(
+  "user_sanctions",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    userId: uuid("user_id").notNull(),
+    kind: text("kind").$type<SanctionKind>().notNull(),
+    scope: text("scope").$type<"chat" | "season" | "account">().notNull(),
+    seasonId: text("season_id"),
+    reason: text("reason").notNull(),
+    until: timestamp("until", { withTimezone: true }),
+    source: text("source").$type<"auto" | "admin">().notNull(),
+    by: uuid("by"),
+    flagId: bigint("flag_id", { mode: "number" }),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedBy: uuid("revoked_by"),
+    revokeNote: text("revoke_note"),
+    appealId: bigint("appeal_id", { mode: "number" }),
+  },
+  (t) => ({
+    user: index("user_sanctions_user_idx").on(t.userId, t.at),
+    live: index("user_sanctions_live_idx").on(t.kind, t.userId).where(sql`revoked_at is null`),
+    kindKnown: check(
+      "user_sanctions_kind",
+      sql`${t.kind} in ('warn', 'strike', 'chat_hide', 'chat_mute', 'chat_shadow', 'chat_ban', 'name_reset', 'reports_ignored', 'no_points', 'no_prize', 'ban')`,
+    ),
+    scopeKnown: check("user_sanctions_scope", sql`${t.scope} in ('chat', 'season', 'account')`),
+    sourceKnown: check("user_sanctions_source", sql`${t.source} in ('auto', 'admin')`),
+  }),
+);
+
+/** One appeal per sanction (GS §8.4, HW §11.5). */
+export const sanctionAppeals = pgTable(
+  "sanction_appeals",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    sanctionId: bigint("sanction_id", { mode: "number" }).notNull(),
+    userId: uuid("user_id").notNull(),
+    text: text("text").notNull(),
+    status: text("status").$type<"open" | "upheld" | "granted">().notNull().default("open"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decidedBy: uuid("decided_by"),
+    decision: text("decision"),
+  },
+  (t) => ({
+    sanction: uniqueIndex("sanction_appeals_sanction_idx").on(t.sanctionId),
+    status: index("sanction_appeals_status_idx").on(t.status, t.at),
+    statusKnown: check("sanction_appeals_status", sql`${t.status} in ('open', 'upheld', 'granted')`),
+  }),
+);
+
+/** Replays kept past the retention (GS §8.5): never deleted while a pin holds (until null = no end). */
+export const replayPins = pgTable(
+  "replay_pins",
+  {
+    matchId: uuid("match_id").notNull(),
+    reason: text("reason").$type<"flag" | "weekly" | "admin">().notNull(),
+    ref: text("ref").notNull().default(""),
+    until: timestamp("until", { withTimezone: true }),
+    by: uuid("by"),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.matchId, t.reason, t.ref] }),
+    until: index("replay_pins_until_idx").on(t.until),
+    reasonKnown: check("replay_pins_reason", sql`${t.reason} in ('flag', 'weekly', 'admin')`),
+  }),
+);
+
+/** Quest SPOILS and the season pool (GS §8.9, lib/spoils-pay/faucet.ts): base units (read as text in SQL, like spoils_season_pool). */
+export const spoilsFaucet = pgTable(
+  "spoils_faucet",
+  {
+    userId: uuid("user_id").notNull(),
+    seasonId: text("season_id").notNull(),
+    receivedBase: bigint("received_base", { mode: "number" }).notNull().default(0),
+    idosSpentBase: bigint("idos_spent_base", { mode: "number" }).notNull().default(0),
+    poolSkippedBase: bigint("pool_skipped_base", { mode: "number" }).notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.seasonId] }),
+    nonneg: check("spoils_faucet_nonneg", sql`${t.receivedBase} >= 0 and ${t.idosSpentBase} >= 0 and ${t.poolSkippedBase} >= 0`),
   }),
 );
