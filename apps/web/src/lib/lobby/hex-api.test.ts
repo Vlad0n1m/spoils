@@ -79,6 +79,23 @@ describe("GET /api/client-config: the hex world flag (HW §15)", () => {
     assert.equal(hexFeatureOn(mock.data), true);
   });
 
+  it("a production build never falls back to the mock: the flag stays unanswered, the lobby keeps the Steppe", async () => {
+    const env = process.env as Record<string, string | undefined>;
+    const was = env.NODE_ENV;
+    env.NODE_ENV = "production";
+    try {
+      stubFetch(() => ({ status: 404, body: "<html>404</html>" }));
+      await assert.rejects(fetchClientConfig(), (e: unknown) => e instanceof WorldApiError && e.status === 404);
+      await assert.rejects(fetchWorldHex("eu1", NOW));
+      assert.equal(worldApiMode(), null, "still auto: never mock");
+      // `?world=mock` (or NEXT_PUBLIC_WORLD_API=mock) still forces the preview on purpose.
+      resetWorldApiMode("mock");
+      assert.equal((await fetchClientConfig()).source, "mock");
+    } finally {
+      env.NODE_ENV = was;
+    }
+  });
+
   it("forced live: a missing route is an error, never the mock", async () => {
     resetWorldApiMode("live");
     stubFetch(() => ({ status: 404, body: "<html>404</html>" }));
