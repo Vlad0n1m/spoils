@@ -1,0 +1,92 @@
+/**
+ * The rules book as data: every constant object of the world and season modules in one tree, and its
+ * canonical JSON (sorted keys, no functions). sha256 of that JSON is the public fingerprint of Rules
+ * v1.0 (scripts/rules-digest.mjs prints it; /season/rules shows the same hash). The hash is computed
+ * where node:crypto lives (the script, the web); this module stays browser-safe.
+ */
+import { CHAT, CHAT_CHANNEL_KINDS } from "./chat.js";
+import { BASE } from "./guild-base.js";
+import {
+  KOTH_CTL, LOAD, OIL, RES_ACQ, RES_EVENT_KINDS, RES_EVENT_STATES, RES_EVENTS, RES_MARKET, RES_MECH, RES_PLAN, RES_UNIT_STATES,
+  RESOURCE_KEYS, RESOURCE_NAME,
+} from "./resource-events.js";
+import {
+  POINT_SOURCES, PRIZE_BLOCKING_SANCTIONS, SANCTION_KINDS, SEASON_RULES, SEASON_RULES_V, TIE_STEP_LABEL, ZERO_REASON_LABEL,
+  ZERO_REASON_RULE, ZERO_REASONS,
+} from "./season-rules.js";
+import { BUDGET, CR_FLOW, INCOME_TARGETS, ITEM_SINKS, LOOT_SOURCES, MINT_TABLES, REGULATOR, RV, SHOP_GUARD, STAKE, TILE_SPOTS } from "./tile-loot.js";
+import {
+  BIOMES, DEEP_TIERS, EDGE_SLOTS, ENTRY, EVAC, GATE, GATE_DENY_FALLBACK, GATE_DENY_LABEL, GATE_FLAG, GATE_FLAG_LABEL, GATE_STATE,
+  GATE_STATE_LABEL, GATES_STALE_LABEL, GEN, HOP, HOP_STATES, NEWBIE, NPC_TILE, OPEN_LEVEL, SEAT, SERVER, SITE_KINDS, TILE,
+  TILE_TIERS, WIPE_ARROW, WORLD_MAP, WORLD_RULES_V,
+} from "./world-rules.js";
+
+/**
+ * Every exported constant of the rule modules, under its export name (rules-book.test.ts checks
+ * that none is missing): world-rules, resource-events, tile-loot and chat in `world`; season-rules
+ * and guild-base in `season`. Version strings are the parts' `version`.
+ */
+export const RULES_BOOK = {
+  world: {
+    version: WORLD_RULES_V,
+    // world-rules.ts
+    TILE_TIERS, DEEP_TIERS, EDGE_SLOTS, TILE, OPEN_LEVEL, SERVER, BIOMES, SITE_KINDS, GEN, NPC_TILE,
+    GATE_STATE, GATE_STATE_LABEL, GATE_DENY_LABEL, GATE_DENY_FALLBACK, GATE_FLAG, GATE_FLAG_LABEL, GATE, GATES_STALE_LABEL,
+    SEAT, HOP_STATES, HOP, EVAC, NEWBIE, ENTRY, WORLD_MAP, WIPE_ARROW,
+    // resource-events.ts
+    RES_EVENT_KINDS, RESOURCE_KEYS, RESOURCE_NAME, RES_EVENTS, RES_PLAN, LOAD, RES_MARKET, RES_ACQ, RES_UNIT_STATES, RES_EVENT_STATES,
+    KOTH_CTL, OIL, RES_MECH,
+    // tile-loot.ts
+    RV, STAKE, TILE_SPOTS, BUDGET, MINT_TABLES, LOOT_SOURCES, CR_FLOW, ITEM_SINKS, REGULATOR, INCOME_TARGETS, SHOP_GUARD,
+    // chat.ts
+    CHAT_CHANNEL_KINDS, CHAT,
+  },
+  season: {
+    version: SEASON_RULES_V,
+    // season-rules.ts
+    SEASON_RULES, POINT_SOURCES, ZERO_REASON_LABEL, ZERO_REASON_RULE, ZERO_REASONS, TIE_STEP_LABEL, SANCTION_KINDS,
+    PRIZE_BLOCKING_SANCTIONS,
+    // guild-base.ts
+    BASE,
+  },
+} as const;
+
+export type RulesPart = keyof typeof RULES_BOOK;
+
+/**
+ * Canonical JSON: object keys sorted, arrays in order, no whitespace; functions and undefined are
+ * dropped; non-finite numbers are refused (a rule must be a real number).
+ */
+export function canonicalJson(value: unknown): string {
+  const walk = (v: unknown, path: string): string => {
+    if (v === null) return "null";
+    switch (typeof v) {
+      case "number":
+        if (!Number.isFinite(v)) throw new Error(`rules: non-finite number at ${path}`);
+        return JSON.stringify(v);
+      case "string":
+      case "boolean":
+        return JSON.stringify(v);
+      case "bigint":
+        return JSON.stringify(v.toString());
+      case "object": {
+        if (Array.isArray(v)) return `[${v.map((x, k) => walk(x === undefined || typeof x === "function" ? null : x, `${path}[${k}]`)).join(",")}]`;
+        const keys = Object.keys(v as object)
+          .filter((k) => {
+            const x = (v as Record<string, unknown>)[k];
+            return x !== undefined && typeof x !== "function";
+          })
+          .sort();
+        return `{${keys.map((k) => `${JSON.stringify(k)}:${walk((v as Record<string, unknown>)[k], `${path}.${k}`)}`).join(",")}}`;
+      }
+      default:
+        return "null";
+    }
+  };
+  return walk(value, "$");
+}
+
+/** Canonical JSON of the whole book or one part ("world" — WORLD_RULES_V, "season" — SEASON_RULES_V). */
+export function rulesCanonicalJson(part?: RulesPart): string {
+  return canonicalJson(part ? RULES_BOOK[part] : RULES_BOOK);
+}
