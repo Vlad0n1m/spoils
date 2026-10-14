@@ -33,6 +33,7 @@ import {
   type SeatKind,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
+import { dropGuildChat, postGuildSystem } from "../chat/membership";
 import { seasonLocks, type SeasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { boardTopGuildIds } from "../season/points";
@@ -44,19 +45,9 @@ const DAY_MS = 86_400_000;
 
 // ---------------------------------------------------------------------------- the guild chat's system lines
 
-/** A system line in the guild chat ("X joined"); the history is trimmed to GUILD.CHAT_KEEP. */
+/** A system line in the guild chat ("X joined"): the guild's channel of WP-14's chat (lib/chat; trimmed by the chat-retention cron). */
 export async function systemLine(tx: Tx, guildId: string, body: string, now: number): Promise<void> {
-  await tx.execute(sql`
-    insert into guild_chat (guild_id, user_id, nickname, kind, body, created_at)
-    values (${guildId}::uuid, null, '', 'system', ${body.slice(0, GUILD.CHAT_MAX_CHARS)}, ${new Date(now)})`);
-  await trimChat(tx, guildId);
-}
-
-/** Keeps the newest GUILD.CHAT_KEEP lines of a guild. */
-export async function trimChat(q: Q, guildId: string): Promise<void> {
-  await q.execute(sql`
-    delete from guild_chat where guild_id = ${guildId}::uuid and id < (
-      select min(id) from (select id from guild_chat where guild_id = ${guildId}::uuid order by id desc limit ${GUILD.CHAT_KEEP}) k)`);
+  await postGuildSystem(tx, guildId, body, now);
 }
 
 async function nicknameOf(q: Q, userId: string): Promise<string> {
@@ -114,7 +105,7 @@ export async function addMember(tx: Tx, guildId: string, userId: string, role: G
   const r = await tx.execute(sql`
     insert into guild_members (user_id, guild_id, role, joined_at, chat_seen_id, recruit_since)
     values (${userId}::uuid, ${guildId}::uuid, ${role}, ${new Date(now)},
-            coalesce((select max(id) from guild_chat where guild_id = ${guildId}::uuid), 0), ${recruit ? new Date(now) : null})
+            coalesce((select max(id) from chat_messages where channel = 'guild:' || ${guildId}::text), 0), ${recruit ? new Date(now) : null})
     on conflict (user_id) do nothing
     returning user_id`);
   if (r.rows.length === 0) return false;
@@ -285,7 +276,7 @@ export async function disbandGuild(tx: Tx, guildId: string, now: number, season:
   await tx.execute(sql`delete from guild_members where guild_id = ${guildId}::uuid`);
   await tx.execute(sql`delete from guild_invites where guild_id = ${guildId}::uuid`);
   await tx.execute(sql`delete from guild_requests where guild_id = ${guildId}::uuid`);
-  await tx.execute(sql`delete from guild_chat where guild_id = ${guildId}::uuid`);
+  await dropGuildChat(tx, guildId);
   await tx.execute(sql`update guilds set disbanded_at = ${new Date(now)} where id = ${guildId}::uuid`);
 }
 

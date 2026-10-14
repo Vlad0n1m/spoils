@@ -13,6 +13,7 @@ import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { boardTopGuildIds } from "../season/points";
+import { mergeChat } from "../chat/membership";
 import { lastMemberBlock, removeMember } from "../guild/members";
 
 /**
@@ -513,7 +514,7 @@ async function mergeGuild(tx: Tx, P: string, S: string, now: Date, season: Seaso
     on conflict (user_id) do update set until = greatest(guild_cooldowns.until, excluded.until)`);
   await tx.execute(sql`delete from guild_cooldowns where user_id = ${S}::uuid`);
   await tx.execute(sql`update guilds set created_by = ${P}::uuid where created_by = ${S}::uuid`);
-  await tx.execute(sql`update guild_chat set user_id = ${P}::uuid where user_id = ${S}::uuid`);
+  await mergeChat(tx, P, S);
   await tx.execute(sql`delete from party_requests where from_id = ${S}::uuid`);
 }
 

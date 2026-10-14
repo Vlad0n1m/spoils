@@ -32,6 +32,7 @@ import type { Db, Tx } from "../inventory/db";
 import type { GrantHandler } from "../spoils-pay/grants";
 import { currentSeason } from "../season/config";
 import { verifiedSql } from "../season/verified";
+import { guildUnreadSql } from "../chat/channels";
 import { SEEKER_BADGE_SQL } from "../seeker/seeker";
 import { findUserByNickname, inRaidSql, lockUsers, ms, touchPresence, type Q } from "../social/common";
 import { comparePresence, presenceOf } from "../social/rules";
@@ -82,7 +83,7 @@ import type {
 
 export type GuildResult<T extends object = object> = ({ ok: true } & T) | { ok: false; code: GuildErrCode; until?: number };
 // The chat's system lines live with the membership code (members.ts); chat.ts and older callers import them here.
-export { systemLine, trimChat } from "./members";
+export { systemLine } from "./members";
 const fail = (code: GuildErrCode, until?: number) => ({ ok: false, code, ...(until ? { until } : {}) }) as const;
 
 export const GUILD_ACTIONS = [
@@ -267,8 +268,7 @@ export async function getGuildState(db: Db, me: string, now: number): Promise<Gu
     });
     const g = await db.execute<{ description: string; created_at: Date | string; unread: number | null }>(sql`
       select g.description, g.created_at,
-        (select count(*)::int from guild_chat c join guild_members me on me.user_id = ${self}::uuid
-          where c.guild_id = g.id and c.id > me.chat_seen_id and c.kind = 'msg' and c.user_id is distinct from me.user_id) as unread
+        (select ${guildUnreadSql(sql`me`)} from guild_members me where me.user_id = ${self}::uuid) as unread
       from guilds g where g.id = ${m.guildId}::uuid`);
     const officer = isOfficer(m.role);
     const invited = officer
@@ -377,8 +377,7 @@ export async function guildDot(q: Q, me: string, now: number): Promise<GuildDotD
   const r = await q.execute<{ tag: string | null; role: GuildRole | null; requests: number; unread: number; invites: number }>(sql`
     select g.tag, m.role,
       (select count(*)::int from guild_requests r where r.guild_id = m.guild_id) as requests,
-      (select count(*)::int from guild_chat c where c.guild_id = m.guild_id and c.id > m.chat_seen_id and c.kind = 'msg'
-         and c.user_id is distinct from m.user_id) as unread,
+      ${guildUnreadSql(sql`m`)} as unread,
       (select count(*)::int from guild_invites i join guilds ig on ig.id = i.guild_id
          where i.to_id = ${me}::uuid and i.expires_at > ${new Date(now)} and ig.disbanded_at is null) as invites
     from (select ${me}::uuid as uid) x

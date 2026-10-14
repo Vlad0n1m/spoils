@@ -309,7 +309,7 @@ describe("GS §4.2 and §5.2 on existing guilds and accounts", () => {
     const roles = await db.execute<{ user_id: string; role: string }>(sql`select user_id::text as user_id, role from guild_members where guild_id = ${g.id}::uuid`);
     const roleOf = (u: U) => roles.rows.find((x) => x.user_id === u.id)!.role;
     assert.deepEqual(os.map(roleOf), ["officer", "officer", "officer", "member", "member"], "the longest-standing keep the rank");
-    const chat = await db.execute<{ body: string }>(sql`select body from guild_chat where guild_id = ${g.id}::uuid and body like '%no officer seat%'`);
+    const chat = await db.execute<{ body: string }>(sql`select body from chat_messages where channel = ${`guild:${g.id}`} and body like '%no officer seat%'`);
     assert.equal(chat.rows.length, 2);
     assert.equal(await officerCapSweep(db, NOW + H), 0);
     // A higher base level holds more: nothing to do there.

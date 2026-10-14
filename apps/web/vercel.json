@@ -47,6 +47,10 @@
     {
       "path": "/api/cron/guild-pending",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/chat-retention",
+      "schedule": "0 * * * *"
     }
   ]
 }

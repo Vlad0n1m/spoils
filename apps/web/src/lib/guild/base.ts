@@ -44,6 +44,8 @@ import type { Db, Tx } from "../inventory/db";
 import { PARAM } from "../economy/params";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { lockUsers, ms, type Q } from "../social/common";
+import { chatWorld } from "../chat/channels";
+import { postFeed } from "../world/events";
 import { lockLiveGuild, memberRow, runDuePending, systemLine } from "./members";
 import { rationCheck } from "./ration";
 import { cosmeticsState, returnDeadOrders } from "./cosmetics";
@@ -155,6 +157,8 @@ const UPGRADE_ERR: Readonly<Record<UpgradeDeny, GuildErrCode>> = {
  * B-3: the leader or an officer raises the base to `to` — at once, under the guild and base row locks, only
  * from level to − 1 (a double click or a race upgrades once). The step's BP leave the store by
  * upgradePlan (the gate's resources first; oil never below 7 days of rations). No points move.
+ * After the commit the world feed gets `base_level` (HW §11.1: "[ABC] base reached level 3", also in Global;
+ * lib/world/events.ts postFeed with its gaps and merging) — a feed failure never undoes the upgrade.
  */
 export async function upgradeBase(db: Db, me: string, to: number, now: number, season: SeasonInfo = currentSeason()): Promise<BaseResult<{ level: number; label: string }>> {
   const self = me.toLowerCase();
@@ -162,7 +166,9 @@ export async function upgradeBase(db: Db, me: string, to: number, now: number, s
   if (!m) return { ok: false, code: "no_guild" };
   if (!isOfficer(m.role)) return { ok: false, code: "not_officer" };
   const params = await baseParams(db, season);
-  return db.transaction(async (tx) => {
+  /** The guild's tag under the guild's lock (the feed line names the guild as it is at the upgrade). */
+  let tag = m.tag;
+  const r = await db.transaction(async (tx) => {
     await lockUsers(tx, [self]);
     if (!(await lockLiveGuild(tx, m.guildId))) return { ok: false, code: "no_guild" } as const;
     const mine = await memberRow(tx, self);
@@ -180,14 +186,26 @@ export async function upgradeBase(db: Db, me: string, to: number, now: number, s
     await logBase(tx, m.guildId, self, "upgrade", { from: level, to: plan.to, costBp: plan.costBp, spend: plan.spend }, now);
     const label = baseLevelLabel(plan.to);
     await systemLine(tx, m.guildId, `The base is now ${label}`, now);
-    // TODO(WP-14): the world feed line `base_level` — HW §11.1 «Строки Feed»: `[ABC] base reached level 3`, also
-    // in Global; WP-12 produces it (plan WP-14 «Файлы»). postFeed() does not exist before WP-14
-    // (lib/world/events.ts), so WP-14 adds the one call here when it merges, inside this transaction: kind
-    // "base_level", meta { guildId: m.guildId, tag: m.tag } (the tag at the moment of the event), text
-    // feedText("base_level", { tag: `[${m.tag}]`, level: plan.to }) from @extract/shared chat.ts; the server is
-    // the guild's home server (WP-7), the default world until then. Its limits and merging are postFeed's.
+    tag = mine.tag;
     return { ok: true, level: plan.to, label } as const;
   });
+  // The world feed line `base_level` (HW §11.1, plan §5 п. 143: WP-12 produces it, WP-14 calls postFeed) — after the
+  // commit, so the feed never tells of an upgrade that rolled back and a feed failure never undoes one.
+  if (r.ok) await feedBaseLevel(db, m.guildId, tag, r.level, now);
+  return r;
+}
+
+/**
+ * The `base_level` line of the world feed: "[ABC] base reached level 3" in the feed and Global (postFeed: its
+ * gaps, queue and merging; meta — the guild and its tag at the moment of the upgrade). The server — the default
+ * world (chatWorld) until WP-7 gives the guild a home server.
+ */
+async function feedBaseLevel(db: Db, guildId: string, tag: string, level: number, now: number): Promise<void> {
+  try {
+    await postFeed(db, { kind: "base_level", world: chatWorld(), fields: { level }, guildId, tag }, now);
+  } catch (e) {
+    console.error("[guild] the base_level feed line failed", e);
+  }
 }
 
 // ---------------------------------------------------------------------------- GET /api/guild/base

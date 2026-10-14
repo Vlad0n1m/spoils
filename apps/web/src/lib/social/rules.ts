@@ -208,6 +208,7 @@ export function canFollowDrop(drop: PartyDropInfo | null, userId: string, openCy
 export const SOCIAL_ERR: Readonly<Record<SocialErrCode, { status: number; message: string }>> = {
   unauthenticated: { status: 401, message: "Sign in first." },
   guest: { status: 403, message: "Register to add friends and play in a party." },
+  blocked: { status: 403, message: "You can't do that with this raider." },
   bad_body: { status: 400, message: "That request is malformed." },
   rate_limited: { status: 429, message: "Too many requests. Wait a moment and try again." },
   not_found: { status: 404, message: "No raider with that nickname." },

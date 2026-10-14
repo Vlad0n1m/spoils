@@ -628,8 +628,9 @@ P-7 (чужая легитимная гильдия, ranked, ставка). D (�
   конца + `SEASON_RULES.DONATE_GRACE_MS` (не дальше «сейчас»), BP — число из `numeric(14, 2)`; тест на настоящих строках —
   `detectors/loaders/late-spike.test.ts` (окно, отображение BP, флаг ночного прогона).
 - **Лента:** строку `base_level` (HW §11.1, `[ABC] base reached level 3`, и в Global) производит WP-12 в `upgradeBase`;
-  `postFeed()` появится с WP-14, он и добавит вызов в отмеченном месте (`TODO(WP-14)` в `base.ts`). До WP-14 подъём
-  уровня — только строка в чате гильдии.
+  вызов `postFeed()` добавил WP-14 (ветка `wp-14-chat-web`): после коммита апгрейда, с тегом гильдии под её блокировкой,
+  сервер — мир по умолчанию до WP-7; сбой ленты апгрейд не откатывает. До вливания WP-14 подъём уровня — только строка
+  в чате гильдии.
 - **Опрос вкладки Base** — раз в 15 с лёгкий `GET /api/guild/base?poll=1` (`getBasePoll`, без косметики и списка вкладов
   из тайника: 13 запросов у рядового, без записи), каждый 4-й опрос, открытие вкладки и каждое действие — полное чтение
   (20 запросов); при смене уровня, роли или права вклада — полное сразу. Чтение не пишет, пока ничего не наступило:
@@ -880,7 +881,8 @@ Cron `integrity` в 03:00 UTC (таймаут 120 с), `lib/integrity/detectors/
 
 ### 8.4 Санкции
 Одна таблица `user_sanctions(id, user_id, kind, scope, season_id, reason, until, source auto|admin, by, at, revoked_at,
-appeal_id)` на чат и сезон. Виды: `warn`, `strike`, `chat_hide`, `chat_mute`, `chat_shadow`, `chat_ban`, `name_reset`,
+appeal_id, chat_scope)` на чат и сезон; `chat_scope` (WP-14, миграция 040) — у чатовых санкций канал: null — все каналы
+чата, `g` — только Global (авто-mute по жалобам и за страйки, `HEX_WORLD.md` §11.5). Виды: `warn`, `strike`, `chat_hide`, `chat_mute`, `chat_shadow`, `chat_ban`, `name_reset`,
 `reports_ignored`, `no_points`, `no_prize`, `ban`. Сезонные (`no_points`, `no_prize`, `ban`) — только после просмотра
 реплея и флага; бот: `no_points` + `no_prize`, при повторе `ban`. В уведомлении — кнопка `Appeal` (`sanction_appeals`).
 

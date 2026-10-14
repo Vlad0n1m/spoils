@@ -55,6 +55,7 @@ import { RejoinBanner } from "./rejoin-banner";
 import { ReauthHost } from "@/components/account/reauth";
 import { SanctionNotice } from "@/components/account/sanction-notice";
 import { PayoutChangeNotice } from "@/components/account/payout-notice";
+import { ChatDock } from "./chat-dock";
 import { PassProvider, usePass } from "./pass-context";
 import { CoachMarks } from "./coach-marks";
 import { QuestsProvider, useQuests } from "./quests-context";
@@ -211,23 +212,31 @@ function MenuScreen({
   const pushed = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
 
-  const openPanel = useCallback(
-    (p: LobbyPanel, tab?: string) => {
+  /**
+   * Opens the panel of a `/play?…` href (its query kept: `/play?guild=<TAG>` shows that guild). An open panel's
+   * history entry is replaced, else one is pushed that × / Esc / Back pops. False — not a panel of this menu.
+   */
+  const openHref = useCallback(
+    (href: string): boolean => {
+      const url = new URL(href, window.location.href);
+      if (url.origin !== window.location.origin || url.pathname !== "/play" || !parseLobbyPanel(url.searchParams).panel) return false;
       const active = document.activeElement;
       // Switching panels (hotkey, link) from inside an open panel keeps the button that opened the
       // first one: the focused element inside the old panel unmounts with it.
       if (active instanceof HTMLElement && active !== document.body && !active.closest('[role="dialog"]')) opener.current = active;
-      const href = panelHref({ panel: p, tab });
+      const to = `${url.pathname}${url.search}`;
       if (panel.panel) {
-        window.history.replaceState(null, "", href);
+        window.history.replaceState(null, "", to);
       } else {
-        window.history.pushState(null, "", href);
+        window.history.pushState(null, "", to);
         pushed.current = true;
       }
       playUi("click");
+      return true;
     },
     [panel.panel],
   );
+  const openPanel = useCallback((p: LobbyPanel, tab?: string) => void openHref(panelHref({ panel: p, tab })), [openHref]);
   const closePanel = useCallback(() => {
     if (pushed.current) {
       pushed.current = false;
@@ -683,6 +692,9 @@ function MenuScreen({
         {/* WP-13 (GS §8.4, §8.8): the sanction notice with Appeal, and the re-auth prompt any action may ask for. */}
         <SanctionNotice hidden={hidden} />
         <PayoutChangeNotice hidden={hidden} />
+        {/* WP-14 (HW §11.6): the lobby chat — a dock on PC, a drawer from the top bar's bubble on phones; its
+            spoils.gg/g/<TAG> and spoils.gg/season buttons open the Guild panel here (HW §11.3), no page load. */}
+        <ChatDock hidden={hidden} onLink={openHref} />
         <ReauthHost />
       </div>
     </PlayController>
