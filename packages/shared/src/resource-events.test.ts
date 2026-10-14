@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   KOTH_CTL,
   LOAD,
+  RESOURCE_KEYS,
+  RESOURCE_NAME,
   OIL,
   RES_EVENTS,
   RES_EVENT_KINDS,
@@ -11,21 +13,32 @@ import {
   canContest,
   eventCapUnits,
   eventObjectUnits,
+  eventOfResource,
+  eventPillLabel,
+  eventTextName,
   hourBudgetBp,
   kindWeight,
   kothAdvance,
   kothCtl,
   kothRound,
   loadAllowsRoll,
+  loadLabel,
   loadSpeedMult,
   maxLiveEvents,
   perRoundUnits,
+  pumpLabel,
+  quotaReachedLabel,
   releasedPhase,
+  resDefId,
+  resEventEnabled,
   resourceLoad,
+  resourceW,
+  scheduledResources,
   sideQuotaUnits,
   splitByWeight,
   splitEven,
   unitsForLoad,
+  unitsToastLabel,
   type KothHolder,
 } from "./resource-events.js";
 import { DEEP_TIERS, SITE_KINDS, type DeepTier } from "./world-rules.js";
@@ -251,4 +264,48 @@ test("resource events: Chemist cases by damage with the side quota; excess to ot
   assert.equal(c.alloc.A! + c.alloc.B! + c.alloc.C!, 80);
   assert.ok(c.alloc.A! <= quota);
   assert.deepEqual(splitByWeight(10, { A: 1, B: 1, C: 1 }).alloc, { A: 4, B: 3, C: 3 });
+});
+
+test("resources: def ids, the kind of a resource and its w; the release list (HW §9.1)", () => {
+  assert.equal(resDefId("oil"), "res_oil");
+  assert.equal(resDefId("serum"), "res_serum");
+  for (const k of RES_EVENT_KINDS) {
+    const r = RES_EVENTS.KINDS[k].resource;
+    assert.equal(eventOfResource(r), k);
+    assert.equal(resourceW(r), RES_EVENTS.KINDS[k].w);
+    assert.ok(RESOURCE_NAME[r].length > 0);
+  }
+  assert.equal(new Set(RES_EVENT_KINDS.map((k) => RES_EVENTS.KINDS[k].resource)).size, RESOURCE_KEYS.length);
+  assert.deepEqual([eventOfResource("provisions"), eventOfResource("electronics"), eventOfResource("gold")], ["convoy", "crash", "vault"]);
+  assert.deepEqual([resourceW("oil"), resourceW("scrap"), resourceW("electronics"), resourceW("gold"), resourceW("serum")], [1, 2, 3, 4, 5]);
+  // The schedule: oil, water, provisions at the start; scrap and electronics from day 15; gold and serum from day 36.
+  const start = Date.UTC(2026, 10, 2);
+  const day = (d: number) => start + (d - 1) * 86_400_000;
+  assert.deepEqual(scheduledResources(start, day(1)), ["oil", "water", "provisions"]);
+  assert.deepEqual(scheduledResources(start, day(15)), ["oil", "water", "provisions", "scrap", "electronics"]);
+  assert.deepEqual(scheduledResources(start, day(36)), [...RESOURCE_KEYS]);
+  // The live flag is economy_params.released_resources — W can hold a phase back without a new build.
+  assert.equal(resEventEnabled("crash", scheduledResources(start, day(15))), true);
+  assert.equal(resEventEnabled("crash", ["oil", "water", "provisions", "scrap"]), false);
+  assert.equal(resEventEnabled("lab", scheduledResources(start, day(35))), false);
+});
+
+test("resource labels (HW §9.5, §9.6): pump, load, toasts and quota read their numbers from the rules", () => {
+  assert.equal(eventTextName("oil"), "Oil pump");
+  assert.equal(eventTextName("crash"), "Satellite crash");
+  assert.equal(eventPillLabel("oil", 130_000), "OIL PUMP · 2:10");
+  assert.equal(unitsToastLabel("oil", 2), "+2 Oil barrels");
+  assert.equal(unitsToastLabel("vault", 1), "+1 Gold bar");
+  assert.equal(loadLabel(36), "Load 36/60 · −18% speed");
+  assert.equal(loadLabel(LOAD.MAX), "Load 60/60 · −30% speed");
+  assert.equal(loadLabel(0), "Load 0/60");
+  assert.equal(loadLabel(999), "Load 60/60 · −30% speed");
+  const cap = eventCapUnits("oil", 3);
+  assert.equal(pumpLabel({ ctl: KOTH_CTL.IDLE, minted: 142, cap }), "Pump 142/300");
+  assert.equal(pumpLabel({ ctl: KOTH_CTL.RUNNING, minted: 142, cap, nextRoundMs: 12_000 }), "Oil pump: running · next barrel 0:12");
+  assert.equal(pumpLabel({ ctl: KOTH_CTL.CONTESTED, minted: 142, cap }), "Contested — pump stopped");
+  assert.equal(pumpLabel({ ctl: KOTH_CTL.GUARDED, minted: 0, cap }), "Guarded — clear the guards");
+  assert.equal(pumpLabel({ ctl: KOTH_CTL.RUNNING, minted: cap, cap }), "Pump dry");
+  assert.equal(quotaReachedLabel("oil", "ABC"), "Pump quota reached for [ABC]");
+  assert.equal(quotaReachedLabel("scrap", "ABC"), "Quota reached for [ABC]");
 });

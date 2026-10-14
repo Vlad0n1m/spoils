@@ -16,7 +16,7 @@ import { XP } from "./economy.js";
 import { itemDef } from "./item-defs.js";
 import { RES_EVENTS, OIL, eventCapUnits, type ResAcq, type ResEventKind } from "./resource-events.js";
 import { rvCents } from "./tile-loot.js";
-import { SERVER, gateKitCents, type DeepTier, type TileTier } from "./world-rules.js";
+import { SERVER, fmtPct, gateKitCents, type DeepTier, type TileTier } from "./world-rules.js";
 
 /** Bump on any change of a season rule (with a public changelog line once frozen). */
 export const SEASON_RULES_V = "1.0-draft";
@@ -132,6 +132,12 @@ export const SEASON_RULES = {
   },
   /** Z-3: tenure ≥ 14 days in the guild; level ≥ 10; ≥ 10 sessions of ≥ 8 min this season, ≥ 5 of them extracts. */
   Z: { TENURE_DAYS: 14, MIN_LEVEL: 10, MIN_SESSIONS: 10, MIN_EXTRACTS: 5 },
+  /**
+   * Z-9 sister guilds (GS §7.2), any one is enough: ≥ 15 % of the sessions of either guild in squads
+   * mixed with the other; ≥ 3 account pairs across them with `handoff` (§8.3); ≥ 1 shared wallet
+   * funding root (`wallet_root`). At the review only the better placed of the two keeps its prize.
+   */
+  Z9: { MIXED_SQUAD_SHARE: 0.15, HANDOFF_PAIRS: 3, WALLET_ROOTS: 1 },
   /** Board text of the pass window (Z-1). */
   PASS_SHARE_NOTE: "Your prize share counts points from the day you get the pass.",
 } as const;
@@ -148,21 +154,26 @@ export type ZeroReason =
   | "pair_daily" | "verified_no_pass" | "verified_tenure" | "verified_guild_max" | "account_week_max"
   | "pvp_victim_share" | "pvp_share" | "held";
 
+/**
+ * UI labels of the zero reasons (GS §2.12). Every number in them is read from SEASON_RULES — a
+ * changed rule changes its label (rules-book.test.ts refuses a typed digit in a rule-module label).
+ * PvP share of the week: PVP_SHARE_MAX is of the non-PvP points, so of S it is max / (1 + max).
+ */
 export const ZERO_REASON_LABEL: Readonly<Record<ZeroReason, string>> = {
   no_guild: "No guild at raid start",
   guild_changed: "Guild changed during raid",
-  level: "Below level 5",
+  level: `Below level ${SEASON_RULES.MIN_LEVEL}`,
   staff: "Staff account",
   not_found: "Not raid-found",
-  short_session: "Raid under 8 min",
-  low_stake: "Free-kit raid ×0.5",
+  short_session: `Raid under ${SEASON_RULES.MIN_SESSION_MS / MIN} min`,
+  low_stake: `Free-kit raid ×${SEASON_RULES.LOW_STAKE_MULT}`,
   not_extracted: "Not extracted",
   foreign_resource: "Not your guild's resource",
   late_donation: "Donated after the deadline",
-  uncontested: "Uncontested event ×0.5",
+  uncontested: `Uncontested event ×${SEASON_RULES.UNCONTESTED_MULT}`,
   home_server: "Not your guild's home server",
   trophy_daily: "Daily trophy limit",
-  boss_share: "Boss damage under 10%",
+  boss_share: `Boss damage under ${fmtPct(SEASON_RULES.BOSS_MIN_SHARE)}`,
   victim_guild: "Victim's guild not eligible",
   victim_unranked: "Victim not ranked",
   victim_no_stake: "Victim had no stake",
@@ -170,11 +181,11 @@ export const ZERO_REASON_LABEL: Readonly<Record<ZeroReason, string>> = {
   killer_daily: "Daily kill limit",
   pair_daily: "Daily limit vs this guild",
   verified_no_pass: "No pass at raid start",
-  verified_tenure: "Tenure < 24 h",
+  verified_tenure: `Tenure < ${SEASON_RULES.VERIFIED_TENURE_MS / HOUR} h`,
   verified_guild_max: "Guild verified limit",
   account_week_max: "Weekly account limit",
-  pvp_victim_share: "PvP over 10% of victim guild",
-  pvp_share: "PvP over 20% of week",
+  pvp_victim_share: `PvP over ${fmtPct(SEASON_RULES.PVP_FROM_VICTIM_MAX)} of victim guild`,
+  pvp_share: `PvP over ${fmtPct(SEASON_RULES.PVP_SHARE_MAX / (1 + SEASON_RULES.PVP_SHARE_MAX))} of week`,
   held: "Under review",
 };
 
@@ -368,6 +379,11 @@ export interface DonatedUnit {
   homeServer: boolean;
   /** The event was contested for G (P-4 p. 5). */
   contested: boolean;
+  /**
+   * false once the unit has been in the guild storage (B-6, GS §4.5: `clean = false`, like an item):
+   * a unit from the storage never scores, even when its extractor takes it back and donates it.
+   */
+  clean: boolean;
 }
 
 export interface UnitPoints extends PointsResult {
@@ -391,8 +407,10 @@ export function trophyUnit(u: Pick<DonatedUnit, "acq" | "tg" | "killCounts">, gu
 
 /**
  * Points of one donated unit for guild G by donor D (P-4, P-5): own units w × 3 × (1 or 0.5 when
- * uncontested), trophies w × 3 × 0.5 (no contest multiplier). Fractions stay on the unit; a row sums
- * its units and rounds down (sumPoints). The trophy daily cap is applied on the row (trophyDailyCredit).
+ * uncontested), trophies w × 3 × 0.5 (no contest multiplier). A unit that went through the guild
+ * storage (`clean = false`) or the market scores 0 (`foreign_resource`, P-4 p. 2, §4.5). Fractions
+ * stay on the unit; a row sums its units and rounds down (sumPoints). The trophy daily cap is applied
+ * on the row (trophyDailyCredit).
  */
 export function unitPoints(u: DonatedUnit, ctx: { donorId: string; guildId: string; donorInGuild: boolean; donatedAt: number }): UnitPoints {
   const r = SEASON_RULES;
@@ -404,7 +422,7 @@ export function unitPoints(u: DonatedUnit, ctx: { donorId: string; guildId: stri
   const zero = (reason: ZeroReason): UnitPoints => ({ source, raw, points: 0, reason });
   if (u.extractedBy !== ctx.donorId) return zero("foreign_resource");
   if (u.exitGuildId !== ctx.guildId || !u.inGuildAtExit || !ctx.donorInGuild) return zero("guild_changed");
-  if (!own && !trophy) return zero("foreign_resource");
+  if (u.clean !== true || (!own && !trophy)) return zero("foreign_resource");
   if (!u.mintedThisSeason || !(ctx.donatedAt <= u.deadlineAt)) return zero("late_donation");
   if (!u.homeServer) return zero("home_server");
   if (trophy) return { source, raw, points: raw, reason: null };
@@ -432,11 +450,15 @@ export function trophyDailyCredit(points: number, guildTrophyToday: number): Poi
 
 // ---------------------------------------------------------------- P-6, P-7, P-8
 
-/** P-6 boss points: BOSS_POINTS[tier] × damage share of the last HP life, share ≥ 10 %, extracted. */
+/**
+ * P-6 boss points: BOSS_POINTS[tier] × damage share of the last HP life, share ≥ 10 %, extracted.
+ * The result is fractional (45 × 0.37 = 16.65): the exit's boss row sums its bosses and rounds down
+ * once (sumPoints, P-10), so two hits of 16.65 make 33, not 32.
+ */
 export function bossPoints(i: { tier: TileTier; share: number; extracted: boolean; chemist?: boolean }): PointsResult {
   if (i.tier === 1 || i.chemist) return { raw: 0, points: 0, reason: null };
   const share = Math.max(0, Math.min(1, fin(i.share)));
-  const raw = Math.floor(SEASON_RULES.BOSS_POINTS[i.tier] * share + 1e-9);
+  const raw = SEASON_RULES.BOSS_POINTS[i.tier] * share;
   if (share < SEASON_RULES.BOSS_MIN_SHARE) return { raw, points: 0, reason: "boss_share" };
   if (!i.extracted) return { raw, points: 0, reason: "not_extracted" };
   return { raw, points: raw, reason: null };
@@ -607,6 +629,33 @@ export function contributionMilli(weeks: ReadonlyArray<{ c: number; s: number; w
     p += Math.floor((cnt(wk.c) * cnt(wk.w) * 1000) / s);
   }
   return p;
+}
+
+/** One counted point row of a member for the prize contribution (season_points). */
+export interface ContributionRow {
+  /** Row time (the Z-1 pass filter compares it with pass_at). */
+  at: number;
+  /** Counted points of the row (compensations negative). */
+  points: number;
+  /** Season week the row counts in (a donation counts in its extract week, P-4 p. 4). */
+  week: number;
+}
+
+/**
+ * P_u of a member in milli-points from their rows in guild g (GS §7.3, Z-1): only rows with
+ * at ≥ pass_at count — a late pass gives the NFT, but the SPOILS share only from points after it;
+ * c(u, g, w) is summed per week and weighted by W / S of g that week (contributionMilli). No pass — 0.
+ */
+export function prizeContributionMilli(rows: readonly ContributionRow[], passAt: number | null, guildWeeks: Readonly<Record<number, { s: number; w: number }>>): number {
+  if (passAt === null) return 0;
+  const byWeek = new Map<number, number>();
+  for (const r of rows) if (r.at >= passAt) byWeek.set(r.week, (byWeek.get(r.week) ?? 0) + fin(r.points));
+  const weeks: Array<{ c: number; s: number; w: number }> = [];
+  for (const [week, c] of [...byWeek].sort((a, b) => a[0] - b[0])) {
+    const g = guildWeeks[week];
+    if (g) weeks.push({ c, s: g.s, w: g.w });
+  }
+  return contributionMilli(weeks);
 }
 
 /** A guild on the board (P-15). */
@@ -842,6 +891,30 @@ export function prizeEligibleLinked(inputs: readonly PrizeEligibilityInput[]): M
   }
   const out = new Map<string, PrizeEligibility>();
   for (const i of inputs) out.set(i.userId, prizeEligible({ ...i, linked: i.linked.map(view) }));
+  return out;
+}
+
+/** Z-9: are two guilds sisters (any one condition of SEASON_RULES.Z9)? `mixedSquadShare` — the larger of the two guilds' shares. */
+export function sisterGuilds(i: { mixedSquadShare: number; handoffPairs: number; sharedWalletRoots: number }): boolean {
+  const z = SEASON_RULES.Z9;
+  return fin(i.mixedSquadShare) >= z.MIXED_SQUAD_SHARE || cnt(i.handoffPairs) >= z.HANDOFF_PAIRS || cnt(i.sharedWalletRoots) >= z.WALLET_ROOTS;
+}
+
+/**
+ * Z-9 at the review: guilds removed from the prizes (`Removed: rule Z-9`). `ranked` — guild ids in
+ * board order (compareGuilds), `pairs` — sister pairs confirmed at the review. Pairs, like Z-7: a
+ * guild is removed when one of its sisters stands above it (removed or not — the lower guild of a
+ * pair never takes a prize while the pair holds), so in A–B–C only the best of each pair keeps it.
+ */
+export function sisterRemoved(ranked: readonly string[], pairs: ReadonlyArray<readonly [string, string]>): Set<string> {
+  const pos = new Map(ranked.map((g, k) => [g, k] as const));
+  const out = new Set<string>();
+  for (const [a, b] of pairs) {
+    const pa = pos.get(a);
+    const pb = pos.get(b);
+    if (pa === undefined || pb === undefined || a === b) continue;
+    out.add(pa < pb ? b : a);
+  }
   return out;
 }
 

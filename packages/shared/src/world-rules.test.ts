@@ -18,16 +18,27 @@ import {
   TILE_TIERS,
   capLeftBucket,
   encodeGates,
+  NEWBIE,
+  SERVER,
+  firstCrossingSteps,
   fmtCountdown,
+  fmtInt,
+  fmtPct,
+  freeKitLimitLabel,
   gateDenyLabel,
   gateKitCents,
   gateLabel,
   gateReadyLabel,
   loadBucket,
+  newServerLabel,
+  noFreeExtractHint,
   openLevelForP75,
   parseGates,
+  serverPickErrorLabel,
   sideSeatCap,
+  tierName,
   tileSeatCap,
+  wipeWarnLabels,
   wipeWarnState,
   type GateEntry,
 } from "./world-rules.js";
@@ -246,4 +257,32 @@ test("world rules: gate labels carry their numbers from the rules (HW §7.2)", (
   assert.equal(gateLabel({ slot: 0, st: GATE_STATE.OPEN, destWipeS: 2_000, load: 0 }, dest, clock, true), GATES_STALE_LABEL);
   assert.equal(gateReadyLabel(14_000), "Gate ready in 0:14");
   assert.equal(GATE_FLAG_LABEL.FIRST_RAID, "Finish your first raid to travel");
+});
+
+test("world labels: formatters and the HW §5.3, §8.5, §8.6, §12.4, §12.5 texts read their numbers from the rules", () => {
+  assert.deepEqual([fmtInt(0), fmtInt(999), fmtInt(1_200), fmtInt(1_234_567), fmtInt(-4_000), fmtInt(12.9), fmtInt(NaN)], ["0", "999", "1,200", "1,234,567", "-4,000", "12", "0"]);
+  assert.deepEqual([fmtPct(0.9), fmtPct(0.1), fmtPct(0.2), fmtPct(1)], ["90%", "10%", "20%", "100%"]);
+  assert.equal(tierName(2), "T2");
+  // §8.5 First crossing and the deep-tier hint (the first tier without a free extract).
+  assert.deepEqual(firstCrossingSteps(), ["Cross a gate to a T2 tile with 20+ min left", "Open 2 marked containers", "Come back to a T1 tile and extract"]);
+  assert.equal(NEWBIE.FIRST_CROSSING_MIN_LEFT_MS, TILE.AUTO_PICK_MIN_LEFT_MS);
+  assert.equal(noFreeExtractHint(), "T2+ tiles have no free extract. Come back through a gate or use an Evac flare.");
+  assert.equal(EVAC.BY_TIER[2], "paid");
+  // §8.6 free-kit limit, §12.5 footer, §5.3 errors.
+  assert.equal(freeKitLimitLabel(12 * 60_000 + 30_000), "Free-kit entries: next in 12:30 — or bring your own gear");
+  assert.equal(newServerLabel(), "A new server opens when every server is 90% full.");
+  assert.equal(SERVER.NEW_AT_FILL, 0.9);
+  assert.equal(serverPickErrorLabel("in_raid", "EU-1"), "Your gear is in a raid on EU-1");
+  assert.equal(serverPickErrorLabel("server_full", "EU-2"), "Server is full — try EU-2");
+  assert.equal(serverPickErrorLabel("party_elsewhere", "EU-2"), "Your party is on EU-2. Switch?");
+  // §12.4 wipe warnings by TILE.WARN_AT_S.
+  const w = (s: number) => wipeWarnLabels(s * 1000);
+  assert.deepEqual(w(23 * 60 + 14), { state: "calm", pill: "Wipe 23:14", message: null });
+  assert.deepEqual(w(600), { state: "warn10", pill: "Wipe 10:00", message: "Wipe in 10 min" });
+  assert.equal(w(299).message, "Wipe in 5 min — reach a gate or an extract");
+  assert.equal(w(179).message, "Wipe in 2:59 — get out");
+  assert.equal(w(60).message, "WIPE IN 1:00 — EVERYTHING ON YOU WILL BE LOST");
+  assert.deepEqual(w(7), { state: "final", pill: "7", message: null });
+  assert.deepEqual(w(0), { state: "mia", pill: "Wiped", message: "Wiped — MIA" });
+  assert.equal(TILE.WARN_AT_S[0] / 60, 10);
 });

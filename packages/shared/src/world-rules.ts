@@ -152,6 +152,26 @@ export const SERVER = {
   STALE_VOID_MS: 15 * MIN,
 } as const;
 
+/** Server picker errors (HW §5.3). */
+export type ServerPickError = "in_raid" | "server_full" | "party_elsewhere";
+
+/** Player label of a server picker error; `server` — the server it points to ("EU-1"). */
+export function serverPickErrorLabel(code: ServerPickError, server: string): string {
+  switch (code) {
+    case "in_raid":
+      return `Your gear is in a raid on ${server}`;
+    case "server_full":
+      return `Server is full — try ${server}`;
+    case "party_elsewhere":
+      return `Your party is on ${server}. Switch?`;
+  }
+}
+
+/** Server picker footer (HW §12.5) from SERVER.NEW_AT_FILL: "A new server opens when every server is 90% full." */
+export function newServerLabel(): string {
+  return `A new server opens when every server is ${fmtPct(SERVER.NEW_AT_FILL)} full.`;
+}
+
 // ---------------------------------------------------------------- §6 tile generator
 
 export type ZoneSizeClass = "S" | "M" | "L";
@@ -354,6 +374,23 @@ export function fmtCountdown(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** Whole number with thousands commas, the same on the server and every phone (no locale lookup): 1200 → "1,200". */
+export function fmtInt(n: number): string {
+  const v = Math.trunc(Number.isFinite(n) ? n : 0);
+  const s = String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return v < 0 ? `-${s}` : s;
+}
+
+/** Share as a whole percent: 0.9 → "90%", 0.1 → "10%". */
+export function fmtPct(share: number): string {
+  return `${Math.round((Number.isFinite(share) ? share : 0) * 100)}%`;
+}
+
+/** Tier name in the UI: "T2". Labels write a tier through this, never as a typed digit. */
+export function tierName(tier: TileTier): string {
+  return `T${tier}`;
+}
+
 const fill = (tpl: string, vars: Readonly<Record<string, string | undefined>>): string | null => {
   let missing = false;
   const out = tpl.replace(/\{(\w+)\}/g, (_, k: string) => {
@@ -507,7 +544,7 @@ export function gateLabel(g: GateEntry, dest: { name: string; tier: TileTier }, 
   if (stale) return GATES_STALE_LABEL;
   if (g.st !== GATE_STATE.OPEN && g.st !== GATE_STATE.WARN) return GATE_STATE_LABEL[g.st] ?? GATE_STATE_LABEL[GATE_STATE.OFFLINE];
   const left = fmtCountdown(g.destWipeS * 1000 - clockMs);
-  return `→ ${dest.name} · T${dest.tier} · ${g.st === GATE_STATE.WARN ? `wipes in ${left}` : left}`;
+  return `→ ${dest.name} · ${tierName(dest.tier)} · ${g.st === GATE_STATE.WARN ? `wipes in ${left}` : left}`;
 }
 
 // ---------------------------------------------------------------- §7.4 seats, §7.6 hops
@@ -619,6 +656,8 @@ export const NEWBIE = {
   /** `First crossing` step 1: a T2 tile with at least this left; step 2: open this many marked containers. */
   FIRST_CROSSING_MIN_LEFT_MS: TILE.AUTO_PICK_MIN_LEFT_MS,
   FIRST_CROSSING_CONTAINERS: 2,
+  /** `First crossing` step 1 goes to a tile of this tier. */
+  FIRST_CROSSING_TIER: 2 as TileTier,
 } as const;
 
 export const ENTRY = {
@@ -629,6 +668,26 @@ export const ENTRY = {
   /** Party members on a server: the whole party lands on the leader's server. */
   PARTY_MAX: PARTY.MAX_SIZE,
 } as const;
+
+/** `First crossing` quest steps (HW §8.5) from NEWBIE: "Cross a gate to a T2 tile with 20+ min left", … */
+export function firstCrossingSteps(): [string, string, string] {
+  return [
+    `Cross a gate to a ${tierName(NEWBIE.FIRST_CROSSING_TIER)} tile with ${NEWBIE.FIRST_CROSSING_MIN_LEFT_MS / MIN}+ min left`,
+    `Open ${NEWBIE.FIRST_CROSSING_CONTAINERS} marked containers`,
+    `Come back to a ${tierName(TILE_TIERS[0]!)} tile and extract`,
+  ];
+}
+
+/** One-time hint at the first gate toward a tier without a free extract (HW §8.5, EVAC.BY_TIER): "T2+ tiles have no free extract. …". */
+export function noFreeExtractHint(): string {
+  const tier = TILE_TIERS.find((t) => EVAC.BY_TIER[t] !== "free") ?? DEEP_TIERS[0]!;
+  return `${tierName(tier)}+ tiles have no free extract. Come back through a gate or use an Evac flare.`;
+}
+
+/** Free-kit entry refusal (HW §8.6, ENTRY.FREE_KIT_LIMIT): "Free-kit entries: next in 12:30 — or bring your own gear". */
+export function freeKitLimitLabel(waitMs: number): string {
+  return `Free-kit entries: next in ${fmtCountdown(waitMs)} — or bring your own gear`;
+}
 
 // ---------------------------------------------------------------- §12 world map, wipe warnings
 
@@ -680,6 +739,29 @@ export function wipeWarnState(leftMs: number): WipeWarnState {
   if (s <= w5) return "warn5";
   if (s <= w10) return "warn10";
   return "calm";
+}
+
+/**
+ * Wipe warning texts (HW §12.4) from TILE.WARN_AT_S and the time left on the room clock: `pill`
+ * always ("Wipe 23:14"; the last seconds as "10"…"1"), `message` — the toast or banner of the state
+ * ("Wipe in 10 min", "Wipe in 5 min — reach a gate or an extract", "Wipe in 2:59 — get out",
+ * "WIPE IN 1:00 — EVERYTHING ON YOU WILL BE LOST", "Wiped — MIA"), null when the state has none.
+ */
+export function wipeWarnLabels(leftMs: number): { state: WipeWarnState; pill: string; message: string | null } {
+  const state = wipeWarnState(leftMs);
+  const [w10, w5] = TILE.WARN_AT_S;
+  const left = fmtCountdown(leftMs);
+  const pill = state === "final" ? String(Math.ceil(leftMs / 1000)) : state === "mia" ? "Wiped" : `Wipe ${left}`;
+  const message: Record<WipeWarnState, string | null> = {
+    calm: null,
+    warn10: `Wipe in ${w10 / 60} min`,
+    warn5: `Wipe in ${w5 / 60} min — reach a gate or an extract`,
+    warn3: `Wipe in ${left} — get out`,
+    warn1: `WIPE IN ${left} — EVERYTHING ON YOU WILL BE LOST`,
+    final: null,
+    mia: "Wiped — MIA",
+  };
+  return { state, pill, message: message[state] };
 }
 
 export const WIPE_ARROW = {

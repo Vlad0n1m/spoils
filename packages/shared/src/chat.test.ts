@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHAT, chatChannelKey, chatSlowMs, feedText, parseChatChannel } from "./chat.js";
+import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, parseChatChannel, tileTickerText } from "./chat.js";
 
 test("chat: channel keys round-trip", () => {
   assert.equal(chatChannelKey("global", "eu1"), "g:eu1");
@@ -28,4 +28,21 @@ test("chat: feed lines from templates; limits by channel", () => {
   assert.equal(feedText("boss_killed", { tag: "", nick: "Rook", boss: "Warden", tile: "Ridgeback", tier: "T2" }), "Rook killed the Warden on Ridgeback (T2)");
   assert.equal(CHAT.CHANNELS.global.maxChars, 140);
   assert.ok(CHAT.POLL.WAIT_MAX_MS < 30_000);
+});
+
+test("chat: who reaches a feed line — Global, every server (HW §11.1)", () => {
+  assert.deepEqual(feedChannels("event_announced", "eu1", ["eu1", "eu2"]), ["sys:eu1"]);
+  assert.deepEqual(feedChannels("boss_killed", "eu1", ["eu1", "eu2"]), ["sys:eu1", "g:eu1"]);
+  // server_opened goes to every server, the new one included.
+  assert.deepEqual(feedChannels("server_opened", "eu2", ["eu1", "eu2", "eu3"]), ["sys:eu2", "g:eu2", "sys:eu1", "g:eu1", "sys:eu3", "g:eu3"]);
+  assert.ok(Object.values(CHAT.FEED).filter((f) => f.allServers).every((f) => f.global));
+  assert.equal(tileTickerText("event_soon", { event: "Oil pump", time: "1:00" }), "Oil pump starts in 1:00");
+  assert.equal(tileTickerText("airdrop"), "Supply drop incoming");
+  assert.equal(tileTickerText("boss_awake"), "Boss is awake");
+});
+
+test("chat: the Global lock label follows CHAT.GLOBAL_WRITE", () => {
+  assert.equal(CHAT.LOCKED_NEW_LABEL, "Global chat unlocks at level 3 and 24 h after sign-up (or with the Season Pass).");
+  assert.ok(CHAT.LOCKED_NEW_LABEL.includes(`level ${CHAT.GLOBAL_WRITE.MIN_LEVEL} `));
+  assert.ok(CHAT.LOCKED_NEW_LABEL.includes(`${CHAT.GLOBAL_WRITE.ACCOUNT_AGE_MS / 3_600_000} h`));
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BASE, baseLevel, gateMinBp, gateResourceLive, rationOilBp } from "./guild-base.js";
+import { BASE, baseLevel, gateMinBp, gateReplacedLabel, gateResourceLive, rationOilBp, releasedDays } from "./guild-base.js";
 import { GUILD } from "./guild.js";
 
 test("guild base: levels, totals and gates never above the step's BP (GS §4.2, B-1)", () => {
@@ -28,4 +28,17 @@ test("guild base: ration fuel, seats and the release grace", () => {
   assert.equal(gateResourceLive(null, 0), false);
   assert.equal(gateResourceLive(0, 13 * day), false);
   assert.equal(gateResourceLive(0, 14 * day), true);
+});
+
+test("guild base: days since release and the B-1 label of a replaced gate", () => {
+  const day = 86_400_000;
+  assert.equal(releasedDays(null, 5 * day), null);
+  assert.equal(releasedDays(undefined, 5 * day), null);
+  assert.equal(releasedDays(0, 0), 0);
+  assert.equal(releasedDays(0, day - 1), 0);
+  assert.equal(releasedDays(day, 15 * day), 14);
+  // L6 gate: gold ≥ 1 200 BP; until gold is live it reads as any released BP.
+  const l6 = baseLevel(6).gate!;
+  assert.equal(gateReplacedLabel("gold", l6.min!.gold!), "Gold not released — any 1,200 BP");
+  assert.equal(gateReplacedLabel("electronics", 600), "Electronics not released — any 600 BP");
 });

@@ -16,6 +16,12 @@ export type FeedKind =
   | "boss_killed" | "event_announced" | "event_done" | "legendary_extracted" | "base_level" | "season_top3"
   | "sector_closes" | "server_opened";
 
+/** Feed kinds the room writes into the raid ticker itself (`Tile`, HW §11.1): no channel, not stored, W not involved. */
+export type TileTickerKind = "event_soon" | "airdrop" | "boss_awake";
+
+/** Who writes in Global (HW §11.4); one object for the rule and its label. */
+const GLOBAL_WRITE = { ACCOUNT_AGE_MS: DAY, MIN_LEVEL: 3 } as const;
+
 export const CHAT = {
   /**
    * Channels: key prefix, keep, max chars, min gap between own lines, lines per minute. Global is per
@@ -27,17 +33,26 @@ export const CHAT = {
     party: { prefix: "party:", keepMs: DAY, maxChars: 200, gapMs: 1_000, perMin: 30 },
     feed: { prefix: "sys:", keepMs: 30 * DAY },
   },
-  /** Feed kinds, their text templates and whether they also go to Global. */
+  /**
+   * Feed kinds, their text templates, whether they also go to Global and whether they go to EVERY
+   * server (the feed and, with `global`, Global of each one) instead of the server where they happened.
+   */
   FEED: {
-    boss_killed: { text: "{tag} {nick} killed the {boss} on {tile} ({tier})", global: true },
-    event_announced: { text: "{event} on {tile} ({tier}) in {time}", global: false },
-    event_done: { text: "{tag} took the most {units} on {tile}", global: true },
-    legendary_extracted: { text: "{nick} extracted a legendary {item}", global: false },
-    base_level: { text: "{tag} base reached level {level}", global: true },
-    season_top3: { text: "{tag} moved to #{place} in {season}", global: true },
-    sector_closes: { text: "Sector {sector} closes — low population", global: false },
-    server_opened: { text: "Server {server} is open", global: true },
-  } as Readonly<Record<FeedKind, { text: string; global: boolean }>>,
+    boss_killed: { text: "{tag} {nick} killed the {boss} on {tile} ({tier})", global: true, allServers: false },
+    event_announced: { text: "{event} on {tile} ({tier}) in {time}", global: false, allServers: false },
+    event_done: { text: "{tag} took the most {units} on {tile}", global: true, allServers: false },
+    legendary_extracted: { text: "{nick} extracted a legendary {item}", global: false, allServers: false },
+    base_level: { text: "{tag} base reached level {level}", global: true, allServers: false },
+    season_top3: { text: "{tag} moved to #{place} in {season}", global: true, allServers: false },
+    sector_closes: { text: "Sector {sector} closes — low population", global: false, allServers: false },
+    server_opened: { text: "Server {server} is open", global: true, allServers: true },
+  } as Readonly<Record<FeedKind, { text: string; global: boolean; allServers: boolean }>>,
+  /** Raid ticker lines of the room itself (`Tile`): "Oil pump starts in 1:00", "Supply drop incoming", "Boss is awake". */
+  TILE_TICKER: {
+    event_soon: "{event} starts in {time}",
+    airdrop: "Supply drop incoming",
+    boss_awake: "Boss is awake",
+  } as Readonly<Record<TileTickerKind, string>>,
   /** Feed limits: ≤ 1 line per 10 s per server (same events merged); ≤ 1 system line per 60 s in Global. */
   FEED_GAP_MS: 10_000,
   GLOBAL_SYS_GAP_MS: 60_000,
@@ -86,8 +101,8 @@ export const CHAT = {
   /** Slow mode (Global only): L lines in 60 s ≥ 30 → 10 s, ≥ 60 → 20 s; off when L < 20 for 2 min; manual 0–120 s or locked. */
   SLOW: { WINDOW_MS: 60_000, STEPS: [[30, 10_000], [60, 20_000]], RELEASE_BELOW: 20, RELEASE_HOLD_MS: 2 * MIN, MANUAL_MAX_MS: 120_000 },
   /** Who writes in Global: (account ≥ 24 h AND level ≥ 3) OR verified, without an active mute/ban for g or chat. */
-  GLOBAL_WRITE: { ACCOUNT_AGE_MS: DAY, MIN_LEVEL: 3 },
-  LOCKED_NEW_LABEL: "Global chat unlocks at level 3 and 24 h after sign-up (or with the Season Pass).",
+  GLOBAL_WRITE,
+  LOCKED_NEW_LABEL: `Global chat unlocks at level ${GLOBAL_WRITE.MIN_LEVEL} and ${GLOBAL_WRITE.ACCOUNT_AGE_MS / HOUR} h after sign-up (or with the Season Pass).`,
   GUEST_LABEL: "Register to chat",
   HIDDEN_LABEL: "Hidden pending review",
   /** Blocks per user. */
@@ -144,7 +159,26 @@ export function chatSlowMs(currentMs: number, linesLastMin: number, quietForMs: 
   return currentMs;
 }
 
+const fillTemplate = (tpl: string, fields: Readonly<Record<string, string | number>>): string =>
+  tpl.replace(/\{(\w+)\}/g, (_, k: string) => (fields[k] === undefined ? "" : String(fields[k]))).replace(/\s+/g, " ").trim();
+
 /** Fills a feed template ("{tag} base reached level {level}"); unknown fields stay empty. */
 export function feedText(kind: FeedKind, fields: Readonly<Record<string, string | number>>): string {
-  return CHAT.FEED[kind].text.replace(/\{(\w+)\}/g, (_, k: string) => (fields[k] === undefined ? "" : String(fields[k]))).replace(/\s+/g, " ").trim();
+  return fillTemplate(CHAT.FEED[kind].text, fields);
+}
+
+/** Fills a raid ticker line of the room ("{event} starts in {time}" → "Oil pump starts in 1:00"). */
+export function tileTickerText(kind: TileTickerKind, fields: Readonly<Record<string, string | number>> = {}): string {
+  return fillTemplate(CHAT.TILE_TICKER[kind], fields);
+}
+
+/**
+ * Channel keys a feed line of `kind` is written to: the feed of the server where it happened
+ * (`sys:<world>`) and its Global (`g:<world>`) when `global`; for an `allServers` kind
+ * (server_opened) the same on every server in `worlds`.
+ */
+export function feedChannels(kind: FeedKind, world: string, worlds: readonly string[] = [world]): string[] {
+  const f = CHAT.FEED[kind];
+  const targets = f.allServers ? [...new Set([world, ...worlds])] : [world];
+  return targets.flatMap((w) => (f.global ? [chatChannelKey("feed", w), chatChannelKey("global", w)] : [chatChannelKey("feed", w)]));
 }

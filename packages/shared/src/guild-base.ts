@@ -6,7 +6,8 @@
  * and the small pure helpers both the web and the lobby use.
  */
 import { GUILD } from "./guild.js";
-import { RESOURCE_KEYS, type ResourceKey } from "./resource-events.js";
+import { RESOURCE_KEYS, RESOURCE_NAME, type ResourceKey } from "./resource-events.js";
+import { fmtInt } from "./world-rules.js";
 
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
@@ -132,4 +133,9 @@ export function releasedDays(releasedAt: number | null | undefined, now: number)
 export function gateResourceLive(releasedAt: number | null | undefined, now: number): boolean {
   const d = releasedDays(releasedAt, now);
   return d !== null && d >= BASE.RELEASE_GRACE_DAYS;
+}
+
+/** B-1 label of a replaced gate: "Gold not released — any 1,200 BP" (`bp` — the gate's BP on that resource). */
+export function gateReplacedLabel(res: ResourceKey, bp: number): string {
+  return `${RESOURCE_NAME[res]} not released — any ${fmtInt(bp)} BP`;
 }

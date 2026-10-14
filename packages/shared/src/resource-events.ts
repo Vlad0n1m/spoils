@@ -8,7 +8,7 @@
  * numbers and the pure functions both sides share (kothRound, loadSpeedMult, caps, object splits).
  */
 import { BREAK_CHANCE_ON_DEATH, WORLD } from "./constants.js";
-import { NPC_TILE, SERVER, type Biome, type DeepTier, type SiteKind, type TileTier } from "./world-rules.js";
+import { NPC_TILE, SERVER, fmtCountdown, fmtInt, type Biome, type DeepTier, type SiteKind, type TileTier } from "./world-rules.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -19,6 +19,10 @@ export const RES_EVENT_KINDS: readonly ResEventKind[] = ["oil", "water", "convoy
 /** Resources (one per event kind); item def id `res_<key>`. */
 export type ResourceKey = "oil" | "water" | "provisions" | "scrap" | "electronics" | "gold" | "serum";
 export const RESOURCE_KEYS: readonly ResourceKey[] = ["oil", "water", "provisions", "scrap", "electronics", "gold", "serum"];
+/** UI name of a resource (base gates, the donate window): "Gold". */
+export const RESOURCE_NAME: Readonly<Record<ResourceKey, string>> = {
+  oil: "Oil", water: "Water", provisions: "Provisions", scrap: "Scrap", electronics: "Electronics", gold: "Gold", serum: "Serum",
+};
 
 export interface ResEventDef {
   kind: ResEventKind;
@@ -105,6 +109,25 @@ export function sideQuotaUnits(cap: number): number {
 export function releasedPhase(seasonStartsAt: number, at: number): 1 | 2 | 3 {
   const day = Math.floor((at - seasonStartsAt) / (24 * HOUR)) + 1;
   return day >= RES_EVENTS.PHASE_FROM_DAY[3] ? 3 : day >= RES_EVENTS.PHASE_FROM_DAY[2] ? 2 : 1;
+}
+
+/**
+ * Resources the release schedule opens by `at` (RES_EVENTS.PHASE_FROM_DAY): the default of
+ * economy_params.released_resources. The live list is that param (W can hold a phase back or open
+ * it early, with a public changelog line) — not a constant, so no new shell build is needed.
+ */
+export function scheduledResources(seasonStartsAt: number, at: number): ResourceKey[] {
+  const phase = releasedPhase(seasonStartsAt, at);
+  return RES_EVENT_KINDS.filter((k) => RES_EVENTS.KINDS[k].phase <= phase).map((k) => RES_EVENTS.KINDS[k].resource);
+}
+
+/**
+ * HW §9.1 release flag: the client ships all 7 kinds and runs a kind only when its resource is in
+ * `released` (economy_params.released_resources, sent with the world state); the planner plans it
+ * under the same check.
+ */
+export function resEventEnabled(kind: ResEventKind, released: readonly ResourceKey[]): boolean {
+  return released.includes(RES_EVENTS.KINDS[kind].resource);
 }
 
 // ---------------------------------------------------------------- §9.2 planner
@@ -204,6 +227,13 @@ export function loadAllowsRoll(load: number): boolean {
 export function unitsForLoad(w: number, freeLoad: number): number {
   const per = RES_EVENTS.LOAD_PER_W * w;
   return per > 0 ? Math.max(0, Math.floor(Math.max(0, freeLoad) / per)) : 0;
+}
+
+/** Load pill (HW §9.5) from LOAD and loadSpeedMult: "Load 36/60 · −18% speed" ("Load 0/60" without a slowdown). */
+export function loadLabel(load: number): string {
+  const l = clampN(Number.isFinite(load) ? Math.floor(load) : 0, 0, LOAD.MAX);
+  const slow = Math.round((1 - loadSpeedMult(l)) * 100);
+  return slow > 0 ? `Load ${l}/${LOAD.MAX} · −${slow}% speed` : `Load ${l}/${LOAD.MAX}`;
 }
 
 /** P2P market lots of resources: 5–100 units of one def. */
@@ -395,6 +425,50 @@ export function kothRound(i: KothRoundInput): KothRoundResult {
   out.granted = out.grants.reduce((s, g) => s + g.units, 0);
   out.quotaReached = sideHas + out.granted >= quota;
   return out;
+}
+
+// ---------------------------------------------------------------- §9.5 HUD texts
+
+/** Event name in running text: "Oil pump" (the catalogue name is "Oil Pump"). */
+export function eventTextName(kind: ResEventKind): string {
+  const n = RES_EVENTS.KINDS[kind].name;
+  return n.charAt(0) + n.slice(1).toLowerCase();
+}
+
+/** Units with their name: "1 Oil barrel", "2 Oil barrels", "1,200 Scrap bundles". */
+export function unitsText(kind: ResEventKind, n: number): string {
+  const u = RES_EVENTS.KINDS[kind].unitName;
+  return `${fmtInt(n)} ${Math.trunc(n) === 1 ? u : `${u}s`}`;
+}
+
+/** Grant toast: "+2 Oil barrels". */
+export function unitsToastLabel(kind: ResEventKind, n: number): string {
+  return `+${unitsText(kind, n)}`;
+}
+
+/** Announce pill: "OIL PUMP · 2:10" (time to the event start). */
+export function eventPillLabel(kind: ResEventKind, startsInMs: number): string {
+  return `${RES_EVENTS.KINDS[kind].name.toUpperCase()} · ${fmtCountdown(startsInMs)}`;
+}
+
+/**
+ * Pump status (HW §9.5): "Pump dry" once the cap is granted; "Guarded — clear the guards";
+ * "Contested — pump stopped"; running with the next round "Oil pump: running · next barrel 0:12";
+ * otherwise the count "Pump 142/300".
+ */
+export function pumpLabel(i: { ctl: KothCtl; minted: number; cap: number; nextRoundMs?: number }): string {
+  if (i.cap > 0 && i.minted >= i.cap) return "Pump dry";
+  if (i.ctl === KOTH_CTL.GUARDED) return "Guarded — clear the guards";
+  if (i.ctl === KOTH_CTL.CONTESTED) return "Contested — pump stopped";
+  if (i.ctl === KOTH_CTL.RUNNING && i.nextRoundMs !== undefined) {
+    return `Oil pump: running · next barrel ${fmtCountdown(i.nextRoundMs)}`;
+  }
+  return `Pump ${fmtInt(Math.max(0, i.minted))}/${fmtInt(Math.max(0, i.cap))}`;
+}
+
+/** Side quota pill (HW §9.5, §9.6): "Pump quota reached for [ABC]" on the pump, "Quota reached for [ABC]" elsewhere. */
+export function quotaReachedLabel(kind: ResEventKind, tag: string): string {
+  return `${kind === "oil" ? "Pump quota" : "Quota"} reached for [${tag}]`;
 }
 
 // ---------------------------------------------------------------- §9.6 other events
