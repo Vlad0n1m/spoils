@@ -101,6 +101,10 @@ export async function buyCrCosmetic(db: Db, userId: string, id: string, requestI
   if (!isUuid(requestId)) return { ok: false, code: "bad_request" };
   return db.transaction(async (tx) => {
     const ref = `cosmetic:${requestId}`;
+    // The user row first (credit() takes the same lock): two clicks with different request ids serialize here, so
+    // the second sees the first one's pass_unlocks row and is refused as owned instead of paying for nothing.
+    const me = await tx.execute(sql`select 1 from users where id = ${userId} for update`);
+    if (me.rows.length === 0) return { ok: false, code: "no_user" } as const;
     const replay = await tx.execute<{ n: number }>(sql`select count(*)::int as n from credit_ledger where user_id = ${userId} and reason = 'cosmetic' and ref_id = ${ref}`);
     const owned = await tx.execute<{ n: number }>(sql`select count(*)::int as n from pass_unlocks where user_id = ${userId} and reward_id = ${def.id}`);
     if (Number(owned.rows[0]?.n ?? 0) > 0 && Number(replay.rows[0]?.n ?? 0) === 0) return { ok: false, code: "owned" } as const;

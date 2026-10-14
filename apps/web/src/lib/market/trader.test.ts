@@ -137,3 +137,25 @@ describe("CR cosmetics (HW §10.11)", () => {
     assert.equal(Number(n.rows[0]!.n), 0);
   });
 });
+
+describe("CR cosmetics: concurrency (review)", () => {
+  test("two clicks with different request ids at once charge once: the second answers owned, no CR lost", async () => {
+    const u = await makeUser(db);
+    const pick = crCosmetics()[0]!;
+    await setCredits(u, pick.cr! * 3);
+    // Hold the user row while three clicks start, so every one of them reads "not owned" before any can charge.
+    const hold = await pool.connect();
+    await hold.query("begin");
+    await hold.query("select 1 from users where id = $1 for update", [u]);
+    const pending = Promise.all([buyCrCosmetic(db, u, pick.id, randomUUID()), buyCrCosmetic(db, u, pick.id, randomUUID()), buyCrCosmetic(db, u, pick.id, randomUUID())]);
+    await new Promise((r) => setTimeout(r, 300));
+    await hold.query("commit");
+    hold.release();
+    const rs = await pending;
+    assert.equal(rs.filter((r) => r.ok && r.applied).length, 1, JSON.stringify(rs));
+    assert.equal(rs.filter((r) => !r.ok && r.code === "owned").length, 2, JSON.stringify(rs));
+    assert.equal(await credits(u), pick.cr! * 2, "charged once");
+    const ledger = await db.select().from(creditLedger).where(eq(creditLedger.userId, u));
+    assert.equal(ledger.length, 1);
+  });
+});
