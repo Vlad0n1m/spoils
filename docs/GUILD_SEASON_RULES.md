@@ -815,12 +815,15 @@ Oct 23, 00:00 UTC`, журнал склада и апгрейдов, слоты 
 Миграции нет: доска и журнал — таблицы WP-11 (037), уровень базы — WP-12 (038). Числа правил в UI — только функциями книги
 (`season-rules.ts`: `seasonLengthLabel`, `prizeSplitLabel`, `prizePlaceShareLabel`, `prizeTopLabel`, `cosmeticPlacesLabel`,
 `topPlacesLabel`, `minRaidLabel`, `lootPointsLabel`, `appealWindowLabel`, `appealLimitLabel` и прежние подписи §6), базовый
-`ALLOW` страниц сезона в `ui-numbers.test.ts` пуст. Решения по умолчанию — `HEX_WORLD_PLAN.md` §5 п. 233–253.
+`ALLOW` страниц сезона в `ui-numbers.test.ts` пуст; эти подписи закрепляет `packages/shared/src/season-page-labels.test.ts`.
+Решения по умолчанию — `HEX_WORLD_PLAN.md` §5 п. 233–261.
 - **Доска гильдий (§6.1)** — один компонент `components/season/guild-board.tsx` для панели `L` → `Guilds` и для `/season`:
   подвкладки `Season | This week | Last week` (`GET /api/season/board`, опрос раз в 30 с, пока панель видна и вкладка
-  браузера не скрыта; первый ответ — в любом случае, при возврате на вкладку — сразу), шапка (сезон и
+  браузера не скрыта; первый ответ — в любом случае, при возврате на вкладку — сразу: `components/season/use-visible-poll.ts`
+  на `Poller` лобби, так же опрашивают остальные доски и вкладки гильдии `Season` / `Contribution`), шапка (сезон и
   отсчёт, живой фонд, `prizePoolLabel` и NFT, ссылка на `/season/rules`, `Daily standings`, `Roster locked for prizes`,
-  строка состояния §6.5), строка (место и тренд, `[TAG]` цветом и рамкой гильдии — B-7, `GuildTag`, `look` строки из
+  строка состояния §6.5; в `provisional` — ссылка `How to appeal` на контакт официальных правил до кнопки WP-16), шапка
+  колонок (`Place`, `Guild`, `seasonScoreColumnLabel()` с `Week · Prize` или счёт недели и `Prize`), строка (место и тренд, `[TAG]` цветом и рамкой гильдии — B-7, `GuildTag`, `look` строки из
   `guildLooks` одним запросом на страницу доски, — имя, `(disbanded)` / `STAFF`, почёт недели, `membersLabel`,
   `Base Lv` из `guild_bases`, `Home` — после WP-7, `Prize-eligible`, неделя, счёт сезона, `Prize`). Тап открывает
   `weekCountedLabel`, PvP `provisional`, засчитанное по источникам и `Not counted` — открытые карты: ключ, которого клиент не
@@ -837,15 +840,20 @@ Oct 23, 00:00 UTC`, журнал склада и апгрейдов, слоты 
   недостающем (адрес выплаты влияет только на долю SPOILS), неделя по источникам (сырые и засчитанные), журнал строк с
   подписями `zero_reason`, `Removed: rule N`, `Under review` и тем, откуда строка (как §9.5): тир и нога, ссылка (`entry`
   входа, `kill`, `donation` и `event`, день бонуса; у компенсации — ссылка аннулированной строки), гильдия жертвы PvP,
-  единицы доната × w (`guild_donations` по ref `<donation_id>:<event_id>`); вклад всех участников — только участникам.
+  единицы доната × w (`guild_donations` по ref `<donation_id>:<event_id>`); вклад всех участников — только участникам
+  (`board/me?members=1`: вкладка читает всё одним запросом, `/api/season/me` клиент больше не опрашивает).
 - **Окно пропуска (Z-1)** — `components/menu/season-pass-dialog.tsx`: строка `SEASON_RULES.PASS_SHARE_NOTE` всегда,
   плашка предсезона, ссылка на Official Season Rules (та же ссылка — в окне основания гильдии).
 - **Прозрачность (§6.6, §8.7)** — `/season/rules`: блок Official Season Rules (§7.6; до текста Влада и юриста — черновик с
   пометкой, у текста свой sha256; контакт для апелляций и споров — `support@spoils.gg`, адрес страниц terms и privacy, до
   подтверждения Влада), правила очков, напечатанные из `SEASON_RULES` и `BASE` (источники P-1…P-10: P-9 — домашний
-  сервер, P-10 — потолки строк из `rowCap`, пауза → `held`, округление), версия и sha256 книги (тот же
+  сервер, P-10 — потолки строк из `rowCap`, пауза → `held`, округление; у P-4 — очки единицы по весу ресурса, как таблица
+  §2.5: нефть, вода 3, металлолом, провизия 6, электроника 9, золото 12, сыворотка 15, полная ноша 90 / 84), версия и
+  sha256 книги (тот же
   хэш, что у `scripts/rules-digest.mjs` для `season`), замороженный хэш строки `seasons`, changelog, канонический JSON.
-  `/season`: доска v1, `Daily standings`, дайджесты недель с аннулированием по правилам, changelog правил, открытость мира
+  `/season`: доска v1, `Daily standings`, дайджесты недель с аннулированием по правилам (`[TAG] −X pts (rule N)`) и
+  итогами по гильдиям (§8.7: `Totals by guild` — засчитано до излома, источники, аннулировано, на проверке; первые 30
+  гильдий недели на странице, все — `GET /api/season/digests`), changelog правил, открытость мира
   и статистика ивентов по серверам (`GET /api/season/changelog`; пусто, пока нет таблиц WP-7 / WP-10), `Economy changes`.
 - **Не сделано:** Territory (§6.7) — после WP-10; `Appeal standings`, список выплат и нераспределённое (§6.5 `provisional` /
   `final`) — WP-16; `Home` строки — WP-7; тег цветом гильдии на досках `Level` / `Kills` / `NPC` — их DTO в
