@@ -561,13 +561,16 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 
 | Волна | Пакеты | Владение и порядок |
 |---|---|---|
-| 0 | WP-1 ∥ WP-2 | WP-1 — `season.ts`, `raids.ts`, `lib/season/*`, `season-tab.tsx`, `app/season/*`, `retryGrants` в `ledger.ts`; WP-2 — только новые файлы и строки `index.ts` |
+| 0 | WP-1 ∥ WP-2 | WP-1 — `season.ts`, `raids.ts`, `guild-panel.tsx`; WP-2 — только новые файлы и строки `index.ts` |
 | 1 | WP-3 ∥ WP-4 ∥ WP-13 | WP-3 владеет `match.ts`, `raids.ts`, `ledger.ts`, `daily.ts`; WP-13 вливается после WP-3 (строки вызова в них), владеет `merge.ts`, `battle-room.ts`; WP-4 — только `map/hex/*` |
 | 2 | WP-5 ∥ WP-12 → WP-11 ∥ WP-14 (web) | WP-5 — `map/*`; WP-12 — `lib/guild/*` (кроме `chat.ts`), `merge.ts`, sim пайка, `guild-panel.tsx`; WP-11 — `lib/season/*`, строка в `raids.ts`, вливается после WP-12 (`scoreHolders`); WP-14 — `lib/chat/*`, `lib/guild/chat.ts`, `lib/world/events.ts`, `guild-panel.tsx` не трогает |
 | 3 | WP-6 ∥ WP-7 ∥ WP-17 (подготовка) | WP-7 владеет `match.ts`, `types.ts`, `schema.ts`, `extraction.ts`, `daily.ts`, контрактом `assignment`; WP-6 пишет `docs/HEX_BENCH.md`; WP-17 — compose, nginx, скрипты, `OPERATIONS.md`, `SCALING.md` |
 | 4 | WP-8 ∥ WP-9 (на моках) ∥ WP-15 | WP-8 — `match.ts`, `protocol.ts`, `schema.ts`, `types.ts`, `raids.ts`, `extraction.ts`, `battle-room.ts`, `lib/lobby/join.ts`; WP-9 — `game/*`, `components/menu/{world-panel,server-picker,hex-map,world-card,play-controller}.tsx`, `lib/lobby/{panels,use-world,play-state}.ts`, `hud.tsx`, `battle-screen.tsx`; WP-15 — `components/menu/panels/{leaderboards-panel,guild-contribution-tab}.tsx`, `guild-panel.tsx`, `app/season/*`, `daily.ts` |
 | 5 | WP-10 ∥ WP-16 ∥ WP-14 (клиент) ∥ WP-17 | WP-10 — `match.ts`, `schema.ts`, `raids.ts`, `hop.ts`, `event-runner.ts`, `event-pills.ts`, `guild-base-tab.tsx`, `lib/guild/donate.ts`; WP-16 — `lib/season/{final,payout,review}.ts`, `lib/prizes/*`, админка сезона; WP-14 — `feed-ticker.ts`, `feed-relay.ts`, `guild-panel.tsx`; WP-17 — infra |
 | 6 | WP-18 → WP-19 | последовательно |
+
+Волна 0 по факту WP-1 (14.10): вместо `guild-panel.tsx` — вкладка `season-tab.tsx`; ещё `lib/season/*`, `app/season/*`,
+тизер `season-landing.tsx` и `retryGrants` в `ledger.ts` (§0.3: WP-1 (0) раньше владельцев волны 1).
 
 Тяжёлых задач одновременно — не больше двух (правило ночного плана 05.10; рендер-воркеров Chromium ≤ 4 на Mac 18 ГБ).
 

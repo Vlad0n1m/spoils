@@ -65,12 +65,13 @@
   переходят, призов `s0` не даёт. Пропуск, купленный в предсезон, действует в S1 (`pass_at` = старт S1). Фонд копится с
   предсезона: снимок фонда = Σ долей с `paid_at < ends_at` S1.
 - **Плашка уже сейчас** (на `/season`, во вкладке Season и в окне покупки пропуска): `Preseason — points reset when the hex
-  world launches; Season 1 runs 100 days from launch. Your pass stays valid for Season 1.` Сделано (WP-1): текст —
-  `PRESEASON_NOTE` в shared, показ — пока env `SPOILS_PRESEASON` не выключен (`0` в день запуска гексов).
-- **`s0` в коде (WP-1).** Пока `SPOILS_PRESEASON` включён, очки пишутся и считаются на доске под `season_id = 's0'`
-  (`SEASON.PRESEASON_ID`), а пропуск и фонд — под `SPOILS_SEASON_ID` (`s1`). Очки, записанные под `s1` до WP-1, переносит
-  в `s0` скрипт `apps/web/scripts/preseason-sweep.sql` после деплоя (миграция 032 только добавляет колонку;
-  `docs/OPERATIONS.md` «Предсезон»). `SPOILS_PRESEASON=0` в день запуска и есть сброс: доска S1 начинается с нуля, строки `s0` остаются в
+  world launches; Season 1 runs 100 days from launch. Your pass stays valid for Season 1.`
+
+- **`s0` в коде (WP-1).** Плашка — `PRESEASON_NOTE` в shared, показ — пока env `SPOILS_PRESEASON` не выключен (`0` в день
+  запуска гексов). Пока он включён, очки пишутся и считаются на доске под `season_id = 's0'` (`SEASON.PRESEASON_ID`), а
+  пропуск и фонд — под `SPOILS_SEASON_ID` (`s1`). Очки, записанные под `s1` до WP-1, переносит в `s0` скрипт
+  `apps/web/scripts/preseason-sweep.sql` после деплоя (миграция 032 только добавляет колонку; `docs/OPERATIONS.md`
+  «Предсезон»). `SPOILS_PRESEASON=0` в день запуска и есть сброс: доска S1 начинается с нуля, строки `s0` остаются в
   журнале, пропуск действует. WP-11 заменяет env на строку `seasons` и привязку ко времени.
 
 **График конца сезона (T — `ends_at`):**
