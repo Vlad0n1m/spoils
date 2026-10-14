@@ -197,12 +197,13 @@ CPU. Порог WP-5 «p95 < 250 мс в Node» держится с запасо
 ### 1.4 Что значит 4× и 6×
 Это ориентир, а не замер: по памяти о публичных Geekbench 6 single-core, здесь не проверялось. M3 Pro примерно втрое
 быстрее Dimensity 7300 (Seeker) и в 3–4,5 раза быстрее массовых Helio G и Snapdragon 6xx. iPhone 13 и новее медленнее M3
-в 1,3–1,5 раза. Поэтому 4× — это Seeker с запасом, 6× — средний Android.
+в 1,3–1,5 раза, iPhone 11 — в ~1,8, XR/XS — в ~2,3. Поэтому 4× — это Seeker с запасом, 6× — средний Android, а iPhone —
+1,3–2,3× в JSC (§5.1), а не 4–6×.
 
 Чего замедление не ловит:
 - малые ядра big.LITTLE (воркер может сесть на медленное ядро);
 - тепловой троттлинг и медленную память;
-- другой JIT: JSC на iPhone, старый WebView в TWA.
+- другой JIT: JSC на iPhone (снят на macOS, §5.1: на этом коде вдвое медленнее V8), старый WebView в TWA.
 
 ### 1.5 План Б
 План Б — `GET /api/world/tile/<mapId>.bin` с CDN. Формат ещё не выбран; замер — для простого: `MapData` генератора в
@@ -706,7 +707,8 @@ WKWebView — `scripts/bench/webkit-host.swift`. Страница открыта
 
 В плане это пункты §5 HB-1…HB-7 (метки вместо сквозных номеров: номера 117+ параллельно заняли ветки волны 3).
 
-1. **План Б — не делать до замеров на устройствах** (§1.5, условия возврата там же). HB-1.
+1. **План Б — не делать до замеров на устройствах** (§1.5, условия возврата там же). HB-1. Воркер на 6× — p95 306–355 мс
+   (замер под нарезкой процесса, §1.2.2), JSC на iPhone по оценке — ~90–180 (§5.1). Это решение по умолчанию на прокси.
 2. **Клиент генерирует без проверки** (`validate: "none"`) и сверяет `mapHash` с `world-s1a.ts`. Что карта та же, держит
    CI: `packages/shared/src/map/hex/hex-tile-client.test.ts` проверяет все 27 тайлов без проверки — хэш `world-s1a.ts` и
    тот же `MapData`, что у `generateMap`, поле в поле, включая незахэшированные зоны, дороги и посты. Что `world-s1a.ts`
@@ -726,16 +728,20 @@ WKWebView — `scripts/bench/webkit-host.swift`. Страница открыта
    - После разборки слоёв — `BigPool.clear()`, не `GlobalResourceRegistry.release()`.
    - Корневые контейнеры выпечки (сцена `GroundChunks`, сцена тумана, холсты миникарты) — переиспользовать между картами
      или чистить их записи в `renderer.renderPipes.batch` (приватное поле — с тестом на версию Pixi).
-   - Страховка — полный dispose + start при возврате в лобби и после N хопов подряд (N = 10, пока нет замеров iOS).
+   - Страховка — полный dispose + start при возврате в лобби и после N хопов подряд (N = 10, пока нет замеров iOS; в
+     WebKit на macOS 40 хопов `switchRoom` прошли без потери контекста, §5.1).
    - Join B — сразу на `TRANSIT`, слои B — по шагам с отдачей event loop (§3.3: −0,2 с при RTT 100).
    - Арт миникарты — из воркера или кэша.
 5. **WP-9, клиент во фрейме.** HB-5.
    - Фрейм iDos считаем с `allow-same-origin`: с `sandbox`, но сегодняшний клиент рисует там спрайты, а в непрозрачном
-     origin не смог бы (§5). Подтвердить — атрибут `sandbox` у iframe на странице игры idosgames.com (DevTools).
-   - `MapWorker` создаётся заранее; порядок URL → Blob → основной поток. Blob — страховка.
+     origin не смог бы (§5). Подтвердить — атрибут `sandbox` у iframe на странице игры idosgames.com (DevTools). Пока это
+     вывод, а не наблюдение.
+   - `MapWorker` создаётся заранее; порядок URL → Blob → основной поток. Blob — страховка. Воркер считается рабочим,
+     только когда ответил на пинг: WebKit отказывает URL-воркеру событием `error`, а не исключением (§5.1). Ждать ответа —
+     не дольше нескольких секунд, потом следующий шаг.
    - Загрузчики спрайтов ставят `crossOrigin = "anonymous"` до `src`. На своём origin это бесплатно, а в непрозрачном
-     клиент без этого не рисует ни одного спрайта; с этим и с `Access-Control-Allow-Origin` на хосте спрайтов работает
-     весь (§5: 40 + 40 хопов, кадры с персонажами, хопы на 6×).
+     клиент без этого не рисует ни одного спрайта ни в Chromium, ни в WebKit; с этим и с `Access-Control-Allow-Origin` на
+     хосте спрайтов работает весь (§5: 40 + 40 хопов, кадры с персонажами, хопы на 6×; §5.1 — то же в WebKit).
 6. **WP-7.** Общий на процесс scratch поиска графа регионов (−4 МБ на тайл). HB-6.
 7. **Теснота.** По производительности числа на тайл не урезать (§4.4). Игровую тесноту проверяет WP-18. HB-7.
 8. **WP-8/WP-18.** Реальное время `hop/commit` и `hop/arrive` в W и RTT игроков — две главные сетевые переменные хопа.
@@ -753,23 +759,34 @@ node scripts/bench/run-browser.mjs --suite tile --rates 1,4,6 --rounds 3        
 node scripts/bench/run-browser.mjs --suite crowd --rates 1,4,6                    # + --gpu swiftshader
 node scripts/bench/run-browser.mjs --suite order --rates 6 --hops 40 --repeat 3   # par ⇄ par-yield через хоп
 node scripts/bench/run-browser.mjs --suite hop --rates 1,4,6 --hops 24 --repeat 2
-node scripts/bench/run-browser.mjs --suite hop --rates 4,6 --hops 16 --rows main --gpu swiftshader
+node scripts/bench/run-browser.mjs --suite hop --rates 4,6 --hops 24 --repeat 2 --rows main --gpu swiftshader
 node scripts/bench/run-browser.mjs --suite iframe --rates 1,6 --hops 24          # клиент в чужом iframe, §5
 node scripts/bench/run-browser.mjs --suite stability --hops 40
 node scripts/bench/run-browser.mjs --suite tile --rates 1 --rounds 2              # P-ядра, затем то же с --ecores (§1.2.1)
+node scripts/bench/run-browser.mjs --suite tile --rates 4,6 --rounds 3            # CDP, затем то же с --duty (§1.2.2)
+node scripts/bench/run-browser.mjs --suite webkit --rates 1 --hops 24            # WKWebView, вся цепочка (§5.1)
+node scripts/bench/run-browser.mjs --suite webkit --rates 4,6 --hops 24          # тайлы, хопы и кадры под нарезкой
 apps/game-server/node_modules/.bin/tsx scripts/bench/tile-payload.mts --json scripts/bench/out/tile-payload.json
 node scripts/bench/report.mjs [каталог]                                           # таблицы этого файла
 ```
 Playwright — `playwright-core` из `marketing/video/devlog/01-competing/node_modules` (или `PLAYWRIGHT_CORE`), браузер —
 свежий `chrome-headless-shell` из `~/Library/Caches/ms-playwright` (или `CHROME_HEADLESS`). Каждая страница ждёт нагрузки
-машины < 8 (`--quiet`). Сырые результаты — `scripts/bench/results/2026-10-14/`:
+машины < 8 (`--quiet`). `--duty` и `--suite webkit` сами собирают в `scripts/bench/out/` помощников `duty` (`cc`) и
+`webkit-host` (`swiftc` из Command Line Tools); прерванный прогон их гасит, а `duty` при выходе продолжает остановленные
+процессы. Сырые результаты — `scripts/bench/results/2026-10-14/`:
 - первый прогон — файлы с метками 13:49–15:26 UTC, `tile-node.json`, `runtime-mem-run1.json`;
 - повторный — файлы 16:03–17:20 UTC (tile, crowd, order, hop), `tile-crowd.json`, `tile-crowd-t4-recheck.json`;
 - третий (после ревью) — `iframe-2026-10-14-18-32-metal.json`, `tile-2026-10-14-18-49-metal{,-ecores}.json`,
   `runtime-mem.json` (6 свежих процессов), `tile-payload.json`;
 - первый прогон тесноты — `tile-crowd-run1.txt` (лог).
 
-`node scripts/bench/report.mjs scripts/bench/results/2026-10-14` печатает таблицы по самым новым файлам каждого вида.
+Четвёртый прогон (15.10, метки файлов — UTC 14.10 20:00–21:10) — `scripts/bench/results/2026-10-15/`:
+- `tile-*-metal.json` (CDP 4×/6×) и `tile-*-metal-duty.json` (нарезка 1×/4×/6×) — §1.2.2; первый прогон нарезки (5,56×) —
+  `run1/`;
+- `webkit-*.json` — §5.1 (1× — вся цепочка, 4× и 6× — короткая), `wkparts/` — сборка B по частям;
+- `hop-*-swiftshader.json` — хоп с программным GL, 24 хопа × 2 страницы (§3.2).
+
+`node scripts/bench/report.mjs scripts/bench/results/<дата>` печатает таблицы по самым новым файлам каждого вида.
 
 ### 7.2 На устройствах (должны до заморозки Rules v1.0)
 Сервер замеров — `node scripts/bench/run-browser.mjs --serve` на Mac (порт 8787). Он раздаёт страницы, подставную сеть хопа
@@ -802,10 +819,13 @@ Safari этого Mac (WebKit и JSC — движок iPhone, но не iOS: д�
 стабильность, затем то же во фрейме с `sandbox="allow-scripts"` и с `allow-same-origin`) и собирает присланное в
 `safari-<время>.json`. Safari должен быть на экране: в скрытой вкладке WebKit останавливает rAF, и цепочка встаёт.
 Поэтому запускать на Mac, за которым никто не работает. 15.10 прогон начали на простаивающем Mac, но за него вернулись,
-вкладка ушла в фон и встала (страница тайлов дошла до `main basic 15` и замерла со статусом `hidden`). Safari закрыт,
-чисел WebKit/JSC нет. `--log-requests` печатает каждый запрос к серверу замеров: видно, какие страницы загрузились.
+вкладка ушла в фон и встала (страница тайлов дошла до `main basic 15` и замерла со статусом `hidden`). Safari закрыт.
+Числа WebKit/JSC сняты иначе: `--suite webkit` гоняет ту же цепочку в WKWebView в невидимом окне, и Mac при этом свободен
+(§5.1). Прогон в самом Safari остаётся на свободный Mac — он мало что добавит к §5.1. `--log-requests` печатает каждый
+запрос к серверу замеров: видно, какие страницы загрузились.
 
-**Первая проба на iPhone — Probe frame в iframe iDos-подобной песочницы.** Она сразу показывает, грузится ли спрайт в WebGL
+**Первая проба на iPhone — Probe frame в iframe iDos-подобной песочницы.** Перед прогоном во фрейме его нужно коснуться:
+WebKit прореживает кадры в чужом фрейме без взаимодействия (§5.1). Проба сразу показывает, грузится ли спрайт в WebGL
 как сейчас и с CORS, есть ли воркер и `localStorage`.
 
 | Устройство и оболочка | Как открыть без деплоя | Почему это тот же движок |
@@ -837,11 +857,18 @@ Safari этого Mac (WebKit и JSC — движок iPhone, но не iOS: д�
   < 8. Под нагрузкой ~14 настенное время сборки тайлов втрое выше CPU (§2).
 - p95 — по ближайшему рангу; при n < 20 это максимум (`report.mjs` помечает «p95=max»). Числа первого прогона хопа
   (n 8) — это максимумы, а не p95.
-- CDP не замедляет воркеры и GPU-процесс. Воркер под настоящим замедлением снят только на E-ядрах Mac (§1.2.1) —
-  это не ядра телефона. SwiftShader и Metal — вилка по GPU, а не модель телефона.
+- CDP не замедляет воркеры и GPU-процесс. Воркер под замедлением снят на E-ядрах Mac (§1.2.1) и нарезкой процесса
+  страницы (§1.2.2). Ни то ни другое — не ядра телефона: нарезка замедляет все потоки поровну, а на big.LITTLE поток
+  воркера может сесть на малое ядро. GPU-процесс не замедляют ни CDP, ни нарезка. SwiftShader и Metal — вилка по GPU, а
+  не модель телефона.
+- Нарезка в WebKit верна для чистого JS (генерация тайла) и до 2×; выше хоп WebKit под ней ведёт себя неровно
+  (миникарта на 2D-холсте, §5.1), эти числа не используются.
 - Сеть подставная: задержки есть, а потерь, джиттера и смены сот нет. Время W — допущение.
 - Прототип хопа не строит сущности, туман по видимым игрокам и HUD, поэтому первый кадр реального клиента дороже. Кадры
   с персонажами (§4.3) — без эффектов боя, HUD, предсказания и звука.
 - Агенты `econ/human.ts` писались под рейды Steppe. На тайлах они ведут себя похоже (лут, бои, отход), но это не люди.
   Вход по тайлу и спавны — от WP-7.
-- Chromium ≠ Safari/JSC и ≠ старые WebView. Поведение WebGL-контекстов в iOS здесь не проверялось вовсе.
+- Chromium ≠ старые WebView. WebKit и JSC сняты в WKWebView на macOS (§5.1): тот же движок, что на iPhone, но не iOS —
+  другие GPU, лимиты памяти (jetsam) и, возможно, лимит живых WebGL-контекстов. `performance.now()` в WebKit — с шагом
+  1 мс. Поведение WebGL-контекстов в самом iOS не проверено.
+- Числа iPhone (1,3–2,3× от M3) и Android (4–6×) — по памяти о публичных Geekbench, не проверены (§1.4).
