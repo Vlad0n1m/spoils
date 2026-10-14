@@ -12,6 +12,8 @@
 //   node scripts/bench/run-browser.mjs --suite order --rates 6 --hops 40 --repeat 3   # par vs par-yield, alternating
 //   node scripts/bench/run-browser.mjs --suite crowd                  # K characters on screen: frame JS time
 //   node scripts/bench/run-browser.mjs --suite safari --hops 24       # this Mac's Safari (WebKit/JSC), idle Mac only
+//   node scripts/bench/run-browser.mjs --suite webkit --rates 1,6     # WKWebView in an invisible window (any time)
+//   node scripts/bench/run-browser.mjs --suite tile --rates 4,6 --duty  # SIGSTOP/SIGCONT slices: worker slowed too
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
 //   node scripts/bench/run-browser.mjs --suite tile --rates 1 --rounds 2 --ecores   # page AND worker on the E-cores
 //   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8),
@@ -19,22 +21,18 @@
 //            --repeat R (hop/order: every configuration in R fresh pages; report.mjs pools the hops and
 //            prints the spread between pages), --rows main (hop: only the switch/restart rows per rate)
 //
-// Server: /bench/* → scripts/bench/*, /* → apps/web/public (sprites), and the hop prototype's stand-in
-// network: GET /mock/delay?ms=N answers after N ms; a WebSocket on /mock/ws?delay=N&bytes=B is accepted
-// after N ms (TCP + TLS + upgrade of a new connection) and sends one B-byte JSON message (JOIN + state).
-// POST /results?kind=K: a device run sends its JSON here (the pages' "Send to bench server"; a phone page
-// on http://<lan-ip> is not a secure context, so it has no Clipboard API) → scripts/bench/out/device-*.json.
+// Server (server.mjs): /bench/* → scripts/bench/*, /* → apps/web/public (sprites), the hop prototype's
+// stand-in network (/mock/delay, /mock/ws), POST /results of a device run → <out>/device-*.json.
 // Playwright: playwright-core from PLAYWRIGHT_CORE or marketing/video/devlog/01-competing/node_modules
 // (main checkout); browser: CHROME_HEADLESS or the newest ~/Library/Caches/ms-playwright headless shell.
-import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildBench } from "./build.mjs";
+import { startServer } from "./server.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -44,127 +42,6 @@ const arg = (name, def) => {
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : def;
 };
 const flag = (name) => args.includes(`--${name}`);
-
-// ------------------------------------------------------------------ static server + stand-in network
-
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".png": "image/png", ".json": "application/json", ".css": "text/css", ".webp": "image/webp", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
-
-function serveFile(res, base, rel) {
-  const p = resolve(base, `.${sep}${decodeURIComponent(rel)}`);
-  if (!p.startsWith(base + sep) && p !== base) return false;
-  let f = p;
-  if (existsSync(f) && statSync(f).isDirectory()) f = join(f, "index.html");
-  if (!existsSync(f)) return false;
-  // CORS for the iframe probe: a sandboxed frame without allow-same-origin has an opaque origin.
-  res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream", "cache-control": "no-store", "access-control-allow-origin": "*" });
-  res.end(readFileSync(f));
-  return true;
-}
-
-/** Minimal RFC 6455 server side: accept after `delayMs`, send one text frame, keep the socket until closed. */
-function acceptWs(req, socket, delayMs, bytes) {
-  const key = req.headers["sec-websocket-key"];
-  if (!key) return socket.destroy();
-  setTimeout(() => {
-    const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-    socket.write(["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, "", ""].join("\r\n"));
-    const pad = "x".repeat(Math.max(0, bytes - 40));
-    const payload = Buffer.from(JSON.stringify({ t: "join", state: pad }));
-    const len = payload.length;
-    const head = len < 126 ? Buffer.from([0x81, len]) : len < 65536 ? Buffer.from([0x81, 126, len >> 8, len & 255]) : null;
-    if (!head) return socket.destroy();
-    socket.write(Buffer.concat([head, payload]));
-    socket.on("data", (d) => {
-      // A close frame (opcode 8) from the client: answer and end.
-      if ((d[0] & 0x0f) === 8) socket.end(Buffer.from([0x88, 0]));
-    });
-    socket.on("error", () => {});
-  }, delayMs);
-}
-
-/** A device's results (POST /results): ≤ 4 MB of JSON, saved under a name the server makes up. */
-function saveResults(req, res, outDir) {
-  const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "POST", "access-control-allow-headers": "content-type" };
-  if (req.method === "OPTIONS") {
-    res.writeHead(204, cors);
-    return res.end();
-  }
-  if (req.method !== "POST") {
-    res.writeHead(405, cors);
-    return res.end();
-  }
-  const chunks = [];
-  let size = 0;
-  req.on("data", (c) => {
-    size += c.length;
-    if (size > 4 * 1024 * 1024) req.destroy();
-    else chunks.push(c);
-  });
-  req.on("end", () => {
-    let body;
-    try {
-      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    } catch {
-      res.writeHead(400, { ...cors, "content-type": "application/json" });
-      return res.end(JSON.stringify({ error: "not JSON" }));
-    }
-    const url = new URL(req.url ?? "/", "http://x");
-    const kind = (url.searchParams.get("kind") ?? "run").replace(/[^a-z0-9-]/gi, "").slice(0, 16) || "run";
-    const ua = String(req.headers["user-agent"] ?? "").replace(/[^a-z0-9]+/gi, "-").slice(0, 60);
-    const file = `device-${kind}-${new Date().toISOString().replace(/[:.]/g, "-")}-${ua}.json`;
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(join(outDir, file), JSON.stringify({ receivedAt: new Date().toISOString(), userAgent: req.headers["user-agent"] ?? null, from: req.socket.remoteAddress ?? null, kind, body }, null, 2));
-    console.log(`results from ${req.socket.remoteAddress}: ${file}`);
-    res.writeHead(201, { ...cors, "content-type": "application/json" });
-    res.end(JSON.stringify({ file }));
-  });
-}
-
-/** --log-requests: one line per request (which pages a device or Safari actually loaded). */
-const LOG_REQUESTS = flag("log-requests");
-
-function startServer(host, port, outDir) {
-  const benchDir = here;
-  const publicDir = resolve(root, "apps/web/public");
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://x");
-    if (LOG_REQUESTS) console.log(`${new Date().toISOString().slice(11, 19)} ${req.method} ${url.pathname} ${String(req.headers["user-agent"] ?? "").slice(-40)}`);
-    if (url.pathname === "/mock/delay") {
-      const ms = Math.min(10_000, Math.max(0, Number(url.searchParams.get("ms")) || 0));
-      setTimeout(() => {
-        // CORS: the hop page also runs in a cross-origin and in an opaque-origin iframe (the iframe suite).
-        res.writeHead(204, { "cache-control": "no-store", "access-control-allow-origin": "*" });
-        res.end();
-      }, ms);
-      return;
-    }
-    if (url.pathname === "/results") return saveResults(req, res, outDir);
-    if (url.pathname === "/iframe-host") {
-      // The iDos layout: our page in a cross-origin iframe (here 127.0.0.1 hosts, localhost is framed).
-      const raw = url.searchParams.get("src") ?? "";
-      const src = /^https?:\/\/[^"<>\s]+$/.test(raw) ? raw : "about:blank";
-      const sandbox = url.searchParams.get("sandbox");
-      const attr = sandbox === null ? "" : ` sandbox="${sandbox.replace(/[^a-z -]/g, "")}"`;
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe id="f" src="${src.replace(/&/g, "&amp;")}"${attr} allow="fullscreen" style="border:0;width:100vw;height:100vh"></iframe>`);
-      return;
-    }
-    if (url.pathname === "/" || url.pathname === "/bench") {
-      res.writeHead(302, { location: "/bench/tile-gen-phone.html" });
-      return res.end();
-    }
-    if (url.pathname.startsWith("/bench/") && serveFile(res, benchDir, url.pathname.slice("/bench/".length))) return;
-    if (serveFile(res, publicDir, url.pathname.slice(1))) return;
-    res.writeHead(404);
-    res.end("not found");
-  });
-  server.on("upgrade", (req, socket) => {
-    const url = new URL(req.url ?? "/", "http://x");
-    if (url.pathname !== "/mock/ws") return socket.destroy();
-    acceptWs(req, socket, Math.min(10_000, Number(url.searchParams.get("delay")) || 0), Math.min(60_000, Number(url.searchParams.get("bytes")) || 1000));
-  });
-  return new Promise((ok) => server.listen(port, host, () => ok(server)));
-}
 
 // ------------------------------------------------------------------ browser
 
@@ -218,6 +95,7 @@ async function waitQuiet() {
  * also yields to every other process, so this needs a calm machine (--quiet) and gives an upper bound.
  */
 const ECORES = flag("ecores");
+/** @param {number} pid */
 function childPids(pid) {
   try {
     return execFileSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).split("\n").filter(Boolean).map(Number);
@@ -225,8 +103,10 @@ function childPids(pid) {
     return [];
   }
 }
-function clampRenderers() {
-  const done = [];
+/** The renderer processes of the browser this script launched. */
+function rendererPids() {
+  /** @type {number[]} */
+  const out = [];
   for (const b of childPids(process.pid)) {
     for (const c of childPids(b)) {
       let cmd = "";
@@ -235,16 +115,79 @@ function clampRenderers() {
       } catch {
         continue;
       }
-      if (!cmd.includes("--type=renderer")) continue;
-      execFileSync("/usr/sbin/taskpolicy", ["-b", "-p", String(c)]);
-      done.push(c);
+      if (cmd.includes("--type=renderer")) out.push(c);
     }
   }
-  if (!done.length) throw new Error("--ecores: no renderer process found");
-  return done;
+  if (!out.length) throw new Error("no renderer process found");
+  return out;
+}
+function clampRenderers() {
+  const pids = rendererPids();
+  for (const c of pids) execFileSync("/usr/sbin/taskpolicy", ["-b", "-p", String(c)]);
+  return pids;
 }
 
-/** A phone-sized page with the CPU throttled `rate`× (CDP Emulation.setCPUThrottlingRate) before load. */
+/**
+ * --duty: the slowdown `rate`× by SIGSTOP / SIGCONT of whole processes (duty.c: 1 ms running, rate − 1 ms
+ * stopped) instead of CDP, which stays at 1×. It slows every thread of the page's renderer alike — the
+ * worker included, which CDP cannot ("Operation is only supported for pages, not workers") — and the
+ * WebContent process of the WebKit host (--suite webkit). The GPU process is not slowed (as with CDP).
+ */
+const DUTY = flag("duty");
+const DUTY_QUANTUM_US = Math.max(200, Number(arg("duty-quantum", "1000")));
+
+/**
+ * A native helper in scripts/bench/out/, (re)built when the source is newer.
+ * @param {string} name
+ * @param {(src: string, exe: string) => [string, string[]]} compile
+ */
+function nativeTool(name, src, compile) {
+  const exe = join(here, "out", name);
+  const from = join(here, src);
+  if (!existsSync(exe) || statSync(exe).mtimeMs < statSync(from).mtimeMs) {
+    mkdirSync(join(here, "out"), { recursive: true });
+    const [cmd, argv] = compile(from, exe);
+    execFileSync(cmd, argv, { stdio: "inherit" });
+  }
+  return exe;
+}
+
+/**
+ * Starts the slices on `pids`; stop() resolves with what duty.c measured (the achieved rate).
+ * @param {number[]} pids
+ * @param {number} rate
+ */
+function startDuty(pids, rate) {
+  const exe = nativeTool("duty", "duty.c", (src, out) => ["cc", ["-O2", "-o", out, src]]);
+  const child = spawn(exe, [String(DUTY_QUANTUM_US), String(Math.round(DUTY_QUANTUM_US * (rate - 1))), ...pids.map(String)], { stdio: ["ignore", "pipe", "inherit"] });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  const exited = new Promise((ok) => child.once("exit", ok));
+  return {
+    pids,
+    /** @returns {Promise<{ nominal: number, achieved: number | null, line: string }>} */
+    async stop() {
+      child.kill("SIGTERM");
+      await exited;
+      // Whatever happened to the helper: never leave a process stopped.
+      for (const p of pids) {
+        try {
+          process.kill(p, "SIGCONT");
+        } catch {
+          /* gone */
+        }
+      }
+      const m = /rate ([\d.]+)/.exec(out);
+      return { nominal: rate, achieved: m ? Number(m[1]) : null, line: out.trim() };
+    },
+  };
+}
+
+/**
+ * A phone-sized page with the CPU throttled `rate`× (CDP Emulation.setCPUThrottlingRate) before load; with
+ * --duty, CDP stays at 1× and the renderer gets duty slices once the page has loaded (`duty`, stop it
+ * before closing the context).
+ */
 async function phonePage(browser, rate, origin, path) {
   const load1 = await waitQuiet();
   const context = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
@@ -255,10 +198,11 @@ async function phonePage(browser, rate, origin, path) {
   });
   page.on("pageerror", (e) => log.push(`pageerror: ${String(e).slice(0, 300)}`));
   const cdp = await context.newCDPSession(page);
-  await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: DUTY ? 1 : rate });
   await page.goto(`${origin}${path}`, { waitUntil: "load" });
   if (ECORES) clampRenderers();
-  return { context, page, log, load1 };
+  const duty = DUTY && rate > 1 ? startDuty(rendererPids(), rate) : null;
+  return { context, page, log, load1, duty };
 }
 
 // ------------------------------------------------------------------ suites
@@ -266,13 +210,21 @@ async function phonePage(browser, rate, origin, path) {
 async function tileSuite(browser, origin, rates, rounds, tiles) {
   const out = [];
   for (const rate of rates) {
-    const { context, page, log, load1 } = await phonePage(browser, rate, origin, "/bench/tile-gen-phone.html");
+    const { context, page, log, load1, duty } = await phonePage(browser, rate, origin, "/bench/tile-gen-phone.html");
     const t0 = Date.now();
-    const r = await page.evaluate((o) => window.hexBench.run(o), { rounds, tiles });
-    out.push({ rate, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, wallS: Math.round((Date.now() - t0) / 1000), log: log.slice(0, 20), ...r });
+    let r;
+    let dutyDone = null;
+    try {
+      r = await page.evaluate((o) => window.hexBench.run(o), { rounds, tiles });
+    } finally {
+      if (duty) dutyDone = await duty.stop();
+    }
+    /** @type {{ kind: string, nominal: number, achieved?: number | null, line?: string }} */
+    const throttle = dutyDone ? { kind: "duty", ...dutyDone } : { kind: DUTY ? "none" : "cdp", nominal: rate };
+    out.push({ rate, throttle, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, wallS: Math.round((Date.now() - t0) / 1000), log: log.slice(0, 20), ...r });
     const m = r.main.find((x) => x.validate === "basic");
     const w = r.worker.find((x) => x.validate === "basic");
-    console.log(`tile ${rate}×: cold main ${r.cold.mainFirstMs} worker ${r.cold.workerFirstMs} | main basic p50 ${m?.total.p50} p95 ${m?.total.p95} max ${m?.total.max} | worker rt p95 ${w?.roundTrip.p95} gap ${w?.maxFrameGapMs}`);
+    console.log(`tile ${rate}× ${throttle.kind}${duty ? ` (achieved ${throttle.achieved}×)` : ""}: cold main ${r.cold.mainFirstMs} worker ${r.cold.workerFirstMs} | main basic p50 ${m?.total.p50} p95 ${m?.total.p95} max ${m?.total.max} | worker rt p95 ${w?.roundTrip.p95} gap ${w?.maxFrameGapMs}`);
     await context.close();
   }
   return out;
@@ -456,21 +408,27 @@ async function stabilitySuite(browser, origin, hops) {
   return out;
 }
 
-// ------------------------------------------------------------------ Safari (WebKit + JSC) on this Mac
+// ------------------------------------------------------------------ WebKit + JSC on this Mac: Safari, WKWebView
 
 /**
- * --suite safari: the pages in the Mac's own Safari — WebKit and JSC, the engine of the iPhone (not iOS
- * itself: other GPU, memory limits, no CPU throttling). No WebDriver: `open -a Safari <url>` with `?auto=…`
- * chains (`next=`), each page sends its JSON to this server (device-*.json). Tab 1: tile bench, timed hops +
- * crowd, stability hops, then an opaque-origin frame (sandbox="allow-scripts": probe, stability hops, timed
- * hops). Tab 2: the same frame with allow-same-origin. Safari must stay visible (rAF), so run it on an idle
- * Mac. Waits for the files (9 in all), then writes safari-<stamp>.json with them.
+ * The page chain of a WebKit run, without WebDriver: `?auto=…` pages that chain by `next=` and send their
+ * JSON to this server (device-*.json). Tab 1: tile bench, timed hops + crowd, stability hops, then an
+ * opaque-origin frame (sandbox="allow-scripts": probe, stability hops, timed hops). Tab 2: the same frame
+ * with allow-same-origin. `short`: tile bench and timed hops only (one tab, 2 results) — a slowed run.
+ * @param {string} origin
+ * @param {number} hops
+ * @param {boolean} [short]
+ * @returns {{ url: string, expect: number }[]}
  */
-async function safariSuite(origin, hops) {
+function webkitChain(origin, hops, short = false) {
   const port = new URL(origin).port;
   const fr = `http://localhost:${port}`;
+  /** @param {string} base @param {Record<string, string>} params */
   const q = (base, params) => `${base}?${new URLSearchParams(params)}`;
+  /** @param {string} o @param {Record<string, string>} params */
   const hop = (o, params) => q(`${o}/bench/hop-proto/index.html`, params);
+  if (short) return [{ url: q(`${origin}/bench/tile-gen-phone.html`, { auto: "all", send: "1", next: hop(origin, { auto: "switch,restart", hops: String(hops), send: "1" }) }), expect: 2 }];
+  /** @param {string} sandbox */
   const frameChain = (sandbox) =>
     q(`${origin}/iframe-host`, {
       src: q(`${fr}/bench/tile-gen-phone.html`, {
@@ -485,30 +443,110 @@ async function safariSuite(origin, hops) {
     send: "1",
     next: hop(origin, { auto: "switch,restart,crowd", hops: String(hops), send: "1", next: hop(origin, { auto: "switch,restart,restart-leak", hops: "40", net: "short", send: "1", next: frameChain("allow-scripts") }) }),
   });
-  const tab2 = frameChain("allow-scripts allow-same-origin");
-  const fromSafari = () =>
+  return [
+    { url: tab1, expect: 6 },
+    { url: frameChain("allow-scripts allow-same-origin"), expect: 3 },
+  ];
+}
+
+/**
+ * New device-*.json files in the out dir whose user agent passes `ua`, waited for until there are `n` of
+ * them (or `minutes` pass).
+ * @param {(ua: string) => boolean} ua
+ */
+function resultWatcher(ua) {
+  const list = () =>
     (existsSync(outDir) ? readdirSync(outDir) : [])
       .filter((f) => f.startsWith("device-") && f.endsWith(".json"))
       .map((f) => ({ f, d: JSON.parse(readFileSync(join(outDir, f), "utf8")) }))
-      .filter(({ d }) => /Version\/[\d.]+.*Safari/.test(String(d.userAgent ?? "")) && !/Chrome|HeadlessChrome/.test(String(d.userAgent ?? "")));
-  const before = new Set(fromSafari().map((x) => x.f));
-  const waitFor = async (n, label) => {
+      .filter(({ d }) => ua(String(d.userAgent ?? "")));
+  const seen = new Set(list().map((x) => x.f));
+  /** @param {number} n @param {string} label @param {number} [minutes] */
+  return async (n, label, minutes = 20) => {
     const t0 = Date.now();
-    let got = [];
-    while (Date.now() - t0 < 20 * 60_000) {
-      got = fromSafari().filter((x) => !before.has(x.f));
+    let got = /** @type {{ f: string, d: any }[]} */ ([]);
+    while (Date.now() - t0 < minutes * 60_000) {
+      got = list().filter((x) => !seen.has(x.f));
       if (got.length >= n) break;
       await new Promise((r) => setTimeout(r, 3000));
     }
+    for (const x of got) seen.add(x.f);
     console.log(`${label}: ${got.length} of ${n} results`);
     return got;
   };
-  console.log(`Safari tab 1: ${tab1.length} chars`);
-  execFileSync("open", ["-a", "Safari", tab1]);
-  await waitFor(6, "tab 1");
-  execFileSync("open", ["-a", "Safari", tab2]);
-  const all = await waitFor(9, "tab 2");
-  return all.map(({ f, d }) => ({ file: f, ...d }));
+}
+
+/**
+ * --suite safari: the chain in the Mac's own Safari (`open -a Safari`) — WebKit and JSC, the engine of the
+ * iPhone (not iOS itself: other GPU, memory limits, no CPU throttling). Safari stops rAF in a hidden tab, so
+ * this needs a Mac nobody works at (15.10 a run stalled when the Mac was in use); --suite webkit does not.
+ * @param {string} origin
+ * @param {number} hops
+ */
+async function safariSuite(origin, hops) {
+  const wait = resultWatcher((ua) => /Version\/[\d.]+.*Safari/.test(ua) && !/Chrome|HeadlessChrome/.test(ua));
+  const out = [];
+  for (const [i, tab] of webkitChain(origin, hops).entries()) {
+    console.log(`Safari tab ${i + 1}: ${tab.url.length} chars`);
+    execFileSync("open", ["-a", "Safari", tab.url]);
+    out.push(...(await wait(tab.expect, `tab ${i + 1}`)));
+  }
+  return out.map(({ f, d }) => ({ file: f, ...d }));
+}
+
+/**
+ * --suite webkit [--rates 1,6]: the same chain in WKWebView (webkit-host.swift): WebKit + JSC + WebGL on
+ * ANGLE/Metal, in an invisible window behind all others, so it runs while the Mac is in use. At a rate > 1
+ * the WebContent process gets duty slices (as --duty) and the chain is the short one (tile bench + timed
+ * hops). One host process per tab; every result carries the rate.
+ * @param {string} origin
+ * @param {number[]} rates
+ * @param {number} hops
+ */
+async function webkitSuite(origin, rates, hops) {
+  const exe = nativeTool("webkit-host", "webkit-host.swift", (src, out) => ["swiftc", ["-O", "-o", out, src]]);
+  const wait = resultWatcher((ua) => ua.includes("SpoilsBenchWebKit/"));
+  const runs = [];
+  for (const rate of rates) {
+    for (const [i, tab] of webkitChain(origin, hops, rate > 1).entries()) {
+      await waitQuiet();
+      const load1 = Math.round(os.loadavg()[0] * 10) / 10;
+      const host = spawn(exe, [tab.url, "--seconds", "3600"], { stdio: ["ignore", "pipe", "inherit"] });
+      /** @type {string[]} */
+      const log = [];
+      /** @type {ReturnType<typeof startDuty> | null} */
+      let duty = null;
+      /** @type {{ nominal: number, achieved: number | null, line: string }[]} */
+      const slices = [];
+      let buf = "";
+      host.stdout.on("data", async (d) => {
+        buf += d;
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (line.startsWith("pid ") && rate > 1) {
+            const pid = Number(line.slice(4));
+            if (duty && duty.pids[0] === pid) continue;
+            const prev = duty;
+            duty = startDuty([pid], rate);
+            if (prev) slices.push(await prev.stop());
+          } else if (!line.startsWith("pid ") && log.length < 60) log.push(line.slice(0, 300));
+        }
+      });
+      const hostExit = new Promise((ok) => host.once("exit", ok));
+      let got;
+      try {
+        got = await wait(tab.expect, `webkit ${rate}× tab ${i + 1}`, 40);
+      } finally {
+        if (duty) slices.push(await /** @type {ReturnType<typeof startDuty>} */ (duty).stop());
+        host.kill("SIGTERM");
+        await hostExit;
+      }
+      runs.push({ rate, tab: i + 1, load1, loadAfter: Math.round(os.loadavg()[0] * 10) / 10, throttle: rate > 1 ? { kind: "duty", slices } : { kind: "none" }, log, results: got.map(({ f, d }) => ({ file: f, ...d })) });
+    }
+  }
+  return runs;
 }
 
 // ------------------------------------------------------------------ main
@@ -521,29 +559,36 @@ if (!flag("no-build")) {
   const sizes = await buildBench();
   console.log(`bundles: ${Object.entries(sizes).map(([f, b]) => `${f} ${(b / 1024).toFixed(0)} KB`).join(", ")}`);
 }
-const server = await startServer(host, port, outDir);
-const origin = `http://127.0.0.1:${server.address().port}`;
+// --log-requests: one line per request (which pages a device or Safari actually loaded).
+const server = await startServer({ host, port, outDir, logRequests: flag("log-requests") });
+const serverPort = /** @type {import("node:net").AddressInfo} */ (server.address()).port;
+const origin = `http://127.0.0.1:${serverPort}`;
 
-if (arg("suite", "") === "safari") {
+if (arg("suite", "") === "safari" || arg("suite", "") === "webkit") {
+  const kind = arg("suite", "");
   try {
-    const r = await safariSuite(origin, Number(arg("hops", "24")));
+    const at = new Date().toISOString();
+    const rates = arg("rates", "1").split(",").map(Number);
+    const r = kind === "safari" ? await safariSuite(origin, Number(arg("hops", "24"))) : await webkitSuite(origin, rates, Number(arg("hops", "24")));
     mkdirSync(outDir, { recursive: true });
-    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
-    writeFileSync(join(outDir, `safari-${stamp}.json`), JSON.stringify({ meta: { at: new Date().toISOString(), cpu: os.cpus()[0]?.model, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) }, runs: r }, null, 2));
+    const stamp = at.slice(0, 16).replace(/[:T]/g, "-");
+    const meta = { at, engine: kind === "safari" ? "Safari" : "WKWebView (webkit-host.swift)", macos: os.release(), cpu: os.cpus()[0]?.model, dutyQuantumUs: DUTY_QUANTUM_US, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
+    writeFileSync(join(outDir, `${kind}-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     console.log(`results → ${outDir}`);
   } finally {
     server.close();
   }
 } else if (flag("serve")) {
-  const lan = host === "0.0.0.0" ? Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => i.address) : [];
+  const lan = host === "0.0.0.0" ? Object.values(os.networkInterfaces()).flat().flatMap((i) => (i && i.family === "IPv4" && !i.internal ? [i.address] : [])) : [];
   for (const ip of lan.length ? lan : ["127.0.0.1"]) {
-    console.log(`tile bench:    http://${ip}:${server.address().port}/bench/tile-gen-phone.html`);
-    console.log(`hop prototype: http://${ip}:${server.address().port}/bench/hop-proto/`);
+    console.log(`tile bench:    http://${ip}:${serverPort}/bench/tile-gen-phone.html`);
+    console.log(`hop prototype: http://${ip}:${serverPort}/bench/hop-proto/`);
   }
-  console.log(`Android over USB: adb reverse tcp:${server.address().port} tcp:${server.address().port}, then http://localhost:${server.address().port}/bench/ (a secure context).`);
+  console.log(`Android over USB: adb reverse tcp:${serverPort} tcp:${serverPort}, then http://localhost:${serverPort}/bench/ (a secure context).`);
   console.log(`"Send to bench server" on a page saves its JSON in ${outDir}. Ctrl+C to stop.`);
 } else {
   const suite = arg("suite", "all");
+  if (DUTY && suite !== "tile") throw new Error("--duty: only --suite tile (and --suite webkit, which slices at --rates > 1)");
   const rates = arg("rates", "1,4,6").split(",").map(Number);
   mkdirSync(outDir, { recursive: true });
   // metal: the Mac's GPU through ANGLE (faster than any phone GPU); swiftshader: software GL on the CPU
@@ -558,14 +603,13 @@ if (arg("suite", "") === "safari") {
     headless: true,
     args: ["--enable-precise-memory-info", "--js-flags=--expose-gc", "--ignore-gpu-blocklist", ...GPU_ARGS[gpu]],
   });
-  // CDP CPU throttling applies to pages only ("Operation is only supported for pages, not workers"): worker
-  // times here are unthrottled and are NOT a phone number. docs/HEX_BENCH.md §1.1 takes worker generation at
-  // 4×/6× from the main thread at the same throttle (the same code); from the worker it uses only what lands
-  // on the main thread (clone, finish, frame gaps). Worker generation under throttling is not measured.
-  const meta = { at: new Date().toISOString(), gpu, workerThrottled: false, ecores: ECORES, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
+  // CDP CPU throttling applies to pages only ("Operation is only supported for pages, not workers"): with
+  // CDP, worker times are unthrottled and are NOT a phone number (docs/HEX_BENCH.md §1.1 uses only what lands
+  // on the main thread: clone, finish, frame gaps). --duty slows the worker too (§1.2.2), --ecores as well.
+  const meta = { at: new Date().toISOString(), gpu, workerThrottled: DUTY || ECORES, throttle: DUTY ? { kind: "duty", quantumUs: DUTY_QUANTUM_US } : { kind: "cdp" }, ecores: ECORES, playwright: version, chrome: browser.version(), exe, cpu: os.cpus()[0]?.model, cores: os.cpus().length, loadavg: os.loadavg().map((l) => Math.round(l * 10) / 10) };
   console.log(`chrome ${meta.chrome} (playwright-core ${version}), gpu ${gpu}; load ${meta.loadavg.join(" ")}`);
   try {
-    const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}${ECORES ? "-ecores" : ""}`;
+    const stamp = `${meta.at.slice(0, 16).replace(/[:T]/g, "-")}-${gpu}${ECORES ? "-ecores" : ""}${DUTY ? "-duty" : ""}`;
     if (suite === "tile" || suite === "all") {
       const r = await tileSuite(browser, origin, rates, Number(arg("rounds", "1")), Number(arg("tiles", "27")));
       writeFileSync(join(outDir, `tile-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));

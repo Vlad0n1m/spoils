@@ -12,7 +12,13 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = resolve(process.argv[2] ?? join(here, "out"));
 
-/** Newest JSON whose name starts with `prefix` (and contains `infix`, and passes `keep`), parsed, or null. */
+/**
+ * Newest JSON whose name starts with `prefix` (and contains `infix`, and passes `keep`), parsed, or null.
+ * @param {string} prefix
+ * @param {string} [infix]
+ * @param {(data: any, name: string) => boolean} [keep]
+ * @returns {{ file: string, data: any } | null}
+ */
 function newest(prefix, infix = "", keep = () => true) {
   if (!existsSync(dir)) return null;
   const names = readdirSync(dir).filter((n) => n.startsWith(prefix) && n.includes(infix) && n.endsWith(".json")).sort();
