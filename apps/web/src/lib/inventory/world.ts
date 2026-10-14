@@ -62,17 +62,18 @@ export const LEGENDARY_REPORT_GRACE_MS = 15 * 60_000;
  * legendary, a voided room and a room that never reported give their token back, so tokens keep
  * going round all day instead of the first 12 rooms after midnight taking them all — unless a legendary of that room
  * already reached a stash (a room voided after the extract has no end report; review fix). Each token mints
- * at most BUDGET.LEGENDARY_PER_T4_ROOM (1). The count is per world server (`raids.server_id`, the game
- * server's GAME_SERVER_ID: the Steppe has one; a second deployment is a second world with its own day).
- * Concurrent opens of one server serialize on its day's advisory lock (a 13th live token never goes
- * out). The hexes (WP-7): if one world server's rooms open from several deployments, the key becomes the
- * world server's id instead. Every Steppe shard holds a T4 zone (the Radar), so every room may get one.
+ * at most BUDGET.LEGENDARY_PER_T4_ROOM (1). The count is per world server. The Steppe: `raids.server_id` of
+ * its own rooms (`world_id` null), the game server's GAME_SERVER_ID (a second deployment is a second world
+ * with its own day). The hexes (WP-7, `worldId` given): `raids.world_id`, whichever host (eu1-h1..h4, each its
+ * own GAME_SERVER_ID) opened the room — one world server, one day's count; a host's id never mixes the two.
+ * Concurrent opens of one server serialize on its day's advisory lock (a 13th live token never goes out).
+ * Every Steppe shard holds a T4 zone (the Radar), so every room may get one; on the hexes only T4 tiles.
  */
 async function issueLegendaryToken(tx: Tx, now: Date, serverId: string, worldId?: string): Promise<string | null> {
   const day = utcDay(now);
   // WP-7: the hex world counts per world server (its rooms open from four hosts, each its own GAME_SERVER_ID).
   const scope = worldId !== undefined ? `world:${worldId}` : serverId;
-  const owner = worldId !== undefined ? sql`r.world_id = ${worldId}` : sql`r.server_id = ${serverId}`;
+  const owner = worldId !== undefined ? sql`r.world_id = ${worldId}` : sql`r.server_id = ${serverId} and r.world_id is null`;
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`legendary-day:${scope}:${day.toISOString().slice(0, 10)}`}))`);
   const r = await tx.execute<{ n: number }>(sql`
     select count(*)::int as n from raids r
@@ -417,7 +418,8 @@ export type TileOpenError = "bad_tile" | "layout_mismatch" | "no_server" | "reop
  * the same matchId answers `exists`; another room already holding (world, tile, cycle, reopen) →
  * `reopen_taken`. The host that opened the room becomes the tile's host when it was its next_host_id
  * (a blue/green move lands on the wipe). Answers the regulator's mint_mult of the tile's tier, a legendary
- * token (T4 live rooms only, BUDGET.LEGENDARY_PER_SERVER_DAY counted per world server), the paid
+ * token (T4 live rooms only, not an empty reopen; BUDGET.LEGENDARY_PER_SERVER_DAY counted per world_id across
+ * its hosts), the paid
  * extracts left (T2) and the cycle's event plan (WP-10; null until then).
  */
 export async function openTileRoom(
@@ -453,7 +455,8 @@ export async function openTileRoom(
       const have = await tx.execute<{ n: number }>(sql`
         select count(*)::int as n from raids where world_id = ${t.worldId} and tile_key = ${t.tileKey} and tile_cycle = ${t.tileCycle}`);
       if (Number(have.rows[0]?.n ?? 0) !== t.reopen) return { ok: false, error: "reopen_taken" } as const;
-      const token = req.mode === "live" && lt.tier === 4 ? await issueLegendaryToken(tx, now, req.serverId, t.worldId) : null;
+      // An empty reopen mints nothing (HW §5.5): a token there would hold a place in the day's count for nothing.
+      const token = req.mode === "live" && lt.tier === 4 && !t.reopenEmpty ? await issueLegendaryToken(tx, now, req.serverId, t.worldId) : null;
       const ins = await tx
         .insert(raids)
         .values({

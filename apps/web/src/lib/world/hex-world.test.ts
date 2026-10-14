@@ -18,6 +18,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
   BASE,
+  BUDGET,
   ENTRY,
   EVAC,
   EVAC_FLARE_DEF,
@@ -43,7 +44,7 @@ import {
 import { raidEntries, users } from "../../db/schema";
 import { voidStale, voidStaleForUser } from "../inventory/raids";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
-import { enterRaid, openTileRoom } from "../inventory/world";
+import { enterRaid, openShard, openTileRoom } from "../inventory/world";
 import { hexJoin, pickLobbyTile } from "../lobby/join";
 import { getPartyState, parsePartyTile, partyAction, partyDropTile } from "../social/party";
 import type { Caller } from "../lobby/route-helpers";
@@ -274,6 +275,73 @@ describe("tile rooms (raids/open)", () => {
     const { r } = await openRoom(T2);
     assert.ok(r.ok);
     assert.equal(r.body.evacLeft, EVAC.PAID_PER_CYCLE);
+  });
+});
+
+describe("legendary tokens on the hexes (HW §10.5)", () => {
+  const byTier = (n: number) => L.tiles.filter((t) => t.tier === n).map((t) => t.key);
+  /** Live rooms of the T4 tiles, cycle after cycle (one row per tile cycle), from `hosts` in turn. */
+  function t4Rooms(count: number, hosts: string[], from = 1) {
+    const t4 = byTier(4);
+    return Array.from({ length: count }, (_, i) => {
+      const key = t4[i % t4.length]!;
+      const cycle = tileCycleNow(L.byKey.get(key)!.phase, NOW).cycle + from + Math.floor(i / t4.length);
+      return openReq(key, NOW, { cycle, serverId: hosts[i % hosts.length]! });
+    });
+  }
+
+  test("only live T4 rooms get one; an empty reopen and a demo room take none", async () => {
+    await boot();
+    for (const key of [byTier(1)[0]!, byTier(2)[0]!, byTier(3)[0]!]) {
+      const { r } = await openRoom(key);
+      assert.ok(r.ok && r.body.legendaryToken === null, `${key}: no token below T4`);
+    }
+    const t4 = byTier(4)[0]!;
+    const { r } = await openRoom(t4);
+    assert.ok(r.ok);
+    assert.match(r.body.legendaryToken ?? "", /^[0-9a-f-]{36}$/);
+    const re = await openTileRoom(db, openReq(t4, NOW, { reopen: 1 }), new Date(NOW));
+    assert.ok(re.ok && re.body.status === "opened" && re.body.legendaryToken === null, "an empty reopen mints nothing: no token");
+    const demo = openReq(byTier(4)[1]!, NOW);
+    demo.mode = "demo";
+    const d = await openTileRoom(db, demo, new Date(NOW));
+    assert.ok(d.ok && d.body.legendaryToken === null);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from raids where legendary_token is not null`);
+    assert.equal(Number(n.rows[0]!.n), 1);
+  });
+
+  test("BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day per world_id across all its hosts, concurrent opens included; another world and the Steppe count apart", async () => {
+    await boot();
+    const hosts = ["eu1-h1", "eu1-h2", "eu1-h3", "eu1-h4"];
+    const reqs = t4Rooms(BUDGET.LEGENDARY_PER_SERVER_DAY + 3, hosts);
+    const res = await Promise.all(reqs.map((q) => openTileRoom(db, q, new Date(NOW))));
+    assert.ok(res.every((r) => r.ok && r.body.status === "opened"));
+    const tokens = res.map((r) => (r.ok ? r.body.legendaryToken : null)).filter((t): t is string => t !== null);
+    assert.equal(tokens.length, BUDGET.LEGENDARY_PER_SERVER_DAY, "one count for eu1, not one per host");
+    const perHost = await db.execute<{ server_id: string; n: number }>(sql`
+      select server_id, count(*)::int as n from raids where legendary_token is not null group by server_id order by server_id`);
+    assert.equal(perHost.rows.length, hosts.length, "the tokens went to rooms of every host");
+    // The next T4 room of eu1 from any host gets none; a room of another world server has its own day.
+    const late = await openTileRoom(db, t4Rooms(1, ["eu1-h3"], 9)[0]!, new Date(NOW));
+    assert.ok(late.ok && late.body.legendaryToken === null);
+    const eu2 = await hostAssignment(db, { host: "eu2-h1", world: "eu2", digest: META.worldDigest }, NOW);
+    assert.ok(eu2.ok);
+    const other = openReq(byTier(4)[0]!, NOW, { serverId: "eu1-h1" });
+    other.tile!.worldId = "eu2";
+    const o = await openTileRoom(db, other, new Date(NOW));
+    assert.ok(o.ok && o.body.legendaryToken !== null, "eu2 counts its own (even when a host id is shared)");
+    // The Steppe counts its own rooms by GAME_SERVER_ID, never the hex rooms that host opened.
+    const startsAt = NOW;
+    const steppe = await openShard(db, {
+      matchId: randomUUID(), cycleId: 1, shard: 0, roomId: "steppe-1", mode: "live", mapId: "steppe", matchSeed: 1,
+      startsAt, entryClosesAt: startsAt + 30 * MIN, endsAt: startsAt + 45 * MIN, boss: null, nextBoss: null,
+      serverId: "eu1-h1", instanceId: "inst-1",
+    }, new Date(NOW));
+    assert.notEqual(steppe.legendaryToken, null);
+    // The Steppe's tokens of eu1-h1 do not take the hex world's places either.
+    const n = await db.execute<{ n: number }>(sql`
+      select count(*)::int as n from raids where legendary_token is not null and world_id = ${W}`);
+    assert.equal(Number(n.rows[0]!.n), BUDGET.LEGENDARY_PER_SERVER_DAY);
   });
 });
 
