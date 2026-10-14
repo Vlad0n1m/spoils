@@ -9,6 +9,7 @@
 //   node scripts/bench/run-browser.mjs --suite hop --hops 8
 //   node scripts/bench/run-browser.mjs --suite stability --hops 40
 //   node scripts/bench/run-browser.mjs --suite iframe                 # worker / WebGL in a cross-origin iframe
+//   node scripts/bench/run-browser.mjs --suite order --rates 6        # join order: par vs par-yield
 //   node scripts/bench/run-browser.mjs --serve [--port 8787]  # no browser: serve the pages on the LAN
 //   options: --gpu metal|swiftshader (default metal), --quiet <load1> (wait for a calm machine, default 8)
 //
@@ -213,7 +214,18 @@ async function hopSuite(browser, origin, rates, hops) {
   // Order and network at the slowest rate.
   const slow = Math.max(...rates);
   out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "seq", hops, channelMs: 1500, net: NET }));
+  out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "par-yield", hops, channelMs: 1500, net: NET }));
   for (const rttMs of [50, 200, 300]) out.push(await hopRun(browser, origin, slow, { mode: "switch", order: "par", hops, channelMs: 1500, net: { ...NET, rttMs } }));
+  return out;
+}
+
+/** Join order at the slowest rate: par (build in one block) against par-yield (build gives the loop back). */
+async function orderSuite(browser, origin, rates, hops) {
+  const slow = Math.max(...rates);
+  const out = [];
+  for (const rttMs of [100, 200]) {
+    for (const order of ["par", "par-yield"]) out.push(await hopRun(browser, origin, slow, { mode: "switch", order, hops, channelMs: 1500, net: { ...NET, rttMs } }));
+  }
   return out;
 }
 
@@ -302,6 +314,10 @@ if (flag("serve")) {
     if (suite === "hop" || suite === "all") {
       const r = await hopSuite(browser, origin, rates, Number(arg("hops", "8")));
       writeFileSync(join(outDir, `hop-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
+    }
+    if (suite === "order") {
+      const r = await orderSuite(browser, origin, rates, Number(arg("hops", "8")));
+      writeFileSync(join(outDir, `order-${stamp}.json`), JSON.stringify({ meta, runs: r }, null, 2));
     }
     if (suite === "iframe" || suite === "all") {
       const r = await iframeSuite(browser, origin);

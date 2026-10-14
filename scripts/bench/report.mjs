@@ -85,11 +85,11 @@ function hop(h, label) {
 function stability(s, label) {
   if (!s) return;
   console.log(`\n### Stability, ${label} (${s.file})\n`);
-  console.log(row(["mode", "hops done", "hop p50 / max", "context lost events", "WebGL warnings", "heap first → last MB", "error"]));
+  console.log(row(["mode", "hops done", "hop p50 / max", "context lost: canvas in use / retired", "WebGL warnings", "heap first → last MB", "error"]));
   console.log(sep(7));
   for (const r of s.data.runs) {
     const x = r.result;
-    console.log(row([r.mode, String(x.hops), `${ms(x.hop.p50)} / ${ms(x.hop.max)}`, String(x.contextLost), String(r.warnings), `${x.heapFirstMb ?? "—"} → ${x.heapLastMb ?? "—"}`, x.error ?? ""]));
+    console.log(row([r.mode, String(x.hops), `${ms(x.hop.p50)} / ${ms(x.hop.max)}`, `${x.contextLost} / ${x.retiredLost ?? "—"}`, String(r.warnings), `${x.heapFirstMb ?? "—"} → ${x.heapLastMb ?? "—"}`, x.error ?? ""]));
   }
 }
 
@@ -137,6 +137,7 @@ tile(newest("tile-2"));
 mem(newest("runtime-mem"));
 hop(newest("hop-", "metal"), "GPU: Metal");
 hop(newest("hop-", "swiftshader"), "GPU: SwiftShader");
+hop(newest("order-"), "join order");
 stability(newest("stability-", "metal"), "GPU: Metal");
 stability(newest("stability-", "swiftshader"), "GPU: SwiftShader");
 iframe(newest("iframe-"));

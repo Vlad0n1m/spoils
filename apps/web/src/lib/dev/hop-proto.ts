@@ -17,7 +17,9 @@
  *                       WEBGL_lose_context), a new Application, init and textures, then the layers;
  *        restart-leak — as restart but WITHOUT WEBGL_lose_context (the old context waits for GC): the
  *                       failure mode HW §12.3 warns about on iOS;
- *   4. join B (`order`: "seq" after the local switch as HW §7.3 step 7 reads, "par" started on TRANSIT):
+ *   4. join B (`order`: "seq" after the local switch as HW §7.3 step 7 reads, "par" started on TRANSIT,
+ *      "par-yield" — started on TRANSIT and the build gives the event loop back between its parts, so the
+ *      matchmake → WebSocket chain is not parked behind one long synchronous build):
  *      matchmake + onAuth/arrive (RTT + `net.arriveMs`), WebSocket over a new TLS connection (3 RTT),
  *      JOIN + full state (`net.stateBytes`);
  *   5. first frame of B: layers updated at the arrival point, rendered and read back (GPU done).
@@ -39,7 +41,7 @@ import { watchFrames } from "./hex-bench-browser";
 export { hopPath };
 
 export type HopMode = "switch" | "switch-nopool" | "restart" | "restart-leak";
-export type HopOrder = "seq" | "par";
+export type HopOrder = "seq" | "par" | "par-yield";
 
 export interface HopNet {
   /** Client ↔ server round trip. */
@@ -227,30 +229,34 @@ export class HopProto {
     });
   }
 
-  private buildScene(map: MapData, at: { x: number; y: number }): { scene: Scene; parts: HopSample["buildParts"] } {
+  /** Build the layers of `map`; `pause` (if any) runs between the parts and is not counted in the parts. */
+  private async buildScene(map: MapData, at: { x: number; y: number }, pause?: () => Promise<void>): Promise<{ scene: Scene; parts: HopSample["buildParts"] }> {
     const app = this.app!;
     const tex = this.tex!;
-    const t0 = performance.now();
-    const world = new WorldView(map, tex, app.renderer);
-    const t1 = performance.now();
-    world.warmup(at.x, at.y);
-    const t2 = performance.now();
-    let fog: FogOfWar | null = null;
-    try {
-      fog = new FogOfWar(app.renderer, map, app.screen.width, app.screen.height);
-    } catch {
-      fog = null;
-    }
-    const t3 = performance.now();
-    let minimap: Minimap | null = null;
-    try {
-      minimap = new Minimap(map);
-    } catch {
-      minimap = null;
-    }
-    const t4 = performance.now();
-    const containers = new ContainerLayer(map.containers, tex, map.width);
-    const t5 = performance.now();
+    const part = async <T>(f: () => T): Promise<[T, number]> => {
+      const t0 = performance.now();
+      const v = f();
+      const ms = performance.now() - t0;
+      if (pause) await pause();
+      return [v, ms];
+    };
+    const [world, msWorld] = await part(() => new WorldView(map, tex, app.renderer));
+    const [, msWarmup] = await part(() => world.warmup(at.x, at.y));
+    const [fog, msFog] = await part(() => {
+      try {
+        return new FogOfWar(app.renderer, map, app.screen.width, app.screen.height);
+      } catch {
+        return null;
+      }
+    });
+    const [minimap, msMinimap] = await part(() => {
+      try {
+        return new Minimap(map);
+      } catch {
+        return null;
+      }
+    });
+    const [containers, msContainers] = await part(() => new ContainerLayer(map.containers, tex, map.width));
     this.world.addChild(world.ground, containers.root, world.canopy);
     if (fog) app.stage.addChild(fog.sprite);
     if (minimap) {
@@ -259,7 +265,7 @@ export class HopProto {
     }
     return {
       scene: { map, world, fog, minimap, containers, at },
-      parts: { world: t1 - t0, warmup: t2 - t1, fog: t3 - t2, minimap: t4 - t3, containers: t5 - t4 },
+      parts: { world: msWorld, warmup: msWarmup, fog: msFog, minimap: msMinimap, containers: msContainers },
     };
   }
 
@@ -311,7 +317,7 @@ export class HopProto {
     await this.startApp();
     const map = await this.gen(mapId);
     finishTile(map);
-    this.scene = this.buildScene(map, arrivalOf(map, 0)).scene;
+    this.scene = (await this.buildScene(map, arrivalOf(map, 0))).scene;
     this.app!.ticker.add(this.onTick);
     this.firstFrame();
   }
@@ -335,7 +341,7 @@ export class HopProto {
     const tTransit = performance.now();
     let joinDone = 0;
     const startJoin = () => this.netw.join().then(() => (joinDone = performance.now()));
-    const joinP = order === "par" ? startJoin() : null;
+    const joinP = order === "seq" ? null : startJoin();
 
     // 3. Local switch.
     const l0 = performance.now();
@@ -354,9 +360,9 @@ export class HopProto {
       await this.startApp();
       appInitMs = performance.now() - a0;
     }
-    const b0 = performance.now();
-    const built = this.buildScene(mapB, arrivalOf(mapB, i));
-    const buildMs = performance.now() - b0;
+    const built = await this.buildScene(mapB, arrivalOf(mapB, i), order === "par-yield" ? () => sleep(0) : undefined);
+    const p = built.parts;
+    const buildMs = p.world + p.warmup + p.fog + p.minimap + p.containers;
     this.scene = built.scene;
     const localDone = performance.now();
 
@@ -389,7 +395,7 @@ export class HopProto {
         minimap: r(built.parts.minimap),
         containers: r(built.parts.containers),
       },
-      joinMs: r(joinDone - (order === "par" ? tTransit : localDone)),
+      joinMs: r(joinDone - (order === "seq" ? localDone : tTransit)),
       joinWaitMs: r(joinWaitMs),
       firstFrameMs: r(t1 - f0),
       hopMs: r(t1 - t0),
