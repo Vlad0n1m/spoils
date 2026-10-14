@@ -399,6 +399,8 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    отвечают `410 {"error": "gone", "message": …}`, и старый клиент показывает текст ошибки на клике (например, «Gear is
    no longer sold for CR. The trader keeps ammo and meds; gear comes from raids and the Market.») вместо пустого 404.
    Код — `apps/web/src/lib/lobby/legacy-gone.ts`. Удалить заглушки вместе со сборкой №1 (новая оболочка их не зовёт).
+   Там же `LEGACY_MARKET_COMPAT`: `market.listingFeeCr` (нули) в ответе `/api/stash` — старый диалог выставления CR-лота
+   читает его при отрисовке и без поля падает; убрать вместе с заглушками.
    Проверка после деплоя: `curl -si -X POST https://spoils.gg/api/trader/bound | head -1` → `HTTP/2 410`.
 7. **`backpack_4` и сборка №1.** Game server создаёт `backpack_4` «Expedition pack» (20 слотов, только T4: зона Radar и
    сумка Commander) лишь при env `LOOT_SHELL_BUILD=1` (только имя; по умолчанию 0 — вместо него `backpack_3` на тех же
