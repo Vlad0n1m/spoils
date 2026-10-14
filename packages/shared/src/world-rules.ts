@@ -264,7 +264,9 @@ export const GEN = {
   /**
    * NPC road camps per tile, on the gate, home and link roads (validateTile wants exactly this many):
    * first with the Steppe's clearances (NPC.ROAD_CAMP_ZONE_CLEAR_PX from zones, NPC.ROAD_CAMP_SEP_PX
-   * apart), the rest with ROAD_CAMP_RELAXED — a hex corner zone leaves little road 1 000 px clear.
+   * apart), the rest with ROAD_CAMP_RELAXED — a hex corner zone leaves little road 1 000 px clear:
+   * ZONE_CLEAR_PX from zones, candidates every STEP_PX, apart by SEP_PX, still short — by
+   * NPC.POST_MIN_SEP_PX (the spacing of any two posts).
    */
   ROAD_CAMPS: 2,
   ROAD_CAMP_RELAXED: { ZONE_CLEAR_PX: 256, SEP_PX: 2_000, STEP_PX: 128 },

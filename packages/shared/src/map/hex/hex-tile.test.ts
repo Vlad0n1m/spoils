@@ -371,7 +371,7 @@ test("hex tile: validateTile checks posts, the class mix, zones and the yard by 
   const camps = posts(T2).filter((p) => p.kind === "road");
   const z0 = T2.zones[0]!.rect;
   assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => (p === camps[0] ? { ...p, x: z0.x + 200, y: z0.y + 200 } : p)))), /road camp \d+ within 256 of zone/);
-  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => (p === camps[1] ? { ...p, x: camps[0]!.x + 300, y: camps[0]!.y } : p)))), /road camps \d+ and \d+ closer than 2000/);
+  assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => (p === camps[1] ? { ...p, x: camps[0]!.x + 300, y: camps[0]!.y } : p)))), /road camps \d+ and \d+ closer than 900/);
   // The class mix: every post classed, the shares of NPC_TILE.TIERS[t].mix.
   assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p) => ({ ...p, cls: "top" as const })))), /top NPCs \(NPC_TILE mix 0 %/);
   assert.match(errs(T2, (m) => (m.npcPosts = posts(m).map((p, i) => (i === 0 ? { ...p, cls: undefined } : p)))), /without its class/);

@@ -166,10 +166,17 @@ test("rules book: the spec-name checker reads names, walks the book and the EXTE
 
 test("rules book: EXTERNAL holds the older modules' values the specs cite", async () => {
   const { WORLD } = await import("./constants.js");
-  const { NPC } = await import("./npc.js");
+  const { NPC, POI_GARRISON } = await import("./npc.js");
   const { XP } = await import("./economy.js");
   const { GUILD } = await import("./guild.js");
-  assert.deepEqual(RULES_BOOK.world.EXTERNAL, { "WORLD.CYCLE_MS": WORLD.CYCLE_MS, "WORLD.EXTRACT_ARM_MS": WORLD.EXTRACT_ARM_MS, "NPC.MAX_PER_RAID": NPC.MAX_PER_RAID });
+  assert.deepEqual(RULES_BOOK.world.EXTERNAL, {
+    "WORLD.CYCLE_MS": WORLD.CYCLE_MS, "WORLD.EXTRACT_ARM_MS": WORLD.EXTRACT_ARM_MS, "NPC.MAX_PER_RAID": NPC.MAX_PER_RAID,
+    // The post clearances and squads the hex tile generator keeps from the Steppe (HW §6.2, §6.5).
+    "NPC.SPAWN_CLEAR_PX": NPC.SPAWN_CLEAR_PX, "NPC.EXTRACT_CLEAR_PX": NPC.EXTRACT_CLEAR_PX,
+    "NPC.ROAD_CAMP_ZONE_CLEAR_PX": NPC.ROAD_CAMP_ZONE_CLEAR_PX, "NPC.ROAD_CAMP_SEP_PX": NPC.ROAD_CAMP_SEP_PX,
+    "NPC.POST_MIN_SEP_PX": NPC.POST_MIN_SEP_PX,
+    "POI_GARRISON.SPAWN_CLEAR_PX": POI_GARRISON.SPAWN_CLEAR_PX, "POI_GARRISON.SQUAD_MAX": POI_GARRISON.SQUAD_MAX,
+  });
   assert.deepEqual(RULES_BOOK.season.EXTERNAL, { "XP.MIN_ONMAP_MS": XP.MIN_ONMAP_MS, "GUILD.LEAVE_COOLDOWN_MS": GUILD.LEAVE_COOLDOWN_MS, "GUILD.MAX_MEMBERS": GUILD.MAX_MEMBERS });
   assert.equal(RULES_BOOK.season.EXTERNAL["GUILD.LEAVE_COOLDOWN_MS"], 12 * 3_600_000);
   assert.equal(RULES_BOOK.world.EXTERNAL["NPC.MAX_PER_RAID"], 140);

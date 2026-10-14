@@ -329,6 +329,7 @@ test("hex tile: GEN.ROAD_CAMPS road camps on every tile — beside a road, ROAD_
       // A camp the Steppe's clearance (1 000 px from zones) also allows.
       if (m.zones.every((z) => rectDist2(z.rect, c.x, c.y) >= 1_000 ** 2)) strict++;
     }
+    // On the layout's tiles the first relaxed spacing is enough (the last one is the fallback of a crowded seed).
     assert.ok(d2(camps[0]!.x, camps[0]!.y, camps[1]!.x, camps[1]!.y) >= RC.SEP_PX ** 2, `${m.id}: camps closer than ${RC.SEP_PX}`);
   }
   // The relaxed clearances are the fallback, not the rule: a good part keeps the Steppe's 1 000 px.

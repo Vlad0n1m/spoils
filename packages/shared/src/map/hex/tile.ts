@@ -357,7 +357,8 @@ export function generateTile(def: TileDef, opts: GenerateTileOpts = {}): { map: 
   ctx.postOk = (x, y) => postClear(x, y) && !(yardBox && x > yardBox.x && x < yardBox.x + yardBox.w && y > yardBox.y && y < yardBox.y + yardBox.h);
   placeNpcPosts(ctx, { ids: roads.campRoads, squads: GEN.ROAD_CAMPS });
   const RC = GEN.ROAD_CAMP_RELAXED;
-  placeRoadCamps(ctx, ctx.rng("npc-road-camps"), roads.campRoads, GEN.ROAD_CAMPS, { zone: RC.ZONE_CLEAR_PX, campSep: RC.SEP_PX, step: RC.STEP_PX });
+  const campRng = ctx.rng("npc-road-camps");
+  for (const sep of [RC.SEP_PX, NPC.POST_MIN_SEP_PX]) placeRoadCamps(ctx, campRng, roads.campRoads, GEN.ROAD_CAMPS, { zone: RC.ZONE_CLEAR_PX, campSep: sep, step: RC.STEP_PX });
   placeBuildingPosts(ctx);
   if (site) placeSitePosts(ctx, def.tier, site, postClear);
   settlePosts(ctx, g, reached);
@@ -567,6 +568,8 @@ export function zonePostsWanted(tier: number): number {
  *    beside the gate, home and link roads
  *    (seeded order), NPC_TILE.OUTPOST_ZONE_CLEAR_PX outside zone rects and outside the yard field, then on any
  *    free ground of the tile; added in batches of the missing NPCs over one outpost's expectation.
+ * 3. still short (no ground left for outposts): the outposts' squads grow by one NPC each, round robin,
+ *    up to POI_GARRISON.SQUAD_MAX.
  * Every post: reached ground, `clear` (the gate / arrival clearance), NPC clearances from spawns,
  * extracts and boss points, POI_GARRISON.POST_SEP_PX from zone posts and NPC.POST_MIN_SEP_PX between
  * outposts and from any post.
@@ -662,6 +665,20 @@ function placeGarrison(
       need--;
     }
     est = tileGarrison(posts);
+  }
+  // 3. No ground left for outposts (a forest tile with a river): their squads grow by one NPC, round
+  //    robin, up to POI_GARRISON.SQUAD_MAX.
+  const outposts = posts.filter((p) => p.kind === "poi" && p.zone === null);
+  for (let est = tileGarrison(posts), grew = true; est < goal * (1 - NPC_TILE.GARRISON_TOL / 3) && grew; ) {
+    grew = false;
+    for (const p of outposts) {
+      if (est >= goal * (1 - NPC_TILE.GARRISON_TOL / 3)) break;
+      if (p.size[0] < p.size[1]) p.size[0]++;
+      else if (p.size[1] < POI_GARRISON.SQUAD_MAX) p.size[1]++;
+      else continue;
+      grew = true;
+      est = tileGarrison(posts);
+    }
   }
 }
 
@@ -946,9 +963,9 @@ function validateRoads(map: MapData, errors: string[]): void {
 
 /**
  * NPC posts beyond the garrison count (HW §6.5): exactly GEN.ROAD_CAMPS road camps beside a road
- * (road width / 2 + 160 px), ≥ GEN.ROAD_CAMP_RELAXED.ZONE_CLEAR_PX from zones and SEP_PX apart; every
- * post ≥ NPC.SPAWN_CLEAR_PX from spawns and NPC.EXTRACT_CLEAR_PX from extracts (building posts:
- * POI_GARRISON.SPAWN_CLEAR_PX from spawns); every post with its class (`cls`) and the classes' expected
+ * (road width / 2 + 160 px), ≥ GEN.ROAD_CAMP_RELAXED.ZONE_CLEAR_PX from zones and NPC.POST_MIN_SEP_PX apart; every
+ * post ≥ NPC.SPAWN_CLEAR_PX from spawns (building posts: POI_GARRISON.SPAWN_CLEAR_PX) and
+ * NPC.EXTRACT_CLEAR_PX from extracts; every post with its class (`cls`) and the classes' expected
  * NPCs within NPC_TILE.MIX_TOL of the garrison of their NPC_TILE mix share, none outside the mix.
  */
 function validatePosts(map: MapData, tier: TileTier, garrison: number, errors: string[]): void {
@@ -960,12 +977,13 @@ function validatePosts(map: MapData, tier: TileTier, garrison: number, errors: s
     const beside = map.roads.some((r) => r.kind !== "rail" && distSqPointPolyline(p.x, p.y, r.pts) <= (r.width / 2 + 168) * (r.width / 2 + 168));
     if (!beside) errors.push(`road camp ${p.id} is not beside a road`);
     for (const z of map.zones) if (rectDist2(z.rect, p.x, p.y) < RC.ZONE_CLEAR_PX * RC.ZONE_CLEAR_PX) errors.push(`road camp ${p.id} within ${RC.ZONE_CLEAR_PX} of zone ${z.id}`);
-    for (let j = i + 1; j < camps.length; j++) if (d2(p.x, p.y, camps[j]!.x, camps[j]!.y) < RC.SEP_PX * RC.SEP_PX) errors.push(`road camps ${p.id} and ${camps[j]!.id} closer than ${RC.SEP_PX}`);
+    const sep = NPC.POST_MIN_SEP_PX;
+    for (let j = i + 1; j < camps.length; j++) if (d2(p.x, p.y, camps[j]!.x, camps[j]!.y) < sep * sep) errors.push(`road camps ${p.id} and ${camps[j]!.id} closer than ${sep}`);
   });
   for (const p of posts) {
     const sc = p.kind === "bld" ? POI_GARRISON.SPAWN_CLEAR_PX : NPC.SPAWN_CLEAR_PX;
     if (map.spawns.some((s) => d2(s.x, s.y, p.x, p.y) < sc * sc)) errors.push(`NPC post ${p.id} (${p.kind}) within ${sc} of a spawn`);
-    if (p.kind !== "bld" && map.extracts.some((e) => d2(e.x, e.y, p.x, p.y) < NPC.EXTRACT_CLEAR_PX * NPC.EXTRACT_CLEAR_PX)) errors.push(`NPC post ${p.id} (${p.kind}) within ${NPC.EXTRACT_CLEAR_PX} of an extract`);
+    if (map.extracts.some((e) => d2(e.x, e.y, p.x, p.y) < NPC.EXTRACT_CLEAR_PX * NPC.EXTRACT_CLEAR_PX)) errors.push(`NPC post ${p.id} (${p.kind}) within ${NPC.EXTRACT_CLEAR_PX} of an extract`);
   }
   // The class mix.
   if (posts.some((p) => p.cls === undefined)) errors.push("an NPC post without its class");
