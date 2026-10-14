@@ -89,11 +89,6 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
   const { visible } = useLobby();
   const [base, setBase] = useState<GuildBaseDto | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [ammo, setAmmo] = useState<string | null>(null);
-  const [pay, setPay] = useState<{ intent: IntentDto; label: string } | { intentId: string; label: string } | null>(null);
-  const [printFor, setPrintFor] = useState<string>("");
-  const printForId = useId();
 
   const load = useCallback(async () => {
     try {
@@ -112,6 +107,30 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
     const t = window.setInterval(() => void load(), REFRESH_MS);
     return () => window.clearInterval(t);
   }, [visible, load]);
+
+  if (!base) {
+    return (
+      <div className="font-body flex flex-1 flex-col items-center justify-center gap-3 text-sm text-white/75" role="status">
+        {error ?? "Loading the base…"}
+        {error && (
+          <button type="button" onClick={() => void load()} className={BTN_WHITE}>
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
+  return <GuildBaseView base={base} reload={load} run={run} say={say} />;
+}
+
+/** The Base tab's pages for one GuildBaseDto (no lobby context: GuildBaseTab loads and polls it). */
+export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; reload: () => Promise<void>; run: Run; say?: (r: ActResult) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [ammo, setAmmo] = useState<string | null>(null);
+  const [pay, setPay] = useState<{ intent: IntentDto; label: string } | { intentId: string; label: string } | null>(null);
+  const [printFor, setPrintFor] = useState<string>("");
+  const printForId = useId();
+  const load = reload;
 
   const go = async (key: string, action: string, body: Record<string, unknown>) => {
     setBusy(key);
@@ -139,18 +158,6 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
     await load();
   };
 
-  if (!base) {
-    return (
-      <div className="font-body flex flex-1 flex-col items-center justify-center gap-3 text-sm text-white/75" role="status">
-        {error ?? "Loading the base…"}
-        {error && (
-          <button type="button" onClick={() => void load()} className={BTN_WHITE}>
-            Retry
-          </button>
-        )}
-      </div>
-    );
-  }
   const officer = base.myRole !== "member";
   const kit = ammo ?? base.ration.kits[0]?.ammo ?? null;
   return (
