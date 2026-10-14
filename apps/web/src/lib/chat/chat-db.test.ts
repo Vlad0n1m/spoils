@@ -27,6 +27,7 @@ import { friendAction } from "../social/friends";
 import { partyAction } from "../social/party";
 import { feedSince, flushFeed } from "./feed";
 import { postFeed } from "../world/events";
+import { upgradeBase } from "../guild/base";
 import { appealChat, decideChatAppeal } from "./appeals";
 import { blockUser, listBlocks, unblockUser } from "./blocks";
 import { chatBadges, loadChatContext, loadSettings, markRead } from "./channels";
@@ -733,6 +734,27 @@ describe("the world feed (HW §11.1)", () => {
     const next = await feedSince(db, "eu1", start.cursor, Date.now());
     assert.deepEqual(next.lines.map((l) => [l.kind, l.text]), [["legendary_extracted", `${CHAT.HIDE_NAME_AS} extracted a legendary rifle`]]);
     assert.equal((await feedSince(db, "eu1", next.cursor, Date.now())).lines.length, 0);
+  });
+
+  test("a producer: the guild base upgrade (WP-12) posts base_level to the feed and Global; a failed one posts nothing", async () => {
+    const [lead, mem] = [await user(), await user()];
+    const gid = await guild("LVL", [lead, "leader"], [mem, "member"]);
+    const long = new Date(Date.now() - 400 * DAY).toISOString();
+    await db.execute(sql`insert into economy_params (key, value) values ('released_resources', ${JSON.stringify({ oil: long, water: long })}::jsonb)
+      on conflict (key) do update set value = excluded.value`);
+    try {
+      await db.execute(sql`insert into guild_base_store (guild_id, resource, bp) values (${gid}::uuid, 'oil', 1000), (${gid}::uuid, 'water', 5000)`);
+      assert.deepEqual(await upgradeBase(db, mem.id, 2, Date.now()), { ok: false, code: "not_officer" });
+      assert.deepEqual(await rowsOf("sys:eu1"), [], "no line for a refused upgrade");
+      const r = await upgradeBase(db, lead.id, 2, Date.now());
+      assert.ok(r.ok, JSON.stringify(r));
+      for (const ch of ["sys:eu1", G]) assert.deepEqual((await rowsOf(ch)).map((x) => [x.body, x.state]), [["[LVL] base reached level 2", "ok"]], ch);
+      const meta = await db.execute<{ kind: string; feed: string; guild: string; tag: string }>(sql`
+        select kind, meta->>'feed' as feed, meta->>'guildId' as guild, meta->>'tag' as tag from chat_messages where channel = 'sys:eu1'`);
+      assert.deepEqual(meta.rows.map((x) => [x.kind, x.feed, x.guild, x.tag]), [["feed", "base_level", gid, "LVL"]]);
+    } finally {
+      await db.execute(sql`delete from economy_params where key = 'released_resources'`);
+    }
   });
 });
 

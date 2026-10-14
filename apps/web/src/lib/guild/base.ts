@@ -44,6 +44,8 @@ import type { Db, Tx } from "../inventory/db";
 import { PARAM } from "../economy/params";
 import { currentSeason, type SeasonInfo } from "../season/config";
 import { lockUsers, ms, type Q } from "../social/common";
+import { chatWorld } from "../chat/channels";
+import { postFeed } from "../world/events";
 import { lockLiveGuild, memberRow, runDuePending, systemLine } from "./members";
 import { rationCheck } from "./ration";
 import { cosmeticsState, returnDeadOrders } from "./cosmetics";
@@ -149,6 +151,8 @@ const UPGRADE_ERR: Readonly<Record<UpgradeDeny, GuildErrCode>> = {
  * B-3: the leader or an officer raises the base to `to` — at once, under the guild and base row locks, only
  * from level to − 1 (a double click or a race upgrades once). The step's BP leave the store by
  * upgradePlan (the gate's resources first; oil never below 7 days of rations). No points move.
+ * After the commit the world feed gets `base_level` (HW §11.1: "[ABC] base reached level 3", also in Global;
+ * lib/world/events.ts postFeed with its gaps and merging) — a feed failure never undoes the upgrade.
  */
 export async function upgradeBase(db: Db, me: string, to: number, now: number, season: SeasonInfo = currentSeason()): Promise<BaseResult<{ level: number; label: string }>> {
   const self = me.toLowerCase();
@@ -156,7 +160,7 @@ export async function upgradeBase(db: Db, me: string, to: number, now: number, s
   if (!m) return { ok: false, code: "no_guild" };
   if (!isOfficer(m.role)) return { ok: false, code: "not_officer" };
   const params = await baseParams(db, season);
-  return db.transaction(async (tx) => {
+  const r = await db.transaction(async (tx) => {
     await lockUsers(tx, [self]);
     if (!(await lockLiveGuild(tx, m.guildId))) return { ok: false, code: "no_guild" } as const;
     const mine = await memberRow(tx, self);
@@ -176,6 +180,21 @@ export async function upgradeBase(db: Db, me: string, to: number, now: number, s
     await systemLine(tx, m.guildId, `The base is now ${label}`, now);
     return { ok: true, level: plan.to, label } as const;
   });
+  if (r.ok) await feedBaseLevel(db, m.guildId, r.level, now);
+  return r;
+}
+
+/**
+ * The `base_level` line of the world feed (HW §11.1; the producer's call of plan WP-14): the guild's tag at the
+ * moment of the upgrade, the server of the web (chatWorld; WP-7 — the upgrader's users.world_server).
+ */
+async function feedBaseLevel(db: Db, guildId: string, level: number, now: number): Promise<void> {
+  try {
+    const g = await db.execute<{ tag: string }>(sql`select tag from guilds where id = ${guildId}::uuid`);
+    await postFeed(db, { kind: "base_level", world: chatWorld(), fields: { level }, guildId, tag: g.rows[0]?.tag ?? null }, now);
+  } catch (e) {
+    console.error("[guild] the base_level feed line failed", e);
+  }
 }
 
 // ---------------------------------------------------------------------------- GET /api/guild/base
