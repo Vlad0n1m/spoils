@@ -14,7 +14,7 @@
  *
  * Contents of static containers roll lazily on first open and are deterministic in
  * (matchSeed, idx) and the room's junk-bonus state, so an audit can re-roll:
- * - fungibles (junk / ammo / meds) from the shared CONTAINER_LOOT tables (rollContainerFungiblesV2;
+ * - fungibles (junk / ammo / meds) from the shared CONTAINER_LOOT tables (rollContainerFungibles;
  *   a T1/T2 container's second roll is the junk bonus while the room has it, sim/mint.ts);
  * - uniques, loot v2 (world rooms, Match.mint): budget mints placed by sim/mint.ts (pool-place.ts),
  *   Worn field finds (rollFieldFinds) and a locked room's stash (its first container), all rolled in on
@@ -62,7 +62,7 @@ import {
   pickWeighted,
   planPlace,
   revealMs,
-  rollContainerFungiblesV2,
+  rollContainerFungibles,
   type BossKind,
   type ContainerSpot,
   type InvErrCode,
@@ -204,14 +204,15 @@ export class ContainerSystem {
   }
 
   /**
-   * Lost-pool items of a legacy roster match (MatchOptions.containerLoot), registered in the ledger as "pool":
+   * Items of a legacy roster match's allocation (MatchOptions.containerLoot, from a pre-v2 web; loot v2
+   * webs send none), registered in the ledger as "pool":
    * - "<idx>": a static container (rolled into it on first open);
    * - bossLootKey(kind) = "boss:<kind>": that boss's bag (boss.ts takes them at spawn; a boss that
-   *   did not spawn leaves them here → leftOnMap, back to the pool with no wear);
+   *   did not spawn leaves them here → leftOnMap, no wear);
    * - legacy "boss" (pre-v4 web): given to the first boss that spawns, else leftOnMap;
    * - npcCarrierKey(post, member) = "npc:<post>.<member>" (v5): one stowed unique on that marauder
    *   (npc.ts takes it at spawn; a carrier that did not spawn leaves it here → leftOnMap, no wear).
-   * Unknown keys / indexes are ignored (never registered: the web sweeps them back to the pool).
+   * Unknown keys / indexes are ignored (never registered: the web's end sweep destroys them).
    */
   allocatePool(containerLoot: Readonly<Record<string, SettledItem[]>>): void {
     const toItems = (items: readonly SettledItem[]): ItemLike[] => {
@@ -289,6 +290,18 @@ export class ContainerSystem {
     this.mintPlaced.add(idx);
   }
 
+  /** Loot v2: take budget mint `uid` back out of untouched container `idx` (re-placement); the item or null. */
+  withdrawMinted(idx: number, uid: string): ItemLike | null {
+    if (this.stateOf(idx) !== CONTAINER_STATE.UNTOUCHED) return null;
+    const list = this.pool.get(idx);
+    const k = list?.findIndex((it) => it.uid === uid) ?? -1;
+    if (!list || k < 0) return null;
+    const [it] = list.splice(k, 1);
+    if (list.length === 0) this.pool.delete(idx);
+    this.mintPlaced.delete(idx);
+    return it ?? null;
+  }
+
   /**
    * Contents of container `idx` (called once, on first open). Demo uniques are minted here, so a
    * container nobody opens never creates items.
@@ -331,7 +344,7 @@ export class ContainerSystem {
     // Budget mints placed here (loot v2) and legacy roster allocations.
     out.push(...(this.pool.get(idx) ?? []));
     this.pool.delete(idx);
-    const fung = rollContainerFungiblesV2(m.lootSeed, idx, spot, { bonus: m.mint.bonusLeft() });
+    const fung = rollContainerFungibles(m.lootSeed, idx, spot, { bonus: m.mint.bonusLeft() });
     m.mint.addBonus(fung.bonusCr);
     for (const f of fung.items) out.push(makeItem(f.def, { qty: f.qty, rarity: f.rarity }));
     // In-raid objectives: a key or clue note placed here this cycle, the strongroom rolls.

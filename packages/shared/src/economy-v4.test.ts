@@ -13,16 +13,13 @@ import {
   CONTAINER,
   CONTAINER_LOOT,
   FLOOR_LOOT,
-  bossSlotCount,
   containerEv,
   containerLootFor,
   effectiveHp,
   floorLootTable,
-  raidBossSlots,
   rollBossJunk,
   rollBossSpawns,
   rollContainerFungibles,
-  rollContainerFungiblesV2,
   rollFloorLoot,
   rollGuardLoot,
   GUARD_DROP,
@@ -37,6 +34,9 @@ import { BOSS_KINDS, CONTAINER_KINDS, type LootTier } from "./map/types.js";
 import { mulberry32 } from "./rng.js";
 import { bossKindOfLootKey, bossLootKey } from "./types.js";
 
+
+/** The fungibles a container rolls (rollContainerFungibles items; bonus roll as the caller says). */
+const containerFungibles = (...a: Parameters<typeof rollContainerFungibles>) => rollContainerFungibles(...a).items;
 const m = generateMap("steppe");
 /**
  * Map area in 24-block layouts (MAP_GEN_VERSION 3, where these numbers were tuned). Map v2 was 28
@@ -98,7 +98,7 @@ test("10k random rolls never break the tier cap or put a medkit below T3", () =>
   for (let i = 0; i < 10_000; i++) {
     const kind = CONTAINER_KINDS[Math.floor(rng() * CONTAINER_KINDS.length)]!;
     const tier = Math.floor(rng() * 5) as LootTier;
-    const out = rollContainerFungibles(Math.floor(rng() * 2 ** 31), i, { kind, tier });
+    const out = containerFungibles(Math.floor(rng() * 2 ** 31), i, { kind, tier });
     assert.ok(out.length <= CONTAINER.ROLLS[tier]!);
     for (const f of out) {
       const d = itemDef(f.def)!;
@@ -136,7 +136,7 @@ test("loot v2 (HW §10.4): Steppe container EV per tier = CR_FLOW.CONTAINER_EV �
     m.containers.forEach((c, i) => {
       const a = (acc[c.tier] ??= { n: 0, junk: 0, cons: 0 });
       a.n++;
-      for (const f of rollContainerFungibles(seed, i, c)) {
+      for (const f of containerFungibles(seed, i, c)) {
         const j = junkCr(f.def) * f.qty;
         a.junk += j;
         a.cons += consCr(f.def) * f.qty;
@@ -165,8 +165,8 @@ test("loot v2 junk bonus: a T1/T2 container's second roll runs only with the bon
   let twice = 0, bonusCr = 0;
   for (let s = 0; s < 200; s++) {
     m.containers.forEach((c, i) => {
-      const full = rollContainerFungiblesV2(s * 31 + 7, i, c);
-      const one = rollContainerFungiblesV2(s * 31 + 7, i, c, { bonus: false });
+      const full = rollContainerFungibles(s * 31 + 7, i, c);
+      const one = rollContainerFungibles(s * 31 + 7, i, c, { bonus: false });
       if (!CONTAINER.BONUS_TIERS.includes(c.tier)) {
         assert.deepEqual(one, full, "no bonus roll outside T1/T2");
         assert.equal(full.bonusCr, 0);
@@ -269,13 +269,10 @@ test("BOSSES agree with the map (chance, guard posts) and reference real defs", 
     assert.equal(b.kind, k);
     assert.equal(b.spawnChance, BOSS_CHANCE[k]);
     assert.equal(b.guards.length, BOSS_GUARD_COUNT[k]);
-    assert.ok(b.poolSlots.length >= 1);
     for (const j of b.junk) assert.equal(itemDef(j.def)?.cat, "junk", j.def);
     assert.ok(b.hp > 100 && b.ammo > 0);
   }
-  assert.deepEqual(BOSSES.commander.poolSlots, [2, 1, 1]);
-  assert.deepEqual(BOSSES.foreman.poolSlots, [2, 1]);
-  assert.deepEqual(BOSSES.warden.poolSlots, [1]);
+  assert.ok(Object.values(BOSSES).every((b) => !("poolSlots" in b)), "loot v2: no pool slots (the bag is the budget's)");
   assert.ok(BOSS_AI.NO_BREAK);
 });
 
@@ -297,20 +294,16 @@ test("effective HP and boss junk EV match the design", () => {
   assert.ok(near(sum / N, 2980, 0.06), `commander junk ${(sum / N).toFixed(0)}`);
 });
 
-test("rollBossSpawns: deterministic per seed, frequency ≈ chance, expected slots ≈ 4.3", () => {
+test("rollBossSpawns: deterministic per seed, frequency ≈ chance", () => {
   assert.deepEqual(rollBossSpawns(1234, m.bosses), rollBossSpawns(1234, m.bosses));
   const N = 20_000;
   const count: Record<string, number> = {};
-  let slots = 0;
   for (let s = 0; s < N; s++) {
     const sp = rollBossSpawns(s * 7919, m.bosses);
     for (const b of sp) count[b.kind] = (count[b.kind] ?? 0) + 1;
-    slots += bossSlotCount(raidBossSlots(sp));
   }
   for (const k of BOSS_KINDS) assert.ok(Math.abs(count[k]! / N - BOSS_CHANCE[k]) < 0.015, `${k} ${(count[k]! / N).toFixed(3)}`);
-  assert.ok(Math.abs(slots / N - 4.3) < 0.08, `slots ${(slots / N).toFixed(2)}`);
   assert.deepEqual(rollBossSpawns(1, []), []);
-  assert.deepEqual(raidBossSlots([{ kind: "foreman" }]), [{ kind: "foreman", slots: [2, 1] }]);
 });
 
 test("boss and guard drops are deterministic and non-empty where promised", () => {

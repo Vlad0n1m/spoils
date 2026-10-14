@@ -158,7 +158,7 @@ export interface AnnounceBootOptions extends PostOptions {
 /**
  * POST /api/raids/void-orphans at process boot (index.ts): raids started by a previous process of
  * this serverId can never report their end, so the web voids them at once (gear back to its
- * owners, pool items back to the pool) instead of after the stale-raid timeout. Returns the voided
+ * owners) instead of after the stale-raid timeout. Returns the voided
  * match ids ([] when skipped / failed / handed to the background retry). Never throws.
  */
 export async function announceBoot(boot: GameServerBoot = SERVER_INSTANCE, opts: AnnounceBootOptions = {}): Promise<string[]> {
@@ -358,14 +358,14 @@ export function offExitSettled(matchId: string): void {
 
 /**
  * Exit posts still in flight per match. The end report must land after every exit: the web's end
- * sweep moves whatever is still in_raid to the lost pool, which would swallow the items of a
+ * sweep destroys whatever is still in_raid (reason sweep, loot v2), which would swallow the items of a
  * player whose extract report was still on its way (the last human extracting ends the match in
  * the same tick, so both posts start together).
  */
 const pendingExits = new Map<string, Set<Promise<PostResult>>>();
 /**
  * Matches with an exit report that never got through (web down for the whole retry window). Their
- * end report is not sent: its sweep would move that player's extracted items into the lost pool.
+ * end report is not sent: its sweep would destroy that player's extracted items.
  * The raid is left to the web's void (stale timeout / void-orphans), which returns gear instead.
  */
 const unsettledExits = new Set<string>();

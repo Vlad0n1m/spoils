@@ -15,8 +15,10 @@
  *   and a stash take what is free when they happen. Too dear → the rarity steps down (fitSlots); not
  *   one slot → a Worn weapon (field find) instead.
  * - Placement takes only what is free after the reserves, from credits older than PLACE_AFTER_MS,
- *   into untouched containers / carriers by TARGET_WEIGHT (pool-place.ts), ≥ PLACE_CLEAR_PX from
- *   living humans, retrying every RETRY_MS. Type, rarity, durability from mintRng(lootSeed, n).
+ *   into untouched containers (never behind a still-locked gate) / carriers by TARGET_WEIGHT
+ *   (pool-place.ts), ≥ PLACE_CLEAR_PX from living humans, retrying every RETRY_MS. Type, rarity,
+ *   durability from mintRng(lootSeed, n). A container mint left unopened for REPLACE_AFTER_MS moves
+ *   to a new target by the same rule (no human within PLACE_CLEAR_PX of either container).
  * - Legendary only with the room's legendary token from raids/open, at most LEGENDARY_PER_T4_ROOM.
  * - HARD_CAP_PER_ROOM budget mints at most (mint_overflow logged once, then nothing more).
  * - mintClass is fixed at the first human pick-up (onPick): "tradable" when the picker's stake share
@@ -28,6 +30,7 @@
 
 import {
   BUDGET,
+  CONTAINER_STATE,
   CR_FLOW,
   LOOT_SOURCES,
   STAKE,
@@ -62,7 +65,7 @@ import {
 } from "@extract/shared";
 import { makeItem } from "./items.js";
 import type { Match } from "./match.js";
-import { hash32, mintCandidates, pickTarget, placeInto, placeRng } from "./pool-place.js";
+import { hash32, mintCandidates, pickTarget, placeInto, placeRng, type MintTarget } from "./pool-place.js";
 import { stakeCentsOfRuntime } from "./stake.js";
 import type { PlayerRuntime } from "./types.js";
 
@@ -100,6 +103,13 @@ interface Credit {
   placeAt: number;
 }
 
+/** A budget mint waiting in an untouched container (re-placement, BUDGET.REPLACE_AFTER_MS). */
+interface Placed {
+  idx: number;
+  since: number;
+  moves: number;
+}
+
 interface BossBag {
   kind: BossKind;
   items: LootUnique[];
@@ -128,6 +138,10 @@ export class MintSystem {
   private nextTryAt = 0;
   private bag: BossBag | null = null;
   private bagDone = false;
+  /** Container mints not opened yet, by uid. */
+  private readonly waiting = new Map<string, Placed>();
+  /** Re-placements done (tests, logs). */
+  moved = 0;
 
   constructor(
     private readonly m: Match,
@@ -203,7 +217,45 @@ export class MintSystem {
       this.credits.push({ stakeCents, atMs: clock, placeAt: clock + BUDGET.PLACE_AFTER_MS });
     }
     this.reserveBag();
+    this.replace();
     this.place();
+  }
+
+  /**
+   * Mints whose container nobody opened for REPLACE_AFTER_MS move to a new target by the placement
+   * rule (unseen: a container shows its contents only when opened). A container with a living human
+   * within PLACE_CLEAR_PX keeps its mint; no target → the mint stays and is tried again later.
+   */
+  private replace(): void {
+    if (this.waiting.size === 0) return;
+    const clock = this.m.clock;
+    const clear2 = BUDGET.PLACE_CLEAR_PX * BUDGET.PLACE_CLEAR_PX;
+    let humans: Array<{ x: number; y: number }> | null = null;
+    let cands: MintTarget[] | null = null;
+    for (const [uid, p] of this.waiting) {
+      if (this.m.containers.stateOf(p.idx) !== CONTAINER_STATE.UNTOUCHED) {
+        this.waiting.delete(uid);
+        continue;
+      }
+      if (clock - p.since < BUDGET.REPLACE_AFTER_MS) continue;
+      const spot = this.m.map.containers[p.idx]!;
+      humans ??= this.m.allRuntimes().filter((rt) => !rt.isNpc && rt.pub.alive).map((rt) => rt.pub);
+      if (humans.some((h) => (h.x - spot.x) ** 2 + (h.y - spot.y) ** 2 < clear2)) continue;
+      p.since = clock;
+      cands ??= mintCandidates(this.m, BUDGET.PLACE_CLEAR_PX).filter((c) => c.container >= 0);
+      const t = pickTarget(cands.filter((c) => c.container !== p.idx), rngFor(this.m.lootSeed, `move:${uid}:${p.moves}`));
+      if (!t) continue;
+      const it = this.m.containers.withdrawMinted(p.idx, uid);
+      if (!it) {
+        this.waiting.delete(uid);
+        continue;
+      }
+      this.m.containers.placeMinted(t.container, it);
+      cands = cands.filter((c) => c.container !== t.container);
+      p.idx = t.container;
+      p.moves++;
+      this.moved++;
+    }
   }
 
   /** The living event boss's bag reserves its price first (HW §10.5 "сначала резервы"). */
@@ -250,6 +302,7 @@ export class MintSystem {
       }
       this.n++;
       this.register(it, u, { src: "mint", tier: this.tier, slots: price, placed: true });
+      if (t.container >= 0) this.waiting.set(it.uid, { idx: t.container, since: clock, moves: 0 });
       free -= price;
     }
   }

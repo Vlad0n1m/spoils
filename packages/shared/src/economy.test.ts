@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   AUTOSELL,
   CONSUMABLES_CR,
+  COSMETICS,
   CONTAINER,
   CR,
   MARKET,
@@ -23,6 +24,9 @@ import { CR_FLOW, ITEM_SINKS } from "./tile-loot.js";
 import { DOG_TAG, JUNK_IDS, dogTagCr, itemDef, junkCredits } from "./item-defs.js";
 import { ARMOR } from "./items.js";
 
+
+/** The fungibles a container rolls (rollContainerFungibles items; bonus roll as the caller says). */
+const containerFungibles = (...a: Parameters<typeof rollContainerFungibles>) => rollContainerFungibles(...a).items;
 test("starting balance is 1000 CR", () => {
   assert.equal(CR.START_BALANCE, 1000);
 });
@@ -88,16 +92,21 @@ test("market (loot v2): the fee is the rules book's ITEM_SINKS.MARKET_FEE; no CR
   assert.deepEqual(Object.keys(MARKET).sort(), ["FEE_BPS", "LISTING_TTL_MS", "MAX_ACTIVE_LISTINGS", "SELL_UNLOCK_LEVEL"]);
 });
 
-test("CR cosmetics (HW §10.11): titles only, priced within CR_FLOW.COSMETIC_CR, never a store category", () => {
+test("CR cosmetics (HW §10.11): titles and kill-feed sprays, priced within CR_FLOW.COSMETIC_CR, never a store category", () => {
   const list = crCosmetics();
-  assert.ok(list.length >= 1);
   const [lo, hi] = CR_FLOW.COSMETIC_CR;
+  const storeKinds = new Set(Object.values(COSMETICS).filter((c) => c.grant === "store").map((c) => c.kind));
   for (const c of list) {
-    assert.equal(c.kind, "title", `${c.id}: the store sells colours and frames, CR only titles`);
+    assert.ok(c.kind === "title" || c.kind === "spray", `${c.id}: CR buys only titles and sprays`);
+    assert.ok(!storeKinds.has(c.kind), `${c.id}: the store sells ${c.kind}`);
     assert.equal(c.grant, "cr");
     assert.ok(c.cr! >= lo && c.cr! <= hi, `${c.id} ${c.cr}`);
     assert.equal(cosmeticDef(c.id), c);
+    if (c.kind === "spray") assert.match(c.icon ?? "", /^\/sprites\/sprays\/[a-z0-9-]+\.png$/, `${c.id}: a spray has its image`);
   }
+  assert.ok(list.some((c) => c.kind === "title") && list.some((c) => c.kind === "spray"), "both categories on sale");
+  // Sprays are owned now, worn with shell build #1: no cosmetic of another grant is a spray yet.
+  assert.ok(Object.values(COSMETICS).every((c) => c.kind !== "spray" || c.grant === "cr"));
 });
 
 test("progression: xpToNext grows, levelForXp inverts it", () => {
@@ -164,7 +173,7 @@ test("container fungibles: wilds mostly empty, T3/T4 mostly full and hold more l
   const n = 4000;
   for (let tier = 0; tier <= 4; tier++) {
     for (let i = 0; i < n; i++) {
-      const f = rollContainerFungibles(7919 + i * 31, tier * 100_000 + i, { kind: kinds[i % kinds.length]!, tier: tier as 0 });
+      const f = containerFungibles(7919 + i * 31, tier * 100_000 + i, { kind: kinds[i % kinds.length]!, tier: tier as 0 });
       if (f.length === 0) empty[tier]!++;
       lines[tier]! += f.length;
     }

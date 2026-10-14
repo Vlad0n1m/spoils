@@ -287,11 +287,6 @@ export class Objectives {
     return !!l && this.open[l.id] === LOCK_STATE.LOCKED;
   }
 
-  /** Pool placement weight multiplier of container `idx` (pool-place.ts). */
-  poolWeightMult(idx: number): number {
-    return this.enabled && lockOfContainer(this.m.map, idx) ? LOCK.POOL_WEIGHT_MULT : 1;
-  }
-
   /** Is lock `id` open (truth)? */
   isOpen(id: number): boolean {
     return this.open[id] === LOCK_STATE.OPEN;

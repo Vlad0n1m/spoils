@@ -18,10 +18,9 @@ import { armorMaxPoints, armorPoints, itemDef, rvCents, type MatchEndReport, typ
 /**
  * mint: a budget mint (container, carrier, airdrop, stash, boss bag); field: a Worn field find;
  * own: the extractor's own loadout; looted: another human's loadout (PvP, multi-human runs);
- * pool / carrier / boss / floor: legacy roster allocations (pre-v2 benches, always 0 now);
  * other: anything else.
  */
-export type UniqueOrigin = "mint" | "field" | "pool" | "floor" | "boss" | "carrier" | "own" | "looted" | "other";
+export type UniqueOrigin = "mint" | "field" | "own" | "looted" | "other";
 
 /** RV of an item in cents × its durability % (HW §10.2; GUILD_SEASON_RULES P-3). */
 export function rvValue(item: { def: string; rarity: number; dur: number }): number {

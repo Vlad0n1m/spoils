@@ -5,13 +5,18 @@
  *
  * Targets, each at least BUDGET.PLACE_CLEAR_PX from every living human:
  * - untouched static containers without a placed mint this cycle (never a hot-zone / late refill,
- *   never a legacy roster allocation), weight BUDGET.TARGET_WEIGHT[kind] × (zone tier + 1)²,
- *   × TARGET_LOCKED_MULT in a locked room, × TARGET_BOSS_MULT within TARGET_BOSS_PX of the living
- *   event boss;
+ *   never behind a gate that is still locked), weight BUDGET.TARGET_WEIGHT[kind] × (zone tier + 1)²,
+ *   × TARGET_LOCKED_MULT in a locked room whose gate is open, × TARGET_BOSS_MULT within
+ *   TARGET_BOSS_PX of the living event boss;
  * - living marauders of T3/T4 POI posts (NPC_CARRIER) holding fewer than MAX_PER_NPC placed items,
  *   weight npcCarrierWeight(post tier).
  * No target → the caller retries every BUDGET.RETRY_MS. Draws come from mulberry32(lootSeed ^ n), so
- * placement never disturbs the match rng.
+ * placement never disturbs the match rng. A container mint nobody opened for BUDGET.REPLACE_AFTER_MS
+ * moves to a new target by the same rule (MintSystem.replace; containers.withdrawMinted).
+ *
+ * Why no still-locked room (WP-3 world harness, seeds 1–8): the locked rooms' containers held a
+ * third of the placement weight (×4) and were never opened without a key, so most budget mints
+ * placed there were left at the wipe and the room's M never reached the regulator.
  */
 
 import {
@@ -71,7 +76,7 @@ export function mintCandidates(m: Match, minHumanPx: number): MintTarget[] {
   const far = (x: number, y: number) => humans.every((h) => (h.x - x) ** 2 + (h.y - y) ** 2 >= minHumanPx * minHumanPx);
   const out: MintTarget[] = [];
   m.map.containers.forEach((spot, idx) => {
-    if (!m.containers.mintTargetOk(idx) || !far(spot.x, spot.y)) return;
+    if (!m.containers.mintTargetOk(idx) || m.objectives.containerLocked(idx) || !far(spot.x, spot.y)) return;
     out.push({ x: spot.x, y: spot.y, weight: containerTargetWeight(m, idx), container: idx, npc: null, tier: spot.tier });
   });
   for (const sq of m.npcs.squads) {

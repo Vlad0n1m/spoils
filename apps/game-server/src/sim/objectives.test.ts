@@ -314,22 +314,33 @@ test("caches: opening one is an objective; points are deterministic in the loot 
 
 // ---------------------------------------------------------------- pool, budget, XP
 
-test("loot v2 placement: locked-room containers weigh × BUDGET.TARGET_LOCKED_MULT (kind weight × (tier + 1)²)", () => {
-  const { m } = objMatch(41);
-  const cands = mintCandidates(m, 0);
-  let seen = 0;
-  for (const l of m.objectives.locks) {
-    for (const idx of l.containers) {
-      const spot = steppe.containers[idx]!;
-      const c = cands.find((q) => q.container === idx);
-      assert.ok(c, `T${spot.tier} ${spot.kind} in a locked room is a mint target`);
-      seen++;
-      const base = BUDGET.TARGET_WEIGHT[spot.kind] * (spot.tier + 1) * (spot.tier + 1);
-      // No event boss in objMatch: only the locked-room multiplier applies.
-      assert.equal(c!.weight, base * BUDGET.TARGET_LOCKED_MULT);
-    }
+test("loot v2 placement: a still-locked room is no mint target; once its gate is open its containers weigh × BUDGET.TARGET_LOCKED_MULT", () => {
+  const { m, wall } = objMatch(41);
+  let cands = mintCandidates(m, 0);
+  const inLocks = m.objectives.locks.flatMap((l) => l.containers);
+  assert.ok(inLocks.length > 0, "the map has locked rooms with containers");
+  for (const idx of inLocks) assert.ok(!cands.some((q) => q.container === idx), `container ${idx} behind a locked gate is no target`);
+  // Open one gate the way a key holder does.
+  const l = m.objectives.locks.find((q) => q.doors.length === 1 && q.containers.length > 0) ?? m.objectives.locks.find((q) => q.containers.length > 0)!;
+  const g = gateOf(l);
+  const a = enter(m, "aaaaaaaa-0000-4000-8000-0000000000f1");
+  const at = standNear(m, g.x, g.y, l.room);
+  put(a, at.x, at.y);
+  giveItem(m, a.id, l.key, "p0");
+  assert.ok(m.interact(a.id));
+  advance(m, wall, LOCK.UNLOCK_MS + 100);
+  assert.ok(m.objectives.isOpen(l.id));
+  cands = mintCandidates(m, 0);
+  for (const idx of l.containers) {
+    const spot = steppe.containers[idx]!;
+    const c = cands.find((q) => q.container === idx);
+    if (m.containers.stateOf(idx) !== CONTAINER_STATE.UNTOUCHED) continue;
+    assert.ok(c, `T${spot.tier} ${spot.kind} in the open room is a mint target`);
+    const base = BUDGET.TARGET_WEIGHT[spot.kind] * (spot.tier + 1) * (spot.tier + 1);
+    // No event boss in objMatch: only the locked-room multiplier applies.
+    assert.equal(c!.weight, base * BUDGET.TARGET_LOCKED_MULT);
   }
-  assert.ok(seen > 0, "the map has locked rooms with containers");
+  for (const idx of inLocks) if (!l.containers.includes(idx)) assert.ok(!cands.some((q) => q.container === idx), "the other rooms stay locked");
 });
 
 test("budget: strongroom rolls and caches never add more than OBJ_BUDGET junk CR per cycle", () => {

@@ -1,7 +1,7 @@
 /**
  * Ledger invariant over 10 seeded whole matches (inventory memo §2.6, critique "Do not cut"):
- * every unique uid that entered a match (loadout, lost pool, demo mint) ends in EXACTLY one of
- * extracted / lost (broke on death → pool, or timeout) / destroyed / leftOnMap, the server ledger
+ * every unique uid that entered a match (loadout, a legacy roster allocation, demo mint) ends in EXACTLY
+ * one of extracted / lost (broke on death, or timeout) / destroyed / leftOnMap, the server ledger
  * agrees with the reports, and fungible stacks are conserved (junk exactly; ammo and meds are only
  * ever consumed, never duplicated).
  *
@@ -45,6 +45,9 @@ import { navGridFor, type Pt } from "./nav.js";
 import { counterUid, legacyNpcPosts } from "./test-utils.js";
 import type { PlayerRuntime, RosterEntry } from "./types.js";
 
+
+/** The fungibles a container rolls (rollContainerFungibles items; bonus roll as the caller says). */
+const containerFungibles = (...a: Parameters<typeof rollContainerFungibles>) => rollContainerFungibles(...a).items;
 const LOOTERS = 6;
 /** Marauder posts per legacy match (2 per squad): T3 ones may carry pool uniques. */
 const POSTS = 8;
@@ -344,7 +347,7 @@ function assertFungibles(m: Match, start: Totals, seed: number): void {
     // Independent re-roll: the container held exactly its deterministic fungible roll (+ demo table).
     const spot = m.map.containers[t.idx]!;
     const junkRolled: Totals = {};
-    add(junkRolled, rollContainerFungibles(m.lootSeed, t.idx, spot).filter((f) => itemDef(f.def)?.cat === "junk"));
+    add(junkRolled, containerFungibles(m.lootSeed, t.idx, spot).filter((f) => itemDef(f.def)?.cat === "junk"));
     const junkHeld: Totals = {};
     add(junkHeld, t.initial.filter((i) => itemDef(i.def)?.cat === "junk"));
     assert.deepEqual(junkHeld, junkRolled, `seed ${seed}: container ${t.idx} junk = its roll`);

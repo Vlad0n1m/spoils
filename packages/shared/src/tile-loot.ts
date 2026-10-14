@@ -161,9 +161,18 @@ export const BUDGET = {
   /** Placement keeps this far from living humans; retry every 10 s. */
   PLACE_CLEAR_PX: 1_500,
   RETRY_MS: 10_000,
+  /**
+   * A placed mint whose container nobody opened for this long moves to another target by the same
+   * rule (unseen: contents show only on open), unless a living human is within PLACE_CLEAR_PX of it.
+   */
+  REPLACE_AFTER_MS: 5 * MIN,
   /** Accruals × clamp((wipeAt − 3 min − t) / 12 min, 0, 1). */
   TAPER: { BEFORE_WIPE_MS: 3 * MIN, SPAN_MS: 12 * MIN },
-  /** Placement weight by container kind × (tier + 1)² × 4 in a locked room × 2 near a boss; loot spots T2+ 0.5. */
+  /**
+   * Placement weight by container kind × (tier + 1)² × 4 in a locked room × 2 near a boss; loot spots T2+ 0.5.
+   * A locked room's containers are targets only once its gate is open (a still-locked room pays its
+   * key through the stash, §10.7).
+   */
   TARGET_WEIGHT: { weapon_box: 3, safe: 3, toolbox: 1.5, crate: 1, pc: 1, med_case: 0.5, fridge: 0.25, stash: 0.25 } as Readonly<Record<ContainerKind, number>>,
   TARGET_LOCKED_MULT: 4,
   TARGET_BOSS_MULT: 2,

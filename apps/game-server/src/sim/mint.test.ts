@@ -3,7 +3,7 @@
  * §10.16; WP-3): credited arrivals and the q rule, placement after the credit (never near a human, one
  * per container, retry), the class of a find at the first human pick-up, finds in the exit report,
  * the legendary token, the boss bag reserve, field finds, the junk bonus, the hard cap, weapon wear,
- * and that nothing ever resolves "to the pool".
+ * re-placement, the taper, and that nothing ever resolves "to the pool".
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +15,7 @@ import {
   STAKE,
   STEPPE_BUDGET,
   WORLD,
+  budgetTaper,
   itemDef,
   rollFieldFinds,
   stakeShare,
@@ -145,6 +146,73 @@ test("placement: never within PLACE_CLEAR_PX of a living human; retried every RE
   assert.equal(m.mint.minted, 1, "placed on the retry, one per container");
   jump(m, wall, BUDGET.RETRY_MS * 3);
   assert.equal(m.mint.minted, 1, "no target left: nothing else is created");
+});
+
+test("taper (BUDGET.TAPER): a credit late in the cycle adds PER_ARRIVAL × s × clamp((wipe − 3 min − t) / 12 min, 0, 1)", () => {
+  const { m, wall } = richRoom(CORNERS);
+  const W = m.world!.durationMs;
+  rich(m, "uearly");
+  jump(m, wall, BUDGET.CREDIT_AFTER_MS + 1000);
+  assert.equal(m.mint.creditedCount(), 1);
+  const early = m.mint.credits[0]!.atMs;
+  assert.equal(budgetTaper(early, W), 1, "an early credit is whole");
+  assert.ok(Math.abs(m.mint.budget() - STEPPE_BUDGET.PER_ARRIVAL) < 1e-9);
+  // A second staked arrival credited 9 minutes before the wipe: half of its accrual (and q = 2 → BASE 1).
+  const lateCredit = W - BUDGET.TAPER.BEFORE_WIPE_MS - BUDGET.TAPER.SPAN_MS / 2;
+  jump(m, wall, lateCredit - BUDGET.CREDIT_AFTER_MS - m.clock);
+  rich(m, "ulate");
+  jump(m, wall, BUDGET.CREDIT_AFTER_MS + 1000);
+  assert.equal(m.mint.creditedCount(), 2);
+  const at = m.mint.credits[1]!.atMs;
+  const taper = budgetTaper(at, W);
+  assert.ok(taper > 0.4 && taper < 0.5, `about half (got ${taper})`);
+  const want = 1 + STEPPE_BUDGET.PER_ARRIVAL * (1 + taper);
+  assert.ok(Math.abs(m.mint.budget() - want) < 1e-9, `B ${m.mint.budget()} = 1 + 0.6 × (1 + ${taper})`);
+  // Nothing accrues in the last BEFORE_WIPE_MS.
+  assert.equal(budgetTaper(W - BUDGET.TAPER.BEFORE_WIPE_MS + 1, W), 0);
+});
+
+test("re-placement (BUDGET.REPLACE_AFTER_MS): a mint nobody opened moves to another target, unseen and uncharged; never from a container a human is near; an opened one stays", () => {
+  const boxes: ContainerSpot[] = [
+    { x: 4300, y: 4300, kind: "crate", tier: 2, zone: null },
+    { x: 4300, y: 500, kind: "crate", tier: 2, zone: null },
+    { x: 500, y: 4300, kind: "crate", tier: 2, zone: null },
+  ];
+  const { m, wall } = richRoom(boxes);
+  // q = 2 at s = 0.5: B = BASE 1 + 0.6 × (0.5 + 0.5) = 1.6 → one slot.
+  const half = STAKE.FULL[STEPPE_BUDGET.TIER] * STAKE.TRADABLE_MIN;
+  m.mint.credits.push({ stakeCents: half, atMs: 0, placeAt: 0 }, { stakeCents: half, atMs: 0, placeAt: 0 });
+  jump(m, wall, 1000);
+  assert.equal(m.mint.minted, 1);
+  const uid = mintedUids(m)[0]!;
+  const where = () => [...m.containers.mintPlaced];
+  const first = where();
+  assert.equal(first.length, 1);
+  const spent = m.mint.spent;
+  jump(m, wall, BUDGET.REPLACE_AFTER_MS - 2000);
+  assert.deepEqual(where(), first, "not before REPLACE_AFTER_MS");
+  jump(m, wall, 3000);
+  const second = where();
+  assert.equal(second.length, 1);
+  assert.notEqual(second[0], first[0], "moved to another untouched container");
+  assert.deepEqual([m.mint.moved, m.mint.minted, m.mint.spent, mintedUids(m)], [1, 1, spent, [uid]], "the same item: nothing new created or charged");
+  assert.equal(m.ledger.known.get(uid)?.origin, "mint");
+  // A human near its container (inside PLACE_CLEAR_PX): it stays put.
+  const c = boxes[second[0]!]!;
+  const watcher = rich(m, "uwatch", { x: c.x - 300, y: c.y });
+  jump(m, wall, BUDGET.REPLACE_AFTER_MS + 1000);
+  assert.deepEqual(where(), second, "a human is near: no move");
+  // The watcher opens it: the mint comes out of that container and never moves again.
+  put(watcher, c.x - 40, c.y);
+  assert.ok(m.openSearch(watcher.id, `c${second[0]}`));
+  advance(m, wall, 15_000);
+  m.invTakeAll(watcher.id);
+  assert.ok([...watcher.self.slots.values()].some((it) => it.uid === uid), "found where it was moved to");
+  put(watcher, HOME.x, HOME.y);
+  jump(m, wall, BUDGET.REPLACE_AFTER_MS * 2);
+  assert.equal(m.mint.moved, 1);
+  m.wipe();
+  assert.deepEqual(m.ledgerGaps(), []);
 });
 
 test("class of a find (HW §10.8): fixed at the first human pick-up — a staked picker tradable, a free kit worn; the body keeps the class; finds ride in the exit report", () => {

@@ -54,8 +54,8 @@ test("loot-yield: one rat raid on the live Steppe sim (no player-bots) gives a w
   assert.equal(r.pvp.kills, 0);
   assert.ok(["", "boss", "guard", "marauder", "env"].includes(r.killedBy));
   assert.ok(r.npcs > 0 && r.npc.spawned.marauder > 0, "the match spawns its own NPCs");
-  // Loot v2: no lost pool, no per-match release.
-  assert.equal(r.pool.released, 0);
+  // Loot v2: no lost pool, no per-match release (the record has no pool section any more).
+  assert.equal((r as unknown as Record<string, unknown>).pool, undefined);
   // A rat never opens a POI container.
   assert.deepEqual(Object.keys(r.containers.byZone).filter((z) => z !== "wild"), []);
   for (const u of r.gained) assert.ok(["field", "mint"].includes(u.origin), u.origin);
@@ -74,7 +74,7 @@ test("loot-yield lobby: two scripted humans share one raid, one record each, own
   assert.equal(records.length, 2);
   assert.equal(lobby.humans, 2);
   assert.deepEqual(lobby.members, ["rat:starter", "rat:free"]);
-  assert.equal(lobby.lobbyR, 3);
+  assert.equal(lobby.fieldFinds, records.reduce((n, r) => n + r.gained.filter((u) => u.origin === "field").length, 0));
   assert.deepEqual(records.map((r) => r.lobby.idx), [0, 1]);
   assert.equal(records[1]!.riskUnits, 0);
   assert.equal(records[0]!.matchSeed, records[1]!.matchSeed);

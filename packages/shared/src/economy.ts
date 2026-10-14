@@ -98,7 +98,7 @@ export function dogTagPairMult(priorSamePair: number): 0 | 1 {
  * budget or are Worn field finds, alpha-loot.ts).
  * - ROLLS = CR_FLOW.CONTAINER_ROLLS [1, 2, 2, 2, 2]. The second roll of a T1/T2 container (BONUS_TIERS)
  *   is the junk bonus: it runs while the room's bonus junk is under CR_FLOW.JUNK_BONUS_CR (the caller
- *   counts it, rollContainerFungiblesV2 bonusCr), then those containers roll once.
+ *   counts it, rollContainerFungibles bonusCr), then those containers roll once.
  * - FILL_CHANCE: the container rolls empty otherwise; then ROLLS rolls, each empty with EMPTY_CHANCE.
  * - CONS_MULT: the consumable entries' weights × this by tier (junk weights unchanged), so the junk and
  *   the consumables of a tier land on the book's EV each (CR_FLOW.CONTAINER_EV: junk CR / consumables
@@ -256,7 +256,7 @@ function addFungible(out: RolledFungible[], def: string, qty: number): void {
  * `opts.bonus` false: the room's junk bonus is spent (CR_FLOW.JUNK_BONUS_CR), a BONUS_TIERS container
  * rolls once. `bonusCr` = the junk CR its bonus roll gave (the caller adds it to the room's count).
  */
-export function rollContainerFungiblesV2(
+export function rollContainerFungibles(
   matchSeed: number,
   idx: number,
   spot: { kind: ContainerKind; tier: LootTier },
@@ -306,16 +306,6 @@ export function containerEv(spot: { kind: ContainerKind; tier: number }): { junk
     }
   }
   return { junkCr: junkCr * k, consCr: consCr * k };
-}
-
-/** rollContainerFungiblesV2's items (both rolls of a bonus tier unless `opts.bonus` is false). */
-export function rollContainerFungibles(
-  matchSeed: number,
-  idx: number,
-  spot: { kind: ContainerKind; tier: LootTier },
-  opts: { bonus?: boolean } = {},
-): RolledFungible[] {
-  return rollContainerFungiblesV2(matchSeed, idx, spot, opts).items;
 }
 
 // ---------------------------------------------------------------- floor loot (MapData.lootSpots)
@@ -526,11 +516,6 @@ export interface BossDef {
   weapon: WeaponId;
   weaponRarity: Rarity;
   guards: readonly BossGuardDef[];
-  /**
-   * Pool slots, one per entry: the minimum uniqueTierScore wanted for that slot (fallback: best
-   * available). Filled first by allocatePool (key bossLootKey(kind)), never break on death.
-   */
-  poolSlots: readonly (0 | 1 | 2)[];
   /** Boss-only junk (rollBossJunk), the only map source of cold wallets. */
   junk: readonly BossJunkRoll[];
   /** Meds it carries (uses medkits below BOSS_AI.HEAL_BELOW_FRAC; leftovers drop, non-FREE). */
@@ -554,9 +539,7 @@ export interface BossDef {
  * measured 16.4 % on 100 seeds but only 5.9 % on 180 seeds once the K3 loot cuts took the radar
  * floor ammo a hunter refills from; with 80 HP guards a hunter kit kills it in 14.7 % of the raids
  * it spawns in (180 seeds, target 12–25 %, survival 0.59), a starter kit 0 %, a free kit 0 %.
- * (200 HP with 100 HP guards measures the same 14.7 % but would rank the Commander's pool slots
- * below the Foreman's.)
- * web pool.ts rankBossSlots ranks equal pool slots by raw hp: Warden 300 > Commander 250 > Foreman 240.
+ * (Loot v2: the event boss's bag is LOOT_SOURCES.BOSS_BAG from the room's budget, sim/mint.ts.)
  * Boss junk EV: Commander ≈ 2,980 CR, Foreman ≈ 2,150 CR, Warden ≈ 925 CR.
  */
 export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
@@ -569,7 +552,6 @@ export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
       { weapon: "rifle", rarity: 0, armor: 1, hp: 80 },
       { weapon: "lmg", rarity: 0, armor: 1, hp: 80 },
     ],
-    poolSlots: [2, 1, 1],
     junk: [
       { def: "junk_coldwallet", qty: 1, chance: 0.35 }, { def: "junk_gpu", qty: 1, chance: 0.5 },
       { def: "junk_goldchain", qty: 1, chance: 0.6 }, { def: "junk_keycard", qty: 1, chance: 1 },
@@ -585,7 +567,6 @@ export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
       { weapon: "rifle", rarity: 0, armor: 1, hp: 90 },
       { weapon: "revolver", rarity: 0, armor: 1, hp: 90 },
     ],
-    poolSlots: [2, 1],
     junk: [
       { def: "junk_goldchain", qty: 1, chance: 0.6 }, { def: "junk_gpu", qty: 1, chance: 0.35 },
       { def: "junk_keycard", qty: 1, chance: 0.5 }, { def: "junk_hdd", qty: 2, chance: 1 },
@@ -600,7 +581,6 @@ export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
       { weapon: "rifle", rarity: 0, armor: 0, hp: 100 },
       { weapon: "pistol", rarity: 0, armor: 0, hp: 100 },
     ],
-    poolSlots: [1],
     junk: [
       { def: "junk_goldchain", qty: 1, chance: 0.4 }, { def: "junk_keycard", qty: 1, chance: 0.3 },
       { def: "junk_battery", qty: 3, chance: 1 },
@@ -786,16 +766,6 @@ export function bossEventOf(cycle: number, hash: (label: string) => number): Bos
   return perm[idx]!;
 }
 
-/** Legacy allocation input (planAllocation, sim harness): the spawned bosses and their poolSlots. */
-export function raidBossSlots(spawned: ReadonlyArray<{ kind: BossKind }>): Array<{ kind: BossKind; slots: number[] }> {
-  return spawned.map((b) => ({ kind: b.kind, slots: [...BOSSES[b.kind].poolSlots] }));
-}
-
-/** Σ pool slots of the spawned bosses (poolReleasePlanV4's bossNeed). */
-export function bossSlotCount(bosses: ReadonlyArray<{ slots: readonly number[] }>): number {
-  return bosses.reduce((n, b) => n + b.slots.length, 0);
-}
-
 function bossRng(matchSeed: number, kind: BossKind, salt: number): Rng {
   const k = BOSS_KINDS.indexOf(kind) + 1;
   return mulberry32((Math.imul((matchSeed ^ BOSS_SALT) >>> 0, 0x01000193) ^ Math.imul(k * 31 + salt, 0x85ebca6b)) >>> 0);
@@ -880,19 +850,6 @@ export const MARKET = {
   SELL_UNLOCK_LEVEL: 1,
 } as const;
 
-export type ListingStatus = "pending" | "active" | "sold" | "cancelled" | "expired";
-export interface ListingDto {
-  id: string;
-  item: EconItem;
-  template: TemplateKey;
-  sellerNick: string;
-  /** Minor units as a decimal string (bigint over JSON). */
-  price: string;
-  status: ListingStatus;
-  visibleAt: number;
-  expiresAt: number;
-  isTreasury: boolean;
-}
 
 // ---------------------------------------------------------------- progression
 
@@ -1121,9 +1078,13 @@ export const STASH_CAPACITY = [20, 35, 55, 80] as const;
  * (quests.ts): a counter, not a currency. The feature unlocks that already exist (market selling,
  * bound traders) are listed by the web next to these (apps/web lib/lobby/levels.ts).
  */
-export type CosmeticKind = "title" | "color" | "frame" | "skin" | "badge";
-/** Kinds a player wears one of (users.title / name_color / badge_frame / skin). A badge is never worn: owning it shows it. */
-export type WearableKind = Exclude<CosmeticKind, "badge">;
+export type CosmeticKind = "title" | "color" | "frame" | "skin" | "badge" | "spray";
+/**
+ * Kinds a player wears one of (users.title / name_color / badge_frame / skin). A badge is never worn:
+ * owning it shows it. A spray (a kill-feed stamp next to the killer's name, HW §10.11) is owned now and
+ * picked and drawn with shell build #1 (the client and the feed of WP-14), so it is not wearable yet.
+ */
+export type WearableKind = Exclude<CosmeticKind, "badge" | "spray">;
 /** How a badge frame is drawn around the level shield (CSS / SVG only, no art). */
 export type FrameStyle = "rope" | "rivets" | "stitch" | "solid" | "double" | "glow";
 export interface CosmeticDef {
@@ -1135,9 +1096,12 @@ export interface CosmeticDef {
   style?: FrameStyle;
   /** The frame pulses (prefers-reduced-motion keeps it still). */
   animated?: boolean;
+  /** A spray's image under apps/web/public (square, transparent; the kill feed draws it). */
+  icon?: string;
   /**
    * Granted, not reached: Alpha Pass tiers, the alpha top-10 trophy and the invite reward (pass.ts),
-   * the iDos edition's donation titles (apps/web lib/idos/shop.ts, "donation") and the Seeker
+   * the iDos edition's donation titles ("donation": bought in the iDos crate shop that loot v2
+   * removed; owned rows stay, no new grants) and the Seeker
    * Genesis Token frame (apps/web lib/seeker, "seeker": once per Seeker device) and the SPOILS store's
    * cosmetics (store.ts STORE_PRODUCTS, apps/web lib/store, "store": bought for SPOILS, a look only)
    * and the CR cosmetics (loot v2, HW §10.11, apps/web lib/market/trader.ts buyCrCosmetic, "cr": bought
@@ -1205,9 +1169,9 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "t-foreman-slayer", kind: "title", name: "Foreman Slayer", grant: "trophy" },
   { id: "t-commander-slayer", kind: "title", name: "Commander Slayer", grant: "trophy" },
   { id: "t-warden-slayer", kind: "title", name: "Warden Slayer", grant: "trophy" },
-  // iDos edition SPOILS shop (apps/web lib/idos/shop-rules.ts): a donation to the developers leaves a
-  // thank-you title, once per account (buying again only records the donation). A title only: no
-  // power and nothing tradable, so "no power for money" above still holds.
+  // The iDos edition's donation titles: a donation in its SPOILS crate shop left a thank-you title, once
+  // per account. Loot v2 (WP-3) removed that shop; the titles stay with those who own them. A title
+  // only: no power and nothing tradable, so "no power for money" above still holds.
   { id: "supporter", kind: "title", name: "Supporter", grant: "donation" },
   { id: "patron", kind: "title", name: "Patron", grant: "donation" },
   // Seeker perk (apps/web lib/seeker, GAME_DESIGN §18g): a wallet holding a Seeker Genesis Token claims
@@ -1221,13 +1185,18 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "c-store-teal", kind: "color", name: "Teal", hex: "#2ee6c9", grant: "store" },
   { id: "c-store-orchid", kind: "color", name: "Orchid", hex: "#e879f9", grant: "store" },
   { id: "c-store-frost", kind: "color", name: "Frost", hex: "#a5f3fc", grant: "store" },
-  // CR cosmetics (loot v2, HW §10.11): the CR sink in place of the bound gear for CR. Titles only — the
-  // store sells name colours and frames, so CR never buys what SPOILS buys. Draft list until Vlad's
-  // (kill-feed sprays and banners need art and a client build: shell build #1). Prices: CR_FLOW.COSMETIC_CR.
+  // CR cosmetics (loot v2, HW §10.11): the CR sink in place of the bound gear for CR. Only categories the
+  // store does not sell — titles and kill-feed sprays (the store sells name colours and frames), so CR
+  // never buys what SPOILS buys. Draft list until Vlad's. Sprays are bought and owned now; picking one
+  // and drawing it in the kill feed come with shell build #1. Prices: CR_FLOW.COSMETIC_CR.
   { id: "t-cr-salvager", kind: "title", name: "Salvager", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
   { id: "t-cr-tinkerer", kind: "title", name: "Tinkerer", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
   { id: "t-cr-road-warden", kind: "title", name: "Road Warden", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
   { id: "t-cr-dealmaker", kind: "title", name: "Dealmaker", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
+  { id: "sp-cr-skull", kind: "spray", name: "Skull Stencil", icon: "/sprites/sprays/sp-cr-skull.png", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
+  { id: "sp-cr-crosshair", kind: "spray", name: "Bullseye", icon: "/sprites/sprays/sp-cr-crosshair.png", grant: "cr", cr: CR_FLOW.COSMETIC_CR[0] },
+  { id: "sp-cr-crown", kind: "spray", name: "Loot King", icon: "/sprites/sprays/sp-cr-crown.png", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
+  { id: "sp-cr-bolt", kind: "spray", name: "Live Wire", icon: "/sprites/sprays/sp-cr-bolt.png", grant: "cr", cr: CR_FLOW.COSMETIC_CR[1] },
 ];
 
 /** The CR cosmetics on sale (grant "cr"), in catalog order. */

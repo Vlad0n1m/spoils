@@ -25,6 +25,9 @@ import type { MatchEvent } from "./types.js";
 import { advance, counterUid, enter, giveItem, giveStack, giveWeapon, humans, ids, jump, pl, place, rtOf, run, selfOf, testMap, testMatch, worldMatch, type Timed } from "./test-utils.js";
 import { killPlayer } from "./death.js";
 
+
+/** The fungibles a container rolls (rollContainerFungibles items; bonus roll as the caller says). */
+const containerFungibles = (...a: Parameters<typeof rollContainerFungibles>) => rollContainerFungibles(...a).items;
 const CRATE: ContainerSpot = { x: 1100, y: 1500, kind: "crate", tier: 1, zone: null };
 const OPEN_MS = containerOpenMs(CRATE);
 
@@ -338,7 +341,7 @@ test("v4 zoning: demo uniques only in containers of tier >= DEMO_UNIQUE_MIN_TIER
     if (spot.tier < CONTAINER.DEMO_UNIQUE_MIN_TIER) assert.equal(uniques.length, 0, `T${spot.tier} container ${idx} minted ${uniques.map((u) => u.def)}`);
     byTier[spot.tier] += uniques.length;
     const fung = items.filter((i) => !i.uid).map((i) => [i.def, i.qty]);
-    assert.deepEqual(fung.slice(fung.length - rollContainerFungibles(1234, idx, spot).length), rollContainerFungibles(1234, idx, spot).map((f) => [f.def, f.qty]));
+    assert.deepEqual(fung.slice(fung.length - containerFungibles(1234, idx, spot).length), containerFungibles(1234, idx, spot).map((f) => [f.def, f.qty]));
   });
   assert.ok(byTier[3]! + byTier[4]! > 0, `T3/T4 still mint in demo: ${byTier}`);
   for (const it of m.ledger.minted) assert.ok(itemDef(it.def)?.unique);
