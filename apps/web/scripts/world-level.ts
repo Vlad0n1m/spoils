@@ -44,7 +44,8 @@ try {
       console.error('usage: world-level.ts <serverId> <level 0-3> "<reason>" [--by <name>]');
       process.exitCode = 2;
     } else {
-      const r = await setWorldLevel(db, { ...body, by: `cli:${by}`.slice(0, 64), now });
+      // world_tile_open.by is a user id: the CLI leaves it empty and names its operator in the reason.
+      const r = await setWorldLevel(db, { ...body, reason: `${body.reason} (cli: ${by})`.slice(0, 200), by: null, now });
       if (r.ok) console.log(`${r.serverId}: L${r.from} -> L${r.to} from now (each tile at its next wipe)`);
       else {
         console.error(`${body.serverId}: ${r.error}`);

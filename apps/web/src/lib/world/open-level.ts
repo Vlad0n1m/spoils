@@ -122,7 +122,7 @@ export async function rushCheck(db: Q, worldId: string, now: number): Promise<{ 
  */
 export async function overrideOpenLevel(
   db: Db,
-  a: { worldId: string; level: OpenLevel; reason: string; by: string; now: number; seasonEndsAt: number | null },
+  a: { worldId: string; level: OpenLevel; reason: string; by: string | null; now: number; seasonEndsAt: number | null },
 ): Promise<{ ok: true; from: OpenLevel; to: OpenLevel } | { ok: false; code: "season_end" | "bad_level" | "no_server" }> {
   if (!Number.isInteger(a.level) || a.level < 0 || a.level > 3) return { ok: false, code: "bad_level" };
   if (a.seasonEndsAt !== null && !openLevelOverrideAllowed(a.now, a.seasonEndsAt)) return { ok: false, code: "season_end" };

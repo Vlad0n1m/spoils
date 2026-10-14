@@ -836,12 +836,15 @@ describe("the world map's T1 entry, the feed lines, the level by hand, the statu
     assert.deepEqual(audit.rows.map((r) => [r.action, r.target, r.old_value, r.new_value]), [["world_level_set", `world_tile_open.${W}`, 0, 2], ["world_level_set", `world_tile_open.${W}`, 2, 1]]);
     // Refusals: the season's last days, an unknown server, a bad body.
     const end = NOW + (OPEN_LEVEL.NO_OVERRIDE_LAST_DAYS - 1) * DAY;
-    assert.equal((await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: "t", now: NOW, seasonEndsAt: end })).ok, false);
-    assert.deepEqual(await setWorldLevel(db, { serverId: "eu9", level: 1, reason: "x", by: "t", now: NOW, seasonEndsAt: null }), { ok: false, error: "no_server", message: "Нет такого открытого сервера." });
+    assert.equal((await setWorldLevel(db, { serverId: W, level: 3, reason: "x", by: null, now: NOW, seasonEndsAt: end })).ok, false);
+    assert.deepEqual(await setWorldLevel(db, { serverId: "eu9", level: 1, reason: "x", by: null, now: NOW, seasonEndsAt: null }), { ok: false, error: "no_server", message: "Нет такого открытого сервера." });
+    // The CLI's change (no user id): the changelog row has by = null.
+    assert.deepEqual(await setWorldLevel(db, { serverId: W, level: 2, reason: "cli run (cli: ops)", by: null, now: NOW + MIN, seasonEndsAt: null }), { ok: true, serverId: W, from: 1, to: 2 });
     assert.equal(parseWorldLevelBody({ serverId: W, level: 4, reason: "x" }), null);
     assert.equal(parseWorldLevelBody({ serverId: W, level: 1, reason: " " }), null);
     const list = await worldLevels(db, NOW);
-    assert.deepEqual(list.map((s) => [s.serverId, s.level, s.changes.length]), [[W, 1, 3]]);
+    assert.deepEqual(list.map((s) => [s.serverId, s.level, s.changes.length]), [[W, 1, 4]]);
+    assert.equal(list[0]!.changes[0]!.by, null);
   });
 
   test("the daily recalculation going down posts sector_closes after its commit", async () => {

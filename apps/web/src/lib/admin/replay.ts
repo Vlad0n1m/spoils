@@ -1,7 +1,7 @@
 import { inflateRawSync } from "node:zlib";
 import { and, asc, desc, eq, gte, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { REPLAY, REPLAY_REC, WORLD, mapNumber, readReplayHeader } from "@extract/shared";
+import { REPLAY, REPLAY_REC, TILE, WORLD, mapNumber, readReplayHeader, worldTileMeta } from "@extract/shared";
 import { replayChunks, replays } from "../../db/schema";
 import type { Db } from "../inventory/db";
 import { readChunkFile, removeReplayFiles, replayDir, writeChunkFile } from "./replay-disk";
@@ -29,7 +29,8 @@ export const replayChunkUploadSchema = z
     matchId: z.string().regex(UUID_RE).transform((s) => s.toLowerCase()),
     cycleId: int(0, 0x7fffffff),
     shard: int(0, 64),
-    mapId: z.string().regex(/^[a-z0-9_-]{1,32}$/),
+    // A Steppe map id, or a hex tile "hex/<layout>/<q>/<r>" of the shipped world meta (WP-7: tile rooms record too).
+    mapId: z.string().max(32).refine((id) => /^[a-z0-9_-]{1,32}$/.test(id) || (new RegExp(TILE.MAP_ID_RE).test(id) && worldTileMeta(id) !== null)),
     cycleStartsAt: int(0, Number.MAX_SAFE_INTEGER),
     genVersion: int(1, 32_767).optional(),
     seq: int(0, REPLAY.MAX_SEQ),

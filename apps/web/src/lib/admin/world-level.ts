@@ -70,12 +70,13 @@ const MESSAGE: Record<"bad_level" | "season_end" | "no_server", string> = {
 };
 
 /**
- * Sets the level of `serverId` from `now` (source 'override'; `by` = the admin's id or the CLI's operator
- * name). With an admin: an admin_audit row (world_level_set, old → new, the reason as the note).
+ * Sets the level of `serverId` from `now` (source 'override'; `by` = the admin's user id, null from the CLI,
+ * which names its operator in the reason). With an admin: an admin_audit row (world_level_set, old → new,
+ * the reason as the note).
  */
 export async function setWorldLevel(
   db: Db,
-  a: { serverId: string; level: OpenLevel; reason: string; by: string; admin?: AdminUser; now: number; seasonEndsAt?: number | null },
+  a: { serverId: string; level: OpenLevel; reason: string; by: string | null; admin?: AdminUser; now: number; seasonEndsAt?: number | null },
 ): Promise<SetWorldLevelResult> {
   const r = await overrideOpenLevel(db, {
     worldId: a.serverId,
