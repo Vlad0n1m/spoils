@@ -372,6 +372,8 @@ describe("Join a guild list (M-2)", () => {
     assert.equal((await searchGuilds(db, ""))[0]!.tag, full.tag, "without a level: the biggest first");
     assert.equal((await searchGuilds(db, "", 20, 12))[0]!.tag, small.tag, "level 12: the full guild has no seat for them");
     assert.equal((await searchGuilds(db, "", 20, 3))[0]!.tag, full.tag, "level 3: a recruit seat is free there");
+    assert.equal((await searchGuilds(db, full.tag, 20, 12))[0]!.seat, false, "the Join button is off for them");
+    assert.equal((await searchGuilds(db, full.tag, 20, 3))[0]!.seat, true);
   });
 });
 

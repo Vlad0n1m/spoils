@@ -20,6 +20,7 @@ import {
   officersLabel,
   pendingActionLabel,
   recruitLabel,
+  seatFor,
   seatsLabel,
   type GuildJoinMode,
   type GuildRole,
@@ -381,9 +382,10 @@ export async function searchGuilds(db: Db, query: string, limit = 20, forLevel: 
   const q = query.trim().slice(0, 24);
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const seasonId = currentSeason().id;
-  const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number; verified: number }>(sql`
+  const r = await db.execute<{ tag: string; name: string; description: string; join_mode: GuildJoinMode; members: number; recruits: number; verified: number }>(sql`
     select g.tag, g.name, g.description, g.join_mode,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
+      (select count(*)::int from guild_members m where m.guild_id = g.id and m.recruit_since is not null) as recruits,
       (select count(*)::int from guild_members m where m.guild_id = g.id and ${verifiedSql(sql`m.user_id`, seasonId)}) as verified
     from guilds g
     where g.disbanded_at is null
@@ -395,15 +397,20 @@ export async function searchGuilds(db: Db, query: string, limit = 20, forLevel: 
       ) desc,`}
       members desc, g.created_at asc
     limit ${limit}`);
-  return r.rows.map((x) => ({
-    tag: x.tag,
-    name: x.name,
-    description: x.description,
-    joinMode: x.join_mode,
-    members: Number(x.members),
-    maxMembers: GUILD.MAX_MEMBERS,
-    verified: Number(x.verified),
-  }));
+  return r.rows.map((x) => {
+    const recruits = Number(x.recruits);
+    const main = Number(x.members) - recruits;
+    return {
+      tag: x.tag,
+      name: x.name,
+      description: x.description,
+      joinMode: x.join_mode,
+      members: Number(x.members),
+      maxMembers: GUILD.MAX_MEMBERS,
+      verified: Number(x.verified),
+      ...(forLevel === null ? {} : { seat: seatFor({ main, recruits, level: forLevel }) !== null }),
+    };
+  });
 }
 
 /** The public guild page (/g/<TAG>, GET /api/guild/by-tag/<TAG>): null when no live guild has the tag. */

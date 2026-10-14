@@ -201,6 +201,11 @@ export interface GuildListItemDto {
   maxMembers: number;
   /** Members holding this season's pass. */
   verified: number;
+  /**
+   * WP-12 (M-1/M-2): the search caller has a seat there — a free main seat or, below level 10, a free
+   * recruit seat. Absent where the viewer is unknown (the public page): `members ≥ maxMembers` then.
+   */
+  seat?: boolean;
 }
 
 /** GET /api/guild/by-tag/<TAG> and the /g/<TAG> page. */

@@ -289,6 +289,9 @@ function GuildLine({ g, sub }: { g: GuildListItemDto; sub?: string }) {
 
 // ---------------------------------------------------------------------------- no guild
 
+/** A seat for the viewer (the search says so per level, M-2: recruits below level 10); else the plain cap. */
+const hasSeat = (g: GuildListItemDto) => g.seat ?? g.members < g.maxMembers;
+
 function NoGuildTab({ data, run, reload, say }: { data: GuildStateDto; run: Run; reload: () => Promise<void>; say: (r: ActResult) => void }) {
   const now = useNow();
   const sp = useSearchParams();
@@ -336,11 +339,11 @@ function NoGuildTab({ data, run, reload, say }: { data: GuildStateDto; run: Run;
         Cancel request
       </button>
     ) : g.joinMode === "open" ? (
-      <button type="button" disabled={busy !== null || cooldown !== null || g.members >= g.maxMembers} onClick={() => void go("join", g.tag)} className={BTN_LIME}>
+      <button type="button" disabled={busy !== null || cooldown !== null || !hasSeat(g)} onClick={() => void go("join", g.tag)} className={BTN_LIME}>
         Join
       </button>
     ) : g.joinMode === "request" ? (
-      <button type="button" disabled={busy !== null || cooldown !== null || g.members >= g.maxMembers} onClick={() => void go("request", g.tag)} className={BTN_LIME}>
+      <button type="button" disabled={busy !== null || cooldown !== null || !hasSeat(g)} onClick={() => void go("request", g.tag)} className={BTN_LIME}>
         Request
       </button>
     ) : (
