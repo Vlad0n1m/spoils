@@ -24,3 +24,12 @@
   canvas tents, a palm tree, a water tank, wooden crates, oil barrels and a flagpole without a flag, around a small
   pond. Bold cartoon style with thick black outlines, flat cel shading, warm saturated colours, like a mobile game icon.
   Centered, no text, no characters, transparent background.
+# Промпты в очереди
+
+Очередь картинок, которые ещё не сгенерированы (`scripts/gen-image.mjs`, ключ `OPENAI_API_KEY` из `.env`, не больше 3
+параллельно, 1024x1024, quality high, чистый чёрный фон). Готовое удаляется отсюда, статус — в `art/hex/MANIFEST.md`.
+
+15.10 (wp-art): очередь wp-art и две записи WP-12 (`gd_base_fortress`, `gd_base_oasis` → `art/raw/guild/base_*.png`)
+сгенерированы. Если при мерже `wp-12-guild-base` (union) эти две записи вернутся сюда — удалить их, они готовы.
+
+_Очередь пуста._
