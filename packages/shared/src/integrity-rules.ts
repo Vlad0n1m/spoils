@@ -31,9 +31,13 @@ export const INTEGRITY = {
   DEV_H_MIN_DAYS: 2,
   /**
    * handoff: the two accounts are never on together and take turns within GAP_MS on ≥ MIN_DAYS UTC days,
-   * looked for in the last WINDOW_DAYS of raids.
+   * looked for in the last WINDOW_DAYS of raids. A turn is a CHOICE: a session the wipe ended (it lasted
+   * to within FORCED_END_MS of its map's end, or ended by `timeout` / `mia`) hands over to nobody — with
+   * 45-minute wipes every map's leavers and the next map's joiners are minutes apart, and strangers on
+   * neighbouring daily slots would «take turns». An account with turns to more than MAX_PARTNERS accounts
+   * is a schedule, not a person (GS §8.1: one person on 2–4 accounts): none of its turns is an edge.
    */
-  HANDOFF: { GAP_MS: 3 * MIN, MIN_DAYS: 5, WINDOW_DAYS: 28 },
+  HANDOFF: { GAP_MS: 3 * MIN, MIN_DAYS: 5, WINDOW_DAYS: 28, FORCED_END_MS: MIN, MAX_PARTNERS: 3 },
   /** Funding root: the source of the first incoming SOL before the wallet link, followed this many hops back. */
   ROOT_HOPS: 2,
   /**
@@ -285,40 +289,6 @@ export function appealMaxChars(kind: SanctionKind): number {
 }
 export type AppealStatus = "open" | "upheld" | "granted";
 export const APPEAL_STATUSES: readonly AppealStatus[] = ["open", "upheld", "granted"];
-
-// ---------------------------------------------------------------- A-10 crash reports
-
-/** Web route the game server posts its crash reports to (HMAC-signed like every server post). */
-export const CRASH_INGEST_PATH = "/api/integrity/crash";
-
-/** One account that sent a non-input message shortly before a crash (the ring's frame types, never payloads). */
-export interface CrashSender {
-  userId: string;
-  matchId: string;
-  /** Wall ms of its last such message before the crash. */
-  lastAt: number;
-  /** Such messages within A10.CRASH_AFTER_MSG_MS. */
-  msgs: number;
-  /** Message type of the last one (C2S name), or the frame's first bytes in hex when it has none. */
-  type: string;
-}
-
-/**
- * A game-server crash (A-10, GS §8.3): the process died of an uncaught exception (`process`, sent at the
- * next boot) or a room's tick threw (`tick`, sent at once). `senders` — accounts with a non-input message
- * within A10.CRASH_AFTER_MSG_MS before it, the most recent first (movement input arrives from everyone
- * 30 times a second and points at nobody).
- */
-export interface CrashReport {
-  server: string;
-  at: number;
-  kind: "process" | "tick";
-  /** The room of a tick failure; null for a process crash (every room). */
-  matchId: string | null;
-  /** The error's first line, clipped. */
-  error: string;
-  senders: CrashSender[];
-}
 
 // ---------------------------------------------------------------- telemetry (A-11)
 

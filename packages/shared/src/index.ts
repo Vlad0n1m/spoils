@@ -35,6 +35,7 @@ export * from "./season-rules.js";
 export * from "./guild-base.js";
 export * from "./chat.js";
 export * from "./integrity-rules.js";
+export * from "./crash-report.js";
 export * from "./rules-book.js";
 // v0 season points (season.ts) keep the bare name until WP-11 moves the callers to season-rules.ts.
 export { extractPoints } from "./season.js";

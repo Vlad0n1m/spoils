@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   DETECTORS,
+  GUILD_EVIDENCE,
   INTEGRITY,
+  guildSanctionAllowed,
   LINK_SIGNALS,
   SANCTION_SCOPE,
   SEASON_SANCTIONS,
@@ -82,10 +84,29 @@ test("integrity: GS §8.3 / HW §13 numbers as the spec writes them", () => {
   assert.ok(INTEGRITY.REPLAYS.DISK_ALERT < INTEGRITY.REPLAYS.DISK_PURGE);
   assert.equal(INTEGRITY.A10.CRASH_RING, 50);
   // Every detector names a rule of §8.3 (or Z-6 for the payout address).
-  for (const r of Object.values(DETECTORS)) assert.match(r, /^(A-(1[0-5]|[1-9])|Z-6)$/);
+  for (const r of Object.values(DETECTORS)) assert.match(r, /^(A-(1[0-5]|[1-9])|Z-[69])$/);
 });
 
 test("integrity: the rules book carries the integrity constants (the Rules hash covers them)", () => {
   assert.equal(RULES_BOOK.season.INTEGRITY, INTEGRITY);
   assert.equal(RULES_BOOK.season.DETECTORS, DETECTORS);
+});
+
+test("A-14: a sanction against a guild needs its own side involved AND evidence from its side", () => {
+  const none = { leaderOrOfficer: false, confirmedMembers: 0, evidence: [] as const };
+  assert.deepEqual(guildSanctionAllowed(none), { ok: false, missing: ["involvement", "evidence"] });
+  assert.deepEqual(guildSanctionAllowed({ ...none, leaderOrOfficer: true }), { ok: false, missing: ["evidence"] });
+  assert.deepEqual(guildSanctionAllowed({ ...none, confirmedMembers: INTEGRITY.A14.MIN_MEMBERS - 1, evidence: ["reciprocity"] }), { ok: false, missing: ["involvement"] });
+  assert.deepEqual(guildSanctionAllowed({ ...none, confirmedMembers: INTEGRITY.A14.MIN_MEMBERS, evidence: ["victim_link"] }), { ok: true, missing: [] });
+  assert.deepEqual(guildSanctionAllowed({ ...none, leaderOrOfficer: true, evidence: ["replay_routes"] }), { ok: true, missing: [] });
+  assert.deepEqual([...GUILD_EVIDENCE].sort(), ["reciprocity", "replay_routes", "victim_link"]);
+});
+
+test("crowds and handoff guards are ordered: review from, edges up to; a schedule bound above the 2–4 accounts of one person", () => {
+  assert.ok(INTEGRITY.CROWD.REVIEW_FROM < INTEGRITY.CROWD.EDGE_MAX);
+  assert.ok(INTEGRITY.HANDOFF.MAX_PARTNERS >= 3, "GS §8.1: one person on up to 4 accounts has 3 partners");
+  assert.ok(INTEGRITY.HANDOFF.FORCED_END_MS < INTEGRITY.HANDOFF.GAP_MS);
+  for (const d of ["link_crowd", "crash_after_msg", "sister_guilds"] as const) assert.ok(DETECTORS[d]);
+  assert.equal(DETECTORS.sister_guilds, "Z-9");
+  assert.equal(DETECTORS.crash_after_msg, "A-10");
 });

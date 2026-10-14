@@ -24,6 +24,10 @@ import {
   type SparringSummary,
 } from "./detectors/events";
 import { DETECTOR_LIST } from "./detectors";
+import { crowdDrafts } from "./crowds";
+import { crashDraft } from "./crash";
+import { sisterDrafts } from "./sisters";
+import { rendererOf } from "./gpu-hint";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -55,6 +59,74 @@ describe("A-1 handoff", () => {
       { userId: B, start: D0 + 20 * DAY + 10 * MIN, end: D0 + 20 * DAY + 40 * MIN },
     ];
     assert.deepEqual(handoffPairs(together), [], "friends who play together are not one person");
+  });
+});
+
+describe("A-1 handoff at scale (synchronized wipes)", () => {
+  // ACCOUNTS players over the handoff window, each playing whole 45-minute maps on fixed daily slots, so
+  // every map's leavers and the next map's joiners are seconds apart — the worst case for candidate
+  // turns. One person (P, Q) plays two accounts in turn, leaving mid-map, never together.
+  const ACCOUNTS = 1_500;
+  const MAP = 45 * MIN;
+  const uid = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const P = uid(9_000_001);
+  const Q = uid(9_000_002);
+  const world = (forced: boolean): Session[] => {
+    const sessions: Session[] = [];
+    for (let i = 0; i < ACCOUNTS; i++) {
+      const slot = (i * 7) % 24;
+      for (let d = 0; d < INTEGRITY.HANDOFF.WINDOW_DAYS; d++) {
+        for (let k = 0; k < 3; k++) {
+          const start = D0 + d * DAY + (slot + k * 8) * MAP + ((i * 13) % 90) * 1000;
+          sessions.push({ userId: uid(i), start, end: D0 + d * DAY + (slot + k * 8 + 1) * MAP, forced });
+        }
+      }
+    }
+    for (let d = 0; d < INTEGRITY.HANDOFF.MIN_DAYS; d++) {
+      const t = D0 + d * DAY + 30 * MAP + 5 * MIN;
+      sessions.push({ userId: P, start: t, end: t + 20 * MIN }, { userId: Q, start: t + 22 * MIN, end: t + 35 * MIN }); // off the wipe grid
+    }
+    return sessions;
+  };
+  const measure = (sessions: Session[]) => {
+    globalThis.gc?.();
+    const heap0 = process.memoryUsage().heapUsed;
+    const t0 = performance.now();
+    const pairs = handoffPairs(sessions);
+    return { pairs, ms: performance.now() - t0, heapMb: (process.memoryUsage().heapUsed - heap0) / 1e6 };
+  };
+
+  test("the wipe ends everyone's session: no stranger takes turns, the real pair is found", () => {
+    const s = world(true);
+    const r = measure(s);
+    console.log(`[handoff scale] wipe-ended: ${ACCOUNTS} accounts, ${s.length} sessions: ${Math.round(r.ms)} ms, heap +${Math.round(r.heapMb)} MB, ${r.pairs.length} pairs`);
+    assert.deepEqual(r.pairs, [{ a: P, b: Q, days: INTEGRITY.HANDOFF.MIN_DAYS }]);
+  });
+
+  test("worst case — every end voluntary, aligned to the wipes: bounded time and memory; schedules give no edge", () => {
+    const s = world(false);
+    const r = measure(s);
+    console.log(`[handoff scale] all voluntary: ${ACCOUNTS} accounts, ${s.length} sessions: ${Math.round(r.ms)} ms, heap +${Math.round(r.heapMb)} MB, ${r.pairs.length} pairs`);
+    assert.ok(r.pairs.some((p) => p.a === P && p.b === Q), "the real handoff");
+    assert.equal(r.pairs.length, 1, "neighbouring slots take turns with many accounts: MAX_PARTNERS drops them");
+    assert.ok(r.ms < 30_000, `${Math.round(r.ms)} ms — inside the nightly budget`);
+  });
+
+  test("MAX_PARTNERS: one person on up to 1 + MAX_PARTNERS accounts is still seen", () => {
+    const alts = Array.from({ length: INTEGRITY.HANDOFF.MAX_PARTNERS + 1 }, (_, i) => uid(8_000_000 + i));
+    const s: Session[] = [];
+    for (let d = 0; d < INTEGRITY.HANDOFF.MIN_DAYS; d++) {
+      let t = D0 + d * DAY + 10 * 3_600_000;
+      // Every account takes over from every other one on some day: a ring rotated each day.
+      for (let k = 0; k < alts.length; k++) {
+        const who = alts[(k + d) % alts.length]!;
+        s.push({ userId: who, start: t, end: t + 10 * MIN });
+        t += 11 * MIN;
+      }
+    }
+    const pairs = handoffPairs(s, INTEGRITY.HANDOFF.GAP_MS, 1);
+    assert.ok(pairs.length > 0);
+    assert.ok(pairs.every((p) => alts.includes(p.a) && alts.includes(p.b)));
   });
 });
 
@@ -124,14 +196,28 @@ describe("A-9 ration_min, A-10 void_rate, A-11 bot_stats", () => {
     assert.deepEqual(botStatsDrafts(human, "w:x", "s1"), []);
     const fast = [exit(0, { telemetry: { ...base, reactions: INTEGRITY.A11.REACTION_FIGHTS, reactionMedianMs: INTEGRITY.A11.REACTION_MS - 30 } })];
     assert.ok(botStatsDrafts(fast, "w:x", "s1")[0]!.evidence.reaction);
-    const metronome = [exit(0, { telemetry: { ...base, inputSigmaMs: 0.2, inputSpanMs: INTEGRITY.A11.INPUT_SPAN_MS } })];
+    // σ between presses on the client's sample clock: a timer presses every N samples exactly.
+    const metronome = [exit(0, { telemetry: { ...base, presses: 600, pressSigmaMs: 0, pressSpanMs: INTEGRITY.A11.INPUT_SPAN_MS } })];
     assert.ok(botStatsDrafts(metronome, "w:x", "s1")[0]!.evidence.inputSigma);
+    // An even arrival alone (a steady line, an honest client's fixed sample rate) is evidence, not a flag.
+    const steadyLine = [exit(0, { telemetry: { ...base, inputSigmaMs: 0.2, inputSpanMs: INTEGRITY.A11.INPUT_SPAN_MS, presses: 600, pressSigmaMs: 180, pressSpanMs: INTEGRITY.A11.INPUT_SPAN_MS } })];
+    assert.deepEqual(botStatsDrafts(steadyLine, "w:x", "s1"), []);
+    const shortRun = [exit(0, { telemetry: { ...base, presses: 20, pressSigmaMs: 0, pressSpanMs: INTEGRITY.A11.INPUT_SPAN_MS - 1 } })];
+    assert.deepEqual(botStatsDrafts(shortRun, "w:x", "s1"), [], "under INPUT_SPAN_MS of presses");
     const marathon = Array.from({ length: INTEGRITY.A11.DAY_SESSIONS }, () => exit(0, { onMapMs: MIN }));
     assert.ok(botStatsDrafts(marathon, "w:x", "s1")[0]!.evidence.days);
     const path = Array.from({ length: INTEGRITY.A11.ROUTE_MIN_CELLS }, (_, i) => i * 7);
     const replays = Array.from({ length: INTEGRITY.A11.ROUTE_REPEATS + 1 }, (_, k) => exit(0, { at: D0 + k * MIN, onMapMs: MIN, telemetry: { ...base, route: path } }));
     assert.ok(botStatsDrafts(replays, "w:x", "s1")[0]!.evidence.route);
     assert.deepEqual(botStatsDrafts(replays.slice(0, INTEGRITY.A11.ROUTE_REPEATS), "w:x", "s1"), [], "one favourite path short of ROUTE_REPEATS");
+  });
+  test("bot_stats: an account week at ACCOUNT_WEEK_MAX (P-11), with or without exits in the window", () => {
+    const cap = { userId: B, week: "2026-10-12", counted: SEASON_RULES.ACCOUNT_WEEK_MAX, zeroed: 0 };
+    const out = botStatsDrafts([], "w:x", "s1", [cap]);
+    assert.equal(out.length, 1);
+    assert.deepEqual(out[0]!.evidence.accountWeekMax, [{ week: "2026-10-12", counted: SEASON_RULES.ACCOUNT_WEEK_MAX, zeroed: 0 }]);
+    assert.deepEqual(botStatsDrafts([], "w:x", "s1", [{ ...cap, counted: SEASON_RULES.ACCOUNT_WEEK_MAX - 1 }]), [], "below the ceiling");
+    assert.equal(botStatsDrafts([], "w:x", "s1", [{ ...cap, counted: 10, zeroed: 3 }]).length, 1, "rows WP-11 zeroed at the ceiling");
   });
 });
 
@@ -202,7 +288,66 @@ describe("event rules (data from WP-8 / WP-10 / WP-12), on their summaries", () 
 test("the registry runs every detector once", () => {
   const names = DETECTOR_LIST.map((d) => d.name);
   assert.equal(new Set(names).size, names.length);
-  for (const n of ["alt_link", "staff_link", "pvp_matrix", "passive_victim", "roster_churn", "ration_min", "void_rate", "bot_stats", "coexist", "afk_hold", "feeder", "uncontested_share", "ground_pickup", "late_spike", "transit_conservation", "sparring"]) {
+  for (const n of ["alt_link", "staff_link", "pvp_matrix", "passive_victim", "roster_churn", "ration_min", "void_rate", "bot_stats", "coexist", "afk_hold", "feeder", "uncontested_share", "ground_pickup", "late_spike", "transit_conservation", "sparring", "sister_guilds"]) {
     assert.ok(names.includes(n as never), n);
   }
+});
+
+describe("crowds, crashes, sisters, GPU (pure)", () => {
+  test("a crowd flag lists its accounts and says whether its edges were written", () => {
+    const [small, big] = crowdDrafts(
+      [
+        { kind: "funder", label: "F1", accounts: INTEGRITY.CROWD.REVIEW_FROM + 1, userIds: [A, B] },
+        { kind: "dev", label: "dev#abcd", accounts: INTEGRITY.CROWD.EDGE_MAX + 1, userIds: [C] },
+      ],
+      "s1",
+    );
+    assert.equal(small!.subjectKind, "group");
+    assert.equal(small!.subjectId, "crowd:funder:F1");
+    assert.equal(small!.evidence.edges, true);
+    assert.equal(big!.evidence.edges, false, "above EDGE_MAX only the flag links them");
+    assert.equal(small!.windowKey, "s:s1");
+  });
+  test("a crash flags the account whose message came last in the window; the others are evidence", () => {
+    const at = D0 + 5 * DAY;
+    const r = {
+      server: "gs",
+      at,
+      kind: "process" as const,
+      matchId: null,
+      error: "TypeError: x",
+      senders: [
+        { userId: A, matchId: G1, lastAt: at - 3_000, msgs: 2, type: "inv_move" },
+        { userId: B, matchId: G1, lastAt: at - 200, msgs: 1, type: "inv_drop" },
+        { userId: C, matchId: G1, lastAt: at - INTEGRITY.A10.CRASH_AFTER_MSG_MS - 1, msgs: 1, type: "interact" },
+      ],
+    };
+    const d = crashDraft(r, "s1")!;
+    assert.equal(d.detector, "crash_after_msg");
+    assert.deepEqual(d.userIds, [B]);
+    assert.equal(d.subjectId, `${B}@crash:${at}`);
+    assert.deepEqual((d.evidence.others as Array<{ userId: string }>).map((o) => o.userId), [A], "outside the window: not even evidence");
+    assert.equal(crashDraft({ ...r, senders: [r.senders[2]!] }, "s1"), null);
+  });
+  test("sister pairs: a Z-9 flag per sister pair, on the season window", () => {
+    const run = {
+      roster: "t21" as const,
+      notes: [],
+      pairs: [
+        { a: G1, b: G2, tagA: "AA", tagB: "BB", handoffPairs: SEASON_RULES.Z9.HANDOFF_PAIRS, sharedWalletRoots: 0, mixedSquadShare: 0, linkedPairs: 3, sister: true },
+        { a: G1, b: G3, tagA: "AA", tagB: "CC", handoffPairs: 1, sharedWalletRoots: 0, mixedSquadShare: 0.01, linkedPairs: 1, sister: false },
+      ],
+    };
+    const out = sisterDrafts(run, "s1");
+    assert.equal(out.length, 1);
+    assert.equal(out[0]!.subjectId, `${G1}:${G2}`);
+    assert.equal(out[0]!.evidence.roster, "t21");
+  });
+  test("the GPU renderer is read from a given context only (unmasked when allowed)", () => {
+    const gl = { RENDERER: 1, getExtension: (n: string) => (n === "WEBGL_debug_renderer_info" ? { UNMASKED_RENDERER_WEBGL: 2 } : null), getParameter: (p: number) => (p === 2 ? "Apple GPU\u0001" : "WebKit WebGL") };
+    assert.equal(rendererOf(gl), "Apple GPU");
+    assert.equal(rendererOf({ ...gl, getExtension: () => null }), "WebKit WebGL");
+    assert.equal(rendererOf(null), "");
+    assert.equal(rendererOf({ ...gl, getParameter: () => { throw new Error("lost"); } }), "");
+  });
 });

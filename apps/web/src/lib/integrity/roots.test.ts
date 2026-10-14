@@ -20,11 +20,14 @@ import {
   oldestSignatures,
   resolvePendingRoots,
   resolveRoot,
+  resolveWalletRoot,
   rootWhitelist,
   sharedRoots,
 } from "./roots";
 
 const DAY = 86_400_000;
+/** The batch's counts without the queue left (asserted on its own). */
+const rf = (r: { resolved: number; failed: number }) => ({ resolved: r.resolved, failed: r.failed });
 
 /** A jsonParsed transaction with system instructions (top level and inner). */
 function tx(ixs: Array<{ type: string; info: Record<string, unknown> }>, o: { inner?: Array<{ type: string; info: Record<string, unknown> }>; err?: unknown } = {}) {
@@ -214,11 +217,11 @@ describe("the cron batch (DB)", () => {
     c.fund(F, B);
     const ua = await linked(A);
     const ub = await linked(B);
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: NOW, whitelist: new Set() }), { resolved: 2, failed: 0 });
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: NOW, whitelist: new Set() })), { resolved: 2, failed: 0 });
     assert.equal((await row(A)).root, F);
     const pairs = await sharedRoots(db);
     assert.deepEqual(pairs.map((p) => [[p.a, p.b].sort().join("|"), p.detail]), [[[ua, ub].sort().join("|"), F]]);
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: NOW, whitelist: new Set() }), { resolved: 0, failed: 0 }, "nothing left to do");
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: NOW, whitelist: new Set() })), { resolved: 0, failed: 0 }, "nothing left to do");
   });
 
   test("an RPC failure marks the row failed and is retried until MAX_ATTEMPTS", async () => {
@@ -226,12 +229,12 @@ describe("the cron batch (DB)", () => {
     const W = addr("Rf");
     await linked(W);
     c.fail = true;
-    for (let i = 0; i < MAX_ATTEMPTS; i++) assert.deepEqual(await resolvePendingRoots(db, c, { now: NOW }), { resolved: 0, failed: 1 });
+    for (let i = 0; i < MAX_ATTEMPTS; i++) assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: NOW })), { resolved: 0, failed: 1 });
     const r = await row(W);
     assert.equal(r.status, "failed");
     assert.equal(r.attempts, MAX_ATTEMPTS);
     assert.match(r.last_error!, /429/);
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: NOW }), { resolved: 0, failed: 0 }, "given up");
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: NOW })), { resolved: 0, failed: 0 }, "given up");
   });
 
   test("a wallet linked before its first SOL is re-checked with backoff and resolves once funded", async () => {
@@ -241,12 +244,12 @@ describe("the cron batch (DB)", () => {
     await linked(W);
     await resolvePendingRoots(db, c, { now: NOW, whitelist: new Set() });
     assert.deepEqual(await row(W), { status: "unknown", attempts: 1, root: null, last_error: null });
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: at(0.5), whitelist: new Set() }), { resolved: 0, failed: 0 }, "not due before a day");
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: at(1), whitelist: new Set() }), { resolved: 1, failed: 0 }, "due after 1 day");
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: at(0.5), whitelist: new Set() })), { resolved: 0, failed: 0 }, "not due before a day");
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: at(1), whitelist: new Set() })), { resolved: 1, failed: 0 }, "due after 1 day");
     assert.equal((await row(W)).attempts, 2);
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: at(2.5), whitelist: new Set() }), { resolved: 0, failed: 0 }, "next one 2 days after");
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: at(2.5), whitelist: new Set() })), { resolved: 0, failed: 0 }, "next one 2 days after");
     c.fund(F, W);
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: at(3), whitelist: new Set() }), { resolved: 1, failed: 0 });
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: at(3), whitelist: new Set() })), { resolved: 1, failed: 0 });
     const r = await row(W);
     assert.equal(r.status, "resolved");
     assert.equal(r.root, F);
@@ -268,7 +271,7 @@ describe("the cron batch (DB)", () => {
     await resolvePendingRoots(db, c, { now: at(t), whitelist: new Set() });
     const r = await row(busy);
     assert.deepEqual([r.status, r.attempts, r.last_error], ["unknown", UNKNOWN_MAX_ATTEMPTS, "too_old"]);
-    assert.deepEqual(await resolvePendingRoots(db, c, { now: at(t + 400), whitelist: new Set() }), { resolved: 0, failed: 0 });
+    assert.deepEqual(rf(await resolvePendingRoots(db, c, { now: at(t + 400), whitelist: new Set() })), { resolved: 0, failed: 0 });
   });
 
   test("pending rows go before due re-checks within the batch limit", async () => {
@@ -281,6 +284,52 @@ describe("the cron batch (DB)", () => {
     await resolvePendingRoots(db, c, { now: at(5), whitelist: new Set(), limit: 1 });
     assert.equal((await row(fresh)).attempts, 1);
     assert.equal((await row(old)).attempts, 1, "the due re-check waits for the next batch");
+  });
+
+  test("a run resolves a few wallets at once and stops starting new ones at its deadline; `left` counts the rest", async () => {
+    const c = new FakeChain();
+    const F = addr("Fx");
+    const ws = Array.from({ length: 12 }, (_, i) => addr(`W${i}x`));
+    for (const w of ws) {
+      c.fund(F, w);
+      await linked(w);
+    }
+    // A slow RPC: count how many walks run at the same time.
+    let running = 0;
+    let peak = 0;
+    const slow: RootRpc = {
+      getSignaturesForAddress: async (a, o) => {
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((r) => setTimeout(r, 5));
+        running--;
+        return c.getSignaturesForAddress(a, o);
+      },
+      getTransaction: (sig) => c.getTransaction(sig),
+    };
+    let clock = 0;
+    const r = await resolvePendingRoots(db, slow, { now: NOW, whitelist: new Set(), concurrency: 3, deadline: 6, clock: () => clock++ });
+    assert.ok(peak <= 3 && peak >= 2, `peak ${peak}`);
+    assert.ok(r.resolved < ws.length, "the deadline stopped the run early");
+    assert.equal(r.left, ws.length - r.resolved);
+    const all = await resolvePendingRoots(db, slow, { now: NOW, whitelist: new Set(), concurrency: 4 });
+    assert.equal(all.left, 0);
+  });
+
+  test("a wallet is resolved right when it is linked; a second call does nothing", async () => {
+    const c = new FakeChain();
+    const W = addr("Now");
+    const F = addr("Src");
+    c.fund(F, W);
+    await linked(W);
+    assert.equal(await resolveWalletRoot(db, c, W, NOW), true);
+    assert.equal((await row(W)).root, F);
+    assert.equal(await resolveWalletRoot(db, c, W, NOW), false, "already resolved");
+    const broken: RootRpc = { getSignaturesForAddress: async () => { throw new Error("down"); }, getTransaction: async () => null };
+    const X = addr("Down");
+    await linked(X);
+    assert.equal(await resolveWalletRoot(db, broken, X, NOW), false, "never throws; the cron retries");
+    assert.equal((await row(X)).status, "failed");
   });
 });
 

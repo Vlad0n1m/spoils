@@ -101,6 +101,15 @@ create table if not exists integrity_flags (
   constraint integrity_flags_side check (side in ('killer', 'victim', 'self')),
   constraint integrity_flags_status check (status in ('open', 'dismissed', 'confirmed'))
 );
+-- A database that ran an earlier draft of this file has the subject check without 'group' (crowds): widen it.
+do $$
+begin
+  if exists (select 1 from pg_constraint where conname = 'integrity_flags_subject_kind' and conrelid = 'integrity_flags'::regclass
+             and pg_get_constraintdef(oid) not like '%group%') then
+    alter table integrity_flags drop constraint integrity_flags_subject_kind;
+    alter table integrity_flags add constraint integrity_flags_subject_kind check (subject_kind in ('user', 'guild', 'pair', 'group'));
+  end if;
+end $$;
 create unique index if not exists integrity_flags_window_idx on integrity_flags (rule, subject_id, window_key);
 create index if not exists integrity_flags_status_idx on integrity_flags (status, created_at);
 create index if not exists integrity_flags_guild_idx on integrity_flags (guild_id) where guild_id is not null;

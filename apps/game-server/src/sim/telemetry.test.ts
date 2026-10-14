@@ -6,9 +6,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { INTEGRITY } from "@extract/shared";
+import { INPUT_DT_MS, INTEGRITY } from "@extract/shared";
 import type { MatchEvent } from "./types.js";
-import { TelemetryTracker, aimBucket, attachTelemetry, rangeBand, routeCell, trackTelemetry } from "./telemetry.js";
+import { TelemetryTracker, aimBucket, attachTelemetry, inputState, isPress, rangeBand, routeCell, trackTelemetry } from "./telemetry.js";
 import { ids, place, rtOf, testMatch } from "./test-utils.js";
 
 const shot = (src: number, w = "rifle"): MatchEvent =>
@@ -52,6 +52,75 @@ test("input messages: σ of the arrival interval over the counted span, pauses l
   for (const at of times) t2.noteInput(rt, [{ aim: 0 }], at);
   const j = t2.take(rt)!;
   assert.ok(j.inputSigmaMs > INTEGRITY.A11.INPUT_SIGMA_MS, `human jitter σ=${j.inputSigmaMs}`);
+});
+
+test("presses: a new direction or a button going down; a held key, a release or a small stick wobble is not one", () => {
+  const idle = inputState({ mx: 0, my: 0 });
+  const right = inputState({ mx: 1, my: 0 });
+  assert.equal(isPress(idle, right), true);
+  assert.equal(isPress(right, right), false, "held");
+  assert.equal(isPress(right, idle), false, "released");
+  assert.equal(isPress(idle, inputState({ mx: 0.3, my: -0.2 })), false, "a stick inside the dead zone");
+  assert.equal(isPress(right, inputState({ mx: 1, my: 1 })), true, "a new diagonal");
+  assert.equal(isPress(idle, inputState({ fire: true })), true);
+  assert.equal(isPress(inputState({ fire: true }), inputState({ fire: true, mx: 0 })), false);
+  assert.equal(isPress(inputState({ roll: true }), idle), false, "the roll buffer running out is no press");
+});
+
+test("press σ on the client's sample clock: a timer is σ 0 whatever the network does; a hand is not; gaps break the chain", () => {
+  const m = testMatch(2);
+  const [a] = ids(m);
+  const rt = rtOf(m, a!);
+  const EVERY = 15; // a macro pressing fire every 15 samples (500 ms)
+  const t = new TelemetryTracker(m);
+  let wall = 0;
+  let seq = 0;
+  t.noteInput(rt, [{ seq, aim: 0 }], wall); // the first sample sets the state
+  for (let k = 0; k < 40; k++) {
+    for (let i = 0; i < EVERY; i++) {
+      seq++;
+      // Network jitter on arrival (and batching): the client clock (seq) is what counts.
+      wall += INPUT_DT_MS + ((seq * 7919) % 23) - 11;
+      t.noteInput(rt, [{ seq, aim: 0, mx: 0, my: 0, fire: i === 0 }], wall);
+    }
+  }
+  const out = t.take(rt)!;
+  assert.equal(out.presses, 40);
+  assert.equal(out.pressSigmaMs, 0, "every interval is EVERY samples");
+  assert.equal(out.pressSpanMs, Math.round(39 * EVERY * INPUT_DT_MS));
+  assert.ok(out.inputSigmaMs > INTEGRITY.A11.INPUT_SIGMA_MS, "the arrival σ carries the jitter (evidence, not the trigger)");
+
+  // A hand: the same rate on average, never twice the same interval.
+  const h = new TelemetryTracker(m);
+  seq = 0;
+  wall = 0;
+  const gaps = [13, 17, 14, 16, 12, 18, 15, 19, 11, 16];
+  for (let k = 0; k < 40; k++) {
+    const g = gaps[k % gaps.length]!;
+    for (let i = 0; i < g; i++) {
+      seq++;
+      wall += INPUT_DT_MS;
+      h.noteInput(rt, [{ seq, aim: 0, mx: i === 0 ? 1 : 0, my: 0 }], wall);
+    }
+  }
+  const hand = h.take(rt)!;
+  assert.ok(hand.pressSigmaMs! > INTEGRITY.A11.INPUT_SIGMA_MS, `σ=${hand.pressSigmaMs}`);
+
+  // A gap in the samples (or on the wire) longer than INPUT_GAP_MS: the interval across it is not counted.
+  const g = new TelemetryTracker(m);
+  g.noteInput(rt, [{ seq: 1, mx: 0 }], 0);
+  g.noteInput(rt, [{ seq: 2, fire: true }], 33);
+  g.noteInput(rt, [{ seq: 3, fire: false }], 66);
+  g.noteInput(rt, [{ seq: 4 + Math.ceil(INTEGRITY.TELEMETRY.INPUT_GAP_MS / INPUT_DT_MS), fire: true }], 99);
+  g.noteInput(rt, [{ seq: 400, fire: false }], 132 + INTEGRITY.TELEMETRY.INPUT_GAP_MS + 1);
+  g.noteInput(rt, [{ seq: 401, fire: true }], 165 + INTEGRITY.TELEMETRY.INPUT_GAP_MS + 1);
+  const gap = g.take(rt)!;
+  assert.equal(gap.presses, 3);
+  assert.equal(gap.pressSpanMs, 0, "no interval survived a gap");
+  // Old or repeated seqs are ignored (a replayed batch).
+  const r = new TelemetryTracker(m);
+  r.noteInput(rt, [{ seq: 5, fire: true }, { seq: 5, fire: false }, { seq: 4, fire: true }], 0);
+  assert.equal(r.take(rt)!.presses, 0, "the first sample only sets the state");
 });
 
 test("reactions: the first hit after the target came into view counts once; accuracy by weapon and range; grenades by area", () => {
