@@ -4,7 +4,18 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import clsx from "clsx";
-import { GUILD, parseGuildTag, type GuildJoinMode } from "@extract/shared";
+import {
+  BASE,
+  GUILD,
+  createHoldLabel,
+  disbandNoteLabel,
+  disbandScheduledLabel,
+  inviteTtlLabel,
+  leaveCooldownLabel,
+  parseGuildTag,
+  seasonTagHoldLabel,
+  type GuildJoinMode,
+} from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
 import { panelHref } from "@/lib/lobby/panels";
 import { fmtClockS } from "@/lib/lobby/world-clock";
@@ -30,6 +41,7 @@ import { useParty, type ActResult } from "../party-context";
 import { CHIP_TONE, PresenceDot } from "./friends-panel";
 import { VerifiedBadge } from "../verified-badge";
 import { SeasonTab } from "./season-tab";
+import { GuildBaseTab } from "./guild-base-tab";
 import { PayBox, useIntent } from "@/components/spoils-pay/pay-box";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
 import type { GuildCreateOkBody } from "@/lib/guild/types";
@@ -150,6 +162,12 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
         <LoadState error={error} onRetry={() => void load()} />
       ) : tab === "season" ? (
         <SeasonTab inGuild={guild !== null} onGuild={() => onTab("guild")} />
+      ) : tab === "base" ? (
+        guild ? (
+          <GuildBaseTab run={run} />
+        ) : (
+          <NoGuildHint text="Join or create a guild to build its base." onGuild={() => onTab("guild")} />
+        )
       ) : tab === "chat" ? (
         guild ? (
           <ChatTab guild={guild} onError={(t) => say({ ok: false, message: t })} />
@@ -163,7 +181,16 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
           <MyRequests data={data} run={run} onGuild={() => onTab("guild")} />
         )
       ) : guild ? (
-        <GuildTab guild={guild} party={social?.party ?? null} run={run} runParty={runParty} onChat={() => onTab("chat")} onManage={() => onTab("manage")} onSeason={() => onTab("season")} />
+        <GuildTab
+          guild={guild}
+          party={social?.party ?? null}
+          run={run}
+          runParty={runParty}
+          onChat={() => onTab("chat")}
+          onManage={() => onTab("manage")}
+          onSeason={() => onTab("season")}
+          onBase={() => onTab("base")}
+        />
       ) : (
         <NoGuildTab data={data} run={run} reload={load} say={say} />
       )}
@@ -538,7 +565,7 @@ function CreateGuild({
           </button>
         </div>
       )}
-      {!box && <p className="font-body text-xs text-white/60">The name and tag are held for you for 15 minutes while you pay.</p>}
+      {!box && <p className="font-body text-xs text-white/60">{createHoldLabel()}</p>}
     </section>
   );
 }
@@ -590,6 +617,7 @@ function GuildTab({
   onChat,
   onManage,
   onSeason,
+  onBase,
 }: {
   guild: GuildDto;
   party: PartyDto | null;
@@ -598,6 +626,7 @@ function GuildTab({
   onChat: () => void;
   onManage: () => void;
   onSeason: () => void;
+  onBase: () => void;
 }) {
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -621,11 +650,14 @@ function GuildTab({
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-xl tracking-wide text-white short:text-lg">{guild.name}</h3>
           <p className="font-body truncate text-xs text-white/70 lg:text-[0.8125rem]">
-            {guild.members.length}/{guild.maxMembers} · {online} online · {guild.members.filter((m) => m.verified).length} verified · {MODE_LABEL[guild.joinMode]}
+            {guild.seats.label} · {online} online · {guild.members.filter((m) => m.verified).length} verified · {MODE_LABEL[guild.joinMode]}
           </p>
           {guild.description && <p className="font-body mt-1 line-clamp-2 text-sm text-white/80">{guild.description}</p>}
         </div>
         <span className="flex flex-wrap gap-1.5">
+          <button type="button" onClick={onBase} className={BTN_DARK}>
+            Base
+          </button>
           <button type="button" onClick={onChat} className={BTN_DARK}>
             Chat{guild.unread > 0 ? ` · ${guild.unread}` : ""}
           </button>
@@ -639,6 +671,7 @@ function GuildTab({
           )}
         </span>
       </header>
+      {guild.pending.length > 0 && <PendingList guild={guild} run={run} />}
       <Paged as="ul" gap={6} minCol={340} maxCols={2} label="Member pages">
         {guild.members.map((m) => (
           <MemberRow key={m.nickname} m={m} myRole={guild.myRole} party={party} run={run} runParty={runParty} />
@@ -650,6 +683,11 @@ function GuildTab({
         </button>
         {confirmLeave ? (
           <>
+            {(guild.season.myPoints > 0 || guild.season.rosterLocked) && (
+              <p className="font-body w-full text-sm text-amber-200" role="alert">
+                {guild.season.leaveLabel}
+              </p>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -668,12 +706,40 @@ function GuildTab({
             </button>
           </>
         ) : (
-          <button type="button" onClick={() => setConfirmLeave(true)} className={BTN_WHITE} title="You can join another guild 12 hours after leaving">
+          <button type="button" onClick={() => setConfirmLeave(true)} className={BTN_WHITE} title={leaveCooldownLabel()}>
             Leave guild
           </button>
         )}
       </div>
     </>
+  );
+}
+
+/** Delayed kicks, leader transfers and disbands (M-5, M-6, the top-10 delay): any officer cancels. */
+function PendingList({ guild, run }: { guild: GuildDto; run: Run }) {
+  const now = useNow();
+  const [busy, setBusy] = useState(false);
+  const officer = guild.myRole !== "member";
+  const cancel = async (p: GuildDto["pending"][number]) => {
+    setBusy(true);
+    await run(p.kind === "disband" ? "disband-cancel" : `${p.kind}-cancel`, p.nickname ? { nickname: p.nickname } : {});
+    setBusy(false);
+  };
+  return (
+    <ul className="flex shrink-0 flex-col gap-1.5" aria-label="Pending guild actions">
+      {guild.pending.map((p) => (
+        <Row key={`${p.kind}-${p.nickname ?? ""}`} className="border-2 border-dashed border-amber-200/50 bg-transparent">
+          <span className="font-body min-w-0 flex-1 text-sm text-amber-100">
+            {p.label} · <span className="tabular-nums">{fmtClockS(secondsLeft(p.runAt, now))}</span>
+          </span>
+          {officer && (
+            <button type="button" disabled={busy} onClick={() => void cancel(p)} className={BTN_WHITE}>
+              Cancel it
+            </button>
+          )}
+        </Row>
+      ))}
+    </ul>
   );
 }
 
@@ -723,6 +789,7 @@ function MemberRow({
             <PresenceDot presence={m.presence} className="h-2.5 w-2.5 border" />
             {sub ?? PRESENCE_LABEL[m.presence]}
           </span>
+          {m.recruit && <span className="font-body block text-xs text-amber-200 lg:text-[0.8125rem]">{m.recruit}</span>}
         </span>
       </span>
       <span
@@ -1063,7 +1130,7 @@ function ManageTab({ guild, run }: { guild: GuildDto; run: Run }) {
                   <span className="flex gap-1.5">
                     <button
                       type="button"
-                      disabled={busy !== null || guild.members.length >= guild.maxMembers}
+                      disabled={busy !== null}
                       onClick={() => void go("accept-request", { nickname: r.nickname }, `a:${r.nickname}`)}
                       className={BTN_LIME}
                     >
@@ -1082,7 +1149,7 @@ function ManageTab({ guild, run }: { guild: GuildDto; run: Run }) {
       {officer && (
         <section aria-labelledby="g-invite" className="paged-group">
           <h3 id="g-invite" className="text-lg tracking-wide text-white">
-            Invite <span className="font-body text-sm font-normal text-white/70">invites last 24 h</span>
+            Invite <span className="font-body text-sm font-normal text-white/70">{inviteTtlLabel()}</span>
           </h3>
           <div className="flex gap-2">
             <label htmlFor={inputId} className="sr-only">
@@ -1153,7 +1220,13 @@ function Settings({ guild, run }: { guild: GuildDto; run: Run }) {
   const [desc, setDesc] = useState(guild.description);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [typed, setTyped] = useState("");
   const descId = useId();
+  const tagId = useId();
+  // M-6: a guild with season points disbands 72 h after the leader confirms with the tag (officers can
+  // cancel); from the roster lock (or once in the top 10) it cannot disband until the season is final.
+  const scheduled = guild.season.hasPoints;
+  const pendingDisband = guild.pending.some((p) => p.kind === "disband");
   useEffect(() => setDesc(guild.description), [guild.description]);
   const save = async (body: Record<string, unknown>) => {
     setBusy(true);
@@ -1198,26 +1271,49 @@ function Settings({ guild, run }: { guild: GuildDto; run: Run }) {
         <button type="button" disabled={busy || desc === guild.description} onClick={() => void save({ description: desc })} className={BTN_LIME}>
           Save description
         </button>
-        {confirm ? (
+        {guild.season.disbandLocked ? (
+          <p className="font-body text-sm text-white/70">{BASE.DISBAND_LOCKED_LABEL}</p>
+        ) : pendingDisband ? null : confirm ? (
           <>
+            {scheduled && (
+              <>
+                <p className="font-body w-full text-sm text-amber-200">{disbandScheduledLabel()}</p>
+                <label htmlFor={tagId} className="sr-only">
+                  Type the guild tag to confirm
+                </label>
+                <input
+                  id={tagId}
+                  value={typed}
+                  onChange={(e) => setTyped(e.target.value)}
+                  placeholder={`Type ${guild.tag} to confirm`}
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  maxLength={GUILD.TAG_MAX + 2}
+                  className={clsx(INPUT, "w-40")}
+                />
+              </>
+            )}
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || (scheduled && parseGuildTag(typed) !== guild.tag)}
               onClick={async () => {
                 setBusy(true);
-                await run("disband");
+                await run("disband", scheduled ? { confirmTag: typed } : {});
                 setBusy(false);
+                setConfirm(false);
+                setTyped("");
               }}
               className={BTN_RED}
             >
-              Yes, disband for good
+              {scheduled ? "Schedule the disband" : "Yes, disband for good"}
             </button>
             <button type="button" onClick={() => setConfirm(false)} className={BTN_WHITE}>
               Keep the guild
             </button>
           </>
         ) : (
-          <button type="button" onClick={() => setConfirm(true)} className={BTN_DARK} title="Everyone leaves; the tag is held for 7 days; the founding price is not refunded">
+          <button type="button" onClick={() => setConfirm(true)} className={BTN_DARK} title={`${disbandNoteLabel()}. ${seasonTagHoldLabel()}.`}>
             Disband
           </button>
         )}
