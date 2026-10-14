@@ -490,6 +490,41 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 7. Откат web на образ до WP-13: миграцию не откатывать (всё новое nullable или с дефолтом). Старый web не пишет
    `REPLAY_DIR`-чанки и не читает их: реплеи, записанные на диск, в старой админке откроются без данных.
 
+### База гильдии и членство (WP-12, миграция 038)
+Правила — `docs/GUILD_SEASON_RULES.md` §4–§5 (что сделано — §5.9); числа — `BASE` в `packages/shared/src/guild-base.ts`;
+код — `apps/web/src/lib/guild/` (`base`, `ration`, `storage`, `members`, `holders`), game server `sim/{items,death,bag,
+containers}.ts` (паёк). Совместимый релиз: схема Colyseus и протокол не меняются (паёк в рейде — бит в существующих
+флагах `InvItem`).
+1. **До деплоя:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/038_guild_base.sql`. Первая команда —
+   `alter type item_state add value 'guild_store'` (вне транзакции); дальше таблицы базы, склада, пайков, истории
+   членства, отложенных действий, удержания тегов, колонка `guild_members.recruit_since`, строки `economy_params`
+   `base_cost_scale = 1` и `released_resources = null` (график фаз), затем отдельной транзакцией — база L1 каждой живой
+   гильдии и открытый промежуток истории каждому участнику. Повторный запуск ничего не меняет. Затем `migrate` без
+   `--force` — пустой diff (`scripts/db/schema-drift.sh --base <ветка до WP-12>` → `OK: no drift`).
+2. **Порядок: game server, потом web.** Новый game server знает def `ration_*` и несёт паёк базовым def с битом; старый
+   game server паёк из снаряжения пропустил бы (`skipped`), а web без нового сервера его уже выдаёт. Game server — через
+   минуту после вайпа, как обычно; со старым web он совместим (пайков нет). Откат: сначала web, потом game server;
+   миграцию не откатывать (всё новое — таблицы, nullable-колонка, значение перечисления).
+3. **Cron `guild-recruit-term`** (00:15 UTC, 60 с) — в `deploy/cron/schedule.json` и `apps/web/vercel.json`;
+   `docker compose restart cron`. Ответ: `{"ok": true, "recruits": N, "pending": M}` — вышедшие по сроку рекруты и
+   выполненные отложенные действия (крупный кик, роспуск через 72 ч, действия топ-10 после T−21; они же выполняются при
+   чтении гильдии).
+4. **Выпуск ресурсов (шлюзы B-1).** По умолчанию — график `RES_EVENTS.PHASE_FROM_DAY` от старта сезона (конец сезона −
+   100 дней; в предсезоне ничего не выпущено, шлюзы читаются как «любые выпущенные BP»). Задержать или открыть фазу —
+   правка параметра и строка публичного журнала, например:
+   `update economy_params set value = '{"oil":"2026-12-01T00:00:00Z","water":"2026-12-01T00:00:00Z","provisions":"2026-12-01T00:00:00Z"}', updated_at = now() where key = 'released_resources';`
+   и `insert into economy_param_log (key, from_value, to_value, reason) values ('released_resources', 'null', '<новое значение>', 'manual');`.
+   `base_cost_scale` — так же (до старта S1 в обе стороны, после — только вниз, публично).
+5. **Проверка:** вкладка Guild → Base открывается (уровень, склад, шлюз следующего уровня, `Asleep — donate oil` без
+   нефти, паёк, склад гильдии, журнал); `select count(*) from guild_bases` = числу живых гильдий;
+   `select count(*) from guild_members m where not exists (select 1 from guild_member_history h where h.user_id = m.user_id and h.ended_at is null)` → 0;
+   инвариант `guild_base` зелёный; ночной прогон целостности: `roster_churn` — `ok` (история есть), `late_spike` — `ok`
+   (загрузчик зарегистрирован, строк доната до WP-10 нет).
+6. **Старая оболочка iDos:** вкладки Base в ней нет (придёт со сборкой оболочки), в рейде паёк — обычные патроны и бинт
+   (бит флагов она игнорирует, выброс пайка сервер отклоняет кодом `bound`, старый клиент молча оставляет вещь на месте).
+   Стаки `ration_*` в тайнике старая оболочка показывает по id и не кладёт в снаряжение (неизвестный def — `bad_item`);
+   паёк получают и используют в новом клиенте (spoils.gg) и в оболочке после следующей сборки (её делает Влад).
+
 ### Social tasks («Earn SPOILS»)
 
 Вкладка **Earn** в листе Daily Tasks: разовые соцзадания, платят SPOILS через тот же конвейер, что и
