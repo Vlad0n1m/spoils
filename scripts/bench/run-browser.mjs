@@ -89,11 +89,12 @@ function startServer(host, port) {
     }
     if (url.pathname === "/iframe-host") {
       // The iDos layout: our page in a cross-origin iframe (here 127.0.0.1 hosts, localhost is framed).
-      const src = url.searchParams.get("src") ?? "";
+      const raw = url.searchParams.get("src") ?? "";
+      const src = /^https?:\/\/[^"<>\s]+$/.test(raw) ? raw : "about:blank";
       const sandbox = url.searchParams.get("sandbox");
       const attr = sandbox === null ? "" : ` sandbox="${sandbox.replace(/[^a-z -]/g, "")}"`;
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe id="f" src="${src.replace(/"/g, "")}"${attr} allow="fullscreen" style="border:0;width:100vw;height:100vh"></iframe>`);
+      res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe id="f" src="${src}"${attr} allow="fullscreen" style="border:0;width:100vw;height:100vh"></iframe>`);
       return;
     }
     if (url.pathname === "/" || url.pathname === "/bench") {
