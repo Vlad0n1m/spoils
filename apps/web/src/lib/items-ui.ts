@@ -242,6 +242,7 @@ export const INV_ERR_TEXT: Readonly<Record<InvErrCode, string>> = {
   dead: "You're out of the raid",
   own_body: "That's your own body — you can't search it",
   ground_full: "Too many of your items on the ground — pick some up first",
+  bound: "Guild ration — yours only, it can't be dropped",
 };
 
 /** Read-only view of a player's slots (a plain record works as a SlotStore for the engine). */

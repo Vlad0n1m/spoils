@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { cosmeticDef } from "@extract/shared";
+import { cosmeticDef, type BannerPattern } from "@extract/shared";
 
 /**
  * How a kill-feed banner (CR cosmetic, HW §10.11, CosmeticDef.pattern / hex / hex2) is drawn behind a name: CSS only,
@@ -8,9 +8,15 @@ import { cosmeticDef } from "@extract/shared";
 export function bannerStyle(id: string | null | undefined): CSSProperties | null {
   const d = id ? cosmeticDef(id) : null;
   if (!d || d.kind !== "banner" || !d.hex) return null;
-  const a = d.hex;
-  const b = d.hex2 ?? "#000000";
-  switch (d.pattern) {
+  return patternStyle(d.pattern, d.hex, d.hex2 ?? "#000000");
+}
+
+/**
+ * The CSS of a two-colour pattern (economy.ts BannerPattern): the kill-feed banners and the guild designs' flags
+ * and banners (WP-12, B-7) draw the same strips. No pattern → the first colour.
+ */
+export function patternStyle(pattern: BannerPattern | null | undefined, a: string, b: string): CSSProperties {
+  switch (pattern) {
     case "hazard":
       return { background: `repeating-linear-gradient(-45deg, ${a} 0 10px, ${b} 10px 20px)` };
     case "chevron":

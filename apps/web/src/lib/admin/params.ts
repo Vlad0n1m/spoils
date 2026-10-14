@@ -1,8 +1,19 @@
 import { sql } from "drizzle-orm";
-import { AUTOSELL } from "@extract/shared";
+import {
+  AUTOSELL,
+  BASE,
+  RESOURCE_KEYS,
+  RESOURCE_NAME,
+  costScaleChangeDeny,
+  parseReleasedParam,
+  releaseChanges,
+  releasedResourcesAt,
+} from "@extract/shared";
 import { adminAudit, economyParamLog } from "../../db/schema";
 import { PARAM, mintMultParam, setParam } from "../economy/params";
+import { seasonStartOf } from "../guild/base";
 import type { Db } from "../inventory/db";
+import { currentSeason, type SeasonInfo } from "../season/config";
 import type {
   AdminAuditEntry,
   AdminParam,
@@ -10,6 +21,9 @@ import type {
   AdminParamSetResult,
   AdminParamsDto,
   AdminReadOnlyParam,
+  AdminReleasedDto,
+  AdminReleasedSetBody,
+  AdminReleasedSetResult,
   AdminUser,
 } from "./types";
 
@@ -21,6 +35,10 @@ import type {
  * is read-only here (HW §10.15: no manual edit).
  * Every change runs in one transaction with an admin_audit row (who, when, old → new, note) and
  * is refused when the value moved since the admin looked at it (`expected`).
+ * WP-12 (GS §4.2, B-1, B-3): the guild base's price multiplier base_cost_scale (both ways before the
+ * season starts, only down from the start) and the resource release switch released_resources (its own
+ * JSON editor, setReleasedResources); every edit of either is public in economy_param_log ("Economy
+ * changes" on /economy and /season).
  */
 
 interface ParamSpec {
@@ -34,6 +52,10 @@ interface ParamSpec {
   /** Same default as lib/economy/params.ts DEFAULTS (asserted by admin.test.ts). */
   def: number;
   quick: Array<{ label: string; value: number }>;
+  /** A public economy parameter: a hand edit also goes to economy_param_log (reason 'manual'). */
+  publicLog?: boolean;
+  /** Refuses a change the rules forbid (the message), null = allowed. */
+  guard?: (from: number, to: number, now: number) => string | null;
 }
 
 export const EDITABLE_PARAMS: readonly ParamSpec[] = [
@@ -53,6 +75,7 @@ export const EDITABLE_PARAMS: readonly ParamSpec[] = [
       { label: `Минимум (${AUTOSELL.MIN})`, value: AUTOSELL.MIN },
       { label: "По умолчанию (1)", value: 1 },
     ],
+    publicLog: true,
   },
   {
     key: PARAM.MARKET_PAUSED,
@@ -69,6 +92,25 @@ export const EDITABLE_PARAMS: readonly ParamSpec[] = [
       { label: "Пауза (1)", value: 1 },
       { label: "Рынок работает (0)", value: 0 },
     ],
+  },
+  {
+    key: PARAM.BASE_COST_SCALE,
+    label: "Множитель цен базы гильдии",
+    help:
+      "Цена шага апгрейда базы и требования шлюзов (GS §4.2, B-1, B-3) × множитель, шлюз всегда не дороже шага. До старта " +
+      "сезона — в обе стороны по econ-sim (WP-18), после старта — только вниз. Каждое изменение публично: журнал «Economy " +
+      "changes» на /economy и /season. Читают вкладка Base и апгрейд.",
+    kind: "number",
+    min: BASE.COST_SCALE_EDIT_RANGE[0],
+    max: BASE.COST_SCALE_EDIT_RANGE[1],
+    step: 0.01,
+    def: BASE.COST_SCALE_DEFAULT,
+    quick: [{ label: `По умолчанию (${BASE.COST_SCALE_DEFAULT})`, value: BASE.COST_SCALE_DEFAULT }],
+    publicLog: true,
+    guard: (from, to, now) =>
+      costScaleChangeDeny({ from, to, seasonStartsAt: seasonStartOf(currentSeason()), now }) === "only_down"
+        ? "После старта сезона множитель цен базы только снижается (GS §4.2)."
+        : null,
   },
 ];
 
@@ -159,7 +201,7 @@ export async function readAdminParams(db: Pick<Db, "execute">): Promise<AdminPar
   ]);
   const byKey = new Map(rows.rows.map((r) => [r.key, r]));
   const params = EDITABLE_PARAMS.map((s) => toParam(s, byKey.get(s.key)));
-  const editable = new Set(EDITABLE_PARAMS.map((s) => s.key));
+  const editable = new Set([...EDITABLE_PARAMS.map((s) => s.key), PARAM.RELEASED_RESOURCES]);
   const readOnly: AdminReadOnlyParam[] = [];
   for (const r of rows.rows) {
     if (editable.has(r.key)) continue;
@@ -168,7 +210,112 @@ export async function readAdminParams(db: Pick<Db, "execute">): Promise<AdminPar
       (r.key.startsWith(GS_BOOT_PREFIX) ? "Последний запуск игрового сервера (для возврата вещей после перезапуска)." : "Не используется админкой.");
     readOnly.push({ key: r.key, note, value: r.value, updatedAt: ms(r.updated_at) });
   }
-  return { params, readOnly, audit };
+  return { params, readOnly, audit, released: releasedDto(byKey.get(PARAM.RELEASED_RESOURCES)) };
+}
+
+// ---------------------------------------------------------------------------- released_resources (WP-12, B-1)
+
+/** The released_resources row as the editor shows it: the stored JSON and the release time it gives each resource. */
+function releasedDto(row: Row | undefined, season: SeasonInfo = currentSeason()): AdminReleasedDto {
+  const value = row ? row.value : null;
+  const at = releasedResourcesAt(value, seasonStartOf(season));
+  return {
+    value,
+    stored: !!row,
+    updatedAt: ms(row?.updated_at),
+    effective: RESOURCE_KEYS.map((r) => ({ resource: r, name: RESOURCE_NAME[r], at: at[r] ?? null })),
+  };
+}
+
+/** Keys sorted at every level, so two readings of one jsonb value compare equal. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v as Record<string, unknown>)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+
+/** Validates a POST /api/admin/params/released body (`value` may be null: the schedule). */
+export function parseReleasedSetBody(raw: unknown): AdminReleasedSetBody | null {
+  if (!raw || typeof raw !== "object") return null;
+  const b = raw as Record<string, unknown>;
+  if (!("value" in b) || !("expected" in b)) return null;
+  if (b.note !== undefined && b.note !== null && typeof b.note !== "string") return null;
+  const note = typeof b.note === "string" ? b.note.trim().slice(0, 500) : "";
+  return { value: b.value, expected: b.expected, ...(note ? { note } : {}) };
+}
+
+/**
+ * Sets economy_params.released_resources (B-1: which resources count for the base's gates, and from when;
+ * HW §9.1 phases). Strictly parsed (parseReleasedParam), refused when the stored value moved since the admin
+ * looked at it, and public: one economy_param_log line per resource whose release time changed
+ * (`release_<resource>`, ms or null = held back, reason 'release') plus the admin_audit row, in one transaction.
+ */
+export async function setReleasedResources(
+  db: Db,
+  admin: AdminUser,
+  body: AdminReleasedSetBody,
+  now = new Date(),
+  season: SeasonInfo = currentSeason(),
+): Promise<AdminReleasedSetResult> {
+  const parsed = parseReleasedParam(body.value);
+  if (!parsed) {
+    return {
+      ok: false,
+      error: "bad_value",
+      message: `Нужно null (график фаз), список ресурсов или объект «ресурс → время ISO». Ресурсы: ${RESOURCE_KEYS.join(", ")}.`,
+    };
+  }
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`insert into economy_params (key, value) values (${PARAM.RELEASED_RESOURCES}, 'null'::jsonb) on conflict (key) do nothing`);
+    const cur = await tx.execute<Row>(sql`select key, value, updated_at from economy_params where key = ${PARAM.RELEASED_RESOURCES} for update`);
+    const before = cur.rows[0]?.value ?? null;
+    if (canonical(before) !== canonical(body.expected)) {
+      return { ok: false as const, error: "stale" as const, message: "Значение уже изменилось. Обновите страницу.", current: before };
+    }
+    const start = seasonStartOf(season);
+    const changes = releaseChanges(releasedResourcesAt(before, start), releasedResourcesAt(parsed.value, start));
+    await tx.execute(sql`
+      update economy_params set value = ${JSON.stringify(parsed.value)}::jsonb, updated_at = ${now} where key = ${PARAM.RELEASED_RESOURCES}`);
+    for (const c of changes) {
+      await tx.execute(sql`
+        insert into economy_param_log (key, from_value, to_value, reason, data, at)
+        values (${`release_${c.resource}`}, ${JSON.stringify(c.from)}::jsonb, ${JSON.stringify(c.to)}::jsonb, 'release', '{}'::jsonb, ${now})`);
+    }
+    const ins = await tx
+      .insert(adminAudit)
+      .values({
+        adminId: admin.id,
+        adminNickname: admin.nickname,
+        action: "param_set",
+        target: PARAM.RELEASED_RESOURCES,
+        oldValue: before,
+        newValue: parsed.value,
+        note: body.note ?? null,
+        at: now,
+      })
+      .returning();
+    const a = ins[0]!;
+    return {
+      ok: true as const,
+      released: releasedDto({ key: PARAM.RELEASED_RESOURCES, value: parsed.value, updated_at: now }, season),
+      changed: changes.length,
+      audit: toAudit({
+        id: a.id,
+        at: a.at,
+        admin_nickname: a.adminNickname,
+        action: a.action,
+        target: a.target,
+        old_value: a.oldValue,
+        new_value: a.newValue,
+        note: a.note,
+      }),
+    };
+  });
 }
 
 /** Validates a POST body. Null when it is not even shaped like AdminParamSetBody. */
@@ -216,10 +363,12 @@ export async function setAdminParam(db: Db, admin: AdminUser, body: AdminParamSe
         current: before,
       };
     }
+    const denied = spec.guard?.(before, value, now.getTime()) ?? null;
+    if (denied) return { ok: false as const, error: "only_down" as const, message: denied, current: before };
     await setParam(tx, spec.key, value);
-    // A public economy parameter (the junk autosell multiplier) changed by hand goes to the public "Economy changes"
-    // journal too (HW §10.15: an emergency edit is public, reason 'manual'), so its steps stay continuous.
-    if (spec.key === PARAM.AUTOSELL_MULT && value !== before) {
+    // A public economy parameter (the junk autosell multiplier, the guild base's price multiplier) changed by hand
+    // goes to the public "Economy changes" journal too (HW §10.15: an emergency edit is public, reason 'manual').
+    if (spec.publicLog && value !== before) {
       await tx.insert(economyParamLog).values({ key: spec.key, fromValue: before, toValue: value, reason: "manual", data: {}, at: now });
     }
     const ins = await tx

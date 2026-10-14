@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import type { TileTier } from "@extract/shared";
+import { RESOURCE_KEYS, RESOURCE_NAME, type ResourceKey, type TileTier } from "@extract/shared";
 import type { EconomyChangeDto, EconomyChangesDto } from "@/lib/economy/changes";
 import { formatUsdCents } from "@/lib/idos/shop-rules";
 
@@ -54,7 +54,8 @@ export function EconomyChanges({ data, className, tone = "season" }: { data: Eco
 }
 
 function Step({ s, lo, hi }: { s: EconomyChangeDto; lo: number; hi: number }) {
-  const up = s.from !== null && s.to > s.from;
+  // A release (or an earlier one) is good news; a price multiplier going up is not.
+  const up = s.resource !== null ? s.to !== null && (s.from === null || s.to < s.from) : s.from !== null && s.to !== null && s.to > s.from;
   return (
     <li className="grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-0.5 border-b-2 border-black/60 px-5 py-3 last:border-b-0 sm:grid-cols-[7.5rem_1fr_auto] md:px-8">
       <time dateTime={new Date(s.at).toISOString()} className="font-body col-span-2 text-xs tabular-nums text-white/55 sm:col-span-1 sm:text-sm">
@@ -75,20 +76,32 @@ function Step({ s, lo, hi }: { s: EconomyChangeDto; lo: number; hi: number }) {
 /** The open-intent cap of price-jump hours (HW §10.14; economy param intent_jump_cap_cents, set by hand). */
 const JUMP_CAP_KEY = "intent_jump_cap_cents";
 
+/** WP-12: the guild base's price multiplier (economy param base_cost_scale). */
+const BASE_COST_KEY = "base_cost_scale";
+const resourceName = (r: string): string => ((RESOURCE_KEYS as readonly string[]).includes(r) ? RESOURCE_NAME[r as ResourceKey] : r);
+
 function paramLabel(s: EconomyChangeDto): string {
   if (s.tier !== null) return `Loot budget T${s.tier}`;
+  if (s.resource !== null) return `Base gates: ${resourceName(s.resource)}`;
+  if (s.key === BASE_COST_KEY) return "Guild base prices";
   if (s.key === "autosell_mult") return "Junk payout";
   if (s.key === JUMP_CAP_KEY) return "Purchase cap after a price jump";
   return s.key.replace(/_/g, " ");
 }
 
-/** A multiplier as ×1.05; the jump cap in dollars (0 = no cap). */
-function valueText(s: EconomyChangeDto, v: number): string {
+/** A multiplier as ×1.05; the jump cap in dollars (0 = no cap); a release as its UTC date (null = held back). */
+function valueText(s: EconomyChangeDto, v: number | null): string {
+  if (s.resource !== null) {
+    return v === null ? "held back" : new Date(v).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  }
+  if (v === null) return "—";
   if (s.key === JUMP_CAP_KEY) return v > 0 ? formatUsdCents(v) : "off";
   return `×${fmt(v)}`;
 }
 
 function why(s: EconomyChangeDto, lo: number, hi: number): string {
+  if (s.reason === "release") return s.to === null ? "Held back: base gates on it take any released resource" : "Counts for the guild base gates from this date";
+  if (s.key === BASE_COST_KEY) return "Set by the owner: only down once the season started";
   if (s.reason === "manual") return "Emergency change by the owner";
   if (s.reason === "autosell") return "Steered by the median credit balance of regular raiders";
   if (s.reason === "regulator" && s.md !== null) {
