@@ -838,8 +838,11 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    расширяющая и идемпотентная (`lock_timeout 2s`): новые таблицы сезона, строка `s0` в `seasons` (предсезон с
    понедельника 12.10, без конца), колонки `season_points` (nullable), снят NOT NULL с `season_points.guild_id`, CHECK
    источников и знака компенсаций, колонки кэша `season_guild_weeks`, `economy_params.season_points_paused = 0`, триггер
-   «только дописывать» и одна публичная строка `season_rules_changelog` `engine` v0 → v1 для `s0` (неделя после деплоя:
-   см. п. 4). Затем `migrate` без `--force` — пустой diff (проверено `scripts/db/schema-drift.sh --base
+   «только дописывать», отзыв `UPDATE` / `DELETE` на `season_points` у владельца таблицы (роль, которой подключается web;
+   `UPDATE` колонки `user_id` возвращён — перепривязка при слиянии; у суперпользователя права не проверяются, там держит
+   триггер) и одна публичная строка `season_rules_changelog` `engine` v0 → v1 для `s0` (неделя после деплоя: см. п. 4).
+   Проверка отзыва: `select has_table_privilege(current_user, 'season_points', 'UPDATE'),
+   has_column_privilege(current_user, 'season_points', 'user_id', 'UPDATE')` под ролью web → `f`, `t`. Затем `migrate` без `--force` — пустой diff (проверено `scripts/db/schema-drift.sh --base
    hex-world`: A и B ok). Порядок фазы A плана: `039` → `038` → `037` → деплой web.
 3. Деплой web. С ним: каждая строка очков пишется, даже с 0 (`zero_reason`); недельный потолок аккаунта 3 000
    (`season_user_weeks`); доска на `/season` и во вкладке Season считается из журнала по держателям счёта (уход до T−21
@@ -852,7 +855,8 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 4. **Cron** (`deploy/cron/schedule.json`, `apps/web/vercel.json`; `docker compose restart cron`):
    - `season-week-close` — 00:10 UTC ежедневно, 60 с: закрывает недели, у которых прошло 24 ч 10 мин после конца
      (P-11 для прямо связанных аккаунтов, P-12 поправки PvP компенсирующими строками, кэш `season_guild_weeks`,
-     дайджест `season_week_digests`), и пишет снимок доски дня `season_board_daily`. **Первый прогон после деплоя**
+     дайджест `season_week_digests`), и пишет снимок доски дня `season_board_daily` (место и счёт сезона, место на доске
+     недели — тренд вкладки This week и `Daily standings`). **Первый прогон после деплоя**
      закроет все прошедшие недели `s0` с 12.10: недели до строки `engine` (п. 2) — только кэш и дайджест, без
      компенсирующих строк P-11 / P-12 (их строки писал движок WP-1, GS §0.3 — правила не меняются задним числом); с недели
      после деплоя — по v1. В первый прогон дня (снимок новый) — строки ленты `season_top3` гильдий, поднявшихся на место
@@ -874,8 +878,15 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
    за время паузы удержали по флагу, это не трогает. Пока пауза включена, возврат отказывается (`still_paused`). Hold / Release /
    Void строк гильдии или аккаунта — у флага (кнопки в строке флага и в досье гильдии; гильдия — только с флагом этой
    гильдии, аккаунт — с флагом про него), каждое действие — строка `admin_audit`. API: `POST /api/admin/season/marks`.
-7. Проверка: `GET /api/season/board?scope=season|week&week=current|prev` (места уникальны, `bySource` / `notCounted`),
-   `GET /api/season/board/me` (у игрока: `Weekly account limit …`, чек-лист права на приз, строки журнала с причинами),
+   Что разрешает флаг: отклонённый (`dismissed`) — только Release; Void — только по подтверждённому (`confirmed`);
+   флаг стороны жертвы (A-2) берёт только строки PvP своей гильдии-убийцы от своих жертв, что бы ни выбрали; Void всей
+   гильдии — санкция против неё и требует A-14 (лидер или офицер либо ≥ 3 участника с подтверждёнными флагами и улика с
+   её стороны — галочка «маршруты в реплее» означает, что проверяющий видел договорённые маршруты); без A-14 — строки
+   аккаунтов по их флагам. Отказ называет, чего не хватает.
+7. Проверка: `GET /api/season/board?scope=season|week&week=current|prev` (места уникальны, `bySource` / `notCounted`,
+   живой фонд `pool` в шапке, публичный топ-5 вклада `topContributors` строки), `GET /api/season/board/daily?day=YYYY-MM-DD`
+   (снимок дня; без `day` — последний), `GET /api/season/board/me` (у игрока: `Weekly account limit …`, чек-лист права на
+   приз, строки журнала с причинами; строка гильдии и доля — из памяти процесса на 30 с, свои строки — свежие),
    `GET /api/season/rules` (версия, sha256 кода и замороженный), `GET /api/season/digests`. Ночные инварианты
    (`/admin` → инварианты): `season_user_weeks`, `season_compensations`, `season_claims_roster`,
    `season_guild_weeks_closed`, `season_scored_items`, `season_roster_score`, `staff_points` — 0.
