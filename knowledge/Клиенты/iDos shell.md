@@ -10,6 +10,8 @@ Vite-бандл на `@idosgames/core` 0.21.1, хостится **у iDos** на
 - `Blockchain.IframeConnectHosts` тайтла: `spoils.gg`, `game.spoils.gg` (+ старые `idos.spoils.gg`, `game-idos.spoils.gg` на время перехода).
 - На main нужен `IDOS_TITLE_IDS=8YECHSD4 8YECHSD4-DEV` (CORS, Bearer, `/api/idos/*`).
 
+- WP-13 (14.10, ветка `wp-13-integrity`, не влито): сервер не требует новой сборки — после «Log out everywhere» или сброса админом и для повторного подтверждения («откройте игру из iDos») `POST /api/idos/session` проверяет тикет и отдаёт новый токен, который оболочка и так сохраняет. Новая сборка (`src/api.ts`) сохраняет токен ещё из `/api/account/reauth`, `/api/account/logout-all`, `/api/wallet/link`, `/api/idos/session` и приносит окна «Account & payouts», уведомление о санкции и «Confirm it's you».
+
 - **Квота хранилища iDos** (~250 МБ на все версии тайтла): каждая заливка хранится, удалить версии можно только в дашборде iDos (через MCP нельзя). При «Storage quota exceeded» — удалить старые версии, оставив 1–2 последние для отката. Сборка без файлов лендинга (видео, OG-картинки) ≈ 18 МБ.
 
 Связи: [[Платформа iDos]], [[Web (Next.js)]], [[iDos edition стек]]

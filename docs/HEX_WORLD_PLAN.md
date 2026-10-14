@@ -529,8 +529,11 @@ WP-3) делаются строкой вызова после ребейза (§
   `DETECTORS`, `SANCTION_SCOPE`, `SEASON_SANCTIONS`, `appealMaxChars`, `ExitTelemetry`, `routeRepeat`) — в
   `RULES_BOOK.season` и в проверках `rules-book.test.ts`. WP-2 чисел §8 не заводил; новые числа, которых нет в спеке:
   `A2.SHARE_MIN_KILLS`, `HANDOFF.WINDOW_DAYS`, `A11.ROUTE_MIN_CELLS` / `ROUTE_REPEATS`, `A15.DMG_MULT` (= «2 ×» спеки), `TELEMETRY.*`,
-  `REPLAYS.FLAG_PIN_DAYS`/`WEEKLY_PINS` (= «+30 дней», «3 сессии»), `QUEST_ACCOUNTS_PER_DEVICE_DAY`. `REPLAY.RETENTION_DAYS`
-  в `replay.ts` теперь 60 (= `INTEGRITY.REPLAYS.RETENTION_DAYS`, проверяет тест).
+  `REPLAYS.FLAG_PIN_DAYS`/`WEEKLY_PINS` (= «+30 дней», «3 сессии»), `QUEST_ACCOUNTS_PER_DEVICE_DAY`, `WEAK.P2P_MEDIAN_MIN`
+  (5 сделок для медианы), `WEAK.WINDOW_DAYS` (28). `REPLAY.RETENTION_DAYS` в `replay.ts` теперь 60 (=
+  `INTEGRITY.REPLAYS.RETENTION_DAYS`, проверяет тест). Константы реализации (не правила): журнал чтения — одна строка на
+  админа и цель за 30 мин; «нужно подтверждение» для запуска iDos — 30 мин; перепроверки корня кошелька `unknown` —
+  7 (1, 2, 4… дня).
 - **Миграция 039** + блок `// --- WP-13 ---` в `schema.ts`; дрейф проверен скриптом WP-3 `scripts/db/schema-drift.sh`
   (`--base hex-world`): пусто сверх шума drizzle-kit. Сверх списка плана: у `replay_chunks.data` снят NOT NULL (чанки на
   диске), CHECK `users_payout_dest_kind`.
@@ -541,8 +544,19 @@ WP-3) делаются строкой вызова после ребейза (§
   `spoils-grants.ts` (`questDeviceFree`), `route-helpers.ts` (`caller()`), маршруты входа (`stampSession`),
   `/api/guild/[action]` (re-auth), `/api/wallet/link` (re-auth подписью), `/api/admin/replays/[matchId]` (журнал чтения),
   `replay-recorder.ts`/`replay-upload.ts` (чанки без людей), `battle-room.ts` (телеметрия, кольцо).
+- **Второй проход (14.10):** iDos-сессия при устаревшем epoch или нужном подтверждении проверяет тикет и выдаёт новый
+  токен (уже выпущенная оболочка не блокируется); подтверждение подписью — только уже привязанного кошелька, с токеном;
+  `lib/admin/guard.ts` сверяет epoch и бан; `/api/me` и `/api/account/sanctions` — epoch; отметка устройства — на аккаунт;
+  журнал чтения реплея на всех путях, раз в 30 мин; фонд — сквозной счёт трат по сезонам (GS §8.9, примечание); корни
+  `unknown` перепроверяются; слабые подсказки P2P и тайлов в досье; адрес выплаты следует за привязкой кошелька;
+  закрепления реплеев (админ, неделя) с концом, как обещает `/privacy`; аварийная очистка — по одному, по возрасту; soak
+  меряет телеметрию; **интерфейс игрока**: «Account & payouts» (адрес выплаты, санкции с Appeal, Log out everywhere),
+  уведомление о санкции, окно «Confirm it's you» в действиях гильдии; теневые санкции игроку не видны. Найдено тестами:
+  вставка в очередь `wallet_roots` падала (тип параметра) — шаг корней в cron не работал.
 - **Тесты:** shared `integrity-rules.test.ts`; game server `sim/telemetry.test.ts`, `rooms/message-ring.test.ts`, дополнения
-  `replay-upload.test.ts`, `replay-recorder.test.ts`; web `lib/integrity/{detectors,pure,integrity-db,replays}.test.ts` —
+  `replay-upload.test.ts`, `replay-recorder.test.ts`, soak с телеметрией; web `lib/integrity/{detectors,pure,integrity-db,
+  replays,roots,routes}.test.ts` (`routes.test.ts` — маршруты в request scope Next: штамп iDos, Log out everywhere, сброс
+  админом, все пути подтверждения, ворота T−30 гильдии, бан через `caller()`) —
   связь только по прямым рёбрам, каждый детектор на синтетике, флаги идемпотентны, бан в `caller()` (`sessionGate`) в
   пределах `INTEGRITY.SESSION_CACHE_MS`, запись в админке только `INTEGRITY_WRITERS`, доля фонда с iDos-трат только сверх
   `received_base` (через настоящую оплату `payIntentWithIdos`), закреплённые реплеи не удаляет ни ретенция, ни аварийная
@@ -550,7 +564,9 @@ WP-3) делаются строкой вызова после ребейза (§
 - **Осталось / решения:** детекторы A-3…A-6, A-8, A-12, A-13 `transit_conservation`, A-15 — правила и тесты готовы,
   загрузчики допишут WP-8/WP-10/WP-12 (пока `waitingFor`); смешанные отряды для Z-9 — с `party_id` входов WP-8; упор в
   `ACCOUNT_WEEK_MAX` (A-11) — WP-11; кик и уход с повторным подтверждением — уже в маршруте, путь выхода при слиянии — WP-12;
-  выплаты и манифест — WP-16 (вкладка «Выплаты» показывает фонд через iDos, долю квестовых SPOILS и удержания Z-6). Том
+  выплаты и манифест — WP-16 (вкладка «Выплаты» показывает фонд через iDos, долю квестовых SPOILS и удержания Z-6; платить
+  только при `current` адреса выплаты). Новая сборка оболочки iDos (окна этого пакета внутри iDos, сохранение токенов
+  подтверждения) — **[Влад]**, квота сборок. Фонд «за сезон» буквально или сквозным счётом — **[Влад]** (GS §8.9). Том
   под `REPLAY_DIR` в compose и `REPLAY_DISK_BUDGET_GB` — **[Влад/WP-17]**; `INTEGRITY_HASH_SECRET` включать после выкатки
   `/privacy` (текст обновлён, дата 14.10). Рендерер GPU в отпечатке устройства не читается (риск второго WebGL-контекста
   на iOS, §4) — **[Влад]** если нужен, только после замера.

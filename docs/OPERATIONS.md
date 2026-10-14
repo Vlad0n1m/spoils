@@ -389,7 +389,8 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 необязательное поле: старый game server его не шлёт, новый web без него работает).
 1. **До деплоя web:** `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/039_integrity.sql` — только
    расширяющая и идемпотентная (`lock_timeout 2s`): новые таблицы, колонки `raid_exits.telemetry`, `users.session_epoch`
-   (default 0, без перезаписи таблицы), `users.payout_dest(_at)`, у `replay_chunks.data` снят NOT NULL. Затем `migrate` без
+   (default 0, без перезаписи таблицы), `users.payout_dest(_at)` (CHECK добавляется `NOT VALID` и проверяется отдельным
+   `VALIDATE` — без долгой блокировки `users`), у `replay_chunks.data` снят NOT NULL. Затем `migrate` без
    `--force` — пустой diff (проверено `scripts/db/schema-drift.sh` WP-3: только шум drizzle-kit по bigint-дефолтам).
 2. Деплой web, затем game server (через минуту после вайпа, как обычно): с новым сервером в выходах появляется телеметрия,
    а чанки реплеев без людей на карте больше не отправляются.
@@ -415,8 +416,15 @@ CR — `autosell` с ref `exit:<entryId>`; `users.guest_origin` = гость, и
 5. Проверка: `/admin/integrity` открывается (вкладки Флаги, Связи, Досье гильдии, Санкции и апелляции, Выплаты); кнопка
    «Прогнать детекторы» (у `INTEGRITY_WRITERS`) возвращает сводку; `select count(*) from integrity_flags`; после ночи —
    `select status, count(*) from wallet_roots group by 1`. Детекторы событий (A-3…A-6, A-8, A-12, A-15) ждут таблиц
-   WP-8/WP-10/WP-12 и до них ничего не находят.
-6. Откат web на образ до WP-13: миграцию не откатывать (всё новое nullable или с дефолтом). Старый web не пишет
+   WP-8/WP-10/WP-12 и до них ничего не находят. В лобби у зарегистрированного игрока: меню ☰ → **Account & payouts**
+   (адрес выплаты с датой T−14, санкции с Appeal, Log out everywhere); тестовая санкция показывает уведомление.
+6. **Оболочка iDos:** сервер совместим с уже выпущенной (`deploy/idos-shell`): устаревший токен после Log out
+   everywhere или сброса админом, и «откройте игру из iDos» для повторного подтверждения обрабатываются ответом
+   `POST /api/idos/session` с новым токеном. Окна этого пакета (Account & payouts, уведомление о санкции, «Confirm it's
+   you») приходят в iDos только с новой сборкой оболочки; она же сохраняет токен из `/api/account/reauth`,
+   `/api/account/logout-all`, `/api/wallet/link` и `/api/idos/session` (`src/api.ts`). Сборку и загрузку делает Влад
+   (квота сборок iDos), не этот пакет.
+7. Откат web на образ до WP-13: миграцию не откатывать (всё новое nullable или с дефолтом). Старый web не пишет
    `REPLAY_DIR`-чанки и не читает их: реплеи, записанные на диск, в старой админке откроются без данных.
 
 ### Social tasks («Earn SPOILS»)
