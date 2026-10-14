@@ -260,7 +260,7 @@ export async function loadSettings(q: Q, channel: string): Promise<ChannelSettin
 
 // ---------------------------------------------------------------- unread badges (PartyStateDto.chat)
 
-/** Unread counts are capped (a badge shows "99+", chatBadgeText). */
+/** Unread counts stop at BADGE_CAP + 1, which a badge shows as "99+" (chatBadgeText). */
 export const BADGE_CAP = CHAT.UI.BADGE_CAP;
 
 /**
@@ -281,14 +281,19 @@ export function guildUnreadSql(member: SQL): SQL {
 }
 
 export interface ChatBadgesDto {
+  /** Each count stops at BADGE_CAP + 1: chatBadgeText shows that as "99+". */
   guild: number;
   party: number;
-  /** Lines @mentioning the account after its cursor of their channel (any channel it reads). */
+  /**
+   * Lines @mentioning the account after its cursor of their channel, in the channels it reads now: the Global of
+   * its server, its guild (lines since it joined) and its party (since it joined). A mention in a guild or party it
+   * has left would never clear (markRead moves only the cursors of channels it reads), so it is not counted.
+   */
   mentions: number;
 }
 
 /** The unread badges of `/api/party` (HW §11.2): guild and party lines, mentions. */
-export async function chatBadges(q: Q, userId: string, now: number): Promise<ChatBadgesDto> {
+export async function chatBadges(q: Q, userId: string, now: number, world: string = chatWorld()): Promise<ChatBadgesDto> {
   const me = userId.toLowerCase();
   const r = await q.execute<{ guild: number | null; party: number | null; mentions: number | null }>(sql`
     select
@@ -306,9 +311,15 @@ export async function chatBadges(q: Q, userId: string, now: number): Promise<Cha
             and c.state in ('ok', 'hidden') and c.user_id is distinct from ${me}::uuid
             and c.id > coalesce((select k.last_read_id from chat_cursors k where k.user_id = ${me}::uuid and k.channel = c.channel), 0)
             and not exists (select 1 from user_blocks b where b.user_id = ${me}::uuid and b.blocked_id = c.user_id)
+            and (c.channel = ${chatChannelKey("global", world)}
+              or exists (select 1 from guild_members gm join guilds g on g.id = gm.guild_id and g.disbanded_at is null
+                where gm.user_id = ${me}::uuid and c.channel = 'guild:' || gm.guild_id::text and c.id > gm.chat_seen_id)
+              or exists (select 1 from party_members pm
+                where pm.user_id = ${me}::uuid and c.channel = 'party:' || pm.party_id::text and c.created_at >= pm.joined_at))
           limit ${BADGE_CAP + 1}) u) as mentions`);
   const x = r.rows[0];
-  const cap = (n: number | null | undefined) => Math.min(BADGE_CAP, Number(n ?? 0));
+  // The queries stop at BADGE_CAP + 1: the badge then reads "99+" (chatBadgeText), not a flat 99.
+  const cap = (n: number | null | undefined) => Math.min(BADGE_CAP + 1, Number(n ?? 0));
   return { guild: cap(x?.guild), party: cap(x?.party), mentions: cap(x?.mentions) };
 }
 

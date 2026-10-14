@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
-import { CHAT } from "@extract/shared";
+import { CHAT, chatBadgeText } from "@extract/shared";
 import { SYSTEM_ACTOR } from "../integrity/audit";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb, TEST_DATABASE_URL } from "../inventory/test-db";
 import { currentSeason } from "../season/config";
@@ -776,6 +776,40 @@ describe("badges, retention, migration, merge", () => {
     await markRead(db, a.id, `guild:${gid}`, Number((await rowsOf(`guild:${gid}`)).at(-1)!.id), T);
     await markRead(db, a.id, G, m.ok ? m.line.id : 0, T);
     assert.deepEqual(await chatBadges(db, a.id, T), { guild: 0, party: 1, mentions: 0 });
+  });
+
+  test("mentions count only in the channels the account reads now; a count stops at BADGE_CAP + 1 (99+)", async () => {
+    const [a, b] = [await user(), await user()];
+    const gid = await guild("LFT", [a, "member"], [b, "member"]);
+    const pr = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${b.id}::uuid) returning id::text as id`);
+    const pid = pr.rows[0]!.id;
+    await db.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${a.id}::uuid, ${pid}::uuid, ${new Date(Date.now() - HOUR)}), (${b.id}::uuid, ${pid}::uuid, ${new Date(Date.now() - HOUR)})`);
+    const T = Date.now();
+    assert.ok((await send(b, `guild:${gid}`, `guild @${a.nick}`, T)).ok);
+    assert.ok((await send(b, `party:${pid}`, `party @${a.nick}`, T)).ok);
+    assert.equal((await chatBadges(db, a.id, T)).mentions, 2);
+    await db.execute(sql`delete from party_members where user_id = ${a.id}::uuid`);
+    assert.equal((await chatBadges(db, a.id, T)).mentions, 1, "left the party: its mention can never be read");
+    await db.execute(sql`delete from guild_members where user_id = ${a.id}::uuid`);
+    assert.deepEqual(await chatBadges(db, a.id, T), { guild: 0, party: 0, mentions: 0 }, "left the guild too");
+    // Back in the same guild: lines from before the new join stay out (chat_seen_id), like the guild badge.
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, chat_seen_id)
+      select ${a.id}::uuid, ${gid}::uuid, 'member', coalesce(max(id), 0) from chat_messages where channel = ${`guild:${gid}`}`);
+    assert.equal((await chatBadges(db, a.id, T)).mentions, 0, "rejoined: the old mention is from before");
+    // Another server's Global is not read either.
+    await db.execute(sql`insert into chat_messages (channel, ckind, user_id, nickname, kind, body, mentions, created_at)
+      values ('g:us1', 'g', ${b.id}::uuid, ${b.nick}, 'msg', 'elsewhere', ${`{${a.id}}`}::uuid[], ${new Date(T)})`);
+    assert.equal((await chatBadges(db, a.id, T)).mentions, 0, "another server's Global");
+
+    const [c, d] = [await user(), await user()];
+    const pr2 = await db.execute<{ id: string }>(sql`insert into parties (leader_id) values (${d.id}::uuid) returning id::text as id`);
+    const pid2 = pr2.rows[0]!.id;
+    await db.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${c.id}::uuid, ${pid2}::uuid, ${new Date(T - HOUR)}), (${d.id}::uuid, ${pid2}::uuid, ${new Date(T - HOUR)})`);
+    await db.execute(sql`insert into chat_messages (channel, ckind, user_id, nickname, kind, body, created_at)
+      select ${`party:${pid2}`}, 'party', ${d.id}::uuid, ${d.nick}, 'msg', 'line ' || i, ${new Date(T)} from generate_series(1, ${CHAT.UI.BADGE_CAP + 5}) i`);
+    const badges = await chatBadges(db, c.id, T);
+    assert.equal(badges.party, CHAT.UI.BADGE_CAP + 1);
+    assert.equal(chatBadgeText(badges.party), `${CHAT.UI.BADGE_CAP}+`, "the badge reads 99+, not 99");
   });
 
   test("retention by kind: Global, Party and the feed by age, a guild's newest keepRows", async () => {
