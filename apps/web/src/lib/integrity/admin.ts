@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { skewedTrades, tileCoEntries, type CoEntryPair, type SkewedTrade } from "./weak";
 import { INTEGRITY, sisterGuilds, type LinkSignal, type SanctionKind } from "@extract/shared";
 import type { AccountLinkEvidence } from "../../db/schema";
 import type { Db } from "../inventory/db";
@@ -117,6 +118,10 @@ export interface GuildDossier {
   pvp: { kills: number; byVictimGuild: Array<{ tag: string | null; kills: number }>; passiveVictimKills: number };
   /** Weak hint (GS §8.2): member pairs on one network prefix ≥ WEAK.IP_H_MIN_DAYS days — never a rule. */
   weakIp: Array<{ a: string; b: string; days: number }>;
+  /** Weak hint (GS §8.2): members' P2P trades far below or above the template's median (weak.ts). */
+  weakTrades: SkewedTrade[];
+  /** Weak hint (GS §8.2): a member and another account entering the same tile within a minute, often (weak.ts). */
+  weakTiles: CoEntryPair[];
 }
 
 /** A guild by id or tag. */
@@ -219,6 +224,8 @@ export async function guildDossier(db: Db, guildId: string, now: Date = new Date
       passiveVictimKills: pvp.rows.reduce((n, r) => n + Number(r.passive), 0),
     },
     weakIp: await sharedMarks(db, "ip", INTEGRITY.WEAK.IP_H_MIN_DAYS, weakSince, ids),
+    weakTrades: await skewedTrades(db, ids, now),
+    weakTiles: await tileCoEntries(db, ids, now),
   };
 }
 

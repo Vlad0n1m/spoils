@@ -243,7 +243,8 @@ async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminI
               Убийств {d.pvp.kills}: {d.pvp.byVictimGuild.map((v) => `${v.tag ? `[${v.tag}]` : "без гильдии"} ${v.kills}`).join(" · ") || "—"}
             </p>
           </Panel>
-          <Panel title="Слабые подсказки (сеть)" aside="не правило, только для проверяющего">
+          <Panel title="Слабые подсказки" aside="не правило, только для проверяющего">
+            <p className="mb-1 text-xs text-white/45">Общая сеть ≥ {INTEGRITY.WEAK.IP_H_MIN_DAYS} дней</p>
             {d.weakIp.length === 0 ? (
               <p className="text-xs text-white/55">Нет.</p>
             ) : (
@@ -251,6 +252,35 @@ async function DossierTab({ guild, adminId, adminNick }: { guild: string; adminI
                 {d.weakIp.map((w, i) => (
                   <li key={`${w.a}${w.b}`}>
                     совпадение №{i + 1}: {short(w.a)} — {short(w.b)}, дней {w.days}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mb-1 mt-3 text-xs text-white/45">
+              P2P-сделки дешевле {Math.round(INTEGRITY.WEAK.P2P_PRICE_LOW * 100)} % или дороже {Math.round(INTEGRITY.WEAK.P2P_PRICE_HIGH * 100)} % медианы
+              ({INTEGRITY.WEAK.WINDOW_DAYS} дней)
+            </p>
+            {d.weakTrades.length === 0 ? (
+              <p className="text-xs text-white/55">Нет.</p>
+            ) : (
+              <ul className="text-xs text-white/70">
+                {d.weakTrades.map((t) => (
+                  <li key={`${t.at}${t.buyer}${t.template}`}>
+                    {t.at.slice(0, 10)} {t.template}: {t.seller ? short(t.seller) : "—"} → {short(t.buyer)}, цена {t.priceMinor} при медиане {t.medianMinor} (×{t.ratio})
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mb-1 mt-3 text-xs text-white/45">
+              Входы в один тайл с разницей ≤ {INTEGRITY.WEAK.TILE_ENTRY_GAP_MS / 1000} с, ≥ {INTEGRITY.WEAK.TILE_ENTRIES} раз ({INTEGRITY.WEAK.WINDOW_DAYS} дней)
+            </p>
+            {d.weakTiles.length === 0 ? (
+              <p className="text-xs text-white/55">Нет.</p>
+            ) : (
+              <ul className="text-xs text-white/70">
+                {d.weakTiles.map((w) => (
+                  <li key={`${w.a}${w.b}`}>
+                    {short(w.a)} — {short(w.b)}: тайлов {w.tiles}
                   </li>
                 ))}
               </ul>

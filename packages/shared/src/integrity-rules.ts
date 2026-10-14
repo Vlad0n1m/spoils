@@ -36,8 +36,13 @@ export const INTEGRITY = {
   HANDOFF: { GAP_MS: 3 * MIN, MIN_DAYS: 5, WINDOW_DAYS: 28 },
   /** Funding root: the source of the first incoming SOL before the wallet link, followed this many hops back. */
   ROOT_HOPS: 2,
-  /** Weak signals: only a hint for the reviewer, never an automatic rule. */
-  WEAK: { IP_H_MIN_DAYS: 5, P2P_PRICE_LOW: 0.3, P2P_PRICE_HIGH: 3, TILE_ENTRIES: 20, TILE_ENTRY_GAP_MS: 60_000 },
+  /**
+   * Weak signals: only a hint for the reviewer, never an automatic rule. A shared network ≥ IP_H_MIN_DAYS
+   * days; P2P trades priced below P2P_PRICE_LOW or above P2P_PRICE_HIGH × the template's median (the median
+   * of at least P2P_MEDIAN_MIN counted trades in the window); ≥ TILE_ENTRIES entries of two accounts into one
+   * tile within TILE_ENTRY_GAP_MS of each other. Looked for in the last WINDOW_DAYS.
+   */
+  WEAK: { IP_H_MIN_DAYS: 5, P2P_PRICE_LOW: 0.3, P2P_PRICE_HIGH: 3, P2P_MEDIAN_MIN: 5, TILE_ENTRIES: 20, TILE_ENTRY_GAP_MS: 60_000, WINDOW_DAYS: 28 },
   /**
    * session_marks: only an HMAC (secret salt, a new salt each season) of the network prefix (IPv4 /24,
    * IPv6 /48) and of the device fingerprint, kept RETENTION_DAYS; the admin shows a match number, never

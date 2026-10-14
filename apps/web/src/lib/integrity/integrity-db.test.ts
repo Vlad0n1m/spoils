@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { INTEGRITY, SEASON_RULES } from "@extract/shared";
-import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { checkInvariants } from "../admin/invariants";
 import { linksCheck } from "../admin/invariants/links";
 import { staffCheck } from "../admin/invariants/staff";
@@ -32,6 +32,7 @@ import { decideAppeal, fileAppeal, issueSanction, liveSanctionKinds, revokeSanct
 import { seasonLocks } from "./season-clock";
 import { bumpEpoch, resetSessionGate, sessionGate, stampSession } from "./session-gate";
 import { MAX_ACCOUNTS_PER_HASH, purgeOldMarks, sharedMarks, writeMarks } from "./signals";
+import { skewedTrades, tileCoEntries } from "./weak";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -271,6 +272,46 @@ describe("payout address (Z-6, §8.8)", () => {
     await db.execute(sql`update users set payout_dest = 'sol:GONE' where id = ${v}`);
     assert.equal(await linkGone(db, v, seasonLocks(season(NOW.getTime() + 30 * DAY)), NOW), true);
     assert.equal(Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from integrity_flags`)).rows[0]!.n), 1);
+  });
+});
+
+describe("weak hints (GS §8.2): reviewer hints only", () => {
+  test("skewed P2P trades against the template's median (thin markets say nothing); tile co-entries within a minute", async () => {
+    const [a, b, c] = [await makeUser(db), await makeUser(db), await makeUser(db)];
+    let k = 0;
+    const trade = async (seller: string, buyer: string, template: string, price: number, counted = true) => {
+      const item = await makeItem(db, { def: "pistol", ownerId: buyer });
+      const listing = randomUUID();
+      await db.execute(sql`insert into listings (id, item_id, seller_id, template, price_minor, status, expires_at)
+        values (${listing}, ${item}, ${seller}, ${template}, ${price}, 'sold', ${new Date(NOW.getTime() + DAY)})`);
+      await db.execute(sql`insert into trades (listing_id, item_id, template, rarity, durability, seller_id, buyer_id, price_minor, fee_minor, counted_for_index, at)
+        values (${listing}, ${item}, ${template}, 0, 100, ${seller}, ${buyer}, ${price}, 0, ${counted}, ${new Date(NOW.getTime() - ++k * 60_000)})`);
+    };
+    for (let i = 0; i < INTEGRITY.WEAK.P2P_MEDIAN_MIN; i++) await trade(c, c === b ? a : b, "rifle", 1000);
+    await trade(a, b, "rifle", 100, false); // 10 % of the median: a gift between a and b (not counted for the index)
+    await trade(b, a, "rifle", 3500, false); // 350 %
+    await trade(a, c, "rifle", 900); // normal
+    for (let i = 0; i < INTEGRITY.WEAK.P2P_MEDIAN_MIN - 1; i++) await trade(c, b, "rare", 1000);
+    await trade(a, b, "rare", 10, false); // too thin a market for a median: nothing
+    const t = await skewedTrades(db, [a], NOW);
+    assert.deepEqual(t.map((x) => [x.seller, x.buyer, x.ratio]).sort(), [[a, b, 0.1], [b, a, 3.5]].sort());
+    assert.ok(t.every((x) => x.medianMinor === "1000"));
+    assert.deepEqual(await skewedTrades(db, [], NOW), []);
+
+    // a and b enter the same matches within a minute on TILE_ENTRIES tiles; a and c only once.
+    for (let i = 0; i < INTEGRITY.WEAK.TILE_ENTRIES; i++) {
+      const m = randomUUID();
+      const at = new Date(NOW.getTime() - (i + 1) * 3_600_000);
+      await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status, created_at) values
+        (${randomUUID()}, ${m}, 1, ${a}, 'exited', ${at}), (${randomUUID()}, ${m}, 1, ${b}, 'exited', ${new Date(at.getTime() + INTEGRITY.WEAK.TILE_ENTRY_GAP_MS - 1000)})`);
+      if (i === 0) await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status, created_at) values (${randomUUID()}, ${m}, 1, ${c}, 'exited', ${at})`);
+    }
+    const far = randomUUID();
+    await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status, created_at) values
+      (${randomUUID()}, ${far}, 1, ${a}, 'exited', ${NOW}), (${randomUUID()}, ${far}, 1, ${c}, 'exited', ${new Date(NOW.getTime() - INTEGRITY.WEAK.TILE_ENTRY_GAP_MS - 1000)})`);
+    const pairs = await tileCoEntries(db, [a], NOW);
+    assert.deepEqual(pairs, [{ a: a < b ? a : b, b: a < b ? b : a, tiles: INTEGRITY.WEAK.TILE_ENTRIES }]);
+    assert.deepEqual(await tileCoEntries(db, [c], NOW), [], "one co-entry with a, another more than a minute apart");
   });
 });
 
