@@ -346,7 +346,7 @@ export interface TileEdge {
   to: string | null;
 }
 
-/** A low corridor cover (GATE.CORRIDOR: VAULT|SHOT): a rect on the N/S edges, a circle on the slanted ones. */
+/** A low corridor cover (GATE.CORRIDOR: MOVE|VAULT|SHOT, a roll vaults it): a rect on the N/S edges, a circle on the slanted ones. */
 export type GateCover = { x: number; y: number; w: number; h: number } | { x: number; y: number; r: number };
 
 export interface TileGate {
@@ -360,7 +360,7 @@ export interface TileGate {
   r: number;
   /** GATE.ARRIVALS.COUNT candidate points (the server picks one at random on arrival). */
   arrivals: Array<{ x: number; y: number }>;
-  /** The corridor covers (also in MapData.rects / circles with SOLID.VAULT | SOLID.SHOT). */
+  /** The corridor covers (also in MapData.rects / circles with GATE_COVER_FLAGS: MOVE | VAULT | SHOT). */
   covers: GateCover[];
 }
 

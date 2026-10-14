@@ -5,7 +5,7 @@ import type { WorldMeta } from "./tile.js";
 export const WORLD_META_S1A: WorldMeta = {
   "layoutId": "s1a",
   "genVersion": 1,
-  "worldDigest": "09fb1cdb",
+  "worldDigest": "07b7bf78",
   "tiles": [
     {
       "key": "1,0",
@@ -13,7 +13,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Mill Creek",
       "tier": 1,
       "biome": "farmland",
-      "hash": "3db69aeb",
+      "hash": "b618e253",
       "zones": [
         {
           "id": "z0",
@@ -125,7 +125,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Larkspur",
       "tier": 1,
       "biome": "farmland",
-      "hash": "4d1e1d3d",
+      "hash": "e5dd44fd",
       "zones": [
         {
           "id": "z0",
@@ -237,7 +237,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Northgate Fields",
       "tier": 1,
       "biome": "farmland",
-      "hash": "611eb748",
+      "hash": "5eb1478d",
       "zones": [
         {
           "id": "z0",
@@ -349,7 +349,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Copper Hollow",
       "tier": 1,
       "biome": "steppe",
-      "hash": "13958e60",
+      "hash": "76c886a6",
       "zones": [
         {
           "id": "z0",
@@ -461,7 +461,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Southwind",
       "tier": 1,
       "biome": "steppe",
-      "hash": "46247f9c",
+      "hash": "fd9bbfbf",
       "zones": [
         {
           "id": "z0",
@@ -573,7 +573,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Old Pike",
       "tier": 1,
       "biome": "steppe",
-      "hash": "a8c5dff4",
+      "hash": "fbd13fc2",
       "zones": [
         {
           "id": "z0",
@@ -685,7 +685,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Saltmarsh",
       "tier": 2,
       "biome": "badlands",
-      "hash": "a8c65663",
+      "hash": "4828814a",
       "zones": [
         {
           "id": "z0",
@@ -781,7 +781,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Cinder Flats",
       "tier": 2,
       "biome": "badlands",
-      "hash": "e16ba6d2",
+      "hash": "3ebab22c",
       "zones": [
         {
           "id": "z0",
@@ -877,7 +877,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Ridgeback",
       "tier": 2,
       "biome": "badlands",
-      "hash": "c8cc9b4d",
+      "hash": "e860d91d",
       "zones": [
         {
           "id": "z0",
@@ -973,7 +973,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Ironwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "6f3ef6a1",
+      "hash": "51caee44",
       "zones": [
         {
           "id": "z0",
@@ -1075,7 +1075,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Fernwood",
       "tier": 2,
       "biome": "forest",
-      "hash": "a9066c2b",
+      "hash": "6503638c",
       "zones": [
         {
           "id": "z0",
@@ -1177,7 +1177,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Greywater",
       "tier": 2,
       "biome": "forest",
-      "hash": "889f62ea",
+      "hash": "c145143e",
       "zones": [
         {
           "id": "z0",
@@ -1279,7 +1279,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Dustbowl",
       "tier": 2,
       "biome": "steppe",
-      "hash": "b0a0067b",
+      "hash": "dafeb95b",
       "zones": [
         {
           "id": "z0",
@@ -1387,7 +1387,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Brimstone Gap",
       "tier": 2,
       "biome": "steppe",
-      "hash": "ef80f0f7",
+      "hash": "774d3425",
       "zones": [
         {
           "id": "z0",
@@ -1495,7 +1495,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Kestrel Ridge",
       "tier": 2,
       "biome": "steppe",
-      "hash": "acf94e75",
+      "hash": "4d3b8f57",
       "zones": [
         {
           "id": "z0",
@@ -1603,7 +1603,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Blackrock",
       "tier": 3,
       "biome": "badlands",
-      "hash": "cd6c21f3",
+      "hash": "48d6a1c9",
       "zones": [
         {
           "id": "z0",
@@ -1683,7 +1683,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Hollow Sands",
       "tier": 3,
       "biome": "badlands",
-      "hash": "3727ec98",
+      "hash": "72639715",
       "zones": [
         {
           "id": "z0",
@@ -1763,7 +1763,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Stormbreak",
       "tier": 3,
       "biome": "badlands",
-      "hash": "5144c3d0",
+      "hash": "d1fbce5e",
       "zones": [
         {
           "id": "z0",
@@ -1843,7 +1843,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Rustmoor",
       "tier": 3,
       "biome": "industrial",
-      "hash": "8b99751e",
+      "hash": "e9992e2e",
       "zones": [
         {
           "id": "z0",
@@ -1911,7 +1911,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Bonefield",
       "tier": 3,
       "biome": "industrial",
-      "hash": "bec37f37",
+      "hash": "f2575756",
       "zones": [
         {
           "id": "z0",
@@ -1979,7 +1979,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Frostline",
       "tier": 3,
       "biome": "industrial",
-      "hash": "4697f2f9",
+      "hash": "57e1d0b9",
       "zones": [
         {
           "id": "z0",
@@ -2047,7 +2047,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "The Furnace",
       "tier": 4,
       "biome": "industrial",
-      "hash": "4ec5362d",
+      "hash": "a0e3839a",
       "zones": [
         {
           "id": "z0",
@@ -2120,7 +2120,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Deadlight",
       "tier": 4,
       "biome": "industrial",
-      "hash": "95ab16db",
+      "hash": "30b9be22",
       "zones": [
         {
           "id": "z0",
@@ -2193,7 +2193,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Black Pylon",
       "tier": 4,
       "biome": "industrial",
-      "hash": "578d6540",
+      "hash": "7c1133bc",
       "zones": [
         {
           "id": "z0",
@@ -2266,7 +2266,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Ashfall",
       "tier": 3,
       "biome": "forest",
-      "hash": "a8b6894f",
+      "hash": "e6726717",
       "zones": [
         {
           "id": "z0",
@@ -2340,7 +2340,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Gallows Pass",
       "tier": 3,
       "biome": "forest",
-      "hash": "17fb6808",
+      "hash": "0f96245d",
       "zones": [
         {
           "id": "z0",
@@ -2414,7 +2414,7 @@ export const WORLD_META_S1A: WorldMeta = {
       "name": "Vanta Wood",
       "tier": 3,
       "biome": "forest",
-      "hash": "58f01c37",
+      "hash": "85034c82",
       "zones": [
         {
           "id": "z0",

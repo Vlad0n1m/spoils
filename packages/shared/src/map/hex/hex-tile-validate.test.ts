@@ -322,6 +322,17 @@ const cases: Case[] = [
     want: /^set idle cuts off \d+ reached cells$/,
   },
   {
+    // The pre-review flags: a cover a body could walk into and stand inside, out of reach of every bullet.
+    name: "gate cover without MOVE",
+    map: T2,
+    f: (m) => {
+      const cv = G1.covers[0]!;
+      const i = m.circles.findIndex((c) => c.x === cv.x && c.y === cv.y);
+      m.circles[i] = { ...m.circles[i]!, f: SOLID.VAULT | SOLID.SHOT };
+    },
+    want: /^gate 1 cover 0 is not in the map with MOVE\|VAULT\|SHOT$/,
+  },
+  {
     name: "arrival point under a set",
     map: T2,
     f: (m) => {

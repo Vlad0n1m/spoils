@@ -68,7 +68,7 @@ import {
   type Zone,
 } from "../types.js";
 import { distSqPointPolyline, overlaps } from "../util.js";
-import { arrivalVisibility, chooseArrivals, circleHitsCorridor, placeCovers, placeScreens, rectHitsCorridor } from "./gates.js";
+import { GATE_COVER_FLAGS, arrivalVisibility, chooseArrivals, circleHitsCorridor, placeCovers, placeScreens, rectHitsCorridor } from "./gates.js";
 import { hexMapId, parseHexMapId } from "./coords.js";
 import { hexLayout, layoutTile, type HexLayout } from "./layout.js";
 import {
@@ -846,17 +846,31 @@ export function validateTile(map: MapData, opts: ValidateTileOpts = {}): { error
       }
     });
   } else if (map.spawns.length > 0) errors.push(`T${tier} has ${map.spawns.length} spawns`);
-  // MOVE solids: wholly inside, off corridors (the border frame is outside by design).
+  // MOVE solids: wholly inside, off corridors (the border frame is outside by design) — but the corridor's
+  // own covers, MOVE|VAULT|SHOT (GATE_COVER_FLAGS), each in the map exactly as its gate lists it.
+  const gateCover = (x: number, y: number, size: { w: number; h: number } | { r: number }, f: number): boolean =>
+    f === GATE_COVER_FLAGS &&
+    map.gates!.some((gt) => gt.covers.some((cv) => cv.x === x && cv.y === y && ("r" in cv ? "r" in size && cv.r === size.r : "w" in size && cv.w === size.w && cv.h === size.h)));
+  for (const gt of map.gates) {
+    gt.covers.forEach((cv, i) => {
+      const there = "r" in cv
+        ? map.circles.some((c) => c.x === cv.x && c.y === cv.y && c.r === cv.r && c.f === GATE_COVER_FLAGS)
+        : map.rects.some((r) => r.x === cv.x && r.y === cv.y && r.w === cv.w && r.h === cv.h && r.f === GATE_COVER_FLAGS);
+      if (!there) errors.push(`gate ${gt.slot} cover ${i} is not in the map with MOVE|VAULT|SHOT`);
+    });
+  }
   const solids = (rects: MapData["rects"], circles: MapData["circles"], what: string) => {
     rects.forEach((r, i) => {
       if (r.k === "border" || (r.f & SOLID.MOVE) === 0) return;
       const x1 = r.x + r.w, y1 = r.y + r.h;
       if (Math.min(hexDepth(r.x, r.y), hexDepth(x1, r.y), hexDepth(r.x, y1), hexDepth(x1, y1)) < 0) errors.push(`${what} rect ${i} (${r.k}) crosses the hex edge`);
+      if (what === "map" && gateCover(r.x, r.y, r, r.f)) return;
       for (const s of gateSlots) if (rectHitsCorridor(s, r)) errors.push(`${what} rect ${i} (${r.k}) in the corridor of gate ${s}`);
     });
     circles.forEach((c, i) => {
       if ((c.f & SOLID.MOVE) === 0) return;
       if (hexDepth(c.x, c.y) < c.r) errors.push(`${what} circle ${i} (${c.k}) crosses the hex edge`);
+      if (what === "map" && gateCover(c.x, c.y, c, c.f)) return;
       for (const s of gateSlots) if (circleHitsCorridor(s, c.x, c.y, c.r)) errors.push(`${what} circle ${i} (${c.k}) in the corridor of gate ${s}`);
     });
   };

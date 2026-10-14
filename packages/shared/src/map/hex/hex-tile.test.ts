@@ -8,9 +8,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { WORLD } from "../../constants.js";
+import { PLAYER, WORLD } from "../../constants.js";
 import { copyTileMap } from "../../testing/hex-map.js";
-import { SOLID } from "../../geometry.js";
+import { SOLID, raycastSolids } from "../../geometry.js";
+import { stepMovement } from "../../movement.js";
 import { ITEM_DEFS, tierKeyDef } from "../../item-defs.js";
 import { mulberry32 } from "../../rng.js";
 import { EDGE_SLOTS, EVAC, GATE, GEN, SITE_KINDS, TILE, type EdgeSlot } from "../../world-rules.js";
@@ -24,7 +25,8 @@ import { hexLayout } from "./layout.js";
 import { placeZones, planEdges, polylineCrossings } from "./plan.js";
 import { tileRecipe } from "./recipe.js";
 import { siteField, siteWalkPatch, SITE_REQUIRED_ANCHORS } from "./site.js";
-import { HEX_VERTICES, edgeToXY, hexCellInside, hexDepth, hexGateCentre } from "./shape.js";
+import { GATE_COVER_FLAGS } from "./gates.js";
+import { HEX_VERTICES, edgeToXY, hexCellInside, hexDepth, hexGateCentre, xyToEdge } from "./shape.js";
 import { generateTile, isHexTileId, tileDef, tileDefOfMapId, tileSeed, validateTile, worldMeta, TILE_GEN_VERSION } from "./tile.js";
 import { WORLD_METAS, worldMetaFile, worldTileMeta } from "./world-meta.js";
 import { WORLD_META_S1A } from "./world-s1a.js";
@@ -89,7 +91,7 @@ test("hex tile: the map is the square grid with the hexagon playable — RIM out
   }
 });
 
-test("hex tile: gates on the middles of the gate edges, covers VAULT|SHOT (never MOVE), 16 arrival points", () => {
+test("hex tile: gates on the middles of the gate edges, covers MOVE|VAULT|SHOT, 16 arrival points", () => {
   for (const t of layout.tiles) {
     const m = maps.get(t.key)!;
     assert.deepEqual(m.gates!.map((g) => g.slot), [...t.gateSlots]);
@@ -102,9 +104,48 @@ test("hex tile: gates on the middles of the gate edges, covers VAULT|SHOT (never
       for (const cv of g.covers) {
         const solid = "r" in cv ? m.circles.find((q) => q.x === cv.x && q.y === cv.y && q.r === cv.r) : m.rects.find((q) => q.x === cv.x && q.y === cv.y && q.w === cv.w);
         assert.ok(solid, `${t.key} gate ${g.slot}: cover in the map`);
-        assert.equal(solid!.f, SOLID.VAULT | SOLID.SHOT);
+        assert.equal(solid!.f, SOLID.MOVE | SOLID.VAULT | SOLID.SHOT);
+        assert.equal(solid!.f, GATE_COVER_FLAGS);
         // N / S edges get rects, the slanted ones circles (the index knows axis rects and circles only).
         assert.equal("r" in cv, g.slot !== 0 && g.slot !== 3);
+      }
+    }
+  }
+});
+
+test("hex tile: nobody stands inside a gate cover — walking stops at it, a roll vaults it, bullets stop on it", () => {
+  const idx = getCollisionIndex(T2);
+  for (const g of T2.gates!) {
+    for (const cv of g.covers) {
+      const cx = "r" in cv ? cv.x : cv.x + cv.w / 2, cy = "r" in cv ? cv.y : cv.y + cv.h / 2;
+      const inside = (x: number, y: number) => ("r" in cv ? Math.hypot(x - cv.x, y - cv.y) < cv.r + PLAYER.RADIUS - 0.01 : x > cv.x - PLAYER.RADIUS + 0.01 && x < cv.x + cv.w + PLAYER.RADIUS - 0.01 && y > cv.y - PLAYER.RADIUS + 0.01 && y < cv.y + cv.h + PLAYER.RADIUS - 0.01);
+      // Walk at its centre from 200 px out, along the edge (u), on both sides.
+      const { u, v } = xyToEdge(g.slot as EdgeSlot, cx, cy);
+      for (const side of [-1, 1]) {
+        const s0 = edgeToXY(g.slot as EdgeSlot, u + side * 200, v);
+        let p = { x: s0.x, y: s0.y };
+        let roll = { left: 0, cd: 0, dx: 0, dy: 0 };
+        const dir = { x: cx - s0.x, y: cy - s0.y };
+        const l = Math.hypot(dir.x, dir.y);
+        for (let i = 0; i < 40; i++) {
+          const r = stepMovement(idx, p.x, p.y, roll, { mx: dir.x / l, my: dir.y / l, aim: 0, roll: false, walk: false });
+          p = { x: r.x, y: r.y };
+          roll = r.roll;
+        }
+        assert.ok(!inside(p.x, p.y), `gate ${g.slot}: walked into its cover at ${p.x},${p.y}`);
+        // A bullet from the far side at the body pressed against the cover stops on the cover.
+        const far = edgeToXY(g.slot as EdgeSlot, u - side * 300, v);
+        const tWall = raycastSolids(idx, far.x, far.y, p.x, p.y);
+        assert.ok(tWall < 1, `gate ${g.slot}: a bullet through its cover`);
+        // A roll from there vaults it: never ends inside it.
+        const r = stepMovement(idx, p.x, p.y, { left: 0, cd: 0, dx: 0, dy: 0 }, { mx: dir.x / l, my: dir.y / l, aim: 0, roll: true, walk: false });
+        let q = { x: r.x, y: r.y }, rs = r.roll;
+        while (rs.left > 0) {
+          const n = stepMovement(idx, q.x, q.y, rs, { mx: 0, my: 0, aim: 0, roll: false, walk: false });
+          q = { x: n.x, y: n.y };
+          rs = n.roll;
+        }
+        assert.ok(!inside(q.x, q.y), `gate ${g.slot}: a roll ended inside its cover`);
       }
     }
   }

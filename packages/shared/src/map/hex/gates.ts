@@ -1,7 +1,7 @@
 /**
  * Gates of a hex tile (docs/HEX_WORLD.md §7.1): the half-circle GATE.R at the middle of a `gate` edge,
  * the corridor GATE.CORRIDOR (|u| ≤ HALF_U, 0 ≤ v ≤ V in edge coordinates) kept free of MOVE solids
- * with its three low VAULT|SHOT covers, and GATE.ARRIVALS.COUNT arrival points in the band
+ * but its three low covers (MOVE|VAULT|SHOT: a roll vaults them, bullets stop), and GATE.ARRIVALS.COUNT arrival points in the band
  * v V_MIN–V_MAX, |u| ≤ U_MAX, pairwise ≥ MIN_SEP, each seeing at most MAX_VISIBLE others along a SIGHT
  * ray. Everything is laid out in (u, v) (map/hex/shape.ts edgeToXY), so the six edges are the same
  * up to a rotation.
@@ -17,8 +17,14 @@ import type { GenCtx } from "../context.js";
 import { TERRAIN, TERRAIN_INDOOR, TERRAIN_KIND_MASK, type GateCover, type MapCircle, type MapRect } from "../types.js";
 import { edgeToXY, hexDepth, xyToEdge, HEX_EDGE_FRAMES } from "./shape.js";
 
-/** Flags of a corridor cover: you vault over it, bullets stop (GATE.CORRIDOR, "VAULT|SHOT"); never MOVE. */
-export const GATE_COVER_FLAGS = SOLID.VAULT | SOLID.SHOT;
+/**
+ * Flags of a corridor cover (GATE.CORRIDOR «VAULT|SHOT: перепрыгнуть можно, прострелить нельзя»): a
+ * window-like low wall — walking goes around it, the dodge roll vaults it (VAULT is an exemption on a
+ * MOVE solid, geometry.ts SOLID), bullets stop. Without MOVE a body could walk into it and stand
+ * inside, where bullets and grenades from outside stop on the cover and never reach it (and its own
+ * shots never leave): an invulnerable pocket at every gate. These are the corridor's only MOVE solids.
+ */
+export const GATE_COVER_FLAGS = SOLID.MOVE | SOLID.VAULT | SOLID.SHOT;
 
 /**
  * Where the three covers stand in the corridor, (u, v) px: two side by side, one further in. They
