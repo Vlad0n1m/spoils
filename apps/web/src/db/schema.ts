@@ -1311,7 +1311,7 @@ export const passUnlocks = pgTable(
   },
   (t) => ({
     pk: primaryKey({ columns: [t.userId, t.rewardId] }),
-    // 'donation': the iDos edition's Supporter / Patron titles (lib/idos/shop.ts, migration 017).
+    // 'donation': the iDos edition's Supporter / Patron titles (its crate shop, removed by loot v2; migration 017).
     // 'seeker': the Seeker Genesis Token frame and the Seeker skin (lib/seeker, migration 018).
     // 'skr': the Seeker skin while the linked wallet holds SKR (lib/seeker, migration 021; removed when it no longer does).
     // 'store': a cosmetic bought in the SPOILS store (lib/store, migration 031).

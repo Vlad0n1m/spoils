@@ -12,6 +12,7 @@ import { COSMETICS, ITEM_SINKS, crCosmetics, repairQuote } from "@extract/shared
 import { creditLedger, itemEvents, items, passUnlocks, users } from "../../db/schema";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { buyCrCosmetic, repairItem } from "./trader";
+import { getStash } from "../inventory/stash";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -68,13 +69,40 @@ describe("repair (HW §10.12)", () => {
     const s = await item(sniper);
     assert.deepEqual([s.durability, s.bound], [1, false], "nothing changed");
   });
+
+  test("the stash tells the client what it may repair (and at what price) and which finds are Worn", async () => {
+    const u = await makeUser(db);
+    const rifle = await makeItem(db, { def: "rifle", rarity: 2, dur: 40, ownerId: u });
+    const full = await makeItem(db, { def: "rifle", rarity: 0, dur: 100, ownerId: u });
+    const worn = await makeItem(db, { def: "smg", rarity: 1, dur: 50, ownerId: u, bound: true });
+    await db.update(items).set({ mintClass: "worn", origin: "mint" }).where(eq(items.id, worn));
+    const found = await makeItem(db, { def: "armor_2", dur: 60, ownerId: u });
+    await db.update(items).set({ mintClass: "tradable", origin: "mint" }).where(eq(items.id, found));
+    const listed = await makeItem(db, { def: "smg", rarity: 1, dur: 50, ownerId: u, state: "listed" });
+    const st = (await getStash(db, u))!;
+    const by = new Map(st.uniques.map((x) => [x.id, x]));
+    const q = repairQuote("rifle", 2, 40, 100)!;
+    assert.deepEqual([by.get(rifle)!.mintClass, by.get(rifle)!.repair], [null, { cr: q.cr, maxAfter: q.maxAfter, binds: true }]);
+    assert.equal(by.get(full)!.repair, null, "nothing to restore");
+    assert.deepEqual([by.get(worn)!.mintClass, by.get(worn)!.repair], ["worn", null], "Worn: never repaired");
+    assert.deepEqual([by.get(found)!.mintClass, by.get(found)!.repair?.binds], ["tradable", true]);
+    assert.equal(by.get(listed)!.repair, null, "only from the stash");
+    // The offer is what the trader then charges.
+    const r = await repairItem(db, u, rifle, randomUUID());
+    assert.ok(r.ok && r.cr === by.get(rifle)!.repair!.cr && r.maxDurability === by.get(rifle)!.repair!.maxAfter);
+    const after = (await getStash(db, u))!.uniques.find((x) => x.id === rifle)!;
+    assert.deepEqual([after.bound, after.repair], [true, null], "repaired to its new maximum: nothing left to repair");
+  });
 });
 
 describe("CR cosmetics (HW §10.11)", () => {
-  test("the catalog is titles the store does not sell; a purchase grants a pass_unlocks row of source 'cr' once", async () => {
+  test("the catalog is titles and sprays the store does not sell; a purchase grants a pass_unlocks row of source 'cr' once", async () => {
     const list = crCosmetics();
-    assert.ok(list.length > 0 && list.every((c) => c.grant === "cr" && c.kind === "title" && (c.cr ?? 0) > 0));
-    const pick = list[0]!;
+    assert.ok(list.length > 0 && list.every((c) => c.grant === "cr" && (c.kind === "title" || c.kind === "spray") && (c.cr ?? 0) > 0));
+    for (const pick of [list.find((c) => c.kind === "title")!, list.find((c) => c.kind === "spray")!]) await buyOnce(pick);
+  });
+
+  async function buyOnce(pick: (typeof COSMETICS)[string]) {
     const u = await makeUser(db);
     await setCredits(u, pick.cr! + 10);
     const req = randomUUID();
@@ -84,7 +112,7 @@ describe("CR cosmetics (HW §10.11)", () => {
     const rows = await db.select().from(passUnlocks).where(eq(passUnlocks.userId, u));
     assert.deepEqual(rows.map((r) => [r.rewardId, r.source]), [[pick.id, "cr"]]);
     assert.equal(await credits(u), 10);
-  });
+  }
 
   test("not for sale: an unknown id or a cosmetic of another grant; short CR charges nothing", async () => {
     const u = await makeUser(db);

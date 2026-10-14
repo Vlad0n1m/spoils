@@ -12,7 +12,7 @@ import { itemEvents, items, loadouts, raidEntries, raids } from "../../db/schema
 import { addStack } from "./transition";
 import { lockLoadout } from "./loadout";
 import { applyExit } from "./raids";
-import { enterRaid, openShard, recordWorldEvent } from "./world";
+import { LEGENDARY_REPORT_GRACE_MS, enterRaid, openShard, recordWorldEvent } from "./world";
 import { mintMultParam, setParam } from "../economy/params";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "./test-db";
 
@@ -147,9 +147,12 @@ describe("raids/open", () => {
     assert.equal(demo.legendaryToken, null, "demo finds never persist: no token spent on them");
   });
 
+  /** A room opened at `at` whose wipe is 45 minutes later (a token counts while it may still mint). */
+  const liveRoom = (at: Date, i: number) => shardReq({ cycleId: CYCLE + i, shard: 0, startsAt: at.getTime(), endsAt: at.getTime() + WORLD.CYCLE_MS });
+
   test("legendary tokens: at most BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day, concurrent opens never issue one more; the next day has new ones", async () => {
     const day = new Date("2026-10-14T23:00:00Z");
-    const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY + 3 }, (_, i) => shardReq({ cycleId: CYCLE + i, shard: 0 }));
+    const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY + 3 }, (_, i) => liveRoom(day, i));
     const res = await Promise.all(reqs.map((r) => openShard(db, r, day)));
     assert.ok(res.every((r) => r.status === "opened"));
     const tokens = res.map((r) => r.legendaryToken).filter((t): t is string => t !== null);
@@ -157,8 +160,36 @@ describe("raids/open", () => {
     assert.equal(new Set(tokens).size, tokens.length);
     const stored = await db.execute<{ n: number }>(sql`select count(*)::int as n from raids where legendary_token is not null`);
     assert.equal(Number(stored.rows[0]!.n), BUDGET.LEGENDARY_PER_SERVER_DAY);
-    const next = await openShard(db, shardReq({ cycleId: CYCLE + 99 }), new Date("2026-10-15T00:01:00Z"));
+    const next = await openShard(db, liveRoom(new Date("2026-10-15T00:01:00Z"), 99), new Date("2026-10-15T00:01:00Z"));
     assert.notEqual(next.legendaryToken, null, "a new UTC day");
+  });
+
+  test("legendary tokens count legendaries made: a room that ended without one, or never reported, gives its token back", async () => {
+    const at = new Date("2026-10-14T10:00:00Z");
+    const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY }, (_, i) => liveRoom(at, i));
+    for (const r of reqs) assert.notEqual((await openShard(db, r, at)).legendaryToken, null);
+    const later = new Date("2026-10-14T10:20:00Z");
+    assert.equal((await openShard(db, liveRoom(later, 50), later)).legendaryToken, null, "12 rooms that may still mint hold all 12");
+    /** Room `i` ended at its wipe with `legendary` legendaries made (MatchEndReport.mint). */
+    const end = async (i: number, legendary: number) => {
+      const r = reqs[i]!;
+      await db.execute(sql`update raids set status = 'settled', settled_at = ${new Date(r.endsAt)} where match_id = ${r.matchId}`);
+      await db.execute(sql`
+        insert into match_results (match_id, map_seed, started_at, ended_at, payload)
+        values (${r.matchId}, 42, ${new Date(r.startsAt)}, ${new Date(r.endsAt)},
+          ${JSON.stringify({ mint: { budget: 20, spent: 18, minted: 15, legendary } })}::jsonb)`);
+    };
+    await end(0, 1);
+    await end(1, 0);
+    const t1 = new Date("2026-10-14T10:50:00Z");
+    const a = await openShard(db, liveRoom(t1, 60), t1);
+    assert.notEqual(a.legendaryToken, null, "room 1 ended without a legendary: its token went back");
+    assert.equal((await openShard(db, liveRoom(t1, 61), t1)).legendaryToken, null, "room 0 made one: it still counts");
+    // Rooms 2..11 never reported: past their wipe + the grace they cannot mint any more.
+    const t2 = new Date(at.getTime() + WORLD.CYCLE_MS + LEGENDARY_REPORT_GRACE_MS + 60_000);
+    const late = await Promise.all(Array.from({ length: 12 }, (_, i) => openShard(db, liveRoom(t2, 70 + i), t2)));
+    // Holding now: room 0 (made one) and room 60 (running): 10 more tokens, no more.
+    assert.equal(late.filter((r) => r.legendaryToken !== null).length, BUDGET.LEGENDARY_PER_SERVER_DAY - 2);
   });
 });
 

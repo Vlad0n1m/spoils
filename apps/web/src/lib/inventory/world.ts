@@ -36,18 +36,32 @@ function utcDay(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
+/** A room past its wipe may still send its end report this long (the game server retries). */
+export const LEGENDARY_REPORT_GRACE_MS = 15 * 60_000;
+
 /**
- * Loot v2 (HW §10.5): a legendary token for a new room, or null once BUDGET.LEGENDARY_PER_SERVER_DAY
- * tokens went out this UTC day. Concurrent opens serialize on the day's advisory lock (the 13th never
- * goes out). One world server today (the Steppe): the count is global; the hexes count per server
- * (WP-7). Every Steppe shard holds a T4 zone (the Radar), so every room may get one.
+ * Loot v2 (HW §10.5): a legendary token for a new room, or null when BUDGET.LEGENDARY_PER_SERVER_DAY
+ * legendaries of this UTC day are made or may still be made. The cap is on legendaries, not on rooms:
+ * a token of a room opened today counts while that room can still mint one (running, its wipe less
+ * than LEGENDARY_REPORT_GRACE_MS ago) and, once the room ended, only when it did mint one
+ * (match_results.payload.mint.legendary > 0, MatchEndReport.mint). A room that ended without a
+ * legendary, a voided room and a room that never reported give their token back, so tokens keep
+ * going round all day instead of the first 12 rooms after midnight taking them all. Each token mints
+ * at most BUDGET.LEGENDARY_PER_T4_ROOM (1). Concurrent opens serialize on the day's advisory lock (a
+ * 13th live token never goes out). One world server today (the Steppe): the count is global; the
+ * hexes count per server (WP-7). Every Steppe shard holds a T4 zone (the Radar), so every room may get one.
  */
 async function issueLegendaryToken(tx: Tx, now: Date): Promise<string | null> {
   const day = utcDay(now);
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`legendary-day:${day.toISOString().slice(0, 10)}`}))`);
   const r = await tx.execute<{ n: number }>(sql`
-    select count(*)::int as n from raids
-    where legendary_token is not null and started_at >= ${day} and started_at < ${new Date(day.getTime() + 86_400_000)}`);
+    select count(*)::int as n from raids r
+    left join match_results mr on mr.match_id = r.match_id
+    where r.legendary_token is not null and r.started_at >= ${day} and r.started_at < ${new Date(day.getTime() + 86_400_000)}
+      and (
+        (r.status = 'running' and mr.match_id is null and r.ends_at > ${new Date(now.getTime() - LEGENDARY_REPORT_GRACE_MS)})
+        or coalesce((mr.payload->'mint'->>'legendary')::int, 0) > 0
+      )`);
   return Number(r.rows[0]?.n ?? 0) < BUDGET.LEGENDARY_PER_SERVER_DAY ? randomUUID() : null;
 }
 

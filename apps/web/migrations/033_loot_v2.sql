@@ -27,10 +27,11 @@
 --   v2_market_closed); treasury lots → cancelled and the item destroyed (v2_pool_closed).
 --   The lost pool and the treasury: every lost_pool / treasury item → destroyed (v2_pool_closed).
 --   The SOL escrow: every onchain item → destroyed (v2_devnet_closed; devnet assets, no value).
---   ALPHA LOOT finds (origin 'alpha') → bound (red-team: 38 unbound in 7 stashes); a P2P lot of one that no
---   payment holds is cancelled first. Each bound item gets an item_events row (reason v2_alpha_bound), so
---   the journal is the migration's list; NOTICE prints the counts. A lot a payment holds is left alone
---   (its grant moves it to the buyer); re-running the migration binds it then.
+--   ALPHA LOOT finds (origin 'alpha') → bound (red-team: 38 unbound in 7 stashes), and the Raider kit's items
+--   bought before loot v2 → bound (decision 22, HW §10.14; found by their store grant); a P2P lot of one that
+--   no payment holds is cancelled first. Each bound item gets an item_events row (reason v2_alpha_bound /
+--   v2_kit_bound), so the journal is the migration's list; NOTICE prints the counts. A lot a payment holds
+--   is left alone (its grant moves it to the buyer); re-running the migration binds it then.
 --
 -- Extending only (plan §0.2): new nullable columns and tables, indexes, parameter rows; the data steps change
 -- item states the new web never writes again (lost_pool, treasury, onchain). Names match the Drizzle schema
@@ -106,7 +107,7 @@ set local lock_timeout = '2s';
 
 do $$
 declare
-  n_lots int; n_npc int; n_pool int; n_chain int; n_p2p int; n_alpha int;
+  n_lots int; n_npc int; n_pool int; n_chain int; n_p2p int; n_alpha int; n_kit int;
 begin
   -- CR lots of players: cancelled, the item back to its seller.
   with lots as (
@@ -169,10 +170,24 @@ begin
   )
   select count(*) into n_chain from ev;
 
-  -- P2P lots of ALPHA finds that no payment holds: cancelled, the item back to the seller's stash.
+  -- Items to bind: ALPHA LOOT finds (v2_alpha_bound) and the Raider kit's items bought before loot v2
+  -- (v2_kit_bound; decision 22, HW §10.14 — new purchases come bound from lib/store/grant.ts). A kit
+  -- item is known by its store grant: an item_events 'grant' row with ref 'store:<intent>' of a 'store'
+  -- intent for the product raider_kit (ref_id 'raider_kit.<request>').
+  create temporary table v2_bind on commit drop as
+    select i.id, 'v2_alpha_bound'::text as why from items i
+    where i.origin = 'alpha' and not i.bound and i.state <> 'destroyed'
+    union all
+    select i.id, 'v2_kit_bound' from items i
+    where i.origin = 'primary_sale' and not i.bound and i.state <> 'destroyed'
+      and exists (
+        select 1 from item_events e join spoils_intents si on e.ref_id = 'store:' || si.id::text
+        where e.item_id = i.id and e.reason = 'grant' and si.reason = 'store' and split_part(si.ref_id, '.', 1) = 'raider_kit');
+
+  -- P2P lots of those items that no payment holds: cancelled, the item back to the seller's stash.
   with lots as (
     select l.id, l.item_id, l.seller_id from spoils_listings l join items i on i.id = l.item_id
-    where l.status = 'active' and i.origin = 'alpha' and not i.bound
+    where l.status = 'active' and i.id in (select id from v2_bind) and not i.bound
       and not (l.reserved_by is not null and (l.reserved_until > now() or exists (
         select 1 from spoils_intents si where si.id = l.intent_id
           and (si.status = 'paid' or (si.status = 'pending' and si.last_signature is not null)))))
@@ -190,24 +205,24 @@ begin
   )
   select count(*) into n_p2p from ev;
 
-  -- ALPHA LOOT finds → bound (not those still on a P2P lot a payment holds). The journal row is the list.
+  -- Those items → bound (not those still on a P2P lot a payment holds). The journal row is the list.
   with old as (
-    select i.id, i.state, i.owner_id, i.durability from items i
-    where i.origin = 'alpha' and not i.bound and i.state <> 'destroyed'
+    select i.id, i.state, i.owner_id, i.durability, b.why from items i join v2_bind b on b.id = i.id
+    where not i.bound and i.state <> 'destroyed'
       and not exists (select 1 from spoils_listings l where l.item_id = i.id and l.status = 'active')
     for update of i
   ), moved as (
     update items i set bound = true, version = i.version + 1, updated_at = now() from old where i.id = old.id
-    returning i.id, old.state, old.owner_id, old.durability
+    returning i.id, old.state, old.owner_id, old.durability, old.why
   ), ev as (
     insert into item_events (item_id, from_state, to_state, from_owner, to_owner, reason, ref_id, durability)
-    select id, state, state, owner_id, owner_id, 'v2_alpha_bound', 'migration-033', durability from moved
-    on conflict do nothing returning 1
+    select id, state, state, owner_id, owner_id, why, 'migration-033', durability from moved
+    on conflict do nothing returning reason
   )
-  select count(*) into n_alpha from ev;
+  select count(*) filter (where reason = 'v2_alpha_bound'), count(*) filter (where reason = 'v2_kit_bound') into n_alpha, n_kit from ev;
 
-  raise notice '033 loot v2: CR lots back to sellers %, treasury lots destroyed %, pool / treasury destroyed %, onchain destroyed %, alpha P2P lots cancelled %, alpha items bound %',
-    n_lots, n_npc, n_pool, n_chain, n_p2p, n_alpha;
+  raise notice '033 loot v2: CR lots back to sellers %, treasury lots destroyed %, pool / treasury destroyed %, onchain destroyed %, alpha / kit P2P lots cancelled %, alpha items bound %, Raider kit items bound %',
+    n_lots, n_npc, n_pool, n_chain, n_p2p, n_alpha, n_kit;
 end $$;
 
 commit;

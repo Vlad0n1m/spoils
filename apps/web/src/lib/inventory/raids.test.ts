@@ -605,6 +605,36 @@ describe("raid exit", () => {
     assert.equal((await extract(new Date("2026-10-15T00:05:00Z"), W_CYCLE + 12)).bound, false, "a new UTC day");
   });
 
+  test("daily soft cap counts the finder, whoever extracts: two squad mates' concurrent exits of one finder's 40th and 41st give one tradable", async () => {
+    const finder = await makeUser(db);
+    const day = new Date("2026-10-14T12:00:00Z");
+    await db.insert(items).values(
+      Array.from({ length: BUDGET.DAILY_TRADABLE_SOFT_CAP - 1 }, (_, i) => ({
+        defId: "smg", rarity: 1, state: "destroyed" as const, origin: "mint" as const,
+        foundBy: finder, foundAt: new Date(day.getTime() - (i + 1) * 60_000), foundTier: 2, mintClass: "tradable" as const,
+      })),
+    );
+    const shard = wShard({ cycleId: W_CYCLE + 20 });
+    await openShard(db, shard, day);
+    const fe = wEntry(shard.matchId, finder);
+    await enterRaid(db, fe, day);
+    const mates = [await makeUser(db), await makeUser(db)];
+    const runs = await Promise.all(
+      mates.map(async (m) => {
+        const e = wEntry(shard.matchId, m);
+        await enterRaid(db, e, day);
+        return { e, uid: randomUUID() };
+      }),
+    );
+    const res = await Promise.all(
+      runs.map((r) => applyExit(db, wExit(r.e, 9, { extracted: [{ uid: r.uid, def: "smg", qty: 1, rarity: 1, dur: 90 }], finds: [findOf(r.uid, finder, fe.entryId)] }), day)),
+    );
+    assert.deepEqual(res.map((r) => r.status), ["applied", "applied"]);
+    const made = await Promise.all(runs.map((r) => item(r.uid)));
+    assert.deepEqual(made.map((x) => x.foundBy), [finder, finder]);
+    assert.deepEqual(made.map((x) => x.bound).sort(), [false, true], "the 40th tradable, the 41st bound — never two tradable");
+  });
+
   test("a demo shard's finds never persist; a pre-v2 server's alphaFound arrives BOUND 'alpha' (HW §10.3)", async () => {
     const u = await makeUser(db);
     const demo = await enterNew(u, "", {}, wShard({ mode: "demo" }));

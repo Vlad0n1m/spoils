@@ -2,13 +2,11 @@ import { sql } from "drizzle-orm";
 import { AUTOSELL, mapNumber, worldCycleAt, worldCyclesLive } from "@extract/shared";
 import { PARAM, getNumberParam } from "../economy/params";
 import type { Db } from "../inventory/db";
-import { MARKET_CURRENCY } from "../market/config";
 import { worldNow } from "../world/clock";
 import {
   EXIT_KINDS,
   type AdminCreditReason,
   type AdminDay,
-  type AdminHouseReason,
   type AdminKpi,
   type AdminMetrics,
   type ExitKind,
@@ -23,9 +21,9 @@ import {
  * - exits: raid_exits_at_cover_idx (index-only); PvP kills: pvp_kills_board_idx (ranked = any, at >= since);
  * - CR: credit_ledger_reason_at_idx: a loose index scan of the reasons (recursive CTE), then one
  *   (reason, at >= since) range per reason (LATERAL, so the plan does not depend on table stats);
- * - treasury: money_ledger_account_at_idx (account 'house'); all-time house totals on the same index;
  * - items by state: items_state_def_idx (a handful of states);
- * - prices: trades_template_at_idx, the same loose scan + LATERAL range per template;
+ * - prices: the P2P market's sold lots (spoils_listings, status 'sold', closed_at in the window; a
+ *   small table, scanned) — the CR market and its trades are gone with loot v2 (WP-3);
  * - newbies / D1 retention: users registered inside the window (small table), raid_entries_user_day_idx.
  * KPIs follow docs/ALPHA_PLAN.md §4 (plus three of GAME_DESIGN §22); what the DB cannot answer is
  * `value: null` («нет данных») with the reason in `note`.
@@ -64,12 +62,10 @@ function emptyDay(day: string): AdminDay {
     pvpRanked: 0,
     crIn: 0,
     crOut: 0,
-    houseMinor: "0",
   };
 }
 
 const isExitKind = (s: string): s is ExitKind => (EXIT_KINDS as readonly string[]).includes(s);
-const addMinor = (a: string, b: unknown): string => (BigInt(a) + BigInt(String(b ?? "0"))).toString();
 
 export async function adminMetrics(
   db: Db,
@@ -86,7 +82,7 @@ export async function adminMetrics(
   // First world cycle of the window on the world clock (one cycle of slack for minting before admission).
   const c0 = worldCycleAt(clock.worldNowMs - (nowMs - sinceMs)).cycle - 1;
 
-  const [online, stale, entries, exits, pvp, credits, items, house, houseAll, active, prices, newbies, d1, autosell] =
+  const [online, stale, entries, exits, pvp, credits, items, active, prices, newbies, d1, autosell] =
     await Promise.all([
       db.execute<{ shard: number; match_id: string; registered: number; guests: number }>(sql`
         select r.shard::int as shard, r.match_id,
@@ -137,12 +133,6 @@ export async function adminMetrics(
         where r.reason is not null`),
       db.execute<{ state: string; n: number }>(sql`
         select state::text as state, count(*)::int as n from items group by state order by state`),
-      db.execute<{ reason: string; day: string; v: string }>(sql`
-        select reason, to_char(at at time zone 'UTC', 'YYYY-MM-DD') as day, sum(delta_minor)::text as v
-        from money_ledger where account = 'house' and at >= ${since} and at <= ${now}
-        group by 1, 2`),
-      db.execute<{ reason: string; v: string }>(sql`
-        select reason, sum(delta_minor)::text as v from money_ledger where account = 'house' group by 1`),
       db.execute<{ players: number; tradable: number; median_cr: number | null }>(sql`
         with active as (
           select distinct user_id from raid_exits where at >= ${since} and at <= ${now} and not guest
@@ -153,22 +143,14 @@ export async function adminMetrics(
           (select percentile_cont(0.5) within group (order by u.credits)
             from users u join active a on a.user_id = u.id)::float8 as median_cr`),
       db.execute<{ template: string; n24: number; m24: number | null; n7: number; m7: number | null }>(sql`
-        with recursive t(template) as (
-          (select template from trades order by template limit 1)
-          union all
-          select (select x.template from trades x where x.template > t.template order by x.template limit 1)
-          from t where t.template is not null
-        )
-        select t.template, p.n24, p.m24, p.n7, p.m7
-        from t cross join lateral (
-          select count(*) filter (where x.at >= ${dayAgo})::int as n24,
-            percentile_cont(0.5) within group (order by x.price_minor::float8) filter (where x.at >= ${dayAgo}) as m24,
-            count(*)::int as n7,
-            percentile_cont(0.5) within group (order by x.price_minor::float8) as m7
-          from trades x
-          where x.template = t.template and x.at >= ${since} and x.at <= ${now} and x.counted_for_index
-        ) p
-        where t.template is not null and p.n7 > 0`),
+        select l.template,
+          count(*) filter (where l.closed_at >= ${dayAgo})::int as n24,
+          percentile_cont(0.5) within group (order by l.price_spoils::float8) filter (where l.closed_at >= ${dayAgo}) as m24,
+          count(*)::int as n7,
+          percentile_cont(0.5) within group (order by l.price_spoils::float8) as m7
+        from spoils_listings l
+        where l.status = 'sold' and l.closed_at >= ${since} and l.closed_at <= ${now}
+        group by l.template`),
       db.execute<{ extracted: number; decided: number; newbies: number }>(sql`
         with x as (
           select e.user_id, e.exit, row_number() over (partition by e.user_id order by e.at, e.entry_id) as k
@@ -256,26 +238,6 @@ export async function adminMetrics(
   const in7d = byReason.reduce((s, r) => s + r.in7d, 0);
   const out7d = byReason.reduce((s, r) => s + r.out7d, 0);
 
-  // ---- treasury (house)
-  const houseReasons = new Map<string, AdminHouseReason>();
-  const hr = (reason: string) => {
-    let x = houseReasons.get(reason);
-    if (!x) {
-      x = { reason, today: "0", d7: "0", all: "0" };
-      houseReasons.set(reason, x);
-    }
-    return x;
-  };
-  for (const r of house.rows) {
-    const x = hr(r.reason);
-    x.d7 = addMinor(x.d7, r.v);
-    if (r.day === todayKey) x.today = addMinor(x.today, r.v);
-    const d = byDay.get(r.day);
-    if (d) d.houseMinor = addMinor(d.houseMinor, r.v);
-  }
-  for (const r of houseAll.rows) hr(r.reason).all = String(r.v ?? "0");
-  const houseList = [...houseReasons.values()].sort((a, b) => (BigInt(b.all) > BigInt(a.all) ? 1 : BigInt(b.all) < BigInt(a.all) ? -1 : 0));
-
   // ---- online
   const shards = online.rows.map((r) => ({
     shard: num(r.shard),
@@ -330,12 +292,6 @@ export async function adminMetrics(
     days,
     credits: { byReason, in7d, out7d },
     items: { byState: itemRows, total: itemRows.reduce((s, r) => s + r.n, 0) },
-    house: {
-      currency: MARKET_CURRENCY.code,
-      byReason: houseList,
-      d7: houseList.reduce((s, r) => addMinor(s, r.d7), "0"),
-      all: houseList.reduce((s, r) => addMinor(s, r.all), "0"),
-    },
     kpis,
   };
 }
@@ -478,7 +434,7 @@ export function buildKpis(i: KpiInputs): AdminKpi[] {
           label,
           norm,
           alarm,
-          `Мало сделок: нужен шаблон с ≥ ${PRICE_MIN_24H} сделками за 24 ч и ≥ ${PRICE_MIN_7D} за 7 дней (сделки индекса).`,
+          `Мало сделок: нужен шаблон с ≥ ${PRICE_MIN_24H} продажами за 24 ч и ≥ ${PRICE_MIN_7D} за 7 дней (проданные лоты P2P-рынка за SPOILS).`,
         ),
       );
     } else {
@@ -489,7 +445,7 @@ export function buildKpis(i: KpiInputs): AdminKpi[] {
         norm,
         alarm,
         status: v <= -0.4 ? "alarm" : Math.abs(v) > 0.25 ? "warn" : "ok",
-        note: `Медиана по ${devs.length} шаблонам: медиана цены за 24 ч к медиане за 7 дней (окно админки 7 дней, не 14). Тревога здесь — за один день, не за три.`,
+        note: `Медиана по ${devs.length} шаблонам: медиана цены проданных лотов P2P за 24 ч к медиане за 7 дней (окно админки 7 дней, не 14). Тревога здесь — за один день, не за три.`,
         source: "§4",
       });
     }

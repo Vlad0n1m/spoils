@@ -321,6 +321,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     // not a first raider's bound crate find. A created uid gets a row once, so it scores once (scored_at).
     let foundGearRv = 0;
     const scored: string[] = [];
+    await lockSoftCaps(tx, finds.values(), now);
 
     for (const s of report.extracted) {
       const d = itemDef(s.def);
@@ -578,12 +579,27 @@ function utcDayOf(now: Date): Date {
 }
 
 /**
+ * The daily soft cap's count (createFind) under a lock: one advisory transaction lock per (UTC day,
+ * finder) of this report's tradable-class finds, taken in sorted order before any find is created, so
+ * two exits carrying finds of one finder (a squad mate extracts what the finder picked up) cannot both
+ * read 39 and both come out tradable — and two such exits never wait on each other in a cycle.
+ */
+async function lockSoftCaps(tx: Tx, finds: Iterable<ExitFind>, now: Date): Promise<void> {
+  const day = utcDayOf(now).toISOString().slice(0, 10);
+  const finders = new Set<string>();
+  for (const f of finds) if (f.cls === "tradable" && isUuid(f.by)) finders.add(f.by.toLowerCase());
+  for (const by of [...finders].sort()) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`soft-cap:${day}:${by}`}))`);
+}
+
+/**
  * The item row of an extracted find, straight into `userId`'s stash with the server's uid. A loot v2
  * find (`find`) carries its record: found_by / found_entry_id (uuids only; a guest finder's id too),
  * found_tier (the room's tier), found_at = now, found_world, mint_class. It arrives BOUND when its class
  * is "worn" (HW §10.8: a find first picked up without a stake, every field find) or when its finder
  * already has BUDGET.DAILY_TRADABLE_SOFT_CAP tradable finds this UTC day (HW §10.5: the 41st comes
- * bound; the count is every tradable-class find of that finder today, bound or not). One item_events
+ * bound; the count is every tradable-class find of that finder today, bound or not, whoever extracted
+ * it — so a staked "hoover" handing finds to mules never gets past the cap; HW §10.17; counted under
+ * lockSoftCaps). One item_events
  * row (mint_found / field_found, alpha_found, first_raid, or guest_carry for a guest's find carried
  * into an account; ref entryId). False when the uid already exists (never overwritten).
  */
@@ -857,6 +873,7 @@ export async function carryGuestExtract(db: Db, guestId: string, userId: string,
     const junk: SettledItem[] = [];
     let created = 0;
     let stackQty = 0;
+    await lockSoftCaps(tx, finds.values(), now);
     for (const s of report.extracted ?? []) {
       const d = itemDef(s.def);
       if (!d) continue;

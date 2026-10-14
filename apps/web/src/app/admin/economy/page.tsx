@@ -7,33 +7,45 @@ import { adminMetrics } from "@/lib/admin/metrics";
 import { parsePeriod } from "@/lib/admin/period";
 import { requireAdminPage } from "@/lib/admin/server";
 import type { AdminKpi, AdminMetrics, KpiStatus } from "@/lib/admin/types";
-import { formatMinor } from "@/lib/market/config";
+import { formatSpoils } from "@/lib/idos/shop-rules";
 import { DayBars, HBars, Panel, PeriodBar, SeriesBars, Tile, shortDay, utcText } from "../ui";
 
 export const dynamic = "force-dynamic";
 
 const CR_REASON: Record<string, string> = {
   autosell: "Автопродажа хлама",
-  giveaway: "Стартовые наборы",
   consumables: "Барахольщик: патроны и аптечки",
-  bound: "Торговец: привязанное снаряжение",
-  listing_fee: "Сборы за лоты",
+  repair: "Ремонт у торговца",
+  cosmetic: "CR-косметика",
   admin: "Правки админа",
-};
-
-const HOUSE_REASON: Record<string, string> = {
-  fee: "Комиссия рынка",
-  treasury_sale: "Продажа лотов казны",
-  kit_sale: "Продажа наборов",
+  // До лута v2 (WP-3): старые строки журнала.
+  giveaway: "Стартовые наборы (до лута v2)",
+  bound: "Торговец: снаряжение за CR (до лута v2)",
+  listing_fee: "Сборы CR-рынка (до лута v2)",
 };
 
 const ITEM_STATE: Record<string, string> = {
   in_stash: "На складах",
   listed: "Выставлены",
   in_raid: "В рейдах",
-  lost_pool: "Пул потерь",
-  treasury: "Казна",
   destroyed: "Уничтожены",
+  // Закрыты миграцией 033 (лут v2): здесь всегда 0, иначе красный инвариант closed_states.
+  lost_pool: "Пул потерь (закрыт)",
+  treasury: "Казна (закрыта)",
+  onchain: "On-chain (закрыт)",
+};
+
+/** item_events.reason of a destroyed item (loot v2, HW §10.12; migration 033). */
+const DESTROY_REASON: Record<string, string> = {
+  break: "Сломалась при смерти",
+  mia: "MIA на вайпе",
+  expire: "Истёк срок тела / земли",
+  armor_zero: "Броня до 0",
+  wear_zero: "Износ оружия до 0",
+  sweep: "Зачистка в конце карты",
+  guest: "Вынес гость",
+  v2_pool_closed: "Закрытие пула и казны (033)",
+  v2_devnet_closed: "Закрытие devnet-рынка (033)",
 };
 
 const STATUS: Record<KpiStatus, { text: string; cls: string }> = {
@@ -53,10 +65,11 @@ function plural(k: number, one: string, few: string, many: string): string {
 }
 
 /**
- * /admin/economy: the former /admin metrics page as it was (online, today, the 7-day series, CR flows,
- * items by state, treasury income, ALPHA_PLAN §4 KPIs; always 7 days, everyone counted), then the
- * period sections (?days=7|30|90, our own traffic out unless ?internal=1): market activity, SPOILS
- * grants, Alpha Pass.
+ * /admin/economy: the former /admin metrics page (online, today, the 7-day series, CR flows, items by
+ * state, ALPHA_PLAN §4 KPIs; always 7 days, everyone counted), then the period sections (?days=7|30|90,
+ * our own traffic out unless ?internal=1): loot v2 (the M / D regulator, finds, destroyed items,
+ * legendary tokens, the public journal of steps), the P2P market in SPOILS, SPOILS grants, Alpha Pass.
+ * Loot v2 (WP-3) removed the lost pool, the treasury (house) and the CR market: none is shown.
  */
 export default async function AdminEconomyPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireAdminPage();
@@ -119,16 +132,15 @@ export default async function AdminEconomyPage({ searchParams }: { searchParams:
           sub="активные входы прошлых карт (крон void-raids)"
           tone={m.online.staleActive > 0 ? "text-amber-300" : "text-white"}
         />
-        <Tile label="Вещей в базе" value={n(m.items.total)} sub={`пул ${n(m.items.byState.find((s) => s.state === "lost_pool")?.n ?? 0)}`} />
+        <Tile label="Вещей в базе" value={n(m.items.total)} sub={`уничтожено ${n(m.items.byState.find((s) => s.state === "destroyed")?.n ?? 0)}`} />
       </section>
 
-      <section aria-label="Сегодня" className="grid grid-cols-2 gap-3 md:grid-cols-6">
+      <section aria-label="Сегодня" className="grid grid-cols-2 gap-3 md:grid-cols-5">
         <Tile label="Входы сегодня" value={n(today.entries)} sub={`гостей ${n(today.entriesGuest)}`} />
         <Tile label="Выходы с картой" value={n(today.exits.extract)} sub={`из ${n(todayExits)} завершённых`} tone="text-zooa-lime" />
         <Tile label="Смерти" value={n(today.deaths)} sub={`MIA ${n(today.exits.mia)}`} tone="text-red-300" />
         <Tile label="PvP-убийства" value={n(today.pvpKills)} sub={`ранговых ${n(today.pvpRanked)}`} />
         <Tile label="CR приток / сток" value={`${n(crInToday)} / ${n(crOutToday)}`} sub="сегодня" tone="text-amber-300" />
-        <Tile label="Доход казны" value={formatMinor(today.houseMinor)} sub="сегодня" tone="text-accent-300" />
       </section>
 
       <Panel title="KPI альфы" aside="ALPHA_PLAN §4 · доп. из GAME_DESIGN §22">
@@ -181,14 +193,6 @@ export default async function AdminEconomyPage({ searchParams }: { searchParams:
             ]}
           />
         </Panel>
-        <Panel title={`Доход казны, ${m.house.currency}`} className="lg:col-span-2">
-          <DayBars
-            title="Доход казны по дням"
-            days={days}
-            fmt={(v) => formatMinor(Math.round(v))}
-            series={[{ label: "Казна (house)", color: "#c8a3ff", values: m.days.map((d) => Number(d.houseMinor)) }]}
-          />
-        </Panel>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -237,55 +241,12 @@ export default async function AdminEconomyPage({ searchParams }: { searchParams:
         <Panel title="Вещи по состояниям" aside={`всего ${n(m.items.total)}`}>
           <HBars rows={m.items.byState.map((s) => ({ label: ITEM_STATE[s.state] ?? s.state, value: s.n, note: s.state }))} />
         </Panel>
-
-        <Panel title={`Казна по источникам, ${m.house.currency}`} aside="money_ledger, счёт house" className="lg:col-span-2">
-          {m.house.byReason.length === 0 ? (
-            <p className="text-sm text-white/50">Доходов казны пока нет.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[30rem] text-sm">
-                <thead>
-                  <tr className="text-left text-xs text-white/45">
-                    <th className="py-1.5 font-normal">Источник</th>
-                    <th className="py-1.5 text-right font-normal">Сегодня</th>
-                    <th className="py-1.5 text-right font-normal">7 дней</th>
-                    <th className="py-1.5 text-right font-normal">Всё время</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {m.house.byReason.map((r) => (
-                    <tr key={r.reason}>
-                      <td className="py-1.5 pr-2">
-                        {HOUSE_REASON[r.reason] ?? r.reason} <span className="text-xs text-white/35">{r.reason}</span>
-                      </td>
-                      <td className="py-1.5 text-right tabular-nums">{formatMinor(r.today)}</td>
-                      <td className="py-1.5 text-right tabular-nums">{formatMinor(r.d7)}</td>
-                      <td className="py-1.5 text-right tabular-nums">{formatMinor(r.all)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot className="border-t border-white/25">
-                  <tr>
-                    <td className="py-1.5 font-semibold">Итого</td>
-                    <td />
-                    <td className="py-1.5 text-right font-semibold tabular-nums">{formatMinor(m.house.d7)}</td>
-                    <td className="py-1.5 text-right font-semibold tabular-nums">{formatMinor(m.house.all)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          )}
-          <p className="mt-3 text-xs leading-relaxed text-white/45">
-            Суммы в минорных единицах рынка (balance_cents), показаны тем же форматом, что и на рынке. Игра никому не платит:
-            это только поступления на счёт house.
-          </p>
-        </Panel>
       </div>
 
       <section aria-label="За период" className="space-y-4 border-t border-white/10 pt-6">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="text-xl font-bold">Рынок, SPOILS и Alpha Pass</h2>
+            <h2 className="text-xl font-bold">Лут v2, рынок, SPOILS и Alpha Pass</h2>
             <p className="mt-1 text-xs text-white/45">
               {period.days} UTC-дней с {shortDay(period.dayKeys[0]!)} · {period.internal ? "наш трафик учтён" : "без админов и analytics_exclude"}
             </p>
@@ -311,7 +272,6 @@ const SPOILS_STATUS: Record<string, string> = {
 };
 
 const LISTING_STATUS: Record<string, string> = {
-  pending: "ожидают",
   active: "активны",
   sold: "проданы",
   cancelled: "сняты",
@@ -324,49 +284,106 @@ const PASS_SOURCE: Record<string, string> = { daily: "Дневные задан�
 function EconomyExtra({ x }: { x: AdminEconomyExtra }) {
   const caption = `(за ${x.days} дн.)`;
   const mk = x.market;
+  const lt = x.loot;
+  const t2 = lt.regulator.find((r) => r.tier === 2);
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Tile label="Лоты выставлены" value={n(mk.totals.listings)} sub={`из них казна ${n(mk.totals.treasuryListings)}`} />
-        <Tile label="Сделки" value={n(mk.totals.trades)} sub={`${n(mk.totals.buyers)} покуп. · ${n(mk.totals.sellers)} прод.`} tone="text-zooa-lime" />
-        <Tile label="Оборот" value={formatMinor(mk.totals.volumeMinor)} sub={`комиссия ${formatMinor(mk.totals.feeMinor)}`} tone="text-accent-300" />
+        <Tile
+          label="M/D (T2, 7 дней)"
+          value={t2?.md !== null && t2?.md !== undefined ? t2.md.toFixed(2) : "—"}
+          sub={`mint_mult ${t2?.mintMult ?? 1} · цель 0,8–0,95`}
+          tone={t2?.md !== null && t2?.md !== undefined && (t2.md < 0.8 || t2.md > 0.95) ? "text-amber-300" : "text-zooa-lime"}
+        />
+        <Tile
+          label="Находки"
+          value={n(lt.finds.tradable + lt.finds.tradableBound + lt.finds.worn + lt.finds.field)}
+          sub={`торг. ${n(lt.finds.tradable)} · Worn ${n(lt.finds.worn + lt.finds.field)}`}
+        />
+        <Tile label="Продажи P2P" value={n(mk.totals.sales)} sub={`${n(mk.totals.buyers)} покуп. · ${n(mk.totals.sellers)} прод.`} tone="text-zooa-lime" />
         <Tile label="SPOILS-награды" value={n(x.spoils.byReason.reduce((s, r) => s + r.n, 0))} sub={`${n(x.spoils.players)} игроков`} tone="text-amber-300" />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Panel title="Рынок: лоты и сделки" aside="listings · trades">
+        <Panel title="Регулятор M/D по тирам" aside="7 дней до сейчас · HW §10.15">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[26rem] text-sm">
+              <thead>
+                <tr className="text-left text-xs text-white/45">
+                  <th className="py-1.5 font-normal">Тир</th>
+                  <th className="py-1.5 text-right font-normal">M, ¢ (шт.)</th>
+                  <th className="py-1.5 text-right font-normal">D, ¢ (шт.)</th>
+                  <th className="py-1.5 text-right font-normal">M/D</th>
+                  <th className="py-1.5 text-right font-normal">mint_mult</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {lt.regulator.map((r) => (
+                  <tr key={r.tier}>
+                    <td className="py-1.5 pr-2">T{r.tier}</td>
+                    <td className="py-1.5 text-right tabular-nums">
+                      {n(r.mintedRv)} ({n(r.minted)})
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums">
+                      {n(r.destroyedRv)} ({n(r.destroyed)})
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums">{r.md === null ? "—" : r.md.toFixed(2)}</td>
+                    <td className="py-1.5 text-right tabular-nums">{r.mintMult}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-xs leading-relaxed text-white/45">
+            M — RV созданных и вынесенных находок, D — RV уничтоженных торгуемых вещей. Шаг раз в сутки (economy-daily): M/D
+            выше 0,95 → ×0,95, ниже 0,8 → ×1,05, меньше 50 уничтоженных — не двигается; диапазон 0,5–1,2. На Steppe вся карта —
+            T2. Легендарки за период: токенов {n(lt.legendary.tokens)}, создано {n(lt.legendary.made)}.
+          </p>
+          {lt.steps.length ? (
+            <p className="mt-2 text-xs leading-relaxed text-white/55">
+              Шаги: {lt.steps.map((st) => `${st.key} ${st.from ?? "—"} → ${st.to} (${shortDay(new Date(st.at).toISOString().slice(0, 10))})`).join(" · ")}
+            </p>
+          ) : null}
+        </Panel>
+        <Panel title="Уничтожено по причинам" aside="item_events · за период">
+          {lt.destroyedByReason.length ? (
+            <HBars rows={lt.destroyedByReason.map((r) => ({ label: DESTROY_REASON[r.reason] ?? r.reason, value: r.n, note: r.reason }))} />
+          ) : (
+            <p className="text-sm text-white/50">Ничего не уничтожено.</p>
+          )}
+          <p className="mt-3 text-xs leading-relaxed text-white/45">
+            Находки за период: торгуемые {n(lt.finds.tradable)}, торгуемые bound (мягкий лимит, ремонт) {n(lt.finds.tradableBound)}, Worn{" "}
+            {n(lt.finds.worn)}, находки поля {n(lt.finds.field)}.
+          </p>
+        </Panel>
+
+        <Panel title="Рынок P2P: лоты и продажи" aside="spoils_listings">
           <SeriesBars
-            title="Лоты и сделки по дням"
+            title="Лоты и продажи по дням"
             mode="group"
             days={x.dayKeys}
             caption={caption}
             series={[
-              { label: "Лоты игроков", color: "#38bdf8", values: mk.listingsByDay.map((v, i) => v - (mk.treasuryListingsByDay[i] ?? 0)) },
-              { label: "Лоты казны", color: "#64748b", values: mk.treasuryListingsByDay },
-              { label: "Сделки", color: "#CCFF00", values: mk.tradesByDay },
+              { label: "Лоты", color: "#38bdf8", values: mk.lotsByDay },
+              { label: "Продажи", color: "#CCFF00", values: mk.salesByDay },
             ]}
           />
         </Panel>
-        <Panel title="Рынок: оборот" aside="trades.price_minor">
+        <Panel title="Рынок P2P: оборот, SPOILS" aside={`комиссия ${formatSpoils(mk.totals.feeSpoils)}`}>
           <SeriesBars
             title="Оборот рынка по дням"
             days={x.dayKeys}
             caption={caption}
-            fmt={(v) => formatMinor(Math.round(v))}
+            fmt={(v) => formatSpoils(Math.round(v))}
             series={[{ label: "Оборот", color: "#c8a3ff", values: mk.volumeByDay }]}
           />
         </Panel>
-        <Panel title="Лоты по статусу" aside="созданы за период">
-          {mk.listingStatus.length ? (
-            <HBars rows={mk.listingStatus.map((s) => ({ label: LISTING_STATUS[s.status] ?? s.status, value: s.n, note: s.status }))} />
+        <Panel title="Лоты по статусу" aside="выставлены за период">
+          {mk.lotStatus.length ? (
+            <HBars rows={mk.lotStatus.map((s) => ({ label: LISTING_STATUS[s.status] ?? s.status, value: s.n, note: s.status }))} />
           ) : (
             <p className="text-sm text-white/50">Лотов за период нет.</p>
           )}
-          {mk.onchain.length ? (
-            <p className="mt-4 text-xs leading-relaxed text-white/55">
-              On-chain операции (done): {mk.onchain.map((o) => `${o.action} ${n(o.n)}`).join(" · ")}
-            </p>
-          ) : null}
         </Panel>
         <Panel title="Что покупают" aside="топ-10 шаблонов">
           {mk.topTemplates.length ? (
@@ -375,23 +392,23 @@ function EconomyExtra({ x }: { x: AdminEconomyExtra }) {
                 <thead>
                   <tr className="text-left text-xs text-white/45">
                     <th className="py-1.5 font-normal">Шаблон</th>
-                    <th className="py-1.5 text-right font-normal">Сделок</th>
-                    <th className="py-1.5 text-right font-normal">Оборот</th>
+                    <th className="py-1.5 text-right font-normal">Продаж</th>
+                    <th className="py-1.5 text-right font-normal">Оборот, SPOILS</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
                   {mk.topTemplates.map((t) => (
                     <tr key={t.template}>
                       <td className="py-1.5 pr-2 font-mono text-xs">{t.template}</td>
-                      <td className="py-1.5 text-right tabular-nums">{n(t.trades)}</td>
-                      <td className="py-1.5 text-right tabular-nums">{formatMinor(t.volumeMinor)}</td>
+                      <td className="py-1.5 text-right tabular-nums">{n(t.sales)}</td>
+                      <td className="py-1.5 text-right tabular-nums">{formatSpoils(t.volumeSpoils)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           ) : (
-            <p className="text-sm text-white/50">Сделок за период нет.</p>
+            <p className="text-sm text-white/50">Продаж за период нет.</p>
           )}
         </Panel>
 

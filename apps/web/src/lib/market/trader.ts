@@ -91,7 +91,7 @@ export type CosmeticBuyResult =
 
 /**
  * A CR cosmetic (loot v2, HW §10.11: the CR sink in place of the bound gear for CR; only categories
- * the store does not sell — titles): debits its CR (crCosmetics price) and grants it through a
+ * the store does not sell — titles and kill-feed sprays): debits its CR (crCosmetics price) and grants it through a
  * pass_unlocks row (source 'cr'), once. `requestId` is the idempotency key (credit ledger UNIQUE(user,
  * "cosmetic", ref)); one already owned is refused before anything is charged.
  */

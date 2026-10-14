@@ -41,7 +41,7 @@ export function featureKindOf(label: string): FeatureKind {
   return "band";
 }
 
-const KIND_WORD: Readonly<Record<CosmeticKind, string>> = { title: "Title", color: "Name colour", frame: "Badge frame", skin: "Skin", badge: "Badge" };
+const KIND_WORD: Readonly<Record<CosmeticKind, string>> = { title: "Title", color: "Name colour", frame: "Badge frame", skin: "Skin", badge: "Badge", spray: "Spray" };
 
 /** "Title: Raider", "Name colour: Lime", "Badge frame: Rope" ("" for an unknown id). */
 export function cosmeticLabel(id: string): string {

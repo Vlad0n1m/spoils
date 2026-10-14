@@ -6,9 +6,9 @@ import { apiError, caller, json, readJson, registeredOnly } from "@/lib/lobby/ro
 
 export const dynamic = "force-dynamic";
 
-/** The CR cosmetics on sale (loot v2, HW §10.11): titles only. The shop UI arrives with shell build #1. */
+/** The CR cosmetics on sale (loot v2, HW §10.11): titles and kill-feed sprays. The shop UI arrives with shell build #1. */
 export async function GET() {
-  return json({ items: crCosmetics().map((c) => ({ id: c.id, kind: c.kind, name: c.name, cr: c.cr })) });
+  return json({ items: crCosmetics().map((c) => ({ id: c.id, kind: c.kind, name: c.name, cr: c.cr, ...(c.icon ? { icon: c.icon } : {}) })) });
 }
 
 const bodySchema = z.object({

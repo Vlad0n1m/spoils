@@ -1215,8 +1215,8 @@ RV — мерка в центах по ценам магазина, не цен�
 
 Источники: контейнеры (§10.4), хлам NPC, `CR_FLOW.EVENT_JUNK_CR`, `CR_FLOW.LATE_REFILL`, жетоны (без изменений). Бесплатный
 кит продаёт хлам ×0,5, как сейчас. Паёк базы — не больше 150 CR-экв. в день (`BASE.RATION.CR_EQ_MAX`,
-`GUILD_SEASON_RULES.md` §4.4). Старые константы `economy.ts` / `world-events.ts` действуют на Steppe, пока WP-3 не
-переведёт вызовы на книгу (`HEX_WORLD_PLAN.md` WP-3, «Переход»).
+`GUILD_SEASON_RULES.md` §4.4). С WP-3 вызовы Steppe читают книгу: старые имена в `economy.ts` / `world-events.ts` —
+её реэкспорт (`HEX_WORLD_PLAN.md` WP-3, «Переход»; список `TRANSITION` пуст).
 
 ### 10.11 Стоки CR
 - Расходники (`CONSUMABLES_CR` без изменений).

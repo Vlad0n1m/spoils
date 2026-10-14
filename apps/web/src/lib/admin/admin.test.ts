@@ -19,19 +19,19 @@ import {
   adminAudit,
   creditLedger,
   economyParams,
-  listings,
-  moneyLedger,
   pvpKills,
   raidEntries,
   raidExits,
   raids,
-  trades,
+  spoilsListings,
   users,
 } from "../../db/schema";
-import { PARAM, getNumberParam, mintMultParam } from "../economy/params";
+import { PARAM, getNumberParam, mintMultParam, setParam } from "../economy/params";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { adminNotFound, findAdmin, withAdmin } from "./guard";
 import { adminMetrics, buildKpis, type KpiInputs } from "./metrics";
+import { adminEconomyExtra } from "./economy";
+import { parsePeriod } from "./period";
 import { EDITABLE_PARAMS, listAudit, parseParamSetBody, readAdminParams, setAdminParam } from "./params";
 import type { AdminUser } from "./types";
 
@@ -288,28 +288,16 @@ async function mkExit(userId: string, exit: "extract" | "dead" | "mia", at: stri
   });
 }
 
-async function mkTrade(template: string, price: number, at: string, counted = true) {
-  const itemId = await makeItem(db, { def: "pistol", state: "in_stash" });
-  const [l] = await db
-    .insert(listings)
-    .values({ itemId, template, priceMinor: BigInt(price), status: "sold", expiresAt: NOW })
-    .returning({ id: listings.id });
-  await db.insert(trades).values({
-    listingId: l!.id,
-    itemId,
-    template,
-    rarity: 0,
-    durability: 100,
-    buyerId: randomUUID(),
-    priceMinor: BigInt(price),
-    feeMinor: 0n,
-    countedForIndex: counted,
-    at: T(at),
-  });
+/** A P2P lot sold at `price` SPOILS at `at` (the price index of the KPIs; loot v2: no CR trades). */
+async function mkTrade(template: string, price: number, at: string) {
+  const seller = await makeUser(db);
+  const buyer = await makeUser(db);
+  const itemId = await makeItem(db, { def: "pistol", state: "in_stash", ownerId: buyer });
+  await db.insert(spoilsListings).values({ itemId, sellerId: seller, template, priceSpoils: price, status: "sold", expiresAt: NOW, buyerId: buyer, closedAt: T(at) });
 }
 
 describe("admin metrics", () => {
-  test("7-day aggregations: online, days, CR, treasury, items and the §4 KPIs", async () => {
+  test("7-day aggregations: online, days, CR, items and the §4 KPIs", async () => {
     const A = await mkUser("veteran", "2026-09-20T10:00:00Z", 3000);
     const B = await mkUser("newbie_b", "2026-10-01T10:00:00Z");
     const C = await mkUser("newbie_c", "2026-10-02T09:00:00Z");
@@ -359,29 +347,18 @@ describe("admin metrics", () => {
       { userId: A, delta: 1000, reason: "admin", refId: "old", balanceAfter: 2000, at: T("2026-09-20T10:00:00Z") },
     ]);
 
-    await db.insert(moneyLedger).values([
-      { account: "house", deltaMinor: 25n, reason: "fee", refId: "l1", at: T("2026-10-04T11:00:00Z") },
-      { account: "house", deltaMinor: 300n, reason: "treasury_sale", refId: "l2", at: T("2026-10-03T11:00:00Z") },
-      { account: "house", deltaMinor: 500n, reason: "kit_sale", refId: B, at: T("2026-10-04T12:00:00Z") },
-      { account: "house", deltaMinor: 10n, reason: "fee", refId: "l0", at: T("2026-09-01T11:00:00Z") },
-      { account: B, deltaMinor: 275n, reason: "sale", refId: "l1", at: T("2026-10-04T11:00:00Z") },
-    ]);
-
     await makeItem(db, { def: "pistol", state: "in_stash", ownerId: A });
     await makeItem(db, { def: "pistol", state: "in_stash", ownerId: A });
     await makeItem(db, { def: "pistol", state: "in_stash", ownerId: A, bound: true });
     await makeItem(db, { def: "pistol", state: "listed", ownerId: B });
-    await makeItem(db, { def: "pistol", state: "lost_pool" });
-    await makeItem(db, { def: "pistol", state: "treasury" });
     await makeItem(db, { def: "pistol", state: "destroyed" });
 
-    // prices: rifle trades at 1000 through the week, at 600 today → −40%; thin / excluded templates ignored
-    for (const d of ["2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02"]) await mkTrade("rifle:1", 1000, `${d}T12:00:00Z`);
-    await mkTrade("rifle:1", 600, "2026-10-04T10:00:00Z");
-    await mkTrade("rifle:1", 600, "2026-10-04T11:00:00Z");
-    await mkTrade("rifle:1", 50, "2026-10-04T12:00:00Z", false); // not counted for the index
-    await mkTrade("smg:0", 400, "2026-10-04T12:00:00Z");
-    // the trades above added 8 ownerless in_stash pistols (their listings): item states below include them
+    // prices: rifle lots sold at 1000 through the week, at 600 today → −40%; thin templates ignored
+    for (const d of ["2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02"]) await mkTrade("weapon:rifle:1", 1000, `${d}T12:00:00Z`);
+    await mkTrade("weapon:rifle:1", 600, "2026-10-04T10:00:00Z");
+    await mkTrade("weapon:rifle:1", 600, "2026-10-04T11:00:00Z");
+    await mkTrade("weapon:smg:0", 400, "2026-10-04T12:00:00Z");
+    // the sales above added 7 sold pistols (in_stash, a buyer's): item states below include them
     const m = await adminMetrics(db, { now: NOW, worldNowMs: NOW.getTime() });
 
     assert.equal(m.since, Date.parse("2026-09-28T00:00:00Z"));
@@ -407,7 +384,6 @@ describe("admin metrics", () => {
       m.days.map((d) => [d.crIn, d.crOut]),
       [[0, 0], [0, 0], [0, 0], [0, 0], [900, 0], [100, 0], [0, 250]],
     );
-    assert.deepEqual(m.days.map((d) => d.houseMinor), ["0", "0", "0", "0", "0", "300", "525"]);
 
     assert.deepEqual([m.credits.in7d, m.credits.out7d], [1000, 250]);
     assert.deepEqual(
@@ -421,17 +397,11 @@ describe("admin metrics", () => {
       "the pre-window admin credit is out",
     );
 
-    assert.deepEqual(
-      Object.fromEntries(m.house.byReason.map((r) => [r.reason, [r.today, r.d7, r.all]])),
-      { kit_sale: ["500", "500", "500"], treasury_sale: ["0", "300", "300"], fee: ["25", "25", "35"] },
-    );
-    assert.deepEqual([m.house.d7, m.house.all], ["825", "835"]);
+    assert.equal("house" in m, false, "loot v2: no treasury (house) section");
 
     assert.deepEqual(Object.fromEntries(m.items.byState.map((s) => [s.state, s.n])), {
-      in_stash: 3 + 8,
+      in_stash: 3 + 7,
       listed: 1,
-      lost_pool: 1,
-      treasury: 1,
       destroyed: 1,
     });
 
@@ -456,8 +426,55 @@ describe("admin metrics", () => {
     assert.equal(m.days.length, 7);
     assert.equal(m.online.total, 0);
     assert.deepEqual(m.items.byState, []);
-    assert.deepEqual([m.house.d7, m.house.all], ["0", "0"]);
     assert.ok(m.kpis.every((k) => k.status === "none" && k.value === null), JSON.stringify(m.kpis.filter((k) => k.value !== null)));
+  });
+});
+
+describe("admin economy (period sections, loot v2)", () => {
+  test("P2P market in SPOILS, the regulator's M / D, finds by class, destroyed by reason, legendary tokens; no CR market", async () => {
+    const A = await mkUser("seller_a", "2026-09-20T10:00:00Z");
+    const B = await mkUser("buyer_b", "2026-09-21T10:00:00Z");
+    const p = parsePeriod({ days: "7", internal: "1" }, NOW.getTime());
+    // Two lots, one sold today for 900 SPOILS.
+    const lot = async (status: "active" | "sold", at: string) => {
+      const itemId = await makeItem(db, { def: "rifle", rarity: 1, state: status === "sold" ? "in_stash" : "listed", ownerId: status === "sold" ? B : A });
+      await db.insert(spoilsListings).values({
+        itemId, sellerId: A, template: "weapon:rifle:1", priceSpoils: 900, status, expiresAt: NOW, createdAt: T(at),
+        ...(status === "sold" ? { buyerId: B, closedAt: T(at) } : {}),
+      });
+    };
+    await lot("sold", "2026-10-04T09:00:00Z");
+    await lot("active", "2026-10-03T09:00:00Z");
+    // Finds: a tradable one, one bound by the soft cap, a Worn one and a field find; two destroyed rows.
+    const find = async (cls: "tradable" | "worn", bound: boolean, field = false) => {
+      const id = await makeItem(db, { def: "smg", rarity: 1, ownerId: B, bound });
+      await db.execute(sql`update items set origin = 'mint', mint_class = ${cls}, found_by = ${B}, found_tier = 2, found_at = ${T("2026-10-04T08:00:00Z")} where id = ${id}`);
+      if (field) await db.execute(sql`insert into item_events (item_id, to_state, to_owner, reason, ref_id) values (${id}, 'in_stash', ${B}, 'field_found', 'e1')`);
+      return id;
+    };
+    await find("tradable", false);
+    await find("tradable", true);
+    await find("worn", true);
+    await find("worn", true, true);
+    const gone = await makeItem(db, { def: "rifle", rarity: 2, state: "destroyed" });
+    await db.execute(sql`insert into item_events (item_id, from_state, to_state, reason, ref_id, at) values (${gone}, 'in_raid', 'destroyed', 'break', 'm1', ${T("2026-10-04T10:00:00Z")})`);
+    await setParam(db, mintMultParam(2), 1.05);
+
+    const x = await adminEconomyExtra(db, p);
+    assert.deepEqual(x.market.totals, { lots: 2, sales: 1, volumeSpoils: 900, feeSpoils: 45, buyers: 1, sellers: 1 });
+    assert.deepEqual(x.market.salesByDay.at(-1), 1);
+    assert.deepEqual(x.market.topTemplates, [{ template: "weapon:rifle:1", sales: 1, volumeSpoils: 900 }]);
+    assert.deepEqual(
+      Object.fromEntries(x.market.lotStatus.map((r) => [r.status, r.n])),
+      { sold: 1, active: 1 },
+    );
+    assert.deepEqual(x.loot.finds, { tradable: 1, tradableBound: 1, worn: 1, field: 1 });
+    assert.deepEqual(x.loot.destroyedByReason, [{ reason: "break", n: 1 }]);
+    const t2 = x.loot.regulator.find((r) => r.tier === 2)!;
+    assert.equal(t2.mintMult, 1.05);
+    assert.ok(t2.destroyed >= 0 && t2.minted >= 0);
+    assert.deepEqual(x.loot.legendary, { tokens: 0, made: 0 });
+    assert.equal("onchain" in x.market, false);
   });
 });
 

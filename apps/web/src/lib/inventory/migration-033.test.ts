@@ -110,6 +110,44 @@ test("033 closes the old economy once: CR lots, lost pool, treasury, onchain; AL
   assert.deepEqual(bad, []);
 });
 
+test("033 binds the Raider kit's items bought before loot v2 (decision 22), found by their store grant; other store gear stays tradable", async () => {
+  const a = await makeUser(db);
+  /** A paid store intent for `product` and its granted items (lib/store/grant.ts: origin primary_sale, 'grant' store:<intent>). */
+  const buy = async (product: string, defs: string[]) => {
+    const r = await db.execute<{ id: string }>(sql`
+      insert into spoils_intents (user_id, reason, ref_id, season_id, amount_base, splits, status, expires_at)
+      values (${a}, 'store', ${`${product}.${crypto.randomUUID()}`}, 's0', 1000, '[]'::jsonb, 'granted', now() + interval '1 day')
+      returning id`);
+    const intent = r.rows[0]!.id;
+    const ids: string[] = [];
+    for (const def of defs) {
+      const [it] = await db.insert(items).values({ defId: def, rarity: 1, durability: 100, state: "in_stash", ownerId: a, origin: "primary_sale", lockRaids: 0 }).returning({ id: items.id });
+      await db.insert(itemEvents).values({ itemId: it!.id, toState: "in_stash", toOwner: a, reason: "grant", refId: `store:${intent}`, durability: 100 });
+      ids.push(it!.id);
+    }
+    return ids;
+  };
+  const kit = await buy("raider_kit", ["smg", "armor_2", "backpack_2"]);
+  const [lone] = await buy("armor_2", ["armor_2"]);
+  // One kit item is on a P2P lot nobody pays for: cancelled first, then bound.
+  await db.update(items).set({ state: "listed" }).where(eq(items.id, kit[0]!));
+  const [lot] = await db.insert(spoilsListings).values({ itemId: kit[0]!, sellerId: a, template: "smg", priceSpoils: 1000, expiresAt: later() }).returning({ id: spoilsListings.id });
+
+  await pool.query(MIGRATION);
+
+  for (const id of kit) {
+    const it = await state(id);
+    assert.deepEqual([it.state, it.bound], ["in_stash", true], id);
+  }
+  assert.deepEqual(await reasons(kit[0]!), ["p2p_cancel", "v2_kit_bound"]);
+  assert.deepEqual(await reasons(kit[1]!), ["v2_kit_bound"]);
+  assert.equal((await db.select().from(spoilsListings).where(eq(spoilsListings.id, lot!.id)))[0]!.status, "cancelled");
+  assert.deepEqual([(await state(lone!)).bound, await reasons(lone!)], [false, []], "a single store armor is not the kit");
+  const n = (await db.select().from(itemEvents)).length;
+  await pool.query(MIGRATION);
+  assert.equal((await db.select().from(itemEvents)).length, n, "a re-run binds nothing twice");
+});
+
 test("033 on a database with nothing to close changes nothing", async () => {
   const a = await makeUser(db);
   const kept = await row({ state: "in_stash", owner: a });
