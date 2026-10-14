@@ -4,11 +4,16 @@
 // world is empty: web → hosts → iDos shell switch. Used by deploy/scripts/maintenance.sh.
 //
 //   node deploy/scripts/maintenance-plan.mjs <at, ISO 8601 UTC> [--now <ISO>] [--short-notice] [--json]
+//   node deploy/scripts/maintenance-plan.mjs --phase '<stored JSON>' [--now <ISO>]
 //
 // Prints the timeline (or the stored value as JSON with --json). Exit 1 when the time is invalid, in
-// the past, or closer than the banner lead without --short-notice. Plain Node 20, no dependencies.
+// the past, or closer than the banner lead without --short-notice. --phase prints the phase a stored
+// value is in now (none / announced / closing / deploying), or `malformed` (exit 1) when the web would
+// read it as no window at all. Plain Node 20, no dependencies.
 // The two numbers mirror MAINTENANCE (a test keeps them equal): this runs on the VPS host, where the
-// shared package is not built.
+// shared package is not built. parseWindow / phaseAt are the reference reading of the stored value: the
+// web's reader (lib/maintenance/window.ts, HEX_WORLD_PLAN §5 п. 86 — not on hex-world yet) must agree
+// with them (deploy-db.test.mjs checks both on a real database).
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -49,7 +54,53 @@ export function planWindow(at, now, { shortNotice = false } = {}) {
   };
 }
 
+function isoMs(v) {
+  if (typeof v !== "string") return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+}
+
+/**
+ * The stored economy_params.maintenance value as epoch ms, or null when it is missing or malformed
+ * (the web then reads no window: no banner, the lobby stays open).
+ * @returns {{ at: number, bannerFrom: number, lobbyCloseAt: number, note: string | null } | null}
+ */
+export function parseWindow(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const at = isoMs(value.at);
+  const bannerFrom = isoMs(value.bannerFrom);
+  const lobbyCloseAt = isoMs(value.lobbyCloseAt);
+  if (at == null || bannerFrom == null || lobbyCloseAt == null) return null;
+  if (!(bannerFrom <= lobbyCloseAt && lobbyCloseAt <= at)) return null;
+  return { at, bannerFrom, lobbyCloseAt, note: typeof value.note === "string" && value.note ? value.note : null };
+}
+
+/** none → announced (bannerFrom) → closing (lobbyCloseAt) → deploying (at, until `cancel`). */
+export function phaseAt(w, now) {
+  if (!w || now < w.bannerFrom) return "none";
+  if (now < w.lobbyCloseAt) return "announced";
+  if (now < w.at) return "closing";
+  return "deploying";
+}
+
 function main(argv) {
+  if (argv[0] === "--phase") {
+    let value;
+    try {
+      value = JSON.parse(argv[1] ?? "");
+    } catch {
+      value = null;
+    }
+    const nowArg = argv[2] === "--now" ? argv[3] : null;
+    const now = nowArg ? parseUtc(nowArg) : Date.now();
+    if (now == null) {
+      console.error("[maintenance] --now must be ISO 8601 UTC");
+      return 3;
+    }
+    const w = parseWindow(value);
+    console.log(w ? phaseAt(w, now) : "malformed");
+    return w ? 0 : 1;
+  }
   let atArg = null;
   let nowArg = null;
   let shortNotice = false;

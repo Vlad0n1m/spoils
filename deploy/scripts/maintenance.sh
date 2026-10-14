@@ -4,18 +4,21 @@
 # bluegreen.sh instead.
 #
 #   maintenance.sh plan <at>                        timeline only (banner T−24h, lobby close T−55m, deploy T)
-#   maintenance.sh schedule <at> [--short-notice] [--note <text>]
+#   maintenance.sh schedule <at> [--short-notice] [--note <text>] [--without-reader]
 #                                                  store the window: economy_params key `maintenance`
 #                                                  = {"at","bannerFrom","lobbyCloseAt","note"} + an
-#                                                  admin_audit row. The web's reader (GET /api/maintenance,
-#                                                  lib/maintenance/window.ts — branch wp-17-maintenance-web
-#                                                  on main, HEX_WORLD_PLAN §5 п. 86) shows the banner from
-#                                                  bannerFrom and closes the lobby from lobbyCloseAt
-#                                                  (rejoins and admins only) until `cancel`. schedule and
-#                                                  status probe that reader and warn when the running web
-#                                                  has none: then nothing reads the window
+#                                                  admin_audit row. A web reader (GET /api/maintenance;
+#                                                  proposed in HEX_WORLD_PLAN §5 п. 86, NOT on hex-world
+#                                                  or main yet) would show the banner from bannerFrom and
+#                                                  close the lobby from lobbyCloseAt until `cancel`.
+#                                                  schedule probes the running web first and REFUSES
+#                                                  (exit 2, nothing stored) when it has no reader: the
+#                                                  window would close nothing and wait-empty would never
+#                                                  see an empty world. --without-reader stores it anyway
+#                                                  (an announcement only; close the lobby another way)
 #   maintenance.sh cancel                          remove the window (+ admin_audit row): the lobby opens
-#   maintenance.sh status                          the window, the web reader, players and hops in the
+#   maintenance.sh status                          the window and its phase, the web reader (and whether
+#                                                  it reports the same phase), players and hops in the
 #                                                  world, rooms per host
 #   maintenance.sh wait-empty [--timeout-min N]    until no player is in a raid, no hop is in flight and
 #                                                  no blue/green host runs a room (default 60)
@@ -29,7 +32,7 @@
 # bluegreen.sh web → bluegreen.sh up <the other colour> → smoke as admin → iDos shell switch → cancel.
 # <at> is ISO 8601 UTC (2026-11-02T03:00:00Z). Env: DATABASE_URL (optional, lib.sh);
 # MAINTENANCE_READER_URL (default http://127.0.0.1:3000/api/maintenance, the web container on the VPS;
-# "-" skips the probe).
+# "-" skips the probe: the operator vouches that the reader runs).
 set -euo pipefail
 SCRIPT_NAME=maintenance
 # shellcheck source=lib.sh
@@ -56,23 +59,26 @@ reader_state() {
       phase="$(printf '%s' "$body" | sed -n 's/.*"phase":"\([a-z]*\)".*/\1/p')"
       echo "ok (phase ${phase:-?})"
       ;;
-    404) echo "MISSING: $READER_URL answers 404 — the running web has no maintenance reader (branch wp-17-maintenance-web)" ;;
+    404) echo "MISSING: $READER_URL answers 404 — the running web has no maintenance reader (HEX_WORLD_PLAN §5 п. 86)" ;;
     *) echo "HTTP $code from $READER_URL" ;;
   esac
 }
 
-# warn_reader: the probe in a line; anything but ok is a loud warning (the banner and the lobby close
-# will not happen) — not a refusal: the window may be stored before the reader is deployed.
+# reader_ok: the probe found a reader (or the operator vouched for it with MAINTENANCE_READER_URL=-).
+reader_ok() {
+  case "$1" in ok*|"not probed"*) return 0 ;; *) return 1 ;; esac
+}
+
+# warn_reader [<probe line>]: the probe in a line; anything but ok is a loud warning (the banner and the
+# lobby close will not happen).
 warn_reader() {
-  local r
-  r="$(reader_state)"
-  case "$r" in
-    ok*|"not probed"*) say "web reader: $r" ;;
-    *)
-      warn "web reader: $r"
-      warn "WARNING: no banner and no lobby close until a web with GET /api/maintenance runs (HEX_WORLD_PLAN §3 phase A p. 5)"
-      ;;
-  esac
+  local r="${1:-$(reader_state)}"
+  if reader_ok "$r"; then
+    say "web reader: $r"
+  else
+    warn "web reader: $r"
+    warn "WARNING: no banner and no lobby close until a web with GET /api/maintenance runs (HEX_WORLD_PLAN §5 п. 86, §3 phase A p. 5)"
+  fi
 }
 
 cmd_plan() {
@@ -80,18 +86,29 @@ cmd_plan() {
 }
 
 cmd_schedule() {
-  local at="" short="" note=""
+  local at="" short="" note="" without_reader=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --short-notice) short="--short-notice"; shift ;;
       --note) note="${2:?--note needs a text}"; shift 2 ;;
+      --without-reader) without_reader=1; shift ;;
       *) [ -z "$at" ] || die "unexpected argument $1" 3; at="$1"; shift ;;
     esac
   done
   [ -n "$at" ] || die "schedule <at, ISO 8601 UTC>" 3
-  local value
+  local value r
   # shellcheck disable=SC2086
   value="$(run_node deploy/scripts/maintenance-plan.mjs "$at" $short --json)" || die "not scheduled" 1
+  # The reader first: a window nobody reads shows no banner and closes no lobby, so players keep
+  # entering until stop-hosts and wait-empty never sees an empty world.
+  r="$(reader_state)"
+  if ! reader_ok "$r"; then
+    warn "web reader: $r"
+    if [ -z "$without_reader" ]; then
+      die "not scheduled: the running web does not read the window (no banner, no lobby close). Deploy the reader first (HEX_WORLD_PLAN §5 п. 86, §3 phase A p. 5), or pass --without-reader to store an announcement only" 2
+    fi
+    warn "--without-reader: storing the window anyway. NO banner and NO lobby close: close the lobby another way before lobbyCloseAt, or wait-empty will not finish"
+  fi
   run_node deploy/scripts/maintenance-plan.mjs "$at" $short
   psql_run -v value="$value" -v note="$note" -f - <<'SQL'
 begin;
@@ -105,8 +122,13 @@ select 'ops', 'maintenance.schedule', 'economy_params.maintenance', (select valu
        (select value from economy_params where key = 'maintenance'), nullif(:'note', '');
 commit;
 SQL
-  say "scheduled: economy_params.$KEY set (the web shows the banner from bannerFrom, closes the lobby at lobbyCloseAt)"
-  warn_reader
+  if reader_ok "$r"; then
+    say "scheduled: economy_params.$KEY set (the web shows the banner from bannerFrom, closes the lobby at lobbyCloseAt)"
+    say "web reader: $r"
+  else
+    say "scheduled: economy_params.$KEY set — an announcement only, nothing reads it"
+    warn_reader "$r"
+  fi
   say "next: deploy/scripts/migrate.sh with the release's migrations, well before lobbyCloseAt"
 }
 
@@ -131,10 +153,27 @@ host_rooms() {
 }
 
 cmd_status() {
-  local w
+  local w phase r reader_phase
   w="$(db_value "select value::text from economy_params where key = 'maintenance'")"
-  if [ -n "$w" ]; then say "window: $w"; else say "no maintenance window"; fi
-  warn_reader
+  r="$(reader_state)"
+  if [ -n "$w" ]; then
+    say "window: $w"
+    if phase="$(run_node deploy/scripts/maintenance-plan.mjs --phase "$w")"; then
+      say "phase by the stored window: $phase"
+    else
+      warn "WARNING: the stored window is malformed: the web reads it as no window (no banner, lobby open). Schedule it again or cancel"
+      phase=none
+    fi
+  else
+    say "no maintenance window"
+    phase=none
+  fi
+  warn_reader "$r"
+  # The reader caches the window up to 5 s, so a phase boundary may show here for a moment.
+  reader_phase="$(printf '%s' "$r" | sed -n 's/^ok (phase \([a-z]*\))$/\1/p')"
+  if [ -n "$reader_phase" ] && [ "$reader_phase" != "$phase" ]; then
+    warn "WARNING: the web reader reports phase $reader_phase, the stored window says $phase (clock, cache or a reader that reads it differently)"
+  fi
   say "players in a raid + hops in flight: $(in_world)"
   say "running rooms per host:"
   rooms_per_host | sed 's/^/  /'
@@ -186,11 +225,11 @@ cmd_stop_hosts() {
   say "every game host is down. Next: bluegreen.sh web, then bluegreen.sh up $next (the release before stays in spoils-game:${live:-steppe}$( [ -n "$live" ] && echo " and spoils-game:previous"))"
 }
 
-[ $# -ge 1 ] || { sed -n '2,32p' "$0"; exit 3; }
+[ $# -ge 1 ] || { sed -n '2,35p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
-  -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
   wait-empty|stop-hosts) load_model ;;
 esac
 case "$cmd" in

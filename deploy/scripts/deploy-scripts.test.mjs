@@ -705,26 +705,66 @@ describe("maintenance.sh", () => {
   beforeEach(() => setup({}));
   const W = { at: "2026-11-02T03:00:00.000Z" };
 
-  test("schedule and status probe the web's reader: none running or a web without it is a loud warning, not a refusal", async () => {
+  const storedWrites = (calls) => calls.filter((c) => c.tool === "psql" && c.args.includes("-f")).length;
+  /** A window stored now + `hours` ahead, as schedule writes it (ISO strings). */
+  const stored = (hours) => {
+    const at = Date.now() + hours * 3_600_000;
+    return { at: new Date(at).toISOString(), bannerFrom: new Date(at - 86_400_000).toISOString(), lobbyCloseAt: new Date(at - 55 * 60_000).toISOString() };
+  };
+
+  test("schedule refuses a web without the reader (404) or no web at all: nothing stored; --without-reader stores an announcement", async () => {
     const web = await fakeWeb();
     try {
       const at = new Date(Date.now() + 3 * 86_400_000);
       at.setUTCSeconds(0, 0);
       const iso = at.toISOString().replace(".000Z", "Z");
+      for (const url of [`${web.base}/old`, "http://127.0.0.1:9/api/maintenance"]) {
+        runEnv = { MAINTENANCE_READER_URL: url };
+        const refused = run("maintenance.sh", "schedule", iso);
+        assert.equal(refused.code, 2, refused.out);
+        assert.match(refused.out, /web reader: (MISSING: .*answers 404|unreachable)/);
+        assert.match(refused.out, /not scheduled: the running web does not read the window/);
+        assert.equal(storedWrites(refused.calls), 0, "nothing written to economy_params");
+      }
       runEnv = { MAINTENANCE_READER_URL: `${web.base}/old` };
-      const old = run("maintenance.sh", "schedule", iso);
-      assert.equal(old.code, 0, old.out);
-      assert.match(old.out, /web reader: MISSING: .*answers 404/);
-      assert.match(old.out, /WARNING: no banner and no lobby close/);
+      const anyway = run("maintenance.sh", "schedule", iso, "--without-reader");
+      assert.equal(anyway.code, 0, anyway.out);
+      assert.equal(storedWrites(anyway.calls), 1);
+      assert.match(anyway.out, /--without-reader: storing the window anyway\. NO banner and NO lobby close/);
+      assert.match(anyway.out, /an announcement only, nothing reads it/);
+      runEnv = { MAINTENANCE_READER_URL: `${web.base}/ok` };
+      const ok = run("maintenance.sh", "schedule", iso);
+      assert.equal(ok.code, 0, ok.out);
+      assert.equal(storedWrites(ok.calls), 1);
+      assert.match(ok.out, /web reader: ok \(phase announced\)/);
+      assert.doesNotMatch(ok.out, /WARNING/);
+    } finally {
+      web.stop();
+    }
+  });
+
+  test("status: the phase of the stored window, the reader's phase next to it; a malformed window and a missing reader are loud", async () => {
+    const web = await fakeWeb();
+    try {
+      setup({ maintenance: stored(3) }); // banner on, lobby still open: announced
       runEnv = { MAINTENANCE_READER_URL: `${web.base}/ok` };
       const ok = run("maintenance.sh", "status");
       assert.equal(ok.code, 0, ok.out);
+      assert.match(ok.out, /phase by the stored window: announced/);
       assert.match(ok.out, /web reader: ok \(phase announced\)/);
       assert.doesNotMatch(ok.out, /WARNING/);
+      setup({ maintenance: stored(0.5) }); // inside the last 55 min: closing — the reader says announced
+      runEnv = { MAINTENANCE_READER_URL: `${web.base}/ok` };
+      const differ = run("maintenance.sh", "status");
+      assert.match(differ.out, /phase by the stored window: closing/);
+      assert.match(differ.out, /WARNING: the web reader reports phase announced, the stored window says closing/);
+      setup({ maintenance: { at: "2026-11-02T03:00:00.000Z" } });
       runEnv = { MAINTENANCE_READER_URL: "http://127.0.0.1:9/api/maintenance" };
-      const down = run("maintenance.sh", "status");
-      assert.equal(down.code, 0, down.out);
-      assert.match(down.out, /web reader: unreachable/);
+      const bad = run("maintenance.sh", "status");
+      assert.equal(bad.code, 0, bad.out);
+      assert.match(bad.out, /WARNING: the stored window is malformed: the web reads it as no window/);
+      assert.match(bad.out, /web reader: unreachable/);
+      assert.match(bad.out, /WARNING: no banner and no lobby close/);
     } finally {
       web.stop();
     }
