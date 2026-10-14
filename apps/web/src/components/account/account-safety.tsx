@@ -141,7 +141,7 @@ function PayoutSection() {
   return (
     <>
       <p className="font-body text-sm text-white/80">
-        Season prizes of the top 3 guilds are paid here: the SPOILS share to this address, the medal NFT to your Solana wallet.
+        If your guild wins a season prize, your SPOILS share is paid here and the medal NFT goes to your Solana wallet.
       </p>
       <p className="font-body rounded-lg bg-white/[0.06] px-3 py-2 text-sm text-white">
         {dto.kind === "sol" && dto.dest ? (
