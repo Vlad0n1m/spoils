@@ -37,6 +37,57 @@ export function guardedPrice(samples: readonly PriceSample[], spotUsd: number, n
   return { ok: true, usd: Math.min(spotUsd, twap30, twap6h), twap30, twap6h };
 }
 
+/**
+ * A price-jump hour (HW §10.14 "часы скачков"): some sample of the last JUMP_HOUR_MS sat more than JUMP_MAX off the
+ * TWAP 30 min of the samples up to it (only samples with a full short window — MIN_SAMPLES — count). Pure.
+ */
+export function inJumpHour(samples: readonly PriceSample[], nowMs: number): boolean {
+  const g = PRICE_GUARD;
+  const xs = samples.filter((x) => Number.isFinite(x.usd) && x.usd > 0 && x.at <= nowMs && x.at > nowMs - g.JUMP_HOUR_MS - g.TWAP_SHORT_MS).sort((a, b) => a.at - b.at);
+  let lo = 0;
+  let sum = 0;
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i]!;
+    sum += x.usd;
+    while (xs[lo]!.at <= x.at - g.TWAP_SHORT_MS) sum -= xs[lo++]!.usd;
+    const n = i - lo + 1;
+    if (x.at <= nowMs - g.JUMP_HOUR_MS || n < g.MIN_SAMPLES) continue;
+    if (Math.abs(x.usd / (sum / n) - 1) > g.JUMP_MAX) return true;
+  }
+  return false;
+}
+
+/** A USD price as a player sees it before buying: the same guarded price an intent converts at, or the pause. */
+export interface GuardedQuote {
+  /** USD per SPOILS the next intent would convert at; null = no price, or paused. */
+  usd: number | null;
+  /** The guard refuses new USD intents now (`Token price is moving — try again in a few minutes`). */
+  moving: boolean;
+}
+
+/** Pure: the quote of `spotUsd` with the guard's `samples` (null = the guard is off). */
+export function quoteGuarded(samples: readonly PriceSample[] | null, spotUsd: number | null, nowMs: number): GuardedQuote {
+  if (spotUsd === null || !(spotUsd > 0) || !Number.isFinite(spotUsd)) return { usd: null, moving: false };
+  if (samples === null) return { usd: spotUsd, moving: false };
+  const g = guardedPrice(samples, spotUsd, nowMs);
+  return g.ok ? { usd: g.usd, moving: false } : { usd: null, moving: true };
+}
+
+/**
+ * The quote the store (and any USD price shown in SPOILS) shows: the live spot through the same guard createIntent
+ * applies (min(spot, TWAP 30 min, TWAP 6 h); the pause on a jump or without samples), so the SPOILS shown are the
+ * SPOILS asked. `samples` as in CreateDeps (default: spoils_price_samples when the guard is on).
+ */
+export async function guardedQuote(
+  db: Pick<Db, "execute">,
+  spot: { usd: number } | null,
+  now: Date,
+  samples?: (() => Promise<readonly PriceSample[]>) | null,
+): Promise<GuardedQuote> {
+  const src = samples === undefined ? (priceGuardEnabled() ? () => recentSamples(db, now) : null) : samples;
+  return quoteGuarded(src ? await src() : null, spot?.usd ?? null, now.getTime());
+}
+
 /** Is the guard on (SPOILS_PRICE_GUARD, default on)? */
 export function priceGuardEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
   return env.SPOILS_PRICE_GUARD?.trim() !== "0";

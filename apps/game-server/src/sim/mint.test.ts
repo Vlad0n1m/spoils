@@ -72,7 +72,7 @@ function mintedUids(m: Match): string[] {
   return [...m.mint.info.keys()];
 }
 
-test("budget (HW §10.5): credited CREDIT_AFTER_MS after the entry at the smaller stake reading, once per user per room; BASE only from q ≥ 2", () => {
+test("budget (HW §10.5): credited CREDIT_AFTER_MS after the entry at the smaller stake reading, once per session (a re-entry is a new session, a reconnect is not); BASE only from q ≥ 2", () => {
   const { m, wall } = richRoom(CORNERS);
   const a = rich(m, "ua");
   const b = rich(m, "ub");
@@ -88,21 +88,31 @@ test("budget (HW §10.5): credited CREDIT_AFTER_MS after the entry at the smalle
   assert.equal(m.mint.creditedCount(), 3, "every session alive at CREDIT_AFTER_MS");
   assert.ok(Math.abs(m.mint.budget() - STEPPE_BUDGET.PER_ARRIVAL) < 1e-9, `q = 1: no BASE, B = 0.6 (got ${m.mint.budget()})`);
 
-  // a dies and re-enters with a new rifle: the same user is never credited twice in one room.
+  // A reconnect keeps the session (the same runtime and entry): no second credit.
+  m.attachHuman("ua", "sess-a1");
+  m.detach("sess-a1");
+  m.attachHuman("ua", "sess-a2");
+  jump(m, wall, BUDGET.CREDIT_AFTER_MS + 1000);
+  assert.equal(m.mint.creditedCount(), 3, "a reconnect is no new arrival");
+  // a dies and re-enters with a new rifle: a new session (entry), credited again at its own stake → q = 2,
+  // BASE min(4, q − 1) = 1.
   killPlayer(m, a, null, "rifle");
-  rich(m, "ua");
+  const a2 = rich(m, "ua");
+  assert.notEqual(a2.entryId, a.entryId);
   jump(m, wall, BUDGET.CREDIT_AFTER_MS + 1000);
-  assert.equal(m.mint.creditedCount(), 3, "re-entry: no second credit");
-  // A second staked user: q = 2 → BASE min(4, 1) = 1.
-  rich(m, "uc");
-  jump(m, wall, BUDGET.CREDIT_AFTER_MS + 1000);
-  assert.equal(m.mint.creditedCount(), 4);
+  assert.equal(m.mint.creditedCount(), 4, "re-entry after a death: the new session is credited");
   assert.ok(Math.abs(m.mint.budget() - (1 + 2 * STEPPE_BUDGET.PER_ARRIVAL)) < 1e-9, `B = 1 + 2 × 0.6 (got ${m.mint.budget()})`);
+  // f's first session was credited at s = 0 on the free kit; f dies and comes back with a rifle: credited at s = 1.
+  killPlayer(m, f, null, "rifle");
+  rich(m, "uf");
+  jump(m, wall, BUDGET.CREDIT_AFTER_MS + 1000);
+  assert.equal(m.mint.creditedCount(), 5, "a staked second session of a free-kit first one");
+  assert.ok(Math.abs(m.mint.budget() - (2 + 3 * STEPPE_BUDGET.PER_ARRIVAL)) < 1e-9, `q = 3: B = 2 + 3 × 0.6 (got ${m.mint.budget()})`);
   // Died before its credit: no credit.
   const d = rich(m, "ud");
   killPlayer(m, d, null, "rifle");
   jump(m, wall, BUDGET.CREDIT_AFTER_MS + 1000);
-  assert.equal(m.mint.creditedCount(), 4, "a session dead before CREDIT_AFTER_MS is never credited");
+  assert.equal(m.mint.creditedCount(), 5, "a session dead before CREDIT_AFTER_MS is never credited");
 });
 
 test("placement (HW §10.5): PLACE_AFTER_MS after the credit, one per untouched container, slots ≤ floor(B); the wipe creates nothing more and reports the account", () => {

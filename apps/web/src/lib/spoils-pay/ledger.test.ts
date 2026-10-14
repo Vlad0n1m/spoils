@@ -32,7 +32,8 @@ import {
 } from "./ledger";
 import type { PayRpc, SignatureStatus } from "./rpc";
 import { p2pSplits, payMemo, usdCentsToSpoils } from "./rules";
-import { PRICE_GUARD, guardedPrice, priceGuardEnabled, samplePrice } from "./price-guard";
+import { PRICE_GUARD, guardedPrice, inJumpHour, priceGuardEnabled, quoteGuarded, samplePrice } from "./price-guard";
+import { PARAM, setParam } from "../economy/params";
 import { SHOP_GUARD } from "@extract/shared";
 import { spoilsPriceSamples } from "../../db/schema";
 import { paymentTxFixture, type FixtureLeg } from "./test-fixtures";
@@ -467,6 +468,57 @@ test("price guard in createIntent: samples from spoils_price_samples; a pumped s
   // A P2P price in whole SPOILS needs no price at all.
   const p2p = await createIntent(db, { userId: u.id, reason: "test", refId: "g4", spoils: 1000 }, { cfg: CFG, now: () => NOW });
   assert.equal(p2p.spoils, "1000");
+});
+
+test("price guard (pure): a price-jump hour is the hour after a sample that sat over JUMP_MAX off its own TWAP 30 min; the quote is the price an intent converts at", () => {
+  const t = NOW.getTime();
+  const steadyAll = steady(1, 0, 360);
+  assert.equal(inJumpHour(steadyAll, t), false);
+  const jumped = steadyAll.map((x) => (x.at === t - 40 * 60_000 ? { ...x, usd: 2 } : x));
+  assert.equal(inJumpHour(jumped, t), true, "a ×2 sample 40 minutes ago");
+  assert.equal(inJumpHour(jumped, t + 21 * 60_000), false, "an hour after it");
+  const small = steadyAll.map((x) => (x.at === t - 40 * 60_000 ? { ...x, usd: 1 + PRICE_GUARD.JUMP_MAX * 0.9 } : x));
+  assert.equal(inJumpHour(small, t), false, "inside the band is no jump");
+  // The early samples of a fresh history (fewer than MIN_SAMPLES in their window) never count as a jump.
+  assert.equal(inJumpHour([...steady(1, 0, 5), { at: t - 5 * 60_000, usd: 3 }], t), false);
+  // Quote: the guarded price, the pause, no price, the guard off.
+  assert.deepEqual(quoteGuarded(steadyAll, 1.1, t), { usd: 1, moving: false });
+  assert.deepEqual(quoteGuarded(steadyAll, 0.9, t), { usd: 0.9, moving: false });
+  assert.deepEqual(quoteGuarded(steadyAll, 2, t), { usd: null, moving: true });
+  assert.deepEqual(quoteGuarded([], 1, t), { usd: null, moving: true }, "no samples: paused like createIntent");
+  assert.deepEqual(quoteGuarded(steadyAll, null, t), { usd: null, moving: false });
+  assert.deepEqual(quoteGuarded(null, 2, t), { usd: 2, moving: false }, "guard off: the spot");
+});
+
+test("price guard in createIntent: in a price-jump hour the open USD intents are capped by intent_jump_cap_cents (0 = no cap)", async () => {
+  const u = await userWithWallet();
+  const v = await userWithWallet();
+  const mk = (userId: string, refId: string, usdCents: number) =>
+    createIntent(db, { userId, reason: "test", refId, usdCents }, { cfg: CFG, price: async () => PRICE, now: () => NOW });
+  // Six steady hours with one ×2 sample 40 minutes ago: the spot is back (the guard lets intents through), but it is
+  // a price-jump hour.
+  const samples = steady(PRICE.usd, 0, 360).map((x) => (x.at === NOW.getTime() - 40 * 60_000 ? { ...x, usd: x.usd * 2 } : x));
+  assert.ok(inJumpHour(samples, NOW.getTime()));
+  await db.insert(spoilsPriceSamples).values(samples.map((x) => ({ at: new Date(x.at), usdPerSpoils: x.usd, source: "test" })));
+  try {
+    await mk(u.id, "j0", 1000);
+    await mk(v.id, "j0v", 5000);
+    assert.ok((await mk(u.id, "j0x", 1000)).spoils, "no cap set (0): as before");
+    await db.execute(sql`update spoils_intents set status = 'cancelled' where ref_id in ('j0v', 'j0x')`);
+    await setParam(db, PARAM.INTENT_JUMP_CAP_CENTS, 2500);
+    await mk(v.id, "j1", 1000); // open 2 000 ≤ 2 500
+    await rejects(mk(u.id, "j2", 1000), "no_price"); // 3 000 > 2 500
+    await assert.rejects(mk(u.id, "j2b", 1000), (e: unknown) => e instanceof PayError && e.message === SHOP_GUARD.INTENT_PAUSED_LABEL);
+    assert.equal((await mk(u.id, "j0", 1000)).spoils, "2500000", "an existing intent comes back whatever the cap");
+    await mk(u.id, "j3", 500); // exactly the cap
+    // An expired intent is not open any more; P2P intents (whole SPOILS) are never capped.
+    await db.execute(sql`update spoils_intents set expires_at = ${new Date(NOW.getTime() - 1)} where ref_id = 'j1'`);
+    await mk(v.id, "j4", 1000);
+    await rejects(mk(v.id, "j5", 1), "no_price");
+    assert.equal((await createIntent(db, { userId: u.id, reason: "test", refId: "j6", spoils: 1000 }, { cfg: CFG, now: () => NOW })).spoils, "1000");
+  } finally {
+    await setParam(db, PARAM.INTENT_JUMP_CAP_CENTS, 0);
+  }
 });
 
 test("spoils-price cron: one sample a run with its source (DBC pool, Jupiter fallback), nothing without a price, samples older than a day pruned", async () => {

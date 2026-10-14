@@ -35,8 +35,9 @@
 // - kit: the best gear the player owns (weapon, armor, backpack; Worn and bound gear too). A spender may buy gear in the SPOILS
 //   store (--store-p, once a day while they hold no tradable stake): the Raider kit (bound) or a tradable starter
 //   set at store prices (STORE.LOCK_RAIDS lock); otherwise the free kit. The CR traders sell no gear (loot v2);
-// - the room's tradable budget (HW §10.5): an entry alive BUDGET.CREDIT_AFTER_MS on the map is credited once per
-//   user per map at its stake (stakeCentsOf of the equipped unbound gear, against STAKE.FULL[STEPPE_BUDGET.TIER]);
+// - the room's tradable budget (HW §10.5): an entry alive BUDGET.CREDIT_AFTER_MS on the map is credited once (one entry =
+//   one session; a re-entry after a death or an extract is a new session) at its stake (stakeCentsOf of the equipped
+//   unbound gear, against STAKE.FULL[STEPPE_BUDGET.TIER]);
 //   B = budgetSlots(steppeBudgetParams(), credits, mint_mult, MAP_MS) (q rule, taper, CAP). Mints are placed
 //   BUDGET.PLACE_AFTER_MS after each credit from what is free, rolled by the real rollMint over the placement
 //   weights of the map's containers (a still-locked room is no target) and priced by fitSlots; the event boss's
@@ -637,13 +638,11 @@ function run(name, o = {}) {
     }
 
     // ---- the room's budget (every entry's timing is final now): credits, placement, the boss bag
+    // One credit per session (entry): the game server's MintSystem keys it by entry id (sim/mint.ts).
     const credits = [];
-    const creditedUser = new Set();
     for (const e of [...ents].sort((a, b) => a.t0 - b.t0)) {
       const tc = e.t0 + CREDIT_MIN;
       if (e.kind === "afk" ? false : e.t1 < tc) continue;
-      if (creditedUser.has(e.p)) continue;
-      creditedUser.add(e.p);
       credits.push({ stakeCents: e.stake, atMs: tc * MIN, tc });
     }
     tot.credits += credits.length; d.credits += credits.length;

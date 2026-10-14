@@ -135,8 +135,17 @@ test("downgradeUnique steps rarity / level down to the bottom; fitSlots fits the
       }
     }
   }
-  // One slot at T1 (121 ¢): an epic rifle (1 000 ¢) ends as a common pistol (50 ¢).
+  // One slot at T1 (121 ¢): an epic rifle (1 000 ¢) ends as a common pistol (50 ¢), the only weapon that fits.
   assert.deepEqual(fitSlots({ def: "rifle", rarity: 2, dur: 80 }, 1, 1), { def: "pistol", rarity: 0, dur: 80 });
+  // One slot at T2 (227 ¢): a common rifle (250 ¢, 2 slots) becomes the dearest type that fits — an SMG or a
+  // shotgun (150 ¢), picked by the roll's durability — never the pistol; a common SMG keeps its type.
+  const t2 = [60, 61, 62, 63].map((dur) => fitSlots({ def: "rifle", rarity: 0, dur }, 1, 2));
+  assert.deepEqual(new Set(t2.map((x) => x!.def)), new Set(["shotgun", "smg"]));
+  for (const [i, x] of t2.entries()) assert.deepEqual(x, { def: x!.def, rarity: 0, dur: 60 + i });
+  assert.deepEqual(fitSlots({ def: "rifle", rarity: 0, dur: 60 }, 1, 2), t2[0], "deterministic");
+  assert.deepEqual(fitSlots({ def: "lmg", rarity: 1, dur: 70 }, 1, 2)?.rarity, 0, "an LMG (rare at least) steps to a common type");
+  assert.deepEqual(fitSlots({ def: "smg", rarity: 1, dur: 70 }, 1, 2), { def: "smg", rarity: 0, dur: 70 }, "the rarity steps first");
+  assert.equal(fitSlots({ def: "armor_1", rarity: 0 }, 0.5, 2), null);
   assert.equal(slotsOf([{ def: "rifle", rarity: 2 }, { def: "armor_1", rarity: 0 }], 2), slotPrice(1_000, 2) + 1);
 });
 

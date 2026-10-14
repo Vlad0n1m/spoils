@@ -8,9 +8,13 @@
  *
  *   B = min(CAP, max(0, min(BASE, q − 1)) + Σ PER_ARRIVAL · s_i · taper_i) · mint_mult   (budgetSlots)
  *
- * - Credited arrival: a session alive on the map BUDGET.CREDIT_AFTER_MS after its admission, once per
- *   user per room; s = stake share of the smaller of the two readings (admission and credit). q counts
- *   the credits with s ≥ STAKE.TRADABLE_MIN. The taper is BUDGET.TAPER at the credit's time.
+ * - Credited arrival: a session alive on the map BUDGET.CREDIT_AFTER_MS after its admission, the
+ *   session's first credit in this room (a session = one admitted entry, raid_entries.entry_id; a
+ *   reconnect keeps its runtime and is no new arrival; a re-entry after a death or an extract is a new
+ *   session and is credited again at its own stake); s = stake share of the smaller of the two
+ *   readings (admission and credit). q counts the credits with s ≥ STAKE.TRADABLE_MIN. The taper is
+ *   BUDGET.TAPER at the credit's time. The hexes key it by (session, tier): creditedTiers in the
+ *   TransitSnapshot (WP-8).
  * - Reserves first: the living event boss's bag, then every announced airdrop (in landing order), then
  *   locked rooms whose key is in play (in the order the keys appeared, BUDGET.STASH_RESERVES_PER_ROOM at once) reserve their price as the
  *   budget grows (planDrop rolls the drop's uniques at its announcement, keyAppeared the stash's when its
@@ -168,7 +172,8 @@ export class MintSystem {
   /** Junk CR of the T1/T2 bonus rolls this cycle (CR_FLOW.JUNK_BONUS_CR). */
   bonusCr = 0;
   private readonly arrivals: Arrival[] = [];
-  private readonly creditedUsers = new Set<string>();
+  /** Sessions credited in this room (entry ids; a legacy roster human: its user id). */
+  private readonly creditedSessions = new Set<string>();
   private n = 0;
   private nextTryAt = 0;
   private bag: BossBag | null = null;
@@ -278,8 +283,9 @@ export class MintSystem {
       a.done = true;
       const rt = a.rt;
       if (!rt.pub.alive || !rt.userId) continue;
-      if (this.creditedUsers.has(rt.userId)) continue;
-      this.creditedUsers.add(rt.userId);
+      const session = rt.entryId || rt.userId;
+      if (this.creditedSessions.has(session)) continue;
+      this.creditedSessions.add(session);
       const stakeCents = Math.min(a.stake0, stakeCentsOfRuntime(this.m, rt));
       this.credits.push({ stakeCents, atMs: clock, placeAt: clock + BUDGET.PLACE_AFTER_MS });
     }

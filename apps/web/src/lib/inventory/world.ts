@@ -47,17 +47,20 @@ export const LEGENDARY_REPORT_GRACE_MS = 15 * 60_000;
  * (match_results.payload.mint.legendary > 0, MatchEndReport.mint). A room that ended without a
  * legendary, a voided room and a room that never reported give their token back, so tokens keep
  * going round all day instead of the first 12 rooms after midnight taking them all. Each token mints
- * at most BUDGET.LEGENDARY_PER_T4_ROOM (1). Concurrent opens serialize on the day's advisory lock (a
- * 13th live token never goes out). One world server today (the Steppe): the count is global; the
- * hexes count per server (WP-7). Every Steppe shard holds a T4 zone (the Radar), so every room may get one.
+ * at most BUDGET.LEGENDARY_PER_T4_ROOM (1). The count is per world server (`raids.server_id`, the game
+ * server's GAME_SERVER_ID: the Steppe has one; a second deployment is a second world with its own day).
+ * Concurrent opens of one server serialize on its day's advisory lock (a 13th live token never goes
+ * out). The hexes (WP-7): if one world server's rooms open from several deployments, the key becomes the
+ * world server's id instead. Every Steppe shard holds a T4 zone (the Radar), so every room may get one.
  */
-async function issueLegendaryToken(tx: Tx, now: Date): Promise<string | null> {
+async function issueLegendaryToken(tx: Tx, now: Date, serverId: string): Promise<string | null> {
   const day = utcDay(now);
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`legendary-day:${day.toISOString().slice(0, 10)}`}))`);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`legendary-day:${serverId}:${day.toISOString().slice(0, 10)}`}))`);
   const r = await tx.execute<{ n: number }>(sql`
     select count(*)::int as n from raids r
     left join match_results mr on mr.match_id = r.match_id
-    where r.legendary_token is not null and r.started_at >= ${day} and r.started_at < ${new Date(day.getTime() + 86_400_000)}
+    where r.legendary_token is not null and r.server_id = ${serverId}
+      and r.started_at >= ${day} and r.started_at < ${new Date(day.getTime() + 86_400_000)}
       and (
         (r.status = 'running' and mr.match_id is null and r.ends_at > ${new Date(now.getTime() - LEGENDARY_REPORT_GRACE_MS)})
         or coalesce((mr.payload->'mint'->>'legendary')::int, 0) > 0
@@ -74,7 +77,7 @@ async function issueLegendaryToken(tx: Tx, now: Date): Promise<string | null> {
  */
 export async function openShard(db: Db, req: ShardOpenRequest, now = new Date()): Promise<ShardOpenResponse> {
   return db.transaction(async (tx) => {
-    const token = req.mode === "live" ? await issueLegendaryToken(tx, now) : null;
+    const token = req.mode === "live" ? await issueLegendaryToken(tx, now, req.serverId) : null;
     const ins = await tx
       .insert(raids)
       .values({

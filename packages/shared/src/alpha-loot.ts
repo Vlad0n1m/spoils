@@ -124,21 +124,33 @@ export function downgradeUnique(u: LootUnique): LootUnique | null {
   return def ? { ...u, def, rarity: gearRarity(def) } : null;
 }
 
+/** Every weapon type a mint can roll (MINT_TABLES.WEAPON_TYPES ∪ WEAPON_TYPES_LOW), each at its lowest rarity. */
+const WEAPON_FLOORS: ReadonlyArray<{ def: WeaponId; rarity: Rarity }> = [
+  ...new Set([...MINT_TABLES.WEAPON_TYPES, ...MINT_TABLES.WEAPON_TYPES_LOW].map((w) => w.weapon)),
+]
+  .sort()
+  .map((w) => ({ def: w, rarity: (WEAPONS[w].minRarity ?? 0) as Rarity }));
+
 /**
- * `u` priced into `freeSlots` budget slots of a room of slot-price tier `tier`: stepped down until
- * slotPrice(RV) fits; a weapon still too dear at its lowest rarity becomes a common pistol (the
- * cheapest weapon). null when not even one slot is free.
+ * `u` priced into `freeSlots` budget slots of a room of slot-price tier `tier` (HW §10.5): the rarity steps
+ * down until slotPrice(RV) fits. A weapon still too dear at its type's lowest rarity becomes the dearest
+ * weapon type that fits at its lowest rarity (on a T2 room with one slot a common rifle, revolver or sniper
+ * becomes an SMG or a shotgun; the pistol is the floor), its durability kept; between types of the same RV
+ * the roll's durability picks (even → the first by name), so the result stays deterministic. Gear that
+ * does not fit even at L1, and no free slot at all → null (the caller makes Worn and junk).
  */
 export function fitSlots(u: LootUnique, freeSlots: number, tier: TileTier): LootUnique | null {
   if (!(freeSlots >= 1)) return null;
   let cur: LootUnique | null = u;
   while (cur && slotPrice(rvCents(cur.def, cur.rarity), tier) > freeSlots) cur = downgradeUnique(cur);
   if (cur) return cur;
-  if (itemDef(u.def)?.cat === "weapon") {
-    const pistol: LootUnique = { def: "pistol", rarity: 0, ...(u.dur !== undefined ? { dur: u.dur } : {}) };
-    return slotPrice(rvCents("pistol", 0), tier) <= freeSlots ? pistol : null;
-  }
-  return null;
+  if (itemDef(u.def)?.cat !== "weapon") return null;
+  const fits = WEAPON_FLOORS.filter((w) => slotPrice(rvCents(w.def, w.rarity), tier) <= freeSlots);
+  if (fits.length === 0) return null;
+  const top = Math.max(...fits.map((w) => rvCents(w.def, w.rarity)));
+  const ties = fits.filter((w) => rvCents(w.def, w.rarity) === top);
+  const pick = ties[Math.floor(Math.abs(u.dur ?? 0)) % ties.length]!;
+  return { def: pick.def, rarity: pick.rarity, ...(u.dur !== undefined ? { dur: u.dur } : {}) };
 }
 
 /** Budget slots of a list of uniques (Σ slotPrice). */

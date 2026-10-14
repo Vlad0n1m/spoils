@@ -14,6 +14,12 @@ export const PARAM = {
    * answer 503 market_paused); cancelling a lot still works. 0 (default) = open.
    */
   MARKET_PAUSED: "market_paused",
+  /**
+   * Loot v2 intent price guard (HW §10.14, SHOP_GUARD.INTENT.JUMP_HOUR_MS): during the hour after a price jump,
+   * new USD intents are refused once the open ones (pending, not expired) would sum past this many US cents.
+   * A sum of money: Vlad's number, set by hand like the emergency mint_mult (public). 0 (default) = no cap.
+   */
+  INTENT_JUMP_CAP_CENTS: "intent_jump_cap_cents",
 } as const;
 
 /**
@@ -27,6 +33,7 @@ export function mintMultParam(tier: TileTier): string {
 const DEFAULTS: Record<string, number> = {
   [PARAM.AUTOSELL_MULT]: 1,
   [PARAM.MARKET_PAUSED]: 0,
+  [PARAM.INTENT_JUMP_CAP_CENTS]: 0,
   [mintMultParam(1)]: 1,
   [mintMultParam(2)]: 1,
   [mintMultParam(3)]: 1,

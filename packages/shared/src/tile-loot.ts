@@ -525,8 +525,11 @@ export const SHOP_GUARD = {
   /**
    * Intent price guard (shop, pass, guild): price = min(spot, TWAP 30 min, TWAP 6 h); no new intents
    * when |spot / TWAP30 − 1| > 15 % or < 20 samples in 30 min; intents live 5 min; a sample a minute.
+   * JUMP_HOUR_MS: the "price-jump hours" of the open-intent cap — the hour after any sample that sat more
+   * than JUMP_MAX off its own TWAP30. The cap itself is a sum of money (Vlad's): economy param
+   * intent_jump_cap_cents, 0 = no cap (the web's PARAM.INTENT_JUMP_CAP_CENTS).
    */
-  INTENT: { TWAP_SHORT_MS: 30 * MIN, TWAP_LONG_MS: 6 * 60 * MIN, JUMP_MAX: 0.15, MIN_SAMPLES: 20, TTL_MS: 5 * MIN, SAMPLE_EVERY_MS: MIN },
+  INTENT: { TWAP_SHORT_MS: 30 * MIN, TWAP_LONG_MS: 6 * 60 * MIN, JUMP_MAX: 0.15, MIN_SAMPLES: 20, TTL_MS: 5 * MIN, SAMPLE_EVERY_MS: MIN, JUMP_HOUR_MS: 60 * MIN },
   INTENT_PAUSED_LABEL: "Token price is moving — try again in a few minutes",
   /** lock_raids −1 per session at the final exit: legs ≥ 8 min in total and ≥ 3 min on a T2+ tile. */
   LOCK_RAIDS: { MIN_ONMAP_MS: 8 * MIN, MIN_DEEP_MS: 3 * MIN },

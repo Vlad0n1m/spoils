@@ -150,7 +150,7 @@ describe("raids/open", () => {
   /** A room opened at `at` whose wipe is 45 minutes later (a token counts while it may still mint). */
   const liveRoom = (at: Date, i: number) => shardReq({ cycleId: CYCLE + i, shard: 0, startsAt: at.getTime(), endsAt: at.getTime() + WORLD.CYCLE_MS });
 
-  test("legendary tokens: at most BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day, concurrent opens never issue one more; the next day has new ones", async () => {
+  test("legendary tokens: at most BUDGET.LEGENDARY_PER_SERVER_DAY a UTC day per world server, concurrent opens never issue one more; the next day and another server have new ones", async () => {
     const day = new Date("2026-10-14T23:00:00Z");
     const reqs = Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY + 3 }, (_, i) => liveRoom(day, i));
     const res = await Promise.all(reqs.map((r) => openShard(db, r, day)));
@@ -162,6 +162,11 @@ describe("raids/open", () => {
     assert.equal(Number(stored.rows[0]!.n), BUDGET.LEGENDARY_PER_SERVER_DAY);
     const next = await openShard(db, liveRoom(new Date("2026-10-15T00:01:00Z"), 99), new Date("2026-10-15T00:01:00Z"));
     assert.notEqual(next.legendaryToken, null, "a new UTC day");
+    // Per world server (raids.server_id): another deployment's world has its own day of tokens.
+    const other = await Promise.all(
+      Array.from({ length: BUDGET.LEGENDARY_PER_SERVER_DAY + 1 }, (_, i) => openShard(db, { ...liveRoom(day, 200 + i), serverId: "eu-2" }, day)),
+    );
+    assert.equal(other.filter((r) => r.legendaryToken !== null).length, BUDGET.LEGENDARY_PER_SERVER_DAY, "eu-2 counts its own");
   });
 
   test("legendary tokens count legendaries made: a room that ended without one, or never reported, gives its token back", async () => {

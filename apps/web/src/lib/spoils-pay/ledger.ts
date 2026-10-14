@@ -53,7 +53,8 @@ import {
 } from "./rules";
 import { buildPaymentTx } from "./tx";
 import { verifyPaymentTx, type VerifyCode } from "./verify";
-import { PRICE_GUARD, guardedPrice, priceGuardEnabled, recentSamples, type PriceSample } from "./price-guard";
+import { PRICE_GUARD, guardedPrice, inJumpHour, priceGuardEnabled, recentSamples, type PriceSample } from "./price-guard";
+import { PARAM, getNumberParam } from "../economy/params";
 
 /** Loot v2 (HW §10.14): an intent lives SHOP_GUARD.INTENT.TTL_MS (5 min; was 15). */
 export const INTENT_TTL_MS = PRICE_GUARD.TTL_MS;
@@ -242,18 +243,23 @@ export async function createIntent(db: Db, input: CreateIntentInput, deps: Creat
 
   let whole: number;
   let priceUsd: number | null = null;
+  /** The open-intent cap of a price-jump hour applies to this intent (HW §10.14): US cents, 0 = none. */
+  let jumpCap = 0;
   if (hasUsd) {
     if (!Number.isInteger(input.usdCents) || input.usdCents! <= 0) throw new PayError("bad_request", "Bad USD price.");
     const p = await deps.price?.();
     if (!p) throw new PayError("no_price", "The SPOILS price is not available right now. Try again in a minute.");
     // Loot v2 price guard (HW §10.14): min(spot, TWAP 30 min, TWAP 6 h); no new intent on a jump or
-    // without enough samples.
+    // without enough samples; in the hour after a jump, open USD intents are capped (PARAM.INTENT_JUMP_CAP_CENTS).
     let usd = p.usd;
     const samples = deps.samples === undefined ? (priceGuardEnabled() ? () => recentSamples(db, now) : null) : deps.samples;
     if (samples) {
-      const g = guardedPrice(await samples(), p.usd, now.getTime());
+      const list = await samples();
+      const g = guardedPrice(list, p.usd, now.getTime());
       if (!g.ok) throw new PayError("no_price", PRICE_GUARD_LABEL);
       usd = g.usd;
+      const cap = await getNumberParam(db, PARAM.INTENT_JUMP_CAP_CENTS);
+      if (cap > 0 && inJumpHour(list, now.getTime())) jumpCap = cap;
     }
     const n = usdCentsToSpoils(input.usdCents!, usd);
     if (n === null) throw new PayError("no_price", "The SPOILS price is not usable right now.");
@@ -277,12 +283,26 @@ export async function createIntent(db: Db, input: CreateIntentInput, deps: Creat
     return { kind, wallet, bps: s.bps, amount: amounts[i]!.toString(), ...(role ? { role } : {}) };
   });
   const expires = new Date(now.getTime() + (input.ttlMs ?? INTENT_TTL_MS));
-  const ins = await db.execute<IntentRow>(sql`
+  const insert = (q: Pick<Db, "execute">) =>
+    q.execute<IntentRow>(sql`
     insert into spoils_intents (user_id, reason, ref_id, season_id, usd_cents, price_usd, amount_base, splits, expires_at, created_at, updated_at)
     values (${input.userId}, ${input.reason}, ${input.refId}, ${seasonId}, ${hasUsd ? input.usdCents! : null}, ${priceUsd},
             ${total.toString()}::bigint, ${JSON.stringify(splits)}::jsonb, ${expires}, ${now}, ${now})
     on conflict (reason, ref_id) do nothing
     returning *`);
+  const ins =
+    jumpCap > 0
+      ? // A price-jump hour: the open USD intents and this one stay within the cap (serialized, so two buyers
+        // cannot both take the last room).
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtext('spoils/intent-jump-cap'))`);
+          const open = await tx.execute<{ c: string | number }>(sql`
+            select coalesce(sum(usd_cents), 0) as c from spoils_intents
+            where status = 'pending' and usd_cents is not null and expires_at > ${now}`);
+          if (Number(open.rows[0]?.c ?? 0) + input.usdCents! > jumpCap) throw new PayError("no_price", PRICE_GUARD_LABEL);
+          return insert(tx);
+        })
+      : await insert(db);
   const row = ins.rows[0] ?? (await db.execute<IntentRow>(sql`select * from spoils_intents where reason = ${input.reason} and ref_id = ${input.refId}`)).rows[0];
   if (!row) throw new Error("spoils-pay: the new intent vanished");
   return sameUser(row, input.userId);
