@@ -1988,7 +1988,7 @@ export class GameRenderer implements GameRendererApi {
     if (!this.envCfg || !sameEnvSource(this.envSrc, state, map)) {
       rememberEnvSource(this.envSrc, state, map);
       this.envCfg = envConfigOf(
-        { envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride },
+        { envSeed: state.envSeed, todStartMin: state.todStartMin, durationMs: state.durationMs || MATCH.DURATION_MS, weatherOverride: state.weatherOverride, tile: state.tile, startedAt: state.startedAt },
         map,
       );
     }

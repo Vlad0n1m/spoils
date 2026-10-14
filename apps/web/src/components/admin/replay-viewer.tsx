@@ -163,7 +163,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
     return {
       model: m,
       players: m?.players() ?? [],
-      bosses: m ? [...m.spawns.values()].filter((s) => s.kind === "boss").map<SubjectOption>((s) => ({ key: subjectKeyOf(s), name: m.name(s.r) })) : [],
+      bosses: m ? [...m.spawns.values()].filter((s) => s.kind === "boss").map<SubjectOption>((s) => ({ key: subjectKeyOf(s), name: m.name(s.r, m.spawnT.get(s.r)) })) : [],
       events: m?.events ?? [],
       loaded: new Set(loaderRef.current?.frames.keys() ?? []),
     };
@@ -185,13 +185,13 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
   const loadedRanges = useMemo(() => index.filter((c) => data.loaded.has(c.seq)).map((c) => [c.startMs, c.endMs] as const), [index, data]);
   const extractName = useCallback((id: string) => map?.extracts.find((e) => e.id === id)?.name ?? id, [map]);
   const describe = useCallback(
-    (e: NotableEvent) => (data.model ? describeEvent(e, (r) => data.model!.name(r), extractName) : ""),
+    (e: NotableEvent) => (data.model ? describeEvent(e, (r, at) => data.model!.name(r, at), extractName) : ""),
     [data, extractName],
   );
   const killerName = useCallback(
     (r: number) => {
       const d = data.model?.deaths.find((x) => x.r === r);
-      return d && d.killer >= 0 ? data.model!.name(d.killer) : null;
+      return d && d.killer >= 0 ? data.model!.name(d.killer, d.t) : null;
     },
     [data],
   );
@@ -243,7 +243,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
       deaths: eventsBetween(ld.model.deaths, -1, t),
       shots: cur ? eventsBetween(cur.shots, t - TRACER_MS, t) : [],
       hits: cur ? eventsBetween(cur.hits, t - HIT_FLASH_MS, t) : [],
-      spawns: ld.model.spawns,
+      spawnAt: (r) => ld.model.spawnAt(r, t),
       subject: sub,
       hover: hoverRef.current,
       banner,
@@ -462,7 +462,7 @@ export function ReplayViewer({ replay: replay0, chunks: chunks0, now }: { replay
       const p = local(e);
       const { w, h } = sizeRef.current;
       const hit = pickEntity(entsRef.current, viewRef.current, w, h, p.x, p.y);
-      const sp = hit ? loaderRef.current?.model.spawns.get(hit.r) : undefined;
+      const sp = hit ? loaderRef.current?.model.spawnAt(hit.r, tRef.current) : undefined;
       if (hit) chooseSubject(sp ? subjectKeyOf(sp) : `r:${hit.r}`);
     };
     const onLeave = () => {

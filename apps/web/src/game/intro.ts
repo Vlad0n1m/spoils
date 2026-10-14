@@ -425,7 +425,7 @@ class IntroSystem implements GameSystem {
 }
 
 function envSourceOf(s: BattleState) {
-  return { envSeed: s.envSeed, todStartMin: s.todStartMin, durationMs: s.durationMs || MATCH.DURATION_MS, weatherOverride: s.weatherOverride };
+  return { envSeed: s.envSeed, todStartMin: s.todStartMin, durationMs: s.durationMs || MATCH.DURATION_MS, weatherOverride: s.weatherOverride, tile: s.tile, startedAt: s.startedAt };
 }
 
 /** GameSystem factory for the renderer registry (systems-registry.ts). */

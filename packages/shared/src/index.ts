@@ -49,3 +49,4 @@ export * from "./map/hex/world-meta.js";
 // WP-11 removed the v0 season points (season.ts): `extractPoints` is the rules book's (season-rules.ts); the
 // WP-2 alias stays for the callers that imported it meanwhile.
 export { extractPoints as extractPointsV1 } from "./season-rules.js";
+export * from "./world-api.js";

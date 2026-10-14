@@ -8,6 +8,7 @@ import {
   SUN,
   WEATHER_PARAMS,
   WEATHER_KINDS,
+  WORLD_ENV,
   envConfigOf,
   envSchedule,
   raidTimeOf,
@@ -15,6 +16,8 @@ import {
   sampleEnv,
   strikesBetween,
   sunLight,
+  worldDaySchedule,
+  worldTodAt,
   type EnvConfig,
   type RaidTime,
 } from "./environment.js";
@@ -187,4 +190,80 @@ test("envConfigOf reads the state fields and ignores unknown overrides", () => {
   });
   assert.equal(envConfigOf({ ...st, weatherOverride: "hail" }, { width: 1, height: 1 }).override, "");
   assert.equal(envConfigOf({ ...st, weatherOverride: "" }, { width: 1, height: 1 }).override, "");
+});
+
+// ---------------------------------------------------------------- hex world sky (HW §3.2, WP-7)
+
+test("world sky (HW §3.2): two tile rooms of different phases sample the same weather, light and hour at the same wall instant", () => {
+  const map = { width: 16_384, height: 16_384 };
+  const day = WORLD_ENV.DAY_MS;
+  // Rooms 5, 20 and 35 min apart, the last one across a UTC midnight; clock 0 = their startedAt.
+  const t0 = 20_000 * day + day - 30 * 60_000;
+  const rooms = [0, 5, 20, 35].map((min) => envConfigOf({ envSeed: 7 + min, todStartMin: 600, durationMs: 45 * 60_000, weatherOverride: "", tile: "1,0", startedAt: t0 + min * 60_000 }, map));
+  for (const c of rooms) assert.ok(c.worldStartMs !== undefined);
+  const kinds = new Set<string>();
+  for (let wall = t0 + 35 * 60_000; wall < t0 + 45 * 60_000 + 1; wall += 7_000) {
+    const s = rooms.map((c) => sampleEnv(c, wall - c.worldStartMs!));
+    for (const x of s.slice(1)) {
+      assert.equal(x.kind, s[0]!.kind);
+      assert.equal(x.prev, s[0]!.prev);
+      assert.ok(Math.abs(x.blend - s[0]!.blend) < 1e-9 && Math.abs(x.rain - s[0]!.rain) < 1e-9 && Math.abs(x.light - s[0]!.light) < 1e-9);
+      assert.ok(Math.abs(x.todMin - s[0]!.todMin) < 1e-6 && Math.abs(x.wetness - s[0]!.wetness) < 1e-9);
+    }
+    kinds.add(s[0]!.kind);
+  }
+  assert.ok(kinds.size >= 1);
+  // The same strikes at the same wall instants (only the clock offset differs).
+  const a = envSchedule(rooms[0]!).strikes.map((k) => k.t + rooms[0]!.worldStartMs!);
+  const b = envSchedule(rooms[3]!).strikes.map((k) => k.t + rooms[3]!.worldStartMs!);
+  const overlap = (t: number) => t >= t0 + 35 * 60_000 && t < t0 + 45 * 60_000;
+  assert.deepEqual(a.filter(overlap), b.filter(overlap));
+  // The Steppe (no tile) keeps its own per-raid schedule.
+  assert.equal(envConfigOf({ envSeed: 7, todStartMin: 600, durationMs: 1, weatherOverride: "", tile: "", startedAt: t0 }, map).worldStartMs, undefined);
+  assert.equal(envConfigOf({ envSeed: 7, todStartMin: 600, durationMs: 1, weatherOverride: "" }, map).worldStartMs, undefined);
+});
+
+test("world sky: the day chain covers each UTC day without gaps, is deterministic, storms carry the strikes; a room's slice starts with the world's previous kind", () => {
+  for (let d = 20_000; d < 20_040; d++) {
+    const s = worldDaySchedule(d, 16_384, 16_384);
+    assert.equal(s.segments[0]!.startMs, d * WORLD_ENV.DAY_MS);
+    assert.equal(s.segments.at(-1)!.endMs, (d + 1) * WORLD_ENV.DAY_MS);
+    s.segments.forEach((g, i) => {
+      if (i > 0) assert.equal(g.startMs, s.segments[i - 1]!.endMs);
+      assert.ok(g.endMs - g.startMs <= ENV.SEGMENT_MAX_MS);
+    });
+    for (const k of s.strikes) assert.equal(s.segments.find((g) => k.t >= g.startMs && k.t < g.endMs)!.kind, "storm");
+    assert.equal(JSON.stringify(worldDaySchedule(d, 16_384, 16_384)), JSON.stringify(s));
+  }
+  // A room starting inside a segment: the slice's first segment ends at or before clock 0 (the previous kind).
+  const start = 20_001 * WORLD_ENV.DAY_MS + 3 * 3_600_000 + 12_345;
+  const c = envConfigOf({ envSeed: 1, todStartMin: 600, durationMs: 45 * 60_000, weatherOverride: "", tile: "2,0", startedAt: start }, { width: 16_384, height: 16_384 });
+  const segs = envSchedule(c).segments;
+  assert.ok(segs[0]!.endMs <= 0 && segs[1]!.startMs <= 0 && segs[1]!.endMs > 0);
+  assert.ok(segs.at(-1)!.endMs >= 45 * 60_000);
+  // A forced kind (dev / events) still forces it; the hour stays the world's.
+  const forced = { ...c, override: "fog" as const };
+  assert.equal(sampleEnv(forced, 60_000).kind, "fog");
+  assert.ok(Math.abs(sampleEnv(forced, 60_000).todMin - worldTodAt(start + 60_000)) < 1e-9);
+});
+
+test("world hour: loops over the daylight window of RAID_TIMES (night off), ENV.TOD_RATE game minutes per real minute, full sun everywhere", () => {
+  assert.equal(WORLD_ENV.TOD_FROM_MIN, RAID_TIMES[0]!.startMin[0]);
+  assert.equal(WORLD_ENV.TOD_TO_MIN, RAID_TIMES[0]!.startMin[1] + RAID_SPAN_MIN);
+  const span = WORLD_ENV.TOD_TO_MIN - WORLD_ENV.TOD_FROM_MIN;
+  let cuts = 0;
+  let prev = worldTodAt(0);
+  for (let t = 60_000; t < 2 * WORLD_ENV.DAY_MS; t += 60_000) {
+    const m = worldTodAt(t);
+    assert.ok(m >= WORLD_ENV.TOD_FROM_MIN && m < WORLD_ENV.TOD_TO_MIN, `${m}`);
+    assert.equal(sunLight(m), 1, `full daylight at ${m}`);
+    const step = m - prev;
+    if (Math.abs(step - ENV.TOD_RATE) > 1e-6) {
+      cuts++;
+      assert.ok(Math.abs(step + span - ENV.TOD_RATE) < 1e-6, "the only jump is the loop back to the morning");
+    }
+    prev = m;
+  }
+  assert.equal(cuts, Math.floor((2 * WORLD_ENV.DAY_MS / 60_000) * ENV.TOD_RATE / span));
+  assert.ok(worldTodAt(-1) >= WORLD_ENV.TOD_FROM_MIN && worldTodAt(-1) < WORLD_ENV.TOD_TO_MIN);
 });

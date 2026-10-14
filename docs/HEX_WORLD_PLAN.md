@@ -1,7 +1,7 @@
 # План реализации: мир из гексов, база гильдии, сезон S1
 
-> Статус: план, идёт сборка (14.10.2026): что сделано — строка «Статус» в разделе пакета (WP-1 и WP-2 влиты в `hex-world`,
-> WP-4 — в ветке `wp-4-hex-math`, WP-5 — в ветке `wp-5-tile-gen` поверх неё; WP-12 — в ветке `wp-12-guild-base`). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
+> Статус: план, идёт сборка (15.10.2026): что сделано — строка «Статус» в разделе пакета (в `hex-world` влиты WP-1,
+> WP-2, WP-3, WP-4, WP-5, WP-7, WP-11, WP-12, WP-13, WP-14 web, WP-17-prep). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
 > `docs/GUILD_SEASON_RULES.md` (очки, база, лидерборды, анти-абуз, призы). Ссылки вида «HW §7.6» — на `HEX_WORLD.md`,
 > «GS P-4» — на `GUILD_SEASON_RULES.md`.
 > Работа в тихом режиме: коммиты локально, **ничего не пушим**; каждый пакет — своя ветка и worktree
@@ -535,12 +535,13 @@ heartbeat; места (`tileSeats`, `seat_claims`, квота стороны), �
 контейнерах T3/T4, списание в начале канала, учёт `EVAC.PAID_PER_CYCLE` в `tile_evac_uses` под блокировкой W,
 `BattleState.evacLeft`); домашний сервер гильдии (GS §5.6, `POST /api/guild/home-server`); `GET /api/party/where`;
 `GET /api/client-config` (флаги клиента, `rulesVersion`, `protocolV`); токены легендарок `LEGENDARY_PER_SERVER_DAY` — по
-серверу мира (WP-3 считает по `raids.server_id` = `GAME_SERVER_ID` деплоя; если комнаты одного сервера мира открывают
-несколько деплоев, ключ `issueLegendaryToken` в `lib/inventory/world.ts` — `world_id`). Контракт `assignment` — целиком (§0.3), с
+серверу мира (на гексах ключ `issueLegendaryToken` в `lib/inventory/world.ts` — всегда `world_id` по всем его хостам;
+Steppe — `raids.server_id` своих комнат). Контракт `assignment` — целиком (§0.3), с
 заглушками `world/event-runner.ts`, `world/feed-relay.ts` на хосте и `lib/world/event-planner.ts` на web; строки ленты
 берёт из `feedSince()` WP-14.
-**Файлы:** game-server `src/world/{tile-directory,assignment,heartbeat,clock,event-runner,feed-relay}.ts` (замена
-`directory.ts`; последние два — пустые заглушки), `rooms/{battle-room,define,room-auth}.ts`,
+**Файлы:** game-server `src/world/{tile-directory,assignment,heartbeat,clock,event-runner,feed-relay}.ts` (на хосте
+гексов вместо `directory.ts`: в production хост — только `TileDirectory`; сама Steppe-директория остаётся для локальной
+разработки и своих тестов до WP-19, п. 201; последние два — пустые заглушки), `rooms/{battle-room,define,room-auth}.ts`,
 `sim/{match,nav,vision,regions,spawn,npc,environment,extraction}.ts`, `net/web-api.ts`, `index.ts`, `env.ts`; shared
 `constants.ts` (`WORLD` → `TILE`), `schema.ts` (`BattleState.tile`, `siteKind`, `evacLeft`), `types.ts` (DTO, хвостовые
 поля тикета), `item-defs.ts` (`evac_flare`, реестр); web `lib/world/{seats,hex,servers,open-level,status,home-server,
@@ -577,6 +578,169 @@ protocol_v, site_kind` и `raids_tile_cycle`; `raid_entries` + `world_id, tile_k
 - *Статика мира.* `worldMetaFile(layoutId)` и `worldTileMeta(mapId)` из `@extract/shared` (модуль `map/hex/world-s1a.ts`,
   его пишет `scripts/gen-world-meta.mjs`) — источник `worldDigest` для `layout_mismatch`, проверки `mapId` в
   `report-schemas.ts` (тайл есть в раскладке) и статики DTO карты мира; веб `generateMap` не вызывает (HW §5.4).
+  **Закрыто WP-7:** (1)+(2) ключ на комнату — `ref` = `<tileKey>@<tileCycle>#<lockId>` при выдаче (`Objectives.keyRef`; цикл —
+  с четвёртого прохода, п. 244), сверка `ref`
+  при открытии и в `lockOfKey(def, ref)`: обе комнаты T3/T4 видят свой ключ и резервируют свой тайник, ключ с другого
+  тайла ничего не открывает; (3) objectives включены на тайлах (мировой режим), в `reopen_empty` выключены. Статика мира:
+  `worldMetaFile` — `worldDigest` ассайнмента и `layout_mismatch`, `worldTileMeta` — проверка `mapId` в `report-schemas.ts`
+  и хэш карты в `raids/open`.
+**Статус (14.10): сделано** в ветке `wp-7-tile-rooms` (от `hex-world`; влито в `hex-world` 15.10, не выкачено), миграция `034_world.sql` и блок `// --- WP-7 ---`
+в `schema.ts` (проверка дрейфа A и B — `OK: no drift`). Что сделано:
+- *Shared:* `PROTOCOL_V` (2; Steppe — 1), новый модуль `world-api.ts` (контракт `assignment`, heartbeat, платный выход,
+  DTO карты мира, серверов, `hex/me`, `party/where`, `client-config`; правило мест `seatRefusal`, `sideKey`, `parseHostId`,
+  `worldServerName`), строка `export` в `index.ts`; `types.ts` — хвост тикета `worldId`/`tileKey`/`protoV` (подпись — в
+  конце и только при наличии), `ShardOpenRequest.tile`, `EntryRequest.partyId`, `EntryResponse.side`/`waitMs`,
+  отказы `tile_full`/`side_full`, `WorldJoinResponse.hex`; `schema.ts` — `BattleState.tile`, `siteKind`, `evacLeft`;
+  `protocol.ts` — `EvacEvMsg` (ev `evac`), коды `TILE_FULL`/`SIDE_FULL`; `item-defs.ts` — `evac_flare` (новая категория
+  `tool`, стек, спрайт `evac_flare.png` сгенерирован).
+- *Web:* `lib/world/{world-state,open-level,seats,heartbeat,assignment,servers,hex,home-server,evac,flags,event-planner,
+  feed-lines}.ts`; `lib/inventory/world.ts` — `openTileRoom` (комната `kind 'tile'`, `reopen` только пустой и по порядку,
+  `layout_mismatch`, переезд хоста), `enterTileTx` (бронь, лимит бесплатного кита, сторона, домашний сервер по
+  умолчанию), токен легендарки — на сервер мира (`world_id`) и только T4; `lib/inventory/raids.ts` — void по протухшему
+  heartbeat и вытеснение комнаты её `reopen`; `lib/lobby/join.ts` — `hexJoin` (сервер, `Auto`, отряд, бронь, гекс-тикет);
+  `lib/social/party.ts` — `hexPartyJoinPlan`; `lib/economy/daily.ts` — пересчёт уровней; маршруты
+  `app/api/world/{assignment,heartbeat,evac,hex,hex/me,servers,servers/me,server}`, `app/api/party/where`,
+  `app/api/client-config`, `app/api/guild/home-server`, `app/api/trader/flare`, `app/api/cron/world-event-plan`;
+  `app/api/world/join` выбирает гекс по флагу `world_hex`, `app/api/raids/open` отвечает 409 на отказ тайла. Cron
+  `world-event-plan` раз в минуту — в `schedule.json` и `vercel.json`.
+- *Game server:* `world/{tile-directory,host,admission,event-runner,feed-relay}.ts` (последние два — заглушки), `index.ts`
+  (хост гексов при `WORLD_SERVER_ID`), `env.ts` (в production — `WORLD_SERVER_ID`, `GAME_SERVER_ID` =
+  `<world>-h<N>[b]`, `GAME_HOST_PATH` = `/h<N>[b]`), `rooms/battle-room.ts` (`sanitizeTile`, хэш карты по тайлу в
+  допуске, p99 тика), `sim/match.ts` (режим тайла: цикл `TILE.CYCLE_MS`, бюджет тира, `NPC_TILE`, free-list и парковка
+  индексов, сон, рантайм набора двора, маска эвакуаций по `EVAC.FAR_PX`), `sim/{nav,extraction,objectives,npc,mint,
+  containers,vision,aoi,death,environment,runtime-ids,types}.ts`, `net/web-api.ts` (подписанный GET ассайнмента,
+  heartbeat, платный выход).
+Отступления от владения файлами: тест WP-13 `integrity-contracts.test.ts` возвращает `raid_entries.party_id` в `after`
+(он удаляет колонку, чтобы проверить путь «до колонки», а с 034 она в схеме — без этого падали следующие файлы общей БД);
+`lib/inventory/test-db.ts` — новые таблицы в `resetDb`; из `components` — только `components/admin/replay-viewer.tsx`
+(второй проход: личность индекса по времени); клиент игры — только строка `envConfigOf` в `game/{renderer,effects,intro}.ts`
+и `game/audio/ambience.ts` (третий проход: небо мира); файлы WP-17 — блок `world_hex` в `deploy/nginx/spoils.conf` и его
+e2e в `deploy/scripts/nginx-colyseus.e2e.test.mjs` (третий проход, HW §12.1); `.env.example` — блок мира гексов.
+Трактовки по умолчанию — §5 п. 201–247.
+Локальный мир на одном хосте: web — `SPOILS_HEX=1` (или `economy_params.world_hex` = 1) и `WORLD_HOSTS_PER_SERVER=1`
+(env web, до первого опроса хоста); хост — `WORLD_SERVER_ID=eu1 GAME_SERVER_ID=eu1-h1 GAME_HOST_PATH=` (пустой путь —
+клиент без nginx); без `WEB_API_BASE_URL` хост сам открывает тайлы L0 без расчётов.
+Тесты (после второго прохода): shared 570, game-server 486, web 1 822 на своей БД `extract_test_wp_7_tile_rooms` —
+зелёные; typecheck (и `typecheck:tests`) чистый; дрейф схемы — пусто. Живой прогон L1 с живым web — ниже, «Доработка».
+**Доработка (14.10, второй проход).** Закрыты пробелы ревью:
+- *Прогрев до `listen`:* `TileDirectory.prepare` → `world/assignment.ts` `warmAssigned` (п. 232); `world/assignment.ts`
+  (назначение без web, `WORLD_DEV_LEVEL`) и `world/heartbeat.ts` выделены из `tile-directory.ts`.
+- *Сон:* `BattleRoom` на 1 Гц без реплея, телеметрии, видимости и патчей (п. 230).
+- *Реплей и индексы:* SPAWN на каждое размещение, ROSTER — текущие рантаймы; просмотрщик — личность индекса по времени.
+- *Платный выход:* `useId` канала, уникальный `tile_evac_uses.use_id`, только T2; находка флага в T3/T4 (п. 226),
+  стек 5.
+- *Места:* одна `sessionSide` для брони лобби и входа; бронь входа без живой брони (п. 231); T1 на карте «полон» по
+  `T1_LOBBY`; метрики (п. 227).
+- *Лента:* `sector_closes`, `server_opened` (п. 228). *Уровень руками:* маршрут и CLI (п. 229). *Статус:* п. 233.
+- *Тесты:* e2e хоста (`world/hex-host.test.ts`: Colyseus, заглушка web, прогрев до listen, вход в T1 по WebSocket,
+  heartbeat, темп сна и пауза реплея, пробуждение, платный выход T2 с повтором `useId`), ключи T3 и T4 (обе комнаты
+  резервируют и открываются, `ref` у выданных ключей), флаги в контейнерах, реплей с переиспользованным индексом, пауза
+  записи; web — параллельные гекс-PLAY и входы (места T1, квота стороны T2), параллельные платные выходы с повторами,
+  сторона участника отряда, метрики, карта T1, строки ленты, правка уровня, карточка статуса, просмотрщик реплея.
+- *Живой прогон «мир L1 на одном хосте с живым web» (14.10)* — `scripts/load/hex-live.mts`, своя база
+  `extract_wp7_live`, `next dev` + хост `eu1-h1` (`OPERATIONS.md`, раздел «Мир из гексов»): 9 рантаймов L1 до listen,
+  9 комнат; вход по тайлу и `Auto`, отказы `bad_tile` и 426; JOINED по WebSocket; DTO карты (L1, 9 открытых, `evac 4/4`
+  на T2, нагрузка); выход и смерть рассчитаны W; вайпы вразнобой (3,-2 в :10, 1,-1 в :15, следующие циклы открылись на
+  prewarm); `kill -9` хоста → void-orphans (вход игрока `voided`), 9 комнат `reopen 1, empty`, новый PLAY — в пустой
+  reopen, на карте `reopenEmpty`; платный выход на T2 (покупка флага 800 → следующий 1 200, флаг в лоадауте, канал,
+  `tile_evac_uses` = 1, выход рассчитан, на карте `evac 3/4`; приход на T2 имитирован до WP-8, п. 234). Прогон нашёл
+  и закрыл две ошибки: приём реплеев отклонял id карт гексов; CLI писал имя оператора в uuid-колонку.
+**Доработка (14.10, третий проход).** Закрыты пробелы второго ревью:
+- *Ручная правка уровня — только аккаунт Влада* (HW §4.2, п. 229): env `WORLD_LEVEL_WRITERS` (id через запятую, как
+  `INTEGRITY_WRITERS`; пусто — никто); `POST /api/admin/world/level` остальным админам — 403 `not_writer`, `GET`
+  говорит `writer`; CLI требует `--as <id>` из списка и пишет его в `world_tile_open.by`.
+- *Одно небо по обе стороны ворот* (HW §3.2, п. 219, 235): мировой таймлайн погоды и дневной мировой час в shared
+  `environment.ts`; комната тайла сэмплирует его от `startedAt` (`envConfigOf` + `tile`), клиент передаёт поля.
+- *Тайл в отряде выбирает лидер* (HW §8.3, §12.2, п. 208, 236): `parties.drop_tile` (034), `POST /api/party/tile`,
+  `PartyDto.tile`; дроп участника — на выбор лидера.
+- *Тесты:* капы респауна `NPC_TILE` (резерв ивента, `spawnBudget`, `humanReserve`), маска эвакуаций T1 по
+  `EVAC.FAR_PX`, ключ T2 (выдача с `ref`, резерв, открытие, чужой ключ), сон после отказанного тикета, мемо карты,
+  публичный журнал уровней, строки краха, ретрай платного выхода другим игроком, выбор лидера.
+- *`WORLD` → `TILE`* (п. 237): комната тайла читает `NPC_TILE.RUNTIMES`, `EVAC.ARM_MS`/`EARLY_CLOSE_MS`,
+  `ENTRY.LATE_SPAWN_PX`, `NPC_TILE.RESPAWN_*`; `enterTileTx` и событие мира прижимают `atMs` к `TILE.CYCLE_MS`.
+- *Устойчивость:* мемо `/api/world/hex` — только существующие серверы, ≤ 32 записей; допуск будит комнату только после
+  всех проверок; повтор платного выхода засчитывается тому же игроку (найдено флаки-тестом).
+- *Пункты спеки у других владельцев:* `proxy_cache` для `/api/world/hex` в `deploy/nginx/spoils.conf` (+ e2e, п. 239);
+  публичный журнал уровней `GET /api/world/levels` (вкладку `/season` рисует WP-15, п. 240); строки краха
+  `Restarted · looted` / `Server restarted — your gear is back in your stash` — shared, `MeWorldDto.restarted`, ответ
+  rejoin (клиент WP-9, п. 241).
+- *Документы:* HW §3.2, §4.2, §5.5, §8.3, §10.7 (`ref` = `<tileKey>#<lockId>`), §12.1; `OPERATIONS.md`; база знаний и
+  `knowledge/SPOILS.canvas`.
+- *Живой прогон повторён* на коде третьего прохода (`extract_wp7_live`, `next dev` :3101, хост `eu1-h1` :2701):
+  phase-a (вход по тайлу и Auto, отказы `bad_tile` и 426, JOINED, выход и смерть рассчитаны, DTO карты, публичный журнал
+  уровней, минута мира, статус), вайп 3,-3 с открытием следующего цикла на prewarm, CLI уровня (без `--as` — usage,
+  чужой id — `not_writer`, писатель — строка с его id), `kill -9` хоста → void-orphans 9 комнат и 9 пустых reopen,
+  after-crash (сессия ушла, `me/world` `restarted`, rejoin слышит `Server restarted — your gear is back in your stash`,
+  новый PLAY в пустой reopen, на карте `reopenEmpty`), phase-b (флаг 800 → 1 200, вход на T2 с флагом, канал, выход,
+  `tile_evac_uses` 1, карта `evac 2/4`; приход на T2 по-прежнему имитирован до WP-8).
+- *Тесты после третьего прохода:* shared 574/574, game-server 491/491 (с `soak.test.ts`), web 1 824/1 824 (`src`) и 9/9
+  (`scripts/migrate-idos-db`) на своей БД `extract_test_wp_7_tile_rooms`, `pnpm test:infra` 111 + 52 (с e2e nginx);
+  `pnpm typecheck` и `typecheck:tests` чистые; `schema-drift.sh --base hex-world` — `OK: no drift` (A и B, 034 дважды).
+**Доработка (14.10, четвёртый проход).** Закрыты пробелы третьего ревью:
+- *Аирдропы по тиру тайла* (HW §9.10, §10.7, п. 243): комната тайла планировала 2–3 ящика Steppe на любом тире, а шанс и
+  число `LOOT_SOURCES.AIRDROPS` бросались на каждый ящик. Теперь `planTileAirdrops` (shared `world-events.ts`) бросает
+  шанс и число один раз на цикл тайла: T1 — ни одного ящика, T2 — 0–1, T3 — 1, T4 — 1–2; ящик — одна пара оружие +
+  броня (`rollAirdropCrate`, `MintSystem.rollCrate`). Steppe — без изменений. Тесты: распределение по 4 000 сидам,
+  комнаты тайлов на сидах 1, 99, 12345 и др., содержимое ящика T3/T4.
+- *Токены легендарок на гексах* (HW §10.5): тесты — только живые комнаты T4, `LEGENDARY_PER_SERVER_DAY` на `world_id`
+  по четырём хостам (параллельные открытия), другой сервер мира и Steppe считают отдельно. Найдено и исправлено: пустой
+  reopen T4 получал токен и держал место в дневном счёте, не создавая легендарку (п. 247); счёт Steppe по `server_id`
+  захватывал бы гекс-комнаты того же `GAME_SERVER_ID` — теперь только `world_id is null`.
+- *Окно обслуживания* (HW §15 шаг 4, п. 115, 221): тесты назначения (прогрев в `closing` — цикл не открыт, в
+  `deploying` — открыт), hex join (503 `maintenance` в `closing` и `deploying`, админ проходит), списка серверов
+  (`maintenance`; битая строка окна мир не закрывает), выбора сервера. Найдено и исправлено: админ проходил проверку
+  фазы, но спотыкался о статус `maintenance` своего сервера в списке (409 `server_closed`) — смоук под админом был
+  невозможен; теперь для админа в окне открытый сервер открыт.
+- *Правила серверов* (оверрайд Влада, HW §5.1–§5.3, п. 242): новый сервер — когда **все** открытые ≥ 90 % `active_fill`
+  `NEW_HOLD_MS`, уровень L3 больше не условие; тесты: один из двух ниже порога, короткое удержание, дыра в выборках —
+  нового нет; оба заняты — `starting`, по одному; `draining` не считается. `draining`: не первый сервер, короткий или
+  прерванный провал — нет. `recommendServer`, `serversMe` (`pinned` по рейду, потом по отряду), `nextServerId`.
+- *Устаревшая оболочка* (HW §12.2, п. 245): `PROTOCOL_WORLD_DIGESTS` в `protocol.ts` и тест: смена карт без поднятия
+  `PROTOCOL_V` роняет CI; необязательный `worldDigest` в теле hex join — 426 до любых блокировок.
+- *Домашний сервер* (GS §5.6, п. 246): «единственный сервер» — единственный `open`; `starting` и `draining` исключение не
+  снимают; тесты.
+- *Ключи тиров* (HW §10.7, п. 244): `ref` = `<tileKey>@<tileCycle>#<lockId>`: ключ, пронесённый за вайп своего тайла и
+  обратно (хопы WP-8), в следующем цикле ничего не открывает; тест.
+- *Крах хоста одним потоком* (HW §5.5): web-тест void-orphans только комнат перезапущенного хоста → `rows` в назначении →
+  пустой reopen (без бюджета и токена) → `restarted` и фраза краха → новый PLAY в reopen, плашка `Restarted · looted`.
+- *Документы:* HW §5.1, §5.3, §9.10, §10.5, §10.7, §10.17, §12.2, §15; GS §5.6; `OPERATIONS.md`; план (этот раздел,
+  WP-8, WP-10, §5 п. 242–247); база знаний и `knowledge/SPOILS.canvas`.
+- *Живой прогон повторён* на коде четвёртого прохода (свежая `extract_wp7_live`, `next dev` :3101, хост `eu1-h1` :2701):
+  CLI поднял `eu1` до L1, сдвиг часов `pick-offset`; phase-a — всё OK (вход по тайлу и Auto, `bad_tile`, 426 за старую
+  `protocolV` и за чужой `worldDigest`, JOINED, выход и смерть рассчитаны, DTO карты L1 / 9 тайлов / `evac 4/4`, журнал
+  уровней, минута мира, статус); вайп 3,-3 вразнобой, следующий цикл открыт на prewarm; `kill -9` хоста → void-orphans
+  9 комнат, 9 пустых reopen; after-crash — всё OK; окно обслуживания в `closing` — сервер `maintenance`, PLAY 503,
+  после отмены `open`; phase-b — флаг 800 → 1 200, вход на T2 с флагом, канал, выход, `tile_evac_uses` 1, карта
+  `evac 3/4` (приход на T2 имитирован до WP-8, п. 234); T4 3,-2: токен легендарки у комнаты, у пустых reopen — нет.
+- *Тесты после четвёртого прохода:* shared 576/576, game-server 493/493 (с `soak.test.ts`), web 1 837/1 837 (`src`) на
+  своей БД `extract_test_wp_7_tile_rooms`; `pnpm typecheck` и shared `typecheck:tests` чистые. Схема не менялась (дрейф
+  не перепроверялся), `deploy/` не трогался (`test:infra` не перезапускался).
+**Доработка (14.10, пятый проход — состязательное ревью).** Найдено и исправлено (каждое — с регрессионным тестом в
+`lib/world/hex-world.test.ts`, describe «review fixes»):
+- *Новый сервер не стартовал:* минута мира вставляла строку `world_servers` (`starting`), а `ensureWorld` на первом опросе
+  хоста видел строку и выходил — ни `world_tiles`, ни `init`: хостам нового сервера не назначалось ни одного тайла, сервер
+  навсегда `starting`. Теперь строка без тайлов достраивается на первом опросе (под advisory-блокировкой: четыре хоста разом —
+  одна строка `init`).
+- *Повтор raids/open, обогнавший свою первую попытку,* читал replay до блокировки тайла, получал `reopen_taken`, и хост
+  уничтожал зарегистрированную комнату: цикл тайла становился пустым reopen. Replay читается под блокировкой — `exists`.
+- *Часы тайла:* `me/world` (`rejoinable`) и кнопка «присоединиться к дропу» в `GET /api/party` считали цикл тайла по часам
+  Steppe (`worldCycleOf` / `canFollowDrop`); у тайла со сдвигом фазы до целого цикла они ошибались. Теперь — `raids.ends_at`
+  и вход лобби комнаты тайла.
+- *Prewarm:* `tileLiveStates` брал новейший цикл тайла, и в последние `TILE.PREWARM_MS` прогретая следующая комната скрывала
+  текущую (места, heartbeat соседа, платные выходы, босс, нагрузка сервера). Берётся комната текущего цикла.
+- *`items.found_world`* у находок с тайлов был `steppe`; теперь `raids.world_id`.
+- *Двойной PLAY на два тайла* падал 500 на уникальном индексе `seat_claims_user_lobby` — бронь лобби стала upsert.
+- *Минута мира:* rush-проверка сервера под advisory-блокировкой (два наложившихся запуска не пишут две строки `rush`).
+- *Тесты, зависевшие от времени суток* (вход лобби T1A закрыт в последние минуты его цикла), берут T1 с открытым входом.
+Тесты: shared 576/576, game-server 493/493 (`soak.test.ts` отдельно — 2/2; в общем прогоне perf-гейт падал только от нагрузки
+параллельного агента), web 1 844/1 844 на `extract_test_wp_7_tile_rooms`; `pnpm typecheck` чистый; `schema-drift.sh --base
+hex-world` — `OK: no drift`.
+**Осталось:** ворота, хопы, `parkHuman` в выходе через ворота и настоящий приход на T2–T4 — WP-8 (поэтому в живом
+прогоне приход на T2 имитирован, п. 234); планы ивентов и боссы тайлов — WP-10; строки ленты (`feedSince`, `postFeed`) —
+WP-14 (заглушки `lib/world/feed-lines.ts`, `lib/world/feed-post.ts`); читатель окна обслуживания — WP-17 (пока
+`lib/world/flags.ts`); комментарии в `docker-compose.yml` «no game-server code reads them yet» — файл WP-17 (теперь
+читает, `OPERATIONS.md` исправлен); удаление `WorldDirectory`/`pickWorldShard`/Steppe-пути — WP-19 (п. 201); клиент
+новых полей (`PartyDto.tile`, `MeWorldDto.restarted`, `hexTilePlate`) — WP-9; журнал уровней на `/season` — WP-15.
 
 ### WP-8. Ворота и протокол хопа (hex-world)
 **Цель.** HW §7.1–§7.3, §7.5–§7.8: ворота в симуляции (зона, канал, щит, точки прибытия, Gate watch, строка `gates`,
@@ -617,6 +781,8 @@ id тайла входа — для слабой подсказки «входы
 **Готово, когда:** все тесты зелёные; ручной прогон T1 → T2 → T3 → T2 → T1 → эвакуация на локальном мире; ночной прогон
 целостности показывает `transit_conservation` со статусом `ok` (не `waiting`/`loader_missing`).
 **Зависит от:** WP-7. **Параллельно с:** WP-9, WP-15.
+**От WP-7 (ключи тиров):** `ref` ключа — `<tileKey>@<tileCycle>#<lockId>` (`Objectives.keyRef`); хоп переносит `ref` в
+`TransitSnapshot` как есть — ключ открывает только свою комнату своего цикла, на чужом тайле и после вайпа он хлам.
 
 ### WP-9. Клиент мира (hex-world)
 **Цель.** HW §6.9, §12: панель карты мира, выбор сервера, `Auto`, часы лобби по `serverTime`, `MapWorker` + LRU, заготовка
@@ -646,6 +812,10 @@ Client), `lib/game-server-url.ts`; квест `First crossing` только ри
 анимация эвакуации гильдии на выходе. Данные — `GuildLookDto` (`lib/guild/cosmetics.ts` `guildLooks`): своя гильдия —
 `GET /api/guild` (`guild.look`), чужие — `GET /api/guild/by-tag/<TAG>` (`look`) с кэшем на тег; протокол не меняется.
 Скины мастерской (коды `Player.skin` 3–6, `skinTint`) рендерер уже рисует (WP-12, `game/entities.ts`).
+**Готово на сервере (WP-7):** выбор тайла лидером — `POST /api/party/tile`, `PartyDto.tile` (`Leader: Mill Creek`);
+плашки тайла — shared `hexTilePlate` (`Sealed`, `Restarted · looted`, `Closes after this wipe`); крах — `MeWorldDto.restarted`
+(`SERVER_RESTARTED_LABEL` раз на `at`); небо мира — `envConfigOf` уже получает `tile`/`startedAt` (renderer, effects,
+intro, ambience).
 **Зависит от:** WP-7 (DTO), WP-8 (протокол). Можно начать на моках после WP-4. **Параллельно с:** WP-8, WP-10.
 
 ### WP-10. Ивенты и ресурсы (hex-world)
@@ -696,6 +866,9 @@ A-3 `coexist` (`SidePairSummary` по сторонам ивента), A-4 `afk_h
 A-15 `sparring` (пары квалифицированных сторон на `DONE`). Тест пакета: ночной прогон на локальном мире показывает эти
 правила со статусом `ok`, ни одного `loader_missing`.
 **Зависит от:** WP-5, WP-7, WP-8, WP-11, WP-12. **Параллельно с:** WP-16, WP-14 (клиент), WP-17.
+**От WP-7 (аирдропы):** комната тайла планирует аирдропы по тиру в `planTileAirdrops` (shared `world-events.ts`;
+вызов — `WorldEvents` в game-server `sim/world-events.ts`). Правила тайла с ивентом (≤ 1, не ближе 3 000 px от двора,
+не в окне [старт − 2 мин; старт + 5 мин], HW §9.10) — сюда: срезать план до одного и сдвинуть точку/время.
 
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
 **Цель.** GS §1–§3, §6.8, §8.7: таблица `seasons` и архив `s0`; P-1…P-15 (на Steppe — одна нога); счёт аккаунта, излом,
@@ -1353,6 +1526,8 @@ HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В в
 **Вид гильдии (B-7, от WP-12):** строка доски рисует `[TAG]` цветом и рамкой гильдии (`GuildTag` из
 `components/menu/guild-look.tsx`, `look` — `guildLooks` одним запросом на страницу доски); снимки `season_board_daily`
 ставят и отметку `guild_top10_marks` (`markTop10` из `lib/guild/members.ts`) — запрет роспуска M-6 «хоть раз в топ-10».
+**Готово на сервере (WP-7):** публичный журнал уровней открытости для `/season` — `GET /api/world/levels?server=`
+(`WorldLevelLogDto`: время, было → стало, источник, причина; HW §4.2).
 **Зависит от:** WP-11. **Параллельно с:** WP-8, WP-9.
 
 ### WP-16. Конец сезона, выплаты, NFT (hex-world; готов до T−14)
@@ -1449,6 +1624,8 @@ WP-9, WP-14 не менялись. Деплой работает и без эт�
 Сторону деплоя проверяют `check-hosts.mjs` (id оканчивается сегментом пути) и `bluegreen.sh move` (отказ, если в
 `world_tiles` чужие id).
 
+**От WP-7 (14.10):** блок `proxy_cache world_hex` для `/api/world/hex` в `spoils.conf` (HW §12.1, план §5 п. 239) и его
+e2e в `nginx-colyseus.e2e.test.mjs`; на VPS — `nginx -t` и каталог `/var/cache/nginx` (nginx создаёт подкаталог сам).
 **Осталось на финал** (после WP-7): путь хоста в `VITE_SPOILS_GAME_SERVER_URL` оболочки; итоговая сверка cron; стенд
 (падение одного хоста — `reopen_empty` только его тайлов, рестарт web во время хопа, `nginx -t` на версии nginx VPS);
 preflight требует `DATABASE_DIRECT_URL` в production, когда его начнёт читать WP-14; удаление `game-server`/`game_steppe`
@@ -1481,6 +1658,11 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 
 ### WP-19. Выкатка S1 (всё вместе)
 **Цель.** Сборка оболочки №1, репетиция на стенде, окно обслуживания, запуск сезона (§3).
+**После переключения оболочки (хвост WP-7, п. 201):** удалить Steppe-путь хоста — `apps/game-server/src/world/directory.ts`
+(`WorldDirectory`, `worldDirectory`; `economyMode` перенести в `tile-directory.ts`), ветку `else` в `index.ts`,
+`world/admission.ts` по умолчанию `steppe`, `directory.test.ts`; `rooms/rooms.test.ts` (T16) и
+`scripts/load/server-probe.mts` перевести на хост гексов; в web — `pickWorldShard`, `worldJoin` Steppe и флаг
+`world_hex` (гекс — единственный путь). До переключения Steppe-путь нужен только локально и для отката web (п. 116).
 **Зависит от:** всех.
 
 ## 2. Граф зависимостей и параллельные волны
@@ -2103,3 +2285,133 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
 200. Отзыв прав на журнал — у роли, которой подключается web (владелец `season_points`): `UPDATE`/`DELETE` сняты,
     `UPDATE (user_id)` возвращён для слияния; роль берётся из `pg_class.relowner` в миграции (да). Вариант — отдельная роль
     приложения без владения (нужна смена `DATABASE_URL` на проде). GS §8.7
+
+**Добавлено при сборке комнат тайлов (WP-7, 14.10)** — номера с 201: в ветке `wp-7-tile-rooms` они были 117–163 и
+сталкивались с WP-12/WP-14/WP-11; при вливании в `hex-world` (15.10) сдвинуты на +84 вместе со ссылками «п. …» в коде и документах
+
+201. Хост выбирает режим по env: задан `WORLD_SERVER_ID` — `TileDirectory` (гексы), иначе прежний `WorldDirectory` Steppe
+    (локальная разработка и его тесты); в production `env.ts` требует все три переменные хоста, поэтому образ hex-world в
+    проде — только хост гексов. Код Steppe удаляет WP-19 (да); вариант — удалить сейчас и переписать тесты директории.
+202. Web переключается флагом `economy_params.world_hex` (1 — `POST /api/world/join` идёт в `hexJoin`, `client-config`
+    говорит `features.hex`); вне production тот же флаг — env `SPOILS_HEX=1` (да). HW §15
+203. Комната гекса — `raids.kind = 'tile'`, `cycle_id` = `tile_cycle`: правила шардов Steppe (`SUPERSEDED_SQL`, выбор шарда)
+    её не видят; ленивая строка по отчёту о конце с картой `hex/…` — тоже `tile` (да). HW §14
+204. `GET /api/world/assignment` подписан HMAC по строке запроса (`${ts}.${query}`, `readSignedQuery`), а не по телу (да).
+    HW §5.4
+205. Раскладка тайлов по хостам по умолчанию (`defaultTileHosts`): тайлы в порядке уровней L0 → L3, внутри — по
+    `tileSeatCap`, каждому — хост с наименьшей суммой мест; так любой уровень разложен на все хосты. Число хостов нового
+    сервера — `SERVER.HOSTS` (env web `WORLD_HOSTS_PER_SERVER`, локально 1); хост с id вне контракта `<world>-h<N>`
+    получает весь мир (да). HW §5.4
+206. Сервер создаётся первым опросом его хоста (`starting`, уровень L0 `init`) и становится `open` с первым heartbeat;
+    новый сервер — строка `starting` (хосты поднимает оператор); `draining` — автоматически, назад — вручную (да). HW §5.1
+207. Выборки мира — новая таблица `world_fill_samples` (раз в минуту: `openSeatFill`, места, активные, `load`), из неё же
+    аварийное повышение и дневной p75 активных за 7 дней; история уровней — `world_tile_open` (она же публичный журнал);
+    стартовый уровень сервера — L0 (да). HW §4
+208. Брони мест: лобби — `SEAT.LOBBY_CLAIM_TTL_MS`, после допуска — ещё `SEAT.CLAIM_LINGER_MS`; новый отряд держит
+    `dropSize − 1` мест броней `party` на `PARTY.DROP_TTL_MS`, каждый следующий участник берёт из неё одно; дроп
+    стартует первый нажавший PLAY (как на Steppe), но тайл — выбор лидера на сервере (п. 236; было «клиент WP-9») (да).
+    HW §7.4, §7.7
+209. Сторона сессии: её гильдия, иначе гильдия большинства её отряда, иначе `u:<userId>` (да). HW §9.4
+210. Лимит бесплатного кита считает входы `free_kit` без аннулированных за скользящие `ENTRY.FREE_KIT_LIMIT.WINDOW_MS`;
+    проверка и в `join` (по черновику), и в `raids/enter` (да). HW §8.6
+211. Платный выход T2: счёт комнаты (из ответа `raids/open`) решает в рейде сразу, W пишет использование в
+    `tile_evac_uses` под блокировкой строки `raids` (`POST /api/world/evac`); отменённый канал тратит и флаг, и
+    использование; отказ «закончились» флаг не тратит (да). HW §8.1
+212. `evac_flare` — новая категория предметов `tool` (стек, не автоподбор, не автопродажа, лежит в складе как патроны);
+    «bound» — потому что стеки не торгуются; цена считается по UTC-дню в `ref` записи `credit_ledger` (да). HW §10.11
+213. Домашний сервер по умолчанию ставит первый вход гильдии (`home_set_at` пустой — первая смена лидером без 14 дней);
+    `active_fill ≥ 30 %` — среднее за последние сутки по выборкам (да). GS §5.6
+214. Void комнаты тайла — через `SERVER.STALE_VOID_MS` после последнего heartbeat; без строки heartbeat (не прислан или
+    unlogged-таблица пуста после падения Postgres) — только по `ends_at` + грация, никогда из-за пустой строки; новый
+    `reopen` вытесняет старую комнату (да). HW §5.5
+215. Free-list: индекс NPC — сразу после смерти, человека — после исхода, без клиента и (смерть) когда тело истекло или
+    облутано; карантин `NPC_TILE.FREE_LIST_QUARANTINE_MS`; повторно выданный индекс добавляет «жизнь» к sessionId, id тела и
+    `ref` жетона, жетоны ищутся по своей карте (старый жетон называет старую жертву) (да). HW §7.8
+216. Сон: ни одного живого человека (с клиентом или тела) `SERVER.SLEEP_AFTER_MS` → шаг комнаты раз в секунду: часы,
+    тик мира (бюджет, респауны, истечение), таймеры ивентов, вайп; без ИИ, движения, видимости и звука; будит допуск (WP-8 —
+    ещё и reserve) (да). HW §5.5
+217. `NPC_TILE`: на старте живых не больше `npcCap − eventReserve` (ролл обрезается по порядку), респауны — до того же
+    числа, не больше `spawnBudget` за цикл и с запасом `humanReserve` свободных индексов (да). HW §6.5
+218. Набор двора — свой рантайм на (карта, вид): копия флагов коллизий, сетка ходьбы с `siteWalkPatch`, граф регионов; в
+    общем индексе все наборы выключены, поэтому и `idle` комнате нужен свой рантайм (строится на prewarm) (да). HW §6.6
+219. Небо комнаты тайла — мировое (третий проход; было «погода — сид цикла сетки»): погода — общий таймлайн мира
+    (shared `environment.ts` `worldDaySchedule`, цепочка на сутки UTC), время суток — `worldTodAt`; комната сэмплирует их
+    от своего `startedAt`, клиент передаёт `tile` и `startedAt` в `envConfigOf`. Любые соседи в один момент — одна
+    погода, свет и час (да). HW §3.2
+220. Ключи тиров — по комнате: `ref` = `<tileKey>#<lockId>` (вариант (2) хвоста WP-5) (да); с п. 244 в `ref` и цикл тайла. HW §10.7
+221. Фаза окна обслуживания читается из `economy_params.maintenance` в `lib/world/flags.ts` с теми же фазами, что у
+    читателя WP-17 (`lib/maintenance/window.ts`); когда он придёт из `main`, — вызов его функции (да). HW §15
+222. Строки ленты для хостов — заглушка `lib/world/feed-lines.ts` с сигнатурой `feedSince` WP-14 (да). Plan §0.3
+223. Гекс-PLAY требует `protocolV` в теле: другая версия — 426 `update_required`, тикет не тратится (да). HW §12.2
+224. `raids/open` тайла отвечает 409 (`reopen_taken`, `layout_mismatch`, `bad_cycle`); хост бросает комнату и не
+    открывает её снова, пока W не покажет другое число комнат цикла (да). HW §5.5
+225. Бюджет комнаты тайла зачитывает сессию один раз на тир (`PlayerRuntime.creditedTiers`, битовая маска); WP-8 переносит
+    её в `TransitSnapshot` (да). HW §10.5
+226. Находка `evac_flare` «в контейнерах T3/T4» — по тиру тайла: бросок `CR_FLOW.FLARE.FIND_CHANCE` на контейнер при
+    первом открытии, свой поток сида лута, вне бюджета торгуемого, в пустом `reopen` нет; стек флага — 5, как у
+    расходников (да); вариант — по тиру контейнера. HW §10.11
+227. Метрики `tile_full_denied{tile, side, reason}` и `entry_limit_hit{level}` — строка лога `[metric]` и часовая строка
+    новой таблицы `world_metrics` (034); `side` — гильдия или `solo` (id игрока в метке рос бы без предела), `level` —
+    уровень игрока (да). HW §7.4, §8.6
+228. Строки ленты WP-7: `sector_closes` — при записи понижения уровня (дневной пересчёт — после коммита, ручная правка),
+    по строке на сектор, теряющий тайлы (L1 → L0 — «Sector A», его внешние тайлы); `server_opened` — когда сервер
+    выходит из `starting` (первый heartbeat: до него сервер не выбрать), а не при создании строки (да). Производитель —
+    заглушка `lib/world/feed-post.ts` с сигнатурой `postFeed` WP-14. HW §4.2, §11.1
+229. Ручная правка уровня — только аккаунт Влада, как в спеке (третий проход; было «любой админ»): env
+    `WORLD_LEVEL_WRITERS` (id через запятую, как `INTEGRITY_WRITERS`; пусто — никто); `POST /api/admin/world/level`
+    (строка `admin_audit`) и CLI `apps/web/scripts/world-level.ts --as <id>` (id из списка — в `world_tile_open.by`);
+    остальные админы только читают (да). HW §4.2
+230. Сон комнаты: интервал `BattleRoom` — `SERVER.SLEEP_TICK_HZ`, из тика — только `Match.step` и web-отчёты; реплей на
+    паузе (чанк запечатывается при засыпании), `Match.onWake` сразу возвращает полный темп (да). HW §5.5
+231. `raids/enter` тайла без живой брони (тикет пережил `LOBBY_CLAIM_TTL_MS`) после проверки места ставит бронь на
+    `SEAT.CLAIM_LINGER_MS`: иначе параллельные входы под блокировкой строки не видели друг друга и проходили выше
+    `SEAT.CAP` (найдено тестом) (да). HW §7.4
+232. Прогрев рантаймов до `listen` — тайлы, которые открывает первое назначение; новые (тайл, набор двора) — на опросе
+    (да); вариант — все тайлы хоста (локальный хост с целым миром — 27 тайлов, ~350 МБ). HW §5.4
+233. `/api/world/status` при `world_hex` — та же карточка v1 из серверов мира (`hex.servers`, места, комнаты, уровни),
+    босс и прошлый цикл пустые; карточку заменяет WP-9 (да). HW §12
+234. Локальный прогон «L1 на одном хосте с живым web» — `scripts/load/hex-live.mts`; приход на T2 для платного выхода
+    имитирован (настоящий `raids/enter` W с залоченным флагом, рантайм у платной эвакуации) до ворот WP-8 (да). План WP-7
+
+**Добавлено в третьем проходе WP-7 (14.10)**
+
+235. Мировой час — по кругу в дневном окне `RAID_TIMES` (07:00–18:30 игрового времени, `ENV.TOD_RATE`): ночь выключена
+    (Влад 11.10), а чистый UTC-час давал бы ночь на тайлах ~2 ч из каждых 6; в конце окна — новое утро (свет 1 по обе
+    стороны), ночная строка в `RAID_TIMES` расширит окно до суток. Погода мира — цепочка сегментов на сутки UTC (сид —
+    номер суток), в полночь UTC — новая цепочка с плавным переходом (да); вариант — непрерывная цепочка без шва (тогда
+    сутки N зависят от всех прежних). HW §3.2
+236. Выбор тайла лидером — `parties.drop_tile` (034): `POST /api/party/tile {tile: "q,r" | "auto"}`, только лидер и только
+    T1 раскладки; смена лидера (`lead`, уход лидера) — Auto; `PartyDto.tile` для `Leader: …`. Участник, нажавший PLAY
+    первым, стартует дроп на выбор лидера, его `tile` в теле не учитывается; лидер с `tile` в теле — по телу (да); вариант —
+    отказ участнику с явным `tile`. HW §8.3, §12.2
+237. `WORLD` → `TILE`: комната тайла читает книгу правил (`NPC_TILE.RUNTIMES`/`RUNTIME_HEADROOM`/`RESPAWN_*`,
+    `EVAC.ARM_MS`/`EARLY_CLOSE_MS`, `ENTRY.LATE_SPAWN_PX`, `TILE.CYCLE_MS`), числа `WORLD` остаются Steppe и движку; значения
+    сегодня совпадают, поэтому поведение не меняется (да). План WP-7
+238. Повтор платного выхода (`useId` уже записан) засчитывается только тому же каналу: комната, вход **и игрок**; иначе
+    `unknown` (найдено флаки-тестом: ретрай с чужим `userId` и тем же входом отвечал `ok`) (да). HW §8.1
+239. `proxy_cache` для `/api/world/hex` WP-7 дописал в `deploy/nginx/spoils.conf` (файл WP-17; WP-17 сейчас не идёт, финал
+    — после WP-7): зона `world_hex`, ключ `$host$uri$is_args$args`, `Cookie` и `Authorization` наверх пустые,
+    `Set-Cookie` скрыт и не кэшируется, 404 неизвестного id тоже 5 с; e2e в `nginx-colyseus.e2e.test.mjs` (да). HW §12.1
+240. Публичный журнал уровней — `GET /api/world/levels?server=` (`WorldLevelLogDto`, `s-maxage` 60 с): все смены
+    (`init`, `daily`, `rush`, `override`) с причиной, без id аккаунта; вкладку на `/season` рисует WP-15 (да). HW §4.2
+241. Строки краха — shared (`TILE_RESTARTED_LABEL`, `SERVER_RESTARTED_LABEL`, `hexTilePlate`); «сессия кончилась
+    крахом» = её вход void вместе с комнатой тайла (void-orphans, протухший heartbeat, вытеснение reopen): лобби —
+    `MeWorldDto.restarted` (раз на `at`, клиент WP-9), попытка rejoin — `not_on_map` с `SERVER_RESTARTED_LABEL` (да).
+    HW §5.5
+242. Новый сервер — когда у **всех** открытых серверов `active_fill` ≥ `NEW_AT_FILL` `NEW_HOLD_MS` (оверрайд Влада «новый
+    сервер только когда все ≥ 90 %», подпись пикера `A new server opens when every server is 90% full.`); условие HW §5.1
+    «все на L3» снято: при 90 % активных сервер уже выше мест L2 (456) и сам уходит в rush на L3, а ожидание подъёма и
+    вайпов его тайлов только дольше держало бы `server_full` (да); вариант — вернуть L3. HW §5.1
+243. Аирдропы тайла — по тиру на цикл (`planTileAirdrops`: шанс и число `LOOT_SOURCES.AIRDROPS` один раз на цикл тайла),
+    ящик — один аирдроп (`rollAirdropCrate`); T1 — ни одного ящика, и расходников из ящиков тоже нет (да). Steppe остаётся
+    на 2–3 ящиках, каждый со своим броском T2 (§10.17). HW §9.10, §10.7
+244. `ref` ключа тира — `<tileKey>@<tileCycle>#<lockId>` (было `<tileKey>#<lockId>`): ключ, пронесённый через ворота за
+    вайп своего тайла и обратно, в следующем цикле ничего не открывает и не держит резерв тайника (да). HW §10.7
+245. Устаревшая оболочка: `PROTOCOL_WORLD_DIGESTS` (`protocol.ts`, только дописывается) привязывает дайджесты мира к
+    `PROTOCOL_V`, `protocol.test.ts` падает при смене карт без поднятия версии — так проверка `protocolV` в hex join и у
+    хоста покрывает хэш раскладки; тело join может нести `worldDigest` (клиент WP-9), чужой — 426 до блокировок (да).
+    HW §12.2
+246. Домашний сервер «если сервер единственный» — единственный со статусом `open`: `starting` (хосты ещё не подняты) и
+    `draining` исключение не снимают; на сервер в `draining` правила возраста и заполнения действуют (да). GS §5.6
+247. Пустой reopen T4 токена легендарки не получает (он ничего не создаёт, а токен держал бы место в дневном счёте до
+    вайпа); счёт Steppe по `server_id` — только её комнаты (`world_id` пуст) (да). HW §10.5

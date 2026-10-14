@@ -57,6 +57,11 @@ export function humanSideCap(n: number): number {
  * give on 24 blocks, so that fallback is retired.
  * The v1 4800 px map lives on as LEGACY_WORLD (map/legacy.ts) for small-map tests —
  * code that clamps to the world must use MapData.width/height, never these constants directly.
+ *
+ * Hex world (WP-7): a tile room reads the rules book (world-rules.ts) for its own numbers — TILE.CYCLE_MS
+ * (45 min, not MAP_MS), NPC_TILE.RUNTIMES / RUNTIME_HEADROOM / RESPAWN_*, EVAC.ARM_MS / EARLY_CLOSE_MS,
+ * ENTRY.LATE_SPAWN_PX, SEAT / SERVER — and WORLD's map, shard, capacity and late-spawn numbers stay the
+ * Steppe's. Engine numbers (BLOCK, TERRAIN_CELL, CHUNK, IDLE_SEAT_MS, the disconnect shelter) are shared.
  */
 export const WORLD = {
   BLOCKS: 20,

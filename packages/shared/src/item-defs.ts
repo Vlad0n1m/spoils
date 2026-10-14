@@ -17,8 +17,12 @@ import {
   type WeaponId,
 } from "./items.js";
 
-/** "throwable" = hand grenades (WEAPONS_V2 §4): a stackable consumable thrown with G. */
-export type ItemCat = "weapon" | "armor" | "backpack" | "ammo" | "med" | "throwable" | "junk";
+/**
+ * "throwable" = hand grenades (WEAPONS_V2 §4): a stackable consumable thrown with G. "tool" = a stackable
+ * consumable used at a map object (the evac flare at the paid T2 extract, HW §8.1): never auto-picked,
+ * never sold by the auto-sale, kept in the stash like ammo.
+ */
+export type ItemCat = "weapon" | "armor" | "backpack" | "ammo" | "med" | "throwable" | "tool" | "junk";
 
 export interface ItemDef {
   id: string;
@@ -186,6 +190,16 @@ export function tierKeyDef(tier: 2 | 3 | 4): string {
 /** Hidden-cache clue note (objectives.ts): label = the clue, ref = "cache:<n>:<x>:<y>:<r>" (fuzzy circle). */
 export const CACHE_NOTE_DEF = "note_cache";
 
+/**
+ * --- WP-7: the evac flare (HW §8.1, §10.11; CR_FLOW.FLARE.DEF): the only way out of a T2 tile — burnt
+ * at the start of the paid "Smuggler's Exit" channel, gone even if the channel is cancelled. Bought from
+ * the trader for CR (flarePriceCr), found in T3/T4 containers, one from the `First crossing` quest. Bound:
+ * a stash stack, never listed (stacks are not tradable).
+ */
+export const EVAC_FLARE_DEF = "evac_flare";
+/** Flares per slot (a stack like ammo; a tile cycle has at most EVAC.PAID_PER_CYCLE paid extracts anyway). */
+export const EVAC_FLARE_STACK = 5;
+
 const KEY_DEFS: ItemDef[] = ROOM_KEYS.map((k) => ({
   id: roomKeyDef(k.zone), cat: "junk", name: k.name, icon: `key_t${k.tier}`, stack: 1, unique: false,
   rarity: KEY_RARITY[k.tier], value: KEY_VALUE_CR[k.tier], opens: k.zone,
@@ -200,6 +214,8 @@ ALL_DEFS.push(
   ...TIER_KEY_DEFS,
   // value 0: a clue, not loot (the auto-sale pays nothing for it).
   { id: CACHE_NOTE_DEF, cat: "junk", name: "Cache note", icon: "note_cache", stack: 1, unique: false, rarity: 0, value: 0 },
+  // --- WP-7: a stack like ammo (plan §5 p. 212); one flare burns per paid extract.
+  { id: EVAC_FLARE_DEF, cat: "tool", name: "Evac flare", icon: "evac_flare", stack: EVAC_FLARE_STACK, unique: false, rarity: 2 },
 );
 
 /**

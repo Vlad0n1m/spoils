@@ -18,6 +18,15 @@
   п. 111–116. Colyseus 0.16 с путём в endpoint проверен e2e через nginx. Хосты ходят в web по имени `web` (оба
   web-контейнера, e2e: доходит, пока один не слушает или остановлен). Отчёты о падении (A-10) — общий том `crash`
   (`CRASH_DIR=/data/crash`) у всех хостов: переживают пересоздание контейнера.
+- **Хост гексов (WP-7, ветка `wp-7-tile-rooms`):** при `WORLD_SERVER_ID` процесс поднимает `world/tile-directory.ts`
+  вместо директории Steppe: комнаты тайлов по ассайнменту W (`GET /api/world/assignment`, HMAC), heartbeat
+  (`POST /api/world/heartbeat`), допуск по хэшу карты тайла; в production нужны `WORLD_SERVER_ID`, `GAME_SERVER_ID` =
+  `<world>-h<N>[b]` и `GAME_HOST_PATH` = `/h<N>[b]`. Без `WEB_API_BASE_URL` (dev) — мир одного уровня (`WORLD_DEV_LEVEL`,
+  по умолчанию L0) на одном хосте без расчётов. Рантаймы тайлов первого назначения строятся до `listen`
+  (`world/assignment.ts`); спящая комната тикает с `SERVER.SLEEP_TICK_HZ` и ничего не пишет и не шлёт, а отказанный
+  тикет её не будит. Комната тайла берёт числа книги правил (`NPC_TILE`, `EVAC`, `ENTRY`, `TILE.CYCLE_MS`), небо —
+  мировое (shared `environment.ts`). Локальный прогон с живым web — `scripts/load/hex-live.mts` (`docs/OPERATIONS.md`,
+  раздел «Мир из гексов»). Steppe-директория (`world/directory.ts`) живёт до WP-19 только для локальной разработки.
 - Общий контракт: `packages/shared` (`@extract/shared`) — константы, экономика, схема, предметы, генератор карты.
 - Целостность (WP-13, ветка `wp-13-integrity`, влито в `hex-world`): `sim/telemetry.ts` — счётчики выхода для A-11 (σ нажатий по `seq` клиента); `rooms/message-ring.ts` — кольцо последних кадров, при падении отчёт `CrashReport` → web `POST /api/integrity/crash` (умерший процесс оставляет файл в `CRASH_DIR`, следующий запуск отправляет).
 

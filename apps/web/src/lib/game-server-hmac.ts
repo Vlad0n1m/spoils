@@ -78,3 +78,21 @@ export async function readSignedJson(req: Request): Promise<{ ok: true; json: un
     return { ok: false, res: Response.json({ error: "bad_json" }, { status: 400 }) };
   }
 }
+
+/**
+ * Verifies a signed game-server GET (hex world, WP-7: GET /api/world/assignment): the signature covers
+ * `${ts}.${query}` with the query string without its "?" — the game server's getSigned signs the same.
+ * Returns the URLSearchParams, or a ready 401 Response.
+ */
+export function readSignedQuery(req: Request): { ok: true; params: URLSearchParams } | { ok: false; res: Response } {
+  const url = new URL(req.url);
+  const query = url.search.startsWith("?") ? url.search.slice(1) : url.search;
+  const check = checkGameServerSignature(
+    coreEnv().GAME_SERVER_HMAC_SECRET,
+    req.headers.get(HEADERS.GAME_SERVER_TS),
+    req.headers.get(HEADERS.GAME_SERVER_SIG),
+    query,
+  );
+  if (check !== "ok") return { ok: false, res: Response.json({ error: check }, { status: 401 }) };
+  return { ok: true, params: url.searchParams };
+}

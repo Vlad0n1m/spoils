@@ -63,6 +63,11 @@ export interface PartyDto {
   /** "Ask to join" requests waiting for the leader (docs/GUILDS.md); empty for other members. */
   requests: Array<{ nickname: string; level: number; expiresAt: number }>;
   maxSize: number;
+  /**
+   * Hex world (HW §8.3, §12.2): the leader's T1 pick for the party's drops ("q,r"); null / absent = Auto.
+   * Whoever presses PLAY first starts the drop there; members see `Leader: Mill Creek`.
+   */
+  tile?: string | null;
 }
 
 /** An invite to the caller (live). */

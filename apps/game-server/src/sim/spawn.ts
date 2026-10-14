@@ -6,6 +6,7 @@
  *             must not land together) + the user's own corpses of this cycle (no "respawn on my body")
  *   d(spot) = distance to the nearest threat (Infinity with none)
  *   tier 1: d ≥ WORLD.LATE_SPAWN_MIN_HUMAN_PX; tier 2: d ≥ WORLD.LATE_SPAWN_FALLBACK_PX; tier 3: any
+ *   (a hex T1 tile: ENTRY.LATE_SPAWN_PX of the rules book, HW §8.3 — the same distances today)
  *   pick uniformly among the top 25 % (by d) of the first non-empty tier.
  *
  * Spots inside NPC camps are dropped first (spawnsClearOfNpcs, same rule as the roster spawn).
@@ -32,6 +33,7 @@
  */
 
 import {
+  ENTRY,
   FIRST_RAID,
   PARTY,
   PLAYER,
@@ -83,12 +85,13 @@ export function pickEntrySpawn(
     if (t.ownerUser !== null && (t.ownerUser === userId || corpseOwners?.has(t.ownerUser))) threats.push(t);
   }
   let spots: readonly EntrySpot[] = m.entrySpots();
+  const tiers = lateSpawnTiers(m);
   if (prefer) {
-    const free = spots.filter((s) => nearestThreat(s, threats) >= WORLD.LATE_SPAWN_FALLBACK_PX);
+    const free = spots.filter((s) => nearestThreat(s, threats) >= tiers[1]);
     const want = prefer(free.length > 0 ? free : spots);
     if (want.length > 0) spots = want;
   }
-  const spot = chooseSpawn(rng, spots, threats) ?? { x: m.map.width / 2, y: m.map.height / 2, side: 0 as MapSide };
+  const spot = chooseSpawn(rng, spots, threats, tiers) ?? { x: m.map.width / 2, y: m.map.height / 2, side: 0 as MapSide };
   recent.push({ x: spot.x, y: spot.y, at: clock });
   return spot;
 }
@@ -102,11 +105,21 @@ function nearestThreat(s: { x: number; y: number }, threats: ReadonlyArray<{ x: 
   return d;
 }
 
+/** Late-entry distance tiers (px) of a room: a hex tile's ENTRY.LATE_SPAWN_PX (HW §8.3), else the Steppe's WORLD ones. */
+export function lateSpawnTiers(m: Pick<Match, "tile">): readonly [number, number] {
+  return m.tile ? ENTRY.LATE_SPAWN_PX : [WORLD.LATE_SPAWN_MIN_HUMAN_PX, WORLD.LATE_SPAWN_FALLBACK_PX];
+}
+
 /** The tiered top-25 % pick of pickEntrySpawn over `spots` (exported for tests); null without spots. */
-export function chooseSpawn<T extends { x: number; y: number }>(rng: Rng, spots: readonly T[], threats: ReadonlyArray<{ x: number; y: number }>): T | null {
+export function chooseSpawn<T extends { x: number; y: number }>(
+  rng: Rng,
+  spots: readonly T[],
+  threats: ReadonlyArray<{ x: number; y: number }>,
+  late: readonly [number, number] = [WORLD.LATE_SPAWN_MIN_HUMAN_PX, WORLD.LATE_SPAWN_FALLBACK_PX],
+): T | null {
   if (spots.length === 0) return null;
   const scored = spots.map((s) => ({ s, d: nearestThreat(s, threats) }));
-  const tiers = [WORLD.LATE_SPAWN_MIN_HUMAN_PX, WORLD.LATE_SPAWN_FALLBACK_PX, -Infinity];
+  const tiers = [late[0], late[1], -Infinity];
   for (const min of tiers) {
     const tier = scored.filter((c) => c.d >= min);
     if (tier.length === 0) continue;
