@@ -189,7 +189,7 @@ test("accepts: equipment slots take their category; pockets and bag take anythin
   assert.ok(accepts("armor", itemDef("armor_3")!) && !accepts("armor", itemDef("backpack_1")!));
   assert.ok(accepts("bp", itemDef("backpack_3")!) && !accepts("bp", itemDef("junk_gpu")!));
   assert.ok(accepts("p2", itemDef("rifle")!) && accepts("b12", itemDef("backpack_1")!));
-  assert.ok(!accepts("b16", itemDef("bandage")!));
+  assert.ok(accepts("b19", itemDef("bandage")!) && !accepts("b20", itemDef("bandage")!), "b0..b19 (backpack_4: 20 slots)");
 });
 
 test("countOf skips broken items; consumeKey prefers FREE stacks, then the smallest", () => {
