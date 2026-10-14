@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkHosts, gameHosts, nginxUpstreams } from "./check-hosts.mjs";
+import { checkHosts, gameHosts, legacyHosts, nginxUpstreams } from "./check-hosts.mjs";
 import { MAINTENANCE_MIRROR, parseUtc, planWindow } from "./maintenance-plan.mjs";
 import { MAINTENANCE } from "../../packages/shared/src/world-rules.ts";
 
@@ -23,8 +23,16 @@ const nginx = readFileSync(path.join(root, "deploy/nginx/spoils.conf"), "utf8");
 function model({ server = "eu1", hosts = 4, mutate } = {}) {
   const services = {
     postgres: { image: "postgres:16-alpine" },
+    migrate: { image: "spoils-migrate:current", environment: { MIGRATE_MODE: "additive" } },
     web: { image: "spoils-web:current", ports: [{ target: 3000, published: "3000", host_ip: "127.0.0.1" }] },
     web2: { image: "spoils-web:current", ports: [{ target: 3000, published: "3001", host_ip: "127.0.0.1" }] },
+    "game-server": {
+      image: "spoils-game:steppe",
+      profiles: ["steppe"],
+      environment: { GAME_SERVER_ID: "world-1", GAME_SERVER_PORT: "2567" },
+      labels: { "spoils.game-server-id": "world-1", "spoils.colour": "steppe" },
+      ports: [{ target: 2567, published: "2567", host_ip: "127.0.0.1" }],
+    },
   };
   for (const colour of ["blue", "green"]) {
     for (let n = 1; n <= hosts; n++) {
@@ -92,6 +100,33 @@ describe("host map: compose ↔ nginx", () => {
     assert.deepEqual(nginxUpstreams(nginx).spoils_web, ["127.0.0.1:3000", "127.0.0.1:3001"]);
   });
 
+  test("WP-7 contract: one world server, the id ends with the path segment", () => {
+    const m = model({ mutate: (x) => (x.services["game-h2"].environment.GAME_SERVER_ID = x.services["game-h2"].labels["spoils.game-server-id"] = "eu1-x2") });
+    assert.match(checkHosts(m, nginx).join("\n"), /game-h2: GAME_SERVER_ID eu1-x2 must be <WORLD_SERVER_ID>-h2/);
+    const two = model({ mutate: (x) => (x.services["game-h3b"].environment.GAME_SERVER_ID = x.services["game-h3b"].labels["spoils.game-server-id"] = "us1-h3b") });
+    assert.match(checkHosts(two, nginx).join("\n"), /more than one world server in one compose model: eu1, us1/);
+  });
+
+  test("the Steppe server of the rollback: its own id and port, nginx game_steppe on that port", () => {
+    assert.deepEqual(legacyHosts(model()), [{ service: "game-server", id: "world-1", labelId: "world-1", port: 2567 }]);
+    assert.equal(gameHosts(model()).some((h) => h.service === "game-server"), false);
+    assert.deepEqual(nginxUpstreams(nginx).game_steppe, ["127.0.0.1:2567"]);
+    const clash = model({ mutate: (x) => (x.services["game-server"].ports[0].published = "2571") });
+    const p = checkHosts(clash, nginx).join("\n");
+    assert.match(p, /duplicate port 2571: game-h1 and game-server/);
+    assert.match(p, /upstream game_steppe is 127\.0\.0\.1:2567, compose publishes 127\.0\.0\.1:2571/);
+    const dupId = model({ mutate: (x) => (x.services["game-server"].environment.GAME_SERVER_ID = x.services["game-server"].labels["spoils.game-server-id"] = "eu1-h1") });
+    assert.match(checkHosts(dupId, nginx).join("\n"), /duplicate GAME_SERVER_ID eu1-h1: game-h1 and game-server/);
+    const gone = model({ mutate: (x) => delete x.services["game-server"] });
+    assert.match(checkHosts(gone, nginx).join("\n"), /upstream game_steppe but no Steppe server in compose/);
+    // Old clients (no host path) and the old iDos game host reach the Steppe server, nothing else.
+    const gameBlock = nginx.slice(nginx.indexOf("server_name game.SPOILS_DOMAIN;"));
+    assert.match(gameBlock, /location \/matchmake\/ \{[^}]*proxy_pass http:\/\/game_steppe;/);
+    assert.match(gameBlock, /location \/ \{[^}]*proxy_pass http:\/\/game_steppe;/);
+    const idos = readFileSync(path.join(root, "deploy/nginx/spoils-idos-redirect.conf"), "utf8");
+    assert.equal(idos.match(/proxy_pass http:\/\/game_steppe;/g)?.length, 2);
+  });
+
   const composeCli = spawnSync("docker", ["compose", "version"], { encoding: "utf8" });
   test(
     "the real docker-compose.yml resolves to the same host map (docker compose config)",
@@ -101,7 +136,7 @@ describe("host map: compose ↔ nginx", () => {
       writeFileSync(path.join(dir, ".env"), "");
       const r = spawnSync(
         "docker",
-        ["compose", "--project-directory", dir, "-f", path.join(root, "docker-compose.yml"), "--profile", "blue", "--profile", "green", "config", "--format", "json"],
+        ["compose", "--project-directory", dir, "-f", path.join(root, "docker-compose.yml"), "--profile", "blue", "--profile", "green", "--profile", "steppe", "config", "--format", "json"],
         { encoding: "utf8" },
       );
       assert.equal(r.status, 0, r.stderr);
@@ -120,6 +155,15 @@ describe("host map: compose ↔ nginx", () => {
       }
       assert.ok(real.services.web2.networks.app.aliases.includes("web"));
       assert.equal(real.services.migrate.environment.MIGRATE_MODE, "additive");
+      // The Steppe server of the rollback: the old service name (its running container is not an
+      // orphan), never built, behind the profile steppe, the old id.
+      const steppe = real.services["game-server"];
+      assert.deepEqual(steppe.profiles, ["steppe"]);
+      assert.equal(steppe.image, "spoils-game:steppe");
+      assert.equal(steppe.build, undefined);
+      assert.equal(steppe.environment.GAME_SERVER_ID, "world-1");
+      assert.deepEqual(legacyHosts(real).map((l) => `${l.id} ${l.port}`), ["world-1 2567"]);
+      for (const svc of ["web", "web2", "migrate"]) assert.match(real.services[svc].image, /^spoils-(web|migrate):current$/);
     },
   );
 });
@@ -176,22 +220,38 @@ describe("maintenance window (HW §15)", () => {
   });
 });
 
+
 // ---------------------------------------------------------------- scripts against fake docker / psql
 
 let state;
 let dir;
+const WEB_OLD = "sha256:web-old";
 function setup(s) {
   dir = mkdtempSync(path.join(os.tmpdir(), "spoils-fake-"));
   const bin = path.join(dir, "bin");
   mkdirSync(bin);
+  mkdirSync(path.join(dir, "proc"));
   const fake = path.join(here, "test-fixtures/fake-docker.mjs");
   for (const tool of ["docker", "psql"]) {
     writeFileSync(path.join(bin, tool), `#!/bin/sh\nFAKE_TOOL=${tool} exec node "${fake}" "$@"\n`);
     chmodSync(path.join(bin, tool), 0o755);
   }
-  state = { compose: model(), containers: { web: { id: "c-web", running: true, health: "healthy", labels: {} } }, rooms: {}, ...s };
+  state = {
+    compose: model(),
+    containers: { web: { id: "c-web", running: true, health: "healthy", labels: {}, image: WEB_OLD } },
+    images: {},
+    rooms: {},
+    ...s,
+  };
   writeFileSync(path.join(dir, "state.json"), JSON.stringify(state));
   writeFileSync(path.join(dir, "calls.log"), "");
+}
+const readState = () => JSON.parse(readFileSync(path.join(dir, "state.json"), "utf8"));
+/** A process of this machine (fake /proc) with GAME_SERVER_ID in its environment. */
+function fakeProcess(pid, env, cmd) {
+  mkdirSync(path.join(dir, "proc", String(pid)));
+  writeFileSync(path.join(dir, "proc", String(pid), "environ"), `${Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\0")}\0`);
+  writeFileSync(path.join(dir, "proc", String(pid), "cmdline"), `${cmd.split(" ").join("\0")}\0`);
 }
 function run(script, ...args) {
   writeFileSync(path.join(dir, "calls.log"), ""); // the calls of this run only
@@ -204,6 +264,7 @@ function run(script, ...args) {
       DATABASE_URL: "postgresql://fake/extract",
       HEALTH_TIMEOUT_S: "4",
       POLL_S: "1",
+      PROC_ROOT: path.join(dir, "proc"),
     },
     timeout: 60_000,
   });
@@ -212,9 +273,14 @@ function run(script, ...args) {
 }
 const composeCalls = (calls, sub) =>
   calls.filter((c) => c.tool === "docker" && c.args[0] === "compose" && c.args.includes(sub)).map((c) => c.args[c.args.length - 1]);
-const running = (svcs) => Object.fromEntries(svcs.map((s) => [s, { id: `c-${s}`, running: true, health: "healthy", labels: model().services[s].labels }]));
+const tags = (calls) => calls.filter((c) => c.args[0] === "image" && c.args[1] === "tag").map((c) => `${c.args[2]} → ${c.args[3]}`);
+const running = (svcs, image) =>
+  Object.fromEntries(svcs.map((s) => [s, { id: `c-${s}`, running: true, health: "healthy", labels: model().services[s].labels, image }]));
 const BLUE = ["game-h1", "game-h2", "game-h3", "game-h4"];
 const GREEN = ["game-h1b", "game-h2b", "game-h3b", "game-h4b"];
+const WEB = { web: { id: "c-web", running: true, health: "healthy", labels: {}, image: WEB_OLD } };
+/** The Steppe container of the old compose file: no spoils.* label, the id only in its environment. */
+const STEPPE = { "game-server": { id: "c-game-server", running: true, health: "healthy", labels: {}, env: { GAME_SERVER_ID: "world-1" }, image: "sha256:steppe-game" } };
 
 describe("bluegreen.sh", () => {
   beforeEach(() => setup({}));
@@ -229,26 +295,62 @@ describe("bluegreen.sh", () => {
     }
   });
 
-  test("status lists both colours, their health and the running rooms per host", () => {
+  test("status lists both colours, the Steppe server, images, game containers and rooms per host", () => {
     const c = running(BLUE);
     c["game-h4"].health = "unhealthy";
-    setup({ containers: { ...c, web: { id: "c-web", running: true, health: "healthy", labels: {} } }, rooms: { "eu1-h1": 3 } });
+    setup({ containers: { ...c, ...WEB, ...STEPPE }, rooms: { "eu1-h1": 3 }, images: { "spoils-web:previous": "sha256:abc" } });
     const r = run("bluegreen.sh", "status");
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /game-h1\s+eu1-h1\s+\/h1\s+127\.0\.0\.1:2571\s+healthy/);
     assert.match(r.out, /game-h4\s+eu1-h4\s+\/h4\s+127\.0\.0\.1:2574\s+unhealthy/);
     assert.match(r.out, /game-h2b\s+eu1-h2b\s+\/h2b\s+127\.0\.0\.1:2582\s+stopped/);
+    assert.match(r.out, /game-server\s+world-1\s+-\s+127\.0\.0\.1:2567\s+healthy/);
     assert.match(r.out, /web2\s+stopped/);
+    assert.match(r.out, /spoils-web:previous\s+abc/);
+    assert.match(r.out, /extract-game-server-1 extract game-server world-1/);
     assert.match(r.out, /eu1-h1 3/);
   });
 
-  test("up refuses an id that is already running anywhere on the machine (nothing built or started)", () => {
-    setup({ foreign: [{ name: "stand-game-h2-1", gameServerId: "eu1-h2" }] });
-    const r = run("bluegreen.sh", "up", "blue");
-    assert.equal(r.code, 2, r.out);
-    assert.match(r.out, /GAME_SERVER_ID eu1-h2 is already running \(stand-game-h2-1/);
-    assert.deepEqual(composeCalls(r.calls, "build"), []);
-    assert.deepEqual(composeCalls(r.calls, "up"), []);
+  describe("up refuses a GAME_SERVER_ID that is alive (HW §5.4); nothing built or started", () => {
+    const refused = (r, re) => {
+      assert.equal(r.code, 2, r.out);
+      assert.match(r.out, re);
+      assert.deepEqual(composeCalls(r.calls, "build"), []);
+      assert.deepEqual(composeCalls(r.calls, "up"), []);
+    };
+    test("a labelled container of another compose project (a stand)", () => {
+      setup({ foreign: [{ name: "stand-game-h2-1", project: "stand", service: "game-h2", label: "eu1-h2" }] });
+      refused(run("bluegreen.sh", "up", "blue"), /GAME_SERVER_ID eu1-h2 is already running in container\(s\) stand-game-h2-1/);
+    });
+    test("an unlabelled container with the id only in its environment (docker run, an old compose file)", () => {
+      setup({ foreign: [{ name: "manual-host", env: { GAME_SERVER_ID: "eu1-h3", NODE_ENV: "production" } }] });
+      refused(run("bluegreen.sh", "up", "blue"), /GAME_SERVER_ID eu1-h3 is already running in container\(s\) manual-host/);
+    });
+    test("a process outside docker with the id in its environment (/proc)", () => {
+      setup({});
+      fakeProcess(4242, { GAME_SERVER_ID: "eu1-h4", PATH: "/usr/bin" }, "node apps/game-server/dist/index.js");
+      fakeProcess(4243, { GAME_SERVER_ID: "eu1-h4x" }, "node other");
+      refused(run("bluegreen.sh", "up", "blue"), /GAME_SERVER_ID eu1-h4 is in the environment of a running process on this machine: 4242 node apps\/game-server/);
+    });
+    test("the web sees it alive: a fresh room heartbeat (another machine on this database)", () => {
+      setup({ columns: { room_heartbeats: ["server_id", "at"] }, heartbeats: { "eu1-h1b": 2 } });
+      const r = run("bluegreen.sh", "up", "green");
+      refused(r, /GAME_SERVER_ID eu1-h1b is alive per the web: 2 room heartbeat\(s\) in the last 30s/);
+      // Stale heartbeats with running rooms: a dead process; the boot voids its rooms.
+      setup({ columns: { room_heartbeats: ["server_id", "at"] }, rooms: { "eu1-h1b": 4 } });
+      assert.equal(run("bluegreen.sh", "up", "green").code, 0);
+    });
+    test("before WP-7 (no heartbeats): running rooms of the id refuse unless --takeover", () => {
+      setup({ rooms: { "eu1-h2": 1 } });
+      refused(run("bluegreen.sh", "up", "blue"), /eu1-h2 has 1 running room\(s\) and the database has no heartbeats \(WP-7\)[\s\S]*up --takeover/);
+      const r = run("bluegreen.sh", "up", "blue", "--takeover");
+      assert.equal(r.code, 0, r.out);
+      assert.deepEqual(composeCalls(r.calls, "up"), BLUE);
+    });
+    test("the Steppe server of the old compose file still runs (unlabelled, same web)", () => {
+      setup({ containers: { ...WEB, ...STEPPE } });
+      refused(run("bluegreen.sh", "up", "blue"), /outside the host map still runs \(extract-game-server-1 game-server world-1[\s\S]*stop-legacy/);
+    });
   });
 
   test("up stops at the first host that does not turn healthy", () => {
@@ -274,8 +376,19 @@ describe("bluegreen.sh", () => {
     assert.deepEqual(composeCalls(r.calls, "up"), []);
   });
 
+  test("up --previous runs the image down --last kept, without a build", () => {
+    setup({ images: {} });
+    assert.equal(run("bluegreen.sh", "up", "green", "--previous").code, 2);
+    setup({ images: { "spoils-game:previous": "sha256:rel-1", "spoils-game:green": "sha256:rel-2-broken" } });
+    const r = run("bluegreen.sh", "up", "green", "--previous");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(tags(r.calls), ["spoils-game:previous → spoils-game:green"]);
+    assert.deepEqual(composeCalls(r.calls, "build"), []);
+    assert.equal(readState().containers["game-h3b"].image, "sha256:rel-1");
+  });
+
   test("down refuses to stop the last live colour", () => {
-    setup({ containers: { ...running(BLUE) } });
+    setup({ containers: { ...WEB, ...running(BLUE) } });
     const r = run("bluegreen.sh", "down", "blue");
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, /last live colour/);
@@ -283,31 +396,39 @@ describe("bluegreen.sh", () => {
   });
 
   test("down refuses while the colour still runs rooms, then stops it once drained", () => {
-    setup({ containers: { ...running(BLUE), ...running(GREEN) }, rooms: { "eu1-h3": 2 } });
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, rooms: { "eu1-h3": 2 } });
     const busy = run("bluegreen.sh", "down", "blue");
     assert.equal(busy.code, 2, busy.out);
     assert.match(busy.out, /still runs 2 room/);
-    setup({ containers: { ...running(BLUE), ...running(GREEN) }, rooms: { "eu1-h3b": 5 } });
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, rooms: { "eu1-h3b": 5 } });
     const r = run("bluegreen.sh", "down", "blue");
     assert.equal(r.code, 0, r.out);
     assert.deepEqual(composeCalls(r.calls, "stop"), BLUE);
+    assert.deepEqual(tags(r.calls), [], "a compatible release keeps the old release in the other colour's image");
   });
 
-  test("down --last only with an empty world", () => {
-    setup({ containers: { ...running(BLUE) }, inRaid: 3 });
+  test("down --last: only with an empty world (players and hops) and no room; tags spoils-game:previous", () => {
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, inRaid: 3 });
+    const r1 = run("bluegreen.sh", "down", "blue", "--last");
+    assert.equal(r1.code, 2, r1.out);
+    assert.match(r1.out, /3 player\(s\) \/ hop\(s\) still in the world/);
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, columns: { raid_hops: ["state"] }, hops: 1 });
+    assert.match(run("bluegreen.sh", "down", "blue", "--last").out, /1 player\(s\) \/ hop\(s\)/);
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, rooms: { "eu1-h2": 1 } });
+    assert.equal(run("bluegreen.sh", "down", "blue", "--last").code, 2);
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") } });
     const r = run("bluegreen.sh", "down", "blue", "--last");
-    assert.equal(r.code, 2, r.out);
-    assert.match(r.out, /3 player\(s\) still in a raid/);
-    setup({ containers: { ...running(BLUE) }, inRaid: 0 });
-    assert.equal(run("bluegreen.sh", "down", "blue", "--last").code, 0);
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(tags(r.calls), ["sha256:rel-1 → spoils-game:previous"]);
+    assert.deepEqual(composeCalls(r.calls, "stop"), BLUE);
   });
 
   test("move needs WP-7's world_tiles; with it, pairs h1→h1b … in one audited statement", () => {
-    setup({ containers: { ...running(BLUE), ...running(GREEN) } });
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) } });
     const no = run("bluegreen.sh", "move", "blue", "green");
     assert.equal(no.code, 4, no.out);
     assert.match(no.out, /needs WP-7/);
-    setup({ containers: { ...running(BLUE), ...running(GREEN) }, worldTiles: true });
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, worldTiles: true, tileHosts: ["eu1-h1", "eu1-h3"] });
     const r = run("bluegreen.sh", "move", "blue", "green");
     assert.equal(r.code, 0, r.out);
     const sql = r.calls.find((c) => c.tool === "psql" && c.stdin)?.stdin ?? "";
@@ -317,8 +438,16 @@ describe("bluegreen.sh", () => {
     assert.match(sql, /'hosts\.move'/);
   });
 
+  test("move refuses world_tiles host ids outside the host map (WP-7 contract), nothing written", () => {
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, worldTiles: true, tileHosts: ["eu1-h1", "h2", "eu1-2"] });
+    const r = run("bluegreen.sh", "move", "blue", "green");
+    assert.equal(r.code, 3, r.out);
+    assert.match(r.out, /hold ids the host map does not know: eu1-2 h2/);
+    assert.equal(r.calls.filter((c) => c.tool === "psql" && c.stdin).length, 0);
+  });
+
   test("release refuses before starting anything when the tile move is not available", () => {
-    setup({ containers: { ...running(BLUE) } });
+    setup({ containers: { ...WEB, ...running(BLUE) } });
     const r = run("bluegreen.sh", "release", "green");
     assert.equal(r.code, 4, r.out);
     assert.deepEqual(composeCalls(r.calls, "up"), []);
@@ -327,68 +456,194 @@ describe("bluegreen.sh", () => {
   test("restart-host only while every other host of its colour is healthy", () => {
     const c = running(BLUE);
     c["game-h3"].health = "unhealthy";
-    setup({ containers: c });
+    setup({ containers: { ...WEB, ...c } });
     const r = run("bluegreen.sh", "restart-host", "game-h2");
     assert.equal(r.code, 2, r.out);
     assert.deepEqual(composeCalls(r.calls, "restart"), []);
-    setup({ containers: running(BLUE) });
+    setup({ containers: { ...WEB, ...running(BLUE) } });
     const ok = run("bluegreen.sh", "restart-host", "game-h2");
     assert.equal(ok.code, 0, ok.out);
     assert.deepEqual(composeCalls(ok.calls, "restart"), ["game-h2"]);
   });
+});
 
-  test("web: migrate --check with the new image first; a drift restarts nothing", () => {
-    setup({ migrateCheckExit: 1 });
+describe("bluegreen.sh web: candidate → current → previous", () => {
+  const order = (r) =>
+    r.calls
+      .filter((c) => c.tool === "docker" && c.args[0] === "compose")
+      .map((c) => `${c.args.slice(c.args.findIndex((a) => ["build", "run", "up"].includes(a))).join(" ")} [${c.webTag ?? "-"}]`);
+
+  test("a failed check restarts nothing and never moves :current (a plain compose up keeps the old web)", () => {
+    setup({ migrateExit: { check: 1 }, images: { "spoils-web:current": WEB_OLD, "spoils-migrate:current": "sha256:mig-old" } });
     const bad = run("bluegreen.sh", "web");
     assert.equal(bad.code, 2, bad.out);
-    assert.deepEqual(composeCalls(bad.calls, "up"), []);
-    setup({ containers: { web: { id: "c-web", running: true, health: "healthy", labels: {} } } });
-    const r = run("bluegreen.sh", "web");
-    assert.equal(r.code, 0, r.out);
-    const order = r.calls
-      .filter((c) => c.tool === "docker" && c.args[0] === "compose")
-      .map((c) => c.args.slice(c.args.findIndex((a) => ["build", "run", "up"].includes(a))).join(" "));
-    assert.deepEqual(order, ["build migrate web", "run --rm --no-deps -e MIGRATE_MODE=check migrate", "up -d --no-deps --no-build web", "up -d --no-deps --no-build web2"]);
+    assert.deepEqual(order(bad), ["build migrate web [candidate]", "run --rm --no-deps -e MIGRATE_MODE=check migrate [candidate]"]);
+    const s = readState();
+    assert.equal(s.images["spoils-web:current"], WEB_OLD);
+    assert.equal(s.images["spoils-migrate:current"], "sha256:mig-old");
+    assert.equal(s.images["spoils-web:previous"], undefined);
+    assert.match(s.images["spoils-web:candidate"], /^sha256:build/);
   });
 
-  test("web keeps the running image as :previous; --rollback returns to it one container at a time, no build", () => {
-    setup({ images: ["spoils-web:current"] });
+  test("a deploy: check the candidate, the deployed current becomes previous, web then web2", () => {
+    setup({
+      images: { "spoils-web:current": WEB_OLD, "spoils-migrate:current": "sha256:mig-old" },
+      containers: { ...WEB, web2: { id: "c-web2", running: true, health: "healthy", labels: {}, image: WEB_OLD } },
+    });
     const r = run("bluegreen.sh", "web");
     assert.equal(r.code, 0, r.out);
-    assert.ok(r.calls.some((c) => c.args.join(" ") === "image tag spoils-web:current spoils-web:previous"));
-    const back = run("bluegreen.sh", "web", "--rollback");
-    assert.equal(back.code, 0, back.out);
-    const ups = back.calls.filter((c) => c.args.includes("up"));
-    assert.deepEqual(ups.map((c) => [c.args[c.args.length - 1], c.webTag]), [["web", "previous"], ["web2", "previous"]]);
-    assert.equal(back.calls.filter((c) => c.args.includes("build") || c.args.includes("run")).length, 0);
-    setup({ images: [] });
+    assert.deepEqual(order(r), [
+      "build migrate web [candidate]",
+      "run --rm --no-deps -e MIGRATE_MODE=check migrate [candidate]",
+      "up -d --no-deps --no-build web [-]",
+      "up -d --no-deps --no-build web2 [-]",
+    ]);
+    const s = readState();
+    assert.equal(s.images["spoils-web:previous"], WEB_OLD);
+    assert.equal(s.images["spoils-migrate:previous"], "sha256:mig-old");
+    assert.equal(s.images["spoils-web:current"], s.images["spoils-web:candidate"]);
+    assert.equal(s.containers.web2.image, s.images["spoils-web:candidate"]);
+  });
+
+  test("a re-run after a deploy that stopped half-way keeps the real previous", () => {
+    // current = a build that reached web only; web2 still runs the release before.
+    setup({
+      images: { "spoils-web:current": "sha256:half", "spoils-web:previous": WEB_OLD, "spoils-migrate:current": "sha256:mig-half" },
+      containers: { web: { id: "c-web", running: true, health: "healthy", labels: {}, image: "sha256:half" }, web2: { id: "c-web2", running: true, health: "healthy", labels: {}, image: WEB_OLD } },
+    });
+    const r = run("bluegreen.sh", "web");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /stopped half-way\): spoils-web:previous kept/);
+    assert.equal(readState().images["spoils-web:previous"], WEB_OLD);
+  });
+
+  test("the first deploy with this compose file: the running Steppe web becomes :previous and :steppe", () => {
+    setup({ images: {} });
+    const r = run("bluegreen.sh", "web");
+    assert.equal(r.code, 0, r.out);
+    const s = readState();
+    assert.equal(s.images["spoils-web:previous"], WEB_OLD);
+    assert.equal(s.images["spoils-web:steppe"], WEB_OLD);
+    // A second hex deploy moves :previous on, :steppe stays.
+    s.containers.web2 = { ...s.containers.web, id: "c-web2" };
+    writeFileSync(path.join(dir, "state.json"), JSON.stringify(s));
+    assert.equal(run("bluegreen.sh", "web").code, 0);
+    const s2 = readState();
+    assert.equal(s2.images["spoils-web:steppe"], WEB_OLD);
+    assert.equal(s2.images["spoils-web:previous"], s.images["spoils-web:current"]);
+  });
+
+  test("--rollback: schema check with the previous migrate, :current := :previous, web then web2", () => {
+    setup({
+      images: { "spoils-web:previous": WEB_OLD, "spoils-migrate:previous": "sha256:mig-old", "spoils-web:current": "sha256:broken", "spoils-migrate:current": "sha256:mig-new" },
+    });
+    const r = run("bluegreen.sh", "web", "--rollback");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(order(r), [
+      "run --rm --no-deps -e MIGRATE_MODE=rollback migrate [previous]",
+      "up -d --no-deps --no-build web [-]",
+      "up -d --no-deps --no-build web2 [-]",
+    ]);
+    const s = readState();
+    assert.equal(s.images["spoils-web:current"], WEB_OLD);
+    assert.equal(s.images["spoils-migrate:current"], "sha256:mig-new", "the migrate image that matches the database stays");
+    assert.equal(s.containers.web2.image, WEB_OLD);
+    setup({ images: { "spoils-web:previous": WEB_OLD, "spoils-migrate:previous": "sha256:mig-old" }, migrateExit: { rollback: 2 } });
+    const refused = run("bluegreen.sh", "web", "--rollback");
+    assert.equal(refused.code, 2, refused.out);
+    assert.deepEqual(composeCalls(refused.calls, "up"), []);
+    setup({ images: {} });
     assert.equal(run("bluegreen.sh", "web", "--rollback").code, 2);
+  });
+});
+
+describe("the Steppe cut-over (first window) and its rollback", () => {
+  const W = { at: "2026-11-02T03:00:00.000Z" };
+
+  test("stop-legacy keeps the Steppe image as spoils-game:steppe, only with an empty world", () => {
+    setup({ containers: { ...WEB, ...STEPPE }, inRaid: 2 });
+    assert.equal(run("bluegreen.sh", "stop-legacy").code, 2);
+    setup({ containers: { ...WEB, ...STEPPE } });
+    const r = run("bluegreen.sh", "stop-legacy");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(tags(r.calls), ["sha256:steppe-game → spoils-game:steppe"]);
+    assert.deepEqual(composeCalls(r.calls, "stop"), ["game-server"]);
+    assert.equal(readState().containers["game-server"], undefined);
+  });
+
+  test("rollback-steppe: hex hosts down (empty rooms abandoned), Steppe web and server back", () => {
+    const base = { containers: { ...WEB, ...running(BLUE, "sha256:hex-1") }, rooms: { "eu1-h1": 2 }, maintenance: W };
+    setup({ ...base, images: { "spoils-web:steppe": WEB_OLD } });
+    assert.match(run("bluegreen.sh", "rollback-steppe").out, /no spoils-game:steppe/);
+    setup({ ...base, maintenance: null, images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game" } });
+    assert.match(run("bluegreen.sh", "rollback-steppe").out, /no maintenance window/);
+    setup({ ...base, inRaid: 1, images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game" } });
+    assert.equal(run("bluegreen.sh", "rollback-steppe").code, 2);
+    setup({ ...base, images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game", "spoils-web:current": "sha256:hex-web" } });
+    const r = run("bluegreen.sh", "rollback-steppe");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), BLUE);
+    assert.deepEqual(composeCalls(r.calls, "up"), ["web", "web2", "game-server"]);
+    const s = readState();
+    assert.equal(s.images["spoils-web:current"], WEB_OLD);
+    assert.equal(s.containers["game-server"].image, "sha256:steppe-game");
+    assert.equal(s.images["spoils-game:previous"], "sha256:hex-1");
+    assert.match(r.out, /maintenance\.sh cancel/);
   });
 });
 
 describe("maintenance.sh", () => {
   beforeEach(() => setup({}));
+  const W = { at: "2026-11-02T03:00:00.000Z" };
 
   test("stop-hosts needs a scheduled window and an empty world", () => {
-    setup({ containers: running(BLUE) });
+    setup({ containers: { ...WEB, ...running(BLUE) } });
     const none = run("maintenance.sh", "stop-hosts");
     assert.equal(none.code, 2, none.out);
     assert.match(none.out, /no maintenance window/);
-    setup({ containers: running(BLUE), maintenance: { at: "2026-11-02T03:00:00.000Z" }, inRaid: 1 });
+    setup({ containers: { ...WEB, ...running(BLUE) }, maintenance: W, inRaid: 1 });
     const busy = run("maintenance.sh", "stop-hosts");
     assert.equal(busy.code, 2, busy.out);
     assert.match(busy.out, /not empty/);
-    setup({ containers: running(BLUE), maintenance: { at: "2026-11-02T03:00:00.000Z" } });
-    const r = run("maintenance.sh", "stop-hosts");
-    assert.equal(r.code, 0, r.out);
-    assert.deepEqual(composeCalls(r.calls, "stop"), BLUE);
   });
 
-  test("wait-empty returns once nobody is in a raid and no room runs", () => {
-    setup({ inRaid: 0, rooms: {} });
+  test("stop-hosts (hex era): the live colour down with its image as :previous; the new build goes to the other colour", () => {
+    setup({ containers: { ...WEB, ...running(GREEN, "sha256:rel-1") }, maintenance: W });
+    const r = run("maintenance.sh", "stop-hosts");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), GREEN);
+    assert.deepEqual(tags(r.calls), ["sha256:rel-1 → spoils-game:previous"]);
+    assert.match(r.out, /Next: bluegreen\.sh web, then bluegreen\.sh up blue \(the release before stays in spoils-game:green and spoils-game:previous\)/);
+  });
+
+  test("stop-hosts (the first window): the Steppe server of the old compose file goes down too, its image kept", () => {
+    setup({ containers: { ...WEB, ...STEPPE }, maintenance: W, rooms: { "world-1": 3 } });
+    const r = run("maintenance.sh", "stop-hosts");
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(composeCalls(r.calls, "stop"), ["game-server"]);
+    assert.deepEqual(tags(r.calls), ["sha256:steppe-game → spoils-game:steppe"]);
+    assert.match(r.out, /up blue/);
+  });
+
+  test("stop-hosts refuses while both colours have hosts (a release half-way)", () => {
+    setup({ containers: { ...WEB, ...running(BLUE), ...running(GREEN) }, maintenance: W });
+    const r = run("maintenance.sh", "stop-hosts");
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /both colours/);
+    assert.deepEqual(composeCalls(r.calls, "stop"), []);
+  });
+
+  test("wait-empty: players and hops count, and rooms of the hosts; the Steppe server's empty shards do not", () => {
+    setup({ inRaid: 0, rooms: { "world-1": 4 } });
     const r = run("maintenance.sh", "wait-empty", "--timeout-min", "1");
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /the world is empty/);
+    setup({ rooms: { "eu1-h2": 1 } });
+    const busy = run("maintenance.sh", "wait-empty", "--timeout-min", "0");
+    assert.equal(busy.code, 1, busy.out);
+    assert.match(busy.out, /0 player\(s\) \/ hop\(s\) in the world, 1 room\(s\) on the hosts/);
+    setup({ columns: { raid_hops: ["state"] }, hops: 2 });
+    assert.match(run("maintenance.sh", "wait-empty", "--timeout-min", "0").out, /2 player\(s\) \/ hop\(s\)/);
   });
 
   test("schedule refuses short notice without --short-notice and writes nothing", () => {
@@ -396,5 +651,22 @@ describe("maintenance.sh", () => {
     const r = run("maintenance.sh", "schedule", soon);
     assert.equal(r.code, 1, r.out);
     assert.equal(r.calls.filter((c) => c.tool === "psql").length, 0);
+  });
+});
+
+describe("migrate.sh", () => {
+  test("the compose-mode check builds and runs the candidate migrate image, never :current", () => {
+    setup({ images: { "spoils-migrate:current": "sha256:mig-live" } });
+    const r = spawnSync("bash", [path.join(here, "migrate.sh"), "--check-only"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, FAKE_STATE: dir, DATABASE_URL: "" },
+      timeout: 60_000,
+    });
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    const calls = readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const compose = calls.filter((c) => c.args[0] === "compose");
+    assert.deepEqual(compose.map((c) => [c.args.find((a) => ["build", "run"].includes(a)), c.webTag]), [["build", "candidate"], ["run", "candidate"]]);
+    assert.equal(compose[1].mode, "check");
+    assert.equal(readState().images["spoils-migrate:current"], "sha256:mig-live");
   });
 });

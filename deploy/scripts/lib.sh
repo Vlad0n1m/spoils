@@ -11,6 +11,13 @@
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILE_PATH="$ROOT/docker-compose.yml"
 NODE_IMAGE="${NODE_IMAGE:-node:20-bookworm-slim}"
+# `name:` of docker-compose.yml (the project keeps its old name: the postgres volume stays attached).
+PROJECT=extract
+# Processes of this machine for the duplicate GAME_SERVER_ID check (Linux; absent on macOS: skipped).
+PROC_ROOT="${PROC_ROOT:-/proc}"
+# A host is alive per the web when one of its rooms sent a heartbeat this recently: SERVER.OFFLINE_AFTER_MS
+# (20 s, packages/shared/src/world-rules.ts) plus a margin. WP-7 contract: room_heartbeats.server_id, .at.
+HEARTBEAT_FRESH_S="${HEARTBEAT_FRESH_S:-30}"
 
 say() { echo "[$SCRIPT_NAME] $*"; }
 warn() { echo "[$SCRIPT_NAME] $*" >&2; }
@@ -51,9 +58,114 @@ run_node() {
   fi
 }
 
-# compose_json: the resolved compose model with both game-host colours enabled.
+# compose_json: the resolved compose model with both game-host colours and the Steppe server enabled.
 compose_json() {
-  compose --profile blue --profile green config --format json
+  compose --profile blue --profile green --profile steppe config --format json
+}
+
+MODEL=""
+HOSTS_BLUE=""
+HOSTS_GREEN=""
+HOSTS_STEPPE=""
+# load_model: the compose model after the static host map check (check-hosts.mjs), and the hosts of
+# each colour ("service id path port" lines). Runs in the main shell (never inside $(...)), so a
+# failure stops the script.
+load_model() {
+  MODEL="$(compose_json)" || die "docker compose config failed" 3
+  if ! printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - >/dev/null 2>&1; then
+    printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - || true
+    die "host map check failed (docker-compose.yml / deploy/nginx/spoils.conf)" 3
+  fi
+  HOSTS_BLUE="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list blue)" || die "cannot list blue hosts" 3
+  HOSTS_GREEN="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list green)" || die "cannot list green hosts" 3
+  HOSTS_STEPPE="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list steppe)" || die "cannot list the Steppe server" 3
+  [ -n "$HOSTS_BLUE" ] && [ -n "$HOSTS_GREEN" ] || die "no blue or no green game hosts in docker-compose.yml" 3
+}
+
+# hosts <colour>: "service id path port" lines of the colour (steppe: "service id - port").
+hosts() {
+  case "$1" in
+    blue) printf '%s\n' "$HOSTS_BLUE" ;;
+    green) printf '%s\n' "$HOSTS_GREEN" ;;
+    steppe) [ -z "$HOSTS_STEPPE" ] || printf '%s\n' "$HOSTS_STEPPE" ;;
+    *) die "colour must be blue or green, got '$1'" 3 ;;
+  esac
+}
+host_services() { hosts "$1" | awk 'NF {print $1}'; }
+host_ids() { hosts "$1" | awk 'NF {print $2}'; }
+
+# container_of <service>: the compose container of a service (running or not), empty when none.
+container_of() {
+  compose --profile blue --profile green --profile steppe ps -a -q "$1" 2>/dev/null | head -n 1
+}
+
+# running_image_of <service>: the image id its running container was created from, empty when none.
+running_image_of() {
+  local cid
+  cid="$(compose --profile blue --profile green --profile steppe ps -q "$1" 2>/dev/null | head -n 1)"
+  [ -n "$cid" ] || return 0
+  docker inspect -f '{{.Image}}' "$cid" 2>/dev/null || true
+}
+
+# image_id <ref>: the local image id of a tag, empty when the tag does not exist.
+image_id() {
+  docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true
+}
+
+# game_containers: "name project service id" of every RUNNING container of this machine that runs a
+# game server — the spoils.game-server-id label, else GAME_SERVER_ID in its environment: also an
+# unlabelled container of an older compose file, another compose project (a stand) or a plain
+# `docker run`. "-" for an empty project / service.
+game_containers() {
+  local ids name project service label env id
+  ids="$(docker ps -q)" || return 1
+  [ -n "$ids" ] || return 0
+  # shellcheck disable=SC2086
+  docker inspect --format '{{.Name}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "spoils.game-server-id"}}|{{range .Config.Env}}{{.}}{{"\t"}}{{end}}' $ids \
+    | while IFS='|' read -r name project service label env; do
+        id="$label"
+        [ -n "$id" ] || id="$(printf '%s' "$env" | tr '\t' '\n' | sed -n 's/^GAME_SERVER_ID=//p' | head -n 1)"
+        [ -n "$id" ] || continue
+        echo "${name#/} ${project:--} ${service:--} $id"
+      done
+}
+
+# game_processes <id>: "pid command" of the processes of this machine whose environment has
+# GAME_SERVER_ID=<id> (e.g. `pnpm --filter game-server start` outside docker; on Linux a container's
+# process shows up here too). Needs /proc (Linux); readable only for own processes unless root.
+game_processes() {
+  local id="$1" f pid
+  [ -d "$PROC_ROOT" ] || return 0
+  for f in "$PROC_ROOT"/[0-9]*/environ; do
+    [ -r "$f" ] || continue
+    if tr '\0' '\n' <"$f" 2>/dev/null | grep -qx "GAME_SERVER_ID=$id"; then
+      pid="${f#"$PROC_ROOT"/}"
+      pid="${pid%/environ}"
+      echo "$pid $(tr '\0' ' ' <"$PROC_ROOT/$pid/cmdline" 2>/dev/null | cut -c1-80)"
+    fi
+  done
+}
+
+# has_columns <table> <column>...: 0 when the table exists with every column (schema public).
+has_columns() {
+  local t="$1"
+  shift
+  # shellcheck disable=SC2046
+  [ "$(db_value "select count(*) from information_schema.columns where table_schema = 'public' and table_name = '$(sql_list "$t" | tr -d "'")' and column_name in ($(sql_list "$@"))")" = "$#" ]
+}
+
+# in_world: players in a raid (active raid entries) plus hops in flight (raid_hops reserved /
+# committed, WP-8; 0 before that table exists). Zero = nobody's gear is at stake on any host.
+in_world() {
+  local p h=0
+  p="$(db_value "select count(*) from raid_entries where status = 'active'")"
+  if has_columns raid_hops state; then h="$(db_value "select count(*) from raid_hops where state in ('reserved', 'committed')")"; fi
+  echo $((p + h))
+}
+
+# window_set: 0 when a maintenance window is stored (economy_params.maintenance).
+window_set() {
+  [ -n "$(db_value "select 1 from economy_params where key = 'maintenance'")" ]
 }
 
 # sql_list <word...>: 'a','b','c' for an IN (...) list. Values must be [A-Za-z0-9_-] (game server ids).

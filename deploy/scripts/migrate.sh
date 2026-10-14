@@ -15,8 +15,10 @@
 #                        type change); a file may instead carry the line `-- migrate: destructive-ok`
 #
 # Database: DATABASE_URL (psql on the host), else the compose `postgres` container (lib.sh). The check
-# runs the migrate image of this checkout in compose mode (docker compose build migrate), or
-# apps/web/node_modules/.bin/tsx with DATABASE_URL. Migrations are idempotent: re-running is safe.
+# runs the migrate image of this checkout in compose mode (built as spoils-migrate:candidate, never
+# :current), or apps/web/node_modules/.bin/tsx with DATABASE_URL. Migrations are idempotent: re-running
+# is safe. Run it BEFORE the maintenance window's lobby close (plan §3 phase B step 2): additive
+# migrations keep the running build working, and a failure shows up before the world is closed.
 # Exit: 0 applied and in sync, 1 a file failed, 2 refused by the lint or the check found drift, 3 usage.
 set -euo pipefail
 SCRIPT_NAME=migrate
@@ -71,8 +73,10 @@ check_in_sync() {
     [ -x "$ROOT/apps/web/node_modules/.bin/tsx" ] || die "apps/web/node_modules missing: pnpm install" 3
     (cd "$ROOT/apps/web" && node_modules/.bin/tsx scripts/db-migrate.ts --check) || return 1
   else
-    compose build migrate >/dev/null || die "docker compose build migrate failed" 3
-    compose run --rm --no-deps -e MIGRATE_MODE=check migrate || return 1
+    # The candidate tag (as bluegreen.sh web): this check never moves spoils-migrate:current, which a
+    # plain `docker compose up` would run.
+    WEB_TAG=candidate compose build migrate >/dev/null || die "docker compose build migrate failed" 3
+    WEB_TAG=candidate compose run --rm --no-deps -e MIGRATE_MODE=check migrate || return 1
   fi
 }
 

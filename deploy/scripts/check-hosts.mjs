@@ -3,9 +3,15 @@
 // port; the web upstream lists both web containers. A duplicate GAME_SERVER_ID is the dangerous one:
 // the web voids every room of an id whose newer process boots, so a second process with a live id
 // would void the first one's rooms.
+// Contract with WP-7 (HEX_WORLD_PLAN §1 WP-7 «Контракт с WP-17»): one world server per compose file,
+// ids `<WORLD_SERVER_ID>-h<N>` (blue) / `<WORLD_SERVER_ID>-h<N>b` (green), the id ends with the path
+// segment (`eu1-h2b` ↔ `/h2b`); world_tiles.host_id / next_host_id hold exactly these ids.
+// The Steppe server of the rollback (service label spoils.colour=steppe, profile steppe) is checked
+// apart: its own id and port, nginx upstream game_steppe on that port.
 //
-//   docker compose --profile blue --profile green config --format json | node deploy/scripts/check-hosts.mjs --compose-json -
+//   docker compose --profile blue --profile green --profile steppe config --format json | node deploy/scripts/check-hosts.mjs --compose-json -
 //   ... | node deploy/scripts/check-hosts.mjs --compose-json - --list blue     # "service id path port" lines
+//   ... | node deploy/scripts/check-hosts.mjs --compose-json - --list steppe   # "service id - port"
 //
 // Options: --compose-json <file|->  (required), --nginx <file> (default deploy/nginx/spoils.conf next
 // to this script), --list <colour> (print the hosts of a colour after the check).
@@ -24,14 +30,19 @@ const PATH_RE = /^\/h([1-9][0-9]*)(b?)$/;
  *   colour: string, port: number | null, image: string }} GameHost
  */
 
-/** Game hosts of a resolved compose model: services carrying the spoils.game-server-id label or GAME_SERVER_ID. */
+/** Services that run a game server: the spoils.game-server-id label or GAME_SERVER_ID in the environment. */
+function gameServices(compose) {
+  return Object.entries(compose?.services ?? {}).filter(([, s]) => "GAME_SERVER_ID" in (s.environment ?? {}) || "spoils.game-server-id" in (s.labels ?? {}));
+}
+
+/** Game hosts (blue / green) of a resolved compose model. The Steppe server is legacyHosts(). */
 export function gameHosts(compose) {
   /** @type {GameHost[]} */
   const out = [];
-  for (const [service, s] of Object.entries(compose?.services ?? {})) {
+  for (const [service, s] of gameServices(compose)) {
     const env = s.environment ?? {};
     const labels = s.labels ?? {};
-    if (!("GAME_SERVER_ID" in env) && !("spoils.game-server-id" in labels)) continue;
+    if (labels["spoils.colour"] === "steppe") continue;
     const published = (s.ports ?? []).filter((p) => Number(p.target) === Number(env.GAME_SERVER_PORT ?? 2567));
     out.push({
       service,
@@ -45,6 +56,24 @@ export function gameHosts(compose) {
     });
   }
   return out.sort((a, b) => a.service.localeCompare(b.service));
+}
+
+/** The Steppe server(s) of the rollback (label spoils.colour=steppe): { service, id, labelId, port }. */
+export function legacyHosts(compose) {
+  const out = [];
+  for (const [service, s] of gameServices(compose)) {
+    const env = s.environment ?? {};
+    const labels = s.labels ?? {};
+    if (labels["spoils.colour"] !== "steppe") continue;
+    const published = (s.ports ?? []).filter((p) => Number(p.target) === Number(env.GAME_SERVER_PORT ?? 2567));
+    out.push({
+      service,
+      id: String(env.GAME_SERVER_ID ?? "").trim(),
+      labelId: String(labels["spoils.game-server-id"] ?? "").trim(),
+      port: published.length === 1 ? Number(published[0].published) : null,
+    });
+  }
+  return out;
 }
 
 /** Published host ports of the web containers (services whose container port 3000 is published). */
@@ -96,6 +125,18 @@ export function checkHosts(compose, nginxText) {
       else seen[key].set(value, h.service);
     }
   }
+  // WP-7 contract: one world server, id = <server>-<path segment> (world_tiles.host_id holds these).
+  const servers = new Set();
+  for (const h of hosts) {
+    const seg = h.path.replace(/^\//, "");
+    if (!h.id || !PATH_RE.test(h.path)) continue;
+    if (!h.id.endsWith(`-${seg}`) || h.id.length <= seg.length + 1) {
+      problems.push(`${h.service}: GAME_SERVER_ID ${h.id} must be <WORLD_SERVER_ID>-${seg} (WP-7 contract: id ends with the path segment)`);
+    } else {
+      servers.add(h.id.slice(0, -(seg.length + 1)));
+    }
+  }
+  if (servers.size > 1) problems.push(`game hosts of more than one world server in one compose model: ${[...servers].sort().join(", ")}`);
   // Each blue host has its green twin (same tiles move between them on a release).
   const blue = hosts.filter((h) => h.colour === "blue").map((h) => h.path);
   const green = hosts.filter((h) => h.colour === "green").map((h) => h.path);
@@ -104,6 +145,18 @@ export function checkHosts(compose, nginxText) {
   for (const [colour, list] of [["blue", hosts.filter((h) => h.colour === "blue")], ["green", hosts.filter((h) => h.colour === "green")]]) {
     const images = new Set(list.map((h) => h.image));
     if (images.size > 1) problems.push(`${colour} hosts run different images: ${[...images].join(", ")}`);
+  }
+
+  const legacy = legacyHosts(compose);
+  if (legacy.length > 1) problems.push(`more than one Steppe server: ${legacy.map((l) => l.service).join(", ")}`);
+  for (const l of legacy) {
+    if (!l.id) problems.push(`${l.service}: GAME_SERVER_ID is empty`);
+    if (l.labelId !== l.id) problems.push(`${l.service}: label spoils.game-server-id "${l.labelId}" ≠ GAME_SERVER_ID "${l.id}"`);
+    if (l.port == null) problems.push(`${l.service}: needs exactly one published port for the game port`);
+    const clashId = hosts.find((h) => h.id === l.id);
+    if (clashId) problems.push(`duplicate GAME_SERVER_ID ${l.id}: ${clashId.service} and ${l.service}`);
+    const clashPort = hosts.find((h) => h.port === l.port);
+    if (clashPort) problems.push(`duplicate port ${l.port}: ${clashPort.service} and ${l.service}`);
   }
 
   if (nginxText != null) {
@@ -122,7 +175,17 @@ export function checkHosts(compose, nginxText) {
     }
     const hostSegs = new Set(hosts.map((h) => `game_${h.path.slice(1)}`));
     for (const name of Object.keys(ups)) {
+      if (name === "game_steppe") continue;
       if (name.startsWith("game_") && !hostSegs.has(name)) problems.push(`nginx: upstream ${name} has no game host in compose`);
+    }
+    // The Steppe server: upstream game_steppe ↔ the compose service, both or neither.
+    const steppe = ups.game_steppe;
+    if (legacy.length === 1 && legacy[0].port != null) {
+      const want = `127.0.0.1:${legacy[0].port}`;
+      if (!steppe) problems.push(`nginx: no upstream game_steppe for ${legacy[0].service}`);
+      else if (steppe.length !== 1 || steppe[0] !== want) problems.push(`nginx: upstream game_steppe is ${steppe.join(" ")}, compose publishes ${want}`);
+    } else if (legacy.length === 0 && steppe) {
+      problems.push("nginx: upstream game_steppe but no Steppe server in compose (remove both after the shell switch)");
     }
     const web = webPorts(compose).map((p) => `127.0.0.1:${p}`);
     const webUp = (ups.spoils_web ?? []).slice().sort();
@@ -164,7 +227,9 @@ function main(argv) {
     for (const p of problems) console.error(`[check-hosts] ${p}`);
     return 1;
   }
-  if (list) {
+  if (list === "steppe") {
+    for (const l of legacyHosts(compose)) console.log(`${l.service} ${l.id} - ${l.port}`);
+  } else if (list) {
     for (const h of gameHosts(compose).filter((x) => x.colour === list)) console.log(`${h.service} ${h.id} ${h.path} ${h.port}`);
   } else {
     console.log(`[check-hosts] ok: ${gameHosts(compose).length} game hosts, unique ids, ports and paths; nginx matches`);

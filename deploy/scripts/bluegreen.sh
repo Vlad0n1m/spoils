@@ -1,29 +1,43 @@
 #!/usr/bin/env bash
 # Game hosts and web containers of one VPS (HW §5.4, §15; docs/OPERATIONS.md "Хосты и blue/green").
 # The only supported way to start, release and stop game hosts. Two colours of four hosts each:
-# blue game-h1..h4 (ids <server>-h1..h4, /h1../h4/), green game-h1b..h4b (<server>-h1b..h4b, /h1b../h4b/).
+# blue game-h1..h4 (ids <server>-h1..h4, /h1../h4/), green game-h1b..h4b (<server>-h1b..h4b, /h1b../h4b/),
+# plus the Steppe server `game-server` (profile steppe) for the rollback of the first cut-over.
 #
-#   bluegreen.sh status                      hosts, health, images, running rooms per host
-#   bluegreen.sh up <colour> [--no-build]    build the colour's image from this checkout, start its hosts
-#                                            one by one (each must turn healthy before the next)
+#   bluegreen.sh status                      hosts, health, images, game containers, rooms per host
+#   bluegreen.sh up <colour> [--no-build | --previous] [--takeover]
+#                                            build the colour's image from this checkout (or reuse it:
+#                                            --no-build; or run spoils-game:previous: --previous), start
+#                                            its hosts one by one (each must turn healthy before the next)
 #   bluegreen.sh move <from> <to>            every tile of <from> moves to its twin on <to> at its own
 #                                            wipe (world_tiles.next_host_id; needs WP-7's 034_world.sql)
 #   bluegreen.sh wait-drained <colour> [--timeout-min N]   until the colour runs no room (default 50)
 #   bluegreen.sh down <colour> [--last]      stop the colour's hosts; refused while it runs a room, and
 #                                            refused when it is the only live colour (--last: only with an
-#                                            empty world, the maintenance window)
+#                                            empty world, the maintenance window; tags its image
+#                                            spoils-game:previous, the rollback of a breaking release)
 #   bluegreen.sh release <colour> [--no-build]   compatible release onto <colour>: up, move, wait-drained
 #                                            of the other colour, down of the other colour; --no-build reuses
 #                                            the colour's last image (rollback to the previous release)
 #   bluegreen.sh restart-host <service>      one host (e.g. game-h2) while every other host of its colour
 #                                            is healthy; its rooms are voided and reopen empty (HW §5.5)
-#   bluegreen.sh web [--no-build|--rollback] new web image (the running one is kept as spoils-web:previous):
-#                                            migrate --check with it, then web, then web2 (nginx sends traffic
-#                                            to the healthy one meanwhile); --rollback: back to :previous
+#   bluegreen.sh web [--no-build | --rollback]
+#                                            build spoils-web/-migrate:candidate, migrate --check with it,
+#                                            then promote it to :current (the deployed one becomes
+#                                            :previous) and restart web, then web2; --rollback: back to
+#                                            :previous (rollback schema check first)
+#   bluegreen.sh stop-legacy                 the Steppe server (old compose `game-server`) down, its image
+#                                            kept as spoils-game:steppe; only with an empty world
+#   bluegreen.sh rollback-steppe             first cut-over only, before the iDos shell switch: hex hosts
+#                                            down, web back to spoils-web:steppe, the Steppe server up
 #
-# Refuses to start a host whose GAME_SERVER_ID is already running in any container on this machine:
-# the web voids every room of an id when a newer process of that id boots. Never restarts every host
-# at once. Env: DATABASE_URL (optional, see lib.sh), HEALTH_TIMEOUT_S (default 120).
+# Duplicate GAME_SERVER_ID (HW §5.4: never start an id that is alive): `up` refuses when a running
+# container anywhere on this machine carries the id (label or environment, any compose project), when a
+# process of this machine has it in its environment (/proc), and when the web's database sees it alive:
+# a fresh room heartbeat (WP-7: room_heartbeats.server_id/.at) — that covers a process on another
+# machine or stand pointed at the same database. Before WP-7 (no heartbeats) running rooms of the id
+# refuse too, unless --takeover (you checked that no such process runs anywhere; the boot voids them).
+# Never restarts every host at once. Env: DATABASE_URL (optional, see lib.sh), HEALTH_TIMEOUT_S (120).
 set -euo pipefail
 SCRIPT_NAME=bluegreen
 # shellcheck source=lib.sh
@@ -40,42 +54,9 @@ other_colour() {
   esac
 }
 
-MODEL=""
-# load_model: the compose model with both colours, after the static host map check (check-hosts.mjs).
-# Runs in the main shell (never inside $(...)), so a failure stops the script.
-load_model() {
-  MODEL="$(compose_json)" || die "docker compose config failed" 3
-  if ! printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - >/dev/null 2>&1; then
-    printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - || true
-    die "host map check failed (docker-compose.yml / deploy/nginx/spoils.conf)" 3
-  fi
-  HOSTS_BLUE="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list blue)" || die "cannot list blue hosts" 3
-  HOSTS_GREEN="$(printf '%s' "$MODEL" | run_node deploy/scripts/check-hosts.mjs --compose-json - --list green)" || die "cannot list green hosts" 3
-  [ -n "$HOSTS_BLUE" ] && [ -n "$HOSTS_GREEN" ] || die "no blue or no green game hosts in docker-compose.yml" 3
-}
-HOSTS_BLUE=""
-HOSTS_GREEN=""
-
-# hosts <colour>: "service id path port" lines of the colour.
-hosts() {
-  case "$1" in
-    blue) printf '%s\n' "$HOSTS_BLUE" ;;
-    green) printf '%s\n' "$HOSTS_GREEN" ;;
-    *) die "colour must be blue or green, got '$1'" 3 ;;
-  esac
-}
-
-host_services() { hosts "$1" | awk '{print $1}'; }
-host_ids() { hosts "$1" | awk '{print $2}'; }
-
-# live_containers <game server id>: names of running (or restarting) containers carrying that id.
+# live_containers <game server id>: running containers carrying that id (label or environment).
 live_containers() {
-  docker ps --filter "label=spoils.game-server-id=$1" --format '{{.Names}}'
-}
-
-# container_of <service>: the compose container of a service (running or not), empty when none.
-container_of() {
-  compose --profile blue --profile green ps -a -q "$1" 2>/dev/null | head -n 1
+  game_containers | awk -v id="$1" '$4 == id {print $1}'
 }
 
 health_of() { # <container id>
@@ -122,7 +103,7 @@ running_rooms() { # <colour>: rooms (raids rows) still running on its hosts
 }
 
 world_tiles_ready() {
-  [ "$(db_value "select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'world_tiles' and column_name in ('host_id', 'next_host_id')")" = 2 ]
+  has_columns world_tiles host_id next_host_id
 }
 
 web_healthy() {
@@ -131,42 +112,97 @@ web_healthy() {
   [ -n "$cid" ] && [ "$(health_of "$cid")" = healthy ]
 }
 
+# Game containers of this compose project outside the blue/green host map (the Steppe `game-server`
+# of the old compose file): "name service id" lines.
+stray_project_games() {
+  local known
+  known=" $(host_services blue | tr '\n' ' ') $(host_services green | tr '\n' ' ') "
+  game_containers | awk -v p="$PROJECT" -v known="$known" '$2 == p && index(known, " " $3 " ") == 0 {print $1, $3, $4}'
+}
+
+# refuse_live_id <id> <takeover 0|1>: the duplicate GAME_SERVER_ID check (header).
+refuse_live_id() {
+  local id="$1" takeover="$2" where procs n
+  sql_list "$id" >/dev/null
+  where="$(live_containers "$id" | tr '\n' ' ')" || die "docker ps / inspect failed: cannot check GAME_SERVER_ID $id" 1
+  [ -z "$where" ] || die "GAME_SERVER_ID $id is already running in container(s) ${where% }: a second process with a live id would void its rooms. Use status / down / restart-host" 2
+  procs="$(game_processes "$id")"
+  [ -z "$procs" ] || die "GAME_SERVER_ID $id is in the environment of a running process on this machine: $(printf '%s' "$procs" | head -n 1). Stop it first" 2
+  if has_columns room_heartbeats server_id at; then
+    n="$(db_value "select count(*) from room_heartbeats where server_id = '$id' and at > now() - interval '$HEARTBEAT_FRESH_S seconds'")"
+    [ "$n" = 0 ] || die "GAME_SERVER_ID $id is alive per the web: $n room heartbeat(s) in the last ${HEARTBEAT_FRESH_S}s (a process on another machine or a stand on this database?). Stop it first" 2
+  else
+    n="$(db_value "select count(*) from raids where status = 'running' and server_id = '$id'")"
+    if [ "$n" != 0 ] && [ "$takeover" = 0 ]; then
+      die "GAME_SERVER_ID $id has $n running room(s) and the database has no heartbeats (WP-7) to tell a live process from a dead one. Make sure no process with this id runs anywhere (another machine, a stand), then up --takeover (the boot voids those rooms)" 2
+    fi
+  fi
+}
+
+restart_web() { # web, then web2, each healthy before the next (nginx serves from the other one)
+  local svc
+  for svc in web web2; do
+    say "restarting $svc"
+    compose up -d --no-deps --no-build "$svc"
+    wait_healthy "$svc"
+  done
+}
+
 # ---------------------------------------------------------------- commands
 
 cmd_status() {
-  local colour svc id path port cid st
-  for colour in blue green; do
+  local colour svc id path port cid st ref
+  for colour in blue green steppe; do
+    [ -n "$(hosts "$colour")" ] || continue
     say "$colour:"
     while read -r svc id path port; do
+      [ -n "$svc" ] || continue
       cid="$(container_of "$svc")"
       st="$( [ -n "$cid" ] && health_of "$cid" || echo stopped )"
-      printf '  %-10s %-10s %-6s 127.0.0.1:%-5s %s\n' "$svc" "$id" "$path" "$port" "$st"
+      printf '  %-11s %-10s %-6s 127.0.0.1:%-5s %s\n' "$svc" "$id" "$path" "$port" "$st"
     done <<EOF
 $(hosts "$colour")
 EOF
   done
   for svc in web web2; do
     cid="$(compose ps -a -q "$svc" 2>/dev/null | head -n 1)"
-    printf '  %-10s %s\n' "$svc" "$( [ -n "$cid" ] && health_of "$cid" || echo stopped )"
+    printf '  %-11s %s\n' "$svc" "$( [ -n "$cid" ] && health_of "$cid" || echo stopped )"
   done
+  say "images:"
+  for ref in spoils-web:current spoils-web:previous spoils-web:candidate spoils-web:steppe spoils-game:blue spoils-game:green spoils-game:previous spoils-game:steppe; do
+    id="$(image_id "$ref")"
+    [ -z "$id" ] || printf '  %-22s %s\n' "$ref" "${id#sha256:}" | cut -c1-48
+  done
+  say "running game containers on this machine (name project service id):"
+  game_containers | sed 's/^/  /'
   say "running rooms per host (raids):"
   rooms_per_host \
     | sed 's/^/  /' || warn "database not reachable"
 }
 
 cmd_up() {
-  local colour="$1" build=1 svc id first
+  local colour="$1" build=1 previous=0 takeover=0 svc id first stray
   shift
-  [ "${1:-}" = "--no-build" ] && build=0
-  other_colour "$colour" >/dev/null
-  web_healthy || die "web is not healthy: start it first (docker compose up -d)" 1
-  for id in $(host_ids "$colour"); do
-    if [ -n "$(live_containers "$id")" ]; then
-      die "GAME_SERVER_ID $id is already running ($(live_containers "$id" | tr '\n' ' ')): a second process with a live id would void its rooms. Use status / down / restart-host" 2
-    fi
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-build) build=0 ;;
+      --previous) previous=1; build=0 ;;
+      --takeover) takeover=1 ;;
+      *) die "up <colour> [--no-build | --previous] [--takeover]" 3 ;;
+    esac
+    shift
   done
+  other_colour "$colour" >/dev/null
+  web_healthy || die "web is not healthy: start it first (bluegreen.sh web, or docker compose up -d on a new machine)" 1
+  stray="$(stray_project_games)" || die "docker ps / inspect failed" 1
+  [ -z "$stray" ] || die "a game server of this project outside the host map still runs ($(printf '%s' "$stray" | tr '\n' ';')): the Steppe server talks to the same web. Stop it first (maintenance.sh stop-hosts in the window, or bluegreen.sh stop-legacy)" 2
+  for id in $(host_ids "$colour"); do refuse_live_id "$id" "$takeover"; done
   first="$(host_services "$colour" | head -n 1)"
-  if [ "$build" = 1 ]; then
+  if [ "$previous" = 1 ]; then
+    [ -n "$(image_id spoils-game:previous)" ] || die "no spoils-game:previous image (down --last tags it)" 2
+    say "spoils-game:$colour := spoils-game:previous (the release before the maintenance window)"
+    docker image tag spoils-game:previous "spoils-game:$colour"
+  elif [ "$build" = 1 ]; then
     say "building the $colour image from this checkout ($first)"
     compose --profile "$colour" build "$first"
   fi
@@ -179,9 +215,13 @@ cmd_up() {
 }
 
 cmd_move() {
-  local from="$1" to="$2" pairs="" a b
+  local from="$1" to="$2" pairs="" a b unknown
   [ "$(other_colour "$from")" = "$to" ] || die "move goes from one colour to the other" 3
   world_tiles_ready || die "world_tiles.host_id / next_host_id do not exist: the tile move needs WP-7 (034_world.sql)" 4
+  # WP-7 contract: host_id / next_host_id hold exactly the GAME_SERVER_ID of a compose host.
+  # shellcheck disable=SC2046
+  unknown="$(db_value "select string_agg(distinct h, ' ' order by h) from (select host_id as h from world_tiles union all select next_host_id from world_tiles) x where h is not null and h not in ($(sql_list $(host_ids blue) $(host_ids green)))")"
+  [ -z "$unknown" ] || die "world_tiles.host_id / next_host_id hold ids the host map does not know: $unknown (WP-7 contract: the GAME_SERVER_ID of a compose host, <server>-hN / <server>-hNb)" 3
   colour_healthy "$to" || die "$to is not fully up and healthy: bluegreen.sh up $to first" 1
   # Pair the hosts by position: h1 ↔ h1b, ...
   while read -r a; do
@@ -222,18 +262,40 @@ cmd_wait_drained() {
 }
 
 cmd_down() {
-  local colour="$1" last=0 other n svc cid
+  local colour="$1" last=0 abandon=0 other n svc cid img
   shift
-  [ "${1:-}" = "--last" ] && last=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --last) last=1 ;;
+      --abandon-empty-rooms) abandon=1 ;;
+      *) die "down <colour> [--last]" 3 ;;
+    esac
+    shift
+  done
   other="$(other_colour "$colour")"
   if [ "$last" = 0 ]; then
     colour_healthy "$other" || die "$other is not fully up and healthy: refusing to stop $colour, the last live colour (never stop every host at once; --last only in the maintenance window)" 2
   else
-    n="$(db_value "select count(*) from raid_entries where status = 'active'")"
-    [ "$n" = 0 ] || die "--last: $n player(s) still in a raid; the world must be empty (maintenance.sh wait-empty)" 2
+    n="$(in_world)"
+    [ "$n" = 0 ] || die "--last: $n player(s) / hop(s) still in the world; it must be empty (maintenance.sh wait-empty)" 2
   fi
   n="$(running_rooms "$colour")"
-  [ "$n" = 0 ] || die "$colour still runs $n room(s): move its tiles and wait-drained first (stopping now would void them)" 2
+  if [ "$n" != 0 ] && [ "$abandon" = 0 ]; then
+    die "$colour still runs $n room(s): move its tiles and wait-drained first (stopping now would void them; in a maintenance window the tiles stop reopening after lobbyCloseAt, so wait-empty)" 2
+  fi
+  if [ "$last" = 1 ]; then
+    # The rollback image of a breaking release: the next build goes onto the other colour, and even a
+    # rebuild of this colour keeps this one under :previous.
+    img=""
+    for svc in $(host_services "$colour"); do
+      img="$(running_image_of "$svc")"
+      [ -z "$img" ] || break
+    done
+    if [ -n "$img" ]; then
+      docker image tag "$img" spoils-game:previous
+      say "spoils-game:previous = the image $colour ran (rollback: bluegreen.sh up <colour> --previous)"
+    fi
+  fi
   for svc in $(host_services "$colour"); do
     cid="$(container_of "$svc")"
     [ -n "$cid" ] || continue
@@ -260,7 +322,7 @@ cmd_release() {
 }
 
 cmd_restart_host() {
-  local svc="$1" colour="" s
+  local svc="$1" colour="" s cid
   for s in blue green; do host_services "$s" | grep -qx "$svc" && colour="$s"; done
   [ -n "$colour" ] || die "$svc is not a game host service" 3
   for s in $(host_services "$colour"); do
@@ -273,44 +335,124 @@ cmd_restart_host() {
   wait_healthy "$svc"
 }
 
+# promote_web: candidate → current; the deployed current → previous (header of cmd_web).
+promote_web() {
+  local cand cur run1 run2
+  cand="$(image_id spoils-web:candidate)"
+  cur="$(image_id spoils-web:current)"
+  run1="$(running_image_of web)"
+  run2="$(running_image_of web2)"
+  if [ -z "$cur" ]; then
+    # First deploy with this compose file: the running web is the build of the old compose file
+    # (Steppe) — the rollback image, also kept for good as spoils-web:steppe.
+    if [ -n "$run1" ]; then
+      docker image tag "$run1" spoils-web:previous
+      [ -n "$(image_id spoils-web:steppe)" ] || docker image tag "$run1" spoils-web:steppe
+      say "spoils-web:previous (and spoils-web:steppe) = the running web of the old compose file"
+    fi
+  elif [ "$cand" = "$cur" ]; then
+    say "the candidate already is spoils-web:current (a re-run): spoils-web:previous kept"
+  elif [ "$run1" = "$cur" ] && { [ -z "$run2" ] || [ "$run2" = "$cur" ]; }; then
+    docker image tag spoils-web:current spoils-web:previous
+    if [ -n "$(image_id spoils-migrate:current)" ]; then docker image tag spoils-migrate:current spoils-migrate:previous; fi
+    say "spoils-web:previous = the deployed spoils-web:current"
+  else
+    warn "spoils-web:current is not what web / web2 run (an earlier deploy stopped half-way): spoils-web:previous kept"
+  fi
+  docker image tag spoils-web:candidate spoils-web:current
+  docker image tag spoils-migrate:candidate spoils-migrate:current
+}
+
 cmd_web() {
-  local mode="${1:-}" svc
+  local mode="${1:-}" rc
   case "$mode" in ""|--no-build|--rollback) ;; *) die "web [--no-build | --rollback]" 3 ;; esac
   if [ "$mode" = --rollback ]; then
-    # Migrations are additive, so the previous web runs on the new database: no schema check here.
-    docker image inspect spoils-web:previous >/dev/null 2>&1 || die "no spoils-web:previous image to roll back to" 2
-    for svc in web web2; do
-      say "rolling $svc back to spoils-web:previous"
-      WEB_TAG=previous compose up -d --no-deps --no-build "$svc"
-      wait_healthy "$svc"
-    done
-    say "web rolled back; put WEB_TAG=previous into .env until a fixed build (a plain docker compose up would return to :current)"
+    [ -n "$(image_id spoils-web:previous)" ] || die "no spoils-web:previous image to roll back to" 2
+    if [ -n "$(image_id spoils-migrate:previous)" ]; then
+      say "rollback check: the database has every object the previous build reads (MIGRATE_MODE=rollback)"
+      rc=0
+      WEB_TAG=previous compose run --rm --no-deps -e MIGRATE_MODE=rollback migrate || rc=$?
+      case "$rc" in
+        0) ;;
+        3) warn "the previous migrate image has no rollback mode: check skipped (migrations are additive)" ;;
+        *) die "the database lacks objects the previous web needs: not rolled back" 2 ;;
+      esac
+    else
+      warn "no spoils-migrate:previous: rollback check skipped (migrations are additive)"
+    fi
+    # :current = what runs, so a plain `docker compose up` keeps it; spoils-migrate:current stays the
+    # newer one: it matches the database (migrations are never rolled back).
+    docker image tag spoils-web:previous spoils-web:current
+    restart_web
+    say "web rolled back: spoils-web:current is the previous build (the broken one stays as spoils-web:candidate until the next build)"
     return 0
   fi
   if [ "$mode" != --no-build ]; then
-    # Keep the running image under :previous for `web --rollback`.
-    if docker image inspect "spoils-web:${WEB_TAG:-current}" >/dev/null 2>&1; then
-      docker image tag "spoils-web:${WEB_TAG:-current}" spoils-web:previous
-    fi
-    say "building web and migrate images from this checkout"
-    compose build migrate web
+    # The candidate tag: a build that fails the check never becomes :current, so neither a plain
+    # `docker compose up` nor the migrate service ever runs it.
+    say "building spoils-web:candidate and spoils-migrate:candidate from this checkout"
+    WEB_TAG=candidate compose build migrate web
   fi
-  say "migrate --check with the new image (the SQL migrations must already be applied: deploy/scripts/migrate.sh)"
-  compose run --rm --no-deps -e MIGRATE_MODE=check migrate \
-    || die "the database does not match the new schema.ts: run deploy/scripts/migrate.sh first; nothing restarted" 2
-  for svc in web web2; do
-    say "restarting $svc"
-    compose up -d --no-deps --no-build "$svc"
-    wait_healthy "$svc"
-  done
+  [ -n "$(image_id spoils-web:candidate)" ] && [ -n "$(image_id spoils-migrate:candidate)" ] \
+    || die "no candidate images: bluegreen.sh web (with the build)" 2
+  say "migrate --check with the candidate (the SQL migrations must already be applied: deploy/scripts/migrate.sh)"
+  WEB_TAG=candidate compose run --rm --no-deps -e MIGRATE_MODE=check migrate \
+    || die "the database does not match the candidate's schema.ts: run deploy/scripts/migrate.sh first; nothing restarted, spoils-web:current untouched" 2
+  promote_web
+  restart_web
   say "web is on the new image (rollback: bluegreen.sh web --rollback)"
 }
 
-[ $# -ge 1 ] || { sed -n '2,25p' "$0"; exit 3; }
+cmd_stop_legacy() {
+  local n cid img have
+  n="$(in_world)"
+  [ "$n" = 0 ] || die "$n player(s) / hop(s) in the world: the Steppe server stops only with an empty world (maintenance.sh wait-empty)" 2
+  cid="$(container_of game-server)"
+  if [ -z "$cid" ]; then
+    say "no Steppe game-server container"
+  else
+    img="$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null || true)"
+    have="$(image_id spoils-game:steppe)"
+    if [ -n "$img" ] && [ -z "$have" ]; then
+      docker image tag "$img" spoils-game:steppe
+      say "spoils-game:steppe = the image of the Steppe server (rollback-steppe)"
+    elif [ -n "$have" ] && [ "$have" != "$img" ]; then
+      warn "spoils-game:steppe already holds another image: kept"
+    fi
+    say "stopping the Steppe game-server"
+    compose --profile steppe stop game-server
+    compose --profile steppe rm -f game-server >/dev/null
+  fi
+  # Anything else of this project that runs a game server outside the host map.
+  [ -z "$(stray_project_games)" ] || die "still running outside the host map: $(stray_project_games | tr '\n' ';')" 2
+}
+
+cmd_rollback_steppe() {
+  local n colour
+  window_set || die "no maintenance window: the Steppe rollback runs inside the window (lobby closed); maintenance.sh schedule first" 2
+  n="$(in_world)"
+  [ "$n" = 0 ] || die "$n player(s) / hop(s) in the world: wait-empty first" 2
+  [ -n "$(hosts steppe)" ] || die "no Steppe game-server service in docker-compose.yml" 3
+  [ -n "$(image_id spoils-game:steppe)" ] || die "no spoils-game:steppe image (stop-legacy / maintenance.sh stop-hosts tags it)" 2
+  [ -n "$(image_id spoils-web:steppe)" ] || die "no spoils-web:steppe image (the first bluegreen.sh web tags the running Steppe web)" 2
+  for colour in blue green; do
+    # Hex rooms opened in the deploying phase hold no player (checked above): stopping voids nothing.
+    if colour_running_any "$colour"; then cmd_down "$colour" --last --abandon-empty-rooms; fi
+  done
+  say "web back to the Steppe build (spoils-web:steppe; spoils-migrate:current stays: it matches the database)"
+  docker image tag spoils-web:steppe spoils-web:current
+  restart_web
+  say "starting the Steppe game-server (spoils-game:steppe, 127.0.0.1:2567; nginx game.<domain>/ → game_steppe)"
+  compose --profile steppe up -d --no-deps --no-build game-server
+  wait_healthy game-server
+  say "Steppe is back. Keep the iDos shell on the old build; reopen the lobby: maintenance.sh cancel"
+}
+
+[ $# -ge 1 ] || { sed -n '2,38p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
-  -h|--help) ;;
+  -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
   web) ;;
   *) load_model ;;
 esac
@@ -323,6 +465,7 @@ case "$cmd" in
   release) [ $# -ge 1 ] || die "release <colour> [--no-build]" 3; cmd_release "$@" ;;
   restart-host) [ $# -eq 1 ] || die "restart-host <service>" 3; cmd_restart_host "$1" ;;
   web) cmd_web "$@" ;;
-  -h|--help) sed -n '2,25p' "$0" ;;
+  stop-legacy) cmd_stop_legacy ;;
+  rollback-steppe) cmd_rollback_steppe ;;
   *) die "unknown command $cmd" 3 ;;
 esac

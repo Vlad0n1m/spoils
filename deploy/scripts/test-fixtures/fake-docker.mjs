@@ -1,16 +1,18 @@
 // Test double of `docker` and `psql` for deploy/scripts/*.sh (deploy-scripts.test.mjs). Never touches
 // a real daemon or database. State: $FAKE_STATE/state.json; every call is appended to
-// $FAKE_STATE/calls.log as one JSON line ({tool, args, stdin?}).
+// $FAKE_STATE/calls.log as one JSON line ({tool, args, stdin?, webTag?, ref?, mode?}).
 //
 // state.json:
 //   compose     the resolved compose model (`docker compose config --format json`)
-//   containers  { <service>: { id, running, health, labels } }   compose containers of this project
-//   foreign     [{ name, gameServerId }]                         running containers of other projects
+//   containers  { <service>: { id, running, health, labels, image, env } }   containers of project extract
+//   foreign     [{ name, project, service, label, env }]   other running containers (env: { GAME_SERVER_ID })
+//   images      { <ref>: <image id> }   local tags; `compose build` gives a ref a new id, `image tag` copies
 //   onUp        health a started container gets (default "healthy")
-//   migrateCheckExit  exit code of `compose run ... migrate` (default 0)
-//   rooms       { <server id>: running raids }   inRaid: active raid entries
-//   images      local image refs (`docker image inspect` succeeds for them)
-//   worldTiles  whether world_tiles.host_id / next_host_id exist   maintenance: stored window or null
+//   migrateExit { <MIGRATE_MODE>: exit }   exit of `compose run ... migrate` (default 0); buildExit
+//   rooms       { <server id>: running raids }   inRaid: active raid entries   hops: open raid_hops
+//   columns     { <table>: [columns] }   worldTiles: shorthand for world_tiles.host_id / next_host_id
+//   heartbeats  { <server id>: fresh room heartbeats }   tileHosts: world_tiles host ids
+//   maintenance stored window or null
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -31,13 +33,41 @@ const readStdin = () => {
     return "";
   }
 };
+state.images ??= {};
+if (Array.isArray(state.images)) state.images = Object.fromEntries(state.images.map((r) => [r, `sha256:${r}`]));
 
 function log(extra = {}) {
   appendFileSync(path.join(dir, "calls.log"), `${JSON.stringify({ tool, args, ...extra })}\n`);
 }
 
-function serviceContainer(svc) {
-  return state.containers?.[svc];
+/** The image ref compose would use for a service (WEB_TAG / GAME_*_TAG like the real interpolation). */
+function imageRef(svc) {
+  const ref = state.compose.services?.[svc]?.image ?? `extract-${svc}`;
+  const [repo, tag] = ref.split(":");
+  if ((repo === "spoils-web" || repo === "spoils-migrate") && process.env.WEB_TAG) return `${repo}:${process.env.WEB_TAG}`;
+  if (repo === "spoils-game" && tag === "blue" && process.env.GAME_BLUE_TAG) return `${repo}:${process.env.GAME_BLUE_TAG}`;
+  if (repo === "spoils-game" && tag === "green" && process.env.GAME_GREEN_TAG) return `${repo}:${process.env.GAME_GREEN_TAG}`;
+  return ref;
+}
+
+function allRunning() {
+  const out = [];
+  for (const [svc, c] of Object.entries(state.containers ?? {})) {
+    if (!c.running) continue;
+    out.push({ id: c.id, name: `extract-${svc}-1`, project: "extract", service: svc, labels: c.labels ?? {}, env: c.env ?? {}, c });
+  }
+  for (const f of state.foreign ?? []) {
+    out.push({
+      id: `f-${f.name}`,
+      name: f.name,
+      project: f.project ?? "",
+      service: f.service ?? "",
+      labels: f.label ? { "spoils.game-server-id": f.label } : {},
+      env: f.env ?? {},
+      c: { health: "healthy", running: true },
+    });
+  }
+  return out;
 }
 
 function dockerCompose(rest) {
@@ -50,6 +80,7 @@ function dockerCompose(rest) {
   const sub = rest[i];
   const tail = rest.slice(i + 1);
   const services = tail.filter((a, k) => !a.startsWith("-") && !(k > 0 && ["-e", "--format"].includes(tail[k - 1])));
+  const webTag = process.env.WEB_TAG ?? null;
   switch (sub) {
     case "config":
       log();
@@ -57,19 +88,24 @@ function dockerCompose(rest) {
       return 0;
     case "ps": {
       const all = tail.includes("-a");
-      const c = serviceContainer(services[0]);
+      const c = state.containers?.[services[0]];
       if (c && (all || c.running)) process.stdout.write(`${c.id}\n`);
       return 0;
     }
     case "build":
-      log();
-      return state.buildExit ?? 0;
+      log({ webTag });
+      if ((state.buildExit ?? 0) !== 0) return state.buildExit;
+      state.builds = (state.builds ?? 0) + 1;
+      for (const svc of services) state.images[imageRef(svc)] = `sha256:build${state.builds}-${svc}`;
+      save();
+      return 0;
     case "up": {
-      log({ webTag: process.env.WEB_TAG ?? null });
       for (const svc of services) {
+        const ref = imageRef(svc);
+        log({ webTag, ref, svc });
         const labels = state.compose.services?.[svc]?.labels ?? {};
         state.containers ??= {};
-        state.containers[svc] = { id: `c-${svc}`, running: true, health: state.onUp ?? "healthy", labels };
+        state.containers[svc] = { id: `c-${svc}`, running: true, health: state.onUp ?? "healthy", labels, image: state.images[ref] ?? `missing:${ref}` };
       }
       save();
       return 0;
@@ -87,9 +123,12 @@ function dockerCompose(rest) {
     case "restart":
       log();
       return 0;
-    case "run":
-      log();
-      return state.migrateCheckExit ?? 0;
+    case "run": {
+      const e = tail.indexOf("-e");
+      const mode = e >= 0 ? tail[e + 1].replace(/^MIGRATE_MODE=/, "") : null;
+      log({ webTag, mode, ref: imageRef("migrate") });
+      return state.migrateExit?.[mode] ?? 0;
+    }
     case "exec":
       log({ stdin: readStdin() });
       return 0;
@@ -102,35 +141,53 @@ function dockerCompose(rest) {
 
 function docker() {
   if (args[0] === "compose") return dockerCompose(args.slice(1));
-  if (args[0] === "ps") {
-    const f = args[args.indexOf("--filter") + 1] ?? "";
-    const id = f.replace(/^label=spoils\.game-server-id=/, "");
-    const names = [];
-    for (const [svc, c] of Object.entries(state.containers ?? {})) {
-      if (c.running && c.labels?.["spoils.game-server-id"] === id) names.push(`extract-${svc}-1`);
-    }
-    for (const x of state.foreign ?? []) if (x.gameServerId === id) names.push(x.name);
-    if (names.length) process.stdout.write(`${names.join("\n")}\n`);
+  if (args[0] === "ps" && args.includes("-q")) {
+    const ids = allRunning().map((x) => x.id);
+    if (ids.length) process.stdout.write(`${ids.join("\n")}\n`);
     return 0;
   }
   if (args[0] === "image" && args[1] === "inspect") {
-    return (state.images ?? []).includes(args[2]) ? 0 : 1;
+    const ref = args[args.length - 1];
+    const id = state.images[ref];
+    if (!id) return 1;
+    if (args.includes("-f")) process.stdout.write(`${id}\n`);
+    return 0;
   }
   if (args[0] === "image" && args[1] === "tag") {
     log();
-    state.images = [...new Set([...(state.images ?? []), args[3]])];
+    const [src, dst] = [args[2], args[3]];
+    const id = state.images[src] ?? (src.startsWith("sha256:") ? src : null);
+    if (!id) return 1;
+    state.images[dst] = id;
     save();
     return 0;
   }
   if (args[0] === "inspect") {
-    const cid = args[args.length - 1];
-    const c = Object.values(state.containers ?? {}).find((x) => x.id === cid);
-    if (!c) return 1;
-    process.stdout.write(`${c.running ? c.health : "exited"}\n`);
-    return 0;
+    const fi = args.findIndex((a) => a === "-f" || a === "--format");
+    const fmt = fi >= 0 ? args[fi + 1] : "";
+    const ids = args.slice(fi >= 0 ? fi + 2 : 1);
+    const running = allRunning();
+    let failed = false;
+    for (const id of ids) {
+      if (fmt.includes("spoils.game-server-id")) {
+        const x = running.find((r) => r.id === id);
+        if (!x) continue;
+        const env = Object.entries(x.env).map(([k, v]) => `${k}=${v}\t`).join("");
+        process.stdout.write(`/${x.name}|${x.project}|${x.service}|${x.labels["spoils.game-server-id"] ?? ""}|${env}\n`);
+        continue;
+      }
+      const c = Object.values(state.containers ?? {}).find((x) => x.id === id);
+      if (!c) {
+        failed = true;
+        continue;
+      }
+      if (fmt === "{{.Image}}") process.stdout.write(`${c.image ?? ""}\n`);
+      else process.stdout.write(`${c.running ? c.health : "exited"}\n`);
+    }
+    return failed ? 1 : 0;
   }
   log();
-  console.error(`fake docker: unsupported ${args[0]}`);
+  console.error(`fake docker: unsupported ${args.join(" ")}`);
   return 92;
 }
 
@@ -143,17 +200,28 @@ function psql() {
   }
   log({ sql });
   const out = (v) => process.stdout.write(`${v}\n`);
-  if (/from raids where status = 'running' and server_id in \(([^)]*)\)/.test(sql)) {
-    const ids = RegExp.$1.split(",").map((s) => s.trim().replace(/^'|'$/g, ""));
-    out(ids.reduce((n, id) => n + (state.rooms?.[id] ?? 0), 0));
+  const columns = { ...(state.worldTiles ? { world_tiles: ["host_id", "next_host_id"] } : {}), ...(state.columns ?? {}) };
+  const ids = (list) => list.split(",").map((s) => s.trim().replace(/^'|'$/g, ""));
+  let m;
+  if ((m = /table_name = '([a-z_]+)' and column_name in \(([^)]*)\)/.exec(sql))) {
+    const have = columns[m[1]] ?? [];
+    out(ids(m[2]).filter((x) => have.includes(x)).length);
+  } else if ((m = /string_agg\(distinct h[\s\S]*h not in \(([^)]*)\)/.exec(sql))) {
+    const known = ids(m[1]);
+    const unknown = [...new Set((state.tileHosts ?? []).filter((h) => !known.includes(h)))].sort();
+    out(unknown.join(" "));
+  } else if ((m = /from raids where status = 'running' and server_id in \(([^)]*)\)/.exec(sql))) {
+    out(ids(m[1]).reduce((n, id) => n + (state.rooms?.[id] ?? 0), 0));
+  } else if ((m = /from raids where status = 'running' and server_id = '([^']*)'/.exec(sql))) {
+    out(state.rooms?.[m[1]] ?? 0);
+  } else if ((m = /from room_heartbeats where server_id = '([^']*)' and at > now\(\) - interval '(\d+) seconds'/.exec(sql))) {
+    out(state.heartbeats?.[m[1]] ?? 0);
+  } else if (/from raid_hops where state in \('reserved', 'committed'\)/.test(sql)) {
+    out(state.hops ?? 0);
   } else if (/from raids where status = 'running' group by server_id/.test(sql)) {
     for (const [id, n] of Object.entries(state.rooms ?? {})) if (n > 0) out(`${id} ${n}`);
-  } else if (/count\(\*\) from raids where status = 'running'/.test(sql)) {
-    out(Object.values(state.rooms ?? {}).reduce((a, b) => a + b, 0));
   } else if (/from raid_entries where status = 'active'/.test(sql)) {
     out(state.inRaid ?? 0);
-  } else if (/table_name = 'world_tiles'/.test(sql)) {
-    out(state.worldTiles ? 2 : 0);
   } else if (/select 1 from economy_params where key = 'maintenance'/.test(sql)) {
     if (state.maintenance) out(1);
   } else if (/from economy_params where key = 'maintenance'/.test(sql)) {

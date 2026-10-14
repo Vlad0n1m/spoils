@@ -7,8 +7,8 @@
 #   docker compose up -d --build                  # postgres, migrate, web, web2, cron
 #   deploy/scripts/bluegreen.sh up blue           # the four game hosts (first start)
 #
-# Game hosts sit behind the profiles `blue` and `green`: a plain `docker compose up` never starts,
-# rebuilds or restarts them. Start, release and stop them only with deploy/scripts/bluegreen.sh — it
+# Game hosts sit behind the profiles `blue` and `green` (the Steppe server of the rollback behind
+# `steppe`): a plain `docker compose up` never starts, rebuilds or restarts them. Start, release and stop them only with deploy/scripts/bluegreen.sh — it
 # refuses a GAME_SERVER_ID that is already running and never stops the last running colour
 # (OPERATIONS.md: never restart every host at once).
 #
@@ -336,6 +336,54 @@ services:
       spoils.colour: green
     ports:
       - "${GAME_BIND:-127.0.0.1}:2584:2567"
+
+  # ------------------------------------------------------------ Steppe game server (rollback only)
+  # The single-world game server of the Steppe release, kept under the profile `steppe` for the
+  # rollback of the first breaking release (HEX_WORLD_PLAN §3 phase B p. 6, docs/OPERATIONS.md
+  # «Откат»): until the iDos shell switches to the hex build, `bluegreen.sh rollback-steppe` starts it
+  # again on 127.0.0.1:2567 (nginx sends game.<domain>/ without a host path there). Same service name
+  # as the Steppe compose file, so its running container is this service (not an orphan), and
+  # `maintenance.sh stop-hosts` stops it with the other hosts. Never built here: the image is the one
+  # the Steppe container ran, tagged spoils-game:steppe at that stop. Remove after the shell switch (WP-19).
+  game-server:
+    image: spoils-game:steppe
+    pull_policy: never
+    profiles: [steppe]
+    networks: [app]
+    environment:
+      GAME_SERVER_HMAC_SECRET: ${GAME_SERVER_HMAC_SECRET:-}
+      WORLD_SEED_SECRET: ${WORLD_SEED_SECRET:-}
+      ECONOMY_MODE: ${ECONOMY_MODE:-}
+      ALPHA_LOOT: ${ALPHA_LOOT:-}
+      REPLAY_RECORD: ${REPLAY_RECORD:-}
+      BATTLE_PERF_LOG: ${BATTLE_PERF_LOG:-}
+      WEB_API_BASE_URL: http://web:3000
+      GAME_SERVER_PORT: "2567"
+      # The Steppe id: GAME_SERVER_ID of .env as in the Steppe compose file (default world-1); a different
+      # id would leave the old shards to the stale void instead of void-orphans.
+      GAME_SERVER_ID: ${STEPPE_SERVER_ID:-${GAME_SERVER_ID:-world-1}}
+    labels:
+      spoils.game-server-id: ${STEPPE_SERVER_ID:-${GAME_SERVER_ID:-world-1}}
+      spoils.colour: steppe
+    ports:
+      - "${GAME_BIND:-127.0.0.1}:2567:2567"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:2567/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      web:
+        condition: service_healthy
 
 volumes:
   postgres_data:
