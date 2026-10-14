@@ -175,11 +175,16 @@ async function returnDeadInGuild(tx: Tx, guildId: string, now: number): Promise<
  * and the guild-pending cron. Each guild in its own transaction under its lock. Returns how many closed.
  */
 export async function returnDeadOrders(db: Db, now: number, guildId: string | null = null): Promise<number> {
+  // The cron: only guilds with an order whose intent can still die. A paid intent whose grant keeps failing
+  // (guild_disbanded, design_owned: on record for a refund) leaves its order pending for good; without the filter
+  // such guilds would fill the 500 and starve the rest.
   const gs = guildId
     ? [guildId.toLowerCase()]
-    : (await db.execute<{ guild_id: string }>(sql`select distinct guild_id::text as guild_id from guild_cosmetic_orders where status = 'pending' limit 500`)).rows.map(
-        (x) => x.guild_id,
-      );
+    : (
+        await db.execute<{ guild_id: string }>(sql`
+          select distinct o.guild_id::text as guild_id from guild_cosmetic_orders o join spoils_intents i on i.id = o.intent_id
+          where o.status = 'pending' and i.status not in ('paid', 'granted') limit 500`)
+      ).rows.map((x) => x.guild_id);
   let n = 0;
   for (const g of gs) {
     // The base read runs this on every poll: lock and write only when an order is dead now (one query otherwise,

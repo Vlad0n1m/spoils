@@ -186,6 +186,10 @@ describe("B-7 designs: bought for SPOILS by the guild, worn in the slots the bas
     const owned = await db.execute<{ bought_by: string }>(sql`select bought_by::text as bought_by from guild_designs where guild_id = ${g.id}::uuid`);
     assert.deepEqual(owned.rows.map((x) => x.bought_by), [a.id]);
     assert.deepEqual(await logKinds(g.id), ["design"]);
+    // Its order stays pending with a paid intent: the cron's sweep does not pick the guild up again and again.
+    const picked = await countQueries(() => returnDeadOrders(db, NOW + DAY));
+    assert.equal(picked.out, 0);
+    assert.equal(picked.queries.length, 1, "one query: no guild with an order that can still die");
   });
 
   test("a slot opens with the base level and takes only an owned design of its kind; the look shows on the tab, the page and the list", async () => {
