@@ -15,7 +15,7 @@
 #   bluegreen.sh down <colour> [--last [--abandon-empty-rooms]]
 #                                            stop the colour's hosts; refused while it runs a room, and
 #                                            refused when it is the only live colour (--last: only with an
-#                                            empty world, the maintenance window; tags its image
+#                                            empty world in the maintenance window past lobbyCloseAt; tags its image
 #                                            spoils-game:previous; --abandon-empty-rooms: its rooms hold no
 #                                            player — the rollback of a release whose tiles already opened)
 #   bluegreen.sh release <colour> [--no-build]   compatible release onto <colour>: up, move, wait-drained
@@ -312,6 +312,8 @@ cmd_down() {
   if [ "$last" = 0 ]; then
     colour_healthy "$other" || die "$other is not fully up and healthy: refusing to stop $colour, the last live colour (never stop every host at once; --last only in the maintenance window)" 2
   else
+    # The last colour goes down only in the window, after lobbyCloseAt: nobody can enter meanwhile.
+    require_lobby_closed "down --last"
     n="$(in_world)" || die "--last: database not reachable, cannot tell whether the world is empty: refusing" 1
     [ "$n" = 0 ] || die "--last: $n player(s) / hop(s) still in the world; it must be empty (maintenance.sh wait-empty)" 2
   fi
@@ -478,6 +480,7 @@ cmd_stop_legacy() {
 cmd_rollback_steppe() {
   local n colour steppe_id
   window_set || die "no maintenance window: the Steppe rollback runs inside the window (lobby closed); maintenance.sh schedule first" 2
+  require_lobby_closed "rollback-steppe"
   n="$(in_world)" || die "database not reachable: cannot tell whether the world is empty" 1
   [ "$n" = 0 ] || die "$n player(s) / hop(s) in the world: wait-empty first" 2
   [ -n "$(hosts steppe)" ] || die "no Steppe game-server service in docker-compose.yml" 3

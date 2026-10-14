@@ -332,6 +332,12 @@ describe("maintenance window (HW §15)", () => {
 
 // ---------------------------------------------------------------- scripts against fake docker / psql
 
+/** A stored window as `schedule` writes it, `hours` from now (negative: past; -1 = deploying). */
+function windowIn(hours) {
+  const at = Date.now() + hours * 3_600_000;
+  return { at: new Date(at).toISOString(), bannerFrom: new Date(at - 86_400_000).toISOString(), lobbyCloseAt: new Date(at - 55 * 60_000).toISOString() };
+}
+
 let state;
 let dir;
 let runEnv = {}; // extra env of run() for one test; setup() resets it
@@ -536,15 +542,16 @@ describe("bluegreen.sh", () => {
   });
 
   test("down --last: only with an empty world (players and hops) and no room; tags spoils-game:previous", () => {
-    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, inRaid: 3 });
+    const M = { maintenance: windowIn(-1) };
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, ...M, inRaid: 3 });
     const r1 = run("bluegreen.sh", "down", "blue", "--last");
     assert.equal(r1.code, 2, r1.out);
     assert.match(r1.out, /3 player\(s\) \/ hop\(s\) still in the world/);
-    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, columns: { raid_hops: ["state"] }, hops: 1 });
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, ...M, columns: { raid_hops: ["state"] }, hops: 1 });
     assert.match(run("bluegreen.sh", "down", "blue", "--last").out, /1 player\(s\) \/ hop\(s\)/);
-    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, rooms: { "eu1-h2": 1 } });
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, ...M, rooms: { "eu1-h2": 1 } });
     assert.equal(run("bluegreen.sh", "down", "blue", "--last").code, 2);
-    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") } });
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, ...M });
     const r = run("bluegreen.sh", "down", "blue", "--last");
     assert.equal(r.code, 0, r.out);
     assert.deepEqual(tags(r.calls), ["sha256:rel-1 → spoils-game:previous"]);
@@ -686,7 +693,7 @@ describe("bluegreen.sh web: candidate → current → previous", () => {
 });
 
 describe("the Steppe cut-over (first window) and its rollback", () => {
-  const W = { at: "2026-11-02T03:00:00.000Z" };
+  const W = windowIn(-1); // deploying: past lobbyCloseAt and at
 
   test("stop-legacy keeps the Steppe image as spoils-game:steppe, only with an empty world", () => {
     setup({ containers: { ...WEB, ...STEPPE }, inRaid: 2 });
@@ -742,7 +749,7 @@ async function fakeWeb() {
 
 describe("maintenance.sh", () => {
   beforeEach(() => setup({}));
-  const W = { at: "2026-11-02T03:00:00.000Z" };
+  const W = windowIn(-1); // deploying: past lobbyCloseAt and at
 
   const storedWrites = (calls) => calls.filter((c) => c.tool === "psql" && c.args.includes("-f")).length;
   /** A window stored now + `hours` ahead, as schedule writes it (ISO strings). */
@@ -886,7 +893,7 @@ describe("migrate.sh", () => {
 
 describe("bluegreen.sh down --abandon-empty-rooms", () => {
   test("only with --last; then empty rooms of a release being rolled back do not block", () => {
-    setup({ containers: { ...WEB, ...running(GREEN, "sha256:rel-2") }, rooms: { "eu1-h2b": 3 } });
+    setup({ containers: { ...WEB, ...running(GREEN, "sha256:rel-2") }, rooms: { "eu1-h2b": 3 }, maintenance: windowIn(-1) });
     assert.equal(run("bluegreen.sh", "down", "green", "--abandon-empty-rooms").code, 3);
     assert.equal(run("bluegreen.sh", "down", "green", "--last").code, 2);
     const r = run("bluegreen.sh", "down", "green", "--last", "--abandon-empty-rooms");
@@ -908,7 +915,7 @@ describe("review: a database that does not answer is never an empty world", () =
     assert.deepEqual(tags(r.calls), []);
   });
   test("down --last --abandon-empty-rooms (the rollback path) stops nothing", () => {
-    setup({ containers: { ...WEB, ...running(GREEN, "sha256:rel-2") }, rooms: { "eu1-h2b": 3 }, psqlFail: FAIL_WORLD });
+    setup({ containers: { ...WEB, ...running(GREEN, "sha256:rel-2") }, rooms: { "eu1-h2b": 3 }, maintenance: windowIn(-1), psqlFail: FAIL_WORLD });
     const r = run("bluegreen.sh", "down", "green", "--last", "--abandon-empty-rooms");
     assert.equal(r.code, 1, r.out);
     assert.deepEqual(composeCalls(r.calls, "stop"), []);
@@ -924,7 +931,7 @@ describe("review: a database that does not answer is never an empty world", () =
   test("rollback-steppe stops no hex host", () => {
     setup({
       containers: { ...WEB, ...running(BLUE, "sha256:hex-1") },
-      maintenance: { at: "2026-11-02T03:00:00.000Z" },
+      maintenance: windowIn(-1),
       images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game" },
       psqlFail: FAIL_WORLD,
     });
@@ -934,7 +941,7 @@ describe("review: a database that does not answer is never an empty world", () =
     assert.deepEqual(composeCalls(r.calls, "up"), []);
   });
   test("maintenance.sh stop-hosts and wait-empty stop instead of reading 0; status says it does not know", () => {
-    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, maintenance: { at: "2026-11-02T03:00:00.000Z" }, psqlFail: FAIL_WORLD });
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, maintenance: windowIn(-1), psqlFail: FAIL_WORLD });
     const stop = run("maintenance.sh", "stop-hosts");
     assert.equal(stop.code, 1, stop.out);
     assert.deepEqual(composeCalls(stop.calls, "stop"), []);
@@ -1005,7 +1012,7 @@ describe("review: a compatible release never stops a colour that still holds til
     setup({
       containers: { ...WEB },
       foreign: [{ name: "stand-steppe", project: "stand", service: "game-server", env: { GAME_SERVER_ID: "world-1" } }],
-      maintenance: { at: "2026-11-02T03:00:00.000Z" },
+      maintenance: windowIn(-1),
       images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game" },
     });
     const r = run("bluegreen.sh", "rollback-steppe");
@@ -1078,5 +1085,56 @@ describe("review: web --rollback never puts the Steppe web in front of hex hosts
     writeFileSync(path.join(dir, "state.json"), JSON.stringify(s));
     assert.equal(run("bluegreen.sh", "web").code, 0);
     assert.equal(run("bluegreen.sh", "web", "--rollback").code, 0);
+  });
+});
+
+describe("review: the last hosts stop only past lobbyCloseAt; a running deploy keeps its window", () => {
+  test("stop-hosts, down --last and rollback-steppe refuse while the lobby is open (announced) or the window is malformed", () => {
+    for (const [maintenance, re] of [
+      [windowIn(5), /window is announced, the lobby is still open/],
+      [{ at: "2026-11-02T03:00:00.000Z" }, /malformed/],
+    ]) {
+      setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, maintenance });
+      const stop = run("maintenance.sh", "stop-hosts");
+      assert.equal(stop.code, 2, stop.out);
+      assert.match(stop.out, re);
+      assert.deepEqual(composeCalls(stop.calls, "stop"), []);
+      const down = run("bluegreen.sh", "down", "blue", "--last");
+      assert.equal(down.code, 2, down.out);
+      assert.match(down.out, re);
+      assert.deepEqual(composeCalls(down.calls, "stop"), []);
+      setup({
+        containers: { ...WEB, ...running(BLUE, "sha256:hex-1") },
+        maintenance,
+        images: { "spoils-web:steppe": WEB_OLD, "spoils-game:steppe": "sha256:steppe-game" },
+      });
+      const back = run("bluegreen.sh", "rollback-steppe");
+      assert.equal(back.code, 2, back.out);
+      assert.deepEqual(composeCalls(back.calls, "stop"), []);
+    }
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") } });
+    assert.match(run("bluegreen.sh", "down", "blue", "--last").out, /no maintenance window scheduled/);
+    // Closing (inside the last 55 min) is enough: the lobby is closed.
+    setup({ containers: { ...WEB, ...running(BLUE, "sha256:rel-1") }, maintenance: windowIn(0.5) });
+    assert.equal(run("maintenance.sh", "stop-hosts").code, 0);
+  });
+
+  test("schedule does not replace a window past lobbyCloseAt without --replace (it would reopen the lobby)", () => {
+    const at = new Date(Date.now() + 3 * 86_400_000);
+    at.setUTCSeconds(0, 0);
+    const iso = at.toISOString().replace(".000Z", "Z");
+    for (const hours of [-1, 0.5]) {
+      setup({ maintenance: windowIn(hours) });
+      const r = run("maintenance.sh", "schedule", iso);
+      assert.equal(r.code, 2, r.out);
+      assert.match(r.out, /already in phase (deploying|closing)/);
+      assert.equal(r.calls.filter((c) => c.tool === "psql" && c.args.includes("-f")).length, 0, "nothing stored");
+      const forced = run("maintenance.sh", "schedule", iso, "--replace");
+      assert.equal(forced.code, 0, forced.out);
+    }
+    setup({ maintenance: windowIn(10) }); // announced: banner on, lobby open
+    const moved = run("maintenance.sh", "schedule", iso);
+    assert.equal(moved.code, 0, moved.out);
+    assert.match(moved.out, /already announced is replaced/);
   });
 });

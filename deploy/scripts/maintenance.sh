@@ -4,7 +4,7 @@
 # bluegreen.sh instead.
 #
 #   maintenance.sh plan <at>                        timeline only (banner T−24h, lobby close T−55m, deploy T)
-#   maintenance.sh schedule <at> [--short-notice] [--note <text>] [--without-reader]
+#   maintenance.sh schedule <at> [--short-notice] [--note <text>] [--without-reader] [--replace]
 #                                                  store the window: economy_params key `maintenance`
 #                                                  = {"at","bannerFrom","lobbyCloseAt","note"} + an
 #                                                  admin_audit row. A web reader (GET /api/maintenance;
@@ -15,15 +15,17 @@
 #                                                  (exit 2, nothing stored) when it has no reader: the
 #                                                  window would close nothing and wait-empty would never
 #                                                  see an empty world. --without-reader stores it anyway
-#                                                  (an announcement only; close the lobby another way)
+#                                                  (an announcement only; close the lobby another way).
+#                                                  A stored window past lobbyCloseAt is not replaced
+#                                                  without --replace (a new time would reopen the lobby)
 #   maintenance.sh cancel                          remove the window (+ admin_audit row): the lobby opens
 #   maintenance.sh status                          the window and its phase, the web reader (and whether
 #                                                  it reports the same phase), players and hops in the
 #                                                  world, rooms per host
 #   maintenance.sh wait-empty [--timeout-min N]    until no player is in a raid, no hop is in flight and
 #                                                  no blue/green host runs a room (default 60)
-#   maintenance.sh stop-hosts                      every game host down — only with a window and an empty
-#                                                  world: the live colour (its image → spoils-game:previous)
+#   maintenance.sh stop-hosts                      every game host down — only past the window's lobbyCloseAt
+#                                                  with an empty world: the live colour (its image → spoils-game:previous)
 #                                                  and the Steppe server of the old compose file (image →
 #                                                  spoils-game:steppe); prints the colour for the new build
 #
@@ -86,12 +88,13 @@ cmd_plan() {
 }
 
 cmd_schedule() {
-  local at="" short="" note="" without_reader=""
+  local at="" short="" note="" without_reader="" replace="" current
   while [ $# -gt 0 ]; do
     case "$1" in
       --short-notice) short="--short-notice"; shift ;;
       --note) note="${2:?--note needs a text}"; shift 2 ;;
       --without-reader) without_reader=1; shift ;;
+      --replace) replace=1; shift ;;
       *) [ -z "$at" ] || die "unexpected argument $1" 3; at="$1"; shift ;;
     esac
   done
@@ -99,6 +102,16 @@ cmd_schedule() {
   local value r
   # shellcheck disable=SC2086
   value="$(run_node deploy/scripts/maintenance-plan.mjs "$at" $short --json)" || die "not scheduled" 1
+  # A window past lobbyCloseAt is a deploy in progress: a new time would put it back to announced and
+  # reopen the lobby onto hosts that are being stopped or replaced.
+  current="$(window_phase)" || exit 1
+  case "$current" in
+    closing|deploying)
+      [ -n "$replace" ] || die "a window is already in phase $current (lobby closed, deploy in progress): a new time would reopen the lobby. Finish and cancel it, or pass --replace" 2
+      warn "--replace: the window in phase $current is replaced"
+      ;;
+    announced) warn "the window already announced is replaced (players saw its banner)" ;;
+  esac
   # The reader first: a window nobody reads shows no banner and closes no lobby, so players keep
   # entering until stop-hosts and wait-empty never sees an empty world.
   r="$(reader_state)"
@@ -211,6 +224,7 @@ colour_up() { # <colour>: any host of the colour has a container (running or not
 cmd_stop_hosts() {
   local p live="" colour next
   window_set || die "no maintenance window scheduled: stopping every host outside a window would void live rooms" 2
+  require_lobby_closed "stop-hosts"
   p="$(in_world)" || die "database not reachable: cannot tell whether the world is empty, nothing stopped" 1
   [ "$p" = 0 ] || die "the world is not empty ($p player(s) / hop(s)): wait-empty first" 2
   for colour in blue green; do
@@ -229,11 +243,11 @@ cmd_stop_hosts() {
   say "every game host is down. Next: bluegreen.sh web, then bluegreen.sh up $next (the release before stays in spoils-game:${live:-steppe}$( [ -n "$live" ] && echo " and spoils-game:previous"))"
 }
 
-[ $# -ge 1 ] || { sed -n '2,35p' "$0"; exit 3; }
+[ $# -ge 1 ] || { sed -n '2,37p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
-  -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
   wait-empty|stop-hosts) load_model ;;
 esac
 case "$cmd" in

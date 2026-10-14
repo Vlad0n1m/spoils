@@ -244,6 +244,30 @@ window_set() {
   [ -n "$v" ]
 }
 
+# window_phase: the phase of the stored window now — none (no window), announced, closing, deploying,
+# or malformed (the web reads it as no window: banner off, lobby open). maintenance-plan.mjs is the
+# reference reading. Stops the script when the database does not answer.
+window_phase() {
+  local w
+  w="$(db_value "select value::text from economy_params where key = 'maintenance'")" || die "database not reachable: cannot read the maintenance window" 1
+  [ -n "$w" ] || { echo none; return 0; }
+  run_node deploy/scripts/maintenance-plan.mjs --phase "$w" || true
+}
+
+# require_lobby_closed <what>: stops the script unless the stored window is past lobbyCloseAt (closing
+# or deploying). Before that the lobby is open: a player may enter between the empty-world check and the
+# stop, onto a host that is going down.
+require_lobby_closed() {
+  local phase
+  phase="$(window_phase)" || exit 1
+  case "$phase" in
+    closing|deploying) ;;
+    none) die "$1: no maintenance window scheduled (maintenance.sh schedule; the lobby is open)" 2 ;;
+    malformed) die "$1: the stored maintenance window is malformed, the web reads it as none (lobby open): schedule it again" 2 ;;
+    *) die "$1: the maintenance window is $phase, the lobby is still open: wait for lobbyCloseAt (maintenance.sh status), then wait-empty" 2 ;;
+  esac
+}
+
 # sql_list <word...>: 'a','b','c' for an IN (...) list. Values must be [A-Za-z0-9_-] (game server ids).
 sql_list() {
   local out="" v
