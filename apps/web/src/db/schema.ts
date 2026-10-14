@@ -34,6 +34,7 @@ import {
   primaryKey,
   check,
   customType,
+  pgSequence,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
@@ -144,6 +145,9 @@ export const users = pgTable(
     /** SPOILS payout destination (Z-6): `sol:<wallet>` or `idos:<iDos user id>`; set with a re-auth (lib/integrity/payout-dest.ts). */
     payoutDest: text("payout_dest"),
     payoutDestAt: timestamp("payout_dest_at", { withTimezone: true }),
+    // --- WP-14 --- (migration 040, HW §11.1)
+    /** «Hide my name in the world feed»: the feed names this player CHAT.HIDE_NAME_AS (lib/world/events.ts postFeed). */
+    feedHideName: boolean("feed_hide_name").notNull().default(false),
   },
   (t) => ({
     emailIdx: uniqueIndex("users_email_idx").on(t.email),
@@ -2247,6 +2251,8 @@ export const userSanctions = pgTable(
     revokedBy: uuid("revoked_by"),
     revokeNote: text("revoke_note"),
     appealId: bigint("appeal_id", { mode: "number" }),
+    // --- WP-14 --- (migration 040): a chat sanction's channel scope — null every chat channel, 'g' Global only (HW §11.4–§11.5).
+    chatScope: text("chat_scope").$type<"g" | "guild" | "party">(),
   },
   (t) => ({
     user: index("user_sanctions_user_idx").on(t.userId, t.at),
@@ -2257,6 +2263,8 @@ export const userSanctions = pgTable(
     ),
     scopeKnown: check("user_sanctions_scope", sql`${t.scope} in ('chat', 'season', 'account')`),
     sourceKnown: check("user_sanctions_source", sql`${t.source} in ('auto', 'admin')`),
+    // --- WP-14 --- (migration 040)
+    chatScopeKnown: check("user_sanctions_chat_scope", sql`${t.chatScope} is null or ${t.chatScope} in ('g', 'guild', 'party')`),
   }),
 );
 
@@ -2313,5 +2321,137 @@ export const spoilsFaucet = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.userId, t.seasonId] }),
     nonneg: check("spoils_faucet_nonneg", sql`${t.receivedBase} >= 0 and ${t.idosSpentBase} >= 0 and ${t.poolSkippedBase} >= 0`),
+  }),
+);
+
+// --- WP-14 --- (migration 040; docs/HEX_WORLD.md §11)
+
+/** Revisions of chat lines: an insert and every later change of a line take the next one (lib/chat). */
+export const chatRevSeq = pgSequence("chat_rev_seq");
+
+export type ChatLineState = "ok" | "hidden" | "shadow" | "deleted" | "queued";
+
+/**
+ * Every chat line (HW §11.1): Global `g:<world>`, Guild `guild:<id>`, Party `party:<id>`, the feed `sys:<world>`.
+ * A poll reads `rev > after` per channel: a hidden, deleted or unhidden line takes a new revision and reaches the
+ * clients like a new one. `to_user` — only that account sees the line; `mentions` — the accounts an @Nick named.
+ */
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    rev: bigint("rev", { mode: "number" }).notNull().default(sql`nextval('chat_rev_seq'::regclass)`),
+    channel: text("channel").notNull(),
+    ckind: text("ckind").$type<"g" | "guild" | "party" | "sys">().notNull(),
+    userId: uuid("user_id"),
+    nickname: text("nickname").notNull().default(""),
+    tag: text("tag"),
+    kind: text("kind").$type<"msg" | "system" | "feed">().notNull().default("msg"),
+    body: text("body").notNull(),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+    mentions: uuid("mentions").array(),
+    state: text("state").$type<ChatLineState>().notNull().default("ok"),
+    toUser: uuid("to_user"),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    channelRev: index("chat_messages_channel_rev_idx").on(t.channel, t.rev),
+    channelId: index("chat_messages_channel_id_idx").on(t.channel, t.id),
+    channelAt: index("chat_messages_channel_at_idx").on(t.channel, t.createdAt),
+    user: index("chat_messages_user_idx").on(t.userId, t.createdAt).where(sql`user_id is not null`),
+    ckindAt: index("chat_messages_ckind_at_idx").on(t.ckind, t.createdAt),
+    mentions: index("chat_messages_mentions_idx").using("gin", t.mentions).where(sql`mentions is not null`),
+    queued: index("chat_messages_queued_idx").on(t.channel, t.id).where(sql`state = 'queued'`),
+    ckindKnown: check("chat_messages_ckind", sql`${t.ckind} in ('g', 'guild', 'party', 'sys')`),
+    kindKnown: check("chat_messages_kind", sql`${t.kind} in ('msg', 'system', 'feed')`),
+    stateKnown: check("chat_messages_state", sql`${t.state} in ('ok', 'hidden', 'shadow', 'deleted', 'queued')`),
+    bodyLength: check("chat_messages_body_length", sql`char_length(${t.body}) between 1 and 500`),
+  }),
+);
+
+/** The newest line id an account has read in a channel (unread badges, PartyStateDto.chat). */
+export const chatCursors = pgTable(
+  "chat_cursors",
+  {
+    userId: uuid("user_id").notNull(),
+    channel: text("channel").notNull(),
+    lastReadId: bigint("last_read_id", { mode: "number" }).notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.channel] }),
+    channel: index("chat_cursors_channel_idx").on(t.channel),
+  }),
+);
+
+/** «Block» by account (≤ CHAT.BLOCK_MAX): lines cut on the server, no party invites or friend requests between the two. */
+export const userBlocks = pgTable(
+  "user_blocks",
+  {
+    userId: uuid("user_id").notNull(),
+    blockedId: uuid("blocked_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.blockedId] }),
+    blocked: index("user_blocks_blocked_idx").on(t.blockedId),
+    notSelf: check("user_blocks_not_self", sql`${t.userId} <> ${t.blockedId}`),
+  }),
+);
+
+/** A report on a line (HW §11.5): a copy of it, ±CHAT.REPORT.CONTEXT_LINES of context, the reporter's group at the time. */
+export const chatReports = pgTable(
+  "chat_reports",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    messageId: bigint("message_id", { mode: "number" }).notNull(),
+    channel: text("channel").notNull(),
+    /** null — an automatic report (a spam wave, CHAT.FILTER.WAVE). */
+    reporterId: uuid("reporter_id"),
+    authorId: uuid("author_id"),
+    authorNickname: text("author_nickname").notNull().default(""),
+    body: text("body").notNull(),
+    reason: text("reason").$type<"spam" | "abuse" | "scam" | "cheating" | "other">().notNull(),
+    context: jsonb("context").$type<Array<{ id: number; nick: string; text: string; at: number }>>().notNull().default(sql`'[]'::jsonb`),
+    /** The reporter's guild id, or `none`, when filed (all guildless reporters are one group). */
+    reporterGroup: text("reporter_group"),
+    /** The reporter qualified for the auto action when filing (age, level, not reports_ignored). */
+    counts: boolean("counts").notNull().default(false),
+    status: text("status").$type<"open" | "confirmed" | "rejected">().notNull().default("open"),
+    /** 1 — the author drew an auto action: the group goes to the top of the queue. */
+    priority: smallint("priority").notNull().default(0),
+    auto: boolean("auto").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decidedBy: uuid("decided_by"),
+  },
+  (t) => ({
+    once: uniqueIndex("chat_reports_once_idx").on(t.messageId, t.reporterId),
+    author: index("chat_reports_author_idx").on(t.authorId, t.createdAt),
+    reporter: index("chat_reports_reporter_idx").on(t.reporterId, t.createdAt),
+    queue: index("chat_reports_queue_idx").on(t.status, t.priority, t.createdAt),
+    reasonKnown: check("chat_reports_reason", sql`${t.reason} in ('spam', 'abuse', 'scam', 'cheating', 'other')`),
+    statusKnown: check("chat_reports_status", sql`${t.status} in ('open', 'confirmed', 'rejected')`),
+  }),
+);
+
+/** Per channel: the admin's slow mode and lock, Global's auto slow mode (hysteresis), the last system line (feed gaps). */
+export const chatChannelSettings = pgTable(
+  "chat_channel_settings",
+  {
+    channel: text("channel").primaryKey(),
+    slowMs: integer("slow_ms").notNull().default(0),
+    locked: boolean("locked").notNull().default(false),
+    autoSlowMs: integer("auto_slow_ms").notNull().default(0),
+    /** Since when Global has had fewer than CHAT.SLOW.RELEASE_BELOW lines a minute (null — not quiet). */
+    quietSince: timestamp("quiet_since", { withTimezone: true }),
+    lastSysAt: timestamp("last_sys_at", { withTimezone: true }),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    slow: check("chat_channel_settings_slow", sql`${t.slowMs} between 0 and 120000 and ${t.autoSlowMs} between 0 and 120000`),
   }),
 );
