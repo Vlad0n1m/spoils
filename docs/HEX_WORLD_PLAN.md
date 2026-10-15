@@ -1955,6 +1955,10 @@ NFT-метаданных; третья — подпись `sent` проверя�
     понедельника; `components/account/account-safety.tsx` — строка `<SeasonPrizesSection/>` (п. 535);
   - WP-11: `lib/season/board.ts` — у `reviewWeekTop` необязательный `pre.calcs` (журнал читается один раз на все недели,
     п. 534);
+  - WP-13 и аккаунт (п. 538, пятая проверка): `lib/integrity/payout-dest.ts` — `payoutDestLocks` и флаг Z-6 на каждый
+    сезон с открытым окном выплат (`setPayoutDest`, `linkGone`, `inheritPayoutDest` принимают список замков);
+    `app/api/account/payout-dest/route.ts`, `app/api/wallet/link/route.ts` — замки из `payoutDestLocks`;
+    `lib/account/merge.ts` — замок слияний по каждому сезону в его окне, адрес слиянием — те же замки;
   - лобби: `components/menu/main-menu.tsx` — строка `<PrizeNotice/>` рядом с `<SanctionNotice/>` (п. 535); `.env.example`
     — блок WP-16 (`SEASON_NFT_COLLECTION`, `SEASON_NFT_AUTHORITY`, `SEASON_PAYOUT_RPC_URL`);
   - слияние с `hex-world`: ветка начата от `wp-11-season-engine`, `hex-world` с WP-12 и WP-14 web влит по рецепту пробного
