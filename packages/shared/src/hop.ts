@@ -204,7 +204,11 @@ export function itemsHashOf(items: ReadonlyArray<Pick<TransitItem, "uid">>, res:
 }
 
 /** Does the snapshot's itemsHash match its own items? */
-export function snapshotHashOk(s: Pick<TransitSnapshot, "items" | "res" | "itemsHash">): boolean {
+export function snapshotHashOk(s: {
+  items: ReadonlyArray<Pick<TransitItem, "uid">>;
+  res?: ReadonlyArray<Pick<TransitResource, "ev" | "seqs">>;
+  itemsHash: string;
+}): boolean {
   return itemsHashOf(s.items, s.res ?? []) === s.itemsHash;
 }
 
