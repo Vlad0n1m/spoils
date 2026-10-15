@@ -83,9 +83,14 @@ async function user(o: { guest?: boolean } = {}): Promise<U> {
   return { id, nick, auth: await bearerFor({ userId: id, nickname: nick, authAt: Date.now(), ...(o.guest ? { guest: true } : {}) }) };
 }
 
+/** Tags unique within the file (a prefix and a base-36 counter): three random hex digits collided now and then
+ * (4 096 tags, a dozen guilds per test) and failed a founding with tag_taken. */
+let tagSeq = 0;
+const nextTag = (prefix: string): string => `${prefix}${(tagSeq++).toString(36).toUpperCase().padStart(3, "0")}`;
+
 /** A guild founded a month ago by `leader`, `members` joined then (main seats, 30 days of tenure). */
 async function guild(leader: U, members: U[] = []): Promise<{ id: string; tag: string }> {
-  const tag = `R${randomUUID().slice(0, 3).toUpperCase()}`;
+  const tag = nextTag("R");
   const at = Date.now() - 30 * DAY;
   const g = await db.transaction((tx) => foundGuild(tx, leader.id, `Crew ${tag}`, tag, at));
   for (const m of members) {
