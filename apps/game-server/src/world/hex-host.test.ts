@@ -10,9 +10,11 @@
  *   - the paid T2 extract: the flare burns at the channel start and the host posts /api/world/evac with a
  *     use id (the same id on a retry);
  *   - the raid ticker (WP-14 client): an assignment's fresh feed lines reach a raider in a room of the host as
- *     `ev.ticker` with W's line id, a stale one does not, W's merged revision («×2») comes with the same id, the next
- *     poll sends the feed cursor back; an event plan's line (scheduleEventTicker) and a supply drop's announcement
- *     reach the raider too.
+ *     `ev.ticker` with W's line id and their age, a stale one does not, W's merged revision («×2») comes with the same id
+ *     even when the line's first event is older than 10 s by then (its time is the merge), the next poll sends the feed
+ *     cursor back; an event plan's line (scheduleEventTicker) and a supply drop's announcement reach the raider too; the
+ *     batches the raider gets go through the web client's own ticker system (apps/web/src/game/feed-ticker.ts) into
+ *     its store and view — the whole way from the host's relay to <FeedTicker/>.
  * The world clock is shifted (WORLD_DEV_CLOCK_OFFSET_MS) to two minutes into a T1 tile's cycle.
  */
 
@@ -22,9 +24,9 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Encoder } from "@colyseus/schema";
-import { EVAC, EVAC_FLARE_DEF, NET, PROTOCOL_V, S2C, SERVER, TILE, hexLayout, tileCycleNow, tilesAtLevel, type AssignmentFeedLine, type EventsMsg, type JoinedMsg, type JoinTicket } from "@extract/shared";
+import { CHAT, EVAC, EVAC_FLARE_DEF, NET, PROTOCOL_V, S2C, SERVER, TILE, hexLayout, tileCycleNow, tilesAtLevel, type AssignmentFeedLine, type EventsMsg, type JoinedMsg, type JoinTicket } from "@extract/shared";
 
 Encoder.BUFFER_SIZE = NET.ENCODER_BUFFER_BYTES;
 
@@ -52,6 +54,20 @@ interface SdkClient {
 }
 const webRequire = createRequire(new URL("../../../web/package.json", import.meta.url));
 const sdk = (await import(pathToFileURL(webRequire.resolve("colyseus.js")).href)) as { Client: new (url: string) => SdkClient };
+
+/** The web client's raid ticker (apps/web/src/game/feed-ticker.ts: the system, its store and view) and React's renderer. */
+interface WebTicker {
+  createFeedTickerSystem(): { init?(ctx: unknown): void; onEvents?(ev: EventsMsg, ctx: unknown): void; dispose(): void };
+  feedTicker: { get(): ReadonlyArray<{ id: number; text: string; feedId?: number }>; setSlots(n: number): void };
+  feedTickerView(lines: ReadonlyArray<unknown>, touch: boolean): unknown;
+}
+const webTickerPath = fileURLToPath(new URL("../../../web/src/game/feed-ticker.ts", import.meta.url));
+const webTicker = (await import(pathToFileURL(webTickerPath).href)) as WebTicker;
+const reactServer = (await import(pathToFileURL(webRequire.resolve("react-dom/server")).href)) as {
+  renderToStaticMarkup?: (el: unknown) => string;
+  default?: { renderToStaticMarkup(el: unknown): string };
+};
+const renderHtml = (el: unknown): string => (reactServer.renderToStaticMarkup ?? reactServer.default!.renderToStaticMarkup)(el);
 
 const SECRET = "hex-host-e2e-secret-0123456789abcdef";
 const WORLD = "eu1";
@@ -282,41 +298,73 @@ test("the paid T2 extract: the flare burns at the start, the host posts /api/wor
   assert.equal(left, 1, "one flare burnt");
 });
 
-test("the raid ticker: fresh feed lines (W's id kept, a merged revision too), an event plan's line and a supply drop reach a raider as ev.ticker; the cursor goes back", async () => {
-  // The raider admitted last into the T1 room (the admission test) is alive and connected.
+test("the raid ticker: fresh feed lines (W's id and age kept, a late merged revision too), an event plan's line and a supply drop reach a raider as ev.ticker and the web client's ticker shows them; the cursor goes back", async () => {
+  // The raider admitted last into the T1 room (the admission test) is alive and connected. Its `ev` batches go where the
+  // web client's renderer sends them (renderer.ts onEvents → every system): into the ticker system of apps/web.
   const sdkRoom = joined[joined.length - 1]!;
-  const tickers: EventsMsg["ticker"][] = [];
+  const tickers: NonNullable<EventsMsg["ticker"]>[] = [];
+  const system = webTicker.createFeedTickerSystem();
+  system.init?.({});
+  webTicker.feedTicker.setSlots(3);
   sdkRoom.onMessage(S2C.EV, (m) => {
-    const t = (m as EventsMsg).ticker;
-    if (t) tickers.push(t);
+    const ev = m as EventsMsg;
+    if (ev.ticker) tickers.push(ev.ticker);
+    system.onEvents?.(ev, {});
   });
-  const now = worldNowT();
-  const line = (rev: number, kind: string, text: string, at: number): AssignmentFeedLine => ({ rev, id: rev, kind, text, at, guildId: null, tag: null });
-  feedNext = {
-    lines: [line(41, "base_level", "[OLD] base reached level 2", now - 60_000), line(42, "base_level", "[ABC] base reached level 3", now)],
-    cursor: 42,
-  };
-  await dir.poll();
-  await waitFor(() => tickers.length > 0);
-  assert.deepEqual(tickers[0], [{ k: "base_level", t: "[ABC] base reached level 3", i: 42 }], "the stale line stays behind");
-  await sleepMs(300);
-  assert.equal(tickers.length, 1, "a line goes out once, on one batch");
-  // W merged a repeated event into the line (a new revision of id 42, «×2»): it comes with the same id, so the client
-  // replaces the line it shows (game/feed-ticker.ts) instead of showing a second one.
-  feedNext = { lines: [{ ...line(43, "base_level", "[ABC] base reached level 3 ×2", now), id: 42 }], cursor: 43 };
-  await dir.poll();
-  await waitFor(() => tickers.length > 1);
-  assert.deepEqual(tickers[1], [{ k: "base_level", t: "[ABC] base reached level 3 ×2", i: 42 }]);
-  await dir.poll();
-  const last = calls.filter((c) => c.path === "/api/world/assignment").at(-1)!;
-  assert.equal(new URLSearchParams(last.query).get("feedAfter"), "43");
-  // The room's own lines take the same way: an event plan's line at its time (WP-10 schedules it) and the supply
-  // drop's announcement read from the tick's match events (BattleRoom.dispatch hands a tile room's events over).
-  const e = dir.allRooms().find((x) => x.key === T1 && !x.wiped)!;
-  assert.equal(scheduleEventTicker(e.room, { id: "plan-1", kind: "warden", startsAt: worldNowT() }), 1);
-  await waitFor(() => tickers.length > 2);
-  assert.deepEqual(tickers[2], [{ k: "boss_awake", t: "Boss is awake" }]);
-  (e.room as unknown as { match: import("../sim/match.js").Match }).match.emit({ type: "wev", ev: "drop_announce", n: 1, x: 0, y: 0, r: 0, zone: "" });
-  await waitFor(() => tickers.length > 3);
-  assert.deepEqual(tickers[3], [{ k: "airdrop", t: "Supply drop incoming" }]);
+  const shown = () => webTicker.feedTicker.get().map((l) => l.text);
+  const bare = (ls: NonNullable<EventsMsg["ticker"]>) => ls.map(({ a: _a, ...l }) => l);
+  const ageOf = (ls: NonNullable<EventsMsg["ticker"]>) => ls[0]!.a ?? 0;
+  try {
+    const now = worldNowT();
+    const line = (rev: number, kind: string, text: string, at: number): AssignmentFeedLine => ({ rev, id: rev, kind, text, at, guildId: null, tag: null });
+    // A fresh line already 9 s old by W's clock (published a moment before a poll) and a stale one.
+    feedNext = {
+      lines: [line(41, "base_level", "[OLD] base reached level 2", now - 60_000), line(42, "base_level", "[ABC] base reached level 3", now - 9_000)],
+      cursor: 42,
+    };
+    await dir.poll();
+    await waitFor(() => tickers.length > 0);
+    assert.deepEqual(bare(tickers[0]!), [{ k: "base_level", t: "[ABC] base reached level 3", i: 42 }], "the stale line stays behind");
+    const a0 = ageOf(tickers[0]!);
+    assert.ok(a0 >= 9_000 && a0 < CHAT.TICKER.DROP_OLDER_MS, `the line goes with its age from W's event (${a0} ms)`);
+    await waitFor(() => shown().length === 1);
+    assert.deepEqual(shown(), ["[ABC] base reached level 3"], "the web ticker shows it");
+    const lineId = webTicker.feedTicker.get()[0]!.id;
+    await sleepMs(300);
+    assert.equal(tickers.length, 1, "a line goes out once, on one batch");
+    // W merges a repeated event into the line late in its gap: by the next poll the line's first event is older than
+    // DROP_OLDER_MS. The revision (id 42, «×2») carries the merge's time (lib/chat/feed.ts feedSince), so it still goes,
+    // with the same id: the web ticker replaces the line it shows instead of showing a second one.
+    await waitFor(() => worldNowT() - (now - 9_000) > CHAT.TICKER.DROP_OLDER_MS, 3_000);
+    feedNext = { lines: [{ ...line(43, "base_level", "[ABC] base reached level 3 ×2", worldNowT()), id: 42 }], cursor: 43 };
+    await dir.poll();
+    await waitFor(() => tickers.length > 1);
+    assert.deepEqual(bare(tickers[1]!), [{ k: "base_level", t: "[ABC] base reached level 3 ×2", i: 42 }]);
+    assert.ok(ageOf(tickers[1]!) < 2_000, "the revision is as fresh as the merge");
+    await waitFor(() => shown()[0] === "[ABC] base reached level 3 ×2");
+    assert.equal(webTicker.feedTicker.get().length, 1);
+    assert.equal(webTicker.feedTicker.get()[0]!.id, lineId, "the same line, its text replaced in place");
+    await dir.poll();
+    const last = calls.filter((c) => c.path === "/api/world/assignment").at(-1)!;
+    assert.equal(new URLSearchParams(last.query).get("feedAfter"), "43");
+    // The room's own lines take the same way: an event plan's line at its time (WP-10 schedules it) and the supply
+    // drop's announcement read from the tick's match events (BattleRoom.dispatch hands a tile room's events over).
+    const e = dir.allRooms().find((x) => x.key === T1 && !x.wiped)!;
+    assert.equal(scheduleEventTicker(e.room, { id: "plan-1", kind: "warden", startsAt: worldNowT() }), 1);
+    await waitFor(() => tickers.length > 2);
+    assert.deepEqual(bare(tickers[2]!), [{ k: "boss_awake", t: "Boss is awake" }]);
+    // The repeated assignment applies the plan again: its line went out, it does not come back.
+    scheduleEventTicker(e.room, { id: "plan-1", kind: "warden", startsAt: worldNowT() - 1_000 });
+    (e.room as unknown as { match: import("../sim/match.js").Match }).match.emit({ type: "wev", ev: "drop_announce", n: 1, x: 0, y: 0, r: 0, zone: "" });
+    await waitFor(() => tickers.length > 3);
+    assert.deepEqual(bare(tickers[3]!), [{ k: "airdrop", t: "Supply drop incoming" }]);
+    // What the raider reads: three lines on PC, the merged one once, the room's own in amber.
+    await waitFor(() => shown().length === 3);
+    const html = renderHtml(webTicker.feedTickerView(webTicker.feedTicker.get(), false));
+    for (const t of ["[ABC] base reached level 3 ×2", "Boss is awake", "Supply drop incoming"]) assert.ok(html.includes(t), t);
+    assert.equal(html.split("[ABC] base reached level 3").length - 1, 1, "one line for the merged event");
+    assert.match(html, /text-amber-200[^>]*>Boss is awake/);
+  } finally {
+    system.dispose();
+  }
 });

@@ -6,8 +6,9 @@
  * notices under the HUD's top row (the wipe pill sits at the left of that row); this file never touches hud.tsx
  * (HEX_WORLD_PLAN.md §0.3).
  *   - CHAT.TICKER: 1 line on a phone, LINES_PC on PC, each held HOLD_MS; free places take the oldest line, at most
- *     QUEUE wait behind them (a newer line pushes the oldest waiting one out); a line that waited DROP_OLDER_MS is
- *     dropped.
+ *     QUEUE wait behind them (a newer line pushes the oldest waiting one out); a waiting line is dropped DROP_OLDER_MS
+ *     after its event — the room sends each line with its age (`a`: since the feed line's event on W, or the room's own
+ *     moment), so the 10 s of HW §11.1 hold end to end, not from the line's arrival.
  *   - Phones (Vlad 13.10: notices must not cover the raid): one short line, small, translucent, no frame, cut with an
  *     ellipsis, in the top stack away from the raider; nothing to tap (the HUD layer takes no pointer).
  *   - Same events merge: W's revision of a feed line («… ×2», same id `i`) replaces the line, never a second one.
@@ -38,6 +39,8 @@ export interface TickerLine {
   feed: boolean;
   /** When it arrived (the store's clock: performance.now()). */
   at: number;
+  /** When its event happened on the same clock: the arrival minus its age (`a`); a merged revision — the merge. */
+  born: number;
   /** When it went on screen; null while it waits. */
   shownAt: number | null;
 }
@@ -45,8 +48,8 @@ export interface TickerLine {
 /**
  * The ticker's queue: up to `slots` lines on screen, each CHAT.TICKER.HOLD_MS (free slots take the oldest line first);
  * at most CHAT.TICKER.QUEUE waiting behind them, the oldest waiting one dropped for a newer one; a waiting line is
- * dropped CHAT.TICKER.DROP_OLDER_MS after it arrived. A line whose text is already on screen or waiting is not
- * repeated. Same events are merged (HW §11.1): W merges a repeated event into its feed line (same id, «… ×2»), and
+ * dropped CHAT.TICKER.DROP_OLDER_MS after its event (it arrives already `a` ms old; one that old on arrival is never
+ * queued). A line whose text is already on screen or waiting is not repeated. Same events are merged (HW §11.1): W merges a repeated event into its feed line (same id, «… ×2»), and
  * that revision replaces the shown line in place (held HOLD_MS again) or the waiting one; a feed line that has left
  * the screen is not shown again (CHAT.TICKER.SEEN_MS). Every method returns whether the shown lines changed.
  */
@@ -90,12 +93,14 @@ export class TickerQueue {
       if (!m) continue;
       const feed = isFeedKind(m.k);
       if (feed && !feedOn) continue;
+      const born = now - (m.a ?? 0);
       if (m.i !== undefined) {
-        // A revision of a line we have: on screen — the new text in place, held again; waiting — the new text.
+        // A revision of a line we have: on screen — the new text in place, held again; waiting — the new text, as fresh
+        // as the merge.
         const on = this.shown.findIndex((l) => l.feedId === m.i);
         if (on >= 0) {
           if (this.shown[on]!.text !== m.t) {
-            this.shown = this.shown.map((l, j) => (j === on ? { ...l, text: m.t, shownAt: now } : l));
+            this.shown = this.shown.map((l, j) => (j === on ? { ...l, text: m.t, born: Math.max(l.born, born), shownAt: now } : l));
             changed = true;
           }
           continue;
@@ -103,12 +108,15 @@ export class TickerQueue {
         const wait = this.waiting.find((l) => l.feedId === m.i);
         if (wait) {
           wait.text = m.t;
+          wait.born = Math.max(wait.born, born);
           continue;
         }
         if (this.seen.has(m.i)) continue;
       }
+      // Older than DROP_OLDER_MS on arrival (a slow host, a long trip): no news.
+      if (now - born >= CHAT.TICKER.DROP_OLDER_MS) continue;
       if (this.shown.some((l) => l.text === m.t) || this.waiting.some((l) => l.text === m.t)) continue;
-      this.waiting.push({ id: ++this.seq, k: m.k, text: m.t, ...(m.i !== undefined ? { feedId: m.i } : {}), feed, at: now, shownAt: null });
+      this.waiting.push({ id: ++this.seq, k: m.k, text: m.t, ...(m.i !== undefined ? { feedId: m.i } : {}), feed, at: now, born, shownAt: null });
     }
     // Free slots take the oldest first (the ticker keeps time order); then at most QUEUE wait, the newest.
     changed = this.step(now) || changed;
@@ -121,7 +129,7 @@ export class TickerQueue {
     let changed = false;
     const keep = this.shown.filter((l) => now - (l.shownAt ?? now) < CHAT.TICKER.HOLD_MS);
     if (keep.length !== this.shown.length) changed = true;
-    this.waiting = this.waiting.filter((l) => now - l.at < CHAT.TICKER.DROP_OLDER_MS);
+    this.waiting = this.waiting.filter((l) => now - l.born < CHAT.TICKER.DROP_OLDER_MS);
     while (keep.length < this.slots && this.waiting.length > 0) {
       const next = { ...this.waiting.shift()!, shownAt: now };
       if (next.feedId !== undefined) this.seen.set(next.feedId, now);
@@ -153,7 +161,7 @@ export class TickerQueue {
   nextAt(): number | null {
     let at = Number.POSITIVE_INFINITY;
     for (const l of this.shown) at = Math.min(at, (l.shownAt ?? l.at) + CHAT.TICKER.HOLD_MS);
-    for (const l of this.waiting) at = Math.min(at, l.at + CHAT.TICKER.DROP_OLDER_MS);
+    for (const l of this.waiting) at = Math.min(at, l.born + CHAT.TICKER.DROP_OLDER_MS);
     return Number.isFinite(at) ? at : null;
   }
 }
@@ -294,6 +302,11 @@ const LINE_PC = "max-w-[min(32rem,60vw)] rounded-lg bg-black/35 px-3 py-0.5 text
 export function FeedTicker({ touch = false }: FeedTickerProps) {
   const lines = useSyncExternalStore(feedTicker.subscribe, feedTicker.get, () => NONE);
   useEffect(() => feedTicker.setSlots(touch ? CHAT.TICKER.LINES : CHAT.TICKER.LINES_PC), [touch]);
+  return feedTickerView(lines, touch);
+}
+
+/** What <FeedTicker/> draws for these lines (nothing for none); pure, so a test can render it without a page. */
+export function feedTickerView(lines: readonly TickerLine[], touch: boolean) {
   if (lines.length === 0) return null;
   return createElement(
     "div",

@@ -1,12 +1,16 @@
 /**
- * The raid ticker (WP-14 client, HW §11.1): the queue — slots per layout, the hold, the queue cap, stale waiting lines,
- * repeats, W's merged feed lines replacing theirs, the `World feed in raid` switch — and the system that feeds the store
- * from `ev` batches.
+ * The raid ticker (WP-14 client, HW §11.1): the queue — slots per layout, the hold, the queue cap, stale waiting lines
+ * (by the event's age, end to end), repeats, W's merged feed lines replacing theirs, the `World feed in raid` switch —
+ * the system that feeds the store from `ev` batches (and that the renderer's registry creates it), and the view.
+ * The whole way from a host's relay over a real WebSocket into this system and view is in game-server
+ * world/hex-host.test.ts («the raid ticker»).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
 import { CHAT, type EventsMsg } from "@extract/shared";
-import { TickerQueue, createFeedTickerSystem, feedInRaid, feedTicker, setFeedInRaid } from "./feed-ticker";
+import { TickerQueue, createFeedTickerSystem, feedInRaid, feedTicker, feedTickerView, setFeedInRaid } from "./feed-ticker";
+import { SYSTEM_FACTORIES } from "./systems-registry";
 import type { GameContext } from "./systems";
 
 const feed = (t: string) => ({ k: "base_level", t });
@@ -143,4 +147,68 @@ test("the system feeds the store from ev batches; a new raid starts empty; the s
   off();
   sys.dispose();
   assert.equal(feedTicker.get().length, 0, "nothing carries over to the next raid");
+});
+
+test("a line's age counts from its event (the room's `a`), not from its arrival — HW §11.1's 10 s end to end", () => {
+  const aged = (t: string, a: number, i?: number) => ({ k: "boss_killed", t, a, ...(i ? { i } : {}) });
+  const q = new TickerQueue(LINES);
+  // A is up; B arrives 7 s old and waits: it is dropped 3 s later (its event's 10 s), not 10 s after it came.
+  q.push([feed("A"), aged("B", 7_000)], 0);
+  assert.deepEqual(texts(q), ["A"]);
+  assert.equal(q.nextAt(), DROP_OLDER_MS - 7_000);
+  q.step(DROP_OLDER_MS - 7_000);
+  assert.equal(q.waitingCount, 0, "B went stale while A was up");
+  q.step(HOLD_MS);
+  assert.deepEqual(texts(q), [], "B was never shown");
+  // A line already DROP_OLDER_MS old on arrival is no news; a younger one shows at once on a free slot.
+  assert.equal(q.push([aged("late", DROP_OLDER_MS)], 10_000), false);
+  assert.equal(q.push([aged("fresh", DROP_OLDER_MS - 1)], 10_000), true);
+  assert.deepEqual(texts(q), ["fresh"]);
+  // A merged revision is as fresh as the merge: it keeps its waiting line alive past the first event's 10 s.
+  const w = new TickerQueue(LINES);
+  w.push([feed("up"), aged("K", DROP_OLDER_MS - HOLD_MS, 5)], 0);
+  w.push([aged("K ×2", 0, 5)], HOLD_MS / 2);
+  // HOLD_MS: `up` leaves — and the first kill alone would be DROP_OLDER_MS old right then, dropped before the slot frees.
+  w.step(HOLD_MS);
+  assert.deepEqual(texts(w), ["K ×2"], "the merge kept it alive");
+  // Lines without `a` (a host before the field) count from their arrival.
+  const o = new TickerQueue(LINES);
+  o.push([feed("A"), feed("B")], 0);
+  assert.equal(o.nextAt(), HOLD_MS);
+  o.step(DROP_OLDER_MS - 1);
+  assert.equal(o.waitingCount, 0, "B waited behind A and its next turn came after it went stale");
+});
+
+test("the renderer's registry creates the ticker system: an ev batch through it reaches the store", () => {
+  const systems = SYSTEM_FACTORIES.map((f) => f());
+  try {
+    const ticker = systems.filter((s) => s.id === "feed-ticker");
+    assert.equal(ticker.length, 1, "systems-registry.ts creates createFeedTickerSystem once");
+    const ctx = {} as GameContext;
+    ticker[0]!.init?.(ctx);
+    // As renderer.ts onEvents does: every system with onEvents gets the batch.
+    const ev = { ticker: [{ k: "server_opened", t: "Server EU-2 is open", i: 3, a: 500 }] } as EventsMsg;
+    for (const s of systems) if (s.id === "feed-ticker") s.onEvents?.(ev, ctx);
+    assert.deepEqual(feedTicker.get().map((l) => [l.text, l.feedId]), [["Server EU-2 is open", 3]]);
+  } finally {
+    for (const s of systems) s.dispose();
+  }
+  assert.equal(feedTicker.get().length, 0);
+});
+
+test("the view: one small translucent frameless line on a phone, up to three on PC; tile lines amber; nothing for none", () => {
+  const q = new TickerQueue(LINES_PC);
+  q.push([feed("[ABC] base reached level 3"), tile("Boss is awake")], 0);
+  assert.equal(feedTickerView([], true), null);
+  const phone = renderToStaticMarkup(feedTickerView(q.lines(), true)!);
+  assert.match(phone, /role="status"/);
+  assert.match(phone, /aria-label="World feed"/);
+  assert.match(phone, /\[ABC\] base reached level 3/);
+  assert.match(phone, /bg-black\/30/, "translucent");
+  assert.match(phone, /truncate/, "cut with an ellipsis");
+  assert.doesNotMatch(phone, /border/, "no frame");
+  assert.match(phone, /text-amber-200[^>]*>Boss is awake/, "the room's own line in amber");
+  const pc = renderToStaticMarkup(feedTickerView(q.lines(), false)!);
+  assert.match(pc, /max-w-\[min\(32rem,60vw\)\]/);
+  assert.equal((pc.match(/<p /g) ?? []).length, 2);
 });
