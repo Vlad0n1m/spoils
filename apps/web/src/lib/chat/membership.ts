@@ -1,7 +1,7 @@
 /**
  * What other modules call when their data touches the chat (WP-14): the guild's system lines ("X joined"),
- * the account's channels changed (a guild joined or left), a disbanded guild's channel, an account merge
- * (lib/account/merge.ts). No import of lib/guild here (it imports this module).
+ * the account's channels changed (a guild or a party joined or left), a disbanded guild's channel, an account merge
+ * (lib/account/merge.ts). No import of lib/guild or lib/social here (they import this module).
  */
 import { sql } from "drizzle-orm";
 import { CHAT, chatChannelKey } from "@extract/shared";
@@ -25,6 +25,16 @@ export async function postGuildSystem(tx: Q, guildId: string, body: string, now:
  */
 export async function chatContextChanged(tx: Q, userId: string): Promise<void> {
   await notifyCtl(tx, { ctx: userId.toLowerCase() });
+}
+
+/**
+ * Every member of party `partyId` (as it is now) gets chatContextChanged, inside the caller's transaction — lib/social/
+ * party.ts calls it before a party goes (disbanded, or dissolved below its size), so the Party tab of every member's
+ * dock goes at once, like the Guild tab (a single member joining or leaving calls chatContextChanged for that member).
+ */
+export async function partyChatChanged(tx: Q, partyId: string): Promise<void> {
+  const r = await tx.execute<{ user_id: string }>(sql`select user_id::text as user_id from party_members where party_id = ${partyId}::uuid`);
+  for (const x of r.rows) await chatContextChanged(tx, x.user_id);
 }
 
 /**

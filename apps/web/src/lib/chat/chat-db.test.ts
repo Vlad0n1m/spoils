@@ -1210,4 +1210,63 @@ describe("the Guild panel's chat after joining (WP-14 client review)", () => {
       await hub.stop();
     }
   });
+
+  test("the Party channel the same way: inviting (a new party), accepting, leaving, kicking and disbanding answer the waiting polls at once", async () => {
+    const hub = new ChatHub(db);
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [a, b] = [await user(), await user()];
+      await guild("PTY", [a, "leader"], [b, "member"]);
+      const party = (r: { info?: { channels: Array<{ key: string; kind: string }> } }) => r.info?.channels.find((c) => c.kind === "party")?.key ?? null;
+      const last = new Map<string, Awaited<ReturnType<typeof hub.poll>>>();
+      for (const u of [a, b]) last.set(u.id, await hub.poll(who(u), new Map(), 0));
+      assert.equal(party(last.get(a.id)!), null);
+      /** `u` waits (its context cached), `act` runs; the poll must answer at once with the new list. */
+      const answered = async (us: U[], act: () => Promise<unknown>, what: string) => {
+        const waits = us.map((u) => hub.poll(who(u), cursorsOf(last.get(u.id)!), 10_000));
+        await sleep(100);
+        const t0 = Date.now();
+        await act();
+        const rs = await Promise.all(waits);
+        for (const [i, u] of us.entries()) {
+          assert.ok(Date.now() - t0 < 2_000, `${what}: ${u.nick} answered in ${Date.now() - t0} ms`);
+          last.set(u.id, rs[i]!);
+        }
+        return rs;
+      };
+      // Inviting without a party makes one for the inviter: its channel comes at once.
+      let pid = "";
+      await answered([a], async () => {
+        const r = await partyAction(db, a.id, "invite", { nickname: b.nick }, Date.now());
+        assert.ok(r.ok, JSON.stringify(r));
+        pid = r.partyId!;
+      }, "invite");
+      assert.equal(party(last.get(a.id)!), `party:${pid}`);
+      // Accepting: the new member's channel at once.
+      await answered([b], async () => assert.ok((await partyAction(db, b.id, "accept", { partyId: pid }, Date.now())).ok), "accept");
+      assert.equal(party(last.get(b.id)!), `party:${pid}`);
+      // Kicked: the channel goes at once — for the kicked one and, the party dissolved (one left), for the leader.
+      await answered([a, b], async () => assert.ok((await partyAction(db, a.id, "kick", { nickname: b.nick }, Date.now())).ok), "kick");
+      assert.equal(party(last.get(a.id)!), null);
+      assert.equal(party(last.get(b.id)!), null);
+      // Again, then leaving: the one who left and the one left behind (dissolved).
+      const again = await partyAction(db, a.id, "invite", { nickname: b.nick }, Date.now());
+      assert.ok((await partyAction(db, b.id, "accept", { partyId: again.ok ? again.partyId! : "" }, Date.now())).ok);
+      for (const u of [a, b]) last.set(u.id, await hub.poll(who(u), cursorsOf(last.get(u.id)!), 0));
+      assert.ok(party(last.get(a.id)!) && party(last.get(b.id)!));
+      await answered([a, b], async () => assert.ok((await partyAction(db, b.id, "leave", {}, Date.now())).ok), "leave");
+      assert.equal(party(last.get(a.id)!), null);
+      assert.equal(party(last.get(b.id)!), null);
+      // Disbanding: everyone's channel at once.
+      const third = await partyAction(db, a.id, "invite", { nickname: b.nick }, Date.now());
+      assert.ok((await partyAction(db, b.id, "accept", { partyId: third.ok ? third.partyId! : "" }, Date.now())).ok);
+      for (const u of [a, b]) last.set(u.id, await hub.poll(who(u), cursorsOf(last.get(u.id)!), 0));
+      await answered([a, b], async () => assert.ok((await partyAction(db, a.id, "disband", {}, Date.now())).ok), "disband");
+      assert.equal(party(last.get(a.id)!), null);
+      assert.equal(party(last.get(b.id)!), null);
+    } finally {
+      await hub.stop();
+    }
+  });
 });
