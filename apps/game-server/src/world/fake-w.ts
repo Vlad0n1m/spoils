@@ -21,6 +21,8 @@ import {
   type HopArriveRequest,
   type HopArriveResponse,
   type HopCommitRequest,
+  type HopCorruptRequest,
+  type HopCorruptResponse,
   type HopCommitResponse,
   type HopCommitted,
   type HopReserveRequest,
@@ -32,9 +34,13 @@ import {
   type TransitSnapshot,
 } from "@extract/shared";
 
-export type WCall = "reserve" | "commit" | "abort" | "arrive";
-/** drop_request: W never sees the call; drop_answer: W applies it and the answer is lost (the caller sees no answer). */
-export type WFault = "drop_request" | "drop_answer";
+export type WCall = "reserve" | "commit" | "abort" | "arrive" | "corrupt";
+/**
+ * drop_request: W never sees the call; drop_answer: W applies it and the answer is lost (the caller sees no answer);
+ * tamper_answer: W applies it and the answer's snapshot is damaged on the way (an item gone, the itemsHash kept) — what
+ * room B must refuse (HW §7.6 step 8).
+ */
+export type WFault = "drop_request" | "drop_answer" | "tamper_answer";
 
 interface Room {
   matchId: string;
@@ -64,6 +70,8 @@ interface Hop {
   reservedAt: number;
   snapshot: TransitSnapshot | null;
   response: HopCommitted | null;
+  /** Settled as corrupt (hop/corrupt or W's own check at the arrive). */
+  corrupt?: boolean;
 }
 
 export class FakeW {
@@ -78,6 +86,8 @@ export class FakeW {
   readonly calls: Array<{ call: WCall; body: unknown; answered: boolean }> = [];
   /** Uids moved by each committed hop (the transit_conservation check of the tests). */
   readonly moved = new Map<string, string[]>();
+  /** The A-13 flags a corrupt hop raised (severity 3, who found it). */
+  readonly flags: Array<{ hopId: string; severity: 3; by: "B" | "W"; reason: string }> = [];
   /** The world and protocol the transit tickets name (an end-to-end test's host checks them). */
   worldId = "";
   protoV = 0;
@@ -136,6 +146,7 @@ export class FakeW {
     }
     const out = apply();
     this.calls.push({ call, body, answered: f !== "drop_answer" });
+    if (f === "tamper_answer") return tamper(out);
     return f === "drop_answer" ? null : out;
   }
 
@@ -243,9 +254,37 @@ export class FakeW {
       if (typeof v === "object") return { status: "refused", reason: v.refuse };
       const e = this.entries.get(h!.entryId)!;
       if (e.status !== "active" || e.matchId !== req.matchId || e.legNo !== h!.legNo + 1) return { status: "refused", reason: "entry_moved" };
+      // W's own check of what it hands out (apps/web hop.ts arriveHop): a snapshot that does not add up is settled as
+      // corrupt at once (hop-corrupt.ts) and refused.
+      if (!snapshotHashOk(h!.snapshot!)) {
+        this.settleCorrupt(h!, "W", "items_hash");
+        return { status: "refused", reason: "hash_mismatch" };
+      }
       h!.state = "arrived";
       return { status: "arrived", snapshot: h!.snapshot! };
     });
+  }
+
+  /** POST hop/corrupt (B refused a snapshot that does not add up): the A-13 flag, the session voided. */
+  corrupt(req: HopCorruptRequest): Promise<HopCorruptResponse | null> {
+    return this.through("corrupt", req, (): HopCorruptResponse => {
+      const h = this.hops.get(req.hopId);
+      if (!h || h.to !== req.matchId || h.corrupt || (h.state !== "committed" && h.state !== "arrived")) return { status: "ignored" };
+      return { status: this.settleCorrupt(h, "B", req.reason) ? "voided" : "ignored" };
+    });
+  }
+
+  /** apps/web hop-corrupt.ts: the hop closes (arrived, corrupt), the flag, the session voided in B (its gear back). */
+  private settleCorrupt(h: Hop, by: "B" | "W", reason: string): boolean {
+    h.state = "arrived";
+    h.corrupt = true;
+    this.flags.push({ hopId: h.hopId, severity: 3, by, reason });
+    const e = this.entries.get(h.entryId);
+    if (!e || e.status !== "active" || e.matchId !== h.to || e.legNo !== h.legNo + 1) return false;
+    e.status = "voided";
+    const mine = new Set([...this.hops.values()].filter((x) => x.entryId === e.entryId).flatMap((x) => this.moved.get(x.hopId) ?? []));
+    for (const [u, at] of this.items) if (at === h.to && mine.has(u)) this.items.set(u, `stash:${e.userId}`);
+    return true;
   }
 
   /** raids/exit of a session's final leg: extracted uids in this room → stash, lost / destroyed → destroyed. */
@@ -297,4 +336,14 @@ export class FakeW {
     room.running = false;
     return out;
   }
+}
+
+/** tamper_answer: a copy of the answer whose snapshot lost its last unique (the itemsHash left as it was). */
+function tamper<T>(out: T): T {
+  const o = out as unknown as { snapshot?: TransitSnapshot };
+  if (!o || typeof o !== "object" || !o.snapshot) return out;
+  const items = [...o.snapshot.items];
+  const i = items.map((x) => !!x.uid).lastIndexOf(true);
+  if (i >= 0) items.splice(i, 1);
+  return { ...(out as object), snapshot: { ...o.snapshot, items } } as T;
 }

@@ -26,6 +26,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import {
   BOSSES,
+  arrivalKey,
   BOSS_AI,
   BattleState,
   Extract,
@@ -857,6 +858,9 @@ export class Match {
     rt.legNo = snap.legNo + 1;
     rt.sessionMsBefore = Math.max(0, snap.sessionMs);
     rt.victimKills = [];
+    rt.bossHits = [];
+    // GATE.MAX_ARRIVALS (HW §7.6 step 1): the session's arrivals so far and this one.
+    rt.arrivals = [...(snap.arrivals ?? []).slice(-63), arrivalKey(this.tile?.key ?? "", this.world?.cycleId ?? 0)];
     rt.guildId = snap.guildId;
     rt.arrivedSlot = from?.slot ?? -1;
     for (const u of snap.fired ?? []) rt.firedUids.add(u);
@@ -945,6 +949,7 @@ export class Match {
       creditedTiers: rt.creditedTiers ?? 0,
       gateFlags: rt.self.gateFlags,
       ...(rt.fc ? { firstCrossing: { step: rt.fc.step, opened: rt.fc.opened } } : {}),
+      ...(rt.arrivals && rt.arrivals.length > 0 ? { arrivals: rt.arrivals.slice(-64) } : {}),
       leg: {
         legNo: rt.legNo ?? 0,
         matchId: this.state.matchId,
@@ -956,7 +961,7 @@ export class Match {
         tierMs,
         victims: [...rt.victims],
         kills: [...(rt.victimKills ?? [])],
-        bossHits: [],
+        bossHits: [...(rt.bossHits ?? [])],
         ...(rt.bossTrophies.size > 0 ? { bossTrophies: [...rt.bossTrophies] } : {}),
       },
       itemsHash: "",
@@ -1095,6 +1100,7 @@ export class Match {
       legNo: rt.legNo ?? 0,
       tierMs,
       victimKills: [...(rt.victimKills ?? [])],
+      bossHits: [...(rt.bossHits ?? [])],
       ...(rt.fc ? { firstCrossing: rt.fc.step } : {}),
     };
   }

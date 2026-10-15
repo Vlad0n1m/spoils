@@ -16,11 +16,13 @@ import {
   HOP,
   NEWBIE,
   TILE,
+  arrivalKey,
   decodeFirstCrossing,
   hexLayout,
   itemsHashOf,
   mulberry32,
   parseGates,
+  sideSeatCap,
   type HopReserveRequest,
   type MapId,
   type NeighbourState,
@@ -79,7 +81,7 @@ function neighbours(keys: string[], over: Partial<NeighbourState> = {}, wipeIn =
 }
 
 let n = 0;
-function human(m: Match, o: { gateFlags?: number; firstCrossing?: boolean; rarity?: number } = {}): PlayerRuntime {
+function human(m: Match, o: { gateFlags?: number; firstCrossing?: boolean; rarity?: number; side?: string } = {}): PlayerRuntime {
   const u = `p${n++}`;
   const snap = snapshotOf(u, [
     { def: "rifle", key: "w1", uid: `${u}-r`, rarity: o.rarity ?? 2, dur: 100 },
@@ -184,6 +186,39 @@ test("the channel's local refusals carry their numbers: kit_light have/need, coo
   const away = human(m);
   m.gateStart(away.id, 0, "x");
   assert.equal(away.gate ?? null, null);
+});
+
+test("local refusals from the host's cache (HW §7.6 step 1): guild_limit with the side's seats, arrivals_limit into the cycle", () => {
+  const { m, wall } = room("1,-1");
+  const t3 = "1,-2";
+  const cap = sideSeatCap(3);
+  const keys = m.gates.views.map((v) => v.to);
+  // The guild's side holds its quota on T3: refused at once, with the numbers (not after the reserve's 3 s).
+  m.gates.setNeighbours(neighbours(keys, { sides: { g1: cap } }), wall.t);
+  const g = human(m, { side: "g1" });
+  let slot = atGate(m, g, t3);
+  m.gateStart(g.id, slot, m.gates.view(slot)!.mapHash);
+  assert.deepEqual(denies(m)[0], { t: "gate", slot, deny: "guild_limit", have: cap, need: cap });
+  assert.equal(g.gate ?? null, null);
+  // Another guild, a solo raider (`u:` sides have no quota): the channel starts.
+  const other = human(m, { side: "g2" });
+  atGate(m, other, t3);
+  m.gateStart(other.id, slot, m.gates.view(slot)!.mapHash);
+  assert.ok(other.gate, "another side");
+  const solo = human(m, { side: `u:${"x"}` });
+  m.gates.setNeighbours(neighbours(keys, { sides: { [`u:x`]: 99 } }), wall.t);
+  atGate(m, solo, t3);
+  m.gateStart(solo.id, slot, m.gates.view(slot)!.mapHash);
+  assert.ok(solo.gate, "a solo side has no quota");
+  // GATE.MAX_ARRIVALS into T3's current cycle: arrivals_limit; the next cycle counts again.
+  const a = human(m);
+  a.arrivals = Array.from({ length: GATE.MAX_ARRIVALS }, () => arrivalKey(t3, 1000));
+  slot = atGate(m, a, t3);
+  m.gateStart(a.id, slot, m.gates.view(slot)!.mapHash);
+  assert.equal(denies(m).find((d) => d.deny)?.deny, "arrivals_limit");
+  m.gates.setNeighbours(neighbours(keys, { cycle: 1001 }), wall.t);
+  m.gateStart(a.id, slot, m.gates.view(slot)!.mapHash);
+  assert.ok(a.gate, "a new cycle of the tile");
 });
 
 test("the channel: reserve at RESERVE_AT_MS; leaving the zone, a shot, a heal or a reload breaks it (abort); human damage resets it to 0", () => {

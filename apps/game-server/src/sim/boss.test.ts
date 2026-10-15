@@ -17,8 +17,10 @@ import {
   NPC_ROLE,
   PLAYER,
   SERVER_TICK_MS,
+  STEPPE_BUDGET,
   WEAPONS,
   ammoDefOf,
+  bossLifeId,
   generateMap,
   bossGroupNpcCount,
   itemDef,
@@ -229,6 +231,8 @@ test("boss death: nothing breaks, the corpse holds pool items + boss junk + left
   assert.equal(boss!.pub.alive, false);
   assert.equal(human.stats.bossKills, 1);
   assert.equal(human.self.kills, 0, "kills (XP_KILL) count human victims only");
+  // The boss life of the leg (GS P-6, raid_boss_hits): its id in this room, its kind and tier, share 1 for the killer.
+  assert.deepEqual(human.bossHits, [{ bossId: bossLifeId(m.state.matchId, boss!.id), kind: "foreman", tier: STEPPE_BUDGET.TIER, dmgBps: 10_000 }]);
   assert.deepEqual(boss!.exitReport!.lost, [], "no break roll on a boss");
   const corpse = m.containers.corpseOf(boss!.rosterIndex)!;
   assert.deepEqual(corpse.items.map((i) => i.uid).filter(Boolean).sort(), ["pf-1", "pf-2"]);

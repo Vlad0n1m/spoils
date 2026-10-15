@@ -4,7 +4,8 @@
  *
  *   - BattleState.gates: every GATE.PUBLISH_MS the state of each gate from the neighbour data of the host's last
  *     assignment (encodeGates; the stamp is the assignment's time, so a host that lost W goes stale on the clients);
- *   - the channel (C2S.GATE): local checks, GATE.CHANNEL_MS in the half-circle GATE.R, visible and killable; leaving
+ *   - the channel (C2S.GATE): local checks (the neighbour cache, the stake, the side's quota, the cooldown, the session's
+ *     arrivals, combat), GATE.CHANNEL_MS in the half-circle GATE.R, visible and killable; leaving
  *     the zone, a shot, a heal, a reload break it; damage from a human resets it to 0; the reserve goes at
  *     HOP.RESERVE_AT_MS; the inventory is frozen; the extract channel and the gate channel exclude each other;
  *   - the freeze (`transit`): at the channel's end with a reserved seat the raider leaves the simulation and the
@@ -22,12 +23,14 @@ import {
   GATE_STATE,
   HOP,
   NEWBIE,
+  arrivalKey,
   encodeGates,
   gateKitCents,
   hexLayout,
   inHex,
   loadBucket,
   partyMates,
+  sideSeatCap,
   worldTileMeta,
   type EdgeSlot,
   type GateDeny,
@@ -233,6 +236,15 @@ export class GateSystem {
     if (e.st !== GATE_STATE.OPEN && e.st !== GATE_STATE.WARN) return deny("busy");
     const n = this.neighbours.get(v.to)!;
     if (s.gateFlags & GATE_FLAG.NEWBIE && n.wipeAt - now < NEWBIE.GATE_MIN_LEFT_MS) return deny("newbie");
+    // HW §7.6 step 1: the side's quota (the neighbour's seats by side, HW §7.4) and the session's arrivals into the
+    // destination's cycle, from the host's cache — refused at once with the numbers, not after the reserve. W decides.
+    if (v.tier !== 1 && rt.side && !rt.side.startsWith("u:")) {
+      const cap = sideSeatCap(v.tier);
+      const held = Math.max(0, Math.floor(n.sides?.[rt.side] ?? 0));
+      if (held + 1 > cap) return deny("guild_limit", { have: held, need: cap });
+    }
+    const here = arrivalKey(v.to, n.cycle);
+    if ((rt.arrivals ?? []).filter((k) => k === here).length >= GATE.MAX_ARRIVALS) return deny("arrivals_limit");
     if (s.gateReadyAt > clock) return deny("reserve_cooldown", { waitMs: s.gateReadyAt - clock });
     if (clock > this.m.state.durationMs - GATE.LAST_START_MS) return deny("too_late");
     if (clock - (rt.pvpAt ?? -Infinity) < GATE.COMBAT_LOCK_MS) return deny("in_combat");

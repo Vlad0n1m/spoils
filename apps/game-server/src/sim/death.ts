@@ -20,7 +20,7 @@
  * whose contents go through the searchers' loot entry k<id> (containers.ts).
  */
 
-import { BREAK_CHANCE_ON_DEATH, DOG_TAG, ITEM_FLAG, NPC, NPC_ROLE, SoundKind, partyMates, type ItemLike, type KillWeapon } from "@extract/shared";
+import { BREAK_CHANCE_ON_DEATH, DOG_TAG, ITEM_FLAG, NPC, NPC_ROLE, STEPPE_BUDGET, SoundKind, bossLifeId, partyMates, type ItemLike, type KillWeapon, type TileTier } from "@extract/shared";
 import { cancelHeal, cancelReload } from "./actions.js";
 import { carriedItems, clearSlots, syncPublic } from "./bag.js";
 import { grantBossTrophies } from "./boss-fight.js";
@@ -63,6 +63,15 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
         // Boss trophy (boss-fight.ts): the killer and their party mates who damaged it.
         const kind = m.npcs.info(rt)?.kind;
         if (kind) grantBossTrophies(rt, kind, killer);
+        // The boss life this leg killed (GS P-6, HW §7.5 raid_boss_hits): share 1 until WP-10's damage shares — the
+        // Steppe adapter's reading of a kill; W merges the legs' hits by bossId (one life — one hit).
+        (killer.bossHits ??= []).push({
+          bossId: bossLifeId(m.state.matchId, rt.id),
+          ...(kind ? { kind } : {}),
+          tier: (m.tile?.tier ?? STEPPE_BUDGET.TIER) as TileTier,
+          dmgBps: 10_000,
+        });
+        if (killer.exitReport && m.tile) killer.exitReport.bossHits = [...killer.bossHits];
       } else {
         killer.stats.npcKills++;
         if (p.role === NPC_ROLE.GUARD) {

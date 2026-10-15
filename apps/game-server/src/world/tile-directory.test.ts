@@ -119,6 +119,7 @@ function harness(t0: number): Harness {
     commitHop: async () => null,
     abortHop: async () => null,
     arriveHop: async () => null,
+    corruptHop: async () => null,
     webConfigured: () => true,
     mode: () => "live",
     identity: IDENT,

@@ -15,6 +15,7 @@ import type { HitRing } from "./recap.js";
 import type {
   BoomMsg,
   BossEvMsg,
+  LegBossHit,
   EmoteEvMsg,
   PingEvMsg,
   DeathRecap,
@@ -313,6 +314,13 @@ export interface PlayerRuntime {
   sessionMsBefore?: number;
   /** This leg's kills with the victims' sessions (PlayerExitReport.victimKills; raid_kills). */
   victimKills?: LegKill[];
+  /**
+   * This leg's boss lives (TransitLeg.bossHits / PlayerExitReport.bossHits; raid_boss_hits): the bosses this human
+   * killed, share 1 until WP-10's damage shares (death.ts).
+   */
+  bossHits?: LegBossHit[];
+  /** The session's gate arrivals so far (TransitSnapshot.arrivals, `<tile>#<cycle>`): GATE.MAX_ARRIVALS locally. */
+  arrivals?: string[];
   /** Match clock of the last damage between this human and another human (GATE.COMBAT_LOCK_MS). */
   pvpAt?: number;
   /** C2S.READY seen (the arrival shield counts GATE.SHIELD_READY_MS from it, once). */

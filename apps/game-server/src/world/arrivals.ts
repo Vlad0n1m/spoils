@@ -6,11 +6,12 @@
  *     closing the app gains nothing, at B's wipe that body is MIA) both go through `arrive`;
  *   - per room: one promise per entry (parallel calls — the client and the claim in one tick, two joins — wait for the
  *     same one) and the set of accepted hops;
- *   - W's `arrive` answers the snapshot once (committed → arrived); B checks its itemsHash (a mismatch: refused, an
- *     integrity alert of severity 3) and puts it on the map (Match.arriveHuman: the parked index, an arrival point, the
- *     shield); a repeat gets `already_arrived` — the runtime this room already placed is rejoined, or `exit_settling`.
+ *   - W's `arrive` answers the snapshot once (committed → arrived); B checks its itemsHash and ids (a mismatch: refused,
+ *     and `report` tells W — hop/corrupt: the A-13 flag of severity 3, the session voided) and puts it on the map
+ *     (Match.arriveHuman: the parked index, an arrival point, the shield); a repeat gets `already_arrived` — the runtime
+ *     this room already placed is rejoined, or `exit_settling`.
  */
-import { snapshotHashOk, type HopArriveRequest, type HopArriveResponse, type TransitSnapshot } from "@extract/shared";
+import { itemsHashOf, snapshotHashOk, type HopArriveRequest, type HopArriveResponse, type HopCorruptRequest, type TransitSnapshot } from "@extract/shared";
 import type { PlayerRuntime } from "../sim/types.js";
 
 /** What B needs of a tile room's Match for an arrival. */
@@ -53,6 +54,7 @@ export function arrive(
   m: ArrivalMatch,
   a: { hopId: string; entryId: string; matchId: string; by: "client" | "server" },
   call: (req: HopArriveRequest) => Promise<HopArriveResponse | null>,
+  report: ((req: HopCorruptRequest) => Promise<unknown>) | null = null,
 ): Promise<ArrivalOutcome> {
   const live = m.entryById(a.entryId);
   if (live?.pub.alive && (book.accepted.has(a.hopId) || !live.transit)) return Promise.resolve("here");
@@ -72,8 +74,18 @@ export function arrive(
       return rt?.pub.alive ? "here" : "settling";
     }
     const snap = res.snapshot;
-    if (snap.entryId.toLowerCase() !== a.entryId.toLowerCase() || snap.hopId.toLowerCase() !== a.hopId.toLowerCase() || !snapshotHashOk(snap)) {
-      console.error(`[integrity] severity 3: hop ${a.hopId} into ${a.matchId}: the snapshot does not add up (itemsHash or ids); not placed`);
+    const ids = snap.entryId.toLowerCase() === a.entryId.toLowerCase() && snap.hopId.toLowerCase() === a.hopId.toLowerCase();
+    if (!ids || !snapshotHashOk(snap)) {
+      // HW §7.6 step 8: refused, and W flags it (severity 3) and voids the session — the player loses nothing to it.
+      const got = itemsHashOf(snap.items ?? [], snap.res ?? []);
+      console.error(`[integrity] severity 3: hop ${a.hopId} into ${a.matchId}: the snapshot does not add up (${ids ? `itemsHash ${got} ≠ ${snap.itemsHash}` : "ids"}); not placed`);
+      if (report) {
+        try {
+          await report({ hopId: a.hopId, matchId: a.matchId, reason: ids ? "items_hash" : "ids", got, want: String(snap.itemsHash ?? "").slice(0, 16) });
+        } catch (e) {
+          console.error(`[arrivals] corrupt report of ${a.hopId} failed:`, e);
+        }
+      }
       return "corrupt";
     }
     if (m.ended) return "refused";

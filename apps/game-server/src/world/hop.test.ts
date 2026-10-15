@@ -212,7 +212,7 @@ class World {
   join(userId: string, by: "client" | "server" = "client"): Promise<ArrivalOutcome> {
     const msg = this.transits.get(userId)!;
     const r = this.byMatch(msg.toMatch)!;
-    return arrive(r.book, r.m, { hopId: msg.ticket.hopId!, entryId: msg.ticket.entryId!, matchId: msg.toMatch, by }, (q) => this.w.arrive(q));
+    return arrive(r.book, r.m, { hopId: msg.ticket.hopId!, entryId: msg.ticket.entryId!, matchId: msg.toMatch, by }, (q) => this.w.arrive(q), (q) => this.w.corrupt(q));
   }
 
   /** The runtime of `userId` on the map of `key` (alive), or undefined. */
@@ -494,6 +494,73 @@ test("a kill in A rides in the hop's leg with the victim's session; B's exit rep
   assert.deepEqual(r.victims, []);
   assert.equal(r.legNo, 1);
   assert.equal(r.tierMs![1]! > 0, true, "time on T2");
+});
+
+test("B refuses a snapshot damaged on the way and tells W: the severity-3 flag, the session voided (gear back), nothing placed", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "c1");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("c1"));
+  const hopId = W.transits.get("c1")!.ticket.hopId!;
+  W.w.fault("arrive", "tamper_answer");
+  assert.equal(await W.join("c1"), "corrupt");
+  assert.equal(W.rtIn(B, "c1"), undefined, "never placed");
+  assert.equal(W.room(B).m.allRuntimes().filter((r) => r.userId === "c1").length, 0);
+  assert.deepEqual(W.w.flags, [{ hopId, severity: 3, by: "B", reason: "items_hash" }]);
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "voided");
+  for (const u of uidsOf("c1")) assert.equal(W.w.items.get(u), "stash:c1", "the player loses nothing to it");
+  // The ticket again (a reconnect): the hop is closed — nothing placed, no second flag.
+  assert.equal(await W.join("c1"), "settling");
+  assert.equal(W.w.flags.length, 1);
+});
+
+test("W's own check at the arrive: a stored snapshot that does not add up is refused and settled (W flags it)", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "c2");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("c2"));
+  const hopId = W.transits.get("c2")!.ticket.hopId!;
+  const h = W.w.hops.get(hopId)!;
+  h.snapshot = { ...h.snapshot!, items: h.snapshot!.items.filter((i) => i.uid !== "c2-armor") };
+  assert.equal(await W.join("c2"), "refused");
+  assert.equal(W.rtIn(B, "c2"), undefined);
+  assert.deepEqual(W.w.flags, [{ hopId, severity: 3, by: "W", reason: "items_hash" }]);
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "voided");
+});
+
+test("the leg carries its boss lives and the session's arrivals; the next leg starts with none of the bosses", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "b1");
+  // A boss life this leg killed (death.ts records it; tile rooms of this test run without bosses).
+  const life = { bossId: `${W.room(A).m.state.matchId}#n9`, kind: "warden" as const, tier: 1 as const, dmgBps: 10_000 };
+  rt.bossHits = [life];
+  rt.stats.bossKills = 1;
+  let leg: { bossHits: unknown[]; stats: { bossKills: number } } | null = null;
+  let arrivals: string[] | undefined;
+  const commit = W.w.commit.bind(W.w);
+  W.w.commit = async (req) => {
+    leg = req.snapshot.leg as never;
+    arrivals = req.snapshot.arrivals;
+    return commit(req);
+  };
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("b1"));
+  assert.deepEqual(leg!.bossHits, [life]);
+  assert.equal(leg!.stats.bossKills, 1);
+  assert.equal(arrivals, undefined, "a lobby entry has crossed nothing yet");
+  assert.equal(await W.join("b1"), "here");
+  const inB = W.rtIn(B, "b1")!;
+  assert.deepEqual(inB.bossHits, [], "B's leg starts empty");
+  assert.deepEqual(inB.arrivals, [`${B}#1000`], "this arrival");
+  await W.run(GATE.COOLDOWN_MS + 500);
+  W.gate(inB, B, A);
+  await W.until(() => W.transits.get("b1")?.toMatch === W.room(A).m.state.matchId);
+  assert.deepEqual(arrivals, [`${B}#1000`], "carried in the snapshot");
+  assert.equal(await W.join("b1"), "here");
+  assert.deepEqual(W.rtIn(A, "b1")!.arrivals, [`${B}#1000`, `${A}#1000`]);
+  extractPlayer(W.room(A).m, W.rtIn(A, "b1")!);
+  await W.tick();
+  assert.deepEqual(W.exits.find((x) => x.userId === "b1")!.bossHits, [], "the final leg's report: its own boss lives only");
 });
 
 test("soak: random hops with random faults — no uid on two raiders at any tick, every uid ends in exactly one place", async () => {

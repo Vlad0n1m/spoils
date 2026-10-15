@@ -59,6 +59,7 @@ import {
   type HopAbortRequest,
   type HopAbortResponse,
   type HopArriveRequest,
+  type HopCorruptRequest,
   type HopArriveResponse,
   type HopCommitRequest,
   type HopCommitResponse,
@@ -75,6 +76,7 @@ import {
   postHeartbeat,
   postHopAbort,
   postHopArrive,
+  postHopCorrupt,
   postHopCommit,
   postHopReserve,
   webApiConfigured,
@@ -175,6 +177,8 @@ export interface TileDirectoryDeps {
   commitHop(req: HopCommitRequest): Promise<HopCommitResponse | null>;
   abortHop(req: HopAbortRequest): Promise<HopAbortResponse | null>;
   arriveHop(req: HopArriveRequest): Promise<HopArriveResponse | null>;
+  /** B got a snapshot that does not add up (HW §7.6 step 8): W flags it (severity 3) and voids the session. */
+  corruptHop(req: HopCorruptRequest): Promise<unknown>;
   webConfigured(): boolean;
   mode(): RaidMode;
   identity: HostIdentity;
@@ -215,6 +219,7 @@ export function defaultTileDeps(identity: HostIdentity): TileDirectoryDeps {
     commitHop: (req) => postHopCommit(req),
     abortHop: (req) => postHopAbort(req),
     arriveHop: (req) => postHopArrive(req),
+    corruptHop: (req) => postHopCorrupt(req),
     webConfigured: webApiConfigured,
     mode: economyMode,
     identity,
@@ -374,7 +379,7 @@ export class TileDirectory {
       return;
     }
     if (h.committedAt === null || now - h.committedAt < HOP.ARRIVE_GRACE_MS || e.arrivals.accepted.has(h.hopId)) return;
-    const r = await arrive(e.arrivals, e.room.match, { hopId: h.hopId, entryId: h.entryId, matchId: e.matchId, by: "server" }, (req) => this.deps.arriveHop(req));
+    const r = await arrive(e.arrivals, e.room.match, { hopId: h.hopId, entryId: h.entryId, matchId: e.matchId, by: "server" }, (req) => this.deps.arriveHop(req), (req) => this.deps.corruptHop(req));
     if (r === "here") console.log(`[tiles] ${e.key}: hop ${h.hopId} claimed by the room (no client after ${HOP.ARRIVE_GRACE_MS} ms)`);
   }
 
@@ -636,7 +641,7 @@ export class TileDirectory {
   private async admitArrival(e: TileRoomEntry, t: JoinTicket): Promise<void> {
     if (!t.entryId || !t.hopId || !transitTicketFresh(t.issuedAt, Date.now())) throw joinErr(401, WORLD_JOIN_ERR.INVALID_TICKET);
     const m = e.room.match;
-    const r = await arrive(e.arrivals, m, { hopId: t.hopId, entryId: t.entryId, matchId: e.matchId, by: "client" }, (req) => this.deps.arriveHop(req));
+    const r = await arrive(e.arrivals, m, { hopId: t.hopId, entryId: t.entryId, matchId: e.matchId, by: "client" }, (req) => this.deps.arriveHop(req), (req) => this.deps.corruptHop(req));
     switch (r) {
       case "here":
         m.wake();

@@ -41,6 +41,8 @@ import {
   type HopAbortResponse,
   type HopArriveRequest,
   type HopArriveResponse,
+  type HopCorruptRequest,
+  type HopCorruptResponse,
   type HopCommitRequest,
   type HopCommitResponse,
   type HopReserveRequest,
@@ -351,6 +353,16 @@ export async function postHopArrive(req: HopArriveRequest): Promise<HopArriveRes
   const b = a?.body;
   if (!a || !b || (b.status !== "arrived" && b.status !== "already_arrived" && b.status !== "refused")) return null;
   return b;
+}
+
+/**
+ * POST /api/raids/hop/corrupt (HW §7.6 step 8): room B got a snapshot that does not add up and did not place it — W
+ * raises the severity-3 flag and voids the session. A few attempts (idempotent on hopId); false when none landed.
+ */
+export async function postHopCorrupt(req: HopCorruptRequest): Promise<boolean> {
+  const r = await postSigned<HopCorruptResponse>("/api/raids/hop/corrupt", req, { attempts: 3, timeoutMs: HOP_CALL_TIMEOUT_MS });
+  if (r.status !== "ok") console.error(`[web-api] hop/corrupt ${req.hopId} did not land (${r.status})`);
+  return r.status === "ok";
 }
 
 /** raids/end's answer for the hops W had committed out of this room (HW §7.6): A sends TRANSIT instead of WIPED. */
