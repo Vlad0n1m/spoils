@@ -7,7 +7,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { spoilsPayConfig } from "@/lib/spoils-pay/config";
 import { storedManifest } from "@/lib/season/final";
 import { buildNftBatch, buildSpoilsBatch, idosPayoutList, payoutsAdminView, reconcileBatches } from "@/lib/season/payout";
-import { PAYOUT_MESSAGE, batchChain, batchLookup, endSeason, payoutChain, payoutChainConfig, payoutRpc } from "@/lib/season/payout-route";
+import { PAYOUT_MESSAGE, batchChain, batchLookup, endSeason, explorerCluster, payoutChain, payoutChainConfig, payoutRpc } from "@/lib/season/payout-route";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -27,7 +27,8 @@ const ids = (v: unknown): number[] | undefined =>
  * Before a SPOILS or NFT batch, the earlier batches of that kind whose blockhash expired are checked on chain
  * (reconcileBatches: a transaction that landed — read back and checked to be that batch's — marks its rows sent, the
  * rest may be batched again); a chain that cannot be read builds nothing (502 chain_unavailable). The blockhash, the height, the balance and the history are read
- * from SEASON_PAYOUT_RPC_URL (default the payment rails' RPC).
+ * from SEASON_PAYOUT_RPC_URL (default the payment rails' RPC). The answer names the cluster (the wallet's chain), never the
+ * RPC URL: a keyed endpoint's key is a secret.
  */
 export async function GET(req: Request) {
   return adminRoute(async () => {
@@ -73,10 +74,10 @@ export async function POST(req: Request) {
     if (b.kind === "spoils") {
       const poolBalance = await rpc.getTokenBalance(pool!, pay.mint);
       const r = await buildSpoilsBatch(db, season, { pool: pool!, mint: pay.mint, decimals: pay.decimals, blockhash, lastValidBlockHeight, ids: ids(b.ids), poolBalance }, now);
-      return r.ok ? adminJson({ ok: true, rpc: cfg.rpcUrl, batch: r.batch, reconciled }) : adminJson({ ...r, reconciled, message: PAYOUT_MESSAGE[r.error] }, 400);
+      return r.ok ? adminJson({ ok: true, cluster: explorerCluster(cfg.rpcUrl), batch: r.batch, reconciled }) : adminJson({ ...r, reconciled, message: PAYOUT_MESSAGE[r.error] }, 400);
     }
     const uriBase = (SITE_URL ?? new URL(MAIN_SITE_URL)).origin;
     const r = await buildNftBatch(db, season, { authority: cfg.authority!, collection: cfg.collection!, uriBase, blockhash, lastValidBlockHeight, ids: ids(b.ids) }, now);
-    return r.ok ? adminJson({ ok: true, rpc: cfg.rpcUrl, batch: r.batch, reconciled }) : adminJson({ ...r, reconciled, message: PAYOUT_MESSAGE[r.error] }, 400);
+    return r.ok ? adminJson({ ok: true, cluster: explorerCluster(cfg.rpcUrl), batch: r.batch, reconciled }) : adminJson({ ...r, reconciled, message: PAYOUT_MESSAGE[r.error] }, 400);
   });
 }

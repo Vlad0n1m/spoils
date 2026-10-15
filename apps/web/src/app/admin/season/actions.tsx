@@ -293,7 +293,8 @@ export function PayoutSteps({ seasonId, rows }: { seasonId: string; rows: readon
     const j = await batch.post({ kind });
     if (!j) return;
     setOut(JSON.stringify(kind === "idos" ? j.list : j.batch, null, 1));
-    setBuilt(kind === "idos" ? null : { batch: j.batch as BatchView, chain: String(j.rpc ?? "").includes("devnet") ? "solana:devnet" : "solana:mainnet" });
+    const cluster = j.cluster === "devnet" || j.cluster === "testnet" ? j.cluster : "mainnet";
+    setBuilt(kind === "idos" ? null : { batch: j.batch as BatchView, chain: `solana:${cluster}` });
   };
   const idList = ids.split(/[\s,]+/).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
   return (

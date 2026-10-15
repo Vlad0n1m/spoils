@@ -76,7 +76,7 @@ import {
   type PayoutChain,
 } from "./payout";
 import { applySisterRule, endTimeline, markReviewCheck, redraftResults, removeGuild, restoreGuild, reviewState, writeDraftResults } from "./review";
-import { explorerCluster, memosOf, txExplorerUrl } from "./payout-route";
+import { explorerCluster, memosOf, rpcLabel, txExplorerUrl } from "./payout-route";
 import { fakeChain, landedTx } from "./payout-test-chain";
 import { CORE_PROGRAM_ID } from "../prizes/nft";
 import { ataAddress } from "../spoils-pay/tx";
@@ -1473,7 +1473,8 @@ describe("migration 041 and the routes", () => {
     });
     await new Promise<void>((ok) => rpc.listen(0, "127.0.0.1", ok));
     const env = { ...process.env };
-    process.env.SEASON_PAYOUT_RPC_URL = `http://127.0.0.1:${(rpc.address() as { port: number }).port}`;
+    // A keyed endpoint (the key in the query): it must never reach a response or a page.
+    process.env.SEASON_PAYOUT_RPC_URL = `http://127.0.0.1:${(rpc.address() as { port: number }).port}/?api-key=SECRET-RPC-KEY`;
     const pool58 = Keypair.generate().publicKey.toBase58();
     process.env.SPOILS_SEASON_POOL_WALLET = pool58;
     process.env.SPOILS_OWNER_WALLET = Keypair.generate().publicKey.toBase58();
@@ -1526,6 +1527,9 @@ describe("migration 041 and the routes", () => {
       assert.equal(batch.status, 200, JSON.stringify(batch.body));
       const b = batch.body.batch as { batchId: string; txs: Array<{ base64: string; payoutIds: number[]; memo: string }>; validUntilHeight: number };
       assert.equal(b.validUntilHeight, 5_000);
+      assert.equal(batch.body.cluster, "mainnet", "the wallet's chain, from the cluster — not the RPC URL");
+      assert.ok(!JSON.stringify(batch.body).includes("SECRET-RPC-KEY") && !("rpc" in batch.body), "the RPC key never leaves the server");
+      assert.equal(rpcLabel(process.env.SEASON_PAYOUT_RPC_URL!), `127.0.0.1:${(rpc.address() as { port: number }).port}`);
       assert.ok(Transaction.from(Buffer.from(b.txs[0]!.base64, "base64")).feePayer!.equals(new PublicKey(pool58)));
       const noNft = await callRoute(manifest.POST as H, "/api/admin/season/payout-manifest", { token, body: { kind: "nft" } });
       assert.deepEqual([noNft.status, noNft.body.error], [503, "no_config"]);

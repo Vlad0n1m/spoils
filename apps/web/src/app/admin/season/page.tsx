@@ -4,7 +4,7 @@ import { requireAdminPage } from "@/lib/admin/server";
 import { isIntegrityWriter } from "@/lib/integrity/audit";
 import { PLAYER_HOLDS, storedManifest } from "@/lib/season/final";
 import { payoutsAdminView } from "@/lib/season/payout";
-import { HOLD_MESSAGE, endSeason, payoutChainConfig } from "@/lib/season/payout-route";
+import { HOLD_MESSAGE, endSeason, explorerCluster, payoutChainConfig, rpcLabel } from "@/lib/season/payout-route";
 import { reviewState } from "@/lib/season/review";
 import { spoilsPayConfig } from "@/lib/spoils-pay/config";
 import { formatBase } from "@/lib/spoils-pay/rules";
@@ -235,7 +235,7 @@ async function PayoutsTab({ seasonId, writer }: { seasonId: string; writer: bool
       </div>
       <Panel title="Цепь">
         <p className="text-xs text-white/60">
-          RPC {cfg.rpcUrl} · фонд {pay.wallets?.pool ?? "не задан"} · коллекция NFT {cfg.collection ?? "не задана"} · authority {cfg.authority ?? "не задан"}
+          RPC {rpcLabel(cfg.rpcUrl)} ({explorerCluster(cfg.rpcUrl)}) · фонд {pay.wallets?.pool ?? "не задан"} · коллекция NFT {cfg.collection ?? "не задана"} · authority {cfg.authority ?? "не задан"}
         </p>
       </Panel>
       {yours.length ? (

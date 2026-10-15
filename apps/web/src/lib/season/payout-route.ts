@@ -77,6 +77,18 @@ export function explorerCluster(rpcUrl: string = payoutChainConfig().rpcUrl): Ex
   return /devnet/i.test(rpcUrl) ? "devnet" : /testnet/i.test(rpcUrl) ? "testnet" : "mainnet";
 }
 
+/**
+ * The payout RPC as an admin page or a response may show it: the host only. A keyed endpoint carries its key in the
+ * query (`?api-key=`) or the path, and the key is a secret (env, never on a page — CLAUDE.md).
+ */
+export function rpcLabel(rpcUrl: string): string {
+  try {
+    return new URL(rpcUrl).host || "?";
+  } catch {
+    return "?";
+  }
+}
+
 /** A transaction on Solscan, on the payout cluster. */
 export function txExplorerUrl(signature: string, cluster: ExplorerCluster): string {
   return `https://solscan.io/tx/${encodeURIComponent(signature)}${cluster === "mainnet" ? "" : `?cluster=${cluster}`}`;
