@@ -738,6 +738,34 @@ describe("the world feed (HW §11.1)", () => {
     assert.equal((await feedSince(db, "eu1", next.cursor, Date.now())).lines.length, 0);
   });
 
+  test("feedSince: a merged revision's time is the merge, so a merge late in the gap still reaches the raid ticker (WP-14 client review)", async () => {
+    // W merges into a line up to FEED_GAP_MS after its publication; the hosts poll every few seconds and relay only news
+    // younger than CHAT.TICKER.DROP_OLDER_MS by `at` (game-server world/feed-relay.ts). With the first event's time the
+    // revision of a late merge would already be stale by the next poll — the «×2» lost.
+    const world = "mg1";
+    const T = Date.now();
+    const boss = { kind: "boss_killed" as const, world, fields: { nick: "Rook", boss: "Warden", tile: "Ridgeback", tier: "T2" }, tag: "ABC" };
+    const start = await feedSince(db, world, -1, T);
+    await postFeed(db, boss, T);
+    const first = await feedSince(db, world, start.cursor, T + 1);
+    assert.equal(first.lines.length, 1);
+    assert.equal(first.lines[0]!.at, T, "a new line: its publication");
+    const mergeAt = T + CHAT.FEED_GAP_MS - 500;
+    assert.deepEqual((await postFeed(db, boss, mergeAt)).outcome[`sys:${world}`], "merged");
+    const poll = mergeAt + 2_000;
+    const next = await feedSince(db, world, first.cursor, poll);
+    assert.deepEqual(next.lines.map((l) => [l.id, l.text, l.at]), [[first.lines[0]!.id, `${first.lines[0]!.text} ×2`, mergeAt]]);
+    assert.ok(poll - next.lines[0]!.at <= CHAT.TICKER.DROP_OLDER_MS, "fresh for the host's relay");
+    assert.ok(poll - T > CHAT.TICKER.DROP_OLDER_MS, "the first event's time would have been stale");
+    // A waiting twin merged before its publication: the line's time is its publication (the later of the two).
+    await postFeed(db, { kind: "base_level", world, fields: { level: 3 }, tag: "XYZ" }, mergeAt + 1);
+    await postFeed(db, { kind: "base_level", world, fields: { level: 3 }, tag: "XYZ" }, mergeAt + 2);
+    const pub = T + 3 * CHAT.FEED_GAP_MS;
+    assert.equal(await flushFeed(db, `sys:${world}`, pub), 1);
+    const last = await feedSince(db, world, next.cursor, pub + 1);
+    assert.deepEqual(last.lines.map((l) => [l.text, l.at]), [["[XYZ] base reached level 3 ×2", pub]]);
+  });
+
   test("a producer: the guild base upgrade (WP-12) posts base_level to the feed and Global; a failed one posts nothing", async () => {
     const [lead, mem] = [await user(), await user()];
     const gid = await guild("LVL", [lead, "leader"], [mem, "member"]);

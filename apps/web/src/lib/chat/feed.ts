@@ -8,7 +8,8 @@
  *    clients sorting by id see it where it appeared. A line waiting longer than CHAT.FEED_QUEUE.TTL_MS (the
  *    feed) or GLOBAL_TTL_MS (Global) is dropped: late news is no news;
  *  - the same event (same kind and text) merges: into a waiting twin, or into the channel's newest line while
- *    that is within the gap — the line reads "… ×2" (a new revision, every client sees the change).
+ *    that is within the gap — the line reads "… ×2" (a new revision, every client sees the change; `meta.lastAt` —
+ *    the merge's time, so the hosts' raid ticker takes the revision as news of that moment, not of the first event).
  * feedSince — the new feed lines of a server for the hosts' `assignment` answer (WP-7 calls it; HW §11.1
  * «Лента в рейде»).
  */
@@ -59,7 +60,7 @@ export async function enqueueFeed(tx: Q, channel: string, f: FeedLineInput, now:
   const hit = twin.rows.find((r) => r.state === "queued") ?? twin.rows.find((r) => r.state === "ok" && r.meta?.feed === f.kind && r.meta?.base === f.text);
   if (hit) {
     const count = Number(hit.meta?.count ?? 1) + 1;
-    await updateLineBody(tx, Number(hit.id), mergedText(f.text, count), { ...(hit.meta ?? {}), count });
+    await updateLineBody(tx, Number(hit.id), mergedText(f.text, count), { ...(hit.meta ?? {}), count, lastAt: now });
     return "merged";
   }
   await insertLine(
@@ -131,9 +132,19 @@ export interface FeedLineDto {
   id: number;
   kind: FeedKind;
   text: string;
+  /**
+   * The time of the line's newest event: its publication, or the last merge into it («… ×2», `meta.lastAt`). The hosts'
+   * ticker relays only news younger than CHAT.TICKER.DROP_OLDER_MS by this time (game-server world/feed-relay.ts); W
+   * merges up to CHAT.FEED_GAP_MS after publication, so the first event's time would drop a late merge.
+   */
   at: number;
   guildId: string | null;
   tag: string | null;
+}
+
+/** A feed line's newest event: its publication, or the last merge into it when that is later (a well-formed time). */
+export function newestEventAt(createdAt: number, lastAt: unknown): number {
+  return typeof lastAt === "number" && Number.isFinite(lastAt) && lastAt > createdAt ? lastAt : createdAt;
 }
 
 /**
@@ -156,7 +167,7 @@ export async function feedSince(db: Db, world: string, after: number | null | un
     rev: Number(x.rev),
     kind: (x.meta?.feed as FeedKind) ?? "server_opened",
     text: x.body,
-    at: new Date(x.created_at).getTime(),
+    at: newestEventAt(new Date(x.created_at).getTime(), x.meta?.lastAt),
     guildId: typeof x.meta?.guildId === "string" ? x.meta.guildId : null,
     tag: x.tag,
   }));
