@@ -20,7 +20,7 @@ import { sql } from "drizzle-orm";
 import { COSMETICS, SEASON_RULES, type PayoutKind, type PayoutStatus } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { formatBase } from "../spoils-pay/rules";
-import { PLAYER_HOLDS, endedSeasons, storedManifest } from "./final";
+import { PLAYER_HOLDS, endedSeasons } from "./final";
 import { destFacts, holdReason, nftWalletsByLock, seasonCosmeticId, type HoldReason, type ManifestLine, type NftTier } from "./payout";
 import { explorerCluster, txExplorerUrl, type ExplorerCluster } from "./payout-route";
 import type { SeasonInfo } from "./config";
@@ -75,30 +75,52 @@ export function prizeState(status: PayoutStatus, reason: HoldReason | null): MyP
   return "preparing";
 }
 
-/** The account's prizes in every ended season with a Provisional or a Final, newest season first. */
+/**
+ * The account's prizes in every ended season with a Provisional or a Final, newest season first. The lobby asks for it
+ * on every open (PrizeNotice), and nearly every account has none: two queries whatever the number of seasons — the
+ * account's payout rows of the final seasons with the Final's time (never a manifest body), and only the account's own
+ * lines of the provisional manifests (filtered in the database).
+ */
 export async function myPrizes(q: Q, userId: string, now: number = Date.now(), cluster: ExplorerCluster = explorerCluster()): Promise<MyPrizeDto[]> {
   const me = userId.toLowerCase();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(me)) return [];
   const ended = (await endedSeasons(q, now)).filter((x) => x.state !== "none").reverse();
   if (ended.length === 0) return [];
+  const ids = (state: "final" | "provisional") => `{${ended.filter((x) => x.state === state).map((x) => x.season.pointsId).join(",")}}`;
+  const finals = ended.some((x) => x.state === "final")
+    ? (
+        await q.execute<{ season_id: string; kind: PayoutKind; guild_id: string; place: number; amount_base: string; status: PayoutStatus; hold_reason: HoldReason | null; tx_sig: string | null; tier: NftTier | null; final_at: Date | string }>(sql`
+          select p.season_id, p.kind, p.guild_id::text as guild_id, p.place, p.amount_base::text as amount_base, p.status, p.hold_reason, p.tx_sig, m.tier, f.created_at as final_at
+          from season_payouts p
+          join season_manifests f on f.season_id = p.season_id and f.kind = 'final'
+          left join season_nft_mints m on m.payout_id = p.id
+          where p.user_id = ${me}::uuid and p.season_id = any(${ids("final")}::text[])
+          order by p.place, p.kind`)
+      ).rows
+    : [];
+  const provisional = ended.some((x) => x.state === "provisional")
+    ? (
+        await q.execute<{ season_id: string; line: ManifestLine }>(sql`
+          select m.season_id, x.line from season_manifests m cross join lateral jsonb_array_elements(m.body->'lines') with ordinality as x(line, n)
+          where m.kind = 'provisional' and m.season_id = any(${ids("provisional")}::text[]) and lower(x.line->>'userId') = ${me}
+          order by m.season_id, x.n`)
+      ).rows
+    : [];
+  if (finals.length === 0 && provisional.length === 0) return [];
   const out: MyPrizeDto[] = [];
-  const tagOf = async (ids: readonly string[]) => {
-    if (ids.length === 0) return new Map<string, string>();
-    const r = await q.execute<{ id: string; tag: string }>(sql`select id::text as id, tag from guilds where id = any(${`{${[...new Set(ids)].join(",")}}`}::uuid[])`);
-    return new Map(r.rows.map((x) => [x.id.toLowerCase(), x.tag] as const));
-  };
+  const tagRows = [...new Set([...finals.map((x) => x.guild_id.toLowerCase()), ...provisional.map((x) => String(x.line.guildId).toLowerCase())])];
+  const tags = new Map<string, string>();
+  if (tagRows.length) {
+    const r = await q.execute<{ id: string; tag: string }>(sql`select id::text as id, tag from guilds where id = any(${`{${tagRows.join(",")}}`}::uuid[])`);
+    for (const x of r.rows) tags.set(x.id.toLowerCase(), x.tag);
+  }
   const titleOf = (season: SeasonInfo) => {
     const id = seasonCosmeticId(season);
     return id ? (Object.values(COSMETICS).find((c) => c.id === id)?.name ?? null) : null;
   };
   for (const { season, state } of ended) {
     if (state === "final") {
-      const fin = await storedManifest(q, season, "final");
-      const r = await q.execute<{ id: string; kind: PayoutKind; guild_id: string; place: number; amount_base: string; status: PayoutStatus; hold_reason: HoldReason | null; tx_sig: string | null; tier: NftTier | null }>(sql`
-        select p.id::text as id, p.kind, p.guild_id::text as guild_id, p.place, p.amount_base::text as amount_base, p.status, p.hold_reason, p.tx_sig, m.tier
-        from season_payouts p left join season_nft_mints m on m.payout_id = p.id
-        where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid order by p.place, p.kind`);
-      const tags = await tagOf(r.rows.map((x) => x.guild_id.toLowerCase()));
-      for (const x of r.rows) {
+      for (const x of finals.filter((f) => f.season_id === season.pointsId)) {
         const st = prizeState(x.status, x.hold_reason);
         const waitDays = x.kind === "nft" ? SEASON_RULES.PRIZE.NFT_WALLET_WAIT_DAYS : SEASON_RULES.PRIZE.UNCLAIMED_DAYS;
         out.push({
@@ -112,25 +134,23 @@ export async function myPrizes(q: Q, userId: string, now: number = Date.now(), c
           title: x.kind === "cosmetic" ? titleOf(season) : null,
           state: st,
           action: st === "waiting_you" ? playerAction(x.hold_reason) : null,
-          deadline: st === "waiting_you" && fin ? new Date(fin.createdAt + waitDays * DAY).toISOString() : null,
+          deadline: st === "waiting_you" ? new Date(new Date(x.final_at).getTime() + waitDays * DAY).toISOString() : null,
           txUrl: st === "paid" && x.tx_sig && SIG_RE.test(x.tx_sig) ? txExplorerUrl(x.tx_sig, cluster) : null,
         });
       }
       continue;
     }
     // The Provisional: the manifest's lines of this account; what each would wait for if the Final were now.
-    const prov = await storedManifest(q, season, "provisional");
-    const lines = (prov?.body.lines ?? []).filter((l: ManifestLine) => l.userId === me && !(l.kind === "spoils" && BigInt(l.amount ?? "0") <= 0n));
+    const lines = provisional.filter((x) => x.season_id === season.pointsId).map((x) => x.line).filter((l) => !(l.kind === "spoils" && BigInt(l.amount ?? "0") <= 0n));
     if (lines.length === 0) continue;
     const facts = (await destFacts(q, season, [me])).get(me);
     const byLock = (await nftWalletsByLock(q, season, [me])).get(me) ?? false;
-    const tags = await tagOf(lines.map((l) => l.guildId));
     for (const l of lines) {
       out.push({
         seasonId: season.pointsId,
         seasonName: season.name,
         place: l.place,
-        tag: tags.get(l.guildId) ?? null,
+        tag: tags.get(String(l.guildId).toLowerCase()) ?? null,
         kind: l.kind,
         tier: l.kind === "nft" ? (l.tier ?? null) : null,
         amount: l.kind === "spoils" ? grouped(l.amount ?? "0") : null,

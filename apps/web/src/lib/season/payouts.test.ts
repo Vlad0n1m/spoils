@@ -1003,6 +1003,9 @@ describe("what a season leaves unpaid goes to the next season's fund (GS §7.3)"
     assert.ok((await goProvisional(db, admin, s2, new Date(T2.provisionalAt))).ok);
     const prov = (await storedManifest(db, s2, "provisional"))!;
     assert.equal(prov.fundBase, 30_000n * SPOILS, "the Provisional splits the carried fund");
+    // The recipients' own view with a final and a provisional season: each sees only its own lines and rows.
+    assert.deepEqual((await myPrizes(db, c, T2.provisionalAt + H)).map((p) => [p.seasonId, p.kind, p.state, p.tag]), [["s2", "spoils", "provisional", "NXT"], ["s2", "nft", "provisional", "NXT"]]);
+    assert.deepEqual((await myPrizes(db, b.id, T2.provisionalAt + H)).map((p) => [p.seasonId, p.kind, p.state, p.tag]), [["s1", "nft", "preparing", "CRY"], ["s1", "spoils", "returned", "CRY"]]);
     const fin = await finalizeSeason(db, admin, s2, { fundExtraBase: 1_000n * SPOILS, reason: "sponsor" }, new Date(T2.finalAt + H));
     assert.ok(fin.ok && !fin.existed, JSON.stringify(fin));
     const m2 = (await storedManifest(db, s2, "final"))!;
