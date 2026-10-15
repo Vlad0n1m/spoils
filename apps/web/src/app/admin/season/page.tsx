@@ -88,18 +88,22 @@ export default async function AdminSeasonPage({ searchParams }: { searchParams: 
         <Tile label="Provisional с" value={date(review.timeline?.provisionalAt)} />
         <Tile label="Final с" value={date(review.timeline?.finalAt)} />
       </div>
-      <Segmented label="Раздел" items={TABS.map(([k, t]) => ({ href: `/admin/season?tab=${k}`, text: t, active: k === tab }))} />
-      {tab === "review" ? <ReviewTab review={review} writer={writer} /> : null}
+      {/* The tabs keep the season of the page (an older season's payouts stay reachable after the next one ends). */}
+      <Segmented
+        label="Раздел"
+        items={TABS.map(([k, t]) => ({ href: `/admin/season?tab=${k}&season=${encodeURIComponent(season.pointsId)}`, text: t, active: k === tab }))}
+      />
+      {tab === "review" ? <ReviewTab seasonId={season.pointsId} review={review} writer={writer} /> : null}
       {tab === "final" ? <FinalTab seasonId={season.pointsId} writer={writer} complete={review.complete} /> : null}
       {tab === "payouts" ? <PayoutsTab seasonId={season.pointsId} writer={writer} /> : null}
     </div>
   );
 }
 
-function ReviewTab({ review, writer }: { review: Awaited<ReturnType<typeof reviewState>>; writer: boolean }) {
+function ReviewTab({ seasonId, review, writer }: { seasonId: string; review: Awaited<ReturnType<typeof reviewState>>; writer: boolean }) {
   return (
     <div className="space-y-4">
-      <Panel title={`Чек-лист топ-10 · ${review.complete ? "заполнен" : "не заполнен"}`} aside={writer ? <ReviewSteps phase={review.phase} results={review.results} /> : null}>
+      <Panel title={`Чек-лист топ-10 · ${review.complete ? "заполнен" : "не заполнен"}`} aside={writer ? <ReviewSteps seasonId={seasonId} phase={review.phase} results={review.results} /> : null}>
         {review.guilds.length === 0 ? <p className="text-sm text-white/60">Черновика ещё нет (T+24 ч).</p> : null}
         <div className="space-y-4">
           {review.guilds.map((g) => (
@@ -108,7 +112,7 @@ function ReviewTab({ review, writer }: { review: Awaited<ReturnType<typeof revie
                 <div className="text-sm font-semibold">
                   #{g.place} [{g.tag}] {g.name} · {g.score.toLocaleString("en-US")} {g.complete ? "· ✓" : ""}
                 </div>
-                {writer ? <RemoveGuild guildId={g.guildId} removed={false} /> : null}
+                {writer ? <RemoveGuild seasonId={seasonId} guildId={g.guildId} removed={false} /> : null}
               </div>
               <ul className="mt-2 space-y-1.5">
                 {g.checks.map((c) => (
@@ -120,7 +124,7 @@ function ReviewTab({ review, writer }: { review: Awaited<ReturnType<typeof revie
                     </span>
                     <span className="min-w-0 flex-1 break-words text-white/50">{c.info}</span>
                     {c.mark ? <span className="text-white/40">{c.mark.by} · {date(c.mark.at)}{c.mark.note ? ` · ${c.mark.note}` : ""}</span> : null}
-                    {writer ? <CheckMark guildId={g.guildId} check={c.key} /> : null}
+                    {writer ? <CheckMark seasonId={seasonId} guildId={g.guildId} check={c.key} /> : null}
                     {c.key === "replays" && g.sessions.length ? (
                       <span className="flex w-full flex-wrap gap-1.5 pl-8">
                         {g.sessions.map((x) => (
@@ -147,7 +151,7 @@ function ReviewTab({ review, writer }: { review: Awaited<ReturnType<typeof revie
           {review.removed.map((r) => (
             <li key={r.guildId} className="flex flex-wrap items-center gap-2">
               [{r.tag}] Removed: rule {r.rule} {r.note ? <span className="text-white/50">· {r.note}</span> : null}
-              {writer ? <RemoveGuild guildId={r.guildId} removed /> : null}
+              {writer ? <RemoveGuild seasonId={seasonId} guildId={r.guildId} removed /> : null}
             </li>
           ))}
         </ul>
@@ -209,7 +213,7 @@ async function FinalTab({ seasonId, writer, complete }: { seasonId: string; writ
             С T+8 д и через 72 ч после Provisional, без открытых апелляций; манифест считается дважды (одинаковый хэш),
             сумма ≤ фонда. {complete ? "" : "Чек-лист не заполнен."}
           </p>
-          <Finalize />
+          <Finalize seasonId={seasonId} />
         </Panel>
       ) : null}
     </div>
@@ -251,7 +255,7 @@ async function PayoutsTab({ seasonId, writer }: { seasonId: string; writer: bool
       ) : null}
       {writer ? (
         <Panel title="Действия">
-          <PayoutSteps rows={v.rows.map((r) => ({ id: r.id, kind: r.kind, status: r.status }))} />
+          <PayoutSteps seasonId={seasonId} rows={v.rows.map((r) => ({ id: r.id, kind: r.kind, status: r.status }))} />
         </Panel>
       ) : null}
       <Panel title={`Выплаты (${v.rows.length})`}>
@@ -287,7 +291,7 @@ async function PayoutsTab({ seasonId, writer }: { seasonId: string; writer: bool
                   <td className="max-w-[12rem] truncate pr-2 font-mono text-white/50">{r.kind === "nft" ? (r.mint?.owner ?? "—") : (r.dest ?? "—")}</td>
                   <td>
                     {writer && (r.status === "draft" || r.status === "held" || r.status === "approved") ? (
-                      <HoldToggle id={r.id} held={r.status === "held"} returnable={r.kind !== "cosmetic" && r.status !== "approved"} />
+                      <HoldToggle seasonId={seasonId} id={r.id} held={r.status === "held"} returnable={r.kind !== "cosmetic" && r.status !== "approved"} />
                     ) : null}
                   </td>
                 </tr>

@@ -353,19 +353,28 @@ export function payDest(kind: PayoutKind, f: DestFacts | undefined): string | nu
 
 /**
  * Why a payout of `kind` waits (null — it may be approved). SPOILS: a destination, matching its link, no open Z-6
- * flag. NFT: a linked Solana wallet (nftWallet) with no open Z-6 flag; one linked after T−14 and not checked by Vlad
- * (`nftWalletOk` false) waits for the manual check (GS §7.1 Z-6). A cosmetic never waits.
+ * flag, and — for a payout row (`rowDest`: the destination the Final wrote, or the one Vlad last released it with) —
+ * the same destination: one changed after the Final (so after T−14) waits as `dest_changed` for Vlad's manual check
+ * (GS Z-6 «смена адреса после T−14 — held до ручной проверки»). The Z-6 flag cannot be relied on for that: the
+ * address routes raise it with the locks of the season running NOW, so once the next season has started a change
+ * during this season's payouts raises no flag of this season. NFT: a linked Solana wallet (nftWallet) with no open
+ * Z-6 flag; one linked after T−14 and not checked by Vlad (`nftWalletOk` false) waits for the manual check (GS §7.1
+ * Z-6). A cosmetic never waits.
  */
-export function holdReason(kind: PayoutKind, f: DestFacts | undefined, nftWalletByLock: boolean): HoldReason | null {
+export function holdReason(kind: PayoutKind, f: DestFacts | undefined, nftWalletByLock: boolean, rowDest?: string | null): HoldReason | null {
   if (kind === "cosmetic") return null;
   if (f?.flagOpen) return "payout_dest_flag";
   if (kind === "spoils") {
     if (!f?.dest) return "no_dest";
-    return f.current ? null : "dest_not_current";
+    if (!f.current) return "dest_not_current";
+    return rowDest !== undefined && f.dest !== rowDest ? "dest_changed" : null;
   }
   if (!nftWallet(f)) return "no_wallet";
   return nftWalletByLock ? null : "late_wallet";
 }
+
+/** The reference destination of a payout row for holdReason: a SPOILS row's own `dest`; nothing for the others. */
+const rowDestOf = (r: Pick<PayoutRow, "kind" | "dest">): string | null | undefined => (r.kind === "spoils" ? r.dest : undefined);
 
 /**
  * The NFT's wallet passes Z-6 (GS §7.1): linked by T−14 (nftWalletsByLock), or it is the very wallet Vlad checked by
@@ -496,7 +505,9 @@ export async function writePayouts(
 
 /**
  * Re-reads why the rows wait: an automatic hold that no longer applies goes back to draft (approval again); a held
- * row's reason follows what blocks it now. `manual` and `late_wallet` are Vlad's own (setPayoutHold) and stay.
+ * row's reason follows what blocks it now. `manual` and `late_wallet` are Vlad's own (setPayoutHold) and stay; a SPOILS
+ * row whose destination is no longer the one it was written or released with is `dest_changed` (holdReason) and stays
+ * until the address is back or Vlad releases it — the cron never adopts a new address on its own.
  */
 export async function recheckHolds(db: Db, season: SeasonInfo, now: Date = new Date()): Promise<{ released: number; held: number }> {
   return db.transaction(async (tx) => {
@@ -510,7 +521,7 @@ export async function recheckHolds(db: Db, season: SeasonInfo, now: Date = new D
     for (const r of rows) {
       if (r.kind === "cosmetic" || r.holdReason === "manual" || r.holdReason === "late_wallet") continue;
       const f = facts.get(r.userId);
-      const why = holdReason(r.kind, f, nftWalletOk(f, byLock.get(r.userId) ?? false, r.walletChecked));
+      const why = holdReason(r.kind, f, nftWalletOk(f, byLock.get(r.userId) ?? false, r.walletChecked), rowDestOf(r));
       // A destination (an NFT's wallet) that changed since the row was approved waits as `dest_changed` for a new approval.
       const changed = r.status === "approved" && why === null && payDest(r.kind, f) !== r.dest;
       if (r.status === "held" && why === null) {
@@ -609,7 +620,7 @@ export async function approvePayouts(
       if (r.kind !== "cosmetic") {
         // The approval reads the destination again: one that changed or lost its link since the Final waits.
         const f = facts.get(r.userId);
-        const why = holdReason(r.kind, f, r.kind !== "nft" || nftWalletOk(f, byLock.get(r.userId) ?? false, r.walletChecked));
+        const why = holdReason(r.kind, f, r.kind !== "nft" || nftWalletOk(f, byLock.get(r.userId) ?? false, r.walletChecked), rowDestOf(r));
         if (why !== null) {
           await tx.execute(sql`update season_payouts set status = 'held', hold_reason = ${why}, updated_at = ${now} where id = ${r.id}`);
           held++;
@@ -642,7 +653,9 @@ export async function approvePayouts(
  * only a wallet linked after T−14 still blocks an NFT is the manual check of GS Z-6: on a row held `late_wallet` it
  * records that wallet as checked (`wallet_checked`, nftWalletOk) and the row goes back to draft; on a row held for
  * another reason (a manual hold, `dest_changed`) it first shows the reason — the row becomes `late_wallet` and the
- * next release is the check. A wallet re-linked after the check is held again (recheckHolds, approvePayouts).
+ * next release is the check. A wallet re-linked after the check is held again (recheckHolds, approvePayouts). The
+ * same for a SPOILS address changed after the Final (`dest_changed`, holdReason): the release that finds it is the
+ * check of the new address, and the row keeps that address as its own from then on (any later change waits again).
  */
 export async function setPayoutHold(
   db: Db,
@@ -663,12 +676,15 @@ export async function setPayoutHold(
       if (r.status !== "held") return { ok: false as const, error: "bad_status" as const };
       const f = (await destFacts(tx, season, [r.userId])).get(r.userId);
       const byLock = r.kind === "nft" ? ((await nftWalletsByLock(tx, season, [r.userId])).get(r.userId) ?? false) : true;
-      const why = holdReason(r.kind, f, r.kind !== "nft" || nftWalletOk(f, byLock, r.walletChecked));
-      if (why === "late_wallet" && r.holdReason !== "late_wallet") {
-        await tx.execute(sql`update season_payouts set hold_reason = 'late_wallet', updated_at = ${now} where id = ${r.id}`);
-        return { ok: false as const, error: "still_held" as const, reason: "late_wallet" as const };
+      const why = holdReason(r.kind, f, r.kind !== "nft" || nftWalletOk(f, byLock, r.walletChecked), rowDestOf(r));
+      // The two holds whose release IS Vlad's check (a wallet linked after T−14, a SPOILS address changed after the
+      // Final): under another reason they are shown first, the next release is the check.
+      const checkable = why === "late_wallet" || why === "dest_changed";
+      if (checkable && r.holdReason !== why) {
+        await tx.execute(sql`update season_payouts set hold_reason = ${why}, updated_at = ${now} where id = ${r.id}`);
+        return { ok: false as const, error: "still_held" as const, reason: why };
       }
-      if (why !== null && why !== "late_wallet") return { ok: false as const, error: "still_held" as const, reason: why };
+      if (why !== null && !checkable) return { ok: false as const, error: "still_held" as const, reason: why };
       if (why === "late_wallet") checked = nftWallet(f);
       await tx.execute(sql`
         update season_payouts set status = 'draft', hold_reason = null, dest = ${payDest(r.kind, f)}, note = ${i.note ?? null},
@@ -1141,9 +1157,18 @@ export interface ExpiredBatch {
 export type BatchLanding = Map<string, string[]>;
 
 /**
+ * Blocks past a batch's last valid height before reconcileBatches decides it (~1 min): a transaction that landed in one
+ * of its last blocks must already show in the history the lookup reads, or a lagging RPC node would release — and a new
+ * batch pay again — a row that was paid.
+ */
+export const EXPIRY_MARGIN_BLOCKS = 150;
+
+/**
  * Before a new batch (the route calls it with the current block height): every earlier batch of `kind` whose blockhash
- * expired (valid_until_height < `currentHeight` — its transactions can never land any more) with rows still approved
- * and unsent is checked on chain: `lookup` finds the candidate signatures (SPOILS by the memo of each transaction on the
+ * expired with a margin (valid_until_height + EXPIRY_MARGIN_BLOCKS < `currentHeight` — its transactions can never land
+ * any more, and the RPC node the lookup reads has had time to see a block at the last valid height: behind a load
+ * balancer the node that answered the height may be ahead of the one that answers the history) with rows still
+ * approved and unsent is checked on chain: `lookup` finds the candidate signatures (SPOILS by the memo of each transaction on the
  * pool wallet, NFTs by the new asset accounts) and each candidate is read (`chain.fetchTx`) and checked (checkBatchTx).
  * A row whose transaction landed is marked sent with that signature (and its mint minted); every other row leaves the
  * batch and may be batched again. A live batch is left alone; a lookup or a read that fails, or a candidate the cluster
@@ -1176,7 +1201,7 @@ export async function reconcileBatches(
   const rowOf = new Map<number, BatchTxRows["rows"][number] & { batchTx: number | null }>();
   let live = 0;
   for (const x of r.rows) {
-    if (x.valid_until_height === null || Number(x.valid_until_height) >= o.currentHeight) {
+    if (x.valid_until_height === null || Number(x.valid_until_height) + EXPIRY_MARGIN_BLOCKS >= o.currentHeight) {
       live++;
       continue;
     }

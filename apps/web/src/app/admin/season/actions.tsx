@@ -15,6 +15,8 @@ import { startWalletRegistry } from "@/components/wallet/wallet-registry";
  * unsigned batches and their signatures. JSON posts, no <form>. The server never signs or sends: a batch is shown, and
  * «Sign in wallet» hands each transaction to Vlad's wallet (Wallet Standard solana:signAndSendTransaction — the wallet
  * signs with the fee payer's key and broadcasts), then reports the signature, which the server checks on the cluster.
+ * Every post names the season of the page (`seasonId`, /admin/season?season=): without it the routes act on the season
+ * that ended last — the wrong one when an older season's held payouts are handled after the next season ended.
  */
 
 const btn =
@@ -23,15 +25,15 @@ const okBtn = `${btn} bg-emerald-500/20 hover:bg-emerald-500/30`;
 const badBtn = `${btn} bg-red-500/20 hover:bg-red-500/30`;
 const input = "min-h-[36px] rounded-lg border border-white/15 bg-black/30 px-2 text-xs text-white placeholder:text-white/30";
 
-function usePost(path: string) {
+function usePost(path: string, seasonId: string) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const post = async (body: unknown): Promise<Record<string, unknown> | null> => {
+  const post = async (body: Record<string, unknown>): Promise<Record<string, unknown> | null> => {
     setBusy(true);
     setMsg(null);
     try {
-      const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, seasonId }) });
       const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) throw new Error(String(j.message ?? j.error ?? res.status));
       if (res.status === 202) {
@@ -55,8 +57,8 @@ function usePost(path: string) {
 const Msg = ({ msg }: { msg: string | null }) => (msg ? <span className="text-xs text-white/60">{msg}</span> : null);
 
 /** ✓ / ✗ on one item of a guild's checklist (GS §7.4). */
-export function CheckMark({ guildId, check }: { guildId: string; check: string }) {
-  const { busy, msg, post } = usePost("/api/admin/season/review");
+export function CheckMark({ seasonId, guildId, check }: { seasonId: string; guildId: string; check: string }) {
+  const { busy, msg, post } = usePost("/api/admin/season/review", seasonId);
   const [note, setNote] = useState("");
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
@@ -73,8 +75,8 @@ export function CheckMark({ guildId, check }: { guildId: string; check: string }
 }
 
 /** Removed: rule N (Z-9 by a confirmed pair; another rule — a confirmed flag of the guild and A-14), or its restore. */
-export function RemoveGuild({ guildId, removed }: { guildId: string; removed: boolean }) {
-  const { busy, msg, post } = usePost("/api/admin/season/review");
+export function RemoveGuild({ seasonId, guildId, removed }: { seasonId: string; guildId: string; removed: boolean }) {
+  const { busy, msg, post } = usePost("/api/admin/season/review", seasonId);
   const [rule, setRule] = useState("Z-9");
   const [flag, setFlag] = useState("");
   const [note, setNote] = useState("");
@@ -109,8 +111,8 @@ export function RemoveGuild({ guildId, removed }: { guildId: string; removed: bo
  * The review's season-wide steps by phase: the draft rewrite only while the results are none or a draft (the server
  * refuses a Provisional or a Final: `not_draft`), Z-9 until the Final, the Provisional from the review.
  */
-export function ReviewSteps({ phase, results }: { phase: string; results: string }) {
-  const { busy, msg, post } = usePost("/api/admin/season/review");
+export function ReviewSteps({ seasonId, phase, results }: { seasonId: string; phase: string; results: string }) {
+  const { busy, msg, post } = usePost("/api/admin/season/review", seasonId);
   if (phase === "final" || phase === "live") return null;
   const draftable = results === "none" || results === "draft";
   return (
@@ -134,8 +136,8 @@ export function ReviewSteps({ phase, results }: { phase: string; results: string
 }
 
 /** The Final: the fund snapshot plus Vlad's addition (whole SPOILS, a public reason). */
-export function Finalize() {
-  const { busy, msg, post } = usePost("/api/admin/season/finalize");
+export function Finalize({ seasonId }: { seasonId: string }) {
+  const { busy, msg, post } = usePost("/api/admin/season/finalize", seasonId);
   const [extra, setExtra] = useState("");
   const [reason, setReason] = useState("");
   return (
@@ -211,12 +213,12 @@ type TxState = { sig: string; state: "sending" | "confirmed" | "pending" | "fail
  * rows become sent only once it is confirmed. A signature that never confirms is not lost: the rows stay in their batch
  * and the next build checks the expired batch on chain (reconcileBatches) before any row is batched again.
  */
-async function reportSent(ids: readonly number[], sig: string, onState: (s: TxState) => void): Promise<void> {
+async function reportSent(seasonId: string, ids: readonly number[], sig: string, onState: (s: TxState) => void): Promise<void> {
   for (let n = 0; n < CONFIRM_TRIES; n++) {
     let res: Response | null = null;
     let j: Record<string, unknown> = {};
     try {
-      res = await fetch("/api/admin/season/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "sent", ids, proof: sig }) });
+      res = await fetch("/api/admin/season/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "sent", ids, proof: sig, seasonId }) });
       j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     } catch {
       res = null; // the network: ask again
@@ -230,7 +232,7 @@ async function reportSent(ids: readonly number[], sig: string, onState: (s: TxSt
 }
 
 /** «Sign in wallet» for each transaction of a built batch; each signature goes back as `sent` once the cluster confirms it. */
-function SignBatch({ batch, chain }: { batch: BatchView; chain: `solana:${string}` }) {
+function SignBatch({ seasonId, batch, chain }: { seasonId: string; batch: BatchView; chain: `solana:${string}` }) {
   const router = useRouter();
   const [done, setDone] = useState<Record<number, TxState>>({});
   const [busy, setBusy] = useState(false);
@@ -258,7 +260,7 @@ function SignBatch({ batch, chain }: { batch: BatchView; chain: `solana:${string
                 try {
                   const sig = await signAndSend(t.base64, chain);
                   setDone((d) => ({ ...d, [k]: { sig, state: "sending" } }));
-                  await reportSent(t.payoutIds, sig, (st) => setDone((d) => ({ ...d, [k]: st })));
+                  await reportSent(seasonId, t.payoutIds, sig, (st) => setDone((d) => ({ ...d, [k]: st })));
                   router.refresh();
                 } catch (e) {
                   setErr(e instanceof Error ? e.message : "ошибка кошелька");
@@ -278,9 +280,9 @@ function SignBatch({ batch, chain }: { batch: BatchView; chain: `solana:${string
 }
 
 /** Approve the draft rows (the sanctions screening attested), build an unsigned batch, record what was sent. */
-export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
-  const approve = usePost("/api/admin/season/approve");
-  const batch = usePost("/api/admin/season/payout-manifest");
+export function PayoutSteps({ seasonId, rows }: { seasonId: string; rows: readonly PayoutRowView[] }) {
+  const approve = usePost("/api/admin/season/approve", seasonId);
+  const batch = usePost("/api/admin/season/payout-manifest", seasonId);
   const [screened, setScreened] = useState(false);
   const [proof, setProof] = useState("");
   const [ids, setIds] = useState("");
@@ -317,7 +319,7 @@ export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
         </button>
         <Msg msg={batch.msg} />
       </div>
-      {built ? <SignBatch batch={built.batch} chain={built.chain} /> : null}
+      {built ? <SignBatch seasonId={seasonId} batch={built.batch} chain={built.chain} /> : null}
       {out ? <textarea readOnly className={`${input} h-40 w-full font-mono`} value={out} aria-label="Неподписанная пачка" /> : null}
       <div className="flex flex-wrap items-center gap-1.5">
         <input className={`${input} w-40`} value={ids} onChange={(e) => setIds(e.target.value)} placeholder="id выплат" aria-label="Id выплат" />
@@ -335,8 +337,8 @@ export function PayoutSteps({ rows }: { rows: readonly PayoutRowView[] }) {
  * on a row held for another reason the server first shows `late_wallet`, and the next release is the check), and the
  * return of a draft or held row to the fund (a wallet that failed the sanctions screening; the reason is required).
  */
-export function HoldToggle({ id, held, returnable }: { id: number; held: boolean; returnable: boolean }) {
-  const { busy, msg, post } = usePost("/api/admin/season/approve");
+export function HoldToggle({ seasonId, id, held, returnable }: { seasonId: string; id: number; held: boolean; returnable: boolean }) {
+  const { busy, msg, post } = usePost("/api/admin/season/approve", seasonId);
   const [note, setNote] = useState("");
   return (
     <span className="inline-flex flex-wrap items-center gap-1">

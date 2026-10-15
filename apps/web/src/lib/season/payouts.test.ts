@@ -45,7 +45,7 @@ import { sql } from "drizzle-orm";
 import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { INTEGRITY, SEASON_RULES, canonicalJson } from "@extract/shared";
 import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
-import { setPayoutDest } from "../integrity/payout-dest";
+import { linkGone, setPayoutDest } from "../integrity/payout-dest";
 import { seasonLocks } from "../integrity/season-clock";
 import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
 import { endedSeasons, expirePayouts, finalizeSeason, fundCarry, fundSnapshot, goProvisional, nftMetadata, resultsSeason, runSeasonFinal, seasonResultsView, seasonWeekDates, storedManifest } from "./final";
@@ -53,6 +53,7 @@ import { myPrizes } from "./my-prizes";
 import { pinReplay, releaseWeeklyPins, weeklyPinRef } from "../integrity/replay-pins";
 import { lastFullSeasonWeek, lastFullWeek, runIntegrity, weeklyPinTargets } from "../integrity/run";
 import {
+  EXPIRY_MARGIN_BLOCKS,
   TX_MAX_BYTES,
   approvePayouts,
   batchMemo,
@@ -668,9 +669,15 @@ describe("an expired batch is checked on chain before its rows are batched again
       ]),
       { pool: null, mint: "", decimals: 6, collection: o.collection },
     );
+    // Expired, but within EXPIRY_MARGIN_BLOCKS of its last valid height: still live — a lagging RPC node may not show a
+    // transaction of the batch's last blocks yet, and releasing it then would mint (or pay) twice.
+    assert.deepEqual(
+      await reconcileBatches(db, admin, s, { kind: "nft", currentHeight: 500 + EXPIRY_MARGIN_BLOCKS, lookup: async () => assert.fail("not decided yet"), chain: cluster }),
+      { landed: [], released: [], live: 4 },
+    );
     const r = await reconcileBatches(db, admin, s, {
       kind: "nft",
-      currentHeight: 600,
+      currentHeight: 500 + EXPIRY_MARGIN_BLOCKS + 1,
       lookup: async (b) => {
         assert.deepEqual([...b.assets.keys()].sort(), [...assets].sort());
         return new Map([[assets[0]!, ["5".repeat(87)]], [assets[1]!, ["4".repeat(87)]]]);
@@ -804,6 +811,78 @@ describe("Z-6 holds and returns (GS §7.1, §7.5, §8.8)", () => {
     assert.equal(mint.rows[0]!.status, "returned");
     const pub = await seasonResultsView(db, s);
     assert.ok(BigInt(pub.returned.spoils.split(".")[0]!) > 0n && pub.returned.nft >= 1);
+  });
+});
+
+describe("a SPOILS address changed after the Final waits for Vlad (GS Z-6), whatever season the change was flagged in", () => {
+  test("season 2 runs: the address routes flag nothing for season 1 — the share still never moves to a new address without the manual check", async () => {
+    const s = await seasonRow();
+    const swap = await eligible(); // changes the address to another wallet
+    const gone = await eligible(); // removes it, then sets another
+    const back = await eligible(); // removes it, then links the same wallet again
+    const held = await eligible(); // under Vlad's manual hold when the address changes
+    const g = await guild("SWP", [swap.id, gone.id, back.id, held.id]);
+    for (const u of [swap.id, gone.id, back.id, held.id]) await earn(u, g, 1_000);
+    await toFinal(s, 40_000n * SPOILS);
+    const rows = async () => new Map((await seasonPayouts(db, "s1", { kind: "spoils" })).map((r) => [r.userId, r] as const));
+    let r = await rows();
+    assert.ok([swap, gone, back, held].every((u) => r.get(u.id)!.status === "draft" && r.get(u.id)!.dest === `sol:${u.wallet}`));
+    assert.ok((await setPayoutHold(db, admin, s, { id: r.get(held.id)!.id, hold: true, note: "screening" })).ok);
+    // Season 2 starts at the end of season 1: the routes take its locks (seasonNow), T−14 of season 2 is far away —
+    // a change now raises no Z-6 flag at all (payout-dest.ts afterWalletLock), so the hold cannot come from a flag.
+    const START2 = END;
+    await db.execute(sql`insert into seasons (id, name, starts_at, ends_at, rules_version, roster_lock_at, status)
+      values ('s2', 'Season 2', ${new Date(START2)}, ${new Date(START2 + SEASON_RULES.LENGTH_DAYS * DAY)}, '1.0-draft', ${new Date(START2 + (SEASON_RULES.LENGTH_DAYS - SEASON_RULES.ROSTER_LOCK_DAYS) * DAY)}, 'live')`);
+    resetSeasonCache();
+    const locks2 = seasonLocks((await listSeasons(db)).find((x) => x.pointsId === "s2")!);
+    const at = new Date(T.finalAt + DAY);
+    const w1 = await linkWallet(swap.id, at.getTime());
+    const sw = await setPayoutDest(db, swap.id, "sol", locks2, at);
+    assert.ok(sw.ok && sw.changed && !sw.flagged, "changed after season 1's T−14, flagged in no season");
+    await db.execute(sql`update users set wallet_pubkey = null, wallet_linked_at = null where id = any(${`{${gone.id},${back.id},${held.id}}`}::uuid[])`);
+    for (const u of [gone.id, back.id, held.id]) assert.ok(await linkGone(db, u, locks2, at));
+    const flags = await db.execute<{ n: number }>(sql`select count(*)::int as n from integrity_flags where detector = 'payout_dest'`);
+    assert.equal(flags.rows[0]!.n, 0, "no flag of either season");
+    // The cron: the changed address waits for Vlad (dest_changed); the removed ones wait for the player.
+    await recheckHolds(db, s, new Date(at.getTime() + H));
+    r = await rows();
+    assert.deepEqual([r.get(swap.id)!.status, r.get(swap.id)!.holdReason, r.get(swap.id)!.dest], ["held", "dest_changed", `sol:${swap.wallet}`], "the row keeps the Final's address");
+    assert.deepEqual([r.get(gone.id)!.holdReason, r.get(back.id)!.holdReason, r.get(held.id)!.holdReason], ["no_dest", "no_dest", "manual"]);
+    assert.deepEqual((await myPrizes(db, swap.id, at.getTime() + 2 * H)).filter((p) => p.kind === "spoils").map((p) => [p.state, p.deadline]), [["checking", null]]);
+    // `gone` sets another wallet: that is a new address too — Vlad's check, never released by the cron.
+    await linkWallet(gone.id, at.getTime() + 2 * H);
+    assert.ok((await setPayoutDest(db, gone.id, "sol", locks2, new Date(at.getTime() + 2 * H))).ok);
+    // `back` links the very wallet of the Final again: the hold's reason is gone, the row goes back to draft.
+    await db.execute(sql`update users set wallet_pubkey = ${back.wallet}, wallet_linked_at = ${new Date(at.getTime() + 2 * H)} where id = ${back.id}::uuid`);
+    assert.ok((await setPayoutDest(db, back.id, "sol", locks2, new Date(at.getTime() + 2 * H))).ok);
+    // `held` sets another wallet under the manual hold.
+    const w4 = await linkWallet(held.id, at.getTime() + 2 * H);
+    assert.ok((await setPayoutDest(db, held.id, "sol", locks2, new Date(at.getTime() + 2 * H))).ok);
+    await recheckHolds(db, s, new Date(at.getTime() + 3 * H));
+    r = await rows();
+    assert.deepEqual([r.get(gone.id)!.status, r.get(gone.id)!.holdReason], ["held", "dest_changed"]);
+    assert.deepEqual([r.get(back.id)!.status, r.get(back.id)!.dest], ["draft", `sol:${back.wallet}`]);
+    assert.equal(r.get(held.id)!.holdReason, "manual");
+    // A dest_changed row never expires (it waits for Vlad, not the player).
+    assert.equal(await expirePayouts(db, s, new Date(T.finalAt + 300 * DAY)), 0);
+    // The approval reads the address again too: a draft whose address changed (here to a linked iDos account, current
+    // and unflagged) is held, never approved to the new address.
+    const idos = await withIdos(back.id, at.getTime() + 4 * H);
+    assert.deepEqual(await approvePayouts(db, admin, s, { ids: [r.get(back.id)!.id], screened: true }), { ok: true, approved: 0, granted: 0, held: 1 });
+    assert.deepEqual(
+      (await seasonPayouts(db, "s1", { ids: [r.get(back.id)!.id] })).map((x) => [x.status, x.holdReason, x.dest]),
+      [["held", "dest_changed", `sol:${back.wallet}`]],
+      `not idos:${idos}`,
+    );
+    // Vlad checks the new address: the release adopts it, then it is approved to it.
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(swap.id)!.id, hold: false, note: "new wallet checked" }), { ok: true, status: "draft" });
+    assert.equal((await seasonPayouts(db, "s1", { ids: [r.get(swap.id)!.id] }))[0]!.dest, `sol:${w1}`);
+    assert.deepEqual(await approvePayouts(db, admin, s, { ids: [r.get(swap.id)!.id], screened: true }), { ok: true, approved: 1, granted: 0, held: 0 });
+    // Under the manual hold the release first shows the changed address; the next one is the check of it.
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(held.id)!.id, hold: false }), { ok: false, error: "still_held", reason: "dest_changed" });
+    assert.equal((await seasonPayouts(db, "s1", { ids: [r.get(held.id)!.id] }))[0]!.holdReason, "dest_changed");
+    assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(held.id)!.id, hold: false, note: "checked" }), { ok: true, status: "draft" });
+    assert.equal((await seasonPayouts(db, "s1", { ids: [r.get(held.id)!.id] }))[0]!.dest, `sol:${w4}`);
   });
 });
 
@@ -1173,9 +1252,24 @@ describe("the review, the Provisional and the Final (GS §7.2, §7.4, §1)", () 
     assert.deepEqual(await finalizeSeason(db, admin, s, { fundExtraBase: SPOILS, reason: "seed" }, at), { ok: false, error: "review_incomplete" });
     assert.equal(await storedManifest(db, s, "final"), null);
     assert.equal((await seasonPayouts(db, "s1")).length, 0);
-    // Checked again: ✓ — the Final goes through.
-    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: g, check: "replays", ok: true, note: "a normal route" }, new Date(T.finalAt + DAY)), { ok: true });
+    // Checked again: ✓ — the Final goes through. The mark takes the season-end lock the Final writes under: it lands
+    // before the Final's re-check under that lock or after the Final, never between the Final's check and its commit.
+    const c = await pool.connect();
+    try {
+      await c.query("begin");
+      await c.query("select pg_advisory_xact_lock(hashtext($1))", ["season_end:s1"]);
+      let done = false;
+      const mark = markReviewCheck(db, admin, s, { guildId: g, check: "replays", ok: true, note: "a normal route" }, new Date(T.finalAt + DAY)).then((x) => ((done = true), x));
+      await new Promise((ok) => setTimeout(ok, 300));
+      assert.equal(done, false, "the mark waits for the season-end lock");
+      await c.query("commit");
+      assert.deepEqual(await mark, { ok: true });
+    } finally {
+      c.release();
+    }
     assert.ok((await finalizeSeason(db, admin, s, { fundExtraBase: SPOILS, reason: "seed" }, new Date(T.finalAt + DAY + H))).ok);
+    // After the Final the review takes no mark.
+    assert.deepEqual(await markReviewCheck(db, admin, s, { guildId: g, check: "replays", ok: false, note: "late" }, new Date(T.finalAt + 2 * DAY)), { ok: false, error: "not_in_review" });
   });
 
   test("places 4–10 get the season cosmetic by the same Z list; the approval grants it", async () => {
@@ -1398,7 +1492,7 @@ describe("migration 041 and the routes", () => {
       assert.match(String(other.body.message), /не транзакция этих выплат/);
       // The page closed before the confirmation; the blockhash expires. The next build first checks the expired batch on
       // chain: its memo is on a pool wallet transaction → the row is sent with that signature, never batched again.
-      height = 5_100;
+      height = 5_000 + EXPIRY_MARGIN_BLOCKS + 1;
       poolHistory = [
         { signature: "8".repeat(88), err: { InstructionError: [0, "x"] }, memo: `[${b.txs[0]!.memo.length}] ${b.txs[0]!.memo}`, blockTime: Math.floor(Date.now() / 1000) },
         { signature: "7".repeat(88), err: null, memo: `[${b.txs[0]!.memo.length}] ${b.txs[0]!.memo}`, blockTime: Math.floor(Date.now() / 1000) },

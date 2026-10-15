@@ -603,13 +603,29 @@ export async function markReviewCheck(
     const { picks } = reviewSessionPicks(await guildSessions(db, season, g, now.getTime()), `${season.pointsId}:${g}`);
     if (picks.length === 0) return { ok: false, error: "no_replays" };
   }
-  await writeAudit(db, actor, {
-    action: REVIEW_CHECK_ACTION,
-    target: `season:${season.pointsId}:guild:${g}`,
-    newValue: { check: i.check, ok: i.ok, place },
-    note: i.note ?? null,
-  }, now);
-  return { ok: true };
+  // Under the season-end lock (as the Final takes it): a mark is either seen by the Final's re-check or written after
+  // the Final — never between the Final's check and its commit (reviewOpen is read again under the lock).
+  return db.transaction(async (tx) => {
+    await lockSeasonEnd(tx, season);
+    if (!(await reviewOpen(tx, season, now.getTime()))) return { ok: false as const, error: "not_in_review" as const };
+    await writeAudit(tx, actor, {
+      action: REVIEW_CHECK_ACTION,
+      target: `season:${season.pointsId}:guild:${g}`,
+      newValue: { check: i.check, ok: i.ok, place },
+      note: i.note ?? null,
+    }, now);
+    return { ok: true as const };
+  });
+}
+
+/**
+ * The newest checklist mark of the season (admin_audit id; 0 — none): the Final reads the checklist before its
+ * transaction and compares this under the season-end lock — a mark written meanwhile makes it read the checklist again.
+ */
+export async function reviewMarksVersion(q: Q, season: Pick<SeasonInfo, "pointsId">): Promise<number> {
+  const r = await q.execute<{ id: string | null }>(sql`
+    select max(id)::text as id from admin_audit where action = ${REVIEW_CHECK_ACTION} and target like ${`season:${season.pointsId}:guild:%`}`);
+  return Number(r.rows[0]?.id ?? 0);
 }
 
 /** A-14 for a guild-wide removal (GS §7.2, §8.6): the guild's own involvement and evidence (as a void of the whole guild). */

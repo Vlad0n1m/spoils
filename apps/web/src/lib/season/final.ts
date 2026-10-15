@@ -48,7 +48,7 @@ import {
   type Manifest,
   type NftTier,
 } from "./payout";
-import { endPhase, endTimeline, lockSeasonEnd, pinReviewSessions, resultsStatus, reviewState, writeDraftResults, type EndPhase } from "./review";
+import { endPhase, endTimeline, lockSeasonEnd, pinReviewSessions, resultsStatus, reviewMarksVersion, reviewState, writeDraftResults, type EndPhase } from "./review";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -240,7 +240,9 @@ export async function finalizeSeason(
   const extra = i.fundExtraBase ?? 0n;
   if (extra < 0n || (extra > 0n && !i.reason?.trim())) return { ok: false, error: "bad_fund" };
   // GS §7.4: the checklist is re-read at the Final — a mark turned ✗ during the appeals (or a guild that moved into the
-  // top 10 without its list) stops it until the item is ✓ again or the guild is removed.
+  // top 10 without its list) stops it until the item is ✓ again or the guild is removed. The marks' version is read
+  // first: a mark written while the manifest is built makes finalTx read the checklist again under the lock.
+  const marks = await reviewMarksVersion(db, season);
   const review = await reviewState(db, season, now.getTime());
   if (!review.complete) return { ok: false, error: "review_incomplete" };
   const { fund, carry, sources } = await fundParts(db, season, extra);
@@ -256,7 +258,7 @@ export async function finalizeSeason(
   const m = built.manifest;
   const nftUsers = m.lines.filter((l) => l.kind === "nft").map((l) => l.userId);
   try {
-    return await finalTx(db, actor, season, { built, fund, extra, carry, reason: i.reason ?? null, provSha: prov.sha256, nftUsers }, now);
+    return await finalTx(db, actor, season, { built, fund, extra, carry, reason: i.reason ?? null, provSha: prov.sha256, nftUsers, marks }, now);
   } catch (e) {
     if (e instanceof ManifestError && e.code === "mismatch") return { ok: false, error: "mismatch", detail: e.message };
     throw e;
@@ -268,7 +270,7 @@ async function finalTx(
   db: Db,
   actor: AuditActor,
   season: SeasonInfo,
-  o: { built: { manifest: Manifest; sha256: string }; fund: bigint; extra: bigint; carry: readonly CarryPart[]; reason: string | null; provSha: string; nftUsers: string[] },
+  o: { built: { manifest: Manifest; sha256: string }; fund: bigint; extra: bigint; carry: readonly CarryPart[]; reason: string | null; provSha: string; nftUsers: string[]; marks: number },
   now: Date,
 ): Promise<{ ok: true; sha256: string; payouts: number; fund: string; existed: boolean } | { ok: false; error: FinalError; detail?: string }> {
   const { built, fund, extra, nftUsers } = o;
@@ -285,6 +287,13 @@ async function finalTx(
       }
       return { ok: false as const, error: "not_provisional" as const };
     }
+    // The gates read before the manifest was built (seconds ago), read again under the lock: a checklist mark written
+    // meanwhile (markReviewCheck takes this lock too) and an appeal opened meanwhile stop the Final.
+    if ((await reviewMarksVersion(tx, season)) !== o.marks && !(await reviewState(tx, season, now.getTime())).complete) {
+      return { ok: false as const, error: "review_incomplete" as const };
+    }
+    const appeals = await openAppeals(tx, season, m);
+    if (appeals > 0) return { ok: false as const, error: "open_appeals" as const, detail: String(appeals) };
     const ins = await tx.execute(sql`
       insert into season_manifests (season_id, kind, sha256, fund_base, body, by, created_at)
       values (${season.pointsId}, 'final', ${built.sha256}, ${fund.toString()}::bigint, ${JSON.stringify(m)}::jsonb, ${actor.id}::uuid, ${now})
