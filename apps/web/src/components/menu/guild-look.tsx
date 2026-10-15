@@ -8,7 +8,8 @@ import type { GuildLookDto } from "@/lib/guild/types";
  * What a guild wears (WP-12, GS §4.6 B-7; lib/guild/cosmetics.ts guildLooks), drawn with CSS and inline SVG — no
  * art: the tag chip in the guild's tag colour and frame, the emblem glyph, the flag and banner strips (the
  * kill-feed banner patterns, lib/lobby/banner-style.ts). Used by the guild page (/g/<TAG>), the guild tab and the
- * Join list. No hooks: server and client components both render it.
+ * Join list; the tag chip also by the season boards (WP-15: guild board, Daily standings, the players' Season board).
+ * No hooks: server and client components both render it.
  */
 
 const LIME = "#ccff00";
@@ -38,8 +39,11 @@ function frameCss(frame: { hex: string; style: FrameStyle } | null): CSSProperti
   }
 }
 
-/** The guild tag chip: "[ABC]" in the guild's tag colour (lime by default) and frame. */
-export function GuildTag({ tag, look, className }: { tag: string; look?: GuildLookDto | null; className?: string }) {
+/**
+ * The guild tag chip: "[ABC]" in the guild's tag colour (lime by default) and frame. Only the tag's part of the look
+ * is read, so the season boards pass their slim `{ tagColor, tagFrame }` (BoardLookDto, WP-15).
+ */
+export function GuildTag({ tag, look, className }: { tag: string; look?: Pick<GuildLookDto, "tagColor" | "tagFrame"> | null; className?: string }) {
   const bg = look?.tagColor ?? LIME;
   return (
     <span
