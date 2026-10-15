@@ -966,9 +966,20 @@ B, 035 дважды). Что сделано (подробно — HW §7.9, тр
   (`game/world-events-marks.ts`, `game/gates-system.ts`), декаль ворот на земле (`public/sprites/gate_decal.png` из
   `art/hex/raw/gate-decal.png`), кодек `First crossing` — из shared.
 **Тесты:** см. «Итог прогонов» ниже.
-**Осталось:** ручной прогон T1 → T2 → T3 → T2 → T1 → эвакуация на живом локальном мире (`next dev` + хост + Postgres) —
-не делался; вместо него — e2e по WebSocket с тестовым W и тесты web на своей БД (сбои на каждом шаге). E2E рейда в
-браузере на настоящей комнате гекса (WP-9 ждал его) — не делался. Ресурсы в снимке (`res`, §9.9) — WP-10 (до него W
+**Итог прогонов (15.10):** `pnpm shared:build && pnpm typecheck` — чисто; shared `pnpm test` — 598/598 (в т.ч.
+`hop.test.ts` — автомат хопа и `itemsHash`), `typecheck:tests` — чисто; game server `pnpm test` — 523/523 (в т.ч.
+`sim/gates.test.ts` 10, `world/hop.test.ts` 12 — две/три комнаты в одном процессе с тестовым W и сбоем на каждом шаге
+протокола, soak со случайными сбоями, `world/hop-e2e.test.ts` — хоп по WebSocket); web — все 180 файлов `*.test.ts` на
+своей БД `extract_test_wp_8_gates_hop`, 2193/2193 (в т.ч. `lib/inventory/hop.test.ts` 33 — reserve/commit/abort/arrive,
+повторы, гонки, конец A/B, void, rejoin, soak 30 сессий); `schema-drift.sh --base hex-world` — `OK: no drift`; E2E
+лобби и сцен рейда в браузере (`pnpm --filter web e2e:world`) — все проверки. **Живой прогон** (`next dev` + хост в
+процессе + своя БД `extract_wp8_live`, `scripts/load/hex-live.mts phase-hop`): PLAY на T1 со снаряжением T3 → ворота по
+WebSocket T1 → T2 → T3 → T2 → T1 (`GATE`, `TRANSIT` + 4106, тикет хопа в B, `READY`) → эвакуация на T1; в W четыре хопа
+`arrived`, пять ног, один выход сессии (на карте 2826 с — сумма ног), снаряжение в тайнике, журнал переноса сходится
+(3 предмета × 4 хопа = 12 строк) — все проверки OK.
+**Осталось:** маршрут на живом локальном мире прошёл скриптом (клиент colyseus.js без браузера); E2E рейда в
+браузере на настоящей комнате гекса (WP-9 ждал его: экран `Crossing…`, `switchRoom`) — не делался. Ночной прогон
+целостности на живых данных (`transit_conservation` = `ok`) — проверен тестами загрузчика и инварианта, не на стенде. Ресурсы в снимке (`res`, §9.9) — WP-10 (до него W
 отклоняет непустой `res` как `bad_snapshot`). Боссы тайлов и их доли урона (`bossHits`) — WP-10 (поля протянуты).
 
 ### WP-9. Клиент мира (hex-world)

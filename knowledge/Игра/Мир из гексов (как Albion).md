@@ -184,4 +184,6 @@
   жертвы по id её входа. Квест `First crossing` (T2 → 2 метки → назад на T1 и эвакуация → стек `evac_flare`). Таблицы
   `raid_hops`, `raid_legs`, `raid_kills` (миграция 035). Клиент теперь берёт формы из `@extract/shared`, мок — только
   `?world=mock`; декаль ворот на земле — из `art/hex/raw/gate-decal.png`. Трактовки — план §5 п. 501–521, как сделано —
-  `docs/HEX_WORLD.md` §7.9, эксплуатация — `docs/OPERATIONS.md` «Ворота и хопы».
+  `docs/HEX_WORLD.md` §7.9, эксплуатация — `docs/OPERATIONS.md` «Ворота и хопы». Живой локальный прогон (`next dev` +
+  хост, `scripts/load/hex-live.mts phase-hop`): T1 → T2 → T3 → T2 → T1 → эвакуация — 4 хопа `arrived`, 5 ног, один выход,
+  снаряжение в тайнике. Не сделан: E2E рейда в браузере на настоящей комнате гекса.
