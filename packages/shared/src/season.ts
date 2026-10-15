@@ -17,11 +17,17 @@ export const SEASON = {
 } as const;
 
 /**
+ * The first season's name and title (a product name, not a rule; the `seasons` row of S1 carries the same
+ * name, `scripts/season-start.ts`): the home page teaser and the preseason plate name it before that row exists.
+ */
+export const S1 = { NAME: "Season 1", TITLE: "Founders" } as const;
+
+/**
  * GS §1 (Vlad 14.10): points earned before the hex world launches are the preseason (`s0`): they
  * reset at the launch, the pass bought now stays valid for Season 1. Shown on /season, in the
  * lobby's Season tab and next to the pass purchase while the preseason runs (preseasonBannerLabel).
  */
-export const PRESEASON_NOTE = preseasonBannerLabel("Season 1");
+export const PRESEASON_NOTE = preseasonBannerLabel(S1.NAME);
 
 /** "2026-10-12": the Monday (UTC) of the week holding `ms` (the preseason `s0` starts on a Monday, so its season weeks are these). */
 export function seasonWeek(ms: number): string {

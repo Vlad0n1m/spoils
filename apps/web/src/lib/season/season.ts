@@ -3,12 +3,13 @@
  * live prize pool (lib/spoils-pay seasonPool), the guild leaderboard (board.ts, v1 engine) and the
  * caller's standing. The v1 board itself is GET /api/season/board (board.ts boardDto).
  */
-import { SEASON, SEASON_RULES, XP } from "@extract/shared";
+import { GUILD, SEASON, SEASON_RULES, XP } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { membershipOf } from "../guild/guild";
 import { seasonPool } from "../spoils-pay/ledger";
 import { payWallets } from "../spoils-pay/config";
 import { poolTotal } from "./pool-balance";
+import { poolSpendPct } from "./format";
 import { spoilsSpot } from "../spoils-pay/spot-price";
 import { seasonDays, seasonNow, seasonOpen, type SeasonInfo } from "./config";
 import { passStatus } from "./verified";
@@ -31,6 +32,7 @@ export function seasonRulesDto(s?: Pick<SeasonInfo, "startsAt" | "endsAt" | "pre
     weekKneePct: Math.round(r.KNEE_RATE * 100),
     raidMinMinutes: XP.MIN_ONMAP_MS / MIN_MS,
     extract: r.EXTRACT.BASE,
+    extractMax: r.EXTRACT.MAX,
     lootCrPerPoint: r.LOOT_PER_POINT,
     lootMax: r.EXTRACT.LOOT_MAX,
     boss: r.BOSS_POINTS[2],
@@ -41,6 +43,8 @@ export function seasonRulesDto(s?: Pick<SeasonInfo, "startsAt" | "endsAt" | "pre
     verifiedTenureHours: r.VERIFIED_TENURE_MS / HOUR_MS,
     passUsdCents: SEASON.PASS_USD_CENTS,
     seasonDays: s ? seasonDays(s) : r.LENGTH_DAYS,
+    guildUsdCents: GUILD.CREATE_USD_CENTS,
+    poolSpendPct: poolSpendPct(),
   };
 }
 

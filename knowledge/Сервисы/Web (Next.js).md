@@ -34,6 +34,15 @@
   - `season` (14.10, сезон гильдий, `src/lib/season`): `GET /api/season` (публично: сезон, фонд, лидерборд, строка своей гильдии),
     `GET /api/season/me` (пропуск, очки гильдии, неделя против лимита, вклад участников), `POST /api/season/pass` (интент пропуска $5).
     Очки начисляются в `applyExit` (`lib/season/points.ts`). Выдачи `guild_create` и `season_pass` — в `lib/spoils-pay/grants.ts`.
+    С WP-11 / WP-15 (ветки `wp-11-season-engine` → `hex-world`, `wp-15-leaderboards`; не выкачено): доска v1
+    `GET /api/season/{board,board/me,board/daily,rules,digests}` (`board/me?weeks=1` — строки своей гильдии за недели,
+    `board/me?members=1` — вклад участников; `digests` — у недели итоги по гильдиям `guilds`),
+    личная доска `GET /api/season/players`, публичные журналы `GET /api/season/changelog` (серверы — id, на странице —
+    `worldServerName`); у строки доски `homeServer` — домашний сервер WP-7 (`EU-1`); `board?week=prev` в первой неделе
+    сезона — `weekNo: 0` без строк; страница `/season/rules`
+    (официальные правила и правила очков из книги с sha256). Сезонные виды опрашивают API через
+    `components/season/use-visible-poll.ts` (первое чтение всегда, дальше — только при видимой вкладке). Клиент
+    `/api/season/me` больше не опрашивает (маршрут — для старой оболочки). Как сделано — `docs/GUILD_SEASON_RULES.md` §3.1, §6.9.
   - `spoils/*` — платёжный слой SPOILS (13.10, `docs/SPOILS_ECONOMY_V2.md` «Платёжный слой», `src/lib/spoils-pay`):
     `GET /api/spoils/pay/<id>` (интент, перепроверка на чейне), `POST …/<id>/prepare` (транзакция для привязанного кошелька),
     `POST …/<id>/confirm` (`signedTx` или `signature` → проверка на чейне → выдача), `POST /api/idos/pay/<id>` (оплата с баланса
