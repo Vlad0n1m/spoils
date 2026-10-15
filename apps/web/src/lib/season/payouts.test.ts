@@ -45,11 +45,12 @@ import { sql } from "drizzle-orm";
 import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { INTEGRITY, SEASON_RULES, canonicalJson } from "@extract/shared";
 import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
-import { linkGone, setPayoutDest } from "../integrity/payout-dest";
+import { linkGone, payoutDestLocks, setPayoutDest } from "../integrity/payout-dest";
 import { seasonLocks } from "../integrity/season-clock";
 import { listSeasons, resetSeasonCache, type SeasonInfo } from "./config";
 import { endedSeasons, expirePayouts, finalizeSeason, fundCarry, fundSnapshot, goProvisional, nftMetadata, resultsSeason, runSeasonFinal, seasonResultsView, seasonWeekDates, storedManifest } from "./final";
 import { myPrizes } from "./my-prizes";
+import { MergeRefused, executeMerge } from "../account/merge";
 import { pinReplay, releaseWeeklyPins, weeklyPinRef } from "../integrity/replay-pins";
 import { lastFullSeasonWeek, lastFullWeek, runIntegrity, weeklyPinTargets } from "../integrity/run";
 import {
@@ -883,6 +884,52 @@ describe("a SPOILS address changed after the Final waits for Vlad (GS Z-6), what
     assert.equal((await seasonPayouts(db, "s1", { ids: [r.get(held.id)!.id] }))[0]!.holdReason, "dest_changed");
     assert.deepEqual(await setPayoutHold(db, admin, s, { id: r.get(held.id)!.id, hold: false, note: "checked" }), { ok: true, status: "draft" });
     assert.equal((await seasonPayouts(db, "s1", { ids: [r.get(held.id)!.id] }))[0]!.dest, `sol:${w4}`);
+  });
+});
+
+describe("the address routes judge a change by the season still paying (payoutDestLocks), not only the running one", () => {
+  test("season 2 runs, season 1 is under review: a change raises season 1's Z-6 flag — the share is kept at the Final and held for the check", async () => {
+    const s = await seasonRow();
+    const keep = await eligible({ walletAt: null });
+    await withIdos(keep.id); // an iDos address by T−14
+    const other = await eligible();
+    const g = await guild("PDL", [keep.id, other.id]);
+    for (const u of [keep.id, other.id]) await earn(u, g, 1_000);
+    const START2 = END;
+    await db.execute(sql`insert into seasons (id, name, starts_at, ends_at, rules_version, roster_lock_at, status)
+      values ('s2', 'Season 2', ${new Date(START2)}, ${new Date(START2 + SEASON_RULES.LENGTH_DAYS * DAY)}, '1.0-draft', ${new Date(START2 + (SEASON_RULES.LENGTH_DAYS - SEASON_RULES.ROSTER_LOCK_DAYS) * DAY)}, 'live')`);
+    resetSeasonCache();
+    const at = T.draftAt + DAY; // season 2 has started; season 1's review runs
+    const locks = await payoutDestLocks(db, at);
+    assert.deepEqual(locks.map((l) => l.seasonId), ["s1"], "season 1 is still paying: its locks, not season 2's");
+    // The player switches to a wallet during the review (a re-auth in the route; here the lib).
+    await linkWallet(keep.id, at);
+    const r = await setPayoutDest(db, keep.id, "sol", locks, new Date(at));
+    assert.ok(r.ok && r.changed && r.flagged);
+    assert.equal(r.ok && r.dto.lockAt, new Date(WLOCK).toISOString(), "the dialog shows season 1's T−14");
+    await toFinal(s, 20_000n * SPOILS);
+    const m = (await storedManifest(db, s, "final"))!.body;
+    assert.ok(spoilsOf(m, keep.id) && BigInt(spoilsOf(m, keep.id)!.amount!) > 0n, "an address by T−14, changed during the review: the share stays");
+    const row = (await seasonPayouts(db, "s1", { kind: "spoils" })).find((x) => x.userId === keep.id)!;
+    assert.deepEqual([row.status, row.holdReason], ["held", "payout_dest_flag"]);
+    // After season 1's payout window only season 2 counts (its T−14 not reached: nothing is flagged).
+    const later = await payoutDestLocks(db, END + (SEASON_RULES.FINAL_DAYS + SEASON_RULES.PRIZE.UNCLAIMED_DAYS + 1) * DAY);
+    assert.deepEqual(later.map((l) => l.seasonId), ["s2"]);
+  });
+
+  test("the merge lock of a season under review holds while the next season runs (GS §5.7: from T−21 until the payout)", async () => {
+    await seasonRow();
+    const member = await eligible();
+    const g = await guild("MRG", [member.id]);
+    await earn(member.id, g, 1_000);
+    const alt = await user(1);
+    await db.execute(sql`insert into seasons (id, name, starts_at, ends_at, rules_version, roster_lock_at, status)
+      values ('s2', 'Season 2', ${new Date(END)}, ${new Date(END + SEASON_RULES.LENGTH_DAYS * DAY)}, '1.0-draft', ${new Date(END + (SEASON_RULES.LENGTH_DAYS - SEASON_RULES.ROSTER_LOCK_DAYS) * DAY)}, 'live')`);
+    resetSeasonCache();
+    // Season 2 is the running one (seasonNow); season 1's top-10 roster is still locked until its Final.
+    await assert.rejects(executeMerge(db, member.id, alt, new Date(T.draftAt + DAY)), (e: unknown) => e instanceof MergeRefused && e.code === "season_lock");
+    // After season 1's Final window the lock is over.
+    await executeMerge(db, member.id, alt, new Date(END + (SEASON_RULES.FINAL_DAYS + 1) * DAY));
   });
 });
 
