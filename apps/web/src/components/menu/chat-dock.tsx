@@ -29,7 +29,7 @@
  * CHAT.POLL.CLIENT_FOLDED_GAP_MS, and unfolding polls at once). Badges come from /api/party (chat:
  * guild, party, mentions) while it does not run.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { CHAT, chatBadgeText, type ChatChannelKind } from "@extract/shared";
@@ -239,9 +239,10 @@ export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: s
     };
   }, [active, client]);
 
-  // The channel read now — the one on top: a GuildChat pane's Guild channel (on PC the panel covers the open dock),
-  // the phone drawer's tab (it covers the panel), else the open dock's tab (dockLoop).
-  useEffect(() => client.setActive(loop.reading), [loop.reading, client]);
+  // The channels read now — every one on screen (dockLoop): the open dock's or drawer's tab and, beside it on PC (the
+  // panel opens on the right, the dock stays in view), a GuildChat pane's Guild channel.
+  const readingKey = loop.reading.join(",");
+  useEffect(() => client.setActive(readingKey ? readingKey.split(",") : null), [readingKey, client]);
 
   // The phone drawer covers the screen: it closes to show the panel. The PC dock stays (under the panel).
   const openLink = useCallback(
@@ -387,18 +388,48 @@ export function GuildChat({ guildTag }: { guildTag: string }) {
     client.repoll();
   }, [guildTag, client]);
   const sheet = keyboardSheet(vv, typeof document === "undefined" ? 0 : document.documentElement.clientHeight, desktop);
+  // The panel's drawer keeps its entry animation's transform, which makes it the box `fixed` is measured from: the sheet
+  // is placed in viewport terms through that box's origin.
+  const box = useRef<HTMLElement>(null);
+  const [origin, setOrigin] = useState({ x: 0, y: 0, w: 0 });
+  const sheetTop = sheet?.top ?? null;
+  const sheetHeight = sheet?.height ?? null;
+  useLayoutEffect(() => {
+    if (sheetTop === null || !box.current) return;
+    const o = fixedOrigin(box.current);
+    setOrigin((p) => (p.x === o.x && p.y === o.y && p.w === o.w ? p : o));
+  }, [sheetTop, sheetHeight]);
   return (
     <section
+      ref={box}
       aria-label="Guild chat"
       className={clsx(
-        "flex min-h-0 flex-1 flex-col overflow-hidden border-black bg-[#0d111b]/95 text-white",
-        sheet ? "fixed inset-x-0 z-[60] border-y-[3px] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]" : "rounded-2xl border-[3px]",
+        "flex min-h-0 flex-1 flex-col overflow-hidden border-black text-white",
+        sheet ? "fixed z-[60] border-y-[3px] bg-[#0d111b] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]" : "rounded-2xl border-[3px] bg-[#0d111b]/95",
       )}
-      style={sheet ? { top: sheet.top, height: sheet.height } : undefined}
+      style={sheet ? { top: sheet.top - origin.y, left: -origin.x, width: origin.w || "100vw", height: sheet.height } : undefined}
     >
       <ChatPanel snap={snap} tab="guild" channel={channel} inputRef={inputRef} only emptyOverride={channel ? undefined : snap.channels.length > 0 ? "Loading guild chat…" : ""} />
     </section>
   );
+}
+
+/**
+ * Where a `position: fixed` element inside `el`'s ancestors is measured from: the nearest ancestor with a transform,
+ * filter, perspective, backdrop filter, paint containment or such a will-change (it becomes the containing block), else
+ * the viewport; and the viewport's width.
+ */
+function fixedOrigin(el: HTMLElement): { x: number; y: number; w: number } {
+  const w = document.documentElement.clientWidth;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    const bf = (cs as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter || (cs as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter || "none";
+    if (cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none" || bf !== "none" || /paint|layout|strict|content/.test(cs.contain) || /transform|filter|perspective/.test(cs.willChange)) {
+      const r = p.getBoundingClientRect();
+      return { x: r.left + p.clientLeft, y: r.top + p.clientTop, w };
+    }
+  }
+  return { x: 0, y: 0, w };
 }
 
 // ---------------------------------------------------------------------------- the panel (tabs, lines, input)

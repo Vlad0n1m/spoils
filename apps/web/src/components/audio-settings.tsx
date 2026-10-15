@@ -143,7 +143,8 @@ export function AudioSettingsButton({ className, align = "right", direction = "d
           aria-label="Audio settings"
           onKeyDown={stopGameKeys}
           className={clsx(
-            "toon-panel absolute z-50 w-[min(18rem,calc(100vw-2rem))] p-4 text-white",
+            // A phone held sideways is shorter than the panel: it scrolls inside instead of running off the screen.
+            "toon-panel absolute z-50 max-h-[calc(100dvh-4.5rem)] w-[min(18rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain p-4 text-white",
             align === "right" ? "right-0" : "left-0",
             direction === "down" ? "top-full mt-2" : "bottom-full mb-2",
           )}

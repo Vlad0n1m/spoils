@@ -310,29 +310,68 @@ describe("ChatClient: the dock's poll loop (HW §11.2)", () => {
 describe("dockLoop: when the lobby chat polls (HW §11.6; WP-14 client — the Guild panel's chat in place)", () => {
   const base: DockView = { session: "user", hidden: false, visible: true, desktop: false, open: false, embeds: 0, tabKey: "g:eu1", guildKey: "guild:g1" };
   test("phone: only the open drawer polls; PC: the dock always (folded without a pane)", () => {
-    assert.deepEqual(dockLoop(base), { active: false, folded: false, reading: null });
-    assert.deepEqual(dockLoop({ ...base, open: true }), { active: true, folded: false, reading: "g:eu1" });
-    assert.deepEqual(dockLoop({ ...base, desktop: true }), { active: true, folded: true, reading: null });
-    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true }), { active: true, folded: false, reading: "g:eu1" });
+    assert.deepEqual(dockLoop(base), { active: false, folded: false, reading: [] });
+    assert.deepEqual(dockLoop({ ...base, open: true }), { active: true, folded: false, reading: ["g:eu1"] });
+    assert.deepEqual(dockLoop({ ...base, desktop: true }), { active: true, folded: true, reading: [] });
+    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true }), { active: true, folded: false, reading: ["g:eu1"] });
   });
-  test("a GuildChat pane: the client runs unfolded (a phone too) and the Guild channel is read; the open drawer wins", () => {
-    assert.deepEqual(dockLoop({ ...base, embeds: 1 }), { active: true, folded: false, reading: "guild:g1" });
-    assert.deepEqual(dockLoop({ ...base, desktop: true, embeds: 1 }), { active: true, folded: false, reading: "guild:g1" });
-    assert.deepEqual(dockLoop({ ...base, embeds: 1, open: true }), { active: true, folded: false, reading: "g:eu1" });
-    assert.equal(dockLoop({ ...base, embeds: 1, guildKey: null }).reading, null, "no guild channel yet: nothing is marked read");
+  test("a GuildChat pane: the client runs unfolded (a phone too) and the Guild channel is read; the phone drawer covers it", () => {
+    assert.deepEqual(dockLoop({ ...base, embeds: 1 }), { active: true, folded: false, reading: ["guild:g1"] });
+    assert.deepEqual(dockLoop({ ...base, desktop: true, embeds: 1 }), { active: true, folded: false, reading: ["guild:g1"] });
+    assert.deepEqual(dockLoop({ ...base, embeds: 1, open: true }), { active: true, folded: false, reading: ["g:eu1"] });
+    assert.deepEqual(dockLoop({ ...base, embeds: 1, guildKey: null }).reading, [], "no guild channel yet: nothing is marked read");
   });
-  test("PC: the Guild panel covers the open dock — its Guild channel is read, not the dock's hidden tab", () => {
-    // The dock stays open under the panel's dim: Global must not be marked read while hidden, and the Guild badge clears.
-    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true, embeds: 1 }), { active: true, folded: false, reading: "guild:g1" });
-    assert.equal(dockLoop({ ...base, desktop: true, open: true, embeds: 1, guildKey: null }).reading, null);
-    // The panel closed: the open dock's tab again.
-    assert.equal(dockLoop({ ...base, desktop: true, open: true, embeds: 0 }).reading, "g:eu1");
+  test("PC: the open dock stays in view beside the Guild panel — both its tab and the pane's Guild channel are read", () => {
+    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true, embeds: 1 }), { active: true, folded: false, reading: ["g:eu1", "guild:g1"] });
+    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true, embeds: 1, tabKey: "guild:g1" }).reading, ["guild:g1"], "the dock on Guild too: once");
+    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true, embeds: 1, guildKey: null }).reading, ["g:eu1"]);
+    // The panel closed: the open dock's tab only.
+    assert.deepEqual(dockLoop({ ...base, desktop: true, open: true, embeds: 0 }).reading, ["g:eu1"]);
   });
   test("never in a raid, on a hidden tab or without a session", () => {
     for (const v of [{ hidden: true }, { visible: false }, { session: "anon" as const }]) {
       assert.equal(dockLoop({ ...base, desktop: true, open: true, embeds: 1, ...v }).active, false, JSON.stringify(v));
     }
     assert.equal(dockLoop({ ...base, session: "guest", open: true }).active, true, "a guest reads Global and the feed");
+  });
+});
+
+describe("setActive: every channel on screen is read (PC: the dock's tab and the Guild panel's chat)", () => {
+  test("both clear their unread, neither counts new lines, and one poll reports both as seen", async () => {
+    const GK = "guild:g1";
+    const two = (cursor: number, lines: Record<string, ChatLineDto[]>): Partial<PollResult> => ({
+      serverTime: 0,
+      channels: { [G]: { lines: lines[G] ?? [], cursor }, [GK]: { lines: lines[GK] ?? [], cursor } },
+      info: {
+        channels: [
+          { key: G, kind: "global", write: { ok: true }, slow: null },
+          { key: GK, kind: "guild", write: { ok: true }, slow: null },
+        ],
+        feedHideName: false,
+        guest: false,
+      },
+    });
+    const env = new Env([
+      { body: two(2, { [G]: [line(1, "hi")], [GK]: [line(2, "yo")] }) },
+      { body: two(4, { [G]: [line(3, "new global")], [GK]: [line(4, "new guild")] }) },
+      { body: two(5, { [G]: [line(5, "unseen")] }) },
+      { body: two(5, {}) },
+    ]);
+    env.client.setActive([G, GK]);
+    await env.run();
+    const snap = env.client.getSnapshot();
+    assert.equal(snap.unread[G] ?? 0, 0);
+    assert.equal(snap.unread[GK] ?? 0, 0);
+    const seen = env.urls.map((u) => new URL(u, "http://x").searchParams.get("seen"));
+    assert.equal(seen[1], `${G}@1,${GK}@2`, "the second poll reports both channels");
+    assert.equal(seen[2], `${G}@3,${GK}@4`);
+    assert.equal(seen[3], `${G}@5`, "only what moved");
+    // One channel left the screen: its new lines count again.
+    env.client.setActive(GK);
+    const env2 = new Env([{ body: two(2, { [G]: [line(1)], [GK]: [line(2)] }) }, { body: two(3, { [G]: [line(3, "while hidden")] }) }]);
+    env2.client.setActive([GK]);
+    await env2.run();
+    assert.equal(env2.client.getSnapshot().unread[G], 1);
   });
 });
 

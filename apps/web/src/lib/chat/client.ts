@@ -62,17 +62,19 @@ export interface DockView {
 /**
  * The dock's loop rule (HW §11.2, §11.6, §11.7): the client runs in the lobby on a visible tab when the PC dock shows
  * (folded or open), the drawer is open or a GuildChat pane is mounted (a phone too); it polls folded only for the
- * folded PC dock with no pane. The channel read now is the one on top: on a phone the open drawer covers the Guild
- * panel (its tab is read); on PC the panel covers the dock (the dock stays open under the panel's dim), so a pane's
- * Guild channel is read, not the hidden dock tab.
+ * folded PC dock with no pane. `reading` — every channel on screen now: on PC the Guild panel opens on the right and
+ * the open dock stays in view at the bottom left, so both the dock's tab and the pane's Guild channel are read; on a
+ * phone the open drawer covers the panel, so only its tab is.
  */
-export function dockLoop(v: DockView): { active: boolean; folded: boolean; reading: string | null } {
+export function dockLoop(v: DockView): { active: boolean; folded: boolean; reading: string[] } {
   const embedded = v.embeds > 0;
-  const paneOnTop = embedded && (v.desktop || !v.open);
+  const reading: string[] = [];
+  if (v.open && v.tabKey) reading.push(v.tabKey);
+  if (embedded && (v.desktop || !v.open) && v.guildKey && !reading.includes(v.guildKey)) reading.push(v.guildKey);
   return {
     active: v.session !== "anon" && !v.hidden && v.visible && (v.desktop || v.open || embedded),
     folded: v.desktop && !v.open && !embedded,
-    reading: paneOnTop ? v.guildKey : v.open ? v.tabKey : null,
+    reading,
   };
 }
 
@@ -145,7 +147,7 @@ export class ChatClient {
   private nap: { ctrl: AbortController; kickable: boolean; gap: boolean } | null = null;
   /** The PC dock is folded: polls start CHAT.POLL.CLIENT_FOLDED_GAP_MS apart. */
   private folded = false;
-  private active: string | null = null;
+  private active = new Set<string>();
   private readonly seenSent = new Map<string, number>();
   private loopDone: Promise<void> | null = null;
 
@@ -173,14 +175,27 @@ export class ChatClient {
     for (const f of this.subs) f();
   }
 
-  /** The tab the player looks at: its unread count clears, its newest line is reported as read. */
-  setActive(channel: string | null): void {
-    this.active = channel;
-    if (!channel) return;
-    const patch: Partial<ChatSnapshot> = {};
-    if ((this.snap.unread[channel] ?? 0) > 0) patch.unread = { ...this.snap.unread, [channel]: 0 };
-    if (!this.snap.viewed[channel]) patch.viewed = { ...this.snap.viewed, [channel]: true };
-    if (Object.keys(patch).length) this.set(patch);
+  /**
+   * The channels the player looks at now (the dock's tab, the Guild panel's chat — dockLoop `reading`): their unread
+   * counts clear, their newest lines are reported as read.
+   */
+  setActive(channels: string | readonly string[] | null): void {
+    const list = channels === null ? [] : typeof channels === "string" ? [channels] : channels;
+    this.active = new Set(list);
+    const unread = { ...this.snap.unread };
+    const viewed = { ...this.snap.viewed };
+    let changed = false;
+    for (const ch of list) {
+      if ((unread[ch] ?? 0) > 0) {
+        unread[ch] = 0;
+        changed = true;
+      }
+      if (!viewed[ch]) {
+        viewed[ch] = true;
+        changed = true;
+      }
+    }
+    if (changed) this.set({ unread, viewed });
   }
 
   get isRunning(): boolean {
@@ -272,15 +287,16 @@ export class ChatClient {
   }
 
   private seenParam(): string {
-    const ch = this.active;
-    if (!ch) return "";
-    const lines = this.snap.lines[ch];
-    const newest = lines?.length ? lines[lines.length - 1]!.id : 0;
-    if (newest > (this.seenSent.get(ch) ?? 0)) {
-      this.seenSent.set(ch, newest);
-      return `&seen=${encodeURIComponent(`${ch}@${newest}`)}`;
+    const seen: string[] = [];
+    for (const ch of this.active) {
+      const lines = this.snap.lines[ch];
+      const newest = lines?.length ? lines[lines.length - 1]!.id : 0;
+      if (newest > (this.seenSent.get(ch) ?? 0)) {
+        this.seenSent.set(ch, newest);
+        seen.push(`${ch}@${newest}`);
+      }
     }
-    return "";
+    return seen.length ? `&seen=${encodeURIComponent(seen.join(","))}` : "";
   }
 
   private apply(r: PollResult): void {
@@ -293,7 +309,7 @@ export class ChatClient {
       if (page.gap) gaps[ch] = true;
       const before = lines[ch] ?? [];
       lines[ch] = mergeLines(before, page.lines);
-      if (!first && ch !== this.active) {
+      if (!first && !this.active.has(ch)) {
         const fresh = page.lines.filter((l) => !l.mine && l.kind !== "system" && !before.some((b) => b.id === l.id)).length;
         if (fresh > 0) unread[ch] = (unread[ch] ?? 0) + fresh;
       }
@@ -369,6 +385,11 @@ export class ChatClient {
       let body: PollResult | null = null;
       if (res.ok) body = (await res.json().catch(() => null)) as PollResult | null;
       if (!alive()) break;
+      // refresh() / repoll() aimed at this request: its end is no failure; the flag never outlives the request.
+      if (this.refreshing) {
+        this.refreshing = false;
+        if (!body) continue;
+      }
       if (!body) {
         this.fail("reconnecting");
         await this.wait(this.backoff, true);
