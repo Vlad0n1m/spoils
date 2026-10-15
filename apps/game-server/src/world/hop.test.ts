@@ -432,6 +432,21 @@ test("room A ends with a reserved and a committed hop: inflight MIA by the leg, 
   assert.deepEqual(mA.ledgerGaps(), []);
 });
 
+test("the commit's answer lands after A's wipe: the client still gets TRANSIT, the ledger resolves once", async () => {
+  const W = new World([A, B]);
+  const mA = W.room(A).m;
+  const p = W.enter(A, "u12");
+  W.w.fault("commit", "drop_request", 1);
+  W.gate(p, A, B);
+  await W.until(() => !!p.transit);
+  // The wipe while the retry is pending (strict ledger: a second resolution would throw).
+  mA.wipe();
+  assert.equal(mA.report!.inflight!.length, 1);
+  await W.until(() => W.transits.has("u12"), 5_000);
+  assert.deepEqual(mA.ledgerGaps(), []);
+  assert.equal(mA.ledger.anomalies.length, 0);
+});
+
 test("room A ends with a frozen hop W did answer recently: MIA by its attached leg", async () => {
   const W = new World([A, B]);
   const mA = W.room(A).m;

@@ -395,7 +395,10 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
           continue;
         }
         const find = finds.get(uid);
-        if ((find || alphaFound.has(uid) || firstRaidFound.has(uid)) && isUuid(s.uid)) {
+        // HW §7.5: a find a hop already gave a row (in_raid in this room) goes the usual way (applyMove below), never
+        // created twice nor dropped.
+        const carried = legNo > 0 && isUuid(s.uid) && (find || alphaFound.has(uid) || firstRaidFound.has(uid)) ? await lockItem(tx, s.uid) : null;
+        if ((find || alphaFound.has(uid) || firstRaidFound.has(uid)) && isUuid(s.uid) && !(carried && carried.state === "in_raid" && carried.matchId === report.matchId)) {
           const first = firstRaidFound.has(uid);
           const kind: FindKind = find ? MINT_FIND : first ? FIRST_RAID_FIND : ALPHA_FIND;
           const made = await createFind(tx, s, user!.id, report.matchId, ref, kind, find ?? null, now, undefined, raid.world_id);

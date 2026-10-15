@@ -829,6 +829,8 @@ describe("the session at its final exit (HW §7.5)", () => {
         { uid: find, def: "smg", qty: 1, rarity: 2, dur: 100 },
       ],
       lost: [],
+      // A server that lists the carried find again as a find: the row a hop made goes the usual way, never twice.
+      finds: [{ uid: find, src: "mint", cls: "tradable", tier: 3, by: p.userId, entry: e, atMs: 2 * MIN }],
     }), new Date(NOW + 9 * MIN));
     assert.equal(x.status, "applied");
     it = await itemRow(find);

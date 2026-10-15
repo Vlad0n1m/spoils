@@ -1044,6 +1044,12 @@ export class Match {
    */
   transferOut(rt: PlayerRuntime, msg: TransitMsg): void {
     rt.transit = null;
+    // The room already ended (its end report listed the raider in `inflight` and resolved what it carried): only the
+    // client is told where it goes.
+    if (this.ended) {
+      if (rt.userId) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+      return;
+    }
     const carried = carriedItems(rt).map((c) => c.item);
     for (const it of carried) this.ledger.resolve(it, "transferred");
     // A room key carried off this tile is junk elsewhere: its locked room frees the stash reserve.
