@@ -23,6 +23,7 @@ import {
   type WorldEventReport,
   type HopAbortRequest,
   type HopArriveRequest,
+  type HopCorruptRequest,
   type HopCommitRequest,
   type HopReserveRequest,
   type TransitSnapshot,
@@ -325,7 +326,7 @@ const legKillSchema = z
   })
   .strict();
 const tierMsSchema = z.tuple([roomMs, roomMs, roomMs, roomMs]);
-const legBossHitSchema = z.object({ bossId: z.string().min(1).max(64), kind: bossKind.optional(), tier, dmgBps: z.number().int().min(0).max(10_000) }).strict();
+const legBossHitSchema = z.object({ bossId: z.string().min(1).max(120), kind: bossKind.optional(), tier, dmgBps: z.number().int().min(0).max(10_000) }).strict();
 const legSchema = z
   .object({
     legNo: z.number().int().min(0).max(1000),
@@ -414,6 +415,7 @@ export const transitSnapshotSchema = z
     creditedTiers: z.number().int().min(0).max(0xff),
     gateFlags: z.number().int().min(0).max(0xff),
     firstCrossing: z.object({ step: z.number().int().min(0).max(3), opened: z.number().int().min(0).max(99) }).strict().optional(),
+    arrivals: z.array(z.string().max(24)).max(256).optional(),
     leg: legSchema,
     itemsHash: z.string().regex(/^[0-9a-f]{8}$/),
   })
@@ -439,3 +441,12 @@ export const hopReserveRequestSchema = z
 export const hopCommitRequestSchema = z.object({ hopId: uuid, snapshot: transitSnapshotSchema }).strict() as unknown as z.ZodType<HopCommitRequest>;
 export const hopAbortRequestSchema = z.object({ hopId: uuid, entryId: uuid, fromMatch: uuid }).strict() satisfies z.ZodType<HopAbortRequest>;
 export const hopArriveRequestSchema = z.object({ hopId: uuid, matchId: uuid, by: z.enum(["client", "server"]) }).strict() satisfies z.ZodType<HopArriveRequest>;
+export const hopCorruptRequestSchema = z
+  .object({
+    hopId: uuid,
+    matchId: uuid,
+    reason: z.enum(["items_hash", "ids"]),
+    got: z.string().max(16).optional(),
+    want: z.string().max(16).optional(),
+  })
+  .strict() satisfies z.ZodType<HopCorruptRequest>;

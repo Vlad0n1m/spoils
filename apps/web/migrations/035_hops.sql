@@ -9,8 +9,11 @@
 --   raid_legs    one row per leg (a session's stay in one room): entered_at / left_at by W's clock (onMapMs of the
 --                session = Σ of them, HW §7.5), the leg report of a closed leg (stats, tierMs, kills, boss hits).
 --   raid_kills   the kills of every leg (entry_id, leg_no, seq): the victim's session and the kill time (GS P-7).
+--   raid_boss_hits  the bosses every leg hit (entry_id, leg_no, boss_id): the boss's life in its room, its tier and the
+--                session's damage share (GS P-6); the session's boss row merges them by boss_id (one boss life — one
+--                hit, the highest share), so a boss two legs list never counts twice.
 --   pvp_kills    + killer_guild_id, victim_guild_id (the guild snapshots of the two sessions), victim_entry_id,
---                victim_stake_cents, victim_dmg, tile_key, tier, killed_at.
+--                victim_stake_cents, victim_dmg, tile_key, tier, killed_at, leg_no (the killer's leg: raid_kills.leg_no).
 --   users.first_crossing_at   `First crossing` done and its bound evac flare granted (HW §8.5): once a player.
 -- No FK between packages (plan §0.2).
 --
@@ -85,6 +88,18 @@ create table if not exists raid_kills (
 );
 create index if not exists raid_kills_victim_idx on raid_kills (victim_id, at);
 
+create table if not exists raid_boss_hits (
+  entry_id uuid not null,
+  leg_no smallint not null,
+  boss_id text not null,
+  match_id uuid not null,
+  kind text,
+  tier smallint not null,
+  dmg_bps integer not null default 0,
+  at timestamp with time zone not null default now(),
+  constraint raid_boss_hits_entry_id_leg_no_boss_id_pk primary key (entry_id, leg_no, boss_id)
+);
+
 alter table pvp_kills add column if not exists killer_guild_id uuid;
 alter table pvp_kills add column if not exists victim_guild_id uuid;
 alter table pvp_kills add column if not exists victim_entry_id uuid;
@@ -93,6 +108,7 @@ alter table pvp_kills add column if not exists victim_dmg integer;
 alter table pvp_kills add column if not exists tile_key text;
 alter table pvp_kills add column if not exists tier smallint;
 alter table pvp_kills add column if not exists killed_at timestamp with time zone;
+alter table pvp_kills add column if not exists leg_no smallint;
 
 alter table users add column if not exists first_crossing_at timestamp with time zone;
 

@@ -58,7 +58,7 @@ import { enqueueSpoilsGrants } from "../idos/spoils-grants";
 import { awardSessionPoints } from "../season/award";
 import { FIRST_CROSSING, HOP, hexLayout, layoutTile, tierName, type EndTransit, type InflightHop } from "@extract/shared";
 import { postFeed, type FeedPost } from "../world/events";
-import { closeFinalLeg, mergeSessionReport, sessionKills, sessionLegs, sessionOnMapMs, type SessionVictim } from "./legs";
+import { closeFinalLeg, firstCrossingLegsOk, legRoomEnds, mergeSessionReport, sessionBossHits, sessionKills, sessionLegs, sessionOnMapMs, type SessionVictim } from "./legs";
 import { expireHopTx } from "./hop";
 
 /**
@@ -187,6 +187,8 @@ type EntryRow = {
   leg_no: number;
   tile_key: string | null;
   world_id: string | null;
+  /** The entry's stored answer (WP-8: `firstCrossing` — the session was offered the quest at its lobby entry). */
+  response: { firstCrossing?: boolean } | null;
 };
 
 /** Loot v2: why a lost item was destroyed (HW §10.12 item_events.reason). */
@@ -279,7 +281,7 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
     // tag always has the snapshot; one without a tag had no guild at entry.
     const er = await tx.execute<EntryRow>(sql`
       select e.entry_id, e.match_id, e.cycle_id, e.user_id, e.loadout_id, e.guest, e.free_kit, e.status, e.risk_units, e.created_at,
-        e.leg_no, e.tile_key, e.world_id,
+        e.leg_no, e.tile_key, e.world_id, e.response,
         coalesce(e.guild_id, (
           select m.guild_id from guild_members m join guilds g on g.id = m.guild_id
           where e.guild_id is null and not e.guest and e.response->>'guild' = g.tag and g.disbanded_at is null
@@ -540,7 +542,12 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
       await grantBossTrophies(tx, user!.id, report.bossTrophies ?? [], now);
       // `First crossing` (HW §8.5, WP-8): done — crossed to T2, opened the marked containers, came back to T1 and
       // extracted — one bound evac flare, once a player.
-      if (live && report.exit === "extract" && report.firstCrossing === FIRST_CROSSING.DONE) await grantFirstCrossing(tx, user!.id, now);
+      // W checks the route itself (raid_legs): the session crossed into a NEWBIE.FIRST_CROSSING_TIER tile with
+      // NEWBIE.FIRST_CROSSING_MIN_LEFT_MS or more to its wipe and ends on T1 — the host's word alone grants nothing.
+      if (live && hex && report.exit === "extract" && report.firstCrossing === FIRST_CROSSING.DONE && entry.response?.firstCrossing === true) {
+        if (firstCrossingLegsOk(await sessionLegs(tx, entryId), await legRoomEnds(tx, entryId))) await grantFirstCrossing(tx, user!.id, now);
+        else console.warn(`[raids/exit] ${report.matchId} ${report.userId}: First crossing reported done, the legs say otherwise (no flare)`);
+      }
       xp = r.total + quests.xp;
       xpLines = quests.completed.length > 0 ? [...r.lines, { key: "quest", qty: quests.completed.length, xp: quests.xp }] : r.lines;
       xpGrind = r.grind;
@@ -574,7 +581,8 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
             ? {
                 hex: {
                   legs: hexLegs.map((l) => ({ no: l.legNo + 1, tier: Math.max(1, Math.min(4, l.tier ?? 1)) as TileTier, ms: Math.max(0, (l.leftAt ?? now.getTime()) - l.enteredAt) })),
-                  bossHits: hexLegs.flatMap((l) => (l.leg?.bossHits ?? []).map((b) => ({ tier: b.tier, share: Math.max(0, Math.min(1, b.dmgBps / 10_000)), legNo: l.legNo + 1 }))),
+                  // GS P-6 over the legs: raid_boss_hits merged by boss life (one life — one hit, the highest share).
+                  bossHits: (await sessionBossHits(tx, entryId)).map((b) => ({ bossId: b.bossId, tier: b.tier, share: b.dmgBps / 10_000, legNo: b.legNo + 1 })),
                 },
               }
             : {}),
@@ -815,6 +823,7 @@ async function recordPvpKills(
         ...(k.tileKey ? { tileKey: k.tileKey } : {}),
         ...(k.tier ? { tier: k.tier } : {}),
         ...(killedAt ? { killedAt } : {}),
+        ...(k.legNo !== undefined && Number.isFinite(k.legNo) ? { legNo: Math.max(0, Math.floor(k.legNo)) } : {}),
       })
       .returning({ id: pvpKills.id });
     if (isRanked) {
@@ -1086,7 +1095,7 @@ export interface EndResult {
  * before migration 033 is destroyed (reason void; loot v2: no pool to return it to), its loadout is
  * voided (fungibles refunded), the entry → voided.
  */
-async function voidEntryTx(
+export async function voidEntryTx(
   tx: Tx,
   matchId: string,
   e: { entry_id: string; user_id: string; loadout_id: string | null; leg_no?: number },

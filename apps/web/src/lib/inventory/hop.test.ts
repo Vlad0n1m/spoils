@@ -50,6 +50,7 @@ import { applyEnd, applyExit, voidOrphans } from "./raids";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "./test-db";
 import { enterRaid, openTileRoom } from "./world";
 import { abortHop, arriveHop, commitHop, expireStaleHops, partyHoldId, reserveHop, snapshotStakeCents } from "./hop";
+import { arriveHopChecked, corruptHop } from "./hop-corrupt";
 import { hostAssignment } from "../world/assignment";
 import { recordHeartbeat } from "../world/heartbeat";
 import { hexJoin } from "../lobby/join";
@@ -201,7 +202,7 @@ function gear(p: Player): TransitItem[] {
   ];
 }
 
-function snap(p: Player, s: { hopId: string; entryId: string; legNo: number; from: Room; fromSlot: EdgeSlot; items?: TransitItem[]; guildId?: string | null; kills?: TransitSnapshot["leg"]["kills"]; victims?: string[] }): TransitSnapshot {
+function snap(p: Player, s: { hopId: string; entryId: string; legNo: number; from: Room; fromSlot: EdgeSlot; items?: TransitItem[]; guildId?: string | null; kills?: TransitSnapshot["leg"]["kills"]; victims?: string[]; bossHits?: TransitSnapshot["leg"]["bossHits"]; bossKills?: number }): TransitSnapshot {
   const items = s.items ?? gear(p);
   const tier = L.byKey.get(s.from.key)!.tier;
   const tierMs: [number, number, number, number] = [0, 0, 0, 0];
@@ -232,11 +233,11 @@ function snap(p: Player, s: { hopId: string; entryId: string; legNo: number; fro
       tier,
       enteredAtMs: MIN,
       leftAtMs: 6 * MIN,
-      stats: { shotsFired: 4, dmgDealt: 30, containersSearched: 3, corpsesSearched: 0, bossKills: 0, npcKills: 2, guardKills: 0 },
+      stats: { shotsFired: 4, dmgDealt: 30, containersSearched: 3, corpsesSearched: 0, bossKills: s.bossKills ?? 0, npcKills: 2, guardKills: 0 },
       tierMs,
       victims: s.victims ?? [],
       kills: s.kills ?? [],
-      bossHits: [],
+      bossHits: s.bossHits ?? [],
     },
     itemsHash: itemsHashOf(items),
   };
@@ -260,10 +261,10 @@ async function reserve(p: Player, entryId: string, from: Room, to: string, legNo
 }
 
 /** reserve + commit (+ arrive in B unless `arrive` is false) of one hop; the committed answer. */
-async function hop(p: Player, entryId: string, from: Room, to: Room, legNo: number, items?: TransitItem[], now = NOW, arrive = true): Promise<{ hopId: string; res: HopCommitted }> {
+async function hop(p: Player, entryId: string, from: Room, to: Room, legNo: number, items?: TransitItem[], now = NOW, arrive = true, leg: Partial<Parameters<typeof snap>[1]> = {}): Promise<{ hopId: string; res: HopCommitted }> {
   const { hopId, res } = await reserve(p, entryId, from, to.key, legNo, {}, now);
   assert.equal(res.status, "reserved", JSON.stringify(res));
-  const c = await commitHop(db, { hopId, snapshot: snap(p, { hopId, entryId, legNo, from, fromSlot: slot(from.key, to.key), items }) }, now + 3_000);
+  const c = await commitHop(db, { hopId, snapshot: snap(p, { hopId, entryId, legNo, from, fromSlot: slot(from.key, to.key), items, ...leg }) }, now + 3_000);
   assert.equal(c.status, 200, JSON.stringify(c.res));
   if (arrive) assert.equal((await arriveHop(db, { hopId, matchId: to.matchId, by: "client" }, now + 4_000)).res.status, "arrived");
   return { hopId, res: c.res as HopCommitted };
@@ -897,25 +898,209 @@ describe("the session at its final exit (HW §7.5)", () => {
     assert.equal(rk.rows[0]!.n, 1);
   });
 
-  test("First crossing: the flag once, and only after the return to T1 with an extract", async () => {
+  test("First crossing: the flag once, and only after the return to T1 with an extract — W checks the route in the legs", async () => {
     const { a, b } = await world();
+    const fresh = async (t: number) => {
+      for (const r of [a, b]) await beat(r.matchId, r.key, r.cycle, t);
+    };
+    // Died on T2 with the quest on step 2: nothing.
     const p = await player();
     const e = await enter(p, a);
     await hop(p, e, a, b, 0);
-    // Died on T2 with the quest on step 2: nothing.
     await applyExit(db, exit(p, b.matchId, e, { exit: "dead", legNo: 1, firstCrossing: FIRST_CROSSING.RETURN }));
     assert.equal(await stackOf(p.userId, FIRST_CROSSING.REWARD_DEF), 0);
+    // The host says done, the session never crossed a gate: W's legs say no.
     const p2 = await player();
     const e2 = await enter(p2, a);
     await applyExit(db, exit(p2, a.matchId, e2, { firstCrossing: FIRST_CROSSING.DONE }));
-    assert.equal(await stackOf(p2.userId, FIRST_CROSSING.REWARD_DEF), FIRST_CROSSING.REWARD_QTY);
-    const lock = await lockLoadout(db, p2.userId, []);
-    void lock;
-    const e3 = await enter(p2, a, true);
-    await applyExit(db, exit(p2, a.matchId, e3, { firstCrossing: FIRST_CROSSING.DONE }));
-    assert.equal(await stackOf(p2.userId, FIRST_CROSSING.REWARD_DEF), FIRST_CROSSING.REWARD_QTY, "once a player");
-    const r = await db.execute<{ response: { firstCrossing?: boolean } }>(sql`select response from raid_entries where entry_id = ${e3}`);
+    assert.equal(await stackOf(p2.userId, FIRST_CROSSING.REWARD_DEF), 0, "no crossing in raid_legs: no flare");
+    // T1 → T2 (30 min left) → T1, extract: the flare, once a player.
+    const p3 = await player();
+    const e3 = await enter(p3, a);
+    await hop(p3, e3, a, b, 0);
+    await fresh(NOW + 61_000);
+    await hop(p3, e3, b, a, 1, undefined, NOW + 61_000);
+    await applyExit(db, exit(p3, a.matchId, e3, { legNo: 2, firstCrossing: FIRST_CROSSING.DONE }), new Date(NOW + 2 * MIN));
+    assert.equal(await stackOf(p3.userId, FIRST_CROSSING.REWARD_DEF), FIRST_CROSSING.REWARD_QTY);
+    await lockLoadout(db, p3.userId, []);
+    const e4 = await enter(p3, a, true);
+    const r = await db.execute<{ response: { firstCrossing?: boolean } }>(sql`select response from raid_entries where entry_id = ${e4}`);
     assert.equal(r.rows[0]!.response.firstCrossing, undefined, "done: no more First crossing");
+    await applyExit(db, exit(p3, a.matchId, e4, { firstCrossing: FIRST_CROSSING.DONE }), new Date(NOW + 3 * MIN));
+    assert.equal(await stackOf(p3.userId, FIRST_CROSSING.REWARD_DEF), FIRST_CROSSING.REWARD_QTY, "once a player");
+    // The T2 room had less than NEWBIE.FIRST_CROSSING_MIN_LEFT_MS when the session crossed into it: no flare.
+    await db.execute(sql`update raids set ends_at = ${new Date(NOW + NEWBIE.FIRST_CROSSING_MIN_LEFT_MS - MIN)} where match_id = ${b.matchId}`);
+    const p5 = await player();
+    const e5 = await enter(p5, a);
+    await fresh(NOW + 122_000);
+    await hop(p5, e5, a, b, 0, undefined, NOW + 122_000);
+    await fresh(NOW + 183_000);
+    await hop(p5, e5, b, a, 1, undefined, NOW + 183_000);
+    await applyExit(db, exit(p5, a.matchId, e5, { legNo: 2, firstCrossing: FIRST_CROSSING.DONE }), new Date(NOW + 4 * MIN));
+    assert.equal(await stackOf(p5.userId, FIRST_CROSSING.REWARD_DEF), 0, "crossed into a T2 too close to its wipe");
+  });
+});
+
+describe("bosses and kills of a session's legs (GS P-6, P-7; HW §7.5)", () => {
+  async function season() {
+    const start = Math.floor(NOW / 86_400_000) * 86_400_000 - 7 * 86_400_000;
+    await db.execute(sql`
+      insert into seasons (id, name, starts_at, ends_at, rules_version, status)
+      values ('hopS', 'Season hop', ${new Date(start)}, ${new Date(start + 100 * 86_400_000)}, '1.0-draft', 'live')`);
+    resetSeasonCache();
+  }
+  async function route4(p: Player, e: string, rooms: { c: Room; d: Room; t3: Room }, legs: Array<Partial<Parameters<typeof snap>[1]>>) {
+    const { c, d, t3 } = rooms;
+    const fresh = async (t: number) => {
+      for (const r of [c, d, t3]) await beat(r.matchId, r.key, r.cycle, t);
+    };
+    // C (T1, leg 0) → T3 (leg 1) → D (T2, leg 2) → C (leg 3): four legs.
+    await hop(p, e, c, t3, 0, undefined, NOW, true, legs[0] ?? {});
+    await fresh(NOW + 61_000);
+    await hop(p, e, t3, d, 1, undefined, NOW + 61_000, true, legs[1] ?? {});
+    await fresh(NOW + 122_000);
+    await hop(p, e, d, c, 2, undefined, NOW + 122_000, true, legs[2] ?? {});
+  }
+  async function rooms() {
+    await hostAssignment(db, { host: HOST, world: W, digest: META.worldDigest }, NOW);
+    return { c: await room(C), d: await room(D), t3: await room(T3) };
+  }
+  async function bossRows(userId: string) {
+    const r = await db.execute<{ raw_points: number; points: number; tier: number; leg_no: number; zero_reason: string | null }>(sql`
+      select raw_points, points, tier, leg_no, zero_reason from season_points where source = 'boss' and user_id = ${userId}`);
+    return r.rows.map((x) => ({ raw: Number(x.raw_points), points: Number(x.points), tier: Number(x.tier), legNo: Number(x.leg_no) }));
+  }
+
+  test("a session of 4 legs with one boss gives 1 boss — also when two legs list the same boss life", async () => {
+    await season();
+    const rs = await rooms();
+    const p = await player();
+    const e = await enter(p, rs.c);
+    const boss = { bossId: `${rs.t3.matchId}#n7`, kind: "warden" as const, tier: 3 as const, dmgBps: 10_000 };
+    // The Warden falls on T3 in leg 1; leg 2 (D) lists the same life again (a room counting the session's damage by its
+    // entry would): one boss life.
+    await route4(p, e, rs, [{}, { bossKills: 1, bossHits: [boss] }, { bossHits: [boss] }]);
+    const x = await applyExit(db, exit(p, rs.c.matchId, e, { legNo: 3, bossHits: [] }), new Date(NOW + 4 * MIN));
+    assert.equal(x.status, "applied");
+    const ex = await db.execute<{ boss_kills: number }>(sql`select boss_kills from raid_exits where entry_id = ${e}`);
+    assert.equal(Number(ex.rows[0]!.boss_kills), 1, "raid_exits.boss_kills: the legs' kills summed");
+    const hits = await db.execute<{ leg_no: number; boss_id: string }>(sql`select leg_no, boss_id from raid_boss_hits where entry_id = ${e} order by leg_no`);
+    assert.deepEqual(hits.rows.map((h) => [Number(h.leg_no), h.boss_id]), [[1, boss.bossId], [2, boss.bossId]], "rows by (entry, leg, boss)");
+    const rows = await bossRows(p.userId);
+    assert.equal(rows.length, 1, "one boss row a session");
+    assert.deepEqual(rows[0], { raw: 45, points: 45, tier: 3, legNo: 2 }, "BOSS_POINTS T3 × 1 — once, on the leg that met it");
+  });
+
+  test("an older room that reports boss kills but no hits: each kill is a share-1 hit on the leg's tier", async () => {
+    await season();
+    const rs = await rooms();
+    const p = await player();
+    const e = await enter(p, rs.c);
+    await route4(p, e, rs, [{}, { bossKills: 1 }, {}]);
+    await applyExit(db, exit(p, rs.c.matchId, e, { legNo: 3 }), new Date(NOW + 4 * MIN));
+    const ex = await db.execute<{ boss_kills: number }>(sql`select boss_kills from raid_exits where entry_id = ${e}`);
+    assert.equal(Number(ex.rows[0]!.boss_kills), 1);
+    assert.deepEqual(await bossRows(p.userId), [{ raw: 45, points: 45, tier: 3, legNo: 2 }]);
+    // A single-leg hex session killing a boss on T2 counts too (the host sends bossHits: [], stats.bossKills 1).
+    const q = await player();
+    const eq = await enter(q, rs.d);
+    await applyExit(db, exit(q, rs.d.matchId, eq, { stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 1, npcKills: 0, guardKills: 0 }, bossHits: [] }), new Date(NOW + 9 * MIN));
+    assert.deepEqual(await bossRows(q.userId), [{ raw: 30, points: 30, tier: 2, legNo: 1 }]);
+  });
+
+  test("a kill in leg 2 is journaled on leg 2 (pvp_kills.leg_no, the season row's leg), on that leg's tier", async () => {
+    await season();
+    const rs = await rooms();
+    const p = await player();
+    const v = await player();
+    const ev = await enter(v, rs.d);
+    const e = await enter(p, rs.c);
+    const kill = { victimUserId: v.userId, victimEntryId: ev, atMs: 3 * MIN, tier: 2 as const, victimStakeCents: 900, victimOnMapMs: 2 * MIN, victimDmgDealt: 5 };
+    await route4(p, e, rs, [{}, {}, { kills: [kill], victims: [v.userId] }]);
+    await applyExit(db, exit(p, rs.c.matchId, e, { legNo: 3 }), new Date(NOW + 4 * MIN));
+    const k = await db.execute<{ leg_no: number; tier: number }>(sql`select leg_no, tier from pvp_kills where killer_id = ${p.userId}`);
+    assert.deepEqual(k.rows.map((x) => [Number(x.leg_no), Number(x.tier)]), [[2, 2]]);
+    const sp = await db.execute<{ leg_no: number; tier: number }>(sql`select leg_no, tier from season_points where source = 'pvp' and user_id = ${p.userId}`);
+    assert.deepEqual(sp.rows.map((x) => [Number(x.leg_no), Number(x.tier)]), [[3, 2]], "season rows count legs from 1");
+  });
+});
+
+describe("a snapshot that does not add up (HW §7.6 step 8)", () => {
+  async function flagsOf(hopId: string) {
+    const r = await db.execute<{ rule: string; evidence: Record<string, { severity?: number; by?: string; kind?: string; voided?: boolean }> }>(sql`
+      select rule, evidence from integrity_flags where subject_id like ${"%@" + hopId}`);
+    return r.rows.map((x) => ({ rule: x.rule, ...x.evidence.transit_conservation }));
+  }
+
+  test("B refuses it and tells W: the A-13 flag of severity 3, the session voided — gear back, the hop closed; a repeat is ignored", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const { hopId } = await hop(p, e, a, b, 0);
+    const r = await corruptHop(db, { hopId, matchId: b.matchId, reason: "items_hash", got: "00000000", want: "11111111" }, NOW + 5_000);
+    assert.deepEqual(r, { status: "voided" });
+    assert.equal((await entryRow(e)).status, "voided");
+    for (const id of [p.rifle, p.armor, p.bp]) assert.equal((await itemRow(id)).state, "in_stash", "nothing lost to it");
+    const h = await db.execute<{ state: string; reason: string }>(sql`select state, reason from raid_hops where hop_id = ${hopId}`);
+    assert.deepEqual({ ...h.rows[0] }, { state: "arrived", reason: "corrupt" });
+    const f = await flagsOf(hopId);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]!.rule, "A-13");
+    assert.equal(f[0]!.severity, 3);
+    assert.equal(f[0]!.by, "B");
+    assert.deepEqual(await corruptHop(db, { hopId, matchId: b.matchId, reason: "items_hash" }, NOW + 6_000), { status: "ignored" });
+    // B's end later: the voided session is neither MIA nor settled again.
+    const end = await applyEnd(db, endOf(b, { entries: [] }));
+    assert.equal(end.status, "applied");
+    assert.equal((await db.execute(sql`select 1 from raid_exits where entry_id = ${e}`)).rows.length, 0);
+    assert.equal((await itemRow(p.rifle)).state, "in_stash");
+  });
+
+  test("W finds it at the arrive (the stored snapshot lost an item): refused, never handed out, settled the same way", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const { hopId } = await hop(p, e, a, b, 0, undefined, NOW, false);
+    await db.execute(sql`
+      update raid_hops set snapshot = jsonb_set(snapshot, '{items}', (snapshot->'items') - 0) where hop_id = ${hopId}`);
+    const r = await arriveHopChecked(db, { hopId, matchId: b.matchId, by: "client" }, NOW + 4_000);
+    assert.equal(r.status, 409);
+    assert.deepEqual(r.res, { status: "refused", reason: "hash_mismatch" });
+    assert.equal((await entryRow(e)).status, "voided");
+    for (const id of [p.rifle, p.armor, p.bp]) assert.equal((await itemRow(id)).state, "in_stash");
+    const f = await flagsOf(hopId);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]!.by, "W");
+    assert.equal(f[0]!.severity, 3);
+    // The client's join again: the hop is closed — no snapshot, nothing placed.
+    const again = await arriveHopChecked(db, { hopId, matchId: b.matchId, by: "client" }, NOW + 5_000);
+    assert.notEqual(again.res.status, "arrived");
+  });
+});
+
+describe("lock order (plan §5 decision 501)", () => {
+  test("a late reserve racing the commit of the same session, and two reserves into one room, never deadlock", async () => {
+    const { a, b } = await world();
+    for (let i = 0; i < 12; i++) {
+      const p = await player();
+      const q = await player();
+      const e = await enter(p, a);
+      const eq = await enter(q, a);
+      const t = NOW + i * 1_000;
+      const r = await reserve(p, e, a, B, 0, {}, t);
+      assert.equal(r.res.status, "reserved");
+      const s = snap(p, { hopId: r.hopId, entryId: e, legNo: 0, from: a, fromSlot: slot(A, B) });
+      // The same session's second reserve (a new hop id), its commit, and another raider's reserve into B, at once.
+      const [c, late, other] = await Promise.all([
+        commitHop(db, { hopId: r.hopId, snapshot: s }, t + 500),
+        reserve(p, e, a, B, 0, {}, t + 500),
+        reserve(q, eq, a, B, 0, {}, t + 500),
+      ]);
+      assert.equal(c.status, 200);
+      assert.equal(late.res.status, "denied", "one open hop a session");
+      assert.equal(other.res.status, "reserved");
+      void b;
+    }
   });
 });
 

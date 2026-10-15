@@ -1,8 +1,8 @@
 /**
  * The session a points award reads (GS §2, P-1…P-8): what the exit of one raid session brought, in the shape
  * of the hex world's session — legs with their tiers and times, kills with the tier of the tile, boss hits
- * with the damage share. WP-8 builds it from the legs of a hop session (`leg {no, tierMs[4]}`, `bossHits[]`,
- * the victim's entry id and the kill time in the exit report, GS §10); until then `steppeSummary` is the
+ * with the damage share. WP-8 builds it from the legs of a hop session (`leg {no, tierMs[4]}`, the boss lives of
+ * raid_boss_hits merged by `bossId`, the kills' tier and leg from pvp_kills, GS §10); for a Steppe exit `steppeSummary` is the
  * one-leg adapter of the Steppe exit (HEX_WORLD_PLAN WP-11 «до него — адаптер одной ноги»):
  *   - one leg, tier 1 (STEPPE_LEG_TIER): the Steppe has no depth points (P-3 is 5 + loot, as in the preseason);
  *   - each boss kill of the exit is one hit of share 1 on a boss of the room's tier (STEPPE_BUDGET.TIER, the
@@ -49,6 +49,11 @@ export interface SessionLeg {
 }
 
 export interface SessionBossHit {
+  /**
+   * The boss's life (LegBossHit.bossId, raid_boss_hits.boss_id; hex sessions): hits of one life merge into one — the
+   * highest share — so a boss two legs list counts once. Absent: the Steppe adapter's hits (one per kill).
+   */
+  bossId?: string;
   /** Tier of the tile the boss lived on. */
   tier: TileTier;
   /** Damage share of the boss's last HP life (0..1). */
@@ -137,9 +142,17 @@ export interface SteppeExit {
 
 const cnt = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
 
-/** The one-leg session of a Steppe exit (module doc). `unranked` — the exit's other kills (pvp_kills rows, not ranked). */
-export function steppeSummary(x: SteppeExit, unranked: readonly { killId: number; victimId: string }[] = [], killTier?: ReadonlyMap<number, TileTier>): SessionSummary {
-  if (x.hex && x.hex.legs.length > 0) return hexSummary(x, unranked, killTier ?? new Map());
+/**
+ * The one-leg session of a Steppe exit (module doc). `unranked` — the exit's other kills (pvp_kills rows, not ranked);
+ * `killTier` / `killLeg` — a hex session's kills by pvp_kills.id: the tier of the tile and the killer's leg (1-based).
+ */
+export function steppeSummary(
+  x: SteppeExit,
+  unranked: readonly { killId: number; victimId: string }[] = [],
+  killTier?: ReadonlyMap<number, TileTier>,
+  killLeg?: ReadonlyMap<number, number>,
+): SessionSummary {
+  if (x.hex && x.hex.legs.length > 0) return hexSummary(x, unranked, killTier ?? new Map(), killLeg ?? new Map());
   const onMapMs = cnt(x.onMapMs);
   const kills: SessionKill[] = [
     ...x.rankedKills.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: true, tier: STEPPE_LEG_TIER, legNo: 1 })),
@@ -166,16 +179,48 @@ export function steppeSummary(x: SteppeExit, unranked: readonly { killId: number
 }
 
 /**
- * The summary of a hex session (WP-8): its legs as they were (tier, W-clock ms), the kills on the tier of the tile they
- * happened on (pvp_kills.tier, else the first leg's), the legs' boss hits. Everything else as the Steppe adapter.
+ * A hex session's boss hits merged by boss life (GS P-6, HW §7.5): one `bossId` is one hit — the highest share any leg
+ * reported, on the first leg that listed it; hits without an id stay as they are. Order kept.
  */
-function hexSummary(x: SteppeExit, unranked: readonly { killId: number; victimId: string }[], killTier: ReadonlyMap<number, TileTier>): SessionSummary {
+export function mergeBossHits(hits: readonly SessionBossHit[]): SessionBossHit[] {
+  const out: SessionBossHit[] = [];
+  const byId = new Map<string, number>();
+  for (const h of hits) {
+    const share = Math.max(0, Math.min(1, Number.isFinite(h.share) ? h.share : 0));
+    if (!h.bossId) {
+      out.push({ ...h, share });
+      continue;
+    }
+    const i = byId.get(h.bossId);
+    if (i === undefined) {
+      byId.set(h.bossId, out.length);
+      out.push({ ...h, share });
+      continue;
+    }
+    const prev = out[i]!;
+    out[i] = { ...prev, share: Math.max(prev.share, share), tier: (h.tier > prev.tier ? h.tier : prev.tier) as TileTier, legNo: Math.min(prev.legNo, h.legNo) };
+  }
+  return out;
+}
+
+/**
+ * The summary of a hex session (WP-8): its legs as they were (tier, W-clock ms), the kills on the tier of the tile and
+ * the leg they happened on (pvp_kills.tier / leg_no, else the first leg's), the legs' boss hits merged by boss life (one
+ * life — one hit). Everything else as the Steppe adapter.
+ */
+function hexSummary(
+  x: SteppeExit,
+  unranked: readonly { killId: number; victimId: string }[],
+  killTier: ReadonlyMap<number, TileTier>,
+  killLeg: ReadonlyMap<number, number>,
+): SessionSummary {
   const legs = x.hex!.legs.map((l) => ({ no: l.no, tier: l.tier, ms: cnt(l.ms) }));
   const onMapMs = legs.reduce((a, l) => a + l.ms, 0);
   const tierOf = (id: number) => killTier.get(id) ?? legs[0]!.tier;
+  const legOf = (id: number) => killLeg.get(id) ?? legs[0]!.no;
   const kills: SessionKill[] = [
-    ...x.rankedKills.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: true, tier: tierOf(k.killId), legNo: 1 })),
-    ...unranked.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: false, tier: tierOf(k.killId), legNo: 1 })),
+    ...x.rankedKills.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: true, tier: tierOf(k.killId), legNo: legOf(k.killId) })),
+    ...unranked.map((k) => ({ killId: k.killId, victimId: k.victimId, ranked: false, tier: tierOf(k.killId), legNo: legOf(k.killId) })),
   ].sort((a, b) => a.killId - b.killId);
   return {
     userId: x.userId,
@@ -192,7 +237,7 @@ function hexSummary(x: SteppeExit, unranked: readonly { killId: number; victimId
     scoredItemIds: x.scoredItemIds ?? [],
     lowStake: x.freeKit === true,
     level: cnt(x.level ?? 0),
-    bossHits: x.hex!.bossHits.slice(0, STEPPE_BOSS_HITS_MAX),
+    bossHits: mergeBossHits(x.hex!.bossHits).slice(0, STEPPE_BOSS_HITS_MAX),
     kills,
   };
 }

@@ -242,15 +242,20 @@ export async function awardSessionPoints(tx: Tx, x: SteppeExit): Promise<ExitPoi
   if (!seasonOpen(season, nowMs)) return {};
   // Every kill of this exit (recordPvpKills wrote them just before, ranked or not), plus any ranked kill the
   // caller names that is not a pvp_kills row of this entry (none in practice).
-  const k = await tx.execute<{ id: number; victim_id: string; ranked: boolean; tier: number | null }>(sql`
-    select id, victim_id::text as victim_id, ranked, tier from pvp_kills where entry_id = ${x.entryId}::uuid and killer_id = ${x.userId}::uuid order by id`);
-  // WP-8: the tier of the tile of each kill (a hex session's kills happen on its legs' tiles).
+  const k = await tx.execute<{ id: number; victim_id: string; ranked: boolean; tier: number | null; leg_no: number | null }>(sql`
+    select id, victim_id::text as victim_id, ranked, tier, leg_no from pvp_kills where entry_id = ${x.entryId}::uuid and killer_id = ${x.userId}::uuid order by id`);
+  // WP-8: the tier of the tile and the killer's leg of each kill (a hex session's kills happen on its legs' tiles;
+  // pvp_kills.leg_no is raid_kills.leg_no, the season rows count legs from 1).
   const killTier = new Map<number, TileTier>();
-  for (const r of k.rows) if (r.tier && r.tier >= 1 && r.tier <= 4) killTier.set(Number(r.id), Number(r.tier) as TileTier);
+  const killLeg = new Map<number, number>();
+  for (const r of k.rows) {
+    if (r.tier && r.tier >= 1 && r.tier <= 4) killTier.set(Number(r.id), Number(r.tier) as TileTier);
+    if (r.leg_no !== null && r.leg_no !== undefined && Number.isFinite(Number(r.leg_no))) killLeg.set(Number(r.id), Number(r.leg_no) + 1);
+  }
   const seen = new Set(k.rows.map((r) => Number(r.id)));
   const ranked = [...k.rows.filter((r) => r.ranked).map((r) => ({ killId: Number(r.id), victimId: r.victim_id })), ...x.rankedKills.filter((r) => !seen.has(r.killId))];
   const unranked = k.rows.filter((r) => !r.ranked).map((r) => ({ killId: Number(r.id), victimId: r.victim_id }));
-  return awardSummary(tx, steppeSummary({ ...x, rankedKills: ranked }, unranked, killTier), season);
+  return awardSummary(tx, steppeSummary({ ...x, rankedKills: ranked }, unranked, killTier, killLeg), season);
 }
 
 /** The rows of one session summary in `season` (the engine; WP-8's leg summaries call this directly). */

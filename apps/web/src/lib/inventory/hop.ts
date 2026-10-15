@@ -14,13 +14,15 @@
  *            once, with the snapshot; a repeat gets `already_arrived` and B rejoins the live runtime.
  *
  * Lock order of every hop transaction (deadlock-free with raids/end and the voids, which lock their room first):
- * raids rows A and B (FOR SHARE, by match id) → the hop → the entry → B's row for seats (tileSeats) → the loadout →
- * items by id. The spec writes «хоп → запись → raids A и B»; the rooms come first here because applyEnd(A) and the
- * voids lock the room first and the hops after it (plan §5 decision 501).
+ * raids rows A and B (by match id: FOR SHARE; the reserve takes B FOR NO KEY UPDATE right here — the seats mode of
+ * tileSeats, never an upgrade later) → the hop(s) → the entry → seat claims → the loadout → items by id. The spec writes
+ * «хоп → запись → raids A и B»; the rooms come first here because applyEnd(A) and the voids lock the room first and the
+ * hops after it (plan §5 decision 501). arrive and the sweeper lock no room: the hop, then the entry.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
+  BOSS_KINDS,
   BUDGET,
   GATE,
   GATE_FLAG,
@@ -58,6 +60,7 @@ import {
   type HopReserveResponse,
   type HopRoute,
   type ItemLike,
+  type LegBossHit,
   type TileTier,
   type TransitItem,
   type TransitSnapshot,
@@ -133,6 +136,8 @@ type HopRow = {
   closed_at: Date | string | null;
   snapshot: TransitSnapshot | null;
   response: HopCommitted | null;
+  items_hash?: string | null;
+  reason?: string | null;
 };
 
 const ms = (d: Date | string | null | undefined): number => (d ? new Date(d).getTime() : 0);
@@ -157,6 +162,24 @@ async function lockRooms(tx: Tx, ids: readonly string[]): Promise<Map<string, Ro
     select ${ROOM_COLS} from raids where match_id in (${sql.join(uniq.map((u) => sql`${u}::uuid`), sql`, `)})
     order by match_id for share`);
   return new Map(r.rows.map((x) => [String(x.match_id).toLowerCase(), x]));
+}
+
+/**
+ * Rooms locked in id order, each in its own mode: `share` (FOR SHARE) or `seats` (FOR NO KEY UPDATE — the mode of
+ * tileSeats, so the reserve takes B's row once, up front, and never upgrades it).
+ */
+async function lockRoomsAs(tx: Tx, want: ReadonlyArray<{ id: string; mode: "share" | "seats" }>): Promise<Map<string, RoomRow>> {
+  const out = new Map<string, RoomRow>();
+  const sorted = [...new Map(want.filter((w) => isUuid(w.id)).map((w) => [w.id.toLowerCase(), w.mode])).entries()].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  for (const [id, mode] of sorted) {
+    const r = await tx.execute<RoomRow>(
+      mode === "seats"
+        ? sql`select ${ROOM_COLS} from raids where match_id = ${id} for no key update`
+        : sql`select ${ROOM_COLS} from raids where match_id = ${id} for share`,
+    );
+    if (r.rows[0]) out.set(id, r.rows[0]);
+  }
+  return out;
 }
 
 async function lockEntry(tx: Tx, entryId: string): Promise<EntryRow | null> {
@@ -227,43 +250,62 @@ export interface ReserveOutcome {
 }
 
 /**
- * POST /api/raids/hop/reserve (HW §7.6 step 2). One transaction: A running (FOR SHARE) → the entry active in A on
- * this leg → no open hop of the session → rate limits → B: the running room of the neighbour behind `slot`, alive,
- * more than GATE.CLOSE_MS from its wipe, not sealed, the same protocol, the client's map hash → the newcomer flags →
- * the stake → GATE.MAX_ARRIVALS → seats (tileSeats + the side's quota; a party's hold) → a `reserved` hop and its seat
- * claim. A repeat of the same reserve answers the same route.
+ * POST /api/raids/hop/reserve (HW §7.6 step 2). One transaction, in the lock order above: A running (FOR SHARE) and B's
+ * row (FOR NO KEY UPDATE) → the session's open hops (FOR UPDATE) → the entry active in A on this leg → no open hop →
+ * rate limits → B: the running room of the neighbour behind `slot`, alive, more than GATE.CLOSE_MS from its wipe, not
+ * sealed, the same protocol, the client's map hash → the newcomer flags → the stake → GATE.MAX_ARRIVALS → seats
+ * (tileSeats + the side's quota; a party's hold) → a `reserved` hop and its seat claim. A repeat of the same reserve
+ * answers the same route.
  */
 export async function reserveHop(db: Db, req: HopReserveRequest, now: number): Promise<ReserveOutcome> {
   const out = await db.transaction(async (tx): Promise<ReserveOutcome> => {
-    const rooms = await lockRooms(tx, [req.fromMatch]);
-    const a = rooms.get(req.fromMatch.toLowerCase());
+    if (!isUuid(req.fromMatch) || !isUuid(req.entryId) || !isUuid(req.hopId)) return { res: deny("busy") };
+    // Lock order (decision 501): the rooms first — A and B read unlocked to learn B (the running room of the tile behind
+    // the gate), then locked in id order: A FOR SHARE, B FOR NO KEY UPDATE, the mode tileSeats needs, taken here once (two
+    // reserves into B that held FOR SHARE and each upgraded it later would deadlock each other).
+    const a0 = (await tx.execute<RoomRow>(sql`select ${ROOM_COLS} from raids where match_id = ${req.fromMatch}`)).rows[0];
+    if (!a0 || a0.kind !== "tile" || !a0.world_id || !a0.tile_key || !a0.layout_id) return { res: deny("busy") };
+    const b0 = await currentRoom(tx, a0.world_id, a0.layout_id, req.toTile, now);
+    const rooms = await lockRoomsAs(tx, [
+      { id: a0.match_id, mode: "share" },
+      ...(b0 ? [{ id: b0.match_id, mode: "seats" as const }] : []),
+    ]);
+    const a = rooms.get(a0.match_id.toLowerCase());
     if (!a || a.kind !== "tile" || a.status !== "running" || !a.world_id || !a.tile_key || !a.layout_id) return { res: deny("busy") };
+    // Then the hops: this hop id (a repeat of this reserve, a tombstone) and the session's open ones, by hop id.
+    const hops = await tx.execute<HopRow>(sql`
+      select * from raid_hops where hop_id = ${req.hopId} or (entry_id = ${req.entryId} and state in ('reserved', 'committed'))
+      order by hop_id for update`);
+    const locked = new Set(hops.rows.map((h) => h.hop_id.toLowerCase()));
+    // Then the entry.
     const entry = await lockEntry(tx, req.entryId);
     if (!entry || entry.user_id.toLowerCase() !== req.userId.toLowerCase()) return { res: deny("busy") };
 
     // A repeat of this reserve (its answer was lost): the same route while it is still open.
-    const same = await tx.execute<HopRow>(sql`select * from raid_hops where hop_id = ${req.hopId}`);
-    const prev = same.rows[0];
+    const prev = hops.rows.find((h) => h.hop_id.toLowerCase() === req.hopId.toLowerCase());
     if (prev) {
       if (prev.state === "reserved" && prev.entry_id === entry.entry_id && prev.to_match && ms(prev.reserved_at) + HOP.RESERVE_TTL_MS > now) {
-        const b = await tx.execute<RoomRow>(sql`select ${ROOM_COLS} from raids where match_id = ${prev.to_match}`);
-        if (b.rows[0]) return { res: { status: "reserved", ...route(b.rows[0]) } };
+        const b = rooms.get(prev.to_match.toLowerCase()) ?? (await tx.execute<RoomRow>(sql`select ${ROOM_COLS} from raids where match_id = ${prev.to_match}`)).rows[0];
+        if (b) return { res: { status: "reserved", ...route(b) } };
       }
       return { res: deny("busy") };
     }
 
     if (entry.status !== "active" || entry.match_id.toLowerCase() !== a.match_id.toLowerCase() || Number(entry.leg_no) !== req.legNo) return { res: deny("busy") };
 
-    // HW §7.6: one open hop per session; a reserved one past its TTL is expired here, under the entry's lock.
-    const open = await tx.execute<HopRow>(sql`
-      select * from raid_hops where entry_id = ${entry.entry_id} and state in ('reserved', 'committed') for update`);
-    for (const h of open.rows) {
+    // HW §7.6: one open hop per session; a reserved one past its TTL is expired here, under its lock. An open hop the
+    // lock above did not see (a reserve of this session committed in between, under the entry's lock) is `busy` too.
+    for (const h of hops.rows) {
+      if (h.entry_id !== entry.entry_id || (h.state !== "reserved" && h.state !== "committed")) continue;
       if (h.state === "reserved" && ms(h.reserved_at) + HOP.RESERVE_TTL_MS <= now) {
         await expireHopTx(tx, h, "ttl", now);
         continue;
       }
       return { res: deny("busy") };
     }
+    const late = await tx.execute<{ hop_id: string }>(sql`
+      select hop_id from raid_hops where entry_id = ${entry.entry_id} and state in ('reserved', 'committed')`);
+    if (late.rows.some((h) => !locked.has(h.hop_id.toLowerCase()))) return { res: deny("busy") };
 
     // Rate limits (HW §7.6 HOP.RESERVE_PER_MIN, ABORT_STREAK / ABORT_PAUSE_MS).
     const recent = await tx.execute<{ reserved_at: Date | string }>(sql`
@@ -293,8 +335,8 @@ export async function reserveHop(db: Db, req: HopReserveRequest, now: number): P
     if (!tileOpenState(src, req.toTile, now, layout)?.open) return { res: deny("busy") };
     const maint = maintenancePhaseAt(await readMaintenance(tx), now);
     if (maint === "closing" && tier !== 1) return { res: deny("busy") };
-    const b = await currentRoom(tx, a.world_id, a.layout_id, req.toTile, now);
-    if (!b) return { res: deny("busy") };
+    const b = b0 ? rooms.get(b0.match_id.toLowerCase()) : undefined;
+    if (!b || b.status !== "running" || b.kind !== "tile") return { res: deny("busy") };
     const hb = await heartbeatAt(tx, b.match_id);
     if (hb === null || now - hb > SERVER.OFFLINE_AFTER_MS) return { res: deny("busy") };
     const left = ms(b.ends_at) - now;
@@ -591,6 +633,7 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       values (${entry.entry_id}, ${legNo + 1}, ${b.match_id}, ${b.tile_key}, ${tier}, ${hop.hop_id}, ${new Date(now)})
       on conflict (entry_id, leg_no) do nothing`);
     await insertLegKills(tx, { entryId: entry.entry_id, legNo, killerId: entry.user_id, matchId: a.match_id, tileKey: a.tile_key, startedAt: ms(a.started_at) }, s.leg.kills);
+    await insertLegBossHits(tx, { entryId: entry.entry_id, legNo, matchId: a.match_id, tier: s.leg.tier }, s.leg.bossHits ?? [], s.leg.stats?.bossKills ?? 0, now);
     await tx.execute(sql`
       update raid_entries set match_id = ${b.match_id}, tile_key = ${b.tile_key}, world_id = ${b.world_id}, leg_no = ${legNo + 1}
       where entry_id = ${entry.entry_id}`);
@@ -648,6 +691,42 @@ export async function insertLegKills(
   }
 }
 
+/** A leg lists at most this many boss lives (a bug guard; GS P-10 caps the row anyway). */
+const LEG_BOSS_HITS_MAX = 16;
+
+/**
+ * raid_boss_hits of one leg (HW §7.5, GS P-6): the bosses the leg's room says the session hit (LegBossHit), one row per
+ * boss life. A room that reports kills but no hits (an older host; WP-10 fills real damage shares) gets the Steppe
+ * adapter's reading: each boss kill of the leg is one hit of share 1 on a boss of the leg's tier, `boss_id`
+ * `<matchId>#kill<n>` (deterministic, so a repeat writes nothing new). Idempotent (primary key).
+ */
+export async function insertLegBossHits(
+  tx: Pick<Tx, "execute">,
+  leg: { entryId: string; legNo: number; matchId: string; tier: number },
+  hits: readonly LegBossHit[],
+  bossKills: number,
+  now: number,
+): Promise<void> {
+  const tier = Math.max(1, Math.min(4, Math.floor(leg.tier) || 1));
+  const kills = Math.max(0, Math.min(LEG_BOSS_HITS_MAX, Math.floor(Number(bossKills)) || 0));
+  const rows: Array<{ bossId: string; kind: string | null; tier: number; bps: number }> =
+    hits.length > 0
+      ? hits.slice(0, LEG_BOSS_HITS_MAX).map((h) => ({
+          bossId: String(h.bossId).slice(0, 120),
+          kind: h.kind && (BOSS_KINDS as readonly string[]).includes(h.kind) ? h.kind : null,
+          tier: Math.max(1, Math.min(4, Math.floor(Number(h.tier)) || tier)),
+          bps: Math.max(0, Math.min(10_000, Math.floor(Number(h.dmgBps)) || 0)),
+        }))
+      : Array.from({ length: kills }, (_, i) => ({ bossId: `${leg.matchId.toLowerCase()}#kill${i + 1}`, kind: null, tier, bps: 10_000 }));
+  for (const r of rows) {
+    if (!r.bossId) continue;
+    await tx.execute(sql`
+      insert into raid_boss_hits (entry_id, leg_no, boss_id, match_id, kind, tier, dmg_bps, at)
+      values (${leg.entryId}, ${leg.legNo}, ${r.bossId}, ${leg.matchId}, ${r.kind}, ${r.tier}, ${r.bps}, ${new Date(now)})
+      on conflict (entry_id, leg_no, boss_id) do nothing`);
+  }
+}
+
 // ============================================================================ abort
 
 /**
@@ -692,6 +771,11 @@ export async function abortHop(db: Db, req: HopAbortRequest, now: number): Promi
 export interface ArriveOutcome {
   res: HopArriveResponse;
   status: 200 | 409;
+  /**
+   * The snapshot W holds does not add up (its own itemsHash, or the hash the commit stored): never handed out. The
+   * caller settles the hop as corrupt (hop-corrupt.ts: the A-13 flag of severity 3, the session voided).
+   */
+  corrupt?: { got: string; want: string };
 }
 
 /**
@@ -709,6 +793,13 @@ export async function arriveHop(db: Db, req: HopArriveRequest, now: number): Pro
     const entry = await lockEntry(tx, hop!.entry_id);
     if (!entry || entry.status !== "active" || entry.match_id !== req.matchId.toLowerCase() || Number(entry.leg_no) !== Number(hop!.leg_no) + 1) {
       return { res: { status: "refused", reason: "entry_moved" }, status: 409 };
+    }
+    // HW §7.6 step 8: what W hands out must add up — its own itemsHash and the hash the commit stored. Never placed
+    // otherwise (the caller settles the hop as corrupt).
+    const snap = hop!.snapshot;
+    const got = snap ? itemsHashOf(snap.items ?? [], snap.res ?? []) : "";
+    if (!snap || got !== snap.itemsHash || (hop!.items_hash && hop!.items_hash !== snap.itemsHash)) {
+      return { res: { status: "refused", reason: "hash_mismatch" }, status: 409, corrupt: { got, want: hop!.items_hash ?? snap?.itemsHash ?? "" } };
     }
     await tx.execute(sql`
       update raid_hops set state = 'arrived', arrived_at = ${new Date(now)}, arrived_by = ${req.by === "server" ? "server" : "client"}
@@ -759,5 +850,5 @@ export async function expireStaleHops(db: Db, now: number): Promise<number> {
   return n;
 }
 
-export { randomUUID as newHopId, expireHopTx, dropHopClaims };
+export { randomUUID as newHopId, expireHopTx, dropHopClaims, lockHop, lockEntry };
 export type { HopRow };

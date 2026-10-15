@@ -793,6 +793,8 @@ export const pvpKills = pgTable(
     tileKey: text("tile_key"),
     tier: smallint("tier"),
     killedAt: timestamp("killed_at", { withTimezone: true }),
+    /** The killer's leg of the kill (raid_kills.leg_no; null: a Steppe or pre-WP-8 exit). */
+    legNo: smallint("leg_no"),
   },
   (t) => ({
     pair: index("pvp_kills_pair_idx").on(t.killerId, t.victimId, t.at),
@@ -3246,5 +3248,27 @@ export const raidKills = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.entryId, t.legNo, t.seq] }),
     victim: index("raid_kills_victim_idx").on(t.victimId, t.at),
+  }),
+);
+
+/**
+ * The bosses every leg hit (HW §7.5 «урон по боссам — строки (entry_id, leg_no, boss_id)», GS P-6): the boss's life
+ * (LegBossHit.bossId), its tier and the session's damage share in basis points. The season's boss row merges a session's
+ * rows by boss_id (one boss life — one hit, the highest share): a boss two legs list never counts twice.
+ */
+export const raidBossHits = pgTable(
+  "raid_boss_hits",
+  {
+    entryId: uuid("entry_id").notNull(),
+    legNo: smallint("leg_no").notNull(),
+    bossId: text("boss_id").notNull(),
+    matchId: uuid("match_id").notNull(),
+    kind: text("kind"),
+    tier: smallint("tier").notNull(),
+    dmgBps: integer("dmg_bps").notNull().default(0),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.entryId, t.legNo, t.bossId] }),
   }),
 );

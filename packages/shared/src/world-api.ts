@@ -52,6 +52,11 @@ export interface NeighbourState {
   /** Seats held (heartbeat seat holders + live claims) and the tile's capacity (tileSeatCap). */
   held: number;
   cap: number;
+  /**
+   * Seats held per side (HW §9.4; heartbeat by_side + live claims) for the guild and party sides only (`u:` solo keys
+   * omitted): room A refuses a channel locally once the raider's side is at sideSeatCap (`guild_limit`). W decides.
+   */
+  sides?: Record<string, number>;
   protocolV: number;
   matchId: string | null;
   hostPath: string | null;

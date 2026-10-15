@@ -93,13 +93,29 @@ export interface LegKill {
   victimDmgDealt: number;
 }
 
-/** Damage share of a boss's life this leg dealt (P-5; WP-10's tile bosses). */
+/**
+ * A boss this leg's session hit (GS P-6; raid_boss_hits row (entry_id, leg_no, boss_id)): the boss's life in this room and
+ * the session's damage share of that life. Until WP-10's damage shares, a room reports the bosses the session killed,
+ * share 1 (10 000 bps) — the Steppe adapter's reading of a boss kill. One boss life is one hit for the session: W merges
+ * the hits of every leg by `bossId` (the highest share), so a boss listed by two legs never counts twice.
+ */
 export interface LegBossHit {
+  /** `<matchId>#<runtime id>` of the boss's life in its room (unique per room and life). */
   bossId: string;
   kind?: BossKind;
   tier: TileTier;
   /** Share of the boss's HP life in basis points (0..10 000). */
   dmgBps: number;
+}
+
+/** One gate arrival of a session (TransitSnapshot.arrivals): the tile and its cycle. */
+export function arrivalKey(tileKey: string, tileCycle: number): string {
+  return `${tileKey}#${tileCycle}`;
+}
+
+/** The bossId of a boss life in room `matchId` (LegBossHit.bossId). */
+export function bossLifeId(matchId: string, runtimeId: string): string {
+  return `${matchId.toLowerCase()}#${runtimeId}`;
 }
 
 /** The report of one leg (one stay of the session in one room): the room's own counters only. */
@@ -174,6 +190,11 @@ export interface TransitSnapshot {
   /** The newcomer flags at the lobby entry (SelfState.gateFlags) and `First crossing`. */
   gateFlags: number;
   firstCrossing?: TransitQuest;
+  /**
+   * The session's gate arrivals so far as `<tileKey>#<tileCycle>` (one per arrival, in order): A refuses a channel locally
+   * once the destination's current cycle has GATE.MAX_ARRIVALS of them (`arrivals_limit`); W counts its own hops.
+   */
+  arrivals?: string[];
   leg: TransitLeg;
   /** fnv1a of the canonical uid and resource-seq list (itemsHash). */
   itemsHash: string;
@@ -277,6 +298,21 @@ export type HopArriveResponse =
   | { status: "arrived"; snapshot: TransitSnapshot }
   | { status: "already_arrived"; entryId: string; legNo: number }
   | { status: "refused"; reason: HopRefusal };
+
+/**
+ * POST /api/raids/hop/corrupt (step 8, HW §7.6 «B сверяет itemsHash; расхождение — отказ и флаг severity 3»): room B got a
+ * snapshot that does not add up (its itemsHash or its ids) and did not place it. W raises the A-13 flag (severity 3) and
+ * voids the session (what is in B comes back; nothing of it was lost by the player). Idempotent on `hopId`.
+ */
+export interface HopCorruptRequest {
+  hopId: string;
+  matchId: string;
+  reason: "items_hash" | "ids";
+  /** The hash B computed and the one the snapshot carried. */
+  got?: string;
+  want?: string;
+}
+export type HopCorruptResponse = { status: "voided" | "ignored" };
 
 /** WorldAssignment.hops: open hops into this host's rooms (B wakes on a reserve, claims a committed one after the grace). */
 export interface AssignedHop {

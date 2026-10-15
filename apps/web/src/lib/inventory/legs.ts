@@ -6,9 +6,9 @@
  * runs once per session, on the final exit: a hop never runs it (XP, points, lock_raids, quests, pass).
  */
 import { sql } from "drizzle-orm";
-import type { BossKind, PlayerExitReport, RaidStats, TransitLeg } from "@extract/shared";
+import { BOSS_KINDS, NEWBIE, type BossKind, type PlayerExitReport, type RaidStats, type TileTier, type TransitLeg } from "@extract/shared";
 import type { Tx } from "./db";
-import { insertLegKills } from "./hop";
+import { insertLegBossHits, insertLegKills } from "./hop";
 
 export interface LegRow {
   legNo: number;
@@ -33,6 +33,32 @@ export async function sessionLegs(tx: Pick<Tx, "execute">, entryId: string): Pro
     leftAt: x.left_at ? new Date(x.left_at).getTime() : null,
     leg: x.leg,
   }));
+}
+
+/** The wipe (raids.ends_at, W ms) of each leg's room, by leg number. */
+export async function legRoomEnds(tx: Pick<Tx, "execute">, entryId: string): Promise<Map<number, number>> {
+  const r = await tx.execute<{ leg_no: number; ends_at: Date | string | null }>(sql`
+    select l.leg_no, r.ends_at from raid_legs l join raids r on r.match_id = l.match_id where l.entry_id = ${entryId}`);
+  const out = new Map<number, number>();
+  for (const x of r.rows) if (x.ends_at) out.set(Number(x.leg_no), new Date(x.ends_at).getTime());
+  return out;
+}
+
+/**
+ * `First crossing` as W reads it from the session's legs (HW §8.5): a leg entered through a gate (leg ≥ 1) on a
+ * NEWBIE.FIRST_CROSSING_TIER tile with NEWBIE.FIRST_CROSSING_MIN_LEFT_MS or more from that commit to the room's wipe, and
+ * a later final leg on T1. The host checks the same at the arrival (later than the commit, so with less time left): a
+ * route it accepted always passes here. The marked containers are the host's word (W cannot see them).
+ */
+export function firstCrossingLegsOk(legs: readonly LegRow[], ends: ReadonlyMap<number, number>): boolean {
+  if (legs.length < 3) return false;
+  const last = legs.reduce((m, l) => (l.legNo > m.legNo ? l : m), legs[0]!);
+  if (last.tier !== 1) return false;
+  return legs.some((l) => {
+    if (l.legNo < 1 || l.legNo >= last.legNo || l.tier !== NEWBIE.FIRST_CROSSING_TIER) return false;
+    const end = ends.get(l.legNo);
+    return end !== undefined && end - l.enteredAt >= NEWBIE.FIRST_CROSSING_MIN_LEFT_MS;
+  });
 }
 
 /** onMapMs of the session (HW §7.5): Σ (left_at − entered_at) of its legs; an open leg runs to `now`. */
@@ -103,12 +129,44 @@ export async function closeFinalLeg(
   if (report.victimKills?.length) {
     await insertLegKills(tx, { entryId: e.entryId, legNo: e.legNo, killerId: e.userId, matchId: e.matchId, tileKey: e.tileKey, startedAt: room.startedAt }, report.victimKills);
   }
+  await insertLegBossHits(tx, { entryId: e.entryId, legNo: e.legNo, matchId: e.matchId, tier: room.tier ?? 1 }, report.bossHits ?? [], report.stats?.bossKills ?? 0, now);
+}
+
+/** One boss life the session hit (the merge of its legs' raid_boss_hits rows). */
+export interface SessionBossLife {
+  bossId: string;
+  kind: BossKind | null;
+  tier: TileTier;
+  /** The highest share any leg reported for this life (basis points). */
+  dmgBps: number;
+  /** The first leg (raid leg_no) that listed it. */
+  legNo: number;
+}
+
+/**
+ * The session's boss lives (GS P-6 over its legs): raid_boss_hits merged by boss_id — one boss life is one hit with the
+ * highest share a leg reported (a room that counts the session's damage by its entry reports the life again on the
+ * return; a repeat never adds), in the order the legs met them.
+ */
+export async function sessionBossHits(tx: Pick<Tx, "execute">, entryId: string): Promise<SessionBossLife[]> {
+  const r = await tx.execute<{ boss_id: string; kind: string | null; tier: number; dmg_bps: number; leg_no: number }>(sql`
+    select boss_id, max(kind) as kind, max(tier)::int as tier, max(dmg_bps)::int as dmg_bps, min(leg_no)::int as leg_no
+    from raid_boss_hits where entry_id = ${entryId} group by boss_id order by min(leg_no), boss_id`);
+  return r.rows.map((x) => ({
+    bossId: x.boss_id,
+    kind: x.kind && (BOSS_KINDS as readonly string[]).includes(x.kind) ? (x.kind as BossKind) : null,
+    tier: Math.max(1, Math.min(4, Number(x.tier))) as TileTier,
+    dmgBps: Math.max(0, Math.min(10_000, Number(x.dmg_bps))),
+    legNo: Number(x.leg_no),
+  }));
 }
 
 /** One kill of the session as the PvP settlement reads it (raid_kills, or a pre-WP-8 report's `victims`). */
 export interface SessionVictim {
   victimId: string;
   victimEntryId?: string | null;
+  /** The killer's leg of the kill (raid_kills.leg_no). */
+  legNo?: number;
   killedAt?: number;
   tier?: number | null;
   tileKey?: string | null;
@@ -118,12 +176,13 @@ export interface SessionVictim {
 
 /** Every kill of the session from raid_kills (all legs, in leg and seq order). */
 export async function sessionKills(tx: Pick<Tx, "execute">, entryId: string): Promise<SessionVictim[]> {
-  const r = await tx.execute<{ victim_id: string; victim_entry_id: string | null; at: Date | string; tier: number | null; tile_key: string | null; victim_stake_cents: number; victim_dmg: number }>(sql`
-    select victim_id, victim_entry_id, at, tier, tile_key, victim_stake_cents, victim_dmg from raid_kills
+  const r = await tx.execute<{ victim_id: string; victim_entry_id: string | null; leg_no: number; at: Date | string; tier: number | null; tile_key: string | null; victim_stake_cents: number; victim_dmg: number }>(sql`
+    select victim_id, victim_entry_id, leg_no, at, tier, tile_key, victim_stake_cents, victim_dmg from raid_kills
     where entry_id = ${entryId} order by leg_no, seq`);
   return r.rows.map((k) => ({
     victimId: String(k.victim_id),
     victimEntryId: k.victim_entry_id,
+    legNo: Number(k.leg_no),
     killedAt: new Date(k.at).getTime(),
     tier: k.tier === null ? null : Number(k.tier),
     tileKey: k.tile_key,
