@@ -293,16 +293,49 @@ const LIT_COLOR = 0xccff00;
 
 /**
  * The gate's ground decal (public/sprites/gate_decal.png, from art/hex/raw/gate-decal.png): the flat side on the hex
- * edge, the chevrons toward it. Its inner lime half-circle is the GATE.R zone: DECAL_INNER_HALF_W of the texture's
- * width is the inner half-width, so the sprite scales to that; the flat edge line lies DECAL_FLAT_Y down the texture.
+ * edge, the chevrons toward it. Its inner lime field is the GATE.R zone: DECAL_INNER_HALF_W of the texture's width is
+ * its half-width, DECAL_INNER_RISE of the height its rise from the flat edge line (DECAL_FLAT_Y down the texture). The
+ * painted field is an arch 1.25× taller than wide, so the sprite scales the two axes apart: the field lies on the
+ * half-disc of radius GATE.R the server checks (gates-client.test.ts measures the PNG).
  */
 export const GATE_DECAL_URL = "/sprites/gate_decal.png";
-export const DECAL_INNER_HALF_W = 0.3;
+export const DECAL_INNER_HALF_W = 0.29;
+export const DECAL_INNER_RISE = 0.637;
 export const DECAL_FLAT_Y = 0.922;
 
 /** Rotation of the decal at a gate: the texture's up (−y) turned onto the gate's inward normal (nx, ny). */
 export function decalRotation(nx: number, ny: number): number {
   return Math.atan2(nx, -ny);
+}
+
+/**
+ * Where and how the decal sits at a gate (its anchor is (0.5, DECAL_FLAT_Y) — the flat edge line): at the gate's centre,
+ * turned onto the inward normal, scaled so the inner field's half-width and rise are both GATE.R (`v.r`) on the ground.
+ */
+export function decalTransform(
+  v: Pick<GateView, "x" | "y" | "nx" | "ny" | "r">,
+  texWidth: number,
+  texHeight: number,
+): { x: number; y: number; rotation: number; scaleX: number; scaleY: number } {
+  return {
+    x: v.x,
+    y: v.y,
+    rotation: decalRotation(v.nx, v.ny),
+    scaleX: v.r / (Math.max(1, texWidth) * DECAL_INNER_HALF_W),
+    scaleY: v.r / (Math.max(1, texHeight) * DECAL_INNER_RISE),
+  };
+}
+
+/** EventsMsg.gw (WP-8 Gate watch): [x, y] pairs of the strangers at the arrival gate → marks until `until` (≤ 16). */
+export function gateWatchMarks(gw: unknown, until: number): Array<{ x: number; y: number; until: number }> | null {
+  if (!Array.isArray(gw)) return null;
+  const pts: Array<{ x: number; y: number; until: number }> = [];
+  for (let i = 0; i + 1 < gw.length && pts.length < 16; i += 2) {
+    const x = gw[i];
+    const y = gw[i + 1];
+    if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, until });
+  }
+  return pts;
 }
 
 export function createGatesSystem(): GameSystem {
@@ -391,9 +424,10 @@ export function createGatesSystem(): GameSystem {
           const s = sprite(v.slot);
           const color = TONE_COLOR[v.tone];
           if (s.decal.texture.width > 1) {
-            s.decal.position.set(v.x, v.y);
-            s.decal.rotation = decalRotation(v.nx, v.ny);
-            s.decal.scale.set(v.r / (s.decal.texture.width * DECAL_INNER_HALF_W));
+            const d = decalTransform(v, s.decal.texture.width, s.decal.texture.height);
+            s.decal.position.set(d.x, d.y);
+            s.decal.rotation = d.rotation;
+            s.decal.scale.set(d.scaleX, d.scaleY);
             // A gate you cannot take reads dimmed under its label.
             s.decal.alpha = v.tone === "off" || v.tone === "closed" ? 0.45 : 1;
           }
@@ -470,17 +504,8 @@ export function createGatesSystem(): GameSystem {
     },
     onEvents(ev) {
       // Gate watch (HW §7.1, WP-8 EventsMsg.gw): [x, y] pairs of the strangers at the arrival gate, while shielded.
-      const gw = (ev as unknown as { gw?: number[] }).gw;
-      if (Array.isArray(gw)) {
-        const until = performance.now() + GATE_WATCH_MARK_MS;
-        const pts: Array<{ x: number; y: number; until: number }> = [];
-        for (let i = 0; i + 1 < gw.length && pts.length < 16; i += 2) {
-          const x = gw[i];
-          const y = gw[i + 1];
-          if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, until });
-        }
-        worldEventsView.gateWatch = pts;
-      }
+      const gw = gateWatchMarks((ev as unknown as { gw?: unknown }).gw, performance.now() + GATE_WATCH_MARK_MS);
+      if (gw) worldEventsView.gateWatch = gw;
       const list = (ev as unknown as { gate?: GateDenyEvent[] }).gate;
       if (!Array.isArray(list)) return;
       const map = ctxRef?.map();

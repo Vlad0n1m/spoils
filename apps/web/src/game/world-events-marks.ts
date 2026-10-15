@@ -156,6 +156,17 @@ function clampMini(px: number, py: number, base: number, inset: number): { x: nu
   return { x: Math.max(inset, Math.min(base - inset, px)), y: Math.max(inset, Math.min(base - inset, py)), edge: true };
 }
 
+/**
+ * The Gate watch dots of the minimap window `win` (HW §7.1): the live marks of worldEventsView.gateWatch (expired ones
+ * dropped from the view) in minimap pixels, clamped to an edge pip when outside the window.
+ */
+export function gateWatchDots(win: Win, base: number, nowMs: number): Array<{ x: number; y: number; edge: boolean }> {
+  const v = worldEventsView;
+  v.gateWatch = v.gateWatch.filter((w) => w.until > nowMs);
+  const s = base / win.w;
+  return v.gateWatch.map((w) => clampMini((w.x - win.x) * s, (w.y - win.y) * s, base, 6));
+}
+
 /** Minimap layer: drop circles / crates, hot POIs and fight bursts, redrawn every frame. */
 export class MinimapWorldMarks {
   readonly root = new Graphics();
@@ -223,10 +234,7 @@ export class MinimapWorldMarks {
     }
 
     // Gate watch (HW §7.1): who stood at the arrival gate, while the shield holds — hollow dots, an edge pip outside.
-    v.gateWatch = v.gateWatch.filter((w) => w.until > nowMs);
-    for (const w of v.gateWatch) {
-      const m = toMini(w.x, w.y);
-      const p = clampMini(m.x, m.y, base, 6);
+    for (const p of gateWatchDots(win, base, nowMs)) {
       g.circle(p.x, p.y, 5).stroke({ width: 3.5, color: 0x111111, alpha: 0.7 }).circle(p.x, p.y, 5).stroke({ width: 2, color: GATE_WATCH_COLOR, alpha: 0.95 });
     }
 
