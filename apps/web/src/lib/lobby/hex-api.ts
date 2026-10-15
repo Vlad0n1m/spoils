@@ -1,15 +1,12 @@
 /**
  * The world API adapter (HW §12.1, §12.5, §15): the only place the client fetches the client flags, the world
- * map, the server list and the "where are mine" data. Live routes are WP-7's (`/api/client-config`,
+ * map, the server list and the "where are mine" data — WP-7's live routes (`/api/client-config`,
  * `/api/world/hex`, `/api/world/hex/me`, `/api/world/servers`, `/api/world/servers/me`, `POST /api/world/server`,
- * `/api/party/where`); until they are merged, a MISSING route (a 404 that is not the API's own JSON
- * `{error}` — Next's not-found page) switches this page to the mock (hex-mock.ts; outside production builds
- * only, autoMockAllowed) and every answer says
- * `source: "mock"` so the map can show a "Preview data" mark. An API 404 (`{error:"no_server"}` of a stale or
- * unknown server id) is an ordinary error (WorldApiError) and never turns the page to the mock.
- * `?world=mock` / `?world=live` in the page URL or NEXT_PUBLIC_WORLD_API force a mode. Swapping to the real
- * API needs no change outside this file.
- * TODO(WP-7 merge, plan §5 p. 402): delete the mock branch (hex-mock.ts and liveOrMock's fallback).
+ * `/api/party/where`). Every failure is an error the caller handles (it keeps its last answer); a 404 too — the
+ * routes are in this build (WP-7 and WP-8 merged), so a missing one never turns the page to fake data (plan §5
+ * p. 402, 429: the automatic 404 → mock branch is gone). The mock (hex-mock.ts, every answer `source: "mock"`, the
+ * map's "Preview data" mark) is only for development: `?world=mock` in the page URL or NEXT_PUBLIC_WORLD_API=mock
+ * (the lobby E2E); `?world=live` forces live.
  */
 import { mockClientConfig, mockHexMe, mockServers, mockServersMe, mockWorldHex } from "./hex-mock";
 import type { ClientConfigDto, MaintenanceDto, PartyWhereDto, ServerPickErrorCode, WorldHexDto, WorldHexMeDto, WorldServerDto, WorldServersMeDto } from "./hex-dto";
@@ -24,7 +21,7 @@ export interface WorldApiResult<T> {
   age: string | null;
 }
 
-/** Mode forced by the page URL (`?world=mock|live`) or the build env; null = auto (live, mock on 404). */
+/** Mode forced by the page URL (`?world=mock|live`) or the build env; null = live. */
 export function forcedWorldApiMode(search: string, env: string | undefined): WorldApiMode | null {
   const q = new URLSearchParams(search).get("world");
   if (q === "mock" || q === "live") return q;
@@ -62,24 +59,6 @@ export class WorldApiError extends Error {
   }
 }
 
-/**
- * A missing route may turn the page to the mock only outside production builds (dev, the E2E, the bench). In
- * production it is an error like any other: the client-config flag then stays unanswered and the lobby keeps
- * the Steppe (HW §15, plan §5 p. 426) — the mock's `features.hex: true` must never switch a live lobby to fake
- * world data because a route is missing or a proxy answered a bare 404. `?world=mock` still forces it.
- */
-function autoMockAllowed(): boolean {
-  return process.env.NODE_ENV !== "production";
-}
-
-/**
- * The route is not in this build (before the WP-7 merge): a 404 without the API's JSON `{error}` — Next's
- * not-found page. A 404 the route itself answered (`{error:"no_server"}`) is not.
- */
-export function routeMissing(err: unknown): boolean {
-  return err instanceof WorldApiError && err.status === 404 && err.code === "";
-}
-
 async function getJson(url: string, init: RequestInit): Promise<{ body: unknown; age: string | null }> {
   const res = await fetch(url, init);
   const body: unknown = await res.json().catch(() => null);
@@ -87,23 +66,13 @@ async function getJson(url: string, init: RequestInit): Promise<{ body: unknown;
   return { body, age: res.headers.get("age") };
 }
 
-/**
- * Live first unless the mode is mock; a missing route (routeMissing: not in this build) turns the page to mock
- * for good. Other failures throw (the caller keeps its last answer), an API 404 included.
- */
+/** Live unless the page forced the mock (development only); every failure throws (the caller keeps its last answer). */
 async function liveOrMock<T>(live: () => Promise<{ body: unknown; age: string | null }>, valid: (v: unknown) => v is T, mock: () => T): Promise<WorldApiResult<T>> {
-  if (currentMode() !== "mock") {
-    try {
-      const r = await live();
-      if (!valid(r.body)) throw new Error("bad body");
-      if (!mode) mode = "live";
-      return { data: r.body, source: "live", age: r.age };
-    } catch (err) {
-      if (!routeMissing(err) || currentMode() === "live" || !autoMockAllowed()) throw err;
-      mode = "mock";
-    }
-  }
-  return { data: mock(), source: "mock", age: null };
+  if (currentMode() === "mock") return { data: mock(), source: "mock", age: null };
+  const r = await live();
+  if (!valid(r.body)) throw new Error("bad body");
+  if (!mode) mode = "live";
+  return { data: r.body, source: "live", age: r.age };
 }
 
 const obj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -204,11 +173,6 @@ export async function selectServer(serverId: string): Promise<SelectServerResult
       body: JSON.stringify({ serverId }),
     });
     const body = (await res.json().catch(() => null)) as { error?: unknown; serverId?: unknown } | null;
-    if (routeMissing(new WorldApiError(res.status, body)) && currentMode() !== "live" && autoMockAllowed()) {
-      mode = "mock";
-      mockSelected = serverId;
-      return { ok: true };
-    }
     if (res.ok) return { ok: true };
     const b = body;
     const e = b?.error;

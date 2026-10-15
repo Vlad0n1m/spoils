@@ -49,6 +49,7 @@ import {
 } from "@extract/shared";
 import { HOP_PROTOCOL, hexSelfOf, hexStateOf, type GateDenyEvent } from "@/lib/lobby/hex-dto";
 import { decodeFirstCrossing } from "./first-crossing";
+import { GATE_WATCH_MARK_MS, worldEventsView } from "./world-events-marks";
 import { reducedMotion } from "./camera";
 import { mapCache } from "./map-cache";
 import type { GameContext, GameSystem } from "./systems";
@@ -423,6 +424,18 @@ export function createGatesSystem(): GameSystem {
       }
     },
     onEvents(ev) {
+      // Gate watch (HW §7.1, WP-8 EventsMsg.gw): [x, y] pairs of the strangers at the arrival gate, while shielded.
+      const gw = (ev as unknown as { gw?: number[] }).gw;
+      if (Array.isArray(gw)) {
+        const until = performance.now() + GATE_WATCH_MARK_MS;
+        const pts: Array<{ x: number; y: number; until: number }> = [];
+        for (let i = 0; i + 1 < gw.length && pts.length < 16; i += 2) {
+          const x = gw[i];
+          const y = gw[i + 1];
+          if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, until });
+        }
+        worldEventsView.gateWatch = pts;
+      }
       const list = (ev as unknown as { gate?: GateDenyEvent[] }).gate;
       if (!Array.isArray(list)) return;
       const map = ctxRef?.map();
