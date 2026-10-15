@@ -28,8 +28,10 @@
   мировое (shared `environment.ts`). Локальный прогон с живым web — `scripts/load/hex-live.mts` (`docs/OPERATIONS.md`,
   раздел «Мир из гексов»). Steppe-директория (`world/directory.ts`) живёт до WP-19 только для локальной разработки.
 - **Лента в рейде (WP-14 client, ветка `wp-14-chat-client`, не влито):** `world/feed-relay.ts` берёт строки ленты из каждого
-  `assignment`, отбрасывает старше 10 с по часам W и кладёт в `TickerOutbox` каждой живой комнаты (`BattleRoom.pushTicker`);
-  они едут на ближайшем батче `ev` (`EventsMsg.ticker`). Строки самого тайла — `tileTicker` (для исполнителя ивентов WP-10).
+  `assignment`, отбрасывает старше 10 с по часам W и кладёт в `TickerOutbox` каждой живой комнаты (`BattleRoom.ticker`);
+  они едут на ближайшем батче `ev` (`EventsMsg.ticker`) с id строки W — склеенный повтор «×2» заменяет свою строку.
+  Строки самого тайла: `Supply drop incoming` — из объявления сброса в тике; `Oil pump starts in 1:00` / `Boss is awake` —
+  `scheduleEventTicker(room, plan)`, который зовёт исполнитель ивентов WP-10 (контракт закреплён тестом «WP-10 × WP-14»).
 - Общий контракт: `packages/shared` (`@extract/shared`) — константы, экономика, схема, предметы, генератор карты.
 - Целостность (WP-13, ветка `wp-13-integrity`, влито в `hex-world`): `sim/telemetry.ts` — счётчики выхода для A-11 (σ нажатий по `seq` клиента); `rooms/message-ring.ts` — кольцо последних кадров, при падении отчёт `CrashReport` → web `POST /api/integrity/crash` (умерший процесс оставляет файл в `CRASH_DIR`, следующий запуск отправляет).
 
