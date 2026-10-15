@@ -8,10 +8,10 @@ import { dropUnusedCodes } from "./link";
 import { BASE, SEASON_RULES } from "@extract/shared";
 import { openFlagCount } from "../integrity/flags";
 import { linkMergedPair } from "../integrity/graph";
-import { inheritPayoutDest } from "../integrity/payout-dest";
+import { inheritPayoutDest, payoutDestLocks } from "../integrity/payout-dest";
 import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
-import { seasonNow, type SeasonInfo } from "../season/config";
+import { listSeasons, seasonNow, type SeasonInfo } from "../season/config";
 import { boardTopGuildIds } from "../season/points";
 import { mergeChat } from "../chat/membership";
 import { lastMemberBlock, removeMember } from "../guild/members";
@@ -155,9 +155,13 @@ async function refusalOf(q: Db | Tx, a: UserRow, b: UserRow, now: Date, season: 
   // top guilds from the roster lock (T−21) until the payout — current members and the T−21 roster
   // (a member who left or was kicked after the lock still holds the score and maybe the prize, M-8).
   if ((await openFlagCount(q, [a.id, b.id])) > 0) return "open_flags";
-  const locks = seasonLocks(season);
-  if (locks && inMergeLock(locks, now.getTime())) {
-    const top = await boardTopGuildIds(q, season, SEASON_RULES.TOP_PLACES, now.getTime());
+  // The lock runs from each season's T−21 to its payout: the running season's, and — once the next season has started
+  // — the season that ended and is still under review until its Final (the season running now alone missed it; WP-16).
+  const lockSeasons = [season, ...(await listSeasons(q)).filter((x) => x.pointsId !== season.pointsId && !x.preseason)];
+  for (const sx of lockSeasons) {
+    const locks = seasonLocks(sx);
+    if (!locks || !inMergeLock(locks, now.getTime())) continue;
+    const top = await boardTopGuildIds(q, sx, SEASON_RULES.TOP_PLACES, now.getTime());
     const seasonFrom = locks.endsAt - SEASON_RULES.LENGTH_DAYS * DAY_MS;
     const held = await seasonRosterMembers(q, [a.id, b.id], top, { now: now.getTime(), lockAt: locks.rosterLockAt, seasonFrom });
     if (held.length > 0) return "season_lock";
@@ -367,7 +371,8 @@ export async function executeMergeTx(tx: Tx, callerUserId: string, codeOwnerId: 
       pool_skipped_base = spoils_faucet.pool_skipped_base + excluded.pool_skipped_base,
       updated_at = excluded.updated_at`);
   await tx.execute(sql`delete from spoils_faucet where user_id = ${S}::uuid`);
-  await inheritPayoutDest(tx, P, S, seasonLocks(season), now);
+  // Z-6: flagged for every season whose payouts the inherited address can reach (an ended one still paying, too).
+  await inheritPayoutDest(tx, P, S, seasonIn ? seasonLocks(season) : await payoutDestLocks(tx, now.getTime()), now);
   await tx.execute(sql`update users set payout_dest = null, payout_dest_at = null, session_epoch = session_epoch + 1 where id = ${S}::uuid`);
   // Older merges into the secondary now point straight at the primary.
   await tx.execute(sql`update users set merged_into = ${P}::uuid where merged_into = ${S}::uuid`);

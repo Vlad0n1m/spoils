@@ -54,6 +54,7 @@ import { PlayAgain } from "./play-again";
 import { RejoinBanner } from "./rejoin-banner";
 import { ReauthHost } from "@/components/account/reauth";
 import { SanctionNotice } from "@/components/account/sanction-notice";
+import { PrizeNotice } from "@/components/season/prize-notice";
 import { PayoutChangeNotice } from "@/components/account/payout-notice";
 import { ChatDock } from "./chat-dock";
 import { PassProvider, usePass } from "./pass-context";
@@ -707,6 +708,7 @@ function MenuScreen({
         <MenuToast />
         {/* WP-13 (GS §8.4, §8.8): the sanction notice with Appeal, and the re-auth prompt any action may ask for. */}
         <SanctionNotice hidden={hidden} />
+        <PrizeNotice hidden={hidden} />
         <PayoutChangeNotice hidden={hidden} />
         {/* WP-14 (HW §11.6): the lobby chat — a dock on PC, a drawer from the top bar's bubble on phones; its
             spoils.gg/g/<TAG> and spoils.gg/season buttons open the Guild panel here (HW §11.3), no page load. */}

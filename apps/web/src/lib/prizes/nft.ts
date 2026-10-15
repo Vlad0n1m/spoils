@@ -32,6 +32,36 @@ export function createCollectionV1Data(name: string, uri: string): Buffer {
   return Buffer.concat([Buffer.from([1]), borshString(name), borshString(uri), NO_PLUGINS]);
 }
 
+/**
+ * CreateV1 of one asset into the collection, owned by `owner`, from public keys only: the asset's key signs (it is a
+ * new account), the collection's update authority signs as `authority`, `payer` pays the rent and the fee. The season
+ * payout batches (lib/season/payout.ts) build these for Vlad's wallet — no key of his on the server.
+ */
+export function createV1Ix(a: {
+  asset: PublicKey;
+  collection: PublicKey;
+  authority: PublicKey;
+  payer: PublicKey;
+  owner: PublicKey;
+  name: string;
+  uri: string;
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: CORE_PROGRAM_ID,
+    keys: [
+      { pubkey: a.asset, isSigner: true, isWritable: true },
+      { pubkey: a.collection, isSigner: false, isWritable: true },
+      { pubkey: a.authority, isSigner: true, isWritable: false },
+      { pubkey: a.payer, isSigner: true, isWritable: true },
+      ro(a.owner),
+      ro(CORE_PROGRAM_ID), // update authority: None (the collection is the authority)
+      ro(SystemProgram.programId),
+      ro(CORE_PROGRAM_ID), // log wrapper: None
+    ],
+    data: createV1Data(a.name.slice(0, 32), a.uri),
+  });
+}
+
 /** CreateV1 of one asset (a prize NFT) into the collection, owned by `owner`; the authority signs and pays. */
 export function mintItemIxs(a: {
   authority: Keypair;
@@ -41,21 +71,8 @@ export function mintItemIxs(a: {
   uri: string;
 }): { asset: Keypair; ixs: TransactionInstruction[] } {
   const asset = Keypair.generate();
-  const ix = new TransactionInstruction({
-    programId: CORE_PROGRAM_ID,
-    keys: [
-      { pubkey: asset.publicKey, isSigner: true, isWritable: true },
-      { pubkey: a.collection, isSigner: false, isWritable: true },
-      { pubkey: a.authority.publicKey, isSigner: true, isWritable: false },
-      { pubkey: a.authority.publicKey, isSigner: true, isWritable: true },
-      ro(a.owner),
-      ro(CORE_PROGRAM_ID), // update authority: None (the collection is the authority)
-      ro(SystemProgram.programId),
-      ro(CORE_PROGRAM_ID), // log wrapper: None
-    ],
-    data: createV1Data(a.name.slice(0, 32), a.uri),
-  });
-  return { asset, ixs: [ix] };
+  const pk = a.authority.publicKey;
+  return { asset, ixs: [createV1Ix({ asset: asset.publicKey, collection: a.collection, authority: pk, payer: pk, owner: a.owner, name: a.name, uri: a.uri })] };
 }
 
 /** CreateCollectionV1 (one-time setup, programs/scripts/onchain-admin.ts create-collection). */
