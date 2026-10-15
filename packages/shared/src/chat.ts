@@ -67,12 +67,14 @@ export const CHAT = {
   FEED_PAGE: 20,
   HIDE_NAME_AS: "A raider",
   /**
-   * Raid ticker: 1 line (3 on PC), 4 s each, ≤ 3 queued, lines older than 10 s are dropped. WP-14 client: the host relays
-   * a feed line only while it is younger than DROP_OLDER_MS by W's clock (the assignment's serverTime) and at most QUEUE
-   * of them per poll; a waiting line on the client is dropped DROP_OLDER_MS after it arrived; MAX_CHARS cuts a line's text.
-   * SOON_MS — the room's `event_soon` line goes this long before the event starts ("Oil pump starts in 1:00").
-   * SEEN_MS — a feed line the ticker showed is not shown again for this long: W merges a repeated event into the line
-   * («… ×2», a new revision of the same id, inside FEED_GAP_MS), and the revision only replaces the line while it is up.
+   * Raid ticker: 1 line (3 on PC), 4 s each, ≤ 3 queued, lines older than 10 s are dropped. WP-14 client: a line's age
+   * counts from its event, end to end — W's feed line from its event on W (a merged «×2» revision from the merge), the
+   * room's own line from its moment; the host relays a feed line only while it is younger than DROP_OLDER_MS by W's clock
+   * (the assignment's serverTime) and at most QUEUE of them per poll, the room sends each line with its age (`a`), and the
+   * client drops a waiting line once that age plus the time since it arrived reaches DROP_OLDER_MS; MAX_CHARS cuts a
+   * line's text. SOON_MS — the room's `event_soon` line goes this long before the event starts ("Oil pump starts in
+   * 1:00"). SEEN_MS — a feed line the ticker showed is not shown again for this long: W merges a repeated event into the
+   * line («… ×2», a new revision of the same id, inside FEED_GAP_MS), and the revision only replaces the line while it is up.
    */
   TICKER: { LINES: 1, LINES_PC: 3, HOLD_MS: 4_000, QUEUE: 3, DROP_OLDER_MS: 10_000, MAX_CHARS: 160, SOON_MS: 60_000, SEEN_MS: 30_000 },
   /** NOTIFY payload limit. */
@@ -243,6 +245,17 @@ export interface TickerEvMsg {
    * the shown or waiting line of this id and never shows one id twice (CHAT.TICKER.SEEN_MS). Absent on the room's lines.
    */
   i?: number;
+  /**
+   * How old the news is when the room sends it, ms: since the feed line's event on W (a merged revision — since the merge)
+   * or since the room's own line's moment. The client counts CHAT.TICKER.DROP_OLDER_MS from the event, not from the line's
+   * arrival (HW §11.1: lines older than 10 s are dropped — end to end). Absent — 0 (a host before this field).
+   */
+  a?: number;
+}
+
+/** A ticker line's age `a` as the room sends it: whole ms, never below 0. */
+export function tickerAge(ms: number): number {
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
 }
 
 /** A world feed kind (the `World feed in raid` switch hides these; the room's own lines stay). */
@@ -262,15 +275,19 @@ export function tileTickerLine(kind: TileTickerKind, fields: Readonly<Record<str
 
 /**
  * A ticker line off the wire (an `ev` batch), checked: a known kind and a non-empty text, cut to MAX_CHARS, the feed
- * line's id kept when it is a positive integer on a feed kind; else null.
+ * line's id kept when it is a positive integer on a feed kind, the age `a` when it is a number above 0 (whole ms); else
+ * null.
  */
 export function parseTickerLine(v: unknown): TickerEvMsg | null {
   if (!v || typeof v !== "object") return null;
-  const { k, t, i } = v as { k?: unknown; t?: unknown; i?: unknown };
+  const { k, t, i, a } = v as { k?: unknown; t?: unknown; i?: unknown; a?: unknown };
   if (!(isFeedKind(k) || isTileTickerKind(k)) || typeof t !== "string") return null;
   const text = t.replace(/\s+/g, " ").trim().slice(0, CHAT.TICKER.MAX_CHARS);
   if (!text) return null;
-  return isFeedKind(k) && typeof i === "number" && Number.isSafeInteger(i) && i > 0 ? { k, t: text, i } : { k, t: text };
+  const out: TickerEvMsg = isFeedKind(k) && typeof i === "number" && Number.isSafeInteger(i) && i > 0 ? { k, t: text, i } : { k, t: text };
+  const age = typeof a === "number" ? tickerAge(a) : 0;
+  if (age > 0) out.a = age;
+  return out;
 }
 
 /**

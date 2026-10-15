@@ -5,10 +5,11 @@
  *   - World feed: the assignment's new `sys:<world>` lines (W's feedSince: published lines above the host's cursor,
  *     oldest first) go to every room of this host (relayFeed). WP-7 fixed the call site (TileDirectory.fetch: every
  *     assignment that lands, its `feed.lines`) and keeps the cursor (`feedAfter`). Only fresh lines go out: a line older
- *     than CHAT.TICKER.DROP_OLDER_MS by W's own clock (the assignment's `serverTime` minus the line's `at`) is no news —
- *     after a web outage the first answer may hold a page of them; of the rest, the newest CHAT.TICKER.QUEUE. Each line
- *     keeps its W id (`i`): W merges a repeated event into its line («… ×2», a new revision of the same id), and the
- *     revision replaces the line instead of becoming a second one (here and on the client, game/feed-ticker.ts).
+ *     than CHAT.TICKER.DROP_OLDER_MS by W's own clock (the assignment's `serverTime` minus the line's `at` — its event; a
+ *     merged revision's `at` is the merge, lib/chat/feed.ts) is no news — after a web outage the first answer may hold a
+ *     page of them; of the rest, the newest CHAT.TICKER.QUEUE. Each line keeps its W id (`i`): W merges a repeated event
+ *     into its line («… ×2», a new revision of the same id), and the revision replaces the line instead of becoming a
+ *     second one (here and on the client, game/feed-ticker.ts).
  *   - The room's own lines (Tile, CHAT.TILE_TICKER; W not involved, nothing stored):
  *       · `Supply drop incoming` — the tick a supply drop of the tile is announced (the match's `wev` drop_announce
  *         event: TickerOutbox.take reads the tick's events), next to its toast;
@@ -18,8 +19,10 @@
  *         at their time (event_soon CHAT.TICKER.SOON_MS before the start, boss_awake when the event's boss wakes);
  *       · tileTicker(room, kind, fields) — any other tile line at once.
  *   - A room takes them in its TickerOutbox (BattleRoom.ticker): they ride on each client's next `ev` batch
- *     (withTicker) — one batch per client per tick stays the rule. A line that waited in a sleeping room longer than
- *     DROP_OLDER_MS (or whose time passed that long ago) is dropped.
+ *     (withTicker) — one batch per client per tick stays the rule. Every line keeps its event's time: it goes out with
+ *     its age (`a`, ms since the event), so the client drops it DROP_OLDER_MS after the event, not after its arrival
+ *     (HW §11.1 end to end); a line whose event is older than that by the time the room dispatches (a sleeping room) is
+ *     dropped here. A plan's line goes out once: applying the plan again (every assignment) does not bring it back.
  * Pure but for the rooms it is handed; no timers (the room's own tick takes what is due).
  */
 import {
@@ -28,8 +31,10 @@ import {
   RES_EVENT_KINDS,
   RES_MECH,
   RES_PLAN,
+  TILE,
   fmtCountdown,
   isFeedKind,
+  tickerAge,
   tileTickerLine,
   type AssignmentFeedLine,
   type EventsMsg,
@@ -41,14 +46,20 @@ import type { MatchEvent } from "../sim/types.js";
 import { worldNow } from "./clock.js";
 import type { TileDirectory, TileRoom } from "./tile-directory.js";
 
+/** How long a room remembers a plan line it handed out (a plan is of one cycle; the assignment repeats it till then). */
+const PLAN_DONE_KEEP_MS = TILE.CYCLE_MS;
+
 /**
  * A room's ticker lines on their way to the clients: lines waiting for the next dispatch (at most CHAT.TICKER.QUEUE,
  * the newest win; a feed line of a waiting id replaces it) and the room's planned lines (event plans: each at its
- * time, by key). `take` hands out what is due once. The clock is W's world clock (world/clock.ts): plans are on it.
+ * time, by key). Each line keeps its event's time (`at`). `take` hands out what is due once, each line with its age
+ * (`a`). The clock is W's world clock (world/clock.ts): plans are on it.
  */
 export class TickerOutbox {
   private lines: Array<{ msg: TickerEvMsg; at: number }> = [];
   private readonly planned = new Map<string, { msg: TickerEvMsg; at: number }>();
+  /** Plan keys already handed out (or dropped as late), with their time: a plan applied again does not repeat them. */
+  private readonly done = new Map<string, number>();
 
   constructor(private readonly now: () => number = worldNow) {}
 
@@ -62,19 +73,34 @@ export class TickerOutbox {
     return this.planned.size;
   }
 
+  /** Plan keys handed out and still remembered. */
+  get doneCount(): number {
+    return this.done.size;
+  }
+
+  /**
+   * Lines for the next dispatch, each as old as its `a` says (ms since its event; none — it happened now). A feed line of
+   * a waiting id replaces that line: W's revision («… ×2») is as fresh as the merge.
+   */
   push(lines: readonly TickerEvMsg[]): void {
-    const at = this.now();
+    const now = this.now();
     for (const msg of lines) {
+      const at = now - tickerAge(msg.a ?? 0);
       const twin = msg.i === undefined ? undefined : this.lines.find((l) => l.msg.i === msg.i);
-      if (twin) twin.msg = msg;
-      else this.lines.push({ msg, at });
+      if (twin) {
+        twin.msg = msg;
+        twin.at = Math.max(twin.at, at);
+      } else this.lines.push({ msg, at });
     }
     if (this.lines.length > CHAT.TICKER.QUEUE) this.lines.splice(0, this.lines.length - CHAT.TICKER.QUEUE);
   }
 
-  /** A line for `at` (W's clock) under `key`: a line planned under the same key is replaced. */
+  /**
+   * A line for `at` (W's clock) under `key`: a line planned under the same key is replaced; a key already handed out
+   * (or dropped as late) stays done — the assignment repeats its plans every poll.
+   */
   schedule(key: string, msg: TickerEvMsg, at: number): void {
-    if (Number.isFinite(at)) this.planned.set(key, { msg, at });
+    if (Number.isFinite(at) && !this.done.has(key)) this.planned.set(key, { msg, at });
   }
 
   /** Drops the planned lines whose key starts with `prefix`; returns how many. */
@@ -89,24 +115,34 @@ export class TickerOutbox {
   }
 
   /**
-   * The lines for this tick's batches (null when none), oldest first, at most CHAT.TICKER.QUEUE (the newest): what waits,
-   * the planned lines that came due, and `Supply drop incoming` when the tick's match `events` announce a supply drop
-   * (a tile room passes them; a Steppe room does not). Everything handed out, or waited past DROP_OLDER_MS, is gone.
+   * The lines for this tick's batches (null when none), oldest first, at most CHAT.TICKER.QUEUE (the newest), each with
+   * its age `a` (ms since its event; left out at 0): what waits, the planned lines that came due, and `Supply drop
+   * incoming` when the tick's match `events` announce a supply drop (a tile room passes them; a Steppe room does not).
+   * Everything handed out, or whose event is older than DROP_OLDER_MS, is gone; a plan's key is remembered as done.
    */
   take(events?: readonly MatchEvent[] | null): TickerEvMsg[] | null {
     const now = this.now();
+    for (const [k, at] of this.done) if (now - at > PLAN_DONE_KEEP_MS) this.done.delete(k);
     const out: Array<{ msg: TickerEvMsg; at: number }> = this.lines.filter((l) => now - l.at <= CHAT.TICKER.DROP_OLDER_MS);
     this.lines = [];
     for (const [k, p] of this.planned) {
       if (p.at > now) continue;
       this.planned.delete(k);
+      this.done.set(k, p.at);
       if (now - p.at <= CHAT.TICKER.DROP_OLDER_MS) out.push(p);
     }
     if (events?.some((e) => e.type === "wev" && e.ev === "drop_announce")) out.push({ msg: tileTickerLine("airdrop"), at: now });
     if (out.length === 0) return null;
     out.sort((a, b) => a.at - b.at);
-    return out.slice(Math.max(0, out.length - CHAT.TICKER.QUEUE)).map((l) => l.msg);
+    return out.slice(Math.max(0, out.length - CHAT.TICKER.QUEUE)).map((l) => aged(l.msg, now - l.at));
   }
+}
+
+/** The line as it goes out: its age `a` set (left out at 0). */
+function aged(msg: TickerEvMsg, ageMs: number): TickerEvMsg {
+  const { a: _was, ...line } = msg;
+  const a = tickerAge(ageMs);
+  return a > 0 ? { ...line, a } : line;
 }
 
 /** The room's outbox (BattleRoom.ticker), or null for a room that takes no ticker lines. */
@@ -120,7 +156,8 @@ const running = (room: TileRoom): boolean => !room.disposed && !room.match.ended
 /**
  * The feed lines of one assignment as ticker lines: well-formed (a feed kind, a text, a time), not older than
  * CHAT.TICKER.DROP_OLDER_MS at `now` (W's clock: the assignment's serverTime), the newest CHAT.TICKER.QUEUE of them,
- * oldest first, texts cut to CHAT.TICKER.MAX_CHARS, W's line id kept (`i`).
+ * oldest first, texts cut to CHAT.TICKER.MAX_CHARS, W's line id kept (`i`), the line's age at `now` (`a`, left out at 0)
+ * — the room's outbox keeps counting from there on its own clock (no clock of W and the host compared).
  */
 export function feedTickerLines(lines: unknown, now: number): TickerEvMsg[] {
   if (!Array.isArray(lines) || !Number.isFinite(now)) return [];
@@ -132,7 +169,7 @@ export function feedTickerLines(lines: unknown, now: number): TickerEvMsg[] {
     if (now - at > CHAT.TICKER.DROP_OLDER_MS) continue;
     const t = text.replace(/\s+/g, " ").trim().slice(0, CHAT.TICKER.MAX_CHARS);
     if (!t) continue;
-    out.push(typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? { k: kind, t, i: id } : { k: kind, t });
+    out.push(aged(typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? { k: kind, t, i: id } : { k: kind, t }, now - at));
   }
   return out.length > CHAT.TICKER.QUEUE ? out.slice(out.length - CHAT.TICKER.QUEUE) : out;
 }

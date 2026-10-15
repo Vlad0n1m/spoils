@@ -1,15 +1,17 @@
 /**
  * The hex host's raid ticker (WP-14 client; HW §11.1 «Лента в рейде», Tile): the assignment's feed lines become ticker
  * lines for every running room of the host — fresh ones only (by W's clock), the newest CHAT.TICKER.QUEUE, malformed
- * ones skipped, W's id kept so a merged revision («… ×2») replaces its line; the room's outbox holds them for the next
- * `ev` batches and drops what waited too long; the room's own lines take the same way — `Supply drop incoming` from the
- * tick's drop announcement, the event plan's `… starts in 1:00` and `Boss is awake` at their time (WP-10 schedules them).
- * The end to end path (assignment → BattleRoom → a colyseus.js client) is in hex-host.test.ts.
+ * ones skipped, W's id kept so a merged revision («… ×2») replaces its line; every line keeps its event's time and goes
+ * out with its age (`a`), so the 10 s limit holds end to end; the room's outbox holds them for the next `ev` batches and
+ * drops what is too old; the room's own lines take the same way — `Supply drop incoming` from the tick's drop
+ * announcement, the event plan's `… starts in 1:00` and `Boss is awake` at their time and once (WP-10 schedules them).
+ * The end to end path (assignment → BattleRoom → a colyseus.js client → the web's ticker system and view) is in
+ * hex-host.test.ts.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CHAT, RES_MECH, RES_EVENTS, type AssignmentFeedLine, type EventsMsg, type TickerEvMsg, type WorldAssignment } from "@extract/shared";
+import { CHAT, RES_MECH, RES_EVENTS, TILE, type AssignmentFeedLine, type EventsMsg, type TickerEvMsg, type WorldAssignment } from "@extract/shared";
 import type { MatchEvent } from "../sim/types.js";
 import {
   TickerOutbox,
@@ -49,7 +51,7 @@ class SinkRoom {
   }
 }
 const asRoom = (r: SinkRoom) => r as unknown as TileRoom;
-/** Lines without W's id, for the cases that are not about it. */
+/** Lines without W's id and their age, for the cases that are not about them. */
 const bare = (ls: readonly TickerEvMsg[] | null) => (ls ?? []).map(({ k, t }) => ({ k, t }));
 
 const entry = (room: object) => ({ room }) as unknown as TileRoomEntry;
@@ -58,7 +60,7 @@ const dirOf = (rooms: object[], serverTime: number | null = NOW) => ({
   allRooms: () => rooms.map(entry),
 });
 
-test("feedTickerLines: fresh well-formed feed lines by W's clock, the newest QUEUE, oldest first, W's id kept", () => {
+test("feedTickerLines: fresh well-formed feed lines by W's clock, the newest QUEUE, oldest first, W's id and the age kept", () => {
   const lines = [
     line("base_level", "[OLD] base reached level 2", CHAT.TICKER.DROP_OLDER_MS + 1),
     line("base_level", "[ABC] base reached level 3", CHAT.TICKER.DROP_OLDER_MS),
@@ -69,8 +71,8 @@ test("feedTickerLines: fresh well-formed feed lines by W's clock, the newest QUE
   const out = feedTickerLines(lines, NOW);
   assert.equal(out.length, CHAT.TICKER.QUEUE);
   assert.deepEqual(out, [
-    { k: "boss_killed", t: "[ABC] Rook killed the Warden on Ridgeback (T2)", i: lines[2]!.id },
-    { k: "server_opened", t: "Server EU-2 is open", i: lines[3]!.id },
+    { k: "boss_killed", t: "[ABC] Rook killed the Warden on Ridgeback (T2)", i: lines[2]!.id, a: 4_000 },
+    { k: "server_opened", t: "Server EU-2 is open", i: lines[3]!.id, a: 1_000 },
     { k: "sector_closes", t: "Sector C closes — low population", i: lines[4]!.id },
   ]);
   // A line exactly DROP_OLDER_MS old still goes; one ms older does not.
@@ -126,13 +128,28 @@ test("relayFeed: W's merge of a repeated event («… ×2», same id) replaces t
   const room = new SinkRoom();
   const first = line("boss_killed", "[ABC] Rook killed the Warden on Ridgeback (T2)", 1_000);
   relayFeed(dirOf([room]), [first]);
-  // The next assignment brings the same line again: W merged a second kill into it (a new revision, same id and time).
-  relayFeed(dirOf([room]), [{ ...first, rev: first.rev + 100, text: `${first.text} ×2` }]);
+  // The next assignment brings the same line again: W merged a second kill into it (a new revision of the same id; its
+  // `at` is the merge — lib/chat/feed.ts feedSince — so the revision is as fresh as the second kill).
+  relayFeed(dirOf([room]), [{ ...first, rev: first.rev + 100, text: `${first.text} ×2`, at: NOW }]);
   assert.equal(room.ticker.size, 1);
   assert.deepEqual(room.ticker.take(), [{ k: "boss_killed", t: `${first.text} ×2`, i: first.id }]);
   // Already sent: the revision goes out with the same id (the client replaces the shown line, game/feed-ticker.ts).
-  relayFeed(dirOf([room]), [{ ...first, rev: first.rev + 200, text: `${first.text} ×3` }]);
+  relayFeed(dirOf([room]), [{ ...first, rev: first.rev + 200, text: `${first.text} ×3`, at: NOW }]);
   assert.deepEqual(room.ticker.take(), [{ k: "boss_killed", t: `${first.text} ×3`, i: first.id }]);
+});
+
+test("relayFeed: a merge late in W's gap still goes — the revision's time is the merge, not the line's first event", () => {
+  // Review 15.10: W merges into a line up to CHAT.FEED_GAP_MS after it was published and the host polls every 2 s, so a
+  // revision can land when the line itself is older than DROP_OLDER_MS. Its `at` is the merge (feedSince), so it goes.
+  const room = new SinkRoom();
+  const published = NOW - CHAT.FEED_GAP_MS + 500;
+  const kill = { ...line("boss_killed", "[ABC] Rook killed the Warden on Ridgeback (T2)"), at: published };
+  const late = NOW - published + 2_000;
+  assert.ok(late > CHAT.TICKER.DROP_OLDER_MS, "the line's first event alone would be stale at the next poll");
+  assert.equal(relayFeed(dirOf([room], NOW + 2_000), [{ ...kill, rev: kill.rev + 1, text: `${kill.text} ×2`, at: NOW }]), 1);
+  assert.deepEqual(room.ticker.take(), [{ k: "boss_killed", t: `${kill.text} ×2`, i: kill.id, a: 2_000 }]);
+  // The same revision as W sent it before the fix (the line's first event as its time) would have been dropped.
+  assert.equal(relayFeed(dirOf([room], NOW + 2_000), [{ ...kill, rev: kill.rev + 2, text: `${kill.text} ×3` }]), 0);
 });
 
 test("tileTicker: the room's own line from the book; a gone room or one without an outbox takes nothing", () => {
@@ -159,7 +176,7 @@ test("TickerOutbox: holds the newest QUEUE lines once; a line that waited past D
   box.push([mk(3), mk(4)]);
   assert.equal(box.size, CHAT.TICKER.QUEUE);
   t = 2_000;
-  assert.deepEqual(box.take(), [mk(2), mk(3), mk(4)], "the oldest goes when the queue is full");
+  assert.deepEqual(box.take(), [{ ...mk(2), a: 2_000 }, { ...mk(3), a: 1_000 }, { ...mk(4), a: 1_000 }], "the oldest goes when the queue is full; each with its age");
   assert.equal(box.take(), null, "taken once");
   // A sleeping room dispatches nothing: what waited too long is no news when it wakes.
   t = 0;
@@ -167,12 +184,36 @@ test("TickerOutbox: holds the newest QUEUE lines once; a line that waited past D
   t = 5_000;
   box.push([mk(6)]);
   t = CHAT.TICKER.DROP_OLDER_MS + 1;
-  assert.deepEqual(box.take(), [mk(6)]);
+  assert.deepEqual(bare(box.take()), [mk(6)]);
   t = 0;
   box.push([mk(7)]);
   t = CHAT.TICKER.DROP_OLDER_MS + 1;
   assert.equal(box.take(), null);
   assert.equal(box.size, 0);
+});
+
+test("TickerOutbox: a line's age counts from its event end to end — W's age on arrival, then the room's own clock", () => {
+  // HW §11.1 «lines older than 10 s are dropped»: the host relays a line already `a` ms old (W's clock: serverTime − at),
+  // the room adds what it waited, the client gets the sum and drops the line DROP_OLDER_MS after the event.
+  let t = 50_000;
+  const box = new TickerOutbox(() => t);
+  box.push([{ k: "base_level", t: "[ABC] base reached level 3", i: 9, a: 4_000 }]);
+  t += 3_000;
+  assert.deepEqual(box.take(), [{ k: "base_level", t: "[ABC] base reached level 3", i: 9, a: 7_000 }]);
+  // A sleeping room: the event, not the push, decides — 4 s old on arrival, 6 s more asleep, it is no news.
+  box.push([{ k: "base_level", t: "late", a: 4_000 }]);
+  t += CHAT.TICKER.DROP_OLDER_MS - 4_000 + 1;
+  assert.equal(box.take(), null);
+  // A revision of a waiting line is as fresh as its newest event.
+  box.push([{ k: "boss_killed", t: "K", i: 5, a: 8_000 }]);
+  t += 1_000;
+  box.push([{ k: "boss_killed", t: "K ×2", i: 5, a: 0 }]);
+  t += 3_000;
+  assert.deepEqual(box.take(), [{ k: "boss_killed", t: "K ×2", i: 5, a: 3_000 }], "the first event alone would be 12 s old");
+  // A late plan line goes out with its lateness; the airdrop line is news of this tick.
+  box.schedule("p:boss", { k: "boss_awake", t: "Boss is awake" }, t - 1_500);
+  const out = box.take([{ type: "wev", ev: "drop_announce", n: 1, x: 0, y: 0, r: 0, zone: "" }]);
+  assert.deepEqual(out, [{ k: "boss_awake", t: "Boss is awake", a: 1_500 }, { k: "airdrop", t: "Supply drop incoming" }]);
 });
 
 test("TickerOutbox: `Supply drop incoming` the tick a supply drop is announced (HW §11.1 Tile), once per tick", () => {
@@ -219,15 +260,31 @@ test("scheduleEventTicker: the plan's lines go out at their time, once, whatever
   room.t = start - CHAT.TICKER.SOON_MS;
   assert.deepEqual(room.sent(), ["Serum lab starts in 1:00"]);
   assert.deepEqual(room.sent(), [], "once");
+  // Every assignment keeps applying the plan after its countdown went out: the line is done, it never comes back.
+  for (let poll = 0; poll < 5; poll++) {
+    room.t += 2_000;
+    scheduleEventTicker(asRoom(room), plan);
+    assert.deepEqual(room.sent(), [], `poll ${poll}: no repeat`);
+  }
+  assert.equal(room.ticker.plannedCount, 1, "only the boss line still waits");
   room.t = start + RES_MECH.LAB.WAKE_MS - RES_EVENTS.KINDS.lab.startMs + 500;
   assert.deepEqual(room.sent(), ["Boss is awake"]);
+  scheduleEventTicker(asRoom(room), plan);
+  assert.deepEqual(room.sent(), [], "once");
   assert.equal(room.ticker.plannedCount, 0);
+  assert.equal(room.ticker.doneCount, 2);
+  // A cycle later the room forgets the plan's keys (the assignment no longer carries it).
+  room.t += TILE.CYCLE_MS + 1;
+  assert.equal(room.ticker.take(), null);
+  assert.equal(room.ticker.doneCount, 0);
   // A plan applied after its time (the room slept, or the host restarted): late news is no news.
   const late = new SinkRoom();
   late.t = start + CHAT.TICKER.DROP_OLDER_MS + 1;
   scheduleEventTicker(asRoom(late), { id: "b2", kind: "commander", startsAt: start });
   assert.deepEqual(late.sent(), []);
   assert.equal(late.ticker.plannedCount, 0);
+  scheduleEventTicker(asRoom(late), { id: "b2", kind: "commander", startsAt: start });
+  assert.equal(late.ticker.plannedCount, 0, "a line dropped as late is done too");
   // Voided or skipped: what has not gone out never does; a gone room takes no plan.
   const voided = new SinkRoom();
   scheduleEventTicker(asRoom(voided), { id: "e8", kind: "oil", startsAt: start });
@@ -240,15 +297,35 @@ test("scheduleEventTicker: the plan's lines go out at their time, once, whatever
   assert.equal(scheduleEventTicker(asRoom(gone), plan), 0);
 });
 
-test("WP-10 × WP-14: once the event runner is filled, it schedules the room's ticker lines of its plans (HW §11.1 Tile)", () => {
+test("WP-10 × WP-14: once the event runner is filled, it schedules the room's ticker lines of its plans and cancels a void or skipped one (HW §11.1 Tile)", () => {
   // The contract of plan §1 WP-10 «От WP-14»: applyEventPlans calls scheduleEventTicker for every plan it applies to a
-  // room (and cancelEventTicker for a voided one). While event-runner.ts is still WP-7's stub there is nothing to check;
-  // the day WP-10 fills it without the call, this fails instead of the ticker quietly never saying `Oil pump starts in
-  // 1:00` or `Boss is awake`.
+  // room and cancelEventTicker for a plan that is void or skipped (HW §9.2). While event-runner.ts is still WP-7's stub
+  // there is nothing to check; the day WP-10 fills it without either call, this fails — instead of the ticker quietly
+  // never saying `Oil pump starts in 1:00` / `Boss is awake`, or saying it for an event that will not run.
   const src = readFileSync(new URL("./event-runner.ts", import.meta.url), "utf8");
-  const stub = /export function applyEventPlans\([^)]*\)[^{]*\{\s*\/\/ WP-10\.\s*\}/.test(src);
-  if (stub) return;
-  assert.match(src, /scheduleEventTicker\(/, "event-runner.ts must call scheduleEventTicker(room, plan) for each applied plan");
+  if (isRunnerStub(src)) return;
+  assertRunnerContract(src);
+});
+
+/** WP-7's stub of the runner: applyEventPlans with nothing but its `// WP-10.` comment. */
+const isRunnerStub = (src: string) => /export function applyEventPlans\([^)]*\)[^{]*\{\s*\/\/ WP-10\.\s*\}/.test(src);
+const assertRunnerContract = (src: string) => {
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.match(code, /\bscheduleEventTicker\(/, "event-runner.ts must call scheduleEventTicker(room, plan) for each applied plan");
+  assert.match(code, /\bcancelEventTicker\(/, "event-runner.ts must call cancelEventTicker(room, planId) for a void or skipped plan");
+};
+
+test("WP-10 × WP-14: the contract check itself — the stub passes, a runner without either call fails", () => {
+  const stub = "export function applyEventPlans(_dir: TileDirectory, _plans: readonly unknown[]): void {\n  // WP-10.\n}\n";
+  assert.equal(isRunnerStub(stub), true);
+  const filled = (body: string) => `import { scheduleEventTicker, cancelEventTicker } from "./feed-relay.js";\nexport function applyEventPlans(dir, plans) {\n${body}\n}\n`;
+  const both = filled("for (const p of plans) { if (p.status === 'void') cancelEventTicker(room, p.id); else scheduleEventTicker(room, p); }");
+  assert.equal(isRunnerStub(both), false);
+  assert.doesNotThrow(() => assertRunnerContract(both));
+  assert.throws(() => assertRunnerContract(filled("for (const p of plans) scheduleEventTicker(room, p);")), /cancelEventTicker/);
+  assert.throws(() => assertRunnerContract(filled("for (const p of plans) cancelEventTicker(room, p.id);")), /scheduleEventTicker/);
+  // An import or a comment is not a call.
+  assert.throws(() => assertRunnerContract(filled("// scheduleEventTicker(room, p); cancelEventTicker(room, id)\napplyYard(dir, plans);")), /scheduleEventTicker/);
 });
 
 test("withTicker: the lines ride on the client's batch (a copy) or make a batch of their own", () => {
