@@ -78,12 +78,30 @@ export class FakeW {
   readonly calls: Array<{ call: WCall; body: unknown; answered: boolean }> = [];
   /** Uids moved by each committed hop (the transit_conservation check of the tests). */
   readonly moved = new Map<string, string[]>();
+  /** The world and protocol the transit tickets name (an end-to-end test's host checks them). */
+  worldId = "";
+  protoV = 0;
+  /** Where B's host is ("/h1"). */
+  hostPath = "";
 
-  constructor(private readonly now: () => number) {}
+  /**
+   * `sign`: signs the transit tickets the commit hands out (an end-to-end test over WebSocket needs real ones); without
+   * it they carry a dummy signature (the sim tests call the arrival path directly).
+   */
+  constructor(
+    private readonly now: () => number,
+    private readonly sign: ((t: Omit<JoinTicket, "sig">) => JoinTicket) | null = null,
+  ) {}
 
-  addRoom(matchId: string, tileKey: string, endsAt: number): void {
+  addRoom(matchId: string, tileKey: string, endsAt: number, route: { roomId?: string; mapId?: string; mapHash?: string } = {}): void {
     this.rooms.set(matchId, { matchId, tileKey, running: true, alive: true, endsAt });
+    if (route.roomId) this.roomIds.set(matchId, route.roomId);
+    if (route.mapId) this.mapIds.set(matchId, route.mapId);
+    if (route.mapHash) this.mapHashes.set(matchId, route.mapHash);
   }
+  private readonly roomIds = new Map<string, string>();
+  private readonly mapIds = new Map<string, string>();
+  private readonly mapHashes = new Map<string, string>();
 
   /** raids/enter of a lobby entry: its gear (uids) moves into the room. */
   admit(entryId: string, userId: string, matchId: string, uids: readonly string[]): void {
@@ -123,8 +141,9 @@ export class FakeW {
 
   private ticket(h: Hop): HopCommitted {
     const b = this.rooms.get(h.to!)!;
-    const ticket: JoinTicket = { userId: h.userId, nickname: h.snapshot?.nickname ?? "x", issuedAt: Date.now(), loadoutId: "", matchId: h.to!, entryId: h.entryId, tileKey: b.tileKey, hopId: h.hopId, sig: "test" };
-    return { status: "committed", ticket, toMatch: h.to!, roomId: `room-${b.tileKey}`, hostPath: "", tileKey: b.tileKey, mapId: "", mapHash: "" };
+    const unsigned: Omit<JoinTicket, "sig"> = { userId: h.userId, nickname: h.snapshot?.nickname ?? "x", issuedAt: Date.now(), loadoutId: "", matchId: h.to!, entryId: h.entryId, ...(this.worldId ? { worldId: this.worldId } : {}), tileKey: b.tileKey, ...(this.protoV ? { protoV: this.protoV } : {}), hopId: h.hopId };
+    const ticket: JoinTicket = this.sign ? this.sign(unsigned) : { ...unsigned, sig: "test" };
+    return { status: "committed", ticket, ...this.route(h.to!) };
   }
 
   reserve(req: HopReserveRequest): Promise<HopReserveResponse | null> {
@@ -154,7 +173,7 @@ export class FakeW {
 
   private route(matchId: string) {
     const b = this.rooms.get(matchId)!;
-    return { toMatch: matchId, roomId: `room-${b.tileKey}`, hostPath: "", tileKey: b.tileKey, mapId: "", mapHash: "" };
+    return { toMatch: matchId, roomId: this.roomIds.get(matchId) ?? `room-${b.tileKey}`, hostPath: this.hostPath, tileKey: b.tileKey, mapId: this.mapIds.get(matchId) ?? "", mapHash: this.mapHashes.get(matchId) ?? "" };
   }
 
   commit(req: HopCommitRequest): Promise<HopCommitResponse | null> {
