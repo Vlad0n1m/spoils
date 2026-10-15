@@ -92,6 +92,8 @@
 ## 6. Risks for the hex world (tiles as separate rooms)
 - **The entry model is one room per entry.** `raid_entries` (match_id), `raid_exits` and the exit report are all per match. `onMapMs = report.atMs − enteredAtMs` per room drives the 8-min extract rule (XP and points) and `lockRaidsDelta`. With tile transitions, either one entry has to be carried across rooms (time on map accumulated, inventory handed off) or per-tile entries would break the 8-min rule and the `entryId` refs. Extraction only on T1 means a T3 haul is always valued on the final T1 exit, which is fine only if `foundGearCr` and `haulCr` survive the handoff.
 - **The global cycle grid is baked in.** `worldCycleAt`, `cycle_id` on raids, entries and pvp_kills, `MAX_ENTRIES_PER_CYCLE`, and the `map` leaderboard period (`lib/world/leaderboards.ts`) all assume one 45-min grid. Staggered per-tile wipes break them.
+    > Позже (WP-15, 15.10): период досок `map` заменён на `day` (сутки UTC, `lbPeriod`; `period=map` читается как `day`);
+    > доска гильдий v1 и личная доска `Season` — `components/season/guild-board.tsx`, `lib/season/players.ts` (GS §6.9).
 - **Ranked PvP relies on `pvp_kills` per entry and match.** Cross-tile kills are fine only if reports carry victims per room.
 - **The tag must ride every admission.** It comes from `EntryResponse.guild` at each room admission.
 - **Points policy for tiers is open.** Any tier weighting (T3/T4 loot, events) or a new "donate" source needs a decision on whether it counts against the weekly cap. Donation points must come only from resources the member extracted personally (`knowledge` rule), so resources need provenance, e.g. an `origin` field and `item_events`.

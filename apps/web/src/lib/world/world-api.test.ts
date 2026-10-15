@@ -31,7 +31,7 @@ import { getEconomyStats } from "../lobby/economy-stats";
 import { worldJoin } from "../lobby/join";
 import type { Caller } from "../lobby/route-helpers";
 import { worldEvents } from "./events";
-import { leaderboard, leaderboardMe, weekStartUtc } from "./leaderboards";
+import { dayStartUtc, lbPeriod, leaderboard, leaderboardMe, weekStartUtc } from "./leaderboards";
 import { markGuestSaveAsked, meWorld } from "./me";
 import { worldStatus } from "./status";
 
@@ -648,7 +648,7 @@ describe("leaderboards", () => {
     await db.update(users).set({ xp: 500, level: levelForXp(500) }).where(eq(users.id, a.userId));
     await db.update(users).set({ xp: 500, level: levelForXp(500) }).where(eq(users.id, b.userId));
     await db.update(users).set({ xp: 300, level: levelForXp(300) }).where(eq(users.id, c.userId));
-    const lb = await leaderboard(db, "level", "map", OPEN_NOW);
+    const lb = await leaderboard(db, "level", "day", OPEN_NOW);
     assert.equal(lb.period, "all");
     assert.equal(lb.cycle, null);
     assert.deepEqual(
@@ -664,43 +664,59 @@ describe("leaderboards", () => {
     assert.equal(await leaderboardMe(db, d.userId, "level", "week", OPEN_NOW), null);
   });
 
-  test("kills: ranked only, guests excluded, week / map / all filters", async () => {
-    const now = OPEN_NOW;
+  // HW §12.6: the map period became `day` (today since 00:00 UTC); a fixed Wednesday keeps today and the week apart.
+  const WED = Date.UTC(2026, 9, 14, 12);
+  const TODAY = dayStartUtc(WED);
+
+  test("kills: ranked only, guests excluded, day / week / all filters", async () => {
+    const now = WED;
     const monday = weekStartUtc(now);
     const [a, b, v] = [await user("kA"), await user("kB"), await user("kV")];
     const guest = randomUUID();
-    await kill(a.userId, v.userId, { at: new Date(monday + 1000) });
-    await kill(a.userId, b.userId, { at: new Date(monday + 2000), cycleId: C - 3 });
-    await kill(b.userId, v.userId, { at: new Date(monday + 3000) });
+    await kill(a.userId, v.userId, { at: new Date(TODAY + 1000) });
+    await kill(a.userId, b.userId, { at: new Date(monday + 2000), cycleId: C - 3 }); // this week, not today
+    await kill(b.userId, v.userId, { at: new Date(TODAY + 3000) });
     await kill(b.userId, v.userId, { at: new Date(monday - 3600_000), cycleId: C - 200 }); // last week
-    await kill(b.userId, a.userId, { at: new Date(monday + 4000), ranked: false });
-    await kill(guest, v.userId, { at: new Date(monday + 5000) }); // no users row
+    await kill(b.userId, a.userId, { at: new Date(TODAY + 4000), ranked: false });
+    await kill(guest, v.userId, { at: new Date(TODAY + 5000) }); // no users row
 
     const week = await leaderboard(db, "kills", "week", now);
     assert.deepEqual(week.rows.map((r) => [r.rank, r.nickname, r.value]), [[1, "kA", 2], [2, "kB", 1]]);
     const all = await leaderboard(db, "kills", "all", now);
     // A tie shares the rank; the earlier first kill is listed first.
     assert.deepEqual(all.rows.map((r) => [r.rank, r.nickname, r.value]), [[1, "kB", 2], [1, "kA", 2]]);
-    const map = await leaderboard(db, "kills", "map", now);
-    assert.equal(map.cycle, C);
-    assert.deepEqual(map.rows.map((r) => [r.nickname, r.value]), [["kA", 1], ["kB", 1]]);
+    const day = await leaderboard(db, "kills", "day", now);
+    assert.equal(day.period, "day");
+    assert.equal(day.cycle, null);
+    assert.deepEqual(day.rows.map((r) => [r.nickname, r.value]), [["kA", 1], ["kB", 1]]);
     assert.deepEqual(await leaderboardMe(db, b.userId, "kills", "week", now), { rank: 2, value: 1 });
+    assert.deepEqual(await leaderboardMe(db, a.userId, "kills", "day", now), { rank: 1, value: 1 });
     assert.equal(await leaderboardMe(db, v.userId, "kills", "all", now), null);
   });
 
-  test("npc: marauders + guards + bosses of registered exits; guest exits excluded", async () => {
+  test("npc: marauders + guards + bosses of registered exits; guest exits excluded; today only on `day`", async () => {
     const [a, b] = [await user("nA"), await user("nB")];
     const m = randomUUID();
-    await addExit({ matchId: m, cycleId: C, userId: a.userId, exit: "extract", npcKills: 3, bossKills: 1 });
-    await addExit({ matchId: m, cycleId: C, userId: a.userId, exit: "dead", npcKills: 2 });
-    await addExit({ matchId: m, cycleId: C, userId: b.userId, exit: "extract", npcKills: 9, guest: true });
-    await addExit({ matchId: m, cycleId: C - 1, userId: b.userId, exit: "extract", npcKills: 4 });
-    const all = await leaderboard(db, "npc", "all", OPEN_NOW);
+    await addExit({ matchId: m, cycleId: C, userId: a.userId, exit: "extract", npcKills: 3, bossKills: 1, at: new Date(TODAY + 1000) });
+    await addExit({ matchId: m, cycleId: C, userId: a.userId, exit: "dead", npcKills: 2, at: new Date(TODAY + 2000) });
+    await addExit({ matchId: m, cycleId: C, userId: b.userId, exit: "extract", npcKills: 9, guest: true, at: new Date(TODAY + 3000) });
+    await addExit({ matchId: m, cycleId: C - 1, userId: b.userId, exit: "extract", npcKills: 4, at: new Date(TODAY - 3600_000) });
+    const all = await leaderboard(db, "npc", "all", WED);
     assert.deepEqual(all.rows.map((r) => [r.rank, r.nickname, r.value]), [[1, "nA", 6], [2, "nB", 4]]);
-    const map = await leaderboard(db, "npc", "map", OPEN_NOW);
-    assert.deepEqual(map.rows.map((r) => [r.nickname, r.value]), [["nA", 6]]);
-    assert.deepEqual(await leaderboardMe(db, b.userId, "npc", "all", OPEN_NOW), { rank: 2, value: 4 });
-    assert.equal(await leaderboardMe(db, b.userId, "npc", "map", OPEN_NOW), null);
+    const day = await leaderboard(db, "npc", "day", WED);
+    assert.deepEqual(day.rows.map((r) => [r.nickname, r.value]), [["nA", 6]]);
+    assert.deepEqual(await leaderboardMe(db, b.userId, "npc", "all", WED), { rank: 2, value: 4 });
+    assert.equal(await leaderboardMe(db, b.userId, "npc", "day", WED), null);
+  });
+
+  test("period: `day`, `week`, `all`; the old shell's `map` is read as `day` (HW §12.6)", () => {
+    assert.equal(lbPeriod("map"), "day");
+    assert.equal(lbPeriod("day"), "day");
+    assert.equal(lbPeriod("week"), "week");
+    assert.equal(lbPeriod("all"), "all");
+    assert.equal(lbPeriod("month"), null);
+    assert.equal(lbPeriod(undefined), null);
+    assert.equal(new Date(dayStartUtc(Date.UTC(2026, 9, 14, 23, 59))).toISOString(), "2026-10-14T00:00:00.000Z");
   });
 
   test("weekStartUtc is Monday 00:00 UTC", () => {

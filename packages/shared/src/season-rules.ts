@@ -1265,3 +1265,57 @@ export function prizeCheckLabel(c: PrizeCheck): string {
       return `${mark} ${c.ok ? "One prize per person" : "A linked account holds the prize"}`;
   }
 }
+
+// ---------------------------------------------------------------- §6 season pages, pass window, /season/rules (WP-15)
+
+/** Season length (GS §1, LENGTH_DAYS): "100 days" — the /season hero, the home page teaser, the ticker. */
+export function seasonLengthLabel(): string {
+  return `${SEASON_RULES.LENGTH_DAYS} days`;
+}
+
+/** The prize places' split of the pool (GS §7.3, PRIZE.POOL_BPS) in whole percents: "50 / 30 / 20". */
+export function prizeSplitLabel(): string {
+  return SEASON_RULES.PRIZE.POOL_BPS.map((bps) => fmtPct(bps / 10_000).replace("%", "")).join(" / ");
+}
+
+/** One prize place's share of the pool (GS §7.3): place 1 → "50%"; "" outside the prize places. */
+export function prizePlaceShareLabel(place: number): string {
+  const bps = SEASON_RULES.PRIZE.POOL_BPS[Math.trunc(place) - 1];
+  return bps === undefined ? "" : fmtPct(bps / 10_000);
+}
+
+/** The prize places (GS §7.2): "Top 3", with a noun "Top 3 guilds". */
+export function prizeTopLabel(noun?: string): string {
+  return `Top ${SEASON_RULES.PRIZE.POOL_BPS.length}${noun ? ` ${noun}` : ""}`;
+}
+
+/** The places with season cosmetics (GS §7.3, PRIZE.COSMETIC_PLACES): "Places 4–10" (`bare` — "4–10"). */
+export function cosmeticPlacesLabel(bare = false): string {
+  const [from, to] = SEASON_RULES.PRIZE.COSMETIC_PLACES;
+  return bare ? `${from}–${to}` : `Places ${from}–${to}`;
+}
+
+/** The places with a season reward (GS §3, TOP_PLACES): "top 10". */
+export function topPlacesLabel(): string {
+  return `top ${SEASON_RULES.TOP_PLACES}`;
+}
+
+/** The shortest counted raid (GS P-3, P-8, MIN_SESSION_MS): "8+ min". */
+export function minRaidLabel(): string {
+  return `${SEASON_RULES.MIN_SESSION_MS / MIN}+ min`;
+}
+
+/** Loot points of an extract (GS P-3): "A point per 100 CR of loot found in that raid (up to 25)". */
+export function lootPointsLabel(): string {
+  return `A point per ${fmtThousands(SEASON_RULES.LOOT_PER_POINT)} CR of loot found in that raid (up to ${SEASON_RULES.EXTRACT.LOOT_MAX})`;
+}
+
+/** The appeal window of the provisional standings (GS §1, §6.5, APPEAL_MS): "72 h". */
+export function appealWindowLabel(): string {
+  return `${SEASON_RULES.APPEAL_MS / HOUR} h`;
+}
+
+/** An appeal's length limit (GS §6.5, BOARD.APPEAL_MAX_CHARS): "Up to 1,000 characters". */
+export function appealLimitLabel(): string {
+  return `Up to ${fmtThousands(SEASON_RULES.BOARD.APPEAL_MAX_CHARS)} characters`;
+}

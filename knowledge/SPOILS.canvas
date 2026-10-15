@@ -410,6 +410,16 @@
 			"text": "### Движок очков сезона v1 (WP-11)\nВетка `wp-11-season-engine`, влито в `hex-world` 15.10 (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §1–§3, как сделано — §3.1; выкатка — `docs/OPERATIONS.md` «Сезон v1».\n- web `apps/web/src/lib/season/`: сезоны — строки `seasons` (`s0` → S1 скриптом `season-start.ts`), всё читает `seasonNow`; журнал `season_points` только дописывается (триггер 037), каждая строка с `zero_reason`; лимит аккаунта (`season_user_weeks`); доска из журнала по держателям счёта (`holders.ts`, ключ строки `coalesce(lock_user_id, user_id)`: слияние после T−21 счёт не двигает)\n- cron `season-week-close` (00:10): закрытие недель — P-11 связанных, P-12 PvP, кэш, дайджест; снимок доски дня; строка ленты `season_top3` (через `postFeed` WP-14)\n- cron `season-roster-lock` (каждый час): снимок состава T−21 и заявки на приз\n- право на приз и `Your share` (`claims.ts`, `prizeSplit` книги), hold / release / void и пауза (`marks.ts`, `/admin/integrity`)\n- API: `/api/season/{board,board/me,board/daily,rules,digests}` (в доске — фонд и топ-5 вклада; `board/me` — общая часть в памяти 30 с); инварианты §8.10 — `lib/admin/invariants/season.ts`\n- метки по флагу: сторона жертвы — только PvP от её жертв (A-2), void гильдии — A-14; права `UPDATE`/`DELETE` на журнал отозваны у роли web\n- пробное слияние с WP-12 — ветка `wp-11-wp-12-trial` (рецепт — план WP-11)\nЧисла — `SEASON_RULES` книги правил. Хвосты (WP-10 ресурсы, WP-12 держатели, WP-14 лента, WP-15 UI) — план WP-11."
 		},
 		{
+			"id": "seasonui",
+			"type": "text",
+			"x": 2060,
+			"y": 4240,
+			"width": 680,
+			"height": 660,
+			"color": "5",
+			"text": "### Лидерборды и сезонный UI (WP-15)\nВетка `wp-15-leaderboards` (от `wp-11-season-engine`, с влитым `hex-world` после WP-7 и WP-9), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §6, как сделано — §6.9; решения — `docs/HEX_WORLD_PLAN.md` §5 п. 300–337. Миграции и кронов нет.\n- панель `L`: Guilds (доска гильдий v1 `components/season/guild-board.tsx`: Season / This week / Last week, приз, раскрытие строки, своя строка внизу на каждой вкладке, `Home EU-1` из `guilds.home_server_id`; в первой неделе Last week пустая), Season (личные очки, `GET /api/season/players`), Level / Kills / NPC (период Today)\n- Guild → **Contribution** (`guild-contribution-tab.tsx`): лимит недели, доля приза, чек-лист права, журнал строк с причиной нуля, тиром, ногой и ссылкой (GS §9.5); один запрос `board/me?members=1`\n- окно пропуска `season-pass-dialog.tsx`; `/season/rules` — Official Season Rules (черновик, контакт для апелляций) и правила очков из книги с sha256\n- `/season`: прежний дизайн + доска v1, `Daily standings`, дайджесты с итогами по гильдиям (GS §8.7), changelog, мир по серверам (`GET /api/season/changelog`)\n- опрос всех сезонных видов — `use-visible-poll.ts` (первое чтение всегда, дальше только видимая вкладка)\n- вид гильдии B-7 на досках (`GuildTag`, `look` из `guildLooks` на страницу); снимок дня ставит отметки топ-10 (M-6)\nДальше: Territory — после WP-10; апелляции и выплаты — WP-16; Official Rules и адрес апелляций — Влад и юрист."
+		},
+		{
 			"id": "hexcode",
 			"type": "text",
 			"x": 0,
@@ -836,6 +846,30 @@
 			"toNode": "seasonengine",
 			"toSide": "right",
 			"label": "season-week-close, season-roster-lock"
+		},
+		{
+			"id": "e_engine_seasonui",
+			"fromNode": "seasonengine",
+			"fromSide": "bottom",
+			"toNode": "seasonui",
+			"toSide": "top",
+			"label": "API доски → UI"
+		},
+		{
+			"id": "e_guildbasecode_seasonui",
+			"fromNode": "guildbasecode",
+			"fromSide": "right",
+			"toNode": "seasonui",
+			"toSide": "right",
+			"label": "вид гильдии B-7, отметки топ-10"
+		},
+		{
+			"id": "e_seasonui_rules",
+			"fromNode": "seasonui",
+			"fromSide": "left",
+			"toNode": "rulesbook",
+			"toSide": "bottom",
+			"label": "подписи книги, /season/rules"
 		},
 		{
 			"id": "e-hexworld-hexcode",

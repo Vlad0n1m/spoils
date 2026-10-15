@@ -3,17 +3,32 @@
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { CurveEstimateDto } from "@/lib/season/curve-estimate";
+import { spendShareWord } from "@/lib/season/format";
 
 /**
  * "What if X verified players join" (Vlad 14.10): every 5 s it moves to the next X of 100 / 500 /
  * 1,000 / 10,000 (a click picks one and pauses the cycle) and counts up what that means: the SPOILS
- * bought on the bonding curve for the passes, how much the prize pool grows (half of every spend) and a
+ * bought on the bonding curve for the passes, how much the prize pool grows (its share of every spend, `poolPct` — the
+ * season DTO's `rules.poolSpendPct`, never a typed half) and a
  * rough curve price change from live Jupiter quotes (GET /api/season/curve; Vlad asked for it with a
  * "How does the calculator work?" explainer that spells out the method and its assumptions).
  */
 const STEPS = [100, 500, 1_000, 10_000] as const;
 
-export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: number; poolUsd: number | null; compact?: boolean }) {
+export function SeasonWhatIf({
+  passUsd,
+  poolUsd,
+  poolPct,
+  prizeTop,
+  compact = false,
+}: {
+  passUsd: number;
+  poolUsd: number | null;
+  poolPct: number;
+  /** Who splits the pool, from the rules book (prizeTopLabel("guilds"), lower case): "top 3 guilds". */
+  prizeTop: string;
+  compact?: boolean;
+}) {
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
   const [curve, setCurve] = useState<CurveEstimateDto | null>(null);
@@ -43,9 +58,10 @@ export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: n
 
   const n = STEPS[i]!;
   const bought = n * passUsd;
-  const toPool = bought / 2;
+  const toPool = (bought * poolPct) / 100;
+  const share = spendShareWord(poolPct);
   const pct = curve?.steps.find((x) => x.n === n)?.pct ?? null;
-  // The pool is held in SPOILS. Today's pool is worth `mult` more at the new price; the added half was
+  // The pool is held in SPOILS. Today's pool is worth `mult` more at the new price; the added share was
   // bought along the way at the average price, which on a constant-product curve is √mult below the
   // end price, so it gains √mult.
   const mult = 1 + (pct ?? 0) / 100;
@@ -100,8 +116,8 @@ export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: n
           big
         />
         <Cell label="SPOILS bought on the curve" value={<Usd value={bought} />} sub={`${n.toLocaleString("en-US")} passes × $${passUsd}`} />
-        <Cell label="Added to the prize pool" value={<Usd value={toPool} />} sub="half of every spend" />
-        <Cell label="Prize pool would be" value={<Usd value={poolAfter} />} sub={pct !== null ? "at the new token price · top 3 guilds" : "for the top 3 guilds"} />
+        <Cell label="Added to the prize pool" value={<Usd value={toPool} />} sub={`${share.toLowerCase()} of every spend`} />
+        <Cell label="Prize pool would be" value={<Usd value={poolAfter} />} sub={pct !== null ? `at the new token price · ${prizeTop}` : `for the ${prizeTop}`} />
       </div>
       <button
         type="button"
@@ -111,20 +127,20 @@ export function SeasonWhatIf({ passUsd, poolUsd, compact = false }: { passUsd: n
       >
         How does the calculator work? <span aria-hidden>{how ? "▲" : "▼"}</span>
       </button>
-      {how && <HowItWorks curve={curve} passUsd={passUsd} />}
+      {how && <HowItWorks curve={curve} passUsd={passUsd} share={share} />}
     </div>
   );
 }
 
-function HowItWorks({ curve, passUsd }: { curve: CurveEstimateDto | null; passUsd: number }) {
+function HowItWorks({ curve, passUsd, share }: { curve: CurveEstimateDto | null; passUsd: number; share: string }) {
   const when = curve?.at ? new Date(curve.at).toUTCString().replace(" GMT", " UTC") : null;
   return (
     <div className="font-body mt-4 rounded-2xl border-[3px] border-black bg-black/40 p-5 text-sm leading-relaxed text-white/80">
       <ol className="list-decimal space-y-2 pl-5">
         <li>
-          <b>Spend.</b> N verified players × the ${passUsd} season pass = the dollars that buy SPOILS. Half of every SPOILS spend goes to the
-          prize pool, so the pool grows by half of that. The pool is held in SPOILS, so &quot;Prize pool would be&quot; values today&apos;s pool at the
-          new token price, plus the added half, which was bought along the way at the average price and gains less.
+          <b>Spend.</b> N verified players × the ${passUsd} season pass = the dollars that buy SPOILS. {share} of every SPOILS spend goes to the
+          prize pool, so the pool grows by that share of it. The pool is held in SPOILS, so &quot;Prize pool would be&quot; values today&apos;s pool at
+          the new token price, plus the added share, which was bought along the way at the average price and gains less.
         </li>
         <li>
           <b>SOL price.</b> Dollars are turned into SOL at the live Jupiter price{curve?.solUsd ? ` (SOL ≈ $${curve.solUsd.toFixed(2)})` : ""}.

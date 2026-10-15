@@ -5,6 +5,7 @@
  * `notCounted` are open maps — a new source or reason never breaks a client). Times are wall ms.
  */
 import type { PrizeCheck, TieStep } from "@extract/shared";
+import type { GuildLookDto } from "../guild/types";
 import type { IntentDto } from "../spoils-pay/ledger";
 
 export interface SeasonInfoDto {
@@ -58,6 +59,8 @@ export interface SeasonPublicDto {
     /** Minutes on the map a raid needs for extract points and the verified bonus (XP.MIN_ONMAP_MS). */
     raidMinMinutes: number;
     extract: number;
+    /** GS P-3: an extract row's ceiling (5 + depth + loot, SEASON_RULES.EXTRACT.MAX). */
+    extractMax: number;
     lootCrPerPoint: number;
     lootMax: number;
     boss: number;
@@ -72,6 +75,10 @@ export interface SeasonPublicDto {
     passUsdCents: number;
     /** GS §1: Season 1 length in days from the hex world launch. */
     seasonDays: number;
+    /** Founding a guild, US cents in SPOILS (GUILD.CREATE_USD_CENTS). */
+    guildUsdCents: number;
+    /** The pool's share of every SPOILS spend in percent (spoils-pay DEFAULT_SPLITS, pool line). */
+    poolSpendPct: number;
   };
 }
 
@@ -117,20 +124,28 @@ export interface SeasonPassBuyDto {
 
 export type BoardStateDto = "live" | "closing" | "review" | "provisional" | "final";
 
+/**
+ * What a board row draws of the guild's look (GS §4.6 B-7, WP-12 guildLooks): the tag's colour and frame — the chip
+ * GuildTag (components/menu/guild-look.tsx) draws; the rest of the look stays on /g/<TAG>.
+ */
+export type BoardLookDto = Pick<GuildLookDto, "tagColor" | "tagFrame">;
+
 export interface BoardRowDto {
   /** Unique place (P-15). */
   pos: number;
   guildId: string;
   tag: string;
+  /** The tag's colour and frame (B-7; views.ts reads guildLooks once per board page), null where not read. */
+  look: BoardLookDto | null;
   name: string;
   disbanded: boolean;
   /** A staff member is in the guild (§5.8): `STAFF`, no prize place. */
   staff: boolean;
-  /** Guild base level (WP-12), null until known. */
+  /** Guild base level (WP-12 guild_bases; L1 without its row), null where not read. */
   baseLevel: number | null;
   members: number;
   verified: number;
-  /** Home server (WP-7), null until known. */
+  /** GS §6.1 `Home EU-1`: the guild's home server (WP-7 guilds.home_server_id) by its display name (worldServerName), null until set. */
   homeServer: string | null;
   /** Members holding the prize right now (Z-1…Z-5, claims.ts), null where not computed. */
   prizeEligible: number | null;
@@ -193,6 +208,7 @@ export interface BoardDto {
   honor: Array<{ guildId: string; tag: string; place: number; weekNo: number; label: string }>;
   rulesVersion: string;
   scope: "season" | "week";
+  /** The scope's week; 0 for `week=prev` in the season's first week (there is no last week: no rows). */
   weekNo: number;
   weekStart: number;
   /** The scope's week is closed (P-11 linked caps and P-12 PvP cuts written, season_week_digests); false: provisional. */
@@ -217,6 +233,8 @@ export interface DailyStandingsDto {
     pos: number;
     guildId: string;
     tag: string;
+    /** The tag's colour and frame now (B-7), null for a guild without its row. */
+    look: BoardLookDto | null;
     name: string;
     /** The season score (P-14) at the snapshot. */
     score: number;
@@ -241,12 +259,42 @@ export interface MyPointRowDto {
   held: boolean;
   /** The guild the row counts for (tag), null for a personal-only row. */
   guildTag: string | null;
+  /**
+   * GS §9.5 — where the row comes from: the tile tier (T1…T4; extract — the deepest of the session, boss and PvP — the
+   * kill's tile) and the session's leg, null where the row has none (the verified bonus).
+   */
+  tier: number | null;
+  leg: number | null;
+  /**
+   * The row's reference (season_points.ref_id): the raid entry (`extract`, `boss`), `kill:<id>` (`pvp`),
+   * `<donation>:<event>` (`donate`, `trophy`), `<season>:<day>:<user>` (`verified_daily`). A compensating row carries
+   * the reference of the row it voids.
+   */
+  ref: string;
+  /** `pvp`: the victim's guild at the kill (P-7), null otherwise or when it no longer exists. */
+  victimTag: string | null;
+  /** `donate` / `trophy`: the donation's units × the resource's weight w (HW §9.1; guild_donations), null otherwise. */
+  donate: { resource: string; units: number; w: number; eventId: string | null } | null;
 }
 
 /** GET /api/season/board/me (registered, no-store). */
 export interface BoardMeDto {
   season: { id: string; name: string; preseason: boolean };
   weekNo: number;
+  /**
+   * GS §6.3 (WP-15): the caller's rows of this season week by source — raw (what the original rows would have been)
+   * and counted (compensations included, rows under review count nothing) — and the week's bounds.
+   */
+  week: { start: number; end: number; bySource: Array<{ source: string; raw: number; counted: number }> };
+  /** The caller's counted points this season (all their rows; the players' Season board value); 0 when not read. */
+  seasonCounted: number;
+  /**
+   * The caller's own journal was read: `rows`, `week.bySource` and `seasonCounted` are real. False for `?journal=0`
+   * (the guild board and the Season tab poll only the guild block and the pass).
+   */
+  journal: boolean;
+  /** This season's pass (GS §7.1 Z-1; the Season tab and the pass window). */
+  pass: { has: boolean; since: number | null; usdCents: number };
   /** P-11: the account's counted points this week and the limit label (weeklyAccountLimitLabel). */
   account: { weekCounted: number; weekLimit: number; label: string };
   guild: {
@@ -262,9 +310,37 @@ export interface BoardMeDto {
     spoils: boolean;
     checks: PrizeCheck[];
     checkLabels: string[];
+    /**
+     * GS §6.1 (the own row at the bottom on every tab): the guild's row on the board of this week (`current`) and of
+     * the last one (`prev`) — only when asked (`?weeks=1`, the board's week tabs), else absent; null when the guild
+     * has nothing on that week's board (`prev` is always null in the season's first week: there is no last week).
+     */
+    weekRows?: { current: BoardRowDto | null; prev: BoardRowDto | null };
+    /**
+     * GS §6.3: every member's counted points this season (after the guild's weekly knee; members who left and still
+     * count keep a line, `member` false) — the caller's own guild only, and only when asked (`?members=1`, the
+     * Contribution tab), else absent.
+     */
+    members?: SeasonMemberDto[];
   } | null;
   /** The caller's latest rows (newest first). */
   rows: MyPointRowDto[];
+}
+
+/** GET /api/season/players (GS §6.2, WP-15): the players' season board (lib/season/players.ts). */
+export interface PlayersSeasonDto {
+  season: { id: string; name: string; preseason: boolean };
+  /** `all` or the caller's guild (`My guild`). */
+  scope: "all" | "guild";
+  /** The caller's guild tag, null without a guild (or for anon / guests). */
+  guildTag: string | null;
+  updatedAt: number;
+  /** Top SEASON_RULES.BOARD.TOP, ties share a rank. */
+  rows: Array<{ rank: number; nickname: string; level: number; value: number; tag?: string; look?: BoardLookDto }>;
+  /** The caller's place, null when not on the board. */
+  me: { rank: number; value: number } | null;
+  /** The caller can be ranked: false for anon, guests and staff (GS §5.8, §6.2). */
+  ranked: boolean;
 }
 
 /** GET /api/season/rules (public). */
@@ -288,7 +364,25 @@ export interface DigestDto {
     rows: number;
     closedAt: number;
     totals: Record<string, unknown>;
-    /** GS §8.7 public voids of the week: per guild and rule, `−X pts (rule N)` (voidedPointsLabel). */
-    voided: Array<{ guildId: string | null; rule: string; points: number; label: string }>;
+    /** GS §8.7 public voids of the week: per guild and rule, `−X pts (rule N)` (voidedPointsLabel); `tag` — the guild's. */
+    voided: Array<{ guildId: string | null; tag: string | null; rule: string; points: number; label: string }>;
+    /**
+     * GS §8.7 the week's totals per guild as published (`totals`, digest.ts guildTotalLines): counted (journal points
+     * before the weekly knee, voids subtracted), voided, held (under review) and counted by source — the most counted
+     * first, with the guild's tag, name and look (B-7); `guildId` null: players without a guild.
+     */
+    guilds: DigestGuildDto[];
   }>;
+}
+
+export interface DigestGuildDto {
+  guildId: string | null;
+  /** Null for `guildId` null and for a guild row that no longer exists. */
+  tag: string | null;
+  name: string | null;
+  look: BoardLookDto | null;
+  counted: number;
+  voided: number;
+  held: number;
+  bySource: Record<string, number>;
 }

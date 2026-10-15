@@ -13,8 +13,12 @@ import { readFileSync } from "node:fs";
 const FILES = [
   "../../app/season/page.tsx",
   "../../app/season/season-live.tsx",
+  "../../app/season/rules/page.tsx",
   "./season-landing.tsx",
+  "./guild-board.tsx",
   "../menu/panels/season-tab.tsx",
+  "../menu/panels/guild-contribution-tab.tsx",
+  "../menu/season-pass-dialog.tsx",
 ] as const;
 
 const src = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
