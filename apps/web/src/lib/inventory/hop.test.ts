@@ -27,6 +27,7 @@ import {
   NEWBIE,
   PROTOCOL_V,
   SEAT,
+  TILE,
   hexLayout,
   itemsHashOf,
   joinTicketPayload,
@@ -60,14 +61,28 @@ import { resetSeasonCache } from "../season/config";
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
 after(() => closeTestDb(pool));
-beforeEach(() => resetDb(db));
+beforeEach(async () => {
+  await resetDb(db);
+  // WP-14's chat (migration 040): the feed lines an exit posts (boss_killed, legendary_extracted).
+  await db.execute(sql`truncate table chat_messages, chat_channel_settings restart identity`);
+});
 
 const L = hexLayout();
 const META = worldMetaFile("s1a")!;
 const W = "eu1";
 const HOST = "eu1-h1";
 const MIN = 60_000;
-const NOW = Date.now();
+/**
+ * The tests' clock: the latest moment before now that is 33 min into the 45-min grid — then every fixture tile
+ * (wipe offsets 5, 10, 15, 20, 30 min) has 17+ min left in the cycle its room is opened for, so a test that runs
+ * minutes of W's time never crosses a wipe whatever the time of day (the past: a loadout locked at the real time
+ * never looks expired).
+ */
+const NOW = (() => {
+  const real = Date.now();
+  const at = 33 * 60_000;
+  return real - ((((real - at) % TILE.CYCLE_MS) + TILE.CYCLE_MS) % TILE.CYCLE_MS);
+})();
 /** L0 tiles: two T1 (A, C), their T2 neighbours (B of A; D of C) and the T3 behind D. */
 const A = "1,0";
 const B = "2,0";
@@ -892,6 +907,28 @@ describe("the session at its final exit (HW §7.5)", () => {
     assert.equal(await stackOf(p2.userId, FIRST_CROSSING.REWARD_DEF), FIRST_CROSSING.REWARD_QTY, "once a player");
     const r = await db.execute<{ response: { firstCrossing?: boolean } }>(sql`select response from raid_entries where entry_id = ${e3}`);
     assert.equal(r.rows[0]!.response.firstCrossing, undefined, "done: no more First crossing");
+  });
+});
+
+describe("the world feed at the exit (HW §11.1)", () => {
+  test("a hex session's exit posts boss_killed (the leg's tile and tier) and legendary_extracted", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const legendary = await makeItem(db, { def: "smg", rarity: 3, ownerId: p.userId });
+    await db.execute(sql`update items set state = 'in_raid', match_id = ${a.matchId}, owner_id = null where id = ${legendary}`);
+    // The boss falls in leg A (its trophy rides in the leg), the legendary comes out of B.
+    const { hopId } = await reserve(p, e, a, B);
+    const s = snap(p, { hopId, entryId: e, legNo: 0, from: a, fromSlot: slot(A, B), items: [...gear(p), { key: "b0", uid: legendary, def: "smg", qty: 1, rarity: 3, dur: 100, origin: "loadout" }] });
+    s.leg.bossTrophies = ["warden"];
+    s.leg.stats.bossKills = 1;
+    assert.equal((await commitHop(db, { hopId, snapshot: s }, NOW + 3_000)).status, 200);
+    await arriveHop(db, { hopId, matchId: b.matchId, by: "client" }, NOW + 4_000);
+    await applyExit(db, exit(p, b.matchId, e, { legNo: 1, extracted: [{ uid: legendary, def: "smg", qty: 1, rarity: 3, dur: 100 }] }));
+    const lines = await db.execute<{ body: string }>(sql`select body from chat_messages where channel like 'sys:%' order by id`);
+    const text = lines.rows.map((x) => x.body).join(" | ");
+    assert.match(text, /killed the Warden on .+ \(T1\)/);
+    assert.match(text, /extracted a legendary/);
   });
 });
 

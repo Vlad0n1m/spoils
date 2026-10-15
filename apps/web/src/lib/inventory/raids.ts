@@ -56,7 +56,8 @@ import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
 import { enqueueSpoilsGrants } from "../idos/spoils-grants";
 import { awardSessionPoints } from "../season/award";
-import { FIRST_CROSSING, HOP, hexLayout, layoutTile, type EndTransit, type InflightHop } from "@extract/shared";
+import { FIRST_CROSSING, HOP, hexLayout, layoutTile, tierName, type EndTransit, type InflightHop } from "@extract/shared";
+import { postFeed, type FeedPost } from "../world/events";
 import { closeFinalLeg, mergeSessionReport, sessionKills, sessionLegs, sessionOnMapMs, type SessionVictim } from "./legs";
 import { expireHopTx } from "./hop";
 
@@ -230,14 +231,25 @@ function utcDayStart(now: Date): Date {
  * Refused (status voided → HTTP 409) once the raid was voided.
  */
 export async function applyExit(db: Db, report: PlayerExitReport, now = new Date()): Promise<ExitResult> {
-  return db.transaction((tx) => applyExitTx(tx, report, now));
+  const feed: FeedPost[] = [];
+  const r = await db.transaction((tx) => applyExitTx(tx, report, now, feed));
+  // WP-8 (HW §11.1): the world feed's lines of this exit (boss_killed, legendary_extracted), after the commit —
+  // a feed failure never fails a settlement.
+  for (const f of feed) {
+    try {
+      await postFeed(db, f);
+    } catch (e) {
+      console.error(`[raids/exit] feed line ${f.kind} not posted:`, e);
+    }
+  }
+  return r;
 }
 
 /**
  * applyExit inside the caller's transaction (raids/exit; WP-8: applyEnd settles a frozen session's MIA by its leg,
  * and a session committed into a room that ended before it arrived, in the end's transaction).
  */
-export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Date()): Promise<ExitResult> {
+export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Date(), feed: FeedPost[] | null = null): Promise<ExitResult> {
   {
     const autosellMult = await getNumberParam(tx, PARAM.AUTOSELL_MULT);
     const base: ExitResult = {
@@ -594,6 +606,7 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
       })
       .where(eq(raidExits.entryId, entryId));
     if (skipped.length) console.warn(`[raids/exit] ${report.matchId} ${report.userId}: skipped uids ${skipped.join(",")}`);
+    if (feed && hex && !guest && raid.world_id) feed.push(...(await exitFeed(tx, { report, legs: legNo > 0 ? await sessionLegs(tx, entryId) : [], legNo, world: raid.world_id, userId: user!.id, guildId: entry.guild_id ? String(entry.guild_id) : null, tileKey: raid.tile_key, layoutId: raid.layout_id })));
     return {
       status: "applied",
       guest,
@@ -1293,6 +1306,44 @@ async function committedTransit(tx: Tx, matchId: string): Promise<EndTransit[]> 
     out.push({ hopId: h.hop_id, userId: h.user_id, msg: { ...rt, ticket: refreshTicket(ticket) } });
   }
   return out;
+}
+
+/**
+ * The world feed lines of a hex session's exit (WP-8, HW §11.1; WP-14 postFeed): `boss_killed` for every boss a leg of
+ * the session killed (its tile and tier: the leg's), `legendary_extracted` for every legendary unique it brought out.
+ * Only after the fact: a line names nothing live.
+ */
+async function exitFeed(
+  tx: Tx,
+  x: { report: PlayerExitReport; legs: Awaited<ReturnType<typeof sessionLegs>>; legNo: number; world: string; userId: string; guildId: string | null; tileKey: string | null; layoutId: string | null },
+): Promise<FeedPost[]> {
+  const out: FeedPost[] = [];
+  const u = await tx.execute<{ nickname: string; tag: string | null }>(sql`
+    select u.nickname, g.tag from users u left join guilds g on g.id = ${x.guildId}::uuid and g.disbanded_at is null where u.id = ${x.userId}`);
+  const nick = u.rows[0]?.nickname ?? "";
+  const tag = u.rows[0]?.tag ?? null;
+  const layout = x.layoutId ? hexLayout(x.layoutId) : null;
+  const bossLine = (kinds: readonly string[], tileKey: string | null) => {
+    const t = tileKey && layout ? layout.byKey.get(tileKey) : null;
+    for (const kind of kinds) {
+      out.push({ kind: "boss_killed", world: x.world, userId: x.userId, guildId: x.guildId, tag, fields: { nick, boss: bossName(kind), tile: t?.name ?? tileKey ?? "", tier: t ? tierName(t.tier) : "" } });
+    }
+  };
+  for (const l of x.legs) if (l.legNo !== x.legNo && l.leg?.bossTrophies?.length) bossLine(l.leg.bossTrophies, l.tileKey);
+  // The final leg: the raw report's trophies minus the closed legs' (mergeSessionReport added theirs).
+  const earlier = new Set(x.legs.filter((l) => l.legNo !== x.legNo).flatMap((l) => l.leg?.bossTrophies ?? []));
+  bossLine((x.report.bossTrophies ?? []).filter((k) => !earlier.has(k)), x.tileKey);
+  if (x.report.exit === "extract") {
+    for (const s of x.report.extracted) {
+      const d = itemDef(s.def);
+      if (d?.unique && s.rarity >= 3) out.push({ kind: "legendary_extracted", world: x.world, userId: x.userId, guildId: x.guildId, tag, fields: { nick, item: d.name } });
+    }
+  }
+  return out.slice(0, 8);
+}
+
+function bossName(kind: string): string {
+  return kind.charAt(0).toUpperCase() + kind.slice(1);
 }
 
 /** A transit ticket signed again (one-time by hopId; HOP.TICKET_TTL_MS from now). */
