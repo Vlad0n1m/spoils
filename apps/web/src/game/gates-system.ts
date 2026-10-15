@@ -23,7 +23,7 @@
  * The zone is the GATE.R half-circle inside the hexagon (its flat side on the hex edge), never the rim.
  * The protocol names come from lib/lobby/hex-dto.ts (WP-8 mirror).
  */
-import { Container, Graphics, Text } from "pixi.js";
+import { Assets, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
 import {
   ACT,
   EVAC,
@@ -274,6 +274,8 @@ export function noExtractHintAt(width: number, height: number): { x: number; y: 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 
 interface GateSprite {
+  /** The painted ground decal (art/hex gate-decal; under everything that moves, ctx.layers.ground). */
+  decal: Sprite;
   zone: Graphics;
   halo: Graphics;
   ring: Graphics;
@@ -288,6 +290,20 @@ function halfDisc(g: Graphics, v: GateView, r: number): Graphics {
 }
 
 const LIT_COLOR = 0xccff00;
+
+/**
+ * The gate's ground decal (public/sprites/gate_decal.png, from art/hex/raw/gate-decal.png): the flat side on the hex
+ * edge, the chevrons toward it. Its inner lime half-circle is the GATE.R zone: DECAL_INNER_HALF_W of the texture's
+ * width is the inner half-width, so the sprite scales to that; the flat edge line lies DECAL_FLAT_Y down the texture.
+ */
+export const GATE_DECAL_URL = "/sprites/gate_decal.png";
+export const DECAL_INNER_HALF_W = 0.3;
+export const DECAL_FLAT_Y = 0.922;
+
+/** Rotation of the decal at a gate: the texture's up (−y) turned onto the gate's inward normal (nx, ny). */
+export function decalRotation(nx: number, ny: number): number {
+  return Math.atan2(nx, -ny);
+}
 
 export function createGatesSystem(): GameSystem {
   const root = new Container();
@@ -311,9 +327,15 @@ export function createGatesSystem(): GameSystem {
   /** Drawn state of each ring (whole percent, −1 = none), so the arc is redrawn only when it moves. */
   const ringPct = new Map<number, number>();
 
+  const decals = new Container();
+  let decalTex: Texture | null = null;
   const sprite = (slot: number): GateSprite => {
     let s = sprites.get(slot);
     if (!s) {
+      const decal = new Sprite(decalTex ?? Texture.EMPTY);
+      decal.anchor.set(0.5, DECAL_FLAT_Y);
+      decal.visible = decalTex !== null;
+      decals.addChild(decal);
       const zone = new Graphics();
       const halo = new Graphics();
       const ring = new Graphics();
@@ -322,7 +344,7 @@ export function createGatesSystem(): GameSystem {
       label.anchor.set(0.5, 1);
       personal.anchor.set(0.5, 0);
       root.addChild(halo, zone, ring, label, personal);
-      s = { zone, halo, ring, label, personal };
+      s = { decal, zone, halo, ring, label, personal };
       sprites.set(slot, s);
     }
     return s;
@@ -332,16 +354,31 @@ export function createGatesSystem(): GameSystem {
     id: "gates",
     init(ctx) {
       ctxRef = ctx;
+      ctx.layers.ground.addChild(decals);
       ctx.layers.worldTop.addChild(root);
+      // The decal is art only: a missing file leaves the drawn zone.
+      void Assets.load<Texture>(GATE_DECAL_URL).then(
+        (t) => {
+          if (decals.destroyed) return;
+          decalTex = t;
+          for (const s of sprites.values()) {
+            s.decal.texture = t;
+            s.decal.visible = true;
+          }
+        },
+        () => undefined,
+      );
     },
     frame(_dt, ctx) {
       const map = ctx.map();
       const state = ctx.state();
       if (!map?.gates?.length || !state) {
         root.visible = false;
+        decals.visible = false;
         return;
       }
       root.visible = true;
+      decals.visible = true;
       const now = performance.now();
       const clock = ctx.clockMs();
       // Labels carry seconds: rebuild them a few times a second, not every frame.
@@ -353,8 +390,16 @@ export function createGatesSystem(): GameSystem {
         for (const v of views) {
           const s = sprite(v.slot);
           const color = TONE_COLOR[v.tone];
+          if (s.decal.texture.width > 1) {
+            s.decal.position.set(v.x, v.y);
+            s.decal.rotation = decalRotation(v.nx, v.ny);
+            s.decal.scale.set(v.r / (s.decal.texture.width * DECAL_INNER_HALF_W));
+            // A gate you cannot take reads dimmed under its label.
+            s.decal.alpha = v.tone === "off" || v.tone === "closed" ? 0.45 : 1;
+          }
           s.zone.clear();
-          halfDisc(s.zone, v, v.r).fill({ color, alpha: 0.16 }).stroke({ color, width: 10, alpha: 0.85 });
+          // Over the decal only the state's outline (the tint shows through less on the painted ground).
+          halfDisc(s.zone, v, v.r).fill({ color, alpha: s.decal.visible ? 0.06 : 0.16 }).stroke({ color, width: 10, alpha: 0.85 });
           s.halo.clear();
           if (lit.has(v.slot)) halfDisc(s.halo, v, v.r + 70).stroke({ color: LIT_COLOR, width: 26, alpha: 0.9 });
           if (s.label.text !== v.label) s.label.text = v.label;
@@ -481,6 +526,7 @@ export function createGatesSystem(): GameSystem {
     },
     dispose() {
       root.destroy({ children: true });
+      decals.destroy({ children: true });
       if (hint && !hint.destroyed) hint.destroy();
       sprites.clear();
       denies.length = 0;

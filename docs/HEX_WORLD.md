@@ -855,6 +855,9 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 | `too_late` | `Too late — wipe` |
 | `update_required` | `Update required` |
 | `busy` | `Gate busy — try again` |
+| `failed` | `Gate failed — try again` (W отказал в commit, 409: игрок снова стоит у ворот; WP-8) |
+| `first_raid` | `Finish your first raid to travel` (флаг `FIRST_RAID`, W проверяет сам при reserve; WP-8) |
+| `newbie` | `Too close to wipe for your first trips` (флаг `NEWBIE` и < `NEWBIE.GATE_MIN_LEFT_MS` до вайпа цели; WP-8) |
 
 ### 7.3 Канал
 - Длится `CHANNEL_MS`, игрок виден, его можно убить (решение Влада). Кольцо прогресса как у эвакуации.
@@ -1051,6 +1054,71 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
   текущий рантайм индекса; просмотрщик (`lib/admin/replay-view.ts`) берёт личность индекса по времени.
   Property-тест: 300 входов из лобби за цикл T1 при 24 местах
   не упираются в 448.
+
+### 7.9 Как сделано (WP-8, 15.10; ветка `wp-8-gates-hop`, не влито, не выкачено)
+
+**Где.** Shared: `hop.ts` (TransitSnapshot v1, `itemsHashOf` — FNV-1a 32 по отсортированным uid и `ev:seq`, формы четырёх
+вызовов W, решения автомата `commitVerdict` / `abortVerdict` / `arriveVerdict` / `rejoinVerdict` — одни на web и на
+тестовый W в процессе хоста), `protocol.ts` (`C2S.GATE`, `C2S.READY`, `S2C.TRANSIT`, `CLOSE_CODES.TRANSIT = 4106`,
+`WORLD_JOIN_ERR.IN_TRANSIT`, `EventsMsg.gate`, `EventsMsg.gw`), `schema.ts` (`BattleState.gates`, `SelfState.gateFlags /
+gateReadyAt / shieldUntil / gateChannelAt / gateChannelSlot`), `quests.ts` (`FIRST_CROSSING`, `encodeFirstCrossing`),
+`types.ts` (хвост тикета `hopId`, `PlayerExitReport.victimKills / legNo / tierMs / bossHits / firstCrossing`,
+`MatchEndReport.inflight`, `EntryResponse.gateFlags / firstCrossing / guildId`). Хост: `sim/gates.ts` (ворота комнаты),
+`sim/first-crossing.ts`, `world/hop.ts` (HopDriver — сторона A), `world/arrivals.ts` (сторона B), правки `sim/match.ts`
+(`arriveHuman`, заморозка, `transferOut`, снимок, `inflight` на вайпе), `rooms/battle-room.ts`, `world/tile-directory.ts`,
+`net/web-api.ts`, `auth/ticket.ts`. Web: миграция `035_hops.sql`, `lib/inventory/{hop,legs}.ts`, маршруты
+`app/api/raids/hop/{reserve,commit,abort,arrive}`, правки `raids.ts` (`applyExitTx`, ноги, хопы на конце комнаты,
+void), `loadout.ts`, `world.ts`, `lobby/join.ts`, `world/assignment.ts`, `season/{award,session-summary}.ts`.
+
+**Ворота в симуляции.** Строка `gates` пишется раз в `GATE.PUBLISH_MS` из соседей последнего `assignment`; штамп —
+время этого ответа, поэтому хост, потерявший W, через `STALE_MS` показывает клиентам `No live gate data`. Состояния:
+нет соседа или `alive` ложно → `offline`; `sealed`; окно `closing` и цель не T1 → `drain`; у соседа нет комнаты →
+`opening`; ≤ `CLOSE_MS` до вайпа → `closed_wipe`; занято ≥ места → `full`; ≤ `WARN_MS` → `warn`. Канал стартует только
+внутри полукруга (`dx² + dy² ≤ r²` и внутри гекса) при свежих данных; локальные отказы — с числами (`kit_light`
+have/need, `reserve_cooldown` waitMs). Канал рвут выход из зоны, выстрел, граната, лечение, перезарядка, старт эвакуации;
+урон между двумя людьми (`PlayerRuntime.pvpAt`, он же `COMBAT_LOCK_MS`) перезапускает канал с 0 с новым hopId (прежний
+reserve снимается abort). Во время канала и заморозки инвентарь отвечает `INV_ERR crossing` (`Not while you cross a gate`),
+автоподбор выключен. Заморозка: рантайм жив, но скрыт и неуязвим (`hiddenNow` — одна проверка с укрытием отключения),
+не принимает ввод, убран из `byUser` / `byEntry`; допуск в A отвечает `409 in_transit`. 200 → предметы уходят из
+леджера A как `transferred`, рантайм мёртв, индекс паркуется, клиенту — `TRANSIT` и через 50 мс закрытие 4106.
+
+**Прибытие (B).** `Match.arriveHuman`: паркованный индекс (возврат в тот же цикл — тот же индекс, новая «жизнь»),
+точка прибытия ворот, ведущих в A (свободная — случайная, иначе самая далёкая от людей; член отряда через те же ворота в
+`PARTY_JOIN_MS` — в 150–300 px от первого), HP, предметы со слотами и магазинами, жетоны с userId жертвы и убийцы
+(ref в комнате — свой, userId — только на сервере), `creditedTiers`, эвакуации взводятся от начала сессии
+(`ARM_MS − sessionMs`), кулдаун `COOLDOWN_MS`, щит `SHIELD_MAX_MS`; `READY` укорачивает его до `SHIELD_READY_MS`.
+Щит снимают выстрел и граната (удар — через `REVEAL_MS`), открытие контейнера, подбор, старт канала; движение — нет.
+Gate watch: чужие (не отряд), простоявшие у ворот прибытия ≥ `WATCH_MS` и не прошедшие через них, раз в секунду
+приходят новичку под щитом в `EventsMsg.gw`; клиент рисует их полыми янтарными точками на миникарте.
+
+**W.** Порядок блокировок любого хопа: строки `raids` A и B (`FOR SHARE`, по id) → хоп → запись → строка B для мест
+(`tileSeats`) → лоадаут → предметы; спека писала «хоп → запись → raids», но конец комнаты и void блокируют комнату
+первой — порядок спеки давал взаимную блокировку (план §5 п. 501). Отказ commit закрывает хоп как `expired` (сессия
+свободна для нового хопа). Abort неизвестного хопа оставляет «надгробие» (`aborted`, `to_match` пуст): опоздавший
+reserve с тем же hopId получает `busy`. Пауза `ABORT_STREAK` считает только abort'ы A, отказы W — нет (п. 502).
+Находки (mint, field, alpha) получают строку при commit: `in_raid` в B, без владельца, `found_*`, `mint_class`, связка
+по дневному мягкому капу считается на commit; строка журнала создания — с `match_id` комнаты-минтера и ref = hopId
+(`mint_conservation` считает по комнате); P-2 засчитывает такую находку один раз — на финальном выносе (п. 504). Ставку
+W пересчитывает по снимку на commit (`kit_light` → 409). Удержание отряда — строка `seat_claims` с id из (отряд, цель),
+мест = товарищи у тех же ворот (`partyNear` от A); не влезает весь отряд — `party_no_room` (п. 507).
+
+**Сессия.** `raid_legs` пишутся для каждой гекс-сессии; у сессии с хопами `onMapMs` = Σ ног по часам W, счётчики —
+закрытые ноги + финальный отчёт (п. 508). Убийства всех ног — `raid_kills`; `pvp_kills` получает `killer_guild_id`,
+`victim_guild_id` (снимок записи жертвы), `victim_entry_id`, `victim_stake_cents`, `victim_dmg`, `tile_key`, `tier`,
+`killed_at`; P-7 берёт сессию жертвы по `victim_entry_id`, догадка — только для отчётов без поля (п. 509). Конец A:
+`committed` → билет в ответе `raids/end` (повтор end тоже), `reserved` → `expired` + MIA по ноге из `inflight`, или void,
+если commit/abort не доходили ≥ `ABORT_AFTER_MS`. Конец B: закоммиченная, но не прибывшая сессия — MIA по снимку. Void
+возвращает только предметы своей комнаты, фунгиблы лоадаута — только у ноги 0. Строки ленты при выходе: `boss_killed`
+(тайл и тир ноги) и `legendary_extracted` (п. 515).
+
+**`First crossing`** — всем зарегистрированным после первой эвакуации, пока нет `users.first_crossing_at` (ветеранам
+тоже, один раз); метки — два ближайших нетронутых контейнера в 4 500 px от точки прибытия; награда — стек
+`evac_flare` 1 шт. и `first_crossing_at` (п. 512).
+
+**Тесты.** Web (`lib/inventory/hop.test.ts`, своя БД): сбой на каждом шаге W, конец комнат с хопами в полёте, void,
+rejoin, отказы с числами, ноги и очки один раз, P-7, `First crossing`, лента, сок случайных хопов. Хост: в процессе
+(`world/hop.test.ts`, тестовый W `world/fake-w.ts` с потерей запроса или ответа на любом вызове), по WebSocket
+(`world/hop-e2e.test.ts`), симуляция (`sim/gates.test.ts`).
 
 ## 8. Вход, эвакуация, новички
 
@@ -2188,7 +2256,8 @@ E у тела, контейнера или предмета в полукруг�
 **Схема Colyseus** (только корневые поля, меняется **один раз** для всех 7 ивентов):
 - `BattleState`: `tile` string, `gates` string, `siteKind` uint8, `evacLeft` uint8; `WorldEvent`: `kind` 3–9, `ctl` uint8,
   `prog` uint8, `minted` uint16, `cap` uint16, `holder` string, `aux` string.
-- `SelfState`: `gateFlags` uint8, `gateReadyAt` uint32, `shieldUntil` uint32, `load` uint8.
+- `SelfState`: `gateFlags` uint8, `gateReadyAt` uint32, `shieldUntil` uint32, `gateChannelAt` uint32, `gateChannelSlot`
+  int8 (канал ворот, WP-8 — предложение WP-9 принято), `load` uint8.
 - Протокол: `C2S.GATE {slot, mapHash}`, `C2S.READY`, `S2C.TRANSIT`, `CLOSE_CODES.TRANSIT = 4106`; `ev`:
   `{t:"gate", slot, deny, have?, need?, waitMs?}`, `{t:"res", def, qty}`, `{t:"res_full"}`, `{t:"res_quota"}`, строки Tile и Feed.
 - JoinTicket: поля `worldId`, `tileKey`, `hopId`, `protoV` дописываются в конец; старые тикеты валидны.

@@ -938,6 +938,38 @@ id тайла входа — для слабой подсказки «входы
 **Зависит от:** WP-7. **Параллельно с:** WP-9, WP-15.
 **От WP-7 (ключи тиров):** `ref` ключа — `<tileKey>@<tileCycle>#<lockId>` (`Objectives.keyRef`); хоп переносит `ref` в
 `TransitSnapshot` как есть — ключ открывает только свою комнату своего цикла, на чужом тайле и после вайпа он хлам.
+**Статус (15.10): сделано** в ветке `wp-8-gates-hop` (от `hex-world` с влитыми WP-7 и WP-9; не влито, не выкачено),
+миграция `035_hops.sql` и блок `// --- WP-8 ---` в `schema.ts` (`schema-drift.sh --base hex-world` — `OK: no drift`, A и
+B, 035 дважды). Что сделано (подробно — HW §7.9, трактовки — §5 п. 501–521):
+- *Shared:* `hop.ts` (TransitSnapshot v1, `itemsHashOf`, формы reserve/commit/abort/arrive, `AssignedHop`, `InflightHop`,
+  `EndTransit`, `TransitMsg`, автомат хопа — одни решения на web и на тестовом W), `protocol.ts` (`C2S.GATE/READY`,
+  `S2C.TRANSIT`, 4106, `IN_TRANSIT`, `EventsMsg.gate/gw`), `schema.ts` (`gates`, `gateFlags`, `gateReadyAt`,
+  `shieldUntil`, `gateChannelAt`, `gateChannelSlot` — поля канала по предложению WP-9 п. 411), `quests.ts`
+  (`First crossing`, формат WP-9 п. 404), `types.ts` (хвост тикета `hopId`, поля ноги в отчёте выхода, `inflight` в
+  отчёте конца, флаги новичка и снимок гильдии в ответе входа), `world-rules.ts` (отказы `failed`, `first_raid`, `newbie`),
+  `world-api.ts` (`hops: AssignedHop[]`), `inventory.ts` (`INV_ERR crossing`).
+- *Web:* `lib/inventory/hop.ts` (reserve: места и квота стороны через `tileSeats`, удержание отряда, ставка, прибытия,
+  лимиты, хэш карты, флаги новичка; commit: единственная точка движения, находки получают строку, ноги, `raid_kills`,
+  одноразовый тикет; abort с надгробием; arrive один раз; уборщик протухших reserve в минуте мира), `lib/inventory/legs.ts`
+  (ноги сессии), `raids.ts` (`applyExitTx`: сумма ног, сессия жертвы P-7 по id входа, находки из хопов — очки один раз,
+  `First crossing` — флаг один раз, строки ленты `boss_killed` / `legendary_extracted`; `applyEnd` с `inflight` и MIA
+  незашедших в B; void — только своя комната, фунгиблы при ноге 0), `loadout.ts`, `world.ts` (флаги новичка, `First
+  crossing`, `guildId` в ответе входа), `lobby/join.ts` (rejoin по состоянию хопа), `world/assignment.ts` (`hops`),
+  `season/{award,session-summary}.ts` (P-7 по `victim_entry_id`, сводка сессии по ногам и тирам), инварианты
+  `lib/admin/invariants/{transit,loadout-match}.ts` (реестр), загрузчик A-13 `detectors/loaders/transit.ts` (реестр),
+  маршруты `app/api/raids/hop/{reserve,commit,abort,arrive}`.
+- *Хост:* `sim/gates.ts`, `sim/first-crossing.ts`, `world/hop.ts`, `world/arrivals.ts`, `world/fake-w.ts` (только для
+  тестов), правки `sim/{match,combat,vision,grenade,extraction,actions,containers,inventory,death,audience,types}.ts`,
+  `rooms/battle-room.ts`, `world/tile-directory.ts`, `net/web-api.ts`, `auth/ticket.ts`.
+- *Клиент:* `lib/lobby/hex-dto.ts` — реэкспорты из `@extract/shared` вместо копий (DTO WP-7, протокол хопа, `TransitMsg`,
+  отказы), `lib/lobby/hex-api.ts` — без ветки 404 → мок (мок только `?world=mock`, п. 402/429), Gate watch на миникарте
+  (`game/world-events-marks.ts`, `game/gates-system.ts`), декаль ворот на земле (`public/sprites/gate_decal.png` из
+  `art/hex/raw/gate-decal.png`), кодек `First crossing` — из shared.
+**Тесты:** см. «Итог прогонов» ниже.
+**Осталось:** ручной прогон T1 → T2 → T3 → T2 → T1 → эвакуация на живом локальном мире (`next dev` + хост + Postgres) —
+не делался; вместо него — e2e по WebSocket с тестовым W и тесты web на своей БД (сбои на каждом шаге). E2E рейда в
+браузере на настоящей комнате гекса (WP-9 ждал его) — не делался. Ресурсы в снимке (`res`, §9.9) — WP-10 (до него W
+отклоняет непустой `res` как `bad_snapshot`). Боссы тайлов и их доли урона (`bossHits`) — WP-10 (поля протянуты).
 
 ### WP-9. Клиент мира (hex-world)
 **Цель.** HW §6.9, §12: панель карты мира, выбор сервера, `Auto`, часы лобби по `serverTime`, `MapWorker` + LRU, заготовка
@@ -2898,3 +2930,60 @@ WP-12, WP-14), и та, что вольётся второй, перенумер
     `GAME_SERVER_URL_BY_WORLD` (JSON `{"eu1":"wss://…"}`), если он там есть, иначе — страна, гео, значение по умолчанию,
     как раньше; вход и все хопы рейда спрашивают с `worldId` входа, путь хоста — после адреса. Один VPS карты не требует
     (да). HW §5.4, §12.5
+
+**Добавлено при сборке ворот и хопа (WP-8, 15.10)** — номера с 501 (200-е заняты WP-7, 300-е — WP-15, 400-е — WP-9).
+
+501. Порядок блокировок любого хопа на W: строки `raids` A и B (`FOR SHARE`, по id) → хоп → запись → строка B для мест
+    (`tileSeats`, `FOR NO KEY UPDATE`) → лоадаут → предметы по id. Спека пишет «хоп → запись → raids A и B», но
+    `applyEnd(A)` и void блокируют комнату первой, и порядок спеки давал взаимную блокировку commit × конец комнаты (да).
+    HW §7.6
+502. Пауза `HOP.ABORT_STREAK` / `ABORT_PAUSE_MS` считает только abort'ы A (канал сорвался, ответа не было); отказ W
+    (commit 409 → хоп `expired`) отменой не считается (да). HW §7.6
+503. Abort хопа, которого W не видел (reserve не дошёл), оставляет «надгробие» — строку `aborted` без `to_match`;
+    опоздавший reserve с тем же hopId получает `busy`. Тело abort несёт `entryId` и `fromMatch` (да). HW §7.6
+504. Находки (mint, field, alpha, first_raid) получают строку при commit: `in_raid` в B, без владельца, `found_*`,
+    `mint_class`; связка по дневному мягкому капу решается на commit (`found_at` = commit); строка журнала создания —
+    с `match_id` комнаты-минтера и ref = hopId (`mint_conservation` считает по комнате). P-2 засчитывает находку один
+    раз — на финальном выносе сессии, нашедшей её (да). HW §7.5, §10.16
+505. Ставка на глубину: reserve проверяет чтение A (`kitCents`), commit пересчитывает по снимку (`kit_light` → 409,
+    игрок размораживается у ворот) (да). HW §7.4
+506. Отказы ворот: новые `failed` (`Gate failed — try again`, 409 commit), `first_raid`, `newbie` (W сам проверяет флаги,
+    выданные при входе из лобби, `EntryResponse.gateFlags`); `drain`, `sealed`, `offline`, `opening`, протухшие данные →
+    `busy`; протокол и хэш карты → `update_required`; `closed_wipe` и `LAST_START_MS` → `too_late` (да). HW §7.2
+507. Удержание отряда: строка `seat_claims` kind `party` с id из (отряд, цель), мест = товарищи по отряду у тех же ворот
+    (≤ `HOP.PARTY_HOLD_PX`, считает A: `partyNear`); отряд, который не влезает целиком, получает `party_no_room`; удержание
+    снимается abort'ом создавшего (да). HW §7.4
+508. `raid_legs` пишутся у каждой гекс-сессии (нога 0 — с момента входа из лобби); у сессии с хопами `onMapMs` = Σ ног по
+    часам W, счётчики XP, квестов и пропуска — закрытые ноги + финальный отчёт (да). HW §7.5
+509. P-7: `pvp_kills` получает ещё `victim_entry_id` и `killed_at` (сверх списка миграции): сессия жертвы и время
+    убийства из отчёта убийцы; время жертвы на карте до убийства — `killed_at` − вход сессии жертвы из лобби (часы W, со
+    всеми её хопами); догадка — только для отчётов без поля (да). GS P-7
+510. TransitSnapshot несёт сверх HW §7.6: `nickname`, тег, сторону, уровень, гостя, лоадаут, `fromTile/fromSlot`,
+    `sessionMs`, `gateFlags`, `destroyed` (сношенное в A — W уничтожает на commit как `armor_zero` / `wear_zero`), `fired`
+    (износ оружия платится один раз, на выходе). `res` до WP-10 пуст (непустой → `bad_snapshot`) (да). HW §7.6
+511. Замороженный рантайм жив в A (скрыт и неуязвим теми же проверками, что укрытие отключения) и держит там место до
+    ответа W; после переноса — мёртв, индекс паркован (да). HW §7.6, §7.8
+512. `First crossing` — всем зарегистрированным после первой эвакуации, пока нет `users.first_crossing_at` (ветераны на
+    запуске гексов получат его один раз); метки шага 1 — два ближайших нетронутых контейнера в 4 500 px от точки прибытия
+    на T2 (иначе ближайшие на тайле); вернулся на T1, не открыв оба, — шаг 1 остаётся, метки ставятся на следующем T2;
+    награда — стек `evac_flare` 1 шт. (да). HW §8.5
+513. Gate watch: точки (`EventsMsg.gw`) раз в секунду, пока у прибывшего щит; клиент рисует полые янтарные точки на
+    миникарте (да); вариант — и на полной карте. HW §7.1
+514. Щит снимают: выстрел и граната (удар через `REVEAL_MS`), открытие контейнера, подбор (и автоподбор), старт канала;
+    `READY` — один раз. Лечение в момент заморозки отменяется (канал и так рвётся лечением), в B не продолжается (да). HW §7.1
+515. Строки ленты при выходе гекс-сессии (после коммита `applyExit`, сбой ленты не роняет расчёт): `boss_killed` на каждый
+    трофей босса ноги (тайл и тир этой ноги), `legendary_extracted` на каждую вынесенную уникальную вещь редкости 3 (да).
+    HW §11.1
+516. Повтор commit, abort после commit, rejoin при `committed` и ответ `raids/end` отдают тот же хоп с заново подписанным
+    тикетом (одноразовость — по hopId, срок `HOP.TICKET_TTL_MS` от выдачи) (да). HW §7.6
+517. `assignment.hops` — открытые хопы в комнаты тайлов хоста (≤ 256): reserve будит B, `committed` старше
+    `HOP.ARRIVE_GRACE_MS` B забирает сам (`by: "server"`, тело без клиента) (да). HW §7.6 шаг 9
+518. Ветка 404 → мок удалена (`hex-api.ts`), `hex-mock.ts` остаётся только для `?world=mock` / `NEXT_PUBLIC_WORLD_API=mock`
+    (разработка, E2E лобби) (да). План §5 п. 402, 429
+519. Декаль ворот: `public/sprites/gate_decal.png` 384 × 226 из `art/hex/raw/gate-decal.png` (фон снят по яркости, внутренние
+    чёрные контуры сохранены), слой земли под всем движущимся, масштаб — внутренний салатовый полукруг = зона `GATE.R`,
+    прямая сторона на крае гекса; закрытые и offline ворота — приглушены (да). HW §7.1
+520. Ворота без свежих данных соседей (`GATE.STALE_MS`) отказывают в канале локально (`busy`); хост без web (разработка
+    без W) соседей не знает — все ворота `Offline` (да). HW §7.2
+521. Допуск: пользователь, замороженный в воротах этой комнаты, получает `409 in_transit`; транзит-тикет проверяется по
+    `HOP.TICKET_TTL_MS` от выдачи (реальные часы), его hop — по пути прибытия (да). HW §7.6

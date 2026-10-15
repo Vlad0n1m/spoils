@@ -19,6 +19,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
   EVAC,
+  INTEGRITY,
   SERVER,
   FIRST_CROSSING,
   GATE,
@@ -56,6 +57,8 @@ import { transitCheck, transitMismatches } from "../admin/invariants/transit";
 import { loadoutMatchCheck } from "../admin/invariants/loadout-match";
 import { transitLoader } from "../integrity/detectors/loaders/transit";
 import { EVENT_LOADERS } from "../integrity/detectors/loaders";
+import { transitDetector } from "../integrity/detectors/events";
+import { tileCoEntries } from "../integrity/weak";
 import { resetSeasonCache } from "../season/config";
 
 const { db, pool } = openTestDb();
@@ -512,6 +515,10 @@ describe("crash at every step (HW §7.6 «Сбои»)", () => {
     const loaded = await transitLoader({ db, now: new Date(), seasonId: "s", seasonEndsAt: null, rosterLockAt: null });
     assert.equal(loaded[0]?.hopId, hopId);
     assert.equal(EVENT_LOADERS.transit_conservation, transitLoader, "A-13 registered: the nightly run reads it (not loader_missing)");
+    const run = await transitDetector.run({ db, now: new Date(), seasonId: "s", seasonEndsAt: null, rosterLockAt: null });
+    const r = Array.isArray(run) ? { drafts: run, status: "ok" } : { status: "ok", ...run };
+    assert.equal(r.status, "ok", "the nightly run shows transit_conservation ok (not waiting / loader_missing)");
+    assert.equal(r.drafts.length, 1);
   });
 });
 
@@ -929,6 +936,27 @@ describe("the world feed at the exit (HW §11.1)", () => {
     const text = lines.rows.map((x) => x.body).join(" | ");
     assert.match(text, /killed the Warden on .+ \(T1\)/);
     assert.match(text, /extracted a legendary/);
+  });
+});
+
+describe("the integrity hints read gate arrivals (GS §8.2, weak.ts)", () => {
+  test("two accounts arriving through gates into the same rooms within a minute count as tile co-entries", async () => {
+    const a = await makeUser(db);
+    const b = await makeUser(db);
+    const ea = randomUUID();
+    const eb = randomUUID();
+    for (const [u, e] of [[a, ea], [b, eb]] as const) {
+      await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status, created_at, leg_no)
+        values (${e}, ${randomUUID()}, 1, ${u}, 'exited', ${new Date(NOW - 3_600_000)}, ${INTEGRITY.WEAK.TILE_ENTRIES})`);
+    }
+    for (let i = 0; i < INTEGRITY.WEAK.TILE_ENTRIES; i++) {
+      const m = randomUUID();
+      const at = NOW - 3_000_000 + i * 60_000;
+      await db.execute(sql`insert into raid_legs (entry_id, leg_no, match_id, entered_at) values (${ea}, ${i + 1}, ${m}, ${new Date(at)}), (${eb}, ${i + 1}, ${m}, ${new Date(at + 20_000)})`);
+    }
+    const pairs = await tileCoEntries(db, [a], new Date(NOW));
+    assert.equal(pairs.length, 1);
+    assert.equal(pairs[0]!.tiles, INTEGRITY.WEAK.TILE_ENTRIES);
   });
 });
 

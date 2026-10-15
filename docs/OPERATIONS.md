@@ -664,6 +664,32 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   рестарт, `after-crash` (void-orphans, PLAY в пустой reopen), `phase-b` (платный выход на T2; приход на T2 —
   имитация до ворот WP-8).
 
+### Ворота и хопы (WP-8, миграция 035)
+
+Спека — `docs/HEX_WORLD.md` §7 (§7.9 — как сделано); код — хост `apps/game-server/src/sim/gates.ts`,
+`src/world/{hop,arrivals}.ts`, W `apps/web/src/lib/inventory/{hop,legs}.ts`, маршруты `/api/raids/hop/*` (HMAC, как
+`raids/exit`). Новых env нет: ворота включаются вместе с миром гексов.
+
+- **Что двигает предметы.** Только `POST /api/raids/hop/commit` (транзакция: строки `raids` A и B → хоп → запись → лоадаут
+  → предметы). Ключ любого вызова — `hop_id`: повтор commit, abort после commit и rejoin отдают тот же хоп с новой подписью
+  тикета. Хост без ответа держит игрока замороженным в A (скрыт, неуязвим) и повторяет commit, после
+  `HOP.ABORT_AFTER_MS` — abort до однозначного ответа; таймаут игрока не размораживает никогда.
+- **Логи.** `[hop] hop …: dropped N uid(s)` + алерт — commit выкинул uid, который не сошёлся (не в рейде этой комнаты, нет
+  строки у не-находки; журнал `item_events.reason = 'hop_dropped'`). `[integrity] severity 3: hop … the snapshot does not
+  add up` — B получил снимок с чужим `itemsHash` и не поставил игрока (сессия уйдёт в MIA/void по концу комнаты).
+  `[raids/end] … hop … never reached W (… ms): session … voided` — конец A при хопе, до которого W не доходил ≥
+  `HOP.ABORT_AFTER_MS`. `[raids/end] … committed here … but never arrived: MIA` — конец B. `[tiles] …: hop … claimed by the
+  room` — B забрал хоп сам через `HOP.ARRIVE_GRACE_MS` (клиент не пришёл).
+- **Ночные проверки.** Инварианты `transit_conservation` (по каждому хопу за 8 дней множество uid до = после) и
+  `loadout_match` (`loadouts.match_id = raid_entries.match_id` у активных сессий); детектор A-13 читает тот же расчёт
+  (`detectors/loaders/transit.ts`) — в сводке он `ok`, а не `waiting` / `loader_missing`.
+- **Зависшие хопы.** Reserve старше `HOP.RESERVE_TTL_MS` закрывает минута мира (`expireStaleHops`) и любой следующий вызов
+  по этой сессии; посмотреть открытые: `select hop_id, entry_id, state, reserved_at, committed_at from raid_hops where state
+  in ('reserved','committed') order by reserved_at;`. Хоп `committed` без `arrived` живёт до прибытия или до конца
+  комнаты B (там — MIA). Руками ничего не править: конец комнаты и void разрешают всё сами.
+- **Сессия.** `raid_legs` — ноги сессии (часы W), `raid_kills` — убийства всех ног; `applyExit` идёт один раз — на
+  финальном выходе. `users.first_crossing_at` — квест `First crossing` сдан (стек `evac_flare` выдан).
+
 ### Единый билд (iDos Games)
 
 С 09.10 одна сборка для spoils.gg, Android и iDos (`docs/IDOS_EDITION.md` §0). Отдельного стека

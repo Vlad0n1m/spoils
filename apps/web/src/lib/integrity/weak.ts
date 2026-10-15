@@ -10,8 +10,9 @@ import type { Db } from "../inventory/db";
  *    for the price index — linked-account and pair-repeat trades are not — and only with at least
  *    WEAK.P2P_MEDIAN_MIN of them, so a thin market says nothing);
  *  - tile co-entries: two accounts entering the same tile within WEAK.TILE_ENTRY_GAP_MS of each other on
- *    ≥ WEAK.TILE_ENTRIES tiles. A tile instance is a raid's match (one shard-cycle of one map) until the
- *    hex world's entries carry their tile id (WP-8 swaps the key here).
+ *    ≥ WEAK.TILE_ENTRIES tiles. A tile instance is a room (a raid's match: one cycle of one tile, a Steppe
+ *    shard-cycle); WP-8: an entry is a lobby entry or an arrival through a gate (raid_legs: every leg's room
+ *    and the time it began), so a pair that meets by gates counts as one that drops together.
  */
 
 export interface SkewedTrade {
@@ -68,12 +69,18 @@ export async function tileCoEntries(db: Pick<Db, "execute">, ids: readonly strin
   if (ids.length === 0) return [];
   const since = new Date(now.getTime() - INTEGRITY.WEAK.WINDOW_DAYS * DAY);
   const r = await db.execute<{ a: string; b: string; tiles: number }>(sql`
-    with mine as (
-      select user_id, match_id, created_at from raid_entries
-      where user_id = any(${uuidArr(ids)}::uuid[]) and created_at >= ${since} and created_at <= ${now}
+    with ent as (
+      select e.user_id, l.match_id, l.entered_at as created_at from raid_legs l join raid_entries e on e.entry_id = l.entry_id
+      where l.entered_at >= ${since} and l.entered_at <= ${now}
+      union all
+      select e.user_id, e.match_id, e.created_at from raid_entries e
+      where e.created_at >= ${since} and e.created_at <= ${now} and e.leg_no = 0
+        and not exists (select 1 from raid_legs l where l.entry_id = e.entry_id)
+    ), mine as (
+      select user_id, match_id, created_at from ent where user_id = any(${uuidArr(ids)}::uuid[])
     ), pairs as (
       select distinct least(x.user_id, y.user_id) as a, greatest(x.user_id, y.user_id) as b, x.match_id
-      from mine x join raid_entries y on y.match_id = x.match_id and y.user_id <> x.user_id
+      from mine x join ent y on y.match_id = x.match_id and y.user_id <> x.user_id
         and y.created_at between x.created_at - ${INTEGRITY.WEAK.TILE_ENTRY_GAP_MS} * interval '1 millisecond'
                              and x.created_at + ${INTEGRITY.WEAK.TILE_ENTRY_GAP_MS} * interval '1 millisecond'
     )
