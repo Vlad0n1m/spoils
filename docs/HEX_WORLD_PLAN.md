@@ -1811,7 +1811,7 @@ HW §11.7, выкатка — `OPERATIONS.md` «Чат и лента»). **В в
   `users.world_server` вместо `SPOILS_WORLD_ID` (WP-7); роль `mod` — вторая фаза. Решения по умолчанию — §5 п. 150–164.
 
 **Статус клиентской части (15.10): сделано, два прохода доработки по ревью** в ветке `wp-14-chat-client` (от `hex-world` на
-`bc27db3`, в неё влит `hex-world` на `184617d` — с WP-15 и WP-16, без конфликтов; не влито, не выкачено; своих миграций и
+`bc27db3`, в неё влит `hex-world` на `f686ba6` — с WP-15 и WP-16, без конфликтов; не влито, не выкачено; своих миграций и
 правок `schema.ts` нет). Как устроено —
 HW §11.7 «Клиентская часть»; решения по умолчанию — §5 п. 165–169 и 600–610.
 - **Свои файлы волны 5:** game-server `world/feed-relay.ts` (заглушка WP-7 заполнена: `relayFeed`, `feedTickerLines` с id
@@ -1850,15 +1850,14 @@ HW §11.7 «Клиентская часть»; решения по умолча�
   (`3409764`, меняет `protocol.ts` и `battle-room.ts`) — три конфликта, и все они есть у `hex-world` с ним и без этой ветки
   (реестр `schema.ts` WP-8 × WP-16, блок решений WP-16 в этом плане, узел WP-7 в `SPOILS.canvas`); правки этой ветки в
   них не попадают. Порядок вливания в волне 5 любой.
-- **Тесты (после вливания `hex-world` на `184617d`):** shared 592; game-server 515 (`world/feed-relay.test.ts` — 14,
+- **Тесты (после вливания `hex-world` на `184617d` и `f686ba6`):** shared 592; game-server 515 (`world/feed-relay.test.ts` — 14,
   `world/hex-host.test.ts` — «the raid ticker»: id W и возраст, склеенная ревизия при первом событии старше 10 с, строка
   плана один раз и объявление сброса доходят до игрока по WebSocket, а его батчи проходят систему, стор и вид тикера web);
   web без базы — 135 файлов, 1 485 (`game/feed-ticker.test.ts` 9, `lib/chat/client.test.ts` 20,
   `components/audio-settings.test.ts` 6, `lib/chat/chat-pure.test.ts` с `newestEventAt`); web с базой на своей
-  `extract_test_wp_14_chat_client` (схема — `db:push --force` и `psql -f 041`) — 50 файлов, 834, из них 833 зелёные; не
-  проходит `ui-numbers.test.ts` «every season UI file … is under the rule»: `components/season/prize-notice.tsx` и
-  `results-link.tsx` WP-16 не внесены в список правила WP-15 — так же в `hex-world` на `184617d` без этой ветки (хвост
-  вливания WP-16, не WP-14). Новые в `chat-db`: Party — приглашение, принятие, кик, уход, роспуск отвечают ждущим опросам
+  `extract_test_wp_14_chat_client` (схема — `db:push --force` и `psql -f 041`) — 50 файлов, 834, все зелёные
+  (`ui-numbers.test.ts` на `184617d` падал на файлах WP-16 вне правила WP-15 — так же в `hex-world` без этой ветки;
+  исправлено в `hex-world` `f686ba6`, влито, 7 из 7). Новые в `chat-db`: Party — приглашение, принятие, кик, уход, роспуск отвечают ждущим опросам
   сразу (без правки `party.ts` тест падает через 10 с — проверено); «feedSince: a merged revision's time is the merge». E2E
   `e2e-chat-client.mjs --serve` — 60 проверок на ПК 1440×900 и телефоне боком 844×390, все зелёные. Портрет телефона не
   проверяется: `/play` там закрыт просьбой повернуть телефон.
