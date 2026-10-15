@@ -12,6 +12,8 @@ import { SeasonLive } from "./season-live";
 import { EconomyChanges } from "@/components/season/economy-changes";
 import { SeasonJournals } from "@/components/season/season-journals";
 import { economyChanges, emptyEconomyChanges, type EconomyChangesDto } from "@/lib/economy/changes";
+import { SeasonResultsLink } from "@/components/season/results-link";
+import { endedSeasons } from "@/lib/season/final";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +63,17 @@ async function loadEconomy(): Promise<EconomyChangesDto> {
   }
 }
 
+/** The latest ended season with published results (GS §7.5, WP-16: the link to /season/results); null — none yet. */
+async function loadResults(now: number): Promise<{ id: string; name: string; state: "provisional" | "final" } | null> {
+  try {
+    const x = (await endedSeasons(db, now)).filter((e) => e.state !== "none").at(-1);
+    return x ? { id: x.season.pointsId, name: x.season.name, state: x.state as "provisional" | "final" } : null;
+  } catch (e) {
+    console.error("[season] results link failed", e);
+    return null;
+  }
+}
+
 /**
  * Public season page /season (GS §6, docs/GUILDS.md «Сезон», docs/SPOILS_ECONOMY_V2.md «Призы сезона»): a full-bleed
  * hero over the gameplay loop with the countdown, the live prize pool (with its public wallet and the dev seed), the
@@ -71,7 +84,7 @@ async function loadEconomy(): Promise<EconomyChangesDto> {
  */
 export default async function SeasonPage() {
   const now = Date.now();
-  const [{ data, season }, economy] = await Promise.all([load(now), loadEconomy()]);
+  const [{ data, season }, economy, results] = await Promise.all([load(now), loadEconomy(), loadResults(now)]);
   const [board, digests, rules, changelog] = season
     ? await Promise.all([
         soft<BoardDto>("board", () => publicBoard(db, { scope: "season", week: "current", now, season })),
@@ -83,6 +96,7 @@ export default async function SeasonPage() {
   return (
     <div className="min-h-[100dvh] overflow-x-clip bg-[#0b0f14] text-white">
       <TopBar />
+      <SeasonResultsLink results={results} />
       <SeasonLive
         initial={data}
         board={board}

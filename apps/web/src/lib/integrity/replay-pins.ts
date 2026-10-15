@@ -12,8 +12,8 @@ import { seasonNow, type SeasonInfo } from "../season/config";
  *  - a replay of a flagged account is pinned to the season end + REPLAYS.FLAG_PIN_DAYS (without a season
  *    end: its normal life + FLAG_PIN_DAYS);
  *  - each week the REPLAYS.WEEKLY_PINS best sessions of every member of the week's top
- *    SEASON_RULES.TOP_PLACES guilds are pinned to the same end (WP-16 releases those of guilds outside the
- *    top 10 at Final);
+ *    SEASON_RULES.TOP_PLACES guilds are pinned to the same end (the season's own weeks, weekDateOf — run.ts
+ *    weeklyPinTargets); WP-16's Final releases those of guilds outside the final top 10 (releaseWeeklyPins);
  *  - an admin may pin (to the same end) or unpin by hand (INTEGRITY_WRITERS, admin_audit).
  * No pin is endless: every replay goes at the latest FLAG_PIN_DAYS after its season ends (app/privacy).
  * Retention (replays-retention cron): unpinned replays older than REPLAY.RETENTION_DAYS go; at
@@ -115,33 +115,56 @@ export async function pinFlagReplays(
   return n;
 }
 
+/** The `ref` of a weekly pin: `<week>:<guild>:<user>` (the guild lets the Final release the pins of guilds outside its top 10). */
+export function weeklyPinRef(week: string, guildId: string, userId: string): string {
+  return `${week}:${guildId.toLowerCase()}:${userId.toLowerCase()}`;
+}
+
 /**
- * The weekly pins: for the UTC week starting `monday`, the top SEASON_RULES.TOP_PLACES guilds of the
- * season's board week (S = points + bonus, the order W keeps), and for each current member the
- * REPLAYS.WEEKLY_PINS sessions of that week with the most points (extract and boss by entry, PvP by the
- * killer's entry). Idempotent (one pin per match, `weekly`, `<monday>:<user>`).
+ * The weekly pins: for the season week whose `week` date (YYYY-MM-DD, the week's first day — weekDateOf of the season:
+ * weeks count from starts_at, not from Monday) is given, the top SEASON_RULES.TOP_PLACES guilds of the season's board
+ * week (S = points + bonus, the order W keeps), and for each member who scored for one of them the REPLAYS.WEEKLY_PINS
+ * sessions of that week with the most points for it (extract and boss by entry, PvP by the killer's entry).
+ * Idempotent (one pin per match, `weekly`, weeklyPinRef).
  */
-export async function pinWeeklyTop(db: Db, seasonId: string, monday: string, until: Date | null, now: Date = new Date()): Promise<number> {
-  const r = await db.execute<{ user_id: string; match_id: string }>(sql`
+export async function pinWeeklyTop(db: Db, seasonId: string, week: string, until: Date | null, now: Date = new Date()): Promise<number> {
+  const r = await db.execute<{ user_id: string; guild_id: string; match_id: string }>(sql`
     with top as (
-      select guild_id from season_guild_weeks where season_id = ${seasonId} and week = ${monday}::date
+      select guild_id from season_guild_weeks where season_id = ${seasonId} and week = ${week}::date
       order by points + bonus desc, guild_id limit ${SEASON_RULES.TOP_PLACES}
     ), pts as (
-      select p.user_id, e.entry_id, e.match_id, sum(p.points) as pts
+      select p.user_id, p.guild_id, e.entry_id, e.match_id, sum(p.points) as pts
       from season_points p
       join top t on t.guild_id = p.guild_id
       left join pvp_kills k on p.source = 'pvp' and p.ref_id = 'kill:' || k.id::text
       join raid_entries e on e.entry_id::text = case when p.source = 'pvp' then k.entry_id::text else p.ref_id end
-      where p.season_id = ${seasonId} and p.week = ${monday}::date and p.source in ('extract', 'boss', 'pvp')
-      group by p.user_id, e.entry_id, e.match_id
+      where p.season_id = ${seasonId} and p.week = ${week}::date and p.source in ('extract', 'boss', 'pvp')
+      group by p.user_id, p.guild_id, e.entry_id, e.match_id
     ), ranked as (
-      select user_id, match_id, row_number() over (partition by user_id order by pts desc, entry_id) as rn from pts
+      select user_id, guild_id, match_id, row_number() over (partition by user_id, guild_id order by pts desc, entry_id) as rn from pts
     )
-    select r.user_id::text as user_id, r.match_id::text as match_id from ranked r
+    select r.user_id::text as user_id, r.guild_id::text as guild_id, r.match_id::text as match_id from ranked r
     join replays x on x.match_id = r.match_id
     where r.rn <= ${INTEGRITY.REPLAYS.WEEKLY_PINS}`);
-  for (const row of r.rows) await pinReplay(db, { matchId: row.match_id, reason: "weekly", ref: `${monday}:${row.user_id}`, until }, now);
+  for (const row of r.rows) await pinReplay(db, { matchId: row.match_id, reason: "weekly", ref: weeklyPinRef(week, row.guild_id, row.user_id), until }, now);
   return r.rows.length;
+}
+
+/**
+ * GS §8.5 «после Final закрепления гильдий вне топ-10 снимаются» (WP-16, final.ts finalTx): deletes the weekly pins of
+ * the season's weeks (`weeks`, their week dates) whose guild is not in `keep` (the final top 10 and the guilds the
+ * review removed — evidence of their removal). A pin whose ref names no guild (the `<week>:<user>` form before
+ * weeklyPinRef; none on production) is kept. Flag and
+ * admin pins of the same replays are their own rows and stay. Returns the pins released.
+ */
+export async function releaseWeeklyPins(q: Db | Tx, weeks: readonly string[], keep: readonly string[]): Promise<number> {
+  if (weeks.length === 0) return 0;
+  const r = await q.execute(sql`
+    delete from replay_pins where reason = 'weekly'
+      and split_part(ref, ':', 1) = any(${`{${weeks.join(",")}}`}::text[])
+      and split_part(ref, ':', 2) ~ '^[0-9a-f-]{36}$' and split_part(ref, ':', 3) <> ''
+      and split_part(ref, ':', 2) <> all(${`{${keep.map((g) => g.toLowerCase()).join(",")}}`}::text[])`);
+  return r.rowCount ?? 0;
 }
 
 export interface DiskStatus {

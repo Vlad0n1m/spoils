@@ -1117,7 +1117,7 @@ export interface CosmeticDef {
    * bound to that member).
    * Owned only through a pass_unlocks row (migration 011), which the alpha wipe never touches.
    */
-  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store" | "cr" | "workshop";
+  grant?: "pass" | "trophy" | "invite" | "donation" | "seeker" | "store" | "cr" | "workshop" | "season";
   /** grant "cr": the price in CR (within CR_FLOW.COSMETIC_CR). */
   cr?: number;
   /** grant "workshop": the workshop tier that prints it (guild-base.ts BASE.WORKSHOP: I at L4, II at L6). */
@@ -1132,6 +1132,13 @@ export const SEEKER_FRAME = "f-seeker";
  * lib/seeker). Drawn in the raid for everyone; a look only.
  */
 export const SEEKER_SKIN = "s-seeker";
+
+/** How many seasons have a places 4–10 title in the catalog (s1…s<N>); raise it before season N + 1 ends. */
+export const SEASON_TITLE_COUNT = 12;
+
+function seasonTitles(): CosmeticDef[] {
+  return Array.from({ length: SEASON_TITLE_COUNT }, (_, k) => ({ id: `t-s${k + 1}-top10`, kind: "title" as const, name: `Season ${k + 1} Contender`, grant: "season" as const }));
+}
 
 const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "t-scavenger", kind: "title", name: "Scavenger" },
@@ -1220,7 +1227,13 @@ const COSMETIC_LIST: readonly CosmeticDef[] = [
   { id: "s-ws-steel", kind: "skin", name: "Steel Guard", hex: "#9fb4c8", grant: "workshop", workshop: 1 },
   { id: "s-ws-gilded", kind: "skin", name: "Gilded Guard", hex: "#ffc93c", grant: "workshop", workshop: 2 },
   { id: "s-ws-night", kind: "skin", name: "Night Guard", hex: "#b07bff", grant: "workshop", workshop: 2 },
+  // Season cosmetics (WP-16, GUILD_SEASON_RULES §7.3): places 4–10 of season N (after the NFT places) get its title
+  // `t-s<N>-top10` («Season N Contender», Vlad's draft), granted at the payout to every recipient of the Z list
+  // (pass_unlocks source 'season'; lib/season/payout.ts seasonCosmeticId). One per season id s1…s<SEASON_TITLE_COUNT>,
+  // so a later season's approval never fails for a missing title. A look only.
+  ...seasonTitles(),
 ];
+
 
 /** The guild workshop's skins (grant "workshop"), in catalog order. */
 export function workshopSkins(): CosmeticDef[] {

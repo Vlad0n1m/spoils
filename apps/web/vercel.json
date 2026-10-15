@@ -9,6 +9,10 @@
       "schedule": "0 * * * *"
     },
     {
+      "path": "/api/cron/season-final",
+      "schedule": "0 * * * *"
+    },
+    {
       "path": "/api/cron/watch-deposits",
       "schedule": "*/1 * * * *"
     },

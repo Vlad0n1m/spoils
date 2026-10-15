@@ -3,6 +3,7 @@
   "jobs": [
     { "path": "/api/cron/season-week-close", "dailyAt": "00:10", "timeoutMs": 60000, "$comment": "WP-11: closes the season weeks that are due (P-11 for linked accounts, P-12 PvP cuts, the guild week cache, the week digest), writes the day's board snapshot and the season_top3 feed lines" },
     { "path": "/api/cron/season-roster-lock", "everyMinutes": 60, "timeoutMs": 60000, "$comment": "WP-11: writes the T-21 roster and the prize claims once" },
+    { "path": "/api/cron/season-final", "everyMinutes": 60, "timeoutMs": 60000, "$comment": "WP-16: from the season end + 24 h the draft results, the Provisional once the review checklist is complete, after the Final the payout holds and returns (the Final itself is Vlad's)" },
     { "path": "/api/cron/void-raids", "everyMinutes": 5, "timeoutMs": 30000 },
     { "path": "/api/cron/watch-deposits", "everyMinutes": 10, "timeoutMs": 10000 },
     { "path": "/api/cron/economy-daily", "dailyAt": "00:05", "timeoutMs": 30000 },
