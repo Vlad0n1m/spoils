@@ -1,7 +1,8 @@
 /**
  * Maintenance window reader and lobby gate (lib/maintenance/window.ts, HW §15, WP-17). No database:
- * the reader gets a fake `execute`. The round trip with deploy/scripts/maintenance.sh is in
- * deploy/scripts/deploy-db.test.mjs (WP-17 on hex-world; it runs once this reader reaches hex-world).
+ * the reader gets a fake `execute`. The same reader against a real database: the round trip with
+ * deploy/scripts/maintenance.sh (schedule, cancel) in deploy/scripts/deploy-db.test.mjs, and the routes
+ * (GET /api/maintenance, the Steppe join gate of POST /api/world/join) in maintenance-routes.test.ts.
  *
  *   cd apps/web && ../game-server/node_modules/.bin/tsx --test src/lib/maintenance/window.test.ts
  */

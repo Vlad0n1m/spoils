@@ -1,0 +1,241 @@
+/**
+ * The maintenance window through the real routes and a real database (HW §15, WP-17): the window is the
+ * economy_params row deploy/scripts/maintenance.sh writes; each handler runs in Next's request scope
+ * (lib/integrity/route-harness.ts) with sessions as Bearer seals.
+ *  - GET /api/maintenance (the banner of /play and of the iDos shell): the phase and times per phase, never the
+ *    operator note, a malformed row reads as no window, cached 15 s for everyone;
+ *  - POST /api/world/join on Steppe (worldJoinUnlessMaintenance, lib/maintenance/join-gate.ts: the real
+ *    readMaintenanceWindow, findAdmin and worldJoin): announced — a fresh drop as usual; closing and deploying — 503
+ *    `maintenance` (with maintenanceAt) and nothing locked for a user or a guest, a raider with an active entry rejoins,
+ *    an admin (users.role) drops in (the smoke test), the client's own rejoin keeps `not_on_map`, anon stays 401;
+ *  - the same route on the hex world (economy_params world_hex = 1): hexJoin closes the lobby on the same phases
+ *    (admins pass).
+ * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_17_infra_final \
+ *   ../game-server/node_modules/.bin/tsx --test src/lib/maintenance/maintenance-routes.test.ts
+ */
+import { after, before, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { PROTOCOL_V, worldCycleAt, worldCycleOf, type ShardOpenRequest } from "@extract/shared";
+import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import { openShard } from "../inventory/world";
+import { callRoute, seal } from "../integrity/route-harness";
+import { resetSessionGate } from "../integrity/session-gate";
+import { MAINTENANCE_KEY, resetMaintenanceCache } from "./window";
+
+process.env.DATABASE_URL = TEST_DATABASE_URL;
+process.env.SESSION_SECRET ??= "wp17-maintenance-routes-session-secret-0123456789";
+process.env.GAME_SERVER_HMAC_SECRET ??= "wp17-maintenance-routes-hmac-0123456789";
+process.env.SOLANA_RPC_URL ??= "http://127.0.0.1:8899";
+process.env.GUEST_PLAY_ENABLED = "true";
+// The Steppe flow unless a test turns the hex world on through economy_params (never through env).
+delete process.env.SPOILS_HEX;
+delete process.env.WORLD_DEV_CLOCK_OFFSET_MS;
+
+type H = (req: Request, ctx: never) => Promise<Response>;
+const R: Record<string, H> = {};
+
+const { db, pool } = openTestDb();
+before(async () => {
+  await lockTestDb(pool);
+  // Imported only now: db/client.ts builds its pool from DATABASE_URL at import time.
+  R.maintenance = (await import("../../app/api/maintenance/route")).GET as H;
+  R.join = (await import("../../app/api/world/join/route")).POST as H;
+});
+after(async () => {
+  const appPool = (globalThis as { pool?: { end(): Promise<void> } }).pool;
+  await appPool?.end();
+  await closeTestDb(pool);
+});
+beforeEach(async () => {
+  await resetDb(db);
+  resetMaintenanceCache();
+  resetSessionGate();
+});
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+
+/** The value maintenance.sh `schedule` stores, `atIn` ms from now (lobby closes 55 min before, banner 24 h before). */
+async function schedule(atIn: number, note: string | null = "S1 launch") {
+  const at = Date.now() + atIn;
+  const value = {
+    at: new Date(at).toISOString(),
+    bannerFrom: new Date(at - 24 * HOUR).toISOString(),
+    lobbyCloseAt: new Date(at - 55 * MIN).toISOString(),
+    note,
+  };
+  await db.execute(sql`insert into economy_params (key, value) values (${MAINTENANCE_KEY}, ${JSON.stringify(value)}::jsonb)
+    on conflict (key) do update set value = excluded.value`);
+  resetMaintenanceCache();
+  return { at: Date.parse(value.at), bannerFrom: Date.parse(value.bannerFrom), lobbyCloseAt: Date.parse(value.lobbyCloseAt) };
+}
+
+async function account(o: { admin?: boolean } = {}) {
+  const nick = `m${randomUUID().slice(0, 8)}`;
+  const id = (await makeUser(db, nick)).toLowerCase();
+  if (o.admin) await db.execute(sql`update users set role = 'admin' where id = ${id}::uuid`);
+  return { id, nick, token: await seal({ userId: id, nickname: nick, epoch: 0, authAt: Date.now() }) };
+}
+
+async function guest() {
+  const id = randomUUID();
+  return { id, token: await seal({ userId: id, nickname: `Guest_${id.slice(0, 6)}`, guest: true }) };
+}
+
+/** Running Steppe world rows of the cycle taking entries now and of the next one (a run at a cycle edge). */
+async function openWorld() {
+  const C = worldCycleAt(Date.now()).cycle;
+  const rows: ShardOpenRequest[] = [];
+  for (const cycle of [C, C + 1]) {
+    const wc = worldCycleOf(cycle);
+    const req: ShardOpenRequest = {
+      matchId: randomUUID(),
+      cycleId: cycle,
+      shard: 0,
+      roomId: `room-${cycle}`,
+      mode: "live",
+      mapId: "steppe",
+      matchSeed: 7,
+      startsAt: wc.startAt,
+      entryClosesAt: wc.entryClosesAt,
+      endsAt: wc.wipeAt,
+      boss: null,
+      nextBoss: null,
+      serverId: "eu-1",
+      instanceId: "inst-1",
+    };
+    await openShard(db, req);
+    rows.push(req);
+  }
+  return rows;
+}
+
+const join = (token: string | undefined, body: Record<string, unknown> = {}) => callRoute(R.join!, "/api/world/join", { token, body });
+const entries = async (userId: string) =>
+  Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from raid_entries where user_id = ${userId}::uuid`)).rows[0]!.n);
+const locked = async (userId: string) =>
+  Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from loadouts where user_id = ${userId}::uuid and status = 'locked'`)).rows[0]!.n);
+
+describe("GET /api/maintenance", () => {
+  test("no window: phase none; cached 15 s for every viewer", async () => {
+    const r = await callRoute(R.maintenance!, "/api/maintenance");
+    assert.equal(r.status, 200);
+    assert.equal(r.body.phase, "none");
+    assert.equal(typeof r.body.serverTime, "number");
+    assert.equal(r.body.at, undefined);
+    assert.match(r.res.headers.get("cache-control") ?? "", /public, s-maxage=15/);
+  });
+
+  test("announced → closing → deploying with the stored times; the operator note never leaves the server", async () => {
+    for (const [atIn, phase] of [[2 * HOUR, "announced"], [30 * MIN, "closing"], [-5 * MIN, "deploying"]] as const) {
+      const w = await schedule(atIn, "secret operator note");
+      const r = await callRoute(R.maintenance!, "/api/maintenance");
+      assert.equal(r.status, 200);
+      assert.deepEqual({ phase: r.body.phase, at: r.body.at, bannerFrom: r.body.bannerFrom, lobbyCloseAt: r.body.lobbyCloseAt }, { phase, ...w }, phase);
+      assert.ok(!JSON.stringify(r.body).includes("secret operator note"), phase);
+    }
+  });
+
+  test("a window more than 24 h away shows nothing yet; a malformed row reads as no window", async () => {
+    await schedule(30 * HOUR);
+    assert.equal((await callRoute(R.maintenance!, "/api/maintenance")).body.phase, "none");
+    await db.execute(sql`update economy_params set value = '{"at": "soon"}'::jsonb where key = ${MAINTENANCE_KEY}`);
+    resetMaintenanceCache();
+    const r = await callRoute(R.maintenance!, "/api/maintenance");
+    assert.deepEqual([r.status, r.body.phase], [200, "none"]);
+  });
+});
+
+describe("POST /api/world/join on Steppe behind the maintenance gate (worldJoinUnlessMaintenance)", () => {
+  test("announced: a fresh drop as usual (the banner only warns)", async () => {
+    await openWorld();
+    await schedule(2 * HOUR);
+    const u = await account();
+    const r = await join(u.token);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.rejoin, false);
+  });
+
+  test("closing: a fresh drop of a user or a guest is 503 maintenance with maintenanceAt, nothing locked", async () => {
+    await openWorld();
+    const w = await schedule(30 * MIN);
+    const u = await account();
+    const g = await guest();
+    for (const who of [u, g]) {
+      const r = await join(who.token);
+      assert.equal(r.status, 503, JSON.stringify(r.body));
+      assert.equal(r.body.error, "maintenance");
+      assert.equal(r.body.maintenanceAt, w.at);
+      assert.equal(r.body.message, "New drops are closed for an update. Raids on the map play out.");
+      assert.equal(typeof r.body.serverTime, "number");
+      assert.equal(await entries(who.id), 0);
+    }
+    assert.equal(await locked(u.id), 0, "no loadout locked by a refused drop");
+  });
+
+  test("deploying: still closed for players, with the deploying message", async () => {
+    await openWorld();
+    await schedule(-5 * MIN);
+    const r = await join((await account()).token);
+    assert.deepEqual([r.status, r.body.error, r.body.message], [503, "maintenance", "The world is updating. Drops reopen soon."]);
+  });
+
+  test("closing: a raider with an active entry on a running map rejoins it", async () => {
+    await openWorld();
+    const u = await account();
+    const first = await join(u.token);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    // raids/enter of the game server admitted the ticket: the entry is active on its map.
+    const ticket = first.body.ticket as { entryId: string; matchId: string };
+    await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status)
+      values (${ticket.entryId}::uuid, ${ticket.matchId}::uuid, ${first.body.cycle as number}, ${u.id}::uuid, 'active')`);
+    await schedule(30 * MIN);
+    const again = await join(u.token);
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(again.body.rejoin, true);
+    assert.equal(again.body.matchId, ticket.matchId);
+  });
+
+  test("closing: an admin drops in as usual (the smoke test before cancel); the client's own rejoin keeps not_on_map; anon 401", async () => {
+    await openWorld();
+    await schedule(30 * MIN);
+    const admin = await account({ admin: true });
+    const a = await join(admin.token);
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal(a.body.rejoin, false);
+    const u = await account();
+    const rj = await join(u.token, { rejoinOnly: true });
+    assert.deepEqual([rj.status, rj.body.error], [409, "not_on_map"]);
+    const anon = await join(undefined);
+    assert.deepEqual([anon.status, anon.body.error], [401, "unauthenticated"]);
+  });
+
+  test("cancel (the row removed): the lobby opens again", async () => {
+    await openWorld();
+    await schedule(30 * MIN);
+    const u = await account();
+    assert.equal((await join(u.token)).status, 503);
+    await db.execute(sql`delete from economy_params where key = ${MAINTENANCE_KEY}`);
+    resetMaintenanceCache();
+    const r = await join(u.token);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  });
+});
+
+describe("POST /api/world/join on the hex world (hexJoin)", () => {
+  // hexJoin's refusal is WP-7's (lib/lobby/join.ts step 3): its own message, no maintenanceAt — the times come
+  // from GET /api/maintenance, which the lobby polls for the banner.
+  test("closing and deploying: 503 maintenance before any server or tile is chosen; an admin passes the gate", async () => {
+    await db.execute(sql`insert into economy_params (key, value) values ('world_hex', '1'::jsonb)`);
+    for (const atIn of [30 * MIN, -5 * MIN]) {
+      await schedule(atIn);
+      const r = await join((await account()).token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+      assert.deepEqual([r.status, r.body.error], [503, "maintenance"], JSON.stringify(r.body));
+    }
+    const admin = await account({ admin: true });
+    const a = await join(admin.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+    assert.notEqual(a.body.error, "maintenance", JSON.stringify(a.body));
+  });
+});
