@@ -310,13 +310,18 @@ export async function planServer(db: Db, server: WorldServerRow, now: number): P
 
 // ---------------------------------------------------------------- HW §9.12 «Планировщик лежит»
 
+/** The empty-queue alert goes out in the hour's first RES_PLAN.QUEUE_ALERT.EVERY_MS only (one resource-score run an hour). */
+export function queueAlertDue(now: number): boolean {
+  return ((now % HOUR) + HOUR) % HOUR < RES_PLAN.QUEUE_ALERT.EVERY_MS;
+}
+
 /**
  * The empty-queue alert (RES_PLAN.QUEUE_ALERT): a server in prime time (≥ MIN_H humans in active sessions) with open
  * T2–T4 tiles and no plan of any kind written for QUIET_MS — the planner is down or stuck (nothing breaks: no events).
  * Called by the resource-score job every 5 min; it alerts only in the hour's first EVERY_MS, so once an hour at most.
  * Returns the servers it found quiet (alerted or not).
  */
-export async function planQueueAlerts(db: Db, now: number, alert: (text: string) => Promise<void> = sendAlert): Promise<string[]> {
+export async function planQueueAlerts(db: Db, now: number, alert: (text: string) => Promise<void> = sendAlert, due: (now: number) => boolean = queueAlertDue): Promise<string[]> {
   const q = RES_PLAN.QUEUE_ALERT;
   const quiet: string[] = [];
   for (const s of await worldServers(db)) {
@@ -330,7 +335,7 @@ export async function planQueueAlerts(db: Db, now: number, alert: (text: string)
     const last = r.rows[0]?.at ? new Date(r.rows[0].at).getTime() : null;
     if (last !== null && now - last < q.QUIET_MS) continue;
     quiet.push(s.id);
-    if (now % HOUR < q.EVERY_MS) {
+    if (due(now)) {
       const since = last === null ? "ever" : `${Math.round((now - last) / 60_000)} min`;
       await alert(`[SPOILS] world events: no plan on ${s.id} for ${since} with ${h} raiders on it (prime time) — is cron world-event-plan running? (HW §9.12)`);
     }

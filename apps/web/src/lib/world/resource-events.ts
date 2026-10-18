@@ -204,9 +204,10 @@ export async function extractGuildOf(q: Q, entryId: string, userId: string): Pro
 
 /**
  * WorldAssignment.guildLeft (HW §9.4 «Вышел из гильдии посреди сессии — до конца сессии одиночка»): the active sessions of
- * the world whose player is no longer in the session's guild (left, kicked, the guild disbanded — or joined it only after
- * the entry). The host makes each a solo side (game-server world/event-runner.ts makeSolo); W's extractGuildOf already
- * gives such an extract no guild (P-4 p. 3). Bounded: the host ignores entries it does not hold.
+ * the world whose player is no longer in the session's guild (left, kicked, the guild disbanded). The host makes each a
+ * solo side for good (game-server world/event-runner.ts makeSolo: a rejoin later does not undo it); W's extractGuildOf
+ * gives such an extract no guild even after a rejoin (a new membership, P-4 p. 3). Bounded: the host ignores entries it
+ * does not hold.
  */
 export async function guildLeftEntries(q: Q, worldId: string, limit = 500): Promise<string[]> {
   const r = await q.execute<{ entry_id: string }>(sql`
@@ -214,7 +215,7 @@ export async function guildLeftEntries(q: Q, worldId: string, limit = 500): Prom
     where e.status = 'active' and e.world_id = ${worldId} and e.guild_id is not null
       and not exists (
         select 1 from guild_members m join guilds g on g.id = m.guild_id and g.disbanded_at is null
-        where m.user_id = e.user_id and m.guild_id = e.guild_id and m.joined_at <= e.created_at)
+        where m.user_id = e.user_id and m.guild_id = e.guild_id)
     order by e.created_at limit ${Math.max(1, Math.floor(limit))}`);
   return r.rows.map((x) => x.entry_id.toLowerCase());
 }

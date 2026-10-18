@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
+  INTEGRITY,
   PROTOCOL_V,
   RES_PLAN,
   SEASON_RULES,
@@ -43,14 +44,19 @@ import { openTileRoom } from "../inventory/world";
 import { resetSeasonCache, seasonAt } from "../season/config";
 import { hostAssignment } from "./assignment";
 import { recordLevelChange } from "./open-level";
-import { cyclePlan, planSeed, planServer, plansForHost, seedHashOf } from "./event-planner";
+import { cyclePlan, planQueueAlerts, planSeed, planServer, plansForHost, queueAlertDue, seedHashOf } from "./event-planner";
+import { recordHeartbeat } from "./heartbeat";
 import {
+  breakResources,
+  endRoomResources,
   eventResult,
   eventState,
+  extractResources,
   finishEvent,
   hopResources,
   mintResources,
   resourceStash,
+  voidRoomResources,
 } from "./resource-events";
 import { worldServer } from "./world-state";
 import { donate, donateState } from "../guild/donate";
@@ -651,5 +657,240 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
     const spar = await EVENT_LOADERS.sparring!(ctx);
     assert.equal(spar.length, 1);
     assert.equal(spar[0]!.quotaShareA, 150 / sideQuotaUnits(300));
+  });
+});
+
+// ---------------------------------------------------------------- WP-10 continued: what the first pass left untested
+
+describe("P-4 one condition at a time, A-15 at DONE, the book's equation, the planner's alert, the season's stats", () => {
+  test("guild_changed: left the guild mid-session (rejoined later); foreign_resource — a ground gift, a free corpse, mg = null — each alone", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const a = await crew("AAA", 5, m, T3.key);
+    const b = await crew("BBB", 3, m, T3.key);
+    // Each donor carries out exactly one kind of unit.
+    const gift = await mint(ev, m, { id: b.members[0]!, entry: b.entries[0]!, guild: b.g }, 1, 1);
+    const free = await mint(ev, m, { id: b.members[1]!, entry: b.entries[1]!, guild: b.g }, 2, 1);
+    const solo = await mint(ev, m, { id: a.members[3]!, entry: a.entries[3]!, guild: null }, 3, 1);
+    const own = await mint(ev, m, { id: a.members[3]!, entry: a.entries[3]!, guild: a.g }, 4, 2);
+    const out = (k: number, s: ResStack) => applyExit(db, exitReport(m, a.members[k]!, a.entries[k]!, { resources: [s] }), new Date(NOW));
+    await out(0, stack(ev, gift, b.members[0]!, b.g, { acq: ["mint", "ground_gift"], ground: true }));
+    await out(1, stack(ev, free, b.members[1]!, b.g, { acq: ["mint", "corpse_free"] }));
+    await out(2, stack(ev, solo, a.members[3]!, null, { acq: ["mint", "pass"] }));
+    // a.members[4] leaves AAA before his exit (HW §9.4: a solo side for the rest of the session), carries his own two,
+    // and rejoins after: a new membership.
+    await db.execute(sql`delete from guild_members where user_id = ${a.members[4]!}::uuid`);
+    await applyExit(db, exitReport(m, a.members[4]!, a.entries[4]!, { resources: [stack(ev, own, a.members[3]!, a.g, { acq: ["mint", "pass"] })] }), new Date(NOW));
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${a.members[4]!}::uuid, ${a.g}::uuid, 'member', ${new Date(NOW + MIN)})`);
+    const ex = await db.execute<{ g: string | null }>(sql`select extracted_guild_id::text as g from resource_units where event_id = ${ev}::uuid and seq = 4`);
+    assert.equal(ex.rows[0]!.g, null, "no guild at the exit (extractGuildOf)");
+    // Contested for AAA: only the condition under test can zero the row.
+    await finishEvent(db, summaryOf(ev, m, [side(a.g, 5), side(b.g, 2)], [
+      { from: a.g, to: b.g, dmg: 150, fromCanContest: true },
+      { from: b.g, to: a.g, dmg: 150, fromCanContest: true },
+    ]), NOW + 2 * MIN);
+    const cases: Array<[number, number, string]> = [[0, 1, "foreign_resource"], [1, 1, "foreign_resource"], [2, 1, "foreign_resource"], [4, 2, "guild_changed"]];
+    for (const [k, n, reason] of cases) {
+      const d = await donate(db, a.members[k]!, { requestId: rid(), resource: "oil", units: n }, NOW + 3 * MIN);
+      assert.ok(d.ok && d.units === n && d.points === 0 && d.scoredUnits === 0, `member ${k}: ${JSON.stringify(d)}`);
+      const rows = await points(a.members[k]!);
+      assert.deepEqual(rows.map((r) => [r.points, r.reason]), [[0, reason]], `member ${k}`);
+      assert.equal(rows[0]!.raw, n * SEASON_RULES.DONATE_PTS_PER_BP);
+    }
+    // The base got every unit's BP all the same (GS B-2: the base takes BP without the multipliers).
+    const store = await db.execute<{ bp: string }>(sql`select bp from guild_base_store where guild_id = ${a.g}::uuid and resource = 'oil'`);
+    assert.equal(Number(store.rows[0]!.bp), 5);
+  });
+
+  test("A-15 on a synthetic sparring: the third look-alike event of a qualified pair raises the flag at its DONE, not before", async () => {
+    await world();
+    await season();
+    const t3 = L.tiles.filter((x) => x.tier === 3).slice(0, 3);
+    assert.equal(t3.length, 3);
+    let a: Crew | null = null;
+    let b: Crew | null = null;
+    const flags = async () => (await db.execute<{ n: number }>(sql`select count(*)::int as n from integrity_flags where detector = 'sparring'`)).rows[0]!.n;
+    for (const [i, t] of t3.entries()) {
+      const m = await room(t.key);
+      const ev = await eventRow(t.key);
+      if (!a || !b) {
+        a = await crew("SPA", 3, m, t.key);
+        b = await crew("SPB", 3, m, t.key);
+      }
+      const quota = sideQuotaUnits(eventCapUnits("oil", 3));
+      // Both carry ≥ A15.QUOTA_SHARE of the quota, trade a little over CONTEST_DMG within 30 s, nobody dies.
+      const dmg = SEASON_RULES.CONTEST_DMG + 20;
+      const s = summaryOf(ev, m, [side(a.g, quota), side(b.g, quota)], [
+        { from: a.g, to: b.g, dmg: dmg / 2, fromCanContest: true },
+        { from: b.g, to: a.g, dmg: dmg / 2, fromCanContest: true },
+      ], [{ a: a.g < b.g ? a.g : b.g, b: a.g < b.g ? b.g : a.g, togetherMs: 300_000, dmgBetween: dmg, firstHitAtMs: 6 * MIN, lastHitAtMs: 6 * MIN + 30_000, deathsBetween: 0, mixedSquadHeld: false }]);
+      assert.equal((await finishEvent(db, s, NOW + i * MIN)).status, "done");
+      assert.equal(await flags(), i < INTEGRITY.A15.PER_PAIR - 1 ? 0 : 1, `after event ${i + 1}`);
+    }
+    // Both sides were contested (×1.0) — the flag is what the admin confirms into ×0.5 compensating rows (GS P-4 p. 5).
+    const p = await db.execute<{ n: number }>(sql`select count(*)::int as n from world_event_participants where contested`);
+    assert.equal(Number(p.rows[0]!.n), 6);
+    const f = await db.execute<{ subject_id: string; evidence: { sparring: { events: string[] } } }>(sql`select subject_id, evidence from integrity_flags where detector = 'sparring'`);
+    assert.equal(f.rows[0]!.evidence.sparring.events.length, INTEGRITY.A15.PER_PAIR);
+    // The nightly run finds it raised (idempotent).
+    const r = await sparringDetector.run({ db, now: new Date(NOW + 5 * MIN), seasonId: "ts1", seasonEndsAt: null, rosterLockAt: null });
+    assert.equal((Array.isArray(r) ? r : r.drafts).length, 1);
+  });
+
+  test("the book's equation over random mints, hops between three rooms, buffered posts, deaths, extracts, a wipe and a crash", async () => {
+    await world();
+    const keys = [T3.key, T2.key, L.tiles.filter((x) => x.tier === 2)[1]!.key];
+    const rooms = [] as string[];
+    for (const k of keys) rooms.push(await room(k));
+    const ev = await eventRow(T3.key);
+    const cap = eventCapUnits("oil", 3);
+    const u = await user();
+    const e = await entry(u, rooms[0]!, null, T3.key);
+    const rnd = (() => {
+      let x = 2_025_10;
+      return () => ((x = (x * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
+    })();
+    /** The model: each seq's state and room (null outside a room). */
+    const model = new Map<number, { state: string; room: string | null }>();
+    const ended = new Set<string>();
+    /** Seqs granted in a room whose mint post has not landed (the host's buffer, HW §9.12). */
+    const buffered = new Map<string, number[]>();
+    let next = 1;
+    const inRoom = (r: string) => [...model].filter(([, v]) => v.state === "in_raid" && v.room === r).map(([q]) => q);
+    const pick = (xs: number[], n: number) => xs.filter(() => rnd() < n);
+    const check = async (step: number | string) => {
+      const rows = await db.execute<{ seq: number; state: string; match_id: string | null }>(sql`select seq, state, match_id::text as match_id from resource_units where event_id = ${ev}::uuid order by seq`);
+      assert.equal(rows.rows.length, model.size, `step ${step}: count(*) = minted`);
+      for (const r of rows.rows) {
+        const want = model.get(Number(r.seq));
+        assert.ok(want, `step ${step}: seq ${r.seq} unknown`);
+        assert.deepEqual([r.state, r.match_id], [want!.state, want!.room], `step ${step}: seq ${r.seq}`);
+      }
+      assert.ok(model.size <= cap);
+      for (const x of resourceChecks) assert.equal((await db.transaction((tx) => x.run(tx))).count, 0, `step ${step}: ${x.key}`);
+    };
+    for (let step = 0; step < 60; step++) {
+      const live = rooms.filter((r) => !ended.has(r));
+      const r = rnd();
+      const at = new Date(NOW + step * 1_000);
+      if (r < 0.25 && !ended.has(rooms[0]!) && next <= cap - 8) {
+        // A round's grant in the event room (sometimes still buffered: written later by a hop or an extract).
+        const n = 1 + Math.floor(rnd() * 6);
+        const seqs = Array.from({ length: n }, () => next++);
+        if (rnd() < 0.7) {
+          await mintResources(db, { eventId: ev, matchId: rooms[0]!, atMs: 0, units: seqs.map((seq) => ({ seq, userId: u, entryId: e, guildId: null })) }, at.getTime());
+          for (const q of seqs) model.set(q, { state: "in_raid", room: rooms[0]! });
+        } else (buffered.get(rooms[0]!) ?? buffered.set(rooms[0]!, []).get(rooms[0]!)!).push(...seqs);
+      } else if (r < 0.55 && live.length >= 2) {
+        // A hop of everything one carrier holds in a room (with that room's buffered seqs) to another live room.
+        const from = live[Math.floor(rnd() * live.length)]!;
+        const to = live.filter((x) => x !== from)[Math.floor(rnd() * (live.length - 1))]!;
+        const held = pick(inRoom(from), 0.6);
+        const buf = buffered.get(from) ?? [];
+        buffered.set(from, []);
+        // Now and then a seq that is not in `from` (a duplicated seq): dropped.
+        const dup = rnd() < 0.2 ? [...model].find(([, v]) => v.state !== "in_raid" || v.room !== from)?.[0] : undefined;
+        const seqs = [...held, ...buf, ...(dup !== undefined ? [dup] : [])];
+        if (seqs.length === 0) continue;
+        const res = await db.transaction((tx) => hopResources(tx, { fromMatch: from, toMatch: to, worldId: W, hopId: randomUUID() }, [stack(ev, seqs, u, null)], at));
+        for (const q of [...held, ...buf]) model.set(q, { state: "in_raid", room: to });
+        assert.equal(res.moved, held.length + buf.length, `step ${step}: moved`);
+        assert.deepEqual(res.dropped.map((d) => d.seq), dup !== undefined ? [dup] : []);
+      } else if (r < 0.7) {
+        const where = live[Math.floor(rnd() * live.length)];
+        if (!where) continue;
+        const out = pick(inRoom(where), 0.5);
+        const buf = buffered.get(where) ?? [];
+        buffered.set(where, []);
+        if (out.length + buf.length === 0) continue;
+        await db.transaction((tx) => extractResources(tx, { matchId: where, userId: u, entryId: e, resources: [stack(ev, [...out, ...buf], u, null)] }, at));
+        for (const q of [...out, ...buf]) model.set(q, { state: "in_stash", room: null });
+      } else if (r < 0.82) {
+        const where = live[Math.floor(rnd() * live.length)];
+        if (!where) continue;
+        const broke = pick(inRoom(where), 0.2);
+        if (broke.length === 0) continue;
+        await db.transaction((tx) => breakResources(tx, where, [{ ev, seqs: broke }], at));
+        for (const q of broke) model.set(q, { state: "destroyed", room: null });
+      }
+      await check(step);
+      if (step === 30) {
+        // The second room is wiped (a few expired on the ground, the rest MIA); the third crashes (void).
+        const [wiped, crashed] = [rooms[1]!, rooms[2]!];
+        const exp = pick(inRoom(wiped), 0.3);
+        await db.transaction((tx) => endRoomResources(tx, wiped, [{ ev, seqs: exp }], at));
+        for (const q of inRoom(wiped)) model.set(q, { state: "destroyed", room: null });
+        await db.transaction((tx) => voidRoomResources(tx, crashed, at));
+        for (const q of inRoom(crashed)) model.set(q, { state: "void", room: null });
+        // Their buffered posts are lost with them (never written: the seq stays unminted).
+        buffered.set(wiped, []);
+        buffered.set(crashed, []);
+        ended.add(wiped);
+        ended.add(crashed);
+        await check("wipe + crash");
+      }
+    }
+    assert.ok(model.size > 20, `${model.size} units minted`);
+    const states = new Set([...model.values()].map((v) => v.state));
+    for (const s of ["in_raid", "in_stash", "destroyed"]) assert.ok(states.has(s), `some unit is ${s}`);
+  });
+
+  test("HW §9.12: a server in prime time without a plan for QUIET_MS alerts once an hour (the resource-score run in the hour's first EVERY_MS)", async () => {
+    await world();
+    const q = RES_PLAN.QUEUE_ALERT;
+    // Prime time: the rooms' heartbeats count ≥ MIN_H humans in active sessions.
+    const m = await room(T2.key);
+    const c = tileCycleNow(T2.phase, NOW);
+    await recordHeartbeat(db, {
+      serverId: HOST, instanceId: "inst-1", worldId: W, at: NOW,
+      rooms: [{ matchId: m, tileKey: T2.key, tileCycle: c.cycle, seatHolders: q.MIN_H, humans: q.MIN_H, bodies: 0, runtimesLeft: 300, stepP99: 3, bySide: {}, active: q.MIN_H, asleep: false, evacLeft: 1 }],
+    }, NOW);
+    const sent: string[] = [];
+    const alert = async (t: string) => void sent.push(t);
+    const hourStart = Math.floor(NOW / HOUR) * HOUR;
+    assert.equal(queueAlertDue(hourStart + MIN), true);
+    assert.equal(queueAlertDue(hourStart + q.EVERY_MS + MIN), false);
+    assert.deepEqual(await planQueueAlerts(db, NOW, alert, () => true), [W]);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0]!, /no plan on eu1/);
+    assert.deepEqual(await planQueueAlerts(db, NOW + 1_000, alert, () => false), [W], "still quiet");
+    assert.equal(sent.length, 1, "not again within the hour");
+    // A plan written: quiet no more.
+    await eventRow(T2.key);
+    assert.deepEqual(await planQueueAlerts(db, NOW + 2_000, alert, () => true), []);
+    // Few humans: no prime time, no alert even without plans.
+    await db.execute(sql`delete from world_events`);
+    await recordHeartbeat(db, {
+      serverId: HOST, instanceId: "inst-1", worldId: W, at: NOW + 3_000,
+      rooms: [{ matchId: m, tileKey: T2.key, tileCycle: c.cycle, seatHolders: 2, humans: 2, bodies: 0, runtimesLeft: 300, stepP99: 3, bySide: {}, active: 2, asleep: false, evacLeft: 1 }],
+    }, NOW + 3_000);
+    assert.deepEqual(await planQueueAlerts(db, NOW + 4_000, alert, () => true), []);
+  });
+
+  test("the season's event stats: VOID and running events count their book, event bosses are no resource events", async () => {
+    await world();
+    await season();
+    const crashKey = L.tiles.filter((x) => x.tier === 2)[1]!.key;
+    const m1 = await room(T3.key);
+    const ev1 = await eventRow(T3.key);
+    const m2 = await room(crashKey);
+    const ev2 = await eventRow(crashKey);
+    const bossKey = L.tiles.filter((x) => x.tier === 3)[1]!.key;
+    await eventRow(bossKey, "foreman");
+    const c1 = await crew("RUN", 1, m1, T3.key);
+    const c2 = await crew("VOD", 1, m2, crashKey);
+    // A running event: 10 minted, 6 carried out. A crashed one: 8 minted, 3 carried out before the crash.
+    const s1 = await mint(ev1, m1, { id: c1.members[0]!, entry: c1.entries[0]!, guild: c1.g }, 1, 10);
+    await applyExit(db, exitReport(m1, c1.members[0]!, c1.entries[0]!, { resources: [stack(ev1, s1.slice(0, 6), c1.members[0]!, c1.g)] }), new Date(NOW));
+    const s2 = await mint(ev2, m2, { id: c2.members[0]!, entry: c2.entries[0]!, guild: c2.g }, 1, 8);
+    await applyExit(db, exitReport(m2, c2.members[0]!, c2.entries[0]!, { resources: [stack(ev2, s2.slice(0, 3), c2.members[0]!, c2.g)] }), new Date(NOW));
+    await db.transaction((tx) => voidRoomResources(tx, m2, new Date(NOW + MIN)));
+    const v = await db.execute<{ state: string; minted: number }>(sql`select state, minted from world_events where id = ${ev2}::uuid`);
+    assert.deepEqual([v.rows[0]!.state, Number(v.rows[0]!.minted)], ["VOID", 8], "VOID keeps the book's minted");
+    const st = await eventStatsByServer(db, { startsAt: NOW - DAY, endsAt: null });
+    assert.deepEqual(st.servers.map((x) => [x.server, x.planned, x.minted]), [[W, 1, 18]], "the boss row and the VOID one are not planned resource events; 10 + 8 minted");
+    assert.equal(st.servers[0]!.extractedShare, 9 / 18);
   });
 });

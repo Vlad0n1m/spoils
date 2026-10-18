@@ -46,3 +46,17 @@ test("world events (WP-10): a resource event's toasts — announced, running, ov
   assert.equal(wevStatusLine(oil, WEV_STATE.ACTIVE, "Pump yard", 0, 0, 0), null);
   assert.equal(RES_WEV_KEY, "e");
 });
+
+test("WP-10 spotlight (OIL.SPOTLIGHT): EventsMsg.spot pairs → marks until a time, bounded; the minimap keeps the live ones", async () => {
+  const { OIL } = await import("@extract/shared");
+  const { spotMarks, spotDots } = await import("./world-events-marks");
+  assert.equal(spotMarks(undefined, 1, OIL.SPOTLIGHT.MAX_PTS), null);
+  assert.equal(spotMarks("x", 1, OIL.SPOTLIGHT.MAX_PTS), null);
+  assert.deepEqual(spotMarks([10, 20, 30, 40, 50], 900, OIL.SPOTLIGHT.MAX_PTS), [{ x: 10, y: 20, until: 900 }, { x: 30, y: 40, until: 900 }], "an odd tail is dropped");
+  assert.deepEqual(spotMarks([1, Number.NaN, 3, 4], 5, 8), [{ x: 3, y: 4, until: 5 }]);
+  assert.equal(spotMarks(Array.from({ length: 200 }, (_, i) => i), 1, OIL.SPOTLIGHT.MAX_PTS)!.length, OIL.SPOTLIGHT.MAX_PTS);
+  worldEventsView.spot = [{ x: 500, y: 500, until: 2_000 }, { x: 9_000, y: 500, until: 900 }];
+  const dots = spotDots({ x: 0, y: 0, w: 1_000, h: 1_000 }, 100, 1_000);
+  assert.deepEqual(dots, [{ x: 50, y: 50, edge: false }], "the expired mark is gone");
+  assert.equal(worldEventsView.spot.length, 1);
+});

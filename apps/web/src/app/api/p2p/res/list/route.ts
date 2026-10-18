@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RES_MARKET } from "@extract/shared";
+import { resourceLotRuleLabel } from "@extract/shared";
 import { db } from "@/db/client";
 import { sellUnlockLevel } from "@/lib/economy/config";
 import { readJson } from "@/lib/lobby/route-helpers";
@@ -12,7 +12,7 @@ const bodySchema = z.object({ resource: z.string().min(1).max(24), units: z.numb
 
 const MESSAGES: Record<ResLotListErr, string> = {
   bad_price: "Set a whole number of SPOILS.",
-  bad_units: `A lot holds ${RES_MARKET.LOT_MIN}–${RES_MARKET.LOT_MAX} units of one resource.`,
+  bad_units: resourceLotRuleLabel(),
   bad_resource: "Pick a resource.",
   no_user: "Sign in again.",
   no_wallet: "Link a Solana wallet first: buyers pay you straight to it.",

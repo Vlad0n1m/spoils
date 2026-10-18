@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { RES_MARKET, RESOURCE_KEYS, RESOURCE_NAME, resourceLotLabel, type ResourceKey } from "@extract/shared";
+import { RES_MARKET, RESOURCE_KEYS, RESOURCE_NAME, resourceLotLabel, resourceLotRuleLabel, sellResourceTitle, type ResourceKey } from "@extract/shared";
 import type { ResourceLotDto } from "@/lib/p2p/resource-lots";
 import type { StashResourceDto } from "@/lib/world/resource-stash";
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
@@ -31,6 +31,7 @@ const perBp = (l: Pick<ResourceLotDto, "price" | "bp">) => (l.bp > 0 ? l.price /
 const fmt2 = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 
 export const RESOURCE_LOT_NOTE = "Bought resources build your guild's base but never score season points.";
+const LOT_ORDER_NOTE = "Units that would not score for you go first.";
 
 /** The board of open resource lots (cheapest per BP first) with a resource filter and the buy flow. */
 export function ResourceLotsBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; refreshKey: number; onBought: () => void; payer: ReturnType<typeof useSpoilsPayer> }) {
@@ -273,11 +274,9 @@ function ResourceListDialog({ row, feeBps, onClose, onListed }: { row: StashReso
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} className="toon-panel max-h-[92dvh] w-full max-w-md overflow-y-auto bg-[#161b28] p-5">
         <h2 id={`${id}-t`} className="toon-text-thin text-2xl tracking-wide text-white">
-          Sell {RESOURCE_NAME[row.resource]}
+          {sellResourceTitle(row.resource)}
         </h2>
-        <p className="font-body mt-1 text-xs text-white/65">
-          A lot holds {RES_MARKET.LOT_MIN}–{RES_MARKET.LOT_MAX} units. Units that would not score for you go first. {RESOURCE_LOT_NOTE}
-        </p>
+        <p className="font-body mt-1 text-xs text-white/65">{`${resourceLotRuleLabel()} ${LOT_ORDER_NOTE} ${RESOURCE_LOT_NOTE}`}</p>
         <div className="mt-4 flex items-center gap-2" role="group" aria-label="Units">
           <button type="button" onClick={() => step(-RES_MARKET.LOT_MIN)} className="toon-btn-ghost min-h-11 w-11" aria-label="Fewer units">
             <span className="optical-center">−</span>
@@ -295,7 +294,6 @@ function ResourceListDialog({ row, feeBps, onClose, onListed }: { row: StashReso
           autoFocus
           inputMode="numeric"
           autoComplete="off"
-          placeholder="0"
           value={text}
           onChange={(e) => setText(e.target.value.slice(0, 14))}
           onKeyDown={onEnterKey(() => void submit())}

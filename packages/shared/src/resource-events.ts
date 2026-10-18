@@ -1232,6 +1232,16 @@ export function resourcesLine(items: ReadonlyArray<{ def: string; qty: number }>
   return `${parts.join(" · ")} · ${fmtThousands(bp)} BP`;
 }
 
+/** The market's rule of a resource lot (HW §9.8, RES_MARKET): "A lot holds 5–100 units of one resource." */
+export function resourceLotRuleLabel(): string {
+  return `A lot holds ${RES_MARKET.LOT_MIN}–${RES_MARKET.LOT_MAX} units of one resource.`;
+}
+
+/** The sell window's title: "Sell Oil". */
+export function sellResourceTitle(r: ResourceKey): string {
+  return `Sell ${RESOURCE_NAME[r]}`;
+}
+
 /** A resource lot of the market (HW §9.8): "30 Oil barrels · 30 BP". */
 export function resourceLotLabel(r: ResourceKey, units: number, bp: number): string {
   return stashResourceLabel(r, units, bp);
