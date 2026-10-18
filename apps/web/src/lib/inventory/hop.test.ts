@@ -51,6 +51,7 @@ import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from
 import { enterRaid, openTileRoom } from "./world";
 import { abortHop, arriveHop, commitHop, expireStaleHops, partyHoldId, reserveHop, snapshotStakeCents } from "./hop";
 import { arriveHopChecked, corruptHop } from "./hop-corrupt";
+import { transitSnapshotSchema } from "./report-schemas";
 import { hostAssignment } from "../world/assignment";
 import { recordHeartbeat } from "../world/heartbeat";
 import { hexJoin } from "../lobby/join";
@@ -646,6 +647,81 @@ describe("the room's end with hops in flight (HW §7.6)", () => {
     assert.equal((await itemRow(p.rifle)).match_id, b.matchId);
     assert.equal(await hopState(r.hopId), "expired");
     assert.equal((await itemRow(q.rifle)).state, "in_stash");
+  });
+});
+
+describe("a hop committed into a room that ends or is voided closes with it (plan §5 п. 563)", () => {
+  async function hopRow(id: string) {
+    const r = await db.execute<{ state: string; reason: string | null; arrived_at: Date | null; closed_at: Date | null }>(sql`
+      select state, reason, arrived_at, closed_at from raid_hops where hop_id = ${id}`);
+    return r.rows[0]!;
+  }
+  const hopClaims = async (entryId: string) =>
+    Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from seat_claims where entry_id = ${entryId} and kind = 'hop'`)).rows[0]!.n);
+
+  test("B's end: the never-arrived session is MIA and its hop closes (arrived, no arrival time) — no ticket from a repeated end of A, from A's end or from a rejoin", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const h = await hop(p, e, a, b, 0, undefined, NOW, false);
+    assert.equal(await hopClaims(e), 1, "the seat in B is held while it may still arrive");
+    // A's first end hands the ticket (the session lives in B).
+    const endA = await applyEnd(db, endOf(a, { entries: [e] }));
+    assert.equal(endA.transit?.[0]?.hopId, h.hopId);
+    await applyEnd(db, endOf(b, { entries: [] }));
+    const row = await hopRow(h.hopId);
+    assert.deepEqual({ state: row.state, reason: row.reason, arrived: row.arrived_at }, { state: "arrived", reason: "mia_unarrived", arrived: null });
+    assert.ok(row.closed_at);
+    assert.equal(await hopClaims(e), 0);
+    assert.equal((await entryRow(e)).status, "exited");
+    const again = await applyEnd(db, endOf(a, { entries: [e] }));
+    assert.equal(again.status, "duplicate");
+    assert.equal(again.transit, undefined, "no ticket into the ended room");
+    const j = await hexJoin(db, { kind: "user", userId: p.userId, nickname: p.nick }, { protocolV: PROTOCOL_V, rejoinOnly: true }, NOW + 1_000);
+    assert.equal(j.ok && j.body.ticket.hopId !== undefined, false, "no transit ticket from a rejoin");
+    // An arrive of the closed hop (a late claim, the old ticket) places nothing.
+    const late = await arriveHop(db, { hopId: h.hopId, matchId: b.matchId, by: "server" }, NOW + 5_000);
+    assert.equal(late.res.status, "already_arrived");
+    assert.equal("snapshot" in late.res ? late.res.snapshot : undefined, undefined);
+    assert.deepEqual(await hostAssignment(db, { host: HOST, world: W, digest: META.worldDigest }, NOW + 5_000).then((r) => (r.ok ? r.body.hops : null)), []);
+  });
+
+  test("void of B (its host crashed) after the commit, before any arrive: the hop closes (room_void), the gear back — A's end hands out no ticket", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const h = await hop(p, e, a, b, 0, undefined, NOW, false);
+    await db.execute(sql`update raids set server_id = 'eu1-h7', instance_id = 'inst-1', started = true where match_id = ${b.matchId}`);
+    const v = await voidOrphans(db, { serverId: "eu1-h7", instanceId: "inst-2", bootedAt: NOW });
+    assert.deepEqual(v.voided, [b.matchId]);
+    const row = await hopRow(h.hopId);
+    assert.deepEqual({ state: row.state, reason: row.reason, arrived: row.arrived_at }, { state: "arrived", reason: "room_void", arrived: null });
+    assert.equal((await entryRow(e)).status, "voided");
+    for (const id of [p.rifle, p.armor, p.bp]) assert.equal((await itemRow(id)).state, "in_stash");
+    const endA = await applyEnd(db, endOf(a, { entries: [e] }));
+    assert.equal(endA.status, "applied");
+    assert.equal(endA.transit, undefined);
+    assert.deepEqual(await transitMismatches(db, new Date(0)), [], "the nightly check still reads the closed hop: its uids moved once");
+  });
+
+  test("B ends before it asked again after a lost arrive answer (W marked it arrived, B never placed it): void — the gear back, no exit row, not MIA", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const h = await hop(p, e, a, b, 0, undefined, NOW, true);
+    assert.equal(await hopState(h.hopId), "arrived");
+    // B's end does not list the entry: it never stood on B's map.
+    const end = await applyEnd(db, endOf(b, { entries: [] }));
+    assert.deepEqual(end.voidedEntries, [e]);
+    assert.equal((await entryRow(e)).status, "voided");
+    for (const id of [p.rifle, p.armor, p.bp]) {
+      const it = await itemRow(id);
+      assert.equal(it.state, "in_stash");
+      assert.equal(it.owner_id, p.userId);
+    }
+    assert.equal(await stackOf(p.userId, "ammo_light"), 40, "after a hop the loadout's fungibles count as spent");
+    const x = await db.execute<{ n: number }>(sql`select count(*)::int as n from raid_exits where entry_id = ${e}`);
+    assert.equal(x.rows[0]!.n, 0, "no MIA exit");
   });
 });
 
@@ -1270,3 +1346,18 @@ describe("soak: random hops with lost answers, repeats and aborts (no uid duplic
 function p0(uid: string, def: string, rarity: number) {
   return { uid, def, qty: 1, rarity, dur: 50 };
 }
+
+describe("the snapshot's wire shape (report-schemas)", () => {
+  test("the party drop and the HUD's XP estimate cross the gate (plan §5 п. 565); a malformed XP is refused", async () => {
+    const p = await player();
+    const room0: Room = { key: A, matchId: randomUUID(), cycle: 0 };
+    const s0 = snap(p, { hopId: randomUUID(), entryId: randomUUID(), legNo: 0, from: room0, fromSlot: slot(A, B) });
+    const s1 = { ...s0, partyId: randomUUID(), dropId: randomUUID(), xp: { raidXp: 120, containers: 9, objectives: 1, victims: [randomUUID()] } };
+    const ok = transitSnapshotSchema.safeParse(s1);
+    assert.ok(ok.success, JSON.stringify(ok.error?.issues));
+    assert.deepEqual((ok.data as TransitSnapshot).xp, s1.xp);
+    assert.equal((ok.data as TransitSnapshot).dropId, s1.dropId);
+    assert.equal(transitSnapshotSchema.safeParse({ ...s1, xp: { ...s1.xp, raidXp: -1 } }).success, false);
+    assert.equal(transitSnapshotSchema.safeParse({ ...s1, xp: { ...s1.xp, extra: 1 } }).success, false);
+  });
+});
