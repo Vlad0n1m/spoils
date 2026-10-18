@@ -507,7 +507,7 @@ deploy/scripts/maintenance.sh cancel
 
   | Фаза | Когда | Что происходит |
   |---|---|---|
-  | `announced` | с `bannerFrom` | баннер на `/play` и в оболочке iDos (`components/maintenance-banner.tsx`, `GET /api/maintenance`); минута мира W (cron `world-event-plan`) пишет в ленту и Global всех серверов `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — раз на окно (`lib/maintenance/feed.ts`, план §5 п. 901) |
+  | `announced` | с `bannerFrom` | баннер на `/play` и в оболочке iDos (`components/maintenance-banner.tsx`, `GET /api/maintenance`); минута мира W (cron `world-event-plan`) пишет в ленту и Global всех серверов `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — раз на окно в каждом канале (`lib/maintenance/feed.ts`, план §5 п. 901: канал без строки — копию выбросила очередь Global, сервер открылся внутри окна — получает её следующей минутой) |
   | `closing` | с `lobbyCloseAt` | `POST /api/world/join` пускает только rejoin активного входа и админов (`lib/maintenance/admin.ts`: роль `admin`, без бана, сессия не старше `users.session_epoch`); остальным — 503 `maintenance` с фразой для игрока и `maintenanceAt` (старые клиенты показывают фразу как есть; тело одно на Steppe и в гексах) |
   | `deploying` | с `at` до `cancel` | лобби закрыто так же, админы делают смоук |
 

@@ -109,6 +109,8 @@ export const BUILT: Readonly<Record<string, () => string>> = {
   "Server EU-2 is open": () => feedText("server_opened", { server: "EU-2" }),
   "Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC": () =>
     feedText("maintenance", maintenanceFeedFields(Date.UTC(2026, 9, 20, 6, 0), Date.UTC(2026, 9, 20, 5, 5))),
+  "Update on Oct 20 at 00:30 UTC: new drops close at Oct 19 23:35 UTC": () =>
+    feedText("maintenance", maintenanceFeedFields(Date.UTC(2026, 9, 20, 0, 30), Date.UTC(2026, 9, 19, 23, 35))),
   "Slow mode: 10s": () => slowModeLabel(10_000)!,
   "Global chat unlocks at level 3 and 24 h after sign-up (or with the Season Pass).": () => CHAT.LOCKED_NEW_LABEL,
   // GUILD_SEASON_RULES.md
@@ -146,6 +148,7 @@ export const DATA: ReadonlySet<string> = new Set([
   "Your raider is on Red Mesa (T3) — wipes in 4:10. Rejoin", // the tile's tier and its wipe countdown
   "Guild 7 · Friends 2", // people on a server
   "PLAY · Mill Creek (T1)", // the chosen tile
+  "Update at Tue 06:00", // the maintenance banner's time in the viewer's zone (web lib/maintenance/window.ts bannerClock)
   // GUILD_SEASON_RULES.md
   "Removed: rule P-7", // rule ids, not numbers
   "Removed: rule Z-9",

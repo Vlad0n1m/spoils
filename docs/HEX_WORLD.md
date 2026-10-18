@@ -1855,7 +1855,7 @@ M/D окна. Ручной правки нет; аварийная — толь�
 | `season_top3` | `[XYZ] moved to #2 in Season 1` | да |
 | `sector_closes` | `Sector C closes — low population` | нет |
 | `server_opened` | `Server EU-2 is open` | все серверы (лента и Global каждого сервера, `allServers`) |
-| `maintenance` | `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — окно обслуживания (§15 шаг 1): раз на окно, с его `bannerFrom` (минута мира W, `lib/maintenance/feed.ts`); время абсолютное, UTC | все серверы, как `server_opened` |
+| `maintenance` | `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — окно обслуживания (§15 шаг 1): раз на окно в каждом канале, с его `bannerFrom` (минута мира W, `lib/maintenance/feed.ts`); время абсолютное, UTC; лобби, закрытое в предыдущие сутки UTC (переключение в 00:00–00:54), — со своим днём: `Update on Oct 20 at 00:30 UTC: new drops close at Oct 19 23:35 UTC` | все серверы, как `server_opened` |
 
 - Лимиты ленты: ≤ 1 строки в 10 с на сервер, одинаковые события склеиваются; в Global — ≤ 1 системной строки в 60 с.
   Вайпов, позиций и **живых** тегов держателей в ленте нет — тег появляется только по итогам, лента не работает как радар.
@@ -2484,9 +2484,11 @@ E у тела, контейнера или предмета в полукруг�
     `maintenance.sh schedule` отказывает, если работающий web ключ не отдаёт (`--without-reader` — только объявление).
 
   Шаги окна (кто читает фазу в мире гексов — `HEX_WORLD_PLAN.md` §5 п. 115):
-  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`, `components/maintenance-banner.tsx`) и в
+  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`, `components/maintenance-banner.tsx`; время
+     в поясе зрителя, не в его сегодняшний день — с днём недели: `Update at Tue 06:00`) и в
      ленте: строка `maintenance` (§11.1) всем серверам, раз на окно — её пишет минута мира W (cron `world-event-plan`,
-     `lib/maintenance/feed.ts`) с `bannerFrom` до `at`, повтор того же окна не пишется;
+     `lib/maintenance/feed.ts`) с `bannerFrom` до `at`; повтор в канал, где строка этого окна уже есть, не пишется,
+     канал без неё (копию выбросила очередь Global, сервер открылся внутри окна) получает её следующей минутой;
   2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`):
      свежий вход получает 503 `maintenance`. Всем в рейде — `Maintenance in 45:00 — leave through T1`
      (`maintenanceLabel`, WP-9);
