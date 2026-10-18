@@ -12,6 +12,7 @@ import { sql } from "drizzle-orm";
 import type { Db } from "../inventory/db";
 import { scoreDonationEvent } from "../guild/donate";
 import { sweepStuckEvents } from "../world/resource-events";
+import { planQueueAlerts } from "../world/event-planner";
 
 /** Pairs scored in one run at most (the next run takes the rest). */
 export const RESOURCE_SCORE_BATCH = 200;
@@ -31,6 +32,8 @@ export interface ResourceScoreResult {
   points: number;
   /** Events voided by the sweep (lib/world/resource-events.ts sweepStuckEvents). */
   voided: number;
+  /** Servers in prime time without a plan for RES_PLAN.QUEUE_ALERT.QUIET_MS (HW §9.12, event-planner.ts planQueueAlerts). */
+  quietServers: string[];
 }
 
 /** Donations older than this are no longer swept (their deadline is long past: their rows were written or never can be). */
@@ -55,5 +58,10 @@ export async function resourceScore(db: Db, now: number, limit = RESOURCE_SCORE_
     limit ${Math.max(1, Math.floor(limit))}`);
   let points = 0;
   for (const x of r.rows) points += await db.transaction((tx) => scoreDonationEvent(tx, Number(x.donation_id), x.event_id, now));
-  return { pairs: r.rows.length, points, voided };
+  // HW §9.12: the planner's empty queue in prime time (here, not in the planner: it must fire when the planner is down).
+  const quietServers = await planQueueAlerts(db, now).catch((e) => {
+    console.error("[resource-score] plan queue check failed:", e);
+    return [] as string[];
+  });
+  return { pairs: r.rows.length, points, voided, quietServers };
 }

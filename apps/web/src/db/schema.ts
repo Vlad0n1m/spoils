@@ -19,6 +19,7 @@ import type {
 } from "@extract/shared";
 import {
   pgTable,
+  pgView,
   uuid,
   text,
   bigint,
@@ -3493,5 +3494,55 @@ export const resourceUnits = pgTable(
     state: check("resource_units_state", sql`${t.state} in ('in_raid', 'in_stash', 'listed', 'guild_store', 'donated', 'destroyed', 'void')`),
     seq: check("resource_units_seq", sql`${t.seq} >= 1`),
     endReason: check("resource_units_end_reason", sql`${t.endReason} is null or ${t.endReason} in ('break', 'mia', 'expire', 'void', 'fuel', 'hop_dropped')`),
+    listing: index("resource_units_listing_idx").on(t.listingId).where(sql`listing_id is not null`),
   }),
 );
+
+/**
+ * The player market's resource lots (HW §9.8: 5–100 units of one def, RES_MARKET; lib/p2p/resource-lots.ts): the units
+ * go `listed` (resource_units.listing_id), the same SPOILS rails as spoils_listings (reason `p2p_res`).
+ */
+export const resourceListings = pgTable(
+  "resource_listings",
+  {
+    id: uuid("id").primaryKey(),
+    sellerId: uuid("seller_id").notNull(),
+    def: text("def").notNull(),
+    units: integer("units").notNull(),
+    /** Σ w of the lot's units (BP). */
+    bp: integer("bp").notNull(),
+    /** Whole SPOILS. */
+    priceSpoils: bigint("price_spoils", { mode: "number" }).notNull(),
+    status: text("status").$type<"active" | "sold" | "cancelled" | "expired">().notNull().default("active"),
+    reserveN: integer("reserve_n").notNull().default(0),
+    reservedBy: uuid("reserved_by"),
+    reservedUntil: timestamp("reserved_until", { withTimezone: true }),
+    intentId: uuid("intent_id"),
+    buyerId: uuid("buyer_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    browse: index("resource_listings_browse_idx").on(t.status, t.def, t.priceSpoils),
+    seller: index("resource_listings_seller_idx").on(t.sellerId, t.status),
+    status: check("resource_listings_status", sql`${t.status} in ('active', 'sold', 'cancelled', 'expired')`),
+    units: check("resource_listings_units", sql`${t.units} >= 5 and ${t.units} <= 100`),
+    price: check("resource_listings_price", sql`${t.priceSpoils} > 0`),
+  }),
+);
+
+/**
+ * The book as stashes (HW §9.9, migration 036): per owner, def, state (in_stash / listed) and `own` (the static half of
+ * P-4 p. 1–2). Created by the SQL migration; drizzle-kit leaves it alone (`.existing()`).
+ */
+export const resourceStashV = pgView("resource_stash_v", {
+  owner: uuid("owner"),
+  def: text("def"),
+  state: text("state"),
+  own: boolean("own"),
+  units: integer("units"),
+  bp: integer("bp"),
+  firstExtractedAt: timestamp("first_extracted_at", { withTimezone: true }),
+  lastExtractedAt: timestamp("last_extracted_at", { withTimezone: true }),
+}).existing();

@@ -841,6 +841,11 @@ export interface OutcomeMsg {
   levelUp?: boolean;
   /** Death only: the recap card (absent for other exits and older servers). */
   recap?: DeathRecap;
+  /**
+   * WP-10 (HW §9.8): an extract's resources by def (they never ride in `extracted`: the book keeps them by seq); the raid
+   * result prints them on their own line. Absent without resources / from an older server.
+   */
+  resources?: Array<{ def: string; qty: number }>;
 }
 
 /** S2C.SETTLED, broadcast at the end: scoreboard only (no user ids, no items). v5: humans only. */

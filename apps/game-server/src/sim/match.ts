@@ -2064,6 +2064,12 @@ export class Match {
       guest: rt.guest,
     };
     if (exit === "dead" && rt.recap) msg.recap = rt.recap;
+    // WP-10: the resources carried out, by def (the raid result's own line; the report carries them by seq).
+    if (exit === "extract" && report.resources?.length) {
+      const by = new Map<string, number>();
+      for (const r of report.resources) by.set(r.def, (by.get(r.def) ?? 0) + r.seqs.length);
+      msg.resources = [...by].map(([def, qty]) => ({ def, qty }));
+    }
     rt.outcome = msg;
     this.vision.clearRow(rt.rosterIndex);
     if (!rt.isNpc) {

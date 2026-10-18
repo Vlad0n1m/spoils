@@ -5,6 +5,7 @@ import type { Db } from "./db";
 import { expireStaleLocks } from "./loadout";
 import { voidStale, voidStaleForUser } from "./raids";
 import { worldClockOffsetMs } from "../world/clock";
+import { stashResources, type StashResourceDto } from "../world/resource-stash";
 
 /** One unique as the lobby shows it. dur is the DB percentage. */
 export interface StashItemDto {
@@ -50,6 +51,11 @@ export interface StashDto {
   stacks: Record<string, number>;
   active: { loadoutId: string; status: "locked" | "in_raid"; matchId: string | null; entries: LoadoutRowEntry[] } | null;
   draft: LoadoutEntry[] | null;
+  /**
+   * WP-10 (HW §9.8): the stash's Resources section — carried out of events, no stash slots, never autosold; from the
+   * book's resource_stash_v. Absent from an older web.
+   */
+  resources?: StashResourceDto[];
 }
 
 /**
@@ -62,7 +68,7 @@ export async function getStash(db: Db, userId: string, now = new Date()): Promis
   const u = await db.select().from(users).where(eq(users.id, userId));
   const user = u[0];
   if (!user) return null;
-  const [rows, stackRows, active, draft] = await Promise.all([
+  const [rows, stackRows, active, draft, resources] = await Promise.all([
     db
       .select()
       .from(items)
@@ -73,6 +79,7 @@ export async function getStash(db: Db, userId: string, now = new Date()): Promis
       .from(loadouts)
       .where(and(eq(loadouts.userId, userId), inArray(loadouts.status, ["locked", "in_raid"]))),
     db.select().from(loadoutDrafts).where(eq(loadoutDrafts.userId, userId)),
+    stashResources(db, userId),
   ]);
   const a = active[0];
   return {
@@ -102,6 +109,7 @@ export async function getStash(db: Db, userId: string, now = new Date()): Promis
       ? { loadoutId: a.id, status: a.status as "locked" | "in_raid", matchId: a.matchId, entries: a.entries }
       : null,
     draft: draft[0]?.entries ?? null,
+    resources,
   };
 }
 

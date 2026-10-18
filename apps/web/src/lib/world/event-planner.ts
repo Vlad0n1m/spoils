@@ -55,6 +55,7 @@ import { levelSource } from "./open-level";
 import { postFeedSafe } from "./feed-post";
 import { serverLoad } from "./servers";
 import { worldServers, type WorldServerRow } from "./world-state";
+import { sendAlert } from "../integrity/alert";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -254,15 +255,15 @@ export async function planServer(db: Db, server: WorldServerRow, now: number): P
   const written: Array<PlanWritten & { tile: string; tier: DeepTier }> = [];
   await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`spoils/plan/${server.id}`}))`);
-    const ex = await tx.execute<{ tile_key: string; tile_cycle: number; kind: string; tier: number; starts_at: Date | string; ends_at: Date | string }>(sql`
-      select tile_key, tile_cycle, kind, tier, starts_at, ends_at from world_events
+    const ex = await tx.execute<{ tile_key: string; tile_cycle: number; kind: string; tier: number; cap: number; starts_at: Date | string; ends_at: Date | string }>(sql`
+      select tile_key, tile_cycle, kind, tier, cap, starts_at, ends_at from world_events
       where world_id = ${server.id} and state <> 'VOID' and starts_at > ${new Date(now - 26 * HOUR)}`);
     const existing: PlannedEvent[] = [];
     const planned = new Set<string>();
     for (const e of ex.rows) {
       planned.add(`${e.tile_key}#${e.tile_cycle}`);
       if (!isWorldEventKind(e.kind)) continue;
-      existing.push({ tileKey: e.tile_key, kind: e.kind, tier: Number(e.tier) as DeepTier, startsAt: new Date(e.starts_at).getTime(), endsAt: new Date(e.ends_at).getTime() });
+      existing.push({ tileKey: e.tile_key, kind: e.kind, tier: Number(e.tier) as DeepTier, cap: Number(e.cap), startsAt: new Date(e.starts_at).getTime(), endsAt: new Date(e.ends_at).getTime() });
     }
     const last = await tx.execute<{ kind: string; at: Date | string }>(sql`
       select kind, max(starts_at) as at from world_events where world_id = ${server.id} and state <> 'VOID' group by kind`);
@@ -273,12 +274,13 @@ export async function planServer(db: Db, server: WorldServerRow, now: number): P
       const released = await releasedAt(tx, t.startsAt);
       const r = planSeed(server.id, t.key, t.cycle, secret);
       const d = decidePlan(
-        { now, tile: { key: t.key, tier: t.tier, biome: t.biome, cycle: t.cycle, cycleStartsAt: t.startsAt, cycleEndsAt: t.wipeAt }, h, gd, density, released, existing, lastByKind },
+        { now, tile: { key: t.key, tier: t.tier, biome: t.biome, cycle: t.cycle, cycleStartsAt: t.startsAt, cycleEndsAt: t.wipeAt }, h, gd, density, released, existing, lastByKind, capMode: RES_EVENTS.CAP_MODE },
         planDrawOf(r),
       );
       if (!d.kind) continue;
       const w = planWindow(d.kind, t.startsAt, t.wipeAt);
-      const cap = isResEventKind(d.kind) ? eventCapUnits(d.kind, t.tier) : 0;
+      // The cap under the rules book's reading (RES_EVENTS.CAP_MODE): the host runs exactly this many units.
+      const cap = isResEventKind(d.kind) ? eventCapUnits(d.kind, t.tier, RES_EVENTS.CAP_MODE) : 0;
       const id = randomUUID();
       const summary = { plan: { ...d.inputs, at: now, released } };
       const ins = await tx.execute<{ id: string }>(sql`
@@ -288,7 +290,7 @@ export async function planServer(db: Db, server: WorldServerRow, now: number): P
         on conflict (world_id, tile_key, tile_cycle) do nothing returning id`);
       if (!ins.rows[0]) continue;
       planned.add(`${t.key}#${t.cycle}`);
-      existing.push({ tileKey: t.key, kind: d.kind, tier: t.tier, startsAt: w.startsAt, endsAt: w.endsAt });
+      existing.push({ tileKey: t.key, kind: d.kind, tier: t.tier, cap, startsAt: w.startsAt, endsAt: w.endsAt });
       if (isResEventKind(d.kind)) lastByKind[d.kind] = w.startsAt;
       written.push({ id, worldId: server.id, tileKey: t.key, cycle: t.cycle, kind: d.kind, startsAt: w.startsAt, tile: t.name, tier: t.tier });
     }
@@ -304,6 +306,36 @@ export async function planServer(db: Db, server: WorldServerRow, now: number): P
     }, now);
   }
   return written.map(({ tile: _t, tier: _r, ...p }) => p);
+}
+
+// ---------------------------------------------------------------- HW §9.12 «Планировщик лежит»
+
+/**
+ * The empty-queue alert (RES_PLAN.QUEUE_ALERT): a server in prime time (≥ MIN_H humans in active sessions) with open
+ * T2–T4 tiles and no plan of any kind written for QUIET_MS — the planner is down or stuck (nothing breaks: no events).
+ * Called by the resource-score job every 5 min; it alerts only in the hour's first EVERY_MS, so once an hour at most.
+ * Returns the servers it found quiet (alerted or not).
+ */
+export async function planQueueAlerts(db: Db, now: number, alert: (text: string) => Promise<void> = sendAlert): Promise<string[]> {
+  const q = RES_PLAN.QUEUE_ALERT;
+  const quiet: string[] = [];
+  for (const s of await worldServers(db)) {
+    if (s.status === "closed") continue;
+    const layout = hexLayout(s.layoutId);
+    const src = await levelSource(db, s.id);
+    if (!layout.tiles.some((t) => t.tier !== 1 && tileOpenState(src, t.key, now, layout)?.open)) continue;
+    const h = await humansActive(db, s, now);
+    if (h < q.MIN_H) continue;
+    const r = await db.execute<{ at: Date | string | null }>(sql`select max(created_at) as at from world_events where world_id = ${s.id}`);
+    const last = r.rows[0]?.at ? new Date(r.rows[0].at).getTime() : null;
+    if (last !== null && now - last < q.QUIET_MS) continue;
+    quiet.push(s.id);
+    if (now % HOUR < q.EVERY_MS) {
+      const since = last === null ? "ever" : `${Math.round((now - last) / 60_000)} min`;
+      await alert(`[SPOILS] world events: no plan on ${s.id} for ${since} with ${h} raiders on it (prime time) — is cron world-event-plan running? (HW §9.12)`);
+    }
+  }
+  return quiet;
 }
 
 /** The plan's r for the reveal (after DONE), recomputed from the secret: the row keeps it in `seed` once revealed. */

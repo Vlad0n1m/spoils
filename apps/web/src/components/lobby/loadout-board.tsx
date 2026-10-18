@@ -24,6 +24,7 @@ import { flushDraft, registerDraftFlush, trackDraftSave } from "@/lib/lobby/draf
 import { panelHref } from "@/lib/lobby/panels";
 import { ItemCard, EmptySlot } from "./item-card";
 import { StashFilterSelect, StashList, type StashFilter } from "./stash-list";
+import { StashResources } from "./stash-resources";
 import { Paged, useShortScreen } from "@/components/paged";
 import { api, newRequestId } from "./use-lobby";
 
@@ -515,6 +516,7 @@ export function LoadoutBoard({
             }
           />
         </div>
+        <StashResources resources={stash.resources} compact />
         {footer("")}
       </section>
     </div>

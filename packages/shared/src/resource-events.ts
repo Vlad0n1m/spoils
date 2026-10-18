@@ -204,6 +204,12 @@ export const RES_PLAN = {
    * opened): VOID, scored as uncontested (HEX_WORLD_PLAN §5). Longer than HOST_BUFFER_MS.
    */
   STUCK_AFTER_MS: 15 * MIN,
+  /**
+   * HW §9.12 «Планировщик лежит»: an alert when a server in prime time — at least MIN_H humans in active sessions — has
+   * open T2–T4 tiles and no plan written (any kind, void ones too) for QUIET_MS. The resource-score job checks it (not
+   * the planner: it must fire when the planner is down), at most once an hour (its run in the hour's first EVERY_MS).
+   */
+  QUEUE_ALERT: { MIN_H: 20, QUIET_MS: 90 * MIN, EVERY_MS: 5 * MIN },
 } as const;
 
 const clampN = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
@@ -1198,6 +1204,37 @@ export function donateSplitLabel(counted: number, baseOnly: number): string {
   if (counted > 0) parts.push(`${fmtThousands(counted)} ${DONATE_COUNTS_LABEL.toLowerCase()}`);
   if (baseOnly > 0) parts.push(`${fmtThousands(baseOnly)} ${DONATE_BASE_ONLY_LABEL.toLowerCase()}`);
   return parts.join(" · ");
+}
+
+/**
+ * The stash's Resources row (HW §9.8): "24 Oil barrels · 24 BP", with " · 10 on the market" while some are listed.
+ * The raid result's line uses the same words (resourcesLine).
+ */
+export function stashResourceLabel(r: ResourceKey, units: number, bp: number, listed = 0): string {
+  const n = (x: number) => Math.max(0, Math.floor(Number.isFinite(x) ? x : 0));
+  const head = `${unitsText(eventOfResource(r), n(units))} · ${fmtThousands(n(bp))} BP`;
+  return n(listed) > 0 ? `${head} · ${fmtThousands(n(listed))} on the market` : head;
+}
+
+/**
+ * The raid result's resources line (HW §9.8: resources never autosell, they go to the stash's Resources section):
+ * "24 Oil barrels · 2 Scrap bundles · 28 BP"; null without any. `items` — the extract's lines (SettledItem-like).
+ */
+export function resourcesLine(items: ReadonlyArray<{ def: string; qty: number }>): string | null {
+  const by = new Map<ResourceKey, number>();
+  for (const it of items) {
+    const r = resourceOfDef(it.def);
+    if (r && it.qty > 0) by.set(r, (by.get(r) ?? 0) + Math.floor(it.qty));
+  }
+  if (by.size === 0) return null;
+  const parts = RESOURCE_KEYS.filter((r) => by.has(r)).map((r) => unitsText(eventOfResource(r), by.get(r)!));
+  const bp = RESOURCE_KEYS.reduce((s, r) => s + (by.get(r) ?? 0) * resourceW(r), 0);
+  return `${parts.join(" · ")} · ${fmtThousands(bp)} BP`;
+}
+
+/** A resource lot of the market (HW §9.8): "30 Oil barrels · 30 BP". */
+export function resourceLotLabel(r: ResourceKey, units: number, bp: number): string {
+  return stashResourceLabel(r, units, bp);
 }
 
 /** The F hint at an open event object (HW §9.6), null for the kinds without one. */

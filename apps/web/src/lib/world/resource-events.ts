@@ -17,8 +17,9 @@
  *
  * DONE (POST /api/world/event-summary): the room's EventLedger lands here — world_events.state DONE with its end
  * state, the participants (one row per side) with `contested` decided by W (contestedFor over the hits of the summary
- * and the qualified rivals, GS P-4 p. 5), r revealed, the feed's `event_done` line, and the donation points waiting
- * for this DONE are written (lib/season/resource-score.ts).
+ * and the qualified rivals, GS P-4 p. 5), r revealed, the feed's `event_done` line, the donation points waiting
+ * for this DONE are written (lib/season/resource-score.ts) and the event rules A-3, A-4, A-5, A-15 run
+ * (lib/integrity/event-done.ts).
  */
 import { sql } from "drizzle-orm";
 import {
@@ -47,6 +48,7 @@ import type { Db, Tx } from "../inventory/db";
 import { sendAlert } from "../integrity/alert";
 import { postFeedSafe } from "./feed-post";
 import { revealSeed } from "./event-planner";
+import { stashResources } from "./resource-stash";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -201,6 +203,23 @@ export async function extractGuildOf(q: Q, entryId: string, userId: string): Pro
 }
 
 /**
+ * WorldAssignment.guildLeft (HW §9.4 «Вышел из гильдии посреди сессии — до конца сессии одиночка»): the active sessions of
+ * the world whose player is no longer in the session's guild (left, kicked, the guild disbanded — or joined it only after
+ * the entry). The host makes each a solo side (game-server world/event-runner.ts makeSolo); W's extractGuildOf already
+ * gives such an extract no guild (P-4 p. 3). Bounded: the host ignores entries it does not hold.
+ */
+export async function guildLeftEntries(q: Q, worldId: string, limit = 500): Promise<string[]> {
+  const r = await q.execute<{ entry_id: string }>(sql`
+    select e.entry_id::text as entry_id from raid_entries e
+    where e.status = 'active' and e.world_id = ${worldId} and e.guild_id is not null
+      and not exists (
+        select 1 from guild_members m join guilds g on g.id = m.guild_id and g.disbanded_at is null
+        where m.user_id = e.user_id and m.guild_id = e.guild_id and m.joined_at <= e.created_at)
+    order by e.created_at limit ${Math.max(1, Math.floor(limit))}`);
+  return r.rows.map((x) => x.entry_id.toLowerCase());
+}
+
+/**
  * applyExit of an extract: the report's stacks in_raid → in_stash (match_id = the report's room). Returns the units
  * stashed by def and the seqs refused (not in this room: a duplicated or foreign seq — dropped, alert).
  */
@@ -301,12 +320,15 @@ export async function sweepStuckEvents(db: Db, now: number, limit = 200): Promis
     }
     const why = e.state === "PLANNED" || e.state === "ANNOUNCED" ? "never_ran" : "no_summary";
     const up = await db.execute(sql`
-      update world_events set state = 'VOID', end_state = ${why}, seed = ${seed}, done_at = ${new Date(now)}
+      update world_events set state = 'VOID', end_state = ${why}, seed = ${seed}, done_at = ${new Date(now)}, ${MINTED_FROM_BOOK}
       where id = ${e.id}::uuid and state not in ('DONE', 'VOID')`);
     voided += up.rowCount ?? 0;
   }
   return voided;
 }
+
+/** world_events.minted of an event that ends VOID: the book's count (HW §9.9: minted = count(*) of its units), ≤ cap. */
+const MINTED_FROM_BOOK = sql`minted = least(cap, (select count(*)::int from resource_units u where u.event_id = world_events.id))`;
 
 /** A room that crashed (void-orphans): its units → void; its event → VOID (units in other rooms and stashes stay). */
 export async function voidRoomResources(tx: Tx, matchId: string, now: Date): Promise<{ units: number; events: number }> {
@@ -314,7 +336,7 @@ export async function voidRoomResources(tx: Tx, matchId: string, now: Date): Pro
     update resource_units set state = 'void', end_reason = 'void', match_id = null, updated_at = ${now}
     where state = 'in_raid' and match_id = ${matchId}::uuid`);
   const e = await tx.execute(sql`
-    update world_events set state = 'VOID', end_state = 'crash', done_at = ${now}
+    update world_events set state = 'VOID', end_state = 'crash', done_at = ${now}, ${MINTED_FROM_BOOK}
     where match_id = ${matchId}::uuid and state not in ('DONE', 'VOID')`);
   return { units: u.rowCount ?? 0, events: e.rowCount ?? 0 };
 }
@@ -441,6 +463,9 @@ export async function finishEvent(db: Db, req: EventSummaryRequest, now: number 
   // Donations of units of this event made before DONE get their points now (≤ RESOURCE_SCORE every 5 min otherwise).
   const { scoreEvent } = await import("../season/resource-score");
   await scoreEvent(db, ev.id, now).catch((e) => console.error(`[resource-score] event ${ev.id} failed:`, e));
+  // GS §8.3: A-3, A-4, A-5 and A-15 at the event's DONE (the nightly run repeats them: the flags are idempotent).
+  const { eventDoneFlags } = await import("../integrity/event-done");
+  await eventDoneFlags(db, now, undefined, ev.id).catch((e) => console.error(`[integrity] event ${ev.id} DONE rules failed:`, e));
   return { status: "done" };
 }
 
@@ -503,11 +528,9 @@ export async function eventResult(db: Q, id: string): Promise<WorldEventResultDt
   };
 }
 
-/** The stash's Resources section (HW §9.8): units in the stash by def. */
+/** The stash's Resources section (HW §9.8): units in the stash by def (resource_stash_v, migration 036; ./resource-stash.ts). */
 export async function resourceStash(db: Q, userId: string): Promise<Array<{ def: string; units: number; bp: number }>> {
-  if (!uuidRe.test(userId)) return [];
-  const r = await db.execute<{ def: string; n: number; bp: number }>(sql`
-    select def, count(*)::int as n, coalesce(sum(w), 0)::int as bp from resource_units
-    where owner = ${userId}::uuid and state = 'in_stash' group by def order by def`);
-  return r.rows.map((x) => ({ def: x.def, units: Number(x.n), bp: Number(x.bp) }));
+  return (await stashResources(db, userId)).filter((x) => x.units > 0).map((x) => ({ def: x.def, units: x.units, bp: x.bp }));
 }
+
+export { stashResources, type StashResourceDto } from "./resource-stash";

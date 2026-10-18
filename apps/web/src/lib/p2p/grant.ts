@@ -12,6 +12,8 @@ import { applyMove, isUuid, lockItem } from "../inventory/transition";
 import type { GrantIntent } from "../spoils-pay/grants";
 
 export const P2P_REASON = "p2p";
+/** WP-10: a resource lot of the market (lib/p2p/resource-lots.ts), the same rails; handled by grantResourceLot. */
+export const P2P_RES_REASON = "p2p_res";
 
 /** P2P intent refId: `<lot id>.<reserve_n>` (one per reservation of the lot). */
 export function p2pRefId(listingId: string, n: number): string {
@@ -38,4 +40,27 @@ export async function grantP2pIntent(tx: Tx, intent: GrantIntent): Promise<Recor
   await applyMove(tx, it, { state: "in_stash", ownerId: intent.userId, matchId: null, loadoutId: null }, { reason: "p2p_buy", refId: l.id });
   await tx.execute(sql`update spoils_listings set status = 'sold', buyer_id = ${intent.userId}, closed_at = now() where id = ${l.id}`);
   return { listingId: l.id, itemId: it.id, sellerId: l.seller_id };
+}
+
+/**
+ * The grant of a paid `p2p_res` intent (lib/spoils-pay/grants.ts; inside runGrant's transaction, once): the lot's units
+ * move to the buyer's stash with clean = false, the lot is sold. The lot must still be reserved by this very intent and
+ * every one of its units still listed by the seller — anything else throws (the intent stays paid with grant_error).
+ */
+export async function grantResourceLot(tx: Tx, intent: GrantIntent): Promise<Record<string, unknown>> {
+  const listingId = listingOfRef(intent.refId);
+  if (!listingId) throw new Error(`p2p_res: bad ref ${intent.refId}`);
+  const r = await tx.execute<{ id: string; seller_id: string; units: number; status: string; intent_id: string | null; reserved_by: string | null }>(sql`
+    select id::text as id, seller_id::text as seller_id, units, status, intent_id::text as intent_id, reserved_by::text as reserved_by
+    from resource_listings where id = ${listingId}::uuid for update`);
+  const l = r.rows[0];
+  if (!l) throw new Error("p2p_res: lot not found");
+  if (l.status !== "active") throw new Error(`p2p_res: lot is ${l.status}`);
+  if (l.intent_id !== intent.id.toLowerCase() || l.reserved_by !== intent.userId.toLowerCase()) throw new Error("p2p_res: lot is not reserved by this payment");
+  const up = await tx.execute(sql`
+    update resource_units set state = 'in_stash', owner = ${intent.userId}::uuid, listing_id = null, clean = false, updated_at = now()
+    where listing_id = ${l.id}::uuid and state = 'listed' and owner = ${l.seller_id}::uuid`);
+  if ((up.rowCount ?? 0) !== Number(l.units)) throw new Error(`p2p_res: ${up.rowCount ?? 0} of ${l.units} units still listed`);
+  await tx.execute(sql`update resource_listings set status = 'sold', buyer_id = ${intent.userId}::uuid, closed_at = now() where id = ${l.id}::uuid`);
+  return { listingId: l.id, units: Number(l.units), sellerId: l.seller_id };
 }

@@ -74,6 +74,8 @@ interface UnitRow {
   /** The event: kind, tier, state (DONE / VOID decide `contested`). */
   kind: string;
   tier: number;
+  /** world_events.cap: the row cap counts the event's own cap (RES_EVENTS.CAP_MODE when it was planned). */
+  cap: number;
   eventState: string;
 }
 
@@ -99,12 +101,13 @@ function unitRow(r: Record<string, unknown>): UnitRow {
     clean: r.clean !== false,
     kind: String(r.kind ?? ""),
     tier: Number(r.tier ?? 0),
+    cap: Number(r.cap ?? 0),
     eventState: String(r.event_state ?? ""),
   };
 }
 
 const UNIT_COLS = sql`u.event_id, u.seq, u.def, u.w, u.world_id, u.mint_guild, u.minted_at, u.acq, u.tk, u.tg, u.kid,
-  u.extracted_by, u.extracted_guild_id, u.extracted_at, u.clean, e.kind, e.tier, e.state as event_state`;
+  u.extracted_by, u.extracted_guild_id, u.extracted_at, u.clean, e.kind, e.tier, e.cap, e.state as event_state`;
 
 /**
  * P-5: the kill of a corpse_kill unit passes the P-7 victim requirements — a pvp_kills row of that killer and the
@@ -375,8 +378,8 @@ export async function scoreDonationEvent(tx: Tx, donationId: number, eventId: st
     const sum = sumPoints(mine.map((x) => x.p));
     const reason: ZeroReason | null = mine.find((x) => x.p.reason !== null)?.p.reason ?? null;
     let draft: PointRowDraft = { source, ref, raw: sum.raw, points: sum.points, reason, guildId, tier, legNo: null, at: extractAt };
-    // P-10 by the event's own kind (electronics T4: 133 × 3 × 3 = 1 197).
-    const cap = rowCap(source, tier, isResEventKind(kind) ? kind : undefined);
+    // P-10 by the event's own kind and cap (electronics T4: 133 × 3 × 3 = 1 197).
+    const cap = rowCap(source, tier, isResEventKind(kind) ? kind : undefined, units[0]!.cap > 0 ? units[0]!.cap : undefined);
     if (draft.raw > cap) draft = { ...draft, points: 0, reason: "row_cap" };
     if (source === "trophy" && draft.points > 0) {
       // P-5: the guild's trophy points of the UTC day of the row, under a guild-day lock.

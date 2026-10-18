@@ -361,7 +361,8 @@ export async function reserveHop(db: Db, req: HopReserveRequest, now: number): P
     if (Number(arrivals.rows[0]?.n ?? 0) >= GATE.MAX_ARRIVALS) return { res: deny("arrivals_limit") };
 
     // Seats: the party's hold on B, else W's seat rule on B's row (FOR NO KEY UPDATE).
-    const side = entry.response?.side ?? `u:${entry.user_id}`;
+    // WP-10 (HW §9.4): a player who left the session's guild is a solo side for the rest of the session.
+    const side = (await soloAfterGuildLeft(tx, entry.entry_id)) ? `u:${entry.user_id}` : (entry.response?.side ?? `u:${entry.user_id}`);
     const partyId = req.partyId && isUuid(req.partyId) ? req.partyId.toLowerCase() : entry.party_id;
     let held = false;
     if (partyId) {
@@ -871,3 +872,13 @@ export async function expireStaleHops(db: Db, now: number): Promise<number> {
 
 export { randomUUID as newHopId, expireHopTx, dropHopClaims, lockHop, lockEntry };
 export type { HopRow };
+
+/** WP-10 (HW §9.4): the session's guild snapshot is set and its player is no longer in that guild (as guildLeftEntries). */
+async function soloAfterGuildLeft(tx: Pick<Tx, "execute">, entryId: string): Promise<boolean> {
+  const r = await tx.execute<{ left: boolean }>(sql`
+    select (e.guild_id is not null and not exists (
+      select 1 from guild_members m join guilds g on g.id = m.guild_id and g.disbanded_at is null
+      where m.user_id = e.user_id and m.guild_id = e.guild_id and m.joined_at <= e.created_at)) as left
+    from raid_entries e where e.entry_id = ${entryId}::uuid`);
+  return r.rows[0]?.left === true;
+}

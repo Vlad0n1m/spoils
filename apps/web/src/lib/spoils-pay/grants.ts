@@ -5,7 +5,8 @@
  * turns the intent from paid into granted; if it throws, the intent stays paid with grant_error set
  * (the money is on record; retryGrant runs it again after a fix).
  *
- * store: the SPOILS store (lib/store/grant.ts); p2p: the player market (lib/p2p/grant.ts).
+ * store: the SPOILS store (lib/store/grant.ts); p2p: the player market (lib/p2p/grant.ts), p2p_res: its resource lots
+ * (WP-10, lib/p2p/grant.ts grantResourceLot).
  * Registered (14.10): `guild_create` (lib/guild/guild.ts grantGuildCreate: founds the paid guild),
  * `season_pass` (lib/season/verified.ts grantSeasonPass: the season pass row), `guild_design` and
  * `guild_print` (WP-12, lib/guild/cosmetics.ts: a design for the guild, a workshop skin for a member). The table calls them
@@ -15,7 +16,7 @@
 import type { Tx } from "../inventory/db";
 import { grantGuildDesign, grantGuildPrint } from "../guild/cosmetics";
 import { grantGuildCreate } from "../guild/guild";
-import { grantP2pIntent } from "../p2p/grant";
+import { grantP2pIntent, grantResourceLot } from "../p2p/grant";
 import { grantSeasonPass } from "../season/verified";
 import { grantStoreIntent } from "../store/grant";
 
@@ -34,6 +35,7 @@ export type GrantHandler = (tx: Tx, intent: GrantIntent) => Promise<Record<strin
 export const GRANT_HANDLERS: Readonly<Record<string, GrantHandler>> = {
   store: (tx, it) => grantStoreIntent(tx, it),
   p2p: (tx, it) => grantP2pIntent(tx, it),
+  p2p_res: (tx, it) => grantResourceLot(tx, it),
   guild_create: (tx, it) => grantGuildCreate(tx, it),
   guild_design: (tx, it) => grantGuildDesign(tx, it),
   guild_print: (tx, it) => grantGuildPrint(tx, it),
