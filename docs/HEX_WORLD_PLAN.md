@@ -1239,6 +1239,32 @@ A-15 `sparring` (пары квалифицированных сторон на `
 обоих вызовов — `scheduleEventTicker` и `cancelEventTicker` (без любого падает);
 сквозной — комната с планом нефти T3 шлёт `Oil pump starts in 1:00` за минуту до старта, Serum Lab — `Boss is awake`
 в 15:00. «Supply drop incoming» уже идёт из объявления сброса (WP-14), его не дублировать.
+**Сделано (19.10, ветка `wp-10-events` от `hex-world` `e540c1f2`; не влито, не выкачено).** Как устроено —
+`docs/HEX_WORLD.md` §9.13, решения по умолчанию — §5 п. 800–815. Shared: вторая половина `resource-events.ts`
+(`decidePlan`, окно и бюджеты плана, провенанс стаков, формы постов, подписи), 7 стаков `res_*` в `item-defs.ts`, груз в
+`movement.ts`, поля `WorldEvent` / `SelfState.load`. Хост: `sim/resource-events.ts` (нефть, вода, конвой; металлолом,
+крушение, хранилище, лаборатория — под флагами фаз), `sim/res-book.ts`, `world/event-runner.ts` (заполнен:
+`scheduleEventTicker` / `cancelEventTicker`, ивент-босс, `skipped`), `world/res-posts.ts`. Web: миграция 036 и блок
+`// --- WP-10 ---`, планировщик, книга `resource_units` во всех переходах (выдача, хоп, выход, смерть, конец комнаты,
+void, донат), `DONE` с `contested`, донат и задача `resource-score`, загрузчики A-3, A-4, A-5, A-6, A-8, A-15 (ночной
+прогон — `ok`, ни одного `loader_missing`), инварианты единиц, пункт 6 проверки сезона. Клиент: пилюли, двор и его
+коллизии, кольца и тосты, груз в предсказании, окно Donate во вкладке Base. Базовый allowlist `×1.5` снят (`HOT.XP_MULT`).
+**Итог прогонов (19.10):** `pnpm shared:build && pnpm typecheck` — чисто; shared `typecheck:tests` — чисто, `pnpm test`
+618/618 (в т.ч. `resource-plan.test.ts` 14); game server `pnpm test` 564/564 (в т.ч. `sim/resource-events.test.ts` 12,
+`world/event-runner.test.ts` 6, контракт «WP-10 × WP-14» в `feed-relay.test.ts`); web — все 192 файла
+`src/**/*.test.ts` на своей БД `extract_test_wp_10_events` одним прогоном (`--test-concurrency=1`), 2 372/2 372 (в т.ч.
+`lib/world/resource-events.test.ts` 12 — пример GS §9.4 строками журнала: 360 / 270 / 36 / 225; `game/event-pills.test.ts`,
+груз в `game/prediction.test.ts`); `schema-drift.sh --base hex-world` — `OK: no drift`; `scripts/ci/cron-registry.mjs` —
+ok, 18 задач. Тесты других пакетов, ждавшие WP-10, переведены на настоящие таблицы 036 (`integrity-contracts` больше не
+удаляет `world_events`, `integrity-db` — `sparring` = `ok`, `payouts` — строка проверки WP-10, бюджет полного чтения
+вкладки Base 20 → 21 запрос, опрос — прежние 13).
+**Осталось:** лоты ресурсов на рынке (`lib/p2p/market.ts`: рынок продаёт только уникальные вещи — нужен вид лота на
+единицы книги и их переход `listed` → покупатель; проданная единица и так даёт 0 очков, `foreign_resource`); живой
+прогон «Готово, когда» на локальном мире (`next dev` + хост: план → анонс → спор → вынос через ворота → донат → очки) не
+делался — цепочка закрыта тестами симуляции, исполнителя и web на БД; ресурсы отдельной строкой на экране итога рейда;
+резкость земли двора нефти в рейде глазами (п. 706); ивенты фаз 2–3 на живом мире. При вливании: WP-8-finish параллельно
+правит `sim/match.ts` — возможен конфликт в местах вызова `resEvents` (step, interact, finishPlayer, hopSnapshot,
+transferOut, arriveHuman, close).
 
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
 **Цель.** GS §1–§3, §6.8, §8.7: таблица `seasons` и архив `s0`; P-1…P-15 (на Steppe — одна нога); счёт аккаунта, излом,
