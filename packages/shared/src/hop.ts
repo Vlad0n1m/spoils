@@ -14,6 +14,7 @@
  */
 import type { BossKind } from "./map/types.js";
 import type { ExitTelemetry } from "./integrity-rules.js";
+import { TIER_KEYS, tierKeyDef } from "./item-defs.js";
 import type { JoinTicket, PlayerExitReport, RaidStats } from "./types.js";
 import { HOP, type EdgeSlot, type GateDeny, type HopState, type TileTier } from "./world-rules.js";
 
@@ -58,8 +59,26 @@ export interface TransitItem {
   foundTier?: number;
   /** Room clock of the first pick-up (the room where it was found). */
   foundAtMs?: number;
-  /** Fungible lines (junk, GS P-2): units of `qty` this session found itself. */
+  /**
+   * Fungible lines (junk, GS P-2; HW §7.5 «хлам … несут foundBy на стаке»): units of `qty` this session found itself (the
+   * room's FoundBook, sim/found.ts) — B rebuilds the book from it, so junk found in an earlier leg still counts at the exit.
+   */
   foundQty?: number;
+  /**
+   * A tile key (key_t2..t4, HW §10.7): its ref `<tileKey>@<tileCycle>#<lockId>` (Objectives.keyRef) as is — it opens its
+   * own locked room on its own tile in its own cycle only, so a key carried out and back within the cycle still opens it,
+   * and one on another tile or past its tile's wipe opens nothing (plan WP-8 «От WP-7»). No other ref crosses a gate.
+   */
+  ref?: string;
+}
+
+const TILE_KEY_DEFS: ReadonlySet<string> = new Set(TIER_KEYS.map((k) => tierKeyDef(k.tier)));
+/** TransitItem.ref of a tile key: `<tileKey>@<tileCycle>#<lockId>`. */
+export const TILE_KEY_REF_RE = /^[^\s@#]{1,8}@\d{1,12}#\d{1,4}$/;
+
+/** The ref a carried item keeps across a gate (TransitItem.ref): a tile key's own, well formed; else undefined. */
+export function transitRefOf(def: string, ref: string | undefined): string | undefined {
+  return ref && TILE_KEY_DEFS.has(def) && TILE_KEY_REF_RE.test(ref) ? ref : undefined;
 }
 
 /** A resource stack (HW §9.9, WP-10): units of one event by seq. Empty until WP-10 lands its book. */
@@ -160,7 +179,8 @@ export interface TransitQuest {
 
 /**
  * TransitSnapshot v1 (W keeps it canonical with `v`; a green host reads v and v − 1). Everything room B needs to put
- * the raider back on the map — and nothing room-local (no runtime index, no dog-tag ref, no sessionId).
+ * the raider back on the map — and nothing room-local (no runtime index, no dog-tag ref, no sessionId; a tile key's ref
+ * names its tile and cycle, not the room: TransitItem.ref).
  */
 export interface TransitSnapshot {
   v: 1;
@@ -296,7 +316,31 @@ export interface HopCommitRequest {
   snapshot: TransitSnapshot;
 }
 export type HopCommitted = { status: "committed"; ticket: JoinTicket } & HopRoute;
-export type HopCommitResponse = HopCommitted | { status: "refused"; reason: HopRefusal };
+
+/**
+ * Why W closed a committed hop before room B placed the session (raid_hops.reason of an `arrived` hop): B's end with the
+ * session never arrived (MIA, `mia_unarrived`), B's end or void (`room_end`, `room_void`; plan §5 п. 563), a snapshot that
+ * does not add up (`corrupt`, п. 568). A normal arrival leaves no reason.
+ */
+export const HOP_CLOSED_REASONS = ["mia_unarrived", "room_end", "room_void", "corrupt"] as const;
+export type HopClosedReason = (typeof HOP_CLOSED_REASONS)[number];
+
+/** The reason W closed hop `h` without a placement in B, or null (open, or a real arrival). */
+export function hopClosedReason(h: { state: HopState; reason?: string | null }): HopClosedReason | null {
+  return h.state === "arrived" && (HOP_CLOSED_REASONS as readonly string[]).includes(h.reason ?? "") ? (h.reason as HopClosedReason) : null;
+}
+
+/**
+ * The answer of a commit or an abort for a hop W committed but closed before B placed the session (hopClosedReason; plan
+ * §5 п. 570): what the raider carried moved to B at the commit and was settled there (MIA or void). A lets the runtime go
+ * — its uids resolve `transferred`, never back on A's map — and tells the client its raid is over (close
+ * NOT_IN_WORLD `crossing_closed`) instead of a ticket into a room that is gone.
+ */
+export interface HopSettled {
+  status: "settled";
+  reason: HopClosedReason;
+}
+export type HopCommitResponse = HopCommitted | HopSettled | { status: "refused"; reason: HopRefusal };
 
 /** POST /api/raids/hop/abort (step 6): `entryId` / `fromMatch` let W leave a tombstone for a reserve it never saw. */
 export interface HopAbortRequest {
@@ -304,7 +348,7 @@ export interface HopAbortRequest {
   entryId: string;
   fromMatch: string;
 }
-export type HopAbortResponse = { status: "aborted" } | HopCommitted;
+export type HopAbortResponse = { status: "aborted" } | HopCommitted | HopSettled;
 
 /** POST /api/raids/hop/arrive (step 8): `by` — the client's join, or B itself after HOP.ARRIVE_GRACE_MS. */
 export interface HopArriveRequest {
@@ -382,14 +426,18 @@ export function hopReserveExpired(reservedAt: number, now: number): boolean {
   return reservedAt + HOP.RESERVE_TTL_MS <= now;
 }
 
-/** What a commit does with the hop as it finds it (under its lock). */
-export type CommitVerdict = "commit" | "replay" | "expire" | { refuse: HopRefusal };
-export function commitVerdict(h: { state: HopState; reservedAt: number } | null, now: number): CommitVerdict {
+/**
+ * What a commit does with the hop as it finds it (under its lock). `reason` — raid_hops.reason: a hop closed before B
+ * placed the session (hopClosedReason) answers `settled`, never its stored ticket (plan §5 п. 570).
+ */
+export type CommitVerdict = "commit" | "replay" | "settled" | "expire" | { refuse: HopRefusal };
+export function commitVerdict(h: { state: HopState; reservedAt: number; reason?: string | null } | null, now: number): CommitVerdict {
   if (!h) return { refuse: "unknown_hop" };
   switch (h.state) {
     case "committed":
-    case "arrived":
       return "replay";
+    case "arrived":
+      return hopClosedReason(h) ? "settled" : "replay";
     case "aborted":
       return { refuse: "aborted" };
     case "expired":
@@ -399,12 +447,16 @@ export function commitVerdict(h: { state: HopState; reservedAt: number } | null,
   }
 }
 
-/** What an abort does: reserved → aborted; already closed → the same `aborted`; committed → the commit's stored answer. */
-export type AbortVerdict = "abort" | "aborted" | "replay" | "tombstone";
-export function abortVerdict(h: { state: HopState } | null): AbortVerdict {
+/**
+ * What an abort does: reserved → aborted; already closed → the same `aborted`; committed → the commit's stored answer;
+ * committed, then closed before B placed the session → `settled` (plan §5 п. 570).
+ */
+export type AbortVerdict = "abort" | "aborted" | "replay" | "settled" | "tombstone";
+export function abortVerdict(h: { state: HopState; reason?: string | null } | null): AbortVerdict {
   if (!h) return "tombstone";
   if (h.state === "reserved") return "abort";
-  if (h.state === "committed" || h.state === "arrived") return "replay";
+  if (h.state === "committed") return "replay";
+  if (h.state === "arrived") return hopClosedReason(h) ? "settled" : "replay";
   return "aborted";
 }
 

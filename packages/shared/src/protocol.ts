@@ -77,6 +77,13 @@ export const CLOSE_CODES = {
 } as const;
 
 /**
+ * Hex world (WP-8, plan §5 п. 570): the close reason that goes with CLOSE_CODES.NOT_IN_WORLD to a raider frozen in a gate
+ * whose hop W committed and then closed with room B before the arrival (B ended or was voided first, or the snapshot did
+ * not add up): the raid is settled there — no transit ticket, no crossing.
+ */
+export const HOP_CROSSING_CLOSED = "not_in_world:crossing_closed";
+
+/**
  * WORLD v6: ServerError messages of the battle room's static onAuth (admission), sent as "<code>" or
  * "<code>:<detail>" (e.g. "loadout_rejected:not_locked").
  */
