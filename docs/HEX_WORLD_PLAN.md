@@ -1047,7 +1047,7 @@ game server 530/530; web — все 185 файлов `src/**/*.test.ts` одни
 W, крах A после reserve, `settled` после конца B), `lib/room-exit.test.ts`, shared `hop.test.ts`.
 **Итог прогонов (19.10, после второго прохода):** `pnpm shared:build && pnpm typecheck` — чисто; shared 606/606,
 `typecheck:tests` — чисто; game server 565/565; web — все 192 файла `src/**/*.test.ts` одним прогоном
-(`--test-concurrency=1`) на своей БД `extract_test_wp_8_finish`, WEB_PASS; миграция и `schema.ts` не менялись.
+(`--test-concurrency=1`) на своей БД `extract_test_wp_8_finish`, 2 373/2 373; миграция и `schema.ts` не менялись.
 
 ### WP-9. Клиент мира (hex-world)
 **Цель.** HW §6.9, §12: панель карты мира, выбор сервера, `Auto`, часы лобби по `serverTime`, `MapWorker` + LRU, заготовка
