@@ -1,7 +1,7 @@
 # План реализации: мир из гексов, база гильдии, сезон S1
 
 > Статус: план, идёт сборка (15.10.2026): что сделано — строка «Статус» в разделе пакета (в `hex-world` влиты WP-1,
-> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-8, WP-9, WP-11, WP-12, WP-13, WP-14 web, WP-15, WP-16, WP-17-prep). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
+> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-8, WP-9, WP-11, WP-12, WP-13, WP-14 web, WP-15, WP-16, WP-17 (подготовка и финал)). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
 > `docs/GUILD_SEASON_RULES.md` (очки, база, лидерборды, анти-абуз, призы). Ссылки вида «HW §7.6» — на `HEX_WORLD.md`,
 > «GS P-4» — на `GUILD_SEASON_RULES.md`.
 > Работа в тихом режиме: коммиты локально, **ничего не пушим**; каждый пакет — своя ветка и worktree
@@ -2242,6 +2242,17 @@ preflight требует `DATABASE_DIRECT_URL` в production, когда его 
 комнатах стенд уже проверил); стенд на копии прода и `nginx -t` на самом VPS — репетиция WP-19 (только Влад, не отсюда);
 ветка e2e для Linux впервые пойдёт в CI GitHub (локально — macOS/OrbStack, ветка `host.docker.internal`); влить
 `wp-17-maintenance-web` в `main` до первого окна на Steppe; удаление `game-server`/`game_steppe` — WP-19.
+**Вливание финала в `hex-world` (18.10, merge `7a05a226`; в `hex-world` уже были WP-1…WP-9, WP-11…WP-13, WP-14 web,
+WP-15, WP-16, WP-17-prep и ART).** Конфликтов нет: ветка ответвлена от `hex-world` после WP-16, WP-8 влит позже и
+файлов WP-17 не трогал. Миграций и блоков реестров (§0.3) у финала нет; `pnpm-lock.yaml` не менялся (в корневом
+`package.json` добавлен только скрипт `stand:hosts`). `db:push` на своей базе `extract_test_hexworld` — без изменений
+схемы. Прогоны: `pnpm shared:build && pnpm typecheck` — чисто; shared 601/601; game server 530/530; web — все 187 файлов
+`src/**/*.test.ts` одним прогоном (`--test-concurrency=1`), 2 313/2 313 (+2 файла финала: `maintenance/window.test.ts`,
+`maintenance-routes.test.ts`); `pnpm test:infra` — 143/143 и 52/52 (docker есть, e2e nginx не пропущены). Шаги CI на
+слитом дереве: `cron registry` — 17 задач, реестры сходятся (WP-8 cron-маршрутов не добавил); `host map` — 8 хостов,
+nginx совпадает; `schema-drift.sh --base hex-world` — `OK: no drift`; `idos shell` — `npm ci`, typecheck, отказы
+адреса с путём, сборка и проверки бандла — OK. Код не правился. Рестарт web **во время хопа** на стенде (хопы теперь
+есть — WP-8) остаётся открытым.
 **Зависит от:** подготовка (compose, nginx, скрипты миграций и окна, CI дрейфа) — ни от чего; финал (4 хоста по тайлам,
 blue/green, сверка cron) — от WP-7. **Параллельно с:** волна 3 — WP-6, WP-7 (только `docker-compose.yml`, nginx, скрипты,
 `OPERATIONS.md`, `SCALING.md`); волна 5 — WP-10, WP-14 (клиент), WP-16.
