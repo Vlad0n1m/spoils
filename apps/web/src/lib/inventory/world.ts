@@ -423,7 +423,8 @@ export type TileOpenError = "bad_tile" | "layout_mismatch" | "no_server" | "reop
  * (a blue/green move lands on the wipe). Answers the regulator's mint_mult of the tile's tier, a legendary
  * token (T4 live rooms only, not an empty reopen; BUDGET.LEGENDARY_PER_SERVER_DAY counted per world_id across
  * its hosts), the paid
- * extracts left (T2) and the cycle's event plan (WP-10; null until then).
+ * extracts left (T2) and the cycle's event plan (WP-10, lib/world/event-planner.ts cyclePlan; the room becomes the event's
+ * match; an empty reopen gets none).
  */
 export async function openTileRoom(
   db: Db,
@@ -500,6 +501,10 @@ export async function openTileRoom(
         .onConflictDoNothing()
         .returning({ matchId: raids.matchId });
       if (ins.length === 0) return { ok: false, error: "reopen_taken" } as const;
+      // WP-10 (HW §9.2): the cycle's event runs in this room (an empty reopen runs none; the crashed room's event is VOID).
+      if (plan.plan && !t.reopenEmpty) {
+        await tx.execute(sql`update world_events set match_id = ${req.matchId}::uuid where id = ${plan.plan.id}::uuid and match_id is null and state <> 'VOID'`);
+      }
       // A move scheduled by bluegreen.sh lands here: the next host opened the tile's cycle.
       await tx.execute(sql`
         update world_tiles set host_id = next_host_id, next_host_id = null, updated_at = ${now}

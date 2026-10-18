@@ -2,7 +2,8 @@
  * The guild base (WP-12; docs/GUILD_SEASON_RULES.md §4, rules book @extract/shared guild-base.ts): its level,
  * its store (BP by resource), the upgrade (B-3), the economy params of B-1 and the Base tab's state
  * (GET /api/guild/base, GuildBaseDto). The ration (B-4, B-5) is ration.ts, the shared storage (B-6)
- * storage.ts; donations (B-2) are WP-10's (lib/guild/donate.ts) and only add to guild_base_store.
+ * storage.ts; donations (B-2) are WP-10's (lib/guild/donate.ts): they add to guild_base_store, and the tab reads the
+ * Donate window's state from there (`donate`).
  * The base gives no points, multipliers, seats or combat power (§4.1, §4.7).
  */
 import { sql } from "drizzle-orm";
@@ -48,6 +49,7 @@ import { chatWorld } from "../chat/channels";
 import { postFeed } from "../world/events";
 import { lockLiveGuild, memberRow, runDuePending, systemLine } from "./members";
 import { rationCheck } from "./ration";
+import { donateState } from "./donate";
 import { cosmeticsState, returnDeadOrders } from "./cosmetics";
 import { isOfficer } from "./rules";
 import { depositCandidates, storageRows, storageUsedSlots, takenToday, tenureNow } from "./storage";
@@ -336,6 +338,8 @@ async function readBase(db: Db, me: string, now: number, season: SeasonInfo, ful
     log: log.rows.map(
       (x): GuildBaseLogDto => ({ at: ms(x.at) ?? 0, kind: x.kind, nickname: x.nickname ?? "", text: logText(x.kind, x.data ?? {}) }),
     ),
+    // WP-10 (GS B-2, P-4): the Donate window's state (lib/guild/donate.ts).
+    donate: await donateState(db, self, m.guildId, now),
   };
   if (!full) return poll;
   return {

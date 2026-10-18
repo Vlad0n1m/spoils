@@ -2,6 +2,12 @@ import type { DetectorContext } from "./types";
 import type { HolderRound, SidePairSummary, SparringSummary, TrophyRow } from "./events";
 import { lateSpikeLoader } from "./loaders/late-spike";
 import { transitLoader } from "./loaders/transit";
+import { coexistLoader } from "./loaders/coexist";
+import { afkHoldLoader } from "./loaders/afk-hold";
+import { feederLoader } from "./loaders/feeder";
+import { uncontestedShareLoader } from "./loaders/uncontested-share";
+import { groundPickupLoader } from "./loaders/ground-pickup";
+import { sparringLoader } from "./loaders/sparring";
 
 /**
  * Registry of the loaders of the event detectors (GS §8.3; docs/HEX_WORLD_PLAN.md §0.3 «Реестры»): A-3,
@@ -49,4 +55,10 @@ export const EVENT_RULE_DATA: Readonly<Record<EventRule, { table: string; owner:
 export const EVENT_LOADERS: Partial<EventLoaders> = {
   late_spike: lateSpikeLoader, // WP-12: guild_donations (migration 038)
   transit_conservation: transitLoader, // WP-8: raid_hops (migration 035)
+  coexist: coexistLoader, // WP-10: world_events ledgers (migration 036)
+  afk_hold: afkHoldLoader, // WP-10: world_events ledgers (migration 036)
+  feeder: feederLoader, // WP-10: resource_units corpse_kill + pvp_kills (migration 036)
+  uncontested_share: uncontestedShareLoader, // WP-10: season_points donate rows (migration 036)
+  ground_pickup: groundPickupLoader, // WP-10: resource_units (migration 036)
+  sparring: sparringLoader, // WP-10: world_events ledgers (migration 036)
 };

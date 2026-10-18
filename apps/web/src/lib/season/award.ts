@@ -378,3 +378,29 @@ export async function awardSummary(tx: Tx, s: SessionSummary, season: SeasonInfo
   }
   return out;
 }
+
+/**
+ * WP-10 (GS P-4, P-5): rows that are not a session's — a donation's `donate` / `trophy` rows — written like a
+ * session's (P-11 against the account's week rows locked in week order, §8.7 hold marks, P-10 alerts); a staff
+ * account (§5.8) and a sanctioned one (§8.4) get 0. `drafts` carry their own refs, weeks (`at`) and reasons.
+ * Returns the counted points written per draft (0 for a ref already on record).
+ */
+export async function awardRows(tx: Tx, season: SeasonInfo, userIdIn: string, drafts: readonly PointRowDraft[], now: Date): Promise<number[]> {
+  if (drafts.length === 0) return [];
+  const userId = userIdIn.toLowerCase();
+  const staff = await isStaff(tx, userId);
+  const kinds = (await seasonSanctionKinds(tx, season.pointsId, [userId], now)).get(userId) ?? [];
+  const sanctioned = kinds.includes("no_points") || kinds.includes("ban");
+  const weeks = await lockUserWeeks(tx, season.pointsId, userId, drafts.map((d) => weekDateOf(season, d.at)));
+  const c: WriteCtx = { season, userId, weeks, paused: await pointsPaused(tx), now };
+  const out: number[] = [];
+  for (const d0 of drafts) {
+    const d: PointRowDraft = staff
+      ? { ...d0, points: 0, reason: "staff", guildId: null }
+      : sanctioned
+        ? { ...d0, points: 0, reason: "sanctioned", guildId: null }
+        : d0;
+    out.push((await writeRow(tx, c, d)).points);
+  }
+  return out;
+}

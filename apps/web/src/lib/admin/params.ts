@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   AUTOSELL,
   BASE,
+  RES_PLAN,
   RESOURCE_KEYS,
   RESOURCE_NAME,
   costScaleChangeDeny,
@@ -111,6 +112,23 @@ export const EDITABLE_PARAMS: readonly ParamSpec[] = [
       costScaleChangeDeny({ from, to, seasonStartsAt: seasonStartOf(season), now }) === "only_down"
         ? "После старта сезона множитель цен базы только снижается (GS §4.2)."
         : null,
+  },
+  {
+    key: PARAM.EVENT_DENSITY,
+    label: "Плотность ивентов мира (0…2)",
+    help:
+      "× шанс ресурсного ивента и × часовой бюджет BP планировщика (HW §9.2, RES_PLAN.DENSITY). Действует со следующего часа " +
+      "планирования; каждое изменение публично (журнал «Economy changes» на /economy и /season). 0 — новых ивентов нет.",
+    kind: "number",
+    min: RES_PLAN.DENSITY.MIN,
+    max: RES_PLAN.DENSITY.MAX,
+    step: 0.1,
+    def: RES_PLAN.DENSITY.DEFAULT,
+    quick: [
+      { label: `По умолчанию (${RES_PLAN.DENSITY.DEFAULT})`, value: RES_PLAN.DENSITY.DEFAULT },
+      { label: "Без ивентов (0)", value: 0 },
+    ],
+    publicLog: true,
   },
 ];
 

@@ -67,6 +67,7 @@ import {
 } from "@extract/shared";
 import { itemEvents, items } from "../../db/schema";
 import type { Db, Tx } from "./db";
+import { hopResources } from "../world/resource-events";
 import { applyMoves, isUuid, lockItems, type PlannedMove } from "./transition";
 import { destroyInRaid } from "./destroy";
 import { signJoinTicket } from "../join-ticket";
@@ -512,7 +513,7 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
     const s = req.snapshot;
     if (
       s.v !== HOP.SNAPSHOT_V || s.hopId.toLowerCase() !== hop.hop_id || s.entryId.toLowerCase() !== hop.entry_id ||
-      s.userId.toLowerCase() !== hop.user_id || Number(s.legNo) !== Number(hop.leg_no) || (s.res ?? []).length > 0
+      s.userId.toLowerCase() !== hop.user_id || Number(s.legNo) !== Number(hop.leg_no)
     ) {
       return close("bad_snapshot");
     }
@@ -615,6 +616,13 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       await destroyInRaid(tx, a.match_id, worn.map((i) => ({ id: i.uid!, reportedPct: 0, reason: itemDef(i.def)?.cat === "weapon" ? "wear_zero" : "armor_zero", refId: hop.hop_id })));
     }
     if (dropped.length) alerts.push(`hop ${hop.hop_id}: dropped ${dropped.length} uid(s) that did not check out (${dropped.slice(0, 4).join(", ")})`);
+    // WP-10 (HW §9.9): the resource units move A → B with the session; a seq that is not in A is dropped from the hop
+    // (`hop_dropped`, alerted by hopResources) and leaves the stored snapshot, so B's itemsHash check sees what moved.
+    const resMove = await hopResources(tx, { fromMatch: a.match_id, toMatch: b.match_id, worldId: a.world_id ?? "", hopId: hop.hop_id }, s.res ?? [], new Date(now));
+    const lost = new Set(resMove.dropped.map((d) => `${d.ev.toLowerCase()}:${d.seq}`));
+    const keptRes = (s.res ?? [])
+      .map((r) => ({ ...r, seqs: r.seqs.filter((q) => !lost.has(`${r.ev.toLowerCase()}:${q}`)) }))
+      .filter((r) => r.seqs.length > 0);
 
     if (entry.loadout_id) {
       await tx.execute(sql`update loadouts set match_id = ${b.match_id} where id = ${entry.loadout_id} and status = 'in_raid'`);
@@ -638,7 +646,7 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       update raid_entries set match_id = ${b.match_id}, tile_key = ${b.tile_key}, world_id = ${b.world_id}, leg_no = ${legNo + 1}
       where entry_id = ${entry.entry_id}`);
 
-    const stored: TransitSnapshot = { ...s, items: kept, itemsHash: itemsHashOf(kept, s.res ?? []) };
+    const stored: TransitSnapshot = { ...s, items: kept, res: keptRes, itemsHash: itemsHashOf(kept, keptRes) };
     const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${entry.user_id}`);
     const ticket = signJoinTicket({
       userId: entry.user_id,

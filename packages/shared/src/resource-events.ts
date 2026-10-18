@@ -8,7 +8,7 @@
  * numbers and the pure functions both sides share (kothRound, loadSpeedMult, caps, object splits).
  */
 import { BREAK_CHANCE_ON_DEATH, WORLD } from "./constants.js";
-import { NPC_TILE, SERVER, fmtCountdown, fmtThousands, type Biome, type DeepTier, type SiteKind, type TileTier } from "./world-rules.js";
+import { NPC_TILE, SERVER, fmtCountdown, fmtMonthDay, fmtThousands, type Biome, type DeepTier, type SiteKind, type TileTier } from "./world-rules.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -1059,4 +1059,24 @@ export const RES_WEV_KEY = "e";
 /** The resource event of a WorldEvent.kind code (3–9), or null. */
 export function resEventOfWevKind(code: number): ResEventKind | null {
   return RES_EVENT_KINDS.find((k) => RES_EVENTS.KINDS[k].wevKind === code) ?? null;
+}
+
+/** The unit word of the feed (HW §11.1 `event_done`: "[ABC] took the most barrels on Red Mesa"). */
+export function unitsWord(kind: ResEventKind): string {
+  return `${RES_EVENTS.KINDS[kind].unitName.split(" ").pop()!.toLowerCase()}s`;
+}
+
+/** The Base tab's donation line (GS P-4 p. 4): "Pending: 90 pts · donate by Jan 8"; null when nothing would score. */
+export function donatePendingLabel(points: number, deadlineAt: number | null): string | null {
+  const p = Math.floor(Number.isFinite(points) ? points : 0);
+  if (p <= 0 || deadlineAt === null || !Number.isFinite(deadlineAt)) return null;
+  return `Pending: ${fmtThousands(p)} pts · donate by ${fmtMonthDay(deadlineAt)}`;
+}
+
+/** The donate window's row: "12 count for points · 3 base only" (GS P-4: which units of the stash score). */
+export function donateSplitLabel(counted: number, baseOnly: number): string {
+  const parts: string[] = [];
+  if (counted > 0) parts.push(`${fmtThousands(counted)} ${DONATE_COUNTS_LABEL.toLowerCase()}`);
+  if (baseOnly > 0) parts.push(`${fmtThousands(baseOnly)} ${DONATE_BASE_ONLY_LABEL.toLowerCase()}`);
+  return parts.join(" · ");
 }

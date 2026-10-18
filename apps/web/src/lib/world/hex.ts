@@ -9,6 +9,10 @@ import { sql } from "drizzle-orm";
 import {
   EVAC,
   PROTOCOL_V,
+  RES_EVENTS,
+  RES_PLAN,
+  TILE,
+  capLeftBucket,
   SEAT,
   SERVER,
   WORLD_MAP,
@@ -42,6 +46,7 @@ export async function worldHex(db: Q, serverId: string, now: number): Promise<Wo
   const layout = hexLayout(server.layoutId);
   const src = await levelSource(db, server.id);
   const live = await tileLiveStates(db, server.id, server.layoutId, now);
+  const events = await tileEvents(db, server.id, now);
   let players = 0;
   const tiles: WorldHexTileDto[] = [];
   for (const t of layout.tiles) {
@@ -64,7 +69,7 @@ export async function worldHex(db: Q, serverId: string, now: number): Promise<Wo
       entry: t.tier === 1 ? entryState(cyc.lobbyCloseAt, st.open && !!room, now) : null,
       load: loadBucket(held, cap),
       full: held >= cap,
-      events: [],
+      events: events.get(t.key) ?? [],
     };
     if (t.tier === 2 && st.open) {
       dto.evac = { left: room?.hb?.evacLeft ?? (room ? EVAC.PAID_PER_CYCLE : 0), max: EVAC.PAID_PER_CYCLE };
@@ -82,6 +87,38 @@ export async function worldHex(db: Q, serverId: string, now: number): Promise<Wo
     capacity: SERVER.CAPACITY,
     tiles,
   };
+}
+
+/**
+ * WP-10 (HW §9.2, §12.1): the resource events of the map — the running cycle's and the next one's plans (announced as
+ * soon as they are written), each `planned` / `active` / `done` by W's clock and the book, `left` — the cap still to
+ * give in fifths (5 = untouched, 0 = dry). Bosses show as the tile's `boss`, not here; void plans never show.
+ */
+/** A done event stays on the map for the rest of its cycle: the time from the latest event end to the wipe. */
+const DONE_SHOW_MS = TILE.CYCLE_MS - RES_EVENTS.LATEST_END_MS;
+
+async function tileEvents(db: Q, worldId: string, now: number): Promise<Map<string, WorldHexTileDto["events"]>> {
+  const r = await db.execute<{ tile_key: string; kind: string; state: string; starts_at: Date | string; ends_at: Date | string; cap: number; minted: number }>(sql`
+    select e.tile_key, e.kind, e.state, e.starts_at, e.ends_at, e.cap,
+      (select count(*)::int from resource_units u where u.event_id = e.id) as minted
+    from world_events e
+    where e.world_id = ${worldId} and e.state <> 'VOID' and e.cap > 0
+      and e.ends_at > ${new Date(now - DONE_SHOW_MS)} and e.starts_at < ${new Date(now + RES_PLAN.LEAD_MS + RES_EVENTS.LATEST_END_MS)}
+    order by e.starts_at`);
+  const out = new Map<string, WorldHexTileDto["events"]>();
+  for (const e of r.rows) {
+    const startsAt = new Date(e.starts_at).getTime();
+    const endsAt = new Date(e.ends_at).getTime();
+    const cap = Number(e.cap);
+    const minted = Math.min(cap, Number(e.minted));
+    const done = e.state === "DONE" || now >= endsAt || minted >= cap;
+    const state = done ? "done" : now < startsAt ? "planned" : "active";
+    const left = capLeftBucket(cap, minted);
+    const list = out.get(e.tile_key) ?? [];
+    list.push({ kind: e.kind, state, startsAt, endsAt, ...(state === "planned" ? {} : { left }) });
+    out.set(e.tile_key, list);
+  }
+  return out;
 }
 
 const memo = new Map<string, { at: number; dto: WorldHexDto }>();

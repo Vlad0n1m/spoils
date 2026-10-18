@@ -183,8 +183,12 @@ export interface GuildBaseDto {
   };
   /** B-7 designs in their slots and the workshop (GS §4.6; lib/guild/cosmetics.ts). */
   cosmetics: GuildCosmeticsDto;
-  /** Donations (WP-10): the window and the pending points live there; empty until it lands. */
   log: GuildBaseLogDto[];
+  /**
+   * WP-10 (GS B-2, P-4): the caller's stash resources for the Donate window — per resource the units that count for
+   * points now and the base-only rest — and the line `Pending: N pts · donate by …` (null when nothing would score).
+   */
+  donate: import("./donate").DonateStateDto;
 }
 
 /**
@@ -377,7 +381,9 @@ export type GuildErrCode =
   | "cosmetic_pending"
   | "print_workshop"
   | "print_fee"
-  | "print_owned";
+  | "print_owned"
+  // --- WP-10 (GS B-2, P-4): donations.
+  | "nothing_to_donate";
 
 export interface GuildErrorBody {
   error: GuildErrCode;

@@ -47,6 +47,7 @@ import { PARAM, getNumberParam, setParam } from "../economy/params";
 import { fromRaidDur, itemRvValue } from "../economy/value";
 import { destroyInRaid, type DestroyCandidate, type DestroyEventReason } from "./destroy";
 import type { Db, Tx } from "./db";
+import { breakResources, endRoomResources, extractResources, voidRoomResources } from "../world/resource-events";
 import { releaseLoadout } from "./loadout";
 import { signJoinTicket } from "../join-ticket";
 import { applyMove, applyMoves, isUuid, lockItem, lockItems, lockLoadoutItems, lockMatchItems, addStack, type PlannedMove } from "./transition";
@@ -443,6 +444,9 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
         );
       } else if (d.cat === "junk") {
         junk.push(s);
+      } else if (d.cat === "resource") {
+        // WP-10: resources are never stash stacks — the book carries them (report.resources, below).
+        continue;
       } else if (!guest && s.qty > 0 && Number.isSafeInteger(s.qty)) {
         await addStack(tx, user!.id, d.id, s.qty);
       }
@@ -458,6 +462,10 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
       destroy.push({ id: s.uid, reportedPct: 0, reason: wornOut.has(s.uid.toLowerCase()) ? "wear_zero" : "armor_zero", refId: ref });
     }
     skipped.push(...(await destroyInRaid(tx, report.matchId, destroy)).skipped);
+    // WP-10 (HW §9.9): the resource book — an extract stashes the stacks carried out (a guest keeps none: they burn with
+    // the room), a death breaks what the report says broke (the rest stays in the body, in this room).
+    if (report.exit === "extract" && report.resources?.length && !guest) await extractResources(tx, report, now);
+    if (report.resBroken?.length) await breakResources(tx, report.matchId, report.resBroken, now);
 
     // Junk autosell with the dog-tag rules (registered extractors only; guests see the plain amount).
     let sale: { total: number; lines: JunkSellLine[] };
@@ -1189,6 +1197,9 @@ export async function applyEnd(db: Db, report: MatchEndReport, now = new Date())
       );
     }
     const sweep = await destroyInRaid(tx, report.matchId, rest.map((it) => ({ id: it.id, reason: "sweep", refId: report.matchId })));
+    // WP-10 (HW §9.9): every resource unit still in this room is destroyed — `expire` for what the room says expired on
+    // the ground or with a body, `mia` for the rest (units carried to other rooms or stashed live on).
+    await endRoomResources(tx, report.matchId, report.resExpired ?? [], now);
 
     const stray = await tx
       .update(raidEntries)
@@ -1643,4 +1654,6 @@ async function voidRaidTx(tx: Tx, matchId: string, now: Date): Promise<void> {
     .set({ status: "voided", settledAt: now })
     .where(and(eq(raidEntries.matchId, matchId), eq(raidEntries.status, "active")));
   await tx.update(raids).set({ status: "voided", settledAt: now }).where(eq(raids.matchId, matchId));
+  // WP-10 (HW §9.9, §9.12): the room's resource units → void, its event → VOID (units elsewhere are untouched).
+  await voidRoomResources(tx, matchId, now);
 }

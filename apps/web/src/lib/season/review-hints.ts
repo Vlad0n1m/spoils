@@ -8,6 +8,7 @@
  */
 import type { Db, Tx } from "../inventory/db";
 import type { SeasonInfo } from "./config";
+import { resourceUnitReview } from "./resource-review";
 
 export interface ResourceUnitCheck {
   /** Who registered it (a package name, for the review's hint). */
@@ -17,5 +18,5 @@ export interface ResourceUnitCheck {
 }
 
 export const RESOURCE_UNIT_CHECKS: readonly ResourceUnitCheck[] = [
-  // WP-10: { by: "WP-10", run: resourceUnitReview },
+  { by: "WP-10", run: resourceUnitReview },
 ];
