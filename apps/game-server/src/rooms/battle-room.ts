@@ -47,6 +47,7 @@ import { activeAdmitter } from "../world/admission.js";
 import type { TileCreateOptions } from "../world/tile-directory.js";
 import { hostIdentity } from "../world/host.js";
 import { startShardReplay } from "../world/replay-upload.js";
+import { TickerOutbox, withTicker } from "../world/feed-relay.js";
 import type { ReplayRecorder } from "../sim/replay-recorder.js";
 import { trackTelemetry, type TelemetryTracker } from "../sim/telemetry.js";
 import { MessageRing, crashReport, installCrashRingLog, registerRing, reportTickCrash, tickCrashDue } from "./message-ring.js";
@@ -233,6 +234,8 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
   /** WP-13 (A-10): the last client frames, logged on a crash or a failed tick (message-ring.ts). */
   private ring: MessageRing | null = null;
   private releaseRing: (() => void) | null = null;
+  /** WP-14 (HW §11.1): the raid ticker's lines for the next `ev` batches — feed relay, tile lines, event plans (world/feed-relay.ts). */
+  readonly ticker = new TickerOutbox();
 
   get disposed(): boolean {
     return this.disposedFlag;
@@ -594,9 +597,10 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     // Watched mates get a batch built even when they are not connected themselves (spectate.ts).
     for (const { target } of this.spectating.values()) if (!this.byRoster.has(target)) recipients.push(target);
     const batches = buildBatches(this.match, events, recipients);
+    const ticker = this.ticker.take(this.match.tile ? events : null);
     for (const [r, client] of this.byRoster) {
       const watched = this.spectating.get(r);
-      const batch = watched ? spectatorBatch(batches.get(r), batches.get(watched.target)) : batches.get(r);
+      const batch = withTicker(watched ? spectatorBatch(batches.get(r), batches.get(watched.target)) : batches.get(r), ticker);
       if (batch) client.send(S2C.EV, batch);
     }
     for (const ev of events) {

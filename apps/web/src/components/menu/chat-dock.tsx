@@ -19,27 +19,34 @@
  *  - Chat settings (the gear, registered players): «Hide my name in the world feed» and the blocked players with
  *    Unblock (a blocked player's lines are cut on the server, so their line menu is gone: this is the way back).
  *  - The Feed tab shows once the world feed has a line (on Steppe nothing writes it yet: HW §11.7).
+ *  - `World feed in raid` (the raid ticker's switch, this device: game/feed-ticker.ts) sits in Chat settings — for
+ *    guests too, the gear shows them only this — and under the Feed tab.
+ *  - GuildChat (WP-14 client): the Guild panel's Chat tab is this dock's Guild channel in place (the old guild chat and
+ *    its local Mute by nickname are gone; Block is the way): the same client, lines, menu and states; while it is
+ *    mounted the client polls unfolded (on a phone too) and the Guild channel counts as read.
  * Polling runs only while the lobby shows (not in a raid), the tab is visible and the dock is open (on PC
  * the folded dock counts as open: it shows the newest Global line — but starts a poll at most every
  * CHAT.POLL.CLIENT_FOLDED_GAP_MS, and unfolding polls at once). Badges come from /api/party (chat:
  * guild, party, mentions) while it does not run.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { CHAT, chatBadgeText, type ChatChannelKind } from "@extract/shared";
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
-import { ChatClient, type ChatSnapshot } from "@/lib/chat/client";
+import { ChatClient, dockLoop, keyboardSheet, type ChatSnapshot } from "@/lib/chat/client";
 import type { ChatLineDto } from "@/lib/chat/lines";
 import { chatLinks } from "@/lib/chat/links";
 import type { ChannelInfo } from "@/lib/chat/poll";
 import { useParty } from "./party-context";
 import { VerifiedBadge } from "./verified-badge";
+import { setFeedInRaid, useFeedInRaid } from "@/game/feed-ticker";
 
 // ---------------------------------------------------------------------------- shared dock state
 
-type DockState = { open: boolean; tab: ChatChannelKind };
-let dock: DockState = { open: false, tab: "global" };
+/** `embeds` — GuildChat panes mounted (the Guild panel's Chat tab): the client runs for them, unfolded. */
+type DockState = { open: boolean; tab: ChatChannelKind; embeds: number };
+let dock: DockState = { open: false, tab: "global", embeds: 0 };
 const dockSubs = new Set<() => void>();
 const setDock = (p: Partial<DockState>) => {
   dock = { ...dock, ...p };
@@ -86,7 +93,8 @@ function useVisualViewport(): { height: number; top: number } | null {
   useEffect(() => {
     const v = window.visualViewport;
     if (!v) return;
-    const f = () => setVv({ height: v.height, top: v.offsetTop });
+    // Same box, same state: a pan or a pinch fires these often, and GuildChat (up to DOM_MAX_LINES lines) re-renders on each.
+    const f = () => setVv((p) => (p && p.height === v.height && p.top === v.offsetTop ? p : { height: v.height, top: v.offsetTop }));
     f();
     v.addEventListener("resize", f);
     v.addEventListener("scroll", f);
@@ -179,21 +187,31 @@ export function ChatBubble() {
 const OpenLink = createContext<((href: string) => void) | null>(null);
 
 /**
+ * The mounted dock's link opener (the menu's), for a GuildChat pane: it sits in the Guild panel, outside the dock's
+ * OpenLink provider, and its lines' `spoils.gg/g/<TAG>` / `spoils.gg/season` are the same in-app buttons as in the dock.
+ */
+let dockLinkOpener: ((href: string) => void) | null = null;
+const openFromPane = (href: string) => dockLinkOpener?.(href);
+
+/**
  * The chat dock of the lobby (mounted by main-menu.tsx); `hidden` — a raid runs; `onLink` opens a `/play?…`
  * panel href in the menu (false — it is not one).
  */
 export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: string) => boolean }) {
   const { sessionKind, visible, user } = useLobby();
   const desktop = useDesktop();
-  const { open, tab } = useDock();
+  const { open, tab, embeds } = useDock();
   const snap = useChat();
   const client = chatClient();
   const userId = user?.id ?? null;
+  const channel = snap.channels.find((c) => c.kind === tab) ?? null;
+  const guildKey = snap.channels.find((c) => c.kind === "guild")?.key ?? null;
+  const loop = dockLoop({ session: sessionKind, hidden, visible, desktop, open, embeds, tabKey: channel?.key ?? null, guildKey });
 
   // A new account starts over; then the loop runs while the dock is active. One effect: a reset (which stops the
   // loop) must never come after the start of the same account's loop — the user id can arrive after `active`.
   const lastUser = useRef<string | null>(null);
-  const active = sessionKind !== "anon" && !hidden && visible && (desktop || open);
+  const active = loop.active;
   useEffect(() => {
     if (lastUser.current !== userId) {
       lastUser.current = userId;
@@ -203,7 +221,7 @@ export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: s
     else client.stop();
   }, [userId, active, client]);
   // The folded PC dock polls at the folded gap (it shows one Global line); unfolded — every line at once.
-  useEffect(() => client.setFolded(desktop && !open), [desktop, open, client]);
+  useEffect(() => client.setFolded(loop.folded), [loop.folded, client]);
   // Paused because the account polls elsewhere: looking at the dock again resumes it.
   useEffect(() => {
     if (!active || snap.status !== "paused") return;
@@ -229,8 +247,10 @@ export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: s
     };
   }, [active, client]);
 
-  const channel = snap.channels.find((c) => c.kind === tab) ?? null;
-  useEffect(() => client.setActive(open ? (channel?.key ?? null) : null), [open, channel?.key, client]);
+  // The channels read now — every one on screen (dockLoop): the open dock's or drawer's tab and, beside it on PC (the
+  // panel opens on the right, the dock stays in view), a GuildChat pane's Guild channel.
+  const readingKey = loop.reading.join(",");
+  useEffect(() => client.setActive(readingKey ? readingKey.split(",") : null), [readingKey, client]);
 
   // The phone drawer covers the screen: it closes to show the panel. The PC dock stays (under the panel).
   const openLink = useCallback(
@@ -239,6 +259,13 @@ export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: s
     },
     [onLink, desktop],
   );
+
+  useEffect(() => {
+    dockLinkOpener = openLink;
+    return () => {
+      if (dockLinkOpener === openLink) dockLinkOpener = null;
+    };
+  }, [openLink]);
 
   if (sessionKind === "anon" || hidden) return null;
   return (
@@ -338,6 +365,90 @@ function PhoneDrawer({ snap, tab, channel }: { snap: ChatSnapshot; tab: ChatChan
   );
 }
 
+// ---------------------------------------------------------------------------- the Guild panel's chat (WP-14 client)
+
+/**
+ * The Guild channel in place — the Guild panel's Chat tab (components/menu/panels/guild-panel.tsx) instead of the old
+ * guild chat; the panel mounts it only for a member (`guildTag` — their guild now). One client with the dock: while a
+ * pane is mounted the client runs (a phone too, where the dock polls only with its drawer open) and unfolded, and the
+ * Guild channel counts as read (`seen`, the badges). Just joined or created: the server answers the new channel list at
+ * once (membership.ts chatContextChanged); until it is here the pane says `Loading guild chat…` (never `Join a guild`)
+ * and asks again (repoll) every CHAT.CACHE.CHANNELS_MS, and a new guild tag asks at once. On a phone with the keyboard
+ * up the pane becomes a sheet over the visible viewport, the input at its bottom (keyboardSheet; HW §11.6).
+ */
+export function GuildChat({ guildTag }: { guildTag: string }) {
+  const snap = useChat();
+  const client = chatClient();
+  const desktop = useDesktop();
+  const vv = useVisualViewport();
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setDock({ embeds: dock.embeds + 1 });
+    return () => setDock({ embeds: Math.max(0, dock.embeds - 1) });
+  }, []);
+  const channel = snap.channels.find((c) => c.kind === "guild") ?? null;
+  // The list came (the client answered) and has no guild yet: ask again until it does.
+  const pending = !channel && snap.status === "live";
+  useEffect(() => {
+    if (!pending) return;
+    client.repoll();
+    const id = window.setInterval(() => client.repoll(), CHAT.CACHE.CHANNELS_MS);
+    return () => window.clearInterval(id);
+  }, [pending, client]);
+  // Another guild (left one, joined the next): its channel replaces the old one at the next answer — ask now.
+  const lastTag = useRef(guildTag);
+  useEffect(() => {
+    if (lastTag.current === guildTag) return;
+    lastTag.current = guildTag;
+    client.repoll();
+  }, [guildTag, client]);
+  const sheet = keyboardSheet(vv, typeof document === "undefined" ? 0 : document.documentElement.clientHeight, desktop);
+  // The panel's drawer keeps its entry animation's transform, which makes it the box `fixed` is measured from: the sheet
+  // is placed in viewport terms through that box's origin.
+  const box = useRef<HTMLElement>(null);
+  const [origin, setOrigin] = useState({ x: 0, y: 0, w: 0 });
+  const sheetTop = sheet?.top ?? null;
+  const sheetHeight = sheet?.height ?? null;
+  useLayoutEffect(() => {
+    if (sheetTop === null || !box.current) return;
+    const o = fixedOrigin(box.current);
+    setOrigin((p) => (p.x === o.x && p.y === o.y && p.w === o.w ? p : o));
+  }, [sheetTop, sheetHeight]);
+  return (
+    <section
+      ref={box}
+      aria-label="Guild chat"
+      className={clsx(
+        "flex min-h-0 flex-1 flex-col overflow-hidden border-black text-white",
+        sheet ? "fixed z-[60] border-y-[3px] bg-[#0d111b] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]" : "rounded-2xl border-[3px] bg-[#0d111b]/95",
+      )}
+      style={sheet ? { top: sheet.top - origin.y, left: -origin.x, width: origin.w || "100vw", height: sheet.height } : undefined}
+    >
+      <OpenLink.Provider value={openFromPane}>
+        <ChatPanel snap={snap} tab="guild" channel={channel} inputRef={inputRef} only emptyOverride={channel ? undefined : snap.channels.length > 0 ? "Loading guild chat…" : ""} />
+      </OpenLink.Provider>
+    </section>
+  );
+}
+
+/**
+ * Where a `position: fixed` element inside `el`'s ancestors is measured from: the nearest ancestor with a transform,
+ * filter, perspective, backdrop filter, paint containment or such a will-change (it becomes the containing block), else
+ * the viewport; and the viewport's width.
+ */
+function fixedOrigin(el: HTMLElement): { x: number; y: number; w: number } {
+  const w = document.documentElement.clientWidth;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    const bf = (cs as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter || (cs as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter || "none";
+    if (cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none" || bf !== "none" || /paint|layout|strict|content/.test(cs.contain) || /transform|filter|perspective/.test(cs.willChange)) {
+      const r = p.getBoundingClientRect();
+      return { x: r.left + p.clientLeft, y: r.top + p.clientTop, w };
+    }
+  }
+  return { x: 0, y: 0, w };
+}
+
 // ---------------------------------------------------------------------------- the panel (tabs, lines, input)
 
 function ChatPanel({
@@ -348,14 +459,21 @@ function ChatPanel({
   onClose,
   closeLabel,
   phone = false,
+  only = false,
+  emptyOverride,
 }: {
   snap: ChatSnapshot;
   tab: ChatChannelKind;
   channel: ChannelInfo | null;
   inputRef: React.RefObject<HTMLInputElement | null>;
-  onClose: () => void;
-  closeLabel: string;
+  /** The fold / close button; none in a pane (GuildChat). */
+  onClose?: () => void;
+  closeLabel?: string;
   phone?: boolean;
+  /** One channel in place (GuildChat): no tab bar, no close button. */
+  only?: boolean;
+  /** The empty tab's line instead of the usual one (GuildChat before its channel came: not «Join a guild»). */
+  emptyOverride?: string;
 }) {
   const badges = useBadges(snap, chatClient().isRunning);
   const lines = channel ? (snap.lines[channel.key] ?? []) : [];
@@ -371,7 +489,7 @@ function ChatPanel({
     window.setTimeout(() => setNote((n) => (n === t ? null : n)), 3_000);
   }, []);
   const tabs = TABS.map((k) => ({ k, info: snap.channels.find((c) => c.kind === k) ?? null })).filter(
-    ({ k, info }) => k !== "feed" || tab === "feed" || (info !== null && (snap.lines[info.key]?.length ?? 0) > 0),
+    ({ k, info }) => (only ? k === tab : k !== "feed" || tab === "feed" || (info !== null && (snap.lines[info.key]?.length ?? 0) > 0)),
   );
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -384,7 +502,7 @@ function ChatPanel({
               role="tab"
               aria-selected={tab === k}
               disabled={!info && k !== "global" && k !== "feed"}
-              onClick={() => setDock({ tab: k })}
+              onClick={() => (only ? undefined : setDock({ tab: k }))}
               className={clsx(
                 "font-body relative inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2.5 text-[0.8125rem] font-bold",
                 tab === k ? "bg-white/10 text-white" : "text-white/55 hover:text-white",
@@ -396,7 +514,7 @@ function ChatPanel({
             </button>
           ))}
         </nav>
-        {sessionKind === "user" ? (
+        {sessionKind !== "anon" ? (
           <button type="button" onClick={() => setSettings(true)} aria-label="Chat settings" className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10">
             <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
               <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
@@ -405,14 +523,16 @@ function ChatPanel({
             </svg>
           </button>
         ) : null}
-        <button type="button" onClick={onClose} aria-label={closeLabel} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10">
-          <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.4}>
-            {phone ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M6 9l6 6 6-6" />}
-          </svg>
-        </button>
+        {onClose ? (
+          <button type="button" onClick={onClose} aria-label={closeLabel} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10">
+            <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden fill="none" stroke="currentColor" strokeWidth={2.4}>
+              {phone ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M6 9l6 6 6-6" />}
+            </svg>
+          </button>
+        ) : null}
       </header>
       <StatusLine snap={snap} />
-      <Lines lines={lines} kind={tab} gap={channel ? Boolean(snap.gaps[channel.key]) : false} onMenu={setMenu} emptyText={emptyText(tab, channel)} />
+      <Lines lines={lines} kind={tab} gap={channel ? Boolean(snap.gaps[channel.key]) : false} onMenu={setMenu} emptyText={emptyOverride ?? emptyText(tab, channel, snap.channels.length > 0)} />
       {note ? <p className="font-body shrink-0 px-3 py-1 text-[0.8125rem] font-bold text-zooa-lime">{note}</p> : null}
       <Composer
         channel={channel}
@@ -444,7 +564,9 @@ function ChatPanel({
   );
 }
 
-function emptyText(kind: ChatChannelKind, channel: ChannelInfo | null): string {
+/** The empty tab's line; nothing before the first answer (the status line says Loading). */
+function emptyText(kind: ChatChannelKind, channel: ChannelInfo | null, loaded: boolean): string {
+  if (!loaded) return "";
   if (kind === "guild" && !channel) return "Join a guild to chat with it.";
   if (kind === "party" && !channel) return "Get into a party to chat with it.";
   if (kind === "feed") return "World events show up here.";
@@ -527,7 +649,7 @@ function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLi
     >
     <ol className="font-body flex min-h-full flex-col justify-end gap-1 px-3 py-2 text-[0.8125rem] font-bold leading-snug" aria-live="polite">
       {gap ? <li className="text-center text-white/40">Some older messages were skipped.</li> : null}
-      {visible.length === 0 ? <li className="py-6 text-center text-white/45">{emptyText}</li> : null}
+      {visible.length === 0 && emptyText ? <li className="py-6 text-center text-white/45">{emptyText}</li> : null}
       {visible.map((l) => {
         const ago = agoText(l.at, now);
         if (l.kind !== "msg") {
@@ -605,25 +727,29 @@ function Composer({
   const { sessionKind } = useLobby();
 
   if (kind === "feed") {
-    if (sessionKind !== "user") return null;
     return (
-      <label className="font-body flex min-h-[44px] shrink-0 items-center gap-2 border-t border-white/10 px-3 text-[0.8125rem] font-bold text-white/75">
-        <input
-          type="checkbox"
-          className="h-5 w-5 accent-zooa-lime"
-          checked={snap.feedHideName}
-          onChange={async (e) => {
-            const v = e.target.checked;
-            client.setFeedHideName(v);
-            const r = await client.post("/api/chat/settings", { feedHideName: v });
-            if (!r.ok) {
-              client.setFeedHideName(!v);
-              flash(r.message);
-            }
-          }}
-        />
-        Hide my name in the world feed
-      </label>
+      <div className="shrink-0 border-t border-white/10">
+        <RaidFeedSwitch className="px-3" />
+        {sessionKind === "user" ? (
+          <label className="font-body flex min-h-[44px] items-center gap-2 px-3 text-[0.8125rem] font-bold text-white/75">
+            <input
+              type="checkbox"
+              className="h-5 w-5 accent-zooa-lime"
+              checked={snap.feedHideName}
+              onChange={async (e) => {
+                const v = e.target.checked;
+                client.setFeedHideName(v);
+                const r = await client.post("/api/chat/settings", { feedHideName: v });
+                if (!r.ok) {
+                  client.setFeedHideName(!v);
+                  flash(r.message);
+                }
+              }}
+            />
+            Hide my name in the world feed
+          </label>
+        ) : null}
+      </div>
     );
   }
   if (!channel) return null;
@@ -852,8 +978,35 @@ interface BlockRow {
   at: number;
 }
 
-/** Chat settings (registered players): «Hide my name in the world feed» and the blocked players with Unblock. */
+/** The raid ticker's switch (HW §11.1 `World feed in raid: On/Off`; this device, game/feed-ticker.ts). */
+function RaidFeedSwitch({ className }: { className?: string }) {
+  const on = useFeedInRaid();
+  return (
+    <label className={clsx("font-body flex min-h-[44px] items-center gap-2 rounded-lg text-[0.8125rem] font-bold text-white/75", className)}>
+      <input type="checkbox" className="h-5 w-5 accent-zooa-lime" checked={on} onChange={(e) => setFeedInRaid(e.target.checked)} />
+      World feed in raid
+      <span className="ml-auto text-white/45">{on ? "On" : "Off"}</span>
+    </label>
+  );
+}
+
+/**
+ * Chat settings: `World feed in raid` (everyone with a session: guests see only this); registered players also get
+ * «Hide my name in the world feed» and the blocked players with Unblock.
+ */
 function SettingsSheet({ snap, onClose, flash }: { snap: ChatSnapshot; onClose: () => void; flash: (t: string) => void }) {
+  const { sessionKind } = useLobby();
+  if (sessionKind !== "user") {
+    return (
+      <Sheet title="Chat settings" onClose={onClose}>
+        <RaidFeedSwitch className="px-3" />
+      </Sheet>
+    );
+  }
+  return <AccountSettingsSheet snap={snap} onClose={onClose} flash={flash} />;
+}
+
+function AccountSettingsSheet({ snap, onClose, flash }: { snap: ChatSnapshot; onClose: () => void; flash: (t: string) => void }) {
   const client = chatClient();
   const [blocks, setBlocks] = useState<BlockRow[] | null>(null);
   const [max, setMax] = useState<number | null>(null);
@@ -885,6 +1038,7 @@ function SettingsSheet({ snap, onClose, flash }: { snap: ChatSnapshot; onClose: 
   };
   return (
     <Sheet title="Chat settings" onClose={onClose}>
+      <RaidFeedSwitch className="px-3 text-white/85" />
       <label className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-white/85">
         <input
           type="checkbox"

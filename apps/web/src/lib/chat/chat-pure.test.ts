@@ -12,7 +12,7 @@ import { CHAT, chatBadgeText } from "@extract/shared";
 import { ChatBus, type ListenClient } from "./bus";
 import { NO_RESTRICTIONS, effectiveGapMs, globalUnlocked, muteFor, restrictionsOf, slowModeMs, writeState, type ChatContext } from "./channels";
 import { mergeLines } from "./client";
-import { mergedText } from "./feed";
+import { mergedText, newestEventAt } from "./feed";
 import { chatLinks } from "./links";
 import {
   calmCaps,
@@ -393,6 +393,10 @@ describe("misc", () => {
     assert.equal(parseCursors(null).size, 0);
     assert.equal(mergedText("Boss down", 1), "Boss down");
     assert.equal(mergedText("Boss down", 3), "Boss down ×3");
+    // A merged feed line's time for the hosts' raid ticker: the merge when it is later than the publication.
+    assert.equal(newestEventAt(1_000, 9_000), 9_000);
+    assert.equal(newestEventAt(9_000, 1_000), 9_000, "a waiting twin merged before its publication: the publication");
+    for (const bad of [undefined, null, "9000", Number.NaN]) assert.equal(newestEventAt(1_000, bad), 1_000, String(bad));
   });
 });
 

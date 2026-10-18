@@ -19,11 +19,9 @@ import {
 import { useLobby, useNow } from "@/lib/lobby/lobby-context";
 import { panelHref } from "@/lib/lobby/panels";
 import { fmtClockS } from "@/lib/lobby/world-clock";
-import { PRESENCE_LABEL, secondsLeft, socialErrorText } from "@/lib/social/menu";
+import { PRESENCE_LABEL, secondsLeft } from "@/lib/social/menu";
 import type { PartyDto } from "@/lib/social/types";
 import type {
-  GuildChatDto,
-  GuildChatLineDto,
   GuildDto,
   GuildListItemDto,
   GuildLookDto,
@@ -38,6 +36,7 @@ import { playUi } from "@/game/audio/ui-sounds";
 import { onEnterKey } from "@/lib/enter-key";
 import { Paged } from "@/components/paged";
 import { LevelBadge } from "../level-badge";
+import { GuildChat } from "../chat-dock";
 import { useParty, type ActResult } from "../party-context";
 import { CHIP_TONE, PresenceDot } from "./friends-panel";
 import { VerifiedBadge } from "../verified-badge";
@@ -53,7 +52,8 @@ import type { GuildCreateOkBody } from "@/lib/guild/types";
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
 
 const REFRESH_MS = 15_000;
-const MUTED_KEY = "spoils.guild.muted";
+/** The old guild chat's local Mute by nickname (gone with it, HW §11.5): its stored list is cleared once. */
+const OLD_MUTED_KEY = "spoils.guild.muted";
 
 const BTN =
   "font-body inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border-[3px] border-black px-3 text-sm font-bold shadow-[0_3px_0_#000] transition-[transform,box-shadow] active:translate-y-[2px] active:shadow-[0_1px_0_#000] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70 disabled:cursor-not-allowed disabled:opacity-60";
@@ -75,29 +75,13 @@ const MODE_HINT: Record<GuildJoinMode, string> = {
 type Run = (action: string, body?: Record<string, unknown>) => Promise<ActResult>;
 type RunParty = (action: string, body?: Record<string, unknown>) => Promise<ActResult>;
 
-/** Mute is the viewer's own (docs/GUILDS.md): nicknames hidden in this browser's guild chat. */
-function readMuted(): string[] {
-  try {
-    const v = JSON.parse(window.localStorage.getItem(MUTED_KEY) ?? "[]") as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 200) : [];
-  } catch {
-    return [];
-  }
-}
-function writeMuted(list: string[]) {
-  try {
-    window.localStorage.setItem(MUTED_KEY, JSON.stringify(list));
-  } catch {
-    // Private mode: the mute lasts until the page reloads.
-  }
-}
-
 /**
  * Guild (menu panel, drawer from the right; docs/GUILDS.md layer 1). Guild tab: without a guild —
  * invites, Create ($10 in SPOILS: an order holds the name and tag, the payment founds the guild), search
  * and the open guilds list; with one — the header, members with
  * presence and one-tap party actions (Invite to party / Ask to join), member tools by role, the invite
- * link and Leave. Chat tab: the guild chat (polled every few seconds, Mute / Report / Delete). Manage
+ * link and Leave. Chat tab: the chat dock's Guild channel in place (chat-dock.tsx GuildChat, WP-14: one chat client,
+ * the line menu — Mention, Invite to party, Block, Report, Delete; the local Mute by nickname is gone). Manage
  * tab: requests and invites (officers), settings and Disband (leader). Season tab (season-tab.tsx): the
  * season pass and the guild's season points. «Verified» checks (the season pass) next to nicknames.
  * Registered users only; no
@@ -110,6 +94,14 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
   const [error, setError] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const seq = useRef(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.removeItem(OLD_MUTED_KEY);
+    } catch {
+      // Storage blocked: nothing was kept either.
+    }
+  }, []);
 
   const load = useCallback(async () => {
     const my = ++seq.current;
@@ -177,7 +169,7 @@ export function GuildPanel({ tab, onTab }: { tab: string; onTab: (t: string) => 
         )
       ) : tab === "chat" ? (
         guild ? (
-          <ChatTab guild={guild} onError={(t) => say({ ok: false, message: t })} />
+          <GuildChat guildTag={guild.tag} />
         ) : (
           <NoGuildHint text="Join or create a guild to chat with it." onGuild={() => onTab("guild")} />
         )
@@ -891,211 +883,6 @@ function MemberRow({
         )}
       </span>
     </Row>
-  );
-}
-
-// ---------------------------------------------------------------------------- chat
-
-function ChatTab({ guild, onError }: { guild: GuildDto; onError: (text: string) => void }) {
-  const { visible } = useLobby();
-  const { reload: reloadParty } = useParty();
-  const [lines, setLines] = useState<GuildChatLineDto[]>([]);
-  const [canModerate, setCanModerate] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [muted, setMuted] = useState<string[]>([]);
-  const [open, setOpen] = useState<number | null>(null);
-  const last = useRef(0);
-  const box = useRef<HTMLOListElement>(null);
-  const stick = useRef(true);
-  const inputId = useId();
-
-  useEffect(() => setMuted(readMuted()), []);
-  // A new guild (left one, joined another): start over.
-  useEffect(() => {
-    last.current = 0;
-    setLines([]);
-    setLoaded(false);
-  }, [guild.tag]);
-
-  const poll = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/guild/chat?after=${last.current}`, { credentials: "include", cache: "no-store" });
-      const body = (await res.json().catch(() => null)) as GuildChatDto | null;
-      if (!res.ok || !body || !Array.isArray(body.messages)) return;
-      setCanModerate(body.canModerate);
-      setLoaded(true);
-      if (body.messages.length === 0) return;
-      const max = body.messages[body.messages.length - 1]!.id;
-      if (max > last.current) {
-        last.current = max;
-        setLines((prev) => [...prev, ...body.messages.filter((m) => !prev.some((p) => p.id === m.id))].slice(-GUILD.CHAT_KEEP));
-        void reloadParty();
-      }
-    } catch {
-      // The next poll tries again.
-    }
-  }, [reloadParty]);
-
-  useEffect(() => {
-    if (!visible) return;
-    void poll();
-    const id = window.setInterval(() => void poll(), GUILD.CHAT_POLL_MS);
-    return () => window.clearInterval(id);
-  }, [visible, poll]);
-
-  // Keep the newest line in view unless the reader scrolled up.
-  useEffect(() => {
-    const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [lines]);
-
-  const send = async () => {
-    const t = text.trim();
-    if (!t || sending) return;
-    setSending(true);
-    try {
-      const res = await fetch("/api/guild/chat", {
-        method: "POST",
-        credentials: "include",
-        cache: "no-store",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: t }),
-      });
-      if (res.ok) {
-        setText("");
-        stick.current = true;
-        await poll();
-      } else {
-        onError(socialErrorText(res.status, await res.json().catch(() => null)));
-      }
-    } catch {
-      onError(socialErrorText(0, null));
-    }
-    setSending(false);
-  };
-
-  const lineAction = async (action: "chat-delete" | "chat-report", id: number) => {
-    try {
-      const res = await fetch(`/api/guild/${action}`, {
-        method: "POST",
-        credentials: "include",
-        cache: "no-store",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-      const body = (await res.json().catch(() => null)) as { message?: string } | null;
-      if (!res.ok) onError(socialErrorText(res.status, body));
-      else if (action === "chat-delete") setLines((prev) => prev.filter((l) => l.id !== id));
-      else onError(body?.message ?? "Reported.");
-    } catch {
-      onError(socialErrorText(0, null));
-    }
-    setOpen(null);
-  };
-  const toggleMute = (nick: string) => {
-    const next = muted.includes(nick) ? muted.filter((n) => n !== nick) : [...muted, nick];
-    setMuted(next);
-    writeMuted(next);
-    setOpen(null);
-  };
-
-  const shown = useMemo(() => lines.filter((l) => l.kind === "system" || !muted.includes(l.nickname)), [lines, muted]);
-  const hidden = lines.length - shown.length;
-
-  return (
-    <>
-      <ol
-        ref={box}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-        }}
-        className="font-body flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain rounded-2xl border-[3px] border-black bg-[#0f131c]/95 p-2 text-sm"
-        aria-label="Guild chat"
-        aria-live="polite"
-        aria-busy={!loaded}
-      >
-        {loaded && shown.length === 0 && <li className="m-auto text-white/60">No messages yet. Say hi to your guild!</li>}
-        {shown.map((l) =>
-          l.kind === "system" ? (
-            <li key={l.id} className="px-1 text-center text-xs italic text-white/55">
-              {l.body}
-            </li>
-          ) : (
-            <li key={l.id} className={clsx("group rounded-lg px-1.5 py-0.5", l.mine ? "bg-zooa-lime/10" : "hover:bg-white/[0.04]")}>
-              <button
-                type="button"
-                onClick={() => setOpen(open === l.id ? null : l.id)}
-                className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zooa-lime/70"
-                aria-expanded={open === l.id}
-              >
-                <b className={clsx("font-display tracking-wide", l.mine ? "text-zooa-lime" : "text-sky-200")}>{l.nickname}</b>
-                <span className="ml-1.5 text-[0.7rem] tabular-nums text-white/40">
-                  {new Date(l.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                </span>
-                <span className="block break-words text-white/90">{l.body}</span>
-              </button>
-              {open === l.id && (
-                <span className="mt-1 flex flex-wrap gap-1.5">
-                  {!l.mine && (
-                    <button type="button" onClick={() => toggleMute(l.nickname)} className={clsx(BTN_WHITE, "min-h-9 text-xs")}>
-                      Mute {l.nickname}
-                    </button>
-                  )}
-                  {!l.mine && (
-                    <button type="button" onClick={() => void lineAction("chat-report", l.id)} className={clsx(BTN_DARK, "min-h-9 text-xs")}>
-                      Report
-                    </button>
-                  )}
-                  {canModerate && (
-                    <button type="button" onClick={() => void lineAction("chat-delete", l.id)} className={clsx(BTN_RED, "min-h-9 text-xs")}>
-                      Delete
-                    </button>
-                  )}
-                </span>
-              )}
-            </li>
-          ),
-        )}
-      </ol>
-      {hidden > 0 && (
-        <p className="font-body shrink-0 text-xs text-white/60">
-          {hidden} hidden from muted players ·{" "}
-          <button
-            type="button"
-            className="underline underline-offset-2"
-            onClick={() => {
-              setMuted([]);
-              writeMuted([]);
-            }}
-          >
-            Unmute all
-          </button>
-        </p>
-      )}
-      {/* No <form>: the iDos frame drops form submits (lib/enter-key.ts). */}
-      <div className="flex shrink-0 gap-2">
-        <label htmlFor={inputId} className="sr-only">
-          Message to your guild
-        </label>
-        <input
-          id={inputId}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onEnterKey(() => void send())}
-          placeholder="Message your guild"
-          autoComplete="off"
-          maxLength={GUILD.CHAT_MAX_CHARS}
-          enterKeyHint="send"
-          className={clsx(INPUT, "flex-1")}
-        />
-        <button type="button" onClick={() => void send()} disabled={sending || text.trim().length === 0} className={clsx(BTN_LIME, "min-h-12 px-4 text-base short:min-h-10")}>
-          Send
-        </button>
-      </div>
-    </>
   );
 }
 

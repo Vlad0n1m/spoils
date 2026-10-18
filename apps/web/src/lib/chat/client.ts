@@ -41,6 +41,54 @@ export interface SendOutcome {
   sanctionId?: number;
 }
 
+/** What the lobby shows of the chat now (components/menu/chat-dock.tsx). */
+export interface DockView {
+  session: "anon" | "guest" | "user";
+  /** A raid runs (the lobby is hidden). */
+  hidden: boolean;
+  /** The browser tab is visible. */
+  visible: boolean;
+  /** The PC layout: the dock is always on screen (folded or open). */
+  desktop: boolean;
+  /** The dock (PC) or the drawer (phone) is open. */
+  open: boolean;
+  /** GuildChat panes mounted: the Guild panel's Chat tab shows the Guild channel in place. */
+  embeds: number;
+  /** The channel key of the dock's tab and of the Guild channel (null while unknown). */
+  tabKey: string | null;
+  guildKey: string | null;
+}
+
+/**
+ * The dock's loop rule (HW §11.2, §11.6, §11.7): the client runs in the lobby on a visible tab when the PC dock shows
+ * (folded or open), the drawer is open or a GuildChat pane is mounted (a phone too); it polls folded only for the
+ * folded PC dock with no pane. `reading` — every channel on screen now: on PC the Guild panel opens on the right and
+ * the open dock stays in view at the bottom left, so both the dock's tab and the pane's Guild channel are read; on a
+ * phone the open drawer covers the panel, so only its tab is.
+ */
+export function dockLoop(v: DockView): { active: boolean; folded: boolean; reading: string[] } {
+  const embedded = v.embeds > 0;
+  const reading: string[] = [];
+  if (v.open && v.tabKey) reading.push(v.tabKey);
+  if (embedded && (v.desktop || !v.open) && v.guildKey && !reading.includes(v.guildKey)) reading.push(v.guildKey);
+  return {
+    active: v.session !== "anon" && !v.hidden && v.visible && (v.desktop || v.open || embedded),
+    folded: v.desktop && !v.open && !embedded,
+    reading,
+  };
+}
+
+/**
+ * Where the Guild panel's chat (chat-dock.tsx GuildChat) sits on a phone while the on-screen keyboard is up (HW §11.6:
+ * the input stays at the bottom and follows visualViewport): a fixed sheet over the visible viewport (`vv`), or null —
+ * in place (PC; no keyboard; a webview that shrinks the layout itself, where the panel already fits). `layoutHeight` —
+ * the layout viewport (document.documentElement.clientHeight), which the keyboard does not shrink on iOS or Chrome.
+ */
+export function keyboardSheet(vv: { height: number; top: number } | null, layoutHeight: number, desktop: boolean): { top: number; height: number } | null {
+  if (desktop || !vv || !(layoutHeight > 0) || !(vv.height > 0)) return null;
+  return layoutHeight - vv.height >= CHAT.UI.KEYBOARD_MIN_PX ? { top: Math.max(0, vv.top), height: vv.height } : null;
+}
+
 const EMPTY: ChatSnapshot = { status: "idle", channels: [], lines: {}, gaps: {}, unread: {}, viewed: {}, feedHideName: false, guest: false };
 
 const realSleep = (ms: number, signal?: AbortSignal) =>
@@ -90,7 +138,11 @@ export class ChatClient {
   private lastStart = Number.NEGATIVE_INFINITY;
   private backoff = 0;
   private netFails = 0;
-  /** refresh() aborted the waiting poll: not a failure, poll again. */
+  /**
+   * refresh() / repoll() aborted the poll in flight: its end is not a failure, poll again. Set only while a poll is in
+   * flight (`ctrl`) and cleared at the next poll's start: a call between polls (the gap, a backoff) must not turn the
+   * next poll's real network failure into a silent retry.
+   */
   private refreshing = false;
   /**
    * The current wait: stop() ends any, kick() a backoff or retryInMs one (never the 1 s gap between polls),
@@ -99,7 +151,7 @@ export class ChatClient {
   private nap: { ctrl: AbortController; kickable: boolean; gap: boolean } | null = null;
   /** The PC dock is folded: polls start CHAT.POLL.CLIENT_FOLDED_GAP_MS apart. */
   private folded = false;
-  private active: string | null = null;
+  private active = new Set<string>();
   private readonly seenSent = new Map<string, number>();
   private loopDone: Promise<void> | null = null;
 
@@ -127,14 +179,27 @@ export class ChatClient {
     for (const f of this.subs) f();
   }
 
-  /** The tab the player looks at: its unread count clears, its newest line is reported as read. */
-  setActive(channel: string | null): void {
-    this.active = channel;
-    if (!channel) return;
-    const patch: Partial<ChatSnapshot> = {};
-    if ((this.snap.unread[channel] ?? 0) > 0) patch.unread = { ...this.snap.unread, [channel]: 0 };
-    if (!this.snap.viewed[channel]) patch.viewed = { ...this.snap.viewed, [channel]: true };
-    if (Object.keys(patch).length) this.set(patch);
+  /**
+   * The channels the player looks at now (the dock's tab, the Guild panel's chat — dockLoop `reading`): their unread
+   * counts clear, their newest lines are reported as read.
+   */
+  setActive(channels: string | readonly string[] | null): void {
+    const list = channels === null ? [] : typeof channels === "string" ? [channels] : channels;
+    this.active = new Set(list);
+    const unread = { ...this.snap.unread };
+    const viewed = { ...this.snap.viewed };
+    let changed = false;
+    for (const ch of list) {
+      if ((unread[ch] ?? 0) > 0) {
+        unread[ch] = 0;
+        changed = true;
+      }
+      if (!viewed[ch]) {
+        viewed[ch] = true;
+        changed = true;
+      }
+    }
+    if (changed) this.set({ unread, viewed });
   }
 
   get isRunning(): boolean {
@@ -192,6 +257,17 @@ export class ChatClient {
     }
   }
 
+  /**
+   * The waiting poll ends now and the next one starts after the usual gap, cursors kept (the Guild panel's chat when the
+   * account's guild channel is not in the list yet: the server answers the new list to a new poll — WP-14 client).
+   */
+  repoll(): void {
+    if (this.ctrl && !this.ctrl.signal.aborted) {
+      this.refreshing = true;
+      this.ctrl.abort();
+    }
+  }
+
   /** A block: the player's lines leave every tab at once (the server cuts the next ones). */
   dropAuthor(nick: string): void {
     const n = nick.toLowerCase();
@@ -215,15 +291,16 @@ export class ChatClient {
   }
 
   private seenParam(): string {
-    const ch = this.active;
-    if (!ch) return "";
-    const lines = this.snap.lines[ch];
-    const newest = lines?.length ? lines[lines.length - 1]!.id : 0;
-    if (newest > (this.seenSent.get(ch) ?? 0)) {
-      this.seenSent.set(ch, newest);
-      return `&seen=${encodeURIComponent(`${ch}@${newest}`)}`;
+    const seen: string[] = [];
+    for (const ch of this.active) {
+      const lines = this.snap.lines[ch];
+      const newest = lines?.length ? lines[lines.length - 1]!.id : 0;
+      if (newest > (this.seenSent.get(ch) ?? 0)) {
+        this.seenSent.set(ch, newest);
+        seen.push(`${ch}@${newest}`);
+      }
     }
-    return "";
+    return seen.length ? `&seen=${encodeURIComponent(seen.join(","))}` : "";
   }
 
   private apply(r: PollResult): void {
@@ -236,7 +313,7 @@ export class ChatClient {
       if (page.gap) gaps[ch] = true;
       const before = lines[ch] ?? [];
       lines[ch] = mergeLines(before, page.lines);
-      if (!first && ch !== this.active) {
+      if (!first && !this.active.has(ch)) {
         const fresh = page.lines.filter((l) => !l.mine && l.kind !== "system" && !before.some((b) => b.id === l.id)).length;
         if (fresh > 0) unread[ch] = (unread[ch] ?? 0) + fresh;
       }
@@ -246,9 +323,11 @@ export class ChatClient {
       patch.channels = r.info.channels;
       patch.feedHideName = r.info.feedHideName;
       patch.guest = r.info.guest;
-      // A channel left (guild, party): forget it.
+      // A channel left (guild, party): forget it — its cursor, and its unread count, which would still add to the tab's
+      // badge (chat-dock.tsx useBadges counts by kind) once the next party or guild is joined.
       const keep = new Set(r.info.channels.map((c) => c.key));
       for (const k of [...this.cursors.keys()]) if (!keep.has(k)) this.cursors.delete(k);
+      for (const k of Object.keys(unread)) if (!keep.has(k)) delete unread[k];
     }
     this.set(patch);
   }
@@ -281,6 +360,7 @@ export class ChatClient {
       this.lastStart = this.now();
       const ctrl = new AbortController();
       this.ctrl = ctrl;
+      this.refreshing = false;
       const after = [...this.cursors].map(([k, v]) => `${k}@${v}`).join(",");
       // After a failure the first poll answers at once (wait=0): the dock shows `live` as soon as the server is back,
       // not after a long-poll of silence.
@@ -292,6 +372,7 @@ export class ChatClient {
         res = await this.fetchImpl(url, { credentials: "include", cache: "no-store", signal: ctrl.signal });
       } catch {
         // No answer at all: the network (or netDown()), or refresh().
+        if (this.ctrl === ctrl) this.ctrl = null;
         if (!alive()) break;
         if (this.refreshing) {
           this.refreshing = false;
@@ -311,7 +392,14 @@ export class ChatClient {
       }
       let body: PollResult | null = null;
       if (res.ok) body = (await res.json().catch(() => null)) as PollResult | null;
+      // The poll is over: refresh() / repoll() from here on aim at the next one (they abort only a poll in flight).
+      if (this.ctrl === ctrl) this.ctrl = null;
       if (!alive()) break;
+      // refresh() / repoll() aimed at this request: its end is no failure; the flag never outlives the request.
+      if (this.refreshing) {
+        this.refreshing = false;
+        if (!body) continue;
+      }
       if (!body) {
         this.fail("reconnecting");
         await this.wait(this.backoff, true);

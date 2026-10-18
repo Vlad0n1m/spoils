@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, parseChatChannel, slowModeLabel, tileTickerText } from "./chat.js";
+import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, isFeedKind, isTileTickerKind, parseChatChannel, parseTickerLine, slowModeLabel, tickerAge, tileTickerLine, tileTickerText } from "./chat.js";
 
 test("chat: channel keys round-trip", () => {
   assert.equal(chatChannelKey("global", "eu1"), "g:eu1");
@@ -55,4 +55,32 @@ test("chat: slow mode line from the gap — off, auto steps, manual up to MANUAL
   assert.equal(slowModeLabel(chatSlowMs(0, 30, 0)), "Slow mode: 10s");
   assert.equal(slowModeLabel(CHAT.SLOW.MANUAL_MAX_MS * 5), `Slow mode: ${CHAT.SLOW.MANUAL_MAX_MS / 1000}s`);
   assert.equal(slowModeLabel(1_500), "Slow mode: 2s");
+});
+
+test("chat: raid ticker lines — the room's own from the book, the wire checked (WP-14 client, HW §11.1)", () => {
+  assert.deepEqual(tileTickerLine("event_soon", { event: "Oil pump", time: "1:00" }), { k: "event_soon", t: "Oil pump starts in 1:00" });
+  assert.deepEqual(tileTickerLine("boss_awake"), { k: "boss_awake", t: "Boss is awake" });
+  assert.ok(isFeedKind("boss_killed") && !isFeedKind("airdrop") && !isFeedKind("toString"));
+  assert.ok(isTileTickerKind("airdrop") && !isTileTickerKind("base_level") && !isTileTickerKind("constructor"));
+  // Off the wire: a known kind and a non-empty text, white space folded, cut to MAX_CHARS.
+  assert.deepEqual(parseTickerLine({ k: "base_level", t: "  [ABC] base  reached level 3 " }), { k: "base_level", t: "[ABC] base reached level 3" });
+  assert.equal(parseTickerLine({ k: "chat", t: "hello" }), null, "no free text: an unknown kind is not a ticker line");
+  assert.equal(parseTickerLine({ k: "airdrop", t: "   " }), null);
+  assert.equal(parseTickerLine({ k: "airdrop" }), null);
+  assert.equal(parseTickerLine("Supply drop incoming"), null);
+  assert.equal(parseTickerLine(null), null);
+  assert.equal(parseTickerLine({ k: "server_opened", t: "x".repeat(CHAT.TICKER.MAX_CHARS * 2) })!.t.length, CHAT.TICKER.MAX_CHARS);
+  // The ticker shows fewer lines than it queues on a phone, and holds a line shorter than it lets one wait.
+  assert.ok(CHAT.TICKER.LINES <= CHAT.TICKER.LINES_PC && CHAT.TICKER.HOLD_MS < CHAT.TICKER.DROP_OLDER_MS);
+  // A feed line keeps its id (W's merge «… ×2» replaces it on the client); a tile line or a bad id carries none.
+  assert.deepEqual(parseTickerLine({ k: "boss_killed", t: "Rook killed the Warden", i: 42 }), { k: "boss_killed", t: "Rook killed the Warden", i: 42 });
+  for (const i of [0, -3, 1.5, "42", Number.NaN, 2 ** 60]) assert.equal("i" in parseTickerLine({ k: "boss_killed", t: "x", i })!, false, String(i));
+  assert.equal("i" in parseTickerLine({ k: "airdrop", t: "Supply drop incoming", i: 7 })!, false);
+  // A revision of a merged feed line can still arrive after the first one left the screen: SEEN_MS outlasts it.
+  assert.ok(CHAT.TICKER.SEEN_MS >= CHAT.FEED_GAP_MS + CHAT.TICKER.DROP_OLDER_MS);
+  // The line's age (`a`, ms since its event): whole ms above 0 kept, on any kind; 0, junk or nothing — no field (age 0).
+  assert.deepEqual(parseTickerLine({ k: "boss_killed", t: "x", i: 42, a: 2_400.6 }), { k: "boss_killed", t: "x", i: 42, a: 2_401 });
+  assert.deepEqual(parseTickerLine({ k: "airdrop", t: "Supply drop incoming", a: 120 }), { k: "airdrop", t: "Supply drop incoming", a: 120 });
+  for (const a of [0, -5, "300", Number.NaN, Number.POSITIVE_INFINITY, null]) assert.equal("a" in parseTickerLine({ k: "airdrop", t: "x", a })!, false, String(a));
+  assert.deepEqual([tickerAge(-1), tickerAge(0), tickerAge(0.4), tickerAge(999.5), tickerAge(Number.NaN)], [0, 0, 0, 1_000, 0]);
 });

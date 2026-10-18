@@ -22,7 +22,7 @@
     (create, join, request, cancel-request, accept-invite, decline-invite, invite, uninvite, accept-request, decline-request,
     kick, promote, demote, transfer, leave, disband, settings, chat-delete, chat-report), `GET /api/guild/search?q=`,
     `GET /api/guild/by-tag/<TAG>` (публично), `GET|POST /api/guild/chat`. Точка Guilds едет в опросе `GET /api/party` (`guild`).
-    С WP-14 (ветка `wp-14-chat-web`) гильдейский чат живёт в общем чате (`guild:<id>`), `/api/guild/chat` — обёртка для старой оболочки.
+    С WP-14 (ветка `wp-14-chat-web`) гильдейский чат живёт в общем чате (`guild:<id>`), `/api/guild/chat` — обёртка для старой оболочки; с WP-14 client (ветка `wp-14-chat-client`) вкладка Chat панели Guild — канал Guild дока (`GuildChat` в `chat-dock.tsx`), бегущая строка рейда — `game/feed-ticker.ts` (хоп её не сбрасывает: один рейд — один тикер; выключатель в попапе динамика — только в рейде); вступление в гильдию и в отряд (и выход, и слияние аккаунтов) будит опрос чата `{ctx}` — вкладки Guild и Party приходят сразу; у склеенной строки ленты время для хостов — время склейки (`meta.lastAt`).
   - `chat` (WP-14, `docs/HEX_WORLD.md` §11, `src/lib/chat`): `GET /api/chat/poll` (long-poll ≤ 25 с всех каналов аккаунта —
     Global, Guild, Party, лента; Postgres LISTEN/NOTIFY, кольцо в памяти процесса), `POST /api/chat/{send,report,block,unblock,
     delete,appeal,settings}`, `GET /api/chat/blocks`; бейджи `chat` в `GET /api/party`; `GET|POST /api/admin/moderation`

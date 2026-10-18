@@ -26,9 +26,11 @@ import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb, TEST_DATABASE_U
 import { currentSeason } from "../season/config";
 import { friendAction } from "../social/friends";
 import { partyAction } from "../social/party";
+import { executeMerge } from "../account/merge";
 import { feedSince, flushFeed } from "./feed";
 import { postFeed } from "../world/events";
 import { upgradeBase } from "../guild/base";
+import { addMember, removeMember } from "../guild/members";
 import { appealChat, decideChatAppeal } from "./appeals";
 import { blockUser, listBlocks, unblockUser } from "./blocks";
 import { chatBadges, loadChatContext, loadSettings, markRead } from "./channels";
@@ -737,6 +739,34 @@ describe("the world feed (HW §11.1)", () => {
     assert.equal((await feedSince(db, "eu1", next.cursor, Date.now())).lines.length, 0);
   });
 
+  test("feedSince: a merged revision's time is the merge, so a merge late in the gap still reaches the raid ticker (WP-14 client review)", async () => {
+    // W merges into a line up to FEED_GAP_MS after its publication; the hosts poll every few seconds and relay only news
+    // younger than CHAT.TICKER.DROP_OLDER_MS by `at` (game-server world/feed-relay.ts). With the first event's time the
+    // revision of a late merge would already be stale by the next poll — the «×2» lost.
+    const world = "mg1";
+    const T = Date.now();
+    const boss = { kind: "boss_killed" as const, world, fields: { nick: "Rook", boss: "Warden", tile: "Ridgeback", tier: "T2" }, tag: "ABC" };
+    const start = await feedSince(db, world, -1, T);
+    await postFeed(db, boss, T);
+    const first = await feedSince(db, world, start.cursor, T + 1);
+    assert.equal(first.lines.length, 1);
+    assert.equal(first.lines[0]!.at, T, "a new line: its publication");
+    const mergeAt = T + CHAT.FEED_GAP_MS - 500;
+    assert.deepEqual((await postFeed(db, boss, mergeAt)).outcome[`sys:${world}`], "merged");
+    const poll = mergeAt + 2_000;
+    const next = await feedSince(db, world, first.cursor, poll);
+    assert.deepEqual(next.lines.map((l) => [l.id, l.text, l.at]), [[first.lines[0]!.id, `${first.lines[0]!.text} ×2`, mergeAt]]);
+    assert.ok(poll - next.lines[0]!.at <= CHAT.TICKER.DROP_OLDER_MS, "fresh for the host's relay");
+    assert.ok(poll - T > CHAT.TICKER.DROP_OLDER_MS, "the first event's time would have been stale");
+    // A waiting twin merged before its publication: the line's time is its publication (the later of the two).
+    await postFeed(db, { kind: "base_level", world, fields: { level: 3 }, tag: "XYZ" }, mergeAt + 1);
+    await postFeed(db, { kind: "base_level", world, fields: { level: 3 }, tag: "XYZ" }, mergeAt + 2);
+    const pub = T + 3 * CHAT.FEED_GAP_MS;
+    assert.equal(await flushFeed(db, `sys:${world}`, pub), 1);
+    const last = await feedSince(db, world, next.cursor, pub + 1);
+    assert.deepEqual(last.lines.map((l) => [l.text, l.at]), [["[XYZ] base reached level 3 ×2", pub]]);
+  });
+
   test("a producer: the guild base upgrade (WP-12) posts base_level to the feed and Global; a failed one posts nothing", async () => {
     const [lead, mem] = [await user(), await user()];
     const gid = await guild("LVL", [lead, "leader"], [mem, "member"]);
@@ -1134,5 +1164,223 @@ describe("races, long lines and lifted auto actions (WP-14 review)", () => {
   test("admin search: a uuid-looking query that is no uuid is a nickname search, not a database error", async () => {
     const admin = await user({ admin: true });
     assert.equal(await searchLines(db, { id: admin.id, nickname: admin.nick }, "-".repeat(36)), null);
+  });
+});
+
+describe("the Guild panel's chat after joining (WP-14 client review)", () => {
+  const who = (u: U) => ({ userId: u.id, nickname: u.nick, guest: false });
+  const cursorsOf = (r: { channels: Record<string, { cursor: number }> }) => new Map(Object.entries(r.channels).map(([k, p]) => [k, p.cursor]));
+
+  test("joining or leaving a guild answers the account's waiting poll at once with the new channel list ({ctx} NOTIFY)", async () => {
+    const hub = new ChatHub(db);
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [a, lead] = [await user(), await user()];
+      const gid = await guild("JNX", [lead, "leader"]);
+      const key = `guild:${gid}`;
+      const first = await hub.poll(who(a), new Map(), 0);
+      assert.ok(!(key in first.channels));
+      // `a` waits with a cached context of no guild (CHAT.CACHE.CHANNELS_MS); the waiting poll listens to no guild channel.
+      const waiting = hub.poll(who(a), cursorsOf(first), 10_000);
+      await sleep(100);
+      const t0 = Date.now();
+      assert.ok(await db.transaction((tx) => addMember(tx, gid, a.id, "member", a.nick, t0)));
+      const r = await waiting;
+      assert.ok(Date.now() - t0 < 2_000, `answered in ${Date.now() - t0} ms`);
+      assert.ok(r.info?.channels.some((c) => c.key === key && c.kind === "guild"), "the new channel list");
+      assert.deepEqual(r.channels[key]?.lines.map((l) => l.text), [`${a.nick} joined`], "with the guild's first page");
+      // Leaving: answered at once too, without the guild.
+      const waiting2 = hub.poll(who(a), cursorsOf(r), 10_000);
+      await sleep(100);
+      const t1 = Date.now();
+      const left = await db.transaction((tx) => removeMember(tx, gid, a.id, "left", t1));
+      assert.ok(left.removed);
+      const r2 = await waiting2;
+      assert.ok(Date.now() - t1 < 2_000, `answered in ${Date.now() - t1} ms`);
+      assert.ok(r2.info && !r2.info.channels.some((c) => c.key === key));
+      // A context change that moves no channel (a sanction, say) wakes the poll without answering it.
+      const waiting3 = hub.poll(who(a), cursorsOf(r2), 1_500);
+      await sleep(100);
+      hub.contextChanged(a.id);
+      const t2 = Date.now();
+      const r3 = await waiting3;
+      assert.ok(Date.now() - t2 > 800, "it kept waiting");
+      assert.equal(Object.values(r3.channels).reduce((n, p) => n + p.lines.length, 0), 0);
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test("the Party channel the same way: inviting (a new party), accepting, leaving, kicking, disbanding and admitting an ask answer the waiting polls at once", async () => {
+    const hub = new ChatHub(db);
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [a, b, c] = [await user(), await user(), await user()];
+      await guild("PTY", [a, "leader"], [b, "member"], [c, "member"]);
+      const party = (r: { info?: { channels: Array<{ key: string; kind: string }> } }) => r.info?.channels.find((c) => c.kind === "party")?.key ?? null;
+      const last = new Map<string, Awaited<ReturnType<typeof hub.poll>>>();
+      for (const u of [a, b]) last.set(u.id, await hub.poll(who(u), new Map(), 0));
+      assert.equal(party(last.get(a.id)!), null);
+      /** `u` waits (its context cached), `act` runs; the poll must answer at once with the new list. */
+      const answered = async (us: U[], act: () => Promise<unknown>, what: string) => {
+        const waits = us.map((u) => hub.poll(who(u), cursorsOf(last.get(u.id)!), 10_000));
+        await sleep(100);
+        const t0 = Date.now();
+        await act();
+        const rs = await Promise.all(waits);
+        for (const [i, u] of us.entries()) {
+          assert.ok(Date.now() - t0 < 2_000, `${what}: ${u.nick} answered in ${Date.now() - t0} ms`);
+          last.set(u.id, rs[i]!);
+        }
+        return rs;
+      };
+      // Inviting without a party makes one for the inviter: its channel comes at once.
+      let pid = "";
+      await answered([a], async () => {
+        const r = await partyAction(db, a.id, "invite", { nickname: b.nick }, Date.now());
+        assert.ok(r.ok, JSON.stringify(r));
+        pid = r.partyId!;
+      }, "invite");
+      assert.equal(party(last.get(a.id)!), `party:${pid}`);
+      // Accepting: the new member's channel at once.
+      await answered([b], async () => assert.ok((await partyAction(db, b.id, "accept", { partyId: pid }, Date.now())).ok), "accept");
+      assert.equal(party(last.get(b.id)!), `party:${pid}`);
+      // Kicked: the channel goes at once — for the kicked one and, the party dissolved (one left), for the leader.
+      await answered([a, b], async () => assert.ok((await partyAction(db, a.id, "kick", { nickname: b.nick }, Date.now())).ok), "kick");
+      assert.equal(party(last.get(a.id)!), null);
+      assert.equal(party(last.get(b.id)!), null);
+      // Again, then leaving: the one who left and the one left behind (dissolved).
+      const again = await partyAction(db, a.id, "invite", { nickname: b.nick }, Date.now());
+      assert.ok((await partyAction(db, b.id, "accept", { partyId: again.ok ? again.partyId! : "" }, Date.now())).ok);
+      for (const u of [a, b]) last.set(u.id, await hub.poll(who(u), cursorsOf(last.get(u.id)!), 0));
+      assert.ok(party(last.get(a.id)!) && party(last.get(b.id)!));
+      await answered([a, b], async () => assert.ok((await partyAction(db, b.id, "leave", {}, Date.now())).ok), "leave");
+      assert.equal(party(last.get(a.id)!), null);
+      assert.equal(party(last.get(b.id)!), null);
+      // Disbanding: everyone's channel at once.
+      const third = await partyAction(db, a.id, "invite", { nickname: b.nick }, Date.now());
+      assert.ok((await partyAction(db, b.id, "accept", { partyId: third.ok ? third.partyId! : "" }, Date.now())).ok);
+      for (const u of [a, b]) last.set(u.id, await hub.poll(who(u), cursorsOf(last.get(u.id)!), 0));
+      await answered([a, b], async () => assert.ok((await partyAction(db, a.id, "disband", {}, Date.now())).ok), "disband");
+      assert.equal(party(last.get(a.id)!), null);
+      assert.equal(party(last.get(b.id)!), null);
+      // "Ask to join" -> Admit: the admitted one's channel at once (the ask alone gives none).
+      const fourth = await partyAction(db, a.id, "invite", { nickname: c.nick }, Date.now());
+      const pid4 = fourth.ok ? fourth.partyId! : "";
+      assert.ok((await partyAction(db, c.id, "accept", { partyId: pid4 }, Date.now())).ok);
+      assert.ok((await partyAction(db, b.id, "ask", { nickname: a.nick }, Date.now())).ok);
+      last.set(b.id, await hub.poll(who(b), cursorsOf(last.get(b.id)!), 0));
+      assert.equal(party(last.get(b.id)!), null, "asking is not joining");
+      await answered([b], async () => assert.ok((await partyAction(db, a.id, "admit", { nickname: b.nick }, Date.now())).ok), "admit");
+      assert.equal(party(last.get(b.id)!), `party:${pid4}`);
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test("an account merge the same way: the party it leaves too small goes at once for the one left, the guild it hands the primary comes at once", async () => {
+    const hub = new ChatHub(db);
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [p, s, c, lead] = [await user(), await user(), await user(), await user()];
+      // p is the primary (more XP, lib/account/merge.ts choosePrimary) with no guild; s is in a guild and leads a party of two.
+      await db.execute(sql`update users set xp = case when id = ${p.id}::uuid then 5000 else 100 end where id in (${p.id}::uuid, ${s.id}::uuid)`);
+      const gid = await guild("MRG", [lead, "leader"], [s, "member"], [c, "member"]);
+      const inv = await partyAction(db, s.id, "invite", { nickname: c.nick }, Date.now());
+      assert.ok(inv.ok, JSON.stringify(inv));
+      const pid = inv.partyId!;
+      assert.ok((await partyAction(db, c.id, "accept", { partyId: pid }, Date.now())).ok);
+      const firstC = await hub.poll(who(c), new Map(), 0);
+      const firstP = await hub.poll(who(p), new Map(), 0);
+      assert.ok(firstC.info?.channels.some((x) => x.key === `party:${pid}`));
+      assert.ok(!firstP.info?.channels.some((x) => x.key === `guild:${gid}`));
+      // Both wait with cached contexts; the merge must answer both at once (not after CHAT.CACHE.CHANNELS_MS).
+      const waitC = hub.poll(who(c), cursorsOf(firstC), 10_000);
+      const waitP = hub.poll(who(p), cursorsOf(firstP), 10_000);
+      await sleep(100);
+      const t0 = Date.now();
+      const m = await executeMerge(db, p.id, s.id);
+      assert.deepEqual([m.primaryId, m.secondaryId], [p.id, s.id]);
+      const [rc, rp] = await Promise.all([waitC, waitP]);
+      assert.ok(Date.now() - t0 < 2_000, `answered in ${Date.now() - t0} ms`);
+      assert.ok(rc.info && !rc.info.channels.some((x) => x.kind === "party"), "the dissolved party's channel is gone");
+      assert.ok(rp.info?.channels.some((x) => x.key === `guild:${gid}` && x.kind === "guild"), "the primary has the guild's channel");
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  /** A hub whose context loads (loadChatContext as is) stop after reading the database while `hold` is set. */
+  const gatedHub = () => {
+    const g: { hold: Promise<void> | null; read: (() => void) | null } = { hold: null, read: null };
+    const hub = new ChatHub(db, Date.now, {
+      loadContext: async (q, w, now, world) => {
+        const c = await loadChatContext(q, w, now, world);
+        if (g.hold) {
+          g.read?.();
+          await g.hold;
+        }
+        return c;
+      },
+    });
+    /** Holds the next loads; resolves once one has read the database, with the release. */
+    const holdNext = () => {
+      let release!: () => void;
+      g.hold = new Promise<void>((r) => (release = r));
+      const read = new Promise<void>((r) => (g.read = r));
+      return { read, release: () => ((g.hold = null), release()) };
+    };
+    return { hub, holdNext };
+  };
+
+  test("a context load that read the database before a guild join committed is not cached (CHAT.CACHE.CHANNELS_MS would hide the guild)", async () => {
+    // No LISTEN here: the `{ctx}` is handed over by hand, so nothing but the cache rule decides.
+    const { hub, holdNext } = gatedHub();
+    const [a, lead] = [await user(), await user()];
+    const gid = await guild("CCH", [lead, "leader"]);
+    const h = holdNext();
+    const loading = hub.context(who(a));
+    await h.read;
+    assert.ok(await db.transaction((tx) => addMember(tx, gid, a.id, "member", a.nick, Date.now())));
+    hub.contextChanged(a.id); // the commit's {ctx} NOTIFY, delivered while the old read is still on its way
+    h.release();
+    assert.equal((await loading).channels.guild, null, "the overlapping load read the old state");
+    assert.equal((await hub.context(who(a))).channels.guild, `guild:${gid}`, "the next one reads again, not the stale cache");
+  });
+
+  test("a poll whose first read overlapped the join's {ctx} (no waiter of it yet to wake) reads again once it waits, and answers at once", async () => {
+    const { hub, holdNext } = gatedHub();
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [a, lead] = [await user(), await user()];
+      const gid = await guild("CPL", [lead, "leader"]);
+      const key = `guild:${gid}`;
+      const first = await hub.poll(who(a), new Map(), 0);
+      assert.ok(!(key in first.channels));
+      let ctxSeen = false;
+      const orig = hub.contextChanged.bind(hub);
+      hub.contextChanged = (id: string) => {
+        orig(id);
+        if (id.toLowerCase() === a.id) ctxSeen = true;
+      };
+      hub.dropContext(a.id); // the next poll loads its context (and is held after reading the old state)
+      const h = holdNext();
+      const waiting = hub.poll(who(a), cursorsOf(first), 4_000);
+      await h.read;
+      const t0 = Date.now();
+      assert.ok(await db.transaction((tx) => addMember(tx, gid, a.id, "member", a.nick, t0)));
+      await until(() => ctxSeen, 3_000);
+      h.release();
+      const r = await waiting;
+      assert.ok(Date.now() - t0 < 2_000, `answered in ${Date.now() - t0} ms, not at the 4 s deadline`);
+      assert.ok(r.info?.channels.some((c) => c.key === key), "with the guild's channel");
+      assert.deepEqual(r.channels[key]?.lines.map((l) => l.text), [`${a.nick} joined`]);
+    } finally {
+      await hub.stop();
+    }
   });
 });

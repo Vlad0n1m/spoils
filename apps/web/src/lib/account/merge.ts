@@ -13,7 +13,7 @@ import { seasonRosterMembers } from "../integrity/membership";
 import { inMergeLock, seasonLocks } from "../integrity/season-clock";
 import { listSeasons, seasonNow, type SeasonInfo } from "../season/config";
 import { boardTopGuildIds } from "../season/points";
-import { mergeChat } from "../chat/membership";
+import { chatContextChanged, mergeChat, partyChatChanged } from "../chat/membership";
 import { lastMemberBlock, removeMember } from "../guild/members";
 
 /**
@@ -475,6 +475,8 @@ async function mergeGuild(tx: Tx, P: string, S: string, now: Date, season: Seaso
   if (s && !p) {
     await tx.execute(sql`update guild_members set user_id = ${P}::uuid where user_id = ${S}::uuid`);
     await tx.execute(sql`update guild_pending_actions set target_id = ${P}::uuid where target_id = ${S}::uuid and status = 'pending'`);
+    // WP-14 client: the primary's Guild tab and the Guild panel's chat get the guild's channel at once (lib/chat/membership.ts).
+    await chatContextChanged(tx, P);
   } else if (s && p) {
     await tx.execute(sql`select 1 from guilds where id = ${s.guild_id}::uuid for update`);
     const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${S}::uuid`);
@@ -576,6 +578,8 @@ async function leaveParties(tx: Tx, S: string, now: Date): Promise<void> {
     const members = Number(c.rows[0]?.members ?? 0);
     const live = Number(c.rows[0]?.live ?? 0);
     if (members === 0 || partyShouldDissolve(members, live)) {
+      // WP-14 client (§5 п. 608): the Party tab of the member left behind goes at once, as in settleParty.
+      await partyChatChanged(tx, id);
       await tx.execute(sql`delete from parties where id = ${id}::uuid`);
       continue;
     }

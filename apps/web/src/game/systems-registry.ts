@@ -26,6 +26,7 @@ import { createWildlifeSystem } from "./world-fx-wildlife";
 import { createObjectivesSystem } from "./objectives";
 import { createGatesSystem } from "./gates-system";
 import { createWipeEscapeSystem } from "./wipe-escape";
+import { createFeedTickerSystem } from "./feed-ticker";
 import type { SystemFactory } from "./systems";
 
 export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
@@ -81,4 +82,6 @@ export const SYSTEM_FACTORIES: readonly SystemFactory[] = [
   () => createGameAudioSystem(),
   // Vibration on phones (damage, hits, kills, loot, extraction, low HP, wipe warning). Draws nothing.
   () => createHapticsSystem(),
+  // WP-14 (HW §11.1): the raid ticker's lines from ev.ticker into the HUD's <FeedTicker/> (feed-ticker.ts). Draws nothing.
+  () => createFeedTickerSystem(),
 ];

@@ -23,6 +23,7 @@ import { areFriends, incomingRequestCount } from "./friends";
 import { guildDot, sameGuild } from "../guild/guild";
 import { blockedEither } from "../chat/blocks";
 import { chatBadges } from "../chat/channels";
+import { chatContextChanged, partyChatChanged } from "../chat/membership";
 import {
   acceptDecision,
   askDecision,
@@ -86,6 +87,7 @@ async function settleParty(tx: Tx, partyId: string, now: number): Promise<number
   await tx.execute(sql`delete from party_requests where party_id = ${partyId}::uuid and expires_at <= ${new Date(now)}`);
   const c = await partyCounts(tx, partyId, now);
   if (c.members === 0 || partyShouldDissolve(c.members, c.liveInvites)) {
+    await partyChatChanged(tx, partyId);
     await tx.execute(sql`delete from parties where id = ${partyId}::uuid`);
     return 0;
   }
@@ -351,7 +353,9 @@ export async function partyAction(
       if (!m) return fail("not_in_party");
       if (m.leaderId !== self) return fail("not_leader");
       await db.transaction(async (tx) => {
-        if (await lockParty(tx, m.partyId)) await tx.execute(sql`delete from parties where id = ${m.partyId}::uuid`);
+        if (!(await lockParty(tx, m.partyId))) return;
+        await partyChatChanged(tx, m.partyId);
+        await tx.execute(sql`delete from parties where id = ${m.partyId}::uuid`);
       });
       return { ok: true, partyId: m.partyId };
     }
@@ -408,6 +412,7 @@ async function invite(db: Db, me: string, nickname: string, now: number): Promis
       partyId = randomUUID();
       await tx.execute(sql`insert into parties (id, leader_id, created_at) values (${partyId}::uuid, ${me}::uuid, ${new Date(now)})`);
       await tx.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${me}::uuid, ${partyId}::uuid, ${new Date(now)})`);
+      await chatContextChanged(tx, me);
     }
     await tx.execute(sql`
       insert into party_invites (party_id, to_id, from_id, created_at, expires_at)
@@ -495,6 +500,7 @@ async function answerAsk(
     await tx.execute(sql`delete from party_invites where party_id = ${m.partyId}::uuid and to_id = ${them}::uuid`);
     await tx.execute(sql`delete from party_requests where from_id = ${them}::uuid`);
     await tx.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${them}::uuid, ${m.partyId}::uuid, ${new Date(now)})`);
+    await chatContextChanged(tx, them);
     return { ok: true, nickname: target.nickname, partyId: m.partyId };
   });
 }
@@ -529,6 +535,7 @@ async function acceptInvite(db: Db, me: string, partyId: string, now: number): P
     await tx.execute(sql`delete from party_invites where party_id = ${partyId}::uuid and to_id = ${me}::uuid`);
     await tx.execute(sql`delete from party_requests where from_id = ${me}::uuid`);
     await tx.execute(sql`insert into party_members (user_id, party_id, joined_at) values (${me}::uuid, ${partyId}::uuid, ${new Date(now)})`);
+    await chatContextChanged(tx, me);
     return { ok: true, partyId };
   });
 }
@@ -552,6 +559,7 @@ async function leave(db: Db, me: string, now: number): Promise<SocialResult<{ pa
     if (!(await lockParty(tx, m.partyId))) return fail("not_in_party");
     const r = await tx.execute(sql`delete from party_members where user_id = ${me}::uuid and party_id = ${m.partyId}::uuid returning user_id`);
     if (r.rows.length === 0) return fail("not_in_party");
+    await chatContextChanged(tx, me);
     // A leader who leaves takes their invites back; settleParty hands the party to the longest member.
     if (m.leaderId === me) await tx.execute(sql`delete from party_invites where party_id = ${m.partyId}::uuid`);
     await settleParty(tx, m.partyId, now);
@@ -590,6 +598,7 @@ async function leaderOnTarget(
       await tx.execute(sql`update party_members set follow = false where user_id = ${them}::uuid`);
     } else {
       await tx.execute(sql`delete from party_members where user_id = ${them}::uuid and party_id = ${m.partyId}::uuid`);
+      await chatContextChanged(tx, them);
       await settleParty(tx, m.partyId, now);
     }
     return { ok: true, nickname: target.nickname, partyId: m.partyId };
