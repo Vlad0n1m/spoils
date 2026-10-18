@@ -11,6 +11,8 @@
  *   3. signed-in player past the first raid (`firstRaidDue: false`): `Drop here` is offered, pressing it
  *      makes PLAY read `PLAY · Mill Creek (T1)` on the world card line (`Drop`); on the phone the card keeps the
  *      tile's whole name and its Preview mark;
+ *   The drop checks of 1–3 run on a T1 the sheet offers `Drop here` on — Mill Creek, or the next open T1 when the
+ *   mock has Mill Creek's entry closed or the tile full in this cycle (selectDropT1);
  *   4. client-config `features.hex` off (HW §15, `?world=live` with a replaced /api/client-config): the Steppe
  *      card, no world API request, key M and `?panel=world` open nothing;
  *   5. a stale explicit pick (`?world=live`, a replaced world map with Mill Creek full): the card says
@@ -235,13 +237,37 @@ function liveWorldHex(over = {}) {
 
 const clientConfig = (hex) => ({ features: { hex, chat: false, territory: false, events: [] }, rulesVersion: "e2e", protocolV: 2 });
 
-async function selectMillCreek(page, dialog) {
-  const target = dialog.locator('[data-hex="1,0"][role="button"]');
+async function selectHex(page, dialog, key) {
+  const target = dialog.locator(`[data-hex="${key}"][role="button"]`);
   await target.scrollIntoViewIfNeeded().catch(() => null);
   const box = await target.boundingBox();
   if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForTimeout(400);
   return target;
+}
+
+const selectMillCreek = (page, dialog) => selectHex(page, dialog, "1,0");
+
+/**
+ * Select a T1 the sheet would offer `Drop here` on (open, entry open, not full — world-map.ts tileSheet
+ * `dropable`), Mill Creek first; its { key, name } or null. The mock rolls a tile's state per cycle (hex-mock.ts:
+ * a T1's entry closes 10 min before its wipe, a busy tile is `full` in ~10 % of cycles), so a fixed tile made
+ * the drop checks depend on the time of day; the open T1s wipe 5 min apart, so one of them is always droppable.
+ */
+async function selectDropT1(page, dialog) {
+  const t1 = await dialog.locator('[data-hex][role="button"]').evaluateAll((els) =>
+    els
+      .map((e) => ({ key: e.getAttribute("data-hex"), label: e.getAttribute("aria-label") ?? "" }))
+      .filter((h) => /^[^,]+, T1, wipe in /.test(h.label))
+      .map((h) => ({ key: h.key, name: h.label.split(", ")[0] })),
+  );
+  t1.sort((a, b) => (a.key === "1,0" ? -1 : b.key === "1,0" ? 1 : 0));
+  for (const h of t1) {
+    await selectHex(page, dialog, h.key);
+    const sheet = await dialog.locator("aside").innerText();
+    if (sheet.includes(h.name) && sheet.includes("Entry open") && !/·\s*full/i.test(sheet)) return h;
+  }
+  return null;
 }
 
 for (const v of VIEWS) {
@@ -272,8 +298,12 @@ for (const v of VIEWS) {
     const sheet = await dialog.locator("aside").innerText();
     check(sheet.includes("Mill Creek"), `${v.name}: the sheet shows Mill Creek`);
     check(sheet.includes("Next wipe at"), `${v.name}: the sheet names the next wipe`);
+    // The reason line stands where `Drop here` would: on a droppable T1 (Mill Creek's entry may be closed now).
+    const gPick = await selectDropT1(page, dialog);
+    check(gPick !== null, `${v.name}: guest — an open T1 with its entry open and room (${gPick?.name ?? "none"})`);
+    const gSheet = await dialog.locator("aside").innerText();
     check((await dialog.getByRole("button", { name: "Drop here" }).count()) === 0, `${v.name}: guest — no Drop here`);
-    check(sheet.includes("Sign in to pick where you drop"), `${v.name}: guest — the sheet says why`);
+    check(gSheet.includes("Sign in to pick where you drop"), `${v.name}: guest — the sheet says why`);
     await shot(page, "world-map-guest", v);
 
     if (!v.mobile) {
@@ -300,7 +330,8 @@ for (const v of VIEWS) {
     const ctx = await contextFor(v, true);
     const page = await ctx.newPage();
     const { dialog } = await openMap(page);
-    await selectMillCreek(page, dialog);
+    const nPick = await selectDropT1(page, dialog);
+    check(nPick !== null, `${v.name}: newcomer — an open T1 with its entry open and room (${nPick?.name ?? "none"})`);
     const sheet = await dialog.locator("aside").innerText();
     check((await dialog.getByRole("button", { name: "Drop here" }).count()) === 0, `${v.name}: newcomer — no Drop here`);
     check(sheet.includes("Extract once to pick where you drop"), `${v.name}: newcomer — the sheet says why`);
@@ -321,25 +352,25 @@ for (const v of VIEWS) {
     check(/^PLAY/.test(playAuto) && /Auto/.test(playAuto), `${v.name}: PLAY reads PLAY · Auto (${playAuto.replace(/\s+/g, " ")})`);
     await shot(page, "lobby-world-card", v);
     const { dialog } = await openMap(page);
-    await selectMillCreek(page, dialog);
+    const pick = (await selectDropT1(page, dialog)) ?? { key: "1,0", name: "Mill Creek" };
     const drop = dialog.getByRole("button", { name: "Drop here" });
-    check((await drop.count()) === 1, `${v.name}: raided player — Drop here offered`);
+    check((await drop.count()) === 1, `${v.name}: raided player — Drop here offered (${pick.name})`);
     await shot(page, "world-map-signed-in", v);
     if ((await drop.count()) === 1) {
       await drop.click();
       await page.waitForTimeout(300);
       check((await dialog.locator("aside").innerText()).includes("PLAY drops you here"), `${v.name}: raided player — the sheet confirms the pick`);
       await page.keyboard.press("Escape");
-      // The toast (`PLAY drops you on Mill Creek`) goes first: the shot shows the lobby itself.
+      // The toast (`PLAY drops you on <tile>`) goes first: the shot shows the lobby itself.
       await page.waitForTimeout(3500);
       const line = await page.locator('section[aria-label="World"]:visible').innerText();
-      check(/DROP\s*Mill Creek/i.test(line), `${v.name}: the world card line reads Drop Mill Creek`);
+      check(new RegExp(`DROP\\s*${pick.name}`, "i").test(line), `${v.name}: the world card line reads Drop ${pick.name}`);
       await playReady(page);
       const playTile = await playText(page);
-      check(/Mill Creek/.test(playTile), `${v.name}: PLAY names the picked tile (${playTile.replace(/\s+/g, " ")})`);
+      check(playTile.includes(pick.name), `${v.name}: PLAY names the picked tile (${playTile.replace(/\s+/g, " ")})`);
       // The tile's whole name on the card (the phone's icon-only map button leaves room), and the Preview mark.
-      const cut = await page.locator('section[aria-label="World"]:visible p span.truncate').first().evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-      check(!cut, `${v.name}: the world card shows the whole tile name`);
+      const nm = await page.locator('section[aria-label="World"]:visible p span.truncate').first().evaluate((el) => ({ need: el.scrollWidth, has: el.clientWidth }));
+      check(nm.need <= nm.has + 1, `${v.name}: the world card shows the whole tile name (${pick.name}: ${nm.need} of ${nm.has} px)`);
       check((await page.locator('section[aria-label="World"]:visible').getByText("Preview", { exact: true }).count()) === 1, `${v.name}: the world card marks preview data`);
       await shot(page, "lobby-drop", v);
     }

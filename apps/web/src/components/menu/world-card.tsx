@@ -109,7 +109,9 @@ function HexWorldCard({ className, onOpenMap }: { className?: string; onOpenMap?
       )}
 
       <div className="flex min-w-0 items-center gap-2 short:gap-1.5">
-        <p className="font-body flex min-w-0 flex-1 items-baseline gap-1.5 truncate text-xs font-bold text-white/70 lg:text-[0.8125rem] short:gap-1">
+        {/* A phone held sideways (`short`) keeps the whole name of the longest T1 (`Northgate Fields`, ≥ 740 px wide):
+            a smaller line, no tier (always T1 here; PLAY below says it) and no dot before the timer. */}
+        <p className="font-body flex min-w-0 flex-1 items-baseline gap-1.5 truncate text-xs font-bold text-white/70 lg:text-[0.8125rem] short:gap-1 short:text-[0.6875rem]">
           {offline ? (
             <>
               World server unreachable
@@ -130,9 +132,16 @@ function HexWorldCard({ className, onOpenMap }: { className?: string; onOpenMap?
                 {drop.kind === "drop" ? "Drop" : drop.kind === "leader" ? "Leader" : "Auto"}
               </span>
               <span className="min-w-0 truncate text-white">
-                {tile.name} <span style={{ color: tv.color }}>{tierName(tile.tier)}</span>
+                {tile.name}
+                <span className="short:hidden">
+                  {" "}
+                  <span style={{ color: tv.color }}>{tierName(tile.tier)}</span>
+                </span>
               </span>
-              <span className={clsx("shrink-0 tabular-nums", tv.wipeSoon ? "text-red-300" : "text-white/80")}>· {tv.timer}</span>
+              <span className={clsx("shrink-0 tabular-nums", tv.wipeSoon ? "text-red-300" : "text-white/80")}>
+                <span className="short:hidden">· </span>
+                {tv.timer}
+              </span>
             </>
           ) : (
             <span>{hex ? "No open entry right now" : "Loading the world…"}</span>
