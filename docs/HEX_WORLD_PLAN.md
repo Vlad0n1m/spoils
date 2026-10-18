@@ -2210,6 +2210,38 @@ e2e в `nginx-colyseus.e2e.test.mjs`; на VPS — `nginx -t` и каталог 
 (падение одного хоста — `reopen_empty` только его тайлов, рестарт web во время хопа, `nginx -t` на версии nginx VPS);
 preflight требует `DATABASE_DIRECT_URL` в production, когда его начнёт читать WP-14; удаление `game-server`/`game_steppe`
 после переключения оболочки (WP-19). Ветка e2e для Linux (`host-gateway`, хосты на `0.0.0.0`) впервые пойдёт в CI.
+**Финал сделан (18.10, ветка `wp-17-infra-final` от `hex-world` после WP-16; не влит, не выкачен).** Решения §5
+п. 111–116 — по умолчанию. Миграции нет (схема не менялась).
+- *Читатель окна обслуживания в `hex-world`* (п. 111): ветка `wp-17-maintenance-web` влита самой веткой (тот же коммит —
+  слияние `main` позже не конфликтует; с ней пришли два коммита `main`: картинка превью и заметка базы знаний).
+  Конфликт в `app/api/world/join/route.ts`: гекс-путь — `hexJoin` (сам закрывает лобби в `closing`/`deploying`), Steppe —
+  `worldJoinUnlessMaintenance`. `lib/world/flags.ts` (WP-7) читает окно разбором и фазами `lib/maintenance/window.ts` —
+  один разбор на весь web. В `main` ветка ещё не влита: для первого окна на Steppe — влить и выкатить до `schedule`.
+- *4 хоста на сервер по тайлам:* `check-hosts.mjs` — blue ровно `h1…hN` (N = `WORLD_HOSTS_PER_SERVER` web, иначе
+  `SERVER.HOSTS`, зеркало `SERVER_HOSTS` с тестом), `WORLD_SERVER_ID` у каждого хоста = сервер его id, `SPOILS_WORLD_ID`
+  web (чат WP-14) = тот же сервер (compose берёт его из `WORLD_SERVER_ID`); устаревшие комментарии compose («no game-server
+  code reads them yet», п. 88) исправлены. `bluegreen.sh status` — тайлы этого сервера по хостам (`world_tiles`, переезды,
+  тайлы на хостах вне карты) и хосты со свежим heartbeat; `up` отказывает (exit 3), если хостов цвета не столько, сколько
+  `world_servers.hosts`.
+- *Путь хоста и адрес оболочки:* `VITE_SPOILS_GAME_SERVER_URL` — голый `ws(s)`-origin, путь `/hN` клиент берёт из
+  `raids.host_path` (`lib/colyseus.ts`); сборка оболочки (`deploy/idos-shell/game-server-url.ts`) отказывает пути, не
+  `ws(s)` и `ws://` на публичный хост; preflight web — то же для `NEXT_PUBLIC_GAME_SERVER_URL` и значений
+  `GAME_SERVER_URL_BY_WORLD`/`_BY_COUNTRY` (битый JSON карты — отказ).
+- *Preflight:* `DATABASE_DIRECT_URL` обязателен в production (его читает шина чата WP-14 `lib/chat/bus.ts`).
+- *Итоговая сверка cron* (`scripts/ci/cron-registry.mjs`): 17 задач; каждый маршрут `app/api/cron/*` — задача обоих
+  реестров, GET за `isCronAuthorized`, `timeoutMs` ≥ `maxDuration`, строка таблицы `knowledge/Сервисы/Cron.md` (в ней не
+  было `guild-recruit-term` и `guild-pending` — добавлены).
+- *nginx на версии VPS:* `nginx -t` всех файлов (`catch-all` + `spoils.conf` + `spoils-idos-redirect.conf`) в `nginx:1.28`
+  (на VPS 1.28, `IDOS_EDITION.md` §9.0.1) — успешно, без `[warn]`; e2e Colyseus переведён на `nginx:1.28-alpine`.
+- *Стенд (локально):* `pnpm stand:hosts` — настоящие `next dev` и два хоста `eu1`: рестарт web — ни одной void-комнаты;
+  `kill -9` хоста — void и пустые reopen только его тайлов (7–16 с), второй хост и его игрок не тронуты, игрок упавшего —
+  снаряжение в схроне, `restarted`, фраза rejoin. Все проверки OK.
+- *Тесты:* `pnpm test:infra`, web — затронутые файлы на своей БД `extract_test_wp_17_infra_final`; числа — в отчёте пакета.
+
+**Осталось после финала:** рестарт web **во время хопа** — после WP-8 (хопов в `hex-world` ещё нет; рестарт web при живых
+комнатах стенд уже проверил); стенд на копии прода и `nginx -t` на самом VPS — репетиция WP-19 (только Влад, не отсюда);
+ветка e2e для Linux впервые пойдёт в CI GitHub (локально — macOS/OrbStack, ветка `host.docker.internal`); влить
+`wp-17-maintenance-web` в `main` до первого окна на Steppe; удаление `game-server`/`game_steppe` — WP-19.
 **Зависит от:** подготовка (compose, nginx, скрипты миграций и окна, CI дрейфа) — ни от чего; финал (4 хоста по тайлам,
 blue/green, сверка cron) — от WP-7. **Параллельно с:** волна 3 — WP-6, WP-7 (только `docker-compose.yml`, nginx, скрипты,
 `OPERATIONS.md`, `SCALING.md`); волна 5 — WP-10, WP-14 (клиент), WP-16.
@@ -2626,7 +2658,8 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
     снаружи. Теперь его обходят, перекатом перепрыгивают, пуля не проходит; «без MOVE-объектов» — кроме трёх укрытий
     (да). Вариант — укрытия без SHOT (декор) или меньше игрока. HW §7.1
 
-**Добавлено при подготовке инфраструктуры (WP-17, 14.10) — ждут подтверждения Влада**
+**Добавлено при подготовке инфраструктуры (WP-17, 14.10) — ждут подтверждения Влада; финал WP-17 (18.10) собран по
+вариантам «(да)»**
 
 111. Читатель окна обслуживания в web пишет WP-17: баннер на `/play` и в оболочке с T−24 ч, с T−55 мин свежий вход —
     503 `maintenance` с фразой для игрока, rejoin и админы проходят. Код — ветка `wp-17-maintenance-web` от `main`, а не

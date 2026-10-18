@@ -7,10 +7,11 @@
 #   maintenance.sh schedule <at> [--short-notice] [--note <text>] [--without-reader] [--replace]
 #                                                  store the window: economy_params key `maintenance`
 #                                                  = {"at","bannerFrom","lobbyCloseAt","note"} + an
-#                                                  admin_audit row. A web reader (GET /api/maintenance;
-#                                                  proposed in HEX_WORLD_PLAN §5 п. 111, NOT on hex-world
-#                                                  or main yet) would show the banner from bannerFrom and
-#                                                  close the lobby from lobbyCloseAt until `cancel`.
+#                                                  admin_audit row. The web's reader (GET /api/maintenance,
+#                                                  lib/maintenance/window.ts; HEX_WORLD_PLAN §5 п. 111: on
+#                                                  hex-world, on main once wp-17-maintenance-web is merged
+#                                                  there) shows the banner from bannerFrom and closes the
+#                                                  lobby from lobbyCloseAt until `cancel`.
 #                                                  schedule probes the running web first and REFUSES
 #                                                  (exit 2, nothing stored) when it has no reader: the
 #                                                  window would close nothing and wait-empty would never

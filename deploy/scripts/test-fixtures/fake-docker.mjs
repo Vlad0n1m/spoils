@@ -14,6 +14,8 @@
 //   heartbeats  { <server id>: fresh room heartbeats }   tileHosts: world_tiles host ids
 //   maintenance stored window or null
 //   tilesLeft   { <server id>: world_tiles rows on it without a move away }
+//   tilesPerHost  ["<host> <n>[ → <next>]", ...]   bluegreen.sh status (world_tiles by host)
+//   worldHosts  { <world server id>: world_servers.hosts }   humans: { <server id>: people in its rooms }
 //   psqlFail    a regex source: a query matching it fails like a lost connection (exit 2, no output)
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -230,6 +232,12 @@ function psql() {
     out(state.rooms?.[m[1]] ?? 0);
   } else if ((m = /from room_heartbeats where server_id = '([^']*)' and at > now\(\) - interval '(\d+) seconds'/.exec(sql))) {
     out(state.heartbeats?.[m[1]] ?? 0);
+  } else if ((m = /select hosts from world_servers where id = '([^']*)'/.exec(sql))) {
+    if (state.worldHosts?.[m[1]] != null) out(state.worldHosts[m[1]]);
+  } else if (/from world_tiles where world_id = '[^']*' group by host_id/.test(sql)) {
+    for (const line of state.tilesPerHost ?? []) out(line);
+  } else if (/from room_heartbeats where at > now\(\) - interval '\d+ seconds' group by server_id/.test(sql)) {
+    for (const [id, n] of Object.entries(state.heartbeats ?? {})) if (n > 0) out(`${id} ${n} ${state.humans?.[id] ?? 0}`);
   } else if (/from raid_hops where state in \('reserved', 'committed'\)/.test(sql)) {
     out(state.hops ?? 0);
   } else if (/from raids where status = 'running' group by server_id/.test(sql)) {

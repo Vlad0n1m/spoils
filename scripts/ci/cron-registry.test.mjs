@@ -5,16 +5,51 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkCronRegistry, jobToCron, normalizeCron } from "./cron-registry.mjs";
+import { checkCronRegistry, CRON_DOC, cronRoutesOnDisk, docJobs, jobToCron, normalizeCron, routeFacts } from "./cron-registry.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const read = (p) => JSON.parse(readFileSync(path.join(root, p), "utf8"));
 
-test("the repository's two cron registries agree and every job has a route", () => {
-  const problems = checkCronRegistry(read("deploy/cron/schedule.json"), read("apps/web/vercel.json"), {
-    routeExists: (p) => existsSync(path.join(root, "apps/web/src/app", p, "route.ts")),
+test("the repository's two cron registries agree, every job has a route and every route is a job (the final reconciliation)", () => {
+  const app = path.join(root, "apps/web/src/app");
+  const routes = cronRoutesOnDisk(app);
+  const schedule = read("deploy/cron/schedule.json");
+  const problems = checkCronRegistry(schedule, read("apps/web/vercel.json"), {
+    routeExists: (p) => existsSync(path.join(app, p, "route.ts")),
+    routes,
+    routeSource: (p) => readFileSync(path.join(app, p, "route.ts"), "utf8"),
+    docs: readFileSync(path.join(root, CRON_DOC), "utf8"),
   });
   assert.deepEqual(problems, []);
+  assert.deepEqual(routes, schedule.jobs.map((j) => j.path).sort(), "one route per job, no route without a job");
+});
+
+test("the other direction and the route itself: a route without a job, no GET, no CRON_SECRET check, a short timeout", () => {
+  const schedule = { jobs: [{ path: "/api/cron/a", everyMinutes: 5, timeoutMs: 30_000 }, { path: "/api/cron/b", everyMinutes: 5 }, { path: "/api/cron/c", everyMinutes: 5, timeoutMs: 10_000 }] };
+  const vercel = { crons: schedule.jobs.map((j) => ({ path: j.path, schedule: "*/5 * * * *" })) };
+  const sources = {
+    "/api/cron/a": 'export const maxDuration = 30;\nexport async function GET(req: Request) { if (!isCronAuthorized(req)) return x; }',
+    "/api/cron/b": "export const maxDuration = 30;\nexport async function POST(req: Request) { return x; }",
+    "/api/cron/c": 'export const maxDuration = 60;\nexport async function GET(req: Request) { if (!isCronAuthorized(req)) return x; }',
+  };
+  const own = (problems) => problems.filter((p) => !p.startsWith("stale exception"));
+  const problems = own(checkCronRegistry(schedule, vercel, { routes: ["/api/cron/a", "/api/cron/b", "/api/cron/c", "/api/cron/orphan"], routeSource: (p) => sources[p] ?? null })).join("\n");
+  assert.match(problems, /\/api\/cron\/orphan: a cron route in neither deploy\/cron\/schedule.json nor apps\/web\/vercel.json \(it never runs\)/);
+  assert.match(problems, /\/api\/cron\/b: the route exports no GET/);
+  assert.match(problems, /\/api\/cron\/b: the route does not check isCronAuthorized/);
+  assert.match(problems, /\/api\/cron\/b: schedule.json has no timeoutMs/);
+  assert.match(problems, /\/api\/cron\/c: schedule.json timeoutMs 10000 is shorter than the route's maxDuration 60 s/);
+  assert.doesNotMatch(problems, /\/api\/cron\/a:/);
+  assert.deepEqual(routeFacts("export { handler as GET };\nconst ok = isCronAuthorized (req);"), { get: true, auth: true, maxDuration: null });
+});
+
+test("the job table of knowledge/Сервисы/Cron.md names every job, and nothing else", () => {
+  const md = "| Job | Когда | Что |\n|---|---|---|\n| a | 5 мин | x |\n| `b` | 00:10 | y |\n| gone | 1 мин | z |\n";
+  assert.deepEqual([...docJobs(md)].sort(), ["a", "b", "gone"]);
+  const schedule = { jobs: [{ path: "/api/cron/a", everyMinutes: 5 }, { path: "/api/cron/b", dailyAt: "00:10" }, { path: "/api/cron/c", everyMinutes: 1 }] };
+  const vercel = { crons: [{ path: "/api/cron/a", schedule: "*/5 * * * *" }, { path: "/api/cron/b", schedule: "10 0 * * *" }, { path: "/api/cron/c", schedule: "* * * * *" }] };
+  const problems = checkCronRegistry(schedule, vercel, { docs: md }).filter((p) => !p.startsWith("stale exception"));
+  assert.deepEqual(problems, ["/api/cron/c: not in the job table of knowledge/Сервисы/Cron.md", "knowledge/Сервисы/Cron.md lists gone, which is no job of deploy/cron/schedule.json"]);
 });
 
 test("schedule.json jobs as cron expressions", () => {

@@ -6,6 +6,11 @@
 // Contract with WP-7 (HEX_WORLD_PLAN §1 WP-7 «Контракт с WP-17»): one world server per compose file,
 // ids `<WORLD_SERVER_ID>-h<N>` (blue) / `<WORLD_SERVER_ID>-h<N>b` (green), the id ends with the path
 // segment (`eu1-h2b` ↔ `/h2b`); world_tiles.host_id / next_host_id hold exactly these ids.
+// The web lays a new world server's tiles out over `<WORLD_SERVER_ID>-h1 … -h<N>` (lib/world/world-state.ts
+// defaultTileHosts, N = env WORLD_HOSTS_PER_SERVER of the web, else SERVER.HOSTS = 4): the blue hosts must
+// be exactly h1..hN, or tiles land on a host that never starts. Every host carries WORLD_SERVER_ID (without
+// it the process runs the Steppe world directory, apps/game-server/src/world/host.ts) equal to its id's
+// prefix, and the web's chat server id (SPOILS_WORLD_ID, lib/chat/channels.ts) is the same server.
 // The Steppe server of the rollback (service label spoils.colour=steppe, profile steppe) is checked
 // apart: its own id and port, nginx upstream game_steppe on that port.
 //
@@ -28,8 +33,20 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const PATH_RE = /^\/h([1-9][0-9]*)(b?)$/;
 
 /**
+ * SERVER.HOSTS of packages/shared/src/world-rules.ts (game hosts per world server, HW §5.1), repeated for a
+ * VPS without a shared build; deploy-scripts.test.mjs keeps the two equal.
+ */
+export const SERVER_HOSTS = 4;
+
+/** Hosts per world server the web uses (lib/world/world-state.ts hostsPerServer): WORLD_HOSTS_PER_SERVER, else SERVER_HOSTS. */
+export function hostsPerServer(env = {}) {
+  const n = Number(env.WORLD_HOSTS_PER_SERVER);
+  return Number.isInteger(n) && n >= 1 && n <= 16 ? n : SERVER_HOSTS;
+}
+
+/**
  * @typedef {{ service: string, id: string, labelId: string, path: string, labelPath: string,
- *   colour: string, port: number | null, image: string }} GameHost
+ *   colour: string, port: number | null, image: string, worldId: string }} GameHost
  */
 
 /**
@@ -80,6 +97,7 @@ export function gameHosts(compose) {
       colour: String(labels["spoils.colour"] ?? "").trim(),
       port: published.length === 1 ? Number(published[0].published) : null,
       image: String(s.image ?? ""),
+      worldId: String(env.WORLD_SERVER_ID ?? "").trim(),
     });
   }
   // By host number, never by service name: bluegreen.sh move pairs the n-th blue host with the n-th
@@ -166,6 +184,36 @@ export function checkHosts(compose, nginxText) {
     }
   }
   if (servers.size > 1) problems.push(`game hosts of more than one world server in one compose model: ${[...servers].sort().join(", ")}`);
+  // WP-7: WORLD_SERVER_ID makes the process a hex host; it must name the server of its id.
+  for (const h of hosts) {
+    if (!h.id || !PATH_RE.test(h.path) || !h.id.endsWith(`-${h.path.slice(1)}`)) continue;
+    const server = h.id.slice(0, -(h.path.length));
+    if (!h.worldId) problems.push(`${h.service}: WORLD_SERVER_ID is empty (the process would run the Steppe world, not hex host ${h.id})`);
+    else if (h.worldId !== server) problems.push(`${h.service}: WORLD_SERVER_ID ${h.worldId} ≠ the server of its id ${h.id} (${server})`);
+  }
+  // 4 hosts per server by tiles (HW §5.1, §5.4): the web assigns tiles to <server>-h1..h<N>.
+  const webEnvs = Object.entries(compose?.services ?? {}).filter(([name]) => /^web\d*$/.test(name));
+  const perServer = new Set(webEnvs.map(([, w]) => hostsPerServer(w.environment ?? {})));
+  if (perServer.size > 1) problems.push(`the web containers disagree on WORLD_HOSTS_PER_SERVER: ${[...perServer].join(", ")}`);
+  const want = perServer.size === 1 ? [...perServer][0] : SERVER_HOSTS;
+  const bluePaths = hosts.filter((h) => h.colour === "blue").map((h) => h.path);
+  const expected = Array.from({ length: want }, (_, i) => `/h${i + 1}`);
+  if (hosts.length > 0 && bluePaths.join(" ") !== expected.join(" ")) {
+    problems.push(
+      `blue hosts are ${bluePaths.join(" ") || "none"}, the web lays tiles out over ${expected.join(" ")} ` +
+        `(WORLD_HOSTS_PER_SERVER of the web, else SERVER.HOSTS = ${SERVER_HOSTS}): every tile needs a host that runs`,
+    );
+  }
+  // The chat's server id (WP-14 Global `g:<id>` and the feed `sys:<id>`; unset → eu1) is the hosts' server.
+  if (servers.size === 1) {
+    const server = [...servers][0];
+    for (const [name, w] of webEnvs) {
+      // lib/chat/channels.ts chatWorld: lower-cased, [a-z0-9-]{1,16}, else eu1.
+      const raw = String(w.environment?.SPOILS_WORLD_ID ?? "").trim().toLowerCase();
+      const chat = /^[a-z0-9-]{1,16}$/.test(raw) ? raw : "eu1";
+      if (chat !== server) problems.push(`${name}: SPOILS_WORLD_ID ${chat} ≠ the world server of the game hosts (${server}): Global chat and the world feed would name another server`);
+    }
+  }
   // Each blue host has its green twin (same tiles move between them on a release).
   const blue = hosts.filter((h) => h.colour === "blue").map((h) => h.path);
   const green = hosts.filter((h) => h.colour === "green").map((h) => h.path);

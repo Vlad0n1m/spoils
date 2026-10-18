@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import webTailwind from "../../apps/web/tailwind.config";
+import { shellGameServerUrl } from "./game-server-url";
 
 /**
  * SPOILS iDos Games client (docs/IDOS_EDITION.md §3.2): the same lobby and PixiJS client as spoils.gg
@@ -12,6 +13,11 @@ import webTailwind from "../../apps/web/tailwind.config";
  * VITE_SPOILS_API_URL (default https://spoils.gg) and the game server at VITE_SPOILS_GAME_SERVER_URL
  * (default wss://game.spoils.gg). The main server must list the Title in IDOS_TITLE_IDS (CORS, Bearer
  * sessions, /api/idos/*), and the Title's Blockchain.IframeConnectHosts must allow both hosts.
+ * Hex world (HW §5.4): VITE_SPOILS_GAME_SERVER_URL is the bare origin of the world server's hosts, never a
+ * host path — the client joins `${origin}/h1` … `/h4b` from the join answer (game-server-url.ts; the build
+ * refuses a path, a non-ws URL and ws:// to a public host). One hostname for all hosts of a world server, so
+ * IframeConnectHosts does not change when hosts or colours do; a second world server has its own hostname, which
+ * the client gets from /api/game-server?world= (GAME_SERVER_URL_BY_WORLD) — this value is eu1's fallback.
  *
  *   npm run build:zip            # dist/ + build.zip for spoils.gg / game.spoils.gg, Titles 8YECHSD4(-DEV)
  *   VITE_SPOILS_API_URL=http://localhost:3001 VITE_SPOILS_GAME_SERVER_URL=ws://localhost:2567 npm run build
@@ -26,7 +32,7 @@ const webRequire = createRequire(path.join(web, "package.json"));
 
 const env = (k: string, fallback = "") => process.env[k]?.trim() || fallback;
 const apiUrl = env("VITE_SPOILS_API_URL", "https://spoils.gg");
-const gameServerUrl = env("VITE_SPOILS_GAME_SERVER_URL", "wss://game.spoils.gg");
+const gameServerUrlRaw = env("VITE_SPOILS_GAME_SERVER_URL", "wss://game.spoils.gg");
 const titleIds = env("VITE_IDOS_TITLE_IDS", "8YECHSD4 8YECHSD4-DEV").split(/\s+/).filter(Boolean);
 
 /**
@@ -34,12 +40,12 @@ const titleIds = env("VITE_IDOS_TITLE_IDS", "8YECHSD4 8YECHSD4-DEV").split(/\s+/
  * context NEXT_PUBLIC_SPOILS_SHELL=idos (apps/web lib/edition.ts inIdosClient: wallet connect becomes
  * a link to spoils.gg, iDos blocks wallet hosts). Not a product switch. Anything else reads as unset.
  */
-const clientEnv: Record<string, string> = {
+const clientEnv = (gameServerUrl: string): Record<string, string> => ({
   NODE_ENV: "production",
   NEXT_PUBLIC_SPOILS_SHELL: "idos",
   NEXT_PUBLIC_GAME_SERVER_URL: gameServerUrl,
   NEXT_PUBLIC_SITE_URL: apiUrl,
-};
+});
 
 /**
  * The app addresses its public files absolutely ("/sprites/x.png"); the iDos test copy is served
@@ -89,9 +95,12 @@ function dropWebOnlyPublicFiles(): Plugin {
 }
 
 export default defineConfig(({ command }) => {
-  if (command === "build" && (!apiUrl || !gameServerUrl || titleIds.length === 0)) {
+  if (command === "build" && (!apiUrl || !gameServerUrlRaw || titleIds.length === 0)) {
     throw new Error("Set VITE_SPOILS_API_URL, VITE_SPOILS_GAME_SERVER_URL and VITE_IDOS_TITLE_IDS (see vite.config.ts).");
   }
+  const game = shellGameServerUrl(gameServerUrlRaw, command === "build");
+  if ("problem" in game) throw new Error(game.problem);
+  const gameServerUrl = game.url;
   return {
     base: "./",
     publicDir: path.join(web, "public"),
@@ -108,7 +117,7 @@ export default defineConfig(({ command }) => {
       ],
     },
     define: {
-      "process.env": JSON.stringify(clientEnv),
+      "process.env": JSON.stringify(clientEnv(gameServerUrl)),
       __SPOILS_API_URL__: JSON.stringify(apiUrl),
       __SPOILS_TITLE_IDS__: JSON.stringify(titleIds),
     },

@@ -46,7 +46,8 @@ npm run build:zip                  # dist/ + build.zip: API https://spoils.gg, W
 `build.zip` заливается через MCP тайтла: `begin_build_upload` → `curl -T build.zip "<upload_url>"` →
 `finish_build_upload`. До заливки в `Blockchain.IframeConnectHosts` тайтла (`save_blockchain`) должны
 быть `spoils.gg` и `game.spoils.gg`; старые `idos.spoils.gg` и `game-idos.spoils.gg` оставить на время
-перехода.
+перехода. Второй сервер мира, когда он появится, — ещё одно имя (`game-eu2.spoils.gg`, `docs/OPERATIONS.md` «Второй
+сервер мира»); хосты и цвета внутри сервера списка не меняют.
 
 **Переезд игроков iDos-БД → main** — runbook в `docs/OPERATIONS.md`, раздел «Единый билд (iDos Games)»:
 дампы → dry-run → запуск → nginx → остановка стека `spoils-idos`.
@@ -337,7 +338,9 @@ P2P-маркетплейс в валюте тайтла, вывод крипто
    iron-session, но в заголовке `Authorization: Bearer`, а не в cookie: на поддомене тайтла это
    стороннее cookie, Safari его режет). Первый вход шлёт `Bearer none`. Токен в localStorage.
 3. Все `fetch("/api/…")` приложения уходят на `VITE_SPOILS_API_URL` с токеном (`src/api.ts`);
-   игровой сервер — `VITE_SPOILS_GAME_SERVER_URL` (Colyseus сам отвечает CORS).
+   игровой сервер — `VITE_SPOILS_GAME_SERVER_URL` (Colyseus сам отвечает CORS). Это голый `wss://`-origin: в мире
+   гексов путь хоста `/h1`…`/h4b` клиент добавляет сам из ответа входа, сборка отказывает адресу с путём, не `ws(s)` и
+   `ws://` на публичный хост (`deploy/idos-shell/game-server-url.ts`, WP-17).
 4. Next-специфичное заменено заглушками: `next/link`, `next/navigation` (`src/shims`); панели лобби
    `/play?panel=…` маппятся на путь страницы (`src/nav.ts`); ссылки на другие страницы сайта
    (новости, правила) открываются на `idos.<домен>` в новой вкладке; шрифты свои (`src/fonts`).

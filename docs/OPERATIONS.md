@@ -167,10 +167,10 @@ $T --test apps/web/src/lib/prizes/nft.test.ts
 |---|---|
 | `postgres` | Postgres 16, data in the `extract_postgres_data` volume, not published to the host |
 | `migrate` | One-shot safe schema push (`apps/web/scripts/db-migrate.ts`), then exits. Never `--force`: `MIGRATE_MODE=additive` (default) applies only additive statements in one transaction with `lock_timeout 2s` and stops on any destructive diff (exit 2, nothing applied, the web does not start); `MIGRATE_MODE=check` applies nothing and fails on any diff |
-| `web`, `web2` | Two Next.js standalone containers on `127.0.0.1:3000` and `:3001` (same image `spoils-web`, built by `web`), behind the nginx upstream `spoils_web`; inside compose the name `web` resolves to both. Before `server.js` each runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET`. In production it also refuses `REPLAY_DIR` without a positive `REPLAY_DISK_BUDGET_GB` or a `REPLAY_DIR` it cannot write, and a `DATABASE_DIRECT_URL` that is not a `postgres://` URL. `DATABASE_DIRECT_URL` (LISTEN/NOTIFY of the chat; nothing reads it until WP-14) is set by compose; replays go to the shared volume (`REPLAY_DIR=/data/replays`) only when `.env` sets `REPLAY_DISK_BUDGET_GB`, otherwise they stay in the database |
-| `game-h1`…`game-h4` (blue), `game-h1b`…`game-h4b` (green) | Colyseus game hosts of one world server, profiles `blue` / `green`: `127.0.0.1:2571–2574` and `2581–2584`, ids `<WORLD_SERVER_ID>-h1…` (default `eu1`), public paths `/h1/`…`/h4b/`. Only `deploy/scripts/bluegreen.sh` starts, releases and stops them (below). Each refuses to boot in production without `GAME_SERVER_ID`, `WEB_API_BASE_URL` or `GAME_SERVER_HMAC_SECRET`. All of them share the `crash` volume (`CRASH_DIR=/data/crash`: A-10 crash reports of WP-13 outlive a recreated container) |
+| `web`, `web2` | Two Next.js standalone containers on `127.0.0.1:3000` and `:3001` (same image `spoils-web`, built by `web`), behind the nginx upstream `spoils_web`; inside compose the name `web` resolves to both. Before `server.js` each runs `deploy/web-preflight.mjs`: in production it refuses to start without `CRON_SECRET` (16+ chars), `DATABASE_URL`, `SESSION_SECRET` or `GAME_SERVER_HMAC_SECRET`. In production it also refuses `REPLAY_DIR` without a positive `REPLAY_DISK_BUDGET_GB` or a `REPLAY_DIR` it cannot write, a missing or malformed `DATABASE_DIRECT_URL` (the chat's LISTEN, WP-14 `lib/chat/bus.ts`), and a game server base URL (`NEXT_PUBLIC_GAME_SERVER_URL`, the values of `GAME_SERVER_URL_BY_WORLD` / `_BY_COUNTRY`) that is not a bare `ws(s)://` origin: the client adds the host path `/h1`…`/h4b` itself. `DATABASE_DIRECT_URL` is set by compose; replays go to the shared volume (`REPLAY_DIR=/data/replays`) only when `.env` sets `REPLAY_DISK_BUDGET_GB`, otherwise they stay in the database |
+| `game-h1`…`game-h4` (blue), `game-h1b`…`game-h4b` (green) | Colyseus game hosts of one world server, profiles `blue` / `green`: `127.0.0.1:2571–2574` and `2581–2584`, ids `<WORLD_SERVER_ID>-h1…` (default `eu1`), public paths `/h1/`…`/h4b/`. Only `deploy/scripts/bluegreen.sh` starts, releases and stops them (below). Each refuses to boot in production without `WEB_API_BASE_URL`, `GAME_SERVER_HMAC_SECRET` and a consistent `WORLD_SERVER_ID` / `GAME_SERVER_ID` / `GAME_HOST_PATH` (WP-7, `apps/game-server/src/env.ts`). All of them share the `crash` volume (`CRASH_DIR=/data/crash`: A-10 crash reports of WP-13 outlive a recreated container) |
 | `game-server` (profile `steppe`) | The single-world Steppe game server (`127.0.0.1:2567`, id `world-1`), kept only for the rollback of the first cut-over: `maintenance.sh stop-hosts` stops it (image kept as `spoils-game:steppe`), `bluegreen.sh rollback-steppe` starts it again. Never built here; removed after the iDos shell switch (WP-19) |
-| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does: `void-raids` every 5 min (and once at start), `watch-deposits` every 10 min (a no-op while deposits are disabled), `economy-daily` at 00:05 UTC, `chain-events` every minute, `replays-retention` at 03:30 UTC (unpinned admin replays older than 60 days; the oldest unpinned ones when the replay disk passes 85 % — WP-13), `integrity` at 03:00 UTC (anti-abuse detectors and the account graph, flags only; WP-13), `integrity-roots` every hour (funding roots of linked wallets; WP-13), `invariants` at 02:40 UTC (read-only nightly invariant check), `retry-grants` every 10 min (re-runs the grants of SPOILS payments that are paid but not granted; idempotent), `spoils-price` every minute (SPOILS price samples for the intent price guard; loot v2, WP-3), `world-event-plan` every minute (the hex world minute, WP-7: seat fill samples of every world server, the rush raise of the open level, a new server when every one is full, draining, expired seat claims; then WP-10's event planner). Schedule: `deploy/cron/schedule.json` (mirror of `apps/web/vercel.json`, checked by `scripts/ci/cron-registry.mjs`) |
+| `cron` | `deploy/cron/scheduler.mjs` (plain Node, no deps) calls the web cron routes with `Authorization: Bearer $CRON_SECRET`, like Vercel Cron does (`void-raids` also once at start). The 17 jobs, their times and timeouts: `deploy/cron/schedule.json` (its `$comment` says what each does) and the table in `knowledge/Сервисы/Cron.md`. One registry with `apps/web/vercel.json` and the routes `apps/web/src/app/api/cron/*`, checked by `scripts/ci/cron-registry.mjs` (CI step «cron registry», below). After a change of `schedule.json`: `docker compose up -d --no-deps --force-recreate cron` |
 
 ```bash
 cp .env.example .env        # fill it: see the list below; never commit it
@@ -262,11 +262,11 @@ docker compose logs -f web web2 cron
 
 ### Хосты, миграции, blue/green и окно обслуживания (мир из гексов, WP-17)
 
-Спека — `docs/HEX_WORLD.md` §5.4, §5.5, §13, §15; план — `docs/HEX_WORLD_PLAN.md` §0.2, §3. Подготовка WP-17 не зависит
-от WP-7: compose, nginx, скрипты и проверки готовы. Раскладка тайлов по хостам и переезд тайлов заработают, когда WP-7
-добавит `world_tiles` (034) и код хостов (`GAME_HOST_PATH`, `WORLD_SERVER_ID`, `raids.host_path`). Что деплой ждёт от
-WP-7/8/9/14 — план §1 WP-17, «Интерфейс деплоя»; это предложение, оно ждёт подтверждения Влада (план §5 п. 111–116).
-Без него скрипты работают на запасных путях, они указаны ниже.
+Спека — `docs/HEX_WORLD.md` §5.4, §5.5, §13, §15; план — `docs/HEX_WORLD_PLAN.md` §0.2, §3. Подготовка WP-17 (14.10)
+и финал (18.10, после WP-7): хосты читают `WORLD_SERVER_ID` / `GAME_SERVER_ID` / `GAME_HOST_PATH` (WP-7), web
+раскладывает тайлы по хостам в `world_tiles` (034) и переносит их на другой цвет на вайпе (`next_host_id`), дубль id
+ловится по свежему heartbeat (`room_heartbeats.server_id` / `.at`), читатель окна обслуживания — в web (ниже). Решения
+плана §5 п. 111–116 приняты по умолчанию. Запасные пути (база до 034, без читателя) остались и указаны ниже.
 
 **Хосты.** Один мировой сервер — 4 процесса Colyseus на цвет (HW §5.1 `SERVER.HOSTS`):
 
@@ -294,6 +294,14 @@ WP-7/8/9/14 — план §1 WP-17, «Интерфейс деплоя»; это 
 - id вида `<сервер>-<сегмент пути>`, один мировой сервер на файл;
 - у каждого blue-хоста есть green-двойник;
 - upstream nginx совпадают с портами compose; `spoils_web` — оба web-контейнера, `game_steppe` — порт Steppe-сервера.
+
+Финал WP-17 добавил к ней «4 хоста на сервер по тайлам»:
+- blue-хосты — ровно `h1`…`hN`, где N — `WORLD_HOSTS_PER_SERVER` web-контейнеров (без него `SERVER.HOSTS` = 4;
+  `SERVER_HOSTS` в `check-hosts.mjs` повторяет число книги правил, тест держит их равными). Web раскладывает тайлы
+  нового сервера по `<сервер>-h1…h<N>` (`defaultTileHosts`): тайл хоста, которого нет в compose, не открылся бы никогда;
+- у каждого хоста `WORLD_SERVER_ID` = сервер из его id: без переменной процесс — Steppe-сервер, а не хост гексов;
+- `SPOILS_WORLD_ID` web (сервер чата WP-14: Global `g:<id>`, лента `sys:<id>`) — тот же сервер. Compose задаёт его из
+  `WORLD_SERVER_ID`, если `.env` не назвал свой.
 
 Отдельно ту же проверку делает `deploy/scripts/host-map.sh` — шаг CI «host map». Вместо `.env` машины он берёт
 `.env.example` — шаблон, из которого делают `.env` на VPS: `docker compose config` вливает `env_file` в модель, и ключ
@@ -334,9 +342,8 @@ Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose �
   1. id есть у работающего контейнера на этой машине — в метке или в окружении, в любом compose-проекте (стенд, старый
      compose без меток, `docker run`);
   2. id есть в окружении процесса на этой машине (`/proc`, например `pnpm start` вне docker);
-  3. web видит id живым: свежий heartbeat комнаты, моложе 30 с (`room_heartbeats.server_id` / `.at` — колонки
-     предложены для миграции 034 WP-7, план §5 п. 114). Так ловится процесс на другой машине или стенд, подключённый к
-     той же базе.
+  3. web видит id живым: свежий heartbeat комнаты, моложе 30 с (`room_heartbeats.server_id` / `.at`, миграция 034
+     WP-7, план §5 п. 114). Так ловится процесс на другой машине или стенд, подключённый к той же базе.
 
   Колонки есть с миграции 034 (WP-7). Без свежего heartbeat (база до 034, unlogged-таблица пуста после падения
   Postgres) вместо него отказывают `running`-комнаты этого id.
@@ -344,6 +351,9 @@ Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose �
   до колонок: процесс с тем же id на другой машине, у которого ещё нет `running`-комнат, не ловится — перед `up` на новой
   машине или стенде с той же базой проверяйте `WORLD_SERVER_ID` руками.
 - `up` отказывается и тогда, когда работает Steppe-сервер этого проекта: он ходит в тот же web.
+- `up <цвет>` отказывает (exit 3), если число хостов цвета не равно `world_servers.hosts` его мирового сервера: web
+  разложил тайлы по `<сервер>-h1…h<N>` один раз, на первом опросе хоста, и тайлы недостающего хоста не открылись бы.
+  До первого опроса (строки нет) и до 034 проверять нечего.
 - Web-контейнеры — не игровые серверы. Compose обнуляет им `GAME_SERVER_ID` (`env_file` отдал бы им `.env` целиком, а в
   `.env` эпохи Steppe там `world-1`). Контейнер этого проекта из сервиса без игрового сервера (`web`, `web2`, `cron`…)
   скрипты не считают игровым и по переменной: так старый Steppe-web не блокирует `up` и `stop-legacy` первого окна.
@@ -375,7 +385,7 @@ Steppe-сервер `game-server` (образ `spoils-game:steppe`) в compose �
 База — `psql` внутри контейнера `postgres` или `DATABASE_URL` для стенда.
 
 ```bash
-deploy/scripts/bluegreen.sh status                   # хосты, health, образы, игровые контейнеры машины, комнаты
+deploy/scripts/bluegreen.sh status                   # хосты, health, образы, контейнеры машины, комнаты, тайлы по хостам
 deploy/scripts/bluegreen.sh up blue                  # первый запуск: образ blue из checkout, h1..h4 по одному
 deploy/scripts/bluegreen.sh web                      # candidate → migrate --check → current, web, затем web2
 deploy/scripts/bluegreen.sh release green            # совместимый релиз на green (ниже)
@@ -385,6 +395,10 @@ deploy/scripts/bluegreen.sh release blue --no-build  # откат совмест
 deploy/scripts/bluegreen.sh up green --previous      # откат ломающего релиза: образ, живой до окна
 deploy/scripts/bluegreen.sh rollback-steppe          # откат первого окна (Steppe → гексы), до переключения оболочки
 ```
+
+`status` после комнат печатает тайлы этого мирового сервера по хостам (`world_tiles.host_id`, стрелка — переезд
+`next_host_id`, назначенный `move`), громко предупреждает о тайлах на хостах вне карты (они не откроются) и показывает
+хосты, от которых web слышал heartbeat за 30 с (комнаты и люди).
 
 **Совместимый релиз — blue/green по тайлам.** Так выкатывается всё, что не меняет хэш карты, схему Colyseus и
 `protocolV` (HW §15). `bluegreen.sh release green` выполняет по порядку:
@@ -474,20 +488,22 @@ deploy/scripts/maintenance.sh cancel
 - **Где хранится окно.** `economy_params` под ключом `maintenance`: `{"at", "bannerFrom", "lobbyCloseAt", "note"}` (ISO
   UTC). Каждая запись и отмена — строка `admin_audit` (`maintenance.schedule` / `maintenance.cancel`,
   `admin_nickname = 'ops'`).
-- **Кто читает ключ. Пока никто:** читателя окна нет ни в `hex-world`, ни в `main`. Без него окно не показывает
-  баннер и не закрывает лобби, а `wait-empty` не дождётся пустого мира. Предложение WP-17 (план §5 п. 111, ждёт Влада):
-  `lib/maintenance/window.ts` (кэш 5 с), `GET /api/maintenance`, баннер, закрытие лобби в `POST /api/world/join`. Код
-  предложения лежит в локальной ветке `wp-17-maintenance-web` от `main`, не влит и нигде не выкачен. Ветка меняет по
-  строке в чужих файлах: маршрут входа (в волне 3 у WP-7) и `deploy/idos-shell/src/app.tsx`. Если Влад примет, её
-  вливают в `main` и выкатывают на Steppe до первого `schedule`, в `hex-world` она придёт с еженедельным слиянием `main`.
+- **Кто читает ключ.** Web (план §5 п. 111, по умолчанию): `lib/maintenance/window.ts` (разбор и фазы, кэш 5 с),
+  `GET /api/maintenance`, баннер `components/maintenance-banner.tsx` на `/play` и в оболочке iDos, закрытие лобби в
+  `POST /api/world/join`. Код — ветка `wp-17-maintenance-web` от `main`; финал WP-17 влил её в `hex-world` самой веткой
+  (тот же коммит, поэтому слияние `main` позже не конфликтует). В `main` она ещё не влита: для первого окна на Steppe
+  её нужно влить в `main` и выкатить до первого `schedule` (шаг Влада). Мир гексов читает тот же разбор:
+  `lib/world/flags.ts` (назначение тайлов, список серверов, `hexJoin`) зовёт `parseMaintenanceWindow` и
+  `maintenancePhase` без кэша. В маршруте входа гекс-путь закрывает лобби сам (`hexJoin`: 503 `maintenance` с
+  `lobbyCloseAt`, rejoin и админы проходят), Steppe-путь — через `worldJoinUnlessMaintenance`.
 - **`schedule` без читателя отказывает.** Перед записью он спрашивает работающий web (`MAINTENANCE_READER_URL`, по
   умолчанию `http://127.0.0.1:3000/api/maintenance`). На 404 или без ответа — exit 2, в базу ничего не пишется.
   `--without-reader` записывает окно всё равно — как объявление: баннера и закрытия лобби не будет, лобби закрывают
   иначе. `MAINTENANCE_READER_URL=-` не спрашивает web: оператор сам ручается, что читатель есть. `status` печатает фазу
   записанного окна по эталонному разбору (`maintenance-plan.mjs --phase`, тот же разбор, что у читателя), громко
   предупреждает о битом значении (web прочтёт его как «окна нет») и о читателе, который отдаёт другую фазу. Тест
-  `deploy-db.test.mjs` сверяет записанное окно с эталоном всегда, а с читателем — из checkout или из локальной ветки
-  `wp-17-maintenance-web` (`git show`); в CI, где нет ни того ни другого, этот случай пропускается. Фазы читателя:
+  `deploy-db.test.mjs` сверяет записанное окно с эталоном и с обоими читателями этого checkout
+  (`lib/maintenance/window.ts` и `lib/world/flags.ts`), в CI тоже. Фазы читателя:
 
   | Фаза | Когда | Что происходит |
   |---|---|---|
@@ -495,7 +511,7 @@ deploy/scripts/maintenance.sh cancel
   | `closing` | с `lobbyCloseAt` | `POST /api/world/join` пускает только rejoin активного входа и админов; остальным — 503 `maintenance` с фразой для игрока (старые клиенты показывают её как есть) |
   | `deploying` | с `at` до `cancel` | лобби закрыто так же, админы делают смоук |
 
-  Гекс-мир в `closing` по HW §15 (кто и как это читает — предложение, план §5 п. 115):
+  Гекс-мир в `closing` по HW §15 (кто и как это читает — план §5 п. 115, по умолчанию):
   - тайлы после своего вайпа не открываются (WP-7);
   - ворота работают только к T1 (`GATE_STATE.DRAIN`, WP-8);
   - в рейде показывается `Maintenance in 45:00 — leave through T1` (WP-9);
@@ -516,12 +532,12 @@ deploy/scripts/maintenance.sh cancel
   `announced` проходит с предупреждением.
 
 **Первое окно: Steppe → гексы.**
-- **Читатель окна на Steppe.** Steppe-web должен уметь читать окно до `schedule`. Читателя пока нет нигде; предложение —
-  локальная ветка `wp-17-maintenance-web` от `main`: новые файлы `lib/maintenance/*`, `app/api/maintenance` и
-  `components/maintenance-banner.tsx`, а также по одной строке в `app/api/world/join/route.ts`, `app/play/page.tsx` и
-  `deploy/idos-shell/src/app.tsx`. Если Влад примет (план §5 п. 111), её выкатывают на Steppe совместимым релизом web
-  (план §3 фаза A, п. 5). Старая оболочка iDos баннер не показывает: новой сборки оболочки не будет. Но закрытое лобби
-  она видит — как отказ с фразой. Без читателя на web `maintenance.sh schedule` откажет (выше).
+- **Читатель окна на Steppe.** Steppe-web должен уметь читать окно до `schedule`. Читатель — ветка
+  `wp-17-maintenance-web` от `main` (в `hex-world` уже влита, в `main` — ещё нет): новые файлы `lib/maintenance/*`,
+  `app/api/maintenance` и `components/maintenance-banner.tsx`, а также по одной строке в `app/api/world/join/route.ts`,
+  `app/play/page.tsx` и `deploy/idos-shell/src/app.tsx`. Её вливают в `main` и выкатывают на Steppe совместимым релизом
+  web (план §3 фаза A, п. 5). Старая оболочка iDos баннер не показывает: новой сборки оболочки не будет. Но закрытое
+  лобби она видит — как отказ с фразой. Без читателя на web `maintenance.sh schedule` откажет (выше).
 - **Checkout на VPS.** Checkout гекс-релиза на VPS нужен уже на шаге 2: в нём скрипты и миграции. После `git pull` и до
   шага 5 нельзя запускать обычный `docker compose up`: новый compose собрал бы и поднял гекс-web раньше времени. Только
   скрипты. Альтернатива — отдельный каталог для гекс-checkout; имя проекта `extract` то же.
@@ -555,10 +571,18 @@ deploy/scripts/maintenance.sh cancel
 
 **Chat LISTEN.** `DATABASE_DIRECT_URL` — прямой DSN Postgres для `LISTEN spoils_chat` (HW §11.2): через PgBouncer в
 transaction-режиме LISTEN не работает. В compose он указывает на `postgres:5432`, как и `DATABASE_URL`. Если
-`DATABASE_URL` когда-нибудь пойдёт через пулер, прямой DSN останется. **Пока его никто не читает:** клиент LISTEN —
-чат WP-14. Preflight проверяет только форму (`postgres://…`, если задан); требовать его в production — когда WP-14
-начнёт читать (финал WP-17). Long-poll длится 25 с — меньше
-`proxy_read_timeout 60s` nginx.
+`DATABASE_URL` когда-нибудь пойдёт через пулер, прямой DSN останется. Читает его шина чата WP-14 (`lib/chat/bus.ts`;
+без него — `DATABASE_URL`). Preflight в production требует его (финал WP-17): деплой без compose не уйдёт молча в
+LISTEN через пулер. Long-poll длится 25 с — меньше `proxy_read_timeout 60s` nginx.
+
+**Адрес игрового сервера и путь хоста** (HW §5.4). Клиент подключается к `${база}${hostPath}` (`lib/colyseus.ts`
+`hostUrl`): путь `/h1`…`/h4b` — из ответа входа (`raids.host_path`), база — из `GET /api/game-server`
+(`NEXT_PUBLIC_GAME_SERVER_URL` или `GAME_SERVER_URL_BY_WORLD`). Поэтому база — голый `wss://game.<домен>`: путь в ней
+удвоился бы (`/h1/h2`) и не дошёл бы ни до одного хоста. В production preflight web отказывает базе с путём, query или
+не `ws(s)://`; `ws://` на публичный хост — предупреждение. Сборка оболочки iDos (`deploy/idos-shell/vite.config.ts`,
+`game-server-url.ts`) так же отказывает `VITE_SPOILS_GAME_SERVER_URL` с путём, не `ws(s)` и `ws://` на публичный хост.
+Хостов и цветов у сервера мира сколько угодно, а имя одно — `IframeConnectHosts` тайтла не меняется; второй сервер
+мира — своё имя и ещё одна запись (ниже, «Второй сервер мира»).
 
 **Реплеи на диске** (HW §13, код записи и аварийной очистки — WP-13). Оба web-контейнера монтируют один том в
 `/data/replays`:
@@ -589,14 +613,42 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   стенным часам (`map-boot.test.ts` «room creation on a warm map is cheap» < 100 мс, `planner.test.ts` «p95 < 1 ms»)
   иногда падают на занятой машине и проходят отдельно; настоящая регрессия падает оба раза;
 - `infra tests` (`pnpm test:infra`) — скрипты деплоя на поддельных docker/psql, safe push и дрейф на базе,
-  preflight web (`web-preflight.test.mjs`), e2e nginx + Colyseus и e2e «хост → web по алиасу `web`» (docker);
+  preflight web (`web-preflight.test.mjs`), адрес игрового сервера оболочки (`idos-shell-url.test.mjs`), e2e nginx +
+  Colyseus на `nginx:1.28-alpine`, `nginx -t` всех файлов nginx на версии VPS (`nginx-conf.e2e.test.mjs`: `nginx:1.28`
+  — на VPS nginx 1.28, `docs/IDOS_EDITION.md` §9.0.1; без единого `[warn]`) и e2e «хост → web по алиасу `web`»
+  (docker). Ветка e2e для Linux (`host-gateway`, хосты слушают `0.0.0.0`) впервые пойдёт в CI GitHub: локально (macOS,
+  OrbStack) работает ветка `host.docker.internal`;
 - `cron registry` (`scripts/ci/cron-registry.mjs`): `schedule.json` = `vercel.json`, у каждой задачи есть маршрут;
-  намеренная разница — `watch-deposits`. `everyMinutes` переводится так же, как его исполняет `scheduler.mjs` (минута
+  намеренная разница — `watch-deposits`. Итоговая сверка (финал WP-17): каждый маршрут `app/api/cron/*` — задача
+  обоих файлов (маршрут без задачи никогда не запустится), отвечает на GET за `isCronAuthorized` (без него — публичная
+  ручка, которая пишет), `timeoutMs` не короче `maxDuration` маршрута (иначе планировщик VPS оборвёт прогон, который
+  Vercel доводит), и каждая задача — строка таблицы `knowledge/Сервисы/Cron.md`. `everyMinutes` переводится так же, как его исполняет `scheduler.mjs` (минута
   суток UTC делится на n): делители 60 — `*/n`, 60 — `0 * * * *`, целые часы, делящие сутки, — `0 */h * * *`; интервал,
   которого нет в cron (7, 45, 90 мин), — ошибка шага;
 - `host map` — `deploy/scripts/host-map.sh` (все профили compose, без `.env`); тест запускает именно
   `scripts/ci.sh --only "host map"`;
-- `schema drift` — дрейф схемы против базы PR.
+- `schema drift` — дрейф схемы против базы PR;
+- `idos shell` (`scripts/ci/idos-shell.mjs`) — оболочка iDos вне pnpm-workspace, поэтому `typecheck` и тесты пакетов
+  её не видят. Шаг ставит её зависимости по её lockfile (`npm ci`, если `node_modules` нет), проверяет типы оболочки
+  вместе с кодом web, который она собирает (`deploy/idos-shell/tsconfig.check.json`: `@/` → `apps/web/src`, React из
+  web), проверяет отказ сборки адресу игрового сервера с путём хоста, `https://` и `ws://` на публичный хост, затем
+  собирает её как для iDos (значения по умолчанию `vite.config.ts`). В бандле должны быть баннер окна обслуживания и
+  его опрос `/api/maintenance`, база `wss://game.spoils.gg` без `/hN`, без файлов только для сайта (`landing/`,
+  `og.jpg`). Прогон 18.10: OK, `dist` 17 МБ, ~20 с.
+
+**Стенд хостов (локально, финал WP-17).** `pnpm stand:hosts` (`deploy/scripts/stand/host-crash.mjs`) поднимает
+настоящий web (`next dev`, `SPOILS_HEX=1`) на своей базе (`extract_test_wp_17_infra_final_stand`, схема с нуля каждый
+прогон) и два настоящих хоста мира `eu1` (`eu1-h1`, `eu1-h2`, `WORLD_HOSTS_PER_SERVER=2`), сдвигает часы мира так, чтобы
+лобби T1 было открыто и вайпов не было, сажает игрока по WebSocket и проверяет:
+1. рестарт web при живых комнатах: ни одна комната не void, игрок в рейде, heartbeat обоих хостов вернулся;
+2. `kill -9` хоста без игрока и его запуск с тем же id: void только его комнаты, только его тайлы открылись на текущем
+   цикле как `reopen_empty` (на нём же), комнаты и игрок другого хоста не тронуты, на карте `Restarted · looted` только
+   на его тайлах;
+3. то же для хоста с игроком: вход игрока void (снаряжение в схроне), `me/world` — `restarted`, rejoin слышит
+   `Server restarted — your gear is back in your stash`.
+
+Прогон 18.10: все проверки OK, от `kill -9` до пустых reopen — 7–16 с. Секреты генерируются на прогон и не печатаются,
+всё на 127.0.0.1. Стенд на копии прода и рестарт web во время хопа (хопы — WP-8, ещё не влит) — за Владом / после WP-8.
 
 Тесты с базой работают на своей базе пакета, а не на общей `extract_test` (`apps/web/scripts/infra-test-db.ts`):
 `DATABASE_URL` пакета, если это локальная тестовая база, иначе `extract_test_infra`. В CI
@@ -615,10 +667,32 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   локально 1), от него раскладка тайлов по хостам (`world_tiles.host_id`). Новый сервер (`eu2`) cron
   `world-event-plan` заводит сам, когда у всех открытых серверов `active_fill` ≥ 90 % 10 минут (уровень открытости не
   условие, план §5 п. 242; `draining` не считается) — строкой `starting` и
-  предупреждением в логе web `new server eu2 (start its hosts)`. **Хосты нового сервера поднимает оператор**: compose с
-  `WORLD_SERVER_ID=eu2` (id `eu2-h1…`, свои порты и пути в nginx), `bluegreen.sh up`. Сервер (кроме первого) с
+  предупреждением в логе web `new server eu2 (start its hosts)`. **Хосты нового сервера поднимает оператор, и одной командой
+  это пока не делается** — что для этого нужно, сказано в «Второй сервер мира» ниже; до того `eu2` остаётся строкой
+  `starting`, и лобби его не предлагает. Сервер (кроме первого) с
   `active_fill` < 10 % 6 часов уходит в `draining` сам; назад в `open` — только руками (`update world_servers set
   status = 'open' …`).
+- **Второй сервер мира (`eu2`): что нужно, пока не сделано.** Решение о том, где он живёт, — за Владом (HW §5.4, SCALING
+  §11). Ограничения, которые есть в коде сейчас:
+  - путь хоста — суффикс его id (`GAME_SERVER_ID` = `<сервер>-h<N>[b]`, `GAME_HOST_PATH` = `/h<N>[b]`). Тайлы `eu2`
+    раскладываются по `eu2-h1…h4`, а у них те же пути `/h1…/h4b`, что у `eu1`. Два сервера на одном
+    `game.<домен>` не разойдутся. База адреса — голый origin: preflight web и сборка оболочки отказывают пути, так что
+    `wss://game.<домен>/eu2` невозможен;
+  - значит, у сервера мира своё имя: `wss://game-eu2.<домен>`. Нужны свой `server` в nginx с `location /hN/` на порты
+    его хостов (копия блока `game.<домен>` из `spoils.conf`) и свой сертификат (`certbot … -d game-eu2.<домен>`). Web
+    отдаёт этот адрес клиентам `eu2` через `GAME_SERVER_URL_BY_WORLD={"eu2":"wss://game-eu2.<домен>"}`
+    (`GET /api/game-server?world=eu2`, `lib/game-server-pick.ts`). `eu1` остаётся на `NEXT_PUBLIC_GAME_SERVER_URL`,
+    и preflight так же требует голый origin. Правило HW §5.4 «один hostname» действует внутри сервера мира: все его
+    хосты и оба цвета — за одним именем;
+  - iDos: новое имя — ещё одна запись в `IframeConnectHosts` тайтла (`save_blockchain`, шаг Влада). Оболочку
+    пересобирать не нужно: адрес она берёт из `/api/game-server`, а `VITE_SPOILS_GAME_SERVER_URL` — запасной адрес
+    `eu1`;
+  - где запускать хосты. Один compose-файл держит один сервер мира (`check-hosts.mjs`), а порты хостов (`2571…2584`) и
+    `WEB_API_BASE_URL=http://web:3000` записаны в `docker-compose.yml`. Для второго compose-проекта на том же VPS нужны
+    другие порты, этой правки нет. На другом VPS хостам нужен доступ к web первого, а web и Postgres сейчас наружу не
+    опубликованы;
+  - чат нескольких серверов (`chatWorld` по `users.world_server` вместо env `SPOILS_WORLD_ID`) — отдельный шаг WP-7 ×
+    WP-14 (`HEX_WORLD_PLAN.md`, WP-7 «Осталось»).
 - **Уровень открытости** (L0–L3, HW §4) пересчитывается в `economy-daily` (00:05 UTC) и аварийно в минуту мира;
   смена действует с prewarm следующего цикла каждого тайла, так что тайлы открываются и запечатываются по одному на
   своих вайпах. Понижение пишет в ленту `Sector C closes — low population` (`sector_closes`). Ручная правка — каждая
@@ -706,7 +780,8 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
 - `IDOS_FRAME_ANCESTORS` — не задавать (по умолчанию idosgames.com, www и оболочки тайтлов).
 
 **Оболочка.** `cd deploy/idos-shell && npm ci && npm run build:zip` → `deploy/idos-shell/build.zip`
-(по умолчанию `https://spoils.gg`, `wss://game.spoils.gg`). Перед заливкой: в `Blockchain.IframeConnectHosts`
+(по умолчанию `https://spoils.gg`, `wss://game.spoils.gg`; адрес игрового сервера — голый `wss://`-origin без пути
+хоста, сборка отказывает иначе: путь `/hN` клиент берёт из ответа входа, раздел «Адрес игрового сервера и путь хоста»). Перед заливкой: в `Blockchain.IframeConnectHosts`
 тайтла добавить `spoils.gg` и `game.spoils.gg` (старые хосты оставить до конца перехода). Заливка:
 `begin_build_upload` → `curl -T build.zip "<upload_url>"` → `finish_build_upload` (сначала тестовая
 ссылка, потом `deploy=true`).
