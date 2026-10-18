@@ -22,4 +22,8 @@ timeout`): нарочные 503 веба (экономика, `idos_unavailable`
 Карта мира `GET /api/world/hex` (WP-7, HW §12.1) — из кэша nginx `world_hex` на 5 с: ключ и запрос наверх без cookie и
 `Authorization`, `Set-Cookie` не кэшируется и не отдаётся, заголовок `X-Cache` (e2e в том же тесте).
 
+Клиент подключается к `wss://game.spoils.gg` + путь хоста из ответа входа: база адреса (`NEXT_PUBLIC_GAME_SERVER_URL`,
+`VITE_SPOILS_GAME_SERVER_URL` оболочки) — без пути, иначе `/h1/h2`; preflight web и сборка оболочки отказывают (WP-17).
+`nginx -t` всех трёх файлов на версии VPS (nginx 1.28) — `deploy/scripts/nginx-conf.e2e.test.mjs`, без предупреждений.
+
 Конфиги: `spoils.conf`, `spoils-idos-redirect.conf` (вместо `spoils-idos.conf`, тот — для отката), `catch-all.conf`. HTTPS через certbot (`/var/www/certbot`). Всё на одном VPS.

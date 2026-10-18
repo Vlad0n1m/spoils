@@ -354,11 +354,12 @@
   - id есть у работающего контейнера на этой машине — в метке или в окружении, в любом compose-проекте;
   - id есть в окружении процесса на этой машине (`/proc`);
   - у id есть свежий heartbeat комнаты (`room_heartbeats.server_id` = `GAME_SERVER_ID`, `room_heartbeats.at`, моложе
-    `OFFLINE_AFTER_MS` + 10 с). Так ловится процесс на другой машине или стенд на той же базе. Колонки — предложение
-    к миграции 034, `HEX_WORLD_PLAN.md` §5 п. 114.
+    `OFFLINE_AFTER_MS` + 10 с). Так ловится процесс на другой машине или стенд на той же базе. Колонки — в миграции
+    034 (WP-7), `HEX_WORLD_PLAN.md` §5 п. 114.
 
-  Пока колонок нет, вместо heartbeat отказывают `running`-комнаты этого id; `--takeover` снимает отказ после ручной
-  проверки.
+  На базе без колонок (до 034) вместо heartbeat отказывают `running`-комнаты этого id; `--takeover` снимает отказ после
+  ручной проверки. Ещё `up` отказывает цвету, у которого хостов не столько, сколько `world_servers.hosts` его сервера:
+  тайлы разложены по `<сервер>-h1…h<N>` один раз, тайлы недостающего хоста не открылись бы.
 - Один hostname (для iDos `IframeConnectHosts`), разделение по пути: `wss://game.spoils.gg/h1/` … (nginx `location /hN/`).
   URL комнаты — в `raids.host_path`; `lib/colyseus.ts` держит Map url → Client. Colyseus 0.16 с endpoint с путём
   проверен вживую (WP-17, `deploy/scripts/nginx-colyseus.e2e.test.mjs`): `spoils.conf` в nginx по TLS, `joinById`,
@@ -367,10 +368,14 @@
   стерпел бы и префикс (matchmake ищет `/matchmake` в любом месте URL, сокет читает два последних сегмента), срез нужен
   для express-маршрутов хоста (`/healthz`).
   Compose задаёт хосту env `GAME_HOST_PATH` (`/h1`…`/h4`, green `/h1b`…`/h4b`) и id `<WORLD_SERVER_ID>-h1`…
-  (`docker-compose.yml`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green и окно обслуживания»). Как хост и
-  `world_tiles` используют эти id и путь — предложение WP-17 для WP-7 (`HEX_WORLD_PLAN.md` §1 WP-17 «Интерфейс деплоя»,
-  §5 п. 113): id оканчивается сегментом пути, `world_tiles.host_id` / `next_host_id` хранят ровно эти id;
-  `check-hosts.mjs` и `bluegreen.sh move` это проверяют.
+  (`docker-compose.yml`, `docs/OPERATIONS.md` «Хосты, миграции, blue/green и окно обслуживания»). Хост (WP-7) требует
+  их в production, `world_tiles.host_id` / `next_host_id` хранят ровно эти id (§5 п. 113): id оканчивается сегментом
+  пути. `check-hosts.mjs` проверяет карту статически (blue — ровно `h1…hN` для раскладки тайлов, N =
+  `WORLD_HOSTS_PER_SERVER` web или `SERVER.HOSTS`; `WORLD_SERVER_ID` у каждого хоста; сервер чата `SPOILS_WORLD_ID` —
+  тот же), `bluegreen.sh move` — id в `world_tiles`, `bluegreen.sh status` показывает тайлы по хостам.
+  База адреса клиента — голый `wss://game.<домен>` без пути (`NEXT_PUBLIC_GAME_SERVER_URL`, `VITE_SPOILS_GAME_SERVER_URL`
+  оболочки): путь хоста клиент добавляет сам из `raids.host_path`; preflight web и сборка оболочки отказывают базе с
+  путём.
 - `TileDirectory` заменяет `WorldDirectory`; `MAX_SHARDS`, `pickWorldShard` и копии карт уходят. Тайлы раскладываются по
   хостам по ожидаемой нагрузке открытых тайлов (`world_tiles.host_id`); переезд — через `next_host_id` на вайпе тайла.
 - Раз в `ASSIGNMENT_POLL_MS` хост вызывает `GET /api/world/assignment?host=` (HMAC). Ответ: свои тайлы и циклы, планы
@@ -417,7 +422,8 @@
   тайлы на текущий цикл как `reopen_empty`: все контейнеры открыты, бюджет торгуемого 0, нет аирдропа, босса и ивента
   (ивент получает `VOID`); гарнизон стоит, ворота работают. На карте мира — `Restarted · looted`; игрокам —
   `Server restarted — your gear is back in your stash`. Полный лут — со следующего вайпа. Тест: перезапуск → 0 созданных
-  предметов. Правило `OPERATIONS.md`: никогда не перезапускать все хосты разом. В коде (WP-7): строки — shared
+  предметов. Стенд WP-17 (`pnpm stand:hosts`, настоящие web и два хоста): `kill -9` хоста и запуск с тем же
+  id void-ят только его комнаты, только его тайлы открываются пустыми (7–16 с), второй хост и его игрок не тронуты. Правило `OPERATIONS.md`: никогда не перезапускать все хосты разом. В коде (WP-7): строки — shared
   `TILE_RESTARTED_LABEL`, `SERVER_RESTARTED_LABEL` (`world-api.ts`; плашка тайла — `hexTilePlate` по `reopenEmpty`);
   «последняя сессия кончилась крахом» (её вход void вместе с комнатой тайла: void-orphans или протухший heartbeat) —
   `lib/world/restart.ts`, лобби получает `MeWorldDto.restarted`, попытка rejoin — `not_on_map` с этой фразой.
@@ -2237,16 +2243,16 @@ E у тела, контейнера или предмета в полукруг�
   обслуживания (`deploy/scripts/maintenance.sh`).
   - Окно хранится в `economy_params.maintenance` = `{at, bannerFrom, lobbyCloseAt, note}`; запись и отмена — в
     `admin_audit`.
-  - **Читателя ключа в web пока нет** (ни в `hex-world`, ни в `main`): баннер и закрытие лобби ниже — предложение
-    (`HEX_WORLD_PLAN.md` §5 п. 111, 112, ждёт Влада). По предложению web читает ключ в `lib/maintenance/window.ts` (фазы
-    `announced` / `closing` / `deploying`), отдаёт его в `GET /api/maintenance`, а `POST /api/world/join` с
-    `lobbyCloseAt` до `cancel` пускает только rejoin и админов; код — локальная ветка `wp-17-maintenance-web` от `main`,
-    не влит. `maintenance.sh schedule` отказывает, если работающий web ключ не отдаёт (`--without-reader` — только
-    объявление).
+  - **Читатель ключа — web** (`HEX_WORLD_PLAN.md` §5 п. 111, 112, по умолчанию): `lib/maintenance/window.ts` (фазы
+    `announced` / `closing` / `deploying`), `GET /api/maintenance`, баннер; `POST /api/world/join` с `lobbyCloseAt` до
+    `cancel` пускает только rejoin и админов (Steppe — `worldJoinUnlessMaintenance`, гексы — `hexJoin`). Мир гексов
+    читает тот же разбор через `lib/world/flags.ts`. Код — ветка `wp-17-maintenance-web` от `main`: в `hex-world` влита
+    финалом WP-17, в `main` — ещё нет (для первого окна на Steppe — влить и выкатить до `schedule`).
+    `maintenance.sh schedule` отказывает, если работающий web ключ не отдаёт (`--without-reader` — только объявление).
 
-  Шаги окна (кто читает фазу в мире гексов — предложение, `HEX_WORLD_PLAN.md` §5 п. 115):
-  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`; по предложению —
-     `components/maintenance-banner.tsx`) и в ленте (WP-14);
+  Шаги окна (кто читает фазу в мире гексов — `HEX_WORLD_PLAN.md` §5 п. 115):
+  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`, `components/maintenance-banner.tsx`) и в
+     ленте (WP-14);
   2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`):
      свежий вход получает 503 `maintenance`. Всем в рейде — `Maintenance in 45:00 — leave through T1`
      (`maintenanceLabel`, WP-9);

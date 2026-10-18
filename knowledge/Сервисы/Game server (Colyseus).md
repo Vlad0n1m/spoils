@@ -14,8 +14,11 @@
   Дубль id ловится по меткам и окружению контейнеров, по `/proc` и по свежему heartbeat в базе. Ломающий релиз
   выкатывается на другой цвет; прошлый образ хранится в `spoils-game:previous`. Старый Steppe-сервер (`game-server`,
   профиль `steppe`) гасит `maintenance.sh stop-hosts`, а `bluegreen.sh rollback-steppe` возвращает его до переключения
-  оболочки. Что хост ждёт от кода WP-7 (env `GAME_HOST_PATH`, колонки heartbeat, фазы окна) — предложение, план §5
-  п. 111–116. Colyseus 0.16 с путём в endpoint проверен e2e через nginx. Хосты ходят в web по имени `web` (оба
+  оболочки. Env `GAME_HOST_PATH`, колонки heartbeat и фазы окна — как у WP-7 (план §5 п. 111–116, по умолчанию). Финал
+  WP-17 (18.10): `check-hosts.mjs` держит blue ровно `h1…hN` под раскладку тайлов web (`WORLD_HOSTS_PER_SERVER`, иначе
+  `SERVER.HOSTS`) и `WORLD_SERVER_ID` у каждого хоста; `bluegreen.sh status` показывает тайлы по хостам; локальный стенд
+  `pnpm stand:hosts` (настоящие web и два хоста): `kill -9` хоста — void и пустые reopen только его тайлов за 7–16 с.
+  Colyseus 0.16 с путём в endpoint проверен e2e через nginx. Хосты ходят в web по имени `web` (оба
   web-контейнера, e2e: доходит, пока один не слушает или остановлен). Отчёты о падении (A-10) — общий том `crash`
   (`CRASH_DIR=/data/crash`) у всех хостов: переживают пересоздание контейнера.
 - **Хост гексов (WP-7, ветка `wp-7-tile-rooms`, влито в `hex-world` 15.10, не выкачено):** при `WORLD_SERVER_ID` процесс поднимает `world/tile-directory.ts`

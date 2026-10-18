@@ -337,7 +337,9 @@ P2P-маркетплейс в валюте тайтла, вывод крипто
    iron-session, но в заголовке `Authorization: Bearer`, а не в cookie: на поддомене тайтла это
    стороннее cookie, Safari его режет). Первый вход шлёт `Bearer none`. Токен в localStorage.
 3. Все `fetch("/api/…")` приложения уходят на `VITE_SPOILS_API_URL` с токеном (`src/api.ts`);
-   игровой сервер — `VITE_SPOILS_GAME_SERVER_URL` (Colyseus сам отвечает CORS).
+   игровой сервер — `VITE_SPOILS_GAME_SERVER_URL` (Colyseus сам отвечает CORS). Это голый `wss://`-origin: в мире
+   гексов путь хоста `/h1`…`/h4b` клиент добавляет сам из ответа входа, сборка отказывает адресу с путём, не `ws(s)` и
+   `ws://` на публичный хост (`deploy/idos-shell/game-server-url.ts`, WP-17).
 4. Next-специфичное заменено заглушками: `next/link`, `next/navigation` (`src/shims`); панели лобби
    `/play?panel=…` маппятся на путь страницы (`src/nav.ts`); ссылки на другие страницы сайта
    (новости, правила) открываются на `idos.<домен>` в новой вкладке; шрифты свои (`src/fonts`).
