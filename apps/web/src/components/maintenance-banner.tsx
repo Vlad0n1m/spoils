@@ -50,9 +50,10 @@ export function MaintenanceBanner() {
   return (
     <div
       role="status"
-      className="pointer-events-auto fixed inset-x-0 top-0 z-[70] flex items-start justify-center gap-3 bg-amber-500/95 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-center font-body text-sm font-semibold text-black shadow-md"
+      className="pointer-events-auto fixed left-1/2 top-0 z-[70] flex w-max max-w-[min(92vw,26rem)] -translate-x-1/2 items-start gap-2 rounded-b-lg bg-amber-500/95 px-3 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] text-center font-body text-xs font-semibold leading-4 text-black shadow-md sm:text-sm sm:leading-5"
     >
-      <span className="max-w-3xl">{text}</span>
+      {/* A pill at the top centre, not a full-width strip: the lobby's corners (sign-in strip, SIGN IN, menu) stay free. */}
+      <span>{text}</span>
       <button
         type="button"
         aria-label="Hide the update notice"
