@@ -16,13 +16,14 @@ import {
   type Rarity,
   type WeaponId,
 } from "./items.js";
+import { RESOURCE_KEYS, RES_EVENTS, eventOfResource, resDefId, type ResourceKey } from "./resource-events.js";
 
 /**
  * "throwable" = hand grenades (WEAPONS_V2 §4): a stackable consumable thrown with G. "tool" = a stackable
  * consumable used at a map object (the evac flare at the paid T2 extract, HW §8.1): never auto-picked,
  * never sold by the auto-sale, kept in the stash like ammo.
  */
-export type ItemCat = "weapon" | "armor" | "backpack" | "ammo" | "med" | "throwable" | "tool" | "junk";
+export type ItemCat = "weapon" | "armor" | "backpack" | "ammo" | "med" | "throwable" | "tool" | "junk" | "resource";
 
 export interface ItemDef {
   id: string;
@@ -49,6 +50,12 @@ export interface ItemDef {
   opens?: string;
   /** Guild ration (`ration_*`, GS §4.4): the trader consumable it is a bound copy of. */
   ration?: string;
+  /**
+   * Resources (`res_<key>`, HW §9.1, §9.8; WP-10): the resource and its weight w — BP per unit on every tier (no
+   * grades, Vlad 14.10); a unit's load is RES_EVENTS.LOAD_PER_W × w.
+   */
+  resource?: ResourceKey;
+  w?: number;
 }
 
 export const POCKET_SLOTS = 4;
@@ -241,6 +248,19 @@ ALL_DEFS.push(
     const base = ALL_DEFS.find((d) => d.id === b)!;
     const { id: _id, name, ...rest } = base;
     return { ...rest, id: rationDefOf(b), name: `${name} (ration)`, ration: b };
+  }),
+);
+
+/**
+ * WP-10 (HW §9.8): the 7 resources — `cat: "resource"`, weight w, no grade. A stack holds RES_EVENTS stack units of one
+ * provenance (InvItem.ref, the room's key: canMerge); the icon is the def id (RESOURCE_ICON in item-art.ts). Never
+ * sold by the auto-sale, no CR (the exit puts them into the stash's Resources section).
+ */
+const RES_RARITY: Readonly<Record<number, Rarity>> = { 1: 0, 2: 1, 3: 2, 4: 3, 5: 3 };
+ALL_DEFS.push(
+  ...RESOURCE_KEYS.map((r): ItemDef => {
+    const d = RES_EVENTS.KINDS[eventOfResource(r)];
+    return { id: resDefId(r), cat: "resource", name: d.unitName, icon: resDefId(r), stack: d.stack, unique: false, rarity: RES_RARITY[d.w] ?? 0, resource: r, w: d.w };
   }),
 );
 

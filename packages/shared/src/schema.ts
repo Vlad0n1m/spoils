@@ -187,6 +187,8 @@ export class SelfState extends Schema {
   @type("uint32") gateChannelAt = 0;
   /** Slot of the running gate channel, −1 = none. */
   @type("int8") gateChannelSlot = -1;
+  /** Hex world (WP-10, HW §9.8): load of the carried resources (2 × w a unit, LOAD.MAX); the client predicts the slow-down from it. */
+  @type("uint8") load = 0;
 }
 
 /** Item lying on the ground. AOI-filtered. uid / mag / dur live in the server runtime only. */
@@ -246,7 +248,8 @@ export class Extract extends Schema {
 
 /**
  * WORLD v6 map event (world-events.ts): a supply drop or a hot zone, public to everyone on the map
- * (BattleState.wev, keyed "d<n>" / "h<n>"). Never carries a player position.
+ * (BattleState.wev, keyed "d<n>" / "h<n>"); a hex tile's resource event (WP-10, keyed "e", kind 3–9).
+ * Never carries a player position.
  */
 export class WorldEvent extends Schema {
   /** WEV_KIND (1 supply drop, 2 hot zone). */
@@ -268,6 +271,18 @@ export class WorldEvent extends Schema {
   /** MapData zone id ("" = none) and display name. */
   @type("string") zoneId = "";
   @type("string") zone = "";
+  // ---- Hex world resource events (WP-10, HW §9, §14: kind 3–9 = RES_EVENTS.KINDS[*].wevKind; plain fields, no @view)
+  /** KOTH_CTL of the pump / valves (0 idle, 1 running, 2 contested, 3 guarded). */
+  @type("uint8") ctl = 0;
+  /** Progress of the running round (or channel), 0..255 of its length. */
+  @type("uint8") prog = 0;
+  /** Units given out so far, and the event's cap (units). */
+  @type("uint16") minted = 0;
+  @type("uint16") cap = 0;
+  /** Tag of the side that holds the pump / the valves ("" = nobody; HW §9.5: shown to the whole tile). */
+  @type("string") holder = "";
+  /** Kind-specific public state (encodeEventAux: quota tags, valves, the truck, objects left). */
+  @type("string") aux = "";
 }
 
 export class BattleState extends Schema {

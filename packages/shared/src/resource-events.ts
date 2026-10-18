@@ -583,3 +583,480 @@ export function splitByWeight(
   }
   return { alloc, burned: left };
 }
+
+// ================================================================ WP-10: plans, stacks, the ledger, reports
+
+/** The kinds the planner writes (HW §9.2, §9.10): a resource event or an event boss. */
+export type WorldEventKind = ResEventKind | BossEventKind;
+export const BOSS_EVENT_KINDS: readonly BossEventKind[] = ["warden", "foreman", "commander"];
+
+export function isResEventKind(k: unknown): k is ResEventKind {
+  return typeof k === "string" && (RES_EVENT_KINDS as readonly string[]).includes(k);
+}
+export function isBossEventKind(k: unknown): k is BossEventKind {
+  return typeof k === "string" && (BOSS_EVENT_KINDS as readonly string[]).includes(k);
+}
+export function isWorldEventKind(k: unknown): k is WorldEventKind {
+  return isResEventKind(k) || isBossEventKind(k);
+}
+
+/**
+ * One planned event as W hands it to a host (WorldAssignment.plans, the raids/open answer's `plan`): the
+ * world_events row of a tile cycle. Times are W's world clock (the room clock is `startsAt − cycle start`).
+ */
+export interface WorldEventPlan {
+  /** world_events.id. */
+  id: string;
+  worldId: string;
+  tileKey: string;
+  cycle: number;
+  tier: DeepTier;
+  kind: WorldEventKind;
+  /** A resource event: cycle start + its startMs … + its endMs; an event boss: the cycle start … its wipe. */
+  startsAt: number;
+  endsAt: number;
+  /** Units of a resource event (eventCapUnits), 0 for a boss. */
+  cap: number;
+  /** sha256 of the plan's draw (committed with the plan; the draw is revealed after DONE). */
+  seedHash: string;
+  /** W's verdict: run it, or never (void / skipped: the room cancels what it waits with, HW §9.12). */
+  state: "planned" | "void";
+}
+
+/** The yard set a plan switches on (BattleState.siteKind): a resource event's site, else idle. */
+export function planSiteKind(kind: WorldEventKind | null | undefined): SiteKind {
+  return isResEventKind(kind) ? RES_EVENTS.KINDS[kind].site : "idle";
+}
+
+/** A plan's window on W's clock for a tile cycle starting at `cycleStartsAt` (bosses: the cycle start … `cycleEndsAt`). */
+export function planWindow(kind: WorldEventKind, cycleStartsAt: number, cycleEndsAt: number): { startsAt: number; endsAt: number } {
+  if (isResEventKind(kind)) {
+    const d = RES_EVENTS.KINDS[kind];
+    return { startsAt: cycleStartsAt + d.startMs, endsAt: cycleStartsAt + d.endMs };
+  }
+  return { startsAt: cycleStartsAt, endsAt: cycleEndsAt };
+}
+
+/** BP a plan takes from the planner budgets (TIER_CAP of the tier; a boss takes none). */
+export function planBp(kind: WorldEventKind, tier: DeepTier): number {
+  return isResEventKind(kind) ? eventCapUnits(kind, tier) * RES_EVENTS.KINDS[kind].w : 0;
+}
+
+/**
+ * Should the room run a plan it got at `receivedAt` (W clock)? A resource plan later than
+ * startsAt − SKIP_IF_LATER_THAN_MS is skipped (W voids it, nothing shows on the map); a boss plan must be
+ * there when the room is created (the boss stands with the room).
+ */
+export function planTooLate(plan: Pick<WorldEventPlan, "startsAt">, receivedAt: number): boolean {
+  return receivedAt > plan.startsAt - RES_PLAN.SKIP_IF_LATER_THAN_MS;
+}
+
+// ---------------------------------------------------------------- §9.2 the planner's decision (pure)
+
+/** Uniform draws of one plan from its secret r (HMAC bytes): boss, event, kind. */
+export interface PlanDraw {
+  boss: number;
+  event: number;
+  kind: number;
+}
+
+const PLAN_DRAW_BYTES = 12;
+
+/** Draws from the first PLAN_DRAW_BYTES bytes of r (big-endian uint32 / 2^32 each). */
+export function planDrawOf(r: Uint8Array): PlanDraw {
+  const u = (i: number) => (((r[i]! << 24) | (r[i + 1]! << 16) | (r[i + 2]! << 8) | r[i + 3]!) >>> 0) / 2 ** 32;
+  if (r.length < PLAN_DRAW_BYTES) throw new Error("plan draw: r is too short");
+  return { boss: u(0), event: u(4), kind: u(8) };
+}
+
+/** An event already planned on the server (any state but void), as the planner weighs it. */
+export interface PlannedEvent {
+  tileKey: string;
+  kind: WorldEventKind;
+  startsAt: number;
+  endsAt: number;
+  tier: DeepTier;
+}
+
+export interface PlanInput {
+  /** W clock of the decision (the minute job). */
+  now: number;
+  tile: { key: string; tier: DeepTier; biome: Biome; cycle: number; cycleStartsAt: number; cycleEndsAt: number };
+  /** H — humans with an active session on the server; Gd — guilds with ≥ 2 in raids. */
+  h: number;
+  gd: number;
+  /** economy_params.event_density (0…2). */
+  density: number;
+  /** Resources released at the cycle start (resEventEnabled). */
+  released: readonly ResourceKey[];
+  /** The server's plans that are not void (windows around this one and the UTC day of its start). */
+  existing: readonly PlannedEvent[];
+  /** Start of the last event of each kind on the server (KIND_WEIGHT), and of the last oil (OIL_GUARANTEE). */
+  lastByKind: Readonly<Partial<Record<ResEventKind, number>>>;
+}
+
+export type PlanSkip = "no_event" | "no_kind" | "max_live" | "hour_budget" | "day_budget";
+
+export interface PlanDecision {
+  kind: WorldEventKind | null;
+  /** Why there is no event (null when there is one). */
+  skip: PlanSkip | null;
+  /** The planner's inputs for summary.plan (HW §9.2: H, Gd, the budgets). */
+  inputs: { h: number; gd: number; density: number; maxLive: number; hourBudgetBp: number; dayBudgetBp: number; oilGuarantee: boolean };
+}
+
+const UTC_DAY = 24 * HOUR;
+
+/** Σ BP of the existing events starting in any sliding hour that holds `start`, with a new one of `bp` (the largest window). */
+export function hourWindowBp(existing: ReadonlyArray<{ startsAt: number; bp: number }>, start: number, bp: number): number {
+  const W = RES_PLAN.HOUR_BUDGET.WINDOW_MS;
+  const near = existing.filter((e) => e.startsAt > start - W && e.startsAt < start + W);
+  let best = bp + near.filter((e) => e.startsAt >= start && e.startsAt < start + W).reduce((s, e) => s + e.bp, 0);
+  for (const a of near) {
+    if (a.startsAt > start) continue;
+    const sum = bp + near.filter((e) => e.startsAt >= a.startsAt && e.startsAt < a.startsAt + W).reduce((s, e) => s + e.bp, 0);
+    best = Math.max(best, sum);
+  }
+  return best;
+}
+
+/**
+ * The plan of one tile cycle (HW §9.2): the boss roll first (a boss — no resource event), then the event
+ * roll (EVENT_P × density; OIL_GUARANTEE plants oil without it), the kind by KIND_WEIGHT among the kinds of
+ * the tier that are released and not already running elsewhere (one at a time, oil two), within MAX_LIVE,
+ * the sliding hour budget and the UTC day budget. Deterministic in its input and draw.
+ */
+export function decidePlan(i: PlanInput, d: PlanDraw): PlanDecision {
+  const t = i.tile;
+  const density = clampN(Number.isFinite(i.density) ? i.density : RES_PLAN.DENSITY.DEFAULT, RES_PLAN.DENSITY.MIN, RES_PLAN.DENSITY.MAX);
+  const live = maxLiveEvents(i.h, i.gd);
+  const hourBp = hourBudgetBp(i.h, density);
+  const g = RES_PLAN.OIL_GUARANTEE;
+  const lastOil = i.lastByKind.oil;
+  const oilGuarantee = i.gd >= g.MIN_GD && i.h >= g.MIN_H && (lastOil === undefined || i.now - lastOil >= g.NO_OIL_MS);
+  const inputs = { h: i.h, gd: i.gd, density, maxLive: live, hourBudgetBp: hourBp, dayBudgetBp: RES_PLAN.DAY_BUDGET_BP, oilGuarantee };
+  const out = (kind: WorldEventKind | null, skip: PlanSkip | null): PlanDecision => ({ kind, skip, inputs });
+  if (d.boss < RES_PLAN.BOSS_P[t.tier]) return out(RES_PLAN.BOSS_KIND[t.tier], null);
+  const rolled = d.event < RES_PLAN.EVENT_P[t.tier] * density;
+  const res = i.existing.filter((e) => isResEventKind(e.kind));
+  const overlaps = (kind: ResEventKind) => {
+    const w = planWindow(kind, t.cycleStartsAt, t.cycleEndsAt);
+    return res.filter((e) => e.tileKey !== t.key && e.startsAt < w.endsAt && e.endsAt > w.startsAt);
+  };
+  const free = (kind: ResEventKind) => overlaps(kind).filter((e) => e.kind === kind).length < (kind === "oil" ? RES_PLAN.MAX_SAME_OIL : RES_PLAN.MAX_SAME_KIND);
+  const kinds = RES_EVENT_KINDS.filter((k) => RES_EVENTS.KINDS[k].tiers.includes(t.tier) && resEventEnabled(k, i.released) && free(k));
+  let kind: ResEventKind | null = null;
+  if (oilGuarantee && kinds.includes("oil")) kind = "oil";
+  else if (!rolled) return out(null, "no_event");
+  else if (kinds.length === 0) return out(null, "no_kind");
+  else {
+    const w = kinds.map((k) => {
+      const last = i.lastByKind[k];
+      const hours = last === undefined ? Infinity : (i.now - last) / HOUR;
+      return kindWeight(hours, RES_EVENTS.KINDS[k].nativeBiomes.includes(t.biome));
+    });
+    const sum = w.reduce((s, x) => s + x, 0);
+    let roll = d.kind * sum;
+    kind = kinds[kinds.length - 1]!;
+    for (let k = 0; k < kinds.length; k++) {
+      roll -= w[k]!;
+      if (roll < 0) {
+        kind = kinds[k]!;
+        break;
+      }
+    }
+  }
+  const win = planWindow(kind, t.cycleStartsAt, t.cycleEndsAt);
+  if (overlaps(kind).length >= live) return out(null, "max_live");
+  const bp = planBp(kind, t.tier);
+  const withBp = res.filter((e) => e.tileKey !== t.key).map((e) => ({ startsAt: e.startsAt, bp: planBp(e.kind, e.tier) }));
+  if (hourWindowBp(withBp, win.startsAt, bp) > hourBp) return out(null, "hour_budget");
+  const day0 = Math.floor(win.startsAt / UTC_DAY) * UTC_DAY;
+  const dayBp = withBp.filter((e) => e.startsAt >= day0 && e.startsAt < day0 + UTC_DAY).reduce((s, e) => s + e.bp, 0);
+  if (dayBp + bp > RES_PLAN.DAY_BUDGET_BP) return out(null, "day_budget");
+  return out(kind, null);
+}
+
+// ---------------------------------------------------------------- §9.8–§9.9 resource stacks in a raid
+
+/**
+ * Provenance of a resource stack (HW §9.9): the event, who it was minted to and that holder's guild by session
+ * snapshot (`mg` null — no guild), how it reached its carrier (`acq`, from the mint on) and, after a corpse_kill
+ * step, the kill (`tk` killer, `tv` victim, `tg` killer's guild, `kid` the kill — the victim's entry id). Stacks
+ * merge only with the same provenance (canMerge reads the room-local key in InvItem.ref).
+ */
+export interface ResProv {
+  ev: string;
+  def: string;
+  mu: string;
+  mg: string | null;
+  acq: ResAcq[];
+  /** Some step was a pick-up from the ground (A-8 ground_pickup). */
+  ground?: boolean;
+  tk?: string;
+  tv?: string;
+  tg?: string | null;
+  kid?: string;
+}
+
+/** A stack with its units (seq of each unit in its event): the hop snapshot and the exit report carry these. */
+export interface ResStack extends ResProv {
+  seqs: number[];
+}
+
+/** Canonical key of a provenance (the room interns it to a short ref). */
+export function resProvKey(p: ResProv): string {
+  return [p.ev, p.def, p.mu, p.mg ?? "", p.acq.join(">"), p.ground ? "g" : "", p.tk ?? "", p.tv ?? "", p.tg ?? "", p.kid ?? ""].join("|");
+}
+
+/** Where a taker got a stack from (HW §9.9 acq): the ground (a drop) or a body. */
+export interface ResTake {
+  from: "ground" | "corpse";
+  /** Taker: user and guild by session snapshot (side for the kill check). */
+  takerUser: string;
+  takerGuild: string | null;
+  takerSide: string;
+  /** The previous carrier (the dropper, the dead): user and guild by session snapshot. */
+  prevUser: string;
+  prevGuild: string | null;
+  /** A body: who killed it (user, guild, side), and the kill id (the victim's entry); none — killed by an NPC / no killer. */
+  killer?: { user: string; guild: string | null; side: string; kid: string } | null;
+}
+
+/**
+ * The provenance after a take (HW §9.9): the same user taking his own drop back changes nothing; from a member of the
+ * same guild — `pass`; from a body the taker's side killed — `corpse_kill` (with the kill); a drop of another side's
+ * living player — `ground_gift`; a body killed by anyone else — `corpse_free`.
+ */
+export function provAfterTake(p: ResProv, t: ResTake): ResProv {
+  if (t.takerUser === t.prevUser) return p;
+  const ground = p.ground || t.from === "ground";
+  const sameGuild = t.takerGuild !== null && t.takerGuild === t.prevGuild;
+  if (sameGuild) return { ...p, acq: [...p.acq, "pass"], ground };
+  if (t.from === "corpse" && t.killer && t.killer.side === t.takerSide && t.killer.user !== t.prevUser) {
+    return { ...p, acq: [...p.acq, "corpse_kill"], ground, tk: t.killer.user, tv: t.prevUser, tg: t.killer.guild, kid: t.killer.kid };
+  }
+  return { ...p, acq: [...p.acq, t.from === "ground" ? "ground_gift" : "corpse_free"], ground };
+}
+
+/** Load of what a player carries (resource stacks only: other items weigh nothing, HW §9.8). */
+export function carriedLoad(items: Iterable<{ def: string; qty: number }>): number {
+  let load = 0;
+  for (const it of items) {
+    if (!it.def.startsWith("res_")) continue;
+    const r = it.def.slice(4) as ResourceKey;
+    if (!(RESOURCE_KEYS as readonly string[]).includes(r)) continue;
+    load += resourceLoad(resourceW(r), it.qty);
+  }
+  return load;
+}
+
+/** The resource of a def id ("res_oil" → "oil"), or null. */
+export function resourceOfDef(def: string): ResourceKey | null {
+  if (!def.startsWith("res_")) return null;
+  const r = def.slice(4);
+  return (RESOURCE_KEYS as readonly string[]).includes(r) ? (r as ResourceKey) : null;
+}
+
+/** The room-clock window of a resource event of `kind`. */
+export function eventWindowMs(kind: ResEventKind): { startMs: number; endMs: number } {
+  const d = RES_EVENTS.KINDS[kind];
+  return { startMs: d.startMs, endMs: d.endMs };
+}
+
+// ---------------------------------------------------------------- host → W: mint, summary, state
+
+/** POST /api/world/resource-mint: units an event granted (a round, a crate, a terminal…), each by seq. */
+export interface ResourceMintRequest {
+  eventId: string;
+  matchId: string;
+  /** Room clock of the grant. */
+  atMs: number;
+  units: Array<{ seq: number; userId: string; entryId: string; guildId: string | null }>;
+}
+export interface ResourceMintResponse {
+  status: "ok" | "unknown_event";
+  /** Seqs written now (a repeat writes none). */
+  written: number;
+}
+
+/** PvP damage between two sides of the event (aggregated by shooter side, target side and whether the shooter can contest). */
+export interface EventHit {
+  from: string | null;
+  to: string | null;
+  dmg: number;
+  fromCanContest: boolean;
+}
+
+/** One side of the event (guild id for a guild side, `u:<userId>` solo, `p:<party>` a party without a guild). */
+export interface EventSide {
+  side: string;
+  guildId: string | null;
+  units: number;
+  /** Distinct holders (userIds). */
+  holders: string[];
+  /** Room clock: the quota was reached / the first unit / the last time a holder of the side stood in the zone. */
+  quotaAtMs: number | null;
+  firstUnitAtMs: number | null;
+  lastInZoneAtMs: number | null;
+}
+
+/** Two sides of the event (A-3 coexist, A-15 sparring). */
+export interface EventPair {
+  a: string;
+  b: string;
+  /** Both in the yard + zone at the same time. */
+  togetherMs: number;
+  dmgBetween: number;
+  firstHitAtMs: number | null;
+  lastHitAtMs: number | null;
+  deathsBetween: number;
+  /** A party of both sides held the zone together. */
+  mixedSquadHeld: boolean;
+}
+
+/** One pump / valve round (A-4 afk_hold): its holders with their shots and movement this round. */
+export interface EventRound {
+  n: number;
+  atMs: number;
+  ctl: number;
+  side: string | null;
+  granted: number;
+  holders: Array<{ u: string; side: string; presenceMs: number; shots: number; movedPx: number }>;
+}
+
+/** POST /api/world/event-summary at DONE (HW §9.11): the EventLedger of the room. */
+export interface EventSummaryRequest {
+  eventId: string;
+  matchId: string;
+  end: "DEPLETED" | "EXPIRED";
+  startedAtMs: number;
+  endedAtMs: number;
+  minted: number;
+  sides: EventSide[];
+  hits: EventHit[];
+  pairs: EventPair[];
+  rounds: EventRound[];
+  /** Serum Lab: the damage of each player to the Chemist's last life (bps of its HP). */
+  bossDmg?: Array<{ u: string; side: string; bps: number }>;
+}
+export interface EventSummaryResponse {
+  status: "done" | "already" | "unknown_event";
+}
+
+/** POST /api/world/event (kind res_state): the room skipped a plan (late) or started it; W voids a skipped one. */
+export interface ResStateReport {
+  kind: "res_state";
+  eventId: string;
+  matchId: string;
+  state: "skipped" | "active";
+}
+
+// ---------------------------------------------------------------- ev messages (personal, protocol EventsMsg.res)
+
+/**
+ * Personal resource notices: `res` — units granted (`+2 Oil barrels`); `res_full` — a round found no room for the
+ * unit (`Bag full — no barrel` / `Too heavy`); `res_quota` — the side's quota is reached (`Pump quota reached for
+ * [ABC]`); `res_ch` — an event channel (a wreck, a terminal, a crate, a drill) started (`at` = its end) or stopped
+ * (`at` 0).
+ */
+export type ResEvMsg =
+  | { t: "res"; def: string; qty: number }
+  | { t: "res_full"; why: "full" | "heavy"; kind: ResEventKind }
+  | { t: "res_quota"; kind: ResEventKind; tag: string }
+  | { t: "res_ch"; obj: number; at: number };
+
+/** Toast of a round without room (HW §9.5): "Bag full — no barrel" / "Too heavy". */
+export function resFullLabel(kind: ResEventKind, why: "full" | "heavy"): string {
+  if (why === "heavy") return "Too heavy";
+  const u = RES_EVENTS.KINDS[kind].unitName.split(" ").pop()!.toLowerCase();
+  return `Bag full — no ${u}`;
+}
+
+/** "Held by [TAG]" (HW §9.5: the holding side's tag is shown to the whole tile). */
+export function heldByLabel(tag: string): string {
+  return `Held by [${tag}]`;
+}
+
+// ---------------------------------------------------------------- WorldEvent.aux (kind-specific, public)
+
+/**
+ * WorldEvent.aux of a resource event: `;`-joined `k=v` pairs — `q` the tags whose quota is reached (`,`), `v` the
+ * valves' holders (`,`, "" free) and `vc` their capture progress 0..100, `t` the convoy truck's HP % and `s` 1 when it
+ * stopped, `o` the event objects' units left (`,`: wrecks, crates, terminals, openings), `b` the boss HP %.
+ */
+export interface EventAux {
+  q?: string[];
+  v?: string[];
+  vc?: number[];
+  t?: number;
+  s?: boolean;
+  o?: number[];
+  b?: number;
+}
+
+const AUX_SAFE = /[;=,]/g;
+
+export function encodeEventAux(a: EventAux): string {
+  const parts: string[] = [];
+  const list = (xs: readonly string[]) => xs.map((x) => x.replace(AUX_SAFE, "")).join(",");
+  if (a.q && a.q.length) parts.push(`q=${list(a.q)}`);
+  if (a.v) parts.push(`v=${list(a.v)}`);
+  if (a.vc) parts.push(`vc=${a.vc.map((n) => Math.round(n)).join(",")}`);
+  if (a.t !== undefined) parts.push(`t=${Math.round(a.t)}`);
+  if (a.s) parts.push("s=1");
+  if (a.o) parts.push(`o=${a.o.map((n) => Math.round(n)).join(",")}`);
+  if (a.b !== undefined) parts.push(`b=${Math.round(a.b)}`);
+  return parts.join(";");
+}
+
+export function decodeEventAux(s: string): EventAux {
+  const out: EventAux = {};
+  if (!s) return out;
+  for (const part of s.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq);
+    const v = part.slice(eq + 1);
+    const nums = () => (v === "" ? [] : v.split(",").map(Number).filter((n) => Number.isFinite(n)));
+    if (k === "q") out.q = v === "" ? [] : v.split(",");
+    else if (k === "v") out.v = v.split(",");
+    else if (k === "vc") out.vc = nums();
+    else if (k === "t" && Number.isFinite(Number(v))) out.t = Number(v);
+    else if (k === "s") out.s = v === "1";
+    else if (k === "o") out.o = nums();
+    else if (k === "b" && Number.isFinite(Number(v))) out.b = Number(v);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- HUD labels of the other events (HW §9.6)
+
+/** Water Station status: "Valves 2/3 · [ABC]" while a side holds two, else "Valves 1/3". */
+export function valvesLabel(holders: readonly string[], tag: string | null): string {
+  const n = holders.filter((h) => h !== "").length;
+  const of = RES_MECH.WATER.VALVES;
+  return tag ? `Valves ${n}/${of} · [${tag}]` : `Valves ${n}/${of}`;
+}
+
+/** Convoy status: "Convoy · truck 64%" while it drives, "Convoy stopped — search the crates" after. */
+export function convoyLabel(hpPct: number, stopped: boolean): string {
+  return stopped ? "Convoy stopped — search the crates" : `Convoy · truck ${Math.max(0, Math.min(100, Math.round(hpPct)))}%`;
+}
+
+/** An event with objects: "<Event> 142/300" (units given out of the cap). */
+export function eventCountLabel(kind: ResEventKind, minted: number, cap: number): string {
+  return `${eventTextName(kind)} ${fmtThousands(Math.max(0, minted))}/${fmtThousands(Math.max(0, cap))}`;
+}
+
+/** The window of a donation (GS P-4 p. 4): "Counts for points" / "Base only". */
+export const DONATE_COUNTS_LABEL = "Counts for points";
+export const DONATE_BASE_ONLY_LABEL = "Base only";
+
+/** BattleState.wev key of the room's resource event (one per tile cycle). */
+export const RES_WEV_KEY = "e";
+
+/** The resource event of a WorldEvent.kind code (3–9), or null. */
+export function resEventOfWevKind(code: number): ResEventKind | null {
+  return RES_EVENT_KINDS.find((k) => RES_EVENTS.KINDS[k].wevKind === code) ?? null;
+}

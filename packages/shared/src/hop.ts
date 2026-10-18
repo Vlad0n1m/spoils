@@ -62,19 +62,11 @@ export interface TransitItem {
   foundQty?: number;
 }
 
-/** A resource stack (HW §9.9, WP-10): units of one event by seq. Empty until WP-10 lands its book. */
-export interface TransitResource {
-  ev: string;
-  seqs: number[];
-  def: string;
-  mu: number;
-  mg: number;
-  acq: string;
-  tk?: string;
-  tv?: string;
-  tg?: string;
-  kid?: string;
-}
+/**
+ * A resource stack (HW §9.9, WP-10): units of one event by seq with their provenance (resource-events.ts ResStack).
+ * W moves the units A → B at the commit (match_id); B rebuilds the stacks with its own refs.
+ */
+export type TransitResource = import("./resource-events.js").ResStack;
 
 /** One kill a leg made (raid_kills row; P-7 reads the victim's session from it, never guesses). */
 export interface LegKill {

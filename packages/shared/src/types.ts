@@ -218,6 +218,11 @@ export interface PlayerExitReport {
    * containers, came back to T1 and extracted — the web grants one bound evac flare once). Absent = not running.
    */
   firstCrossing?: number;
+  // ---- Hex world resources (WP-10, HW §9.8–§9.9): resource stacks never ride in extracted / lost (they are not items).
+  /** Extract: the resource stacks carried out, each with its units by seq and provenance (in_raid → in_stash). */
+  resources?: import("./resource-events.js").ResStack[];
+  /** Death: the units that broke (BREAK_CHANCE_ON_DEATH each; → destroyed `break`). The rest stay in the body. */
+  resBroken?: Array<{ ev: string; seqs: number[] }>;
 }
 
 /** One created unique a player extracted (PlayerExitReport.finds; items.found_* columns). */
@@ -307,6 +312,11 @@ export interface MatchEndReport {
    * not reach W for HOP.ABORT_AFTER_MS) and answers a committed one with its transit ticket.
    */
   inflight?: InflightHop[];
+  /**
+   * Hex world (WP-10, HW §9.9): resource units that expired on the ground or with a body (`expire`); every other unit
+   * still in this room at its end is destroyed `mia` (W: all in_raid with match_id = the room).
+   */
+  resExpired?: Array<{ ev: string; seqs: number[] }>;
 }
 
 /** Counts per NPC kind (MatchEndReport.npcSummary). */
@@ -454,8 +464,8 @@ export interface ShardOpenResponse {
   legendaryToken?: string | null;
   /** Hex world (WP-7): paid extracts left this cycle (T2, EVAC.PAID_PER_CYCLE − uses); absent elsewhere. */
   evacLeft?: number;
-  /** Hex world: the event plan of the room's cycle (WP-10 fills it; null = no event). */
-  plan?: unknown | null;
+  /** Hex world (WP-10): the event plan of the room's cycle (null = no event). */
+  plan?: import("./resource-events.js").WorldEventPlan | null;
 }
 
 /** POST raids/enter: admission of one entry (idempotent per entryId; replays return the stored response). */

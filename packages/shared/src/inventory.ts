@@ -99,7 +99,8 @@ export function accepts(key: string, d: ItemDef): boolean {
 
 /**
  * Same def, same label, same FREE and RATION bits, neither broken: FREE stacks never merge with paid
- * ones, a guild ration never with a stack of its base def (GS §4.4).
+ * ones, a guild ration never with a stack of its base def (GS §4.4). Resources (WP-10, HW §9.9) merge only
+ * with the same provenance: the room-local key in `ref`.
  */
 export function canMerge(a: ItemLike, b: ItemLike): boolean {
   const d = itemDef(a.def);
@@ -107,7 +108,8 @@ export function canMerge(a: ItemLike, b: ItemLike): boolean {
   return (
     !!d && !d.unique && d.stack > 1 && a.def === b.def && a.label === b.label &&
     (a.flags & kind) === (b.flags & kind) &&
-    !((a.flags | b.flags) & ITEM_FLAG.BROKEN)
+    !((a.flags | b.flags) & ITEM_FLAG.BROKEN) &&
+    (d.cat !== "resource" || (a.ref ?? "") === (b.ref ?? ""))
   );
 }
 

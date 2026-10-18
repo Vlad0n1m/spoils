@@ -404,6 +404,11 @@ export interface EventsMsg {
    * GATE.WATCH_PX of its gate for GATE.WATCH_MS — minimap dots, stride 2 [x, y]. Information, not power.
    */
   gw?: number[];
+  /**
+   * Hex world (WP-10, HW §9.5, §14): personal resource notices — `{t:"res", def, qty}` (a grant), `{t:"res_full"}`
+   * (no room for the round's unit), `{t:"res_quota"}` (the side's quota), `{t:"res_ch"}` (an event channel).
+   */
+  res?: import("./resource-events.js").ResEvMsg[];
 }
 
 /**
