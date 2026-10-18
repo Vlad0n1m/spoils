@@ -19,11 +19,12 @@ export async function worldJoinUnlessMaintenance(
   entries: LoadoutEntry[] | undefined,
   opts: { dropId?: string; rejoinOnly?: boolean },
 ) {
-  const now = Date.now();
+  // The phase on the world clock (as hexJoin, the banner and the hex world read it); the cache on the wall clock.
+  const now = worldNow();
   return gateWorldJoin({
-    window: await readMaintenanceWindow(db, now),
+    window: await readMaintenanceWindow(db),
     now,
-    serverTime: worldNow(),
+    serverTime: now,
     rejoinOnly: opts.rejoinOnly === true,
     isAdmin: () => lobbyAdmin(db, c),
     join: (rejoinOnly) => worldJoin(db, c, entries, undefined, { dropId: opts.dropId, rejoinOnly }),
