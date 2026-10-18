@@ -6,8 +6,9 @@
  *           WP-6 proxy of an average Android): the lobby's World panel (guest, mock world) and the raid's World tab
  *           over the live Pixi canvas (/dev/hex-raid?scene=world), each as shipped (`plates`), with the plates
  *           switched off by a CSS rule (`flat`: what the map cost before the art), and as shipped under
- *           prefers-reduced-motion (`still`: no pulsing ≤ 5 min frame), plus the raid with its World tab closed
- *           (`tile`: Pixi alone) and the lobby with no map open (`closed`). Per run: frames a second, frame p50 /
+ *           prefers-reduced-motion (`still`: no pulsing ≤ 5 min frame, no breathing hero), plus the raid with its World
+ *           tab closed (`tile`: Pixi alone) and the lobby with no map open (`closed`; `calm` — the same under
+ *           prefers-reduced-motion). Per run: frames a second, frame p50 /
  *           p95 / p99 / max, frames over 50 ms, and the renderer main thread's busy share (CDP Performance
  *           TaskDuration over the window). The raid's frame rate is the software GL's (swiftshader), not a phone's:
  *           read its main-thread share and the differences between variants. The page runs on `next dev` unless a URL
@@ -21,7 +22,11 @@
  * Usage (from apps/web):
  *   node scripts/art-bench.mjs --serve --perf --yard [--out ../../docs/screens/art-wire] [--seconds 8] [--json f]
  *     [--trace] [--layers] [--repeat 3] [--rates 1,6] [--cases lobby:plates,lobby:still,raid:plates,raid:still]
+ *     [--idle] [--settle 8]
  *   node scripts/art-bench.mjs http://localhost:3001 --perf
+ * Measure a production build (`next build && next start`), not `next dev`: the development React and the dev overlay
+ * cost several times more (ART-finish: the open map's main-thread share on a 6× phone read 60 % on `next dev`, 20 %
+ * on the production build before the fixes, 5 % after).
  * PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> (not a web dependency; CI pins 1.58.2), CHROMIUM=<binary>;
  * --serve starts `next dev` with the mock world and needs DATABASE_URL (a local test database, schema pushed).
  */
@@ -327,6 +332,7 @@ const rows = [];
 if (doPerf) {
   const cases = [
     { scene: "lobby", variant: "closed" },
+    { scene: "lobby", variant: "calm" },
     { scene: "lobby", variant: "plates" },
     { scene: "lobby", variant: "flat" },
     { scene: "lobby", variant: "still" },
@@ -337,9 +343,9 @@ if (doPerf) {
   ];
   for (const rate of rates) for (let round = 0; round < repeat; round++) {
     for (const c of cases.filter((x) => !onlyCases || onlyCases.includes(`${x.scene}:${x.variant}`))) {
-      const { ctx, page } = await newPage(PHONE, { reducedMotion: c.variant === "still" ? "reduce" : "no-preference" });
+      const { ctx, page } = await newPage(PHONE, { reducedMotion: c.variant === "still" || c.variant === "calm" ? "reduce" : "no-preference" });
       try {
-        if (c.scene === "lobby") await openLobby(page, c.variant !== "closed");
+        if (c.scene === "lobby") await openLobby(page, c.variant !== "closed" && c.variant !== "calm");
         else await openRaid(page, c.variant !== "tile");
         if (c.variant === "flat") await page.addStyleTag({ content: FLAT_CSS });
         if (c.variant !== "tile" && c.variant !== "closed") await mapPicturesLoaded(page);

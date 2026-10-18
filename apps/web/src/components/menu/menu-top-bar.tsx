@@ -82,8 +82,13 @@ export function MenuTopBar({ onCredits, onRewards, onSpoils }: { onCredits: () =
   return (
     <header className="relative z-20 px-3 pt-[max(0.6rem,env(safe-area-inset-top))] md:px-4 short:px-2 short:pt-[max(0.4rem,env(safe-area-inset-top))]">
       <div className="flex h-14 items-center gap-3 port:gap-2 short:h-12 short:gap-2">
+        {/* The bar's links do not prefetch: next/link's viewport prefetch observes each one with an
+            IntersectionObserver, and while the hero breathes (a transform animation) Chromium recomputes them every
+            frame and renders the whole lobby every frame — ~10 % of a 6×-slowed phone's main thread at rest
+            (ART-finish, docs/HEX_WORLD_PLAN.md). A click still loads the page. */}
         <Link
           href="/"
+          prefetch={false}
           className="toon-text hidden shrink-0 text-3xl tracking-wide text-zooa-lime focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/60 min-[1360px]:block"
         >
           <span className="optical-center">{BRAND.name}</span>
@@ -132,12 +137,12 @@ export function MenuTopBar({ onCredits, onRewards, onSpoils }: { onCredits: () =
             </>
           )}
           {sessionKind === "guest" && (
-            <Link href="/auth/register?next=/play" className="menu-chip h-11 bg-[linear-gradient(180deg,#f0ff7a,#ccff00_55%,#a6d400)] px-5 text-base text-black focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/60 short:h-10">
+            <Link href="/auth/register?next=/play" prefetch={false} className="menu-chip h-11 bg-[linear-gradient(180deg,#f0ff7a,#ccff00_55%,#a6d400)] px-5 text-base text-black focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/60 short:h-10">
               <span className="optical-center">Register</span>
             </Link>
           )}
           {sessionKind === "anon" && !sessionLoading && (
-            <Link href="/auth/login?next=/play" className="menu-chip h-11 bg-[linear-gradient(180deg,#f0ff7a,#ccff00_55%,#a6d400)] px-5 text-base text-black focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/60 short:h-10">
+            <Link href="/auth/login?next=/play" prefetch={false} className="menu-chip h-11 bg-[linear-gradient(180deg,#f0ff7a,#ccff00_55%,#a6d400)] px-5 text-base text-black focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/60 short:h-10">
               <span className="optical-center">Sign in</span>
             </Link>
           )}
