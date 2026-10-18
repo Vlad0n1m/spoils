@@ -101,7 +101,7 @@ function RegisterHint() {
         Registered raiders get 3 daily tasks for bonus XP, the Alpha Pass with founder cosmetics, and unlock titles, name colours and badge
         frames as they level up.
       </p>
-      <Link href="/auth/register?next=/play" className="toon-btn mt-4 inline-flex min-h-11 items-center px-5 text-base">
+      <Link prefetch={false} href="/auth/register?next=/play" className="toon-btn mt-4 inline-flex min-h-11 items-center px-5 text-base">
         <span className="optical-center">Register</span>
       </Link>
     </div>
@@ -113,7 +113,7 @@ function RegisterCta({ text }: { text: string }) {
   return (
     <div className="toon-panel flex shrink-0 flex-col items-center gap-2 bg-[#161b28]/95 p-3 text-center sm:flex-row sm:text-left">
       <p className="font-body flex-1 text-sm font-semibold text-white/80">{text}</p>
-      <Link href="/auth/register?next=/play" className="toon-btn inline-flex min-h-11 items-center px-5 text-base">
+      <Link prefetch={false} href="/auth/register?next=/play" className="toon-btn inline-flex min-h-11 items-center px-5 text-base">
         <span className="optical-center">Register</span>
       </Link>
     </div>

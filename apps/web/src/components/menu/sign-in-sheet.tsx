@@ -57,20 +57,20 @@ export function SignInSheet({ onClose }: { onClose: () => void }) {
                 <span className="optical-center">Play as guest</span>
               </button>
               <div className="grid grid-cols-2 gap-3 short:gap-2">
-                <Link href="/auth/login?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
+                <Link prefetch={false} href="/auth/login?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
                   <span className="optical-center">Sign in</span>
                 </Link>
-                <Link href="/auth/register?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
+                <Link prefetch={false} href="/auth/register?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
                   <span className="optical-center">Register</span>
                 </Link>
               </div>
             </>
           ) : (
             <>
-              <Link href="/auth/register?next=/play" className="toon-btn min-h-14 text-xl short:min-h-12 short:text-lg">
+              <Link prefetch={false} href="/auth/register?next=/play" className="toon-btn min-h-14 text-xl short:min-h-12 short:text-lg">
                 <span className="optical-center">Register</span>
               </Link>
-              <Link href="/auth/login?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
+              <Link prefetch={false} href="/auth/login?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
                 <span className="optical-center">Sign in</span>
               </Link>
             </>

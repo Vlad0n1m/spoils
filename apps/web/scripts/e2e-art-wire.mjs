@@ -16,9 +16,13 @@
  *      base-look slot shows each look's picture; no <form>;
  *   3. the raid's World tab (/dev/hex-raid?scene=world, the shared <HexMap>): open hexes on plates, sealed grey,
  *      every picture loads;
- *   4. the event yards at the raid's zoom (/dev/yard-art, each of the 7 kinds, a phone at 1.5×): the pictures of
- *      yardArt() and yardDecals() load, the ground draws at its middle and its round edge is clear, the decals draw
- *      (water, crash, convoy), oil: the pumpjack draws and nothing covers the fence line.
+ *   4. the event yards at the raid's zoom (/dev/yard-art, each of the 7 kinds, a phone at 1.5×), drawn by the raid's
+ *      own mount (yard-art.ts mountYardSprites): the pictures of yardScene() load, the ground draws at its middle and
+ *      its round edge is clear, the decals draw (water, crash, convoy), oil: the pumpjack draws and nothing covers
+ *      the fence line;
+ *   5. the lobby at rest renders no frame each vsync (a phone; style recalcs a second against the frame rate, with a
+ *      positive control: an IntersectionObserver on every link while the hero breathes must show one), nor with the
+ *      World panel open.
  * The run checks its own count (EXPECTED): a scenario dropped or cut short is a FAIL, not a shorter green run.
  * The signed-in player, the guild, the base and the world map are made up in the browser (page.route on /api/me,
  * /api/guild, /api/guild/base, /api/world/* — labels from the rules book, @extract/shared): no account, no
@@ -334,8 +338,11 @@ async function routeWorld(ctx, sealed) {
   await ctx.route("**/api/world/hex/me", (r) => r.fulfill({ json: { party: [], guild: {} } }));
 }
 
-/** A browser context of a signed-in player past the first raid; `guild` adds the guild and its base. */
-async function contextFor(v, guild) {
+/**
+ * A browser context of a signed-in player past the first raid; `guild` adds the guild and its base. `anon`: nobody
+ * signed in (the server's own /api/me: no session) — the top bar shows its Register / Sign in links.
+ */
+async function contextFor(v, guild, anon = false) {
   const ctx = await browser.newContext({ viewport: v.viewport, deviceScaleFactor: v.mobile ? 2 : 1, isMobile: v.mobile, hasTouch: v.mobile });
   ctx.on("page", (p) => p.on("crash", () => console.log(`CRASH ${p.url()}`)));
   await ctx.addInitScript(() => {
@@ -361,6 +368,7 @@ async function contextFor(v, guild) {
       /* the context closed */
     }
   });
+  if (anon) return ctx;
   await ctx.route("**/api/me", (r) => r.fulfill({ json: { user, restricted: false } }));
   await ctx.route("**/api/me/world", (r) => r.fulfill({ json: { serverTime: Date.now(), activeEntry: null, lastRaid: null, firstRaidDue: false } }));
   const stash = { credits: 0, xp: 0, level: 12, matchesPlayed: 9, starterClaimed: true, uniques: [], stacks: {}, active: null, draft: null, autosellMult: 1 };
@@ -634,8 +642,8 @@ for (const v of VIEWS) {
   });
 }
 
-// 4. The event yards at the raid's zoom (/dev/yard-art: the real tile ground, the set's solids, yardArt() and
-// yardDecals() drawn as the WP-10 hand-off says), a phone held sideways at the renderer's 1.5×. Each yard's pictures
+// 4. The event yards at the raid's zoom (/dev/yard-art: the real tile ground, the set's solids, yardScene() drawn by
+// mountYardSprites as WP-10's YardLayer draws it), a phone held sideways at the renderer's 1.5×. Each yard's pictures
 // load; its ground draws at its middle and leaves its round edge clear (the alpha); the decals draw (puddles, the
 // crash trail, the tire tracks); oil: the pumpjack draws and nothing reaches the fence line. `probe` renders a world
 // rect with the yard's layers and without them and returns their mean per-pixel difference (0–255).
@@ -707,12 +715,85 @@ for (const kind of YARD_KINDS) {
   });
 }
 
+// 5. The lobby at rest renders no frame each vsync (plan §5 п. 715, 720), a phone held sideways, nobody signed in.
+// While the hero breathes (a transform animation) any IntersectionObserver with a target — any element, even a hidden
+// one — makes Chromium run a main frame each vsync and restyle the whole lobby (ART-finish: measured element by
+// element). next/link's viewport prefetch is one: the lobby's own links do not prefetch (lobby-links.test.ts; on
+// `next dev` Next never prefetches, so this run cannot see them — art-bench.mjs measures the production build) and
+// the hero stands still under a panel. This catches every other observer (and any other cause of a frame each vsync)
+// a change brings into the lobby at rest. Counted: the renderer's style recalculations a second (CDP Performance
+// RecalcStyleCount) over IDLE_MS, against the display's frame rate (rAF frames in a second, measured first — 60 Hz on
+// CI, 120 on a Mac). At rest ~10 a second (timers, React's second tick); a frame each vsync is ~1 per frame. Each run
+// proves the probe can see one (the positive control): an observer on every link and button while the hero breathes
+// must read near the frame rate — a machine that ran no frames would otherwise pass the budget for nothing. With the
+// World panel open the hero stands still, so the same observers make no frame each vsync: the panels' links
+// (menu/panels/) may prefetch.
+const IDLE_MS = 3000;
+/** At rest: under this share of the frame rate. The positive control: over IDLE_SEEN of it. */
+const IDLE_BUDGET = 0.4;
+const IDLE_SEEN = 0.6;
+const IDLE_VIEW = VIEWS.find((v) => v.mobile);
+await scenario(`${IDLE_VIEW.name}: lobby idle frames`, async (own) => {
+  const v = IDLE_VIEW;
+  // Nobody signed in: the top bar's Register / Sign in links are on screen (a player's bar has only the logo, hidden
+  // on a phone) — the links that made the frames before ART-finish.
+  const ctx = own(await contextFor(v, null, true));
+  const { page, errors } = await lobbyMap(ctx, SEAL_T4);
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send("Performance.enable");
+  const recalcs = async () => {
+    const count = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "RecalcStyleCount")?.value ?? 0;
+    const a = await count();
+    await page.waitForTimeout(IDLE_MS);
+    return ((await count()) - a) / (IDLE_MS / 1000);
+  };
+  const observeAll = () =>
+    page.evaluate(() => {
+      window.__idleIo = new IntersectionObserver(() => {});
+      for (const el of document.querySelectorAll("a, button")) window.__idleIo.observe(el);
+    });
+  const unobserve = () => page.evaluate(() => window.__idleIo?.disconnect());
+  await page.waitForTimeout(2000);
+  const hz = await page.evaluate(
+    () =>
+      new Promise((res) => {
+        let n = 0;
+        const t0 = performance.now();
+        const f = (t) => {
+          n++;
+          if (t - t0 < 1000) requestAnimationFrame(f);
+          else res(n);
+        };
+        requestAnimationFrame(f);
+      }),
+  );
+  await page.waitForTimeout(1000);
+  const rest = await recalcs();
+  check(hz >= 20 && rest < IDLE_BUDGET * hz, `${v.name}: the lobby at rest renders no frame each vsync (${rest.toFixed(1)} style recalcs/s at ${hz} Hz, budget ${(IDLE_BUDGET * hz).toFixed(0)})`);
+  await observeAll();
+  const seen = await recalcs();
+  await unobserve();
+  check(seen > IDLE_SEEN * hz, `${v.name}: the probe sees a frame each vsync when one runs — an observer on every link while the hero breathes (${seen.toFixed(1)}/s at ${hz} Hz)`);
+  // The World panel's full map over the lobby; the first tap wakes the audio engine, which bakes for a few seconds.
+  await openFullMap(page);
+  await page.waitForTimeout(8000);
+  const open = await recalcs();
+  await observeAll();
+  const openSeen = await recalcs();
+  await unobserve();
+  check(
+    open < IDLE_BUDGET * hz && openSeen < IDLE_BUDGET * hz,
+    `${v.name}: the World panel open — the hero stands still, no frame each vsync, an observer on every link or not (${open.toFixed(1)} / ${openSeen.toFixed(1)} per s)`,
+  );
+  check(errors.length === 0, `${v.name}: lobby idle frames — no page errors${errors.length ? ` (${errors[0]})` : ""}`);
+});
+
 /**
  * The run's fixed count: per view 15 (world map, T4 sealed) + 9 (T4 open) + 4 + 5 + 4 (Base: Lv 3, Lv 8 with its
- * look, asleep) + 6 (raid World tab); the yards 7 × 4 + 3 (decals) + 2 (oil). A scenario dropped or cut short shows
- * as a FAIL here, not as a shorter green run.
+ * look, asleep) + 6 (raid World tab); the yards 7 × 4 + 3 (decals) + 2 (oil); the lobby's idle frames 4. A scenario
+ * dropped or cut short shows as a FAIL here, not as a shorter green run.
  */
-const EXPECTED = VIEWS.length * (15 + 9 + 4 + 5 + 4 + 6) + YARD_KINDS.length * 4 + 3 + 2;
+const EXPECTED = VIEWS.length * (15 + 9 + 4 + 5 + 4 + 6) + YARD_KINDS.length * 4 + 3 + 2 + 4;
 closing = true;
 current = null;
 await browser.close();
