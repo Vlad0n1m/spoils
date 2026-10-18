@@ -54,8 +54,10 @@ function loadPlaywright() {
 }
 
 /**
- * A port free on every interface. `next dev` listens on `::` (IPv6 and, dual-stack, IPv4 too), so the probe binds
- * there as well: a port free on 127.0.0.1 alone can be taken on `::` (EADDRINUSE :::<port>). No IPv6: 0.0.0.0.
+ * A port free on every interface: the probe binds `::` (dual-stack; no IPv6: 0.0.0.0), so a port another
+ * `next dev` holds on `::` is not offered. Ours binds 127.0.0.1 alone (--hostname, the address the run fetches):
+ * a port taken there between the probe and the listen fails it (EADDRINUSE, retried), and the run counts the
+ * server as up only once its own log says it listens.
  */
 function freePort() {
   const probe = (host) =>
@@ -86,7 +88,7 @@ async function startServer() {
   };
   for (let attempt = 1; ; attempt++) {
     const port = await freePort();
-    const child = spawn(join(webDir, "node_modules/.bin/next"), ["dev", "--port", String(port)], { cwd: webDir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(join(webDir, "node_modules/.bin/next"), ["dev", "--port", String(port), "--hostname", "127.0.0.1"], { cwd: webDir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let log = "";
     child.stdout.on("data", (d) => (log += d));
     child.stderr.on("data", (d) => (log += d));
@@ -99,6 +101,10 @@ async function startServer() {
         throw new Error(`next dev exited (${child.exitCode}):\n${log.slice(-2000)}`);
       }
       try {
+        // Ours only once this child says it listens (Next logs "Ready in" after its own listen, on 127.0.0.1 — the
+        // address fetched): before that, a server that took the port between the probe and the listen (another
+        // run, another agent's `next dev`) would answer /play and the run would test someone else's build.
+        if (!/\bReady in\b/.test(log)) throw new Error("not listening yet");
         const r = await fetch(`${base}/play`, { redirect: "manual" });
         if (r.status < 500) {
           up = true;

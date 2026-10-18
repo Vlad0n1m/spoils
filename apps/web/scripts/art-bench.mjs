@@ -87,7 +87,7 @@ function loadPlaywright() {
   process.exit(2);
 }
 
-/** A port free on `::` too (`next dev` listens there; e2e-art-wire.mjs). */
+/** A port free on `::` too (ours binds 127.0.0.1 and counts as up once its log says it listens; e2e-art-wire.mjs). */
 function freePort() {
   const probe = (host) =>
     new Promise((resolve, reject) => {
@@ -115,7 +115,7 @@ async function startServer() {
   };
   for (let attempt = 1; ; attempt++) {
     const port = await freePort();
-    const child = spawn(join(webDir, "node_modules/.bin/next"), ["dev", "--port", String(port)], { cwd: webDir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(join(webDir, "node_modules/.bin/next"), ["dev", "--port", String(port), "--hostname", "127.0.0.1"], { cwd: webDir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     const stop = () => {
       try {
         process.kill(-child.pid, "SIGTERM");
@@ -135,6 +135,10 @@ async function startServer() {
         throw new Error(`next dev exited (${child.exitCode}):\n${log.slice(-2000)}`);
       }
       try {
+        // Ours only once this child says it listens (Next logs "Ready in" after its own listen, on 127.0.0.1 — the
+        // address fetched): before that, a server that took the port between the probe and the listen (another
+        // run, another agent's `next dev`) would answer /play and the run would test someone else's build.
+        if (!/\bReady in\b/.test(log)) throw new Error("not listening yet");
         const r = await fetch(`${base}/play`, { redirect: "manual" });
         if (r.status < 500) return { base, stop };
       } catch {
