@@ -137,6 +137,8 @@ export default defineConfig(({ command }) => {
       },
     },
     plugins: [relativePublicPaths(), dropWebOnlyPublicFiles()],
+    // The map worker (game/map-worker.worker.ts) is its own bundle with its own plugins: it carries @extract/shared too.
+    worker: { plugins: () => [relativePublicPaths()] },
     server: { fs: { allow: [here, web, path.resolve(here, "../../packages")] } },
     build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 4096 },
   };
