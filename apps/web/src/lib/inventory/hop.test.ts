@@ -814,6 +814,26 @@ describe("rejoin by the hop's state (HW §7.6 step 10)", () => {
     j = await join();
     assert.ok(j.ok && j.body.matchId === b.matchId && !j.body.ticket.hopId, "arrived → B, a plain rejoin");
   });
+
+  test("raids/enter never replays the lobby answer of a session that crossed a gate — also once it is committed back into its first room", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const again = () => enterRaid(db, { matchId: a.matchId, entryId: e, userId: p.userId, loadoutId: p.loadoutId, atMs: MIN, targets: 0, bossAlive: false }, new Date(NOW + 9_000));
+    // A lost answer of the lobby's own raids/enter is replayed while the session is still on leg 0 in A.
+    assert.equal((await again()).status, "accepted");
+    await hop(p, e, a, b, 0, undefined, NOW, true);
+    let r = await again();
+    assert.equal(r.status, "rejected");
+    // B → A committed, not yet arrived: the entry names A again, on leg 2 — its lobby answer (the original loadout) is
+    // never handed to the host for a second runtime.
+    await hop(p, e, b, a, 1, undefined, NOW + 5_000, false);
+    assert.equal((await entryRow(e)).match_id, a.matchId);
+    r = await again();
+    assert.equal(r.status, "rejected");
+    assert.equal(r.reason, "already_active");
+    assert.equal(r.snapshot ?? null, null);
+  });
 });
 
 describe("reserve refusals with their numbers (HW §7.2, §7.4, §8.5)", () => {

@@ -372,3 +372,57 @@ test("a reserve into B wakes the sleeping room (assignment.hops state reserved)"
   await flush();
   assert.equal(mt(b).asleep, false);
 });
+
+test("a lobby ticket replayed into A while the session is committed back into A (B → A, not yet placed) is refused in_transit: no second runtime from the lobby's loadout; the transit ticket places the session once", async () => {
+  const h = new Host();
+  await h.boot();
+  const a = h.room(A);
+  const b = h.room(B);
+  // The lobby ticket the client keeps (JOIN_TICKET_TTL_MS: 5 min).
+  const lobby: JoinTicket = { userId: "c6", nickname: "c6", issuedAt: Date.now(), loadoutId: "lo-c6", matchId: a.matchId, entryId: randomUUID(), worldId: "eu1", tileKey: A, protoV: PROTOCOL_V, sig: "" };
+  await h.dir.admit(lobby, { mapHash: mt(a).mapRt.hash });
+  const rt = mt(a).attachHuman("c6", "s-c6")!;
+  // A → B: placed in B by the transit ticket, the client attached.
+  h.gate(rt);
+  await h.until(() => h.transits.has("c6"), GATE.CHANNEL_MS + 3_000);
+  assert.equal(await h.joinB("c6"), "ok");
+  const inB = mt(b).attachHuman("c6", "s-c6b")!;
+  assert.ok(inB.pub.alive);
+  // The lobby ticket into A while the session lives in B: refused by A itself, before any raids/enter.
+  await assert.rejects(h.dir.admit(lobby, { mapHash: mt(a).mapRt.hash }), (e: unknown) => e instanceof ServerError && e.message === WORLD_JOIN_ERR.IN_TRANSIT);
+  assert.equal(mt(a).allRuntimes().filter((r) => r.userId === "c6" && r.pub.alive).length, 0);
+  assert.equal(h.w.entries.get(lobby.entryId)!.matchId, b.matchId, "raids/enter never ran again");
+  h.transits.delete("c6");
+  // B → A after the arrival cooldown.
+  await h.run(GATE.COOLDOWN_MS + 500);
+  const mb = mt(b);
+  const back = mb.gates.views.find((g) => g.to === A)!;
+  const cx = mb.map.shape!.cx;
+  const cy = mb.map.shape!.cy;
+  const d = Math.hypot(cx - back.x, cy - back.y);
+  inB.pub.x = back.x + ((cx - back.x) / d) * 120;
+  inB.pub.y = back.y + ((cy - back.y) / d) * 120;
+  mb.gateStart(inB.id, back.slot, back.mapHash);
+  assert.ok(inB.gate, "the channel back to A runs");
+  await h.until(() => h.transits.has("c6"), GATE.CHANNEL_MS + 3_000);
+  const hop = h.w.hops.get(h.transits.get("c6")!.ticket.hopId!)!;
+  assert.equal(hop.state, "committed");
+  assert.equal(h.w.entries.get(lobby.entryId)!.matchId, a.matchId, "the session is committed back into A");
+  // The client (or a script) replays the old lobby ticket into A before it joins with the transit ticket.
+  let err = "";
+  try {
+    await h.dir.admit(lobby, { mapHash: mt(a).mapRt.hash });
+  } catch (e) {
+    err = e instanceof ServerError ? e.message : String(e);
+  }
+  assert.equal(err, WORLD_JOIN_ERR.IN_TRANSIT, "a stale lobby ticket never admits a session that left this room through a gate");
+  assert.equal(mt(a).allRuntimes().filter((r) => r.userId === "c6" && r.pub.alive).length, 0, "no runtime from the lobby's loadout");
+  // The transit ticket places it once, with what it carried.
+  const msg = h.transits.get("c6")!;
+  await h.dir.admit(msg.ticket, { mapHash: mt(a).mapRt.hash });
+  assert.equal(hop.state, "arrived");
+  assert.equal(mt(a).allRuntimes().filter((r) => r.userId === "c6" && r.pub.alive).length, 1);
+  // Back on A's map, the same lobby ticket is a plain rejoin of that runtime.
+  await h.dir.admit(lobby, { mapHash: mt(a).mapRt.hash });
+  assert.equal(mt(a).allRuntimes().filter((r) => r.userId === "c6" && r.pub.alive).length, 1);
+});

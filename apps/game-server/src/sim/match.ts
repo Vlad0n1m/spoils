@@ -446,6 +446,12 @@ export class Match {
   private readonly tagRefs = new Map<string, PlayerRuntime>();
   /** HW §7.8: indexes of sessions that left through a gate, by entry id: a return in the same cycle takes its own index. */
   private readonly parked = new Map<string, number>();
+  /**
+   * Entries that left this room through a gate (their hop committed; WP-8). The room never admits one of them again by a
+   * lobby or rejoin ticket — only by a hop's transit ticket (TileDirectory.admit): W may have committed the session back
+   * into this room, and its stored lobby answer would build a second runtime from the entry's original loadout.
+   */
+  private readonly gone = new Set<string>();
   /** Runtimes whose index went to another runtime (tile rooms): the end report still settles what their exit reports list. */
   private readonly retired: PlayerRuntime[] = [];
   /** placeRuntime calls (runtimePlacements). */
@@ -1088,6 +1094,7 @@ export class Match {
    */
   transferOut(rt: PlayerRuntime, msg: TransitMsg | null): void {
     rt.transit = null;
+    if (rt.entryId) this.gone.add(rt.entryId);
     const tell = () => {
       if (!rt.userId) return;
       if (msg) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
@@ -1167,6 +1174,11 @@ export class Match {
   /** The runtime of entry `entryId` (world mode). */
   entryById(entryId: string): PlayerRuntime | undefined {
     return this.byEntry.get(entryId);
+  }
+
+  /** Did session `entryId` leave this room through a gate (a hop W committed)? Only a transit ticket admits it again. */
+  leftByGate(entryId: string): boolean {
+    return this.gone.has(entryId);
   }
 
   /** Living human runtimes, connected or not (logs, harness). */

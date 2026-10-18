@@ -125,7 +125,7 @@ export interface TileCreateOptions {
 /** What the directory needs of a tile room's Match. */
 export type TileMatch = Pick<
   Match,
-  | "ended" | "clock" | "map" | "mapRt" | "currentOf" | "entryById" | "humansOnMap" | "seatHolders" | "allRuntimes" | "addHuman"
+  | "ended" | "clock" | "map" | "mapRt" | "currentOf" | "entryById" | "leftByGate" | "humansOnMap" | "seatHolders" | "allRuntimes" | "addHuman"
   | "configureLoot" | "wake" | "asleep" | "runtimesLeft" | "paidEvacLeft" | "state" | "tile" | "onPaidEvac" | "mintTargetCount" | "bossAlive"
   | "boundUids" | "ledger" | "mint" | "gates" | "arriveHuman" | "now"
 >;
@@ -618,6 +618,11 @@ export class TileDirectory {
     }
     if (!t.entryId) throw joinErr(401, WORLD_JOIN_ERR.INVALID_TICKET);
     if (m.entryById(t.entryId)) throw joinErr(409, WORLD_JOIN_ERR.EXIT_SETTLING);
+    // WP-8: a session that left through one of this room's gates comes back only by its hop's transit ticket. A lobby
+    // or rejoin ticket of it (they live JOIN_TICKET_TTL_MS) while W has it committed back into this room would run
+    // raids/enter again — W's stored lobby answer, the entry's original loadout — and stand a second runtime here (its
+    // fungibles extracted twice, gear on the map that W moved elsewhere). The client asks /api/world/join {rejoinOnly}.
+    if (m.leftByGate(t.entryId)) throw joinErr(409, WORLD_JOIN_ERR.IN_TRANSIT);
     const now = this.deps.now();
     // Lobby entry: T1 only, until its close (a later member of a party drop admitted here may still land).
     if (e.tier !== 1 || (now >= e.tc.lobbyCloseAt && !this.lateDropSeat(e, t, now))) throw joinErr(409, WORLD_JOIN_ERR.ENTRY_CLOSED);
