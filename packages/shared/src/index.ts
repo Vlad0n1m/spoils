@@ -34,6 +34,7 @@ export * from "./tile-loot.js";
 export * from "./season-rules.js";
 export * from "./guild-base.js";
 export * from "./guild-designs.js";
+export * from "./item-art.js";
 export * from "./chat.js";
 export * from "./integrity-rules.js";
 export * from "./crash-report.js";
@@ -50,4 +51,3 @@ export * from "./map/hex/world-meta.js";
 // WP-2 alias stays for the callers that imported it meanwhile.
 export { extractPoints as extractPointsV1 } from "./season-rules.js";
 export * from "./world-api.js";
-export * from "./item-art.js";

@@ -13,3 +13,6 @@
 цену ставит Влад.
 
 _Очередь пуста._
+
+18.10 (ART-WIRE): виды базы выложены — `apps/web/public/sprites/guild/base_fortress.webp`, `base_oasis.webp` (384 px, фон
+вырезан), `art: false` в `guild-designs.ts` снят; запись «Осталось за WP-12» выше закрыта. Новых промптов нет.

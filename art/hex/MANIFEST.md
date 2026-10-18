@@ -1,7 +1,8 @@
 # Ассеты мира из гексов — манифест
 
 Ветка `wp-art`. Сырые PNG 1024×1024 на чистом чёрном фоне — `art/hex/raw/` (виды базы WP-12 — `art/raw/guild/`),
-превью 256 px jpeg — `art/hex/preview/<name>.jpg`. В игру не подключено (это делают другие агенты).
+превью 256 px jpeg — `art/hex/preview/<name>.jpg`. В игру подключено пакетом ART-WIRE (18.10) — раздел «В игре» ниже;
+декаль ворот `gate-decal` — WP-8.
 Генерация: `node scripts/gen-image.mjs --prompt "…" --out <file> --size 1024x1024 --quality high --ref …` (рефы — в таблице).
 Статусы: `ok` — с первой попытки; `regenerated` — первая попытка ломала стиль, принята вторая; `pending` — в `art/prompts-pending.md`.
 
@@ -49,6 +50,32 @@
 | `base-l8` | `art/hex/raw/base-l8.png` | ok | chest_legendary.png, oil-pump-icon.png |  |
 | `base_fortress` | `art/raw/guild/base_fortress.png` | ok | menu_guilds.png | чёрный фон вместо прозрачного; 512 px и выкладка — WP-12 |
 | `base_oasis` | `art/raw/guild/base_oasis.png` | ok | menu_guilds.png | чёрный фон вместо прозрачного; 512 px и выкладка — WP-12 |
+
+## В игре (ART-WIRE, 18.10)
+
+Сырые файлы не меняются; игровые делает `python3 scripts/hex-art-wire.py` (или `uv run --with pillow --with numpy --with
+scipy scripts/hex-art-wire.py`; `--only <имя файла>` — один, `--preview <png>` — контактный лист на сером). Обработка:
+`key` — вырезка чёрного с сохранением контура (ядро + 7 px каймы, мелкие дыры залиты, мягкий край), обрезка, вписывание;
+`face` — верхняя грань плитки, растянутая в правильный flat-top шестиугольник рамки 320 × 277; `crop` — песок двора
+внутри нарисованного забора. Таблица картинок для кода — `apps/web/src/lib/hex-art.ts` (лобби), shared `item-art.ts`
+(предметы), `apps/web/src/game/yard-art.ts` (двор в рейде).
+
+| сырой | в игре (`apps/web/public/…`) | обработка | где |
+|---|---|---|---|
+| `hex-t1…t4` | `sprites/hex/hex-t1…t4.webp` 320×277 | face | гексы карты мира (панель World, вкладка World рейда), миниатюра в листе тайла |
+| `hex-camp` | `sprites/hex/hex-camp.webp` 320×277 | face | `Camp` в центре карты |
+| `oil-pump-icon` | `sprites/hex/event-oil.webp` 128 | key | ивент нефти на карте |
+| `event-water/convoy/scrap` | `sprites/hex/event-<имя>.webp` 128 | key | ивенты воды, конвоя, металлолома |
+| `event-electronics/gold/serum` | `sprites/hex/event-<имя>.webp` 128 | key | ивенты `crash`, `vault`, `lab` |
+| `event-boss` | `sprites/hex/event-boss.webp` 128 | key | босс тайла на карте |
+| `res-oil-barrel`, `res-water`, `res-supply`, `res-scrap`, `res-electronics`, `res-gold`, `res-serum` | `sprites/res_oil…res_serum.png` 128 (`res_supply` → `res_provisions`) | key | иконки предметов-ресурсов (def — WP-10), строки ивентов в листе тайла |
+| `item-evac-flare` | `sprites/evac_flare.png` 128 | key | предмет `evac_flare` (заменил прежний файл) |
+| `key-t2…t4` | `sprites/key_t2…t4.png` 128 | key | ключи тайлов T2–T4 и ключи комнат Степи того же тира (заменили прежние) |
+| `base-l1/l3/l5/l8` | `sprites/guild/base-l1…l8.webp` 384 | key | вкладка Base: L1–2, L3–4, L5–7, L8 |
+| `base_fortress`, `base_oasis` (`art/raw/guild/`) | `sprites/guild/base_*.webp` 384 | key | виды базы B-7 (`guild-designs.ts`, `art: false` снят) |
+| `yard-oil` | `sprites/hex/yard-oil.webp` 1024 | crop | земля двора нефти (рендер — WP-10) |
+| `prop-pumpjack-top` | `sprites/hex/prop-pumpjack-top.webp` 512×249 | key | насос сверху на силосе (рендер — WP-10) |
+| `gate-decal` | — | — | WP-8 (`sprites/gate_decal.png` в его ветке) |
 
 ## Промпты (последняя версия, по которой сделан файл)
 
