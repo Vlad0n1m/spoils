@@ -21,7 +21,7 @@ import {
   prizeShareLabel, seasonSchedule, seasonScoreColumnLabel, weekCountedLabel, weeklyAccountLimitLabel,
 } from "./season-rules.js";
 import {
-  GATE_STATE, GATE_STATE_LABEL, firstCrossingSteps, freeKitLimitLabel, gateDenyLabel, gateLabel, gateReadyLabel, maintenanceLabel,
+  GATE_STATE, GATE_STATE_LABEL, firstCrossingSteps, freeKitLimitLabel, gateDenyLabel, gateLabel, gateReadyLabel, maintenanceFeedFields, maintenanceLabel,
   newServerLabel, noFreeExtractHint, paidEvacLeftLabel, serverPickErrorLabel, wipeWarnLabels,
 } from "./world-rules.js";
 
@@ -107,6 +107,8 @@ export const BUILT: Readonly<Record<string, () => string>> = {
   "[ABC] base reached level 3": () => feedText("base_level", { tag: "[ABC]", level: 3 }),
   "[XYZ] moved to #2 in Season 1": () => feedText("season_top3", { tag: "[XYZ]", place: 2, season: "Season 1" }),
   "Server EU-2 is open": () => feedText("server_opened", { server: "EU-2" }),
+  "Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC": () =>
+    feedText("maintenance", maintenanceFeedFields(Date.UTC(2026, 9, 20, 6, 0), Date.UTC(2026, 9, 20, 5, 5))),
   "Slow mode: 10s": () => slowModeLabel(10_000)!,
   "Global chat unlocks at level 3 and 24 h after sign-up (or with the Season Pass).": () => CHAT.LOCKED_NEW_LABEL,
   // GUILD_SEASON_RULES.md

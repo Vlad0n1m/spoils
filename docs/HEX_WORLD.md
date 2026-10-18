@@ -841,7 +841,7 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 | 4 | sealed | `Sealed` |
 | 5 | opening | `Opening…` |
 | 6 | offline (heartbeat цели старше `SERVER.OFFLINE_AFTER_MS`; **никогда** не из-за версии) | `Offline` |
-| 7 | drain (окно обслуживания, §15) | `Maintenance — only toward T1` |
+| 7 | drain (окно обслуживания, §15: в `closing` открыты только ворота в тайл кольцом ниже и T1↔T1 — `drainGateOpen`) | `Maintenance — only toward T1` |
 
 Имя и тир цели клиент берёт из раскладки по своему `BattleState.tile` и слоту.
 
@@ -1085,7 +1085,8 @@ void), `loadout.ts`, `world.ts`, `lobby/join.ts`, `world/assignment.ts`, `season
 
 **Ворота в симуляции.** Строка `gates` пишется раз в `GATE.PUBLISH_MS` из соседей последнего `assignment`; штамп —
 время этого ответа, поэтому хост, потерявший W, через `STALE_MS` показывает клиентам `No live gate data`. Состояния:
-нет соседа или `alive` ложно → `offline`; `sealed`; окно `closing` и цель не T1 → `drain`; у соседа нет комнаты →
+нет соседа или `alive` ложно → `offline`; `sealed`; окно `closing` и цель не кольцом ниже и не T1↔T1 → `drain`
+(`drainGateOpen` в shared, его же проверяет reserve W; до WP-17-finish — «цель не T1», кольцо 3 оставалось без ворот); у соседа нет комнаты →
 `opening`; ≤ `CLOSE_MS` до вайпа → `closed_wipe`; занято ≥ места → `full`; ≤ `WARN_MS` → `warn`. Канал стартует только
 внутри полукруга (`dx² + dy² ≤ r²` и внутри гекса) при свежих данных; локальные отказы — с числами (`kit_light`
 have/need, `reserve_cooldown` waitMs). Канал рвут выход из зоны, выстрел, граната, лечение, перезарядка, старт эвакуации;
@@ -1852,6 +1853,7 @@ M/D окна. Ручной правки нет; аварийная — толь�
 | `season_top3` | `[XYZ] moved to #2 in Season 1` | да |
 | `sector_closes` | `Sector C closes — low population` | нет |
 | `server_opened` | `Server EU-2 is open` | все серверы (лента и Global каждого сервера, `allServers`) |
+| `maintenance` | `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — окно обслуживания (§15 шаг 1): раз на окно, с его `bannerFrom` (минута мира W, `lib/maintenance/feed.ts`); время абсолютное, UTC | все серверы, как `server_opened` |
 
 - Лимиты ленты: ≤ 1 строки в 10 с на сервер, одинаковые события склеиваются; в Global — ≤ 1 системной строки в 60 с.
   Вайпов, позиций и **живых** тегов держателей в ленте нет — тег появляется только по итогам, лента не работает как радар.
@@ -2476,11 +2478,14 @@ E у тела, контейнера или предмета в полукруг�
 
   Шаги окна (кто читает фазу в мире гексов — `HEX_WORLD_PLAN.md` §5 п. 115):
   1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`, `components/maintenance-banner.tsx`) и в
-     ленте (WP-14);
+     ленте: строка `maintenance` (§11.1) всем серверам, раз на окно — её пишет минута мира W (cron `world-event-plan`,
+     `lib/maintenance/feed.ts`) с `bannerFrom` до `at`, повтор того же окна не пишется;
   2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`):
      свежий вход получает 503 `maintenance`. Всем в рейде — `Maintenance in 45:00 — leave through T1`
      (`maintenanceLabel`, WP-9);
-  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`, WP-8);
+  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`, WP-8):
+     правило — `drainGateOpen` (shared), им же считают ворота комнаты (`sim/gates.ts`) и reserve W
+     (`lib/inventory/hop.ts`, отказ `busy`); с кольца 3 (T3 и T4, у них нет соседа T1) путь — через кольцо 2;
   4. тайлы после своего вайпа не открываются (WP-7) — за ≤ 45 мин мир пустеет. В коде: цикл, чей прогрев попадает в
      `closing`, назначение не открывает, в `deploying` — снова открывает (`lib/world/assignment.ts`); hex join отвечает
      503 `maintenance` всем, кроме админов (смоук: открытый сервер, у которого в списке статус `maintenance`, для админа

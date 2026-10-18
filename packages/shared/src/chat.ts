@@ -14,7 +14,7 @@ export const CHAT_CHANNEL_KINDS: readonly ChatChannelKind[] = ["global", "guild"
 /** World feed lines (`sys:<world>`). */
 export type FeedKind =
   | "boss_killed" | "event_announced" | "event_done" | "legendary_extracted" | "base_level" | "season_top3"
-  | "sector_closes" | "server_opened";
+  | "sector_closes" | "server_opened" | "maintenance";
 
 /** Feed kinds the room writes into the raid ticker itself (`Tile`, HW §11.1): no channel, not stored, W not involved. */
 export type TileTickerKind = "event_soon" | "airdrop" | "boss_awake";
@@ -47,6 +47,9 @@ export const CHAT = {
     season_top3: { text: "{tag} moved to #{place} in {season}", global: true, allServers: false },
     sector_closes: { text: "Sector {sector} closes — low population", global: false, allServers: false },
     server_opened: { text: "Server {server} is open", global: true, allServers: true },
+    // A maintenance window (HW §15 step 1): posted once per window from its bannerFrom, to every server (fields:
+    // world-rules.ts maintenanceFeedFields; poster: web lib/maintenance/feed.ts in W's world minute).
+    maintenance: { text: "Update on {day} at {at} UTC: new drops close at {close} UTC", global: true, allServers: true },
   } as Readonly<Record<FeedKind, { text: string; global: boolean; allServers: boolean }>>,
   /** Raid ticker lines of the room itself (`Tile`): "Oil pump starts in 1:00", "Supply drop incoming", "Boss is awake". */
   TILE_TICKER: {

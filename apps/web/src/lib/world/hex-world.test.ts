@@ -40,6 +40,8 @@ import {
   hexTilePlate,
   openLevelAt,
   worldServerName,
+  fmtMonthDay,
+  fmtUtcClock,
   type OpenLevel,
   type WorldServerDto,
   type ShardOpenRequest,
@@ -87,6 +89,7 @@ const META = worldMetaFile("s1a")!;
 const W = "eu1";
 const HOST = "eu1-h1";
 const MIN = 60_000;
+const HOUR_MS = 60 * MIN;
 const DAY = 86_400_000;
 /** The real clock: lockAndIssueTicket and the lazy void run on it. */
 const NOW = Date.now();
@@ -1227,7 +1230,7 @@ describe("servers: a new one, draining, the picker (HW §5.1–§5.3)", () => {
   });
 });
 
-describe("maintenance in the hex world (HW §15 step 4, plan §5 p. 111, 115, 221)", () => {
+describe("maintenance in the hex world (HW §15 steps 1, 4, plan §5 p. 111, 115, 221)", () => {
   test("serverList: every server `maintenance` in closing and deploying, open before; selectServer refuses it", async () => {
     await server(W);
     await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW + 10 * MIN, at: NOW + 20 * MIN });
@@ -1266,6 +1269,34 @@ describe("maintenance in the hex world (HW §15 step 4, plan §5 p. 111, 115, 22
     await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW + 10 * MIN, at: NOW + 20 * MIN });
     const ok = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
     assert.ok(ok.ok, JSON.stringify(!ok.ok && ok.body));
+  });
+
+  test("world minute: the window's feed line once, to every server's feed and Global, from bannerFrom until the switch (HW §15 step 1)", async () => {
+    await server(W);
+    await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
+    const lines = async () =>
+      (await db.execute<{ channel: string; body: string; state: string }>(sql`
+        select channel, body, state from chat_messages where kind = 'feed' and meta->>'feed' = 'maintenance' order by channel`)).rows;
+    const at = Math.floor(NOW / MIN) * MIN + 30 * HOUR_MS;
+    const w = { bannerFrom: at - 24 * HOUR_MS, lobbyCloseAt: at - 55 * MIN, at };
+    // Stored more than 24 h ahead: nothing yet.
+    await maintenance(w);
+    assert.equal((await worldMinute(db, w.bannerFrom - MIN)).maintenanceFeed, false);
+    assert.equal((await lines()).length, 0);
+    // From bannerFrom: one line per channel, published; the next minutes add nothing (no «×2» merge).
+    const text = `Update on ${fmtMonthDay(at)} at ${fmtUtcClock(at)} UTC: new drops close at ${fmtUtcClock(w.lobbyCloseAt)} UTC`;
+    assert.equal((await worldMinute(db, w.bannerFrom + MIN)).maintenanceFeed, true);
+    assert.equal((await worldMinute(db, w.bannerFrom + 2 * MIN)).maintenanceFeed, false);
+    assert.equal((await worldMinute(db, w.lobbyCloseAt + MIN)).maintenanceFeed, false, "closing: already announced");
+    assert.deepEqual((await lines()).map((l) => [l.channel, l.body, l.state]), [
+      ["g:eu1", text, "ok"], ["g:eu2", text, "ok"], ["sys:eu1", text, "ok"], ["sys:eu2", text, "ok"],
+    ]);
+    // A new time is announced again; past the switch (deploying) nothing is posted.
+    await maintenance({ ...w, at: at + HOUR_MS, lobbyCloseAt: at + HOUR_MS - 55 * MIN });
+    assert.equal((await worldMinute(db, w.bannerFrom + 3 * MIN)).maintenanceFeed, true);
+    assert.equal((await lines()).length, 8);
+    await db.execute(sql`truncate table chat_messages, chat_channel_settings restart identity`);
+    assert.equal((await worldMinute(db, at + 2 * HOUR_MS)).maintenanceFeed, false, "deploying: no line");
   });
 
   test("assignment: a cycle whose prewarm falls in `closing` does not open; in `deploying` it opens again", async () => {

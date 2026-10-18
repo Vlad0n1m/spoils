@@ -34,6 +34,7 @@ import { pruneHeartbeats } from "./heartbeat";
 import { levelSource, rushCheck } from "./open-level";
 import { expireClaims } from "./seats";
 import { expireStaleHops } from "../inventory/hop";
+import { postMaintenanceFeedSafe } from "../maintenance/feed";
 import { heldSeats, tileLiveStates, worldServers, type WorldServerRow } from "./world-state";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
@@ -256,6 +257,8 @@ export interface WorldMinuteResult {
   claimsExpired: number;
   /** WP-8: reserved hops closed as expired by the sweep. */
   hopsExpired?: number;
+  /** WP-17 (HW §15 step 1): the maintenance window's feed line went out this minute. */
+  maintenanceFeed?: boolean;
 }
 
 /** W's world minute (cron world-event-plan, every OPEN_LEVEL.RUSH_SAMPLE_EVERY_MS). */
@@ -319,6 +322,8 @@ export async function worldMinute(db: Db, now: number): Promise<WorldMinuteResul
   // this frees the session's one open hop and its claim for hops nobody asks about again).
   out.hopsExpired = await expireStaleHops(db, now);
   out.claimsExpired = await expireClaims(db, now);
+  // WP-17 (HW §15 step 1, plan §5 p. 115): the maintenance window's line in every server's feed, once, from bannerFrom.
+  out.maintenanceFeed = await postMaintenanceFeedSafe(db, { now, worlds: servers.map((s) => s.id) });
   await pruneHeartbeats(db, now);
   await db.execute(sql`delete from world_fill_samples where at < ${new Date(now - SAMPLES_KEEP_DAYS * 86_400_000)}`);
   return out;

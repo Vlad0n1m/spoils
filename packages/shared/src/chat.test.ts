@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CHAT, chatChannelKey, chatSlowMs, feedChannels, feedText, isFeedKind, isTileTickerKind, parseChatChannel, parseTickerLine, slowModeLabel, tickerAge, tileTickerLine, tileTickerText } from "./chat.js";
+import { maintenanceFeedFields } from "./world-rules.js";
 
 test("chat: channel keys round-trip", () => {
   assert.equal(chatChannelKey("global", "eu1"), "g:eu1");
@@ -37,6 +38,11 @@ test("chat: who reaches a feed line — Global, every server (HW §11.1)", () =>
   assert.deepEqual(feedChannels("boss_killed", "eu1", ["eu1", "eu2"]), ["sys:eu1", "g:eu1"]);
   // server_opened goes to every server, the new one included.
   assert.deepEqual(feedChannels("server_opened", "eu2", ["eu1", "eu2", "eu3"]), ["sys:eu2", "g:eu2", "sys:eu1", "g:eu1", "sys:eu3", "g:eu3"]);
+  // A maintenance window (HW §15 step 1) reaches every server's feed and Global, with absolute UTC times.
+  assert.deepEqual(feedChannels("maintenance", "eu1", ["eu1", "eu2"]), ["sys:eu1", "g:eu1", "sys:eu2", "g:eu2"]);
+  const at = Date.UTC(2026, 9, 20, 6, 0);
+  assert.equal(feedText("maintenance", maintenanceFeedFields(at, at - 55 * 60_000)), "Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC");
+  assert.ok(feedText("maintenance", maintenanceFeedFields(at, at)).length <= CHAT.TICKER.MAX_CHARS);
   assert.ok(Object.values(CHAT.FEED).filter((f) => f.allServers).every((f) => f.global));
   assert.equal(tileTickerText("event_soon", { event: "Oil pump", time: "1:00" }), "Oil pump starts in 1:00");
   assert.equal(tileTickerText("airdrop"), "Supply drop incoming");
