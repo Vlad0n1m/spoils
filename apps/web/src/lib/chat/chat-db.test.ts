@@ -26,6 +26,7 @@ import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb, TEST_DATABASE_U
 import { currentSeason } from "../season/config";
 import { friendAction } from "../social/friends";
 import { partyAction } from "../social/party";
+import { executeMerge } from "../account/merge";
 import { feedSince, flushFeed } from "./feed";
 import { postFeed } from "../world/events";
 import { upgradeBase } from "../guild/base";
@@ -1274,6 +1275,39 @@ describe("the Guild panel's chat after joining (WP-14 client review)", () => {
       assert.equal(party(last.get(b.id)!), null, "asking is not joining");
       await answered([b], async () => assert.ok((await partyAction(db, a.id, "admit", { nickname: b.nick }, Date.now())).ok), "admit");
       assert.equal(party(last.get(b.id)!), `party:${pid4}`);
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test("an account merge the same way: the party it leaves too small goes at once for the one left, the guild it hands the primary comes at once", async () => {
+    const hub = new ChatHub(db);
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [p, s, c, lead] = [await user(), await user(), await user(), await user()];
+      // p is the primary (more XP, lib/account/merge.ts choosePrimary) with no guild; s is in a guild and leads a party of two.
+      await db.execute(sql`update users set xp = case when id = ${p.id}::uuid then 5000 else 100 end where id in (${p.id}::uuid, ${s.id}::uuid)`);
+      const gid = await guild("MRG", [lead, "leader"], [s, "member"], [c, "member"]);
+      const inv = await partyAction(db, s.id, "invite", { nickname: c.nick }, Date.now());
+      assert.ok(inv.ok, JSON.stringify(inv));
+      const pid = inv.partyId!;
+      assert.ok((await partyAction(db, c.id, "accept", { partyId: pid }, Date.now())).ok);
+      const firstC = await hub.poll(who(c), new Map(), 0);
+      const firstP = await hub.poll(who(p), new Map(), 0);
+      assert.ok(firstC.info?.channels.some((x) => x.key === `party:${pid}`));
+      assert.ok(!firstP.info?.channels.some((x) => x.key === `guild:${gid}`));
+      // Both wait with cached contexts; the merge must answer both at once (not after CHAT.CACHE.CHANNELS_MS).
+      const waitC = hub.poll(who(c), cursorsOf(firstC), 10_000);
+      const waitP = hub.poll(who(p), cursorsOf(firstP), 10_000);
+      await sleep(100);
+      const t0 = Date.now();
+      const m = await executeMerge(db, p.id, s.id);
+      assert.deepEqual([m.primaryId, m.secondaryId], [p.id, s.id]);
+      const [rc, rp] = await Promise.all([waitC, waitP]);
+      assert.ok(Date.now() - t0 < 2_000, `answered in ${Date.now() - t0} ms`);
+      assert.ok(rc.info && !rc.info.channels.some((x) => x.kind === "party"), "the dissolved party's channel is gone");
+      assert.ok(rp.info?.channels.some((x) => x.key === `guild:${gid}` && x.kind === "guild"), "the primary has the guild's channel");
     } finally {
       await hub.stop();
     }
