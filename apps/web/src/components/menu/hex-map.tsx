@@ -338,24 +338,23 @@ function HexMapBody({ views, layout, selected = null, onSelect, compact = false,
     el.scrollTop = Math.max(0, cy - el.clientHeight / 2);
   }, [scroll, frame.w, frame.h, selected, views, vb.y, scale]);
 
-  // The map is three SVGs of one viewBox stacked in the frame (they scroll together): the tiles; the pulsing
-  // ≤ 5 min frames on a layer of their own, so the pulse is a compositor opacity animation instead of a repaint of
-  // every plate each frame (ART-finish: on a 6× slowed CPU the pulse was most of the map's main-thread time); the
-  // selected frame and the gates over both.
-  const viewBox = `${vb.x} ${vb.y} ${vb.w} ${vb.h}`;
-  const box = scroll ? { width: "100%", height: Math.round(vb.h * scale) } : undefined;
-  const over = clsx("pointer-events-none absolute left-0 top-0 block select-none", !scroll && "h-full w-full");
-  const soon = shown.filter((v) => v.wipeSoon);
   return (
     <div
       ref={frameRef}
       className={clsx(
-        "relative h-full w-full",
+        "h-full w-full",
         scroll && "overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,transparent,#000_14px,#000_calc(100%-14px),transparent)]",
         className,
       )}
     >
-      <svg viewBox={viewBox} className={clsx("block select-none", !scroll && "h-full w-full")} style={box} role="group" aria-label={label} preserveAspectRatio="xMidYMid meet">
+      <svg
+        viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+        className={clsx("block select-none", !scroll && "h-full w-full")}
+        style={scroll ? { width: "100%", height: Math.round(vb.h * scale) } : undefined}
+        role="group"
+        aria-label={label}
+        preserveAspectRatio="xMidYMid meet"
+      >
         <defs>
           <pattern id="hex-hatch" patternUnits="userSpaceOnUse" width={10} height={10} patternTransform="rotate(45)">
             <rect width={10} height={10} fill="#000" fillOpacity={0.35} />
@@ -388,22 +387,13 @@ function HexMapBody({ views, layout, selected = null, onSelect, compact = false,
         {shown.map((v) => (
           <Tile key={v.key} v={v} selected={selected === v.key} onSelect={onSelect} compact={compact} k={k} />
         ))}
-      </svg>
-      {/* Frames over every face (a neighbour drawn later would cover half of them): ≤ 5 min to the wipe — red, the
-          whole layer pulsing (the pulse stops under prefers-reduced-motion, the frame stays). */}
-      {soon.length > 0 && (
-        // The pulse is on an HTML box: Chromium runs an opacity animation on the compositor only for those, not for
-        // SVG elements (there it is a style recalc and a repaint on the main thread every frame).
-        <div className={clsx(over, "motion-safe:animate-pulse")} style={{ ...box, willChange: "opacity" }} aria-hidden data-wipe-soon={soon.length}>
-          <svg viewBox={viewBox} className="block h-full w-full" preserveAspectRatio="xMidYMid meet">
-            {soon.map((v) => (
-              <polygon key={`w${v.key}`} points={v.points} fill="none" stroke="#ef4444" strokeWidth={6} strokeLinejoin="round" />
-            ))}
-          </svg>
-        </div>
-      )}
-      {/* The selected tile's white frame and the gates, over the tiles and the red frames. */}
-      <svg viewBox={viewBox} className={over} style={box} aria-hidden preserveAspectRatio="xMidYMid meet">
+        {/* Frames over every face (a neighbour drawn later would cover half of them): ≤ 5 min to the wipe — red
+            (the pulse stops under prefers-reduced-motion, the frame stays); the selected tile — white. */}
+        {shown
+          .filter((v) => v.wipeSoon)
+          .map((v) => (
+            <polygon key={`w${v.key}`} points={v.points} fill="none" stroke="#ef4444" strokeWidth={6} strokeLinejoin="round" pointerEvents="none" className="motion-safe:animate-pulse" />
+          ))}
         {selected &&
           shown
             .filter((v) => v.key === selected)
