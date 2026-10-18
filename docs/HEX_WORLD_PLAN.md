@@ -1,7 +1,7 @@
 # План реализации: мир из гексов, база гильдии, сезон S1
 
 > Статус: план, идёт сборка (15.10.2026): что сделано — строка «Статус» в разделе пакета (в `hex-world` влиты WP-1,
-> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-9, WP-11, WP-12, WP-13, WP-14 web, WP-15, WP-16, WP-17-prep). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
+> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-8, WP-9, WP-11, WP-12, WP-13, WP-14 web, WP-15, WP-16, WP-17-prep). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
 > `docs/GUILD_SEASON_RULES.md` (очки, база, лидерборды, анти-абуз, призы). Ссылки вида «HW §7.6» — на `HEX_WORLD.md`,
 > «GS P-4» — на `GUILD_SEASON_RULES.md`.
 > Работа в тихом режиме: коммиты локально, **ничего не пушим**; каждый пакет — своя ветка и worktree
@@ -939,7 +939,7 @@ id тайла входа — для слабой подсказки «входы
 **Зависит от:** WP-7. **Параллельно с:** WP-9, WP-15.
 **От WP-7 (ключи тиров):** `ref` ключа — `<tileKey>@<tileCycle>#<lockId>` (`Objectives.keyRef`); хоп переносит `ref` в
 `TransitSnapshot` как есть — ключ открывает только свою комнату своего цикла, на чужом тайле и после вайпа он хлам.
-**Статус (15.10): сделано** в ветке `wp-8-gates-hop` (от `hex-world` с влитыми WP-7 и WP-9; не влито, не выкачено),
+**Статус (15.10): сделано** в ветке `wp-8-gates-hop` (от `hex-world` с влитыми WP-7 и WP-9; влито в `hex-world` 18.10, не выкачено),
 миграция `035_hops.sql` и блок `// --- WP-8 ---` в `schema.ts` (`schema-drift.sh --base hex-world` — `OK: no drift`, A и
 B, 035 дважды). Что сделано (подробно — HW §7.9, трактовки — §5 п. 541–561):
 - *Shared:* `hop.ts` (TransitSnapshot v1, `itemsHashOf`, формы reserve/commit/abort/arrive, `AssignedHop`, `InflightHop`,
@@ -982,6 +982,17 @@ WebSocket T1 → T2 → T3 → T2 → T1 (`GATE`, `TRANSIT` + 4106, тикет �
 браузере на настоящей комнате гекса (WP-9 ждал его: экран `Crossing…`, `switchRoom`) — не делался. Ночной прогон
 целостности на живых данных (`transit_conservation` = `ok`) — проверен тестами загрузчика и инварианта, не на стенде. Ресурсы в снимке (`res`, §9.9) — WP-10 (до него W
 отклоняет непустой `res` как `bad_snapshot`). Боссы тайлов и их доли урона (`bossHits`) — WP-10 (поля протянуты).
+
+**Вливание в `hex-world` (18.10, merge `d0b0cb7e`; в `hex-world` уже были WP-1…WP-7, WP-9, WP-11…WP-13, WP-14 web, WP-15,
+WP-16, WP-17-prep и ART).** Конфликтов нет: ветка до вливания уже забрала `hex-world` с WP-16 (`8f0d4eb7`), merge-base —
+вершина `hex-world`. Реестры (миграция `035_hops.sql`, блок `// --- WP-8 ---` в `schema.ts`, строка A-13 в
+`detectors/loaders.ts`) легли сами; `pnpm-lock.yaml` не менялся. `db:push` на своей базе `extract_test_hexworld` создал
+`raid_legs`, `raid_kills`, `raid_hops` (035). Прогоны: `pnpm shared:build && pnpm typecheck` — чисто; shared 601/601;
+game server 530/530; web — все 185 файлов `src/**/*.test.ts` одним прогоном (`--test-concurrency=1`), 2 291/2 291.
+Первые два прогона game server под нагрузкой соседнего агента (load average 12–19) роняли по-разному 1–4 теста, все
+завязанные на время: `hop-e2e` (таймаут WebSocket), `rooms.test.ts` «party tickets» (за ~1,5 с пришло одно
+`S2C.PARTY` вместо 2–5) и за ним каскадом `spectate` и `world_full`, `gates-perf` (p99 шага 11,9 мс). По отдельности и
+полным прогоном при обычной нагрузке — зелёные; код не правился.
 
 ### WP-9. Клиент мира (hex-world)
 **Цель.** HW §6.9, §12: панель карты мира, выбор сервера, `Auto`, часы лобби по `serverTime`, `MapWorker` + LRU, заготовка
