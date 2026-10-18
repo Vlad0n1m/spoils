@@ -924,7 +924,10 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 - `onMapMs` = Σ (`left_at − entered_at`) по ногам, по часам W. На эту сумму опираются правило 8 минут (XP, очки,
   засчитанный рейд), `lockRaidsDelta` (раз за сессию) и вооружение эвакуации (от начала сессии).
 - Находки: commit хопа и создание alpha/mint-строк проставляют `items.found_by`, `found_entry_id`, `found_tier`, `found_at`,
-  `mint_class`; хлам и ресурсы несут `foundBy` на стаке. Правило «впервые найдено» — `GUILD_SEASON_RULES.md` P-2.
+  `mint_class`; хлам и ресурсы несут `foundBy` на стаке. Правило «впервые найдено» — `GUILD_SEASON_RULES.md` P-2. В коде
+  (WP-8-finish, план §5 п. 573): строка хлама в снимке несёт `foundQty` — сколько её единиц нашла эта сессия по книге
+  находок комнаты (`sim/found.ts`); B восстанавливает книгу, так что вынос на поздней ноге считает хлам, найденный на
+  ранней. Единицы, выброшенные в A, остаются в A (поднятые там снова в другой ноге — уже не находка).
 - Если uid из `finds` уже имеет строку `in_raid ∧ match_id` = финальная нога, `applyExit` проводит его обычным путём
   (`applyMove`), а не `createAlphaItem` и не отбрасывает.
 
@@ -949,7 +952,8 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 - `entryId`, `hopId`, `legNo`, `userId`, `guildId` (неизменяемый снимок сессии), `hp`, прочность брони, эффекты лечения,
   патроны в магазине, быстрые слоты;
 - предметы со слотами: `uid?`, `def`, `qty`, `dur`, `maxDur`, `bound`, `origin` (loadout | mint | alpha | first_raid | store),
-  `mintClass`, `foundBy`, `foundEntryId`, `foundTier`, `foundAtMs`;
+  `mintClass`, `foundBy`, `foundEntryId`, `foundTier`, `foundAtMs`; у строк хлама — `foundQty` (P-2, §7.5), у ключа тайла —
+  `ref` = `<tileKey>@<tileCycle>#<lockId>` как есть (§10.7; других ref снимок не несёт, жетоны — userId);
 - ресурсы: `{ev, seqs[], def, mu, mg, acq, tk?, tv?, tg?, kid?}` (§9.9);
 - `creditedTiers` (битовая маска, §10.5), `partyId`, `dropId`, `skin`, `touch`; `xp` — оценка XP рейда для HUD
   (`raidXp` и счётчики сессии, которыми её режут капы; W её не читает, план §5 п. 565);
@@ -993,6 +997,10 @@ x, y, r, 16 точек прибытия, укрытия коридора),
    `ABORT_AFTER_MS` — abort и повтор abort/commit до однозначного ответа; исход решает тот, кто первым взял блокировку в W
    (в коде повторяется только abort: abort закоммиченного хопа отвечает сохранённым тикетом, так что он решает в обе
    стороны, п. 566). Ответ `reserved`, пришедший, когда канала уже нет (сорвался, перезапущен), — abort ещё раз (п. 564).
+   Хоп, который W закоммитил, а потом закрыл вместе с B до прибытия (B закончилась или void, снимок corrupt — п. 563, 568),
+   на повтор commit и на abort отвечает **`settled`** с причиной, а не тикетом: A отпускает рантайм, как при 200 (uid —
+   `transferred`, вещи уже разрешены в B), клиенту — закрытие `NOT_IN_WORLD` с причиной `crossing_closed` («The crossing
+   closed»), не `TRANSIT` в комнату, которой нет (п. 570).
    **`POST hop/abort {hopId}`** под той же блокировкой хопа: `reserved` → `aborted`, бронь снята, ответ `aborted`;
    `aborted`/`expired` → тот же ответ `aborted` (идемпотентно); **`committed` → сохранённый ответ commit** (тикет), и A
    ведёт себя ровно как при 200 на commit. Размораживает игрока только ответ `aborted`/409 — никогда таймаут.
@@ -1030,7 +1038,10 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → пропуск, ответ end несёт
 транзит-тикет, A шлёт клиенту `TRANSIT` вместо `WIPED`. Commit после end получает 409. Если `raids/end` отвечает дольше
 `SETTLE_WAIT_MS` (5 с), остальные получают `SETTLED` как обычно, а замороженный — только после ответа W: `TRANSIT`,
-если W закоммитил хоп, иначе `SETTLED` (никогда экран итога раньше перехода, п. 567).
+если W закоммитил хоп, иначе `SETTLED` (никогда экран итога раньше перехода, п. 567). `applyEnd` и `voidRaidTx` первым
+делом (после строки комнаты) блокируют все открытые хопы своей комнаты — в неё `committed`, из неё `reserved` /
+`committed` — одним запросом в порядке `hop_id`: две комнаты со встречными закоммиченными хопами (A→B и B→A),
+кончающиеся одновременно, берут общие хопы в одном порядке и не блокируют друг друга (п. 571).
 
 **Правки void** (`releaseLoadout`, `voidRaidTx`, `voidEntryTx`)
 - Возвращаются только предметы с `match_id` = войдимая комната; фунгиблы лоадаута — только при `leg_no = 0` (иначе
@@ -1057,6 +1068,7 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
 | W недоступен на вайпе A, хоп так и остался `reserved` | A кладёт в `inflight` у хопа `commitUnreachableMs` (сколько commit/abort не доходили). Если ≥ `HOP.ABORT_AFTER_MS`, `applyEnd(A)` делает этой записи **void** (как при крахе хоста: вещи с `match_id = A` возвращаются, находки теряются), а не MIA — игрок застрял не по своей вине. `committed` в той же транзакции идёт в B, как обычно |
 | Хост B умер между reserve и commit | Commit проверяет heartbeat B → 409; игрок размораживается в A |
 | Abort пришёл после commit (ответ commit потерялся) | Abort отвечает сохранённым ответом commit; A переводит игрока в B, а не размораживает |
+| W закоммитил, A не получил ответ, а B закончилась / void / снимок не сошёлся до прибытия | Хоп закрыт (п. 563, 568); повтор commit или abort → `settled`: A отпускает игрока без тикета, клиенту — «The crossing closed»; итог сессии — тот, что дала B (MIA на её конце, void при крахе или corrupt) (п. 570) |
 | Хост B упал | void-orphans B: снаряжение с `match_id = B` возвращается, фунгиблы только при `leg_no = 0` |
 | Переподключение к A во время заморозки | `409 in_transit`, затем `rejoinOnly` по состоянию хопа |
 | Двое ворот одновременно | Unique «один открытый хоп» → `busy` |
@@ -1084,7 +1096,7 @@ ABORT_AFTER_MS` — void (таблица сбоев ниже); `committed` → �
   Property-тест: 300 входов из лобби за цикл T1 при 24 местах
   не упираются в 448.
 
-### 7.9 Как сделано (WP-8, 15.10; влито в `hex-world` 18.10 — merge `d0b0cb7e`; доводка WP-8-finish 18.10; не выкачено)
+### 7.9 Как сделано (WP-8, 15.10; влито в `hex-world` 18.10 — merge `d0b0cb7e`; доводка WP-8-finish 18–19.10; не выкачено)
 
 **Где.** Shared: `hop.ts` (TransitSnapshot v1, `itemsHashOf` — FNV-1a 32 по отсортированным uid и `ev:seq`, формы четырёх
 вызовов W, решения автомата `commitVerdict` / `abortVerdict` / `arriveVerdict` / `rejoinVerdict` — одни на web и на
@@ -1159,16 +1171,29 @@ W пересчитывает по снимку на commit (`kit_light` → 409)
 Снимок несёт `xp` (оценка XP в HUD не обнуляется в B, капы — по сессии) и `dropId` (п. 565). Замороженный при медленном
 `raids/end` не получает `SETTLED` раньше решения W (п. 567).
 
+**Доводка, второй проход (WP-8-finish, 19.10).** Ключ тайла больше не теряет `ref` на хопе: `TransitItem.ref` несёт
+`<tileKey>@<tileCycle>#<lockId>` как есть, ключ, вернувшийся в том же цикле, открывает свою комнату и снова резервирует её
+тайник (п. 572, §10.7). Отметки находок хлама едут на строках (`TransitItem.foundQty`), B восстанавливает книгу — P-2
+считает хлам ранних ног на выносе (п. 573, §7.5). Хоп, закрытый вместе с B до прибытия, на опоздавший commit или abort
+отвечает `settled`, а не тикетом: замороженный в A уходит без перехода, клиенту — `crossing_closed` (п. 570).
+`applyEnd` и `voidRaidTx` блокируют все открытые хопы комнаты одним запросом в порядке `hop_id` — встречные хопы двух
+кончающихся комнат больше не дают взаимной блокировки (п. 571).
+
 **Тесты.** Web (`lib/inventory/hop.test.ts`, своя БД): сбой на каждом шаге W, конец комнат с хопами в полёте, void,
 закрытие `committed` хопов концом и void комнаты B, rejoin, отказы с числами, ноги и очки один раз, P-7, `First
 crossing`, лента, форма снимка (`xp`, `dropId`), сок случайных хопов. Настоящие комнаты × настоящий W
 (`lib/inventory/hop-rooms.test.ts`: хост ходит в маршруты `app/api/raids/hop/*` своим клиентом `net/web-api.ts`): сбой на
-каждом вызове, крах хоста A после commit (тикет из rejoin, заявка B по `ARRIVE_GRACE_MS`), крах хоста B после arrive и
-после commit, вайп B до переспроса, сок; после каждого — ночные проверки `transit` и `loadout_match`. Хост: в процессе
+каждом вызове, крах хоста A после reserve (в канале и замороженным: снаряжение назад, находка теряется, хоп истёк) и после
+commit (тикет из rejoin, заявка B по `ARRIVE_GRACE_MS`), крах хоста B после arrive и после commit, вайп B до переспроса,
+`settled` после конца B, ключ тайла и находки хлама через четыре хопа, сок; после каждого — ночные проверки `transit` и
+`loadout_match`. Web: `settled` для конца, void и corrupt B; встречные хопы двух кончающихся комнат при принудительно
+худшем чередовании (без п. 571 — `deadlock detected`); форма снимка (`ref`, `foundQty`). Хост: в процессе
 (`world/hop.test.ts`, тестовый W `world/fake-w.ts` с потерей запроса или ответа на любом вызове и крахом комнаты:
-`voidRoom`), пути `TileDirectory` (`world/tile-directory-hops.test.ts`: заявка по `committedAt`, переспрос
+`voidRoom`; крах A после reserve, `settled` после конца, краха и corrupt B), перенос ключа и находок
+(`sim/hop-carry.test.ts`), пути `TileDirectory` (`world/tile-directory-hops.test.ts`: заявка по `committedAt`, переспрос
 `unanswered`, вайп B до переспроса, reserve будит B), по WebSocket (`world/hop-e2e.test.ts`: T1 → T2; вайп A с
-замороженным и медленным `raids/end` — `TRANSIT` + 4106 из ответа end, без `SETTLED` раньше), симуляция
+замороженным и медленным `raids/end` — `TRANSIT` + 4106 из ответа end, без `SETTLED` раньше; `settled` — закрытие 4109
+`crossing_closed`, без `TRANSIT`), симуляция
 (`sim/gates.test.ts`), бюджет шага с воротами (`sim/gates-perf.test.ts`).
 
 ## 8. Вход, эвакуация, новички
@@ -1647,7 +1672,10 @@ RV — мерка в центах по ценам магазина, не цен�
   обеих комнат один def, но у каждой свой ключ: обе резервируют свой тайник и открываются только своим ключом; на T2
   одна комната (`ref` `<tileKey>@<tileCycle>#0`). Ключ с другого тайла ничего не открывает; ключ, пронесённый через
   ворота за вайп своего тайла и обратно (хопы WP-8), в следующем цикле тоже ничего не открывает. Objectives на тайлах включены, в
-  `reopen_empty` — выключены.
+  `reopen_empty` — выключены. В коде (WP-8-finish, план §5 п. 572): `ref` едет в `TransitSnapshot` как есть
+  (`TransitItem.ref`, `transitRefOf` — только ключи тайлов), поэтому ключ, вынесенный через ворота и вернувшийся в том же
+  цикле, снова открывает свою комнату; пока он вне тайла, резерв тайника снят (`onKeysGone` при уходе) и берётся снова
+  при возврате (`onKeysSeen` в `arriveHuman`).
   Ключ — хлам: при эвакуации продаётся автоматически, миграция старых ключей не нужна.
 - **Сумки боссов** (хлам боссов не меняется): Warden (T2) — оружие rare 80 / epic 20 + броня L2; Foreman (T3) —
   rare 30 / epic 70 + снаряжение L3; Commander (T4) — epic 60 / legendary 40 + броня L3 50 / рюкзак L4 50.
@@ -2486,7 +2514,7 @@ WP-8). **Ивенты:** `world_events`, `resource_units`,
 | `GET /api/client-config` | клиент | `{features:{chat, territory, events:[…]}, rulesVersion, protocolV}`, `s-maxage=60` |
 | `GET /api/world/assignment`, `POST /api/world/heartbeat` | хост (HMAC) | §5.4 |
 | `POST /api/raids/open` | хост (HMAC) | + `worldId`, `tileKey`, `layoutId`, `mapId`, `mapHash`, `siteKind`, `reopen`, `protocolV`; ответ + `plan`, `mintMult`, `legendaryToken` |
-| `POST /api/raids/hop/{reserve,commit,abort,arrive}` | хост (HMAC) | §7.6 |
+| `POST /api/raids/hop/{reserve,commit,abort,arrive}` | хост (HMAC) | §7.6; commit и abort хопа, закрытого вместе с B до прибытия, отвечают `200 {status: "settled", reason}` (план §5 п. 570) |
 | `POST /api/raids/hop/corrupt` | хост (HMAC) | §7.6 шаг 8: B получил снимок, который не сходится (`itemsHash` или id) — флаг A-13 severity 3, void сессии в B, хоп закрыт (`arrived`, `reason = corrupt`); идемпотентно по `hopId` (WP-8, план §5 п. 568) |
 | `POST /api/world/resource-mint`, `/event-summary`, `/event` | хост (HMAC) | §9 |
 | `GET /api/world/events/<id>` | все | итог ивента и раскрытый сид |

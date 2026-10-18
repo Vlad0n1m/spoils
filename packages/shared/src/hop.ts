@@ -61,13 +61,15 @@ export interface TransitItem {
   foundAtMs?: number;
   /**
    * Fungible lines (junk, GS P-2; HW §7.5 «хлам … несут foundBy на стаке»): units of `qty` this session found itself (the
-   * room's FoundBook, sim/found.ts) — B rebuilds the book from it, so junk found in an earlier leg still counts at the exit.
+   * room's FoundBook, sim/found.ts) — B rebuilds the book from it, so junk found in an earlier leg still counts at the exit
+   * (plan §5 п. 573).
    */
   foundQty?: number;
   /**
    * A tile key (key_t2..t4, HW §10.7): its ref `<tileKey>@<tileCycle>#<lockId>` (Objectives.keyRef) as is — it opens its
    * own locked room on its own tile in its own cycle only, so a key carried out and back within the cycle still opens it,
-   * and one on another tile or past its tile's wipe opens nothing (plan WP-8 «От WP-7»). No other ref crosses a gate.
+   * and one on another tile or past its tile's wipe opens nothing (plan WP-8 «От WP-7», §5 п. 572). No other ref crosses a
+   * gate.
    */
   ref?: string;
 }

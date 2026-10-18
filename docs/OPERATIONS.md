@@ -771,7 +771,10 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   вайпнулся раньше, чем переспросил: сессия void (снаряжение в схрон), не MIA.
   `[raids/end] … hop … never reached W (… ms): session … voided` — конец A при хопе, до которого W не доходил ≥
   `HOP.ABORT_AFTER_MS`. `[raids/end] … committed here … but never arrived: MIA` — конец B. `[tiles] …: hop … claimed by the
-  room` — B забрал хоп сам через `HOP.ARRIVE_GRACE_MS` (клиент не пришёл).
+  room` — B забрал хоп сам через `HOP.ARRIVE_GRACE_MS` (клиент не пришёл). `[gates …] hop …: W closed it before room B
+  placed the session — settled there, no ticket` — W закоммитил хоп, ответ до A не дошёл, а B успела закончиться, упасть
+  или отвергнуть снимок; commit или abort ответил `settled`, A отпустил игрока без перехода, клиент видит «The crossing
+  closed» (план §5 п. 570). Это штатная развязка, не ошибка: итог сессии дала комната B.
 - **Ночные проверки.** Инварианты `transit_conservation` (по каждому хопу за 8 дней множество uid до = после) и
   `loadout_match` (`loadouts.match_id = raid_entries.match_id` у активных сессий); детектор A-13 читает тот же расчёт
   (`detectors/loaders/transit.ts`) — в сводке он `ok`, а не `waiting` / `loader_missing`.
@@ -780,7 +783,9 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   in ('reserved','committed') order by reserved_at;`. Хоп `committed` без `arrived` живёт до прибытия или до конца
   комнаты B: там сессия MIA, а хоп закрывается как `arrived` без `arrived_at` (`reason` `mia_unarrived` / `room_end`, при
   void комнаты B — `room_void`); такие видно запросом `select hop_id, reason, closed_at from raid_hops where state =
-  'arrived' and arrived_at is null;`. Руками ничего не править: конец комнаты и void разрешают всё сами.
+  'arrived' and arrived_at is null;`. Руками ничего не править: конец комнаты и void разрешают всё сами. Конец и void
+  комнаты первым делом берут все её открытые хопы одним запросом в порядке `hop_id` (план §5 п. 571): `deadlock detected`
+  в логе `raids/end` при встречных хопах двух комнат — признак старой сборки web.
 - **Сессия.** `raid_legs` — ноги сессии (часы W), `raid_kills` — убийства всех ног; `applyExit` идёт один раз — на
   финальном выходе. `users.first_crossing_at` — квест `First crossing` сдан (стек `evac_flare` выдан).
 
