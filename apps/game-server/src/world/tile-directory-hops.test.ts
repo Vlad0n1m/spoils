@@ -148,7 +148,7 @@ class Host {
     const now = this.clock.t;
     const rooms = this.dir.allRooms().filter((e) => e.registered);
     const neighbours: NeighbourState[] = rooms.map((e) => ({
-      key: e.key, alive: true, sealed: false, cycle: e.tc.cycle, wipeAt: e.tc.wipeAt, held: 0, cap: 24, protocolV: PROTOCOL_V, matchId: e.room.match.ended ? null : e.matchId, hostPath: IDENT.hostPath,
+      key: e.key, alive: true, sealed: false, cycle: e.tc.cycle, wipeAt: e.tc.wipeAt, held: 0, cap: 24, protocolV: PROTOCOL_V, matchId: mt(e).ended ? null : e.matchId, hostPath: IDENT.hostPath,
     }));
     return {
       worldId: "eu1",
@@ -180,8 +180,8 @@ class Host {
     assert.ok(this.room(A)?.registered && this.room(B)?.registered, "A and B open");
     // The room clocks follow the wall from their first step (the rooms' own ticks, not run by fake rooms).
     for (const e of this.dir.allRooms()) {
-      e.room.match.step(0);
-      e.room.match.drainEvents();
+      mt(e).step(0);
+      mt(e).drainEvents();
     }
     await this.dir.poll();
   }
@@ -189,13 +189,13 @@ class Host {
   /** One tick of every room; the directory polls its assignment every 2 s (the gates stay fresh). */
   async tick(ms = TICK): Promise<void> {
     this.clock.t += ms;
-    for (const e of this.dir.allRooms()) if (!e.room.match.ended) e.room.match.step(ms);
+    for (const e of this.dir.allRooms()) if (!mt(e).ended) mt(e).step(ms);
     const due = this.timers.filter((x) => x.at <= this.clock.t).sort((a, b) => a.at - b.at || a.id - b.id);
     this.timers = this.timers.filter((x) => x.at > this.clock.t);
     for (const t of due) t.fn();
     await flush();
     for (const e of this.dir.allRooms()) {
-      for (const ev of e.room.match.drainEvents()) {
+      for (const ev of mt(e).drainEvents()) {
         if (ev.type === "transit") this.transits.set(ev.userId, ev.msg);
         else if (ev.type === "exit") this.w.exit(ev.report);
         else if (ev.type === "gate") this.denies.push(ev.msg.deny);
@@ -221,14 +221,14 @@ class Host {
   async enter(userId: string): Promise<PlayerRuntime> {
     const a = this.room(A);
     const t: JoinTicket = { userId, nickname: userId, issuedAt: Date.now(), loadoutId: `lo-${userId}`, matchId: a.matchId, entryId: randomUUID(), worldId: "eu1", tileKey: A, protoV: PROTOCOL_V, sig: "" };
-    await this.dir.admit(t, { mapHash: a.room.match.mapRt.hash });
+    await this.dir.admit(t, { mapHash: mt(a).mapRt.hash });
     // The client's socket (BattleRoom.onJoin): a connected raider, not a body in the disconnect shelter.
-    return a.room.match.attachHuman(userId, `s-${userId}`)!;
+    return mt(a).attachHuman(userId, `s-${userId}`)!;
   }
 
   /** The raider walks into A's gate toward B and starts the channel (C2S.GATE). */
   gate(rt: PlayerRuntime): void {
-    const m = this.room(A).room.match;
+    const m = mt(this.room(A));
     const v = m.gates.views.find((g) => g.to === B)!;
     const cx = m.map.shape!.cx;
     const cy = m.map.shape!.cy;
@@ -243,7 +243,7 @@ class Host {
   async joinB(userId: string): Promise<string> {
     const msg = this.transits.get(userId)!;
     try {
-      await this.dir.admit(msg.ticket, { mapHash: this.room(B).room.match.mapRt.hash });
+      await this.dir.admit(msg.ticket, { mapHash: mt(this.room(B)).mapRt.hash });
       return "ok";
     } catch (e) {
       return e instanceof ServerError ? e.message : String(e);
@@ -254,6 +254,9 @@ class Host {
     return this.w.calls.filter((c) => c.call === "arrive" && (!by || (c.body as { by: string }).by === by)).length;
   }
 }
+
+/** The real Match behind a fake room (TileMatch is the directory's narrow view of it). */
+const mt = (e: TileRoomEntry): Match => e.room.match as Match;
 
 const flush = async () => {
   for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
@@ -271,7 +274,7 @@ test("B claims a hop committed HOP.ARRIVE_GRACE_MS ago itself (assignment.hops, 
   // Nobody joins. Polls before the grace claim nothing.
   await h.run(HOP.ARRIVE_GRACE_MS - 3_000);
   assert.equal(h.arrives(), 0, "no claim before ARRIVE_GRACE_MS");
-  assert.equal(b.room.match.currentOf("c1"), undefined);
+  assert.equal(mt(b).currentOf("c1"), undefined);
   // W is down at the first poll past the grace: the claim gets no answer, the room keeps it to ask again.
   h.w.down = true;
   await h.until(() => h.clock.t - hop.committedAt! >= HOP.ARRIVE_GRACE_MS + 2_100);
@@ -280,7 +283,7 @@ test("B claims a hop committed HOP.ARRIVE_GRACE_MS ago itself (assignment.hops, 
   assert.equal(hop.state, "committed");
   h.w.down = false;
   await h.run(2_100);
-  const body = b.room.match.currentOf("c1")!;
+  const body = mt(b).currentOf("c1")!;
   assert.ok(body?.pub.alive, "a body without a client stands in B");
   assert.equal(body.connected, false);
   assert.equal(hop.state, "arrived");
@@ -294,8 +297,8 @@ test("B claims a hop committed HOP.ARRIVE_GRACE_MS ago itself (assignment.hops, 
   // The client comes back with its transit ticket (within HOP.TICKET_TTL_MS): the body B placed, no second W call.
   assert.equal(await h.joinB("c1"), "ok");
   assert.equal(h.arrives(), n);
-  assert.equal(b.room.match.allRuntimes().filter((r) => r.userId === "c1").length, 1);
-  assert.equal(b.room.match.attachHuman("c1", "s-c1"), body);
+  assert.equal(mt(b).allRuntimes().filter((r) => r.userId === "c1").length, 1);
+  assert.equal(mt(b).attachHuman("c1", "s-c1"), body);
 });
 
 test("an arrival W left unanswered is asked again by the room on the next assignment: placed once; the client's retry rejoins it", async () => {
@@ -310,15 +313,15 @@ test("an arrival W left unanswered is asked again by the room on the next assign
   assert.equal(await h.joinB("c2"), WORLD_JOIN_ERR.WEB_UNAVAILABLE);
   assert.equal(h.w.hops.get(hopId)!.state, "arrived", "W handed the snapshot out; the answer was lost");
   assert.equal(b.arrivals.unanswered.get(hopId), rt.entryId);
-  assert.equal(b.room.match.currentOf("c2"), undefined);
+  assert.equal(mt(b).currentOf("c2"), undefined);
   // The next assignment: the room asks W again (by: server) — the same snapshot (already_arrived), placed once.
   await h.dir.poll();
   await flush();
-  const inB = b.room.match.currentOf("c2")!;
+  const inB = mt(b).currentOf("c2")!;
   assert.ok(inB?.pub.alive);
   assert.equal(h.arrives("server"), 1);
   assert.equal(b.arrivals.unanswered.size, 0);
-  assert.equal(b.room.match.allRuntimes().filter((r) => r.userId === "c2").length, 1);
+  assert.equal(mt(b).allRuntimes().filter((r) => r.userId === "c2").length, 1);
   // The client's retry: the runtime B placed (no W call).
   assert.equal(await h.joinB("c2"), "ok");
   assert.equal(h.arrives(), 2);
@@ -339,12 +342,12 @@ test("B wipes before it asks again after a lost arrive answer: nothing more is a
   // B's wipe comes before the next assignment (its wipe time: the directory's reconcile wipes it).
   h.clock.t = b.tc.wipeAt;
   await h.dir.reconcile();
-  assert.equal(b.room.match.ended, true);
+  assert.equal(mt(b).ended, true);
   const n = h.arrives();
   await h.dir.poll();
   await flush();
   assert.equal(h.arrives(), n, "an ended room asks nothing");
-  const report = b.room.match.report!;
+  const report = mt(b).report!;
   assert.equal(report.entries!.includes(rt.entryId), false, "never on B's map");
   h.w.end(b.matchId, report.inflight ?? [], report.entries);
   assert.equal(h.w.entries.get(rt.entryId)!.status, "voided");
@@ -357,15 +360,15 @@ test("a reserve into B wakes the sleeping room (assignment.hops state reserved)"
   const b = h.room(B);
   const rt = await h.enter("c4");
   // B falls asleep (nobody alive there); the raider in A keeps A awake.
-  await h.until(() => b.room.match.asleep, 180_000);
-  assert.equal(h.room(A).room.match.asleep, false);
+  await h.until(() => mt(b).asleep, 180_000);
+  assert.equal(mt(h.room(A)).asleep, false);
   await h.dir.poll();
   h.autoPoll = false;
   h.gate(rt);
   await h.until(() => [...h.w.hops.values()].some((x) => x.userId === "c4" && x.state === "reserved"), HOP.RESERVE_AT_MS + 1_000);
-  assert.equal(b.room.match.asleep, true, "the reserve itself wakes nothing on its own");
+  assert.equal(mt(b).asleep, true, "the reserve itself wakes nothing on its own");
   // The assignment that lists the reserved hop wakes it.
   await h.dir.poll();
   await flush();
-  assert.equal(b.room.match.asleep, false);
+  assert.equal(mt(b).asleep, false);
 });
