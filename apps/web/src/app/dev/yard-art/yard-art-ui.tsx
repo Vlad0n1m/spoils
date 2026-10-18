@@ -5,8 +5,10 @@
  * п. 706, 709). The real tile ground (WorldView: baked chunks, the generator's GRAVEL / CONCRETE yard, its roads and
  * fence) with the camera of the raid renderer (renderer.ts: zoom = √(w·h / 1600·900), resolution ≤ 1.5) on a T2–T4
  * yard, the kind's set switched on as WP-10's YardLayer draws it (walls, silo discs), and its art drawn the way the
- * WP-10 hand-off says (docs/HEX_WORLD_PLAN.md WP-10 «От ART-WIRE / ART-finish»): yardArt() then yardDecals(), each
- * sprite added to its layer in the list's order before its texture loads, placed by placeYardSprite once it has one.
+ * raid draws it: yardScene() (yardArt() then yardDecals()) through mountYardSprites — the call WP-10's YardLayer makes
+ * (docs/HEX_WORLD_PLAN.md WP-10 «От ART-WIRE / ART-finish», docs/handoff/wp-10-yard-layer.patch), so the art E2E
+ * draws the raid's code: each sprite added to its layer in the list's order before its texture loads, placed by
+ * placeYardSprite once it has one.
  *   - `?kind=` oilfield (default) | waterworks | scrapyard | crash | vault | lab | convoy;
  *   - `?mode=gen`     — the generator's yard and the set's solids alone (no art);
  *   - `?mode=art`     — the art as it ships (the choice): the ground as a soft-edged round decal of YARD_DECAL_PX on
@@ -32,7 +34,7 @@ import { loadTextures } from "@/game/assets";
 import { drawWallSet } from "@/game/ground-chunks";
 import { buildTileMap } from "@/game/map-worker";
 import { WorldView } from "@/game/world";
-import { YARD_FENCE_INSET_PX, YARD_GROUND_PX, placeYardSprite, yardArt, yardDecals, type YardSprite } from "@/game/yard-art";
+import { YARD_FENCE_INSET_PX, YARD_GROUND_PX, mountYardSprites, yardArt, yardDecals, yardScene, type YardSprite } from "@/game/yard-art";
 
 export default function YardArtBench() {
   return (
@@ -204,7 +206,7 @@ function YardBench() {
       drawSolids(solids, map, kind);
       world.addChild(wv.ground, yardGround, solids, yardProps, wv.canopy);
       app.stage.addChild(world);
-      const list = mode === "gen" ? [] : [...art, ...decals];
+      const list = mode === "gen" ? [] : yardScene(map.site, kind);
       let loaded = 0;
       let failed = 0;
       if (mode === "stretch" || mode === "sand") {
@@ -228,26 +230,12 @@ function YardBench() {
           yardGround.addChild(pic);
         }
       }
-      // The hand-off's renderer: every sprite added to its layer in the list's order now (draw order = list order,
-      // whichever texture arrives first), placed when its texture is in.
+      // The raid's renderer: mountYardSprites, as WP-10's YardLayer calls it (every sprite added to its layer in the
+      // list's order now — draw order = list order, whichever texture arrives first — and placed when its texture is in).
       const pending =
         mode === "art"
-          ? list.map((a) => {
-              const s = new Sprite(Texture.EMPTY);
-              (a.layer === "ground" ? yardGround : yardProps).addChild(s);
-              return Assets.load<Texture>(a.src).then(
-                (t) => {
-                  if (disposed || s.destroyed) return;
-                  s.texture = t;
-                  placeYardSprite(s, a);
-                  loaded++;
-                },
-                () => {
-                  failed++;
-                },
-              );
-            })
-          : [];
+          ? mountYardSprites(list, { ground: yardGround, prop: yardProps }, () => new Sprite(Texture.EMPTY), (src) => Assets.load<Texture>(src), () => !disposed)
+          : null;
       const zoom = () => Math.sqrt((app.screen.width * app.screen.height) / (VIEW_W * VIEW_H)) || 1;
       const view = () => {
         const z = zoom();
@@ -262,7 +250,7 @@ function YardBench() {
         world.position.set(app.screen.width / 2 - focus.x * z, app.screen.height / 2 - focus.y * z);
         wv?.update(view(), focus, t.deltaMS);
       });
-      await Promise.all(pending);
+      if (pending) ({ loaded, failed } = await pending);
       if (disposed) return;
       /** A world rect rendered (world container local space, 0.5 px a world px) with the yard art and without. */
       const probe = (r: { x: number; y: number; w: number; h: number }): Probe => {

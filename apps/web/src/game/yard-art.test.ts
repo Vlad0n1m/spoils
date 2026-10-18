@@ -1,11 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Container, Sprite, Texture, TextureSource } from "pixi.js";
 import { GEN, SITE_KINDS, generateTile, hexLayout, tileDefOfMapId, type SiteKind } from "@extract/shared";
 import { webpHasAlpha, webpSize } from "../lib/webp-size";
-import { PUMPJACK, YARD_DECAL, YARD_DECAL_PX, YARD_FENCE_INSET_PX, YARD_GROUND, YARD_GROUND_PX, placeYardSprite, yardArt, yardDecals, type YardSprite } from "./yard-art";
+import {
+  PUMPJACK,
+  YARD_DECAL,
+  YARD_DECAL_PX,
+  YARD_FENCE_INSET_PX,
+  YARD_GROUND,
+  YARD_GROUND_PX,
+  mountYardSprites,
+  placeYardSprite,
+  yardArt,
+  yardDecals,
+  yardScene,
+  type YardSprite,
+} from "./yard-art";
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "../../public");
 const KINDS = SITE_KINDS.filter((k) => k !== "idle");
@@ -184,4 +198,149 @@ test("yard art: placeYardSprite anchors at the centre — an unturned sprite lan
   placeYardSprite(target, { src: "x", x: 0, y: 0, w: 512, h: 256, rot: Math.PI / 3, layer: "ground" });
   assert.deepEqual(calls.position, [256, 128]);
   assert.equal(target.rotation, Math.PI / 3);
+});
+
+test("yard art: the files' weight — one ground a raid loads, the set every iDos shell version carries", () => {
+  // The raid loads one ground lazily when its event switches on (over a phone's network, mid-raid); the shell bundles
+  // all of public/ into every version, against the publisher's storage quota (plan ART-finish «Осталось», §3 фаза B).
+  // The map's own art has its cap in hex-art.test.ts (≤ 200 KB); a re-export at a higher quality or lossless fails here.
+  const kb = (src: string) => statSync(join(PUBLIC, src)).size / 1024;
+  let total = 0;
+  for (const src of Object.values(YARD_GROUND)) {
+    total += kb(src!);
+    assert.ok(kb(src!) <= 180, `${src}: ${kb(src!).toFixed(1)} KB (a ground ≤ 180 KB)`);
+  }
+  for (const src of [PUMPJACK.src, YARD_DECAL.CRASH_DEBRIS.src, YARD_DECAL.TIRE_TRACKS.src]) {
+    total += kb(src);
+    assert.ok(kb(src) <= 48, `${src}: ${kb(src).toFixed(1)} KB (a prop or decal ≤ 48 KB)`);
+  }
+  // The puddle is the map's own sprite (sprites/puddle.png), not the yard's: it is not counted.
+  assert.ok(total <= 1100, `yard art ${total.toFixed(0)} KB (≤ 1100 KB in every shell version)`);
+});
+
+test("yard scene: yardArt() then yardDecals() — the ground first, the props, then the decals", () => {
+  for (const t of hexLayout("s1a").tiles.filter((x) => x.tier >= 2).slice(0, 4)) {
+    const site = yardOf(t.mapId);
+    for (const kind of SITE_KINDS) assert.deepEqual(yardScene(site, kind), [...yardArt(site, kind), ...yardDecals(site, kind)], `${t.key} ${kind}`);
+  }
+  assert.deepEqual(yardScene(undefined, "convoy"), []);
+  const convoy = yardScene(yardOf(T2.mapId), "convoy");
+  assert.equal(convoy[0]!.src, YARD_GROUND.convoy);
+  assert.ok(convoy.length > 1 && convoy.slice(1).every((d) => d.src === YARD_DECAL.TIRE_TRACKS.src && d.layer === "ground"));
+});
+
+/** A promise settled from outside (the test decides which texture "arrives" first). */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((a, b) => {
+    resolve = a;
+    reject = b;
+  });
+  return { promise, resolve, reject };
+}
+
+test("mountYardSprites: every sprite is in its layer at once, in the list's order, whichever texture arrives first", async () => {
+  const site = yardOf(T2.mapId);
+  const list = yardScene(site, "oilfield");
+  assert.deepEqual(list.map((a) => a.layer), ["ground", "prop"]);
+  const crash = yardScene(site, "crash");
+  const all = [...list, ...crash];
+  const ground: string[] = [];
+  const prop: string[] = [];
+  let n = 0;
+  type Fake = { id: string; texture: string | null; destroyed: boolean; anchor: { set(x: number, y?: number): void }; position: { set(x: number, y?: number): void }; rotation: number; width: number; height: number; at: number[] };
+  const make = (): Fake => {
+    const f: Fake = { id: `s${n++}`, texture: null, destroyed: false, rotation: 0, width: 0, height: 0, at: [], anchor: { set: () => undefined }, position: { set: (x, y) => void (f.at = [x, y ?? x]) } };
+    return f;
+  };
+  const loads = new Map<string, ReturnType<typeof deferred<string>>>();
+  const texOf = (src: string) => loads.get(src) ?? loads.set(src, deferred<string>()).get(src)!;
+  const load = (src: string) => texOf(src).promise;
+  const made: Fake[] = [];
+  const pending = mountYardSprites(all, { ground: { addChild: (s: Fake) => ground.push(s.id) }, prop: { addChild: (s: Fake) => prop.push(s.id) } }, () => {
+    const f = make();
+    made.push(f);
+    return f;
+  }, load);
+  // In their layers before any texture: the ground's sprites in the list's order, the pumpjack in the props.
+  assert.equal(made.length, all.length);
+  assert.deepEqual(ground, made.filter((_, i) => all[i]!.layer === "ground").map((f) => f.id));
+  assert.deepEqual(prop, made.filter((_, i) => all[i]!.layer === "prop").map((f) => f.id));
+  assert.equal(ground[0], made[0]!.id, "the oil ground is the first drawn");
+  // The textures arrive in the reverse order of the list (the 130 KB grounds last): the order in the layers holds.
+  for (const src of [...new Set(all.map((a) => a.src))].reverse()) texOf(src).resolve(`tex:${src}`);
+  const r = await pending;
+  assert.deepEqual([r.loaded, r.failed], [all.length, 0]);
+  assert.deepEqual(ground, made.filter((_, i) => all[i]!.layer === "ground").map((f) => f.id));
+  made.forEach((f, i) => {
+    const a = all[i]!;
+    assert.equal(f.texture, `tex:${a.src}`);
+    assert.deepEqual(f.at, [a.x + a.w / 2, a.y + a.h / 2], "placed at its box's centre");
+    assert.deepEqual([f.rotation, f.width, f.height], [a.rot ?? 0, a.w, a.h]);
+  });
+});
+
+test("mountYardSprites: a texture after the layer moved on, on a destroyed sprite, or failed — the sprite stays blank", async () => {
+  const site = yardOf(T2.mapId);
+  const list = yardScene(site, "waterworks");
+  let live = true;
+  const sprites: Sprite[] = [];
+  const ok = deferred<Texture>();
+  const r = mountYardSprites(
+    list,
+    { ground: new Container(), prop: new Container() },
+    () => {
+      const s = new Sprite(Texture.EMPTY);
+      sprites.push(s);
+      return s;
+    },
+    (src) => (src === YARD_DECAL.PUDDLE.src ? Promise.reject(new Error("404")) : ok.promise),
+    () => live,
+  );
+  live = false; // the set switched off (or another map) before the ground arrived
+  ok.resolve(new Texture({ source: new TextureSource({ width: YARD_GROUND_PX, height: YARD_GROUND_PX }) }));
+  const out = await r;
+  assert.equal(out.loaded, 0);
+  assert.equal(out.failed, list.length - 1, "every puddle failed");
+  assert.ok(sprites.every((s) => s.texture === Texture.EMPTY));
+  // A destroyed sprite (YardLayer.update destroys the layers' children) is never touched.
+  const one = deferred<Texture>();
+  const r2 = mountYardSprites(list.slice(0, 1), { ground: new Container(), prop: new Container() }, () => {
+    const s = new Sprite(Texture.EMPTY);
+    sprites.push(s);
+    return s;
+  }, () => one.promise);
+  sprites.at(-1)!.destroy();
+  one.resolve(new Texture({ source: new TextureSource({ width: 8, height: 8 }) }));
+  assert.equal((await r2).loaded, 0);
+});
+
+test("mountYardSprites with Pixi: the layers' children in the list's order, each sprite centred on its box and turned", async () => {
+  const site = yardOf(T2.mapId);
+  const list = yardScene(site, "convoy");
+  const ground = new Container();
+  const prop = new Container();
+  const tex = new Map<string, Texture>();
+  const size: Record<string, [number, number]> = { [YARD_GROUND.convoy!]: [YARD_GROUND_PX, YARD_GROUND_PX], [YARD_DECAL.TIRE_TRACKS.src]: [YARD_DECAL.TIRE_TRACKS.W, YARD_DECAL.TIRE_TRACKS.H] };
+  // The tracks' texture first, the ground's last.
+  const load = (src: string) =>
+    new Promise<Texture>((res) => {
+      const [w, h] = size[src]!;
+      setTimeout(() => res(tex.get(src) ?? tex.set(src, new Texture({ source: new TextureSource({ width: w, height: h }) })).get(src)!), src === YARD_GROUND.convoy ? 20 : 1);
+    });
+  const { sprites, loaded } = await mountYardSprites(list, { ground, prop }, () => new Sprite(Texture.EMPTY), load);
+  assert.equal(loaded, list.length);
+  assert.equal(prop.children.length, 0);
+  assert.deepEqual(ground.children, sprites, "the ground under its tracks: the list's order");
+  sprites.forEach((s, i) => {
+    const a = list[i]!;
+    assert.equal(s.texture, tex.get(a.src));
+    assert.deepEqual([s.anchor.x, s.anchor.y], [0.5, 0.5]);
+    assert.ok(Math.abs(s.width - a.w) < 1e-6 && Math.abs(s.height - a.h) < 1e-6, `${a.src}: ${s.width}×${s.height} for ${a.w}×${a.h}`);
+    assert.equal(s.rotation, a.rot ?? 0);
+    const b = s.getBounds();
+    assert.ok(Math.abs(b.x + b.width / 2 - (a.x + a.w / 2)) < 1e-3 && Math.abs(b.y + b.height / 2 - (a.y + a.h / 2)) < 1e-3, "centred on its box");
+  });
+  assert.ok(sprites.slice(1).some((s) => s.rotation !== 0), "some track piece is turned along its leg");
 });

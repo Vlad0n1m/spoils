@@ -6,11 +6,13 @@
  * `yardArt(map.site, kind)`: the `ground` sprite over the generator's GRAVEL / CONCRETE yard (under bodies and
  * loot, over the terrain chunks), the `prop` sprites over it at their solids (under players), and then
  * `yardDecals(map.site, kind)` over the ground (the decals of HW §6.6: the water station's puddles, the crash
- * site's debris trail, the convoy's tire tracks along its road). Every kind but idle has a ground (art/hex/raw/
- * yard-*.png → public/sprites/hex by scripts/hex-art-wire.py, ART-finish), oil has the pumpjack on top; the idle
- * cycle draws nothing. Each list is in draw order and a decal may be turned (`rot`): the renderer adds the sprites
- * to their layer in the list's order before their textures load and places each with placeYardSprite once it has
- * one (docs/HEX_WORLD_PLAN.md, WP-10 «От ART-WIRE / ART-finish»; /dev/yard-art draws them that way).
+ * site's debris trail, the convoy's tire tracks along its road) — both lists in one: `yardScene(map.site, kind)`.
+ * Every kind but idle has a ground (art/hex/raw/yard-*.png → public/sprites/hex by scripts/hex-art-wire.py,
+ * ART-finish), oil has the pumpjack on top; the idle cycle draws nothing. The scene is in draw order and a decal
+ * may be turned (`rot`): mountYardSprites adds a blank sprite per entry to its layer in that order before any
+ * texture loads and places each with placeYardSprite once it has one. The raid's YardLayer and the bench
+ * /dev/yard-art both draw through it, so the art E2E sees what the raid draws (docs/HEX_WORLD_PLAN.md, WP-10
+ * «От ART-WIRE / ART-finish»; yard-layer-guard.test.ts holds both to it, docs/handoff/wp-10-yard-layer.patch).
  * Loading: these are WebP files under /sprites/hex/ (and the map's own /sprites/puddle.png), and the raid's sprite
  * cache (sprite-cache.ts) loads only `/sprites/<SPRITE_NAMES>.png` — so the renderer loads each `src` itself,
  * lazily when the set switches on (`Assets.load<Texture>(src)`, as objectives.ts does for the key tags), not in the
@@ -251,4 +253,64 @@ export function placeYardSprite(s: YardSpriteTarget, a: YardSprite): void {
   s.rotation = a.rot ?? 0;
   s.width = a.w;
   s.height = a.h;
+}
+
+/**
+ * The whole yard of `kind` in draw order, what the renderer mounts (mountYardSprites): yardArt() — the ground, then
+ * the props — and yardDecals() over the ground. [] for idle and without a yard.
+ */
+export function yardScene(site: TileSite | undefined, kind: SiteKind): YardSprite[] {
+  return [...yardArt(site, kind), ...yardDecals(site, kind)];
+}
+
+/** A sprite mountYardSprites fills (a Pixi Sprite fits): placed by placeYardSprite once it has its texture. */
+export interface YardSpriteView<T> extends YardSpriteTarget {
+  texture: T;
+  readonly destroyed: boolean;
+}
+
+/** The yard's two layers (YardLayer's `ground` and `props` containers; Pixi Containers fit). */
+export interface YardLayers<S> {
+  ground: { addChild(s: S): unknown };
+  prop: { addChild(s: S): unknown };
+}
+
+/**
+ * Draw `list` (yardScene) into `layers`: a blank sprite for every entry (`make`, Sprite(Texture.EMPTY) in Pixi), added
+ * to its layer now, in the list's order — so the draw order is the list's whichever texture arrives first (a 130 KB
+ * ground loaded after a puddle would otherwise lie over it). When an entry's texture is in (`load`: Assets.load) and
+ * `live()` still holds (the same map and kind, the layer not disposed) and the sprite is not destroyed, the sprite gets
+ * it and is placed by placeYardSprite (anchored at its centre, turned `rot`). A texture that fails leaves its sprite
+ * blank: the generator's yard shows through. The sprites are in their layers when this returns its promise, which
+ * settles once every load has, with what was set (`loaded`) and what failed.
+ */
+export function mountYardSprites<S extends YardSpriteView<unknown>>(
+  list: readonly YardSprite[],
+  layers: YardLayers<NoInfer<S>>,
+  make: () => S,
+  load: (src: string) => Promise<S["texture"]>,
+  live: () => boolean = () => true,
+): Promise<{ sprites: S[]; loaded: number; failed: number }> {
+  const sprites = list.map((a) => {
+    const s = make();
+    (a.layer === "ground" ? layers.ground : layers.prop).addChild(s);
+    return s;
+  });
+  let loaded = 0;
+  let failed = 0;
+  const one = (a: YardSprite, s: S) =>
+    Promise.resolve()
+      .then(() => load(a.src))
+      .then(
+        (t) => {
+          if (!live() || s.destroyed) return;
+          s.texture = t;
+          placeYardSprite(s, a);
+          loaded++;
+        },
+        () => {
+          failed++;
+        },
+      );
+  return Promise.all(list.map((a, i) => one(a, sprites[i]!))).then(() => ({ sprites, loaded, failed }));
 }
