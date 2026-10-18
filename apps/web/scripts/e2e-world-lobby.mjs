@@ -424,7 +424,9 @@ for (const v of VIEWS) {
     await ctx.route("**/api/client-config", (r) => r.fulfill({ json: clientConfig(true) }));
     await ctx.route("**/api/world/servers", (r) => r.fulfill({ json: [{ id: "eu1", name: "EU-1", region: "Europe", players: 120, capacity: 500, status: "open" }] }));
     await ctx.route("**/api/world/servers/me", (r) => r.fulfill({ json: { selected: "eu1", recommended: "eu1", guildmates: {}, friends: {} } }));
-    await ctx.route((u) => u.pathname === "/api/world/hex", (r) => r.fulfill({ json: liveWorldHex({ "1,0": { full: true, load: 4 } }) }));
+    // A far wipe on Mill Creek: tilePickBlock says "closed" before "full" in the last TILE.LOBBY_ENTRY_CLOSE_MS of
+    // a cycle, so the tile's real schedule made this check fail 10 min out of every 45.
+    await ctx.route((u) => u.pathname === "/api/world/hex", (r) => r.fulfill({ json: liveWorldHex({ "1,0": { full: true, load: 4, wipeAt: Date.now() + 30 * 60_000 } }) }));
     await ctx.route("**/api/world/hex/me", (r) => r.fulfill({ json: { party: [], guild: {} } }));
     await ctx.addInitScript(() => {
       try {
