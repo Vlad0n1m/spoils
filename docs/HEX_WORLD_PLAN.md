@@ -79,11 +79,11 @@ WP-3, WP-17 слил её со своей и включил в CI). Две вр�
 | `apps/web/src/lib/economy/daily.ts` (`economy-daily`) | WP-3 (1) → WP-7 (3) → WP-15 (4) | регулятор → уровни открытости → снимки доски |
 | `components/menu/panels/guild-panel.tsx` | WP-1 (0) → WP-12 (2) → WP-15 (4) → WP-14 клиент (5) | новые вкладки — отдельными файлами, в панели только регистрация |
 | `components/menu/panels/season-tab.tsx` (вкладка Season) | WP-1 (0) → WP-15 (4) | WP-11 меняет только DTO (`lib/season/types.ts`), вкладку под доску v1 переводит WP-15; WP-16 — одна строка ссылки `Season results ↗` (§5 п. 527), при слиянии переносится в разметку WP-15 |
-| `lib/account/merge.ts` | WP-13 (1) → WP-12 (2) | WP-13 — флаги, `account_links`, санкции, адрес выплаты (`inheritPayoutDest`, Z-6); WP-12 — путь выхода из гильдии |
+| `lib/account/merge.ts` | WP-13 (1) → WP-12 (2) | WP-13 — флаги, `account_links`, санкции, адрес выплаты (`inheritPayoutDest`, Z-6); WP-12 — путь выхода из гильдии; WP-14 client (волна 5, без владельца) — две строки вызова чата: `partyChatChanged` перед распадом отряда в `leaveParties`, `chatContextChanged` основному, когда к нему переходит гильдия вторичного (§5 п. 610) |
 | `apps/web/src/lib/season/{points,season}.ts` | WP-1 (0) → WP-12 (2) → WP-11 (2) | отступление от «один владелец в волне» (решение 134): WP-12 правит `points.ts` (`totalsCte` вычитает пары `nonHolderPairs`, `boardQuery(season, ex)`, новый `boardTopGuildIds`, `seasonLeaderboard`/`guildSeasonStanding` с `at`) и две строки вызова в `season.ts` (`now`). WP-11 вливается после WP-12 и начинает от `hex-world` с уже влитым WP-12 (если начал раньше — rebase на `wp-12-guild-base` или на `hex-world` после его вливания, не на `hex-world` до него); доска v1 сохраняет счёт по держателям и отметки топ-10 (раздел WP-11) |
 | `apps/web/src/lib/guild/base.ts` (`upgradeBase`) | WP-12 (2) → WP-14 (2) | WP-14 добавляет одну строку вызова `postFeed` (лента `base_level`) в месте `TODO(WP-14)`; вливается после WP-12 |
 | `components/hud.tsx` | WP-9 (4) | WP-9 монтирует пустые `<FeedTicker/>` (`game/feed-ticker.ts`) и `<EventPills/>` (`game/event-pills.ts`); WP-10 и WP-14 наполняют свои файлы и `hud.tsx` не трогают |
-| `packages/shared/src/protocol.ts` (волна 5), `apps/game-server/src/rooms/battle-room.ts`, `apps/web/src/game/systems-registry.ts` | protocol — WP-10 (5); battle-room — WP-13 (1) → WP-8 (4); реестр систем — WP-9 (4) | WP-14 client — только строки вызова, как у реестра: в `protocol.ts` одна строка поля `EventsMsg.ticker` (тип — `import("./chat.js")` в той же строке, без отдельного импорта); в `battle-room.ts` импорт, поле `ticker` (`TickerOutbox`) и одна строка в `dispatch` (`take` + `withTicker`); в `systems-registry.ts` одна строка `createFeedTickerSystem`. Без владельца в волне 5 — строки вызова `chatContextChanged` / `partyChatChanged` в `lib/guild/members.ts` (WP-12, 2) и `lib/social/party.ts` (WP-7, 3), строка `World feed in raid` в `components/audio-settings.tsx`. Все эти правки ждут приёма оркестратором или Владом (§5 п. 610). Пробное слияние 15.10 (после вливания WP-15 в `hex-world`) с `wp-8-gates-hop` (меняет оба файла) и `wp-16-payouts` — без конфликтов; если с WP-10 конфликт всё же будет — он текстовый: оставить обе стороны |
+| `packages/shared/src/protocol.ts` (волна 5), `apps/game-server/src/rooms/battle-room.ts`, `apps/web/src/game/systems-registry.ts` | protocol — WP-10 (5); battle-room — WP-13 (1) → WP-8 (4); реестр систем — WP-9 (4) | WP-14 client — только строки вызова, как у реестра: в `protocol.ts` одна строка поля `EventsMsg.ticker` (тип — `import("./chat.js")` в той же строке, без отдельного импорта); в `battle-room.ts` импорт, поле `ticker` (`TickerOutbox`) и в `dispatch` одна новая строка (`const ticker = this.ticker.take(…)`) и одна изменённая (`const batch = withTicker(…)`); в `systems-registry.ts` одна строка `createFeedTickerSystem`. Без владельца в волне 5 — строки вызова `chatContextChanged` / `partyChatChanged` в `lib/guild/members.ts` (WP-12, 2) и `lib/social/party.ts` (WP-7, 3) и `lib/account/merge.ts` (WP-13 → WP-12, 1–2), строка `World feed in raid` в `components/audio-settings.tsx`. Все эти правки ждут приёма оркестратором или Владом (§5 п. 610). Пробное слияние 15.10 (после вливания WP-15 в `hex-world`) с `wp-8-gates-hop` (меняет оба файла) и `wp-16-payouts` — без конфликтов; если с WP-10 конфликт всё же будет — он текстовый: оставить обе стороны |
 | `world/event-runner.ts` × `world/feed-relay.ts` | WP-10 (5) × WP-14 client (5) | строки тайла `event_soon` / `boss_awake`: WP-10 в `applyEventPlans` на каждый применённый план зовёт `scheduleEventTicker(room, plan)` из `feed-relay.ts`, на `void` / `skipped` — `cancelEventTicker`; `feed-relay.ts` WP-10 не меняет. Тест `feed-relay.test.ts` («WP-10 × WP-14») падает, если исполнитель заполнен без любого из двух вызовов (вызов в коде, не в комментарии или импорте) |
 | Контракт `assignment` (`app/api/world/assignment`, game-server `world/assignment.ts`, `index.ts`) | WP-7 (3) | WP-7 задаёт все поля (`plans`, `feed` пустые до WP-10/WP-14) и создаёт заглушки-подписчики `world/event-runner.ts`, `world/feed-relay.ts` и провайдер `lib/world/event-planner.ts`; WP-10 и WP-14 наполняют только их |
 
@@ -1831,11 +1831,14 @@ HW §11.7 «Клиентская часть»; решения по умолча�
   `CHAT.UI.KEYBOARD_MIN_PX`); E2E `apps/web/scripts/e2e-chat-client.mjs`, скриншоты `docs/screens/wp-14/`.
 - **Строки вызова в чужих файлах** (§0.3; приём — §5 п. 610): `protocol.ts` (владелец волны 5 — WP-10) — одна строка поля
   `EventsMsg.ticker` (тип через `import("./chat.js")`, отдельного импорта нет); `rooms/battle-room.ts` (WP-8) — импорт,
-  поле `ticker` и одна строка в `dispatch` (метода `pushTicker` нет: ретранслятор пишет в `room.ticker`);
+  поле `ticker` и в `dispatch` одна новая строка (`take`) и одна изменённая (`batch` через `withTicker`; метода
+  `pushTicker` нет: ретранслятор пишет в `room.ticker`);
   `game/systems-registry.ts` (WP-9) — одна строка `createFeedTickerSystem` в конце (реестр); `lib/guild/members.ts` (WP-12,
   в волне 5 без владельца) — по строке `chatContextChanged` в `openSpan` / `closeSpan`; `lib/social/party.ts` (WP-7, в волне
   5 без владельца) — импорт и семь строк `chatContextChanged` / `partyChatChanged` (приглашение без отряда, принятие,
-  Admit, уход, кик, роспуск — блок из трёх строк вместо одной, распад в `settleParty`); `components/audio-settings.tsx`
+  Admit, уход, кик, роспуск — блок из трёх строк вместо одной, распад в `settleParty`); `lib/account/merge.ts`
+  (WP-13 → WP-12, в волне 5 без владельца) — импорт и две строки: `partyChatChanged` перед распадом отряда в
+  `leaveParties`, `chatContextChanged` основному, когда к нему переходит гильдия вторичного; `components/audio-settings.tsx`
   (без владельца) — строка `World feed in raid` и прокрутка списка; shared `guild.ts` — только комментарии: `GUILD.CHAT_KEEP`
   и `CHAT_POLL_MS` помечены как константы старой оболочки (код их больше не читает; уйдут со сборкой оболочки №1).
   `hud.tsx`, `tile-directory.ts`, `event-runner.ts`, `lib/lobby/panels.ts` не тронуты (вкладка `chat` в панели остаётся:
@@ -1857,24 +1860,38 @@ HW §11.7 «Клиентская часть»; решения по умолча�
   до 5 с; на ПК был ложный провал 16 с). Комментарий `/api/chat/poll` про `seen` — список каналов. Цена тикера за тик
   (`take` + `withTicker` на 30 клиентов, `BattleRoom.dispatch`) — свой тест в `feed-relay.test.ts`: 30 минут рейда по
   1 000 событий за тик — ~0,002 мс за тик при бюджете шага 3 мс (порог теста — 1 %); `perf.bench.ts` отдельно: шаг
-  0,265 мс в среднем, p99 0,93 мс, ~1,3 события за тик.
+  0,265 мс в среднем, p99 0,93 мс, ~1,3 события за тик. Слияние аккаунтов (`lib/account/merge.ts`, WP-13 → WP-12) будит
+  ждущие опросы, как `settleParty`: отряд, который вторичный аккаунт оставил слишком маленьким, перед удалением —
+  `partyChatChanged` (вкладка Party оставшегося уходит сразу, а не через `CHAT.CACHE.CHANNELS_MS`), гильдия вторичного,
+  перешедшая основному без своей гильдии, — `chatContextChanged` основному (п. 608, 610); тест в `chat-db` («an account
+  merge the same way»), без любой из двух строк падает через 10 с — проверено.
 - **Пробное слияние (15.10, `git merge-tree`, после вливания WP-15 и WP-16 в `hex-world` и в ветку):** WP-15 и WP-16 влиты
   в ветку без конфликтов (импорт `GuildChat` в `guild-panel.tsx` перенесён от импортов WP-15). С `wp-8-gates-hop`
   (`3409764`, меняет `protocol.ts` и `battle-room.ts`) — три конфликта, и все они есть у `hex-world` с ним и без этой ветки
   (реестр `schema.ts` WP-8 × WP-16, блок решений WP-16 в этом плане, узел WP-7 в `SPOILS.canvas`); правки этой ветки в
-  них не попадают. Порядок вливания в волне 5 любой.
-- **Тесты (после вливания `hex-world` на `184617d` и `f686ba6`; 18.10 после `3ba9aae`: shared 592, game-server 516 с новым
-  тестом цены тикера, web — файлы чата, соцсетей и тикера 168 из 168 на своей базе, E2E 60 из 60):** shared 592; game-server 515 (`world/feed-relay.test.ts` — 14,
-  `world/hex-host.test.ts` — «the raid ticker»: id W и возраст, склеенная ревизия при первом событии старше 10 с, строка
-  плана один раз и объявление сброса доходят до игрока по WebSocket, а его батчи проходят систему, стор и вид тикера web);
-  web без базы — 135 файлов, 1 485 (`game/feed-ticker.test.ts` 9, `lib/chat/client.test.ts` 20,
-  `components/audio-settings.test.ts` 6, `lib/chat/chat-pure.test.ts` с `newestEventAt`); web с базой на своей
-  `extract_test_wp_14_chat_client` (схема — `db:push --force` и `psql -f 041`) — 50 файлов, 834, все зелёные
-  (`ui-numbers.test.ts` на `184617d` падал на файлах WP-16 вне правила WP-15 — так же в `hex-world` без этой ветки;
-  исправлено в `hex-world` `f686ba6`, влито, 7 из 7). Новые в `chat-db`: Party — приглашение, принятие, кик, уход, роспуск отвечают ждущим опросам
-  сразу (без правки `party.ts` тест падает через 10 с — проверено); «feedSince: a merged revision's time is the merge». E2E
-  `e2e-chat-client.mjs --serve` — 60 проверок на ПК 1440×900 и телефоне боком 844×390, все зелёные. Портрет телефона не
-  проверяется: `/play` там закрыт просьбой повернуть телефон.
+  них не попадают. Порядок вливания в волне 5 любой. 18.10 (ветка на `hex-world` `3ba9aae`): с `wp-8-gates-hop`
+  (`35b6018`), `wp-17-infra-final` (`8e49bd2`) и `wp-art-wire` (`0fc8364`) — без конфликтов; с `wp-17-maintenance-web`
+  (`1617003`) — один, в `app/api/world/join/route.ts`, который ветка не трогает: тот же конфликт у `hex-world` с ним без
+  этой ветки.
+- **Тесты (18.10, ветка на `hex-world` `3ba9aae`, после теста слияния аккаунтов):** typecheck без ошибок; shared 592 из 592;
+  game-server 516 из 516 (`world/feed-relay.test.ts` — 15, с тестом цены тикера за тик; `world/hex-host.test.ts` — «the
+  raid ticker»: id W и возраст, склеенная ревизия при первом событии старше 10 с, строка плана один раз и объявление
+  сброса доходят до игрока по WebSocket, а его батчи проходят систему, стор и вид тикера web; `sim/soak.test.ts` меряет
+  p99 шага по часам и на занятом Mac — load average ~28 от соседнего агента — падал в одном прогоне из трёх, в двух других
+  зелёный; ветка `sim/` не трогает); web — все 185 файлов тестов `apps/web` (`*.test.ts`/`.tsx`/`.mjs` без
+  `node_modules` и `.next`) одним запуском `tsx --test`: 2 320 тестов, 628 наборов, все зелёные. Как считалось:
+  `DATABASE_URL` и `TEST_DATABASE_URL` — своя `extract_test_wp_14_chat_client` (схема — `db:push --force` и
+  `psql -f 041`), `INFRA_TEST_DATABASE_URL` — своя `extract_test_wp_14_infra`: `scripts/db-migrate.test.ts` очищает схему
+  базы инфраструктуры, а без этой переменной берёт `DATABASE_URL` и стирает базу под соседними файлами того же запуска
+  (17 ложных провалов `relation "users" does not exist`). Прежние числа (135 файлов / 1 485 без базы и 50 / 834 с базой;
+  2 258 тестов и 617 наборов в проверке оркестратора) считались другими наборами файлов и окружением — эти заменяют их.
+  Тикерные файлы web: `game/feed-ticker.test.ts` 9, `lib/chat/client.test.ts` 20, `components/audio-settings.test.ts` 6,
+  `lib/chat/chat-pure.test.ts` с `newestEventAt`. Новые в `chat-db` («the Guild panel's chat after joining»): Party —
+  приглашение, принятие, кик, уход, роспуск, «Ask to join» → Admit отвечают ждущим опросам сразу (без правки `party.ts`
+  тест падает через 10 с — проверено); слияние аккаунтов — распад отряда и гильдия основному (без строк в `merge.ts` —
+  10 с, проверено); «feedSince: a merged revision's time is the merge». E2E `e2e-chat-client.mjs --serve` — 60 проверок на
+  ПК 1440×900 и телефоне боком 844×390, все зелёные (на `58123b3`; клиентский код после него не менялся, E2E путь слияния
+  не проверяет). Портрет телефона не проверяется: `/play` там закрыт просьбой повернуть телефон.
 - **Осталось:** строки ивентов `Oil pump starts in 1:00` / `Boss is awake` появятся, когда WP-10 заполнит
   `event-runner.ts` вызовами `scheduleEventTicker` / `cancelEventTicker` (его раздел, «От WP-14»; без любого падает тест
   «WP-10 × WP-14»); строки ленты из рейда (`boss_killed`, `legendary_extracted`, `event_*`) пишут WP-8 / WP-10 на W через
@@ -2864,14 +2881,17 @@ K, `DONATE_PTS_PER_BP` и `ACCOUNT_WEEK_MAX`), заселённость ивен
     время первого события (склейка позже ~8 с после публикации тикеру не доходит). HW §11.1, §11.7
 608. Отряд, как гильдия, шлёт `{ctx}`: приглашение без отряда (отряд появляется у приглашающего), принятие, Admit, уход и кик
     — тому, у кого меняется отряд; роспуск и распад слишком маленького отряда — всем его участникам, до удаления; вкладка
-    Party дока приходит и уходит сразу (да; строки вызова в `lib/social/party.ts`, п. 610); вариант — как раньше, со
-    следующим ответом опроса (до ~25 с). HW §11.2
+    Party дока приходит и уходит сразу (да; строки вызова в `lib/social/party.ts`, п. 610); слияние аккаунтов — так же:
+    распад отряда, оставленного вторичным аккаунтом, — всем оставшимся, гильдия вторичного, перешедшая основному, —
+    основному (18.10; строки в `lib/account/merge.ts`, п. 610); вариант — как раньше, со следующим ответом опроса
+    (до ~25 с). HW §11.2
 609. Строка плана ивента уходит один раз: ящик комнаты помнит ключ отправленной или опоздавшей строки один цикл
     (`TILE.CYCLE_MS`), и повтор плана в каждом `assignment` её не возвращает (да; без этого `Oil pump starts in 1:00`
     повторялась бы каждый опрос в течение 10 с после отправки). HW §11.1
 610. **Правки чужих файлов строками вызова (WP-14 client) — принять** (оркестратор или Влад): `protocol.ts` (владелец
-    волны 5 — WP-10: одна строка поля `EventsMsg.ticker`), `battle-room.ts` (WP-8: импорт, поле, строка в `dispatch`),
-    `systems-registry.ts` (WP-9: строка реестра), `lib/guild/members.ts` (WP-12) и `lib/social/party.ts` (WP-7) — строки
+    волны 5 — WP-10: одна строка поля `EventsMsg.ticker`), `battle-room.ts` (WP-8: импорт, поле, в `dispatch` одна новая
+    строка и одна изменённая), `systems-registry.ts` (WP-9: строка реестра), `lib/guild/members.ts` (WP-12),
+    `lib/social/party.ts` (WP-7) и `lib/account/merge.ts` (WP-13 → WP-12; 18.10) — строки
     `chatContextChanged` / `partyChatChanged`, `components/audio-settings.tsx` — строка выключателя, shared `guild.ts` —
     комментарии к двум константам старой оболочки. Список — в §0.3 и в
     строке волны 5; пробные слияния с `wp-8-gates-hop` и `wp-16-payouts` новых конфликтов не дают (да); вариант — вынести
