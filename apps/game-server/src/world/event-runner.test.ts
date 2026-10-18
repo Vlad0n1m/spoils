@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import {
   CHAT,
   EVAC,
+  SERVER_TICK_MS,
   RES_EVENTS,
   RES_PLAN,
   eventCapUnits,
@@ -130,6 +131,45 @@ test("an event boss stands at its spot with the plan, and `Boss is awake` comes 
   assert.ok(r.match.eventBoss()?.pub.alive);
   r.t = startsAt;
   assert.deepEqual((r.ticker.take(null) ?? []).map((l) => l.t), ["Boss is awake"]);
+});
+
+test("end to end on a T4 room: a Serum Lab plan through applyPlanToRoom — `Serum lab starts in 1:00` at 14:00, the Chemist stands and `Boss is awake` at 15:00", () => {
+  const T4 = L.tiles.find((t) => t.tier === 4)!.key;
+  const { r, startsAt } = room(T4, "lab");
+  const p = plan(T4, "lab", startsAt);
+  assert.equal(p.startsAt - startsAt, RES_EVENTS.KINDS.lab.startMs, "15:00 of the cycle");
+  assert.equal(p.cap, eventCapUnits("lab", 4));
+  assert.equal(applyPlanToRoom(r, p, startsAt - 10 * MIN), "applied");
+  assert.equal(r.ticker.plannedCount, 2, "the countdown and the boss line");
+  const m = r.match;
+  const step = (to: number) => {
+    while (r.t < to) {
+      r.t = Math.min(to, r.t + 1_000);
+      m.step(SERVER_TICK_MS);
+      m.drainEvents();
+    }
+  };
+  const said: string[] = [];
+  const take = () => said.push(...(r.ticker.take(null) ?? []).map((l) => l.t));
+  step(p.startsAt - CHAT.TICKER.SOON_MS - 1_000);
+  take();
+  assert.deepEqual(said, [], "nothing before 14:00");
+  assert.equal(m.allRuntimes().some((rt) => rt.nickname === "Chemist" && rt.pub.alive), false, "the Chemist is not up before the lab starts");
+  step(p.startsAt - CHAT.TICKER.SOON_MS);
+  take();
+  assert.deepEqual(said, ["Serum lab starts in 1:00"]);
+  step(p.startsAt + 1_000);
+  take();
+  assert.deepEqual(said, ["Serum lab starts in 1:00", "Boss is awake"]);
+  const chemist = m.allRuntimes().find((rt) => rt.nickname === "Chemist");
+  assert.ok(chemist?.pub.alive, "the Chemist stands at 15:00");
+  assert.equal(m.resEvents.kind, "lab");
+  assert.equal(m.resEvents.cap, 400, "400 cases on T4 (caps in units)");
+  // A repeat of the plan on the next assignment adds no second line.
+  assert.equal(applyPlanToRoom(r, p, startsAt - 10 * MIN), "same");
+  step(p.startsAt + 5_000);
+  take();
+  assert.deepEqual(said, ["Serum lab starts in 1:00", "Boss is awake"]);
 });
 
 test("applyEventPlans: plans by their room (tile, cycle); a later room gets them on the next assignment; lateness by first sight", () => {

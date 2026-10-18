@@ -490,7 +490,7 @@ test("the Chemist: the cases by side damage with the side quota; inside a side b
   damagePlayer(m, boss, 300, b, "rifle", boss.pub.x, boss.pub.y);
   play(m, wall, 1_000, [a, b]);
   const cap = eventCapUnits("lab", 4);
-  // ga's 75 % would be 60 cases, its quota is 40: the excess goes to gb.
+  // ga's 75 % would be 300 cases, its quota is 200 (half the cap of 400): the excess goes to gb.
   assert.equal(m.resEvents.sideUnits.get("ga"), sideQuotaUnits(cap));
   assert.equal(m.resEvents.sideUnits.get("gb"), cap - sideQuotaUnits(cap));
   assert.ok(!a.bossHits?.length, "no boss points for the Chemist");
