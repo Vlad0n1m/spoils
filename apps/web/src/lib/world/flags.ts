@@ -7,18 +7,20 @@
  *   env SPOILS_HEX=1             the same switch for a local hex world (never read in production).
  *
  * The maintenance window (HW §15, plan §5 p. 111, 115) is read from economy_params `maintenance`, the
- * value deploy/scripts/maintenance.sh writes: { at, bannerFrom, lobbyCloseAt, note } (ISO UTC). WP-17's
- * reader (lib/maintenance/window.ts, branch wp-17-maintenance-web from main) has the same phases; once it
- * reaches hex-world, `maintenancePhaseAt` becomes a call of its maintenancePhase.
+ * value deploy/scripts/maintenance.sh writes: { at, bannerFrom, lobbyCloseAt, note } (ISO UTC). One parser
+ * and one set of phases for the whole web: WP-17's reader lib/maintenance/window.ts (the banner, GET
+ * /api/maintenance, the Steppe lobby gate); the hex world's assignment, server list and hex join read it
+ * through the wrappers below (uncached: a phase change reaches the next host poll at once).
  */
 import { sql } from "drizzle-orm";
 import type { WorldMaintenancePhase } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
+import { MAINTENANCE_KEY, maintenancePhase, parseMaintenanceWindow, type MaintenanceWindow } from "../maintenance/window";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
 export const HEX_PARAM = "world_hex";
-export const MAINTENANCE_PARAM = "maintenance";
+export const MAINTENANCE_PARAM = MAINTENANCE_KEY;
 
 /** The hex world is the lobby's world (economy_params world_hex = 1, or SPOILS_HEX=1 outside production). */
 export async function hexEnabled(db: Q, env: Readonly<Record<string, string | undefined>> = process.env): Promise<boolean> {
@@ -29,35 +31,15 @@ export async function hexEnabled(db: Q, env: Readonly<Record<string, string | un
 }
 
 /** A stored maintenance window in epoch ms, or null (missing or malformed: a bad row never closes the world). */
-export interface MaintenanceWindowMs {
-  at: number;
-  bannerFrom: number;
-  lobbyCloseAt: number;
-}
-
-function isoMs(v: unknown): number | null {
-  if (typeof v !== "string") return null;
-  const t = Date.parse(v);
-  return Number.isFinite(t) ? t : null;
-}
+export type MaintenanceWindowMs = Pick<MaintenanceWindow, "at" | "bannerFrom" | "lobbyCloseAt">;
 
 export function parseMaintenance(value: unknown): MaintenanceWindowMs | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const v = value as Record<string, unknown>;
-  const at = isoMs(v.at);
-  const bannerFrom = isoMs(v.bannerFrom);
-  const lobbyCloseAt = isoMs(v.lobbyCloseAt);
-  if (at === null || bannerFrom === null || lobbyCloseAt === null) return null;
-  if (!(bannerFrom <= lobbyCloseAt && lobbyCloseAt <= at)) return null;
-  return { at, bannerFrom, lobbyCloseAt };
+  return parseMaintenanceWindow(value);
 }
 
 /** Phase of a window at `t` (WP-17's phases): none → announced → closing → deploying (until `cancel`). */
 export function maintenancePhaseAt(w: MaintenanceWindowMs | null, t: number): WorldMaintenancePhase {
-  if (!w || t < w.bannerFrom) return "none";
-  if (t < w.lobbyCloseAt) return "announced";
-  if (t < w.at) return "closing";
-  return "deploying";
+  return maintenancePhase(w, t);
 }
 
 export async function readMaintenance(db: Q): Promise<MaintenanceWindowMs | null> {
