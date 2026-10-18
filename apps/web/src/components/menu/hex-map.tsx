@@ -118,12 +118,17 @@ function BossMark({ x, y, alive }: { x: number; y: number; alive: boolean }) {
   );
 }
 
-/** What the face, the edge and the names draw from (TileBack re-renders only when it changes). */
-const backSig = (v: HexTileView) => `${v.points}|${v.open}|${v.color}|${v.tier}|${v.hatched}|${v.tierLabel}|${v.name}|${v.plate}|${v.wipeSoon}`;
+/**
+ * What the face, the edge and the names draw from (TileBack re-renders only when it changes). The names stand at
+ * the centre, so it is in too (not only through `points`). hex-map.test.ts renders every field's change and holds
+ * both signatures to what the parts draw: a field a part starts to read must join its signature.
+ */
+export const backSig = (v: HexTileView) =>
+  `${v.points}|${v.centre.x},${v.centre.y}|${v.open}|${v.color}|${v.tier}|${v.hatched}|${v.tierLabel}|${v.name}|${v.plate}|${v.wipeSoon}`;
 /** What the load, the labels, the event icon, the boss and the people draw from (TileFront). */
-function frontSig(v: HexTileView): string {
+export function frontSig(v: HexTileView): string {
   const e = chipEvent(v);
-  return `${v.open}|${v.load}|${v.full}|${v.plate}|${v.evacLabel}|${e ? `${e.icon}/${e.state}/${e.left}` : ""}|${v.boss ? `${v.boss.name}/${v.boss.alive}` : ""}|${v.guild}|${v.party.join("")}|${v.you}|${v.centre.x},${v.centre.y}`;
+  return `${v.open}|${v.load}|${v.full}|${v.plate}|${v.evacLabel}|${e ? `${e.icon}/${e.state}/${e.left}` : ""}|${v.boss ? `${v.boss.name}/${v.boss.alive}` : ""}|${v.guild}|${v.party.join(",")}|${v.you}|${v.centre.x},${v.centre.y}`;
 }
 
 interface PartProps {
@@ -134,7 +139,7 @@ interface PartProps {
 }
 
 /** The face (plate, scrim, edge; sealed grey), the hatch, the tier and the name — static between polls. */
-const TileBack = memo(
+export const TileBack = memo(
   function TileBack({ v, selected, compact, k }: PartProps) {
     const { x, y } = v.centre;
     const fill = v.open ? v.color : SEALED_FILL;
@@ -201,7 +206,7 @@ const TileBack = memo(
 );
 
 /** The load dots, the plate / `Evac` line, the event icon, the boss, the guildmates, the party and `You`. */
-const TileFront = memo(
+export const TileFront = memo(
   function TileFront({ v, compact, k }: Omit<PartProps, "selected">) {
     const { x, y } = v.centre;
     return (
