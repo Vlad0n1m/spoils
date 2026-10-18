@@ -109,8 +109,9 @@ function startWeb(): Promise<number> {
         let out: unknown = { ok: true };
         if (path === "/api/world/assignment") {
           const a = standaloneAssignment({ worldId: WORLD, serverId: "eu1-h1", hostPath: "" }, worldNowT(), 1);
-          const hops = [...W.hops.values()].filter((h) => h.to && (h.state === "reserved" || h.state === "committed")).map((h) => ({ hopId: h.hopId, entryId: h.entryId, userId: h.userId, toMatch: h.to!, state: h.state as "reserved" | "committed", committedAt: null }));
-          out = { ...a, neighbours: neighbours(), hops };
+          // W's hopsInto: the open hops into the host's rooms, a committed one with W's commit time (B claims it after
+          // HOP.ARRIVE_GRACE_MS — world/tile-directory-hops.test.ts runs that path).
+          out = { ...a, neighbours: neighbours(), hops: W.assigned([...opened.values()].map((r) => r.matchId)) };
         } else if (path === "/api/raids/open") {
           const t = body.tile as { tileKey: string; mapHash: string };
           opened.set(t.tileKey, { matchId: String(body.matchId), roomId: String(body.roomId), endsAt: Number(body.endsAt) });
