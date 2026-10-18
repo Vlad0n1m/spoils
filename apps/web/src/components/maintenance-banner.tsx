@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { maintenanceBannerText, type MaintenanceDto } from "@/lib/maintenance/window";
+import { bannerClock, maintenanceBannerText, type MaintenanceDto } from "@/lib/maintenance/window";
 
 const POLL_MS = 60_000;
 const TICK_MS = 15_000;
-
-const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 /**
  * Maintenance banner of a breaking release (HW §15; GET /api/maintenance, deploy/scripts/maintenance.sh):
@@ -45,7 +43,8 @@ export function MaintenanceBanner() {
     };
   }, []);
 
-  const text = maintenanceBannerText(dto, now + skew, fmtTime);
+  // Times in the viewer's zone, with the weekday when not on the viewer's today (the banner shows 24 h ahead).
+  const text = maintenanceBannerText(dto, now + skew, (ms) => bannerClock(ms, now + skew));
   if (!text || hidden === text) return null;
   return (
     <div

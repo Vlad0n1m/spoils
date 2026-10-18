@@ -97,6 +97,18 @@ export function maintenanceBannerText(dto: MaintenanceDto | null, now: number, f
   return null;
 }
 
+/**
+ * A banner time in the viewer's locale and zone (maintenance-banner.tsx passes it as `fmtTime`): "06:00" on the
+ * viewer's own day of `now`, else with the weekday — "Tue 06:00". The banner shows from bannerFrom, 24 h ahead: a bare
+ * "Update at 06:00" seen at 07:00 reads as an update that already happened, or one in an hour's time.
+ */
+export function bannerClock(ms: number, now: number, locales: string | string[] = []): string {
+  const d = new Date(ms);
+  const n = new Date(now);
+  const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  return d.toLocaleString(locales, today ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+
 /** The refusal of a fresh drop while the lobby is closed (old clients show `message` as it is). */
 export function lobbyClosedMessage(phase: MaintenancePhase): string {
   return phase === "deploying"
