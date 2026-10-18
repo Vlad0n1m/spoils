@@ -138,6 +138,19 @@ export interface TransitLeg {
   telemetry?: ExitTelemetry;
 }
 
+/**
+ * The session's in-raid XP estimate across its legs (TransitSnapshot.xp): the running SelfState.raidXp and the counts of
+ * the legs before the next one that raidXpGain and the ranked-PvP guess cap by (containers within XP.CONTAINER_MAX,
+ * objectives within XP.OBJECTIVE_MAX, kills of one victim within XP.PVP_PAIR_PER_DAY) — the whole session, not the leg.
+ */
+export interface TransitXp {
+  raidXp: number;
+  containers: number;
+  objectives: number;
+  /** userIds of the humans the session killed in its earlier legs (with repeats). */
+  victims: string[];
+}
+
 /** The personal quest state that crosses a gate (`First crossing`, HW §8.5). */
 export interface TransitQuest {
   /** 0 cross to T2, 1 marked containers, 2 back to T1 and extract, 3 done. */
@@ -195,6 +208,11 @@ export interface TransitSnapshot {
    * once the destination's current cycle has GATE.MAX_ARRIVALS of them (`arrivals_limit`); W counts its own hops.
    */
   arrivals?: string[];
+  /**
+   * The in-raid XP estimate of the session so far (HUD only: SelfState.raidXp and the counts raidXpGain caps by), so B
+   * goes on from it instead of 0 (plan §5 п. 565). W never reads it: the settled XP is the sum of the legs at the exit.
+   */
+  xp?: TransitXp;
   leg: TransitLeg;
   /** fnv1a of the canonical uid and resource-seq list (itemsHash). */
   itemsHash: string;

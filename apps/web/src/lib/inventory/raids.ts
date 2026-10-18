@@ -1147,6 +1147,9 @@ export async function applyEnd(db: Db, report: MatchEndReport, now = new Date())
       console.warn(`[raids/end] ${report.matchId}: live match reported ${report.minted.length} minted uniques (ignored)`);
     }
 
+    // WP-8: the hops committed into this room are locked before any entry — the order of an arrive (hop → entry), so an
+    // arrive racing this end waits or goes first, never deadlocks with it.
+    await tx.execute(sql`select hop_id from raid_hops where to_match = ${report.matchId} and state = 'committed' order by hop_id for update`);
     // WP-8 (HW §7.6 «Конец комнаты с хопами в полёте»): the room never waits for its hops — W decides each one here.
     const hops = await settleHopsAtEnd(tx, report, now);
 
@@ -1161,11 +1164,21 @@ export async function applyEnd(db: Db, report: MatchEndReport, now = new Date())
         // applyEnd(B): a session committed into this room that never arrived is MIA, not void (HW §7.6 «Правки void»):
         // committing and closing the app gains nothing.
         if (await miaUnarrived(tx, report, e.entry_id, now)) continue;
+        // A session W marked arrived here whose arrive answer the room lost and never asked again before this end: the
+        // room never placed it — a fault of the host, not the player's: void like a host crash (gear in this room back,
+        // finds lost), not MIA (plan §5 п. 563).
+        const unplaced = await tx.execute<{ hop_id: string }>(sql`
+          select hop_id from raid_hops where entry_id = ${e.entry_id} and to_match = ${report.matchId} and state = 'arrived'
+            and coalesce(reason, '') <> 'corrupt' order by reserved_at desc limit 1`);
+        if (unplaced.rows[0]) console.warn(`[raids/end] ${report.matchId}: session ${e.entry_id} arrived by hop ${unplaced.rows[0].hop_id} but the room never placed it: void`);
         await voidEntryTx(tx, report.matchId, e, now);
         voidedEntries.push(e.entry_id);
       }
       if (voidedEntries.length) console.warn(`[raids/end] ${report.matchId}: voided unlisted entries ${voidedEntries.join(", ")}`);
     }
+    // Every hop committed into this room that is still committed now ends with it (plan §5 п. 563): closed `arrived`
+    // without an arrival (arrived_at null), so no repeated end of A, rejoin or claim hands out a ticket into an ended room.
+    await closeHopsInto(tx, report.matchId, "room_end", now);
 
     const uniques = (xs: readonly SettledItem[] | undefined) => (xs ?? []).filter((s) => s.uid && itemDef(s.def)?.unique);
     const gone = (xs: readonly SettledItem[] | undefined, reason: DestroyEventReason): DestroyCandidate[] =>
@@ -1403,8 +1416,28 @@ async function miaUnarrived(tx: Tx, report: MatchEndReport, entryId: string, now
     victims: [],
     legNo: s.legNo + 1,
   }, now);
+  await closeHopTx(tx, r.rows[0]!.hop_id, entryId, "mia_unarrived", now);
   console.warn(`[raids/end] ${report.matchId}: session ${entryId} committed here by hop ${r.rows[0]!.hop_id} but never arrived: MIA`);
   return true;
+}
+
+/**
+ * A committed hop whose room B ended or was voided before the session arrived (plan §5 п. 563): closed — state
+ * `arrived` with `arrived_at` null (nobody arrived; `reason` says why), its seat claim gone — so a repeated raids/end of
+ * A, a rejoin or the assignment's claim never hands out a transit ticket into a room that is no more. The nightly
+ * transit check still reads it (its uids moved at the commit).
+ */
+async function closeHopTx(tx: Tx, hopId: string, entryId: string, reason: string, now: Date): Promise<void> {
+  await tx.execute(sql`
+    update raid_hops set state = 'arrived', closed_at = ${now}, reason = ${reason} where hop_id = ${hopId} and state = 'committed'`);
+  await tx.execute(sql`delete from seat_claims where entry_id = ${entryId} and kind = 'hop'`);
+}
+
+/** Every hop still committed into room `matchId` closes with it (its end or its void): closeHopTx. */
+async function closeHopsInto(tx: Tx, matchId: string, reason: string, now: Date): Promise<void> {
+  const r = await tx.execute<{ hop_id: string; entry_id: string }>(sql`
+    select hop_id, entry_id from raid_hops where to_match = ${matchId} and state = 'committed' order by hop_id for update`);
+  for (const h of r.rows) await closeHopTx(tx, h.hop_id, h.entry_id, reason, now);
 }
 
 /**
@@ -1628,6 +1661,9 @@ async function voidRaidTx(tx: Tx, matchId: string, now: Date): Promise<void> {
   const open = await tx.execute<{ hop_id: string; entry_id: string; user_id: string; to_match: string | null; party_id: string | null }>(sql`
     select hop_id, entry_id, user_id, to_match, party_id from raid_hops where from_match = ${matchId} and state = 'reserved' for update`);
   for (const h of open.rows) await expireHopTx(tx, h, "room_void", now.getTime());
+  // A hop committed into this room that never arrived ends with it: its session is voided below (HW §7.6 «Хост B
+  // упал»), and no ticket leads back into the room (plan §5 п. 563).
+  await closeHopsInto(tx, matchId, "room_void", now);
   // Loadouts of the sessions in this room (HW §7.6 «Правки void»: through raid_entries), fungibles back only for a
   // session that never left its first room; a loadout still pointing here without an active entry, as before.
   const los = await tx.execute<{ id: string; user_id: string; leg_no: number | null }>(sql`

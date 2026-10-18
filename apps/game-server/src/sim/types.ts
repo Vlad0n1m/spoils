@@ -321,6 +321,11 @@ export interface PlayerRuntime {
   bossHits?: LegBossHit[];
   /** The session's gate arrivals so far (TransitSnapshot.arrivals, `<tile>#<cycle>`): GATE.MAX_ARRIVALS locally. */
   arrivals?: string[];
+  /**
+   * The in-raid XP counts of the session's earlier legs (TransitSnapshot.xp): xp.ts caps containers, objectives and the
+   * kills of one victim over the whole session, as the web settles it (plan §5 п. 565).
+   */
+  xpBase?: { containers: number; objectives: number; victims: string[] };
   /** Match clock of the last damage between this human and another human (GATE.COMBAT_LOCK_MS). */
   pvpAt?: number;
   /** C2S.READY seen (the arrival shield counts GATE.SHIELD_READY_MS from it, once). */

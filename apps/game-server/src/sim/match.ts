@@ -161,6 +161,9 @@ import { fcStart } from "./first-crossing.js";
 import { carriedItems } from "./bag.js";
 import { stakeCentsOfRuntime } from "./stake.js";
 
+/** A web id (a party drop's id in the TransitSnapshot is one, as W's schema wants it). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // ---------------------------------------------------------------- map boot (WP-M2 owns this section)
 
 /**
@@ -850,7 +853,9 @@ export class Match {
     rt.level = snap.level;
     rt.loadoutId = snap.loadoutId;
     rt.partyId = snap.partyId ?? "";
-    rt.dropId = "";
+    // The party drop it came with (HW §7.6 TransitSnapshot `dropId`): a late member of that drop admitted here lands
+    // next to it, as on its first tile (spawn.ts pickDropSpawn).
+    rt.dropId = rt.partyId ? (snap.dropId ?? "") : "";
     rt.life = life;
     rt.touch = snap.touch === true;
     if (snap.side) rt.side = snap.side;
@@ -862,6 +867,11 @@ export class Match {
     // GATE.MAX_ARRIVALS (HW §7.6 step 1): the session's arrivals so far and this one.
     rt.arrivals = [...(snap.arrivals ?? []).slice(-63), arrivalKey(this.tile?.key ?? "", this.world?.cycleId ?? 0)];
     rt.guildId = snap.guildId;
+    // The HUD's in-raid XP goes on from the session's (plan §5 п. 565): the estimate and the counts it caps by.
+    if (snap.xp && !snap.guest) {
+      s.raidXp = Math.max(0, Math.min(0xffff, Math.floor(snap.xp.raidXp)));
+      rt.xpBase = { containers: Math.max(0, Math.floor(snap.xp.containers)), objectives: Math.max(0, Math.floor(snap.xp.objectives)), victims: snap.xp.victims.slice(-256) };
+    }
     rt.arrivedSlot = from?.slot ?? -1;
     for (const u of snap.fired ?? []) rt.firedUids.add(u);
     this.loadTransitItems(rt, snap.items);
@@ -934,6 +944,7 @@ export class Match {
       guest: rt.guest,
       loadoutId: rt.loadoutId,
       ...(rt.partyId ? { partyId: rt.partyId } : {}),
+      ...(rt.partyId && rt.dropId && UUID_RE.test(rt.dropId) ? { dropId: rt.dropId.toLowerCase() } : {}),
       ...(rt.pub.skin ? { skin: skinIdOf(rt.pub.skin) } : {}),
       ...(rt.touch ? { touch: true } : {}),
       fromTile: this.tile?.key ?? "",
@@ -950,6 +961,16 @@ export class Match {
       gateFlags: rt.self.gateFlags,
       ...(rt.fc ? { firstCrossing: { step: rt.fc.step, opened: rt.fc.opened } } : {}),
       ...(rt.arrivals && rt.arrivals.length > 0 ? { arrivals: rt.arrivals.slice(-64) } : {}),
+      ...(rt.guest
+        ? {}
+        : {
+            xp: {
+              raidXp: rt.self.raidXp,
+              containers: (rt.xpBase?.containers ?? 0) + rt.stats.containersSearched,
+              objectives: (rt.xpBase?.objectives ?? 0) + (rt.stats.objectives ?? 0),
+              victims: [...(rt.xpBase?.victims ?? []), ...rt.victims].slice(-256),
+            },
+          }),
       leg: {
         legNo: rt.legNo ?? 0,
         matchId: this.state.matchId,

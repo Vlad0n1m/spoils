@@ -366,25 +366,31 @@ export class GateSystem {
     };
   }
 
-  /** The reserve's answer (null: no answer — the channel waits HOP.RESERVE_WAIT_MS past its end, then gives up). */
-  onReserveAnswer(hopId: string, res: HopReserveResponse | null): void {
-    // A channel that broke meanwhile already sent its abort (cancel): W's abort or tombstone settles the order.
+  /**
+   * The reserve's answer (null: no answer — the channel waits HOP.RESERVE_WAIT_MS past its end, then gives up). False
+   * when no channel of this room waits for that hop any more (it broke or restarted meanwhile): its cancel already sent
+   * an abort, but those few attempts may all have been lost — a `reserved` answer then means W holds the seat and the
+   * session's one open hop, and the caller aborts it again (HopDriver; plan §5 п. 564).
+   */
+  onReserveAnswer(hopId: string, res: HopReserveResponse | null): boolean {
+    if (this.transit.has(hopId)) return true;
     const rt = this.channelOf(hopId);
-    if (!rt) return;
+    if (!rt) return false;
     const ch = rt.gate!;
-    if (!res) return;
+    if (!res) return true;
     if (res.status === "denied") {
       ch.reserve = "none";
       rt.gate = null;
       rt.self.gateChannelAt = 0;
       rt.self.gateChannelSlot = -1;
       this.denyEv(rt, ch.slot, res.deny, { have: res.have, need: res.need, waitMs: res.waitMs });
-      return;
+      return true;
     }
     ch.reserve = "ok";
     const { status: _s, ...route } = res;
     void _s;
     ch.route = route;
+    return true;
   }
 
   private channelOf(hopId: string): PlayerRuntime | undefined {

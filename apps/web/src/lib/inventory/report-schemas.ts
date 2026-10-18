@@ -416,6 +416,16 @@ export const transitSnapshotSchema = z
     gateFlags: z.number().int().min(0).max(0xff),
     firstCrossing: z.object({ step: z.number().int().min(0).max(3), opened: z.number().int().min(0).max(99) }).strict().optional(),
     arrivals: z.array(z.string().max(24)).max(256).optional(),
+    // The HUD's in-raid XP of the session so far (plan §5 п. 565): carried for B, never read by W.
+    xp: z
+      .object({
+        raidXp: z.number().int().min(0).max(0xffff),
+        containers: z.number().int().min(0).max(100_000),
+        objectives: z.number().int().min(0).max(100_000),
+        victims: z.array(z.string().max(64)).max(256),
+      })
+      .strict()
+      .optional(),
     leg: legSchema,
     itemsHash: z.string().regex(/^[0-9a-f]{8}$/),
   })

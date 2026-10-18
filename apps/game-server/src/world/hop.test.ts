@@ -19,9 +19,11 @@ import {
   GATE,
   HOP,
   TILE,
+  XP,
   hexLayout,
   mulberry32,
   type GateEvMsg,
+  type JoinTicket,
   type MapId,
   type NeighbourState,
   type PlayerExitReport,
@@ -32,6 +34,7 @@ import { counterUid, snapshotOf } from "../sim/test-utils.js";
 import { killPlayer } from "../sim/death.js";
 import { extractPlayer } from "../sim/extraction.js";
 import { carriedItems } from "../sim/bag.js";
+import { creditRaidXp } from "../sim/xp.js";
 import type { PlayerRuntime } from "../sim/types.js";
 import { HopDriver } from "./hop.js";
 import { arrive, newArrivalBook, type ArrivalBook, type ArrivalOutcome } from "./arrivals.js";
@@ -67,6 +70,8 @@ class World {
   readonly exits: PlayerExitReport[] = [];
   /** Checked every tick: no uid on two living raiders at once (HW §7.6 H1, H3). */
   dupCheck = true;
+  /** Rooms whose host process died (crash): they step no more, their runtimes are gone with it. */
+  readonly crashed = new Set<string>();
   private nextBeat = 0;
 
   constructor(keys: string[], private seed = 7) {
@@ -134,17 +139,26 @@ class World {
       const wr = this.w.rooms.get(r.m.state.matchId)!;
       ns.push({ key: r.key, alive: wr.alive, sealed: false, cycle: 1000, wipeAt: wr.endsAt, held: 0, cap: 24, protocolV: 2, matchId: wr.running ? r.m.state.matchId : null, hostPath: "" });
     }
-    for (const r of this.rooms.values()) r.m.gates.setNeighbours(ns, this.wall.t);
+    for (const r of this.rooms.values()) if (!this.crashed.has(r.key)) r.m.gates.setNeighbours(ns, this.wall.t);
+  }
+
+  /** The host of room `key` dies (HW §7.6 «Сбои»): its room steps no more, and its next boot's void-orphans voids it at W. */
+  crash(key: string): void {
+    const r = this.room(key);
+    r.driver.stop();
+    this.crashed.add(key);
+    this.w.voidRoom(r.m.state.matchId);
   }
 
   async tick(ms = TICK): Promise<void> {
     this.wall.t += ms;
-    for (const r of this.rooms.values()) r.m.step(ms);
+    for (const r of this.rooms.values()) if (!this.crashed.has(r.key)) r.m.step(ms);
     const due = this.timers.filter((x) => x.at <= this.wall.t).sort((a, b) => a.at - b.at || a.id - b.id);
     this.timers = this.timers.filter((x) => x.at > this.wall.t);
     for (const t of due) t.fn();
     await flush();
     for (const r of this.rooms.values()) {
+      if (this.crashed.has(r.key)) continue;
       for (const e of r.m.drainEvents()) {
         if (e.type === "transit") this.transits.set(e.userId, e.msg);
         else if (e.type === "exit") {
@@ -215,6 +229,21 @@ class World {
     return arrive(r.book, r.m, { hopId: msg.ticket.hopId!, entryId: msg.ticket.entryId!, matchId: msg.toMatch, by }, (q) => this.w.arrive(q), (q) => this.w.corrupt(q));
   }
 
+  /** A join with ticket `t` (a rejoin's transit ticket): the arrival path of the ticket's room. */
+  joinWith(t: JoinTicket, by: "client" | "server" = "client"): Promise<ArrivalOutcome> {
+    const r = this.byMatch(t.matchId!)!;
+    return arrive(r.book, r.m, { hopId: t.hopId!, entryId: t.entryId!, matchId: t.matchId!, by }, (q) => this.w.arrive(q), (q) => this.w.corrupt(q));
+  }
+
+  /** Room `key`'s wipe as its host reports it: the MIA exits, then raids/end (with `inflight` and the listed entries). */
+  async wipeAndEnd(key: string): Promise<ReturnType<FakeW["end"]>> {
+    const m = this.room(key).m;
+    this.room(key).driver.stop();
+    m.wipe();
+    await this.tick();
+    return this.w.end(m.state.matchId, m.report!.inflight ?? [], m.report!.entries);
+  }
+
   /** The runtime of `userId` on the map of `key` (alive), or undefined. */
   rtIn(key: string, userId: string): PlayerRuntime | undefined {
     const rt = this.room(key).m.currentOf(userId);
@@ -225,6 +254,7 @@ class World {
   assertNoDuplicates(): void {
     const seen = new Map<string, string>();
     for (const r of this.rooms.values()) {
+      if (this.crashed.has(r.key)) continue;
       for (const rt of r.m.allRuntimes()) {
         if (rt.isNpc || !rt.pub.alive) continue;
         for (const { item } of carriedItems(rt)) {
@@ -457,7 +487,7 @@ test("room A ends with a reserved and a committed hop: inflight MIA by the leg, 
   assert.ok(u10.commitUnreachableMs >= HOP.ABORT_AFTER_MS);
   assert.equal(u8.report.exit, "mia");
   assert.deepEqual(u8.report.lost.filter((s) => s.uid).map((s) => s.uid).sort(), uidsOf("u8").sort());
-  const transit = W.w.end(mA.state.matchId, inflight);
+  const transit = W.w.end(mA.state.matchId, inflight, ended.entries);
   assert.deepEqual(transit.map((t) => t.userId), ["u9"], "the committed hop's ticket in the end's answer");
   for (const u of [...uidsOf("u8"), ...uidsOf("u10")]) assert.equal(W.w.items.get(u)?.startsWith("stash:"), true, "void: W was unreachable");
   for (const u of uidsOf("u9")) assert.equal(W.w.items.get(u), W.room(B).m.state.matchId);
@@ -491,7 +521,7 @@ test("room A ends with a frozen hop W did answer recently: MIA by its attached l
   const inflight = mA.report!.inflight!;
   assert.equal(inflight.length, 1);
   assert.ok(inflight[0]!.commitUnreachableMs < HOP.ABORT_AFTER_MS);
-  W.w.end(mA.state.matchId, inflight);
+  W.w.end(mA.state.matchId, inflight, mA.report!.entries);
   for (const u of uidsOf("u11")) assert.equal(W.w.items.get(u), "destroyed", "MIA");
 });
 
@@ -595,6 +625,197 @@ test("the leg carries its boss lives and the session's arrivals; the next leg st
   assert.deepEqual(W.exits.find((x) => x.userId === "b1")!.bossHits, [], "the final leg's report: its own boss lives only");
 });
 
+test("crash: A's host dies after W committed (the answer lost) — the session is in B; the rejoin's fresh transit ticket places it once", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x1");
+  W.w.fault("commit", "drop_answer", 99);
+  W.gate(rt, A, B);
+  await W.until(() => [...W.w.hops.values()].some((h) => h.userId === "x1" && h.state === "committed"));
+  const hop = [...W.w.hops.values()].find((h) => h.userId === "x1")!;
+  assert.ok(rt.transit, "A still waits for an answer, frozen");
+  W.crash(A);
+  // void-orphans of A: the session moved to B with the commit, so nothing of it is in A any more.
+  const mB = W.room(B).m.state.matchId;
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "active");
+  for (const u of uidsOf("x1")) assert.equal(W.w.items.get(u), mB);
+  assert.equal(W.transits.has("x1"), false, "A never told the client");
+  // The client reconnects: rejoin by the hop's state (committed) — a transit ticket into B with that hop.
+  const rj = W.w.rejoin("x1");
+  assert.ok(rj && rj.status === "rejoin" && rj.matchId === mB && rj.ticket?.hopId === hop.hopId, JSON.stringify(rj));
+  assert.equal(await W.joinWith(rj.ticket!), "here");
+  assert.equal(await W.joinWith(rj.ticket!), "here", "the same ticket again: the runtime B placed");
+  assert.equal(W.room(B).m.allRuntimes().filter((r) => r.userId === "x1").length, 1);
+  assert.equal(W.w.calls.filter((c) => c.call === "arrive").length, 1);
+  const inB = W.rtIn(B, "x1")!;
+  assert.deepEqual(carriedItems(inB).filter((c) => c.item.uid).map((c) => c.item.uid).sort(), uidsOf("x1").sort());
+  // After the arrival the rejoin is a plain one into B.
+  const again = W.w.rejoin("x1");
+  assert.ok(again && again.status === "rejoin" && !again.ticket);
+  // B's wipe: MIA on T2 — every uid ends in one place.
+  await W.wipeAndEnd(B);
+  for (const u of uidsOf("x1")) assert.equal(W.w.items.get(u), "destroyed");
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "exited");
+});
+
+test("crash: A's host dies after the commit and nobody rejoins — B claims the hop after ARRIVE_GRACE_MS (by: server); a later rejoin is a plain one", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x2");
+  W.w.fault("commit", "drop_answer", 99);
+  W.gate(rt, A, B);
+  await W.until(() => [...W.w.hops.values()].some((h) => h.userId === "x2" && h.state === "committed"));
+  W.crash(A);
+  const rB = W.room(B);
+  // The assignment's hops (W hopsInto): the committed hop with W's commit time. Not yet past the grace — nothing.
+  const [ah] = W.w.assigned([rB.m.state.matchId]);
+  assert.ok(ah && ah.state === "committed" && ah.committedAt !== null);
+  assert.ok(W.wall.t - ah.committedAt! < HOP.ARRIVE_GRACE_MS);
+  await W.run(HOP.ARRIVE_GRACE_MS);
+  assert.ok(W.wall.t - ah.committedAt! >= HOP.ARRIVE_GRACE_MS);
+  assert.equal(await arrive(rB.book, rB.m, { hopId: ah.hopId, entryId: ah.entryId, matchId: ah.toMatch, by: "server" }, (q) => W.w.arrive(q), (q) => W.w.corrupt(q)), "here");
+  const body = W.rtIn(B, "x2")!;
+  assert.ok(body, "a body without a client stands in B");
+  assert.equal(body.connected, false);
+  assert.equal(W.w.calls.filter((c) => c.call === "arrive" && (c.body as { by: string }).by === "server").length, 1);
+  assert.deepEqual(W.w.assigned([rB.m.state.matchId]), [], "the hop is no longer open");
+  const rj = W.w.rejoin("x2");
+  assert.ok(rj && rj.status === "rejoin" && rj.matchId === rB.m.state.matchId && !rj.ticket, "arrived → a plain rejoin into B");
+  assert.equal(rB.m.attachHuman("x2", "s-x2"), body, "the client takes over the body");
+  assert.equal(body.connected, true);
+});
+
+test("crash: B's host dies between W's arrive (arrived, the answer lost) and the placement — void of B: the gear back, nothing placed anywhere", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x3");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("x3"));
+  const hopId = W.transits.get("x3")!.ticket.hopId!;
+  W.w.fault("arrive", "drop_answer", 1);
+  assert.equal(await W.join("x3"), "unavailable");
+  assert.equal(W.w.hops.get(hopId)!.state, "arrived", "W handed the snapshot out");
+  assert.equal(W.rtIn(B, "x3"), undefined);
+  W.crash(B);
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "voided");
+  for (const u of uidsOf("x3")) assert.equal(W.w.items.get(u), "stash:x3", "void of B: the gear back to its owner");
+  assert.equal(W.w.rejoin("x3"), null, "no session to rejoin");
+  assert.equal(W.rtIn(A, "x3"), undefined);
+});
+
+test("crash: B's host dies after the commit, before any arrive — the committed hop closes with the void (п. 563): no ticket from the rejoin or A's end", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x4");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("x4"));
+  const hopId = W.transits.get("x4")!.ticket.hopId!;
+  W.crash(B);
+  const h = W.w.hops.get(hopId)!;
+  assert.deepEqual({ state: h.state, closed: h.closed }, { state: "arrived", closed: "room_void" });
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "voided");
+  for (const u of uidsOf("x4")) assert.equal(W.w.items.get(u), "stash:x4");
+  assert.equal(W.w.rejoin("x4"), null);
+  assert.deepEqual(await W.wipeAndEnd(A), [], "A's end hands out no ticket into the voided room");
+  assert.equal(await W.join("x4"), "settling", "the old transit ticket places nothing");
+});
+
+test("B wipes before it asks again after a lost arrive answer: void (the gear back), not MIA — the room never placed it (п. 563)", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x5");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("x5"));
+  const hopId = W.transits.get("x5")!.ticket.hopId!;
+  const rB = W.room(B);
+  W.w.fault("arrive", "drop_answer", 1);
+  assert.equal(await W.join("x5"), "unavailable");
+  assert.equal(rB.book.unanswered.get(hopId), rt.entryId);
+  await W.wipeAndEnd(B);
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "voided");
+  for (const u of uidsOf("x5")) assert.equal(W.w.items.get(u), "stash:x5");
+  // The room's own ask after its end: W has nothing to hand out, nothing is placed.
+  assert.equal(await arrive(rB.book, rB.m, { hopId, entryId: rt.entryId, matchId: rB.m.state.matchId, by: "server" }, (q) => W.w.arrive(q), (q) => W.w.corrupt(q)), "settling");
+  assert.equal(rB.m.allRuntimes().filter((r) => r.userId === "x5").length, 0);
+});
+
+test("B's end with a committed hop that never arrived: MIA, and the hop closes — a repeated end of A hands out no ticket into the ended room", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x6");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("x6"));
+  const hopId = W.transits.get("x6")!.ticket.hopId!;
+  await W.wipeAndEnd(B);
+  assert.equal(W.w.entries.get(rt.entryId)!.status, "exited", "MIA");
+  assert.deepEqual({ state: W.w.hops.get(hopId)!.state, closed: W.w.hops.get(hopId)!.closed }, { state: "arrived", closed: "mia_unarrived" });
+  for (const u of uidsOf("x6")) assert.equal(W.w.items.get(u), "destroyed");
+  assert.deepEqual(await W.wipeAndEnd(A), []);
+  assert.deepEqual(W.w.end(W.room(A).m.state.matchId), [], "a repeat of A's end either");
+});
+
+test("a reserve answer that lands after its channel broke, every abort of the cancel lost: the seat is given back (abort again, п. 564)", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x7");
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const reserve = W.w.reserve.bind(W.w);
+  W.w.reserve = async (req) => {
+    const out = await reserve(req);
+    await held;
+    return out;
+  };
+  W.gate(rt, A, B);
+  await W.until(() => [...W.w.hops.values()].some((h) => h.userId === "x7" && h.state === "reserved"));
+  const hop = [...W.w.hops.values()].find((h) => h.userId === "x7")!;
+  // Every pre-commit abort attempt is lost, then the raider walks out of the gate: the channel breaks.
+  W.w.fault("abort", "drop_request", 4);
+  rt.pub.x = W.room(A).m.map.shape!.cx;
+  rt.pub.y = W.room(A).m.map.shape!.cy;
+  await W.run(4_000);
+  assert.equal(rt.gate, null, "the channel broke");
+  assert.equal(W.w.calls.filter((c) => c.call === "abort").length, 4);
+  assert.equal(hop.state, "reserved", "W still holds the seat and the one open hop");
+  assert.deepEqual(W.w.rejoin("x7"), { status: "in_transit" });
+  // The reserve's answer lands now: no channel waits for it — aborted again.
+  release();
+  await W.run(500);
+  assert.equal(hop.state, "aborted");
+  assert.equal(W.w.calls.filter((c) => c.call === "abort" && c.answered).length, 1);
+  const rj = W.w.rejoin("x7");
+  assert.ok(rj && rj.status === "rejoin" && rj.matchId === W.room(A).m.state.matchId);
+  assert.equal(rt.transit ?? null, null);
+  assert.equal(rt.pub.alive, true);
+});
+
+test("the in-raid XP estimate and the party drop cross the gate: B goes on from the session's raidXp and caps by its counts (п. 565)", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "x8");
+  rt.partyId = "0f0e0d0c-0b0a-4908-8706-050403020100";
+  rt.dropId = "1a2b3c4d-1a2b-4c3d-8e4f-1a2b3c4d5e6f";
+  rt.self.raidXp = 77;
+  rt.stats.containersSearched = XP.CONTAINER_MAX;
+  rt.victims.push("v1");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("x8"));
+  assert.equal(await W.join("x8"), "here");
+  const inB = W.rtIn(B, "x8")!;
+  assert.equal(inB.self.raidXp, 77, "not 0 after the hop");
+  assert.equal(inB.dropId, rt.dropId);
+  assert.deepEqual(inB.xpBase, { containers: XP.CONTAINER_MAX, objectives: 0, victims: ["v1"] });
+  // A container in B is past the session's XP.CONTAINER_MAX: no estimate for it (the web settles it the same way).
+  inB.stats.containersSearched = 1;
+  creditRaidXp(W.room(B).m, inB, "containers", 1);
+  assert.equal(inB.self.raidXp, 77);
+  creditRaidXp(W.room(B).m, inB, "npc", 1);
+  assert.equal(inB.self.raidXp, 77 + XP.NPC);
+  // The next hop carries the session's counts on.
+  await W.run(GATE.COOLDOWN_MS + 500);
+  let carried: unknown = null;
+  const commit = W.w.commit.bind(W.w);
+  W.w.commit = async (req) => {
+    carried = req.snapshot.xp;
+    return commit(req);
+  };
+  W.gate(inB, B, A);
+  await W.until(() => W.transits.get("x8")?.toMatch === W.room(A).m.state.matchId);
+  assert.deepEqual(carried, { raidXp: 77 + XP.NPC, containers: XP.CONTAINER_MAX + 1, objectives: 0, victims: ["v1"] });
+});
+
 test("soak: random hops with random faults — no uid on two raiders at any tick, every uid ends in exactly one place", async () => {
   const W = new World([A, B, C], 21);
   const rng = mulberry32(2024);
@@ -647,7 +868,7 @@ test("soak: random hops with random faults — no uid on two raiders at any tick
     const m = W.room(key).m;
     m.wipe();
     await W.tick();
-    W.w.end(m.state.matchId, m.report!.inflight ?? []);
+    W.w.end(m.state.matchId, m.report!.inflight ?? [], m.report!.entries);
     assert.deepEqual(m.ledgerGaps(), [], `${key}: every uid resolved once`);
   }
   for (const u of users) {
