@@ -61,15 +61,21 @@ function loadPlaywright() {
   process.exit(2);
 }
 
+/**
+ * A port free on every interface. `next dev` listens on `::` (IPv6 and, dual-stack, IPv4 too), so the probe binds
+ * there as well: a port free on 127.0.0.1 alone can be taken on `::` (EADDRINUSE :::<port>). No IPv6: 0.0.0.0.
+ */
 function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = createServer();
-    s.once("error", reject);
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
+  const probe = (host) =>
+    new Promise((resolve, reject) => {
+      const s = createServer();
+      s.once("error", reject);
+      s.listen(0, host, () => {
+        const { port } = s.address();
+        s.close(() => resolve(port));
+      });
     });
-  });
+  return probe("::").catch(() => probe("0.0.0.0"));
 }
 
 /** `next dev` on a free port; resolves with its base URL once /play answers. */
@@ -78,7 +84,6 @@ async function startServer() {
     console.error("--serve needs DATABASE_URL (a local test database with the web schema pushed)");
     process.exit(2);
   }
-  const port = await freePort();
   const env = {
     ...process.env,
     NEXT_PUBLIC_WORLD_API: "mock",
@@ -87,32 +92,44 @@ async function startServer() {
     GAME_SERVER_HMAC_SECRET: process.env.GAME_SERVER_HMAC_SECRET ?? randomBytes(24).toString("hex"),
     NEXT_TELEMETRY_DISABLED: "1",
   };
-  const child = spawn(join(webDir, "node_modules/.bin/next"), ["dev", "--port", String(port)], { cwd: webDir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  let log = "";
-  child.stdout.on("data", (d) => (log += d));
-  child.stderr.on("data", (d) => (log += d));
-  const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 240_000;
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`next dev exited (${child.exitCode}):\n${log.slice(-2000)}`);
-    try {
-      const r = await fetch(`${base}/play`, { redirect: "manual" });
-      if (r.status < 500) break;
-    } catch {
-      /* not up yet */
+  for (let attempt = 1; ; attempt++) {
+    const port = await freePort();
+    const child = spawn(join(webDir, "node_modules/.bin/next"), ["dev", "--port", String(port)], { cwd: webDir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    let log = "";
+    child.stdout.on("data", (d) => (log += d));
+    child.stderr.on("data", (d) => (log += d));
+    const base = `http://127.0.0.1:${port}`;
+    const deadline = Date.now() + 240_000;
+    let up = false;
+    for (;;) {
+      if (child.exitCode !== null) {
+        if (/EADDRINUSE/.test(log) && attempt < 3) break;
+        throw new Error(`next dev exited (${child.exitCode}):\n${log.slice(-2000)}`);
+      }
+      try {
+        const r = await fetch(`${base}/play`, { redirect: "manual" });
+        if (r.status < 500) {
+          up = true;
+          break;
+        }
+      } catch {
+        /* not up yet */
+      }
+      if (Date.now() > deadline) throw new Error(`next dev did not answer /play in time:\n${log.slice(-2000)}`);
+      await new Promise((r) => setTimeout(r, 1000));
     }
-    if (Date.now() > deadline) throw new Error(`next dev did not answer /play in time:\n${log.slice(-2000)}`);
-    await new Promise((r) => setTimeout(r, 1000));
+    const stop = () => {
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        /* gone */
+      }
+    };
+    process.on("exit", stop);
+    if (up) return { base, stop };
+    process.off("exit", stop);
+    console.log(`RETRY next dev: port ${port} was taken (EADDRINUSE), trying another`);
   }
-  const stop = () => {
-    try {
-      process.kill(-child.pid, "SIGTERM");
-    } catch {
-      /* gone */
-    }
-  };
-  process.on("exit", stop);
-  return { base, stop };
 }
 
 const server = serve ? await startServer() : null;
