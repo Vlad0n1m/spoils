@@ -1,0 +1,608 @@
+/**
+ * WP-10 on the web against the package's own test database (docs/HEX_WORLD.md §9, docs/GUILD_SEASON_RULES.md P-4, P-5,
+ * B-2): the planner (determinism, the window, the commitment), the resource book (mint, hop, exit, death, the room's
+ * end and crash), DONE with `contested`, donations with every P-4 condition, trophies and their daily cap, the
+ * resource-score job, the GS §9.4 example as journal rows, the integrity loaders and the nightly invariants.
+ * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_10_events \
+ *   ../game-server/node_modules/.bin/tsx --test src/lib/world/resource-events.test.ts
+ */
+process.env.GAME_SERVER_HMAC_SECRET ??= "hex-world-test-secret-0123456789";
+process.env.DATABASE_URL ??= "postgresql://localhost:5432/extract_test";
+process.env.SOLANA_RPC_URL ??= "http://127.0.0.1:8899";
+process.env.SESSION_SECRET ??= "hex-world-test-session-secret-0123456789";
+process.env.WORLD_HOSTS_PER_SERVER = "1";
+
+import { after, before, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import {
+  PROTOCOL_V,
+  RES_PLAN,
+  SEASON_RULES,
+  TILE,
+  decidePlan,
+  eventCapUnits,
+  hexLayout,
+  planDrawOf,
+  planWindow,
+  sideQuotaUnits,
+  tileCycleNow,
+  tileCycleOf,
+  worldMetaFile,
+  xpToNext,
+  type DeepTier,
+  type EventSummaryRequest,
+  type PlayerExitReport,
+  type ResStack,
+  type ShardOpenRequest,
+} from "@extract/shared";
+import { applyEnd, applyExit, voidOrphans } from "../inventory/raids";
+import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
+import { openTileRoom } from "../inventory/world";
+import { resetSeasonCache, seasonAt } from "../season/config";
+import { hostAssignment } from "./assignment";
+import { recordLevelChange } from "./open-level";
+import { cyclePlan, planSeed, planServer, plansForHost, seedHashOf } from "./event-planner";
+import {
+  eventResult,
+  eventState,
+  finishEvent,
+  hopResources,
+  mintResources,
+  resourceStash,
+} from "./resource-events";
+import { worldServer } from "./world-state";
+import { donate, donateState } from "../guild/donate";
+import { resourceScore } from "../season/resource-score";
+import { resourceChecks } from "../admin/invariants/resources";
+import { EVENT_LOADERS } from "../integrity/detectors/loaders";
+import { coexistDetector, afkHoldDetector, feederDetector, uncontestedDetector, groundPickupDetector, sparringDetector } from "../integrity/detectors/events";
+import { RESOURCE_UNIT_CHECKS } from "../season/review-hints";
+
+const { db, pool } = openTestDb();
+before(() => lockTestDb(pool));
+after(() => closeTestDb(pool));
+beforeEach(async () => {
+  await resetDb(db);
+  await db.execute(sql`truncate table guilds, season_guild_weeks, account_links, integrity_flags, user_sanctions, analytics_exclude, chat_messages, chat_channel_settings restart identity cascade`);
+  await db.execute(sql`insert into economy_params (key, value) values ('released_resources', '["oil", "water", "provisions"]'::jsonb) on conflict (key) do update set value = excluded.value`);
+  resetSeasonCache();
+});
+
+const L = hexLayout();
+const META = worldMetaFile("s1a")!;
+const W = "eu1";
+const HOST = "eu1-h1";
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const WEEK = 7 * DAY;
+const NOW = Date.now();
+const T2 = L.tiles.find((t) => t.tier === 2)!;
+const T3 = L.tiles.find((t) => t.tier === 3)!;
+
+const xpFor = (level: number) => Array.from({ length: level - 1 }, (_, i) => xpToNext(i + 1)).reduce((a, b) => a + b, 0);
+
+async function user(level = 10): Promise<string> {
+  const id = await makeUser(db);
+  await db.execute(sql`update users set xp = ${xpFor(level)}, level = ${level}, created_at = ${new Date(NOW - 30 * DAY)} where id = ${id}::uuid`);
+  return id;
+}
+
+async function guild(tag: string, members: readonly string[], founded = new Date(NOW - 60 * DAY)): Promise<string> {
+  const id = randomUUID();
+  await db.execute(sql`insert into guilds (id, name, tag, created_by, created_at) values (${id}::uuid, ${`Guild ${tag}`}, ${tag}, ${members[0] ?? null}::uuid, ${founded})`);
+  for (const [i, m] of members.entries()) {
+    await db.execute(sql`insert into guild_members (user_id, guild_id, role, joined_at) values (${m}::uuid, ${id}::uuid, ${i === 0 ? "leader" : "member"}, ${founded})`);
+  }
+  return id;
+}
+
+/** Season 1, started 3 weeks ago (00:00 UTC), live. */
+async function season(): Promise<void> {
+  const start = Math.floor(NOW / DAY) * DAY - 3 * WEEK;
+  await db.execute(sql`
+    insert into seasons (id, name, starts_at, ends_at, rules_version, status)
+    values ('ts1', 'Season ts1', ${new Date(start)}, ${new Date(start + SEASON_RULES.LENGTH_DAYS * DAY)}, '1.0-draft', 'live')`);
+  resetSeasonCache();
+}
+
+/** The world server (its tiles) opened at level 3 a day ago. */
+async function world(): Promise<void> {
+  const r = await hostAssignment(db, { host: HOST, world: W, digest: META.worldDigest }, NOW);
+  assert.ok(r.ok);
+  await recordLevelChange(db, { worldId: W, at: NOW - DAY, level: 3, source: "override", reason: "test" });
+  await db.execute(sql`update world_servers set status = 'open' where id = ${W}`);
+}
+
+function openReq(key: string, now: number, matchId = randomUUID()): ShardOpenRequest {
+  const t = L.byKey.get(key)!;
+  const c = tileCycleNow(t.phase, now);
+  return {
+    matchId, cycleId: c.cycle, shard: 0, roomId: `room-${key}-${c.cycle}`, mode: "live", mapId: t.mapId as ShardOpenRequest["mapId"], matchSeed: 7,
+    startsAt: c.startsAt, entryClosesAt: c.gateCloseAt, endsAt: c.wipeAt, boss: null, nextBoss: null, serverId: HOST, instanceId: "inst-1",
+    tile: { worldId: W, tileKey: key, tileCycle: c.cycle, layoutId: "s1a", mapHash: META.tiles.find((m) => m.key === key)!.hash, siteKind: "oilfield", reopen: 0, reopenEmpty: false, protocolV: PROTOCOL_V, hostPath: "/h1" },
+  };
+}
+
+/** A running tile room of the current cycle. */
+async function room(key: string, now = NOW): Promise<string> {
+  const req = openReq(key, now);
+  const r = await openTileRoom(db, req, new Date(now));
+  assert.ok(r.ok, JSON.stringify(r));
+  return req.matchId;
+}
+
+/** A plan row of a tile's current cycle (the planner's product, written directly). */
+async function eventRow(key: string, kind: "oil" | "water" | "foreman" = "oil", now = NOW): Promise<string> {
+  const t = L.byKey.get(key)!;
+  const c = tileCycleNow(t.phase, now);
+  const id = randomUUID();
+  const w = planWindow(kind, c.startsAt, c.wipeAt);
+  const cap = kind === "foreman" ? 0 : eventCapUnits(kind, t.tier as DeepTier);
+  await db.execute(sql`
+    insert into world_events (id, world_id, tile_key, tile_cycle, tier, kind, state, starts_at, ends_at, cap, seed_hash)
+    values (${id}::uuid, ${W}, ${key}, ${c.cycle}, ${t.tier}, ${kind}, 'PLANNED', ${new Date(w.startsAt)}, ${new Date(w.endsAt)}, ${cap}, ${"0".repeat(64)})`);
+  return id;
+}
+
+let cycleSeq = 990_000;
+async function entry(u: string, matchId: string, guildId: string | null, key: string): Promise<string> {
+  const id = randomUUID();
+  await db.execute(sql`
+    insert into raid_entries (entry_id, match_id, cycle_id, user_id, free_kit, status, at_ms, guild_id, created_at, world_id, tile_key)
+    values (${id}::uuid, ${matchId}::uuid, ${cycleSeq++}, ${u}::uuid, false, 'active', 0, ${guildId}::uuid, ${new Date(NOW - HOUR)}, ${W}, ${key})`);
+  return id;
+}
+
+/** Mint `n` units (seqs from `from`) to a user of an event in a room. */
+async function mint(eventId: string, matchId: string, u: { id: string; entry: string; guild: string | null }, from: number, n: number): Promise<number[]> {
+  const seqs = Array.from({ length: n }, (_, k) => from + k);
+  const r = await mintResources(db, { eventId, matchId, atMs: 0, units: seqs.map((seq) => ({ seq, userId: u.id, entryId: u.entry, guildId: u.guild })) }, NOW);
+  assert.equal(r.status, "ok");
+  return seqs;
+}
+
+const stack = (ev: string, seqs: number[], mu: string, mg: string | null, o: Partial<ResStack> = {}): ResStack => ({ ev, seqs, def: "res_oil", mu, mg, acq: ["mint"], ...o });
+
+function exitReport(matchId: string, u: string, entryId: string, o: Partial<PlayerExitReport> = {}): PlayerExitReport {
+  return {
+    matchId, userId: u, exit: "extract", atMs: 20 * MIN, kills: 0, level: 10, extracted: [], lost: [], destroyed: [],
+    stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 0 }, entryId, enteredAtMs: 0, ...o,
+  };
+}
+
+async function units(eventId: string): Promise<Record<string, number>> {
+  const r = await db.execute<{ state: string; n: number }>(sql`select state, count(*)::int as n from resource_units where event_id = ${eventId}::uuid group by state`);
+  return Object.fromEntries(r.rows.map((x) => [x.state, Number(x.n)]));
+}
+
+function summaryOf(eventId: string, matchId: string, sides: EventSummaryRequest["sides"], hits: EventSummaryRequest["hits"] = [], pairs: EventSummaryRequest["pairs"] = []): EventSummaryRequest {
+  return { eventId, matchId, end: "DEPLETED", startedAtMs: 5 * MIN, endedAtMs: 17 * MIN, minted: sides.reduce((s, x) => s + x.units, 0), sides, hits, pairs, rounds: [] };
+}
+const side = (g: string, units: number, holders: string[] = []) => ({ side: g, guildId: g, units, holders, quotaAtMs: null, firstUnitAtMs: null, lastInZoneAtMs: null });
+
+async function points(u: string): Promise<Array<{ source: string; raw: number; points: number; reason: string | null; ref: string }>> {
+  const r = await db.execute<{ source: string; raw_points: number; points: number; zero_reason: string | null; ref_id: string }>(sql`
+    select source, raw_points, points, zero_reason, ref_id from season_points where user_id = ${u}::uuid and source in ('donate', 'trophy') order by id`);
+  return r.rows.map((x) => ({ source: x.source, raw: Number(x.raw_points), points: Number(x.points), reason: x.zero_reason, ref: x.ref_id }));
+}
+
+const rid = () => randomUUID().replace(/-/g, "");
+
+// ---------------------------------------------------------------- the planner
+
+describe("planner (HW §9.2)", () => {
+  test("writes the plan of an open tile's next cycle once, as decidePlan decides with the secret draw; the commitment checks", async () => {
+    await world();
+    const t = T2;
+    const cur = tileCycleNow(t.phase, NOW);
+    // The first next cycle whose draw gives a resource event at H = 0, Gd = 0 (the hour floor lets one T2 event in).
+    let found: { cycle: number; kind: string } | null = null;
+    for (let c = cur.cycle + 1; c < cur.cycle + 400 && !found; c++) {
+      const tc = tileCycleOf(t.phase, c);
+      const d = decidePlan(
+        { now: tc.startsAt - 10 * MIN, tile: { key: t.key, tier: 2, biome: t.biome, cycle: c, cycleStartsAt: tc.startsAt, cycleEndsAt: tc.wipeAt }, h: 0, gd: 0, density: 1, released: ["oil", "water", "provisions"], existing: [], lastByKind: {} },
+        planDrawOf(planSeed(W, t.key, c)),
+      );
+      if (d.kind && d.kind !== "warden") found = { cycle: c, kind: d.kind };
+    }
+    assert.ok(found, "some cycle draws an event");
+    const tc = tileCycleOf(t.phase, found!.cycle);
+    const at = tc.startsAt - 10 * MIN;
+    const server = (await worldServer(db, W))!;
+    const wrote = await planServer(db, server, at);
+    const mine = wrote.find((p) => p.tileKey === t.key);
+    assert.ok(mine);
+    assert.equal(mine!.kind, found!.kind);
+    assert.equal(mine!.cycle, found!.cycle);
+    // A second minute writes nothing more for it (on conflict do nothing).
+    assert.equal((await planServer(db, server, at + MIN)).filter((p) => p.tileKey === t.key).length, 0);
+    const r = await db.execute<{ seed_hash: string; summary: { plan: Record<string, unknown> } }>(sql`select seed_hash, summary from world_events where id = ${mine!.id}::uuid`);
+    assert.equal(r.rows[0]!.seed_hash, seedHashOf(planSeed(W, t.key, found!.cycle)));
+    assert.equal(r.rows[0]!.summary.plan.h, 0);
+    // cyclePlan gives the yard set; the host's plans list it.
+    const cp = await cyclePlan(db, W, t.key, found!.cycle);
+    assert.equal(cp.plan?.id, mine!.id);
+    const hp = await plansForHost(db, W, HOST, at);
+    assert.ok(hp.some((p) => p.id === mine!.id && p.state === "planned"));
+    // Outside the window (more than LEAD before T0): nothing.
+    const early = await planServer(db, server, tileCycleOf(t.phase, found!.cycle + 1).startsAt - RES_PLAN.LEAD_MS - MIN);
+    assert.equal(early.filter((p) => p.tileKey === t.key).length, 0);
+  });
+
+  test("a void plan stays in the host's list (to cancel) but runs nothing; a skipped plan is voided", async () => {
+    await world();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const c = tileCycleNow(T3.phase, NOW).cycle;
+    assert.equal((await cyclePlan(db, W, T3.key, c)).siteKind, "oilfield");
+    assert.equal((await eventState(db, { kind: "res_state", eventId: ev, matchId: m, state: "skipped" }, NOW)).status, "ok");
+    const cp = await cyclePlan(db, W, T3.key, c);
+    assert.equal(cp.plan, null);
+    assert.equal(cp.siteKind, "idle");
+    // Listed while its window is ahead (the host still waits with its ticker lines), at the cycle's first minute.
+    assert.ok((await plansForHost(db, W, HOST, tileCycleNow(T3.phase, NOW).startsAt + MIN)).some((p) => p.id === ev && p.state === "void"));
+  });
+});
+
+// ---------------------------------------------------------------- the book
+
+describe("resource book (HW §9.9)", () => {
+  test("mint upserts in_raid once; a seq over the cap and another world's room are refused", async () => {
+    await world();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const u = await user();
+    const e = await entry(u, m, null, T3.key);
+    await mint(ev, m, { id: u, entry: e, guild: null }, 1, 12);
+    assert.deepEqual(await units(ev), { in_raid: 12 });
+    const again = await mintResources(db, { eventId: ev, matchId: m, atMs: 0, units: [{ seq: 1, userId: u, entryId: e, guildId: null }] }, NOW);
+    assert.equal(again.written, 0);
+    const over = await mintResources(db, { eventId: ev, matchId: m, atMs: 0, units: [{ seq: 301, userId: u, entryId: e, guildId: null }] }, NOW);
+    assert.equal(over.written, 0);
+    const other = await mintResources(db, { eventId: ev, matchId: randomUUID(), atMs: 0, units: [{ seq: 13, userId: u, entryId: e, guildId: null }] }, NOW);
+    assert.equal(other.status, "unknown_event");
+    const st = await db.execute<{ state: string; match_id: string }>(sql`select state, match_id::text as match_id from world_events where id = ${ev}::uuid`);
+    assert.equal(st.rows[0]!.state, "ACTIVE");
+    assert.equal(st.rows[0]!.match_id, m);
+  });
+
+  test("hop A → B moves the units; a unit without a row is written in B; a seq not in A is dropped", async () => {
+    await world();
+    const a = await room(T3.key);
+    const t2 = T2;
+    const b = await room(t2.key);
+    const ev = await eventRow(T3.key);
+    const u = await user();
+    const e = await entry(u, a, null, T3.key);
+    await mint(ev, a, { id: u, entry: e, guild: null }, 1, 10);
+    // seqs 1..10 are in A; 11, 12 have no row yet (their mint is buffered); 5 is claimed twice (once by another stack).
+    const r = await db.transaction((tx) => hopResources(tx, { fromMatch: a, toMatch: b, worldId: W, hopId: randomUUID() }, [stack(ev, [1, 2, 3, 4, 5, 11, 12], u, null)], new Date(NOW)));
+    assert.equal(r.moved, 7);
+    const twice = await db.transaction((tx) => hopResources(tx, { fromMatch: a, toMatch: b, worldId: W, hopId: randomUUID() }, [stack(ev, [5], u, null)], new Date(NOW)));
+    assert.equal(twice.moved, 0);
+    assert.deepEqual(twice.dropped, [{ ev, seq: 5 }]);
+    const inB = await db.execute<{ n: number }>(sql`select count(*)::int as n from resource_units where match_id = ${b}::uuid and state = 'in_raid'`);
+    assert.equal(Number(inB.rows[0]!.n), 7);
+  });
+
+  test("extract stashes the stacks with their provenance; death breaks; the room's end destroys the rest (expire / mia); a crash voids", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const [a, b] = [await user(), await user()];
+    const g = await guild("IW", [a, b]);
+    const ea = await entry(a, m, g, T3.key);
+    const eb = await entry(b, m, g, T3.key);
+    await mint(ev, m, { id: a, entry: ea, guild: g }, 1, 20);
+    await mint(ev, m, { id: b, entry: eb, guild: g }, 21, 10);
+    // a carries out 8 of his and 2 passed to him by b.
+    const ra = await applyExit(db, exitReport(m, a, ea, { resources: [stack(ev, [1, 2, 3, 4, 5, 6, 7, 8], a, g), stack(ev, [21, 22], b, g, { acq: ["mint", "pass"], ground: true })] }), new Date(NOW));
+    assert.equal(ra.status, "applied");
+    assert.deepEqual(await resourceStash(db, a), [{ def: "res_oil", units: 10, bp: 10 }]);
+    const row = await db.execute<{ extracted_by: string; extracted_guild_id: string; acq: string[]; ground: boolean }>(sql`
+      select extracted_by::text as extracted_by, extracted_guild_id::text as extracted_guild_id, acq, ground from resource_units where event_id = ${ev}::uuid and seq = 21`);
+    assert.equal(row.rows[0]!.extracted_by, a);
+    assert.equal(row.rows[0]!.extracted_guild_id, g);
+    assert.deepEqual(row.rows[0]!.acq, ["mint", "pass"]);
+    assert.equal(row.rows[0]!.ground, true);
+    // b dies: 2 of his units break, the rest stay in the body.
+    await applyExit(db, exitReport(m, b, eb, { exit: "dead", resBroken: [{ ev, seqs: [23, 24] }] }), new Date(NOW));
+    assert.deepEqual(await units(ev), { in_stash: 10, destroyed: 2, in_raid: 18 });
+    // The end: 3 expired on the ground, the other 15 are MIA.
+    await applyEnd(db, { matchId: m, mapId: L.byKey.get(T3.key)!.mapId as never, matchSeed: 7, startedAt: NOW - HOUR, endedAt: NOW, participants: [], leftOnMap: [], minted: [], entries: [ea, eb], resExpired: [{ ev, seqs: [25, 26, 27] }] }, new Date(NOW));
+    const reasons = await db.execute<{ end_reason: string; n: number }>(sql`select end_reason, count(*)::int as n from resource_units where event_id = ${ev}::uuid and state = 'destroyed' group by end_reason order by 1`);
+    assert.deepEqual(reasons.rows.map((x) => [x.end_reason, Number(x.n)]), [["break", 2], ["expire", 3], ["mia", 15]]);
+    // A crashed room: its units void, its event VOID; the stash stays.
+    const m2 = await room(T2.key);
+    const ev2 = await eventRow(T2.key);
+    const e2 = await entry(a, m2, g, T2.key);
+    await mint(ev2, m2, { id: a, entry: e2, guild: g }, 1, 5);
+    await db.execute(sql`update raids set server_id = 'eu1-h9', instance_id = 'old', started = true where match_id = ${m2}::uuid`);
+    await voidOrphans(db, { serverId: "eu1-h9", instanceId: "new", bootedAt: NOW }, new Date(NOW + MIN));
+    assert.deepEqual(await units(ev2), { void: 5 });
+    const st = await db.execute<{ state: string }>(sql`select state from world_events where id = ${ev2}::uuid`);
+    assert.equal(st.rows[0]!.state, "VOID");
+    assert.deepEqual(await resourceStash(db, a), [{ def: "res_oil", units: 10, bp: 10 }]);
+    for (const c of resourceChecks) assert.equal((await db.transaction((tx) => c.run(tx))).count, 0, c.key);
+  });
+});
+
+// ---------------------------------------------------------------- DONE, donations, points
+
+interface Crew {
+  g: string;
+  members: string[];
+  entries: string[];
+}
+
+async function crew(tag: string, n: number, m: string, key: string, founded?: Date): Promise<Crew> {
+  const members: string[] = [];
+  for (let k = 0; k < n; k++) members.push(await user());
+  const g = await guild(tag, members, founded);
+  const entries: string[] = [];
+  for (const u of members) entries.push(await entry(u, m, g, key));
+  return { g, members, entries };
+}
+
+/** Mint `n` to member k of a crew and carry them out with that member. */
+async function carry(ev: string, m: string, c: Crew, k: number, from: number, n: number, o: Partial<ResStack> = {}): Promise<number[]> {
+  const seqs = await mint(ev, m, { id: c.members[k]!, entry: c.entries[k]!, guild: c.g }, from, n);
+  const r = await applyExit(db, exitReport(m, c.members[k]!, c.entries[k]!, { resources: [stack(ev, seqs, c.members[k]!, c.g, o)] }), new Date(NOW));
+  assert.equal(r.status, "applied");
+  return seqs;
+}
+
+describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
+  test("DONE decides contested per side: ≥ CONTEST_DMG with a qualified rival only; r is revealed; a repeat is `already`", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const iw = await crew("IW", 3, m, T3.key);
+    const dust = await crew("DUST", 3, m, T3.key);
+    const young = await crew("NEW", 3, m, T3.key, new Date(NOW - HOUR)); // < 72 h: not a qualified rival
+    const r = await finishEvent(db, summaryOf(ev, m, [side(iw.g, 0), side(dust.g, 0), side(young.g, 0)], [
+      { from: iw.g, to: dust.g, dmg: 120, fromCanContest: true },
+      { from: dust.g, to: iw.g, dmg: 90, fromCanContest: true },
+      { from: young.g, to: iw.g, dmg: 500, fromCanContest: true },
+      { from: dust.g, to: iw.g, dmg: 500, fromCanContest: false },
+    ]), NOW);
+    assert.equal(r.status, "done");
+    const p = await db.execute<{ guild_id: string; contest_dmg: number; contested: boolean }>(sql`
+      select guild_id::text as guild_id, contest_dmg, contested from world_event_participants where event_id = ${ev}::uuid order by contest_dmg desc`);
+    const by = new Map(p.rows.map((x) => [x.guild_id, x]));
+    // [IW]: 120 dealt + 90 taken with [DUST]; the young guild's 500 is not a qualified rival's, [DUST]'s 500 came from a
+    // shooter who could not contest.
+    assert.equal(Number(by.get(iw.g)!.contest_dmg), 210);
+    assert.equal(by.get(iw.g)!.contested, true);
+    assert.equal(by.get(dust.g)!.contested, true);
+    // Qualification is the rival's: for the young guild [IW] is a qualified rival, so its own 500 counts for it.
+    assert.equal(Number(by.get(young.g)!.contest_dmg), 500);
+    assert.equal(by.get(young.g)!.contested, true);
+    const res = (await eventResult(db, ev))!;
+    assert.equal(res.state, "DONE");
+    assert.equal(createHash("sha256").update(Buffer.from(res.seed!, "hex")).digest("hex"), seedHashOf(planSeed(W, T3.key, tileCycleNow(T3.phase, NOW).cycle)));
+    assert.equal((await finishEvent(db, summaryOf(ev, m, []), NOW)).status, "already");
+  });
+
+  test("GS §9.4 in journal rows: contested 120 barrels → 360, 90 → 270, trophies 24 → 36; uncontested 150 → 225", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const iw = await crew("IW", 5, m, T3.key);
+    const dust = await crew("DUST", 4, m, T3.key);
+    // [IW] carries 4 × 30 (the fifth carrier died on T2 to [DUST]); [DUST] carries 3 × 30 and the 24 from the body.
+    for (let k = 0; k < 4; k++) await carry(ev, m, iw, k, 1 + k * 30, 30);
+    for (let k = 0; k < 3; k++) await carry(ev, m, dust, k, 151 + k * 30, 30);
+    const corpse = await mint(ev, m, { id: iw.members[4]!, entry: iw.entries[4]!, guild: iw.g }, 121, 24);
+    // The kill passes P-7 for the victim: [IW] is a legit guild (≥ 1 000 non-PvP points this week), ranked, staked.
+    await db.execute(sql`
+      insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('ts1', ${iw.g}::uuid, ${iw.members[0]!}::uuid, 'extract', 'legit', 1500, 1500, ${new Date(Math.floor(NOW / DAY) * DAY - 3 * WEEK).toISOString().slice(0, 10)}::date, ${new Date(NOW - DAY)})`);
+    await db.execute(sql`
+      insert into pvp_kills (killer_id, victim_id, match_id, entry_id, ranked, at, killer_guild_id, victim_guild_id, victim_entry_id, victim_stake_cents, victim_dmg, tier, killed_at)
+      values (${dust.members[3]!}::uuid, ${iw.members[4]!}::uuid, ${m}::uuid, ${dust.entries[3]!}::uuid, true, ${new Date(NOW)}, ${dust.g}::uuid, ${iw.g}::uuid,
+        ${iw.entries[4]!}::uuid, 1140, 40, 2, ${new Date(NOW)})`);
+    await applyExit(db, exitReport(m, dust.members[3]!, dust.entries[3]!, {
+      resources: [stack(ev, corpse, iw.members[4]!, iw.g, { acq: ["mint", "corpse_kill"], tk: dust.members[3]!, tv: iw.members[4]!, tg: dust.g, kid: iw.entries[4]! })],
+    }), new Date(NOW));
+    // Donations before DONE: the base grows at once, the points wait.
+    for (let k = 0; k < 4; k++) {
+      const d = await donate(db, iw.members[k]!, { requestId: rid(), resource: "oil", units: 30 }, NOW + MIN);
+      assert.ok(d.ok);
+      assert.equal(d.points, 0);
+      assert.equal(d.scoredUnits, 30);
+    }
+    const store = await db.execute<{ bp: string }>(sql`select bp from guild_base_store where guild_id = ${iw.g}::uuid and resource = 'oil'`);
+    assert.equal(Number(store.rows[0]!.bp), 120);
+    // DONE: [IW] and [DUST] exchanged > 200 — contested for both; the waiting rows are written now, once.
+    await finishEvent(db, summaryOf(ev, m, [side(iw.g, 150), side(dust.g, 90)], [
+      { from: iw.g, to: dust.g, dmg: 150, fromCanContest: true },
+      { from: dust.g, to: iw.g, dmg: 120, fromCanContest: true },
+    ]), NOW + 2 * MIN);
+    let iwPts = 0;
+    for (const u of iw.members.slice(0, 4)) for (const r of await points(u)) iwPts += r.points;
+    assert.equal(iwPts, 360);
+    assert.equal((await resourceScore(db, NOW + 3 * MIN)).pairs, 0, "nothing left for the sweep");
+    // [DUST] donates after DONE: written at once.
+    let dustPts = 0;
+    for (let k = 0; k < 3; k++) {
+      const d = await donate(db, dust.members[k]!, { requestId: rid(), resource: "oil", units: 30 }, NOW + 4 * MIN);
+      assert.ok(d.ok);
+      dustPts += d.ok ? d.points : 0;
+    }
+    assert.equal(dustPts, 270);
+    const t = await donate(db, dust.members[3]!, { requestId: rid(), resource: "oil", units: 24 }, NOW + 5 * MIN);
+    assert.ok(t.ok);
+    const rows = await points(dust.members[3]!);
+    assert.deepEqual(rows.map((r) => [r.source, r.points, r.reason]), [["trophy", 36, null]]);
+    // Had [DUST] not come (another T3 oil): [IW] takes its 150 uncontested — 150 × 1 × 3 × 0.5 = 225 instead of 450.
+    const k2 = L.tiles.filter((x) => x.tier === 3)[1]!.key;
+    const m2 = await room(k2);
+    const ev2 = await eventRow(k2);
+    const solo = await crew("SOLO", 5, m2, k2);
+    for (let k = 0; k < 5; k++) await carry(ev2, m2, solo, k, 1 + k * 30, 30);
+    await finishEvent(db, summaryOf(ev2, m2, [side(solo.g, 150)]), NOW + 6 * MIN);
+    let soloPts = 0;
+    for (let k = 0; k < 5; k++) {
+      const d = await donate(db, solo.members[k]!, { requestId: rid(), resource: "oil", units: 30 }, NOW + 7 * MIN);
+      soloPts += d.ok ? d.points : 0;
+      const rs = await points(solo.members[k]!);
+      assert.equal(rs[0]!.reason, "uncontested");
+    }
+    assert.equal(soloPts, 225);
+    for (const c of resourceChecks) assert.equal((await db.transaction((tx) => c.run(tx))).count, 0, c.key);
+  });
+
+  test("each P-4 condition alone gives its zero_reason; storage-dirty units and the market score 0", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const g1 = await crew("AAA", 4, m, T3.key);
+    const g2 = await crew("BBB", 3, m, T3.key);
+    // Contested for AAA (so the full rows are ×1). The donor carries out his own 2 and four foreign units: a ground gift
+    // of BBB, a body BBB's own side did not kill, a unit of a guildless holder (mg null) and one that went through the
+    // guild storage (clean = false).
+    const donor = g1.members[0]!;
+    const own = await mint(ev, m, { id: donor, entry: g1.entries[0]!, guild: g1.g }, 1, 2);
+    const gift = await mint(ev, m, { id: g2.members[0]!, entry: g2.entries[0]!, guild: g2.g }, 10, 1);
+    const free = await mint(ev, m, { id: g2.members[1]!, entry: g2.entries[1]!, guild: g2.g }, 11, 1);
+    const solo = await mint(ev, m, { id: g1.members[1]!, entry: g1.entries[1]!, guild: null }, 12, 1);
+    const dirty = await mint(ev, m, { id: donor, entry: g1.entries[0]!, guild: g1.g }, 13, 1);
+    await applyExit(db, exitReport(m, donor, g1.entries[0]!, {
+      resources: [
+        stack(ev, own, donor, g1.g),
+        stack(ev, gift, g2.members[0]!, g2.g, { acq: ["mint", "ground_gift"], ground: true }),
+        stack(ev, free, g2.members[1]!, g2.g, { acq: ["mint", "corpse_free"] }),
+        stack(ev, solo, g1.members[1]!, null, { acq: ["mint", "pass"] }),
+        stack(ev, dirty, donor, g1.g),
+      ],
+    }), new Date(NOW));
+    await db.execute(sql`update resource_units set clean = false where event_id = ${ev}::uuid and seq = ${dirty[0]!}`);
+    await finishEvent(db, summaryOf(ev, m, [side(g1.g, 6), side(g2.g, 2)], [
+      { from: g1.g, to: g2.g, dmg: 150, fromCanContest: true },
+      { from: g2.g, to: g1.g, dmg: 150, fromCanContest: true },
+    ]), NOW + MIN);
+    const view = await donateState(db, donor, g1.g, NOW + MIN);
+    assert.equal(view.rows[0]!.counted, 2);
+    assert.equal(view.rows[0]!.baseOnly, 4);
+    assert.match(view.pending!, /^Pending: 6 pts · donate by /);
+    const d = await donate(db, donor, { requestId: rid(), resource: "oil", units: 6 }, NOW + 2 * MIN);
+    assert.ok(d.ok && d.units === 6 && d.scoredUnits === 2 && d.points === 6);
+    const rows = await points(donor);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.raw, 18);
+    assert.equal(rows[0]!.points, 6);
+    assert.equal(rows[0]!.reason, "foreign_resource");
+    // late_donation: an extract of week 1 donated in week 3.
+    const m2 = await room(T2.key);
+    const ev2 = await eventRow(T2.key);
+    const late = await crew("LATE", 3, m2, T2.key);
+    await carry(ev2, m2, late, 0, 1, 3);
+    await db.execute(sql`update resource_units set extracted_at = ${new Date(Math.floor(NOW / DAY) * DAY - 3 * WEEK + DAY)} where event_id = ${ev2}::uuid`);
+    await finishEvent(db, summaryOf(ev2, m2, [side(late.g, 3)]), NOW);
+    await donate(db, late.members[0]!, { requestId: rid(), resource: "oil", units: 3 }, NOW + MIN);
+    assert.equal((await points(late.members[0]!))[0]!.reason, "late_donation");
+    // home_server: the guild's home is another server.
+    const m3 = await room(L.tiles.filter((x) => x.tier === 2)[1]!.key);
+    const k3 = L.tiles.filter((x) => x.tier === 2)[1]!.key;
+    const ev3 = await eventRow(k3);
+    const away = await crew("AWAY", 3, m3, k3);
+    await db.execute(sql`update guilds set home_server_id = 'eu2' where id = ${away.g}::uuid`);
+    await carry(ev3, m3, away, 0, 1, 2);
+    await finishEvent(db, summaryOf(ev3, m3, [side(away.g, 2)]), NOW);
+    await donate(db, away.members[0]!, { requestId: rid(), resource: "oil", units: 2 }, NOW + MIN);
+    assert.equal((await points(away.members[0]!))[0]!.reason, "home_server");
+    // The P-4 per-unit review check reads the counted row back: its 6 units, 2 of them pass (the row counts only those).
+    assert.match(await RESOURCE_UNIT_CHECKS[0]!.run(db, await seasonAt(db, NOW), g1.g), /единиц засчитано 6, проходят P-4 2; не проходят: foreign_resource ×4/);
+  });
+
+  test("a double click with one requestId donates once; a unit is donated once; an empty stash is refused", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const c = await crew("DBL", 3, m, T3.key);
+    await carry(ev, m, c, 0, 1, 5);
+    const req = rid();
+    const [a, b] = await Promise.all([
+      donate(db, c.members[0]!, { requestId: req, resource: "oil", units: 5 }, NOW),
+      donate(db, c.members[0]!, { requestId: req, resource: "oil", units: 5 }, NOW),
+    ]);
+    assert.ok(a.ok && b.ok);
+    assert.deepEqual({ units: a.units, bp: a.bp }, { units: b.units, bp: b.bp });
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_donations where user_id = ${c.members[0]!}::uuid`);
+    assert.equal(Number(n.rows[0]!.n), 1);
+    const again = await donate(db, c.members[0]!, { requestId: rid(), resource: "oil", units: 5 }, NOW);
+    assert.equal(again.ok, false);
+    assert.equal(!again.ok && again.code, "nothing_to_donate");
+    assert.deepEqual(await units(ev), { donated: 5 });
+  });
+
+  test("trophies: half of P-4, no contest multiplier, ≤ TROPHY_DAILY_MAX a guild a UTC day", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const vic = await crew("VIC", 3, m, T3.key);
+    const kil = await crew("KIL", 3, m, T3.key);
+    await db.execute(sql`
+      insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('ts1', ${vic.g}::uuid, ${vic.members[0]!}::uuid, 'extract', 'legit2', 1500, 1500, ${new Date(Math.floor(NOW / DAY) * DAY - 3 * WEEK).toISOString().slice(0, 10)}::date, ${new Date(NOW - DAY)})`);
+    await db.execute(sql`
+      insert into pvp_kills (killer_id, victim_id, match_id, entry_id, ranked, at, killer_guild_id, victim_guild_id, victim_entry_id, victim_stake_cents, tier, killed_at)
+      values (${kil.members[0]!}::uuid, ${vic.members[0]!}::uuid, ${m}::uuid, ${kil.entries[0]!}::uuid, true, ${new Date(NOW)}, ${kil.g}::uuid, ${vic.g}::uuid,
+        ${vic.entries[0]!}::uuid, 5000, 3, ${new Date(NOW)})`);
+    const body = await mint(ev, m, { id: vic.members[0]!, entry: vic.entries[0]!, guild: vic.g }, 1, 100);
+    await applyExit(db, exitReport(m, kil.members[0]!, kil.entries[0]!, {
+      resources: [stack(ev, body, vic.members[0]!, vic.g, { acq: ["mint", "corpse_kill"], tk: kil.members[0]!, tv: vic.members[0]!, tg: kil.g, kid: vic.entries[0]! })],
+    }), new Date(NOW));
+    await finishEvent(db, summaryOf(ev, m, [side(vic.g, 100), side(kil.g, 0)]), NOW);
+    const d = await donate(db, kil.members[0]!, { requestId: rid(), resource: "oil", units: 100 }, NOW + MIN);
+    assert.ok(d.ok);
+    const rows = await points(kil.members[0]!);
+    assert.equal(rows[0]!.source, "trophy");
+    assert.equal(rows[0]!.raw, 150);
+    assert.equal(rows[0]!.points, SEASON_RULES.TROPHY_DAILY_MAX);
+    assert.equal(rows[0]!.reason, "trophy_daily");
+  });
+
+  test("the nightly run shows every event rule ok — no loader_missing — and the loaders read the ledgers", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const a = await crew("AA", 3, m, T3.key);
+    const b = await crew("BB", 3, m, T3.key);
+    await carry(ev, m, a, 0, 1, 10, { ground: true, acq: ["mint", "pass"] });
+    const s = summaryOf(ev, m, [
+      { ...side(a.g, 150), quotaAtMs: 6 * MIN, lastInZoneAtMs: 7 * MIN, firstUnitAtMs: 5 * MIN },
+      { ...side(b.g, 150), firstUnitAtMs: 7 * MIN + 30_000, quotaAtMs: 14 * MIN, lastInZoneAtMs: 15 * MIN },
+    ], [], [{ a: a.g, b: b.g, togetherMs: 90_000, dmgBetween: 0, firstHitAtMs: null, lastHitAtMs: null, deathsBetween: 0, mixedSquadHeld: false }]);
+    s.rounds = Array.from({ length: 6 }, (_, n) => ({ n, atMs: (5 + n * 0.5) * MIN, ctl: 1, side: a.g, granted: 12, holders: [{ u: a.members[0]!, side: a.g, presenceMs: 30_000, shots: 0, movedPx: 10 }] }));
+    await finishEvent(db, s, NOW);
+    const ctx = { db, now: new Date(NOW + MIN), seasonId: "ts1", seasonEndsAt: null, rosterLockAt: null };
+    for (const d of [coexistDetector, afkHoldDetector, feederDetector, uncontestedDetector, groundPickupDetector, sparringDetector]) {
+      const r = await d.run(ctx);
+      const status = Array.isArray(r) ? "ok" : (r.status ?? "ok");
+      assert.equal(status, "ok", d.name);
+    }
+    for (const k of ["coexist", "afk_hold", "feeder", "uncontested_share", "ground_pickup", "sparring"] as const) assert.ok(EVENT_LOADERS[k], k);
+    const coexist = await EVENT_LOADERS.coexist!(ctx);
+    assert.equal(coexist.length, 1);
+    assert.equal(coexist[0]!.followMs, 30_000);
+    const afk = await afkHoldDetector.run(ctx);
+    assert.equal((Array.isArray(afk) ? afk : afk.drafts).length, 1, "6 idle rounds in a row");
+    const ground = await EVENT_LOADERS.ground_pickup!(ctx);
+    assert.deepEqual(ground, [{ userId: a.members[0]!, units: 10, ground: 10 }]);
+    const spar = await EVENT_LOADERS.sparring!(ctx);
+    assert.equal(spar.length, 1);
+    assert.equal(spar[0]!.quotaShareA, 150 / sideQuotaUnits(300));
+  });
+});
