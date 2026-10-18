@@ -62,7 +62,7 @@ scipy scripts/hex-art-wire.py`; `--only <имя файла>` — один, `--pr
 
 | сырой | в игре (`apps/web/public/…`) | обработка | где |
 |---|---|---|---|
-| `hex-t1…t4` | `sprites/hex/hex-t1…t4.webp` 320×277 | face | гексы карты мира (панель World, вкладка World рейда), миниатюра в листе тайла |
+| `hex-t1…t4` | `sprites/hex/hex-t1…t4.webp` 320×277 | face | открытые гексы карты мира (панель World, вкладка World рейда; запечатанный — серый без плитки), миниатюра в листе тайла |
 | `hex-camp` | `sprites/hex/hex-camp.webp` 320×277 | face | `Camp` в центре карты |
 | `oil-pump-icon` | `sprites/hex/event-oil.webp` 128 | key | ивент нефти на карте |
 | `event-water/convoy/scrap` | `sprites/hex/event-<имя>.webp` 128 | key | ивенты воды, конвоя, металлолома |
