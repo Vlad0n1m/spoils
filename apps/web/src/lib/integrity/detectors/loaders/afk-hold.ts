@@ -12,7 +12,7 @@ export const afkHoldLoader: EventLoaders["afk_hold"] = async (ctx) => {
   const to = ctx.now;
   const from = new Date(to.getTime() - SEASON_RULES.WEEK_DAYS * DAY_MS);
   const out: HolderRound[] = [];
-  for (const e of await doneLedgers(ctx.db, from, to)) {
+  for (const e of await doneLedgers(ctx.db, from, to, ctx.guilds)) {
     for (const r of e.rounds) for (const h of r.holders) out.push({ eventId: e.eventId, userId: h.u.toLowerCase(), round: r.n, shots: h.shots, movedPx: h.movedPx });
   }
   return out;

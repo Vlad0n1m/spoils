@@ -13,7 +13,7 @@ import { doneLedgers, isGuildSide } from "./event-ledgers";
 export const sparringLoader: EventLoaders["sparring"] = async (ctx) => {
   const to = ctx.now;
   const from = new Date(to.getTime() - INTEGRITY.A15.WINDOW_DAYS * DAY_MS);
-  const ledgers = await doneLedgers(ctx.db, from, to);
+  const ledgers = await doneLedgers(ctx.db, from, to, ctx.guilds);
   const guilds = [...new Set(ledgers.flatMap((e) => e.pairs.flatMap((p) => [p.a, p.b])).filter(isGuildSide).map((g) => g.toLowerCase()))];
   const info = new Map((await contestGuilds(ctx.db, guilds, to.getTime())).map((g) => [g.guildId, g]));
   const out: SparringSummary[] = [];

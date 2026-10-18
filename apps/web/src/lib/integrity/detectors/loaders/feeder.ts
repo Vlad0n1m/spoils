@@ -15,6 +15,7 @@ export const feederLoader: EventLoaders["feeder"] = async (ctx) => {
     from resource_units u
     left join pvp_kills k on k.killer_id = u.tk and k.victim_entry_id::text = u.kid
     where 'corpse_kill' = any(u.acq) and u.tg is not null and u.tv is not null and u.extracted_at >= ${from} and u.extracted_at <= ${ctx.now}
+      ${ctx.guilds ? (ctx.guilds.length ? sql`and u.tg in (${sql.join(ctx.guilds.map((g) => sql`${g}::uuid`), sql`, `)})` : sql`and false`) : sql``}
     group by u.tg, u.tv, u.kid`);
   return r.rows.map((x) => ({ killerGuild: x.tg.toLowerCase(), victimId: x.tv.toLowerCase(), victimDmgToSide: Number(x.dmg ?? 0), at: new Date(x.at).getTime() }));
 };

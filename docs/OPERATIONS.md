@@ -254,7 +254,8 @@ docker compose logs -f web web2 cron
   | `POST /api/world/{resource-mint,event-summary}`, `POST /api/world/event` (`res_state`) | hex world hosts (HMAC; resource units and an event's summary, WP-10) |
   | `GET /api/world/events/:id` | public (an event's plan, its result and, after DONE, the seed r; WP-10) |
   | `POST /api/guild/base/donate` | guild members (`requestId`, resource, units; WP-10) |
-  | `GET /api/cron/resource-score` | cron (Bearer `CRON_SECRET`), every 5 min (WP-10: resource donation points, stuck events → VOID) |
+  | `GET /api/cron/resource-score` | cron (Bearer `CRON_SECRET`), every 5 min (WP-10: resource donation points, stuck events → VOID, the empty plan queue alert) |
+  | `GET /api/p2p/res/listings`, `POST /api/p2p/res/{list,cancel,buy,release}` | the market's resource lots (5–100 units of one resource, the same SPOILS rails, reason `p2p_res`; WP-10) |
   | `GET`/`POST /api/admin/world/level` | admins read; writes only `WORLD_LEVEL_WRITERS` (the open level by hand, HW §4.2: Vlad's account; WP-7) |
 - Order: migrations (`deploy/scripts/migrate.sh`), then the web (`deploy/scripts/bluegreen.sh web`: `web`, then `web2`),
   then the game hosts (`bluegreen.sh release <colour>` or, for a breaking release, the maintenance window). **Never
@@ -742,6 +743,15 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   смены>`. Затем `hex-live.mts phase-a` (входы по тайлу, выход, смерть, DTO карты, минута мира), `kill -9` хоста и его
   рестарт, `after-crash` (void-orphans, PLAY в пустой reopen), `phase-b` (платный выход на T2; приход на T2 —
   имитация до ворот WP-8).
+- **Нефть T3 на живом мире (WP-10, «Готово, когда»):** свежая база (`createdb`, `db:push --force`, `036_world_events.sql`
+  — представление `resource_stash_v` есть только в SQL), `scripts/load/oil-live.mts oil-plan` даёт сдвиг часов (до цикла
+  T3 `3,-1` — 8 мин, тайлы маршрута `1,-1` → `2,-1` открыты) и `WORLD_PLAN_SECRET`, при котором планировщик ставит туда
+  нефть; `next dev` с этими переменными, затем `oil-live.mts phase-oil` (хост в процессе, `LIVE_DB` = база web, ~35 мин):
+  план кроном, строка ленты, `ANNOUNCED` и строка тайла, четверо через ворота в T3, `GUARDED` → гарнизон снят → `RUNNING`,
+  спор с `[DUST]` (`CONTESTED`, spotlight, урон в обе стороны), вынос бочек T3 → T2 → T1 и эвакуация, донат до `DONE`,
+  `EXPIRED` → `DONE` (оспорено обеими), очки одной строкой, r раскрыт, инварианты чистые. Регистрации идут с
+  `x-real-ip` 10.10.x.y (лимит регистраций по адресу). Ход, гарнизон и удары — функциями симуляции (тест не ходит и не
+  целится), как в `phase-hop`.
 - **Живой маршрут через ворота (WP-8, 15.10):** свежая база, `next dev` с `WORLD_DEV_CLOCK_OFFSET_MS` из
   `hex-live.mts hop-offset` (у всех тайлов маршрута ≥ 12 мин до вайпа), затем `hex-live.mts phase-hop` (хост в процессе,
   `LIVE_DB` = база web): PLAY на T1, ворота T1 → T2 → T3 → T2 → T1, эвакуация; проверяет `raid_hops`, `raid_legs`,

@@ -14,7 +14,7 @@ export const coexistLoader: EventLoaders["coexist"] = async (ctx) => {
   const to = ctx.now;
   const from = new Date(to.getTime() - SEASON_RULES.WEEK_DAYS * DAY_MS);
   const out: SidePairSummary[] = [];
-  for (const e of await doneLedgers(ctx.db, from, to)) {
+  for (const e of await doneLedgers(ctx.db, from, to, ctx.guilds)) {
     const side = new Map(e.sides.map((s) => [s.side, s]));
     for (const p of e.pairs) {
       if (!isGuildSide(p.a) || !isGuildSide(p.b)) continue;
