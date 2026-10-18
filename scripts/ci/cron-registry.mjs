@@ -2,9 +2,17 @@
 // and apps/web/vercel.json (Vercel Cron) list the same jobs on the same schedule, and every job has its
 // route apps/web/src/app/<path>/route.ts. Packages that add a cron write one line in each file; this
 // keeps the two from drifting apart. Deliberate differences are listed in EXCEPTIONS with the reason.
+// The final reconciliation (WP-17) adds the other direction and the route itself:
+//   - every route under apps/web/src/app/api/cron/ is a job of both files (a route nobody calls is a
+//     cron that never runs);
+//   - every route answers GET (both schedulers call GET) behind isCronAuthorized (Bearer CRON_SECRET):
+//     a cron route without it is a public endpoint that writes;
+//   - schedule.json gives every job a timeoutMs no shorter than the route's maxDuration (the VPS scheduler
+//     would abort a run Vercel lets finish);
+//   - the job table of knowledge/Сервисы/Cron.md names every job (the knowledge base is the map).
 //
 //   node scripts/ci/cron-registry.mjs          exit 0 ok, 1 mismatch (listed on stderr)
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,8 +54,34 @@ export function normalizeCron(expr) {
     .join(" ");
 }
 
-/** @returns {string[]} problems */
-export function checkCronRegistry(schedule, vercel, { routeExists = () => true } = {}) {
+/**
+ * What a cron route's source says (pure; the text of route.ts): answers GET, checks isCronAuthorized, and
+ * its maxDuration in seconds (null when it exports none).
+ */
+export function routeFacts(source) {
+  const get = /export\s+(async\s+function\s+GET\b|const\s+GET\b|function\s+GET\b|\{[^}]*\bGET\b[^}]*\})/.test(source);
+  const auth = /\bisCronAuthorized\s*\(/.test(source);
+  const m = /export\s+const\s+maxDuration\s*=\s*(\d+)/.exec(source);
+  return { get, auth, maxDuration: m ? Number(m[1]) : null };
+}
+
+/** Job names of the first table of knowledge/Сервисы/Cron.md (`| name | … |` rows). */
+export function docJobs(markdown) {
+  const out = new Set();
+  for (const line of markdown.split("\n")) {
+    const m = /^\|\s*`?([a-z][a-z0-9-]*)`?\s*\|/.exec(line.trim());
+    if (m && m[1] !== "job") out.add(m[1]);
+  }
+  return out;
+}
+
+/**
+ * @param {{ routeExists?: (p: string) => boolean, routes?: string[], routeSource?: (p: string) => string | null,
+ *   docs?: string | null }} [opts]  routes: the cron route paths on disk (/api/cron/<dir>); routeSource: a
+ *   route's route.ts text; docs: the text of knowledge/Сервисы/Cron.md. Each check runs only when given.
+ * @returns {string[]} problems
+ */
+export function checkCronRegistry(schedule, vercel, { routeExists = () => true, routes = null, routeSource = null, docs = null } = {}) {
   const problems = [];
   const vps = new Map();
   for (const j of schedule.jobs ?? []) {
@@ -71,20 +105,65 @@ export function checkCronRegistry(schedule, vercel, { routeExists = () => true }
     if (!routeExists(p)) problems.push(`${p}: no route apps/web/src/app${p}/route.ts`);
   }
   for (const p of Object.keys(EXCEPTIONS)) if (!vps.has(p)) problems.push(`stale exception ${p} (no such job)`);
+  if (routes) {
+    for (const p of routes) {
+      if (!vps.has(p) && !cloud.has(p)) problems.push(`${p}: a cron route in neither deploy/cron/schedule.json nor apps/web/vercel.json (it never runs)`);
+    }
+  }
+  if (routeSource) {
+    for (const j of schedule.jobs ?? []) {
+      const src = routeSource(j.path);
+      if (src == null) continue;
+      const f = routeFacts(src);
+      if (!f.get) problems.push(`${j.path}: the route exports no GET (both schedulers call GET)`);
+      if (!f.auth) problems.push(`${j.path}: the route does not check isCronAuthorized (Bearer CRON_SECRET): a public endpoint`);
+      if (!Number.isInteger(j.timeoutMs) || j.timeoutMs <= 0) problems.push(`${j.path}: schedule.json has no timeoutMs (the scheduler would default to 30 s)`);
+      else if (f.maxDuration != null && j.timeoutMs < f.maxDuration * 1000) {
+        problems.push(`${j.path}: schedule.json timeoutMs ${j.timeoutMs} is shorter than the route's maxDuration ${f.maxDuration} s (the VPS scheduler aborts a run Vercel lets finish)`);
+      }
+    }
+  }
+  if (docs != null) {
+    const named = docJobs(docs);
+    for (const p of vps.keys()) {
+      const name = p.replace(/^\/api\/cron\//, "");
+      if (!named.has(name)) problems.push(`${p}: not in the job table of knowledge/Сервисы/Cron.md`);
+    }
+    for (const name of named) {
+      if (!vps.has(`/api/cron/${name}`)) problems.push(`knowledge/Сервисы/Cron.md lists ${name}, which is no job of deploy/cron/schedule.json`);
+    }
+  }
   return problems;
 }
+
+/** Cron route paths on disk: /api/cron/<dir> for every apps/web/src/app/api/cron/<dir>/route.ts. */
+export function cronRoutesOnDisk(appDir) {
+  const dir = path.join(appDir, "api/cron");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && existsSync(path.join(dir, d.name, "route.ts")))
+    .map((d) => `/api/cron/${d.name}`)
+    .sort();
+}
+
+export const CRON_DOC = "knowledge/Сервисы/Cron.md";
 
 function main() {
   const schedule = JSON.parse(readFileSync(path.join(root, "deploy/cron/schedule.json"), "utf8"));
   const vercel = JSON.parse(readFileSync(path.join(root, "apps/web/vercel.json"), "utf8"));
+  const app = path.join(root, "apps/web/src/app");
+  const docPath = path.join(root, CRON_DOC);
   const problems = checkCronRegistry(schedule, vercel, {
-    routeExists: (p) => existsSync(path.join(root, "apps/web/src/app", p, "route.ts")),
+    routeExists: (p) => existsSync(path.join(app, p, "route.ts")),
+    routes: cronRoutesOnDisk(app),
+    routeSource: (p) => (existsSync(path.join(app, p, "route.ts")) ? readFileSync(path.join(app, p, "route.ts"), "utf8") : null),
+    docs: existsSync(docPath) ? readFileSync(docPath, "utf8") : null,
   });
   if (problems.length > 0) {
     for (const p of problems) console.error(`[cron-registry] ${p}`);
     return 1;
   }
-  console.log(`[cron-registry] ok: ${schedule.jobs.length} jobs, schedule.json = vercel.json`);
+  console.log(`[cron-registry] ok: ${schedule.jobs.length} jobs, schedule.json = vercel.json = the cron routes (GET, CRON_SECRET, timeouts) = ${CRON_DOC}`);
   return 0;
 }
 
