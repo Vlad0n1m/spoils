@@ -6,8 +6,9 @@
  * map (critique "Key bindings"). On a touch device that can vibrate it also holds "Vibration"
  * (game/haptics.ts, its own localStorage key `extract.haptics.v1`, default on). It also holds
  * "World feed in raid" (WP-14 client, HW §11.1: game/feed-ticker.ts, this device, default on) — the one settings
- * popover a raider reaches mid-raid (the HUD's chip on PC, next to the touch menu on a phone); the lobby's chat dock
- * has the same switch.
+ * popover a raider reaches mid-raid (the HUD's chip on PC, next to the touch menu on a phone); the row shows only while
+ * a raid's ticker is up (useRaidTickerUp): the lobby's top bars mount this popover too, and there the chat dock's Chat
+ * settings hold the same switch.
  *
  * Everything persists through game/audio/settings.ts (localStorage `extract.audio.v1`, wrapped in
  * try/catch there); the AudioEngine and WeatherFx subscribe to the same store, so a slider drag is
@@ -18,7 +19,7 @@ import clsx from "clsx";
 import { useAudioSettings, type AudioSettings } from "../game/audio/settings";
 import { useUiSound } from "../game/audio/ui-sounds";
 import { useHaptics } from "../game/haptics";
-import { setFeedInRaid, useFeedInRaid } from "../game/feed-ticker";
+import { setFeedInRaid, useFeedInRaid, useRaidTickerUp } from "../game/feed-ticker";
 
 export type VolumeKey = "master" | "sfx" | "ambience" | "ui";
 export type ToggleKey = "muted" | "visualize" | "reduceFlashes" | "reduceShake";
@@ -89,6 +90,7 @@ export function AudioSettingsButton({ className, align = "right", direction = "d
   const ui = useUiSound();
   const [canVibrate, vibrate, setVibrate] = useHaptics();
   const feedOn = useFeedInRaid();
+  const inRaid = useRaidTickerUp();
 
   // Close on outside pointer and on Escape (focus goes back to the button for keyboard users).
   useEffect(() => {
@@ -219,22 +221,24 @@ export function AudioSettingsButton({ className, align = "right", direction = "d
                 </span>
               </label>
             )}
-            <label htmlFor={`${panelId}-raid-feed`} className="flex cursor-pointer items-start gap-3 text-sm" title={RAID_FEED_ROW.hint}>
-              <input
-                id={`${panelId}-raid-feed`}
-                type="checkbox"
-                checked={feedOn}
-                onChange={(e) => {
-                  ui.click();
-                  setFeedInRaid(e.currentTarget.checked);
-                }}
-                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-zooa-lime"
-              />
-              <span className="flex flex-col">
-                <span className="font-body">{RAID_FEED_ROW.label}</span>
-                <span className="font-body text-xs lg:text-[0.8125rem] text-white/70">{RAID_FEED_ROW.hint}</span>
-              </span>
-            </label>
+            {inRaid && (
+              <label htmlFor={`${panelId}-raid-feed`} className="flex cursor-pointer items-start gap-3 text-sm" title={RAID_FEED_ROW.hint}>
+                <input
+                  id={`${panelId}-raid-feed`}
+                  type="checkbox"
+                  checked={feedOn}
+                  onChange={(e) => {
+                    ui.click();
+                    setFeedInRaid(e.currentTarget.checked);
+                  }}
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-zooa-lime"
+                />
+                <span className="flex flex-col">
+                  <span className="font-body">{RAID_FEED_ROW.label}</span>
+                  <span className="font-body text-xs lg:text-[0.8125rem] text-white/70">{RAID_FEED_ROW.hint}</span>
+                </span>
+              </label>
+            )}
           </div>
         </div>
       )}

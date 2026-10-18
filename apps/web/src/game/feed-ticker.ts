@@ -13,8 +13,12 @@
  *     ellipsis, in the top stack away from the raider; nothing to tap (the HUD layer takes no pointer).
  *   - Same events merge: W's revision of a feed line («… ×2», same id `i`) replaces the line, never a second one.
  *   - `World feed in raid: On/Off` (feedInRaid, this device; the dock's Chat settings, its Feed tab and, mid-raid, the
- *     HUD's settings popover — components/audio-settings.tsx — switch it): Off hides the world feed lines; the room's
- *     own tile lines stay — they are about this tile.
+ *     HUD's settings popover — components/audio-settings.tsx, its row only while a raid's ticker is up — switch it):
+ *     Off hides the world feed lines; the room's own tile lines stay — they are about this tile.
+ *   - One raid, one ticker (HEX_WORLD_PLAN.md §5 п. 611): a hex hop (GameRenderer.switchRoom hands the same Pixi
+ *     Application to the next room's renderer) keeps the lines on screen, the queue and the W ids already shown — a
+ *     revision «… ×2» of a line seen before the hop is not news on the next tile. A new raid starts empty (the system's
+ *     init on any other Application), and the raid's end clears it (the raid screen's HUD, with <FeedTicker/>, goes).
  * Layers: TickerQueue (pure, tested), the module store `feedTicker` (timers, the switch), the GameSystem that feeds
  * it from `ev` (systems-registry.ts), the React view. No JSX here (a .ts file of game/): createElement.
  */
@@ -275,20 +279,75 @@ if (process.env.NODE_ENV !== "production" && typeof window !== "undefined") {
   (window as unknown as { __spoilsTicker?: TickerStore }).__spoilsTicker = feedTicker;
 }
 
-/** Feeds the ticker from the `ev` batches (systems-registry.ts); a new raid starts empty. Draws nothing itself. */
+/**
+ * The Pixi Application of the raid the ticker belongs to (a WeakSet of one: a finished raid's Application is not kept
+ * alive here). switchRoom hands it to the next room's renderer, so the same one at init is a hop.
+ */
+let raidApp = new WeakSet<object>();
+
+/**
+ * Feeds the ticker from the `ev` batches (systems-registry.ts). Draws nothing itself. A hex hop keeps the ticker: the
+ * old room's dispose leaves it, the next room's init finds the same Application (§5 п. 611). Init on any other
+ * Application — a new raid, or the fallback of a hop that could not hand it over (a fresh renderer) — starts empty.
+ */
 export function createFeedTickerSystem(): GameSystem {
   return {
     id: "feed-ticker",
-    init() {
+    init(ctx) {
+      const app = (ctx as { app?: unknown }).app;
+      const live = typeof app === "object" && app !== null ? app : null;
+      if (live && raidApp.has(live)) return;
       feedTicker.clear();
+      raidApp = new WeakSet(live ? [live] : []);
     },
     onEvents(ev) {
       if (Array.isArray(ev.ticker) && ev.ticker.length > 0) feedTicker.push(ev.ticker);
     },
     dispose() {
-      feedTicker.clear();
+      // Nothing to clear: a hop's next room takes the ticker over (init above), and the raid's end clears it with the
+      // raid screen's HUD (mountFeedTicker). The lines on screen keep their own timers meanwhile.
     },
   };
+}
+
+// ---------------------------------------------------------------- the raid's lifetime (the view's mount)
+
+let views = 0;
+const viewSubs = new Set<() => void>();
+
+/**
+ * <FeedTicker/>'s mount (a useEffect body; returns the unmount). hud.tsx mounts it unconditionally, so it lives as long
+ * as the raid screen's HUD: through every hop (battle-screen.tsx keeps its HUD while it switches rooms) and gone with
+ * the raid's end — the screen closes — or the screen's error card; the last unmount clears the ticker. While one is up,
+ * raidTickerUp() is true: the HUD's settings popover shows `World feed in raid` then and only then (the lobby's top bars
+ * mount the same popover; there the dock's Chat settings hold the switch).
+ */
+export function mountFeedTicker(): () => void {
+  views++;
+  for (const f of viewSubs) f();
+  let gone = false;
+  return () => {
+    if (gone) return;
+    gone = true;
+    views = Math.max(0, views - 1);
+    if (views === 0) feedTicker.clear();
+    for (const f of viewSubs) f();
+  };
+}
+
+/** A raid's ticker is on the page (its HUD is up). */
+export function raidTickerUp(): boolean {
+  return views > 0;
+}
+
+function subscribeViews(f: () => void): () => void {
+  viewSubs.add(f);
+  return () => viewSubs.delete(f);
+}
+
+/** raidTickerUp() for a component (components/audio-settings.tsx: the `World feed in raid` row). */
+export function useRaidTickerUp(): boolean {
+  return useSyncExternalStore(subscribeViews, raidTickerUp, () => false);
 }
 
 // ---------------------------------------------------------------- the view
@@ -305,6 +364,7 @@ const LINE_PC = "max-w-[min(32rem,60vw)] rounded-lg bg-black/35 px-3 py-0.5 text
 /** The ticker (hud.tsx mounts it last in the centred stack of transient notices under the top row). */
 export function FeedTicker({ touch = false }: FeedTickerProps) {
   const lines = useSyncExternalStore(feedTicker.subscribe, feedTicker.get, () => NONE);
+  useEffect(mountFeedTicker, []);
   useEffect(() => feedTicker.setSlots(touch ? CHAT.TICKER.LINES : CHAT.TICKER.LINES_PC), [touch]);
   return feedTickerView(lines, touch);
 }

@@ -1,7 +1,8 @@
 /**
  * The raid ticker (WP-14 client, HW §11.1): the queue — slots per layout, the hold, the queue cap, stale waiting lines
  * (by the event's age, end to end), repeats, W's merged feed lines replacing theirs, the `World feed in raid` switch —
- * the system that feeds the store from `ev` batches (and that the renderer's registry creates it), and the view.
+ * the system that feeds the store from `ev` batches (and that the renderer's registry creates it), the raid's lifetime
+ * (a hex hop keeps the ticker, a new raid starts empty, the raid screen's end clears it), and the view.
  * The whole way from a host's relay over a real WebSocket into this system and view is in game-server
  * world/hex-host.test.ts («the raid ticker»).
  */
@@ -9,7 +10,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CHAT, type EventsMsg } from "@extract/shared";
-import { TickerQueue, createFeedTickerSystem, feedInRaid, feedTicker, feedTickerView, setFeedInRaid } from "./feed-ticker";
+import {
+  TickerQueue,
+  createFeedTickerSystem,
+  feedInRaid,
+  feedTicker,
+  feedTickerView,
+  mountFeedTicker,
+  raidTickerUp,
+  setFeedInRaid,
+} from "./feed-ticker";
 import { SYSTEM_FACTORIES } from "./systems-registry";
 import type { GameContext } from "./systems";
 
@@ -126,9 +136,12 @@ test("fewer slots (PC → phone) keep the newest shown line", () => {
   assert.equal(q.clear(), false);
 });
 
+/** A GameContext with only the Pixi Application (the ticker system reads nothing else). */
+const onApp = (app: object) => ({ app }) as unknown as GameContext;
+
 test("the system feeds the store from ev batches; a new raid starts empty; the switch is this device's", () => {
   const sys = createFeedTickerSystem();
-  const ctx = {} as GameContext;
+  const ctx = onApp({});
   sys.init?.(ctx);
   assert.equal(feedTicker.get().length, 0);
   sys.onEvents?.({ ticker: [feed("[ABC] base reached level 3")] } as EventsMsg, ctx);
@@ -146,7 +159,62 @@ test("the system feeds the store from ev batches; a new raid starts empty; the s
   setFeedInRaid(true);
   off();
   sys.dispose();
-  assert.equal(feedTicker.get().length, 0, "nothing carries over to the next raid");
+  const next = createFeedTickerSystem();
+  next.init?.(onApp({}));
+  assert.equal(feedTicker.get().length, 0, "nothing carries over to the next raid (its own Application)");
+  next.dispose();
+});
+
+test("a hex hop keeps the ticker (§5 п. 611): the next room's init on the same Application — the lines on screen, the waiting ones and the W ids shown stay", () => {
+  const kill = (t: string, i: number) => ({ k: "boss_killed", t, i });
+  const app = {};
+  const a = createFeedTickerSystem();
+  a.init?.(onApp(app));
+  feedTicker.setSlots(LINES_PC);
+  a.onEvents?.({ ticker: [kill("[ABC] Rook killed the Warden", 7), feed("1"), feed("2"), feed("3")] } as EventsMsg, onApp(app));
+  assert.deepEqual(feedTicker.get().map((l) => l.text), ["[ABC] Rook killed the Warden", "1", "2"]);
+  // The kill leaves the screen before the hop (a phone's single slot keeps the newest line); «3» waits.
+  feedTicker.setSlots(LINES);
+  assert.deepEqual(feedTicker.get().map((l) => l.text), ["2"]);
+  // The hop, as GameRenderer.switchRoom runs it: A's systems are disposed, B's are made and init on the same Application.
+  a.dispose();
+  const b = createFeedTickerSystem();
+  b.init?.(onApp(app));
+  assert.deepEqual(feedTicker.get().map((l) => l.text), ["2"], "the line on screen stays through the hop");
+  feedTicker.setSlots(LINES_PC);
+  assert.deepEqual(feedTicker.get().map((l) => l.text), ["2", "3"], "the waiting line too");
+  // W merges a second kill into the line the raider read before the hop: B's relay brings the revision — no news.
+  b.onEvents?.({ ticker: [kill("[ABC] Rook killed the Warden ×2", 7)] } as EventsMsg, onApp(app));
+  assert.deepEqual(feedTicker.get().map((l) => l.text), ["2", "3"], "a feed line that left the screen is not shown again after a hop");
+  b.dispose();
+  // Any other Application at init — a new raid, or a hop that fell back to a fresh renderer — starts empty.
+  const c = createFeedTickerSystem();
+  c.init?.(onApp({}));
+  assert.equal(feedTicker.get().length, 0);
+  c.onEvents?.({ ticker: [kill("[ABC] Rook killed the Warden ×2", 7)] } as EventsMsg, onApp({}));
+  assert.deepEqual(feedTicker.get().map((l) => l.text), ["[ABC] Rook killed the Warden ×2"]);
+  c.dispose();
+  feedTicker.setSlots(LINES);
+  feedTicker.clear();
+});
+
+test("the raid screen's HUD is the ticker's raid: its last <FeedTicker/> unmount clears the store; raidTickerUp() while one is up", () => {
+  assert.equal(raidTickerUp(), false, "the lobby: no raid ticker (the audio popover there has no `World feed in raid` row)");
+  const sys = createFeedTickerSystem();
+  sys.init?.(onApp({}));
+  const first = mountFeedTicker();
+  // React StrictMode (dev) mounts, unmounts and mounts again: one view is still up after the first unmount.
+  const second = mountFeedTicker();
+  assert.equal(raidTickerUp(), true);
+  sys.onEvents?.({ ticker: [tile("Boss is awake")] } as EventsMsg, onApp({}));
+  second();
+  second();
+  assert.equal(raidTickerUp(), true, "an unmount runs once");
+  assert.deepEqual(feedTicker.get().map((l) => l.text), ["Boss is awake"], "a view is still up: the raid goes on");
+  first();
+  assert.equal(raidTickerUp(), false);
+  assert.equal(feedTicker.get().length, 0, "the raid screen closed: nothing is left for the next raid");
+  sys.dispose();
 });
 
 test("a line's age counts from its event (the room's `a`), not from its arrival — HW §11.1's 10 s end to end", () => {
@@ -193,6 +261,9 @@ test("the renderer's registry creates the ticker system: an ev batch through it 
   } finally {
     for (const s of systems) s.dispose();
   }
+  // Dispose leaves the store (a hop's next room takes it over); the raid screen's end clears it.
+  assert.equal(feedTicker.get().length, 1);
+  mountFeedTicker()();
   assert.equal(feedTicker.get().length, 0);
 });
 

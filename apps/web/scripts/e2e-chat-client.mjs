@@ -6,7 +6,8 @@
  *   1. Guild panel → Chat (signed in, a member; /api/me, /api/guild and /api/chat/poll answered in the browser): the
  *      Guild channel in place with its lines and the input, no <form>; the polls report the Guild channel as read
  *      (`seen=guild:…`), its new lines too; on PC the dock left open on Global stays in view beside the panel, so its
- *      new Global line is read as well (no badge); on a phone Global (not on screen) is not.
+ *      new Global line is read as well (no badge); on a phone Global (not on screen) is not. On PC the lobby's audio
+ *      popover (the top bar's) has no `World feed in raid` row — that is the raid HUD's.
  *   2. Just joined: the first answers have no guild channel (the server's cached context) and the next poll hangs —
  *      the pane says `Loading guild chat…`, never `Join a guild…`, and asks again at once: the guild lines show long
  *      before the hanging poll would end.
@@ -313,6 +314,14 @@ for (const v of VIEWS) {
       await page.goto(`${base}/play`, { waitUntil: "domcontentloaded", timeout: 180_000 });
       const open = page.getByRole("button", { name: "Open chat" });
       await open.waitFor({ state: "visible", timeout: 120_000 });
+      // The lobby's top bar mounts the same audio popover as the raid HUD: `World feed in raid` is a raid row there only
+      // (in the lobby the dock's Chat settings hold the switch).
+      await page.locator('button[aria-label="Audio settings"]:visible').first().click();
+      const lobbyAudio = page.locator('[role="dialog"][aria-label="Audio settings"]');
+      const lobbyOpen = await lobbyAudio.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false);
+      check(lobbyOpen && (await lobbyAudio.getByLabel("World feed in raid").count()) === 0, `${v.name}: lobby — the audio popover has no World feed in raid row`);
+      await page.keyboard.press("Escape");
+      await lobbyAudio.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
       await open.click();
       await page.getByRole("tab", { name: /Global/ }).first().waitFor({ state: "visible", timeout: 20_000 });
       await page.waitForTimeout(1_500);
