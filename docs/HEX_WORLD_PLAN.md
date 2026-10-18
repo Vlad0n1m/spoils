@@ -2411,7 +2411,39 @@ WP-15, WP-16, WP-17-prep и ART).** Конфликтов нет: ветка от
 слитом дереве: `cron registry` — 17 задач, реестры сходятся (WP-8 cron-маршрутов не добавил); `host map` — 8 хостов,
 nginx совпадает; `schema-drift.sh --base hex-world` — `OK: no drift`; `idos shell` — `npm ci`, typecheck, отказы
 адреса с путём, сборка и проверки бандла — OK. Код не правился. Рестарт web **во время хопа** на стенде (хопы теперь
-есть — WP-8) остаётся открытым.
+есть — WP-8) оставался открытым — закрыт доделкой.
+**Доделка (WP-17-finish, 18.10; ветка `wp-17-finish` от `hex-world` `e540c1f2`, не влита, не выкачена).** Проверка и
+ревью финала были потеряны (обрыв сети после первого прохода), их сделала доделка: весь WP-17 сверен с планом по diff
+`7a05a226^1..7a05a226` и дереву `hex-world`. Compose (4 blue + 4 green с уникальными id, два web, `DATABASE_DIRECT_URL`,
+тома `replays`/`crash`, профиль `steppe`), nginx (`/hN/`, `spoils_web`, кэш `world_hex`), скрипты
+`migrate`/`bluegreen`/`maintenance`, preflight, сверка cron, оболочка и каждая `${VAR}` compose в `.env.example` — как в
+плане. Закрыто (решения §5 п. 800–803, по умолчанию):
+- *Стенд: рестарт web во время хопа* (`deploy/scripts/stand/host-crash.mjs`, `OPERATIONS.md` «Стенд хостов»):
+  зарегистрированный рейдер со снаряжением ходит через настоящие ворота T1 → T2 → T1 → T2 → T1 между `eu1-h1` и `eu1-h2`
+  с web, убитым между reserve и commit (сразу поднят — commit прошёл; лежит дольше `HOP.ABORT_AFTER_MS` — `aborted`,
+  рейдер у ворот со всем, второй проход) и между commit и arrive (B забрал хоп сам, rejoin привёл в B), затем в тайл,
+  переехавший на green-хост `eu1-h1b` на своём вайпе (`world_tiles.next_host_id`, как пишет `bluegreen.sh move`) — ворота
+  blue → green. Каждый хоп `arrived` ровно один раз, 3 строки `hop` журнала на хоп, без `hop_dropped`, ни одной void.
+  Проверки падения хостов не берут комнаты, чей цикл вайпается внутри проверки. Два прогона — все проверки OK.
+- *Строка ленты окна* (п. 801): вид `maintenance` (`chat.ts`, `maintenanceFeedFields`), минута мира пишет его раз на окно
+  с `bannerFrom` (`lib/maintenance/feed.ts`); HW §11.1 перечисляет вид. Тест — `hex-world.test.ts`.
+- *Ворота окна* (п. 800): спека и код расходились (HW §15 шаг 3 — «кольцом ниже или T1↔T1», HW §7 и код — «только в
+  T1»), выбрано правило §15: кольцо 3 больше не остаётся без ворот на всё окно. `drainGateOpen` в shared — один для
+  хоста и reserve W; тесты — `sim/gates.test.ts` (кольцо 2 и край), `world-rules.test.ts` (с любого тайла цепочка
+  открытых ворот доходит до T1), `hop.test.ts` — reserve кольцом выше и по кольцу отказан, внутрь и T1↔T1 проходит
+  (тест интерфейса WP-8 «reserve в тайл кольцом выше отказан», которого не было).
+- *Лобби окна* (п. 802): `join-gate.ts` звал `findAdmin` без эпохи сессии — админ после «Log out everywhere» не проходил
+  смоук на Steppe-пути; `hexJoin` смотрел голую роль и отвечал своей фразой без `maintenanceAt`. Теперь одна проверка
+  `lobbyAdmin` (`lib/maintenance/admin.ts`, `Caller.epoch`) и одно тело 503. Тесты — `maintenance-routes.test.ts`.
+- *Устаревшие строки*: `OPERATIONS.md` («хопы — WP-8, ещё не влит»), `SCALING.md` §11.3 (строка стенда и числа WP-6:
+  6,9 МБ / ~52 мс), этот раздел («хопов ещё нет»); добавлена строка «Готово, когда».
+- *Прогоны* (база `extract_test_wp_17_finish`, стенд — `extract_test_wp_17_finish_stand`): `pnpm shared:build && pnpm
+  typecheck` — чисто; shared 605/605; game server 546/546 (в `scripts/ci.sh` первый прогон 545/546 — таймаут spectate в
+  `rooms.test.ts` при load average 20–30 на общей машине, объявленный повтор CI — 546/546); web — все 190 файлов
+  `src/**/*.test.ts` одним прогоном, 2 355/2 355; `pnpm test:infra` — 143/143 и 52/52, e2e nginx в docker не пропущены
+  (первый прогон под той же нагрузкой — 8 скриптов упёрлись в 60-секундный таймаут теста, повтор чистый); шаги CI
+  `cron registry` (17 задач), `host map` (8 хостов, nginx совпадает), `schema drift --base hex-world` (`OK: no drift`),
+  `idos shell` (`dist` 17,7 МБ) — OK; стенд — два прогона, все проверки OK (73 во втором). Миграций нет.
 **Зависит от:** подготовка (compose, nginx, скрипты миграций и окна, CI дрейфа) — ни от чего; финал (4 хоста по тайлам,
 blue/green, сверка cron) — от WP-7. **Параллельно с:** волна 3 — WP-6, WP-7 (только `docker-compose.yml`, nginx, скрипты,
 `OPERATIONS.md`, `SCALING.md`); волна 5 — WP-10, WP-14 (клиент), WP-16.
