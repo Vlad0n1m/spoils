@@ -507,14 +507,14 @@ deploy/scripts/maintenance.sh cancel
 
   | Фаза | Когда | Что происходит |
   |---|---|---|
-  | `announced` | с `bannerFrom` | баннер на `/play` и в оболочке iDos (`components/maintenance-banner.tsx`, `GET /api/maintenance`); минута мира W (cron `world-event-plan`) пишет в ленту и Global всех серверов `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — раз на окно (`lib/maintenance/feed.ts`, план §5 п. 801) |
+  | `announced` | с `bannerFrom` | баннер на `/play` и в оболочке iDos (`components/maintenance-banner.tsx`, `GET /api/maintenance`); минута мира W (cron `world-event-plan`) пишет в ленту и Global всех серверов `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — раз на окно (`lib/maintenance/feed.ts`, план §5 п. 901) |
   | `closing` | с `lobbyCloseAt` | `POST /api/world/join` пускает только rejoin активного входа и админов (`lib/maintenance/admin.ts`: роль `admin`, без бана, сессия не старше `users.session_epoch`); остальным — 503 `maintenance` с фразой для игрока и `maintenanceAt` (старые клиенты показывают фразу как есть; тело одно на Steppe и в гексах) |
   | `deploying` | с `at` до `cancel` | лобби закрыто так же, админы делают смоук |
 
   Гекс-мир в `closing` по HW §15 (кто и как это читает — план §5 п. 115, по умолчанию):
   - тайлы после своего вайпа не открываются (WP-7);
   - ворота открыты только в тайл кольцом ниже и T1↔T1 (`drainGateOpen`; остальные — `GATE_STATE.DRAIN`, reserve W
-    отказывает; с кольца 3 путь к T1 — через кольцо 2; план §5 п. 800);
+    отказывает; с кольца 3 путь к T1 — через кольцо 2; план §5 п. 900);
   - в рейде показывается `Maintenance in 45:00 — leave through T1` (WP-9);
   - строка ленты `maintenance` (с `bannerFrom`, см. таблицу) доходит и в рейд бегущей строкой, если её застали хосты;
   - сервер в `/api/world/servers` — `maintenance` (WP-7).
@@ -643,7 +643,7 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
 green-двойник хоста одного тайла (`eu1-h1b`, `/h1b`). Часы мира сдвинуты так, чтобы лобби T1 было открыто весь прогон, а
 выбранный T2 рядом с T1 вайпнулся через 8–14 минут: на него заранее пишется переезд, как его пишет `bluegreen.sh move`
 (`world_tiles.next_host_id`), и на своём вайпе тайл открывается на green. Хосты стенда запущены с `GAME_TEST_HOOKS=1`:
-рейдер встаёт в полукруг ворот хуком `dev_hook tp`, а не идёт к ним (план §5 п. 803). Проверки:
+рейдер встаёт в полукруг ворот хуком `dev_hook tp`, а не идёт к ним (план §5 п. 903). Проверки:
 1. рестарт web при живых комнатах: ни одна комната не void, гость в рейде, heartbeat обоих хостов вернулся;
 2. хопы зарегистрированного ветерана со снаряжением через настоящие ворота по WebSocket (`C2S.GATE`, `TRANSIT` + 4106,
    транзит-тикет в B):

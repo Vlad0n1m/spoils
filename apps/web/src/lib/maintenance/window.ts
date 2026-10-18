@@ -9,7 +9,7 @@
  *   announced  bannerFrom ≤ now < lobbyCloseAt: the banner on /play (components/maintenance-banner.tsx);
  *   closing    lobbyCloseAt ≤ now < at: the lobby is closed (only rejoins and admins get in), the old
  *              world drains — hex world: tiles do not reopen after their wipe (WP-7), gates open only one
- *              ring inward or T1 ↔ T1 (drainGateOpen in @extract/shared, WP-8; plan §5 p. 800), raiders see
+ *              ring inward or T1 ↔ T1 (drainGateOpen in @extract/shared, WP-8; plan §5 p. 900), raiders see
  *              maintenanceLabel (WP-9);
  *   deploying  now ≥ at until `maintenance.sh cancel`: the new release goes live; the lobby stays
  *              closed for everyone but admins (the smoke test), tiles open normally again.

@@ -11,7 +11,9 @@
   (CI и проверка пакета перед вливанием: каждая новая миграция — дважды). `DATABASE_DIRECT_URL` — прямой DSN для LISTEN чата. Окно обслуживания — ключ `economy_params.maintenance`.
   Его пишет `maintenance.sh`, читает web (`lib/maintenance/window.ts`, план §5 п. 111): баннер с T−24 ч, с T−55 мин вход
   из лобби закрыт для всех, кроме rejoin и админов, до `cancel`; мир гексов читает тот же разбор (`lib/world/flags.ts`),
-  а минута мира с `bannerFrom` пишет в ленту всех серверов строку `maintenance` (раз на окно, план §5 п. 801).
+  а минута мира с `bannerFrom` пишет в ленту всех серверов строку `maintenance` (раз на окно, план §5 п. 901). Фазу все
+  читатели берут по часам мира `worldNow()` (в production — настенные, п. 904); rejoin живого входа и `cancel` покрыты
+  тестами и на Steppe, и в гексах.
   Ветка `wp-17-maintenance-web` влита в `hex-world` финалом WP-17 (18.10), в `main` — ещё нет (до первого окна на
   Steppe). Без читателя `maintenance.sh schedule` отказывает (`--without-reader` — только объявление).
   `DATABASE_DIRECT_URL` читает шина чата WP-14; preflight web в production его требует. Режим `migrate` `rollback`
