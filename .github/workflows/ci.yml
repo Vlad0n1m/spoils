@@ -1,6 +1,7 @@
 # CI of every PR and of pushes to main / hex-world (HEX_WORLD_PLAN §0.2, §0.4, WP-17): typecheck,
-# package tests, infra tests, the cron registry, the game host map (compose ↔ nginx) and the schema drift
-# check against the PR's base. Everything runs in scripts/ci.sh, which also runs locally.
+# package tests, infra tests, the cron registry, the game host map (compose ↔ nginx), the schema drift
+# check against the PR's base and the iDos shell (typecheck and release build). Everything runs in
+# scripts/ci.sh, which also runs locally.
 name: ci
 
 on:

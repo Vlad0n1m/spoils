@@ -62,6 +62,10 @@ step "cron registry"   node scripts/ci/cron-registry.mjs
 # declares — the same set the deploy scripts resolve (deploy/scripts/lib.sh compose_profiles).
 step "host map"        bash deploy/scripts/host-map.sh
 step "schema drift"    bash scripts/db/schema-drift.sh ${BASE_ARGS[@]+"${BASE_ARGS[@]}"}
+# The iDos shell (deploy/idos-shell, outside the workspace: own npm and lockfile): npm ci when it has no
+# node_modules, its typecheck with the web code it bundles, the refusal of a game server URL with a host path,
+# and a release build whose bundle carries the maintenance banner and the bare wss://game.spoils.gg.
+step "idos shell"      node scripts/ci/idos-shell.mjs
 
 if [ "$STEPS_RUN" -eq 0 ]; then
   echo "ci.sh: no step named \"$ONLY\"" >&2

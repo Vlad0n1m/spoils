@@ -15,8 +15,9 @@ import { shellGameServerUrl } from "./game-server-url";
  * sessions, /api/idos/*), and the Title's Blockchain.IframeConnectHosts must allow both hosts.
  * Hex world (HW §5.4): VITE_SPOILS_GAME_SERVER_URL is the bare origin of the world server's hosts, never a
  * host path — the client joins `${origin}/h1` … `/h4b` from the join answer (game-server-url.ts; the build
- * refuses a path, a non-ws URL and ws:// to a public host). One hostname for all hosts, so
- * IframeConnectHosts does not change when hosts or colours do.
+ * refuses a path, a non-ws URL and ws:// to a public host). One hostname for all hosts of a world server, so
+ * IframeConnectHosts does not change when hosts or colours do; a second world server has its own hostname, which
+ * the client gets from /api/game-server?world= (GAME_SERVER_URL_BY_WORLD) — this value is eu1's fallback.
  *
  *   npm run build:zip            # dist/ + build.zip for spoils.gg / game.spoils.gg, Titles 8YECHSD4(-DEV)
  *   VITE_SPOILS_API_URL=http://localhost:3001 VITE_SPOILS_GAME_SERVER_URL=ws://localhost:2567 npm run build
