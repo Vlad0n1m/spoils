@@ -46,6 +46,7 @@ import { awardRows } from "../season/award";
 import { seasonAt, type SeasonInfo } from "../season/config";
 import type { PointRowDraft } from "../season/points";
 import { memberRow } from "./members";
+import { journalUnits, unitKeys } from "../world/resource-journal";
 import type { GuildErrCode } from "./types";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
@@ -325,9 +326,11 @@ export async function donate(db: Db, userId: string, body: { requestId: string; 
     }
     for (const ev of [...new Set(take.map((x) => x.j.u.eventId))]) {
       const seqs = take.filter((x) => x.j.u.eventId === ev).map((x) => x.j.u.seq);
-      await tx.execute(sql`
+      const up = await tx.execute<{ event_id: string; seq: number }>(sql`
         update resource_units set state = 'donated', owner = null, donation_id = ${Number(id)}, updated_at = ${new Date(now)}
-        where event_id = ${ev}::uuid and seq = any(${`{${seqs.join(",")}}`}::int[]) and state = 'in_stash' and owner = ${me}::uuid`);
+        where event_id = ${ev}::uuid and seq = any(${`{${seqs.join(",")}}`}::int[]) and state = 'in_stash' and owner = ${me}::uuid
+        returning event_id::text as event_id, seq`);
+      await journalUnits(tx, unitKeys(up.rows), { reason: "donate", from: "in_stash", to: "donated", userId: me, ref: String(id) }, new Date(now));
     }
     await tx.execute(sql`
       insert into guild_base_store (guild_id, resource, bp, updated_at) values (${guildId}::uuid, ${body.resource}, ${bp}, ${new Date(now)})

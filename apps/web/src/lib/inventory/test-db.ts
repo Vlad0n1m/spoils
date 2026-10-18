@@ -100,7 +100,7 @@ export async function resetDb(db: Db): Promise<void> {
     guild_pending_actions, guild_tag_holds, guild_designs, guild_slots, guild_cosmetic_orders, guild_top10_marks,
     world_servers, world_tiles, world_tile_open, room_heartbeats, seat_claims, tile_evac_uses, world_fill_samples, world_metrics,
     raid_hops, raid_legs, raid_kills, raid_boss_hits,
-    world_events, world_event_participants, resource_units
+    world_events, world_event_participants, resource_units, resource_unit_events, resource_listings
     restart identity cascade`);
   // WP-11: the seasons a test wrote are gone — drop the process cache of lib/season/config.ts too.
   resetSeasonCache();

@@ -13,7 +13,8 @@
  *   end       applyEnd: every in_raid unit of the room → destroyed (`expire` the ones the room says expired, else `mia`);
  *   crash     void-orphans (voidRaidTx): every in_raid unit of the room → `void`, its event → VOID.
  * Donations (lib/guild/donate.ts) take in_stash units → donated; the guild storage would set clean = false forever.
- * Event invariant (lib/admin/invariants/resources.ts): Σ states = count(*) ≤ cap.
+ * Every move is journaled next to its UPDATE (resource_unit_events, ./resource-journal.ts: HW §9.11 «каждая seq: выдача,
+ * match_id, цепочка acq, судьба»). Event invariant (lib/admin/invariants/resources.ts): Σ states = count(*) ≤ cap.
  *
  * DONE (POST /api/world/event-summary): the room's EventLedger lands here — world_events.state DONE with its end
  * state, the participants (one row per side) with `contested` decided by W (contestedFor over the hits of the summary
@@ -49,6 +50,7 @@ import { sendAlert } from "../integrity/alert";
 import { postFeedSafe } from "./feed-post";
 import { revealSeed } from "./event-planner";
 import { stashResources } from "./resource-stash";
+import { journalUnits, unitKeys } from "./resource-journal";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -128,7 +130,10 @@ export async function mintResources(db: Db, req: ResourceMintRequest, now: numbe
         values (${ev.id}::uuid, ${u.seq}, ${ev.worldId}, ${res.def}, ${res.w}, 'in_raid', ${req.matchId}::uuid, ${u.userId}::uuid,
           ${uuidOrNull(u.guildId)}::uuid, ${uuidOrNull(u.entryId)}::uuid, ${new Date(now)})
         on conflict (event_id, seq) do nothing`);
-      written += ins.rowCount ?? 0;
+      if ((ins.rowCount ?? 0) > 0) {
+        written++;
+        await journalUnits(tx, [{ eventId: ev.id, seq: u.seq }], { reason: "mint", from: null, to: "in_raid", userId: u.userId, matchId: req.matchId, ref: req.matchId.toLowerCase() }, new Date(now));
+      }
     }
     await tx.execute(sql`
       update world_events set match_id = coalesce(match_id, ${req.matchId}::uuid),
@@ -156,6 +161,7 @@ async function insertMissing(tx: Tx, s: ResStack, worldId: string, set: { state:
       on conflict (event_id, seq) do nothing`);
     if ((ins.rowCount ?? 0) > 0) out.push(q);
   }
+  await journalUnits(tx, out.map((q) => ({ eventId: ev.id, seq: q })), { reason: "mint_late", from: null, to: set.state, userId: s.mu, matchId: set.matchId, ref: (set.matchId ?? "stash").toLowerCase() }, now);
   return out;
 }
 
@@ -175,6 +181,7 @@ export async function hopResources(tx: Tx, a: { fromMatch: string; toMatch: stri
       where event_id = ${s.ev}::uuid and seq = any(${intArr(s.seqs)}::int[]) and state = 'in_raid' and match_id = ${a.fromMatch}::uuid
       returning seq`);
     const done = new Set(up.rows.map((r) => Number(r.seq)));
+    await journalUnits(tx, [...done].map((q) => ({ eventId: s.ev, seq: q })), { reason: "hop", from: "in_raid", to: "in_raid", userId: s.mu, matchId: a.toMatch, ref: a.hopId }, now);
     const rest = s.seqs.filter((q) => !done.has(q));
     const ins = rest.length ? await insertMissing(tx, { ...s, seqs: rest }, a.worldId, { state: "in_raid", matchId: a.toMatch }, now) : [];
     moved += done.size + ins.length;
@@ -248,6 +255,8 @@ export async function extractResources(
       returning seq`);
     const done = new Set(up.rows.map((r) => Number(r.seq)));
     let n = done.size;
+    const move = { reason: "extract", from: "in_raid", to: "in_stash", userId: report.userId, matchId: report.matchId, ref: (uuidOrNull(report.entryId) ?? report.matchId).toLowerCase(), acq } as const;
+    await journalUnits(tx, [...done].map((q) => ({ eventId: s.ev, seq: q })), move, now);
     const rest = s.seqs.filter((q) => !done.has(q));
     if (rest.length && worldId) {
       // The mint post never landed (the host buffered it, HW §9.12): the row is written here, already stashed.
@@ -258,6 +267,7 @@ export async function extractResources(
           where event_id = ${s.ev}::uuid and seq = any(${intArr(ins)}::int[]) and state = 'in_raid' and match_id = ${report.matchId}::uuid
           returning seq`);
         n += up2.rows.length;
+        await journalUnits(tx, up2.rows.map((r) => ({ eventId: s.ev, seq: Number(r.seq) })), move, now);
       }
       refused += rest.length - ins.length;
     } else refused += rest.length;
@@ -272,10 +282,12 @@ export async function breakResources(tx: Tx, matchId: string, broken: ReadonlyAr
   let n = 0;
   for (const b of broken) {
     if (!uuidRe.test(b.ev) || b.seqs.length === 0) continue;
-    const up = await tx.execute(sql`
+    const up = await tx.execute<{ event_id: string; seq: number }>(sql`
       update resource_units set state = 'destroyed', end_reason = 'break', match_id = null, updated_at = ${now}
-      where event_id = ${b.ev}::uuid and seq = any(${intArr(b.seqs)}::int[]) and state = 'in_raid' and match_id = ${matchId}::uuid`);
-    n += up.rowCount ?? 0;
+      where event_id = ${b.ev}::uuid and seq = any(${intArr(b.seqs)}::int[]) and state = 'in_raid' and match_id = ${matchId}::uuid
+      returning event_id::text as event_id, seq`);
+    n += up.rows.length;
+    await journalUnits(tx, unitKeys(up.rows), { reason: "break", from: "in_raid", to: "destroyed", matchId, ref: matchId.toLowerCase() }, now);
   }
   return n;
 }
@@ -285,14 +297,18 @@ export async function endRoomResources(tx: Tx, matchId: string, expired: Readonl
   let ex = 0;
   for (const e of expired) {
     if (!uuidRe.test(e.ev) || e.seqs.length === 0) continue;
-    const up = await tx.execute(sql`
+    const up = await tx.execute<{ event_id: string; seq: number }>(sql`
       update resource_units set state = 'destroyed', end_reason = 'expire', match_id = null, updated_at = ${now}
-      where event_id = ${e.ev}::uuid and seq = any(${intArr(e.seqs)}::int[]) and state = 'in_raid' and match_id = ${matchId}::uuid`);
-    ex += up.rowCount ?? 0;
+      where event_id = ${e.ev}::uuid and seq = any(${intArr(e.seqs)}::int[]) and state = 'in_raid' and match_id = ${matchId}::uuid
+      returning event_id::text as event_id, seq`);
+    ex += up.rows.length;
+    await journalUnits(tx, unitKeys(up.rows), { reason: "expire", from: "in_raid", to: "destroyed", matchId, ref: matchId.toLowerCase() }, now);
   }
-  const mia = await tx.execute(sql`
+  const mia = await tx.execute<{ event_id: string; seq: number }>(sql`
     update resource_units set state = 'destroyed', end_reason = 'mia', match_id = null, updated_at = ${now}
-    where state = 'in_raid' and match_id = ${matchId}::uuid`);
+    where state = 'in_raid' and match_id = ${matchId}::uuid
+    returning event_id::text as event_id, seq`);
+  await journalUnits(tx, unitKeys(mia.rows), { reason: "mia", from: "in_raid", to: "destroyed", matchId, ref: matchId.toLowerCase() }, now);
   // The room's plan that never started (the room ended first, no unit minted): VOID now, not at the sweep.
   const never = await tx.execute<VoidedRow>(sql`
     update world_events set state = 'VOID', end_state = 'never_ran', done_at = ${now}
@@ -300,7 +316,7 @@ export async function endRoomResources(tx: Tx, matchId: string, expired: Readonl
       and not exists (select 1 from resource_units u where u.event_id = world_events.id)
     returning ${VOIDED_COLS}`);
   await revealVoided(tx, never.rows);
-  return { expired: ex, mia: mia.rowCount ?? 0 };
+  return { expired: ex, mia: mia.rows.length };
 }
 
 /**
@@ -350,15 +366,17 @@ async function revealVoided(q: Q, rows: readonly VoidedRow[]): Promise<void> {
 
 /** A room that crashed (void-orphans): its units → void; its event → VOID (units in other rooms and stashes stay). */
 export async function voidRoomResources(tx: Tx, matchId: string, now: Date): Promise<{ units: number; events: number }> {
-  const u = await tx.execute(sql`
+  const u = await tx.execute<{ event_id: string; seq: number }>(sql`
     update resource_units set state = 'void', end_reason = 'void', match_id = null, updated_at = ${now}
-    where state = 'in_raid' and match_id = ${matchId}::uuid`);
+    where state = 'in_raid' and match_id = ${matchId}::uuid
+    returning event_id::text as event_id, seq`);
+  await journalUnits(tx, unitKeys(u.rows), { reason: "void", from: "in_raid", to: "void", matchId, ref: matchId.toLowerCase() }, now);
   const e = await tx.execute<VoidedRow>(sql`
     update world_events set state = 'VOID', end_state = 'crash', done_at = ${now}, ${MINTED_FROM_BOOK}
     where match_id = ${matchId}::uuid and state not in ('DONE', 'VOID')
     returning ${VOIDED_COLS}`);
   await revealVoided(tx, e.rows);
-  return { units: u.rowCount ?? 0, events: e.rows.length };
+  return { units: u.rows.length, events: e.rows.length };
 }
 
 /** Units of a session voided in room `matchId` (a corrupt hop, HW §7.6 step 8) → void. */
@@ -366,10 +384,12 @@ export async function voidUnits(tx: Tx, matchId: string, res: ReadonlyArray<{ ev
   let n = 0;
   for (const r of res) {
     if (!uuidRe.test(r.ev) || r.seqs.length === 0) continue;
-    const up = await tx.execute(sql`
+    const up = await tx.execute<{ event_id: string; seq: number }>(sql`
       update resource_units set state = 'void', end_reason = 'void', match_id = null, updated_at = ${now}
-      where event_id = ${r.ev}::uuid and seq = any(${intArr(r.seqs)}::int[]) and state = 'in_raid' and match_id = ${matchId}::uuid`);
-    n += up.rowCount ?? 0;
+      where event_id = ${r.ev}::uuid and seq = any(${intArr(r.seqs)}::int[]) and state = 'in_raid' and match_id = ${matchId}::uuid
+      returning event_id::text as event_id, seq`);
+    n += up.rows.length;
+    await journalUnits(tx, unitKeys(up.rows), { reason: "void", from: "in_raid", to: "void", matchId, ref: matchId.toLowerCase() }, now);
   }
   return n;
 }

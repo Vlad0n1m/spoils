@@ -183,4 +183,13 @@ describe("WP-10 resources on the raid result (HW §9.8)", () => {
     assert.equal(stashResourceLabel("oil", 24, 24), "24 Oil barrels · 24 BP");
     assert.equal(stashResourceLabel("gold", 1, 4, 3), "1 Gold bar · 4 BP · 3 on the market");
   });
+
+  it("the stash row says how many are the raider's own to donate and by when (P-4 p. 4); nothing once the deadline passed", async () => {
+    const { stashDonateByLabel } = await import("@extract/shared");
+    const by = Date.UTC(2026, 9, 23, 0, 0);
+    assert.equal(stashDonateByLabel(12, by, by - 1), "12 yours to donate by Oct 23");
+    assert.equal(stashDonateByLabel(12, by, by + 1), null);
+    assert.equal(stashDonateByLabel(0, by, by - 1), null);
+    assert.equal(stashDonateByLabel(5, null, 0), null);
+  });
 });

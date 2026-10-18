@@ -93,7 +93,7 @@ test("list: RES_MARKET bounds, enough units, a wallet; the units that would not 
   assert.deepEqual(await unitStates(seller.id), [["in_stash", 6], ["listed", 6]]);
   // The stash shows them: 6 in the stash (all his own), 6 on the market.
   const st = await getStash(db, seller.id, NOW);
-  assert.deepEqual(st!.resources, [{ resource: "oil", def: "res_oil", units: 6, bp: 6, own: 6, listed: 6 }]);
+  assert.deepEqual(st!.resources, [{ resource: "oil", def: "res_oil", units: 6, bp: 6, own: 6, listed: 6, donateBy: null }]);
   // The open lots limit counts gear and resources together.
   await db.execute(sql`update users set level = 50 where id = ${seller.id}`);
   for (let i = 0; i < P2P.MAX_ACTIVE - 1; i++) {
@@ -143,7 +143,7 @@ test("cancel and lazy expiry give the units back; a lot can be bought once: the 
   assert.ok(rows.rows.every((u) => u.clean === false && u.extracted_by === seller.id && u.listing_id === null));
   const lot = await db.execute<{ status: string; buyer_id: string }>(sql`select status, buyer_id::text as buyer_id from resource_listings where id = ${c.listingId}::uuid`);
   assert.deepEqual(lot.rows[0], { status: "sold", buyer_id: buyer.id });
-  assert.deepEqual((await getStash(db, buyer.id, NOW))!.resources, [{ resource: "oil", def: "res_oil", units: 12, bp: 12, own: 0, listed: 0 }]);
+  assert.deepEqual((await getStash(db, buyer.id, NOW))!.resources, [{ resource: "oil", def: "res_oil", units: 12, bp: 12, own: 0, listed: 0, donateBy: null }]);
   assert.equal((await myResourceLots(db, seller.id, 50, NOW)).find((l) => l.id === c.listingId)!.status, "sold");
   assert.deepEqual(await reserveResourceLot(db, buyer.id, c.listingId, { cfg: CFG, now: () => NOW }), { ok: false, code: "gone" });
 });

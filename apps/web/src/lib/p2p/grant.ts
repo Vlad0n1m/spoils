@@ -10,6 +10,7 @@ import { sql } from "drizzle-orm";
 import type { Tx } from "../inventory/db";
 import { applyMove, isUuid, lockItem } from "../inventory/transition";
 import type { GrantIntent } from "../spoils-pay/grants";
+import { journalUnits, unitKeys } from "../world/resource-journal";
 
 export const P2P_REASON = "p2p";
 /** WP-10: a resource lot of the market (lib/p2p/resource-lots.ts), the same rails; handled by grantResourceLot. */
@@ -57,10 +58,12 @@ export async function grantResourceLot(tx: Tx, intent: GrantIntent): Promise<Rec
   if (!l) throw new Error("p2p_res: lot not found");
   if (l.status !== "active") throw new Error(`p2p_res: lot is ${l.status}`);
   if (l.intent_id !== intent.id.toLowerCase() || l.reserved_by !== intent.userId.toLowerCase()) throw new Error("p2p_res: lot is not reserved by this payment");
-  const up = await tx.execute(sql`
+  const up = await tx.execute<{ event_id: string; seq: number }>(sql`
     update resource_units set state = 'in_stash', owner = ${intent.userId}::uuid, listing_id = null, clean = false, updated_at = now()
-    where listing_id = ${l.id}::uuid and state = 'listed' and owner = ${l.seller_id}::uuid`);
-  if ((up.rowCount ?? 0) !== Number(l.units)) throw new Error(`p2p_res: ${up.rowCount ?? 0} of ${l.units} units still listed`);
+    where listing_id = ${l.id}::uuid and state = 'listed' and owner = ${l.seller_id}::uuid
+    returning event_id::text as event_id, seq`);
+  if (up.rows.length !== Number(l.units)) throw new Error(`p2p_res: ${up.rows.length} of ${l.units} units still listed`);
+  await journalUnits(tx, unitKeys(up.rows), { reason: "buy", from: "listed", to: "in_stash", userId: intent.userId, ref: l.id }, new Date());
   await tx.execute(sql`update resource_listings set status = 'sold', buyer_id = ${intent.userId}::uuid, closed_at = now() where id = ${l.id}::uuid`);
   return { listingId: l.id, units: Number(l.units), sellerId: l.seller_id };
 }

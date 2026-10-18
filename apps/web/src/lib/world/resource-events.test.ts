@@ -23,6 +23,7 @@ import {
   SEASON_RULES,
   TILE,
   decidePlan,
+  donateDeadline,
   eventCapUnits,
   hexLayout,
   planDrawOf,
@@ -56,8 +57,14 @@ import {
   hopResources,
   mintResources,
   resourceStash,
+  stashResources,
   voidRoomResources,
 } from "./resource-events";
+import { unitHistory } from "./resource-journal";
+import { createResourceLot, reserveResourceLot } from "../p2p/resource-lots";
+import { P2P_RES_REASON, grantResourceLot, p2pRefId } from "../p2p/grant";
+import type { SpoilsPayConfig } from "../spoils-pay/config";
+import { Keypair } from "@solana/web3.js";
 import { worldServer } from "./world-state";
 import { donate, donateState, donateWindow } from "../guild/donate";
 import { resourceScore } from "../season/resource-score";
@@ -948,5 +955,134 @@ describe("P-4 one condition at a time, A-15 at DONE, the book's equation, the pl
     const st = await eventStatsByServer(db, { startsAt: NOW - DAY, endsAt: null });
     assert.deepEqual(st.servers.map((x) => [x.server, x.planned, x.minted]), [[W, 1, 18]], "the boss row and the VOID one are not planned resource events; 10 + 8 minted");
     assert.equal(st.servers[0]!.extractedShare, 9 / 18);
+  });
+});
+
+// ---------------------------------------------------------------- third pass (20.10): the market at the donation, the journal, the deadline
+
+describe("P-4 p. 1 through the market, the book's journal (HW §9.11), resource_stash_v's deadline (HW §9.9)", () => {
+  const CFG: SpoilsPayConfig = {
+    mint: "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    rpcUrl: "http://fake", seasonId: "ts1", wallets: { owner: Keypair.generate().publicKey.toBase58(), pool: Keypair.generate().publicKey.toBase58() },
+  };
+
+  /** Seller lists `n` oil, buyer reserves the lot, the `p2p_res` grant moves them (the payment itself is resource-lots.test.ts's). */
+  async function buyLot(seller: string, buyer: string, n: number, at: Date): Promise<string> {
+    for (const id of [seller, buyer]) await db.execute(sql`update users set wallet_pubkey = ${Keypair.generate().publicKey.toBase58()} where id = ${id}::uuid`);
+    const lot = await createResourceLot(db, seller, { resource: "oil", units: n, price: n * 10 }, { sellUnlockLevel: 1, now: at });
+    assert.ok(lot.ok, JSON.stringify(lot));
+    const rs = await reserveResourceLot(db, buyer, lot.listingId, { cfg: CFG, now: () => at });
+    assert.ok(rs.ok, JSON.stringify(rs));
+    const row = await db.execute<{ reserve_n: number }>(sql`select reserve_n from resource_listings where id = ${lot.listingId}::uuid`);
+    await db.transaction((tx) =>
+      grantResourceLot(tx, { id: rs.intent.id, userId: buyer, reason: P2P_RES_REASON, refId: p2pRefId(lot.listingId, Number(row.rows[0]!.reserve_n)), seasonId: "ts1", amountBase: 0n }),
+    );
+    return lot.listingId;
+  }
+
+  test("P-4 p. 1: units the donor bought on the market — never carried out by him — build the base and score 0 (foreign_resource), the seller's own score", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const sel = await crew("SEL", 3, m, T3.key);
+    const buy = await crew("BUY", 3, m, T3.key);
+    // The seller carries out 15 of his own; the event is contested for both guilds (both are qualified rivals).
+    await carry(ev, m, sel, 0, 1, 15);
+    await finishEvent(db, summaryOf(ev, m, [side(sel.g, 15), side(buy.g, 0)], [
+      { from: sel.g, to: buy.g, dmg: 150, fromCanContest: true },
+      { from: buy.g, to: sel.g, dmg: 120, fromCanContest: true },
+    ]), NOW);
+    // The buyer — in a guild, contested for it too — buys 10 of them and donates all 10.
+    const lot = await buyLot(sel.members[0]!, buy.members[0]!, 10, new Date(NOW + MIN));
+    const w = (await donateWindow(db, buy.members[0]!, NOW + 2 * MIN))!;
+    assert.deepEqual(w.rows.map((r) => [r.resource, r.units, r.counted, r.baseOnly]), [["oil", 10, 0, 10]], "the window: Base only");
+    const d = await donate(db, buy.members[0]!, { requestId: rid(), resource: "oil", units: 10 }, NOW + 2 * MIN);
+    assert.ok(d.ok);
+    assert.deepEqual([d.units, d.bp, d.scoredUnits, d.points], [10, 10, 0, 0]);
+    const rows = await points(buy.members[0]!);
+    assert.ok(rows.every((r) => r.points === 0 && r.reason === "foreign_resource"), JSON.stringify(rows));
+    const store = await db.execute<{ bp: string }>(sql`select bp from guild_base_store where guild_id = ${buy.g}::uuid and resource = 'oil'`);
+    assert.equal(Number(store.rows[0]!.bp), 10, "the base still gets the BP");
+    // The same rule on the seller's side: his own 5 left in the stash score in full (5 × 1 × 3 × 1.0).
+    const s = await donate(db, sel.members[0]!, { requestId: rid(), resource: "oil", units: 5 }, NOW + 3 * MIN);
+    assert.ok(s.ok);
+    assert.equal(s.points, 15);
+    // The bought unit's journal: mint → extract (by the seller, with its acq) → list → buy → donate.
+    const bought = await db.execute<{ seq: number }>(sql`select seq from resource_unit_events where event_id = ${ev}::uuid and reason = 'buy' order by seq limit 1`);
+    const h = await unitHistory(db, ev, Number(bought.rows[0]!.seq));
+    assert.deepEqual(h.map((x) => `${x.reason}:${x.from ?? "-"}>${x.to}`), ["mint:->in_raid", "extract:in_raid>in_stash", "list:in_stash>listed", "buy:listed>in_stash", "donate:in_stash>donated"]);
+    assert.deepEqual([h[3]!.ref, h[3]!.userId, h[4]!.userId], [lot, buy.members[0]!, buy.members[0]!]);
+    assert.deepEqual([h[1]!.userId, h[1]!.acq], [sel.members[0]!, ["mint"]]);
+    for (const c of resourceChecks) assert.equal((await db.transaction((tx) => c.run(tx))).count, 0, c.key);
+  });
+
+  test("the journal follows every move — mint, hop A → B, extract, break, the room's end, a crash, a late mint — once each, and the nightly check finds a gap", async () => {
+    await world();
+    const t3 = L.tiles.filter((x) => x.tier === 3);
+    const a = await room(t3[0]!.key);
+    const b = await room(t3[1]!.key);
+    const ev = await eventRow(t3[0]!.key);
+    const u = await user();
+    const en = await entry(u, a, null, t3[0]!.key);
+    const seqs = await mint(ev, a, { id: u, entry: en, guild: null }, 1, 6);
+    // A replayed mint journals nothing more.
+    await mint(ev, a, { id: u, entry: en, guild: null }, 1, 6);
+    const hopId = randomUUID();
+    await db.transaction((tx) => hopResources(tx, { fromMatch: a, toMatch: b, worldId: W, hopId }, [stack(ev, [...seqs, 7], u, null)], new Date(NOW)));
+    // seq 7 had no row (its mint still buffered): written in B as mint_late.
+    await db.transaction((tx) => breakResources(tx, b, [{ ev, seqs: [1] }], new Date(NOW)));
+    assert.equal((await db.transaction((tx) => extractResources(tx, exitReport(b, u, en, { resources: [stack(ev, [2, 3], u, null)] }), new Date(NOW)))).refused, 0);
+    await db.transaction((tx) => endRoomResources(tx, b, [{ ev, seqs: [4] }], new Date(NOW)));
+    const h = async (q: number) => (await unitHistory(db, ev, q)).map((x) => `${x.reason}:${x.to}`);
+    assert.deepEqual(await h(1), ["mint:in_raid", "hop:in_raid", "break:destroyed"]);
+    assert.deepEqual(await h(2), ["mint:in_raid", "hop:in_raid", "extract:in_stash"]);
+    assert.deepEqual(await h(4), ["mint:in_raid", "hop:in_raid", "expire:destroyed"]);
+    assert.deepEqual(await h(5), ["mint:in_raid", "hop:in_raid", "mia:destroyed"]);
+    assert.deepEqual(await h(7), ["mint_late:in_raid", "mia:destroyed"]);
+    const hop = (await unitHistory(db, ev, 2)).find((x) => x.reason === "hop")!;
+    assert.deepEqual([hop.matchId, hop.ref], [b, hopId]);
+    // A crash of another room voids its units.
+    const c = await room(t3[2]!.key);
+    const ev2 = await eventRow(t3[2]!.key);
+    await mint(ev2, c, { id: u, entry: en, guild: null }, 1, 2);
+    await db.transaction((tx) => voidRoomResources(tx, c, new Date(NOW)));
+    assert.deepEqual(await h(1), ["mint:in_raid", "hop:in_raid", "break:destroyed"], "untouched");
+    assert.deepEqual((await unitHistory(db, ev2, 1)).map((x) => `${x.reason}:${x.to}`), ["mint:in_raid", "void:void"]);
+    const check = resourceChecks.find((x) => x.key === "resource_journal")!;
+    assert.equal((await db.transaction((tx) => check.run(tx))).count, 0);
+    // A move written without its journal row is caught.
+    await db.execute(sql`update resource_units set state = 'void', end_reason = 'void', owner = null where event_id = ${ev}::uuid and seq = 3`);
+    const bad = await db.transaction((tx) => check.run(tx));
+    assert.equal(bad.count, 1);
+    assert.deepEqual(bad.sample, [`${ev}:3`]);
+  });
+
+  test("resource_stash_v groups by the donate deadline (HW §9.9) and its deadline_at is donateDeadline's, week by week", async () => {
+    await season();
+    const s = await seasonAt(db, NOW);
+    const owner = await user();
+    const ev = randomUUID();
+    const start = s.startsAt!;
+    // Extracts in week 1, week 2 (twice), week 3, before the season and after its end.
+    const at = [start + DAY, start + WEEK + HOUR, start + WEEK + 5 * DAY, start + 2 * WEEK + 3 * HOUR, start - DAY, start + SEASON_RULES.LENGTH_DAYS * DAY + HOUR];
+    for (const [k, x] of at.entries()) {
+      await db.execute(sql`
+        insert into resource_units (event_id, seq, world_id, def, w, state, minted_to, mint_guild, acq, owner, extracted_by, extracted_guild_id, extracted_at, clean)
+        values (${ev}::uuid, ${k + 1}, ${W}, 'res_oil', 1, 'in_stash', ${owner}::uuid, ${owner}::uuid, '{mint}'::text[], ${owner}::uuid, ${owner}::uuid, ${owner}::uuid, ${new Date(x)}, true)`);
+    }
+    const r = await db.execute<{ units: number; deadline_at: Date | string | null }>(sql`
+      select units, deadline_at from resource_stash_v where owner = ${owner}::uuid order by deadline_at`);
+    const want = new Map<number, number>();
+    for (const x of at) want.set(donateDeadline(start, x), (want.get(donateDeadline(start, x)) ?? 0) + 1);
+    assert.deepEqual(
+      r.rows.map((x) => [new Date(x.deadline_at!).getTime(), Number(x.units)]),
+      [...want].sort((p, q) => p[0] - q[0]),
+      "one row per deadline, the deadline of the rules book",
+    );
+    // The stash's row: the nearest deadline of the own units.
+    const st = (await resourceStash(db, owner))[0]!;
+    assert.equal(st.units, at.length);
+    assert.equal((await stashResources(db, owner))[0]!.donateBy, Math.min(...want.keys()));
   });
 });

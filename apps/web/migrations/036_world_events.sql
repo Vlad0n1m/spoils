@@ -24,17 +24,25 @@
 --                     lot, back to in_stash on a cancel / expiry, to the buyer's stash on the verified payment (clean =
 --                     false: a bought unit never scores, GS P-4 p. 2). Same rails as spoils_listings (reserve → SPOILS
 --                     intent `p2p_res` → grant, lib/p2p/resource-lots.ts).
---   resource_stash_v  the book seen as stashes (HW §9.9): per owner, def and state (in_stash / listed) and whether the units
---                     are the owner's own (`own`: extracted by him for the guild they were minted to, passed only inside it,
---                     never in the storage — the static half of P-4 p. 1–2; the deadline and the event's contest are
---                     judged by lib/guild/donate.ts), with units, BP and the first / last extract.
+--   resource_unit_events  the book's journal (HW §9.11 «каждая seq: выдача, match_id, цепочка acq, судьба»): one row per
+--                     move of a unit next to its guarded UPDATE (mint, mint_late, hop, extract, break, expire, mia, void,
+--                     donate, list, delist, buy; lib/world/resource-journal.ts), UNIQUE (event_id, seq, reason, ref_id) —
+--                     a replayed move journals once. Its own table: item_events is the journal of unique items (items rows,
+--                     the item_state enum) and its nightly checks compare it with items.
+--   resource_stash_v  the book seen as stashes (HW §9.9 «группировка по владельцу, def, зачётности, сроку»): per owner, def,
+--                     state (in_stash / listed), whether the units are the owner's own (`own`: extracted by him for the
+--                     guild they were minted to, passed only inside it, never in the storage — the static half of P-4
+--                     p. 1–2) and their donate deadline (`deadline_at`, P-4 p. 4: the end of the extract's season week +
+--                     DONATE_GRACE_MS, by the season in force now — as donateDeadline; null without a seasons row), with
+--                     units, BP and the first / last extract. The event's contest is judged by lib/guild/donate.ts.
 --   economy_params    event_density (1): RES_PLAN.DENSITY, read by the planner from the next planning hour.
 -- No FK between packages (plan §0.2): event, user, guild and match ids are checked by code and the nightly
 -- invariants (lib/admin/invariants/resources.ts).
 --
 -- Names match the Drizzle schema (block `// --- WP-10 ---`), so `pnpm --filter web db:push` shows no diff
 -- afterwards (the view is declared `.existing()` there: drizzle-kit neither creates nor drops it). Extending only: new
--- tables, a view, a parameter row. Idempotent:
+-- tables, a view (its new column `deadline_at` comes last, so `create or replace` keeps working), a parameter row.
+-- Idempotent:
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/036_world_events.sql
 begin;
 set local lock_timeout = '2s';
@@ -147,13 +155,51 @@ create index if not exists resource_listings_browse_idx on resource_listings (st
 create index if not exists resource_listings_seller_idx on resource_listings (seller_id, status);
 create index if not exists resource_units_listing_idx on resource_units (listing_id) where listing_id is not null;
 
+create table if not exists resource_unit_events (
+  id bigserial primary key,
+  event_id uuid not null,
+  seq integer not null,
+  from_state text,
+  to_state text not null,
+  user_id uuid,
+  match_id uuid,
+  reason text not null,
+  ref_id text not null,
+  acq text[],
+  at timestamp with time zone not null default now(),
+  constraint resource_unit_events_reason check (reason in ('mint', 'mint_late', 'hop', 'extract', 'break', 'expire', 'mia', 'void', 'donate', 'list', 'delist', 'buy'))
+);
+create unique index if not exists resource_unit_events_once on resource_unit_events (event_id, seq, reason, ref_id);
+
+-- The season in force now as lib/season/config.ts pickSeason reads it (the latest started, else the first), and the
+-- deadline rule of donateDeadline (SEASON_RULES.LENGTH_DAYS 100, WEEK_DAYS 7, DONATE_GRACE_MS 24 h; the web test
+-- `resource_stash_v deadline_at = donateDeadline` keeps the two equal).
 create or replace view resource_stash_v as
-  select owner, def, state,
-    (extracted_by = owner and mint_guild is not null and mint_guild = extracted_guild_id and acq <@ '{mint,pass}'::text[] and clean) as own,
-    count(*)::int as units, coalesce(sum(w), 0)::int as bp, min(extracted_at) as first_extracted_at, max(extracted_at) as last_extracted_at
-  from resource_units
-  where state in ('in_stash', 'listed') and owner is not null
-  group by owner, def, state, own;
+  with s as (
+    select starts_at from seasons
+    order by (starts_at <= now()) desc,
+      case when starts_at <= now() then -extract(epoch from starts_at) else extract(epoch from starts_at) end, id
+    limit 1
+  ),
+  u as (
+    select r.owner, r.def, r.state, r.w, r.extracted_at,
+      (r.extracted_by = r.owner and r.mint_guild is not null and r.mint_guild = r.extracted_guild_id and r.acq <@ '{mint,pass}'::text[] and r.clean) as own,
+      case
+        when s.starts_at is null or r.extracted_at is null then null
+        when r.extracted_at < s.starts_at then s.starts_at - interval '1 millisecond'
+        when r.extracted_at >= s.starts_at + interval '100 days' then s.starts_at + interval '100 days' + interval '24 hours'
+        else least(
+          s.starts_at + (floor(extract(epoch from (r.extracted_at - s.starts_at)) / 604800) + 1) * interval '7 days',
+          s.starts_at + interval '100 days') + interval '24 hours'
+      end as deadline_at
+    from resource_units r left join s on true
+    where r.state in ('in_stash', 'listed') and r.owner is not null
+  )
+  select owner, def, state, own,
+    count(*)::int as units, coalesce(sum(w), 0)::int as bp, min(extracted_at) as first_extracted_at, max(extracted_at) as last_extracted_at,
+    deadline_at
+  from u
+  group by owner, def, state, own, deadline_at;
 
 insert into economy_params (key, value) values ('event_density', '1'::jsonb) on conflict (key) do nothing;
 

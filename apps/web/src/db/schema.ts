@@ -3533,8 +3533,40 @@ export const resourceListings = pgTable(
 );
 
 /**
- * The book as stashes (HW §9.9, migration 036): per owner, def, state (in_stash / listed) and `own` (the static half of
- * P-4 p. 1–2). Created by the SQL migration; drizzle-kit leaves it alone (`.existing()`).
+ * The book's journal (HW §9.11; lib/world/resource-journal.ts): one row per move of a unit — mint, hop, extract, break,
+ * room end, void, donation, market — UNIQUE (event_id, seq, reason, ref_id), so a replayed move journals once.
+ */
+export const resourceUnitEvents = pgTable(
+  "resource_unit_events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    eventId: uuid("event_id").notNull(),
+    seq: integer("seq").notNull(),
+    fromState: text("from_state"),
+    toState: text("to_state").notNull(),
+    /** Who: the mint's recipient, the extractor, the donor, the seller, the buyer. */
+    userId: uuid("user_id"),
+    /** The room after the move (in_raid) or the one it left. */
+    matchId: uuid("match_id"),
+    reason: text("reason").notNull(),
+    /** The room, the hop, the exit's entry, the donation, the lot. */
+    refId: text("ref_id").notNull(),
+    /** The acq chain after the move (extract). */
+    acq: text("acq").array(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    once: uniqueIndex("resource_unit_events_once").on(t.eventId, t.seq, t.reason, t.refId),
+    reason: check(
+      "resource_unit_events_reason",
+      sql`${t.reason} in ('mint', 'mint_late', 'hop', 'extract', 'break', 'expire', 'mia', 'void', 'donate', 'list', 'delist', 'buy')`,
+    ),
+  }),
+);
+
+/**
+ * The book as stashes (HW §9.9, migration 036): per owner, def, state (in_stash / listed), `own` (the static half of
+ * P-4 p. 1–2) and the donate deadline (P-4 p. 4). Created by the SQL migration; drizzle-kit leaves it alone (`.existing()`).
  */
 export const resourceStashV = pgView("resource_stash_v", {
   owner: uuid("owner"),
@@ -3545,4 +3577,5 @@ export const resourceStashV = pgView("resource_stash_v", {
   bp: integer("bp"),
   firstExtractedAt: timestamp("first_extracted_at", { withTimezone: true }),
   lastExtractedAt: timestamp("last_extracted_at", { withTimezone: true }),
+  deadlineAt: timestamp("deadline_at", { withTimezone: true }),
 }).existing();

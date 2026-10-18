@@ -1232,6 +1232,17 @@ export function stashResourceLabel(r: ResourceKey, units: number, bp: number, li
 }
 
 /**
+ * The stash row's deadline note (GS P-4 p. 4; resource_stash_v.deadline_at): "12 yours to donate by Oct 23" — the units the
+ * owner carried out himself for his guild and the nearest donate deadline of them; null when none, or the deadline passed
+ * (they still build the base: the Donate window says which count).
+ */
+export function stashDonateByLabel(own: number, donateBy: number | null, now: number): string | null {
+  const n = Math.max(0, Math.floor(Number.isFinite(own) ? own : 0));
+  if (n === 0 || donateBy === null || !Number.isFinite(donateBy) || donateBy < now) return null;
+  return `${fmtThousands(n)} yours to donate by ${fmtMonthDay(donateBy)}`;
+}
+
+/**
  * The raid result's resources line (HW §9.8: resources never autosell, they go to the stash's Resources section):
  * "24 Oil barrels · 2 Scrap bundles · 28 BP"; null without any. `items` — the extract's lines (SettledItem-like).
  */

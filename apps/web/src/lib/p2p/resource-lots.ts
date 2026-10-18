@@ -24,6 +24,7 @@ import { INTENT_TTL_MS, cancelIntent, createIntent, getIntent, type CreateDeps, 
 import { isWholeSpoils, p2pSplits } from "../spoils-pay/rules";
 import { P2P } from "./market";
 import { P2P_RES_REASON, p2pRefId } from "./grant";
+import { journalUnits, unitKeys } from "../world/resource-journal";
 
 export { P2P_RES_REASON } from "./grant";
 
@@ -101,9 +102,11 @@ export async function createResourceLot(
         values (${listingId}::uuid, ${sellerId}::uuid, ${def}, ${body.units}, ${bp}, ${body.price}, 'active', ${now}, ${expires})`);
       for (const ev of [...new Set(pick.rows.map((r) => r.event_id))]) {
         const seqs = pick.rows.filter((r) => r.event_id === ev).map((r) => Number(r.seq));
-        await tx.execute(sql`
+        const up = await tx.execute<{ event_id: string; seq: number }>(sql`
           update resource_units set state = 'listed', listing_id = ${listingId}::uuid, updated_at = ${now}
-          where event_id = ${ev}::uuid and seq = any(${`{${seqs.join(",")}}`}::int[]) and state = 'in_stash' and owner = ${sellerId}::uuid`);
+          where event_id = ${ev}::uuid and seq = any(${`{${seqs.join(",")}}`}::int[]) and state = 'in_stash' and owner = ${sellerId}::uuid
+          returning event_id::text as event_id, seq`);
+        await journalUnits(tx, unitKeys(up.rows), { reason: "list", from: "in_stash", to: "listed", userId: sellerId, ref: listingId }, now);
       }
       return { ok: true, listingId, expiresAt: expires.getTime(), units: body.units, bp } as const;
     });
@@ -127,9 +130,11 @@ async function lockLot(tx: Tx, id: string, now: Date): Promise<LotRow | null> {
 async function closeLot(tx: Tx, l: Pick<LotRow, "id" | "seller_id" | "intent_id">, status: "cancelled" | "expired", now: Date): Promise<void> {
   await tx.execute(sql`update resource_listings set status = ${status}, closed_at = ${now} where id = ${l.id}::uuid`);
   if (l.intent_id) await tx.execute(sql`update spoils_intents set status = 'cancelled', updated_at = ${now} where id = ${l.intent_id}::uuid and status = 'pending' and last_signature is null`);
-  await tx.execute(sql`
+  const up = await tx.execute<{ event_id: string; seq: number }>(sql`
     update resource_units set state = 'in_stash', listing_id = null, updated_at = ${now}
-    where listing_id = ${l.id}::uuid and state = 'listed' and owner = ${l.seller_id}::uuid`);
+    where listing_id = ${l.id}::uuid and state = 'listed' and owner = ${l.seller_id}::uuid
+    returning event_id::text as event_id, seq`);
+  await journalUnits(tx, unitKeys(up.rows), { reason: "delist", from: "listed", to: "in_stash", userId: l.seller_id, ref: l.id }, now);
 }
 
 export type ResLotCancelErr = "not_found" | "not_yours" | "gone" | "reserved";
