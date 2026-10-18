@@ -456,8 +456,12 @@ export class Match {
   private readonly releasedRt = new WeakSet<PlayerRuntime>();
   /** Dog tag ref → the runtime it names (refs carry the life suffix, so a reused index never answers for an old tag). */
   private readonly tagRefs = new Map<string, PlayerRuntime>();
-  /** HW §7.8: indexes of sessions that left through a gate, by entry id: a return in the same cycle takes its own index. */
-  private readonly parked = new Map<string, number>();
+  /**
+   * HW §7.8: indexes of sessions that left through a gate, by entry id (in parking order), with the room clock of the
+   * parking: a return in the same cycle takes its own index. Near the live cap the oldest one past its quarantine is
+   * taken back (takeIndex): most sessions that leave never return, and a busy T1 must not run out of runtimes.
+   */
+  private readonly parked = new Map<string, { i: number; at: number }>();
   /**
    * Entries that left this room through a gate (their hop committed; WP-8). The room never admits one of them again by a
    * lobby or rejoin ticket — only by a hop's transit ticket (TileDirectory.admit): W may have committed the session back
@@ -1317,8 +1321,15 @@ export class Match {
    * indexes in use (free-list entries count, quarantined ones too: they come back within seconds).
    */
   runtimesLeft(): number {
-    const used = this.ordered.length - this.freeIdx.length;
+    const used = this.ordered.length - this.freeIdx.length - this.reclaimableParked();
     return Math.max(0, this.vision.n - NPC_TILE.RUNTIME_HEADROOM - used);
+  }
+
+  /** Parked indexes takeIndex may take back now (past the quarantine): runtimes a new session can still get. */
+  private reclaimableParked(): number {
+    let n = 0;
+    for (const p of this.parked.values()) if (p.at + NPC_TILE.FREE_LIST_QUARANTINE_MS <= this.clock) n++;
+    return n;
   }
 
   /**
@@ -1328,7 +1339,8 @@ export class Match {
    */
   parkHuman(rt: PlayerRuntime): void {
     if (!this.tile || rt.isNpc || !rt.entryId) return;
-    this.parked.set(rt.entryId, rt.rosterIndex);
+    this.parked.delete(rt.entryId);
+    this.parked.set(rt.entryId, { i: rt.rosterIndex, at: this.clock });
   }
 
   /** The next runtime index: the session's parked one, a free one past its quarantine (tile rooms), else a fresh one. */
@@ -1336,22 +1348,31 @@ export class Match {
     const own = entryId !== undefined ? this.parked.get(entryId) : undefined;
     if (own !== undefined) {
       this.parked.delete(entryId!);
-      const life = (this.lifeOf[own] ?? 0) + 1;
-      this.lifeOf[own] = life;
-      this.evictIndex(own);
-      return { i: own, life };
+      return this.reuseIndex(own.i);
     }
     if (this.tile) {
       const k = this.freeIdx.findIndex((f) => f.at <= this.clock);
-      if (k >= 0) {
-        const { i } = this.freeIdx.splice(k, 1)[0]!;
-        const life = (this.lifeOf[i] ?? 0) + 1;
-        this.lifeOf[i] = life;
-        this.evictIndex(i);
-        return { i, life };
+      if (k >= 0) return this.reuseIndex(this.freeIdx.splice(k, 1)[0]!.i);
+      // No free index and the next fresh one would pass the live cap: the oldest parked index past its quarantine
+      // comes back (its session, if it ever returns this cycle, gets a fresh index then). Parked indexes otherwise only
+      // grow — every session that leaves through a gate parks one for the rest of the cycle.
+      if (this.ordered.length >= this.vision.n - NPC_TILE.RUNTIME_HEADROOM) {
+        for (const [entry, p] of this.parked) {
+          if (p.at + NPC_TILE.FREE_LIST_QUARANTINE_MS > this.clock) break;
+          this.parked.delete(entry);
+          return this.reuseIndex(p.i);
+        }
       }
     }
     return { i: this.ordered.length, life: 0 };
+  }
+
+  /** Index `i` gets its next life: the old runtime goes (evictIndex). */
+  private reuseIndex(i: number): { i: number; life: number } {
+    const life = (this.lifeOf[i] ?? 0) + 1;
+    this.lifeOf[i] = life;
+    this.evictIndex(i);
+    return { i, life };
   }
 
   private placeRuntime(i: number, rt: PlayerRuntime): void {
@@ -1394,7 +1415,7 @@ export class Match {
     const at = this.clock + NPC_TILE.FREE_LIST_QUARANTINE_MS;
     for (const rt of this.ordered) {
       if (rt.pub.alive || this.releasedRt.has(rt)) continue;
-      if (rt.entryId && this.parked.get(rt.entryId) === rt.rosterIndex) continue;
+      if (rt.entryId && this.parked.get(rt.entryId)?.i === rt.rosterIndex) continue;
       if (!rt.isNpc) {
         // A client still attached (the outcome screen, a spectator) keeps the index.
         if (!rt.outcome || rt.connected) continue;

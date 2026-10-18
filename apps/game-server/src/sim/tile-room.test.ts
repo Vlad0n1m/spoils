@@ -548,6 +548,35 @@ test("parked indexes (HW §7.8): a session that left through a gate gets its own
   assert.equal(back.life, 1);
 });
 
+test("parked indexes never run a busy T1 out of runtimes (HW §7.8): 600 lobby entries that all leave through a gate — near the cap the oldest parked index is taken back; a session back later gets a fresh one", () => {
+  const { m, wall } = tileMatch(T1);
+  const cap = NPC_TILE.RUNTIMES - NPC_TILE.RUNTIME_HEADROOM;
+  const gone = (rt: PlayerRuntime) => {
+    // WP-8's gate exit (sim/gates.ts onCommitted → Match.transferOut): the runtime leaves, its index parked.
+    rt.transit = { hopId: `hop-${rt.entryId}`, slot: 0, since: m.clock, route: { toMatch: "b", roomId: "r", hostPath: "", tileKey: "2,0", mapId: "", mapHash: "" }, snapshot: m.hopSnapshot(rt, `hop-${rt.entryId}`, 0), commitSince: m.now(), answered: true };
+    m.transferOut(rt, null);
+  };
+  const first = enter(m, "first", { entryId: "entry-first" });
+  const firstIndex = first.rosterIndex;
+  jump(m, wall, 2_000);
+  gone(first);
+  for (let n = 0; n < 600; n++) {
+    assert.ok(m.runtimesLeft() > 0, `runtimes left at entry ${n}`);
+    const rt = enter(m, `g${n}`);
+    assert.ok(rt.rosterIndex < cap, `entry ${n} within the live cap`);
+    jump(m, wall, 2_000);
+    gone(rt);
+    jump(m, wall, 2_000);
+  }
+  assert.ok(m.allRuntimes().length <= cap, "the index space never grows past the live cap");
+  // The first session comes back through a gate: its parked index went to someone else long ago — a fresh life.
+  const back = enter(m, "first", { entryId: "entry-first" });
+  assert.ok(back.pub.alive);
+  assert.ok(back.rosterIndex < cap);
+  assert.ok(back.rosterIndex !== firstIndex || (back.life ?? 0) > 0);
+  assert.deepEqual(m.ledgerGaps(), []);
+});
+
 test("the wipe of a tile room with reused indexes: every entry is a participant once per life, the ledger closes", () => {
   const { m, wall } = tileMatch(T1, { mint: true });
   const users: string[] = [];
