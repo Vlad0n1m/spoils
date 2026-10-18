@@ -1,0 +1,116 @@
+-- Hex world: resource events and the resource ledger (WP-10, docs/HEX_WORLD_PLAN.md; docs/HEX_WORLD.md §9;
+-- docs/GUILD_SEASON_RULES.md P-4, P-5, §4.3; rules book packages/shared/src/resource-events.ts):
+--   world_events      one row per tile cycle that has a main event (HW §9.2, §9.10): a resource event (oil, water,
+--                     convoy, scrap, crash, vault, lab) or an event boss (warden, foreman, commander). The planner
+--                     (cron world-event-plan, lib/world/event-planner.ts) writes it in [T0 − 20 min; T0 − 5 min) of
+--                     the cycle under `insert … on conflict do nothing` (world_events_tile_cycle): PLANNED → DONE
+--                     (the room's summary: DEPLETED / EXPIRED kept in end_state) or VOID (a room crash, a plan the
+--                     room skipped). seed_hash = sha256(r) is published with the plan, r (`seed`) after DONE
+--                     (GET /api/world/events/<id>). summary: {plan: the planner's inputs (H, Gd, budgets), ledger:
+--                     the room's EventLedger at DONE (rounds, sides, pairs, hits)}.
+--   world_event_participants  one row per side of a done event (HW §9.4, §9.11): units minted to it, its holders,
+--                     the PvP damage it exchanged in the zone + 800 px (qualifying shooters only, GS P-4 p. 5) and
+--                     `contested` — contestedFor(G, hits, rivals) decided by W at DONE (DonatedUnit.contested).
+--   resource_units    the only book of resources (HW §9.9): one row per unit, key (event_id, seq), seq 1…cap in
+--                     the order of the grants. `match_id` — the room where the unit is while state = 'in_raid'. The
+--                     transitions are guarded UPDATEs (mint upsert, hop A → B, exit → in_stash, death `break`, room
+--                     end `mia` / `expire`, room crash `void`, donation `donated`, the market `listed`, the guild
+--                     storage `guild_store` — that one sets clean = false forever, GS §4.5). acq — the chain of
+--                     hand-overs from the mint (P-4 p. 2), ground — some step picked it up from the ground (A-8),
+--                     tk / tv / tg / kid — the last corpse_kill (P-5). Event invariant: Σ states = count(*) ≤ cap.
+--   economy_params    event_density (1): RES_PLAN.DENSITY, read by the planner from the next planning hour.
+-- No FK between packages (plan §0.2): event, user, guild and match ids are checked by code and the nightly
+-- invariants (lib/admin/invariants/resources.ts).
+--
+-- Names match the Drizzle schema (block `// --- WP-10 ---`), so `pnpm --filter web db:push` shows no diff
+-- afterwards. Extending only: new tables, a parameter row. Idempotent:
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/036_world_events.sql
+begin;
+set local lock_timeout = '2s';
+
+create table if not exists world_events (
+  id uuid primary key,
+  world_id text not null,
+  tile_key text not null,
+  tile_cycle integer not null,
+  tier smallint not null,
+  kind text not null,
+  state text not null default 'PLANNED',
+  starts_at timestamp with time zone not null,
+  ends_at timestamp with time zone not null,
+  cap integer not null default 0,
+  minted integer not null default 0,
+  seed_hash text not null,
+  seed text,
+  match_id uuid,
+  end_state text,
+  summary jsonb not null default '{}'::jsonb,
+  created_at timestamp with time zone not null default now(),
+  done_at timestamp with time zone,
+  constraint world_events_state check (state in ('PLANNED', 'ANNOUNCED', 'ACTIVE', 'DEPLETED', 'EXPIRED', 'VOID', 'DONE')),
+  constraint world_events_kind check (kind in ('oil', 'water', 'convoy', 'scrap', 'crash', 'vault', 'lab', 'warden', 'foreman', 'commander')),
+  constraint world_events_cap check (cap >= 0 and minted >= 0 and minted <= cap)
+);
+create unique index if not exists world_events_tile_cycle on world_events (world_id, tile_key, tile_cycle);
+create index if not exists world_events_world_starts_idx on world_events (world_id, starts_at);
+create index if not exists world_events_open_idx on world_events (state, ends_at) where state not in ('DONE', 'VOID');
+
+create table if not exists world_event_participants (
+  event_id uuid not null,
+  side text not null,
+  guild_id uuid,
+  units integer not null default 0,
+  holders integer not null default 0,
+  dmg_dealt integer not null default 0,
+  dmg_taken integer not null default 0,
+  contest_dmg integer not null default 0,
+  contested boolean not null default false,
+  quota_at_ms integer,
+  first_unit_at_ms integer,
+  last_in_zone_at_ms integer,
+  constraint world_event_participants_event_id_side_pk primary key (event_id, side)
+);
+create index if not exists world_event_participants_guild_idx on world_event_participants (guild_id, event_id) where guild_id is not null;
+
+create table if not exists resource_units (
+  event_id uuid not null,
+  seq integer not null,
+  world_id text not null,
+  def text not null,
+  w smallint not null,
+  state text not null,
+  match_id uuid,
+  minted_to uuid not null,
+  mint_guild uuid,
+  mint_entry uuid,
+  minted_at timestamp with time zone not null default now(),
+  acq text[] not null default '{mint}'::text[],
+  ground boolean not null default false,
+  tk uuid,
+  tv uuid,
+  tg uuid,
+  kid text,
+  owner uuid,
+  extracted_by uuid,
+  extracted_guild_id uuid,
+  extracted_entry uuid,
+  extracted_at timestamp with time zone,
+  clean boolean not null default true,
+  donation_id bigint,
+  listing_id uuid,
+  end_reason text,
+  updated_at timestamp with time zone not null default now(),
+  constraint resource_units_event_id_seq_pk primary key (event_id, seq),
+  constraint resource_units_state check (state in ('in_raid', 'in_stash', 'listed', 'guild_store', 'donated', 'destroyed', 'void')),
+  constraint resource_units_seq check (seq >= 1),
+  constraint resource_units_end_reason check (end_reason is null or end_reason in ('break', 'mia', 'expire', 'void', 'fuel', 'hop_dropped'))
+);
+create index if not exists resource_units_room_idx on resource_units (match_id) where state = 'in_raid';
+create index if not exists resource_units_owner_idx on resource_units (owner, def) where state = 'in_stash';
+create index if not exists resource_units_event_state_idx on resource_units (event_id, state);
+create index if not exists resource_units_donation_idx on resource_units (donation_id) where donation_id is not null;
+create index if not exists resource_units_extracted_idx on resource_units (extracted_by, extracted_at) where extracted_by is not null;
+
+insert into economy_params (key, value) values ('event_density', '1'::jsonb) on conflict (key) do nothing;
+
+commit;
