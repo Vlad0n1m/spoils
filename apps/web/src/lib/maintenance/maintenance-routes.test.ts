@@ -7,20 +7,35 @@
  *  - POST /api/world/join on Steppe (worldJoinUnlessMaintenance, lib/maintenance/join-gate.ts: the real
  *    readMaintenanceWindow, findAdmin and worldJoin): announced — a fresh drop as usual; closing and deploying — 503
  *    `maintenance` (with maintenanceAt) and nothing locked for a user or a guest, a raider with an active entry rejoins,
- *    an admin (users.role) drops in (the smoke test), the client's own rejoin keeps `not_on_map`, anon stays 401;
+ *    an admin drops in (the smoke test; lobbyAdmin, lib/maintenance/admin.ts: findAdmin with the session's epoch, so
+ *    after «Log out everywhere» too), the client's own rejoin keeps `not_on_map`, anon stays 401, cancel reopens;
  *  - the same route on the hex world (economy_params world_hex = 1): hexJoin closes the lobby on the same phases with
- *    the same body (phrase, maintenanceAt); admins pass through the same lobbyAdmin (a bumped session epoch too, a
- *    banned admin not).
- * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_17_infra_final \
+ *    the same body (phrase, maintenanceAt); a raider on a running tile room rejoins it, the client's own rejoin keeps
+ *    `not_on_map`; admins pass through the same lobbyAdmin (a bumped session epoch too, a banned admin not); cancel
+ *    reopens the lobby and GET /api/world/servers;
+ *  - one clock: a dev clock offset (WORLD_DEV_CLOCK_OFFSET_MS) moves the banner and both lobby gates together.
+ * Run (from apps/web) on the package's own test database (createdb, then `pnpm --filter web db:push --force` with it):
+ *   DATABASE_URL=postgresql://localhost:5432/<your test db> \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/maintenance/maintenance-routes.test.ts
  */
 import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { PROTOCOL_V, worldCycleAt, worldCycleOf, type ShardOpenRequest } from "@extract/shared";
+import {
+  PROTOCOL_V,
+  hexLayout,
+  lobbyEntryTiles,
+  tileCycleNow,
+  worldCycleAt,
+  worldCycleOf,
+  worldMetaFile,
+  type ShardOpenRequest,
+} from "@extract/shared";
 import { TEST_DATABASE_URL, closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
-import { openShard } from "../inventory/world";
+import { openShard, openTileRoom } from "../inventory/world";
+import { hostAssignment } from "../world/assignment";
+import { recordHeartbeat } from "../world/heartbeat";
 import { callRoute, seal } from "../integrity/route-harness";
 import { resetSessionGate } from "../integrity/session-gate";
 import { MAINTENANCE_KEY, resetMaintenanceCache } from "./window";
@@ -43,6 +58,7 @@ before(async () => {
   // Imported only now: db/client.ts builds its pool from DATABASE_URL at import time.
   R.maintenance = (await import("../../app/api/maintenance/route")).GET as H;
   R.join = (await import("../../app/api/world/join/route")).POST as H;
+  R.servers = (await import("../../app/api/world/servers/route")).GET as H;
 });
 after(async () => {
   const appPool = (globalThis as { pool?: { end(): Promise<void> } }).pool;
@@ -116,6 +132,50 @@ async function openWorld() {
     rows.push(req);
   }
   return rows;
+}
+
+/**
+ * The hex world on eu1 (economy_params world_hex = 1): its server (the host's first assignment poll) and a running
+ * room of a T1 whose lobby takes entries now, as its host opens it (raids/open) and reports it (heartbeat).
+ */
+async function hexWorld() {
+  await db.execute(sql`insert into economy_params (key, value) values ('world_hex', '1'::jsonb)`);
+  const now = Date.now();
+  const meta = worldMetaFile("s1a")!;
+  const asg = await hostAssignment(db, { host: "eu1-h1", world: "eu1", digest: meta.worldDigest }, now);
+  assert.ok(asg.ok, JSON.stringify(asg));
+  const L = hexLayout();
+  const key = lobbyEntryTiles({ levels: [] }, now, L)[0];
+  assert.ok(key, "a T1 of L0 takes lobby entries at any time");
+  const t = L.byKey.get(key)!;
+  const c = tileCycleNow(t.phase, now);
+  const req: ShardOpenRequest = {
+    matchId: randomUUID(),
+    cycleId: c.cycle,
+    shard: 0,
+    roomId: `room-${key}-${c.cycle}-0`,
+    mode: "live",
+    mapId: t.mapId as ShardOpenRequest["mapId"],
+    matchSeed: 7,
+    startsAt: c.startsAt,
+    entryClosesAt: c.lobbyCloseAt,
+    endsAt: c.wipeAt,
+    boss: null,
+    nextBoss: null,
+    serverId: "eu1-h1",
+    instanceId: "inst-1",
+    tile: {
+      worldId: "eu1", tileKey: key, tileCycle: c.cycle, layoutId: "s1a", mapHash: meta.tiles.find((m) => m.key === key)!.hash,
+      siteKind: "idle", reopen: 0, reopenEmpty: false, protocolV: PROTOCOL_V, hostPath: "/h1",
+    },
+  };
+  const opened = await openTileRoom(db, req, new Date(now));
+  assert.ok(opened.ok, JSON.stringify(opened));
+  await recordHeartbeat(db, {
+    serverId: "eu1-h1", instanceId: "inst-1", worldId: "eu1", at: now,
+    rooms: [{ matchId: req.matchId, tileKey: key, tileCycle: c.cycle, seatHolders: 0, humans: 0, bodies: 0, runtimesLeft: 400, stepP99: 3, bySide: {}, active: 0, asleep: false, evacLeft: 0 }],
+  }, now);
+  return { req, key };
 }
 
 const join = (token: string | undefined, body: Record<string, unknown> = {}) => callRoute(R.join!, "/api/world/join", { token, body });
@@ -267,5 +327,79 @@ describe("POST /api/world/join on the hex world (hexJoin)", () => {
     resetSessionGate();
     const b = await join(banned.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
     assert.deepEqual([b.status, b.body.error], [401, "unauthenticated"], JSON.stringify(b.body));
+  });
+
+  // hexJoin step 2 comes before step 3 (lib/lobby/join.ts): the closed lobby never stops a rejoin.
+  test("closing and deploying: a raider on a running tile room rejoins it (its room's ticket); the client's own rejoin with nothing on the map keeps not_on_map", async () => {
+    const { req, key } = await hexWorld();
+    const u = await account();
+    const entryId = randomUUID();
+    await db.execute(sql`insert into raid_entries (entry_id, match_id, cycle_id, user_id, status, world_id, tile_key)
+      values (${entryId}::uuid, ${req.matchId}::uuid, ${req.cycleId}, ${u.id}::uuid, 'active', 'eu1', ${key})`);
+    const nobody = await account();
+    for (const atIn of [30 * MIN, -5 * MIN]) {
+      await schedule(atIn);
+      for (const rejoinOnly of [false, true]) {
+        const r = await join(u.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V, rejoinOnly });
+        assert.equal(r.status, 200, `${atIn} ${rejoinOnly}: ${JSON.stringify(r.body)}`);
+        const ticket = r.body.ticket as { entryId: string; matchId: string };
+        assert.deepEqual(
+          [r.body.rejoin, r.body.matchId, r.body.roomId, ticket.entryId, ticket.matchId, (r.body.hex as { tileKey: string }).tileKey],
+          [true, req.matchId, req.roomId, entryId, req.matchId, key],
+        );
+      }
+      const rj = await join(nobody.token, { server: "eu1", protocolV: PROTOCOL_V, rejoinOnly: true });
+      assert.deepEqual([rj.status, rj.body.error, rj.body.message], [409, "not_on_map", "Your raider is no longer on the map."], JSON.stringify(rj.body));
+      // Without rejoinOnly the same caller is refused by the window, not told it is off the map.
+      const fresh = await join(nobody.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+      assert.deepEqual([fresh.status, fresh.body.error], [503, "maintenance"], JSON.stringify(fresh.body));
+    }
+    assert.equal(await entries(u.id), 1, "a rejoin is no new entry");
+    assert.equal(await entries(nobody.id), 0);
+  });
+
+  test("cancel (the row removed): the hex lobby and GET /api/world/servers open again", async () => {
+    const { req } = await hexWorld();
+    await schedule(30 * MIN);
+    const u = await account();
+    const shut = await join(u.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+    assert.deepEqual([shut.status, shut.body.error], [503, "maintenance"], JSON.stringify(shut.body));
+    const during = await callRoute(R.servers!, "/api/world/servers");
+    assert.deepEqual((during.body as unknown as Array<{ id: string; status: string }>).map((x) => [x.id, x.status]), [["eu1", "maintenance"]]);
+    // maintenance.sh cancel deletes the row.
+    await db.execute(sql`delete from economy_params where key = ${MAINTENANCE_KEY}`);
+    resetMaintenanceCache();
+    assert.equal((await callRoute(R.maintenance!, "/api/maintenance")).body.phase, "none");
+    const servers = await callRoute(R.servers!, "/api/world/servers");
+    assert.deepEqual((servers.body as unknown as Array<{ id: string; status: string }>).map((x) => [x.id, x.status]), [["eu1", "open"]]);
+    const r = await join(u.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual([r.body.rejoin, r.body.matchId], [false, req.matchId]);
+  });
+});
+
+describe("one clock for the window (lib/world/clock.ts worldNow)", () => {
+  // Dev only (the offset is ignored in production): the wall clock is `announced`, the world clock `closing`.
+  test("a dev clock offset moves GET /api/maintenance and both lobby gates together", async () => {
+    const offset = 70 * MIN;
+    await schedule(2 * HOUR); // lobbyCloseAt = now + 65 min
+    try {
+      process.env.WORLD_DEV_CLOCK_OFFSET_MS = String(offset);
+      const before = Date.now();
+      const banner = await callRoute(R.maintenance!, "/api/maintenance");
+      assert.equal(banner.body.phase, "closing");
+      assert.ok((banner.body.serverTime as number) >= before + offset, "serverTime on the world clock (the banner's skew follows it)");
+      const u = await account();
+      const steppe = await join(u.token);
+      assert.deepEqual([steppe.status, steppe.body.error], [503, "maintenance"], JSON.stringify(steppe.body));
+      await db.execute(sql`insert into economy_params (key, value) values ('world_hex', '1'::jsonb)`);
+      const hex = await join(u.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+      assert.deepEqual([hex.status, hex.body.error], [503, "maintenance"], JSON.stringify(hex.body));
+    } finally {
+      delete process.env.WORLD_DEV_CLOCK_OFFSET_MS;
+    }
+    await db.execute(sql`delete from economy_params where key = 'world_hex'`);
+    resetMaintenanceCache();
+    assert.equal((await callRoute(R.maintenance!, "/api/maintenance")).body.phase, "announced", "no offset: the wall clock");
   });
 });

@@ -1271,6 +1271,62 @@ describe("maintenance in the hex world (HW §15 steps 1, 4, plan §5 p. 111, 115
     assert.ok(ok.ok, JSON.stringify(!ok.ok && ok.body));
   });
 
+  test("hexJoin in closing and deploying: a raider on a running tile room rejoins it (its signed ticket, nothing claimed); rejoinOnly with nothing on the map keeps not_on_map", async () => {
+    await boot();
+    const key = lobbyT1(NOW);
+    const { req } = await openRoom(key);
+    await beat(req.matchId, key, req.cycleId, { seatHolders: 1, active: 1 });
+    const p = await user();
+    const entryId = await addEntry({ matchId: req.matchId, userId: p.userId, tileKey: key, cycle: req.cycleId });
+    const nobody = await user();
+    for (const [phase, w] of [
+      ["closing", { bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 5 * MIN, at: NOW + 20 * MIN }],
+      ["deploying", { bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 20 * MIN, at: NOW - 10 * MIN }],
+    ] as const) {
+      await maintenance(w);
+      assert.deepEqual((await serverList(db, NOW)).map((x) => x.status), ["maintenance"], phase);
+      for (const rejoinOnly of [false, true]) {
+        const r = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V, ...(rejoinOnly ? { rejoinOnly } : {}) }, NOW);
+        assert.ok(r.ok, `${phase} ${rejoinOnly}: ${JSON.stringify(!r.ok && r.body)}`);
+        assert.deepEqual(
+          [r.body.rejoin, r.body.matchId, r.body.roomId, r.body.ticket.entryId, r.body.ticket.matchId, r.body.ticket.tileKey, r.body.hex?.tileKey],
+          [true, req.matchId, req.roomId, entryId, req.matchId, key, key],
+          phase,
+        );
+        assert.equal(r.body.wipeAt, req.endsAt);
+        assert.ok(sigOk(r.body.ticket), "a ticket the host accepts");
+      }
+      const rj = await hexJoin(db, nobody, { protocolV: PROTOCOL_V, rejoinOnly: true }, NOW);
+      assert.ok(!rj.ok && rj.status === 409 && rj.body.error === "not_on_map", `${phase}: ${JSON.stringify(rj)}`);
+      assert.equal(!rj.ok && rj.body.message, "Your raider is no longer on the map.");
+      const fresh = await hexJoin(db, nobody, { server: W, protocolV: PROTOCOL_V }, NOW);
+      assert.ok(!fresh.ok && fresh.status === 503 && fresh.body.error === "maintenance", `${phase}: ${JSON.stringify(fresh)}`);
+    }
+    const n = async (q: ReturnType<typeof sql>) => Number((await db.execute<{ n: number }>(q)).rows[0]!.n);
+    assert.equal(await n(sql`select count(*)::int as n from seat_claims where user_id in (${p.userId}, ${nobody.userId})`), 0, "a rejoin claims no seat");
+    assert.equal(await n(sql`select count(*)::int as n from raid_entries where user_id in (${p.userId}, ${nobody.userId})`), 1, "and makes no entry");
+  });
+
+  test("cancel (the row removed): the server list, the assignment and the hex lobby open again", async () => {
+    await boot();
+    const key = lobbyT1(NOW);
+    const { req } = await openRoom(key);
+    await beat(req.matchId, key, req.cycleId);
+    const p = await user();
+    await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 5 * MIN, at: NOW + 20 * MIN });
+    assert.deepEqual((await serverList(db, NOW)).map((x) => x.status), ["maintenance"]);
+    assert.equal((await boot()).maintenance, "closing");
+    const shut = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(!shut.ok && shut.status === 503 && shut.body.error === "maintenance", JSON.stringify(shut));
+    // maintenance.sh cancel deletes the row (flags.ts reads it uncached: the next request sees it).
+    await db.execute(sql`delete from economy_params where key = 'maintenance'`);
+    assert.deepEqual((await serverList(db, NOW)).map((x) => x.status), ["open"]);
+    assert.equal((await boot()).maintenance, "none");
+    const ok = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(ok.ok && !ok.body.rejoin, JSON.stringify(!ok.ok && ok.body));
+    assert.equal(ok.body.matchId, req.matchId);
+  });
+
   test("world minute: the window's feed line once, to every server's feed and Global, from bannerFrom until the switch (HW §15 step 1)", async () => {
     await server(W);
     await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
