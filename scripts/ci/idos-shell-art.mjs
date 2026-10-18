@@ -93,9 +93,15 @@ const server = createServer((req, res) => {
     res.writeHead(404).end();
     return;
   }
-  const rel = decodeURIComponent(url.pathname.slice(prefix.length)) || "index.html";
-  const file = path.join(dist, rel);
-  if (!file.startsWith(dist) || !existsSync(file) || !statSync(file).isFile()) {
+  let rel;
+  try {
+    rel = decodeURIComponent(url.pathname.slice(prefix.length)) || "index.html";
+  } catch {
+    rel = null; // a malformed %-escape: a 404, not a crash of the check
+  }
+  const file = rel === null ? null : path.join(dist, rel);
+  // Inside the build only (dist + separator: a sibling such as dist-art2/ is not inside dist-art/).
+  if (!file || !file.startsWith(dist + path.sep) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404).end();
     return;
   }
