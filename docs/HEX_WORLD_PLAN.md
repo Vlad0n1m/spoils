@@ -1,7 +1,7 @@
 # План реализации: мир из гексов, база гильдии, сезон S1
 
 > Статус: план, идёт сборка (15.10.2026): что сделано — строка «Статус» в разделе пакета (в `hex-world` влиты WP-1,
-> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-8, WP-9, WP-11, WP-12, WP-13, WP-14 web, WP-15, WP-16, WP-17 (подготовка и финал), ART-WIRE). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
+> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-8, WP-9, WP-11, WP-12, WP-13, WP-14 (web и клиент), WP-15, WP-16, WP-17 (подготовка и финал), ART-WIRE). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
 > `docs/GUILD_SEASON_RULES.md` (очки, база, лидерборды, анти-абуз, призы). Ссылки вида «HW §7.6» — на `HEX_WORLD.md`,
 > «GS P-4» — на `GUILD_SEASON_RULES.md`.
 > Работа в тихом режиме: коммиты локально, **ничего не пушим**; каждый пакет — своя ветка и worktree
@@ -1992,6 +1992,18 @@ HW §11.7 «Клиентская часть»; решения по умолча�
   `event-runner.ts` вызовами `scheduleEventTicker` / `cancelEventTicker` (его раздел, «От WP-14»; без любого падает тест
   «WP-10 × WP-14»); строки ленты из рейда (`boss_killed`, `legendary_extracted`, `event_*`) пишут WP-8 / WP-10 на W через
   `postFeed`. Ждут Влада (или оркестратора): решения §5 п. 165–169, 600–609, 611 и приём правок чужих файлов (п. 610).
+**Вливание клиентской части в `hex-world` (18.10, merge `1b2479d3`; в `hex-world` уже были WP-1…WP-9, WP-11…WP-13,
+WP-14 web, WP-15, WP-16, WP-17 (подготовка и финал), ART и ART-WIRE).** Конфликтов нет (слияние ort без ручных правок):
+общие с `hex-world` файлы — `protocol.ts`, `battle-room.ts`, этот план, `HEX_WORLD.md`, `OPERATIONS.md`, `SPOILS.canvas` и
+две заметки `knowledge/` — склеились автоматически; строки вызова в чужих файлах (п. 610) влиты как есть: поле
+`EventsMsg.ticker`, `TickerOutbox` / `withTicker` в `dispatch` рядом с хопом WP-8, строка `createFeedTickerSystem` дописана
+в конец `SYSTEM_FACTORIES` (реестр §0.3 — только добавление). Миграций и правок `schema.ts` у части нет, `pnpm-lock.yaml`
+и `package.json` не менялись; `db:push --force` на своей базе `extract_test_hexworld` — без изменений схемы. WP-10 ещё не
+влит, поэтому тест «WP-10 × WP-14» в `feed-relay.test.ts` проверяет пустой `event-runner.ts`. Прогоны: `pnpm shared:build &&
+pnpm typecheck` — чисто; shared 604/604 (+1 — `chat.test.ts`); game server 546/546 (+16 — `world/feed-relay.test.ts`,
+«the raid ticker» в `world/hex-host.test.ts`); web — все 190 файлов `src/**/*.test.ts` одним прогоном
+(`--test-concurrency=1`), 2 351/2 351 (+1 файл — `game/feed-ticker.test.ts`, плюс новые тесты в `lib/chat/*` и
+`components/audio-settings.test.ts`). Код не правился.
 
 ### WP-15. Лидерборды и сезонный UI (hex-world)
 **Цель.** GS §6: доска гильдий (`Season | This week | Last week`, колонка `Prize`, раскрытие `bySource`/`Not counted`),
