@@ -725,7 +725,7 @@ describe("reserve refusals with their numbers (HW §7.2, §7.4, §8.5)", () => {
     assert.deepEqual((await reserve(p, e, a, B)).res, { status: "denied", deny: "too_late" });
   });
 
-  test("maintenance `closing` (HW §15 step 3, plan §5 p. 115): a reserve a ring outward or along ring 2 is refused, one ring inward and T1 ↔ T1 pass; `announced` refuses nothing", async () => {
+  test("maintenance `closing` (HW §15 step 3, plan §5 p. 115): a reserve a ring outward or along ring 2 is refused, one ring inward and T1 ↔ T1 pass; `announced` and `deploying` refuse nothing", async () => {
     const { a, b } = await world();
     const c = await room(C);
     const d = await room(D);
@@ -761,6 +761,17 @@ describe("reserve refusals with their numbers (HW §7.2, §7.4, §8.5)", () => {
     const e3 = await enter(r3, rim);
     const out = await reserve(r3, e3, rim, D, 0, {}, NOW + 5_000);
     assert.equal(out.res.status, "reserved", `ring 3 → ring 2 in closing: ${JSON.stringify(out.res)}`);
+    // Deploying (the switch is past, until maintenance.sh cancel): the drain is over — the same gates pass again.
+    // Fresh raiders: the ones above hold their reserves.
+    await store(-MIN);
+    const p2 = await player();
+    const e2 = await enter(p2, a);
+    const q2 = await player();
+    const eq2 = await enter(q2, d);
+    for (const [who, entry, from, to, at] of [[p2, e2, a, B, NOW + 6_000], [q2, eq2, d, T3, NOW + 7_000]] as const) {
+      const r = await reserve(who, entry, from, to, 0, {}, at);
+      assert.equal(r.res.status, "reserved", `deploying: ${from.key} → ${to} as usual (${JSON.stringify(r.res)})`);
+    }
     void b;
     void t3;
   });

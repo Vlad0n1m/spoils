@@ -1327,7 +1327,7 @@ describe("maintenance in the hex world (HW §15 steps 1, 4, plan §5 p. 111, 115
     assert.equal(ok.body.matchId, req.matchId);
   });
 
-  test("world minute: the window's feed line once, to every server's feed and Global, from bannerFrom until the switch (HW §15 step 1)", async () => {
+  test("world minute: the window's feed line once, to every server's feed and Global, from bannerFrom until the switch; none after cancel (HW §15 step 1)", async () => {
     await server(W);
     await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
     const lines = async () =>
@@ -1353,6 +1353,11 @@ describe("maintenance in the hex world (HW §15 steps 1, 4, plan §5 p. 111, 115
     assert.equal((await lines()).length, 8);
     await db.execute(sql`truncate table chat_messages, chat_channel_settings restart identity`);
     assert.equal((await worldMinute(db, at + 2 * HOUR_MS)).maintenanceFeed, false, "deploying: no line");
+    // maintenance.sh cancel inside `announced`: with the feed empty the line would go out again — after the delete
+    // nothing is posted.
+    await db.execute(sql`delete from economy_params where key = 'maintenance'`);
+    assert.equal((await worldMinute(db, w.bannerFrom + 4 * MIN)).maintenanceFeed, false, "cancelled: no line");
+    assert.equal((await lines()).length, 0);
   });
 
   test("assignment: a cycle whose prewarm falls in `closing` does not open; in `deploying` it opens again", async () => {
