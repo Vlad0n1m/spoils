@@ -1,7 +1,7 @@
 // WP-17 on a real local database: deploy/scripts/migrate.sh applies SQL with psql and refuses
 // destructive files and a schema drift; maintenance.sh stores and removes the window with an audit
 // row; what it stored reads as the right phases by the reference reading (maintenance-plan.mjs) and by
-// the web's reader where one exists (see READER). Runs on the
+// the web's readers (see READER_PATH). Runs on the
 // infra test database (apps/web/scripts/infra-test-db.ts: the package's own DATABASE_URL when it names
 // a local test database, else extract_test_infra) after emptying its `public` schema; without Postgres
 // it is skipped locally and fails in CI (INFRA_PG_REQUIRED=1).
@@ -10,7 +10,7 @@
 import { before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,25 +19,14 @@ import { parseWindow, phaseAt } from "./maintenance-plan.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
-// The web's reader of the window is NOT on hex-world or main: it is a proposal waiting for Vlad
-// (HEX_WORLD_PLAN §5 п. 111), kept on the local branch wp-17-maintenance-web (off main). The round trip
-// against it runs with the file in this checkout (once the reader lands) or, until then, with the file
-// of that local branch (git show into apps/web/node_modules/.cache, where its drizzle-orm import
-// resolves); in CI, where neither exists, it is skipped and the reference reading below still runs.
+// The web's readers of the window (HEX_WORLD_PLAN §5 п. 111, 115): lib/maintenance/window.ts (the banner,
+// GET /api/maintenance, the Steppe lobby gate) and the hex world's lib/world/flags.ts (tile assignment,
+// the server list, hexJoin), which reads it through the same parser. Both must read what schedule stores
+// exactly as the reference does.
 const READER_PATH = "apps/web/src/lib/maintenance/window.ts";
-const READER_BRANCH = "wp-17-maintenance-web";
-async function loadReader() {
-  const inTree = path.join(root, READER_PATH);
-  if (existsSync(inTree)) return { mod: await import(inTree), from: READER_PATH };
-  const g = spawnSync("git", ["-C", root, "show", `${READER_BRANCH}:${READER_PATH}`], { encoding: "utf8" });
-  if (g.status !== 0) return null;
-  const dir = path.join(root, "apps/web/node_modules/.cache/spoils-maintenance-reader");
-  mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "window.ts");
-  writeFileSync(file, g.stdout);
-  return { mod: await import(file), from: `${READER_BRANCH}:${READER_PATH}` };
-}
-const reader = await loadReader();
+const HEX_READER_PATH = "apps/web/src/lib/world/flags.ts";
+const reader = { mod: await import(path.join(root, READER_PATH)), from: READER_PATH };
+const hexReader = { mod: await import(path.join(root, HEX_READER_PATH)), from: HEX_READER_PATH };
 
 const DB = infraTestDb();
 const URL_DB = DB.url;
@@ -179,22 +168,22 @@ describe(`migrate.sh and maintenance.sh on a database (${DB.name})`, { skip: pgS
     }
   });
 
-  test(
-    "the web's reader reads what schedule stored exactly as the reference does (the economy_params.maintenance contract)",
-    { skip: reader ? false : `no web reader here: not in this checkout, no local branch ${READER_BRANCH} (HEX_WORLD_PLAN §5 п. 111)` },
-    async () => {
-      const at = new Date(Date.now() + 2 * 86_400_000);
-      at.setUTCSeconds(0, 0);
-      const value = await scheduleAndRead(at);
-      const w = reader.mod.parseMaintenanceWindow(value);
-      assert.ok(w, `${reader.from}: parseMaintenanceWindow accepts the stored value`);
-      assert.deepEqual(w, parseWindow(value), reader.from);
-      for (const [t, phase] of boundaries(at.getTime())) {
-        assert.equal(reader.mod.maintenancePhase(w, t), phase, `${reader.from} at ${new Date(t).toISOString()}`);
-      }
-      for (const bad of [null, [], { at: value.at }, { ...value, lobbyCloseAt: value.at, at: value.lobbyCloseAt }]) {
-        assert.equal(reader.mod.parseMaintenanceWindow(bad), null, `${reader.from}: ${JSON.stringify(bad)}`);
-      }
-    },
-  );
+  test("the web's readers read what schedule stored exactly as the reference does (the economy_params.maintenance contract)", async () => {
+    const at = new Date(Date.now() + 2 * 86_400_000);
+    at.setUTCSeconds(0, 0);
+    const value = await scheduleAndRead(at);
+    const w = reader.mod.parseMaintenanceWindow(value);
+    assert.ok(w, `${reader.from}: parseMaintenanceWindow accepts the stored value`);
+    assert.deepEqual(w, parseWindow(value), reader.from);
+    const hw = hexReader.mod.parseMaintenance(value);
+    assert.ok(hw, `${hexReader.from}: parseMaintenance accepts the stored value`);
+    for (const [t, phase] of boundaries(at.getTime())) {
+      assert.equal(reader.mod.maintenancePhase(w, t), phase, `${reader.from} at ${new Date(t).toISOString()}`);
+      assert.equal(hexReader.mod.maintenancePhaseAt(hw, t), phase, `${hexReader.from} at ${new Date(t).toISOString()}`);
+    }
+    for (const bad of [null, [], { at: value.at }, { ...value, lobbyCloseAt: value.at, at: value.lobbyCloseAt }]) {
+      assert.equal(reader.mod.parseMaintenanceWindow(bad), null, `${reader.from}: ${JSON.stringify(bad)}`);
+      assert.equal(hexReader.mod.parseMaintenance(bad), null, `${hexReader.from}: ${JSON.stringify(bad)}`);
+    }
+  });
 });
