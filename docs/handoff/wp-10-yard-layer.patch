@@ -1,0 +1,64 @@
+WP-10 YardLayer: draw the event yard through mountYardSprites (ART-finish hand-off, docs/HEX_WORLD_PLAN.md WP-10
+«От ART-WIRE / ART-finish», §5 п. 718).
+
+Apply after wp-10-events and wp-art-finish meet (either order), from the repository root:
+    git apply docs/handoff/wp-10-yard-layer.patch
+apps/web/src/game/yard-layer-guard.test.ts fails until it is in. It replaces YardLayer's own loop over yardArt() (each
+sprite added when its texture arrived, no rotation, no decals) with one mountYardSprites(yardScene(...)) call: the
+ground, the props and the decals of HW §6.6 in the list's order, centred and turned by placeYardSprite.
+
+Checked 19.10 on a test merge of wp-art-finish and wp-10-events 9580b2d0 (not kept): applies cleanly (also to
+wp-10-events alone), pnpm typecheck clean, yard-art / yard-layer-guard / world-events tests green, and WP-10's own
+YardLayer rendered on /dev/yard-art (exported for the check only) is pixel-identical to the bench for all 7 kinds;
+unpatched it misses the decals of water, crash and convoy (1/6, 1/8, 1/29 sprites; docs/screens/art-wire/
+yardlayer-convoy-{unpatched,patched}-phone-844x390.jpg).
+
+diff --git a/apps/web/src/game/world-events.ts b/apps/web/src/game/world-events.ts
+index 6f77aa60..0c17096a 100644
+--- a/apps/web/src/game/world-events.ts
++++ b/apps/web/src/game/world-events.ts
+@@ -46,7 +46,7 @@ import {
+ } from "@extract/shared";
+ import { drawWallSet } from "./ground-chunks";
+ import { eventPills, eventPillsOf } from "./event-pills";
+-import { yardArt } from "./yard-art";
++import { mountYardSprites, yardScene } from "./yard-art";
+ import { AudioEngine } from "./audio/engine";
+ import { EXTRACT_PILL_BOTTOM_TOUCH, MINIMAP_MARGIN, minimapSize } from "./hud-layout";
+ import { safeInsets } from "./safe-area";
+@@ -133,7 +133,8 @@ export function wevStatusLine(kind: number, state: number, zoneName: string, at:
+ /**
+  * The event yard of a hex tile (WP-10, HW §6.6): when BattleState.siteKind switches a building set on, its solids join
+  * the client's collision index (setSiteKind: the prediction meets the walls the server's match has), its solids are
+- * drawn (cartoon walls, silo discs) and the kind's art (yard-art.ts: the oil ground and the pumpjack) is laid under them.
++ * drawn (cartoon walls, silo discs) and the kind's art (yard-art.ts yardScene: its ground and decals under them, the oil
++ * pumpjack over them) is mounted by mountYardSprites, as the bench /dev/yard-art draws it (yard-layer-guard.test.ts).
+  */
+ class YardLayer {
+   readonly root = new Container();
+@@ -168,16 +169,15 @@ class YardLayer {
+       this.solids.circle(c.x, c.y, c.r).fill({ color: 0x8a8378 });
+       this.solids.circle(c.x - c.r * 0.25, c.y - c.r * 0.25, c.r * 0.45).fill({ color: 0xb8b0a2, alpha: 0.7 });
+     }
+-    for (const a of yardArt(site, (SITE_KINDS[kind] ?? "idle") as SiteKind)) {
+-      void Assets.load<Texture>(a.src).then((t) => {
+-        if (this.disposed || this.kind !== kind || this.map !== map) return;
+-        const s = new Sprite(t);
+-        s.position.set(a.x, a.y);
+-        s.width = a.w;
+-        s.height = a.h;
+-        (a.layer === "ground" ? this.ground : this.props).addChild(s);
+-      }).catch(() => undefined);
+-    }
++    // The ground, the props and the decals (yard-art.ts yardScene), each sprite in its layer now in the list's order
++    // (draw order = list order, whichever texture arrives first), textured and placed (centred, turned) once it loads.
++    void mountYardSprites(
++      yardScene(site, (SITE_KINDS[kind] ?? "idle") as SiteKind),
++      { ground: this.ground, prop: this.props },
++      () => new Sprite(Texture.EMPTY),
++      (src) => Assets.load<Texture>(src),
++      () => !this.disposed && this.kind === kind && this.map === map,
++    );
+   }
+ 
+   dispose(): void {
