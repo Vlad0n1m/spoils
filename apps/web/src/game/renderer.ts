@@ -37,6 +37,7 @@
  */
 
 import { Application, Container, Graphics } from "pixi.js";
+import { detachSharedGpu } from "./gpu-handover";
 import { getStateCallbacks, type Room } from "colyseus.js";
 import {
   ACT,
@@ -641,6 +642,14 @@ export class GameRenderer implements GameRendererApi {
 
   /** Idempotent cleanup; also called when stop() races an unfinished start(). */
   private teardown() {
+    // Hex hop: the shared shaders let go of this room's textures before they are destroyed below (detachSharedGpu).
+    if (this.keepGpu && this.app) {
+      try {
+        detachSharedGpu(this.app.renderer);
+      } catch (err) {
+        console.error("[game] detaching the shared shaders failed", err);
+      }
+    }
     for (const d of this.disposers.splice(0)) {
       try {
         d();

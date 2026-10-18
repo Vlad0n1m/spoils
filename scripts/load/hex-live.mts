@@ -482,6 +482,15 @@ async function browserHop(pool: any, dir: any, until: (cond: () => boolean, ms: 
     return;
   }
   const { chromium } = createRequire(path.join(pwDir, "package.json"))("playwright-core");
+  // `next dev` compiles a route on its first call (and drops it again after a minute unused): a reserve that waits on a
+  // compile times out — the channel then gives up, as it must without W. The host's routes are compiled first and
+  // again before every gate (unsigned calls: 401, nothing happens).
+  const warm = async () => {
+    for (const r of ["raids/hop/reserve", "raids/hop/commit", "raids/hop/abort", "raids/hop/arrive", "raids/hop/corrupt", "raids/enter", "raids/exit", "raids/end", "world/heartbeat"]) {
+      await fetch(`${WEB}/api/${r}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => null);
+    }
+  };
+  await warm();
   const shots = process.env.LIVE_SHOTS ?? "";
   const p: Session = { cookie: "" };
   const nick = `wp8web${randomUUID().slice(0, 6)}`;
@@ -507,19 +516,29 @@ async function browserHop(pool: any, dir: any, until: (cond: () => boolean, ms: 
   }));
   const page = await ctx.newPage();
   const errors: string[] = [];
-  page.on("pageerror", (e: Error) => errors.push(String(e.message ?? e)));
+  page.on("pageerror", (e: Error) => {
+    errors.push(String(e.message ?? e));
+    log(`browser page error: ${String(e.stack ?? e.message ?? e).slice(0, 1500)}`);
+  });
+  page.on("console", (m: any) => {
+    if (m.type() === "error" || m.type() === "warning") {
+      log(`browser console ${m.type()}: ${m.text().slice(0, m.text().startsWith("DBG") ? 1200 : 300)}`);
+      // An Error argument's stack (console.error("…", err)).
+      for (const a of m.args().slice(1)) void a.evaluate((x: unknown) => (x instanceof Error ? x.stack : null)).then((st: string | null) => st && log(`  stack: ${st.slice(0, 1500)}`)).catch(() => null);
+    }
+  });
   const shot = async (name: string) => {
     if (shots) await page.screenshot({ path: path.join(shots, `${name}.jpg`), type: "jpeg", quality: 80 }).catch(() => null);
   };
   const text = (): Promise<string> => page.evaluate(() => document.body.innerText).catch(() => "");
   try {
     await page.goto(`${WEB}/play`, { waitUntil: "domcontentloaded" });
-    await page.waitForFunction(() => [...document.querySelectorAll(".play-btn")].some((b) => b.getClientRects().length > 0 && !b.className.includes("opacity-70")), null, { timeout: 90_000 });
+    await page.waitForFunction(() => [...document.querySelectorAll(".play-btn")].some((b) => b.getClientRects().length > 0 && !b.className.includes("opacity-70")), null, { timeout: 240_000 });
     await shot("1-lobby");
     await page.locator(".play-btn:visible").first().click();
     // The raider on a T1 map, its socket attached (the browser's join).
     const mine = () => dir.allRooms().find((e: any) => !e.wiped && e.room.match.currentOf(uid)?.pub.alive);
-    const landed = await until(() => !!mine() && mine().room.match.currentOf(uid).connected, 90_000);
+    const landed = await until(() => !!mine() && mine().room.match.currentOf(uid).connected, 180_000);
     check(landed, `browser: PLAY → JOINED a T1 room over the client's own socket (${mine()?.key ?? "none"})`);
     if (!landed) return;
     const a = mine();
@@ -530,6 +549,17 @@ async function browserHop(pool: any, dir: any, until: (cond: () => boolean, ms: 
     const v = a.room.match.gates.views.find((g: any) => g.tier === 2 && dir.allRooms().some((e: any) => e.key === g.to && e.registered && !e.wiped && wnow() < e.tc.wipeAt - 5 * 60_000));
     check(!!v, `browser: ${a.key} has a gate toward an open T2 (${v?.to ?? "none"})`);
     if (!v) return;
+    // Every gate refusal the rooms send (ev {t:"gate"}): the log says why a channel did not go through.
+    for (const e of dir.allRooms()) {
+      const gs = e.room.match.gates as any;
+      if (gs.__logged) continue;
+      gs.__logged = true;
+      const orig = gs.denyEv.bind(gs);
+      gs.denyEv = (r: any, slot: number, deny: string, extra: unknown) => {
+        if (r.userId === uid) log(`gate refusal in ${e.key}: slot ${slot} ${deny} ${JSON.stringify(extra ?? {})}`);
+        orig(r, slot, deny, extra);
+      };
+    }
     const cross = async (from: any, to: string, label: string): Promise<any> => {
       const m = from.room.match;
       const rt = m.currentOf(uid);
@@ -541,6 +571,7 @@ async function browserHop(pool: any, dir: any, until: (cond: () => boolean, ms: 
       rt.pub.x = rt.prevX = g.x + ((cx - g.x) / d) * 120;
       rt.pub.y = rt.prevY = g.y + ((cy - g.y) / d) * 120;
       // The client sees itself in the gate's half-circle, then F (Interact): C2S.GATE with its own map hash.
+      await warm();
       await sleep(1_500);
       await page.keyboard.press("f");
       const started = await until(() => !!rt.gate || !!rt.transit || !!rt.hopped, 3_000);
@@ -557,12 +588,22 @@ async function browserHop(pool: any, dir: any, until: (cond: () => boolean, ms: 
       }
       const b = dest();
       const inB = b?.room.match.currentOf(uid);
+      if (!inB) {
+        const hs = (await pool.query("select state, reason, from_tile, to_tile from raid_hops where user_id = $1 order by reserved_at", [uid])).rows;
+        log(`${label} did not arrive: gate ${JSON.stringify(rt.gate ? { reserve: rt.gate.reserve, slot: rt.gate.slot } : null)}, transit ${!!rt.transit}, hopped ${!!rt.hopped}, hops ${JSON.stringify(hs)}`);
+        await shot(`x-failed-${label}`);
+      }
       check(rt.hopped === true, `browser ${label}: TRANSIT — the runtime left ${from.key} (its index parked)`);
       check(sawCard, `browser ${label}: the Crossing… card showed between the rooms`);
       check(!!inB && inB.connected, `browser ${label}: the client joined ${to} with the transit ticket (switchRoom)`);
       check(!!inB && inB.readySeen === true, `browser ${label}: READY after B's first frame (the arrival shield counts from it)`);
       await sleep(1_500);
       check(!(await text()).includes("Crossing"), `browser ${label}: the Crossing… card is gone in ${to}`);
+      // B's world goes on in the client: its HUD clock moves (the room clock of B, not a frozen frame of A).
+      const hud0 = await page.evaluate(() => document.body.innerText.match(/WIPE\s+(\d+:\d+)/i)?.[1] ?? "").catch(() => "");
+      await sleep(2_500);
+      const hud1 = await page.evaluate(() => document.body.innerText.match(/WIPE\s+(\d+:\d+)/i)?.[1] ?? "").catch(() => "");
+      check(!!hud0 && hud0 !== hud1, `browser ${label}: the HUD's wipe timer runs in ${to} (${hud0} → ${hud1})`);
       await shot(`4-arrived-${label}`);
       return b;
     };
@@ -606,6 +647,28 @@ async function nightlyChecks(): Promise<void> {
   check(run.status === 200 && det?.status === "ok" && det?.drafts === 0, `nightly integrity: A-13 transit_conservation status ${det?.status ?? "missing"}, ${det?.drafts ?? "?"} flag(s) (not waiting / loader_missing)`);
 }
 
+/** The browser part alone (a fresh in-process host on the stand phase-hop left; its rooms reopen empty). */
+async function phaseBrowser(): Promise<void> {
+  const pg = createRequire(path.join(REPO, "apps/web/package.json"))("pg");
+  const pool = new pg.Pool({ connectionString: process.env.LIVE_DB, max: 2 });
+  await import("../../apps/game-server/src/index.js");
+  const { activeAdmitter } = await import("../../apps/game-server/src/world/admission.js");
+  const dir = activeAdmitter() as unknown as { kind: string; allRooms(): any[]; stop(): void; poll(): Promise<void> };
+  const until = async (cond: () => boolean, ms: number) => {
+    const t = Date.now() + ms;
+    while (!cond() && Date.now() < t) await sleep(100);
+    return cond();
+  };
+  check(await until(() => dir.allRooms().some((e: any) => e.registered && L.byKey.get(e.key)!.tier === 1) && dir.allRooms().some((e: any) => e.registered && L.byKey.get(e.key)!.tier === 2), 90_000), "phase-browser: T1 and T2 rooms open and registered");
+  await dir.poll();
+  await sleep(SERVER.HEARTBEAT_MS + 1_000);
+  await browserHop(pool, dir, until);
+  await nightlyChecks();
+  await pool.end();
+  dir.stop();
+  setTimeout(() => process.exit(process.exitCode ?? 0), 500);
+}
+
 const [cmd, arg] = process.argv.slice(2);
 if (cmd === "pick-offset") console.log(String(pickOffset(Number(arg))));
 else if (cmd === "phase-a") await phaseA();
@@ -613,8 +676,9 @@ else if (cmd === "after-crash") await afterCrash();
 else if (cmd === "phase-b") await phaseB();
 else if (cmd === "hop-offset") console.log(String(hopOffset()));
 else if (cmd === "phase-hop") await phaseHop();
+else if (cmd === "phase-browser") await phaseBrowser();
 else {
-  console.error("usage: hex-live.mts pick-offset <changeAtWorldMs> | phase-a | after-crash | phase-b | hop-offset | phase-hop");
+  console.error("usage: hex-live.mts pick-offset <changeAtWorldMs> | phase-a | after-crash | phase-b | hop-offset | phase-hop | phase-browser");
   process.exitCode = 2;
 }
-if (cmd !== "phase-b" && cmd !== "phase-hop") setTimeout(() => process.exit(process.exitCode ?? 0), 200).unref();
+if (cmd !== "phase-b" && cmd !== "phase-hop" && cmd !== "phase-browser") setTimeout(() => process.exit(process.exitCode ?? 0), 200).unref();
