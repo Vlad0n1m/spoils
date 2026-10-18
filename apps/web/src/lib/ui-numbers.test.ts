@@ -66,6 +66,9 @@ export const PLANNED: readonly string[] = [
   "src/components/season/season-journals.tsx", // WP-15
   "src/components/season/official-rules-link.tsx", // WP-15
   "src/components/season/use-visible-poll.ts", // WP-15
+  // WP-16 files that import no rule value (the season results link, the lobby prize notice): under the WP-15 rule too.
+  "src/components/season/results-link.tsx", // WP-16
+  "src/components/season/prize-notice.tsx", // WP-16
 ];
 
 /** Existing files the hex-world packages rewrite (paths from apps/web; must exist). Append-only registry. */

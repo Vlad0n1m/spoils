@@ -93,6 +93,7 @@ export async function resetDb(db: Db): Promise<void> {
     users, items, item_events, stash_stacks, loadouts, loadout_drafts, raids, raid_exits, raid_entries, pvp_kills,
     seasons, season_rules_changelog, season_week_digests, season_user_weeks, season_claims, season_rosters, season_results,
     season_board_daily, season_point_marks,
+    season_payouts, season_nft_mints, season_manifests,
     credit_ledger, dog_tag_payouts, economy_params, economy_daily, listings, trades, money_ledger,
     match_results, deposits, withdrawals, chain_events, onchain_ops, economy_param_log, spoils_price_samples,
     guild_bases, guild_base_store, guild_donations, guild_base_log, guild_rations, guild_storage, guild_member_history,

@@ -11,6 +11,7 @@ import { transitCheck } from "./invariants/transit";
 import { loadoutMatchCheck } from "./invariants/loadout-match";
 import { staffCheck } from "./invariants/staff";
 import { SEASON_CHECKS } from "./invariants/season";
+import { PAYOUT_CHECKS } from "./invariants/payouts";
 
 /**
  * B6 nightly invariant check (docs/ALPHA_PLAN.md): items, CR and market money must agree with
@@ -38,6 +39,7 @@ const inList = (xs: readonly string[]) => sql.join(xs.map((x) => sql`${x}`), sql
 
 export const CHECKS: readonly CheckDef[] = [
   ...SEASON_CHECKS, // WP-11 (GS §8.10)
+  ...PAYOUT_CHECKS, // WP-16 (GS §7.5)
   {
     key: "item_placement",
     title: "Каждая вещь ровно в одном месте: колонки совпадают с состоянием",

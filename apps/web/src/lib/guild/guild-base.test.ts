@@ -83,8 +83,13 @@ async function user(o: { level?: number; ageMs?: number } = {}): Promise<U> {
 }
 const act = (u: U, action: GuildAction, input: GuildActionInput = {}, now = NOW) => guildAction(db, u.id, action, input, now);
 
+/** Tags unique within the file (a prefix and a base-36 counter): three random hex digits collided now and then
+ * (4 096 tags, a dozen guilds per test) and failed a founding with tag_taken. */
+let tagSeq = 0;
+const nextTag = (prefix: string): string => `${prefix}${(tagSeq++).toString(36).toUpperCase().padStart(3, "0")}`;
+
 /** A guild founded `at` by `leader` (open to join), members joined at `at` too. */
-async function guild(leader: U, members: U[] = [], at = NOW - 30 * DAY, tag = `G${randomUUID().slice(0, 3).toUpperCase()}`): Promise<{ id: string; tag: string }> {
+async function guild(leader: U, members: U[] = [], at = NOW - 30 * DAY, tag = nextTag("G")): Promise<{ id: string; tag: string }> {
   const g = await db.transaction((tx) => foundGuild(tx, leader.id, `Crew ${tag}`, tag, at));
   assert.ok((await act(leader, "settings", { joinMode: "open" }, at)).ok);
   for (const m of members) assert.ok((await act(m, "join", { tag }, at)).ok);

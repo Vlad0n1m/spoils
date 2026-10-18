@@ -17,7 +17,7 @@
  * raids rows A and B (by match id: FOR SHARE; the reserve takes B FOR NO KEY UPDATE right here — the seats mode of
  * tileSeats, never an upgrade later) → the hop(s) → the entry → seat claims → the loadout → items by id. The spec writes
  * «хоп → запись → raids A и B»; the rooms come first here because applyEnd(A) and the voids lock the room first and the
- * hops after it (plan §5 decision 501). arrive and the sweeper lock no room: the hop, then the entry.
+ * hops after it (plan §5 decision 541). arrive and the sweeper lock no room: the hop, then the entry.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -260,7 +260,7 @@ export interface ReserveOutcome {
 export async function reserveHop(db: Db, req: HopReserveRequest, now: number): Promise<ReserveOutcome> {
   const out = await db.transaction(async (tx): Promise<ReserveOutcome> => {
     if (!isUuid(req.fromMatch) || !isUuid(req.entryId) || !isUuid(req.hopId)) return { res: deny("busy") };
-    // Lock order (decision 501): the rooms first — A and B read unlocked to learn B (the running room of the tile behind
+    // Lock order (decision 541): the rooms first — A and B read unlocked to learn B (the running room of the tile behind
     // the gate), then locked in id order: A FOR SHARE, B FOR NO KEY UPDATE, the mode tileSeats needs, taken here once (two
     // reserves into B that held FOR SHARE and each upgraded it later would deadlock each other).
     const a0 = (await tx.execute<RoomRow>(sql`select ${ROOM_COLS} from raids where match_id = ${req.fromMatch}`)).rows[0];

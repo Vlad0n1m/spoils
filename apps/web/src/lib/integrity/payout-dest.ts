@@ -1,8 +1,9 @@
 import { sql } from "drizzle-orm";
 import { SEASON_RULES } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { raiseFlags, seasonKey } from "./flags";
-import type { SeasonLocks } from "./season-clock";
+import { listSeasons, seasonNow } from "../season/config";
+import { raiseFlags, seasonKey, type FlagDraft } from "./flags";
+import { seasonLocks, type SeasonLocks } from "./season-clock";
 
 /**
  * The SPOILS payout destination (GS Z-6, §8.8): `sol:<wallet>` — the account's linked Solana wallet (the
@@ -18,6 +19,43 @@ export type PayoutDestKind = "sol" | "idos";
 /** Payouts of the season are made until Final + the unclaimed window; a change after that holds nothing. */
 export function payoutWindowEnd(l: SeasonLocks): number {
   return l.endsAt + (SEASON_RULES.FINAL_DAYS + SEASON_RULES.PRIZE.UNCLAIMED_DAYS) * 86_400_000;
+}
+
+/**
+ * The locks an address change is judged by now (the routes pass them to setPayoutDest, linkGone, inheritPayoutDest):
+ * every season past its T−14 whose payout window is still open — the running season in its last two weeks AND a season
+ * that ended and is still in its review, Final or payouts (WP-16). The season running now alone is not enough: once the
+ * next season has started, a change during the last one's review or payouts raised no flag of the season that pays —
+ * at its Final the address counted as first set after T−14 (destByLock: the share lost), after it the payout followed
+ * the new address unchecked. None of them — the running season's locks (the dialog shows its T−14; nothing is flagged).
+ */
+export async function payoutDestLocks(q: Pick<Db, "execute">, now: number = Date.now()): Promise<SeasonLocks[]> {
+  const at = new Date(now);
+  const paying = (await listSeasons(q)).map((s) => seasonLocks(s)).filter((l): l is SeasonLocks => afterWalletLock(l, at));
+  if (paying.length) return paying.sort((a, b) => a.endsAt - b.endsAt);
+  const current = seasonLocks(await seasonNow(q, now));
+  return current ? [current] : [];
+}
+
+type LocksIn = SeasonLocks | null | readonly SeasonLocks[];
+const lockList = (l: LocksIn): SeasonLocks[] => (l === null ? [] : Array.isArray(l) ? [...(l as readonly SeasonLocks[])] : [l as SeasonLocks]);
+/** The locks the dialog shows (the season paying first, payoutDestLocks' order). */
+const shownLocks = (l: LocksIn): SeasonLocks | null => lockList(l)[0] ?? null;
+
+/** One Z-6 flag per season whose payout window a change at `now` falls in (after its T−14). */
+function destFlags(locks: LocksIn, now: Date, d: { subject: string; userIds: string[]; evidence: (l: SeasonLocks) => Record<string, unknown> }): FlagDraft[] {
+  return lockList(locks)
+    .filter((l) => afterWalletLock(l, now))
+    .map((l) => ({
+      detector: "payout_dest" as const,
+      subjectKind: "user" as const,
+      subjectId: d.subject,
+      side: "self" as const,
+      windowKey: seasonKey(l.seasonId),
+      userIds: d.userIds,
+      seasonId: l.seasonId,
+      evidence: { ...d.evidence(l), walletLockAt: new Date(l.walletLockAt).toISOString() },
+    }));
 }
 
 export interface PayoutDestDto {
@@ -45,7 +83,8 @@ async function readRow(db: Pick<Db, "execute">, userId: string): Promise<Row | n
 
 const kindOf = (dest: string | null): PayoutDestKind | null => (dest?.startsWith("sol:") ? "sol" : dest?.startsWith("idos:") ? "idos" : null);
 
-export async function payoutDestOf(db: Pick<Db, "execute">, userId: string, locks: SeasonLocks | null): Promise<PayoutDestDto | null> {
+export async function payoutDestOf(db: Pick<Db, "execute">, userId: string, locksIn: LocksIn): Promise<PayoutDestDto | null> {
+  const locks = shownLocks(locksIn);
   const u = await readRow(db, userId);
   if (!u) return null;
   const at = u.payout_dest_at ? new Date(u.payout_dest_at) : null;
@@ -76,7 +115,7 @@ export async function isPayoutWallet(db: Pick<Db, "execute">, userId: string, wa
  * with a Z-6 flag inside the payout window after T−14 (its previous value, for the admin). Returns whether
  * it was cleared.
  */
-export async function linkGone(db: Db, userId: string, locks: SeasonLocks | null, now: Date = new Date()): Promise<boolean> {
+export async function linkGone(db: Db, userId: string, locks: LocksIn, now: Date = new Date()): Promise<boolean> {
   return db.transaction(async (tx) => {
     const r = await tx.execute<Row>(sql`
       select payout_dest, payout_dest_at, wallet_pubkey, idos_user_id from users where id = ${userId}::uuid for update`);
@@ -85,20 +124,8 @@ export async function linkGone(db: Db, userId: string, locks: SeasonLocks | null
     const kind = kindOf(u.payout_dest);
     if (kind && destOf(u, kind) === u.payout_dest) return false;
     await tx.execute(sql`update users set payout_dest = null, payout_dest_at = ${now} where id = ${userId}::uuid`);
-    if (afterWalletLock(locks, now)) {
-      await raiseFlags(tx, [
-        {
-          detector: "payout_dest",
-          subjectKind: "user",
-          subjectId: `${userId}@${now.toISOString()}`,
-          side: "self",
-          windowKey: seasonKey(locks.seasonId),
-          userIds: [userId],
-          seasonId: locks.seasonId,
-          evidence: { previous: u.payout_dest, next: null, reason: "link_removed", at: now.toISOString(), walletLockAt: new Date(locks.walletLockAt).toISOString() },
-        },
-      ], now);
-    }
+    const flags = destFlags(locks, now, { subject: `${userId}@${now.toISOString()}`, userIds: [userId], evidence: () => ({ previous: u.payout_dest, next: null, reason: "link_removed", at: now.toISOString() }) });
+    if (flags.length) await raiseFlags(tx, flags, now);
     return true;
   });
 }
@@ -114,27 +141,19 @@ export function afterWalletLock(locks: SeasonLocks | null, now: Date): locks is 
  * it raises the same Z-6 flag a change does (`reason: merge`, the secondary named). Returns whether the
  * address moved.
  */
-export async function inheritPayoutDest(tx: Tx, primaryId: string, secondaryId: string, locks: SeasonLocks | null, now: Date = new Date()): Promise<boolean> {
+export async function inheritPayoutDest(tx: Tx, primaryId: string, secondaryId: string, locks: LocksIn, now: Date = new Date()): Promise<boolean> {
   const r = await tx.execute<{ dest: string }>(sql`
     update users p set payout_dest = s.payout_dest, payout_dest_at = ${now}
     from users s where p.id = ${primaryId}::uuid and s.id = ${secondaryId}::uuid and p.payout_dest is null and s.payout_dest is not null
     returning p.payout_dest as dest`);
   const dest = r.rows[0]?.dest;
   if (!dest) return false;
-  if (afterWalletLock(locks, now)) {
-    await raiseFlags(tx, [
-      {
-        detector: "payout_dest",
-        subjectKind: "user",
-        subjectId: `${primaryId}@${now.toISOString()}`,
-        side: "self",
-        windowKey: seasonKey(locks.seasonId),
-        userIds: [primaryId, secondaryId],
-        seasonId: locks.seasonId,
-        evidence: { previous: null, next: dest, reason: "merge", from: secondaryId, at: now.toISOString(), walletLockAt: new Date(locks.walletLockAt).toISOString() },
-      },
-    ], now);
-  }
+  const flags = destFlags(locks, now, {
+    subject: `${primaryId}@${now.toISOString()}`,
+    userIds: [primaryId, secondaryId],
+    evidence: () => ({ previous: null, next: dest, reason: "merge", from: secondaryId, at: now.toISOString() }),
+  });
+  if (flags.length) await raiseFlags(tx, flags, now);
   return true;
 }
 
@@ -142,7 +161,7 @@ export type SetPayoutDestResult =
   | { ok: true; dto: PayoutDestDto; changed: boolean; flagged: boolean }
   | { ok: false; error: "unknown_user" | "no_wallet" | "no_idos" };
 
-export async function setPayoutDest(db: Db, userId: string, kind: PayoutDestKind, locks: SeasonLocks | null, now: Date = new Date()): Promise<SetPayoutDestResult> {
+export async function setPayoutDest(db: Db, userId: string, kind: PayoutDestKind, locks: LocksIn, now: Date = new Date()): Promise<SetPayoutDestResult> {
   return db.transaction(async (tx) => {
     const r = await tx.execute<Row>(sql`
       select payout_dest, payout_dest_at, wallet_pubkey, idos_user_id from users where id = ${userId}::uuid for update`);
@@ -154,19 +173,9 @@ export async function setPayoutDest(db: Db, userId: string, kind: PayoutDestKind
     let flagged = false;
     if (changed) {
       await tx.execute(sql`update users set payout_dest = ${dest}, payout_dest_at = ${now} where id = ${userId}::uuid`);
-      if (afterWalletLock(locks, now)) {
-        await raiseFlags(tx, [
-          {
-            detector: "payout_dest",
-            subjectKind: "user",
-            subjectId: `${userId}@${now.toISOString()}`,
-            side: "self",
-            windowKey: seasonKey(locks.seasonId),
-            userIds: [userId],
-            seasonId: locks.seasonId,
-            evidence: { previous: u.payout_dest, next: dest, at: now.toISOString(), walletLockAt: new Date(locks.walletLockAt).toISOString() },
-          },
-        ], now);
+      const flags = destFlags(locks, now, { subject: `${userId}@${now.toISOString()}`, userIds: [userId], evidence: () => ({ previous: u.payout_dest, next: dest, at: now.toISOString() }) });
+      if (flags.length) {
+        await raiseFlags(tx, flags, now);
         flagged = true;
       }
     }

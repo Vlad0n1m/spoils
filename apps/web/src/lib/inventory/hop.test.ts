@@ -1078,7 +1078,7 @@ describe("a snapshot that does not add up (HW §7.6 step 8)", () => {
   });
 });
 
-describe("lock order (plan §5 decision 501)", () => {
+describe("lock order (plan §5 decision 541)", () => {
   test("a late reserve racing the commit of the same session, and two reserves into one room, never deadlock", async () => {
     const { a, b } = await world();
     for (let i = 0; i < 12; i++) {
