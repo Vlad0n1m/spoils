@@ -68,8 +68,11 @@ jobs:
   # WP-9: the public lobby world map in headless Chromium (apps/web/scripts/e2e-world-lobby.mjs): guest,
   # newcomer and raided player, desktop and a phone held sideways, no <form>. ART-finish: then the hex world
   # art on the same setup (apps/web/scripts/e2e-art-wire.mjs: map plates and event art, the T4 plate, Base tab
-  # pictures, the raid's World tab). Each script starts `next dev` itself on the mock world; playwright-core is
-  # not a web dependency, so it goes into a temp dir here.
+  # pictures, the raid's World tab, the event yards of all 7 kinds at the raid's zoom — Pixi on SwiftShader,
+  # pixel probes), then the iDos shell's pictures from data in a test build
+  # served under /v/<build>/ (scripts/ci/idos-shell-art.mjs --build: deploy/idos-shell/dist-art, never dist/).
+  # Each E2E starts `next dev` itself on the mock world; playwright-core is not a web dependency, so it goes into
+  # a temp dir here.
   lobby-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -113,3 +116,6 @@ jobs:
       - name: hex world art e2e
         if: ${{ !cancelled() }}
         run: pnpm --filter web e2e:art
+      - name: iDos shell art under /v/<build>/
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/idos-shell-art.mjs --build

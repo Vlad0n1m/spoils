@@ -12,8 +12,14 @@
 // else (the iDos SDK's hosts) aborted. The shell's sign-in (the iDos SDK) is skipped: once the shell has installed
 // its API fetch and shows its sign-in card, the check mounts the game chunk itself, as the shell does after sign-in.
 //
-//   cd deploy/idos-shell && VITE_SPOILS_API_URL=https://api.spoils.test VITE_SPOILS_GAME_SERVER_URL=ws://127.0.0.1:2567 npm run build
-//   PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node scripts/ci/idos-shell-art.mjs [--api https://api.spoils.test] [--out dir]
+// CI (job lobby-e2e, after the art E2E) and locally, one command — it builds its own test copy first:
+//   PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node scripts/ci/idos-shell-art.mjs --build [--out dir]
+// --build: `npm ci` in deploy/idos-shell when it has no node_modules, then `vite build --outDir dist-art` with the test
+// env (VITE_SPOILS_API_URL=https://api.spoils.test, VITE_SPOILS_GAME_SERVER_URL=ws://127.0.0.1:2567, the Title IDs of
+// vite.config.ts), so the release build in dist/ (what gets zipped for iDos) is never a test build. Without --build it
+// checks an existing build: dist-art/ when there is one, else dist/ (--dist <dir> to choose; it must have been built
+// with VITE_SPOILS_API_URL=<--api>). Needs `pnpm install` and `pnpm shared:build` at the root first.
+import { spawnSync } from "node:child_process";
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -21,22 +27,46 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const dist = path.join(root, "deploy/idos-shell/dist");
+const shell = path.join(root, "deploy/idos-shell");
 const args = process.argv.slice(2);
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const API = opt("--api", "https://api.spoils.test").replace(/\/+$/, "");
 const out = opt("--out", null);
 const BUILD = "art-finish";
 const HOST = "8yechsd4-dev.idos.games";
+const TEST_DIST = path.join(shell, "dist-art");
 
+if (args.includes("--build")) {
+  const run = (what, cmd, cmdArgs, env = {}) => {
+    const r = spawnSync(cmd, cmdArgs, { cwd: shell, encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
+    if (r.status !== 0) {
+      console.error(`${what} failed (exit ${r.status}):\n${`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000)}`);
+      process.exit(2);
+    }
+    console.log(`ok   ${what}`);
+  };
+  if (!existsSync(path.join(root, "packages/shared/dist/index.js"))) {
+    console.error("packages/shared/dist missing: run pnpm shared:build first");
+    process.exit(2);
+  }
+  if (!existsSync(path.join(shell, "node_modules"))) run("npm ci (deploy/idos-shell)", "npm", ["ci", "--no-audit", "--no-fund"]);
+  // The test copy's env, never this machine's: the API is answered in the browser, the game server is never dialled.
+  run(`vite build --outDir dist-art (API ${API})`, path.join(shell, "node_modules/.bin/vite"), ["build", "--outDir", "dist-art", "--emptyOutDir", "--logLevel", "warn"], {
+    VITE_SPOILS_API_URL: API,
+    VITE_SPOILS_GAME_SERVER_URL: "ws://127.0.0.1:2567",
+    VITE_IDOS_TITLE_IDS: "",
+  });
+}
+const dist = path.resolve(opt("--dist", existsSync(path.join(TEST_DIST, "index.html")) ? TEST_DIST : path.join(shell, "dist")));
 if (!existsSync(path.join(dist, "index.html"))) {
-  console.error(`no build in ${dist}: build the shell first (see the header)`);
+  console.error(`no build in ${dist}: run with --build (see the header)`);
   process.exit(2);
 }
+console.log(`(the build checked: ${path.relative(root, dist)})`);
 const assets = readdirSync(path.join(dist, "assets"));
 const js = assets.filter((f) => f.endsWith(".js")).map((f) => readFileSync(path.join(dist, "assets", f), "utf8")).join("\n");
 if (!js.includes(API)) {
-  console.error(`the build's API is not ${API} (rebuild with VITE_SPOILS_API_URL=${API}, or pass --api)`);
+  console.error(`the build's API is not ${API} (run with --build, or pass the --api it was built with)`);
   process.exit(2);
 }
 

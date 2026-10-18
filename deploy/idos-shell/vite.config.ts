@@ -90,10 +90,14 @@ function relativePublicPaths(): Plugin {
  * publisher's storage quota, so they are dropped from the bundle (about 7 MB of 26).
  */
 function dropWebOnlyPublicFiles(): Plugin {
-  const outDir = path.join(here, "dist");
+  // The build's own outDir (`vite build --outDir dist-art`: the browser check's test build, scripts/ci/idos-shell-art.mjs).
+  let outDir = path.join(here, "dist");
   return {
     name: "spoils-drop-web-only-public-files",
     apply: "build",
+    configResolved(c) {
+      outDir = path.resolve(c.root, c.build.outDir);
+    },
     closeBundle() {
       for (const p of ["landing", "og.jpg", "feature-extract.png"]) rmSync(path.join(outDir, p), { recursive: true, force: true });
     },
