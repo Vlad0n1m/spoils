@@ -56,6 +56,7 @@ import {
   crashSignal,
   edgeToXY,
   encodeEventAux,
+  EVENT_OBJECT,
   eventCapMax,
   eventCapUnits,
   eventObjectUnits,
@@ -997,7 +998,7 @@ export class ResourceEvents {
       return;
     }
     const start = path[0]!;
-    const truck = m.addNpc({ nickname: "Supply truck", x: start.x, y: start.y });
+    const truck = m.addNpc({ nickname: EVENT_OBJECT.truck.nick, x: start.x, y: start.y });
     truck.pub.role = NPC_ROLE.MARAUDER;
     const hp = C.HP[this.tier as 2 | 3] ?? C.HP[2];
     truck.pub.hp = hp;
@@ -1005,6 +1006,7 @@ export class ResourceEvents {
     truck.self.slots.set("armor", toInvItem(makeItem(`armor_${C.ARMOR_LEVEL}`, { flags: 1, dur: TRUCK_ARMOR_DUR })));
     // An event object: its HP 0 stops the convoy — no kill credit, no body (death.ts).
     truck.eventObject = true;
+    truck.hitR = EVENT_OBJECT.truck.hitR;
     syncPublic(truck);
     this.npcs.push(truck);
     this.convoy = { path, leg: 1, truck, stopped: false };
@@ -1256,9 +1258,10 @@ export class ResourceEvents {
     let d = v.drill;
     if (!d) {
       if (m.runtimesLeft() <= NPC_TILE.TIERS[this.tier].humanReserve) return;
-      d = m.addNpc({ nickname: "Drill", x: v.door.x, y: v.door.y });
+      d = m.addNpc({ nickname: EVENT_OBJECT.drill.nick, x: v.door.x, y: v.door.y });
       d.pub.role = NPC_ROLE.MARAUDER;
       d.eventObject = true;
+      d.hitR = EVENT_OBJECT.drill.hitR;
       v.drill = d;
     }
     d.pub.x = d.prevX = v.door.x;

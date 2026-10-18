@@ -10,8 +10,9 @@
  *   the per-listener fight signals (EventsMsg.fight) and the full-map heat (BattleState.heat).
  * Reads BattleState.wev / .heat and EventsMsg.fight only: every position drawn here is a public
  * world fact or a quantized server signal — and, WP-10, the contested pump's holders the server chose to show this
- * client (EventsMsg.spot, OIL.SPOTLIGHT: rings drawn above the fog), the crash scanner's Signal (a personal notice)
- * and the terminals only within RES_MECH.CRASH.SHOW_PX (the scanner finds them).
+ * client (EventsMsg.spot, OIL.SPOTLIGHT: rings drawn above the fog), the crash scanner's Signal (a personal notice),
+ * the terminals only within RES_MECH.CRASH.SHOW_PX (the scanner finds them) and the crash's smoke column (above the
+ * fog, at the screen edge when the crash is off-screen: seen from the whole tile, HW §9.6).
  */
 
 import { Assets, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
@@ -128,6 +129,46 @@ export function wevStatusLine(kind: number, state: number, zoneName: string, at:
   if (kind === WEV_KIND.DROP) return state === WEV_STATE.ANNOUNCED ? `Supply drop · ${zone} · ${mmss(at - clock)}` : `Supply drop · ${zone} · landed`;
   if (kind === WEV_KIND.HOT) return state === WEV_STATE.ANNOUNCED ? `Hot zone · ${zone} · in ${mmss(at - clock)}` : `Hot zone · ${zone} · ${mmss(until - clock)}`;
   return null;
+}
+
+/** The Satellite Crash's smoke column (HW §9.6 «дым виден со всего тайла»): puffs a column keeps, its rise and the edge pip. */
+export const CRASH_SMOKE = { PUFFS: 9, RISE_PX: 150, PERIOD_MS: 3_200, PUFF_R: 16, EDGE_MARGIN: 34 } as const;
+
+/**
+ * One frame of the crash column in screen px around its foot (pure, for the tests): PUFFS puffs, each rising RISE_PX
+ * over PERIOD_MS with a phase of its own, growing and fading as it climbs, drifting a little with the wind.
+ */
+export function crashSmokePuffs(nowMs: number, scale = 1): Array<{ dx: number; dy: number; r: number; a: number }> {
+  const c = CRASH_SMOKE;
+  const out: Array<{ dx: number; dy: number; r: number; a: number }> = [];
+  for (let i = 0; i < c.PUFFS; i++) {
+    const u = (((nowMs / c.PERIOD_MS + i / c.PUFFS) % 1) + 1) % 1;
+    out.push({
+      dx: (Math.sin(i * 2.4 + u * 3) * 7 + u * 26) * scale,
+      dy: -u * c.RISE_PX * scale,
+      r: (c.PUFF_R + u * 22) * scale,
+      a: (u < 0.15 ? u / 0.15 : 1 - (u - 0.15) / 0.85) * 0.75,
+    });
+  }
+  return out;
+}
+
+/**
+ * Where the column stands on the screen: at its point when that is inside the screen (margin kept for the plume), else
+ * at the screen edge toward it (`edge`, with the direction `angle` for the pip) — so it is seen from the whole tile.
+ */
+export function crashSmokeAnchor(p: { x: number; y: number }, w: number, h: number, margin: number = CRASH_SMOKE.EDGE_MARGIN): { x: number; y: number; edge: boolean; angle: number } {
+  const inside = p.x >= 0 && p.y >= 0 && p.x <= w && p.y <= h;
+  const cx = w / 2;
+  const cy = h / 2;
+  const angle = Math.atan2(p.y - cy, p.x - cx);
+  if (inside) return { x: p.x, y: p.y, edge: false, angle };
+  const dx = p.x - cx;
+  const dy = p.y - cy;
+  const kx = dx === 0 ? Infinity : (cx - margin) / Math.abs(dx);
+  const ky = dy === 0 ? Infinity : (cy - margin) / Math.abs(dy);
+  const k = Math.min(kx, ky);
+  return { x: cx + dx * k, y: cy + dy * k, edge: true, angle };
 }
 
 /**
@@ -286,6 +327,8 @@ class WorldEventsSystem implements GameSystem {
   private readonly resRings = new Graphics();
   /** OIL.SPOTLIGHT rings on the screen layer (above the fog). */
   private readonly spotRings = new Graphics();
+  /** The Satellite Crash's smoke on the screen layer (above the fog; at the screen edge when the crash is off-screen). */
+  private readonly crashSmoke = new Graphics();
   private resKind: ResEventKind | null = null;
   private resAnchors: Array<{ x: number; y: number }> = [];
   /** The crash scanner's last Signal (EventsMsg.res `res_sig`), −1 out of range. */
@@ -327,7 +370,8 @@ class WorldEventsSystem implements GameSystem {
     ctx.layers.ground.addChild(this.ground);
     ctx.layers.worldTop.addChild(this.top);
     this.spotRings.eventMode = "none";
-    ctx.layers.screen.addChild(this.spotRings, this.status, this.toast.root);
+    this.crashSmoke.eventMode = "none";
+    ctx.layers.screen.addChild(this.crashSmoke, this.spotRings, this.status, this.toast.root);
     const cam = ctx.camera();
     this.resize(cam.width, cam.height);
     this.built = true;
@@ -387,6 +431,7 @@ class WorldEventsSystem implements GameSystem {
     if (!res || resEventOfWevKind(res.kind) !== "crash" || res.state !== WEV_STATE.ACTIVE) this.signal = -1;
     eventPills.set(eventPillsOf(res, clock, self ? Number((self as unknown as { load?: number }).load ?? 0) : 0, this.signal));
     this.drawRes(res, map, now, ctx.selfPos());
+    this.drawCrashSmoke(res, now, ctx);
     this.drawSpot(now, ctx);
     state.wev?.forEach((e: WorldEvent, key: string) => {
       this.transition(key, e, clock, now);
@@ -420,6 +465,32 @@ class WorldEventsSystem implements GameSystem {
     if (!msg) return;
     this.toast.push(msg);
     this.eng?.play("boss_sting", { priority: 3, db: -10 });
+  }
+
+  /**
+   * HW §9.6 «Падение в 7:00, дым виден со всего тайла»: while the Satellite Crash is ACTIVE a grey column rises over its
+   * centre — drawn on the screen layer, so the fog never hides it, and at the screen edge toward it when the crash is
+   * off-screen (a small column and a pip pointing at it). A handful of circles a frame: nothing on a phone's budget.
+   */
+  private drawCrashSmoke(e: WorldEvent | undefined, now: number, ctx: GameContext) {
+    const g = this.crashSmoke;
+    g.clear();
+    if (!e || resEventOfWevKind(e.kind) !== "crash" || e.state !== WEV_STATE.ACTIVE) return;
+    const cam = ctx.camera();
+    const at = crashSmokeAnchor(ctx.toScreen(e.x, e.y), cam.width, cam.height);
+    const scale = at.edge ? 0.55 : Math.max(0.7, Math.min(1.4, cam.zoom * 1.6));
+    for (const p of crashSmokePuffs(now, scale)) {
+      g.circle(at.x + p.dx + 3, at.y + p.dy + 4, p.r).fill({ color: 0x000000, alpha: p.a * 0.18 });
+      g.circle(at.x + p.dx, at.y + p.dy, p.r).fill({ color: 0x8f949b, alpha: p.a * 0.6 });
+      g.circle(at.x + p.dx - p.r * 0.3, at.y + p.dy - p.r * 0.3, p.r * 0.5).fill({ color: 0xd6dadf, alpha: p.a * 0.45 });
+    }
+    if (at.edge) {
+      const a = at.angle;
+      const tip = { x: at.x + Math.cos(a) * 18, y: at.y + Math.sin(a) * 18 };
+      const l = { x: at.x + Math.cos(a + 2.5) * 9, y: at.y + Math.sin(a + 2.5) * 9 };
+      const r = { x: at.x + Math.cos(a - 2.5) * 9, y: at.y + Math.sin(a - 2.5) * 9 };
+      g.poly([tip.x, tip.y, l.x, l.y, r.x, r.y]).fill({ color: RES_COLOR, alpha: 0.95 }).stroke({ width: 1.5, color: 0x111111, alpha: 0.8 });
+    }
   }
 
   /** OIL.SPOTLIGHT: a pulsing ring over each holder the server showed (screen space: the fog never hides it). */
@@ -622,6 +693,8 @@ class WorldEventsSystem implements GameSystem {
     this.toast.root.destroy({ children: true });
     this.yard.dispose();
     this.resRings.destroy();
+    this.spotRings.destroy();
+    this.crashSmoke.destroy();
     eventPills.reset();
     resetWorldEventsView();
   }

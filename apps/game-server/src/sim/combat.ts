@@ -164,7 +164,7 @@ export function stepBullets(m: Match, dtMs: number): void {
       if (party && partyMates(party, rt.partyId)) continue;
       // Lag compensation (lag-comp.ts): an NPC is where the shooter's client drew it.
       const at = b.rewindMs > 0 && rt.isNpc ? trailPos(rt, m.clock - b.rewindMs, m.clock, drawn) : rt.pub;
-      const t = segmentCircleT(b.x, b.y, sx, sy, at.x, at.y, R);
+      const t = segmentCircleT(b.x, b.y, sx, sy, at.x, at.y, rt.hitR ?? R);
       if (t < hitT) { hitT = t; hit = rt; }
     }
 

@@ -346,6 +346,8 @@ export interface PlayerRuntime {
    * but its death is the event's — no kill credit, no XP, no body (death.ts).
    */
   eventObject?: boolean;
+  /** WP-10: an event object's hit radius (EVENT_OBJECT.hitR: bullets meet the drawn truck / drill), else PLAYER.RADIUS. */
+  hitR?: number;
 }
 
 export interface Bullet {

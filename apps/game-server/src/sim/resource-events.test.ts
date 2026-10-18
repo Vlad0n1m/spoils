@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import {
   BOSS_EVENT,
   EVAC,
+  EVENT_OBJECT,
   HEX_EDGE_FRAMES,
   KOTH_CTL,
   LOAD,
@@ -47,7 +48,7 @@ import {
 } from "@extract/shared";
 import { carriedItems, syncPublic } from "./bag.js";
 import { cloneItem, makeItem } from "./items.js";
-import { damagePlayer } from "./combat.js";
+import { damagePlayer, stepBullets } from "./combat.js";
 import { killPlayer } from "./death.js";
 import { extractPlayer } from "./extraction.js";
 import { Match, type MatchOptions } from "./match.js";
@@ -438,6 +439,15 @@ test("convoy: the truck drives the convoy path; at HP 0 it spills the crates, wh
   play(m, wall, 10_000, []);
   assert.ok(Math.hypot(truck.pub.x - x0, truck.pub.y - y0) > 1_000, "it drives at CONVOY.SPEED_PX_S");
   const a = raider(m, "a1", "ga");
+  // WP-10 (EVENT_OBJECT): the client draws the truck EVENT_OBJECT.truck.px long; a bullet passing hitR − 4 px from its
+  // centre — well outside a body's PLAYER.RADIUS — still hits it.
+  assert.equal(truck.eventObject, true);
+  assert.equal(truck.hitR, EVENT_OBJECT.truck.hitR);
+  const hp0 = truck.pub.hp;
+  const off = EVENT_OBJECT.truck.hitR - 4;
+  m.bullets.push({ owner: a, weapon: "rifle", x: truck.pub.x - 400, y: truck.pub.y + off, dx: 1, dy: 0, speed: 4_000, remaining: 800, damage: 20, rarity: 0, rewindMs: 0 });
+  stepBullets(m, 200);
+  assert.ok(truck.pub.hp < hp0, "the shot at the drawn truck lands");
   put(a, truck.pub);
   killPlayer(m, truck, a, "rifle");
   play(m, wall, 1_000, [a]);

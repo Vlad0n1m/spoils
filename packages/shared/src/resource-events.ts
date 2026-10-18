@@ -93,6 +93,25 @@ export const RES_EVENTS = {
   } as Readonly<Record<ResEventKind, ResEventDef>>,
 } as const;
 
+/**
+ * Event objects (HW §9.6, plan §5 p. 822): NPC runtimes without a brain that the client draws as their own sprite seen
+ * from above instead of a body — the convoy's truck and the vault's drill. The host names them `nick`; the client picks
+ * the look by that name on an NPC (Player.role ≠ 0; no schema field): `sprite` is /sprites/<sprite>.png (loaded on
+ * first sight), `px` its width in world px (the truck along its heading, Player.aim). Bullets meet them at `hitR`
+ * (a body's PLAYER.RADIUS is 24), so shots at the drawn truck land; they still move and block as a body.
+ */
+export const EVENT_OBJECT = {
+  truck: { nick: "Supply truck", sprite: "evt_truck", px: 184, hitR: 56 },
+  drill: { nick: "Drill", sprite: "evt_drill", px: 104, hitR: 40 },
+} as const;
+export type EventObjectKind = keyof typeof EVENT_OBJECT;
+
+/** The event object an NPC's nickname names, else null. */
+export function eventObjectOfNick(nick: string): EventObjectKind | null {
+  for (const k of Object.keys(EVENT_OBJECT) as EventObjectKind[]) if (EVENT_OBJECT[k].nick === nick) return k;
+  return null;
+}
+
 /** Item def id of a resource ("res_oil" …). */
 export function resDefId(r: ResourceKey): string {
   return `res_${r}`;
