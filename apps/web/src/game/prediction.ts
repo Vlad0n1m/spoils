@@ -50,10 +50,12 @@ export type MoveFn = (x: number, y: number, roll: Readonly<RollState>, input: Mo
 /**
  * The MoveFn the client and the server must share: terrain is sampled at the input's START
  * position (stepMovement contract), so both sides slow the same input in shallow water.
+ * `loadOf` (WP-10, HW §9.8): the carried resources' load the server steps the player with
+ * (SelfState.load) — the speed falls with it and no roll above LOAD.NO_ROLL_ABOVE.
  */
-export function moveFnFor(map: MapData, idx: CollisionIndex = getCollisionIndex(map)): MoveFn {
+export function moveFnFor(map: MapData, idx: CollisionIndex = getCollisionIndex(map), loadOf: () => number = () => 0): MoveFn {
   return (x, y, roll, input, healMult) =>
-    stepMovement(idx, x, y, roll, input, healMult, terrainSpeedMult(terrainAt(map, x, y)));
+    stepMovement(idx, x, y, roll, input, healMult, terrainSpeedMult(terrainAt(map, x, y)), true, loadOf());
 }
 
 /** One sent, not yet acknowledged input, as the server will apply it (sanitized). */

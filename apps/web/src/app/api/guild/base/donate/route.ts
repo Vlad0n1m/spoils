@@ -1,4 +1,4 @@
-import { RESOURCE_KEYS, type ResourceKey } from "@extract/shared";
+import { RESOURCE_KEYS, donateDoneLabel, type ResourceKey } from "@extract/shared";
 import { db } from "@/db/client";
 import { json, readJson } from "@/lib/lobby/route-helpers";
 import { donate } from "@/lib/guild/donate";
@@ -14,7 +14,7 @@ const DONATE_MAX_UNITS = 10_000;
  * POST /api/guild/base/donate `{ requestId, resource, units }` (WP-10, GS B-2, P-4, P-5): the member's stash units of a
  * resource go to the base store (BP at once); points by P-4 / P-5 — now for done events, at their DONE otherwise.
  * `requestId` makes it idempotent: a double click donates once and both answers are the same.
- * 200 `{units, bp, scoredUnits, points}`; errors GuildErrorBody.
+ * 200 `{units, bp, scoredUnits, points, message}`; errors GuildErrorBody.
  */
 export async function POST(req: Request) {
   const who = await guildCaller({ limit: true });
@@ -28,5 +28,5 @@ export async function POST(req: Request) {
   }
   const r = await donate(db, who.userId, { requestId, resource: resource as ResourceKey, units }, worldNow());
   if (!r.ok) return guildError(r.code);
-  return json({ units: r.units, bp: r.bp, scoredUnits: r.scoredUnits, points: r.points });
+  return json({ units: r.units, bp: r.bp, scoredUnits: r.scoredUnits, points: r.points, message: donateDoneLabel(r.units, r.bp, r.scoredUnits, r.points) });
 }

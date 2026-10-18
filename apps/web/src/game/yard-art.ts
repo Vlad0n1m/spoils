@@ -2,7 +2,7 @@
  * Event yard art for the raid (ART-WIRE; HW §6.6, §9): what a tile's yard looks like while its event is on —
  * placed from the tile's MapData.site, pure (no Pixi), so the renderer only loads and draws the list.
  *
- * TODO(WP-10): the event yard renderer does not exist yet. When BattleState.siteKind switches a set on, it draws
+ * The renderer is YardLayer in world-events.ts (WP-10): when BattleState.siteKind switches a set on, it draws
  * `yardArt(map.site, kind)`: the `ground` sprite over the generator's GRAVEL / CONCRETE yard (under bodies and
  * loot, over the terrain chunks), the `prop` sprites over it at their solids (under players). Only the oil pump
  * has art (art/hex/raw/yard-oil.png, prop-pumpjack-top.png → public/sprites/hex by scripts/hex-art-wire.py);

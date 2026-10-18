@@ -2091,7 +2091,7 @@ export class GameRenderer implements GameRendererApi {
     this.mapData = map;
     this.idx = getCollisionIndex(map);
     this.bushes = buildBushIndex(map.bushes, map.width, map.height);
-    this.predictor = new Predictor(moveFnFor(map, this.idx));
+    this.predictor = new Predictor(moveFnFor(map, this.idx, () => this.selfState()?.load ?? 0));
 
     let wv: StaticWorld;
     try {

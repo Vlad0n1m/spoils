@@ -499,6 +499,13 @@ export const RES_MECH = {
   LAB: { HP: 1_200, GUARD: 8, WAVE: 6, WAKE_MS: 15 * MIN, MIN_DMG_SHARE: 0.03 },
   /** Airdrops on an event tile: ≤ 1, ≥ 3 000 px from the yard, never in [start − 2 min; start + 5 min]. */
   EVENT_TILE_AIRDROP: { MAX: 1, SITE_CLEAR_PX: 3_000, QUIET_BEFORE_MS: 2 * MIN, QUIET_AFTER_MS: 5 * MIN },
+  /**
+   * An object's channel (a wreck, a terminal, the drill; WP-10): F within REACH_PX starts it, moving MOVE_TOL_PX from
+   * where it started breaks it; an awake garrison NPC within GUARD_PX of the pump keeps it GUARDED (the garrison
+   * stands on the yard's posts 760–900 px out, map/hex/site.ts).
+   */
+  OBJECT: { REACH_PX: 140, MOVE_TOL_PX: 64 },
+  PUMP_GUARD_PX: 1_000,
 } as const;
 
 /** `total` split over `parts` as evenly as possible, larger parts first (27, 27, 27, 26, 26). */
@@ -1066,11 +1073,30 @@ export function unitsWord(kind: ResEventKind): string {
   return `${RES_EVENTS.KINDS[kind].unitName.split(" ").pop()!.toLowerCase()}s`;
 }
 
+/** The toast line of a running resource event (HW §9.5): "Pump yard · barrels up for grabs". */
+export function resActiveToastLabel(kind: ResEventKind, zone: string): string {
+  return `${zone || RES_EVENTS.KINDS[kind].name} · ${unitsWord(kind)} up for grabs`;
+}
+
 /** The Base tab's donation line (GS P-4 p. 4): "Pending: 90 pts · donate by Jan 8"; null when nothing would score. */
 export function donatePendingLabel(points: number, deadlineAt: number | null): string | null {
   const p = Math.floor(Number.isFinite(points) ? points : 0);
   if (p <= 0 || deadlineAt === null || !Number.isFinite(deadlineAt)) return null;
   return `Pending: ${fmtThousands(p)} pts · donate by ${fmtMonthDay(deadlineAt)}`;
+}
+
+/** The donate window's note (GS B-2, P-4 p. 1–6): which donated units score and which only build the base. */
+export function donateRulesLabel(): string {
+  return `The base gets the BP at once. ${DONATE_COUNTS_LABEL}: carried out by you, minted to your guild, on its home server, in time. ${DONATE_BASE_ONLY_LABEL}: anything else (the market, the storage, someone else's, late).`;
+}
+
+/** The answer of a donation (GS B-2, P-4): "Donated 12 · 36 BP to the base · +90 pts" or "… · points when the event ends". */
+export function donateDoneLabel(units: number, bp: number, scoredUnits: number, points: number): string {
+  const n = (x: number) => fmtThousands(Math.max(0, Math.floor(Number.isFinite(x) ? x : 0)));
+  const head = `Donated ${n(units)} · ${n(bp)} BP to the base`;
+  if (points > 0) return `${head} · +${n(points)} pts`;
+  if (scoredUnits > 0) return `${head} · points when the event ends`;
+  return head;
 }
 
 /** The donate window's row: "12 count for points · 3 base only" (GS P-4: which units of the stash score). */
@@ -1079,4 +1105,18 @@ export function donateSplitLabel(counted: number, baseOnly: number): string {
   if (counted > 0) parts.push(`${fmtThousands(counted)} ${DONATE_COUNTS_LABEL.toLowerCase()}`);
   if (baseOnly > 0) parts.push(`${fmtThousands(baseOnly)} ${DONATE_BASE_ONLY_LABEL.toLowerCase()}`);
   return parts.join(" · ");
+}
+
+/** The F hint at an open event object (HW §9.6), null for the kinds without one. */
+export function eventObjectHint(kind: ResEventKind): string | null {
+  switch (kind) {
+    case "scrap":
+      return "F — strip the wreck";
+    case "crash":
+      return "F — hack the terminal";
+    case "vault":
+      return "F — drill the vault";
+    default:
+      return null;
+  }
 }

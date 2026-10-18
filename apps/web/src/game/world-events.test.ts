@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FIGHT, WEV_KIND, WEV_STATE, bandMid } from "@extract/shared";
-import { wevStatusLine, wevToast } from "./world-events";
+import { FIGHT, RES_EVENTS, RES_WEV_KEY, WEV_KIND, WEV_STATE, bandMid } from "@extract/shared";
+import { resToast, wevStatusLine, wevToast } from "./world-events";
 import { fightPoint, mmss, setHeat, worldEventsView } from "./world-events-marks";
 
 test("world events: toasts for every transition, none for a burnt-out flare", () => {
@@ -30,4 +30,19 @@ test("world events: a fight marker sits at its band's middle distance along the 
   assert.deepEqual(worldEventsView.heat, [{ cell: 3, level: 1 }, { cell: 40, level: 3 }]);
   setHeat("", 28_672);
   assert.deepEqual(worldEventsView.heat, []);
+});
+
+test("world events (WP-10): a resource event's toasts — announced, running, over — and the personal notices", () => {
+  const oil = RES_EVENTS.KINDS.oil.wevKind;
+  assert.deepEqual(wevToast(oil, WEV_STATE.ANNOUNCED, "Pump yard", 190_000, 0, 60_000)?.sub, "OIL PUMP · 2:10");
+  assert.equal(wevToast(oil, WEV_STATE.ACTIVE, "Pump yard", 0, 0, 0)?.sub, "Pump yard · barrels up for grabs");
+  assert.equal(wevToast(oil, WEV_STATE.DONE, "", 0, 0, 0, false), null);
+  assert.equal(wevToast(oil, WEV_STATE.DONE, "", 0, 0, 0, true)?.sub, "Over");
+  assert.equal(resToast({ t: "res", def: "res_oil", qty: 3 } as never)?.title, "+3 Oil barrels");
+  assert.equal(resToast({ t: "res_full", why: "bag", kind: "oil" } as never)?.title, "Bag full — no barrel");
+  assert.equal(resToast({ t: "res_quota", kind: "oil", tag: "ABC" } as never)?.title, "Pump quota reached for [ABC]");
+  assert.equal(resToast({ t: "res", def: "pistol_ammo", qty: 3 } as never), null, "not a resource");
+  // The resource event's WorldEvent is not a minimap status line (the pills say it).
+  assert.equal(wevStatusLine(oil, WEV_STATE.ACTIVE, "Pump yard", 0, 0, 0), null);
+  assert.equal(RES_WEV_KEY, "e");
 });

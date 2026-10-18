@@ -12,6 +12,7 @@ import type { GuildBaseDto, GuildBasePollDto, GuildDesignDto, GuildErrorBody, Gu
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
 import { GuildEmblem, GuildStrip, GuildTag } from "../guild-look";
 import type { ActResult } from "../party-context";
+import { GuildDonate } from "./guild-donate-dialog";
 
 /**
  * Guild · Base (WP-12; docs/GUILD_SEASON_RULES.md §4, §6.4): the base level and its store (BP by resource),
@@ -21,7 +22,7 @@ import type { ActResult } from "../party-context";
  * the cosmetic slots with the guild's designs (wear, buy for SPOILS — B-7) and the workshop (print a skin
  * for a member: base BP + a SPOILS fee, GS §4.6; payments through PayBox), and the journal the whole guild
  * sees. Every text with a rule number comes from the server, built by the rules book (guild-base.ts); this
- * file types none. WP-10 adds the Donate button (one line, guild-donate-dialog.tsx). No <form>: buttons only
+ * file types none. The Donate button and its window: guild-donate-dialog.tsx (WP-10). No <form>: buttons only
  * (the iDos frame). The base is drawn by its level (lib/hex-art.ts: tent, stockade, fort, bastion) or by the
  * base look the guild wears (slot B-7).
  */
@@ -230,6 +231,7 @@ export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; 
           ))}
         </ul>
         <p className={NOTE}>Store total: {base.totalLabel}. Building takes BP but never points: points come with the donation.</p>
+        <GuildDonate base={base} run={run} reload={load} say={say} />
       </section>
 
       {base.next && (

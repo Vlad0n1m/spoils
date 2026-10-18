@@ -13,7 +13,38 @@
  */
 
 import { Assets, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
-import { WEV_KIND, WEV_STATE, decodeFight, type EventsMsg, type MapData, type WorldEvent } from "@extract/shared";
+import {
+  HOT,
+  KOTH_CTL,
+  OIL,
+  RES_EVENTS,
+  RES_MECH,
+  RES_WEV_KEY,
+  SITE_KINDS,
+  WEV_KIND,
+  WEV_STATE,
+  decodeEventAux,
+  decodeFight,
+  eventObjectHint,
+  eventPillLabel,
+  getCollisionIndex,
+  quotaReachedLabel,
+  resEventOfWevKind,
+  resFullLabel,
+  resourceOfDef,
+  setSiteKind,
+  resActiveToastLabel,
+  unitsToastLabel,
+  eventOfResource,
+  type EventsMsg,
+  type MapData,
+  type ResEventKind,
+  type SiteKind,
+  type WorldEvent,
+} from "@extract/shared";
+import { drawWallSet } from "./ground-chunks";
+import { eventPills, eventPillsOf } from "./event-pills";
+import { yardArt } from "./yard-art";
 import { AudioEngine } from "./audio/engine";
 import { EXTRACT_PILL_BOTTOM_TOUCH, MINIMAP_MARGIN, minimapSize } from "./hud-layout";
 import { safeInsets } from "./safe-area";
@@ -52,11 +83,38 @@ export function wevToast(kind: number, state: number, zone: string, at: number, 
     return null;
   }
   if (kind === WEV_KIND.HOT) {
-    if (state === WEV_STATE.ANNOUNCED) return { title: "HOT ZONE SOON", sub: `${where} · in ${mmss(at - clock)} · loot refill · ×1.5 container XP`, color: HOT_COLOR };
-    if (state === WEV_STATE.ACTIVE) return { title: "HOT ZONE ACTIVE", sub: `${where} · containers refilled · ×1.5 XP · ${mmss(until - clock)}`, color: HOT_COLOR };
+    if (state === WEV_STATE.ANNOUNCED) return { title: "HOT ZONE SOON", sub: `${where} · in ${mmss(at - clock)} · loot refill · ×${HOT.XP_MULT} container XP`, color: HOT_COLOR };
+    if (state === WEV_STATE.ACTIVE) return { title: "HOT ZONE ACTIVE", sub: `${where} · containers refilled · ×${HOT.XP_MULT} XP · ${mmss(until - clock)}`, color: HOT_COLOR };
     if (state === WEV_STATE.DONE && wasActive) return { title: "HOT ZONE OVER", sub: where, color: 0xc9ced6 };
   }
+  // WP-10 (HW §9.5): a resource event of the tile — announced (the countdown), running, over.
+  const res = resEventOfWevKind(kind);
+  if (res) {
+    const name = RES_EVENTS.KINDS[res].name.toUpperCase();
+    if (state === WEV_STATE.ANNOUNCED) return { title: name, sub: eventPillLabel(res, at - clock), color: RES_COLOR };
+    if (state === WEV_STATE.ACTIVE) return { title: name, sub: resActiveToastLabel(res, zone), color: RES_COLOR };
+    if (state === WEV_STATE.DONE && wasActive) return { title: name, sub: "Over", color: 0xc9ced6 };
+  }
   return null;
+}
+
+/** Resource events' colour (pills, rings, toasts). */
+export const RES_COLOR = 0xf2b84b;
+
+/** The toast of a personal resource notice (EventsMsg.res); null = nothing to say. Pure (tests). */
+export function resToast(msg: NonNullable<EventsMsg["res"]>[number]): ToastMsg | null {
+  switch (msg.t) {
+    case "res": {
+      const r = resourceOfDef(msg.def);
+      return r ? { title: unitsToastLabel(eventOfResource(r), msg.qty), sub: "", color: RES_COLOR } : null;
+    }
+    case "res_full":
+      return { title: resFullLabel(msg.kind, msg.why), sub: "", color: 0xff8a6a };
+    case "res_quota":
+      return { title: quotaReachedLabel(msg.kind, msg.tag), sub: "", color: 0xff8a6a };
+    default:
+      return null;
+  }
 }
 
 /** Status line of one event under the minimap (null = not listed). Pure (tests). */
@@ -66,6 +124,62 @@ export function wevStatusLine(kind: number, state: number, zoneName: string, at:
   if (kind === WEV_KIND.DROP) return state === WEV_STATE.ANNOUNCED ? `Supply drop · ${zone} · ${mmss(at - clock)}` : `Supply drop · ${zone} · landed`;
   if (kind === WEV_KIND.HOT) return state === WEV_STATE.ANNOUNCED ? `Hot zone · ${zone} · in ${mmss(at - clock)}` : `Hot zone · ${zone} · ${mmss(until - clock)}`;
   return null;
+}
+
+/**
+ * The event yard of a hex tile (WP-10, HW §6.6): when BattleState.siteKind switches a building set on, its solids join
+ * the client's collision index (setSiteKind: the prediction meets the walls the server's match has), its solids are
+ * drawn (cartoon walls, silo discs) and the kind's art (yard-art.ts: the oil ground and the pumpjack) is laid under them.
+ */
+class YardLayer {
+  readonly root = new Container();
+  private readonly ground = new Container();
+  private readonly solids = new Graphics();
+  private readonly props = new Container();
+  private kind = -1;
+  private map: MapData | null = null;
+  private disposed = false;
+
+  constructor() {
+    this.root.addChild(this.ground, this.solids, this.props);
+    this.root.eventMode = "none";
+  }
+
+  update(map: MapData, kind: number): void {
+    if (this.map === map && this.kind === kind) return;
+    this.map = map;
+    this.kind = kind;
+    this.solids.clear();
+    for (const c of [...this.ground.children, ...this.props.children]) c.destroy();
+    const site = map.site;
+    if (!site) return;
+    setSiteKind(getCollisionIndex(map), map, Math.max(0, kind));
+    if (kind <= 0) return;
+    const set = site.sets[kind];
+    if (!set) return;
+    drawWallSet(this.solids, set.rects, 0x6b5a44, 0xb9a37f);
+    for (const c of set.circles) {
+      this.solids.circle(c.x + 5, c.y + 7, c.r).fill({ color: 0x000000, alpha: 0.25 });
+      this.solids.circle(c.x, c.y, c.r + 4).fill({ color: 0x1b1712 });
+      this.solids.circle(c.x, c.y, c.r).fill({ color: 0x8a8378 });
+      this.solids.circle(c.x - c.r * 0.25, c.y - c.r * 0.25, c.r * 0.45).fill({ color: 0xb8b0a2, alpha: 0.7 });
+    }
+    for (const a of yardArt(site, (SITE_KINDS[kind] ?? "idle") as SiteKind)) {
+      void Assets.load<Texture>(a.src).then((t) => {
+        if (this.disposed || this.kind !== kind || this.map !== map) return;
+        const s = new Sprite(t);
+        s.position.set(a.x, a.y);
+        s.width = a.w;
+        s.height = a.h;
+        (a.layer === "ground" ? this.ground : this.props).addChild(s);
+      }).catch(() => undefined);
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.root.destroy({ children: true });
+  }
 }
 
 /** Toast top (screen px): under the zone toast. */
@@ -164,6 +278,10 @@ class WorldEventsSystem implements GameSystem {
   private readonly flare = new Graphics();
   private readonly puffLayer = new Container();
   private readonly toast = new EventToast();
+  private readonly yard = new YardLayer();
+  private readonly resRings = new Graphics();
+  private resKind: ResEventKind | null = null;
+  private resAnchors: Array<{ x: number; y: number }> = [];
   private readonly status = new Container();
   private readonly statusLines: Text[] = [];
   private smoke: Texture | null = null;
@@ -181,7 +299,11 @@ class WorldEventsSystem implements GameSystem {
   private readonly touch = shouldUseTouch();
   private disposed = false;
 
+  private ctxRef: GameContext | null = null;
+
   init(ctx: GameContext) {
+    this.ctxRef = ctx;
+    eventPills.reset();
     resetWorldEventsView();
     try {
       this.eng = AudioEngine.get();
@@ -193,6 +315,7 @@ class WorldEventsSystem implements GameSystem {
     }).catch(() => undefined);
     this.top.addChild(this.flare, this.puffLayer);
     this.status.eventMode = "none";
+    ctx.layers.ground.addChild(this.yard.root, this.resRings);
     ctx.layers.ground.addChild(this.ground);
     ctx.layers.worldTop.addChild(this.top);
     ctx.layers.screen.addChild(this.status, this.toast.root);
@@ -207,6 +330,11 @@ class WorldEventsSystem implements GameSystem {
   }
 
   onEvents(ev: EventsMsg, ctx: GameContext) {
+    // WP-10: personal resource notices (a grant, no room, the side's quota).
+    for (const r of ev.res ?? []) {
+      const t = resToast(r);
+      if (t) this.toast.push(t);
+    }
     if (!ev.fight?.length) return;
     const now = performance.now();
     const at = ctx.selfPos();
@@ -235,6 +363,13 @@ class WorldEventsSystem implements GameSystem {
     const drops: WevDropView[] = [];
     const hots: WevHotView[] = [];
     const lines: string[] = [];
+    // WP-10: the tile's yard set (collisions + art), its resource event (rings, pills, map marks).
+    const siteKind = typeof state.siteKind === "number" ? state.siteKind : 0;
+    if (map.site) this.yard.update(map, siteKind);
+    const res = state.wev?.get(RES_WEV_KEY);
+    const self = ctx.self();
+    eventPills.set(eventPillsOf(res, clock, self ? Number((self as unknown as { load?: number }).load ?? 0) : 0));
+    this.drawRes(res, map, now);
     state.wev?.forEach((e: WorldEvent, key: string) => {
       this.transition(key, e, clock, now);
       if (e.kind === WEV_KIND.DROP) drops.push({ key, state: e.state, x: e.x, y: e.y, r: e.r, at: e.at, until: e.until, zone: e.zone });
@@ -242,6 +377,7 @@ class WorldEventsSystem implements GameSystem {
         const z = map.zones.find((q) => q.id === e.zoneId);
         hots.push({ key, state: e.state, rect: z?.rect ?? null, x: e.x, y: e.y, at: e.at, until: e.until, zone: e.zone });
       }
+      if (key === RES_WEV_KEY) return;
       const line = wevStatusLine(e.kind, e.state, e.zone, e.at, e.until, clock);
       if (line) lines.push(line);
     });
@@ -266,6 +402,55 @@ class WorldEventsSystem implements GameSystem {
     if (!msg) return;
     this.toast.push(msg);
     this.eng?.play("boss_sting", { priority: 3, db: -10 });
+  }
+
+  /** The resource event's rings on the ground: the pump zone, the valves (their holder's colour), the convoy truck. */
+  private drawRes(e: WorldEvent | undefined, map: MapData, now: number) {
+    const g = this.resRings;
+    g.clear();
+    const kind = e ? resEventOfWevKind(e.kind) : null;
+    worldEventsView.res = null;
+    if (!e || !kind || e.state === WEV_STATE.DONE) return;
+    if (kind !== this.resKind) {
+      this.resKind = kind;
+      const set = map.site?.sets.find((s) => s.kind === RES_EVENTS.KINDS[kind].site);
+      const k = kind === "water" ? "valve" : kind === "scrap" ? "wreck" : kind === "crash" ? "terminal" : kind === "vault" ? "drill" : "";
+      this.resAnchors = k ? (set?.anchors ?? []).filter((a) => a.k === k).map((a) => ({ x: a.x, y: a.y })) : [];
+    }
+    const pulse = 0.5 + 0.5 * Math.sin(now / 300);
+    const aux = decodeEventAux(e.aux);
+    const active = e.state === WEV_STATE.ACTIVE;
+    const warn = e.ctl === KOTH_CTL.CONTESTED || e.ctl === KOTH_CTL.GUARDED;
+    const color = warn ? 0xff5a4a : RES_COLOR;
+    if (kind === "oil") {
+      g.circle(e.x, e.y, OIL.ZONE_R).fill({ color, alpha: active ? 0.06 + 0.04 * pulse : 0.04 });
+      g.circle(e.x, e.y, OIL.ZONE_R).stroke({ width: 10, color, alpha: active ? 0.7 : 0.4 });
+    } else if (kind === "water") {
+      this.resAnchors.forEach((v, i) => {
+        const owned = (aux.v?.[i] ?? "") !== "";
+        g.circle(v.x, v.y, RES_MECH.WATER.VALVE_R).fill({ color: owned ? 0x6ec6ff : RES_COLOR, alpha: 0.08 }).stroke({ width: 8, color: owned ? 0x6ec6ff : RES_COLOR, alpha: 0.75 });
+      });
+    } else if (kind === "convoy") {
+      if (!aux.s) g.circle(e.x, e.y, 220).stroke({ width: 8, color: RES_COLOR, alpha: 0.5 + 0.3 * pulse });
+    } else {
+      this.resAnchors.forEach((p, i) => {
+        const left = aux.o?.[i] ?? -1;
+        if (left === 0) return;
+        g.circle(p.x, p.y, RES_MECH.OBJECT.REACH_PX).stroke({ width: 6, color: left < 0 ? 0x8a8a8a : RES_COLOR, alpha: left < 0 ? 0.3 : 0.7 });
+      });
+    }
+    worldEventsView.res = { kind, state: e.state, x: e.x, y: e.y, r: kind === "oil" ? OIL.ZONE_R : 0, at: e.at, until: e.until, holder: e.holder, warn, anchors: this.resAnchors };
+  }
+
+  /** F at an open event object (the server's Match.interact takes it first): the hint of the nearest one in reach. */
+  interactHint(): string | null {
+    const v = worldEventsView.res;
+    if (!v || v.state !== WEV_STATE.ACTIVE || !this.ctxRef) return null;
+    const hint = eventObjectHint(v.kind);
+    if (!hint) return null;
+    const me = this.ctxRef.selfPos();
+    const r2 = RES_MECH.OBJECT.REACH_PX * RES_MECH.OBJECT.REACH_PX;
+    return v.anchors.some((a) => (a.x - me.x) ** 2 + (a.y - me.y) ** 2 <= r2) ? hint : null;
   }
 
   private drawGround(drops: readonly WevDropView[], hots: readonly WevHotView[], now: number) {
@@ -387,6 +572,9 @@ class WorldEventsSystem implements GameSystem {
     for (const s of this.free) s.destroy();
     this.status.destroy({ children: true });
     this.toast.root.destroy({ children: true });
+    this.yard.dispose();
+    this.resRings.destroy();
+    eventPills.reset();
     resetWorldEventsView();
   }
 }

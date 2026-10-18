@@ -98,8 +98,6 @@ export const CHECKED: readonly string[] = [
 export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   // "G or 5" is a key binding (WP-9 moved the roll cooldown to ROLL.COOLDOWN_TICKS × INPUT_DT_MS).
   "src/components/hud.tsx": ["Hand grenade: throw with G or 5 toward the cursor ("],
-  // Baseline 14.10: the airdrop / hot-zone multipliers of world-events.ts (not a hex rule yet). WP-10 takes them to the book.
-  "src/game/world-events.ts": ["· loot refill · ×1.5 container XP", "· containers refilled · ×1.5 XP ·"],
   // Baseline 15.10 (WP-15 put the file under the rule): the What-if explainer's facts of the SPOILS bonding curve —
   // the iDos trade fee, the migration SOL and SPOILS of the Meteora config, the estimate's refresh — not season rules;
   // lib/season/curve-estimate.ts holds the same numbers (TRADE_FEE, MIG_QUOTE, MIG_BASE, CACHE_MS). Vlad's text.

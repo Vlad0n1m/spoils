@@ -242,13 +242,12 @@ interface LabRt {
 }
 
 /** An awake garrison NPC this close to the pump keeps it GUARDED (its posts ring the pump at 760–900 px). */
-export const GARRISON_GUARD_PX = 1_000;
+export const GARRISON_GUARD_PX = RES_MECH.PUMP_GUARD_PX;
 /** The longest step the event's timers take at once (a sleeping room ticks rarely). */
 const STEP_MAX_MS = 1_000;
-/** Channel distance (stand at the object). */
-const CHANNEL_PX = 140;
-/** A channel breaks when its raider moves this far from where it started. */
-const CHANNEL_MOVE_TOL_PX = 64;
+/** Channel distance (stand at the object) and the move that breaks it. */
+const CHANNEL_PX = RES_MECH.OBJECT.REACH_PX;
+const CHANNEL_MOVE_TOL_PX = RES_MECH.OBJECT.MOVE_TOL_PX;
 /** The convoy truck's armor (RES_MECH.CONVOY.ARMOR_LEVEL) and its plates. */
 const TRUCK_ARMOR_DUR = 100_000;
 
