@@ -1,7 +1,7 @@
 # План реализации: мир из гексов, база гильдии, сезон S1
 
 > Статус: план, идёт сборка (15.10.2026): что сделано — строка «Статус» в разделе пакета (в `hex-world` влиты WP-1,
-> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-8, WP-9, WP-11, WP-12, WP-13, WP-14 web, WP-15, WP-16, WP-17 (подготовка и финал)). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
+> WP-2, WP-3, WP-4, WP-5, WP-6, WP-7, WP-8, WP-9, WP-11, WP-12, WP-13, WP-14 web, WP-15, WP-16, WP-17 (подготовка и финал), ART-WIRE). Спецификации: `docs/HEX_WORLD.md` (мир, ворота, ивенты, лут, чат, карта) и
 > `docs/GUILD_SEASON_RULES.md` (очки, база, лидерборды, анти-абуз, призы). Ссылки вида «HW §7.6» — на `HEX_WORLD.md`,
 > «GS P-4» — на `GUILD_SEASON_RULES.md`.
 > Работа в тихом режиме: коммиты локально, **ничего не пушим**; каждый пакет — своя ветка и worktree
@@ -2383,6 +2383,13 @@ T1, на котором лист предлагает `Drop here` (`selectDropT1
 строка в `item-art.ts`; `yardArt()` готов для рендера WP-10; shared, game-server, web (`src/**/*.test.ts` на своей базе),
 `pnpm typecheck`, `e2e:art` и `e2e:world` зелёные; скриншоты в `docs/screens/art-wire/`.
 **Зависит от:** `wp-art` (влит), WP-9, WP-12. **Параллельно с:** WP-8, WP-14 (клиент), WP-10.
+**Вливание в `hex-world` (18.10, merge `0e56ab8e`; в `hex-world` уже были WP-1…WP-9, WP-11…WP-13, WP-14 web, WP-15,
+WP-16, WP-17 (подготовка и финал) и ART).** Конфликтов нет (слияние ort без ручных правок): номера решений 700–708 не
+пересекаются с WP-8 (541–561) и прочими; миграций, правок `schema.ts`/`protocol.ts` и блоков реестров (§0.3) у пакета нет;
+`pnpm-lock.yaml` не менялся (в `apps/web/package.json` — только скрипты `test` и `e2e:art`). `db:push --force` на своей
+базе `extract_test_hexworld` — без изменений схемы. Прогоны: `pnpm shared:build && pnpm typecheck` — чисто; shared
+603/603 (+2 — `item-art.test.ts`); game server 530/530; web — все 189 файлов `src/**/*.test.ts` одним прогоном
+(`--test-concurrency=1`), 2 323/2 323 (+2 файла пакета: `lib/hex-art.test.ts`, `game/yard-art.test.ts`). Код не правился.
 
 ## 2. Граф зависимостей и параллельные волны
 
