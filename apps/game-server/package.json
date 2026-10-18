@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test \"src/**/*.test.ts\""
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "test:perf": "PERF_WALL=1 tsx --test --test-concurrency=1 src/sim/gates-perf.test.ts src/sim/soak.test.ts"
   },
   "dependencies": {
     "@colyseus/core": "^0.16.0",
