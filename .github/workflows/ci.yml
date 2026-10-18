@@ -66,11 +66,13 @@ jobs:
           bash scripts/ci.sh --base "$base"
 
   # WP-9: the public lobby world map in headless Chromium (apps/web/scripts/e2e-world-lobby.mjs): guest,
-  # newcomer and raided player, desktop and a phone held sideways, no <form>. The script starts `next dev`
-  # itself on the mock world; playwright-core is not a web dependency, so it goes into a temp dir here.
+  # newcomer and raided player, desktop and a phone held sideways, no <form>. ART-finish: then the hex world
+  # art on the same setup (apps/web/scripts/e2e-art-wire.mjs: map plates and event art, the T4 plate, Base tab
+  # pictures, the raid's World tab). Each script starts `next dev` itself on the mock world; playwright-core is
+  # not a web dependency, so it goes into a temp dir here.
   lobby-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16-alpine
@@ -108,3 +110,6 @@ jobs:
           node "$PLAYWRIGHT_CORE/node_modules/playwright-core/cli.js" install --with-deps chromium-headless-shell
       - name: lobby world map e2e
         run: pnpm --filter web e2e:world
+      - name: hex world art e2e
+        if: ${{ !cancelled() }}
+        run: pnpm --filter web e2e:art
