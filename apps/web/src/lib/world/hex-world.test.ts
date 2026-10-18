@@ -40,8 +40,8 @@ import {
   hexTilePlate,
   openLevelAt,
   worldServerName,
-  fmtMonthDay,
-  fmtUtcClock,
+  feedText,
+  maintenanceFeedFields,
   type OpenLevel,
   type WorldServerDto,
   type ShardOpenRequest,
@@ -1340,7 +1340,9 @@ describe("maintenance in the hex world (HW §15 steps 1, 4, plan §5 p. 111, 115
     assert.equal((await worldMinute(db, w.bannerFrom - MIN)).maintenanceFeed, false);
     assert.equal((await lines()).length, 0);
     // From bannerFrom: one line per channel, published; the next minutes add nothing (no «×2» merge).
-    const text = `Update on ${fmtMonthDay(at)} at ${fmtUtcClock(at)} UTC: new drops close at ${fmtUtcClock(w.lobbyCloseAt)} UTC`;
+    // The exact wording is pinned in shared (chat.test.ts, spec-labels.test.ts); `at` follows the test clock.
+    const text = feedText("maintenance", maintenanceFeedFields(at, w.lobbyCloseAt));
+    assert.match(text, /^Update on [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2} UTC: new drops close at ([A-Z][a-z]{2} \d{1,2} )?\d{2}:\d{2} UTC$/);
     assert.equal((await worldMinute(db, w.bannerFrom + MIN)).maintenanceFeed, true);
     assert.equal((await worldMinute(db, w.bannerFrom + 2 * MIN)).maintenanceFeed, false);
     assert.equal((await worldMinute(db, w.lobbyCloseAt + MIN)).maintenanceFeed, false, "closing: already announced");
@@ -1358,6 +1360,36 @@ describe("maintenance in the hex world (HW §15 steps 1, 4, plan §5 p. 111, 115
     await db.execute(sql`delete from economy_params where key = 'maintenance'`);
     assert.equal((await worldMinute(db, w.bannerFrom + 4 * MIN)).maintenanceFeed, false, "cancelled: no line");
     assert.equal((await lines()).length, 0);
+  });
+
+  test("world minute: the window's line per channel — a copy the queue dropped and a server opened inside the window get it later, the others get no second line", async () => {
+    await server(W);
+    const lines = async () =>
+      (await db.execute<{ channel: string; body: string; state: string }>(sql`
+        select channel, body, state from chat_messages where kind = 'feed' and meta->>'feed' = 'maintenance' order by channel, id`)).rows;
+    const at = Math.floor(NOW / MIN) * MIN + 30 * HOUR_MS;
+    const w = { bannerFrom: at - 24 * HOUR_MS, lobbyCloseAt: at - 55 * MIN, at };
+    const text = feedText("maintenance", maintenanceFeedFields(at, w.lobbyCloseAt));
+    await maintenance(w);
+    // A line of the same text long before this window's banner (another window, > SEEN_BEFORE_BANNER_MS) does not count.
+    await db.execute(sql`
+      insert into chat_messages (channel, ckind, user_id, nickname, kind, body, meta, state, created_at)
+      values ('sys:eu1', 'sys', null, '', 'feed', ${text}, ${JSON.stringify({ feed: "maintenance", base: text, count: 1 })}::jsonb, 'ok',
+        ${new Date(w.bannerFrom - 3 * 24 * HOUR_MS)})`);
+    assert.equal((await worldMinute(db, w.bannerFrom + MIN)).maintenanceFeed, true);
+    assert.deepEqual((await lines()).map((l) => [l.channel, l.state]), [["g:eu1", "ok"], ["sys:eu1", "ok"], ["sys:eu1", "ok"]]);
+    // The Global copy is gone (a busy Global drops a system line queued past CHAT.FEED_QUEUE.GLOBAL_TTL_MS): the next
+    // minute posts it there only — the feed keeps its one line of this window, no «×2».
+    await db.execute(sql`delete from chat_messages where channel = 'g:eu1' and meta->>'feed' = 'maintenance'`);
+    assert.equal((await worldMinute(db, w.bannerFrom + 3 * MIN)).maintenanceFeed, true);
+    assert.deepEqual((await lines()).map((l) => [l.channel, l.body, l.state]), [["g:eu1", text, "ok"], ["sys:eu1", text, "ok"], ["sys:eu1", text, "ok"]]);
+    // A server opened inside the window (the world minute's new server): its feed and Global get the line, eu1 nothing.
+    await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
+    assert.equal((await worldMinute(db, w.bannerFrom + 5 * MIN)).maintenanceFeed, true);
+    assert.deepEqual((await lines()).map((l) => l.channel), ["g:eu1", "g:eu2", "sys:eu1", "sys:eu1", "sys:eu2"]);
+    assert.ok((await lines()).every((l) => l.body === text && l.state === "ok"), "one line each, never merged");
+    assert.equal((await worldMinute(db, w.bannerFrom + 7 * MIN)).maintenanceFeed, false, "every channel has it");
+    assert.equal((await lines()).length, 5);
   });
 
   test("assignment: a cycle whose prewarm falls in `closing` does not open; in `deploying` it opens again", async () => {
