@@ -58,7 +58,7 @@ const sdk = (await import(pathToFileURL(webRequire.resolve("colyseus.js")).href)
 /** The web client's raid ticker (apps/web/src/game/feed-ticker.ts: the system, its store and view) and React's renderer. */
 interface WebTicker {
   createFeedTickerSystem(): { init?(ctx: unknown): void; onEvents?(ev: EventsMsg, ctx: unknown): void; dispose(): void };
-  feedTicker: { get(): ReadonlyArray<{ id: number; text: string; feedId?: number }>; setSlots(n: number): void };
+  feedTicker: { get(): ReadonlyArray<{ id: number; text: string; feedId?: number }>; setSlots(n: number): void; clear(): void };
   feedTickerView(lines: ReadonlyArray<unknown>, touch: boolean): unknown;
 }
 const webTickerPath = fileURLToPath(new URL("../../../web/src/game/feed-ticker.ts", import.meta.url));
@@ -365,6 +365,8 @@ test("the raid ticker: fresh feed lines (W's id and age kept, a late merged revi
     assert.equal(html.split("[ABC] base reached level 3").length - 1, 1, "one line for the merged event");
     assert.match(html, /text-amber-200[^>]*>Boss is awake/);
   } finally {
+    // dispose leaves the store (a hex hop's next room takes it over); the raid's end — here, the test's — clears it.
     system.dispose();
+    webTicker.feedTicker.clear();
   }
 });
