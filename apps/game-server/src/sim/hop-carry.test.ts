@@ -15,6 +15,7 @@ import {
   PLAYER,
   SOLID,
   TILE,
+  TRANSIT_FIRED_MAX,
   circleIsFree,
   hasLineOfSight,
   hexLayout,
@@ -231,4 +232,18 @@ test("junk found in an earlier leg is the session's find at the extract (GS P-2)
   const lines = exit.report.extracted.filter((s) => s.def === "junk_bolts");
   assert.equal(lines.reduce((n, s) => n + (s.foundQty ?? 0), 0), 5, "A's 3 and B's 2");
   assert.equal(exit.report.extracted.find((s) => s.def === "junk_apple")?.foundQty, 0);
+});
+
+test("a session that fired more weapons than TRANSIT_FIRED_MAX still crosses: the snapshot lists the carried ones first, capped (W refuses a longer list)", () => {
+  const a = room(T1A);
+  const b = room(T2);
+  const rt = enter(a, "f1");
+  const rifle = rt.self.slots.get("w1")!.uid;
+  // Weapons fired and dropped along the way, then the carried rifle.
+  for (let i = 0; i < TRANSIT_FIRED_MAX + 10; i++) rt.firedUids.add(`dropped-gun-${i}`);
+  rt.firedUids.add(rifle);
+  const { back, snap } = hop(a, b, rt);
+  assert.equal(snap.fired!.length, TRANSIT_FIRED_MAX);
+  assert.equal(snap.fired![0], rifle, "the carried weapon's wear survives the cap");
+  assert.ok(back.firedUids.has(rifle));
 });

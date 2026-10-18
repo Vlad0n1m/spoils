@@ -127,6 +127,7 @@ import {
   circleIsFree,
   itemsHashOf,
   transitRefOf,
+  TRANSIT_FIRED_MAX,
   rationDefOf,
 } from "@extract/shared";
 import { cancelHeal, cancelReload, finishHealIfDue, finishReloadIfDue, startHeal, startReload, switchSlot } from "./actions.js";
@@ -161,6 +162,17 @@ import { GateSystem, type TransitHold } from "./gates.js";
 import { fcStart } from "./first-crossing.js";
 import { carriedItems } from "./bag.js";
 import { stakeCentsOfRuntime } from "./stake.js";
+
+/**
+ * TransitSnapshot.fired: the session's fired weapon uids, the carried ones first (their wear is paid at the exit), at most
+ * TRANSIT_FIRED_MAX — a session that fired more weapons than that (picked up and dropped) must still be able to cross:
+ * W refuses a longer list, and a refused snapshot is a gate that never opens.
+ */
+export function firedForTransit(fired: ReadonlySet<string>, items: ReadonlyArray<{ uid?: string }>): string[] {
+  const carried = new Set(items.map((i) => i.uid).filter((u): u is string => !!u));
+  const all = [...fired];
+  return [...all.filter((u) => carried.has(u)), ...all.filter((u) => !carried.has(u))].slice(0, TRANSIT_FIRED_MAX);
+}
 
 /** A web id (a party drop's id in the TransitSnapshot is one, as W's schema wants it). */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -971,7 +983,7 @@ export class Match {
       items,
       res: [],
       ...(rt.destroyed.length > 0 ? { destroyed: rt.destroyed.map((it) => this.transitItem(rt, "", it)) } : {}),
-      ...(rt.firedUids.size > 0 ? { fired: [...rt.firedUids] } : {}),
+      ...(rt.firedUids.size > 0 ? { fired: firedForTransit(rt.firedUids, items) } : {}),
       creditedTiers: rt.creditedTiers ?? 0,
       gateFlags: rt.self.gateFlags,
       ...(rt.fc ? { firstCrossing: { step: rt.fc.step, opened: rt.fc.opened } } : {}),

@@ -218,7 +218,10 @@ export interface TransitSnapshot {
   res: TransitResource[];
   /** Uniques destroyed in A on the way (armor worn to 0): W destroys their rows at the commit (armor_zero). */
   destroyed?: TransitItem[];
-  /** Loot v2 weapon wear: uids of the weapons that fired this session so far (the wear is paid once, at the exit). */
+  /**
+   * Loot v2 weapon wear: uids of the weapons that fired this session so far (the wear is paid once, at the exit) — the
+   * carried ones first, at most TRANSIT_FIRED_MAX (W refuses a longer list).
+   */
   fired?: string[];
   /** Tiers whose budget credited this session (bit 1 << tier, HW §10.5). */
   creditedTiers: number;
@@ -239,6 +242,9 @@ export interface TransitSnapshot {
   /** fnv1a of the canonical uid and resource-seq list (itemsHash). */
   itemsHash: string;
 }
+
+/** TransitSnapshot.fired holds at most this many uids (W's wire schema; the host keeps the carried weapons first). */
+export const TRANSIT_FIRED_MAX = 64;
 
 /** 32-bit FNV-1a as 8 hex digits. */
 export function fnv1aHex(s: string): string {

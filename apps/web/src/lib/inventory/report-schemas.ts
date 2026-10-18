@@ -30,6 +30,7 @@ import {
   HOP,
   PARTY,
   TILE_KEY_REF_RE,
+  TRANSIT_FIRED_MAX,
 } from "@extract/shared";
 
 /**
@@ -415,7 +416,7 @@ export const transitSnapshotSchema = z
     items: z.array(transitItemSchema).max(64),
     res: z.array(transitResSchema).max(64),
     destroyed: z.array(transitItemSchema).max(16).optional(),
-    fired: z.array(uuid).max(64).optional(),
+    fired: z.array(uuid).max(TRANSIT_FIRED_MAX).optional(),
     creditedTiers: z.number().int().min(0).max(0xff),
     gateFlags: z.number().int().min(0).max(0xff),
     firstCrossing: z.object({ step: z.number().int().min(0).max(3), opened: z.number().int().min(0).max(99) }).strict().optional(),
