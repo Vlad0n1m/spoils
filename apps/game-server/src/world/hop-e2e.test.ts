@@ -82,6 +82,10 @@ W.hostPath = "";
 /** Rooms the host registered (raids/open): tile → match, room, wipe. */
 const opened = new Map<string, { matchId: string; roomId: string; endsAt: number }>();
 let commitDelayMs = 0;
+/** Users whose commit and abort answers the stub web drops (W applies the call, the socket is cut). */
+const dropHopAnswers = new Set<string>();
+/** raids/end waits this long before W settles it and answers (a slow web at the wipe). */
+let endDelayMs = 0;
 let web: HttpServer;
 let http: HttpServer;
 let gameServer: InstanceType<typeof Server>;
@@ -120,9 +124,19 @@ function startWeb(): Promise<number> {
         else if (path === "/api/raids/hop/commit") {
           if (commitDelayMs > 0) await new Promise((r) => setTimeout(r, commitDelayMs));
           const r = await W.commit(body as never);
+          if (dropHopAnswers.has(String((body.snapshot as { userId?: string } | undefined)?.userId))) return void res.destroy();
           if (r?.status === "refused") status = 409;
           out = r;
-        } else if (path === "/api/raids/hop/abort") out = await W.abort(body as never);
+        } else if (path === "/api/raids/hop/abort") {
+          const h = W.hops.get(String(body.hopId));
+          out = await W.abort(body as never);
+          if (h && dropHopAnswers.has(h.userId)) return void res.destroy();
+        } else if (path === "/api/raids/end") {
+          // W's raids/end (apps/web applyEnd): the hops in flight, the entries the room listed; its transit tickets.
+          if (endDelayMs > 0) await new Promise((r) => setTimeout(r, endDelayMs));
+          const transit = W.end(String(body.matchId), (body.inflight ?? []) as never, (body.entries ?? []) as string[]);
+          out = { status: "applied", destroyed: 0, swept: 0, skipped: [], voidedEntries: [], ...(transit.length > 0 ? { transit } : {}) };
+        }
         else if (path === "/api/raids/hop/arrive") {
           const r = await W.arrive(body as never);
           if (r?.status === "refused") status = 409;
@@ -149,12 +163,21 @@ function hexTicket(userId: string, matchId: string, tileKey: string): JoinTicket
   return signJoinTicket({ userId, nickname: `u${userId.slice(0, 5)}`, issuedAt: Date.now(), matchId, entryId: randomUUID(), worldId: WORLD, tileKey, protoV: PROTOCOL_V }, SECRET);
 }
 
-async function joinRoom(roomId: string, opts: { ticket: JoinTicket; mapHash: string }): Promise<{ room: SdkRoom; hello: JoinedMsg; transit: Promise<TransitMsg>; closed: Promise<number> }> {
+async function joinRoom(roomId: string, opts: { ticket: JoinTicket; mapHash: string }): Promise<{ room: SdkRoom; hello: JoinedMsg; transit: Promise<TransitMsg>; closed: Promise<number>; seen: Array<{ type: string; at: number }> }> {
   const room = await client.joinById(roomId, opts);
   room.onMessage(S2C.EV, () => {});
   room.onMessage(S2C.PARTY, () => {});
   joined.push(room);
-  const transit = new Promise<TransitMsg>((resolve) => room.onMessage(S2C.TRANSIT, (m) => resolve(m as TransitMsg)));
+  /** The order of the end messages this client got (SETTLED, TRANSIT). */
+  const seen: Array<{ type: string; at: number }> = [];
+  room.onMessage(S2C.SETTLED, () => seen.push({ type: "settled", at: Date.now() }));
+  room.onMessage(S2C.OUTCOME, () => {});
+  const transit = new Promise<TransitMsg>((resolve) =>
+    room.onMessage(S2C.TRANSIT, (m) => {
+      seen.push({ type: "transit", at: Date.now() });
+      resolve(m as TransitMsg);
+    }),
+  );
   const closed = new Promise<number>((resolve) => room.onLeave((code) => resolve(code)));
   const hello = await new Promise<JoinedMsg>((resolve, reject) => {
     const to = setTimeout(() => reject(new Error("no JOINED")), 5_000);
@@ -163,7 +186,7 @@ async function joinRoom(roomId: string, opts: { ticket: JoinTicket; mapHash: str
       resolve(m as JoinedMsg);
     });
   });
-  return { room, hello, transit, closed };
+  return { room, hello, transit, closed, seen };
 }
 
 function roomOf(key: string): { matchId: string; roomId: string; m: MatchT } {
@@ -265,4 +288,48 @@ test("T1 → T2 over WebSocket: GATE, TRANSIT + 4106, a reconnect into A while f
   assert.equal(b.m.allRuntimes().filter((r) => r.userId === uid).length, 1);
   assert.equal(W.calls.filter((c) => c.call === "arrive").length, 1, "no second arrival");
   commitDelayMs = 0;
+});
+
+test("A's wipe while a raider is frozen with a committed hop (the commit's answers lost) and raids/end slower than SETTLE_WAIT_MS: the end's transit ticket — TRANSIT + 4106, never SETTLED first; the others get SETTLED; the ticket joins B", async () => {
+  const a = roomOf(A);
+  const b = roomOf(B);
+  const ux = randomUUID();
+  const uy = randomUUID();
+  const x = await joinRoom(a.roomId, { ticket: hexTicket(ux, a.matchId, A), mapHash: a.m.mapRt.hash });
+  const y = await joinRoom(a.roomId, { ticket: hexTicket(uy, a.matchId, A), mapHash: a.m.mapRt.hash });
+  const rt = a.m.currentOf(ux)!;
+  const v = a.m.gates.views.find((g) => g.to === B)!;
+  const cx = a.m.map.shape!.cx;
+  const cy = a.m.map.shape!.cy;
+  const d = Math.hypot(cx - v.x, cy - v.y);
+  rt.pub.x = v.x + ((cx - v.x) / d) * 120;
+  rt.pub.y = v.y + ((cy - v.y) / d) * 120;
+  dropHopAnswers.add(ux);
+  x.room.send(C2S.GATE, { slot: v.slot, mapHash: worldTileMeta(L.byKey.get(B)!.mapId)!.hash });
+  await waitFor(() => [...W.hops.values()].some((h) => h.userId === ux && h.state === "committed"), GATE.CHANNEL_MS + 3_000);
+  assert.ok(rt.transit, "frozen: A never heard the commit's answer");
+  // The wipe of A (the directory's timer at wipeAt): the end report lists the frozen raider in `inflight`.
+  endDelayMs = 5_500;
+  const e = dir.allRooms().find((r) => r.key === A && !r.wiped)!;
+  const t0 = Date.now();
+  e.room.wipe();
+  const msg = await x.transit;
+  assert.equal(await x.closed, CLOSE_CODES.TRANSIT);
+  assert.ok(Date.now() - t0 >= 5_000, "the end's answer came after SETTLE_WAIT_MS");
+  assert.deepEqual(x.seen.map((m) => m.type), ["transit"], "the frozen raider never got the end screen");
+  await waitFor(() => y.seen.length > 0, 2_000);
+  assert.equal(y.seen[0]!.type, "settled");
+  assert.ok(y.seen[0]!.at < x.seen[0]!.at, "the others got SETTLED at SETTLE_WAIT_MS, before the end answered");
+  assert.equal(msg.toMatch, b.matchId);
+  assert.equal(msg.ticket.hopId !== undefined, true);
+  // The end's transit ticket joins B (the arrival path), once.
+  const n = W.calls.filter((c) => c.call === "arrive").length;
+  const inB = await joinRoom(msg.roomId, { ticket: msg.ticket, mapHash: b.m.mapRt.hash });
+  assert.equal(inB.hello.matchId, b.matchId);
+  assert.ok(b.m.currentOf(ux)?.pub.alive);
+  assert.equal(W.calls.filter((c) => c.call === "arrive").length, n + 1);
+  assert.equal(W.entries.get(rt.entryId)!.status, "active");
+  assert.equal(W.entries.get(rt.entryId)!.matchId, b.matchId);
+  endDelayMs = 0;
+  dropHopAnswers.clear();
 });
