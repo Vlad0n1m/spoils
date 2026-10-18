@@ -1,4 +1,4 @@
-// End to end through the real nginx (HW §5.4, WP-17): deploy/nginx/spoils.conf in nginx:1.27-alpine over
+// End to end through the real nginx (HW §5.4, WP-17): deploy/nginx/spoils.conf in nginx:1.28-alpine over
 // TLS, real Colyseus 0.16 game hosts (the game server's own @colyseus/core + ws-transport,
 // test-fixtures/colyseus-host.cjs) and the web's colyseus.js 0.16 (test-fixtures/colyseus-client.cjs).
 // A player joins by id through /h1 and /h4b (nginx strips the host segment for /matchmake and for the
@@ -12,7 +12,9 @@
 // The config is the committed file with only the domain placeholder, the certificate (self-signed,
 // generated here) and the addresses of the upstreams under test replaced; each replacement must match
 // exactly once, so a changed spoils.conf fails here instead of testing something else.
-// Needs a docker daemon (pulls nginx:1.27-alpine once); skipped without one locally, required in CI.
+// nginx 1.28 is the VPS's version (docs/IDOS_EDITION.md §9.0.1; `nginx -t` of every committed file on it:
+// nginx-conf.e2e.test.mjs); NGINX_E2E_IMAGE overrides the image.
+// Needs a docker daemon (pulls the image once); skipped without one locally, required in CI.
 //
 //   apps/game-server/node_modules/.bin/tsx --test deploy/scripts/nginx-colyseus.e2e.test.mjs
 import { after, before, describe, test } from "node:test";
@@ -27,7 +29,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
-const IMAGE = "nginx:1.27-alpine";
+const IMAGE = process.env.NGINX_E2E_IMAGE || "nginx:1.28-alpine";
 const NAME = `spoils-e2e-nginx-${process.pid}`;
 
 const daemon = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" });
