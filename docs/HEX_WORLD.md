@@ -983,7 +983,8 @@ x, y, r, 16 точек прибытия, укрытия коридора),
    - Запись `active` ∧ `match_id = from_match` ∧ `leg_no`; A `running` и не завершена; у B > `COMMIT_MIN_LEFT_MS`; B жива —
      heartbeat её хоста свежее `SERVER.OFFLINE_AFTER_MS` (хост B умер между reserve и commit → 409, игрок
      размораживается в A и ничего не теряет).
-   - Снимок отклоняется, если `guildId ≠ raid_entries.guild_id`.
+   - Снимок отклоняется, если `guildId ≠ raid_entries.guild_id`, и как `bad_snapshot` (с алертом), если один uid в нём
+     встречается дважды — в `items` или в `items` и `destroyed` (план §5 п. 574).
    - Уникальные: строки `in_raid ∧ match_id = A` → `match_id = B`. Отчеканенные без строки (mint, alpha, first_raid)
      получают строку `in_raid`, `match_id = B`, `owner null` и поля `origin`, `found_*`, `mint_class`. Не прошедшие
      проверку uid выкидываются с `item_events.reason = 'hop_dropped'` и алертом.

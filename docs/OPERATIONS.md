@@ -68,7 +68,9 @@ apps/game-server/node_modules/.bin/tsx --test apps/game-server/src/sim/world.tes
 Тесты сайта с базой используют `extract_test`. Инфраструктура (WP-17): `pnpm test:infra` (нужен локальный Postgres:
 временные базы `schema_drift_test_*`, `DRIFT_DB_PREFIX` меняет префикс), `pnpm db:drift`, весь CI — `pnpm check:ci`.
 Бенчмарки и soak-тест (`apps/game-server/src/sim/econ`,
-`sim/soak.test.ts`) тяжёлые — запускать на настольной машине, не на ноутбуке.
+`sim/soak.test.ts`) тяжёлые — запускать на настольной машине, не на ноутбуке. Бюджет шага в `gates-perf.test.ts`
+проверяется по CPU основного потока, поэтому полный `pnpm test` game server не падает от соседней нагрузки; бюджет по
+стене — `pnpm --filter game-server test:perf` (файлы perf по одному, `PERF_WALL=1`), на свободной машине.
 
 ## On-chain
 
@@ -741,14 +743,18 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   `hex-live.mts hop-offset` (у всех тайлов маршрута ≥ 12 мин до вайпа), затем `hex-live.mts phase-hop` (хост в процессе,
   `LIVE_DB` = база web): PLAY на T1, ворота T1 → T2 → T3 → T2 → T1, эвакуация; проверяет `raid_hops`, `raid_legs`,
   один выход сессии, тайник и журнал переноса. PLAY ждёт, пока `eu1` станет `open` (первый heartbeat хоста).
-  С `LIVE_BROWSER=1` (WP-8-finish, 19.10) затем тот же хоп в настоящем клиенте в headless-браузере: игрок PLAY из лобби,
-  хост ставит его в полукруг ворот, браузер жмёт F — канал, `Crossing…`, вход в B (`switchRoom`), `READY`, обратно,
-  эвакуация; в конце — кроны `invariants` и `integrity` этой базы (A-13 `transit_conservation` должен быть `ok`). Env:
+  С `LIVE_BROWSER=1` (WP-8-finish, 19.10) затем тот же маршрут в настоящем клиенте в headless-браузере: игрок со
+  снаряжением T3 (сохранённый черновик лоадаута) PLAY из лобби, от своего T1 — T1 → T2 → T3 → T2 → T1; на каждом хопе
+  хост ставит его в полукруг ворот, браузер ждёт подсказку HUD `F cross to …` и жмёт F — канал, `Crossing…`, вход в B
+  (`switchRoom`), `READY`; эвакуация; в конце — кроны `invariants` и `integrity` этой базы (A-13
+  `transit_conservation` должен быть `ok`). Канал, сдавшийся без ответа W (`next dev` под нагрузкой) или на устаревших
+  данных соседей, скрипт проверяет («снаряжение и сессия остались в A») и повторяет один раз. Env:
   `PLAYWRIGHT_CORE` (каталог с `node_modules/playwright-core`), `CHROMIUM` (бинарник браузера), `LIVE_SHOTS` (скриншоты),
   у web — `NEXT_PUBLIC_GAME_SERVER_URL=ws://127.0.0.1:<LIVE_HOST_PORT>`. `phase-browser` — только браузерная часть
   (новый хост в процессе на той же базе, комнаты открываются пустыми reopen). `next dev` компилирует маршрут при первом
   вызове и выгружает его через минуту без вызовов: reserve, ждущий компиляции, не дождётся ответа (канал сдастся —
-  так и должно быть без W), поэтому скрипт дёргает маршруты хоста без подписи перед каждыми воротами. Время сессии на
+  так и должно быть без W), поэтому скрипт дёргает без подписи все маршруты хоста (и `admin/replays/ingest`: пока он
+  компилируется, `next dev` не отвечает и остальным) перед каждыми воротами. Время сессии на
   стенде со сдвигом часов считается по сумме ног (вход и выход — часы web, границы хопов — часы мира).
 
 ### Ворота и хопы (WP-8, миграция 035)
@@ -763,7 +769,9 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   тикета. Хост без ответа держит игрока замороженным в A (скрыт, неуязвим) и повторяет commit, после
   `HOP.ABORT_AFTER_MS` — abort до однозначного ответа; таймаут игрока не размораживает никогда.
 - **Логи.** `[hop] hop …: dropped N uid(s)` + алерт — commit выкинул uid, который не сошёлся (не в рейде этой комнаты, нет
-  строки у не-находки; журнал `item_events.reason = 'hop_dropped'`). `[integrity] severity 3: hop … the snapshot does not
+  строки у не-находки; журнал `item_events.reason = 'hop_dropped'`). `[hop] hop …: snapshot from <матч A> lists uid …
+  twice — refused (bad_snapshot)` + алерт — хост A прислал снимок с одним uid дважды: хоп закрыт, ничего не двинулось,
+  игрок размораживается в A; признак сломанного хоста — смотреть его версию и логи. `[integrity] severity 3: hop … the snapshot does not
   add up` — B получил снимок с чужим `itemsHash` (или id) и не поставил игрока; он сообщает W (`POST /api/raids/hop/corrupt`),
   W сразу делает void сессии в B (вещи в схрон), закрывает хоп (`arrived`, `reason = corrupt`), поднимает флаг A-13
   `transit_conservation` с severity 3 и шлёт алерт `severity 3: hop … flag #…` — флаг разбирает человек (`/admin`, флаги
