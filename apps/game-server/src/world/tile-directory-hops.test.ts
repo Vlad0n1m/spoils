@@ -391,7 +391,7 @@ test("a lobby ticket replayed into A while the session is committed back into A 
   // The lobby ticket into A while the session lives in B: refused by A itself, before any raids/enter.
   await assert.rejects(h.dir.admit(lobby, { mapHash: mt(a).mapRt.hash }), (e: unknown) => e instanceof ServerError && e.message === WORLD_JOIN_ERR.IN_TRANSIT);
   assert.equal(mt(a).allRuntimes().filter((r) => r.userId === "c6" && r.pub.alive).length, 0);
-  assert.equal(h.w.entries.get(lobby.entryId)!.matchId, b.matchId, "raids/enter never ran again");
+  assert.equal(h.w.entries.get(lobby.entryId!)!.matchId, b.matchId, "raids/enter never ran again");
   h.transits.delete("c6");
   // B → A after the arrival cooldown.
   await h.run(GATE.COOLDOWN_MS + 500);
@@ -407,7 +407,7 @@ test("a lobby ticket replayed into A while the session is committed back into A 
   await h.until(() => h.transits.has("c6"), GATE.CHANNEL_MS + 3_000);
   const hop = h.w.hops.get(h.transits.get("c6")!.ticket.hopId!)!;
   assert.equal(hop.state, "committed");
-  assert.equal(h.w.entries.get(lobby.entryId)!.matchId, a.matchId, "the session is committed back into A");
+  assert.equal(h.w.entries.get(lobby.entryId!)!.matchId, a.matchId, "the session is committed back into A");
   // The client (or a script) replays the old lobby ticket into A before it joins with the transit ticket.
   let err = "";
   try {
