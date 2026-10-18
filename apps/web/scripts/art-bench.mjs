@@ -10,7 +10,8 @@
  *           (`tile`: Pixi alone) and the lobby with no map open (`closed`). Per run: frames a second, frame p50 /
  *           p95 / p99 / max, frames over 50 ms, and the renderer main thread's busy share (CDP Performance
  *           TaskDuration over the window). The raid's frame rate is the software GL's (swiftshader), not a phone's:
- *           read its main-thread share and the differences between variants;
+ *           read its main-thread share and the differences between variants. The page runs on `next dev` unless a URL
+ *           of a production server is given (`next start`; the raid cases need the dev bench, /dev/hex-raid);
  *   --yard  screenshots of /dev/yard-art (the oil yard's ground at the raid's zoom: gen, art, stretch, sand) for the
  *           phone (at 1.5×, the renderer's resolution: the canvas's own pixels; at the pump and at the fence) and the
  *           desktop (1×), into --out.
@@ -19,7 +20,7 @@
  *
  * Usage (from apps/web):
  *   node scripts/art-bench.mjs --serve --perf --yard [--out ../../docs/screens/art-wire] [--seconds 8] [--json f]
- *     [--trace] [--rates 1,6] [--cases lobby:plates,lobby:still,raid:plates,raid:still]
+ *     [--trace] [--layers] [--repeat 3] [--rates 1,6] [--cases lobby:plates,lobby:still,raid:plates,raid:still]
  *   node scripts/art-bench.mjs http://localhost:3001 --perf
  * PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> (not a web dependency; CI pins 1.58.2), CHROMIUM=<binary>;
  * --serve starts `next dev` with the mock world and needs DATABASE_URL (a local test database, schema pushed).
@@ -46,6 +47,17 @@ const doTrace = args.includes("--trace");
 /** --cases lobby:plates,raid:still … and --rates 1,6 narrow the perf runs. */
 const onlyCases = opt("--cases")?.split(",") ?? null;
 const rates = (opt("--rates") ?? "1,6").split(",").map(Number);
+/**
+ * --layers: the compositor layers of the lobby with its full map open and why each exists. ART-finish used it to
+ * check the pulsing ≤ 5 min frames: Chromium gives each one its own ActiveOpacityAnimation layer of the frame's box,
+ * so the pulse repaints neither the SVG nor its plates.
+ */
+const doLayers = args.includes("--layers");
+/** --repeat N: every case N times, interleaved (case order within each round), and the table prints medians. */
+const repeat = Math.max(1, Number(opt("--repeat", "1")));
+/** --trace-out <dir>: keep each run's raw trace there (chrome://tracing / Perfetto). */
+const traceOut = opt("--trace-out");
+if (traceOut) mkdirSync(traceOut, { recursive: true });
 const webDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 if (out) mkdirSync(out, { recursive: true });
 
@@ -230,7 +242,9 @@ async function measure(page, rate) {
     seconds * 1000,
   );
   const wall = (Date.now() - t0) / 1000;
-  const trace = doTrace ? traceStats(JSON.parse((await browser.stopTracing()).toString("utf8")), wall) : {};
+  const raw = doTrace ? (await browser.stopTracing()).toString("utf8") : null;
+  if (raw && traceOut) writeFileSync(join(traceOut, `${page.__case ?? "case"}-${rate}x-${Date.now()}.json`), raw);
+  const trace = raw ? traceStats(JSON.parse(raw), wall) : {};
   const m1 = await metric();
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   const busy = (k) => (m1[k] ?? 0) - (m0[k] ?? 0);
@@ -277,7 +291,7 @@ if (doPerf) {
     { scene: "raid", variant: "flat" },
     { scene: "raid", variant: "still" },
   ];
-  for (const rate of rates) {
+  for (const rate of rates) for (let round = 0; round < repeat; round++) {
     for (const c of cases.filter((x) => !onlyCases || onlyCases.includes(`${x.scene}:${x.variant}`))) {
       const { ctx, page } = await newPage(PHONE, { reducedMotion: c.variant === "still" ? "reduce" : "no-preference" });
       try {
@@ -286,10 +300,8 @@ if (doPerf) {
         if (c.variant === "flat") await page.addStyleTag({ content: FLAT_CSS });
         if (c.variant !== "tile" && c.variant !== "closed") await mapPicturesLoaded(page);
         // Wipe-soon frames on the map now (each pulses unless `still`).
-        const pulsing = await page.evaluate(() => {
-          const layer = document.querySelector("[data-wipe-soon]");
-          return layer ? Number(layer.getAttribute("data-wipe-soon")) : document.querySelectorAll('svg[aria-label="World map"] .motion-safe\\:animate-pulse').length;
-        });
+        const pulsing = await page.evaluate(() => document.querySelectorAll('svg[aria-label="World map"] .motion-safe\\:animate-pulse').length);
+        page.__case = `${c.scene}-${c.variant}`;
         const r = await measure(page, rate);
         const row = { view: PHONE.name, cpu: `${rate}x`, scene: c.scene, variant: c.variant, wipeSoonFrames: pulsing, ...r };
         rows.push(row);
@@ -329,12 +341,63 @@ if (doYard) {
   }
 }
 
+if (doLayers) {
+  const { ctx, page } = await newPage(PHONE);
+  try {
+    await openLobby(page, true);
+    await mapPicturesLoaded(page);
+    const cdp = await ctx.newCDPSession(page);
+    // The last layer tree after 3 s (the first one can come before the animations start).
+    let layers = [];
+    cdp.on("LayerTree.layerTreeDidChange", (e) => {
+      if (e.layers) layers = e.layers;
+    });
+    await cdp.send("LayerTree.enable");
+    await page.waitForTimeout(3000);
+    // The ≤ 5 min red frames of the full map (each pulses: an opacity animation on an SVG polygon) and their boxes.
+    const pulse = await page.evaluate(() =>
+      [...document.querySelectorAll('[role="dialog"] svg[aria-label="World map"] .motion-safe\\:animate-pulse')].map((p) => {
+        const r = p.getBoundingClientRect();
+        return { w: Math.round(r.width), h: Math.round(r.height), running: p.getAnimations().length };
+      }),
+    );
+    let animated = 0;
+    for (const l of layers) {
+      const r = await cdp.send("LayerTree.compositingReasons", { layerId: l.layerId }).catch(() => ({ compositingReasonIds: [] }));
+      const ids = r.compositingReasonIds ?? r.compositingReasons ?? [];
+      if (ids.some((x) => /opacity|animation/i.test(x))) {
+        animated++;
+        console.log(`layer ${l.layerId} ${l.width}×${l.height}: ${ids.join(", ")}`);
+      }
+    }
+    console.log(`layers ${layers.length}, with an opacity or animation reason ${animated}; the map's pulsing frames ${JSON.stringify(pulse)}`);
+  } catch (e) {
+    console.log(`ERROR layers: ${String(e?.message ?? e).split("\n")[0]}`);
+  } finally {
+    await ctx.close().catch(() => null);
+  }
+}
+
 await browser.close();
 server?.stop();
+/** Rows of the same cpu, scene and variant folded to their medians (--repeat), with `n` runs. */
+function medians(list) {
+  const groups = new Map();
+  for (const r of list) {
+    const k = `${r.cpu}|${r.scene}|${r.variant}`;
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  return [...groups.values()].map((g) => {
+    const out = { ...g[0], n: g.length };
+    for (const key of Object.keys(g[0])) if (typeof g[0][key] === "number") out[key] = q(g.map((x) => x[key]), 0.5);
+    return out;
+  });
+}
+
 if (rows.length) {
-  console.log(`\nload average ${loadavg().map((x) => x.toFixed(1)).join(" ")}`);
+  console.log(`\nload average ${loadavg().map((x) => x.toFixed(1)).join(" ")}${repeat > 1 ? ` · medians of ${repeat} interleaved runs` : ""}`);
   console.log("cpu | scene | variant | fps | p50 | p95 | p99 | max ms | >50 ms | main busy % | script % | style+layout %" + (doTrace ? " | paints/s | paint ms/s | raster ms/s" : ""));
-  for (const r of rows) {
+  for (const r of medians(rows)) {
     const t = doTrace ? ` | ${r.paintsPerS} | ${r.paintMsPerS} | ${r.rasterMsPerS}` : "";
     console.log(`${r.cpu} | ${r.scene} | ${r.variant} | ${r.fps} | ${r.p50} | ${r.p95} | ${r.p99} | ${r.max} | ${r.over50} | ${r.busyPct} | ${r.scriptPct} | ${r.stylePct}${t}`);
   }
