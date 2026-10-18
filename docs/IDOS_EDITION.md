@@ -46,7 +46,8 @@ npm run build:zip                  # dist/ + build.zip: API https://spoils.gg, W
 `build.zip` заливается через MCP тайтла: `begin_build_upload` → `curl -T build.zip "<upload_url>"` →
 `finish_build_upload`. До заливки в `Blockchain.IframeConnectHosts` тайтла (`save_blockchain`) должны
 быть `spoils.gg` и `game.spoils.gg`; старые `idos.spoils.gg` и `game-idos.spoils.gg` оставить на время
-перехода.
+перехода. Второй сервер мира, когда он появится, — ещё одно имя (`game-eu2.spoils.gg`, `docs/OPERATIONS.md` «Второй
+сервер мира»); хосты и цвета внутри сервера списка не меняют.
 
 **Переезд игроков iDos-БД → main** — runbook в `docs/OPERATIONS.md`, раздел «Единый билд (iDos Games)»:
 дампы → dry-run → запуск → nginx → остановка стека `spoils-idos`.

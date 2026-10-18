@@ -360,7 +360,10 @@
   На базе без колонок (до 034) вместо heartbeat отказывают `running`-комнаты этого id; `--takeover` снимает отказ после
   ручной проверки. Ещё `up` отказывает цвету, у которого хостов не столько, сколько `world_servers.hosts` его сервера:
   тайлы разложены по `<сервер>-h1…h<N>` один раз, тайлы недостающего хоста не открылись бы.
-- Один hostname (для iDos `IframeConnectHosts`), разделение по пути: `wss://game.spoils.gg/h1/` … (nginx `location /hN/`).
+- Один hostname на сервер мира (для iDos `IframeConnectHosts`), разделение по пути: `wss://game.spoils.gg/h1/` … (nginx
+  `location /hN/`). Пути `/h1…/h4b` у каждого сервера мира одни и те же (суффикс id хоста), поэтому второй сервер
+  (`eu2`) получает своё имя (`wss://game-eu2.spoils.gg`, env web `GAME_SERVER_URL_BY_WORLD`) и ещё одну запись в
+  `IframeConnectHosts`. Хосты и цвета внутри сервера имени не меняют (`docs/OPERATIONS.md` «Второй сервер мира»).
   URL комнаты — в `raids.host_path`; `lib/colyseus.ts` держит Map url → Client. Colyseus 0.16 с endpoint с путём
   проверен вживую (WP-17, `deploy/scripts/nginx-colyseus.e2e.test.mjs`): `spoils.conf` в nginx по TLS, `joinById`,
   обрыв и `reconnect` по токену через `/h1`, `/h4b` и без пути. Хост видит `/matchmake/…` и
