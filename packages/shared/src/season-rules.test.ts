@@ -315,15 +315,17 @@ test("P-4 / P-5: every donate condition gives its own zero reason", () => {
   // Full load: 90 points of any resource, 84 of gold.
   for (const w of [1, 2, 3, 5]) assert.equal(unitsForLoad(w, LOAD.MAX) * w * SEASON_RULES.DONATE_PTS_PER_BP, 90);
   assert.equal(unitsForLoad(4, LOAD.MAX) * 4 * SEASON_RULES.DONATE_PTS_PER_BP, 84);
-  // P-10: donate ≤ cap × w × 3 = 1 200 on a T4 event; trophy half.
-  assert.equal(rowCap("donate", 4), 1_200);
-  assert.equal(rowCap("trophy", 4), 600);
-  // By kind: the event's own cap × w × 3 — T4 electronics 133 × 3 × 3 = 1 197, oil 400 × 1 × 3 = 1 200.
-  assert.equal(rowCap("donate", 4, "crash"), 1_197);
-  assert.equal(rowCap("trophy", 4, "crash"), 598);
+  // P-10: donate ≤ cap × w × 3 of the dearest event of the tier — a T4 Serum Lab 400 × 5 × 3 = 6 000; trophy half.
+  assert.equal(rowCap("donate", 4), 6_000);
+  assert.equal(rowCap("trophy", 4), 3_000);
+  // By kind: the event's own cap × w × 3 — T4 electronics 400 × 3 × 3 = 3 600, oil 400 × 1 × 3 = 1 200.
+  assert.equal(rowCap("donate", 4, "crash"), 3_600);
+  assert.equal(rowCap("trophy", 4, "crash"), 1_800);
   assert.equal(rowCap("donate", 4, "oil"), 1_200);
-  assert.equal(rowCap("donate", 3, "vault"), 900);
-  assert.equal(rowCap("donate", 4, "lab"), 1_200);
+  assert.equal(rowCap("donate", 3, "vault"), 3_600);
+  assert.equal(rowCap("donate", 4, "lab"), 6_000);
+  // An event planned under the other reading ("bp") is bounded by its own cap: T4 electronics 133 × 3 × 3 = 1 197.
+  assert.equal(rowCap("donate", 4, "crash", 133), 1_197);
   assert.equal(rowCap("donate", 2, "lab"), 0);
   assert.equal(rowCap("donate", 1, "oil"), 0);
   for (const t of [2, 3, 4] as const) {

@@ -612,9 +612,10 @@ export function verifiedDaily(i: { session8m: boolean; passAtEntry: boolean; ten
 /**
  * P-10: ceiling of one row; a row above it is written with 0 and an alert. donate / trophy: the
  * event cap × w × DONATE_PTS_PER_BP of THAT event (`kind`; `cap` — its world_events.cap, else the
- * tier's cap under RES_EVENTS.CAP_MODE; T4 electronics 133 × 3 × 3 = 1 197), trophy half of it;
- * without `kind` the tier bound tierEventBpMax × DONATE_PTS_PER_BP (TIER_CAP in "bp" mode: ≥ every
- * kind's cap, = it for oil, water and the w that divide TIER_CAP). 0 on a tier the kind does not run on.
+ * tier's cap under RES_EVENTS.CAP_MODE; T4 electronics 400 × 3 × 3 = 3 600 in "units" mode), trophy
+ * half of it; without `kind` the tier bound tierEventBpMax × DONATE_PTS_PER_BP (the dearest kind of
+ * the tier: T4 serum 400 × 5 = 2 000 BP in "units" mode, TIER_CAP in "bp" mode). 0 on a tier the kind
+ * does not run on.
  */
 export function rowCap(source: PointSource, tier: TileTier = 4, kind?: ResEventKind, cap?: number): number {
   const r = SEASON_RULES;

@@ -115,16 +115,27 @@ test("plan: a kind runs on one tile at a time, oil on two; MAX_LIVE from H and G
 });
 
 test("plan: the sliding hour budget and the UTC day budget (HW §9.2)", () => {
-  // H 10: the hour budget is the floor, 200 BP — one T2 event; a T3 (300 BP) does not fit at all.
-  const low = decidePlan(input({ h: 10, gd: 4 }), draw(0.99, 0, 0));
-  assert.equal(low.inputs.hourBudgetBp, 200);
+  // H 10: the hour budget is the floor, 400 BP ("units": the dearest T2 event, a convoy of 200 crates × 2 BP) — every T2
+  // kind fits, a T3 convoy (300 × 2 = 600 BP) does not fit at all.
+  const low = decidePlan(input({ h: 10, gd: 4, released: ["provisions"] }), draw(0.99, 0, 0));
+  assert.equal(low.inputs.hourBudgetBp, 400);
   assert.equal(low.kind, null);
   assert.equal(low.skip, "hour_budget");
-  assert.equal(decidePlan(input({ h: 10, gd: 4, tile: tile({ tier: 2 }) }), draw(0.99, 0, 0)).kind !== null, true);
-  // A T2 event 40 min earlier fills the floor: the next one waits for the window to slide.
+  const convoyT2 = decidePlan(input({ h: 0, gd: 4, tile: tile({ tier: 2 }), released: ["provisions"] }), draw(0.99, 0, 0));
+  assert.equal(convoyT2.kind, "convoy");
+  assert.equal(planBp("convoy", 2), 400);
+  // The first reading ("bp") keeps its floor: 200 BP, one T2 event of any kind (a convoy is 100 crates there).
+  const bp = decidePlan(input({ h: 10, gd: 4, released: ["provisions"], capMode: "bp" }), draw(0.99, 0, 0));
+  assert.equal(bp.inputs.hourBudgetBp, 200);
+  assert.equal(bp.skip, "hour_budget");
+  assert.equal(decidePlan(input({ h: 10, gd: 4, tile: tile({ tier: 2 }), released: ["provisions"], capMode: "bp" }), draw(0.99, 0, 0)).kind, "convoy");
+  // A T2 convoy 40 min earlier fills the floor: the next one waits for the window to slide.
   const at = 10 * HOUR;
-  const before: PlannedEvent = { tileKey: "9,9", kind: "oil", tier: 2, startsAt: at + 5 * MIN - 40 * MIN, endsAt: at - 15 * MIN };
+  const before: PlannedEvent = { tileKey: "9,9", kind: "convoy", tier: 2, startsAt: at + 5 * MIN - 40 * MIN, endsAt: at - 15 * MIN };
   assert.equal(decidePlan(input({ h: 10, gd: 4, tile: tile({ tier: 2 }), existing: [before], released: ["water"] }), draw(0.99, 0, 0)).skip, "hour_budget");
+  // …a T2 oil (200 BP) leaves room for one more T2 oil or water.
+  const oilBefore: PlannedEvent = { ...before, kind: "oil" };
+  assert.equal(decidePlan(input({ h: 10, gd: 4, tile: tile({ tier: 2 }), existing: [oilBefore], released: ["water"] }), draw(0.99, 0, 0)).kind, "water");
   assert.equal(hourWindowBp([{ startsAt: 0, bp: 200 }, { startsAt: 30 * MIN, bp: 300 }], 59 * MIN, 100), 600);
   assert.equal(hourWindowBp([{ startsAt: 0, bp: 200 }], 61 * MIN, 100), 100);
   // The day budget: 40 000 BP of caps a UTC day.

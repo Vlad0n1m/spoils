@@ -922,8 +922,8 @@ test("NPC worst case on T4 with the heaviest event (the vault: npcMax 28 and its
   assert.ok(m.allRuntimes().length <= NPC_TILE.RUNTIMES, `${m.allRuntimes().length} runtimes used`);
 });
 
-test("cap readings: \"bp\" (the default) and \"units\" give the same oil and water; the object splits and the host bound follow the plan's cap", () => {
-  assert.equal(RES_EVENTS.CAP_MODE, "bp");
+test("cap readings: \"units\" (in force) and \"bp\" give the same oil and water; the object splits and the host bound follow the plan's cap", () => {
+  assert.equal(RES_EVENTS.CAP_MODE, "units");
   for (const tier of [2, 3, 4] as const) {
     assert.equal(eventCapUnits("oil", tier, "bp"), eventCapUnits("oil", tier, "units"));
     assert.equal(eventCapUnits("convoy", tier, "units"), tier === 4 ? 0 : RES_EVENTS.TIER_CAP[tier]);
@@ -932,11 +932,15 @@ test("cap readings: \"bp\" (the default) and \"units\" give the same oil and wat
     const cap = eventCapUnits(kind, tier, "units");
     assert.equal(eventObjectUnits(kind, tier, cap).reduce((s, n) => s + n, 0), cap, `${kind} T${tier} units`);
   }
-  // A plan written under "units" runs with its cap on the host (bounded by eventCapMax, never more).
+  // A plan runs with its own cap on the host (bounded by eventCapMax, never more): one written under "units" — 300
+  // crates on T3 — and an older one written under "bp" (150).
   const { m, startsAt } = tileMatch(T3, "convoy");
   const plan = { ...planOf(T3, "convoy", startsAt), cap: eventCapUnits("convoy", 3, "units") };
   assert.equal(m.resEvents.apply(plan, startsAt - 10 * MIN), "applied");
   assert.equal(m.resEvents.cap, 300);
+  const { m: m3, startsAt: s3 } = tileMatch(T3, "convoy");
+  m3.resEvents.apply({ ...planOf(T3, "convoy", s3), cap: eventCapUnits("convoy", 3, "bp") }, s3 - 10 * MIN);
+  assert.equal(m3.resEvents.cap, 150);
   const { m: m2, startsAt: s2 } = tileMatch(T3, "convoy");
   m2.resEvents.apply({ ...planOf(T3, "convoy", s2), cap: 10_000 }, s2 - 10 * MIN);
   assert.equal(m2.resEvents.cap, 300, "a plan over either reading's cap is bounded");

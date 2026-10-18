@@ -1,8 +1,9 @@
 /**
  * Rules book, resource events (docs/HEX_WORLD.md §9): the catalogue, the planner numbers, the load
  * rule and the pump (king-of-the-hill) round core. Events run only on T2–T4. A resource unit is
- * worth its weight w in BP on every tier — no grades (Vlad 14.10); an event's cap in units is
- * floor(TIER_CAP / w), so a full event of any kind is worth TIER_CAP BP (oil: 200 / 300 / 400 barrels).
+ * worth its weight w in BP on every tier — no grades (Vlad 14.10); an event's cap is TIER_CAP units
+ * of its resource (Vlad's override: 200 / 300 / 400 barrels, crates, bars… on T2 / T3 / T4), so a full
+ * event is worth TIER_CAP × w BP (RES_EVENTS.CAP_MODE "units").
  *
  * The planner, the host runner and the resource_units ledger are WP-10; this file holds their
  * numbers and the pure functions both sides share (kothRound, loadSpeedMult, caps, object splits).
@@ -55,21 +56,22 @@ export interface ResEventDef {
 const ev = (d: ResEventDef): ResEventDef => d;
 
 /**
- * How TIER_CAP turns into an event's cap in units (HW §9.1 «Кап — в штуках»; asked of Vlad, plan §5 p. 816):
- *   - "bp"    (the docs, default): floor(TIER_CAP / w) units — a full event of any kind is worth TIER_CAP BP (oil and
- *             water 200 / 300 / 400, the convoy 100 / 150 crates, gold 75 / 100 bars, serum 80 cases);
- *   - "units" (the override read literally): TIER_CAP units of every kind (200 / 300 / 400 barrels, crates, bars,
- *             cases), each still worth its w BP — a T4 Serum Lab is then 400 cases = 2 000 BP.
+ * How TIER_CAP turns into an event's cap in units (HW §9.1 «Кап — в штуках»; plan §5 p. 816):
+ *   - "units" (Vlad's override, in force): TIER_CAP units of every kind — 200 / 300 / 400 barrels, canisters, crates,
+ *             bundles, bars, cases on T2 / T3 / T4 — each worth its w BP (no grades; the weights are kept): a T2 convoy
+ *             is 200 crates = 400 BP, a T4 Serum Lab 400 cases = 2 000 BP;
+ *   - "bp"    (the docs' first reading, kept for the econ-sim): floor(TIER_CAP / w) units — a full event of any kind is
+ *             worth TIER_CAP BP (the convoy 100 / 150 crates, gold 75 / 100 bars, serum 80 cases).
  * Oil and water are the same in both. One constant: the planner writes the cap into the plan, the host bounds a plan by
- * eventCapMax, the object splits and the row caps follow the cap they get.
+ * eventCapMax, the object splits, the planner budgets (hourBudgetFloorBp) and the row caps follow the cap they get.
  */
 export type ResCapMode = "bp" | "units";
 
 export const RES_EVENTS = {
   /** Value of a full event by tile tier, BP (Vlad 14.10: the oil cap is 200 / 300 / 400 barrels). */
   TIER_CAP: { 2: 200, 3: 300, 4: 400 } as Readonly<Record<DeepTier, number>>,
-  /** TIER_CAP → units (ResCapMode): "bp" until Vlad answers otherwise. */
-  CAP_MODE: "bp" as ResCapMode,
+  /** TIER_CAP → units (ResCapMode): "units" — Vlad's override (event caps in units by tier, weights kept). */
+  CAP_MODE: "units" as ResCapMode,
   /** Load of one unit = LOAD_PER_W × w. */
   LOAD_PER_W: 2,
   /** One side gets at most floor(cap × SIDE_QUOTA) units of an event. */
@@ -126,7 +128,7 @@ export function eventValueBp(kind: ResEventKind, tier: TileTier, mode: ResCapMod
   return eventCapUnits(kind, tier, mode) * RES_EVENTS.KINDS[kind].w;
 }
 
-/** The most BP any event on `tier` is worth (the donation row bound without a kind, P-10): TIER_CAP in "bp" mode. */
+/** The most BP any event on `tier` is worth (the donation row bound without a kind, P-10): TIER_CAP × the tier's largest w in "units" mode, TIER_CAP in "bp" mode. */
 export function tierEventBpMax(tier: TileTier, mode: ResCapMode = RES_EVENTS.CAP_MODE): number {
   if (tier === 1) return 0;
   return Math.max(0, ...RES_EVENT_KINDS.map((k) => eventValueBp(k, tier, mode)));
@@ -181,8 +183,12 @@ export const RES_PLAN = {
   DENSITY: { MIN: 0, MAX: 2, DEFAULT: 1 },
   /** MAX_LIVE = min(clamp(1 + floor(H / 50), 1, 6), max(1, Gd)). */
   MAX_LIVE: { PER_H: 50, MIN: 1, MAX: 6 },
-  /** Σ TIER_CAP of events starting in any sliding hour ≤ clamp(8 × H, 200, 4 000) × density. */
-  HOUR_BUDGET: { PER_H: 8, MIN: 200, MAX: 4_000, WINDOW_MS: HOUR },
+  /**
+   * Σ BP (cap × w) of events starting in any sliding hour ≤ clamp(8 × H, floor, 4 000) × density; the floor is
+   * hourBudgetFloorBp — the dearest T2 event, so an empty server still gets any T2 kind (400 BP in "units": the
+   * convoy and the scrap yard, 200 crates × 2 BP).
+   */
+  HOUR_BUDGET: { PER_H: 8, MAX: 4_000, WINDOW_MS: HOUR },
   /** Event cap BP per server per UTC day. */
   DAY_BUDGET_BP: 40_000,
   /** No oil for 90 min, Gd ≥ 2 and H ≥ 60 → oil is planned (within MAX_LIVE and budgets). */
@@ -221,11 +227,20 @@ export function maxLiveEvents(h: number, gd: number): number {
   return Math.min(byH, Math.max(1, Math.floor(Math.max(0, gd))));
 }
 
+/**
+ * The hour budget's floor (HW §9.2 «нижняя граница пропускает один ивент T2»): the BP of the dearest event a T2 tile can
+ * run — TIER_CAP[2] in "bp" mode (200), 200 × the largest w on T2 in "units" mode (400: the convoy, the scrap yard).
+ * With it the quietest server still runs every T2 kind; T3 and T4 events above it wait for people (8 BP per human).
+ */
+export function hourBudgetFloorBp(mode: ResCapMode = RES_EVENTS.CAP_MODE): number {
+  return Math.max(...RES_EVENT_KINDS.map((k) => eventValueBp(k, 2, mode)));
+}
+
 /** BP of event caps allowed to start in any sliding hour. */
-export function hourBudgetBp(h: number, density: number = RES_PLAN.DENSITY.DEFAULT): number {
+export function hourBudgetBp(h: number, density: number = RES_PLAN.DENSITY.DEFAULT, mode: ResCapMode = RES_EVENTS.CAP_MODE): number {
   const b = RES_PLAN.HOUR_BUDGET;
   const d = clampN(Number.isFinite(density) ? density : RES_PLAN.DENSITY.DEFAULT, RES_PLAN.DENSITY.MIN, RES_PLAN.DENSITY.MAX);
-  return clampN(b.PER_H * Math.max(0, h), b.MIN, b.MAX) * d;
+  return clampN(b.PER_H * Math.max(0, h), hourBudgetFloorBp(mode), b.MAX) * d;
 }
 
 /** Planner weight of a kind: hours since it last ran on the server and whether the tile's biome is native. */
@@ -701,7 +716,7 @@ export function planWindow(kind: WorldEventKind, cycleStartsAt: number, cycleEnd
   return { startsAt: cycleStartsAt, endsAt: cycleEndsAt };
 }
 
-/** BP a plan takes from the planner budgets (its cap × w: TIER_CAP of the tier in "bp" mode; a boss takes none). */
+/** BP a plan takes from the planner budgets (its cap × w: TIER_CAP × w in "units" mode, TIER_CAP in "bp" mode; a boss takes none). */
 export function planBp(kind: WorldEventKind, tier: DeepTier, mode: ResCapMode = RES_EVENTS.CAP_MODE, cap?: number): number {
   if (!isResEventKind(kind)) return 0;
   const units = cap !== undefined && Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : eventCapUnits(kind, tier, mode);
@@ -800,7 +815,8 @@ export function decidePlan(i: PlanInput, d: PlanDraw): PlanDecision {
   const t = i.tile;
   const density = clampN(Number.isFinite(i.density) ? i.density : RES_PLAN.DENSITY.DEFAULT, RES_PLAN.DENSITY.MIN, RES_PLAN.DENSITY.MAX);
   const live = maxLiveEvents(i.h, i.gd);
-  const hourBp = hourBudgetBp(i.h, density);
+  const mode = i.capMode ?? RES_EVENTS.CAP_MODE;
+  const hourBp = hourBudgetBp(i.h, density, mode);
   const g = RES_PLAN.OIL_GUARANTEE;
   const lastOil = i.lastByKind.oil;
   const oilGuarantee = i.gd >= g.MIN_GD && i.h >= g.MIN_H && (lastOil === undefined || i.now - lastOil >= g.NO_OIL_MS);
@@ -838,7 +854,6 @@ export function decidePlan(i: PlanInput, d: PlanDraw): PlanDecision {
   }
   const win = planWindow(kind, t.cycleStartsAt, t.cycleEndsAt);
   if (overlaps(kind).length >= live) return out(null, "max_live");
-  const mode = i.capMode ?? RES_EVENTS.CAP_MODE;
   const bp = planBp(kind, t.tier, mode);
   const withBp = res.filter((e) => e.tileKey !== t.key).map((e) => ({ startsAt: e.startsAt, bp: planBp(e.kind, e.tier, mode, e.cap) }));
   if (hourWindowBp(withBp, win.startsAt, bp) > hourBp) return out(null, "hour_budget");

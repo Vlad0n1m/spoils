@@ -11,12 +11,15 @@ import {
   RES_MECH,
   RES_PLAN,
   canContest,
+  eventCapMax,
   eventCapUnits,
   eventObjectUnits,
   eventOfResource,
   eventPillLabel,
   eventTextName,
+  eventValueBp,
   hourBudgetBp,
+  hourBudgetFloorBp,
   kindWeight,
   kothAdvance,
   kothCtl,
@@ -37,35 +40,55 @@ import {
   sideQuotaUnits,
   splitByWeight,
   splitEven,
+  tierEventBpMax,
   unitsForLoad,
   unitsToastLabel,
   type KothHolder,
 } from "./resource-events.js";
 import { DEEP_TIERS, SITE_KINDS, type DeepTier } from "./world-rules.js";
 
-test("resource events: caps in units are floor(TIER_CAP / w) — oil 200 / 300 / 400 barrels (Vlad 14.10)", () => {
+test("resource events: caps are TIER_CAP units of every kind — 200 / 300 / 400 by tier, w BP each (Vlad's override)", () => {
+  assert.equal(RES_EVENTS.CAP_MODE, "units");
   assert.deepEqual([2, 3, 4].map((t) => eventCapUnits("oil", t as DeepTier)), [200, 300, 400]);
   assert.deepEqual([2, 3].map((t) => eventCapUnits("water", t as DeepTier)), [200, 300]);
   assert.equal(eventCapUnits("water", 4), 0);
   assert.equal(eventCapUnits("oil", 1), 0);
-  assert.deepEqual([2, 3].map((t) => eventCapUnits("convoy", t as DeepTier)), [100, 150]);
-  assert.deepEqual([2, 3, 4].map((t) => eventCapUnits("scrap", t as DeepTier)), [100, 150, 200]);
-  assert.deepEqual([3, 4].map((t) => eventCapUnits("crash", t as DeepTier)), [100, 133]);
-  assert.deepEqual([3, 4].map((t) => eventCapUnits("vault", t as DeepTier)), [75, 100]);
-  assert.equal(eventCapUnits("lab", 4), 80);
-  // A full event of any kind is worth TIER_CAP BP (electronics on T4: 399).
+  assert.deepEqual([2, 3].map((t) => eventCapUnits("convoy", t as DeepTier)), [200, 300]);
+  assert.deepEqual([2, 3, 4].map((t) => eventCapUnits("scrap", t as DeepTier)), [200, 300, 400]);
+  assert.deepEqual([3, 4].map((t) => eventCapUnits("crash", t as DeepTier)), [300, 400]);
+  assert.deepEqual([3, 4].map((t) => eventCapUnits("vault", t as DeepTier)), [300, 400]);
+  assert.equal(eventCapUnits("lab", 4), 400);
+  // The weights are kept: a full event is worth TIER_CAP × w BP (a T2 convoy 400, a T4 Serum Lab 2 000).
   for (const k of RES_EVENT_KINDS) {
     const d = RES_EVENTS.KINDS[k];
     for (const t of d.tiers) {
-      const bp = eventCapUnits(k, t) * d.w;
-      assert.ok(bp <= RES_EVENTS.TIER_CAP[t] && bp > RES_EVENTS.TIER_CAP[t] - d.w, `${k} T${t} ${bp}`);
+      assert.equal(eventCapUnits(k, t), RES_EVENTS.TIER_CAP[t], `${k} T${t}`);
+      assert.equal(eventValueBp(k, t), RES_EVENTS.TIER_CAP[t] * d.w, `${k} T${t}`);
     }
     // Every window ends by 33:00 and fits the event NPC budget.
     assert.ok(d.endMs <= RES_EVENTS.LATEST_END_MS && d.startMs < d.endMs);
     assert.ok(d.npcMax <= RES_EVENTS.EVENT_NPC_MAX);
     assert.ok(SITE_KINDS.includes(d.site));
   }
-  assert.equal(eventCapUnits("crash", 4) * RES_EVENTS.KINDS.crash.w, 399);
+  assert.equal(eventValueBp("convoy", 2), 400);
+  assert.equal(eventValueBp("lab", 4), 2_000);
+  assert.equal(tierEventBpMax(4), 2_000);
+  assert.equal(tierEventBpMax(2), 400);
+  // The other reading ("bp", kept for the econ-sim): floor(TIER_CAP / w) — a full event of any kind is worth TIER_CAP BP.
+  assert.deepEqual([2, 3].map((t) => eventCapUnits("convoy", t as DeepTier, "bp")), [100, 150]);
+  assert.deepEqual([2, 3, 4].map((t) => eventCapUnits("scrap", t as DeepTier, "bp")), [100, 150, 200]);
+  assert.deepEqual([3, 4].map((t) => eventCapUnits("crash", t as DeepTier, "bp")), [100, 133]);
+  assert.deepEqual([3, 4].map((t) => eventCapUnits("vault", t as DeepTier, "bp")), [75, 100]);
+  assert.equal(eventCapUnits("lab", 4, "bp"), 80);
+  for (const k of RES_EVENT_KINDS) {
+    const d = RES_EVENTS.KINDS[k];
+    for (const t of d.tiers) {
+      const bp = eventCapUnits(k, t, "bp") * d.w;
+      assert.ok(bp <= RES_EVENTS.TIER_CAP[t] && bp > RES_EVENTS.TIER_CAP[t] - d.w, `${k} T${t} ${bp}`);
+      assert.equal(eventCapMax(k, t), RES_EVENTS.TIER_CAP[t]);
+    }
+  }
+  assert.equal(eventCapUnits("crash", 4, "bp") * RES_EVENTS.KINDS.crash.w, 399);
   // WorldEvent.kind codes 3..9 in catalogue order.
   assert.deepEqual(RES_EVENT_KINDS.map((k) => RES_EVENTS.KINDS[k].wevKind), [3, 4, 5, 6, 7, 8, 9]);
 });
@@ -101,12 +124,18 @@ test("resource events: planner numbers (HW §9.2)", () => {
   assert.equal(maxLiveEvents(500, 9), 6);
   // One guild on the server never grows its own events.
   assert.equal(maxLiveEvents(500, 1), 1);
-  // The floor lets one T2 event through; the hour budget doubled with the T2 event (200 BP).
-  assert.equal(hourBudgetBp(0), RES_EVENTS.TIER_CAP[2]);
+  // The floor lets any T2 event through: the dearest T2 kind — 400 BP in "units" (a convoy, a scrap yard: 200 × 2),
+  // 200 in "bp"; above it 8 BP per human, up to 4 000.
+  assert.equal(hourBudgetFloorBp(), 400);
+  assert.equal(hourBudgetFloorBp("bp"), RES_EVENTS.TIER_CAP[2]);
+  assert.equal(hourBudgetBp(0), 400);
+  assert.equal(hourBudgetBp(0, 1, "bp"), 200);
   assert.equal(hourBudgetBp(100), 800);
   assert.equal(hourBudgetBp(10_000), 4_000);
   assert.equal(hourBudgetBp(100, 2), 1_600);
   assert.equal(hourBudgetBp(100, 9), 1_600);
+  // Every T2 kind fits the floor, so a quiet server is never left without a launch kind.
+  for (const k of RES_EVENT_KINDS) if (RES_EVENTS.KINDS[k].tiers.includes(2)) assert.ok(eventValueBp(k, 2) <= hourBudgetBp(0), k);
   assert.equal(kindWeight(0, false), 1);
   assert.equal(kindWeight(9, false), 4);
   assert.equal(kindWeight(30, true), 8);
@@ -234,20 +263,30 @@ test("koth: side quota stops the side's rounds; one side takes its quota in ~6.2
 
 test("resource events: object amounts add up to the cap (HW §9.6)", () => {
   assert.deepEqual(splitEven(133, 5), [27, 27, 27, 26, 26]);
-  assert.deepEqual(eventObjectUnits("crash", 4), [27, 27, 27, 26, 26]);
-  assert.deepEqual(eventObjectUnits("crash", 3), [20, 20, 20, 20, 20]);
-  assert.deepEqual(eventObjectUnits("vault", 3), [15, 15, 15, 15, 15]);
-  assert.deepEqual(eventObjectUnits("vault", 4), [20, 20, 20, 20, 20]);
+  // "units" (in force): 300 / 400 terminal crates and gold bars in five parts.
+  assert.deepEqual(eventObjectUnits("crash", 4), [80, 80, 80, 80, 80]);
+  assert.deepEqual(eventObjectUnits("crash", 3), [60, 60, 60, 60, 60]);
+  assert.deepEqual(eventObjectUnits("vault", 3), [60, 60, 60, 60, 60]);
+  assert.deepEqual(eventObjectUnits("vault", 4), [80, 80, 80, 80, 80]);
   const crates = eventObjectUnits("convoy", 2);
   assert.equal(crates.length, RES_MECH.CONVOY.CRATES);
-  assert.ok(crates.every((c) => c === 12 || c === 13));
-  assert.ok(eventObjectUnits("convoy", 3).every((c) => c === 18 || c === 19));
-  assert.deepEqual(eventObjectUnits("scrap", 2).slice(-2), [8, 12]);
-  assert.deepEqual(eventObjectUnits("scrap", 4).slice(-1), [24]);
+  assert.equal(crates.reduce((s, v) => s + v, 0), 200);
+  assert.ok(crates.every((c) => c === 25));
+  assert.ok(eventObjectUnits("convoy", 3).every((c) => c === 37 || c === 38));
+  // The scrap wrecks scale the "bp" split (8 × 11 + 12 on T2) by the cap: 16 × 11 + 24 = 200.
+  assert.deepEqual(eventObjectUnits("scrap", 2).slice(-2), [16, 24]);
+  assert.equal(eventObjectUnits("scrap", 4).reduce((s, v) => s + v, 0), 400);
+  // The other reading keeps its splits (the econ-sim).
+  assert.deepEqual(eventObjectUnits("crash", 4, eventCapUnits("crash", 4, "bp")), [27, 27, 27, 26, 26]);
+  assert.deepEqual(eventObjectUnits("vault", 3, eventCapUnits("vault", 3, "bp")), [15, 15, 15, 15, 15]);
+  assert.deepEqual(eventObjectUnits("scrap", 2, eventCapUnits("scrap", 2, "bp")).slice(-2), [8, 12]);
+  assert.deepEqual(eventObjectUnits("scrap", 4, eventCapUnits("scrap", 4, "bp")).slice(-1), [24]);
   for (const k of RES_EVENT_KINDS) {
     for (const t of RES_EVENTS.KINDS[k].tiers) {
-      const parts = eventObjectUnits(k, t);
-      assert.equal(parts.reduce((s, v) => s + v, 0), eventCapUnits(k, t), `${k} T${t}`);
+      for (const mode of ["units", "bp"] as const) {
+        const parts = eventObjectUnits(k, t, eventCapUnits(k, t, mode));
+        assert.equal(parts.reduce((s, v) => s + v, 0), eventCapUnits(k, t, mode), `${k} T${t} ${mode}`);
+      }
     }
   }
 });
