@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
-import { itemDef, type GuildSlot } from "@extract/shared";
+import { guildDesign, itemDef, type GuildSlot } from "@extract/shared";
+import { BASE_ASLEEP_FILTER, baseArt } from "@/lib/hex-art";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { Paged } from "@/components/paged";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
@@ -21,7 +22,8 @@ import type { ActResult } from "../party-context";
  * for a member: base BP + a SPOILS fee, GS §4.6; payments through PayBox), and the journal the whole guild
  * sees. Every text with a rule number comes from the server, built by the rules book (guild-base.ts); this
  * file types none. WP-10 adds the Donate button (one line, guild-donate-dialog.tsx). No <form>: buttons only
- * (the iDos frame).
+ * (the iDos frame). The base is drawn by its level (lib/hex-art.ts: tent, stockade, fort, bastion) or by the
+ * base look the guild wears (slot B-7).
  */
 
 const REFRESH_MS = 15_000;
@@ -69,6 +71,15 @@ function DesignSwatch({ slot, d, tag }: { slot: GuildSlot; d: GuildDesignDto; ta
     case "flag":
     case "banner":
       return d.pattern ? <GuildStrip strip={{ hex: d.hex, hex2: d.hex2 ?? d.hex, pattern: d.pattern }} className="h-5 w-10" label={d.name} /> : null;
+    case "base_look": {
+      // The base look's picture (the shared catalog holds its file; the DTO carries the colour only).
+      const g = guildDesign(d.id);
+      if (g?.icon && g.art !== false) {
+        // eslint-disable-next-line @next/next/no-img-element
+        return <img src={g.icon} alt="" width={40} height={40} loading="lazy" decoding="async" draggable={false} className="h-10 w-10 shrink-0 object-contain" />;
+      }
+      return <span aria-hidden className="h-5 w-5 shrink-0 rounded-full border-2 border-black" style={{ background: d.hex }} />;
+    }
     default:
       return <span aria-hidden className="h-5 w-5 shrink-0 rounded-full border-2 border-black" style={{ background: d.hex }} />;
   }
@@ -183,18 +194,30 @@ export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; 
 
   const officer = base.myRole !== "member";
   const kit = ammo ?? base.ration.kits[0]?.ammo ?? null;
+  const art = baseArt(base.level, base.cosmetics.look.baseLook, base.power.asleep);
   return (
     <Paged gap={8} minCol={340} maxCols={2} label="Base pages">
       <section aria-labelledby="b-level" className={CARD}>
         <h3 id="b-level" className={H3}>
           {base.levelLabel}
         </h3>
-        {base.cosmetics.look.baseLook?.icon && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={base.cosmetics.look.baseLook.icon} alt={base.cosmetics.look.baseLook.name} className="mx-auto h-28 w-28 object-contain" draggable={false} />
-        )}
-        <p className={clsx("font-body text-sm font-bold", base.power.asleep ? "text-rose-300" : "text-zooa-lime")}>{base.power.label}</p>
-        {base.power.hint && <p className={NOTE}>{base.power.hint}</p>}
+        <div className="flex items-center gap-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={art.src}
+            alt={art.look ? (base.cosmetics.look.baseLook?.name ?? "") : base.levelLabel}
+            width={144}
+            height={144}
+            decoding="async"
+            draggable={false}
+            data-asleep={art.dim ? "" : undefined}
+            className={clsx("h-36 w-36 shrink-0 object-contain short:h-28 short:w-28", art.dim && BASE_ASLEEP_FILTER)}
+          />
+          <div className="min-w-0 flex-1">
+            <p className={clsx("font-body text-sm font-bold", base.power.asleep ? "text-rose-300" : "text-zooa-lime")}>{base.power.label}</p>
+            {base.power.hint && <p className={NOTE}>{base.power.hint}</p>}
+          </div>
+        </div>
         <ul className="grid grid-cols-2 gap-1.5 sm:grid-cols-3" aria-label="Base store">
           {base.store.map((r) => (
             <li

@@ -2,40 +2,34 @@
 
 /**
  * The world map (HW §12.2): an SVG of up to 30 flat-top hexes — the same shape as a tile's playable zone,
- * so a side of a hex here is the edge of the tile with the same gates. Tier colour, wipe timer (1 s),
+ * so a side of a hex here is the edge of the tile with the same gates. An open tile: its tier's plate (art,
+ * lib/hex-art.ts) under a scrim with the tier-coloured edge — the card preview keeps flat tier fills, so the lobby
+ * loads no plate until a full map opens (its event icons are the same art, ~6 KB a kind), and a full map loads only
+ * the plates of tiers with an open tile — wipe timer (1 s),
  * load dots, the event chip with its timer or `left` bar, the boss, the `You` pin, party initials, the
  * guildmates badge; ≤ 5 min to the wipe — a red frame (still under prefers-reduced-motion); a T1 whose
- * entry closed is hatched; a sealed tile is grey. The Camp in the middle is not a tile. Gates are strokes
+ * entry closed is hatched; a sealed tile is grey (a flat face, no plate). The Camp in the middle is not a tile. Gates are strokes
  * on the shared sides, `rim` sides have none. Lobby panel, world card preview and the raid's World tab
  * all draw this one component from the world-map.ts view model.
  */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { HexLayout } from "@extract/shared";
-import { HEX_SVG_SCALE, hexFocusKeys, layoutFor, hexPolygon, hexStrokes, hexViewBox, type HexEventIcon, type HexTileView } from "@/lib/lobby/world-map";
+import { BOSS_ART, CAMP_PLATE, EVENT_ART, HEX_PLATE, SEALED_HEX } from "@/lib/hex-art";
+import { HEX_SVG_SCALE, hexFocusKeys, layoutFor, hexPolygon, hexStrokes, hexViewBox, type HexTileView } from "@/lib/lobby/world-map";
 
-/** Event art (branch wp-art, art/hex/raw → public/sprites/hex, black keyed out). */
-const EVENT_ART: Partial<Record<HexEventIcon, string>> = {
-  oil: "/sprites/hex/event-oil.webp",
-  water: "/sprites/hex/event-water.webp",
-  convoy: "/sprites/hex/event-convoy.webp",
-};
-// TODO(art): event-scrap, event-electronics (crash), event-gold (vault), event-serum (lab), event-boss are
-// pending in art/prompts-pending.md (wp-art MANIFEST); until they land these kinds draw the vector chips below.
-const EVENT_GLYPH: Record<HexEventIcon, { fill: string; glyph: string }> = {
-  oil: { fill: "#c2410c", glyph: "M-5 4 L0 -6 L5 4 Z" },
-  water: { fill: "#0284c7", glyph: "M0 -6 C4 -1 5 2 0 6 C-5 2 -4 -1 0 -6 Z" },
-  convoy: { fill: "#4d7c0f", glyph: "M-6 -3 H3 V3 H-6 Z M3 -1 H6 V3 H3 Z" },
-  scrap: { fill: "#78716c", glyph: "M-6 3 L-2 -5 L1 0 L4 -4 L6 3 Z" },
-  crash: { fill: "#1d4ed8", glyph: "M-6 -2 H-2 V2 H-6 Z M2 -2 H6 V2 H2 Z M-2 -1 H2 V1 H-2 Z" },
-  vault: { fill: "#a16207", glyph: "M-6 1 H6 V5 H-6 Z M-4 -3 H4 V1 H-4 Z" },
-  lab: { fill: "#65a30d", glyph: "M-2 -6 H2 V-1 L5 5 H-5 L-2 -1 Z" },
-  other: { fill: "#52525b", glyph: "M-1 -6 H1 V2 H-1 Z M-1 4 H1 V6 H-1 Z" },
-};
+/** An event the map has no art for (a kind newer than this build): a grey chip with a mark. */
+const OTHER_GLYPH = { fill: "#52525b", glyph: "M-1 -6 H1 V2 H-1 Z M-1 4 H1 V6 H-1 Z" };
+const TIERS = [1, 2, 3, 4] as const;
+/** Plate pattern ids (identical defs in every full map on the page, so a duplicate id resolves the same). */
+const plateId = (t: (typeof TIERS)[number] | "camp") => (t === "camp" ? "hex-plate-camp" : `hex-plate-t${t}`);
+/** The scrim over an open tile's plate: the timer and names stay readable on the art; the selected tile shows more
+ *  of it. A sealed tile draws no plate (HW §12.2: grey). */
+const SCRIM = { open: 0.34, selected: 0.12 } as const;
 
 const LIME = "#ccff00";
-const SEALED_FILL = "#1b1f27";
-const SEALED_STROKE = "#323845";
+const SEALED_FILL = SEALED_HEX.fill;
+const SEALED_STROKE = SEALED_HEX.stroke;
 
 export interface HexMapProps {
   views: readonly HexTileView[];
@@ -58,13 +52,17 @@ export interface HexMapProps {
 function EventChip({ v, x, y, compact, k }: { v: HexTileView; x: number; y: number; compact: boolean; k: number }) {
   const e = v.events.find((x) => x.state !== "done") ?? v.events[0];
   if (!e) return null;
-  const art = EVENT_ART[e.icon];
-  const g = EVENT_GLYPH[e.icon];
-  const size = compact ? 44 : 30;
+  const art = e.icon === "other" ? undefined : EVENT_ART[e.icon];
+  const g = OTHER_GLYPH;
+  const size = compact ? 44 : 34;
   return (
     <g transform={`translate(${x} ${y})`} opacity={e.state === "done" ? 0.45 : 1}>
       {art ? (
-        <image href={art} x={-size / 2} y={-size / 2} width={size} height={size} />
+        <>
+          {/* A dark disc under the icon: the art's sand foot would melt into the plate. */}
+          <circle r={size / 2 - 1} fill="#05070a" fillOpacity={0.62} stroke="#000" strokeWidth={1.5} />
+          <image href={art} x={-size / 2} y={-size / 2} width={size} height={size} />
+        </>
       ) : (
         <g>
           <circle r={size / 2.6} fill={g.fill} stroke="#000" strokeWidth={2} />
@@ -98,13 +96,13 @@ function nameLines(name: string, k: number): string[] {
   return i > 0 ? [name.slice(0, i), name.slice(i + 1)] : [name];
 }
 
+/** The tile's boss (art) on a dark disc, a red ring while it lives; dimmed once it is dead this cycle. */
 function BossMark({ x, y, alive }: { x: number; y: number; alive: boolean }) {
+  const size = 28;
   return (
-    <g transform={`translate(${x} ${y})`} opacity={alive ? 1 : 0.4}>
-      <circle r={9} fill={alive ? "#7f1d1d" : "#3f3f46"} stroke="#000" strokeWidth={2} />
-      <path d="M-5 -1 C-5 -6 5 -6 5 -1 L4 3 H-4 Z" fill="#f5f5f4" />
-      <circle cx={-2} cy={-1} r={1.3} fill={alive ? "#ef4444" : "#000"} />
-      <circle cx={2} cy={-1} r={1.3} fill={alive ? "#ef4444" : "#000"} />
+    <g transform={`translate(${x} ${y})`} opacity={alive ? 1 : 0.4} pointerEvents="none">
+      <circle r={size / 2} fill="#05070a" fillOpacity={0.62} stroke={alive ? "#ef4444" : "#000"} strokeWidth={1.5} />
+      <image href={BOSS_ART} x={-size / 2} y={-size / 2} width={size} height={size} />
     </g>
   );
 }
@@ -124,7 +122,8 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexT
       aria-label={interactive ? aria : undefined}
       aria-pressed={interactive ? selected : undefined}
       data-hex={v.key}
-      className={clsx(interactive && "cursor-pointer outline-none [&:focus-visible>polygon.hex-face]:stroke-white")}
+      data-sealed={v.open ? undefined : ""}
+      className={clsx(interactive && "cursor-pointer outline-none [&:focus-visible>polygon.hex-edge]:stroke-white")}
       onClick={interactive ? () => onSelect!(v.key) : undefined}
       onKeyDown={
         interactive
@@ -137,16 +136,37 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexT
           : undefined
       }
     >
-      <polygon
-        className="hex-face"
-        points={v.points}
-        fill={fill}
-        fillOpacity={v.open ? (compact ? (selected ? 0.85 : 0.5) : selected ? 0.42 : 0.24) : 1}
-        stroke={stroke}
-        strokeOpacity={v.open ? 0.95 : 1}
-        strokeWidth={2.5}
-        strokeLinejoin="round"
-      />
+      {compact ? (
+        <polygon
+          className="hex-face hex-edge"
+          points={v.points}
+          fill={fill}
+          fillOpacity={v.open ? (selected ? 0.85 : 0.5) : 1}
+          stroke={stroke}
+          strokeOpacity={v.open ? 0.95 : 1}
+          strokeWidth={2.5}
+          strokeLinejoin="round"
+        />
+      ) : v.open ? (
+        <>
+          {/* The flat tier fill shows until the plate has loaded. */}
+          <polygon className="hex-face" points={v.points} fill={fill} fillOpacity={0.24} />
+          <polygon points={v.points} fill={`url(#${plateId(v.tier)})`} pointerEvents="none" />
+          <polygon
+            className="hex-edge"
+            points={v.points}
+            fill="#05070a"
+            fillOpacity={selected ? SCRIM.selected : SCRIM.open}
+            stroke={stroke}
+            strokeOpacity={0.95}
+            strokeWidth={2.5}
+            strokeLinejoin="round"
+          />
+        </>
+      ) : (
+        // Sealed: grey, as before the art (HW §12.2) — the tile sheet's thumbnail of it is the same flat grey hex.
+        <polygon className="hex-face hex-edge" points={v.points} fill={SEALED_FILL} stroke={stroke} strokeWidth={2.5} strokeLinejoin="round" />
+      )}
       {v.hatched && <polygon points={v.points} fill="url(#hex-hatch)" pointerEvents="none" />}
       {!compact && (
         <text x={x} y={y - 50} textAnchor="middle" fontSize={15 * Math.min(k, 1.3)} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
@@ -292,6 +312,8 @@ function HexMapBody({ views, layout, selected = null, onSelect, compact = false,
     return { gates: all.gates.filter((g) => focus.has(g.a) && focus.has(g.b)), home: all.home.filter((h) => focus.has(h.key)) };
   }, [layout, openKeys, focus]);
   const shown = useMemo(() => (focus ? views.filter((v) => focus.has(v.key)) : views), [views, focus]);
+  const plateSig = TIERS.filter((t) => shown.some((v) => v.open && v.tier === t)).join("");
+  const plateTiers = useMemo(() => new Set(plateSig.split("").map(Number)), [plateSig]);
   const camp = useMemo(() => hexPolygon(0, 0), []);
 
   const frameRef = useRef<HTMLDivElement>(null);
@@ -342,13 +364,25 @@ function HexMapBody({ views, layout, selected = null, onSelect, compact = false,
             <stop offset="0%" stopColor="#3f3a2a" />
             <stop offset="100%" stopColor="#14130e" />
           </radialGradient>
+          {/* Plates stretched over each hex's bounding box (the art is warped to a regular hexagon's box); only the
+              tiers with an open tile on this map, so a sealed tier costs no download. */}
+          {!compact &&
+            [...TIERS.filter((t) => plateTiers.has(t)), "camp" as const].map((t) => (
+              <pattern key={t} id={plateId(t)} patternContentUnits="objectBoundingBox" width={1} height={1}>
+                <image href={t === "camp" ? CAMP_PLATE : HEX_PLATE[t]} width={1} height={1} preserveAspectRatio="none" />
+              </pattern>
+            ))}
         </defs>
         {/* The Camp: the lobby, not a tile, no room. */}
         <polygon points={camp} fill="url(#hex-camp)" stroke="#57534e" strokeWidth={2.5} strokeDasharray="10 6" />
         {!compact && (
-          <text x={0} y={4} textAnchor="middle" fontSize={18 * Math.min(k, 1.2)} className="font-body font-black uppercase" fill="#d6d3d1" letterSpacing={2}>
-            Camp
-          </text>
+          <>
+            <polygon points={camp} fill={`url(#${plateId("camp")})`} pointerEvents="none" />
+            <polygon points={camp} fill="#05070a" fillOpacity={SCRIM.open} stroke="#a8a29e" strokeWidth={2.5} strokeDasharray="10 6" pointerEvents="none" />
+            <text x={0} y={4} textAnchor="middle" fontSize={18 * Math.min(k, 1.2)} className="font-body font-black uppercase" fill="#f5f5f4" stroke="#000" strokeWidth={4} paintOrder="stroke" letterSpacing={2}>
+              Camp
+            </text>
+          </>
         )}
         {shown.map((v) => (
           <Tile key={v.key} v={v} selected={selected === v.key} onSelect={onSelect} compact={compact} k={k} />

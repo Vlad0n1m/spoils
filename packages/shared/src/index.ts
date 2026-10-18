@@ -34,6 +34,7 @@ export * from "./tile-loot.js";
 export * from "./season-rules.js";
 export * from "./guild-base.js";
 export * from "./guild-designs.js";
+export * from "./item-art.js";
 export * from "./chat.js";
 export * from "./integrity-rules.js";
 export * from "./crash-report.js";

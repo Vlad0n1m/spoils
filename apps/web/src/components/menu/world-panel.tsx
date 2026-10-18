@@ -25,21 +25,22 @@ import {
   type HexEventView,
   type HexTileView,
 } from "@/lib/lobby/world-map";
+import { HEX_PLATE, SEALED_HEX, resourceIcon } from "@/lib/hex-art";
 import { HexMap } from "./hex-map";
 import { ServerPicker } from "./server-picker";
 import { useDropRights } from "./use-drop-rights";
 
-/**
- * The resource an event yields, as art (branch wp-art, art/hex/raw → public/sprites/hex). TODO(art): water
- * canister, provisions crate, scrap bundle, electronics crate, gold bar, serum are pending in
- * art/prompts-pending.md; until they land those lines show the state dot only.
- */
-const RESOURCE_ART: Partial<Record<ResEventKind, string>> = { oil: "/sprites/hex/res-oil-barrel.webp" };
+/** The flat-top hexagon of a plate thumbnail (the plate is a regular hexagon's box). */
+const HEX_CLIP = "polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%)";
+/** The same hexagon in the 58 × 50 thumbnail box, inset for its edge. */
+const SEALED_THUMB_POINTS = "14.75,1 43.25,1 57,25 43.25,49 14.75,49 1,25";
+const THUMB_SIZE = "h-[50px] w-[58px] shrink-0 [@media(max-height:500px)]:h-[38px] [@media(max-height:500px)]:w-[44px]";
 
 function EventLine({ e }: { e: HexEventView }) {
   const def = Object.prototype.hasOwnProperty.call(RES_EVENTS.KINDS, e.kind) ? RES_EVENTS.KINDS[e.kind as ResEventKind] : null;
   const name = def?.name ?? e.kind;
-  const art = def ? RESOURCE_ART[def.kind] : undefined;
+  // The resource the event yields: its item icon (lib/hex-art.ts).
+  const art = def ? resourceIcon(def.resource) : undefined;
   return (
     <li className="flex items-center gap-2">
       <span className={clsx("h-2 w-2 shrink-0 rounded-full", e.state === "active" ? "bg-zooa-lime" : e.state === "planned" ? "bg-amber-300" : "bg-white/30")} aria-hidden />
@@ -71,14 +72,35 @@ function TileSheetCard({ v, layout, now, onSelect }: { v: HexTileView; layout: H
   const chosen = choice.tile === v.key;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 font-body text-sm text-white/85 [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:text-xs">
-      <div>
-        <p className="menu-label flex items-baseline gap-2 text-2xl leading-tight tracking-wide text-white [@media(max-height:500px)]:text-lg">
-          <span className="truncate">{s.title}</span>
-          <span className="shrink-0 text-base" style={{ color: v.color }}>
-            {v.tierLabel}
-          </span>
-        </p>
-        <p className="mt-2 text-xs font-bold uppercase tracking-wider text-white/55 [@media(max-height:500px)]:mt-1.5 [@media(max-height:500px)]:text-[0.625rem]">{s.sub}</p>
+      <div className="flex items-center gap-3 [@media(max-height:500px)]:gap-2">
+        {v.open ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={HEX_PLATE[v.tier]}
+            alt=""
+            width={58}
+            height={50}
+            decoding="async"
+            draggable={false}
+            data-sheet-thumb="plate"
+            className={clsx(THUMB_SIZE, "object-fill")}
+            style={{ clipPath: HEX_CLIP }}
+          />
+        ) : (
+          // Sealed: the map's flat grey hex, no plate — a tier with no open tile costs no download (HW §12.2).
+          <svg viewBox="0 0 58 50" aria-hidden data-sheet-thumb="sealed" className={THUMB_SIZE}>
+            <polygon points={SEALED_THUMB_POINTS} fill={SEALED_HEX.fill} stroke={SEALED_HEX.stroke} strokeWidth={2} strokeLinejoin="round" />
+          </svg>
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="menu-label flex items-baseline gap-2 text-2xl leading-tight tracking-wide text-white [@media(max-height:500px)]:text-lg">
+            <span className="truncate">{s.title}</span>
+            <span className="shrink-0 text-base" style={{ color: v.color }}>
+              {v.tierLabel}
+            </span>
+          </p>
+          <p className="mt-2 text-xs font-bold uppercase tracking-wider text-white/55 [@media(max-height:500px)]:mt-1.5 [@media(max-height:500px)]:text-[0.625rem]">{s.sub}</p>
+        </div>
       </div>
       <p className={clsx("text-base font-extrabold tabular-nums [@media(max-height:500px)]:text-sm", v.wipeSoon ? "text-red-300" : "text-white")}>
         {s.wipe}

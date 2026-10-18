@@ -345,7 +345,9 @@ test("guild designs: one catalog per slot, stable ids, looks without art except 
     if (d.slot === "emblem") assert.ok(d.glyph, d.id);
     if (d.slot === "flag" || d.slot === "banner") assert.ok(d.pattern && d.hex2, d.id);
     if (d.slot === "tag_frame") assert.ok(d.style, d.id);
-    assert.equal(d.art === false, d.slot === "base_look", d.id);
+    // ART-WIRE: every design is drawn; a base look is a picture under apps/web/public (its file: web lib/hex-art.test.ts).
+    assert.notEqual(d.art, false, d.id);
+    if (d.slot === "base_look") assert.match(d.icon ?? "", /^\/sprites\/guild\/[a-z0-9_]+\.webp$/, d.id);
     // No price typed here: B-7 «цены — Влада».
     assert.equal(d.usdCents, null, d.id);
     assert.equal(designOnSale(d), false);
@@ -358,7 +360,10 @@ test("guild designs: one catalog per slot, stable ids, looks without art except 
   const priced = { ...guildDesign("gd_tag_sky")!, usdCents: 100 };
   assert.equal(designOnSale(priced), true);
   assert.equal(designOffLabel(priced), null);
-  assert.equal(designOnSale({ ...guildDesign("gd_base_oasis")!, usdCents: 100 }), false, "no art, no sale");
+  assert.equal(designOnSale({ ...guildDesign("gd_base_oasis")!, usdCents: 100 }), true, "drawn and priced: on sale");
+  const undrawn = { ...guildDesign("gd_base_oasis")!, usdCents: 100, art: false as const };
+  assert.equal(designOnSale(undrawn), false, "no art, no sale");
+  assert.equal(designOffLabel(undrawn), "Coming soon");
 });
 
 test("workshop skins: grant workshop, a tier each, a Player.skin code and a raid tint each", async () => {

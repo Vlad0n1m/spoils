@@ -4,8 +4,8 @@
  * emblem, a flag, an extract animation, a tag frame, a banner, a base look. Data only, like store.ts: every
  * design is a store position for SPOILS (a payment intent split 50/50 owner / season pool), bought by the
  * leader or an officer and owned by the guild; the prices are Vlad's (B-7 «цены — Влада»), so a design without
- * one (`usdCents: null`) is shown and not sold, and a design whose art is not drawn yet (`art: false`, the base
- * looks) is "Coming soon". Looks only: no power, no points (GS §4.1).
+ * one (`usdCents: null`) is shown and not sold, and a design whose art is not drawn yet (`art: false`; none since
+ * ART-WIRE placed the base looks) is "Coming soon". Looks only: no power, no points (GS §4.1).
  *
  * Every look is CSS / inline SVG (no art) except the base looks: colours (`hex`, `hex2`), the kill-feed banner
  * patterns (economy.ts BannerPattern) for flags and banners, the badge-frame styles (FrameStyle) for tag
@@ -67,9 +67,9 @@ export const GUILD_DESIGNS: readonly GuildDesign[] = [
   // Banner (L7)
   { id: "gd_banner_dusk", slot: "banner", name: "Dusk", hex: "#ff4fd8", hex2: "#2b0f45", pattern: "glow", usdCents: null },
   { id: "gd_banner_steel", slot: "banner", name: "Steel Split", hex: "#cbd5e1", hex2: "#1d2333", pattern: "split", usdCents: null },
-  // Base look (L8): art generated (art/raw/guild/), not placed yet: steps in art/prompts-pending.md.
-  { id: "gd_base_fortress", slot: "base_look", name: "Iron Fortress", hex: "#9ca3af", usdCents: null, art: false, icon: "/sprites/guild/base_fortress.png" },
-  { id: "gd_base_oasis", slot: "base_look", name: "Desert Oasis", hex: "#e8d5a3", usdCents: null, art: false, icon: "/sprites/guild/base_oasis.png" },
+  // Base look (L8): art/raw/guild/base_*.png keyed and placed by scripts/hex-art-wire.py (ART-WIRE).
+  { id: "gd_base_fortress", slot: "base_look", name: "Iron Fortress", hex: "#9ca3af", usdCents: null, icon: "/sprites/guild/base_fortress.webp" },
+  { id: "gd_base_oasis", slot: "base_look", name: "Desert Oasis", hex: "#e8d5a3", usdCents: null, icon: "/sprites/guild/base_oasis.webp" },
 ];
 
 /**
