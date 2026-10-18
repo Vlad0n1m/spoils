@@ -19,11 +19,17 @@
  *   tsx scripts/load/hex-live.mts phase-hop   WP-8 «Готово, когда»: a fresh database seeded at L1 (two hours ago), the
  *       in-process host, a registered player with T3 gear: PLAY on T1, then through the gates over WebSocket
  *       T1 → T2 → T3 → T2 → T1 (C2S.GATE, TRANSIT + 4106, the transit ticket into B, READY) and an extract on T1;
- *       W's tables say one session, five legs, four arrived hops, one exit, the gear in the stash, transit conserved
+ *       W's tables say one session, five legs, four arrived hops, one exit, the gear in the stash, transit conserved;
+ *       with LIVE_BROWSER=1 then the same through the real web client in a headless browser (PLAY, F in a gate,
+ *       `Crossing…`, switchRoom into B, READY, back, the extract: plan WP-8 «Готово, когда»), and at the end the nightly
+ *       crons on this database: the integrity run's `transit_conservation` detector `ok`, the invariants' transit check
+ *       clean
  *
  * Env: LIVE_WEB (http://127.0.0.1:3101), LIVE_HOST_PORT (2701), LIVE_STATE (a JSON file), LIVE_DB (the
  * web's DATABASE_URL, phase-b sets the test player's credits), CRON_SECRET, GAME_SERVER_HMAC_SECRET and
- * WORLD_DEV_CLOCK_OFFSET_MS as the web has them.
+ * WORLD_DEV_CLOCK_OFFSET_MS as the web has them. The browser part: PLAYWRIGHT_CORE (a directory with
+ * node_modules/playwright-core), CHROMIUM (the browser binary), LIVE_SHOTS (a directory for its screenshots, optional);
+ * the web runs with NEXT_PUBLIC_GAME_SERVER_URL=ws://127.0.0.1:<LIVE_HOST_PORT>.
  */
 
 import { randomUUID } from "node:crypto";
@@ -454,9 +460,150 @@ async function phaseHop(): Promise<void> {
   check(ent?.status === "exited" && Number(ent.leg_no) === 4, `the entry exited on leg ${ent?.leg_no}`);
   const moved = (await pool.query(`select count(*)::int as n from item_events where reason = 'hop' and ref_id in (select hop_id::text from raid_hops where entry_id = $1)`, [entryId])).rows[0].n;
   check(Number(moved) === 12, `transit conserved: 3 uniques moved by each of 4 hops (${moved} journal rows)`);
+  if (process.env.LIVE_BROWSER === "1") await browserHop(pool, dir, until);
+  await nightlyChecks();
   await pool.end();
   dir.stop();
   setTimeout(() => process.exit(process.exitCode ?? 0), 500);
+}
+
+// ---------------------------------------------------------------- WP-8: the hop in the real web client (headless browser)
+
+/**
+ * A registered veteran PLAYs from the lobby in a headless browser (the real client: battle-screen.tsx, gates-system.ts),
+ * the host puts its raider in a gate's half-circle (a test does not walk), and the browser presses F (Interact): C2S.GATE
+ * with the client's own map hash, the channel, TRANSIT + 4106, the `Crossing…` card, the join of B on its host path with
+ * the transit ticket (switchRoom), READY after B's first frame; then back through B's gate and the extract on T1.
+ */
+async function browserHop(pool: any, dir: any, until: (cond: () => boolean, ms: number) => Promise<boolean>): Promise<void> {
+  const pwDir = process.env.PLAYWRIGHT_CORE;
+  if (!pwDir || !process.env.CHROMIUM) {
+    check(false, "browser: PLAYWRIGHT_CORE and CHROMIUM must be set");
+    return;
+  }
+  const { chromium } = createRequire(path.join(pwDir, "package.json"))("playwright-core");
+  const shots = process.env.LIVE_SHOTS ?? "";
+  const p: Session = { cookie: "" };
+  const nick = `wp8web${randomUUID().slice(0, 6)}`;
+  const reg = await api(p, "POST", "/api/auth/register", { email: `${nick}@example.test`, nickname: nick, password: randomUUID() });
+  check(reg.status === 200, `browser: a test player registered (${reg.status} ${reg.json?.error ?? ""})`);
+  const uid = (await pool.query("select id from users where nickname = $1", [nick])).rows[0].id as string;
+  for (let i = 0; i < 10; i++) {
+    await pool.query(`insert into raid_exits (entry_id, match_id, user_id, exit, report, on_map_ms, at) values ($1, $2, $3, 'extract', '{"firstRaid": 4}'::jsonb, 600000, $4)`, [randomUUID(), randomUUID(), uid, new Date(wnow() - 86_400_000)]);
+  }
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  await ctx.addInitScript(() => {
+    try {
+      localStorage.setItem("spoils.coachDone", "1");
+    } catch {
+      /* no storage */
+    }
+  });
+  const host = new URL(WEB).hostname;
+  await ctx.addCookies(p.cookie.split("; ").filter(Boolean).map((kv) => {
+    const i = kv.indexOf("=");
+    return { name: kv.slice(0, i), value: kv.slice(i + 1), domain: host, path: "/" };
+  }));
+  const page = await ctx.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e: Error) => errors.push(String(e.message ?? e)));
+  const shot = async (name: string) => {
+    if (shots) await page.screenshot({ path: path.join(shots, `${name}.jpg`), type: "jpeg", quality: 80 }).catch(() => null);
+  };
+  const text = (): Promise<string> => page.evaluate(() => document.body.innerText).catch(() => "");
+  try {
+    await page.goto(`${WEB}/play`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => [...document.querySelectorAll(".play-btn")].some((b) => b.getClientRects().length > 0 && !b.className.includes("opacity-70")), null, { timeout: 90_000 });
+    await shot("1-lobby");
+    await page.locator(".play-btn:visible").first().click();
+    // The raider on a T1 map, its socket attached (the browser's join).
+    const mine = () => dir.allRooms().find((e: any) => !e.wiped && e.room.match.currentOf(uid)?.pub.alive);
+    const landed = await until(() => !!mine() && mine().room.match.currentOf(uid).connected, 90_000);
+    check(landed, `browser: PLAY → JOINED a T1 room over the client's own socket (${mine()?.key ?? "none"})`);
+    if (!landed) return;
+    const a = mine();
+    const entry = (await pool.query("select entry_id from raid_entries where user_id = $1 and status = 'active'", [uid])).rows[0]?.entry_id as string;
+    await sleep(3_000);
+    await shot("2-in-raid-a");
+    // Through a gate toward an open T2 room of this host, then back.
+    const v = a.room.match.gates.views.find((g: any) => g.tier === 2 && dir.allRooms().some((e: any) => e.key === g.to && e.registered && !e.wiped && wnow() < e.tc.wipeAt - 5 * 60_000));
+    check(!!v, `browser: ${a.key} has a gate toward an open T2 (${v?.to ?? "none"})`);
+    if (!v) return;
+    const cross = async (from: any, to: string, label: string): Promise<any> => {
+      const m = from.room.match;
+      const rt = m.currentOf(uid);
+      await until(() => rt.self.gateReadyAt <= m.clock, 30_000);
+      const g = m.gates.views.find((x: any) => x.to === to);
+      const cx = m.map.shape.cx;
+      const cy = m.map.shape.cy;
+      const d = Math.hypot(cx - g.x, cy - g.y);
+      rt.pub.x = rt.prevX = g.x + ((cx - g.x) / d) * 120;
+      rt.pub.y = rt.prevY = g.y + ((cy - g.y) / d) * 120;
+      // The client sees itself in the gate's half-circle, then F (Interact): C2S.GATE with its own map hash.
+      await sleep(1_500);
+      await page.keyboard.press("f");
+      const started = await until(() => !!rt.gate || !!rt.transit || !!rt.hopped, 3_000);
+      check(started, `browser ${label}: F in the gate toward ${to} started the channel (C2S.GATE from the client)`);
+      let sawCard = false;
+      const dest = () => dir.allRooms().find((e: any) => e.key === to && !e.wiped && e.room.match.currentOf(uid)?.pub.alive);
+      const deadline = Date.now() + 40_000;
+      while (Date.now() < deadline && !(dest() && dest().room.match.currentOf(uid).connected && dest().room.match.currentOf(uid).readySeen)) {
+        if (!sawCard && (await text()).includes("Crossing")) {
+          sawCard = true;
+          await shot(`3-crossing-${label}`);
+        }
+        await sleep(100);
+      }
+      const b = dest();
+      const inB = b?.room.match.currentOf(uid);
+      check(rt.hopped === true, `browser ${label}: TRANSIT — the runtime left ${from.key} (its index parked)`);
+      check(sawCard, `browser ${label}: the Crossing… card showed between the rooms`);
+      check(!!inB && inB.connected, `browser ${label}: the client joined ${to} with the transit ticket (switchRoom)`);
+      check(!!inB && inB.readySeen === true, `browser ${label}: READY after B's first frame (the arrival shield counts from it)`);
+      await sleep(1_500);
+      check(!(await text()).includes("Crossing"), `browser ${label}: the Crossing… card is gone in ${to}`);
+      await shot(`4-arrived-${label}`);
+      return b;
+    };
+    const b = await cross(a, v.to, "A→B");
+    if (!b) return;
+    const back = await cross(b, a.key, "B→A");
+    if (!back) return;
+    // The extract on T1 (armed by hand: the session may be younger than EVAC.ARM_MS).
+    const m = back.room.match;
+    const rt = m.currentOf(uid);
+    const ext = m.map.extracts.find((x: any) => x.kind !== "paid") ?? m.map.extracts[0];
+    rt.self.extractArmAt = m.clock;
+    rt.self.shieldUntil = 0;
+    rt.pub.x = rt.prevX = ext.x;
+    rt.pub.y = rt.prevY = ext.y;
+    const out = await until(() => !!rt.outcome, 30_000);
+    check(out && rt.outcome?.exit === "extract", `browser: extracted on ${back.key} (${rt.outcome?.exit ?? "still on the map"})`);
+    await sleep(4_000);
+    await shot("5-extracted");
+    const hops = (await pool.query("select state from raid_hops where entry_id = $1 and to_match is not null order by reserved_at", [entry])).rows;
+    check(hops.length === 2 && hops.every((h: any) => h.state === "arrived"), `browser: raid_hops ${hops.map((h: any) => h.state).join(", ")}`);
+    const legs = (await pool.query("select count(*)::int as n from raid_legs where entry_id = $1", [entry])).rows[0].n;
+    check(Number(legs) === 3, `browser: three legs (${legs})`);
+    const ex = (await pool.query("select exit from raid_exits where entry_id = $1", [entry])).rows;
+    check(ex.length === 1 && ex[0].exit === "extract", `browser: one exit of the session (${ex.map((x: any) => x.exit).join(", ")})`);
+    check(errors.length === 0, `browser: no page errors (${errors.slice(0, 3).join(" | ")})`);
+  } finally {
+    await browser.close();
+  }
+}
+
+/** The nightly crons on this database (plan WP-8 «Готово, когда»): integrity A-13 `transit_conservation` ok, invariants clean. */
+async function nightlyChecks(): Promise<void> {
+  const inv = await cron("invariants");
+  const failed: Array<{ key: string; status: string }> = inv.json?.failed ?? [];
+  log(`invariants: ok=${inv.json?.ok} failed=${JSON.stringify(failed)}`);
+  check(inv.status === 200 && !failed.some((f) => f.key === "transit_conservation" || f.key === "loadout_match"), `nightly invariants: transit_conservation and loadout_match clean (${inv.status})`);
+  const run = await cron("integrity");
+  const det = (run.json?.detectors ?? []).find((d: any) => d.name === "transit_conservation");
+  log(`integrity: ok=${run.json?.ok} transit_conservation=${JSON.stringify(det)}`);
+  check(run.status === 200 && det?.status === "ok" && det?.drafts === 0, `nightly integrity: A-13 transit_conservation status ${det?.status ?? "missing"}, ${det?.drafts ?? "?"} flag(s) (not waiting / loader_missing)`);
 }
 
 const [cmd, arg] = process.argv.slice(2);
