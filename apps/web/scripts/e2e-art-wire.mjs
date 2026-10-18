@@ -2,8 +2,9 @@
 /**
  * ART-WIRE E2E and screenshots (docs/HEX_WORLD_PLAN.md, ART-WIRE): the hex world art in the lobby, in a headless
  * browser, desktop 1440×900 and a phone held sideways 844×390 (touch).
- *   1. the World panel's map: every hex draws its tier's plate (lib/hex-art.ts HEX_PLATE, an SVG pattern) and
- *      the Camp its plate, the plates and the event / boss icons load (no broken picture), the lobby card's
+ *   1. the World panel's map: every open hex draws its tier's plate (lib/hex-art.ts HEX_PLATE, an SVG pattern),
+ *      a sealed hex stays grey with no plate (HW §12.2), only the open tiers' plates are defined, the Camp
+ *      draws its plate, the plates and the event / boss icons load (no broken picture), the lobby card's
  *      preview loads no plate (flat fills: the lobby's first load stays light), no <form>;
  *   2. Guild · Base: the base's picture follows the level (Lv 3 → the stockade) and a worn base look replaces
  *      it (Lv 8 wearing Iron Fortress); the base-look slot shows each look's picture; no <form>.
@@ -263,14 +264,31 @@ for (const v of VIEWS) {
     await svg.waitFor({ state: "attached", timeout: 30_000 });
     const g = await svg.evaluate((el) => {
       const pats = [...el.querySelectorAll("pattern[id^='hex-plate-'] image")].map((i) => i.getAttribute("href"));
+      const plateOf = (h) => [...h.querySelectorAll("polygon")].map((p) => /url\(#hex-plate-t(\d)\)/.exec(p.getAttribute("fill") ?? "")?.[1]).find(Boolean);
+      const isOpen = (h) => !h.hasAttribute("data-sealed");
       const hexes = [...el.querySelectorAll("[data-hex]")];
-      const plated = hexes.filter((h) => [...h.querySelectorAll("polygon")].some((p) => /url\(#hex-plate-t\d\)/.test(p.getAttribute("fill") ?? ""))).length;
+      const open = hexes.filter(isOpen);
+      const sealed = hexes.filter((h) => !isOpen(h));
+      const openTiers = [...new Set(open.map(plateOf).filter(Boolean))].sort();
       const events = [...el.querySelectorAll("image")].map((i) => i.getAttribute("href")).filter((h) => h && !h.includes("/hex-"));
       const camp = [...el.querySelectorAll("polygon")].some((p) => p.getAttribute("fill") === "url(#hex-plate-camp)");
-      return { pats, hexes: hexes.length, plated, events, camp };
+      return {
+        pats,
+        hexes: hexes.length,
+        open: open.length,
+        openPlated: open.filter((h) => plateOf(h)).length,
+        openTiers,
+        sealed: sealed.length,
+        sealedPlated: sealed.filter((h) => plateOf(h)).length,
+        sealedGrey: sealed.filter((h) => h.querySelector('polygon[fill="#1b1f27"]')).length,
+        events,
+        camp,
+      };
     });
-    check(g.pats.length === 5, `${v.name}: five plate patterns (T1–T4, Camp): ${g.pats.join(", ")}`);
-    check(g.hexes > 0 && g.plated === g.hexes, `${v.name}: every hex draws its plate (${g.plated}/${g.hexes})`);
+    check(g.open > 0 && g.openPlated === g.open, `${v.name}: every open hex draws its plate (${g.openPlated}/${g.open})`);
+    check(g.sealed > 0 && g.sealedPlated === 0 && g.sealedGrey === g.sealed, `${v.name}: every sealed hex is grey, no plate (${g.sealedGrey}/${g.sealed} grey, ${g.sealedPlated} plated)`);
+    const wantPats = [...g.openTiers.map((t) => `/sprites/hex/hex-t${t}.webp`), "/sprites/hex/hex-camp.webp"];
+    check(g.pats.length === wantPats.length && wantPats.every((u) => g.pats.includes(u)), `${v.name}: plate patterns only for the open tiers and the Camp: ${g.pats.join(", ")}`);
     check(g.camp, `${v.name}: the Camp draws its plate`);
     check(g.events.length >= 1 && g.events.every((h) => /^\/sprites\/hex\/event-[a-z]+\.webp$/.test(h)), `${v.name}: events and bosses are pictures (${g.events.length})`);
     const widths = await loaded(page, [...new Set([...g.pats, ...g.events])]);

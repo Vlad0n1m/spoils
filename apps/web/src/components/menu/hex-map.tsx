@@ -2,12 +2,12 @@
 
 /**
  * The world map (HW §12.2): an SVG of up to 30 flat-top hexes — the same shape as a tile's playable zone,
- * so a side of a hex here is the edge of the tile with the same gates. The tier's plate (art, lib/hex-art.ts)
- * under a scrim with the tier-coloured edge — the card preview keeps flat tier fills, so the lobby loads no
- * plate until a full map opens — wipe timer (1 s),
+ * so a side of a hex here is the edge of the tile with the same gates. An open tile: its tier's plate (art,
+ * lib/hex-art.ts) under a scrim with the tier-coloured edge — the card preview keeps flat tier fills, so the lobby
+ * loads no plate until a full map opens, and a full map loads only the plates of tiers with an open tile — wipe timer (1 s),
  * load dots, the event chip with its timer or `left` bar, the boss, the `You` pin, party initials, the
  * guildmates badge; ≤ 5 min to the wipe — a red frame (still under prefers-reduced-motion); a T1 whose
- * entry closed is hatched; a sealed tile is grey. The Camp in the middle is not a tile. Gates are strokes
+ * entry closed is hatched; a sealed tile is grey (a flat face, no plate). The Camp in the middle is not a tile. Gates are strokes
  * on the shared sides, `rim` sides have none. Lobby panel, world card preview and the raid's World tab
  * all draw this one component from the world-map.ts view model.
  */
@@ -22,8 +22,9 @@ const OTHER_GLYPH = { fill: "#52525b", glyph: "M-1 -6 H1 V2 H-1 Z M-1 4 H1 V6 H-
 const TIERS = [1, 2, 3, 4] as const;
 /** Plate pattern ids (identical defs in every full map on the page, so a duplicate id resolves the same). */
 const plateId = (t: (typeof TIERS)[number] | "camp") => (t === "camp" ? "hex-plate-camp" : `hex-plate-t${t}`);
-/** The scrim over a plate: the timer and names stay readable on the art; the selected tile shows more of it. */
-const SCRIM = { open: 0.34, selected: 0.12, sealed: 0.72 } as const;
+/** The scrim over an open tile's plate: the timer and names stay readable on the art; the selected tile shows more
+ *  of it. A sealed tile draws no plate (HW §12.2: grey). */
+const SCRIM = { open: 0.34, selected: 0.12 } as const;
 
 const LIME = "#ccff00";
 const SEALED_FILL = "#1b1f27";
@@ -120,6 +121,7 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexT
       aria-label={interactive ? aria : undefined}
       aria-pressed={interactive ? selected : undefined}
       data-hex={v.key}
+      data-sealed={v.open ? undefined : ""}
       className={clsx(interactive && "cursor-pointer outline-none [&:focus-visible>polygon.hex-edge]:stroke-white")}
       onClick={interactive ? () => onSelect!(v.key) : undefined}
       onKeyDown={
@@ -144,22 +146,25 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexT
           strokeWidth={2.5}
           strokeLinejoin="round"
         />
-      ) : (
+      ) : v.open ? (
         <>
           {/* The flat tier fill shows until the plate has loaded. */}
-          <polygon className="hex-face" points={v.points} fill={fill} fillOpacity={v.open ? 0.24 : 1} />
+          <polygon className="hex-face" points={v.points} fill={fill} fillOpacity={0.24} />
           <polygon points={v.points} fill={`url(#${plateId(v.tier)})`} pointerEvents="none" />
           <polygon
             className="hex-edge"
             points={v.points}
             fill="#05070a"
-            fillOpacity={v.open ? (selected ? SCRIM.selected : SCRIM.open) : SCRIM.sealed}
+            fillOpacity={selected ? SCRIM.selected : SCRIM.open}
             stroke={stroke}
-            strokeOpacity={v.open ? 0.95 : 1}
+            strokeOpacity={0.95}
             strokeWidth={2.5}
             strokeLinejoin="round"
           />
         </>
+      ) : (
+        // Sealed: grey, as before the art (HW §12.2) — the tile sheet's thumbnail of it is greyed too.
+        <polygon className="hex-face hex-edge" points={v.points} fill={SEALED_FILL} stroke={stroke} strokeWidth={2.5} strokeLinejoin="round" />
       )}
       {v.hatched && <polygon points={v.points} fill="url(#hex-hatch)" pointerEvents="none" />}
       {!compact && (
@@ -306,6 +311,8 @@ function HexMapBody({ views, layout, selected = null, onSelect, compact = false,
     return { gates: all.gates.filter((g) => focus.has(g.a) && focus.has(g.b)), home: all.home.filter((h) => focus.has(h.key)) };
   }, [layout, openKeys, focus]);
   const shown = useMemo(() => (focus ? views.filter((v) => focus.has(v.key)) : views), [views, focus]);
+  const plateSig = TIERS.filter((t) => shown.some((v) => v.open && v.tier === t)).join("");
+  const plateTiers = useMemo(() => new Set(plateSig.split("").map(Number)), [plateSig]);
   const camp = useMemo(() => hexPolygon(0, 0), []);
 
   const frameRef = useRef<HTMLDivElement>(null);
@@ -356,9 +363,10 @@ function HexMapBody({ views, layout, selected = null, onSelect, compact = false,
             <stop offset="0%" stopColor="#3f3a2a" />
             <stop offset="100%" stopColor="#14130e" />
           </radialGradient>
-          {/* Plates stretched over each hex's bounding box (the art is warped to a regular hexagon's box). */}
+          {/* Plates stretched over each hex's bounding box (the art is warped to a regular hexagon's box); only the
+              tiers with an open tile on this map, so a sealed tier costs no download. */}
           {!compact &&
-            [...TIERS, "camp" as const].map((t) => (
+            [...TIERS.filter((t) => plateTiers.has(t)), "camp" as const].map((t) => (
               <pattern key={t} id={plateId(t)} patternContentUnits="objectBoundingBox" width={1} height={1}>
                 <image href={t === "camp" ? CAMP_PLATE : HEX_PLATE[t]} width={1} height={1} preserveAspectRatio="none" />
               </pattern>
