@@ -24,6 +24,7 @@ import {
   HOP,
   NEWBIE,
   arrivalKey,
+  drainGateOpen,
   encodeGates,
   gateKitCents,
   hexLayout,
@@ -59,6 +60,10 @@ export interface GateView {
   r: number;
   arrivals: ReadonlyArray<{ x: number; y: number }>;
   tier: TileTier;
+  /** The destination's ring in the layout (T1 ring 1 … the rim ring 3): the maintenance drain lets only inward gates open. */
+  ring: number;
+  /** The maintenance drain (`closing`) leaves this gate open: one ring inward, or T1 ↔ T1 (drainGateOpen, HW §15 step 3). */
+  drainOpen: boolean;
   mapId: string;
   mapHash: string;
 }
@@ -128,11 +133,14 @@ export class GateSystem {
     } catch {
       layout = null;
     }
+    const here = tile ? layout?.byKey.get(tile.key) : undefined;
     this.views = !this.enabled
       ? []
       : gates.map((g) => {
           const dest = layout?.byKey.get(g.to);
           const mapId = dest?.mapId ?? "";
+          const tier = (dest?.tier ?? 1) as TileTier;
+          const ring = dest?.ring ?? 1;
           return {
             slot: g.slot as EdgeSlot,
             to: g.to,
@@ -140,7 +148,10 @@ export class GateSystem {
             y: g.y,
             r: g.r,
             arrivals: g.arrivals,
-            tier: (dest?.tier ?? 1) as TileTier,
+            tier,
+            ring,
+            // Without the layout row of this tile (never in a real room) the old rule: only toward T1.
+            drainOpen: here ? drainGateOpen(here, { ring, tier }) : tier === 1,
             mapId,
             mapHash: worldTileMeta(mapId)?.hash ?? "",
           };
@@ -182,7 +193,7 @@ export class GateSystem {
     let st: GateEntry["st"] = GATE_STATE.OPEN;
     if (!n) st = GATE_STATE.OFFLINE;
     else if (n.sealed) st = GATE_STATE.SEALED;
-    else if (this.maintenance === "closing" && v.tier !== 1) st = GATE_STATE.DRAIN;
+    else if (this.maintenance === "closing" && !v.drainOpen) st = GATE_STATE.DRAIN;
     else if (!n.matchId) st = GATE_STATE.OPENING;
     else if (!n.alive) st = GATE_STATE.OFFLINE;
     else if (n.wipeAt - now <= GATE.CLOSE_MS) st = GATE_STATE.CLOSED_WIPE;

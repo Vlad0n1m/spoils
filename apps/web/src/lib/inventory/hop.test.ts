@@ -725,6 +725,46 @@ describe("reserve refusals with their numbers (HW §7.2, §7.4, §8.5)", () => {
     assert.deepEqual((await reserve(p, e, a, B)).res, { status: "denied", deny: "too_late" });
   });
 
+  test("maintenance `closing` (HW §15 step 3, plan §5 p. 115): a reserve a ring outward or along ring 2 is refused, one ring inward and T1 ↔ T1 pass; `announced` refuses nothing", async () => {
+    const { a, b } = await world();
+    const c = await room(C);
+    const d = await room(D);
+    // The window as maintenance.sh stores it (ISO UTC): the switch 30 min after the test clock, the lobby closed 25 min ago.
+    const store = async (atIn: number) => {
+      const at = NOW + atIn;
+      const v = { at: new Date(at).toISOString(), bannerFrom: new Date(at - 24 * 60 * MIN).toISOString(), lobbyCloseAt: new Date(at - 55 * MIN).toISOString(), note: null };
+      await db.execute(sql`insert into economy_params (key, value) values ('maintenance', ${JSON.stringify(v)}::jsonb)
+        on conflict (key) do update set value = excluded.value`);
+    };
+    const t3 = await room(T3);
+    const p = await player();
+    const e = await enter(p, a);
+    const q = await player();
+    const eq = await enter(q, d);
+    // Announced (the banner only): every gate as usual — A → B outward, D → the T3 along ring 2.
+    await store(2 * 60 * MIN);
+    for (const [who, entry, from, to] of [[p, e, a, B], [q, eq, d, T3]] as const) {
+      const r = await reserve(who, entry, from, to);
+      assert.equal(r.res.status, "reserved", `announced: ${from.key} → ${to} as usual (${JSON.stringify(r.res)})`);
+      assert.deepEqual(await abortHop(db, { hopId: r.hopId, entryId: entry, fromMatch: from.matchId }, NOW + 500), { status: "aborted" });
+    }
+    await store(30 * MIN);
+    assert.deepEqual((await reserve(p, e, a, B, 0, {}, NOW + 1_000)).res, { status: "denied", deny: "busy" }, "T1 → T2: a ring outward");
+    assert.equal((await reserve(p, e, a, C, 0, {}, NOW + 2_000)).res.status, "reserved", "T1 ↔ T1 stays open");
+    // A raider on a T2 (ring 2): along ring 2 (the T3 1,-2) is refused, one ring inward to its T1 passes.
+    assert.deepEqual((await reserve(q, eq, d, T3, 0, {}, NOW + 3_000)).res, { status: "denied", deny: "busy" }, "T2 → T3 along ring 2");
+    const inward = await reserve(q, eq, d, C, 0, {}, NOW + 4_000);
+    assert.equal(inward.res.status, "reserved", JSON.stringify(inward.res));
+    // The rim borders no T1: a raider on the T3 3,-3 (ring 3) walks inward to the T2 D — a T1-only drain trapped it there.
+    const rim = await room("3,-3");
+    const r3 = await player();
+    const e3 = await enter(r3, rim);
+    const out = await reserve(r3, e3, rim, D, 0, {}, NOW + 5_000);
+    assert.equal(out.res.status, "reserved", `ring 3 → ring 2 in closing: ${JSON.stringify(out.res)}`);
+    void b;
+    void t3;
+  });
+
   test("newcomers: gates closed until the first extraction; fewer than NEWBIE.RAIDS counted raids — no tile with < 15 min", async () => {
     const { a, b } = await world();
     const first = await player({ firstRaid: true });

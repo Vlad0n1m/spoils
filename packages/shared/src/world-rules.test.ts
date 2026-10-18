@@ -313,8 +313,32 @@ test("world rules: one number, one place — the tile grid and cycle are the eng
   assert.equal(W.MAINTENANCE.LOBBY_CLOSE_BEFORE_MS, 55 * 60_000);
   assert.equal(W.maintenanceLabel(45 * 60_000), "Maintenance in 45:00 — leave through T1");
   assert.equal(W.GATE_STATE_LABEL[W.GATE_STATE.DRAIN], "Maintenance — only toward T1");
+  assert.equal(W.fmtUtcClock(Date.UTC(2026, 9, 20, 5, 5)), "05:05");
   assert.deepEqual([0, 2, 4, 9, -1].map(W.paidEvacLeftLabel), ["Evac 0/4", "Evac 2/4", "Evac 4/4", "Evac 4/4", "Evac 0/4"]);
   assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 101].map(W.fmtOrdinal), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st"]);
   assert.equal(W.fmtMonthDay(Date.UTC(2027, 0, 8, 23, 59)), "Jan 8");
   assert.equal(W.fmtMonthDay(Date.UTC(2026, 9, 23)), "Oct 23");
+});
+
+test("world rules: the drain of a maintenance window opens a gate only one ring inward or T1 ↔ T1, and every tile keeps a way out (HW §15 step 3)", async () => {
+  const W = await import("./world-rules.js");
+  const { hexLayout, gateNeighbours } = await import("./map/hex/layout.js");
+  const L = hexLayout();
+  const open = (a: string, b: string) => W.drainGateOpen(L.byKey.get(a)!, L.byKey.get(b)!);
+  assert.equal(open("1,0", "1,-1"), true, "T1 ↔ T1");
+  assert.equal(open("1,0", "2,0"), false, "T1 → T2: a ring outward");
+  assert.equal(open("2,0", "1,0"), true, "T2 → T1: a ring inward");
+  assert.equal(open("2,0", "2,-1"), false, "T2 → T2 on the same ring");
+  assert.equal(open("3,-2", "2,-1"), true, "T4 on the rim → T2 a ring inward");
+  assert.equal(open("3,-2", "3,-1"), false, "along the rim");
+  // From every tile some chain of open drain gates reaches a T1 — the rim borders no T1 (the old T1-only rule trapped it).
+  for (const t of L.tiles) {
+    let at = t.key;
+    for (let i = 0; i < 3 && L.byKey.get(at)!.tier !== 1; i++) {
+      const next = gateNeighbours(L, at).find((k) => open(at, k));
+      assert.ok(next, `${at} has an open drain gate`);
+      at = next!;
+    }
+    assert.equal(L.byKey.get(at)!.tier, 1, `${t.key} drains to a T1`);
+  }
 });

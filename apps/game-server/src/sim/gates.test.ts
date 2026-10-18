@@ -130,14 +130,22 @@ test("BattleState.gates: every state of HW §7.2 from the neighbours, stamped wi
   if (k5) assert.equal(st(k5), GATE_STATE.OPENING);
   const e = g.gates[0]!;
   assert.equal(e.destWipeS, Math.floor((byKey.get(m.gates.views.find((v) => v.slot === e.slot)!.to)!.wipeAt - m.state.startedAt) / 1000), "the destination's wipe on this room's clock");
-  // Maintenance `closing`: only toward T1.
+  // Maintenance `closing` (HW §15 step 3): open only one ring inward (2,-1 is a T2 of ring 2: its T1s) — never along
+  // ring 2 or out to the rim.
   m.gates.setNeighbours(base, wall.t, "closing");
   step(GATE.PUBLISH_MS);
   const drain = parseGates(m.state.gates, m.state.clockMs);
   for (const x of drain.gates) {
     const v = m.gates.views.find((y) => y.slot === x.slot)!;
-    assert.equal(x.st === GATE_STATE.DRAIN, v.tier !== 1, `${v.to} T${v.tier}`);
+    assert.equal(x.st === GATE_STATE.DRAIN, L.byKey.get(v.to)!.ring >= 2, `${v.to} T${v.tier} ring ${v.ring}`);
   }
+  assert.ok(drain.gates.some((x) => x.st === GATE_STATE.DRAIN) && drain.gates.some((x) => x.st !== GATE_STATE.DRAIN));
+  // The rim (a T4 of ring 3 borders no T1): its gates into ring 2 stay open, those along the rim drain.
+  const rim = room("3,-2");
+  rim.m.gates.setNeighbours(neighbours(rim.m.gates.views.map((v) => v.to)), rim.wall.t, "closing");
+  rim.step(GATE.PUBLISH_MS);
+  const rimSt = new Map(parseGates(rim.m.state.gates, rim.m.state.clockMs).gates.map((x) => [rim.m.gates.views.find((v) => v.slot === x.slot)!.to, x.st]));
+  assert.deepEqual([...rimSt.entries()].filter(([, st]) => st !== GATE_STATE.DRAIN).map(([k]) => k).sort(), ["2,-1", "2,-2"]);
   // No new data: the clients see it stale after GATE.STALE_MS.
   step(GATE.STALE_MS + 2 * GATE.PUBLISH_MS);
   assert.equal(parseGates(m.state.gates, m.state.clockMs).stale, true);

@@ -577,6 +577,15 @@ export function gateKitCents(tier: TileTier): number {
   return tier === 3 || tier === 4 ? GATE.KIT_CENTS[tier] : 0;
 }
 
+/**
+ * A gate in the maintenance window's `closing` (HW §15 step 3, GATE_STATE.DRAIN): open only into a tile one ring closer
+ * to the lobby (`ring` of the layout: T1 ring 1, ring 3 the rim) or T1 ↔ T1, so a raider anywhere walks out through
+ * T1 within one cycle — a ring-3 tile borders no T1. Every other gate is `drain`; W refuses its reserve too.
+ */
+export function drainGateOpen(from: { ring: number; tier: TileTier }, to: { ring: number; tier: TileTier }): boolean {
+  return to.ring < from.ring || (from.tier === 1 && to.tier === 1);
+}
+
 /** One gate of the BattleState.gates string. */
 export interface GateEntry {
   slot: EdgeSlot;
@@ -818,6 +827,21 @@ export const MAINTENANCE = {
 /** Raid banner of the maintenance window (HW §15): "Maintenance in 45:00 — leave through T1". */
 export function maintenanceLabel(leftMs: number): string {
   return `Maintenance in ${fmtCountdown(leftMs)} — leave through ${tierName(TILE_TIERS[0]!)}`;
+}
+
+/** UTC "HH:MM" of a timestamp (no locale lookup): "06:00". */
+export function fmtUtcClock(at: number): string {
+  const d = new Date(Number.isFinite(at) ? at : 0);
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * Fields of the world feed line of a maintenance window (chat.ts CHAT.FEED.maintenance, HW §11.1, §15 step 1): the UTC
+ * day and time of the switch and the time the lobby closes — "Update on Oct 20 at 06:00 UTC: new drops close at 05:05
+ * UTC". Absolute times: the line stays in the feed (30 days) and must not go stale like a countdown.
+ */
+export function maintenanceFeedFields(at: number, lobbyCloseAt: number): { day: string; at: string; close: string } {
+  return { day: fmtMonthDay(at), at: fmtUtcClock(at), close: fmtUtcClock(lobbyCloseAt) };
 }
 
 // ---------------------------------------------------------------- §12 world map, wipe warnings

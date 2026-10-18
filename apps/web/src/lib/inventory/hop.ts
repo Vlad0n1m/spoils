@@ -34,6 +34,7 @@ import {
   abortVerdict,
   arriveVerdict,
   commitVerdict,
+  drainGateOpen,
   gateKitCents,
   hexLayout,
   itemDef,
@@ -333,8 +334,10 @@ export async function reserveHop(db: Db, req: HopReserveRequest, now: number): P
     const tier = bt.tier as TileTier;
     const src = await levelSource(tx, a.world_id);
     if (!tileOpenState(src, req.toTile, now, layout)?.open) return { res: deny("busy") };
+    // HW §15 step 3 (plan §5 p. 115): in `closing` only a gate one ring inward or T1 ↔ T1 — the host shows the rest
+    // as `drain` (sim/gates.ts reads the same drainGateOpen); a reserve past it is refused here.
     const maint = maintenancePhaseAt(await readMaintenance(tx), now);
-    if (maint === "closing" && tier !== 1) return { res: deny("busy") };
+    if (maint === "closing" && !drainGateOpen(layout.byKey.get(a.tile_key)!, bt)) return { res: deny("busy") };
     const b = b0 ? rooms.get(b0.match_id.toLowerCase()) : undefined;
     if (!b || b.status !== "running" || b.kind !== "tile") return { res: deny("busy") };
     const hb = await heartbeatAt(tx, b.match_id);
