@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  HOP,
   PARTY,
   PROTOCOL_V,
+  rejoinVerdict,
   worldMetaFile,
   SERVER_RESTARTED_LABEL,
   SEAT,
@@ -48,6 +50,7 @@ import { claimLobbySeat, dropLobbyClaim, seatVerdict, sessionSide, tileSeats } f
 import { guildHomeServer, partyServer, recommendServer, serverList } from "../world/servers";
 import { heldSeats, tileLiveStates, worldServer } from "../world/world-state";
 import { serverRestartOf } from "../world/restart";
+import { lastHopOf } from "../inventory/hop";
 import { canFollowDrop } from "../social/rules";
 import { worldNow } from "../world/clock";
 import type { WorldJoinErrorBody } from "./api-types";
@@ -566,6 +569,11 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
     order by e.created_at desc limit 1`);
   const a = act.rows[0];
   if (a) {
+    // WP-8 (HW §7.6 step 10): rejoin by the state of the session's last hop — reserved: the raider is frozen in a
+    // gate, ask again shortly; committed: a fresh transit ticket into B (the entry's room since the commit).
+    const lastHop = a.kind === "tile" ? await lastHopOf(db, a.entry_id) : null;
+    const hopVerdict = rejoinVerdict(lastHop ? { state: lastHop.state, reservedAt: lastHop.reservedAt } : null, now);
+    if (hopVerdict === "in_transit") return fail(409, "in_transit", "Crossing…", { retryInMs: HOP.REJOIN_RETRY_MS });
     if (a.kind === "tile" && a.status === "running" && a.room_id && now < new Date(a.room_ends).getTime()) {
       const loadoutId = a.loadout_id ?? "";
       const t = layoutTile(hexLayout(a.layout_id), a.tile_key);
@@ -576,6 +584,7 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
           ticket: signJoinTicket({
             userId: c.userId, nickname: c.nickname, loadoutId, matchId: a.match_id, entryId: a.entry_id,
             worldId: a.world_id, tileKey: a.tile_key, protoV: PROTOCOL_V,
+            ...(hopVerdict === "transit" && lastHop?.toMatch === a.match_id ? { hopId: lastHop.hopId } : {}),
           }),
           roomId: a.room_id,
           matchId: a.match_id,

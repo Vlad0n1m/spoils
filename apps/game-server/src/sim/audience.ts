@@ -258,6 +258,14 @@ export function buildBatches(
         // Paid T2 extract notices (extraction.ts already chose the recipients: the user, or the whole tile for a flare).
         if (recipients.includes(ev.to)) (batchOf(out, ev.to).evac ??= []).push(ev.msg);
         break;
+      case "gate":
+        // WP-8: a gate refusal, personal (sim/gates.ts).
+        if (recipients.includes(ev.to)) (batchOf(out, ev.to).gate ??= []).push(ev.msg);
+        break;
+      case "gatewatch":
+        // WP-8: Gate watch dots, to the shielded newcomer only (the latest set).
+        if (recipients.includes(ev.to)) batchOf(out, ev.to).gw = ev.pts;
+        break;
       case "ping":
         if (recipients.includes(ev.src)) (batchOf(out, ev.src).pings ??= []).push(ev.msg);
         for (const r of mateRecipients(m, ev.src, recipients)) (batchOf(out, r).pings ??= []).push(ev.msg);

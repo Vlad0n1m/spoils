@@ -94,7 +94,7 @@ test("rules book: no label of a rule module types a rule number — labels read 
 // ---------------------------------------------------------------- spec names ↔ the book
 
 /** Roots of `ROOT.KEY` names in the specs that are protocol, map or item codes, not rule numbers. */
-const CODE_ROOTS: ReadonlySet<string> = new Set(["C2S", "S2C", "CLOSE_CODES", "TERRAIN", "ITEM_DEFS"]);
+const CODE_ROOTS: ReadonlySet<string> = new Set(["C2S", "S2C", "CLOSE_CODES", "WORLD_JOIN_ERR", "TERRAIN", "ITEM_DEFS"]);
 /**
  * Old names the specs cite on purpose as NOT the rule: the Steppe's size (HW §6.1), a constant loot v2
  * removes (§10.1), the Steppe numbers WP-3 replaces by the book (§10.4, §10.10; the plan's TRANSITION),

@@ -53,6 +53,18 @@ import {
   type TileCycle,
   type TileTier,
   type WorldAssignment,
+  HOP,
+  transitTicketFresh,
+  type AssignedHop,
+  type HopAbortRequest,
+  type HopAbortResponse,
+  type HopArriveRequest,
+  type HopCorruptRequest,
+  type HopArriveResponse,
+  type HopCommitRequest,
+  type HopCommitResponse,
+  type HopReserveRequest,
+  type HopReserveResponse,
 } from "@extract/shared";
 import type { HostIdentity } from "./host.js";
 import {
@@ -62,9 +74,16 @@ import {
   openShard,
   postEvacUse,
   postHeartbeat,
+  postHopAbort,
+  postHopArrive,
+  postHopCorrupt,
+  postHopCommit,
+  postHopReserve,
   webApiConfigured,
   type ShardOpenOutcome,
 } from "../net/web-api.js";
+import { HopDriver } from "./hop.js";
+import { arrive, newArrivalBook, type ArrivalBook } from "./arrivals.js";
 import { LAUNCH_KEY } from "../rooms/room-auth.js";
 import type { Match } from "../sim/match.js";
 import type { PlayerRuntime } from "../sim/types.js";
@@ -108,7 +127,7 @@ export type TileMatch = Pick<
   Match,
   | "ended" | "clock" | "map" | "mapRt" | "currentOf" | "entryById" | "humansOnMap" | "seatHolders" | "allRuntimes" | "addHuman"
   | "configureLoot" | "wake" | "asleep" | "runtimesLeft" | "paidEvacLeft" | "state" | "tile" | "onPaidEvac" | "mintTargetCount" | "bossAlive"
-  | "boundUids" | "ledger" | "mint"
+  | "boundUids" | "ledger" | "mint" | "gates" | "arriveHuman" | "now"
 >;
 
 /** What the directory needs of a tile room (BattleRoom implements it). */
@@ -138,6 +157,9 @@ export interface TileRoomEntry {
   wiped: boolean;
   inflight: Map<string, Promise<void>>;
   drops: Map<string, { partyId: string; firstAt: number; users: Set<string>; size: number }>;
+  /** WP-8: arrivals into this room (B) and the hop driver of its gates (A). */
+  arrivals: ArrivalBook;
+  driver: HopDriver | null;
 }
 
 export interface TileDirectoryDeps {
@@ -150,6 +172,13 @@ export interface TileDirectoryDeps {
   fetchAssignment(q: { host: string; world: string; digest: string; feedAfter: number | null }): Promise<WorldAssignment | "layout_mismatch" | "rejected" | null>;
   postHeartbeat(hb: HostHeartbeat): Promise<boolean>;
   postEvacUse(req: EvacUseRequest): Promise<EvacUseResponse | null>;
+  /** WP-8: the hop calls (HW §7.6); null = no clear answer. */
+  reserveHop(req: HopReserveRequest): Promise<HopReserveResponse | null>;
+  commitHop(req: HopCommitRequest): Promise<HopCommitResponse | null>;
+  abortHop(req: HopAbortRequest): Promise<HopAbortResponse | null>;
+  arriveHop(req: HopArriveRequest): Promise<HopArriveResponse | null>;
+  /** B got a snapshot that does not add up (HW §7.6 step 8): W flags it (severity 3) and voids the session. */
+  corruptHop(req: HopCorruptRequest): Promise<unknown>;
   webConfigured(): boolean;
   mode(): RaidMode;
   identity: HostIdentity;
@@ -186,6 +215,11 @@ export function defaultTileDeps(identity: HostIdentity): TileDirectoryDeps {
     fetchAssignment: (q) => fetchAssignment(q),
     postHeartbeat: (hb) => postHeartbeat(hb),
     postEvacUse: (req) => postEvacUse(req),
+    reserveHop: (req) => postHopReserve(req),
+    commitHop: (req) => postHopCommit(req),
+    abortHop: (req) => postHopAbort(req),
+    arriveHop: (req) => postHopArrive(req),
+    corruptHop: (req) => postHopCorrupt(req),
     webConfigured: webApiConfigured,
     mode: economyMode,
     identity,
@@ -319,7 +353,42 @@ export class TileDirectory {
       relayFeed(this, a.feed.lines);
     }
     applyEventPlans(this, a.plans);
+    this.applyWorld(a);
     return true;
+  }
+
+  /**
+   * WP-8: the neighbours behind every room's gates (BattleState.gates, stamped with this answer's time) and the open
+   * hops into this host's rooms — a reserve wakes the destination; a hop committed HOP.ARRIVE_GRACE_MS ago and still
+   * not arrived is claimed by B itself (a body without a client, HW §7.6 step 9); an arrival W left unanswered is asked
+   * again.
+   */
+  private applyWorld(a: WorldAssignment): void {
+    const now = this.deps.now();
+    for (const e of this.rooms.values()) {
+      if (e.room.disposed || e.room.match.ended) continue;
+      e.room.match.gates.setNeighbours(a.neighbours, now, a.maintenance);
+    }
+    for (const h of a.hops ?? []) void this.claimHop(h, now);
+    // An arrival W left without a clear answer is asked again by the room itself (plan §5 п. 562).
+    for (const e of this.rooms.values()) {
+      if (!e.registered || e.room.disposed || e.room.match.ended) continue;
+      for (const [hopId, entryId] of [...e.arrivals.unanswered]) {
+        void arrive(e.arrivals, e.room.match, { hopId, entryId, matchId: e.matchId, by: "server" }, (req) => this.deps.arriveHop(req), (req) => this.deps.corruptHop(req));
+      }
+    }
+  }
+
+  private async claimHop(h: AssignedHop, now: number): Promise<void> {
+    const e = this.byMatch.get(h.toMatch);
+    if (!e || !e.registered || e.room.disposed || e.room.match.ended) return;
+    if (h.state === "reserved") {
+      e.room.match.wake();
+      return;
+    }
+    if (h.committedAt === null || now - h.committedAt < HOP.ARRIVE_GRACE_MS || e.arrivals.accepted.has(h.hopId)) return;
+    const r = await arrive(e.arrivals, e.room.match, { hopId: h.hopId, entryId: h.entryId, matchId: e.matchId, by: "server" }, (req) => this.deps.arriveHop(req), (req) => this.deps.corruptHop(req));
+    if (r === "here") console.log(`[tiles] ${e.key}: hop ${h.hopId} claimed by the room (no client after ${HOP.ARRIVE_GRACE_MS} ms)`);
   }
 
   /**
@@ -340,6 +409,7 @@ export class TileDirectory {
       if (now >= e.tc.hardStopAt) {
         this.rooms.delete(k);
         this.byMatch.delete(e.matchId);
+        e.driver?.stop();
         if (!e.room.disposed) {
           console.error(`[tiles] ${e.key} cycle ${e.tc.cycle} room ${e.roomId} alive past its hard stop: disposing`);
           await e.room.forceDispose();
@@ -399,7 +469,21 @@ export class TileDirectory {
       const entry: TileRoomEntry = {
         key, tier, tc, matchId: opts.matchId, roomId: created.roomId, room: created.room, mode: opts.mode, matchSeed: opts.matchSeed,
         reopen, reopenEmpty, siteKind: c.siteKind, registered: false, wiped: false, inflight: new Map(), drops: new Map(),
+        arrivals: newArrivalBook(), driver: null,
       };
+      // WP-8: the gates' W side (HW §7.6) and the neighbours of the assignment that opened the room.
+      if (this.deps.webConfigured()) {
+        entry.driver = new HopDriver(created.room.match.gates, opts.matchId, {
+          reserve: (req) => this.deps.reserveHop(req),
+          commit: (req) => this.deps.commitHop(req),
+          abort: (req) => this.deps.abortHop(req),
+          now: () => this.deps.now(),
+          setTimer: (fn, ms) => this.deps.setTimer(fn, ms),
+          clearTimer: (h) => this.deps.clearTimer(h),
+        });
+        created.room.match.gates.port = entry.driver;
+      }
+      if (this.assignment) created.room.match.gates.setNeighbours(this.assignment.neighbours, this.deps.now(), this.assignment.maintenance);
       this.rooms.set(id, entry);
       this.byMatch.set(entry.matchId, entry);
       created.room.match.onPaidEvac = (rt) => void this.paidEvac(entry, rt);
@@ -523,6 +607,10 @@ export class TileDirectory {
     if ((t.tileKey !== undefined && t.tileKey !== e.key) || (t.worldId !== undefined && t.worldId !== this.deps.identity.worldId)) {
       throw joinErr(401, WORLD_JOIN_ERR.INVALID_TICKET);
     }
+    // WP-8 (HW §7.6 step 4): a session frozen in one of this room's gates is in transit — ask W where it lands.
+    if (m.gates.inTransit(t.userId)) throw joinErr(409, WORLD_JOIN_ERR.IN_TRANSIT);
+    // WP-8 (HW §7.6 step 8): a transit ticket — the arrival path (one time per hop; W hands over the snapshot).
+    if (t.hopId) return this.admitArrival(e, t);
     // Rejoin: the user's runtime still stands on the map (a living body keeps the room awake anyway).
     if (m.currentOf(t.userId)?.pub.alive) {
       m.wake();
@@ -554,6 +642,24 @@ export class TileDirectory {
       await p;
     } finally {
       if (e.inflight.get(t.userId) === p) e.inflight.delete(t.userId);
+    }
+  }
+
+  /** A transit ticket's join (HW §7.6 steps 7–8): fresh (HOP.TICKET_TTL_MS), its hop arrives here once. */
+  private async admitArrival(e: TileRoomEntry, t: JoinTicket): Promise<void> {
+    if (!t.entryId || !t.hopId || !transitTicketFresh(t.issuedAt, Date.now())) throw joinErr(401, WORLD_JOIN_ERR.INVALID_TICKET);
+    const m = e.room.match;
+    const r = await arrive(e.arrivals, m, { hopId: t.hopId, entryId: t.entryId, matchId: e.matchId, by: "client" }, (req) => this.deps.arriveHop(req), (req) => this.deps.corruptHop(req));
+    switch (r) {
+      case "here":
+        m.wake();
+        return;
+      case "unavailable":
+        throw joinErr(503, WORLD_JOIN_ERR.WEB_UNAVAILABLE);
+      case "settling":
+        throw joinErr(409, WORLD_JOIN_ERR.EXIT_SETTLING);
+      default:
+        throw joinErr(410, WORLD_JOIN_ERR.MAP_GONE);
     }
   }
 
@@ -609,6 +715,9 @@ export class TileDirectory {
         ...(t.skin ? { skin: t.skin } : {}),
         ...(res.guild ? { guild: res.guild } : {}),
         ...(res.side ? { side: res.side } : {}),
+        ...(res.gateFlags ? { gateFlags: res.gateFlags } : {}),
+        ...(res.firstCrossing ? { firstCrossing: true } : {}),
+        ...(res.guildId ? { guildId: res.guildId } : {}),
       });
     } catch (err) {
       console.error(`[tiles] admission ${e.matchId}/${t.entryId}: addHuman failed:`, err);

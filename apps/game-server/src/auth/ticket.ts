@@ -72,6 +72,9 @@ export function verifyJoinTicket(raw: unknown, now = Date.now()): JoinTicket | n
   if (worldId !== undefined && (typeof worldId !== "string" || !WORLD_ID_RE.test(worldId))) return null;
   if (tileKey !== undefined && (typeof tileKey !== "string" || !TILE_KEY_RE.test(tileKey))) return null;
   if (protoV !== undefined && (typeof protoV !== "number" || !Number.isSafeInteger(protoV) || protoV < 0 || protoV > 0xffff)) return null;
+  // WP-8: a transit ticket's hop (signed after everything else, only when present).
+  const hopId = t.hopId;
+  if (hopId !== undefined && (typeof hopId !== "string" || !OPT_UUID_RE.test(hopId) || hopId === "")) return null;
   if (typeof userId !== "string" || userId.length < 1 || userId.length > MAX_USER_ID_LEN) return null;
   if (typeof nickname !== "string") return null;
   const nickLen = [...nickname].length;
@@ -99,6 +102,7 @@ export function verifyJoinTicket(raw: unknown, now = Date.now()): JoinTicket | n
         ...(worldId !== undefined ? { worldId } : {}),
         ...(tileKey !== undefined ? { tileKey } : {}),
         ...(protoV !== undefined ? { protoV } : {}),
+        ...(hopId !== undefined ? { hopId } : {}),
       }),
     )
     .digest();
@@ -122,6 +126,7 @@ export function verifyJoinTicket(raw: unknown, now = Date.now()): JoinTicket | n
   if (worldId !== undefined) out.worldId = worldId;
   if (tileKey !== undefined) out.tileKey = tileKey;
   if (protoV !== undefined) out.protoV = protoV;
+  if (hopId !== undefined) out.hopId = hopId.toLowerCase();
   return out;
 }
 
@@ -142,6 +147,7 @@ export function signJoinTicket(
     worldId?: string;
     tileKey?: string;
     protoV?: number;
+    hopId?: string;
   },
   secret: string,
 ): JoinTicket {
@@ -156,6 +162,7 @@ export function signJoinTicket(
   if (t.worldId === undefined) delete t.worldId;
   if (t.tileKey === undefined) delete t.tileKey;
   if (t.protoV === undefined) delete t.protoV;
+  if (t.hopId === undefined) delete t.hopId;
   const sig = createHmac("sha256", secret).update(joinTicketPayload(t)).digest("hex");
   return { ...t, sig };
 }

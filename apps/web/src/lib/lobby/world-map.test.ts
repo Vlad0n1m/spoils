@@ -312,7 +312,7 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
   });
 
   it("S2C.TRANSIT is taken only whole: a message without a host path never sends the hop to the bare URL", () => {
-    const t = { ticket: { v: 1 }, roomId: "r1", hostPath: "/h2", tileKey: "2,0", mapId: "hex/s1a/2/0", mapHash: "ab12cd34" };
+    const t = { ticket: { v: 1 }, toMatch: "m2", roomId: "r1", hostPath: "/h2", tileKey: "2,0", mapId: "hex/s1a/2/0", mapHash: "ab12cd34" };
     assert.equal(isTransitMsg(t), true);
     assert.equal(isTransitMsg({ ...t, hostPath: "" }), true, "a one-host server: the bare URL on purpose");
     const { hostPath: _h, ...noPath } = t;
@@ -324,7 +324,7 @@ describe("PLAY world line, join body, Update required, rejoin banner", () => {
   });
 
   it("room A's close: the hop only after TRANSIT and its close code; a TRANSIT without it is a drop", () => {
-    const t = { ticket: {}, roomId: "r1", hostPath: "/h2", tileKey: "2,0", mapId: "hex/s1a/2/0", mapHash: "ab12cd34" };
+    const t = { ticket: {} as never, toMatch: "m2", roomId: "r1", hostPath: "/h2", tileKey: "2,0", mapId: "hex/s1a/2/0", mapHash: "ab12cd34" };
     assert.equal(leaveAfterTransit(HOP_PROTOCOL.CLOSE_TRANSIT, t), "hop");
     assert.equal(leaveAfterTransit(1006, t), "drop", "the socket dropped right after TRANSIT: reconnect, card cleared");
     assert.equal(leaveAfterTransit(HOP_PROTOCOL.CLOSE_TRANSIT, null), "drop", "4106 without TRANSIT: the rejoin by hop state");

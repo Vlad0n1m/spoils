@@ -35,6 +35,7 @@ import {
 import { cancelHeal, startReload } from "./actions.js";
 import { activeWeapon, ammoCount, syncPublic, weaponDefOf } from "./bag.js";
 import { closeSearch } from "./containers.js";
+import { hiddenNow } from "./gates.js";
 import { killPlayer } from "./death.js";
 import { trailPos } from "./lag-comp.js";
 import { recordHit } from "./recap.js";
@@ -77,6 +78,10 @@ export function tryFire(m: Match, rt: PlayerRuntime): void {
     return;
   }
   if (m.clock < rt.nextFireAt) return;
+  // WP-8 (HW §7.1): the first shot out of the arrival shield lands GATE.REVEAL_MS late (from invisibility nobody
+  // strikes first); a shot breaks a gate channel.
+  if (m.gates.dropShield(rt, true)) return;
+  m.gates.onAction(rt, "shot");
 
   cancelHeal(rt);
   rt.pressPending = false;
@@ -154,7 +159,7 @@ export function stepBullets(m: Match, dtMs: number): void {
     const party = b.owner.partyId;
     for (const rt of m.allRuntimes()) {
       // A sheltered (disconnected, hidden) raider is not there for bullets either.
-      if (!rt.pub.alive || rt === b.owner || (npcShot && rt.isNpc) || rt.shelterUntil >= 0) continue;
+      if (!rt.pub.alive || rt === b.owner || (npcShot && rt.isNpc) || hiddenNow(m, rt)) continue;
       // Party mates are transparent to each other's bullets (PARTY.FRIENDLY_FIRE = false).
       if (party && partyMates(party, rt.partyId)) continue;
       // Lag compensation (lag-comp.ts): an NPC is where the shooter's client drew it.
@@ -193,13 +198,19 @@ export function damagePlayer(
 ): void {
   const p = rt.pub;
   if (!p.alive) return;
-  // Disconnect shelter (Match.detach): a hidden raider takes no damage from any source.
-  if (rt.shelterUntil >= 0) return;
+  // Disconnect shelter (Match.detach), a hop's freeze, the arrival shield: a hidden raider takes no damage.
+  if (hiddenNow(m, rt)) return;
   // No damage between party mates from any source (HP, armor and its durability stay untouched).
   if (attacker && attacker !== rt && partyMates(attacker.partyId, rt.partyId)) return;
   // "In combat" for the disconnect shelter: both sides of any damage.
   rt.combatAt = m.clock;
   if (attacker) attacker.combatAt = m.clock;
+  // WP-8 (HW §7.3): damage between two humans — GATE.COMBAT_LOCK_MS for both, and the victim's gate channel resets.
+  if (attacker && attacker !== rt && !attacker.isNpc && !rt.isNpc) {
+    rt.pvpAt = m.clock;
+    attacker.pvpAt = m.clock;
+    m.gates.onPvpDamage(rt);
+  }
   const s = rt.self;
   const armor = s.slots.get("armor");
   const level = armor ? (itemDef(armor.def)?.armorLevel ?? 0) : 0;

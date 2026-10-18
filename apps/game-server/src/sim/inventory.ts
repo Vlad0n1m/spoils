@@ -261,13 +261,15 @@ export function autoPicked(def: string): boolean {
  * then empty slots); whatever does not fit stays on the ground with the reduced quantity.
  */
 export function autoPickup(m: Match, rt: PlayerRuntime): void {
-  // NPCs never pick anything up (NPC MODEL v5): their ammo is a FREE reserve.
-  if (rt.isNpc) return;
+  // NPCs never pick anything up (NPC MODEL v5): their ammo is a FREE reserve. WP-8: a frozen inventory picks nothing.
+  if (rt.isNpc || m.gates.inventoryFrozen(rt)) return;
   const p = rt.pub;
   for (const g of m.ground.near(p.x, p.y, PLAYER.AUTO_PICKUP_RADIUS)) {
     if (!autoPicked(g.item.def)) continue;
     const { placed } = placeItem(rt, g.item, g.item.qty);
     if (placed <= 0) continue;
+    // A pickup ends the arrival shield (HW §7.1).
+    m.gates.onAction(rt, "use");
     if (placed >= g.item.qty) m.ground.remove(m, g.schema.id, rt);
     else m.ground.setQty(m, g, g.item.qty - placed, rt);
   }
@@ -295,6 +297,8 @@ export function nearestGroundItem(m: Match, rt: PlayerRuntime): GroundRt | null 
  */
 export function pickupGround(m: Match, rt: PlayerRuntime, g: GroundRt): boolean {
   const it = g.item;
+  if (m.gates.inventoryFrozen(rt)) return false;
+  m.gates.onAction(rt, "use");
   if (!pickupGroundItem(m, rt, g)) return false;
   // Loot v2: the first human to take a created unique fixes its class and find record (sim/mint.ts).
   if (it.uid) m.mint.onPick(rt, it);

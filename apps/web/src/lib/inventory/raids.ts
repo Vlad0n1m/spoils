@@ -20,6 +20,7 @@ import {
   levelForXp,
   xpForExit,
   type BossKind,
+  type TileTier,
   type ExitFind,
   type ExitType,
   type GameServerBoot,
@@ -47,6 +48,7 @@ import { fromRaidDur, itemRvValue } from "../economy/value";
 import { destroyInRaid, type DestroyCandidate, type DestroyEventReason } from "./destroy";
 import type { Db, Tx } from "./db";
 import { releaseLoadout } from "./loadout";
+import { signJoinTicket } from "../join-ticket";
 import { applyMove, applyMoves, isUuid, lockItem, lockItems, lockLoadoutItems, lockMatchItems, addStack, type PlannedMove } from "./transition";
 import { worldDate } from "../world/clock";
 import { enqueueMatchSettled, enqueueRareExtracts } from "../chain/queue";
@@ -54,6 +56,10 @@ import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
 import { enqueueSpoilsGrants } from "../idos/spoils-grants";
 import { awardSessionPoints } from "../season/award";
+import { FIRST_CROSSING, HOP, hexLayout, layoutTile, tierName, type EndTransit, type InflightHop } from "@extract/shared";
+import { postFeed, type FeedPost } from "../world/events";
+import { closeFinalLeg, firstCrossingLegsOk, legRoomEnds, mergeSessionReport, sessionBossHits, sessionKills, sessionLegs, sessionOnMapMs, type SessionVictim } from "./legs";
+import { expireHopTx } from "./hop";
 
 /**
  * The game server keeps retrying an exit report this long (apps/game-server net/web-api.ts
@@ -83,13 +89,17 @@ type RaidRow = {
   started: boolean;
   /** Hex world (WP-7): the room's world server (items.found_world of its finds); null on the Steppe. */
   world_id: string | null;
+  /** Hex world (WP-8): the room's clock 0 (raid_kills times) and its tile. */
+  started_at: Date | string;
+  tile_key: string | null;
+  layout_id: string | null;
 };
 
 async function lockRaid(tx: Tx, matchId: string, mode: "share" | "update"): Promise<RaidRow | null> {
   const res = await tx.execute<RaidRow>(
     mode === "share"
-      ? sql`select match_id, status, mode, started, world_id from raids where match_id = ${matchId} for share`
-      : sql`select match_id, status, mode, started, world_id from raids where match_id = ${matchId} for update`,
+      ? sql`select match_id, status, mode, started, world_id, started_at, tile_key, layout_id from raids where match_id = ${matchId} for share`
+      : sql`select match_id, status, mode, started, world_id, started_at, tile_key, layout_id from raids where match_id = ${matchId} for update`,
   );
   return res.rows[0] ?? null;
 }
@@ -173,6 +183,12 @@ type EntryRow = {
   /** GS P-1 snapshot (migration 032): the session's guild, null for guests and players without one. */
   guild_id: string | null;
   created_at: Date | string;
+  /** Hex world (WP-7/WP-8): the session's leg (0 = never crossed a gate), tile and world. */
+  leg_no: number;
+  tile_key: string | null;
+  world_id: string | null;
+  /** The entry's stored answer (WP-8: `firstCrossing` — the session was offered the quest at its lobby entry). */
+  response: { firstCrossing?: boolean } | null;
 };
 
 /** Loot v2: why a lost item was destroyed (HW §10.12 item_events.reason). */
@@ -217,7 +233,26 @@ function utcDayStart(now: Date): Date {
  * Refused (status voided → HTTP 409) once the raid was voided.
  */
 export async function applyExit(db: Db, report: PlayerExitReport, now = new Date()): Promise<ExitResult> {
-  return db.transaction(async (tx) => {
+  const feed: FeedPost[] = [];
+  const r = await db.transaction((tx) => applyExitTx(tx, report, now, feed));
+  // WP-8 (HW §11.1): the world feed's lines of this exit (boss_killed, legendary_extracted), after the commit —
+  // a feed failure never fails a settlement.
+  for (const f of feed) {
+    try {
+      await postFeed(db, f);
+    } catch (e) {
+      console.error(`[raids/exit] feed line ${f.kind} not posted:`, e);
+    }
+  }
+  return r;
+}
+
+/**
+ * applyExit inside the caller's transaction (raids/exit; WP-8: applyEnd settles a frozen session's MIA by its leg,
+ * and a session committed into a room that ended before it arrived, in the end's transaction).
+ */
+export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Date(), feed: FeedPost[] | null = null): Promise<ExitResult> {
+  {
     const autosellMult = await getNumberParam(tx, PARAM.AUTOSELL_MULT);
     const base: ExitResult = {
       status: "voided",
@@ -246,6 +281,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     // tag always has the snapshot; one without a tag had no guild at entry.
     const er = await tx.execute<EntryRow>(sql`
       select e.entry_id, e.match_id, e.cycle_id, e.user_id, e.loadout_id, e.guest, e.free_kit, e.status, e.risk_units, e.created_at,
+        e.leg_no, e.tile_key, e.world_id, e.response,
         coalesce(e.guild_id, (
           select m.guild_id from guild_members m join guilds g on g.id = m.guild_id
           where e.guild_id is null and not e.guest and e.response->>'guild' = g.tag and g.disbanded_at is null
@@ -304,6 +340,28 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
         levelUp: !!user && level > levelBefore,
       };
     }
+    // Hex world (WP-8, HW §7.5): the report is the final leg's; the session is the sum of its legs.
+    const hex = raid.world_id !== null;
+    const legNo = Number(entry.leg_no ?? 0);
+    let sessionMs: number | null = null;
+    let sessionVictims: SessionVictim[] | null = null;
+    if (hex) {
+      const lt = raid.layout_id && raid.tile_key ? layoutTile(hexLayout(raid.layout_id), raid.tile_key) : null;
+      await closeFinalLeg(
+        tx,
+        { entryId, legNo, userId: report.userId, matchId: report.matchId, tileKey: raid.tile_key, createdAt: new Date(entry.created_at).getTime() },
+        report,
+        { startedAt: new Date(raid.started_at).getTime(), tier: lt?.tier ?? null },
+        now.getTime(),
+      );
+      const legs = await sessionLegs(tx, entryId);
+      if (legNo > 0) {
+        sessionMs = sessionOnMapMs(legs, now.getTime());
+        report = mergeSessionReport(report, legs, legNo);
+      }
+      const ks = await sessionKills(tx, entryId);
+      if (ks.length > 0 || report.victimKills !== undefined) sessionVictims = ks;
+    }
     const skipped: string[] = [];
     const destroy: DestroyCandidate[] = [];
     const junk: SettledItem[] = [];
@@ -312,7 +370,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
     // with no risk extracts arrives BOUND.
     const bindPool = !guest && live && Number(entry.risk_units) === 0;
     const allocated = bindPool ? await poolAllocatedIds(tx, report.matchId) : new Set<string>();
-    const onMapMs = Number.isFinite(report.enteredAtMs) ? Math.max(0, Math.floor(report.atMs - Number(report.enteredAtMs))) : 0;
+    const onMapMs = sessionMs ?? (Number.isFinite(report.enteredAtMs) ? Math.max(0, Math.floor(report.atMs - Number(report.enteredAtMs))) : 0);
     const lockRaidsDelta = onMapMs >= WORLD.MIN_EXPOSURE_MS ? -1 : 0;
     // Loot v2 finds (no item row yet): live raids of registered users only (demo finds never persist; a
     // guest keeps nothing); capped as a bug guard. A pre-v2 server's alphaFound is created bound.
@@ -339,7 +397,10 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           continue;
         }
         const find = finds.get(uid);
-        if ((find || alphaFound.has(uid) || firstRaidFound.has(uid)) && isUuid(s.uid)) {
+        // HW §7.5: a find a hop already gave a row (in_raid in this room) goes the usual way (applyMove below), never
+        // created twice nor dropped.
+        const carried = legNo > 0 && isUuid(s.uid) && (find || alphaFound.has(uid) || firstRaidFound.has(uid)) ? await lockItem(tx, s.uid) : null;
+        if ((find || alphaFound.has(uid) || firstRaidFound.has(uid)) && isUuid(s.uid) && !(carried && carried.state === "in_raid" && carried.matchId === report.matchId)) {
           const first = firstRaidFound.has(uid);
           const kind: FindKind = find ? MINT_FIND : first ? FIRST_RAID_FIND : ALPHA_FIND;
           const made = await createFind(tx, s, user!.id, report.matchId, ref, kind, find ?? null, now, undefined, raid.world_id);
@@ -354,6 +415,17 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
         if (!it || it.state !== "in_raid" || it.matchId !== report.matchId) {
           skipped.push(s.uid);
           continue;
+        }
+        // WP-8 (HW §7.5): a find a hop carried has its row already (in_raid here): it moves like gear, and scores
+        // once (GS P-2) for the session that found it.
+        if (legNo > 0 && it.ownerId === null) {
+          const f = await tx.execute<{ origin: string; found_by: string | null; found_entry_id: string | null; scored_at: Date | null }>(sql`
+            select origin, found_by, found_entry_id, scored_at from items where id = ${it.id}`);
+          const row = f.rows[0];
+          if (row?.origin === "mint" && row.scored_at === null && row.found_by === user!.id && row.found_entry_id?.toLowerCase() === entryId.toLowerCase()) {
+            foundGearRv += itemRvValue({ def: s.def, rarity: s.rarity, dur: fromRaidDur(s.def, s.dur) });
+            scored.push(s.uid);
+          }
         }
         await applyMove(
           tx,
@@ -416,7 +488,8 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       levelBefore = levelForXp(Number(user!.xp));
       const pvp = await recordPvpKills(tx, {
         killerId: user!.id,
-        victims: report.victims ?? [],
+        victims: sessionVictims ?? (report.victims ?? []).map((v) => ({ victimId: v })),
+        killerGuildId: entry.guild_id ? String(entry.guild_id) : null,
         matchId: report.matchId,
         entryId,
         cycleId: Number(entry.cycle_id),
@@ -467,6 +540,14 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       await advancePassForExit(tx, user!.id, { report, onMapMs, npcKills, guardKills, bossKills, daily: quests.completed }, entryId, now);
       // Boss trophies (BOSS_FIGHT): a permanent title per boss kind, once (pass_unlocks primary key).
       await grantBossTrophies(tx, user!.id, report.bossTrophies ?? [], now);
+      // `First crossing` (HW §8.5, WP-8): done — crossed to T2, opened the marked containers, came back to T1 and
+      // extracted — one bound evac flare, once a player.
+      // W checks the route itself (raid_legs): the session crossed into a NEWBIE.FIRST_CROSSING_TIER tile with
+      // NEWBIE.FIRST_CROSSING_MIN_LEFT_MS or more to its wipe and ends on T1 — the host's word alone grants nothing.
+      if (live && hex && report.exit === "extract" && report.firstCrossing === FIRST_CROSSING.DONE && entry.response?.firstCrossing === true) {
+        if (firstCrossingLegsOk(await sessionLegs(tx, entryId), await legRoomEnds(tx, entryId))) await grantFirstCrossing(tx, user!.id, now);
+        else console.warn(`[raids/exit] ${report.matchId} ${report.userId}: First crossing reported done, the legs say otherwise (no flare)`);
+      }
       xp = r.total + quests.xp;
       xpLines = quests.completed.length > 0 ? [...r.lines, { key: "quest", qty: quests.completed.length, xp: quests.xp }] : r.lines;
       xpGrind = r.grind;
@@ -478,6 +559,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       // Season points v1 (lib/season/award.ts, GS §2): every row journaled, also with 0 and its zero_reason, for
       // the session's guild (the entry's snapshot); scored_at is set with the extract row that counts it. Live raids.
       if (live) {
+        const hexLegs = hex ? await sessionLegs(tx, entryId) : [];
         await awardSessionPoints(tx, {
           userId: user!.id,
           entryId,
@@ -494,6 +576,16 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
           freeKit: Boolean(entry.free_kit),
           level: levelBefore,
           now,
+          // WP-8: the hex session — its legs by tier and W-clock time, the boss shares of every leg.
+          ...(hexLegs.length > 0
+            ? {
+                hex: {
+                  legs: hexLegs.map((l) => ({ no: l.legNo + 1, tier: Math.max(1, Math.min(4, l.tier ?? 1)) as TileTier, ms: Math.max(0, (l.leftAt ?? now.getTime()) - l.enteredAt) })),
+                  // GS P-6 over the legs: raid_boss_hits merged by boss life (one life — one hit, the highest share).
+                  bossHits: (await sessionBossHits(tx, entryId)).map((b) => ({ bossId: b.bossId, tier: b.tier, share: b.dmgBps / 10_000, legNo: b.legNo + 1 })),
+                },
+              }
+            : {}),
         });
       }
       // SPOILS for the tasks above (lib/idos/spoils-grants, off unless SPOILS_REWARDS_ENABLED): pending
@@ -525,6 +617,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       })
       .where(eq(raidExits.entryId, entryId));
     if (skipped.length) console.warn(`[raids/exit] ${report.matchId} ${report.userId}: skipped uids ${skipped.join(",")}`);
+    if (feed && hex && !guest && raid.world_id) feed.push(...(await exitFeed(tx, { report, legs: legNo > 0 ? await sessionLegs(tx, entryId) : [], legNo, world: raid.world_id, userId: user!.id, guildId: entry.guild_id ? String(entry.guild_id) : null, tileKey: raid.tile_key, layoutId: raid.layout_id })));
     return {
       status: "applied",
       guest,
@@ -538,7 +631,7 @@ export async function applyExit(db: Db, report: PlayerExitReport, now = new Date
       levelBefore,
       levelUp: !guest && level > levelBefore,
     };
-  });
+  }
 }
 
 /**
@@ -673,16 +766,19 @@ export interface RankedKill {
 }
 
 /**
- * D24: one pvp_kills row per registered victim of this entry (guests and self are skipped). A kill
+ * D24: one pvp_kills row per registered victim of this session (guests and self are skipped). A kill
  * is ranked while the (killer, victim) pair has fewer than XP.PVP_PAIR_PER_DAY ranked kills in the
  * last 24 h, earlier victims of this report included. Idempotent through the raid_exits insert of
  * the same transaction. Returns the ranked count.
+ * WP-8 (GS P-7, HW §7.5): a hex session's kills come from raid_kills (every leg) with the victim's session and the
+ * kill time: the row keeps the guild snapshots of both sessions (killer_guild_id, victim_guild_id = the victim
+ * entry's raid_entries.guild_id), the victim's entry, stake and damage, the tile, its tier and killed_at.
  */
 async function recordPvpKills(
   tx: Tx,
-  a: { killerId: string; victims: readonly string[]; matchId: string; entryId: string; cycleId: number; now: Date },
+  a: { killerId: string; victims: readonly SessionVictim[]; killerGuildId?: string | null; matchId: string; entryId: string; cycleId: number; now: Date },
 ): Promise<{ ranked: number; rankedKills: RankedKill[] }> {
-  const ids = [...new Set(a.victims.filter((v) => isUuid(v) && v !== a.killerId))];
+  const ids = [...new Set(a.victims.map((v) => v.victimId).filter((v) => isUuid(v) && v !== a.killerId))];
   if (ids.length === 0) return { ranked: 0, rankedKills: [] };
   const reg = await tx.execute<{ id: string; xp: number; created_at: Date | string }>(
     sql`select id, xp, created_at from users where id in (${sql.join(ids.map((v) => sql`${v}::uuid`), sql`, `)})`,
@@ -699,13 +795,17 @@ async function recordPvpKills(
   const since = new Date(a.now.getTime() - 24 * 3600_000);
   let ranked = 0;
   const rankedKills: RankedKill[] = [];
-  for (const v of a.victims) {
+  for (const k of a.victims) {
+    const v = k.victimId;
     if (!registered.has(v)) continue;
     // Rows of this report are inserted as we go, so the count already includes earlier victims here.
     const prior = await tx.execute<{ n: number }>(sql`
       select count(*)::int as n from pvp_kills
       where killer_id = ${a.killerId} and victim_id = ${v} and ranked and at > ${since}`);
     const isRanked = rankable.has(v) && Number(prior.rows[0]?.n ?? 0) < XP.PVP_PAIR_PER_DAY;
+    const ve = k.victimEntryId && isUuid(k.victimEntryId) ? k.victimEntryId : null;
+    const vg = ve ? (await tx.execute<{ guild_id: string | null }>(sql`select guild_id::text as guild_id from raid_entries where entry_id = ${ve}`)).rows[0]?.guild_id ?? null : null;
+    const killedAt = k.killedAt !== undefined && Number.isFinite(k.killedAt) ? new Date(Math.min(k.killedAt, a.now.getTime())) : null;
     const [row] = await tx
       .insert(pvpKills)
       .values({
@@ -716,6 +816,14 @@ async function recordPvpKills(
         cycleId: a.cycleId,
         ranked: isRanked,
         at: a.now,
+        ...(a.killerGuildId !== undefined ? { killerGuildId: a.killerGuildId } : {}),
+        ...(ve ? { victimEntryId: ve, victimGuildId: vg } : {}),
+        ...(k.stakeCents !== undefined ? { victimStakeCents: Math.max(0, Math.floor(k.stakeCents)) } : {}),
+        ...(k.dmg !== undefined ? { victimDmg: Math.max(0, Math.floor(k.dmg)) } : {}),
+        ...(k.tileKey ? { tileKey: k.tileKey } : {}),
+        ...(k.tier ? { tier: k.tier } : {}),
+        ...(killedAt ? { killedAt } : {}),
+        ...(k.legNo !== undefined && Number.isFinite(k.legNo) ? { legNo: Math.max(0, Math.floor(k.legNo)) } : {}),
       })
       .returning({ id: pvpKills.id });
     if (isRanked) {
@@ -724,6 +832,17 @@ async function recordPvpKills(
     }
   }
   return { ranked, rankedKills };
+}
+
+/**
+ * `First crossing` done (HW §8.5, WP-8): one bound evac flare (a stack: never tradable) into the stash and
+ * users.first_crossing_at, once a player. Returns whether it was granted now.
+ */
+export async function grantFirstCrossing(tx: Tx, userId: string, now: Date): Promise<boolean> {
+  const r = await tx.execute(sql`update users set first_crossing_at = ${now} where id = ${userId} and first_crossing_at is null`);
+  if ((r.rowCount ?? 0) === 0) return false;
+  await addStack(tx, userId, FIRST_CROSSING.REWARD_DEF, FIRST_CROSSING.REWARD_QTY);
+  return true;
 }
 
 /**
@@ -956,6 +1075,11 @@ export async function carryGuestExtract(db: Db, guestId: string, userId: string,
 
 export interface EndResult {
   status: "applied" | "duplicate" | "voided";
+  /**
+   * WP-8 (HW §7.6): hops out of this room that W had committed — the room sends their frozen raiders TRANSIT
+   * (with a fresh transit ticket) instead of WIPED. Absent when there are none.
+   */
+  transit?: EndTransit[];
   /** Loot v2: rows destroyed at the end (left on the map, expired, swept, a pre-v5 bot's). */
   destroyed: number;
   /** Items still in_raid after leftOnMap (missing from every report): swept, destroyed. */
@@ -971,10 +1095,10 @@ export interface EndResult {
  * before migration 033 is destroyed (reason void; loot v2: no pool to return it to), its loadout is
  * voided (fungibles refunded), the entry → voided.
  */
-async function voidEntryTx(
+export async function voidEntryTx(
   tx: Tx,
   matchId: string,
-  e: { entry_id: string; user_id: string; loadout_id: string | null },
+  e: { entry_id: string; user_id: string; loadout_id: string | null; leg_no?: number },
   now: Date,
 ): Promise<void> {
   if (e.loadout_id) {
@@ -987,7 +1111,9 @@ async function voidEntryTx(
     select distinct item_id from item_events
     where ref_id = ${e.entry_id} and match_id = ${matchId} and reason in ('alloc', 'alloc_boss', 'alloc_npc')`);
   await destroyInRaid(tx, matchId, al.rows.map((r) => ({ id: r.item_id, reason: "void", refId: e.entry_id })));
-  if (e.loadout_id) await releaseLoadout(tx, e.loadout_id, e.user_id, "voided", "void");
+  // WP-8 (HW §7.6 «Правки void»): only what is in the voided room comes back; the loadout's fungibles only when the
+  // session never left its first room (leg 0) — after a hop they count as spent.
+  if (e.loadout_id) await releaseLoadout(tx, e.loadout_id, e.user_id, "voided", "void", { matchId, fungibles: Number(e.leg_no ?? 0) === 0 });
   await tx
     .update(raidEntries)
     .set({ status: "voided", settledAt: now })
@@ -1011,20 +1137,30 @@ export async function applyEnd(db: Db, report: MatchEndReport, now = new Date())
     const raid = (await lockRaid(tx, report.matchId, "update"))!;
     const empty = { destroyed: 0, swept: 0, skipped: [] as string[], voidedEntries: [] as string[] };
     if (raid.status === "voided") return { status: "voided", ...empty };
-    if (raid.status === "settled") return { status: "duplicate", ...empty };
+    if (raid.status === "settled") {
+      // A repeat of the end (its answer was lost): the committed hops out of this room still get their tickets.
+      const t = await committedTransit(tx, report.matchId);
+      return { status: "duplicate", ...empty, ...(t.length > 0 ? { transit: t } : {}) };
+    }
 
     if (report.minted.length && raid.mode === "live") {
       console.warn(`[raids/end] ${report.matchId}: live match reported ${report.minted.length} minted uniques (ignored)`);
     }
 
+    // WP-8 (HW §7.6 «Конец комнаты с хопами в полёте»): the room never waits for its hops — W decides each one here.
+    const hops = await settleHopsAtEnd(tx, report, now);
+
     const voidedEntries: string[] = [];
     if (report.entries) {
       const listed = new Set(report.entries);
-      const act = await tx.execute<{ entry_id: string; user_id: string; loadout_id: string | null }>(sql`
-        select entry_id, user_id, loadout_id from raid_entries
+      const act = await tx.execute<{ entry_id: string; user_id: string; loadout_id: string | null; leg_no: number }>(sql`
+        select entry_id, user_id, loadout_id, leg_no from raid_entries
         where match_id = ${report.matchId} and status = 'active' order by entry_id for update`);
       for (const e of act.rows) {
-        if (listed.has(e.entry_id)) continue;
+        if (listed.has(e.entry_id) || hops.settled.has(e.entry_id)) continue;
+        // applyEnd(B): a session committed into this room that never arrived is MIA, not void (HW §7.6 «Правки void»):
+        // committing and closing the app gains nothing.
+        if (await miaUnarrived(tx, report, e.entry_id, now)) continue;
         await voidEntryTx(tx, report.matchId, e, now);
         voidedEntries.push(e.entry_id);
       }
@@ -1101,8 +1237,174 @@ export async function applyEnd(db: Db, report: MatchEndReport, now = new Date())
       swept: rest.length,
       skipped: ended.skipped,
       voidedEntries,
+      ...(hops.transit.length > 0 ? { transit: hops.transit } : {}),
     };
   });
+}
+
+/**
+ * The hops of room A at its end (HW §7.6), under the end's transaction (the room's row is locked FOR UPDATE first;
+ * the hops after it): every open hop out of A and every frozen session A lists in `inflight`.
+ * - committed (or arrived) → the session lives in B: the end answers its transit ticket (A sends TRANSIT, not WIPED);
+ * - reserved → expired (the seat claim goes); a frozen session stays in A: MIA by its attached leg — or void when
+ *   commit / abort did not reach W for HOP.ABORT_AFTER_MS (the raider was stuck through no fault of theirs: the gear
+ *   in A comes back, the finds are lost);
+ * - aborted / expired before the end, but still frozen in A (the answer never reached it): the same MIA / void.
+ * A commit after this end is refused (A is no longer running).
+ */
+async function settleHopsAtEnd(tx: Tx, report: MatchEndReport, now: Date): Promise<{ transit: EndTransit[]; settled: Set<string> }> {
+  const transit: EndTransit[] = [];
+  const settled = new Set<string>();
+  const inflight = new Map<string, InflightHop>();
+  for (const h of report.inflight ?? []) if (isUuid(h.hopId)) inflight.set(h.hopId.toLowerCase(), h);
+  const open = await tx.execute<{ hop_id: string }>(sql`
+    select hop_id from raid_hops where from_match = ${report.matchId} and state in ('reserved', 'committed')`);
+  const ids = [...new Set([...open.rows.map((h) => String(h.hop_id).toLowerCase()), ...inflight.keys()])].sort();
+  for (const id of ids) {
+    const r = await tx.execute<{ hop_id: string; entry_id: string; user_id: string; to_match: string | null; party_id: string | null; from_match: string; state: string; response: import("@extract/shared").HopCommitted | null }>(sql`
+      select hop_id, entry_id, user_id, to_match, party_id, from_match, state, response from raid_hops where hop_id = ${id} for update`);
+    const h = r.rows[0] ?? null;
+    if (h && h.from_match !== report.matchId) continue;
+    const inf = inflight.get(id) ?? null;
+    if (h && (h.state === "committed" || h.state === "arrived")) {
+      settled.add(h.entry_id);
+      if (h.state === "committed" && h.response) {
+        const { ticket, status: _s, ...rt } = h.response;
+        void _s;
+        transit.push({ hopId: h.hop_id, userId: h.user_id, msg: { ...rt, ticket: refreshTicket(ticket) } });
+      }
+      continue;
+    }
+    if (h && h.state === "reserved") await expireHopTx(tx, h, "room_end", now.getTime());
+    if (!inf) continue;
+    const er = await tx.execute<{ entry_id: string; user_id: string; loadout_id: string | null; leg_no: number }>(sql`
+      select entry_id, user_id, loadout_id, leg_no from raid_entries
+      where entry_id = ${inf.entryId} and match_id = ${report.matchId} and status = 'active' for update`);
+    const e = er.rows[0];
+    if (!e) continue;
+    settled.add(e.entry_id);
+    if (inf.commitUnreachableMs >= HOP.ABORT_AFTER_MS) {
+      // As a host crash for this one session: what it carried that is in A goes back to its owners, finds are lost.
+      const carried = [...(inf.report.lost ?? []), ...(inf.report.extracted ?? [])].filter((x) => x.uid && isUuid(x.uid)).map((x) => x.uid);
+      const rows = await lockItems(tx, carried);
+      const moves: PlannedMove[] = [];
+      for (const it of rows.values()) {
+        if (it.state !== "in_raid" || it.matchId !== report.matchId) continue;
+        moves.push(
+          it.loadoutId && it.ownerId
+            ? { it, patch: { state: "in_stash", matchId: null, loadoutId: null }, ev: { reason: "void", refId: e.entry_id } }
+            : { it, patch: { state: "destroyed", ownerId: null, matchId: null, loadoutId: null }, ev: { reason: "void", refId: e.entry_id } },
+        );
+      }
+      await applyMoves(tx, moves);
+      await voidEntryTx(tx, report.matchId, e, now);
+      console.warn(`[raids/end] ${report.matchId}: hop ${id} never reached W (${inf.commitUnreachableMs} ms): session ${e.entry_id} voided`);
+      continue;
+    }
+    await applyExitTx(tx, { ...inf.report, exit: "mia", matchId: report.matchId, entryId: e.entry_id, userId: e.user_id, extracted: [] }, now);
+  }
+  return { transit, settled };
+}
+
+/** The committed (not yet arrived) hops out of room `matchId` as end transits (a repeated end's answer). */
+async function committedTransit(tx: Tx, matchId: string): Promise<EndTransit[]> {
+  const r = await tx.execute<{ hop_id: string; user_id: string; response: import("@extract/shared").HopCommitted | null }>(sql`
+    select hop_id, user_id, response from raid_hops where from_match = ${matchId} and state = 'committed'`);
+  const out: EndTransit[] = [];
+  for (const h of r.rows) {
+    if (!h.response) continue;
+    const { ticket, status: _s, ...rt } = h.response;
+    void _s;
+    out.push({ hopId: h.hop_id, userId: h.user_id, msg: { ...rt, ticket: refreshTicket(ticket) } });
+  }
+  return out;
+}
+
+/**
+ * The world feed lines of a hex session's exit (WP-8, HW §11.1; WP-14 postFeed): `boss_killed` for every boss a leg of
+ * the session killed (its tile and tier: the leg's), `legendary_extracted` for every legendary unique it brought out.
+ * Only after the fact: a line names nothing live.
+ */
+async function exitFeed(
+  tx: Tx,
+  x: { report: PlayerExitReport; legs: Awaited<ReturnType<typeof sessionLegs>>; legNo: number; world: string; userId: string; guildId: string | null; tileKey: string | null; layoutId: string | null },
+): Promise<FeedPost[]> {
+  const out: FeedPost[] = [];
+  const u = await tx.execute<{ nickname: string; tag: string | null }>(sql`
+    select u.nickname, g.tag from users u left join guilds g on g.id = ${x.guildId}::uuid and g.disbanded_at is null where u.id = ${x.userId}`);
+  const nick = u.rows[0]?.nickname ?? "";
+  const tag = u.rows[0]?.tag ?? null;
+  const layout = x.layoutId ? hexLayout(x.layoutId) : null;
+  const bossLine = (kinds: readonly string[], tileKey: string | null) => {
+    const t = tileKey && layout ? layout.byKey.get(tileKey) : null;
+    for (const kind of kinds) {
+      out.push({ kind: "boss_killed", world: x.world, userId: x.userId, guildId: x.guildId, tag, fields: { nick, boss: bossName(kind), tile: t?.name ?? tileKey ?? "", tier: t ? tierName(t.tier) : "" } });
+    }
+  };
+  for (const l of x.legs) if (l.legNo !== x.legNo && l.leg?.bossTrophies?.length) bossLine(l.leg.bossTrophies, l.tileKey);
+  // The final leg: the raw report's trophies minus the closed legs' (mergeSessionReport added theirs).
+  const earlier = new Set(x.legs.filter((l) => l.legNo !== x.legNo).flatMap((l) => l.leg?.bossTrophies ?? []));
+  bossLine((x.report.bossTrophies ?? []).filter((k) => !earlier.has(k)), x.tileKey);
+  if (x.report.exit === "extract") {
+    for (const s of x.report.extracted) {
+      const d = itemDef(s.def);
+      if (d?.unique && s.rarity >= 3) out.push({ kind: "legendary_extracted", world: x.world, userId: x.userId, guildId: x.guildId, tag, fields: { nick, item: d.name } });
+    }
+  }
+  return out.slice(0, 8);
+}
+
+function bossName(kind: string): string {
+  return kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+/** A transit ticket signed again (one-time by hopId; HOP.TICKET_TTL_MS from now). */
+function refreshTicket(t: import("@extract/shared").JoinTicket): import("@extract/shared").JoinTicket {
+  return signJoinTicket({
+    userId: t.userId,
+    nickname: t.nickname,
+    loadoutId: t.loadoutId,
+    matchId: t.matchId,
+    entryId: t.entryId,
+    ...(t.partyId ? { partyId: t.partyId } : {}),
+    ...(t.skin ? { skin: t.skin } : {}),
+    worldId: t.worldId,
+    tileKey: t.tileKey,
+    protoV: t.protoV,
+    hopId: t.hopId,
+  });
+}
+
+/**
+ * applyEnd(B) for an active entry the end did not list: its last hop was committed into this room and never arrived
+ * → MIA by the stored snapshot (everything it carried is lost; the session's legs are summed as at any exit).
+ */
+async function miaUnarrived(tx: Tx, report: MatchEndReport, entryId: string, now: Date): Promise<boolean> {
+  const r = await tx.execute<{ hop_id: string; snapshot: import("@extract/shared").TransitSnapshot | null }>(sql`
+    select hop_id, snapshot from raid_hops where entry_id = ${entryId} and to_match = ${report.matchId} and state = 'committed'
+    order by reserved_at desc limit 1 for update`);
+  const s = r.rows[0]?.snapshot;
+  if (!s) return false;
+  const lost: SettledItem[] = s.items.filter((i) => i.uid).map((i) => ({ uid: i.uid!, def: i.def, qty: i.qty, rarity: i.rarity, dur: i.dur }));
+  const atMs = Math.max(0, report.endedAt - report.startedAt);
+  await applyExitTx(tx, {
+    matchId: report.matchId,
+    userId: s.userId,
+    exit: "mia",
+    atMs,
+    kills: 0,
+    level: s.level,
+    extracted: [],
+    lost,
+    destroyed: [],
+    stats: { shotsFired: 0, dmgDealt: 0, containersSearched: 0, corpsesSearched: 0, bossKills: 0, npcKills: 0, guardKills: 0 },
+    entryId: s.entryId,
+    enteredAtMs: atMs,
+    victims: [],
+    legNo: s.legNo + 1,
+  }, now);
+  console.warn(`[raids/end] ${report.matchId}: session ${entryId} committed here by hop ${r.rows[0]!.hop_id} but never arrived: MIA`);
+  return true;
 }
 
 /**
@@ -1322,11 +1624,20 @@ async function voidRaidTx(tx: Tx, matchId: string, now: Date): Promise<void> {
       : { it, patch: { state: "destroyed", ownerId: null, matchId: null, loadoutId: null }, ev: { reason: "void", refId: matchId } },
   );
   await applyMoves(tx, moves);
-  const los = await tx
-    .select({ id: loadouts.id, userId: loadouts.userId })
-    .from(loadouts)
-    .where(and(eq(loadouts.matchId, matchId), inArray(loadouts.status, ["in_raid"])));
-  for (const lo of los) await releaseLoadout(tx, lo.id, lo.userId, "voided", "void");
+  // WP-8 (HW §7.6): a reserve out of this room can never commit now.
+  const open = await tx.execute<{ hop_id: string; entry_id: string; user_id: string; to_match: string | null; party_id: string | null }>(sql`
+    select hop_id, entry_id, user_id, to_match, party_id from raid_hops where from_match = ${matchId} and state = 'reserved' for update`);
+  for (const h of open.rows) await expireHopTx(tx, h, "room_void", now.getTime());
+  // Loadouts of the sessions in this room (HW §7.6 «Правки void»: through raid_entries), fungibles back only for a
+  // session that never left its first room; a loadout still pointing here without an active entry, as before.
+  const los = await tx.execute<{ id: string; user_id: string; leg_no: number | null }>(sql`
+    select l.id, l.user_id, max(e.leg_no) as leg_no from loadouts l
+    left join raid_entries e on e.loadout_id = l.id and e.match_id = ${matchId} and e.status = 'active'
+    where l.status = 'in_raid' and (l.match_id = ${matchId} or e.entry_id is not null)
+    group by l.id, l.user_id`);
+  for (const lo of los.rows) {
+    await releaseLoadout(tx, lo.id, lo.user_id, "voided", "void", { matchId, fungibles: Number(lo.leg_no ?? 0) === 0 });
+  }
   await tx
     .update(raidEntries)
     .set({ status: "voided", settledAt: now })

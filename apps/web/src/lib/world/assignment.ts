@@ -34,7 +34,8 @@ import { cyclePlan, plansForHost } from "./event-planner";
 import { feedLinesSince } from "./feed-lines";
 import { maintenancePhaseAt, readMaintenance } from "./flags";
 import { levelSource } from "./open-level";
-import { ensureWorld, heartbeatFresh, heldSeats, tileLiveStates } from "./world-state";
+import { ensureWorld, heartbeatFresh, heldSeats, tileLiveStates, type TileLive } from "./world-state";
+import { hopsInto } from "../inventory/hop";
 
 export interface AssignmentQuery {
   host: string;
@@ -113,6 +114,7 @@ export async function hostAssignment(db: Db, q: AssignmentQuery, now: number): P
       wipeAt: cur.wipeAt,
       held: heldSeats(t),
       cap: tileSeatCap(lt.tier),
+      ...heldSides(t),
       protocolV: t.room?.protocolV ?? 0,
       matchId: t.room?.matchId ?? null,
       hostPath: t.room?.hostPath ?? null,
@@ -131,9 +133,33 @@ export async function hostAssignment(db: Db, q: AssignmentQuery, now: number): P
       maintenance: maintenancePhaseAt(maint, now),
       tiles,
       neighbours,
-      hops: [],
+      // WP-8 (HW §7.6 step 9): open hops into this host's rooms — a reserve wakes B, a committed hop older than
+      // HOP.ARRIVE_GRACE_MS B claims itself (a body without a client).
+      hops: await hopsInto(db, server.id, keys),
       plans: await plansForHost(db, server.id, q.host, now),
       feed: await feedLinesSince(db, server.id, q.feedAfter, now),
     },
   };
+}
+
+/** A neighbour lists at most this many sides (the biggest first). */
+const NEIGHBOUR_SIDES_MAX = 32;
+
+/**
+ * NeighbourState.sides (HW §7.4, §7.6 step 1): seats held per guild or party side on a neighbour — heartbeat by_side plus
+ * live claims, the solo `u:` keys left out (a solo side never meets a side quota) — so room A refuses a channel locally
+ * (`guild_limit`) before its reserve; W's tileSeats decides.
+ */
+function heldSides(t: TileLive): { sides?: Record<string, number> } {
+  const sum = new Map<string, number>();
+  for (const src of [t.room?.hb?.bySide ?? {}, t.claims.bySide]) {
+    for (const [k, v] of Object.entries(src)) {
+      if (k.startsWith("u:")) continue;
+      const n = Math.max(0, Math.floor(Number(v) || 0));
+      if (n > 0) sum.set(k, (sum.get(k) ?? 0) + n);
+    }
+  }
+  if (sum.size === 0) return {};
+  const top = [...sum.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, NEIGHBOUR_SIDES_MAX);
+  return { sides: Object.fromEntries(top) };
 }

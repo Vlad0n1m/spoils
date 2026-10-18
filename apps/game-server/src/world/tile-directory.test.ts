@@ -115,6 +115,11 @@ function harness(t0: number): Harness {
       return true;
     },
     postEvacUse: async () => ({ status: "ok", left: 0 }),
+    reserveHop: async () => null,
+    commitHop: async () => null,
+    abortHop: async () => null,
+    arriveHop: async () => null,
+    corruptHop: async () => null,
     webConfigured: () => true,
     mode: () => "live",
     identity: IDENT,

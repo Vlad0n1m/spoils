@@ -172,6 +172,12 @@ export async function releaseLoadout(
   userId: string,
   status: "cancelled" | "voided",
   reason: "unlock" | "expire" | "void",
+  /**
+   * WP-8 (HW §7.6 «Правки void»): a void returns only the loadout's uniques in the voided room (`matchId`), and its
+   * fungibles only for a session that never crossed a gate (`fungibles`: leg 0; after a hop they count as spent).
+   * Absent: every unique of the loadout and its fungibles (an unlock, an expiry, a pre-hex void).
+   */
+  opts: { matchId?: string; fungibles?: boolean } = {},
 ): Promise<void> {
   const lo = await tx
     .update(loadouts)
@@ -181,8 +187,10 @@ export async function releaseLoadout(
   if (!lo[0]) return;
   for (const it of await lockLoadoutItems(tx, loadoutId)) {
     if (reason !== "void" && it.matchId !== null) continue;
+    if (reason === "void" && opts.matchId !== undefined && it.matchId !== null && it.matchId !== opts.matchId) continue;
     await applyMove(tx, it, { state: "in_stash", matchId: null, loadoutId: null }, { reason, refId: loadoutId });
   }
+  if (opts.fungibles === false) return;
   for (const e of lo[0].entries) if (!e.uid && e.qty > 0) await addStack(tx, userId, e.def, e.qty);
 }
 

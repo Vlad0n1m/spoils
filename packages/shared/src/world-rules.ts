@@ -397,7 +397,10 @@ export const GATE_STATE_LABEL: Readonly<Record<GateStateCode, string>> = {
 /** Reserve refusals (`ev {t:"gate", slot, deny}`), HW §7.2. */
 export type GateDeny =
   | "kit_light" | "guild_limit" | "party_no_room" | "tile_full" | "arrivals_limit"
-  | "reserve_cooldown" | "in_combat" | "too_late" | "update_required" | "busy";
+  | "reserve_cooldown" | "in_combat" | "too_late" | "update_required" | "busy"
+  // WP-8 (HW §7.3, §7.6, §8.5): W refused the commit (`Gate failed — try again`, the raider stands at the gate again);
+  // the personal flags (SelfState.gateFlags) as refusals of a reserve W checked itself.
+  | "failed" | "first_raid" | "newbie";
 /**
  * Refusal labels as templates (HW §7.2): `{name}` is filled by gateDenyLabel from the rules and the
  * refusal's numbers — `Kit too light for T3 · 240/300`, `Guild limit on this tile 8/8`,
@@ -414,6 +417,10 @@ export const GATE_DENY_LABEL: Readonly<Record<GateDeny, string>> = {
   too_late: "Too late — wipe",
   update_required: "Update required",
   busy: "Gate busy — try again",
+  failed: "Gate failed — try again",
+  // The texts of GATE_FLAG_LABEL (the gate label reads the flags; a refusal from W says the same).
+  first_raid: "Finish your first raid to travel",
+  newbie: "Too close to wipe for your first trips",
 };
 /** Labels for a refusal that arrived without its numbers (an older server): no digits, nothing made up. */
 export const GATE_DENY_FALLBACK: Readonly<Partial<Record<GateDeny, string>>> = {

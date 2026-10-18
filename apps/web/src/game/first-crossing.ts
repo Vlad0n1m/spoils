@@ -4,14 +4,14 @@
  * tile and extract; the reward is one bound Evac flare. WP-8 defines and runs it (shared quests.ts, the
  * game server); WP-9 only draws it. Texts are the rules book's firstCrossingSteps().
  *
- * Wire format (proposal to WP-8, kept apart from the first-raid chain's numeric prefix in the same
- * SelfState.quest field): `fc|<step 0..3>|<containers opened>[|<marks>]` — step 3 = done; `<marks>` = the
+ * Wire format (WP-8 took WP-9's proposal, plan §5 p. 404; shared quests.ts encodeFirstCrossing / decodeFirstCrossing —
+ * kept apart from the first-raid chain's numeric prefix in the same SelfState.quest field): `fc|<step 0..3>|<containers opened>[|<marks>]` — step 3 = done; `<marks>` = the
  * marked containers of step 1 as the first-raid chain writes its marks (`x,y,done;x,y,done`, integer world
  * px, encodeQuest's syntax). Anything else → null. The marks are drawn by quest-marks.ts (diamonds, edge
  * arrows, minimap and full-map pins) like the first raid's marked crates; the gates of steps 0 and 2 are lit
  * by gates-system.ts (firstCrossingLit).
  */
-import { NEWBIE, QUEST_MAX_MARKS, firstCrossingSteps, type QuestMark, type QuestState } from "@extract/shared";
+import { NEWBIE, QUEST_MAX_MARKS, decodeFirstCrossing as decodeFirstCrossingShared, firstCrossingSteps, type QuestMark, type QuestState } from "@extract/shared";
 
 export interface FirstCrossingLine {
   text: string;
@@ -25,16 +25,10 @@ export interface FirstCrossingView {
   lines: FirstCrossingLine[];
 }
 
-/** SelfState.quest → the First crossing state, null for anything else (the first raid, "", garbage). */
+/** SelfState.quest → the First crossing state, null for anything else (the first raid, "", garbage). WP-8's codec (shared quests.ts). */
 export function decodeFirstCrossing(raw: string | undefined): { step: 0 | 1 | 2 | 3; opened: number; marks: QuestMark[] } | null {
-  const m = /^fc\|([0-3])\|(\d{1,2})(?:\|(.*))?$/.exec(raw ?? "");
-  if (!m) return null;
-  const marks: QuestMark[] = [];
-  for (const part of (m[3] ?? "").split(";").slice(0, QUEST_MAX_MARKS)) {
-    const p = /^(-?\d{1,6}),(-?\d{1,6}),([01])$/.exec(part);
-    if (p) marks.push({ x: Number(p[1]), y: Number(p[2]), done: p[3] === "1" });
-  }
-  return { step: Number(m[1]) as 0 | 1 | 2 | 3, opened: Number(m[2]), marks };
+  const q = decodeFirstCrossingShared(raw);
+  return q ? { ...q, marks: q.marks.slice(0, QUEST_MAX_MARKS) } : null;
 }
 
 /**

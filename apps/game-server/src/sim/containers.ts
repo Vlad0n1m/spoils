@@ -86,6 +86,7 @@ import type { PlayerRuntime } from "./types.js";
 import { corpseIdOf } from "./runtime-ids.js";
 import { hash32 } from "./pool-place.js";
 import { creditRaidXp } from "./xp.js";
+import { fcOnSearched } from "./first-crossing.js";
 
 /**
  * HW §10.11: a container of a T3/T4 tile (CR_FLOW.FLARE.FIND_TIERS) holds an evac flare with
@@ -707,6 +708,8 @@ export class ContainerSystem {
   /** F on what nearestOpenable returned: start (or keep) a search session. */
   open(rt: PlayerRuntime, n: number): void {
     const nc = this.m.map.containers.length;
+    // WP-8 (HW §7.1): an interaction ends the arrival shield.
+    this.m.gates.onAction(rt, "use");
     // A safe that still needs cracking: the crack channel instead of a search (objectives.ts).
     if (n < nc && this.m.objectives.interceptOpen(rt, n)) return;
     const t = n < nc ? this.containerTarget(n, rt) : this.corpseList[n - nc];
@@ -791,6 +794,8 @@ export class ContainerSystem {
     else {
       // A personal first-raid crate counts as a container (XP, the "Finish the tutorial" pass task).
       rt.stats.containersSearched++;
+      // `First crossing` (WP-8, HW §8.5): a marked container of step 1.
+      if (t.kind === "container") fcOnSearched(this.m, rt, t.idx);
       // WORLD v6 hot zone: a counted container inside the active hot POI pays × HOT.XP_MULT.
       const hot = t.kind === "container" && rt.stats.containersSearched <= XP.CONTAINER_MAX && this.m.worldEvents.hotAt(t.x, t.y) !== null;
       if (hot) rt.stats.hotContainers = (rt.stats.hotContainers ?? 0) + 1;

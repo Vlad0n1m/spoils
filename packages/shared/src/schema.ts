@@ -172,9 +172,21 @@ export class SelfState extends Schema {
   @type("uint16") raidXp = 0;
   /**
    * First raid (first-raid.ts): the quest chain's step and markers (encodeQuest), written by the
-   * server about once a second while it changes; "" = not a first raid.
+   * server about once a second while it changes; "" = not a first raid. Hex world (WP-8): `First crossing`
+   * in the same field (encodeFirstCrossing, `fc|…`).
    */
   @type("string") quest = "";
+  // ---- Hex world (WP-8, docs/HEX_WORLD.md §7.1–§7.3; plain fields, no @view)
+  /** GATE_FLAG bits: FIRST_RAID (no gate until the first extraction), NEWBIE (no tile with < NEWBIE.GATE_MIN_LEFT_MS). */
+  @type("uint8") gateFlags = 0;
+  /** Room clock until which this raider's gates are on cooldown (GATE.COOLDOWN_MS after an arrival); 0 = none. */
+  @type("uint32") gateReadyAt = 0;
+  /** Room clock until which the arrival shield holds (hidden, unhurt, no damage dealt); 0 = none. */
+  @type("uint32") shieldUntil = 0;
+  /** Room clock the running gate channel started at (the ring reads it like extractStartedAt); 0 = none. */
+  @type("uint32") gateChannelAt = 0;
+  /** Slot of the running gate channel, −1 = none. */
+  @type("int8") gateChannelSlot = -1;
 }
 
 /** Item lying on the ground. AOI-filtered. uid / mag / dur live in the server runtime only. */
@@ -322,6 +334,11 @@ export class BattleState extends Schema {
   @type("uint8") siteKind = 0;
   /** T2: paid extracts left this tile cycle (EVAC.PAID_PER_CYCLE − uses); 0 elsewhere. */
   @type("uint8") evacLeft = 0;
+  /**
+   * Hex world (WP-8, HW §7.2): the gates of this room — "<stampS>|<slot>,<st>,<destWipeS>,<load>;…" (encodeGates),
+   * rewritten every GATE.PUBLISH_MS; "" = the Steppe.
+   */
+  @type("string") gates = "";
 }
 
 /** Every schema class (the no-@view lint and the codegen iterate this). */

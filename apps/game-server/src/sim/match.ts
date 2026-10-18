@@ -26,6 +26,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import {
   BOSSES,
+  arrivalKey,
   BOSS_AI,
   BattleState,
   Extract,
@@ -109,6 +110,23 @@ import {
   type Rng,
   type SettledItem,
   type SoldLine,
+  GATE,
+  HOP,
+  ITEM_FLAG as ITEM_FLAGS,
+  inHex,
+  layoutTile,
+  hexLayout,
+  slotBetween,
+  parseTileKey,
+  type EdgeSlot,
+  type InflightHop,
+  type TransitItem,
+  type TransitMsg,
+  type TransitSnapshot,
+  SKIN_CODES,
+  circleIsFree,
+  itemsHashOf,
+  rationDefOf,
 } from "@extract/shared";
 import { cancelHeal, cancelReload, finishHealIfDue, finishReloadIfDue, startHeal, startReload, switchSlot } from "./actions.js";
 import { AoiSystem } from "./aoi.js";
@@ -138,6 +156,10 @@ import { WorldEvents, type WorldEventsOverride } from "./world-events.js";
 import { Objectives } from "./objectives.js";
 import { FirstRaid } from "./first-raid.js";
 import { requestEmote, requestPing, type CommsRefusal } from "./comms.js";
+import { GateSystem, type TransitHold } from "./gates.js";
+import { fcStart } from "./first-crossing.js";
+import { carriedItems } from "./bag.js";
+import { stakeCentsOfRuntime } from "./stake.js";
 
 // ---------------------------------------------------------------- map boot (WP-M2 owns this section)
 
@@ -381,6 +403,11 @@ export class Match {
   readonly objectives: Objectives;
   /** First-raid quest chains (first-raid.ts): idle without a first raider on the map. */
   readonly firstRaid: FirstRaid;
+  /** Hex world (WP-8): the gates of a tile room — channels, hops, arrivals, shields (sim/gates.ts). */
+  readonly gates: GateSystem;
+  /** Dog tags carried in through a gate: their room-local ref → the victim's and the killer's userIds (HW §7.6). */
+  private readonly extTags = new Map<string, { victim?: string; by?: string }>();
+  private extTagSeq = 0;
   /** Exit reports of every participant (humans are also emitted as `exit` events), in exit order. */
   readonly exitReports: PlayerExitReport[] = [];
 
@@ -518,6 +545,7 @@ export class Match {
       squads,
     });
     this.npcs = new NpcSystem(this);
+    this.gates = new GateSystem(this);
     if (opts.containerLoot && this.mode === "live") this.containers.allocatePool(opts.containerLoot);
 
     if (!opts.emptyWorld) this.setupWorld();
@@ -745,6 +773,12 @@ export class Match {
     rt.life = life;
     if (e.side) rt.side = e.side;
     if (e.creditedTiers) rt.creditedTiers = e.creditedTiers;
+    // Hex world (WP-8): the lobby entry is leg 0 of the session; the newcomer's flags; the session's guild snapshot.
+    rt.legNo = 0;
+    rt.sessionMsBefore = 0;
+    rt.victimKills = [];
+    rt.guildId = e.guildId ?? null;
+    if (e.gateFlags) s.gateFlags = e.gateFlags & 0xff;
     if (this.tile) s.extractMask = this.tileExtractMask(spawn, first);
     if (e.snapshot) this.loadLoadout(rt, e.snapshot);
     giveFreeKit(rt);
@@ -758,8 +792,327 @@ export class Match {
     this.peaceUntil = Math.max(this.peaceUntil, clock + NPC.PEACE_MS);
     this.mint.onArrival(rt);
     if (first) this.firstRaid.start(rt);
+    else if (e.firstCrossing && this.tile) fcStart(this, rt, null);
     this.updateCounters();
     return rt;
+  }
+
+  // ---------------------------------------------------------------- hops (WP-8, HW §7.5–§7.6)
+
+  /**
+   * Room B: a session that crossed a gate (the snapshot W handed over on arrive) — its parked index if it was here
+   * this cycle, a free arrival point of the gate facing A (sim/gates.ts arrivalPoint), the arrival shield, the gear,
+   * HP and magazines it carried, extracts armed by the session's time (EVAC.ARM_MS from the session's start), the
+   * cooldown GATE.COOLDOWN_MS, the tiers its budget credited (creditedTiers), `First crossing`. The leg's counters
+   * start at zero (the report of this room is only its leg). Stands idle (no client) until attachHuman.
+   */
+  arriveHuman(snap: TransitSnapshot): PlayerRuntime {
+    if (!this.world || !this.tile) throw new Error("arriveHuman: tile rooms only");
+    if (this.ended) throw new Error("arriveHuman: the map was wiped");
+    const { i, life } = this.takeIndex(snap.entryId);
+    if (i >= this.vision.n) throw new Error(`arriveHuman: runtime capacity ${this.vision.n} reached`);
+    this.wake();
+    const clock = this.clock;
+    const from = this.gates.views.find((v) => v.to === snap.fromTile) ?? this.gates.views[0];
+    const at = from ? this.gates.arrivalPoint(from, snap.partyId ?? "") : { x: this.map.width / 2, y: this.map.height / 2 };
+    const id = life ? `e${i}.${life}` : `e${i}`;
+    const p = new Player();
+    p.sessionId = id;
+    p.nickname = snap.nickname;
+    p.color = this.leastUsedColor();
+    p.skin = skinCode(snap.skin);
+    p.guild = snap.guild ?? "";
+    p.x = at.x;
+    p.y = at.y;
+    const cx = this.map.shape?.cx ?? this.map.width / 2;
+    const cy = this.map.shape?.cy ?? this.map.height / 2;
+    p.aim = Math.atan2(cy - at.y, cx - at.x);
+    p.hp = Math.max(1, Math.min(PLAYER.MAX_HP, snap.hp));
+    p.alive = true;
+    const s = new SelfState();
+    s.userId = snap.userId;
+    s.isBot = false;
+    s.side = 0;
+    // A raider who came through a gate sees every extract of the tile (HW §8.1).
+    s.extractMask = (1 << Math.min(8, this.map.extracts.length)) - 1;
+    s.enteredAt = clock;
+    s.extractArmAt = clock + Math.max(0, EVAC.ARM_MS - Math.max(0, snap.sessionMs));
+    s.gateFlags = snap.gateFlags & 0xff;
+    s.gateReadyAt = Math.max(1, Math.floor(clock + GATE.COOLDOWN_MS));
+    s.shieldUntil = Math.max(1, Math.floor(clock + GATE.SHIELD_MAX_MS));
+    const selfKey = selfKeyOf(i);
+    this.state.players.set(id, p);
+    this.state.self.set(selfKey, s);
+    const rt = newRuntime(id, i, selfKey, { userId: snap.userId, nickname: snap.nickname }, false, p, s, undefined);
+    rt.entryId = snap.entryId;
+    rt.enteredAtMs = clock;
+    rt.guest = snap.guest;
+    rt.level = snap.level;
+    rt.loadoutId = snap.loadoutId;
+    rt.partyId = snap.partyId ?? "";
+    rt.dropId = "";
+    rt.life = life;
+    rt.touch = snap.touch === true;
+    if (snap.side) rt.side = snap.side;
+    rt.creditedTiers = snap.creditedTiers;
+    rt.legNo = snap.legNo + 1;
+    rt.sessionMsBefore = Math.max(0, snap.sessionMs);
+    rt.victimKills = [];
+    rt.bossHits = [];
+    // GATE.MAX_ARRIVALS (HW §7.6 step 1): the session's arrivals so far and this one.
+    rt.arrivals = [...(snap.arrivals ?? []).slice(-63), arrivalKey(this.tile?.key ?? "", this.world?.cycleId ?? 0)];
+    rt.guildId = snap.guildId;
+    rt.arrivedSlot = from?.slot ?? -1;
+    for (const u of snap.fired ?? []) rt.firedUids.add(u);
+    this.loadTransitItems(rt, snap.items);
+    if (snap.active === "w1" || snap.active === "w2") s.active = snap.active;
+    fixActive(rt);
+    syncPublic(rt);
+    rt.idleSince = this.now();
+    rt.lastInputAt = rt.idleSince;
+    this.runtimes.set(id, rt);
+    this.placeRuntime(i, rt);
+    this.byUser.set(snap.userId, rt);
+    this.byEntry.set(snap.entryId, rt);
+    this.peaceUntil = Math.max(this.peaceUntil, clock + NPC.PEACE_MS);
+    this.mint.onArrival(rt);
+    if (snap.firstCrossing) fcStart(this, rt, snap.firstCrossing);
+    this.updateCounters();
+    return rt;
+  }
+
+  /** The snapshot's items into the slots: every unique has its web row in this room now (W moved it at the commit). */
+  private loadTransitItems(rt: PlayerRuntime, items: readonly TransitItem[]): void {
+    const s = rt.self.slots;
+    const equipFirst = [...items].sort((a, b) => Number(isBagKey(a.key as never) || a.key.startsWith("p")) - Number(isBagKey(b.key as never) || b.key.startsWith("p")));
+    for (const e of equipFirst) {
+      const d = itemDef(e.def);
+      const key = e.key;
+      const ok = d && isSlotKey(key) && accepts(key, d) && !s.get(key) && (!isBagKey(key) || bagKeys(bpLevelOf(s)).includes(key)) && (!d.unique || !!e.uid || (e.flags ?? 0) & ITEM_FLAGS.FREE);
+      if (!ok) {
+        console.error(`[match ${this.state.matchId}] arrival ${rt.entryId}: skipped ${e.def} at ${key}`);
+        continue;
+      }
+      let ref = "";
+      if (e.def === "junk_dogtag" && (e.victim || e.by)) {
+        ref = `x${++this.extTagSeq}`;
+        this.extTags.set(ref, { ...(e.victim ? { victim: e.victim } : {}), ...(e.by ? { by: e.by } : {}) });
+      }
+      const it = makeItem(e.def, { uid: e.uid, qty: e.qty, rarity: e.rarity, dur: e.dur, mag: e.mag, flags: e.flags ?? 0, label: e.label, lvl: e.lvl, ref });
+      if (e.uid && d!.unique && !((e.flags ?? 0) & ITEM_FLAGS.FREE) && !this.ledger.register(it, "loadout")) continue;
+      if (e.uid && (e.bound || e.mintClass === "worn" || e.origin === "first_raid")) this.boundUids.add(e.uid);
+      s.set(key, cloneItem(it));
+    }
+  }
+
+  /** The TransitSnapshot of `rt` crossing gate `slot` (HW §7.6: what B needs, nothing room-local). */
+  hopSnapshot(rt: PlayerRuntime, hopId: string, slot: EdgeSlot): TransitSnapshot {
+    const clock = this.clock;
+    const tier = this.tile?.tier ?? 1;
+    const items: TransitItem[] = [];
+    for (const { key, item } of carriedItems(rt)) {
+      // A first raider's crate find is never carried by anyone else (it is created for its owner only).
+      if (item.uid && this.ledger.known.get(item.uid)?.origin === "first_raid" && this.firstRaid.ownerOf(item.uid) !== rt) continue;
+      items.push(this.transitItem(rt, key, item));
+    }
+    const tierMs: [number, number, number, number] = [0, 0, 0, 0];
+    tierMs[tier - 1] = Math.max(0, clock - rt.enteredAtMs);
+    const heal = rt.self.healUntil > clock && (rt.self.healKind === "bandage" || rt.self.healKind === "medkit")
+      ? { kind: rt.self.healKind as "bandage" | "medkit", leftMs: Math.min(60_000, rt.self.healUntil - clock) }
+      : undefined;
+    const snap: TransitSnapshot = {
+      v: HOP.SNAPSHOT_V,
+      hopId,
+      entryId: rt.entryId,
+      legNo: rt.legNo ?? 0,
+      userId: rt.userId ?? "",
+      nickname: rt.nickname,
+      guildId: rt.guildId ?? null,
+      ...(rt.pub.guild ? { guild: rt.pub.guild } : {}),
+      ...(rt.side ? { side: rt.side } : {}),
+      level: rt.level,
+      guest: rt.guest,
+      loadoutId: rt.loadoutId,
+      ...(rt.partyId ? { partyId: rt.partyId } : {}),
+      ...(rt.pub.skin ? { skin: skinIdOf(rt.pub.skin) } : {}),
+      ...(rt.touch ? { touch: true } : {}),
+      fromTile: this.tile?.key ?? "",
+      fromSlot: slot,
+      sessionMs: Math.max(0, (rt.sessionMsBefore ?? 0) + clock - rt.enteredAtMs),
+      hp: rt.pub.hp,
+      ...(heal ? { heal } : {}),
+      ...(rt.self.active ? { active: rt.self.active } : {}),
+      items,
+      res: [],
+      ...(rt.destroyed.length > 0 ? { destroyed: rt.destroyed.map((it) => this.transitItem(rt, "", it)) } : {}),
+      ...(rt.firedUids.size > 0 ? { fired: [...rt.firedUids] } : {}),
+      creditedTiers: rt.creditedTiers ?? 0,
+      gateFlags: rt.self.gateFlags,
+      ...(rt.fc ? { firstCrossing: { step: rt.fc.step, opened: rt.fc.opened } } : {}),
+      ...(rt.arrivals && rt.arrivals.length > 0 ? { arrivals: rt.arrivals.slice(-64) } : {}),
+      leg: {
+        legNo: rt.legNo ?? 0,
+        matchId: this.state.matchId,
+        tileKey: this.tile?.key ?? "",
+        tier,
+        enteredAtMs: rt.enteredAtMs,
+        leftAtMs: clock,
+        stats: { ...rt.stats },
+        tierMs,
+        victims: [...rt.victims],
+        kills: [...(rt.victimKills ?? [])],
+        bossHits: [...(rt.bossHits ?? [])],
+        ...(rt.bossTrophies.size > 0 ? { bossTrophies: [...rt.bossTrophies] } : {}),
+      },
+      itemsHash: "",
+    };
+    snap.itemsHash = itemsHashOf(snap.items, snap.res);
+    return snap;
+  }
+
+  private transitItem(rt: PlayerRuntime, key: string, item: ItemLike): TransitItem {
+    const d = itemDef(item.def);
+    const origin = !item.uid ? "store" : (this.ledger.known.get(item.uid)?.origin ?? "loadout");
+    const out: TransitItem = {
+      key,
+      def: item.flags & ITEM_FLAGS.RATION ? rationDefOf(item.def) : item.def,
+      qty: item.qty,
+      rarity: item.rarity,
+      dur: item.dur,
+      origin: origin === "mint" || origin === "field" ? "mint" : origin === "first_raid" ? "first_raid" : origin === "minted" ? "alpha" : item.uid ? "loadout" : "store",
+    };
+    if (item.uid) out.uid = item.uid;
+    if (item.mag) out.mag = item.mag;
+    if (item.flags & ~ITEM_FLAGS.RATION) out.flags = item.flags & ~ITEM_FLAGS.RATION;
+    if (item.label) out.label = item.label;
+    if (item.lvl) out.lvl = item.lvl;
+    if (d?.id === "junk_dogtag" && item.ref) {
+      const tag = this.tagOf(item.ref);
+      if (tag.victim) out.victim = tag.victim;
+      if (tag.by) out.by = tag.by;
+    }
+    if (item.uid && this.boundUids.has(item.uid)) out.bound = true;
+    if (item.uid && (origin === "mint" || origin === "field")) {
+      const info = this.mint.info.get(item.uid);
+      if (info) {
+        if (info.by === undefined) this.mint.onPick(rt, item);
+        out.src = info.src;
+        out.mintClass = info.cls ?? "worn";
+        if (info.by) out.foundBy = info.by;
+        if (info.entry) out.foundEntryId = info.entry;
+        out.foundTier = info.tier;
+        if (info.atMs !== undefined) out.foundAtMs = info.atMs;
+      }
+    }
+    return out;
+  }
+
+  /** victim / killer userIds of a dog tag ref: a runtime of this room, or a tag carried in through a gate. */
+  private tagOf(ref: string): { victim?: string; by?: string } {
+    const v = this.tagRefs.get(ref);
+    if (v) return { ...(v.userId ? { victim: v.userId } : {}), ...(v.killerUserId ? { by: v.killerUserId } : {}) };
+    return this.extTags.get(ref) ?? {};
+  }
+
+  /**
+   * The freeze (HW §7.6 step 4): the raider leaves the simulation and the rejoin maps — hidden, unhurt, no input
+   * (sim/gates.ts hiddenNow) — while A commits. The index stays its own.
+   */
+  freezeForHop(rt: PlayerRuntime, hold: TransitHold): void {
+    rt.transit = hold;
+    rt.vx = 0;
+    rt.vy = 0;
+    rt.queue.length = 0;
+    rt.pendingThrow = null;
+    rt.triggerHeld = false;
+    rt.pressPending = false;
+    closeSearch(this, rt, "left");
+    cancelReload(rt);
+    cancelHeal(rt);
+    rt.self.extractId = "";
+    rt.self.extractStartedAt = 0;
+    if (rt.userId && this.byUser.get(rt.userId) === rt) this.byUser.delete(rt.userId);
+    if (rt.entryId && this.byEntry.get(rt.entryId) === rt) this.byEntry.delete(rt.entryId);
+  }
+
+  /** W refused the commit / the abort landed: the raider stands at the gate again (HW §7.6 step 6, 409). */
+  unfreezeFromHop(rt: PlayerRuntime): void {
+    rt.transit = null;
+    if (!rt.pub.alive) return;
+    if (rt.userId) this.byUser.set(rt.userId, rt);
+    if (rt.entryId) this.byEntry.set(rt.entryId, rt);
+  }
+
+  /**
+   * W committed (HW §7.6 step 6, 200): the uids the raider carries resolve `transferred` (H3: one resolution each),
+   * the runtime leaves for good, its index is parked for its entry (HW §7.8), the client gets TRANSIT and close 4106.
+   */
+  transferOut(rt: PlayerRuntime, msg: TransitMsg): void {
+    rt.transit = null;
+    // The room already ended (its end report listed the raider in `inflight` and resolved what it carried): only the
+    // client is told where it goes.
+    if (this.ended) {
+      if (rt.userId) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+      return;
+    }
+    const carried = carriedItems(rt).map((c) => c.item);
+    for (const it of carried) this.ledger.resolve(it, "transferred");
+    // A room key carried off this tile is junk elsewhere: its locked room frees the stash reserve.
+    this.objectives.onKeysGone(carried);
+    rt.self.slots.clear();
+    rt.hopped = true;
+    rt.pub.alive = false;
+    rt.self.gateChannelAt = 0;
+    rt.self.gateChannelSlot = -1;
+    this.vision.clearRow(rt.rosterIndex);
+    this.parkHuman(rt);
+    if (rt.userId) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+    this.updateCounters();
+  }
+
+  /** The MIA report of a frozen raider's leg (MatchEndReport.inflight: W uses it if the hop stays reserved). */
+  inflightReport(rt: PlayerRuntime): PlayerExitReport {
+    const lost = carriedItems(rt).map((c) => c.item).filter((it) => !(it.flags & ITEM_FLAGS.FREE));
+    return {
+      matchId: this.state.matchId,
+      userId: rt.userId ?? "",
+      exit: "mia",
+      atMs: this.clock,
+      kills: rt.self.kills,
+      level: rt.level,
+      extracted: [],
+      lost: lost.map(toSettled),
+      destroyed: rt.destroyed.map(toSettled),
+      stats: { ...rt.stats },
+      entryId: rt.entryId,
+      enteredAtMs: rt.enteredAtMs,
+      victims: [...rt.victims],
+      ...this.legFields(rt),
+    };
+  }
+
+  /** The leg part of an exit report of a tile room (HW §7.5). */
+  private legFields(rt: PlayerRuntime): Partial<PlayerExitReport> {
+    if (!this.tile) return {};
+    const tierMs: [number, number, number, number] = [0, 0, 0, 0];
+    tierMs[this.tile.tier - 1] = Math.max(0, this.clock - rt.enteredAtMs);
+    return {
+      legNo: rt.legNo ?? 0,
+      tierMs,
+      victimKills: [...(rt.victimKills ?? [])],
+      bossHits: [...(rt.bossHits ?? [])],
+      ...(rt.fc ? { firstCrossing: rt.fc.step } : {}),
+    };
+  }
+
+  /** A human can stand at (x, y): inside the hexagon, off every MOVE solid. */
+  standable(x: number, y: number): boolean {
+    return inHex(x, y) && circleIsFree(this.idx, x, y, PLAYER.RADIUS, SOLID.MOVE);
+  }
+
+  /** A stake reading for the gates (sim/stake.ts). */
+  stakeOf(rt: PlayerRuntime): number {
+    return stakeCentsOfRuntime(this, rt);
   }
 
   /** The newest runtime of `userId` (alive or not). */
@@ -1154,7 +1507,7 @@ export class Match {
 
   enqueueInput(id: string, raw: unknown): boolean {
     const rt = this.runtimes.get(id);
-    if (!rt || !rt.pub.alive || this.ended) return false;
+    if (!rt || !rt.pub.alive || this.ended || rt.transit) return false;
     const input = sanitizeInput(raw);
     if (!input || input.seq <= rt.lastQueuedSeq) return false;
     rt.lastQueuedSeq = input.seq;
@@ -1279,6 +1632,9 @@ export class Match {
 
   /** INV_MOVE. Returns the error code (also sent as INV_ERR) or null on success. */
   invMove(id: string, msg: InvMoveMsg): InvErrCode | null {
+    // HW §7.3: the inventory is frozen while the gate channel runs.
+    const frozen = this.runtimes.get(id);
+    if (frozen && this.gates.inventoryFrozen(frozen)) return this.invErr(frozen, "crossing", msg.key);
     // Takes from a search session live in containers.ts (one API for the room, scripted humans and tests).
     if (msg.from === "loot") return invTakeOp(this, id, msg);
     const rt = this.actor(id);
@@ -1293,6 +1649,8 @@ export class Match {
 
   /** INV_TAKE_ALL from the current search session (one rate token for the whole batch). */
   invTakeAll(id: string): InvErrCode | null {
+    const frozen = this.runtimes.get(id);
+    if (frozen && this.gates.inventoryFrozen(frozen)) return this.invErr(frozen, "crossing");
     return invTakeAllOp(this, id);
   }
 
@@ -1300,6 +1658,7 @@ export class Match {
   invDrop(id: string, msg: InvDropMsg): InvErrCode | null {
     const rt = this.actor(id);
     if (!rt) return "dead";
+    if (this.gates.inventoryFrozen(rt)) return this.invErr(rt, "crossing", msg.key);
     if (!takeOpToken(rt, this.clock)) return this.invErr(rt, "rate");
     // Bounded ground (security audit): past GROUND_DROPS_PER_USER only a drop that joins one of the
     // user's own piles is accepted (FREE items vanish and never count).
@@ -1343,7 +1702,19 @@ export class Match {
   private actor(id: string): PlayerRuntime | undefined {
     if (this.ended) return undefined;
     const rt = this.runtimes.get(id);
-    return rt?.pub.alive ? rt : undefined;
+    return rt?.pub.alive && !rt.transit ? rt : undefined;
+  }
+
+  /** C2S.GATE (sim/gates.ts): start the channel of `slot`. */
+  gateStart(id: string, slot: unknown, mapHash: unknown): void {
+    const rt = this.actor(id);
+    if (rt && typeof slot === "number" && Number.isInteger(slot)) this.gates.start(rt, slot, mapHash);
+  }
+
+  /** C2S.READY (sim/gates.ts): the client drew this room. */
+  gateReady(id: string): void {
+    const rt = this.runtimes.get(id);
+    if (rt && !rt.isNpc) this.gates.ready(rt);
   }
 
   // ---------------------------------------------------------------- simulation
@@ -1392,6 +1763,7 @@ export class Match {
     for (const rt of this.ordered) if (rt.pub.alive) autoPickup(this, rt);
 
     stepExtraction(this);
+    this.gates.step();
     if (this.world && this.clock >= this.nextWorldTickAt) {
       this.nextWorldTickAt = this.clock + WORLD_TICK_MS;
       this.worldTick();
@@ -1559,10 +1931,11 @@ export class Match {
     const settle = (it: ItemLike): SettledItem => {
       const out = toSettled(it);
       if (it.def === "junk_dogtag" && it.ref) {
-        const v = this.tagRefs.get(it.ref);
-        if (v?.userId) out.victim = v.userId;
-        // D22: the killer's userId (full tag price only for them; the web applies NON_KILLER_MULT).
-        if (v?.killerUserId) out.by = v.killerUserId;
+        // D22: the killer's userId (full tag price only for them; the web applies NON_KILLER_MULT). A tag carried in
+        // through a gate names them by userId (WP-8, HW §7.6 «Жетоны»).
+        const tag = this.tagOf(it.ref);
+        if (tag.victim) out.victim = tag.victim;
+        if (tag.by) out.by = tag.by;
       }
       return out;
     };
@@ -1585,6 +1958,8 @@ export class Match {
       report.victims = [...rt.victims];
     }
     if (rt.touch) report.touch = true;
+    // Hex world (WP-8, HW §7.5): this room's leg of the session (W sums the legs).
+    if (this.tile && rt.entryId) Object.assign(report, this.legFields(rt));
     attachTelemetry(this, rt, report); // WP-13 (GS §8.3 A-11): the entry's telemetry counters
     const firstRaid = this.firstRaid.onLeave(rt, exit);
     if (firstRaid !== undefined) report.firstRaid = firstRaid;
@@ -1690,7 +2065,14 @@ export class Match {
       }
       timeoutPlayer(this, rt);
     }
-    for (const rt of this.ordered) if (rt.pub.alive) timeoutPlayer(this, rt, exit);
+    // Hex world (HW §7.6): a raider frozen in a gate is not turned MIA here — W decides by its hop (the end's inflight);
+    // what it carries leaves this room's ledger as `transferred` (W moves it to B, or destroys / returns it).
+    const inflight = this.gates.inflight();
+    for (const rt of this.ordered) {
+      if (!rt.pub.alive || !rt.transit) continue;
+      for (const it of carriedItems(rt).map((c) => c.item)) this.ledger.resolve(it, "transferred");
+    }
+    for (const rt of this.ordered) if (rt.pub.alive && !rt.transit) timeoutPlayer(this, rt, exit);
     this.bullets = [];
     this.grenades = [];
     // Every exit report goes out before the end report (the web's end sweep relies on it).
@@ -1707,7 +2089,7 @@ export class Match {
     }
     // Participants are humans only (v5); NPC totals ride in npcSummary. A tile room lists the runtimes whose
     // index was reused too (settlementRuntimes).
-    const participants = this.settlementRuntimes().filter((rt) => !rt.isNpc).map((rt) => ({
+    const participants = this.settlementRuntimes().filter((rt) => !rt.isNpc && !rt.hopped && !rt.transit).map((rt) => ({
       userId: rt.userId,
       nickname: rt.nickname,
       isBot: false,
@@ -1732,6 +2114,7 @@ export class Match {
       report.entries = this.ordered.filter((rt) => !rt.isNpc && rt.entryId).map((rt) => rt.entryId);
       report.expired = this.expired.map(toSettled);
       if (this.mint.enabled) report.mint = this.mint.summary();
+      if (inflight.length > 0) report.inflight = inflight;
     }
     this.report = report;
     this.emit({
@@ -1967,4 +2350,10 @@ export function capSquads(squads: readonly NpcSquadSpawn[], cap: number): NpcSqu
     left -= members;
   }
   return out;
+}
+
+/** The cosmetic skin id of a Player.skin code (pass.ts SKIN_CODES), for the TransitSnapshot. */
+function skinIdOf(code: number): string {
+  for (const [id, c] of Object.entries(SKIN_CODES)) if (c === code) return id;
+  return "";
 }

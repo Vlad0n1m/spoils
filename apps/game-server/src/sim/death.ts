@@ -20,7 +20,7 @@
  * whose contents go through the searchers' loot entry k<id> (containers.ts).
  */
 
-import { BREAK_CHANCE_ON_DEATH, DOG_TAG, ITEM_FLAG, NPC, NPC_ROLE, SoundKind, partyMates, type ItemLike, type KillWeapon } from "@extract/shared";
+import { BREAK_CHANCE_ON_DEATH, DOG_TAG, ITEM_FLAG, NPC, NPC_ROLE, STEPPE_BUDGET, SoundKind, bossLifeId, partyMates, type ItemLike, type KillWeapon, type TileTier } from "@extract/shared";
 import { cancelHeal, cancelReload } from "./actions.js";
 import { carriedItems, clearSlots, syncPublic } from "./bag.js";
 import { grantBossTrophies } from "./boss-fight.js";
@@ -32,6 +32,7 @@ import { emitSound } from "./sound.js";
 import { creditRaidXp, pvpLikelyRanked } from "./xp.js";
 import type { PlayerRuntime } from "./types.js";
 import { tagRefOf } from "./runtime-ids.js";
+import { stakeCentsOfRuntime } from "./stake.js";
 
 export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | null, weapon: KillWeapon | ""): void {
   const p = rt.pub;
@@ -62,6 +63,15 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
         // Boss trophy (boss-fight.ts): the killer and their party mates who damaged it.
         const kind = m.npcs.info(rt)?.kind;
         if (kind) grantBossTrophies(rt, kind, killer);
+        // The boss life this leg killed (GS P-6, HW §7.5 raid_boss_hits): share 1 until WP-10's damage shares — the
+        // Steppe adapter's reading of a kill; W merges the legs' hits by bossId (one life — one hit).
+        (killer.bossHits ??= []).push({
+          bossId: bossLifeId(m.state.matchId, rt.id),
+          ...(kind ? { kind } : {}),
+          tier: (m.tile?.tier ?? STEPPE_BUDGET.TIER) as TileTier,
+          dmgBps: 10_000,
+        });
+        if (killer.exitReport && m.tile) killer.exitReport.bossHits = [...killer.bossHits];
       } else {
         killer.stats.npcKills++;
         if (p.role === NPC_ROLE.GUARD) {
@@ -77,6 +87,19 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
       if (!rt.isNpc && rt.userId) {
         rt.killerUserId = killer.userId;
         killer.victims.push(rt.userId);
+        // WP-8 (GS P-7, HW §7.5): the victim's session and the kill time ride in the killer's report (raid_kills),
+        // with the victim's stake now (its gear is still on it) and its time on the map and damage.
+        if (m.tile) {
+          (killer.victimKills ??= []).push({
+            victimUserId: rt.userId,
+            ...(rt.entryId ? { victimEntryId: rt.entryId } : {}),
+            atMs: m.clock,
+            tier: m.tile.tier,
+            victimStakeCents: stakeCentsOfRuntime(m, rt),
+            victimOnMapMs: Math.max(0, (rt.sessionMsBefore ?? 0) + m.clock - rt.enteredAtMs),
+            victimDmgDealt: Math.max(0, Math.round(rt.stats.dmgDealt)),
+          });
+        }
         // In-raid estimate only (the web makes the real ranked check at settlement).
         if (pvpLikelyRanked(killer, rt)) creditRaidXp(m, killer, "pvp", killer.self.kills);
       }
@@ -87,6 +110,7 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
       killer.exitReport.kills = killer.self.kills;
       killer.exitReport.stats = { ...killer.stats };
       if (killer.exitReport.victims) killer.exitReport.victims = [...killer.victims];
+      if (killer.exitReport.victimKills) killer.exitReport.victimKills = [...(killer.victimKills ?? [])];
     }
     if (killer.outcome) {
       killer.outcome = { ...killer.outcome, kills: killer.self.kills };

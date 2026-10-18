@@ -97,7 +97,17 @@ export const worldEventsView = {
   channel: null as "unlock" | "crack" | null,
   /** Written by the first-raid quest system (quest-marks.ts) every frame; empty off the chain. */
   quest: [] as QuestMarkView[],
+  /**
+   * Hex world (WP-8, HW §7.1 «Gate watch»): while the local raider's arrival shield holds, the strangers who stood
+   * at its gate (EventsMsg.gw, written by gates-system.ts); each fades at `until` (performance.now()).
+   */
+  gateWatch: [] as Array<{ x: number; y: number; until: number }>,
 };
+
+/** A Gate watch dot lives this long after the server's last word about it (it repeats every second). */
+export const GATE_WATCH_MARK_MS = 1_600;
+/** Gate watch dots: a stranger at the gate — not an enemy marker, not a fight. */
+export const GATE_WATCH_COLOR = 0xffd166;
 
 /** Fight markers live this long on the minimap. */
 export const FIGHT_MARK_MS = 2_600;
@@ -113,6 +123,7 @@ export function resetWorldEventsView(): void {
   worldEventsView.clues = [];
   worldEventsView.locks = [];
   worldEventsView.quest = [];
+  worldEventsView.gateWatch = [];
 }
 
 /** Keep the decoded heat in sync with BattleState.heat (decoded only when it changes). */
@@ -143,6 +154,17 @@ function clampMini(px: number, py: number, base: number, inset: number): { x: nu
   const inside = px >= 0 && px <= base && py >= 0 && py <= base;
   if (inside) return { x: px, y: py, edge: false };
   return { x: Math.max(inset, Math.min(base - inset, px)), y: Math.max(inset, Math.min(base - inset, py)), edge: true };
+}
+
+/**
+ * The Gate watch dots of the minimap window `win` (HW §7.1): the live marks of worldEventsView.gateWatch (expired ones
+ * dropped from the view) in minimap pixels, clamped to an edge pip when outside the window.
+ */
+export function gateWatchDots(win: Win, base: number, nowMs: number): Array<{ x: number; y: number; edge: boolean }> {
+  const v = worldEventsView;
+  v.gateWatch = v.gateWatch.filter((w) => w.until > nowMs);
+  const s = base / win.w;
+  return v.gateWatch.map((w) => clampMini((w.x - win.x) * s, (w.y - win.y) * s, base, 6));
 }
 
 /** Minimap layer: drop circles / crates, hot POIs and fight bursts, redrawn every frame. */
@@ -209,6 +231,11 @@ export class MinimapWorldMarks {
         g.moveTo(p.x - r, p.y - r).lineTo(p.x + r, p.y + r).moveTo(p.x + r, p.y - r).lineTo(p.x - r, p.y + r).stroke({ width: 2.2, color: FIGHT_COLOR, alpha: life });
         g.circle(p.x, p.y, r + 3 + (1 - life) * 6).stroke({ width: 1.5, color: FIGHT_COLOR, alpha: 0.6 * life });
       }
+    }
+
+    // Gate watch (HW §7.1): who stood at the arrival gate, while the shield holds — hollow dots, an edge pip outside.
+    for (const p of gateWatchDots(win, base, nowMs)) {
+      g.circle(p.x, p.y, 5).stroke({ width: 3.5, color: 0x111111, alpha: 0.7 }).circle(p.x, p.y, 5).stroke({ width: 2, color: GATE_WATCH_COLOR, alpha: 0.95 });
     }
 
     // First raid: the quest's marks on top, an edge pip when outside the window.

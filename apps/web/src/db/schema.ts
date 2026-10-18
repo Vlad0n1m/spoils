@@ -13,6 +13,9 @@ import type {
   SanctionKind,
   SettledItem,
   XpLine,
+  HopCommitted,
+  TransitLeg,
+  TransitSnapshot,
 } from "@extract/shared";
 import {
   pgTable,
@@ -150,6 +153,8 @@ export const users = pgTable(
     feedHideName: boolean("feed_hide_name").notNull().default(false),
     // --- WP-7 --- (migration 034, HW §5.3): the world server the player picked in the lobby (world_servers.id).
     worldServer: text("world_server"),
+    // --- WP-8 --- (migration 035, HW §8.5): `First crossing` done and its bound evac flare granted (once a player).
+    firstCrossingAt: timestamp("first_crossing_at", { withTimezone: true }),
   },
   (t) => ({
     emailIdx: uniqueIndex("users_email_idx").on(t.email),
@@ -778,6 +783,18 @@ export const pvpKills = pgTable(
     cycleId: integer("cycle_id"),
     ranked: boolean("ranked").notNull(),
     at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+    // --- WP-8 --- (migration 035, HW §7.5, GS P-7): the guild snapshots of the killer's and the victim's sessions
+    // (raid_entries.guild_id), the victim's session, its stake and damage, the tile and the kill time (raid_kills).
+    killerGuildId: uuid("killer_guild_id"),
+    victimGuildId: uuid("victim_guild_id"),
+    victimEntryId: uuid("victim_entry_id"),
+    victimStakeCents: integer("victim_stake_cents"),
+    victimDmg: integer("victim_dmg"),
+    tileKey: text("tile_key"),
+    tier: smallint("tier"),
+    killedAt: timestamp("killed_at", { withTimezone: true }),
+    /** The killer's leg of the kill (raid_kills.leg_no; null: a Steppe or pre-WP-8 exit). */
+    legNo: smallint("leg_no"),
   },
   (t) => ({
     pair: index("pvp_kills_pair_idx").on(t.killerId, t.victimId, t.at),
@@ -3134,6 +3151,126 @@ export const worldFillSamples = pgTable(
   },
   (t) => ({
     pk: primaryKey({ columns: [t.worldId, t.at] }),
+  }),
+);
+
+// --- WP-8 --- (migration 035; docs/HEX_WORLD.md §7.5–§7.6, §14): the exactly-once hop through a gate.
+
+/**
+ * One hop of a session from room A to room B (lib/inventory/hop.ts): reserved → committed → arrived, or reserved →
+ * aborted / expired. Only the commit moves items and the session; hop_id is the key of every call. `snapshot` — the
+ * TransitSnapshot the commit stored (B gets it once, on arrive); `response` — the commit's answer (a repeat, a late
+ * abort and the rejoin read it). A tombstone (state aborted, to_match null) is an abort of a reserve W never saw.
+ */
+export const raidHops = pgTable(
+  "raid_hops",
+  {
+    hopId: uuid("hop_id").primaryKey(),
+    entryId: uuid("entry_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    worldId: text("world_id"),
+    /** The session's leg in A (raid_entries.leg_no at the reserve). */
+    legNo: smallint("leg_no").notNull().default(0),
+    fromMatch: uuid("from_match").notNull(),
+    toMatch: uuid("to_match"),
+    fromTile: text("from_tile"),
+    toTile: text("to_tile"),
+    slot: smallint("slot"),
+    partyId: uuid("party_id"),
+    side: text("side"),
+    kitCents: integer("kit_cents").notNull().default(0),
+    state: text("state").$type<"reserved" | "committed" | "arrived" | "aborted" | "expired">().notNull(),
+    reservedAt: timestamp("reserved_at", { withTimezone: true }).defaultNow().notNull(),
+    committedAt: timestamp("committed_at", { withTimezone: true }),
+    arrivedAt: timestamp("arrived_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    /** "client" (the transit ticket's join) | "server" (B claimed it after HOP.ARRIVE_GRACE_MS). */
+    arrivedBy: text("arrived_by"),
+    snapshot: jsonb("snapshot").$type<TransitSnapshot>(),
+    response: jsonb("response").$type<HopCommitted>(),
+    itemsHash: text("items_hash"),
+    reason: text("reason"),
+  },
+  (t) => ({
+    /** HW §7.6: one open hop per session — two gates at once get `busy`. */
+    oneOpen: uniqueIndex("raid_hops_one_open").on(t.entryId).where(sql`state in ('reserved', 'committed')`),
+    from: index("raid_hops_from_idx").on(t.fromMatch, t.state),
+    to: index("raid_hops_to_idx").on(t.toMatch, t.state),
+    entry: index("raid_hops_entry_idx").on(t.entryId, t.reservedAt),
+    stateKnown: check("raid_hops_state", sql`${t.state} in ('reserved', 'committed', 'arrived', 'aborted', 'expired')`),
+  }),
+);
+
+/** One leg of a session (its stay in one room): onMapMs = Σ (left_at − entered_at) by W's clock (HW §7.5). */
+export const raidLegs = pgTable(
+  "raid_legs",
+  {
+    entryId: uuid("entry_id").notNull(),
+    legNo: smallint("leg_no").notNull(),
+    matchId: uuid("match_id").notNull(),
+    tileKey: text("tile_key"),
+    tier: smallint("tier"),
+    /** The hop that opened this leg (null: the lobby entry). */
+    hopId: uuid("hop_id"),
+    enteredAt: timestamp("entered_at", { withTimezone: true }).notNull(),
+    leftAt: timestamp("left_at", { withTimezone: true }),
+    /** The hop that closed it (null: the final leg, or still open). */
+    leftHopId: uuid("left_hop_id"),
+    /** TransitLeg of a closed leg (stats, tierMs, kills, boss hits, telemetry). */
+    leg: jsonb("leg").$type<TransitLeg>(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.entryId, t.legNo] }),
+    match: index("raid_legs_match_idx").on(t.matchId),
+  }),
+);
+
+/** Every kill of every leg (GS P-7 reads the victim's session and the kill time from here, never guesses). */
+export const raidKills = pgTable(
+  "raid_kills",
+  {
+    entryId: uuid("entry_id").notNull(),
+    legNo: smallint("leg_no").notNull(),
+    seq: smallint("seq").notNull(),
+    killerId: uuid("killer_id").notNull(),
+    victimId: uuid("victim_id").notNull(),
+    victimEntryId: uuid("victim_entry_id"),
+    matchId: uuid("match_id").notNull(),
+    tileKey: text("tile_key"),
+    tier: smallint("tier"),
+    /** Room clock of the kill. */
+    atMs: integer("at_ms").notNull().default(0),
+    victimStakeCents: integer("victim_stake_cents").notNull().default(0),
+    victimOnMapMs: integer("victim_on_map_ms").notNull().default(0),
+    victimDmg: integer("victim_dmg").notNull().default(0),
+    /** W's time of the kill (the room's start + at_ms). */
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.entryId, t.legNo, t.seq] }),
+    victim: index("raid_kills_victim_idx").on(t.victimId, t.at),
+  }),
+);
+
+/**
+ * The bosses every leg hit (HW §7.5 «урон по боссам — строки (entry_id, leg_no, boss_id)», GS P-6): the boss's life
+ * (LegBossHit.bossId), its tier and the session's damage share in basis points. The season's boss row merges a session's
+ * rows by boss_id (one boss life — one hit, the highest share): a boss two legs list never counts twice.
+ */
+export const raidBossHits = pgTable(
+  "raid_boss_hits",
+  {
+    entryId: uuid("entry_id").notNull(),
+    legNo: smallint("leg_no").notNull(),
+    bossId: text("boss_id").notNull(),
+    matchId: uuid("match_id").notNull(),
+    kind: text("kind"),
+    tier: smallint("tier").notNull(),
+    dmgBps: integer("dmg_bps").notNull().default(0),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.entryId, t.legNo, t.bossId] }),
   }),
 );
 
