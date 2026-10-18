@@ -83,15 +83,16 @@ ASSETS: list[Asset] = [
     *[A(RAW / f"base-l{l}.png", f"guild/base-l{l}.webp", "key", 384) for l in (1, 3, 5, 8)],
     A(GUILD_RAW / "base_fortress.png", "guild/base_fortress.webp", "key", 384),
     A(GUILD_RAW / "base_oasis.png", "guild/base_oasis.webp", "key", 384),
-    # The oil event yard (raid; the renderer is WP-10's): the ground decal at the yard's centre and the pumpjack.
-    A(RAW / "yard-oil.png", "hex/yard-oil.webp", "crop", 1024, quality=80),
-    A(RAW / "prop-pumpjack-top.png", "hex/prop-pumpjack-top.webp", "key", 512, aspect=True, hole_max=0.01),
-    # The other event yards (ART-finish, 19.10): the ground decal of each kind (game/yard-art.ts YARD_GROUND) and
+    # The event yards but oil (ART-finish, 19.10): the ground decal of each kind (game/yard-art.ts YARD_GROUND) and
     # the decals of HW §6.6 over it (yardDecals: crash debris along the trail and at the terminals, the convoy's
-    # tire tracks along its road; the water puddles reuse the map's own sprites/puddle.png).
+    # tire tracks along its road; the water puddles reuse the map's own sprites/puddle.png). Before the oil yard, so
+    # the rows WP-10 adds after the pumpjack (its event objects) merge without a conflict.
     *[A(RAW / f"yard-{k}.png", f"hex/yard-{k}.webp", "ground", 1024, quality=80) for k in ("water", "scrap", "crash", "vault", "lab", "convoy")],
     A(RAW / "decal-crash-debris.png", "hex/decal-crash-debris.webp", "key", 512, aspect=True, hole_max=0.01),
     A(RAW / "decal-tire-tracks.png", "hex/decal-tire-tracks.webp", "strip", 512, quality=80),
+    # The oil event yard (raid; the renderer is WP-10's): the ground decal at the yard's centre and the pumpjack.
+    A(RAW / "yard-oil.png", "hex/yard-oil.webp", "crop", 1024, quality=80),
+    A(RAW / "prop-pumpjack-top.png", "hex/prop-pumpjack-top.webp", "key", 512, aspect=True, hole_max=0.01),
 ]
 
 CORE = 26  # max channel above this = the art, not the background

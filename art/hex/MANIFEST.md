@@ -84,12 +84,12 @@ scipy scripts/hex-art-wire.py`; `--only <имя файла>` — один, `--pr
 | `key-t2…t4` | `sprites/key_t2…t4.png` 128 | key | ключи тайлов T2–T4 и ключи комнат Степи того же тира (заменили прежние) |
 | `base-l1/l3/l5/l8` | `sprites/guild/base-l1…l8.webp` 384 | key | вкладка Base: L1–2, L3–4, L5–7, L8 |
 | `base_fortress`, `base_oasis` (`art/raw/guild/`) | `sprites/guild/base_*.webp` 384 | key | виды базы B-7 (`guild-designs.ts`, `art: false` снят) |
-| `yard-oil` | `sprites/hex/yard-oil.webp` 1024 | crop | земля двора нефти — круглая декаль с мягким краем в альфе, 2 048 мировых px на насосе (ART-finish; рендер — WP-10) |
-| `prop-pumpjack-top` | `sprites/hex/prop-pumpjack-top.webp` 512×249 | key | насос сверху на силосе (рендер — WP-10) |
 | `yard-water/scrap/crash/vault/lab/convoy` | `sprites/hex/yard-<вид>.webp` 1024 | ground | земля дворов остальных видов — та же декаль 2 048 мировых px на точке вида (`YARD_GROUND`; рендер — WP-10) |
 | `decal-crash-debris` | `sprites/hex/decal-crash-debris.webp` 512×257 | key (по пропорции) | след падения к воронке (480 мировых px, повёрнут вдоль следа) и обломки у терминалов (320) — `yardDecals()` |
 | `decal-tire-tracks` | `sprites/hex/decal-tire-tracks.webp` 512×256 | strip | колея конвоя по `convoyPath`, куски встык, 1 мировой px на тексель, поворот по участку — `yardDecals()` |
 | — (`sprites/puddle.png` карты) | `sprites/puddle.png` 192 | — | лужи у вентилей двора воды — `yardDecals()` |
+| `yard-oil` | `sprites/hex/yard-oil.webp` 1024 | crop | земля двора нефти — круглая декаль с мягким краем в альфе, 2 048 мировых px на насосе (ART-finish; рендер — WP-10) |
+| `prop-pumpjack-top` | `sprites/hex/prop-pumpjack-top.webp` 512×249 | key | насос сверху на силосе (рендер — WP-10) |
 | `gate-decal` | — | — | WP-8 (`sprites/gate_decal.png` в его ветке) |
 
 ## Промпты (последняя версия, по которой сделан файл)
