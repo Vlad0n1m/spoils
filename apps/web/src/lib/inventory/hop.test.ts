@@ -836,6 +836,36 @@ describe("rejoin by the hop's state (HW §7.6 step 10)", () => {
   });
 });
 
+describe("the snapshot W stores for B carries W's own bound (HW §10.2, §10.8)", () => {
+  test("a find bound at the commit (past the daily tradable soft cap) and a bound loadout row reach B bound; a tradable find stays unbound", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    await db.execute(sql`update items set bound = true where id = ${p.armor}`);
+    const e = await enter(p, a);
+    // The player's tradable finds of today are at BUDGET.DAILY_TRADABLE_SOFT_CAP already.
+    for (let i = 0; i < 40; i++) {
+      await db.execute(sql`insert into items (id, def_id, rarity, durability, state, owner_id, origin, found_by, found_at, mint_class)
+        values (${randomUUID()}, 'smg', 1, 100, 'in_stash', ${p.userId}, 'mint', ${p.userId}, ${new Date(NOW - 60_000)}, 'tradable')`);
+    }
+    const capped = randomUUID();
+    const items: TransitItem[] = [
+      ...gear(p).map((i) => (i.uid === p.armor ? { ...i, bound: true } : i)),
+      { key: "b0", uid: capped, def: "smg", qty: 1, rarity: 2, dur: 100, origin: "mint", src: "mint", mintClass: "tradable", foundBy: p.userId, foundEntryId: e, foundTier: 1, foundAtMs: 2 * MIN },
+    ];
+    const h = await hop(p, e, a, b, 0, items, NOW, false);
+    assert.equal((await itemRow(capped)).bound, true, "W bound the find past the soft cap");
+    const arr = await arriveHop(db, { hopId: h.hopId, matchId: b.matchId, by: "client" }, NOW + 4_000);
+    assert.equal(arr.res.status, "arrived");
+    const got = arr.res.status === "arrived" ? arr.res.snapshot.items : [];
+    const byUid = new Map(got.filter((i) => i.uid).map((i) => [i.uid!, i]));
+    assert.equal(byUid.get(capped)?.bound, true, "B learns the find is bound");
+    assert.equal(byUid.get(p.armor)?.bound, true);
+    assert.equal(byUid.get(p.rifle)?.bound, undefined);
+    assert.ok(got.every((i) => i.origin === "loadout" || i.origin === "store"));
+    assert.equal(arr.res.status === "arrived" ? itemsHashOf(got) === arr.res.snapshot.itemsHash : false, true);
+  });
+});
+
 describe("reserve refusals with their numbers (HW §7.2, §7.4, §8.5)", () => {
   test("kit_light have/need into T3; a guest never passes", async () => {
     await hostAssignment(db, { host: HOST, world: W, digest: META.worldDigest }, NOW);

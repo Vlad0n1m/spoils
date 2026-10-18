@@ -444,6 +444,17 @@ function utcDayOf(now: number): Date {
   return new Date(Math.floor(now / 86_400_000) * 86_400_000);
 }
 
+/**
+ * A snapshot line as W stores it for B after the commit: every unique has its row in B now (origin `loadout`), and its
+ * `bound` is the row's — a find created at this commit may have been bound by W (the daily soft cap), which A could not
+ * know; B builds its bound set (stake, find classes) from this flag.
+ */
+function keptItem(it: TransitItem, bound: boolean): TransitItem {
+  const { bound: _b, ...rest } = it;
+  void _b;
+  return { ...rest, origin: "loadout", ...(bound ? { bound: true } : {}) };
+}
+
 /** stakeCentsOf of a snapshot's equipped gear (W's own reading at the commit; guests have none). */
 export function snapshotStakeCents(s: Pick<TransitSnapshot, "items" | "guest">): number {
   if (s.guest) return 0;
@@ -563,7 +574,8 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       const row = isUuid(uid) ? rows.get(uid) : undefined;
       if (row && row.state === "in_raid" && row.matchId === a.match_id) {
         moves.push({ it: row, patch: { state: "in_raid", matchId: b.match_id }, ev: { reason: "hop", refId: hop.hop_id } });
-        kept.push({ ...it, origin: "loadout" });
+        // B reads `bound` off the snapshot (its stake and find classes, HW §10.2/§10.8): W's row says it.
+        kept.push(keptItem(it, row.bound || it.bound === true));
         continue;
       }
       if (!row && isUuid(uid) && (it.origin === "mint" || it.origin === "alpha" || it.origin === "first_raid")) {
@@ -614,7 +626,9 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
             reason: FIND_REASON[isMint ? (it.src === "field" ? "field" : "mint") : it.origin === "first_raid" ? "first_raid" : "alpha"],
             refId: hop.hop_id,
           }).onConflictDoNothing();
-          kept.push({ ...it, origin: "loadout" });
+          // The row's class as W decided it (a mint past BUDGET.DAILY_TRADABLE_SOFT_CAP is bound): B must not count it in
+          // the stake (the gates' kit, the class of its own finds) as A did not know it yet.
+          kept.push(keptItem(it, bound));
           continue;
         }
       }
