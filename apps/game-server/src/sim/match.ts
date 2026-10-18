@@ -153,6 +153,7 @@ import { mapRuntime, siteMapRuntime, warmMap, type MapRuntime } from "./nav.js";
 import { tagRefOf } from "./runtime-ids.js";
 import { PathPlanner } from "./planner.js";
 import { WorldEvents, type WorldEventsOverride } from "./world-events.js";
+import { ResourceEvents, isResourceItem } from "./resource-events.js";
 import { Objectives } from "./objectives.js";
 import { FirstRaid } from "./first-raid.js";
 import { requestEmote, requestPing, type CommsRefusal } from "./comms.js";
@@ -399,6 +400,8 @@ export class Match {
   readonly bots: ReadonlyArray<{ rt: PlayerRuntime; role: string }> = [];
   /** WORLD v6 supply drops, hot zones and combat signals (inactive outside world mode). */
   readonly worldEvents: WorldEvents;
+  /** Hex world (WP-10): the room's resource event and its resource book (sim/resource-events.ts). */
+  readonly resEvents: ResourceEvents;
   /** In-raid objectives: locked rooms, safe cracking, hidden caches (inactive outside world mode). */
   readonly objectives: Objectives;
   /** First-raid quest chains (first-raid.ts): idle without a first raider on the map. */
@@ -450,8 +453,8 @@ export class Match {
   readonly recentSpawns: Array<{ x: number; y: number; at: number }> = [];
   /** Party drops by dropId: the first member's spot, where later members of the drop land (spawn.ts). */
   readonly partyDrops = new Map<string, PartyDropAnchor>();
-  /** BossSpot of the event boss that spawned (world mode), else null. */
-  readonly eventBossSpot: BossSpot | null = null;
+  /** BossSpot of the event boss that spawned (world mode), else null; a tile's plan sets it once (startEventBoss). */
+  eventBossSpot: BossSpot | null = null;
   /** Latest end of any human's NPC peace window (npc.ts skips the peace pass after it). */
   peaceUntil: number = NPC.PEACE_MS;
   /** A6: uniques that vanished with corpses / player-dropped ground items (loot v2: destroyed on the web). */
@@ -519,7 +522,9 @@ export class Match {
     const bossSpawns: BossSpot[] = !bossesOn ? [] : this.world
       ? (ev ? this.map.bosses.filter((b) => b.kind === ev).slice(0, 1) : [])
       : rollBossSpawns(this.lootSeed, this.map.bosses);
-    const posts = opts.npcPosts ?? npcPostsOf(this.map);
+    // HW §6.6: in a cycle with an event the yard's own posts (kind "site") do not spawn — the event's NPCs take them.
+    const posts0 = opts.npcPosts ?? npcPostsOf(this.map);
+    const posts = tile && tile.siteKind !== "idle" && !opts.npcPosts ? posts0.filter((p) => p.kind !== "site") : posts0;
     const marauders = opts.marauders ?? (!opts.emptyWorld || !!opts.npcPosts || !!opts.npcSpawns);
     const rolled: NpcSquadSpawn[] = !marauders ? [] : (opts.npcSpawns ?? rollNpcSpawns(this.lootSeed, posts, bossGroupNpcCount(bossSpawns)));
     // Hex world (HW §6.5): at most NPC_TILE npcCap − eventReserve alive from the start (the reserve is the events').
@@ -545,6 +550,7 @@ export class Match {
       squads,
     });
     this.npcs = new NpcSystem(this);
+    this.resEvents = new ResourceEvents(this);
     this.gates = new GateSystem(this);
     if (opts.containerLoot && this.mode === "live") this.containers.allocatePool(opts.containerLoot);
 
@@ -865,6 +871,8 @@ export class Match {
     rt.arrivedSlot = from?.slot ?? -1;
     for (const u of snap.fired ?? []) rt.firedUids.add(u);
     this.loadTransitItems(rt, snap.items);
+    // WP-10 (HW §9.9): the session's resource stacks, in this room's book under its own lots.
+    if (snap.res?.length) this.resEvents.arrive(rt, snap.res);
     if (snap.active === "w1" || snap.active === "w2") s.active = snap.active;
     fixActive(rt);
     syncPublic(rt);
@@ -910,7 +918,13 @@ export class Match {
     const clock = this.clock;
     const tier = this.tile?.tier ?? 1;
     const items: TransitItem[] = [];
+    const resItems: ItemLike[] = [];
     for (const { key, item } of carriedItems(rt)) {
+      // WP-10 (HW §9.9): resource stacks ride as `res` (their units by seq), never as items.
+      if (isResourceItem(item)) {
+        resItems.push(item);
+        continue;
+      }
       // A first raider's crate find is never carried by anyone else (it is created for its owner only).
       if (item.uid && this.ledger.known.get(item.uid)?.origin === "first_raid" && this.firstRaid.ownerOf(item.uid) !== rt) continue;
       items.push(this.transitItem(rt, key, item));
@@ -943,7 +957,7 @@ export class Match {
       ...(heal ? { heal } : {}),
       ...(rt.self.active ? { active: rt.self.active } : {}),
       items,
-      res: [],
+      res: this.resEvents.peekOut(resItems),
       ...(rt.destroyed.length > 0 ? { destroyed: rt.destroyed.map((it) => this.transitItem(rt, "", it)) } : {}),
       ...(rt.firedUids.size > 0 ? { fired: [...rt.firedUids] } : {}),
       creditedTiers: rt.creditedTiers ?? 0,
@@ -1057,6 +1071,8 @@ export class Match {
     }
     const carried = carriedItems(rt).map((c) => c.item);
     for (const it of carried) this.ledger.resolve(it, "transferred");
+    // WP-10: the units the snapshot named leave this room's book (W moved them to B at the commit).
+    this.resEvents.takeOut(carried.filter(isResourceItem));
     // A room key carried off this tile is junk elsewhere: its locked room frees the stash reserve.
     this.objectives.onKeysGone(carried);
     rt.self.slots.clear();
@@ -1072,7 +1088,7 @@ export class Match {
 
   /** The MIA report of a frozen raider's leg (MatchEndReport.inflight: W uses it if the hop stays reserved). */
   inflightReport(rt: PlayerRuntime): PlayerExitReport {
-    const lost = carriedItems(rt).map((c) => c.item).filter((it) => !(it.flags & ITEM_FLAGS.FREE));
+    const lost = carriedItems(rt).map((c) => c.item).filter((it) => !(it.flags & ITEM_FLAGS.FREE) && !isResourceItem(it));
     return {
       matchId: this.state.matchId,
       userId: rt.userId ?? "",
@@ -1163,6 +1179,25 @@ export class Match {
   eventBoss(): PlayerRuntime | null {
     if (!this.world || !this.eventBossSpot) return null;
     return this.npcs.groups.find((g) => g.spot === this.eventBossSpot)?.boss ?? null;
+  }
+
+  /**
+   * Hex world (WP-10, HW §9.10): the cycle's event boss of W's plan stands at its spot of this tile — once, while the
+   * room has none (the plan reaches the room on the assignment after its prewarm, before the cycle starts). False
+   * when it cannot (no such spot, an empty reopen, already one, the map wiped).
+   */
+  startEventBoss(kind: BossKind): boolean {
+    if (!this.world || !this.tile || this.tile.reopenEmpty || this.eventBossSpot || this.ended) return false;
+    const spot = this.map.bosses.find((b) => b.kind === kind);
+    if (!spot) return false;
+    this.world.bossEvent = kind;
+    this.eventBossSpot = spot;
+    this.npcs.spawnBosses([spot]);
+    if (this.npcs.brainsEnabled) this.npcs.startBrains();
+    this.state.bossKind = spot.kind;
+    this.state.bossZone = this.map.zones.find((z) => z.id === spot.zone)?.name ?? spot.zone;
+    this.state.bossState = 1;
+    return true;
   }
 
   /** The event boss of this shard is alive (EntryRequest.bossAlive). */
@@ -1541,6 +1576,8 @@ export class Match {
   interact(id: string): boolean {
     const rt = this.actor(id);
     if (!rt || rt.isNpc) return false;
+    // WP-10 (HW §9.6): F at an open event object (a wreck, a terminal, the drill) starts its channel.
+    if (this.resEvents.interact(rt)) return true;
     const c = this.containers.nearestOpenable(rt);
     // A locked gate nearer than any container: unlock it (or "Requires: <key>").
     if (this.objectives.interact(rt, c)) return true;
@@ -1781,7 +1818,10 @@ export class Match {
     this.vision.update(this);
     this.aoi.update(this);
     deliverSounds(this);
-    if (this.world) this.worldEvents.step();
+    if (this.world) {
+      this.worldEvents.step();
+      this.resEvents.step();
+    }
     this.updateCounters();
     for (const rt of this.ordered) syncPublic(rt);
     this.releaseHeldExits();
@@ -1829,6 +1869,7 @@ export class Match {
       this.recycleTick();
     }
     this.worldEvents.step();
+    this.resEvents.step();
     if (this.world && this.clock >= this.world.durationMs) this.wipe();
   }
 
@@ -1839,7 +1880,10 @@ export class Match {
    */
   private expireTick(): void {
     // A room key that vanishes with its pile or body leaves the map: its room's stash reserve is freed.
-    const gone = (it: ItemLike) => this.objectives.onKeysGone([it]);
+    const gone = (it: ItemLike) => {
+      this.objectives.onKeysGone([it]);
+      this.resEvents.onExpired(it);
+    };
     const ground = this.ground.expire(this, this.clock, gone);
     const corpses = this.containers.expireCorpses(this.clock, gone);
     for (const it of [...ground, ...corpses]) {
@@ -1874,7 +1918,8 @@ export class Match {
       // Players' rolls vault windows (the client predicts the same); NPCs never vault: their roll
       // treats windows as walls, like their nav and walk grid.
       // moveMult: the Warden's dash (boss-fight.ts; scales like terrain, walls still stop it); 1 for everyone else.
-      const r = stepMovement(this.idx, p.x, p.y, readRoll(s), input, healMult, terrainMult * (rt.isNpc ? rt.moveMult : 1), !rt.isNpc);
+      // WP-10 (HW §9.8): a human's load slows walking and blocks rolls above LOAD.NO_ROLL_ABOVE (SelfState.load).
+      const r = stepMovement(this.idx, p.x, p.y, readRoll(s), input, healMult, terrainMult * (rt.isNpc ? rt.moveMult : 1), !rt.isNpc, rt.isNpc ? 0 : s.load);
       if (r.started) {
         // A roll cancels heal and search (mobility memo); reload keeps running.
         cancelHeal(rt);
@@ -1920,8 +1965,11 @@ export class Match {
     exit: ExitType,
     parts: { extracted?: ItemLike[]; lost?: ItemLike[]; dropped?: ItemLike[] } = {},
   ): void {
-    const extracted = parts.extracted ?? [];
-    const lost = parts.lost ?? [];
+    // WP-10 (HW §9.9): resource stacks are not items — an extract carries them out of the book (report.resources);
+    // anything else (MIA, a timeout) leaves them in the room, where W destroys them with the room's end.
+    const resOut = (parts.extracted ?? []).filter(isResourceItem);
+    const extracted = (parts.extracted ?? []).filter((it) => !isResourceItem(it));
+    const lost = (parts.lost ?? []).filter((it) => !isResourceItem(it));
     rt.dropped = parts.dropped ?? [];
     for (const it of extracted) this.ledger.resolve(it, "extract");
     for (const it of lost) this.ledger.resolve(it, "lost");
@@ -1986,6 +2034,11 @@ export class Match {
       report.killedBy = rt.killedBy;
       report.killedByRole = rt.recap?.killer.role ?? 0;
     }
+    if (exit === "extract" && resOut.length > 0) {
+      const res = this.resEvents.takeOut(resOut);
+      if (res.length > 0) report.resources = res;
+    }
+    if (rt.resBroken && rt.resBroken.length > 0) report.resBroken = [...rt.resBroken];
     rt.exitReport = report;
     this.exitReports.push(report);
 
@@ -2052,6 +2105,8 @@ export class Match {
   }
 
   private close(exit: "timeout" | "mia"): void {
+    // WP-10: an event still running at the end (a forced end) is summed up first (EXPIRED).
+    this.resEvents.closeAtEnd();
     // NPCs still standing hold what they carry until the map is gone: their uniques (a carrier's budget
     // mint, a legacy allocation) are leftOnMap, never "lost"; FREE gear just vanishes.
     // (Their fungibles end in the NPC's own exit report, which is never posted.)
@@ -2113,6 +2168,7 @@ export class Match {
       report.shard = this.world.shard;
       report.entries = this.ordered.filter((rt) => !rt.isNpc && rt.entryId).map((rt) => rt.entryId);
       report.expired = this.expired.map(toSettled);
+      if (this.resEvents.expired.length > 0) report.resExpired = [...this.resEvents.expired];
       if (this.mint.enabled) report.mint = this.mint.summary();
       if (inflight.length > 0) report.inflight = inflight;
     }

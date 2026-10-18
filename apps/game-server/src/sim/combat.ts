@@ -232,14 +232,20 @@ export function damagePlayer(
     rt.lastHitAt = m.clock;
     attacker.stats.dmgDealt += hpLoss;
     // Boss trophies (boss-fight.ts): the killer's party mates who damaged the boss share it.
-    if (p.role === NPC_ROLE.BOSS && !attacker.isNpc && hpLoss > 0) (rt.bossDamagers ??= new Set()).add(attacker);
+    if (p.role === NPC_ROLE.BOSS && !attacker.isNpc && hpLoss > 0) {
+      (rt.bossDamagers ??= new Set()).add(attacker);
+      // WP-10 (GS P-6): the damage of each human to this HP life (the shares of the boss rows; the HP reset clears it).
+      (rt.bossDmg ??= new Map()).set(attacker, (rt.bossDmg.get(attacker) ?? 0) + hpLoss);
+    }
   }
   // Death recap (recap.ts): every hit that cost HP or armor, with the HP it actually took (no overkill).
   if (hpLoss > 0 || armorUsed > 0) recordHit(m, rt, attacker, weapon, rarity, round2(hpBefore - p.hp));
   // Taking damage restarts the extraction channel.
   if (s.extractId) s.extractStartedAt = m.clock;
-  // WORLD v6: damage interrupts the supply crate's open channel (contests happen at the crate).
-  if (hpLoss > 0 && rt.search && m.clock < rt.search.readyAt && isSupplyDropKey(rt.search.key)) closeSearch(m, rt, "hit");
+  // WORLD v6: damage interrupts the supply crate's open channel (contests happen at the crate); WP-10: a convoy crate's too.
+  if (hpLoss > 0 && rt.search && m.clock < rt.search.readyAt && (isSupplyDropKey(rt.search.key) || m.resEvents.isEventCrateKey(rt.search.key))) closeSearch(m, rt, "hit");
+  // WP-10 (HW §9.6, §9.11): PvP damage between sides in the event's area, its channels, the Chemist's damage book.
+  if (hpLoss > 0) m.resEvents.onHit(rt, attacker, hpLoss);
   // In-raid objectives: damage breaks an unlock / crack channel.
   if (hpLoss > 0) m.objectives.onHit(rt);
 

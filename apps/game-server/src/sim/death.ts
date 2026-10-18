@@ -63,15 +63,19 @@ export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | 
         // Boss trophy (boss-fight.ts): the killer and their party mates who damaged it.
         const kind = m.npcs.info(rt)?.kind;
         if (kind) grantBossTrophies(rt, kind, killer);
-        // The boss life this leg killed (GS P-6, HW §7.5 raid_boss_hits): share 1 until WP-10's damage shares — the
-        // Steppe adapter's reading of a kill; W merges the legs' hits by bossId (one life — one hit).
-        (killer.bossHits ??= []).push({
-          bossId: bossLifeId(m.state.matchId, rt.id),
-          ...(kind ? { kind } : {}),
-          tier: (m.tile?.tier ?? STEPPE_BUDGET.TIER) as TileTier,
-          dmgBps: 10_000,
-        });
-        if (killer.exitReport && m.tile) killer.exitReport.bossHits = [...killer.bossHits];
+        // The boss life this leg killed (GS P-6, HW §7.5 raid_boss_hits): WP-10 — every human who damaged this HP life
+        // gets its share of the damage (rt.bossDmg; the HP reset starts a new book); a kill without a book (an older
+        // path, a one-shot) is the killer's, share 1. W merges the legs' hits by bossId (one life — one hit).
+        const bossId = bossLifeId(m.state.matchId, rt.id);
+        const tier = (m.tile?.tier ?? STEPPE_BUDGET.TIER) as TileTier;
+        const book = rt.bossDmg && rt.bossDmg.size > 0 ? rt.bossDmg : new Map([[killer, 1]]);
+        const total = [...book.values()].reduce((a, b) => a + b, 0);
+        for (const [h, dmg] of book) {
+          // The Serum Lab's Chemist (no boss kind) gives no boss points: its points come through the serum (GS P-6).
+          if (!kind || h.isNpc || !(total > 0)) continue;
+          (h.bossHits ??= []).push({ bossId, ...(kind ? { kind } : {}), tier, dmgBps: Math.max(0, Math.min(10_000, Math.round((10_000 * dmg) / total))) });
+          if (h.exitReport && m.tile) h.exitReport.bossHits = [...h.bossHits];
+        }
       } else {
         killer.stats.npcKills++;
         if (p.role === NPC_ROLE.GUARD) {
@@ -195,6 +199,8 @@ export function buildCorpse(m: Match, rt: PlayerRuntime, killer: PlayerRuntime |
   const noBreak = NPC.NO_BREAK && rt.isNpc;
   const { lost, dropped, shown } = deathSplit(carriedItems(rt).map((c) => c.item), m.rng, noBreak);
   clearSlots(rt);
+  // WP-10 (HW §9.8): each resource unit breaks with LOAD.BREAK_CHANCE (PlayerExitReport.resBroken); the rest is in the body.
+  if (!rt.isNpc) m.resEvents.breakOnDeath(rt, shown);
   // Guests drop no tag (WORLD v6 D22, DOG_TAG.GUEST_TAG).
   if (!rt.isNpc && (!rt.guest || DOG_TAG.GUEST_TAG)) shown.push(makeItem("junk_dogtag", { label: rt.nickname, lvl: rt.level, ref: tagRefOf(rt) }));
   // Loot v2: the event boss's bag, paid from the room's budget reserve (sim/mint.ts), lies in its body.
@@ -204,6 +210,8 @@ export function buildCorpse(m: Match, rt: PlayerRuntime, killer: PlayerRuntime |
   // Broken uniques stay in the body as BROKEN copies, in their slot order: searchers see what was
   // lost (fog-safe: loot entries reach searchers only) but can never take them (takeFromLoot), and
   // they are no part of what is left inside (remaining / leftInside / emptied).
-  m.containers.addCorpse(rt, shown, killer);
+  const body = m.containers.addCorpse(rt, shown, killer);
+  // WP-10 (HW §9.9): the kill of the body for its corpse_kill takes, and the deaths between event sides (A-15).
+  m.resEvents.onCorpse(body, rt, killer);
   return { lost, dropped };
 }

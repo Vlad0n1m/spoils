@@ -47,6 +47,7 @@ import type {
   LegKill,
   TransitMsg,
   TransitSnapshot,
+  ResEvMsg,
 } from "@extract/shared";
 
 /**
@@ -335,6 +336,11 @@ export interface PlayerRuntime {
   guildId?: string | null;
   /** The newcomer's gate flags at the lobby entry (carried across gates). */
   arrivalSnapshot?: TransitSnapshot | null;
+  // ---- Hex world resources (WP-10, HW §9.8–§9.9)
+  /** Death: the resource units that broke (PlayerExitReport.resBroken). */
+  resBroken?: Array<{ ev: string; seqs: number[] }>;
+  /** Bosses only: the damage of each human to this HP life (GS P-6 shares, LegBossHit.dmgBps); cleared by the HP reset. */
+  bossDmg?: Map<PlayerRuntime, number> | null;
 }
 
 export interface Bullet {
@@ -388,6 +394,8 @@ export type MatchEvent =
   | { type: "evac"; to: number; msg: EvacEvMsg }
   /** Hex world (WP-8): a gate refusal for one raider (sim/gates.ts). */
   | { type: "gate"; to: number; msg: GateEvMsg }
+  /** Hex world (WP-10): a personal resource notice (sim/resource-events.ts: a grant, no room, the quota, a channel). */
+  | { type: "res"; to: number; msg: ResEvMsg }
   /** Hex world (WP-8): Gate watch dots for a shielded newcomer (sim/gates.ts). */
   | { type: "gatewatch"; to: number; pts: number[] }
   /** Hex world (WP-8): the hop is committed — S2C.TRANSIT to that raider, then close 4106 (battle-room.ts). */

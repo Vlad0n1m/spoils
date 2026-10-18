@@ -27,6 +27,7 @@ import {
   type MapId,
   type ShardOpenRequest,
   type WorldAssignment,
+  type WorldEventPlan,
 } from "@extract/shared";
 import { Match } from "../sim/match.js";
 import { counterUid } from "../sim/test-utils.js";
@@ -151,7 +152,7 @@ function harness(t0: number): Harness {
 }
 
 /** An assignment with `keys` open for their running and next cycle (rows per key: the running cycle's). */
-function assignment(now: number, keys: string[], o: { rows?: Record<string, number>; closed?: string[]; plans?: unknown[] } = {}): WorldAssignment {
+function assignment(now: number, keys: string[], o: { rows?: Record<string, number>; closed?: string[]; plans?: WorldEventPlan[] } = {}): WorldAssignment {
   return {
     worldId: "eu1",
     layoutId: "s1a",

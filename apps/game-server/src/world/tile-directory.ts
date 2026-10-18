@@ -128,6 +128,8 @@ export type TileMatch = Pick<
   | "ended" | "clock" | "map" | "mapRt" | "currentOf" | "entryById" | "humansOnMap" | "seatHolders" | "allRuntimes" | "addHuman"
   | "configureLoot" | "wake" | "asleep" | "runtimesLeft" | "paidEvacLeft" | "state" | "tile" | "onPaidEvac" | "mintTargetCount" | "bossAlive"
   | "boundUids" | "ledger" | "mint" | "gates" | "arriveHuman" | "now"
+  // WP-10: the event runner (world/event-runner.ts) applies the plans to the room's events and its event boss.
+  | "resEvents" | "eventBoss" | "startEventBoss"
 >;
 
 /** What the directory needs of a tile room (BattleRoom implements it). */

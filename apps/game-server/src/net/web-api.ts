@@ -47,6 +47,9 @@ import {
   type HopCommitResponse,
   type HopReserveRequest,
   type HopReserveResponse,
+  type EventSummaryRequest,
+  type ResStateReport,
+  type ResourceMintRequest,
 } from "@extract/shared";
 import { getWebApiBaseUrl } from "./web-api-base.js";
 import { sanitizeSnapshot, sanitizeUniques } from "./sanitize.js";
@@ -616,4 +619,19 @@ export async function reportEnd(report: MatchEndReport, opts: PostOptions = {}):
   // Exit replies still in flight may arrive later; they then just find no listener.
   offExitSettled(report.matchId);
   return r;
+}
+
+// ---------------------------------------------------------------- hex world: resource events (WP-10, HW §9)
+
+/** One host → W call of a resource event (world/res-posts.ts sends them in order, buffering while W is away). */
+export type ResPost =
+  | { path: "/api/world/resource-mint"; body: ResourceMintRequest }
+  | { path: "/api/world/event-summary"; body: EventSummaryRequest }
+  | { path: "/api/world/event"; body: ResStateReport };
+
+/** One attempt of a resource post: "ok", "rejected" (a 4xx: never again) or "failed" (retry later). Never throws. */
+export async function postResource(p: ResPost, opts: PostOptions = {}): Promise<"ok" | "rejected" | "failed" | "skipped"> {
+  const r = await postSigned(p.path, p.body, { attempts: 1, ...opts });
+  if (r.status === "rejected") console.error(`[web-api] ${p.path} refused: ${r.code} ${r.body}`);
+  return r.status === "ok" ? "ok" : r.status === "rejected" ? "rejected" : r.status === "skipped" ? "skipped" : "failed";
 }
