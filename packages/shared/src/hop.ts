@@ -296,7 +296,12 @@ export interface HopArriveRequest {
 }
 export type HopArriveResponse =
   | { status: "arrived"; snapshot: TransitSnapshot }
-  | { status: "already_arrived"; entryId: string; legNo: number }
+  /**
+   * A repeat. `snapshot` — the same snapshot again, while the session is still active in this room on the hop's leg
+   * (`legNo`) and the hop is not settled as corrupt: the first answer may have been lost on the way, and room B places
+   * it only when it holds no runtime of the session on that leg (world/arrivals.ts) — never twice (plan §5 п. 562).
+   */
+  | { status: "already_arrived"; entryId: string; legNo: number; snapshot?: TransitSnapshot }
   | { status: "refused"; reason: HopRefusal };
 
 /**

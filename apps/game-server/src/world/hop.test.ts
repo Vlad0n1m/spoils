@@ -304,6 +304,38 @@ test("double arrive (client and server) in one tick: one runtime; a dead raider'
   assert.equal(mB.allRuntimes().filter((r) => r.userId === "u2").length, 1);
 });
 
+test("the arrive's answer is lost: W marked the hop arrived; the repeat brings the snapshot again — placed once, never twice", async () => {
+  const W = new World([A, B]);
+  const rt = W.enter(A, "r1");
+  W.gate(rt, A, B);
+  await W.until(() => W.transits.has("r1"));
+  const hopId = W.transits.get("r1")!.ticket.hopId!;
+  const rB = W.room(B);
+  W.w.fault("arrive", "drop_answer", 1);
+  assert.equal(await W.join("r1"), "unavailable");
+  assert.equal(W.w.hops.get(hopId)!.state, "arrived", "W applied it");
+  assert.equal(W.rtIn(B, "r1"), undefined, "nobody on B's map yet");
+  assert.equal(rB.book.unanswered.get(hopId), rt.entryId, "the room keeps it to ask again");
+  // The client's join again and the room's own retry in one tick: the same snapshot, one runtime.
+  const msg = W.transits.get("r1")!;
+  const [a, b] = await Promise.all([
+    W.join("r1", "client"),
+    arrive(rB.book, rB.m, { hopId, entryId: msg.ticket.entryId!, matchId: msg.toMatch, by: "server" }, (q) => W.w.arrive(q), (q) => W.w.corrupt(q)),
+  ]);
+  assert.deepEqual([a, b], ["here", "here"]);
+  assert.equal(rB.m.allRuntimes().filter((r) => r.userId === "r1").length, 1);
+  assert.equal(rB.book.unanswered.size, 0);
+  const inB = W.rtIn(B, "r1")!;
+  assert.deepEqual(carriedItems(inB).filter((c) => c.item.uid).map((c) => c.item.uid).sort(), uidsOf("r1").sort());
+  // Killed in B, the exit not yet at W (the entry still active on that leg): W sends the snapshot again, B places nothing.
+  killPlayer(rB.m, inB, null, "");
+  assert.equal(await W.join("r1"), "settling");
+  assert.equal(rB.m.allRuntimes().filter((r) => r.userId === "r1").length, 1);
+  await W.tick();
+  assert.equal(await W.join("r1"), "settling");
+  assert.equal(rB.m.allRuntimes().filter((r) => r.userId === "r1").length, 1);
+});
+
 test("a reconnect on every tick of the freeze answers in_transit; the frozen raider is hidden, unhurt and takes no input", async () => {
   const W = new World([A, B]);
   const rt = W.enter(A, "u3");

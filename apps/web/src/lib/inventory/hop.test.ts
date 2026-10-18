@@ -372,7 +372,9 @@ describe("reserve → commit → arrive (HW §7.6)", () => {
     assert.equal(ar.res.status, "arrived");
     if (ar.res.status === "arrived") assert.equal(ar.res.snapshot.itemsHash, s.itemsHash);
     const ar2 = await arriveHop(db, { hopId, matchId: b.matchId, by: "server" }, NOW + 7_000);
-    assert.deepEqual(ar2.res, { status: "already_arrived", entryId: e, legNo: 1 });
+    const { snapshot: resent, ...rest2 } = ar2.res as Extract<typeof ar2.res, { status: "already_arrived" }>;
+    assert.deepEqual(rest2, { status: "already_arrived", entryId: e, legNo: 1 });
+    assert.equal(resent?.itemsHash, s.itemsHash, "the same snapshot again while the session is on that leg (п. 562)");
     assert.equal(await hopState(hopId), "arrived");
     assert.equal((await transitMismatches(db, new Date(0))).length, 0);
   });
@@ -389,6 +391,41 @@ describe("reserve → commit → arrive (HW §7.6)", () => {
     ]);
     assert.equal(rs.filter((r) => r.res.status === "arrived").length, 1);
     assert.equal(rs.filter((r) => r.res.status === "already_arrived").length, 2);
+  });
+
+  test("a repeat after a lost arrive answer brings the snapshot again while the session is on that leg in B — not after its exit", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const { hopId } = await hop(p, e, a, b, 0, undefined, NOW, false);
+    const first = await arriveHop(db, { hopId, matchId: b.matchId, by: "client" }, NOW + 4_000);
+    assert.equal(first.res.status, "arrived");
+    // The answer was lost: the repeat (B's own retry) gets the same snapshot; the hop stays arrived once.
+    const again = await arriveHop(db, { hopId, matchId: b.matchId, by: "server" }, NOW + 5_000);
+    assert.equal(again.res.status, "already_arrived");
+    if (again.res.status !== "already_arrived" || first.res.status !== "arrived") return;
+    assert.equal(again.res.legNo, 1);
+    assert.deepEqual(again.res.snapshot, first.res.snapshot);
+    const arrivedBy = await db.execute<{ arrived_by: string }>(sql`select arrived_by from raid_hops where hop_id = ${hopId}`);
+    assert.equal(arrivedBy.rows[0]!.arrived_by, "client", "the first arrive's mark stays");
+    // Into another room: refused as before.
+    assert.deepEqual((await arriveHop(db, { hopId, matchId: a.matchId, by: "client" }, NOW + 5_000)).res, { status: "refused", reason: "wrong_room" });
+    // The session's exit settled: no snapshot any more.
+    const ex = await applyExit(db, exit(p, b.matchId, e, { legNo: 1 } as Partial<PlayerExitReport>));
+    assert.ok(ex, "exit applied");
+    const late = await arriveHop(db, { hopId, matchId: b.matchId, by: "client" }, NOW + 6_000);
+    assert.deepEqual(late.res, { status: "already_arrived", entryId: e, legNo: 1 });
+  });
+
+  test("no snapshot again once the session moved on through the next gate", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const h1 = await hop(p, e, a, b, 0);
+    const h2 = await hop(p, e, b, a, 1);
+    void h2;
+    const late = await arriveHop(db, { hopId: h1.hopId, matchId: b.matchId, by: "server" }, NOW + 8_000);
+    assert.deepEqual(late.res, { status: "already_arrived", entryId: e, legNo: 1 });
   });
 
   test("an arrive into the wrong room or before the commit is refused", async () => {

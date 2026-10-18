@@ -788,7 +788,18 @@ export async function arriveHop(db: Db, req: HopArriveRequest, now: number): Pro
   return db.transaction(async (tx): Promise<ArriveOutcome> => {
     const hop = await lockHop(tx, req.hopId);
     const v = arriveVerdict(hop && hop.to_match ? { state: hop.state, toMatch: hop.to_match } : null, req.matchId);
-    if (v === "already_arrived") return { res: { status: "already_arrived", entryId: hop!.entry_id, legNo: Number(hop!.leg_no) + 1 }, status: 200 };
+    if (v === "already_arrived") {
+      const legNo = Number(hop!.leg_no) + 1;
+      const res: HopArriveResponse = { status: "already_arrived", entryId: hop!.entry_id, legNo };
+      // Plan §5 п. 562: the first answer may have been lost — the same snapshot again while the session is still on
+      // this leg in this room (B places it only when it holds no runtime of that leg). Never after a corrupt settle.
+      const again = hop!.snapshot;
+      if (again && hop!.reason !== "corrupt" && itemsHashOf(again.items ?? [], again.res ?? []) === again.itemsHash && (!hop!.items_hash || hop!.items_hash === again.itemsHash)) {
+        const entry = await lockEntry(tx, hop!.entry_id);
+        if (entry && entry.status === "active" && entry.match_id === req.matchId.toLowerCase() && Number(entry.leg_no) === legNo) res.snapshot = again;
+      }
+      return { res, status: 200 };
+    }
     if (typeof v === "object") return { res: { status: "refused", reason: v.refuse }, status: 409 };
     const entry = await lockEntry(tx, hop!.entry_id);
     if (!entry || entry.status !== "active" || entry.match_id !== req.matchId.toLowerCase() || Number(entry.leg_no) !== Number(hop!.leg_no) + 1) {

@@ -360,7 +360,8 @@ export class TileDirectory {
   /**
    * WP-8: the neighbours behind every room's gates (BattleState.gates, stamped with this answer's time) and the open
    * hops into this host's rooms — a reserve wakes the destination; a hop committed HOP.ARRIVE_GRACE_MS ago and still
-   * not arrived is claimed by B itself (a body without a client, HW §7.6 step 9).
+   * not arrived is claimed by B itself (a body without a client, HW §7.6 step 9); an arrival W left unanswered is asked
+   * again.
    */
   private applyWorld(a: WorldAssignment): void {
     const now = this.deps.now();
@@ -369,6 +370,13 @@ export class TileDirectory {
       e.room.match.gates.setNeighbours(a.neighbours, now, a.maintenance);
     }
     for (const h of a.hops ?? []) void this.claimHop(h, now);
+    // An arrival W left without a clear answer is asked again by the room itself (plan §5 п. 562).
+    for (const e of this.rooms.values()) {
+      if (!e.registered || e.room.disposed || e.room.match.ended) continue;
+      for (const [hopId, entryId] of [...e.arrivals.unanswered]) {
+        void arrive(e.arrivals, e.room.match, { hopId, entryId, matchId: e.matchId, by: "server" }, (req) => this.deps.arriveHop(req), (req) => this.deps.corruptHop(req));
+      }
+    }
   }
 
   private async claimHop(h: AssignedHop, now: number): Promise<void> {

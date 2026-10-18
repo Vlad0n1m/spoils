@@ -250,7 +250,12 @@ export class FakeW {
     return this.through("arrive", req, (): HopArriveResponse => {
       const h = this.hops.get(req.hopId) ?? null;
       const v = arriveVerdict(h && h.to ? { state: h.state, toMatch: h.to } : null, req.matchId);
-      if (v === "already_arrived") return { status: "already_arrived", entryId: h!.entryId, legNo: h!.legNo + 1 };
+      if (v === "already_arrived") {
+        // apps/web hop.ts arriveHop (plan §5 п. 562): the same snapshot again while the session is on that leg here.
+        const e = this.entries.get(h!.entryId);
+        const again = !h!.corrupt && h!.snapshot && snapshotHashOk(h!.snapshot) && e?.status === "active" && e.matchId === req.matchId && e.legNo === h!.legNo + 1;
+        return { status: "already_arrived", entryId: h!.entryId, legNo: h!.legNo + 1, ...(again ? { snapshot: h!.snapshot! } : {}) };
+      }
       if (typeof v === "object") return { status: "refused", reason: v.refuse };
       const e = this.entries.get(h!.entryId)!;
       if (e.status !== "active" || e.matchId !== req.matchId || e.legNo !== h!.legNo + 1) return { status: "refused", reason: "entry_moved" };

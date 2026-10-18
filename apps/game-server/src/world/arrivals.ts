@@ -39,10 +39,16 @@ export interface ArrivalBook {
   readonly running: Map<string, Promise<ArrivalOutcome>>;
   /** Hops this room accepted (the snapshot became a runtime). */
   readonly accepted: Set<string>;
+  /**
+   * Arrivals W gave no clear answer to (hop id → entry id): W may have marked the hop arrived and the answer was lost.
+   * The room asks again itself (`by: "server"`, TileDirectory on every assignment) until a clear answer — a client
+   * that gave up never leaves the session stranded in W's books with nobody on the map (plan §5 п. 562).
+   */
+  readonly unanswered: Map<string, string>;
 }
 
 export function newArrivalBook(): ArrivalBook {
-  return { running: new Map(), accepted: new Set() };
+  return { running: new Map(), accepted: new Set(), unanswered: new Map() };
 }
 
 /**
@@ -67,13 +73,20 @@ export function arrive(
     } catch (e) {
       console.error(`[arrivals] arrive ${a.hopId} failed:`, e);
     }
-    if (!res) return "unavailable";
+    if (!res) {
+      book.unanswered.set(a.hopId, a.entryId);
+      return "unavailable";
+    }
+    book.unanswered.delete(a.hopId);
     if (res.status === "refused") return "refused";
     if (res.status === "already_arrived") {
+      // A repeat. W sends the snapshot again while the session is still on this leg here (the first answer may have
+      // been lost): placed only when this room holds no runtime of that leg and never accepted the hop — never twice.
       const rt = m.entryById(a.entryId);
-      return rt?.pub.alive ? "here" : "settling";
+      if (!res.snapshot || book.accepted.has(a.hopId) || (rt && (rt.legNo ?? 0) >= res.legNo)) return rt?.pub.alive ? "here" : "settling";
     }
     const snap = res.snapshot;
+    if (!snap) return "settling";
     const ids = snap.entryId.toLowerCase() === a.entryId.toLowerCase() && snap.hopId.toLowerCase() === a.hopId.toLowerCase();
     if (!ids || !snapshotHashOk(snap)) {
       // HW §7.6 step 8: refused, and W flags it (severity 3) and voids the session — the player loses nothing to it.
