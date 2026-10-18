@@ -508,7 +508,7 @@ function MenuScreen({
         )}
       >
         <LobbyBackdrop />
-        <HeroStage armor={armor} skin={sessionKind === "user" ? (quests.data?.equipped.skin ?? null) : null} />
+        <HeroStage armor={armor} skin={sessionKind === "user" ? (quests.data?.equipped.skin ?? null) : null} still={blocked} />
         <div className="relative z-10 flex h-full flex-col" inert={blocked}>
           <MenuTopBar onCredits={() => openPanel("shop", "traders")} onSpoils={() => openPanel("shop", "spoils")} onRewards={() => openQuests("rewards")} />
           <h1 className="sr-only">Main menu</h1>

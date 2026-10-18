@@ -53,6 +53,15 @@ const rates = (opt("--rates") ?? "1,6").split(",").map(Number);
  * so the pulse repaints neither the SVG nor its plates.
  */
 const doLayers = args.includes("--layers");
+/**
+ * --idle: no rAF loop over the window. A page that runs requestAnimationFrame every frame gets the whole rendering
+ * lifecycle (style, prepaint, commit) every frame, so the frame loop itself adds main-thread work that grows with
+ * the DOM; --idle reads the page as it idles — the main thread's busy share and, with --trace, its long tasks (the
+ * once-a-second re-render shows there). No frame times then.
+ */
+const idle = args.includes("--idle");
+/** --settle <s>: seconds at 1× between opening a case and its window (the audio bake after the first tap; default 8). */
+const SETTLE_MS = Number(opt("--settle", "8")) * 1000;
 /** --repeat N: every case N times, interleaved (case order within each round), and the table prints medians. */
 const repeat = Math.max(1, Number(opt("--repeat", "1")));
 /** --trace-out <dir>: keep each run's raw trace there (chrome://tracing / Perfetto). */
@@ -174,13 +183,24 @@ async function newPage(view, { reducedMotion = "no-preference" } = {}) {
   return { ctx, page };
 }
 
-/** The lobby on the mock world (a guest: the map is public); `map` opens the World panel's full map. */
+/**
+ * The lobby on the mock world (a guest: the map is public); `map` leaves the World panel's full map open. Every
+ * lobby case opens the map (`closed` closes it again with Escape) and then settles SETTLE_MS at 1×: the first tap
+ * unlocks the audio engine, which bakes its sounds for a few seconds (game/audio/bake.ts, a setTimeout(0) between
+ * takes — ~90 of them, ~64 ms/s of main thread at 6×). ART-finish's first runs measured right after the tap and
+ * read that one-time bake as the map's cost.
+ */
 async function openLobby(page, map) {
   await page.goto(`${base}/play?world=mock`, { waitUntil: "domcontentloaded", timeout: 180_000 });
   await page.waitForSelector('svg[aria-label="World map preview"]', { state: "attached", timeout: 120_000 });
-  if (!map) return;
   await page.locator('section[aria-label="World"]:visible').getByRole("button", { name: /Open map|World map/ }).first().click();
-  await page.locator('[role="dialog"] svg[aria-label="World map"]').waitFor({ state: "attached", timeout: 30_000 });
+  const full = page.locator('[role="dialog"] svg[aria-label="World map"]');
+  await full.waitFor({ state: "attached", timeout: 30_000 });
+  if (!map) {
+    await page.keyboard.press("Escape");
+    await full.waitFor({ state: "detached", timeout: 10_000 });
+  }
+  await page.waitForTimeout(SETTLE_MS);
 }
 
 /** The raid bench (Pixi tile, HUD); `world` opens the M overlay's World tab over the canvas. */
@@ -191,22 +211,34 @@ async function openRaid(page, world) {
     await page.getByRole("tab", { name: "World" }).click();
     await page.locator('svg[aria-label="World map"]').waitFor({ state: "attached", timeout: 30_000 });
   }
+  await page.waitForTimeout(SETTLE_MS);
 }
 
-/** Every picture of the map has loaded (the measurement starts on a warm map). */
+/**
+ * Every picture of the map has loaded (the measurement starts on a warm map): each `<image>` href loaded once more
+ * through an Image (the browser's cache answers), awaited — nothing keeps polling into the window. ART-finish's first
+ * runs waited with waitForFunction on Resource Timing entries: the lobby fills the 250-entry buffer, the predicate
+ * never held, and Playwright's poll (a setTimeout(0) about 11 times a second, ~64 ms/s of main thread at 6×) ran
+ * through the whole window — the "~100 setTimeout(0) with no stack" of those traces were the bench's own.
+ */
 async function mapPicturesLoaded(page) {
-  await page
-    .waitForFunction(
-      () => {
-        const svg = document.querySelector('svg[aria-label="World map"]');
-        if (!svg) return false;
-        const hrefs = [...svg.querySelectorAll("image")].map((i) => i.getAttribute("href"));
-        return hrefs.length > 0 && hrefs.every((h) => performance.getEntriesByName(new URL(h, location.href).href).length > 0);
-      },
-      null,
-      { timeout: 30_000 },
-    )
-    .catch(() => null);
+  const r = await page.evaluate(async () => {
+    const svg = document.querySelector('svg[aria-label="World map"]');
+    const hrefs = svg ? [...new Set([...svg.querySelectorAll("image")].map((i) => i.getAttribute("href")).filter(Boolean))] : [];
+    const ok = await Promise.all(
+      hrefs.map(
+        (h) =>
+          new Promise((res) => {
+            const i = new Image();
+            i.onload = () => res(true);
+            i.onerror = () => res(false);
+            i.src = h;
+          }),
+      ),
+    );
+    return { n: hrefs.length, ok: ok.filter(Boolean).length };
+  });
+  if (r.ok < r.n || r.n === 0) console.log(`WARN map pictures loaded ${r.ok}/${r.n}`);
 }
 
 const q = (xs, p) => {
@@ -223,24 +255,26 @@ async function measure(page, rate) {
   await page.waitForTimeout(2000);
   const metric = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
   const m0 = await metric();
-  if (doTrace) await browser.startTracing(page, { categories: ["devtools.timeline", "disabled-by-default-devtools.timeline"] });
+  if (doTrace) await browser.startTracing(page, { categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.stack"] });
   const t0 = Date.now();
-  const deltas = await page.evaluate(
-    (ms) =>
-      new Promise((resolve) => {
-        const d = [];
-        let last = performance.now();
-        const end = last + ms;
-        const f = (t) => {
-          d.push(t - last);
-          last = t;
-          if (t < end) requestAnimationFrame(f);
-          else resolve(d);
-        };
-        requestAnimationFrame(f);
-      }),
-    seconds * 1000,
-  );
+  const deltas = idle
+    ? (await page.waitForTimeout(seconds * 1000), [])
+    : await page.evaluate(
+        (ms) =>
+          new Promise((resolve) => {
+            const d = [];
+            let last = performance.now();
+            const end = last + ms;
+            const f = (t) => {
+              d.push(t - last);
+              last = t;
+              if (t < end) requestAnimationFrame(f);
+              else resolve(d);
+            };
+            requestAnimationFrame(f);
+          }),
+        seconds * 1000,
+      );
   const wall = (Date.now() - t0) / 1000;
   const raw = doTrace ? (await browser.stopTracing()).toString("utf8") : null;
   if (raw && traceOut) writeFileSync(join(traceOut, `${page.__case ?? "case"}-${rate}x-${Date.now()}.json`), raw);
@@ -253,7 +287,7 @@ async function measure(page, rate) {
     p50: +q(deltas, 0.5).toFixed(1),
     p95: +q(deltas, 0.95).toFixed(1),
     p99: +q(deltas, 0.99).toFixed(1),
-    max: +Math.max(...deltas).toFixed(1),
+    max: deltas.length ? +Math.max(...deltas).toFixed(1) : 0,
     over50: deltas.filter((x) => x > 50).length,
     // CDP durations are wall time of the throttled thread: its share of the window.
     busyPct: Math.round((busy("TaskDuration") / wall) * 100),
@@ -272,10 +306,20 @@ function traceStats(trace, wall) {
   const ev = trace.traceEvents ?? trace;
   const sum = (pred) => ev.filter((e) => e.ph === "X" && pred(e)).reduce((a, e) => a + (e.dur ?? 0), 0) / 1000;
   const paints = ev.filter((e) => e.name === "Paint" && e.ph === "X");
+  // The renderer's main thread (the CrRendererMain with the most events) and its top-level tasks over 50 ms.
+  const mains = new Set(ev.filter((e) => e.ph === "M" && e.name === "thread_name" && e.args?.name === "CrRendererMain").map((e) => `${e.pid}:${e.tid}`));
+  const per = new Map();
+  for (const e of ev) if (e.ph === "X" && mains.has(`${e.pid}:${e.tid}`)) per.set(`${e.pid}:${e.tid}`, (per.get(`${e.pid}:${e.tid}`) ?? 0) + 1);
+  const main = [...per.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const tasks = ev.filter((e) => e.ph === "X" && e.name === "RunTask" && `${e.pid}:${e.tid}` === main).map((e) => (e.dur ?? 0) / 1000);
+  const long = tasks.filter((d) => d > 50);
   return {
     paintsPerS: +(paints.length / wall).toFixed(1),
     paintMsPerS: +(sum((e) => e.name === "Paint") / wall).toFixed(1),
     rasterMsPerS: +(sum((e) => e.name === "RasterTask" || e.name === "RasterDecoderImpl::DoEndRasterCHROMIUM") / wall).toFixed(1),
+    longTasks: long.length,
+    longestMs: tasks.length ? +Math.max(...tasks).toFixed(1) : 0,
+    jsMsPerS: +(sum((e) => e.name === "FunctionCall" && `${e.pid}:${e.tid}` === main) / wall).toFixed(1),
   };
 }
 
@@ -396,9 +440,10 @@ function medians(list) {
 
 if (rows.length) {
   console.log(`\nload average ${loadavg().map((x) => x.toFixed(1)).join(" ")}${repeat > 1 ? ` · medians of ${repeat} interleaved runs` : ""}`);
-  console.log("cpu | scene | variant | fps | p50 | p95 | p99 | max ms | >50 ms | main busy % | script % | style+layout %" + (doTrace ? " | paints/s | paint ms/s | raster ms/s" : ""));
+  console.log(`mode ${idle ? "idle (no rAF loop: no frame times)" : "rAF frame loop"}`);
+  console.log("cpu | scene | variant | fps | p50 | p95 | p99 | max ms | >50 ms | main busy % | script % | style+layout %" + (doTrace ? " | paints/s | paint ms/s | raster ms/s | tasks >50 ms | longest task ms | JS ms/s" : ""));
   for (const r of medians(rows)) {
-    const t = doTrace ? ` | ${r.paintsPerS} | ${r.paintMsPerS} | ${r.rasterMsPerS}` : "";
+    const t = doTrace ? ` | ${r.paintsPerS} | ${r.paintMsPerS} | ${r.rasterMsPerS} | ${r.longTasks} | ${r.longestMs} | ${r.jsMsPerS}` : "";
     console.log(`${r.cpu} | ${r.scene} | ${r.variant} | ${r.fps} | ${r.p50} | ${r.p95} | ${r.p99} | ${r.max} | ${r.over50} | ${r.busyPct} | ${r.scriptPct} | ${r.stylePct}${t}`);
   }
   if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ at: new Date().toISOString(), loadavg: loadavg(), seconds, rows }, null, 2));

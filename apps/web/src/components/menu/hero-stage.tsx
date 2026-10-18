@@ -81,8 +81,14 @@ export function useUnderHero(el: React.RefObject<HTMLElement | null>): void {
  * the ring allows, on a lime glow and breathing slowly. Without the background art a CSS dashed ring
  * is drawn at the same spot. Fallback until the hero art exists: the top-down player sprite turned
  * −12°, as on the landing page. Decorative: the menu draws it under its controls.
+ *
+ * `still`: a panel or a sheet covers the lobby — the breathing pauses where it is (and goes on when it closes).
+ * The breathing is a composited transform animation, but while one runs Chromium recomputes every
+ * IntersectionObserver on the page each frame (next/link's viewport prefetch observes the menu's links), so the
+ * main thread renders the whole document every frame — with the World panel's map in it, ~7 % more of a 6×-slowed
+ * phone's main thread than the lobby alone (ART-finish, docs/HEX_WORLD_PLAN.md).
  */
-export function HeroStage({ armor, skin = null, className }: { armor: 0 | 1 | 2 | 3; skin?: string | null; className?: string }) {
+export function HeroStage({ armor, skin = null, className, still = false }: { armor: 0 | 1 | 2 | 3; skin?: string | null; className?: string; still?: boolean }) {
   const bgArt = useArtLoaded(BG_ART);
   // A worn skin (Alpha Veteran, Seeker) has its own art, whatever the armour; the armour art until it loads.
   const skinSrc = skinArt(skin);
@@ -107,7 +113,7 @@ export function HeroStage({ armor, skin = null, className }: { armor: 0 | 1 | 2 
         className="absolute flex -translate-x-1/2 -translate-y-full items-end justify-center"
         style={{ left: RING_X, top: `calc(${RING_Y} + 1.5%)`, height: `calc(${RING_Y} + 1.5% - var(--hero-top))` }}
       >
-        <div className="flex h-full items-end animate-hero-idle motion-reduce:animate-none">
+        <div className={clsx("flex h-full items-end animate-hero-idle motion-reduce:animate-none", still && "[animation-play-state:paused]")}>
           <FallbackImg
             key={src}
             src={src}
