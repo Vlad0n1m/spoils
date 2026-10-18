@@ -123,6 +123,7 @@ export async function mintResources(db: Db, req: ResourceMintRequest, now: numbe
     if (!ev || !res || !world || world !== ev.worldId || ev.state === "VOID") return { status: "unknown_event", written: 0 };
     if (ev.matchId && ev.matchId !== req.matchId.toLowerCase()) return { status: "unknown_event", written: 0 };
     let written = 0;
+    const byUser = new Map<string, number[]>();
     for (const u of req.units) {
       if (!(u.seq >= 1 && u.seq <= ev.cap) || !uuidRe.test(u.userId)) continue;
       const ins = await tx.execute(sql`
@@ -132,8 +133,12 @@ export async function mintResources(db: Db, req: ResourceMintRequest, now: numbe
         on conflict (event_id, seq) do nothing`);
       if ((ins.rowCount ?? 0) > 0) {
         written++;
-        await journalUnits(tx, [{ eventId: ev.id, seq: u.seq }], { reason: "mint", from: null, to: "in_raid", userId: u.userId, matchId: req.matchId, ref: req.matchId.toLowerCase() }, new Date(now));
+        (byUser.get(u.userId) ?? byUser.set(u.userId, []).get(u.userId)!).push(u.seq);
       }
+    }
+    // The journal: one statement per recipient of this post (a round grants to a handful of holders).
+    for (const [userId, seqs] of byUser) {
+      await journalUnits(tx, seqs.map((seq) => ({ eventId: ev.id, seq })), { reason: "mint", from: null, to: "in_raid", userId, matchId: req.matchId, ref: req.matchId.toLowerCase() }, new Date(now));
     }
     await tx.execute(sql`
       update world_events set match_id = coalesce(match_id, ${req.matchId}::uuid),

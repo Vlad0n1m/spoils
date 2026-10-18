@@ -562,8 +562,9 @@ export const RES_MECH = {
   CONVOY: { HP: { 2: 2_000, 3: 3_000 }, ARMOR_LEVEL: 3, ESCORT: { 2: 4, 3: 6 }, DRIVE_MS: 8 * MIN, SPEED_PX_S: 120, CRATES: 8, SEARCH_MS: 6_000 },
   /**
    * Scrap Yard: 12 wrecks in waves of 4 (start, +4 min, +8 min); strip channel 12 s; damage interrupts
-   * and takes 50 % progress; a grenade takes 50 % of the time LEFT; 8 / 12 / 16 units a wreck, the last
-   * 12 / 18 / 24; a blast-class sound every 3 s; NPC 4 / 6 / 8 + 2 per wave.
+   * and takes 50 % progress; a grenade takes 50 % of the time LEFT; PER_WRECK / LAST_WRECK — 8 / 12 / 16 units a
+   * wreck, the last 12 / 18 / 24 — are the "bp" cap's split, eventObjectUnits scales them by the plan's cap (in
+   * "units": 16 / 24 / 32, the last 24 / 36 / 48); a blast-class sound every 3 s; NPC 4 / 6 / 8 + 2 per wave.
    */
   SCRAP: {
     WRECKS: 12, WAVE_SIZE: 4, WAVE_AT_MS: [0, 4 * MIN, 8 * MIN], CHANNEL_MS: 12_000, DAMAGE_LOSS: 0.5, GRENADE_CUT: 0.5,

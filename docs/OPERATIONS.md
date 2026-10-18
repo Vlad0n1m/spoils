@@ -252,8 +252,8 @@ docker compose logs -f web web2 cron
   | `POST /api/guild/home-server`, `GET`/`POST /api/trader/flare` | registered players (WP-7) |
   | `GET /api/cron/world-event-plan` | cron (Bearer `CRON_SECRET`), every minute (WP-7; the event planner — WP-10) |
   | `POST /api/world/{resource-mint,event-summary}`, `POST /api/world/event` (`res_state`) | hex world hosts (HMAC; resource units and an event's summary, WP-10) |
-  | `GET /api/world/events/:id` | public (an event's plan, its result and, after DONE, the seed r; WP-10) |
-  | `POST /api/guild/base/donate` | guild members (`requestId`, resource, units; WP-10) |
+  | `GET /api/world/events/:id` | public (an event's plan, its result and, after DONE or VOID, the seed r; WP-10) |
+  | `GET`/`POST /api/guild/base/donate` | guild members: the Donate window's state / a donation (`requestId`, resource, units; WP-10) |
   | `GET /api/cron/resource-score` | cron (Bearer `CRON_SECRET`), every 5 min (WP-10: resource donation points, stuck events → VOID, the empty plan queue alert) |
   | `GET /api/p2p/res/listings`, `POST /api/p2p/res/{list,cancel,buy,release}` | the market's resource lots (5–100 units of one resource, the same SPOILS rails, reason `p2p_res`; WP-10) |
   | `GET`/`POST /api/admin/world/level` | admins read; writes only `WORLD_LEVEL_WRITERS` (the open level by hand, HW §4.2: Vlad's account; WP-7) |
@@ -752,6 +752,18 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   `EXPIRED` → `DONE` (оспорено обеими), очки одной строкой, r раскрыт, инварианты чистые. Регистрации идут с
   `x-real-ip` 10.10.x.y (лимит регистраций по адресу). Ход, гарнизон и удары — функциями симуляции (тест не ходит и не
   целится), как в `phase-hop`.
+- **Фазы 2–3 на живом мире (WP-10, 20.10):** та же база и `next dev` с `SPOILS_HEX=1 WORLD_HOSTS_PER_SERVER=1`,
+  `CRON_SECRET`, `WORLD_PLAN_SECRET` и `WORLD_DEV_CLOCK_OFFSET_MS` из `scripts/load/kinds-live.mts kinds-offset` (за 5 мин
+  до цикла тайлов фазы 0); затем `kinds-live.mts phase-kinds` (хост в процессе: `WORLD_SERVER_ID=eu1 GAME_SERVER_ID=eu1-h1
+  GAME_HOST_PATH= GAME_SERVER_PORT=<порт> WEB_API_BASE_URL=<web> GAME_TEST_HOOKS=1`, `LIVE_DB` = база web, ~40 мин):
+  уровень 2, все семь ресурсов выпущены, четыре плана прямо в `world_events` (лаборатория T4 `-2,-1`, хранилище `3,-3`,
+  металлолом `1,-2`, крушение `3,-1`), набор двора и план в комнате, рейдеры [IW] / [DUST] приходят как через ворота
+  (`arriveHuman`), разбор остовов, взлом терминалов, бур и ящик хранилища, Chemist — функциями симуляции; выдачи на W
+  (книга и журнал), `EXPIRED` → `DONE`, стороны, r, инварианты ресурсов.
+- **UI ивентов и ресурсов глазами (WP-10):** dev-страницы `/dev/hex-events?scene=oil|oil-soon|oil-contested|water|convoy|
+  scrap|crash|crash-far|vault|lab` (`?z=` — зум, `?dx=&dy=` — камера; тайл, система ивентов клиента, PlayerView, миникарта,
+  HUD с пилюлями — без сервера) и `/dev/hex-resources` (тайник, окно доната, лоты рынка, строка итога — на ответах реальных
+  чтений). Снимки и находки — `docs/screens/wp-10-ui/`.
 - **Живой маршрут через ворота (WP-8, 15.10):** свежая база, `next dev` с `WORLD_DEV_CLOCK_OFFSET_MS` из
   `hex-live.mts hop-offset` (у всех тайлов маршрута ≥ 12 мин до вайпа), затем `hex-live.mts phase-hop` (хост в процессе,
   `LIVE_DB` = база web): PLAY на T1, ворота T1 → T2 → T3 → T2 → T1, эвакуация; проверяет `raid_hops`, `raid_legs`,
