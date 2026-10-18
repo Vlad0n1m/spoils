@@ -121,6 +121,8 @@ export class TickerOutbox {
    * Everything handed out, or whose event is older than DROP_OLDER_MS, is gone; a plan's key is remembered as done.
    */
   take(events?: readonly MatchEvent[] | null): TickerEvMsg[] | null {
+    // Most ticks of most rooms: nothing waits, nothing planned — no clock read, no arrays (every room, every tick).
+    if (this.lines.length === 0 && this.planned.size === 0 && this.done.size === 0 && !events?.length) return null;
     const now = this.now();
     for (const [k, at] of this.done) if (now - at > PLAN_DONE_KEEP_MS) this.done.delete(k);
     const out: Array<{ msg: TickerEvMsg; at: number }> = this.lines.filter((l) => now - l.at <= CHAT.TICKER.DROP_OLDER_MS);

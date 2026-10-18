@@ -323,9 +323,11 @@ export class ChatClient {
       patch.channels = r.info.channels;
       patch.feedHideName = r.info.feedHideName;
       patch.guest = r.info.guest;
-      // A channel left (guild, party): forget it.
+      // A channel left (guild, party): forget it — its cursor, and its unread count, which would still add to the tab's
+      // badge (chat-dock.tsx useBadges counts by kind) once the next party or guild is joined.
       const keep = new Set(r.info.channels.map((c) => c.key));
       for (const k of [...this.cursors.keys()]) if (!keep.has(k)) this.cursors.delete(k);
+      for (const k of Object.keys(unread)) if (!keep.has(k)) delete unread[k];
     }
     this.set(patch);
   }

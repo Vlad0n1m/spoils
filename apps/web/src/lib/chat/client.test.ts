@@ -392,6 +392,32 @@ describe("setActive: every channel on screen is read (PC: the dock's tab and the
     await env2.run();
     assert.equal(env2.client.getSnapshot().unread[G], 1);
   });
+
+  test("a channel left (the party dissolved) takes its unread count along: the next party's tab badge starts from its own lines", async () => {
+    const P1 = "party:p1";
+    const P2 = "party:p2";
+    const withParty = (key: string | null, cursor: number, lines: ChatLineDto[] = []): Partial<PollResult> => ({
+      serverTime: 0,
+      channels: { [G]: { lines: [], cursor: 1 }, ...(key ? { [key]: { lines, cursor } } : {}) },
+      info: {
+        channels: [{ key: G, kind: "global", write: { ok: true }, slow: null }, ...(key ? [{ key, kind: "party" as const, write: { ok: true as const }, slow: null }] : [])],
+        feedHideName: false,
+        guest: false,
+      },
+    });
+    const env = new Env([
+      { body: withParty(P1, 1, [line(1, "first")]) },
+      { body: withParty(P1, 3, [line(2, "a"), line(3, "b")]) },
+      { body: withParty(null, 0) },
+      { body: withParty(P2, 9, [line(9, "new party")]) },
+      { body: withParty(P2, 10, [line(10, "one")]) },
+    ]);
+    env.client.setActive(G);
+    await env.run();
+    const snap = env.client.getSnapshot();
+    assert.equal(snap.unread[P1], undefined, "the left party's unread is gone");
+    assert.equal(snap.unread[P2], 1, "the new party counts its own new line only");
+  });
 });
 
 describe("keyboardSheet: the Guild panel's chat follows the on-screen keyboard on a phone (HW §11.6)", () => {

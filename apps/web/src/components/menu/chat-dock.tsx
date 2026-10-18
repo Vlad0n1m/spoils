@@ -93,7 +93,8 @@ function useVisualViewport(): { height: number; top: number } | null {
   useEffect(() => {
     const v = window.visualViewport;
     if (!v) return;
-    const f = () => setVv({ height: v.height, top: v.offsetTop });
+    // Same box, same state: a pan or a pinch fires these often, and GuildChat (up to DOM_MAX_LINES lines) re-renders on each.
+    const f = () => setVv((p) => (p && p.height === v.height && p.top === v.offsetTop ? p : { height: v.height, top: v.offsetTop }));
     f();
     v.addEventListener("resize", f);
     v.addEventListener("scroll", f);
@@ -186,6 +187,13 @@ export function ChatBubble() {
 const OpenLink = createContext<((href: string) => void) | null>(null);
 
 /**
+ * The mounted dock's link opener (the menu's), for a GuildChat pane: it sits in the Guild panel, outside the dock's
+ * OpenLink provider, and its lines' `spoils.gg/g/<TAG>` / `spoils.gg/season` are the same in-app buttons as in the dock.
+ */
+let dockLinkOpener: ((href: string) => void) | null = null;
+const openFromPane = (href: string) => dockLinkOpener?.(href);
+
+/**
  * The chat dock of the lobby (mounted by main-menu.tsx); `hidden` — a raid runs; `onLink` opens a `/play?…`
  * panel href in the menu (false — it is not one).
  */
@@ -251,6 +259,13 @@ export function ChatDock({ hidden, onLink }: { hidden: boolean; onLink: (href: s
     },
     [onLink, desktop],
   );
+
+  useEffect(() => {
+    dockLinkOpener = openLink;
+    return () => {
+      if (dockLinkOpener === openLink) dockLinkOpener = null;
+    };
+  }, [openLink]);
 
   if (sessionKind === "anon" || hidden) return null;
   return (
@@ -409,7 +424,9 @@ export function GuildChat({ guildTag }: { guildTag: string }) {
       )}
       style={sheet ? { top: sheet.top - origin.y, left: -origin.x, width: origin.w || "100vw", height: sheet.height } : undefined}
     >
-      <ChatPanel snap={snap} tab="guild" channel={channel} inputRef={inputRef} only emptyOverride={channel ? undefined : snap.channels.length > 0 ? "Loading guild chat…" : ""} />
+      <OpenLink.Provider value={openFromPane}>
+        <ChatPanel snap={snap} tab="guild" channel={channel} inputRef={inputRef} only emptyOverride={channel ? undefined : snap.channels.length > 0 ? "Loading guild chat…" : ""} />
+      </OpenLink.Provider>
     </section>
   );
 }

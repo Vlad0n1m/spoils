@@ -136,7 +136,7 @@ const msg = (id, nick, text, agoS, extra = {}) => ({ id, rev: id, kind: "msg", n
 const GUILD_LINES = [
   { id: 101, rev: 101, kind: "system", nick: "", tag: null, text: "E2E joined", at: NOW - 900_000 },
   msg(102, "Vexa", "anyone up for Red Mesa? oil pump at :05", 600, { verified: true }),
-  msg(103, "Brick", "in. bring meds", 540),
+  msg(103, "Brick", "in. bring meds, standings at spoils.gg/season", 540),
   msg(104, "E2E", "omw, 2 min", 420, { mine: true }),
   msg(105, "Vexa", "pump is contested, come from the north gate", 120, { verified: true }),
 ];
@@ -337,6 +337,8 @@ for (const v of VIEWS) {
     const text = await pane.innerText();
     check(text.includes("anyone up for Red Mesa") && text.includes("bring meds"), `${v.name}: Guild chat shows the guild's lines`);
     check(!text.includes("gg on Ridgeback"), `${v.name}: Guild chat shows only the Guild channel`);
+    // In-app links are the dock's buttons here too (the pane sits outside the dock's OpenLink provider: chat-dock.tsx).
+    check((await pane.getByRole("button", { name: "Season", exact: true }).count()) === 1, `${v.name}: Guild chat draws spoils.gg/season as an in-app button`);
     check((await pane.locator("input").count()) === 1, `${v.name}: Guild chat has its input`);
     check((await page.locator("form").count()) === 0, `${v.name}: no <form>`);
     const box = await pane.boundingBox();
