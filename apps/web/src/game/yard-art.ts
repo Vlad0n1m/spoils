@@ -7,6 +7,10 @@
  * loot, over the terrain chunks), the `prop` sprites over it at their solids (under players). Only the oil pump
  * has art (art/hex/raw/yard-oil.png, prop-pumpjack-top.png → public/sprites/hex by scripts/hex-art-wire.py);
  * every other kind returns [] and keeps the generator's yard. The idle cycle draws nothing.
+ * Loading: these are WebP files under /sprites/hex/, and the raid's sprite cache (sprite-cache.ts) only loads
+ * `/sprites/<SPRITE_NAMES>.png` — so the renderer loads each `src` itself, lazily when the set switches on
+ * (`Assets.load<Texture>(src)`, as objectives.ts does for the key tags), not in the warm-up of every raid; until a
+ * texture has loaded, the generator's yard shows as it is.
  *
  * The ground picture is the sand inside the drawn fence: the generator builds its own corrugated fence with
  * passes where the roads come in (map/hex/site.ts siteBase), so the art's fence is cut away (it would show a
