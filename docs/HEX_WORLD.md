@@ -2471,9 +2471,12 @@ E у тела, контейнера или предмета в полукруг�
     `admin_audit`.
   - **Читатель ключа — web** (`HEX_WORLD_PLAN.md` §5 п. 111, 112, по умолчанию): `lib/maintenance/window.ts` (фазы
     `announced` / `closing` / `deploying`), `GET /api/maintenance`, баннер; `POST /api/world/join` с `lobbyCloseAt` до
-    `cancel` пускает только rejoin и админов (Steppe — `worldJoinUnlessMaintenance`, гексы — `hexJoin`). Мир гексов
+    `cancel` пускает только rejoin и админов (Steppe — `worldJoinUnlessMaintenance`, гексы — `hexJoin`; админ на обоих —
+    `lib/maintenance/admin.ts` `lobbyAdmin`: роль, без бана, сессия не старше `users.session_epoch`; отказ на обоих — одно
+    тело: 503 `maintenance`, фраза фазы `lobbyClosedMessage`, `maintenanceAt`). Мир гексов
     читает тот же разбор через `lib/world/flags.ts`. Код — ветка `wp-17-maintenance-web` от `main`: в `hex-world` влита
-    финалом WP-17, в `main` — ещё нет (для первого окна на Steppe — влить и выкатить до `schedule`).
+    финалом WP-17, в `main` — ещё нет (для первого окна на Steppe — влить и выкатить до `schedule`). Эпохи сессии
+    (WP-13) и ленты (WP-14) в `main` нет: там ветка верна как есть, а первое окно на Steppe объявляет только баннер.
     `maintenance.sh schedule` отказывает, если работающий web ключ не отдаёт (`--without-reader` — только объявление).
 
   Шаги окна (кто читает фазу в мире гексов — `HEX_WORLD_PLAN.md` §5 п. 115):
