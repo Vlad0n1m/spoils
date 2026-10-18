@@ -8,8 +8,9 @@
  *    readMaintenanceWindow, findAdmin and worldJoin): announced — a fresh drop as usual; closing and deploying — 503
  *    `maintenance` (with maintenanceAt) and nothing locked for a user or a guest, a raider with an active entry rejoins,
  *    an admin (users.role) drops in (the smoke test), the client's own rejoin keeps `not_on_map`, anon stays 401;
- *  - the same route on the hex world (economy_params world_hex = 1): hexJoin closes the lobby on the same phases
- *    (admins pass).
+ *  - the same route on the hex world (economy_params world_hex = 1): hexJoin closes the lobby on the same phases with
+ *    the same body (phrase, maintenanceAt); admins pass through the same lobbyAdmin (a bumped session epoch too, a
+ *    banned admin not).
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_17_infra_final \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/maintenance/maintenance-routes.test.ts
  */
@@ -72,11 +73,16 @@ async function schedule(atIn: number, note: string | null = "S1 launch") {
   return { at: Date.parse(value.at), bannerFrom: Date.parse(value.bannerFrom), lobbyCloseAt: Date.parse(value.lobbyCloseAt) };
 }
 
-async function account(o: { admin?: boolean } = {}) {
+/** A registered account; `epoch` — its users.session_epoch («Log out everywhere» bumped it), the session stamped with it. */
+async function account(o: { admin?: boolean; epoch?: number } = {}) {
   const nick = `m${randomUUID().slice(0, 8)}`;
   const id = (await makeUser(db, nick)).toLowerCase();
   if (o.admin) await db.execute(sql`update users set role = 'admin' where id = ${id}::uuid`);
-  return { id, nick, token: await seal({ userId: id, nickname: nick, epoch: 0, authAt: Date.now() }) };
+  if (o.epoch) {
+    await db.execute(sql`update users set session_epoch = ${o.epoch} where id = ${id}::uuid`);
+    resetSessionGate();
+  }
+  return { id, nick, token: await seal({ userId: id, nickname: nick, epoch: o.epoch ?? 0, authAt: Date.now() }) };
 }
 
 async function guest() {
@@ -212,6 +218,15 @@ describe("POST /api/world/join on Steppe behind the maintenance gate (worldJoinU
     assert.deepEqual([anon.status, anon.body.error], [401, "unauthenticated"]);
   });
 
+  test("closing: an admin whose session epoch was bumped («Log out everywhere») still drops in with a current session", async () => {
+    await openWorld();
+    await schedule(30 * MIN);
+    const admin = await account({ admin: true, epoch: 3 });
+    const a = await join(admin.token);
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal(a.body.rejoin, false);
+  });
+
   test("cancel (the row removed): the lobby opens again", async () => {
     await openWorld();
     await schedule(30 * MIN);
@@ -225,17 +240,32 @@ describe("POST /api/world/join on Steppe behind the maintenance gate (worldJoinU
 });
 
 describe("POST /api/world/join on the hex world (hexJoin)", () => {
-  // hexJoin's refusal is WP-7's (lib/lobby/join.ts step 3): its own message, no maintenanceAt — the times come
-  // from GET /api/maintenance, which the lobby polls for the banner.
-  test("closing and deploying: 503 maintenance before any server or tile is chosen; an admin passes the gate", async () => {
+  // hexJoin's refusal (lib/lobby/join.ts step 3) is the Steppe gate's body: the phase's phrase and maintenanceAt.
+  test("closing and deploying: 503 maintenance with the Steppe gate's body, before any server or tile is chosen", async () => {
     await db.execute(sql`insert into economy_params (key, value) values ('world_hex', '1'::jsonb)`);
-    for (const atIn of [30 * MIN, -5 * MIN]) {
-      await schedule(atIn);
+    for (const [atIn, message] of [
+      [30 * MIN, "New drops are closed for an update. Raids on the map play out."],
+      [-5 * MIN, "The world is updating. Drops reopen soon."],
+    ] as const) {
+      const w = await schedule(atIn);
       const r = await join((await account()).token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
-      assert.deepEqual([r.status, r.body.error], [503, "maintenance"], JSON.stringify(r.body));
+      assert.deepEqual([r.status, r.body.error, r.body.message, r.body.maintenanceAt], [503, "maintenance", message, w.at], JSON.stringify(r.body));
+      assert.equal(typeof r.body.serverTime, "number");
     }
-    const admin = await account({ admin: true });
-    const a = await join(admin.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
-    assert.notEqual(a.body.error, "maintenance", JSON.stringify(a.body));
+  });
+
+  test("closing: admins pass (the smoke test) — a bumped session epoch too; a banned admin does not", async () => {
+    await db.execute(sql`insert into economy_params (key, value) values ('world_hex', '1'::jsonb)`);
+    await schedule(30 * MIN);
+    for (const admin of [await account({ admin: true }), await account({ admin: true, epoch: 2 })]) {
+      const a = await join(admin.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+      assert.notEqual(a.body.error, "maintenance", JSON.stringify(a.body));
+    }
+    // A banned admin is nobody (caller() and findAdmin agree): never through the closed lobby.
+    const banned = await account({ admin: true });
+    await db.execute(sql`insert into user_sanctions (user_id, kind, scope, reason, source) values (${banned.id}::uuid, 'ban', 'account', 'test', 'admin')`);
+    resetSessionGate();
+    const b = await join(banned.token, { server: "eu1", tile: "auto", protocolV: PROTOCOL_V });
+    assert.deepEqual([b.status, b.body.error], [401, "unauthenticated"], JSON.stringify(b.body));
   });
 });

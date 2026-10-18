@@ -11,7 +11,8 @@ import type { ApiError, MarketConfigDto } from "./api-types";
 /** Lobby route plumbing: who is calling, uniform JSON errors, market config for the UI. */
 
 export type Caller =
-  | { kind: "user"; userId: string; nickname: string }
+  /** epoch: the session's users.session_epoch stamp (WP-13; absent on older sessions = 0) — findAdmin needs it. */
+  | { kind: "user"; userId: string; nickname: string; epoch?: number }
   | { kind: "guest"; userId: string; nickname: string }
   | { kind: "anon" };
 
@@ -29,7 +30,9 @@ export async function caller(): Promise<Caller> {
     if (gate === "stale") s.destroy();
     if (gate !== "ok") return { kind: "anon" };
   }
-  return s.guest ? { kind: "guest", userId: s.userId, nickname: s.nickname } : { kind: "user", userId: s.userId, nickname: s.nickname };
+  return s.guest
+    ? { kind: "guest", userId: s.userId, nickname: s.nickname }
+    : { kind: "user", userId: s.userId, nickname: s.nickname, ...(typeof s.epoch === "number" ? { epoch: s.epoch } : {}) };
 }
 
 export function apiError(status: number, error: string, message?: string, extra: Partial<ApiError> = {}) {
