@@ -9,6 +9,8 @@
  *   - the commit's answer lost (the abort answers the commit: the raider goes to B, never unfreezes);
  *   - a commit past RESERVE_TTL_MS (409 expired: unfreeze); host B dead between reserve and commit (409);
  *   - room A's end with a reserved and a committed hop (inflight: MIA by the leg, or void when W was unreachable);
+ *   - a host crash at every step: A after the reserve (in the channel, frozen with its commits lost) and after the
+ *     commit, B after the commit and after W's arrive; a commit W closed with B before the arrival answers `settled`;
  *   - the leg report (kills with the victim's session) carried in the snapshot;
  *   - a soak of random hops with random faults: no uid is ever on two raiders at once, every uid ends in exactly
  *     one place.
@@ -34,6 +36,7 @@ import { counterUid, snapshotOf } from "../sim/test-utils.js";
 import { killPlayer } from "../sim/death.js";
 import { extractPlayer } from "../sim/extraction.js";
 import { carriedItems } from "../sim/bag.js";
+import { cloneItem } from "../sim/items.js";
 import { creditRaidXp } from "../sim/xp.js";
 import type { PlayerRuntime } from "../sim/types.js";
 import { HopDriver } from "./hop.js";
@@ -68,6 +71,8 @@ class World {
   readonly transits = new Map<string, TransitMsg>();
   readonly denies: Array<GateEvMsg & { userId: string }> = [];
   readonly exits: PlayerExitReport[] = [];
+  /** Users told their crossing closed (W closed the committed hop with B before the arrival: event hopSettled). */
+  readonly settled = new Set<string>();
   /** Checked every tick: no uid on two living raiders at once (HW §7.6 H1, H3). */
   dupCheck = true;
   /** Rooms whose host process died (crash): they step no more, their runtimes are gone with it. */
@@ -161,6 +166,7 @@ class World {
       if (this.crashed.has(r.key)) continue;
       for (const e of r.m.drainEvents()) {
         if (e.type === "transit") this.transits.set(e.userId, e.msg);
+        else if (e.type === "hopSettled") this.settled.add(e.userId);
         else if (e.type === "exit") {
           this.exits.push(e.report);
           this.w.exit(e.report);
@@ -814,6 +820,78 @@ test("the in-raid XP estimate and the party drop cross the gate: B goes on from 
   W.gate(inB, B, A);
   await W.until(() => W.transits.get("x8")?.toMatch === W.room(A).m.state.matchId);
   assert.deepEqual(carried, { raidXp: 77 + XP.NPC, containers: XP.CONTAINER_MAX + 1, objectives: 0, victims: ["v1"] });
+});
+
+test("crash: A's host dies after the reserve, before any commit — in the channel, and frozen with every commit lost: void of A — the gear back, the find lost, the hop expired, nothing in B", async () => {
+  for (const point of ["channel", "frozen"] as const) {
+    const W = new World([A, B]);
+    const u = `y-${point}`;
+    const rt = W.enter(A, u);
+    const mA = W.room(A).m;
+    // A find in A: a Worn field find (W has no row of it until a commit creates one).
+    const find = mA.mint.field({ def: "pistol", rarity: 1, dur: 50 });
+    mA.mint.onPick(rt, find);
+    rt.self.slots.set("w2", cloneItem(find));
+    if (point === "frozen") W.w.fault("commit", "drop_request", 99);
+    W.gate(rt, A, B);
+    await W.until(() => rt.gate?.reserve === "ok");
+    if (point === "frozen") {
+      await W.until(() => !!rt.transit);
+      await W.run(500);
+      assert.ok(rt.transit, "frozen: the commits never reached W");
+    } else assert.equal(rt.transit ?? null, null, "still in the channel");
+    const hop = [...W.w.hops.values()].find((h) => h.userId === u)!;
+    assert.equal(hop.state, "reserved");
+    W.crash(A);
+    // HW §7.6 «Сбои» «Хост A упал до commit»: void-orphans A — the gear in A back, the finds lost; the hop expires.
+    assert.equal(W.w.hops.get(hop.hopId)!.state, "expired", point);
+    assert.equal(W.w.entries.get(rt.entryId)!.status, "voided");
+    for (const x of uidsOf(u)) assert.equal(W.w.items.get(x), `stash:${u}`, `${point}: ${x}`);
+    assert.equal(W.w.items.has(find.uid), false, "the find is lost: it never got a row");
+    assert.equal(W.w.rejoin(u), null, "nothing to rejoin");
+    assert.deepEqual(W.w.assigned([W.room(B).m.state.matchId]), [], "no open hop into B");
+    assert.equal(W.room(B).m.allRuntimes().some((r) => r.userId === u), false, "nothing placed in B");
+    await W.run(500);
+    assert.equal(W.room(B).m.allRuntimes().some((r) => r.userId === u), false);
+  }
+});
+
+test("a commit W closed with B before the arrival (B's end, B's crash, a corrupt snapshot) answers `settled` (п. 570): the frozen raider leaves A — no ticket, never back at the gate", async () => {
+  for (const how of ["end", "crash", "corrupt"] as const) {
+    const W = new World([A, B]);
+    const u = `z-${how}`;
+    const rt = W.enter(A, u);
+    const mA = W.room(A).m;
+    const mB = W.room(B).m.state.matchId;
+    // W commits; every commit and abort answer to A is lost meanwhile: A stays frozen.
+    W.w.fault("commit", "drop_answer", 99);
+    W.w.fault("abort", "drop_answer", 99);
+    W.gate(rt, A, B);
+    await W.until(() => [...W.w.hops.values()].some((h) => h.userId === u && h.state === "committed"));
+    const hop = [...W.w.hops.values()].find((h) => h.userId === u)!;
+    assert.ok(rt.transit, "frozen");
+    if (how === "end") await W.wipeAndEnd(B);
+    else if (how === "crash") W.crash(B);
+    else assert.deepEqual(await W.w.corrupt({ hopId: hop.hopId, matchId: mB, reason: "items_hash" }), { status: "voided" });
+    assert.equal(W.w.hops.get(hop.hopId)!.state, "arrived", "closed");
+    assert.equal(rt.transit?.hopId, hop.hopId, "A still waits, frozen");
+    W.w.faults.length = 0;
+    await W.until(() => !rt.transit, HOP.ABORT_AFTER_MS + 6_000);
+    const last = W.w.calls.filter((c) => c.call === "abort" || c.call === "commit").at(-1)!;
+    assert.equal(last.answered, true);
+    assert.equal(rt.hopped, true, `${how}: the runtime left A`);
+    assert.equal(rt.pub.alive, false);
+    assert.equal(W.transits.has(u), false, "no ticket into a room that is gone");
+    assert.ok(W.settled.has(u), "the client is told its raid is over");
+    assert.equal(W.denies.some((d) => d.userId === u && d.deny === "failed"), false, "never back at the gate");
+    assert.equal(mA.currentOf(u), undefined);
+    for (const x of uidsOf(u)) assert.equal(mA.ledger.resolved.get(x), "transferred", `${how}: ${x}`);
+    // Settled in B: MIA at its end (the gear gone), void at its crash or the corrupt settle (the gear back).
+    for (const x of uidsOf(u)) assert.equal(W.w.items.get(x), how === "end" ? "destroyed" : `stash:${u}`, `${how}: ${x}`);
+    assert.equal(W.w.rejoin(u), null);
+    assert.deepEqual(await W.wipeAndEnd(A), [], "A's end hands out nothing either");
+    assert.deepEqual(mA.ledgerGaps(), []);
+  }
 });
 
 test("soak: random hops with random faults — no uid on two raiders at any tick, every uid ends in exactly one place", async () => {

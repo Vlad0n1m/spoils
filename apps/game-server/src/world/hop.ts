@@ -10,7 +10,9 @@
  *            the commit's stored answer moves it to B. Only an answer unfreezes, never a timeout: whoever takes W's
  *            lock first decides. Past ABORT_AFTER_MS only the abort is repeated, not «abort/commit» (HW §7.6 step 6):
  *            an abort of a committed hop answers the commit's stored ticket, so it settles both ways (п. 566). 409 from
- *            the commit → unfreeze («Gate failed — try again»);
+ *            the commit → unfreeze («Gate failed — try again»); `settled` from either (W committed it, then closed it
+ *            before B placed the session: B ended or was voided first) → the raider leaves as on a commit, the client
+ *            gets no ticket (п. 570);
  *   abort    of a hop given up before its commit: fire and forget with a few retries (W's tombstone settles the order).
  * Every call carries the hop id (W's idempotency key). While W does not answer, the raider stays frozen in A —
  * hidden and safe; at A's wipe the end report lists it in `inflight` with the time W did not answer.
@@ -99,13 +101,21 @@ export class HopDriver implements HopPort {
         this.gates.onCommitRefused(hold.hopId);
         return;
       }
+      if (res?.status === "settled") {
+        hold.answered = true;
+        this.gates.onSettled(hold.hopId);
+        return;
+      }
       // No clear answer: retry the commit until HOP.ABORT_AFTER_MS, then abort until a clear answer.
       if (this.deps.now() - hold.commitSince + nextWait < HOP.ABORT_AFTER_MS) this.later(nextWait, () => this.commitAttempt(hold, nextWait * 2));
       else this.later(Math.min(nextWait, ABORT_RETRY_MAX_MS), () => this.abortFrozen(hold, HOP.COMMIT_RETRY_MS));
     })();
   }
 
-  /** The abort of a frozen hop: repeated until W answers `aborted` (unfreeze) or with the commit (move to B). */
+  /**
+   * The abort of a frozen hop: repeated until W answers `aborted` (unfreeze), with the commit (move to B) or `settled`
+   * (the committed hop closed with B: let go, no ticket).
+   */
   private abortFrozen(hold: TransitHold, nextWait: number): void {
     void (async () => {
       let res: HopAbortResponse | null = null;
@@ -125,6 +135,11 @@ export class HopDriver implements HopPort {
       if (res?.status === "aborted") {
         hold.answered = true;
         this.gates.onCommitRefused(hold.hopId);
+        return;
+      }
+      if (res?.status === "settled") {
+        hold.answered = true;
+        this.gates.onSettled(hold.hopId);
         return;
       }
       this.later(Math.min(nextWait, ABORT_RETRY_MAX_MS), () => this.abortFrozen(hold, nextWait * 2));

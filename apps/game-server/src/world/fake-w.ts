@@ -12,6 +12,7 @@ import {
   abortVerdict,
   arriveVerdict,
   commitVerdict,
+  hopClosedReason,
   hopReserveExpired,
   rejoinVerdict,
   itemsHashOf,
@@ -204,8 +205,9 @@ export class FakeW {
     return this.through("commit", req, (): HopCommitResponse => {
       const now = this.now();
       const h = this.hops.get(req.hopId) ?? null;
-      const v = commitVerdict(h ? { state: h.state, reservedAt: h.reservedAt } : null, now);
+      const v = commitVerdict(h ? { state: h.state, reservedAt: h.reservedAt, reason: reasonOf(h) } : null, now);
       if (v === "replay") return h!.response!;
+      if (v === "settled") return { status: "settled", reason: hopClosedReason({ state: h!.state, reason: reasonOf(h!) })! };
       if (v === "expire") {
         h!.state = "expired";
         return { status: "refused", reason: "expired" };
@@ -249,8 +251,9 @@ export class FakeW {
   abort(req: HopAbortRequest): Promise<HopAbortResponse | null> {
     return this.through("abort", req, (): HopAbortResponse => {
       const h = this.hops.get(req.hopId) ?? null;
-      const v = abortVerdict(h);
+      const v = abortVerdict(h ? { state: h.state, reason: reasonOf(h) } : null);
       if (v === "replay") return h!.response!;
+      if (v === "settled") return { status: "settled", reason: hopClosedReason({ state: h!.state, reason: reasonOf(h!) })! };
       if (v === "abort") h!.state = "aborted";
       if (v === "tombstone") {
         const e = this.entries.get(req.entryId);
@@ -425,6 +428,11 @@ export class FakeW {
     if (v === "transit" && last!.to === e.matchId) return { status: "rejoin", matchId: e.matchId, ticket: this.ticket(last!).ticket };
     return { status: "rejoin", matchId: e.matchId };
   }
+}
+
+/** raid_hops.reason of a hop as the web keeps it: why it closed without an arrival (п. 563), or corrupt (п. 568). */
+function reasonOf(h: Hop): string | null {
+  return h.closed ?? (h.corrupt ? "corrupt" : null);
 }
 
 /** tamper_answer: a copy of the answer whose snapshot lost its last unique (the itemsHash left as it was). */

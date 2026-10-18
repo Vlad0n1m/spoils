@@ -22,6 +22,7 @@ import {
   C2S,
   CLOSE_CODES,
   GATE,
+  HOP_CROSSING_CLOSED,
   NET,
   PROTOCOL_V,
   S2C,
@@ -52,7 +53,7 @@ interface SdkRoom {
   sessionId: string;
   roomId: string;
   onMessage(type: string, cb: (msg: unknown) => void): void;
-  onLeave(cb: (code: number) => void): void;
+  onLeave(cb: (code: number, reason?: string) => void): void;
   send(type: string, msg?: unknown): void;
   leave(consented?: boolean): Promise<number>;
 }
@@ -164,7 +165,7 @@ function hexTicket(userId: string, matchId: string, tileKey: string): JoinTicket
   return signJoinTicket({ userId, nickname: `u${userId.slice(0, 5)}`, issuedAt: Date.now(), matchId, entryId: randomUUID(), worldId: WORLD, tileKey, protoV: PROTOCOL_V }, SECRET);
 }
 
-async function joinRoom(roomId: string, opts: { ticket: JoinTicket; mapHash: string }): Promise<{ room: SdkRoom; hello: JoinedMsg; transit: Promise<TransitMsg>; closed: Promise<number>; seen: Array<{ type: string; at: number }> }> {
+async function joinRoom(roomId: string, opts: { ticket: JoinTicket; mapHash: string }): Promise<{ room: SdkRoom; hello: JoinedMsg; transit: Promise<TransitMsg>; closed: Promise<number>; reason: () => string; seen: Array<{ type: string; at: number }> }> {
   const room = await client.joinById(roomId, opts);
   room.onMessage(S2C.EV, () => {});
   room.onMessage(S2C.PARTY, () => {});
@@ -179,7 +180,13 @@ async function joinRoom(roomId: string, opts: { ticket: JoinTicket; mapHash: str
       resolve(m as TransitMsg);
     }),
   );
-  const closed = new Promise<number>((resolve) => room.onLeave((code) => resolve(code)));
+  let reason = "";
+  const closed = new Promise<number>((resolve) =>
+    room.onLeave((code, why) => {
+      reason = why ?? "";
+      resolve(code);
+    }),
+  );
   const hello = await new Promise<JoinedMsg>((resolve, reject) => {
     const to = setTimeout(() => reject(new Error("no JOINED")), 5_000);
     room.onMessage(S2C.JOINED, (m) => {
@@ -187,7 +194,7 @@ async function joinRoom(roomId: string, opts: { ticket: JoinTicket; mapHash: str
       resolve(m as JoinedMsg);
     });
   });
-  return { room, hello, transit, closed, seen };
+  return { room, hello, transit, closed, reason: () => reason, seen };
 }
 
 function roomOf(key: string): { matchId: string; roomId: string; m: MatchT } {
@@ -289,6 +296,35 @@ test("T1 → T2 over WebSocket: GATE, TRANSIT + 4106, a reconnect into A while f
   assert.equal(b.m.allRuntimes().filter((r) => r.userId === uid).length, 1);
   assert.equal(W.calls.filter((c) => c.call === "arrive").length, 1, "no second arrival");
   commitDelayMs = 0;
+});
+
+test("a committed hop W closed with B before the arrival (a corrupt snapshot), A's answers lost meanwhile: the next abort is `settled` — the client is closed NOT_IN_WORLD crossing_closed, never TRANSIT (п. 570)", async () => {
+  const a = roomOf(A);
+  const b = roomOf(B);
+  const uz = randomUUID();
+  const z = await joinRoom(a.roomId, { ticket: hexTicket(uz, a.matchId, A), mapHash: a.m.mapRt.hash });
+  const rt = a.m.currentOf(uz)!;
+  const v = a.m.gates.views.find((g) => g.to === B)!;
+  const cx = a.m.map.shape!.cx;
+  const cy = a.m.map.shape!.cy;
+  const d = Math.hypot(cx - v.x, cy - v.y);
+  rt.pub.x = v.x + ((cx - v.x) / d) * 120;
+  rt.pub.y = v.y + ((cy - v.y) / d) * 120;
+  dropHopAnswers.add(uz);
+  z.room.send(C2S.GATE, { slot: v.slot, mapHash: worldTileMeta(L.byKey.get(B)!.mapId)!.hash });
+  await waitFor(() => [...W.hops.values()].some((h) => h.userId === uz && h.state === "committed"), GATE.CHANNEL_MS + 3_000);
+  const hop = [...W.hops.values()].find((h) => h.userId === uz)!;
+  assert.ok(rt.transit, "frozen: A never heard the commit's answer");
+  // B claimed it after the grace and found the snapshot broken (hop/corrupt): W closed the hop and voided the session.
+  assert.deepEqual(await W.corrupt({ hopId: hop.hopId, matchId: b.matchId, reason: "items_hash" }), { status: "voided" });
+  dropHopAnswers.delete(uz);
+  const code = await z.closed;
+  assert.equal(code, CLOSE_CODES.NOT_IN_WORLD);
+  assert.equal(z.reason(), HOP_CROSSING_CLOSED);
+  assert.deepEqual(z.seen.map((m) => m.type), [], "no TRANSIT, no end screen");
+  assert.equal(rt.hopped, true);
+  assert.equal(a.m.gates.transit.has(hop.hopId), false);
+  assert.equal(b.m.allRuntimes().some((r) => r.userId === uz), false);
 });
 
 test("A's wipe while a raider is frozen with a committed hop (the commit's answers lost) and raids/end slower than SETTLE_WAIT_MS: the end's transit ticket — TRANSIT + 4106, never SETTLED first; the others get SETTLED; the ticket joins B", async () => {

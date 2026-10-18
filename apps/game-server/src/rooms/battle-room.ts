@@ -4,6 +4,7 @@ import {
   BOSS_KINDS,
   C2S,
   CLOSE_CODES,
+  HOP_CROSSING_CLOSED,
   EVAC,
   SITE_KINDS,
   hexLayout,
@@ -615,6 +616,13 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
           // WP-8 (HW §7.6 step 6): the hop is committed — TRANSIT, then close 4106 (not a lost connection).
           this.sendTransit(this.byRoster.get(ev.to) ?? this.owners.get(ev.userId), ev.msg);
           break;
+        case "hopSettled": {
+          // WP-8 (plan §5 п. 570): W closed the hop with room B before the arrival — the raid is over, no ticket.
+          // After this room's end the end's SETTLED covers it (finish: a frozen raider W did not send to B gets SETTLED).
+          const c = this.byRoster.get(ev.to) ?? this.owners.get(ev.userId);
+          if (c && !this.finishing) this.clock.setTimeout(() => c.leave(CLOSE_CODES.NOT_IN_WORLD, HOP_CROSSING_CLOSED), 0);
+          break;
+        }
         default:
           break;
       }

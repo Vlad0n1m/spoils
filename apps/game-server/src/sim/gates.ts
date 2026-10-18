@@ -426,6 +426,20 @@ export class GateSystem {
     this.m.transferOut(rt, msg);
   }
 
+  /**
+   * W committed the hop but closed it before room B placed the session (HopSettled: B ended or was voided first, or the
+   * snapshot did not add up; plan §5 п. 570): what the raider carried was settled in B — the runtime leaves as on a
+   * commit, never back at the gate, and the client is told its raid is over (no ticket).
+   */
+  onSettled(hopId: string): void {
+    const rt = this.transit.get(hopId);
+    if (!rt) return;
+    this.transit.delete(hopId);
+    if (rt.transit) rt.transit.answered = true;
+    console.warn(`[gates ${this.m.state.matchId}] hop ${hopId}: W closed it before room B placed the session — settled there, no ticket`);
+    this.m.transferOut(rt, null);
+  }
+
   /** W refused the commit (409) or the abort landed (`aborted`): the raider stands at the gate again. */
   onCommitRefused(hopId: string): void {
     const rt = this.transit.get(hopId);

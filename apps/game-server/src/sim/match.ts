@@ -126,6 +126,7 @@ import {
   SKIN_CODES,
   circleIsFree,
   itemsHashOf,
+  transitRefOf,
   rationDefOf,
 } from "@extract/shared";
 import { cancelHeal, cancelReload, finishHealIfDue, finishReloadIfDue, startHeal, startReload, switchSlot } from "./actions.js";
@@ -142,7 +143,7 @@ import { GROUND_DROPS_PER_USER, GroundStore, autoPickup, dropSpot, findDropPile,
 import { Ledger, cloneItem, isTrackedUnique, makeItem, toPlain, toSettled } from "./items.js";
 import { NpcSystem, type NpcSpawn } from "./npc.js";
 import { MintSystem } from "./mint.js";
-import { markFound } from "./found.js";
+import { carryFound, lineFoundQty, markFound } from "./found.js";
 import { mintTargetCount } from "./pool-place.js";
 import { pickDropSpawn, pickEntrySpawn, pickFirstRaidSpawn, type PartyDropAnchor } from "./spawn.js";
 import { deliverSounds, emitSound, footstep } from "./sound.js";
@@ -875,6 +876,9 @@ export class Match {
     rt.arrivedSlot = from?.slot ?? -1;
     for (const u of snap.fired ?? []) rt.firedUids.add(u);
     this.loadTransitItems(rt, snap.items);
+    // A tile key back on its own tile in its own cycle (TransitItem.ref): its still-locked room reserves the stash again
+    // (transferOut released it when the key left; HW §10.5). A key of another tile or cycle matches no lock here.
+    this.objectives.onKeysSeen([...s.slots.values()]);
     if (snap.active === "w1" || snap.active === "w2") s.active = snap.active;
     fixActive(rt);
     syncPublic(rt);
@@ -903,7 +907,8 @@ export class Match {
         console.error(`[match ${this.state.matchId}] arrival ${rt.entryId}: skipped ${e.def} at ${key}`);
         continue;
       }
-      let ref = "";
+      // A tile key keeps its ref (plan WP-8 «От WP-7»): it opens its own room again on a return within the cycle.
+      let ref = transitRefOf(e.def, e.ref) ?? "";
       if (e.def === "junk_dogtag" && (e.victim || e.by)) {
         ref = `x${++this.extTagSeq}`;
         this.extTags.set(ref, { ...(e.victim ? { victim: e.victim } : {}), ...(e.by ? { by: e.by } : {}) });
@@ -912,6 +917,8 @@ export class Match {
       if (e.uid && d!.unique && !((e.flags ?? 0) & ITEM_FLAGS.FREE) && !this.ledger.register(it, "loadout")) continue;
       if (e.uid && (e.bound || e.mintClass === "worn" || e.origin === "first_raid")) this.boundUids.add(e.uid);
       s.set(key, cloneItem(it));
+      // GS P-2 (HW §7.5): junk this session found in an earlier leg is still its find here (sim/found.ts).
+      if (!e.uid && e.foundQty) carryFound(rt, e.def, Math.min(e.qty, e.foundQty));
     }
   }
 
@@ -920,10 +927,12 @@ export class Match {
     const clock = this.clock;
     const tier = this.tile?.tier ?? 1;
     const items: TransitItem[] = [];
+    // GS P-2: the session's find marks ride on its junk lines (in line order, like markFound at the exit).
+    const found = new Map(rt.found?.have ?? []);
     for (const { key, item } of carriedItems(rt)) {
       // A first raider's crate find is never carried by anyone else (it is created for its owner only).
       if (item.uid && this.ledger.known.get(item.uid)?.origin === "first_raid" && this.firstRaid.ownerOf(item.uid) !== rt) continue;
-      items.push(this.transitItem(rt, key, item));
+      items.push(this.transitItem(rt, key, item, found));
     }
     const tierMs: [number, number, number, number] = [0, 0, 0, 0];
     tierMs[tier - 1] = Math.max(0, clock - rt.enteredAtMs);
@@ -991,7 +1000,7 @@ export class Match {
     return snap;
   }
 
-  private transitItem(rt: PlayerRuntime, key: string, item: ItemLike): TransitItem {
+  private transitItem(rt: PlayerRuntime, key: string, item: ItemLike, found?: Map<string, number>): TransitItem {
     const d = itemDef(item.def);
     const origin = !item.uid ? "store" : (this.ledger.known.get(item.uid)?.origin ?? "loadout");
     const out: TransitItem = {
@@ -1011,6 +1020,12 @@ export class Match {
       const tag = this.tagOf(item.ref);
       if (tag.victim) out.victim = tag.victim;
       if (tag.by) out.by = tag.by;
+    }
+    const ref = transitRefOf(item.def, item.ref);
+    if (ref) out.ref = ref;
+    if (found && !item.uid) {
+      const f = lineFoundQty(found, item.def, item.qty);
+      if (f > 0) out.foundQty = f;
     }
     if (item.uid && this.boundUids.has(item.uid)) out.bound = true;
     if (item.uid && (origin === "mint" || origin === "field")) {
@@ -1067,13 +1082,21 @@ export class Match {
   /**
    * W committed (HW §7.6 step 6, 200): the uids the raider carries resolve `transferred` (H3: one resolution each),
    * the runtime leaves for good, its index is parked for its entry (HW §7.8), the client gets TRANSIT and close 4106.
+   * `msg` null — W committed the hop but closed it before B placed the session (HopSettled, plan §5 п. 570): the same
+   * resolution (what it carried moved to B at the commit and was settled there), and the client is told its raid is
+   * over instead (event `hopSettled`: close NOT_IN_WORLD `crossing_closed`), never a ticket into a room that is gone.
    */
-  transferOut(rt: PlayerRuntime, msg: TransitMsg): void {
+  transferOut(rt: PlayerRuntime, msg: TransitMsg | null): void {
     rt.transit = null;
+    const tell = () => {
+      if (!rt.userId) return;
+      if (msg) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+      else this.emit({ type: "hopSettled", to: rt.rosterIndex, userId: rt.userId });
+    };
     // The room already ended (its end report listed the raider in `inflight` and resolved what it carried): only the
     // client is told where it goes.
     if (this.ended) {
-      if (rt.userId) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+      tell();
       return;
     }
     const carried = carriedItems(rt).map((c) => c.item);
@@ -1087,7 +1110,7 @@ export class Match {
     rt.self.gateChannelSlot = -1;
     this.vision.clearRow(rt.rosterIndex);
     this.parkHuman(rt);
-    if (rt.userId) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+    tell();
     this.updateCounters();
   }
 
