@@ -15,7 +15,11 @@
  *      it (Lv 8 wearing Iron Fortress); a sleeping base (Lv 5, no oil) is dimmed, an awake one is not; the
  *      base-look slot shows each look's picture; no <form>;
  *   3. the raid's World tab (/dev/hex-raid?scene=world, the shared <HexMap>): open hexes on plates, sealed grey,
- *      every picture loads.
+ *      every picture loads;
+ *   4. the event yards at the raid's zoom (/dev/yard-art, each of the 7 kinds, a phone at 1.5×): the pictures of
+ *      yardArt() and yardDecals() load, the ground draws at its middle and its round edge is clear, the decals draw
+ *      (water, crash, convoy), oil: the pumpjack draws and nothing covers the fence line.
+ * The run checks its own count (EXPECTED): a scenario dropped or cut short is a FAIL, not a shorter green run.
  * The signed-in player, the guild, the base and the world map are made up in the browser (page.route on /api/me,
  * /api/guild, /api/guild/base, /api/world/* — labels from the rules book, @extract/shared): no account, no
  * password, no game server. Every check runs on every run (no time-of-day branch), so the count is fixed.
